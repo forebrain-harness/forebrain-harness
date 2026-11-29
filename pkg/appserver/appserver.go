@@ -139,24 +139,47 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		return err
 	}
 	defer core.Close()
-	return ServeHandler(ctx, in, out, handler, opts)
+	return serveChannel(ctx, in, out, handler, core.Server, opts)
 }
 
 // ServeHandler serves one JSON-RPC channel over in/out, dispatching every
 // request against handler. It returns nil when the peer closed its input or
 // ctx was cancelled, and the connection's error otherwise.
+//
+// It carries no chat server (chat is nil), so ws.* methods are refused; callers
+// that need them run through Serve, which builds the per-window core.
 func ServeHandler(ctx context.Context, in io.Reader, out io.Writer, handler http.Handler, opts Options) error {
+	return serveChannel(ctx, in, out, handler, nil, opts)
+}
+
+func serveChannel(ctx context.Context, in io.Reader, out io.Writer, handler http.Handler, chat chatServer, opts Options) error {
+	return serveChannelWithHost(ctx, in, out, handler, newWSHost(chat), opts)
+}
+
+func serveChannelWithHost(ctx context.Context, in io.Reader, out io.Writer, handler http.Handler, host *wsHost, opts Options) error {
 	conn := lsp.NewConn(in, out, lsp.ConnOptions{
-		OnRequest: func(reqCtx context.Context, method string, params json.RawMessage) (any, error) {
-			return DispatchRPC(reqCtx, handler, method, params)
+		OnRequest: func(parent context.Context, method string, params json.RawMessage) (any, error) {
+			reqCtx, cancel := context.WithCancel(parent)
+			defer cancel()
+			if id, ok := lsp.RequestIDFromContext(parent); ok {
+				host.cancels.Store(id, cancel)
+				defer host.cancels.Delete(id)
+			}
+			return host.dispatch(reqCtx, handler, method, params)
 		},
+		OnNotify:          host.handleNotify,
 		MaxMessageBytes:   opts.maxMessageBytes(),
 		MaxOutboxBytes:    opts.maxOutboxBytes(),
 		WriteStallTimeout: opts.stallTimeout(),
 	})
+	host.setConn(conn)
+	// LIFO: closeAll runs while the channel is still writable, so the last
+	// ws.state of every socket reaches the host; closing the channel then ends
+	// the pumps.
+	defer conn.Close()
+	defer host.closeAll()
 	select {
 	case <-ctx.Done():
-		_ = conn.Close()
 		return nil
 	case <-conn.Done():
 		if err := conn.Err(); err != nil && !errors.Is(err, io.EOF) {

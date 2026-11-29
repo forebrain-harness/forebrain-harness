@@ -130,6 +130,17 @@ type RequestHandler func(ctx context.Context, method string, params json.RawMess
 // NotificationHandler receives server-to-client notifications, in arrival order.
 type NotificationHandler func(method string, params json.RawMessage)
 
+// requestIDKey carries the id of the request being served, so a handler can
+// correlate a $/cancelRequest notification with its request.
+type requestIDKey struct{}
+
+// RequestIDFromContext returns the id of the request this context is serving.
+// It is set only for requests that arrived through this package's read loop.
+func RequestIDFromContext(ctx context.Context) (int64, bool) {
+	id, ok := ctx.Value(requestIDKey{}).(int64)
+	return id, ok
+}
+
 // ConnOptions configures a Conn.
 type ConnOptions struct {
 	OnRequest RequestHandler      // nil: every request answers -32601
@@ -319,7 +330,12 @@ func (c *Conn) invoke(msg *wireMessage) (result any, err error) {
 	if c.opts.OnRequest == nil {
 		return nil, ErrMethodNotFound
 	}
-	return c.opts.OnRequest(c.ctx, msg.Method, msg.Params)
+	ctx := c.ctx
+	var id int64
+	if json.Unmarshal(msg.ID, &id) == nil {
+		ctx = context.WithValue(ctx, requestIDKey{}, id)
+	}
+	return c.opts.OnRequest(ctx, msg.Method, msg.Params)
 }
 
 func toRPCError(err error) *RPCError {

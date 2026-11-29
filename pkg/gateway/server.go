@@ -929,7 +929,32 @@ type wsConnOptions struct {
 	internal bool
 	// session is the conversation an internal socket is confined to.
 	session string
+	// stdio marks a socket carried by an app-server's stdio channel rather
+	// than a network upgrade: a local parent/child pipe, already trusted, so
+	// neither the control-plane origin check nor replica confinement applies.
+	stdio bool
 }
+
+// WSDuplex is exactly the slice of a WebSocket connection the chat socket
+// uses. The network path passes *websocket.Conn; the app server passes a
+// socket that reads queued frames and writes notifications over its JSON-RPC
+// channel. Behavior is the same either way: a 75s read deadline renewed by a
+// pong, ping controls, overflow close codes, and JSON frames.
+type WSDuplex interface {
+	ReadMessage() (int, []byte, error)
+	WriteJSON(v any) error
+	WriteControl(messageType int, data []byte, deadline time.Time) error
+	SetReadLimit(limit int64)
+	SetReadDeadline(t time.Time) error
+	SetPongHandler(h func(appData string) error)
+	Close() error
+}
+
+// wsContextHolder lets the socket loop keep writing r.Context() while it now
+// runs over any duplex: the holder's context is the socket's lifetime context.
+type wsContextHolder struct{ ctx context.Context }
+
+func (h wsContextHolder) Context() context.Context { return h.ctx }
 
 // relayPeerForSession returns the other replica that owns the conversation's
 // live run, or nil when the conversation is not being driven elsewhere: no live
@@ -1279,6 +1304,19 @@ func (s *Server) handleChatWS(w http.ResponseWriter, r *http.Request, opts wsCon
 	if err != nil {
 		return
 	}
+	s.serveChatSocket(r.Context(), c, opts)
+}
+
+// ServeStdioChatSocket serves one chat socket carried on an app-server's stdio
+// channel. The parent/child pipe is local trust: no control-plane origin check,
+// no replica confinement, and no relay (a window's process registers as a
+// terminal owner that serves no internal endpoint).
+func (s *Server) ServeStdioChatSocket(ctx context.Context, c WSDuplex) {
+	s.serveChatSocket(ctx, c, wsConnOptions{stdio: true})
+}
+
+func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOptions) {
+	r := wsContextHolder{ctx: ctx}
 	defer c.Close()
 	c.SetReadLimit(4 << 20)
 	_ = c.SetReadDeadline(time.Now().Add(75 * time.Second))
@@ -1576,8 +1614,16 @@ func (s *Server) handleChatWS(w http.ResponseWriter, r *http.Request, opts wsCon
 		// for has one connected event of its own.
 		writeConnected()
 	}
-	relay := newWSRelay(s, c, &writeMu)
-	defer relay.stop()
+	// A relay forwards to another replica's live run; a stdio socket belongs to
+	// an app-server window that registers as a terminal owner and serves no
+	// internal endpoint, so it never relays.
+	var relay *wsRelay
+	if !opts.stdio {
+		if browser, ok := c.(*websocket.Conn); ok {
+			relay = newWSRelay(s, browser, &writeMu)
+			defer relay.stop()
+		}
+	}
 
 	go func() {
 		tk := time.NewTicker(20 * time.Second)
@@ -1698,7 +1744,7 @@ func (s *Server) handleChatWS(w http.ResponseWriter, r *http.Request, opts wsCon
 					})
 					continue
 				}
-			} else if relay.handoff(r.Context(), data, message) {
+			} else if relay != nil && relay.handoff(r.Context(), data, message) {
 				// A conversation whose live run belongs to another replica is
 				// driven through a relay: only that replica holds the streaming
 				// deltas, which are pushed and never stored.
