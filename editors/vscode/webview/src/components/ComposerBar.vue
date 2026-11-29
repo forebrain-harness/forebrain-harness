@@ -49,6 +49,7 @@
           <PromptInputBody>
             <ForebrainPromptTextarea
               ref="promptRef"
+              :enter-behavior="enterBehavior"
               :placeholder="placeholder"
               :bots="availableBots"
               :bots-fetch-done="botsFetchDone"
@@ -188,6 +189,8 @@ const props = withDefaults(defineProps<{
   contextUsedPercent: number | null
   composerNotice: { title: string; detail: string; detailCode?: string } | null
   freshChat: boolean
+  /** Enter sends or inserts a newline; undefined keeps the shared default. */
+  enterBehavior?: 'send' | 'newline'
   projects: ProjectRecord[]
   target: ProjectTarget | null
   /** Locked to this window's folder: the pill names it and offers no chooser. */

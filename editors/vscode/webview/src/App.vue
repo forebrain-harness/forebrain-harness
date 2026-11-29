@@ -134,6 +134,7 @@
       :context-used-percent="contextUsedPercent"
       :composer-notice="composerNotice"
       :fresh-chat="isFreshChat"
+      :enter-behavior="composerEnterBehavior"
       :projects="projects"
       :target="target"
       :target-locked="targetLocked"
@@ -454,6 +455,7 @@ const headerTitle = computed(() => {
 function newChat() {
   resetForNewChat()
 }
+transport.onNewChat(() => newChat())
 
 // ---- the fresh chat: project pill, the first send ----
 const projects = ref<ProjectRecord[]>([])
@@ -476,6 +478,8 @@ const workbenchScope = computed<WorkspaceScope>(() => {
 const composerLocked = computed(() => false)
 
 const nextSubmissionDisposition = ref<'steer' | 'queue'>('steer')
+/** Enter sends or inserts a newline, from the plugin's setting. */
+const composerEnterBehavior = ref<'send' | 'newline'>('send')
 const busyNotice = ref('')
 const composerNotice = ref<{ title: string; detail: string; detailCode?: string } | null>(null)
 
@@ -538,7 +542,11 @@ async function bindWorkspaceTarget(folders: string[], root?: string): Promise<vo
   }
 }
 
-transport.onWorkspace(({ folders, root }) => {
+transport.onWorkspace(({ folders, root, settings }) => {
+  if (settings) {
+    nextSubmissionDisposition.value = settings.followUpQueueMode
+    composerEnterBehavior.value = settings.composerEnterBehavior
+  }
   void bindWorkspaceTarget(folders, root)
 })
 
@@ -561,6 +569,10 @@ onMounted(() => {
 function pickTarget(next: ProjectTarget) {
   target.value = next
   pillInvalid.value = false
+  // An empty window has no project of its own: the pick opens the folder in
+  // THIS window, so the reload binds and locks it. A window with a workspace
+  // never calls this.
+  if (!workspaceRoot.value && next.root) void transport.openWorkspaceFolder(next.root)
 }
 
 // ---- the folder the next conversation runs in ----

@@ -47,7 +47,9 @@ export class WebviewTransport {
   private nextId = 0
   private openSessionHandler: ((sessionId: string) => void) | null = null
   private activeSessionHandler: ((sessionId: string) => void) | null = null
-  private workspaceHandler: ((frame: { folders: string[]; root?: string }) => void) | null = null
+  private workspaceHandler: ((frame: { folders: string[]; root?: string; settings?: { followUpQueueMode: 'steer' | 'queue'; composerEnterBehavior: 'send' | 'newline' } }) => void) | null = null
+  private localeHandler: ((locale: string) => void) | null = null
+  private newChatHandler: (() => void) | null = null
 
   constructor(private readonly host: VsCodeApi) {}
 
@@ -63,8 +65,23 @@ export class WebviewTransport {
   }
 
   /** Registers what the app does when this window's folder layout arrives. */
-  onWorkspace(handler: (frame: { folders: string[]; root?: string }) => void): void {
+  onWorkspace(handler: (frame: { folders: string[]; root?: string; settings?: { followUpQueueMode: 'steer' | 'queue'; composerEnterBehavior: 'send' | 'newline' } }) => void): void {
     this.workspaceHandler = handler
+  }
+
+  /** Registers what the app does when the host asks for a fresh chat. */
+  onNewChat(handler: () => void): void {
+    this.newChatHandler = handler
+  }
+
+  /** Registers the language override; empty means follow VS Code's own. */
+  onLocale(handler: (locale: string) => void): void {
+    this.localeHandler = handler
+  }
+
+  /** Opens a folder in this window; the host refuses when folders are already open. */
+  openWorkspaceFolder(root: string): void {
+    void this.request('openWorkspaceFolder', { root })
   }
 
   /** The one inbound gate: RPC answers, socket frames, theme pushes, session
@@ -87,11 +104,24 @@ export class WebviewTransport {
       return
     }
     if (frame.type === 'workspace') {
-      const { folders, root } = raw as { folders?: unknown; root?: unknown };
+      const { folders, root, settings } = raw as { folders?: unknown; root?: unknown; settings?: unknown }
+      const parsedSettings = (typeof settings === 'object' && settings !== null ? settings : {}) as Record<string, unknown>
       this.workspaceHandler?.({
         folders: Array.isArray(folders) ? folders.map((folder) => String(folder)) : [],
         root: typeof root === 'string' ? root : undefined,
-      });
+        settings: {
+          followUpQueueMode: parsedSettings.followUpQueueMode === 'queue' ? 'queue' : 'steer',
+          composerEnterBehavior: parsedSettings.composerEnterBehavior === 'newline' ? 'newline' : 'send',
+        },
+      })
+      return
+    }
+    if (frame.type === 'newChat') {
+      this.newChatHandler?.()
+      return
+    }
+    if (frame.type === 'locale') {
+      this.localeHandler?.(String((raw as { locale?: unknown }).locale ?? ''))
       return
     }
     if (frame.type === 'wsFrame') {

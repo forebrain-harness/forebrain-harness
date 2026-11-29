@@ -63,6 +63,8 @@ export interface WebviewRpcDeps {
   readonly openPlanDoc: (path: string) => Promise<void>;
   /** Opens a workspace file at a line range — `Deliverables.openRange`, unchanged. */
   readonly openFileRange: (request: unknown) => Promise<void>;
+  /** Opens one folder in this window (forceReuseWindow); host guards an empty workspace. */
+  readonly openWorkspaceFolder: (root: string) => Promise<void>;
 }
 
 interface BufferedSocket {
@@ -164,6 +166,8 @@ export class WebviewRpc {
         return this.trustRecord(params);
       case 'openFileRange':
         return this.fileRange(params);
+      case 'openWorkspaceFolder':
+        return this.openWorkspaceFolder(params);
       default:
         throw new Error(`unknown rpc method: ${method}`);
     }
@@ -415,6 +419,13 @@ export class WebviewRpc {
       this.deps.log(`webview rpc: trust record failed, letting the send proceed: ${err instanceof Error ? err.message : String(err)}`);
     }
     return true;
+  }
+
+  private async openWorkspaceFolder(params: unknown): Promise<void> {
+    if (typeof params !== 'object' || params === null) throw new Error('openWorkspaceFolder: params required');
+    const root = String((params as { root?: unknown }).root ?? '').trim();
+    if (!root) throw new Error('openWorkspaceFolder: a root is required');
+    await this.deps.openWorkspaceFolder(root);
   }
 
   /** Records a trust decision silently: the plugin never draws its own box. */

@@ -56,11 +56,13 @@ interface Harness {
   posted: unknown[];
   logs: string[];
   server: FakeServer;
+  openedFolders: string[];
 }
 
 function makeHarness(overrides: Partial<WebviewRpcDeps> = {}, server = new FakeServer()): Harness {
   const posted: unknown[] = [];
   const logs: string[] = [];
+  const openedFolders: string[] = [];
   const deps: WebviewRpcDeps = {
     post: (message) => posted.push(message),
     server: () => server,
@@ -75,9 +77,10 @@ function makeHarness(overrides: Partial<WebviewRpcDeps> = {}, server = new FakeS
     openDeliverable: async () => {},
     openPlanDoc: async () => {},
     openFileRange: async () => {},
+    openWorkspaceFolder: async (root) => { openedFolders.push(root) },
     ...overrides,
   };
-  return { rpc: new WebviewRpc(deps), posted, logs, server };
+  return { rpc: new WebviewRpc(deps), posted, logs, server, openedFolders };
 }
 
 function replies(posted: unknown[]): { rpc: number; ok: boolean; result?: any; error?: string }[] {
@@ -171,6 +174,19 @@ test('trust asks nothing inside the workspace, refuses when untrusted, and can f
   });
   await rpc.handleRpc(8, 'trust.ask', { root: '/elsewhere/proj', strings: { title: 't', body: 'b', confirm: 'Yes', once: 'o', cancel: 'No' } });
   assert.equal(replies(posted)[0].result, true);
+});
+
+test('openWorkspaceFolder names the folder for the host to reuse this window', async () => {
+  const { rpc, openedFolders } = makeHarness();
+  await rpc.handleRpc(10, 'openWorkspaceFolder', { root: '/ws/new' });
+  assert.deepEqual(openedFolders, ['/ws/new']);
+});
+
+test('openWorkspaceFolder without a root is refused before reaching the host', async () => {
+  const { rpc, posted, openedFolders } = makeHarness();
+  await rpc.handleRpc(11, 'openWorkspaceFolder', {});
+  assert.deepEqual(openedFolders, []);
+  assert.match(replies(posted)[0].error ?? '', /a root is required/);
 });
 
 test('an unknown method answers with an error', async () => {

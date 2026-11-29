@@ -40,20 +40,28 @@
     },
     "commands": [
       { "command": "forebrain.openPanel", "title": "%command.openPanel%" },
-      { "command": "forebrain.askAboutSelection", "title": "%command.askAboutSelection%", "icon": "$(comment-discussion)" },
-      { "command": "forebrain.askAboutFile", "title": "%command.askAboutFile%", "icon": "$(comment-discussion)" },
+      { "command": "forebrain.newChat", "title": "%command.newChat%", "icon": "$(plus)" },
+      { "command": "forebrain.addToThreadSelection", "title": "%command.addToThreadSelection%", "icon": "$(comment-discussion)" },
+      { "command": "forebrain.addFileToThread", "title": "%command.addFileToThread%", "icon": "$(comment-discussion)" },
       { "command": "forebrain.openDeliveredFile", "title": "%command.openDeliveredFile%" }
     ],
     "keybindings": [
-      { "command": "forebrain.askAboutSelection", "key": "ctrl+alt+k", "mac": "ctrl+cmd+k", "when": "editorHasSelection" }
+      { "command": "forebrain.addToThreadSelection", "key": "ctrl+alt+k", "mac": "ctrl+cmd+k", "when": "editorHasSelection" },
+      { "command": "forebrain.newChat", "key": "ctrl+n", "mac": "ctrl+n", "when": "forebrain.panelVisible" }
     ],
     "menus": {
       "editor/context": [
-        { "when": "editorHasSelection", "command": "forebrain.askAboutSelection", "group": "9_forebrain" },
-        { "when": "!editorHasSelection", "command": "forebrain.askAboutFile", "group": "9_forebrain" }
+        { "when": "editorHasSelection", "command": "forebrain.addToThreadSelection", "group": "9_forebrain" },
+        { "when": "!editorHasSelection", "command": "forebrain.addFileToThread", "group": "9_forebrain" }
+      ],
+      "editor/title": [
+        { "when": "editorHasSelection", "command": "forebrain.addToThreadSelection", "group": "9_forebrain" }
+      ],
+      "webview/context": [
+        { "when": "webviewId == forebrain.chatSidebar || webviewId == forebrain.chatSecondary", "command": "forebrain.addFileToThread", "group": "9_forebrain" }
       ],
       "explorer/context": [
-        { "when": "resourceScheme == file && !explorerResourceIsFolder", "command": "forebrain.askAboutFile", "group": "9_forebrain" }
+        { "when": "resourceScheme == file && !explorerResourceIsFolder", "command": "forebrain.addFileToThread", "group": "9_forebrain" }
       ]
     },
     "configuration": {
@@ -75,6 +83,24 @@
         "forebrain.approvalNotifications": {
           "type": "boolean", "default": true,
           "description": "%config.approvalNotifications%"
+        },
+        "forebrain.followUpQueueMode": {
+          "type": "string", "enum": ["steer", "queue"], "default": "steer",
+          "enumDescriptions": ["%config.followUpQueueMode.steer%", "%config.followUpQueueMode.queue%"],
+          "description": "%config.followUpQueueMode%"
+        },
+        "forebrain.composerEnterBehavior": {
+          "type": "string", "enum": ["send", "newline"], "default": "send",
+          "enumDescriptions": ["%config.composerEnterBehavior.send%", "%config.composerEnterBehavior.newline%"],
+          "description": "%config.composerEnterBehavior%"
+        },
+        "forebrain.openOnStartup": {
+          "type": "boolean", "default": true,
+          "description": "%config.openOnStartup%"
+        },
+        "forebrain.localeOverride": {
+          "type": "string", "default": "",
+          "description": "%config.localeOverride%"
         }
       }
     }

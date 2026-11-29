@@ -539,6 +539,32 @@ describe('the webview chat workbench — the faces it owed', () => {
     expect(wrapper.findComponent(ComposerBar).exists(), 'the opened conversation keeps its composer').toBe(true)
   })
 
+  it('a pick in an empty window opens that folder in the current window', async () => {
+    const wrapper = mountApp()
+    await settle()
+    await wrapper.findComponent(ComposerBar).vm.$emit('pick-target', {
+      folder: '/ws/newdir', name: 'newdir', root: '/ws/newdir', isNew: true, trustLevel: 'unknown',
+    })
+    await settle()
+    const frame = lastFrame<AnyFrame>((f) => f.method === 'openWorkspaceFolder')
+    expect(frame?.params, 'the host receives the picked folder').toMatchObject({ root: '/ws/newdir' })
+  })
+
+  it('a pick in a bound window never asks to replace the workspace', async () => {
+    routes.push({ prefix: '/api/v1/projects', body: { projects: [] } })
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'workspace', folders: ['/ws/repo'], root: '/ws/repo' })
+    await settle()
+    const before = fakeHost.posted.filter((frame) => frame.method === 'openWorkspaceFolder').length
+    await wrapper.findComponent(ComposerBar).vm.$emit('pick-target', {
+      projectId: 'p-x', name: 'other', root: '/other', isNew: false, trustLevel: 'trusted',
+    })
+    await settle()
+    const after = fakeHost.posted.filter((frame) => frame.method === 'openWorkspaceFolder').length
+    expect(after, 'a window with folders is never replaced').toBe(before)
+  })
+
   it('records trust silently instead of drawing its own box', async () => {
     routes.length = 0
     routes.push(

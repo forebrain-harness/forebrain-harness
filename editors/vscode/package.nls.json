@@ -6,8 +6,9 @@
   "view.forebrain": "Forebrain",
   "view.sessions": "Sessions",
   "command.openPanel": "Forebrain: Open Chat Panel",
-  "command.askAboutSelection": "Forebrain: Ask About Selection",
-  "command.askAboutFile": "Forebrain: Ask About File",
+  "command.addToThreadSelection": "Forebrain: Add Selection to Thread",
+  "command.addFileToThread": "Forebrain: Add File to Thread",
+  "command.newChat": "Forebrain: New Chat",
   "command.openDeliveredFile": "Forebrain: Open Delivered File",
   "config.title": "Forebrain",
   "config.binaryPath": "Path of the forebrain app-server binary for this window. Empty: look up `forebrain` on PATH.",
@@ -15,5 +16,14 @@
   "config.selectionTarget.current": "The session the panel is showing",
   "config.selectionTarget.alwaysNew": "Always a new session",
   "config.includeDiagnostics": "Append the file's current diagnostics to the prompt of Ask About Selection/File.",
-  "config.approvalNotifications": "Show a VS Code notification for an approval that arrives while the chat panel is not visible."
+  "config.approvalNotifications": "Show a VS Code notification for an approval that arrives while the chat panel is not visible.",
+
+  "config.followUpQueueMode": "What a follow-up sent while a turn runs does: steer the running turn, or queue for after it.",
+  "config.followUpQueueMode.steer": "Steer the running turn",
+  "config.followUpQueueMode.queue": "Queue for after the turn",
+  "config.composerEnterBehavior": "What Enter does in the composer: send, or insert a newline.",
+  "config.composerEnterBehavior.send": "Send",
+  "config.composerEnterBehavior.newline": "Insert a newline (Shift+Enter sends)",
+  "config.openOnStartup": "Focus the Forebrain panel when the extension finishes starting.",
+  "config.localeOverride": "Force the panel language (e.g. zh-cn); empty follows VS Code."
 }

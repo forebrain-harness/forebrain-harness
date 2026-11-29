@@ -155,13 +155,33 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     });
   };
 
-  /** The window's layout: the folders and the directory they run in. */
-  const workspaceFrame = (): { type: 'workspace'; folders: string[]; root?: string } => {
+  /** The window's layout: the folders, the directory they run in, and the two
+   *  composer settings the panel reads from this install. */
+  const workspaceFrame = (): {
+    type: 'workspace'
+    folders: string[]
+    root?: string
+    settings: { followUpQueueMode: 'steer' | 'queue'; composerEnterBehavior: 'send' | 'newline' }
+  } => {
     const folders = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
-    return { type: 'workspace', folders, root: workspaceRootOf({ folders, workspaceFile: vscode.workspace.workspaceFile?.fsPath }) };
+    const config = vscode.workspace.getConfiguration('forebrain');
+    return {
+      type: 'workspace',
+      folders,
+      root: workspaceRootOf({ folders, workspaceFile: vscode.workspace.workspaceFile?.fsPath }),
+      settings: {
+        followUpQueueMode: config.get<string>('followUpQueueMode', 'steer') === 'queue' ? 'queue' : 'steer',
+        composerEnterBehavior: config.get<string>('composerEnterBehavior', 'send') === 'newline' ? 'newline' : 'send',
+      },
+    };
   };
   const pushWorkspaceTo = (webview: vscode.Webview): void => {
     void webview.postMessage(workspaceFrame());
+  };
+  /** The webview's language override; empty means the app follows VS Code. */
+  const pushLocaleTo = (webview: vscode.Webview): void => {
+    const locale = vscode.workspace.getConfiguration('forebrain').get<string>('localeOverride', '').trim();
+    void webview.postMessage({ type: 'locale', locale });
   };
 
   const setPanelState = (panelState: PanelState): void => {
@@ -209,6 +229,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
       },
       openFileRange: (request) => deliverables.openRange(request),
+      // An empty window picks a folder: it opens in THIS window. A window that
+      // already has folders is never replaced.
+      openWorkspaceFolder: async (root) => {
+        if ((vscode.workspace.workspaceFolders ?? []).length > 0) return;
+        await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(root), { forceReuseWindow: true });
+      },
     });
     view.webview.onDidReceiveMessage((m: unknown) => {
       // The app announces itself once its transport is installed; anything a
@@ -235,8 +261,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     });
     context.subscriptions.push(themeSubscription);
     pushThemeTo(view.webview);
+    void vscode.commands.executeCommand('setContext', 'forebrain.panelVisible', true);
     // The app binds its project pill to this window's layout before anything else.
     pushWorkspaceTo(view.webview);
+    pushLocaleTo(view.webview);
   };
 
   const chatPanel = new ChatPanel(distRoot, 'index', (view) => wireView(view, 'index'));
@@ -266,13 +294,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.registerWebviewViewProvider('forebrain.chatSecondary', chatPanel, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.registerWebviewViewProvider('forebrain.sessionsList', sessionsPanel, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.commands.registerCommand('forebrain.openPanel', focusChat),
+    vscode.commands.registerCommand('forebrain.newChat', () => {
+      focusChat();
+      chatPanel.post({ type: 'newChat' });
+    }),
     // Opened from the connection-state document or the app: the plugin's own
     // settings page in VS Code, never a browser surface.
     vscode.commands.registerCommand('forebrain.openPluginSettings', () => {
       void vscode.commands.executeCommand('workbench.action.openSettings', 'forebrain');
     }),
-    vscode.commands.registerCommand('forebrain.askAboutSelection', () => commands.askAboutSelection()),
-    vscode.commands.registerCommand('forebrain.askAboutFile', (uri?: vscode.Uri) => commands.askAboutFile(uri)),
+    vscode.commands.registerCommand('forebrain.addToThreadSelection', () => commands.askAboutSelection()),
+    vscode.commands.registerCommand('forebrain.addFileToThread', (uri?: vscode.Uri) => commands.askAboutFile(uri)),
     vscode.commands.registerCommand('forebrain.openDeliveredFile', () => deliverables.openDeliveredFile()),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       // A folder added or removed changes the directory a conversation runs in;
@@ -308,6 +340,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Before the first event arrives: the status bar needs its first line.
   statusBar.update(state.current, false);
   await boot();
+  if (vscode.workspace.getConfiguration('forebrain').get<boolean>('openOnStartup', true)) {
+    void focusChat();
+  }
 }
 
 export async function deactivate(): Promise<void> {

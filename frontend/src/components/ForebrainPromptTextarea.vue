@@ -40,6 +40,8 @@ const props = defineProps<{
   bots?: BotOption[]
   botsFetchDone?: boolean
   duringRun?: boolean
+  /** Enter sends or inserts a newline; undefined keeps the shared default. */
+  enterBehavior?: 'send' | 'newline'
   /**
    * The idle composer's next-step ghost (plan 344): a prediction of the reader's
    * next message, drawn as the placeholder while the draft is empty and no run is
@@ -753,7 +755,11 @@ function handleKeyDown(e: KeyboardEvent) {
   }
 
   if (e.key === 'Enter') {
-    if (isComposing.value || e.shiftKey) return
+    if (isComposing.value) return
+    // "newline" makes Enter insert a break and Shift+Enter send; the default
+    // keeps the web's Enter-sends behaviour.
+    const sends = props.enterBehavior === 'newline' ? e.shiftKey : !e.shiftKey
+    if (!sends) return
     e.preventDefault()
     // Enter on an empty draft with a ghost showing sends the prediction directly
     // (CC's enter-on-empty): fill it first so the submit carries the offered text,

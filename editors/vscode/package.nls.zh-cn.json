@@ -6,8 +6,9 @@
   "view.forebrain": "Forebrain",
   "view.sessions": "会话",
   "command.openPanel": "Forebrain：打开聊天面板",
-  "command.askAboutSelection": "Forebrain：询问选中的代码",
-  "command.askAboutFile": "Forebrain：询问这个文件",
+  "command.addToThreadSelection": "Forebrain：把选中内容加入对话",
+  "command.addFileToThread": "Forebrain：把这个文件加入对话",
+  "command.newChat": "Forebrain：新建对话",
   "command.openDeliveredFile": "Forebrain：打开交付的文件",
   "config.title": "Forebrain",
   "config.binaryPath": "此窗口使用的 forebrain app-server 二进制路径。留空：在 PATH 中查找 `forebrain`。",
@@ -15,5 +16,14 @@
   "config.selectionTarget.current": "面板正在显示的会话",
   "config.selectionTarget.alwaysNew": "总是新建会话",
   "config.includeDiagnostics": "把文件当前的诊断追加到「询问选中的代码/文件」的提示中。",
-  "config.approvalNotifications": "聊天面板不可见时收到审批，显示 VS Code 通知。"
+  "config.approvalNotifications": "聊天面板不可见时收到审批，显示 VS Code 通知。",
+
+  "config.followUpQueueMode": "运行中再发一条时的处理方式：插入当前轮次，或排队等这轮结束。",
+  "config.followUpQueueMode.steer": "插入当前轮次",
+  "config.followUpQueueMode.queue": "排队等这轮结束",
+  "config.composerEnterBehavior": "输入框里 Enter 的行为：发送，还是换行。",
+  "config.composerEnterBehavior.send": "发送",
+  "config.composerEnterBehavior.newline": "换行（Shift+Enter 发送）",
+  "config.openOnStartup": "扩展启动完成后聚焦 Forebrain 面板。",
+  "config.localeOverride": "强制面板语言（如 zh-cn）；留空跟随 VS Code。"
 }
