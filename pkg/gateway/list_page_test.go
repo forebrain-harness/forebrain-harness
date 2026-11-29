@@ -94,10 +94,20 @@ type logFixture struct {
 	session string
 	day     string
 	dayDir  string
+	// at is the instant every record in this fixture is written at. The day
+	// and its directory are derived from this same instant, so a fixture made
+	// just after midnight cannot disagree with the records it writes.
+	at time.Time
 }
 
 func newLogFixture(t *testing.T) *logFixture {
 	t.Helper()
+	return newLogFixtureAt(t, time.Now().In(time.Local).Add(-5*time.Minute))
+}
+
+func newLogFixtureAt(t *testing.T, at time.Time) *logFixture {
+	t.Helper()
+	at = at.In(time.Local).Truncate(time.Millisecond)
 	root := t.TempDir()
 	db, err := state.OpenStateForTest(context.Background(), filepath.Join(root, "state.db"))
 	require.NoError(t, err)
@@ -119,13 +129,13 @@ func newLogFixture(t *testing.T) *logFixture {
 	require.NoError(t, sessions.Ensure(ctx, session, session))
 	require.NoError(t, sessions.SetTitle(ctx, session, "Gemini 工具循环 400 排查"))
 
-	day := time.Now().In(time.Local).Format("2006-01-02")
 	fixture := &logFixture{
 		server:  &Server{Home: root, Projects: projects, Sessions: sessions},
 		project: project,
 		session: session,
-		day:     day,
-		dayDir:  filepath.Join(root, "logs", day),
+		day:     at.Format("2006-01-02"),
+		dayDir:  filepath.Join(root, "logs", at.Format("2006-01-02")),
+		at:      at,
 	}
 	require.NoError(t, os.MkdirAll(fixture.dayDir, 0o755))
 	return fixture
@@ -163,7 +173,7 @@ func (f *logFixture) get(t *testing.T, target string, handler http.HandlerFunc) 
 
 func TestLogsListsRecordsWithNames(t *testing.T) {
 	fixture := newLogFixture(t)
-	at := time.Now().Add(-5 * time.Minute).Truncate(time.Millisecond)
+	at := fixture.at
 	fixture.writeRecords(t,
 		telemetry.Record{Time: at, Level: "INFO", Kind: "log", Msg: "a record with a project", Project: fixture.project.ProjectKey, Session: fixture.session},
 		telemetry.Record{Time: at.Add(time.Second), Level: "WARN", Kind: "llm", Msg: "a record without one"},
@@ -238,7 +248,7 @@ func TestLogsListsRecordsWithNames(t *testing.T) {
 
 func TestLogsProjectFilterTakesTheProjectID(t *testing.T) {
 	fixture := newLogFixture(t)
-	at := time.Now().Add(-5 * time.Minute)
+	at := fixture.at
 	fixture.writeRecords(t,
 		telemetry.Record{Time: at, Level: "INFO", Kind: "log", Msg: "ours", Project: fixture.project.ProjectKey},
 		telemetry.Record{Time: at.Add(time.Second), Level: "INFO", Kind: "log", Msg: "somebody else's", Project: "prj_some_other_root"},
@@ -297,7 +307,7 @@ func TestLogsRejectsNonGet(t *testing.T) {
 
 func TestLogExchangeAndBlob(t *testing.T) {
 	fixture := newLogFixture(t)
-	at := time.Now().Add(-5 * time.Minute).Truncate(time.Millisecond)
+	at := fixture.at
 	id := "ab12cd-000004"
 	requestBody := "POST https://api.example.com/v1/chat/completions HTTP/1.1\ncontent-type: application/json\n\n{\"model\":\"gpt\"}\n"
 	responseBody := "HTTP/1.1 200 OK\ncontent-type: text/event-stream\n\n" +
@@ -396,6 +406,45 @@ func TestLogExchangeAndBlob(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
 	recorder = fixture.get(t, "/api/logs/blob?day="+fixture.day+"&name=absent.req.gz", fixture.server.handleLogBlob)
 	require.Equal(t, http.StatusNotFound, recorder.Code)
+}
+
+// TestLogFixtureDayFollowsItsRecordInstant pins the fixture's premise at the
+// case that broke it: an instant just after local midnight. The fixture's day
+// and directory derive from the very instant its records are written at, so a
+// record cannot land on a different day than the fixture claims. Previously the
+// day came from time.Now() while records were written at now-5m, which disagreed
+// inside the first five minutes after midnight.
+func TestLogFixtureDayFollowsItsRecordInstant(t *testing.T) {
+	now := time.Now().In(time.Local)
+	at := time.Date(now.Year(), now.Month(), now.Day(), 0, 4, 0, 0, time.Local)
+	if at.After(now) {
+		at = at.AddDate(0, 0, -1)
+	}
+	fixture := newLogFixtureAt(t, at)
+	today := at.Format("2006-01-02")
+	yesterday := at.Add(-5 * time.Minute).Format("2006-01-02")
+	require.Equal(t, today, fixture.day)
+	fixture.writeRecords(t,
+		telemetry.Record{Time: fixture.at.Add(-5 * time.Minute), Level: "INFO", Kind: "log", Msg: "before midnight"},
+		telemetry.Record{Time: fixture.at, Level: "WARN", Kind: "llm", Msg: "after midnight"},
+	)
+
+	recorder := fixture.get(t, "/api/logs", fixture.server.handleLogs)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	var body struct {
+		Records []struct {
+			Msg string `json:"msg"`
+			Day string `json:"day"`
+		} `json:"records"`
+		Total int `json:"total"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
+	require.Equal(t, 2, body.Total)
+	require.Equal(t, "after midnight", body.Records[0].Msg)
+	require.Equal(t, fixture.day, body.Records[0].Day)
+	require.Equal(t, today, body.Records[0].Day)
+	require.Equal(t, yesterday, body.Records[1].Day)
+	require.NotEqual(t, today, yesterday)
 }
 
 func TestLogBlobRejectsTraversal(t *testing.T) {
