@@ -393,16 +393,13 @@ const {
 const PEER_DIRECTORY_PAGE_SIZE = 20
 
 // The cards' "open the page that owns this" has no router here: another
-// conversation is this panel's own switch, and a settings page is the Web UI
-// in the person's browser, signed in by the host.
+// conversation is this panel's own switch, and there is no browser-backed
+// settings page on this surface.
 provideSurfaceNavigation({
   openConversation: (sid) => {
     if (sid && sid !== sessionId.value) void switchToSession(sid)
   },
-  openSettingsPage: (tab, query) => {
-    const params = new URLSearchParams({ tab, ...(query ?? {}) })
-    transport.openWebUi(`/settings?${params.toString()}`)
-  },
+  openSettingsPage: (_tab, _query) => {},
 })
 
 // The workbench column and the machine's running roster — the same two

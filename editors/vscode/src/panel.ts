@@ -3,10 +3,11 @@ import { PANEL_COMMANDS, renderPanelHtml, renderWebviewHtml, type PanelState } f
 
 /**
  * One native webview view of the alignment contract: the chat workbench (two
- * containers, one app, shown by capability) or the Sessions list. While the host
- * holds no gateway it shows the connection-state document; once ready it loads
- * the built app, which reaches the gateway only through the host's RPC proxy.
- * `wire` attaches that proxy and the theme push once, when the view resolves.
+ * containers, one app, shown by capability) or the Sessions list. While this
+ * window has no app server it shows the connection-state document; once ready
+ * it loads the built app, which reaches the app server only through the host's
+ * RPC proxy. `wire` attaches that proxy and the theme push once, when the view
+ * resolves.
  */
 export class ChatPanel implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;

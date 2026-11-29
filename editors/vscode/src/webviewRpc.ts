@@ -1,9 +1,8 @@
-// The RPC surface the native chat webview talks to (plan vscode-native-style
-// chat workbench, Steps 2–3). The webview never sees the gateway origin's
-// token and holds no session cookie: every REST call and every chat WebSocket
-// it needs is proxied here, with the bearer header added on this side only.
+// The RPC surface the native chat webview talks to. Every REST call and every
+// chat socket it needs is carried here to this window's app-server child over
+// stdio; nothing sensitive crosses in either direction beyond the call itself.
 // Event reduction stays in the webview on the parsers it already shares with
-// the SPA — this file only carries bytes, batches them, and answers the few
+// the web app — this file only carries bytes, batches them, and answers the few
 // questions a webview cannot answer for itself (trust, file ranges, which
 // conversation it is on).
 //
@@ -15,22 +14,12 @@
 //   {type:'wsFrame', socket:<id>, frames:[…]}   chat frames, batched per turn
 //   {type:'wsState', socket:<id>, up, error?}   link transitions of one socket
 import { openableDeliverables, fileRangeRequestOf } from './deliverableGate';
-import { redact } from './token';
-import WebSocket from 'ws';
 
-export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
-
-/** The slice of the `ws` socket this class drives (kept narrow for tests). */
-export interface RpcSocket {
-  send(data: string): void;
-  close(): void;
-  on(event: 'message', listener: (raw: unknown) => void): void;
-  on(event: 'open', listener: () => void): void;
-  on(event: 'close', listener: () => void): void;
-  on(event: 'error', listener: (err: Error) => void): void;
+/** The slice of the app-server link this dispatcher uses. */
+export interface AppServerClient {
+  request<T = unknown>(method: string, params?: unknown): Promise<T>;
+  subscribe(listener: (note: { method: string; params: any }) => void): () => void;
 }
-
-export type RpcSocketFactory = (url: string, headers: Record<string, string>) => RpcSocket;
 
 /** The strings the webview sends with a trust question; the host's modal shows them verbatim. */
 export interface TrustStrings {
@@ -44,11 +33,8 @@ export interface TrustStrings {
 export interface WebviewRpcDeps {
   /** postMessage to the webview this dispatcher serves. */
   readonly post: (message: unknown) => void;
-  /** The gateway origin; paths arrive starting with `/api/`. */
-  readonly origin: string;
-  /** Read per request: the token may have been re-entered. */
-  readonly token: () => string;
-  readonly fetchImpl: FetchLike;
+  /** This window's app-server, read on demand: the child may still be starting. */
+  readonly server: () => AppServerClient;
   readonly log: (line: string) => void;
   /** The trust boundary, from the same pure gate delivered files answer to. */
   readonly workspaceRoots: () => readonly string[];
@@ -75,24 +61,13 @@ export interface WebviewRpcDeps {
   readonly openDeliverable: (path: string) => Promise<void>;
   /** Opens the plan document in the editor area. */
   readonly openPlanDoc: (path: string) => Promise<void>;
-  /** Opens one page of the gateway's own Web UI in the person's browser —
-   *  the settings pages the panel has no native surface for (logs, models). */
-  readonly openWebUi: (path: string) => Promise<void>;
-  /** The proxied gateway call's ceiling; the default is 60s and the tests
-   *  shrink it. */
-  readonly httpTimeoutMs?: number;
   /** Opens a workspace file at a line range — `Deliverables.openRange`, unchanged. */
   readonly openFileRange: (request: unknown) => Promise<void>;
-  /** Injected so the tests hand over a fake socket. */
-  readonly socketFactory?: RpcSocketFactory;
-}
-
-interface Pending {
-  readonly abort: AbortController;
 }
 
 interface BufferedSocket {
-  readonly socket: RpcSocket;
+  /** The app-server's id for this socket; frames are routed by it. */
+  readonly serverId: number;
   /** Frames that arrived since the last flush: one postMessage carries them all, in order. */
   batch: string[];
   flushScheduled: boolean;
@@ -119,12 +94,7 @@ export function trustBranchOf(
  *  could carry credentials or hop-by-hop noise. */
 const RESPONSE_HEADER_ALLOWLIST = new Set(['content-type', 'content-length', 'content-disposition']);
 
-/** How long one proxied gateway call may take before the webview is told the
- *  request failed. Long enough for an attachment upload, short enough that a
- *  dead gateway never leaves a panel hanging. */
-const HTTP_TIMEOUT_MS = 60_000;
-
-/** Request headers a webview may set; the bearer header is never one of them. */
+/** Request headers a webview may set; a credential header is never one of them. */
 function clientHeaders(headers: unknown): Record<string, string> {
   const result: Record<string, string> = {};
   if (typeof headers !== 'object' || headers === null) return result;
@@ -138,41 +108,40 @@ function clientHeaders(headers: unknown): Record<string, string> {
 }
 
 export class WebviewRpc {
-  private readonly pending = new Map<number, Pending>();
   private readonly sockets = new Map<number, BufferedSocket>();
   private socketCounter = 0;
+  private unsubscribe: (() => void) | undefined;
+  /** Notes that raced the ws.open answer: the server ids the socket before the
+   *  RPC layer learns the id, so its first frames are held until it registers. */
+  private readonly pendingNotes = new Map<number, { method: string; params: any }[]>();
 
-  constructor(private readonly deps: WebviewRpcDeps) {}
+  constructor(private readonly deps: WebviewRpcDeps) {
+    this.unsubscribe = deps.server().subscribe((note) => this.onServerNote(note));
+  }
 
   /** One message from the webview. Never throws: a bad frame is logged, not fatal. */
   onMessage(raw: unknown): void {
     if (typeof raw !== 'object' || raw === null) return;
     const frame = raw as { type?: unknown; rpc?: unknown; method?: unknown; params?: unknown };
-    if (frame.type === 'rpcCancel' && typeof frame.rpc === 'number') {
-      this.pending.get(frame.rpc)?.abort.abort();
-      return;
-    }
-    if (frame.type !== 'rpc' || typeof frame.rpc !== 'number' || typeof frame.method !== 'string') return;
+    if (frame.type === 'rpcCancel' || frame.type !== 'rpc') return;
+    if (typeof frame.rpc !== 'number' || typeof frame.method !== 'string') return;
     void this.handleRpc(frame.rpc, frame.method, frame.params);
   }
 
   /** Dispatches one whitelisted call; anything else answers with an error. */
   async handleRpc(rpc: number, method: string, params: unknown): Promise<void> {
     try {
-      const result = await this.call(method, params, rpc);
+      const result = await this.call(method, params);
       this.deps.post({ type: 'rpc', rpc, ok: true, result });
     } catch (err) {
-      const message = redact(err instanceof Error ? err.message : String(err), this.deps.token());
-      this.deps.post({ type: 'rpc', rpc, ok: false, error: message });
-    } finally {
-      this.pending.delete(rpc);
+      this.deps.post({ type: 'rpc', rpc, ok: false, error: err instanceof Error ? err.message : String(err) });
     }
   }
 
-  private async call(method: string, params: unknown, rpc: number): Promise<unknown> {
+  private async call(method: string, params: unknown): Promise<unknown> {
     switch (method) {
       case 'http':
-        return this.httpRequest(params, rpc);
+        return this.httpRequest(params);
       case 'ws.open':
         return this.openSocket();
       case 'ws.send':
@@ -189,8 +158,6 @@ export class WebviewRpc {
         return this.deliverable(params);
       case 'openPlanDoc':
         return this.planDoc(params);
-      case 'openWebUi':
-        return this.webUi(params);
       case 'trust.ask':
         return this.askTrust(params);
       case 'openFileRange':
@@ -200,17 +167,73 @@ export class WebviewRpc {
     }
   }
 
+  /** Frames the app-server pushes for one of this dispatcher's sockets. */
+  private onServerNote(note: { method: string; params: any }): void {
+    const params = (typeof note.params === 'object' && note.params !== null ? note.params : {}) as Record<string, unknown>;
+    const serverId = Number(params.socket);
+    if (!Number.isFinite(serverId)) return;
+    if (this.localIdOf(serverId) < 0 && note.method !== 'ws.ping') {
+      const held = this.pendingNotes.get(serverId) ?? [];
+      held.push({ method: note.method, params });
+      this.pendingNotes.set(serverId, held);
+      return;
+    }
+    this.routeServerNote(note.method, params);
+  }
+
+  private routeServerNote(method: string, params: Record<string, unknown>): void {
+    switch (method) {
+      case 'ws.frame': {
+        const local = this.localIdOf(Number(params.socket));
+        if (local < 0) return;
+        const buffered = this.sockets.get(local);
+        if (buffered) this.queueFrame(local, buffered, String(params.data ?? ''));
+        return;
+      }
+      case 'ws.state': {
+        const local = this.localIdOf(Number(params.socket));
+        if (local < 0) return;
+        const buffered = this.sockets.get(local);
+        if (!buffered) return;
+        if (params.up === true) {
+          buffered.up = true;
+          this.deps.post({ type: 'wsState', socket: local, up: true });
+          return;
+        }
+        buffered.up = false;
+        this.flush(local, buffered);
+        this.deps.post({
+          type: 'wsState',
+          socket: local,
+          up: false,
+          error: typeof params.error === 'string' ? params.error : undefined,
+        });
+        return;
+      }
+      case 'ws.ping': {
+        // Answer the ping so the app-server renews its 75s read deadline; the
+        // browser would have answered on the wire for us.
+        const serverId = Number(params.socket);
+        void this.deps.server().request('ws.pong', { socket: serverId }).catch(() => undefined);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  private localIdOf(serverId: number): number {
+    for (const [local, buffered] of this.sockets) if (buffered.serverId === serverId) return local;
+    return -1;
+  }
+
   /**
-   * The REST proxy. Every gateway call the webview can make lives under
-   * `/api/` — the axios instance's baseURL is `/api` and the fetch helpers
-   * write it literally — so the prefix check is what bounds where the bearer
-   * header travels: a path outside it is refused before anything dials, and
-   * the credentials go nowhere. The log carries the path without its query,
-   * an abort from an `rpcCancel` unwinds the fetch, and a gateway that never
-   * answers is cut off at `HTTP_TIMEOUT_MS` — the webview waits bounded, and
-   * its surfaces say the request failed instead of hanging.
+   * The REST proxy. Every webview call lives under `/api/` — the axios instance's
+   * baseURL is `/api` and the fetch helpers write it literally — so the prefix
+   * check bounds what crosses the boundary; a binary body travels base64 because
+   * JSON-RPC has no bytes of its own.
    */
-  private async httpRequest(params: unknown, rpc: number): Promise<unknown> {
+  private async httpRequest(params: unknown): Promise<unknown> {
     if (typeof params !== 'object' || params === null) throw new Error('http: params required');
     const request = params as {
       method?: unknown;
@@ -222,68 +245,68 @@ export class WebviewRpc {
     const verb = typeof request.method === 'string' ? request.method.toUpperCase() : '';
     const path = typeof request.path === 'string' ? request.path : '';
     if (!['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'PATCH'].includes(verb) || !path.startsWith('/api/')) {
-      throw new Error(`http: ${verb} ${path.split('?')[0]} is not a gateway path (expected /api/…)`);
+      throw new Error(`http: ${verb} ${path.split('?')[0]} is not an API path (expected /api/…)`);
     }
-    const abort = new AbortController();
-    this.pending.set(rpc, { abort });
-    const token = this.deps.token();
-    const res = await this.deps.fetchImpl(`${this.deps.origin}${path}`, {
+    let body: string | undefined;
+    let bodyBase64 = false;
+    if (request.body instanceof ArrayBuffer) {
+      body = Buffer.from(request.body).toString('base64');
+      bodyBase64 = true;
+    } else if (typeof request.body === 'string') {
+      body = request.body;
+    }
+    const reply = await this.deps.server().request<{
+      status: number;
+      statusText: string;
+      headers: Record<string, string>;
+      body: string;
+    }>('http', {
       method: verb,
-      headers: { ...clientHeaders(request.headers), ...(token ? { authorization: `Bearer ${token}` } : {}) },
-      body: request.body === undefined ? undefined : (request.body as string | ArrayBuffer),
-      // `any` covers both directions: an `rpcCancel` unwinds the fetch at
-      // once, and a gateway that never answers is cut off at the timeout.
-      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(this.deps.httpTimeoutMs ?? HTTP_TIMEOUT_MS)]),
+      path,
+      headers: clientHeaders(request.headers),
+      body,
+      binary: request.binary === true,
+      bodyBase64,
     });
     const headers: Record<string, string> = {};
-    res.headers.forEach((value, name) => {
-      if (RESPONSE_HEADER_ALLOWLIST.has(name.toLowerCase())) headers[name] = value;
-    });
-    this.deps.log(`webview rpc: ${verb} ${path.split('?')[0]} -> ${res.status}`);
-    const binary = request.binary === true;
-    return {
-      status: res.status,
-      statusText: res.statusText,
-      headers,
-      body: binary ? await res.arrayBuffer() : await res.text(),
-    };
+    for (const name of RESPONSE_HEADER_ALLOWLIST) {
+      const value = reply.headers[name];
+      if (value) headers[name] = value;
+    }
+    this.deps.log(`webview rpc: ${verb} ${path.split('?')[0]} -> ${reply.status}`);
+    if (request.binary === true) {
+      return {
+        status: reply.status,
+        statusText: reply.statusText,
+        headers,
+        body: base64ToArrayBuffer(String(reply.body ?? '')),
+      };
+    }
+    return { status: reply.status, statusText: reply.statusText, headers, body: String(reply.body ?? '') };
   }
 
-  /** One chat WebSocket, dialed here with the bearer header and no Origin —
-   *  the handshake the gateway accepts from a host client (see SessionSocket). */
-  private openSocket(): { socket: number } {
-    const id = ++this.socketCounter;
-    const token = this.deps.token();
-    const factory = this.deps.socketFactory ?? defaultSocketFactory;
-    const socket = factory(`${this.deps.origin.replace(/^http/, 'ws')}/ws/chat`, {
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-    });
-    const buffered: BufferedSocket = { socket, batch: [], flushScheduled: false, up: false };
-    this.sockets.set(id, buffered);
-    socket.on('message', (raw: unknown) => this.queueFrame(id, buffered, typeof raw === 'string' ? raw : String(raw)));
-    socket.on('open', () => {
-      buffered.up = true;
-      this.deps.post({ type: 'wsState', socket: id, up: true });
-    });
-    socket.on('close', () => {
-      buffered.up = false;
-      this.flush(id, buffered);
-      this.deps.post({ type: 'wsState', socket: id, up: false });
-    });
-    socket.on('error', (err: Error) => {
-      this.deps.log(`webview rpc socket ${id}: ${redact(err.message, this.deps.token())}`);
-    });
-    return { socket: id };
+  /** One chat socket carried by the app-server channel. */
+  private async openSocket(): Promise<{ socket: number }> {
+    const local = ++this.socketCounter;
+    const answer = await this.deps.server().request<{ socket: number }>('ws.open', undefined);
+    const buffered: BufferedSocket = { serverId: answer.socket, batch: [], flushScheduled: false, up: false };
+    this.sockets.set(local, buffered);
+    const held = this.pendingNotes.get(answer.socket) ?? [];
+    this.pendingNotes.delete(answer.socket);
+    for (const note of held) this.routeServerNote(note.method, note.params as Record<string, unknown>);
+    return { socket: local };
   }
 
-  private socketSend(params: unknown): void {
+  private async socketSend(params: unknown): Promise<void> {
     if (typeof params !== 'object' || params === null) throw new Error('ws.send: params required');
     const request = params as { socket?: unknown; data?: unknown };
     if (typeof request.data !== 'string') throw new Error('ws.send: string data required');
-    this.sockets.get(typeof request.socket === 'number' ? request.socket : -1)?.socket.send(request.data);
+    const buffered = this.sockets.get(typeof request.socket === 'number' ? request.socket : -1);
+    if (!buffered) return;
+    await this.deps.server().request('ws.send', { socket: buffered.serverId, data: request.data });
   }
 
-  private closeSocket(params: unknown): void {
+  private async closeSocket(params: unknown): Promise<void> {
     if (typeof params !== 'object' || params === null) return;
     const request = params as { socket?: unknown };
     const id = typeof request.socket === 'number' ? request.socket : -1;
@@ -291,11 +314,7 @@ export class WebviewRpc {
     if (!buffered) return;
     this.sockets.delete(id);
     this.flush(id, buffered);
-    try {
-      buffered.socket.close();
-    } catch {
-      // A socket that never opened has nothing to close.
-    }
+    await this.deps.server().request('ws.close', { socket: buffered.serverId }).catch(() => undefined);
   }
 
   /**
@@ -362,19 +381,6 @@ export class WebviewRpc {
   }
 
   /**
-   * A settings page the panel has no native surface for. Only a same-origin
-   * path is taken — the same rule the Web UI's own sign-in redirect enforces
-   * (`/`-prefixed, never `//`) — so the browser is never sent to another host
-   * with this install's token in the fragment.
-   */
-  private webUi(params: unknown): Promise<void> {
-    if (typeof params !== 'object' || params === null) throw new Error('openWebUi: params required');
-    const path = String((params as { path?: unknown }).path ?? '').trim();
-    if (!path.startsWith('/') || path.startsWith('//')) throw new Error('openWebUi: a same-origin path is required');
-    return this.deps.openWebUi(path);
-  }
-
-  /**
    * The trust question, in three branches. Branch one writes the record the
    * terminal writes and resolves even when that write fails — the prompt is an
    * added gate, not the mechanism. Branch two asks in a native modal with the
@@ -404,12 +410,7 @@ export class WebviewRpc {
       // A failure to record the decision still lets the send proceed: the
       // prompt is an added gate, not the mechanism (the web's confirmTrust
       // catches the same way).
-      this.deps.log(
-        `webview rpc: trust record failed, letting the send proceed: ${redact(
-          err instanceof Error ? err.message : String(err),
-          this.deps.token(),
-        )}`,
-      );
+      this.deps.log(`webview rpc: trust record failed, letting the send proceed: ${err instanceof Error ? err.message : String(err)}`);
     }
     return true;
   }
@@ -433,17 +434,16 @@ export class WebviewRpc {
     for (const [id, buffered] of [...this.sockets]) {
       this.sockets.delete(id);
       this.flush(id, buffered);
-      try {
-        buffered.socket.close();
-      } catch {
-        // A socket that never opened has nothing to close.
-      }
+      void this.deps.server().request('ws.close', { socket: buffered.serverId }).catch(() => undefined);
     }
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
   }
 }
 
-function defaultSocketFactory(url: string, headers: Record<string, string>): RpcSocket {
-  // No `origin` on the handshake: the gateway upgrades one that carries none,
-  // and authentication is the bearer header (SessionSocket dials the same way).
-  return new WebSocket(url, { headers }) as unknown as RpcSocket;
+function base64ToArrayBuffer(encoded: string): ArrayBuffer {
+  const binary = Buffer.from(encoded, 'base64');
+  return binary.buffer.slice(binary.byteOffset, binary.byteOffset + binary.byteLength) as ArrayBuffer;
 }
+
+

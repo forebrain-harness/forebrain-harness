@@ -4,12 +4,16 @@ import * as path from 'node:path';
 
 export type PanelState =
   | { kind: 'connecting' }
-  /** The host holds a gateway token; `session` names the conversation to open, if one was asked for. */
+  /** The app server answered and this window is using it; `session` names the conversation to open, if one was asked for. */
   | { kind: 'ready'; session?: string }
-  | { kind: 'unavailable'; reason: 'no-token' | 'gateway-unreachable' | 'error'; detail: string };
+  | { kind: 'unavailable'; reason: 'no-binary' | 'error'; detail: string };
 
-/** The commands the webview may ask the host to run. Anything else is ignored. */
-export const PANEL_COMMANDS = new Set(['forebrain.enterGatewayToken', 'forebrain.reconnect', 'forebrain.openWebUiInBrowser']);
+/**
+ * The commands the webview may ask the host to run. The connection-state
+ * document offers none today: a restart happens inside the host, bounded and
+ * automatic, so there is no button to press.
+ */
+export const PANEL_COMMANDS = new Set<string>();
 
 /**
  * What the host pushes when a view announces itself ready: the conversation a
@@ -46,8 +50,8 @@ export interface UriLike {
  * The native app's document: one built entry's index with its asset URLs
  * rewritten to webview URIs and a CSP that allows nothing but the webview's own
  * build. `entry` names the built html — `index` (the chat workbench) or
- * `sessions`. The token never enters this document: the app reaches the gateway
- * only through the host's RPC proxy.
+ * `sessions`. Nothing sensitive enters this document: the app reaches the app
+ * server only through the host's RPC proxy.
  */
 export function renderWebviewHtml(webview: WebviewLike, distRoot: UriLike, entry: string = 'index'): string {
   let index: string;
@@ -80,9 +84,9 @@ export function missingBuildHtml(): string {
 }
 
 /**
- * The connection-state document: what the panel shows while the host has no
- * gateway to proxy yet. It takes no token and loads no app — the buttons ask the
- * host to run a whitelisted command, and the host re-renders once it connects.
+ * The connection-state document: what the panel shows while this window has no
+ * app server to talk to yet. It carries nothing sensitive and loads no app;
+ * the host re-renders it once the child comes up.
  */
 export function renderPanelHtml(state: PanelState, nonce: string = randomBytes(32).toString('hex')): string {
   if (!SAFE_ID.test(nonce)) throw new Error('panel nonce must be 64 hex characters');
@@ -123,25 +127,12 @@ interface Copy {
   readonly buttons: readonly Button[];
 }
 
-const RECONNECT: Button = { label: 'Reconnect', command: 'forebrain.reconnect' };
-
 function copy(state: PanelState): Copy {
-  if (state.kind === 'connecting') return { headline: 'Connecting to Forebrain…', buttons: [] };
+  if (state.kind === 'connecting') return { headline: 'Starting Forebrain…', buttons: [] };
   if (state.kind === 'ready') return { headline: '', buttons: [] };
-  switch (state.reason) {
-    case 'no-token':
-      return {
-        headline: 'Forebrain needs the gateway token.',
-        buttons: [{ label: 'Enter gateway token', command: 'forebrain.enterGatewayToken' }, RECONNECT],
-      };
-    case 'gateway-unreachable':
-      return { headline: 'The Forebrain gateway is not answering.', buttons: [RECONNECT] };
-    case 'error':
-      return {
-        headline: 'Forebrain could not connect.',
-        buttons: [RECONNECT, { label: 'Open Web UI in browser', command: 'forebrain.openWebUiInBrowser' }],
-      };
-  }
+  // No buttons: the host restarts the app server itself, a bounded number of
+  // times, and nothing here tells the reader to start anything by hand.
+  return { headline: 'Forebrain could not start.', buttons: [] };
 }
 
 function statusBody(state: PanelState): string {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -429,7 +430,9 @@ func TestLogFixtureDayFollowsItsRecordInstant(t *testing.T) {
 		telemetry.Record{Time: fixture.at, Level: "WARN", Kind: "llm", Msg: "after midnight"},
 	)
 
-	recorder := fixture.get(t, "/api/logs", fixture.server.handleLogs)
+	from := at.Add(-6 * time.Minute).UTC().Format(time.RFC3339)
+	to := at.Add(6 * time.Minute).UTC().Format(time.RFC3339)
+	recorder := fixture.get(t, "/api/logs?from="+url.QueryEscape(from)+"&to="+url.QueryEscape(to), fixture.server.handleLogs)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	var body struct {
 		Records []struct {

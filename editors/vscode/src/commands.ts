@@ -4,9 +4,8 @@
 // Every decision lives elsewhere and is tested there: sessionTarget.ts picks the
 // conversation, promptBuilder.ts writes the text, deliverableGate.ts and
 // approvalText.ts guard the other two surfaces. This file only reads the
-// editor, asks the one question, and calls the gateway.
+// editor, asks the one question, and calls this window's app server.
 import * as vscode from 'vscode';
-import type { GatewayClient } from './gateway';
 import { buildFilePrompt, buildSelectionPrompt, diagnosticsOf } from './promptBuilder';
 import {
   newestSession,
@@ -35,13 +34,18 @@ interface SessionsAnswer {
   readonly records?: readonly { readonly id: string }[];
 }
 
+export interface HttpBackendLike {
+  getJson<T>(path: string): Promise<T>;
+  postJson<T>(path: string, body: unknown): Promise<T>;
+}
+
 export interface CommandDeps {
   /** `forebrain.lastTargetSession`: the conversation the last command sent into. */
   readonly workspaceState: vscode.Memento;
   readonly connected: () => boolean;
-  readonly token: () => string;
-  readonly client: () => Pick<GatewayClient, 'getJson' | 'postJson'>;
-  /** What the relay saw the Web UI read: the conversation the panel is showing. */
+  /** The REST surface of this window's app server. */
+  readonly http: () => HttpBackendLike;
+  /** What the panel last bound: the conversation it is showing. */
   readonly observedSession: () => string | undefined;
   readonly showSession: (id: string) => Promise<void>;
   /** Binds the host socket to the session when needed, then start_run; resolves with the run id. */
@@ -164,22 +168,20 @@ export class ForebrainCommands {
     }
   }
 
-  /** The newest conversation of the folder's project, when the gateway knows the project. */
+  /** The newest conversation of the folder's project, when the app server knows the project. */
   private async recent(folder: string): Promise<string | undefined> {
-    const projects = await this.deps
-      .client()
-      .getJson<ProjectsAnswer>('/api/v1/projects', this.deps.token());
+    const projects = await this.deps.http().getJson<ProjectsAnswer>('/api/v1/projects');
     const project = projectForFolder(projects.projects ?? [], folder);
     if (!project) return undefined;
     const sessions = await this.deps
-      .client()
-      .getJson<SessionsAnswer>(`/api/chat/sessions?project_id=${encodeURIComponent(project.id)}`, this.deps.token());
+      .http()
+      .getJson<SessionsAnswer>(`/api/chat/sessions?project_id=${encodeURIComponent(project.id)}`);
     return newestSession(sessions.records ?? []);
   }
 
   private async create(folder: string, uri: vscode.Uri): Promise<string> {
-    // No `source`: the gateway's whitelist holds only "" and "workshop".
-    const created = await this.deps.client().postJson<{ id: string }>('/api/chat/sessions', this.deps.token(), {
+    // No `source`: the chat-session-create whitelist holds only "" and "workshop".
+    const created = await this.deps.http().postJson<{ id: string }>('/api/chat/sessions', {
       title: sessionTitle(uri.path.split('/').pop() ?? uri.fsPath),
       folder,
     });

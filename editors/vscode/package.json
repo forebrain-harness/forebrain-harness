@@ -40,9 +40,6 @@
     },
     "commands": [
       { "command": "forebrain.openPanel", "title": "%command.openPanel%" },
-      { "command": "forebrain.enterGatewayToken", "title": "%command.enterGatewayToken%" },
-      { "command": "forebrain.openWebUiInBrowser", "title": "%command.openWebUiInBrowser%", "icon": "$(link-external)" },
-      { "command": "forebrain.reconnect", "title": "%command.reconnect%" },
       { "command": "forebrain.askAboutSelection", "title": "%command.askAboutSelection%", "icon": "$(comment-discussion)" },
       { "command": "forebrain.askAboutFile", "title": "%command.askAboutFile%", "icon": "$(comment-discussion)" },
       { "command": "forebrain.openDeliveredFile", "title": "%command.openDeliveredFile%" }
@@ -57,25 +54,14 @@
       ],
       "explorer/context": [
         { "when": "resourceScheme == file && !explorerResourceIsFolder", "command": "forebrain.askAboutFile", "group": "9_forebrain" }
-      ],
-      "view/title": [
-        { "when": "view == forebrain.chatSidebar || view == forebrain.chatSecondary", "command": "forebrain.openWebUiInBrowser", "group": "navigation@1" }
       ]
     },
     "configuration": {
       "title": "%config.title%",
       "properties": {
-        "forebrain.gatewayUrl": {
-          "type": "string", "default": "http://127.0.0.1:6060",
-          "description": "%config.gatewayUrl%"
-        },
         "forebrain.binaryPath": {
           "type": "string", "default": "",
           "description": "%config.binaryPath%"
-        },
-        "forebrain.autoStartGateway": {
-          "type": "boolean", "default": true,
-          "description": "%config.autoStartGateway%"
         },
         "forebrain.selectionTarget": {
           "type": "string", "enum": ["current", "always-new"], "default": "current",

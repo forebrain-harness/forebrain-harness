@@ -5,8 +5,7 @@ import { missingBuildHtml, readyFrameFor, renderPanelHtml, rewriteIndexHtml, typ
 const NONCE = 'f'.repeat(64);
 
 const UNAVAILABLE = [
-  { kind: 'unavailable', reason: 'no-token', detail: 'no token yet' },
-  { kind: 'unavailable', reason: 'gateway-unreachable', detail: 'nothing answered' },
+  { kind: 'unavailable', reason: 'no-binary', detail: 'no binary found' },
   { kind: 'unavailable', reason: 'error', detail: 'something broke' },
 ] as const satisfies readonly PanelState[];
 
@@ -39,17 +38,12 @@ test('a missing webview build is told, not thrown', () => {
   assert.match(missingBuildHtml(), /webview build is missing/);
 });
 
-test('an unavailable panel loads no app and offers exactly the commands of its reason', () => {
-  const expected: Record<string, string[]> = {
-    'no-token': ['forebrain.enterGatewayToken', 'forebrain.reconnect'],
-    'gateway-unreachable': ['forebrain.reconnect'],
-    error: ['forebrain.reconnect', 'forebrain.openWebUiInBrowser'],
-  };
+test('an unavailable panel loads no app and offers no command at all', () => {
   for (const state of UNAVAILABLE) {
     const html = renderPanelHtml(state, NONCE);
     assert.ok(!html.includes('<iframe'), `${state.reason} renders no frame`);
     assert.ok(!html.includes('frame-src'), `${state.reason} allows no frame source`);
-    assert.deepEqual(buttons(html), expected[state.reason], `${state.reason} offers its own commands`);
+    assert.deepEqual(buttons(html), [], `${state.reason} offers nothing to press`);
   }
 });
 
@@ -67,6 +61,9 @@ test('no state puts token material in the document, and one nonce signs both pla
     assert.ok(html.includes(`script-src 'nonce-${NONCE}'`), 'the CSP carries the nonce');
     assert.ok(html.includes(`<script nonce="${NONCE}">`), 'the script carries the same nonce');
     assert.equal(renderPanelHtml(state, NONCE), html, 'the same nonce renders the same document');
+    // Product boundary: the plugin never names another product or tells the
+    // reader to start one by hand.
+    assert.ok(!html.toLowerCase().includes('gateway'), `${state.kind} never mentions gateway`);
   }
 });
 

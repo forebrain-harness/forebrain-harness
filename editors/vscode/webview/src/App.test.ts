@@ -436,15 +436,15 @@ describe('the webview chat workbench — the faces it owed', () => {
     expect(wrapper.findComponent({ name: 'ThreadView' }).props('activeAgentId'), 'the thread marks the row as here').toBe('agent-1')
   })
 
-  it('sends a settings page to the host’s browser, not to a router that is not here', async () => {
+  it('offers no browser-backed settings page on this surface', async () => {
     routes.push(sessionRoute)
     const wrapper = mountApp()
     await settle()
     transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
     await settle()
 
-    // A failed turn draws the same error card the web draws; its log button is
-    // the settings page the panel has no native surface for.
+    // A failed turn draws the same error card the web draws, but its log entry
+    // has nowhere to go: there is no Web UI to hand it to.
     await wrapper.findComponent(ComposerBar).vm.$emit('send', { text: 'go' })
     await settle()
     const start = lastFrame<WsSendFrame>((frame) => frame.method === 'ws.send')
@@ -452,17 +452,15 @@ describe('the webview chat workbench — the faces it owed', () => {
     transport.onHostMessage({
       type: 'wsFrame',
       socket: 2,
-      frames: [JSON.stringify({ op: 'run_error', request_id: requestId, runId: 'r-1', error: '网关断了' })],
+      frames: [JSON.stringify({ op: 'run_error', request_id: requestId, runId: 'r-1', error: '连接断了' })],
     })
     await settle()
     await wrapper.get('[data-testid="run-error-logs"]').trigger('click')
     await settle()
 
-    const frame = lastFrame<{ type?: string; method?: string; params?: { path?: string } }>(
-      (f) => f.method === 'openWebUi',
-    )
-    expect(frame, 'the page goes to the host, not to a router').toBeTruthy()
-    expect(frame!.params!.path).toMatch(/^\/settings\?tab=logs&session=s-9&from=/)
+    const frame = lastFrame<{ type?: string; method?: string }>((f) => f.method === 'openWebUi')
+    expect(frame, 'nothing is sent to a browser surface that does not exist').toBeUndefined()
+    expect((transport as unknown as Record<string, unknown>).openWebUi, 'the seam is gone').toBeUndefined()
   })
 })
 

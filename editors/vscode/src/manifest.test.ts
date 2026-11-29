@@ -54,6 +54,28 @@ test('the extension activates on startup and declares the untrusted-workspace ca
   assert.equal(cap.supported, false, 'the extension stays off until the folder is trusted');
 });
 
+test('no gateway command, setting or menu entry survives; the binary path stays', () => {
+  const commands = (manifest.contributes.commands ?? []).map((c: { command: string }) => c.command);
+  for (const gone of ['forebrain.enterGatewayToken', 'forebrain.openWebUiInBrowser', 'forebrain.reconnect']) {
+    assert.ok(!commands.includes(gone), `${gone} is removed`);
+  }
+  assert.ok(commands.includes('forebrain.openPanel'), 'openPanel stays');
+
+  const properties = manifest.contributes.configuration.properties as Record<string, unknown>;
+  for (const gone of ['forebrain.gatewayUrl', 'forebrain.autoStartGateway']) {
+    assert.ok(!(gone in properties), `${gone} is removed`);
+  }
+  assert.ok('forebrain.binaryPath' in properties, 'the app-server binary path stays');
+  for (const key of Object.keys(properties)) {
+    assert.match(key, /^forebrain\./);
+  }
+
+  const menuCommands = JSON.stringify(manifest.contributes.menus ?? {});
+  for (const gone of ['openWebUiInBrowser', 'enterGatewayToken', 'reconnect']) {
+    assert.ok(!menuCommands.includes(gone), `no menu entry names ${gone}`);
+  }
+});
+
 test('the retired checklist tree and dev loading command are gone', () => {
   const all = Object.values(views).flat().map((v) => v.id);
   assert.ok(!all.includes('forebrain.checklist'), 'the independent checklist tree is removed');
