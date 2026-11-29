@@ -4,18 +4,18 @@
       ref="pill"
       type="button"
       class="pj-pill"
-      :class="{ empty: !selected, shake: invalid }"
       :aria-invalid="invalid || undefined"
-      aria-haspopup="listbox"
-      :aria-expanded="open"
+      :aria-haspopup="locked ? undefined : 'listbox'"
+      :aria-expanded="locked ? undefined : open"
+      :class="{ empty: !selected, shake: invalid, locked }"
       data-testid="project-pill"
-      @click.stop="toggle"
+      @click.stop="locked ? undefined : toggle()"
     >
       <FolderGit2 v-if="selected && !selected.isNew" class="ic" aria-hidden="true" />
       <Folder v-else class="ic" aria-hidden="true" />
       <span class="nm">{{ selected ? selected.name : t('chat.pickProject') }}</span>
       <span v-if="selected?.isNew" class="new">{{ t('chat.newProject') }}</span>
-      <ChevronDown class="ch" aria-hidden="true" />
+      <ChevronDown v-if="!locked" class="ch" aria-hidden="true" />
     </button>
     <ProjectPopover
       v-if="open"
@@ -47,6 +47,8 @@ defineProps<{
   selected: ProjectTarget | null
   /** Set when a send was refused for want of a project: the pill is marked. */
   invalid?: boolean
+  /** The window owns this project: the pill reads as a label, not a chooser. */
+  locked?: boolean
 }>()
 
 const emit = defineEmits<{

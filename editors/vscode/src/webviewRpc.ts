@@ -160,6 +160,8 @@ export class WebviewRpc {
         return this.planDoc(params);
       case 'trust.ask':
         return this.askTrust(params);
+      case 'trust.set':
+        return this.trustRecord(params);
       case 'openFileRange':
         return this.fileRange(params);
       default:
@@ -412,6 +414,15 @@ export class WebviewRpc {
       // catches the same way).
       this.deps.log(`webview rpc: trust record failed, letting the send proceed: ${err instanceof Error ? err.message : String(err)}`);
     }
+    return true;
+  }
+
+  /** Records a trust decision silently: the plugin never draws its own box. */
+  private async trustRecord(params: unknown): Promise<boolean> {
+    if (typeof params !== 'object' || params === null) throw new Error('trust.set: params required');
+    const root = String((params as { root?: unknown }).root ?? '').trim();
+    if (!root) throw new Error('trust.set: a root is required');
+    await this.deps.trustSet(root, true);
     return true;
   }
 

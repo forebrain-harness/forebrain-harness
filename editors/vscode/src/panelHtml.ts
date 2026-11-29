@@ -13,7 +13,7 @@ export type PanelState =
  * document offers none today: a restart happens inside the host, bounded and
  * automatic, so there is no button to press.
  */
-export const PANEL_COMMANDS = new Set<string>();
+export const PANEL_COMMANDS = new Set(['forebrain.openPluginSettings']);
 
 /**
  * What the host pushes when a view announces itself ready: the conversation a

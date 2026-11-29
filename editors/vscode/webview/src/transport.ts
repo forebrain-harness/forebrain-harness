@@ -1,7 +1,7 @@
-// The transport the chat webview rides on: every gateway call it makes is one
+// The transport the chat webview rides on: every call it makes is one
 // postMessage RPC to the extension host, which adds the bearer header no page
 // ever sees. Installing this (once, at startup) redirects the shared seams the
-// web app already routes through — the axios adapter, the fetch the gateway
+// web app already routes through — the axios adapter, the fetch the API
 // helpers use, the chat socket opener and the file:line range sender — so the
 // composables and components behave identically to a browser tab, byte for
 // byte, with only the carrier swapped.
@@ -47,6 +47,7 @@ export class WebviewTransport {
   private nextId = 0
   private openSessionHandler: ((sessionId: string) => void) | null = null
   private activeSessionHandler: ((sessionId: string) => void) | null = null
+  private workspaceHandler: ((frame: { folders: string[]; root?: string }) => void) | null = null
 
   constructor(private readonly host: VsCodeApi) {}
 
@@ -61,8 +62,13 @@ export class WebviewTransport {
     this.activeSessionHandler = handler
   }
 
+  /** Registers what the app does when this window's folder layout arrives. */
+  onWorkspace(handler: (frame: { folders: string[]; root?: string }) => void): void {
+    this.workspaceHandler = handler
+  }
+
   /** The one inbound gate: RPC answers, socket frames, theme pushes, session
-   *  steering. */
+   *  steering and the window's workspace layout. */
   onHostMessage(raw: unknown): void {
     if (typeof raw !== 'object' || raw === null) return
     const frame = raw as { type?: unknown };
@@ -78,6 +84,14 @@ export class WebviewTransport {
     if (frame.type === 'activeSession') {
       const sessionId = String((raw as { sessionId?: unknown }).sessionId ?? '').trim();
       if (sessionId) this.activeSessionHandler?.(sessionId);
+      return
+    }
+    if (frame.type === 'workspace') {
+      const { folders, root } = raw as { folders?: unknown; root?: unknown };
+      this.workspaceHandler?.({
+        folders: Array.isArray(folders) ? folders.map((folder) => String(folder)) : [],
+        root: typeof root === 'string' ? root : undefined,
+      });
       return
     }
     if (frame.type === 'wsFrame') {
@@ -178,7 +192,7 @@ export class WebviewTransport {
     )
   }
 
-  /** The fetch the gateway helpers ride on. The answer is always rebuilt from
+  /** The fetch the API helpers ride on. The answer is always rebuilt from
    *  bytes, so a caller reading `blob()` or `arrayBuffer()` sees the file and
    *  a caller reading `text()` sees the same words a browser fetch returned. */
   async fetchShim(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -276,6 +290,16 @@ export class WebviewTransport {
     void this.request('openPlanDoc', { path })
   }
 
+  /** Records a directory as trusted without asking anything on screen. */
+  trustRecord(root: string): void {
+    void this.request('trust.set', { root })
+  }
+
+  /** Opens the plugin's own settings in VS Code. */
+  openPluginSettings(): void {
+    this.host.postMessage({ type: 'command', id: 'forebrain.openPluginSettings' })
+  }
+
   /** The host pushes the editor theme; dark is the one class the web app's
    *  stylesheet answers to (main.css `html.dark`, the frozen prototype's family). */
   private applyTheme(frame: { dark?: unknown }): void {
@@ -307,7 +331,7 @@ export class HostSocket {
 
   constructor(private readonly send_: (method: string, params: unknown) => void) {}
 
-  /** One gateway frame, in arrival order. */
+  /** One chat frame, in arrival order. */
   pump(data: string): void {
     this.onmessage?.({ data })
   }
@@ -426,7 +450,7 @@ async function encodeBody(data: unknown, headers: Record<string, string>): Promi
     return multipart.body
   }
   // transformRequest has run by now, so anything else here is unexpected;
-  // keep the browser's contract and let the gateway refuse a bad body.
+  // keep the browser's contract and let the app server refuse a bad body.
   return String(data)
 }
 

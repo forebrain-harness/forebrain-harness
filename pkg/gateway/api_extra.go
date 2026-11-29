@@ -1537,6 +1537,12 @@ func (s *Server) handleChatSessionCreate(w http.ResponseWriter, r *http.Request)
 		}
 		root, err := state.ValidateProjectRoot(s.Home, folder)
 		if err != nil {
+			if errors.Is(err, state.ErrProjectRootMissing) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "session_directory_missing"})
+				return
+			}
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}

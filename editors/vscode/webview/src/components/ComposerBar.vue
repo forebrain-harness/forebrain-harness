@@ -40,6 +40,7 @@
               ref="pillRef"
               :projects="projects"
               :selected="target"
+              :locked="targetLocked"
               :invalid="pillInvalid"
               @select="(next: ProjectTarget) => emit('pick-target', next)"
               @browse="emit('browse-folder')"
@@ -189,6 +190,8 @@ const props = withDefaults(defineProps<{
   freshChat: boolean
   projects: ProjectRecord[]
   target: ProjectTarget | null
+  /** Locked to this window's folder: the pill names it and offers no chooser. */
+  targetLocked?: boolean
   pillInvalid: boolean
   runtimeStatus: RuntimeStatus
   /** The usage-limit continuation the composer's typing cancels. */

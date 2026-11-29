@@ -48,9 +48,17 @@
       </button>
     </header>
     <main class="wv-main">
+      <!-- A batch project on this surface: the task runs elsewhere, so there
+           is nothing to compose and no entry to offer. -->
+      <div v-if="batchGate" class="wv-empty" data-testid="chat-batch-gate">
+        <div>
+          <h3>{{ target?.name }}</h3>
+          <p>后台跑批项目：这里不能发起对话。</p>
+        </div>
+      </div>
       <!-- The new chat's own page: the same hero the prototype draws, with
            the project pill in the composer. -->
-      <div v-if="isFreshChat" class="wv-empty" data-testid="webview-empty-hero">
+      <div v-else-if="isFreshChat" class="wv-empty" data-testid="webview-empty-hero">
         <div>
           <span class="wv-empty-mark" aria-hidden="true"><Sparkles class="size-4" /></span>
           <h3>{{ t('chat.panelEmptyTitle') }}</h3>
@@ -105,7 +113,7 @@
       :on-open-plan="openPlanDoc"
     />
     <ComposerBar
-      v-show="!exitPlanPending"
+      v-show="!exitPlanPending && !batchGate"
       ref="composerRef"
       :session-id="sessionId"
       :mode="mode"
@@ -128,6 +136,7 @@
       :fresh-chat="isFreshChat"
       :projects="projects"
       :target="target"
+      :target-locked="targetLocked"
       :pill-invalid="pillInvalid"
       :runtime-status="runtimeStatus"
       :auto-continue="autoContinueForView('')"
@@ -364,7 +373,7 @@ import { agentRosterConversationTarget, useAgentRoster } from '@/composables/use
 import { type DocTab } from '@/composables/useDocTabs'
 import { getErrorMessage, forebrainApi, type AgentRosterRow, type ProjectRecord, type SessionModelOption, type SessionModelResponse, type WorkspaceScope } from '@/lib/api'
 import type { ArtifactView } from '@/lib/artifacts'
-import { targetFromFolder, targetFromProject, type ProjectTarget } from '@/lib/projectTarget'
+import { baseName, targetFromFolder, targetFromProject, type ProjectTarget } from '@/lib/projectTarget'
 import { lastSessionIdValue } from '@/composables/useLastSession'
 import { isAllowedAttachmentType, type PickedFile, type SubmittedAttachment } from '@/lib/composerSubmission'
 import type { BotOption } from '@/components/ForebrainPromptTextarea.vue'
@@ -399,7 +408,10 @@ provideSurfaceNavigation({
   openConversation: (sid) => {
     if (sid && sid !== sessionId.value) void switchToSession(sid)
   },
-  openSettingsPage: (_tab, _query) => {},
+  // The plugin's settings are its own; unsupported ones have no entry here.
+  openSettingsPage: () => {
+    transport.openPluginSettings()
+  },
 })
 
 // The workbench column and the machine's running roster — the same two
@@ -448,6 +460,8 @@ const projects = ref<ProjectRecord[]>([])
 const target = ref<ProjectTarget | null>(null)
 const pillInvalid = ref(false)
 const isFreshChat = computed(() => !sessionId.value && !messages.value.length && !isStreaming.value)
+/** A batch project's fresh chat takes no conversation: no composer, no CTAs. */
+const batchGate = computed(() => isFreshChat.value && target.value?.projectType === 'batch')
 
 const projectNameOfLast = computed(() => sessions.value[0]?.projectName ?? '')
 
@@ -481,15 +495,62 @@ async function loadProjects() {
   }
 }
 
-/** The pill preselects the last conversation's project, where the web's
- *  chat page starts a new chat too. */
+/** Roots compare equal regardless of trailing separators. */
+function sameRoot(a: string, b: string): boolean {
+  return a.trim().replace(/[\\/]+$/, '') === b.trim().replace(/[\\/]+$/, '') && a.trim() !== ''
+}
+
+/** The window's folder layout, pushed by the host when it resolves and whenever
+ *  folders change; a single folder or a multi-root file directory is the
+ *  conversation's project root. */
+const workspaceRoot = ref<string | undefined>(undefined)
+const targetLocked = computed(() => Boolean(workspaceRoot.value))
+
+/**
+ * Binds the pill to the window's root: an existing project locks it, an unseen
+ * single folder stays lazy, a multi-root directory is created eagerly. Any
+ * failure still leaves a target, because a locked window must always have one.
+ */
+async function bindWorkspaceTarget(folders: string[], root?: string): Promise<void> {
+  workspaceRoot.value = root
+  await loadProjects()
+  if (!root) return
+  const match = projects.value.find((project) => sameRoot(project.root, root))
+  if (match) {
+    target.value = targetFromProject(match)
+    pillInvalid.value = false
+    return
+  }
+  if (folders.length <= 1) {
+    target.value = targetFromFolder(root, undefined)
+    return
+  }
+  try {
+    const created = await forebrainApi.projectCreate({ name: baseName(root), root })
+    target.value = targetFromProject(created)
+  } catch (cause) {
+    const response = (cause as { response?: { status?: number; data?: { error?: string; project?: ProjectRecord } } }).response
+    if (response?.status === 409 && response.data?.error === 'project_root_taken' && response.data.project) {
+      target.value = targetFromProject(response.data.project)
+      return
+    }
+    target.value = targetFromFolder(root)
+  }
+}
+
+transport.onWorkspace(({ folders, root }) => {
+  void bindWorkspaceTarget(folders, root)
+})
+
+/** The pill preselects the last conversation's project only in a window with no
+ *  folder of its own, where the global chooser is the point. */
 onMounted(() => {
   void loadProjects()
   void fetchSessions()
   const lid = String(lastSessionIdValue() ?? '').trim()
-  if (!lid) return
+  if (!lid || workspaceRoot.value) return
   void forebrainApi.chatSession(lid).then((info) => {
-    if (!info.project) return
+    if (workspaceRoot.value || !info.project) return
     const match = projects.value.find((p) => p.id === info.project?.id)
     target.value = match
       ? targetFromProject(match)
@@ -532,20 +593,10 @@ function onComposerTyped() {
   dismissSuggestion()
 }
 
-// ---- the trust question, through the host's three branches ----
-/** Ask once whether a directory nobody has judged may be trusted — in the
- *  panel the question is the host's native modal with this app's words, and
- *  no dialog is drawn here. */
-async function askTrustViaHost(picked: ProjectTarget): Promise<boolean> {
-  return transport.askTrust(picked.root, {
-    title: t('chat.trustTitle'),
-    body: t('chat.trustBody'),
-    confirm: t('chat.trustConfirm'),
-    once: t('chat.trustOnce'),
-    cancel: t('common.cancel'),
-  })
-}
-
+// Trust is VS Code's own workspace-trust decision: the extension stays off in
+// an untrusted folder and asks nothing. A first send into a directory nobody
+// has judged still records the same silent trust the terminal writes, so the
+// engine's trust gate is satisfied without drawing any box of our own.
 async function ensureSessionForSend(): Promise<string | null> {
   if (sessionId.value) return sessionId.value
   const picked = target.value
@@ -555,8 +606,7 @@ async function ensureSessionForSend(): Promise<string | null> {
     return null
   }
   if (picked.trustLevel === 'unknown') {
-    const trusted = await askTrustViaHost(picked)
-    if (!trusted) return null
+    void transport.trustRecord(picked.root)
   }
   try {
     const created = await forebrainApi.chatSessionCreate({

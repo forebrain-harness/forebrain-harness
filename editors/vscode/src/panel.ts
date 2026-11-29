@@ -51,4 +51,9 @@ export class ChatPanel implements vscode.WebviewViewProvider {
     this.state = state;
     if (this.view) this.view.webview.html = this.html(this.view);
   }
+
+  /** Pushes one frame to the live view (the workspace layout), if it is up. */
+  post(message: unknown): void {
+    if (this.view) void this.view.webview.postMessage(message);
+  }
 }

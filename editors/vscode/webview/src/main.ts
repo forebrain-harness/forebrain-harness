@@ -1,5 +1,5 @@
 // The chat workbench's entry: locale from the editor's language, the
-// transport installed before anything can ask for the gateway, the app
+// transport installed before anything can ask the host for it, the app
 // mounted with the transport provided for the surfaces that steer sessions
 // or ask the trust question.
 import { createApp } from 'vue'

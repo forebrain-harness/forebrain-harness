@@ -332,6 +332,10 @@ var (
 	ErrProjectRootFilesystem = errors.New("root must not be the filesystem root")
 	ErrProjectRootIsHome     = errors.New("root must not be the forebrain home directory")
 	ErrProjectRootInsideHome = errors.New("root must not be inside the forebrain home directory")
+	// ErrProjectRootMissing is the one policy refusal a caller maps to a
+	// distinct answer: the folder the session would run in is gone. The other
+	// refusals stay generic, because no client can act on them differently.
+	ErrProjectRootMissing = errors.New("root directory does not exist")
 )
 
 // ValidateProjectRoot checks the bound directory is a real place a project can
@@ -361,7 +365,10 @@ func ValidateProjectRoot(home, candidate string) (string, error) {
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
-		return "", fmt.Errorf("root directory does not exist")
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrProjectRootMissing
+		}
+		return "", fmt.Errorf("root directory could not be read")
 	}
 	if !info.IsDir() {
 		return "", fmt.Errorf("root must be a directory")

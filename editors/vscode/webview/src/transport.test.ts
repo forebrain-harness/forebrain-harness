@@ -107,8 +107,8 @@ describe('the axios adapter', () => {
     const pending = forebrainApi.primaryAgents()
     await tick()
     const frame = lastRpc()
-    deliver({ type: 'rpc', rpc: frame.rpc, ok: false, error: 'the gateway did not answer' })
-    await expect(pending).rejects.toThrow('the gateway did not answer')
+    deliver({ type: 'rpc', rpc: frame.rpc, ok: false, error: '连接已断开' })
+    await expect(pending).rejects.toThrow('连接已断开')
   })
 })
 
@@ -154,7 +154,7 @@ describe('the fetch shim', () => {
 })
 
 describe('the attachment upload', () => {
-  it('encodes FormData as the multipart body the gateway parses today', async () => {
+  it('encodes FormData as the multipart body the app server parses', async () => {
     const pending = forebrainApi.filesUpload(new File(['hello world'], 'a.txt', { type: 'text/plain' }), 's-1')
     await tick()
     const frame = lastRpc()

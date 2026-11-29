@@ -1,5 +1,5 @@
 // The Sessions view's entry: same locale and transport rules as the chat
-// app — one acquireVsCodeApi, installed before anything asks the gateway.
+// app — one acquireVsCodeApi, installed before anything asks the host.
 import { createApp } from 'vue'
 import '@/assets/main.css'
 import 'vue-stream-markdown/index.css'

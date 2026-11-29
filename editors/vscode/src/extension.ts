@@ -3,6 +3,7 @@ import { ChatPanel } from './panel';
 import { readyFrameFor, type PanelState } from './panelHtml';
 import { readAppServerConfig } from './config';
 import { AppServerLink, httpBackend } from './appServer';
+import { workspaceRootOf } from './workspaceRoot';
 import { EMPTY_SESSION_STATE, reduceSessionMessage, reconcilePending, type SessionState } from './sessionState';
 import { SessionSocket, type ServerMessage } from './sessionSocket';
 import { StatusBar } from './statusBar';
@@ -154,6 +155,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     });
   };
 
+  /** The window's layout: the folders and the directory they run in. */
+  const workspaceFrame = (): { type: 'workspace'; folders: string[]; root?: string } => {
+    const folders = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
+    return { type: 'workspace', folders, root: workspaceRootOf({ folders, workspaceFile: vscode.workspace.workspaceFile?.fsPath }) };
+  };
+  const pushWorkspaceTo = (webview: vscode.Webview): void => {
+    void webview.postMessage(workspaceFrame());
+  };
+
   const setPanelState = (panelState: PanelState): void => {
     chatPanel.setState(panelState);
     sessionsPanel.setState(panelState);
@@ -225,6 +235,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     });
     context.subscriptions.push(themeSubscription);
     pushThemeTo(view.webview);
+    // The app binds its project pill to this window's layout before anything else.
+    pushWorkspaceTo(view.webview);
   };
 
   const chatPanel = new ChatPanel(distRoot, 'index', (view) => wireView(view, 'index'));
@@ -254,9 +266,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.registerWebviewViewProvider('forebrain.chatSecondary', chatPanel, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.registerWebviewViewProvider('forebrain.sessionsList', sessionsPanel, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.commands.registerCommand('forebrain.openPanel', focusChat),
+    // Opened from the connection-state document or the app: the plugin's own
+    // settings page in VS Code, never a browser surface.
+    vscode.commands.registerCommand('forebrain.openPluginSettings', () => {
+      void vscode.commands.executeCommand('workbench.action.openSettings', 'forebrain');
+    }),
     vscode.commands.registerCommand('forebrain.askAboutSelection', () => commands.askAboutSelection()),
     vscode.commands.registerCommand('forebrain.askAboutFile', (uri?: vscode.Uri) => commands.askAboutFile(uri)),
     vscode.commands.registerCommand('forebrain.openDeliveredFile', () => deliverables.openDeliveredFile()),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      // A folder added or removed changes the directory a conversation runs in;
+      // both views re-bind their pill from the same frame.
+      const frame = workspaceFrame();
+      chatPanel.post(frame);
+      sessionsPanel.post(frame);
+    }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration('forebrain.binaryPath')) return;
       // A different binary needs a fresh child; the old one may still be

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import App from './App.vue'
 import ComposerBar from './components/ComposerBar.vue'
+import ProjectPopover from '@/components/chat/ProjectPopover.vue'
 import { installWebviewTransport, TRANSPORT_KEY, type WebviewTransport } from './transport'
 import { setForebrainChatSocketTransport, setForebrainFetchTransport, setForebrainHttpAdapter } from '@/lib/api'
 import { useWorkbench } from '@/composables/useWorkbench'
@@ -19,7 +20,7 @@ interface WsOpenFrame { type: 'rpc'; rpc: number; method: 'ws.open' }
 interface WsSendFrame { type: 'rpc'; rpc: number; method: 'ws.send'; params: { socket: number; data: string } }
 interface AnyFrame { type?: string; rpc?: number; method?: string; params?: Record<string, unknown> }
 
-const routes: Array<{ prefix: string; status?: number; body?: unknown }> = []
+const routes: Array<{ prefix: string; status?: number; body?: unknown; method?: string }> = []
 let socketSeq = 0
 
 const fakeHost = {
@@ -30,7 +31,11 @@ const fakeHost = {
     if (frame.type === 'rpc' && frame.method === 'http') {
       const http = frame as HttpFrame
       const path = String(http.params?.path ?? '')
-      const hit = routes.slice().sort((a, b) => b.prefix.length - a.prefix.length).find((r) => path.startsWith(r.prefix))
+      const method = String(http.params?.method ?? 'GET')
+      const hit = routes
+        .filter((r) => (r.method ?? 'GET') === method)
+        .sort((a, b) => b.prefix.length - a.prefix.length)
+        .find((r) => path.startsWith(r.prefix))
       const status = hit ? (hit.status ?? 200) : 404
       const body = hit?.body ?? { error: 'no route' }
       queueMicrotask(() => {
@@ -174,7 +179,7 @@ describe('the webview chat workbench', () => {
     )
     void sendSocket
 
-    // The gateway refuses the turn: the run errors, the thread says so.
+    // The run fails: the run errors, the thread says so.
     transport.onHostMessage({
       type: 'wsFrame',
       socket: 2,
@@ -237,7 +242,7 @@ describe('the webview chat workbench', () => {
     await dialog.vm.$emit('confirm', { allowed: { codegraph: true }, alwaysAllow: true })
     await settle()
     const sent = lastFrame<HttpFrame>((frame) => frame.method === 'http' && String(frame.params?.path ?? '').includes('/servers/consent'))
-    expect(sent, 'the answer goes to the gateway').toBeTruthy()
+    expect(sent, 'the answer goes to the host').toBeTruthy()
     expect(sent!.params.method.toUpperCase()).toBe('POST')
   })
 
@@ -336,7 +341,7 @@ describe('the webview chat workbench — the faces it owed', () => {
     expect(wrapper.get('[data-testid="bench-tab-context"]').attributes('aria-selected'), 'it lands on the context').toBe('true')
   })
 
-  it('carries this conversation’s heartbeat in the header, read from the gateway', async () => {
+  it('carries this conversation’s heartbeat in the header, read from the app server', async () => {
     routes.push({
       prefix: '/api/heartbeats',
       body: { records: [{ sessionId: 's-9', intervalSeconds: 900, prompt: '看一眼进度', paused: false }] },
@@ -461,6 +466,97 @@ describe('the webview chat workbench — the faces it owed', () => {
     const frame = lastFrame<{ type?: string; method?: string }>((f) => f.method === 'openWebUi')
     expect(frame, 'nothing is sent to a browser surface that does not exist').toBeUndefined()
     expect((transport as unknown as Record<string, unknown>).openWebUi, 'the seam is gone').toBeUndefined()
+  })
+
+  it('locks the pill to the window root and offers no chooser', async () => {
+    routes.length = 0
+    routes.push(
+      { prefix: '/api/v1/projects', body: { projects: [{ id: 'p-1', name: 'Repo One', root: '/ws/repo', trustLevel: 'trusted' }] } },
+      { prefix: '/api/chat/sessions', body: { records: [], total: 0 } },
+    )
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'workspace', folders: ['/ws/repo'], root: '/ws/repo' })
+    await settle()
+
+    const pill = wrapper.get('[data-testid="project-pill"]')
+    expect(pill.text()).toContain('Repo One')
+    expect(pill.text()).not.toContain('选择项目')
+    await pill.trigger('click')
+    await settle()
+    expect(wrapper.findComponent(ProjectPopover).exists(), 'a locked window opens no chooser').toBe(false)
+  })
+
+  it('still names a target when creating the multi-root project fails', async () => {
+    routes.length = 0
+    routes.push(
+      { prefix: '/api/v1/projects', body: { projects: [] } },
+      { prefix: '/api/v1/projects', method: 'POST', status: 500, body: { error: 'boom' } },
+      { prefix: '/api/chat/sessions', body: { records: [], total: 0 } },
+    )
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({
+      type: 'workspace',
+      folders: ['/ws/team-dir/a', '/ws/team-dir/b'],
+      root: '/ws/team-dir',
+    })
+    await settle()
+
+    // locked ⇒ target：创建失败也要有一个名字可发。
+    expect(wrapper.get('[data-testid="project-pill"]').text()).toContain('team-dir')
+  })
+
+  it('gates only a fresh batch chat; an opened batch session keeps its composer', async () => {
+    routes.length = 0
+    routes.push(
+      {
+        prefix: '/api/v1/projects',
+        body: {
+          projects: [
+            { id: 'p-batch', name: '后台跑批', root: '/ws/batch', trustLevel: 'trusted', projectType: 'batch' },
+          ],
+        },
+      },
+      { prefix: '/api/chat/sessions/s-9/messages', body: [] },
+      {
+        prefix: '/api/chat/sessions/s-9',
+        body: { id: 's-9', title: '任务', project: { id: 'p-batch', name: '后台跑批', root: '/ws/batch', projectType: 'batch' } },
+      },
+      { prefix: '/api/chat/sessions', body: { records: [], total: 0 } },
+      { prefix: '/api/chat/model', body: { records: [], status: [] } },
+    )
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'workspace', folders: ['/ws/batch'], root: '/ws/batch' })
+    await settle()
+    expect(wrapper.find('[data-testid="chat-batch-gate"]').exists(), 'a fresh batch chat takes no conversation').toBe(true)
+    expect(wrapper.findComponent(ComposerBar).isVisible(), 'no composer behind the gate').toBe(false)
+
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+    expect(wrapper.find('[data-testid="chat-batch-gate"]').exists(), 'an opened batch conversation is not gated').toBe(false)
+    expect(wrapper.findComponent(ComposerBar).exists(), 'the opened conversation keeps its composer').toBe(true)
+  })
+
+  it('records trust silently instead of drawing its own box', async () => {
+    routes.length = 0
+    routes.push(
+      { prefix: '/api/v1/projects', body: { projects: [] } },
+      { prefix: '/api/chat/sessions', method: 'POST', body: { id: 's-new' } },
+      { prefix: '/api/chat/sessions/s-new/messages', body: [] },
+      { prefix: '/api/chat/model', body: { records: [], status: [] } },
+    )
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'workspace', folders: ['/ws/newdir'], root: '/ws/newdir' })
+    await settle()
+    await wrapper.findComponent(ComposerBar).vm.$emit('send', { text: 'hi' })
+    await settle()
+
+    const methods = fakeHost.posted.map((frame) => frame.method)
+    expect(methods, 'trust is recorded with the same silent call the terminal makes').toContain('trust.set')
+    expect(methods.includes('trust.ask'), 'the plugin never draws its own trust box').toBe(false)
   })
 })
 

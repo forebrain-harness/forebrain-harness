@@ -57,6 +57,25 @@ async function flush() {
 afterEach(() => setForebrainHttpAdapter(null))
 
 describe('the sessions view', () => {
+  // The scoping rule lives in the server's SQL (conversationsWhere keeps only
+  // ''/workshop sources and non-batch projects), so the plugin sends no source
+  // field and the view does no filtering of its own. This pins that boundary:
+  // whatever the endpoint returns is what is drawn — no dead client filter.
+  it('renders exactly what the conversations endpoint returns (no client-side source filter)', async () => {
+    const body = {
+      records: [
+        { id: 's-cron', title: '定时任务', updateTime: '2026-11-27T10:00:00Z', source: 'cron', projectName: 'p' },
+        { id: 's-ok', title: '评审', updateTime: '2026-11-27T11:00:00Z', source: '', projectName: 'p' },
+      ],
+      total: 2,
+    }
+    stubHttp([{ prefix: '/api/chat/sessions', queue: [{ body }] }])
+    const wrapper = mount(SessionsPanel)
+    await flush()
+    expect(wrapper.findAll('[data-testid="sessions-row"]')).toHaveLength(2)
+    expect(wrapper.text()).toContain('定时任务')
+  })
+
   it('lists the shared session store: title, project, time, and the row the chat has open', async () => {
     stubHttp([{ prefix: '/api/chat/sessions', queue: [{ body: listBody }] }])
     const wrapper = mount(SessionsPanel, { props: { activeSessionId: 's-1' } })
@@ -80,7 +99,7 @@ describe('the sessions view', () => {
   })
 
   it('says the load failed and gets back in through retry', async () => {
-    const paramLog = stubHttp([{ prefix: '/api/chat/sessions', queue: [{ status: 500, body: { error: 'gateway down' } }, { body: listBody }] }])
+    const paramLog = stubHttp([{ prefix: '/api/chat/sessions', queue: [{ status: 500, body: { error: '连接已断开' } }, { body: listBody }] }])
     const wrapper = mount(SessionsPanel, { props: {} })
     await flush()
     expect(wrapper.get('[data-testid="sessions-error"]').text()).toContain('会话加载失败')

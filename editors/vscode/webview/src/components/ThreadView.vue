@@ -4,7 +4,7 @@
        once the reader has scrolled away from it. -->
   <Conversation class="wv-thread" :aria-label="t('chat.threadAria')" data-testid="webview-thread">
     <ConversationContent class="wv-thread-col">
-    <!-- The history the gateway still owes: a quiet pulse, and its refusal
+    <!-- The history the app server still owes: a quiet pulse, and its refusal
          with the same way out the web gives — try again. -->
     <div v-if="historyLoading" class="wv-thread-pulse" data-testid="thread-history-loading" aria-label="…" />
 
@@ -225,7 +225,7 @@
       @focus-composer="emit('focus-composer')"
       @open-agent="(agentId: string) => emit('open-agent', agentId)"
     />
-    <!-- A send the gateway refused because the conversation runs somewhere
+    <!-- A send the engine refused because the conversation runs somewhere
          else: the thread says why, the words wait in the composer. -->
     <div v-if="busyNotice" class="forebrain-err-block" role="alert" data-testid="busy-notice">
       <CircleAlert class="size-3.5" aria-hidden="true" />
@@ -305,7 +305,7 @@ const props = defineProps<{
   scope: WorkspaceScope
   /** The refusal code when the conversation runs somewhere else; '' is none. */
   busyNotice?: string
-  /** This conversation's delivered files, as the gateway listed them. */
+  /** This conversation's delivered files, as the app server listed them. */
   sessionArtifacts: ArtifactView[]
   /** The live task bindings of the subagent calls on the line. */
   subagentCallTasks: ReadonlyMap<string, ReadonlyMap<number, SubagentCallTaskLive>>
