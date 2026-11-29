@@ -575,3 +575,52 @@ func TestHandOffPlanRecordsTheEffort(t *testing.T) {
 		t.Fatalf("legacy hand-off = %+v, want the row with no level", old.PlanHandOff)
 	}
 }
+
+// T12b/T43: plan ownership is the episode's set. Starting an episode
+// (agent -> plan) clears it; a stray enter_plan_mode inside plan mode
+// (plan -> plan) must not erase the set the conversation already wrote.
+func TestPlanOwnershipLifecycle(t *testing.T) {
+	home := t.TempDir()
+	sid := "sid-ownership"
+	plans := []string{"/proj/plans/001-foundation.md", "/proj/plans/002-storage.md"}
+
+	if err := Set(home, sid, State{Mode: ModeAgent, PlanFiles: plans}); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	entered, err := Switch(home, sid, ModePlan)
+	if err != nil {
+		t.Fatalf("Switch to plan: %v", err)
+	}
+	if len(entered.PlanFiles) != 0 {
+		t.Fatalf("agent->plan kept ownership: %v", entered.PlanFiles)
+	}
+
+	// The episode's own writes are recorded, then survive a plan -> plan switch.
+	if err := Set(home, sid, State{Mode: ModePlan, PlanFiles: plans}); err != nil {
+		t.Fatalf("Set ownership: %v", err)
+	}
+	again, err := Switch(home, sid, ModePlan)
+	if err != nil {
+		t.Fatalf("Switch plan->plan: %v", err)
+	}
+	if got := again.PlanFiles; !reflect.DeepEqual(got, plans) {
+		t.Fatalf("plan->plan PlanFiles=%v want %v", got, plans)
+	}
+	stored, err := Get(home, sid)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if !reflect.DeepEqual(stored.PlanFiles, plans) {
+		t.Fatalf("persisted PlanFiles=%v want %v", stored.PlanFiles, plans)
+	}
+
+	// Cleaning up a session removes the record that carried the ownership;
+	// the plan files themselves are project artifacts and stay on disk.
+	if err := RemoveSessionStateFiles(home, sid); err != nil {
+		t.Fatalf("RemoveSessionStateFiles: %v", err)
+	}
+	after, _ := Get(home, sid)
+	if len(after.PlanFiles) != 0 {
+		t.Fatalf("ownership survived session cleanup: %v", after.PlanFiles)
+	}
+}

@@ -466,7 +466,11 @@ func extractCodexPlans(parsed map[string]*parsedSession, opts *Options, progress
 				}
 				used[name] = threadID
 				body := strings.TrimRight(block, "\n") + "\n\n---\norigin: codex plan mode (thread " + threadID + ")\n"
-				outcome, record := writeExtractedPlan(workspace, projectKey, target, name, body, opts.DryRun)
+				projectRoot := ""
+				if cwd := strings.TrimSpace(session.Cwd); cwd != "" {
+					projectRoot = memory.ProjectRoot(cwd)
+				}
+				outcome, record := writeExtractedPlan(workspace, projectRoot, projectKey, target, name, body, opts.DryRun)
 				out = append(out, outcome)
 				records = append(records, record)
 			}
@@ -524,19 +528,26 @@ func threadIDSuffix(threadID string) string {
 
 // writeExtractedPlan writes one plan for whichever importer extracted it
 // (Claude's file copy and Codex's block extraction both land here): into the
-// conversation's own plan directory when sessionID names one, into the flat
-// directory writeExtractedPlan's callers used before per-conversation plans
-// when it does not. The same three-state idempotency as the file-copy
-// importer: identical → up-to-date, differing → diverged and left alone.
-// The returned record carries the destination and the sha256 of the body the
-// source would write, for the migration ledger to verify on a later run.
-func writeExtractedPlan(workspace, projectKey, sessionID, name, body string, dryRun bool) (PlanOutcome, ledgerPlanRecord) {
+// project's shared plans/ directory when projectRoot names a project, into
+// <workspace>/plans otherwise. The extracted name is kept as it is — no NNN
+// prefix is invented for imported history; the resolver sorts unnumbered files
+// after the numbered backlog. The same three-state idempotency as the
+// file-copy importer: identical → up-to-date, differing → diverged and left
+// alone.
+//
+// A written plan is recorded as the conversation's own, so the conversation it
+// was imported for resolves it as its plan instead of finding an empty set. The
+// returned record carries the destination and the sha256 of the body the source
+// would write, for the migration ledger to verify on a later run.
+func writeExtractedPlan(workspace, projectRoot, projectKey, sessionID, name, body string, dryRun bool) (PlanOutcome, ledgerPlanRecord) {
 	scope := "the unscoped plans root"
-	destDir := state.PlanDirForProject(workspace, projectKey)
+	destDir := state.PlanDir(projectRoot, workspace)
+	if projectRoot != "" {
+		scope = "the plans directory of " + projectRoot
+	}
 	if sessionID != "" {
-		destDir = state.PlanDirForSession(workspace, projectKey, sessionID)
-		if projectKey != "" {
-			scope = "project " + projectKey + ", conversation " + sessionID
+		if projectRoot != "" {
+			scope = "project " + projectRoot + ", conversation " + sessionID
 		} else {
 			scope = "conversation " + sessionID
 		}
@@ -545,8 +556,21 @@ func writeExtractedPlan(workspace, projectKey, sessionID, name, body string, dry
 	}
 	dest := filepath.Join(destDir, name+".md")
 	record := ledgerPlanRecord{Name: name, Path: dest, BodySha256: hashBytes([]byte(body))}
+	// The import is the conversation's own writing of this plan, whether it wrote
+	// the file now or found an identical one a sibling conversation already
+	// imported: either way the conversation resumes with the plan as its own. A
+	// failed ownership append leaves the plan on disk, so it is not turned into a
+	// failed import.
+	own := func() {
+		if sessionID != "" {
+			_ = state.RecordPlanOwnership(workspace, sessionID, dest)
+		}
+	}
 	if existing, err := os.ReadFile(dest); err == nil {
 		if planContentEqual(existing, []byte(body)) {
+			if !dryRun {
+				own()
+			}
 			return PlanOutcome{Name: name, ProjectKey: projectKey, SessionID: sessionID, Status: "up-to-date"}, record
 		}
 		return PlanOutcome{Name: name, ProjectKey: projectKey, SessionID: sessionID, Status: "diverged", Detail: "a plan with this name already differs in " + scope + "; not overwritten"}, record
@@ -560,6 +584,7 @@ func writeExtractedPlan(workspace, projectKey, sessionID, name, body string, dry
 	if err := os.WriteFile(dest, []byte(body), 0o600); err != nil {
 		return PlanOutcome{Name: name, ProjectKey: projectKey, SessionID: sessionID, Status: "skipped", Detail: err.Error()}, record
 	}
+	own()
 	return PlanOutcome{Name: name, ProjectKey: projectKey, SessionID: sessionID, Status: "installed", Detail: "written to " + scope}, record
 }
 

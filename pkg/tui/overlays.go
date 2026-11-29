@@ -2420,6 +2420,12 @@ func approvalShellCommand(req turn.ToolApprovalRequest) string {
 }
 
 func approvalPlanContent(o *approvalOverlay) string {
+	// The gate resolves the document by ownership and hands it over: for a plan
+	// set the file it names is the shared README index, and rendering that index
+	// instead of the phases would put the whole project's backlog on the card.
+	if text := strings.TrimSpace(o.req.PlanText); text != "" {
+		return text
+	}
 	planFile := approvalPlanFilePath(o.req)
 	if planFile == "" {
 		return ""

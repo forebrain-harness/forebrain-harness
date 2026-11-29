@@ -1578,7 +1578,7 @@ func (s *Server) runDetachedTurn(runCtx context.Context, t detachedTurn, runID s
 	if inputRT != nil {
 		agCtx = run.WithTurnInputRuntime(agCtx, inputRT)
 	}
-	agCtx = process.AgentContextForProject(agCtx, s.stateRoot(), sid, s.sessionProjectKey(agCtx, sid))
+	agCtx = process.AgentContextForProject(agCtx, s.stateRoot(), sid, s.sessionProjectKey(agCtx, sid), s.sessionProjectRoot(agCtx, sid))
 	agCtx = s.withDetachedGatewayApprovalHooks(agCtx, sid, runID)
 
 	outcome, err := s.Core.Submit(agCtx, turn.TurnRequest{

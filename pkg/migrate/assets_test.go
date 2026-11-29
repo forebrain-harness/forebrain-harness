@@ -385,13 +385,14 @@ func TestImportPlansAttribution(t *testing.T) {
 	if outcomes[1].ProjectKey != "" || outcomes[1].Status != "installed" || outcomes[1].SessionID != "" {
 		t.Fatalf("orphan = %+v", outcomes[1])
 	}
-	scoped := filepath.Join(state.PlanDirForSession(workspace, memory.ProjectKey(project), "cli-s-1"), "known-slug.md")
+	scoped := filepath.Join(state.PlanDir(project, workspace), "known-slug.md")
 	if body, err := os.ReadFile(scoped); err != nil || !strings.HasPrefix(string(body), "# scoped") {
 		t.Fatalf("scoped plan missing: %v", err)
 	}
-	// The imported conversation, once resumed, reads the plan as its own.
-	if plan, err := state.GetPlanForSession(workspace, memory.ProjectKey(project), "cli-s-1"); err != nil || !strings.HasPrefix(plan, "# scoped") {
-		t.Fatalf("GetPlanForSession(cli-s-1) = %q, %v", plan, err)
+	// The imported conversation, once resumed, reads the plan as its own: the
+	// import recorded the ownership, and the extracted name is kept as it is.
+	if plan := state.PlanSetForSession(project, workspace, "cli-s-1").Document(); !strings.HasPrefix(plan, "# scoped") {
+		t.Fatalf("plan set of cli-s-1 = %q", plan)
 	}
 	orphan := filepath.Join(workspace, "plans", "orphan-slug.md")
 	if _, err := os.Stat(orphan); err != nil {
@@ -437,22 +438,26 @@ func TestImportPlansCopiesIntoEveryConversationWithTheSlug(t *testing.T) {
 	if outcomes[0].SessionID != "cli-s-a" || outcomes[1].SessionID != "cli-s-b" {
 		t.Fatalf("session order = %q, %q; want cli-s-a, cli-s-b", outcomes[0].SessionID, outcomes[1].SessionID)
 	}
-	if outcomes[0].Status != "installed" || outcomes[1].Status != "installed" {
+	if outcomes[0].Status != "installed" || outcomes[1].Status != "up-to-date" {
 		t.Fatalf("outcomes = %+v", outcomes)
 	}
-	first, err := os.ReadFile(filepath.Join(state.PlanDirForSession(workspace, memory.ProjectKey(project), "cli-s-a"), "shared.md"))
+	// The plan files are shared, so the slug produces ONE file that both
+	// conversations own rather than a copy per conversation.
+	shared := filepath.Join(state.PlanDir(project, workspace), "shared.md")
+	body, err := os.ReadFile(shared)
 	if err != nil {
-		t.Fatalf("copy for cli-s-a missing: %v", err)
+		t.Fatalf("shared plan missing: %v", err)
 	}
-	second, err := os.ReadFile(filepath.Join(state.PlanDirForSession(workspace, memory.ProjectKey(project), "cli-s-b"), "shared.md"))
-	if err != nil {
-		t.Fatalf("copy for cli-s-b missing: %v", err)
+	if !strings.HasPrefix(string(body), "# Shared") {
+		t.Fatalf("shared plan body = %q", string(body))
 	}
-	if string(first) != string(second) {
-		t.Fatalf("copies differ: %q vs %q", first, second)
+	for _, conv := range []string{"cli-s-a", "cli-s-b"} {
+		if got := state.PlanSetForSession(project, workspace, conv).Document(); !strings.HasPrefix(got, "# Shared") {
+			t.Fatalf("conversation %s does not own the shared plan: %q", conv, got)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(state.PlanDirForProject(workspace, memory.ProjectKey(project)), "shared.md")); err == nil {
-		t.Fatal("shared.md must not land in the flat project plans directory")
+	if entries, err := os.ReadDir(state.PlanDir(project, workspace)); err != nil || len(entries) != 1 {
+		t.Fatalf("the shared plans directory must hold exactly one file: %v, %v", entries, err)
 	}
 
 	// Re-running is up-to-date for every copy, never a duplicate.
@@ -716,5 +721,39 @@ func TestImportProjectMCPReportsOnlyProjectsItWritesInto(t *testing.T) {
 	// is trust, not a missing .git.
 	if projects[0].Unloaded != "not trusted yet" {
 		t.Fatalf("unloaded = %q", projects[0].Unloaded)
+	}
+}
+
+// An imported plan is recorded as the conversation's own, so the conversation
+// resolves it as its plan instead of opening on an empty set — and re-running the
+// import does not turn that into a duplicate or lose the ownership.
+func TestImportedPlanBecomesTheConversationsOwnPlan(t *testing.T) {
+	workspace := t.TempDir()
+	project := t.TempDir()
+	data := &claudeData{
+		Projects: []claudeProject{{
+			Sessions: []claudeSession{{SessionID: "s-1", Slug: "onboarding", Cwd: project}},
+		}},
+		Plans: []claudePlan{{Name: "onboarding", Path: writePlanFile(t, "# Onboarding\n")}},
+	}
+	opts := &Options{AgentWorkspace: workspace, Now: fixedClock}
+	importPlans(data, opts, nil)
+
+	projectRoot := memory.ProjectRoot(project)
+	set := state.PlanSetForSession(projectRoot, workspace, "cli-s-1")
+	if !strings.HasPrefix(set.Document(), "# Onboarding") {
+		t.Fatalf("imported plan is not the conversation's own: %q", set.Document())
+	}
+	// The extracted name is kept: no NNN prefix is invented for imported history.
+	if got := filepath.Base(set.EntryPath()); got != "onboarding.md" {
+		t.Fatalf("imported plan name = %q, want the extracted name", got)
+	}
+
+	again := importPlans(data, opts, nil)
+	if len(again) != 1 || again[0].Status != "up-to-date" {
+		t.Fatalf("second import = %+v", again)
+	}
+	if got := state.PlanSetForSession(projectRoot, workspace, "cli-s-1"); !strings.HasPrefix(got.Document(), "# Onboarding") {
+		t.Fatalf("the second import lost the ownership: %q", got.Document())
 	}
 }

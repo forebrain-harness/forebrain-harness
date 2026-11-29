@@ -124,6 +124,7 @@ func (s *ChatSession) statusSource(cfg *appcfg.Root, sessionID string, side bool
 		AgentID:      strings.TrimSpace(r.AgentName),
 		StateRoot:    s.stateRoot(),
 		ProjectKey:   runnerProjectKey(r),
+		ProjectRoot:  runnerProjectRoot(r),
 		RunStore:     s.runSvc(),
 		Provider:     provider,
 		Model:        model,

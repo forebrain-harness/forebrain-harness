@@ -1115,10 +1115,13 @@ func HookTranscriptPathFromContext(ctx context.Context) string {
 // git”'s execution surfaces, a loaded skill”'s own files — is a question for the
 // user rather than a wall: see ProtectedWriteReason.
 func (s *State) GuardWrite(ctx context.Context, absPath string) error {
-	// Plan files live under the agent state root
-	// (~/.forebrain/workspace/plans/<project>/*.md), so they sit inside FOREBRAIN_HOME
-	// and beneath a ".forebrain" segment. The plan directory is an explicitly
-	// sanctioned writable region, so a plan write must survive both.
+	// Plan files live in the project's own plans/ directory (or, with no
+	// launch project, under the agent state root). That directory is an
+	// explicitly sanctioned writable region in plan mode, and everything else
+	// in the project stays refused until the plan is approved. The value comes
+	// from the wiring layer, which resolves a plans/ symlink back inside the
+	// project before allowing it here (state.PlanDir): this guard admits
+	// whatever it is handed, so it must be handed a path that stays inside.
 	planTarget := isSanctionedPlanWrite(ctx, absPath)
 	mode := strings.ToLower(strings.TrimSpace(ModeFromContext(ctx)))
 	if mode == "plan" && !planTarget {
@@ -1947,6 +1950,46 @@ func (s *State) ReadStateStore() ReadStateStore {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.readStateStore
+}
+
+// RecordPlanWrite records that this conversation authored absPath as a plan
+// file of its current planning episode. Approval, review and execution resolve
+// the conversation's plan set from that record, never from "the newest .md in
+// the directory": the project's plans/ directory is shared with the improve
+// skill's backlog and with every other conversation planning in the same
+// project.
+//
+// It records only a sanctioned plan write made in plan mode. Outside plan mode
+// the plan directory stays writable for one purpose — appending the
+// implementation record — and that edit must not promote a stray file into the
+// set. README.md is the shared index, never a phase. A state with no state root,
+// or a context with no conversation, records nothing: the write already landed,
+// so this must never fail the tool call.
+//
+// The mutex is held across state.RecordPlanOwnership because that helper is a
+// read-modify-write of the whole mode record; two concurrent subagent writes to
+// different phases would otherwise lose one of them from the set.
+func (s *State) RecordPlanWrite(ctx context.Context, absPath string) {
+	if s == nil || strings.TrimSpace(absPath) == "" {
+		return
+	}
+	if strings.ToLower(strings.TrimSpace(ModeFromContext(ctx))) != "plan" {
+		return
+	}
+	if !isSanctionedPlanWrite(ctx, absPath) {
+		return
+	}
+	sid := strings.TrimSpace(PlanSessionIDFromContext(ctx))
+	if sid == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stateRoot := strings.TrimSpace(s.processStateRoot)
+	if stateRoot == "" {
+		return
+	}
+	_ = state.RecordPlanOwnership(stateRoot, sid, absPath)
 }
 
 // recordFileChange reports one file-tool write to the recorder, stamped with

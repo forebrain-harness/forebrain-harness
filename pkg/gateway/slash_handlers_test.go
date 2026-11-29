@@ -284,7 +284,10 @@ func TestHandleStatusSlashUsesRuntimeStores(t *testing.T) {
 	// Main agent state lives under its workspace root, not raw home.
 	stateRoot := filepath.Join(home, "workspace")
 	require.NoError(t, state.Set(stateRoot, "s1", state.State{Mode: state.ModePlan, Phase: "draft"}))
-	require.NoError(t, state.SetPlanForSession(stateRoot, "", "s1", "1. do work"))
+	planPath := filepath.Join(state.PlanDir("", stateRoot), "001-work.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(planPath), 0o755))
+	require.NoError(t, os.WriteFile(planPath, []byte("1. do work"), 0o600))
+	require.NoError(t, state.RecordPlanOwnership(stateRoot, "s1", planPath))
 	require.NoError(t, state.Save(stateRoot, "s1", state.List{Items: []state.Item{
 		{ID: "1", Content: "todo", Status: state.StatusPending},
 	}}))

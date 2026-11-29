@@ -800,24 +800,23 @@ func (w *planModeLLM) Execute(ctx context.Context, msgs []llm.Message, tools []*
 	if w.office && st.Mode != state.ModePlan {
 		tools = withoutTool(tools, "exit_plan_mode")
 	}
-	projectKey := w.projectKey
-	if ctxProjectKey := tool.ProjectKeyFromContext(ctx); ctxProjectKey != "" {
-		projectKey = ctxProjectKey
-	}
 	if st.Mode != state.ModePlan {
-		return w.executeImplementationPhase(ctx, msgs, tools, projectKey, st)
+		return w.executeImplementationPhase(ctx, msgs, tools, st)
 	}
-	// Plans belong to the conversation (PlanSessionIDFromContext falls back to
-	// sid when no explicit conversation id is set), never to the agent session
-	// of a subagent: a worker inheriting plan mode writes into its parent
-	// conversation's directory so the parent's exit_plan_mode sees the plan.
+	// The plan directory and the plan files that are THIS conversation's are
+	// resolved together here: the directory is the project's shared plans/
+	// directory, and the ownership record — never "the newest .md in it" —
+	// decides what the current plan is. PlanSessionIDFromContext falls back to
+	// the agent session id, so a worker inheriting plan mode resolves its parent
+	// conversation's set and directory.
 	planSID := tool.PlanSessionIDFromContext(ctx)
-	planDir := state.PlanDirForSession(w.stateRoot, projectKey, planSID)
-	planFile := state.PlanPathForSession(w.stateRoot, projectKey, planSID)
-	planExists := false
-	if content, err := state.GetPlanForSession(w.stateRoot, projectKey, planSID); err == nil && strings.TrimSpace(content) != "" {
-		planExists = true
-	}
+	projectRoot := tool.ProjectRootFromContext(ctx)
+	planDir := state.PlanDir(projectRoot, w.stateRoot)
+	planSet := state.PlanSetForSession(projectRoot, w.stateRoot, planSID)
+	// The reminder names the most recently modified plan file the conversation
+	// authored; the approval and display surfaces read the whole set.
+	planFile := planSet.CurrentPath()
+	planExists := strings.TrimSpace(planSet.Document()) != ""
 	// Stateless throttle + kind, derived from the transcript-visible msgs.
 	// PlanTurnCount is deprecated for this decision: counting IsMeta
 	// plan-reminders and human turns directly from the message slice avoids
@@ -845,6 +844,7 @@ func (w *planModeLLM) Execute(ctx context.Context, msgs []llm.Message, tools []*
 	if w.office {
 		reminder = buildOfficePlanModeReminder(planDir, planFile, planExists, kind, isReentry, isSubagent)
 	}
+	reminder = appendPlanSetGuidance(reminder, kind, isSubagent, planSet)
 	reminder, insertAt := w.stableReminderForRun(ctx, msgs, reminder)
 	msgs = injectAndRecordPlanReminder(ctx, msgs, reminder, insertAt)
 	return w.inner.Execute(ctx, msgs, tools)
@@ -908,11 +908,12 @@ func planMessagePrefixHash(msgs []llm.Message) [sha256.Size]byte {
 // file exists, and that file does not yet carry state.ImplementationHeading.
 // Writing the implementation record is therefore what ends the reminders, which
 // is precisely the loop closing.
-func (w *planModeLLM) executeImplementationPhase(ctx context.Context, msgs []llm.Message, tools []*llm.Tool, projectKey string, st state.State) (*llm.Result, error) {
+func (w *planModeLLM) executeImplementationPhase(ctx context.Context, msgs []llm.Message, tools []*llm.Tool, st state.State) (*llm.Result, error) {
 	planSID := tool.PlanSessionIDFromContext(ctx)
-	planDir := state.PlanDirForSession(w.stateRoot, projectKey, planSID)
-	// The plan directory stays writable outside plan mode: it is the only path
-	// under the agent state root the implementation record may be written to.
+	projectRoot := tool.ProjectRootFromContext(ctx)
+	planDir := state.PlanDir(projectRoot, w.stateRoot)
+	// The plan directory stays writable outside plan mode: it is the path the
+	// implementation record is written back into once the work is done.
 	ctx = tool.WithAllowedPlanPath(ctx, planDir)
 	// PlanKeptOnly: the user kept the plan as the deliverable and nothing
 	// should nudge the model into carrying it out (always false for coding).
@@ -924,25 +925,47 @@ func (w *planModeLLM) executeImplementationPhase(ctx context.Context, msgs []llm
 	if tool.IsForkChildFromContext(ctx) || strings.TrimSpace(tool.SubagentTypeFromContext(ctx)) != "" {
 		return w.inner.Execute(ctx, msgs, tools)
 	}
-	content, err := state.GetPlanForSession(w.stateRoot, projectKey, planSID)
-	if err != nil || strings.TrimSpace(content) == "" || state.HasImplementationRecord(content) {
-		return w.inner.Execute(ctx, msgs, tools)
+	planSet := state.PlanSetForSession(projectRoot, w.stateRoot, planSID)
+	var target string
+	done, total := 0, 1
+	if planSet.IsSet() {
+		// A set advances one phase at a time: the next phase is the first one
+		// the conversation authored that does not yet carry its record, and a
+		// set whose every phase carries one has closed its loop.
+		next, phasesDone := firstUnfinishedPlanPhase(planSet)
+		if phasesDone == len(planSet.Phases) {
+			return w.inner.Execute(ctx, msgs, tools)
+		}
+		target, done, total = next, phasesDone, len(planSet.Phases)
+	} else {
+		content := planSet.Document()
+		if strings.TrimSpace(content) == "" || state.HasImplementationRecord(content) {
+			return w.inner.Execute(ctx, msgs, tools)
+		}
+		target = planSet.CurrentPath()
 	}
 	reminderCount, turnsSinceReminder := analyzeImplementationReminders(msgs)
 	if !(reminderCount == 0 || turnsSinceReminder >= planModeTurnsBetweenReminders) {
 		return w.inner.Execute(ctx, msgs, tools)
 	}
-	planFile := state.PlanPathForSession(w.stateRoot, projectKey, planSID)
-	reminder := buildPlanImplementationReminder(planFile, planModeKindForCount(reminderCount))
-	if w.office {
-		reminder = buildOfficePlanImplementationReminder(planFile, planModeKindForCount(reminderCount))
-	}
 	// A handed-off plan reminds with the tech-lead contract instead: the
 	// primary agent does not implement, it dispatches one executor subagent
 	// on the chosen row and reviews its work (owner 2026-11-10). Coding and
 	// office share it — the hand-off means the same thing in both.
-	if st.PlanHandOff != nil && strings.TrimSpace(st.PlanHandOff.Model) != "" {
-		reminder = buildPlanHandOffReminder(planFile, *st.PlanHandOff, planModeKindForCount(reminderCount))
+	handedOff := st.PlanHandOff != nil && strings.TrimSpace(st.PlanHandOff.Model) != ""
+	kind := planModeKindForCount(reminderCount)
+	var reminder string
+	switch {
+	case planSet.IsSet() && handedOff:
+		reminder = buildPlanSetHandOffReminder(planSet, *st.PlanHandOff, done, total, target, kind)
+	case planSet.IsSet():
+		reminder = buildPlanSetImplementationReminder(planSet, done, total, target, kind, w.office)
+	case handedOff:
+		reminder = buildPlanHandOffReminder(target, *st.PlanHandOff, kind)
+	case w.office:
+		reminder = buildOfficePlanImplementationReminder(target, kind)
+	default:
+		reminder = buildPlanImplementationReminder(target, kind)
 	}
 	reminder, insertAt := w.stableReminderForRun(ctx, msgs, reminder)
 	msgs = injectAndRecordPlanReminder(ctx, msgs, reminder, insertAt)
@@ -1019,6 +1042,104 @@ func buildPlanHandOffReminder(planFile string, h state.PlanHandOff, kind string)
 	display := llm.FormatProviderModel(h.Provider, h.Model)
 	ref := strings.TrimSpace(h.ModelID)
 	return planImplementationReminderMarker + " - read carefully.\n\n" + tool.HandOffPlanExecutionPrompt(planFile, display, ref, h.Effort)
+}
+
+// planSetContractSection is appended to the full plan-mode reminder (coding and
+// office alike) when the main agent is planning: it is where the shared plans/
+// directory, the NNN numbering, the README index and the plan-set contract are
+// stated. The caller appends it rather than a format constant carrying it, so
+// the four frozen office format constants and their golden file stay untouched.
+const planSetContractSection = `
+## Plans live in the project's plans/ directory
+
+- Plan files are written to <project>/plans/, the same directory and structure the improve skill uses: NNN-<slug>.md files with monotonic numbering and a shared README.md index. The rest of the project is read-only in plan mode.
+- Read plans/README.md and the existing NNN files first; continue numbering from the highest NNN + 1. Do not renumber or delete files you did not write.
+- One focused change is one NNN-<slug>.md file. Multi-stage work is a set: one self-contained NNN-<slug>.md per phase (001-, 002-, ... in execution order), each following the same plan template as a single plan - drift check, Status, Why, current-state excerpts, commands, scope, ordered steps with verification, test plan, done criteria, STOP conditions, maintenance.
+- Maintain README.md as the index: add a row per plan file with its title, dependencies and status (TODO / IN PROGRESS / DONE / BLOCKED / REJECTED), in execution order. Only README.md links to the plan files; plan files refer to each other in plain text.
+- Approval, review and execution cover the plan files this conversation wrote. The "current plan file" named above is the most recently modified file you authored; refine it or add phases - your set stays the plan under approval.`
+
+// planSetSparseNoteFormat is the one line a sparse reminder adds while the
+// conversation's episode is a set: the cadence-saving sparse text says nothing
+// about phases, and a set that stayed silent about them would have the model
+// treat its other phase files as somebody else's history.
+const planSetSparseNoteFormat = " Plan set active: %d files you authored in plans/, execution order by NNN - approval covers your whole set."
+
+// appendPlanSetGuidance adds the set guidance a subagent must not receive: a
+// worker does not own the plan, so telling it about the set would only pay for
+// text it cannot act on.
+func appendPlanSetGuidance(reminder, kind string, isSubagent bool, planSet state.PlanSet) string {
+	if isSubagent {
+		return reminder
+	}
+	if kind != "sparse" {
+		return reminder + planSetContractSection
+	}
+	if planSet.IsSet() {
+		return reminder + fmt.Sprintf(planSetSparseNoteFormat, len(planSet.Phases))
+	}
+	return reminder
+}
+
+// planSetImplementationSparseFormat is the sparse follow-through reminder for a
+// plan set: which phase is next, and how much of the set still owes its record.
+const planSetImplementationSparseFormat = planImplementationReminderMarker +
+	". Plan set: %d of %d phases carry their implementation record. Next phase: %s. Append the implementation record to it when its work is done."
+
+// planSetOfficeImplementationSparseFormat is the office wording of the same
+// reminder. It is its own name, aliasing the one template, because the four
+// office format constants are deliberately frozen (their golden file is a
+// prefix-stability guard) and office must not silently extend that frozen set.
+const planSetOfficeImplementationSparseFormat = planSetImplementationSparseFormat
+
+// planSetHandOffSparseFormat is the sparse follow-through reminder for a plan
+// set the user handed to another model: the phase whose executor is next, and
+// the verdict that closes it.
+const planSetHandOffSparseFormat = planImplementationReminderMarker +
+	". Plan set handed to %s: %d of %d phases carry their implementation record. Next phase: %s. Dispatch its executor, review, and record the verdict."
+
+// buildPlanSetImplementationReminder is the follow-through reminder for a plan
+// set the conversation executes itself. The full form carries the set contract,
+// which closes over every phase; the sparse form names the next phase.
+func buildPlanSetImplementationReminder(planSet state.PlanSet, done, total int, target, kind string, office bool) string {
+	if kind == "sparse" {
+		if office {
+			return fmt.Sprintf(planSetOfficeImplementationSparseFormat, done, total, target)
+		}
+		return fmt.Sprintf(planSetImplementationSparseFormat, done, total, target)
+	}
+	return planImplementationReminderMarker + "\n\n" + tool.ApprovedPlanSetExecutionPrompt(planSet.EntryPath(), planSet.PhasePaths())
+}
+
+// buildPlanSetHandOffReminder is buildPlanSetImplementationReminder for a plan
+// set handed to another model: the full form carries the tech-lead set contract.
+func buildPlanSetHandOffReminder(planSet state.PlanSet, h state.PlanHandOff, done, total int, target, kind string) string {
+	display := llm.FormatProviderModel(h.Provider, h.Model)
+	if kind == "sparse" {
+		return fmt.Sprintf(planSetHandOffSparseFormat, display, done, total, target)
+	}
+	ref := strings.TrimSpace(h.ModelID)
+	return planImplementationReminderMarker + "\n\n" + tool.HandOffPlanSetExecutionPrompt(planSet.EntryPath(), planSet.PhasePaths(), display, ref, h.Effort)
+}
+
+// firstUnfinishedPlanPhase reports the first phase of a set that does not carry
+// its implementation record, and how many do. A phase file that a previous round
+// already recorded is not asked for again.
+func firstUnfinishedPlanPhase(planSet state.PlanSet) (string, int) {
+	done := 0
+	target := ""
+	for _, phase := range planSet.Phases {
+		if state.HasImplementationRecord(phase.Markdown) {
+			done++
+			continue
+		}
+		if target == "" {
+			target = phase.Path
+		}
+	}
+	if target == "" {
+		target = planSet.EntryPath()
+	}
+	return target, done
 }
 
 // analyzePlanReminders inspects the LLM-bound message slice to derive the
@@ -1140,13 +1261,13 @@ Files directly in this directory are the ONLY project files you are allowed to e
 			)
 		}
 		return fmt.Sprintf(
-			"Plan mode active. Write/edit plan files only inside %s - project writes blocked; OS temp scratch ($TMPDIR, /tmp) is writable. No plan file yet: create a NEW <descriptive-name>.md file (do NOT use plan.md; write_file creates the directory if it does not exist yet - do not create it with shell). Call exit_plan_mode when plan ready.",
+			"Plan mode active. Write/edit plan files only inside %s - project writes blocked; OS temp scratch ($TMPDIR, /tmp) is writable. No plan file yet: create a NEW NNN-<slug>.md file continuing the highest NNN in plans/ + 1 (write_file creates the directory if it does not exist yet - do not create it with shell). Call exit_plan_mode when plan ready.",
 			planDir,
 		)
 	}
-	exists := "(no plan file exists yet - create a NEW <descriptive-name>.md file, e.g. 'add-auth-validation.md'. Do NOT name it plan.md. The directory may not exist yet: write_file creates the directory on the first plan file, so do not create it with shell)"
+	exists := "(no plan file exists yet - create a NEW NNN-<slug>.md file continuing the highest NNN in plans/ + 1, e.g. '001-add-auth-validation.md'. The directory may not exist yet: write_file creates the directory on the first plan file, so do not create it with shell)"
 	if planExists {
-		exists = fmt.Sprintf("(current plan file %s already has content - edit_file to refine it, or create a NEW .md file to start a fresh plan)", planFile)
+		exists = fmt.Sprintf("(current plan file %s is the most recently modified file you wrote this episode - edit_file to refine it, or create a NEW NNN-<slug>.md file to start a fresh plan)", planFile)
 	}
 	reentrySection := ""
 	if isReentry && planExists {
@@ -1175,11 +1296,11 @@ You are in plan mode. You MUST NOT make any edits to the codebase except to plan
 
 ## Plan files preserve history
 
-- Each plan is its own file with a human-readable, semantic name you choose based on the task (e.g. "add-s3-skill-sync.md", "fix-memory-leak.md", "refactor-auth-module.md").
-- You MUST choose a descriptive name that reflects the task. Do NOT use the generic name "plan.md" - it causes every new plan to overwrite the previous one and lose history.
-- When you start a substantially new or revised plan, CREATE A NEW <descriptive-name>.md file in the directory above. Do NOT overwrite an existing plan - historical plans are preserved.
-- To refine the current plan, edit_file it in place instead.
-- The most-recently-modified .md file is treated as the "current" plan - it is the one surfaced for approval, /plan show, and status. Producing a new plan makes it current; the previous one stays on disk.
+- Plans live in the project's plans/ directory, shared with the improve skill's backlog: NNN-<slug>.md files with monotonic numbering and a shared README.md index.
+- Continue numbering from the highest NNN already in plans/ + 1. Do not renumber, overwrite or delete files you did not write.
+- One focused change is one NNN-<slug>.md file. Multi-stage work is a set: one self-contained NNN-<slug>.md per phase, each following the same plan template.
+- To refine a plan you wrote this episode, edit_file it in place; a substantially new plan is a new NNN file.
+- The plan files this conversation wrote this episode are the set under approval - ownership, not the newest file in the shared directory, decides what approval, /plan show and status surface.
 
 ## Plan-mode workflow (Phase 1-5)
 
@@ -1189,7 +1310,7 @@ Phase 2 - Design: form an architectural approach. Identify files that will chang
 
 Phase 3 - Review: pressure-test the plan. Identify failure modes, missing tests, and unresolved decisions. For a non-trivial design, dispatch subagent_run subtype=plan for an independent cold-read critique of your draft, and fold its findings into the plan.
 
-Phase 4 - Final Plan: write the plan to a new (or the current) plan file. Use clear sections (Context, Approach, Files to change, Verification, Tasks).
+Phase 4 - Final Plan: write the plan to a new NNN-<slug>.md file in the project's plans/ directory (or refine the current one). Use clear sections (Context, Approach, Files to change, Verification, Tasks). For a plan set, add the README.md index row for each phase.
 
 Phase 5 - Exit: call exit_plan_mode when the plan is complete and ready for user approval.
 

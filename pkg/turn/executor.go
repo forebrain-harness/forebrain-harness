@@ -423,6 +423,10 @@ func execPlan(ctx Context, line string, toks []string) Result {
 	// mode belongs to the approval flow and the plan-mode hotkey.
 	desc := strings.TrimSpace(strings.TrimPrefix(line, toks[0]))
 	st, _ := state.Get(ctx.stateRoot(), ctx.SessionID)
+	// Read the plan BEFORE the switch: entering plan mode starts a fresh
+	// episode and clears this conversation's ownership, so a bare /plan in a
+	// conversation that has one would otherwise answer "no plan yet".
+	existing := state.PlanSetForSession(ctx.ProjectRoot, ctx.stateRoot(), ctx.SessionID).Document()
 	entered := false
 	if st.Mode != state.ModePlan {
 		_, _ = state.Switch(ctx.stateRoot(), ctx.SessionID, state.ModePlan)
@@ -438,14 +442,10 @@ func execPlan(ctx Context, line string, toks []string) Result {
 				Phase:       "plan",
 			}
 		}
-		p, err := state.GetPlanForSession(ctx.stateRoot(), ctx.projectKey(), ctx.SessionID)
-		if err != nil {
-			return Result{Handled: true, Reply: "Could not read the plan: " + err.Error()}
-		}
-		if strings.TrimSpace(p) == "" {
+		if strings.TrimSpace(existing) == "" {
 			return Result{Handled: true, Reply: "Plan mode is on and there is no plan yet; describe the task and Forebrain Harness will plan it."}
 		}
-		return Result{Handled: true, Reply: p}
+		return Result{Handled: true, Reply: existing}
 	}
 	return Result{
 		ShouldContinueRun: true,
@@ -1105,9 +1105,10 @@ func currentSessionTitle(ctx Context, sessionID string) string {
 
 func copySlashSessionState(ctx Context, sourceSessionID, targetSessionID string) error {
 	stateRoot := ctx.stateRoot()
-	// A fork starts with the plans its source had; each conversation then
-	// works in its own plan directory.
-	if err := state.CopySessionPlans(stateRoot, ctx.projectKey(), sourceSessionID, targetSessionID); err != nil {
+	// The plan files themselves are project artifacts already on disk; what a
+	// fork copies is the ownership, so the new conversation's approval, review
+	// and execution resolve the same set.
+	if err := state.CopySessionPlanOwnership(stateRoot, sourceSessionID, targetSessionID); err != nil {
 		return err
 	}
 	if todos, err := state.Load(stateRoot, sourceSessionID); err != nil {

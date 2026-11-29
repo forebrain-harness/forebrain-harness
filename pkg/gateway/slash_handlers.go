@@ -98,6 +98,7 @@ func (s *Server) HandleStatusSlash(sessionID, channel string, side bool) (string
 		AgentID:     strings.TrimSpace(r.AgentName),
 		StateRoot:   s.stateRoot(),
 		ProjectKey:  r.ProjectKey,
+		ProjectRoot: r.ProjectRoot,
 		RunStore:    s.RunRT,
 		ModelID:     sel.ModelID,
 		Provider:    sel.Provider,

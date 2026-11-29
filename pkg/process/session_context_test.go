@@ -533,7 +533,7 @@ func TestAgentContextDefaults(t *testing.T) {
 	}
 	// The plan directory is writable in every mode: after leaving plan mode the
 	// agent still has to record the plan's implementation status in it.
-	if want := state.PlanDirForSession(root, "", "default"); tool.AllowedPlanPathFromContext(ctx) != want {
+	if want := state.PlanDir("", root); tool.AllowedPlanPathFromContext(ctx) != want {
 		t.Fatalf("plan path=%q want=%q", tool.AllowedPlanPathFromContext(ctx), want)
 	}
 	if got := llm.PromptCacheKeyFromContext(ctx); got != "default" {
@@ -558,36 +558,37 @@ func TestAgentContextPlanMode(t *testing.T) {
 	if got := tool.ModeFromContext(ctx); got != string(state.ModePlan) {
 		t.Fatalf("mode=%q", got)
 	}
-	if got, want := tool.AllowedPlanPathFromContext(ctx), state.PlanDirForSession(home, "", "sid"); got != want {
+	if got, want := tool.AllowedPlanPathFromContext(ctx), state.PlanDir("", home); got != want {
 		t.Fatalf("plan path=%q want=%q", got, want)
 	}
 }
 
-// TestAgentContextPlanDirFollowsTheConversation pins the subagent rule: the
-// allowed plan directory follows the user-visible conversation, not the
-// subagent's worker session id — a worker inheriting plan mode writes into its
-// parent conversation's plan directory, where the parent's exit_plan_mode (and
-// only the parent's) resolves it. The segment is asserted literally so a
-// regression to project-scoped resolution (no session segment at all) fails
-// this test rather than collapsing both sides of an equality.
-func TestAgentContextPlanDirFollowsTheConversation(t *testing.T) {
-	root := t.TempDir()
+// TestAgentContextPlanDirIsTheProjectsPlansDirectory pins where plan mode may
+// write: the project's own plans/ directory, shared with the improve skill's
+// backlog, and <stateRoot>/plans for a conversation with no project. The
+// directory no longer follows the conversation — what follows the conversation
+// is ownership (state.PlanFiles), which is what keeps two conversations planning
+// in one project from resolving each other's plans.
+func TestAgentContextPlanDirIsTheProjectsPlansDirectory(t *testing.T) {
+	stateRoot := t.TempDir()
+	project := t.TempDir()
+
 	base := tool.WithConversationSessionID(context.Background(), "conv-1")
-	ctx := AgentContext(base, root, "worker-1")
-	got := tool.AllowedPlanPathFromContext(ctx)
-	if filepath.Base(got) != "conv-1" || filepath.Dir(got) != state.PlanDirForProject(root, "") {
-		t.Fatalf("plan path=%q, want the conversation's own directory %q (base conv-1)", got, state.PlanDirForSession(root, "", "conv-1"))
+	withProject := AgentContextForProject(base, stateRoot, "worker-1", "proj-key", project)
+	if got, want := tool.AllowedPlanPathFromContext(withProject), filepath.Join(project, "plans"); got != want {
+		t.Fatalf("plan path=%q want the project's plans directory %q", got, want)
 	}
-	if want := state.PlanDirForSession(root, "", "conv-1"); got != want {
-		t.Fatalf("plan path=%q want %q", got, want)
+
+	// Two conversations in one project share the writable directory; only the
+	// ownership record tells their plans apart.
+	other := AgentContextForProject(context.Background(), stateRoot, "conv-2", "proj-key", project)
+	if tool.AllowedPlanPathFromContext(other) != tool.AllowedPlanPathFromContext(withProject) {
+		t.Fatalf("two conversations resolved different plan directories in one project")
 	}
-	// Without a conversation id the session itself names the directory.
-	plain := AgentContext(context.Background(), root, "s2")
-	got = tool.AllowedPlanPathFromContext(plain)
-	if filepath.Base(got) != "s2" || filepath.Dir(got) != state.PlanDirForProject(root, "") {
-		t.Fatalf("plan path=%q, want the session's own directory (base s2)", got)
-	}
-	if want := state.PlanDirForSession(root, "", "s2"); got != want {
+
+	// No project: the one remaining state-area location.
+	noProject := AgentContext(context.Background(), stateRoot, "s2")
+	if got, want := tool.AllowedPlanPathFromContext(noProject), state.PlanDir("", stateRoot); got != want {
 		t.Fatalf("plan path=%q want %q", got, want)
 	}
 }
@@ -659,11 +660,11 @@ func TestAgentContextIsolatesTwoAgents(t *testing.T) {
 	}
 
 	// Plan paths are rooted in each agent's own state root.
-	wantMainPlan := state.PlanDirForSession(mainRoot, "", "sid")
+	wantMainPlan := state.PlanDir("", mainRoot)
 	if got := tool.AllowedPlanPathFromContext(mainCtx); got != wantMainPlan {
 		t.Fatalf("main plan path=%q want=%q", got, wantMainPlan)
 	}
-	wantReviewPlan := state.PlanDirForSession(reviewRoot, "", "sid")
+	wantReviewPlan := state.PlanDir("", reviewRoot)
 	if got := tool.AllowedPlanPathFromContext(reviewCtx); got != wantReviewPlan {
 		t.Fatalf("review plan path=%q want=%q", got, wantReviewPlan)
 	}

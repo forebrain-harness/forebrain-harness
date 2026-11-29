@@ -5444,7 +5444,7 @@ func exitPlanServer(t *testing.T, cfg *appcfg.Root) (*Server, *state.RunStore, *
 		Projects: projects,
 		Runner:   &run.Runner{Deps: (&run.Deps{}).WithConfig(cfg)},
 	}
-	require.NoError(t, state.SetPlanForSession(s.stateRoot(), s.sessionProjectKey(ctx, "s1"), "s1", "# Plan\n\n1. Ship it."))
+	seedGatewayPlan(t, s, ctx, "s1", "001-ship-it.md", "# Plan\n\n1. Ship it.\n")
 	return s, runs, actions, action.ID, "s1"
 }
 
@@ -6328,10 +6328,11 @@ func TestSessionPlanMarkdownReturnsOnlyThatSessionsPlan(t *testing.T) {
 	s := &Server{Home: home, Projects: projects}
 	key := s.sessionProjectKey(ctx, "s1")
 	require.Equal(t, state.ProjectKeyForRoot(project.Root), key)
-	require.NoError(t, state.SetPlanForSession(s.stateRoot(), key, "s1", "# Mine"))
+	mine := seedGatewayPlan(t, s, ctx, "s1", "001-mine.md", "# Mine\n")
 
-	// A second session's plan, written later: invisible to s1's plan-md.
-	other := state.PlanPathForSession(s.stateRoot(), key, "s2")
+	// A second session's plan in the SAME shared directory, written later:
+	// invisible to s1's plan-md.
+	other := filepath.Join(state.PlanDir(project.Root, s.stateRoot()), "999-theirs.md")
 	require.NoError(t, os.MkdirAll(filepath.Dir(other), 0o755))
 	require.NoError(t, os.WriteFile(other, []byte("# Theirs\n"), 0o600))
 	future := time.Now().Add(time.Hour)
@@ -6350,6 +6351,19 @@ func TestSessionPlanMarkdownReturnsOnlyThatSessionsPlan(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
 	require.Equal(t, "# Mine", body.Markdown)
+	_ = mine
+}
+
+// seedGatewayPlan writes one plan file into the session's project plans/
+// directory and records it as that conversation's own.
+func seedGatewayPlan(t *testing.T, s *Server, ctx context.Context, sid, name, content string) string {
+	t.Helper()
+	dir := state.PlanDir(s.sessionProjectRoot(ctx, sid), s.stateRoot())
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	path := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	require.NoError(t, state.RecordPlanOwnership(s.stateRoot(), sid, path))
+	return path
 }
 
 // A conversation that replans writes a new plan file each time, so its plan
@@ -6372,7 +6386,8 @@ func TestSessionPlansListsAConversationsHistory(t *testing.T) {
 	key := s.sessionProjectKey(ctx, "s1")
 	require.Equal(t, state.ProjectKeyForRoot(project.Root), key)
 
-	dir := state.PlanDirForSession(s.stateRoot(), key, "s1")
+	require.Equal(t, state.ProjectKeyForRoot(project.Root), key)
+	dir := state.PlanDir(project.Root, s.stateRoot())
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	t0 := time.Now().Add(-time.Hour).Truncate(time.Second)
 	for name, content := range map[string]string{"older.md": "# Older", "newer.md": "# Newer"} {
@@ -6408,11 +6423,11 @@ func TestSessionPlansListsAConversationsHistory(t *testing.T) {
 	require.Equal(t, "# Newer", newest.Markdown)
 	require.Equal(t, t0.Add(time.Minute).Unix(), newest.UpdatedAt)
 	require.False(t, filepath.IsAbs(newest.Path), "path must not be absolute: %q", newest.Path)
-	require.Equal(t, "plans/"+key+"/s1/newer.md", newest.Path)
+	require.Equal(t, "plans/newer.md", newest.Path, "the path is relative to the project the plans belong to")
 
 	require.Equal(t, "older.md", older.Name)
 	require.Equal(t, "# Older", older.Markdown)
-	require.Equal(t, "plans/"+key+"/s1/older.md", older.Path)
+	require.Equal(t, "plans/older.md", older.Path)
 }
 
 // A conversation's plans are its own: an id this agent has no session for is
@@ -11355,4 +11370,68 @@ func TestSubagentQueuedInputRecallHandsBackTheTypedLine(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return !run.SubagentRunning(s.Runner, "sid", "agent-1")
 	}, 5*time.Second, 20*time.Millisecond, "the held execution never ended")
+}
+
+// T36/T37: the two web plan surfaces carry THIS conversation's set — the phases
+// concatenated, never the shared README index — and the history browse lists the
+// shared directory under paths relative to the project the plans belong to.
+func TestSessionPlanSurfacesCarryTheOwnedSet(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	projects := state.NewProjectStore(db, "main")
+	project, err := projects.Create(ctx, state.CreateProjectInput{Name: "setmd", Root: t.TempDir()})
+	require.NoError(t, err)
+	require.NoError(t, state.NewSessionStore(db, "main").Ensure(ctx, "s1", "s1"))
+	require.NoError(t, projects.BindSession(ctx, "s1", project.ID))
+	s := &Server{Home: home, Projects: projects, Sessions: state.NewSessionStore(db, "main")}
+
+	dir := state.PlanDir(project.Root, s.stateRoot())
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	first := filepath.Join(dir, "001-foundation.md")
+	second := filepath.Join(dir, "002-rollout.md")
+	require.NoError(t, os.WriteFile(first, []byte("# 001\n\nFirst."), 0o600))
+	require.NoError(t, os.WriteFile(second, []byte("# 002\n\nSecond."), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Index\n\n- 001\n"), 0o600))
+	require.NoError(t, state.RecordPlanOwnership(s.stateRoot(), "s1", first))
+	require.NoError(t, state.RecordPlanOwnership(s.stateRoot(), "s1", second))
+
+	// plan-md: the phases, labelled, and never the index body.
+	mdReq := httptest.NewRequest(http.MethodGet, "/api/chat/sessions/s1/plan-md", nil)
+	mdReq = mdReq.WithContext(context.WithValue(mdReq.Context(), ParamsKey, Params{{Key: "id", Value: "s1"}}))
+	mdRec := httptest.NewRecorder()
+	s.handleSessionPlanMarkdown(mdRec, mdReq)
+	require.Equal(t, http.StatusOK, mdRec.Code)
+	var md struct {
+		Markdown string `json:"markdown"`
+	}
+	require.NoError(t, json.Unmarshal(mdRec.Body.Bytes(), &md))
+	require.Contains(t, md.Markdown, "**Plan file 1/2: 001-foundation.md**")
+	require.Contains(t, md.Markdown, "**Plan file 2/2: 002-rollout.md**")
+	require.NotContains(t, md.Markdown, "# Index")
+
+	// /plans: every file in the shared directory, each path relative to the
+	// project root.
+	listReq := httptest.NewRequest(http.MethodGet, "/api/chat/sessions/s1/plans", nil)
+	listReq = listReq.WithContext(context.WithValue(listReq.Context(), ParamsKey, Params{{Key: "id", Value: "s1"}}))
+	listRec := httptest.NewRecorder()
+	s.handleSessionPlans(listRec, listReq)
+	require.Equal(t, http.StatusOK, listRec.Code)
+	var list struct {
+		Plans []struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+		} `json:"plans"`
+	}
+	require.NoError(t, json.Unmarshal(listRec.Body.Bytes(), &list))
+	require.Len(t, list.Plans, 3)
+	byName := map[string]string{}
+	for _, p := range list.Plans {
+		byName[p.Name] = p.Path
+		require.False(t, filepath.IsAbs(p.Path), "path must not be absolute: %q", p.Path)
+	}
+	require.Equal(t, "plans/001-foundation.md", byName["001-foundation.md"])
+	require.Equal(t, "plans/README.md", byName["README.md"])
 }

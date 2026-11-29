@@ -3119,14 +3119,11 @@ func (s *Server) handleSessionPlanMarkdown(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	// Project- and session-scoped, like every other plan resolution: plans
-	// live per conversation, so plan-md returns the plan of exactly the
-	// session in the URL — never another conversation's newer file.
-	p, err := state.GetPlanForSession(s.stateRoot(), s.sessionProjectKey(r.Context(), sid), sid)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
+	// Resolved by ownership, like every other plan read: the plans/ directory
+	// is shared with the improve skill and with other conversations, so
+	// plan-md returns the document of exactly the session in the URL — never
+	// another writer's newer file.
+	p := state.PlanSetForSession(s.sessionProjectRoot(r.Context(), sid), s.stateRoot(), sid).Document()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"markdown": p})
 }
@@ -3159,14 +3156,14 @@ func (s *Server) handleSessionPlans(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	root := s.stateRoot()
-	plans, err := state.PlansForSession(root, s.sessionProjectKey(r.Context(), sid), sid)
+	plans, err := state.PlansForProject(s.sessionProjectRoot(r.Context(), sid), root)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	type planListRow struct {
 		Name string `json:"name"`
-		// Path is relative to the state root — "plans/<projectKey>/<session>/…",
+		// Path is relative to the session's project root — "plans/NNN-x.md",
 		// the same shape the workbench shows — so the user's home directory
 		// never reaches the browser.
 		Path      string `json:"path"`
@@ -3174,8 +3171,15 @@ func (s *Server) handleSessionPlans(w http.ResponseWriter, r *http.Request) {
 		Markdown  string `json:"markdown"`
 	}
 	rows := make([]planListRow, 0, len(plans))
+	// The browser sees a path relative to the project whose plans these are;
+	// a conversation with no project is relative to the state root, which is
+	// where its plans live.
+	base := strings.TrimSpace(s.sessionProjectRoot(r.Context(), sid))
+	if base == "" {
+		base = root
+	}
 	for _, p := range plans {
-		rel, _ := filepath.Rel(root, p.Path)
+		rel, _ := filepath.Rel(base, p.Path)
 		rows = append(rows, planListRow{
 			Name:      p.Name,
 			Path:      filepath.ToSlash(rel),
@@ -4613,13 +4617,12 @@ func (s *Server) handleSessionApprovalRequest(w http.ResponseWriter, r *http.Req
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	// The plan the gate is asking about, read from the path the shared gate
-	// resolved: the card has to show the document itself, not a pointer to it.
-	planText := ""
-	if path := strings.TrimSpace(req.PlanFilePath); path != "" {
-		if raw, readErr := os.ReadFile(path); readErr == nil {
-			planText = string(raw)
-		}
+	// The plan the gate is asking about, resolved by ownership from the same
+	// store the gate reads: the card shows the document itself — a set's phases
+	// concatenated — never a pointer to it, and never the shared README index.
+	planText := req.PlanText
+	if strings.TrimSpace(planText) == "" {
+		planText = state.PlanSetForSession(s.sessionProjectRoot(r.Context(), sid), s.stateRoot(), sid).Document()
 	}
 	models := make([]planReviewModelWire, 0, len(req.PlanReviewModels))
 	for _, option := range req.PlanReviewModels {
@@ -4880,11 +4883,11 @@ func (s *Server) handleActionPlanReview(w http.ResponseWriter, r *http.Request) 
 	// detached seams a resumed gateway run uses, so the reviewer's cards and
 	// gates reach every page watching the conversation.
 	detached := s.withDetachedGatewayApprovalHooks(
-		process.AgentContextForProject(context.Background(), s.stateRoot(), sid, s.sessionProjectKey(context.Background(), sid)), sid, runID,
+		process.AgentContextForProject(context.Background(), s.stateRoot(), sid, s.sessionProjectKey(context.Background(), sid), s.sessionProjectRoot(context.Background(), sid)), sid, runID,
 	)
 	review := turn.PlanReviewRun{
 		ActionID: id, Model: model, SessionID: sid, RunID: runID,
-		StateRoot: s.stateRoot(), ProjectKey: s.sessionProjectKey(context.Background(), sid),
+		StateRoot: s.stateRoot(), ProjectRoot: s.sessionProjectRoot(context.Background(), sid),
 		Again: again,
 		Reviewer: &process.PlanReviewer{
 			Runner: s.Runner, Model: model, Config: s.modelConfig(),
@@ -5271,7 +5274,7 @@ func (s *Server) resumeGatewayRun(actionID string, clearedContext bool) {
 	}
 	// Same wiring as every other surface; a hand-rolled variant here allowed
 	// writes to a plan directory other than the one the model is told to write.
-	ctx2 = process.AgentContextForProject(ctx2, s.stateRoot(), agentSessionID, s.sessionProjectKey(ctx2, agentSessionID))
+	ctx2 = process.AgentContextForProject(ctx2, s.stateRoot(), agentSessionID, s.sessionProjectKey(ctx2, agentSessionID), s.sessionProjectRoot(ctx2, agentSessionID))
 	ctx2 = s.withDetachedGatewayApprovalHooks(ctx2, sid, runID)
 	var streamed bool
 	ctx2 = s.withAnswerStream(ctx2, runID, sid, &streamed, &turn.StreamPartial{})

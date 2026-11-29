@@ -732,6 +732,19 @@ func TestPlanReviewsLiveOnTheConversation(t *testing.T) {
 	require.Equal(t, results, again)
 }
 
+// seedTurnPlan writes one plan file into the conversation's plans/ directory and
+// records it as its own: ownership, not the newest file in the directory, is what
+// approval resolves.
+func seedTurnPlan(t *testing.T, stateRoot, sessionID, name, content string) string {
+	t.Helper()
+	dir := state.PlanDir("", stateRoot)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	path := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	require.NoError(t, state.RecordPlanOwnership(stateRoot, sessionID, path))
+	return path
+}
+
 // A pending exit-plan request carries everything its card needs from the
 // shared layer: the plan file under the session's own scope, the models a
 // review may be handed to, and the reviews the conversation already holds.
@@ -750,7 +763,7 @@ func TestPendingExitPlanRequestCarriesPlanReviewsAndModels(t *testing.T) {
 	}))
 	appendPlanReviewed(t, runs, sessionID, action.ID, "rev-done", "done", "Verdict: rework.")
 	stateRoot := t.TempDir()
-	require.NoError(t, state.SetPlanForSession(stateRoot, "proj", sessionID, "# Plan\n\n1. Ship it."))
+	owned := seedTurnPlan(t, stateRoot, sessionID, "001-ship-it.md", "# Plan\n\n1. Ship it.")
 
 	gate := &PendingApprovalGate{
 		Runs: runs, Actions: actions,
@@ -765,7 +778,7 @@ func TestPendingExitPlanRequestCarriesPlanReviewsAndModels(t *testing.T) {
 	req, err := gate.Pending(ctx, sessionID)
 	require.NoError(t, err)
 	require.NotNil(t, req)
-	require.Equal(t, state.PlanPathForSession(stateRoot, "proj", sessionID), req.PlanFilePath)
+	require.Equal(t, owned, req.PlanFilePath)
 	require.Len(t, req.PlanReviewModels, 2)
 	require.True(t, req.PlanReviewModels[0].Current)
 	require.Len(t, req.PlanReviews, 1)
@@ -1237,7 +1250,7 @@ func TestConfiguredReviewerIsTheRowTheReviewRecords(t *testing.T) {
 	ctx := context.Background()
 	_, runs, sessionID := planReviewEventDB(t)
 	stateRoot := t.TempDir()
-	require.NoError(t, state.SetPlanForSession(stateRoot, "proj", sessionID, "# Plan"))
+	seedTurnPlan(t, stateRoot, sessionID, "001-plan.md", "# Plan")
 
 	options := PlanReviewModelOptions(planReviewerConfig(t, "row-ds"), "main", "row-gpt", "openai", "gpt-5.1")
 	require.Equal(t, []string{"row-ds"}, preferredOptionIDs(options))
@@ -1254,7 +1267,7 @@ func TestConfiguredReviewerIsTheRowTheReviewRecords(t *testing.T) {
 		// What a surface hands the review: the offer it opened on, projected
 		// into the request's model the way the TUI and the web both do.
 		Model:     Model{ID: opening.ID, Provider: opening.Provider, Model: opening.Model},
-		SessionID: sessionID, StateRoot: stateRoot, ProjectKey: "proj",
+		SessionID: sessionID, StateRoot: stateRoot,
 		Reviewer: &recordingReviewer{},
 		Publish: func(ctx context.Context, evt event.RunEvent) error {
 			events = append(events, evt)
@@ -1296,19 +1309,15 @@ func TestPendingExitPlanRequestResolvesOnlyItsOwnSessionPlan(t *testing.T) {
 	}))
 
 	stateRoot := t.TempDir()
-	require.NoError(t, state.SetPlanForSession(stateRoot, "proj", sessionID, "# Mine"))
+	mine := seedTurnPlan(t, stateRoot, sessionID, "001-mine.md", "# Mine")
 
-	// Two foreign plans, both newer than the session's own: another
-	// conversation's directory and the legacy flat project directory.
-	foreign := func(dir, name string) {
-		require.NoError(t, os.MkdirAll(dir, 0o755))
-		p := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(p, []byte("# Theirs\n"), 0o600))
-		future := time.Now().Add(time.Hour)
-		require.NoError(t, os.Chtimes(p, future, future))
-	}
-	foreign(state.PlanDirForSession(stateRoot, "proj", "another-session"), "theirs.md")
-	foreign(state.PlanDirForProject(stateRoot, "proj"), "legacy.md")
+	// A foreign plan in the SAME shared directory, written later: another
+	// conversation's file is never this conversation's plan.
+	theirs := filepath.Join(state.PlanDir("", stateRoot), "999-theirs.md")
+	require.NoError(t, os.WriteFile(theirs, []byte("# Theirs\n"), 0o600))
+	future := time.Now().Add(time.Hour)
+	require.NoError(t, os.Chtimes(theirs, future, future))
+	require.NoError(t, state.RecordPlanOwnership(stateRoot, "another-session", theirs))
 
 	gate := &PendingApprovalGate{
 		Runs: runs, Actions: actions,
@@ -1317,7 +1326,7 @@ func TestPendingExitPlanRequestResolvesOnlyItsOwnSessionPlan(t *testing.T) {
 	req, err := gate.Pending(ctx, sessionID)
 	require.NoError(t, err)
 	require.NotNil(t, req)
-	require.Equal(t, state.PlanPathForSession(stateRoot, "proj", sessionID), req.PlanFilePath)
+	require.Equal(t, mine, req.PlanFilePath)
 	body, err := os.ReadFile(req.PlanFilePath)
 	require.NoError(t, err)
 	require.Equal(t, "# Mine", strings.TrimSpace(string(body)))
@@ -1532,11 +1541,11 @@ func TestApprovalToolStepIDNamesTheGatedCall(t *testing.T) {
 func TestRunPlanReviewCarriesAClassifiedFailuresCode(t *testing.T) {
 	ctx := context.Background()
 	stateRoot := t.TempDir()
-	require.NoError(t, state.SetPlanForSession(stateRoot, "proj", "s1", "# Plan"))
+	seedTurnPlan(t, stateRoot, "s1", "001-plan.md", "# Plan")
 	var events []event.RunEvent
 	err := RunPlanReview(ctx, PlanReviewRun{
 		ActionID: "a1", Model: Model{Provider: "acme", Model: "text-only"},
-		SessionID: "s1", StateRoot: stateRoot, ProjectKey: "proj",
+		SessionID: "s1", StateRoot: stateRoot,
 		Reviewer: failingReviewer{err: codedReviewError{code: "model_not_configured"}},
 		Publish: func(_ context.Context, evt event.RunEvent) error {
 			events = append(events, evt)
@@ -1586,12 +1595,12 @@ func TestRunPlanReviewRecordsTheRowItRanOn(t *testing.T) {
 	ctx := context.Background()
 	_, runs, sessionID := planReviewEventDB(t)
 	stateRoot := t.TempDir()
-	require.NoError(t, state.SetPlanForSession(stateRoot, "proj", sessionID, "# Plan"))
+	seedTurnPlan(t, stateRoot, sessionID, "001-plan.md", "# Plan")
 
 	var events []event.RunEvent
 	require.NoError(t, RunPlanReview(ctx, PlanReviewRun{
 		ActionID: "act-row", Model: Model{ID: "row-2", Provider: "openai", Model: "gpt-4o"},
-		SessionID: sessionID, StateRoot: stateRoot, ProjectKey: "proj",
+		SessionID: sessionID, StateRoot: stateRoot,
 		Reviewer: &recordingReviewer{},
 		Publish: func(ctx context.Context, evt event.RunEvent) error {
 			events = append(events, evt)
@@ -1778,11 +1787,11 @@ func TestSameHandOffTreatsDifferentEffortsAsDifferent(t *testing.T) {
 func TestRunPlanReviewKeepsTheModelsEffort(t *testing.T) {
 	ctx := context.Background()
 	stateRoot := t.TempDir()
-	require.NoError(t, state.SetPlanForSession(stateRoot, "proj", "s1", "# Plan"))
+	seedTurnPlan(t, stateRoot, "s1", "001-plan.md", "# Plan")
 	reviewer := &modelRecordingReviewer{}
 	err := RunPlanReview(ctx, PlanReviewRun{
 		ActionID: "a-effort", Model: Model{ID: "row-2", Provider: "openai", Model: "gpt-4o", Effort: "xhigh"},
-		SessionID: "s1", StateRoot: stateRoot, ProjectKey: "proj",
+		SessionID: "s1", StateRoot: stateRoot,
 		Reviewer: reviewer,
 	})
 	require.NoError(t, err)
@@ -1966,12 +1975,12 @@ func (r *againRecordingReviewer) Review(_ context.Context, req Request) (PlanRev
 func TestRunPlanReviewAgainContinuesThePreviousReview(t *testing.T) {
 	ctx := context.Background()
 	stateRoot := t.TempDir()
-	require.NoError(t, state.SetPlanForSession(stateRoot, "proj", "s1", "# Plan\n\nbody"))
+	seedTurnPlan(t, stateRoot, "s1", "001-plan.md", "# Plan\n\nbody")
 	var events []event.RunEvent
 	reviewer := &againRecordingReviewer{}
 	err := RunPlanReview(ctx, PlanReviewRun{
 		ActionID: "a2", Model: Model{ID: "llm_row2", Provider: "deepseek", Model: "deepseek-v4-flash"},
-		SessionID: "s1", StateRoot: stateRoot, ProjectKey: "proj",
+		SessionID: "s1", StateRoot: stateRoot,
 		Reviewer: reviewer,
 		Again:    &PlanReviewAgain{ReviewID: "plan-review:r1", AgentID: "agent-r1", TaskID: "task-r1"},
 		Publish: func(_ context.Context, evt event.RunEvent) error {
@@ -2011,7 +2020,7 @@ func TestRunPlanReviewAgainContinuesThePreviousReview(t *testing.T) {
 func TestRunPlanReviewStopStillRecordsTheOutcome(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stateRoot := t.TempDir()
-	require.NoError(t, state.SetPlanForSession(stateRoot, "proj", "s1", "# Plan"))
+	seedTurnPlan(t, stateRoot, "s1", "001-plan.md", "# Plan")
 	var events []event.RunEvent
 	publish := func(pctx context.Context, evt event.RunEvent) error {
 		if err := pctx.Err(); err != nil {
@@ -2027,7 +2036,7 @@ func TestRunPlanReviewStopStillRecordsTheOutcome(t *testing.T) {
 	})
 	err := RunPlanReview(ctx, PlanReviewRun{
 		ActionID: "a1", Model: Model{Provider: "acme", Model: "text-only"},
-		SessionID: "s1", StateRoot: stateRoot, ProjectKey: "proj",
+		SessionID: "s1", StateRoot: stateRoot,
 		Reviewer: stoppingReviewer,
 		Publish:  publish,
 	})
@@ -2050,4 +2059,160 @@ type stoppingReviewerFunc func(context.Context, Request) (PlanReviewResult, erro
 
 func (f stoppingReviewerFunc) Review(ctx context.Context, req Request) (PlanReviewResult, error) {
 	return f(ctx, req)
+}
+
+// T30: the parked exit-plan approval names the file this conversation's episode
+// produced, resolved from the project root the gate injects — not the newest file
+// in the shared plans/ directory.
+func TestPendingExitPlanNamesTheOwnedPlanUnderTheProject(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	_, runs, sessionID := planReviewEventDB(t)
+	actions := &state.ActionService{DB: runs.DB}
+	run, err := runs.CreateRun(ctx, sessionID, "plan the work")
+	require.NoError(t, err)
+	action, err := actions.CreatePending(ctx, sessionID, "exit_plan_mode", map[string]any{"session_id": sessionID})
+	require.NoError(t, err)
+	require.NoError(t, runs.SetWaitingAction(ctx, run.ID, state.Wait{
+		RunID: run.ID, ActionID: action.ID, ToolName: "exit_plan_mode", ToolInputJSON: "{}",
+	}))
+
+	stateRoot := t.TempDir()
+	project := t.TempDir()
+	planDir := state.PlanDir(project, stateRoot)
+	require.NoError(t, os.MkdirAll(planDir, 0o755))
+	index := filepath.Join(planDir, "README.md")
+	phase1 := filepath.Join(planDir, "001-foundation.md")
+	require.NoError(t, os.WriteFile(index, []byte("# Index\n"), 0o600))
+	require.NoError(t, os.WriteFile(phase1, []byte("# 001\n"), 0o600))
+	require.NoError(t, state.RecordPlanOwnership(stateRoot, sessionID, phase1))
+	// Another writer's newer file in the same directory.
+	foreign := filepath.Join(planDir, "999-theirs.md")
+	require.NoError(t, os.WriteFile(foreign, []byte("# Theirs\n"), 0o600))
+	future := time.Now().Add(time.Hour)
+	require.NoError(t, os.Chtimes(foreign, future, future))
+
+	gate := &PendingApprovalGate{
+		Runs: runs, Actions: actions,
+		PlanScope:   func(context.Context, string) (string, string) { return stateRoot, "proj" },
+		ProjectRoot: func(context.Context, string) string { return project },
+	}
+	req, err := gate.Pending(ctx, sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, req)
+	// One owned phase is not a set: the approval names that phase.
+	require.Equal(t, phase1, req.PlanFilePath)
+	require.NotEqual(t, foreign, req.PlanFilePath)
+}
+
+// T31/T33: the review judges the conversation's own set — the phases
+// concatenated, with every file named so the reviewer reads them all — and an
+// episode that wrote nothing has nothing to review.
+func TestRunPlanReviewJudgesTheOwnedSet(t *testing.T) {
+	ctx := context.Background()
+	stateRoot := t.TempDir()
+	sessionID := "set-review"
+	dir := state.PlanDir("", stateRoot)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	first := filepath.Join(dir, "001-foundation.md")
+	second := filepath.Join(dir, "002-rollout.md")
+	require.NoError(t, os.WriteFile(first, []byte("# 001\n\nFirst."), 0o600))
+	require.NoError(t, os.WriteFile(second, []byte("# 002\n\nSecond."), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Index\n"), 0o600))
+	require.NoError(t, state.RecordPlanOwnership(stateRoot, sessionID, first))
+	require.NoError(t, state.RecordPlanOwnership(stateRoot, sessionID, second))
+
+	rec := &recordingReviewer{}
+	require.NoError(t, RunPlanReview(ctx, PlanReviewRun{
+		ActionID: "act-set", Model: Model{ID: "row-1", Provider: "openai", Model: "gpt-5.1"},
+		SessionID: sessionID, StateRoot: stateRoot,
+		Reviewer: rec,
+	}))
+	require.Contains(t, rec.plan, "**Plan file 1/2: 001-foundation.md**")
+	require.Contains(t, rec.plan, "**Plan file 2/2: 002-rollout.md**")
+	require.NotContains(t, rec.plan, "# Index", "the shared index is never the reviewed document")
+	require.Equal(t, filepath.Join(dir, "README.md"), rec.planPath, "a set's path is its index")
+
+	// Nothing owned: ErrNoPlan rather than a review of an empty document.
+	emptyRoot := t.TempDir()
+	err := RunPlanReview(ctx, PlanReviewRun{
+		ActionID: "act-empty", Model: Model{Provider: "openai", Model: "gpt-5.1"},
+		SessionID: "never-planned", StateRoot: emptyRoot,
+		Reviewer: &recordingReviewer{},
+	})
+	require.ErrorIs(t, err, ErrNoPlan)
+}
+
+// T46/T32: the review prompt states where the plan lives and, for a set, names
+// every phase before the document; the truncation notice still applies.
+func TestWritePlanSectionNamesTheProjectPlansDirectory(t *testing.T) {
+	single := BuildPrompt(Request{Plan: "# Plan\n\nBody.", PlanPath: "/proj/plans/001-auth.md"})
+	require.Contains(t, single, "The plan file is /proj/plans/001-auth.md: the conversation's own plan file in the project's plans/ directory, and the document the user is asked to approve.")
+	require.NotContains(t, single, "kept outside the project")
+
+	set := BuildPrompt(Request{
+		Plan:      "---\n\n**Plan file 1/2: 001-foundation.md**\n\n# 001\n\n---\n\n**Plan file 2/2: 002-rollout.md**\n\n# 002",
+		PlanPath:  "/proj/plans/README.md",
+		PlanPaths: []string{"/proj/plans/001-foundation.md", "/proj/plans/002-rollout.md"},
+	})
+	require.Contains(t, set, "The plan set's index is /proj/plans/README.md. Its phase files, in execution order:\n\n  /proj/plans/001-foundation.md\n  /proj/plans/002-rollout.md\n\nRead every file of the set with your read tools before you judge anything: the document below is the phases concatenated, and a review of the excerpt alone is not a review of the set.\n\n")
+	require.NotContains(t, set, "The plan file is ")
+
+	// The truncation notice is unchanged and still applies to a long set.
+	long := strings.Repeat("x", MaxPlanChars+100)
+	cut := BuildPrompt(Request{Plan: long, PlanPath: "/proj/plans/README.md", PlanPaths: []string{"/proj/plans/001.md", "/proj/plans/002.md"}})
+	require.Contains(t, cut, "only its first")
+	require.Contains(t, cut, "Read the whole file with your read tools")
+}
+
+// T34/T44: /plan reports the conversation's own set. The plan is read BEFORE the
+// agent -> plan switch, so a switch that starts a fresh episode (and clears the
+// ownership) can never turn an existing plan into "no plan yet" — and an episode
+// that wrote nothing still says so.
+func TestSlashPlanShowsThePlanItHadBeforeEnteringPlanMode(t *testing.T) {
+	seedPlanSet := func(t *testing.T, ctx Context) {
+		t.Helper()
+		stateRoot := ctx.stateRoot()
+		dir := state.PlanDir("", stateRoot)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		first := filepath.Join(dir, "001-foundation.md")
+		second := filepath.Join(dir, "002-rollout.md")
+		require.NoError(t, os.WriteFile(first, []byte("# 001\n\nFirst."), 0o600))
+		require.NoError(t, os.WriteFile(second, []byte("# 002\n\nSecond."), 0o600))
+		require.NoError(t, state.RecordPlanOwnership(stateRoot, ctx.SessionID, first))
+		require.NoError(t, state.RecordPlanOwnership(stateRoot, ctx.SessionID, second))
+	}
+
+	t.Run("already in plan mode", func(t *testing.T) {
+		f := newModelSelectionFixture(t, ModelSelectionState{})
+		require.NoError(t, state.Set(f.ctx.stateRoot(), f.ctx.SessionID, state.State{Mode: state.ModePlan, PrePlanMode: state.ModeAgent}))
+		seedPlanSet(t, f.ctx)
+		res := execPlan(f.ctx, "/plan", []string{"/plan"})
+		require.True(t, res.Handled)
+		require.False(t, res.ModeChanged)
+		require.Contains(t, res.Reply, "**Plan file 1/2: 001-foundation.md**")
+		require.Contains(t, res.Reply, "**Plan file 2/2: 002-rollout.md**")
+	})
+
+	t.Run("entering plan mode never reports no plan yet", func(t *testing.T) {
+		f := newModelSelectionFixture(t, ModelSelectionState{})
+		seedPlanSet(t, f.ctx)
+		res := execPlan(f.ctx, "/plan", []string{"/plan"})
+		require.True(t, res.Handled)
+		require.True(t, res.ModeChanged)
+		require.NotContains(t, res.Reply, "there is no plan yet")
+		// Entering starts a fresh episode: the earlier files are not its set.
+		stored, err := state.Get(f.ctx.stateRoot(), f.ctx.SessionID)
+		require.NoError(t, err)
+		require.Empty(t, stored.PlanFiles)
+	})
+
+	t.Run("nothing owned", func(t *testing.T) {
+		f := newModelSelectionFixture(t, ModelSelectionState{})
+		require.NoError(t, state.Set(f.ctx.stateRoot(), f.ctx.SessionID, state.State{Mode: state.ModePlan, PrePlanMode: state.ModeAgent}))
+		res := execPlan(f.ctx, "/plan", []string{"/plan"})
+		require.True(t, res.Handled)
+		require.Contains(t, res.Reply, "there is no plan yet")
+	})
 }

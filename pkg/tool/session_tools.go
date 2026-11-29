@@ -377,10 +377,11 @@ func NewPlanModeTools(st *State, stateRoot string) (enter, exit *llm.Tool, err e
 }
 
 func newEnterPlanModeTool(st *State, stateRoot string, projectKeys ...string) (*llm.Tool, error) {
-	projectKey := ""
-	if len(projectKeys) > 0 {
-		projectKey = strings.TrimSpace(projectKeys[0])
-	}
+	// The plan directory no longer depends on the project KEY: it is the
+	// session's project root's plans/ directory, and the root is taken from the
+	// execution context (WithProjectRoot), which is the one place the run path
+	// sets it. The variadic key stays for the registration signature.
+	_ = projectKeys
 	return llm.NewTool(
 		"enter_plan_mode",
 		enterPlanModeDescription,
@@ -426,30 +427,24 @@ func newEnterPlanModeTool(st *State, stateRoot string, projectKeys ...string) (*
 			if _, err := state.Switch(stateRoot, sid, state.ModePlan); err != nil {
 				return "", err
 			}
-			planSID := PlanSessionIDFromContext(ctx)
-			planDir := state.PlanDirForSession(stateRoot, projectKey, planSID)
+			projectRoot := ProjectRootFromContext(ctx)
+			planDir := state.PlanDir(projectRoot, stateRoot)
 			st.SetRuntimeSessionMode(ctx, sid, string(state.ModePlan), planDir)
-			// Check whether a plan file already exists so we can guide the LLM
-			// to create a NEW descriptive-named file instead of overwriting the
-			// generic plan.md fallback.
-			existingContent, _ := state.GetPlanForSession(stateRoot, projectKey, planSID)
-			planExists := strings.TrimSpace(existingContent) != ""
-			respPlanFile := ""
-			nextSteps := "Explore the codebase, design the approach, then create a NEW <descriptive-name>.md plan file inside plan_dir (choose a name based on the task, e.g. 'add-auth-validation.md'). Do NOT use the generic name plan.md - it overwrites previous plans and loses history. Then call exit_plan_mode."
-			if planExists {
-				respPlanFile = state.PlanPathForSession(stateRoot, projectKey, planSID)
-				if isReentry {
-					// Re-entering plan mode with an existing plan: guide the LLM
-					// to read and evaluate the existing plan first, then decide
-					// whether to continue refining it or start fresh.
-					nextSteps = "Re-entering plan mode. FIRST read the existing plan file (plan_file) to understand what was previously planned. Evaluate the user's current request against that plan: if it's a different task, overwrite the plan with a new one; if it's a continuation, refine the existing plan. Then call exit_plan_mode."
-				} else {
-					nextSteps = "Explore the codebase, design the approach, write the plan to a new .md file inside plan_dir (or edit plan_file), then call exit_plan_mode."
-				}
+			// An episode starts with no plan files of its own (Switch clears the
+			// ownership on agent -> plan), so there is never an existing plan to
+			// read here: the directory is shared with the improve skill and with
+			// other conversations, and none of what sits there is this
+			// conversation's current plan.
+			nextSteps := "Explore the codebase, design the approach, then create a NEW NNN-<slug>.md plan file inside plan_dir, continuing the highest NNN already in plans/ + 1 (choose a slug based on the task, e.g. '001-add-auth-validation.md'). Add its row to plans/README.md. Then call exit_plan_mode."
+			if isReentry {
+				// Re-entering plan mode starts a fresh planning episode: the
+				// earlier plans stay on disk and in the index, but they are not
+				// this episode's set unless the model edits one of them.
+				nextSteps = "Re-entering plan mode starts a fresh planning episode. Earlier plans stay in plans/ and its README.md index. Read them first if this continues earlier work; editing a plan file brings it into this episode's set, and a NEW NNN-<slug>.md file (highest NNN + 1) starts a fresh plan. Then call exit_plan_mode."
 			}
 			b, _ := json.Marshal(map[string]any{
 				"mode":       "plan",
-				"plan_file":  respPlanFile,
+				"plan_file":  "",
 				"reason":     strings.TrimSpace(in.Reason),
 				"next_steps": nextSteps,
 			})
@@ -569,6 +564,26 @@ func registerKeptPlanArtifact(ctx context.Context, rt *AgentToolRuntime, planFil
 	}, true
 }
 
+// planExecuteContractSection and planSelfReviewSection are the two halves of the
+// execution contract that an approved plan and an approved plan set share
+// verbatim: a set is executed and reviewed under exactly the rules a single plan
+// is, so these words exist once. planExecutionContractFormat and
+// planSetExecutionContractFormat splice them in; changing either section moves
+// both contracts, so both pinned renderings must be re-checked together.
+const planExecuteContractSection = `## Execute against the approved contract
+
+1. Run the plan's drift check first and compare load-bearing current-state excerpts with the live project. If the plan declares dependencies, confirm they are complete. Any load-bearing content mismatch, stale plan or missing dependency is a STOP that requires returning for reconciliation; no adaptation is allowed on that path.
+2. Follow the steps in order. Run every verification command and confirm its expected result before moving on. Touch only in-scope files or deliverables and preserve unrelated user work.
+3. Stop immediately and report when a plan STOP condition occurs, a required change falls out of scope, a load-bearing assumption is false, or verification still fails after a focused diagnosis and one justified retry. Do not hide a failure by weakening its test.
+4. Only a non-load-bearing detail that triggers no drift or STOP condition may be adapted, and only when intent, scope, public behavior and done criteria remain unchanged. Record the adaptation and its evidence; every other deviation returns for reconciliation instead of being patched locally.`
+
+const planSelfReviewSection = `## Review your own work before claiming completion
+
+- Re-run every done criterion; do not rely on an earlier step's success.
+- Inspect the complete change set and compare it with the scope. Any unjustified out-of-scope change fails review.
+- Read the actual changes and the new tests. Confirm they solve the stated problem, follow project conventions, and assert behavior that could regress rather than merely making a command pass.
+- Use independent verification when available and useful, but the primary agent remains responsible for the verdict. After two edit-and-review cycles without convergence, stop and report instead of patching indefinitely.`
+
 // planExecutionContractFormat is the one execution contract an approved plan
 // hands back to the primary agent: it arrives immediately in the exit_plan_mode
 // result and again as the recurring implementation reminder, so office
@@ -580,23 +595,10 @@ const planExecutionContractFormat = `You are the primary executor of an approved
 
 It remains writable in this mode; keep the original plan readable beside the implementation record.
 
-You own implementation and review in the current approved workspace. Do not create a separate executor, worktree, branch, commit, merge or push unless the user or approved plan explicitly requires it.
-
-## Execute against the approved contract
-
-1. Run the plan's drift check first and compare load-bearing current-state excerpts with the live project. If the plan declares dependencies, confirm they are complete. Any load-bearing content mismatch, stale plan or missing dependency is a STOP that requires returning for reconciliation; no adaptation is allowed on that path.
-2. Follow the steps in order. Run every verification command and confirm its expected result before moving on. Touch only in-scope files or deliverables and preserve unrelated user work.
-3. Stop immediately and report when a plan STOP condition occurs, a required change falls out of scope, a load-bearing assumption is false, or verification still fails after a focused diagnosis and one justified retry. Do not hide a failure by weakening its test.
-4. Only a non-load-bearing detail that triggers no drift or STOP condition may be adapted, and only when intent, scope, public behavior and done criteria remain unchanged. Record the adaptation and its evidence; every other deviation returns for reconciliation instead of being patched locally.
-
-## Review your own work before claiming completion
-
-- Re-run every done criterion; do not rely on an earlier step's success.
-- Inspect the complete change set and compare it with the scope. Any unjustified out-of-scope change fails review.
-- Read the actual changes and the new tests. Confirm they solve the stated problem, follow project conventions, and assert behavior that could regress rather than merely making a command pass.
-- Use independent verification when available and useful, but the primary agent remains responsible for the verdict. After two edit-and-review cycles without convergence, stop and report instead of patching indefinitely.
-
-## Close the plan loop
+You own implementation and review in the current approved workspace. Do not create a separate executor, worktree, branch, commit, merge or push unless the user or approved plan explicitly requires it.` +
+	"\n\n" + planExecuteContractSection +
+	"\n\n" + planSelfReviewSection +
+	"\n\n" + `## Close the plan loop
 
 Before the final answer, mark each plan task done, partially done or not done and append exactly the heading %s. Record what landed and where, every deviation and why, anything not done, and each verification result. Update a backlog index only when the plan's own workflow assigns that status update to the executor.
 
@@ -615,49 +617,76 @@ func ApprovedPlanExecutionPrompt(planFile string) string {
 	return fmt.Sprintf(planExecutionContractFormat, planFile, state.ImplementationHeading)
 }
 
-// planHandOffContractFormat is the contract a handed-off plan runs under,
-// written after the improve skill's execute variant (owner 2026-11-10): the
-// primary agent stays as the tech lead, one executor subagent does the work
-// on the chosen model in its own git worktree, and the verdict is the tech
-// lead's own review. It is the twin of planExecutionContractFormat above and
-// must move with it when either changes. The placeholders are the plan file
-// path (%[1]s), the model's display name (%[2]s, used twice), the model-and-
-// level argument clause passed to subagent_run (%[3]s: always the configured
-// row id, plus reasoning_effort when the approval named one) and
-// state.ImplementationHeading (%[4]s).
-const planHandOffContractFormat = `You are the tech lead for an approved plan. The user handed its implementation to another model, %[2]s. The plan file is:
+// planSetExecutionContractFormat is planExecutionContractFormat for a set: the
+// same contract, closed over every phase. The placeholders are the index path
+// (%[1]s), the phase paths in execution order (%[2]s, one two-space-indented
+// path per line) and state.ImplementationHeading (%[3]s).
+const planSetExecutionContractFormat = `You are the primary executor of an approved plan set. The index is:
 
   %[1]s
 
-It remains writable in this mode; keep the original plan readable beside the implementation record.
+The phase files, in execution order:
 
-You do not implement the plan yourself. One executor subagent does, on %[2]s, in its own git worktree. You dispatch it, review its work the way a tech lead reviews a pull request against its spec, and give the verdict. Never merge, push, rebase or commit on the user's current branch, and never remove the executor's worktree or branch: merging is the user's decision.
+%[2]s
 
-## Before you dispatch
+They remain writable in this mode; keep each original plan readable beside its implementation record.
+
+You own implementation and review in the current approved workspace. Do not create a separate executor, worktree, branch, commit, merge or push unless the user or approved plan explicitly requires it.
+
+Run each phase's drift check when you start that phase; a later phase's baseline may assume earlier phases landed.` +
+	"\n\n" + planExecuteContractSection +
+	"\n\n" + planSelfReviewSection +
+	"\n\n" + `## Close the plan loop
+
+Work the phases in the order listed. Before the final answer, mark each plan task done, partially done or not done and append exactly the heading %[3]s to EACH phase file as you finish it. Record what landed and where, every deviation and why, anything not done, and each verification result. Update the README.md status table row for each phase as it lands (TODO / IN PROGRESS / DONE / BLOCKED / REJECTED); do not edit rows that are not yours. The set is complete when every phase carries its record.
+
+Finish with this report structure; omit STOPPED BECAUSE unless stopped:
+
+STATUS: COMPLETE | STOPPED
+STEPS: per phase, per step — done/skipped + verification result
+STOPPED BECAUSE: the exact condition and observation
+FILES CHANGED: list
+NOTES: deviations, surprises, judgment calls and anything left unresolved`
+
+// ApprovedPlanSetExecutionPrompt is the contract the primary agent executes an
+// approved plan set under: the rules a single plan runs under, applied to every
+// phase in NNN order and closed with an implementation record on each.
+func ApprovedPlanSetExecutionPrompt(entry string, phases []string) string {
+	return fmt.Sprintf(planSetExecutionContractFormat, entry, phasePathBlock(phases), state.ImplementationHeading)
+}
+
+// phasePathBlock renders phase files one per line, two spaces in, the way both
+// set contracts list them.
+func phasePathBlock(phases []string) string {
+	lines := make([]string, 0, len(phases))
+	for _, p := range phases {
+		lines = append(lines, "  "+p)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// planHandOffBeforeDispatchSection, planHandOffExecutorPreamble,
+// planHandOffReportFormat, planHandOffReviewSection and planHandOffVerdictSection
+// are the parts an approved plan and an approved plan set share verbatim. The
+// hand-off contract is the twin of the execution contract above and moves with
+// it: these words exist once, and both contracts splice them in.
+const planHandOffBeforeDispatchSection = `## Before you dispatch
 
 1. Confirm the project is a git repository: "git rev-parse --show-toplevel" must succeed. If it does not, stop and tell the user this hand-off needs a git repository.
 2. Run the plan's drift check yourself in the current checkout, and if the plan declares dependencies, confirm they are complete. A mismatch is a STOP: report it to the user instead of dispatching.
-3. Run "git status --porcelain". A new worktree starts from the last commit, so uncommitted changes in files the plan touches will not be in it. If there are any, ask the user with user_interaction whether to proceed from the last commit or to wait. Never commit, stash or discard their changes yourself.
+3. Run "git status --porcelain". A new worktree starts from the last commit, so uncommitted changes in files the plan touches will not be in it. If there are any, ask the user with user_interaction whether to proceed from the last commit or to wait. Never commit, stash or discard their changes yourself.`
 
-## Dispatch exactly one executor
+const planHandOffExecutorPreamble = `You are the executor for the implementation plan below. Work only inside the git worktree named above. Follow the plan step by step. Run every verification command and confirm the expected result before moving on. Touch only the files the plan lists as in scope. If any STOP condition occurs, stop immediately and report. Do not improvise around obstacles. A fresh worktree has no installed dependencies or build output: install and build what the verification commands need first. Commit your work in the worktree, on its own branch, following the plan's git workflow when it has one; never push, merge or touch any other branch. Skip any instruction to update a backlog index or the plan file: your reviewer maintains them. Before reporting, audit every claim in your report against an actual tool result from this session; only report what you can point to evidence for, and if a verification failed or was skipped, say so plainly. When finished, reply with exactly the report format below.`
 
-Read the whole plan file now. Call subagent_run with subagent_type "general-purpose", %[3]s, a short title, and a task made of these four parts, in order:
-
-The model and thinking level in that call are the user's own approval choices: pass them exactly as written. Never substitute another model or thinking level, and never add a thinking level the call does not name.
-
-1. Where to work. Pick a short kebab-case name after the plan (the plan file name is the natural source) and pass it as subagent_run's "worktree" argument. The dispatch creates <main worktree>/.worktrees/<name> on a new branch <name> from HEAD and runs the executor inside it: every read, edit, command and commit happens there and nowhere else. Your brief tells the executor it is already in that worktree; never ask it to create one.
-2. This preamble, word for word:
-   You are the executor for the implementation plan below. Work only inside the git worktree named above. Follow the plan step by step. Run every verification command and confirm the expected result before moving on. Touch only the files the plan lists as in scope. If any STOP condition occurs, stop immediately and report. Do not improvise around obstacles. A fresh worktree has no installed dependencies or build output: install and build what the verification commands need first. Commit your work in the worktree, on its own branch, following the plan's git workflow when it has one; never push, merge or touch any other branch. Skip any instruction to update a backlog index or the plan file: your reviewer maintains them. Before reporting, audit every claim in your report against an actual tool result from this session; only report what you can point to evidence for, and if a verification failed or was skipped, say so plainly. When finished, reply with exactly the report format below.
-3. This report format:
+const planHandOffReportFormat = `3. This report format:
    STATUS: COMPLETE | STOPPED
    WORKTREE: path and branch
    STEPS: per step - done/skipped + verification command result
    STOPPED BECAUSE: (only if STOPPED) which STOP condition, what was observed
    FILES CHANGED: list
-   NOTES: deviations, surprises, judgment calls
-4. The plan itself, copied in whole, followed by its file path. Do not summarize or shorten it.
+   NOTES: deviations, surprises, judgment calls`
 
-## Review: your real job
+const planHandOffReviewSection = `## Review: your real job
 
 Run your checks inside the executor's worktree; it is isolated and disposable. Never fix anything yourself.
 
@@ -666,15 +695,46 @@ Run your checks inside the executor's worktree; it is isolated and disposable. N
 3. Read the full diff. Judge it against the plan's intent (does it solve the actual problem?) and against the project conventions the plan names.
 4. Audit the new tests: read what they assert. A test that asserts nothing meaningful proves nothing.
 
-Documented deviations are judged on merit: a minimal, explained adaptation that serves the plan's intent and stays in scope is acceptable; an undocumented deviation fails review.
+Documented deviations are judged on merit: a minimal, explained adaptation that serves the plan's intent and stays in scope is acceptable; an undocumented deviation fails review.`
 
-## Verdict
+const planHandOffVerdictSection = `## Verdict
 
 - APPROVE: every criterion passes in your own run, scope is clean, quality holds.
 - REVISE: fixable gaps. Send the same executor specific, actionable feedback with subagent_continue, then review again. At most two revision rounds; after that, BLOCK.
-- BLOCK: a STOP condition was hit, scope was violated beyond repair, or the revision rounds ran out.
+- BLOCK: a STOP condition was hit, scope was violated beyond repair, or the revision rounds ran out.`
 
-## Close the plan loop
+// planHandOffContractFormat is the contract a handed-off plan runs under,
+// written after the improve skill's execute variant (owner 2026-11-10): the
+// primary agent stays as the tech lead, one executor subagent does the work
+// on the chosen model in its own git worktree, and the verdict is the tech
+// lead's own review. The placeholders are the plan file path (%[1]s), the
+// model's display name (%[2]s, used twice), the model-and-level argument clause
+// passed to subagent_run (%[3]s: always the configured row id, plus
+// reasoning_effort when the approval named one) and
+// state.ImplementationHeading (%[4]s).
+const planHandOffContractFormat = `You are the tech lead for an approved plan. The user handed its implementation to another model, %[2]s. The plan file is:
+
+  %[1]s
+
+It remains writable in this mode; keep the original plan readable beside the implementation record.
+
+You do not implement the plan yourself. One executor subagent does, on %[2]s, in its own git worktree. You dispatch it, review its work the way a tech lead reviews a pull request against its spec, and give the verdict. Never merge, push, rebase or commit on the user's current branch, and never remove the executor's worktree or branch: merging is the user's decision.` +
+	"\n\n" + planHandOffBeforeDispatchSection +
+	"\n\n" + `## Dispatch exactly one executor
+
+Read the whole plan file now. Call subagent_run with subagent_type "general-purpose", %[3]s, a short title, and a task made of these four parts, in order:
+
+The model and thinking level in that call are the user's own approval choices: pass them exactly as written. Never substitute another model or thinking level, and never add a thinking level the call does not name.
+
+1. Where to work. Pick a short kebab-case name after the plan (the plan file name is the natural source) and pass it as subagent_run's "worktree" argument. The dispatch creates <main worktree>/.worktrees/<name> on a new branch <name> from HEAD and runs the executor inside it: every read, edit, command and commit happens there and nowhere else. Your brief tells the executor it is already in that worktree; never ask it to create one.
+2. This preamble, word for word:
+   ` +
+	planHandOffExecutorPreamble +
+	"\n" + planHandOffReportFormat +
+	"\n" + `4. The plan itself, copied in whole, followed by its file path. Do not summarize or shorten it.` +
+	"\n\n" + planHandOffReviewSection +
+	"\n\n" + planHandOffVerdictSection +
+	"\n\n" + `## Close the plan loop
 
 Before your final answer, mark each plan task done, partially done or not done and append exactly the heading %[4]s to the plan file. Record the verdict, the worktree path and branch, the executor's commits, every deviation and why, anything not done, and each verification result you ran yourself.
 
@@ -694,11 +754,78 @@ NOTES: deviations, revision rounds, anything left unresolved`
 // model passes them as subagent_run's model and reasoning_effort arguments,
 // and the dispatch never reads them back from session state.
 func HandOffPlanExecutionPrompt(planFile, modelDisplay, modelRef, effort string) string {
+	return fmt.Sprintf(planHandOffContractFormat, planFile, modelDisplay, handOffArgs(modelRef, effort), state.ImplementationHeading)
+}
+
+// handOffArgs is the model-and-level clause every hand-off contract passes to
+// subagent_run: always the configured row id, plus reasoning_effort when the
+// approval named a level.
+func handOffArgs(modelRef, effort string) string {
 	args := fmt.Sprintf("model %q", modelRef)
 	if effort = strings.TrimSpace(effort); effort != "" {
 		args += fmt.Sprintf(", reasoning_effort %q", effort)
 	}
-	return fmt.Sprintf(planHandOffContractFormat, planFile, modelDisplay, args, state.ImplementationHeading)
+	return args
+}
+
+// planSetHandOffContractFormat is planHandOffContractFormat for a set: one
+// executor subagent per phase, dispatched in NNN order, each in its own git
+// worktree, reviewed and approved phase by phase. The placeholders are the index
+// path (%[1]s), the model's display name (%[2]s, used twice), the phase paths in
+// execution order (%[3]s), the model-and-level argument clause (%[4]s) and
+// state.ImplementationHeading (%[5]s).
+const planSetHandOffContractFormat = `You are the tech lead for an approved plan set. The user handed its implementation to another model, %[2]s. The index is:
+
+  %[1]s
+
+The phase files, in execution order:
+
+%[3]s
+
+They remain writable in this mode; keep each original plan readable beside its implementation record.
+
+You do not implement the set yourself. One executor subagent per phase does, on %[2]s, each in its own git worktree. You dispatch them in the order listed, review each one's work the way a tech lead reviews a pull request against its spec, and give the verdict. Never merge, push, rebase or commit on the user's current branch, and never remove an executor's worktree or branch: merging is the user's decision.` +
+	"\n\n" + planHandOffBeforeDispatchSection +
+	"\n\n" + `## Dispatch one executor per phase
+
+Read the whole phase file now. For each phase in the order listed, call subagent_run with subagent_type "general-purpose", %[4]s, a short title naming the phase, and a task made of these four parts, in order:
+
+The model and thinking level in every call are the user's own approval choices: pass them exactly as written, the same on every call. Never substitute another model or thinking level, and never add a thinking level the call does not name.
+
+1. Where to work. Pick a short kebab-case name after the phase file (the phase file name is the natural source) and pass it as subagent_run's "worktree" argument. The dispatch creates <main worktree>/.worktrees/<name> on a new branch <name> from HEAD and runs the executor inside it: every read, edit, command and commit happens there and nowhere else. Your brief tells the executor it is already in that worktree; never ask it to create one.
+2. This preamble, word for word:
+   ` +
+	planHandOffExecutorPreamble +
+	"\n" + planHandOffReportFormat +
+	`
+4. The phase plan itself, copied in whole, followed by its file path. Do not summarize or shorten it.
+
+Wait for each executor's report and give its verdict before dispatching the next phase. APPROVE: continue to the next phase. BLOCK: stop; do not dispatch the remaining phases. When a phase depends on an earlier phase's work being merged into the checkout the next worktree starts from, tell the user it is ready to merge and wait for them with user_interaction; never merge it yourself.
+
+` +
+	planHandOffReviewSection +
+	"\n\n" +
+	planHandOffVerdictSection +
+	`
+
+## Close the plan loop
+
+Before your final answer, mark each plan task done, partially done or not done and append exactly the heading %[5]s to EACH phase file as its verdict lands. Record the verdict, the worktree path and branch, the executor's commits, every deviation and why, anything not done, and each verification result you ran yourself. Update the README.md status table row for each phase (TODO / IN PROGRESS / DONE / BLOCKED / REJECTED); do not edit rows that are not yours.
+
+Finish with this report; omit BLOCKED BECAUSE unless blocked:
+
+VERDICT: APPROVE | BLOCK
+WORKTREE: per phase — path and branch (merging them is the user's decision)
+CHECKS: each done criterion of each phase - pass or fail, from your own run
+SCOPE: files changed, and anything outside scope
+BLOCKED BECAUSE: what stopped it
+NOTES: deviations, revision rounds, anything left unresolved`
+
+// HandOffPlanSetExecutionPrompt is the contract the tech lead executes a handed-
+// off plan set under: the same model-and-level clause and the same
+// user-decides-the-merge rule as the single-plan contract, applied per phase.
+func HandOffPlanSetExecutionPrompt(entry string, phases []string, modelDisplay, modelRef, effort string) string {
+	return fmt.Sprintf(planSetHandOffContractFormat, entry, modelDisplay, phasePathBlock(phases), handOffArgs(modelRef, effort), state.ImplementationHeading)
 }
 
 // newExitPlanModeToolFor is newExitPlanModeTool for a concrete runtime. A nil
@@ -707,7 +834,13 @@ func HandOffPlanExecutionPrompt(planFile, modelDisplay, modelRef, effort string)
 // only offers the tool while they are there) and honours a "keep the plan
 // only" approval by leaving plan mode without asking the model to carry the
 // plan out.
+//
+// projectKey stays as the registration seam's argument; the plan directory
+// resolves from the session's project ROOT on the execution context
+// (WithProjectRoot), not from the key, because plans now live inside the project
+// rather than in a key-named directory under the state root.
 func newExitPlanModeToolFor(st *State, stateRoot, projectKey string, rt *AgentToolRuntime) (*llm.Tool, error) {
+	_ = projectKey
 	return llm.NewTool(
 		"exit_plan_mode",
 		exitPlanModeDescription,
@@ -769,8 +902,12 @@ func newExitPlanModeToolFor(st *State, stateRoot, projectKey string, rt *AgentTo
 				restored = state.ModeAgent
 			}
 			planSID := PlanSessionIDFromContext(ctx)
-			planDir := state.PlanDirForSession(stateRoot, projectKey, planSID)
-			planFile := state.PlanPathForSession(stateRoot, projectKey, planSID)
+			projectRoot := ProjectRootFromContext(ctx)
+			planDir := state.PlanDir(projectRoot, stateRoot)
+			// The exit is about the plan files THIS conversation wrote this
+			// episode: ownership, never the newest file in the shared directory.
+			planSet := state.PlanSetForSession(projectRoot, stateRoot, planSID)
+			planFile := planSet.EntryPath()
 			if rt != nil && rt.Actions != nil {
 				actionID := strings.TrimSpace(id)
 				if actionID == "" {
@@ -802,13 +939,19 @@ func newExitPlanModeToolFor(st *State, stateRoot, projectKey string, rt *AgentTo
 					if eff := strings.TrimSpace(handOff.Effort); eff != "" {
 						handOffModel["effort"] = eff
 					}
-					b, _ := json.Marshal(map[string]any{
+					result := map[string]any{
 						"mode":           string(restored),
 						"plan_file":      planFile,
 						"hand_off_model": handOffModel,
 						"message":        "Exited plan mode. The user handed this plan to " + display + ": dispatch one executor subagent on that model to carry it out in its own git worktree, then review its work. Do not implement the plan yourself.",
 						"on_completion":  HandOffPlanExecutionPrompt(planFile, display, ref, handOff.Effort),
-					})
+					}
+					if planSet.IsSet() {
+						result["plan_files"] = planSet.PhasePaths()
+						result["message"] = "Exited plan mode. The user handed this plan set to " + display + ": dispatch one executor subagent per phase in NNN order on that model, each in its own git worktree, then review each one's work. Do not implement the plans yourself."
+						result["on_completion"] = HandOffPlanSetExecutionPrompt(planFile, planSet.PhasePaths(), display, ref, handOff.Effort)
+					}
+					b, _ := json.Marshal(result)
 					return string(b), nil
 				}
 				if planOnly {
@@ -828,6 +971,18 @@ func newExitPlanModeToolFor(st *State, stateRoot, projectKey string, rt *AgentTo
 					if art, ok := registerKeptPlanArtifact(ctx, rt, planFile); ok {
 						result["artifact"] = art
 					}
+					if planSet.IsSet() {
+						arts := make([]map[string]any, 0, len(planSet.Phases))
+						for _, phase := range planSet.Phases {
+							if art, ok := registerKeptPlanArtifact(ctx, rt, phase.Path); ok {
+								arts = append(arts, art)
+							}
+						}
+						result["plan_files"] = planSet.PhasePaths()
+						if len(arts) > 0 {
+							result["artifacts"] = arts
+						}
+					}
 					b, _ := json.Marshal(result)
 					return string(b), nil
 				}
@@ -846,12 +1001,18 @@ func newExitPlanModeToolFor(st *State, stateRoot, projectKey string, rt *AgentTo
 			// plan file reference, and a human-readable confirmation message.
 			// The execution contract rides in on_completion, which is for the
 			// model only and is rendered nowhere.
-			b, _ := json.Marshal(map[string]any{
+			result := map[string]any{
 				"mode":          string(restored),
 				"plan_file":     planFile,
 				"message":       "Exited plan mode. You can now make edits, run tools, and take actions. Implement the approved plan in " + planFile + ".",
 				"on_completion": ApprovedPlanExecutionPrompt(planFile),
-			})
+			}
+			if planSet.IsSet() {
+				result["plan_files"] = planSet.PhasePaths()
+				result["message"] = "Exited plan mode. You can now make edits, run tools, and take actions. Implement the approved plan set (" + strconv.Itoa(len(planSet.Phases)) + " phase files in NNN order); the index is " + planFile + "."
+				result["on_completion"] = ApprovedPlanSetExecutionPrompt(planFile, planSet.PhasePaths())
+			}
+			b, _ := json.Marshal(result)
 			return string(b), nil
 		},
 	)

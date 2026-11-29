@@ -39,10 +39,17 @@ func planModeShellEnv(ctx context.Context, rt *AgentToolRuntime) []string {
 	if sid == "" || stateRoot == "" {
 		return []string{"FOREBRAIN_PLAN_MODE_FORCE=active"}
 	}
-	projectKey := strings.TrimSpace(rt.ProjectKey)
 	planSID := PlanSessionIDFromContext(ctx)
-	planDir := state.PlanDirForSession(stateRoot, projectKey, planSID)
-	planFile := state.PlanPathForSession(stateRoot, projectKey, planSID)
+	// The two variables are informational: they name the project's plans/
+	// directory and this conversation's current plan file so a script can read
+	// them. Plan mode's shell still cannot write there (the read-only profile's
+	// write exceptions are OS temp, and the danger-full-access gate refuses a
+	// proven write into the project), which is what makes the file tools the only
+	// authors of a plan file — and therefore what keeps the ownership record
+	// complete.
+	planRoot := ProjectRootFromContext(ctx)
+	planDir := state.PlanDir(planRoot, stateRoot)
+	planFile := state.PlanSetForSession(planRoot, stateRoot, planSID).EntryPath()
 	return []string{
 		"FOREBRAIN_PLAN_FILE=" + planFile,
 		"FOREBRAIN_PLAN_DIR=" + planDir,

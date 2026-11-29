@@ -1569,11 +1569,30 @@ func TestApproveCallbackCancelAbortsRun(t *testing.T) {
 
 // TestBuildSurfaceToolApprovalRequestExitPlanModePlanPath verifies that the
 // exit_plan_mode approval request resolves the plan file path from the per-agent
-// state root (workspace root), NOT from s.home(). The plan is written/edited at
-// state.PlanPathForSession(stateRoot, projectKey, sessionID) by the plan-mode tools
-// and write_file/edit gating; if the approval request used s.home() the overlay
-// would look at a different path and show "No plan found" even though the plan
-// exists.
+// state root (workspace root), NOT from s.home(). A conversation with no project
+// writes its plans to state.PlanDir("", stateRoot) - <stateRoot>/plans - and the
+// ownership record there is what the approval request resolves; if it used
+// s.home() the overlay would look at a different directory and show "No plan
+// found" even though the plan exists.
+// seedOwnedPlan writes a plan file where plan mode now writes it — the plans/
+// directory of the project the runner belongs to — and records it as the
+// conversation's own, which is what approval, review and display resolve.
+func seedOwnedPlan(t *testing.T, cs *ChatSession, sid, content string) string {
+	t.Helper()
+	dir := state.PlanDir(runnerProjectRoot(cs.runner()), cs.stateRoot())
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir plan dir: %v", err)
+	}
+	path := filepath.Join(dir, "001-plan.md")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write plan: %v", err)
+	}
+	if err := state.RecordPlanOwnership(cs.stateRoot(), sid, path); err != nil {
+		t.Fatalf("RecordPlanOwnership: %v", err)
+	}
+	return path
+}
+
 func TestBuildSurfaceToolApprovalRequestExitPlanModePlanPath(t *testing.T) {
 	ctx := context.Background()
 	home := t.TempDir()
@@ -1617,11 +1636,19 @@ func TestBuildSurfaceToolApprovalRequestExitPlanModePlanPath(t *testing.T) {
 		t.Fatalf("state root should differ from home for this test to be meaningful: stateRoot=%q home=%q", stateRoot, home)
 	}
 
-	// Write the plan at the location the plan-mode tools actually use.
+	// Write the plan at the location the plan-mode tools actually use, and
+	// record it as this conversation's own: ownership, not the newest file in
+	// the shared directory, is what approval resolves.
 	wantPlan := "# Plan\n1. Do the thing\n2. Verify"
-	wantPath := state.PlanPathForSession(stateRoot, "", "s1")
-	if err := state.SetPlanForSession(stateRoot, "", "s1", wantPlan); err != nil {
-		t.Fatalf("planstore.Set error: %v", err)
+	wantPath := filepath.Join(state.PlanDir("", stateRoot), "001-do-the-thing.md")
+	if err := os.MkdirAll(filepath.Dir(wantPath), 0o755); err != nil {
+		t.Fatalf("mkdir plan dir: %v", err)
+	}
+	if err := os.WriteFile(wantPath, []byte(wantPlan+"\n"), 0o600); err != nil {
+		t.Fatalf("write plan file: %v", err)
+	}
+	if err := state.RecordPlanOwnership(stateRoot, "s1", wantPath); err != nil {
+		t.Fatalf("RecordPlanOwnership error: %v", err)
 	}
 
 	req, err := cs.buildSurfaceToolApprovalRequest(ctx, "s1")
@@ -1636,7 +1663,7 @@ func TestBuildSurfaceToolApprovalRequestExitPlanModePlanPath(t *testing.T) {
 	if req.PlanFilePath != wantPath {
 		t.Fatalf("PlanFilePath=%q want %q (stateRoot-based)", req.PlanFilePath, wantPath)
 	}
-	homePath := state.PlanPathForSession(home, "", "s1")
+	homePath := filepath.Join(state.PlanDir("", home), filepath.Base(wantPath))
 	if req.PlanFilePath == homePath {
 		t.Fatalf("PlanFilePath should NOT be the home-based path %q (this is the bug: plan written under stateRoot but read under home)", homePath)
 	}
@@ -13300,9 +13327,7 @@ func newPlanReviewSession(t *testing.T, reviewer turn.Reviewer) (*ChatSession, *
 	cs.planReviewerFactory = func(turn.Model) (turn.Reviewer, error) {
 		return reviewer, nil
 	}
-	if err := state.SetPlanForSession(cs.stateRoot(), runnerProjectKey(cs.runner()), "session-1", "# Plan\n\n1. Ship it."); err != nil {
-		t.Fatalf("SetPlanForSession: %v", err)
-	}
+	seedOwnedPlan(t, cs, "session-1", "# Plan\n\n1. Ship it.")
 	return cs, actions, act.ID
 }
 
@@ -13985,9 +14010,9 @@ func runSharedReview(
 	return turn.RunPlanReview(context.Background(), turn.PlanReviewRun{
 		ActionID: "plan-action", Model: model,
 		SessionID: "session-1", RunID: runID,
-		StateRoot:  cs.stateRoot(),
-		ProjectKey: runnerProjectKey(cs.runner()),
-		Reviewer:   reviewer,
+		StateRoot:   cs.stateRoot(),
+		ProjectRoot: runnerProjectRoot(cs.runner()),
+		Reviewer:    reviewer,
 		Publish: func(_ context.Context, evt event.RunEvent) error {
 			if events != nil {
 				*events = append(*events, evt)
@@ -14078,9 +14103,7 @@ func newReviewRunSession(t *testing.T, executor run.SubagentExecutor) (*ChatSess
 	}.session()
 	cs.setPendingApproval(&chatApprovalResume{ActionID: "plan-action", SessionID: "session-1"})
 	// The shared flow reads the plan from the session's own plan file.
-	if err := state.SetPlanForSession(cs.stateRoot(), runnerProjectKey(cs.runner()), "session-1", "# Plan\n\n1. Ship it."); err != nil {
-		t.Fatalf("SetPlanForSession: %v", err)
-	}
+	seedOwnedPlan(t, cs, "session-1", "# Plan\n\n1. Ship it.")
 	return cs, actions
 }
 
@@ -14374,9 +14397,7 @@ func TestPlanReviewFencesItsRunWaitSoNothingElseResumesIt(t *testing.T) {
 	cs.setPendingApproval(&chatApprovalResume{ActionID: "plan-action", SessionID: "session-1"})
 	cs.SetToolApprovalSink(&scriptedApprovalSink{decisions: []turn.ToolApprovalDecision{{Approved: true}}})
 	// The shared flow reads the plan from the session's own plan file.
-	if err := state.SetPlanForSession(cs.stateRoot(), runnerProjectKey(cs.runner()), "session-1", "# Plan\n\n1. Ship it."); err != nil {
-		t.Fatalf("SetPlanForSession: %v", err)
-	}
+	seedOwnedPlan(t, cs, "session-1", "# Plan\n\n1. Ship it.")
 
 	reviewer, err := cs.planReviewerFor(turn.Model{Provider: "openai", Model: "gpt-4o"})
 	if err != nil {
@@ -31520,9 +31541,7 @@ func TestPlanReviewRunIsAChildOfTheGatedRun(t *testing.T) {
 	}.session()
 	cs.setPendingApproval(&chatApprovalResume{ActionID: "plan-action", SessionID: "session-1", RunID: gate.ID})
 	// The shared flow reads the plan from the session's own plan file.
-	if err := state.SetPlanForSession(cs.stateRoot(), runnerProjectKey(cs.runner()), "session-1", "# Plan\n\n1. Ship it."); err != nil {
-		t.Fatalf("SetPlanForSession: %v", err)
-	}
+	seedOwnedPlan(t, cs, "session-1", "# Plan\n\n1. Ship it.")
 	reviewer, err := cs.planReviewerFor(turn.Model{Provider: "openai", Model: "gpt-4o"})
 	if err != nil {
 		t.Fatalf("planReviewerFor: %v", err)

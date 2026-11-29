@@ -481,7 +481,7 @@ func TestCodexPlansExtracted(t *testing.T) {
 	if !strings.HasPrefix(report.Plans[0].SessionID, "cli-") {
 		t.Fatalf("plan session = %q, want a cli-<thread> conversation id", report.Plans[0].SessionID)
 	}
-	body, err := os.ReadFile(filepath.Join(state.PlanDirForSession(opts.AgentWorkspace, report.Plans[0].ProjectKey, report.Plans[0].SessionID), report.Plans[0].Name+".md"))
+	body, err := os.ReadFile(filepath.Join(state.PlanDir(fixture.projectPath, opts.AgentWorkspace), report.Plans[0].Name+".md"))
 	if err != nil {
 		t.Fatal(err)
 	}

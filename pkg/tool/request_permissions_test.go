@@ -2529,12 +2529,14 @@ func TestWriteFileConfinedRootLandsInRootNotWorkingDirectory(t *testing.T) {
 
 // planModeWriteCtx builds a context that mimics what wrapPlanModeLLM sets up for
 // a tool call during plan mode: mode=plan, a bound session, and the allowed plan
-// path pointing at that conversation's plan directory.
+// path pointing at the plan directory. It passes no project root, so it pins the
+// one remaining state-area location, <stateRoot>/plans, which gateway and
+// channel conversations without a launch project use.
 func planModeWriteCtx(home, sid string) context.Context {
 	ctx := context.Background()
 	ctx = llm.WithAgentSessionID(ctx, sid)
 	ctx = WithMode(ctx, "plan")
-	ctx = WithAllowedPlanPath(ctx, state.PlanDirForSession(home, "", sid))
+	ctx = WithAllowedPlanPath(ctx, state.PlanDir("", home))
 	return ctx
 }
 
@@ -2542,7 +2544,7 @@ func TestPlanModeWriteFileAllowsPlanFile(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()
 	sid := "sid-plan-write"
-	planFile := state.PlanPathForSession(home, "", sid)
+	planFile := filepath.Join(state.PlanDir("", home), "001-add-auth-validation.md")
 
 	st := NewState(workspace)
 	tool, err := NewFileWriteTool(st, &AgentToolRuntime{Home: home})
@@ -2563,16 +2565,16 @@ func TestPlanModeWriteFileAllowsPlanFile(t *testing.T) {
 	}
 }
 
-// The real plan directory lives under the agent state root
-// (~/.forebrain/workspace/plans/<project>), so every plan path carries a ".forebrain"
-// segment — a protected metadata directory name. Reproduce that layout: a plan
-// write must still be allowed, while the rest of the state root stays
-// protected.
+// The plan directory lives under the agent state root when there is no launch
+// project (~/.forebrain/workspace/plans), so such a plan path carries a
+// ".forebrain" segment — a protected metadata directory name. Reproduce that
+// layout: a plan write must still be allowed, while the rest of the state root
+// stays protected.
 func TestPlanModeWriteFileAllowsPlanFileUnderStateRoot(t *testing.T) {
 	stateRoot := filepath.Join(t.TempDir(), ".forebrain", "workspace")
 	workspace := t.TempDir()
 	sid := "sid-plan-state-root"
-	planDir := state.PlanDirForSession(stateRoot, "forebrain", sid)
+	planDir := state.PlanDir("", stateRoot)
 	planFile := filepath.Join(planDir, "remove-cron-semantics.md")
 
 	ctx := llm.WithAgentSessionID(context.Background(), sid)
@@ -2604,34 +2606,37 @@ func TestPlanModeWriteFileAllowsPlanFileUnderStateRoot(t *testing.T) {
 	}
 }
 
-// TestPlanModeWriteFileStaysInOwnSessionPlanDir pins the isolation the
-// per-conversation plan directory buys: a session in plan mode may write only
-// inside its own directory — never another conversation's, never the flat
-// project directory legacy plans live in.
-func TestPlanModeWriteFileStaysInOwnSessionPlanDir(t *testing.T) {
+// TestPlanModeWriteFileStaysInThePlanDirectory pins the boundary the plan
+// directory itself still has: plan mode writes the files directly inside it and
+// nothing else — not a sub-directory of it, not a sibling beside it, not the
+// project.
+func TestPlanModeWriteFileStaysInThePlanDirectory(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()
+	sid := "sid-a"
+	planDir := state.PlanDir("", home)
 
 	st := NewState(workspace)
 	tool, err := NewFileWriteTool(st, &AgentToolRuntime{Home: home})
 	if err != nil {
 		t.Fatalf("NewFileWriteTool: %v", err)
 	}
-	ctx := planModeWriteCtx(home, "sid-a")
+	ctx := planModeWriteCtx(home, sid)
 
-	mine := filepath.Join(state.PlanDirForSession(home, "", "sid-a"), "mine.md")
+	mine := filepath.Join(planDir, "001-mine.md")
 	args, _ := json.Marshal(FileWriteInput{FilePath: mine, Content: "# Mine\n"})
 	if _, err := tool.Handle(ctx, string(args)); err != nil {
-		t.Fatalf("own-session plan write should succeed, got: %v", err)
+		t.Fatalf("own plan write should succeed, got: %v", err)
 	}
 
 	for _, target := range []string{
-		filepath.Join(state.PlanDirForSession(home, "", "sid-b"), "theirs.md"),
-		filepath.Join(state.PlanDirForProject(home, ""), "flat.md"),
+		filepath.Join(planDir, "sub", "nested.md"),
+		filepath.Join(home, "beside-plans.md"),
+		filepath.Join(workspace, "main.go"),
 	} {
 		args, _ := json.Marshal(FileWriteInput{FilePath: target, Content: "# Not mine\n"})
 		if _, err := tool.Handle(ctx, string(args)); err == nil {
-			t.Fatalf("write outside the session's plan directory should fail: %s", target)
+			t.Fatalf("write outside the plan directory should fail: %s", target)
 		}
 		if _, statErr := os.Stat(target); statErr == nil {
 			t.Fatalf("file must not exist after a rejected write: %s", target)
@@ -2718,7 +2723,7 @@ func TestPlanModeReadOnlySubagentCannotWritePlanFile(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()
 	sid := "sid-plan-subagent"
-	planFile := state.PlanPathForSession(home, "", sid)
+	planFile := filepath.Join(state.PlanDir("", home), "plan.md")
 
 	st := NewState(workspace)
 	tool, err := NewFileWriteTool(st, &AgentToolRuntime{Home: home})
@@ -2746,7 +2751,7 @@ func TestPlanModeEditFileAllowsPlanFileBlocksOthers(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()
 	sid := "sid-plan-edit"
-	planFile := state.PlanPathForSession(home, "", sid)
+	planFile := filepath.Join(state.PlanDir("", home), "plan.md")
 
 	// Seed an existing plan file and register a read state so edit_file's
 	// read-before-edit precondition is satisfied.
@@ -3099,8 +3104,8 @@ func TestPlanWriteGuardDoesNotAskAboutTheImplementationRecord(t *testing.T) {
 	homeAlias := filepath.Join(aliasRoot, "home")
 	homeReal := filepath.Join(realRoot, "home")
 	workspaceAlias := filepath.Join(homeAlias, "workspace")
-	planDirAlias := filepath.Join(workspaceAlias, "plans", "proj", "sid")
-	planDirReal := filepath.Join(homeReal, "workspace", "plans", "proj", "sid")
+	planDirAlias := filepath.Join(workspaceAlias, "plans")
+	planDirReal := filepath.Join(homeReal, "workspace", "plans")
 	if err := os.MkdirAll(planDirReal, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -3136,8 +3141,8 @@ func TestPlanModeWriteFileReachesThePlanDirectoryThroughAnotherSpelling(t *testi
 	}
 	sid := "sid-plan-spelling"
 	stateRootAlias := filepath.Join(aliasRoot, ".forebrain", "workspace")
-	planDirAlias := state.PlanDirForSession(stateRootAlias, "proj", sid)
-	planDirReal := state.PlanDirForSession(filepath.Join(realRoot, ".forebrain", "workspace"), "proj", sid)
+	planDirAlias := state.PlanDir("", stateRootAlias)
+	planDirReal := state.PlanDir("", filepath.Join(realRoot, ".forebrain", "workspace"))
 
 	ctx := llm.WithAgentSessionID(context.Background(), sid)
 	ctx = WithMode(ctx, "plan")
@@ -5088,4 +5093,267 @@ func TestSessionTodoPlanUpdateLabelsFoldToSingleLine(t *testing.T) {
 	if got.PlanUpdate.Items[1].Content != "spaced out" {
 		t.Fatalf("whitespace runs must collapse to one space: %q", got.PlanUpdate.Items[1].Content)
 	}
+}
+
+// --- The project's own plans/ directory --------------------------------
+//
+// Plan mode used to keep its plans in an isolated per-conversation directory
+// under the agent state root, which is why the project could stay entirely
+// read-only. Plans now live in the project's own plans/ directory - shared with
+// the improve skill's backlog - so the invariant is "inside plans/ writable,
+// the rest of the project read-only", and a plans/ symlink pointing out of the
+// project must not widen it.
+
+// planModeProjectCtx builds the plan-mode context production builds for a
+// session with a launch project: the allowed plan path is the project's plans/
+// directory and the project root is on the context.
+func planModeProjectCtx(project, stateRoot, sid string) context.Context {
+	ctx := context.Background()
+	ctx = llm.WithAgentSessionID(ctx, sid)
+	ctx = WithMode(ctx, "plan")
+	ctx = WithProjectRoot(ctx, project)
+	ctx = WithAllowedPlanPath(ctx, state.PlanDir(project, stateRoot))
+	return ctx
+}
+
+func planModeProjectState(t *testing.T, project, stateRoot string) (*State, *llm.Tool) {
+	t.Helper()
+	st := NewState(project)
+	st.setProcessStateRoot(stateRoot)
+	writer, err := NewFileWriteTool(st, &AgentToolRuntime{Home: stateRoot, WorkspaceRoot: project})
+	if err != nil {
+		t.Fatalf("NewFileWriteTool: %v", err)
+	}
+	return st, writer
+}
+
+// T13-T16: in plan mode the project's plans/ directory is writable, a
+// sanctioned write lands in the conversation's ownership, and the rest of the
+// project plus a plans/ sub-directory stay refused.
+func TestPlanModeWritesTheProjectPlansDirectory(t *testing.T) {
+	project := t.TempDir()
+	stateRoot := t.TempDir()
+	sid := "sid-project-plan"
+	ctx := planModeProjectCtx(project, stateRoot, sid)
+	st, writer := planModeProjectState(t, project, stateRoot)
+	planDir := state.PlanDir(project, stateRoot)
+
+	if want := filepath.Join(project, "plans"); planDir != want {
+		t.Fatalf("PlanDir=%q want %q", planDir, want)
+	}
+
+	first := filepath.Join(planDir, "001-foundation.md")
+	args, _ := json.Marshal(FileWriteInput{FilePath: first, Content: "# Foundation\n"})
+	if _, err := writer.Handle(ctx, string(args)); err != nil {
+		t.Fatalf("plan write inside the project should succeed, got: %v", err)
+	}
+	if _, err := os.Stat(first); err != nil {
+		t.Fatalf("plan file not created in the project: %v", err)
+	}
+	owned, err := state.Get(stateRoot, sid)
+	if err != nil {
+		t.Fatalf("state.Get: %v", err)
+	}
+	if len(owned.PlanFiles) != 1 || owned.PlanFiles[0] != first {
+		t.Fatalf("PlanFiles=%v want just %q", owned.PlanFiles, first)
+	}
+
+	// The index is shared with the improve skill and is never a phase.
+	readme := filepath.Join(planDir, "README.md")
+	args, _ = json.Marshal(FileWriteInput{FilePath: readme, Content: "# Index\n"})
+	if _, err := writer.Handle(ctx, string(args)); err != nil {
+		t.Fatalf("writing the shared index should succeed, got: %v", err)
+	}
+	if after, _ := state.Get(stateRoot, sid); len(after.PlanFiles) != 1 {
+		t.Fatalf("README.md was recorded as a phase: %v", after.PlanFiles)
+	}
+
+	for _, target := range []string{
+		filepath.Join(project, "main.go"),          // the project itself
+		filepath.Join(planDir, "sub", "nested.md"), // a sub-directory of plans/
+		filepath.Join(t.TempDir(), "outside.md"),   // outside the project
+	} {
+		args, _ := json.Marshal(FileWriteInput{FilePath: target, Content: "nope\n"})
+		if _, err := writer.Handle(ctx, string(args)); err == nil {
+			t.Fatalf("write should be refused in plan mode: %s", target)
+		}
+		if _, statErr := os.Stat(target); statErr == nil {
+			t.Fatalf("file must not exist after a refused write: %s", target)
+		}
+	}
+	if after, _ := state.Get(stateRoot, sid); len(after.PlanFiles) != 1 {
+		t.Fatalf("a refused write recorded ownership: %v", after.PlanFiles)
+	}
+	_ = st
+}
+
+// T16: ownership is recorded only for a sanctioned plan write made in plan
+// mode. The post-approval implementation-record edit writes the same file in a
+// working mode and must not promote anything into the set.
+func TestRecordPlanWriteRecordsOnlySanctionedPlanModeWrites(t *testing.T) {
+	project := t.TempDir()
+	stateRoot := t.TempDir()
+	sid := "sid-record"
+	planCtx := planModeProjectCtx(project, stateRoot, sid)
+	st, _ := planModeProjectState(t, project, stateRoot)
+	planDir := state.PlanDir(project, stateRoot)
+	inPlan := filepath.Join(planDir, "001-foundation.md")
+
+	st.RecordPlanWrite(planCtx, inPlan)
+	if got, _ := state.Get(stateRoot, sid); len(got.PlanFiles) != 1 || got.PlanFiles[0] != inPlan {
+		t.Fatalf("PlanFiles=%v want %q", got.PlanFiles, inPlan)
+	}
+	// Recording the same path twice does not duplicate it.
+	st.RecordPlanWrite(planCtx, inPlan)
+	if got, _ := state.Get(stateRoot, sid); len(got.PlanFiles) != 1 {
+		t.Fatalf("re-recording duplicated ownership: %v", got.PlanFiles)
+	}
+
+	// Agent mode: the implementation record edit is an ordinary write.
+	agentCtx := WithMode(context.Background(), "agent")
+	agentCtx = WithAllowedPlanPath(agentCtx, planDir)
+	agentCtx = llm.WithAgentSessionID(agentCtx, sid)
+	st.RecordPlanWrite(agentCtx, filepath.Join(planDir, "002-storage.md"))
+	if got, _ := state.Get(stateRoot, sid); len(got.PlanFiles) != 1 {
+		t.Fatalf("agent-mode write was recorded as a phase: %v", got.PlanFiles)
+	}
+
+	// Outside the plan region: not a plan file at all.
+	st.RecordPlanWrite(planCtx, filepath.Join(project, "main.go"))
+	if got, _ := state.Get(stateRoot, sid); len(got.PlanFiles) != 1 {
+		t.Fatalf("non-plan write was recorded: %v", got.PlanFiles)
+	}
+}
+
+// T42: a `plans -> <outside>` symlink in the repository must not become a
+// project-outside writable region. PlanDir falls back to the state root, and a
+// plan-mode write through the project spelling is refused.
+func TestPlanModePlansSymlinkCannotEscapeTheProject(t *testing.T) {
+	project := t.TempDir()
+	stateRoot := t.TempDir()
+	sid := "sid-symlink"
+	escape := t.TempDir()
+	if err := os.Symlink(escape, filepath.Join(project, "plans")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	planDir := state.PlanDir(project, stateRoot)
+	if want := filepath.Join(stateRoot, "plans"); planDir != want {
+		t.Fatalf("PlanDir with an escaping plans/ symlink=%q want fallback %q", planDir, want)
+	}
+
+	ctx := planModeProjectCtx(project, stateRoot, sid)
+	_, writer := planModeProjectState(t, project, stateRoot)
+	target := filepath.Join(project, "plans", "001-escape.md")
+	args, _ := json.Marshal(FileWriteInput{FilePath: target, Content: "# Escape\n"})
+	if _, err := writer.Handle(ctx, string(args)); err == nil {
+		t.Fatalf("write through an escaping plans/ symlink was admitted")
+	}
+	if _, statErr := os.Stat(filepath.Join(escape, "001-escape.md")); statErr == nil {
+		t.Fatalf("the write landed outside the project through the symlink")
+	}
+}
+
+// T39 is the load-bearing premise of ownership: plan mode's shell cannot write
+// the plan directory by default, so the file tools are the only authors of a
+// plan file and the ownership record is complete. The write itself is admitted
+// through write_file on the same path.
+func TestPlanModeShellCannotWriteTheProjectPlansDirectory(t *testing.T) {
+	project := t.TempDir()
+	stateRoot := t.TempDir()
+	sid := "sid-shell-plan"
+	ctx := planModeProjectCtx(project, stateRoot, sid)
+	st, writer := planModeProjectState(t, project, stateRoot)
+	planDir := state.PlanDir(project, stateRoot)
+
+	assertNoPlanRoot := func(where string, roots []string) {
+		t.Helper()
+		for _, root := range roots {
+			if PathWithinRoot(planDir, root) || PathWithinRoot(root, planDir) || normalizeRootPath(root) == normalizeRootPath(planDir) {
+				t.Fatalf("%s admits the plan directory %q through %q", where, planDir, root)
+			}
+		}
+	}
+	// Sandbox path: the read-only profile's write exceptions stay OS temp.
+	assertNoPlanRoot("readOnlyExtraWriteRoots", readOnlyExtraWriteRoots(ctx, st, safety.Snapshot{}, project))
+	assertNoPlanRoot("planModeScratchWrites", planModeScratchWrites(ctx, st))
+
+	// danger-full-access path: a proven write into plans/ is refused with the
+	// command's cwd inside the project.
+	for _, cmd := range []string{
+		"cat > " + filepath.Join(planDir, "shell-created.md"),
+		"cat > plans/shell-created.md",
+	} {
+		if got := planModeShellGate(ctx, true, safety.ClassifyShellCommand(cmd, nil, ""), cmd, project); got != PlanModeShellRefuse {
+			t.Fatalf("shell write %q into plans/ in plan mode = %d, want refuse", cmd, got)
+		}
+	}
+
+	// The file tool is the author path, and it records the plan.
+	file := filepath.Join(planDir, "001-foundation.md")
+	args, _ := json.Marshal(FileWriteInput{FilePath: file, Content: "# Foundation\n"})
+	if _, err := writer.Handle(ctx, string(args)); err != nil {
+		t.Fatalf("write_file into plans/ should be admitted, got: %v", err)
+	}
+	if got, _ := state.Get(stateRoot, sid); len(got.PlanFiles) != 1 || got.PlanFiles[0] != file {
+		t.Fatalf("PlanFiles=%v want %q", got.PlanFiles, file)
+	}
+}
+
+// T39b pins the known narrow gap: a project that itself lives under the OS temp
+// root, with the command's cwd outside it, is still covered by the scratch
+// region, so the gate answers Allow - and a shell write is neither recorded nor
+// prevented. It is documented rather than closed: before/after snapshots of a
+// shared directory would race with every other writer and reintroduce cross-talk.
+func TestPlanModeShellScratchGapWhenProjectIsUnderTemp(t *testing.T) {
+	tempRoot := safety.ShellScratchRoots()
+	if len(tempRoot) == 0 {
+		t.Skip("no OS scratch root on this host")
+	}
+	base, err := os.MkdirTemp(tempRoot[0], "fb395-")
+	if err != nil {
+		t.Skipf("cannot create a project under the scratch root: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	project := filepath.Join(base, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	stateRoot := t.TempDir()
+	sid := "sid-scratch-gap"
+	ctx := planModeProjectCtx(project, stateRoot, sid)
+	st, _ := planModeProjectState(t, project, stateRoot)
+	planDir := state.PlanDir(project, stateRoot)
+
+	cmd := "cd /tmp && printf x > " + filepath.Join(planDir, "shell-created.md")
+	if got := planModeShellGate(ctx, true, safety.ClassifyShellCommand(cmd, nil, ""), cmd, "/tmp"); got != PlanModeShellAllow {
+		t.Fatalf("the documented scratch gap changed: gate=%d want allow", got)
+	}
+	// Nothing records a shell write, which is exactly why the gap matters.
+	if got, _ := state.Get(stateRoot, sid); len(got.PlanFiles) != 0 {
+		t.Fatalf("an unrun shell command recorded ownership: %v", got.PlanFiles)
+	}
+	_ = st
+}
+
+// T40 pins the approval escape hatch: a user-approved shell write may land in
+// the plan directory, and it is not recorded. That is the cost of "an approval
+// is the user's decision", documented as a known seam rather than fixed by
+// guessing at opaque shell writes.
+func TestPlanModeApprovedShellWriteEscapesAndIsNotRecorded(t *testing.T) {
+	project := t.TempDir()
+	stateRoot := t.TempDir()
+	sid := "sid-approved-shell"
+	ctx := WithApprovedActionID(planModeProjectCtx(project, stateRoot, sid), "act-plan-1")
+	st, _ := planModeProjectState(t, project, stateRoot)
+	planDir := state.PlanDir(project, stateRoot)
+
+	cmd := "cat > " + filepath.Join(planDir, "shell-created.md")
+	if got := planModeShellGate(ctx, true, safety.ClassifyShellCommand(cmd, nil, ""), cmd, project); got != PlanModeShellAllow {
+		t.Fatalf("approved shell write in plan mode = %d, want allow", got)
+	}
+	if got, _ := state.Get(stateRoot, sid); len(got.PlanFiles) != 0 {
+		t.Fatalf("an approved shell write recorded ownership: %v", got.PlanFiles)
+	}
+	_ = st
 }

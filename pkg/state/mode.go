@@ -26,8 +26,8 @@ type State struct {
 	PlanTurnCount int    `json:"plan_turn_count,omitempty"`
 	// HasExitedPlan is set true when exit_plan_mode runs, and cleared when
 	// enter_plan_mode runs. It lets enter_plan_mode detect a re-entry (user
-	// previously exited plan mode and is coming back) and guide the LLM to
-	// evaluate the existing plan file rather than blindly overwriting it.
+	// previously exited plan mode and is coming back) and treat it as a fresh
+	// planning episode rather than a silent continuation.
 	HasExitedPlan bool `json:"has_exited_plan,omitempty"`
 	// PlanKeptOnly is set when the user approved a plan as the deliverable
 	// itself ("keep the plan only"): the session left plan mode without carrying
@@ -39,7 +39,17 @@ type State struct {
 	// tech lead and one executor subagent to dispatch on this row. Entering
 	// plan mode again clears it.
 	PlanHandOff *PlanHandOff `json:"plan_hand_off,omitempty"`
-	UpdatedAt   int64        `json:"updated_at,omitempty"`
+	// PlanFiles are the absolute paths of the plan files THIS conversation
+	// authored in the project's plans/ directory during the current planning
+	// episode. The project plans/ directory is shared with the improve skill
+	// and other conversations; ownership — not "newest in the directory" — is
+	// what makes a plan this conversation's current plan, so approval, review
+	// and execution never pick up another writer's file. README.md is the
+	// shared index, never a phase: it is not recorded here. Cleared when
+	// enter_plan_mode starts a fresh episode (agent -> plan); a plan -> plan
+	// transition keeps the episode's ownership.
+	PlanFiles []string `json:"plan_files,omitempty"`
+	UpdatedAt int64    `json:"updated_at,omitempty"`
 }
 
 // PlanHandOff is the model row a hand-off named (owner 2026-11-10). The row id
@@ -125,6 +135,13 @@ func Switch(home, sessionID string, mode Mode) (State, error) {
 		next.Phase = "plan"
 		if cur.Mode != ModePlan {
 			next.PrePlanMode = normalizeMode(cur.Mode)
+			// A fresh episode owns no plan files yet: agent -> plan (including
+			// a re-entry) starts a new set, and the earlier files stay on disk
+			// with their README rows, just no longer this conversation's. A
+			// plan -> plan transition keeps the episode's ownership, so a
+			// stray enter_plan_mode inside plan mode cannot erase the set the
+			// conversation has already written.
+			next.PlanFiles = nil
 		}
 		next.HasExitedPlan = false
 		next.PlanKeptOnly = false
@@ -181,10 +198,11 @@ func normalizeMode(m Mode) Mode {
 // over a session that never wrote some of them. Anything new that lands here
 // must be added to this list or deleting a session leaves it orphaned.
 //
-// A session's plan directory (plans/<project>/<session>/, see
-// PlanDirForSession) is deliberately not on this list: plans are kept as
+// A conversation's plan files are deliberately not on this list. They are
+// project artifacts now — files in the project's plans/ directory — kept as
 // history after the conversation that wrote them is gone (owner decision
-// 2026-10-09).
+// 2026-10-09). What goes with the session is the record that made them its own:
+// PlanFiles lives in the mode file listed above.
 func RemoveSessionStateFiles(stateRoot, sessionID string) error {
 	for _, p := range []string{
 		modePath(stateRoot, sessionID),

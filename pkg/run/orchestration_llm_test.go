@@ -2603,7 +2603,7 @@ func TestPlanModeE2EFullCycle(t *testing.T) {
 		t.Fatalf("turn-0 should get full reminder: %q", body)
 	}
 	allowed := toolpkg.AllowedPlanPathFromContext(innerLLM.gotCtx)
-	wantDir := state.PlanDirForSession(home, "", sid)
+	wantDir := state.PlanDir("", home)
 	if allowed == "" || allowed != wantDir {
 		t.Fatalf("AllowedPlanPath not wired: got %q want %q", allowed, wantDir)
 	}
@@ -2615,17 +2615,21 @@ func TestPlanModeE2EFullCycle(t *testing.T) {
 	}
 
 	// --- Step 4: write a descriptive-named plan file (as the LLM should) ---
-	planDir := state.PlanDirForSession(home, "", sid)
-	planFile = filepath.Join(planDir, "fix-cache-hit-rate.md")
+	planDir := state.PlanDir("", home)
+	planFile = filepath.Join(planDir, "001-fix-cache-hit-rate.md")
 	if err := os.MkdirAll(planDir, 0o755); err != nil {
 		t.Fatalf("mkdir plan dir: %v", err)
 	}
 	if err := os.WriteFile(planFile, []byte("# Plan\n- step 1\n"), 0o600); err != nil {
 		t.Fatalf("write plan file: %v", err)
 	}
-	// PlanPath should now return the descriptive-named file, not plan.md.
-	if got := state.PlanPathForSession(home, "", sid); got != planFile {
-		t.Fatalf("PlanPath=%q want %q after writing descriptive plan", got, planFile)
+	// The conversation owns the file it just wrote, so its plan set resolves
+	// to it — not to some other file in the shared directory.
+	if err := state.RecordPlanOwnership(home, sid, planFile); err != nil {
+		t.Fatalf("RecordPlanOwnership: %v", err)
+	}
+	if got := state.PlanSetForSession("", home, sid).EntryPath(); got != planFile {
+		t.Fatalf("plan set entry=%q want %q after writing the plan", got, planFile)
 	}
 
 	// --- Step 5: GuardWrite blocks non-plan paths, allows plan file ---
@@ -2709,11 +2713,12 @@ func TestPlanModeE2EFullCycle(t *testing.T) {
 	}
 
 	// --- Step 9: recording the implementation closes the loop ---
-	content, err := state.GetPlanForSession(home, "", sid)
+	content, err := os.ReadFile(planFile)
 	if err != nil {
 		t.Fatalf("read plan: %v", err)
 	}
-	if err := state.SetPlanForSession(home, "", sid, content+"\n\n"+state.ImplementationHeading+"\n\nLanded in foo.go; go test ./... passes.\n"); err != nil {
+	record := string(content) + "\n\n" + state.ImplementationHeading + "\n\nLanded in foo.go; go test ./... passes.\n"
+	if err := os.WriteFile(planFile, []byte(record), 0o600); err != nil {
 		t.Fatalf("record implementation: %v", err)
 	}
 	innerLLM3 := &capturingLLM{}
@@ -2737,10 +2742,24 @@ func exitedPlanState(t *testing.T, home, sid string) {
 	}
 }
 
+// writeOwnedPlanFile writes one plan file into the conversation's plans/
+// directory and records it as its own: what write_file does in production
+// through RecordPlanWrite, and what makes the file resolvable as a plan.
+func writeOwnedPlanFile(home, sid, name, content string) error {
+	path := filepath.Join(state.PlanDir("", home), name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return err
+	}
+	return state.RecordPlanOwnership(home, sid, path)
+}
+
 func writePlan(t *testing.T, home, sid, content string) {
 	t.Helper()
-	if err := state.SetPlanForSession(home, "", sid, content); err != nil {
-		t.Fatalf("planstore.SetPlanForSession: %v", err)
+	if err := writeOwnedPlanFile(home, sid, "001-plan.md", content); err != nil {
+		t.Fatalf("writePlan: %v", err)
 	}
 }
 
@@ -3009,8 +3028,8 @@ func TestPlanModeLLMReminderKeepsStablePrefixAcrossToolIterations(t *testing.T) 
 	}
 	// Reproduces write_file creating the plan between requests. The reminder
 	// must not be rebuilt with a different "plan exists" variant afterward.
-	if err := state.SetPlanForSession(home, "", sid, "# Newly written plan"); err != nil {
-		t.Fatalf("planstore.Set: %v", err)
+	if err := writeOwnedPlanFile(home, sid, "001-new.md", "# Newly written plan"); err != nil {
+		t.Fatalf("write plan: %v", err)
 	}
 
 	editCall := llm.AssistantMessage(nil, llm.ToolCall{
@@ -3063,7 +3082,7 @@ func TestPlanModeToolOrchestrationKeepsWriteFileHistoryAsExactPrefix(t *testing.
 	inner := &planWriteThenDoneLLM{}
 	tools := toolpkg.NewState(home)
 	writeTool, err := llm.NewTool("write_file", "write the plan", func(context.Context, *struct{}) (string, error) {
-		if err := state.SetPlanForSession(home, "", sid, "# Written by tool orchestration"); err != nil {
+		if err := writeOwnedPlanFile(home, sid, "001-tool.md", "# Written by tool orchestration"); err != nil {
 			return "", err
 		}
 		return "ok", nil
@@ -3107,34 +3126,21 @@ func TestPlanModeLLMWiresAllowedPlanPathCtx(t *testing.T) {
 	if allowed == "" {
 		t.Fatalf("AllowedPlanPath not wired into downstream ctx")
 	}
-	if got, want := allowed, state.PlanDirForSession(home, "", sid); got != want {
+	if got, want := allowed, state.PlanDir("", home); got != want {
 		t.Fatalf("allowed path %q want %q", got, want)
 	}
 }
 
-// TestPlanModeReminderNamesOnlyTheConversationsPlan pins the reminder side of
-// the cross-conversation leak: the per-turn plan-mode reminder must advertise
-// THIS conversation's plan directory and writable region even when another
-// conversation in the same project wrote a plan more recently.
+// TestPlanModeReminderNamesOnlyTheConversationsPlan pins the reminder side of the
+// cross-conversation leak: the plan directory is shared, so the reminder must
+// name the plan file THIS conversation wrote — never a newer file another
+// conversation dropped into the same directory.
 func TestPlanModeReminderNamesOnlyTheConversationsPlan(t *testing.T) {
 	home := t.TempDir()
 	setMode(t, home, "sid-a", state.ModePlan, 0)
-
-	mineDir := state.PlanDirForSession(home, "", "sid-a")
-	if err := os.MkdirAll(mineDir, 0o755); err != nil {
-		t.Fatalf("mkdir mine dir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(mineDir, "mine.md"), []byte("# Mine\n"), 0o600); err != nil {
-		t.Fatalf("write mine: %v", err)
-	}
-	theirsDir := state.PlanDirForSession(home, "", "sid-b")
-	if err := os.MkdirAll(theirsDir, 0o755); err != nil {
-		t.Fatalf("mkdir theirs dir: %v", err)
-	}
-	theirs := filepath.Join(theirsDir, "theirs.md")
-	if err := os.WriteFile(theirs, []byte("# Theirs\n"), 0o600); err != nil {
-		t.Fatalf("write theirs: %v", err)
-	}
+	seedPlanFile(t, home, "sid-a", "001-mine.md", "# Mine\n")
+	// Another conversation's plan, in the same directory and written later.
+	theirs := seedPlanFile(t, home, "sid-b", "999-theirs.md", "# Theirs\n")
 	future := time.Now().Add(time.Hour)
 	if err := os.Chtimes(theirs, future, future); err != nil {
 		t.Fatalf("chtimes theirs: %v", err)
@@ -3148,13 +3154,17 @@ func TestPlanModeReminderNamesOnlyTheConversationsPlan(t *testing.T) {
 		t.Fatalf("execute: %v", err)
 	}
 	body := lastReminderBody(inner.gotMsgs)
-	if !strings.Contains(body, mineDir) {
-		t.Fatalf("reminder must name this conversation's plan dir %q: %q", mineDir, body)
+	planDir := state.PlanDir("", home)
+	if !strings.Contains(body, planDir) {
+		t.Fatalf("reminder must name the plans directory %q: %q", planDir, body)
 	}
-	if strings.Contains(body, "theirs.md") {
+	if !strings.Contains(body, "001-mine.md") {
+		t.Fatalf("reminder must name the conversation's own plan: %q", body)
+	}
+	if strings.Contains(body, "999-theirs.md") {
 		t.Fatalf("reminder must not name another conversation's plan: %q", body)
 	}
-	if got, want := toolpkg.AllowedPlanPathFromContext(inner.gotCtx), mineDir; got != want {
+	if got, want := toolpkg.AllowedPlanPathFromContext(inner.gotCtx), planDir; got != want {
 		t.Fatalf("AllowedPlanPath=%q want %q", got, want)
 	}
 }
@@ -3270,10 +3280,17 @@ func TestPlanModeLLMReentryRestartsCount(t *testing.T) {
 	home := t.TempDir()
 	sid := "s6"
 	setMode(t, home, sid, state.ModePlan, 0)
-	// A plan file exists from the previous (exited) plan session, so the
-	// re-entry section (which guides reading the existing plan) is emitted.
-	if err := state.SetPlanForSession(home, "", sid, "# Previous Plan\nold content"); err != nil {
-		t.Fatalf("planstore.Set: %v", err)
+	// The previous episode's plan stays on disk but is no longer owned: entering
+	// plan mode again starts a fresh episode (Switch clears the ownership), so
+	// the reminder is FULL because counting restarted, while the re-entry section
+	// — gated on the conversation already owning a plan this episode — does not
+	// render.
+	leftover := filepath.Join(state.PlanDir("", home), "001-previous.md")
+	if err := os.MkdirAll(filepath.Dir(leftover), 0o755); err != nil {
+		t.Fatalf("mkdir plan dir: %v", err)
+	}
+	if err := os.WriteFile(leftover, []byte("# Previous Plan\nold content"), 0o600); err != nil {
+		t.Fatalf("write leftover plan: %v", err)
 	}
 
 	inner := &capturingLLM{}
@@ -3304,8 +3321,8 @@ func TestPlanModeLLMReentryRestartsCount(t *testing.T) {
 	if !strings.Contains(body, "PLAN MODE ACTIVE") {
 		t.Fatalf("re-entry first reminder should be FULL, got: %q", body)
 	}
-	if !strings.Contains(body, "Re-entering Plan Mode") {
-		t.Fatalf("re-entry reminder should carry the re-entry section: %q", body)
+	if strings.Contains(body, "Re-entering Plan Mode") {
+		t.Fatalf("a fresh episode owns no plan, so the re-entry section must not render: %q", body)
 	}
 }
 

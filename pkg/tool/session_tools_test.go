@@ -165,31 +165,31 @@ func TestEnterPlanModeReturnsPlanFile(t *testing.T) {
 	}
 	var obj map[string]any
 	_ = json.Unmarshal([]byte(raw.(string)), &obj)
-	// When no plan exists yet, plan_file must be empty (not plan.md) so the
-	// LLM is forced to choose a descriptive name instead of overwriting.
+	// A fresh episode names no plan file: the model must choose an NNN name in
+	// the project's plans/ directory instead of overwriting an existing one.
 	pf, _ := obj["plan_file"].(string)
 	if pf != "" {
 		t.Fatalf("plan_file should be empty when no plan exists, got %q", pf)
 	}
 	ns, _ := obj["next_steps"].(string)
-	if !strings.Contains(ns, "descriptive-name") {
-		t.Fatalf("next_steps should mention descriptive-name: %q", ns)
+	if !strings.Contains(ns, "NNN-<slug>.md") {
+		t.Fatalf("next_steps should name the NNN-<slug>.md convention: %q", ns)
 	}
 	if reason, _ := obj["reason"].(string); reason != "Need to plan implementation steps" {
 		t.Fatalf("reason = %q", reason)
 	}
 }
 
-func TestEnterPlanModeReturnsExistingPlanFile(t *testing.T) {
+func TestEnterPlanModeStartsAFreshEpisode(t *testing.T) {
 	home := t.TempDir()
 	sid := "sid-pf-existing"
-	// Seed an existing descriptive-named plan file.
-	planDir := state.PlanDirForSession(home, "", sid)
-	existingPath := filepath.Join(planDir, "add-feature-x.md")
+	// The directory is shared with the improve skill and other conversations,
+	// so nothing already in it is this conversation's plan.
+	planDir := state.PlanDir("", home)
 	if err := os.MkdirAll(planDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(existingPath, []byte("# Plan\nexisting content\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(planDir, "394-someone-else.md"), []byte("# Theirs\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	st := &State{}
@@ -201,10 +201,14 @@ func TestEnterPlanModeReturnsExistingPlanFile(t *testing.T) {
 	}
 	var obj map[string]any
 	_ = json.Unmarshal([]byte(raw.(string)), &obj)
-	// When a plan exists, plan_file should be the actual file path (not plan.md).
-	pf, _ := obj["plan_file"].(string)
-	if pf == "" || !strings.HasSuffix(pf, "add-feature-x.md") {
-		t.Fatalf("plan_file should be the existing descriptive-named file, got %q", pf)
+	if pf, _ := obj["plan_file"].(string); pf != "" {
+		t.Fatalf("a fresh episode must not name a plan file, got %q", pf)
+	}
+	steps, _ := obj["next_steps"].(string)
+	for _, want := range []string{"NNN-<slug>.md", "plans/ + 1", "plans/README.md"} {
+		if !strings.Contains(steps, want) {
+			t.Fatalf("next_steps missing %q: %q", want, steps)
+		}
 	}
 }
 
@@ -287,15 +291,26 @@ func TestExitPlanModeSetsHasExitedPlan(t *testing.T) {
 	}
 }
 
-func TestEnterPlanModeDetectsReentry(t *testing.T) {
+func TestEnterPlanModeReentryStartsTheNextEpisode(t *testing.T) {
 	home := t.TempDir()
 	sid := "sid-reentry"
-	// Seed state: previously exited plan mode, and a plan file exists
+	// Seed state: previously exited plan mode, with an earlier episode's plan
+	// still on disk and still owned.
 	_ = state.Set(home, sid, state.State{
 		Mode:          state.ModeAgent,
 		HasExitedPlan: true,
 	})
-	_ = state.SetPlanForSession(home, "", sid, "# Previous Plan\n\nold content")
+	planDir := state.PlanDir("", home)
+	if err := os.MkdirAll(planDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	earlier := filepath.Join(planDir, "001-earlier.md")
+	if err := os.WriteFile(earlier, []byte("# Previous Plan\n\nold content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.RecordPlanOwnership(home, sid, earlier); err != nil {
+		t.Fatalf("seed ownership: %v", err)
+	}
 	st := &State{}
 	tool, _ := newEnterPlanModeTool(st, home)
 	ctx := WithApprovedActionID(withSession(context.Background(), sid), "ok")
@@ -304,15 +319,20 @@ func TestEnterPlanModeDetectsReentry(t *testing.T) {
 		t.Fatalf("handle: %v", err)
 	}
 	got, _ := raw.(string)
-	if !strings.Contains(got, "Re-entering plan mode") {
+	if !strings.Contains(got, "Re-entering plan mode starts a fresh planning episode") {
 		t.Fatalf("reentry next_steps missing re-entry guidance: %q", got)
 	}
-	if !strings.Contains(got, "read the existing plan file") {
-		t.Fatalf("reentry next_steps should guide to read existing plan: %q", got)
+	if !strings.Contains(got, "Read them first if this continues earlier work") {
+		t.Fatalf("reentry next_steps should point at the earlier plans: %q", got)
 	}
 	final, _ := state.Get(home, sid)
 	if final.HasExitedPlan {
 		t.Fatalf("HasExitedPlan should be cleared on enter")
+	}
+	// The new episode owns nothing yet: the earlier plan stays on disk, but it
+	// is no longer this conversation's set.
+	if len(final.PlanFiles) != 0 {
+		t.Fatalf("a fresh episode kept the earlier ownership: %v", final.PlanFiles)
 	}
 }
 
@@ -320,7 +340,6 @@ func TestEnterPlanModeNoReentryWithoutExit(t *testing.T) {
 	home := t.TempDir()
 	sid := "sid-no-reentry"
 	// First entry: HasExitedPlan is false
-	_ = state.SetPlanForSession(home, "", sid, "# Previous Plan\n\nold content")
 	st := &State{}
 	tool, _ := newEnterPlanModeTool(st, home)
 	ctx := WithApprovedActionID(withSession(context.Background(), sid), "ok")
@@ -358,25 +377,31 @@ func TestExitPlanModeRestoresModeNoPrompts(t *testing.T) {
 	}
 }
 
-// TestExitPlanModeReportsOwnSessionPlan pins the isolation at the tool layer:
-// after approval the model is told to implement the plan of ITS conversation,
-// never a plan another session wrote more recently.
-func TestExitPlanModeReportsOwnSessionPlan(t *testing.T) {
+// TestExitPlanModeReportsTheConversationsOwnPlan pins ownership at the tool
+// layer: after approval the model is told to implement the plan files THIS
+// conversation wrote, never a newer file another conversation dropped into the
+// same shared plans/ directory.
+func TestExitPlanModeReportsTheConversationsOwnPlan(t *testing.T) {
 	home := t.TempDir()
 	sid := "sid-own"
 	_ = state.Set(home, sid, state.State{
 		Mode:        state.ModePlan,
 		PrePlanMode: state.ModeAgent,
 	})
-	if err := state.SetPlanForSession(home, "", sid, "# Mine"); err != nil {
-		t.Fatalf("seed own plan: %v", err)
-	}
-	// Another conversation's plan, written later: must stay invisible.
-	otherDir := state.PlanDirForSession(home, "", "sid-other")
-	if err := os.MkdirAll(otherDir, 0o755); err != nil {
+	planDir := state.PlanDir("", home)
+	if err := os.MkdirAll(planDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	theirs := filepath.Join(otherDir, "theirs.md")
+	mine := filepath.Join(planDir, "001-mine.md")
+	if err := os.WriteFile(mine, []byte("# Mine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.RecordPlanOwnership(home, sid, mine); err != nil {
+		t.Fatalf("seed own plan: %v", err)
+	}
+	// Another conversation's plan, in the same directory and written later:
+	// must stay invisible.
+	theirs := filepath.Join(planDir, "999-theirs.md")
 	if err := os.WriteFile(theirs, []byte("# Theirs\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -392,12 +417,11 @@ func TestExitPlanModeReportsOwnSessionPlan(t *testing.T) {
 		t.Fatalf("handle: %v", err)
 	}
 	out, _ := raw.(string)
-	want := state.PlanPathForSession(home, "", sid)
-	if !strings.Contains(out, want) {
-		t.Fatalf("output should name the session's own plan %q: %s", want, out)
+	if !strings.Contains(out, mine) {
+		t.Fatalf("output should name the conversation's own plan %q: %s", mine, out)
 	}
-	if strings.Contains(out, "theirs.md") {
-		t.Fatalf("output must not mention another session's plan: %s", out)
+	if strings.Contains(out, "999-theirs.md") {
+		t.Fatalf("output must not mention another writer's plan: %s", out)
 	}
 }
 
@@ -636,7 +660,17 @@ func TestOfficeExitPlanModeRefusedOutsidePlanMode(t *testing.T) {
 	}
 }
 
-func officePlanOnlySetup(t *testing.T, answerJSON string) (*State, *AgentToolRuntime, string, string) {
+// officePlanFile is the one plan file the office fixtures seed, in the shared
+// plans/ directory a conversation without a project writes to.
+func officePlanFile(home string) string {
+	return filepath.Join(state.PlanDir("", home), "001-q3-board-report.md")
+}
+
+// officeExitSetup builds the approved-exit fixture without seeding a plan: the
+// mode state, a pending exit_plan_mode action already approved with answerJSON,
+// a state whose action hook answers with it, and the office runtime that reads
+// it back.
+func officeExitSetup(t *testing.T, answerJSON string) (*State, *AgentToolRuntime, string, string) {
 	t.Helper()
 	ctx := context.Background()
 	home := t.TempDir()
@@ -664,12 +698,60 @@ func officePlanOnlySetup(t *testing.T, answerJSON string) (*State, *AgentToolRun
 	rt := &AgentToolRuntime{ProjectType: state.ProjectTypeOffice, Sess: sess, Actions: actions}
 
 	_ = state.Set(home, sid, state.State{Mode: state.ModePlan, Phase: "plan", PrePlanMode: state.ModeAgent})
-	// The plan belongs to the conversation (PlanSessionIDFromContext reads
-	// the conversation id), not the agent session id.
-	if err := state.SetPlanForSession(home, "", conv, "# Q3 Board Report\n\n- [ ] draft the deck"); err != nil {
-		t.Fatalf("SetPlanForSession: %v", err)
-	}
 	return st, rt, home, sid
+}
+
+// ownForBoth records one plan file as the conversation's own under both ids the
+// fixtures use for the same conversation: the conversation id that
+// PlanSessionIDFromContext prefers, and the agent session id it falls back to.
+func ownForBoth(t *testing.T, home, sid, path string) {
+	t.Helper()
+	for _, owner := range []string{"conv-office-exit", sid} {
+		if err := state.RecordPlanOwnership(home, owner, path); err != nil {
+			t.Fatalf("RecordPlanOwnership(%s): %v", owner, err)
+		}
+	}
+}
+
+// officePlanOnlySetup seeds one plan file, owned by the conversation: the plan
+// belongs to the conversation (PlanSessionIDFromContext reads the conversation
+// id), not to the agent session id.
+func officePlanOnlySetup(t *testing.T, answerJSON string) (*State, *AgentToolRuntime, string, string) {
+	t.Helper()
+	st, rt, home, sid := officeExitSetup(t, answerJSON)
+	officePlan := officePlanFile(home)
+	if err := os.MkdirAll(filepath.Dir(officePlan), 0o755); err != nil {
+		t.Fatalf("mkdir plan dir: %v", err)
+	}
+	if err := os.WriteFile(officePlan, []byte("# Q3 Board Report\n\n- [ ] draft the deck\n"), 0o600); err != nil {
+		t.Fatalf("write plan: %v", err)
+	}
+	ownForBoth(t, home, sid, officePlan)
+	return st, rt, home, sid
+}
+
+// officePlanSetSetup is officeExitSetup with a two-phase plan set plus the shared
+// README index, all owned by the conversation.
+func officePlanSetSetup(t *testing.T, answerJSON string) (*State, *AgentToolRuntime, string, string, []string) {
+	t.Helper()
+	st, rt, home, sid := officeExitSetup(t, answerJSON)
+	dir := state.PlanDir("", home)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir plan dir: %v", err)
+	}
+	phases := []string{filepath.Join(dir, "001-foundation.md"), filepath.Join(dir, "002-rollout.md")}
+	for i, phase := range phases {
+		body := fmt.Sprintf("# Phase %d\n\nDo the thing.\n", i+1)
+		if err := os.WriteFile(phase, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", phase, err)
+		}
+		ownForBoth(t, home, sid, phase)
+	}
+	index := filepath.Join(dir, "README.md")
+	if err := os.WriteFile(index, []byte("# Index\n\n- 001-foundation.md\n- 002-rollout.md\n"), 0o600); err != nil {
+		t.Fatalf("write index: %v", err)
+	}
+	return st, rt, home, sid, phases
 }
 
 func TestExitPlanModePlanOnlyKeepsThePlanAndRecordsAnArtifact(t *testing.T) {
@@ -760,7 +842,7 @@ func TestExitPlanModeWithoutPlanOnlyIsUnchanged(t *testing.T) {
 	// This test's context carries no conversation id, so the plan file is
 	// resolved under the agent session id (PlanSessionIDFromContext falls
 	// back to it).
-	planFile := state.PlanPathForSession(home, "", sid)
+	planFile := officePlanFile(home)
 	if want := "Exited plan mode. You can now make edits, run tools, and take actions. Implement the approved plan in " + planFile + "."; obj["message"] != want {
 		t.Fatalf("message drifted:\n got: %q\nwant: %q", obj["message"], want)
 	}
@@ -848,7 +930,7 @@ func TestApprovedPlanExecutionPromptIsTheExitPayload(t *testing.T) {
 				t.Fatalf("result missing %q: %s", k, raw)
 			}
 		}
-		planFile := state.PlanPathForSession(home, "", sid)
+		planFile := officePlanFile(home)
 		if got, want := obj["on_completion"], ApprovedPlanExecutionPrompt(planFile); got != want {
 			t.Fatalf("on_completion is not the shared execution contract:\n got: %q\nwant: %q", got, want)
 		}
@@ -871,7 +953,7 @@ func TestApprovedPlanExecutionPromptIsTheExitPayload(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw.(string)), &obj); err != nil {
 			t.Fatalf("decode result: %v", err)
 		}
-		planFile := state.PlanPathForSession(home, "", sid)
+		planFile := officePlanFile(home)
 		contract := ApprovedPlanExecutionPrompt(planFile)
 		if _, has := obj["on_completion"]; has {
 			t.Fatalf("a kept plan must not carry an execution contract: %s", raw)
@@ -1188,5 +1270,279 @@ func TestActionHandOffModelToleratesLegacyAnswer(t *testing.T) {
 	}
 	if handOff.Effort != "" {
 		t.Fatalf("hand-off level = %q, want the empty level that leaves the row's own configuration in charge", handOff.Effort)
+	}
+}
+
+// T17: the approved plan-set contract is pinned word for word. The
+// set-specific prose is written out here literally; the two contract sections a
+// set shares with a single plan are spliced in as the constants the single-plan
+// pin already covers byte for byte, so their text is asserted once rather than
+// duplicated.
+func TestApprovedPlanSetExecutionPromptContract(t *testing.T) {
+	entry := "/proj/plans/README.md"
+	phases := []string{"/proj/plans/001-foundation.md", "/proj/plans/002-storage.md"}
+	rendered := ApprovedPlanSetExecutionPrompt(entry, phases)
+	if strings.Contains(rendered, "%!") {
+		t.Fatalf("a placeholder was not consumed:\n%s", rendered)
+	}
+	want := `You are the primary executor of an approved plan set. The index is:
+
+  /proj/plans/README.md
+
+The phase files, in execution order:
+
+  /proj/plans/001-foundation.md
+  /proj/plans/002-storage.md
+
+They remain writable in this mode; keep each original plan readable beside its implementation record.
+
+You own implementation and review in the current approved workspace. Do not create a separate executor, worktree, branch, commit, merge or push unless the user or approved plan explicitly requires it.
+
+Run each phase's drift check when you start that phase; a later phase's baseline may assume earlier phases landed.` +
+		"\n\n" + planExecuteContractSection +
+		"\n\n" + planSelfReviewSection +
+		"\n\n" + `## Close the plan loop
+
+Work the phases in the order listed. Before the final answer, mark each plan task done, partially done or not done and append exactly the heading ## Implementation Status to EACH phase file as you finish it. Record what landed and where, every deviation and why, anything not done, and each verification result. Update the README.md status table row for each phase as it lands (TODO / IN PROGRESS / DONE / BLOCKED / REJECTED); do not edit rows that are not yours. The set is complete when every phase carries its record.
+
+Finish with this report structure; omit STOPPED BECAUSE unless stopped:
+
+STATUS: COMPLETE | STOPPED
+STEPS: per phase, per step — done/skipped + verification result
+STOPPED BECAUSE: the exact condition and observation
+FILES CHANGED: list
+NOTES: deviations, surprises, judgment calls and anything left unresolved`
+	if rendered != want {
+		t.Fatalf("plan-set contract drifted:\n got: %q\nwant: %q", rendered, want)
+	}
+	for _, one := range []string{entry, phases[0], phases[1]} {
+		if n := strings.Count(rendered, one); n != 1 {
+			t.Errorf("%q appears %d times, want 1", one, n)
+		}
+	}
+}
+
+// T18: the handed-off plan-set contract is pinned word for word, with and
+// without a reasoning level, on the same terms as T17.
+func TestHandOffPlanSetContractRendersVerbatim(t *testing.T) {
+	entry := "/proj/plans/README.md"
+	phases := []string{"/proj/plans/001-foundation.md", "/proj/plans/002-storage.md"}
+	rendered := HandOffPlanSetExecutionPrompt(entry, phases, "zhipuai/glm-5.3", "llm_row2", "xhigh")
+	if strings.Contains(rendered, "%!") {
+		t.Fatalf("a placeholder was not consumed:\n%s", rendered)
+	}
+	want := `You are the tech lead for an approved plan set. The user handed its implementation to another model, zhipuai/glm-5.3. The index is:
+
+  /proj/plans/README.md
+
+The phase files, in execution order:
+
+  /proj/plans/001-foundation.md
+  /proj/plans/002-storage.md
+
+They remain writable in this mode; keep each original plan readable beside its implementation record.
+
+You do not implement the set yourself. One executor subagent per phase does, on zhipuai/glm-5.3, each in its own git worktree. You dispatch them in the order listed, review each one's work the way a tech lead reviews a pull request against its spec, and give the verdict. Never merge, push, rebase or commit on the user's current branch, and never remove an executor's worktree or branch: merging is the user's decision.` +
+		"\n\n" + planHandOffBeforeDispatchSection +
+		"\n\n" + `## Dispatch one executor per phase
+
+Read the whole phase file now. For each phase in the order listed, call subagent_run with subagent_type "general-purpose", model "llm_row2", reasoning_effort "xhigh", a short title naming the phase, and a task made of these four parts, in order:
+
+The model and thinking level in every call are the user's own approval choices: pass them exactly as written, the same on every call. Never substitute another model or thinking level, and never add a thinking level the call does not name.
+
+1. Where to work. Pick a short kebab-case name after the phase file (the phase file name is the natural source) and pass it as subagent_run's "worktree" argument. The dispatch creates <main worktree>/.worktrees/<name> on a new branch <name> from HEAD and runs the executor inside it: every read, edit, command and commit happens there and nowhere else. Your brief tells the executor it is already in that worktree; never ask it to create one.
+2. This preamble, word for word:
+   ` +
+		planHandOffExecutorPreamble +
+		"\n" + planHandOffReportFormat +
+		`
+4. The phase plan itself, copied in whole, followed by its file path. Do not summarize or shorten it.
+
+Wait for each executor's report and give its verdict before dispatching the next phase. APPROVE: continue to the next phase. BLOCK: stop; do not dispatch the remaining phases. When a phase depends on an earlier phase's work being merged into the checkout the next worktree starts from, tell the user it is ready to merge and wait for them with user_interaction; never merge it yourself.
+
+` +
+		planHandOffReviewSection + "\n\n" + planHandOffVerdictSection + `
+
+## Close the plan loop
+
+Before your final answer, mark each plan task done, partially done or not done and append exactly the heading ## Implementation Status to EACH phase file as its verdict lands. Record the verdict, the worktree path and branch, the executor's commits, every deviation and why, anything not done, and each verification result you ran yourself. Update the README.md status table row for each phase (TODO / IN PROGRESS / DONE / BLOCKED / REJECTED); do not edit rows that are not yours.
+
+Finish with this report; omit BLOCKED BECAUSE unless blocked:
+
+VERDICT: APPROVE | BLOCK
+WORKTREE: per phase — path and branch (merging them is the user's decision)
+CHECKS: each done criterion of each phase - pass or fail, from your own run
+SCOPE: files changed, and anything outside scope
+BLOCKED BECAUSE: what stopped it
+NOTES: deviations, revision rounds, anything left unresolved`
+	if rendered != want {
+		t.Fatalf("plan-set hand-off contract drifted:\n got: %q\nwant: %q", rendered, want)
+	}
+	// An approval that named no level names none in the contract either.
+	plain := HandOffPlanSetExecutionPrompt(entry, phases, "zhipuai/glm-5.3", "llm_row2", "")
+	if wantPlain := strings.ReplaceAll(want, `model "llm_row2", reasoning_effort "xhigh"`, `model "llm_row2"`); plain != wantPlain {
+		t.Fatalf("no-level plan-set contract drifted:\n got: %q\nwant: %q", plain, wantPlain)
+	}
+}
+
+// T19: the single-plan contracts still render exactly as before the shared
+// sections were extracted, which is what makes the extraction a refactor and not
+// a rewrite. The set variants must not have disturbed them.
+func TestSinglePlanContractsSurviveTheSharedSections(t *testing.T) {
+	exec := ApprovedPlanExecutionPrompt("/plans/283/plan.md")
+	if strings.Contains(exec, "%!") {
+		t.Fatalf("execution contract placeholder not consumed:\n%s", exec)
+	}
+	// The sections are spliced in whole, in order, exactly once each.
+	for _, section := range []string{planExecuteContractSection, planSelfReviewSection} {
+		if n := strings.Count(exec, section); n != 1 {
+			t.Fatalf("section appears %d times in the execution contract, want 1", n)
+		}
+	}
+	if strings.Index(exec, planExecuteContractSection) > strings.Index(exec, planSelfReviewSection) {
+		t.Fatalf("the execution contract lists review before execution")
+	}
+	hand := HandOffPlanExecutionPrompt("/plans/283/plan.md", "zhipuai/glm-5.3", "llm_row2", "xhigh")
+	for _, section := range []string{planHandOffBeforeDispatchSection, planHandOffReviewSection, planHandOffVerdictSection, planHandOffExecutorPreamble, planHandOffReportFormat} {
+		if n := strings.Count(hand, section); n != 1 {
+			t.Fatalf("section appears %d times in the hand-off contract, want 1", n)
+		}
+	}
+	if strings.Contains(hand, "%!") {
+		t.Fatalf("hand-off contract placeholder not consumed:\n%s", hand)
+	}
+}
+
+// exitSetCtx is the context an office exit runs under: the same conversation id
+// the fixture's approval was recorded against.
+func exitSetCtx(sid string) context.Context {
+	ctx := withSession(context.Background(), sid)
+	ctx = WithConversationSessionID(ctx, "conv-office-exit")
+	ctx = WithRunID(ctx, "run-office-exit")
+	return ctx
+}
+
+// T20: an approved plan set exits with the set's message, the phase list, and
+// the set execution contract — the index is what plan_file names, and approval
+// covers every phase the conversation wrote.
+func TestExitPlanModeApprovedSetCarriesTheSetContract(t *testing.T) {
+	st, rt, home, sid, phases := officePlanSetSetup(t, `{"decision":"accept"}`)
+	tool, err := newExitPlanModeToolFor(st, home, "", rt)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	raw, err := tool.Handle(exitSetCtx(sid), `{}`)
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(raw.(string)), &obj); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	index := filepath.Join(state.PlanDir("", home), "README.md")
+	if obj["plan_file"] != index {
+		t.Fatalf("plan_file=%v want the set index %q", obj["plan_file"], index)
+	}
+	wantMsg := "Exited plan mode. You can now make edits, run tools, and take actions. Implement the approved plan set (2 phase files in NNN order); the index is " + index + "."
+	if obj["message"] != wantMsg {
+		t.Fatalf("message drifted:\n got: %q\nwant: %q", obj["message"], wantMsg)
+	}
+	if got, want := obj["on_completion"], ApprovedPlanSetExecutionPrompt(index, phases); got != want {
+		t.Fatalf("on_completion is not the plan-set contract:\n got: %q\nwant: %q", got, want)
+	}
+	files, _ := obj["plan_files"].([]any)
+	if len(files) != 2 || files[0] != phases[0] || files[1] != phases[1] {
+		t.Fatalf("plan_files=%v want %v", obj["plan_files"], phases)
+	}
+	// A set must not also claim to be a single plan.
+	if strings.Contains(obj["on_completion"].(string), "You are the primary executor of an approved plan. ") {
+		t.Fatal("a plan set ran the single-plan contract")
+	}
+}
+
+// T22: handing a plan set off names the set, the per-phase dispatch, the set
+// hand-off contract and the phase list — never the single-plan sentence.
+func TestExitPlanModeHandedOffSetCarriesTheSetContract(t *testing.T) {
+	st, rt, home, sid, phases := officePlanSetSetup(t, `{"decision":"accept","hand_off_model":{"id":"llm_row2","provider":"zhipuai","model":"glm-5.3","effort":"xhigh"}}`)
+	tool, err := newExitPlanModeToolFor(st, home, "", rt)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	raw, err := tool.Handle(exitSetCtx(sid), `{}`)
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(raw.(string)), &obj); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	index := filepath.Join(state.PlanDir("", home), "README.md")
+	wantMsg := "Exited plan mode. The user handed this plan set to zhipuai/glm-5.3: dispatch one executor subagent per phase in NNN order on that model, each in its own git worktree, then review each one's work. Do not implement the plans yourself."
+	if obj["message"] != wantMsg {
+		t.Fatalf("message drifted:\n got: %q\nwant: %q", obj["message"], wantMsg)
+	}
+	if got, want := obj["on_completion"], HandOffPlanSetExecutionPrompt(index, phases, "zhipuai/glm-5.3", "llm_row2", "xhigh"); got != want {
+		t.Fatalf("on_completion is not the plan-set hand-off contract:\n got: %q\nwant: %q", got, want)
+	}
+	files, _ := obj["plan_files"].([]any)
+	if len(files) != 2 {
+		t.Fatalf("plan_files=%v want two phases", obj["plan_files"])
+	}
+	on, _ := obj["on_completion"].(string)
+	for _, marker := range []string{"Dispatch one executor per phase", "One executor subagent per phase", phases[0], phases[1], `reasoning_effort "xhigh"`} {
+		if !strings.Contains(on, marker) {
+			t.Fatalf("set hand-off contract missing %q", marker)
+		}
+	}
+	final, _ := state.Get(home, sid)
+	if final.PlanHandOff == nil || final.PlanHandOff.Effort != "xhigh" {
+		t.Fatalf("mode state must record the hand-off row and level: %+v", final.PlanHandOff)
+	}
+}
+
+// T23: keeping a plan set as the deliverable registers every phase as an
+// artifact, with the index as the entry — and asks for no implementation.
+func TestExitPlanModeKeepOnlySetRegistersEveryPhase(t *testing.T) {
+	st, rt, home, sid, phases := officePlanSetSetup(t, `{"decision":"accept","plan_only":true}`)
+	tool, err := newExitPlanModeToolFor(st, home, "", rt)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	raw, err := tool.Handle(exitSetCtx(sid), `{}`)
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(raw.(string)), &obj); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if _, has := obj["on_completion"]; has {
+		t.Fatalf("a kept set must not carry an execution contract: %s", raw)
+	}
+	if v, _ := obj["plan_only"].(bool); !v {
+		t.Fatalf("result must carry plan_only=true: %s", raw)
+	}
+	index := filepath.Join(state.PlanDir("", home), "README.md")
+	if obj["plan_file"] != index {
+		t.Fatalf("plan_file=%v want the set index %q", obj["plan_file"], index)
+	}
+	entry, has := obj["artifact"].(map[string]any)
+	if !has || entry["name"] != "README.md" {
+		t.Fatalf("the set's entry artifact must be the index: %v", obj["artifact"])
+	}
+	arts, _ := obj["artifacts"].([]any)
+	if len(arts) != 2 {
+		t.Fatalf("artifacts=%v want one per phase", obj["artifacts"])
+	}
+	names := make([]string, 0, 2)
+	for _, a := range arts {
+		m, _ := a.(map[string]any)
+		names = append(names, fmt.Sprint(m["name"]))
+	}
+	if names[0] != filepath.Base(phases[0]) || names[1] != filepath.Base(phases[1]) {
+		t.Fatalf("artifact names=%v want the phase names in NNN order", names)
+	}
+	if files, _ := obj["plan_files"].([]any); len(files) != 2 {
+		t.Fatalf("plan_files=%v want two phases", obj["plan_files"])
 	}
 }

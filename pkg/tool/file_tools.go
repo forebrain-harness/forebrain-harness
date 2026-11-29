@@ -1110,6 +1110,7 @@ func NewFileWriteTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 				BeforeSnapshot: snapshotPath,
 				AfterSHA256:    sha256Hex([]byte(in.Content)),
 			})
+			st.RecordPlanWrite(ctx, abs)
 			fi, err := statFile(abs)
 			if err == nil && fi != nil {
 				st.RememberWrite(abs, fi.ModTime(), fi.Size(), []byte(in.Content))
@@ -1358,6 +1359,7 @@ func NewFileEditToolWithOptions(st *State, opts FileEditOptions) (*llm.Tool, err
 				BeforeSnapshot: snapshotPath,
 				AfterSHA256:    sha256Hex([]byte(out)),
 			})
+			st.RecordPlanWrite(ctx, abs)
 			fi2, err := statFile(abs)
 			if err == nil && fi2 != nil {
 				st.RememberWrite(abs, fi2.ModTime(), fi2.Size(), []byte(out))
@@ -1978,6 +1980,9 @@ func applyPatchOperations(ctx context.Context, st *State, rt *AgentToolRuntime, 
 			if fi, err := statFile(writePath); err == nil && fi != nil {
 				st.RememberWrite(writePath, fi.ModTime(), fi.Size(), plan.After)
 			}
+			// The destination of a move is what this conversation authored; a
+			// deletion (above) authors nothing.
+			st.RecordPlanWrite(ctx, writePath)
 			if plan.MoveAbs != "" {
 				if err := os.Remove(abs); err != nil {
 					return "", err

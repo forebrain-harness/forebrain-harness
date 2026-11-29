@@ -596,13 +596,14 @@ func (s *ChatSession) approvalGate() *turn.PendingApprovalGate {
 			return ""
 		},
 		// The plan a parked plan gate is asking about resolves against the
-		// per-agent state root (workspace root), NOT s.home(). The plan is
-		// written/edited at state.PlanPathForSession(stateRoot, projectKey,
-		// sessionID) - the same root/project scope the plan-mode LLM wrapper,
-		// enter/exit_plan_mode tools and write_file/edit_file gating all
-		// resolve, plus this gate's own session id. The main agent's root
-		// is <home>/workspace, so using s.home() here would resolve a different path
-		// and the overlay would show "No plan found".
+		// per-agent state root (workspace root), NOT s.home(), and through the
+		// ownership record: state.PlanSetForSession(projectRoot, stateRoot,
+		// sessionID) is the same resolution the plan-mode LLM wrapper,
+		// enter/exit_plan_mode tools and write_file/edit_file gating all use.
+		// The main agent's root is <home>/workspace, so using s.home() here
+		// would resolve a different directory and the overlay would show
+		// "No plan found". The project root comes from the same runner
+		// accessor ProjectRoot below uses.
 		PlanScope: func(context.Context, string) (string, string) {
 			return s.stateRoot(), runnerProjectKey(s.runner())
 		},
@@ -1210,14 +1211,14 @@ func (s *ChatSession) runPlanReview(ctx context.Context, actionID string, select
 	s.trackPlanReviewCancel(cancel)
 	defer s.forgetPlanReviewCancel()
 	reviewErr := turn.RunPlanReview(ctx, turn.PlanReviewRun{
-		ActionID:   actionID,
-		Model:      model,
-		SessionID:  sessionID,
-		RunID:      runID,
-		StateRoot:  s.stateRoot(),
-		ProjectKey: runnerProjectKey(s.runner()),
-		Reviewer:   reviewer,
-		Again:      again,
+		ActionID:    actionID,
+		Model:       model,
+		SessionID:   sessionID,
+		RunID:       runID,
+		StateRoot:   s.stateRoot(),
+		ProjectRoot: runnerProjectRoot(s.runner()),
+		Reviewer:    reviewer,
+		Again:       again,
 		Publish: func(ctx context.Context, evt event.RunEvent) error {
 			if s == nil || s.runner() == nil || s.runner().Events == nil {
 				return nil

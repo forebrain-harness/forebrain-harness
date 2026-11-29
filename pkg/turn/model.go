@@ -589,12 +589,18 @@ type ToolApprovalRequest struct {
 	// so a display record of the gate can be anchored to that call on replay.
 	// Empty when nothing resolves it, which is a legitimate outcome - the
 	// request is then shown but no card is claimed for it.
-	ToolStepID           string
-	SandboxProfile       string
-	RequestedProfile     string
-	ProfileElevation     bool
-	AskFormJSON          string
-	PlanFilePath         string
+	ToolStepID       string
+	SandboxProfile   string
+	RequestedProfile string
+	ProfileElevation bool
+	AskFormJSON      string
+	PlanFilePath     string
+	// PlanText is the plan document a plan gate is asking about, resolved by
+	// ownership when the gate built the request: a single plan's text, or a
+	// plan set's phases concatenated. A surface renders this instead of reading
+	// PlanFilePath, which for a set is the shared README index — an index that
+	// belongs to the whole project's backlog and has no place on a card.
+	PlanText             string
 	RequestedPermissions *safety.RequestPermissionsResponse
 	OneShotOnly          bool
 	AvailableDecisions   []safety.ApprovalDecisionOption
@@ -868,7 +874,11 @@ type StatusSource struct {
 	StateRoot string
 	// ProjectKey is the run's launch-project key.
 	ProjectKey string
-	RunStore   StatusRunStore
+	// ProjectRoot is the run's launch-project root, which locates the
+	// project's shared plans/ directory. Empty falls back to the state-area
+	// plans/ directory, the same rule everything else uses.
+	ProjectRoot string
+	RunStore    StatusRunStore
 	// ModelID names the configured row the facts below come from; Provider and
 	// Model are its pair, Endpoint where its requests go. The row matters
 	// because two rows may share a pair and carry different capabilities
@@ -936,8 +946,11 @@ func BuildStatusReport(ctx context.Context, src StatusSource) StatusReport {
 		rep.LSP = LSPStatusLine(*src.LSP)
 	}
 	// Work: plan existence and todo progress.
-	if planText, err := state.GetPlanForSession(src.StateRoot, src.ProjectKey, sid); err == nil {
-		rep.Work.PlanSet = strings.TrimSpace(planText) != ""
+	// The plan this conversation authored, resolved by ownership: another
+	// writer's newer file in the shared plans/ directory is not this
+	// conversation's plan and must not make the panel claim one.
+	if planText := state.PlanSetForSession(src.ProjectRoot, src.StateRoot, sid).Document(); strings.TrimSpace(planText) != "" {
+		rep.Work.PlanSet = true
 	}
 	if todos, err := state.Load(src.StateRoot, sid); err == nil {
 		rep.Work.Total = len(todos.Items)

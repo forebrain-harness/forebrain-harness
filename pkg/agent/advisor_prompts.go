@@ -50,9 +50,9 @@ Write every plan for the weakest competent executor with zero prior context; the
 
 const SinglePlanModePrompt = `
 
-## Single-plan workflow
+## Plan workflow
 
-When the user already describes the change, skip the broad audit and findings selection and investigate only enough to specify it. Resolve ambiguities from the project first, then ask every remaining question that materially changes the work or creates real risk in one interaction, each with a recommended answer. Write one plan that meets the handoff quality bar into this session's plan file - project files stay read-only in plan mode (OS temp scratch is writable) - and do not implement it before approval.`
+When the user already describes the change, skip the broad audit and findings selection and investigate only enough to specify it. Resolve ambiguities from the project first, then ask every remaining question that materially changes the work or creates real risk in one interaction, each with a recommended answer. Write the plan to the handoff quality bar into the project's plans/ directory - the rest of the project stays read-only in plan mode (OS temp scratch is writable) - and do not implement it before approval. A focused change is one plan file named NNN-<slug>.md, continuing the monotonic numbering already in plans/. Work too large for one readable plan - a system-wide restructuring, an architecture change, a feature spanning multiple stages - is a plan set: one self-contained NNN-<slug>.md file per phase, plus the shared README.md index that lists the phases in execution order with their dependencies and a status table. Every phase stands alone to the same quality bar.`
 
 const NonFunctionalRequirementsPrompt = `
 

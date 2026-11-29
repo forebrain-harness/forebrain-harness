@@ -134,7 +134,7 @@ func (x *runExecutor) Run(ctx context.Context, req turn.TurnRequest, started fun
 	// this is what once let one surface write plans to a directory other than
 	// the one the plan-mode reminder names, so this must stay the only way an
 	// agent context is seeded here.
-	agBase := AgentContextForProject(ctx, x.env.stateRoot(), sid, x.env.SessionProjectKey(ctx, sid))
+	agBase := AgentContextForProject(ctx, x.env.stateRoot(), sid, x.env.SessionProjectKey(ctx, sid), x.env.SessionProjectRoot(ctx, sid))
 	// The one place a turn's skills become run metadata, whatever surface
 	// submitted it. A turn can name several skills (a leading command plus
 	// mid-sentence references, or several references), so the list wins when
@@ -326,32 +326,51 @@ func (env *Environment) stateRoot() string {
 	return appcfg.ActiveStateRoot(strings.TrimSpace(env.Root), env.deps().Config())
 }
 
+// sessionProject is the one resolution of the project a session belongs to, for
+// both the key plan state lives under and the root its plans/ directory sits in.
+func (env *Environment) sessionProject(ctx context.Context, sessionID string) (state.Project, bool) {
+	if env == nil || env.SQL == nil {
+		return state.Project{}, false
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return state.Project{}, false
+	}
+	project, ok, err := state.NewProjectStore(env.SQL, env.deps().AgentName).ProjectForSession(ctx, sessionID)
+	if err != nil || !ok {
+		return state.Project{}, false
+	}
+	return project, true
+}
+
 // SessionProjectKey is the key a session's project-scoped state lives under:
 // its project's key (state.ProjectKeyForRoot of the project root), or "" when
-// the session belongs to no project. Plan files live in
-// <stateRoot>/plans/<key>/<session>, so every read and write must resolve this
-// key from the session's own project: a gateway process has no launch project
-// of its own (OpenOptions.NoLaunchProject), so the base Runner.ProjectKey is
-// empty while the session runs on a project runner whose key is set — reading
-// the base runner's key would make the read path name a directory other than
-// the one the session writes to.
+// the session belongs to no project. A gateway process has no launch project of
+// its own (OpenOptions.NoLaunchProject), so the base Runner.ProjectKey is empty
+// while the session runs on a project runner whose key is set — reading the base
+// runner's key would name a directory other than the one the session writes to.
 //
 // A workshop session (and any other project-less conversation) keeps "" — its
 // plan files belong under the project-less directory, which is where they have
 // always lived. A store that cannot be read also yields "".
 func (env *Environment) SessionProjectKey(ctx context.Context, sessionID string) string {
-	if env == nil || env.SQL == nil {
-		return ""
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return ""
-	}
-	project, ok, err := state.NewProjectStore(env.SQL, env.deps().AgentName).ProjectForSession(ctx, sessionID)
-	if err != nil || !ok {
+	project, ok := env.sessionProject(ctx, sessionID)
+	if !ok {
 		return ""
 	}
 	return state.ProjectKeyForRoot(project.Root)
+}
+
+// SessionProjectRoot is the session's project root, which is what resolves the
+// plans/ directory plan mode writes into. It is resolved from the session's own
+// project for the same reason SessionProjectKey is: the process's launch project
+// is not the session's.
+func (env *Environment) SessionProjectRoot(ctx context.Context, sessionID string) string {
+	project, ok := env.sessionProject(ctx, sessionID)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(project.Root)
 }
 
 // persistPartialTurn writes the tool calls and results a failed or cancelled

@@ -608,7 +608,7 @@ func (s *Server) resumeGatewayRejectedStop(actionID, runID string, w *state.Wait
 	// denied continuations cross theirs.
 	turn.BindApprovalContinuationFence(resumeState, s.RunRT, runID, actionID, s.approvalResumeOwner())
 	ctx2 = tool.WithToolApprovalResume(ctx2, resumeState)
-	ctx2 = process.AgentContextForProject(ctx2, s.stateRoot(), sid, s.sessionProjectKey(ctx2, sid))
+	ctx2 = process.AgentContextForProject(ctx2, s.stateRoot(), sid, s.sessionProjectKey(ctx2, sid), s.sessionProjectRoot(ctx2, sid))
 	ctx2 = s.withDetachedGatewayApprovalHooks(ctx2, sid, runID)
 	var streamed bool
 	ctx2 = s.withAnswerStream(ctx2, runID, sid, &streamed, &turn.StreamPartial{})

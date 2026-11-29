@@ -1033,10 +1033,14 @@ func (m Model) Display() string {
 type Request struct {
 	// Plan is the plan file's content as the user is being asked to approve it.
 	Plan string
-	// PlanPath is the plan file's absolute path. The prompt always names it:
-	// the plan lives in the conversation's plan directory, not in the
-	// project, and a plan longer than the prompt carries is read from there.
+	// PlanPath is the plan file's absolute path - the single plan, or the plan
+	// set's README.md index. The prompt always names it: a plan longer than the
+	// prompt carries is read from there.
 	PlanPath string
+	// PlanPaths holds a plan set's phase files in execution order, empty for a
+	// single plan. A set is judged as a whole, so the prompt lists every file
+	// the reviewer must read before judging the concatenated document.
+	PlanPaths []string
 	// Model is the reviewer the user picked.
 	Model Model
 	// Again names the review this one continues: the user asked the same
@@ -1100,7 +1104,15 @@ func writePlanSection(b *strings.Builder, req Request) (cut bool, path string) {
 	excerpt, cut := planExcerpt(plan)
 	path = strings.TrimSpace(req.PlanPath)
 	if path != "" {
-		fmt.Fprintf(b, "The plan file is %s: the conversation's own plan file, kept outside the project, and the document the user is asked to approve.", path)
+		if len(req.PlanPaths) > 0 {
+			fmt.Fprintf(b, "The plan set's index is %s. Its phase files, in execution order:\n", path)
+			for _, phase := range req.PlanPaths {
+				fmt.Fprintf(b, "\n  %s", strings.TrimSpace(phase))
+			}
+			b.WriteString("\n\nRead every file of the set with your read tools before you judge anything: the document below is the phases concatenated, and a review of the excerpt alone is not a review of the set.\n\n")
+		} else {
+			fmt.Fprintf(b, "The plan file is %s: the conversation's own plan file in the project's plans/ directory, and the document the user is asked to approve.", path)
+		}
 	}
 	if cut {
 		if path != "" {
@@ -1711,10 +1723,11 @@ type PlanReviewRun struct {
 	// run row is a child of the latter.
 	SessionID string
 	RunID     string
-	// StateRoot and ProjectKey, together with SessionID, resolve the plan
-	// file the approval is holding.
-	StateRoot  string
-	ProjectKey string
+	// StateRoot and ProjectRoot, together with SessionID, resolve the plan
+	// files the approval is holding: the project's shared plans/ directory,
+	// narrowed to the files this conversation authored.
+	StateRoot   string
+	ProjectRoot string
 	// Reviewer runs the review; the LLM-backed implementation lives in
 	// pkg/process, tests stub it.
 	Reviewer Reviewer
@@ -1806,11 +1819,9 @@ func RunPlanReview(ctx context.Context, in PlanReviewRun) error {
 		publishDetached(event.NewRunEvent("plan-review:"+reviewID+":reviewed", runID, sessionID,
 			event.RunEventPlanReviewed, reviewed, time.Now()))
 	}
-	plan, err := state.GetPlanForSession(strings.TrimSpace(in.StateRoot), strings.TrimSpace(in.ProjectKey), sessionID)
-	if err != nil {
-		finish(planReviewOutcomeOf(err), err, "", 0)
-		return err
-	}
+	stateRoot := strings.TrimSpace(in.StateRoot)
+	planSet := state.PlanSetForSession(strings.TrimSpace(in.ProjectRoot), stateRoot, sessionID)
+	plan := planSet.Document()
 	if strings.TrimSpace(plan) == "" {
 		finish(planReviewOutcomeOf(ErrNoPlan), ErrNoPlan, "", 0)
 		return ErrNoPlan
@@ -1824,12 +1835,18 @@ func RunPlanReview(ctx context.Context, in PlanReviewRun) error {
 		reviewCtx = tool.WithRunID(reviewCtx, runID)
 	}
 	reviewCtx = tool.WithToolUseID(reviewCtx, reviewID)
-	result, err := in.Reviewer.Review(reviewCtx, Request{
+	req := Request{
 		Plan:     plan,
-		PlanPath: state.PlanPathForSession(strings.TrimSpace(in.StateRoot), strings.TrimSpace(in.ProjectKey), sessionID),
+		PlanPath: planSet.EntryPath(),
 		Model:    model,
 		Again:    in.Again,
-	})
+	}
+	// The document of a set is the phases concatenated; the prompt names every
+	// file so the reviewer reads the whole set before judging it.
+	if planSet.IsSet() {
+		req.PlanPaths = planSet.PhasePaths()
+	}
+	result, err := in.Reviewer.Review(reviewCtx, req)
 	if err != nil {
 		finish(planReviewOutcomeOf(err), err, "", 0)
 		return err
@@ -1878,19 +1895,22 @@ type PendingApprovalGate struct {
 	// holding in memory. Nil, or returning "", falls back to the store.
 	RunIDHint func() string
 	// PlanScope resolves the state root and project key the session's plan
-	// file lives under; the gate adds the session id to derive that session's
-	// own plan. Nil leaves PlanFilePath unset, which is what a surface
-	// without a plan scope wants.
+	// files live under. It stays a two-value seam because the key still names
+	// the session's project-scoped state elsewhere; the plan directory itself
+	// comes from ProjectRoot. Nil leaves PlanFilePath unset, which is what a
+	// surface without a plan scope wants.
 	PlanScope func(ctx context.Context, sessionID string) (stateRoot, projectKey string)
 	// ReviewModels lists the models a pending exit-plan approval may be handed
 	// to, marked current against the conversation the gate names. Nil, or
 	// returning nothing, leaves the request without the review row — a surface
 	// with no configured model to ask has no choice to offer.
 	ReviewModels func(sessionID string) []PlanReviewModelOption
-	// ProjectRoot resolves the root of the project the session works in; the
-	// gate uses it to decide whether the plan can be handed to another model
-	// (the executor needs a git repository for its worktree). Nil, or
-	// returning an empty string, leaves HandOffAvailable false.
+	// ProjectRoot resolves the root of the project the session works in. The
+	// gate uses it twice: it locates the project's plans/ directory (the plans
+	// this conversation owns live there), and it decides whether the plan can be
+	// handed to another model (the executor needs a git repository for its
+	// worktree). Nil, or returning an empty string, leaves HandOffAvailable
+	// false and falls back to the state-area plans/ directory.
 	ProjectRoot func(ctx context.Context, sessionID string) string
 }
 
@@ -1992,8 +2012,17 @@ func (g *PendingApprovalGate) PendingForRun(ctx context.Context, sessionID, runI
 	// from this same request.
 	if strings.EqualFold(toolName, "enter_plan_mode") || strings.EqualFold(toolName, "exit_plan_mode") {
 		if g.PlanScope != nil {
-			if stateRoot, projectKey := g.PlanScope(ctx, sessionID); strings.TrimSpace(stateRoot) != "" {
-				req.PlanFilePath = state.PlanPathForSession(stateRoot, projectKey, sessionID)
+			if stateRoot, _ := g.PlanScope(ctx, sessionID); strings.TrimSpace(stateRoot) != "" {
+				// The approval names the file THIS conversation's episode
+				// produced - the single plan, or the set's index - never the
+				// newest file in the shared directory.
+				projectRoot := ""
+				if g.ProjectRoot != nil {
+					projectRoot = g.ProjectRoot(ctx, sessionID)
+				}
+				planSet := state.PlanSetForSession(projectRoot, stateRoot, sessionID)
+				req.PlanFilePath = planSet.EntryPath()
+				req.PlanText = planSet.Document()
 			}
 		}
 	}

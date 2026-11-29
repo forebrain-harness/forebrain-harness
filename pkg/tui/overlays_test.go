@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -5988,5 +5989,40 @@ func TestQuestionOverlayFallbackStripsReflowMarkers(t *testing.T) {
 		if strings.Contains(s, tok) {
 			t.Fatalf("reflow marker leaked %q:\n%s", tok, s)
 		}
+	}
+}
+
+// T38: the approval card renders the plan the gate resolved by ownership. A plan
+// set's named file is the shared README index, so reading the path would put the
+// whole project backlog on the card instead of the phases.
+func TestApprovalPlanContentPrefersTheResolvedDocument(t *testing.T) {
+	dir := t.TempDir()
+	index := filepath.Join(dir, "README.md")
+	if err := os.WriteFile(index, []byte("# Index\n\n- 394-someone-else.md (TODO)\n"), 0o600); err != nil {
+		t.Fatalf("write index: %v", err)
+	}
+	doc := "---\n\n**Plan file 1/2: 001-foundation.md**\n\n# 001\n\n---\n\n**Plan file 2/2: 002-rollout.md**\n\n# 002"
+	overlay := &approvalOverlay{req: turn.ToolApprovalRequest{PlanFilePath: index, PlanText: doc}}
+	got := approvalPlanContent(overlay)
+	if got != doc {
+		t.Fatalf("card content = %q, want the resolved set document", got)
+	}
+	if strings.Contains(got, "394-someone-else.md") {
+		t.Fatalf("the card rendered the shared index: %q", got)
+	}
+
+	// A request that carries no resolved document still falls back to the file:
+	// every other surface and every older fixture builds one that way.
+	single := filepath.Join(dir, "001-single.md")
+	if err := os.WriteFile(single, []byte("# Single\n"), 0o600); err != nil {
+		t.Fatalf("write single: %v", err)
+	}
+	if got := approvalPlanContent(&approvalOverlay{req: turn.ToolApprovalRequest{PlanFilePath: single}}); got != "# Single" {
+		t.Fatalf("fallback content = %q", got)
+	}
+	// No document and no file is the one "No plan found." case.
+	missing := filepath.Join(dir, "gone.md")
+	if got := approvalPlanContent(&approvalOverlay{req: turn.ToolApprovalRequest{PlanFilePath: missing}}); got != "No plan found." {
+		t.Fatalf("missing plan content = %q", got)
 	}
 }

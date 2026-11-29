@@ -557,6 +557,7 @@ func (s *Server) stateRoot() string {
 // each session runs on a project runner whose key is set; a context wired from
 // the base runner's key would name a plan directory other than the one the
 // session writes to, and every plan write would be rejected.
+// sessionProjectKey is the key a session's project-scoped state lives under.
 func (s *Server) sessionProjectKey(ctx context.Context, sessionID string) string {
 	if s == nil {
 		return ""
@@ -564,18 +565,48 @@ func (s *Server) sessionProjectKey(ctx context.Context, sessionID string) string
 	return projectKeyForSession(ctx, s.Projects, sessionID)
 }
 
+// sessionProjectRoot is the root of the project a session belongs to, which is
+// what resolves the plans/ directory plan mode writes into. It reads the same
+// store as sessionProjectKey, so the key and the directory never disagree.
+func (s *Server) sessionProjectRoot(ctx context.Context, sessionID string) string {
+	if s == nil {
+		return ""
+	}
+	return projectRootForSession(ctx, s.Projects, sessionID)
+}
+
 // projectKeyForSession is the resolution behind sessionProjectKey, over an
 // explicit store so the approval gate built before the Server exists
 // (RunServeBlocking) resolves the same key by the same rule.
 func projectKeyForSession(ctx context.Context, projects *state.ProjectStore, sessionID string) string {
-	if projects == nil {
-		return ""
-	}
-	project, ok, err := projects.ProjectForSession(ctx, strings.TrimSpace(sessionID))
-	if err != nil || !ok {
+	project, ok := projectForSession(ctx, projects, sessionID)
+	if !ok {
 		return ""
 	}
 	return state.ProjectKeyForRoot(project.Root)
+}
+
+// projectRootForSession is projectKeyForSession's twin for the project root
+// itself, which is what locates the project's plans/ directory.
+func projectRootForSession(ctx context.Context, projects *state.ProjectStore, sessionID string) string {
+	project, ok := projectForSession(ctx, projects, sessionID)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(project.Root)
+}
+
+// projectForSession is the one lookup both resolutions share: the key and the
+// root must never come from two different answers about the same session.
+func projectForSession(ctx context.Context, projects *state.ProjectStore, sessionID string) (state.Project, bool) {
+	if projects == nil {
+		return state.Project{}, false
+	}
+	project, ok, err := projects.ProjectForSession(ctx, strings.TrimSpace(sessionID))
+	if err != nil || !ok {
+		return state.Project{}, false
+	}
+	return project, true
 }
 
 func (s *Server) bus() channel.Bus {
@@ -2579,7 +2610,7 @@ func (s *Server) handleChatWS(w http.ResponseWriter, r *http.Request, opts wsCon
 			// turn. Re-deriving it here is how this path came to allow writes to
 			// <stateRoot>/plans while the plan-mode reminder pointed the model at
 			// <stateRoot>/plans/<project>, so every plan write was rejected.
-			agCtx = process.AgentContextForProject(agCtx, s.stateRoot(), sid, s.sessionProjectKey(agCtx, sid))
+			agCtx = process.AgentContextForProject(agCtx, s.stateRoot(), sid, s.sessionProjectKey(agCtx, sid), s.sessionProjectRoot(agCtx, sid))
 		}
 		if s.RunRT != nil && s.Runner != nil {
 			if err := s.Runner.Load(); err == nil {

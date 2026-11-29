@@ -40,6 +40,16 @@ func runnerProjectKey(r *run.Runner) string {
 	return strings.TrimSpace(r.ProjectKey)
 }
 
+// runnerProjectRoot is the project root of the runner a session runs on, which
+// is what locates the project's plans/ directory. A project-less runner (a
+// workshop conversation) yields "", and plans fall back to the state root.
+func runnerProjectRoot(r *run.Runner) string {
+	if r == nil {
+		return ""
+	}
+	return strings.TrimSpace(r.ProjectRoot)
+}
+
 // runUsageCarrier shuttles per-turn token usage from the supervisorrun result
 // into the deferred RunEndedMsg emission. Phase 2 Tracker subscribes to those
 // fields to fold provider-reported tokens into the session counter snapshot.
@@ -2544,7 +2554,7 @@ func (s *ChatSession) dispatchUserTurnContent(ctx context.Context, sessionID, ch
 	}
 	// From here the turn is cancellable again: agBase carries this dispatch's
 	// context so a withdrawal decided before the run is registered still stops it.
-	agBase := process.AgentContextForProject(ctx, s.stateRoot(), sessionID, runnerProjectKey(s.runner()))
+	agBase := process.AgentContextForProject(ctx, s.stateRoot(), sessionID, runnerProjectKey(s.runner()), runnerProjectRoot(s.runner()))
 	agBase = run.WithExplicitSkillSelection(agBase, skillName, skillPath)
 	agWrapped, streamFlag, cleanup := s.prepareTUIAgentBase(sessionID, agBase)
 	defer cleanup()

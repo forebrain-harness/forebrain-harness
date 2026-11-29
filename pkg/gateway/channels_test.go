@@ -801,10 +801,13 @@ func TestGatewayPlanContextMatchesAdvertisedPlanDir(t *testing.T) {
 		t.Fatalf("enter plan mode: %v", err)
 	}
 
-	ctx = process.AgentContextForProject(ctx, stateRoot, sid, s.sessionProjectKey(ctx, sid))
-	want := state.PlanDirForSession(stateRoot, key, sid)
+	ctx = process.AgentContextForProject(ctx, stateRoot, sid, s.sessionProjectKey(ctx, sid), s.sessionProjectRoot(ctx, sid))
+	want := state.PlanDir(project.Root, stateRoot)
 	if got := tool.AllowedPlanPathFromContext(ctx); got != want {
 		t.Fatalf("allowed plan path=%q, want the advertised plan dir %q", got, want)
+	}
+	if want != filepath.Join(project.Root, "plans") {
+		t.Fatalf("advertised plan dir=%q, want the session project's plans/ directory", want)
 	}
 }
 

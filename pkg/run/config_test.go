@@ -1909,6 +1909,16 @@ func allReminderText(msgs []llm.Message) string {
 	return b.String()
 }
 
+// seedPlanFile writes one plan file into the conversation's plans/ directory and
+// records it as its own, returning its path.
+func seedPlanFile(t *testing.T, home, sid, name, content string) string {
+	t.Helper()
+	if err := writeOwnedPlanFile(home, sid, name, content); err != nil {
+		t.Fatalf("seedPlanFile: %v", err)
+	}
+	return filepath.Join(state.PlanDir("", home), name)
+}
+
 func TestOfficeAgentModeRequestHasNoExitPlanMode(t *testing.T) {
 	home := t.TempDir()
 	sid := "office-agent"
@@ -2323,14 +2333,13 @@ func TestOfficeSubagentPlanReminderSaysNothingAboutCode(t *testing.T) {
 func TestPlanKeptOnlySuppressesImplementationReminder(t *testing.T) {
 	home := t.TempDir()
 	sid := "kept-only"
-	if err := state.SetPlanForSession(home, "", sid, "# Plan\n\n- [ ] write the report"); err != nil {
-		t.Fatalf("SetPlanForSession: %v", err)
-	}
 
 	// With PlanKeptOnly the model must not be nudged into implementing.
 	if err := state.Set(home, sid, state.State{Mode: state.ModeAgent, HasExitedPlan: true, PlanKeptOnly: true}); err != nil {
 		t.Fatalf("state.Set: %v", err)
 	}
+	// state.Set overwrites the whole record, so ownership is recorded after it.
+	seedPlanFile(t, home, sid, "001-report.md", "# Plan\n\n- [ ] write the report")
 	inner := &capturingLLM{}
 	w := wrapPlanModeLLMFor(inner, home, "", state.ProjectTypeOffice)
 	ctx := llm.WithAgentSessionID(context.Background(), sid)
@@ -2345,6 +2354,7 @@ func TestPlanKeptOnlySuppressesImplementationReminder(t *testing.T) {
 	if err := state.Set(home, sid, state.State{Mode: state.ModeAgent, HasExitedPlan: true}); err != nil {
 		t.Fatalf("state.Set: %v", err)
 	}
+	seedPlanFile(t, home, sid, "001-report.md", "# Plan\n\n- [ ] write the report")
 	inner2 := &capturingLLM{}
 	w2 := wrapPlanModeLLMFor(inner2, home, "", state.ProjectTypeOffice)
 	if _, err := w2.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("go"))}, nil); err != nil {
@@ -2849,13 +2859,12 @@ func TestNewLLMFromYAMLVolcengineCodingPlanSpeaksMessages(t *testing.T) {
 func TestPlanHandOffReminderIsTheTechLeadContract(t *testing.T) {
 	home := t.TempDir()
 	sid := "hand-off-remind"
-	if err := state.SetPlanForSession(home, "", sid, "# Plan\n\n- [ ] write the report"); err != nil {
-		t.Fatalf("SetPlanForSession: %v", err)
-	}
 	handOff := state.PlanHandOff{ModelID: "llm_row2", Provider: "zhipuai", Model: "glm-5.3"}
 	if err := state.Set(home, sid, state.State{Mode: state.ModeAgent, HasExitedPlan: true, PlanHandOff: &handOff}); err != nil {
 		t.Fatalf("state.Set: %v", err)
 	}
+	// state.Set overwrites the whole record, so ownership is recorded after it.
+	seedPlanFile(t, home, sid, "001-report.md", "# Plan\n\n- [ ] write the report")
 
 	inner := &capturingLLM{}
 	w := wrapPlanModeLLMFor(inner, home, "", state.ProjectTypeCoding)
@@ -2898,6 +2907,7 @@ func TestPlanHandOffReminderIsTheTechLeadContract(t *testing.T) {
 	if err := state.Set(home, sid, state.State{Mode: state.ModeAgent, HasExitedPlan: true}); err != nil {
 		t.Fatalf("state.Set: %v", err)
 	}
+	seedPlanFile(t, home, sid, "001-report.md", "# Plan\n\n- [ ] write the report")
 	inner2 := &capturingLLM{}
 	w2 := wrapPlanModeLLMFor(inner2, home, "", state.ProjectTypeOffice)
 	if _, err := w2.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("go"))}, nil); err != nil {
@@ -3001,4 +3011,201 @@ func TestNewLLMFromYAMLRunsProviderTheBuildDoesNotKnow(t *testing.T) {
 			t.Fatalf("request path = %q, want it naming /v1/messages", got[0].Path)
 		}
 	})
+}
+
+// -------- Plan sets: reminders, the loop, and the office wording ---------
+
+// ownedPlanSet seeds a two-phase plan set the conversation owns and returns it
+// as the store resolves it, so a test compares against what production resolves
+// rather than rebuilding it.
+func ownedPlanSet(t *testing.T, home, sid string) state.PlanSet {
+	t.Helper()
+	if err := writeOwnedPlanFile(home, sid, "001-foundation.md", "# 001 Foundation\n\n- [ ] build the storage layer\n"); err != nil {
+		t.Fatalf("seed 001: %v", err)
+	}
+	if err := writeOwnedPlanFile(home, sid, "002-rollout.md", "# 002 Rollout\n\n- [ ] ship it\n"); err != nil {
+		t.Fatalf("seed 002: %v", err)
+	}
+	return state.PlanSetForSession("", home, sid)
+}
+
+// T24: the full plan-mode reminder carries the plans/-directory section for the
+// main agent in both project types, and never for a subagent — a worker cannot
+// act on the set, so the text would be paid for and wasted.
+func TestPlanModeSetSectionRidesTheFullReminderOnly(t *testing.T) {
+	home := t.TempDir()
+	sid := "set-section"
+	setMode(t, home, sid, state.ModePlan, 0)
+	seedPlanFile(t, home, sid, "001-foundation.md", "# 001\n")
+
+	for _, tc := range []struct {
+		name     string
+		office   bool
+		subagent bool
+		want     bool
+	}{
+		{name: "coding main agent", want: true},
+		{name: "office main agent", office: true, want: true},
+		{name: "coding subagent", subagent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := &capturingLLM{}
+			projectType := state.ProjectTypeCoding
+			if tc.office {
+				projectType = state.ProjectTypeOffice
+			}
+			w := wrapPlanModeLLMFor(inner, home, "", projectType)
+			ctx := llm.WithAgentSessionID(context.Background(), sid)
+			if tc.subagent {
+				ctx = tool.WithSubagentType(ctx, "general-purpose")
+			}
+			if _, err := w.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("design"))}, nil); err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			text := lastReminderBody(inner.gotMsgs)
+			has := strings.Contains(text, "## Plans live in the project's plans/ directory")
+			if has != tc.want {
+				t.Fatalf("set section present=%v want %v: %q", has, tc.want, text)
+			}
+			if tc.want && !strings.Contains(text, "Only README.md links to the plan files") {
+				t.Fatalf("set section lost the index rule: %q", text)
+			}
+		})
+	}
+}
+
+// T25: a sparse reminder adds one line about the set — and exactly one, and only
+// while the episode is a set.
+func TestPlanSetSparseNoteFollowsOwnership(t *testing.T) {
+	single := state.PlanSetForSession("", t.TempDir(), "nobody")
+	if got := appendPlanSetGuidance("base", "sparse", false, single); got != "base" {
+		t.Fatalf("a single plan gained a set note: %q", got)
+	}
+	set := state.PlanSet{Entry: state.PlanFile{Path: "/p/plans/README.md"}, Phases: []state.PlanFile{{Path: "/p/plans/001.md"}, {Path: "/p/plans/002.md"}}}
+	got := appendPlanSetGuidance("base", "sparse", false, set)
+	want := "base Plan set active: 2 files you authored in plans/, execution order by NNN - approval covers your whole set."
+	if got != want {
+		t.Fatalf("sparse set note:\n got: %q\nwant: %q", got, want)
+	}
+	// A subagent gets neither the section nor the note.
+	if got := appendPlanSetGuidance("base", "sparse", true, set); got != "base" {
+		t.Fatalf("a subagent gained the set note: %q", got)
+	}
+}
+
+// T26: the follow-through loop names the first phase that has not recorded its
+// implementation, and counts what has.
+func TestPlanSetFollowThroughNamesTheNextPhase(t *testing.T) {
+	home := t.TempDir()
+	sid := "set-progress"
+	set := ownedPlanSet(t, home, sid)
+
+	next, done := firstUnfinishedPlanPhase(set)
+	if done != 0 || next != set.Phases[0].Path {
+		t.Fatalf("first unfinished phase=%q done=%d want %q/0", next, done, set.Phases[0].Path)
+	}
+	// Mark the first phase done: the loop moves on to the second.
+	recorded := "# 001 Foundation\n\n- [x] build the storage layer\n\n" + state.ImplementationHeading + "\n\nLanded.\n"
+	if err := os.WriteFile(set.Phases[0].Path, []byte(recorded), 0o600); err != nil {
+		t.Fatalf("record phase 1: %v", err)
+	}
+	set = state.PlanSetForSession("", home, sid)
+	next, done = firstUnfinishedPlanPhase(set)
+	if done != 1 || next != set.Phases[1].Path {
+		t.Fatalf("second iteration: next=%q done=%d want %q/1", next, done, set.Phases[1].Path)
+	}
+
+	sparse := buildPlanSetImplementationReminder(set, done, len(set.Phases), next, "sparse", false)
+	want := planImplementationReminderMarker + ". Plan set: 1 of 2 phases carry their implementation record. Next phase: " + next + ". Append the implementation record to it when its work is done."
+	if sparse != want {
+		t.Fatalf("sparse set reminder:\n got: %q\nwant: %q", sparse, want)
+	}
+	full := buildPlanSetImplementationReminder(set, done, len(set.Phases), next, "full", false)
+	if !strings.HasPrefix(full, planImplementationReminderMarker) {
+		t.Fatalf("full set reminder must carry the marker: %q", full)
+	}
+	if want := planImplementationReminderMarker + "\n\n" + tool.ApprovedPlanSetExecutionPrompt(set.EntryPath(), set.PhasePaths()); full != want {
+		t.Fatalf("full set reminder is not the set contract:\n got: %q\nwant: %q", full, want)
+	}
+}
+
+// T27: once every phase carries its record the loop closes and no reminder is
+// injected at all.
+func TestPlanSetFollowThroughStopsWhenEveryPhaseIsRecorded(t *testing.T) {
+	home := t.TempDir()
+	sid := "set-closed"
+	exitedPlanState(t, home, sid)
+	ownedPlanSet(t, home, sid)
+	set := state.PlanSetForSession("", home, sid)
+	for _, phase := range set.Phases {
+		body := "# " + phase.Name + "\n\n- [x] done\n\n" + state.ImplementationHeading + "\n\nLanded.\n"
+		if err := os.WriteFile(phase.Path, []byte(body), 0o600); err != nil {
+			t.Fatalf("record %s: %v", phase.Name, err)
+		}
+	}
+
+	inner := &capturingLLM{}
+	w := wrapPlanModeLLM(inner, home)
+	ctx := llm.WithAgentSessionID(context.Background(), sid)
+	if _, err := w.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("status?"))}, nil); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if text := allReminderText(inner.gotMsgs); strings.Contains(text, planImplementationReminderMarker) {
+		t.Fatalf("a fully recorded set must not remind: %q", text)
+	}
+}
+
+// T28: a handed-off set reminds with the per-phase tech-lead contract, and its
+// sparse form names the phase whose executor is next.
+func TestPlanSetHandOffReminderIsTheSetContract(t *testing.T) {
+	home := t.TempDir()
+	sid := "set-hand-off"
+	handOff := state.PlanHandOff{ModelID: "llm_row2", Provider: "zhipuai", Model: "glm-5.3", Effort: "xhigh"}
+	if err := state.Set(home, sid, state.State{Mode: state.ModeAgent, HasExitedPlan: true, PlanHandOff: &handOff}); err != nil {
+		t.Fatalf("state.Set: %v", err)
+	}
+	set := ownedPlanSet(t, home, sid)
+
+	inner := &capturingLLM{}
+	w := wrapPlanModeLLM(inner, home)
+	ctx := llm.WithAgentSessionID(context.Background(), sid)
+	if _, err := w.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("go"))}, nil); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	text := allReminderText(inner.gotMsgs)
+	want := planImplementationReminderMarker + "\n\n" + tool.HandOffPlanSetExecutionPrompt(set.EntryPath(), set.PhasePaths(), "zhipuai/glm-5.3", "llm_row2", "xhigh")
+	if !strings.Contains(text, want) {
+		t.Fatalf("handed-off set reminder is not the set contract:\n got: %q\nwant: %q", text, want)
+	}
+	if strings.Contains(text, "You are the primary executor") {
+		t.Fatalf("a handed-off set must not run the self-execution contract: %q", text)
+	}
+
+	next, done := firstUnfinishedPlanPhase(set)
+	sparse := buildPlanSetHandOffReminder(set, handOff, done, len(set.Phases), next, "sparse")
+	wantSparse := planImplementationReminderMarker + ". Plan set handed to zhipuai/glm-5.3: 0 of 2 phases carry their implementation record. Next phase: " + next + ". Dispatch its executor, review, and record the verdict."
+	if sparse != wantSparse {
+		t.Fatalf("sparse set hand-off reminder:\n got: %q\nwant: %q", sparse, wantSparse)
+	}
+}
+
+// T29: office gets the same set follow-through in its own wording, and the four
+// frozen office format constants are untouched by it.
+func TestPlanSetOfficeFollowThroughUsesItsOwnWording(t *testing.T) {
+	set := state.PlanSet{
+		Entry:  state.PlanFile{Path: "/p/plans/README.md"},
+		Phases: []state.PlanFile{{Path: "/p/plans/001.md"}, {Path: "/p/plans/002.md"}},
+	}
+	got := buildPlanSetImplementationReminder(set, 0, 2, "/p/plans/001.md", "sparse", true)
+	want := planImplementationReminderMarker + ". Plan set: 0 of 2 phases carry their implementation record. Next phase: /p/plans/001.md. Append the implementation record to it when its work is done."
+	if got != want {
+		t.Fatalf("office sparse set reminder:\n got: %q\nwant: %q", got, want)
+	}
+	// The office constants the golden file pins are still the four frozen ones:
+	// the set wording lives in its own name, not in them.
+	for _, frozen := range []string{officeMainPlanFullFormat, officeSubagentPlanFull, officeSubagentPlanSparseFormat, officeImplementationSparseFormat} {
+		if strings.Contains(frozen, "phases carry their implementation record") {
+			t.Fatalf("a frozen office format constant was rewritten to carry the set wording: %q", frozen)
+		}
+	}
 }
