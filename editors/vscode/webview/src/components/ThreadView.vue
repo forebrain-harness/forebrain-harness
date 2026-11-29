@@ -290,11 +290,9 @@ import {
 import type { DocTab } from '@/composables/useDocTabs'
 import { injectPeerDirectory, peerKindOf, peerSameTreeOf } from '@/composables/providePeerDirectory'
 import { blockOnActivityLine, foldTurnSegments, groupActivityRuns } from '@/lib/activityRuns'
-import { blockVisibleIn } from '@/lib/viewMode'
 import { formatProviderError } from '@/lib/providerError'
 import { injectPendingActions } from '@/composables/providePendingActions'
 import type { WorkspaceScope } from '@/lib/api'
-import type { ViewMode } from '@/composables/useViewMode'
 import { currentLocale, t } from '@/locales'
 
 const props = defineProps<{
@@ -307,9 +305,6 @@ const props = defineProps<{
   scope: WorkspaceScope
   /** The refusal code when the conversation runs somewhere else; '' is none. */
   busyNotice?: string
-  /** The reading mode of this view — the same per-session choice the web
-   *  thread keeps (useViewMode), wired through by the shell. */
-  viewMode: ViewMode
   /** This conversation's delivered files, as the gateway listed them. */
   sessionArtifacts: ArtifactView[]
   /** The live task bindings of the subagent calls on the line. */
@@ -335,8 +330,8 @@ const emit = defineEmits<{
 const peerDirectory = injectPeerDirectory()
 
 const drawnBlocks = (blocks?: ChatMessage['blocks']): NonNullable<ChatMessage['blocks']> => {
-  return (blocks ?? []).filter((block) => blockVisibleIn(props.viewMode, block.kind)
-    && !(block.kind === 'tool' && (stepHoldsNoCard(block.step) || stoppedCardSaysNothing(block.step))))
+  return (blocks ?? []).filter((block) =>
+    !(block.kind === 'tool' && (stepHoldsNoCard(block.step) || stoppedCardSaysNothing(block.step))))
 }
 
 const activityRunsOf = (msg: ChatMessage) => groupActivityRuns(drawnBlocks(msg.blocks), blockOnActivityLine)

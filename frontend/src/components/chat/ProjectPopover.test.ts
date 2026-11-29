@@ -29,16 +29,16 @@ function project(over: Partial<ProjectRecord>): ProjectRecord {
   }
 }
 
-/** The project chooser: projects listed with their roots, a project whose
- * directory is gone disabled, one never judged badged, a search that filters,
- * and the entry that opens the folder picker. */
+/** The project chooser: projects listed with their roots, one never judged
+ * badged, a search that filters, and the entry that opens the folder picker.
+ * A project whose directory is gone is not in the list at all — the gateway
+ * leaves it out (owner 2026-11-28). */
 describe('ProjectPopover', () => {
   beforeAll(() => setLocale('en'))
 
   const projects: ProjectRecord[] = [
     project({ id: 'a', name: 'alpha', root: '/work/alpha', trustLevel: 'trusted' }),
     project({ id: 'b', name: 'beta', root: '/work/beta', trustLevel: 'unknown' }),
-    project({ id: 'c', name: 'gone', root: '/work/gone', trustLevel: 'trusted', missing: true }),
   ]
 
   function mountPopover(selected: ProjectTarget | null = null) {
@@ -48,13 +48,7 @@ describe('ProjectPopover', () => {
   it('lists every project with its root', () => {
     const rows = mountPopover().findAll('.pj-opt')
     const names = rows.map((row) => row.find('.nm').text())
-    expect(names).toEqual(['alpha', 'beta', 'gone', 'Open folder…'])
-  })
-
-  it('disables a project whose directory is gone and badges it', () => {
-    const gone = mountPopover().findAll('.pj-opt').find((row) => row.find('.nm').text() === 'gone')!
-    expect(gone.attributes('disabled')).toBeDefined()
-    expect(gone.find('.badge.err').exists()).toBe(true)
+    expect(names).toEqual(['alpha', 'beta', 'Open folder…'])
   })
 
   it('badges a project that has never been judged', () => {
@@ -75,8 +69,8 @@ describe('ProjectPopover', () => {
     const wrapper = mountPopover()
     await wrapper.find('.srch input').setValue('bet')
     expect(wrapper.findAll('.pj-opt').map((row) => row.find('.nm').text())).toEqual(['beta', 'Open folder…'])
-    await wrapper.find('.srch input').setValue('/work/gone')
-    expect(wrapper.findAll('.pj-opt').map((row) => row.find('.nm').text())).toEqual(['gone', 'Open folder…'])
+    await wrapper.find('.srch input').setValue('/work/beta')
+    expect(wrapper.findAll('.pj-opt').map((row) => row.find('.nm').text())).toEqual(['beta', 'Open folder…'])
   })
 
   it('shows a new folder as a new project and opens the picker', async () => {

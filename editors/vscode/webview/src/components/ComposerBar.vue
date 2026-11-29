@@ -70,7 +70,6 @@
               <ComposerPlusMenu :disabled="composerLocked" @insert="(text: string) => emit('insert-plus', text)" />
               <ModeChip :mode="mode" :disabled="isStreaming || composerLocked" @select="(next: string) => emit('select-mode', next)" />
               <ApprovalPresetPicker ref="approvalPickerRef" :session-id="sessionId" />
-              <ViewModeChip v-model="viewMode" />
               <!-- The session's todos, toggled in place: the panel's own
                    checklist, not a native tree. An unacknowledged update
                    hangs an unread badge on the chip. -->
@@ -119,15 +118,6 @@
         </PromptInput>
       </PromptInputProvider>
     </div>
-    <!-- The quick starts, under the composer, as the new-chat page's
-         prototype draws them. The panel has no workshop or cron space to
-         jump to, so only the two starters a conversation can act on draw. -->
-    <div v-if="freshChat" class="wv-starters" data-testid="webview-starters">
-      <button v-for="starter in starters" :key="starter.action" type="button" class="wv-starter" data-testid="webview-starter" @click="runStarter(starter.action)">
-        <component :is="starter.icon" class="size-3.5" aria-hidden="true" />
-        {{ t(starter.label) }}
-      </button>
-    </div>
   </div>
 </template>
 
@@ -138,7 +128,7 @@
 // both of its jobs. What the panel omits is what its steps own — the
 // approval gate, the plan dock, the todo chip.
 import { computed, ref } from 'vue'
-import { CircleAlert, FileText, Map } from 'lucide-vue-next'
+import { CircleAlert } from 'lucide-vue-next'
 import { Alert, AlertDescription, AlertTitle } from '@repo/shadcn-vue/components/ui/alert'
 import {
   PromptInput,
@@ -168,14 +158,12 @@ import ModeChip from '@/components/chat/ModeChip.vue'
 import ModelChip from '@/components/chat/ModelChip.vue'
 import ProjectPill from '@/components/chat/ProjectPill.vue'
 import RunStatusLine from '@/components/chat/RunStatusLine.vue'
-import ViewModeChip from '@/components/chat/ViewModeChip.vue'
 import ForebrainPromptTextarea, { type BotOption } from '@/components/ForebrainPromptTextarea.vue'
-import type { ViewMode } from '@/composables/useViewMode'
 import PendingInputQueuePopover from '@/components/PendingInputQueuePopover.vue'
 import type { ProjectRecord, SessionModelOption, SessionModelResponse, WorkspaceScope } from '@/lib/api'
 import type { ProjectTarget } from '@/lib/projectTarget'
 import type { ComposerSubmission, PickedFile } from '@/lib/composerSubmission'
-import { useI18n, type I18nKey } from '@/locales'
+import { useI18n } from '@/locales'
 
 const { t } = useI18n()
 
@@ -253,10 +241,6 @@ const pillRef = ref<InstanceType<typeof ProjectPill> | null>(null)
 const approvalPickerRef = ref<InstanceType<typeof ApprovalPresetPicker> | null>(null)
 
 const maxFiles = 10
-// The panel reads in the default mode; the chip is here so the bar reads as
-// the prototype draws it and the reading mode carries over unchanged.
-const viewMode = defineModel<ViewMode>('viewMode', { default: 'default' })
-
 const composerNoticeDetail = computed(() => {
   const notice = props.composerNotice
   if (!notice) return ''
@@ -278,19 +262,6 @@ const runLine = computed(() => {
   const wait = formatFirstTokenDuration(status.firstTokenMs)
   return { reason: undefined, label, plan, tail: wait ? t('chat.firstToken', { duration: wait }) : '' }
 })
-
-const starters: Array<{ icon: unknown; label: I18nKey; action: string }> = [
-  { icon: FileText, label: 'chat.starterInit', action: '/init' },
-  { icon: Map, label: 'chat.starterPlan', action: '@plan' },
-]
-
-function runStarter(action: string) {
-  if (action === '@plan') {
-    emit('select-mode', 'plan')
-    return
-  }
-  emit('insert-plus', `${action} `)
-}
 
 function onSubmit(message: { text: string; files?: unknown[] }) {
   emit('send', { text: message.text ?? '' })
@@ -327,33 +298,18 @@ defineExpose({
 .wv-composer-relative {
   position: relative;
 }
+/* The placeholder reads as a note, not as a line of the message. The shared
+   textarea draws it at the interface's body size, and its own `md:text-sm`
+   only steps down on a wide viewport — a panel this narrow never gets there
+   (owner 2026-11-28). */
+.wv-composer :deep(textarea::placeholder) {
+  font-size: 12.5px;
+}
 .wv-runline {
   padding: 0 2px;
 }
 .wv-ctop {
   padding: 8px 10px 0;
-}
-.wv-starters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 0 2px 2px;
-}
-.wv-starter {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--forebrain-divider);
-  border-radius: 999px;
-  background: var(--forebrain-surface);
-  color: var(--forebrain-text-2);
-  font-size: 12px;
-  padding: 4px 10px;
-  cursor: pointer;
-}
-.wv-starter:hover {
-  border-color: var(--forebrain-brand-1);
-  color: var(--forebrain-text);
 }
 .wv-composer-locked {
   opacity: 0.6;

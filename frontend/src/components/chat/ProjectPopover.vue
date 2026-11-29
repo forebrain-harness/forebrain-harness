@@ -37,17 +37,13 @@
         class="pj-opt"
         role="option"
         :aria-selected="p.id === selected?.projectId"
-        :disabled="p.missing"
-        v-tip:top="p.missing ? t('chat.dirMissing') : ''"
         @click="emit('select', targetFromProject(p))"
       >
-        <FolderGit2 v-if="!p.missing" class="ic" aria-hidden="true" />
-        <Folder v-else class="ic" aria-hidden="true" />
+        <FolderGit2 class="ic" aria-hidden="true" />
         <span class="nm">{{ p.name }}</span>
-        <span v-if="p.missing" class="badge err" style="height: 18px">{{ t('chat.dirMissing') }}</span>
         <!-- A batch project has no trust level, so it carries no trust badge
              (plans/216 §3.5). -->
-        <span v-else-if="p.projectType !== 'batch' && trustOf(p) === 'unknown'" class="badge warn" style="height: 18px">{{ t('chat.trustUnknown') }}</span>
+        <span v-if="p.projectType !== 'batch' && trustOf(p) === 'unknown'" class="badge warn" style="height: 18px">{{ t('chat.trustUnknown') }}</span>
         <span class="pth">{{ p.root }}</span>
         <Check v-if="p.id === selected?.projectId" class="ck" aria-hidden="true" />
         <span v-else class="spc" />
@@ -73,9 +69,10 @@ import { useI18n } from '@/locales'
 
 /**
  * The project chooser behind the new-chat page's pill: a search box, the
- * primary agent's projects (the one already picked is ticked, a project whose
- * directory is gone is disabled, one never judged shows a trust badge), and
- * the entry that opens the folder picker.
+ * primary agent's projects (the one already picked is ticked, one never judged
+ * shows a trust badge), and the entry that opens the folder picker. A project
+ * whose directory is gone never reaches this list — the gateway leaves it out
+ * (owner 2026-11-28).
  */
 const props = defineProps<{
   projects: ProjectRecord[]

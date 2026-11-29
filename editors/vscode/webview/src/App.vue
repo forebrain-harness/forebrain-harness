@@ -48,8 +48,8 @@
       </button>
     </header>
     <main class="wv-main">
-      <!-- The new chat's own page: the same hero the prototype draws, the
-           starters under the composer, the project pill in the composer. -->
+      <!-- The new chat's own page: the same hero the prototype draws, with
+           the project pill in the composer. -->
       <div v-if="isFreshChat" class="wv-empty" data-testid="webview-empty-hero">
         <div>
           <span class="wv-empty-mark" aria-hidden="true"><Sparkles class="size-4" /></span>
@@ -70,7 +70,6 @@
         :history-error="historyError"
         :scope="workbenchScope"
         :busy-notice="busyNotice"
-        :view-mode="viewMode"
         :session-artifacts="sessionArtifacts"
         :subagent-call-tasks="subagentCallTasks"
         :now="subagentNow"
@@ -138,7 +137,6 @@
       :todo-unread="todoUnread.length"
       :todos-open="todosOpen"
       :compact="drawerVisible"
-      v-model:view-mode="viewMode"
       @send="handleSubmit"
       @stop="cancel()"
       @select-mode="selectMode"
@@ -356,7 +354,6 @@ import SubagentDrawer from '@/components/chat/SubagentDrawer.vue'
 import SubagentTab from '@/components/chat/SubagentTab.vue'
 import { TRANSPORT_KEY } from './transport'
 import { useChatStream, emptyPendingInputPreview, type ChatMessage, type PlanUpdateData } from '@/composables/useChatStream'
-import { useViewMode } from '@/composables/useViewMode'
 import { useChatSessions } from '@/composables/useChatSessions'
 import { usePendingActions } from '@/composables/usePendingActions'
 import { providePendingActions } from '@/composables/providePendingActions'
@@ -449,7 +446,7 @@ function newChat() {
   resetForNewChat()
 }
 
-// ---- the fresh chat: project pill, starters, the first send ----
+// ---- the fresh chat: project pill, the first send ----
 const projects = ref<ProjectRecord[]>([])
 const target = ref<ProjectTarget | null>(null)
 const pillInvalid = ref(false)
@@ -479,14 +476,9 @@ const availableBots = ref<BotOption[]>([])
 // The @ picker's bot section: the panel lists none until its step owns the
 // roster, and the fetch is done so the picker does not wait on one.
 const botsFetchDone = ref(true)
-// The reading mode is the conversation's own, kept per session exactly as the
-// web's chat page keeps it (useViewMode): the chip writes it, the thread and
-// the composer read it.
-const { viewMode } = useViewMode(() => String(sessionId.value ?? ''))
-
 async function loadProjects() {
   try {
-    projects.value = await forebrainApi.projectsList({ sort: 'updated' })
+    projects.value = await forebrainApi.projectsList({ sort: 'updated', requireDir: true })
   } catch {
     projects.value = []
   }

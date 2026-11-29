@@ -101,15 +101,15 @@ test('a subagent view talks to its own subagent', async ({ page }) => {
   // Its execution ended: an idle subagent takes no messages — the agent that
   // dispatched it decides what it does next — so the tab has no input box at
   // all, and what is left where the composer's bar was reads the run it
-  // finished (the reading mode and the pill).
+  // finished (the model-and-context pill).
   await expect(drawer.locator('[data-testid="subagent-idle-bar"]')).toBeVisible({ timeout: 30_000 })
   await expect(drawer.locator('textarea')).toHaveCount(0)
-  await expect(drawer.locator('[data-testid="subagent-idle-bar"] [data-testid="view-mode-chip"]')).toBeVisible()
+  await expect(drawer.locator('[data-testid="subagent-idle-bar"] [data-testid="subagent-run-pill"]')).toBeVisible()
   await shot(page, 'subagent-conversation-idle')
 
   // Escape in the drawer collapses it, and the subagent's answer is not in the
   // conversation it shares the page with.
-  await drawer.locator('[data-testid="subagent-idle-bar"] [data-testid="view-mode-chip"]').focus()
+  await drawer.locator('[data-testid="subagent-drawer-resizer"]').focus()
   await page.keyboard.press('Escape')
   await expect(page.locator('[data-testid="subagent-drawer"]')).toHaveCount(0)
   await expect(page.locator('.chat-shell main')).not.toContainText(reply)

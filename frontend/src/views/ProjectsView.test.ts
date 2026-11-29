@@ -102,6 +102,8 @@ describe('ProjectsView', () => {
 
     const beta = wrapper.find('[data-project-row="beta"]')
     expect(beta.text()).toContain('未信任')
+    // The table keeps a project whose directory is gone, badged: its
+    // conversations stay readable through it (owner 2026-11-28).
     expect(beta.text()).toContain('目录不存在')
   })
 

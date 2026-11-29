@@ -106,12 +106,34 @@ function mountApp() {
 }
 
 describe('the webview chat workbench', () => {
-  it('draws the fresh chat: the hero the prototype wrote, the starters, the pill', async () => {
+  it('draws the fresh chat: the hero the prototype wrote and the pill', async () => {
     const wrapper = mountApp()
     await settle()
     expect(wrapper.get('[data-testid="webview-empty-hero"]').text()).toContain('要说点什么')
-    expect(wrapper.findAll('[data-testid="webview-starter"]').length).toBe(2)
     expect(wrapper.findComponent(ComposerBar).findComponent({ name: 'ProjectPill' }).exists()).toBe(true)
+  })
+
+  it('asks the picker for only the projects it can open', async () => {
+    routes.length = 0
+    routes.push(
+      { prefix: '/api/chat/sessions/s-9/messages', body: [] },
+      { prefix: '/api/chat/sessions', body: { records: [], total: 0 } },
+      { prefix: '/api/chat/model', body: { records: [], status: [] } },
+      { prefix: '/api/v1/projects', body: { projects: [{ id: 'p-live', name: 'repo', root: '/ws/repo' }] } },
+    )
+    const wrapper = mountApp()
+    await settle()
+
+    // The panel's pill offers a project it can enter, so its read carries
+    // require_dir (owner 2026-11-28). The same list without the flag keeps a
+    // project whose directory is gone, which is what the web's table and the
+    // drawer's filter read.
+    const ask = fakeHost.posted.find((frame) => String(frame.params?.path ?? '').startsWith('/api/v1/projects'))
+    expect(String(ask?.params?.path ?? '')).toContain('require_dir=true')
+
+    await wrapper.get('[data-testid="project-pill"]').trigger('click')
+    await settle()
+    expect(wrapper.findAll('.pj-opt .nm').map((row) => row.text())).toEqual(['repo', '打开文件夹…'])
   })
 
   it('rebinds the observer socket when the Sessions view hands it a conversation', async () => {

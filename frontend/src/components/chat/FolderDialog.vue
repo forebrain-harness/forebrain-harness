@@ -190,6 +190,9 @@ const placeRows = computed(() =>
   places.value.map((place) => ({ ...place, icon: PLACE_ICONS[place.name] ?? Folder })),
 )
 const projectList = computed(() => props.projects ?? [])
+// A shortcut jumps into the project's root, so one whose directory is gone has
+// nowhere to go: the list still carries such rows (the project table reads
+// them), the shortcuts leave them out.
 const liveProjects = computed(() => projectList.value.filter((p) => !p.missing))
 
 const filteredEntries = computed(() => {

@@ -4,7 +4,6 @@ import ComposerBar from './ComposerBar.vue'
 import ModeChip from '@/components/chat/ModeChip.vue'
 import ModelChip from '@/components/chat/ModelChip.vue'
 import ProjectPill from '@/components/chat/ProjectPill.vue'
-import ViewModeChip from '@/components/chat/ViewModeChip.vue'
 import { emptyPendingInputPreview, type RuntimeStatus } from '@/composables/useChatStream'
 import type { ProjectRecord, SessionModelResponse } from '@/lib/api'
 import type { ProjectTarget } from '@/lib/projectTarget'
@@ -50,7 +49,6 @@ describe('the webview composer', () => {
   it('draws the bar from the first frame: pill, plus, mode, preset, view mode, model, send', () => {
     const wrapper = bar()
     expect(wrapper.findComponent(ProjectPill).exists()).toBe(true)
-    expect(wrapper.find('[data-testid="webview-starters"]').exists()).toBe(true)
     // The send button is icon-only: its job is spoken by the aria-label.
     expect(wrapper.find('button[aria-label="发送"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('Agent')
@@ -96,24 +94,6 @@ describe('the webview composer', () => {
     const wrapper = bar({ composerNotice: { title: '消息没有发送', detail: '网关没有应答' } })
     expect(wrapper.get('[data-testid="composer-notice"]').text()).toContain('消息没有发送')
     expect(wrapper.get('[data-testid="composer-notice"]').text()).toContain('网关没有应答')
-  })
-
-  it('offers the two starters a conversation can act on and inserts the command', async () => {
-    const wrapper = bar()
-    const starters = wrapper.findAll('[data-testid="webview-starter"]')
-    expect(starters).toHaveLength(2)
-    await starters[0].trigger('click')
-    expect(wrapper.emitted('insert-plus')?.[0]).toEqual(['/init '])
-    await starters[1].trigger('click')
-    expect(wrapper.emitted('select-mode')?.[0]).toEqual(['plan'])
-  })
-
-  it('hands the reading-mode pick to the shell as the model update', async () => {
-    const wrapper = bar()
-    const chip = wrapper.findComponent(ViewModeChip)
-    expect(chip.exists()).toBe(true)
-    await chip.vm.$emit('update:modelValue', 'concise')
-    expect(wrapper.emitted('update:viewMode')?.[0]).toEqual(['concise'])
   })
 
   it('picks a project through the pill and marks it when a send was refused for want of one', async () => {

@@ -1057,6 +1057,16 @@ describe('ChatView new conversation picks a project first', () => {
     await flushPromises()
   }
 
+  it('asks the picker for only the projects it can open', async () => {
+    const wrapper = await openNewChat([])
+    // The composer's pill offers a project it can enter, so its read asks for
+    // exactly that (owner 2026-11-28). The project table and the chat drawer's
+    // filter read the same list without the flag, and keep a project whose
+    // directory is gone — its conversations stay readable there.
+    expect(vi.mocked(forebrainApi.projectsList)).toHaveBeenCalledWith({ sort: 'updated', requireDir: true })
+    wrapper.unmount()
+  })
+
   it('shows the greeting and the starters for a brand-new chat', async () => {
     const wrapper = await openNewChat([])
     expect(wrapper.find('[data-testid="chat-greeting"]').exists()).toBe(true)
@@ -1490,12 +1500,10 @@ describe('ChatView mode switch', () => {
 })
 
 /**
- * The reading mode (plan 084): the conversation draws the whole run, or only
- * the answers. It is a reading mode, not a delete — the record is untouched,
- * an approval card still draws wherever it sits (a gate is never hidden), and
- * the choice outlives the page under the conversation's session.
+ * What the timeline draws of a turn: its cards, its thinking and its answers,
+ * with the gates wherever they sit and the run's checklist at the line it opens.
  */
-describe('ChatView view mode', () => {
+describe('ChatView timeline', () => {
   afterEach(() => {
     ;(fake as { messages: { value: unknown[] } }).messages.value = []
     localStorage.clear()
@@ -1529,7 +1537,7 @@ describe('ChatView view mode', () => {
     return wrapper.findAllComponents({ name: 'ApprovalCard' }).filter((card) => Boolean(card.props('block')))
   }
 
-  it('draws the run’s cards, its thinking and its answers by default', async () => {
+  it('draws the run’s cards, its thinking and its answers', async () => {
     setLocale('en')
     seedRun()
     const wrapper = await mountView()
@@ -1542,29 +1550,11 @@ describe('ChatView view mode', () => {
     // is behind it, not sprayed into the answer.
     expect(wrapper.text()).toContain('Thought for 12s')
     expect(wrapper.text()).not.toContain('weighing the options')
-    expect(wrapper.find('[data-testid="view-mode-chip"]').text()).toContain('Default')
     await flushPromises()
     wrapper.unmount()
   })
 
-  it('keeps only the answers and the gates once the conversation was left concise', async () => {
-    setLocale('en')
-    localStorage.setItem('forebrain.viewMode.s1', 'concise')
-    seedRun()
-    const wrapper = await mountView()
-    await vi.waitFor(() => expect(wrapper.text()).toContain('the listing is empty'))
-
-    // The tool call and the thinking step out of the way…
-    expect(wrapper.findAllComponents({ name: 'ToolCallCard' }).length).toBe(0)
-    expect(wrapper.text()).not.toContain('weighing the options')
-    // …while the answer the reader came for, and the gate they decided on, stay.
-    expect(decidedGates(wrapper).length).toBe(1)
-    expect(wrapper.find('[data-testid="view-mode-chip"]').text()).toContain('Concise')
-    await flushPromises()
-    wrapper.unmount()
-  })
-
-  it('draws the run’s checklist by default and withholds it in concise (owner 2026-10-20)', async () => {
+  it('draws the run’s checklist (owner 2026-10-20)', async () => {
     setLocale('en')
     // A turn that produced a checklist, in both shapes the timeline carries:
     // the update card the engine pushes and the plan block a plan-mode run leaves.
@@ -1594,39 +1584,6 @@ describe('ChatView view mode', () => {
     expect(drawn.find('[data-plan-block]').exists()).toBe(true)
     await flushPromises()
     drawn.unmount()
-
-    localStorage.setItem('forebrain.viewMode.s1', 'concise')
-    const concise = await mountView()
-    await vi.waitFor(() => expect(concise.text()).toContain('the listing is empty'))
-    // The checklist is the run's own record: concise leaves it to the workbench
-    // and the terminal, exactly as it leaves the tool and thinking cards.
-    expect(concise.findAllComponents({ name: 'PlanUpdateCard' }).length).toBe(0)
-    expect(concise.find('[data-plan-block]').exists()).toBe(false)
-    await flushPromises()
-    concise.unmount()
-  })
-
-  it('switches from the composer’s chip and remembers the choice for this conversation', async () => {
-    setLocale('en')
-    seedRun()
-    const wrapper = await mountView()
-    await vi.waitFor(() => expect(wrapper.findAllComponents({ name: 'ToolCallCard' }).length).toBe(1))
-
-    await wrapper.find('[data-testid="view-mode-chip"]').trigger('click')
-    await wrapper.find('[data-testid="view-mode-option-concise"]').trigger('click')
-    await nextTick()
-    await vi.waitFor(() => expect(wrapper.findAllComponents({ name: 'ToolCallCard' }).length).toBe(0))
-    expect(localStorage.getItem('forebrain.viewMode.s1')).toBe('concise')
-    expect(wrapper.text()).toContain('the listing is empty')
-    await flushPromises()
-    wrapper.unmount()
-
-    // A reload reads the mode back: the choice is the conversation's, not the page's.
-    const reopened = await mountView()
-    await vi.waitFor(() => expect(reopened.text()).toContain('the listing is empty'))
-    expect(reopened.findAllComponents({ name: 'ToolCallCard' }).length).toBe(0)
-    await flushPromises()
-    reopened.unmount()
   })
 })
 

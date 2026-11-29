@@ -152,12 +152,10 @@
                       :picked="msg.picked"
                       @choose="(value) => pickFromNotice(msg, value)"
                     /></div>
-                  <!-- v-if outside the loop: neither the role nor the reading
-                       mode changes per plan block, and Vue gives v-if priority
-                       over v-for on the same element, which reads as if it
-                       did. Concise hides the run's checklist: its progress
-                       still shows in the status line above the composer. -->
-                  <template v-if="msg.role === 'assistant' && viewMode === 'default'">
+                  <!-- v-if outside the loop: the role does not change per plan
+                       block, and Vue gives v-if priority over v-for on the
+                       same element, which reads as if it did. -->
+                  <template v-if="msg.role === 'assistant'">
                   <template v-for="(block, planIdx) in getPlanBlocks(msg)" :key="planIdx">
                     <div class="space-y-2" :data-plan-block="`${msg.id ?? idx}-${planIdx}`">
                       <div class="flex items-center gap-2 text-sm font-medium text-[var(--forebrain-text)]">
@@ -607,7 +605,6 @@
                     <ComposerPlusMenu :disabled="composerLocked" @insert="insertPlusCommand" />
                     <ModeChip :mode="mode" :disabled="isStreaming || composerLocked" @select="selectMode" />
                     <ApprovalPresetPicker ref="approvalPickerRef" :session-id="sessionId" />
-                    <ViewModeChip v-model="viewMode" />
                   </div>
                   <div class="flex items-center gap-2">
                     <ContextRing
@@ -928,7 +925,6 @@ import {
 import ForebrainPromptTextarea, { type BotOption } from '@/components/ForebrainPromptTextarea.vue'
 import ChatWorkbench from '@/components/chat/ChatWorkbench.vue'
 import ApprovalPresetPicker from '@/components/chat/ApprovalPresetPicker.vue'
-import ViewModeChip from '@/components/chat/ViewModeChip.vue'
 import RunWorkedLine from '@/components/chat/RunWorkedLine.vue'
 import ArtifactList from '@/components/chat/ArtifactList.vue'
 import ArtifactPreview from '@/components/chat/ArtifactPreview.vue'
@@ -951,8 +947,6 @@ import { peerKindOf, peerSameTreeOf, providePeerDirectory } from '@/composables/
 import type { DocTab } from '@/composables/useDocTabs'
 import { blockOnActivityLine, foldTurnSegments, groupActivityRuns } from '@/lib/activityRuns'
 import { subagentPhase } from '@/lib/subagentStatus'
-import { blockVisibleIn } from '@/lib/viewMode'
-import { useViewMode } from '@/composables/useViewMode'
 import { type PlanTab, type SessionPlan } from '@/composables/useSessionPlans'
 import { planProgress, planTitle } from '@/lib/planProgress'
 import { formatClock } from '@/lib/time'
@@ -1342,7 +1336,7 @@ const starters: Array<{ icon: unknown; label: I18nKey; action: string }> = [
 
 async function loadProjects() {
   try {
-    projects.value = await forebrainApi.projectsList({ sort: 'updated' })
+    projects.value = await forebrainApi.projectsList({ sort: 'updated', requireDir: true })
   } catch {
     projects.value = []
   }
@@ -1770,25 +1764,15 @@ const workbenchScope = computed<WorkspaceScope>(() => {
 const { refresh: workspaceTreeRefresh } = useWorkspaceTree(workbenchScope)
 
 /**
- * How much of the run this conversation draws. It is a reading mode, kept per
- * conversation: nothing is deleted, the workbench and the terminal still hold
- * the whole record, and anything waiting for an answer stays in the panel above
- * the composer.
- */
-const { viewMode } = useViewMode(() => String(sessionId.value ?? ''))
-
-/**
- * drawnBlocks is what the timeline draws under the mode in force: the same
- * blocks, minus the ones concise withholds, minus a present_files call — its
- * card is the delivery pipeline's own machinery, and the turn's delivery
- * group is the one account of the files (owner 2026-11-19). The block itself
- * stays on the message: the group and the fallbacks behind it read it. In the
- * default mode everything else is the list itself, so nothing about a stored
- * message changes.
+ * drawnBlocks is what the timeline draws: the message's blocks, minus a
+ * present_files call — its card is the delivery pipeline's own machinery, and
+ * the turn's delivery group is the one account of the files (owner
+ * 2026-11-19). The block itself stays on the message: the group and the
+ * fallbacks behind it read it.
  */
 function drawnBlocks(blocks?: ChatMessage['blocks']): NonNullable<ChatMessage['blocks']> {
-  return (blocks ?? []).filter((block) => blockVisibleIn(viewMode.value, block.kind)
-    && !(block.kind === 'tool' && (stepHoldsNoCard(block.step) || stoppedCardSaysNothing(block.step))))
+  return (blocks ?? []).filter((block) =>
+    !(block.kind === 'tool' && (stepHoldsNoCard(block.step) || stoppedCardSaysNothing(block.step))))
 }
 
 /**
@@ -1837,9 +1821,9 @@ function failedAtOf(msg: ChatMessage): number {
   return msg.createdAt ?? Date.now()
 }
 
-/** The turn's todo card, when this mode draws it (it opens the line). */
+/** The turn's todo card, when the turn has one (it opens the line). */
 function planUpdateOf(msg: ChatMessage) {
-  if (msg.role !== 'assistant' || viewMode.value !== 'default') return undefined
+  if (msg.role !== 'assistant') return undefined
   return latestPlanUpdate(msg)
 }
 
@@ -2858,15 +2842,14 @@ function messageBubbleRole(role: string): 'user' | 'assistant' {
  * the row means, and an empty bubble beside that card is just noise. The same
  * goes for a row whose only content is a card the timeline already draws, and
  * for a row whose only block is a card-less gate's anchor, which draws
- * nothing — and for a row whose cards the reading mode takes away, which would
- * otherwise leave an empty bubble behind.
+ * nothing.
  */
 function messageHasBubble(msg: ChatMessage): boolean {
   if (String(msg.content ?? '').trim()) return true
   if (msg.attachments?.length) return true
   if (msg.role !== 'assistant') return false
   if (hasVisibleBlocks(msg.blocks) && drawnBlocks(msg.blocks).length) return true
-  if (viewMode.value === 'default' && (msg.planUpdates?.length || msg.planBlocks?.length)) return true
+  if (msg.planUpdates?.length || msg.planBlocks?.length) return true
   return Boolean(msg.turnDiffs?.length || workedLineOf(msg, t).label)
 }
 

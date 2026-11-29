@@ -7137,9 +7137,10 @@ func (s *Server) projectRow(p state.Project) map[string]any {
 		"batch_sandbox":   p.BatchSandbox,
 		"created_at":      p.CreatedAt,
 		"updated_at":      p.UpdatedAt,
-		// The picker reads these two to badge a row: a root that is no longer
-		// a directory cannot be opened, and a root nobody has judged yet asks
-		// for the trust prompt before it can be used.
+		// trust_level: a root nobody has judged yet asks for the trust prompt
+		// before it can be used. missing: the root is no longer a directory —
+		// the lists leave such a project out (visibleProjects), and a single
+		// read still reports the fact.
 		"trust_level": projectTrustLevel(s.Home, p.Root),
 		"missing":     !hostDirExists(p.Root),
 	}
@@ -7181,19 +7182,39 @@ func (s *Server) handleProjectsList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := readListQuery(r)
+	// require_dir narrows the answer to projects the composer can open: its
+	// project picker offers a directory that is gone to nobody (owner
+	// 2026-11-28). Every other reader — the project table, the chat drawer's
+	// filter, the folder dialog — keeps those rows: a project whose directory
+	// is gone still owns its conversations, and they stay readable.
+	requireDir, _ := strconv.ParseBool(strings.TrimSpace(r.URL.Query().Get("require_dir")))
 	if !q.Paged {
 		// The chat project picker and the folder dialog read this list whole,
 		// windowed by their own limit/offset: only a table pages it.
 		query := r.URL.Query()
 		limit := intFromQuery(query.Get("limit"), 50)
 		offset := intFromQuery(query.Get("offset"), 0)
-		projects, err := store.ListProjects(r.Context(), state.ListProjectsOptions{
+		opts := state.ListProjectsOptions{
 			Search: strings.TrimSpace(query.Get("search")),
 			Sort:   strings.TrimSpace(query.Get("sort")),
-		}, limit, offset)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+		}
+		projects := []state.Project{}
+		if requireDir {
+			visible, err := visibleProjects(r.Context(), store, opts)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if offset < len(visible) {
+				projects = visible[offset:min(offset+limit, len(visible))]
+			}
+		} else {
+			listed, err := store.ListProjects(r.Context(), opts, limit, offset)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			projects = listed
 		}
 		rows, err := s.projectRows(r.Context(), projects)
 		if err != nil {
@@ -7215,20 +7236,63 @@ func (s *Server) handleProjectsList(w http.ResponseWriter, r *http.Request) {
 		desc := q.Order == "desc"
 		opts.Desc = &desc
 	}
-	projects, total, err := store.ListProjectsPage(r.Context(), opts, q.PageSize, (q.Page-1)*q.PageSize)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+	var projects []state.Project
+	var total, servedPage int
+	if requireDir {
+		visible, err := visibleProjects(r.Context(), store, opts)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		// The page and its total both count what the caller may open, not what
+		// the table holds.
+		projects, servedPage = pageOf(visible, q)
+		total = len(visible)
+	} else {
+		listed, count, err := store.ListProjectsPage(r.Context(), opts, q.PageSize, (q.Page-1)*q.PageSize)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		projects, total = listed, count
+		// The store read the last page when the request asked past it; the
+		// answer names the page it actually served.
+		servedPage = min(q.Page, max((total+q.PageSize-1)/q.PageSize, 1))
 	}
 	rows, err := s.projectRows(r.Context(), projects)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// The store read the last page when the request asked past it; the answer
-	// names the page it actually served.
-	servedPage := min(q.Page, max((total+q.PageSize-1)/q.PageSize, 1))
 	writeListPage(w, "projects", rows, total, servedPage, q, nil)
+}
+
+// projectScanWindow is how many rows one read of the store's own project
+// windows takes. The store clamps a read to this same ceiling.
+const projectScanWindow = 500
+
+// visibleProjects reads the projects matching opts and drops the ones whose
+// root is no longer a directory on this host — the answer a composer's project
+// picker asks for with require_dir, because such a project cannot be opened.
+// Whether a root exists is a host fact no database can answer, so this walks
+// the store's windows (in its own order) and filters here; an install keeps
+// tens of projects, and only a request that asks pays the walk.
+func visibleProjects(ctx context.Context, store *state.ProjectStore, opts state.ListProjectsOptions) ([]state.Project, error) {
+	visible := make([]state.Project, 0, 16)
+	for offset := 0; ; offset += projectScanWindow {
+		page, err := store.ListProjects(ctx, opts, projectScanWindow, offset)
+		if err != nil {
+			return nil, err
+		}
+		for _, project := range page {
+			if hostDirExists(project.Root) {
+				visible = append(visible, project)
+			}
+		}
+		if len(page) < projectScanWindow {
+			return visible, nil
+		}
+	}
 }
 
 // handleProjectDefaultType answers the type a folder would get if it were

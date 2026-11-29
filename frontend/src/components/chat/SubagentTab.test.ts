@@ -166,13 +166,12 @@ describe('SubagentTab', () => {
 
     // Idle: an idle subagent takes no message (the gateway refuses one with
     // 409), so there is nothing to type into — what is left where the bar was
-    // is the reading mode and the model-and-context pill, and nothing else.
+    // is the model-and-context pill, and nothing else.
     await wrapper.setProps({ record: record({ status: 'done' }) })
     expect(wrapper.find('textarea').exists()).toBe(false)
     expect(wrapper.find('[data-testid="subagent-stop"]').exists()).toBe(false)
     expect(wrapper.find(`button[aria-label="${t('chat.sendAria')}"]`).exists()).toBe(false)
     const bar = wrapper.get('[data-testid="subagent-idle-bar"]')
-    expect(bar.find('[data-testid="view-mode-chip"]').exists()).toBe(true)
     expect(bar.findComponent(SubagentRunPill).exists()).toBe(true)
   })
 

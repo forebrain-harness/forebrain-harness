@@ -23,8 +23,7 @@
     >
       {{ error }}
     </p>
-    <div v-if="open && !frozen" class="forebrain-chip-menu left-0 w-[360px]" role="listbox" :aria-label="t('chat.approvalMenuTitle')">
-      <div class="forebrain-chip-menu-cap">{{ t('chat.approvalMenuTitle') }}</div>
+    <div v-if="open && !frozen" class="forebrain-chip-menu left-0 w-[360px]" role="listbox" :aria-label="t('approval.pickerTitle')">
       <button
         v-for="preset in presets"
         :key="preset.id"

@@ -6,9 +6,8 @@ import { expectAssistantReply, seedProjectSession, signIn, shot } from './suppor
 /**
  * The conversation's message cards, proven on the real page: a call's header
  * stays one line however long the command is (the command itself moves into
- * the body), the todo card says 更新待办 in a Chinese interface, the agent's
- * questions are asked one screen at a time behind tabs, and the reading mode
- * in the composer hides the run's cards without hiding the answers.
+ * the body), the todo card says 更新待办 in a Chinese interface, and the
+ * agent's questions are asked one screen at a time behind tabs.
  *
  * The rows and events are seeded straight into the gateway's state database —
  * the same shapes a real turn persists — because the fake provider answers
@@ -449,52 +448,6 @@ test('an answered question card keeps the question and the answer, and its head 
   expect(text).not.toContain('交付方式')
   expect(text).not.toContain('修改范围')
   await shot(page, 'message-cards-ask-decided')
-})
-
-test('the composer’s view mode keeps the answers and hides the run’s cards, and survives a reload', async ({ page }) => {
-  test.info().setTimeout(120_000)
-  await page.addInitScript(() => localStorage.setItem('forebrain-locale', 'zh'))
-  await signIn(page)
-
-  const session = await seedProjectSession(page, 'message-cards-view')
-  const now = Math.floor(Date.now() / 1000)
-  sqlite(`
-    INSERT INTO fb_runs (id, session_id, input_text, status, created_at, updated_at)
-      VALUES ('run-e2e-cards-view', '${session}', 'look at the tree', 'done', ${now - 60}, ${now - 60});
-    INSERT INTO fb_messages(session_id, run_id, role, content, created_at)
-      VALUES('${session}', 'run-e2e-cards-view', 'user', 'look at the tree', ${now - 60});
-    ${assistantRow(session, 'run-e2e-cards-view', [
-      { id: 'call-view', name: 'shell', args: { command: 'ls' } },
-    ], now - 50)}
-    ${toolRow(session, 'run-e2e-cards-view', 'call-view', 'shell', 'ran ls', 'README.md', now - 45)}
-    ${saidRow(session, 'run-e2e-cards-view', 'the listing is empty', now - 40)}
-  `)
-
-  await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
-  const chip = page.locator('[data-testid="view-mode-chip"]')
-  const main = page.locator('.chat-shell main')
-  await expect(chip).toContainText('默认')
-  // The head speaks the interface's language (owner 2026-10-25): the engine's
-  // action word reads 已运行 here, and the command itself stays as it ran. The
-  // words are the head's own — the node beside it names the state, never the
-  // sentence the head already says.
-  await expect(main).toContainText('已运行')
-  await expect(page.locator('.tool-head .tgt')).toContainText('ls')
-  await expect(main).toContainText('the listing is empty')
-
-  // Reading mode, not a delete: the run's cards step out, the answer stays.
-  await chip.click()
-  await page.locator('[data-testid="view-mode-option-concise"]').click()
-  await expect(chip).toContainText('简洁')
-  await expect(main).not.toContainText('Ran ls')
-  await expect(main).toContainText('the listing is empty')
-
-  // The choice belongs to this conversation: a reload lands back in it.
-  await page.reload({ waitUntil: 'networkidle' })
-  await expect(page.locator('[data-testid="view-mode-chip"]')).toContainText('简洁')
-  await expect(page.locator('.chat-shell main')).not.toContainText('Ran ls')
-  await expect(page.locator('.chat-shell main')).toContainText('the listing is empty')
-  await shot(page, 'message-cards-view-concise')
 })
 
 // A shell card's body is the result only (plan 137): the streams as rows,

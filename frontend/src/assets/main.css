@@ -904,12 +904,6 @@ html.dark[data-brand="graphite"] {
   text-align: left;
 }
 
-.forebrain-chip-menu-cap {
-  font-size: 11px;
-  color: var(--forebrain-muted-text);
-  padding: 4px 10px 2px;
-}
-
 .forebrain-chip-menu-opt {
   display: grid;
   gap: 2px;

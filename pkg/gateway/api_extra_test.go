@@ -1390,7 +1390,9 @@ func TestProjectsListPagesWithTotalAndSessionCount(t *testing.T) {
 	ctx := context.Background()
 	ids := make([]string, 0, 3)
 	for _, name := range []string{"alpha", "beta", "gamma"} {
-		p, err := store.Create(ctx, state.CreateProjectInput{Name: name, Root: filepath.Join(t.TempDir(), name)})
+		// A project is only listed while its directory is there, so each
+		// fixture root is a real one.
+		p, err := store.Create(ctx, state.CreateProjectInput{Name: name, Root: projectTempRoot(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1494,7 +1496,7 @@ func TestProjectsListWithoutPageKeepsTheOldAnswer(t *testing.T) {
 	s, store, _ := newProjectsTestServer(t)
 	ctx := context.Background()
 	for _, name := range []string{"alpha", "beta"} {
-		if _, err := store.Create(ctx, state.CreateProjectInput{Name: name, Root: filepath.Join(t.TempDir(), name)}); err != nil {
+		if _, err := store.Create(ctx, state.CreateProjectInput{Name: name, Root: projectTempRoot(t)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1531,6 +1533,69 @@ func TestProjectsListWithoutPageKeepsTheOldAnswer(t *testing.T) {
 	projects, _ = answer["projects"].([]any)
 	if len(projects) != 1 || projects[0].(map[string]any)["name"] != "alpha" {
 		t.Fatalf("the picker's own search/limit = %v", answer)
+	}
+}
+
+// TestProjectsListRequireDirDropsAMissingRoot pins owner ruling 2026-11-28: a
+// composer's project picker asks with require_dir and is never offered a
+// project whose root is no longer a directory — whole list or page, with the
+// page's total counting only what it may open. Every other reader still sees
+// those rows: the project still owns its conversations, and they stay readable.
+func TestProjectsListRequireDirDropsAMissingRoot(t *testing.T) {
+	s, store, _ := newProjectsTestServer(t)
+	ctx := context.Background()
+	live, err := store.Create(ctx, state.CreateProjectInput{Name: "live", Root: projectTempRoot(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Create(ctx, state.CreateProjectInput{Name: "gone", Root: filepath.Join(t.TempDir(), "gone")}); err != nil {
+		t.Fatal(err)
+	}
+
+	answer := func(path string) (ids []string, total *float64) {
+		t.Helper()
+		rec := doJSON(t, s, http.MethodGet, path, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Projects []map[string]any `json:"projects"`
+			Total    *float64         `json:"total"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range body.Projects {
+			ids = append(ids, fmt.Sprint(row["id"]))
+		}
+		return ids, body.Total
+	}
+
+	// Without the flag every reader keeps both rows: the project table, the
+	// chat drawer's filter and the folder dialog read this list as it is.
+	ids, total := answer("/api/v1/projects")
+	if len(ids) != 2 || total != nil {
+		t.Fatalf("plain list = %v (total %v), want both projects", ids, total)
+	}
+	ids, total = answer("/api/v1/projects?page=1&page_size=10")
+	if len(ids) != 2 || total == nil || *total != 2 {
+		t.Fatalf("table page = %v (total %v), want both projects counted", ids, total)
+	}
+
+	// The composer's picker asks with require_dir: the project whose directory
+	// is gone is not in the answer, and the total counts only what it may open.
+	ids, total = answer("/api/v1/projects?require_dir=1")
+	if len(ids) != 1 || ids[0] != live.ID || total != nil {
+		t.Fatalf("picker list = %v (total %v), want only the live project", ids, total)
+	}
+	ids, total = answer("/api/v1/projects?require_dir=1&page=1&page_size=10")
+	if len(ids) != 1 || ids[0] != live.ID || total == nil || *total != 1 {
+		t.Fatalf("picker page = %v (total %v), want the live project alone, counted once", ids, total)
+	}
+
+	// Its own row stays: the picker leaves it out, nothing deletes it.
+	if _, err := store.Get(ctx, live.ID); err != nil {
+		t.Fatal(err)
 	}
 }
 

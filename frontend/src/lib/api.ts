@@ -4205,7 +4205,12 @@ export const forebrainApi = {
     return postJson<{ ok: boolean; level: TrustLevel }, { path: string; trusted: boolean }>('/host/trust', { path, trusted })
   },
 
-  projectsList(params?: { search?: string; sort?: string; limit?: number; offset?: number }) {
+  /** The agent's projects. `requireDir` asks for only those whose root is
+   *  still a directory: the composer's project picker passes it, because a
+   *  project it cannot open is nothing to offer there. Every other reader —
+   *  the project table, the chat drawer's filter — reads them all: a project
+   *  whose directory is gone still owns its conversations (owner 2026-11-28). */
+  projectsList(params?: { search?: string; sort?: string; limit?: number; offset?: number; requireDir?: boolean }) {
     return api
       .get<{ projects?: ProjectRecord[] }>('/v1/projects', { params: toSnakeCase(params ?? {}) })
       .then((res) => (Array.isArray(res.data?.projects) ? res.data.projects : []))

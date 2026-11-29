@@ -20,7 +20,6 @@
           :now="now"
           :scope="scope"
           :active-agent-id="activeAgentId"
-          :view-mode="viewMode"
           @fold-change="(value) => emit('fold-change', value)"
           @open-agent="(agentId) => emit('open-agent', agentId)"
           @open-doc="(tab) => emit('open-doc', tab)"
@@ -89,7 +88,6 @@
             </PromptInputBody>
             <PromptInputFooter>
               <ComposerPlusMenu subagent-view @insert="insertCommand" />
-              <ViewModeChip v-model="viewMode" />
               <div class="flex items-center gap-1">
                 <SubagentRunPill :record="record" @view-context="emit('refresh-context')" />
                 <!-- The terminal's Ctrl+C in two presses: a running subagent
@@ -125,10 +123,9 @@
         <!-- An idle subagent takes no messages: the agent that dispatched it
              decides what it does next, so its view draws no input box at all.
              What is left where the composer's bar was is what only reads the
-             run it finished — the reading mode and the model/context pill, in
-             the bar's own order (plan 143, the terminal's rule). -->
+             run it finished — the model/context pill, in the bar's own order
+             (plan 143, the terminal's rule). -->
         <div v-else class="subagent-idle-bar" data-testid="subagent-idle-bar">
-          <ViewModeChip v-model="viewMode" />
           <SubagentRunPill :record="record" @view-context="emit('refresh-context')" />
         </div>
       </PromptInputProvider>
@@ -145,8 +142,8 @@
  *
  * A subagent takes a message only while it runs (plan 143): the agent that
  * dispatched it decides what it does next, so an idle tab draws no input box at
- * all, just the reading mode and the pill that read the run it finished — the
- * same rule the terminal's subagent view follows.
+ * all, just the pill that reads the run it finished — the same rule the
+ * terminal's subagent view follows.
  *
  * Every tab keeps its own composer state, so opening another subagent never
  * moves a draft: ChatView mounts each open tab and shows one at a time.
@@ -168,7 +165,6 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@repo/shadcn-vue/components/ui/alert'
 import ForebrainPromptTextarea from '@/components/ForebrainPromptTextarea.vue'
 import ComposerPlusMenu from '@/components/chat/ComposerPlusMenu.vue'
-import ViewModeChip from '@/components/chat/ViewModeChip.vue'
 import ContextDebugPanel from '@/components/ContextDebugPanel.vue'
 import SubagentConversation from '@/components/chat/SubagentConversation.vue'
 import SubagentRunPill from '@/components/chat/SubagentRunPill.vue'
@@ -187,7 +183,6 @@ import type { AutoContinueState } from '@/lib/autoContinue'
 import type { SessionContextDebug, WorkspaceScope } from '@/lib/api'
 import type { PickedFile, ComposerSubmission, SubmittedAttachment } from '@/lib/composerSubmission'
 import { subagentPhase } from '@/lib/subagentStatus'
-import { useViewMode } from '@/composables/useViewMode'
 import { useI18n } from '@/locales'
 
 const props = withDefaults(defineProps<{
@@ -251,16 +246,6 @@ const active = computed(() => subagentPhase(props.record.status) === 'active')
 // Interrupted by the user and waiting for their next message (the terminal's
 // first Ctrl+C): still active — its composer stays — but not working.
 const paused = computed(() => props.record.status === 'waiting_input')
-
-/**
- * How much of this subagent's run its tab draws — its own reading mode, kept
- * under this conversation and this agent, so one tab's choice never changes
- * another tab's, nor the conversation's.
- */
-const { viewMode } = useViewMode(
-  () => String(props.scope?.sessionId ?? ''),
-  () => props.record.agentId,
-)
 
 // The queue preview is shown exactly as long as one of its lines has content.
 const queueVisible = computed(() => {
@@ -349,13 +334,13 @@ defineExpose({
   min-height: 0;
 }
 
-/* The bar an idle tab keeps where its composer's footer was: the reading mode
-   on the left, the model-and-context pill on the right, in the footer's own
-   padding — no border, no fill, nothing to type into. */
+/* The bar an idle tab keeps where its composer's footer was: the
+   model-and-context pill, in the footer's own padding — no border, no fill,
+   nothing to type into. */
 .subagent-idle-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 0.25rem;
   padding: 0 0.75rem 0.75rem;
 }

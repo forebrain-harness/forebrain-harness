@@ -233,8 +233,6 @@ import { injectPeerDirectory, peerKindOf, peerSameTreeOf } from '@/composables/p
 import type { ActionRow } from '@/composables/usePendingActions'
 import type { DocTab } from '@/composables/useDocTabs'
 import { groupActivityRuns, blockOnActivityLine, foldTurnSegments, type ActivityRun, type TurnSegment } from '@/lib/activityRuns'
-import { blockVisibleIn } from '@/lib/viewMode'
-import type { ViewMode } from '@/composables/useViewMode'
 import { subagentPhase } from '@/lib/subagentStatus'
 import type { WorkspaceScope } from '@/lib/api'
 import { t } from '@/locales'
@@ -250,15 +248,12 @@ const props = withDefaults(defineProps<{
   scope?: WorkspaceScope
   /** The tab the drawer has in front, so a nested dispatch opens there marked. */
   activeAgentId?: string
-  /** How much of this run the tab draws — its own reading mode. */
-  viewMode?: ViewMode
 }>(), {
   foldState: () => ({}),
   callTasks: undefined,
   now: undefined,
   scope: undefined,
   activeAgentId: '',
-  viewMode: 'default',
 })
 const emit = defineEmits<{
   (e: 'fold-change', value: { id: string; open: boolean }): void
@@ -269,15 +264,12 @@ const emit = defineEmits<{
 const hasAnswer = computed(() => props.record.blocks.some((block) => block.kind === 'assistant'))
 
 /**
- * drawnBlocks is what this tab draws under its reading mode: the transcript
- * minus the cards concise withholds, minus a stopped call's card that says
- * nothing - this view's own stop line is the one account of it, the way the
- * conversation's is in the main view (stoppedCardSaysNothing). The record
- * itself is untouched — the drawer, the workbench and the terminal still hold
- * the whole run.
+ * drawnBlocks is what this tab draws: the transcript minus a stopped call's
+ * card that says nothing - this view's own stop line is the one account of it,
+ * the way the conversation's is in the main view (stoppedCardSaysNothing).
  */
-const drawnBlocks = computed(() => props.record.blocks.filter((block) => blockVisibleIn(props.viewMode, block.kind)
-  && !(block.kind === 'tool' && stoppedCardSaysNothing(block.step))))
+const drawnBlocks = computed(() => props.record.blocks.filter((block) =>
+  !(block.kind === 'tool' && stoppedCardSaysNothing(block.step))))
 
 /** The turn's cards folded into activity-line runs, each run carrying where
  *  it starts in the drawn list so a block's fold id stays the one its
