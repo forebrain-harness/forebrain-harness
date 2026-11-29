@@ -87,6 +87,8 @@ func (s *Server) AttachExtraRoutes(routes Routes) {
 	permissions.Put("/batch-sandbox-default", s.handleBatchSandboxDefaultPut)
 	permissions.Get("/session-preset", s.handleSessionPresetGet)
 	permissions.Post("/session-preset", s.handleSessionPreset)
+	permissions.Get("/session-sandbox", s.handleSessionSandboxGet)
+	permissions.Post("/session-sandbox", s.handleSessionSandboxSet)
 	permissions.Get("/rules", s.handlePermissionRules)
 	permissions.Post("/evaluate", s.handlePermissionEvaluate)
 	permissions.Get("/explain", s.handlePermissionExplain)
@@ -8458,6 +8460,91 @@ func (s *Server) handleBatchSandboxDefaultPut(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, batchSandboxDefaultAnswer{SandboxDefault: s.batchSandboxDefault()})
+}
+
+// sessionSandboxModes are the three modes Codex exposes, in the server's own
+// vocabulary; config.SandboxMode is exactly this set.
+func sessionSandboxModes() []string {
+	return []string{string(config.SandboxModeReadOnly), string(config.SandboxModeWorkspaceWrite), string(config.SandboxModeDangerFullAccess)}
+}
+
+func validSessionSandboxMode(mode string) bool {
+	for _, candidate := range sessionSandboxModes() {
+		if mode == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+// handleSessionSandboxGet answers the sandbox mode this conversation currently
+// runs under ("" when the install has no sandbox).
+func (s *Server) handleSessionSandboxGet(w http.ResponseWriter, r *http.Request) {
+	sid := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	if sid == "" {
+		http.Error(w, "session_id required", http.StatusBadRequest)
+		return
+	}
+	runner := s.runnerFor(r.Context(), sid)
+	if runner == nil {
+		http.Error(w, "permissions unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	mode := string(runner.PermissionSnapshotForSession(sid).SandboxMode)
+	writeJSON(w, map[string]any{"mode": mode})
+}
+
+// handleSessionSandboxSet stores one conversation's sandbox mode. It reuses the
+// permission store's session-scoped update — no parallel permission system —
+// and accepts exactly the three config.SandboxMode ids.
+func (s *Server) handleSessionSandboxSet(w http.ResponseWriter, r *http.Request) {
+	if !safety.SandboxAvailable() {
+		http.NotFound(w, r)
+		return
+	}
+	if safety.RuntimeYOLOEnabled() {
+		http.Error(w, "yolo_preset_fixed", http.StatusConflict)
+		return
+	}
+	var req struct {
+		SessionID string `json:"session_id"`
+		Mode      string `json:"mode"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	sid := strings.TrimSpace(req.SessionID)
+	if sid == "" {
+		http.Error(w, "session_id required", http.StatusBadRequest)
+		return
+	}
+	if !validSessionSandboxMode(strings.TrimSpace(req.Mode)) {
+		http.Error(w, "mode must be read-only, workspace-write or danger-full-access", http.StatusBadRequest)
+		return
+	}
+	owned, ownershipErr := s.sessionOwned(r.Context(), sid)
+	if ownershipErr != nil {
+		http.Error(w, ownershipErr.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !owned {
+		http.NotFound(w, r)
+		return
+	}
+	runner := s.runnerFor(r.Context(), sid)
+	if runner == nil {
+		http.Error(w, "permissions unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	runner.ApplyPermissionUpdate(safety.PermissionUpdate{
+		Type: safety.UpdateSetSandboxMode, Destination: safety.DestinationSession,
+		SessionID: sid, SandboxMode: config.SandboxMode(strings.TrimSpace(req.Mode)),
+	})
+	if s.Env != nil {
+		s.Env.RefreshSandboxRuntime()
+	}
+	writeJSON(w, map[string]any{"ok": true, "mode": strings.TrimSpace(req.Mode)})
 }
 
 // handleSessionPreset switches one conversation to a built-in preset for its
