@@ -1,9 +1,10 @@
 import * as vscode from 'vscode';
 import { ChatPanel } from './panel';
-import { readyFrameFor, type PanelState } from './panelHtml';
+import { readyFrameFor, renderWebviewHtml, type PanelState } from './panelHtml';
 import { readAppServerConfig } from './config';
 import { AppServerLink, httpBackend } from './appServer';
 import { workspaceRootOf } from './workspaceRoot';
+import { CONVERSATION_VIEW_TYPE, conversationUriText, reviewDestination, sessionIdOf } from './conversationSurface';
 import { EMPTY_SESSION_STATE, reduceSessionMessage, reconcilePending, type SessionState } from './sessionState';
 import { SessionSocket, type ServerMessage } from './sessionSocket';
 import { StatusBar } from './statusBar';
@@ -155,6 +156,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     });
   };
 
+  // A runtime toggle over the queue setting: the setting is the default, this
+  // is a switch for the running window (codex's follow-up queue vs steer).
+  let followUpOverride: 'steer' | 'queue' | null = null;
+
   /** The window's layout: the folders, the directory they run in, and the two
    *  composer settings the panel reads from this install. */
   const workspaceFrame = (): {
@@ -170,7 +175,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       folders,
       root: workspaceRootOf({ folders, workspaceFile: vscode.workspace.workspaceFile?.fsPath }),
       settings: {
-        followUpQueueMode: config.get<string>('followUpQueueMode', 'steer') === 'queue' ? 'queue' : 'steer',
+        followUpQueueMode: followUpOverride ?? (config.get<string>('followUpQueueMode', 'steer') === 'queue' ? 'queue' : 'steer'),
         composerEnterBehavior: config.get<string>('composerEnterBehavior', 'send') === 'newline' ? 'newline' : 'send',
       },
     };
@@ -190,9 +195,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     onConnectionState(panelState);
   };
 
-  const wireView = (view: vscode.WebviewView, entry: 'index' | 'sessions'): void => {
-    const rpc = new WebviewRpc({
-      post: (message) => void view.webview.postMessage(message),
+  /** The RPC dependencies every surface (sidebar views and editor tabs) shares. */
+  const rpcDepsFor = (
+    post: (message: unknown) => void,
+  ): ConstructorParameters<typeof WebviewRpc>[0] => ({
+      post,
       server: () => requireLink(),
       log,
       workspaceRoots: () => (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath),
@@ -236,6 +243,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(root), { forceReuseWindow: true });
       },
     });
+
+  const wireView = (view: vscode.WebviewView, entry: 'index' | 'sessions'): void => {
+    const rpc = new WebviewRpc(rpcDepsFor((message) => void view.webview.postMessage(message)));
     view.webview.onDidReceiveMessage((m: unknown) => {
       // The app announces itself once its transport is installed; anything a
       // view asked for while it loaded goes out now — and the chat view that
@@ -270,6 +280,55 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const chatPanel = new ChatPanel(distRoot, 'index', (view) => wireView(view, 'index'));
   const sessionsPanel = new ChatPanel(distRoot, 'sessions', (view) => wireView(view, 'sessions'));
 
+  /** A conversation tab is the same workbench in a custom editor; its document
+   *  carries only the session id. */
+  class ConversationDocument implements vscode.CustomDocument {
+    constructor(readonly uri: vscode.Uri) {}
+    dispose(): void {}
+  }
+  const conversationEditor: vscode.CustomReadonlyEditorProvider<ConversationDocument> = {
+    openCustomDocument(uri) {
+      return new ConversationDocument(uri);
+    },
+    resolveCustomEditor(document, panel): void {
+      const rpc = new WebviewRpc(rpcDepsFor((message) => void panel.webview.postMessage(message)));
+      panel.webview.html = renderWebviewHtml(panel.webview, distRoot(), 'index');
+      pushThemeTo(panel.webview);
+      pushWorkspaceTo(panel.webview);
+      pushLocaleTo(panel.webview);
+      const sessionId = sessionIdOf(document.uri);
+      if (sessionId) void panel.webview.postMessage({ type: 'openSession', sessionId });
+      panel.webview.onDidReceiveMessage((m: unknown) => rpc.onMessage(m));
+      panel.onDidDispose(() => rpc.dispose());
+    },
+  };
+  const openConversation = async (sessionId?: string): Promise<void> => {
+    const id = String(sessionId ?? '').trim();
+    if (!id) return;
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.parse(conversationUriText(id)), CONVERSATION_VIEW_TYPE);
+  };
+  /** /review: inline keeps the chat, separate opens its own editor tab. */
+  const startReview = async (): Promise<void> => {
+    const config = vscode.workspace.getConfiguration('forebrain');
+    const delivery = config.get<string>('reviewDelivery', 'inline') === 'separate' ? 'separate' : 'inline';
+    const root = workspaceFrame().root ?? '';
+    try {
+      const created = await httpBackend(requireLink()).postJson<{ id: string }>('/api/chat/sessions', {
+        title: '评审',
+        ...(root ? { folder: root } : {}),
+      });
+      const destination = reviewDestination(delivery, created.id);
+      if (destination.kind === 'separate') {
+        await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.parse(conversationUriText(created.id)), CONVERSATION_VIEW_TYPE);
+        return;
+      }
+      focusChat();
+      chatPanel.post({ type: 'openSession', sessionId: created.id });
+    } catch (err) {
+      log(`review: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const boot = async (): Promise<void> => {
     try {
       if (link) return;
@@ -297,6 +356,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('forebrain.newChat', () => {
       focusChat();
       chatPanel.post({ type: 'newChat' });
+    }),
+    vscode.window.registerCustomEditorProvider(CONVERSATION_VIEW_TYPE, conversationEditor, {
+      webviewOptions: { enableFindWidget: false, retainContextWhenHidden: true },
+    }),
+    vscode.commands.registerCommand('forebrain.openConversation', (sessionId?: string) => openConversation(sessionId)),
+    vscode.commands.registerCommand('forebrain.startReview', () => startReview()),
+    vscode.commands.registerCommand('forebrain.toggleFollowUpQueue', () => {
+      const current = workspaceFrame().settings.followUpQueueMode;
+      followUpOverride = current === 'queue' ? 'steer' : 'queue';
+      chatPanel.post(workspaceFrame());
+      sessionsPanel.post(workspaceFrame());
     }),
     // Opened from the connection-state document or the app: the plugin's own
     // settings page in VS Code, never a browser surface.
@@ -342,6 +412,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   await boot();
   if (vscode.workspace.getConfiguration('forebrain').get<boolean>('openOnStartup', true)) {
     void focusChat();
+  }
+  // The native chat-sessions surface exists only on newer VS Code builds; where
+  // it does not, the plugin simply keeps its own Sessions view and says nothing.
+  const lm = (vscode as unknown as { lm?: Record<string, unknown> }).lm;
+  if (lm && typeof lm.registerChatSessionItemProvider === 'function') {
+    log('native chat sessions provider: available');
+  } else {
+    log('native chat sessions provider: not available in this VS Code build');
   }
 }
 

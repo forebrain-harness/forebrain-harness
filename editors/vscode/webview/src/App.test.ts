@@ -565,6 +565,33 @@ describe('the webview chat workbench — the faces it owed', () => {
     expect(after, 'a window with folders is never replaced').toBe(before)
   })
 
+  it('composerEnterBehavior: newline makes Enter insert a break instead of sending', async () => {
+    routes.length = 0
+    routes.push(
+      { prefix: '/api/v1/projects', body: { projects: [] } },
+      { prefix: '/api/chat/sessions', method: 'POST', body: { id: 's-new' } },
+      { prefix: '/api/chat/sessions', body: { records: [], total: 0 } },
+    )
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({
+      type: 'workspace',
+      folders: ['/ws/repo'],
+      root: '/ws/repo',
+      settings: { followUpQueueMode: 'steer', composerEnterBehavior: 'newline' },
+    })
+    await settle()
+
+    const area = wrapper.get('textarea')
+    area.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await settle()
+    expect(lastFrame<WsSendFrame>((frame) => frame.method === 'ws.send'), 'Enter inserts a break in newline mode').toBeUndefined()
+
+    area.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }))
+    await settle()
+    expect(lastFrame<WsSendFrame>((frame) => frame.method === 'ws.send'), 'Shift+Enter still sends').toBeDefined()
+  })
+
   it('records trust silently instead of drawing its own box', async () => {
     routes.length = 0
     routes.push(

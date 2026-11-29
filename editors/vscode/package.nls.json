@@ -9,6 +9,11 @@
   "command.addToThreadSelection": "Forebrain: Add Selection to Thread",
   "command.addFileToThread": "Forebrain: Add File to Thread",
   "command.newChat": "Forebrain: New Chat",
+  "command.toggleFollowUpQueue": "Forebrain: Toggle Follow-up Queue (Steer/Queue)",
+  "command.openConversation": "Forebrain: Open Conversation in Editor",
+  "command.startReview": "Forebrain: Start Review",
+  "editor.conversation": "Forebrain Conversation",
+  "chatSessions.label": "Forebrain Sessions",
   "command.openDeliveredFile": "Forebrain: Open Delivered File",
   "config.title": "Forebrain",
   "config.binaryPath": "Path of the forebrain app-server binary for this window. Empty: look up `forebrain` on PATH.",
@@ -25,5 +30,8 @@
   "config.composerEnterBehavior.send": "Send",
   "config.composerEnterBehavior.newline": "Insert a newline (Shift+Enter sends)",
   "config.openOnStartup": "Focus the Forebrain panel when the extension finishes starting.",
-  "config.localeOverride": "Force the panel language (e.g. zh-cn); empty follows VS Code."
+  "config.localeOverride": "Force the panel language (e.g. zh-cn); empty follows VS Code.",
+  "config.reviewDelivery": "Where a finished review lands: the current chat, or its own editor tab.",
+  "config.reviewDelivery.inline": "Current chat",
+  "config.reviewDelivery.separate": "Separate editor tab"
 }

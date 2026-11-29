@@ -9,6 +9,11 @@
   "command.addToThreadSelection": "Forebrain：把选中内容加入对话",
   "command.addFileToThread": "Forebrain：把这个文件加入对话",
   "command.newChat": "Forebrain：新建对话",
+  "command.toggleFollowUpQueue": "Forebrain：切换追问方式（插入当前轮次/排队）",
+  "command.openConversation": "Forebrain：在编辑器中打开对话",
+  "command.startReview": "Forebrain：开始评审",
+  "editor.conversation": "Forebrain 对话",
+  "chatSessions.label": "Forebrain 会话",
   "command.openDeliveredFile": "Forebrain：打开交付的文件",
   "config.title": "Forebrain",
   "config.binaryPath": "此窗口使用的 forebrain app-server 二进制路径。留空：在 PATH 中查找 `forebrain`。",
@@ -25,5 +30,8 @@
   "config.composerEnterBehavior.send": "发送",
   "config.composerEnterBehavior.newline": "换行（Shift+Enter 发送）",
   "config.openOnStartup": "扩展启动完成后聚焦 Forebrain 面板。",
-  "config.localeOverride": "强制面板语言（如 zh-cn）；留空跟随 VS Code。"
+  "config.localeOverride": "强制面板语言（如 zh-cn）；留空跟随 VS Code。",
+  "config.reviewDelivery": "评审结果落在哪里：当前聊天，或单独的编辑器页签。",
+  "config.reviewDelivery.inline": "当前聊天",
+  "config.reviewDelivery.separate": "单独编辑器页签"
 }
