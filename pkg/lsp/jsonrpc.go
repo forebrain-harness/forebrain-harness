@@ -60,14 +60,22 @@ func (e *RPCError) Error() string {
 // ErrMethodNotFound, returned by a RequestHandler, answers -32601.
 var ErrMethodNotFound = errors.New("method not found")
 
-// ErrMessageTooLarge is returned by ReadMessage for a body over MaxMessageBytes.
+// ErrMessageTooLarge is returned by ReadMessage for a body over the connection's
+// limit (MaxMessageBytes unless ConnOptions raises it).
 var ErrMessageTooLarge = errors.New("jsonrpc: message too large")
 
 // ErrConnClosed is what a Call returns when the connection ends first.
 var ErrConnClosed = errors.New("jsonrpc: connection closed")
 
-// ReadMessage reads one framed message body.
+// ReadMessage reads one framed message body under the package MaxMessageBytes
+// limit. A Conn reads through readMessage with its own, possibly higher, limit.
 func ReadMessage(r *bufio.Reader) ([]byte, error) {
+	return readMessage(r, MaxMessageBytes)
+}
+
+// readMessage reads one framed message body whose Content-Length is at most
+// limit bytes.
+func readMessage(r *bufio.Reader, limit int) ([]byte, error) {
 	contentLength := -1
 	for {
 		line, err := r.ReadString('\n')
@@ -89,7 +97,7 @@ func ReadMessage(r *bufio.Reader) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("jsonrpc: invalid Content-Length %q", value)
 		}
-		if n > MaxMessageBytes {
+		if n > uint64(limit) {
 			return nil, ErrMessageTooLarge
 		}
 		contentLength = int(n)
@@ -126,21 +134,30 @@ type NotificationHandler func(method string, params json.RawMessage)
 type ConnOptions struct {
 	OnRequest RequestHandler      // nil: every request answers -32601
 	OnNotify  NotificationHandler // nil: notifications are dropped
+	// MaxMessageBytes bounds one incoming message body. Zero keeps the package
+	// MaxMessageBytes; an app server raises it for base64 attachment frames.
+	MaxMessageBytes int
+	// WriteStallTimeout is how long one outgoing chunk may wait for the peer
+	// before the connection ends with ErrWriteStalled. Zero reads the package
+	// writeStallTimeout variable at open time, so tests that shorten it keep
+	// working unchanged.
+	WriteStallTimeout time.Duration
 }
 
 // Conn is one JSON-RPC connection. It starts its read and write loops in
 // NewConn. Sending never waits on the peer: frames queue on the outbox and
 // the write loop is the only goroutine that ever blocks on w.
 type Conn struct {
-	r       *bufio.Reader
-	w       io.Writer
-	closer  io.Closer // r's source, when closing it can unblock the read loop
-	wcloser io.Closer // w, when closing it can unblock a write the peer never reads
-	opts    ConnOptions
-	ctx     context.Context // cancelled once the connection ends
-	cancel  context.CancelFunc
-	stall   time.Duration // writeStallTimeout when the connection opened
-	wake    chan struct{} // buffered 1: the outbox has frames
+	r               *bufio.Reader
+	w               io.Writer
+	closer          io.Closer // r's source, when closing it can unblock the read loop
+	wcloser         io.Closer // w, when closing it can unblock a write the peer never reads
+	opts            ConnOptions
+	ctx             context.Context // cancelled once the connection ends
+	cancel          context.CancelFunc
+	stall           time.Duration // write stall timeout when the connection opened
+	maxMessageBytes int           // incoming body limit when the connection opened
+	wake            chan struct{} // buffered 1: the outbox has frames
 
 	mu          sync.Mutex
 	nextID      int64
@@ -157,16 +174,25 @@ type Conn struct {
 // server's stdout as r and its stdin as w).
 func NewConn(r io.Reader, w io.Writer, opts ConnOptions) *Conn {
 	ctx, cancel := context.WithCancel(context.Background())
+	limit := opts.MaxMessageBytes
+	if limit <= 0 {
+		limit = MaxMessageBytes
+	}
+	stall := opts.WriteStallTimeout
+	if stall <= 0 {
+		stall = writeStallTimeout
+	}
 	c := &Conn{
-		r:       bufio.NewReader(r),
-		w:       w,
-		opts:    opts,
-		ctx:     ctx,
-		cancel:  cancel,
-		stall:   writeStallTimeout,
-		wake:    make(chan struct{}, 1),
-		pending: map[int64]chan *wireMessage{},
-		done:    make(chan struct{}),
+		r:               bufio.NewReader(r),
+		w:               w,
+		opts:            opts,
+		ctx:             ctx,
+		cancel:          cancel,
+		stall:           stall,
+		maxMessageBytes: limit,
+		wake:            make(chan struct{}, 1),
+		pending:         map[int64]chan *wireMessage{},
+		done:            make(chan struct{}),
 	}
 	if closer, ok := r.(io.Closer); ok {
 		c.closer = closer
@@ -215,7 +241,7 @@ type wireResponse struct {
 
 func (c *Conn) readLoop() {
 	for {
-		body, err := ReadMessage(c.r)
+		body, err := readMessage(c.r, c.maxMessageBytes)
 		if err != nil {
 			c.shutdown(err)
 			return

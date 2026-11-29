@@ -60,6 +60,11 @@ type Server struct {
 	Notifier         *event.Notifier
 	NotificationHook tool.NotificationHook
 
+	// enableStandingWork gates the cron/heartbeat scheduler binding at
+	// startup (AttachREST) and on a primary-agent switch. The per-window app
+	// server runs none; only the network gateway schedules standing work.
+	enableStandingWork bool
+
 	StaticDist string
 	StaticFS   fs.FS
 
@@ -817,7 +822,9 @@ func (s *Server) AttachREST(srv *RestServer) {
 	// agent's inbound endpoints would keep answering.
 	if active, err := s.activePrimarySummary(); err == nil {
 		s.bindChannelsTo(ctx, active)
-		s.bindSchedulerTo(ctx, active)
+		if s.enableStandingWork {
+			s.bindSchedulerTo(ctx, active)
+		}
 	} else {
 		slog.Error("channel bind: resolve active primary agent", "err", err)
 	}

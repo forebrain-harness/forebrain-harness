@@ -142,6 +142,9 @@ const (
 	SurfaceTUI     Surface = "tui"
 	SurfaceChannel Surface = "channel"
 	SurfaceWebChat Surface = "webchat"
+	// SurfaceVSCode is the standalone surface the VS Code extension serves:
+	// its own app-server process per window, not the web UI's proxy.
+	SurfaceVSCode Surface = "vscode"
 )
 
 type Visibility string

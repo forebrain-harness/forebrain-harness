@@ -1,0 +1,279 @@
+// Package appserver runs one forebrain core server behind a stdio JSON-RPC
+// channel. A surface that owns its window — the VS Code extension — spawns one
+// per window: stdin carries framed requests, stdout carries framed answers,
+// and the process ends with the window (stdin EOF or SIGTERM).
+package appserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"time"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/gateway"
+	"github.com/forebrain-harness/forebrain-harness/pkg/lsp"
+	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
+	"github.com/forebrain-harness/forebrain-harness/pkg/process"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
+)
+
+const (
+	// DefaultMaxMessageBytes is 128 MiB: a 50 MiB attachment crosses as a
+	// base64 frame of about 67 MiB, above the language-server default.
+	DefaultMaxMessageBytes = 128 << 20
+	// DefaultWriteStallTimeout bounds one outgoing chunk. A window that stops
+	// reading must end rather than hang forever; ten minutes is long enough for
+	// an editor that is merely slow.
+	DefaultWriteStallTimeout = 10 * time.Minute
+)
+
+// Options configures one app-server process.
+type Options struct {
+	// SessionSource names this surface. It is both the process session source
+	// and the turn ID prefix; it never becomes fb_sessions.source.
+	SessionSource string
+	// PeerKind is the local-peer surface kind this process registers under.
+	PeerKind string
+	// MaxMessageBytes bounds one incoming message body. Zero keeps
+	// DefaultMaxMessageBytes.
+	MaxMessageBytes int
+	// WriteStallTimeout bounds one outgoing chunk. Zero keeps
+	// DefaultWriteStallTimeout.
+	WriteStallTimeout time.Duration
+}
+
+func (o Options) sessionSource() string {
+	if s := strings.TrimSpace(o.SessionSource); s != "" {
+		return s
+	}
+	return memory.SessionSourceVSCode
+}
+
+func (o Options) peerKind() string {
+	if s := strings.TrimSpace(o.PeerKind); s != "" {
+		return s
+	}
+	return memory.SessionSourceVSCode
+}
+
+func (o Options) maxMessageBytes() int {
+	if o.MaxMessageBytes > 0 {
+		return o.MaxMessageBytes
+	}
+	return DefaultMaxMessageBytes
+}
+
+func (o Options) stallTimeout() time.Duration {
+	if o.WriteStallTimeout > 0 {
+		return o.WriteStallTimeout
+	}
+	return DefaultWriteStallTimeout
+}
+
+// Build opens the per-window core server and returns it with the HTTP handler
+// its REST routes are mounted on. The caller owns the core and must Close it.
+//
+// The configuration is the explicit Phase 1 contract: uploads on (the composer
+// attaches files), channels and telemetry off (they belong to the manual
+// network gateway), no launch project (one window serves many projects),
+// terminal replica kind (this process forwards nothing), and no standing work
+// (no cron scheduler ever starts here).
+func Build(ctx context.Context, opts Options) (*gateway.CoreServer, http.Handler, error) {
+	source := opts.sessionSource()
+	core, err := gateway.BuildCoreServer(ctx, gateway.CoreOptions{
+		OpenOptions: process.OpenOptions{
+			EnableUploads:     true,
+			EnableChannels:    false,
+			EnableTelemetry:   false,
+			EnableApprovalTTL: false,
+			NoLaunchProject:   true,
+			SessionSource:     source,
+			ReplicaKind:       state.RunOwnerKindTerminal,
+		},
+		TurnSessionSource:  source,
+		RunSurface:         turn.SurfaceVSCode,
+		ExecutorLabel:      source,
+		PeerKind:           opts.peerKind(),
+		EnableStandingWork: false,
+		FailOnRequiredMCP:  false,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	srv := gateway.NewRestServer("")
+	core.Server.AttachREST(srv)
+	return core, srv.Handler, nil
+}
+
+// Serve builds the per-window core and serves the stdio channel until the
+// context is cancelled or the peer closes its input. Both are normal exits:
+// the host starts a fresh process either way.
+func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error {
+	core, handler, err := Build(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer core.Close()
+	return ServeHandler(ctx, in, out, handler, opts)
+}
+
+// ServeHandler serves one JSON-RPC channel over in/out, dispatching every
+// request against handler. It returns nil when the peer closed its input or
+// ctx was cancelled, and the connection's error otherwise.
+func ServeHandler(ctx context.Context, in io.Reader, out io.Writer, handler http.Handler, opts Options) error {
+	conn := lsp.NewConn(in, out, lsp.ConnOptions{
+		OnRequest: func(reqCtx context.Context, method string, params json.RawMessage) (any, error) {
+			return DispatchRPC(reqCtx, handler, method, params)
+		},
+		MaxMessageBytes:   opts.maxMessageBytes(),
+		WriteStallTimeout: opts.stallTimeout(),
+	})
+	select {
+	case <-ctx.Done():
+		_ = conn.Close()
+		return nil
+	case <-conn.Done():
+		if err := conn.Err(); err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		return nil
+	}
+}
+
+// DispatchRPC answers one host request. Phase 1 carries the webview's HTTP
+// proxy; later phases add the chat socket operations beside it.
+func DispatchRPC(ctx context.Context, handler http.Handler, method string, params json.RawMessage) (any, error) {
+	switch method {
+	case "http":
+		return dispatchHTTPRPC(ctx, handler, params)
+	default:
+		return nil, fmt.Errorf("unknown rpc method: %s", method)
+	}
+}
+
+// Response is what Dispatch read back from the router.
+type Response struct {
+	Status     int
+	StatusText string
+	Headers    http.Header
+	Body       []byte
+}
+
+// Dispatch answers one HTTP request against handler: it synthesises the
+// request the host would have sent and records what the router wrote. Tests
+// drive this directly; the RPC layer only decodes and encodes around it.
+func Dispatch(ctx context.Context, handler http.Handler, method, path string, headers http.Header, body []byte) (Response, error) {
+	if handler == nil {
+		return Response{}, errors.New("appserver: nil handler")
+	}
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if !allowedVerb(method) {
+		return Response{}, fmt.Errorf("appserver: method %s is not allowed", method)
+	}
+	path = strings.TrimSpace(path)
+	if !strings.HasPrefix(path, "/api/") {
+		return Response{}, fmt.Errorf("appserver: %s is not an API path (expected /api/…)", path)
+	}
+	var reader io.Reader
+	if len(body) > 0 {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://app-server"+path, reader)
+	if err != nil {
+		return Response{}, err
+	}
+	for name, values := range headers {
+		for _, value := range values {
+			req.Header.Add(name, value)
+		}
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	result := rec.Result()
+	statusText := strings.TrimPrefix(result.Status, fmt.Sprintf("%d ", result.StatusCode))
+	if statusText == result.Status {
+		statusText = http.StatusText(result.StatusCode)
+	}
+	return Response{
+		Status:     result.StatusCode,
+		StatusText: statusText,
+		Headers:    result.Header,
+		Body:       rec.Body.Bytes(),
+	}, nil
+}
+
+func allowedVerb(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodHead, http.MethodPatch:
+		return true
+	default:
+		return false
+	}
+}
+
+// dispatchHTTPRPC decodes the host's http parameters and re-encodes the answer
+// as JSON: a text body crosses verbatim, a binary one as base64.
+func dispatchHTTPRPC(ctx context.Context, handler http.Handler, params json.RawMessage) (any, error) {
+	var req struct {
+		Method     string            `json:"method"`
+		Path       string            `json:"path"`
+		Headers    map[string]string `json:"headers"`
+		Body       *string           `json:"body"`
+		Binary     bool              `json:"binary"`
+		BodyBase64 bool              `json:"bodyBase64"`
+	}
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, fmt.Errorf("http: params required: %w", err)
+	}
+	var body []byte
+	if req.Body != nil && *req.Body != "" {
+		if req.BodyBase64 {
+			decoded, err := base64.StdEncoding.DecodeString(*req.Body)
+			if err != nil {
+				return nil, fmt.Errorf("http: body is not base64: %w", err)
+			}
+			body = decoded
+		} else {
+			body = []byte(*req.Body)
+		}
+	}
+	headers := make(http.Header, len(req.Headers))
+	for name, value := range req.Headers {
+		headers.Set(name, value)
+	}
+	resp, err := Dispatch(ctx, handler, req.Method, req.Path, headers, body)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{
+		"status":     resp.Status,
+		"statusText": resp.StatusText,
+		"headers":    allowlistedHeaders(resp.Headers),
+	}
+	if req.Binary {
+		out["body"] = base64.StdEncoding.EncodeToString(resp.Body)
+	} else {
+		out["body"] = string(resp.Body)
+	}
+	return out, nil
+}
+
+// allowlistedHeaders keeps the three headers a page reads, mirroring the
+// webview's own RESPONSE_HEADER_ALLOWLIST.
+func allowlistedHeaders(in http.Header) map[string]string {
+	out := map[string]string{}
+	for _, name := range []string{"Content-Type", "Content-Length", "Content-Disposition"} {
+		if v := in.Get(name); v != "" {
+			out[name] = v
+		}
+	}
+	return out
+}
