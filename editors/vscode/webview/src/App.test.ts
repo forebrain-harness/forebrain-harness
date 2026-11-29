@@ -583,6 +583,7 @@ describe('the webview chat workbench — the faces it owed', () => {
     await settle()
 
     const area = wrapper.get('textarea')
+    await area.setValue('hi')
     area.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     await settle()
     expect(lastFrame<WsSendFrame>((frame) => frame.method === 'ws.send'), 'Enter inserts a break in newline mode').toBeUndefined()
