@@ -42,10 +42,6 @@ const (
 	peerCleanTicks     = 60 // dead-record cleanup
 	peerDirCacheTTL    = time.Second
 	peerBranchCacheTTL = 30 * time.Second
-	// peerGatewayWindow is how far back the gateway's agent list reaches.
-	peerGatewayWindow = 24 * time.Hour
-	// peerMaxAgents caps the extension block's agent list.
-	peerMaxAgents = 64
 )
 
 // ClaudeCodeDetected reports whether this machine has Claude Code installed:
@@ -288,8 +284,12 @@ func (env *Environment) StartPeers(ctx context.Context, s PeerSurface) (stop fun
 	// port may not follow the registration's life — a call made while the
 	// service is between modes answers that messaging is not available.
 	if env != nil {
-		env.deps().Peers = env.peerDirectory()
 		env.deps().PeerDisplay = env.peerDisplay()
+		if strings.TrimSpace(s.Kind) == "gateway" {
+			env.deps().Peers = nil // 覆盖 Open:722；跨进程半部 inert
+		} else {
+			env.deps().Peers = env.peerDirectory()
+		}
 	}
 	svc := &peerService{
 		env:          env,
@@ -318,13 +318,11 @@ func (env *Environment) StartPeers(ctx context.Context, s PeerSurface) (stop fun
 		svc.inbox.onReceipt = port.tracker.receipt
 	}
 	svc.onTeardown = svc.inbox.teardown
-	switch strings.TrimSpace(s.Kind) {
-	case "gateway":
-		svc.entrypoint = "forebrain-gateway"
-	default:
-		svc.entrypoint = "forebrain-tui"
-	}
+	svc.entrypoint = "forebrain-tui"
 	stop = func() { svc.stop() }
+	if strings.TrimSpace(s.Kind) == "gateway" {
+		return stop
+	}
 	if env == nil || !peer.Enabled() {
 		return stop
 	}
@@ -904,17 +902,13 @@ func (svc *peerService) sessionID() string {
 }
 
 // statusAndAgentsLocked computes the process status and the extension
-// block's agent list. The TUI lists the conversation on screen (and its live
-// subagents); the gateway lists its recently active sessions, each with
-// theirs.
+// block's agent list. The TUI lists the conversation on screen and its live
+// subagents.
 func (svc *peerService) statusAndAgentsLocked() (string, []peer.ExtAgent) {
 	if svc.env == nil {
 		return peer.StatusIdle, nil
 	}
 	ctx := svc.ctx
-	if svc.surface.Kind == "gateway" {
-		return svc.gatewayStatusLocked(ctx)
-	}
 	sid := svc.sessionID()
 	if sid == "" {
 		return peer.StatusIdle, nil
@@ -964,55 +958,6 @@ func (svc *peerService) sessionTask(sid string) string {
 		return ""
 	}
 	return task
-}
-
-// gatewayStatusLocked lists the gateway's recently active sessions, capped
-// at peerMaxAgents, and reports busy when any of them is running.
-func (svc *peerService) gatewayStatusLocked(ctx context.Context) (string, []peer.ExtAgent) {
-	store := svc.env.deps().SessionStore
-	if store == nil {
-		return peer.StatusIdle, nil
-	}
-	sessions, err := store.RecentlyActiveSessions(ctx, time.Now().Add(-peerGatewayWindow), peerMaxAgents)
-	if err != nil {
-		slog.Debug("peer agent list could not read sessions", "err", err)
-		return peer.StatusIdle, nil
-	}
-	agents := make([]peer.ExtAgent, 0, len(sessions))
-	status := peer.StatusIdle
-	names := map[string]bool{}
-	for _, session := range sessions {
-		root := session.Cwd
-		name := peerAgentName(root, session.ID)
-		for suffix := 2; names[name]; suffix++ {
-			name = fmt.Sprintf("%s-%d", name, suffix)
-		}
-		names[name] = true
-		primary := peer.ExtAgent{
-			ID:     session.ID,
-			Name:   name,
-			Kind:   "primary",
-			Root:   root,
-			Branch: svc.branchFor(root),
-			Status: svc.sessionStatus(session.ID),
-			Task:   svc.sessionTask(session.ID),
-			Mode:   svc.modeFor(ctx, session.ID),
-			Since:  session.UpdatedAt * 1000,
-		}
-		agents = append(agents, primary)
-		agents = append(agents, svc.subagentsFor(ctx, session.ID, name, root)...)
-		if len(agents) >= peerMaxAgents {
-			break
-		}
-	}
-	if status == peer.StatusIdle {
-		for _, agent := range agents {
-			if agent.Status == peer.StatusBusy {
-				status = peer.StatusBusy
-			}
-		}
-	}
-	return status, agents
 }
 
 // subagentsFor lists one session's live subagents, named after the session's
@@ -1226,32 +1171,6 @@ func branchFromHEAD(head string) string {
 		return head[:7]
 	}
 	return head
-}
-
-// peerAgentName is a gateway session's agent name: the directory's slug, a
-// dash, and the session id's first four characters after any surface prefix.
-func peerAgentName(root, sessionID string) string {
-	return peerSlug(filepath.Base(strings.TrimSpace(root))) + "-" + sessionTag(sessionID)
-}
-
-// sessionTag strips the surface prefixes a session id may carry and keeps
-// its first four characters.
-func sessionTag(sessionID string) string {
-	id := strings.TrimSpace(sessionID)
-	for _, prefix := range []string{"cli-", "web-"} {
-		if rest, ok := strings.CutPrefix(id, prefix); ok {
-			id = rest
-			break
-		}
-	}
-	runes := []rune(id)
-	if len(runes) > 4 {
-		runes = runes[:4]
-	}
-	if len(runes) == 0 {
-		return "0000"
-	}
-	return string(runes)
 }
 
 // peerSlug folds a name fragment the way the peer protocol's own slugs do:

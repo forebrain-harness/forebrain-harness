@@ -345,15 +345,12 @@ func (in *peerInbox) queued() int {
 }
 
 // route decides which of this process's agents the message belongs to, or why
-// none does (design §5.1).
+// none does. Only the TUI's single on-screen session uses this path.
 func (in *peerInbox) route(ctx context.Context, a peerArrival, parsed peer.Envelope) (peerTarget, string) {
 	if a.Frame.Forebrain != nil {
 		if to := strings.TrimSpace(a.Frame.Forebrain.To); to != "" {
 			return in.resolveAddressed(ctx, to)
 		}
-	}
-	if in.svc.surface.Kind == "gateway" {
-		return in.routeByWorkTree(ctx, a)
 	}
 	sid := strings.TrimSpace(in.svc.sessionID())
 	if sid == "" {
@@ -381,8 +378,7 @@ func (in *peerInbox) resolveAddressed(ctx context.Context, to string) (peerTarge
 }
 
 // hostsSession reports whether this process can answer for a conversation: the
-// one on screen, one it is running a turn for, or (for the gateway) one of the
-// conversations it lists as its own.
+// one on screen or one it is running a turn for.
 func (in *peerInbox) hostsSession(ctx context.Context, sessionID string) bool {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
@@ -393,14 +389,6 @@ func (in *peerInbox) hostsSession(ctx context.Context, sessionID string) bool {
 	}
 	if in.svc.env != nil && in.svc.env.Control != nil {
 		if _, _, ok := in.svc.env.Control.Find(sid); ok {
-			return true
-		}
-	}
-	if in.svc.surface.Kind != "gateway" {
-		return false
-	}
-	for _, session := range in.recentSessions(ctx) {
-		if session.ID == sid {
 			return true
 		}
 	}
@@ -415,73 +403,6 @@ func (in *peerInbox) primaryTarget(ctx context.Context, sessionID string) (peerT
 		return peerTarget{}, peerRefusedBatch
 	}
 	return peerTarget{SessionID: sessionID}, ""
-}
-
-// routeByWorkTree picks the conversation in this gateway that lives in the
-// sender's work tree: the most recently active one that is neither a batch task
-// nor being run by another process.
-func (in *peerInbox) routeByWorkTree(ctx context.Context, a peerArrival) (peerTarget, string) {
-	workTree := in.senderWorkTree(a)
-	if workTree == "" {
-		return peerTarget{}, peerRefusedNoConversation
-	}
-	for _, session := range in.recentSessions(ctx) {
-		if !sameWorkTree(workTree, session.Cwd) {
-			continue
-		}
-		// A conversation another process is running takes no message from here:
-		// that process owns the turn, and its own inbox is where the sender
-		// should have aimed.
-		if in.svc.env != nil && in.svc.env.deps().RunRT != nil {
-			if err := in.svc.env.deps().RunRT.SessionBusy(ctx, session.ID); err != nil {
-				if !in.runningHere(session.ID) {
-					continue
-				}
-			}
-		}
-		if in.batchSession(ctx, session.ID) {
-			continue
-		}
-		return in.primaryTarget(ctx, session.ID)
-	}
-	return peerTarget{}, peerRefusedNoConversation
-}
-
-// senderWorkTree is the work tree the sender says it is working in: the agent
-// its extension block names, when that agent has a root, else the directory its
-// registration records.
-func (in *peerInbox) senderWorkTree(a peerArrival) string {
-	rec := in.senderRecord(a)
-	if rec == nil {
-		return ""
-	}
-	if a.Frame.Forebrain != nil && rec.Forebrain != nil {
-		from := strings.TrimSpace(a.Frame.Forebrain.From)
-		for _, agent := range rec.Forebrain.Agents {
-			if from != "" && agent.ID == from && strings.TrimSpace(agent.Root) != "" {
-				return strings.TrimSpace(agent.Root)
-			}
-		}
-	}
-	return strings.TrimSpace(rec.Cwd)
-}
-
-// senderRecord is the sender's registration in the directory in force.
-func (in *peerInbox) senderRecord(a peerArrival) *peer.Record {
-	return in.svc.recordByPID(a.Dir, a.PeerPID)
-}
-
-// recentSessions is the gateway's own conversation list, newest first.
-func (in *peerInbox) recentSessions(ctx context.Context) []state.RecentSession {
-	if in.svc.env == nil || in.svc.env.deps().SessionStore == nil {
-		return nil
-	}
-	sessions, err := in.svc.env.deps().SessionStore.RecentlyActiveSessions(ctx, time.Now().Add(-peerGatewayWindow), peerMaxAgents)
-	if err != nil {
-		slog.Debug("peer routing could not read this process's conversations", "err", err)
-		return nil
-	}
-	return sessions
 }
 
 // runningHere reports whether a conversation's live run belongs to this

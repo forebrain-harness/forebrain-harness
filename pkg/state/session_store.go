@@ -128,23 +128,6 @@ SELECT CASE WHEN EXISTS(
 		MySQL:    `UPDATE fb_sessions SET parent_session_id=NULLIF(?,''), updated_at=? WHERE id=? AND agent_id=?`,
 		Postgres: `UPDATE fb_sessions SET parent_session_id=NULLIF($1,''), updated_at=$2 WHERE id=$3 AND agent_id=$4`,
 	}
-	recentlyActiveSessionsSQL = dbx.SQL{
-		SQLite: `SELECT id, COALESCE(cwd, ''), updated_at
-		 FROM fb_sessions
-		 WHERE agent_id = ? AND updated_at >= ? AND project_type <> 'batch'
-		 ORDER BY updated_at DESC, id ASC
-		 LIMIT ?`,
-		MySQL: `SELECT id, COALESCE(cwd, ''), updated_at
-		 FROM fb_sessions
-		 WHERE agent_id = ? AND updated_at >= ? AND project_type <> 'batch'
-		 ORDER BY updated_at DESC, id ASC
-		 LIMIT ?`,
-		Postgres: `SELECT id, COALESCE(cwd, ''), updated_at
-		 FROM fb_sessions
-		 WHERE agent_id = $1 AND updated_at >= $2 AND project_type <> 'batch'
-		 ORDER BY updated_at DESC, id ASC
-		 LIMIT $3`,
-	}
 	childSessionsRecentSQL = dbx.SQL{
 		SQLite: `SELECT id, title, updated_at, source
 		 FROM fb_sessions
@@ -1565,45 +1548,6 @@ type SessionSummary struct {
 	// SessionSourceWorkshop, or SessionSourceCron. The chat drawer filters
 	// on it.
 	Source string
-}
-
-// RecentSession is one row of the gateway process's peer listing: a
-// conversation this process could be reached through, and the directory it is
-// about (plan 195 §3.3) — the peer record's extension block names these as
-// the process's addressable primary agents.
-type RecentSession struct {
-	ID        string
-	Cwd       string
-	UpdatedAt int64
-}
-
-// RecentlyActiveSessions lists this agent's conversations touched since the
-// given time, newest first, leaving out batch executions — the batch runs
-// without a person's ear and refuses peer input anyway. Every source counts:
-// the question is which conversations this process can answer for, not which
-// surface opened them (plan 195 §3.3).
-func (s *SessionStore) RecentlyActiveSessions(ctx context.Context, since time.Time, limit int) ([]RecentSession, error) {
-	if s == nil || s.db == nil {
-		return nil, nil
-	}
-	if limit <= 0 {
-		limit = 64
-	}
-	rows, err := s.db.QueryContext(ctx, recentlyActiveSessionsSQL.For(dbx.DialectOf(s.db)),
-		s.AgentID(), since.Unix(), limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]RecentSession, 0, limit)
-	for rows.Next() {
-		var r RecentSession
-		if err := rows.Scan(&r.ID, &r.Cwd, &r.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
 }
 
 func (s *SessionStore) ListChildSessionsRecent(ctx context.Context, parentSessionID string, limit int) ([]SessionSummary, error) {

@@ -143,6 +143,28 @@ func dirNames(t *testing.T, dir string) []string {
 	return out
 }
 
+func TestStartPeersGatewayKeepsOnlyInProcessPeer(t *testing.T) {
+	env := peerTestEnvFor(t, "gateway", nil)
+	// Open installs the cross-process port before StartPeers; the gateway must
+	// clear it while retaining the in-process delivery and display paths.
+	env.deps().Peers = env.peerDirectory()
+	stop := env.StartPeers(context.Background(), PeerSurface{Kind: "gateway"})
+	t.Cleanup(stop)
+
+	if env.deps().Peers != nil {
+		t.Fatal("gateway retained a cross-process peer port")
+	}
+	if rec := ownRecord(t, env.dirs.fbDir); rec != nil {
+		t.Fatalf("gateway registered a peer record: %+v", rec)
+	}
+	if env.peerDelivery == nil {
+		t.Fatal("gateway lost in-process peer delivery")
+	}
+	if env.deps().PeerDisplay == nil {
+		t.Fatal("gateway lost in-process peer display")
+	}
+}
+
 // TestPeerServiceRegistersInFBModeByDefault pins the default: the switch off
 // means FB mode without a single look at Claude Code's directories, with the
 // record's protocol values and file modes exactly as the wire expects.
