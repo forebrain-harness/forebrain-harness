@@ -1,0 +1,39 @@
+Plan 395 real-run acceptance — S2/S3 (the approval card shows the set, not the shared index)
+
+The exit_plan_mode card, captured from the tmux pane (foreign file planted: 999-other.md, mtime 2030):
+
+Tool approval
+Tool: exit_plan_mode
+
+Here is the plan:
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+----------
+
+Plan file 1/2: 001-foundation.md
+
+001 Foundation
+
+Move plan files into the project's plans/ directory.
+
+----------
+
+Plan file 2/2: 002-rollout.md
+
+002 Rollout
+
+Ship the surfaces.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Would you like to proceed?
+
+> 1. Yes, clear context and proceed
+  2. Yes, proceed
+  3. No, keep planning
+  4. Ask another model to review this plan
+
+
+After approval:
+mode record: has_exited_plan true, plan_files still both phases (see plans/395-accept-S4.txt)
+footer: the plan-mode indicator is gone (agent mode)
+
+0
+S3: foreign 999-other.md planted (mtime 2030, newest) and NOT rendered on the card; matches above = 0

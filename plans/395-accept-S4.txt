@@ -1,0 +1,23 @@
+Plan 395 real-run acceptance — S4 (the follow-through loop covers the set)
+
+S4: implementation reminder after an approved plan set (18 requests dumped)
+
+last reminder at request 17:
+Plan follow-through required
+
+You are the primary executor of an approved plan set. The index is:
+
+  /private/var/folders/kw/mf8l2_c564b0m8qzhj073s940000gn/T/tmp.2rZNgg47da/fb395/proj/plans/001-foundation.md
+
+The phase files, in execution order:
+
+  /private/var/folders/kw/mf8l2_c564b0m8qzhj073s940000gn/T/tmp.2rZNgg47da/fb395/proj/plans/001-foundation.md
+  /private/var/folders/kw/mf8l2_c564b0m8qzhj073s940000gn/T/tmp.2rZNgg47da/fb395/proj/plans/002-rollout.md
+
+They remain writable in this mode; keep each original plan readable beside its implementation record.
+
+You own implementation and review 
+
+Note: this run never wrote plans/README.md, so the set entry falls back to the first owned
+phase (plan 395 §3.4: Entry = README.md when present, else owned[0]). A session that follows
+§3.7 next_steps writes the index row, and the entry is then the README.

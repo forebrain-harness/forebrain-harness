@@ -33570,3 +33570,51 @@ func TestSetProjectTypeFailureChangesNothing(t *testing.T) {
 	require.Contains(t, err.Error(), "project type was not changed")
 	require.Empty(t, reply, "a failed write answers no reply frame")
 }
+
+// TestPlanSeamsResolveTheSameProjectRoot pins §3.6's one answer for the TUI: the
+// directory the model is told to write plan files into and the directory
+// approval, review and status read back come from the runner the CONVERSATION
+// runs on, never from the surface's own runner. The two really can differ — a
+// conversation bound to a project other than the one the surface opened with —
+// and when they do, navigating by the surface's runner plans into one plans/
+// directory while the approval card reads another, which is exactly how a card
+// ends up saying "No plan found." while the plan sits on disk.
+func TestPlanSeamsResolveTheSameProjectRoot(t *testing.T) {
+	s, _, ctx := newProjectTypeSession(t)
+	const sid = "plan-root"
+	require.NoError(t, s.BindConversationRuntime(ctx, sid))
+	bound, ok := s.Env.BoundRunnerForSession(ctx, sid)
+	require.True(t, ok)
+	require.NotNil(t, bound)
+	boundRoot := strings.TrimSpace(bound.ProjectRoot)
+	require.NotEmpty(t, boundRoot, "the fixture must bind a project runner for this test to mean anything")
+
+	// Make the surface's own runner a different project, so "the conversation's
+	// project" and "the environment's project" cannot both be right.
+	require.NotNil(t, s.Env.Runner)
+	surfaceRoot := filepath.Join(t.TempDir(), "surface-project")
+	require.NoError(t, os.MkdirAll(surfaceRoot, 0o755))
+	s.Env.Runner.ProjectRoot = surfaceRoot
+	require.NotEqual(t, runnerProjectRoot(s.Env.Runner), boundRoot, "the two sources must differ for this test to discriminate")
+
+	// The seam the plan-directory wiring is handed: the conversation's project.
+	require.Equal(t, boundRoot, s.planProjectRoot(sid))
+	require.NotEqual(t, runnerProjectRoot(s.Env.Runner), s.planProjectRoot(sid))
+
+	// The seam approval reads: the same value, through the shared gate.
+	gate := s.approvalGate()
+	require.NotNil(t, gate)
+	require.Equal(t, boundRoot, gate.ProjectRoot(ctx, sid), "approval must resolve the project the write wiring plans into")
+
+	// And the plan a turn writes there is the plan approval resolves.
+	planDir := state.PlanDir(boundRoot, s.stateRoot())
+	planPath := filepath.Join(planDir, "001-plan.md")
+	require.NoError(t, os.MkdirAll(planDir, 0o755))
+	require.NoError(t, os.WriteFile(planPath, []byte("# 001 Plan\n"), 0o600))
+	require.NoError(t, state.RecordPlanOwnership(s.stateRoot(), sid, planPath))
+	require.Equal(t, planDir, state.PlanDir(gate.ProjectRoot(ctx, sid), s.stateRoot()))
+	require.Equal(t, planPath, state.PlanSetForSession(gate.ProjectRoot(ctx, sid), s.stateRoot(), sid).EntryPath())
+	// The surface's own project holds no plan: that is the wrong directory, and
+	// the one a caller navigating by s.runner() would have used.
+	require.NotEqual(t, state.PlanDir(surfaceRoot, s.stateRoot()), state.PlanDir(gate.ProjectRoot(ctx, sid), s.stateRoot()))
+}

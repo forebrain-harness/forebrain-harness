@@ -1,0 +1,14 @@
+Plan 395 real-run acceptance — S1 (plans land in the project plans/)
+binary: /var/folders/kw/mf8l2_c564b0m8qzhj073s940000gn/T/tmp.2rZNgg47da/fb395/forebrain (built from branch project-plans-unification)
+home:   /var/folders/kw/mf8l2_c564b0m8qzhj073s940000gn/T/tmp.2rZNgg47da/fb395/home
+project: /private/var/folders/kw/mf8l2_c564b0m8qzhj073s940000gn/T/tmp.2rZNgg47da/fb395/proj
+
+S1: plan files written by write_file in plan mode (project's own plans/):
+001-foundation.md
+002-rollout.md
+999-other.md
+
+state-area plans/ (<stateRoot>/plans):
+ls: /var/folders/kw/mf8l2_c564b0m8qzhj073s940000gn/T/tmp.2rZNgg47da/fb395/home/workspace/plans: No such file or directory
+
+ok: the state-area plans/ directory does not exist.

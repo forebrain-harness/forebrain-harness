@@ -620,10 +620,9 @@ func (s *ChatSession) approvalGate() *turn.PendingApprovalGate {
 		// is created from its repository. A conversation whose runner resolves
 		// no root cannot hand off, which is what an empty answer says.
 		ProjectRoot: func(_ context.Context, sessionID string) string {
-			if r := s.conversationRunner(strings.TrimSpace(sessionID)); r != nil {
-				return r.ProjectRoot
-			}
-			return ""
+			// The same accessor the plan-directory wiring uses: approval reads the
+			// directory the model was told to write into.
+			return s.planProjectRoot(strings.TrimSpace(sessionID))
 		},
 	}
 	if s.actionSvc() != nil {

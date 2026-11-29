@@ -819,7 +819,8 @@ func (s *ChatSession) resumeSessionID(p *chatApprovalResume) string {
 func (s *ChatSession) resumeAgentContext(
 	p *chatApprovalResume, actionID string, v resumeVariant, t0 time.Time,
 ) (context.Context, *tool.ReplayResultCapture) {
-	agBase := process.AgentContextForProject(context.Background(), s.stateRoot(), s.resumeSessionID(p), runnerProjectKey(s.runner()), runnerProjectRoot(s.runner()))
+	resumeSession := s.resumeSessionID(p)
+	agBase := process.AgentContextForProject(context.Background(), s.stateRoot(), resumeSession, runnerProjectKey(s.conversationRunner(resumeSession)), s.planProjectRoot(resumeSession))
 	agBase = tool.WithConversationSessionID(agBase, p.SessionID)
 	if subtype := strings.TrimSpace(p.SubagentType); subtype != "" {
 		agBase = tool.WithSubagentType(agBase, subtype)

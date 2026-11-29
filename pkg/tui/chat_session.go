@@ -50,6 +50,20 @@ func runnerProjectRoot(r *run.Runner) string {
 	return strings.TrimSpace(r.ProjectRoot)
 }
 
+// planProjectRoot is the ONE answer to "which project's plans/ directory does
+// this conversation plan into": the root of the runner that conversation runs
+// on, not the environment's. The plan directory the model is told to write into
+// (AgentContextForProject below), the directory the write guard admits, and the
+// directory approval, review and status read back must all be this value — a
+// conversation bound to a project other than the surface's own would otherwise
+// plan into one directory and be approved from another (plan 395 §3.6).
+func (s *ChatSession) planProjectRoot(sessionID string) string {
+	if s == nil {
+		return ""
+	}
+	return runnerProjectRoot(s.conversationRunner(sessionID))
+}
+
 // runUsageCarrier shuttles per-turn token usage from the supervisorrun result
 // into the deferred RunEndedMsg emission. Phase 2 Tracker subscribes to those
 // fields to fold provider-reported tokens into the session counter snapshot.
@@ -2554,7 +2568,7 @@ func (s *ChatSession) dispatchUserTurnContent(ctx context.Context, sessionID, ch
 	}
 	// From here the turn is cancellable again: agBase carries this dispatch's
 	// context so a withdrawal decided before the run is registered still stops it.
-	agBase := process.AgentContextForProject(ctx, s.stateRoot(), sessionID, runnerProjectKey(s.runner()), runnerProjectRoot(s.runner()))
+	agBase := process.AgentContextForProject(ctx, s.stateRoot(), sessionID, runnerProjectKey(s.conversationRunner(sessionID)), s.planProjectRoot(sessionID))
 	agBase = run.WithExplicitSkillSelection(agBase, skillName, skillPath)
 	agWrapped, streamFlag, cleanup := s.prepareTUIAgentBase(sessionID, agBase)
 	defer cleanup()
