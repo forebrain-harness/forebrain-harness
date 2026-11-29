@@ -1,0 +1,750 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>活动折叠：web 与 VS Code 会话流设计稿</title>
+<style>
+/* 外框固定浅色（owner 2026-10-17）。应用内的暗色只出现在 VS Code 场景，
+   由 .vsc[data-theme="dark"] 局部承载，web SPA 永远白底。
+   所有颜色取自 frontend/src/assets/main.css 的现行 token，不新增色相。 */
+:root{
+  --bg:#FFFFFF; --bg-alt:#F7F8FA; --hover:#F2F4F7; --soft:#F2F4F7;
+  --line:#E4E7EC; --line-2:#D0D5DD;
+  --ink:#101828; --ink-2:#475467; --muted:#667085;
+  --brand:#1F4A9E; --brand-hover:#173B80; --brand-soft:#EBF0F9; --brand-line:#C3D2EC;
+  --ok:#067647; --ok-soft:#ECFDF3; --ok-line:#ABEFC6;
+  --warn:#B54708; --warn-soft:#FFFAEB; --warn-line:#FEDF89;
+  --bad:#B42318; --bad-soft:#FEF3F2; --bad-line:#FECDCA;
+  --on-brand:#FFFFFF;
+  --ui:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Segoe UI","Microsoft YaHei","Noto Sans SC",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,monospace;
+}
+[data-brand="teal"]{
+  --brand:#0E6E7E; --brand-hover:#0A5A67; --brand-soft:#E7F3F4; --brand-line:#B7DDE2;
+}
+[data-brand="graphite"]{
+  --brand:#1C1C1F; --brand-hover:#3A3A40; --brand-soft:#F1F1F2; --brand-line:#D4D4D8;
+}
+/* 暗色 token：main.css 的 html.dark 与 BRANDS[*].dark，逐位照抄。 */
+[data-theme="dark"]{
+  --bg:#13151A; --bg-alt:#181B21; --hover:#1D222A; --soft:#1D222A;
+  --line:#282E37; --line-2:#3A424D;
+  --ink:#E8EBF0; --ink-2:#B4BCC7; --muted:#8B95A3;
+  --brand:#7EA2EA; --brand-hover:#9BB8F0; --brand-soft:#1B2A46; --brand-line:#2C4573;
+  --ok:#4BD59B; --ok-soft:#10241B; --ok-line:#1B4A35;
+  --warn:#F0B44E; --warn-soft:#241C0F; --warn-line:#4A3A18;
+  --bad:#FF8C82; --bad-soft:#2A1715; --bad-line:#5A2A26;
+  --on-brand:#13151A;
+}
+[data-theme="dark"][data-brand="teal"]{
+  --brand:#4FB3C2; --brand-hover:#6FC5D2; --brand-soft:#0E2A2F; --brand-line:#1D4A52;
+}
+[data-theme="dark"][data-brand="graphite"]{
+  --brand:#C8C9CE; --brand-hover:#E0E1E5; --brand-soft:#26262A; --brand-line:#3E3E44;
+}
+
+*{box-sizing:border-box}
+[hidden]{display:none !important}
+html,body{margin:0;background:#F3F4F6;color:#101828;font:14px/1.6 var(--ui);-webkit-font-smoothing:antialiased}
+
+/* ---------- 外框 ---------- */
+.frame{max-width:1180px;margin:0 auto;padding:32px 24px 56px}
+.frame h1{font-size:22px;line-height:1.3;margin:0;font-weight:650;letter-spacing:-.01em}
+.frame .sub{margin:6px 0 0;color:#667085;font-size:13px;max-width:78ch}
+.notes{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;margin:18px 0 20px}
+.note{background:#fff;border:1px solid #E4E7EC;border-radius:12px;padding:14px 18px}
+.note h2{font-size:14px;margin:0 0 6px;font-weight:600}
+.note ul{margin:0;padding-left:18px;color:#475467;font-size:13px;line-height:1.75}
+.note li+li{margin-top:3px}
+.note code{font-family:var(--mono);font-size:.88em;background:#F2F4F7;border-radius:4px;padding:1px 4px}
+.toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.seg{display:inline-flex;background:#fff;border:1px solid #E4E7EC;border-radius:10px;padding:3px;gap:2px;flex-wrap:wrap}
+.seg button{border:0;background:transparent;color:#475467;font:500 13px/1 var(--ui);padding:8px 12px;border-radius:7px;cursor:pointer;transition:background .15s,color .15s}
+.seg button:hover{color:#101828;background:#F7F8FA}
+.seg button[aria-pressed="true"]{background:var(--brand-soft);color:var(--brand)}
+.seg button:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+.seg[hidden]{display:none}
+.seg-label{color:#667085;font-size:12.5px}
+.caption{margin:14px 2px 0;color:#667085;font-size:13px;max-width:80ch;line-height:1.7}
+.caption[hidden]{display:none}
+.stage{display:flex;justify-content:center}
+
+/* ---------- web 应用外框 ---------- */
+.app{display:flex;flex-direction:column;width:100%;height:720px;background:var(--bg);
+  border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.app .top{height:52px;flex:none;display:flex;align-items:center;gap:10px;padding:0 18px;border-bottom:1px solid var(--line)}
+.app .top .name{font-weight:600;font-size:14px;color:var(--ink)}
+.app .top .chip{margin-left:auto;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;
+  border:1px solid var(--line);border-radius:8px;color:var(--ink-2);font-size:12.5px}
+.app .top .chip b{font-weight:600;color:var(--ink)}
+.app .top .chip .vsep{width:1px;height:13px;background:var(--line-2)}
+.thread{flex:1;overflow:auto;padding:22px 0 12px;background:var(--bg)}
+.col{max-width:760px;margin:0 auto;padding:0 28px}
+.composer{flex:none;border-top:1px solid var(--line);padding:12px 28px 16px}
+.composer .box{max-width:760px;margin:0 auto;border:1px solid var(--line);border-radius:12px;padding:10px 12px;
+  color:var(--muted);font-size:13.5px;display:flex;align-items:center;gap:10px}
+.composer .box .send{margin-left:auto;width:28px;height:28px;border-radius:8px;background:var(--brand);display:grid;place-items:center}
+.composer .box .send svg{width:15px;height:15px;color:var(--on-brand)}
+
+/* ---------- VS Code 侧栏外框 ---------- */
+.vsc{width:392px;height:720px;display:flex;flex-direction:column;background:var(--bg);
+  border:1px solid var(--line);border-radius:12px;overflow:hidden;color:var(--ink)}
+.vsc .vtop{height:40px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--bg-alt)}
+.vsc .vtop .t{font-size:11.5px;letter-spacing:.04em;color:var(--muted);text-transform:uppercase}
+.vsc .vtop .acts{margin-left:auto;display:flex;gap:2px}
+.vsc .vtop .acts span{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--muted)}
+.vsc .vtop .acts svg{width:14px;height:14px}
+.vsc .thread{padding:16px 0 10px}
+.vsc .col{max-width:none;padding:0 14px}
+.vsc .composer{padding:10px 14px 12px}
+.vsc .composer .box{max-width:none}
+
+/* ---------- 用户消息 ---------- */
+.u{display:flex;justify-content:flex-end;margin:0 0 22px}
+.u .b{max-width:78%;background:var(--bg-alt);border-radius:12px;padding:9px 13px;font-size:14px;line-height:1.7;color:var(--ink);white-space:pre-wrap}
+.vsc .u .b{max-width:88%;font-size:13px}
+
+/* ---------- 一轮 ---------- */
+.turn{margin:0 0 26px}
+.turn:last-child{margin-bottom:0}
+
+/* 折叠头：本轮的「已工作」行搬到轮首，成为折叠把手。
+   行的度量沿用 RunWorkedLine（mono 时长段 + 发丝线），节点沿用活动线的 20px 印章。 */
+.fold{margin:0 0 12px}
+.fold-h{display:flex;align-items:center;gap:8px;width:100%;height:30px;padding:0 6px 0 0;
+  border:0;border-radius:8px;background:transparent;cursor:pointer;text-align:left;
+  font:400 12.5px/1 var(--ui);color:var(--muted);transition:background .15s}
+.fold-h:hover{background:var(--hover)}
+.fold-h:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.fold-h .seal{width:16px;height:16px;flex:none;display:block}
+.fold-h .seal rect.bg{fill:var(--brand)}
+.fold-h .seal .gl{fill:var(--on-brand)}
+.fold-h .t{white-space:nowrap;color:var(--ink-2)}
+.fold-h .n{white-space:nowrap;font-family:var(--mono);font-size:11.5px}
+.fold-h .clock{white-space:nowrap;font-family:var(--mono);font-size:11.5px;color:var(--muted)}
+.fold-h .warn{color:var(--warn);white-space:nowrap}
+.fold-h .rule{flex:1;height:1px;min-width:12px;background:var(--line-2)}
+.fold-h .chev{width:14px;height:14px;flex:none;color:var(--muted);transition:transform .18s cubic-bezier(.2,.7,.2,1)}
+.fold[data-open="1"] .fold-h .chev{transform:rotate(90deg)}
+.fold[data-open="1"] .fold-h{color:var(--ink-2)}
+/* 运行中：印章外套一圈品牌细环，随呼吸走；时长是活计时。 */
+.fold[data-state="running"] .fold-h .t{color:var(--brand)}
+.fold[data-state="waiting"] .fold-h .t{color:var(--warn)}
+.fold[data-state="running"] .seal-wrap{position:relative;width:16px;height:16px;flex:none}
+.fold[data-state="running"] .seal-wrap::after{content:"";position:absolute;inset:-3px;border-radius:9px;
+  border:1.5px solid var(--brand-line);animation:breathe 1.6s ease-in-out infinite}
+@keyframes breathe{0%,100%{opacity:.35}50%{opacity:1}}
+
+/* 折叠体：竖线从把手的印章中心长出来，展开＝把线放下来。 */
+.fold-b{display:grid;grid-template-rows:0fr;transition:grid-template-rows .18s cubic-bezier(.2,.7,.2,1)}
+.fold[data-open="1"] .fold-b{grid-template-rows:1fr}
+.fold-b>.clip{overflow:hidden;min-height:0}
+.rail{position:relative;display:grid;gap:10px;padding:8px 0 4px}
+.rail::before{content:"";position:absolute;left:7.25px;top:14px;bottom:14px;width:1.5px;background:var(--line)}
+.step{position:relative;display:grid;grid-template-columns:16px minmax(0,1fr);gap:12px;align-items:start}
+.node{width:16px;height:16px;border-radius:50%;display:grid;place-items:center;background:var(--bg);position:relative;z-index:1}
+.node>svg:not(.seal){width:10px;height:10px;stroke-width:2.2}
+.node--think{background:var(--soft);box-shadow:inset 0 0 0 1.5px var(--line);color:var(--ink-2)}
+.node--todo{background:var(--brand-soft);box-shadow:inset 0 0 0 1.5px var(--brand-line);color:var(--brand)}
+.node--ok{background:var(--ok-soft);box-shadow:inset 0 0 0 1.5px var(--ok-line);color:var(--ok)}
+.node--bad{background:var(--bad-soft);box-shadow:inset 0 0 0 1.5px var(--bad-line);color:var(--bad)}
+.node--run{background:var(--brand-soft);box-shadow:inset 0 0 0 1.5px var(--brand-line);color:var(--brand)}
+.node--run svg{animation:spin 1.4s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.node--say{border-radius:0;background:none}
+/* 印章不是字形：它本身就是 20px 的节点，与圆形节点同大、同一列。 */
+.node--say .seal{width:16px;height:16px;display:block}
+.node--say rect.bg{fill:var(--brand)}
+.node--say .gl{fill:var(--on-brand)}
+.step .body{min-width:0;padding-top:1px}
+
+/* 展开后行内的思考 / 工具 / 旁白，沿用今天的卡与字级。 */
+.row-h{display:flex;align-items:center;gap:6px;width:100%;border:0;background:transparent;padding:2px 0;
+  cursor:pointer;text-align:left;font:400 12.5px/1.45 var(--ui);color:var(--ink-2);border-radius:6px}
+.row-h:hover{color:var(--ink)}
+.row-h:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.row-h .chev{width:13px;height:13px;flex:none;color:var(--muted);transition:transform .18s cubic-bezier(.2,.7,.2,1)}
+.row[data-open="1"] .row-h .chev{transform:rotate(90deg)}
+.row-h .k{color:var(--muted);flex:none}
+.row-h .v{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);font-size:11.5px;color:var(--muted)}
+.row-h .dur{margin-left:auto;flex:none;font-family:var(--mono);font-size:11px;color:var(--muted)}
+.row-b{display:grid;grid-template-rows:0fr;transition:grid-template-rows .18s cubic-bezier(.2,.7,.2,1)}
+.row[data-open="1"] .row-b{grid-template-rows:1fr}
+.row-b>.clip{overflow:hidden;min-height:0}
+.panel{margin:4px 0 2px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;
+  font-size:12px;line-height:1.65;color:var(--muted);background:var(--bg)}
+.panel pre{margin:0;font-family:var(--mono);font-size:11.5px;line-height:1.7;color:var(--ink-2);white-space:pre-wrap;word-break:break-word}
+.panel .add{color:var(--ok)}
+.panel .del{color:var(--bad)}
+.say{font-size:13px;line-height:1.7;color:var(--ink-2)}
+.vsc .say{font-size:12.5px}
+
+/* ---------- 助手回答：本轮唯一满权重的正文，落在左边界 ---------- */
+.ans{font-size:15px;line-height:1.78;color:var(--ink)}
+.vsc .ans{font-size:13.5px;line-height:1.75}
+.ans p{margin:0 0 10px}
+.ans p:last-child{margin-bottom:0}
+.ans h3{font-size:14px;font-weight:600;margin:16px 0 7px}
+.vsc .ans h3{font-size:13px}
+.ans ul{margin:0;padding-left:20px}
+.ans li{margin:0 0 5px}
+.ans li:last-child{margin-bottom:0}
+.ans b{font-weight:600}
+.ans code{font-family:var(--mono);font-size:.86em;background:var(--soft);border-radius:4px;padding:1.5px 5px;color:var(--ink-2);word-break:break-all}
+.ans .lead{display:flex;gap:8px;align-items:baseline}
+.ans .lead .lbl{flex:none;color:var(--ink-2)}
+
+/* 交付物 / 收尾：位置与今天一致，不动。 */
+.arts{margin:14px 0 0;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.arts .ah{padding:7px 12px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line);background:var(--bg-alt)}
+.arts .ar{display:flex;align-items:center;gap:8px;padding:8px 12px;font-size:12.5px;color:var(--ink-2)}
+.arts .ar+.ar{border-top:1px solid var(--line)}
+.arts .ar svg{width:14px;height:14px;color:var(--muted);flex:none}
+.arts .ar .p{font-family:var(--mono);font-size:11.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.arts .ar .d{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--muted);flex:none}
+
+/* 审批卡：永远在折叠之外。 */
+.gate{margin:12px 0 0;border:1px solid var(--warn-line);background:var(--warn-soft);border-radius:10px;padding:11px 13px}
+.gate .gh{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;color:var(--ink)}
+.gate .gh svg{width:15px;height:15px;color:var(--warn);flex:none}
+.gate .gb{margin:6px 0 0;font-size:12.5px;line-height:1.65;color:var(--ink-2)}
+.gate .gb code{font-family:var(--mono);font-size:.88em;background:var(--bg);border-radius:4px;padding:1px 5px}
+.gate .gf{display:flex;gap:8px;margin:10px 0 0}
+.gate button{height:28px;padding:0 12px;border-radius:8px;font:500 12.5px/1 var(--ui);cursor:pointer}
+.gate .yes{border:1px solid var(--brand);background:var(--brand);color:var(--on-brand)}
+.gate .yes:hover{background:var(--brand-hover);border-color:var(--brand-hover)}
+.gate .no{border:1px solid var(--line-2);background:var(--bg);color:var(--ink-2)}
+.gate .no:hover{background:var(--hover)}
+.gate button:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+
+/* 运行中的场景控制条（原型脚手架，不是产品控件） */
+.demo{display:flex;align-items:center;gap:10px;margin:0 0 14px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg-alt)}
+.demo .lbl{font-size:12px;color:var(--muted)}
+.demo button{height:26px;padding:0 10px;border:1px solid var(--line-2);background:var(--bg);color:var(--ink-2);
+  border-radius:7px;font:500 12px/1 var(--ui);cursor:pointer}
+.demo button:hover{background:var(--hover)}
+.demo button:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+
+/* 现状对照 */
+.before-note{margin:0 0 12px;font-size:12.5px;color:var(--muted)}
+
+[data-scenes]{display:none}
+[data-scenes].on{display:block}
+
+@media (prefers-reduced-motion: reduce){
+  *{animation:none !important;transition:none !important}
+}
+@media (max-width:760px){
+  .notes{grid-template-columns:1fr}
+  .app{height:640px}
+  .col{padding:0 16px}
+  .vsc{width:100%}
+}
+</style>
+</head>
+<body>
+<main class="frame">
+  <h1>活动折叠：把一轮的过程收成一行</h1>
+  <p class="sub">web 会话页与 VS Code 侧栏共用同一套折叠。一轮的工具调用、思考与中间旁白整体折进轮首一行，正文只留这一轮的回答。参考 WorkBuddy 与 Qoder CN 的折叠语义，视觉与文案全部走 forebrain 自己的 token 与既有词。</p>
+
+  <div class="notes">
+    <div class="note">
+      <h2>改什么</h2>
+      <ul>
+        <li>一轮 = <b>折叠头 + 回答</b>。折叠头就是今天收尾的那条「已工作」线，从轮尾搬到轮首当把手，轮尾不再重复画一条。</li>
+        <li>展开后仍是今天的活动线：1.5px 竖线、16px 节点、卡片左缩进 28px，思考卡与工具卡原样复用。</li>
+        <li>回答落在左边界、满栏宽、15px 正文色；过程缩进在竖线上、12.5px 灰。一轮只有一个重物。</li>
+        <li>等待态写在折叠头上；审批卡和问题卡永远在折叠之外。</li>
+      </ul>
+    </div>
+    <div class="note">
+      <h2>为什么这样画</h2>
+      <ul>
+        <li>不新造控件：「已工作 {duration}」是 <code>chat.workedFor</code> 的现成文案，发丝线 + mono 时长段是 <code>RunWorkedLine</code> 的现成画法。</li>
+        <li>折叠标记就是竖线的第一个节点，收起＝把线收回去，展开与收起是同一个物件。</li>
+        <li>颜色只用现行 token，品牌色只出现在印章、运行态与焦点环。</li>
+        <li>无阴影、无渐变、无圆角胶囊，结构由发丝线承担。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="场景">
+      <button type="button" data-scene="done" aria-pressed="true">完成折叠</button>
+      <button type="button" data-scene="open" aria-pressed="false">展开一轮</button>
+      <button type="button" data-scene="running" aria-pressed="false">运行中</button>
+      <button type="button" data-scene="failed" aria-pressed="false">有失败</button>
+      <button type="button" data-scene="approval" aria-pressed="false">等待批准</button>
+      <button type="button" data-scene="plain" aria-pressed="false">纯对话</button>
+      <button type="button" data-scene="vscode" aria-pressed="false">VS Code 侧栏</button>
+      <button type="button" data-scene="before" aria-pressed="false">现状对照</button>
+    </div>
+    <span class="seg-label">品牌色</span>
+    <div class="seg" role="group" aria-label="品牌色">
+      <button type="button" data-brand-btn="navy" aria-pressed="true">navy</button>
+      <button type="button" data-brand-btn="teal" aria-pressed="false">teal</button>
+      <button type="button" data-brand-btn="graphite" aria-pressed="false">graphite</button>
+    </div>
+    <div class="seg" role="group" aria-label="VS Code 主题" id="themeSeg" hidden>
+      <button type="button" data-theme-btn="light" aria-pressed="true">浅色</button>
+      <button type="button" data-theme-btn="dark" aria-pressed="false">暗色</button>
+    </div>
+  </div>
+
+  <div class="stage">
+    <!-- ===================== web ===================== -->
+    <div class="app" id="webApp" data-brand="navy">
+      <div class="top">
+        <span class="name">forebrain-harness</span>
+        <span class="chip"><b>claude-sonnet-4-6</b><span class="vsep"></span><span>max</span></span>
+      </div>
+      <div class="thread" id="webThread">
+        <div class="col">
+
+          <!-- 完成折叠 -->
+          <div data-scenes="done" class="on">
+            <div class="u"><div class="b">把 Plan 298 直接删掉，去掉所有的相关引用，当没存在过</div></div>
+            <div class="turn" data-turn="done"></div>
+          </div>
+
+          <!-- 展开一轮 -->
+          <div data-scenes="open">
+            <div class="u"><div class="b">把 Plan 298 直接删掉，去掉所有的相关引用，当没存在过</div></div>
+            <div class="turn" data-turn="open"></div>
+          </div>
+
+          <!-- 运行中 -->
+          <div data-scenes="running">
+            <div class="demo">
+              <span class="lbl">原型脚手架</span>
+              <button type="button" id="finishBtn">让这一轮跑完</button>
+              <span class="lbl" id="finishHint">跑完后自动收起，回答留在正文</span>
+            </div>
+            <div class="u"><div class="b">把 ActivityLine 的竖线改成从折叠标记长出来</div></div>
+            <div class="turn" data-turn="running"></div>
+          </div>
+
+          <!-- 有失败 -->
+          <div data-scenes="failed">
+            <div class="u"><div class="b">跑一遍前端门禁，把红的修掉</div></div>
+            <div class="turn" data-turn="failed"></div>
+          </div>
+
+          <!-- 等待批准 -->
+          <div data-scenes="approval">
+            <div class="u"><div class="b">把 plans/ 里判 REJECTED 的稿子清掉</div></div>
+            <div class="turn" data-turn="approval"></div>
+          </div>
+
+          <!-- 纯对话 -->
+          <div data-scenes="plain">
+            <div class="u"><div class="b">整轮折叠和分段折叠的区别是什么？</div></div>
+            <div class="turn" data-turn="plain"></div>
+          </div>
+
+          <!-- 现状对照 -->
+          <div data-scenes="before">
+            <p class="before-note">今天的样子：8 张卡加一条旁白全部常驻在流里，回答被推到最后一屏。</p>
+            <div class="u"><div class="b">把 Plan 298 直接删掉，去掉所有的相关引用，当没存在过</div></div>
+            <div class="turn" data-turn="before"></div>
+          </div>
+
+        </div>
+      </div>
+      <div class="composer">
+        <div class="box"><span>继续这一轮，或 @ 引用文件</span>
+          <span class="send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===================== VS Code ===================== -->
+    <div class="vsc" id="vscApp" data-brand="navy" data-theme="light" hidden>
+      <div class="vtop">
+        <span class="t">Forebrain</span>
+        <span class="acts">
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span>
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></span>
+        </span>
+      </div>
+      <div class="thread">
+        <div class="col">
+          <div class="u"><div class="b">把 Plan 298 直接删掉，去掉所有的相关引用，当没存在过</div></div>
+          <div class="turn" data-turn="vsc-done"></div>
+          <div class="u"><div class="b">顺手看一眼 297 的裁决行还在不在</div></div>
+          <div class="turn" data-turn="vsc-open"></div>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="box"><span>继续这一轮</span>
+          <span class="send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <p class="caption" data-cap="done">完成态。一轮只剩一行过程摘要加一段回答：「已工作 5m50s」是 <code>chat.workedFor</code> 的现成词，时长与步数走 mono，右侧发丝线收在折叠箭头上。回答落在左边界、满栏宽，是这一轮唯一的正文重物。点整行展开。</p>
+  <p class="caption" data-cap="open" hidden>展开态。竖线从折叠标记的印章中心长下来，思考卡、工具卡、子代理卡与中间旁白按原顺序挂在 16px 节点上，卡片左缩进 28px，与今天的活动线逐项一致。中间旁白只有展开后才看得到，这是整轮折叠的取舍。</p>
+  <p class="caption" data-cap="running" hidden>运行中默认展开，看得到活干什么：印章外一圈品牌细环呼吸，头上只有「运行中」、步数与活计时；当前跑哪个工具由竖线上转圈的那一行说，抬头不重复。点「让这一轮跑完」演示收尾：过程自动收起、回答落到正文。若读者本轮手动展开过，收尾不再自动收起。</p>
+  <p class="caption" data-cap="failed" hidden>有失败。抬头不写失败数。展开后失败那一步的节点是 danger 环，其余仍是完成绿，哪一步红一目了然。</p>
+  <p class="caption" data-cap="approval" hidden>等待批准。折叠头写「等待批准」，审批卡画在折叠之外、回答之上，永远不被折进去。批准后卡消失，这一轮继续。</p>
+  <p class="caption" data-cap="plain" hidden>纯对话。没有工具也没有思考的一轮不画折叠头，直接就是回答，不为了版式统一硬塞一行。</p>
+  <p class="caption" data-cap="vscode" hidden>VS Code 侧栏，392px 窄栏。同一套折叠、同一套节点，字级降一档（回答 13.5px、过程 12px）。切「暗色」看 webview 的暗色 token；web SPA 永远白底，所以主题开关只在这个场景出现。</p>
+  <p class="caption" data-cap="before" hidden>现状对照：8 张卡加一条旁白常驻，回答被推到最后一屏。改成整轮折叠后，同样的一轮在默认态只占一行加一段正文。</p>
+</main>
+
+<script>
+(function(){
+  'use strict';
+
+  /* ---------- 图标：与产品同一套 lucide 路径 ---------- */
+  var ICON = {
+    chev:'<path d="m9 18 6-6-6-6"/>',
+    brain:'<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M12 5v13"/>',
+    check:'<path d="M20 6 9 17l-5-5"/>',
+    alert:'<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>',
+    search:'<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    file:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v5h5"/>',
+    pencil:'<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>',
+    trash:'<path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
+    term:'<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
+    todo:'<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8M13 12h8M13 18h8"/>',
+    bot:'<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>',
+    run:'<path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/>'
+  };
+  function svg(name, cls){
+    return '<svg class="'+(cls||'')+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICON[name]+'</svg>';
+  }
+  /* 印章：BrandMark.vue 的几何，20px。 */
+  function seal(cls){
+    return '<svg class="seal '+(cls||'')+'" viewBox="0 0 32 32" aria-hidden="true">'
+      + '<rect class="bg" width="32" height="32" rx="7"/>'
+      + '<path class="gl" d="M9.5 7.5h13v4h-9v3.75h7.5v4h-7.5V24.5h-4z"/>'
+      + '<rect class="gl" x="18.5" y="20.5" width="4" height="4" rx="0.6"/></svg>';
+  }
+  function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+  /* ---------- 一轮的过程：思考 / 工具 / 旁白 ---------- */
+  var PLAN298 = [
+    {kind:'think', dur:'8 秒', text:'明白：删掉 298 文件和它在各处的引用。我先全局扫一遍引用点，避免遗漏。'},
+    {kind:'tool', icon:'term', label:'运行命令', arg:"grep -rn '298' plans/ docs/ --include='*.md'",
+     out:'plans/README.md:1718\nplans/README.md:1725\nplans/README.md:1741\nplans/297-subagent-line.md:44\nplans/299-peer-handoff.md:12'},
+    {kind:'tool', icon:'file', label:'读取文件', arg:'plans/README.md', out:'第 1700 至 1760 行：历史条目、状态表格、方向定案条目。'},
+    {kind:'say', text:'引用点全部定位完毕（含 README 的历史条目、297/299、以及工作区日志）。现在一次性清除并删文件。'},
+    {kind:'tool', icon:'pencil', label:'写入文件', arg:'plans/README.md',
+     out:'- | 298 | 目标校验跑在用户模型行 | TODO |\n+ （整行删除）\n- 「立项 298」历史条目\n- 「review-plan 298」历史条目'},
+    {kind:'tool', icon:'pencil', label:'写入文件', arg:'plans/297-subagent-line.md', out:'- 实施计划 = 298\n+ （删除该裁决句）'},
+    {kind:'tool', icon:'trash', label:'删除文件', arg:'plans/298-goal-check-runs-on-the-users-model-row.md', out:'已删除，617 行草稿。'},
+    {kind:'tool', icon:'term', label:'运行命令', arg:"grep -rn '298' plans/ docs/", out:'（无输出）'},
+    {kind:'todo', label:'更新待办', arg:'3 / 3 已完成'}
+  ];
+
+  var ANSWER_298 = '<p>已删除 Plan 298 文件并清掉全部引用，全仓复查 <b>0 处残留</b>。</p>'
+    + '<p class="lead"><span class="lbl">删除</span><span><code>298-goal-check-runs-on-the-users-model-row.md</code>（617 行草稿）。</span></p>'
+    + '<h3>清理的引用</h3><ul>'
+    + '<li><code>README.md</code>：整段删掉「立项 298」和「review-plan 298」两条历史条目；删掉表格里的 298 行。</li>'
+    + '<li><code>297-subagent-line.md</code>：改掉方向定案条目的「298 判 REJECTED」与裁决行的后续裁决句。</li>'
+    + '<li><code>299-peer-handoff.md</code>：删掉「实施计划 = 298」的指向。</li>'
+    + '</ul>';
+
+  var ARTS_298 = [
+    {icon:'pencil', path:'plans/README.md', d:'+0 −12'},
+    {icon:'pencil', path:'plans/297-subagent-line.md', d:'+0 −3'},
+    {icon:'trash', path:'plans/298-goal-check-runs-on-the-users-model-row.md', d:'−617'}
+  ];
+
+  /* ---------- 渲染 ---------- */
+  function stepHTML(s, i){
+    if(s.kind === 'say'){
+      return '<div class="step"><span class="node node--say">'+seal()+'</span>'
+        + '<div class="body"><div class="say">'+esc(s.text)+'</div></div></div>';
+    }
+    if(s.kind === 'think'){
+      return '<div class="step"><span class="node node--think">'+svg('brain')+'</span><div class="body">'
+        + '<div class="row" data-open="0"><button type="button" class="row-h" aria-expanded="false">'
+        + svg('chev','chev')+'<span>思考了 '+esc(s.dur)+'</span></button>'
+        + '<div class="row-b"><div class="clip"><div class="panel">'+esc(s.text)+'</div></div></div></div>'
+        + '</div></div>';
+    }
+    if(s.kind === 'todo'){
+      return '<div class="step"><span class="node node--todo">'+svg('todo')+'</span><div class="body">'
+        + '<div class="row-h" style="cursor:default"><span class="k">'+esc(s.label)+'</span>'
+        + '<span class="v">'+esc(s.arg)+'</span></div></div></div>';
+    }
+    var bad = s.state === 'error';
+    var run = s.state === 'running';
+    var node = run ? 'run' : (bad ? 'bad' : 'ok');
+    var mark = run ? 'run' : (bad ? 'alert' : 'check');
+    return '<div class="step"><span class="node node--'+node+'">'+svg(mark)+'</span><div class="body">'
+      + '<div class="row" data-open="0"><button type="button" class="row-h" aria-expanded="false">'
+      + svg('chev','chev')+'<span class="k">'+esc(s.label)+'</span><span class="v">'+esc(s.arg)+'</span>'
+      + (s.dur ? '<span class="dur">'+esc(s.dur)+'</span>' : '')
+      + '</button><div class="row-b"><div class="clip"><div class="panel"><pre>'
+      + (bad ? '<span class="del">'+esc(s.out)+'</span>' : esc(s.out))
+      + '</pre></div></div></div></div></div></div>';
+  }
+
+  function railHTML(steps){
+    return '<div class="rail">'+steps.map(stepHTML).join('')+'</div>';
+  }
+
+  function foldHTML(opt){
+    var head = '<span class="seal-wrap">'+seal()+'</span>';
+    head += '<span class="t">'+esc(opt.title)+'</span>';
+    if(opt.count){ head += '<span class="n">'+esc(opt.count)+'</span>'; }
+    if(opt.clock){ head += '<span class="clock">'+esc(opt.clock)+'</span>'; }
+    head += svg('chev','chev')+'<span class="rule"></span>';
+    return '<div class="fold" data-open="'+(opt.open?1:0)+'" data-state="'+(opt.state||'done')+'">'
+      + '<button type="button" class="fold-h" aria-expanded="'+(opt.open?'true':'false')+'">'+head+'</button>'
+      + '<div class="fold-b"><div class="clip">'+railHTML(opt.steps)+'</div></div></div>';
+  }
+
+  function artsHTML(list){
+    return '<div class="arts"><div class="ah">本轮交付物</div>'
+      + list.map(function(a){
+          return '<div class="ar">'+svg(a.icon)+'<span class="p">'+esc(a.path)+'</span><span class="d">'+esc(a.d)+'</span></div>';
+        }).join('')+'</div>';
+  }
+
+  function answerHTML(html){ return '<div class="ans">'+html+'</div>'; }
+
+  /* ---------- 各场景 ---------- */
+  var BUILD = {
+    'done': function(){
+      return foldHTML({title:'已工作 5m50s', count:'8 步', steps:PLAN298, open:false})
+        + answerHTML(ANSWER_298) + artsHTML(ARTS_298);
+    },
+    'open': function(){
+      return foldHTML({title:'已工作 5m50s', count:'8 步', steps:PLAN298, open:true})
+        + answerHTML(ANSWER_298) + artsHTML(ARTS_298);
+    },
+    'running': function(){
+      var steps = [
+        {kind:'think', dur:'4 秒', text:'竖线的起点要跟折叠标记对齐，先看 ActivityLine 现在的 top 值。'},
+        {kind:'tool', icon:'file', label:'读取文件', arg:'frontend/src/components/chat/ActivityLine.vue', out:'.activity-line :deep([data-slot=chain-of-thought-line]) { top: 10px; }', dur:'0.4s'},
+        {kind:'say', text:'起点是 10px，正好是 16px 节点的中心。折叠标记沿用同一个位置就能接上。'},
+        {kind:'tool', icon:'pencil', label:'写入文件', arg:'frontend/src/components/chat/ActivityLine.vue', state:'running'}
+      ];
+      return foldHTML({title:'运行中', count:'4 步', clock:'00:12', steps:steps, open:true, state:'running'});
+    },
+    'failed': function(){
+      var steps = [
+        {kind:'tool', icon:'term', label:'运行命令', arg:'pnpm typecheck', out:'src/components/chat/ActivityFold.vue:38:7 - error TS2345: Argument of type ...', state:'error', dur:'6.1s'},
+        {kind:'tool', icon:'file', label:'读取文件', arg:'frontend/src/components/chat/ActivityFold.vue', out:'第 30 至 46 行。', dur:'0.3s'},
+        {kind:'tool', icon:'pencil', label:'写入文件', arg:'frontend/src/components/chat/ActivityFold.vue', out:'+ const steps = computed<Step[]>(() => props.blocks ?? [])', dur:'0.2s'},
+        {kind:'tool', icon:'term', label:'运行命令', arg:'pnpm typecheck', out:'（无输出，通过）', dur:'5.8s'}
+      ];
+      return foldHTML({title:'已工作 14s', count:'4 步', steps:steps, open:false})
+        + answerHTML('<p>类型错误出在 <code>ActivityFold.vue:38</code>：<code>props.blocks</code> 可能是 <code>undefined</code>，直接传给 <code>computed&lt;Step[]&gt;</code> 不成立。补上空数组兜底后 <code>pnpm typecheck</code> 通过。</p>');
+    },
+    'approval': function(){
+      var steps = [
+        {kind:'tool', icon:'term', label:'运行命令', arg:"grep -rln 'REJECTED' plans/", out:'plans/281-...md\nplans/288-...md\nplans/294-...md', dur:'0.5s'},
+        {kind:'say', text:'三份稿子判了 REJECTED，删除是不可逆动作，先请确认。'}
+      ];
+      return foldHTML({title:'等待批准', count:'2 步', clock:'00:06', steps:steps, open:false, state:'waiting'})
+        + '<div class="gate"><div class="gh">'+svg('alert')+'<span>删除 3 个文件</span></div>'
+        + '<div class="gb">将从 <code>plans/</code> 删除 <code>281</code>、<code>288</code>、<code>294</code> 三份判 REJECTED 的稿子。删除不可撤销。</div>'
+        + '<div class="gf"><button type="button" class="yes" data-approve="1">允许删除</button>'
+        + '<button type="button" class="no" data-approve="0">拒绝</button></div></div>';
+    },
+    'plain': function(){
+      return answerHTML('<p>整轮折叠把一轮里所有工具、思考和中间旁白收进轮首一行，正文只留最后那段回答；分段折叠只收工具与思考，助手每次说话都原位留在正文里。</p>'
+        + '<p>差别在中间旁白的权重：分段折叠里旁白和结论一样重，整轮折叠里一轮只有一个重物。代价是中间结论要展开才看得到。</p>');
+    },
+    'vsc-done': function(){
+      return foldHTML({title:'已工作 5m50s', count:'8 步', steps:PLAN298, open:false})
+        + answerHTML(ANSWER_298) + artsHTML(ARTS_298);
+    },
+    'vsc-open': function(){
+      var steps = [
+        {kind:'tool', icon:'term', label:'运行命令', arg:"grep -n '裁决' plans/297-subagent-line.md", out:'44:## 裁决', dur:'0.3s'},
+        {kind:'tool', icon:'file', label:'读取文件', arg:'plans/297-subagent-line.md', out:'第 44 至 52 行，裁决行仍在。', dur:'0.2s'}
+      ];
+      return foldHTML({title:'已工作 3s', count:'2 步', steps:steps, open:true})
+        + answerHTML('<p>297 的裁决行还在，第 44 行起整段保留，只删掉了指向 298 的那一句。</p>');
+    },
+    'before': function(){
+      return '<div class="fold" data-open="1"><div class="fold-b" style="grid-template-rows:1fr"><div class="clip">'
+        + railHTML(PLAN298) + '</div></div></div>'
+        + answerHTML(ANSWER_298) + artsHTML(ARTS_298);
+    }
+  };
+
+  function paint(){
+    var nodes = document.querySelectorAll('[data-turn]');
+    for(var i=0;i<nodes.length;i++){
+      var key = nodes[i].getAttribute('data-turn');
+      if(BUILD[key]) nodes[i].innerHTML = BUILD[key]();
+    }
+    wire();
+  }
+
+  /* ---------- 交互 ---------- */
+  var readerOpened = {};   /* 读者本轮手动展开过 → 收尾不自动收起 */
+
+  function wire(){
+    var folds = document.querySelectorAll('.fold-h');
+    for(var i=0;i<folds.length;i++){
+      folds[i].onclick = function(){
+        var fold = this.parentNode;
+        var open = fold.getAttribute('data-open') === '1';
+        setOpen(fold, !open);
+        if(!open && fold.getAttribute('data-state') === 'running') readerOpened.running = true;
+      };
+    }
+    var rows = document.querySelectorAll('.row-h');
+    for(var j=0;j<rows.length;j++){
+      if(rows[j].tagName !== 'BUTTON') continue;
+      rows[j].onclick = function(){
+        var row = this.parentNode;
+        var open = row.getAttribute('data-open') === '1';
+        row.setAttribute('data-open', open ? '0' : '1');
+        this.setAttribute('aria-expanded', open ? 'false' : 'true');
+      };
+    }
+    var gates = document.querySelectorAll('[data-approve]');
+    for(var k=0;k<gates.length;k++){
+      gates[k].onclick = function(){
+        var gate = this.closest('.gate');
+        var turn = this.closest('[data-turn]');
+        var yes = this.getAttribute('data-approve') === '1';
+        gate.remove();
+        var fold = turn.querySelector('.fold');
+        fold.setAttribute('data-state','done');
+        fold.querySelector('.t').textContent = yes ? '已工作 9s' : '已停止';
+        fold.querySelector('.n').textContent = yes ? '3 步' : '2 步';
+        fold.querySelector('.clock').textContent = yes ? '00:09' : '00:06';
+        var ans = document.createElement('div');
+        ans.className = 'ans';
+        ans.innerHTML = yes
+          ? '<p>三份判 REJECTED 的稿子已删除，<code>plans/README.md</code> 的索引行同步移除。</p>'
+          : '<p>没有删除任何文件。三份稿子留在 <code>plans/</code>，索引不动。</p>';
+        turn.appendChild(ans);
+      };
+    }
+  }
+
+  function setOpen(fold, open){
+    fold.setAttribute('data-open', open ? '1' : '0');
+    fold.querySelector('.fold-h').setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  /* 运行中：活计时 + 收尾自动收起 */
+  var tick = null, secs = 12;
+  function startClock(){
+    stopClock();
+    var fold = document.querySelector('[data-turn="running"] .fold');
+    if(!fold) return;
+    secs = 12;
+    tick = setInterval(function(){
+      var f = document.querySelector('[data-turn="running"] .fold');
+      if(!f || f.getAttribute('data-state') !== 'running'){ stopClock(); return; }
+      secs++;
+      var n = f.querySelector('.clock');
+      if(n) n.textContent = fmt(secs);
+    }, 1000);
+  }
+  function stopClock(){ if(tick){ clearInterval(tick); tick = null; } }
+  function fmt(s){
+    var m = Math.floor(s/60), r = s%60;
+    return (m<10?'0':'')+m+':'+(r<10?'0':'')+r;
+  }
+
+  var finishBtn = document.getElementById('finishBtn');
+  finishBtn.onclick = function(){
+    var turn = document.querySelector('[data-turn="running"]');
+    var fold = turn.querySelector('.fold');
+    if(fold.getAttribute('data-state') !== 'running'){
+      turn.innerHTML = BUILD.running(); wire(); startClock();
+      readerOpened.running = false;
+      document.getElementById('finishHint').textContent = '跑完后自动收起，回答留在正文';
+      finishBtn.textContent = '让这一轮跑完';
+      return;
+    }
+    stopClock();
+    fold.setAttribute('data-state','done');
+    fold.querySelector('.t').textContent = '已工作 ' + secs + 's';
+    fold.querySelector('.n').textContent = '4 步';
+    var clockEl = fold.querySelector('.clock'); if(clockEl) clockEl.remove();
+    var last = fold.querySelectorAll('.step')[3];
+    last.querySelector('.node').className = 'node node--ok';
+    last.querySelector('.node').innerHTML = svg('check');
+    var ans = document.createElement('div');
+    ans.className = 'ans';
+    ans.innerHTML = '<p>竖线起点已经跟折叠标记对齐：两者都落在 16px 节点的中心 x=10px，收起时线收回节点，展开时从同一个点长下来。</p>';
+    turn.appendChild(ans);
+    if(!readerOpened.running) setOpen(fold, false);
+    document.getElementById('finishHint').textContent = readerOpened.running
+      ? '你本轮手动展开过，收尾没有替你收起'
+      : '过程已收起，回答留在正文';
+    finishBtn.textContent = '再跑一遍';
+  };
+
+  /* ---------- 场景 / 品牌 / 主题 ---------- */
+  var webApp = document.getElementById('webApp');
+  var vscApp = document.getElementById('vscApp');
+  var themeSeg = document.getElementById('themeSeg');
+
+  function showScene(name){
+    var panels = document.querySelectorAll('[data-scenes]');
+    for(var i=0;i<panels.length;i++){
+      panels[i].classList.toggle('on', panels[i].getAttribute('data-scenes') === name);
+    }
+    var caps = document.querySelectorAll('[data-cap]');
+    for(var j=0;j<caps.length;j++){
+      caps[j].hidden = caps[j].getAttribute('data-cap') !== name;
+    }
+    var isVsc = name === 'vscode';
+    webApp.hidden = isVsc;
+    vscApp.hidden = !isVsc;
+    themeSeg.hidden = !isVsc;
+    if(name === 'running'){ paint(); startClock(); }
+    else { stopClock(); }
+    var thread = isVsc ? vscApp.querySelector('.thread') : document.getElementById('webThread');
+    thread.scrollTop = 0;
+  }
+
+  var sceneBtns = document.querySelectorAll('[data-scene]');
+  for(var i=0;i<sceneBtns.length;i++){
+    sceneBtns[i].onclick = function(){
+      for(var j=0;j<sceneBtns.length;j++){
+        sceneBtns[j].setAttribute('aria-pressed', sceneBtns[j] === this ? 'true' : 'false');
+      }
+      showScene(this.getAttribute('data-scene'));
+    };
+  }
+
+  var brandBtns = document.querySelectorAll('[data-brand-btn]');
+  for(var b=0;b<brandBtns.length;b++){
+    brandBtns[b].onclick = function(){
+      var v = this.getAttribute('data-brand-btn');
+      for(var j=0;j<brandBtns.length;j++){
+        brandBtns[j].setAttribute('aria-pressed', brandBtns[j] === this ? 'true' : 'false');
+      }
+      webApp.setAttribute('data-brand', v);
+      vscApp.setAttribute('data-brand', v);
+      document.documentElement.setAttribute('data-brand', v);
+    };
+  }
+
+  var themeBtns = document.querySelectorAll('[data-theme-btn]');
+  for(var t=0;t<themeBtns.length;t++){
+    themeBtns[t].onclick = function(){
+      var v = this.getAttribute('data-theme-btn');
+      for(var j=0;j<themeBtns.length;j++){
+        themeBtns[j].setAttribute('aria-pressed', themeBtns[j] === this ? 'true' : 'false');
+      }
+      vscApp.setAttribute('data-theme', v);
+    };
+  }
+
+  document.documentElement.setAttribute('data-brand','navy');
+  paint();
+  showScene('done');
+})();
+</script>
+</body>
+</html>

@@ -1,12 +1,21 @@
 <template>
   <section class="space-y-4" :aria-label="t('chat.subagentViewAria')">
     <div class="space-y-4">
-      <template v-for="(run, runIdx) in runs" :key="runIdx">
-        <!-- The turn's own action cards hang on one activity line, the same
-             line the conversation draws (owner 2026-10-25); here the speaker
-             is the robot, so the say node is the robot on the brand tint. -->
+      <template v-for="(seg, segIdx) in segments" :key="segIdx">
+        <!-- Each execution's work folds behind one handle, the same fold the
+             conversation draws (owner 2026-11-28). Inside it the cards hang on
+             one activity line; here the speaker is the robot, so the say node
+             is the robot on the brand tint. -->
+        <ActivityFold
+          v-if="seg.kind === 'fold'"
+          :line="seg.line"
+          :steps="seg.steps"
+          :state="isRunning && segIdx === lastFoldIndex ? 'running' : 'done'"
+        >
+        <template v-for="(run, runIdx) in seg.runs" :key="`${segIdx}-${runIdx}`">
         <ActivityLine v-if="run.line">
           <template v-for="(block, idx) in run.items" :key="block.id || (block.kind === 'tool' ? block.step.stepId : `${record.agentId}-block-${idx}`)">
+            <template v-if="block !== seg.answer">
             <ActivityStep v-if="block.kind === 'thinking'" node="think">
               <ThinkingCard :block="block" />
             </ActivityStep>
@@ -22,9 +31,9 @@
                 :step="block.step"
                 :scope="scope"
                 :agent-id="record.agentId"
-                :open="foldOpen(blockFoldId(block, run.start + idx), false)"
+                :open="foldOpen(blockFoldId(block, startOf(run) + idx), false)"
                 :pending-action="gateOf(block.step.stepId)"
-                @update:open="updateFold(blockFoldId(block, run.start + idx), $event)"
+                @update:open="updateFold(blockFoldId(block, startOf(run) + idx), $event)"
                 @open-doc="(tab) => emit('open-doc', tab)"
                 @open-agent="(agentId) => emit('open-agent', agentId)"
               />
@@ -86,37 +95,47 @@
                 :created-at="block.createdAt"
               />
             </ChainOfThoughtStep>
+            </template>
           </template>
         </ActivityLine>
+        </template>
+        </ActivityFold>
+
+        <!-- The execution's last words, in the reader's own column. -->
+        <MessageResponse
+          v-else-if="seg.kind === 'answer' && seg.block.kind === 'assistant'"
+          class="turn-answer"
+          :content="seg.block.text"
+        />
 
         <!-- Everything else keeps its own place: the task it was handed, the
              user's own words in this tab, the cards the lifecycle owns. -->
-        <template v-else>
+        <template v-else-if="seg.kind === 'card'">
           <div
-            v-if="run.item.kind === 'prompt'"
+            v-if="seg.run.item.kind === 'prompt'"
             class="subagent-task"
-            :class="{ 'is-open': taskOpen(run.item, run.start) }"
+            :class="{ 'is-open': taskOpen(seg.run.item, startOf(seg.run)) }"
             data-testid="subagent-task-card"
           >
             <div class="subagent-task-cap">{{ t('chat.subagentTaskCap') }}</div>
-            <p class="subagent-task-body">{{ run.item.text }}</p>
+            <p class="subagent-task-body">{{ seg.run.item.text }}</p>
             <button
               type="button"
               class="subagent-task-more"
-              :aria-expanded="taskOpen(run.item, run.start)"
-              :aria-label="taskOpen(run.item, run.start) ? t('chat.subagentTaskCollapse') : t('chat.subagentTaskExpand')"
+              :aria-expanded="taskOpen(seg.run.item, startOf(seg.run))"
+              :aria-label="taskOpen(seg.run.item, startOf(seg.run)) ? t('chat.subagentTaskCollapse') : t('chat.subagentTaskExpand')"
               data-testid="subagent-task-toggle"
-              @click="toggleTask(run.item, run.start)"
+              @click="toggleTask(seg.run.item, startOf(seg.run))"
             >
-              <ChevronUp v-if="taskOpen(run.item, run.start)" aria-hidden="true" />
+              <ChevronUp v-if="taskOpen(seg.run.item, startOf(seg.run))" aria-hidden="true" />
               <ChevronDown v-else aria-hidden="true" />
             </button>
           </div>
 
           <!-- A message the user sent this subagent from its own view: the user's
                own message, not the dispatching agent's instruction. -->
-          <Message v-else-if="run.item.kind === 'user'" from="user" data-testid="subagent-user-message">
-            <MessageContent class="whitespace-pre-wrap">{{ run.item.text }}</MessageContent>
+          <Message v-else-if="seg.run.item.kind === 'user'" from="user" data-testid="subagent-user-message">
+            <MessageContent class="whitespace-pre-wrap">{{ seg.run.item.text }}</MessageContent>
             <Avatar class="size-8 shrink-0 ring-1 ring-border">
               <AvatarFallback class="bg-muted">
                 <User class="size-4 text-muted-foreground" />
@@ -125,28 +144,31 @@
           </Message>
 
           <CompactionCard
-            v-else-if="run.item.kind === 'compaction'"
-            :data="run.item.compaction"
+            v-else-if="seg.run.item.kind === 'compaction'"
+            :data="seg.run.item.compaction"
           />
 
           <GoalLine
-            v-else-if="run.item.kind === 'goal'"
-            :goal="run.item.goal"
+            v-else-if="seg.run.item.kind === 'goal'"
+            :goal="seg.run.item.goal"
           />
 
+
+          <!-- An execution with nothing to fold still closes with its own
+               worked line; one with work carries it on the fold's handle. -->
           <RunWorkedLine
-            v-else-if="run.item.kind === 'worked'"
-            :line="formatWorkedDurationLabel(run.item.durationMs, t, run.item.finishedAt, run.item.plan, run.item.firstTokenMs)"
+            v-else-if="seg.run.item.kind === 'worked'"
+            :line="formatWorkedDurationLabel(seg.run.item.durationMs, t, seg.run.item.finishedAt, seg.run.item.plan, seg.run.item.firstTokenMs)"
           />
 
-          <RunPausedLine v-else-if="run.item.kind === 'paused'" />
+          <RunPausedLine v-else-if="seg.run.item.kind === 'paused'" />
 
-          <RunStoppedLine v-else-if="run.item.kind === 'stopped'" :status="run.item.status" :reason="run.item.reason" />
+          <RunStoppedLine v-else-if="seg.run.item.kind === 'stopped'" :status="seg.run.item.status" :reason="seg.run.item.reason" />
 
           <RunErrorBlock
-            v-else-if="run.item.kind === 'error'"
-            :text="run.item.text"
-            :detail="run.item.detail"
+            v-else-if="seg.run.item.kind === 'error'"
+            :text="seg.run.item.text"
+            :detail="seg.run.item.detail"
           />
         </template>
       </template>
@@ -190,6 +212,7 @@ import { Message, MessageContent, MessageResponse } from '@repo/elements/message
 import { ChainOfThoughtStep } from '@repo/elements/chain-of-thought'
 import { Avatar, AvatarFallback } from '@repo/shadcn-vue/components/ui/avatar'
 import ActivityLine from '@/components/chat/ActivityLine.vue'
+import ActivityFold from '@/components/chat/ActivityFold.vue'
 import ActivityStep from '@/components/chat/ActivityStep.vue'
 import PeerMark from '@/components/chat/PeerMark.vue'
 import PeerMessageCard from '@/components/chat/PeerMessageCard.vue'
@@ -204,15 +227,15 @@ import ToolCallCard, { statusOf } from '@/components/chat/ToolCallCard.vue'
 import SubagentCallCard from '@/components/chat/SubagentCallCard.vue'
 import ApprovalCard from '@/components/chat/ApprovalCard.vue'
 import RunErrorBlock from '@/components/chat/RunErrorBlock.vue'
-import { formatWorkedDurationLabel, stoppedCardSaysNothing, type SubagentCallTaskLive, type TimelineBlock, type SubagentTranscript } from '@/composables/useChatStream'
+import { formatWorkedDurationLabel, stoppedCardSaysNothing, type WorkedLine, type SubagentCallTaskLive, type TimelineBlock, type SubagentTranscript } from '@/composables/useChatStream'
 import { injectPendingActions } from '@/composables/providePendingActions'
 import { injectPeerDirectory, peerKindOf, peerSameTreeOf } from '@/composables/providePeerDirectory'
 import type { ActionRow } from '@/composables/usePendingActions'
 import type { DocTab } from '@/composables/useDocTabs'
-import { groupActivityRuns, blockOnActivityLine } from '@/lib/activityRuns'
-import { subagentPhase } from '@/lib/subagentStatus'
+import { groupActivityRuns, blockOnActivityLine, foldTurnSegments, type ActivityRun, type TurnSegment } from '@/lib/activityRuns'
 import { blockVisibleIn } from '@/lib/viewMode'
 import type { ViewMode } from '@/composables/useViewMode'
+import { subagentPhase } from '@/lib/subagentStatus'
 import type { WorkspaceScope } from '@/lib/api'
 import { t } from '@/locales'
 
@@ -268,6 +291,69 @@ const runs = computed(() => {
     offset += run.line ? run.items.length : 1
     return { ...run, start }
   })
+})
+
+/**
+ * Where a run starts in the drawn list. The fold hands the runs back by
+ * reference, so a block's fold id stays the one its persisted state was
+ * written under even though the turn is now folded.
+ */
+const startByRun = computed(() => {
+  const map = new globalThis.Map<ActivityRun<TimelineBlock>, number>()
+  for (const run of runs.value) map.set(run, run.start)
+  return map
+})
+const startOf = (run: ActivityRun<TimelineBlock>) => startByRun.value.get(run) ?? 0
+
+/**
+ * The transcript as the reader meets it (owner 2026-11-28): each execution's
+ * work behind one fold, its last words in the reader's own column. An
+ * execution ends at its worked block, which becomes that fold's handle rather
+ * than a line of its own; the task, the reader's words and the lifecycle's
+ * cards keep their places between folds.
+ */
+const segments = computed(() => {
+  type Fold = Extract<TurnSegment<TimelineBlock>, { kind: 'fold' }> & { line?: WorkedLine }
+  type Rest = Exclude<TurnSegment<TimelineBlock>, { kind: 'fold' }>
+  const out: (Fold | Rest)[] = []
+  let stretch: ActivityRun<TimelineBlock>[] = []
+  type WorkedRun = Extract<ActivityRun<TimelineBlock>, { line: false }>
+  const flush = (worked?: WorkedRun) => {
+    if (!stretch.length) {
+      // Nothing to fold: the execution keeps its own closing line.
+      if (worked) out.push({ kind: 'card', run: worked })
+      return
+    }
+    const block = worked?.item as Extract<TimelineBlock, { kind: 'worked' }> | undefined
+    const line = block
+      ? formatWorkedDurationLabel(block.durationMs, t, block.finishedAt, block.plan, block.firstTokenMs)
+      : undefined
+    for (const seg of foldTurnSegments(stretch)) {
+      out.push(seg.kind === 'fold' ? { ...seg, line } : seg)
+    }
+    stretch = []
+  }
+  for (const run of runs.value) {
+    if (!run.line && run.item.kind === 'worked') {
+      flush(run)
+      continue
+    }
+    if (!run.line) {
+      flush()
+      out.push({ kind: 'card', run })
+      continue
+    }
+    stretch.push(run)
+  }
+  flush()
+  return out
+})
+
+/** The last fold is the execution in flight while the subagent is active. */
+const lastFoldIndex = computed(() => {
+  let found = -1
+  segments.value.forEach((seg, i) => { if (seg.kind === 'fold') found = i })
+  return found
 })
 
 const isRunning = computed(() => subagentPhase(props.record.status) === 'active')

@@ -205,7 +205,8 @@ async function mountView(extraStubs: Record<string, unknown> = {}, router = make
         ToolCallCard: true,
         ApprovalCard: true,
         SubagentCallCard: true,
-        RunWorkedLine: true,
+        // The worked line is the activity fold's handle now (owner
+        // 2026-11-28): stubbing it would stub away the turn's own header.
         RunErrorBlock: true,
         CompactionCard: true,
         GoalLine: true,
@@ -1728,10 +1729,12 @@ describe('ChatView activity line', () => {
   })
 
   /**
-   * One turn — a thought, its words, two calls — hangs on one activity line,
-   * each block on a node: the brain for the thought, the brand mark for the
-   * words, the call's own state for each call. A compaction card breaks the
-   * line (owner 2026-10-25).
+   * One turn — a thought, its words, two calls — folds its work behind one
+   * handle and ends on its answer (owner 2026-11-28). Inside the fold the
+   * blocks hang on one activity line, each on a node: the brain for the
+   * thought, the call's own state for each call. The turn's last words are the
+   * answer, drawn in the reader's own column rather than on the line. A
+   * compaction card breaks the line (owner 2026-10-25).
    */
   it('hangs one turn’s blocks on one line, one node each', async () => {
     setLocale('en')
@@ -1754,16 +1757,56 @@ describe('ChatView activity line', () => {
     // One line for the turn; the compaction card is off it.
     const lines = wrapper.findAllComponents(ActivityLine)
     expect(lines).toHaveLength(1)
+    // The answer left the line: a thought and two calls remain on it.
     const steps = wrapper.findAllComponents(ActivityStep)
-    expect(steps).toHaveLength(4)
-    // The nodes: the brain, the brand mark, and each call's state — the
-    // failed one drawn as the cross, the done one as the tick.
+    expect(steps).toHaveLength(3)
+    // The nodes: the brain and each call's state — the failed one drawn as the
+    // cross, the done one as the tick.
     const statusNodes = wrapper.findAll('.tool-status.tool-status--node')
     expect(statusNodes).toHaveLength(2)
     expect(statusNodes[0]!.classes()).toContain('tool-status--done')
     expect(statusNodes[1]!.classes()).toContain('tool-status--error')
     expect(wrapper.find('.activity-node--think').exists()).toBe(true)
-    expect(wrapper.find('.activity-node--say').exists()).toBe(true)
+    expect(wrapper.find('.activity-node--say').exists()).toBe(false)
+    // The answer is the turn's own column, outside the fold.
+    const answer = wrapper.get('.turn-answer')
+    expect(answer.text()).toContain('here is the answer')
+    expect(wrapper.find('[data-testid="activity-fold"] .turn-answer').exists()).toBe(false)
+    // The handle carries the tally; the failure is a node inside, not copy on
+    // the handle (owner 2026-11-28).
+    const handle = wrapper.get('[data-testid="activity-fold-handle"]')
+    expect(handle.text()).toContain('3 steps')
+    expect(handle.text()).not.toContain('failed')
+    wrapper.unmount()
+  })
+
+  /**
+   * The fold opens the turn instead of closing it: the run's worked line is
+   * the handle, and the turn no longer draws a second one at its tail.
+   */
+  it('opens the turn with the worked line and draws no closing one', async () => {
+    setLocale('en')
+    ;(fake as { messages: { value: unknown[] } }).messages.value = [
+      { id: 'u1', role: 'user', content: 'go' },
+      {
+        id: 'a1', role: 'assistant', content: '', workedDurationMs: 12_000,
+        blocks: [
+          { kind: 'tool', step: { stepId: 'c1', toolName: 'shell', summary: 'ran ls', header: 'Ran ls', status: 'completed' } },
+          { kind: 'assistant', text: 'done', open: false },
+        ],
+      },
+    ]
+    const wrapper = await mountView()
+    await flushPromises()
+
+    const folds = wrapper.findAll('[data-testid="activity-fold"]')
+    expect(folds).toHaveLength(1)
+    expect(wrapper.get('[data-testid="activity-fold-handle"]').text()).toContain('Worked for 12s')
+    expect(wrapper.findAll('[data-testid="run-worked-line"]')).toHaveLength(0)
+    // A settled turn is folded: the reader meets the answer first.
+    expect(folds[0]!.classes()).not.toContain('is-open')
+    await wrapper.get('[data-testid="activity-fold-handle"]').trigger('click')
+    expect(wrapper.get('[data-testid="activity-fold"]').classes()).toContain('is-open')
     wrapper.unmount()
   })
 })

@@ -69,9 +69,17 @@
         >
           <MessageContent :class="messageContentClass(msg.role)">
             <div v-if="hasVisibleBlocks(msg.blocks) && drawnBlocks(msg.blocks).length" class="msg-blocks">
-              <template v-for="(run, runIdx) in activityRunsOf(msg)" :key="`${msg.id ?? idx}-run-${runIdx}`">
-                <ActivityLine v-if="run.line">
-                  <template v-for="(block, blockIdx) in run.items" :key="timelineBlockKey(block, blockIdx)">
+              <template v-for="(seg, segIdx) in turnSegmentsOf(msg)" :key="`${msg.id ?? idx}-seg-${segIdx}`">
+                <ActivityFold
+                  v-if="seg.kind === 'fold'"
+                  :line="workedLineOf(msg, t)"
+                  :steps="seg.steps"
+                  :state="foldStateOf(msg)"
+                >
+                  <template v-for="(run, runIdx) in seg.runs" :key="`${msg.id ?? idx}-seg-${segIdx}-run-${runIdx}`">
+                    <ActivityLine v-if="run.line">
+                      <template v-for="(block, blockIdx) in run.items" :key="timelineBlockKey(block, blockIdx)">
+                        <template v-if="block !== seg.answer">
                     <ActivityStep v-if="block.kind === 'thinking'" node="think">
                       <ThinkingCard :block="block" />
                     </ActivityStep>
@@ -112,18 +120,29 @@
                     <ActivityStep v-else-if="block.kind === 'approval'" :node="null">
                       <ApprovalCard :block="block" @open-agent="(agentId: string) => emit('open-agent', agentId)" />
                     </ActivityStep>
+                        </template>
+                      </template>
+                    </ActivityLine>
                   </template>
-                </ActivityLine>
-                <CompactionCard v-else-if="run.item.kind === 'compaction'" :data="run.item.compaction" />
-                <GoalLine v-else-if="run.item.kind === 'goal'" :goal="run.item.goal" @open-check="(agentId: string) => emit('open-agent', agentId)" />
-                <RunErrorBlock
-                  v-else-if="run.item.kind === 'error'"
-                  :text="run.item.text"
-                  :detail="run.item.detail"
-                  :session="sessionId ?? ''"
-                  :started-at="msg.runStartedAt"
-                  :at="failedAtOf(msg)"
+                </ActivityFold>
+                <!-- The turn's last words, in the reader's own column. -->
+                <MessageResponse
+                  v-else-if="seg.kind === 'answer' && seg.block.kind === 'assistant'"
+                  class="turn-answer"
+                  :content="seg.block.text"
                 />
+                <template v-else-if="seg.kind === 'card'">
+                  <CompactionCard v-if="seg.run.item.kind === 'compaction'" :data="seg.run.item.compaction" />
+                  <GoalLine v-else-if="seg.run.item.kind === 'goal'" :goal="seg.run.item.goal" @open-check="(agentId: string) => emit('open-agent', agentId)" />
+                  <RunErrorBlock
+                    v-else-if="seg.run.item.kind === 'error'"
+                    :text="seg.run.item.text"
+                    :detail="seg.run.item.detail"
+                    :session="sessionId ?? ''"
+                    :started-at="msg.runStartedAt"
+                    :at="failedAtOf(msg)"
+                  />
+                </template>
               </template>
             </div>
             <!-- What the user sent reads exactly as they wrote it, never as
@@ -189,9 +208,10 @@
               :label="deliverableLabelOf(msg)"
               @preview="(artifact: ArtifactView) => emit('open-deliverable', artifact)"
             />
-            <!-- The run's closing line, in the turn's column: how long it
-                 worked and what the plan reached, the web's own wording. -->
-            <RunWorkedLine class="ml-8" :line="workedLineOf(msg, t)" />
+            <!-- The run's closing line is the fold's handle now (owner
+                 2026-11-28): it opens the turn instead of closing it. A turn
+                 with nothing to fold still closes with it. -->
+            <RunWorkedLine v-if="!hasFoldOf(msg)" class="ml-8" :line="workedLineOf(msg, t)" />
           </MessageContent>
         </Message>
       </template>
@@ -233,6 +253,8 @@ import { Alert, AlertDescription, AlertTitle } from '@repo/shadcn-vue/components
 import { Message, MessageContent, MessageResponse } from '@repo/elements/message'
 import { Conversation, ConversationContent, ConversationScrollButton } from '@repo/elements/conversation'
 import ActivityLine from '@/components/chat/ActivityLine.vue'
+import ActivityFold, { type FoldState } from '@/components/chat/ActivityFold.vue'
+import RunWorkedLine from '@/components/chat/RunWorkedLine.vue'
 import ActivityStep from '@/components/chat/ActivityStep.vue'
 import ApprovalCard from '@/components/chat/ApprovalCard.vue'
 import CompactionCard from '@/components/chat/CompactionCard.vue'
@@ -242,7 +264,6 @@ import PeerDeliveryCard from '@/components/chat/PeerDeliveryCard.vue'
 import PeerMessageCard from '@/components/chat/PeerMessageCard.vue'
 import RunErrorBlock from '@/components/chat/RunErrorBlock.vue'
 import ArtifactList from '@/components/chat/ArtifactList.vue'
-import RunWorkedLine from '@/components/chat/RunWorkedLine.vue'
 import type { ArtifactView } from '@/lib/artifacts'
 import {
   artifactsOfPresentFiles,
@@ -268,7 +289,7 @@ import {
 } from '@/composables/useChatStream'
 import type { DocTab } from '@/composables/useDocTabs'
 import { injectPeerDirectory, peerKindOf, peerSameTreeOf } from '@/composables/providePeerDirectory'
-import { blockOnActivityLine, groupActivityRuns } from '@/lib/activityRuns'
+import { blockOnActivityLine, foldTurnSegments, groupActivityRuns } from '@/lib/activityRuns'
 import { blockVisibleIn } from '@/lib/viewMode'
 import { formatProviderError } from '@/lib/providerError'
 import { injectPendingActions } from '@/composables/providePendingActions'
@@ -319,6 +340,24 @@ const drawnBlocks = (blocks?: ChatMessage['blocks']): NonNullable<ChatMessage['b
 }
 
 const activityRunsOf = (msg: ChatMessage) => groupActivityRuns(drawnBlocks(msg.blocks), blockOnActivityLine)
+
+/** The turn as the reader meets it (owner 2026-11-28): work behind one fold,
+ *  the answer it ends on, the lifecycle's cards in their own places. */
+const turnSegmentsOf = (msg: ChatMessage) => foldTurnSegments(activityRunsOf(msg))
+
+/** Whether the turn has work to fold; a turn without it keeps its closing line. */
+const hasFoldOf = (msg: ChatMessage) => turnSegmentsOf(msg).some((seg) => seg.kind === 'fold')
+
+/** What the turn is doing now, in the words the call cards already use. */
+const foldStateOf = (msg: ChatMessage): FoldState => {
+  if (msg.role !== 'assistant') return 'done'
+  for (const block of msg.blocks ?? []) {
+    if (block.kind === 'tool' && gatePendingOf(msg, block.step.stepId)) return 'awaiting'
+  }
+  const last = props.messages[props.messages.length - 1]
+  if (props.isStreaming && last === msg) return 'running'
+  return 'done'
+}
 
 // The conversation's one pending-actions store: gates decide through the same
 // loaded requests the tail surface reads (plan 138). A thread mounted outside
@@ -453,6 +492,28 @@ const busyNoticeText = computed(() =>
 </script>
 
 <style scoped>
+/* The turn's pieces (owner 2026-11-28): the fold, then the answer, then the
+   lifecycle's cards, on the web's own rhythm. */
+.msg-blocks {
+  display: grid;
+  gap: 10px;
+}
+
+/* Inside the fold the agent's words are the turn's narration, a notch quieter
+   than the answer it ends on. */
+.msg-blocks :deep(.activity-fold .al-say) {
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--forebrain-text-2);
+}
+
+/* The answer: the turn's last words at the left margin and the full measure. */
+.msg-blocks .turn-answer {
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--forebrain-text);
+}
+
 .wv-thread {
   min-height: 0;
 }

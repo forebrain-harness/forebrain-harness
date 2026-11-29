@@ -86,9 +86,20 @@ function event(session: string, runId: string, eventId: string, type: string, pa
     VALUES('${session}', '${runId}', '${eventId}', '${type}', '${sqlJson(payload)}', ${atMs});`
 }
 
-/** The tool cards' headers, in the order the transcript drew them. */
+/** The tool cards' headers, in the order the transcript drew them. The turn's
+ *  fold handle is a collapsible trigger too (owner 2026-11-28), so a card's
+ *  header is the one inside a card. */
 const headers = (page: import('@playwright/test').Page) =>
-  page.locator('.chat-shell main [data-slot="collapsible-trigger"]')
+  page.locator('.chat-shell main .tool-card [data-slot="collapsible-trigger"]')
+
+/** A settled turn folds its work away (owner 2026-11-28): a case that reads or
+ *  clicks a card opens the turn first, the way a reader does. */
+async function openTurnFold(page: import('@playwright/test').Page) {
+  const handle = page.locator('.chat-shell main [data-testid="activity-fold-handle"]').first()
+  if (await handle.count() && await handle.getAttribute('aria-expanded') === 'false') {
+    await handle.click()
+  }
+}
 
 test('a long call keeps a one-line header; the whole command opens from the eye', async ({ page }) => {
   test.info().setTimeout(120_000)
@@ -117,6 +128,7 @@ test('a long call keeps a one-line header; the whole command opens from the eye'
   `)
 
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
+  await openTurnFold(page)
   await expect(headers(page)).toHaveCount(2)
 
   // The head stays one line however long the command is: the title area of
@@ -164,7 +176,7 @@ test('a long call keeps a one-line header; the whole command opens from the eye'
   await page.evaluate(() => localStorage.setItem('forebrain-locale', 'en'))
   const enPage = await page.context().newPage()
   await enPage.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
-  await expect(enPage.locator('.chat-shell main [data-slot="collapsible-trigger"]').first().locator('.verb')).toHaveText('Ran')
+  await expect(headers(enPage).first().locator('.verb')).toHaveText('Ran')
   await enPage.close()
 })
 
@@ -417,6 +429,7 @@ test('an answered question card keeps the question and the answer, and its head 
   `)
 
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
+  await openTurnFold(page)
   await expect(headers(page)).toHaveCount(1)
   // The head carries the verb alone, in the interface's own language — the
   // questions are the body's business.
@@ -521,6 +534,7 @@ test('a tool with no card of its own lists its answer, never the JSON it arrived
     ${toolRow(session, 'run-e2e-answers', 'call-search', 'web_search', 'searched kimi caching', links, now - 42)}
   `)
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
+  await openTurnFold(page)
   await expect(headers(page)).toHaveCount(4)
   for (let i = 0; i < 4; i += 1) await headers(page).nth(i).click()
   const main = page.locator('.chat-shell main')
@@ -575,6 +589,7 @@ test('a tool with no card of its own lists its answer, never the JSON it arrived
   await allow.or(main.locator('[data-testid="peer-roster"]')).or(page.getByText(process.env.E2E_REPLY_OK ?? 'E2E_REPLY_OK')).first().waitFor({ timeout: 60_000 })
   if (await allow.isVisible()) await allow.click()
   await expectAssistantReply(page)
+  await openTurnFold(page)
   // Live and replayed, the card is the roster — an isolated machine may have
   // nobody to list, and its empty state is the roster's own sentence.
   const liveCard = page.locator('.tool-card').filter({ hasText: /列出|Listed agents|peer_list/ }).first()
@@ -584,6 +599,7 @@ test('a tool with no card of its own lists its answer, never the JSON it arrived
   expect(await liveCard.innerText()).not.toContain('{"')
   await shot(page, 'message-cards-answers-live')
   await page.reload({ waitUntil: 'networkidle' })
+  await openTurnFold(page)
   const reloaded = page.locator('.tool-card').filter({ hasText: /列出|Listed agents|peer_list/ }).first()
   if (!(await reloaded.locator('[data-testid="peer-roster"]').isVisible())) await reloaded.locator('[data-slot="collapsible-trigger"]').click()
   await expect(reloaded.locator('[data-testid="peer-roster"]')).toBeVisible()
@@ -671,6 +687,7 @@ test('a shell card shows only its output, and a truncated one opens the whole of
   })
 
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
+  await openTurnFold(page)
   await expect(headers(page)).toHaveCount(2)
   const shellCard = page.locator('.tool-card').nth(0)
   await headers(page).nth(0).click()

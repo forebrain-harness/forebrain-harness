@@ -183,6 +183,31 @@ describe('the webview thread', () => {
     expect(wrapper.text()).toContain('1m')
   })
 
+  it('folds the turn\u2019s work behind one handle and ends on its answer', async () => {
+    const wrapper = mount(ThreadView, {
+      props: {
+        ...base,
+        messages: [messageWith([
+          { kind: 'thinking', text: '\u60f3\u4e00\u60f3', open: false, startedAt: 0, durationMs: 4000 },
+          { kind: 'tool', step: { stepId: 'c1', toolName: 'shell', summary: 'ran ls', header: 'Ran ls', status: 'completed' } },
+          { kind: 'assistant', text: '\u5df2\u7ecf\u5220\u5b8c\u4e86', open: false },
+        ] as TimelineBlock[], { workedDurationMs: 12_000 })],
+      },
+    })
+    const fold = wrapper.get('[data-testid="activity-fold"]')
+    // A settled turn is folded; the handle carries the run's own worked line.
+    expect(fold.classes()).not.toContain('is-open')
+    const handle = wrapper.get('[data-testid="activity-fold-handle"]')
+    expect(handle.text()).toContain('2 \u6b65')
+    // The answer is outside the fold, in the reader's own column.
+    expect(wrapper.find('[data-testid="activity-fold"] .turn-answer').exists()).toBe(false)
+    await expectSoon(wrapper.get('.turn-answer'), '\u5df2\u7ecf\u5220\u5b8c\u4e86')
+    // The turn draws no second worked line at its tail.
+    expect(wrapper.findAll('[data-testid="run-worked-line"]')).toHaveLength(0)
+    await handle.trigger('click')
+    expect(wrapper.get('[data-testid="activity-fold"]').classes()).toContain('is-open')
+  })
+
   it('draws the gate on the call it parks, from the same pending store the tail reads', async () => {
     // The pending-actions store reads /api/actions through gatewayFetch, so the
     // stub sits on the fetch seam and answers the array the gateway sends.

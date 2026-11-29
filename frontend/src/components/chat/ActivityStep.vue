@@ -1,7 +1,7 @@
 <template>
-  <!-- One step on the activity line: the node at x=10px says what this card is
-       (the prototype's .al-node), and the card hangs 32px in from the line
-       (20px node + 12px gap). The library's ChainOfThoughtStep draws the line
+  <!-- One step on the activity line: the node at x=8px says what this card is
+       (the prototype's .al-node), and the card hangs 28px in from the line
+       (16px node + 12px gap). The library's ChainOfThoughtStep draws the line
        itself; only the step's own metrics are set here. -->
   <ChainOfThoughtStep class="activity-step" :class="`activity-step--${stepKind}`">
     <template #icon>
@@ -12,7 +12,7 @@
            subagent: the robot, on the brand tint (.al-run > .sa-card).
            A call's state is its node (statusOf the card); an approval's
            settled line carries no node at all (node: null). -->
-      <BrandMark v-if="node === 'say'" class="activity-node activity-node--say" :size="20" aria-hidden="true" />
+      <BrandMark v-if="node === 'say'" class="activity-node activity-node--say" :size="16" aria-hidden="true" />
       <span v-else-if="node === 'sub-say' || node === 'subagent'" class="activity-node activity-node--sub" role="img" :aria-label="nodeLabel">
         <Bot aria-hidden="true" />
       </span>
@@ -84,7 +84,7 @@ const nodeLabel = computed(() => {
 </script>
 
 <style scoped>
-/* The card hangs 32px in from the line: the 20px node column plus 12px. The
+/* The card hangs 28px in from the line: the 16px node column plus 12px. The
    step is a grid item with a flex column inside — both default to
    min-width:auto, which lets a long head widen the whole line instead of
    cutting; the column may shrink to the room it actually has. */
@@ -99,8 +99,8 @@ const nodeLabel = computed(() => {
 }
 
 .activity-node {
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   box-sizing: border-box;
   border-radius: 50%;
   display: grid;
@@ -108,8 +108,8 @@ const nodeLabel = computed(() => {
 }
 
 .activity-node :deep(svg.lucide) {
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
   stroke-width: 2.2;
 }
 

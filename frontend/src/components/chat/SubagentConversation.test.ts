@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 
 import { setLocale } from '@/locales'
@@ -302,7 +302,7 @@ describe('SubagentConversation', () => {
    * call's state as the call's node. The task it was handed stays off the
    * line: it is the frame, not a step.
    */
-  it('hangs its blocks on one activity line, the robot speaking', () => {
+  it('hangs its blocks on one activity line, the robot speaking', async () => {
     const wrapper = mount(SubagentConversation, {
       props: {
         record: record({
@@ -318,18 +318,22 @@ describe('SubagentConversation', () => {
       },
     })
     expect(wrapper.findAllComponents(ActivityLine)).toHaveLength(1)
+    // The execution's last words are its answer, drawn in the reader's own
+    // column (owner 2026-11-28): a thought and a call remain on the line.
     const steps = wrapper.findAllComponents(ActivityStep)
-    expect(steps).toHaveLength(3)
-    // The speaker's node is the robot on the brand tint, not the brand mark.
-    expect(wrapper.find('.activity-node--sub').exists()).toBe(true)
+    expect(steps).toHaveLength(2)
     expect(wrapper.find('.activity-node--say').exists()).toBe(false)
     expect(wrapper.find('.activity-node--think').exists()).toBe(true)
     // The call's node is its state.
     const statusNode = wrapper.find('.tool-status.tool-status--node')
     expect(statusNode.exists()).toBe(true)
     expect(statusNode.classes()).toContain('tool-status--done')
-    // The task card and the worked line stay off the line.
+    // The task card stays off the line; the worked line is the fold's handle.
     expect(wrapper.find('[data-testid="subagent-task-card"]').exists()).toBe(true)
-    expect(wrapper.findComponent(RunWorkedLine).exists()).toBe(true)
+    const handle = wrapper.get('[data-testid="activity-fold-handle"]')
+    expect(handle.text()).toContain('Worked for 1m 00s')
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.get('.turn-answer').text()).toContain('here is the answer')
   })
 })

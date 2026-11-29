@@ -219,111 +219,131 @@
                         v-else-if="msg.role === 'user' && msg.origin === 'peer_status'"
                         :receipts="msg.peerReceipts ?? []"
                       />
-                      <!-- What the turn said and did, in the order it happened,
-                           on one activity line (owner 2026-10-25): a turn's
-                           action cards hang on one vertical line, each on a
-                           node that says what it is — the brand mark for the
-                           agent's own words, the brain for a thought, the
-                           checklist for the todo card, the robot for a
-                           subagent, a call's state for a call. Anything else
-                           (a compaction, a goal line, an error) breaks the
-                           line. -->
+                      <!-- What the turn said and did (owner 2026-11-28): the
+                           work behind one fold at the head of the turn, the
+                           answer it ends on in the reader's own column. The
+                           fold opens onto the same activity line the turn
+                           always drew — one vertical line, each card on a node
+                           that says what it is. The lifecycle's own cards keep
+                           their places outside it. -->
                       <div v-else-if="hasVisibleBlocks(msg.blocks) && drawnBlocks(msg.blocks).length" class="msg-blocks">
-                        <template v-for="(run, runIdx) in activityRunsOf(msg)" :key="`${msg.id ?? idx}-run-${runIdx}`">
-                          <ActivityLine v-if="run.line">
-                            <!-- One checklist card per turn, holding what the
-                                 list looks like now: the earlier updates are
-                                 history, and history is the workbench's
-                                 business (prototype :1272). It opens the line:
-                                 the todo the turn works through comes first. -->
-                            <ActivityStep v-if="runIdx === firstLineRunIndexOf(msg) && planUpdateOf(msg)" node="todo">
-                              <PlanUpdateCard :plan="planUpdateOf(msg)!" />
-                            </ActivityStep>
-                            <template v-for="(block, blockIdx) in run.items" :key="timelineBlockKey(block, blockIdx)">
-                              <!-- The prototype's .think: a quiet row, the
-                                   same card the subagent tab and the workshop
-                                   draw, so a block reads the same wherever it
-                                   is shown. -->
-                              <ActivityStep v-if="block.kind === 'thinking'" node="think">
-                                <ThinkingCard :block="block" />
-                              </ActivityStep>
-                              <!-- The agent's own words hang on the brand mark,
-                                   a size up from the cards (14px / 1.75). -->
-                              <ActivityStep v-else-if="block.kind === 'assistant'" node="say" class="al-say">
-                                <MessageResponse :content="block.text" />
-                              </ActivityStep>
-                              <!-- The node names the call's state (a clock while
-                                   it waits on the reader); the head already
-                                   carries the words, so the node never repeats
-                                   them. -->
-                              <ActivityStep
-                                v-else-if="block.kind === 'tool' && !block.step.subagentCall"
-                                :node="{ status: statusOf(block.step) }"
-                              >
-                                <ToolCallCard
-                                  :step="block.step"
-                                  :scope="workbenchScope"
-                                  :default-open="false"
-                                  :pending-action="gatePendingOf(msg, block.step.stepId)"
-                                  @open-doc="openDocTab"
-                                  @open-agent="openSubagentTab"
-                                />
-                              </ActivityStep>
-                              <!-- A subagent_* call is one card: the call's own
-                                   facts and the tasks it dispatched, checked,
-                                   waited for or stopped — its prompt and its
-                                   result JSON stay out of the conversation. -->
-                              <ActivityStep v-else-if="block.kind === 'tool'" node="subagent">
-                                <SubagentCallCard
-                                  :step="block.step"
-                                  :live="subagentCallTasks.get(block.step.stepId)"
-                                  :now="subagentNow"
-                                  :active-agent-id="drawerVisible ? shownActive : ''"
-                                  @open="openSubagentTab"
-                                />
-                              </ActivityStep>
-                              <!-- An execution dispatched with no call of its own
-                                   — a plan review, a runtime dispatch — is the
-                                   same card, keyed by its execution. -->
-                              <ActivityStep v-else-if="block.kind === 'subagent'" node="subagent">
-                                <SubagentCallCard
-                                  :step="block.step"
-                                  :live="subagentCallTasks.get(block.stepId)"
-                                  :now="subagentNow"
-                                  :active-agent-id="drawerVisible ? shownActive : ''"
-                                  @open="openSubagentTab"
-                                />
-                              </ActivityStep>
-                              <!-- A settled approval is one line on the line,
-                                   with no node of its own. -->
-                              <ActivityStep v-else-if="block.kind === 'approval'" :node="null">
-                                <ApprovalCard :block="block" />
-                              </ActivityStep>
+                        <template v-for="(seg, segIdx) in turnSegmentsOf(msg)" :key="`${msg.id ?? idx}-seg-${segIdx}`">
+                          <ActivityFold
+                            v-if="seg.kind === 'fold'"
+                            :line="workedLineOf(msg, t)"
+                            :steps="seg.steps"
+                            :state="foldStateOf(msg)"
+                          >
+                            <template v-for="(run, runIdx) in seg.runs" :key="`${msg.id ?? idx}-seg-${segIdx}-run-${runIdx}`">
+                              <ActivityLine v-if="run.line">
+                                <!-- One checklist card per turn, holding what the
+                                     list looks like now: the earlier updates are
+                                     history, and history is the workbench's
+                                     business (prototype :1272). It opens the line:
+                                     the todo the turn works through comes first. -->
+                                <ActivityStep v-if="segIdx === firstFoldIndexOf(msg) && runIdx === 0 && planUpdateOf(msg)" node="todo">
+                                  <PlanUpdateCard :plan="planUpdateOf(msg)!" />
+                                </ActivityStep>
+                                <template v-for="(block, blockIdx) in run.items" :key="timelineBlockKey(block, blockIdx)">
+                                  <!-- The turn's answer is drawn in the reader's
+                                       column below, not on the line. -->
+                                  <template v-if="block !== seg.answer">
+                                    <!-- The prototype's .think: a quiet row, the
+                                         same card the subagent tab and the workshop
+                                         draw, so a block reads the same wherever it
+                                         is shown. -->
+                                    <ActivityStep v-if="block.kind === 'thinking'" node="think">
+                                      <ThinkingCard :block="block" />
+                                    </ActivityStep>
+                                    <!-- The agent's own words hang on the brand mark. -->
+                                    <ActivityStep v-else-if="block.kind === 'assistant'" node="say" class="al-say">
+                                      <MessageResponse :content="block.text" />
+                                    </ActivityStep>
+                                    <!-- The node names the call's state (a clock while
+                                         it waits on the reader); the head already
+                                         carries the words, so the node never repeats
+                                         them. -->
+                                    <ActivityStep
+                                      v-else-if="block.kind === 'tool' && !block.step.subagentCall"
+                                      :node="{ status: statusOf(block.step) }"
+                                    >
+                                      <ToolCallCard
+                                        :step="block.step"
+                                        :scope="workbenchScope"
+                                        :default-open="false"
+                                        :pending-action="gatePendingOf(msg, block.step.stepId)"
+                                        @open-doc="openDocTab"
+                                        @open-agent="openSubagentTab"
+                                      />
+                                    </ActivityStep>
+                                    <!-- A subagent_* call is one card: the call's own
+                                         facts and the tasks it dispatched, checked,
+                                         waited for or stopped — its prompt and its
+                                         result JSON stay out of the conversation. -->
+                                    <ActivityStep v-else-if="block.kind === 'tool'" node="subagent">
+                                      <SubagentCallCard
+                                        :step="block.step"
+                                        :live="subagentCallTasks.get(block.step.stepId)"
+                                        :now="subagentNow"
+                                        :active-agent-id="drawerVisible ? shownActive : ''"
+                                        @open="openSubagentTab"
+                                      />
+                                    </ActivityStep>
+                                    <!-- An execution dispatched with no call of its own
+                                         — a plan review, a runtime dispatch — is the
+                                         same card, keyed by its execution. -->
+                                    <ActivityStep v-else-if="block.kind === 'subagent'" node="subagent">
+                                      <SubagentCallCard
+                                        :step="block.step"
+                                        :live="subagentCallTasks.get(block.stepId)"
+                                        :now="subagentNow"
+                                        :active-agent-id="drawerVisible ? shownActive : ''"
+                                        @open="openSubagentTab"
+                                      />
+                                    </ActivityStep>
+                                    <!-- A settled approval is one line on the line,
+                                         with no node of its own. -->
+                                    <ActivityStep v-else-if="block.kind === 'approval'" :node="null">
+                                      <ApprovalCard :block="block" />
+                                    </ActivityStep>
+                                  </template>
+                                </template>
+                              </ActivityLine>
                             </template>
-                          </ActivityLine>
+                          </ActivityFold>
+                          <!-- The answer: the turn's last words, at the left
+                               margin and the full measure, the one full-weight
+                               text a turn has. -->
+                          <MessageResponse
+                            v-else-if="seg.kind === 'answer' && seg.block.kind === 'assistant'"
+                            class="turn-answer"
+                            :content="seg.block.text"
+                          />
                           <!-- Off the line: the cards the lifecycle owns, each
                                in its own place. -->
-                          <CompactionCard
-                            v-else-if="run.item.kind === 'compaction'"
-                            :data="run.item.compaction"
-                          />
-                          <GoalLine
-                            v-else-if="run.item.kind === 'goal'"
-                            :goal="run.item.goal"
-                            @open-check="openSubagentTab"
-                          />
-                          <RunErrorBlock
-                            v-else-if="run.item.kind === 'error'"
-                            :text="run.item.text"
-                            :detail="run.item.detail"
-                            :session="sessionId ?? ''"
-                            :started-at="msg.runStartedAt"
-                            :at="failedAtOf(msg)"
-                          />
+                          <template v-else-if="seg.kind === 'card'">
+                            <CompactionCard
+                              v-if="seg.run.item.kind === 'compaction'"
+                              :data="seg.run.item.compaction"
+                            />
+                            <GoalLine
+                              v-else-if="seg.run.item.kind === 'goal'"
+                              :goal="seg.run.item.goal"
+                              @open-check="openSubagentTab"
+                            />
+                            <RunErrorBlock
+                              v-else-if="seg.run.item.kind === 'error'"
+                              :text="seg.run.item.text"
+                              :detail="seg.run.item.detail"
+                              :session="sessionId ?? ''"
+                              :started-at="msg.runStartedAt"
+                              :at="failedAtOf(msg)"
+                            />
+                          </template>
                         </template>
-                        <!-- A turn that only updated the todo still draws its
-                             one-card line. -->
-                        <ActivityLine v-if="firstLineRunIndexOf(msg) < 0 && planUpdateOf(msg)">
+                        <!-- A turn that only updated the todo, or only spoke,
+                             still draws its one-card line. -->
+                        <ActivityLine v-if="firstFoldIndexOf(msg) < 0 && planUpdateOf(msg)">
                           <ActivityStep node="todo">
                             <PlanUpdateCard :plan="planUpdateOf(msg)!" />
                           </ActivityStep>
@@ -401,9 +421,11 @@
                         :label="deliverableLabelOf(msg)"
                         @preview="openDeliverable"
                       />
-                      <!-- The run's closing line, off the line's end but in
-                           its column (prototype .actline .a > .worked). -->
-                      <RunWorkedLine class="ml-8" :line="workedLineOf(msg, t)" />
+                      <!-- The run's closing line is the fold's handle now
+                           (owner 2026-11-28): it opens the turn instead of
+                           closing it, so the turn does not draw it twice. A
+                           turn with nothing to fold still closes with it. -->
+                      <RunWorkedLine v-if="firstFoldIndexOf(msg) < 0" class="ml-8" :line="workedLineOf(msg, t)" />
                     </MessageContent>
                   </Message>
                 </template>
@@ -849,6 +871,7 @@ import SubagentTab from '@/components/chat/SubagentTab.vue'
 import RunStatusLine from '@/components/chat/RunStatusLine.vue'
 import SlashPickerCard from '@/components/chat/SlashPickerCard.vue'
 import ActivityLine from '@/components/chat/ActivityLine.vue'
+import ActivityFold, { type FoldState } from '@/components/chat/ActivityFold.vue'
 import ActivityStep from '@/components/chat/ActivityStep.vue'
 import PeerMessageCard from '@/components/chat/PeerMessageCard.vue'
 import PeerDeliveryCard from '@/components/chat/PeerDeliveryCard.vue'
@@ -926,7 +949,7 @@ import { usePendingActions } from '@/composables/usePendingActions'
 import { providePendingActions } from '@/composables/providePendingActions'
 import { peerKindOf, peerSameTreeOf, providePeerDirectory } from '@/composables/providePeerDirectory'
 import type { DocTab } from '@/composables/useDocTabs'
-import { blockOnActivityLine, groupActivityRuns } from '@/lib/activityRuns'
+import { blockOnActivityLine, foldTurnSegments, groupActivityRuns } from '@/lib/activityRuns'
 import { subagentPhase } from '@/lib/subagentStatus'
 import { blockVisibleIn } from '@/lib/viewMode'
 import { useViewMode } from '@/composables/useViewMode'
@@ -1777,6 +1800,33 @@ function activityRunsOf(msg: ChatMessage) {
 }
 
 /**
+ * The turn as the reader meets it (owner 2026-11-28): its work behind one
+ * fold, the answer it ends on, and the lifecycle's cards in their own places.
+ */
+function turnSegmentsOf(msg: ChatMessage) {
+  return foldTurnSegments(activityRunsOf(msg))
+}
+
+/** Where the turn's first fold sits, or -1 when it has none. */
+function firstFoldIndexOf(msg: ChatMessage): number {
+  return turnSegmentsOf(msg).findIndex((seg) => seg.kind === 'fold')
+}
+
+/**
+ * What the turn is doing now, in the words the call cards already use: a gate
+ * waiting on the reader, the live run, or a turn that has settled.
+ */
+function foldStateOf(msg: ChatMessage): FoldState {
+  if (msg.role !== 'assistant') return 'done'
+  for (const block of msg.blocks ?? []) {
+    if (block.kind === 'tool' && gatePendingOf(msg, block.step.stepId)) return 'awaiting'
+  }
+  const last = messages.value[messages.value.length - 1]
+  if (isStreaming.value && last === msg) return 'running'
+  return 'done'
+}
+
+/**
  * When a turn failed, in milliseconds: the run's own end when the row carried
  * one, else the moment the row was written. The error card hands it to the log
  * page's window (plan 288).
@@ -1785,11 +1835,6 @@ function failedAtOf(msg: ChatMessage): number {
   const finished = msg.runFinishedAt ? Date.parse(msg.runFinishedAt) : Number.NaN
   if (!Number.isNaN(finished)) return finished
   return msg.createdAt ?? Date.now()
-}
-
-/** Where the turn's first on-line run sits, or -1 when nothing hangs on it. */
-function firstLineRunIndexOf(msg: ChatMessage): number {
-  return activityRunsOf(msg).findIndex((run) => run.line)
 }
 
 /** The turn's todo card, when this mode draws it (it opens the line). */
@@ -3352,11 +3397,25 @@ onUnmounted(() => {
 }
 
 /* The prototype's .al-say: the assistant's own words hang on the brand mark,
-   a size up from the cards (14px / 1.75), aligned with the line's content
-   column. */
+   aligned with the line's content column. Inside the fold they are the turn's
+   narration, a notch quieter than the answer the turn ends on. */
 .msg-blocks :deep(.al-say) {
   font-size: 14px;
   line-height: 1.75;
+  color: var(--forebrain-text);
+}
+
+.msg-blocks :deep(.activity-fold .al-say) {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--forebrain-text-2);
+}
+
+/* The answer (owner 2026-11-28): the turn's last words at the left margin and
+   the full measure — the one full-weight text a turn has. */
+.msg-blocks .turn-answer {
+  font-size: 15px;
+  line-height: 1.78;
   color: var(--forebrain-text);
 }
 

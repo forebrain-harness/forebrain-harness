@@ -12,10 +12,10 @@
 <script setup lang="ts">
 /**
  * The activity line (owner 2026-10-25): a turn's action cards — the agent's
- * words, its thinking, its calls — hang on one vertical line, 32px in from
+ * words, its thinking, its calls — hang on one vertical line, 28px in from
  * the left, each on a node. It is the library's ChainOfThought laid out to
  * the prototype's .al-run: a grid with a 10px gap, no max width, the line in
- * the app's hairline colour at 1.5px through the nodes' centres (x=10px).
+ * the app's hairline colour at 1.5px through the nodes' centres (x=8px).
  */
 import { ChainOfThought } from '@repo/elements/chain-of-thought'
 </script>
@@ -32,7 +32,7 @@ import { ChainOfThought } from '@repo/elements/chain-of-thought'
 }
 
 /* The line itself: the app's hairline at the prototype's 1.5px, centred under
-   the 20px node (the icon column is full-height, so top-7 of the library's
+   the 16px node (the icon column is full-height, so top-7 of the library's
    default — measured for a 28px icon — is reset to the node's centre). */
 .activity-line :deep([data-slot='chain-of-thought-line']) {
   top: 10px;
