@@ -137,6 +137,10 @@ type ConnOptions struct {
 	// MaxMessageBytes bounds one incoming message body. Zero keeps the package
 	// MaxMessageBytes; an app server raises it for base64 attachment frames.
 	MaxMessageBytes int
+	// MaxOutboxBytes bounds what may wait for the peer to read it. Zero keeps
+	// the package maxOutboxBytes; an app server raises it so a large download
+	// can be answered without ending the connection.
+	MaxOutboxBytes int
 	// WriteStallTimeout is how long one outgoing chunk may wait for the peer
 	// before the connection ends with ErrWriteStalled. Zero reads the package
 	// writeStallTimeout variable at open time, so tests that shorten it keep
@@ -157,6 +161,7 @@ type Conn struct {
 	cancel          context.CancelFunc
 	stall           time.Duration // write stall timeout when the connection opened
 	maxMessageBytes int           // incoming body limit when the connection opened
+	maxOutboxBytes  int           // outbox bound when the connection opened
 	wake            chan struct{} // buffered 1: the outbox has frames
 
 	mu          sync.Mutex
@@ -182,6 +187,10 @@ func NewConn(r io.Reader, w io.Writer, opts ConnOptions) *Conn {
 	if stall <= 0 {
 		stall = writeStallTimeout
 	}
+	outbox := opts.MaxOutboxBytes
+	if outbox <= 0 {
+		outbox = maxOutboxBytes
+	}
 	c := &Conn{
 		r:               bufio.NewReader(r),
 		w:               w,
@@ -190,6 +199,7 @@ func NewConn(r io.Reader, w io.Writer, opts ConnOptions) *Conn {
 		cancel:          cancel,
 		stall:           stall,
 		maxMessageBytes: limit,
+		maxOutboxBytes:  outbox,
 		wake:            make(chan struct{}, 1),
 		pending:         map[int64]chan *wireMessage{},
 		done:            make(chan struct{}),
@@ -342,8 +352,8 @@ func (c *Conn) reply(id json.RawMessage, result any, rpcErr *RPCError) {
 
 // send queues one message for the write loop and returns at once; messages
 // reach the peer in the order send was called. It fails only when the
-// connection already ended — or ends it, when the peer has left
-// maxOutboxBytes of its input unread.
+// connection already ended — or ends it, when the peer has left this
+// connection's outbox bound of its input unread.
 func (c *Conn) send(body []byte) error {
 	frame := make([]byte, 0, len(body)+32)
 	frame = fmt.Appendf(frame, "Content-Length: %d\r\n\r\n", len(body))
@@ -353,9 +363,9 @@ func (c *Conn) send(body []byte) error {
 		c.mu.Unlock()
 		return c.closedError()
 	}
-	if c.outboxBytes+len(frame) > maxOutboxBytes {
+	if c.outboxBytes+len(frame) > c.maxOutboxBytes {
 		c.mu.Unlock()
-		c.endStalled(fmt.Errorf("%w: %d MiB of it is waiting", ErrWriteStalled, maxOutboxBytes>>20))
+		c.endStalled(fmt.Errorf("%w: %d MiB of it is waiting", ErrWriteStalled, c.maxOutboxBytes>>20))
 		return c.closedError()
 	}
 	c.outbox = append(c.outbox, frame)

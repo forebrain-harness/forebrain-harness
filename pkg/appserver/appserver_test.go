@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -171,6 +172,129 @@ func TestServeHandlerCarriesALargeFrameThrough(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("ServeHandler did not exit after cancellation")
 	}
+}
+
+// TestServeHandlerCarriesALargeDownloadThrough is the outbound half of the B1
+// contract: a ~50 MiB binary answer (base64 ~67 MiB) must round-trip without
+// the connection ending on ErrWriteStalled.
+func TestServeHandlerCarriesALargeDownloadThrough(t *testing.T) {
+	raw := make([]byte, 50<<20)
+	for i := range raw {
+		raw[i] = byte(i)
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(raw)
+	})
+	inRead, inWrite := io.Pipe()
+	outRead, outWrite := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeHandler(ctx, inRead, outWrite, handler, Options{})
+		_ = outWrite.Close()
+	}()
+	request, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      9,
+		"method":  "http",
+		"params": map[string]any{
+			"method": "GET",
+			"path":   "/api/files/f1/download",
+			"binary": true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = lsp.WriteMessage(inWrite, request) }()
+
+	body := readFramedMessage(t, outRead)
+	var reply struct {
+		Result struct {
+			Status int    `json:"status"`
+			Body   string `json:"body"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		t.Fatalf("decode reply: %v", err)
+	}
+	if reply.Result.Status != http.StatusOK {
+		t.Fatalf("download status = %d, want 200", reply.Result.Status)
+	}
+	got, err := base64.StdEncoding.DecodeString(reply.Result.Body)
+	if err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if len(got) != len(raw) || !bytes.Equal(got, raw) {
+		t.Fatalf("downloaded %d bytes, want the %d-byte body", len(got), len(raw))
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ServeHandler returned %v, want nil", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("ServeHandler did not exit after cancellation")
+	}
+}
+
+func TestOptionsDefaultsMatchTheStdioContract(t *testing.T) {
+	o := Options{}
+	if got := o.maxMessageBytes(); got != DefaultMaxMessageBytes {
+		t.Fatalf("maxMessageBytes = %d, want DefaultMaxMessageBytes %d", got, DefaultMaxMessageBytes)
+	}
+	if DefaultMaxMessageBytes != 128<<20 || DefaultMaxOutboxBytes != 128<<20 {
+		t.Fatalf("the stdio frame bounds must stay 128 MiB, got in=%d out=%d", DefaultMaxMessageBytes, DefaultMaxOutboxBytes)
+	}
+	if got := o.maxOutboxBytes(); got != DefaultMaxOutboxBytes {
+		t.Fatalf("maxOutboxBytes = %d, want DefaultMaxOutboxBytes %d", got, DefaultMaxOutboxBytes)
+	}
+	if got := o.stallTimeout(); got != DefaultWriteStallTimeout {
+		t.Fatalf("stallTimeout = %s, want DefaultWriteStallTimeout %s", got, DefaultWriteStallTimeout)
+	}
+	if DefaultWriteStallTimeout != 10*time.Minute {
+		t.Fatalf("DefaultWriteStallTimeout = %s, want the documented 10m", DefaultWriteStallTimeout)
+	}
+}
+
+// readFramedMessage reads one Content-Length frame, with no package limit: the
+// whole point is that a large answer crosses.
+func readFramedMessage(t *testing.T, r io.Reader) []byte {
+	t.Helper()
+	br := bufio.NewReader(r)
+	length := -1
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read header: %v", err)
+		}
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+		if line == "" {
+			break
+		}
+		name, value, ok := strings.Cut(line, ":")
+		if !ok {
+			t.Fatalf("malformed header %q", line)
+		}
+		if strings.EqualFold(strings.TrimSpace(name), "Content-Length") {
+			n, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil {
+				t.Fatalf("parse Content-Length %q: %v", value, err)
+			}
+			length = n
+		}
+	}
+	if length < 0 {
+		t.Fatal("frame has no Content-Length")
+	}
+	body := make([]byte, length)
+	if _, err := io.ReadFull(br, body); err != nil {
+		t.Fatalf("read frame body: %v", err)
+	}
+	return body
 }
 
 func jsonNumber(n int64) string {

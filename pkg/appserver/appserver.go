@@ -29,9 +29,16 @@ const (
 	// DefaultMaxMessageBytes is 128 MiB: a 50 MiB attachment crosses as a
 	// base64 frame of about 67 MiB, above the language-server default.
 	DefaultMaxMessageBytes = 128 << 20
-	// DefaultWriteStallTimeout bounds one outgoing chunk. A window that stops
-	// reading must end rather than hang forever; ten minutes is long enough for
-	// an editor that is merely slow.
+	// DefaultMaxOutboxBytes matches it on the way out: a 50 MiB download
+	// answers as a base64 frame of about 67 MiB, which the language-server
+	// outbox bound would refuse.
+	DefaultMaxOutboxBytes = 128 << 20
+	// DefaultWriteStallTimeout bounds one outgoing chunk. The host drains
+	// stdout continuously, so a stalled chunk means the window is gone or hung;
+	// ten minutes ends that case without punishing a slow but moving drain —
+	// the timer restarts on every 16 KiB chunk, so a large download that keeps
+	// streaming never trips it. This is deliberately "large", not off: a
+	// process nobody can unblock must not park forever.
 	DefaultWriteStallTimeout = 10 * time.Minute
 )
 
@@ -45,8 +52,11 @@ type Options struct {
 	// MaxMessageBytes bounds one incoming message body. Zero keeps
 	// DefaultMaxMessageBytes.
 	MaxMessageBytes int
+	// MaxOutboxBytes bounds what may wait for the host to read an answer. Zero
+	// keeps DefaultMaxOutboxBytes.
+	MaxOutboxBytes int
 	// WriteStallTimeout bounds one outgoing chunk. Zero keeps
-	// DefaultWriteStallTimeout.
+	// DefaultWriteStallTimeout (ten minutes, see its comment).
 	WriteStallTimeout time.Duration
 }
 
@@ -69,6 +79,13 @@ func (o Options) maxMessageBytes() int {
 		return o.MaxMessageBytes
 	}
 	return DefaultMaxMessageBytes
+}
+
+func (o Options) maxOutboxBytes() int {
+	if o.MaxOutboxBytes > 0 {
+		return o.MaxOutboxBytes
+	}
+	return DefaultMaxOutboxBytes
 }
 
 func (o Options) stallTimeout() time.Duration {
@@ -134,6 +151,7 @@ func ServeHandler(ctx context.Context, in io.Reader, out io.Writer, handler http
 			return DispatchRPC(reqCtx, handler, method, params)
 		},
 		MaxMessageBytes:   opts.maxMessageBytes(),
+		MaxOutboxBytes:    opts.maxOutboxBytes(),
 		WriteStallTimeout: opts.stallTimeout(),
 	})
 	select {

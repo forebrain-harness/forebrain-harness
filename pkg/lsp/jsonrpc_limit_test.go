@@ -46,6 +46,9 @@ func TestConnOptionsKeepThePackageDefaults(t *testing.T) {
 	if c.stall != 123*time.Millisecond {
 		t.Fatalf("stall = %s, want the shortened package value", c.stall)
 	}
+	if c.maxOutboxBytes != maxOutboxBytes {
+		t.Fatalf("maxOutboxBytes = %d, want the package maxOutboxBytes %d", c.maxOutboxBytes, maxOutboxBytes)
+	}
 }
 
 // TestConnReadsFrameAbovePackageLimitWhenRaised proves the option: the same
