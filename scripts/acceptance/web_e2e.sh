@@ -150,8 +150,6 @@ gateway:
   auth:
     mode: token
     token: \${FOREBRAIN_GATEWAY_TOKEN}
-compact:
-  model_auto_compact_token_limit: 200000
 features:
   # The memory system starts a background pipeline on the first turn and writes
   # scaffolding into the memory root (extensions/ad_hoc/instructions.md, a .git
@@ -176,8 +174,6 @@ gateway:
   auth:
     mode: token
     token: \${FOREBRAIN_GATEWAY_TOKEN}
-compact:
-  model_auto_compact_token_limit: 200000
 features:
   # The memory system starts a background pipeline on the first turn and writes
   # scaffolding into the memory root (extensions/ad_hoc/instructions.md, a .git

@@ -796,6 +796,64 @@ func TestMigratedSessionDoesNotCompactOnImportedUsage(t *testing.T) {
 	}
 }
 
+// The pre-turn checkpoint decides on the same measurement the footer and the
+// context_budget tool read: the newest response whose usage is stored. The rows
+// here are the shape the engine actually writes — the assistant row is flushed
+// with no usage when the response starts, and the response's usage lands on the
+// tool rows appended when it ends. Anchored on a local estimate of the messages
+// instead, this history reads as a few dozen tokens and never crosses either
+// threshold, so a session with thirteen measured responses would never compact.
+func TestPreTurnCompactionCountsTheMeasuredPrompt(t *testing.T) {
+	ctx := context.Background()
+	sess, db := newCompactTestStoreWithDB(t)
+	sid := "measured"
+	if err := sess.Ensure(ctx, sid, sid); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	run, err := (&state.RunStore{DB: db}).CreateRun(ctx, sid, "seed")
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	type row struct{ role, content, usage, step string }
+	// input 1834 + output 1143 + cache_read 131840 = 134817 tokens measured.
+	const measured = `{"input_tokens":1834,"output_tokens":1143,"cache_read_input_tokens":131840}`
+	for _, r := range []row{
+		{role: "user", content: "read the readme, then check the budget"},
+		{role: "assistant", content: "calling read_file"},
+		{role: "tool", content: `{"ok":true,"bytes":4878}`, usage: measured, step: "call-1"},
+		{role: "tool", content: `{"percent_left_before_auto_compact":100}`, usage: measured, step: "call-2"},
+	} {
+		if _, err := sess.AppendStructuredMessageForRun(ctx, sid, run.ID, r.role, r.content, "",
+			state.ContentPartsJSON(nil, r.content), "test-model", r.usage, r.step, "", state.MessageExecTiming{}); err != nil {
+			t.Fatalf("append %s: %v", r.role, err)
+		}
+	}
+	svcWithWindow := func(window int64) Service {
+		return Service{
+			Sessions:     sess,
+			PrimaryModel: func(context.Context) (string, string) { return "test-provider", "test-model" },
+			ModelHit:     func(context.Context) (llm.Hit, bool) { return llm.Hit{ContextWindow: window}, true },
+		}
+	}
+
+	// 200k window → 180k threshold, above the measured 134817: no compaction.
+	if should, usage, err := svcWithWindow(200000).ShouldAutoCompactSession(ctx, sid, ""); err != nil || should {
+		t.Fatalf("200k window: should=%v usage=%d err=%v; want no compaction below the 180k threshold", should, usage, err)
+	}
+	// 100k window → 90k threshold, below the measured 134817: compact, and the
+	// decision must report the measurement the card shows.
+	should, usage, err := svcWithWindow(100000).ShouldAutoCompactSession(ctx, sid, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !should {
+		t.Fatalf("100k window: should=false usage=%d; the measured 134817 crosses the 90k threshold", usage)
+	}
+	if usage != 134817 {
+		t.Fatalf("decision usage = %d, want the measured 134817", usage)
+	}
+}
+
 // scaledEstimator counts 100 tokens per byte, so a test can move one fixed
 // history across a threshold by switching the estimator alone.
 type scaledEstimator struct{}

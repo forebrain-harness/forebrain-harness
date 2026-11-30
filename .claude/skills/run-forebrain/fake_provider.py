@@ -154,6 +154,30 @@ REPLY_DELAY = float(os.environ.get("FAKE_REPLY_DELAY") or 0)
 # a "calling <name>" body, which starts the response on its own.
 TOOL_ONLY = os.environ.get("FAKE_TOOL_ONLY") == "1"
 
+# FAKE_TOOL_USAGE=<prompt>[:<completion>] makes a scripted mode's tool-call
+# response report a measured usage — the number the engine writes onto the rows
+# it appends when the response ends, which is what the gauge and the compaction
+# threshold read. Unset (the default) emits no usage on that frame, so the
+# scripted modes behave byte for byte as they did. The text answer a scripted
+# mode gives once its script is spent still carries no usage, which is the
+# shape that leaves the measurement on the tool row.
+def _tool_usage():
+    raw = os.environ.get("FAKE_TOOL_USAGE") or ""
+    if not raw:
+        return None
+    parts = raw.split(":")
+    try:
+        prompt = int(parts[0])
+        completion = int(parts[1]) if len(parts) > 1 else 0
+    except ValueError:
+        return None
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt + completion,
+    }
+TOOL_USAGE = _tool_usage()
+
 # The tool calls a scripted mode hands out, in order. Each request past the end
 # of its list is answered in plain text, so a cancelled gate leaves the run
 # stopped rather than looping.
@@ -1326,7 +1350,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def serve_tool_script(self, nth):
-        """Answer request `nth` with the scripted tool call, or with text."""
+        """Answer request `nth` with the scripted tool call, or with text.
+
+        FAKE_TOOL_USAGE puts a usage on the tool-call response, so the run has a
+        measurement behind it; the text answer that follows a spent script
+        carries none, which is the shape the real engine writes.
+        """
         if nth >= len(TOOL_SCRIPT) and REPLY_DELAY > 0:
             # No bytes at all until the delay is over, like a provider still
             # working on its first token.
@@ -1358,7 +1387,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if TOOL_ONLY:
             del delta["content"]
         self.write_event(chunk(delta=delta))
-        self.write_event(chunk(finish="tool_calls"))
+        final = chunk(finish="tool_calls")
+        if TOOL_USAGE:
+            final["usage"] = TOOL_USAGE
+        self.write_event(final)
         self.write_raw(b"data: [DONE]\n\n")
         self.write_raw(b"")
 

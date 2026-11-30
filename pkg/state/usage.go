@@ -307,10 +307,16 @@ func CalculateTokenBudgetWithOptions(tokenUsage int, model string, limits llm.Hi
 	}
 }
 
+// usageFromMessage reports the measurement a row carries: the complete prompt
+// plus the output of the most recent response that had finished when this row
+// was written. The number is the row's, not its role's — a response's usage is
+// written onto the rows appended as it ends (usually its tool-result rows),
+// while its assistant row was flushed with no usage when the response started
+// — so anchoring only on assistant rows reads a measured conversation as an
+// empty one. Estimating from that anchor covers the rows after it; the tools of
+// the anchored batch itself land after it and are not counted, which the next
+// request's measurement folds in.
 func usageFromMessage(msg Message) (TokenUsage, bool) {
-	if !strings.EqualFold(strings.TrimSpace(msg.Role), "assistant") {
-		return TokenUsage{}, false
-	}
 	// Usage anchors occupancy only when forebrain itself sent the request it
 	// measures. A row with no run was imported from another harness (Claude
 	// Code, Codex): its usage counts that harness's system prompt and tools, its

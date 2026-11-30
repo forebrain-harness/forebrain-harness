@@ -14,7 +14,7 @@ import (
 // full its context is: the gauge is here, ask it. It teaches the one
 // derivation the two reported numbers allow — absolute headroom from the
 // budget and the share of it left — instead of sending the result.
-const contextBudgetDescription = "Use when you need to know how full your context window is — before deciding to continue, wrap up, compact, or skip work. Reports how much of this request's auto-compaction budget is left, as a percent, and the budget in tokens that percent is measured against, so absolute headroom = budget × percent / 100 (this agent's own context, main or subagent). Never estimate context fullness from how long the conversation feels; query this tool for the actual numbers. Read-only, no arguments."
+const contextBudgetDescription = "Use when you need to know how full your context window is — before deciding to continue, wrap up, compact, or skip work. Reports how much of the auto-compaction budget was left at the most recent completed request, as a percent, and the budget in tokens that percent is measured against, so absolute headroom = budget × percent / 100 (this agent's own context, main or subagent). Never estimate context fullness from how long the conversation feels; query this tool for the actual numbers. Read-only, no arguments."
 
 // contextBudgetMeta is the one-line description the tool tables and cards show.
 const contextBudgetMeta = "Use when you need to know how full your context window is before deciding to continue, wrap up, or compact"

@@ -28,7 +28,7 @@
 #   reset            stop, then wipe the isolated home and project
 #
 # Overrides: LIVE_WORK, LIVE_SESSION, LIVE_PROXY_PORT, LIVE_UPSTREAM,
-# LIVE_PROVIDER, LIVE_MODEL, COMPACT_LIMIT. For a no-model plumbing self-test,
+# LIVE_PROVIDER, LIVE_MODEL, COMPACT_PERCENT. For a no-model plumbing self-test,
 # point LIVE_UPSTREAM at a local fake provider and export a dummy
 # FOREBRAIN_E2E_ZHIPU_KEY.
 set -euo pipefail
@@ -95,8 +95,11 @@ agents:
     main:
       primary: true
 YAML
-  if [ -n "${COMPACT_LIMIT:-}" ]; then
-    printf 'compact:\n  model_auto_compact_token_limit: %s\n' "$COMPACT_LIMIT" >> "$HOME_DIR/forebrain.yaml"
+  # COMPACT_PERCENT raises the pressure on the auto-compaction threshold (the
+  # share of the window the supported config accepts, 50-90): the way to watch a
+  # pre-turn or mid-turn compaction without a huge prompt.
+  if [ -n "${COMPACT_PERCENT:-}" ]; then
+    printf 'compact:\n  auto_compact_percent: %s\n' "$COMPACT_PERCENT" >> "$HOME_DIR/forebrain.yaml"
   fi
 
   # Models live in the state database's model table, not the yaml (plans
@@ -187,7 +190,7 @@ usage: live_subagent.sh <command>
   wait <text> [secs] | screen | shot <name>
   messages | title | sid | db <sql> | proxy-log
 env overrides: LIVE_WORK LIVE_SESSION LIVE_PROXY_PORT LIVE_UPSTREAM
-               LIVE_PROVIDER LIVE_MODEL COMPACT_LIMIT LIVE_ZHIPU_ENV
+               LIVE_PROVIDER LIVE_MODEL COMPACT_PERCENT LIVE_ZHIPU_ENV
 USAGE
      exit 2 ;;
 esac

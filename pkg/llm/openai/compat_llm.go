@@ -1387,12 +1387,15 @@ func (c *openAICompatLLM) execute(ctx context.Context, messages []llm.Message, t
 			if sink.OnUsage != nil {
 				// OnUsage feeds the run's additive counters, which are a bill: a
 				// length-continue's every round. The snapshot below is the request the
-				// conversation stands at.
+				// conversation stands at. Both report the same three buckets summed,
+				// the way every other adapter does: cached input is its own bucket
+				// here (openAIUsage subtracts it from prompt_tokens), so forwarding
+				// only InputTokens would bill a re-cached prompt as almost nothing.
 				billed := result.Billed()
-				sink.OnUsage(billed.InputTokens, billed.OutputTokens)
+				sink.OnUsage(billed.InputTokens+billed.CacheCreationInputTokens+billed.CacheReadInputTokens, billed.OutputTokens)
 			}
 			if sink.OnUsageSnapshot != nil {
-				sink.OnUsageSnapshot(result.Usage.InputTokens, result.Usage.OutputTokens)
+				sink.OnUsageSnapshot(result.Usage.InputTokens+result.Usage.CacheCreationInputTokens+result.Usage.CacheReadInputTokens, result.Usage.OutputTokens)
 			}
 		}
 		// The whole reply is finished here, so its carry is complete: hand it

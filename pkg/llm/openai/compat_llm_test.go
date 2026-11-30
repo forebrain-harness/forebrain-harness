@@ -1281,6 +1281,41 @@ func TestNonStreamingLengthContinueReportsTheBillToTheCounters(t *testing.T) {
 	}
 }
 
+// The non-streaming path must hand the sink the whole prompt, cached input
+// included, exactly as the streaming path and every other adapter do:
+// openAIUsage reports cached tokens as their own bucket, so a callback that
+// forwards only InputTokens undercounts a re-cached prompt to almost nothing
+// and the footer's gauge then disagrees with the measurement the store holds.
+func TestNonStreamingUsageSnapshotCountsTheCacheBuckets(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, `{"id":"x","object":"chat.completion","created":1,"model":"test","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":40,"total_tokens":1040,"prompt_tokens_details":{"cached_tokens":900}}}`)
+	}))
+	t.Cleanup(server.Close)
+
+	var onUsageIn, onUsageOut int
+	var lastSnapshot [2]int
+	ctx := llm.WithStreamSink(llm.WithNonStreamingRequest(context.Background()), &llm.StreamSink{
+		OnUsage:         func(in, out int) { onUsageIn += in; onUsageOut += out },
+		OnUsageSnapshot: func(in, out int) { lastSnapshot = [2]int{in, out} },
+	})
+	client := newOpenAICompatLLM("sk-test", server.URL+"/v1", "fake-cache-buckets", 0, 16, "", []byte(`{"stream":false}`))
+	if _, err := client.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil); err != nil {
+		t.Fatalf("Execute returned error: %v", err)
+	}
+	// 1000 prompt tokens with 900 of them read from cache: the prompt is all
+	// 1000, and the bill covers the same 1000 plus 40 generated.
+	if lastSnapshot != [2]int{1000, 40} {
+		t.Fatalf("snapshot = %v, want [1000 40] (the whole prompt, cache included)", lastSnapshot)
+	}
+	if onUsageIn != 1000 || onUsageOut != 40 {
+		t.Fatalf("OnUsage = %d/%d, want 1000/40 (cache tokens are billed input)", onUsageIn, onUsageOut)
+	}
+}
+
 func TestOpenAICompatLLMStreamsThroughTelemetryBeforeServerCompletes(t *testing.T) {
 	t.Setenv("FOREBRAIN_LLM_HTTP_DEBUG", "0")
 

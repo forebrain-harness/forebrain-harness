@@ -1887,6 +1887,70 @@ func TestCallingAgentContextBudgetMatchesContextBudget(t *testing.T) {
 	}
 }
 
+// The rows the engine really writes: the assistant row is flushed with no usage
+// when the response starts, and the response's own usage rides on the rows
+// appended after it — here a tool result. The calling agent's gauge must read
+// that measurement: anchored on an assistant row instead, it reports 0 used and
+// 100% left while the footer, reading the same payload off the same usage,
+// shows 85%.
+func TestCallingAgentContextBudgetReadsTheStoredShape(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ensureRunSessions(t, db, "session-tools")
+	sess := state.NewSessionStore(db, "main")
+	run, err := (&state.RunStore{DB: db}).CreateRun(ctx, "session-tools", "seed")
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	// input 1834 + output 1143 + cache_read 131840 = 134817 measured.
+	const measured = `{"input_tokens":1834,"output_tokens":1143,"cache_read_input_tokens":131840}`
+	ask := llm.UserMessage(llm.Text("read the readme, then check the budget"))
+	reply := llm.AssistantMessage([]llm.ContentPart{llm.Text("calling read_file")},
+		llm.ToolCall{ID: "call-1", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "read_file", Arguments: `{"file_path":"README.md"}`}})
+	// The response starts: its row lands with no usage.
+	if err := sess.AppendMessageSequenceForRun(ctx, "session-tools", run.ID,
+		[]llm.Message{ask, reply}, "glm-5.3", ""); err != nil {
+		t.Fatalf("append the response's opening rows: %v", err)
+	}
+	// The response ends: the tool result row it appends carries the usage.
+	result := llm.ToolResultMessage("call-1", llm.Text(`{"ok":true,"bytes":4878}`))
+	if err := sess.AppendMessageSequenceForRun(ctx, "session-tools", run.ID,
+		[]llm.Message{ask, reply, result}, "glm-5.3", measured); err != nil {
+		t.Fatalf("append the measured tool row: %v", err)
+	}
+
+	cfg := &appcfg.Root{
+		LLMModels: modelRowsForTest(appcfg.AgentLLMProviderConfig{Provider: "zhipuai", Model: "glm-5.3", APIKey: "key", BaseURL: "https://example.invalid"}),
+		Agents: appcfg.AgentsSection{Definitions: map[string]appcfg.AgentDefinition{
+			"main": {Primary: true, DefaultModel: "llm-1"},
+		}},
+	}
+	r := &Runner{Deps: (&Deps{SessionStore: sess}).WithConfig(cfg)}
+	if _, err := sess.SaveSessionModelSelection(ctx, "session-tools", state.SessionModelSelection{
+		ModelID: "llm-1", Provider: "zhipuai", Model: "glm-5.3",
+	}); err != nil {
+		t.Fatalf("SaveSessionModelSelection: %v", err)
+	}
+	callCtx := WithSessionModelSelection(llm.WithAgentSessionID(ctx, "session-tools"),
+		PrimaryModelState{ModelID: "llm-1", Provider: "zhipuai", Model: "glm-5.3"})
+
+	got, ok := CallingAgentContextBudget(r, callCtx)
+	if !ok {
+		t.Fatal("CallingAgentContextBudget returned false for a measured session")
+	}
+	if got.TokenUsage != 134817 || got.PercentLeft != 85 || got.ContextWindow != 1000000 {
+		t.Fatalf("gauge = %+v, want 134817 used of 1000000 at 85%% left (the footer's own number)", got)
+	}
+	want, ok := ContextBudget(r, "session-tools", nil, 134817)
+	if !ok || got != want {
+		t.Fatalf("calling-agent gauge = %+v, want the footer's %+v", got, want)
+	}
+}
+
 // --- office plan mode (plan 148) -----------------------------------------
 
 func newPlanToolForTest(t *testing.T, name string) *llm.Tool {

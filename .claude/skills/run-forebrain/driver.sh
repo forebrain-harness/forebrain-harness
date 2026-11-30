@@ -99,10 +99,11 @@ for line in lines:
 open(path, "w").write("\n".join(out) + "\n")
 PY
   fi
-  # COMPACT_LIMIT lowers the auto-compaction threshold so a short scripted
-  # conversation crosses it: the way to watch a pre-turn or mid-turn compaction.
-  if [ -n "${COMPACT_LIMIT:-}" ]; then
-    printf 'compact:\n  model_auto_compact_token_limit: %s\n' "$COMPACT_LIMIT" >> "$HOME_DIR/forebrain.yaml"
+  # COMPACT_PERCENT raises the pressure on the auto-compaction threshold (the
+  # share of the window the supported config accepts, 50-90): the way to watch a
+  # pre-turn or mid-turn compaction without a huge prompt.
+  if [ -n "${COMPACT_PERCENT:-}" ]; then
+    printf 'compact:\n  auto_compact_percent: %s\n' "$COMPACT_PERCENT" >> "$HOME_DIR/forebrain.yaml"
   fi
 
   printf '%s' "sk-local-fake" | "$REPO/.claude/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" "$provider" "$model" "http://127.0.0.1:$PORT"

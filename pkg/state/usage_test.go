@@ -210,3 +210,71 @@ func TestContentPartsFallbackIsRepairedLikeContent(t *testing.T) {
 		t.Fatalf("clean fallback = %q, want it unchanged", got)
 	}
 }
+
+// measuredBatchUsage is the usage one real response measured: the complete
+// prompt it sent (1834 fresh tokens + 131840 read from cache) plus the 1143 it
+// generated = 134817. It is the number the footer divided by the 900k
+// threshold to show 85% left.
+const measuredBatchUsage = `{"input_tokens":1834,"output_tokens":1143,"cache_read_input_tokens":131840}`
+
+// The engine writes a response's usage onto the rows it appends when the
+// response ends — which are the tool-result rows, not the assistant row, since
+// that row is flushed (with no usage) when the response starts. The anchor is
+// therefore "the newest row carrying a measurement", whatever its role: a
+// role gate here makes a session with thirteen measured responses read as an
+// empty one.
+func TestOccupancyAnchorsOnTheNewestMeasuredRow(t *testing.T) {
+	turns := []Message{
+		{Role: "user", Content: "read the readme, then check the budget"},
+		{Role: "assistant", Content: "calling read_file", RunID: "run-1"},
+		{Role: "tool", Content: `{"ok":true}`, RunID: "run-1", UsageJSON: measuredBatchUsage},
+		{Role: "tool", Content: `{"percent_left_before_auto_compact":100}`, RunID: "run-1", UsageJSON: measuredBatchUsage},
+	}
+	if got := TokenCountFromLastAPIResponse(turns); got != 134817 {
+		t.Fatalf("TokenCountFromLastAPIResponse = %d, want the measured 134817", got)
+	}
+	// The tail after the anchor is estimated, so the counting variant has to
+	// read strictly above the measurement it anchors on.
+	turns = append(turns, Message{Role: "assistant", Content: strings.Repeat("summary of the batch", 20), RunID: "run-1"})
+	if got := TokenCountWithEstimation(turns); got <= 134817 {
+		t.Fatalf("TokenCountWithEstimation = %d, want more than the 134817 anchor (the tail must be estimated)", got)
+	}
+
+	// A migrated row has no run: its usage measured another harness's request
+	// and must still not anchor, whatever role carries it.
+	imported := []Message{
+		{Role: "user", Content: "question"},
+		{Role: "tool", Content: "result", UsageJSON: measuredBatchUsage},
+	}
+	if got := TokenCountFromLastAPIResponse(imported); got != 0 {
+		t.Fatalf("imported usage anchored the gauge: TokenCountFromLastAPIResponse=%d want 0", got)
+	}
+
+	// A steered or pasted input row can be the row the response's usage lands
+	// on, so the anchor is decoupled from the role entirely.
+	steered := []Message{
+		{Role: "assistant", Content: "answer", RunID: "run-1"},
+		{Role: "user", Content: "do that too", RunID: "run-1", UsageJSON: measuredBatchUsage},
+	}
+	if got := TokenCountFromLastAPIResponse(steered); got != 134817 {
+		t.Fatalf("a user row carrying a measurement must anchor: got %d want 134817", got)
+	}
+}
+
+// A turn that ends on a tool batch — a refusal or a cancellation stops the run
+// right after the tools ran — leaves a measured tool row as its last row. The
+// occupancy must be that measurement, not zero: a zero there reads as an empty
+// context and lets the run skip the compaction it needed.
+func TestOccupancyAfterAToolBatchEndsTheTurn(t *testing.T) {
+	turns := []Message{
+		{Role: "user", Content: "read the readme"},
+		{Role: "assistant", Content: "calling read_file", RunID: "run-1"},
+		{Role: "tool", Content: `{"ok":true,"bytes":4878}`, RunID: "run-1", UsageJSON: measuredBatchUsage},
+	}
+	if got := TokenCountFromLastAPIResponse(turns); got != 134817 {
+		t.Fatalf("occupancy after a tool batch = %d, want the measured 134817", got)
+	}
+	if got := TokenCountWithEstimation(turns); got < 134817 {
+		t.Fatalf("estimated occupancy after a tool batch = %d, want at least the measured 134817", got)
+	}
+}
