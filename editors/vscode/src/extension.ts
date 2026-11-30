@@ -20,6 +20,12 @@ let link: AppServerLink | undefined;
 let socket: SessionSocket | undefined;
 /** The host socket's link state: what the status bar's "not connected" reads. */
 let linkUp = false;
+/**
+ * Bumped whenever the host socket is torn down or rebuilt, so an `open()` still
+ * in flight from a previous generation cannot bind a socket that is no longer
+ * the live one.
+ */
+let socketGeneration = 0;
 
 /**
  * What this extension hands out once it is active: the three facts an
@@ -159,9 +165,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
       socket = session;
       // A new socket knows no session: the fallback bind is the only thing that
       // can put it on the conversation the panel is showing.
+      const generation = ++socketGeneration;
       void session
         .open()
         .then(async () => {
+          // The socket was torn down (or replaced) while `open()` was in flight:
+          // binding it would put frames on a link the host no longer reads.
+          if (generation !== socketGeneration || socket !== session) return;
           if (observed !== undefined && session.boundSession !== observed) await session.bind(observed, 0);
         })
         .catch((err: unknown) => log(`session socket: ${err instanceof Error ? err.message : String(err)}`));
@@ -169,6 +179,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
     }
     if (panelState.kind !== 'ready' && socket) {
       const closing = socket;
+      ++socketGeneration;
       socket = undefined;
       linkUp = false;
       reset();
@@ -379,14 +390,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
   }
 
   const boot = async (): Promise<void> => {
+    if (link) return; // still the in-flight guard: a second boot must not spawn a second child
+    // Declared outside the try so the catch can clear a link whose start failed;
+    // leaving it would make every later boot return here and the panel stuck.
+    let server: AppServerLink | undefined;
     try {
-      if (link) return;
       const config = readAppServerConfig();
-      const server = new AppServerLink(config.binaryPath, log);
+      server = new AppServerLink(config.binaryPath, log);
       link = server;
       server.onState(setPanelState);
       await server.start();
     } catch (err) {
+      if (link === server) link = undefined;
       // Through the same door as every other state: a link left half-started
       // here would keep a socket retrying against nothing.
       log(`startup failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -437,10 +452,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
       // A different binary needs a fresh child; the old one may still be
       // running, so it is disposed, not dropped.
       const previous = link;
+      const previousSocket = socket;
       link = undefined;
       socket = undefined;
       linkUp = false;
       void (async () => {
+        // Close the old socket before the link it rides is disposed: dropping
+        // the reference alone leaves its subscriptions folding frames on a link
+        // that is about to die.
+        await previousSocket?.close();
         await previous?.dispose();
         await boot();
       })();
