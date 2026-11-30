@@ -2599,18 +2599,20 @@ func TestPlanModeWriteFileAllowsPlanFileUnderStateRoot(t *testing.T) {
 		t.Fatalf("plan file content not written, got %q", got)
 	}
 
-	// Sibling state under the same root is not the plan region: still blocked.
+	// Sibling state under the same root is not the plan region: plan mode no
+	// longer refuses it, but the write still goes to the approval prompt
+	// because it is agent metadata.
 	other := filepath.Join(stateRoot, "state", "permissions.json")
-	if err := st.GuardWrite(ctx, other); err == nil {
-		t.Fatalf("non-plan state path was writable: %s", other)
+	if reason := st.ProtectedWriteReason(ctx, other); reason == "" {
+		t.Fatalf("a write to the agent's own metadata would not be asked about: %s", other)
 	}
 }
 
-// TestPlanModeWriteFileStaysInThePlanDirectory pins the boundary the plan
-// directory itself still has: plan mode writes the files directly inside it and
-// nothing else — not a sub-directory of it, not a sibling beside it, not the
-// project.
-func TestPlanModeWriteFileStaysInThePlanDirectory(t *testing.T) {
+// Plan mode writes the plan file and still reaches any project path: the plan
+// directory is where the plan goes, not a wall around the rest of the tree
+// (owner ruling 2026-11-30). A path the state cannot resolve without asking
+// stays a prompt, so nothing here lands unasked.
+func TestPlanModeWriteFileIsNotConfinedToThePlanDirectory(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()
 	sid := "sid-a"
@@ -2629,93 +2631,69 @@ func TestPlanModeWriteFileStaysInThePlanDirectory(t *testing.T) {
 		t.Fatalf("own plan write should succeed, got: %v", err)
 	}
 
-	for _, target := range []string{
-		filepath.Join(planDir, "sub", "nested.md"),
-		filepath.Join(home, "beside-plans.md"),
-		filepath.Join(workspace, "main.go"),
-	} {
-		args, _ := json.Marshal(FileWriteInput{FilePath: target, Content: "# Not mine\n"})
-		if _, err := tool.Handle(ctx, string(args)); err == nil {
-			t.Fatalf("write outside the plan directory should fail: %s", target)
-		}
-		if _, statErr := os.Stat(target); statErr == nil {
-			t.Fatalf("file must not exist after a rejected write: %s", target)
-		}
+	project := filepath.Join(workspace, "main.go")
+	args, _ = json.Marshal(FileWriteInput{FilePath: project, Content: "package main\n"})
+	if _, err := tool.Handle(ctx, string(args)); err != nil {
+		t.Fatalf("a project write in plan mode should be admitted, got: %v", err)
+	}
+	if _, statErr := os.Stat(project); statErr != nil {
+		t.Fatalf("the project write did not land: %v", statErr)
 	}
 }
 
-func TestPlanModeWriteFileBlocksNonPlanPath(t *testing.T) {
+// A project write in plan mode reaches the same decision an agent-mode write
+// does: the file tools have no plan-mode branch, so what governs it is the
+// sandbox and the approval layer (owner ruling 2026-11-30).
+func TestPlanModeWriteFileAdmitsAProjectPath(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()
-	sid := "sid-plan-block"
+	sid := "sid-plan-admit"
 
-	// A project file inside the workspace root: resolves fine, but GuardWrite
-	// must reject it in plan mode.
 	target := filepath.Join(workspace, "main.go")
 	if err := os.WriteFile(target, []byte("package main\n"), 0o644); err != nil {
 		t.Fatalf("seed project file: %v", err)
 	}
 
 	st := NewState(workspace)
-	// No ActionHook is set, so if the code reached the approval prompt this
-	// test would still fail on the GuardWrite error — confirming the write is
-	// rejected by policy, not merely deferred to a prompt.
 	tool, err := NewFileWriteTool(st, &AgentToolRuntime{Home: home})
 	if err != nil {
 		t.Fatalf("NewFileWriteTool: %v", err)
 	}
 
-	args, _ := json.Marshal(FileWriteInput{FilePath: target, Content: "package main // tampered\n"})
-	_, err = tool.Handle(planModeWriteCtx(home, sid), string(args))
-	if err == nil {
-		t.Fatal("non-plan write must be blocked in plan mode")
+	args, _ := json.Marshal(FileWriteInput{FilePath: target, Content: "package main // edited\n"})
+	if _, err := tool.Handle(planModeWriteCtx(home, sid), string(args)); err != nil {
+		t.Fatalf("a project write in plan mode should be admitted, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "plan mode") {
-		t.Fatalf("expected GuardWrite plan-mode rejection, got: %v", err)
-	}
-	// The project file must be untouched.
 	got, _ := os.ReadFile(target)
-	if strings.Contains(string(got), "tampered") {
-		t.Fatalf("project file was modified in plan mode: %q", got)
+	if !strings.Contains(string(got), "edited") {
+		t.Fatalf("project file was not written: %q", got)
 	}
 }
 
-// Plan mode keeps the project read-only, not the whole disk: disposable
-// research output (a download, an extracted archive, a scratch draft) is
-// investigation, and the file tools own the same two regions the shell proof
-// admits. The project path and the temp root itself stay walls.
-func TestPlanModeGuardWriteAdmitsOSScratchAndBlocksProject(t *testing.T) {
+// GuardWrite has no plan-mode branch left: a plan-mode write to the project, to
+// OS temp scratch, or to a scratch root itself is judged by the sandbox and the
+// approval layer like any other. The dispatch boundaries it still enforces are
+// pinned by the worktree and batch tests.
+func TestGuardWriteHasNoPlanModeWall(t *testing.T) {
 	workspace := t.TempDir()
 	st := NewState(workspace)
-	ctx := WithMode(context.Background(), "plan")
+	planCtx := WithMode(context.Background(), "plan")
 
 	scratchRoots := safety.ShellScratchRoots()
 	if len(scratchRoots) == 0 {
 		t.Fatal("no OS scratch roots")
 	}
-	draft := filepath.Join(scratchRoots[0], "fb-387-draft.md")
-	if err := st.GuardWrite(ctx, draft); err != nil {
-		t.Fatalf("scratch draft in plan mode rejected: %v", err)
-	}
-	// Every root, not just the first: $TMPDIR and /tmp are separate names for
-	// the same policy.
-	for _, root := range scratchRoots {
-		if err := st.GuardWrite(ctx, filepath.Join(root, "nested", "fb-387-draft.md")); err != nil {
-			t.Fatalf("scratch draft under %q rejected: %v", root, err)
+	for _, target := range []string{
+		filepath.Join(workspace, "pkg", "tool", "plan-mode-probe.txt"),
+		filepath.Join(scratchRoots[0], "fb-401-draft.md"),
+		scratchRoots[0],
+	} {
+		if err := st.GuardWrite(planCtx, target); err != nil {
+			t.Fatalf("plan mode refused %s: %v", target, err)
 		}
-		// The region itself is not one of its files.
-		if err := st.GuardWrite(ctx, root); err == nil || !strings.Contains(err.Error(), "plan mode: write blocked") {
-			t.Fatalf("the scratch root %q itself was writable in plan mode: %v", root, err)
+		if err := st.GuardWrite(WithMode(context.Background(), "agent"), target); err != nil {
+			t.Fatalf("agent mode refused %s: %v", target, err)
 		}
-	}
-	project := filepath.Join(workspace, "pkg", "tool", "plan-mode-probe.txt")
-	if err := st.GuardWrite(ctx, project); err == nil || !strings.Contains(err.Error(), "plan mode: write blocked") {
-		t.Fatalf("project write in plan mode was admitted: %v", err)
-	}
-	// The same scratch path is an ordinary write in agent mode: this exception
-	// belongs to the plan phase, not to the state.
-	if err := st.GuardWrite(WithMode(context.Background(), "agent"), draft); err != nil {
-		t.Fatalf("agent-mode scratch write rejected: %v", err)
 	}
 }
 
@@ -2783,7 +2761,7 @@ func TestPlanModeEditFileAllowsPlanFileBlocksOthers(t *testing.T) {
 		t.Fatalf("plan file not edited, got %q", got)
 	}
 
-	// A project file edit must be blocked.
+	// A project file edit reaches the same decision an agent-mode edit does.
 	proj := filepath.Join(workspace, "app.go")
 	if err := os.WriteFile(proj, []byte("package app\n"), 0o644); err != nil {
 		t.Fatalf("seed project file: %v", err)
@@ -2791,13 +2769,12 @@ func TestPlanModeEditFileAllowsPlanFileBlocksOthers(t *testing.T) {
 	pfi, _ := os.Stat(proj)
 	praw, _ := os.ReadFile(proj)
 	st.RememberRead(proj, pfi.ModTime(), pfi.Size(), praw)
-	args2, _ := json.Marshal(FileEditInput{FilePath: proj, OldString: "package app", NewString: "package tampered"})
-	_, err = tool.Handle(planModeWriteCtx(home, sid), string(args2))
-	if err == nil {
-		t.Fatal("non-plan edit must be blocked in plan mode")
+	args2, _ := json.Marshal(FileEditInput{FilePath: proj, OldString: "package app", NewString: "package edited"})
+	if _, err := tool.Handle(planModeWriteCtx(home, sid), string(args2)); err != nil {
+		t.Fatalf("a project edit in plan mode should be admitted, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "plan mode") {
-		t.Fatalf("expected GuardWrite plan-mode rejection, got: %v", err)
+	if got, _ := os.ReadFile(proj); !strings.Contains(string(got), "package edited") {
+		t.Fatalf("project file was not edited: %q", got)
 	}
 }
 
@@ -3066,21 +3043,17 @@ func TestPlanWriteGuardJudgesTheDirectoryAFileLandsIn(t *testing.T) {
 		}
 
 		ctx := WithMode(WithAllowedPlanPath(context.Background(), planDirAlias), "plan")
-		// The tree these paths live in is the workspace, as in a real session:
-		// the plan directory is inside the project, so "outside the plan
-		// directory" is "inside the project". (A state rooted elsewhere would
-		// make these paths OS temp scratch, which plan mode writes by design -
-		// plan 387 - and the containment this test proves would not be the
-		// thing being measured.)
+		// Nothing outside the plan directory is refused by plan mode any more
+		// (owner ruling 2026-11-30); what the region still decides is whether
+		// the write is recorded as a phase and whether it is asked about.
 		st := NewState(realRoot)
 		for _, outside := range []string{
 			filepath.Join(planDirReal, "nested", "p.md"),
 			filepath.Join(realRoot, "workspace", "plans", "proj", "other-sid", "p.md"),
 			planDirReal,
-			filepath.Join(realRoot, "workspace", "state", "permissions.json"),
 		} {
-			if err := st.GuardWrite(ctx, outside); err == nil {
-				t.Fatalf("created=%v: a path outside the plan directory was writable: %s", created, outside)
+			if err := st.GuardWrite(ctx, outside); err != nil {
+				t.Fatalf("created=%v: plan mode still refuses %s: %v", created, outside, err)
 			}
 		}
 	}
@@ -3753,8 +3726,10 @@ func containsTool(in []string, want string) bool {
 }
 
 // The reviewer has to do the same investigation a planning subagent does, so it
-// gets the same tools — except the two plan-mode tools, which would let it act
-// on the very approval it was called to advise.
+// gets the same tools, file-writing tools included — except the two plan-mode
+// tools, which would let it act on the very approval it was called to advise.
+// It keeps the project's production code unchanged by instruction, not by a
+// missing tool (owner ruling 2026-11-30).
 func TestVisibleToolsPlanReviewerMatchesPlanMinusPlanModeTools(t *testing.T) {
 	all := []string{
 		"read_file", "shell", "web_fetch", "web_search", "session_todo",
@@ -3769,12 +3744,12 @@ func TestVisibleToolsPlanReviewerMatchesPlanMinusPlanModeTools(t *testing.T) {
 	for _, name := range reviewer {
 		visible[name] = true
 	}
-	for _, name := range []string{"read_file", "shell", "web_fetch", "web_search", "memories_search", "retrieve_output", "request_permissions"} {
+	for _, name := range []string{"read_file", "shell", "web_fetch", "web_search", "memories_search", "retrieve_output", "request_permissions", "write_file", "edit_file"} {
 		if !visible[name] {
 			t.Fatalf("reviewer must be able to call %q; got %v", name, reviewer)
 		}
 	}
-	for _, name := range []string{"write_file", "edit_file", "enter_plan_mode", "exit_plan_mode"} {
+	for _, name := range []string{"enter_plan_mode", "exit_plan_mode"} {
 		if visible[name] {
 			t.Fatalf("reviewer must not be able to call %q; got %v", name, reviewer)
 		}
@@ -3794,11 +3769,22 @@ func TestVisibleToolsPlanReviewerMatchesPlanMinusPlanModeTools(t *testing.T) {
 	}
 }
 
-// The reviewer cannot edit files, which is what lets the subagent bridge run it
-// in agent mode instead of inheriting the parent's plan mode.
-func TestPlanReviewerBlocksFileWrites(t *testing.T) {
-	if !TypedSubagentBlocksFileWrites("plan-reviewer") {
-		t.Fatal("plan-reviewer must be recognised as write-free")
+// The reviewer is write-capable, so what keeps it out of the parent's plan mode
+// is the inheritance list rather than a missing tool: a plan-mode reminder
+// telling it to write plan files would contradict its own instructions.
+func TestPlanReviewerKeepsItsOwnModeWhileTheParentPlans(t *testing.T) {
+	if TypedSubagentBlocksFileWrites("plan-reviewer") {
+		t.Fatal("plan-reviewer still counts as write-free")
+	}
+	for _, subtype := range []string{"plan", "plan-reviewer", "explore", "verification", "goal-evaluator"} {
+		if !PlanModeInheritanceExemptType(subtype) {
+			t.Fatalf("%s inherits the parent's plan mode", subtype)
+		}
+	}
+	for _, subtype := range []string{"general-purpose", "db-inspector", ""} {
+		if PlanModeInheritanceExemptType(subtype) {
+			t.Fatalf("%s stopped inheriting the parent's plan mode", subtype)
+		}
 	}
 }
 
@@ -5168,21 +5154,22 @@ func TestPlanModeWritesTheProjectPlansDirectory(t *testing.T) {
 		t.Fatalf("README.md was recorded as a phase: %v", after.PlanFiles)
 	}
 
+	// Nothing in the project is walled off in plan mode, and a write the plan
+	// region does not sanction is not recorded as a phase.
 	for _, target := range []string{
 		filepath.Join(project, "main.go"),          // the project itself
 		filepath.Join(planDir, "sub", "nested.md"), // a sub-directory of plans/
-		filepath.Join(t.TempDir(), "outside.md"),   // outside the project
 	} {
-		args, _ := json.Marshal(FileWriteInput{FilePath: target, Content: "nope\n"})
-		if _, err := writer.Handle(ctx, string(args)); err == nil {
-			t.Fatalf("write should be refused in plan mode: %s", target)
+		args, _ := json.Marshal(FileWriteInput{FilePath: target, Content: "edited\n"})
+		if _, err := writer.Handle(ctx, string(args)); err != nil {
+			t.Fatalf("write should be admitted in plan mode: %s: %v", target, err)
 		}
-		if _, statErr := os.Stat(target); statErr == nil {
-			t.Fatalf("file must not exist after a refused write: %s", target)
+		if _, statErr := os.Stat(target); statErr != nil {
+			t.Fatalf("the write did not land: %s: %v", target, statErr)
 		}
 	}
 	if after, _ := state.Get(stateRoot, sid); len(after.PlanFiles) != 1 {
-		t.Fatalf("a refused write recorded ownership: %v", after.PlanFiles)
+		t.Fatalf("a non-plan write recorded ownership: %v", after.PlanFiles)
 	}
 	_ = st
 }
@@ -5254,11 +5241,11 @@ func TestPlanModePlansSymlinkCannotEscapeTheProject(t *testing.T) {
 	}
 }
 
-// T39 is the load-bearing premise of ownership: plan mode's shell cannot write
-// the plan directory by default, so the file tools are the only authors of a
-// plan file and the ownership record is complete. The write itself is admitted
-// through write_file on the same path.
-func TestPlanModeShellCannotWriteTheProjectPlansDirectory(t *testing.T) {
+// Plan mode's shell is no longer gated (owner ruling 2026-11-30), so the
+// ownership record rests on two things instead: the read-only profile's write
+// exceptions never name the project, and the file tool that makes a sanctioned
+// plan write is what records it. A shell write records nothing - it never did.
+func TestPlanModeOwnershipComesFromTheFileToolAlone(t *testing.T) {
 	project := t.TempDir()
 	stateRoot := t.TempDir()
 	sid := "sid-shell-plan"
@@ -5266,26 +5253,9 @@ func TestPlanModeShellCannotWriteTheProjectPlansDirectory(t *testing.T) {
 	st, writer := planModeProjectState(t, project, stateRoot)
 	planDir := state.PlanDir(project, stateRoot)
 
-	assertNoPlanRoot := func(where string, roots []string) {
-		t.Helper()
-		for _, root := range roots {
-			if PathWithinRoot(planDir, root) || PathWithinRoot(root, planDir) || normalizeRootPath(root) == normalizeRootPath(planDir) {
-				t.Fatalf("%s admits the plan directory %q through %q", where, planDir, root)
-			}
-		}
-	}
-	// Sandbox path: the read-only profile's write exceptions stay OS temp.
-	assertNoPlanRoot("readOnlyExtraWriteRoots", readOnlyExtraWriteRoots(ctx, st, safety.Snapshot{}, project))
-	assertNoPlanRoot("planModeScratchWrites", planModeScratchWrites(ctx, st))
-
-	// danger-full-access path: a proven write into plans/ is refused with the
-	// command's cwd inside the project.
-	for _, cmd := range []string{
-		"cat > " + filepath.Join(planDir, "shell-created.md"),
-		"cat > plans/shell-created.md",
-	} {
-		if got := planModeShellGate(ctx, true, safety.ClassifyShellCommand(cmd, nil, ""), cmd, project); got != PlanModeShellRefuse {
-			t.Fatalf("shell write %q into plans/ in plan mode = %d, want refuse", cmd, got)
+	for _, root := range readOnlyExtraWriteRoots(ctx, st, safety.Snapshot{}, project) {
+		if PathWithinRoot(planDir, root) || PathWithinRoot(root, planDir) || normalizeRootPath(root) == normalizeRootPath(planDir) {
+			t.Fatalf("the read-only write set admits the plan directory %q through %q", planDir, root)
 		}
 	}
 
@@ -5298,62 +5268,4 @@ func TestPlanModeShellCannotWriteTheProjectPlansDirectory(t *testing.T) {
 	if got, _ := state.Get(stateRoot, sid); len(got.PlanFiles) != 1 || got.PlanFiles[0] != file {
 		t.Fatalf("PlanFiles=%v want %q", got.PlanFiles, file)
 	}
-}
-
-// T39b pins the known narrow gap: a project that itself lives under the OS temp
-// root, with the command's cwd outside it, is still covered by the scratch
-// region, so the gate answers Allow - and a shell write is neither recorded nor
-// prevented. It is documented rather than closed: before/after snapshots of a
-// shared directory would race with every other writer and reintroduce cross-talk.
-func TestPlanModeShellScratchGapWhenProjectIsUnderTemp(t *testing.T) {
-	tempRoot := safety.ShellScratchRoots()
-	if len(tempRoot) == 0 {
-		t.Skip("no OS scratch root on this host")
-	}
-	base, err := os.MkdirTemp(tempRoot[0], "fb395-")
-	if err != nil {
-		t.Skipf("cannot create a project under the scratch root: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
-	project := filepath.Join(base, "proj")
-	if err := os.MkdirAll(project, 0o755); err != nil {
-		t.Fatalf("mkdir project: %v", err)
-	}
-	stateRoot := t.TempDir()
-	sid := "sid-scratch-gap"
-	ctx := planModeProjectCtx(project, stateRoot, sid)
-	st, _ := planModeProjectState(t, project, stateRoot)
-	planDir := state.PlanDir(project, stateRoot)
-
-	cmd := "cd /tmp && printf x > " + filepath.Join(planDir, "shell-created.md")
-	if got := planModeShellGate(ctx, true, safety.ClassifyShellCommand(cmd, nil, ""), cmd, "/tmp"); got != PlanModeShellAllow {
-		t.Fatalf("the documented scratch gap changed: gate=%d want allow", got)
-	}
-	// Nothing records a shell write, which is exactly why the gap matters.
-	if got, _ := state.Get(stateRoot, sid); len(got.PlanFiles) != 0 {
-		t.Fatalf("an unrun shell command recorded ownership: %v", got.PlanFiles)
-	}
-	_ = st
-}
-
-// T40 pins the approval escape hatch: a user-approved shell write may land in
-// the plan directory, and it is not recorded. That is the cost of "an approval
-// is the user's decision", documented as a known seam rather than fixed by
-// guessing at opaque shell writes.
-func TestPlanModeApprovedShellWriteEscapesAndIsNotRecorded(t *testing.T) {
-	project := t.TempDir()
-	stateRoot := t.TempDir()
-	sid := "sid-approved-shell"
-	ctx := WithApprovedActionID(planModeProjectCtx(project, stateRoot, sid), "act-plan-1")
-	st, _ := planModeProjectState(t, project, stateRoot)
-	planDir := state.PlanDir(project, stateRoot)
-
-	cmd := "cat > " + filepath.Join(planDir, "shell-created.md")
-	if got := planModeShellGate(ctx, true, safety.ClassifyShellCommand(cmd, nil, ""), cmd, project); got != PlanModeShellAllow {
-		t.Fatalf("approved shell write in plan mode = %d, want allow", got)
-	}
-	if got, _ := state.Get(stateRoot, sid); len(got.PlanFiles) != 0 {
-		t.Fatalf("an approved shell write recorded ownership: %v", got.PlanFiles)
-	}
-	_ = st
 }

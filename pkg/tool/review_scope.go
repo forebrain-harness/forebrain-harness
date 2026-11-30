@@ -4,56 +4,42 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
-	"sync"
 )
 
-// ReviewWriteScope is the narrow write access a coding conversation's plan
-// reviewer holds so it can reproduce what a plan claims instead of judging it
-// from reading: new test files inside the project, anything inside the
-// review's own scratch directory, anything inside the review's worktree
-// directory under the repository's .worktrees — where a git worktree of the
-// project lives when the reviewer wants to change code freely — and nothing
-// else. Production code and every file that existed before the review stay
-// read-only.
+// ReviewWriteScope is the reproduction workspace a coding conversation's plan
+// reviewer is given: a scratch directory of its own under the OS temp directory
+// and, in a repository, a directory under the project's .worktrees for a git
+// worktree, plus the repository's worktrees registry. The directories are what
+// the review task names, and ownRoots is what makes the file tools able to
+// resolve them.
 //
-// The static tool table keeps plan-reviewer read-only, so everything that asks
-// whether the type writes files (plan-mode inheritance, write-grant requests,
-// the tier the pages show) keeps its answer. The scope travels only on the
-// context of a coding review: an office or batch reviewer, which never gets
-// one, cannot write at all.
+// It is a convenience, not a write gate: a review's file tools and shell run
+// under the session's ordinary sandbox and approval policy, and the reviewer
+// keeps the project's production code unchanged by instruction (owner ruling
+// 2026-11-30). An office or batch reviewer gets no scope at all and does its
+// document work in OS temp.
 type ReviewWriteScope struct {
-	projectRoot string
-	scratch     string
+	scratch string
 	// gitWorktrees is <git common dir>/worktrees when the review has a
-	// worktree directory, "" otherwise. The shell may write there so `git
-	// worktree add` can register the review's worktree; the user's checkout
-	// stays read-only.
+	// worktree directory, "" otherwise.
 	gitWorktrees string
 	// worktree is the empty directory under <main worktree>/.worktrees the
 	// review's git worktree goes in, "" outside a repository.
 	worktree string
-
-	mu sync.Mutex
-	// created holds the test files this review created, so it may keep
-	// editing its own work without being able to touch anything older.
-	created map[string]struct{}
 }
 
-// NewReviewWriteScope builds the scope of one review. projectRoot is the
-// project the plan is about, scratch the review's own directory, gitWorktrees
-// the repository's worktrees registry and worktree the review's directory
-// under <main worktree>/.worktrees — both "" outside a repository.
-func NewReviewWriteScope(projectRoot, scratch, gitWorktrees, worktree string) *ReviewWriteScope {
+// NewReviewWriteScope builds the scope of one review. scratch is the review's
+// own directory, gitWorktrees the repository's worktrees registry and worktree
+// the review's directory under <main worktree>/.worktrees — both "" outside a
+// repository.
+func NewReviewWriteScope(scratch, gitWorktrees, worktree string) *ReviewWriteScope {
 	scope := &ReviewWriteScope{
-		projectRoot: filepath.Clean(projectRoot),
-		scratch:     filepath.Clean(scratch),
-		created:     map[string]struct{}{},
+		scratch: filepath.Clean(scratch),
 	}
-	// Either both or neither: a registry the shell may write is only there so
-	// a worktree can be added in the review's directory.
+	// Either both or neither: the registry is only named so a worktree can be
+	// added in the review's directory.
 	if gitWorktrees, worktree = strings.TrimSpace(gitWorktrees), strings.TrimSpace(worktree); gitWorktrees != "" && worktree != "" {
 		scope.gitWorktrees = filepath.Clean(gitWorktrees)
 		scope.worktree = filepath.Clean(worktree)
@@ -65,8 +51,7 @@ func NewReviewWriteScope(projectRoot, scratch, gitWorktrees, worktree string) *R
 // projectRoot: a fresh scratch directory under the OS temp directory, and — in
 // a git repository — an empty directory of its own under the repository's
 // .worktrees for the review's worktree, plus the repository's worktrees
-// registry, created if git has not made it yet, so `git worktree add` can run
-// from a shell that may not write anything else of the repository.
+// registry, created if git has not made it yet.
 func PrepareReviewWriteScope(ctx context.Context, projectRoot string) (*ReviewWriteScope, error) {
 	projectRoot = strings.TrimSpace(projectRoot)
 	if projectRoot == "" {
@@ -89,14 +74,12 @@ func PrepareReviewWriteScope(ctx context.Context, projectRoot string) (*ReviewWr
 	if registry != "" {
 		if parent := WorktreesDir(ctx, projectRoot); parent != "" && os.MkdirAll(parent, 0o755) == nil {
 			EnsureWorktreesIgnored(ctx, projectRoot)
-			// git worktree add accepts an existing empty directory, and the
-			// sandbox can only open a write path that already exists.
 			if dir, mkErr := os.MkdirTemp(parent, "plan-review-"); mkErr == nil {
 				worktree = dir
 			}
 		}
 	}
-	return NewReviewWriteScope(projectRoot, scratch, registry, worktree), nil
+	return NewReviewWriteScope(scratch, registry, worktree), nil
 }
 
 // Release tidies a finished review's directories. Its tmp/ only ever held
@@ -143,8 +126,9 @@ func (s *ReviewWriteScope) Worktree() string {
 }
 
 // ownRoots are the directories that belong to the review alone: its scratch
-// directory and, in a repository, its worktree directory. Everything in them
-// may be read and written.
+// directory and, in a repository, its worktree directory. The file tools resolve
+// a path inside them without falling to the approval path, which is what lets a
+// reviewer write the directories its task names.
 func (s *ReviewWriteScope) ownRoots() []string {
 	if s == nil {
 		return nil
@@ -154,113 +138,6 @@ func (s *ReviewWriteScope) ownRoots() []string {
 		roots = append(roots, s.worktree)
 	}
 	return roots
-}
-
-// shellWritableRoots are the only places the reviewer's shell may write: its
-// own directories and, in a repository, the worktrees registry `git worktree
-// add` writes to.
-func (s *ReviewWriteScope) shellWritableRoots() []string {
-	roots := s.ownRoots()
-	if s != nil && s.gitWorktrees != "" {
-		roots = append(roots, s.gitWorktrees)
-	}
-	return roots
-}
-
-// admitWrite answers one write: anything under the review's own directories,
-// a new test file in the project, or a test file this review created. A test
-// file it admits as new is remembered as the review's own.
-func (s *ReviewWriteScope) admitWrite(absPath string) error {
-	absPath = filepath.Clean(absPath)
-	for _, root := range s.ownRoots() {
-		if PathWithinRoot(absPath, root) {
-			return nil
-		}
-	}
-	free := s.scratch
-	if s.worktree != "" {
-		free += " or " + s.worktree + " (a git worktree there may change any file)"
-	}
-	if !PathWithinRoot(absPath, s.projectRoot) {
-		return fmt.Errorf("plan review: %s is outside the project and the review's own directories %s", absPath, free)
-	}
-	rel, err := filepath.Rel(normalizeRootPath(s.projectRoot), normalizeRootPath(absPath))
-	if err != nil {
-		return fmt.Errorf("plan review: %s: %w", absPath, err)
-	}
-	if !isTestFilePath(rel) {
-		return fmt.Errorf("plan review: %s is not a test file; production code is read-only — write new test files in the project, or anything under %s", rel, free)
-	}
-	key := normalizeRootPath(absPath)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, own := s.created[key]; own {
-		return nil
-	}
-	if _, statErr := os.Lstat(absPath); statErr == nil {
-		return fmt.Errorf("plan review: %s already exists; only test files this review created can be changed", rel)
-	} else if !os.IsNotExist(statErr) {
-		return fmt.Errorf("plan review: %s: %w", rel, statErr)
-	}
-	s.created[key] = struct{}{}
-	return nil
-}
-
-// isTestFilePath reports whether a project-relative path names a test file by
-// the naming conventions test runners themselves use: Go's _test.go, the
-// JavaScript family's .test./.spec. infix, Python's test_*.py and *_test.py,
-// Ruby's _spec.rb/_test.rb, the JVM and .NET Test/Tests suffix, or any file
-// under a test, tests, __tests__, testdata, spec or e2e directory. Dependency
-// and metadata trees never count, whatever their file names say.
-func isTestFilePath(rel string) bool {
-	rel = filepath.ToSlash(filepath.Clean(rel))
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
-		return false
-	}
-	segments := strings.Split(rel, "/")
-	inTestDir := false
-	for _, dir := range segments[:len(segments)-1] {
-		switch strings.ToLower(dir) {
-		case ".git", "node_modules", "vendor", "third_party":
-			return false
-		case "test", "tests", "__tests__", "testdata", "spec", "e2e":
-			inTestDir = true
-		}
-	}
-	if inTestDir {
-		return true
-	}
-	base := segments[len(segments)-1]
-	ext := strings.ToLower(path.Ext(base))
-	stem := strings.TrimSuffix(base, path.Ext(base))
-	lowerStem := strings.ToLower(stem)
-	switch ext {
-	case ".go":
-		return strings.HasSuffix(lowerStem, "_test")
-	case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue":
-		return strings.HasSuffix(lowerStem, ".test") || strings.HasSuffix(lowerStem, ".spec")
-	case ".py":
-		return strings.HasPrefix(lowerStem, "test_") || strings.HasSuffix(lowerStem, "_test")
-	case ".rb":
-		return strings.HasSuffix(lowerStem, "_spec") || strings.HasSuffix(lowerStem, "_test")
-	case ".java", ".kt", ".scala", ".cs", ".swift":
-		return strings.HasSuffix(stem, "Test") || strings.HasSuffix(stem, "Tests")
-	}
-	return false
-}
-
-// reviewScopeAdmitsTool reports whether a coding review's scope lifts the
-// static table's refusal of a file-writing tool for this run. The scope then
-// confines every write through GuardWrite.
-func reviewScopeAdmitsTool(ctx context.Context, toolName string) bool {
-	if ReviewWriteScopeFromContext(ctx) == nil {
-		return false
-	}
-	switch strings.TrimSpace(toolName) {
-	case "write_file", "edit_file":
-		return true
-	}
-	return false
 }
 
 // WithReviewWriteScope attaches a plan review's write scope to its context.

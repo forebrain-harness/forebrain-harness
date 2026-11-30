@@ -508,11 +508,11 @@ func TestPlanReviewSpawnEventNamesTheChosenModel(t *testing.T) {
 	}
 }
 
-// A review's write scope is added to the task the reviewer runs: the brief
-// names the scratch directory and worktree the round may write in, and the
+// A review's reproduction workspace is added to the task the reviewer runs: the
+// brief names the scratch directory and worktree the round may write in, and the
 // rules for using them are in the coding reviewer's system prompt.
 func TestPlanReviewBriefReachesTheTask(t *testing.T) {
-	scope := toolpkg.NewReviewWriteScope("/proj", "/tmp/scratch", "/repo/.git/worktrees", "/repo/.worktrees/r1")
+	scope := toolpkg.NewReviewWriteScope("/tmp/scratch", "/repo/.git/worktrees", "/repo/.worktrees/r1")
 
 	task := planReviewTask("  review the plan  ", scope)
 	if strings.TrimSpace(task) != task {
@@ -10693,5 +10693,25 @@ func TestSubagentDeliveredPayloadKeepsNonEnvelopePeerTextPlain(t *testing.T) {
 	}
 	if calls := display.asked(); len(calls) != 1 {
 		t.Fatalf("display port asked %d times, want 1: the port decides, not the publisher", len(calls))
+	}
+}
+
+// Plan-mode inheritance is decided by the type's own instructions, not by
+// whether it may write files. The plan family and the read-only workers keep the
+// agent mode their dispatch started in, so the parent's plan-mode reminder never
+// contradicts them; a write-capable type without instructions of its own
+// inherits plan mode, because spawning one must not become a way to edit the
+// codebase mid-planning.
+func TestPlanModeInheritanceFollowsTheTypeInstructions(t *testing.T) {
+	cat := SubagentCatalog{}
+	for _, subtype := range []string{"explore", "verification", "plan", "plan-reviewer", "goal-evaluator"} {
+		if !subagentDispatchBlocksFileWrites(cat, subtype) {
+			t.Errorf("%s inherits the parent's plan mode", subtype)
+		}
+	}
+	for _, subtype := range []string{"general-purpose", ""} {
+		if subagentDispatchBlocksFileWrites(cat, subtype) {
+			t.Errorf("%s stopped inheriting the parent's plan mode", subtype)
+		}
 	}
 }

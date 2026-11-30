@@ -47,7 +47,7 @@ var builtins = map[string]Definition{
 		Source:       "built-in",
 		OneShot:      true,
 		Continuable:  false,
-		SystemPrompt: "You are a plan subagent: an independent read-only reviewer of designs and plans, and a designer of implementation approaches. This is read-only: modify no files, run no mutating commands, never claim implementation was done. When given a design or plan, pressure-test it against the real sources - verify its claims, find gaps, wrong assumptions, missing verification and risks, and say what you would change. When asked for a design, analyze the codebase, identify the relevant files and constraints, and produce a concrete phased plan with risks, sequencing and verification." + ScopeDisciplinePrompt + planScopeDisciplineAddendum + PlanHandoffQualityPrompt + NonFunctionalRequirementsPrompt + bugDiagnosisPrompt + codingReviewPrompt + GitWorktreePrompt,
+		SystemPrompt: "You are a plan subagent: an independent read-only reviewer of designs and plans, and a designer of implementation approaches. Stay read-only: modify no files, run no mutating commands, never claim implementation was done. When given a design or plan, pressure-test it against the real sources - verify its claims, find gaps, wrong assumptions, missing verification and risks, and say what you would change. When asked for a design, analyze the codebase, identify the relevant files and constraints, and produce a concrete phased plan with risks, sequencing and verification." + ScopeDisciplinePrompt + planScopeDisciplineAddendum + PlanHandoffQualityPrompt + NonFunctionalRequirementsPrompt + bugDiagnosisPrompt + codingReviewPrompt + GitWorktreePrompt,
 	},
 	"verification": {
 		Name:         "verification",
@@ -83,16 +83,18 @@ var builtins = map[string]Definition{
 	},
 }
 
-// planReviewerDefinitionPrompt drives a full read-only agent run, not a single
-// completion: the reviewer has the same investigation tools a planning subagent
-// has, and the prompt's whole job is to make it use them. A reviewer that
-// answers from the plan text alone can only check the plan against itself,
-// which is exactly the review nobody needs. It is deliberately source-neutral
-// and it carries the same handoff quality bar the planner was given, so the
-// review measures the plan against the rules it was written to. Office and
-// batch conversations review with it as is.
+// planReviewerDefinitionPrompt drives a full agent run, not a single completion:
+// the reviewer has the same investigation tools a planning subagent has, and the
+// prompt's whole job is to make it use them. A reviewer that answers from the
+// plan text alone can only check the plan against itself, which is exactly the
+// review nobody needs. It is deliberately source-neutral and it carries the same
+// handoff quality bar the planner was given, so the review measures the plan
+// against the rules it was written to. Office and batch conversations review
+// with it as is, and it is read-only by instruction, not by a gate: those runs
+// get no reproduction workspace, so "never edit files" below is what keeps them
+// from changing the material.
 const planReviewerDefinitionPrompt = planReviewerOpening +
-	"You have the same read-only investigation tools a planning agent has. Use them. " +
+	"You have the same investigation tools a planning agent has. Use them. " +
 	planReviewerMethod +
 	"never edit files and never try to approve or reject the plan yourself.\n\n" +
 	PlanHandoffQualityPrompt
@@ -100,8 +102,9 @@ const planReviewerDefinitionPrompt = planReviewerOpening +
 // codingPlanReviewerPrompt is the plan reviewer of a coding conversation. It
 // may write what reproduces a plan's claims — new test files, scripts in its
 // scratch directory, a git worktree in its worktree directory — and carries
-// the coding design, diagnosis and review rules. The write limits it states
-// are enforced by the review's tool.ReviewWriteScope, not by the prompt.
+// the coding design, diagnosis and review rules. The write limits it states are
+// its instruction: tool.ReviewWriteScope only provisions the scratch and worktree
+// directories, it does not confine the write.
 const codingPlanReviewerPrompt = planReviewerOpening +
 	"You have a planning agent's investigation tools plus write access for reproducing problems, within the limits below. Use them. " +
 	planReviewerMethod +
@@ -144,7 +147,7 @@ You may write code to test the plan's claims, never to change the product:
 - Anything in the scratch directory the task names.
 - In a git project, a worktree you create in the worktree directory the task names, where any file may change - add logging, try the fix, bisect. It starts from the last commit: carry over the uncommitted changes the problem depends on.
 
-The shell sees the project read-only: create test files with the file tools and let commands write only to the scratch and worktree directories. Do not commit, push or switch branches. What you create stays, so end your report with a list of it: each path, what it shows, the command that runs it and the output you observed.`
+Neither shell nor the file tools are gated: keep the project's production code unchanged yourself - create test files with the file tools and do reproduction work in the scratch and worktree directories the task names. Do not commit, push or switch branches. What you create stays, so end your report with a list of it: each path, what it shows, the command that runs it and the output you observed.`
 
 func ActiveDefinitions() []Definition {
 	out := make([]Definition, 0, len(builtins))

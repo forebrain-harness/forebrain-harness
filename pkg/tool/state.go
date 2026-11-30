@@ -1100,45 +1100,20 @@ func HookTranscriptPathFromContext(ctx context.Context) string {
 	return strings.TrimSpace(v)
 }
 
-// GuardWrite refuses the writes no approval can repair. Plan mode and a run
-// isolated into a git worktree are the walls left: plan mode is a phase the
-// user entered deliberately and exit_plan_mode ends it, and isolation is the
-// contract a dispatch was made under — a subagent may work in its worktree and
-// nowhere else.
+// GuardWrite refuses the writes no approval can repair, which are the dispatch
+// boundaries: a run isolated into a git worktree may work in its worktree and
+// nowhere else, and a batch task may write only the workspace it was given. Both
+// are contracts a dispatch was made under, so no approval widens them.
 //
-// Plan mode is a wall around the project, not around the disk: its writable
-// regions are the plan directory and the OS temp scratch, which is where
-// disposable research goes (plan 387). Everything in the project stays refused
-// until the plan is approved.
+// Plan mode is deliberately not one of them: it is a phase the model honors by
+// instruction, and its file tools write under the session's ordinary sandbox and
+// approval policy (owner ruling 2026-11-30).
 //
 // Everything else a write can run into — agent metadata directories, FOREBRAIN_HOME,
 // git”'s execution surfaces, a loaded skill”'s own files — is a question for the
-// user rather than a wall: see ProtectedWriteReason.
+// user rather than a wall, asked by the resolution path before this guard runs:
+// see ProtectedWriteReason.
 func (s *State) GuardWrite(ctx context.Context, absPath string) error {
-	// Plan files live in the project's own plans/ directory (or, with no
-	// launch project, under the agent state root). That directory is an
-	// explicitly sanctioned writable region in plan mode, and everything else
-	// in the project stays refused until the plan is approved. The value comes
-	// from the wiring layer, which resolves a plans/ symlink back inside the
-	// project before allowing it here (state.PlanDir): this guard admits
-	// whatever it is handed, so it must be handed a path that stays inside.
-	planTarget := isSanctionedPlanWrite(ctx, absPath)
-	mode := strings.ToLower(strings.TrimSpace(ModeFromContext(ctx)))
-	if mode == "plan" && !planTarget {
-		// OS temp scratch is the other writable region, but only for a write
-		// that would otherwise be ordinary: the project and every protected
-		// path keep the refusal they already had.
-		if !s.planModeScratchTarget(absPath) || s.ProtectedWriteReason(ctx, absPath) != "" {
-			return fmt.Errorf("plan mode: write blocked (only the plan directory and OS temp scratch are writable); call exit_plan_mode first")
-		}
-	}
-	// A coding plan review may write only what reproduces the plan's claims:
-	// new test files, its scratch directory, and its worktree directory.
-	if scope := ReviewWriteScopeFromContext(ctx); scope != nil {
-		if err := scope.admitWrite(absPath); err != nil {
-			return err
-		}
-	}
 	// A subagent dispatched into a worktree works there and nowhere else
 	// (owner 2026-11-10): the isolation is the dispatch contract, so no
 	// approval can widen it. pathWithinWorkspace is the same symlink-resolving
@@ -1162,34 +1137,6 @@ func (s *State) GuardWrite(ctx context.Context, absPath string) error {
 // the deepest existing parent when the target does not exist yet).
 func pathWithinWorkspace(absPath, workspace string) bool {
 	return PathWithinRoot(absPath, workspace)
-}
-
-// planModeScratchTarget reports whether absPath is a file in the OS temp scratch
-// regions plan mode may write (plan 387). The regions are the shell proof's own
-// definition, the root itself is not one of its files (a write to /tmp would
-// replace the directory every scratch file lives in), and nothing inside one of
-// this state's roots counts: a workspace that happens to live under $TMPDIR is
-// still the project.
-func (s *State) planModeScratchTarget(absPath string) bool {
-	target := normalizeRootPath(absPath)
-	if target == "" {
-		return false
-	}
-	for _, root := range s.AllowedRoots() {
-		if PathWithinRoot(absPath, root) {
-			return false
-		}
-	}
-	for _, root := range safety.ShellScratchRoots() {
-		root = normalizeRootPath(root)
-		if root == "" || target == root {
-			continue
-		}
-		if PathWithinRoot(absPath, root) {
-			return true
-		}
-	}
-	return false
 }
 
 // ProtectedWriteReason returns the one sentence the approval prompt shows for a

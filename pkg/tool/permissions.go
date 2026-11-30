@@ -162,41 +162,6 @@ func appendProtectedReason(reasons []string, reason string) []string {
 // write.
 const protectedPathApprovalReason = "protected_path"
 
-// markPlanModeApproval marks an approval payload as one plan mode raised because
-// the command's effect could not be proven read-only. Such a command is neither
-// safe to run unasked nor right to refuse: the user decides. The marker is what
-// makes that decision reachable under an approval policy that would otherwise
-// wave the call through, and the sentence is what tells the user what they are
-// being asked about.
-//
-// It fills in only what the payload does not already say. A loaded skill names
-// the more specific reason, a sandbox denial names its own, and a justification
-// the model wrote for an escalation explains what it wants done - replacing any
-// of those would leave the user knowing less than before. What it always adds is
-// the one thing none of those can say for themselves: that plan mode is why this
-// command is being put to them.
-func markPlanModeApproval(payload map[string]any) {
-	if payload == nil {
-		return
-	}
-	if forced, ok := payload["force_tool_approval"].(bool); !ok || !forced {
-		payload["force_tool_approval"] = true
-		payload["approval_reason"] = planModeApprovalReason
-	}
-	if _, exists := payload["justification"]; !exists {
-		payload["justification"] = planModeApprovalJustification
-	}
-}
-
-// planModeApprovalReason tags the approvals the plan-mode shell gate raises, so
-// telemetry and every surface can tell them from an ordinary shell prompt.
-const planModeApprovalReason = "plan_mode_unproven_command"
-
-// planModeApprovalJustification is the one sentence the approval has to show. It
-// names the question - is this command allowed to run while planning? - because
-// the command itself is already on the overlay's Command line above it.
-const planModeApprovalJustification = "Plan mode is active: this command could not be proven read-only, so it will run only if you allow it."
-
 // resolveWriteFilePath resolves a path the file tools are about to write.
 //
 // The file tools carry no path boundary of their own. Which paths may be
@@ -786,24 +751,23 @@ func isPeerToolName(name string) bool {
 	}
 }
 
+// typedSubagentDisallowedTools is the static per-type tool table. It holds what a
+// type cannot do at all — never a boundary its prompt asks it to keep: plan and
+// plan-reviewer write files, and only their instructions tell them not to touch
+// production code (owner ruling 2026-11-30). The three lists that decide a type's
+// reach differ on purpose: this one (file tools), shellSandboxProfile's read-only
+// case (the OS sandbox), and PlanModeInheritanceExemptType (plan mode). Change a
+// type in all three deliberately.
 var typedSubagentDisallowedTools = map[string]map[string]struct{}{
 	"explore": {
 		"write_file": {}, "edit_file": {},
 	},
-	"plan": {
-		"write_file": {}, "edit_file": {},
-	},
-	// plan-reviewer sees exactly what a plan subagent sees, because it has to
-	// do the same investigation: read the code the plan touches and form its own
-	// view of the task before it can say where the plan is wrong. The two
-	// plan-mode tools are the one difference — the reviewer runs while an
+	// plan-reviewer keeps the two plan-mode tools: the reviewer runs while an
 	// exit_plan_mode approval is pending on the very plan it is reviewing, so
 	// letting it enter or leave plan mode would let a reviewer decide the
-	// question it was called to advise on. A coding review's ReviewWriteScope
-	// lifts the two file-writing refusals for that run only, confined to new
-	// test files and the review's scratch directory.
+	// question it was called to advise on. Its file tools stay visible — the
+	// review reproduces the plan in its scratch and worktree directories.
 	"plan-reviewer": {
-		"write_file": {}, "edit_file": {},
 		"enter_plan_mode": {}, "exit_plan_mode": {},
 	},
 	// goal-evaluator checks the workspace against a /goal objective, so it may
@@ -819,11 +783,8 @@ var typedSubagentDisallowedTools = map[string]map[string]struct{}{
 }
 
 // TypedSubagentBlocksFileWrites reports whether a typed subagent's own policy
-// already forbids both file-writing tools. Plan-mode inheritance keys off this:
-// a worker that cannot write files at all is safe to run in agent mode, while a
-// write-capable type (general-purpose, or any type without an entry here) must
-// inherit the parent's plan mode, or spawning one becomes a way to edit the
-// codebase while the session is still planning.
+// forbids both file-writing tools. request_permissions and the worker CLI read it
+// to decide whether a type may ask for a write grant at all.
 func TypedSubagentBlocksFileWrites(subagentType string) bool {
 	blocked, ok := typedSubagentDisallowedTools[strings.ToLower(strings.TrimSpace(subagentType))]
 	if !ok {
@@ -832,6 +793,27 @@ func TypedSubagentBlocksFileWrites(subagentType string) bool {
 	_, write := blocked["write_file"]
 	_, edit := blocked["edit_file"]
 	return write && edit
+}
+
+// planModeInheritanceExemptTypes are the typed workers that keep the agent mode
+// their dispatch started in while the parent session is planning. Each has its
+// own instruction for what it may change — explore and verification read, the
+// plan reviewer reproduces in its scratch, the plan type writes plan files — so
+// inheriting the parent's plan mode would hand it a conflicting reminder.
+//
+// The list is keyed on plan-mode inheritance, not on read-only-ness: its members
+// are write-capable except where the file table above says otherwise. It differs
+// from shellSandboxProfile's read-only case and from typedSubagentDisallowedTools
+// on purpose.
+var planModeInheritanceExemptTypes = map[string]struct{}{
+	"explore": {}, "plan": {}, "plan-reviewer": {}, "verification": {}, "goal-evaluator": {},
+}
+
+// PlanModeInheritanceExemptType reports whether a dispatch of this type runs in
+// the agent mode it started in, even when the parent session is planning.
+func PlanModeInheritanceExemptType(subagentType string) bool {
+	_, ok := planModeInheritanceExemptTypes[strings.ToLower(strings.TrimSpace(subagentType))]
+	return ok
 }
 
 // BuiltinSubagentToolsTier names the tool tier a built-in subagent type carries,
@@ -878,7 +860,7 @@ func (s *State) GuardTool(ctx context.Context, toolName string) error {
 		}
 	} else if st != "" {
 		if blockedByType, ok := typedSubagentDisallowedTools[st]; ok {
-			if _, deny := blockedByType[name]; deny && !reviewScopeAdmitsTool(ctx, name) {
+			if _, deny := blockedByType[name]; deny {
 				return fmt.Errorf("subagent_type %q: tool %q blocked by policy", st, name)
 			}
 		}

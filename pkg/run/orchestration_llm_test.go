@@ -2632,14 +2632,13 @@ func TestPlanModeE2EFullCycle(t *testing.T) {
 		t.Fatalf("plan set entry=%q want %q after writing the plan", got, planFile)
 	}
 
-	// --- Step 5: GuardWrite blocks non-plan paths, allows plan file ---
+	// --- Step 5: plan mode has no write wall; the plan file is recorded ---
 	planCtx := toolpkg.WithMode(toolpkg.WithAllowedPlanPath(baseCtx, planDir), "plan")
-	// A path outside the plan directory, and outside OS temp scratch: plan mode
-	// keeps the project read-only and lets disposable research through (plan
-	// 387), so a fixture inside $TMPDIR would be measuring the second rule.
+	// Plan mode does not refuse a path outside the plan directory: restraint is
+	// the reminder's job, not a gate's (owner ruling 2026-11-30).
 	nonPlan := filepath.Join(string(filepath.Separator), "e2e-project", "evil.txt")
-	if err := st.GuardWrite(planCtx, nonPlan); err == nil || !strings.Contains(err.Error(), "plan mode: write blocked") {
-		t.Fatalf("expected GuardWrite to block non-plan path, got %v", err)
+	if err := st.GuardWrite(planCtx, nonPlan); err != nil {
+		t.Fatalf("plan mode refused a non-plan path: %v", err)
 	}
 	if err := st.GuardWrite(planCtx, planFile); err != nil {
 		t.Fatalf("GuardWrite blocked plan file: %v", err)

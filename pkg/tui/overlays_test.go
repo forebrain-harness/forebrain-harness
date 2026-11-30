@@ -1871,9 +1871,9 @@ func writeMouseClick(t *testing.T, w *os.File, col, row int) {
 
 // approvalJustification answers "why is this approval on my screen?" for every
 // reason the runtime can raise, not for one of them. Rendering only the
-// protected-path reason made every later reason - a plan-mode command whose
-// effect could not be proven read-only, for instance - show up as the pending
-// action's id, which tells the user nothing they can act on.
+// protected-path reason made every later reason - a command the sandbox denied,
+// for instance - show up as the pending action's id, which tells the user
+// nothing they can act on.
 func TestApprovalJustificationRendersAnyReason(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1886,9 +1886,9 @@ func TestApprovalJustificationRendersAnyReason(t *testing.T) {
 			want: "Writing /x changes the release skill.",
 		},
 		{
-			name: "plan mode unproven command",
-			req:  turn.ToolApprovalRequest{ToolInputJSON: `{"command":"python3 script.py","approval_reason":"plan_mode_unproven_command","justification":"Plan mode is active: this command could not be proven read-only."}`},
-			want: "Plan mode is active: this command could not be proven read-only.",
+			name: "sandbox denial",
+			req:  turn.ToolApprovalRequest{ToolInputJSON: `{"command":"python3 script.py","approval_reason":"sandbox_denied","justification":"The sandbox denied this command; it runs outside only if you allow it."}`},
+			want: "The sandbox denied this command; it runs outside only if you allow it.",
 		},
 		{
 			name: "no reason",
@@ -1912,16 +1912,16 @@ func TestApprovalJustificationRendersAnyReason(t *testing.T) {
 
 // The sentence has to reach the screen: an approval raised for a reason the
 // overlay has never seen before still shows it.
-func TestApprovalOverlayShowsAPlanModeReason(t *testing.T) {
+func TestApprovalOverlayShowsAnUnfamiliarReason(t *testing.T) {
 	req := withServiceDecisions(turn.ToolApprovalRequest{
 		ToolName:      "write_file",
-		ToolInputJSON: `{"file_path":"/src/main.go","resolved_file_path":"/src/main.go","content":"package main\n","force_tool_approval":true,"approval_reason":"plan_mode_unproven_command","justification":"Plan mode is active: this command could not be proven read-only."}`,
+		ToolInputJSON: `{"file_path":"/src/main.go","resolved_file_path":"/src/main.go","content":"package main\n","force_tool_approval":true,"approval_reason":"sandbox_denied","justification":"The sandbox denied this command; it runs outside only if you allow it."}`,
 	})
 	overlay := newApprovalOverlay(context.Background(), io.Discard, nil, req, nil)
 	lines, _ := overlay.buildApprovalContent(100)
 	plain := stripANSI(strings.Join(lines, "\n"))
-	if !strings.Contains(plain, "Reason: Plan mode is active") {
-		t.Fatalf("plan-mode reason missing from the overlay:\n%s", plain)
+	if !strings.Contains(plain, "Reason: The sandbox denied this command") {
+		t.Fatalf("the reason is missing from the overlay:\n%s", plain)
 	}
 }
 

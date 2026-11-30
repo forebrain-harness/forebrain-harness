@@ -601,10 +601,11 @@ func TestPlanReviewBriefNamesTheWorktreeDirectory(t *testing.T) {
 	}
 }
 
-// TestPlanReviewWriteScopeIsCodingOnly checks who gets a review write scope:
-// a coding conversation's reviewer gets one, with a fresh scratch directory and
-// its brief naming it; office and batch reviewers get none and stay read-only.
-// The scope is also what offers the writing tools to the reviewer.
+// TestPlanReviewWriteScopeIsCodingOnly checks who gets a review workspace: a
+// coding conversation's reviewer gets one, with a fresh scratch directory and
+// its brief naming it; office and batch reviewers get none, and do their
+// document work in OS temp. The scope provisions directories; it does not
+// decide which tools the reviewer may call.
 func TestPlanReviewWriteScopeIsCodingOnly(t *testing.T) {
 	project := t.TempDir()
 	ctx := toolpkg.WithProjectRoot(context.Background(), project)
@@ -643,10 +644,14 @@ func TestPlanReviewWriteScopeIsCodingOnly(t *testing.T) {
 		}
 		return strings.Join(out, ",")
 	}
-	if got := names(reviewer); got != "read_file" {
-		t.Errorf("unscoped reviewer tools = %q, want read_file only", got)
-	}
-	if got := names(toolpkg.WithReviewWriteScope(reviewer, scope)); got != "read_file,write_file,edit_file" {
-		t.Errorf("scoped reviewer tools = %q, want the writing tools too", got)
+	// The reviewer's file tools are visible with or without a scope: the scope
+	// provisions the reproduction workspace, it does not unlock the tools.
+	for name, ctx := range map[string]context.Context{
+		"unscoped": reviewer,
+		"scoped":   toolpkg.WithReviewWriteScope(reviewer, scope),
+	} {
+		if got := names(ctx); got != "read_file,write_file,edit_file" {
+			t.Errorf("%s reviewer tools = %q, want the writing tools", name, got)
+		}
 	}
 }

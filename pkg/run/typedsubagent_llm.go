@@ -168,7 +168,7 @@ func filterToolsForSubagentSubtype(ctx context.Context, subtype string, tools []
 			}
 		}
 	} else {
-		visible = tool.VisibleToolsForSubagentRun(ctx, normalized, inputNames)
+		visible = tool.VisibleToolsForSubagentRun(normalized, inputNames)
 	}
 	out := make([]*llm.Tool, 0, len(tools))
 	for _, name := range visible {

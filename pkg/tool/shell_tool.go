@@ -42,11 +42,10 @@ func planModeShellEnv(ctx context.Context, rt *AgentToolRuntime) []string {
 	planSID := PlanSessionIDFromContext(ctx)
 	// The two variables are informational: they name the project's plans/
 	// directory and this conversation's current plan file so a script can read
-	// them. Plan mode's shell still cannot write there (the read-only profile's
-	// write exceptions are OS temp, and the danger-full-access gate refuses a
-	// proven write into the project), which is what makes the file tools the only
-	// authors of a plan file — and therefore what keeps the ownership record
-	// complete.
+	// them. Nothing gates on them - plan mode has no hard write wall for shell
+	// or the file tools - so a plan file a script writes there is as real as one
+	// write_file writes, and it is recorded the same way only when a file tool
+	// made the write.
 	planRoot := ProjectRootFromContext(ctx)
 	planDir := state.PlanDir(planRoot, stateRoot)
 	planFile := state.PlanSetForSession(planRoot, stateRoot, planSID).EntryPath()
@@ -187,12 +186,6 @@ func NewShellTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 			assessment := safety.AssessShellCommand(cmd)
 			mutation := safety.ClassifyShellCommand(cmd, shellAllowedRoots(ctx, st, rt), wdAbs)
 			readOnlyCommand := mutation == safety.ShellMutationReadOnly
-			planGate := planModeShellGate(ctx, cfg != nil && cfg.DangerFullAccessEnabled(), mutation, cmd, wdAbs)
-			if planGate == PlanModeShellRefuse {
-				err := fmt.Errorf("plan mode: %q modifies files; call exit_plan_mode first", strings.TrimSpace(cmd))
-				CaptureToolError(ctx, err)
-				return "", err
-			}
 			// A command that reaches a loaded skill and cannot be proven
 			// read-only used to be refused outright, which left the user unable
 			// to change a skill through the agent at all. It is a question for
@@ -211,13 +204,10 @@ func NewShellTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 					return "", fmt.Errorf("approval policy is %s; reject command — you should not ask for escalated permissions if the approval policy is %s", policy.Mode, policy.Mode)
 				}
 			}
-			approvalRequired := skillAccess != "" || planGate == PlanModeShellAsk || shellAssessmentRequiresApproval(ctx, st, rt, cmd, assessment, readOnlyCommand, requestedBypass, sandboxBypassApproved)
+			approvalRequired := skillAccess != "" || shellAssessmentRequiresApproval(ctx, st, rt, cmd, assessment, readOnlyCommand, requestedBypass, sandboxBypassApproved)
 			if approvalRequired && ApprovedActionIDFromContext(ctx) == "" {
 				payload := rewriteResult.applyTo(shellAssessmentApprovalPayload(cmd, in, assessment))
 				markProtectedApproval(payload, skillAccess)
-				if planGate == PlanModeShellAsk {
-					markPlanModeApproval(payload)
-				}
 				payload["sandbox_profile"] = string(profile)
 				if profileElevation {
 					payload["requested_profile"] = string(safety.ProfileWorkspaceWrite)
@@ -358,12 +348,7 @@ func runSandboxedShellCommand(ctx context.Context, st *State, rt *AgentToolRunti
 		seenBind[req.cwd] = struct{}{}
 	}
 	writablePaths := runtimeCfg.Filesystem.AllowWrite
-	var reviewRoots []string
 	if req.profile == safety.ProfileReadOnly {
-		// The review roots are resolved here as well as inside the helper: this
-		// caller also merges them into the readable set and points TMPDIR at
-		// their scratch directory, and neither of those is a write.
-		reviewRoots = ReviewWriteScopeFromContext(ctx).shellWritableRoots()
 		writablePaths = readOnlyExtraWriteRoots(ctx, st, snap, req.cwd)
 	}
 	for _, r := range writablePaths {
@@ -402,7 +387,6 @@ func runSandboxedShellCommand(ctx context.Context, st *State, rt *AgentToolRunti
 	for _, root := range loadedSkillRoots {
 		allowRead = MergeAllowedRootPaths(allowRead, []string{root})
 	}
-	allowRead = MergeAllowedRootPaths(allowRead, reviewRoots)
 	denyRead := make([]string, 0, len(runtimeCfg.Filesystem.DenyRead))
 	for _, r := range runtimeCfg.Filesystem.DenyRead {
 		ra, raErr := filepath.Abs(strings.TrimSpace(r))
@@ -529,18 +513,6 @@ func runSandboxedShellCommand(ctx context.Context, st *State, rt *AgentToolRunti
 	// would otherwise carry cold, Forebrain-owned caches onto the host.
 	shellEnv := append(planModeShellEnv(ctx, rt), agentRuntimeEnv(rt)...)
 	includePlatformDefaults := runtimeCfg.Filesystem.IncludePlatformDefaults
-	if len(reviewRoots) > 0 {
-		// A plan review's shell may write only its scratch directory, so that
-		// is where every runtime's temporary files go as well, the way a batch
-		// task's go to its own workspace.
-		tmpDir := filepath.Join(ReviewWriteScopeFromContext(ctx).Scratch(), "tmp")
-		if mkErr := os.MkdirAll(tmpDir, 0o755); mkErr != nil {
-			return "", mkErr
-		}
-		for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
-			shellEnv = append(shellEnv, key+"="+tmpDir)
-		}
-	}
 	if batch {
 		// The task's scratch space lives in its own workspace: the OS temp
 		// directory is exactly the shared space a batch task must not have, and
@@ -1737,14 +1709,20 @@ func shellProfilePlumbsGoCache(profile safety.Profile, sandboxApplied bool, writ
 // shellSandboxProfile selects the filesystem boundary for the one ordinary shell
 // tool. Tool visibility deliberately does not choose a second shell primitive:
 // typed workers receive shell too, but the OS sandbox receives this profile.
+//
+// The types listed here, exploration and scoring, are held to a read-only disk by
+// the sandbox itself. Plan mode and the plan-reviewer family are deliberately not
+// in the list: they run under the session's own profile and keep the project
+// unchanged through their prompts, the same way their file tools do (owner
+// ruling 2026-11-30). A future type that must not write at all belongs here, and
+// the three lists that decide a type's reach - this one, the file-tool table in
+// permissions.go, and PlanModeInheritanceExemptType - differ on purpose; there is
+// no single source of truth, so change a type in all three deliberately.
 func shellSandboxProfile(ctx context.Context) (safety.Profile, bool) {
 	subtype := strings.ToLower(strings.TrimSpace(SubagentTypeFromContext(ctx)))
 	readOnlyWorker := false
 	switch subtype {
-	case "explore", "plan", "plan-reviewer", "goal-evaluator", "verification":
-		// plan-reviewer included: a coding review writes its tests with the
-		// file tools and everything else in its scratch directory, which
-		// runSandboxedShellCommand adds as the shell's only write exception.
+	case "explore", "goal-evaluator", "verification":
 		readOnlyWorker = true
 	}
 	// A custom subagent's tool policy is configuration rather than a type name,
@@ -1753,15 +1731,6 @@ func shellSandboxProfile(ctx context.Context) (safety.Profile, bool) {
 	// without this the same run would still reach a workspace-write shell
 	// through `sed -i`.
 	if policy, ok := SubagentToolPolicyFromContext(ctx); ok && policy.Blocks("write_file") {
-		readOnlyWorker = true
-	}
-	// Plan mode is a read-only phase for the session's own agent, not only for
-	// typed workers. GuardWrite cannot carry that promise on its own: shell
-	// writes never pass through it, so without this the plan-mode reminder
-	// ("mutating shell commands are BLOCKED until exit_plan_mode") would be a
-	// claim the runtime does not keep, and one auto-approved `sed -i` or `git
-	// commit` would edit the project mid-planning.
-	if strings.EqualFold(strings.TrimSpace(ModeFromContext(ctx)), string(state.ModePlan)) {
 		readOnlyWorker = true
 	}
 	if !readOnlyWorker {
@@ -1776,33 +1745,12 @@ func shellSandboxProfile(ctx context.Context) (safety.Profile, bool) {
 	return safety.ProfileReadOnly, false
 }
 
-// planModeScratchWrites is the OS temp scratch a read-only profile request may
-// still write while the session is planning, and nothing in any other mode: the
-// read-only profile's write list is otherwise empty by design.
-//
-// A region that holds one of the state's own roots is dropped. The OS grant is
-// per directory, so unlike the shell proof - which judges each written path - it
-// cannot admit "<region>/draft.md" while refusing "<region>/<workspace>/x": a
-// checkout under $TMPDIR would otherwise hand the project to the sandbox as
-// writable, the one case the proof and GuardWrite both already exclude.
-func planModeScratchWrites(ctx context.Context, st *State) []string {
-	if !strings.EqualFold(strings.TrimSpace(ModeFromContext(ctx)), string(state.ModePlan)) {
-		return nil
-	}
-	return scratchRootsOutsideState(st, safety.ShellScratchRoots())
-}
-
 // readOnlyExtraWriteRoots is the write set a read-only call may still use: the
-// structured write grants, a coding plan review's scratch and worktree
-// directories, and - in plan mode - OS temp scratch. The caller turns them into
-// extraBinds and promoteReadOnlyWriteScope makes them the whole policy, so none
-// of them may name the project.
-//
-// The review roots are also resolved by the shell caller on its own, for the
-// readable-path merge and the TMPDIR override that are not part of the write
-// set; this helper is the write set both tools read.
+// structured write grants a read-only worker was given. The caller turns them
+// into extraBinds and promoteReadOnlyWriteScope makes them the whole policy, so
+// none of them may name the project.
 func readOnlyExtraWriteRoots(ctx context.Context, st *State, snap safety.Snapshot, cwd string) []string {
-	paths := make([]string, 0, len(snap.FileSystemGrants)+2)
+	paths := make([]string, 0, len(snap.FileSystemGrants))
 	for _, grant := range snap.FileSystemGrants {
 		if grant.Entry.Access != safety.FileSystemAccessWrite {
 			continue
@@ -1811,43 +1759,17 @@ func readOnlyExtraWriteRoots(ctx context.Context, st *State, snap safety.Snapsho
 			paths = append(paths, path)
 		}
 	}
-	paths = append(paths, ReviewWriteScopeFromContext(ctx).shellWritableRoots()...)
-	paths = append(paths, planModeScratchWrites(ctx, st)...)
 	return paths
 }
 
-// scratchRootsOutsideState drops every scratch root that equals or contains one
-// of the state's roots, in the same symlink-resolving terms GuardWrite judges a
-// target with.
-func scratchRootsOutsideState(st *State, roots []string) []string {
-	if st == nil {
-		return roots
-	}
-	allowed := st.AllowedRoots()
-	kept := make([]string, 0, len(roots))
-	for _, root := range roots {
-		blocked := false
-		for _, allowedRoot := range allowed {
-			if PathWithinRoot(allowedRoot, root) {
-				blocked = true
-				break
-			}
-		}
-		if !blocked {
-			kept = append(kept, root)
-		}
-	}
-	return kept
-}
-
-// callSandboxProfile is the profile one tool call runs under: the plan-mode and
-// read-only-worker downgrade first, then the configuration's own profile when
-// nothing downgraded it.
+// callSandboxProfile is the profile one tool call runs under: the read-only
+// worker's downgrade first, then the configuration's own profile when nothing
+// downgraded it.
 //
 // It is extracted from the shell tool because `process` is a second way to run a
-// command, and reading ProfileForConfig directly there meant a plan-mode session
-// could write the project through a background start (plan 388). One seam, so a
-// future profile rule changes in one place.
+// command, and reading ProfileForConfig directly there meant one caller's
+// boundary could disagree with the other's. One seam, so a future profile rule
+// changes in one place.
 func callSandboxProfile(ctx context.Context, cfg *appcfg.Root) safety.Profile {
 	profile, profileElevation := shellSandboxProfile(ctx)
 	if profile == safety.ProfileWorkspaceWrite && !profileElevation && cfg != nil {
@@ -1881,103 +1803,6 @@ func promoteReadOnlyWriteScope(req *sandboxedShellRequest, extraBinds, allowRead
 	// that: what the promotion buys is the write exception, not the loss of the
 	// project it was granted in service of.
 	return MergeAllowedRootPaths(allowRead, []string{req.cwd})
-}
-
-// PlanModeShellGateDecision is what the plan-mode shell gate does with one
-// command: run it, refuse it, or ask the operator.
-type PlanModeShellGateDecision int
-
-const (
-	// PlanModeShellAllow runs the command without asking.
-	PlanModeShellAllow PlanModeShellGateDecision = iota
-	// PlanModeShellRefuse refuses the command outright. Only a command proven to
-	// write reaches this, and it matches what GuardWrite already does for the
-	// file tools.
-	PlanModeShellRefuse
-	// PlanModeShellAsk forces an approval for the command, because nothing about
-	// it says whether it writes and the operator is the one who can decide.
-	PlanModeShellAsk
-)
-
-// planModeShellGate decides what plan mode does with one shell command.
-//
-// The gate exists for the one configuration where the OS sandbox is not applied
-// at all: danger-full-access runs every command on the host, so the read-only
-// profile above is advisory and a mutating command would edit the project while
-// the session is still planning. The file tools already refuse such writes there
-// (GuardWrite is process-level, not sandbox-level), so refusing here is what
-// makes plan mode mean the same thing for both. Everywhere else the sandbox is
-// the enforcement and this is a no-op, so ordinary plan-mode exploration keeps
-// running unprompted.
-//
-// The three answers follow from what the classifier can prove, not from what it
-// recognises: a command that cannot be shown to be read-only is a question for
-// the user, and only a proven write is refused. Refusing the unproven ones was
-// what made every command outside a whitelist a flat denial, and it asked the
-// classifier a question it does not answer - "is this harmless?" - to make a
-// decision that needed "does this write?".
-//
-// An approval for this exact call is still an escape hatch: the user
-// deliberately allowing one command is a decision the runtime should honor. That
-// is also why PlanModeShellAsk exists - it is the tier whose answer can only
-// come from them.
-//
-// A write the classifier proves is still not a refusal when it lands in OS temp
-// scratch: downloading, unpacking and inspecting an archive is investigation,
-// not implementation, and plan mode was charging the agent a refusal for it
-// (owner ruling 2026-11-26). cmd and cwd are what the scratch proof reads, and
-// its four states are the gate's three answers: every write placed inside the
-// regions is Allow, nothing proven to write is Ask, and a write proven outside
-// them - or one whose target nothing can read - is Refuse. The verdict answers
-// for the whole line, including the write a redirect places and the reader
-// beside it that only asks.
-func planModeShellGate(ctx context.Context, dangerFullAccess bool, mutation safety.ShellMutation, cmd, cwd string) PlanModeShellGateDecision {
-	if mutation == safety.ShellMutationReadOnly {
-		return PlanModeShellAllow
-	}
-	if !strings.EqualFold(strings.TrimSpace(ModeFromContext(ctx)), string(state.ModePlan)) {
-		return PlanModeShellAllow
-	}
-	if !dangerFullAccess {
-		return PlanModeShellAllow
-	}
-	if ApprovedActionIDFromContext(ctx) != "" {
-		return PlanModeShellAllow
-	}
-	// The scratch proof answers for the whole line, one state per behaviour.
-	// Its answer is the gate's: a line whose writes it placed is not a project
-	// write at all, whatever the tier's floor says about the structure around
-	// them.
-	switch safety.ShellScratchWriteVerdict(cmd, safety.ShellScratchRoots(), cwd) {
-	case safety.ShellScratchWritesClean:
-		return PlanModeShellAllow
-	case safety.ShellScratchWritesUnread:
-		return PlanModeShellAsk
-	default: // Outside, Unplaceable
-		return PlanModeShellRefuse
-	}
-}
-
-// PlanModeShellGateForCommand is planModeShellGate for callers that hold only
-// the configuration, not the tool state: the approval boundary has to know which
-// way plan mode will answer a command *before* it raises an approval of its own.
-//
-// Without it the boundary asks about any command the sandbox will not contain,
-// and its approval arrives ahead of the gate: a command plan mode provably
-// refuses is offered to the user as something they may allow, and one plan mode
-// wants to question is asked without the sentence that explains why. The gate is
-// the plan-mode authority, so it has to answer first. The allowed roots do not
-// matter here - they can only turn a read-only verdict into doubt, and both the
-// other verdicts take the same path.
-//
-// The scratch proof runs here with no working directory, because this caller has
-// none: a command that names its scratch target outright (or cd's into it)
-// answers Clean, while one that would write relatively cannot place its target
-// and answers outside the regions. Both answers agree with the tool's own: it
-// defers to the shell tool for anything that is not Allow, and the shell tool
-// knows the directory.
-func PlanModeShellGateForCommand(ctx context.Context, dangerFullAccess bool, cmd string) PlanModeShellGateDecision {
-	return planModeShellGate(ctx, dangerFullAccess, safety.ClassifyShellCommand(cmd, nil, ""), cmd, "")
 }
 
 // sandboxAdditionalDirs is what the sandbox may write besides its cwd, its

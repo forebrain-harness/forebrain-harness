@@ -258,11 +258,12 @@ func TestCodingRulesReachEveryCodingRole(t *testing.T) {
 }
 
 // TestPlanReviewerWriteWordingFollowsProjectType keeps each reviewer's prompt
-// true to what its run may do: the office and batch reviewer is read-only and
-// says so, the coding reviewer may write what reproduces a plan's claims and
-// is never told it cannot, and both share every other sentence.
+// true to what its run may do: the office and batch reviewer gets no
+// reproduction workspace and is told to never edit files, the coding reviewer may
+// write what reproduces a plan's claims and is never told it cannot, and both
+// share every other sentence.
 func TestPlanReviewerWriteWordingFollowsProjectType(t *testing.T) {
-	for _, sentence := range []string{"same read-only investigation tools", "never edit files and never try to approve or reject the plan yourself"} {
+	for _, sentence := range []string{"same investigation tools", "never edit files and never try to approve or reject the plan yourself"} {
 		if !strings.Contains(planReviewerDefinitionPrompt, sentence) {
 			t.Errorf("office/batch reviewer lost %q", sentence)
 		}
@@ -280,7 +281,7 @@ func TestPlanReviewerWriteWordingFollowsProjectType(t *testing.T) {
 		"scratch":             "Anything in the scratch directory the task names.",
 		"worktree is free":    "a worktree you create in the worktree directory the task names, where any file may change",
 		"uncommitted changes": "carry over the uncommitted changes the problem depends on",
-		"read-only shell":     "The shell sees the project read-only",
+		"ungated shell":       "Neither shell nor the file tools are gated",
 		"no commits":          "Do not commit, push or switch branches.",
 		"inventory":           "end your report with a list of it: each path, what it shows, the command that runs it and the output you observed",
 	} {

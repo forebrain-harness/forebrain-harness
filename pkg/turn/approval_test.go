@@ -638,14 +638,14 @@ func TestApprovalServiceDeclineDeniesAnyAction(t *testing.T) {
 	require.True(t, retry.Idempotent)
 }
 
-// A plan-mode shell approval is a question, and the sentence the shell tool put
-// on the payload is what the surface shows for it: the shell path of every
-// approval overlay renders Reason, so the justification has to survive the trip
-// from the pending action's payload into the request.
-func TestShellApprovalNarrativeCarriesThePlanModeJustification(t *testing.T) {
+// A shell approval is a question, and the sentence the shell tool put on the
+// payload is what the surface shows for it: the shell path of every approval
+// overlay renders Reason, so the justification has to survive the trip from the
+// pending action's payload into the request.
+func TestShellApprovalNarrativeCarriesItsJustification(t *testing.T) {
 	t.Parallel()
 
-	justification := "Plan mode is active: this command could not be proven read-only, so it will run only if you allow it."
+	justification := "The sandbox denied this command; it runs outside the sandbox only if you allow it."
 	runs := &fakeApprovalRuns{
 		waitingSession: "s1",
 		runID:          "run-1",
@@ -653,7 +653,7 @@ func TestShellApprovalNarrativeCarriesThePlanModeJustification(t *testing.T) {
 			RunID:         "run-1",
 			ActionID:      "act-1",
 			ToolName:      "shell",
-			ToolInputJSON: `{"command":"python3 script.py","force_tool_approval":true,"approval_reason":"plan_mode_unproven_command","justification":` + strconv.Quote(justification) + `}`,
+			ToolInputJSON: `{"command":"python3 script.py","force_tool_approval":true,"approval_reason":"sandbox_denied","justification":` + strconv.Quote(justification) + `}`,
 		},
 	}
 	gate := &PendingApprovalGate{
@@ -668,7 +668,7 @@ func TestShellApprovalNarrativeCarriesThePlanModeJustification(t *testing.T) {
 		t.Fatal("Pending = nil, want the parked approval")
 	}
 	if req.Reason != justification {
-		t.Fatalf("Reason = %q, want the plan-mode justification", req.Reason)
+		t.Fatalf("Reason = %q, want the shell justification", req.Reason)
 	}
 	if req.ToolInputJSON == "" {
 		t.Fatal("the overlay needs the payload to render the approval")

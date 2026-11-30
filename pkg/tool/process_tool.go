@@ -346,10 +346,10 @@ func processStart(ctx context.Context, st *State, rt *AgentToolRuntime, in *Proc
 		workDir = wd
 	}
 	// The command is contained exactly like a shell command: the same config, the
-	// same manager, and - since plan mode - the same per-call profile. Reading
-	// the config profile directly here meant a background start could write the
-	// project while the identical shell call was refused (plan 388). A background
-	// server is not a reason to weaken containment.
+	// same manager, and the same per-call profile. Reading the config profile
+	// directly here meant a background start could carry a different boundary
+	// than the identical shell call (plan 388). A background server is not a
+	// reason to weaken containment.
 	cfg := sessionConfig(ctx, st, rt)
 	profile := callSandboxProfile(ctx, cfg)
 	snap := permissionSnapshotForRun(permissionSnapshotForContext(ctx, st, rt), RunIDFromContext(ctx))
@@ -357,41 +357,6 @@ func processStart(ctx context.Context, st *State, rt *AgentToolRuntime, in *Proc
 	defer manager.Close()
 	runtimeCfg := manager.UpdateConfig(cfg, shellToolSettingsSources(rt, cfg), snap, workDir, workDir, os.TempDir(), sandboxAdditionalDirs(ctx, st))
 	env := append(planModeShellEnv(ctx, rt), agentRuntimeEnv(rt)...)
-	// Plan mode judges the command before the start reserves anything: a refusal
-	// leaves no id, no log and no ledger record to reap, and an unproven command
-	// is the operator's question to answer - the same three answers shell gives,
-	// because this tool runs the same kind of command (plan 388).
-	mutation := safety.ClassifyShellCommand(command, shellAllowedRoots(ctx, st, rt), workDir)
-	switch planModeShellGate(ctx, cfg != nil && cfg.DangerFullAccessEnabled(), mutation, command, workDir) {
-	case PlanModeShellRefuse:
-		err := fmt.Errorf("plan mode: %q modifies files; call exit_plan_mode first", strings.TrimSpace(command))
-		CaptureToolError(ctx, err)
-		return "", err
-	case PlanModeShellAsk:
-		if hook := st.ActionHook(); hook != nil {
-			payload := map[string]any{
-				"action":          "start",
-				"command":         command,
-				"work_dir":        workDir,
-				"sandbox_profile": string(profile),
-			}
-			markPlanModeApproval(payload)
-			actionID, ok, hookErr := hook(ctx, "process", payload)
-			if hookErr != nil {
-				return "", hookErr
-			}
-			if ok && strings.TrimSpace(actionID) != "" {
-				CaptureToolRequiresAction(ctx, actionID, "process", appendToolExecutionMetadata(ctx, st, map[string]any{
-					"requires_action": true,
-					"sandbox_profile": string(profile),
-				}, rt, safety.ToolKindShell))
-				return "", &RequiresActionError{
-					RunID: RunIDFromContext(ctx), AgentID: HookAgentIDFromContext(ctx), SubagentType: SubagentTypeFromContext(ctx),
-					ActionID: actionID, ActionKind: "process", ToolName: "process", ToolInput: payload,
-				}
-			}
-		}
-	}
 	dir := processStateDir(st.stateRootForProcess())
 	registry := st.processRegistryFor()
 	id, logFile, logPath, err := registry.reserve(dir)

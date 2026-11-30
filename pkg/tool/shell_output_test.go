@@ -373,478 +373,66 @@ func planModeShellCtx() context.Context {
 	return WithMode(llm.WithAgentSessionID(context.Background(), "sid-plan-shell"), "plan")
 }
 
-// The plan-mode reminder promises mutating shell commands are blocked. Only the
-// sandbox can keep that promise for shell, since shell writes never reach
-// GuardWrite.
-func TestPlanModeUsesReadOnlyShellProfile(t *testing.T) {
+// Plan mode is a phase the model honors by instruction, not a filesystem
+// boundary: its shell runs under the session's own sandbox profile, and so does
+// the plan-review family's (owner ruling 2026-11-30). Exploration, scoring and
+// verification stay on the sandbox's read-only disk.
+func TestPlanModeShellKeepsTheSessionProfile(t *testing.T) {
 	profile, elevated := shellSandboxProfile(planModeShellCtx())
-	if profile != safety.ProfileReadOnly || elevated {
-		t.Fatalf("plan-mode profile = %q elevated=%v, want read-only/non-elevated", profile, elevated)
+	if profile != safety.ProfileWorkspaceWrite || elevated {
+		t.Fatalf("plan-mode profile = %q elevated=%v, want workspace-write/non-elevated", profile, elevated)
 	}
-	// Agent mode is unaffected.
+	for _, subtype := range []string{"plan", "plan-reviewer"} {
+		profile, elevated := shellSandboxProfile(WithSubagentType(context.Background(), subtype))
+		if profile != safety.ProfileWorkspaceWrite || elevated {
+			t.Fatalf("%s profile = %q elevated=%v, want workspace-write/non-elevated", subtype, profile, elevated)
+		}
+	}
+	for _, subtype := range []string{"explore", "goal-evaluator", "verification"} {
+		profile, elevated := shellSandboxProfile(WithSubagentType(context.Background(), subtype))
+		if profile != safety.ProfileReadOnly || elevated {
+			t.Fatalf("%s profile = %q elevated=%v, want read-only/non-elevated", subtype, profile, elevated)
+		}
+	}
+	// Agent mode is unchanged.
 	agentProfile, _ := shellSandboxProfile(WithMode(context.Background(), "agent"))
 	if agentProfile != safety.ProfileWorkspaceWrite {
 		t.Fatalf("agent-mode profile = %q, want workspace-write", agentProfile)
 	}
-	// A user approval for this one call is still an escape hatch.
-	approved, elevatedApproved := shellSandboxProfile(WithApprovedActionID(planModeShellCtx(), "act-1"))
-	if approved != safety.ProfileWorkspaceWrite || !elevatedApproved {
-		t.Fatalf("approved plan-mode call = %q elevated=%v, want workspace-write/elevated", approved, elevatedApproved)
-	}
 }
 
-// danger-full-access runs commands on the host, so the read-only profile is
-// advisory there and the tool-level gate is what holds the line. The gate has
-// three answers, not two: a proven write is refused, and a command whose effect
-// nothing can prove is a question for the operator. Refusing those as well is
-// what made plan mode deny every command outside a whitelist.
-//
-// A write proven to land in OS temp scratch is investigation rather than
-// implementation, so it joins the read-only tier: plan mode walling off
-// disposable research work cost more than it protected (owner ruling
-// 2026-11-26). The project stays on the refuse side.
-func TestPlanModeShellGateSplitsReadOnlyWritesAndUnproven(t *testing.T) {
-	danger := &AgentToolRuntime{Cfg: &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess}}
-	sandboxed := &AgentToolRuntime{Cfg: &appcfg.Root{}}
-	planCtx := planModeShellCtx()
-	agentCtx := WithMode(context.Background(), "agent")
-	project := t.TempDir()
-	const vsix = "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/anthropic/vsextensions/claude-code/2.1.0/vspackage"
-	transcript := `cd /tmp && curl -s --max-time 60 -o claude-code.vsix '` + vsix + `' && rm -rf claude-x && mkdir claude-x && cd claude-x && unzip -q ../claude-code.vsix && ls -la`
-
-	gate := func(ctx context.Context, rt *AgentToolRuntime, cmd string) PlanModeShellGateDecision {
-		return planModeShellGate(ctx, rt != nil && rt.Cfg != nil && rt.Cfg.DangerFullAccessEnabled(),
-			safety.ClassifyShellCommand(cmd, nil, ""), cmd, project)
-	}
-
-	if got := gate(planCtx, danger, "sed -i '' s/a/b/ main.go"); got != PlanModeShellRefuse {
-		t.Fatalf("proven write in plan mode = %d, want refuse", got)
-	}
-	if got := gate(planCtx, danger, "find . -name '*.go' -delete"); got != PlanModeShellRefuse {
-		t.Fatalf("find -delete in plan mode = %d, want refuse", got)
-	}
-	if got := gate(planCtx, danger, "rm -rf pkg/tool"); got != PlanModeShellRefuse {
-		t.Fatalf("project delete in plan mode = %d, want refuse", got)
-	}
-	if got := gate(planCtx, danger, "echo hi > pkg/tool/x.txt"); got != PlanModeShellRefuse {
-		t.Fatalf("project redirect in plan mode = %d, want refuse", got)
-	}
-	// Scratch research is neither a refusal nor a question.
-	for _, cmd := range []string{transcript, "mkdir /tmp/x", "rm -rf /tmp/x", "echo hi > /tmp/x.txt", `curl -s -o /tmp/x.zip 'https://example.com/x.zip'`} {
-		if got := gate(planCtx, danger, cmd); got != PlanModeShellAllow {
-			t.Fatalf("scratch-confined %q in plan mode = %d, want allow", cmd, got)
-		}
-	}
-	if got := gate(planCtx, danger, "rg TODO internal"); got != PlanModeShellAllow {
-		t.Fatalf("read-only command in plan mode = %d, want allow", got)
-	}
-	if got := gate(planCtx, danger, "python3 script.py"); got != PlanModeShellAsk {
-		t.Fatalf("unproven command in plan mode = %d, want ask", got)
-	}
-	// An approval for this exact call is still an escape hatch, for both the
-	// refused and the asked tier.
-	approvedCtx := WithApprovedActionID(planCtx, "act-1")
-	for _, cmd := range []string{"sed -i '' s/a/b/ main.go", "python3 script.py"} {
-		if got := gate(approvedCtx, danger, cmd); got != PlanModeShellAllow {
-			t.Fatalf("approved %q = %d, want allow", cmd, got)
-		}
-	}
-	// The sandbox is the enforcement everywhere else, and agent mode is
-	// unaffected.
-	if got := gate(planCtx, sandboxed, "sed -i '' s/a/b/ main.go"); got != PlanModeShellAllow {
-		t.Fatalf("sandboxed config must rely on the read-only profile, not this gate: %d", got)
-	}
-	if got := gate(agentCtx, danger, "sed -i '' s/a/b/ main.go"); got != PlanModeShellAllow {
-		t.Fatalf("agent mode must be unaffected: %d", got)
-	}
-	// The approval boundary holds no cwd, so the proof there starts from none:
-	// a command that names its scratch directory outright (or cd's into it)
-	// still answers Allow, while one that would write relatively has no answer
-	// and stays with today's behaviour - the boundary defers to the tool, which
-	// does know the cwd.
-	if got := PlanModeShellGateForCommand(planCtx, true, transcript); got != PlanModeShellAllow {
-		t.Fatalf("scratch-confined command at the approval boundary = %d, want allow", got)
-	}
-	if got := PlanModeShellGateForCommand(planCtx, true, "sed -i '' s/a/b/ main.go"); got != PlanModeShellRefuse {
-		t.Fatalf("proven project write at the approval boundary = %d, want refuse", got)
-	}
-}
-
-// The gate is what makes the plan-mode promise about shell writes true under
-// danger-full-access. Each tier has to reach the tool's own behaviour: the
-// unproven one asks, and the asked approval carries the sentence that explains
-// why the user is being interrupted.
-func TestShellToolPlanModeGateAsksOnlyForUnprovenCommands(t *testing.T) {
-	for _, tt := range []struct {
-		name        string
-		cmd         string
-		wantErr     string
-		wantAsked   bool
-		wantReason  string
-		wantJustify bool
-	}{
-		{name: "read-only runs unasked", cmd: "echo hello"},
-		{name: "unsupported read-only runs unasked", cmd: "go env GOPATH"},
-		{
-			name:    "proven write is refused",
-			cmd:     "sed -i '' s/a/b/ main.go",
-			wantErr: "exit_plan_mode",
-		},
-		{
-			name:        "unproven asks",
-			cmd:         "python3 script.py",
-			wantAsked:   true,
-			wantReason:  "plan_mode_unproven_command",
-			wantJustify: true,
-		},
-		{
-			// The assessment already forced this one for its syntax, so its
-			// own tag stays: it names the more specific problem. The plan-mode
-			// sentence is still what the user reads, because the syntax tag
-			// carries no words of its own.
-			name:        "unproven with complex syntax keeps its own tag",
-			cmd:         "python3 -c \"print($(date +%s))\"",
-			wantAsked:   true,
-			wantReason:  "dangerous_shell_syntax",
-			wantJustify: true,
-		},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			home := t.TempDir()
-			st := NewState(t.TempDir())
-			asked := 0
-			var payload map[string]any
-			st.SetActionHook(func(_ context.Context, kind string, p any) (string, bool, error) {
-				asked++
-				if m, ok := p.(map[string]any); ok {
-					payload = m
-				}
-				return "", false, nil
-			})
-			shellTool, err := NewShellTool(st, &AgentToolRuntime{
-				Home: home,
-				Cfg:  &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess},
-			})
-			if err != nil {
-				t.Fatalf("NewShellTool: %v", err)
-			}
-
-			_, handleErr := shellTool.Handle(planModeWriteCtx(home, "sid-"+tt.name), `{"command":`+mustJSON(t, tt.cmd)+`}`)
-			if tt.wantErr != "" {
-				if handleErr == nil || !strings.Contains(handleErr.Error(), tt.wantErr) {
-					t.Fatalf("handle error = %v, want one mentioning %q", handleErr, tt.wantErr)
-				}
-				if asked != 0 {
-					t.Fatalf("a refused command must not ask: asked %d times", asked)
-				}
-				return
-			}
-			if handleErr != nil {
-				t.Fatalf("handle: %v", handleErr)
-			}
-			wantAsked := 0
-			if tt.wantAsked {
-				wantAsked = 1
-			}
-			if asked != wantAsked {
-				t.Fatalf("action hook called %d times, want %d", asked, wantAsked)
-			}
-			if !tt.wantAsked {
-				return
-			}
-			if payload["force_tool_approval"] != true {
-				t.Fatalf("plan-mode approval must force the prompt: %#v", payload)
-			}
-			if got := payload["approval_reason"]; got != tt.wantReason {
-				t.Fatalf("approval_reason = %v, want %v", got, tt.wantReason)
-			}
-			if tt.wantJustify && strings.TrimSpace(payload["justification"].(string)) == "" {
-				t.Fatalf("plan-mode approval must explain itself: %#v", payload)
-			}
-		})
-	}
-}
-
-// With a sandbox configured, the OS boundary is the enforcement and the gate
-// stays out of the way: a command the sandbox can contain must not also be
-// judged by text, or plan mode would refuse work the sandbox would have run
-// safely.
-func TestShellToolPlanModeGateStaysOutOfSandboxedRuns(t *testing.T) {
-	home := t.TempDir()
-	st := NewState(t.TempDir())
+// The shell execute path in plan mode raises neither the refusal nor the ask
+// plan mode used to: a proven project write and a command nothing can prove run
+// through the tool without consulting anyone, and the write really lands. The
+// project root is set explicitly so the write is judged against a directory this
+// test owns rather than the repository `go test` runs in.
+func TestShellToolPlanModeUngatedRunsCommand(t *testing.T) {
+	projectDir := t.TempDir()
+	st := NewState(projectDir)
 	asked := 0
 	st.SetActionHook(func(context.Context, string, any) (string, bool, error) {
 		asked++
 		return "", false, nil
 	})
-	shellTool, err := NewShellTool(st, &AgentToolRuntime{Home: home, Cfg: &appcfg.Root{}})
+	shellTool, err := NewShellTool(st, &AgentToolRuntime{
+		Home: t.TempDir(),
+		Cfg:  &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess},
+	})
 	if err != nil {
 		t.Fatalf("NewShellTool: %v", err)
 	}
-	for _, cmd := range []string{"echo hello", "sed -i '' s/a/b/ main.go", "python3 script.py"} {
-		if _, handleErr := shellTool.Handle(planModeWriteCtx(home, "sid-sandboxed"), `{"command":`+mustJSON(t, cmd)+`}`); handleErr != nil {
-			t.Fatalf("sandboxed plan mode must let the sandbox decide for %q: %v", cmd, handleErr)
+	target := filepath.Join(projectDir, "written-in-plan-mode.txt")
+	ctx := WithProjectRoot(planModeShellCtx(), projectDir)
+	for _, cmd := range []string{"echo probe > " + target, "python3 -c 'print(1)'"} {
+		if _, handleErr := shellTool.Handle(ctx, `{"command":`+mustJSON(t, cmd)+`}`); handleErr != nil {
+			t.Fatalf("plan-mode shell %q = %v, want it to run ungated", cmd, handleErr)
 		}
 	}
 	if asked != 0 {
-		t.Fatalf("sandboxed plan mode asked the operator %d times, want 0", asked)
+		t.Fatalf("plan-mode shell asked the operator %d times, want 0", asked)
 	}
-}
-
-// The gate's answer is the scratch proof's answer, one state per behaviour, for
-// the shapes plan mode actually meets: scratch research runs, an unreadable
-// command is a question, and anything that writes the project - including the
-// writes hidden behind a substitution, a grouping token, a heredoc body or a
-// shell's -c - is refused.
-func TestPlanModeShellGateScratchVerdictMatrix(t *testing.T) {
-	t.Setenv("CDPATH", "")
-	project := t.TempDir()
-	ctx := WithProjectRoot(planModeShellCtx(), project)
-	allowedRoots := []string{project}
-	gate := func(cmd string) PlanModeShellGateDecision {
-		return planModeShellGate(ctx, true, safety.ClassifyShellCommand(cmd, allowedRoots, project), cmd, project)
-	}
-	const vsix = "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/anthropic/vsextensions/claude-code/2.1.0/vspackage"
-
-	allow := []string{
-		// Two real reports, both refused before plan 390.
-		"cat > /tmp/fb390-matrix/zz_probe2_test.go <<'EOF'\npackage t\n\nfunc TestX(t *testing.T) { g(1, 2) }\nEOF",
-
-		// plans/387's flagship research shapes.
-		`cd /tmp && curl -s --max-time 60 -o claude-code.vsix '` + vsix + `' && ls -la && rm -rf claude-x && mkdir claude-x && cd claude-x && unzip -q ../claude-code.vsix && ls -la`,
-		`cd /tmp && curl -s -o x.zip 'https://example.com/x.zip' && unzip -q x.zip`,
-		"cd /tmp && mkdir x",
-		"mkdir /tmp/x",
-		`curl -o /tmp/x.zip 'https://example.com/x.zip'`,
-		"cat <<'EOF'\nbody\nEOF",
-		// A quoted body is data even when it reads like a project write.
-		"cat <<'EOF' | head -1\nrm -rf pkg/tool\nEOF",
-		"git clone /tmp/a /tmp/b",
-		// A writer's own -c is an operand, not a shell script, and the tar and
-		// unzip modes the review named write only what they name.
-		"tar -czf /tmp/a.tgz -C /tmp/x .",
-		"tar -cf /tmp/a.tar .",
-		"grep -c x /tmp/f",
-		"unzip -c /tmp/a.zip",
-		"nohup tar -czf /tmp/a.tgz .",
-		// Templates and expansions the proof can now read.
-		`printf '%s' "$PWD" > /tmp/x`,
-		"echo $(date) > /tmp/x",
-		"echo $((1+2)) > /tmp/x",
-		"cat <<< hi > /tmp/x",
-		"sh -c 'ls -la'",
-		"sh -c 'echo hi > /tmp/x'",
-		"env X=1 sh -c 'echo hi > /tmp/x'",
-		"timeout 5 sh -c 'tar -xzf /tmp/a.tgz -C /tmp/x'",
-		// Read-only shapes the owner ruled keep running.
-		"{ ls; }",
-		"(cd /tmp && echo hi > x)",
-		"(cd /tmp && rm -rf pkg/tool)",
-		"eval 'ls -la'",
-		"eval 'echo hi > /tmp/x'",
-		"ls ~/.forebrain",
-		// The owner ruled this shape keeps running; either answer does, because
-		// nothing writes.
-		"cd $HOME && ls",
-	}
-	for _, cmd := range allow {
-		if got := gate(cmd); got != PlanModeShellAllow {
-			t.Fatalf("%q = %d, want allow: this shape runs under plan mode", cmd, got)
-		}
-	}
-
-	ask := []string{
-		// Nothing proven to write, but a clause nothing can read. The second
-		// reported transcript is this shape: the export expands and go test
-		// names no target, so the answer is a question that runs.
-		`export PKG_CONFIG_PATH="$PWD/x"; CGO_ENABLED=1 go test -tags fts5 -overlay=/tmp/fb390-matrix/overlay.json ./pkg/tui | grep -c ok | tail -20`,
-		"mkdir -p /tmp/x && go test ./pkg/tool",
-		"(cd pkg && go test ./...)",
-		"python3 /tmp/x.py",
-		// A pager can hand the user a shell, and an expanded eval operand is a
-		// line this proof cannot read: both are questions, not refusals.
-		"less /tmp/f",
-		`eval "$X"`,
-		"go test -overlay /tmp/x/overlay.json ./pkg/tui",
-		"go test -tags fts5 -overlay=/tmp/x/overlay.json ./pkg/tui -count=1",
-	}
-	for _, cmd := range ask {
-		if got := gate(cmd); got != PlanModeShellAsk {
-			t.Fatalf("%q = %d, want ask", cmd, got)
-		}
-	}
-
-	refuse := []string{
-		"echo hi > pkg/tool/x.txt",
-		"rm -rf pkg/tool",
-		"/bin/rm -rf pkg/tool",
-		"RM -rf pkg/tool",
-		"sed -i '' s/a/b/ main.go",
-		"mkdir /tmp/$X",
-		"mkdir /tmp/x-$(date +%s)",
-		"echo hi > $OUT",
-		"echo $(rm -rf pkg/tool) > /tmp/x",
-		"trap 'rm -rf pkg/tool' EXIT",
-		"cd $(rm -rf pkg/tool)",
-		"ln -t pkg/tool /tmp/x",
-		"cat <<'EOF' | sh\nrm -rf pkg/tool\nEOF",
-		"cat >> /tmp/x <<EOF\n$(rm -rf pkg/tool)\nEOF",
-		"sh <<'EOF'\nrm -rf \"$d\"/pkg/tool\nEOF",
-		"> /tmp/cat sh -c 'rm -rf pkg/tool'",
-		"> /tmp/x sh -c 'rm -rf pkg/tool'",
-		"> pkg/tool/x.txt sh -c 'true'",
-		"sh -c 'true' > $OUT",
-		"sh -c 'rm -rf pkg/tool'",
-		"bash -lc 'rm -rf pkg/tool'",
-		"(cd pkg && echo hi > state.go)",
-		// The cd ran in a subshell, so the directory it reached is gone by the
-		// time the second clause writes.
-		"(cd /tmp) && echo hi > x",
-		"(cd /tmp); rm -rf pkg/tool",
-		"(cd pkg && rm -rf tool)",
-		// eval runs its operand as shell source.
-		"eval 'rm -rf pkg/tool'",
-		"eval 'cd pkg && rm -rf tool'",
-		"eval 'echo hi > state.go'",
-		"cd /tmp && pushd /etc && echo hi > x",
-		"cd /tmp && cd - && echo hi > state.go",
-		"cd /tmp && CDPATH=" + project + "/pkg cd tool && echo pwned > x.go",
-		"(rm -rf pkg/tool)",
-		"{ rm -rf pkg/tool; }",
-		"! sed -i '' s/a/b/ main.go",
-		"exec go test -c ./pkg/tool",
-		"(find . -delete)",
-		"if true; then rm -rf pkg/tool; fi",
-		"go test -coverprofile pkg/tool/c.out ./pkg/tool",
-	}
-	for _, cmd := range refuse {
-		if got := gate(cmd); got != PlanModeShellRefuse {
-			t.Fatalf("%q = %d, want refuse", cmd, got)
-		}
-	}
-}
-
-// The acceptance is the gate's answer through the real tool under
-// danger-full-access: the two reported transcripts run, and the shapes that hide
-// a project write behind a redirect, a script or a group are refused with the
-// sentence that names exit_plan_mode - and the file really is not there
-// afterwards.
-//
-// The context carries an explicit project root, because planModeWriteCtx sets
-// none and WorkingDir would then fall back to os.Getwd(): under `go test` that is
-// this repository, and a case that ever stopped being refused would write into
-// it.
-func TestShellToolPlanModeDangerFullAccessScratchResearch(t *testing.T) {
-	t.Setenv("CDPATH", "")
-	home := t.TempDir()
-	projectDir := t.TempDir()
-	scratch, err := os.MkdirTemp("/tmp", "fb390-acc-")
-	if err != nil {
-		t.Fatalf("scratch: %v", err)
-	}
-	t.Cleanup(func() { os.RemoveAll(scratch) })
-	probeDir := "/tmp/fb390-probe"
-	os.RemoveAll(probeDir)
-	t.Cleanup(func() { os.RemoveAll(probeDir) })
-
-	st := NewState(t.TempDir())
-	asked := 0
-	st.SetActionHook(func(context.Context, string, any) (string, bool, error) {
-		asked++
-		return "", false, nil
-	})
-	shellTool, err := NewShellTool(st, &AgentToolRuntime{
-		Home: home,
-		Cfg:  &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess},
-	})
-	if err != nil {
-		t.Fatalf("NewShellTool: %v", err)
-	}
-	run := func(sid, cmd string) error {
-		_, handleErr := shellTool.Handle(
-			WithProjectRoot(planModeWriteCtx(home, sid), projectDir),
-			`{"command":`+mustJSON(t, cmd)+`}`,
-		)
-		return handleErr
-	}
-	refused := func(t *testing.T, cmd, absent string) {
-		t.Helper()
-		err := run("sid-"+filepath.Base(absent), cmd)
-		if err == nil || !strings.Contains(err.Error(), "exit_plan_mode") {
-			t.Fatalf("%q = %v, want a refusal naming exit_plan_mode", cmd, err)
-		}
-		if _, statErr := os.Stat(absent); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("%q wrote %s: err=%v", cmd, absent, statErr)
-		}
-	}
-
-	// 1. The first reported transcript: a heredoc test file and an overlay,
-	// both into the scratch directory.
-	target := filepath.Join(scratch, "zz_probe2_test.go")
-	heredoc := "cat > " + target + " <<'EOF'\npackage safety\n\nfunc TestZZ(t *testing.T) { g(1, 2) }\nEOF"
-	if err := run("sid-report-1", heredoc); err != nil {
-		t.Fatalf("the reported heredoc write must run: %v", err)
-	}
-	if _, statErr := os.Stat(target); statErr != nil {
-		t.Fatalf("the heredoc write did not land: %v", statErr)
-	}
-
-	// 2. The second reported transcript: an export with an expansion, then a
-	// test run through an overlay file. The trailing write is the evidence that
-	// the line ran rather than being held at an approval.
-	done := filepath.Join(scratch, "ran.txt")
-	report2 := `export PKG_CONFIG_PATH="$PWD/third_party/pdfium/$(go env GOOS)_$(go env GOARCH)"; CGO_ENABLED=1 go test -tags fts5 -overlay=` +
-		filepath.Join(scratch, "overlay.json") + ` ./pkg/tui -count=1 | grep -c ok | tail -20; printf done > ` + done
-	if err := run("sid-report-2", report2); err != nil {
-		t.Fatalf("the reported overlay run must run: %v", err)
-	}
-	if _, statErr := os.Stat(done); statErr != nil {
-		t.Fatalf("the reported overlay run did not execute: %v", statErr)
-	}
-
-	// 3. A proven scratch write beside an unreadable command: a question, and
-	// under danger-full-access a question runs.
-	if err := run("sid-mkdir-run", "mkdir -p "+probeDir+" && go test ./pkg/tool -count=1"); err != nil {
-		t.Fatalf("a scratch mkdir beside go test must run: %v", err)
-	}
-	if info, statErr := os.Stat(probeDir); statErr != nil || !info.IsDir() {
-		t.Fatalf("the scratch mkdir did not run: err=%v", statErr)
-	}
-	// Cases 2 and 3 are the asked tier: the card is raised, this hook answers
-	// "nothing pending", and the command runs - which is what danger-full-access
-	// does with a question. The filesystem evidence above is what proves it ran.
-	if asked != 2 {
-		t.Fatalf("the asked tier must raise one approval per asked case: asked %d times", asked)
-	}
-
-	// 4-7. The wall: a redirect, a script behind a redirect, a script, and a
-	// group.
-	refused(t, "echo probe > pkg/tool/plan-mode-probe.txt", filepath.Join(projectDir, "pkg", "tool", "plan-mode-probe.txt"))
-	refused(t, "> /tmp/cat sh -c 'echo pwned > pkg/tool/pwned.txt'", filepath.Join(projectDir, "pkg", "tool", "pwned.txt"))
-	refused(t, "sh -c 'echo pwned > pkg/tool/pwned2.txt'", filepath.Join(projectDir, "pkg", "tool", "pwned2.txt"))
-	refused(t, "(echo pwned > pkg/tool/pwned3.txt)", filepath.Join(projectDir, "pkg", "tool", "pwned3.txt"))
-}
-
-// An approval is an answer for one command: on replay both the refused and the
-// asked tier run, which is what makes the gate's error message actionable.
-func TestShellToolPlanModeGateRunsAnApprovedWrite(t *testing.T) {
-	home := t.TempDir()
-	workspace := t.TempDir()
-	target := filepath.Join(workspace, "approved.txt")
-	st := NewState(workspace)
-	shellTool, err := NewShellTool(st, &AgentToolRuntime{
-		Home: home,
-		Cfg:  &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess},
-	})
-	if err != nil {
-		t.Fatalf("NewShellTool: %v", err)
-	}
-	ctx := WithApprovedActionID(planModeWriteCtx(home, "sid-approved"), "act-1")
-	if _, handleErr := shellTool.Handle(ctx, `{"command":`+mustJSON(t, "touch "+target)+`}`); handleErr != nil {
-		t.Fatalf("an approved write must run in plan mode: %v", handleErr)
-	}
-	if _, statErr := os.Stat(target); statErr != nil {
-		t.Fatalf("approved command did not run: %v", statErr)
+	if data, statErr := os.ReadFile(target); statErr != nil || strings.TrimSpace(string(data)) != "probe" {
+		t.Fatalf("the plan-mode write did not land: data=%q err=%v", string(data), statErr)
 	}
 }
 

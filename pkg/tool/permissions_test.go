@@ -104,9 +104,9 @@ func TestBuiltinSubagentToolsTier(t *testing.T) {
 	want := map[string]string{
 		"general-purpose": appcfg.SubagentToolsEdit,
 		"explore":         appcfg.SubagentToolsReadOnly,
-		"plan":            appcfg.SubagentToolsReadOnly,
+		"plan":            appcfg.SubagentToolsEdit,
 		"verification":    appcfg.SubagentToolsReadOnly,
-		"plan-reviewer":   appcfg.SubagentToolsReadOnly,
+		"plan-reviewer":   appcfg.SubagentToolsEdit,
 		"goal-evaluator":  appcfg.SubagentToolsReadOnly,
 	}
 	for name, tier := range want {

@@ -2033,10 +2033,12 @@ func prepareSubagentExecutionResolved(baseCtx context.Context, fac Factory, d su
 	// entry is set to plan mode so sessionctx.AgentContextForProject (called by
 	// the subagent bridge) reads plan mode, wires AllowedPlanPath, and
 	// planModeLLM (wrapped on the runner's LLM chain) injects plan reminders.
-	// Typed workers whose own policy already forbids write_file/edit_file
-	// (explore/plan/verification) are exempt — they cannot edit anything
-	// anyway. A write-capable type such as general-purpose is NOT exempt, or
-	// spawning one would be a way to edit the codebase mid-planning.
+	// The typed workers with instructions of their own (explore, verification,
+	// plan, plan-reviewer, goal-evaluator) are exempt: the parent's plan-mode
+	// reminder would contradict what they were dispatched to do, and the plan
+	// family writes files by its own prompt. A write-capable type without such
+	// instructions, such as general-purpose, is NOT exempt, or spawning one
+	// would be a way to edit the codebase mid-planning.
 	//
 	// The entry must be written to the workspace root, the per-agent state root
 	// every reader resolves (Runner.StateRoot / primaryagent.ActiveStateRoot).
@@ -4513,11 +4515,20 @@ func dispatchSubagent(
 	return prep, final.Output, nil
 }
 
-// subagentDispatchBlocksFileWrites answers, for a dispatch, whether the type it
-// names can already not write files: a custom subagent's read-only policy, or a
-// built-in whose static policy forbids both writing tools. Plan-mode
-// inheritance keys off it, and a dispatch has no run context yet to ask.
+// subagentDispatchBlocksFileWrites answers, for a dispatch, whether the child
+// runs in agent mode while the parent session is planning. Plan-mode inheritance
+// keys off it, and a dispatch has no run context yet to ask.
+//
+// The typed workers with instructions of their own come first: explore,
+// verification, the plan type and the plan-review family keep the agent mode
+// their dispatch started in, or the parent's plan-mode reminder would tell them
+// to write plan files instead of doing their own job. A custom subagent's
+// read-only policy, and a built-in whose static policy forbids both writing
+// tools, follow.
 func subagentDispatchBlocksFileWrites(cat SubagentCatalog, subagentType string) bool {
+	if tool.PlanModeInheritanceExemptType(subagentType) {
+		return true
+	}
 	if policy, ok := cat.ToolPolicy(subagentType); ok {
 		return strings.EqualFold(strings.TrimSpace(policy.Mode), appcfg.SubagentToolsReadOnly)
 	}
@@ -5492,11 +5503,12 @@ func (r *Runner) ContinuePlanReviewSubagent(
 	return out, nil
 }
 
-// planReviewWriteScope prepares the write scope a coding conversation's plan
-// reviewer reproduces problems with: new test files in the project, its own
-// scratch directory, and a git worktree under the repository's .worktrees.
-// Office and batch reviews get none and stay read-only. A scope that cannot be
-// prepared is logged and the review runs read-only rather than not at all.
+// planReviewWriteScope prepares the reproduction workspace a coding
+// conversation's plan reviewer works in: its own scratch directory and a git
+// worktree under the repository's .worktrees. Office and batch reviews get none
+// (no scratch brief); they are unconfined and read-only by prompt guidance. A
+// scope that cannot be prepared is logged and the review runs without a scratch
+// brief rather than not at all.
 func (r *Runner) planReviewWriteScope(ctx context.Context) *tool.ReviewWriteScope {
 	if r.ProjectType() != state.ProjectTypeCoding {
 		return nil
@@ -5508,7 +5520,7 @@ func (r *Runner) planReviewWriteScope(ctx context.Context) *tool.ReviewWriteScop
 			return scope
 		}
 	}
-	slog.WarnContext(ctx, "plan review runs read-only: write scope unavailable", "error", err)
+	slog.WarnContext(ctx, "plan review has no scratch brief: write scope unavailable", "error", err)
 	return nil
 }
 
