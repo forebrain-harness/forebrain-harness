@@ -52,6 +52,14 @@ export interface RunEnd {
   readonly planTotal: number;
 }
 
+/** The primary agent's context gauge, as `token_budget_updated` reports it. */
+export interface ContextBudget {
+  readonly percentLeft: number;
+  readonly tokenUsage: number;
+  readonly contextWindow: number;
+  readonly autoCompactThreshold: number;
+}
+
 export interface SessionState {
   readonly runActive: boolean;
   readonly toolsInFlight: number;
@@ -60,6 +68,7 @@ export interface SessionState {
   readonly pending: readonly PendingApproval[]; // by actionId, insertion order
   readonly lastDelivery: { readonly runId: string; readonly files: readonly DeliveredFile[] } | null;
   readonly lastRunEnd: RunEnd | null;
+  readonly contextBudget: ContextBudget | null;
 }
 
 export const EMPTY_SESSION_STATE: SessionState = {
@@ -70,6 +79,7 @@ export const EMPTY_SESSION_STATE: SessionState = {
   pending: [],
   lastDelivery: null,
   lastRunEnd: null,
+  contextBudget: null,
 };
 
 type Json = Record<string, unknown>;
@@ -140,6 +150,21 @@ function reduceRunEvent(state: SessionState, data: Json): SessionState {
       return { ...state, subagents: Math.max(0, state.subagents - 1) };
     case 'plan_updated':
       return { ...state, checklists: withChecklist(state.checklists, checklistOf(asObject(data.payload))) };
+    case 'token_budget_updated': {
+      // The primary agent's gauge; a subagent's budget is that subagent's own,
+      // and this field (like the panel ring) tracks only the primary one.
+      const payload = asObject(data.payload);
+      if (str(payload.agent_id) !== '') return state;
+      return {
+        ...state,
+        contextBudget: {
+          percentLeft: num(payload.percent_left),
+          tokenUsage: num(payload.token_usage),
+          contextWindow: num(payload.context_window),
+          autoCompactThreshold: num(payload.auto_compact_threshold),
+        },
+      };
+    }
     case 'approval_requested':
       // The observer's main path: the same fields a requires_action carries,
       // and the run id off the event.
@@ -253,4 +278,34 @@ function activeTitle(items: readonly PlanItem[]): string {
     if (best === '' || title.length < best.length) best = title;
   }
   return best;
+}
+
+/** The panel ring's warning line, in used percent. */
+const CONTEXT_WARN_PERCENT = 80;
+
+/** The primary agent's gauge read the way the panel ring reads the same event. */
+export interface ContextBudgetView {
+  readonly used: number;
+  readonly budget: ContextBudget;
+}
+
+/**
+ * The primary agent's context as the panel ring reads it: 100 - percent_left,
+ * clamped to 0..100. Null when no budget has arrived.
+ */
+export function contextBudgetView(state: SessionState): ContextBudgetView | null {
+  const budget = state.contextBudget;
+  if (!budget) return null;
+  return { used: Math.max(0, Math.min(100, 100 - budget.percentLeft)), budget };
+}
+
+/**
+ * The status bar's marker for the primary agent's context: the used percent
+ * once it reaches the ring's warning line. Empty below it — the tooltip carries
+ * the numbers, the text only the proximity signal.
+ */
+export function contextBudgetMarker(state: SessionState): string {
+  const view = contextBudgetView(state);
+  if (!view || view.used < CONTEXT_WARN_PERCENT) return '';
+  return `$(pie-chart) ${view.used}%`;
 }

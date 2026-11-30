@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   EMPTY_SESSION_STATE,
   checklistProgress,
+  contextBudgetMarker,
+  contextBudgetView,
   reconcilePending,
   reduceSessionMessage,
   type SessionState,
@@ -269,4 +271,43 @@ test('checklistProgress reads the primary checklist and names its shortest in-pr
     }),
   );
   assert.deepEqual(checklistProgress(state), { done: 1, total: 4, active: 'wl' });
+});
+
+test('a primary budget update lands, a subagent one is ignored, and no field is ever required', () => {
+  const primary = fold(event('token_budget_updated', {
+    payload: { percent_left: 15, token_usage: 850_000, context_window: 1_000_000, auto_compact_threshold: 800_000 },
+  }));
+  assert.deepEqual(primary.contextBudget, {
+    percentLeft: 15,
+    tokenUsage: 850_000,
+    contextWindow: 1_000_000,
+    autoCompactThreshold: 800_000,
+  });
+
+  const sub = reduceSessionMessage(primary, event('token_budget_updated', {
+    payload: { agent_id: 'sub-1', percent_left: 2, token_usage: 980_000 },
+  }));
+  assert.equal(sub, primary, 'a subagent budget does not move the primary field');
+
+  const sparse = fold(event('token_budget_updated', { payload: {} }));
+  assert.deepEqual(sparse.contextBudget, { percentLeft: 0, tokenUsage: 0, contextWindow: 0, autoCompactThreshold: 0 });
+  assert.doesNotThrow(() => reduceSessionMessage(primary, event('token_budget_updated', { payload: { percent_left: 'nope' } })));
+  assert.doesNotThrow(() => reduceSessionMessage(primary, event('token_budget_updated')));
+});
+
+test('the used percent follows the ring, and the marker appears at its warning line', () => {
+  assert.equal(contextBudgetView(EMPTY_SESSION_STATE), null, 'no budget, no percent');
+  assert.equal(contextBudgetMarker(EMPTY_SESSION_STATE), '');
+
+  const below = fold(event('token_budget_updated', { payload: { percent_left: 21 } }));
+  assert.equal(contextBudgetView(below)?.used, 79);
+  assert.equal(contextBudgetMarker(below), '', 'below the line the text stays quiet');
+
+  const at = fold(event('token_budget_updated', { payload: { percent_left: 20 } }));
+  assert.equal(contextBudgetView(at)?.used, 80);
+  assert.equal(contextBudgetMarker(at), '$(pie-chart) 80%');
+
+  const over = fold(event('token_budget_updated', { payload: { percent_left: -5 } }));
+  assert.equal(contextBudgetView(over)?.used, 100, 'a negative reading clamps like the ring');
+  assert.equal(contextBudgetMarker(over), '$(pie-chart) 100%');
 });
