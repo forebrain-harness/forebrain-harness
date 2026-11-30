@@ -23,9 +23,13 @@ interface Artifact {
   readonly name?: string;
 }
 
+export interface HttpBackendLike {
+  getJson<T>(path: string): Promise<T>;
+}
+
 export interface DeliverableDeps {
-  readonly client: () => { getJson<T>(path: string, token: string): Promise<T> };
-  readonly token: () => string;
+  /** The REST surface of this window's app server. */
+  readonly http: () => HttpBackendLike;
   readonly boundSession: () => string | undefined;
   readonly log: (line: string) => void;
 }
@@ -46,18 +50,16 @@ export class Deliverables {
   /** `Forebrain: Open Delivered File`: what the last fifty artifacts of the session say. */
   async openDeliveredFile(): Promise<void> {
     const session = this.deps.boundSession();
-    const token = this.deps.token();
-    if (!session || !token) {
+    if (!session) {
       void vscode.window.showInformationMessage(vscode.l10n.t('Forebrain: open the panel and let it load a conversation first.'));
       return;
     }
     let artifacts: readonly Artifact[];
     try {
       const answer = await this.deps
-        .client()
+        .http()
         .getJson<{ readonly items?: readonly Artifact[] }>(
           `/api/chat/sessions/${encodeURIComponent(session)}/artifacts?limit=50`,
-          token,
         );
       artifacts = answer.items ?? [];
     } catch (err) {

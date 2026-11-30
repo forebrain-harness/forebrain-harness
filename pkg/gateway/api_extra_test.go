@@ -3591,6 +3591,11 @@ func TestChatSessionCreateRequiresProjectOrFolder(t *testing.T) {
 	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "session_directory_missing")
 
+	// The same answer for the folder branch: the chosen folder is gone.
+	rr = create(map[string]any{"title": "missing folder", "folder": gone})
+	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "session_directory_missing")
+
 	// A primary-agent-level workshop task is the one no-project exception.
 	rr = create(map[string]any{"title": "agent workshop", "source": "workshop"})
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())

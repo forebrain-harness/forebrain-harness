@@ -1,7 +1,7 @@
 // The words of the native approval notification.
 //
 // The notification is a doorway, not a replica: the headline names the tool the
-// gateway wants to run and the detail shows the command it would run, and the
+// app wants to run and the detail shows the command it would run, and the
 // fine choices (rules, prefixes) stay in the panel's card.
 import type { PendingApproval } from './sessionState';
 

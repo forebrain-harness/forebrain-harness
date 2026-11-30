@@ -22,11 +22,6 @@
   "Forebrain delivered {0} file(s)": "Forebrain 交付了 {0} 个文件",
   "Forebrain: this delivery is outside the workspace: {0}": "Forebrain：这个交付物在工作区之外：{0}",
   "Forebrain: no file to open at {0} in the workspace.": "Forebrain：工作区里没有可打开的 {0} 文件。",
-  "Forebrain gateway token": "Forebrain 网关 token",
-  "Forebrain: not connected yet. Run the reconnect command first.": "Forebrain：尚未连接。请先运行重新连接命令。",
-  "Forebrain: the gateway rejected that token.": "Forebrain：网关拒绝了这个 token。",
-  "Forebrain: the gateway is not answering.": "Forebrain：网关没有应答。",
-  "Forebrain: connect the panel first.": "Forebrain：请先连接面板。",
   "Forebrain: connected": "Forebrain：已连接",
   "Forebrain: not connected": "Forebrain：未连接",
   "Session: {0}": "会话：{0}",
@@ -37,5 +32,5 @@
   "Checklist: {0}/{1}": "待办：{0}/{1}",
   "Approvals waiting: {0}": "等待审批：{0}",
   "the panel is not connected": "面板尚未连接",
-  "the gateway link is not up": "网关链路尚未建立"
+  "the app server link is not up": "app server 链路尚未就绪"
 }

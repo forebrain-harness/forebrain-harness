@@ -132,7 +132,7 @@ describe('the webview thread', () => {
   })
 
   it('offers the retry the history refusal owes, and asks again on click', async () => {
-    const wrapper = mount(ThreadView, { props: { ...base, messages: [], historyError: 'gateway down' } })
+    const wrapper = mount(ThreadView, { props: { ...base, messages: [], historyError: '连接已断开' } })
     expect(wrapper.text()).toContain('历史记录加载失败')
     await wrapper.get('[data-testid="thread-history-retry"]').trigger('click')
     expect(wrapper.emitted('retry-history')).toHaveLength(1)
@@ -185,8 +185,8 @@ describe('the webview thread', () => {
   })
 
   it('draws the gate on the call it parks, from the same pending store the tail reads', async () => {
-    // The pending-actions store reads /api/actions through gatewayFetch, so the
-    // stub sits on the fetch seam and answers the array the gateway sends.
+    // The pending-actions store reads /api/actions through the host transport, so the
+    // stub sits on the fetch seam and answers the array the app server sends.
     const requests: string[] = []
     setForebrainFetchTransport(async (input) => {
       const url = String(input)

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
@@ -34,31 +35,56 @@ type ServeOptions struct {
 	Notes []string
 }
 
-func RunServeBlocking(ctx context.Context, opts ServeOptions) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	h, err := process.Open(ctx, process.OpenOptions{
-		EnableUploads:   true,
-		EnableChannels:  true,
-		EnableTelemetry: true,
-		// The gateway starts the sweeper after its durable event bus is wired,
-		// so expiration can be observed live instead of only changing SQLite.
-		EnableApprovalTTL: false,
-		SessionSource:     "webchat",
-		// The gateway is the only process that serves the internal endpoints
-		// the other replicas forward to (plan 213 §3.1), so it is the only one
-		// whose registration carries an address.
-		ReplicaKind: state.RunOwnerKindGateway,
-		// The gateway serves sessions in many projects with one process: the
-		// directory it was started in is not a project, so neither its trust
-		// nor its default cwd applies to any session here (R4). Every session
-		// runs on its own project's runner instead.
-		NoLaunchProject: true,
-	})
-	if err != nil {
-		return err
+// CoreOptions configures one core server: the process environment plus the
+// Server assembled around its turn engine. RunServeBlocking and the VS Code
+// app server build the same thing; only their surface choices differ.
+type CoreOptions struct {
+	// OpenOptions is handed to process.Open unchanged.
+	OpenOptions process.OpenOptions
+	// TurnSessionSource is the ID-prefix source for new sessions
+	// (turn.WithSessionSource). It never writes fb_sessions.source.
+	TurnSessionSource string
+	// RunSurface labels the runs this server starts and the events it
+	// publishes.
+	RunSurface turn.Surface
+	// ExecutorLabel is the run-executor surface label recorded on runs.
+	ExecutorLabel string
+	// PeerKind is the PeerSurface kind this process registers under.
+	PeerKind string
+	// EnableStandingWork binds the cron/heartbeat scheduler at startup and
+	// on a primary-agent switch. A per-window surface runs none.
+	EnableStandingWork bool
+	// FailOnRequiredMCP fails a run whose required MCP server did not start,
+	// instead of reporting it in a status view. An unattended surface sets it.
+	FailOnRequiredMCP bool
+}
+
+// CoreServer is one assembled gateway core: the Server and the process
+// Environment behind it, plus the stop that tears both down.
+type CoreServer struct {
+	Server *Server
+	Env    *process.Environment
+	stop   func()
+}
+
+// Close stops the background loops and closes the environment. Idempotent.
+func (c *CoreServer) Close() {
+	if c == nil || c.stop == nil {
+		return
 	}
-	defer h.Close()
+	c.stop()
+}
+
+// BuildCoreServer opens the process environment and assembles the gateway
+// Server around its turn engine: everything RunServeBlocking did before it
+// bound an HTTP listener. The caller owns the result — Close stops the
+// reaper, peer service, approval sweeper and auto-continue loop, then closes
+// the environment, in the reverse of the order they were started.
+func BuildCoreServer(ctx context.Context, opts CoreOptions) (*CoreServer, error) {
+	h, err := process.Open(ctx, opts.OpenOptions)
+	if err != nil {
+		return nil, err
+	}
 	root := h.Root
 	runner := h.Runner
 	hooks := h.Hooks
@@ -92,7 +118,7 @@ func RunServeBlocking(ctx context.Context, opts ServeOptions) error {
 		// web reload reads it back as the worked line's segment.
 		turn.WithFirstTokenStore(sessStore),
 		turn.WithForegroundLocker(h.Foreground),
-		turn.WithSessionSource("web"),
+		turn.WithSessionSource(opts.TurnSessionSource),
 		// The web /models listing discovers ChatGPT models on this node's own
 		// credentials, exactly like /connect does in the terminal.
 		turn.WithChatGPTModels(process.NewChatGPTModelsSource(root)),
@@ -144,19 +170,20 @@ func RunServeBlocking(ctx context.Context, opts ServeOptions) error {
 		Env:    h,
 		// The gateway's own launch project: the global skill routes act on it,
 		// as they did when they implicitly resolved the process directory.
-		LaunchProject: h.LaunchProject,
-		Projects:      state.NewProjectStore(h.SQL, runner.AgentName),
-		Actions:       actionSvc,
-		RunRT:         runSvc,
-		Files:         fileSvc,
-		MemoryStore:   memStore,
-		Sessions:      sessStore,
-		Hooks:         hooks,
-		SkillHub:      skillHub,
-		Channels:      chReg,
-		Notifier:      notifier,
-		StaticDist:    staticDist,
-		runControl:    h.Control,
+		LaunchProject:      h.LaunchProject,
+		Projects:           state.NewProjectStore(h.SQL, runner.AgentName),
+		Actions:            actionSvc,
+		RunRT:              runSvc,
+		Files:              fileSvc,
+		MemoryStore:        memStore,
+		Sessions:           sessStore,
+		Hooks:              hooks,
+		SkillHub:           skillHub,
+		Channels:           chReg,
+		Notifier:           notifier,
+		StaticDist:         staticDist,
+		runControl:         h.Control,
+		enableStandingWork: opts.EnableStandingWork,
 	}
 	if staticDist == "" {
 		if fsys, ok := FS(); ok {
@@ -188,7 +215,7 @@ func RunServeBlocking(ctx context.Context, opts ServeOptions) error {
 	// per-process service the TUI runs, carrying the gateway's own agent
 	// list. Stopped with the reaper, before the environment goes away.
 	stopPeers := h.StartPeers(ctx, process.PeerSurface{
-		Kind:    "gateway",
+		Kind:    opts.PeerKind,
 		Publish: gw.publishGatewayRunEvent,
 		Wake: func(ctx context.Context, p process.PeerPrompt) error {
 			if gw == nil || gw.Core == nil {
@@ -198,7 +225,7 @@ func RunServeBlocking(ctx context.Context, opts ServeOptions) error {
 				SessionID:    p.SessionID,
 				Prompt:       p.Text,
 				Trigger:      "peer",
-				Origin:       turn.Origin{Surface: turn.SurfaceWebChat, ChannelID: "peer"},
+				Origin:       turn.Origin{Surface: opts.RunSurface, ChannelID: "peer"},
 				Unattended:   true,
 				PromptOrigin: state.MessageOriginPeer,
 			})
@@ -215,20 +242,20 @@ func RunServeBlocking(ctx context.Context, opts ServeOptions) error {
 	})
 	defer stopApprovalExpiry()
 	// P8-3/P5-12: both the channel inbound turn and the websocket turn submit
-	// through Core.Submit, so the executor is wired here. "webchat" is only the
-	// fallback surface label — a channel turn carries its own channel id on the
+	// through Core.Submit, so the executor is wired here. The label is only the
+	// fallback surface — a channel turn carries its own channel id on the
 	// request Origin. The goal evaluator is read per turn because it is built
 	// from the live config.
-	core.SetRunExecutor(h.NewRunExecutor("webchat", process.RunExecutorOptions{
+	core.SetRunExecutor(h.NewRunExecutor(opts.ExecutorLabel, process.RunExecutorOptions{
 		PreviewMax: 4096,
-		// The gateway is unattended: a browser is not watching a status line and
-		// nobody can press Escape, so a required MCP server that did not come up
-		// fails the run — with every required failure named at once — instead of
-		// quietly leaving its tools out of the tool table. An interactive
-		// surface leaves this false and reports the same failure in its own
-		// status view; refusing every turn for the rest of a session nobody can
-		// intervene in would be worse than saying what is wrong.
-		FailOnRequiredMCP: true,
+		// An unattended surface (the gateway) sets this: nobody is watching a
+		// status line and nobody can press Escape, so a required MCP server that
+		// did not come up fails the run — with every required failure named at
+		// once — instead of quietly leaving its tools out of the tool table. An
+		// interactive surface leaves it false and reports the same failure in
+		// its own status view; refusing every turn for the rest of a session
+		// nobody can intervene in would be worse than saying what is wrong.
+		FailOnRequiredMCP: opts.FailOnRequiredMCP,
 	}))
 	// A web turn stopped by a spent usage allowance continues by itself once
 	// the allowance returns; the engine keeps the wait, and every page watching
@@ -259,7 +286,7 @@ func RunServeBlocking(ctx context.Context, opts ServeOptions) error {
 				WorkerSessionID:       end.WorkerSessionID,
 				AgentKey:              end.AgentKey,
 				RunID:                 end.RunID,
-				Origin:                turn.Origin{Surface: turn.SurfaceWebChat},
+				Origin:                turn.Origin{Surface: opts.RunSurface},
 				Err:                   end.Err,
 				AwaitedByDispatcher:   end.AwaitedByDispatcher,
 			})
@@ -270,6 +297,57 @@ func RunServeBlocking(ctx context.Context, opts ServeOptions) error {
 	svc.OnRefresh = func() error { return turn.RefreshSkills(svc.Home, svc.Workspace(), runner.LaunchProject) }
 	svc.IsBuiltin = turn.IsBuiltinName
 	_ = svc.Refresh()
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			// Reverse of the order they were started in, and the environment
+			// last: whatever took what it reads away must wait until the loops
+			// that read it have stopped.
+			core.StopAutoContinue()
+			stopApprovalExpiry()
+			stopPeers()
+			stopReaper()
+			h.Close()
+		})
+	}
+	return &CoreServer{Server: gw, Env: h, stop: stop}, nil
+}
+
+func RunServeBlocking(ctx context.Context, opts ServeOptions) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	core, err := BuildCoreServer(ctx, CoreOptions{
+		OpenOptions: process.OpenOptions{
+			EnableUploads:   true,
+			EnableChannels:  true,
+			EnableTelemetry: true,
+			// The gateway starts the sweeper after its durable event bus is wired,
+			// so expiration can be observed live instead of only changing SQLite.
+			EnableApprovalTTL: false,
+			SessionSource:     "webchat",
+			// The gateway is the only process that serves the internal endpoints
+			// the other replicas forward to (plan 213 §3.1), so it is the only one
+			// whose registration carries an address.
+			ReplicaKind: state.RunOwnerKindGateway,
+			// The gateway serves sessions in many projects with one process: the
+			// directory it was started in is not a project, so neither its trust
+			// nor its default cwd applies to any session here (R4). Every session
+			// runs on its own project's runner instead.
+			NoLaunchProject: true,
+		},
+		TurnSessionSource:  "web",
+		RunSurface:         turn.SurfaceWebChat,
+		ExecutorLabel:      "webchat",
+		PeerKind:           "gateway",
+		EnableStandingWork: true,
+		FailOnRequiredMCP:  true,
+	})
+	if err != nil {
+		return err
+	}
+	defer core.Close()
+	gw := core.Server
+	h := core.Env
 	addr := strings.TrimSpace(h.Deps.Config().Gateway.HTTPAddr)
 	if addr == "" {
 		addr = "127.0.0.1:6060"

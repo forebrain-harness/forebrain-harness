@@ -35,6 +35,10 @@ const (
 
 	SessionSourceTUI     = "tui"
 	SessionSourceWebchat = "webchat"
+	// SessionSourceVSCode is the session-purpose value a conversation opened
+	// by the VS Code extension's per-window app server is born with. It only
+	// names the ID prefix (turn.WithSessionSource), never fb_sessions.source.
+	SessionSourceVSCode = "vscode"
 	// sessionSourceCron is the session-purpose value a fire's conversation is
 	// born with. It mirrors state.SessionSourceCron; this package does not
 	// import state, so a test pins the two equal.

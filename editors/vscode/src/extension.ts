@@ -1,12 +1,10 @@
 import * as vscode from 'vscode';
 import { ChatPanel } from './panel';
-import { readyFrameFor, type PanelState } from './panelHtml';
-import { Connection } from './connection';
-import { readGatewayConfig } from './config';
-import { ConfigError } from './gatewayOrigin';
-import { GatewayClient } from './gateway';
-import { findForebrainBinary, startGateway } from './gatewayProcess';
-import { redact } from './token';
+import { readyFrameFor, renderWebviewHtml, type PanelState } from './panelHtml';
+import { readAppServerConfig } from './config';
+import { AppServerLink, httpBackend } from './appServer';
+import { workspaceRootOf } from './workspaceRoot';
+import { CONVERSATION_VIEW_TYPE, conversationUriText, reviewDestination, sessionIdOf } from './conversationSurface';
 import { EMPTY_SESSION_STATE, reduceSessionMessage, reconcilePending, type SessionState } from './sessionState';
 import { SessionSocket, type ServerMessage } from './sessionSocket';
 import { StatusBar } from './statusBar';
@@ -17,8 +15,8 @@ import { WebviewRpc } from './webviewRpc';
 
 // Module level so that `deactivate` can reach them: the subscription below
 // disposes them too, but a shutdown closes the socket rather than racing it.
-let active: Connection | undefined;
-let link: SessionSocket | undefined;
+let link: AppServerLink | undefined;
+let socket: SessionSocket | undefined;
 /** The host socket's link state: what the status bar's "not connected" reads. */
 let linkUp = false;
 
@@ -48,7 +46,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   /** The conversation the webview last bound — the panel's current session. */
   let observed: string | undefined;
-  const statusBar = new StatusBar(() => link?.boundSession ?? observed, `${chatViewId}.focus`);
+  const statusBar = new StatusBar(() => socket?.boundSession ?? observed, `${chatViewId}.focus`);
   // The fold of everything the host socket receives: one state, the surfaces.
   const state: { current: SessionState } = { current: EMPTY_SESSION_STATE };
 
@@ -65,19 +63,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     reflect(previous, state.current);
   };
 
+  /** The live link, for the calls that can only run while it exists. */
+  const requireLink = (): AppServerLink => {
+    if (!link) throw new Error('the app server is not connected');
+    return link;
+  };
+
   const listener = (msg: ServerMessage): void => {
     const previous = state.current;
     state.current = reduceSessionMessage(state.current, msg);
     if (state.current !== previous) reflect(previous, state.current);
   };
 
-  const client = () => new GatewayClient(active!.origin);
-  const token = () => active?.currentToken() ?? '';
-
   const approvals = new Approvals({
-    client,
-    token,
-    boundSession: () => link?.boundSession,
+    http: () => httpBackend(requireLink()),
+    boundSession: () => socket?.boundSession,
     notificationsEnabled: () => vscode.workspace.getConfiguration('forebrain').get<boolean>('approvalNotifications', true),
     focusPanel: focusChat,
     reconciled: (pendingIds) => {
@@ -88,32 +88,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     log,
   });
 
-  const deliverables = new Deliverables({ client, token, boundSession: () => link?.boundSession, log });
+  const deliverables = new Deliverables({ http: () => httpBackend(requireLink()), boundSession: () => socket?.boundSession, log });
 
   const commands = new ForebrainCommands({
     workspaceState: context.workspaceState,
-    connected: () => Boolean(active?.currentToken()),
-    token,
-    client,
+    connected: () => Boolean(link?.isReady),
+    http: () => httpBackend(requireLink()),
     observedSession: () => observed,
     showSession: async (id) => {
-      if (!active) throw new Error(vscode.l10n.t('the panel is not connected'));
-      await active.showSession(id);
+      if (!link?.isReady) throw new Error(vscode.l10n.t('the panel is not connected'));
+      setPanelState({ kind: 'ready', session: id });
     },
     startTurn: async (sessionId, content) => {
-      if (!link) throw new Error(vscode.l10n.t('the gateway link is not up'));
-      if (link.boundSession !== sessionId) await link.bind(sessionId, 0);
-      return link.startRun(sessionId, content);
+      if (!socket) throw new Error(vscode.l10n.t('the app server link is not up'));
+      if (socket.boundSession !== sessionId) await socket.bind(sessionId, 0);
+      return socket.startRun(sessionId, content);
     },
     focusPanel: focusChat,
     log,
   });
 
   const onConnectionState = (panelState: PanelState): void => {
-    if (panelState.kind === 'ready' && !link && active) {
-      const socket = new SessionSocket({
-        origin: active.origin,
-        getToken: () => active?.currentToken() ?? '',
+    if (panelState.kind === 'ready' && !socket && link) {
+      const session = new SessionSocket({
+        server: link,
         log,
         listener,
         onLink: (up) => {
@@ -121,20 +119,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           statusBar.update(state.current, up);
         },
       });
-      link = socket;
+      socket = session;
       // A new socket knows no session: the fallback bind is the only thing that
       // can put it on the conversation the panel is showing.
-      void socket
+      void session
         .open()
         .then(async () => {
-          if (observed !== undefined && socket.boundSession !== observed) await socket.bind(observed, 0);
+          if (observed !== undefined && session.boundSession !== observed) await session.bind(observed, 0);
         })
         .catch((err: unknown) => log(`session socket: ${err instanceof Error ? err.message : String(err)}`));
       return;
     }
-    if (panelState.kind !== 'ready' && link) {
-      const closing = link;
-      link = undefined;
+    if (panelState.kind !== 'ready' && socket) {
+      const closing = socket;
+      socket = undefined;
       linkUp = false;
       reset();
       void closing.close();
@@ -158,23 +156,56 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     });
   };
 
+  // A runtime toggle over the queue setting: the setting is the default, this
+  // is a switch for the running window (codex's follow-up queue vs steer).
+  let followUpOverride: 'steer' | 'queue' | null = null;
+
+  /** The window's layout: the folders, the directory they run in, and the two
+   *  composer settings the panel reads from this install. */
+  const workspaceFrame = (): {
+    type: 'workspace'
+    folders: string[]
+    root?: string
+    settings: { followUpQueueMode: 'steer' | 'queue'; composerEnterBehavior: 'send' | 'newline' }
+  } => {
+    const folders = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
+    const config = vscode.workspace.getConfiguration('forebrain');
+    return {
+      type: 'workspace',
+      folders,
+      root: workspaceRootOf({ folders, workspaceFile: vscode.workspace.workspaceFile?.fsPath }),
+      settings: {
+        followUpQueueMode: followUpOverride ?? (config.get<string>('followUpQueueMode', 'steer') === 'queue' ? 'queue' : 'steer'),
+        composerEnterBehavior: config.get<string>('composerEnterBehavior', 'send') === 'newline' ? 'newline' : 'send',
+      },
+    };
+  };
+  const pushWorkspaceTo = (webview: vscode.Webview): void => {
+    void webview.postMessage(workspaceFrame());
+  };
+  /** The webview's language override; empty means the app follows VS Code. */
+  const pushLocaleTo = (webview: vscode.Webview): void => {
+    const locale = vscode.workspace.getConfiguration('forebrain').get<string>('localeOverride', '').trim();
+    void webview.postMessage({ type: 'locale', locale });
+  };
+
   const setPanelState = (panelState: PanelState): void => {
     chatPanel.setState(panelState);
     sessionsPanel.setState(panelState);
     onConnectionState(panelState);
   };
 
-  const wireView = (view: vscode.WebviewView, entry: 'index' | 'sessions'): void => {
-    const rpc = new WebviewRpc({
-      post: (message) => void view.webview.postMessage(message),
-      origin: active?.origin ?? '',
-      token: () => active?.currentToken() ?? '',
-      fetchImpl: (input, init) => fetch(input, init),
-      log: (l) => log(redact(l, active?.currentToken() ?? '')),
+  /** The RPC dependencies every surface (sidebar views and editor tabs) shares. */
+  const rpcDepsFor = (
+    post: (message: unknown) => void,
+  ): ConstructorParameters<typeof WebviewRpc>[0] => ({
+      post,
+      server: () => requireLink(),
+      log,
       workspaceRoots: () => (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath),
       workspaceTrusted: () => vscode.workspace.isTrusted,
       trustSet: async (root, trusted) => {
-        await new GatewayClient(active?.origin ?? '').postJson('/api/host/trust', active?.currentToken() ?? '', { path: root, trusted });
+        await httpBackend(requireLink()).postJson('/api/host/trust', { path: root, trusted });
       },
       showWarningModal: async (message, detail, confirmLabel, cancelLabel) =>
         vscode.window.showWarningMessage(message, { modal: true, detail }, confirmLabel, cancelLabel),
@@ -182,8 +213,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         // The webview bound a conversation: the host socket follows it there.
         observed = sessionId;
         reset();
-        const socket = link;
-        if (socket && socket.boundSession !== sessionId) await socket.bind(sessionId, 0);
+        const current = socket;
+        if (current && current.boundSession !== sessionId) await current.bind(sessionId, 0);
       },
       openChatSession: async (sessionId) => {
         if (sessionId) pendingSession.chat = sessionId;
@@ -204,11 +235,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           await vscode.window.showTextDocument(uri, { preview: false });
         }
       },
-      openWebUi: async (path) => {
-        openWebUiAt(path);
-      },
       openFileRange: (request) => deliverables.openRange(request),
+      // An empty window picks a folder: it opens in THIS window. A window that
+      // already has folders is never replaced.
+      openWorkspaceFolder: async (root) => {
+        if ((vscode.workspace.workspaceFolders ?? []).length > 0) return;
+        await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(root), { forceReuseWindow: true });
+      },
     });
+
+  const wireView = (view: vscode.WebviewView, entry: 'index' | 'sessions'): void => {
+    const rpc = new WebviewRpc(rpcDepsFor((message) => void view.webview.postMessage(message)));
     view.webview.onDidReceiveMessage((m: unknown) => {
       // The app announces itself once its transport is installed; anything a
       // view asked for while it loaded goes out now — and the chat view that
@@ -234,70 +271,77 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     });
     context.subscriptions.push(themeSubscription);
     pushThemeTo(view.webview);
+    void vscode.commands.executeCommand('setContext', 'forebrain.panelVisible', true);
+    // The app binds its project pill to this window's layout before anything else.
+    pushWorkspaceTo(view.webview);
+    pushLocaleTo(view.webview);
   };
 
   const chatPanel = new ChatPanel(distRoot, 'index', (view) => wireView(view, 'index'));
   const sessionsPanel = new ChatPanel(distRoot, 'sessions', (view) => wireView(view, 'sessions'));
 
-  /** One page of the gateway's own Web UI, in the person's browser. The
-   *  sign-in link the gateway's banner prints carries the token in the
-   *  fragment (the Web UI reads it once and wipes it); `redirect` lands the
-   *  reader on the page they asked for. The token leaves the extension only
-   *  into that browser, the way the banner already does. */
-  const openWebUiAt = (path: string): void => {
-    if (!active) return;
-    const current = active.currentToken();
-    if (!current) { void vscode.window.showInformationMessage(vscode.l10n.t('Forebrain: connect the panel first.')); return; }
-    const target = path && path !== '/' ? `?redirect=${encodeURIComponent(path)}` : '';
-    void vscode.env.openExternal(vscode.Uri.parse(`${active.origin}/login${target}#token=${encodeURIComponent(current)}`));
+  /** A conversation tab is the same workbench in a custom editor; its document
+   *  carries only the session id. */
+  class ConversationDocument implements vscode.CustomDocument {
+    constructor(readonly uri: vscode.Uri) {}
+    dispose(): void {}
+  }
+  const conversationEditor: vscode.CustomReadonlyEditorProvider<ConversationDocument> = {
+    openCustomDocument(uri) {
+      return new ConversationDocument(uri);
+    },
+    resolveCustomEditor(document, panel): void {
+      const rpc = new WebviewRpc(rpcDepsFor((message) => void panel.webview.postMessage(message)));
+      panel.webview.html = renderWebviewHtml(panel.webview, distRoot(), 'index');
+      pushThemeTo(panel.webview);
+      pushWorkspaceTo(panel.webview);
+      pushLocaleTo(panel.webview);
+      const sessionId = sessionIdOf(document.uri);
+      if (sessionId) void panel.webview.postMessage({ type: 'openSession', sessionId });
+      panel.webview.onDidReceiveMessage((m: unknown) => rpc.onMessage(m));
+      panel.onDidDispose(() => rpc.dispose());
+    },
   };
-
-  const build = (): Connection => {
-    const config = readGatewayConfig(); // throws ConfigError: handled by the caller
-    const probeClient = new GatewayClient(config.origin);
-    return new Connection({
-      config, env: process.env,
-      // async 包一层：context.secrets.* 返回 vscode.Thenable（PromiseLike，不是 Promise），
-      // 直接赋给 ConnectionDeps/SecretStore 的 Promise 签名会 typecheck 失败（TS2739/TS2322）。
-      secrets: {
-        get: async (k) => context.secrets.get(k),
-        store: async (k, v) => { await context.secrets.store(k, v); },
-        delete: async (k) => { await context.secrets.delete(k); },
-      },
-      probe: (t) => probeClient.probe(t), healthy: () => probeClient.health(),
-      startGateway: async () => {
-        const bin = await findForebrainBinary(config.binaryPath);
-        if (!bin) {
-          log('gateway: no forebrain binary found (set forebrain.binaryPath or install @forebrain-harness/forebrain)');
-          return null;
-        }
-        log(`gateway: starting ${bin}`);
-        try {
-          const p = await startGateway([bin, 'gateway', 'start'], log);
-          log(`gateway: started (pid ${p.pid}) at ${p.origin}`);
-          return p;
-        } catch (err) {
-          // startGateway never throws the token (Step 5); a port already taken
-          // or a failing binary lands here and is reported, not retried.
-          log(`gateway: failed to start: ${err instanceof Error ? err.message : String(err)}`);
-          return null;
-        }
-      },
-      log: (l) => log(redact(l, active?.currentToken() ?? '')),
-      emit: setPanelState,
-    });
+  const openConversation = async (sessionId?: string): Promise<void> => {
+    const id = String(sessionId ?? '').trim();
+    if (!id) return;
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.parse(conversationUriText(id)), CONVERSATION_VIEW_TYPE);
+  };
+  /** /review: inline keeps the chat, separate opens its own editor tab. */
+  const startReview = async (): Promise<void> => {
+    const config = vscode.workspace.getConfiguration('forebrain');
+    const delivery = config.get<string>('reviewDelivery', 'inline') === 'separate' ? 'separate' : 'inline';
+    const root = workspaceFrame().root ?? '';
+    try {
+      const created = await httpBackend(requireLink()).postJson<{ id: string }>('/api/chat/sessions', {
+        title: '评审',
+        ...(root ? { folder: root } : {}),
+      });
+      const destination = reviewDestination(delivery, created.id);
+      if (destination.kind === 'separate') {
+        await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.parse(conversationUriText(created.id)), CONVERSATION_VIEW_TYPE);
+        return;
+      }
+      focusChat();
+      chatPanel.post({ type: 'openSession', sessionId: created.id });
+    } catch (err) {
+      log(`review: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const boot = async (): Promise<void> => {
     try {
-      active ??= build();
-      await active.start();
+      if (link) return;
+      const config = readAppServerConfig();
+      const server = new AppServerLink(config.binaryPath, log);
+      link = server;
+      server.onState(setPanelState);
+      await server.start();
     } catch (err) {
-      const detail = err instanceof ConfigError ? err.message : err instanceof Error ? err.message : String(err);
-      log(`startup failed: ${detail}`);
-      // Through the same door as every other state: an active connection left
-      // behind here would keep a socket retrying with an empty token.
-      setPanelState({ kind: 'unavailable', reason: 'error', detail });
+      // Through the same door as every other state: a link left half-started
+      // here would keep a socket retrying against nothing.
+      log(`startup failed: ${err instanceof Error ? err.message : String(err)}`);
+      setPanelState({ kind: 'unavailable', reason: 'error', detail: err instanceof Error ? err.message : String(err) });
     }
   };
 
@@ -309,58 +353,72 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.registerWebviewViewProvider('forebrain.chatSecondary', chatPanel, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.registerWebviewViewProvider('forebrain.sessionsList', sessionsPanel, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.commands.registerCommand('forebrain.openPanel', focusChat),
-    vscode.commands.registerCommand('forebrain.reconnect', () => void active?.reconnect()),
-    vscode.commands.registerCommand('forebrain.askAboutSelection', () => commands.askAboutSelection()),
-    vscode.commands.registerCommand('forebrain.askAboutFile', (uri?: vscode.Uri) => commands.askAboutFile(uri)),
-    vscode.commands.registerCommand('forebrain.openDeliveredFile', () => deliverables.openDeliveredFile()),
-    vscode.commands.registerCommand('forebrain.enterGatewayToken', async () => {
-      const entered = await vscode.window.showInputBox({ prompt: vscode.l10n.t('Forebrain gateway token'), password: true, ignoreFocusOut: true });
-      if (entered === undefined) return;
-      if (!active) {
-        void vscode.window.showInformationMessage(vscode.l10n.t('Forebrain: not connected yet. Run the reconnect command first.'));
-        return;
-      }
-      const verdict = await active.enterToken(entered);
-      if (verdict === 'rejected') void vscode.window.showErrorMessage(vscode.l10n.t('Forebrain: the gateway rejected that token.'));
-      else if (verdict === 'unreachable') void vscode.window.showWarningMessage(vscode.l10n.t('Forebrain: the gateway is not answering.'));
+    vscode.commands.registerCommand('forebrain.newChat', () => {
+      focusChat();
+      chatPanel.post({ type: 'newChat' });
     }),
-    vscode.commands.registerCommand('forebrain.openWebUiInBrowser', () => {
-      openWebUiAt('/');
+    vscode.window.registerCustomEditorProvider(CONVERSATION_VIEW_TYPE, conversationEditor, {
+      webviewOptions: { enableFindWidget: false, retainContextWhenHidden: true },
+    }),
+    vscode.commands.registerCommand('forebrain.openConversation', (sessionId?: string) => openConversation(sessionId)),
+    vscode.commands.registerCommand('forebrain.startReview', () => startReview()),
+    vscode.commands.registerCommand('forebrain.toggleFollowUpQueue', () => {
+      const current = workspaceFrame().settings.followUpQueueMode;
+      followUpOverride = current === 'queue' ? 'steer' : 'queue';
+      chatPanel.post(workspaceFrame());
+      sessionsPanel.post(workspaceFrame());
+    }),
+    // Opened from the connection-state document or the app: the plugin's own
+    // settings page in VS Code, never a browser surface.
+    vscode.commands.registerCommand('forebrain.openPluginSettings', () => {
+      void vscode.commands.executeCommand('workbench.action.openSettings', 'forebrain');
+    }),
+    vscode.commands.registerCommand('forebrain.addToThreadSelection', () => commands.askAboutSelection()),
+    vscode.commands.registerCommand('forebrain.addFileToThread', (uri?: vscode.Uri) => commands.askAboutFile(uri)),
+    vscode.commands.registerCommand('forebrain.openDeliveredFile', () => deliverables.openDeliveredFile()),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      // A folder added or removed changes the directory a conversation runs in;
+      // both views re-bind their pill from the same frame.
+      const frame = workspaceFrame();
+      chatPanel.post(frame);
+      sessionsPanel.post(frame);
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('forebrain.gatewayUrl') || e.affectsConfiguration('forebrain.binaryPath') || e.affectsConfiguration('forebrain.autoStartGateway')) {
-        // A new origin/binary needs a new Connection; the old one may own a
-        // gateway child, so it is disposed, not dropped.
-        const previous = active;
-        active = undefined;
-        void (async () => {
-          await previous?.dispose();
-          await boot();
-        })();
-      }
+      if (!e.affectsConfiguration('forebrain.binaryPath')) return;
+      // A different binary needs a fresh child; the old one may still be
+      // running, so it is disposed, not dropped.
+      const previous = link;
+      link = undefined;
+      socket = undefined;
+      linkUp = false;
+      void (async () => {
+        await previous?.dispose();
+        await boot();
+      })();
     }),
     chatPanel.onCommand((id) => void vscode.commands.executeCommand(id)),
     sessionsPanel.onCommand((id) => void vscode.commands.executeCommand(id)),
     {
       dispose: () => {
-        // `Connection.dispose()` emits nothing, so nothing else would ever
-        // close the host socket.
-        void link?.close();
-        link = undefined;
+        void socket?.close();
+        socket = undefined;
         linkUp = false;
-        void active?.dispose();
+        void link?.dispose();
       },
     },
   );
   // Before the first event arrives: the status bar needs its first line.
   statusBar.update(state.current, false);
   await boot();
+  if (vscode.workspace.getConfiguration('forebrain').get<boolean>('openOnStartup', true)) {
+    void focusChat();
+  }
 }
 
 export async function deactivate(): Promise<void> {
-  await link?.close();
-  link = undefined;
+  await socket?.close();
+  socket = undefined;
   linkUp = false;
-  await active?.dispose();
-  active = undefined;
+  await link?.dispose();
+  link = undefined;
 }

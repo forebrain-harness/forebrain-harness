@@ -213,8 +213,12 @@ func (s *Server) applyPrimaryAgent(active config.Summary) error {
 	// into the agent that just became active.
 	s.bindChannelsTo(context.Background(), active)
 	// Standing work belongs to the tenant too: the previous agent's cron jobs
-	// and heartbeats stop with it, and the new agent's start.
-	s.bindSchedulerTo(context.Background(), active)
+	// and heartbeats stop with it, and the new agent's start. A surface that
+	// runs no scheduler (the per-window app server) never binds one, so a
+	// switch leaves nothing running.
+	if s.enableStandingWork {
+		s.bindSchedulerTo(context.Background(), active)
+	}
 
 	if s.Notifier == nil {
 		return nil

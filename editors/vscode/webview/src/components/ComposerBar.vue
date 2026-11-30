@@ -40,6 +40,7 @@
               ref="pillRef"
               :projects="projects"
               :selected="target"
+              :locked="targetLocked"
               :invalid="pillInvalid"
               @select="(next: ProjectTarget) => emit('pick-target', next)"
               @browse="emit('browse-folder')"
@@ -48,6 +49,7 @@
           <PromptInputBody>
             <ForebrainPromptTextarea
               ref="promptRef"
+              :enter-behavior="enterBehavior"
               :placeholder="placeholder"
               :bots="availableBots"
               :bots-fetch-done="botsFetchDone"
@@ -70,6 +72,21 @@
               <ComposerPlusMenu :disabled="composerLocked" @insert="(text: string) => emit('insert-plus', text)" />
               <ModeChip :mode="mode" :disabled="isStreaming || composerLocked" @select="(next: string) => emit('select-mode', next)" />
               <ApprovalPresetPicker ref="approvalPickerRef" :session-id="sessionId" />
+              <!-- The three sandbox modes Codex exposes, on this conversation's
+                   own session-scoped mode (read-only / workspace-write / full access). -->
+              <select
+                v-if="sessionId"
+                class="wv-sandbox-select"
+                data-testid="sandbox-mode-select"
+                :value="sandboxMode || 'workspace-write'"
+                :disabled="sandboxSwitching"
+                :title="t('approval.sandboxTitle')"
+                @change="onSandboxChange(($event.target as HTMLSelectElement).value)"
+              >
+                <option value="read-only">{{ t('approval.readonly') }}</option>
+                <option value="workspace-write">{{ t('approval.default') }}</option>
+                <option value="danger-full-access">{{ t('approval.fullAccess') }}</option>
+              </select>
               <!-- The session's todos, toggled in place: the panel's own
                    checklist, not a native tree. An unacknowledged update
                    hangs an unread badge on the chip. -->
@@ -127,7 +144,7 @@
 // chip draws whether or not its data has landed, and the send button carries
 // both of its jobs. What the panel omits is what its steps own — the
 // approval gate, the plan dock, the todo chip.
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { CircleAlert } from 'lucide-vue-next'
 import { Alert, AlertDescription, AlertTitle } from '@repo/shadcn-vue/components/ui/alert'
 import {
@@ -163,6 +180,7 @@ import PendingInputQueuePopover from '@/components/PendingInputQueuePopover.vue'
 import type { ProjectRecord, SessionModelOption, SessionModelResponse, WorkspaceScope } from '@/lib/api'
 import type { ProjectTarget } from '@/lib/projectTarget'
 import type { ComposerSubmission, PickedFile } from '@/lib/composerSubmission'
+import { forebrainApi } from '@/lib/api'
 import { useI18n } from '@/locales'
 
 const { t } = useI18n()
@@ -187,8 +205,12 @@ const props = withDefaults(defineProps<{
   contextUsedPercent: number | null
   composerNotice: { title: string; detail: string; detailCode?: string } | null
   freshChat: boolean
+  /** Enter sends or inserts a newline; undefined keeps the shared default. */
+  enterBehavior?: 'send' | 'newline'
   projects: ProjectRecord[]
   target: ProjectTarget | null
+  /** Locked to this window's folder: the pill names it and offers no chooser. */
+  targetLocked?: boolean
   pillInvalid: boolean
   runtimeStatus: RuntimeStatus
   /** The usage-limit continuation the composer's typing cancels. */
@@ -211,6 +233,33 @@ const props = withDefaults(defineProps<{
   todosOpen: false,
   compact: false,
 })
+
+/** The three sandbox modes, with the conversation's current one read on load
+ *  and written through the permission store's session-scoped update. */
+const sandboxMode = ref('')
+const sandboxSwitching = ref(false)
+async function refreshSandboxMode() {
+  if (!props.sessionId) { sandboxMode.value = ''; return }
+  try {
+    sandboxMode.value = await forebrainApi.sessionSandboxCurrent(props.sessionId)
+  } catch {
+    sandboxMode.value = ''
+  }
+}
+async function onSandboxChange(mode: string) {
+  if (!props.sessionId || mode === sandboxMode.value) return
+  sandboxSwitching.value = true
+  try {
+    await forebrainApi.sessionSandboxSet(props.sessionId, mode)
+    sandboxMode.value = mode
+  } catch {
+    await refreshSandboxMode()
+  } finally {
+    sandboxSwitching.value = false
+  }
+}
+watch(() => props.sessionId, () => void refreshSandboxMode(), { immediate: true })
+void onMounted(() => void refreshSandboxMode())
 
 const emit = defineEmits<{
   (e: 'send', message: { text: string }): void

@@ -39,11 +39,17 @@ export function targetFromProject(p: ProjectRecord): ProjectTarget {
  */
 export function targetFromFolder(folder: string, existing?: ProjectRecord | null): ProjectTarget {
   if (existing) return targetFromProject(existing)
-  const name = folder.split('/').filter(Boolean).pop() ?? folder
-  return { folder, name, root: folder, isNew: true, trustLevel: 'unknown' }
+  return { folder, name: baseName(folder), root: folder, isNew: true, trustLevel: 'unknown' }
 }
 
-/** The name of a path's last segment, for a folder's prospective project name. */
+/**
+ * The name of a path's last segment, on either separator convention: a Windows
+ * path that uses `\` and no `/` is split by its own separator, the rest by `/`.
+ */
 export function baseName(path: string): string {
-  return path.replace(/\/+$/, '').split('/').filter(Boolean).pop() ?? path
+  const trimmed = path.replace(/[\\/]+$/, '')
+  if (trimmed.includes('\\') && !trimmed.includes('/')) {
+    return trimmed.split('\\').filter(Boolean).pop() ?? path
+  }
+  return trimmed.split('/').filter(Boolean).pop() ?? path
 }

@@ -1,10 +1,15 @@
 import * as vscode from 'vscode';
-import { parseGatewayOrigin, type GatewayConfig } from './gatewayOrigin';
 
-export function readGatewayConfig(config: vscode.WorkspaceConfiguration = vscode.workspace.getConfiguration('forebrain')): GatewayConfig {
-  return {
-    origin: parseGatewayOrigin(config.get<string>('gatewayUrl', 'http://127.0.0.1:6060')),
-    binaryPath: (config.get<string>('binaryPath', '') ?? '').trim(),
-    autoStartGateway: config.get<boolean>('autoStartGateway', true),
-  };
+export interface AppServerConfig {
+  /** The `forebrain` binary to run as this window's app server. */
+  readonly binaryPath: string;
+}
+
+/**
+ * The one setting the window needs: which binary to run. There is no origin and
+ * no token — the app server is spawned over stdio and trusted as this window's
+ * own child.
+ */
+export function readAppServerConfig(config: vscode.WorkspaceConfiguration = vscode.workspace.getConfiguration('forebrain')): AppServerConfig {
+  return { binaryPath: (config.get<string>('binaryPath', '') ?? '').trim() };
 }

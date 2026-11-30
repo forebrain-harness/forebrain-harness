@@ -4,6 +4,7 @@ import ComposerBar from './ComposerBar.vue'
 import ModeChip from '@/components/chat/ModeChip.vue'
 import ModelChip from '@/components/chat/ModelChip.vue'
 import ProjectPill from '@/components/chat/ProjectPill.vue'
+import { setForebrainHttpAdapter } from '@/lib/api'
 import { emptyPendingInputPreview, type RuntimeStatus } from '@/composables/useChatStream'
 import type { ProjectRecord, SessionModelResponse } from '@/lib/api'
 import type { ProjectTarget } from '@/lib/projectTarget'
@@ -52,6 +53,36 @@ describe('the webview composer', () => {
     // The send button is icon-only: its job is spoken by the aria-label.
     expect(wrapper.find('button[aria-label="发送"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('Agent')
+  })
+
+  it('offers the three sandbox modes and reflects the session current one', async () => {
+    const posted: Array<{ url: string; body: unknown }> = []
+    setForebrainHttpAdapter(async (config) => {
+      const method = String(config.method ?? 'get').toUpperCase()
+      if (method === 'POST') {
+        posted.push({ url: '', body: config.data })
+        return { data: JSON.stringify({ ok: true }), status: 200, statusText: '', headers: {}, config } as never
+      }
+      return { data: JSON.stringify({ mode: 'read-only' }), status: 200, statusText: '', headers: {}, config } as never
+    })
+    try {
+      const wrapper = bar({ sessionId: 's-1' })
+      for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+      const select = wrapper.get('[data-testid="sandbox-mode-select"]')
+      expect(select.findAll('option').map((option) => option.attributes('value'))).toEqual([
+        'read-only',
+        'workspace-write',
+        'danger-full-access',
+      ])
+      expect((select.element as HTMLSelectElement).value).toBe('read-only')
+
+      await select.setValue('danger-full-access')
+      for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(posted.at(-1)?.body).toContain('"mode":"danger-full-access"')
+      expect((select.element as HTMLSelectElement).value).toBe('danger-full-access')
+    } finally {
+      setForebrainHttpAdapter(null)
+    }
   })
 
   it('carries the placeholder the prototype writes', () => {

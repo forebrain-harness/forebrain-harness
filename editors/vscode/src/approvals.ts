@@ -7,10 +7,10 @@
 // socket could never learn the outcome).
 //
 // Nothing tells an observer connection that an approval was answered
-// elsewhere, so a pending list is reconciled against the gateway every few
-// seconds. That list is also the only thing the bell icon in the status bar
-// can trust: a decision made in the panel, in a terminal or in another window
-// shows up here as the id disappearing.
+// elsewhere, so a pending list is reconciled against this window's app server
+// every few seconds. That list is also the only thing the bell icon in the
+// status bar can trust: a decision made in the panel, in a terminal or in
+// another window shows up here as the id disappearing.
 import * as vscode from 'vscode';
 import { approvalDetail, approvalHeadline } from './approvalText';
 import type { PendingApproval, SessionState } from './sessionState';
@@ -22,14 +22,18 @@ interface PendingAction {
   readonly id: string;
 }
 
+export interface HttpBackendLike {
+  getJson<T>(path: string): Promise<T>;
+  postJson<T>(path: string, body: unknown): Promise<T>;
+}
+
 export interface ApprovalDeps {
-  /** Constructed on demand: the gateway origin is only known once a connection exists. */
-  readonly client: () => { getJson<T>(path: string, token: string): Promise<T>; postJson<T>(path: string, token: string, body: unknown): Promise<T> };
-  readonly token: () => string;
+  /** The REST surface of this window's app server. */
+  readonly http: () => HttpBackendLike;
   readonly boundSession: () => string | undefined;
   readonly notificationsEnabled: () => boolean;
   readonly focusPanel: () => void;
-  /** The pending ids the gateway still knows — the state owner drops the rest. */
+  /** The pending ids the app server still knows — the state owner drops the rest. */
   readonly reconciled: (pendingIds: readonly string[]) => void;
   readonly log: (line: string) => void;
 }
@@ -79,7 +83,7 @@ export class Approvals {
   private async decide(actionId: string, decision: 'accept' | 'deny'): Promise<void> {
     const verb = decision === 'accept' ? 'approve' : 'deny';
     try {
-      await this.deps.client().postJson(`/api/actions/${encodeURIComponent(actionId)}/${verb}`, this.deps.token(), {
+      await this.deps.http().postJson(`/api/actions/${encodeURIComponent(actionId)}/${verb}`, {
         decision,
       });
     } catch (err) {
@@ -110,19 +114,17 @@ export class Approvals {
 
   private async reconcile(): Promise<void> {
     const session = this.deps.boundSession();
-    const token = this.deps.token();
-    if (!session || !token) return;
+    if (!session) return;
     try {
       const actions = await this.deps
-        .client()
+        .http()
         .getJson<readonly PendingAction[]>(
           `/api/actions?status=pending&session_id=${encodeURIComponent(session)}&limit=50`,
-          token,
         );
       this.deps.reconciled(actions.map((action) => action.id));
     } catch (err) {
-      // A gateway that cannot answer leaves the list as it was; the next tick
-      // asks again, and a reconnect clears it anyway.
+      // An app server that cannot answer leaves the list as it was; the next
+      // tick asks again, and a restart clears it anyway.
       this.deps.log(`approvals: reconcile failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }

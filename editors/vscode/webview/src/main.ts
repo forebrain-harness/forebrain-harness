@@ -1,5 +1,5 @@
 // The chat workbench's entry: locale from the editor's language, the
-// transport installed before anything can ask for the gateway, the app
+// transport installed before anything can ask the host for it, the app
 // mounted with the transport provided for the surfaces that steer sessions
 // or ask the trust question.
 import { createApp } from 'vue'
@@ -15,6 +15,12 @@ const editorLanguage = typeof navigator !== 'undefined' ? navigator.language : '
 setLocale(editorLanguage.toLowerCase().startsWith('zh') ? 'zh' : 'en')
 
 const transport = installWebviewTransport()
+// The plugin's locale override arrives with the window frame; empty follows VS Code.
+transport.onLocale((locale) => {
+  const next = locale.trim()
+  if (!next) return
+  setLocale(next.toLowerCase().startsWith('zh') ? 'zh' : 'en')
+})
 const app = createApp(App)
 // The shared components name their icon buttons with `v-tip` (plan 071); the
 // panel registers the same directive the web app does, or every tip is lost.

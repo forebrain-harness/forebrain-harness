@@ -77,7 +77,7 @@
 // The Sessions view's list: the shared session store (one fact, the same the
 // rail's drawer reads) with the panel's own chrome around it — search, new,
 // load more, and the row marking the conversation the chat view has open.
-// Delete is not a row action anywhere: the gateway has no DELETE for sessions.
+// Delete is not a row action anywhere: there is no DELETE for sessions here.
 import { onMounted, ref, watch } from 'vue'
 import { CircleAlert, Plus, Search } from 'lucide-vue-next'
 import { useChatSessions } from '@/composables/useChatSessions'

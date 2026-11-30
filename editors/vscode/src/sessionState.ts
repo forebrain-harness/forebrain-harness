@@ -4,14 +4,14 @@
 //
 // Pure: no `vscode`, no sockets, no clock. Every field of every frame is
 // optional from this side's point of view — a missing field takes its default
-// and nothing here throws — because the frames come from a gateway that may be
-// a version ahead of this reducer.
+// and nothing here throws — because the frames come from an app server that may
+// be a version ahead of this reducer.
 //
 // Two channels feed it, and the reducer takes both: `run_event` frames, which
 // every bound connection receives (the observer path: the host socket watches a
 // session the panel is running), and the initiator-only ops
 // (`requires_action`, `action_*`, `run_completed|cancelled|error`), which the
-// gateway writes only to the connection that started the run.
+// app server writes only to the connection that started the run.
 
 export interface PlanItem {
   id: string;

@@ -2,8 +2,7 @@
 // running, how far the checklist is, and whether an approval is waiting.
 //
 // The link state comes first because it is the one that makes the rest stale:
-// the `Connection` stays ready when the gateway process dies, so only the
-// socket knows the line is down.
+// once the app server is gone the running-turn counts describe nothing.
 import * as vscode from 'vscode';
 import { checklistProgress, type SessionState } from './sessionState';
 

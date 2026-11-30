@@ -107,8 +107,8 @@ describe('the axios adapter', () => {
     const pending = forebrainApi.primaryAgents()
     await tick()
     const frame = lastRpc()
-    deliver({ type: 'rpc', rpc: frame.rpc, ok: false, error: 'the gateway did not answer' })
-    await expect(pending).rejects.toThrow('the gateway did not answer')
+    deliver({ type: 'rpc', rpc: frame.rpc, ok: false, error: '连接已断开' })
+    await expect(pending).rejects.toThrow('连接已断开')
   })
 })
 
@@ -154,7 +154,7 @@ describe('the fetch shim', () => {
 })
 
 describe('the attachment upload', () => {
-  it('encodes FormData as the multipart body the gateway parses today', async () => {
+  it('encodes FormData as the multipart body the app server parses', async () => {
     const pending = forebrainApi.filesUpload(new File(['hello world'], 'a.txt', { type: 'text/plain' }), 's-1')
     await tick()
     const frame = lastRpc()
@@ -240,6 +240,21 @@ function collectSources(dir: string): string[] {
   }
   return sources
 }
+
+describe('the language override', () => {
+  it('hands the override to its listener; empty means follow VS Code', () => {
+    const seen: string[] = []
+    transport.onLocale((locale) => seen.push(locale))
+    deliver({ type: 'locale', locale: 'zh-cn' })
+    deliver({ type: 'locale', locale: '' })
+    expect(seen).toEqual(['zh-cn', ''])
+  })
+
+  it('asks the host to open a folder in this window', () => {
+    transport.openWorkspaceFolder('/ws/newdir')
+    expect(fakeHost.posted.at(-1)).toMatchObject({ type: 'rpc', method: 'openWorkspaceFolder', params: { root: '/ws/newdir' } })
+  })
+})
 
 describe('the token invariant', () => {
   it('no webview source sets auth material — the host adds the only bearer header', () => {

@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -84,6 +85,18 @@ type gatewayAuthLogin struct {
 	// URL, a device code — is read from it while it runs, and a pasted callback
 	// is handed to it. Nil only for a login registered by a test double.
 	login subscription.Login
+	// lock is this machine's cross-process login lock, held while the flow runs
+	// so two app-server windows sharing one home cannot both drive one.
+	lock *loginLock
+}
+
+// releaseLoginLockLocked drops the machine-wide login lock. It is called under
+// authLoginMu by the paths that end or prune a login.
+func releaseLoginLock(login *gatewayAuthLogin) {
+	if login != nil {
+		login.lock.release()
+		login.lock = nil
+	}
 }
 
 // authLoginStart records a new pending login for provider and returns its id.
@@ -110,6 +123,21 @@ func (s *Server) authLoginStart(provider string, keepUntil time.Time, cancel con
 			return "", errAuthLoginInProgress
 		}
 	}
+	// One login per machine, not just per process: every app-server window
+	// shares the same home and the same loopback ports 1455/1457. A server
+	// without a home (a hand-built test double) has no machine directory to
+	// lock in, so it keeps the per-process rule alone.
+	var lock *loginLock
+	if home := strings.TrimSpace(s.Home); home != "" {
+		var err error
+		lock, err = acquireLoginLock(filepath.Join(home, "login.lock"))
+		if err != nil {
+			if errors.Is(err, errLoginLockHeld) {
+				return "", errAuthLoginInProgress
+			}
+			return "", err
+		}
+	}
 	if s.authLogins == nil {
 		s.authLogins = make(map[string]*gatewayAuthLogin)
 	}
@@ -124,6 +152,7 @@ func (s *Server) authLoginStart(provider string, keepUntil time.Time, cancel con
 		keepUntil: keepUntil,
 		cancel:    cancel,
 		login:     login,
+		lock:      lock,
 	}
 	return id, nil
 }
@@ -142,6 +171,7 @@ func (s *Server) authLoginFinish(id string, runErr error, baseURL string, keepUn
 		return
 	}
 	login.keepUntil = keepUntil
+	releaseLoginLock(login)
 	if runErr != nil {
 		login.status = authLoginFailed
 		login.errText = authLoginReason(runErr)
@@ -169,6 +199,7 @@ func (s *Server) authLoginAbort(provider, id string, keepUntil time.Time) (conte
 		login.status = authLoginFailed
 		login.errText = authLoginCanceled
 		login.keepUntil = keepUntil
+		releaseLoginLock(login)
 	}
 	return login.cancel, true
 }
@@ -196,6 +227,7 @@ func (s *Server) authLoginGet(provider, id string) (gatewayAuthLogin, bool) {
 func (s *Server) pruneAuthLoginsLocked(now time.Time) {
 	for id, login := range s.authLogins {
 		if !login.keepUntil.IsZero() && now.After(login.keepUntil) {
+			releaseLoginLock(login)
 			delete(s.authLogins, id)
 		}
 	}

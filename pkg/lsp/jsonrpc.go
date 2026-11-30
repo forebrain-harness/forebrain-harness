@@ -60,14 +60,22 @@ func (e *RPCError) Error() string {
 // ErrMethodNotFound, returned by a RequestHandler, answers -32601.
 var ErrMethodNotFound = errors.New("method not found")
 
-// ErrMessageTooLarge is returned by ReadMessage for a body over MaxMessageBytes.
+// ErrMessageTooLarge is returned by ReadMessage for a body over the connection's
+// limit (MaxMessageBytes unless ConnOptions raises it).
 var ErrMessageTooLarge = errors.New("jsonrpc: message too large")
 
 // ErrConnClosed is what a Call returns when the connection ends first.
 var ErrConnClosed = errors.New("jsonrpc: connection closed")
 
-// ReadMessage reads one framed message body.
+// ReadMessage reads one framed message body under the package MaxMessageBytes
+// limit. A Conn reads through readMessage with its own, possibly higher, limit.
 func ReadMessage(r *bufio.Reader) ([]byte, error) {
+	return readMessage(r, MaxMessageBytes)
+}
+
+// readMessage reads one framed message body whose Content-Length is at most
+// limit bytes.
+func readMessage(r *bufio.Reader, limit int) ([]byte, error) {
 	contentLength := -1
 	for {
 		line, err := r.ReadString('\n')
@@ -89,7 +97,7 @@ func ReadMessage(r *bufio.Reader) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("jsonrpc: invalid Content-Length %q", value)
 		}
-		if n > MaxMessageBytes {
+		if n > uint64(limit) {
 			return nil, ErrMessageTooLarge
 		}
 		contentLength = int(n)
@@ -122,25 +130,50 @@ type RequestHandler func(ctx context.Context, method string, params json.RawMess
 // NotificationHandler receives server-to-client notifications, in arrival order.
 type NotificationHandler func(method string, params json.RawMessage)
 
+// requestIDKey carries the id of the request being served, so a handler can
+// correlate a $/cancelRequest notification with its request.
+type requestIDKey struct{}
+
+// RequestIDFromContext returns the id of the request this context is serving.
+// It is set only for requests that arrived through this package's read loop.
+func RequestIDFromContext(ctx context.Context) (int64, bool) {
+	id, ok := ctx.Value(requestIDKey{}).(int64)
+	return id, ok
+}
+
 // ConnOptions configures a Conn.
 type ConnOptions struct {
 	OnRequest RequestHandler      // nil: every request answers -32601
 	OnNotify  NotificationHandler // nil: notifications are dropped
+	// MaxMessageBytes bounds one incoming message body. Zero keeps the package
+	// MaxMessageBytes; an app server raises it for base64 attachment frames.
+	MaxMessageBytes int
+	// MaxOutboxBytes bounds what may wait for the peer to read it. Zero keeps
+	// the package maxOutboxBytes; an app server raises it so a large download
+	// can be answered without ending the connection.
+	MaxOutboxBytes int
+	// WriteStallTimeout is how long one outgoing chunk may wait for the peer
+	// before the connection ends with ErrWriteStalled. Zero reads the package
+	// writeStallTimeout variable at open time, so tests that shorten it keep
+	// working unchanged.
+	WriteStallTimeout time.Duration
 }
 
 // Conn is one JSON-RPC connection. It starts its read and write loops in
 // NewConn. Sending never waits on the peer: frames queue on the outbox and
 // the write loop is the only goroutine that ever blocks on w.
 type Conn struct {
-	r       *bufio.Reader
-	w       io.Writer
-	closer  io.Closer // r's source, when closing it can unblock the read loop
-	wcloser io.Closer // w, when closing it can unblock a write the peer never reads
-	opts    ConnOptions
-	ctx     context.Context // cancelled once the connection ends
-	cancel  context.CancelFunc
-	stall   time.Duration // writeStallTimeout when the connection opened
-	wake    chan struct{} // buffered 1: the outbox has frames
+	r               *bufio.Reader
+	w               io.Writer
+	closer          io.Closer // r's source, when closing it can unblock the read loop
+	wcloser         io.Closer // w, when closing it can unblock a write the peer never reads
+	opts            ConnOptions
+	ctx             context.Context // cancelled once the connection ends
+	cancel          context.CancelFunc
+	stall           time.Duration // write stall timeout when the connection opened
+	maxMessageBytes int           // incoming body limit when the connection opened
+	maxOutboxBytes  int           // outbox bound when the connection opened
+	wake            chan struct{} // buffered 1: the outbox has frames
 
 	mu          sync.Mutex
 	nextID      int64
@@ -157,16 +190,30 @@ type Conn struct {
 // server's stdout as r and its stdin as w).
 func NewConn(r io.Reader, w io.Writer, opts ConnOptions) *Conn {
 	ctx, cancel := context.WithCancel(context.Background())
+	limit := opts.MaxMessageBytes
+	if limit <= 0 {
+		limit = MaxMessageBytes
+	}
+	stall := opts.WriteStallTimeout
+	if stall <= 0 {
+		stall = writeStallTimeout
+	}
+	outbox := opts.MaxOutboxBytes
+	if outbox <= 0 {
+		outbox = maxOutboxBytes
+	}
 	c := &Conn{
-		r:       bufio.NewReader(r),
-		w:       w,
-		opts:    opts,
-		ctx:     ctx,
-		cancel:  cancel,
-		stall:   writeStallTimeout,
-		wake:    make(chan struct{}, 1),
-		pending: map[int64]chan *wireMessage{},
-		done:    make(chan struct{}),
+		r:               bufio.NewReader(r),
+		w:               w,
+		opts:            opts,
+		ctx:             ctx,
+		cancel:          cancel,
+		stall:           stall,
+		maxMessageBytes: limit,
+		maxOutboxBytes:  outbox,
+		wake:            make(chan struct{}, 1),
+		pending:         map[int64]chan *wireMessage{},
+		done:            make(chan struct{}),
 	}
 	if closer, ok := r.(io.Closer); ok {
 		c.closer = closer
@@ -215,7 +262,7 @@ type wireResponse struct {
 
 func (c *Conn) readLoop() {
 	for {
-		body, err := ReadMessage(c.r)
+		body, err := readMessage(c.r, c.maxMessageBytes)
 		if err != nil {
 			c.shutdown(err)
 			return
@@ -283,7 +330,12 @@ func (c *Conn) invoke(msg *wireMessage) (result any, err error) {
 	if c.opts.OnRequest == nil {
 		return nil, ErrMethodNotFound
 	}
-	return c.opts.OnRequest(c.ctx, msg.Method, msg.Params)
+	ctx := c.ctx
+	var id int64
+	if json.Unmarshal(msg.ID, &id) == nil {
+		ctx = context.WithValue(ctx, requestIDKey{}, id)
+	}
+	return c.opts.OnRequest(ctx, msg.Method, msg.Params)
 }
 
 func toRPCError(err error) *RPCError {
@@ -316,8 +368,8 @@ func (c *Conn) reply(id json.RawMessage, result any, rpcErr *RPCError) {
 
 // send queues one message for the write loop and returns at once; messages
 // reach the peer in the order send was called. It fails only when the
-// connection already ended — or ends it, when the peer has left
-// maxOutboxBytes of its input unread.
+// connection already ended — or ends it, when the peer has left this
+// connection's outbox bound of its input unread.
 func (c *Conn) send(body []byte) error {
 	frame := make([]byte, 0, len(body)+32)
 	frame = fmt.Appendf(frame, "Content-Length: %d\r\n\r\n", len(body))
@@ -327,9 +379,9 @@ func (c *Conn) send(body []byte) error {
 		c.mu.Unlock()
 		return c.closedError()
 	}
-	if c.outboxBytes+len(frame) > maxOutboxBytes {
+	if c.outboxBytes+len(frame) > c.maxOutboxBytes {
 		c.mu.Unlock()
-		c.endStalled(fmt.Errorf("%w: %d MiB of it is waiting", ErrWriteStalled, maxOutboxBytes>>20))
+		c.endStalled(fmt.Errorf("%w: %d MiB of it is waiting", ErrWriteStalled, c.maxOutboxBytes>>20))
 		return c.closedError()
 	}
 	c.outbox = append(c.outbox, frame)
