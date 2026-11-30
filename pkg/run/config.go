@@ -1496,9 +1496,8 @@ func (s *reminderAdoptionSink) record(message llm.Message, insertAt int) {
 	// recorded before the injection, so the same reminder is published a
 	// second time inside one call. Folding it here keeps it one row: adopting
 	// both would insert the same paragraph into the live session twice. A
-	// reminder the run genuinely repeats arrives after a take — the session
-	// carries the first copy by then and the throttle has had its say — so it
-	// lands in an empty pending list and survives.
+	// reminder the run genuinely repeats arrives on a later turn, where the
+	// sink is a new one.
 	for _, existing := range s.pending {
 		if planReminderMessagesEqual(existing.message, message) {
 			return
@@ -1551,19 +1550,6 @@ func (s *reminderAdoptionSink) take() []reminderAdoption {
 	pending := s.pending
 	s.pending = nil
 	return pending
-}
-
-// discard drops recorded reminders without adopting them. A mid-turn
-// compaction replaces the live history with the messages the inner call
-// actually sent, which already carry the reminders; adopting them a second
-// time would duplicate them inside the replacement.
-func (s *reminderAdoptionSink) discard() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.pending = nil
 }
 
 type reminderAdoptionSinkKey struct{}

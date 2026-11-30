@@ -327,6 +327,35 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 	// approval gate's assistant tool_calls row from the result answering it.
 	reminderSink := &reminderAdoptionSink{}
 	ctx = withReminderAdoptionSink(ctx, reminderSink)
+	// adoptReminders takes the reminders the request just answered was sent
+	// with into the live session, in record order: each insertion
+	// re-establishes the coordinate space the next recorded index was computed
+	// in (see reminderAdoptionSink.take). Every branch that rebuilds the
+	// session calls it, because a reminder the model was shown belongs to the
+	// turn wherever the turn goes next — dropping it is how the transcript
+	// ends up without the reminder the request carried.
+	adoptReminders := func() {
+		adopted := reminderSink.take()
+		if len(adopted) == 0 {
+			return
+		}
+		inserted := false
+		for _, rec := range adopted {
+			// A wrapper that re-offers its reminder until a call succeeds —
+			// the late diagnostics and the peer-awareness ones do — offers it
+			// again after a call this turn abandoned, though the turn already
+			// adopted it. Inserting the second offer would put the same
+			// paragraph in the history twice.
+			if sessionCarriesReminder(session, rec.message) {
+				continue
+			}
+			session = insertPlanReminderMessage(session, rec.message, rec.insertAt)
+			inserted = true
+		}
+		if inserted {
+			partialCapture.Set(session)
+		}
+	}
 	resumeAssistant, ok := w.consumeResumeSnapshot(ctx, messages)
 	if ok {
 		session = resumeAssistant.session
@@ -678,6 +707,15 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 				sink.OnTextBlockDone()
 			}
 			accumulateUsage(&billedUsage, billedUsageCopy(res))
+			// The session is rebuilt below while a tool the stream started may
+			// still be running, and that tool's completion pumps the queue
+			// into beforeStart, which reads the session it builds a request
+			// from. Hold the executor first: it starts nothing further and
+			// waits out the calls already running, so the truncation below is
+			// the only writer.
+			if exec != nil {
+				exec.hold()
+			}
 			// Unwind the abandoned call's steers before appending anything: the
 			// tail this truncation drops is exactly those user messages, and the
 			// partial answer belongs after it.
@@ -697,10 +735,12 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 			if replaced, ok := adoptionSink.take(); ok && len(replaced) >= carried {
 				session = replaced[:len(replaced)-carried]
 			}
-			// Reminders injected into the abandoned request belong to that
-			// request alone: the next call injects them again, and adopting them
-			// here would apply positions computed for a slice that is gone.
-			reminderSink.discard()
+			// The reminders this request was sent with belong to the turn that
+			// carries on from here: the model was shown them, and the next call
+			// is built from this session. Adopted at the positions this session
+			// now stands in — an anchor from the abandoned slice clamps to its
+			// end.
+			adoptReminders()
 			inFlightSteers = nil
 			heldAnswer = nil
 			answer := collector.result().Message
@@ -806,9 +846,22 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 					// checkpoint, drop them.
 					session = replaced[:len(replaced)-steerCount]
 				}
-				// Reminders injected into the abandoned request were never part of
-				// an exchange; the next call injects them again.
-				reminderSink.discard()
+				// The turn ends on the answer it had already reached, and endTurn
+				// appends it again below, so it leaves the session here. It sits at
+				// the tail — where steer delivery left it — unless a mid-turn
+				// compaction folded it into the summary, in which case there is
+				// nothing to drop. Identity, not position: a reminder adopted below
+				// takes the tail, and dropping that instead would end the turn on a
+				// duplicated answer with the reminder gone.
+				if heldAnswer != nil {
+					if n := len(session); n > 0 && sameAssistantAnswer(session[n-1], *heldAnswer.Message) {
+						session = session[:n-1]
+					}
+				}
+				// Reminders injected into the abandoned request still belong to the
+				// turn: the model was shown them, and both the next request and the
+				// transcript are built from this session.
+				adoptReminders()
 				if delivery := TurnInputRuntimeFromContext(ctx).BeginSteerDelivery(ctx); delivery != nil {
 					inFlightSteers = delivery
 					sessionBeforeSteers = len(session)
@@ -824,7 +877,6 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 					// it arrived.
 					answer := heldAnswer
 					heldAnswer = nil
-					session = session[:len(session)-1]
 					partialCapture.Set(session)
 					return endTurn(answer, usageCopy(answer))
 				}
@@ -857,6 +909,13 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 		}
 		inFlightSteers = nil
 		heldAnswer = nil
+		// The executor is held before the session is replaced below: a tool the
+		// stream started may still be running, and its completion pumps the
+		// queue into beforeStart, which builds a request from this session.
+		// Hold, do not abort — these calls settle as their own results.
+		if exec != nil {
+			exec.hold()
+		}
 		// If a mid-turn compaction replaced the model context during this call,
 		// adopt the compacted history as the live session before appending the
 		// response below. Everything the inner call sent is represented by the
@@ -865,23 +924,14 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 		// pre-compaction history/summary from being written after the boundary.
 		if replaced, ok := adoptionSink.take(); ok {
 			session = replaced
-			// The replacement is the history the inner call actually sent, which
-			// already carries any reminder injected below this loop. Adopting it
-			// again would duplicate it inside the compacted context.
-			reminderSink.discard()
-			partialCapture.Set(session)
-		}
-		// Reminders injected during this call are part of what the model
-		// answered, so the live session takes each one before the response is
-		// appended after it. A call that produced nothing returned above with
-		// the sink still holding them: the exchange never happened, and the
-		// next call injects them again. They are adopted in record order —
-		// each insertion re-establishes the coordinate space the next recorded
-		// index was computed in (see reminderAdoptionSink.take).
-		if adopted := reminderSink.take(); len(adopted) > 0 {
-			for _, rec := range adopted {
-				session = insertPlanReminderMessage(session, rec.message, rec.insertAt)
-			}
+			// The replacement is the history the recordCompactionAdoption
+			// callback saw, which is the request as it stood before this call's
+			// reminders were injected: it does not carry them, so they are
+			// adopted here — once — rather than dropped. A reminder inside the
+			// compacted summary is the older episode's own; the throttle counts
+			// this one separately, the same way it counts a reminder adopted
+			// into an uncompacted session.
+			adoptReminders()
 			partialCapture.Set(session)
 		}
 		latestUsage := usageCopy(res)
@@ -895,6 +945,14 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 		if exec != nil && exec.dispatched() && res != nil && res.Message != nil {
 			res.Message.ToolCalls = exec.reconcile(res.Message.ToolCalls)
 		}
+		// Reminders injected during this call are part of what the model
+		// answered, so the live session takes each one before the response is
+		// appended after it. A call that produced nothing returned above with
+		// the sink still holding them: the exchange never happened, and the
+		// next call injects them again. Adopting here — after the executor is
+		// frozen and any compaction adopted, before every branch that appends a
+		// response — is what keeps this the session's only writer.
+		adoptReminders()
 		if res == nil || res.Message == nil || len(res.Message.ToolCalls) == 0 {
 			if incomplete != nil {
 				// The turn ends on the answer that happened. The completed
@@ -1242,6 +1300,40 @@ func usageCopy(res *llm.Result) *llm.Usage {
 	}
 	cp := *res.Usage
 	return &cp
+}
+
+// sessionCarriesReminder reports whether the live session already holds this
+// exact reminder. The wrappers that append at the end of a request — late
+// diagnostics, peer awareness — re-offer their text until a call succeeds, so
+// a turn that abandoned such a call is offered it again; adopting every offer
+// would write the same paragraph twice. A reminder whose copy was folded into
+// a compaction summary is not carried any more, and is adopted.
+func sessionCarriesReminder(session []llm.Message, reminder llm.Message) bool {
+	for _, msg := range session {
+		if planReminderMessagesEqual(msg, reminder) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameAssistantAnswer reports whether two messages are one assistant answer:
+// the same role, the same calls, the same words. Identity for a message that
+// is about to be appended again, never equality of a stored row with a live
+// one.
+func sameAssistantAnswer(a, b llm.Message) bool {
+	if strings.TrimSpace(a.Role) != llm.RoleAssistant || strings.TrimSpace(b.Role) != llm.RoleAssistant {
+		return false
+	}
+	if len(a.ToolCalls) != len(b.ToolCalls) {
+		return false
+	}
+	for i := range a.ToolCalls {
+		if strings.TrimSpace(a.ToolCalls[i].ID) != strings.TrimSpace(b.ToolCalls[i].ID) {
+			return false
+		}
+	}
+	return llm.TextContent(a.Parts...) == llm.TextContent(b.Parts...)
 }
 
 func sameUsage(prev *llm.Usage, res *llm.Result) bool {

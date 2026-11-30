@@ -3580,12 +3580,17 @@ func TestReminderSinkAdoptsTwoRecordedRemindersInRecordOrder(t *testing.T) {
 		t.Fatalf("take must drain the sink, got %d more", len(again))
 	}
 
-	// discard clears a pending reminder without adopting it (mid-turn
-	// compaction replaces history with what the inner call already sent).
+	// A peek hands back what is pending without draining it, and a second
+	// record of the same text folds into the one already pending — the shape
+	// a re-sent request produces inside a single call.
 	recordReminderAdoption(ctx, first, 0)
-	reminderSinkFromContextForTest(ctx).discard()
-	if left := sink.take(); len(left) != 0 {
-		t.Fatalf("discard left %d reminders pending", len(left))
+	recordReminderAdoption(ctx, first, 0)
+	peeked := reminderSinkFromContextForTest(ctx).peek()
+	if len(peeked) != 1 {
+		t.Fatalf("peek returned %d reminders, want the one recorded (a re-send folds)", len(peeked))
+	}
+	if got := sink.take(); len(got) != 1 {
+		t.Fatalf("peek must not drain the sink, took %d", len(got))
 	}
 }
 
@@ -12777,4 +12782,825 @@ func transcriptMessageRoles(msgs []llm.Message) []string {
 		out = append(out, msg.Role)
 	}
 	return out
+}
+
+// reminderAnswerLLM answers with one text every call, recording what each
+// request carried. No stream sink is involved, so no provisional row is ever
+// written: this is the unary path a turn ends on.
+type reminderAnswerLLM struct {
+	answer   string
+	received [][]llm.Message
+}
+
+func (m *reminderAnswerLLM) Execute(_ context.Context, messages []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.received = append(m.received, append([]llm.Message(nil), messages...))
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text(m.answer)})
+	return &llm.Result{Message: &msg, Usage: &llm.Usage{InputTokens: 3, OutputTokens: 2}}, nil
+}
+
+// A turn that ends on a tool-free answer persists its reminder too: there is no
+// provisional row to ride, and the reminder is adopted before the answer's own
+// block-end write. This is the shape that always worked, kept as the pin that
+// the streaming fix did not disturb it.
+func TestAdoptedReminderUnaryFinalAnswerPersisted(t *testing.T) {
+	const sid = "adopted-reminder-unary"
+	home := t.TempDir()
+	setMode(t, home, sid, state.ModePlan, 0)
+	store, runID := newProgressStore(t, sid)
+	if _, err := store.Append(context.Background(), sid, llm.RoleUser, "go"); err != nil {
+		t.Fatalf("store opener: %v", err)
+	}
+	inner := &reminderAnswerLLM{answer: "all done"}
+	w := wrapToolOrchestrationLLMWithProgress(wrapPlanModeLLM(inner, home), toolpkg.NewState(t.TempDir()), "", store,
+		func(context.Context) string { return "gpt-main" })
+	execCtx := llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid)
+
+	res, err := w.Execute(execCtx, []llm.Message{llm.UserMessage(llm.Text("go"))}, nil)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !carriesReminder(inner.received[0]) {
+		t.Fatalf("the request carried no reminder: %v", transcriptMessageRoles(inner.received[0]))
+	}
+	if len(res.Session) > 0 {
+		if err := store.AppendMessageSequenceForRun(context.Background(), sid, runID, res.Session, "gpt-main", ""); err != nil {
+			t.Fatalf("persist turn: %v", err)
+		}
+	}
+
+	reminders := storedReminderRows(t, store, sid)
+	if len(reminders) != 1 {
+		t.Fatalf("stored reminders = %d, want the one the model was sent (rows: %v)",
+			len(reminders), transcriptRoles(t, store, sid))
+	}
+	answer := storedRowIDAt(t, store, sid, func(row state.Message) bool {
+		return row.Role == llm.RoleAssistant && strings.Contains(row.Content, "all done")
+	})
+	if answer < 0 {
+		t.Fatalf("the answer was not stored (rows: %v)", transcriptRoles(t, store, sid))
+	}
+	if reminders[0].RowID > answer {
+		t.Fatalf("reminder row %d sits after the answer %d it preceded", reminders[0].RowID, answer)
+	}
+}
+
+// A nil progress writer and an unwired sink are ordinary on the subagent and
+// gateway paths: every method must be a no-op rather than a panic, and a
+// writer with no store or no session is not built at all.
+func TestTranscriptProgressReminderNilSafe(t *testing.T) {
+	var nilStore transcriptProgressStore
+	if w := newTranscriptProgress(nilStore, "session", "run"); w != nil {
+		t.Fatalf("no store must yield no writer, got %#v", w)
+	}
+	if w := newTranscriptProgress(nilStore, "", "run"); w != nil {
+		t.Fatalf("no session must yield no writer, got %#v", w)
+	}
+	var w *transcriptProgress
+	w.beginAttempt()
+	w.flush(context.Background(), []llm.Message{llm.UserMessage(llm.Text("x"))}, "", nil)
+	w.dropFinishedReasoning(context.Background())
+	w.dropInFlightReasoning()
+	w.appendReasoning("nothing")
+	if _, _, ok := w.takeReasoning(); ok {
+		t.Fatal("a nil writer accumulated a reasoning block")
+	}
+
+	var sink *reminderAdoptionSink
+	if got := sink.peek(); len(got) != 0 {
+		t.Fatalf("a nil sink peeked %d reminders", len(got))
+	}
+	sink.record(planReminderMessage("x"), 0)
+	if got := sink.take(); len(got) != 0 {
+		t.Fatalf("a nil sink took %d reminders", len(got))
+	}
+	// An unwired context records nothing and empty writes write nothing.
+	recordReminderAdoption(context.Background(), planReminderMessage("y"), 0)
+	if got := reminderAdoptionSinkFromContext(context.Background()); got != nil {
+		t.Fatalf("an unwired context yielded a sink: %#v", got)
+	}
+}
+
+// The sink is read from a tool's own goroutine while the loop adopts: peek
+// never drains, both orders come back in record order, and neither races.
+func TestAdoptedReminderSinkPeekConcurrent(t *testing.T) {
+	sink := &reminderAdoptionSink{}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				sink.record(planReminderMessage(fmt.Sprintf("peek-%d-%d", i, j)), 0)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				for _, rec := range sink.peek() {
+					if strings.TrimSpace(llm.TextContent(rec.message.Parts...)) == "" {
+						t.Error("peek returned an empty reminder")
+						return
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	sink.take() // the concurrent records above are the race's, not the order probe's
+
+	// peek leaves what it saw pending, in record order.
+	sink.record(planReminderMessage("first"), 0)
+	sink.record(planReminderMessage("second"), 0)
+	peeked := sink.peek()
+	if len(peeked) != 2 {
+		t.Fatalf("peek = %d reminders, want 2", len(peeked))
+	}
+	if !strings.Contains(llm.TextContent(peeked[0].message.Parts...), "first") ||
+		!strings.Contains(llm.TextContent(peeked[1].message.Parts...), "second") {
+		t.Fatalf("peek order = %q then %q, want record order",
+			llm.TextContent(peeked[0].message.Parts...), llm.TextContent(peeked[1].message.Parts...))
+	}
+	if again := sink.peek(); len(again) != 2 {
+		t.Fatalf("peek drained the sink: %d left", len(again))
+	}
+	if taken := sink.take(); len(taken) != 2 {
+		t.Fatalf("take = %d reminders, want the two peek left", len(taken))
+	}
+	if left := sink.take(); len(left) != 0 {
+		t.Fatalf("take left %d reminders behind", len(left))
+	}
+}
+
+// trailingReminderLLM appends one reminder at the end of every request it is
+// given and publishes it for adoption — the shape the late-diagnostics and
+// peer-aware reminders have: the text goes after the history so the cached
+// prefix is untouched. Each call offers a different text, the way diagnostics
+// that arrived after an edit do.
+type trailingReminderLLM struct {
+	inner llm.LLM
+	// text, when set, renders the reminder from the request itself — what a
+	// wrapper whose text is the same on every call, so a re-sent request is
+	// offered the same paragraph, does. Otherwise each call offers its own.
+	text func(msgs []llm.Message) string
+	// received is every request this wrapper was handed; published is the body
+	// of each reminder it offered, in call order, so a test can assert that
+	// what the model was sent is what the transcript holds.
+	received  [][]llm.Message
+	published []string
+}
+
+func (w *trailingReminderLLM) Execute(ctx context.Context, msgs []llm.Message, tools []*llm.Tool) (*llm.Result, error) {
+	w.received = append(w.received, append([]llm.Message(nil), msgs...))
+	text := fmt.Sprintf("late diagnostics %d", len(w.received))
+	if w.text != nil {
+		text = w.text(msgs)
+	}
+	w.published = append(w.published, text)
+	message := planReminderMessage(text)
+	recordReminderAdoption(ctx, message, len(msgs))
+	out := append(append([]llm.Message(nil), msgs...), message)
+	return w.inner.Execute(ctx, out, tools)
+}
+
+// heldAnswerRetractLLM answers the first call, then — on the sampling that
+// carries a steer that reopened the finished turn — publishes its replacement
+// context when asked to, and recalls the steer the way the user's recall key
+// does.
+type heldAnswerRetractLLM struct {
+	queue      *InputQueue
+	compaction []llm.Message
+	calls      int
+}
+
+func (m *heldAnswerRetractLLM) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.calls++
+	if m.calls == 1 {
+		msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("first answer")})
+		return &llm.Result{Message: &msg, Usage: &llm.Usage{InputTokens: 10, OutputTokens: 2}}, nil
+	}
+	if len(m.compaction) > 0 {
+		recordCompactionAdoption(ctx, m.compaction)
+	}
+	if _, ok := m.queue.Recall(); !ok {
+		return nil, errors.New("recall refused a steer that is still in the queue")
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(5 * time.Second):
+		return nil, errors.New("recalling an in-flight steer did not abort the call carrying it")
+	}
+}
+
+// storedFinalAnswerRows lists the stored assistant rows that answer the turn:
+// the ones that made no tool call.
+func storedFinalAnswerRows(t *testing.T, store *state.SessionStore, sid string) []state.Message {
+	t.Helper()
+	rows, err := store.ListAllMessages(context.Background(), sid, 0)
+	if err != nil {
+		t.Fatalf("list rows: %v", err)
+	}
+	out := make([]state.Message, 0, len(rows))
+	for _, row := range rows {
+		if row.Role != llm.RoleAssistant {
+			continue
+		}
+		msg, ok := state.ParseMessage(row.Role, row.Content, row.PartsJSON)
+		if !ok || len(msg.ToolCalls) > 0 {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// When a steer that reopened a finished turn is retracted, the turn ends on the
+// answer it had already reached — once — and the reminder the abandoned call
+// was sent with still lands, ahead of that answer. Dropping the session's tail
+// would take the reminder instead of the answer, and endTurn would then append
+// the answer a second time.
+func TestAdoptedReminderRetractedHeldAnswerSingle(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		compaction []llm.Message
+		// reminders is how many reminder rows the rebuilt context holds: a
+		// compaction may fold the first one into its summary.
+		reminders int
+	}{
+		{name: "plain", reminders: 2},
+		{
+			name: "compaction",
+			// The replacement stops before the steers and no longer carries the
+			// first answer or its reminder: both were folded into the summary.
+			compaction: []llm.Message{
+				llm.SystemMessage("system prompt"),
+				llm.UserMessage(llm.Text("summary of prior work")),
+				llm.UserMessage(llm.Text("actually, also do X")),
+			},
+			reminders: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const sid = "adopted-reminder-held-answer"
+			home := t.TempDir()
+			setMode(t, home, sid, state.ModePlan, 0)
+			store, runID := newProgressStore(t, sid)
+			if _, err := store.Append(context.Background(), sid, llm.RoleUser, "go"); err != nil {
+				t.Fatalf("store opener: %v", err)
+			}
+			q := NewInputQueue()
+			rt := NewTurnInputRuntime()
+			q.Attach(rt)
+			q.Steer(Input{Text: "actually, also do X", Parts: []llm.ContentPart{llm.Text("actually, also do X")}})
+
+			reminders := &trailingReminderLLM{inner: &heldAnswerRetractLLM{queue: q, compaction: tc.compaction}}
+			w := wrapToolOrchestrationLLMWithProgress(reminders, toolpkg.NewState(t.TempDir()), "", store,
+				func(context.Context) string { return "gpt-main" })
+			res, err := w.Execute(
+				WithTurnInputRuntime(llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid), rt),
+				[]llm.Message{llm.UserMessage(llm.Text("go"))}, nil)
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			if len(res.Session) > 0 {
+				if err := store.AppendMessageSequenceForRun(context.Background(), sid, runID, res.Session, "gpt-main", ""); err != nil {
+					t.Fatalf("persist turn: %v", err)
+				}
+			}
+
+			answers := storedFinalAnswerRows(t, store, sid)
+			if len(answers) != 1 {
+				t.Fatalf("final answer rows = %d, want exactly 1 (rows: %v)",
+					len(answers), transcriptRoles(t, store, sid))
+			}
+			if !strings.Contains(answers[0].Content, "first answer") {
+				t.Fatalf("the stored answer is %q, want the one the turn reached", answers[0].Content)
+			}
+			rows := storedReminderRows(t, store, sid)
+			if len(rows) != tc.reminders {
+				t.Fatalf("stored reminders = %d, want %d (rows: %v)",
+					len(rows), tc.reminders, transcriptRoles(t, store, sid))
+			}
+			texts := make(map[string]int, len(rows))
+			for _, row := range rows {
+				if row.RowID > answers[0].RowID {
+					t.Fatalf("reminder row %d sits after the answer row %d it preceded", row.RowID, answers[0].RowID)
+				}
+				texts[row.Content]++
+			}
+			for text, n := range texts {
+				if n != 1 {
+					t.Fatalf("reminder text stored %d times, want once: %q", n, text)
+				}
+			}
+		})
+	}
+}
+
+// assertEveryPublishedReminderStoredOnce fails unless each reminder the wrapper
+// offered the model is in the transcript exactly once. A turn that abandoned a
+// call must still keep what it showed the model.
+func assertEveryPublishedReminderStoredOnce(t *testing.T, store *state.SessionStore, sid string, published []string) {
+	t.Helper()
+	if len(published) == 0 {
+		t.Fatal("the wrapper offered no reminder at all")
+	}
+	rows := storedReminderRows(t, store, sid)
+	counts := make(map[string]int, len(rows))
+	for _, row := range rows {
+		counts[row.Content]++
+	}
+	for _, text := range published {
+		stored := counts[fmt.Sprintf("<system-reminder>\n%s\n</system-reminder>", text)]
+		if stored != 1 {
+			t.Fatalf("reminder %q stored %d times, want exactly 1 (rows: %v)",
+				text, stored, transcriptRoles(t, store, sid))
+		}
+	}
+}
+
+// interruptWithTrailingLLM is the Esc-to-send shape: the first call makes a
+// tool call, the second one queues a steer and interrupts itself, and the third
+// answers the steer.
+type interruptWithTrailingLLM struct {
+	rt          *TurnInputRuntime
+	q           *InputQueue
+	calls       int
+	interrupted bool
+}
+
+func (m *interruptWithTrailingLLM) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.calls++
+	switch m.calls {
+	case 1:
+		msg := llm.AssistantMessage(nil, llm.ToolCall{ID: "call-read", Type: llm.ToolTypeFunction,
+			Function: llm.FunctionCall{Name: "read_file", Arguments: `{"file_path":"server.go"}`}})
+		return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+	case 2:
+		if sink := llm.StreamSinkFrom(ctx); sink != nil && sink.OnDelta != nil {
+			sink.OnDelta("half an answer")
+		}
+		if !m.q.Steer(Input{Text: "keep going", Parts: []llm.ContentPart{llm.Text("keep going")}}) {
+			return nil, errors.New("steer refused while the turn was running")
+		}
+		if !m.rt.InterruptToSend() {
+			return nil, errors.New("InterruptToSend refused a queued steer")
+		}
+		<-ctx.Done()
+		m.interrupted = true
+		return nil, ctx.Err()
+	default:
+		msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("done")})
+		return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+	}
+}
+
+// A call Esc abandoned keeps the reminder it was sent with: the turn goes on,
+// and the transcript must not lose the paragraph the model answered.
+func TestAdoptedReminderSteerPreemptNoDuplicate(t *testing.T) {
+	const sid = "adopted-reminder-preempt"
+	store, runID := newProgressStore(t, sid)
+	if _, err := store.Append(context.Background(), sid, llm.RoleUser, "go"); err != nil {
+		t.Fatalf("store opener: %v", err)
+	}
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "read_file", ReadOnly: true, ConcurrencySafe: true})
+	q := NewInputQueue()
+	rt := NewTurnInputRuntime()
+	q.Attach(rt)
+
+	inner := &interruptWithTrailingLLM{q: q, rt: rt}
+	reminders := &trailingReminderLLM{inner: inner}
+	w := wrapToolOrchestrationLLMWithProgress(reminders, st, "", store, func(context.Context) string { return "gpt-main" })
+	execCtx := llm.WithStreamSink(
+		WithTurnInputRuntime(llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid), rt),
+		streamTestSink())
+	res, err := w.Execute(execCtx, []llm.Message{llm.UserMessage(llm.Text("go"))}, []*llm.Tool{readFileTestTool(t)})
+	if err != nil {
+		t.Fatalf("an interrupted call ended the turn: %v", err)
+	}
+	if !inner.interrupted {
+		t.Fatal("the abandoned call never observed its own cancellation")
+	}
+	if len(res.Session) > 0 {
+		if err := store.AppendMessageSequenceForRun(context.Background(), sid, runID, res.Session, "gpt-main", ""); err != nil {
+			t.Fatalf("persist turn: %v", err)
+		}
+	}
+	assertEveryPublishedReminderStoredOnce(t, store, sid, reminders.published)
+	if got := storedCallRowIDs(t, store, sid)["call-read"]; len(got) != 1 {
+		t.Fatalf("assistant rows naming call-read = %d, want exactly 1 (rows: %v)",
+			len(got), transcriptRoles(t, store, sid))
+	}
+}
+
+// retractAfterToolCallLLM makes a tool call, queues a steer during it, then
+// recalls that steer on the sampling carrying it — a retraction with no held
+// answer to end the turn on.
+type retractAfterToolCallLLM struct {
+	queue *InputQueue
+	calls int
+	// recalled records that the retraction was accepted.
+	recalled bool
+}
+
+func (m *retractAfterToolCallLLM) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.calls++
+	switch m.calls {
+	case 1:
+		if !m.queue.Steer(Input{Text: "hold on", Parts: []llm.ContentPart{llm.Text("hold on")}}) {
+			return nil, errors.New("steer refused while the turn was running")
+		}
+		msg := llm.AssistantMessage(nil, llm.ToolCall{ID: "call-read", Type: llm.ToolTypeFunction,
+			Function: llm.FunctionCall{Name: "read_file", Arguments: `{"file_path":"server.go"}`}})
+		return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+	case 2:
+		_, m.recalled = m.queue.Recall()
+		if !m.recalled {
+			return nil, errors.New("recall refused a steer that is still in the queue")
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	default:
+		msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("done")})
+		return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+	}
+}
+
+// A retracted steer abandons the call carrying it; the reminder that call was
+// sent with still belongs to the turn and lands once.
+func TestAdoptedReminderRetractedNoDuplicate(t *testing.T) {
+	const sid = "adopted-reminder-retracted"
+	store, runID := newProgressStore(t, sid)
+	if _, err := store.Append(context.Background(), sid, llm.RoleUser, "go"); err != nil {
+		t.Fatalf("store opener: %v", err)
+	}
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "read_file", ReadOnly: true, ConcurrencySafe: true})
+	q := NewInputQueue()
+	rt := NewTurnInputRuntime()
+	q.Attach(rt)
+
+	inner := &retractAfterToolCallLLM{queue: q}
+	reminders := &trailingReminderLLM{inner: inner}
+	w := wrapToolOrchestrationLLMWithProgress(reminders, st, "", store, func(context.Context) string { return "gpt-main" })
+	execCtx := llm.WithStreamSink(
+		WithTurnInputRuntime(llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid), rt),
+		streamTestSink())
+	res, err := w.Execute(execCtx, []llm.Message{llm.UserMessage(llm.Text("go"))}, []*llm.Tool{readFileTestTool(t)})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !inner.recalled {
+		t.Fatal("the steer was never retracted")
+	}
+	if len(res.Session) > 0 {
+		if err := store.AppendMessageSequenceForRun(context.Background(), sid, runID, res.Session, "gpt-main", ""); err != nil {
+			t.Fatalf("persist turn: %v", err)
+		}
+	}
+	assertEveryPublishedReminderStoredOnce(t, store, sid, reminders.published)
+	if got := storedCallRowIDs(t, store, sid)["call-read"]; len(got) != 1 {
+		t.Fatalf("assistant rows naming call-read = %d, want exactly 1 (rows: %v)",
+			len(got), transcriptRoles(t, store, sid))
+	}
+}
+
+// compactAfterInjectLLM answers with a tool call and, on the calls it is told
+// to, publishes the compacted replacement history the recoverable layer would
+// have recorded — the request as it stood before this call's reminders were
+// injected.
+type compactAfterInjectLLM struct {
+	replacement []llm.Message
+	calls       int
+	callsAtEnd  int
+	received    [][]llm.Message
+}
+
+func (m *compactAfterInjectLLM) Execute(ctx context.Context, msgs []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.calls++
+	m.received = append(m.received, append([]llm.Message(nil), msgs...))
+	if len(m.replacement) > 0 && m.calls == 1 {
+		recordCompactionAdoption(ctx, m.replacement)
+	}
+	if m.calls <= m.callsAtEnd {
+		msg := llm.AssistantMessage(nil, llm.ToolCall{ID: fmt.Sprintf("call-%d", m.calls), Type: llm.ToolTypeFunction,
+			Function: llm.FunctionCall{Name: "probe_a", Arguments: `{}`}})
+		return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+	}
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("done")})
+	return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+}
+
+// A mid-turn compaction replaces the live history with the messages the inner
+// call recorded before this call's reminder was injected, so that replacement
+// does not carry it. The turn adopts the reminder once into the rebuilt
+// context: dropping it loses the paragraph the model answered, and adopting it
+// twice writes the same paragraph twice.
+func TestAdoptedReminderCompactionUnique(t *testing.T) {
+	const sid = "adopted-reminder-compaction"
+	home := t.TempDir()
+	setMode(t, home, sid, state.ModePlan, 0)
+	store, runID := newProgressStore(t, sid)
+	if _, err := store.Append(context.Background(), sid, llm.RoleUser, "go"); err != nil {
+		t.Fatalf("store opener: %v", err)
+	}
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "probe_a", ReadOnly: true, ConcurrencySafe: true})
+	probe, err := llm.NewTool("probe_a", "test probe", func(context.Context, *struct{}) (string, error) {
+		return "a ok", nil
+	})
+	if err != nil {
+		t.Fatalf("probe_a: %v", err)
+	}
+	// The replacement is the history as it stood before this call's reminder
+	// was injected: a compaction checkpoint recorded at injection time.
+	inner := &compactAfterInjectLLM{
+		replacement: []llm.Message{
+			llm.SystemMessage("system prompt"),
+			llm.UserMessage(llm.Text("summary of prior work")),
+		},
+		callsAtEnd: 1,
+	}
+	w := wrapToolOrchestrationLLMWithProgress(wrapPlanModeLLM(inner, home), st, "", store,
+		func(context.Context) string { return "gpt-main" })
+	execCtx := llm.WithStreamSink(
+		llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid), streamTestSink())
+	res, err := w.Execute(execCtx, []llm.Message{llm.UserMessage(llm.Text("go"))}, []*llm.Tool{probe})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !carriesReminder(inner.received[0]) {
+		t.Fatalf("the request carried no reminder: %v", transcriptMessageRoles(inner.received[0]))
+	}
+	if len(res.Session) == 0 {
+		t.Fatal("the turn produced no session")
+	}
+	if err := store.AppendMessageSequenceForRun(context.Background(), sid, runID, res.Session, "gpt-main", ""); err != nil {
+		t.Fatalf("persist turn: %v", err)
+	}
+	rows := storedReminderRows(t, store, sid)
+	if len(rows) != 1 {
+		t.Fatalf("stored reminders = %d, want the one the compacted turn was sent (rows: %v)",
+			len(rows), transcriptRoles(t, store, sid))
+	}
+	if got := reminderOccurrences(res.Session, rows[0].Content); got != 1 {
+		t.Fatalf("the rebuilt context carries the reminder %d times, want once", got)
+	}
+	// The rebuilt context is what replaced the history, so the reminder sits in
+	// it — not only in the row the flush wrote.
+	answer := storedRowIDAt(t, store, sid, func(row state.Message) bool {
+		return row.Role == llm.RoleAssistant && strings.Contains(row.Content, "done")
+	})
+	if answer < 0 {
+		t.Fatalf("the answer was not stored (rows: %v)", transcriptRoles(t, store, sid))
+	}
+	if rows[0].RowID > answer {
+		t.Fatalf("reminder row %d sits after the answer %d it preceded", rows[0].RowID, answer)
+	}
+}
+
+// reminderOccurrences counts how many messages in a session carry text.
+func reminderOccurrences(session []llm.Message, text string) int {
+	n := 0
+	for _, msg := range session {
+		if strings.Contains(llm.TextContent(msg.Parts...), text) {
+			n++
+		}
+	}
+	return n
+}
+
+// netDropFirstAttemptLLM streams a tool call and then dies on a transport error
+// on its first attempt; the retry answers.
+type netDropFirstAttemptLLM struct {
+	calls int
+}
+
+func (m *netDropFirstAttemptLLM) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.calls++
+	if m.calls == 1 {
+		return nil, &net.OpError{Op: "read", Net: "tcp", Err: errors.New("i/o timeout")}
+	}
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("done")})
+	return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+}
+
+// A re-sent request re-runs the reminder wrapper from the messages it injected
+// into, so the same reminder is published twice inside one call. It is still
+// one row: the sink folds the second record.
+func TestAdoptedReminderRetrySingleRow(t *testing.T) {
+	const sid = "adopted-reminder-retry"
+	store, runID := newProgressStore(t, sid)
+	if _, err := store.Append(context.Background(), sid, llm.RoleUser, "go"); err != nil {
+		t.Fatalf("store opener: %v", err)
+	}
+	st := toolpkg.NewState(t.TempDir())
+	// The mounted order: orchestration outside, then the retry, then the
+	// reminder wrapper — exactly as Runner.Load builds the product chain, which
+	// is what makes a retry re-inject the reminder.
+	reminders := &trailingReminderLLM{
+		inner: &netDropFirstAttemptLLM{},
+		text:  func([]llm.Message) string { return "late diagnostics after the last edit" },
+	}
+	w := wrapToolOrchestrationLLMWithProgress(wrapNetworkRetryLLM(reminders, 3, 0), st, "", store,
+		func(context.Context) string { return "gpt-main" })
+	execCtx := llm.WithStreamSink(
+		llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid), streamTestSink())
+	res, err := w.Execute(execCtx, []llm.Message{llm.UserMessage(llm.Text("go"))}, nil)
+	if err != nil {
+		t.Fatalf("the retried call failed: %v", err)
+	}
+	if len(reminders.published) != 2 {
+		t.Fatalf("the wrapper published %d reminders, want 2 (the dead attempt and the retry): %v",
+			len(reminders.published), reminders.published)
+	}
+	if reminders.published[0] != reminders.published[1] {
+		t.Fatalf("the retry published a different reminder: %v", reminders.published)
+	}
+	if len(res.Session) > 0 {
+		if err := store.AppendMessageSequenceForRun(context.Background(), sid, runID, res.Session, "gpt-main", ""); err != nil {
+			t.Fatalf("persist turn: %v", err)
+		}
+	}
+	rows := storedReminderRows(t, store, sid)
+	if len(rows) != 1 {
+		t.Fatalf("stored reminders = %d, want the retried reminder once (rows: %v)",
+			len(rows), transcriptRoles(t, store, sid))
+	}
+	if !strings.Contains(rows[0].Content, reminders.published[0]) {
+		t.Fatalf("the stored reminder is %q, want %q", rows[0].Content, reminders.published[0])
+	}
+}
+
+// A call that dies after its tool already started keeps the reminder the
+// provisional flush wrote: the model saw it, so the next turn's history must
+// carry it.
+func TestAdoptedReminderFailedCallKeepsReminder(t *testing.T) {
+	const sid = "adopted-reminder-failed"
+	home := t.TempDir()
+	setMode(t, home, sid, state.ModePlan, 0)
+	store, runID := newProgressStore(t, sid)
+	if _, err := store.Append(context.Background(), sid, llm.RoleUser, "go"); err != nil {
+		t.Fatalf("store opener: %v", err)
+	}
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "probe_a", ReadOnly: true, ConcurrencySafe: true})
+	probe, err := llm.NewTool("probe_a", "test probe", func(context.Context, *struct{}) (string, error) {
+		return "a ok", nil
+	})
+	if err != nil {
+		t.Fatalf("probe_a: %v", err)
+	}
+	call := streamCall("call-a", "probe_a")
+	inner := &streamFailLLM{attempts: []func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error){
+		func(_ context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			sink.OnToolCallReady(call)
+			return nil, errors.New("provider exploded mid-stream")
+		},
+	}}
+	w := wrapToolOrchestrationLLMWithProgress(wrapPlanModeLLM(inner, home), st, "", store,
+		func(context.Context) string { return "gpt-main" })
+	execCtx := llm.WithStreamSink(
+		llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid), streamTestSink())
+
+	if _, err := w.Execute(execCtx, []llm.Message{llm.UserMessage(llm.Text("go"))}, []*llm.Tool{probe}); err == nil {
+		t.Fatal("a request that died mid-stream ended the turn successfully")
+	}
+	rows := storedReminderRows(t, store, sid)
+	if len(rows) != 1 {
+		t.Fatalf("stored reminders = %d, want the one the flush wrote (rows: %v)",
+			len(rows), transcriptRoles(t, store, sid))
+	}
+	if got := storedCallRowIDs(t, store, sid)["call-a"]; len(got) != 1 {
+		t.Fatalf("assistant rows naming call-a = %d, want exactly 1 (rows: %v)",
+			len(got), transcriptRoles(t, store, sid))
+	}
+	// The next turn's history is built from the transcript, so the reminder is
+	// visible to it.
+	history, err := store.ListTranscriptMessages(context.Background(), sid, 0)
+	if err != nil {
+		t.Fatalf("list transcript: %v", err)
+	}
+	if !carriesReminder(history) {
+		t.Fatalf("the next turn's history carries no reminder: %v", transcriptMessageRoles(history))
+	}
+}
+
+// gateSnapshotLLM asks for one gated call and then answers, keeping every
+// request it was handed.
+type gateSnapshotLLM struct {
+	received [][]llm.Message
+	calls    int
+}
+
+func (m *gateSnapshotLLM) Execute(_ context.Context, messages []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.received = append(m.received, append([]llm.Message(nil), messages...))
+	m.calls++
+	if m.calls == 1 {
+		msg := llm.AssistantMessage(nil, llm.ToolCall{ID: "call-gated", Type: llm.ToolTypeFunction,
+			Function: llm.FunctionCall{Name: "gated", Arguments: `{}`}})
+		return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+	}
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("done")})
+	return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+}
+
+// The snapshot an approval gate stores carries the reminder the request was
+// sent with, ahead of the assistant row it parks: the surface writes that
+// snapshot, and a reminder missing from it was never persisted at all. The
+// approval continuation then lands one assistant row per call id, with no
+// orphan and the reminder in its one place.
+func TestAdoptedReminderGateSnapshotCarriesReminder(t *testing.T) {
+	const sid = "adopted-reminder-gate"
+	home := t.TempDir()
+	setMode(t, home, sid, state.ModePlan, 0)
+	store, runID := newProgressStore(t, sid)
+	if _, err := store.Append(context.Background(), sid, llm.RoleUser, "go"); err != nil {
+		t.Fatalf("store opener: %v", err)
+	}
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "gated", Destructive: true})
+	gated, err := llm.NewTool("gated", "approval-gated tool", func(ctx context.Context, _ *struct{}) (string, error) {
+		if toolpkg.ApprovedActionIDFromContext(ctx) == "" {
+			return "", &toolpkg.RequiresActionError{
+				ActionID:   "act-gate",
+				ActionKind: "gated",
+				ToolName:   "gated",
+				ToolInput:  map[string]any{},
+			}
+		}
+		return "tool-output", nil
+	})
+	if err != nil {
+		t.Fatalf("gated tool: %v", err)
+	}
+
+	inner := &gateSnapshotLLM{}
+	w := wrapToolOrchestrationLLMWithProgress(wrapPlanModeLLM(inner, home), st, "", store,
+		func(context.Context) string { return "gpt-main" })
+	execCtx := llm.WithStreamSink(
+		llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid), streamTestSink())
+
+	_, err = w.Execute(execCtx, []llm.Message{llm.UserMessage(llm.Text("go"))}, []*llm.Tool{gated})
+	var rae *toolpkg.RequiresActionError
+	if !errors.As(err, &rae) || rae == nil {
+		t.Fatalf("expected RequiresActionError, got %T %v", err, err)
+	}
+	if len(rae.SessionSnapshot) == 0 {
+		t.Fatal("the gate stored no snapshot")
+	}
+	if !carriesReminder(rae.SessionSnapshot) {
+		t.Fatalf("the gate's snapshot carries no reminder: %v", transcriptMessageRoles(rae.SessionSnapshot))
+	}
+	// The surface's own write of that snapshot.
+	if err := store.AppendMessageSequenceForRun(context.Background(), sid, runID, rae.SessionSnapshot, "gpt-main", ""); err != nil {
+		t.Fatalf("persist snapshot: %v", err)
+	}
+	rows := storedReminderRows(t, store, sid)
+	if len(rows) != 1 {
+		t.Fatalf("stored reminders after the gate = %d, want 1 (rows: %v)",
+			len(rows), transcriptRoles(t, store, sid))
+	}
+
+	// Approval continuation: the same conversation resumes on that snapshot.
+	resumeCtx := toolpkg.WithApprovedActionID(execCtx, rae.ActionID)
+	resumeCtx = toolpkg.WithToolApprovalResume(resumeCtx, &toolpkg.ToolApprovalResumeState{Session: rae.SessionSnapshot})
+	res, rerr := w.Execute(resumeCtx, []llm.Message{llm.UserMessage(llm.Text("ignored"))}, []*llm.Tool{gated})
+	if rerr != nil {
+		t.Fatalf("resume execute: %v", rerr)
+	}
+	if len(res.Session) > 0 {
+		if err := store.AppendMessageSequenceForRun(context.Background(), sid, runID, res.Session, "gpt-main", ""); err != nil {
+			t.Fatalf("persist resumed turn: %v", err)
+		}
+	}
+	calls := storedCallRowIDs(t, store, sid)
+	if got := calls["call-gated"]; len(got) != 1 {
+		t.Fatalf("assistant rows naming call-gated = %d, want exactly 1 (rows: %v)",
+			len(got), transcriptRoles(t, store, sid))
+	}
+	rows = storedReminderRows(t, store, sid)
+	if len(rows) != 1 {
+		t.Fatalf("stored reminders after the continuation = %d, want 1 (rows: %v)",
+			len(rows), transcriptRoles(t, store, sid))
+	}
+	if rows[0].RowID > calls["call-gated"][0] {
+		t.Fatalf("reminder row %d sits after the assistant row %d it preceded", rows[0].RowID, calls["call-gated"][0])
+	}
+	// Exactly one tool row answers that call — no orphan, no duplicate.
+	all, lerr := store.ListAllMessages(context.Background(), sid, 0)
+	if lerr != nil {
+		t.Fatalf("list rows: %v", lerr)
+	}
+	toolRows := 0
+	for _, row := range all {
+		if row.Role == llm.RoleTool {
+			toolRows++
+		}
+	}
+	if toolRows != 1 {
+		t.Fatalf("tool rows = %d, want exactly the one answering call-gated (rows: %v)",
+			toolRows, transcriptRoles(t, store, sid))
+	}
 }
