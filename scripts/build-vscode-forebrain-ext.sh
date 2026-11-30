@@ -5,15 +5,11 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 pkg="$root/editors/vscode"
-# The native app is bundled into the extension: build the webview first, from
-# frontend/ (the pnpm workspace root), with the lockfile frozen so a cold clone
-# resolves exactly what was committed.
-( cd "$root/frontend" && corepack pnpm install --frozen-lockfile && corepack pnpm --filter @forebrain/vscode-webview build )
+# The whole plugin is verified before anything is packaged: the webview's
+# typecheck/test/build and the extension host's typecheck/test/compile, so a
+# VSIX never ships on a red baseline.
+bash "$root/scripts/verify-vscode-ext.sh"
 cd "$pkg"
-if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
-npm run typecheck
-npm test
-npm run compile
 mkdir -p "$pkg/out"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
