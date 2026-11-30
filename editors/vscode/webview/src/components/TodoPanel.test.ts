@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import TodoPanel from './TodoPanel.vue'
+import { setLocale } from '@/locales'
 import type { PlanUpdateData } from '@/composables/useChatStream'
 
 /** The payload the prototype's todo scenes carry: six rows, two of them done. */
@@ -74,5 +75,23 @@ describe('the panel todo checklist', () => {
     expect(wrapper.findAll('[data-testid="todo-row"]')).toHaveLength(7)
     expect(wrapper.get('[data-testid="todo-count"]').text()).toBe('3/7')
     expect(wrapper.text()).toContain('真机验收')
+  })
+
+  it('speaks English when the reader is English', () => {
+    // `t` reads the module-level locale, not a reactive injection: set it before
+    // the mount, and put it back so the rest of the file still reads Chinese.
+    setLocale('en')
+    try {
+      const wrapper = mount(TodoPanel, { props: { ...base, unread: [2] } })
+      expect(wrapper.text()).toContain('Todos')
+      expect(wrapper.get('[data-testid="todo-read-all"]').text()).toBe('Mark all as read')
+      expect(wrapper.get('[data-testid="todo-close"]').attributes('aria-label')).toBe('Collapse todos')
+      expect(wrapper.findAll('[data-testid="todo-row"]')[2].attributes('title')).toBe('Mark as read')
+      // The rows carry the session's own content, so the no-Chinese check is on
+      // the panel's own chrome rather than the whole text.
+      expect(wrapper.get('[data-testid="todo-list-head"]').text()).not.toMatch(/[\u4e00-\u9fa5]/)
+    } finally {
+      setLocale('zh')
+    }
   })
 })
