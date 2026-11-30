@@ -1,8 +1,8 @@
 # 403 — context_budget 与 footer 的百分比不同源（100% vs 85%）
 
-- **Status**: TODO
+- **Status**: DONE（2026-11-30 实施 + tech lead APPROVE；worktree `.worktrees/context-budget-gauge-source` 提交 `30f4af29` 待 owner 合并）
 - **Priority / Effort / Risk**: P1 / S / HIGH（改的是全仓「上下文占用」读数的锚点语义，会连带移动回合前自动压缩的度量）
-- **Planned at**: 工作区基线 `dev` **`f7708889`**（并行会话 2026-11-30 合并 400/402 后推进，原立项基线 `05463324`；三个锚点文件在 `05463324..f7708889` 间 `git diff --stat` 为空，内容未变）；主树脏文件 `plans/400-…`、`plans/README.md`、`plans/402-…`、`plans/404-…` 为并行会话产物，与本计划无关
+- **Planned at**: 工作区基线 `dev` **`d5abec7f`**（立项时 `05463324`；并行会话合并 400/402 到 `f7708889`、404 到 `25bfa0fb`、计划索引到 `d5abec7f`。三个锚点文件 + 两个 harness 脚本在 `f7708889..d5abec7f` 间 `git diff --stat` 为空，内容未变）；主树脏文件 `plans/400-…`、`plans/402-…`、`plans/404-…`、`plans/README.md` 为并行/他人产物，与本计划无关
 - **Planned by**: `plan-gated-bugfix`（owner 报障：TUI 子代理视图里工具卡 `percent_left_before_auto_compact: 100` / `auto_compact_at_tokens: 900000`，同屏 footer 显示 `85%/1M`）
 - **owner 裁决**：2026-11-28「预存问题必须本期一并修复，不立计划，直接修复」→ compat 非流式 `OnUsageSnapshot`/`OnUsage` 漏 cache 桶（§3.2）**本期一并修**（2026-11-30 本计划审批时确认）。
 - **实施纪律**：批准前零源码改动；改动留工作区不 commit；不用 worktree。
@@ -187,9 +187,9 @@ sink.OnUsageSnapshot(totalIn, result.Usage.OutputTokens)
 ### Step 0 — 基线与红态（改代码之前）
 
 ```bash
-git rev-parse HEAD                       # f7708889（若再次前进：重跑下面两条 sed 即可，验收以内容为准）
-git diff --stat f7708889 -- pkg/state/usage.go pkg/llm/openai/compat_llm.go pkg/tool/context_budget.go
-git status --porcelain                   # plans/400、plans/README.md、plans/402、plans/404（他人产物）
+git rev-parse HEAD                       # d5abec7f（若再次前进：重跑下面两条 sed 即可，验收以内容为准）
+git diff --stat d5abec7f -- pkg/state/usage.go pkg/llm/openai/compat_llm.go pkg/tool/context_budget.go
+git status --porcelain                   # plans/400、plans/402、plans/404、plans/README.md（他人产物）
 sed -n '310,331p' pkg/state/usage.go     # 必须与 §2.2 摘录逐字一致
 sed -n '245,270p' pkg/state/usage.go     # TokenCountWithEstimationFor（含 :269 的全量估算回落）
 sed -n '1385,1398p' pkg/llm/openai/compat_llm.go   # §3.2 现状
@@ -268,7 +268,7 @@ CGO_ENABLED=1 go vet -tags fts5 ./...     # 0
 
 预期与已知预存红：
 
-- `pkg/architecture` **必跑**，且已知 4 条预存红（`05463324` 实测；`f7708889` 合并后复跑相同四条）：`pkg/gateway/login_lock_test.go`、`pkg/gateway/serve_core_test.go`、`pkg/lsp/jsonrpc_limit_test.go`、`pkg/tui/deliverables_outcome_test.go` 各自「无配对生产文件」。**不许**新增第 5 条。
+- `pkg/architecture` **必跑**，且在 `d5abec7f` 基线就有 **4 条**失败（`TestTestFilesCorrespondToProductionFiles` 的 4 个无配对测试文件：gateway `login_lock_test.go`/`serve_core_test.go`、lsp `jsonrpc_limit_test.go`、tui `deliverables_outcome_test.go`；另有 `TestPackagesStayUnderThirtyProductionFiles`（gateway 36 文件 / cap 34）、`TestPackageShape`（pkg 36 包 / cap 35）、`TestEveryPackageHasDocGo`（appserver 缺 doc.go））。**不许**新增任何一条。
 - `pkg/process` 有既有 flake：`TestRunExecutorFailsBeforeTheModelWhenARequiredServerDidNotStart` 在负载下偶发（基线同样偶发）。失败时先孤立重跑，仍红才算回归。
 
 ### Step 6 — 真机 A/B（tmux，隔离 home）
@@ -286,7 +286,7 @@ export FOREBRAIN_RUN_WORK=$TMPDIR/fb403-before
 $D build                                  # 先按工作区构建，再用 overlay 换回基线三文件
 mkdir -p $TMPDIR/fb403-overlay
 for f in pkg/state/usage.go pkg/tool/context_budget.go pkg/llm/openai/compat_llm.go; do
-  git show f7708889:$f > "$TMPDIR/fb403-overlay/$(echo $f | tr / _)"
+  git show d5abec7f:$f > "$TMPDIR/fb403-overlay/$(echo $f | tr / _)"
 done
 python3 - "$PWD" "$TMPDIR/fb403-overlay" > $TMPDIR/fb403-overlay.json <<'PY'
 import json, os, sys
@@ -335,7 +335,7 @@ $D db "SELECT count(*) FROM fb_session_events WHERE event_type='token_budget_upd
 
 6.5 S3（接受边界）：`$D reset && $D start tool '[{"name":"context_budget","arguments":{}}]'`（**不设** `FAKE_TOOL_USAGE`）→ 卡 `100`、footer 无百分比（无 gauge）。两臂相同，作为已接受边界记录。
 
-6.6 S4（压缩后果，两臂各跑一次）：**必须用「最后一条带 usage 的行是 tool 行」的形状**，不能用无工具的 `lengthcontinue`——无工具回合的收尾 flush 会让 assistant 行拿到 usage（`pkg/run/orchestration_llm.go:973` 的 `append(session, *res.Message)` + `latestUsage`），前臂也会锚上，`n_before == 0` 就不成立。用 `tool` 模式的一发脚本 + 大用量：
+6.6 S4（压缩后果，两臂各跑一次）：**必须用「最后一条带 usage 的行是 tool 行」的形状**，不能用无工具的 `lengthcontinue`——无工具回合的收尾 flush 会让 assistant 行拿到 usage（`pkg/run/orchestration_llm.go:1043` 的 `transcript.flush(…, append(session, *res.Message), …, latestUsage)`），前臂也会锚上，前臂不压缩就不成立。用 `tool` 模式的一发脚本 + 大用量：
 
 ```bash
 export FOREBRAIN_RUN_WORK=$TMPDIR/fb403-after      # 先跑后臂，再整段换成 -before 跑前臂
@@ -427,10 +427,71 @@ $D submit 'second' ; $D wait 'Context compacted' 40 && echo COMPACTED-percent50
 - **工具读数与 footer 的差 ≤ 一个响应**：流式工具在本响应用量到达前就启动（§2.4）。这是协议边界，不是 bug；不要用它去换「活读数」机制（会与库里的同一个数重复，§3.1 已否决）。
 - **run 的首个响应内调用工具报 100%** 是显式接受的边界（S3）。要精确到当前响应，唯一正路是给工具一个「已知 prompt 规模」的入口（引擎在发请求前就能用 `llm.ProjectRequestTokensForRow` 算），而不是改百分比公式。
 - **所有适配器喂 sink 的口径必须一致**：`OnUsageSnapshot` 的 in 是「完整 prompt」（input+cache_creation+cache_read），`OnUsage` 是「计费增量」。compat 非流式路径本次已对齐（§3.2）；新增适配器照 anthropic（`agent_llm.go:597-605`）的形状写。
-- 验收开关 `FAKE_TOOL_USAGE` 是测试工具开关，默认关闭、不参与产品行为；不得扩成产品配置项。
+- 验收开关 `FAKE_TOOL_USAGE`、`COMPACT_PERCENT` 都是**测试工具开关**（前者只影响 `fake_provider.py` 的脚本响应，后者只往隔离 home 的 yaml 写受支持的 `compact.auto_compact_percent`），默认关闭、不参与产品行为；不得扩成产品配置项。
 
 ---
 
-## 10. 验收记录（实施后回填）
+## 10. 验收记录（2026-11-30 实施并复核）
 
-（待实施：Step 0 五条红态输出、Step 3 的修复前后占用量级与 `Should` 翻转窗口、Step 6 S1/S2/S3/S4/S4b 的逐屏取证与 DB 查询、S4 两臂的压缩是否出现。）
+实施者 alibaba/deepseek-v4.1-flash-1017，隔离 worktree `.worktrees/context-budget-gauge-source`／分支同名，单提交 `30f4af29`（12 文件 +291/−24）。以下数字全部由 tech lead 在自己的运行里复核，不采信执行器报告。
+
+### 10.1 红态（基线 `d5abec7f` 的生产源码 + 新测试）
+
+`-overlay` 把 `pkg/state/usage.go`、`pkg/llm/openai/compat_llm.go` 换回基线后：
+
+- `TestOccupancyAnchorsOnTheNewestMeasuredRow` → `TokenCountFromLastAPIResponse = 0, want the measured 134817`
+- `TestOccupancyAfterAToolBatchEndsTheTurn` → `occupancy after a tool batch = 0, want the measured 134817`
+- `TestPreTurnCompactionCountsTheMeasuredPrompt` → `100k window: should=false usage=21; the measured 134817 crosses the 90k threshold`
+- `TestCallingAgentContextBudgetReadsTheStoredShape` → `TokenUsage:0 PercentLeft:100 ContextWindow:1000000 … want 134817 … 85%`
+- `TestNonStreamingUsageSnapshotCountsTheCacheBuckets` → `snapshot = [100 40], want [1000 40]`
+
+### 10.2 绿态
+
+同五条去掉 `-overlay` 全 PASS；`./pkg/state ./pkg/assembly ./pkg/run ./pkg/tool ./pkg/llm/openai` 全 ok（8.3s / 2.4s / 47.9s / 23.3s / 5.3s）；`./pkg/turn ./pkg/gateway ./pkg/process` ok（4.99s / 13.6s / 240.9s）；`go vet -tags fts5 ./...` exit 0；`gofmt -l cmd pkg third_party plugins` 空。
+
+### 10.3 真机 A/B（tech lead 亲跑；`FOREBRAIN_RUN_WORK=$TMPDIR/fb403-{before,after}`）
+
+S1 —— 同一脚本：`tool` 模式发 `read_file(file_path=README.md)` → `context_budget`，`FAKE_TOOL_USAGE=700000`：
+
+| 臂 | 工具卡 | footer | `token_budget_updated` |
+| :-- | :-- | :-- | :-- |
+| 前（`-overlay` 换回基线三文件构建） | `Percent left before auto compact: 100` | `22%/1M` | 0 |
+| 后（工作区构建） | `Percent left before auto compact: 22` | `22%/1M` | 1 |
+
+后臂落库形状：`1 user / 2 user / 3 assistant / 4 tool{input 700000} / 5 assistant / 6 tool{input 700000} / 7 assistant` —— assistant 行无 usage、tool 行有，正是报障形状。
+
+S2 —— 后臂同会话 `/context`：执行器报 `22% left 700k of 1M`，与 footer 一致；`SELECT count(*) … event_type='token_budget_updated'` = 1。
+
+S3 —— 不设 `FAKE_TOOL_USAGE`：卡 `100`，footer `100%/1M`（不是「无 gauge」：用量 0 时 payload 仍报已知窗口。属计划措辞需订正，不是行为差异）。
+
+S4b —— `COMPACT_PERCENT` 自检（tech lead 两跑）：`FAKE_LC_PROMPT_1/2=600000` + 默认 90% → 无 `Context compacted`；同用量加 `COMPACT_PERCENT=50` → `context_compacting` 1 次、`context_compacted` 1 次。新开关确实落到受支持的 `compact.auto_compact_percent`。
+
+### 10.4 S4 为什么作废（执行器 STOP 3 的原因，已逐环复核）
+
+`FAKE_TOOL_USAGE=950000` 会让**回合内** checkpoint 先压缩，两臂都压：`recoverableLLM.observeSuccess`（`pkg/run/llm_middleware.go:589-601`）把响应的真实 input（三桶相加）记成「provider 实测 − 本地估算 = overhead」（`llm.RecordSuccessForRow`），下一请求的 `requestOccupancy`（`pkg/run/compaction.go:151-153` → `llm.ProjectRequestTokensForRow` → `ProjectForRow`，`pkg/llm/observed.go:247-262`）即「估算 + 950000 级 overhead」→ 越过阈值。执行器实测两臂 `context_compacting tokens_before:950034` 都发生在第一回合内。
+
+判决：**一旦某响应的实测 ≥ 阈值，回合内 checkpoint 必然先于回合前 checkpoint 触发**（它掌握同一份实测，还多一份本地估算），所以「用超大用量让前臂不压、后臂压」在真机上不可实现——这是我设计 S4 时的错误，与修复无关。该路径的证据改由三处承担：S1（工具卡 100 → 22）、S2（`/context` 读到实测 700k）、T2（回合前判定按 `134817` 决策，`Should` 翻转窗口 = 窗口 ≤ 149,796 从 false 变 true；修复前同一历史只读 `usage=21`）。
+
+### 10.5 已知预存红（基线实测，非本改动）
+
+`pkg/architecture` 在 `d5abec7f`（主树与本 worktree 同结果）有 **4 条**失败，而 §5-Step 5 只列了其中 1 条：
+
+- `TestTestFilesCorrespondToProductionFiles`：4 个测试文件无配对生产文件（gateway `login_lock_test.go` / `serve_core_test.go`、lsp `jsonrpc_limit_test.go`、tui `deliverables_outcome_test.go`）。
+- `TestPackagesStayUnderThirtyProductionFiles`：`pkg/gateway` 有 36 个生产文件（cap 34）。
+- `TestPackageShape`：`pkg` 有 36 个包（cap 35）。
+- `TestEveryPackageHasDocGo`：`pkg/appserver` 无 `doc.go`。
+
+`git ls-tree d5abec7f` 复核：36 个 gateway 生产文件与 appserver 缺 doc.go 都在基线；本提交在 `pkg/` 下零新增文件。`pkg/process` 本轮一次通过（无 flake）。
+
+---
+
+## Implementation Status
+
+- **Verdict**: **APPROVE**（tech lead 亲跑全部 done criteria，2026-11-30）
+- **Worktree**: `.worktrees/context-budget-gauge-source`，分支 `context-budget-gauge-source`，单提交 `30f4af29`（base `d5abec7f`，12 文件 +291/−24，**未 push、未合并——合并由 owner 决定**）
+- **Tasks**: Step 0–5 完成；Step 6.1–6.4 完成；Step 6.5 完成（措辞订正见 §10.3）；**Step 6.6（S4）作废**（计划设计在真机不可隔离，证据见 §10.4，等价证据由 S1/S2/T2 承担）；Step 6.7（S4b）完成（tech lead 跑，§10.3）；Step 7 的清理完成（tmux / provider / overlay scratch 已收），计划与 README 由 tech lead 维护。
+- **改动清单**：`pkg/state/usage.go`（去 role 闸门 + 锚点注释）、`pkg/state/usage_test.go`（T1/T4）、`pkg/assembly/service_test.go`（T2）、`pkg/run/config_test.go`（T3）、`pkg/tool/context_budget.go`（description 一句）、`pkg/llm/openai/compat_llm.go`（两条回调三桶相加）、`pkg/llm/openai/compat_llm_test.go`（T6）、`.claude/skills/run-forebrain/fake_provider.py`（`FAKE_TOOL_USAGE`，默认关）、`.claude/skills/run-forebrain/driver.sh` 与 `scripts/acceptance/live_subagent.sh`（`COMPACT_LIMIT` → `COMPACT_PERCENT`）、`.claude/skills/run-forebrain/SKILL.md`（两处提及）。
+- **Deviation（已接受）**: `scripts/acceptance/web_e2e.sh` 不在 §4 清单内——它两处 yaml heredoc 也写退休键 `compact.model_auto_compact_token_limit: 200000`（同样无效果），而 done criterion 6 要求 `scripts/acceptance` 全目录零命中，故删掉两处 `compact:` 块（−4 行）。同一死键、同一裁决，判为可接受。
+- **未按原措辞执行的一处**: §7 criterion 4 的 `-overlay` 红态，执行器用「改动前的同五条失败」代替；tech lead 已用 `-overlay` 独立复跑确认（§10.1），criterion 实质满足。
+- **Observed but out of scope**: §10.5 的另外 3 条 `pkg/architecture` 预存红（`pkg/gateway` 36 文件、`pkg` 36 包、`pkg/appserver` 缺 doc.go），基线即存在，未修、不在本计划范围。
+- **Residual boundaries**（不变，见 §2.4/§9）：工具读数与 footer 的差 ≤ 一个响应；run 首个响应内调工具仍是 100%；openai-compat 非流式路径的 cache 桶已随 §3.2 对齐，流式路径本就一致。
