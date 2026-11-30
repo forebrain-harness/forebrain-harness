@@ -3492,7 +3492,7 @@ func retrieveOutputMarkdownBody(content string) string {
 // and the page show the same two facts; when the answer cannot be read the
 // message stands alone. The message is the model's Markdown and is rendered as
 // such; anything over the card's fold budget is disclosed by the card's own
-// fold, never cut here (plan 396).
+// fold, never cut here (plan 397).
 func peerSendCardBody(input map[string]any, content string) string {
 	answer, ok := tool.ReadableToolAnswer("peer_send", content, input)
 	if !ok || answer.Send == nil {

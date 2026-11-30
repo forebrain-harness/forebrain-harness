@@ -10052,7 +10052,7 @@ func TestDeliveredPeerInputDrawsItsCardWithoutPanicking(t *testing.T) {
 	// and re-renders it, so a hand-written one that does not round-trip reads
 	// as plain text and the card has no sender to name.
 	envelope := peer.Build(peer.Envelope{From: "uds:/tmp/a.sock", FromName: "builder", Body: "please review a.go"})
-	// The queue keeps a peer letter's text as written (plan 396), so what
+	// The queue keeps a peer letter's text as written (plan 397), so what
 	// process.peerInput delivers arrives whole.
 	queue.Steer(run.Input{
 		Parts:  []llm.ContentPart{llm.Text(envelope)},
@@ -33621,7 +33621,7 @@ func TestPlanSeamsResolveTheSameProjectRoot(t *testing.T) {
 }
 
 // TestDeliveredPeerCardKeepsLetterNewlines pins the live letter card (plan
-// 396): the queue keeps a peer letter's newlines, so the card draws the report
+// 397): the queue keeps a peer letter's newlines, so the card draws the report
 // as written instead of one flattened paragraph. The delivery drain needs no
 // hand repair of the text — the queue hands it over whole.
 func TestDeliveredPeerCardKeepsLetterNewlines(t *testing.T) {
@@ -33657,7 +33657,7 @@ func TestDeliveredPeerCardKeepsLetterNewlines(t *testing.T) {
 	}
 }
 
-// TestParkedQueuedPeerTurnKeepsNewlines pins the queued peer letter (plan 396):
+// TestParkedQueuedPeerTurnKeepsNewlines pins the queued peer letter (plan 397):
 // with no runtime to take it, the letter falls into the refused lane and the
 // next boundary parks it as the turn to run. The parked prompt carries the
 // report as written, so the model and the card both get whole Markdown again.

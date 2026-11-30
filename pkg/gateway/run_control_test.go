@@ -3329,7 +3329,7 @@ func TestRunQueueDeliveredAgentMessageCarriesTheLetterBody(t *testing.T) {
 	require.Len(t, delivered, 1)
 	require.Equal(t, state.MessageOriginPeer, delivered[0].Origin)
 	require.Equal(t, "subagent-0f4c9f2e-1b2a-4c3d-8e5f-6a7b8c9d0e1f", delivered[0].FromName)
-	// The queue keeps a peer letter's newlines (plan 396), so the body is the
+	// The queue keeps a peer letter's newlines (plan 397), so the body is the
 	// report as written; what matters is that its words — not the element they
 	// travelled in — are the body.
 	require.Equal(t, "Your subagent finished successfully.\n\nIts final report:\n\nprobe report", delivered[0].PeerBody)

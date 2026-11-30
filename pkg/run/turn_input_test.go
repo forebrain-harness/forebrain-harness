@@ -946,7 +946,7 @@ func TestSteerPartsImageOnlyAddsTheSentence(t *testing.T) {
 // A peer letter is another agent's Markdown, not words typed at this terminal:
 // the queue keeps the copy it shows and falls back to whole, newlines and all,
 // so the letter card and a parked peer turn read the report as written (plan
-// 396). A person's own input still collapses to one line.
+// 397). A person's own input still collapses to one line.
 func TestSteerFromAgentKeepsPeerLetterNewlines(t *testing.T) {
 	const letter = "<agent-message from=\"x\">line one\n\nline two\n</agent-message>"
 	peerInput := func() Input {

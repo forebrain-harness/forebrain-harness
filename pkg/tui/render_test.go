@@ -1049,7 +1049,7 @@ func TestSummaryToolBodyKeepsFirstLineIndent(t *testing.T) {
 }
 
 // TestSummaryToolBodyPeerSend pins the peer_send card's body (plan 199 §3.2):
-// the whole sent message — plan 396 removed the silent cut at three lines, the
+// the whole sent message — plan 397 removed the silent cut at three lines, the
 // card's own fold now discloses the rest — and the engine's delivery answer as
 // a one-line footnote, never the raw JSON. The content is built the way the
 // live step hook builds it, so the test covers the envelope the card carries.
@@ -1122,7 +1122,7 @@ func TestPeerSendCardBodyRendersMessageAndResult(t *testing.T) {
 		painted = append(painted, stripANSI(line))
 	}
 	joined := strings.Join(painted, "\n")
-	// The whole message travels (plan 396): no line is cut, and the card's
+	// The whole message travels (plan 397): no line is cut, and the card's
 	// fold is what discloses a long one. Markdown joins consecutive lines into
 	// one paragraph, so the fourth line is asserted by content, not by row.
 	for _, want := range []string{"first line", "second line", "third line", "fourth line", "Sent to proj-ff (idle)."} {
@@ -1735,7 +1735,7 @@ func TestPeerDeliveryCardRendersMarkdown(t *testing.T) {
 	painted := stripAllANSI(strings.Join(lines, "\n"))
 	// The card's rows now open on the collapsible-card prefix ("  └ " with the
 	// continuation indent below it), so a wrapped row hangs under its bullet
-	// two cells in from there (plan 396).
+	// two cells in from there (plan 397).
 	if !strings.Contains(painted, "\n      person at that terminal.") {
 		t.Fatalf("a wrapped delivery row did not continue under its bullet:\n%s", painted)
 	}
@@ -2568,17 +2568,17 @@ func TestProcessStartCardBodyDoesNotRepeatTheCommand(t *testing.T) {
 }
 
 // peerLetterFrame is a `↘ Received a message from <sender>` card carrying the
-// multi-line Markdown another session wrote (plan 396).
+// multi-line Markdown another session wrote (plan 397).
 func peerLetterFrame() Frame {
 	return Frame{
 		Kind: FrameSystem, Title: "Received a message from b",
-		Content:      "# 396 结果\n\n## 判定表\n\n| 锚点 | 判定 |\n|---|---|\n| a | MATCH |\n\n- one\n- two",
+		Content:      "# 397 结果\n\n## 判定表\n\n| 锚点 | 判定 |\n|---|---|\n| a | MATCH |\n\n- one\n- two",
 		MarkdownBody: true, Marker: "↘", Final: true,
 	}
 }
 
 // TestPeerLetterCardFoldsBeyondThreeLines pins the fold a peer letter joins with
-// the other collapsible cards (plan 396): a report over three rendered rows
+// the other collapsible cards (plan 397): a report over three rendered rows
 // folds behind the same three-row preview and hint a tool output gets, and its
 // folded header is the very header the full card draws — never a tool verb like
 // "Called" the tool header would otherwise word for it.
@@ -2620,7 +2620,7 @@ func TestPeerLetterCardFoldsBeyondThreeLines(t *testing.T) {
 }
 
 // TestPeerLetterFoldClickExpands pins the click on a folded peer letter (plan
-// 396): the hint row toggles the block open and a body row folds it back.
+// 397): the hint row toggles the block open and a body row folds it back.
 func TestPeerLetterFoldClickExpands(t *testing.T) {
 	vm := viewModel{}
 	block := vm.append(peerLetterFrame())
@@ -2658,7 +2658,7 @@ func TestPeerLetterFoldClickExpands(t *testing.T) {
 }
 
 // TestPeerSendCardRendersMessageMarkdownAndFolds pins the sent-message card
-// (plan 396): the message is the model's Markdown and is rendered as such, the
+// (plan 397): the message is the model's Markdown and is rendered as such, the
 // whole message travels — the fourth line no longer vanishes — and an overlong
 // body folds with the same hint every other card uses.
 func TestPeerSendCardRendersMessageMarkdownAndFolds(t *testing.T) {

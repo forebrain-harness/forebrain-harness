@@ -7934,7 +7934,7 @@ func TestDeliverableRowsAreTargetsOnlyOnTheirText(t *testing.T) {
 }
 
 // A peer letter names its own mark, and the folded header keeps it — the same
-// rule the full render applies (plan 396). A system card without one keeps the
+// rule the full render applies (plan 397). A system card without one keeps the
 // complete-state dot.
 func TestPeerLetterKeepsArrowWhenFolded(t *testing.T) {
 	if got := statusMarker(Frame{Kind: FrameSystem, Marker: "↘", Final: true}, 0); got != "↘" {
