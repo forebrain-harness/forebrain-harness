@@ -11,7 +11,6 @@
 // every few seconds. That list is also the only thing the bell icon in the
 // status bar can trust: a decision made in the panel, in a terminal or in
 // another window shows up here as the id disappearing.
-import * as vscode from 'vscode';
 import { approvalDetail, approvalHeadline } from './approvalText';
 import type { PendingApproval, SessionState } from './sessionState';
 
@@ -36,6 +35,17 @@ export interface ApprovalDeps {
   /** The pending ids the app server still knows — the state owner drops the rest. */
   readonly reconciled: (pendingIds: readonly string[]) => void;
   readonly log: (line: string) => void;
+  /**
+   * The host UI seam: localized strings and the native notifications. The field
+   * must stay named `l10n` so the translation-completeness gate (which scans
+   * for string literals passed to `l10n.t`) still sees every message.
+   */
+  readonly l10n: { t: (source: string, ...args: unknown[]) => string };
+  readonly notify: {
+    readonly warning: (message: string, ...items: string[]) => Promise<string | undefined>;
+    readonly information: (message: string, ...items: string[]) => Promise<string | undefined>;
+    readonly error: (message: string) => Promise<void>;
+  };
 }
 
 export class Approvals {
@@ -67,11 +77,11 @@ export class Approvals {
     const text = detail ? `${headline}\n${detail}` : headline;
     // Only a tool approval can be answered with two buttons here; a question
     // (`user_interaction` and the like) needs the card in the panel.
-    const approve = vscode.l10n.t('Approve');
-    const openPanel = vscode.l10n.t('Open panel');
+    const approve = this.deps.l10n.t('Approve');
+    const openPanel = this.deps.l10n.t('Open panel');
     const choice = pending.toolName
-      ? await vscode.window.showWarningMessage(text, approve, vscode.l10n.t('Deny'), openPanel)
-      : await vscode.window.showInformationMessage(text, openPanel);
+      ? await this.deps.notify.warning(text, approve, this.deps.l10n.t('Deny'), openPanel)
+      : await this.deps.notify.information(text, openPanel);
     if (choice === openPanel) {
       this.deps.focusPanel();
       return;
@@ -88,10 +98,10 @@ export class Approvals {
       });
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
-      void vscode.window.showErrorMessage(
+      void this.deps.notify.error(
         decision === 'accept'
-          ? vscode.l10n.t('Forebrain could not approve that action: {0}', detail)
-          : vscode.l10n.t('Forebrain could not deny that action: {0}', detail),
+          ? this.deps.l10n.t('Forebrain could not approve that action: {0}', detail)
+          : this.deps.l10n.t('Forebrain could not deny that action: {0}', detail),
       );
     }
   }

@@ -129,6 +129,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
       if (state.current !== previous) reflect(previous, state.current);
     },
     log,
+    l10n: { t: (source, ...args) => vscode.l10n.t(source, ...(args as (string | number | boolean)[])) },
+    notify: {
+      warning: async (message, ...items) => vscode.window.showWarningMessage(message, ...items),
+      information: async (message, ...items) => vscode.window.showInformationMessage(message, ...items),
+      error: async (message) => {
+        void vscode.window.showErrorMessage(message);
+      },
+    },
   });
 
   const deliverables = new Deliverables({ http: () => httpBackend(requireLink()), boundSession: () => socket?.boundSession, log });
