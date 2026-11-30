@@ -115,7 +115,8 @@ export class SessionSocket {
     this.session = sessionId;
     const requestId = this.nextRequestId();
     const bound = this.expect(this.binds, requestId);
-    void this.send({ op: 'bind_session', protocol_version: WS_PROTOCOL_VERSION, request_id: requestId, session_id: sessionId, cursor });
+    void this.send({ op: 'bind_session', protocol_version: WS_PROTOCOL_VERSION, request_id: requestId, session_id: sessionId, cursor })
+      .catch((err: unknown) => this.fail(this.binds, requestId, err instanceof Error ? err : new Error(String(err))));
     return bound;
   }
 
@@ -135,7 +136,7 @@ export class SessionSocket {
       request_id: requestId,
       session_id: sessionId,
       message: { content, role: 'user' },
-    });
+    }).catch((err: unknown) => this.fail(this.runs, requestId, err instanceof Error ? err : new Error(String(err))));
     return started;
   }
 

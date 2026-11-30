@@ -6,6 +6,8 @@ import { SessionSocket, TurnRefusedError } from './sessionSocket';
 class FakeServer {
   readonly sent: { method: string; params: any }[] = [];
   readonly notes: { method: string; params: any }[] = [];
+  /** When set, every `ws.send` rejects the way a dropped link does. */
+  failSends = false;
   private readonly listeners = new Set<(note: { method: string; params: any }) => void>();
 
   async request(method: string, params?: unknown): Promise<any> {
@@ -14,6 +16,7 @@ class FakeServer {
       this.notify('ws.state', { socket: 1, up: true });
       return { socket: 1 };
     }
+    if (method === 'ws.send' && this.failSends) throw new Error('the link is down');
     return null;
   }
 
@@ -105,6 +108,17 @@ test('run_event advances the resume cursor and every frame reaches the listener'
   server.frame({ op: 'first_token', run_id: 'r' });
   assert.equal(socket.lastSequence, 12);
   assert.deepEqual(messages.map((m) => m.op), ['run_event', 'first_token']);
+  await socket.close();
+});
+
+test('a bind or start_run whose send fails rejects with that send error, not a timeout', async () => {
+  const { socket, server } = makeHarness();
+  await socket.open();
+  server.failSends = true;
+  const startedAt = Date.now();
+  await assert.rejects(socket.bind('cli-1', 0), /the link is down/);
+  await assert.rejects(socket.startRun('cli-1', 'hello'), /the link is down/);
+  assert.ok(Date.now() - startedAt < 1_000, 'rejected immediately, not after the 15s timeout');
   await socket.close();
 });
 
