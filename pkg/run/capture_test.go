@@ -261,6 +261,78 @@ func TestCaptureClassifiesRefusalsAndNamesThePermissionPath(t *testing.T) {
 	}
 }
 
+// Full access derives the never policy, but the never-ask posture is itself the
+// answer to the escalation question: the host retry proceeds instead of the
+// pre-check failing closed (owner 2026-11-30, the skill_publish ruling). The
+// shape names a binary that does not exist so the authorized host run fails
+// fast without touching the real display.
+func TestCaptureEscalationUnderFullAccessDoesNotFailClosed(t *testing.T) {
+	t.Setenv(safety.EnvYOLO, "")
+	cfg := &appcfg.Root{
+		SandboxMode:    appcfg.SandboxModeDangerFullAccess,
+		ApprovalPolicy: appcfg.NewApprovalPolicy(appcfg.ApprovalPolicyNever),
+	}
+	r, st, _ := newCaptureRunnerForTest(t, cfg)
+	r.permRuntimeGet().LoadFromDisk(r.Config(), r.permPaths())
+	shape := captureShape{argv: []string{"fb-no-such-capture-binary"}, binary: "fb-no-such-capture-binary"}
+	writable := t.TempDir()
+	retried, _, err := r.captureOutsideTheSandbox(context.Background(), st, shape,
+		filepath.Join(writable, "shot.png"), writable, "screen",
+		safety.CommandResult{ExitCode: 1, Stderr: "could not create image from display 0\n"})
+	if err != nil {
+		t.Fatalf("full access must not fail closed on the escalation: %v", err)
+	}
+	if !retried {
+		t.Fatal("full access must authorize the host retry without asking")
+	}
+}
+
+// The never-policy refusal stays for a never policy that is NOT full access:
+// there the posture really does mean nobody can be asked about the escalation.
+func TestCaptureEscalationUnderNeverPolicyWithoutFullAccessStillRefuses(t *testing.T) {
+	t.Setenv(safety.EnvYOLO, "")
+	cfg := &appcfg.Root{
+		SandboxMode:    appcfg.SandboxModeWorkspaceWrite,
+		ApprovalPolicy: appcfg.NewApprovalPolicy(appcfg.ApprovalPolicyNever),
+	}
+	r, st, _ := newCaptureRunnerForTest(t, cfg)
+	r.permRuntimeGet().LoadFromDisk(r.Config(), r.permPaths())
+	shape := captureShape{argv: []string{"fb-no-such-capture-binary"}, binary: "fb-no-such-capture-binary"}
+	writable := t.TempDir()
+	retried, _, err := r.captureOutsideTheSandbox(context.Background(), st, shape,
+		filepath.Join(writable, "shot.png"), writable, "screen",
+		safety.CommandResult{ExitCode: 1, Stderr: "could not create image from display 0\n"})
+	if err == nil || !strings.Contains(err.Error(), "never asks") {
+		t.Fatalf("a never policy without full access must keep the refusal, got retried=%v err=%v", retried, err)
+	}
+	if retried {
+		t.Fatal("a refused escalation must not run on the host")
+	}
+}
+
+// The environment flag is the same posture as the picked preset: YOLO over a
+// workspace-write config still authorizes the escalation without asking.
+func TestCaptureEscalationUnderEnvYOLODoesNotFailClosed(t *testing.T) {
+	t.Setenv(safety.EnvYOLO, "1")
+	cfg := &appcfg.Root{
+		SandboxMode:    appcfg.SandboxModeWorkspaceWrite,
+		ApprovalPolicy: appcfg.NewApprovalPolicy(appcfg.ApprovalPolicyNever),
+	}
+	r, st, _ := newCaptureRunnerForTest(t, cfg)
+	r.permRuntimeGet().LoadFromDisk(r.Config(), r.permPaths())
+	shape := captureShape{argv: []string{"fb-no-such-capture-binary"}, binary: "fb-no-such-capture-binary"}
+	writable := t.TempDir()
+	retried, _, err := r.captureOutsideTheSandbox(context.Background(), st, shape,
+		filepath.Join(writable, "shot.png"), writable, "screen",
+		safety.CommandResult{ExitCode: 1, Stderr: "could not create image from display 0\n"})
+	if err != nil {
+		t.Fatalf("env YOLO must not fail closed on the escalation: %v", err)
+	}
+	if !retried {
+		t.Fatal("env YOLO must authorize the host retry without asking")
+	}
+}
+
 // 5. A uniform frame is a warning, not a failure: a genuinely blank page is a
 // legal thing to capture.
 func TestCaptureWarnsOnAUniformFrameButStillReturns(t *testing.T) {

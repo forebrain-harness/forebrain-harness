@@ -257,16 +257,20 @@ const skillPublishToolDescription = "Ask the user to publish one skill draft as 
 // generator says it is inert, and the user has to leave the conversation to
 // release it.
 //
-// The tool asks and never decides. The sandbox denies every write under the
-// Forebrain home, where skills live, so this is the only path by which a model
+// The tool asks and never decides, except under full access: that posture
+// never asks anything, so it is itself the answer and the publish proceeds
+// (owner 2026-11-30). The sandbox denies every write under the Forebrain
+// home, where skills live, so this is the only path by which a model
 // can change a repository's skill tree — and it is the versioned, validated one:
 // PublishSkill applies the content gate the skills panel applies and cuts a
 // version carrying the note the user just read.
 //
 // svc is the service Runner.Load already builds for this session. The tool is
 // registered from there, after the service exists, rather than beside
-// RegisterSkillTool, whose registration point is above it.
-func RegisterSkillPublishTool(a tool.ToolAdder, st *tool.State, svc *skill.Service) error {
+// RegisterSkillTool, whose registration point is above it. fullAccess reports
+// the conversation's never-ask posture (Runner.fullAccessEnabled); nil means
+// the session is never unattended.
+func RegisterSkillPublishTool(a tool.ToolAdder, st *tool.State, svc *skill.Service, fullAccess func(sessionID string) bool) error {
 	if a == nil {
 		return nil
 	}
@@ -302,43 +306,50 @@ func RegisterSkillPublishTool(a tool.ToolAdder, st *tool.State, svc *skill.Servi
 			if draft == "" {
 				return "", fmt.Errorf("no skill named %q is available in this session", name)
 			}
-			// The question comes before the write, always: no configuration
-			// publishes without an answer, and there is no "--yes" equivalent.
-			// A surface that answers nothing asked nobody — an approvals-bypassed
-			// conversation, an allow rule, a runtime with no action service — and
-			// an unanswered publish is refused rather than assumed, which is the
-			// fail-closed rule exit_plan_mode follows for its own gate.
+			// The question comes before the write: an unanswered publish is
+			// refused rather than assumed, the fail-closed rule exit_plan_mode
+			// follows for its own gate. Full access is the one exception
+			// (owner 2026-11-30): the never-ask posture is itself the answer,
+			// so the publish proceeds instead of failing closed on a hook that
+			// asked nobody. The hook still runs when there is one, so an
+			// explicit deny rule keeps refusing even there.
 			if tool.ApprovedActionIDFromContext(ctx) == "" {
+				unattended := fullAccess != nil && fullAccess(tool.ConversationSessionIDFromContext(ctx))
 				hook := st.ActionHook()
 				if hook == nil {
-					return "", fmt.Errorf("publishing %q needs an approval and this session has no one to ask", name)
-				}
-				payload := map[string]any{
-					"name":          name,
-					"note":          note,
-					"draft_path":    draft,
-					"justification": fmt.Sprintf("Publish %q as its next version? It takes effect next session: this conversation keeps loading the copy it started with.", name),
-				}
-				id, pending, err := hook(ctx, "skill_publish", payload)
-				if err != nil {
-					return "", err
-				}
-				if !pending || strings.TrimSpace(id) == "" {
-					return "", fmt.Errorf("publishing %q needs an approval and none was asked; nothing was written", name)
-				}
-				tool.CaptureToolRequiresAction(ctx, id, "skill_publish", map[string]any{
-					"requires_action": true,
-					"skill_name":      name,
-					"draft_path":      draft,
-				})
-				return "", &tool.RequiresActionError{
-					RunID:        tool.RunIDFromContext(ctx),
-					AgentID:      tool.HookAgentIDFromContext(ctx),
-					SubagentType: tool.SubagentTypeFromContext(ctx),
-					ActionID:     id,
-					ActionKind:   "skill_publish",
-					ToolName:     "skill_publish",
-					ToolInput:    payload,
+					if !unattended {
+						return "", fmt.Errorf("publishing %q needs an approval and this session has no one to ask", name)
+					}
+				} else {
+					payload := map[string]any{
+						"name":          name,
+						"note":          note,
+						"draft_path":    draft,
+						"justification": fmt.Sprintf("Publish %q as its next version? It takes effect next session: this conversation keeps loading the copy it started with.", name),
+					}
+					id, pending, err := hook(ctx, "skill_publish", payload)
+					if err != nil {
+						return "", err
+					}
+					if pending && strings.TrimSpace(id) != "" {
+						tool.CaptureToolRequiresAction(ctx, id, "skill_publish", map[string]any{
+							"requires_action": true,
+							"skill_name":      name,
+							"draft_path":      draft,
+						})
+						return "", &tool.RequiresActionError{
+							RunID:        tool.RunIDFromContext(ctx),
+							AgentID:      tool.HookAgentIDFromContext(ctx),
+							SubagentType: tool.SubagentTypeFromContext(ctx),
+							ActionID:     id,
+							ActionKind:   "skill_publish",
+							ToolName:     "skill_publish",
+							ToolInput:    payload,
+						}
+					}
+					if !unattended {
+						return "", fmt.Errorf("publishing %q needs an approval and none was asked; nothing was written", name)
+					}
 				}
 			}
 			version, err := svc.PublishSkill(name, note)

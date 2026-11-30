@@ -36,7 +36,7 @@ owner 指定的流程（原话）："bug → enter_plan_mode → improve 计划 
 
 加载内置 audit 技能，用其 **`plan <description>` 变体**（问题已明确，跳过全库审计，只做定点调查），按其 `references/plan-template.md` 规范写**自包含**计划（执行者零上下文）。
 
-落盘位置（owner 2026-11-21 裁决，与 improve 对齐，**不再引用和使用 docs/plan/**）：计划模式内写**会话计划文件**（audit 写边界，GuardWrite 强制，走 exit_plan_mode 原生评审链）；批准后落盘 **`plans/NNN-<slug>.md`**——先读 `plans/README.md`，单调编号、reconcile 不重复，写完更新索引行（状态 TODO）。结构参照既有 plans/ 计划（如 `plans/344-prompt-suggestion-next-step.md`）。
+落盘位置（owner 2026-11-21 裁决，与 improve 对齐，**不再引用和使用 docs/plan/**；计划模式与 improve/audit 共享同一目录和索引）：计划模式内直接把计划写进项目的 **`plans/NNN-<slug>.md`**（audit 写边界，GuardWrite 强制，走 exit_plan_mode 原生评审链）——先读 `plans/README.md`，单调编号、reconcile 不重复，写完更新索引行（状态 TODO）；多期工作一期一文件（计划集），每期自包含。批准后直接实施，不再二次落盘。结构参照既有 plans/ 计划（如 `plans/344-prompt-suggestion-next-step.md`）。
 
 必含章节：
 

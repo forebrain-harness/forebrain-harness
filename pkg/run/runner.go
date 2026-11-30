@@ -1359,7 +1359,7 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	// offered the tool that asks it: same fact as batchProject's, one layer up
 	// where the service being asked about exists.
 	if r.ProjectType() != state.ProjectTypeBatch {
-		_ = RegisterSkillPublishTool(a, r.tools, svc)
+		_ = RegisterSkillPublishTool(a, r.tools, svc, r.fullAccessEnabled)
 	}
 	a.SetTracer(pickUserTracer(r.userTracer))
 	r.mainCfg = cfg

@@ -454,50 +454,58 @@ func (r *Runner) captureOutsideTheSandbox(ctx context.Context, st *tool.State, s
 	if r.ProjectType() == state.ProjectTypeBatch {
 		return false, captureSandboxDenied, fmt.Errorf("the sandbox refused to read the display and a batch task has nobody to ask whether it may run outside the sandbox; use mode browser against the app instead")
 	}
-	policy := r.PermissionSnapshotForSession(tool.ConversationSessionIDFromContext(ctx)).ApprovalPolicy
-	if policy.Mode == safety.ApprovalNever && tool.ApprovedActionIDFromContext(ctx) == "" {
+	sid := tool.ConversationSessionIDFromContext(ctx)
+	policy := r.PermissionSnapshotForSession(sid).ApprovalPolicy
+	fullAccess := r.fullAccessEnabled(sid)
+	// Full access derives the never policy but is the never-ASK posture, not a
+	// never-escalate one: the blanket grant answers the question the hook would
+	// have asked, so the escalation proceeds instead of failing closed here
+	// (owner 2026-11-30, the same ruling skill_publish follows).
+	if policy.Mode == safety.ApprovalNever && tool.ApprovedActionIDFromContext(ctx) == "" && !fullAccess {
 		return false, captureSandboxDenied, fmt.Errorf("the sandbox refused to read the display and this conversation's approval policy never asks; grant Screen Recording or use mode browser")
 	}
 	alreadyApproved := tool.ApprovedActionIDFromContext(ctx) != ""
 	if !alreadyApproved {
 		hook := st.ActionHook()
-		if hook == nil {
+		if hook == nil && !fullAccess {
 			return false, captureSandboxDenied, captureSandboxDeniedError(mode)
 		}
-		payload := map[string]any{
-			"mode":                  mode,
-			"command":               shellJoin(shape.argv),
-			"sandbox_permissions":   string(safety.SandboxPermissionsRequireEscalated),
-			"justification":         "Reading the display is a service the sandbox does not grant, and macOS ties Screen Recording permission to the binary. Allow this capture to run outside the sandbox?",
-			"force_tool_approval":   true,
-			"approval_reason":       "sandbox_denied",
-			"sandbox_denial_reason": strings.TrimSpace(res.Stderr),
-		}
-		id, pending, err := hook(tool.WithApprovedActionID(ctx, ""), "capture", payload)
-		if err != nil {
-			return false, captureSandboxDenied, err
-		}
-		if !pending || id == "" {
-			// Policy answered without asking anyone: the escalation is
-			// authorized (a remembered rule or an approvals-bypassed run).
-			alreadyApproved = true
-		} else {
-			tool.CaptureToolRequiresAction(ctx, id, "capture", map[string]any{
-				"requires_action":       true,
-				"sandbox_retry":         true,
+		if hook != nil {
+			payload := map[string]any{
+				"mode":                  mode,
+				"command":               shellJoin(shape.argv),
 				"sandbox_permissions":   string(safety.SandboxPermissionsRequireEscalated),
-				"justification":         payload["justification"],
+				"justification":         "Reading the display is a service the sandbox does not grant, and macOS ties Screen Recording permission to the binary. Allow this capture to run outside the sandbox?",
+				"force_tool_approval":   true,
 				"approval_reason":       "sandbox_denied",
-				"sandbox_denial_reason": payload["sandbox_denial_reason"],
-			})
-			return false, captureSandboxDenied, &tool.RequiresActionError{
-				RunID:        tool.RunIDFromContext(ctx),
-				AgentID:      tool.HookAgentIDFromContext(ctx),
-				SubagentType: tool.SubagentTypeFromContext(ctx),
-				ActionID:     id,
-				ActionKind:   "capture",
-				ToolName:     "capture",
-				ToolInput:    payload,
+				"sandbox_denial_reason": strings.TrimSpace(res.Stderr),
+			}
+			id, pending, err := hook(tool.WithApprovedActionID(ctx, ""), "capture", payload)
+			if err != nil {
+				return false, captureSandboxDenied, err
+			}
+			if !pending || id == "" {
+				// Policy answered without asking anyone: the escalation is
+				// authorized (a remembered rule or an approvals-bypassed run).
+				alreadyApproved = true
+			} else {
+				tool.CaptureToolRequiresAction(ctx, id, "capture", map[string]any{
+					"requires_action":       true,
+					"sandbox_retry":         true,
+					"sandbox_permissions":   string(safety.SandboxPermissionsRequireEscalated),
+					"justification":         payload["justification"],
+					"approval_reason":       "sandbox_denied",
+					"sandbox_denial_reason": payload["sandbox_denial_reason"],
+				})
+				return false, captureSandboxDenied, &tool.RequiresActionError{
+					RunID:        tool.RunIDFromContext(ctx),
+					AgentID:      tool.HookAgentIDFromContext(ctx),
+					SubagentType: tool.SubagentTypeFromContext(ctx),
+					ActionID:     id,
+					ActionKind:   "capture",
+					ToolName:     "capture",
+					ToolInput:    payload,
+				}
 			}
 		}
 	}

@@ -1099,14 +1099,15 @@ func skillPublishState(t *testing.T, root, name string) skill.SkillVersionState 
 
 // registerSkillPublishToolForTest registers the tool against a collector and a
 // state whose action hook is hook (nil leaves the state without one).
-func registerSkillPublishToolForTest(t *testing.T, svc *skill.Service, hook func(ctx context.Context, kind string, payload any) (string, bool, error)) (*llm.Tool, *tool.State) {
+// fullAccess is the never-ask posture the tool consults (nil: never).
+func registerSkillPublishToolForTest(t *testing.T, svc *skill.Service, hook func(ctx context.Context, kind string, payload any) (string, bool, error), fullAccess func(sessionID string) bool) (*llm.Tool, *tool.State) {
 	t.Helper()
 	st := tool.NewState()
 	if hook != nil {
 		st.SetActionHook(hook)
 	}
 	collector := &toolCollector{}
-	if err := RegisterSkillPublishTool(collector, st, svc); err != nil {
+	if err := RegisterSkillPublishTool(collector, st, svc, fullAccess); err != nil {
 		t.Fatalf("RegisterSkillPublishTool: %v", err)
 	}
 	publishTool := collector.byName("skill_publish")
@@ -1143,7 +1144,7 @@ func (h *approvalRaisingHook) called() int { return h.asked }
 func TestSkillPublishRefusesANameWithNoDraft(t *testing.T) {
 	svc, root := skillPublishFixture(t, "publish-me")
 	hook := &approvalRaisingHook{}
-	publishTool, _ := registerSkillPublishToolForTest(t, svc, hook.hook)
+	publishTool, _ := registerSkillPublishToolForTest(t, svc, hook.hook, nil)
 
 	exec, err := publishTool.Execute(context.Background(), `{"name":"never-drafted","note":"first release"}`)
 	if err == nil {
@@ -1167,7 +1168,7 @@ func TestSkillPublishRefusesANameWithNoDraft(t *testing.T) {
 func TestSkillPublishAsksThenPublishesOnApproval(t *testing.T) {
 	svc, root := skillPublishFixture(t, "publish-me")
 	hook := &approvalRaisingHook{}
-	publishTool, _ := registerSkillPublishToolForTest(t, svc, hook.hook)
+	publishTool, _ := registerSkillPublishToolForTest(t, svc, hook.hook, nil)
 
 	_, err := publishTool.Execute(context.Background(), `{"name":"publish-me","note":"first release"}`)
 	var rae *tool.RequiresActionError
@@ -1225,7 +1226,7 @@ func TestSkillPublishRefusalWithoutWordsStopsTheTurnAndWritesNothing(t *testing.
 	st := tool.NewState()
 	streamHookRunner(t, sid, st)
 	collector := &toolCollector{}
-	if err := RegisterSkillPublishTool(collector, st, svc); err != nil {
+	if err := RegisterSkillPublishTool(collector, st, svc, nil); err != nil {
 		t.Fatalf("RegisterSkillPublishTool: %v", err)
 	}
 	publishTool := collector.byName("skill_publish")
@@ -1265,7 +1266,7 @@ func TestSkillPublishRefusalWithoutWordsStopsTheTurnAndWritesNothing(t *testing.
 // same answer the protected-read gate gives.
 func TestSkillPublishRefusesWhenNothingCanBeAsked(t *testing.T) {
 	svc, root := skillPublishFixture(t, "publish-me")
-	publishTool, _ := registerSkillPublishToolForTest(t, svc, nil)
+	publishTool, _ := registerSkillPublishToolForTest(t, svc, nil, nil)
 
 	_, err := publishTool.Execute(context.Background(), `{"name":"publish-me","note":"first release"}`)
 	if err == nil {
@@ -1279,12 +1280,78 @@ func TestSkillPublishRefusesWhenNothingCanBeAsked(t *testing.T) {
 	}
 }
 
+// Full access is the never-ask posture, so it is itself the answer: the hook
+// reports that nobody was asked and the publish proceeds instead of failing
+// closed (owner 2026-11-30). The hook still runs, so a deny rule keeps refusing.
+func TestSkillPublishProceedsUnderFullAccess(t *testing.T) {
+	svc, root := skillPublishFixture(t, "publish-me")
+	asked := 0
+	proceed := func(context.Context, string, any) (string, bool, error) {
+		asked++
+		return "", false, nil // what actionHook answers under full access
+	}
+	publishTool, _ := registerSkillPublishToolForTest(t, svc, proceed, func(string) bool { return true })
+
+	exec, err := publishTool.Execute(context.Background(), `{"name":"publish-me","note":"full access release"}`)
+	if err != nil {
+		t.Fatalf("a full-access publish must proceed, got: %v", err)
+	}
+	out, _ := exec.Result.(string)
+	if !strings.Contains(out, "v1") {
+		t.Fatalf("result does not name the version it published:\n%s", out)
+	}
+	if asked != 1 {
+		t.Fatalf("hook consulted %d times, want 1: a deny rule must still be heard", asked)
+	}
+	state := skillPublishState(t, root, "publish-me")
+	if state.Current != 1 || state.HasDraft {
+		t.Fatalf("full-access publish state = %+v, want v1 with the draft consumed", state)
+	}
+}
+
+// Full access needs no action service at all: the posture answers the question
+// the hook would have asked, so a runtime without one still publishes.
+func TestSkillPublishFullAccessPublishesWithoutAnActionService(t *testing.T) {
+	svc, root := skillPublishFixture(t, "publish-me")
+	publishTool, _ := registerSkillPublishToolForTest(t, svc, nil, func(string) bool { return true })
+
+	exec, err := publishTool.Execute(context.Background(), `{"name":"publish-me","note":"unattended release"}`)
+	if err != nil {
+		t.Fatalf("full access with no hook must publish, got: %v", err)
+	}
+	out, _ := exec.Result.(string)
+	if !strings.Contains(out, "v1") {
+		t.Fatalf("result does not name the version it published:\n%s", out)
+	}
+	if state := skillPublishState(t, root, "publish-me"); state.Current != 1 {
+		t.Fatalf("state = %+v, want v1", state)
+	}
+}
+
+// Full access skips the question, not the permission rules: an explicit deny
+// from the hook still refuses the publish and writes nothing.
+func TestSkillPublishFullAccessStillHonorsDeny(t *testing.T) {
+	svc, root := skillPublishFixture(t, "publish-me")
+	deny := func(context.Context, string, any) (string, bool, error) {
+		return "", false, errors.New("permission denied: skill_publish is denied")
+	}
+	publishTool, _ := registerSkillPublishToolForTest(t, svc, deny, func(string) bool { return true })
+
+	_, err := publishTool.Execute(context.Background(), `{"name":"publish-me","note":"denied release"}`)
+	if err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("a deny rule must refuse even under full access, got: %v", err)
+	}
+	if state := skillPublishState(t, root, "publish-me"); state.Current != 0 {
+		t.Fatalf("a denied publish wrote v%d", state.Current)
+	}
+}
+
 // The note is the line the user reads in the approval, so it is required: a
 // version history of empty notes tells nobody why a skill changed.
 func TestSkillPublishRefusesAnEmptyNoteBeforeAsking(t *testing.T) {
 	svc, root := skillPublishFixture(t, "publish-me")
 	hook := &approvalRaisingHook{}
-	publishTool, _ := registerSkillPublishToolForTest(t, svc, hook.hook)
+	publishTool, _ := registerSkillPublishToolForTest(t, svc, hook.hook, nil)
 
 	for _, args := range []string{`{"name":"publish-me"}`, `{"name":"publish-me","note":"   "}`} {
 		if _, err := publishTool.Execute(context.Background(), args); err == nil {
@@ -1306,7 +1373,7 @@ func TestSkillPublishRefusesAnEmptyNoteBeforeAsking(t *testing.T) {
 // describe the machine's wiring to a model that cannot act on it.
 func TestSkillPublishWithoutAServiceRefusesLikeAMissingSkill(t *testing.T) {
 	hook := &approvalRaisingHook{}
-	publishTool, _ := registerSkillPublishToolForTest(t, nil, hook.hook)
+	publishTool, _ := registerSkillPublishToolForTest(t, nil, hook.hook, nil)
 
 	_, err := publishTool.Execute(context.Background(), `{"name":"publish-me","note":"first release"}`)
 	if err == nil {
@@ -1358,7 +1425,7 @@ func TestSkillPublishIsNotRegisteredForABatchConversation(t *testing.T) {
 func TestSkillPublishIsWithheldFromSubagents(t *testing.T) {
 	svc, _ := skillPublishFixture(t, "publish-me")
 	hook := &approvalRaisingHook{}
-	publishTool, st := registerSkillPublishToolForTest(t, svc, hook.hook)
+	publishTool, st := registerSkillPublishToolForTest(t, svc, hook.hook, nil)
 
 	plain, err := llm.NewTool("read_only_probe", "reads", func(context.Context, *struct{}) (string, error) { return "ok", nil })
 	if err != nil {
@@ -1379,7 +1446,7 @@ func TestSkillPublishIsWithheldFromSubagents(t *testing.T) {
 func TestSkillPublishDoesNotAskTwiceOnAnApprovedReplay(t *testing.T) {
 	svc, root := skillPublishFixture(t, "publish-me")
 	hook := &approvalRaisingHook{}
-	publishTool, _ := registerSkillPublishToolForTest(t, svc, hook.hook)
+	publishTool, _ := registerSkillPublishToolForTest(t, svc, hook.hook, nil)
 
 	ctx := tool.WithApprovedActionID(context.Background(), "action-skill-publish")
 	exec, err := publishTool.Execute(ctx, `{"name":"publish-me","note":"first release"}`)

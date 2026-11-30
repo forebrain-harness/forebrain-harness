@@ -51,6 +51,9 @@ cmd_serve() {
   [ -x "$BIN" ] || cmd_build
   mkdir -p "$HOME_DIR" "$PROJ"
   echo "scratch project for driving the forebrain TUI" > "$PROJ/README.md"
+  # Without a git marker the folder defaults to office (DefaultProjectTypeForRoot),
+  # which never offers enter_plan_mode — the toolcall and plan scripts need coding.
+  [ -e "$PROJ/.git" ] || git -C "$PROJ" init -q
 
   # Models live in the state database's model table, not the yaml (plans
   # 262/315): a llm_providers list here configures nothing, and the startup

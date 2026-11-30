@@ -1008,7 +1008,7 @@ func TestAuditSkillCoversEveryWorkflow(t *testing.T) {
 		"reconcile":            "- reconcile: process the existing plan backlog",
 		"issues":               "- issues: publish the backlog's plans that have no issue yet",
 		"unknown argument":     "Any other argument is not a variant: list these and ask which one to run.",
-		"plan-mode boundary":   "Inside plan mode that is the session's plan file",
+		"plan-mode boundary":   "Inside plan mode that is the session's plan files in the project's plans/ directory and their rows in the shared README.md index, nothing else.",
 		"handoff bar":          "every plan meets the handoff plan quality bar",
 		"unattended selection": "select the top 3–5 by the same rule and record that this non-interactive default was used",
 		"sensitive skip":       "skip sensitive publication and record the reason instead of asking or publishing anyway",
