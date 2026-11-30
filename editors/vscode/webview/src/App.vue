@@ -49,7 +49,7 @@
       <div v-if="batchGate" class="wv-empty" data-testid="chat-batch-gate">
         <div>
           <h3>{{ target?.name }}</h3>
-          <p>后台跑批项目：这里不能发起对话。</p>
+          <p>{{ t('chat.panelBatchGateBody') }}</p>
         </div>
       </div>
       <!-- The new chat's own page: the same hero the prototype draws, with

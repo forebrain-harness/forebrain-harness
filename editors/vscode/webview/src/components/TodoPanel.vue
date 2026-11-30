@@ -1,7 +1,7 @@
 <template>
-  <div class="wv-todo" role="region" aria-label="待办" data-testid="todo-list">
+  <div class="wv-todo" role="region" :aria-label="t('chat.todos')" data-testid="todo-list">
     <div class="wv-todo-head" data-testid="todo-list-head">
-      <span class="wv-todo-title">待办</span>
+      <span class="wv-todo-title">{{ t('chat.todos') }}</span>
       <button
         v-if="unread.length"
         type="button"
@@ -9,11 +9,11 @@
         data-testid="todo-read-all"
         @click="emit('read-all')"
       >
-        全部已读
+        {{ t('chat.todoMarkAllRead') }}
       </button>
       <span class="grow" />
       <span class="wv-todo-count" data-testid="todo-count">{{ countText }}</span>
-      <button type="button" class="wv-icon-btn" aria-label="收起待办" data-testid="todo-close" @click="emit('close')">
+      <button type="button" class="wv-icon-btn" :aria-label="t('chat.todoCollapse')" data-testid="todo-close" @click="emit('close')">
         <X class="size-3.5" aria-hidden="true" />
       </button>
     </div>
@@ -25,7 +25,7 @@
         :class="rowClass(item, index)"
         :data-status="statusOf(item)"
         data-testid="todo-row"
-        :title="unread.includes(index) ? '标为已读' : undefined"
+        :title="unread.includes(index) ? t('chat.todoMarkRead') : undefined"
         @click="unread.includes(index) && emit('read', index)"
       >
         <span v-if="unread.includes(index)" class="wv-todo-unread-dot" aria-hidden="true" />
@@ -57,6 +57,7 @@
 // tree, and there is no PlanUpdateCard message card in the panel.
 import { computed } from 'vue'
 import { Check, Circle, Loader2, X } from 'lucide-vue-next'
+import { t } from '@/locales'
 import type { PlanUpdateData, PlanUpdateItem } from '@/composables/useChatStream'
 
 const props = defineProps<{

@@ -84,10 +84,10 @@
                 data-testid="todos-toggle"
                 :aria-expanded="todosOpen"
                 aria-controls="forebrain-todos"
-                :aria-label="todoUnread ? `待办，${todoUnread} 项未读` : '待办'"
+                :aria-label="todoUnread ? t('chat.todoChipUnread', { unread: todoUnread }) : t('chat.todos')"
                 @click="emit('toggle-todos')"
               >
-                待办<span class="wv-todo-chip-n">{{ todoCountText }}</span>
+                {{ t('chat.todos') }}<span class="wv-todo-chip-n">{{ todoCountText }}</span>
                 <span v-if="todoUnread" class="wv-todo-chip-badge" data-testid="todos-badge">{{ todoUnread }}</span>
               </button>
             </div>
