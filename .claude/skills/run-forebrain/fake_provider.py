@@ -250,9 +250,14 @@ MULTISHELL_TURNS = itertools.count()
 # conversation's own, so it must be answered before any turn is counted.
 PLAN_REVIEW_TURNS = itertools.count()
 PLAN_REVIEWER_MARK = "You are reviewing a plan another agent wrote"
-# The reviewer prompt's format contract, as a real review writes it: the
-# verdict plus one sentence of justification on the first line, then the body.
+# The reviewer prompt's format contract asks for the verdict on the first line,
+# but real reviewers sometimes open with a preamble instead (plan 399). The
+# fixture does too, so the approval panel's verdict-line scan is what the
+# plan-review scenario exercises; the verdict and body stay as plan 382 wrote
+# them.
 PLAN_REVIEW_VERDICT = (
+    "The revision checks out against the sources; my one arithmetic doubt from "
+    "the first pass is resolved by the full suite run.\n\n"
     "Verdict: approve with changes — the step order is sound; one verification "
     "command needs its expected output pinned.\n\n"
     "## Problems\n1. The step that runs the suite does not say what it expects.\n"
