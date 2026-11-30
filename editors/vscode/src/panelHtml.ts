@@ -70,12 +70,17 @@ export interface UriLike {
  * `sessions`. Nothing sensitive enters this document: the app reaches the app
  * server only through the host's RPC proxy.
  */
-export function renderWebviewHtml(webview: WebviewLike, distRoot: UriLike, entry: string = 'index'): string {
+export function renderWebviewHtml(
+  webview: WebviewLike,
+  distRoot: UriLike,
+  entry: string = 'index',
+  copy?: PanelCopy,
+): string {
   let index: string;
   try {
     index = fs.readFileSync(path.join(distRoot.fsPath, `${entry}.html`), 'utf-8');
   } catch {
-    return missingBuildHtml();
+    return missingBuildHtml(copy);
   }
   return rewriteIndexHtml(index, webview.cspSource, webview.asWebviewUri(distRoot).toString());
 }
@@ -95,8 +100,8 @@ export function rewriteIndexHtml(html: string, cspSource: string, baseUrl: strin
 }
 
 /** What a panel shows when nobody ran the webview build yet. */
-export function missingBuildHtml(): string {
-  return '<html><body><p>The webview build is missing. Run it once:</p>' +
+export function missingBuildHtml(copy: PanelCopy = DEFAULT_COPY): string {
+  return `<html><body><p>${copy.missingBuildTitle}</p>` +
     '<pre>cd frontend &amp;&amp; corepack pnpm --filter @forebrain/vscode-webview build</pre></body></html>';
 }
 
@@ -105,14 +110,18 @@ export function missingBuildHtml(): string {
  * app server to talk to yet. It carries nothing sensitive and loads no app;
  * the host re-renders it once the child comes up.
  */
-export function renderPanelHtml(state: PanelState, nonce: string = randomBytes(32).toString('hex')): string {
+export function renderPanelHtml(
+  state: PanelState,
+  nonce: string = randomBytes(32).toString('hex'),
+  copy: PanelCopy = DEFAULT_COPY,
+): string {
   if (!SAFE_ID.test(nonce)) throw new Error('panel nonce must be 64 hex characters');
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
 <title>Forebrain</title></head>
-<body>${statusBody(state)}
+<body>${statusBody(state, copy)}
 <script nonce="${nonce}">${panelScript()}</script>
 </body></html>`;
 }
@@ -144,16 +153,30 @@ interface Copy {
   readonly buttons: readonly Button[];
 }
 
-function copy(state: PanelState): Copy {
-  if (state.kind === 'connecting') return { headline: 'Starting Forebrain…', buttons: [] };
+/** The connection document's reader-facing words, in the language the host speaks. */
+export interface PanelCopy {
+  readonly starting: string;
+  readonly unavailable: string;
+  readonly missingBuildTitle: string;
+}
+
+/** The English the document shipped with: the default keeps existing callers and tests unchanged. */
+const DEFAULT_COPY: PanelCopy = {
+  starting: 'Starting Forebrain…',
+  unavailable: 'Forebrain could not start.',
+  missingBuildTitle: 'The webview build is missing. Run it once:',
+};
+
+function copyFor(state: PanelState, copy: PanelCopy): Copy {
+  if (state.kind === 'connecting') return { headline: copy.starting, buttons: [] };
   if (state.kind === 'ready') return { headline: '', buttons: [] };
   // No buttons: the host restarts the app server itself, a bounded number of
   // times, and nothing here tells the reader to start anything by hand.
-  return { headline: 'Forebrain could not start.', buttons: [] };
+  return { headline: copy.unavailable, buttons: [] };
 }
 
-function statusBody(state: PanelState): string {
-  const view = copy(state);
+function statusBody(state: PanelState, copy: PanelCopy): string {
+  const view = copyFor(state, copy);
   const detail = state.kind === 'unavailable' ? `<p>${escapeHtml(state.detail)}</p>` : '';
   const buttons = view.buttons
     .map((b) => `<button data-command="${b.command}">${b.label}</button>`)

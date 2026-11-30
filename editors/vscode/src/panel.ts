@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { PANEL_COMMANDS, renderPanelHtml, renderWebviewHtml, type PanelState } from './panelHtml';
+import { PANEL_COMMANDS, renderPanelHtml, renderWebviewHtml, type PanelCopy, type PanelState } from './panelHtml';
 
 /**
  * One native webview view of the alignment contract: the chat workbench (two
@@ -44,9 +44,14 @@ export class ChatPanel implements vscode.WebviewViewProvider {
   }
 
   private html(view: vscode.WebviewView): string {
+    const copy: PanelCopy = {
+      starting: vscode.l10n.t('Starting Forebrain…'),
+      unavailable: vscode.l10n.t('Forebrain could not start.'),
+      missingBuildTitle: vscode.l10n.t('The webview build is missing. Run it once:'),
+    };
     return this.state.kind === 'ready'
-      ? renderWebviewHtml(view.webview, this.distRoot(), this.entry)
-      : renderPanelHtml(this.state);
+      ? renderWebviewHtml(view.webview, this.distRoot(), this.entry, copy)
+      : renderPanelHtml(this.state, undefined, copy);
   }
 
   /** Whether the panel is on screen: an approval notification is only worth showing when it is not. */

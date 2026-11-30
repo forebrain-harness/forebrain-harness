@@ -37,5 +37,8 @@
   "the panel is not connected": "面板尚未连接",
   "the app server link is not up": "app server 链路尚未就绪",
   "Forebrain: the run failed.": "Forebrain：这一轮失败了。",
-  "Forebrain: the run was cancelled.": "Forebrain：这一轮已被取消。"
+  "Forebrain: the run was cancelled.": "Forebrain：这一轮已被取消。",
+  "Starting Forebrain…": "正在启动 Forebrain…",
+  "Forebrain could not start.": "Forebrain 无法启动。",
+  "The webview build is missing. Run it once:": "缺少 webview 构建产物。请先执行一次："
 }
