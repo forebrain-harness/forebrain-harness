@@ -3,7 +3,10 @@
 // answering its first RPC. Run as `node appServerChild.js ok|die`.
 // ok     — stays up, answers everything;
 // flap   — answers its probe then dies, so the link restarts and gives up;
-// hangup — answers the probe, then dies unanswered on the next call.
+// hangup — answers the probe, then dies unanswered on the next call;
+// exit-on-frame — answers the probe, then exits the moment the next frame
+//   starts arriving, so a write larger than the pipe buffer lands on a dying
+//   child (the EPIPE case).
 const mode = process.argv[2] || 'ok';
 
 let buffer = Buffer.alloc(0);
@@ -44,6 +47,7 @@ function handle(message) {
 }
 
 process.stdin.on('data', (chunk) => {
+  if (mode === 'exit-on-frame' && answered) process.exit(4);
   buffer = Buffer.concat([buffer, chunk]);
   for (;;) {
     const headerEnd = buffer.indexOf('\r\n\r\n');

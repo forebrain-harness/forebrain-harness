@@ -213,6 +213,11 @@ export class AppServerLink {
     child.stderr?.on('data', (chunk: Buffer) => this.onStderr(chunk));
     child.on('error', (err) => this.onExit(err));
     child.on('exit', (code, signal) => this.onExit(null, code, signal));
+    // A write that lands on a child that just died surfaces as an async EPIPE on
+    // stdin, not a synchronous throw. Without this listener Node raises it as an
+    // uncaught 'error' event and takes the whole extension host down; the `exit`
+    // handler above is what rejects the in-flight RPCs (with the exit code).
+    child.stdin.on('error', () => { /* handled: the exit event settles in-flight RPCs */ });
 
     // The first RPC doubles as the readiness probe: any JSON-RPC answer proves
     // the core is assembled, whatever the API said.
@@ -252,7 +257,14 @@ export class AppServerLink {
       }, timeoutMs);
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
       const body = JSON.stringify({ jsonrpc: '2.0', id, method, params });
-      child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+      try {
+        child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+      } catch (err) {
+        // Synchronous throw (the async EPIPE path is the stdin 'error' listener).
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new AppServerError(String(err)));
+      }
     });
   }
 

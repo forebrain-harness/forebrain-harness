@@ -78,6 +78,17 @@ test('a child that dies rejects in-flight RPCs instead of leaving them hanging',
   await server.dispose();
 });
 
+test('a write that lands on a dying child never escapes as an uncaught error', async () => {
+  const { server } = link('exit-on-frame');
+  await server.start();
+  // A frame far larger than the 64 KiB pipe buffer: it cannot flush in one tick,
+  // so the child dies with the rest of it still in flight.
+  const huge = { method: 'GET', path: '/api/v1/projects', blob: 'a'.repeat(1 << 20) };
+  const outcome = await server.request('http', huge, 15_000).catch((err: Error) => err);
+  assert.match((outcome as Error).message, /app server exited \(code 4\)/);
+  await server.dispose();
+});
+
 test('a child that keeps dying leaves the link unavailable, not restarting forever', async () => {
   const { server, logs, states } = link('flap');
   await server.start();
