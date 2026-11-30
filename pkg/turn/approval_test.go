@@ -914,6 +914,61 @@ func TestLatestPlanReviewVerdictKeepsTheFirstLineVerbatim(t *testing.T) {
 	}
 }
 
+// A reviewer that writes a preamble before its verdict breaks the prompt's
+// first-line contract; the panel must still show the verdict line, not the
+// preamble (plan 399). With no verdict marker at all, the first non-empty line
+// answers as before.
+func TestLatestPlanReviewVerdictSkipsPreamble(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ text, want string }{
+		"preamble then verdict": {
+			"修复 2 闭环验证完成，且全量宿主套件实跑纠正了我初审的一个算术疑虑：\n\n- webviewRpc.test.js: 基线 9 pass / 3 fail，修复后 12/12 pass。\n\n---\n\nVerdict: approve — 上轮三条发现全部修订到位并经实跑验证。\n\n上轮发现逐条复核\n1. 修复 3 漏写 channel 初始化 → 已修。",
+			"Verdict: approve — 上轮三条发现全部修订到位并经实跑验证。",
+		},
+		"bold verdict mid-text": {
+			"The revision checks out against the sources.\n\n**Verdict: rework** — the mechanism claim is falsified.\n\nStep 3 cannot read it.",
+			"**Verdict: rework** — the mechanism claim is falsified.",
+		},
+		"chinese verdict mid-text": {
+			"先说一句总评。\n\n**结论：approve** — 三处问题都已修正。\n\n细节略。",
+			"**结论：approve** — 三处问题都已修正。",
+		},
+		"heading verdict": {
+			"Intro line.\n\n## Verdict: approve with changes — one sentence.\n\nBody.",
+			"## Verdict: approve with changes — one sentence.",
+		},
+		"full-width colon": {
+			"前言。\n\nVerdict：approve — 一句理由。",
+			"Verdict：approve — 一句理由。",
+		},
+		"bold closes before colon": {
+			"Intro.\n\n**结论**：approve — 一句理由。",
+			"**结论**：approve — 一句理由。",
+		},
+		"no marker falls back to first line": {
+			"Just a free-form review.\n\nMore.",
+			"Just a free-form review.",
+		},
+		"marker mid-line is not a verdict line": {
+			"The verdict: approve is what the planner claimed.\n\nSecond line.",
+			"The verdict: approve is what the planner claimed.",
+		},
+	} {
+		// Each case is its own subtest: `require` stops the goroutine at the
+		// first mismatch, so one shared loop body would report a single failure
+		// and hide which of the eight cases the fix still misses. Go 1.22+ gives
+		// each iteration its own tc, so no shadow copy is needed.
+		t.Run(name, func(t *testing.T) {
+			_, runs, sessionID := planReviewEventDB(t)
+			appendPlanReviewedBy(t, runs, sessionID, "act-1", "rev-1", "done", "openai", "gpt-5.1", tc.text)
+			verdict, ok := LatestPlanReviewVerdict(context.Background(), runs, sessionID)
+			require.True(t, ok)
+			require.Equal(t, tc.want, verdict.Line)
+		})
+	}
+}
+
 // A nil log or an unnamed conversation has no conversation to read, so no
 // conclusion comes back — the panel simply shows none.
 func TestLatestPlanReviewVerdictNeedsAConversation(t *testing.T) {
