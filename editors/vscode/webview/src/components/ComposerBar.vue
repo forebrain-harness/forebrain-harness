@@ -67,26 +67,11 @@
               @files-picked="(files: PickedFile[]) => emit('files-picked', files)"
             />
           </PromptInputBody>
-          <PromptInputFooter class="!px-2 !pb-2 flex-wrap">
+          <PromptInputFooter class="wv-composer-footer !px-2 !pb-2 flex-wrap">
             <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
               <ComposerPlusMenu :disabled="composerLocked" @insert="(text: string) => emit('insert-plus', text)" />
               <ModeChip :mode="mode" :disabled="isStreaming || composerLocked" @select="(next: string) => emit('select-mode', next)" />
               <ApprovalPresetPicker ref="approvalPickerRef" :session-id="sessionId" />
-              <!-- The three sandbox modes Codex exposes, on this conversation's
-                   own session-scoped mode (read-only / workspace-write / full access). -->
-              <select
-                v-if="sessionId"
-                class="wv-sandbox-select"
-                data-testid="sandbox-mode-select"
-                :value="sandboxMode || 'workspace-write'"
-                :disabled="sandboxSwitching"
-                :title="t('approval.sandboxTitle')"
-                @change="onSandboxChange(($event.target as HTMLSelectElement).value)"
-              >
-                <option value="read-only">{{ t('approval.readonly') }}</option>
-                <option value="workspace-write">{{ t('approval.default') }}</option>
-                <option value="danger-full-access">{{ t('approval.fullAccess') }}</option>
-              </select>
               <!-- The session's todos, toggled in place: the panel's own
                    checklist, not a native tree. An unacknowledged update
                    hangs an unread badge on the chip. -->
@@ -144,7 +129,7 @@
 // chip draws whether or not its data has landed, and the send button carries
 // both of its jobs. What the panel omits is what its steps own — the
 // approval gate, the plan dock, the todo chip.
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { CircleAlert } from 'lucide-vue-next'
 import { Alert, AlertDescription, AlertTitle } from '@repo/shadcn-vue/components/ui/alert'
 import {
@@ -180,7 +165,6 @@ import PendingInputQueuePopover from '@/components/PendingInputQueuePopover.vue'
 import type { ProjectRecord, SessionModelOption, SessionModelResponse, WorkspaceScope } from '@/lib/api'
 import type { ProjectTarget } from '@/lib/projectTarget'
 import type { ComposerSubmission, PickedFile } from '@/lib/composerSubmission'
-import { forebrainApi } from '@/lib/api'
 import { useI18n } from '@/locales'
 
 const { t } = useI18n()
@@ -233,33 +217,6 @@ const props = withDefaults(defineProps<{
   todosOpen: false,
   compact: false,
 })
-
-/** The three sandbox modes, with the conversation's current one read on load
- *  and written through the permission store's session-scoped update. */
-const sandboxMode = ref('')
-const sandboxSwitching = ref(false)
-async function refreshSandboxMode() {
-  if (!props.sessionId) { sandboxMode.value = ''; return }
-  try {
-    sandboxMode.value = await forebrainApi.sessionSandboxCurrent(props.sessionId)
-  } catch {
-    sandboxMode.value = ''
-  }
-}
-async function onSandboxChange(mode: string) {
-  if (!props.sessionId || mode === sandboxMode.value) return
-  sandboxSwitching.value = true
-  try {
-    await forebrainApi.sessionSandboxSet(props.sessionId, mode)
-    sandboxMode.value = mode
-  } catch {
-    await refreshSandboxMode()
-  } finally {
-    sandboxSwitching.value = false
-  }
-}
-watch(() => props.sessionId, () => void refreshSandboxMode(), { immediate: true })
-void onMounted(() => void refreshSandboxMode())
 
 const emit = defineEmits<{
   (e: 'send', message: { text: string }): void
@@ -347,12 +304,53 @@ defineExpose({
 .wv-composer-relative {
   position: relative;
 }
-/* The placeholder reads as a note, not as a line of the message. The shared
-   textarea draws it at the interface's body size, and its own `md:text-sm`
-   only steps down on a wide viewport — a panel this narrow never gets there
-   (owner 2026-11-28). */
+/* The message reads at the panel's own body size, not the web app's: the
+   shared textarea draws 16px until `md:text-sm` steps it down on a wide
+   viewport, and a panel this narrow never gets there. The placeholder stays a
+   note under it — a note, not a line of the message (owner 2026-11-28/29). */
+.wv-composer :deep(textarea) {
+  font-size: 13px;
+}
 .wv-composer :deep(textarea::placeholder) {
   font-size: 12.5px;
+}
+/* The argument hint is drawn over the text as a second copy of it: it takes
+   the same size, or a half-typed slash command sits at two sizes at once. */
+.wv-composer :deep([data-testid="composer-argument-hint"]) {
+  font-size: 13px;
+}
+/* The composer's chips draw at the web app's 30px/12px, which a wide view can
+   carry and this bar cannot: they outgrow the text they sit under. One step
+   down for every chip keeps the row one weight (owner 2026-11-29). */
+.wv-composer :deep(.forebrain-chip-btn) {
+  height: 26px;
+  padding: 0 8px;
+  gap: 5px;
+  font-size: 11.5px;
+}
+.wv-composer :deep(.forebrain-chip-btn svg.lucide) {
+  width: 12px;
+  height: 12px;
+}
+.wv-composer :deep(.forebrain-chip-btn .forebrain-chip-caret) {
+  width: 11px;
+  height: 11px;
+}
+/* Two groups sit in this row: the chips and the model/send cluster. A side
+   bar is too narrow for both, and sharing one line there squeezes the chips
+   into a sliver they run out of, under the cluster. Under this width each
+   group takes its own row, the cluster still closing on the right
+   (owner 2026-11-29). */
+@media (max-width: 640px) {
+  .wv-composer-footer {
+    row-gap: 6px;
+  }
+  .wv-composer-footer > :first-child {
+    flex-basis: 100%;
+  }
+  .wv-composer-footer > :last-child {
+    margin-left: auto;
+  }
 }
 .wv-runline {
   padding: 0 2px;

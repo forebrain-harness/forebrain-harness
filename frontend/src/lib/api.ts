@@ -4605,21 +4605,6 @@ export const forebrainApi = {
     return putRaw<{ sandbox_default: boolean }>('/permissions/batch-sandbox-default', { sandbox_default: sandboxDefault })
   },
 
-  /** This conversation's sandbox mode; "" when the install has no sandbox. */
-  sessionSandboxCurrent(sessionId: string) {
-    return api
-      .get<{ mode: string }>('/permissions/session-sandbox', { params: { session_id: sessionId } })
-      .then((res) => res.data.mode ?? '')
-  },
-
-  /** Switches this conversation between read-only, workspace-write and full access. */
-  sessionSandboxSet(sessionId: string, mode: string) {
-    return postJson<{ ok: boolean; mode: string }, { session_id: string; mode: string }>(
-      '/permissions/session-sandbox',
-      { session_id: sessionId, mode },
-    )
-  },
-
   sessionPreset(sessionId: string, preset: string) {
     return postJson<{ ok: boolean; description?: string }, { sessionId: string; preset: string }>('/permissions/session-preset', { sessionId, preset })
   },

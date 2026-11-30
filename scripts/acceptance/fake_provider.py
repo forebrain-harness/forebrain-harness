@@ -28,18 +28,36 @@ TOOL_SCRIPT = [
 # are unchanged for every existing caller.
 if os.environ.get("FAKE_TOOL_NAME"):
     TOOL_SCRIPT = [(os.environ["FAKE_TOOL_NAME"], os.environ.get("FAKE_TOOL_ARGS", "{}"))]
+# A scripted call's arguments are a JSON string on the wire, in both shapes the
+# provider answers with: the streamed chunk and the plain JSON body. They are
+# normalised here, once, where a script is read. Normalising inside one of the
+# two shapes instead made the same script behave differently depending on which
+# shape served it: a script file that spells a call's arguments as an object
+# (`{"file_path": ...}`, which the loader accepts) put that object in the
+# streamed chunk, the client cannot decode it, so the event was dropped, the
+# client re-sent the request without streaming, and that retry consumed the
+# NEXT scripted call. A case whose first call landed on the streamed request
+# lost it silently, which is how a real-run check "proves" a plan file was
+# never written. A string argument passes through untouched either way.
+def _wire_arguments(arguments):
+    if arguments is None or isinstance(arguments, str):
+        return arguments
+    return json.dumps(arguments)
+
 # FAKE_TOOL_SCRIPT points at a JSON file holding the whole script as
-# [["name", "arguments-json"], ...] and replaces it outright, which is what a
+# [["name", "arguments"], ...] and replaces it outright, which is what a
 # case needs when the turn has to reach a tool only after an earlier one has
-# been answered. REQUESTS is one counter for the whole provider process, so the
-# main agent and any subagent consume the same script in arrival order: a case
-# that wants a subagent to fall through to the plain text leaves the script
-# shorter than the request number that subagent will make. Unset, the two
-# single-shot switches above and the default script behave exactly as before.
+# been answered. "arguments" is a JSON string, or the object it would spell —
+# _wire_arguments makes the two one thing. REQUESTS is one counter for the whole
+# provider process, so the main agent and any subagent consume the same script
+# in arrival order: a case that wants a subagent to fall through to the plain
+# text leaves the script shorter than the request number that subagent will
+# make. Unset, the two single-shot switches above and the default script behave
+# exactly as before.
 SCRIPT_MULTI_SHOT = False
 if os.environ.get("FAKE_TOOL_SCRIPT"):
     with open(os.environ["FAKE_TOOL_SCRIPT"], "r", encoding="utf-8") as _script_file:
-        TOOL_SCRIPT = [(name, arguments) for name, arguments in json.load(_script_file)]
+        TOOL_SCRIPT = [(name, _wire_arguments(arguments)) for name, arguments in json.load(_script_file)]
     SCRIPT_MULTI_SHOT = True
 REQUESTS = itertools.count()
 # How many netdrop-marker requests have been cut so far; the marker's own
@@ -497,7 +515,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "index": 0,
                 "id": call_id,
                 "type": "function",
-                "function": {"name": name, "arguments": json.dumps(arguments)},
+                "function": {"name": name, "arguments": _wire_arguments(arguments)},
             }],
         }))
         self.write_event(chunk(finish="tool_calls"))
@@ -512,8 +530,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # one call could ever run.
         if not streaming:
             name, arguments = TOOL_SCRIPT[nth] if nth < len(TOOL_SCRIPT) else (None, None)
-            if arguments is not None and not isinstance(arguments, str):
-                arguments = json.dumps(arguments)
             message = {"role": "assistant", "content": [{"type": "text", "text": TEXT}]}
             if name:
                 message["tool_calls"] = [{

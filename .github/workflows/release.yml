@@ -105,6 +105,10 @@ jobs:
           # The UI was built into pkg/gateway/dist by the step above; reuse it
           # instead of rebuilding once per matrix leg.
           FOREBRAIN_SKIP_UI_BUILD: "1"
+          # The VS Code extension is a local-machine artifact of the same
+          # script (VSIX + install into the running editor); no release package
+          # carries it, and no runner here has a VS Code.
+          FOREBRAIN_SKIP_VSCODE_EXT: "1"
           # Lifts the PDFium release fetch (run inside the packaging script)
           # off the anonymous api.github.com rate limit.
           GITHUB_TOKEN: ${{ github.token }}

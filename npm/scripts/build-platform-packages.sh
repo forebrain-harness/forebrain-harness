@@ -39,10 +39,18 @@
 # .exe). The CJK fallback fonts are fetched once by
 # scripts/fetch-pdfium-fonts.sh and ship as the "fonts" asset.
 #
+# The VS Code panel extension is rebuilt here too, by
+# scripts/build-vscode-forebrain-ext.sh (webview + host, with its own typecheck
+# and tests, VSIX under editors/vscode/out/), and installed into the local VS
+# Code when its CLI is on PATH — so one run of this script leaves this machine
+# running what this checkout builds, extension included. No 'code' (a release
+# runner): the VSIX is built and reported, nothing is installed.
+#
 # Env:
 #   FOREBRAIN_VERSION            — package version (default: the VERSION file's content)
 #   FOREBRAIN_BUILD_TARGETS      — space-separated targets (e.g. "darwin/arm64 linux/amd64 windows/amd64"); default = host
 #   FOREBRAIN_SKIP_UI_BUILD      — set to 1 to skip the web UI rebuild and embed pkg/gateway/dist as-is
+#   FOREBRAIN_SKIP_VSCODE_EXT    — set to 1 to leave the VS Code extension alone (no VSIX, no install)
 #   FOREBRAIN_CC_WINDOWS_AMD64   — C compiler for windows/amd64 cross-build (default: x86_64-w64-mingw32-gcc)
 #   FOREBRAIN_CC_LINUX_ARM64     — C compiler for linux/arm64 cross-build (default: aarch64-linux-gnu-gcc)
 #   FOREBRAIN_CC_LINUX_AMD64     — C compiler override for linux/amd64 cross-build
@@ -240,6 +248,25 @@ fi
 for target in $TARGETS; do
   build_target "$target"
 done
+
+# The extension is packaged by its own script (it owns the webview build and the
+# host/webview gates), never by a second copy of that logic here. A machine
+# without the VS Code CLI — the release runners, a server — still gets the VSIX;
+# it just has nothing to install it into.
+if [ "${FOREBRAIN_SKIP_VSCODE_EXT:-}" = "1" ]; then
+  echo "==> leaving the VS Code extension alone (FOREBRAIN_SKIP_VSCODE_EXT=1)"
+else
+  echo "==> building the VS Code extension"
+  "$ROOT_DIR/scripts/build-vscode-forebrain-ext.sh"
+  EXT_VERSION="$(node -p "require('$ROOT_DIR/editors/vscode/package.json').version")"
+  VSIX="$ROOT_DIR/editors/vscode/out/forebrain-vscode-$EXT_VERSION.vsix"
+  if command -v code >/dev/null 2>&1; then
+    echo "==> installing $VSIX into VS Code (reload the window to pick it up)"
+    code --install-extension "$VSIX" --force
+  else
+    echo "==> no 'code' on PATH; built only: $VSIX"
+  fi
+fi
 
 echo "==> done. packages under $DIST_DIR"
 ls -1 "$DIST_DIR/@forebrain-harness" 2>/dev/null || true

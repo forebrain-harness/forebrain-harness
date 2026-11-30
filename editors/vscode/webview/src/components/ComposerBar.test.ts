@@ -55,31 +55,24 @@ describe('the webview composer', () => {
     expect(wrapper.text()).toContain('Agent')
   })
 
-  it('offers the three sandbox modes and reflects the session current one', async () => {
-    const posted: Array<{ url: string; body: unknown }> = []
+  it('keeps only the two approval presets, no read-only sandbox tier', async () => {
     setForebrainHttpAdapter(async (config) => {
-      const method = String(config.method ?? 'get').toUpperCase()
-      if (method === 'POST') {
-        posted.push({ url: '', body: config.data })
-        return { data: JSON.stringify({ ok: true }), status: 200, statusText: '', headers: {}, config } as never
-      }
-      return { data: JSON.stringify({ mode: 'read-only' }), status: 200, statusText: '', headers: {}, config } as never
+      return { data: JSON.stringify({ preset: 'workspace_write' }), status: 200, statusText: '', headers: {}, config } as never
     })
     try {
       const wrapper = bar({ sessionId: 's-1' })
       for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
-      const select = wrapper.get('[data-testid="sandbox-mode-select"]')
-      expect(select.findAll('option').map((option) => option.attributes('value'))).toEqual([
-        'read-only',
-        'workspace-write',
-        'danger-full-access',
+      // Owner ruling: the plugin mirrors TUI/web — exactly Workspace write and
+      // Full Access; the three-mode sandbox select (read-only tier) is gone.
+      expect(wrapper.find('[data-testid="sandbox-mode-select"]').exists()).toBe(false)
+      const picker = wrapper.findComponent({ name: 'ApprovalPresetPicker' })
+      expect(picker.exists()).toBe(true)
+      await picker.get('[data-testid="approval-picker"]').trigger('click')
+      expect(picker.findAll('[data-testid^="approval-option-"]').map((o) => o.attributes('data-testid'))).toEqual([
+        'approval-option-workspace_write',
+        'approval-option-full_access',
       ])
-      expect((select.element as HTMLSelectElement).value).toBe('read-only')
-
-      await select.setValue('danger-full-access')
-      for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
-      expect(posted.at(-1)?.body).toContain('"mode":"danger-full-access"')
-      expect((select.element as HTMLSelectElement).value).toBe('danger-full-access')
+      expect(wrapper.text()).not.toContain('只读')
     } finally {
       setForebrainHttpAdapter(null)
     }

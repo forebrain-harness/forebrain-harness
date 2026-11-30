@@ -116,7 +116,8 @@ docker:
 	docker build --build-arg FOREBRAIN_VERSION=v$(VERSION) -t forebrain:$(VERSION) .
 
 ## release: build per-platform npm packages. The script rebuilds the web UI
-## first (make ui) so every binary embeds the current frontend.
+## first (make ui) so every binary embeds the current frontend, then packages
+## the VS Code extension and installs it into the local editor.
 release:
 	FOREBRAIN_VERSION=$(VERSION) npm/scripts/build-platform-packages.sh
 
