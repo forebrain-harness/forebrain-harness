@@ -24,7 +24,7 @@ Three views make up the alignment contract:
 
 ```bash
 bash scripts/build-vscode-forebrain-ext.sh
-code --install-extension editors/vscode/out/forebrain-vscode-0.2.1.vsix
+code --install-extension editors/vscode/out/forebrain-vscode-0.2.2.vsix
 ```
 
 The extension needs the Harness CLI on `PATH` (or named by `forebrain.binaryPath`):
@@ -66,6 +66,11 @@ mechanism.
 | `forebrain.selectionTarget` | `current` | Where `Ask About Selection`/`Ask About File` sends: the session the panel is showing, or always a new one (`always-new`). |
 | `forebrain.includeDiagnostics` | `true` | Append the file's current diagnostics to the prompt of `Ask About Selection`/`Ask About File`. |
 | `forebrain.approvalNotifications` | `true` | Show a notification for an approval that arrives while the chat panel is not visible. |
+| `forebrain.followUpQueueMode` | `steer` | What a follow-up sent while a turn runs does: steer the running turn, or queue for after it. |
+| `forebrain.composerEnterBehavior` | `send` | What Enter does in the composer: send, or insert a newline. |
+| `forebrain.openOnStartup` | `true` | Focus the Forebrain panel when the extension finishes starting. |
+| `forebrain.localeOverride` | empty | Force the panel language (e.g. `zh-cn`); empty follows VS Code. |
+| `forebrain.reviewDelivery` | `inline` | Where a finished review lands: the current chat, or its own editor tab. |
 
 ## Native integration
 
@@ -171,3 +176,11 @@ npm run typecheck   # tsc --noEmit
 npm test            # node --test on the built tests
 
 # The webview app (from frontend/, the pnpm workspace root):
+cd frontend
+corepack pnpm install
+corepack pnpm --filter @forebrain/vscode-webview typecheck   # vue-tsc --noEmit
+corepack pnpm --filter @forebrain/vscode-webview test        # vitest run
+corepack pnpm --filter @forebrain/vscode-webview build       # vite build → editors/vscode/webview/dist
+
+bash scripts/build-vscode-forebrain-ext.sh   # 打 VSIX 到 editors/vscode/out/
+```
