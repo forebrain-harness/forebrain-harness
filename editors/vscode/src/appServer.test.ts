@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AppServerLink } from './appServer';
+import { AppServerError, AppServerLink, findForebrainBinary } from './appServer';
 
 const FIXTURE = join(__dirname, '..', 'src', 'testing', 'appServerChild.cjs');
 
@@ -147,4 +149,40 @@ test('dispose ends the child and rejects anything still pending', async () => {
   await server.start();
   await server.dispose();
   await assert.rejects(server.request('http', { method: 'GET', path: '/api/v1/projects' }), /closed/);
+});
+
+test('findForebrainBinary finds a plain file named forebrain on PATH', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forebrain-bin-'));
+  try {
+    const binary = join(dir, 'forebrain');
+    await writeFile(binary, '#!/bin/sh\n');
+    // The implementation only stats for a file; a plain file is enough.
+    assert.equal(await findForebrainBinary('', { PATH: dir }), binary);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('findForebrainBinary returns undefined when PATH holds no forebrain', async () => {
+  assert.equal(await findForebrainBinary('', { PATH: '/nonexistent-dir' }), undefined);
+});
+
+test('findForebrainBinary prefers the configured path', async () => {
+  assert.equal(await findForebrainBinary(process.execPath, { PATH: '/nonexistent-dir' }), process.execPath);
+});
+
+test('start with no binary is unavailable with a no-binary reason and a detail', async () => {
+  const logs: string[] = [];
+  const server = new AppServerLink(
+    join(tmpdir(), 'definitely-missing', 'forebrain'),
+    (line) => logs.push(line),
+    process.env,
+    ['app-server'],
+  );
+  await assert.rejects(server.start(), AppServerError);
+
+  const state = server.currentState;
+  assert.ok(state.kind === 'unavailable', `kind ${state.kind}`);
+  assert.equal(state.reason, 'no-binary');
+  assert.ok(state.detail.length > 0, 'the state carries a detail');
 });

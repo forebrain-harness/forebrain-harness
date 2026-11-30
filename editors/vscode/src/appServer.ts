@@ -69,8 +69,8 @@ type Queued = {
 };
 
 /**
- * Finds the binary: the setting when it names an executable file, else the
- * first `forebrain` on PATH that is executable.
+ * Finds the binary: the setting when it names a plain file, else the first
+ * `forebrain` on PATH that is a plain file.
  */
 export async function findForebrainBinary(
   binaryPath: string,
