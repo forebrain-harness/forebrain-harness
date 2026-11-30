@@ -33,5 +33,7 @@
   "Approvals waiting: {0}": "等待审批：{0}",
   "Context: {0}% used, {1} of {2} tokens, auto-compact at {3} tokens": "上下文：已占用 {0}%（{1}/{2} tokens，达到 {3} tokens 自动压缩）",
   "the panel is not connected": "面板尚未连接",
-  "the app server link is not up": "app server 链路尚未就绪"
+  "the app server link is not up": "app server 链路尚未就绪",
+  "Forebrain: the run failed.": "Forebrain：这一轮失败了。",
+  "Forebrain: the run was cancelled.": "Forebrain：这一轮已被取消。"
 }

@@ -46,6 +46,7 @@ export interface DeliveredFile {
 }
 
 export interface RunEnd {
+  readonly runId: string;
   readonly op: 'run_completed' | 'run_cancelled' | 'run_error';
   readonly error: string;
   readonly planDone: number;
@@ -191,9 +192,22 @@ function endRun(state: SessionState, runId: string, op: RunEnd['op'], source: Js
     toolsInFlight: 0,
     // The run is over, so every approval it was waiting on is void.
     pending: [],
-    lastRunEnd: { op, error: str(source.error), planDone: num(source.plan_done), planTotal: num(source.plan_total) },
+    lastRunEnd: { runId, op, error: str(source.error), planDone: num(source.plan_done), planTotal: num(source.plan_total) },
     lastDelivery,
   };
+}
+
+/**
+ * Whether a run end is worth the native notification: a completed run is not
+ * (the panel already shows it, and a notification would be noise), and neither
+ * is one already announced — the same id (a reconnect replays the snapshot) or
+ * the very same object reflected again (a pending reconciliation keeps it).
+ */
+export function shouldNotifyRunEnd(previous: SessionState, next: SessionState, notifiedRunId: string): boolean {
+  const end = next.lastRunEnd;
+  if (!end || end.op === 'run_completed') return false;
+  if (end === previous.lastRunEnd) return false;
+  return end.runId !== notifiedRunId;
 }
 
 function filesOf(artifacts: unknown): readonly DeliveredFile[] {

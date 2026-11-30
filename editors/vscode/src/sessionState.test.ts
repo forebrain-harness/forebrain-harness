@@ -7,6 +7,7 @@ import {
   contextBudgetView,
   reconcilePending,
   reduceSessionMessage,
+  shouldNotifyRunEnd,
   type SessionState,
 } from './sessionState';
 
@@ -40,17 +41,17 @@ test('a turn starts, and each of the three endings records its own run end', () 
   assert.equal(started.runActive, true);
 
   const completed = reduceSessionMessage(
-    { ...started, lastRunEnd: { op: 'run_error', error: 'stale', planDone: 0, planTotal: 0 } },
+    { ...started, lastRunEnd: { runId: 'r0', op: 'run_error', error: 'stale', planDone: 0, planTotal: 0 } },
     event('turn_completed', { run_id: 'r1', payload: { plan_done: 2, plan_total: 5 } }),
   );
   assert.equal(completed.runActive, false);
-  assert.deepEqual(completed.lastRunEnd, { op: 'run_completed', error: '', planDone: 2, planTotal: 5 });
+  assert.deepEqual(completed.lastRunEnd, { runId: 'r1', op: 'run_completed', error: '', planDone: 2, planTotal: 5 });
 
   const cancelled = reduceSessionMessage(completed, event('turn_cancelled', { run_id: 'r2' }));
-  assert.deepEqual(cancelled.lastRunEnd, { op: 'run_cancelled', error: '', planDone: 0, planTotal: 0 });
+  assert.deepEqual(cancelled.lastRunEnd, { runId: 'r2', op: 'run_cancelled', error: '', planDone: 0, planTotal: 0 });
 
   const errored = reduceSessionMessage(cancelled, event('turn_error', { run_id: 'r3', payload: { error: 'boom' } }));
-  assert.deepEqual(errored.lastRunEnd, { op: 'run_error', error: 'boom', planDone: 0, planTotal: 0 });
+  assert.deepEqual(errored.lastRunEnd, { runId: 'r3', op: 'run_error', error: 'boom', planDone: 0, planTotal: 0 });
 
   const failed = reduceSessionMessage({ ...started, toolsInFlight: 3 }, event('turn_failed', { run_id: 'r4' }));
   assert.equal(failed.runActive, false);
@@ -184,7 +185,7 @@ test('the initiator-only end ops record the run end and the delivery from the to
     plan_total: 4,
     artifacts: [{ path: '/ws/a.md', title: 'A' }],
   });
-  assert.deepEqual(completed.lastRunEnd, { op: 'run_completed', error: '', planDone: 3, planTotal: 4 });
+  assert.deepEqual(completed.lastRunEnd, { runId: 'r9', op: 'run_completed', error: '', planDone: 3, planTotal: 4 });
   assert.deepEqual(completed.lastDelivery, { runId: 'r9', files: [{ path: '/ws/a.md', title: 'A' }] });
 
   const cancelled = reduceSessionMessage(completed, { op: 'run_cancelled', run_id: 'r10' });
@@ -192,7 +193,7 @@ test('the initiator-only end ops record the run end and the delivery from the to
   assert.equal(cancelled.lastDelivery, completed.lastDelivery, 'a run with no files does not clear the last one');
 
   const errored = reduceSessionMessage(cancelled, { op: 'run_error', run_id: 'r11', error: 'engine died' });
-  assert.deepEqual(errored.lastRunEnd, { op: 'run_error', error: 'engine died', planDone: 0, planTotal: 0 });
+  assert.deepEqual(errored.lastRunEnd, { runId: 'r11', op: 'run_error', error: 'engine died', planDone: 0, planTotal: 0 });
   assert.equal(errored.runActive, false);
 });
 
@@ -310,4 +311,18 @@ test('the used percent follows the ring, and the marker appears at its warning l
   const over = fold(event('token_budget_updated', { payload: { percent_left: -5 } }));
   assert.equal(contextBudgetView(over)?.used, 100, 'a negative reading clamps like the ring');
   assert.equal(contextBudgetMarker(over), '$(pie-chart) 100%');
+});
+
+test('only a bad run end that is new is announced, and never twice', () => {
+  const failed = fold(event('turn_error', { run_id: 'r1', payload: { error: 'boom' } }));
+  assert.equal(shouldNotifyRunEnd(EMPTY_SESSION_STATE, failed, ''), true, 'a failed run is announced');
+
+  const completed = reduceSessionMessage(failed, event('turn_completed', { run_id: 'r2' }));
+  assert.equal(shouldNotifyRunEnd(failed, completed, ''), false, 'a completed run is not worth a notification');
+
+  const cancelled = reduceSessionMessage(completed, event('turn_cancelled', { run_id: 'r3' }));
+  assert.equal(shouldNotifyRunEnd(completed, cancelled, ''), true, 'a cancelled run is announced');
+
+  assert.equal(shouldNotifyRunEnd(EMPTY_SESSION_STATE, failed, 'r1'), false, 'the same run id is announced once');
+  assert.equal(shouldNotifyRunEnd(failed, failed, ''), false, 'reflecting the same end again announces nothing');
 });

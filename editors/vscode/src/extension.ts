@@ -5,7 +5,7 @@ import { readAppServerConfig } from './config';
 import { AppServerLink, httpBackend } from './appServer';
 import { workspaceRootOf } from './workspaceRoot';
 import { CONVERSATION_VIEW_TYPE, conversationUriText, reviewDestination, sessionIdOf } from './conversationSurface';
-import { EMPTY_SESSION_STATE, reduceSessionMessage, reconcilePending, type SessionState } from './sessionState';
+import { EMPTY_SESSION_STATE, reduceSessionMessage, reconcilePending, shouldNotifyRunEnd, type RunEnd, type SessionState } from './sessionState';
 import { SessionSocket, type ServerMessage } from './sessionSocket';
 import { StatusBar } from './statusBar';
 import { Approvals } from './approvals';
@@ -67,10 +67,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
   // The fold of everything the host socket receives: one state, the surfaces.
   const state: { current: SessionState } = { current: EMPTY_SESSION_STATE };
 
+  /** The last run end announced natively: a reconnect's replay must not announce it again. */
+  let notifiedRunEnd = '';
+
+  /** The doorway for a run that ended badly: the panel may be off screen, and
+   *  the status bar alone cannot say whether a turn finished or broke. */
+  const announceRunEnd = async (end: RunEnd): Promise<void> => {
+    const headline =
+      end.op === 'run_cancelled'
+        ? vscode.l10n.t('Forebrain: the run was cancelled.')
+        : vscode.l10n.t('Forebrain: the run failed.');
+    const openPanel = vscode.l10n.t('Open panel');
+    const choice = await vscode.window.showWarningMessage(end.error ? `${headline}\n${end.error}` : headline, openPanel);
+    if (choice === openPanel) focusChat();
+  };
+
   const reflect = (previous: SessionState, next: SessionState): void => {
     statusBar.update(next, linkUp);
     approvals.onState(previous, next, chatPanel.visible);
     deliverables.onRunEnd(previous, next);
+    const end = next.lastRunEnd;
+    if (end && shouldNotifyRunEnd(previous, next, notifiedRunEnd)) {
+      notifiedRunEnd = end.runId;
+      void announceRunEnd(end);
+    }
   };
 
   /** A different conversation: the old one's approvals do not belong to it. */
