@@ -512,6 +512,24 @@ func TestEnterPlanModeDescriptionGuidesThePlanSubagent(t *testing.T) {
 	}
 }
 
+// The checklist contract is the tool a model reads before deciding whether to
+// call it: a description that only covers "finish the list before answering"
+// leaves a finished list looking like a closed artifact, and a long session
+// then keeps that list frozen while new work arrives (plan 400).
+func TestSessionTodoDescriptionCoversCrossRoundLifecycle(t *testing.T) {
+	st := NewState()
+	tool, err := newSessionTodoTool(st, t.TempDir())
+	if err != nil {
+		t.Fatalf("newSessionTodoTool: %v", err)
+	}
+	desc := tool.Description()
+	for _, want := range []string{"across rounds", "replace the finished list", "never a reason to stop updating"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("description missing %q:\n%s", want, desc)
+		}
+	}
+}
+
 type sessionToolCallLLM struct {
 	calls int
 }

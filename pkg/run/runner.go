@@ -1031,6 +1031,10 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	// request must not consume it. The port is read at call time, because the
 	// composition root installs it after this chain is built.
 	llmClient = wrapPeerAwarenessReminderLLM(llmClient, r.peerDirectory)
+	// The checklist reminder joins here for the same reason: it belongs to the
+	// conversation's next request, and a compaction's summary request must
+	// neither consume nor acknowledge it.
+	llmClient = wrapSessionTodoReminderLLM(llmClient, r.workspaceRoot())
 	// Build compactDeps for the checkpoint path. SessionID is
 	// extracted from context at LLM call time.
 	compactBudget := CompactBudgetOptions(r.Config())

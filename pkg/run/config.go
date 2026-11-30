@@ -1785,6 +1785,176 @@ func (s *peerAwarenessRuns) record(runID, key string) {
 	s.keys[runID] = key
 }
 
+// Checklist reminder markers. Each reminder kind is counted in the transcript
+// by its marker, the same stateless way plan-mode reminders are counted
+// (analyzeImplementationReminders): persisted reminders read back as IsMeta
+// user messages, so the accounting is resume- and compaction-safe.
+const (
+	sessionTodoFollowThroughMarker = "Checklist follow-through required"
+	sessionTodoUpdateMarker        = "Checklist update required"
+)
+
+// sessionTodoTurnsBetweenReminders is the task-turn cadence both reminder
+// kinds share: an open list untouched this long is stale, and a closed-list
+// nudge the model ignored is repeated after this many task turns — the same
+// cadence plan-mode reminders use (planModeTurnsBetweenReminders).
+const sessionTodoTurnsBetweenReminders = 5
+
+const sessionTodoFollowThroughText = sessionTodoFollowThroughMarker + ": the session_todo checklist is finished (every row completed or cancelled), and new instructions have arrived since it was closed. The checklist tracks this session's current work across rounds, not just the first task: when you start new work (a new task, the next plan phase, a revision round), replace the finished list with a fresh session_todo checklist for that work and keep it updated as you go. A completed list is never a reason to stop updating."
+
+// sessionTodoUpdateText is the stale-open variant; %d is the number of task
+// turns since the last checklist write.
+const sessionTodoUpdateText = sessionTodoUpdateMarker + ": the session_todo checklist still has open rows (pending/in_progress), but %d turns have passed without a checklist update. The checklist tracks this session's current work: if you have moved on, bring the list up to date now — mark finished rows completed, cancel dropped rows, and add rows for the work you are actually doing. If the open rows are still the current work, mark the active one in_progress."
+
+// sessionTodoReminderLLM appends a checklist reminder when the stored list no
+// longer tracks the session's work: a finished list with new instructions
+// after it, or an open list untouched for sessionTodoTurnsBetweenReminders
+// task turns. Both kinds repeat at that cadence while the condition holds
+// (plan-mode style throttling) — one per five task turns, never one per turn.
+// It joins the chain the same way the peer-awareness reminder does: appended
+// at the end so the cached prefix is untouched. Dedup is transcript-based:
+// reminders read back from history as IsMeta marker messages, so resume and
+// compaction keep the accounting.
+type sessionTodoReminderLLM struct {
+	inner     llm.LLM
+	stateRoot string
+}
+
+func wrapSessionTodoReminderLLM(inner llm.LLM, stateRoot string) llm.LLM {
+	if inner == nil {
+		return nil
+	}
+	return sessionTodoReminderLLM{inner: inner, stateRoot: strings.TrimSpace(stateRoot)}
+}
+
+func (w sessionTodoReminderLLM) Execute(ctx context.Context, msgs []llm.Message, tools []*llm.Tool) (*llm.Result, error) {
+	text, ok := w.reminder(ctx, msgs)
+	if !ok {
+		return w.inner.Execute(ctx, msgs, tools)
+	}
+	message := planReminderMessage(text)
+	recordReminderAdoption(ctx, message, len(msgs))
+	// A failed call is not adopted by the orchestration loop, so the reminder
+	// is absent from the next request's history and is offered again.
+	return w.inner.Execute(ctx, append(append([]llm.Message(nil), msgs...), message), tools)
+}
+
+// reminder answers whether this request owes the model a checklist nudge.
+// The boundary is the last session_todo WRITE (a call carrying items, or an
+// explicit clear — the tool's own write rule, session_tools.go); reads do not
+// move it. After the boundary: task turns are user messages that are neither
+// injected <system-reminder> reminders nor the environment addendum — human
+// turns, subagent continuations, peer task envelopes and compaction summaries
+// all count. A finished list with ≥1 task turn gets the follow-through
+// reminder, repeated every sessionTodoTurnsBetweenReminders task turns while
+// the model ignores it; an open list with that many task turns gets the
+// update reminder at the same cadence.
+func (w sessionTodoReminderLLM) reminder(ctx context.Context, msgs []llm.Message) (string, bool) {
+	if w.stateRoot == "" {
+		return "", false
+	}
+	sid := strings.TrimSpace(llm.AgentSessionIDFromContext(ctx))
+	if sid == "" {
+		return "", false
+	}
+	boundary, lastFollow, lastUpdate := scanSessionTodoHistory(msgs)
+	// Count relative to the FINAL boundary: a write later in the history
+	// supersedes task turns before it.
+	taskTurns, turnsSinceUpdate, turnsSinceFollow := 0, 0, 0
+	for i := boundary + 1; i < len(msgs); i++ {
+		if isSessionTodoTaskTurn(msgs[i]) {
+			taskTurns++
+			if i > lastUpdate {
+				turnsSinceUpdate++
+			}
+			if i > lastFollow {
+				turnsSinceFollow++
+			}
+		}
+	}
+	if taskTurns == 0 {
+		return "", false
+	}
+	l, err := state.Load(w.stateRoot, sid)
+	if err != nil || len(l.Items) == 0 {
+		return "", false
+	}
+	open := 0
+	for _, it := range l.Items {
+		if it.Status != state.StatusCompleted && it.Status != state.StatusCancelled {
+			open++
+		}
+	}
+	if open == 0 {
+		// Finished list: nudge, and re-nudge at the shared cadence while the
+		// model ignores it (owner ruling 2026-11-30: the reported sessions
+		// ignored a single instruction across 61 tool results).
+		if lastFollow > boundary && turnsSinceFollow < sessionTodoTurnsBetweenReminders {
+			return "", false
+		}
+		return sessionTodoFollowThroughText, true
+	}
+	// Open list: stale only after enough task turns without a write; then
+	// re-nudge at the same cadence (task turns since the last update reminder,
+	// plan-mode style).
+	if taskTurns < sessionTodoTurnsBetweenReminders {
+		return "", false
+	}
+	if lastUpdate > boundary && turnsSinceUpdate < sessionTodoTurnsBetweenReminders {
+		return "", false
+	}
+	return fmt.Sprintf(sessionTodoUpdateText, taskTurns), true
+}
+
+// scanSessionTodoHistory returns the last checklist-write index and the last
+// index of each reminder kind (anywhere in msgs; -1 when absent). Task turns
+// are counted by the caller against the final boundary.
+func scanSessionTodoHistory(msgs []llm.Message) (boundary, lastFollow, lastUpdate int) {
+	boundary, lastFollow, lastUpdate = -1, -1, -1
+	for i, m := range msgs {
+		if m.Role == llm.RoleAssistant {
+			for _, tc := range m.ToolCalls {
+				if strings.TrimSpace(tc.Function.Name) != "session_todo" {
+					continue
+				}
+				var in struct {
+					Action string            `json:"action"`
+					Items  []json.RawMessage `json:"items"`
+				}
+				_ = json.Unmarshal([]byte(tc.Function.Arguments), &in)
+				if strings.EqualFold(strings.TrimSpace(in.Action), "clear") || len(in.Items) > 0 {
+					boundary = i
+				}
+			}
+			continue
+		}
+		if m.Role != llm.RoleUser {
+			continue
+		}
+		text := strings.TrimSpace(llm.TextContent(m.Parts...))
+		if m.IsMeta && strings.Contains(text, sessionTodoFollowThroughMarker) {
+			lastFollow = i
+		}
+		if m.IsMeta && strings.Contains(text, sessionTodoUpdateMarker) {
+			lastUpdate = i
+		}
+	}
+	return
+}
+
+// isSessionTodoTaskTurn reports whether a message carries instructions rather
+// than engine-injected context: not a <system-reminder> reminder and not the
+// trailing environment addendum. Peer task envelopes are meta but carry work,
+// so meta alone does not disqualify.
+func isSessionTodoTaskTurn(m llm.Message) bool {
+	if m.Role != llm.RoleUser {
+		return false
+	}
+	text := strings.TrimSpace(llm.TextContent(m.Parts...))
+	return !strings.HasPrefix(text, "<system-reminder>") &&
+		!strings.HasPrefix(text, promptCacheEnvironmentPrefix)
+}
+
 // clampPlanReminderIndex resolves where a reminder goes in msgs. An
 // out-of-range anchor means the history it was anchored to is gone, so the
 // reminder appends at the end.

@@ -3209,3 +3209,433 @@ func TestPlanSetOfficeFollowThroughUsesItsOwnWording(t *testing.T) {
 		}
 	}
 }
+
+// The checklist reminder (plan 400): a session_todo list is a single-episode
+// contract with no engine-side follow-through, so a long session that finished
+// a list and then received new work kept the finished list frozen for the rest
+// of the run. These tests pin the reminder that closes that gap — when it
+// fires, when it must stay silent, and the cadence that keeps it from
+// accumulating one copy per turn.
+
+func todoReminderCtx(t *testing.T, sid, runID string) (context.Context, *reminderAdoptionSink) {
+	t.Helper()
+	sink := &reminderAdoptionSink{}
+	ctx := withReminderAdoptionSink(llm.WithAgentSessionID(context.Background(), sid), sink)
+	return tool.WithRunID(ctx, runID), sink
+}
+
+func closedTodoList(t *testing.T, stateRoot, sid string) {
+	t.Helper()
+	if _, err := state.Replace(stateRoot, sid, []state.Item{
+		{ID: "1", Content: "round one step", Status: state.StatusCompleted},
+	}); err != nil {
+		t.Fatalf("seed list: %v", err)
+	}
+}
+
+func openTodoList(t *testing.T, stateRoot, sid string) {
+	t.Helper()
+	if _, err := state.Replace(stateRoot, sid, []state.Item{
+		{ID: "1", Content: "old step", Status: state.StatusInProgress},
+	}); err != nil {
+		t.Fatalf("seed list: %v", err)
+	}
+}
+
+func todoWriteMsg(id, args string) llm.Message {
+	return llm.AssistantMessage(nil, llm.ToolCall{
+		ID:       id,
+		Type:     llm.ToolTypeFunction,
+		Function: llm.FunctionCall{Name: "session_todo", Arguments: args},
+	})
+}
+
+func msgsAfterClosedList(task string) []llm.Message {
+	return []llm.Message{
+		todoWriteMsg("c1", `{"action":"set","items":[{"id":"1","content":"round one step","status":"completed"}]}`),
+		llm.ToolResultMessage("c1", llm.Text(`{"items":[{"id":"1","status":"completed"}]}`)),
+		llm.UserMessage(llm.Text(task)),
+	}
+}
+
+// followReminderMsg is one adopted follow-through reminder, as the transcript
+// reads it back.
+func followReminderMsg() llm.Message {
+	return planReminderMessage(sessionTodoFollowThroughText)
+}
+
+// todoTasks is n plain human turns, the shape of a session that keeps working
+// without touching its checklist.
+func todoTasks(n int) []llm.Message {
+	out := make([]llm.Message, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, llm.UserMessage(llm.Text(fmt.Sprintf("task %d: keep going", i+1))))
+	}
+	return out
+}
+
+// runTodoReminder executes the wrapper over base the way the run chain does and
+// returns what the inner client received.
+func runTodoReminder(t *testing.T, ctx context.Context, stateRoot string, base []llm.Message) []llm.Message {
+	t.Helper()
+	inner := &lspRecordingLLM{}
+	w := wrapSessionTodoReminderLLM(inner, stateRoot)
+	if _, err := w.Execute(ctx, base, nil); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	return inner.gotMsgs
+}
+
+// todoReminderSent unwraps the single reminder the wrapper appended, failing
+// the test when the request was left untouched or carried more than one.
+func todoReminderSent(t *testing.T, base, got []llm.Message) string {
+	t.Helper()
+	if len(got) != len(base)+1 {
+		t.Fatalf("inner got %d messages, want %d (request plus one reminder)", len(got), len(base)+1)
+	}
+	for i := range base {
+		if got[i].Role != base[i].Role || got[i].IsMeta != base[i].IsMeta {
+			t.Fatalf("message %d rewritten: %+v -> %+v", i, base[i], got[i])
+		}
+	}
+	last := got[len(got)-1]
+	if last.Role != llm.RoleUser || !last.IsMeta {
+		t.Fatalf("reminder must be an IsMeta user message, got %+v", last)
+	}
+	text := llm.TextContent(last.Parts...)
+	const open, close = "<system-reminder>\n", "\n</system-reminder>"
+	if !strings.HasPrefix(text, open) || !strings.HasSuffix(text, close) {
+		t.Fatalf("reminder is not wrapped as a system-reminder message: %q", text)
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(text, open), close)
+}
+
+func todoReminderAbsent(t *testing.T, base, got []llm.Message) {
+	t.Helper()
+	if len(got) != len(base) {
+		t.Fatalf("inner got %d messages, want %d (no reminder)", len(got), len(base))
+	}
+}
+
+func TestSessionTodoReminderFiresWhenNewWorkArrivesAfterClosedList(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-closed-new-work"
+	closedTodoList(t, stateRoot, sid)
+	ctx, sink := todoReminderCtx(t, sid, "run-1")
+	base := msgsAfterClosedList("task two")
+	got := runTodoReminder(t, ctx, stateRoot, base)
+
+	if text := todoReminderSent(t, base, got); text != sessionTodoFollowThroughText {
+		t.Fatalf("reminder body=%q\nwant %q", text, sessionTodoFollowThroughText)
+	}
+	// The caller's request is appended to, never mutated in place.
+	if len(base) != 3 {
+		t.Fatalf("caller's slice mutated: %d messages", len(base))
+	}
+	adopted := sink.take()
+	if len(adopted) != 1 || adopted[0].insertAt != len(base) {
+		t.Fatalf("adoptions=%+v want one at the end of the request", adopted)
+	}
+	// The reminder is the engine's, in the project's own words: a
+	// provider-flavoured instruction would not survive a model switch.
+	for _, foreign := range []string{"claude", "anthropic", "openai", "gemini"} {
+		if strings.Contains(strings.ToLower(sessionTodoFollowThroughText), foreign) {
+			t.Fatalf("reminder text names %q", foreign)
+		}
+	}
+}
+
+func TestSessionTodoReminderSilentWhileTheClosingRunFinishes(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-closing-run"
+	closedTodoList(t, stateRoot, sid)
+	ctx, sink := todoReminderCtx(t, sid, "run-2")
+	// The run that closes the list keeps iterating on tool results alone.
+	base := msgsAfterClosedList("")
+	base = base[:2]
+	got := runTodoReminder(t, ctx, stateRoot, base)
+
+	todoReminderAbsent(t, base, got)
+	if adopted := sink.take(); len(adopted) != 0 {
+		t.Fatalf("adoptions=%+v want none", adopted)
+	}
+}
+
+func TestSessionTodoReminderSilentWhileTheListIsFreshlyOpen(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-open-fresh"
+	openTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-3")
+	base := append(msgsAfterClosedList(""), llm.UserMessage(llm.Text("carry on")))
+	got := runTodoReminder(t, ctx, stateRoot, base)
+
+	todoReminderAbsent(t, base, got)
+}
+
+func TestSessionTodoReminderSilentWhenNoListExists(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-no-list"
+	ctx, _ := todoReminderCtx(t, sid, "run-4")
+	base := []llm.Message{llm.UserMessage(llm.Text("do the whole task"))}
+	got := runTodoReminder(t, ctx, stateRoot, base)
+
+	todoReminderAbsent(t, base, got)
+}
+
+func TestSessionTodoReminderOncePerClosedEpisode(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-closed-episode"
+	closedTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-5")
+	base := msgsAfterClosedList("task two")
+	got := runTodoReminder(t, ctx, stateRoot, base)
+	todoReminderSent(t, base, got)
+
+	// The model ignored it and kept working: the reminder is already in the
+	// transcript, so the next turns carry nothing (the failing sessions of the
+	// bug report ignored a single instruction across 61 tool results, and plan
+	// 400's first design then stacked one reminder per turn).
+	withReminder := append(base, followReminderMsg())
+	got = runTodoReminder(t, ctx, stateRoot, withReminder)
+	todoReminderAbsent(t, withReminder, got)
+
+	later := append(withReminder, llm.UserMessage(llm.Text("task three: another follow-up")))
+	got = runTodoReminder(t, ctx, stateRoot, later)
+	todoReminderAbsent(t, later, got)
+
+	// A new checklist write starts a new episode: the old reminder now sits
+	// before the boundary and does not suppress the fresh nudge.
+	closedTodoList(t, stateRoot, sid)
+	next := append(later,
+		todoWriteMsg("c2", `{"action":"set","items":[{"id":"2","content":"phase two","status":"completed"}]}`),
+		llm.ToolResultMessage("c2", llm.Text(`{"items":[{"id":"2","status":"completed"}]}`)),
+		llm.UserMessage(llm.Text("task four: and now the next phase")),
+	)
+	got = runTodoReminder(t, ctx, stateRoot, next)
+	if text := todoReminderSent(t, next, got); text != sessionTodoFollowThroughText {
+		t.Fatalf("reminder body=%q", text)
+	}
+}
+
+func TestSessionTodoReminderStopsWhenAFreshListIsWritten(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-fresh-write"
+	closedTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-6")
+	base := msgsAfterClosedList("task two")
+	todoReminderSent(t, base, runTodoReminder(t, ctx, stateRoot, base))
+
+	openTodoList(t, stateRoot, sid)
+	next := append(base,
+		todoWriteMsg("c2", `{"action":"set","items":[{"id":"2","content":"phase two","status":"in_progress"}]}`),
+		llm.ToolResultMessage("c2", llm.Text(`{"items":[{"id":"2","status":"in_progress"}]}`)),
+	)
+	got := runTodoReminder(t, ctx, stateRoot, next)
+	todoReminderAbsent(t, next, got)
+}
+
+func TestSessionTodoReminderCountsPeerTaskTurns(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-peer-turn"
+	closedTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-7")
+	base := append(msgsAfterClosedList("")[:2], llm.Message{
+		Role:   llm.RoleUser,
+		Parts:  []llm.ContentPart{llm.Text("<cross-session-message from=\"other-agent\">\nnew task\n</cross-session-message>")},
+		IsMeta: true,
+	})
+	got := runTodoReminder(t, ctx, stateRoot, base)
+	if text := todoReminderSent(t, base, got); text != sessionTodoFollowThroughText {
+		t.Fatalf("a peer task envelope must count as new work, reminder body=%q", text)
+	}
+
+	// An engine reminder alone is not a new task.
+	onlyReminder := append(msgsAfterClosedList("")[:2], planReminderMessage("Language server diagnostics changed"))
+	todoReminderAbsent(t, onlyReminder, runTodoReminder(t, ctx, stateRoot, onlyReminder))
+}
+
+func TestSessionTodoReminderFiresAfterCompactionDroppedTheTodoCalls(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-compacted"
+	closedTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-8")
+	// Compaction replaced the history: the writes are gone, the stored list is
+	// not, and the summary plus the next task are all the request carries.
+	base := []llm.Message{
+		llm.UserMessage(llm.Text("Another language model started to solve this problem and produced a summary of its thinking process. You also have access to the state of the tools that were used by that language model.")),
+		llm.UserMessage(llm.Text("task two: now do the second phase")),
+	}
+	got := runTodoReminder(t, ctx, stateRoot, base)
+	if text := todoReminderSent(t, base, got); text != sessionTodoFollowThroughText {
+		t.Fatalf("reminder body=%q", text)
+	}
+}
+
+func TestSessionTodoReminderNotAdoptedOnError(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-error"
+	closedTodoList(t, stateRoot, sid)
+	ctx, sink := todoReminderCtx(t, sid, "run-9")
+	base := msgsAfterClosedList("task two")
+
+	inner := &lspRecordingLLM{err: errors.New("provider down")}
+	w := wrapSessionTodoReminderLLM(inner, stateRoot)
+	if _, err := w.Execute(ctx, base, nil); err == nil {
+		t.Fatal("inner error must propagate")
+	}
+	// A call that produced nothing is never adopted: the orchestration loop
+	// takes the sink only after a response, so the exchange that failed leaves
+	// the record unconsumed (orchestration_llm.go, "A call that produced
+	// nothing returned above with the sink still holding them").
+	if adopted := sink.take(); len(adopted) != 1 {
+		t.Fatalf("adoptions=%+v want the failed call's reminder still held", adopted)
+	}
+
+	// Nothing entered the transcript, so the next request offers the reminder
+	// again.
+	inner.err = nil
+	if _, err := w.Execute(ctx, base, nil); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	todoReminderSent(t, base, inner.gotMsgs)
+}
+
+func TestSessionTodoReminderMixedTerminalStatuses(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-mixed-terminal"
+	if _, err := state.Replace(stateRoot, sid, []state.Item{
+		{ID: "1", Content: "round one step", Status: state.StatusCompleted},
+		{ID: "2", Content: "dropped step", Status: state.StatusCancelled},
+	}); err != nil {
+		t.Fatalf("seed list: %v", err)
+	}
+	ctx, _ := todoReminderCtx(t, sid, "run-10")
+	base := msgsAfterClosedList("task two")
+	got := runTodoReminder(t, ctx, stateRoot, base)
+	if text := todoReminderSent(t, base, got); text != sessionTodoFollowThroughText {
+		t.Fatalf("completed plus cancelled is a closed list, reminder body=%q", text)
+	}
+}
+
+func TestSessionTodoReminderIgnoresEnvironmentAddendum(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-environment"
+	closedTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-11")
+	env := llm.Message{
+		Role:   llm.RoleUser,
+		Parts:  []llm.ContentPart{llm.Text(promptCacheEnvironmentPrefix + "project_root: /tmp/x\n</forebrain_environment_context>")},
+		IsMeta: true,
+	}
+	onlyEnv := append(msgsAfterClosedList("")[:2], env)
+	todoReminderAbsent(t, onlyEnv, runTodoReminder(t, ctx, stateRoot, onlyEnv))
+
+	withTask := append(append(msgsAfterClosedList("")[:2], env), llm.UserMessage(llm.Text("task two")))
+	got := runTodoReminder(t, ctx, stateRoot, withTask)
+	if text := todoReminderSent(t, withTask, got); text != sessionTodoFollowThroughText {
+		t.Fatalf("reminder body=%q", text)
+	}
+}
+
+func TestSessionTodoReminderWorkerContinuationShape(t *testing.T) {
+	stateRoot := t.TempDir()
+	sid := "main:cli-x:run-1:worker-1"
+	closedTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-12")
+	base := append(msgsAfterClosedList("")[:2],
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("STOPPED: the worker finished its checklist.")}),
+		llm.UserMessage(llm.Text("Continue the existing worker task with the follow-up instructions below.\n\nFollow-up instructions:\nREVISION ROUND 1: now do phase two")),
+	)
+	got := runTodoReminder(t, ctx, stateRoot, base)
+	if text := todoReminderSent(t, base, got); text != sessionTodoFollowThroughText {
+		t.Fatalf("a subagent continuation is new work, reminder body=%q", text)
+	}
+}
+
+func TestSessionTodoReminderReadDoesNotResetDedup(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-read-dedup"
+	closedTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-13")
+	base := append(append(msgsAfterClosedList("task two"), followReminderMsg()),
+		// A read is not a write: the boundary stays where the list was written.
+		todoWriteMsg("c2", `{"action":"list"}`),
+		llm.ToolResultMessage("c2", llm.Text(`{"items":[{"id":"1","status":"completed"}]}`)),
+		llm.UserMessage(llm.Text("task three: another follow-up")),
+	)
+	got := runTodoReminder(t, ctx, stateRoot, base)
+	todoReminderAbsent(t, base, got)
+}
+
+func TestSessionTodoReminderStaleOpenFiresAfterFiveTurns(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-stale-open"
+	openTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-14")
+	base := append(msgsAfterClosedList("")[:2], todoTasks(5)...)
+	got := runTodoReminder(t, ctx, stateRoot, base)
+	if text, want := todoReminderSent(t, base, got), fmt.Sprintf(sessionTodoUpdateText, 5); text != want {
+		t.Fatalf("reminder body=%q\nwant %q", text, want)
+	}
+}
+
+func TestSessionTodoReminderStaleOpenSilentBeforeFiveTurns(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-stale-open-early"
+	openTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-15")
+	base := append(msgsAfterClosedList("")[:2], todoTasks(4)...)
+	got := runTodoReminder(t, ctx, stateRoot, base)
+	todoReminderAbsent(t, base, got)
+}
+
+func TestSessionTodoReminderStaleOpenRepeatsEveryFiveTurns(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-stale-open-repeat"
+	openTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-16")
+	base := append(msgsAfterClosedList("")[:2], todoTasks(5)...)
+	base = append(base, planReminderMessage(fmt.Sprintf(sessionTodoUpdateText, 5)))
+	base = append(base, todoTasks(4)...)
+	todoReminderAbsent(t, base, runTodoReminder(t, ctx, stateRoot, base))
+
+	next := append(base, llm.UserMessage(llm.Text("task 10: still going")))
+	got := runTodoReminder(t, ctx, stateRoot, next)
+	if text, want := todoReminderSent(t, next, got), fmt.Sprintf(sessionTodoUpdateText, 10); text != want {
+		t.Fatalf("reminder body=%q\nwant %q", text, want)
+	}
+}
+
+func TestSessionTodoReminderStaleOpenStopsAfterUpdate(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-stale-open-updated"
+	openTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-17")
+	base := append(msgsAfterClosedList("")[:2], todoTasks(5)...)
+	base = append(base, planReminderMessage(fmt.Sprintf(sessionTodoUpdateText, 5)))
+	// The model answers the reminder by rewriting the list.
+	base = append(base,
+		todoWriteMsg("c2", `{"action":"set","items":[{"id":"2","content":"new step","status":"in_progress"}]}`),
+		llm.ToolResultMessage("c2", llm.Text(`{"items":[{"id":"2","status":"in_progress"}]}`)),
+		llm.UserMessage(llm.Text("carry on")),
+	)
+	got := runTodoReminder(t, ctx, stateRoot, base)
+	todoReminderAbsent(t, base, got)
+}
+
+func TestSessionTodoReminderStaleAndClosedDoNotCrossTrigger(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-cross-trigger"
+	openTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-18")
+	base := append(msgsAfterClosedList("")[:2], todoTasks(5)...)
+	base = append(base, planReminderMessage(fmt.Sprintf(sessionTodoUpdateText, 5)))
+	base = append(base, llm.UserMessage(llm.Text("task 7: still going")))
+	todoReminderAbsent(t, base, runTodoReminder(t, ctx, stateRoot, base))
+
+	// The work finished, the list did not: the follow-through nudge is the
+	// one that applies now, and the stale update reminder does not count as
+	// one.
+	closedTodoList(t, stateRoot, sid)
+	got := runTodoReminder(t, ctx, stateRoot, base)
+	if text := todoReminderSent(t, base, got); text != sessionTodoFollowThroughText {
+		t.Fatalf("reminder body=%q", text)
+	}
+}
+
+func TestSessionTodoReminderClosedReNudgesAfterFiveTurns(t *testing.T) {
+	stateRoot, sid := t.TempDir(), "sess-closed-repeat"
+	closedTodoList(t, stateRoot, sid)
+	ctx, _ := todoReminderCtx(t, sid, "run-19")
+	base := append(append(msgsAfterClosedList("task two"), followReminderMsg()), todoTasks(4)...)
+	todoReminderAbsent(t, base, runTodoReminder(t, ctx, stateRoot, base))
+
+	next := append(base, llm.UserMessage(llm.Text("task six: still going")))
+	got := runTodoReminder(t, ctx, stateRoot, next)
+	if text := todoReminderSent(t, next, got); text != sessionTodoFollowThroughText {
+		t.Fatalf("reminder body=%q", text)
+	}
+}
