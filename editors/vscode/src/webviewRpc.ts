@@ -116,6 +116,9 @@ export class WebviewRpc {
   /** Notes that raced the ws.open answer: the server ids the socket before the
    *  RPC layer learns the id, so its first frames are held until it registers. */
   private readonly pendingNotes = new Map<number, { method: string; params: any }[]>();
+  /** ws.open calls this dispatcher has sent and not yet had answered — the only
+   *  window in which the server can name a socket id it has not learned yet. */
+  private opensInFlight = 0;
 
   constructor(private readonly deps: WebviewRpcDeps) {
     this.unsubscribe = deps.server().subscribe((note) => this.onServerNote(note));
@@ -173,12 +176,20 @@ export class WebviewRpc {
     }
   }
 
-  /** Frames the app-server pushes for one of this dispatcher's sockets. */
+  /** Frames the app-server pushes for one of this dispatcher's sockets. An id
+   *  this dispatcher does not know belongs to somebody else — the host's own
+   *  SessionSocket on the same channel, or one of its sockets already closed —
+   *  unless one of its own ws.open calls is still in flight. That count, not a
+   *  guess from the id, is the only ownership test. */
   private onServerNote(note: { method: string; params: any }): void {
     const params = (typeof note.params === 'object' && note.params !== null ? note.params : {}) as Record<string, unknown>;
     const serverId = Number(params.socket);
     if (!Number.isFinite(serverId)) return;
-    if (this.localIdOf(serverId) < 0 && note.method !== 'ws.ping') {
+    const unknown = this.localIdOf(serverId) < 0;
+    if (unknown && this.opensInFlight === 0) return;
+    // A ping is answered at once rather than queued: the window is milliseconds
+    // and a control frame in the replay would only delay the renewal.
+    if (unknown && note.method !== 'ws.ping') {
       const held = this.pendingNotes.get(serverId) ?? [];
       held.push({ method: note.method, params });
       this.pendingNotes.set(serverId, held);
@@ -294,13 +305,21 @@ export class WebviewRpc {
   /** One chat socket carried by the app-server channel. */
   private async openSocket(): Promise<{ socket: number }> {
     const local = ++this.socketCounter;
-    const answer = await this.deps.server().request<{ socket: number }>('ws.open', undefined);
-    const buffered: BufferedSocket = { serverId: answer.socket, batch: [], flushScheduled: false, up: false };
-    this.sockets.set(local, buffered);
-    const held = this.pendingNotes.get(answer.socket) ?? [];
-    this.pendingNotes.delete(answer.socket);
-    for (const note of held) this.routeServerNote(note.method, note.params as Record<string, unknown>);
-    return { socket: local };
+    this.opensInFlight += 1;
+    try {
+      const answer = await this.deps.server().request<{ socket: number }>('ws.open', undefined);
+      const buffered: BufferedSocket = { serverId: answer.socket, batch: [], flushScheduled: false, up: false };
+      this.sockets.set(local, buffered);
+      const held = this.pendingNotes.get(answer.socket) ?? [];
+      this.pendingNotes.delete(answer.socket);
+      for (const note of held) this.routeServerNote(note.method, note.params as Record<string, unknown>);
+      return { socket: local };
+    } finally {
+      this.opensInFlight -= 1;
+      // Nothing that raced the last answer can still be claimed: an id left in
+      // the table here belongs to somebody else, and keeping it is the leak.
+      if (this.opensInFlight === 0) this.pendingNotes.clear();
+    }
   }
 
   private async socketSend(params: unknown): Promise<void> {

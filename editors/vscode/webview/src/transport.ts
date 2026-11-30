@@ -41,9 +41,19 @@ interface Pending {
   reject: (reason: Error) => void
 }
 
+/** One socket note the host pushed before the page knew the id it belongs to. */
+type SocketNote =
+  | { type: 'wsState'; up: boolean; error?: string }
+  | { type: 'wsFrame'; frames: string[] }
+
 export class WebviewTransport {
   private readonly pending = new Map<number, Pending>()
   private readonly sockets = new Map<number, HostSocket>()
+  /** Notes that raced the ws.open answer: the host id reaches the page before the
+   *  socket registers, so its first link state and frames wait here and are
+   *  replayed in arrival order — the webview's half of the race
+   *  webviewRpc.pendingNotes already covers on the host's side. */
+  private readonly pendingNotes = new Map<number, SocketNote[]>()
   private nextId = 0
   private openSessionHandler: ((sessionId: string) => void) | null = null
   private activeSessionHandler: ((sessionId: string) => void) | null = null
@@ -126,16 +136,24 @@ export class WebviewTransport {
     }
     if (frame.type === 'wsFrame') {
       const { socket, frames } = raw as { socket?: unknown; frames?: unknown };
-      const target = this.sockets.get(typeof socket === 'number' ? socket : -1);
-      if (target && Array.isArray(frames)) for (const data of frames) target.pump(String(data));
+      if (typeof socket !== 'number') return
+      const target = this.sockets.get(socket);
+      if (target) {
+        this.applyFrames(target, Array.isArray(frames) ? frames.map((data) => String(data)) : [])
+        return
+      }
+      this.hold(socket, { type: 'wsFrame', frames: Array.isArray(frames) ? frames.map((data) => String(data)) : [] })
       return
     }
     if (frame.type === 'wsState') {
       const { socket, up, error } = raw as { socket?: unknown; up?: unknown; error?: unknown };
-      const target = this.sockets.get(typeof socket === 'number' ? socket : -1);
-      if (!target) return
-      if (up === true) target.markOpen()
-      else target.markClosed(typeof error === 'string' ? error : undefined)
+      if (typeof socket !== 'number') return
+      const target = this.sockets.get(socket);
+      if (target) {
+        this.applyState(target, up === true, typeof error === 'string' ? error : undefined)
+        return
+      }
+      this.hold(socket, { type: 'wsState', up: up === true, error: typeof error === 'string' ? error : undefined })
       return
     }
     if (frame.type !== 'rpc') return
@@ -271,12 +289,46 @@ export class WebviewTransport {
     })
     void this.request<{ socket: number }>('ws.open').then(
       (answer) => {
+        // hostId first: the replay below can fire onopen synchronously, and the
+        // page sends its bind_session from inside that handler. Replaying is
+        // safe because every caller attaches onopen/onmessage synchronously
+        // after this returns, while the registration runs in the answer's
+        // microtask — always later than those assignments.
         socket.hostId = answer.socket
         this.sockets.set(answer.socket, socket)
+        this.replay(answer.socket, socket)
       },
       (err: Error) => socket.fail(err),
     )
     return socket
+  }
+
+  /** Keeps one note for an id no socket has registered yet. */
+  private hold(socket: number, note: SocketNote): void {
+    const held = this.pendingNotes.get(socket) ?? []
+    held.push(note)
+    this.pendingNotes.set(socket, held)
+  }
+
+  /** Hands a registering socket what raced its answer, in arrival order. */
+  private replay(socket: number, target: HostSocket): void {
+    const held = this.pendingNotes.get(socket) ?? []
+    this.pendingNotes.delete(socket)
+    for (const note of held) {
+      if (note.type === 'wsState') this.applyState(target, note.up, note.error)
+      else this.applyFrames(target, note.frames)
+    }
+  }
+
+  /** The one link-state path: the live push and the replay share it. */
+  private applyState(target: HostSocket, up: boolean, error?: string): void {
+    if (up) target.markOpen()
+    else target.markClosed(error)
+  }
+
+  /** The one frame path: the live push and the replay share it. */
+  private applyFrames(target: HostSocket, frames: string[]): void {
+    for (const data of frames) target.pump(data)
   }
 
   /** Prose file:line links ride the same RPC to the host's opener. */

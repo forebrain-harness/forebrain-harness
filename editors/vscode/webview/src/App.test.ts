@@ -50,11 +50,12 @@ const fakeHost = {
       const open = frame as WsOpenFrame
       socketSeq += 1
       const id = socketSeq
+      // The up-push rides ahead of the answer on purpose: the app-server
+      // announces the socket from its own goroutine while ws.open is answered
+      // on another write path, so the two have no order — the page has to keep
+      // what lands before the id it is told to register under.
+      transport.onHostMessage({ type: 'wsState', socket: id, up: true })
       queueMicrotask(() => transport.onHostMessage({ type: 'rpc', rpc: open.rpc, ok: true, result: { socket: id } }))
-      // The up-push rides a later macrotask on purpose: the webview registers
-      // the socket id in a microtask after the answer, and a state frame that
-      // lands before that registration would be dropped.
-      setTimeout(() => transport.onHostMessage({ type: 'wsState', socket: id, up: true }), 0)
     }
   },
 }

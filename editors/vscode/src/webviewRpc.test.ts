@@ -189,6 +189,39 @@ test('openWorkspaceFolder without a root is refused before reaching the host', a
   assert.match(replies(posted)[0].error ?? '', /a root is required/);
 });
 
+test('keeps nothing for a socket this dispatcher never opened', async () => {
+  const { rpc, server, posted } = makeHarness();
+  server.notify('ws.frame', { socket: 99, data: '{"op":"run_event"}' });
+  server.notify('ws.state', { socket: 99, up: false, error: 'closed' });
+  server.notify('ws.ping', { socket: 99 });
+  await new Promise((resolve) => setImmediate(resolve));
+  // The table's growth is the leak itself: no public surface observes it.
+  assert.equal((rpc as unknown as { pendingNotes: Map<number, unknown[]> }).pendingNotes.size, 0);
+  assert.equal(server.requests.filter((entry) => entry.method === 'ws.pong').length, 0);
+  assert.equal(posted.length, 0);
+});
+
+test('drops the close notice of a socket this dispatcher already closed', async () => {
+  const { rpc, server } = makeHarness();
+  await rpc.handleRpc(1, 'ws.open', undefined);
+  await rpc.handleRpc(2, 'ws.close', { socket: 1 });
+  server.notify('ws.state', { socket: 1, up: false, error: 'closed' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((rpc as unknown as { pendingNotes: Map<number, unknown[]> }).pendingNotes.size, 0);
+});
+
+test('holds a stranger’s frames only while one of its own opens is in flight', async () => {
+  const { rpc, server } = makeHarness();
+  const notes = (rpc as unknown as { pendingNotes: Map<number, unknown[]> }).pendingNotes;
+  const first = rpc.handleRpc(20, 'ws.open', undefined);
+  const second = rpc.handleRpc(21, 'ws.open', undefined);
+  server.pushFrame(99, '{"op":"run_event"}');
+  assert.equal(notes.has(99), true);
+  await Promise.all([first, second]);
+  // Both answers claimed their own ids; nothing is left for a socket nobody here opened.
+  assert.equal(notes.size, 0);
+});
+
 test('an unknown method answers with an error', async () => {
   const { rpc, posted } = makeHarness();
   await rpc.handleRpc(9, 'deleteEverything', {});

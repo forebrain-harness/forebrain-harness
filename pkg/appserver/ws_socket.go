@@ -54,6 +54,13 @@ type stdioSocket struct {
 	readMu       sync.Mutex
 	readLimit    int64
 	readDeadline time.Time
+	// deadlineMoved wakes a read blocked on the deadline it entered with, so a
+	// pong's SetReadDeadline really renews the 75s idle timer the way gorilla's
+	// SetReadDeadline interrupts a blocked network read. Capacity 1: one pending
+	// wake is all a moved deadline needs. It is created with the socket (see
+	// dispatchWS); a nil channel never signals, which would leave the read on
+	// its first deadline.
+	deadlineMoved chan struct{}
 
 	pongMu      sync.Mutex
 	pongHandler func(appData string) error
@@ -63,30 +70,53 @@ func (s *stdioSocket) ReadMessage() (int, []byte, error) {
 	if s == nil {
 		return 0, nil, io.EOF
 	}
-	s.readMu.Lock()
-	deadline := s.readDeadline
-	limit := s.readLimit
-	s.readMu.Unlock()
-	var timeout <-chan time.Time
-	if !deadline.IsZero() {
-		d := time.Until(deadline)
-		if d <= 0 {
+	for {
+		s.readMu.Lock()
+		deadline := s.readDeadline
+		limit := s.readLimit
+		s.readMu.Unlock()
+		var timer *time.Timer
+		var expired <-chan time.Time
+		if !deadline.IsZero() {
+			wait := time.Until(deadline)
+			if wait <= 0 {
+				return 0, nil, errWSIdle
+			}
+			timer = time.NewTimer(wait)
+			expired = timer.C
+		}
+		select {
+		case data := <-s.inbound:
+			stopReadTimer(timer)
+			if limit > 0 && int64(len(data)) > limit {
+				return 0, nil, fmt.Errorf("appserver: ws frame exceeds %d bytes", limit)
+			}
+			return len(data), data, nil
+		case <-expired:
+			stopReadTimer(timer)
 			return 0, nil, errWSIdle
+		case <-s.deadlineMoved:
+			// The deadline moved under this read: renew the clock from the new
+			// one instead of dying on the one this read entered with.
+			stopReadTimer(timer)
+		case <-s.done:
+			stopReadTimer(timer)
+			return 0, nil, io.EOF
 		}
-		t := time.NewTimer(d)
-		defer t.Stop()
-		timeout = t.C
 	}
-	select {
-	case data := <-s.inbound:
-		if limit > 0 && int64(len(data)) > limit {
-			return 0, nil, fmt.Errorf("appserver: ws frame exceeds %d bytes", limit)
+}
+
+// stopReadTimer releases a read's timer on whichever branch won the select, so
+// a socket that lives for hours does not leak one timer per read.
+func stopReadTimer(timer *time.Timer) {
+	if timer == nil {
+		return
+	}
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
 		}
-		return len(data), data, nil
-	case <-timeout:
-		return 0, nil, errWSIdle
-	case <-s.done:
-		return 0, nil, io.EOF
 	}
 }
 
@@ -142,6 +172,10 @@ func (s *stdioSocket) SetReadDeadline(t time.Time) error {
 	s.readMu.Lock()
 	s.readDeadline = t
 	s.readMu.Unlock()
+	select {
+	case s.deadlineMoved <- struct{}{}:
+	default:
+	}
 	return nil
 }
 
@@ -264,11 +298,12 @@ func (h *wsHost) dispatchWS(_ context.Context, method string, params json.RawMes
 		h.next++
 		h.mu.Unlock()
 		s := &stdioSocket{
-			id:       id,
-			host:     h,
-			inbound:  make(chan []byte, 256),
-			outbound: make(chan wsOutbound, 256),
-			done:     make(chan struct{}),
+			id:            id,
+			host:          h,
+			inbound:       make(chan []byte, 256),
+			outbound:      make(chan wsOutbound, 256),
+			done:          make(chan struct{}),
+			deadlineMoved: make(chan struct{}, 1),
 		}
 		h.mu.Lock()
 		h.sockets[id] = s

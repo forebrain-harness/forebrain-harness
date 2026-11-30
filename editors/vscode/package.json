@@ -2,7 +2,7 @@
   "name": "forebrain-vscode",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "forebrain",
   "license": "Apache-2.0",
   "engines": {

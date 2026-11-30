@@ -198,6 +198,25 @@ describe('the chat socket', () => {
     expect(ws.readyState).toBe(HostSocket.CLOSED)
     expect(() => ws.send('x')).toThrow(/not open/)
   })
+
+  it('holds the link state and the frames that arrive before the ws.open answer', async () => {
+    const ws = openForebrainChatSocket()
+    const opened = vi.fn()
+    const events: string[] = []
+    ws.onopen = opened
+    ws.onmessage = (event) => events.push(event.data)
+    const openCall = fakeHost.posted.find((m) => (m as { method?: string }).method === 'ws.open') as { rpc: number }
+    // The app-server announces the socket before the host can post its answer.
+    deliver({ type: 'wsState', socket: 7, up: true })
+    deliver({ type: 'wsFrame', socket: 7, frames: ['{"op":"connected"}'] })
+    deliver({ type: 'rpc', rpc: openCall.rpc, ok: true, result: { socket: 7 } })
+    await tick()
+    expect(opened).toHaveBeenCalledTimes(1)
+    expect(events).toEqual(['{"op":"connected"}'])
+    ws.send('{"op":"bind_session"}')
+    const sent = fakeHost.posted.find((m) => (m as { method?: string }).method === 'ws.send') as { params: { socket: number } }
+    expect(sent.params.socket).toBe(7)
+  })
 })
 
 describe('the file range and the theme', () => {

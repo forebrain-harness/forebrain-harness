@@ -282,11 +282,12 @@ func TestStdioSocketsCloseWhenChannelExits(t *testing.T) {
 func TestStdioSocketControlAndReadMapping(t *testing.T) {
 	h := newWSHost(nil)
 	s := &stdioSocket{
-		id:       1,
-		host:     h,
-		inbound:  make(chan []byte, 4),
-		outbound: make(chan wsOutbound, 8),
-		done:     make(chan struct{}),
+		id:            1,
+		host:          h,
+		inbound:       make(chan []byte, 4),
+		outbound:      make(chan wsOutbound, 8),
+		done:          make(chan struct{}),
+		deadlineMoved: make(chan struct{}, 1),
 	}
 	h.sockets[s.id] = s
 
@@ -338,6 +339,50 @@ func TestStdioSocketControlAndReadMapping(t *testing.T) {
 	}
 	if h.socket(s.id) != nil {
 		t.Fatal("a closed socket is still registered")
+	}
+}
+
+// TestStdioSocketReadDeadlineMovesWhileBlocked pins the pong renewal: the
+// gateway refreshes the deadline when the host answers a ping, and a read
+// already blocked must restart its clock from the new deadline instead of
+// dying on the one it entered with.
+func TestStdioSocketReadDeadlineMovesWhileBlocked(t *testing.T) {
+	h := newWSHost(nil)
+	s := &stdioSocket{
+		id:            1,
+		host:          h,
+		inbound:       make(chan []byte, 4),
+		outbound:      make(chan wsOutbound, 8),
+		done:          make(chan struct{}),
+		deadlineMoved: make(chan struct{}, 1),
+	}
+	h.sockets[s.id] = s
+
+	read := make(chan error, 1)
+	_ = s.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	go func() {
+		_, _, err := s.ReadMessage()
+		read <- err
+	}()
+
+	// The host answers a ping 100ms into the read: the deadline moves out 2s.
+	time.Sleep(100 * time.Millisecond)
+	_ = s.SetReadDeadline(time.Now().Add(2 * time.Second))
+	select {
+	case err := <-read:
+		t.Fatalf("the read ended on the deadline it entered with, not the renewed one: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	// An expired deadline still ends the read, and at once.
+	_ = s.SetReadDeadline(time.Now().Add(-time.Second))
+	select {
+	case err := <-read:
+		if !errors.Is(err, errWSIdle) {
+			t.Fatalf("ReadMessage err = %v, want errWSIdle", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("an expired read deadline did not end the blocked read")
 	}
 }
 
