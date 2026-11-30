@@ -644,13 +644,20 @@ func TestProcessLogSpoolGrowsUnderTheStateRoot(t *testing.T) {
 // orphanLedgerRecord writes the record a crashed harness would have left for
 // pid, with the OS start time it really has. ok is false on a platform that
 // cannot report one (Windows), where the reap is deliberately absent.
+//
+// The record names no harness pid, the same way the torn-record test above
+// writes one: a crashed harness cannot be named, and any made-up live PID would
+// be a harness the reap must leave alone. `os.Getpid()+1` used to stand in for
+// it, and whenever some process happened to hold that PID the reap skipped the
+// record and the test failed on a busy machine — a fact about the neighbour,
+// not about the reap.
 func orphanLedgerRecord(t *testing.T, st *State, rt *AgentToolRuntime, id int, pid int, command string, token string) bool {
 	t.Helper()
 	if token == "" {
 		return false
 	}
 	if err := writeProcessLedgerRecord(processStateDir(rt.StateRoot()), processLedgerRecord{
-		ID: id, PID: pid, StartToken: token, Command: command, SessionID: "sess-gone", HarnessPID: os.Getpid() + 1,
+		ID: id, PID: pid, StartToken: token, Command: command, SessionID: "sess-gone", HarnessPID: 0,
 	}); err != nil {
 		t.Fatalf("write the orphan record: %v", err)
 	}
