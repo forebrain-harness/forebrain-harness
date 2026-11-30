@@ -13314,13 +13314,15 @@ func TestAdoptedReminderCompactionUnique(t *testing.T) {
 		t.Fatalf("probe_a: %v", err)
 	}
 	// The replacement is the history as it stood before this call's reminder
-	// was injected: a compaction checkpoint recorded at injection time.
+	// was injected: a compaction checkpoint recorded at injection time. It
+	// happens on the turn's only call — there is no later request that would
+	// re-inject the reminder, so dropping it loses it for good.
 	inner := &compactAfterInjectLLM{
 		replacement: []llm.Message{
 			llm.SystemMessage("system prompt"),
 			llm.UserMessage(llm.Text("summary of prior work")),
 		},
-		callsAtEnd: 1,
+		callsAtEnd: 0,
 	}
 	w := wrapToolOrchestrationLLMWithProgress(wrapPlanModeLLM(inner, home), st, "", store,
 		func(context.Context) string { return "gpt-main" })
