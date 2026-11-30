@@ -4,16 +4,16 @@
 - **状态**：TODO
 - **依赖**：194–199（200 落地后补网页场景）
 - **执行隔离**：worktree `exec/201`（从 `exec/200` 起）+ 增量提交；真机验收跑本 worktree 构建的二进制，零 commit 的只是「真机验收本身」
-- **设计全文**：`docs/plan/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md`
+- **设计全文**：`plans/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md`
 
 > **执行者须知**：按场景逐个跑，每个场景把命令、关键屏幕截取、相关文件内容贴进本计划文末「执行记录」。任何场景与预期不符：先查是否 forebrain 的实现偏离设计；若是 Claude Code 的真实行为与设计 §3 的【推断】条目不同，**以真机为准**，回写设计 §3 对应条目并报告，不要改 Claude Code 侧的任何东西。完成后更新 `plans/README.md` 本行状态。
 >
-> **Drift check（先跑）**：`git diff --stat 7a62e89f -- scripts/peer-protocol-check.sh FOREBRAIN.md docs/plan/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md pkg/process`，应无输出；有输出就 STOP。
+> **Drift check（先跑）**：`git diff --stat 7a62e89f -- scripts/peer-protocol-check.sh FOREBRAIN.md plans/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md pkg/process`，应无输出；有输出就 STOP。
 >
 > **2026-11-03 reconcile（相对 202ed4f2 的漂移，已在本文件原地改正）**：
 > 1. 基线从 `202ed4f2` 改为 `7a62e89f`（199 的六笔 + 200 的四笔）；199/200 未合并入 dev，本计划的分支从 `exec/200` 起。
 > 2. **验收模型从 `zhipuai/glm-5.3` 改为 `opencode-go/deepseek-v4.1-flash`**（owner 2026-11-01 裁决；智谱账户 2026-11-01 起余额不足，202 的真机已因此挂 HTTP 429「余额不足或无可用资源包」，glm-5.3 不可用）。§1/§2 的配置与 key 来源按此改写。
-> 3. 设计文档 `docs/plan/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md` 是 gitignore 的本地文件，已复制进 worktree。
+> 3. 设计文档 `plans/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md` 是 gitignore 的本地文件，已复制进 worktree。
 
 ## 0. 背景与 owner 裁决
 
@@ -89,7 +89,7 @@ cc_off() { sqlite3 "$1/state/forebrain.state.sqlite" "update fb_config set value
 
 ## 5. 边界
 
-- **只动**：`scripts/peer-protocol-check.sh`（新）、`FOREBRAIN.md`（加一条规则）、`docs/plan/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md`（回写核实结果）、`pkg/process` 里发布特性的那一行（场景 10 通过时）、本计划执行记录。
+- **只动**：`scripts/peer-protocol-check.sh`（新）、`FOREBRAIN.md`（加一条规则）、`plans/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md`（回写核实结果）、`pkg/process` 里发布特性的那一行（场景 10 通过时）、本计划执行记录。
 - 发现实现缺陷：在执行记录里写清现象与定位，**回到对应计划（194–199）修**，不在本计划里顺手改实现。
 
 ## 6. 完成判据

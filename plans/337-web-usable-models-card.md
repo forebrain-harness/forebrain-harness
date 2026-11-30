@@ -45,7 +45,7 @@ web 端没有专属卡：roster 经 `tool.ReadableToolAnswer` 读成扁平行
 - **Q3＝chip（A2）**：档位做成 chip，默认档 brand 高亮＋「默认」标。
 - **Q4＝本地化空态**：空 roster 显示本地化空态句＋引导（照 PeerRosterCard
   的 `chat.peerRosterEmpty` 先例），不显示 engine note 原句、不显示空骨架。
-- **原型文件**：`docs/plan/usable-models-web-card-prototype.html`
+- **原型文件**：`plans/usable-models-web-card-prototype.html`
 - **冻结哈希（sha256）**：`90c1d241095da4a4133cb46f4ba74688a1cc67980edbee100f33219e672b559c`
   （owner 确认冻结；实施前 shasum 核对，视觉以 A2 帧为准）。
 
@@ -207,7 +207,7 @@ export FOREBRAIN_HOME="$(mktemp -d)"
 
 | Purpose | Command | Expected |
 |---------|---------|----------|
-| 原型哈希 | `shasum -a 256 docs/plan/usable-models-web-card-prototype.html` | `90c1d241…b559c` |
+| 原型哈希 | `shasum -a 256 plans/usable-models-web-card-prototype.html` | `90c1d241…b559c` |
 | Go 聚焦 | `CGO_ENABLED=1 go test -tags fts5 ./pkg/tool -run TestReadableToolAnswer -count=1 -v` | 先红后绿 |
 | Go 包级 | `CGO_ENABLED=1 go test -tags fts5 ./pkg/tool ./pkg/gateway ./pkg/architecture -count=1` | 三包 ok |
 | Go lint/vet | `gofmt -l pkg/tool pkg/gateway`；`CGO_ENABLED=1 go vet -tags fts5 ./pkg/tool ./pkg/gateway` | 零输出／exit 0 |
@@ -250,7 +250,7 @@ export FOREBRAIN_HOME="$(mktemp -d)"
 
 ### Step 0 — 原型哈希闸门
 
-**Verify**: `shasum -a 256 docs/plan/usable-models-web-card-prototype.html`
+**Verify**: `shasum -a 256 plans/usable-models-web-card-prototype.html`
 → `90c1d241095da4a4133cb46f4ba74688a1cc67980edbee100f33219e672b559c`。
 不符 → STOP（原型被改，需 owner 重新确认）。打开原型，视觉以 **A2 帧**为准。
 

@@ -3,7 +3,7 @@
 > **执行者须知**：按步骤顺序执行，每步跑验证命令并确认预期结果后再进下一步。触发 "STOP conditions" 时停下报告。
 > **不要更新 `plans/README.md`**。**提交**：按 owner 当次派发指令（worktree 必须基于 dev HEAD）；没有指令时不 commit、不 push。
 >
-> **原型是唯一标准**：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，入口「对话 · shell 命令卡（定稿）」（逐张看 shell 卡的
+> **原型是唯一标准**：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，入口「对话 · shell 命令卡（定稿）」（逐张看 shell 卡的
 > 各种情况）、「对话 · 全部消息卡」（已编辑 / 已创建卡）、「对话 · 审批卡（全部工具）」（补丁的文件列表）；页面顶部「2026-10-25 消息卡重设计」
 > 一节的「输出」「改动的文件」「diff 全站统一」三条是逐条说明。尺寸颜色从原型 CSS 抄（下文给选择器名）。1:1 还原。
 >

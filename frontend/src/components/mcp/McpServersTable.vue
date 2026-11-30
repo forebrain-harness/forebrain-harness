@@ -213,7 +213,7 @@
  * difference — which layers are listed, which one this page may write, and what
  * the note under the table says.
  *
- * The rules the prototype sets (docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/
+ * The rules the prototype sets (plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/
  * app-preview.html: `mcpBlock`, `mcpStatusCell`, `mcpEnableCell`, `mcpActions`):
  *
  *   - the layer filter exists only on a page with more than one layer, and its

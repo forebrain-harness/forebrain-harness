@@ -31,7 +31,7 @@
    - 设置 → 审批与沙箱新增组「跑批项目」，表单项「启用沙箱」，**默认开**，作为新建跑批项目的默认值；
    - 跑批项目空间 → 设置显示「启用沙箱」，**新建项目时拷贝全局值**，用户可单独关闭（覆盖全局）；
    - 无沙箱环境：两处都不显示，配置无效（一律完全访问）。
-6. 原型：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html` 的「审批与沙箱」（「跑批项目」组）与「跑批项目设置」场景；实现 1:1 还原。
+6. 原型：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html` 的「审批与沙箱」（「跑批项目」组）与「跑批项目设置」场景；实现 1:1 还原。
 
 ## 1. 交付
 

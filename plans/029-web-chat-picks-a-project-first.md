@@ -3,7 +3,7 @@
 > **执行者须知**：按步骤顺序执行，每步跑验证命令并确认预期结果后再进下一步。触发
 > "STOP conditions" 时停下报告，不要即兴发挥。**不要更新 `plans/README.md`**（评审方维护索引）。
 > **禁止提交代码**（owner 手动提交）：不建分支、不 commit、不 push、不 stash；改动留在工作区。
-> **界面必须 1:1 还原设计稿** `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（owner 已确认的原型，https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F ）：
+> **界面必须 1:1 还原设计稿** `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（owner 已确认的原型，https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F ）：
 > 用浏览器打开本地文件，页面顶部"本轮新增"里依次点：
 > - "新对话 · 选项目弹层"
 > - "新对话 · 选了新文件夹"

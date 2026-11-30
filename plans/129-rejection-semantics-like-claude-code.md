@@ -53,7 +53,7 @@ forebrain 现在：TUI 的拒绝选项是 codex 式的两种——“No, and tel
 - gateway 取消：`pkg/gateway/approval.go` `abortGatewayRunForAction(action)`（`network_inline` 除外）：`runController().Cancel`、`ClearWait`、`turn.FinalizeCancel`、`finishRun(... RunStatusCancelled)`；调用点在 `api_extra.go` 的审批决定处理里（三处）。
 - 落库：`pkg/state/session_store.go` `AppendMessageSequenceForRun`、`RepairDanglingToolResults`（剥掉没有结果的 assistant 调用行）；等待行 `fb_run_waits.session_snapshot_json`（停回合时已写入快照）。
 - web：`frontend/src/components/chat/ApprovalCard.vue`（普通审批按钮由 `approvalDecisionOptions(a)` 生成，`submitApprovalDecision(a, option)` 直接提交；exit_plan 的 “Keep planning” 按钮先展开说明输入框 `data-testid="exit-plan-feedback"` 再提交）；`frontend/src/composables/usePendingActions.ts`（`forebrainApi.actionsApprove(action.id, { reason, decision, … })`）。
-  原型稿：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（owner 规则：web 改动先在原型上迭代、确认后 1:1 实施）。
+  原型稿：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（owner 规则：web 改动先在原型上迭代、确认后 1:1 实施）。
 
 ## Commands you will need
 
@@ -67,7 +67,7 @@ forebrain 现在：TUI 的拒绝选项是 codex 式的两种——“No, and tel
 ## Scope
 
 **In scope**：`pkg/tool/format.go`(+test)、`pkg/run/orchestration_llm.go`(+test)、`pkg/turn/approval.go`(+test)、新建 `pkg/turn/rejection.go`(+test)、`pkg/tui/overlays.go`、`pkg/tui/chat_surface.go`、`pkg/tui/chat_turn.go`、`pkg/tui/commands.go`、TUI 测试、
-`pkg/gateway/approval.go`、`pkg/gateway/api_extra.go`（取消处理三处）、gateway 测试、`frontend/src/composables/useChatStream.ts`（隐藏行判断一处）；Part B：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，确认后 `ApprovalCard.vue`、`usePendingActions.ts`、`frontend/src/locales/index.ts` 及其测试。
+`pkg/gateway/approval.go`、`pkg/gateway/api_extra.go`（取消处理三处）、gateway 测试、`frontend/src/composables/useChatStream.ts`（隐藏行判断一处）；Part B：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，确认后 `ApprovalCard.vue`、`usePendingActions.ts`、`frontend/src/locales/index.ts` 及其测试。
 
 **Out of scope**：网络放行提问；提问工具（`user_interaction`）；审批过期；`DecisionDecline` 选项本身（保留）；计划评审流程；当场审批（`127` 会接上本计划的语义）。
 
@@ -173,7 +173,7 @@ $D stop
 
 #### Step 8：原型
 
-在 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 的审批卡上画：普通审批的拒绝按钮改为 “No”，点后在卡内展开说明输入框（与现有 “Keep planning” 的说明框同一样式），占位 `and tell Forebrain Harness what to do differently`，旁边一个发送按钮；空着发送 = 拒绝并中止，写了发送 = 带说明拒绝；Esc 收起并按不带说明拒绝提交。exit_plan 卡的 “Keep planning” 发送按钮在说明为空时置灰。
+在 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 的审批卡上画：普通审批的拒绝按钮改为 “No”，点后在卡内展开说明输入框（与现有 “Keep planning” 的说明框同一样式），占位 `and tell Forebrain Harness what to do differently`，旁边一个发送按钮；空着发送 = 拒绝并中止，写了发送 = 带说明拒绝；Esc 收起并按不带说明拒绝提交。exit_plan 卡的 “Keep planning” 发送按钮在说明为空时置灰。
 画完 **STOP**，把原型截图/链接交给 owner 确认；确认前不做 Step 9。
 
 **2026-10-25 评审重画（以原型为准，取代上面一段的画法；语义不变；Step 9 由 `plans/138-web-approvals-on-the-waiting-card.md` 取代）**：入口「对话 · 审批卡（全部工具）」「对话 · 计划审批 ①–⑥」。
@@ -222,7 +222,7 @@ TUI 的 “No” 输入行与 keep-planning 空说明拦截、gateway 三处取�
 真机两段（无说明拒绝 / 带说明拒绝）符合期望。
 
 **Part B 停在 Step 8（等 owner 确认原型）**：原型已画在
-`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 的审批卡上 —— 12 张卡的拒绝按钮改为 “No” 输入行
+`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 的审批卡上 —— 12 张卡的拒绝按钮改为 “No” 输入行
 （点开卡内说明框、占位 `and tell Forebrain Harness what to do differently`、旁边 “Refuse” 按钮；空着提交 = 拒绝并中止，
 写了提交 = 带说明拒绝，Esc = 不带说明拒绝），exit_plan 卡的发送按钮在说明为空时置灰。
 **新增处用原型既有的 fresh 词表做了高亮标注（title=「本轮新增（plan 129）」），属评审标注，1:1 实施时移除。**

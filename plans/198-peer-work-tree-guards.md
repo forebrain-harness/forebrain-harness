@@ -4,7 +4,7 @@
 - **状态**：TODO
 - **依赖**：195（建议在 197 之后）
 - **执行隔离**：in-tree，**零 commit**
-- **设计全文**：`docs/plan/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md` §6
+- **设计全文**：`plans/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md` §6
 
 > **执行者须知**：逐步执行，每步跑验证；碰到 §9 STOP 条件就停下报告。完成后更新 `plans/README.md` 本行状态。
 >

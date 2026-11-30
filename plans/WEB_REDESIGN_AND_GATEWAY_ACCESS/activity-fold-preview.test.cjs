@@ -1,9 +1,9 @@
 // Regression for the activity-fold design sheet: the page named after this file
-// (docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-preview.html).
+// (plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-preview.html).
 //
 //   python3 -m http.server 8766 --bind 127.0.0.1 \
-//     --directory docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS   # background
-//   node docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-preview.test.cjs
+//     --directory plans/WEB_REDESIGN_AND_GATEWAY_ACCESS   # background
+//   node plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-preview.test.cjs
 //
 // PROTOTYPE_ORIGIN points at another server; PROTOTYPE_SHOTS=1 also writes the
 // screenshots next to this file.
@@ -20,7 +20,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
-const root = process.env.FOREBRAIN_REPO || path.resolve(__dirname, '../../..');
+const root = process.env.FOREBRAIN_REPO || path.resolve(__dirname, '../..');
 const { chromium } = createRequire(path.join(root, 'frontend/package.json'))('@playwright/test');
 
 const name = path.basename(__filename, '.test.cjs');

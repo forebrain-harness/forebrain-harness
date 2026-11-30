@@ -128,9 +128,6 @@
           </button>
         </template>
       </div>
-      <!-- The one thing the list cannot say for itself (prototype .d-foot,
-           :4579): where these conversations come from. -->
-      <div class="chat-drawer-foot" data-testid="chat-drawer-foot">{{ t('chatDrawer.foot') }}</div>
     </aside>
   </Teleport>
 </template>
@@ -387,13 +384,6 @@ watch(() => props.open, async (open) => {
   font-size: 12px;
 }
 
-.chat-drawer-foot {
-  flex: none;
-  font-size: 12px;
-  color: var(--forebrain-muted-text);
-  border-top: 1px solid var(--forebrain-divider);
-  padding-top: 8px;
-}
 .chat-drawer-section {
   font-size: 11px;
   color: var(--forebrain-muted-text);

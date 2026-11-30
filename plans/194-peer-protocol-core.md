@@ -4,7 +4,7 @@
 - **状态**：TODO
 - **依赖**：无（同族 194→195→196→197→198→199→200→201 的第一个）
 - **执行隔离**：in-tree，**零 commit**（owner 手动审阅提交）
-- **设计全文**：`docs/plan/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md`（下称「设计」）。本计划已把需要的规范内联在 §3；设计 §3 是更完整的逆向参考。
+- **设计全文**：`plans/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md`（下称「设计」）。本计划已把需要的规范内联在 §3；设计 §3 是更完整的逆向参考。
 
 > **执行者须知**：逐步执行，每步跑验证命令、确认结果后再往下走。碰到 §9 STOP 条件就停下报告，不要自行发挥。完成后更新 `plans/README.md` 里本计划那一行的状态。
 >
@@ -178,7 +178,7 @@ forebrain *Extension `json:"forebrain,omitempty"`
 
 > 包内文件名一律 ≤2 个下划线（含 `_test`）；每个 `_test.go` 都有同名生产文件。
 
-1. **骨架与开关**：建 `pkg/peer/doc.go`（仿 `pkg/lsp/doc.go:1-20` 写「Files:」清单，并写一句「协议对标 Claude Code 2.1.301，规范见 docs/plan/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md §3」，再写两句「一个进程任何时刻只用一种登记模式：FB 模式（FB 目录 + fb-socks，默认）或 CC 模式（Claude Code 的目录 + cc-socks）；不依赖任何其他进程，不调用外部命令」「从不创建 Claude Code 的会合目录」）、`paths.go`（§3.1、§3.4 的路径、布局与校验）+ `paths_test.go`：覆盖变量生效；测试二进制里缺 FB 两个覆盖 → `Enabled()==false`；FB 两个都设 → true；`FOREBRAIN_PEERS=off` → false；`ClaudeCodeDetected()`：没设 `FOREBRAIN_PEERS_CC_DIR` → false；指向已存在的目录 → true；指向不存在的路径 → false 且**该路径仍不存在**；指向一个普通文件 → false；`NewLayout(true)` 缺 CC 两个覆盖 → FB 模式（`ClaudeCode==false`、`Dir`＝FB 目录），四个都设 → CC 模式（`Dir`＝CC 目录、`SocketDir`＝CC socket 目录）；`NewLayout(false)` 在四个覆盖都设时仍是 FB 模式，`Dir`、`SocketDir` 都不是 CC 路径；`SocketPath` 超过 103 字节时 FB 模式回退到 `/tmp/fb-socks-<uid>`、CC 模式回退到 `/tmp/cc-socks-<uid>`（只断言返回的字符串，不建目录）；目录校验拒绝 0777 无 sticky 与符号链接。
+1. **骨架与开关**：建 `pkg/peer/doc.go`（仿 `pkg/lsp/doc.go:1-20` 写「Files:」清单，并写一句「协议对标 Claude Code 2.1.301，规范见 plans/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md §3」，再写两句「一个进程任何时刻只用一种登记模式：FB 模式（FB 目录 + fb-socks，默认）或 CC 模式（Claude Code 的目录 + cc-socks）；不依赖任何其他进程，不调用外部命令」「从不创建 Claude Code 的会合目录」）、`paths.go`（§3.1、§3.4 的路径、布局与校验）+ `paths_test.go`：覆盖变量生效；测试二进制里缺 FB 两个覆盖 → `Enabled()==false`；FB 两个都设 → true；`FOREBRAIN_PEERS=off` → false；`ClaudeCodeDetected()`：没设 `FOREBRAIN_PEERS_CC_DIR` → false；指向已存在的目录 → true；指向不存在的路径 → false 且**该路径仍不存在**；指向一个普通文件 → false；`NewLayout(true)` 缺 CC 两个覆盖 → FB 模式（`ClaudeCode==false`、`Dir`＝FB 目录），四个都设 → CC 模式（`Dir`＝CC 目录、`SocketDir`＝CC socket 目录）；`NewLayout(false)` 在四个覆盖都设时仍是 FB 模式，`Dir`、`SocketDir` 都不是 CC 路径；`SocketPath` 超过 103 字节时 FB 模式回退到 `/tmp/fb-socks-<uid>`、CC 模式回退到 `/tmp/cc-socks-<uid>`（只断言返回的字符串，不建目录）；目录校验拒绝 0777 无 sticky 与符号链接。
    验证：`CGO_ENABLED=1 go test -tags fts5 ./pkg/peer -count=1` → ok。
 2. **架构表**：`pkg/architecture/cache_test.go` 的 `packageLayer` 加 `"peer": 1`；`fanOutBudgets` 加 `"peer": {current: 0, target: 0}`（带一行注释：协议库只依赖标准库与 x/sys、uuid、x/text）。
    验证：`CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1` → ok。

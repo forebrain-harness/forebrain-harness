@@ -7,15 +7,15 @@
 
 ## 0. 设计契约（已确认，1:1 还原）
 
-`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-preview.html`
+`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-preview.html`
 回归 `activity-fold-preview.test.cjs`：**92 断言绿、browserErrors []**。
 
 跑法：
 
 ```bash
 python3 -m http.server 8766 --bind 127.0.0.1 \
-  --directory docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS   # 后台
-PROTOTYPE_SHOTS=1 node docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-preview.test.cjs
+  --directory plans/WEB_REDESIGN_AND_GATEWAY_ACCESS   # 后台
+PROTOTYPE_SHOTS=1 node plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-preview.test.cjs
 # 期望 {"passed":92,"browserErrors":[]}
 ```
 
@@ -139,7 +139,7 @@ grep -c "RunWorkedLine" editors/vscode/webview/src/components/ThreadView.vue    
 - `cd frontend && pnpm typecheck` 绿；`pnpm test` **199 files / 1664 tests 全绿**。
 - `cd editors/vscode/webview && pnpm typecheck` 绿；`pnpm test` **6 files / 62 tests 全绿**。
 - 设计稿回归 **95 断言绿、browserErrors []**（含两主题 WCAG AA、节点列同尺寸、抬头不重复工具名/失败数）。
-- **真 gateway e2e**：`FOREBRAIN_E2E_SPEC=e2e/message-cards.spec.ts scripts/acceptance/web_e2e.sh` → **8 passed**。截图 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-real-folded.png`（收起）与 `-real-open.png`（展开）。
+- **真 gateway e2e**：`FOREBRAIN_E2E_SPEC=e2e/message-cards.spec.ts scripts/acceptance/web_e2e.sh` → **8 passed**。截图 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-real-folded.png`（收起）与 `-real-open.png`（展开）。
 
 ### 环境备注
 

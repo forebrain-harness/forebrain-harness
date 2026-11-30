@@ -8,7 +8,7 @@ import { t } from '@/locales'
  * — no Vue, no store — is what lets the rules be tested directly, and what keeps
  * the three pages' table and drawer rendering one row the same way.
  *
- * The rules come from the prototype (`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/
+ * The rules come from the prototype (`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/
  * app-preview.html`: `mcpState`, `mcpStatusCell`, `mcpType`, `mcpEditElsewhere`,
  * `mcpFormBody`) and from the gateway's own read side, so a badge says the same
  * thing the runtime does.

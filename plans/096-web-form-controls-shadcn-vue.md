@@ -158,7 +158,7 @@ PY
 2. **`Switch` 的滑块被写死成 `size-4`（16px）**。设计稿与今天的实现都是
    32×18 药丸 + **14px 滑块 + 2px 内缩**：
    `frontend/src/components/common/SwitchComponent.vue:42-79`（`<style scoped>`）与
-   `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html:205-208` 是同一组数字。
+   `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html:205-208` 是同一组数字。
    库组件只暴露了 `#thumb` **插槽**（插槽只能换内容，换不了类），所以批次 0 给 `Switch.vue`
    加一个 `thumbClass` prop（3 行，符合该库其余组件"`props.class` 合并到最后"的既有写法）。
 3. **`NumberField` 会画出 +/− 按钮**，设计稿的数字输入器（`min="1"` 的次数/分钟）没有这两个按钮。
@@ -312,7 +312,7 @@ PY
 
 ### 一处与设计稿的有意偏离（记录在案，别"修回去"）
 
-设计稿 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html:592` 画的是
+设计稿 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html:592` 画的是
 **原生复选框**（`input[type="checkbox"]{width:15px;height:15px;accent-color:var(--brand)}`）。
 owner 2026-10-21 的裁决（全部换成库组件）覆盖了这条：复选框迁到库的 `Checkbox` 后
 是 16px、`rounded-[4px]`、选中态"品牌底色 + 白色对勾"，看起来会和设计稿不同。

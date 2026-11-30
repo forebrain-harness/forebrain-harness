@@ -46,7 +46,7 @@ frontend/src/views/ChatView.test.ts:151                                         
 ```
 
   `ApprovalGateCard.vue` / `ApprovalCard.vue` 都不读 `.path`（`grep -n "facts.path" frontend/src` 零命中）；
-  设计稿也明确路径在调用行上（`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html:3566-3567`：
+  设计稿也明确路径在调用行上（`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html:3566-3567`：
   「③ 修改文件（edit_file）：目标文件已经在上面那行调用里」）。
 - `ai-elements-vue/packages/elements/src/file-tree/FileTreeFolder.vue:34-38` — `provide` 无人消费，且传的是布尔快照：
 

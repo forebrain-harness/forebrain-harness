@@ -2,7 +2,7 @@
  * The settings page's form description (plan 191 §4.1): every group and field
  * the page draws, as the same shape the prototype describes them in.
  *
- * The prototype (`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`)
+ * The prototype (`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`)
  * is the acceptance standard: its `FORMS`, `TBSW`, `LSPM` and `PRESETS`
  * constants, field for field, group for group. This file is that description
  * for the app — same groups, same order, same paths, same kinds, same units,

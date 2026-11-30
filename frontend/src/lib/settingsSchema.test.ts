@@ -9,7 +9,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 // note.
 //
 // Both copies of the prototype are tracked, and kept byte-identical: the
-// owner's file under docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/ and the copy
+// owner's file under plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/ and the copy
 // read here. The test reads the testdata copy, which needs no path outside
 // frontend/ and so runs wherever the gate runs; every change to the prototype
 // must land in both copies in the same commit, and the schema change follows

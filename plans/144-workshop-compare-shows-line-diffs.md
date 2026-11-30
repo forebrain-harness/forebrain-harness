@@ -28,7 +28,7 @@
 ## Why this matters
 
 owner 2026-10-25 定稿“diff 全站统一”：shell 卡改动文件、已编辑 / 已创建卡、审批预览、回合 diff、工作台“变更文件”、**技能工坊的对比**都用同一种 diff
-（左侧 3px 色条 + 浅底色、一列很淡的行号、新建文件按普通代码显示）。原型 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 的入口
+（左侧 3px 色条 + 浅底色、一列很淡的行号、新建文件按普通代码显示）。原型 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 的入口
 「版本对比」（`cmpModal()`，约 :6178）画的就是逐行增删。计划 137 执行时停在 STOP 3：工坊对比的数据只有每个文件的
 `{path, status, added, removed}` 行数计数（`pkg/skill/versions.go` 的 `FileDiff`），**没有行级文本**，前端无从画 diff——现在弹窗右栏只写“+3 行 / −2 行”。
 137 不许动引擎与网关，所以单立本计划：引擎给出单个文件的统一 diff 文本，网关透出，前端弹窗换成 137 的 `DiffBlock`。

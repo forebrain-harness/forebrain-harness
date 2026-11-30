@@ -12,7 +12,7 @@
   ② 旧文案键**逐字替换后删掉**（见 E 节第 2 条）；
   ③ `085` 的 `/plan-md` 归属校验**一并补**（记在 085，不在本计划）。
 - 优先级 **P1**，工作量 **L**，风险 **MED**
-- 依据：owner 2026-10-20 已审批原型 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 的
+- 依据：owner 2026-10-20 已审批原型 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 的
   「对话 · 审批卡（全部工具）」页（跳转按钮 `#ij-gates`，源码 `approvalCardsThread()` 与 `gate01..12` 一族函数）。
 - 同一份原型说明写在页面「本轮迭代」里，两段：`要问的每一类都单独画了一张`、`这十二张卡的文案只有一个规则`。
   执行者若对某条文案有疑问，先看这两段，不要自创。

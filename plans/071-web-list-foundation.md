@@ -12,7 +12,7 @@
 > grep -n 'export function isTopModal' frontend/src/components/common/modalStack.ts
 > grep -n '"page_size": pageSize,' pkg/gateway/memories_api.go
 > grep -n '^\.forebrain-table-wrap {' frontend/src/assets/main.css
-> grep -n '  function pager(total, size, key) {' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html
+> grep -n '  function pager(total, size, key) {' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html
 > ```
 
 ## Status
@@ -40,7 +40,7 @@ owner 2026-10-18 的三项裁决（实施必须遵守，见 `~/.claude` 记忆 `
 
 ## 设计稿（验收依据，实施须 1:1 还原）
 
-- 原型：https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地源文件 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，
+- 原型：https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地源文件 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，
   用浏览器直接打开即可；顶部“本轮新增”区有一排状态按钮，点按钮切到对应状态）。
 - 本计划对应原型里的函数与样式（**照它们的结构、尺寸、文案实现，不要自己发挥**）：
   | 共用件 | 原型函数 | 原型 CSS（`<style>` 里搜类名） |

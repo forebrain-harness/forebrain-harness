@@ -36,7 +36,7 @@ owner 2026-10-18 裁决：**所有列表服务端分页**（搜索/筛选/排序
 
 ## 设计稿（验收依据，实施须 1:1 还原）
 
-- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`），点菜单栏各项即可看到每页；
+- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`），点菜单栏各项即可看到每页；
   另有状态按钮 **项目页**、**工具页**、**工具 · 查看入参**、**分页 · 多页（记忆）**、**记忆 · 表头排序**、**技能页**、**规则指令**、**模型服务**、**权限**。
 - 每页对应的原型代码（实现照它的列、宽度、文案、图标）：
   | 页面 | 原型代码 |

@@ -35,3 +35,19 @@ await build({
   outdir: 'dist-test',
   external: ['ws', 'vscode'],
 });
+
+// The integration suite runs inside a real VS Code extension host, so it is
+// bundled with `vscode` external like the extension itself; its launcher runs
+// in plain node and keeps its own dependencies external.
+await build({
+  ...shared,
+  entryPoints: ['src/integration/suite.ts'],
+  outfile: 'dist-test/integration/suite.js',
+  external: ['ws', 'vscode'],
+});
+await build({
+  ...shared,
+  entryPoints: ['src/integration/runTests.ts'],
+  outfile: 'dist-test/integration/runTests.js',
+  external: ['ws', 'vscode', '@vscode/test-electron'],
+});

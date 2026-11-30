@@ -300,7 +300,7 @@ Conventions to match:
   tests like `frontend/src/components/settings/CronSettingsTab.test.ts` and
   `frontend/src/views/SubagentsView.test.ts`.
 - TUI panel copy is English; the web settings copy is Chinese via i18n keys.
-- The frozen design reference `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`
+- The frozen design reference `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`
   (sha256 `aef1aa8cac4e86fd258706d56acb4b8b8c3507bf575356ddae4106bd51ac63b0`)
   must stay untouched; `plans/config-tui-prototype.html`
   (sha256 `95e75dedd9479317e23464d1978efc6a9301e3dfead0efade0bcbee9c8e9e688`)
@@ -963,7 +963,7 @@ Machine-checkable. ALL must hold:
 - [ ] `grep -n "Status string" pkg/tui/channels.go` shows the new field; `grep -n "item.Status" pkg/tui/overlays.go` shows the picker wiring; `grep -n "status" pkg/tui/panel_columns.go` shows the right-aligned rendering
 - [ ] `grep -n "IsBuiltInSubagentDefinition" pkg/gateway/agents_api.go` shows the create type-name guard (Step 3b)
 - [ ] no raw dotted config path rendered by the panel (Step 5b test green; `strings.Join(path, ".")` gone from user-visible text)
-- [ ] `shasum -a 256 docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` = `aef1aa8cac4e86fd258706d56acb4b8b8c3507bf575356ddae4106bd51ac63b0`
+- [ ] `shasum -a 256 plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` = `aef1aa8cac4e86fd258706d56acb4b8b8c3507bf575356ddae4106bd51ac63b0`
 - [ ] `shasum -a 256 plans/config-tui-prototype.html` = `95e75dedd9479317e23464d1978efc6a9301e3dfead0efade0bcbee9c8e9e688`
 - [ ] `cd plans && node config-tui-prototype.test.cjs` reports 26 passed, zero browser errors
 - [ ] No files outside the in-scope list modified (`git status --short`)

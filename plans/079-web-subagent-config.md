@@ -84,7 +84,7 @@ owner 2026-10-18：菜单栏“子代理”页的需求是**增删改查当前�
 
 ## 设计稿（验收依据，实施须 1:1 还原）
 
-- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，v83）。
+- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，v83）。
 - 状态按钮：
   - 子代理：**子代理 · 配置列表**、**子代理 · 功能关闭**、**子代理 · 新建**、**子代理 · 指定工具**、**子代理 · 编辑内置**、**子代理 · 查看系统**；
   - 设置：**设置 · 子代理（全局开关）**；

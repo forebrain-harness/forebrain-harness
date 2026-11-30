@@ -303,19 +303,32 @@ describe('the webview chat workbench', () => {
 describe('the webview chat workbench — the faces it owed', () => {
   const sessionRoute = { prefix: '/api/chat/sessions/s-9', body: { id: 's-9', title: '面板', project: { id: 'p-1', name: 'repo', root: '/ws/repo', lastAttachDir: 'shots' } } }
 
-  it('opens the peer drawer and the workbench from the header, and the context ring lands on the context tab', async () => {
+  it('draws no header actions in an empty window, and all of them once a conversation is open', async () => {
+    const wrapper = mountApp()
+    await settle()
+    // 空窗口：没有会话可切、没有子代理、工作台也无内容——三格按钮都不画（owner 2026-11-30）。
+    expect(wrapper.find('[data-testid="header-new-chat"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="header-subagents"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="header-workbench"]').exists()).toBe(false)
+
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+    expect(wrapper.find('[data-testid="header-new-chat"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="header-subagents"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="header-workbench"]').exists()).toBe(true)
+  })
+
+  it('opens the workbench from the header, and the context ring lands on the context tab', async () => {
     routes.push({ prefix: '/api/agents/roster', body: { records: [] } })
     const wrapper = mountApp()
     await settle()
     transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
     await settle()
 
+    // 可联系的代理面板与入口都不要了（owner 2026-11-30）：代理只经 list agents
+    // 消息卡呈现，页头不再留那一格。
+    expect(wrapper.find('[data-testid="header-peers"]').exists()).toBe(false)
     expect(wrapper.findComponent({ name: 'PeerDrawer' }).exists()).toBe(false)
-    await wrapper.get('[data-testid="header-peers"]').trigger('click')
-    await settle()
-    expect(wrapper.findComponent({ name: 'PeerDrawer' }).exists(), 'the header opens the peers').toBe(true)
-    await wrapper.findComponent({ name: 'PeerDrawer' }).vm.$emit('close')
-    await settle()
 
     expect(wrapper.findComponent({ name: 'ChatWorkbench' }).exists()).toBe(false)
     await wrapper.get('[data-testid="header-workbench"]').trigger('click')
@@ -469,7 +482,7 @@ describe('the webview chat workbench — the faces it owed', () => {
     expect((transport as unknown as Record<string, unknown>).openWebUi, 'the seam is gone').toBeUndefined()
   })
 
-  it('locks the pill to the window root and offers no chooser', async () => {
+  it('draws no project pill when the window already has a project open', async () => {
     routes.length = 0
     routes.push(
       { prefix: '/api/v1/projects', body: { projects: [{ id: 'p-1', name: 'Repo One', root: '/ws/repo', trustLevel: 'trusted' }] } },
@@ -480,20 +493,19 @@ describe('the webview chat workbench — the faces it owed', () => {
     transport.onHostMessage({ type: 'workspace', folders: ['/ws/repo'], root: '/ws/repo' })
     await settle()
 
-    const pill = wrapper.get('[data-testid="project-pill"]')
-    expect(pill.text()).toContain('Repo One')
-    expect(pill.text()).not.toContain('选择项目')
-    await pill.trigger('click')
-    await settle()
-    expect(wrapper.findComponent(ProjectPopover).exists(), 'a locked window opens no chooser').toBe(false)
+    // 窗口的文件夹就是项目：Explorer 就在旁边，pill 只会重复它（owner 2026-11-30）。
+    expect(wrapper.find('[data-testid="project-pill"]').exists()).toBe(false)
+    expect(wrapper.findComponent(ProjectPopover).exists(), 'a locked window offers no chooser').toBe(false)
   })
 
-  it('still names a target when creating the multi-root project fails', async () => {
+  it('still has a target to send into when creating the multi-root project fails', async () => {
     routes.length = 0
     routes.push(
       { prefix: '/api/v1/projects', body: { projects: [] } },
       { prefix: '/api/v1/projects', method: 'POST', status: 500, body: { error: 'boom' } },
-      { prefix: '/api/chat/sessions', body: { records: [], total: 0 } },
+      { prefix: '/api/chat/sessions', method: 'POST', body: { id: 's-new' } },
+      { prefix: '/api/chat/sessions/s-new/messages', body: [] },
+      { prefix: '/api/chat/model', body: { records: [], status: [] } },
     )
     const wrapper = mountApp()
     await settle()
@@ -504,8 +516,15 @@ describe('the webview chat workbench — the faces it owed', () => {
     })
     await settle()
 
-    // locked ⇒ target：创建失败也要有一个名字可发。
-    expect(wrapper.get('[data-testid="project-pill"]').text()).toContain('team-dir')
+    // 锁定 ⇒ 不画 pill，但必须有一个能发的 target：发一条，会话就按那目录建。
+    expect(wrapper.find('[data-testid="project-pill"]').exists()).toBe(false)
+    await wrapper.findComponent(ComposerBar).vm.$emit('send', { text: 'hi' })
+    await settle()
+    const created = fakeHost.posted.find(
+      (frame) => String(frame.params?.method ?? '') === 'POST'
+        && String(frame.params?.path ?? '') === '/api/chat/sessions',
+    )
+    expect(String(created?.params?.body ?? '')).toContain('/ws/team-dir')
   })
 
   it('gates only a fresh batch chat; an opened batch session keeps its composer', async () => {

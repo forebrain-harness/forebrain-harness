@@ -920,8 +920,13 @@ html.dark[data-brand="graphite"] {
   background: var(--forebrain-button-alt-bg);
 }
 
+/* The label is set, never inherited: without a size of its own it reads at the
+   page's 16px, larger than the chip that opened the menu and the 12px
+   description under it — the panel's 13px label scale is what the composer's
+   own menus use (`.forebrain-chip-menu-opt--line`). */
 .forebrain-chip-menu-opt b {
   font-weight: 600;
+  font-size: 13px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -969,6 +974,171 @@ html.dark[data-brand="graphite"] {
   font-style: normal;
   color: var(--forebrain-muted-text);
   white-space: nowrap;
+}
+
+/* The two menus the composer's textarea opens (prototype .picker, plan 391):
+   typing "/" raises the skill picker, "@" the reference picker. They are the
+   same popover as the chips above — same surface, hairline, radius and pop
+   shadow — because they open from the same bar and answer the same person.
+   One row is a command's signature: the identifier in the product's mono face,
+   what it takes at the right edge, and one line of what it does. No title bar:
+   the other pickers in this bar open straight into their list, and a label
+   above it only said what "/" already said. */
+.forebrain-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 210;
+  display: flex;
+  flex-direction: column;
+  min-width: 260px;
+  max-width: min(100vw - 2rem, 400px);
+  background: var(--forebrain-surface);
+  border: 1px solid var(--forebrain-divider);
+  border-radius: 10px;
+  box-shadow: var(--forebrain-shadow-pop);
+  overflow: hidden;
+  text-align: left;
+}
+
+.forebrain-menu-body {
+  max-height: 15rem;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.forebrain-menu-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  row-gap: 2px;
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 8px;
+  background: transparent;
+  text-align: left;
+  color: var(--forebrain-text-2);
+  cursor: pointer;
+}
+/* One selection state, drawn the same by the pointer and the keyboard: the
+   wash every other composer menu marks its current row with. */
+.forebrain-menu-row:hover,
+.forebrain-menu-row--on {
+  background: var(--forebrain-brand-soft);
+}
+/* Tab can land on a row; the ring stays inside the menu's rounded frame. */
+.forebrain-menu-row:focus-visible {
+  outline: 2px solid var(--forebrain-brand-1);
+  outline-offset: -2px;
+}
+
+.forebrain-menu-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--forebrain-mono-font);
+  font-size: 12px;
+  color: var(--forebrain-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.forebrain-menu-row:hover .forebrain-menu-name,
+.forebrain-menu-row--on .forebrain-menu-name,
+.forebrain-menu-row:hover .forebrain-menu-path,
+.forebrain-menu-row--on .forebrain-menu-path {
+  color: var(--forebrain-brand-1);
+}
+
+/* What the command takes, verbatim from the skill's own declaration: syntax,
+   so it is set in mono and kept quiet. */
+.forebrain-menu-tag {
+  flex: none;
+  font-family: var(--forebrain-mono-font);
+  font-size: 10px;
+  color: var(--forebrain-muted-text);
+  white-space: nowrap;
+}
+
+.forebrain-menu-desc {
+  flex: 0 0 100%;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--forebrain-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.forebrain-menu-icon {
+  flex: none;
+  align-self: center;
+  width: 14px;
+  height: 14px;
+  color: var(--forebrain-muted-text);
+}
+.forebrain-menu-row:hover .forebrain-menu-icon,
+.forebrain-menu-row--on .forebrain-menu-icon {
+  color: var(--forebrain-brand-1);
+}
+
+/* A row whose name is a word rather than an identifier (a bot, a folder):
+   the same place in the row, the UI face instead of mono. */
+.forebrain-menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--forebrain-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A path is read from its tail, so it wraps instead of being cut. */
+.forebrain-menu-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--forebrain-mono-font);
+  font-size: 12px;
+  color: var(--forebrain-text);
+  overflow-wrap: anywhere;
+}
+
+.forebrain-menu-chevron {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+/* The strip that holds the back row above a submenu's scroll area. */
+.forebrain-menu-strip {
+  padding: 6px 6px 0;
+  border-bottom: 1px solid var(--forebrain-divider);
+}
+.forebrain-menu-row--back .forebrain-menu-label {
+  font-weight: 400;
+  color: var(--forebrain-text-2);
+}
+
+/* A row the surface will not take (an offline bot): no wash, no pointer. */
+.forebrain-menu-row[disabled] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.forebrain-menu-row[disabled]:hover {
+  background: transparent;
+}
+.forebrain-menu-row[disabled]:hover .forebrain-menu-icon {
+  color: var(--forebrain-muted-text);
+}
+
+.forebrain-menu-empty {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--forebrain-muted-text);
 }
 
 .forebrain-main {
@@ -1349,7 +1519,7 @@ textarea.forebrain-field {
    action column, a sortable header, a toolbar above it, and a note plus a pager
    below it — and the forms that feed those lists share one radio group and one
    right-hand drawer. Values are the design prototype's
-   (docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html). */
+   (plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html). */
 
 /* A fixed-width table: the columns keep their width, every cell stays on one
    line and ends in an ellipsis, and a numeric column lines its digits up. The

@@ -3,7 +3,7 @@
 > **执行者须知**：按步骤顺序执行，每步跑验证命令并确认预期结果后再进下一步。触发
 > "STOP conditions" 时停下报告，不要即兴发挥。**不要更新 `plans/README.md`**（评审方维护索引）。
 > **禁止提交代码**（owner 手动提交）：不 commit、不 push、不开 PR、不建分支、不用 worktree，改动直接留在 dev 工作区。
-> `pkg/gateway/*`、`frontend/*`、`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` **已有 owner 未提交的改动**：只做本计划的修改。
+> `pkg/gateway/*`、`frontend/*`、`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` **已有 owner 未提交的改动**：只做本计划的修改。
 >
 > **owner 2026-10-24 裁决：不做原型，直接开发落地。** Part A 不执行，不改 `app-preview.html`；Part A 各步骤对界面（布局、状态、文案）的描述就是实现规格，
 > Part B 里“按 / 1:1 还原 Part A 定稿”一律理解为“按 Part A 各步的描述实现”。直接从 Part B 开始。

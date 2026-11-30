@@ -12,7 +12,7 @@
   `projectColumnCount`（`:241`）与 `projectPayload` 的实际位置（`:6059-6068`）。
 - 优先级 **P2**，工作量 **M**，风险 **MED**（改 schema + 写用户的项目目录）
 - 依据：owner 2026-10-20 已审批的原型
-  `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（新建项目弹窗的「项目类型」下拉，
+  `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（新建项目弹窗的「项目类型」下拉，
   选项 办公创作 / 创意编程；原型说明那一行：「它决定这个项目从哪一套默认开始（提示词与工具、审批画像），
   所以只在这里问一次，紧挨着项目名」）。
 - owner 2026-10-20 对本计划的裁决（原话）：

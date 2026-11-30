@@ -19,7 +19,7 @@
 - **Depends on**: plans/265-gateway-models-subscriptions-variables-api.md（全部接口）、plan 261（会话下拉按 id）
 - **Category**: direction
 - **Planned at**: commit `0a698bf2`, 2026-11-07
-- **原型**：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html`（**v4，可交互单页；owner 2026-11-07 已确认**）。**实现 1:1 还原原型**（owner 规则）。
+- **原型**：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html`（**v4，可交互单页；owner 2026-11-07 已确认**）。**实现 1:1 还原原型**（owner 规则）。
   原型不是分场景的截图稿：左栏进「对话 / 设置」，设置里切「模型 / 记忆 / 变量」，表格上的添加 / 编辑 / 删除、抽屉里的服务商与协议选择、订阅登录三步都真生效。实现时按同一交互做，不要只还原静态版面。
   v2 按 owner 2026-11-07 三条意见改：①样式与同目录已有原型（`config-db-settings-preview.html`）一致——v2 的 CSS 整段取自它；②多主代理共享的全局页面放设置页——「模型」「变量」都在设置 · 全局服务；③API Key 列不写「已保存」，只显示 `••••` + 末四位。v3 再按 owner 意见改：④添加、编辑模型都用**右侧抽屉**（同 MCP、子代理），不用弹窗；⑤抽屉标题随动作：编辑图标打开的是「编辑模型」。
 

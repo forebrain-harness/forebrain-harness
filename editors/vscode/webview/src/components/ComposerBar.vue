@@ -35,12 +35,13 @@
           class="w-full [&_[data-slot=input-group]]:rounded-xl [&_[data-slot=input-group]]:border-[var(--forebrain-divider-strong)] [&_[data-slot=input-group]]:bg-[var(--forebrain-surface)] [&_[data-slot=input-group]]:shadow-none [&_[data-slot=input-group]]:ring-0 [&_[data-slot=input-group]]:has-[[data-slot=input-group-control]:focus]:border-[var(--forebrain-brand-1)] [&_[data-slot=input-group]]:has-[[data-slot=input-group-control]:focus-visible]:border-[var(--forebrain-brand-1)] [&_[data-slot=input-group]]:has-[[data-slot=input-group-control]:focus]:ring-2 [&_[data-slot=input-group]]:has-[[data-slot=input-group-control]:focus-visible]:ring-2 [&_[data-slot=input-group]]:has-[[data-slot=input-group-control]:focus]:ring-[var(--forebrain-brand-1)]/20 [&_[data-slot=input-group]]:has-[[data-slot=input-group-control]:focus-visible]:ring-[var(--forebrain-brand-1)]/20"
           :class="composerLocked ? 'wv-composer-locked' : ''"
         >
-          <PromptInputHeader v-if="freshChat" class="wv-ctop">
+          <!-- The window's own folder is the project, and the Explorer beside
+               this panel already names it: a locked window draws no pill. -->
+          <PromptInputHeader v-if="freshChat && projectPillVisible" class="wv-ctop">
             <ProjectPill
               ref="pillRef"
               :projects="projects"
               :selected="target"
-              :locked="targetLocked"
               :invalid="pillInvalid"
               @select="(next: ProjectTarget) => emit('pick-target', next)"
               @browse="emit('browse-folder')"
@@ -112,6 +113,7 @@
               <PromptInputSubmit
                 :status="submitStatus"
                 :disabled="composerLocked"
+                class="wv-send"
                 :label="submitLabel"
                 @stop="emit('stop')"
               />
@@ -254,6 +256,14 @@ const composerNoticeDetail = computed(() => {
   return (code ? formatProviderError({ code }) : null) ?? notice.detail
 })
 
+/**
+ * Whether the fresh chat draws its project pill at all. A window whose folder
+ * is already the project has nothing to pick, and the pill would only repeat
+ * the Explorer's own title — so it is gone there, resolved or not. It stays
+ * where it is the only way to choose: a window with no folder open.
+ */
+const projectPillVisible = computed(() => !props.targetLocked)
+
 /** The run line above the composer: state, checklist, first-token wait — or
  *  the transport retry's countdown when the link is down. */
 const runLine = computed(() => {
@@ -335,6 +345,19 @@ defineExpose({
 .wv-composer :deep(.forebrain-chip-btn .forebrain-chip-caret) {
   width: 11px;
   height: 11px;
+}
+/* The send button is the row's last control and steps down with it. It is a
+   shadcn button (`size-8`, 32px), not a chip, so nothing above reached it and
+   it stood 6px taller than every control beside it. One size for the row: the
+   chips' 26px, its arrow a step under theirs (owner 2026-11-30). */
+.wv-composer :deep(.wv-send) {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+}
+.wv-composer :deep(.wv-send svg) {
+  width: 14px;
+  height: 14px;
 }
 /* Two groups sit in this row: the chips and the model/send cluster. A side
    bar is too narrow for both, and sharing one line there squeezes the chips

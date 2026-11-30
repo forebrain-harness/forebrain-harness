@@ -132,8 +132,8 @@ describe('ForebrainPromptTextarea', () => {
       await textarea.trigger('input')
       await vi.waitFor(() => expect(composer.findAll('[role="menuitem"]')).toHaveLength(2))
       expect(list).toHaveBeenLastCalledWith('webchat', 'm', expect.anything())
-      expect(composer.findAll('.slash-group').map((group) => group.text())).toEqual(['Skills'])
-      expect(composer.findAll('[role="menuitem"]').map((item) => item.find('.font-medium').text())).toEqual([
+      expect(composer.find('.forebrain-menu-head').exists()).toBe(false)
+      expect(composer.findAll('[role="menuitem"]').map((item) => item.find('.forebrain-menu-name').text())).toEqual([
         '/model-tuning',
         '/audit',
       ])
@@ -147,6 +147,41 @@ describe('ForebrainPromptTextarea', () => {
     } finally {
       list.mockRestore()
       Element.prototype.scrollIntoView = scrollIntoView
+    }
+  })
+  // A skill is drawn as its signature, not as a paragraph: the identifier, what
+  // it takes held at the row's edge, and one line of what it does. No title bar
+  // above the list — the menu opens straight into it like the model and effort
+  // pickers do; the row Enter would take is the one marked, so the keyboard and
+  // the pointer share a single state.
+  it('draws a skill as its signature and marks the row Enter would insert', async () => {
+    const audit = {
+      canonicalName: 'audit', name: 'audit', description: 'Audit a project', category: 'skill',
+      argumentHint: '[request]', actionKind: 'local', allowedModes: [], supportsInlineArgs: true,
+      availableDuringRun: true, availableInSideConversation: true, visibility: 'public',
+    } as SlashCommandRecord
+    const list = vi.spyOn(forebrainApi, 'slashCommands').mockResolvedValue({
+      records: [audit],
+    } as Awaited<ReturnType<typeof forebrainApi.slashCommands>>)
+    try {
+      const { composer } = mountComposer()
+      const textarea = composer.find('textarea')
+      ;(textarea.element as HTMLTextAreaElement).value = '/'
+      ;(textarea.element as HTMLTextAreaElement).setSelectionRange(1, 1)
+      await textarea.trigger('input')
+      await vi.waitFor(() => expect(composer.findAll('[role="menuitem"]')).toHaveLength(1))
+
+      const row = composer.find('[role="menuitem"]')
+      expect(row.find('.forebrain-menu-name').text()).toBe('/audit')
+      expect(row.find('.forebrain-menu-tag').text()).toBe('[request]')
+      expect(row.find('.forebrain-menu-desc').text()).toBe('Audit a project')
+      expect(row.classes()).toContain('forebrain-menu-row--on')
+
+      await textarea.trigger('keydown', { key: 'Enter' })
+      await nextTick()
+      expect(composer.find('.forebrain-menu').exists()).toBe(false)
+    } finally {
+      list.mockRestore()
     }
   })
   // Typing, and Escape with no run to interrupt, are how the reader stops a
@@ -196,7 +231,7 @@ describe('ForebrainPromptTextarea', () => {
       await textarea.trigger('input')
       await vi.waitFor(() => expect(composer.findAll('[role="menuitem"]')).toHaveLength(1))
       // The built-in command is filtered out; only the skill remains.
-      expect(composer.findAll('[role="menuitem"]').map((item) => item.find('.font-medium').text())).toEqual([
+      expect(composer.findAll('[role="menuitem"]').map((item) => item.find('.forebrain-menu-name').text())).toEqual([
         '/model-tuning',
       ])
       await textarea.trigger('keydown', { key: 'Enter' })

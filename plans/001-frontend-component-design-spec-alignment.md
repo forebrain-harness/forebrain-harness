@@ -20,7 +20,7 @@
 
 ## Problem
 
-设计稿 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 定义了一套简短类名的通用组件规范（`.btn`, `.field`, `.badge`, `.sw`, `.card`），但 `frontend/src/assets/main.css` 的实现存在三类问题：
+设计稿 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 定义了一套简短类名的通用组件规范（`.btn`, `.field`, `.badge`, `.sw`, `.card`），但 `frontend/src/assets/main.css` 的实现存在三类问题：
 
 ### 1. 命名空间不一致
 
@@ -62,7 +62,7 @@
 
 ### 设计稿规范摘录
 
-`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 第 111-171 行：
+`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 第 111-171 行：
 
 ```css
 /* 设计稿定义 */
@@ -732,7 +732,7 @@ npm run test:unit -- ComponentStyles.visual.test.ts
 </head>
 <body>
   <h1>组件样式验证画廊</h1>
-  <p class="spec">对照设计稿 docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html 第 111-171 行</p>
+  <p class="spec">对照设计稿 plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html 第 111-171 行</p>
 
   <div class="section">
     <h2>按钮 .forebrain-btn</h2>
@@ -948,7 +948,7 @@ npm run test:unit -- ComponentStyles.visual.test.ts
 
 ## References
 
-- 设计稿：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 第 111-171 行
+- 设计稿：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 第 111-171 行
 - 实现文件：`frontend/src/assets/main.css` 第 667-874 行
 - CSS 变量定义：`frontend/src/assets/main.css` 第 5-114 行
 

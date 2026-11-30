@@ -30,8 +30,8 @@ sha256 与表里一致（`9552c46c` 上已复核一致）。
 ```bash
 git rev-parse --short HEAD
 git status --porcelain
-git diff --stat 75d293f0 -- pkg/tui/overlays.go pkg/tui/chat_session_test.go pkg/tui/review_filter_test.go pkg/tui/overlays_test.go docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html
-shasum -a 256 pkg/tui/overlays.go pkg/tui/chat_session_test.go pkg/tui/review_filter_test.go pkg/tui/overlays_test.go docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html
+git diff --stat 75d293f0 -- pkg/tui/overlays.go pkg/tui/chat_session_test.go pkg/tui/review_filter_test.go pkg/tui/overlays_test.go plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html
+shasum -a 256 pkg/tui/overlays.go pkg/tui/chat_session_test.go pkg/tui/review_filter_test.go pkg/tui/overlays_test.go plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html
 ```
 
 起草时（`75d293f0`）的基线哈希，执行者动手前逐条比对：
@@ -42,7 +42,7 @@ shasum -a 256 pkg/tui/overlays.go pkg/tui/chat_session_test.go pkg/tui/review_fi
 | `pkg/tui/chat_session_test.go` | `35f1f0ca6c1105821f2f7c9b2de83c684822c706c3ac54ff9715f4032314fd94` |
 | `pkg/tui/review_filter_test.go` | `bd2334388890c393cccb789f899ec605d489cef532516d801af7efa9619a82e9` |
 | `pkg/tui/overlays_test.go` | `ad6569e8c638b513a4dc85b51e2ea173388a30196cdfccd8e98288d601f9d82b` |
-| `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` | `aef1aa8cac4e86fd258706d56acb4b8b8c3507bf575356ddae4106bd51ac63b0` |
+| `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` | `aef1aa8cac4e86fd258706d56acb4b8b8c3507bf575356ddae4106bd51ac63b0` |
 
 **只有内容不一致才 STOP**；行号漂移不算。（原型文件在本仓库没有冻结哈希契约，也没有测试
 钉它 —— 与 `/config` 那对 `plans/config-tui-prototype.*` 不同 —— 所以本次不需要 owner
@@ -179,7 +179,7 @@ owner 截图与算术逐格吻合（实测宽度）：
 「`●` 被算进名字列宽、端点列右移 2 格」被 REVISE，最终按原型 `columnRows` 的
 `Math.max(0, colW-nameW-used+2)` 实现，并加了「`●` 与 URL 之间恰为 0 格」的护栏。
 缺陷源自原型本身 ——
-`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html:249-270`（`columnRows`）：
+`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html:249-270`（`columnRows`）：
 
 ```js
       const lw=l.lead.w, colW=colWidthOf(l,width), nameW=sw(l.col);
@@ -376,7 +376,7 @@ func planReviewMarkRoom() int { return displayLineWidth(" " + selectorCheckedGly
   `planReviewFilterModels` / `planReviewFilterRequest` / `planReviewFilterOpen` /
   `planReviewFilterType` / `planReviewFilterLines` 助手）。
 - `pkg/tui/overlays_test.go` —— 新增 `newPlanReviewList` 的 `endsAt` 单元断言。
-- `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` —— §3.4 的原型同步。
+- `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` —— §3.4 的原型同步。
 - `plans/375-exit-plan-review-picker-mark-gap.md`（本计划）与 `plans/README.md` 索引行
   （七列：`| [slug](file) | 标题 | 类别 | 状态 | 优先级 | 工作量 | 风险 |`，照
   `README.md:2123-2125` 的格式）。
@@ -552,7 +552,7 @@ func TestPlanReviewListReservesOneCellAfterTheMark(t *testing.T) {
 
 **Verify**: `CGO_ENABLED=1 go test -tags fts5 ./pkg/tui -run TestPlanReviewList -count=1` → ok。
 
-### Step 4：原型同步（`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`）
+### Step 4：原型同步（`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`）
 
 按 §3.4 改**五处**：`columnRows` 用 `l.endsAt||colW+2`（连同它 `:265-266` 的注释）、
 页 18 算 `endsAt` 并逐行传下去、场景文案（`:1660`）、渲染契约卡片（`:119`）。
@@ -561,9 +561,9 @@ func TestPlanReviewListReservesOneCellAfterTheMark(t *testing.T) {
 
 1. 语法：把内嵌 `<script>` 抽出来做 `node --check`
    （`python3 -c` 抽出 `<script>` 之间的文本到临时文件即可），退出码 0。
-2. `grep -c "endsAt" docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` ≥ 4
+2. `grep -c "endsAt" plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` ≥ 4
    （`columnRows` 里 2 处 + 页 18 的计算与传参）。
-3. `grep -n "吃进\|填进" docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`
+3. `grep -n "吃进\|填进" plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`
    → **无命中**（旧契约文案三处都已改写）。
 4. 视觉确认由 owner 侧做（这是 docs 原型，无 CI 测试）：在浏览器切到 `exit-plan-pick`，
    当前模型行是 `… ● https://…`（1 格）、两行端点列对齐，`exit-plan` / `exit-plan-filter`
@@ -656,9 +656,9 @@ git worktree list
 - [x] `grep -n "flush after the ●\|fills that gap" pkg/tui/overlays.go` 无命中。
 - [x] `grep -c "planReviewMarkRoom" pkg/tui/overlays.go` = 4（定义 + `newPlanReviewList` + `rows` + doc）。
 - [x] `grep -n "endsAt" pkg/tui/overlays.go` 命中 5 处（字段、赋值、抬升、pad、elide 预算）。
-- [x] `grep -n "used=l.mark?2:0" docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` 仍存在（共享 `columnRows` 的 mark 语义不动）。
-- [x] `grep -c "endsAt" docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` = 5，页 18 已把 `endsAt` 传给 `lineRows`。
-- [x] `grep -n "吃进\|填进" docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` **无命中**。
+- [x] `grep -n "used=l.mark?2:0" plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` 仍存在（共享 `columnRows` 的 mark 语义不动）。
+- [x] `grep -c "endsAt" plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` = 5，页 18 已把 `endsAt` 传给 `lineRows`。
+- [x] `grep -n "吃进\|填进" plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` **无命中**。
 - [x] 抽取内嵌 `<script>` 后 `node --check` 退出码 0（一个 `<script>` 块）。
 - [x] `git worktree list` 里那两个复核 worktree 执行前就不存在，未触碰别的会话的 `plan-review-1613339929` / `-2965910376`。
 - [x] `git status --porcelain` 只有 §5 In scope 的 5 个文件（无未跟踪文件）。
@@ -759,7 +759,7 @@ git worktree list
   `plans/375-…md` 与 `plans/README.md`（派工要求 reviewer 维护 backlog）。
 - **Files changed**: `pkg/tui/overlays.go`、`pkg/tui/chat_session_test.go`、
   `pkg/tui/review_filter_test.go`、`pkg/tui/overlays_test.go`、
-  `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`（+141/−40，5 文件，零越界）。
+  `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`（+141/−40，5 文件，零越界）。
 - **Checks run by reviewer**: 定点 21 条用例全绿（含新回归）；`./pkg/tui -count=1` ok
   198.6s；`go vet`、`gofmt` 干净；done-criteria 的 grep 全部符合；原型 `<script>`
   `node --check` 退出码 0；`git status` 仅 5 个 in-scope 文件；渲染层 A/B（见验收记录）

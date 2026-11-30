@@ -36,7 +36,7 @@ owner 2026-10-18 在设计稿上重排了项目空间：面包屑（项目 › �
 
 ## 设计稿（验收依据，实施须 1:1 还原）
 
-- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`）。
+- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`）。
   状态按钮：**项目 · 项目设置**、**项目 · 会话**、**项目 · 定时任务**、**项目 · 新建定时任务**、**项目 · 通道**、**项目 · 编辑通道（弹窗）**、**项目 · 技能**、**项目 · MCP 三层**，以及在项目空间里直接点各标签。
 - 原型代码：`topbar()` 里 `S.page === 'project'` 的分支（面包屑）、`pages.project`（标签与各标签内容）、`cronBlock`、`channelsBlock`、`fmModal` 的 `chanedit`、`radioField`、`tabTools`、`tabNote`；
   CSS `.proj-head`（`padding: 4px 28px 0`，只剩标签行）、`.top .crumb`、`.top .crumb > .t-name`、`.top .meta`。

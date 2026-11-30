@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { ChatPanel } from './panel';
-import { readyFrameFor, renderWebviewHtml, type PanelState } from './panelHtml';
+import { pickDelivery, readyFrameFor, renderWebviewHtml, type PanelState } from './panelHtml';
 import { readAppServerConfig } from './config';
 import { AppServerLink, httpBackend } from './appServer';
 import { workspaceRootOf } from './workspaceRoot';
@@ -21,6 +21,22 @@ let socket: SessionSocket | undefined;
 let linkUp = false;
 
 /**
+ * What this extension hands out once it is active: the three facts an
+ * integration run or another extension can ask the window about itself. It is
+ * read-only — nothing here changes a conversation, it reports the one the chat
+ * page says it is showing — except `openSession`, which is the same call the
+ * Sessions view's pick makes, so a test drives the path the reader drives.
+ */
+export interface ForebrainExtensionApi {
+  /** The conversation the chat page last reported it is showing, '' for none. */
+  activeSession: () => string;
+  /** Whether the chat page is up and listening (it has sent `ready`). */
+  chatReady: () => boolean;
+  /** Hands the chat view a conversation, as a pick in the Sessions view does. */
+  openSession: (sessionId: string) => Promise<void>;
+}
+
+/**
  * The secondary sidebar became a public contribution point in 1.106 (1.105
  * still gated it behind a proposed-API check). Below that the chat view falls
  * back to the activity bar — the same capability key the manifest's `when`
@@ -32,7 +48,7 @@ function supportsSecondarySidebar(): boolean {
   return major > 1 || (major === 1 && minor >= 106);
 }
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+export async function activate(context: vscode.ExtensionContext): Promise<ForebrainExtensionApi> {
   const output = vscode.window.createOutputChannel('Forebrain');
   const log = (line: string) => output.appendLine(`${new Date().toISOString()} ${line}`);
 
@@ -216,10 +232,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const current = socket;
         if (current && current.boundSession !== sessionId) await current.bind(sessionId, 0);
       },
-      openChatSession: async (sessionId) => {
-        if (sessionId) pendingSession.chat = sessionId;
-        focusChat();
-      },
+      openChatSession: openChatSessionInHost,
       reportActiveSession: async (sessionId) => {
         pendingSession.sessions = sessionId;
         void vscode.commands.executeCommand('forebrain.sessionsList.focus');
@@ -329,6 +342,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   };
 
+  /**
+   * A conversation picked for the chat view. A page that is up takes it now
+   * (it never says `ready` twice); one still loading keeps the pick for its own
+   * `ready`. Once the page takes it, it reports the conversation back through
+   * `reportActiveSession`, so a reload lands where the reader was rather than
+   * on a stale pick.
+   */
+  async function openChatSessionInHost(sessionId: string): Promise<void> {
+    focusChat();
+    if (!sessionId) return;
+    const plan = pickDelivery(chatPanel.pageLoaded, sessionId);
+    if (plan.post) chatPanel.post(plan.post);
+    else if (plan.pending) pendingSession.chat = plan.pending;
+  }
+
   const boot = async (): Promise<void> => {
     try {
       if (link) return;
@@ -413,6 +441,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   if (vscode.workspace.getConfiguration('forebrain').get<boolean>('openOnStartup', true)) {
     void focusChat();
   }
+  return {
+    activeSession: () => String(pendingSession.sessions ?? ''),
+    chatReady: () => chatPanel.pageLoaded,
+    openSession: openChatSessionInHost,
+  };
 }
 
 export async function deactivate(): Promise<void> {

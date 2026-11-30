@@ -26,7 +26,7 @@ owner 2026-11-07：「tui 端和 web 端的 UI 和 UX 都要根据最新语义�
 
 ## 原型与视觉基准（2026-11-07 定稿）
 
-- **可交互原型**：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`。18 个场景覆盖本计划的 `/model`、第一页三组、四种登录流程、Offers 多选、Key 选择/创建、自定义全流程、查重、首启与边界；可直接按键操作、切换 120/88/68 列。实施以它的面板内容、字段顺序与文案为准。
+- **可交互原型**：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`。18 个场景覆盖本计划的 `/model`、第一页三组、四种登录流程、Offers 多选、Key 选择/创建、自定义全流程、查重、首启与边界；可直接按键操作、切换 120/88/68 列。实施以它的面板内容、字段顺序与文案为准。
 - **视觉不是新设计**：原型把 `pkg/tui/render.go` 的 `slashPanel.layout`、`panelField`、`panelBuilder` 与 `pkg/tui/panel_columns.go` 的两列布局移植到了浏览器，并用真机 `tmux capture-pane -e` 核对了 SGR。实现时**复用现有 panel/picker，不另造卡片、边框、颜色或图标**。
 - 硬规则（都有真机或源码依据）：accent `38;5;110`（标题加粗），hint/滚动提示 faint，过滤条 `48;5;238`；`❯` 与过滤条 caret 互斥；可选行 `<8` 不显示过滤条，placeholder 固定 `Type to filter`；两列名字列上限 40 且不超行宽 2/5、列间距 2，任一名字超列宽则**整列表堆叠**；多选行首 `●`/`○`；密钥输入 `›` + `•` 掩码、长度 >8 只露末四位；复核页沿用 facts 对齐。
 - **文案只说当前事实**（owner 2026-11-07）：被移除的配置位置、旧写法与「以前 / 不再」式对照一律不出现在界面上，按全新产品设计。API Key 页副标题固定为 `Saved on this machine only.`（与 plan 268 同一处改动）；复核页副标题用 `Check the details, then save.`，不写保存到哪个旧配置文件。

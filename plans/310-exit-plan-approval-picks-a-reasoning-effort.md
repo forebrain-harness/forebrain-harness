@@ -41,8 +41,8 @@ owner 本轮**六条**裁决（编号 1–4、6、7）+ 一条由代码事实推
    - 模型**没有任何可选档位**（`len(Efforts)==0`）→ **跳过第二步**，沿用今天的一步直达（对齐 `pkg/turn/executor.go:914`）。
    - ⚠️ 明确**不采用**计划 299 的「等于行默认就存空、实时跟随」映射（`plans/README.md:67`）。owner 要的是聊天页语义。理由留痕：299 是长期配置项（需要「恢复为跟随」动作），本次是一次性审批决策。
 3. **两端都必须先出原型，且先于一切源码改动**（owner 2026-11-15 追加裁决「tui端和web端都必须先出原型」，覆盖计划 283 时期「Part B 引擎/TUI/网关不受闸门限制」的旧惯例）：
-   - **TUI 原型**：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` —— 该文件是终端 UI 的权威基准，计划 282 明写「这就是目标，逐行对照」（`plans/282...md:37`）。要在它的 `E · 计划审批` 场景组加第二屏。
-   - **Web 原型**：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html` —— 审批卡的 `.xp-pick` 区块，加第二屏。
+   - **TUI 原型**：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` —— 该文件是终端 UI 的权威基准，计划 282 明写「这就是目标，逐行对照」（`plans/282...md:37`）。要在它的 `E · 计划审批` 场景组加第二屏。
+   - **Web 原型**：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html` —— 审批卡的 `.xp-pick` 区块，加第二屏。
    - 两份都改完、都记录哈希、**都经 owner 确认**之后，才允许开始 Step 1。任一未确认即 STOP，整份计划标 `BLOCKED-on-prototype`。
    - 原型即 UI 稿：应用内部不得出现给执行者/评审者看的说明（owner 2026-11-12 硬约束）；说明写进本计划。
    - ⚠️ **TUI 原型还要覆盖 `/model` 第二步**（见下一条裁决），因为它也是 TUI 端的面板。
@@ -238,8 +238,8 @@ const ids = showDefault ? ['', ...known, ...extra] : [...known, ...extra]
 - **TUI 文案全英文**（owner 2026-11-12 裁决；`overlays.go:615/618` 现有问题行即英文）。
 - **Web i18n 成对**：`frontend/src/locales/index.ts:7 const zh = {` / `:2538 const en: Record<keyof typeof zh, string> = {` —— 英文表键集由中文表约束，漏一个 `pnpm typecheck` 直接红。可复用 `chat.effortChipTitle`(`:2112/:4630`)、`chat.effortModelSetting`(`:2113/:4631`)、`chat.effortDefault`(`:2117/:4635`)、`chat.effortNone`…`chat.effortMax`(`:2114-2121/:4632-4639`)。
 - **两端 UI 各自有权威原型**（本计划的硬闸门，见 Step 0）：
-  - **TUI**：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`（**1784 行**；原始基线 SHA-256 `519e7228d99590efd532dc0c311bbe1bccba14acf45d6fc66dafe6f18a8a8228`，advisor 设计稿 SHA-256 `8f169c3e9a90650d43fc3b04f0489ee5fa33a137b79fce148e924703518ec197`，owner 2026-11-16 已确认）。**行号以设计稿为准、可能再漂移，定位优先 grep 符号名**：`/* ---- E. 计划审批（exit_plan_mode） ---- */`（`:1196`）、`GATE_MODELS`（`:1207`，9 个演示模型含 efforts/defaultEffort）、`gateContent`（`:1309`，第一屏单问句 `:1356-1358` + **空一行** + ≥8 filter 条 `:1364-1371`、第二屏单列 + 问句下空一行 `:1345`）、`gateScreen`（`:1448`）、`gateState`（`:1484`，含 `filter/fc/inFilter/filtered` + `effortPicking/effortCursor/effortModel/effortOptions`）、`modelEffortScene`（`:876`，齿轮紧贴 `:880-881`）；scene 名 `exit-plan-effort` / `exit-plan-effort-handoff` / `exit-plan-effort-default` / `exit-plan-filter`（`:1660`）/ `model-effort`（`:893`）/ `model-effort-default`。另有 `/connect` 的强度页可作**视觉**样板（grep `LEVELS` 与 `{id:'effort',kind:'picker'}`）—— ⚠️ 它用的是「`Provider default` 末项」，**语义已被 §0.2 排除，只借视觉、不要照抄选项结构**。计划 282 的 `:37` 明写该原型「这就是目标，逐行对照」。
-  - **Web**：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html`（**852 行**；原始基线 SHA-256 `ca478be73dd40e6a8a525b06883e024f84e48cd9878c0c79ba265b6c87a5779c`，advisor 设计稿 SHA-256 `5e082cb36bc2a89e55315cf1aa9c7b332028eee3cae9e879973fb7fb7f5ed297`，owner 2026-11-16 已确认）。`PlanApprovalDock.vue` 的 scoped CSS 注释逐条引用它；关键锚点（grep 符号）：`.xp-dock` / `.gate-ask` / `.xp-pick` / `.xp-model`、`chooseModel`（`:661`）、`effortScreen`（`:668`，齿轮 `.etag` 在 `.eleft` 内 `:680`）、`.eleft { gap:7px }`（`:300`，齿轮紧贴）。
+  - **TUI**：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`（**1784 行**；原始基线 SHA-256 `519e7228d99590efd532dc0c311bbe1bccba14acf45d6fc66dafe6f18a8a8228`，advisor 设计稿 SHA-256 `8f169c3e9a90650d43fc3b04f0489ee5fa33a137b79fce148e924703518ec197`，owner 2026-11-16 已确认）。**行号以设计稿为准、可能再漂移，定位优先 grep 符号名**：`/* ---- E. 计划审批（exit_plan_mode） ---- */`（`:1196`）、`GATE_MODELS`（`:1207`，9 个演示模型含 efforts/defaultEffort）、`gateContent`（`:1309`，第一屏单问句 `:1356-1358` + **空一行** + ≥8 filter 条 `:1364-1371`、第二屏单列 + 问句下空一行 `:1345`）、`gateScreen`（`:1448`）、`gateState`（`:1484`，含 `filter/fc/inFilter/filtered` + `effortPicking/effortCursor/effortModel/effortOptions`）、`modelEffortScene`（`:876`，齿轮紧贴 `:880-881`）；scene 名 `exit-plan-effort` / `exit-plan-effort-handoff` / `exit-plan-effort-default` / `exit-plan-filter`（`:1660`）/ `model-effort`（`:893`）/ `model-effort-default`。另有 `/connect` 的强度页可作**视觉**样板（grep `LEVELS` 与 `{id:'effort',kind:'picker'}`）—— ⚠️ 它用的是「`Provider default` 末项」，**语义已被 §0.2 排除，只借视觉、不要照抄选项结构**。计划 282 的 `:37` 明写该原型「这就是目标，逐行对照」。
+  - **Web**：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html`（**852 行**；原始基线 SHA-256 `ca478be73dd40e6a8a525b06883e024f84e48cd9878c0c79ba265b6c87a5779c`，advisor 设计稿 SHA-256 `5e082cb36bc2a89e55315cf1aa9c7b332028eee3cae9e879973fb7fb7f5ed297`，owner 2026-11-16 已确认）。`PlanApprovalDock.vue` 的 scoped CSS 注释逐条引用它；关键锚点（grep 符号）：`.xp-dock` / `.gate-ask` / `.xp-pick` / `.xp-model`、`chooseModel`（`:661`）、`effortScreen`（`:668`，齿轮 `.etag` 在 `.eleft` 内 `:680`）、`.eleft { gap:7px }`（`:300`，齿轮紧贴）。
   - 原型目录 `docs/plan/` **被 `.gitignore:76` 忽略**，git 门发现不了改动 → 用 `shasum -a 256` 记录前后哈希作为闸门证据（历史教训：`plans/README.md:140/144`）。
 - **Go 错误文案**：网关既有双语文案用 `llmRefuse`（`pkg/gateway/models_api.go:198-200`），但审批 handler 现有错误都是英文短句（`:4474`、`:4485`、`:4748`），**沿用英文短句**，不要引入新机制。
 - **测试落点**：Go 测试函数名 `TestXxx` 驼峰、与生产文件同名（`pkg/architecture` 的 `TestTestFilesCorrespondToProductionFiles` 要求 `X_test.go` 必须有 `X.go`，**不要新建没有同名生产文件的测试文件**）。前端 vitest 用 `describe/it` 句子式用例名，与 `PlanApprovalDock.test.ts` 现有风格一致。
@@ -305,9 +305,9 @@ return Result{Handled: true, Reply: reply, Picker: &Picker{Command: "model-effor
 | 前端 typecheck | `cd frontend && pnpm typecheck` | exit 0（`vue-tsc --noEmit`） |
 | 前端单文件测试 | `cd frontend && pnpm exec vitest run src/components/chat/PlanApprovalDock.test.ts` | 全部 PASS |
 | 前端构建 | `cd frontend && pnpm run build` | exit 0 |
-| 原型哈希（Step 0） | `shasum -a 256 docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/{tui-prototype,plan-handoff-preview}.html` | 两条输出；改后两值都与 §2.6 基线不同 |
-| TUI 原型脚本语法 | `python3 -c 'import re;print("\n".join(re.findall(r"<script[^>]*>(.*?)</script>", open("docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html").read(), re.S)))' > /tmp/tui-proto-310.js && node --check /tmp/tui-proto-310.js` | exit 0 |
-| Web 原型第二屏结构 | `grep -c 'exit-plan-effort' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html` | ≥ 1 |
+| 原型哈希（Step 0） | `shasum -a 256 plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/{tui-prototype,plan-handoff-preview}.html` | 两条输出；改后两值都与 §2.6 基线不同 |
+| TUI 原型脚本语法 | `python3 -c 'import re;print("\n".join(re.findall(r"<script[^>]*>(.*?)</script>", open("plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html").read(), re.S)))' > /tmp/tui-proto-310.js && node --check /tmp/tui-proto-310.js` | exit 0 |
+| Web 原型第二屏结构 | `grep -c 'exit-plan-effort' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html` | ≥ 1 |
 | e2e 单 spec | `FOREBRAIN_E2E_SPEC="e2e/exit-plan-approval.spec.ts e2e/office-plan-approval.spec.ts" scripts/acceptance/web_e2e.sh` | 全 PASS |
 
 **已知基线噪音（不要当成新回归，也不要放宽）**：
@@ -323,7 +323,7 @@ return Result{Handled: true, Reply: reply, Picker: &Picker{Command: "model-effor
 
 Go：`pkg/turn/model.go`、`pkg/turn/approval.go`、`pkg/turn/models.go`（**共用档位排序 helper** 放这里）、`pkg/turn/executor.go`（**`/model` 第二步**）、`pkg/turn/approval_test.go`、`pkg/turn/model_test.go`、`pkg/turn/models_test.go`、`pkg/gateway/api_extra.go`、`pkg/gateway/api_extra_test.go`、`pkg/state/mode.go`、`pkg/state/mode_test.go`、`pkg/tool/session_tools.go`、`pkg/tool/session_tools_test.go`、`pkg/process/run_executor.go`、`pkg/run/subagent.go`、`pkg/run/subagent_test.go`、`pkg/tui/overlays.go`、`pkg/tui/run.go`（**`runSlashPicker` 的 effort 显示映射**）、`pkg/tui/chat_surface.go`、`pkg/tui/overlays_test.go`、`pkg/tui/chat_session_test.go`、`pkg/tui/commands_test.go`、`pkg/tui/channels.go`（确认行若需显示 effort；**+ `SelectItem.Mark` 字段**，Step 15c 齿轮）、`pkg/tui/render.go`（**`panelLine.mark` 字段**，Step 15c）、`pkg/tui/panel_columns.go`（**`selectableColumns` 变参 + `columnRows` 齿轮分支**，Step 15c）。⚠️ `tabbed_picker.go` / `project_servers.go` 虽也调 `selectableColumns`，但变参兼容、**零改动**（不在 scope）。
 
-**原型（均 gitignored，Step 0 专用，两份都必须改）**：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`、`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html`。
+**原型（均 gitignored，Step 0 专用，两份都必须改）**：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`、`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html`。
 
 Web：`frontend/src/lib/api.ts`、`frontend/src/lib/api.test.ts`、`frontend/src/composables/usePendingActions.ts`、`frontend/src/components/chat/PlanApprovalDock.vue`、`frontend/src/components/chat/PlanApprovalDock.test.ts`、`frontend/src/locales/index.ts`（仅**新增** `chat.exitPlanEffort*` 两键）、`frontend/e2e/exit-plan-approval.spec.ts`。
 
@@ -363,7 +363,7 @@ Web：`frontend/src/lib/api.ts`、`frontend/src/lib/api.test.ts`、`frontend/src
 
 #### Step 0a：改 TUI 原型 `tui-prototype.html`
 
-文件：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`（gitignored，基线哈希见 §2.6）。**两处都要改**：① `/* ---- E. 计划审批（exit_plan_mode） ---- */` 场景组（`:1151` 起）加审批面板第二屏；② `A · /model 选择器` 场景组加**对齐后的第二步强度列表**（§0.4 的裁决也属 TUI 端，必须先出原型）。
+文件：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`（gitignored，基线哈希见 §2.6）。**两处都要改**：① `/* ---- E. 计划审批（exit_plan_mode） ---- */` 场景组（`:1151` 起）加审批面板第二屏；② `A · /model 选择器` 场景组加**对齐后的第二步强度列表**（§0.4 的裁决也属 TUI 端，必须先出原型）。
 
 在 `E` 场景组里加第二屏：
 
@@ -378,16 +378,16 @@ Web：`frontend/src/lib/api.ts`、`frontend/src/lib/api.test.ts`、`frontend/src
 
 **Verify**：
 ```sh
-shasum -a 256 docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html   # 应 == owner 确认的设计稿 8f169c3e9a90650d43fc3b04f0489ee5fa33a137b79fce148e924703518ec197（advisor 已出稿，执行器核对相等即可，不重画；原始基线 519e7228…）
-python3 -c 'import re;print("\n".join(re.findall(r"<script[^>]*>(.*?)</script>", open("docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html").read(), re.S)))' > /tmp/tui-proto-310.js && node --check /tmp/tui-proto-310.js   # exit 0
-grep -c "exit-plan-effort" docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html   # >= 1
-grep -c "model-effort" docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html       # >= 1
+shasum -a 256 plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html   # 应 == owner 确认的设计稿 8f169c3e9a90650d43fc3b04f0489ee5fa33a137b79fce148e924703518ec197（advisor 已出稿，执行器核对相等即可，不重画；原始基线 519e7228…）
+python3 -c 'import re;print("\n".join(re.findall(r"<script[^>]*>(.*?)</script>", open("plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html").read(), re.S)))' > /tmp/tui-proto-310.js && node --check /tmp/tui-proto-310.js   # exit 0
+grep -c "exit-plan-effort" plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html   # >= 1
+grep -c "model-effort" plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html       # >= 1
 ```
 再在浏览器里打开原型，逐条点过：**审批面板**的选评审模型（第一屏单问句 + ≥8 行时的 filter）→ 第二屏 → 改档 → 确认；选交接模型 → 第二屏 → Esc 回模型列表 → 再 Esc 回 verdict；选无档位模型 → 直接提交；**`/model`** 的选模型 → 第二步列表（含紧贴档位名的齿轮 `⚙` 标记 + 首项 `Default` 两种行）→ 选中即生效。把四条路径的截图或逐帧描述写进报告。
 
 #### Step 0b：改 Web 原型 `plan-handoff-preview.html`
 
-文件：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html`（gitignored，基线哈希见 §2.6）。在 `.xp-pick` 区块加**第二屏**（锚点：CSS `.xp-pick` `:283`、`.xp-model` `:286`、`.xp-dock` `:200`、`.gate-ask` `:244`；对应 HTML 用法在 `:418 class="xp-dock"`、`:434 class="gate-ask"`）：
+文件：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html`（gitignored，基线哈希见 §2.6）。在 `.xp-pick` 区块加**第二屏**（锚点：CSS `.xp-pick` `:283`、`.xp-model` `:286`、`.xp-dock` `:200`、`.gate-ask` `:244`；对应 HTML 用法在 `:418 class="xp-dock"`、`:434 class="gate-ask"`）：
 
 - 标题**点名具体模型**「{model} 用哪档思考强度？」/「Which reasoning effort should {model} use?」（`{model}` 插值当前选中模型名，与 TUI 第二屏问句对齐，owner 反馈 D）+「返回选模型」入口；
 - 档位按钮沿用 `.xp-model` 视觉，**按中文界面画档位名**（「默认 / 关闭思考 / 极低 / 低 / 中 / 高 / 最高 / 极致」，等于行默认的项在档位名**紧右侧**标齿轮图标，tooltip / aria「模型设置」，裁决 7）；行未配 `default_effort` 时首项「默认」。在原型内部以 `lang` 切换或注释给出**英文界面对应文案**（`Default / Off / Minimal / Low / Medium / High / xHigh / Max`，齿轮 tooltip「Model setting」），供 owner 一并确认；实现侧一律走 `effortLevelLabel()` + `chat.effort*` 键，**不得硬编码任一语言**（§0.6）；
@@ -396,8 +396,8 @@ grep -c "model-effort" docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.h
 
 **Verify**：
 ```sh
-shasum -a 256 docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html   # 应 == owner 确认的设计稿 5e082cb36bc2a89e55315cf1aa9c7b332028eee3cae9e879973fb7fb7f5ed297（advisor 已出稿，执行器核对相等即可，不重画；原始基线 ca478be7…）
-grep -c 'exit-plan-effort' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html   # >= 1
+shasum -a 256 plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html   # 应 == owner 确认的设计稿 5e082cb36bc2a89e55315cf1aa9c7b332028eee3cae9e879973fb7fb7f5ed297（advisor 已出稿，执行器核对相等即可，不重画；原始基线 ca478be7…）
+grep -c 'exit-plan-effort' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html   # >= 1
 ```
 浏览器打开逐条点过三条路径（同 Step 0a），写进报告。
 

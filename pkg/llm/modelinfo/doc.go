@@ -2,7 +2,7 @@
 // configured model offers, from the source that owns that model: the ChatGPT
 // subscription's backend for its own rows, Volcengine Ark's plan data plane for
 // its own, and models.dev for everything else (owner 2026-11-07, see
-// docs/plan/SUBSCRIPTION_EFFORT_SOURCES.md).
+// plans/SUBSCRIPTION_EFFORT_SOURCES.md).
 //
 // It is a leaf of the llm layer: it imports the provider packages it calls and
 // never pkg/config, because a configured row lives above it. pkg/process

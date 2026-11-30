@@ -22,7 +22,7 @@
 
 ## 0. 高保真可交互原型（owner 已确认，2026-11-16）
 
-用户要求先出原型稿。原型已按参考稿 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` 的终端配色、半屏面板、两列布局与键盘操作独立制作；参考原稿本身在 2026-11-17 审计中按 owner 要求修正了两处语义（`xhigh` 标签由 `Highest` 统一为 `xHigh`、`/connect` 选项结构注释同步），**修正后哈希为 `aef1aa8cac4e86fd258706d56acb4b8b8c3507bf575356ddae4106bd51ac63b0`**，`plans/311-connect-prototype.html` 本身未再改动。
+用户要求先出原型稿。原型已按参考稿 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` 的终端配色、半屏面板、两列布局与键盘操作独立制作；参考原稿本身在 2026-11-17 审计中按 owner 要求修正了两处语义（`xhigh` 标签由 `Highest` 统一为 `xHigh`、`/connect` 选项结构注释同步），**修正后哈希为 `aef1aa8cac4e86fd258706d56acb4b8b8c3507bf575356ddae4106bd51ac63b0`**，`plans/311-connect-prototype.html` 本身未再改动。
 
 - **原型文件**: `plans/311-connect-prototype.html`（单文件、零依赖、零网络；SHA-256 `7325ab5ef666d263062930c38a0a69eb89555688705f64ea8a6f2d602c66d7d7`）。直接用浏览器打开即可，或 `python3 -m http.server --directory plans` 后访问。
 - **性质**: 纯前端模拟。登录、模型发现、Provision/Execute、Test connection 全部是页内定时器与内存 Map；不写真实数据库、不调用任何提供商、不保存密钥（输入框仅演示，观察器与模拟表不含 key）。切换左侧场景会重置模拟数据。

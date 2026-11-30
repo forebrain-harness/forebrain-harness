@@ -3,7 +3,7 @@
 > **执行者须知**：按步骤顺序执行，每步跑验证命令并确认预期结果后再进下一步。触发
 > "STOP conditions" 时停下报告，不要即兴发挥。**不要更新 `plans/README.md`**（评审方维护索引）。
 > **禁止提交代码**（owner 手动提交）：不建分支、不 commit、不 push、不 stash；改动留在工作区。
-> **界面 1:1 还原设计稿** `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`：在"本轮新增"里点"附件 · 保存到"和"粘贴截图"；对应原型函数 `attachModal()`、`attDirs()`、`newDirSheet()`，CSS 前缀 `.att-`。
+> **界面 1:1 还原设计稿** `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`：在"本轮新增"里点"附件 · 保存到"和"粘贴截图"；对应原型函数 `attachModal()`、`attDirs()`、`newDirSheet()`，CSS 前缀 `.att-`。
 >
 > **Drift check（先跑）**：
 > - 025、029 已完成：`grep -n "func (s \*ProjectStore) FindOrCreateByRoot" pkg/state/project_store.go` 有 1 行；`grep -n "project_required" pkg/gateway/api_extra.go` 有结果。

@@ -3,7 +3,7 @@
 > **执行者须知**：按步骤顺序执行，每步跑验证命令并确认预期结果后再进下一步。触发 "STOP conditions" 时停下报告。
 > **不要更新 `plans/README.md`**。**提交**：按 owner 当次派发指令（worktree 必须基于 dev HEAD）；没有指令时不 commit、不 push。
 >
-> **原型是唯一标准**：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，用浏览器直接打开，右侧「迭代入口」：
+> **原型是唯一标准**：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，用浏览器直接打开，右侧「迭代入口」：
 > 「对话 · 全部消息卡（工具 / 思考 / 子代理）」「对话 · shell 命令卡（定稿）」「子代理 · 实时（右侧抽屉）」「技能工坊」各入口；
 > 页面顶部「2026-10-25 消息卡重设计（定稿：方案 C）」一节是逐条说明。**1:1 还原**（owner 规则：现有界面与稿不一致也要改）。
 > 尺寸、颜色、间距一律从原型 CSS 抄（下文给出选择器名），不要凭感觉。

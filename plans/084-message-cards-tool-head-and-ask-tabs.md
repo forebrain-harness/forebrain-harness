@@ -12,7 +12,7 @@
   `SubagentConversation.vue` 的 `blockVisibleIn` 过滤；`ChatView.test.ts` 的
   「默认画清单、简洁不画」用例钉住它。清单的进度与记录仍在工作台「待办」卡与终端。
 - 优先级 **P1**，工作量 **L**，风险 **MED**
-- 依据：owner 2026-10-20 已审批的原型 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`：
+- 依据：owner 2026-10-20 已审批的原型 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`：
   「对话 · 全部消息卡（工具 / 思考 / 子代理）」（`#ij-cards`）、「对话 · 简洁模式（只看回答）」
   （`#ij-cardsbrief`）、「对话 · 提问卡（全部表单类型）」（`#ij-asks`）、「子代理 · 视图模式下拉」
   （`#ij-subview`）。

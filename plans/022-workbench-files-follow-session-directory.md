@@ -69,7 +69,7 @@ owner 2026-10-11 定的项目模型（`docs/plan/SESSION_BIRTH_DIR_CONTINUATION_
 - 相关测试；`pkg/gateway/dist`。
 
 **Out of scope**：
-- 工作台改版（"工作目录 / 变更文件"标签、树上的编辑删除，见 web 计划 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/017-*`）；
+- 工作台改版（"工作目录 / 变更文件"标签、树上的编辑删除，见 web 计划 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/017-*`）；
 - 工具实际在哪执行（026/027）；
 - TUI（它的 `@` 根就是进程目录 = 项目根）；
 - `.versions/` 在树上隐藏（技能版本计划处理）。

@@ -82,7 +82,7 @@ owner 同意的设计（原型 v60）：
 
 ## 设计稿（验收依据，实施须 1:1 还原）
 
-- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，v66）。
+- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，v66）。
 - 状态按钮：**子代理 · 实时（右侧抽屉）**、**子代理 · 回放**、**子代理 · 打开其他子代理**、**子代理 · @ 引用文件**、**子代理 · 加号菜单**、**子代理 · 模型与上下文**、**子代理 · 上下文快满**、**工作台 · 概览**（运行中代理可点）、**子代理**（菜单栏页）。
 - 原型代码（在文件里搜函数名）：
   - `saCallCard` / `saRow`：对话里的卡片，打开的行 `aria-current="true"`；

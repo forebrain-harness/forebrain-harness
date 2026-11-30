@@ -17,7 +17,7 @@
 > `docs/plan/` 与 `plans/` 被 `.gitignore:76` / `:77` 忽略且原型 HTML 未被跟踪，git 看不到它们；另跑：
 >
 > ```sh
-> shasum -a 256 docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html
+> shasum -a 256 plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html
 > ```
 >
 > 开工前预期（`427624e1` 时的实测值）：`038700b3cded4bcda6cb44d87f5a918e04252ef2152ba4e0364d15c26c52ac84`（tui-prototype）、`ca478be73dd40e6a8a525b06883e024f84e48cd9878c0c79ba265b6c87a5779c`（plan-handoff-preview）、`a1bb5dac2faa91d9e8f026ac2c24083d6ce89f69a61bac57ffc50db18ef84203`（llm-models-preview）。三个哈希不符即 STOP 报告；B9 改完 `tui-prototype.html` 后它的哈希**应当**变化，用 B9 自己的验证门核对。
@@ -47,7 +47,7 @@
   5. 开关**默认关**；升级时已有模型一律迁移为关。
   6. 用户亲自选的不受开关限制：审批里「交给其他模型执行」挑的模型（引擎只为这次交接放行它）、计划评审选的模型、子代理设置页按类型指定的模型。开关**只管**主代理派发时通过 `model` 参数**自己挑**模型。
   7. TUI 在选完模型之后**单独一页**问（单选，默认 No）；订阅登录一次勾多个模型时用**多选页**（默认都不勾）；确认页多一行显示结果。owner 已在提问预览里认可该页面形态（见「目标形态」）。
-  8. 网页模型页的开关先改原型 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html`（已改，见 Part A2），确认后实施。
+  8. 网页模型页的开关先改原型 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html`（已改，见 Part A2），确认后实施。
 - 再追加（同日）：「provider/model 可能存在重复的多个模型，另外，需要新增一个 list usable models 内置工具暴露给 llm，而不是把可用的模型列表写进 model 参数的 description 里」；「这个内置工具必须实时查询数据库返回结果」。拍板：
   9. `model` 参数**只认配置行 id**（同一 provider/model 可以有多行，名字不是身份）；参数说明是固定文字，不列模型。
   10. 新增内置工具 **`list_usable_models`**：每次调用都**实时查 `fb_llm_models`**，返回主代理现在可以拿来派子代理的模型。**行 id 是主键，单凭它就唯一确定一行**，引擎只认 id；结果里另给端点，只是为了让模型看懂同名的几行差在哪（id 形如 `llm_…`，本身不带含义），好挑对。
@@ -506,8 +506,8 @@ Re-review the revised plan. First take each problem you reported last time and s
 
 ### 原型与规范文档
 
-- 网页原型（本计划 Part A）：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html`。
-- TUI 原型：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` 的「计划审批（exit_plan_mode）的语义」说明（约 :129-136）和 E 场景 `gateOptions`（约 :1275-1281），写着「第 4 行永远追加在最后」——已被本次裁决推翻，Step B9 同步。
+- 网页原型（本计划 Part A）：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html`。
+- TUI 原型：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` 的「计划审批（exit_plan_mode）的语义」说明（约 :129-136）和 E 场景 `gateOptions`（约 :1275-1281），写着「第 4 行永远追加在最后」——已被本次裁决推翻，Step B9 同步。
 
 ### 仓库约定
 
@@ -550,7 +550,7 @@ Re-review the revised plan. First take each problem you reported last time and s
 - `pkg/tui/overlays.go`、`pkg/tui/channels.go`、`pkg/tui/chat_surface.go`（及 `overlays_test.go`、`chat_session_test.go`）
 - `pkg/gateway/api_extra.go`、`pkg/gateway/approval.go`（及测试）
 - `frontend/src/components/chat/PlanApprovalDock.vue`（及 `.test.ts`）、`frontend/src/composables/usePendingActions.ts`、`frontend/src/composables/useChatStream.ts`（及 `.test.ts`，只为续聊评审卡的绑定）、`frontend/src/lib/api.ts`、`frontend/src/locales/index.ts`、`frontend/e2e/exit-plan-approval.spec.ts`、`frontend/e2e/office-plan-approval.spec.ts`
-- `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`（只改 exit_plan_mode 说明与 E 场景选项，以及 `/connect` 说明里加授权页一句）、`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html`（只在 owner 要求修改原型时）、`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html`（只在 owner 要求修改原型时）
+- `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`（只改 exit_plan_mode 说明与 E 场景选项，以及 `/connect` 说明里加授权页一句）、`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html`（只在 owner 要求修改原型时）、`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html`（只在 owner 要求修改原型时）
 - `plans/README.md`（状态行）
 
 **Out of scope（不要碰）**：
@@ -572,12 +572,12 @@ Re-review the revised plan. First take each problem you reported last time and s
 
 ### Part A — 网页原型（闸门，**owner 2026-11-10 已确认**）
 
-**A1.** 原型 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html` 已由规划方建好（可交互：等你决定 → 挑执行模型 → 已交接；「再评审」→ 评审中；另有办公静态示例与终端对照）。页顶「请你确认」三条：① 网页按钮顺序跟终端一致；② 挑执行模型时那行灰字「在新的 worktree 里实施，不动当前分支」留不留；③「再评审」按钮写模型全名，过长截断、悬停看全名。
+**A1.** 原型 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html` 已由规划方建好（可交互：等你决定 → 挑执行模型 → 已交接；「再评审」→ 评审中；另有办公静态示例与终端对照）。页顶「请你确认」三条：① 网页按钮顺序跟终端一致；② 挑执行模型时那行灰字「在新的 worktree 里实施，不动当前分支」留不留；③「再评审」按钮写模型全名，过长截断、悬停看全名。
 **owner 2026-11-10 确认，三条按原型定**：① 网页按钮顺序跟终端一致（同意类 → 继续规划 → 评审类）；② 交接选择器保留灰字「在新的 worktree 里实施，不动当前分支」；③「再评审」按钮写模型全名，过长截断、悬停看全名。
-**验证**：`grep -c 'data-act="handoff"' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html` ≥ 1；`grep -c '在新的 worktree 里实施，不动当前分支' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html` ≥ 1；`grep -c 'title="请 zhipuai/glm-5.3 再评审"' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html` ≥ 1（三条确认点的原型痕迹）。
+**验证**：`grep -c 'data-act="handoff"' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html` ≥ 1；`grep -c '在新的 worktree 里实施，不动当前分支' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html` ≥ 1；`grep -c 'title="请 zhipuai/glm-5.3 再评审"' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html` ≥ 1（三条确认点的原型痕迹）。
 
-**A2.** 模型页原型 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html` 已加授权开关（抽屉主区开关、订阅行抽屉、订阅第 3 步第二个复选、表格服务商行末尾「子代理可用」）。页内「本次新增」一栏三条：① 开关放主区而不是高级配置；② 表格用文字标记而不是新增一列；③ 订阅第 3 步用第二个复选。**owner 2026-11-10 确认，三条按原型定**（开关在主区、表格服务商行末尾文字标记、订阅第 3 步第二个复选）；原型中开关与标签首行对齐、无虚线标记。
-**验证**：`grep -c 'sw-first' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html` ≥ 1；`grep -c 'data-act="sw-sub"' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html` ≥ 1；`grep -c '子代理可用' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html` ≥ 1。
+**A2.** 模型页原型 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html` 已加授权开关（抽屉主区开关、订阅行抽屉、订阅第 3 步第二个复选、表格服务商行末尾「子代理可用」）。页内「本次新增」一栏三条：① 开关放主区而不是高级配置；② 表格用文字标记而不是新增一列；③ 订阅第 3 步用第二个复选。**owner 2026-11-10 确认，三条按原型定**（开关在主区、表格服务商行末尾文字标记、订阅第 3 步第二个复选）；原型中开关与标签首行对齐、无虚线标记。
+**验证**：`grep -c 'sw-first' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html` ≥ 1；`grep -c 'data-act="sw-sub"' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html` ≥ 1；`grep -c '子代理可用' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html` ≥ 1。
 
 ### Part B — 引擎、TUI、网关
 
@@ -746,17 +746,17 @@ Re-review the revised plan. First take each problem you reported last time and s
 
 （另加一句：`/connect` 说明里写上新的授权页——选完模型后单独一页、默认 No，订阅流程用多选。）
 
-`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`（被 `.gitignore:76` 忽略、未被跟踪，**任何 git 命令都看不到它的改动**）：
+`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`（被 `.gitignore:76` 忽略、未被跟踪，**任何 git 命令都看不到它的改动**）：
 - 「计划审批（exit_plan_mode）的语义」说明里删掉「位置固定，第 4 行永远追加在最后」，改为「同意类在前 → No → 评审类；交接行只在 git 仓库且有其他模型时出现；再评审行只在有上一次评审模型时出现」，并加一条交接语义（一句话：主代理用选中模型派执行子代理在 `.worktrees/` 下实施、自己验收、不碰你的分支）。
 - E 场景 `gateOptions(st)` 改成六行版本（在 `st` 上加 `handOff: true`、`previous: 'zhipuai/glm-5.3'` 两个演示状态），选择器在交接用途时问题行与提示用新文案。
-- **旧语义在该文件里不止两处**：基线 `grep -c '第 4 行\|追加在最后（不是插入）\|位置固定' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` = `13`（约 :130-134 的说明、:1271-1272 的注释、:1348/:1368 的场景提示、:1403-1404/:1412/:1415-1416 的说明文字）。全部按新规则改写或删掉，不要留下「第 4 行永远追加在最后」这类与 owner 裁决相反的表述。`/connect` 说明里再加一句：选完模型后单独一页问子代理授权、默认 No，订阅流程用多选。
+- **旧语义在该文件里不止两处**：基线 `grep -c '第 4 行\|追加在最后（不是插入）\|位置固定' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` = `13`（约 :130-134 的说明、:1271-1272 的注释、:1348/:1368 的场景提示、:1403-1404/:1412/:1415-1416 的说明文字）。全部按新规则改写或删掉，不要留下「第 4 行永远追加在最后」这类与 owner 裁决相反的表述。`/connect` 说明里再加一句：选完模型后单独一页问子代理授权、默认 No，订阅流程用多选。
 
 **验证**（原型是纯静态 HTML，用内容 grep + 哈希，不用 git）：
 ```
-grep -c '第 4 行永远追加在最后\|追加在最后（不是插入）\|位置固定' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html   # 期望 0
-grep -c '同意类在前 → No → 评审类' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html                          # 期望 >= 1
-grep -c 'Yes, hand off to another model' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html                     # 期望 >= 1
-shasum -a 256 docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html                                                 # 期望 != 038700b3cded4bcda6cb44d87f5a918e04252ef2152ba4e0364d15c26c52ac84
+grep -c '第 4 行永远追加在最后\|追加在最后（不是插入）\|位置固定' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html   # 期望 0
+grep -c '同意类在前 → No → 评审类' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html                          # 期望 >= 1
+grep -c 'Yes, hand off to another model' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html                     # 期望 >= 1
+shasum -a 256 plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html                                                 # 期望 != 038700b3cded4bcda6cb44d87f5a918e04252ef2152ba4e0364d15c26c52ac84
 ```
 浏览器打开该文件，E 场景应可见六行、按 `3` 回车出现 `Which model should carry out this plan?`（执行者可用 playwright 截图核对，截图放执行报告）。
 
@@ -908,7 +908,7 @@ E3 的两行同名模型场景再加一步：让第一行（64000）被 fake pro
 #### Step C4：网页模型页授权开关（原型已确认）
 
 - `api.ts` 模型行类型加 `subagentAllowed?: boolean`，写入体加同名可选字段（发送为 `subagent_allowed`），订阅写入的 offer 加 `subagentAllowed`。
-- `ModelFormDrawer.vue`：主区「模型名称」下方一行 switch（用 `frontend/src/components/common/SwitchComponent.vue` 的 `SwitchComponent`，即 `@repo/shadcn-vue/components/ui/switch` 的封装，仓库内 `ModelCapsFields.vue:176` 已有同一用法；**不是**虚构的 `frontend/src/components/ui/` 路径；标签「主代理可用它派子代理」，提示「关闭时，只有你亲自选择才会用它」；英文 `Agent may use it for subagents` / `Off: used only when you pick it`），订阅行抽屉同样有；**开关与标签那一行垂直对齐（中线一致），不与「标签 + 提示」两行整体居中**（原型 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html:119-121` 的 `.row.sw-first`、:989 的 `subRowHTML`）；初始 = 行的值，新建 = 关；值与初始相同时不发该字段。
+- `ModelFormDrawer.vue`：主区「模型名称」下方一行 switch（用 `frontend/src/components/common/SwitchComponent.vue` 的 `SwitchComponent`，即 `@repo/shadcn-vue/components/ui/switch` 的封装，仓库内 `ModelCapsFields.vue:176` 已有同一用法；**不是**虚构的 `frontend/src/components/ui/` 路径；标签「主代理可用它派子代理」，提示「关闭时，只有你亲自选择才会用它」；英文 `Agent may use it for subagents` / `Off: used only when you pick it`），订阅行抽屉同样有；**开关与标签那一行垂直对齐（中线一致），不与「标签 + 提示」两行整体居中**（原型 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html:119-121` 的 `.row.sw-first`、:989 的 `subRowHTML`）；初始 = 行的值，新建 = 关；值与初始相同时不发该字段。
 - `ModelsTable.vue`：打开了的行在服务商那一行末尾加「 · 子代理可用」（品牌色文字，英文 `subagents`）。
 - `SubscriptionLoginModal.vue` / `OfferPicker.vue`：第 3 步每行末尾第二个复选「子代理可用」，该行未勾选时禁用并清掉；写入时随 offer 发出。
 - 测试：`ModelFormDrawer.test.ts`（开关初值、切换后保存体含 `subagent_allowed`、未改时不含）、`SubscriptionLoginModal.test.ts`（第二个复选的禁用与发送）。按原型 1:1 截图对照。
@@ -955,7 +955,7 @@ E3 的两行同名模型场景再加一步：让第一行（64000）被 fake pro
 - [ ] `grep -n "subagent_allowed" pkg/state/schema.sql pkg/state/schema_mysql.sql pkg/state/schema_postgres.sql` 三个文件都有命中；`grep -n "version: *34" pkg/state/schema_migrations.go` 有命中；`git diff HEAD -- pkg/architecture/testdata/sqlite_sql_snapshot.json` 非空且 `TestSQLiteStatementsUnchanged` 已通过（B0 第 5 条再生的金样在改动里）
 - [ ] 用 v33 的旧库（测试夹具）启动后迁到 v34，所有模型 `subagent_allowed=0`；`configSnapshotFingerprint` 在翻转该列前后不同
 - [ ] `grep -n '"list_usable_models"' pkg/run/subagent.go pkg/tool/header_parts.go` 都有命中；`grep -n 'Listed usable models' ai-elements-vue/packages/elements/src/tool/headerWords.ts pkg/tool/testdata/header_actions.json pkg/tool/header_parts.go` 三处都有命中；`UPDATE_HEADER_ACTIONS=1` 再生后不带环境变量重跑 `TestHeaderActionsGolden` 通过
-- [ ] `grep -n '第 4 行永远追加在最后\|追加在最后（不是插入）\|位置固定' docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` 无输出（基线为 13 处命中；B9 全部改完）
+- [ ] `grep -n '第 4 行永远追加在最后\|追加在最后（不是插入）\|位置固定' plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` 无输出（基线为 13 处命中；B9 全部改完）
 - [ ] `grep -n 'model %q (provider/model) is not one you may pick for subagents\|no configured model has id' pkg/run/subagent.go` 两条都有命中（参数说明不列模型名的**正向**判据：`grep -c 'description=Optional id of a model from list_usable_models' pkg/run/subagent.go` = `3`，即三个输入结构各一条固定文字）；基线 `Only these are allowed` 全仓零命中，「无输出」是恒真空门，已删除。
 - [ ] `grep -n 'if _, exists := out\[key\]; exists' pkg/process/config_db.go` 无输出（能力表不再按 provider/model 去重）
 - [ ] Step E3 两种状态的数值证据齐全；Step F3 两行实测窗口互不影响的数值证据齐全
@@ -967,7 +967,7 @@ E3 的两行同名模型场景再加一步：让第一行（64000）被 fake pro
 - [ ] `git status --porcelain -- $SCOPE`（Drift check 的 `SCOPE` 变量）只有 In scope 里列出的文件；`shasum -a 256` 的三个原型哈希与开工前记录一致（除 B9 改过的 `tui-prototype.html`）；`git log 427624e1..HEAD --oneline` 无输出（无任何提交）。**注意**：`plans/` 与 `docs/plan/` 被 gitignore，`git status` 与 `git diff` 都看不到它们，不能用 `git status` 干净来推断原型/README 没改过。
 - [ ] `grep -nF '| [283-plan-approval-hand-off-and-review-again](283-plan-approval-hand-off-and-review-again.md)' plans/README.md` 有命中且状态列已更新（Part B / Part C 的进度写在同一行的状态单元格里；索引表只有一行，没有第二处可写）。
 
-**逐字定稿核查**（不是勾选项，是执行者的硬约束）：本计划里所有模型可见文本（交接合同全文、`model` 参数说明、`list_usable_models` 说明、再评审消息、三种派发错误文案、卡片动作词与正文后缀、计划模式提示第 5 条、TUI 确认行/授权页、网页 i18n 四条）都已在正文给出固定文字；执行者不得自行设计措辞。网页六个按钮的中文标签以确认后的原型 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html:546-551`（编码）与 `:456-461`（办公）为准，逐字为：批准并清空上下文（已用 N%）/ 批准 / 交给其他模型执行 / 继续规划 / 请其他模型评审 / 请 {provider/model} 再评审；办公：按计划执行 / 交给其他模型执行 / 修改计划 / 只要计划，先不执行 / 请其他模型评审 / 请 {provider/model} 再评审。
+**逐字定稿核查**（不是勾选项，是执行者的硬约束）：本计划里所有模型可见文本（交接合同全文、`model` 参数说明、`list_usable_models` 说明、再评审消息、三种派发错误文案、卡片动作词与正文后缀、计划模式提示第 5 条、TUI 确认行/授权页、网页 i18n 四条）都已在正文给出固定文字；执行者不得自行设计措辞。网页六个按钮的中文标签以确认后的原型 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/plan-handoff-preview.html:546-551`（编码）与 `:456-461`（办公）为准，逐字为：批准并清空上下文（已用 N%）/ 批准 / 交给其他模型执行 / 继续规划 / 请其他模型评审 / 请 {provider/model} 再评审；办公：按计划执行 / 交给其他模型执行 / 修改计划 / 只要计划，先不执行 / 请其他模型评审 / 请 {provider/model} 再评审。
 
 ## STOP 条件
 
@@ -990,7 +990,7 @@ E3 的两行同名模型场景再加一步：让第一行（64000）被 fake pro
 - `Provision` 返回的行 id 与 `chosen` 不是一一按序对应。
 - 现有「订阅行只能改高级配置」的判定无法在不改动身份/Key 规则的前提下放行授权列。
 - 方言覆盖测试要求新增本计划范围外的文件；或 B0 的 `TestSQLiteStatementsUnchanged` / `TestStatementsHaveDialectArms` 在按 B0 第 5 条再生快照并写好三臂 `dbx.SQL` 之后仍失败。
-- 原型文件（`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/*.html`）开工前的 `shasum -a 256` 与 Drift check 记录的基线值不符（说明原型被并行改动），或 Part A 的三条确认痕迹 grep 不到却要开始 Part C。
+- 原型文件（`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/*.html`）开工前的 `shasum -a 256` 与 Drift check 记录的基线值不符（说明原型被并行改动），或 Part A 的三条确认痕迹 grep 不到却要开始 Part C。
 - 同一步验证修过一次仍失败。
 
 ## 非功能要求

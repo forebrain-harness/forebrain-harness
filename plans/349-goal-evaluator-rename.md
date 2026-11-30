@@ -257,7 +257,7 @@ the worktree (Step 8 copies both files in from the main worktree) and handed
 back: the reviewer installs it in the main worktree and records the new
 sha256 — an executor never writes the main worktree's `plans/`.
 
-`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`
+`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`
 (the owner's own prototype, gitignored, already divergent from the tracked
 copy) was **out of scope** here — the owner syncs it by hand. **Synced
 2026-11-22 at the owner's instruction**: backed up as
@@ -645,7 +645,7 @@ Stop and report (do not improvise) if:
 - **The id is `goal-evaluator`** and must stay: it is what `agentType` carries,
   what `subagentKey` compares, and what the frontend constant compares. The
   Go/frontend identifier names were the only stale part.
-- **Owner's own prototype** (`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`,
+- **Owner's own prototype** (`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`,
   gitignored): synced 2026-11-22 to the tracked copy byte-for-byte, with the
   pre-sync file kept as `…html.bak-20261122T100415`. Future edits belong in
   `frontend/src/lib/testdata/config-db-settings-preview.html` first and are

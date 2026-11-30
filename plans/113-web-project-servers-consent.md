@@ -3,7 +3,7 @@
 > **执行者须知**：按步骤顺序执行，每步跑验证命令并确认预期结果后再进下一步。触发
 > "STOP conditions" 时停下报告，不要即兴发挥。**不要更新 `plans/README.md`**（评审方维护索引）。
 > **禁止提交代码**（owner 手动提交）：不 commit、不 push、不开 PR、不建分支、不用 worktree，改动直接留在 dev 工作区。
-> `frontend/src/lib/api.ts`、`frontend/src/locales/index.ts`、`pkg/gateway/api_extra.go`、`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`
+> `frontend/src/lib/api.ts`、`frontend/src/locales/index.ts`、`pkg/gateway/api_extra.go`、`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`
 > **已有 owner 未提交的改动**：只加本计划要的内容，不回滚、不重排、不格式化别的部分。
 >
 > **owner 2026-10-24 裁决：不做原型，直接开发落地。** Part A 不执行，不改 `app-preview.html`；Part A 各步骤对界面（布局、状态、文案）的描述就是实现规格，
@@ -61,7 +61,7 @@ owner 2026-10-23 把项目服务确认改成「一屏一次确认、不逐条问
 - API：`frontend/src/lib/api.ts:3316`（`projectMcpConsent`）、`:3350`（`projectLspConsent`）；注意 `postJson` 会把**对象键**蛇形化，按名字作键的对象要改成数组传（现有注释已说明）。
 - 文案：`frontend/src/locales/index.ts` 的 `chat.projectMcpConsent*`（中 `:1143-1147`、英 `:2938-2942`）。
 - 项目页：`frontend/src/components/project/ProjectMcp.vue`（表格在 `components/mcp/McpServersTable.vue`）、`frontend/src/components/project/ProjectLsp.vue`。
-- 设计稿：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（状态列表在约 `:4284` 的数组里，`mcpproj` = 项目 · MCP 三层，`mcpdecline` = 已拒绝可撤回；
+- 设计稿：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（状态列表在约 `:4284` 的数组里，`mcpproj` = 项目 · MCP 三层，`mcpdecline` = 已拒绝可撤回；
   说明文字在约 `:1383`、`:2937`）。原型外框固定白/浅色背景。
 
 **网页约定（必须遵守）**：新建/编辑表单用弹窗；文案简洁、能用标签表达就不写句子、**不新增解释性句子**；状态用图标；所有表格分页。

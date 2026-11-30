@@ -48,7 +48,7 @@
 
 ## 设计稿（验收依据，实施须 1:1 还原）
 
-- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，v57）。
+- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，v57）。
 - 状态按钮：**项目 · MCP**、**项目 · MCP 已拒绝可撤回**（`mcpdecline`）、**设置 · MCP**、**子代理**。
 - 原型代码（在文件里搜函数名）：
   - `mcpState`：`declined` → `['gray', '已拒绝', '']`。

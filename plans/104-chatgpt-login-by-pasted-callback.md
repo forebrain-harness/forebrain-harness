@@ -5,7 +5,7 @@
 > **禁止提交代码**（owner 手动提交）：不 commit、不 push、不开 PR、不建分支、不用 worktree，
 > 改动直接留在 dev 工作区。
 >
-> **本计划有一道 owner 闸门**：Web 界面的任何改动都要先在设计稿 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`
+> **本计划有一道 owner 闸门**：Web 界面的任何改动都要先在设计稿 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`
 > 上做出原型、**经 owner 确认**之后才能写前端（owner 规则）。所以本计划分两段——**Part A（引擎 + 网关，无界面）**可以直接做；
 > **Part B Step B1 产出原型后必须停下**，等 owner 确认，B2 之后才能做。Part A 的验收（见 Done criteria A）不依赖界面。
 >
@@ -111,7 +111,7 @@ func listenLoopback() (net.Listener, string, error) {
 `t('providers.connectChatGPTLocal')`（"需要在这台运行 gateway 的电脑上完成授权。"）；`beginConnectLogin`/`pollConnect`/`pollConnectOnce` 轮询状态；
 `frontend/src/lib/api.ts` 有 `startProviderLogin` / `providerLoginStatus` / `cancelProviderLogin`（约 `:3553-3584`）。
 
-**设计稿**（`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，owner 在工作区里有未提交改动，不要回滚）：
+**设计稿**（`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，owner 在工作区里有未提交改动，不要回滚）：
 `provLoginModal(k)`（约 `:5280`）里 `k === 'provchatgpt'` 分支是 ChatGPT 授权页；文字"需要在这台运行 gateway 的电脑上完成授权"在 `:5295`；
 另有两处文字同义：`:1271` 的 `<li>`（"…已知限制：不做远程中继…"）与 `:2909` 的 `providers` 说明最后一句（"ChatGPT 的授权页要在这台运行 gateway 的电脑上打开"）。
 
@@ -137,7 +137,7 @@ func listenLoopback() (net.Listener, string, error) {
 - `pkg/architecture/testdata/graph.json`（只允许 `scripts/package-graph.sh` 重新生成）
 
 **In scope**（Part B，原型确认之后）：
-- `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（B1）
+- `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（B1）
 - `frontend/src/views/ProvidersView.vue`、`frontend/src/views/ProvidersView.test.ts`、`frontend/src/lib/api.ts`、`frontend/src/locales/index.ts`
 
 **Out of scope**：
@@ -461,7 +461,7 @@ func callbackReason(err error) string {
 
 #### Step B1：在设计稿上做原型，然后**停下**
 
-在 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 上迭代（不要另起文件；原型外框保持白色/浅色，不加深色模式覆盖）：
+在 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 上迭代（不要另起文件；原型外框保持白色/浅色，不加深色模式覆盖）：
 
 1. 改 `provLoginModal` 的 `provchatgpt` 分支（约 `:5293`）：去掉「需要在这台运行 gateway 的电脑上完成授权」那行小字，改成备用路径——
    授权页按钮下方一个输入框（占位：把浏览器地址栏里的完整地址粘贴到这里）和一个小按钮；文案要简洁（owner 规则：能用标签表达就不写句子）。
@@ -470,7 +470,7 @@ func callbackReason(err error) string {
    把它登记进 `provLoginKinds`（`:5272`）和页面清单（`:4249` 那一长行里 `provchatgpt` 之后），命名如 `provchatgptpaste`。
 3. 同步改三处过时文字：`:1271` 的 `<li>`、`:2909` 的 `providers` 说明最后一句、`provLoginModal` 里原来的小字——把「必须在这台电脑上打开」改成「也可以在别的电脑上授权，把地址栏里的完整地址贴回这里」的意思。
 
-**Verify**：在浏览器里打开 `app-preview.html`（`open docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`），能从「模型服务 · 连接 ChatGPT（授权页）」进入新界面，新增的错误页能切到；控制台无报错。
+**Verify**：在浏览器里打开 `app-preview.html`（`open plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`），能从「模型服务 · 连接 ChatGPT（授权页）」进入新界面，新增的错误页能切到；控制台无报错。
 
 **然后停下**：在报告里写明原型改了哪三处、新页面叫什么，请 owner 确认。**未得到确认不要做 B2。**
 

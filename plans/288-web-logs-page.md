@@ -3,7 +3,7 @@
 > **执行者须知**：逐步执行，每步跑完验证命令、对照预期再往下。遇到「STOP 条件」任一条，停下报告，不要自行发挥。
 > **禁止任何 git commit / push**（owner 手动审阅提交），改动只留在工作区。完成后更新 `plans/README.md` 里本计划那一行的状态；若派发你的评审方说明由它维护索引，则跳过。
 >
-> **网页闸门（先看这条）**：owner 规则「网页改动先出原型、确认后 1:1 还原」。本计划的原型是 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/logs-preview.html`。**闸门已于 2026-11-12 由 owner 解除**（原话「288 原型已确认，可以实施」），原型哈希与制定时逐字节一致：`507d29fcdad154c853cfbdd28f9e71b24abf63d8fd6f5a067a7b18b441d12145`。`plans/README.md` 那一行可能仍写着「待 owner 确认」——以本条为准（索引由派发方统一更新）。开工的真正前提只剩 `plans/287` 已 DONE。
+> **网页闸门（先看这条）**：owner 规则「网页改动先出原型、确认后 1:1 还原」。本计划的原型是 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/logs-preview.html`。**闸门已于 2026-11-12 由 owner 解除**（原话「288 原型已确认，可以实施」），原型哈希与制定时逐字节一致：`507d29fcdad154c853cfbdd28f9e71b24abf63d8fd6f5a067a7b18b441d12145`。`plans/README.md` 那一行可能仍写着「待 owner 确认」——以本条为准（索引由派发方统一更新）。开工的真正前提只剩 `plans/287` 已 DONE。
 >
 > **Drift check（开工前只跑一次）**：
 >
@@ -11,7 +11,7 @@
 > SCOPE="frontend/src/views/SettingsView.vue frontend/src/lib/api.ts frontend/src/locales/index.ts frontend/src/components/settings"
 > git status --porcelain -- $SCOPE
 > git diff 17b4633a -- frontend/src/views/SettingsView.vue
-> shasum -a 256 docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/logs-preview.html
+> shasum -a 256 plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/logs-preview.html
 > ```
 >
 > 预期：前两条无输出。原型哈希在 owner 确认时写进 `plans/README.md` 本计划那一行（制定时为 `507d29fcdad154c853cfbdd28f9e71b24abf63d8fd6f5a067a7b18b441d12145`，owner 提修改意见后会变）；与 README 记的不符即 STOP。`docs/plan/` 被 `.gitignore:76` 忽略，git 看不到原型的改动，所以必须用哈希。
@@ -39,7 +39,7 @@
 
 ### 原型（唯一的视觉与交互依据）
 
-`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/logs-preview.html`，浏览器直接打开，全部可操作。实施必须 1:1 还原它的布局、间距、文案、状态；原型里是示例数据，真实数据来自 287 的接口。原型的结构：
+`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/logs-preview.html`，浏览器直接打开，全部可操作。实施必须 1:1 还原它的布局、间距、文案、状态；原型里是示例数据，真实数据来自 287 的接口。原型的结构：
 
 ```
 设置（左：标签栏；右：内容区，日志标签时整宽）

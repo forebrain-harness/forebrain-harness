@@ -65,7 +65,7 @@ if choice == "cancel" {
   前端已有 `forebrainApi.actionsApprove(id, { decision })`（`frontend/src/lib/api.ts:2895-2914`）。
 - 终端侧同一张卡的形状基准在 `pkg/tui/overlays.go:1976-2003`（注释列了 Esc/←→/「Chat about this」的真实绑定）。
 - `frontend/src/components/chat/ApprovalCard.vue:226-231` — 头部进度（**设计稿的 `askHead` 只印动词，没有分数**，
-  见 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html:3298-3300`）：
+  见 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html:3298-3300`）：
 
 ```html
 <span v-if="qa.form.questions.length > 1" class="xp-head-progress">

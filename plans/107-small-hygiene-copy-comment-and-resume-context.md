@@ -65,7 +65,7 @@ TUI 这条在旧版本里的英文原文是 "The model saved for this conversati
  */
 ```
 
-同样的日期还出现在设计稿 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html:1266`（"owner 2026-10-26 语义修订"）。设计稿是 owner 自己在改的文件，**本计划不碰它**，只在报告里指给 owner。
+同样的日期还出现在设计稿 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html:1266`（"owner 2026-10-26 语义修订"）。设计稿是 owner 自己在改的文件，**本计划不碰它**，只在报告里指给 owner。
 
 **Step 3**（`pkg/gateway/api_extra.go`，符号 `resumeGatewayRunIfParked`）：
 
@@ -108,7 +108,7 @@ func (s *Server) resumeGatewayRunIfParked(ctx context.Context, actionID string, 
 - `pkg/architecture/testdata/graph.json`（只允许 `scripts/package-graph.sh` 重新生成）
 
 **Out of scope**：
-- `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（owner 的设计稿，只报告不改）。
+- `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（owner 的设计稿，只报告不改）。
 - 「会话保存的模型已不在配置里就拒绝回合」这条语义本身——是 owner 的裁决，只改措辞。
 - 日志（`slog`）里的英文字段不动。
 - `resumeGatewayRun` 的内部逻辑、`recoverResolvedApprovalWaits`。
@@ -197,7 +197,7 @@ var dispatchGatewayResume = func(s *Server, actionID string, clearedContext bool
 - [ ] `grep -rn '已不在配置中' pkg` 无命中
 - [ ] `grep -n 'owner 2026-10-26' frontend/src/views/ProvidersView.vue` 无命中
 - [ ] `grep -n 'FindRunByAction(context.WithoutCancel' pkg/gateway/api_extra.go` 恰有 1 处
-- [ ] 设计稿 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` **未被本计划修改**（`git diff` 里它的改动与开始前一致）；报告里提醒 owner 其中 `:1266` 有同样的 "2026-10-26"
+- [ ] 设计稿 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` **未被本计划修改**（`git diff` 里它的改动与开始前一致）；报告里提醒 owner 其中 `:1266` 有同样的 "2026-10-26"
 - [ ] `git diff --name-only -- pkg/architecture/testdata/graph.json` 只有这一个文件，且只含 loc 变化
 - [ ] 没有任何 `git commit` / `git push` / 新分支
 

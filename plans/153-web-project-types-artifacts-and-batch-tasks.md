@@ -19,7 +19,7 @@
 
 ## owner 规则与裁定（必须遵守）
 
-- **网页改动先原型**（owner 2026-10-11/17）：原型必须在 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 上迭代，**实施时 1:1 还原**；原型外框（页面背景、说明卡、caption）固定白/浅色，不写深色覆盖。
+- **网页改动先原型**（owner 2026-10-11/17）：原型必须在 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 上迭代，**实施时 1:1 还原**；原型外框（页面背景、说明卡、caption）固定白/浅色，不写深色覆盖。
 - 组件选择：**先用 ai-elements-vue，再用 shadcn-vue 原生组件**，都没有才自己写。新建 / 编辑表单用**弹窗**（MCP 与子代理页除外）；**所有列表服务端分页带总数**；文案**简洁**，能用标签就不写句子；对话卡片要有设计感；代码高亮一律 monokai-light；无页面标题层、少嵌套。
 - 本期裁定：
   1. 项目类型三种：办公创作 / 创意编程 / 后台跑批；类型可改，**只影响新会话**；改成 / 改出跑批要二次确认；跑批项目必须受信任（创建或改成跑批时一并记录信任）。
@@ -51,7 +51,7 @@
 
 ---
 
-## Part A：原型（只改 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`）
+## Part A：原型（只改 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`）
 
 ### A0：读懂原型的组织方式
 

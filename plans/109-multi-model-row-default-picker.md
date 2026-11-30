@@ -5,7 +5,7 @@
 > **禁止提交代码**（owner 手动提交）：不 commit、不 push、不开 PR、不建分支、不用 worktree，
 > 改动直接留在 dev 工作区。
 >
-> **本计划有一道 owner 闸门**：这是 Web 界面改动，必须先在设计稿 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`
+> **本计划有一道 owner 闸门**：这是 Web 界面改动，必须先在设计稿 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`
 > 上做原型、**经 owner 确认**之后才能写前端（owner 规则；确认前不要把 UI 写死进实现）。所以 **Step 1 产出原型后必须停下**，Step 2 起要等确认。
 >
 > **执行顺序**：本计划改 `frontend/src/views/ProvidersView.vue` 与它的测试，计划 `100-provider-edit-replaces-in-place`、
@@ -95,7 +95,7 @@ function setDefault(row: ProviderRecord) {                                      
 `sets the default without touching the order`（点 `provider-default-set-1` 后 `saveProviders` 的第二个实参是 `'openai/gpt-5'`）。
 **这两条在新交互下仍应成立**（单模型行的体验不变）。
 
-**设计稿**：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 的 `provp` 页（"模型服务"）；该页说明文字里已写 "每行操作列『设为默认』可切换"。
+**设计稿**：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 的 `provp` 页（"模型服务"）；该页说明文字里已写 "每行操作列『设为默认』可切换"。
 设计稿是 owner 在改的文件，工作区里有未提交改动，不要回滚。
 
 **约定（owner 规则）**：提示与说明文案必须简洁，能用标签表达就不写句子；新建/编辑表单用弹窗；表格不加页面标题层。
@@ -107,12 +107,12 @@ function setDefault(row: ProviderRecord) {                                      
 | 前端单测 | `cd frontend && npx vitest run src/views/ProvidersView.test.ts` | 全绿 |
 | 前端类型 | `cd frontend && pnpm typecheck`（计划 103 之前用 `npx vue-tsc --noEmit`） | exit 0 |
 | 前端全量 | `cd frontend && npx vitest run` | exit 0 |
-| 打开原型 | `open docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` | 浏览器打开 |
+| 打开原型 | `open plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` | 浏览器打开 |
 
 ## Scope
 
 **In scope**：
-- `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（Step 1）
+- `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（Step 1）
 - `frontend/src/views/ProvidersView.vue`、`frontend/src/views/ProvidersView.test.ts`、`frontend/src/locales/index.ts`（Step 2 起，owner 确认后）
 
 **Out of scope**：

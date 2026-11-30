@@ -4,7 +4,7 @@
 - **状态**：TODO
 - **优先级 / 工作量 / 风险**：P1 / L / MED-HIGH（约 156 处语句，覆盖对话、消息、事件、运行归属、撤回、审批动作）
 - **依赖**：209 DONE（`dbx`、两份结构文件、测试矩阵、SQLite 语句快照）。之后是 211。
-- **设计**：`docs/plan/MULTI_DB_MULTI_REPLICA_DESIGN.md` §2.2、§2.3、§2.9（**改写规则表必读，逐条遵守**）。
+- **设计**：`plans/MULTI_DB_MULTI_REPLICA_DESIGN.md` §2.2、§2.3、§2.9（**改写规则表必读，逐条遵守**）。
 - **执行隔离**：基于 dev HEAD 的 worktree 或主树 in-tree；**零 commit**（owner 手动提交）。
 
 > **执行者须知**：逐文件执行，每个文件改完跑一次「验证」。碰到 §8 STOP 条件就停下报告。完成后把 `plans/README.md` 里 210 那一行的状态改为 DONE 并写一句结果。

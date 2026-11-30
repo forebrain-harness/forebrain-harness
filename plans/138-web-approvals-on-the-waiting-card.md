@@ -3,7 +3,7 @@
 > **执行者须知**：按步骤顺序执行，每步跑验证命令并确认预期结果后再进下一步。触发 "STOP conditions" 时停下报告。
 > **不要更新 `plans/README.md`**。**提交**：按 owner 当次派发指令（worktree 必须基于 dev HEAD）；没有指令时不 commit、不 push。
 >
-> **原型是唯一标准**：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，入口「对话 · 审批卡（全部工具）」（12 张审批卡 + ⑬⑭ 答完之后）、
+> **原型是唯一标准**：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，入口「对话 · 审批卡（全部工具）」（12 张审批卡 + ⑬⑭ 答完之后）、
 > 「对话 · 计划审批 ① 只有计划」…「⑥ 批准之后」、「对话 · 全部消息卡」（其中一张等你批准的申请权限）、「对话 · 抓取审批」「对话 · 搜索审批」「对话 · 记忆写入审批」；
 > 页面顶部「2026-10-25 审批卡重画（plan 129 评审）」一节是逐条说明。1:1 还原，尺寸颜色从原型 CSS 抄（`.tool.waiting`、`.gate-ask`、`.gate-acts`、
 > `.gate-fb`、`.xp-dock*` 等）。

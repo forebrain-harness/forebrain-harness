@@ -47,7 +47,7 @@
 
 ### 2.4 空值即默认的字段（今天的约定）
 
-原型（`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`）里：联网搜索服务 `''`＝不启用、网页抓取服务 `''`＝内置抓取、记忆抽取 / 整合模型 `''`＝当前模型；`*bool` / `*int` 的 `nil`＝默认值。
+原型（`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`）里：联网搜索服务 `''`＝不启用、网页抓取服务 `''`＝内置抓取、记忆抽取 / 整合模型 `''`＝当前模型；`*bool` / `*int` 的 `nil`＝默认值。
 
 ## 3. 设计
 

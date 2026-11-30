@@ -34,7 +34,7 @@ owner 2026-10-18 在设计稿上定了外壳与对话页的一组细节：深浅
 
 ## 设计稿（验收依据）
 
-- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`）。
+- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`）。
 - 对应原型函数/样式：`rail()`（菜单栏，底部 `.r-foot` 里“设置”+ `.r-collapse`）、`topRight()`（顶栏右端：新建主代理、中文、深浅色切换 `.chip-btn.sq`）、
   `topbar()`（顶栏左侧：对话标题 `.top .t`、项目标签 `.scope.project`；`isFreshChat()` 时左侧为空、不画“工作台”）、`shownTitle()` / `sessionTitleOf()`、
   `drawer()`（对话抽屉标题只写“对话”）、`chat()`（`.nc`：问候语+输入框+快捷入口）、`wsTopbar()`（技能工坊顶栏）；

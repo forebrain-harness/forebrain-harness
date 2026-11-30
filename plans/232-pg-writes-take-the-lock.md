@@ -72,7 +72,7 @@ arm at `:210-214` goes through `appendSessionEventMySQL`, which does take it):
 `pkg/state/session_store.go:932-955` — `Ensure`/`EnsureAt` call
 `ensureSession(ctx, s.db, …)` on the bare handle.
 
-`docs/plan/MULTI_DB_MULTI_REPLICA_DESIGN.md` §2.3 — the rule this violates: every
+`plans/MULTI_DB_MULTI_REPLICA_DESIGN.md` §2.3 — the rule this violates: every
 standalone write must take the lock.
 
 `pkg/architecture/dialect_coverage.go` — the existing source-level guard that every

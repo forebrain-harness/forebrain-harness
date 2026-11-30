@@ -4,7 +4,7 @@
 - **状态**：TODO
 - **优先级 / 工作量 / 风险**：P1 / M / MED（约 103 处语句）
 - **依赖**：210 DONE。之后是 212。
-- **设计**：`docs/plan/MULTI_DB_MULTI_REPLICA_DESIGN.md` §2.2、§2.3、§2.9（**改写规则表必读**）；写法与 `plans/210-session-run-statements.md` §2 完全相同（三联 `dbx.SQL`、`dbx.Placeholders`、事务外写走 `dbx.Exec`、PG 参数按 SQLite 的 `?` 顺序编号、upsert / RETURNING / 裸列 / NULL 排序 / 保留字的处理）。
+- **设计**：`plans/MULTI_DB_MULTI_REPLICA_DESIGN.md` §2.2、§2.3、§2.9（**改写规则表必读**）；写法与 `plans/210-session-run-statements.md` §2 完全相同（三联 `dbx.SQL`、`dbx.Placeholders`、事务外写走 `dbx.Exec`、PG 参数按 SQLite 的 `?` 顺序编号、upsert / RETURNING / 裸列 / NULL 排序 / 保留字的处理）。
 - **执行隔离**：基于 dev HEAD 的 worktree 或主树 in-tree；**零 commit**（owner 手动提交）。
 
 > **执行者须知**：先读 210 的 §2「写法」，本计划不重复解释。逐文件执行，每个文件改完跑一次「验证」。碰到 §8 STOP 条件就停下报告。完成后把 `plans/README.md` 里 211 那一行的状态改为 DONE 并写一句结果。

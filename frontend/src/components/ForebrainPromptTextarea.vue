@@ -2,7 +2,7 @@
 import type { HTMLAttributes } from 'vue'
 import { PromptInputAttachment, usePromptInput } from '@repo/elements/prompt-input'
 import { cn } from '@repo/shadcn-vue/lib/utils'
-import { Bot, ChevronLeft, ChevronRight, FileText, Folder, Image as ImageIcon, Paperclip, Slash, X } from 'lucide-vue-next'
+import { Bot, ChevronLeft, ChevronRight, FileText, Folder, Image as ImageIcon, Paperclip, X } from 'lucide-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import { forebrainApi, type MentionCandidate, type SlashCommandRecord, type WorkspaceScope } from '@/lib/api'
 import { acceptSlash, parseMention, parseSlash } from '@/lib/composerTokens'
@@ -22,17 +22,6 @@ type MentionMenuLevel = 'root' | 'bots' | 'files'
 // Root menu rows, in display order. ArrowUp/Down move between them and
 // ArrowRight/Enter/Tab opens the highlighted one.
 const rootMenuRows: MentionMenuLevel[] = ['bots', 'files']
-
-/**
- * A menu row reached by the keyboard (data-highlighted) or the pointer takes
- * the accent ground together with its own ink: the accent ground is dark in
- * the light theme, and the popover's ink on it would be unreadable.
- */
-const menuRowClass =
-  'group outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground'
-/** Secondary text and icons in a menu row, which follow the row onto the accent ground. */
-const menuRowMutedClass =
-  'text-muted-foreground group-hover:text-accent-foreground/80 group-focus-visible:text-accent-foreground/80 group-data-[highlighted]:text-accent-foreground/80'
 
 const props = defineProps<{
   placeholder?: string
@@ -563,14 +552,6 @@ function applyMention(bot: BotOption) {
   })
 }
 
-/**
- * The gateway lists built-in commands and skills as two groups, the group
- * holding the best match first; the menu heads each group with its name.
- */
-function isSkillCommand(cmd: SlashCommandRecord | undefined): boolean {
-  return cmd?.category === 'skill'
-}
-
 function scrollHighlightedSlashIntoView() {
   const el = slashListRef.value?.querySelector<HTMLElement>(
     `[data-slash-option-index="${slashHighlightIndex.value}"]`,
@@ -874,130 +855,107 @@ function onRootRowClick(e: MouseEvent) {
     </div>
     <div
       v-if="slashOpen"
-      class="absolute bottom-full left-0 z-[210] mb-1 min-w-[260px] max-w-[min(100vw-2rem,360px)] overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg"
+      class="forebrain-menu"
       role="menu"
       :aria-label="t('prompt.slashMenu')"
     >
-      <div v-if="slashCommands.length > 0" ref="slashListRef" class="max-h-64 overflow-y-auto">
-        <template v-for="(cmd, i) in slashCommands" :key="cmd.name">
-          <div
-            v-if="i === 0 || isSkillCommand(slashCommands[i - 1]) !== isSkillCommand(cmd)"
-            :class="cn(
-              'slash-group px-2.5 py-1.5 text-xs font-medium text-muted-foreground',
-              i > 0 && 'border-t border-border',
-            )"
-            role="presentation"
-          >
-            {{ isSkillCommand(cmd) ? t('prompt.slashGroupSkills') : t('prompt.slashGroupCommands') }}
-          </div>
-          <button
-            type="button"
-            role="menuitem"
-            :data-slash-option-index="i"
-            :data-highlighted="i === slashHighlightIndex || undefined"
-            :class="cn('flex w-full items-start gap-2.5 px-3 py-2.5 text-left text-sm', menuRowClass)"
-            @mouseenter="slashHighlightIndex = i"
-            @mousedown.prevent="applySlashCommand(cmd)"
-          >
-            <Slash :class="cn('mt-0.5 size-4 shrink-0', menuRowMutedClass)" aria-hidden="true" />
-            <span class="min-w-0 flex-1">
-              <span class="block font-medium">/{{ cmd.name }}</span>
-              <span :class="cn('block text-xs', menuRowMutedClass)">{{ cmd.description }}</span>
-              <span v-if="cmd.argumentHint" :class="cn('mt-0.5 block text-[11px]', menuRowMutedClass)">
-                {{ cmd.argumentHint }}
-              </span>
-            </span>
-          </button>
-        </template>
+      <div v-if="slashCommands.length > 0" ref="slashListRef" class="forebrain-menu-body">
+        <button
+          v-for="(cmd, i) in slashCommands"
+          :key="cmd.name"
+          type="button"
+          role="menuitem"
+          :data-slash-option-index="i"
+          :data-highlighted="i === slashHighlightIndex || undefined"
+          class="forebrain-menu-row"
+          :class="{ 'forebrain-menu-row--on': i === slashHighlightIndex }"
+          @mouseenter="slashHighlightIndex = i"
+          @mousedown.prevent="applySlashCommand(cmd)"
+        >
+          <span class="forebrain-menu-name">/{{ cmd.name }}</span>
+          <!-- The skill's own declaration of what it takes, where a reader
+               would type it: syntax, so it is set in mono and kept quiet. -->
+          <span v-if="cmd.argumentHint" class="forebrain-menu-tag">{{ cmd.argumentHint }}</span>
+          <span v-if="cmd.description" class="forebrain-menu-desc">{{ cmd.description }}</span>
+        </button>
       </div>
-      <div v-else class="px-3 py-2.5 text-sm text-muted-foreground">
+      <div v-else class="forebrain-menu-empty">
         {{ slashLoading ? t('common.loading') : t('prompt.noSlashMatches') }}
       </div>
     </div>
-    <div v-if="!slashOpen && mentionOpen"
-      class="absolute bottom-full left-0 z-[200] mb-1 min-w-[220px] max-w-[min(100vw-2rem,320px)] overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg"
+    <div v-if="!slashOpen && mentionOpen" class="forebrain-menu"
       role="menu" :aria-label="t('prompt.mentionMenu')">
-      <div class="border-b border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground">
-        {{ mentionMenuLevel === 'root'
-          ? t('prompt.mention')
-          : mentionMenuLevel === 'files'
-            ? t('prompt.selectFile')
-            : t('prompt.selectBot') }}
-      </div>
-
       <template v-if="mentionMenuLevel === 'root'">
-        <button type="button" role="menuitem" :aria-expanded="false"
-          :data-highlighted="highlightIndex === 0 || undefined"
-          :class="cn('flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-sm', menuRowClass)"
-          @mouseenter="highlightIndex = 0" @mousedown.prevent="onRootRowClick">
-          <Bot :class="cn('size-4 shrink-0', menuRowMutedClass)" aria-hidden="true" />
-          <span class="min-w-0 flex-1 font-medium">{{ t('prompt.bot') }}</span>
-          <span data-mention-chevron
-            :class="cn('inline-flex shrink-0 rounded p-0.5 hover:bg-accent-foreground/15 hover:text-accent-foreground', menuRowMutedClass)"
-            role="presentation" @mousedown.prevent.stop="openBotsSubmenu()">
-            <ChevronRight class="size-4" aria-hidden="true" />
-          </span>
-        </button>
-        <button type="button" role="menuitem" :aria-expanded="false"
-          :data-highlighted="highlightIndex === 1 || undefined"
-          :class="cn('flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-sm', menuRowClass)"
-          @mouseenter="highlightIndex = 1" @mousedown.prevent="openFilesSubmenu()">
-          <FileText :class="cn('size-4 shrink-0', menuRowMutedClass)" aria-hidden="true" />
-          <span class="min-w-0 flex-1 font-medium">{{ t('prompt.file') }}</span>
-          <span data-mention-chevron
-            :class="cn('inline-flex shrink-0 rounded p-0.5 hover:bg-accent-foreground/15 hover:text-accent-foreground', menuRowMutedClass)"
-            role="presentation" @mousedown.prevent.stop="openFilesSubmenu()">
-            <ChevronRight class="size-4" aria-hidden="true" />
-          </span>
-        </button>
+        <div class="forebrain-menu-body">
+          <button type="button" role="menuitem" :aria-expanded="false"
+            :data-highlighted="highlightIndex === 0 || undefined"
+            class="forebrain-menu-row" :class="{ 'forebrain-menu-row--on': highlightIndex === 0 }"
+            @mouseenter="highlightIndex = 0" @mousedown.prevent="onRootRowClick">
+            <Bot class="forebrain-menu-icon" aria-hidden="true" />
+            <span class="forebrain-menu-label">{{ t('prompt.bot') }}</span>
+            <span data-mention-chevron class="forebrain-menu-chevron"
+              role="presentation" @mousedown.prevent.stop="openBotsSubmenu()">
+              <ChevronRight class="forebrain-menu-icon" aria-hidden="true" />
+            </span>
+          </button>
+          <button type="button" role="menuitem" :aria-expanded="false"
+            :data-highlighted="highlightIndex === 1 || undefined"
+            class="forebrain-menu-row" :class="{ 'forebrain-menu-row--on': highlightIndex === 1 }"
+            @mouseenter="highlightIndex = 1" @mousedown.prevent="openFilesSubmenu()">
+            <FileText class="forebrain-menu-icon" aria-hidden="true" />
+            <span class="forebrain-menu-label">{{ t('prompt.file') }}</span>
+            <span data-mention-chevron class="forebrain-menu-chevron"
+              role="presentation" @mousedown.prevent.stop="openFilesSubmenu()">
+              <ChevronRight class="forebrain-menu-icon" aria-hidden="true" />
+            </span>
+          </button>
+        </div>
       </template>
 
       <template v-else-if="mentionMenuLevel === 'files'">
-        <button type="button"
-          :class="cn('flex w-full items-center gap-2 border-b border-border px-3 py-2 text-left text-xs text-muted-foreground', menuRowClass)"
-          @mousedown.prevent="backToRootMenu()">
-          <ChevronLeft class="size-3.5 shrink-0" aria-hidden="true" />
-          {{ t('common.back') }}
-        </button>
-        <div ref="filesListRef" class="max-h-56 overflow-y-auto">
+        <div class="forebrain-menu-strip">
+          <button type="button" class="forebrain-menu-row forebrain-menu-row--back"
+            @mousedown.prevent="backToRootMenu()">
+            <ChevronLeft class="forebrain-menu-icon" aria-hidden="true" />
+            <span class="forebrain-menu-label">{{ t('common.back') }}</span>
+          </button>
+        </div>
+        <div ref="filesListRef" class="forebrain-menu-body">
           <template v-if="fileCandidates.length > 0">
             <button v-for="(cand, i) in fileCandidates" :key="cand.path" type="button" role="menuitem"
               :data-file-option-index="i" :data-highlighted="i === highlightIndex || undefined"
-              :class="cn('flex w-full items-start gap-2 px-3 py-2 text-left text-sm', menuRowClass)"
+              class="forebrain-menu-row" :class="{ 'forebrain-menu-row--on': i === highlightIndex }"
               @mouseenter="highlightIndex = i" @mousedown.prevent="applyFileCandidate(cand)">
-              <component :is="cand.isDir ? Folder : FileText" :class="cn('mt-0.5 size-4 shrink-0', menuRowMutedClass)"
-                aria-hidden="true" />
-              <span class="min-w-0 flex-1 break-all">{{ cand.path }}</span>
+              <component :is="cand.isDir ? Folder : FileText" class="forebrain-menu-icon" aria-hidden="true" />
+              <span class="forebrain-menu-path">{{ cand.path }}</span>
             </button>
           </template>
-          <div v-else class="px-3 py-2.5 text-sm text-muted-foreground">
+          <div v-else class="forebrain-menu-empty">
             {{ filesLoading ? t('common.loading') : t('prompt.noFileMatches') }}
           </div>
         </div>
       </template>
 
       <template v-else>
-        <button type="button"
-          :class="cn('flex w-full items-center gap-2 border-b border-border px-3 py-2 text-left text-xs text-muted-foreground', menuRowClass)"
-          @mousedown.prevent="backToRootMenu()">
-          <ChevronLeft class="size-3.5 shrink-0" aria-hidden="true" />
-          {{ t('common.back') }}
-        </button>
-        <div ref="botsListRef" class="max-h-56 overflow-y-auto">
+        <div class="forebrain-menu-strip">
+          <button type="button" class="forebrain-menu-row forebrain-menu-row--back"
+            @mousedown.prevent="backToRootMenu()">
+            <ChevronLeft class="forebrain-menu-icon" aria-hidden="true" />
+            <span class="forebrain-menu-label">{{ t('common.back') }}</span>
+          </button>
+        </div>
+        <div ref="botsListRef" class="forebrain-menu-body">
           <template v-if="filteredBots.length > 0">
             <button v-for="(bot, i) in filteredBots" :key="bot.id" type="button" role="menuitem" :disabled="(bot.status ?? '').toUpperCase() !== 'ONLINE'"
               :aria-disabled="(bot.status ?? '').toUpperCase() !== 'ONLINE' ? 'true' : undefined"
               :data-bot-option-index="i" :data-highlighted="i === highlightIndex || undefined"
-              :class="cn(
-                'flex w-full flex-col items-start gap-0.5 px-3 py-2.5 text-left text-sm',
-                menuRowClass,
-                (bot.status ?? '').toUpperCase() !== 'ONLINE' && 'opacity-50 cursor-not-allowed text-muted-foreground hover:bg-transparent hover:text-muted-foreground focus-visible:bg-transparent focus-visible:text-muted-foreground',
-              )" @mouseenter="highlightIndex = i">
-              <span class="font-medium">{{ bot.label }}</span>
-              <span v-if="bot.description" :class="cn('text-xs', menuRowMutedClass)">{{ bot.description }}</span>
+              class="forebrain-menu-row" :class="{ 'forebrain-menu-row--on': i === highlightIndex }"
+              @mouseenter="highlightIndex = i">
+              <span class="forebrain-menu-label">{{ bot.label }}</span>
+              <span v-if="bot.description" class="forebrain-menu-desc">{{ bot.description }}</span>
             </button>
           </template>
-          <div v-else class="px-3 py-2.5 text-sm text-muted-foreground">
+          <div v-else class="forebrain-menu-empty">
             {{ (bots?.length ?? 0) === 0 ? t('prompt.noBots') : t('prompt.noBotMatches') }}
           </div>
         </div>

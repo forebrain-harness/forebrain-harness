@@ -8,7 +8,7 @@
 //
 // The wire protocol is Claude Code 2.1.301's local peer messaging
 // (peerProtocol 1); the specification is in
-// docs/plan/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md §3.
+// plans/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md §3.
 //
 // A process uses exactly one registration mode at a time: FB mode
 // (forebrain's own rendezvous directory and fb-socks, the default) or CC mode

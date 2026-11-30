@@ -576,10 +576,16 @@ pre.db{margin:8px 0 0;background:var(--code-bg);border:1px solid var(--line);bor
 .note h2{margin:0 0 5px;font-size:12px;font-weight:650;color:var(--ink)}
 .note p{margin:0;font-size:11.5px;line-height:1.75;color:var(--muted)}
 .note code{font-size:10.5px;background:var(--soft);border-radius:3px;padding:0 3px;color:var(--ink-2)}
+
+/* 取代提示：本稿的线程页写法已被 activity-fold-preview.html 取代 */
+.notice{margin:0 0 16px;padding:11px 13px;border-left:3px solid var(--warn);border-radius:8px;background:var(--warn-soft);font-size:12px;line-height:1.8;color:var(--ink-2)}
+.notice b{color:var(--ink);font-weight:650}
+.notice code{font-size:11px;background:var(--soft);border-radius:3px;padding:0 3px;color:var(--ink-2)}
 </style>
 </head><body>
 <div class="frame">
-  <h1>VS Code chat 工作台<span class="pbadge">待 owner 确认 未实施</span></h1>
+  <p class="notice"><b>SUPERSEDED（owner 2026-12-01 裁决）</b>本稿是 391 的 Gate 原型，2026-11-27 冻结（sha256 <code>5824d43d…d0301</code>），实施已落 dev <code>f8a0d14d</code>，此后设计又被取代：<b>主对话线程页</b>的最终版是 <code>plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-preview.html</code> 与 <code>plans/394-activity-fold-both-surfaces.md</code>——一轮的过程收成一行折叠头，运行中展开、收尾自动收起，工具调用与深度思考一起收；读者本轮手动展开过则收尾不抢，活跃审批卡永不进折叠。composer 菜单也已过时（本稿 slashPicker/atPicker 的右列 k 标签与键位提示 header 都不在实现里），以 <code>frontend/src/components/ForebrainPromptTextarea.vue</code> 为准，插件 webview 直接复用同一组件。本页保留作历史对照。</p>
+  <h1>VS Code chat 工作台<span class="pbadge">已实施 本稿已 SUPERSEDED</span></h1>
   <p class="sub">计划 391 的视觉定稿稿。结构严格对齐 Claude Code 2.1.332（三个 webview 与三个 provider：<code>forebrain.chatSidebar</code> / <code>forebrain.chatSecondary</code> / <code>forebrain.sessionsList</code>），视觉按 forebrain web 主题全新设计：<code>frontend/src/assets/main.css</code> 的平面白、发丝线、墨色与品牌三 scheme。Dark 只在 webview 跟随 VS Code 主题（宿主 <code>activeColorTheme</code> 触发 <code>html.dark</code>），web 整站本期仍亮色。三 scheme 改的是**全应用的强调色族**：内容区强调（按钮、衬线、选中态、链接、上下文环）与活动栏和侧栏标一起换，与 <code>main.css</code> 那句 “switching recolours everything in unison” 一致。零网络：所有交互都是页内模拟，没有真实数据库、网关调用或密钥。</p>
 
   <div class="toolbar" id="scenes" role="group" aria-label="原型场景"><span class="tlabel">场景</span></div>

@@ -40,7 +40,7 @@ owner 2026-10-18 裁决：所有列表服务端分页；原型没画的现有功
 
 ## 设计稿（验收依据，实施须 1:1 还原）
 
-- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`）。
+- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`）。
   状态按钮：**设置 · MCP**、**MCP 页 · 全局 + 主代理**、**项目 · MCP 三层**、**MCP 抽屉 · 查看（只读）**、**MCP 抽屉 · 添加**、**MCP 抽屉 · 编辑（环境变量）**、**MCP 抽屉 · 编辑（请求头与 OAuth）**、**MCP 抽屉 · 测试连接**、**MCP 抽屉 · 连接失败**、**MCP 抽屉 · 名称重复**。
 - 原型代码（照它实现，不要自己发挥）：`mcpEffective(layers)`、`mcpBlock(scope, title, rows, own, where, desc, layers)`、`mcpSrc`、`mcpType`、`mcpState`、`mcpStatusCell`、`mcpEnableCell`、`mcpActions`、
   `mcpOpen`、`mcpDrawer`、`mcpFormBody`、`mcpStdioAdv`、`mcpHTTPAdv`、`mcpStateBox`、`mcpEditElsewhere`、`mcpTestBar`、`mcpKV`、`mcpLabel`；CSS `.tb.mcp-tb`、`.mcp-name`、`.mcp-target`、`.mcp-ty`、`.mdw-state`、`.kvrows`、`.mcp-test*`、`.adv`。

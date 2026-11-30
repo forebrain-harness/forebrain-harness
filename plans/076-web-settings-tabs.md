@@ -35,7 +35,7 @@ owner 2026-10-18：“设置页也按同样要求改”——与菜单栏页面�
 
 ## 设计稿（验收依据，实施须 1:1 还原）
 
-- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`），点菜单栏底部“设置”；状态按钮 **设置 · MCP**、**设置 · 钩子**、**设置 · 配置文件（代码）**。
+- 原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`），点菜单栏底部“设置”；状态按钮 **设置 · MCP**、**设置 · 钩子**、**设置 · 配置文件（代码）**。
 - 原型代码：`pages.settings`（子导航分组与每个标签的内容）、`radioField`、`tabTools`、`tabNote`、`kvList`；CSS `.subnav-wrap`、`.subnav`、`.subnav .grp`、`.radios*`、`.radio*`、`.kv`。
 
 ### 目标结构（“+”= 原型没画、按 owner 裁决保留的现有功能）

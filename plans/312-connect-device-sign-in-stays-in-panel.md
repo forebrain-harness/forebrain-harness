@@ -134,7 +134,7 @@ if flow == subscription.FlowPasteCallback {
 
 ### 3.1 原型基准
 
-`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`：
+`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`：
 
 - `:1118-1127`，`sub-volcengine`：本地自动开浏览器，URL/code/倒计时同面板，无粘码框，完成自动推进。
 - `:1140-1146`，`sub-volcengine-headless`：在任意设备打开 URL，code/倒计时同面板，仍非粘码流程。
@@ -273,7 +273,7 @@ git rev-parse --short HEAD
 git status --short
 git diff --stat 7611d6cc..HEAD -- pkg/tui/setup.go pkg/tui/setup_test.go pkg/tui/channels.go pkg/tui/overlays.go pkg/tui/overlays_test.go pkg/subscription/registry.go pkg/subscription/registry_test.go pkg/subscription/volcengine.go pkg/subscription/volcengine_oauth.go pkg/subscription/volcengine_oauth_test.go pkg/subscription/opencode.go
 git diff 7611d6cc -- pkg/tui/setup.go pkg/tui/setup_test.go pkg/tui/channels.go pkg/tui/overlays.go pkg/tui/overlays_test.go pkg/subscription/registry.go pkg/subscription/registry_test.go pkg/subscription/volcengine.go pkg/subscription/volcengine_oauth.go pkg/subscription/volcengine_oauth_test.go pkg/subscription/opencode.go
-shasum -a 256 docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html
+shasum -a 256 plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html
 ```
 
 若 311 已修改同文件，不能只改 baseline SHA；逐项核对页序、excerpt、cancel 和保存边界后再继续。

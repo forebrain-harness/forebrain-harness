@@ -4,7 +4,7 @@
 - **状态**：DONE（2026-11-03 执行，评审 APPROVE；worktree `.worktrees/200` 分支 `exec/200`，4 笔提交，未合并）
 - **依赖**：199（TUI 语义是标准）
 - **执行隔离**：worktree + `exec/200` 分支 + 增量提交（owner 2026-11-03 裁定；199 未合并，故本分支从 `exec/199` 起）；合并在 owner 批准后 ff-only
-- **设计全文**：`docs/plan/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md` §5、§6
+- **设计全文**：`plans/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md` §5、§6
 
 > **执行者须知**：逐步执行，每步跑验证；碰到 §9 STOP 条件就停下报告。完成后更新 `plans/README.md` 本行状态。
 >
@@ -20,7 +20,7 @@
 - 全族裁决见设计 §0：跨进程互通、空闲自动唤醒、权限模式不一致的来信先挂起等用户放行、危险 git 在有同树代理时必须审批。
 - 同日追加裁决（设计 §7）：与 Claude Code 互通是存于 `fb_config` 的全局开关，**默认关闭**——关闭时抽屉、来信卡里只会出现 forebrain 代理；forebrain 之间**自闭环**，不依赖 Claude Code 或其他任何进程。原型里的同目录对端因此改为另一个 forebrain 终端 `forebrain-harness-28`；`代理会话`（Claude Code）这一类只在开关打开（且本机装了 Claude Code）时出现，样式与终端一致、只换类型标签；那时开关没打开的 forebrain 不会出现（owner 再追加裁决：打开后只用 Claude Code 的目录）。开关本身的设置入口归 191（Web 设置，只在检测到 Claude Code 时显示），不在本计划。
 - **TUI 语义是标准，网关向 TUI 看齐**（`tui-is-standard-gateway-sinks`）：本计划 1:1 复刻 199 的语义（来信卡、状态卡、挂起放行、`/peers`、审批原因）。
-- 网页规则（owner 既有裁决）：**网页改动先在原型稿 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 上迭代，owner 确认后 1:1 实施**；优先用 ai-elements-vue，再用 shadcn-vue 原生组件，都没有才自己写；对话卡片要有设计感；文案简洁、能用标签不写句子；中文界面动作词必须中文；卡片里不能出现原始 JSON；所有列表服务端分页。
+- 网页规则（owner 既有裁决）：**网页改动先在原型稿 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 上迭代，owner 确认后 1:1 实施**；优先用 ai-elements-vue，再用 shadcn-vue 原生组件，都没有才自己写；对话卡片要有设计感；文案简洁、能用标签不写句子；中文界面动作词必须中文；卡片里不能出现原始 JSON；所有列表服务端分页。
 
 ## 1. 共享架构（摘要）
 
@@ -33,7 +33,7 @@
 - 消息行 origin：`pkg/gateway/api_extra.go:2332` `m.Origin = state.MessageOrigin(t.PartsJSON)`；前端 `frontend/src/composables/useChatStream.ts:110` `origin?: string`、`:1015` 透传、`:3422` 心跳 `origin: 'heartbeat'`。
 - 前端对话组件目录 `frontend/src/components/chat/`（如 `ApprovalCard.vue`、`AutoContinueBanner.vue` 及其 `.test.ts`）——挂起横幅照 `AutoContinueBanner` 的位置与形态做（在输入框上方）。
 - 卡头中文词表在 `ai-elements-vue/packages/elements/src/tool/headerWords.ts`（199 已加 `peer_send`/`peer_list` 的 6 个词；`frontend/src/locales/toolHeader.ts` 只是转出面）。
-- **原型稿**：owner 规则里的整站稿 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 已不在工作树（`0e6e3827` 把 `docs/plan` 移出历史后目录里只剩 `vendor/`）；全盘只找到一份 2026-10-13 的旧副本，位于 Go 模块缓存 `~/go/pkg/mod/github.com/forebrain-harness/forebrain-harness@v0.0.0-installcheck/docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（只读，早于 10-25 的活动线定稿，不能当基准）。owner 2026-10-30 指示「找不到就根据本期计划重新生成一份原型文件」，并要求用 frontend-design 技能、有设计感：**本计划的原型＝`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/peer-coordination-preview.html`**（视觉取自当前实现；锚点 `#wake` `#midturn` `#hold` `#crowd` `#git`，加 `:m` 看手机宽度，`#hold:release` / `#hold:deny` 直接看放行/拒绝后的状态）。
+- **原型稿**：owner 规则里的整站稿 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 已不在工作树（`0e6e3827` 把 `docs/plan` 移出历史后目录里只剩 `vendor/`）；全盘只找到一份 2026-10-13 的旧副本，位于 Go 模块缓存 `~/go/pkg/mod/github.com/forebrain-harness/forebrain-harness@v0.0.0-installcheck/plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（只读，早于 10-25 的活动线定稿，不能当基准）。owner 2026-10-30 指示「找不到就根据本期计划重新生成一份原型文件」，并要求用 frontend-design 技能、有设计感：**本计划的原型＝`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/peer-coordination-preview.html`**（视觉取自当前实现；锚点 `#wake` `#midturn` `#hold` `#crowd` `#git`，加 `:m` 看手机宽度，`#hold:release` / `#hold:deny` 直接看放行/拒绝后的状态）。
 
 ## 3. 设计（以原型 `peer-coordination-preview.html` 为准，1:1 还原；下面是实施要点）
 
@@ -48,7 +48,7 @@
 
 ## 4. 步骤
 
-1. **原型（闸门）**：原型已于 2026-10-30 按 owner 指示重建为 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/peer-coordination-preview.html`。把它交 owner 确认（原型「请你确认」一栏列了三个待拍板的点）；owner 要求修改就在这份原型上迭代（继续用 frontend-design 技能），直到确认。**确认前不做第 2 步**。
+1. **原型（闸门）**：原型已于 2026-10-30 按 owner 指示重建为 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/peer-coordination-preview.html`。把它交 owner 确认（原型「请你确认」一栏列了三个待拍板的点）；owner 要求修改就在这份原型上迭代（继续用 frontend-design 技能），直到确认。**确认前不做第 2 步**。
 2. **后端**（只改现有文件）：
    - `api_extra.go`：消息行在 `origin == "peer"` 时带 `peer_from_name`、`peer_body`、`peer_mark`（两个字符）、`peer_tone`（0–3）——身份块的字符与色调**由后端按 §3 规则算**，前端不自己哈希；新增 `GET /api/peers?session_id=&page=&page_size=`（返回 `held[]`、`files[]`、`same_tree[]`、`other[]`、`other_total`；`files[]` 每项 `{dir, name, agents:[{name, mark, tone, self}], last_ms, clash}`，数据来自 198 的身份台账，含本会话自己的写入），`GET /api/sessions/{id}/peers/held`、`POST /api/peers/held/{msg_id}/release`、`POST /api/peers/held/{msg_id}/deny`（路由注册照该文件现有写法）。身份块规则实现在 `pkg/process`（导出 `PeerMark(name, parent string) (mark string, tone int)`），TUI（199）不用它。
    - `peer_message_held` / `peer_message_settled` 经现有运行事件总线推到页面（196 已接 `publishGatewayRunEvent`），会话快照绑定时补发当前挂起列表（照自动续跑 `AutoContinuePlan.Payload()` 在绑定时补发的做法）。

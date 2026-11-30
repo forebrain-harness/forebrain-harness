@@ -33,6 +33,23 @@ export function readyFrameFor(
   return { type: entry === 'index' ? 'openSession' : 'activeSession', sessionId };
 }
 
+/**
+ * How a conversation picked in the Sessions view reaches the chat view. A page
+ * that is already up said `ready` when it loaded and never says it again, so
+ * the frame goes out now — a pick left waiting for a second `ready` was a click
+ * that visibly did nothing. A page still loading takes the pick on its own
+ * `ready`, through readyFrameFor. Pure, so both doors are pinned without a VS
+ * Code instance.
+ */
+export function pickDelivery(
+  pageLoaded: boolean,
+  sessionId: string,
+): { post?: { type: 'openSession'; sessionId: string }; pending?: string } {
+  const id = sessionId.trim();
+  if (!id) return {};
+  return pageLoaded ? { post: { type: 'openSession', sessionId: id } } : { pending: id };
+}
+
 const SAFE_ID = /^[0-9a-f]{64}$/;  // the nonce of this page's own script
 
 /** The slice of a VS Code webview the loader touches. */

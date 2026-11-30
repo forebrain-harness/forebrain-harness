@@ -51,7 +51,7 @@ export default defineConfig({
     emptyOutDir: false,
   },
   server: {
-    // The settings page's prototype under docs/plan is its acceptance
+    // The settings page's prototype under plans/ is its acceptance
     // standard, and the parity test reads the HTML itself (`?raw`); the
     // serving allow list otherwise stops at this package.
     fs: { allow: [root] },

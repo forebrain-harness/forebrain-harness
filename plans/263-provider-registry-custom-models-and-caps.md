@@ -251,7 +251,7 @@ func SetBuiltinModels(provider string, models []Model)
 
 owner 规则（最终版）：
 1. **ChatGPT 订阅行**：OpenAI/Codex 后端模型列表实时返回档位（`pkg/llm/openai/models.go` 的 `supported_reasoning_levels` / `default_reasoning_level`，已在用，保持）——**这一类行在界面上只给「思考强度」下拉，绝不出现「支持的思考强度」勾选**。
-2. **火山方舟订阅行**：`GET /api/coding/v3/models` 实时返回 `data[].effort.supported_levels` / `default_level`（实测 200，见 `docs/plan/SUBSCRIPTION_EFFORT_SOURCES.md`）。
+2. **火山方舟订阅行**：`GET /api/coding/v3/models` 实时返回 `data[].effort.supported_levels` / `default_level`（实测 200，见 `plans/SUBSCRIPTION_EFFORT_SOURCES.md`）。
 3. **其余一切模型**（OpenCode 订阅、内置厂商的模型、自定义模型）：**实时调用 `https://models.dev/catalog.json?type=all`** 查档位。
 4. **查不到 → 「支持的思考强度」让用户勾选**。这是唯一的回落；没有第三层。
 
@@ -286,7 +286,7 @@ type Info struct {
 - 缓存与超时：每个 Source 10s 超时；models.dev 整份缓存 TTL 6h；实时失败静默回落（`slog.Debug`），不打扰用户。
 - 401/403 的归因：推理/查询被拒时如实报「Key 无效或套餐已达限额」，**不因一次 401 清用户配置**（火山实测有「一次 200、重试 401」的不稳定）。
 
-测试：每个 Source 用 `httptest` 冒充端点——命中/未命中/deprecated/toggle 四态；modelsdev 的三种查法（opencode id、内置厂商名、自定义带/不带前缀、多命中取第一个）；优先级分发（订阅接口失败回落 models.dev，再查不到才算未知）。调研与实测细节见 `docs/plan/SUBSCRIPTION_EFFORT_SOURCES.md`。
+测试：每个 Source 用 `httptest` 冒充端点——命中/未命中/deprecated/toggle 四态；modelsdev 的三种查法（opencode id、内置厂商名、自定义带/不带前缀、多命中取第一个）；优先级分发（订阅接口失败回落 models.dev，再查不到才算未知）。调研与实测细节见 `plans/SUBSCRIPTION_EFFORT_SOURCES.md`。
 
 **STOP**：models.dev 的响应结构变化（顶层不再是 `{providers, models}`）或 opencode 条目消失——不要猜新结构，停下报告。
 

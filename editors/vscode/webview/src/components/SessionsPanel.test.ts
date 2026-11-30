@@ -16,7 +16,7 @@ function stubHttp(routes: Array<{ prefix: string; queue?: Array<{ status?: numbe
     const url = `${String(config.baseURL ?? '')}${String(config.url ?? '')}`
     const raw = config.params
     const search = raw instanceof URLSearchParams ? raw : new URLSearchParams()
-    paramLog.push({ __url: url, q: search.get('q'), page: search.get('page') })
+    paramLog.push({ __url: url, q: search.get('q'), page: search.get('page'), projectId: search.get('project_id') })
     const route = routes.find((r) => url.startsWith(r.prefix))
     let body: unknown = { error: 'no route' }
     let status = route ? 200 : 404
@@ -70,7 +70,7 @@ describe('the sessions view', () => {
       total: 2,
     }
     stubHttp([{ prefix: '/api/chat/sessions', queue: [{ body }] }])
-    const wrapper = mount(SessionsPanel)
+    const wrapper = mount(SessionsPanel, { props: { projectId: 'p-1', scopeReady: true } })
     await flush()
     expect(wrapper.findAll('[data-testid="sessions-row"]')).toHaveLength(2)
     expect(wrapper.text()).toContain('定时任务')
@@ -78,7 +78,7 @@ describe('the sessions view', () => {
 
   it('lists the shared session store: title, project, time, and the row the chat has open', async () => {
     stubHttp([{ prefix: '/api/chat/sessions', queue: [{ body: listBody }] }])
-    const wrapper = mount(SessionsPanel, { props: { activeSessionId: 's-1' } })
+    const wrapper = mount(SessionsPanel, { props: { activeSessionId: 's-1', projectId: 'p-1', scopeReady: true } })
     await flush()
     const rows = wrapper.findAll('[data-testid="sessions-row"]')
     expect(rows).toHaveLength(2)
@@ -86,11 +86,40 @@ describe('the sessions view', () => {
     expect(rows[0].classes()).toContain('wv-sess-row--on')
     expect(rows[1].text()).toContain('未命名对话')
     expect(wrapper.text()).toContain('forebrain-harness')
+    // The moment is a date and a time, not a clock alone: two conversations a
+    // day apart read as two different moments in this list (owner 2026-11-30).
+    expect(rows[0].get('.wv-sess-time').text()).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
+  })
+
+  it("asks for this window's project only, never every project's conversations", async () => {
+    const paramLog = stubHttp([{ prefix: '/api/chat/sessions', queue: [{ body: listBody }] }])
+    const wrapper = mount(SessionsPanel, { props: { projectId: 'p-1', scopeReady: true } })
+    await flush()
+    const asked = paramLog.filter((params) => String(params.__url).startsWith('/api/chat/sessions'))
+    expect(asked).toHaveLength(1)
+    expect(asked[0].projectId).toBe('p-1')
+    expect(wrapper.findAll('[data-testid="sessions-row"]')).toHaveLength(2)
+  })
+
+  it('asks nothing before the host has named the window folder, and lists nothing then', async () => {
+    const paramLog = stubHttp([{ prefix: '/api/chat/sessions', queue: [{ body: listBody }] }])
+    const wrapper = mount(SessionsPanel, { props: { projectId: '', scopeReady: false } })
+    await flush()
+    expect(paramLog.filter((params) => String(params.__url).startsWith('/api/chat/sessions'))).toHaveLength(0)
+    expect(wrapper.find('[data-testid="sessions-loading"]').exists()).toBe(true)
+  })
+
+  it('a folder that is not a project yet lists no conversations of its own', async () => {
+    const paramLog = stubHttp([{ prefix: '/api/chat/sessions', queue: [{ body: listBody }] }])
+    const wrapper = mount(SessionsPanel, { props: { projectId: '', scopeReady: true } })
+    await flush()
+    expect(paramLog.filter((params) => String(params.__url).startsWith('/api/chat/sessions'))).toHaveLength(0)
+    expect(wrapper.get('[data-testid="sessions-empty"]').text()).toContain('暂无会话')
   })
 
   it('opens the picked conversation and offers the new chat', async () => {
     stubHttp([{ prefix: '/api/chat/sessions', queue: [{ body: listBody }] }])
-    const wrapper = mount(SessionsPanel, { props: { activeSessionId: '' } })
+    const wrapper = mount(SessionsPanel, { props: { activeSessionId: '', projectId: 'p-1', scopeReady: true } })
     await flush()
     await wrapper.findAll('[data-testid="sessions-row"]')[1].trigger('click')
     expect(wrapper.emitted('open')?.[0]).toEqual(['s-2'])
@@ -100,7 +129,7 @@ describe('the sessions view', () => {
 
   it('says the load failed and gets back in through retry', async () => {
     const paramLog = stubHttp([{ prefix: '/api/chat/sessions', queue: [{ status: 500, body: { error: '连接已断开' } }, { body: listBody }] }])
-    const wrapper = mount(SessionsPanel, { props: {} })
+    const wrapper = mount(SessionsPanel, { props: { projectId: 'p-1', scopeReady: true } })
     await flush()
     expect(wrapper.get('[data-testid="sessions-error"]').text()).toContain('会话加载失败')
     // The way back in: the retry, hitting the same list again.
@@ -115,7 +144,7 @@ describe('the sessions view', () => {
 
   it('searches server-side and says when nothing matches', async () => {
     const paramLog = stubHttp([{ prefix: '/api/chat/sessions', queue: [{ body: listBody }, { body: { records: [], total: 0 } }] }])
-    const wrapper = mount(SessionsPanel, { props: {} })
+    const wrapper = mount(SessionsPanel, { props: { projectId: 'p-1', scopeReady: true } })
     await flush()
     const input = wrapper.get('[data-testid="sessions-search"]')
     await input.setValue('391')
@@ -135,7 +164,7 @@ describe('the sessions view', () => {
         ],
       },
     ])
-    const wrapper = mount(SessionsPanel, { props: {} })
+    const wrapper = mount(SessionsPanel, { props: { projectId: 'p-1', scopeReady: true } })
     await flush()
     expect(wrapper.find('[data-testid="sessions-load-more"]').exists()).toBe(true)
     await wrapper.get('[data-testid="sessions-load-more"]').trigger('click')

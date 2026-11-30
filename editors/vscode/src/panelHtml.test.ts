@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { missingBuildHtml, readyFrameFor, renderPanelHtml, rewriteIndexHtml, type PanelState } from './panelHtml';
+import { missingBuildHtml, pickDelivery, readyFrameFor, renderPanelHtml, rewriteIndexHtml, type PanelState } from './panelHtml';
 
 const NONCE = 'f'.repeat(64);
 
@@ -92,4 +92,14 @@ test('a rebuilt chat view lands on the conversation it had, and a pending pick w
   assert.deepEqual(readyFrameFor('sessions', {}, 's-7'), { type: 'activeSession', sessionId: 's-7' });
   assert.deepEqual(readyFrameFor('sessions', { sessions: 's-9' }, 's-7'), { type: 'activeSession', sessionId: 's-9' });
   assert.equal(readyFrameFor('sessions', {}, undefined), null);
+});
+test('a pick reaches a chat view that is already up, and waits only while it loads', () => {
+  // The page is up: it said `ready` when it loaded and will not say it again,
+  // so the frame goes out now — this is the click that used to do nothing.
+  assert.deepEqual(pickDelivery(true, 's-9'), { post: { type: 'openSession', sessionId: 's-9' } });
+  // Still loading: the pick waits for that page's own `ready`.
+  assert.deepEqual(pickDelivery(false, 's-9'), { pending: 's-9' });
+  // Nothing picked (a new chat): nothing to deliver, and nothing to remember.
+  assert.deepEqual(pickDelivery(true, ''), {});
+  assert.deepEqual(pickDelivery(false, '   '), {});
 });

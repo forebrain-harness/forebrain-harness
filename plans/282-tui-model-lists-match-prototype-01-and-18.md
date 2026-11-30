@@ -34,7 +34,7 @@ owner 已确认的终端原型里，两个页面被改过，真机要跟上：
 
 ## Current state
 
-原型（**这就是目标，逐行对照**）：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`
+原型（**这就是目标，逐行对照**）：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`
 - 场景 id `model`（01 页）与 `exit-plan-pick`（18 页）；页面下方的「渲染契约」「计划审批（exit_plan_mode）的语义」两张卡片写死了列宽、省略、`●` 位置、无序号、无新增入口这些规则。
 - 18 页目标形态（120 列）：
 
@@ -208,7 +208,7 @@ web 侧不在本计划范围：审批卡的评审列表只显示 `provider/model
 - `/connect` 的任何流程（`handleConnect`、`runConnect`、`PromptMainLLMSetup`、原型 B/D 组）——新增模型仍然只能从那里进。
 - `pkg/tui/panel_columns.go` 的常量与 `elideEndpoint` 实现：只许调用，不许改语义（`/model` 也在用）。
 - verdict 三行（`Yes, clear context…` / `Yes, proceed` / `No, keep planning`）与第 4 行 `Ask another model to review this plan` 的文案、编号、`"\x1b[1m> \x1b[0m"` 光标：不动。
-- `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`：已经改好，是基准，不要改。
+- `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`：已经改好，是基准，不要改。
 
 ## Git workflow
 

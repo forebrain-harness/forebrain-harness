@@ -6,46 +6,42 @@
            header keeps it: the recurring instruction and when it next fires. -->
       <SessionHeartbeat v-if="sessionId" :session-id="sessionId" />
       <span class="grow" />
-      <button
-        type="button"
-        class="wv-icon-btn"
-        :aria-label="t('chatDrawer.newChat')"
-        :title="t('chatDrawer.newChat')"
-        data-testid="header-new-chat"
-        @click="newChat"
-      >
-        <Plus class="size-3.5" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        class="wv-icon-btn"
-        :aria-label="t('chat.subagentDrawer')"
-        :title="t('chat.subagentDrawer')"
-        data-testid="header-subagents"
-        @click="openSubagentDrawer"
-      >
-        <Bot class="size-3.5" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        class="wv-icon-btn"
-        :aria-label="t('chat.peerDrawerTitle')"
-        :title="t('chat.peerDrawerTitle')"
-        data-testid="header-peers"
-        @click="openPeerDrawer"
-      >
-        <Users class="size-3.5" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        class="wv-icon-btn"
-        :aria-label="t('chat.workbench')"
-        :title="t('chat.workbench')"
-        data-testid="header-workbench"
-        @click="workbench.toggle()"
-      >
-        <PanelRight class="size-3.5" aria-hidden="true" />
-      </button>
+      <!-- No conversation yet, nothing to act on: a new chat would reset the
+           empty one, and the subagent drawer and the workbench both draw
+           nothing without a conversation. The three stay out of an empty
+           window until there is one (owner 2026-11-30). -->
+      <template v-if="!isFreshChat">
+        <button
+          type="button"
+          class="wv-icon-btn"
+          :aria-label="t('chatDrawer.newChat')"
+          :title="t('chatDrawer.newChat')"
+          data-testid="header-new-chat"
+          @click="newChat"
+        >
+          <Plus class="size-3.5" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="wv-icon-btn"
+          :aria-label="t('chat.subagentDrawer')"
+          :title="t('chat.subagentDrawer')"
+          data-testid="header-subagents"
+          @click="openSubagentDrawer"
+        >
+          <Bot class="size-3.5" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="wv-icon-btn"
+          :aria-label="t('chat.workbench')"
+          :title="t('chat.workbench')"
+          data-testid="header-workbench"
+          @click="workbench.toggle()"
+        >
+          <PanelRight class="size-3.5" aria-hidden="true" />
+        </button>
+      </template>
     </header>
     <main class="wv-main">
       <!-- A batch project on this surface: the task runs elsewhere, so there
@@ -62,7 +58,6 @@
         <div>
           <span class="wv-empty-mark" aria-hidden="true"><Sparkles class="size-4" /></span>
           <h3>{{ t('chat.panelEmptyTitle') }}</h3>
-          <p>{{ t('chat.panelEmptyBody', { project: target?.name || projectNameOfLast || t('chatDrawer.untitled') }) }}</p>
         </div>
       </div>
       <!-- The MCP servers that failed to start, named where the thread begins. -->
@@ -239,23 +234,6 @@
         @dismiss-notice="subagentNotices[record.agentId] = null"
       />
     </SubagentDrawer>
-    <!-- The peers this conversation knows, and the held letters waiting. -->
-    <PeerDrawer
-      v-if="peerDrawerOpen"
-      :held="heldPeers"
-      :files="peerDirectory.files"
-      :same-tree="peerDirectory.sameTree"
-      :other="peerDirectory.other"
-      :other-total="peerDirectory.otherTotal"
-      :page="peerDirectoryPage"
-      :page-size="PEER_DIRECTORY_PAGE_SIZE"
-      :now="subagentNow"
-      :overlay="true"
-      @close="peerDrawerOpen = false"
-      @release="releaseHeldPeer"
-      @deny="denyHeldPeer"
-      @page-change="changePeerPage"
-    />
     <!-- The workbench: what is alive and what it spent, the context report,
          the working directory's tree and the files this conversation changed.
          The sidebar is narrow, so it overlays the thread rather than narrowing
@@ -343,13 +321,12 @@
 // drawn here. What its steps own is not wired yet: the todo chip, the
 // approval gate, the plan dock, the deliverable group.
 import { computed, inject, onMounted, ref, watch } from 'vue'
-import { Bot, PanelRight, Plus, Sparkles, Users } from 'lucide-vue-next'
+import { Bot, PanelRight, Plus, Sparkles } from 'lucide-vue-next'
 import ComposerBar from './components/ComposerBar.vue'
 import ThreadView from './components/ThreadView.vue'
 import TodoPanel from './components/TodoPanel.vue'
 import McpNotice from '@/components/chat/McpNotice.vue'
 import LspRecommendationCard from '@/components/chat/LspRecommendationCard.vue'
-import PeerDrawer from '@/components/chat/PeerDrawer.vue'
 import PlanApprovalDock from '@/components/chat/PlanApprovalDock.vue'
 import ProjectServersConsentDialog from '@/components/chat/ProjectServersConsentDialog.vue'
 import RewindDialog from '@/components/chat/RewindDialog.vue'
@@ -374,7 +351,7 @@ import { agentRosterConversationTarget, useAgentRoster } from '@/composables/use
 import { type DocTab } from '@/composables/useDocTabs'
 import { getErrorMessage, forebrainApi, type AgentRosterRow, type ProjectRecord, type SessionModelOption, type SessionModelResponse, type WorkspaceScope } from '@/lib/api'
 import type { ArtifactView } from '@/lib/artifacts'
-import { baseName, targetFromFolder, targetFromProject, type ProjectTarget } from '@/lib/projectTarget'
+import { baseName, sameRoot, targetFromFolder, targetFromProject, type ProjectTarget } from '@/lib/projectTarget'
 import { lastSessionIdValue } from '@/composables/useLastSession'
 import { isAllowedAttachmentType, type PickedFile, type SubmittedAttachment } from '@/lib/composerSubmission'
 import type { BotOption } from '@/components/ForebrainPromptTextarea.vue'
@@ -397,10 +374,8 @@ const {
   subagents, subagentCallTasks, subagentNow, subagentPendingInput,
   sendToSubagent, recallSubagentInput, pauseSubagent, interruptSubagentToSend,
   loadSubagentBudget, heldPeers, answerPeerHeld, peerDirectory,
-  peerDirectoryPage, refreshPeerDirectory,
   sessionArtifacts,
 } = stream
-const PEER_DIRECTORY_PAGE_SIZE = 20
 
 // The cards' "open the page that owns this" has no router here: another
 // conversation is this panel's own switch, and there is no browser-backed
@@ -465,8 +440,6 @@ const isFreshChat = computed(() => !sessionId.value && !messages.value.length &&
 /** A batch project's fresh chat takes no conversation: no composer, no CTAs. */
 const batchGate = computed(() => isFreshChat.value && target.value?.projectType === 'batch')
 
-const projectNameOfLast = computed(() => sessions.value[0]?.projectName ?? '')
-
 const workbenchScope = computed<WorkspaceScope>(() => {
   const sid = String(sessionId.value ?? '').trim()
   if (sid) return { sessionId: sid }
@@ -497,11 +470,6 @@ async function loadProjects() {
   } catch {
     projects.value = []
   }
-}
-
-/** Roots compare equal regardless of trailing separators. */
-function sameRoot(a: string, b: string): boolean {
-  return a.trim().replace(/[\\/]+$/, '') === b.trim().replace(/[\\/]+$/, '') && a.trim() !== ''
 }
 
 /** The window's folder layout, pushed by the host when it resolves and whenever
@@ -1000,7 +968,6 @@ const mcpFailures = computed(() =>
 )
 
 // ---- the peer letters and the directory ----
-const peerDrawerOpen = ref(false)
 const heldPeer = computed(() => heldPeers.value[0] ?? null)
 
 async function releaseHeldPeer(held: import('@/lib/api').PeerHeldRow) {
@@ -1010,12 +977,9 @@ async function denyHeldPeer(held: import('@/lib/api').PeerHeldRow) {
   if (await answerPeerHeld(held.msgId, false)) settleHeldPeer(held)
 }
 function settleHeldPeer(held: import('@/lib/api').PeerHeldRow) {
-  // answerPeerHeld already dropped it from heldPeers; the banner/drawer read
-  // the same list, so nothing else to clear here.
+  // answerPeerHeld already dropped it from heldPeers; the banner reads that
+  // list, so nothing else to clear here.
   void held
-}
-function changePeerPage(page: number) {
-  void refreshPeerDirectory(page)
 }
 
 // ---- rewind ----
@@ -1302,11 +1266,6 @@ function openSubagentDrawer() {
   const first = subagents.value[0]?.agentId ?? ''
   if (first) openSubagentTab(first)
   else drawerOpen.value = true
-}
-
-function openPeerDrawer() {
-  peerDrawerOpen.value = true
-  void refreshPeerDirectory(peerDirectoryPage.value)
 }
 
 // ---- the workbench column ----

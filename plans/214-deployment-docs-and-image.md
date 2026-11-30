@@ -4,7 +4,7 @@
 - **状态**：TODO
 - **优先级 / 工作量 / 风险**：P1 / M / MED（文档与清单为主；容器内沙箱需要真机验证）
 - **依赖**：208（离线内网）、213（多副本）、215（沙箱有就用、没有就不用）、216（跑批语义：文档要写清跑批在有 / 无沙箱时的读写边界与「启用沙箱」开关）DONE。
-- **设计**：`docs/plan/MULTI_DB_MULTI_REPLICA_DESIGN.md`；`plans/208-enterprise-intranet-offline.md`（镜像变量白名单、离线降级）；`plans/213-multi-replica-gateway.md`（`FOREBRAIN_INTERNAL_ADDR`、多副本集成测试）。
+- **设计**：`plans/MULTI_DB_MULTI_REPLICA_DESIGN.md`；`plans/208-enterprise-intranet-offline.md`（镜像变量白名单、离线降级）；`plans/213-multi-replica-gateway.md`（`FOREBRAIN_INTERNAL_ADDR`、多副本集成测试）。
 - **执行隔离**：worktree + `exec/214` 分支 + 增量提交（owner 2026-11-03 裁定）；合并在 owner 批准后 ff-only。
 
 > **执行者须知**：逐步执行，每步跑「验证」确认结果再进下一步。碰到 §8 STOP 条件就停下报告。完成后把 `plans/README.md` 里 214 那一行的状态改为 DONE 并写一句结果。

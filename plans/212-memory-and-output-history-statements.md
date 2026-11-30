@@ -4,7 +4,7 @@
 - **状态**：TODO
 - **优先级 / 工作量 / 风险**：P1 / M / MED-HIGH（全文检索三家打分口径不同，相关度门槛要按方言校准）
 - **依赖**：211 DONE。之后是 213。
-- **设计**：`docs/plan/MULTI_DB_MULTI_REPLICA_DESIGN.md` §2.5、§2.6、§2.9；写法同 `plans/210-session-run-statements.md` §2。
+- **设计**：`plans/MULTI_DB_MULTI_REPLICA_DESIGN.md` §2.5、§2.6、§2.9；写法同 `plans/210-session-run-statements.md` §2。
 - **执行隔离**：基于 dev HEAD 的 worktree 或主树 in-tree；**零 commit**（owner 手动提交）。
 
 > **执行者须知**：先读 210 的 §2「写法」。碰到 §8 STOP 条件就停下报告。完成后把 `plans/README.md` 里 212 那一行的状态改为 DONE 并写一句结果。

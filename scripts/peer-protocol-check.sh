@@ -2,7 +2,7 @@
 # Drift check for Claude Code's peer-messaging protocol.
 #
 # forebrain's cross-process interop is a wire-protocol clone of the peer
-# messaging Claude Code implements (see docs/plan/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md
+# messaging Claude Code implements (see plans/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md
 # §3, reverse-engineered from 2.1.301). That protocol is private and moves
 # between releases, so after upgrading the local Claude Code -- and before
 # changing pkg/peer -- run this first.

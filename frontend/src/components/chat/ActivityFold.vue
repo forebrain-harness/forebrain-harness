@@ -1,6 +1,6 @@
 <template>
   <!-- The turn's process behind one handle (owner 2026-11-28, design sheet
-       docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-preview.html).
+       plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/activity-fold-preview.html).
        The handle is the run's own worked line, moved from the tail of the turn
        to its head: the seal where the closing rule used to be, the same
        segments, then the tally and the disclosure mark. Opening it lets the

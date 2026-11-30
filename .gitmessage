@@ -47,6 +47,6 @@ Verification:
 # - how existing rows are migrated; which rows are dropped and why
 # - sqlite_master matches a freshly created database after migration (<test name>)
 #
-# Refs: docs/plan/<PLAN_FILE>.md (<task id>)
+# Refs: plans/<NNN-slug>.md (<task id>)
 #
 # BREAKING CHANGE: <who is affected + how to migrate>

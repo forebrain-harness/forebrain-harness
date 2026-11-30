@@ -35,9 +35,12 @@
         </button>
       </div>
     </div>
-    <div v-else-if="loading" class="wv-thread-pulse" data-testid="sessions-loading" aria-label="…" />
-    <div v-else-if="sessions.length === 0" class="wv-sessions-empty" data-testid="sessions-empty">
-      {{ query.trim() ? t('chatDrawer.noMatch') : t('chatDrawer.empty') }}
+    <!-- Until the host names this window's folder the list has no scope, and a
+         folder that is not a project yet has no conversations of its own:
+         neither state may borrow another project's rows. -->
+    <div v-else-if="!scopeReady || loading" class="wv-thread-pulse" data-testid="sessions-loading" aria-label="…" />
+    <div v-else-if="!projectId || sessions.length === 0" class="wv-sessions-empty" data-testid="sessions-empty">
+      {{ projectId && query.trim() ? t('chatDrawer.noMatch') : t('chatDrawer.empty') }}
     </div>
     <div v-else class="wv-sessions-list" data-testid="sessions-list" role="listbox" :aria-label="t('chatDrawer.sessions')">
       <button
@@ -55,7 +58,7 @@
         <span class="wv-sess-title">{{ row.title }}</span>
         <span class="wv-sess-meta">
           <span v-if="row.projectName" class="wv-sess-project">{{ row.projectName }}</span>
-          <span class="wv-sess-time">{{ formatClock(Date.parse(row.updateTime) / 1000) }}</span>
+          <span class="wv-sess-time">{{ formatDateTime(Date.parse(row.updateTime) / 1000) }}</span>
         </span>
       </button>
       <button
@@ -69,7 +72,6 @@
         {{ t('chatDrawer.loadMore') }}
       </button>
     </div>
-    <footer class="wv-sessions-foot">{{ t('chatDrawer.foot') }}</footer>
   </aside>
 </template>
 
@@ -81,13 +83,17 @@
 import { onMounted, ref, watch } from 'vue'
 import { CircleAlert, Plus, Search } from 'lucide-vue-next'
 import { useChatSessions } from '@/composables/useChatSessions'
-import { formatClock } from '@/lib/time'
+import { formatDateTime } from '@/lib/time'
 import { t } from '@/locales'
 
-defineProps<{
+const props = withDefaults(defineProps<{
   /** The conversation the chat view has open, as the host last reported it. */
   activeSessionId?: string
-}>()
+  /** The project this window's folder is; '' when the folder has none yet. */
+  projectId?: string
+  /** The host has named the window's folder, so the scope is known. */
+  scopeReady?: boolean
+}>(), { activeSessionId: '', projectId: '', scopeReady: false })
 
 const emit = defineEmits<{
   (e: 'open', sessionId: string): void
@@ -102,15 +108,32 @@ const query = ref(search.value)
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 watch(query, (value) => {
   if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => void fetchSessions(value), 300)
+  searchTimer = setTimeout(() => {
+    if (!props.scopeReady || !props.projectId) return
+    void fetchSessions(value, props.projectId)
+  }, 300)
 })
 
+/**
+ * The list is the window's project's own, so it is asked for that project and
+ * nothing is asked before the scope is known: the Sessions view sits beside a
+ * folder, and another project's conversations are not this window's to open
+ * (owner 2026-11-30). A folder with no project yet has no conversations.
+ */
+function load() {
+  if (!props.scopeReady || !props.projectId) return
+  void fetchSessions(query.value, props.projectId)
+}
+
+// A window that switches folders re-asks for the new one, from its first page.
+watch(() => [props.scopeReady, props.projectId], () => load())
+
 onMounted(() => {
-  void fetchSessions()
+  load()
 })
 
 function reload() {
-  void fetchSessions(query.value)
+  load()
 }
 </script>
 
@@ -229,13 +252,6 @@ function reload() {
 .wv-sessions-more:disabled {
   opacity: 0.6;
   cursor: default;
-}
-.wv-sessions-foot {
-  padding: 8px 12px 10px;
-  border-top: 1px solid var(--forebrain-divider);
-  color: var(--forebrain-muted-text);
-  font-size: 11px;
-  line-height: 1.5;
 }
 .wv-icon-btn {
   display: inline-grid;

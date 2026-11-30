@@ -417,7 +417,7 @@ Add to `pkg/config` tests:
 - **Docs**: if `docs/` or the README documents `sandbox_workspace_write`
   network settings, add `network_loopback` there. Note what a `network_access`
   grep actually finds at `6541b8ab`: only the owner-frozen, gitignored prototype
-  HTML under `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/` — **do not edit those**.
+  HTML under `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/` — **do not edit those**.
   The model-facing description of the setting is not in docs at all; it is
   `SandboxNetworkInWords` (next bullet).
 - **The model-facing sentence stays as it is, deliberately.**

@@ -38,7 +38,7 @@ owner 的要求（2026-10-17）：**用户消息任何情况下都不能丢；�
 
 ## 设计稿（验收依据，实施须 1:1 还原）
 
-- 原型：https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地源文件 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`）。
+- 原型：https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F（本地源文件 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`）。
   打开后在“本轮新增”里点 4 个按钮：**图片 · 模型不支持**、**图片 · 没换模型再发**、**图片 · 换模型**、**图片 · 换模型后继续**。
 - 原型里对应的代码（实现照它的结构与文案，不要自己发挥）：`app-preview.html` 中的 `imgUser`、`imgRefused`、`imgTurns`、`modelChip`、`modelOpts` 函数，以及 CSS `.model-menu`、`.u .u-atts`。
 - **owner 认可的文案（逐字使用）**：

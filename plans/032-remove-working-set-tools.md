@@ -21,7 +21,7 @@
 owner 2026-10-11：所有 `working_set_*` 工具都删掉——模型从来没有主动调用过，没有存在价值；计划和设计稿都要改。
 核实（本机库只读）：工具结果里提到 `working_set_` 的 109 行全是读源码、grep 的输出，没有一次是 `working_set_show/pin/drop` 本身。
 这三个工具每轮都占着工具表与提示词（工具说明），`WorkingSetSource` 每轮把"固定项 + 用户消息里的 @ 引用"再列一遍进上下文，与用户消息本身重复。
-设计稿 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 已去掉工作台里的"优先保留（Working Set）"。
+设计稿 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 已去掉工作台里的"优先保留（Working Set）"。
 
 ## Current state（全部已核实）
 

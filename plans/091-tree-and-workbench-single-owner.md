@@ -92,7 +92,7 @@ watch(scopeKey, () => { active.value = readStored() }, { immediate: true })
 
   `readStored()`（`:180-185`）读 `localStorage` 的上一标签；`ChatView.vue:529-537` 用 `v-if` 挂载面板
   （每次打开都是新挂载，两个 immediate 都会跑）。
-- 设计约束（必须遵守）：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 是 web 的唯一验收基准；
+- 设计约束（必须遵守）：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html` 是 web 的唯一验收基准；
   上下文环"点它打开上下文"是原型 `:4346` 的行为（`ChatWorkbench.vue:303-306` 的注释也写着 prototype `:4346`）。
   本次改动**不改稿面**，只让实现符合它。
 - e2e 现状：`frontend/e2e/workspace-tree.spec.ts:147-159` 的键盘用例只断言 `aria-expanded`（应用侧决定），

@@ -4,7 +4,7 @@
 - **状态**：DONE（2026-11-03 执行，评审 APPROVE；worktree `.worktrees/199` 分支 `exec/199`，6 笔提交，未合并）
 - **依赖**：196、197（198 落地后补审批原因文案）
 - **执行隔离**：worktree + `exec/199` 分支 + 增量提交（owner 2026-11-03 裁定）；合并在 owner 批准后 ff-only
-- **设计全文**：`docs/plan/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md` §5、§6
+- **设计全文**：`plans/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md` §5、§6
 
 > **执行者须知**：逐步执行，每步跑验证；碰到 §9 STOP 条件就停下报告。完成后更新 `plans/README.md` 本行状态。交互改动必须用 `run-forebrain` 技能真机确认（见 §4 第 6 步），不能只看单元测试。
 >

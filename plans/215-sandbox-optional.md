@@ -49,7 +49,7 @@
 
   `shell_tool.go:171`（跑批拒绝申请额外权限）与 575-580（跑批被沙箱拒绝时不弹出沙箱审批）保留。跑批预设显示 `PresetBatchSandbox`（`pkg/run/permissions.go:920-922`）。
 - **界面入口**：网页设置「审批与沙箱」标签（`frontend/src/components/settings/SettingsApprovalTab.vue`）、会话选择器（`frontend/src/components/chat/ApprovalPresetPicker.vue`）、网关 `/api/permissions/approval-default`、`/api/permissions/session-preset`（`pkg/gateway/api_extra.go:78-81`）；终端 `/permissions` 命令与 `/config` 面板描述符（`pkg/tui/config_panel_schema.go`）。网关提示文案 `pkg/gateway/http_server.go:699-706`（「YOLO / danger-full-access is enabled…」）。运行状态里的沙箱状态：`pkg/safety/process.go:429-430,457`（「not enforced: …」）。
-- **原型**：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html` 的「无沙箱」场景——设置子导航里没有「审批与沙箱」。
+- **原型**：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html` 的「无沙箱」场景——设置子导航里没有「审批与沙箱」。
 
 ## 3. 设计
 

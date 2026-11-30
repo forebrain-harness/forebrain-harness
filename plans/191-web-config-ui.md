@@ -4,7 +4,7 @@
 - **状态**：TODO
 - **优先级 / 工作量 / 风险**：P1 / L / MED
 - **依赖**：203、204、205、206、207、208、215、216 DONE。与 202、194–201 无硬依赖。
-- **原型（owner 2026-10-31 已确认，实现 1:1 还原）**：`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`。字段清单、标签文字、说明文字、单位、范围、默认值、分组、显隐条件以原型里的 `FORMS`、`TBSW`、`LSPM`、`PRESETS` 常量为准；顶部的「第八版 / 配置来源」说明卡与场景按钮栏只属于原型，不实现。
+- **原型（owner 2026-10-31 已确认，实现 1:1 还原）**：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`。字段清单、标签文字、说明文字、单位、范围、默认值、分组、显隐条件以原型里的 `FORMS`、`TBSW`、`LSPM`、`PRESETS` 常量为准；顶部的「第八版 / 配置来源」说明卡与场景按钮栏只属于原型，不实现。
 - **执行隔离**：基于 dev HEAD 的 worktree 或主树 in-tree；**零 commit**（owner 手动提交）。
 
 > **执行者须知**：先在浏览器里把原型的每个场景点一遍（场景按钮：审批与沙箱、保存流程、会话、联网工具、语言服务器参数、语言服务器、共享技能、配置文件、不存在的配置项、YAML 语法错误、模型服务、模型服务弹窗、MCP 凭据、编辑主代理、窄屏、无沙箱、对话输入框、跑批项目设置、无沙箱·输入框）。逐步执行，每步跑「验证」确认结果再进下一步。碰到 §8 STOP 条件就停下报告。完成后把 `plans/README.md` 里 191 那一行的状态改为 DONE 并写一句结果。
@@ -185,7 +185,7 @@ owner 同日两条追加要求：①目标是 forebrain.yaml 里除 TUI/网关�
 
 ### A-8.1 原型
 
-`docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`（frontend-design 技能；外框固定浅色；视觉取自现有实现 `frontend/src/assets/main.css` 的 token）。12 个场景按钮 + 可交互：
+`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`（frontend-design 技能；外框固定浅色；视觉取自现有实现 `frontend/src/assets/main.css` 的 token）。12 个场景按钮 + 可交互：
 
 - **设置页（全局）**：子导航 常规〔外观 / 审批与沙箱（原「审批默认」扩）/ 权限档案（新）/ 子代理〕· 会话与工具〔会话（新）/ 工具（新）/ 功能开关（新）〕· 全局服务〔MCP / 语言服务器（加「参数」弹窗）/ 钩子 / 定时任务 / 记忆（原「记忆开关」扩成整段）/ 共享技能〕· 高级〔启动配置（原「配置文件」改只读）/ 运行状态〕。
 - **菜单栏（主代理级 `agents.definitions.<id>`）**：模型服务 API Key 列与弹窗明文；MCP 抽屉请求头、client_secret、access_token、refresh_token 明文；主代理下拉每行加铅笔 → 弹窗改 `display_name`/`description`（现无页面承载）。
@@ -528,7 +528,7 @@ owner 同日两条追加要求：①目标是 forebrain.yaml 里除 TUI/网关�
 2. 实现方式（owner 同日改需求，取代一度选的 GORM）：**禁止引入 GORM 等任何 ORM**；**SQLite 的 SQL 语句不改**；为 MySQL、PostgreSQL **分别新增**各自语法的 SQL，运行时**判断数据库类型、调用对应语法的 SQL**。全文检索**用各库原生**；**不搬旧数据**（切库即新库）。
 3. 部署形态：**多网关共享一个库**——K8s 多副本、共享存储、共享同一个 FOREBRAIN_HOME。
 4. 先出设计文档再拆实施计划；本期运行时计划（203–207）先在 SQLite 上落地，多库改造在其后统一转换。
-5. 设计 `docs/plan/MULTI_DB_MULTI_REPLICA_DESIGN.md`；实施计划 209–213；部署（Dockerfile + 三份文档 + K8s 清单）214。容器裁决：镜像带 bubblewrap、挂最小放行 seccomp；镜像自带 git / Node / Python / Go 工具链。
+5. 设计 `plans/MULTI_DB_MULTI_REPLICA_DESIGN.md`；实施计划 209–213；部署（Dockerfile + 三份文档 + K8s 清单）214。容器裁决：镜像带 bubblewrap、挂最小放行 seccomp；镜像自带 git / Node / Python / Go 工具链。
 
 ### A-8.29 沙箱有就用、没有就不用；审批预设只剩两档（owner 2026-10-31，纳入本期）
 
@@ -603,7 +603,7 @@ Web 端已有大量配置面（Providers/Permissions/Memories/Mcp 视图 + Setti
 ### 旧 3. 步骤
 
 1. **原型稿面**：`app-preview.html` 已不在工作树（见 §8），本计划的稿面另立为
-   `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`（2026-10-30 初稿已出）。
+   `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`（2026-10-30 初稿已出）。
    验证：owner 过目稿面并回答 §8.3 的拍板项（阻断点——稿面未确认不开工实现）。
 2. **只读 gateway/credentials 卡**（最小、先行可验收）。
    验证：`cd frontend && pnpm typecheck`；对应 vitest。

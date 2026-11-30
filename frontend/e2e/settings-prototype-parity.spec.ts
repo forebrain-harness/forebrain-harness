@@ -17,7 +17,7 @@ import { signIn } from './support'
 /** The review's own screenshot directory, outside the run's shots dir. */
 const shots = process.env.E2E_SHOTS ?? '/tmp'
 
-const PROTOTYPE = new URL('../../docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html', import.meta.url)
+const PROTOTYPE = new URL('../../plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html', import.meta.url)
 
 /** The scene pairs: the prototype's scenario key and the page's own address.
  * `wait` is what each side draws once it is ready — a group for the form

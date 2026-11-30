@@ -53,3 +53,13 @@ export function baseName(path: string): string {
   }
   return trimmed.split('/').filter(Boolean).pop() ?? path
 }
+
+/**
+ * Whether two directory paths name the same root: trailing separators are not
+ * part of the path, and an empty path names nothing. The editor compares a
+ * window's folder with the projects on disk by this rule, so one project is
+ * never seen as two.
+ */
+export function sameRoot(a: string, b: string): boolean {
+  return a.trim().replace(/[\\/]+$/, '') === b.trim().replace(/[\\/]+$/, '') && a.trim() !== ''
+}

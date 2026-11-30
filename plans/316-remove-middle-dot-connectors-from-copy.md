@@ -198,6 +198,6 @@ plan and plan 311:
   and keep the `Off` item and `xHigh` spelling — do not restore `Highest` or
   the `·`.
 - The same label table drives the `/connect` effort page and the docs
-  prototype `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`
+  prototype `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`
   (`Highest` → `xHigh` in the audit's prototype fix); any new `·`-free copy
   must use the resulting names.

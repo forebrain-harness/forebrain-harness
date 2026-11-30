@@ -7100,6 +7100,12 @@ export function useChatStream() {
       } else {
         messages.value = transcript
       }
+	  // A letter's own row carries who wrote it and what it said; what the card
+	  // says *about* the sender — its kind and whether it works in this tree —
+	  // is the peer directory's, so a transcript holding a letter reads it once
+	  // here. Without this a surface with no peer drawer (the editor panel)
+	  // drew the letter stripped of those two facts.
+	  if (transcript.some((message) => String(message.origin ?? '') === 'peer')) void refreshPeerDirectory()
 	  subagents.value = []
 	  eventProjectionByRun.clear()
 	  appliedEventIDs.clear()

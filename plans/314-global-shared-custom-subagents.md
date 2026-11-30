@@ -265,7 +265,7 @@ All excerpts verified at `7611d6cc` (re-verify after 313 lands; 313 adds
   is Chinese via i18n.
 - Frozen references stay untouched: `plans/config-tui-prototype.html`
   (sha256 `95e75dedd9479317e23464d1978efc6a9301e3dfead0efade0bcbee9c8e9e688`),
-  `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`
+  `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html`
   (sha256 `aef1aa8cac4e86fd258706d56acb4b8b8c3507bf575356ddae4106bd51ac63b0`).
 
 ## Commands you will need
@@ -831,7 +831,7 @@ Machine-checkable. ALL must hold:
 - [ ] `grep -n "StoreSection" pkg/tui/config_panel_schema.go pkg/tui/config_panel.go` shows the projection mechanism
 - [ ] `grep -n "'shared'" frontend/src/lib/api.ts` shows the kind; `grep -n "fetchSharedSubagents" frontend/src/lib/api.ts` shows the api
 - [ ] A shared custom with no per-agent reference is absent from `SubagentCatalogFor(...).Public()` (test proves default-disabled)
-- [ ] `shasum -a 256 plans/config-tui-prototype.html` = `95e75dedd9479317e23464d1978efc6a9301e3dfead0efade0bcbee9c8e9e688`; `shasum -a 256 docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` = `aef1aa8cac4e86fd258706d56acb4b8b8c3507bf575356ddae4106bd51ac63b0`
+- [ ] `shasum -a 256 plans/config-tui-prototype.html` = `95e75dedd9479317e23464d1978efc6a9301e3dfead0efade0bcbee9c8e9e688`; `shasum -a 256 plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/tui-prototype.html` = `aef1aa8cac4e86fd258706d56acb4b8b8c3507bf575356ddae4106bd51ac63b0`
 - [ ] `cd plans && node config-tui-prototype.test.cjs` reports 26 passed, zero browser errors
 - [ ] No files outside the in-scope list modified (`git status --short`)
 - [ ] `plans/README.md` status row updated

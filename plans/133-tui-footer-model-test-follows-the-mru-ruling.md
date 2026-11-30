@@ -3,7 +3,7 @@
 > **执行者须知**：按步骤顺序执行，每步跑验证命令并确认预期结果后再进下一步。触发
 > "STOP conditions" 时停下报告，不要即兴发挥。**不要更新 `plans/README.md`**（评审方维护索引）。
 > **禁止提交代码**（owner 手动提交）：不 commit、不 push、不开 PR、不建分支，改动直接留在 dev 工作区。
-> 工作区里若有与本计划无关的未提交改动（例如 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`），
+> 工作区里若有与本计划无关的未提交改动（例如 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`），
 > **不要碰、不要回滚、不要格式化**。
 >
 > **前置（否则 STOP 1）**：`grep -n "TestFooterNamesTheConfiguredDefaultBeforeAnyProjectRunner" pkg/tui/chat_session_test.go`

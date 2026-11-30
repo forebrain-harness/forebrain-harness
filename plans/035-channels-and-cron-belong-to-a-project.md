@@ -3,7 +3,7 @@
 > **执行者须知**：按步骤顺序执行，每步跑验证命令并确认预期结果后再进下一步。触发
 > "STOP conditions" 时停下报告，不要即兴发挥。**不要更新 `plans/README.md`**（评审方维护索引）。
 > **禁止提交代码**（owner 手动提交）：不建分支、不 commit、不 push、不 stash；改动留在工作区。
-> **web 界面 1:1 还原设计稿** `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`：在"本轮新增"里点"项目 · 定时任务""项目 · 新建定时任务""项目 · 通道"；原型函数 `cronBlock()`、`cronModal()`、`scheduleBuilder()`、`channelsBlock()`。
+> **web 界面 1:1 还原设计稿** `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`：在"本轮新增"里点"项目 · 定时任务""项目 · 新建定时任务""项目 · 通道"；原型函数 `cronBlock()`、`cronModal()`、`scheduleBuilder()`、`channelsBlock()`。
 >
 > **存储方案已定**：owner 2026-10-11 选定 D-035-1 方案 A（状态库新表 + `.env` 引用），见 Step 1。
 >

@@ -4,7 +4,7 @@
 - **状态**：TODO
 - **优先级 / 工作量 / 风险**：P1 / L / HIGH（改状态库打开路径与所有事务的入口）
 - **依赖**：203–208、215、216 全部 DONE（它们带来的 SQLite 迁移不需要移植到新方言：MySQL / PG 新库直接按 `V` 的结构建）。之后是 210。
-- **设计**：`docs/plan/MULTI_DB_MULTI_REPLICA_DESIGN.md`（必读 §0、§1.3、§2.1–§2.4、§2.8、§2.9）。
+- **设计**：`plans/MULTI_DB_MULTI_REPLICA_DESIGN.md`（必读 §0、§1.3、§2.1–§2.4、§2.8、§2.9）。
 - **执行隔离**：基于 dev HEAD 的 worktree 或主树 in-tree；**零 commit**（owner 手动提交）。
 
 > **执行者须知**：逐步执行，每步跑「验证」确认结果再进下一步。碰到 §8 STOP 条件就停下报告。完成后把 `plans/README.md` 里 209 那一行的状态改为 DONE 并写一句结果。
@@ -143,7 +143,7 @@ func IsBusy(err error) bool
 ### 3.4 测试矩阵
 
 - `OpenStateForTest(ctx, path)`：环境变量 `FOREBRAIN_TEST_DATABASE_URL` 为空 → 现状；指向 MySQL / PG → 以 `path` 的哈希派生一个库名（`fbt_<16 位十六进制>`），先 `DROP DATABASE IF EXISTS` 再 `CREATE DATABASE`，然后按 3.1 打开。这样 74 个测试文件不改一行就能对新库跑。
-- 本地起库（写进 `docs/plan/MULTI_DB_MULTI_REPLICA_DESIGN.md` 末尾的「开发者备忘」小节或 `scripts/test-db.sh`）：
+- 本地起库（写进 `plans/MULTI_DB_MULTI_REPLICA_DESIGN.md` 末尾的「开发者备忘」小节或 `scripts/test-db.sh`）：
 
 ```bash
 docker run -d --name fb-mysql -e MYSQL_ROOT_PASSWORD=fb -p 13306:3306 mysql:8.0

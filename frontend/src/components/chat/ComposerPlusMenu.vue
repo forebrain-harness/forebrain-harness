@@ -44,8 +44,8 @@
         </button>
       </div>
       <div class="forebrain-plus-foot">
-        <span><kbd>@</kbd>{{ t('chat.plusFootAt') }}</span>
-        <span><kbd>/</kbd>{{ t('chat.plusFootSlash') }}</span>
+        <span><kbd><AtSign aria-hidden="true" /></kbd>{{ t('chat.plusFootAt') }}</span>
+        <span><kbd><Slash aria-hidden="true" /></kbd>{{ t('chat.plusFootSlash') }}</span>
         <span class="items-center gap-1.5"><Info class="size-3.5" aria-hidden="true" />{{ t('chat.plusFootType') }}</span>
       </div>
     </div>
@@ -60,7 +60,7 @@
  * upload exactly as a dragged-in file would.
  */
 import { onMounted, onUnmounted, ref } from 'vue'
-import { Info, Paperclip, Plus, Sparkles, Target } from 'lucide-vue-next'
+import { AtSign, Info, Paperclip, Plus, Slash, Sparkles, Target } from 'lucide-vue-next'
 import { usePromptInput } from '@repo/elements/prompt-input'
 import { forebrainApi } from '@/lib/api'
 import { useI18n } from '@/locales'
@@ -232,9 +232,17 @@ onUnmounted(() => document.removeEventListener('pointerdown', onDocPointerDown))
   height: 18px;
   border: 1px solid var(--forebrain-divider);
   border-radius: 4px;
-  font-family: var(--forebrain-mono-font);
-  font-size: 11px;
   background: var(--forebrain-button-alt-bg);
+}
+
+/* The keycap's glyph is an icon, not a character: a character is placed by its
+   font's baseline, which left the @ about 2px below the middle of an 18px chip
+   (the ascent/descent split decides it, and neither line-height nor the box's
+   own centring can move it). A drawn glyph is centred by the chip itself. */
+.forebrain-plus-foot kbd svg.lucide {
+  width: 10px;
+  height: 10px;
+  color: var(--forebrain-text-2);
 }
 
 .forebrain-plus-foot svg.lucide {

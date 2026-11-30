@@ -20,11 +20,11 @@
 - **Depends on**: 130、132
 - **Blocks**: 136、137、138
 - **Category**: feature（owner 2026-10-25：web 消息卡按原型重做）
-- **Planned at**: dev `1c8f5d9`（原型在工作区的 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`），2026-10-25
+- **Planned at**: dev `1c8f5d9`（原型在工作区的 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`），2026-10-25
 
 ## Why this matters
 
-owner 2026-10-25 定稿了 web 对话页消息卡的新设计（原型 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，
+owner 2026-10-25 定稿了 web 对话页消息卡的新设计（原型 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`，
 入口「对话 · 全部消息卡」「对话 · shell 命令卡（定稿）」「对话 · 审批卡（全部工具）」「对话 · 计划审批 ①–⑥」）。
 web 不再把引擎拼好的一句英文卡头、Markdown 正文（`**shell**`、`input:` JSON、`stdout:`/`stderr:` 围栏、`output:` JSON）
 原样铺出来，而是用结构化数据画卡。这需要网关提供下面四样东西，本计划只做引擎与网关，web 在 136–138：

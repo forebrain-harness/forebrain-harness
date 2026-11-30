@@ -4,7 +4,7 @@
 - **状态**：TODO
 - **依赖**：194（`pkg/peer` 协议库）
 - **执行隔离**：in-tree，**零 commit**
-- **设计全文**：`docs/plan/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md` §2、§4、§7
+- **设计全文**：`plans/CROSS_PROCESS_PEER_COORDINATION_DESIGN.md` §2、§4、§7
 
 > **执行者须知**：逐步执行，每步跑验证；碰到 §9 STOP 条件就停下报告。完成后更新 `plans/README.md` 本行状态。
 >
@@ -156,7 +156,7 @@ func (env *Environment) StartPeers(ctx context.Context, s PeerSurface) (stop fun
   - 把 `config_panel_schema.go` 与 `config_panel_test.go` 里段数注释/断言按加 `peers` 后的实数更新（段表现为 10 项，加 `peers` 后 11；以现场注释实际写的数字为准）。
 - **网页（2026-11-01 按 191 落地后的现场重写；原 KeepEditorHiddenFields/RenderConfigDocument 机制已随 191 作废——配置文件编辑器现在只读写磁盘文件，`peers` 段只存库、永不进文件，编辑器天然看不见也冲不掉它）**：
   - `GET /api/settings` 的 `meta` map（`api_extra.go:9513-9523`，`approval_presets_visible` 旁）加 `"claude_code_available": process.ClaudeCodeDetected()`。
-  - 开关行的呈现（⑬裁决「检测到才显示」落在网页）：191 的设置页按 schema 画——先在原型 `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html` 的 `FORMS` 补一行（组「对等通信」，字段 `F('peers.claude_code', …)`，标签「与 Claude Code 互通」，说明照 TUI 行「默认关；开关不同的 forebrain 进程互相看不见」，条件：仅 `claude_code_available` 为真时显示），再同步 `frontend/src/lib/settingsSchema.ts`（显隐条件用 meta 驱动的条件形状，照 191 form 框架已有条件写法）与 `pkg/gateway/settings_paths.go`（路径 `peers.claude_code`、bool、非凭据）；`settingsSchema.test.ts` 的原型一致性用例要求原型与 schema 同改后保持绿。`meta.claude_code_available=false` 时不渲染该行，隐藏时库里的值不动。
+  - 开关行的呈现（⑬裁决「检测到才显示」落在网页）：191 的设置页按 schema 画——先在原型 `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html` 的 `FORMS` 补一行（组「对等通信」，字段 `F('peers.claude_code', …)`，标签「与 Claude Code 互通」，说明照 TUI 行「默认关；开关不同的 forebrain 进程互相看不见」，条件：仅 `claude_code_available` 为真时显示），再同步 `frontend/src/lib/settingsSchema.ts`（显隐条件用 meta 驱动的条件形状，照 191 form 框架已有条件写法）与 `pkg/gateway/settings_paths.go`（路径 `peers.claude_code`、bool、非凭据）；`settingsSchema.test.ts` 的原型一致性用例要求原型与 schema 同改后保持绿。`meta.claude_code_available=false` 时不渲染该行，隐藏时库里的值不动。
 
 ## 4. 步骤
 

@@ -18,7 +18,7 @@
 - **Depends on**: none
 - **Category**: direction（owner 指定的行为改动）
 - **Planned at**: commit `ecc4e1aa`, 2026-11-12
-- **原型**: `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html`（左栏点「对话」；说明栏「本次新增：对话页的思考强度选择器（2026-11-12）」）。**原型里列出的 5 个确认点 owner 尚未逐条回复**，见下文「待 owner 确认」；派发前由派发者确认已解除。
+- **原型**: `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html`（左栏点「对话」；说明栏「本次新增：对话页的思考强度选择器（2026-11-12）」）。**原型里列出的 5 个确认点 owner 尚未逐条回复**，见下文「待 owner 确认」；派发前由派发者确认已解除。
 
 ## Why this matters
 

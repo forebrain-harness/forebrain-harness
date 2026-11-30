@@ -35,7 +35,7 @@
   的 `ModelChoice.ID`，真实行写入由 pkg/tui 跨进程用例与 pkg/gateway 项 7 用例覆盖；`url_verbatim` 是表专属列（`yaml:"-"`），
   picker 的 verbatim 说明由 `ModelEndpointLabel` 直测覆盖。全量 `./...` 判据同 259/260：基线三条 architecture 红不可满足，
   受影响的包逐个跑全绿。worktree 里跑前端全量测试需要主树那份被 gitignore 的
-  `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`（`settingsSchema.test.ts` 以 `?raw` 引入它）。
+  `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html`（`settingsSchema.test.ts` 以 `?raw` 引入它）。
 
 ## Why this matters
 

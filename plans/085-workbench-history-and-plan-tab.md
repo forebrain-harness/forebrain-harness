@@ -8,7 +8,7 @@
   （见 Step 2）。
 - 优先级 **P1**，工作量 **M–L**，风险 **MED**
 - 依据：owner 2026-10-20 已审批的原型
-  `docs/plan/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`：
+  `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`：
   - 「工作台 · 概览」（`#ij-bench`）里的「问答」「计划」两张历史卡；
   - 计划行 →「查看全文」→ 右侧抽屉的计划标签页（原型函数 `benchPlansCard()` / `planDocBody()` /
     `mdToHtml()`）；
