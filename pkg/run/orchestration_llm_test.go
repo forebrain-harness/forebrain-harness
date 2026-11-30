@@ -12528,3 +12528,253 @@ func TestStreamedToolMissingFromTheResponseIsWarnedOnce(t *testing.T) {
 		t.Fatalf("the always-false warning must be gone: %s", joined)
 	}
 }
+
+// ---- plan 402: an adopted reminder must reach the transcript ----
+//
+// The engine injects reminders (plan mode, LSP, peer, the checklist) into a
+// request and the orchestration loop adopts them into its live session. That
+// adoption is the only way they persist: the transcript is written by the
+// run's own suffix-only reconciliation, which appends what the stored tail
+// does not have. A streaming multi-tool turn writes a provisional assistant
+// row WHILE the call is still running, so the boundary that reconciliation
+// finds sits after the reminder's position and the reminder is dropped — the
+// next request injects it again and the reminder's throttle never sees it.
+
+// reminderFlushStack mounts the product chain around a scripted model — the
+// orchestration loop outside, a plan-mode reminder wrapper inside — over a real
+// session store, so every block-end write reaches the transcript it reconciles
+// against. The turn's own opener row is stored first, the way PersistUserTurn
+// stores it before the run starts.
+type reminderFlushStack struct {
+	sid   string
+	store *state.SessionStore
+	runID string
+	log   *orderedStepLog
+	inner *streamFailLLM
+	w     llm.LLM
+	ctx   context.Context
+}
+
+func newReminderFlushStack(t *testing.T, sid string, attempts []func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error)) *reminderFlushStack {
+	t.Helper()
+	home := t.TempDir()
+	setMode(t, home, sid, state.ModePlan, 0)
+	store, runID := newProgressStore(t, sid)
+	if _, err := store.Append(context.Background(), sid, llm.RoleUser, "go"); err != nil {
+		t.Fatalf("store opener: %v", err)
+	}
+	st := toolpkg.NewState(t.TempDir())
+	log := &orderedStepLog{}
+	inner := &streamFailLLM{attempts: attempts}
+	rec := &recordingProgressStore{SessionStore: store, log: log}
+	w := wrapToolOrchestrationLLMWithProgress(wrapPlanModeLLM(inner, home), st, "", rec,
+		func(context.Context) string { return "gpt-main" })
+	execCtx := llm.WithStreamSink(
+		llm.WithAgentSessionID(toolpkg.WithRunID(context.Background(), runID), sid), streamTestSink())
+	return &reminderFlushStack{sid: sid, store: store, runID: runID, log: log, inner: inner, w: w, ctx: execCtx}
+}
+
+// probe registers a read-only tool that records its own execution in the shared
+// order log, so a test can place it against the block-end writes.
+func (s *reminderFlushStack) probe(t *testing.T, name string) (*llm.Tool, *int32) {
+	t.Helper()
+	var runs int32
+	toolObj, err := llm.NewTool(name, "test probe", func(context.Context, *struct{}) (string, error) {
+		atomic.AddInt32(&runs, 1)
+		s.log.add("tool:" + name)
+		return name + " ok", nil
+	})
+	if err != nil {
+		t.Fatalf("new tool %s: %v", name, err)
+	}
+	return toolObj, &runs
+}
+
+func (s *reminderFlushStack) run(t *testing.T, tools []*llm.Tool) *llm.Result {
+	t.Helper()
+	res, err := s.w.Execute(s.ctx, []llm.Message{llm.UserMessage(llm.Text("go"))}, tools)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	return res
+}
+
+// persistTurn is the surface's own write at the turn's end: the same
+// suffix-only reconciliation the block-end writes use.
+func (s *reminderFlushStack) persistTurn(t *testing.T, res *llm.Result) {
+	t.Helper()
+	if res == nil || len(res.Session) == 0 {
+		return
+	}
+	if err := s.store.AppendMessageSequenceForRun(context.Background(), s.sid, s.runID, res.Session, "gpt-main", ""); err != nil {
+		t.Fatalf("persist turn: %v", err)
+	}
+}
+
+// storedReminderRows lists the stored reminder rows: the meta user rows the
+// reminder wrappers inject, in transcript order.
+func storedReminderRows(t *testing.T, store *state.SessionStore, sid string) []state.Message {
+	t.Helper()
+	rows, err := store.ListAllMessages(context.Background(), sid, 0)
+	if err != nil {
+		t.Fatalf("list rows: %v", err)
+	}
+	out := make([]state.Message, 0, len(rows))
+	for _, row := range rows {
+		if row.Role != llm.RoleUser {
+			continue
+		}
+		if !strings.Contains(row.PartsJSON, `"type":"is_meta"`) {
+			continue
+		}
+		if !strings.Contains(row.Content, "<system-reminder>") {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// storedCallRowIDs maps each tool call id to the stored assistant rows that
+// name it, so a test can assert one row per call id.
+func storedCallRowIDs(t *testing.T, store *state.SessionStore, sid string) map[string][]int64 {
+	t.Helper()
+	rows, err := store.ListAllMessages(context.Background(), sid, 0)
+	if err != nil {
+		t.Fatalf("list rows: %v", err)
+	}
+	out := make(map[string][]int64)
+	for _, row := range rows {
+		if row.Role != llm.RoleAssistant {
+			continue
+		}
+		msg, ok := state.ParseMessage(row.Role, row.Content, row.PartsJSON)
+		if !ok {
+			continue
+		}
+		for _, call := range msg.ToolCalls {
+			id := strings.TrimSpace(call.ID)
+			if id == "" {
+				continue
+			}
+			out[id] = append(out[id], row.RowID)
+		}
+	}
+	return out
+}
+
+// rowIDsOf lists a session's stored row ids in transcript order, so a test can
+// place one row's position against another's.
+func storedRowIDAt(t *testing.T, store *state.SessionStore, sid string, match func(state.Message) bool) int64 {
+	t.Helper()
+	rows, err := store.ListAllMessages(context.Background(), sid, 0)
+	if err != nil {
+		t.Fatalf("list rows: %v", err)
+	}
+	for _, row := range rows {
+		if match(row) {
+			return row.RowID
+		}
+	}
+	return -1
+}
+
+// A streaming multi-tool turn persists the reminder it adopted, ahead of the
+// assistant row carrying the call: the provisional flush the tool start writes
+// must carry it too, or the suffix reconciliation anchors after it and drops
+// it.
+func TestAdoptedReminderRidesProvisionalFlush(t *testing.T) {
+	const sid = "adopted-reminder-provisional"
+	call := streamCall("call-a", "probe_a")
+	stack := newReminderFlushStack(t, sid, []func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error){
+		func(_ context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			sink.OnDelta("working")
+			sink.OnTextBlockDone()
+			sink.OnToolCallReady(call)
+			msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("working")}, call)
+			return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+		},
+		func(_ context.Context, _ *llm.StreamSink) (*llm.Result, error) {
+			msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("done")})
+			return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+		},
+	})
+	probe, runs := stack.probe(t, "probe_a")
+	res := stack.run(t, []*llm.Tool{probe})
+	if *runs != 1 {
+		t.Fatalf("probe runs = %d, want 1", *runs)
+	}
+	stack.persistTurn(t, res)
+
+	// The provisional assistant row is written while the call is still
+	// running: the flush that carries it lands before the tool the model had
+	// just named ever executes. That write is what sets the stored tail the
+	// turn's own reconciliation starts from.
+	provisionalFirst := false
+	for _, entry := range stack.log.snapshot() {
+		if entry == "tool:probe_a" {
+			break
+		}
+		if strings.HasPrefix(entry, "flush:") && strings.Contains(entry, llm.RoleAssistant) {
+			provisionalFirst = true
+		}
+	}
+	if !provisionalFirst {
+		t.Fatalf("order = %v, want a provisional assistant flush before the tool ran", stack.log.snapshot())
+	}
+
+	// The request carried the reminder: what the model answered is measured
+	// against a context that had it.
+	first := stack.inner.received[0]
+	if !carriesReminder(first) {
+		t.Fatalf("the first request carried no reminder: %v", transcriptMessageRoles(first))
+	}
+	reminders := storedReminderRows(t, stack.store, sid)
+	if len(reminders) != 1 {
+		t.Fatalf("stored reminders = %d, want the one the model was sent (rows: %v)",
+			len(reminders), transcriptRoles(t, stack.store, sid))
+	}
+	// One assistant row per call id.
+	if got := storedCallRowIDs(t, stack.store, sid); len(got["call-a"]) != 1 {
+		t.Fatalf("assistant rows naming call-a = %d, want exactly 1 (rows: %v)",
+			len(got["call-a"]), transcriptRoles(t, stack.store, sid))
+	}
+	// The reminder sits ahead of the response that answered it.
+	callRow := storedRowIDAt(t, stack.store, sid, func(row state.Message) bool {
+		return row.Role == llm.RoleAssistant && strings.Contains(row.PartsJSON, "call-a")
+	})
+	if callRow < 0 {
+		t.Fatalf("no stored row names call-a (rows: %v)", transcriptRoles(t, stack.store, sid))
+	}
+	if reminders[0].RowID > callRow {
+		t.Fatalf("reminder row %d sits after the assistant row %d it preceded",
+			reminders[0].RowID, callRow)
+	}
+	// Nothing stored the same reminder text twice in this one episode.
+	texts := make(map[string]int, len(reminders))
+	for _, row := range reminders {
+		texts[row.Content]++
+	}
+	for text, n := range texts {
+		if n != 1 {
+			t.Fatalf("reminder text stored %d times, want once: %q", n, text)
+		}
+	}
+}
+
+func carriesReminder(msgs []llm.Message) bool {
+	for _, msg := range msgs {
+		if msg.Role == llm.RoleUser && strings.Contains(llm.TextContent(msg.Parts...), "<system-reminder>") {
+			return true
+		}
+	}
+	return false
+}
+
+func transcriptMessageRoles(msgs []llm.Message) []string {
+	out := make([]string, 0, len(msgs))
+	for _, msg := range msgs {
+		out = append(out, msg.Role)
+	}
+	return out
+}

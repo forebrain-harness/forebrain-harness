@@ -1492,7 +1492,40 @@ func (s *reminderAdoptionSink) record(message llm.Message, insertAt int) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A request that is re-sent re-runs the wrappers from the messages
+	// recorded before the injection, so the same reminder is published a
+	// second time inside one call. Folding it here keeps it one row: adopting
+	// both would insert the same paragraph into the live session twice. A
+	// reminder the run genuinely repeats arrives after a take — the session
+	// carries the first copy by then and the throttle has had its say — so it
+	// lands in an empty pending list and survives.
+	for _, existing := range s.pending {
+		if planReminderMessagesEqual(existing.message, message) {
+			return
+		}
+	}
 	s.pending = append(s.pending, reminderAdoption{message: message, insertAt: insertAt})
+}
+
+// peek returns the reminders recorded since the last take without draining
+// them, in record order.
+//
+// A streaming turn needs this: the provisional assistant row a tool start
+// writes has to carry the reminders the request that produced the call was
+// sent with, at the position the model saw them — but they are still awaiting
+// adoption, which happens only once the call returns. Peeking leaves them owed
+// to that adoption; draining here would adopt them into the live session once
+// and never again.
+func (s *reminderAdoptionSink) peek() []reminderAdoption {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.pending) == 0 {
+		return nil
+	}
+	return append([]reminderAdoption(nil), s.pending...)
 }
 
 // take drains every reminder recorded since the last take, in record order,

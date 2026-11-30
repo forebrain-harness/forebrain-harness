@@ -593,7 +593,19 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 					if carry, carryModel := collector.reasoningCarry(); carry != "" {
 						prov.Name, prov.ReasoningModel = carry, carryModel
 					}
-					provSession := append(append([]llm.Message(nil), session...), prov)
+					provSession := append([]llm.Message(nil), session...)
+					// The reminders this request was sent with are adopted into
+					// the live session only after the call returns, which is
+					// after this write. The transcript is written by suffix from
+					// the stored tail, so a provisional row that leaves them out
+					// anchors that suffix after their position — and the reminder
+					// the model answered is never written at all. Peek, not take:
+					// the adoption that follows still owes them a place in the
+					// live session.
+					for _, rec := range reminderSink.peek() {
+						provSession = insertPlanReminderMessage(provSession, rec.message, rec.insertAt)
+					}
+					provSession = append(provSession, prov)
 					partialCapture.Set(provSession)
 					transcript.flush(ctx, provSession, modelForTranscript(), nil)
 					return withForkRuntimeSnapshot(w.state.ContextWithRuntimeSessionMode(ctx), provSession)
