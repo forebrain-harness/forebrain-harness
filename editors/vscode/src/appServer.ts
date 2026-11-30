@@ -138,6 +138,11 @@ export class AppServerLink {
     return this.ready;
   }
 
+  /** The child's pid, for lifecycle assertions; undefined when none runs. */
+  get pid(): number | undefined {
+    return this.child?.pid ?? undefined
+  }
+
   onState(listener: StateListener): () => void {
     this.stateListeners.add(listener);
     listener(this.state);

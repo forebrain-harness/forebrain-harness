@@ -13,7 +13,6 @@
   "command.openConversation": "Forebrain: Open Conversation in Editor",
   "command.startReview": "Forebrain: Start Review",
   "editor.conversation": "Forebrain Conversation",
-  "chatSessions.label": "Forebrain Sessions",
   "command.openDeliveredFile": "Forebrain: Open Delivered File",
   "config.title": "Forebrain",
   "config.binaryPath": "Path of the forebrain app-server binary for this window. Empty: look up `forebrain` on PATH.",

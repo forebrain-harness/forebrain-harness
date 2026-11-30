@@ -33,6 +33,10 @@ The extension needs the Harness CLI on `PATH` (or named by `forebrain.binaryPath
 npm i -g @forebrain-harness/forebrain
 ```
 
+## Lifecycle
+
+Each window owns its app-server child: closing the window ends it (SIGTERM plus stdin EOF), and killing the extension host closes the pipe so the child exits too — no orphan is left behind. There is no relay and no separately started service; the plugin is an independent surface, not a proxy for another product.
+
 ## Starting
 
 Activation starts this window's app server. While it comes up the panel shows a plain connecting card;

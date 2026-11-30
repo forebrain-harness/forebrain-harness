@@ -268,13 +268,6 @@
         ],
         "defaultEditable": false
       }
-    ],
-    "chatSessions": [
-      {
-        "provider": "forebrain",
-        "label": "%chatSessions.label%",
-        "when": "forebrain.panelVisible"
-      }
     ]
   },
   "scripts": {

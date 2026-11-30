@@ -13,7 +13,6 @@
   "command.openConversation": "Forebrain：在编辑器中打开对话",
   "command.startReview": "Forebrain：开始评审",
   "editor.conversation": "Forebrain 对话",
-  "chatSessions.label": "Forebrain 会话",
   "command.openDeliveredFile": "Forebrain：打开交付的文件",
   "config.title": "Forebrain",
   "config.binaryPath": "此窗口使用的 forebrain app-server 二进制路径。留空：在 PATH 中查找 `forebrain`。",

@@ -413,14 +413,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   if (vscode.workspace.getConfiguration('forebrain').get<boolean>('openOnStartup', true)) {
     void focusChat();
   }
-  // The native chat-sessions surface exists only on newer VS Code builds; where
-  // it does not, the plugin simply keeps its own Sessions view and says nothing.
-  const lm = (vscode as unknown as { lm?: Record<string, unknown> }).lm;
-  if (lm && typeof lm.registerChatSessionItemProvider === 'function') {
-    log('native chat sessions provider: available');
-  } else {
-    log('native chat sessions provider: not available in this VS Code build');
-  }
 }
 
 export async function deactivate(): Promise<void> {

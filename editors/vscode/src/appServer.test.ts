@@ -109,6 +109,28 @@ test('activate -> first RPC stays inside the documented start cap', { skip: !pro
   assert.ok(samples.every((sample) => sample < 30_000), `every activation stayed under the 30s cap: ${samples.join(',')}`);
 });
 
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test('dispose ends the child for good: no orphan survives the extension host', async () => {
+  const { server } = link('ok');
+  await server.start();
+  const pid = server.pid;
+  assert.ok(pid, 'the child has a pid');
+  await server.dispose();
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline && processAlive(pid)) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(processAlive(pid), false, 'the child is gone after dispose');
+});
+
 test('dispose ends the child and rejects anything still pending', async () => {
   const { server } = link('ok');
   await server.start();

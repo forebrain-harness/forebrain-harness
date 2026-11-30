@@ -37,7 +37,6 @@ test('the manifest declares the conversation editor, native sessions entry and r
   const root = join(__dirname, '..');
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   assert.ok((manifest.contributes.customEditors ?? []).some((entry: { viewType: string }) => entry.viewType === CONVERSATION_VIEW_TYPE));
-  assert.ok(Array.isArray(manifest.contributes.chatSessions) && manifest.contributes.chatSessions.length > 0);
   assert.ok('forebrain.reviewDelivery' in manifest.contributes.configuration.properties);
   const commands = manifest.contributes.commands.map((entry: { command: string }) => entry.command);
   assert.ok(commands.includes('forebrain.openConversation'));
