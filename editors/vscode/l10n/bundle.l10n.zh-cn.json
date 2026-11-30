@@ -2,6 +2,8 @@
   "Approve": "批准",
   "Deny": "拒绝",
   "Open panel": "打开面板",
+  "Answer…": "回答…",
+  "Forebrain could not answer that question: {0}": "Forebrain 无法回答该问题：{0}",
   "Forebrain could not approve that action: {0}": "Forebrain 无法批准该操作：{0}",
   "Forebrain could not deny that action: {0}": "Forebrain 无法拒绝该操作：{0}",
   "Forebrain: open a file first.": "Forebrain：请先打开一个文件。",

@@ -137,6 +137,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
         void vscode.window.showErrorMessage(message);
       },
     },
+    pick: async (items, placeHolder) =>
+      (
+        await vscode.window.showQuickPick(
+          items.map((item) => ({ label: item.label })),
+          { placeHolder },
+        )
+      )?.label,
   });
 
   const deliverables = new Deliverables({ http: () => httpBackend(requireLink()), boundSession: () => socket?.boundSession, log });

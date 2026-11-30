@@ -11,6 +11,7 @@
 // every few seconds. That list is also the only thing the bell icon in the
 // status bar can trust: a decision made in the panel, in a terminal or in
 // another window shows up here as the id disappearing.
+import { parseAskChoice, type AskChoice } from './askChoice';
 import { approvalDetail, approvalHeadline } from './approvalText';
 import type { PendingApproval, SessionState } from './sessionState';
 
@@ -19,6 +20,8 @@ const RECONCILE_MS = 4_000;
 /** One row of `GET /api/actions?status=pending&session_id=…`. */
 interface PendingAction {
   readonly id: string;
+  /** The row's stored AskForm, snake_case; the question card reads it. */
+  readonly payload_json?: string;
 }
 
 export interface HttpBackendLike {
@@ -46,6 +49,11 @@ export interface ApprovalDeps {
     readonly information: (message: string, ...items: string[]) => Promise<string | undefined>;
     readonly error: (message: string) => Promise<void>;
   };
+  /**
+   * The one-choice seam, kept out of `vscode` so this file stays testable under
+   * `node --test`. It resolves to the picked label, or undefined when dismissed.
+   */
+  readonly pick: (items: readonly { label: string }[], placeHolder: string) => Promise<string | undefined>;
 }
 
 export class Approvals {
@@ -72,11 +80,14 @@ export class Approvals {
   }
 
   private async announce(pending: PendingApproval): Promise<void> {
-    const headline = approvalHeadline(pending);
-    const detail = approvalDetail(pending.permissionInput);
-    const text = detail ? `${headline}\n${detail}` : headline;
-    // Only a tool approval can be answered with two buttons here; a question
-    // (`user_interaction` and the like) needs the card in the panel.
+    // A question is not a tool approval: the engine's accept answers every
+    // question with its first option, which is not the user's answer.
+    if (pending.kind === 'user_interaction') {
+      await this.announceAsk(pending);
+      return;
+    }
+    const text = this.notificationText(pending);
+    // Only a tool approval can be answered with two buttons here.
     const approve = this.deps.l10n.t('Approve');
     const openPanel = this.deps.l10n.t('Open panel');
     const choice = pending.toolName
@@ -88,6 +99,62 @@ export class Approvals {
     }
     if (choice === undefined) return; // dismissed: the card in the panel still stands
     await this.decide(pending.actionId, choice === approve ? 'accept' : 'deny');
+  }
+
+  /** The notification's first and second line, shared by both paths. */
+  private notificationText(pending: PendingApproval): string {
+    const headline = approvalHeadline(pending);
+    const detail = approvalDetail(pending.permissionInput);
+    return detail ? `${headline}\n${detail}` : headline;
+  }
+
+  /**
+   * A question the user can answer without the panel: one question, no free
+   * text. Anything else keeps the safe fallback — Open panel and nothing that
+   * could answer for the user.
+   */
+  private async announceAsk(pending: PendingApproval): Promise<void> {
+    const openPanel = this.deps.l10n.t('Open panel');
+    const choice = await this.fetchAsk(pending.actionId);
+    if (!choice) {
+      const picked = await this.deps.notify.information(this.notificationText(pending), openPanel);
+      if (picked === openPanel) this.deps.focusPanel();
+      return;
+    }
+    const answer = this.deps.l10n.t('Answer…');
+    const picked = await this.deps.notify.information(choice.prompt, answer, openPanel);
+    if (picked === openPanel) {
+      this.deps.focusPanel();
+      return;
+    }
+    if (picked !== answer) return; // dismissed: the card in the panel still stands
+    await this.answerAsk(pending, choice);
+  }
+
+  /** Posts the chosen option. The pick seam returns a label, so labels must be unique. */
+  private async answerAsk(pending: PendingApproval, choice: AskChoice): Promise<void> {
+    const openPanel = this.deps.l10n.t('Open panel');
+    try {
+      const chosen = await this.deps.pick(
+        choice.options.map((option) => ({ label: option.label })),
+        choice.prompt,
+      );
+      if (chosen === undefined) return; // dismissed: the card in the panel still stands
+      const matches = choice.options.filter((option) => option.label === chosen);
+      if (matches.length !== 1) {
+        // Two options sharing a label cannot be told apart from the pick alone.
+        this.deps.focusPanel();
+        return;
+      }
+      await this.deps.http().postJson(`/api/actions/${encodeURIComponent(pending.actionId)}/answer`, {
+        answers: [{ question_id: choice.questionId, option_ids: [matches[0].id] }],
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      await this.deps.notify.error(this.deps.l10n.t('Forebrain could not answer that question: {0}', detail));
+      // The answer did not land; the panel's card is still the way in.
+      await this.deps.notify.information(choice.prompt, openPanel);
+    }
   }
 
   private async decide(actionId: string, decision: 'accept' | 'deny'): Promise<void> {
@@ -136,6 +203,26 @@ export class Approvals {
       // An app server that cannot answer leaves the list as it was; the next
       // tick asks again, and a restart clears it anyway.
       this.deps.log(`approvals: reconcile failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /**
+   * The ask form behind one pending id, or null when it is not the one-question
+   * subset this surface may answer. The form is not in the socket frame; the
+   * pending list already fetched from the app server is where it lives.
+   */
+  private async fetchAsk(actionId: string): Promise<AskChoice | null> {
+    const session = this.deps.boundSession();
+    if (!session) return null;
+    try {
+      const rows = await this.deps.http().getJson<readonly PendingAction[]>(
+        `/api/actions?status=pending&session_id=${encodeURIComponent(session)}&limit=50`,
+      );
+      const row = rows.find((r) => r.id === actionId);
+      return row ? parseAskChoice(row.payload_json) : null;
+    } catch (err) {
+      this.deps.log(`approvals: ask fetch failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
     }
   }
 }

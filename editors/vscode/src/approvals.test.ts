@@ -13,11 +13,17 @@ interface NotifyCall {
   readonly items: readonly string[];
 }
 
+interface PickCall {
+  readonly items: readonly { label: string }[];
+  readonly placeHolder: string;
+}
+
 interface Harness {
   readonly approvals: Approvals;
   readonly calls: NotifyCall[];
   readonly posted: { path: string; body: unknown }[];
   readonly getPaths: string[];
+  readonly picks: PickCall[];
   readonly reconciledIds: string[][];
   readonly logs: string[];
   readonly focused: () => number;
@@ -26,6 +32,8 @@ interface Harness {
 interface HarnessOptions {
   /** The item the notification "picks"; undefined dismisses it. */
   readonly choice?: string;
+  /** The label the QuickPick "picks"; undefined dismisses it. */
+  readonly pickChoice?: string;
   readonly notificationsEnabled?: () => boolean;
   readonly getAnswer?: (path: string) => Promise<unknown>;
   readonly postAnswer?: (path: string, body: unknown) => Promise<unknown>;
@@ -53,6 +61,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   const calls: NotifyCall[] = [];
   const posted: { path: string; body: unknown }[] = [];
   const getPaths: string[] = [];
+  const picks: PickCall[] = [];
   const reconciledIds: string[][] = [];
   const logs: string[] = [];
   let focused = 0;
@@ -95,9 +104,13 @@ function makeHarness(options: HarnessOptions = {}): Harness {
         calls.push({ kind: 'error', message, items: [] });
       },
     },
+    pick: async (items, placeHolder) => {
+      picks.push({ items, placeHolder });
+      return options.pickChoice;
+    },
   };
 
-  return { approvals: new Approvals(deps), calls, posted, getPaths, reconciledIds, logs, focused: () => focused };
+  return { approvals: new Approvals(deps), calls, posted, getPaths, picks, reconciledIds, logs, focused: () => focused };
 }
 
 test('a new pending approval warns with Approve, Deny and Open panel while the panel is hidden', async () => {
