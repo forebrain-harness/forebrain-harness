@@ -2573,7 +2573,9 @@ func (r *Renderer) renderCompactFrame(f Frame, fallbackTitle string, color strin
 	// A peer message and its delivery note are Markdown another session
 	// authored, so their card is laid out by the assistant's own renderer at
 	// this repaint's width — the frame keeps the Markdown and is re-laid out
-	// with the terminal, so a resize reflows it (plan 246 §3.3).
+	// with the terminal, so a resize reflows it (plan 246 §3.3). The body
+	// follows the collapsible-card convention ("  └ " on its first row, the
+	// continuation indent below), because the card folds like a tool output.
 	if f.MarkdownBody {
 		contentWidth := maxCardContentWidth(r.layoutTermWidth()) - 2
 		if contentWidth < 20 {
@@ -2583,7 +2585,7 @@ func (r *Renderer) renderCompactFrame(f Frame, fallbackTitle string, color strin
 		if md == "" {
 			md = content
 		}
-		_, _ = fmt.Fprintln(r.out, prefixLines(md, "  ", "  "))
+		_, _ = fmt.Fprintln(r.out, prefixLines(md, "  └ ", "    "))
 		_, _ = fmt.Fprintln(r.out)
 		return
 	}
@@ -3484,16 +3486,13 @@ func retrieveOutputMarkdownBody(content string) string {
 	return normalizeRetrievedOutputMarkdown(content)
 }
 
-// peerSendBodyLines is how many lines of the sent message a peer_send card
-// shows. Anything longer folds behind the card's own disclosure, the way every
-// other tool body does.
-const peerSendBodyLines = 3
-
-// peerSendCardBody is the peer_send card's body (plan 199 §3.2): the message
-// the agent sent — at most its first three lines — and the delivery result as a
-// footnote on its own line. The engine reads both out of the call
-// (tool.ReadablePeerSend), so the terminal and the page show the same two
-// facts; when the answer cannot be read the message stands alone.
+// peerSendCardBody is the peer_send card's body (plan 199 §3.2): the whole
+// message the agent sent and the delivery result as a footnote on its own line.
+// The engine reads both out of the call (tool.ReadablePeerSend), so the terminal
+// and the page show the same two facts; when the answer cannot be read the
+// message stands alone. The message is the model's Markdown and is rendered as
+// such; anything over the card's fold budget is disclosed by the card's own
+// fold, never cut here (plan 396).
 func peerSendCardBody(input map[string]any, content string) string {
 	answer, ok := tool.ReadableToolAnswer("peer_send", content, input)
 	if !ok || answer.Send == nil {
@@ -3511,7 +3510,7 @@ func peerSendCardBody(input map[string]any, content string) string {
 	}
 }
 
-// peerSendMessageLines is the sent message's first lines. The engine trims the
+// peerSendMessageLines is the sent message's lines. The engine trims the
 // message before sending it, so the card trims it the same way.
 func peerSendMessageLines(message any) []string {
 	text, _ := message.(string)
@@ -3519,11 +3518,7 @@ func peerSendMessageLines(message any) []string {
 	if text == "" {
 		return nil
 	}
-	lines := strings.Split(text, "\n")
-	if len(lines) > peerSendBodyLines {
-		lines = lines[:peerSendBodyLines]
-	}
-	return lines
+	return strings.Split(text, "\n")
 }
 
 // peerSendFootnote is the delivery result as one sentence, or empty when the
@@ -4048,7 +4043,9 @@ func isMarkdownBodyTool(title string) bool {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(title)) {
-	case "web_fetch", "webfetch", "web_search", "websearch", "retrieve_output":
+	case "web_fetch", "webfetch", "web_search", "websearch", "retrieve_output",
+		// A peer message is Markdown the model wrote for another agent.
+		"peer_send":
 		return true
 	}
 	return false

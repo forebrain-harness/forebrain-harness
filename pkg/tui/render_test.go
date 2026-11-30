@@ -1049,8 +1049,9 @@ func TestSummaryToolBodyKeepsFirstLineIndent(t *testing.T) {
 }
 
 // TestSummaryToolBodyPeerSend pins the peer_send card's body (plan 199 §3.2):
-// the sent message's first three lines, and the engine's delivery answer as a
-// one-line footnote — never the raw JSON. The content is built the way the
+// the whole sent message — plan 396 removed the silent cut at three lines, the
+// card's own fold now discloses the rest — and the engine's delivery answer as
+// a one-line footnote, never the raw JSON. The content is built the way the
 // live step hook builds it, so the test covers the envelope the card carries.
 func TestSummaryToolBodyPeerSend(t *testing.T) {
 	frameWithAnswer := func(answer, message string) Frame {
@@ -1067,13 +1068,10 @@ func TestSummaryToolBodyPeerSend(t *testing.T) {
 
 	t.Run("message and cross-process result", func(t *testing.T) {
 		got := summaryToolBody(frameWithAnswer(`{"status":"delivered","to":"proj-ff","peer_status":"idle"}`, message), "peer_send")
-		for _, want := range []string{"first line", "second line", "third line", "Sent to proj-ff (idle)."} {
+		for _, want := range []string{"first line", "second line", "third line", "fourth line", "Sent to proj-ff (idle)."} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("body missing %q:\n%s", want, got)
 			}
-		}
-		if strings.Contains(got, "fourth line") {
-			t.Fatalf("body showed the message's fourth line:\n%s", got)
 		}
 		if strings.Contains(got, `"status"`) || strings.Contains(got, `"output"`) {
 			t.Fatalf("body exposed the raw answer JSON:\n%s", got)
@@ -1124,13 +1122,13 @@ func TestPeerSendCardBodyRendersMessageAndResult(t *testing.T) {
 		painted = append(painted, stripANSI(line))
 	}
 	joined := strings.Join(painted, "\n")
-	for _, want := range []string{"first line", "second line", "third line", "Sent to proj-ff (idle)."} {
+	// The whole message travels (plan 396): no line is cut, and the card's
+	// fold is what discloses a long one. Markdown joins consecutive lines into
+	// one paragraph, so the fourth line is asserted by content, not by row.
+	for _, want := range []string{"first line", "second line", "third line", "fourth line", "Sent to proj-ff (idle)."} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("rendered card missing %q:\n%s", want, joined)
 		}
-	}
-	if strings.Contains(joined, "fourth line") {
-		t.Fatalf("rendered card showed the message's fourth line:\n%s", joined)
 	}
 	if strings.Contains(joined, `"status"`) || strings.Contains(joined, `"output"`) {
 		t.Fatalf("rendered card exposed the raw answer JSON:\n%s", joined)
@@ -1735,7 +1733,10 @@ func TestPeerDeliveryCardRendersMarkdown(t *testing.T) {
 		Kind: FrameSystem, Title: card.Title, Content: card.Content, MarkdownBody: card.MarkdownBody,
 	}, 60, DiffThemeDark, 4)
 	painted := stripAllANSI(strings.Join(lines, "\n"))
-	if !strings.Contains(painted, "\n    person at that terminal.") {
+	// The card's rows now open on the collapsible-card prefix ("  └ " with the
+	// continuation indent below it), so a wrapped row hangs under its bullet
+	// two cells in from there (plan 396).
+	if !strings.Contains(painted, "\n      person at that terminal.") {
 		t.Fatalf("a wrapped delivery row did not continue under its bullet:\n%s", painted)
 	}
 	if !strings.Contains(painted, "released after approval and delivered.") {
@@ -2563,5 +2564,138 @@ func TestProcessStartCardBodyDoesNotRepeatTheCommand(t *testing.T) {
 	}
 	if !strings.Contains(got, "Log: /state/process/3.log") {
 		t.Fatalf("the log body lost the fields it owns:\n%s", got)
+	}
+}
+
+// peerLetterFrame is a `↘ Received a message from <sender>` card carrying the
+// multi-line Markdown another session wrote (plan 396).
+func peerLetterFrame() Frame {
+	return Frame{
+		Kind: FrameSystem, Title: "Received a message from b",
+		Content:      "# 396 结果\n\n## 判定表\n\n| 锚点 | 判定 |\n|---|---|\n| a | MATCH |\n\n- one\n- two",
+		MarkdownBody: true, Marker: "↘", Final: true,
+	}
+}
+
+// TestPeerLetterCardFoldsBeyondThreeLines pins the fold a peer letter joins with
+// the other collapsible cards (plan 396): a report over three rendered rows
+// folds behind the same three-row preview and hint a tool output gets, and its
+// folded header is the very header the full card draws — never a tool verb like
+// "Called" the tool header would otherwise word for it.
+func TestPeerLetterCardFoldsBeyondThreeLines(t *testing.T) {
+	vm := viewModel{}
+	block := vm.append(peerLetterFrame())
+	if !block.collapsible {
+		t.Fatal("a peer letter must fold like a tool output")
+	}
+	full, _ := renderFrameLinesWithAgents(block.displayFrame(), 80, DiffThemeDark, 0)
+	if len(full) <= toolOutputMaxLines+1 {
+		t.Fatalf("the letter rendered %d rows, too few to fold:\n%s", len(full), strings.Join(full, "\n"))
+	}
+	folded, headerLocal := foldBlockLines(block, full, 80, 0, "")
+	if headerLocal != 0 {
+		t.Fatalf("collapsed header row = %d, want 0 so the hint row is clickable", headerLocal)
+	}
+	if got, want := len(folded), toolOutputMaxLines+2; got != want {
+		t.Fatalf("collapsed rows = %d, want %d (header + %d preview + hint):\n%s", got, want, toolOutputMaxLines, stripANSI(strings.Join(folded, "\n")))
+	}
+	if plain := stripANSI(folded[len(folded)-1]); !strings.Contains(plain, "more lines (click to expand)") {
+		t.Fatalf("hint = %q", plain)
+	}
+	if got, want := stripANSI(folded[0]), stripANSI(full[0]); got != want {
+		t.Fatalf("folded header = %q, want the full card's own %q", got, want)
+	}
+	if strings.Contains(stripANSI(folded[0]), "Called") {
+		t.Fatalf("folded header worded itself as a tool call: %q", stripANSI(folded[0]))
+	}
+
+	block.expanded = true
+	expanded, _ := foldBlockLines(block, full, 80, 0, "")
+	if len(expanded) != len(full) {
+		t.Fatalf("expanded rows = %d, want the full %d", len(expanded), len(full))
+	}
+	if plain := stripANSI(strings.Join(expanded, "\n")); strings.Contains(plain, "more lines") {
+		t.Fatalf("expanded letter still shows the fold hint:\n%s", plain)
+	}
+}
+
+// TestPeerLetterFoldClickExpands pins the click on a folded peer letter (plan
+// 396): the hint row toggles the block open and a body row folds it back.
+func TestPeerLetterFoldClickExpands(t *testing.T) {
+	vm := viewModel{}
+	block := vm.append(peerLetterFrame())
+
+	vr := renderViewport(&vm, 80, 20, 0, DiffThemeDark)
+	hintRow := -1
+	for i, line := range vr.lines {
+		if strings.Contains(stripANSI(line), "more lines (click to expand)") {
+			hintRow = i
+			break
+		}
+	}
+	if hintRow < 0 {
+		t.Fatalf("no fold hint on screen:\n%s", stripANSI(strings.Join(vr.lines, "\n")))
+	}
+	if !vm.toggleAtScreenRow(vr, hintRow) {
+		t.Fatal("clicking the hint did not expand the letter")
+	}
+	if !block.expanded {
+		t.Fatal("the letter did not expand")
+	}
+	expanded := renderViewport(&vm, 80, 20, 0, DiffThemeDark)
+	if plain := stripANSI(strings.Join(expanded.lines, "\n")); strings.Contains(plain, "more lines") {
+		t.Fatalf("expanded screen still shows the hint:\n%s", plain)
+	}
+	if len(expanded.lines) <= len(vr.lines) {
+		t.Fatalf("expanded screen drew %d rows, want more than the folded %d", len(expanded.lines), len(vr.lines))
+	}
+	if !vm.toggleAtScreenRow(expanded, 1) {
+		t.Fatal("clicking a body row did not fold the letter back")
+	}
+	if block.expanded {
+		t.Fatal("the letter did not fold back")
+	}
+}
+
+// TestPeerSendCardRendersMessageMarkdownAndFolds pins the sent-message card
+// (plan 396): the message is the model's Markdown and is rendered as such, the
+// whole message travels — the fourth line no longer vanishes — and an overlong
+// body folds with the same hint every other card uses.
+func TestPeerSendCardRendersMessageMarkdownAndFolds(t *testing.T) {
+	evt := tool.StepEvent{
+		Kind:     tool.StepKindToolCompleted,
+		ToolName: "peer_send",
+		Input:    map[string]any{"to": "proj-ff", "message": "# head\n\n- one\n- two\n- three\n- four"},
+		Output:   map[string]any{"output": `{"status":"delivered","to":"proj-ff","peer_status":"idle"}`},
+	}
+	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	f := Frame{Kind: FrameTool, Title: "peer_send", Final: true, Content: body, ToolMeta: tool.BuildToolMeta(evt)}
+
+	full, _ := renderFrameLinesWithAgents(f, 80, DiffThemeDark, 0)
+	plain := stripANSI(strings.Join(full, "\n"))
+	if strings.Contains(plain, "# head") {
+		t.Fatalf("the message was not rendered as Markdown:\n%s", plain)
+	}
+	if !strings.Contains(plain, "four") {
+		t.Fatalf("the message's fourth line vanished:\n%s", plain)
+	}
+	if !strings.Contains(plain, "Sent to proj-ff (idle).") {
+		t.Fatalf("the card lost its delivery footnote:\n%s", plain)
+	}
+
+	vm := viewModel{}
+	block := vm.append(f)
+	if !block.collapsible {
+		t.Fatal("a peer_send card must fold")
+	}
+	folded, headerLocal := foldBlockLines(block, full, 80, 0, "")
+	if headerLocal != 0 {
+		t.Fatalf("collapsed header row = %d, want 0", headerLocal)
+	}
+	if plain := stripANSI(folded[len(folded)-1]); !strings.Contains(plain, "more lines (click to expand)") {
+		t.Fatalf("hint = %q", plain)
+	}
+	if plain := stripANSI(folded[1]); !strings.HasPrefix(plain, "  └ ") {
+		t.Fatalf("preview row = %q, want the rendered Markdown row under the collapsible-card prefix", plain)
 	}
 }

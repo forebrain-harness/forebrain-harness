@@ -1359,7 +1359,9 @@ func (m *viewModel) replaceOrAppendBlock(f Frame) *viewBlock {
 // Thinking and the compact "card" kinds (tool/memory compact) fold; every other
 // kind — conversational kinds (assistant, user), status lines, plan updates,
 // error messages, and system reports — always renders in full: a report the
-// user asked for is never folded away (long content scrolls instead).
+// user asked for is never folded away (long content scrolls instead). The peer
+// family is the exception among system cards, because its body is another
+// session's Markdown (see frameCollapsible).
 func collapsibleKind(kind FrameKind) bool {
 	switch kind {
 	case FrameThinking,
@@ -1373,7 +1375,8 @@ func collapsibleKind(kind FrameKind) bool {
 }
 
 // frameCollapsible reports whether the block a frame becomes participates in
-// click-to-expand: collapsibleKind for the kind, with one exception the owner
+// click-to-expand: collapsibleKind for the kind, plus the peer family (a system
+// card whose body is another session's Markdown), with one exception the owner
 // settled on 2026-10-16 — an image preview tool card never folds. Its output
 // area is exactly the marker line naming the file, the rows a long name wraps
 // into included, which is the card's complete form: there are no "more lines"
@@ -1389,6 +1392,11 @@ func frameCollapsible(f Frame) bool {
 	// tail as if it were a fourth one.
 	if f.Kind == FrameDeliverables {
 		return len(f.Deliverables) > toolOutputMaxLines
+	}
+	// A peer letter and its delivery note are another session's Markdown: they
+	// fold like a tool output (owner 2026-11-29), unlike other system reports.
+	if f.Kind == FrameSystem && f.MarkdownBody {
+		return true
 	}
 	return collapsibleKind(f.Kind)
 }

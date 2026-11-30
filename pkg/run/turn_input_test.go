@@ -942,3 +942,56 @@ func TestSteerPartsImageOnlyAddsTheSentence(t *testing.T) {
 		t.Fatalf("typed steer parts = %#v, want them as given", got)
 	}
 }
+
+// A peer letter is another agent's Markdown, not words typed at this terminal:
+// the queue keeps the copy it shows and falls back to whole, newlines and all,
+// so the letter card and a parked peer turn read the report as written (plan
+// 396). A person's own input still collapses to one line.
+func TestSteerFromAgentKeepsPeerLetterNewlines(t *testing.T) {
+	const letter = "<agent-message from=\"x\">line one\n\nline two\n</agent-message>"
+	peerInput := func() Input {
+		return Input{Text: letter, Parts: []llm.ContentPart{llm.Text(letter)}, Origin: state.MessageOriginPeer}
+	}
+
+	t.Run("steer", func(t *testing.T) {
+		q := NewInputQueue()
+		q.Attach(NewTurnInputRuntime())
+		if !q.SteerFromAgent(peerInput()) {
+			t.Fatal("a peer steer must be taken")
+		}
+		if got := q.Runtime().DrainSteers(); len(got) != 1 {
+			t.Fatalf("drained %#v, want the one steer", got)
+		}
+		delivered := q.TakeDelivered()
+		if len(delivered) != 1 {
+			t.Fatalf("delivered %#v, want one entry", delivered)
+		}
+		if !strings.Contains(delivered[0].Text, "\n\nline two") {
+			t.Fatalf("peer letter lost its newlines: %q", delivered[0].Text)
+		}
+	})
+
+	t.Run("follow-up", func(t *testing.T) {
+		q := NewInputQueue()
+		if !q.FollowUp(peerInput()) {
+			t.Fatal("a peer follow-up must be taken")
+		}
+		send, _ := q.Next(BoundaryCompleted)
+		if len(send) != 1 || !strings.Contains(send[0].Text, "\n\nline two") {
+			t.Fatalf("peer follow-up lost its newlines: %#v", send)
+		}
+	})
+
+	t.Run("a person's text still collapses", func(t *testing.T) {
+		q := NewInputQueue()
+		q.Attach(NewTurnInputRuntime())
+		if !q.Steer(Input{Text: "line one\n\nline two"}) {
+			t.Fatal("a person's steer must be taken")
+		}
+		q.Runtime().DrainSteers()
+		delivered := q.TakeDelivered()
+		if len(delivered) != 1 || delivered[0].Text != "line one line two" {
+			t.Fatalf("typed steer = %#v, want the old one-line copy", delivered)
+		}
+	})
+}

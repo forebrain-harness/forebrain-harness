@@ -10052,9 +10052,8 @@ func TestDeliveredPeerInputDrawsItsCardWithoutPanicking(t *testing.T) {
 	// and re-renders it, so a hand-written one that does not round-trip reads
 	// as plain text and the card has no sender to name.
 	envelope := peer.Build(peer.Envelope{From: "uds:/tmp/a.sock", FromName: "builder", Body: "please review a.go"})
-	// The queue folds whitespace in Text, so the envelope is carried by its
-	// Parts and the surface's text is rebuilt from them — exactly what
-	// process.peerInput does.
+	// The queue keeps a peer letter's text as written (plan 396), so what
+	// process.peerInput delivers arrives whole.
 	queue.Steer(run.Input{
 		Parts:  []llm.ContentPart{llm.Text(envelope)},
 		Origin: state.MessageOriginPeer,
@@ -10077,10 +10076,12 @@ func TestDeliveredPeerInputDrawsItsCardWithoutPanicking(t *testing.T) {
 	if len(deliveries) != 0 {
 		t.Fatalf("peer deliveries are not composer submissions, got %#v", deliveries)
 	}
-	// The queue folds whitespace into the text it keeps, so the envelope —
-	// whose parse re-renders the original — travels in the parts.
-	for i := range peer {
-		peer[i].Text = llm.TextContent(peer[i].Parts...)
+	// The text the queue kept is the letter as written: newlines and all.
+	if peer[0].Text != strings.TrimSpace(envelope) {
+		t.Fatalf("the peer letter's text = %q, want the envelope as written", peer[0].Text)
+	}
+	if !strings.Contains(peer[1].Text, "\n") {
+		t.Fatalf("the delivery note lost its newlines: %q", peer[1].Text)
 	}
 	if peer[0].Origin != state.MessageOriginPeer || peer[1].Origin != state.MessageOriginPeerStatus {
 		t.Fatalf("peer deliveries lost their origin: %#v", peer)
@@ -33617,4 +33618,73 @@ func TestPlanSeamsResolveTheSameProjectRoot(t *testing.T) {
 	// The surface's own project holds no plan: that is the wrong directory, and
 	// the one a caller navigating by s.runner() would have used.
 	require.NotEqual(t, state.PlanDir(surfaceRoot, s.stateRoot()), state.PlanDir(gate.ProjectRoot(ctx, sid), s.stateRoot()))
+}
+
+// TestDeliveredPeerCardKeepsLetterNewlines pins the live letter card (plan
+// 396): the queue keeps a peer letter's newlines, so the card draws the report
+// as written instead of one flattened paragraph. The delivery drain needs no
+// hand repair of the text — the queue hands it over whole.
+func TestDeliveredPeerCardKeepsLetterNewlines(t *testing.T) {
+	session := &fakeSession{}
+	st := &streamState{sessionID: "s1", session: session}
+	queue := session.SurfaceInputQueue("s1")
+	envelope := peer.Build(peer.Envelope{From: "uds:/tmp/a.sock", FromName: "builder", Body: "first line\n\nsecond line"})
+	queue.SteerFromAgent(run.Input{
+		Text:   envelope,
+		Parts:  []llm.ContentPart{llm.Text(envelope)},
+		Origin: state.MessageOriginPeer,
+	})
+	if drained := queue.Runtime().DrainSteers(); len(drained) != 1 {
+		t.Fatalf("expected the steer delivered, got %#v", drained)
+	}
+	_, letters := st.takeDeliveredSteersForDisplay()
+	if len(letters) != 1 {
+		t.Fatalf("expected the one letter back, got %#v", letters)
+	}
+	if !strings.Contains(letters[0].Text, "\n\nsecond line") {
+		t.Fatalf("the queue flattened the letter: %q", letters[0].Text)
+	}
+
+	var out bytes.Buffer
+	renderer := NewRenderer(&out, &out)
+	renderDeliveredInputCards(renderer, letters)
+	if len(renderer.vm.blocks) != 1 {
+		t.Fatalf("expected one card, got %d", len(renderer.vm.blocks))
+	}
+	content := renderer.vm.blocks[0].frame.Content
+	if !strings.Contains(content, "\n") || !strings.Contains(content, "second line") {
+		t.Fatalf("the letter card flattened its body: %q", content)
+	}
+}
+
+// TestParkedQueuedPeerTurnKeepsNewlines pins the queued peer letter (plan 396):
+// with no runtime to take it, the letter falls into the refused lane and the
+// next boundary parks it as the turn to run. The parked prompt carries the
+// report as written, so the model and the card both get whole Markdown again.
+func TestParkedQueuedPeerTurnKeepsNewlines(t *testing.T) {
+	session := &fakeSession{}
+	st := &streamState{sessionID: "s1", session: session}
+	queue := session.SurfaceInputQueue("s1")
+	// No runtime attached: the message is refused and waits for the boundary.
+	queue.Detach()
+	const letter = "<agent-message from=\"x\">line one\n\nline two\n</agent-message>"
+	if queue.SteerFromAgent(run.Input{
+		Text:   letter,
+		Parts:  []llm.ContentPart{llm.Text(letter)},
+		Origin: state.MessageOriginPeer,
+	}) {
+		t.Fatal("a queue with no runtime must not take the steer")
+	}
+	send, _ := queue.Next(run.BoundaryCompleted)
+	if len(send) != 1 {
+		t.Fatalf("expected the refused letter released at the boundary, got %#v", send)
+	}
+	st.parkQueuedPeerTurns(send)
+	prompt, ok := st.takePeerDue()
+	if !ok {
+		t.Fatal("the released letter was not parked as a peer turn")
+	}
+	if !strings.Contains(prompt.Text, "\n\nline two") {
+		t.Fatalf("the parked peer turn lost the letter's newlines: %q", prompt.Text)
+	}
 }

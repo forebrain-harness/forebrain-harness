@@ -863,7 +863,7 @@ func (q *InputQueue) steer(in Input, respectClosed bool) bool {
 		return false
 	}
 	in = cloneInput(in)
-	in.Text = cleanInputText(in)
+	in.Text = queuedInputText(in)
 	if in.Text == "" {
 		in.Text = strings.Join(strings.Fields(llm.TextWithoutImageSourceNotes(in.Parts)), " ")
 	}
@@ -928,7 +928,7 @@ func (q *InputQueue) FollowUp(in Input) bool {
 		return false
 	}
 	in = cloneInput(in)
-	in.Text = cleanInputText(in)
+	in.Text = queuedInputText(in)
 	in.Attachments = cleanAttachments(in.Attachments)
 	in.MentionImages = cleanAttachments(in.MentionImages)
 	if in.Text == "" && len(in.Attachments) == 0 && len(in.MentionImages) == 0 && len(in.Parts) == 0 {
@@ -1217,6 +1217,21 @@ func (q *InputQueue) previewLocked() QueuePreview {
 }
 
 func cleanInputText(in Input) string { return strings.Join(strings.Fields(in.Text), " ") }
+
+// queuedInputText is the text copy the queue keeps for display and for the
+// parts-less fallback: human terminal input collapses to one line, while a
+// peer letter is another agent's Markdown and keeps its newlines — the model
+// reads Parts verbatim, and the letter card / a parked peer turn read this
+// copy (the subagent view's publishInputDelivered reads the same source).
+func queuedInputText(in Input) string {
+	if state.IsPeerOrigin(in.Origin) {
+		if t := strings.TrimSpace(in.Text); t != "" {
+			return t
+		}
+		return strings.TrimSpace(llm.TextWithoutImageSourceNotes(in.Parts))
+	}
+	return cleanInputText(in)
+}
 
 func cleanAttachments(in []string) []string {
 	out := make([]string, 0, len(in))

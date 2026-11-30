@@ -3111,6 +3111,7 @@ func (m *viewModel) toggleAtScreenRow(vr viewportRender, screenRow int) bool {
 		// it, its hint being the one toggle target.
 		fullBodyClickable := kind == FrameTool ||
 			kind == FrameMemoryCompact ||
+			(kind == FrameSystem && b.frame.MarkdownBody) ||
 			(kind == FrameThinking && b.frame.Final)
 		if !fullBodyClickable {
 			return false
@@ -3486,6 +3487,7 @@ func toolPreviewUsesRenderedBody(f Frame) bool {
 		strings.EqualFold(title, "memories_add_ad_hoc_note") ||
 		strings.EqualFold(title, "retrieve_output") ||
 		isMemoryQueryTool(title) ||
+		strings.EqualFold(title, "peer_send") ||
 		strings.EqualFold(title, "list_usable_models") ||
 		isMCPToolTitle(title) || isDiffTool(title) ||
 		shellFrameHasDiffBlocks(f)
@@ -3621,7 +3623,13 @@ func foldBlockLines(b *viewBlock, full []string, width int, spinnerPhase int, cw
 	body := toolBodyLines(full)
 	// Build the collapsed header from the Style A display parts.
 	// e.g. "○ Read types.go" or "○ Ran echo".
-	headerSummary := ToolDisplayHeader(b.displayFrame(), cwd)
+	// A peer letter is a system card, not a tool call: the engine's tool header
+	// would word it "Called …", so it only ever takes the title fallback below,
+	// which reproduces the header the full card draws.
+	headerSummary := ""
+	if b.frame.Kind != FrameSystem {
+		headerSummary = ToolDisplayHeader(b.displayFrame(), cwd)
+	}
 	if headerSummary == "" && b.frame.Kind != FrameMemoryCompact {
 		if b.frame.Kind == FrameTool {
 			title := strings.TrimSpace(b.frame.Title)
@@ -4100,6 +4108,14 @@ func statusMarker(f Frame, spinnerPhase int) string {
 		// A canceled call draws the same open circle the expanded card does.
 		if toolStatusCanceled(f) {
 			return toolRunning
+		}
+	}
+	// A card that names its own mark keeps it folded too, the same rule the
+	// full render applies (renderCompactFrame): a peer letter's ↘ is what the
+	// card is. Tool state glyphs below are a tool card's business.
+	if f.Kind != FrameTool {
+		if m := strings.TrimSpace(f.Marker); m != "" {
+			return m
 		}
 	}
 	// Tool, compact, and other blocks: running/suspended vs complete.
