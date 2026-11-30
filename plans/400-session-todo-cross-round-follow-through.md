@@ -906,3 +906,73 @@ run_arm fixed      # 期望计数 ≥1（症状消失）
 - 并行代理 plans/401 若改 config.go 结构，合并注意插入点（peerAwarenessRuns
   之后）相对位置；其 Out of scope 已列本计划文件归我。
 - 评审取证副本 .worktrees/plan-review-3433631262 属评审者，不由本计划清理。
+## Implementation Status
+
+**VERDICT: BLOCK（pending plans/402 根治共享提醒持久化；owner 2026-11-30 裁决
+「不搞临时方案，必须彻底修复」，否决按会话缓存 REVISE）**
+
+- **Worktree/分支**：`.worktrees/exec-400-session-todo` ／ `exec-400-session-todo`
+  （BASE `e2e8d4ef`）。提交：`130cf8df`（修复，5 文件 +623/−1）＋
+  `f97c8b12`（预存 flaky 一并修，owner 裁决 scope 扩展，process_tool_test.go）。
+  未 push/merge；合并是 owner 决定（dev 已前进，rebase 目标随之移动）。
+- **执行者**：alibaba/deepseek-v4.1-flash-1017（owner 移交）。初轮 STOPPED于
+  S4 基线臂（3 次 0/2/2，phase-one 启动效应致基线不可靠复现）→ owner 裁决
+  改「现场基线＋S1 A/B＋修复臂」→ 续轮修复臂 COMPLETE → 缓存 REVISE 被 owner
+  停下（转向 402 根治）。被停 REVISE 在 worktree 留了**未提交**的半成品
+  config.go 改动（sessionTodoNudge 类型残片，编译红）——按 owner 裁决废弃，
+  交付状态以 HEAD `f97c8b12` 为准。
+
+### Tech lead 亲跑判据（worktree 内）
+- `grep -c "across rounds" pkg/tool/session_tools.go` = 1 ✓
+- `grep -c wrapSessionTodoReminderLLM pkg/run/runner.go` = 1 ✓
+- `go test -tags fts5 ./pkg/run -run TestSessionTodoReminder -count=1 -v`：
+  **19/19 PASS** ✓
+- `go test -tags fts5 ./pkg/tool -run TestSessionTodo -count=1`：ok ✓
+- 四包回归：run/turn/state ok；pkg/tool 首跑一次间歇红→诊断为预存 flaky
+  （TestReapOrphanProcessesKillsAMatchingOrphan，执行者已证根因并修 f97c8b12），
+  修后连跑 4 次全绿 ✓
+- gofmt 无输出、vet exit 0 ✓
+- architecture：恰 4 预存红＋TestWebBuildLoadsNoExternalAsset（worktree 无
+  dist 构建，环境性，基线同红）✓
+- scope：`git diff --stat e2e8d4ef..HEAD` 恰 5 in-scope 文件＋flaky 修复
+  （owner 批准扩展）；生产 diff 与计划逐字一致 ✓
+- **S1 A/B 亲验**：/tmp/fb400.oaGxyp/evidence/step1-red-request-0004.json
+  （task two，无 marker）vs s1-fixed-request.json（task two，有 marker）✓
+- S2/S3 取证在 evidence/（s2-screen.txt 清单卡 1/1、s3-gateway.txt 非 TTY）✓
+- **S4 修复臂**（meituan/LongCat-2.5，/tmp/fb400fixed.9IARyn）：前置断言 OK、
+  SID 稳定、关闭后真实调用=**2≥1**；模型 reasoning 明确引用提醒文本
+  （phase two 从未提工具名）→ 症状消失、归因成立（现场基线＋S1＋修复臂）✓
+
+### 未达标项（BLOCK 原因）
+- **5 任务轮节奏裁决（owner 裁决④）在多工具轮失守**：tech lead 探针
+  （/tmp/fb400probe2.IwLPLD，带 reasoning fake provider）＋S4 DB 证明：多工具轮
+  注入的提醒**不落盘**（共享 suffix-only 对账丢弃，机制见 402 根因节），下一轮
+  立即重投。单请求轮正常。此为共享持久化机制缺口（plan-mode 同病，预存），
+  非 400 代码缺陷；400 中间件按设计工作，**402 落地后节奏判据自然达标，400
+  无需代码改动**。owner 否决缓存临时方案，裁决 402 根治。
+
+### 已接受偏差（评审判定合理）
+- test 9 断言改为钉真实采纳语义（失败调用 record 仍 held、未采纳进转写、
+  下次重投），与 LSP/peer 一致；计划原文「sink.take() 空」与机制不符。
+- native deps：github 不通，从主树 third_party 拷贝已 fetch 归档并核 pin
+  （libtokenizers v1.27.0、pdfium chromium/8100），主树未改。
+- S4 计量修正：只数真实调用（parts LIKE '%"name":"session_todo"%'），
+  wait 用答案自身 text part（防回显假成功/防 reasoning 提及误计）。
+- 预存 flaky 本期一并修（owner 裁决，常设规则）。
+
+### 待办（依赖 402）
+- 402 落地后重验：多工具轮提醒落盘＋跨轮 5 轮节奏（402 S1）；真模型第三轮
+  不立即重投（402 S3）。届时 400 改 APPROVE，由 owner 决定合并顺序。
+
+### 依赖解除（2026-11-30 追加）
+plans/402（共享提醒持久化根治）已 APPROVE（worktree exec-402-persist-reminders，
+基底 f97c8b12）。402 的 S1（turn3 不重投/turn7 重投恰一次）与 S3（meituan/
+LongCat-2.5 真模型 turn3 不重投）证明多工具轮提醒落盘＋5 轮节奏成立 ⇒ 400 的
+节奏判据达标，400 无需改码。**400 VERDICT 由 BLOCK 升 APPROVE**。两 worktree
+（400 exec-400-session-todo @ f97c8b12；402 exec-402-persist-reminders @ e472e665，
+402 基于 400）待 owner 排序合并，均未 push。
+
+### 合并落地（2026-11-30，owner 授权）
+随 402 rebase dev 后 ff-only 落 dev `f7708889`（rebased 提交 0fc82c1a＋6003a248）。
+worktree exec-400-session-todo（含被否决缓存 WIP，owner 授权废弃）与同名分支
+已清理。未 push。
