@@ -251,3 +251,186 @@ test('dispose keeps a later fold from scheduling the reconcile timer', async (t)
   assert.deepEqual(h.getPaths, []);
   assert.deepEqual(h.reconciledIds, []);
 });
+
+// The ask path: a `user_interaction` pending is a question, not a tool, so it
+// never offers Approve/Deny. Only the one-question subset is answerable here;
+// everything else falls back to Open panel.
+
+function askPending(actionId: string): PendingApproval {
+  return {
+    actionId,
+    runId: 'run-1',
+    kind: 'user_interaction',
+    toolName: 'user_interaction',
+    agent: 'primary',
+    permissionInput: { action_id: actionId, kind: 'user_interaction' },
+  };
+}
+
+function askForm(questions: readonly unknown[]): string {
+  return JSON.stringify({ kind: 'user_interaction', questions });
+}
+
+const shipQuestion = {
+  id: 'q1',
+  prompt: 'Ship it?',
+  options: [
+    { id: 'yes', label: 'Yes' },
+    { id: 'no', label: 'No' },
+  ],
+};
+
+test('a single-question ask offers Answer… and Open panel, never Approve or Deny', async () => {
+  const h = makeHarness({
+    getAnswer: async () => [{ id: 'a1', payload_json: askForm([shipQuestion]) }],
+  });
+  h.approvals.onState(state([]), state([askPending('a1')]), false);
+  await flush();
+
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].kind, 'information');
+  assert.equal(h.calls[0].message, 'Ship it?');
+  assert.deepEqual(h.calls[0].items, ['Answer…', 'Open panel']);
+  h.approvals.dispose();
+});
+
+test('Answer… picks an option and posts it to the action\'s answer path', async () => {
+  const h = makeHarness({
+    choice: 'Answer…',
+    pickChoice: 'Yes',
+    getAnswer: async () => [{ id: 'a2', payload_json: askForm([shipQuestion]) }],
+  });
+  h.approvals.onState(state([]), state([askPending('a2')]), false);
+  await flush();
+
+  assert.deepEqual(h.picks, [{ items: [{ label: 'Yes' }, { label: 'No' }], placeHolder: 'Ship it?' }]);
+  assert.deepEqual(h.posted, [
+    { path: '/api/actions/a2/answer', body: { answers: [{ question_id: 'q1', option_ids: ['yes'] }] } },
+  ]);
+  h.approvals.dispose();
+});
+
+test('Open panel on an ask focuses the panel and answers nothing', async () => {
+  const h = makeHarness({
+    choice: 'Open panel',
+    getAnswer: async () => [{ id: 'a3', payload_json: askForm([shipQuestion]) }],
+  });
+  h.approvals.onState(state([]), state([askPending('a3')]), false);
+  await flush();
+
+  assert.equal(h.focused(), 1);
+  assert.deepEqual(h.posted, []);
+  assert.deepEqual(h.picks, []);
+  h.approvals.dispose();
+});
+
+test('dismissing the ask notification answers nothing', async () => {
+  const h = makeHarness({
+    getAnswer: async () => [{ id: 'a4', payload_json: askForm([shipQuestion]) }],
+  });
+  h.approvals.onState(state([]), state([askPending('a4')]), false);
+  await flush();
+
+  assert.deepEqual(h.posted, []);
+  assert.deepEqual(h.picks, []);
+  h.approvals.dispose();
+});
+
+test('dismissing the QuickPick posts nothing', async () => {
+  const h = makeHarness({
+    choice: 'Answer…',
+    pickChoice: undefined,
+    getAnswer: async () => [{ id: 'a5', payload_json: askForm([shipQuestion]) }],
+  });
+  h.approvals.onState(state([]), state([askPending('a5')]), false);
+  await flush();
+
+  assert.deepEqual(h.posted, []);
+  h.approvals.dispose();
+});
+
+test('a multi-question ask falls back to Open panel only', async () => {
+  const h = makeHarness({
+    getAnswer: async () => [
+      { id: 'a6', payload_json: askForm([shipQuestion, { ...shipQuestion, id: 'q2' }]) },
+    ],
+  });
+  h.approvals.onState(state([]), state([askPending('a6')]), false);
+  await flush();
+
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(h.calls[0].items, ['Open panel']);
+  assert.deepEqual(h.posted, []);
+  assert.deepEqual(h.picks, []);
+  h.approvals.dispose();
+});
+
+test('an ask with allow_other falls back to Open panel only', async () => {
+  const h = makeHarness({
+    getAnswer: async () => [{ id: 'a7', payload_json: askForm([{ ...shipQuestion, allow_other: true }]) }],
+  });
+  h.approvals.onState(state([]), state([askPending('a7')]), false);
+  await flush();
+
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(h.calls[0].items, ['Open panel']);
+  assert.deepEqual(h.posted, []);
+  h.approvals.dispose();
+});
+
+test('an ask whose form cannot be fetched falls back to Open panel only', async () => {
+  const h = makeHarness({
+    getAnswer: async () => {
+      throw new Error('boom');
+    },
+  });
+  h.approvals.onState(state([]), state([askPending('a8')]), false);
+  await flush();
+
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(h.calls[0].items, ['Open panel']);
+  assert.ok(h.logs.some((line) => line.includes('ask fetch failed: boom')), h.logs.join('\n'));
+  h.approvals.dispose();
+});
+
+test('two options sharing a label are ambiguous: the panel opens and nothing is posted', async () => {
+  const duplicate = {
+    id: 'q1',
+    prompt: 'Ship it?',
+    options: [
+      { id: 'yes', label: 'Yes' },
+      { id: 'also-yes', label: 'Yes' },
+    ],
+  };
+  const h = makeHarness({
+    choice: 'Answer…',
+    pickChoice: 'Yes',
+    getAnswer: async () => [{ id: 'a9', payload_json: askForm([duplicate]) }],
+  });
+  h.approvals.onState(state([]), state([askPending('a9')]), false);
+  await flush();
+
+  assert.equal(h.focused(), 1);
+  assert.deepEqual(h.posted, []);
+  h.approvals.dispose();
+});
+
+test('an answer the app server refuses is reported and Open panel stays available', async () => {
+  const h = makeHarness({
+    choice: 'Answer…',
+    pickChoice: 'Yes',
+    getAnswer: async () => [{ id: 'a10', payload_json: askForm([shipQuestion]) }],
+    postAnswer: async () => {
+      throw new Error('nope');
+    },
+  });
+  h.approvals.onState(state([]), state([askPending('a10')]), false);
+  await flush();
+
+  assert.equal(h.calls.at(-2)?.kind, 'error');
+  // The fake `l10n.t` returns the source string, so the {0} placeholder stays.
+  assert.match(h.calls.at(-2)?.message ?? '', /could not answer that question/);
+  assert.equal(h.calls.at(-1)?.kind, 'information');
+  assert.deepEqual(h.calls.at(-1)?.items, ['Open panel']);
+  h.approvals.dispose();
+});
