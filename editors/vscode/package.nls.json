@@ -12,6 +12,8 @@
   "command.toggleFollowUpQueue": "Forebrain: Toggle Follow-up Queue (Steer/Queue)",
   "command.openConversation": "Forebrain: Open Conversation in Editor",
   "command.startReview": "Forebrain: Start Review",
+  "chatParticipant.name": "Forebrain",
+  "chatParticipant.description": "Ask Forebrain about your code",
   "editor.conversation": "Forebrain Conversation",
   "command.openDeliveredFile": "Forebrain: Open Delivered File",
   "config.title": "Forebrain",

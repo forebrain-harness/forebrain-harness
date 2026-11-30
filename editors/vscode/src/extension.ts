@@ -12,6 +12,7 @@ import { Approvals } from './approvals';
 import { Deliverables } from './deliverables';
 import { ForebrainCommands } from './commands';
 import { WebviewRpc } from './webviewRpc';
+import { registerChatParticipant } from './chatParticipant';
 
 // Module level so that `deactivate` can reach them: the subscription below
 // disposes them too, but a shutdown closes the socket rather than racing it.
@@ -437,6 +438,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
   );
   // Before the first event arrives: the status bar needs its first line.
   statusBar.update(state.current, false);
+  // Plan 410 spike: the native Chat participant. Experimental echo only; see
+  // chatParticipant.ts for what it does not do and how to turn it off.
+  registerChatParticipant(context);
   await boot();
   if (vscode.workspace.getConfiguration('forebrain').get<boolean>('openOnStartup', true)) {
     void focusChat();

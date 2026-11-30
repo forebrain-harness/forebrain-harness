@@ -120,6 +120,13 @@
         "icon": "$(search)"
       }
     ],
+    "chatParticipants": [
+      {
+        "id": "forebrain.chat",
+        "name": "%chatParticipant.name%",
+        "description": "%chatParticipant.description%"
+      }
+    ],
     "keybindings": [
       {
         "command": "forebrain.addToThreadSelection",

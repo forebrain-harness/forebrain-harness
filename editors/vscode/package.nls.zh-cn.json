@@ -12,6 +12,8 @@
   "command.toggleFollowUpQueue": "Forebrain：切换追问方式（插入当前轮次/排队）",
   "command.openConversation": "Forebrain：在编辑器中打开对话",
   "command.startReview": "Forebrain：开始评审",
+  "chatParticipant.name": "Forebrain",
+  "chatParticipant.description": "向 Forebrain 询问你的代码",
   "editor.conversation": "Forebrain 对话",
   "command.openDeliveredFile": "Forebrain：打开交付的文件",
   "config.title": "Forebrain",
