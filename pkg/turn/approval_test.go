@@ -894,10 +894,10 @@ func TestLatestPlanReviewVerdictTakesTheNewestDone(t *testing.T) {
 	require.Equal(t, "Verdict: approve with changes — one test needs its expected output pinned.", verdict.Line)
 }
 
-// The conclusion line is the reviewer's first non-empty line as written: the
-// prompt makes it the verdict plus one sentence, and real reviews write it in
-// English or Chinese, plain or bold, so nothing is parsed out of it.
-func TestLatestPlanReviewVerdictKeepsTheFirstLineVerbatim(t *testing.T) {
+// The conclusion line is the reviewer's verdict line as written: the prompt
+// makes it the verdict plus one sentence, and real reviews write it in English
+// or Chinese, plain or bold, so nothing is parsed out of it.
+func TestLatestPlanReviewVerdictKeepsTheVerdictLineVerbatim(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct{ text, want string }{
@@ -1032,6 +1032,47 @@ func TestPendingExitPlanRequestCarriesLatestReviewVerdict(t *testing.T) {
 	require.NotNil(t, req)
 	require.Len(t, req.PlanReviews, 1)
 	require.Nil(t, req.LatestReviewVerdict, "an action's own review is not repeated as a verdict line")
+}
+
+// The re-submitted approval shows the verdict line even when the review opened
+// with a preamble: the user decides on the verdict, not the reviewer's lead-in
+// (plan 399).
+func TestPendingExitPlanRequestVerdictSkipsPreamble(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	_, runs, sessionID := planReviewEventDB(t)
+	actions := &state.ActionService{DB: runs.DB}
+	first, err := runs.CreateRun(ctx, sessionID, "plan the work")
+	require.NoError(t, err)
+	firstAction, err := actions.CreatePending(ctx, sessionID, "exit_plan_mode", map[string]any{"session_id": sessionID})
+	require.NoError(t, err)
+	require.NoError(t, runs.SetWaitingAction(ctx, first.ID, state.Wait{
+		RunID: first.ID, ActionID: firstAction.ID, ToolName: "exit_plan_mode", ToolInputJSON: "{}",
+	}))
+	appendPlanReviewedBy(t, runs, sessionID, firstAction.ID, "rev-old", "done", "custom", "qwen4-max-preview",
+		"修复 2 闭环验证完成，且全量宿主套件实跑纠正了我初审的一个算术疑虑：\n\nVerdict: approve — 上轮三条发现全部修订到位并经实跑验证。\n\n上轮发现逐条复核\n1. 已修。")
+	_, err = DeliverPlanReview(ctx, actions, firstAction.ID)
+	require.NoError(t, err)
+	require.NoError(t, runs.SetStatus(ctx, first.ID, state.RunStatusDone))
+
+	resubmitted, err := runs.CreateRun(ctx, sessionID, "resubmit the plan")
+	require.NoError(t, err)
+	secondAction, err := actions.CreatePending(ctx, sessionID, "exit_plan_mode", map[string]any{"session_id": sessionID})
+	require.NoError(t, err)
+	require.NoError(t, runs.SetWaitingAction(ctx, resubmitted.ID, state.Wait{
+		RunID: resubmitted.ID, ActionID: secondAction.ID, ToolName: "exit_plan_mode", ToolInputJSON: "{}",
+	}))
+	gate := &PendingApprovalGate{Runs: runs, Actions: actions}
+
+	req, err := gate.Pending(ctx, sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, req)
+	require.Empty(t, req.PlanReviews)
+	require.NotNil(t, req.LatestReviewVerdict)
+	require.Equal(t, "Verdict: approve — 上轮三条发现全部修订到位并经实跑验证。", req.LatestReviewVerdict.Line)
+	require.Equal(t, "custom", req.LatestReviewVerdict.Provider)
+	require.Equal(t, "qwen4-max-preview", req.LatestReviewVerdict.Model)
 }
 
 // A conversation nobody has reviewed has no conclusion line to show, and the

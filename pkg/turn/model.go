@@ -716,10 +716,10 @@ type PlanReviewNote struct {
 }
 
 // PlanReviewVerdict is the conclusion line of a completed plan review, as a
-// later approval shows it: the reviewer's first line — verdict plus one
-// sentence of justification, verbatim — with the model that wrote it. The line
-// keeps its markdown; each surface renders it the way it renders the plan
-// itself.
+// later approval shows it: the reviewer's verdict line — verdict plus one
+// sentence of justification, verbatim, found even when a preamble precedes it
+// — with the model that wrote it. The line keeps its markdown; each surface
+// renders it the way it renders the plan itself.
 type PlanReviewVerdict struct {
 	Provider  string
 	Model     string

@@ -1648,10 +1648,12 @@ const (
 // LatestPlanReviewVerdict returns the conclusion line of the conversation's
 // newest completed review — the verdict the planner last absorbed, which a
 // later approval shows because the review itself stayed keyed to the action
-// the delivery closed. Only outcome "done" with a non-empty first line counts;
-// that line is the review's first non-empty line, verbatim, because the
-// reviewer prompt makes it the verdict plus one sentence of justification and
-// real reviews write it in English or Chinese, plain or bold.
+// the delivery closed. Only outcome "done" with a non-empty conclusion counts;
+// the conclusion is the review's verdict line ("Verdict:" / "结论:"), found
+// even when a preamble precedes it, falling back to the first non-empty line
+// when no verdict marker is present. The line is verbatim — real reviews write
+// it in English or Chinese, plain or bold — and no verdict value is parsed out
+// of it.
 func LatestPlanReviewVerdict(ctx context.Context, log PlanReviewLog, sessionID string) (PlanReviewVerdict, bool) {
 	sessionID = strings.TrimSpace(sessionID)
 	if log == nil || sessionID == "" {
@@ -1671,7 +1673,7 @@ func LatestPlanReviewVerdict(ctx context.Context, log PlanReviewLog, sessionID s
 		if strings.TrimSpace(payload.Outcome) != planReviewOutcomeDone {
 			continue
 		}
-		line := planReviewFirstLine(payload.Text)
+		line := planReviewVerdictLine(payload.Text)
 		if line == "" {
 			continue
 		}
@@ -1686,15 +1688,43 @@ func LatestPlanReviewVerdict(ctx context.Context, log PlanReviewLog, sessionID s
 	return PlanReviewVerdict{}, false
 }
 
-// planReviewFirstLine is the review's conclusion as written: its first line
-// that carries anything, trimmed, with its markdown left alone.
-func planReviewFirstLine(text string) string {
+// planReviewVerdictLine is the review's conclusion as written: the first line
+// that opens with a verdict marker — "Verdict:" or "结论:", ASCII or full-width
+// colon, the English word case-insensitive — returned verbatim with its
+// markdown intact. The reviewer prompt asks for that line first, but real
+// reviewers sometimes write a preamble before it, so every line is checked,
+// not just the first. When no line carries a marker, the first non-empty line
+// answers instead, so a free-form review still shows its opening line.
+func planReviewVerdictLine(text string) string {
+	first := ""
 	for _, line := range strings.Split(text, "\n") {
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if first == "" {
+			first = trimmed
+		}
+		if planReviewLineOpensWithVerdict(trimmed) {
 			return trimmed
 		}
 	}
-	return ""
+	return first
+}
+
+// planReviewLineOpensWithVerdict reports whether a line opens with the verdict
+// marker, looking past the markdown decoration a reviewer may wrap it in:
+// bold/italic markers anywhere, heading hashes, blockquote arrows and list
+// bullets at the front. The decoration is stripped for the test only — the
+// caller returns the line as written.
+func planReviewLineOpensWithVerdict(line string) bool {
+	bare := strings.TrimLeft(line, "#>- \t")
+	bare = strings.ReplaceAll(bare, "*", "")
+	bare = strings.ReplaceAll(bare, "_", "")
+	bare = strings.TrimSpace(bare)
+	lower := strings.ToLower(bare)
+	return strings.HasPrefix(lower, "verdict:") || strings.HasPrefix(lower, "verdict：") ||
+		strings.HasPrefix(bare, "结论:") || strings.HasPrefix(bare, "结论：")
 }
 
 // planReviewOutcomeOf names how a review ended in the one vocabulary
