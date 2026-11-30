@@ -100,3 +100,19 @@ export function clampLineRange(
   const end = Math.min(Math.max(start, endLine), last);
   return { startLine: start, endLine: end };
 }
+
+/**
+ * Whether a run's delivery is worth announcing: it exists, it is not the same
+ * object the previous fold already held, and this run id has not been announced
+ * before (a replay after a reconnect must not notify twice).
+ */
+export function shouldAnnounceDelivery(
+  previous: { readonly runId: string } | null | undefined,
+  next: { readonly runId: string } | null | undefined,
+  announced: string,
+): boolean {
+  if (!next) return false;
+  if (next === previous) return false;
+  if (next.runId === announced) return false;
+  return true;
+}

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { clampLineRange, deliverableOpenKind, fileRangeRequestOf, openableDeliverables, resolveWorkspaceFile } from './deliverableGate';
+import { clampLineRange, deliverableOpenKind, fileRangeRequestOf, openableDeliverables, resolveWorkspaceFile, shouldAnnounceDelivery } from './deliverableGate';
 
 const ROOT = path.resolve('/ws/repo');
 const OTHER = path.resolve('/ws/other');
@@ -111,4 +111,14 @@ test('a range clamps to the document, start first, end never before it', () => {
   assert.deepEqual(clampLineRange(2, 99, 5), { startLine: 2, endLine: 5 });
   assert.deepEqual(clampLineRange(0, 0, 5), { startLine: 1, endLine: 1 });
   assert.deepEqual(clampLineRange(1, 1, 0), { startLine: 1, endLine: 1 });
+});
+
+test('a delivery is announced once per run id, and never for the object already held', () => {
+  assert.equal(shouldAnnounceDelivery(null, null, ''), false, 'no delivery');
+  assert.equal(shouldAnnounceDelivery({ runId: 'r1' }, null, ''), false, 'no delivery');
+  const same = { runId: 'r1' };
+  assert.equal(shouldAnnounceDelivery(same, same, ''), false, 'the same object is a replay');
+  assert.equal(shouldAnnounceDelivery({ runId: 'r1' }, { runId: 'r1' }, 'r1'), false, 'already announced');
+  assert.equal(shouldAnnounceDelivery(null, { runId: 'r1' }, ''), true, 'a first delivery');
+  assert.equal(shouldAnnounceDelivery({ runId: 'r1' }, { runId: 'r2' }, 'r1'), true, 'a later run');
 });

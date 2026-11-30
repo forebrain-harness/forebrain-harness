@@ -43,6 +43,19 @@ export class TurnRefusedError extends Error {
   }
 }
 
+/** The engine's four "this session is busy on another surface" refusal codes. */
+const BUSY_CODES = new Set([
+  'session_running',
+  'session_awaiting_approval',
+  'session_running_elsewhere',
+  'session_awaiting_approval_elsewhere',
+]);
+
+/** True when a refusal code means another surface is running this conversation. */
+export function isBusyRefusal(code: string): boolean {
+  return BUSY_CODES.has(code);
+}
+
 interface Waiter<T> {
   readonly resolve: (value: T) => void;
   readonly reject: (err: Error) => void;

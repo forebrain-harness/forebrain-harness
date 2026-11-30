@@ -13,6 +13,7 @@ import {
   fileRangeRequestOf,
   openableDeliverables,
   resolveWorkspaceFile,
+  shouldAnnounceDelivery,
 } from './deliverableGate';
 import type { DeliveredFile, SessionState } from './sessionState';
 
@@ -42,7 +43,8 @@ export class Deliverables {
 
   onRunEnd(previous: SessionState, next: SessionState): void {
     const delivery = next.lastDelivery;
-    if (!delivery || delivery === previous.lastDelivery || delivery.runId === this.announced) return;
+    if (!delivery) return;
+    if (!shouldAnnounceDelivery(previous.lastDelivery, delivery, this.announced)) return;
     this.announced = delivery.runId;
     void this.announce(delivery.files);
   }

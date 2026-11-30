@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionSocket, TurnRefusedError } from './sessionSocket';
+import { SessionSocket, TurnRefusedError, isBusyRefusal } from './sessionSocket';
 
 /** The app-server link slice SessionSocket uses. */
 class FakeServer {
@@ -127,4 +127,18 @@ test('a socket that closes without a socket is safe, and close is idempotent', a
   await socket.close();
   await socket.close();
   assert.ok(true);
+});
+
+test('the four busy refusal codes are recognised, any other code is not', () => {
+  for (const code of [
+    'session_running',
+    'session_awaiting_approval',
+    'session_running_elsewhere',
+    'session_awaiting_approval_elsewhere',
+  ]) {
+    assert.equal(isBusyRefusal(code), true, code);
+  }
+  for (const code of ['', 'session_not_found', 'turn_refused']) {
+    assert.equal(isBusyRefusal(code), false, JSON.stringify(code));
+  }
 });

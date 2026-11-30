@@ -14,17 +14,9 @@ import {
   sessionTitle,
   type SelectionTarget,
 } from './sessionTarget';
-import { TurnRefusedError } from './sessionSocket';
+import { TurnRefusedError, isBusyRefusal } from './sessionSocket';
 
 const LAST_TARGET = 'forebrain.lastTargetSession';
-
-/** The engine's four "this session is busy on another surface" refusal codes. */
-const BUSY_CODES = new Set([
-  'session_running',
-  'session_awaiting_approval',
-  'session_running_elsewhere',
-  'session_awaiting_approval_elsewhere',
-]);
 
 interface ProjectsAnswer {
   readonly projects?: readonly { readonly id: string; readonly root: string }[];
@@ -155,7 +147,7 @@ export class ForebrainCommands {
       await this.deps.workspaceState.update(LAST_TARGET, target);
       this.deps.focusPanel();
     } catch (err) {
-      if (err instanceof TurnRefusedError && BUSY_CODES.has(err.code)) {
+      if (err instanceof TurnRefusedError && isBusyRefusal(err.code)) {
         // Expected: another surface is running this conversation. The engine's
         // own sentence says what to do, and there is nothing to retry.
         void vscode.window.showWarningMessage(err.message);
