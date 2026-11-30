@@ -16,10 +16,11 @@ import (
 
 // fakeCodeCLI installs a script the vscodeCLIPath seam points at. It records
 // every invocation's argv (one arg per line, invocations separated by "---")
-// and answers --list-extensions / --install-extension from env knobs so a test
-// can steer the install rung without a real VS Code. FB_CODE_ALL_EXIT makes
-// every invocation fail (the dead-ladder test). The process-wide install cache
-// is reset here and on cleanup so tests cannot inherit each other's state.
+// and answers --list-extensions / --status / --install-extension from env knobs
+// so a test can steer the install rung and the readiness gate without a real VS
+// Code. FB_CODE_ALL_EXIT makes every invocation fail (the dead-ladder test). The
+// process-wide install cache is reset here and on cleanup so tests cannot
+// inherit each other's state.
 func fakeCodeCLI(t *testing.T, listBody string, installExit string) (string, string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -32,6 +33,7 @@ func fakeCodeCLI(t *testing.T, listBody string, installExit string) (string, str
 		"printf '%s\\n' \"$@\" >> \"$FB_CODE_ARGV\"\nprintf '%s\\n' '---' >> \"$FB_CODE_ARGV\"\n" +
 		"case \"$1\" in\n" +
 		"  --list-extensions) printf '%s' \"$FB_CODE_LIST\" ;;\n" +
+		"  --status) printf '%s' \"$FB_CODE_STATUS\" ;;\n" +
 		"  --install-extension) exit \"$FB_CODE_INSTALL_EXIT\" ;;\n" +
 		"esac\nexit 0\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
@@ -39,6 +41,7 @@ func fakeCodeCLI(t *testing.T, listBody string, installExit string) (string, str
 	}
 	t.Setenv("FB_CODE_ARGV", argv)
 	t.Setenv("FB_CODE_LIST", listBody)
+	t.Setenv("FB_CODE_STATUS", "")
 	t.Setenv("FB_CODE_INSTALL_EXIT", installExit)
 	t.Setenv("FB_CODE_ALL_EXIT", "")
 	resetExtCache := func() {
@@ -214,11 +217,21 @@ func TestOpenDeliveredFileGitRouting(t *testing.T) {
 			t.Fatalf("last invocation = %v, want the SCM deep link %q", last, want)
 		}
 		// --open-url lands in the last-active window, so the window holding the
-		// project has to be focused first.
-		focusAt, openAt := -1, -1
+		// project has to be opened-or-focused first, and its renderer has to be
+		// up before the URI is sent.
+		focusAt, statusAt, openAt := -1, -1, -1
 		for i, args := range inv {
-			if len(args) == 2 && args[0] == "-r" && args[1] == root {
+			if len(args) == 2 && args[0] == "--new-window" && args[1] == root {
 				focusAt = i
+			}
+			if len(args) == 2 && (args[0] == "-r" || args[0] == "--reuse-window") && args[1] == root {
+				t.Fatalf("the project folder must never be force-reused into another window; got %v", args)
+			}
+			if hasArg(args, "--reuse-window") {
+				t.Fatalf("the project folder must never be force-reused into another window; got %v", args)
+			}
+			if len(args) == 1 && args[0] == "--status" {
+				statusAt = i
 			}
 			if hasArg(args, "--open-url") {
 				openAt = i
@@ -228,7 +241,10 @@ func TestOpenDeliveredFileGitRouting(t *testing.T) {
 			}
 		}
 		if focusAt < 0 || openAt < 0 || focusAt > openAt {
-			t.Fatalf("want `-r %s` before --open-url; got %v", root, inv)
+			t.Fatalf("want --new-window %s (focus-or-open) before --open-url; got %v", root, inv)
+		}
+		if statusAt < 0 || statusAt <= focusAt || statusAt >= openAt {
+			t.Fatalf("want --status between --new-window %s and --open-url; got %v", root, inv)
 		}
 		u, err := url.Parse(last[1])
 		if err != nil {
@@ -242,8 +258,10 @@ func TestOpenDeliveredFileGitRouting(t *testing.T) {
 		}
 	}
 
-	// plainLeg: no SCM, no diff — just the editor at the clicked path.
-	plainLeg := func(t *testing.T, path string) {
+	// plainLeg: no SCM, no diff — just the editor at the clicked path, which
+	// still belongs in the project's window: wantRoot is that repo's root, or
+	// "" for a file outside any repo (nothing to locate, so nothing is focused).
+	plainLeg := func(t *testing.T, path, wantRoot string) {
 		t.Helper()
 		_, argv := fakeCodeCLI(t, "", "0")
 		if err := openDeliveredFile(path, nil); err != nil {
@@ -260,6 +278,24 @@ func TestOpenDeliveredFileGitRouting(t *testing.T) {
 		if last := inv[len(inv)-1]; len(last) != 2 || last[0] != "-r" || last[1] != path {
 			t.Fatalf("last invocation = %v, want a plain open of %s", last, path)
 		}
+		focusAt, plainAt := -1, -1
+		for i, args := range inv {
+			if len(args) == 2 && args[0] == "-r" && args[1] == path {
+				plainAt = i
+			}
+			if hasArg(args, "--new-window") {
+				if wantRoot == "" {
+					t.Fatalf("a file outside any repo has no project window to open; got %v", inv)
+				}
+				if len(args) != 2 || args[1] != wantRoot {
+					t.Fatalf("want --new-window %s (focus-or-open); got %v", wantRoot, args)
+				}
+				focusAt = i
+			}
+		}
+		if wantRoot != "" && (focusAt < 0 || focusAt > plainAt) {
+			t.Fatalf("want --new-window %s (focus-or-open) before the plain open of %s; got %v", wantRoot, path, inv)
+		}
 	}
 
 	t.Run("tracked change opens the SCM deep link", func(t *testing.T) {
@@ -269,7 +305,7 @@ func TestOpenDeliveredFileGitRouting(t *testing.T) {
 		scmLeg(t, filepath.Join(repo, "new.md"))
 	})
 	t.Run("ignored file opens plain", func(t *testing.T) {
-		plainLeg(t, filepath.Join(repo, "ignored.md"))
+		plainLeg(t, filepath.Join(repo, "ignored.md"), root)
 	})
 	t.Run("non-git dir opens plain", func(t *testing.T) {
 		dir := t.TempDir()
@@ -277,7 +313,7 @@ func TestOpenDeliveredFileGitRouting(t *testing.T) {
 		if err := os.WriteFile(path, []byte("# notes\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		plainLeg(t, path)
+		plainLeg(t, path, "")
 	})
 }
 
@@ -287,6 +323,7 @@ func TestOpenDeliveredFileGitRouting(t *testing.T) {
 // out and opens a two-pane diff against it.
 func TestOpenDeliveredFileInstallFailureFallsBackToDiff(t *testing.T) {
 	repo := deliverableTestRepo(t)
+	root := gitToplevel(t, repo)
 	path := filepath.Join(repo, "a.md")
 	_, argv := fakeCodeCLI(t, "", "1") // nothing listed, install refused
 	if err := openDeliveredFile(path, nil); err != nil {
@@ -297,10 +334,17 @@ func TestOpenDeliveredFileInstallFailureFallsBackToDiff(t *testing.T) {
 		return len(args) == 4 && args[0] == "-r" && args[1] == "--diff" && args[3] == path
 	})
 	var diff []string
-	for _, args := range inv {
-		if len(args) == 4 && args[0] == "-r" && args[1] == "--diff" {
-			diff = args
+	focusAt, diffAt := -1, -1
+	for i, args := range inv {
+		if len(args) == 2 && args[0] == "--new-window" && args[1] == root {
+			focusAt = i
 		}
+		if len(args) == 4 && args[0] == "-r" && args[1] == "--diff" {
+			diff, diffAt = args, i
+		}
+	}
+	if focusAt < 0 || diffAt < 0 || focusAt > diffAt {
+		t.Fatalf("want --new-window %s (focus-or-open) before -r --diff; got %v", root, inv)
 	}
 	base, err := os.ReadFile(diff[2])
 	if err != nil {
@@ -312,6 +356,56 @@ func TestOpenDeliveredFileInstallFailureFallsBackToDiff(t *testing.T) {
 	if diff[3] != path {
 		t.Fatalf("diff target = %q, want %q", diff[3], path)
 	}
+}
+
+// TestWaitProjectWindowReady pins the readiness gate that runs before
+// --open-url: the URI only reaches the last-active window, and a window whose
+// renderer is not up yet can drop it, so the gate waits until `code --status`
+// reports that project's folder — while a status output it cannot parse must
+// cost no latency and the deadline must never fail the open.
+func TestWaitProjectWindowReady(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "project-x")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Base(root)
+	shrink := func(t *testing.T) {
+		t.Helper()
+		deadline, poll := waitProjectWindowDeadline, waitProjectWindowPollInterval
+		waitProjectWindowDeadline, waitProjectWindowPollInterval = 1*time.Second, 10*time.Millisecond
+		t.Cleanup(func() { waitProjectWindowDeadline, waitProjectWindowPollInterval = deadline, poll })
+	}
+
+	t.Run("the project window reports itself", func(t *testing.T) {
+		shrink(t)
+		script, argv := fakeCodeCLI(t, "", "0")
+		t.Setenv("FB_CODE_STATUS", "Workspace Stats\n|  Window (other)\n|    Folder (other): 3 files\n"+
+			"|  Window ("+name+")\n|    Folder ("+name+"): 0 files\n")
+		waitProjectWindowReady(script, root)
+		if inv := codeInvocations(t, argv); len(inv) != 1 || len(inv[0]) != 1 || inv[0][0] != "--status" {
+			t.Fatalf("want exactly one --status once the folder reports itself; got %v", inv)
+		}
+	})
+
+	t.Run("an unparseable status costs no wait", func(t *testing.T) {
+		shrink(t)
+		script, argv := fakeCodeCLI(t, "", "0")
+		t.Setenv("FB_CODE_STATUS", "some future VS Code wording\n")
+		waitProjectWindowReady(script, root)
+		if inv := codeInvocations(t, argv); len(inv) != 1 {
+			t.Fatalf("a status without Workspace Stats must return at once; got %v", inv)
+		}
+	})
+
+	t.Run("no window in the stats polls until the deadline", func(t *testing.T) {
+		shrink(t)
+		script, argv := fakeCodeCLI(t, "", "0")
+		t.Setenv("FB_CODE_STATUS", "Workspace Stats\n|  Window (other)\n|    Folder (other): 3 files\n")
+		waitProjectWindowReady(script, root)
+		if inv := codeInvocations(t, argv); len(inv) < 3 {
+			t.Fatalf("want the gate to poll until the deadline; got %d --status calls: %v", len(inv), inv)
+		}
+	})
 }
 
 // TestOpenDeliveredFileBinaryKeepsSystemViewer pins that the text route is not a

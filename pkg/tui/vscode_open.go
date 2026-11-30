@@ -92,7 +92,14 @@ func openDeliveredFile(path string, failed func(error)) error {
 // hint; the earlier rungs fall through silently because a later rung still
 // opens the file.
 func openTextInVSCode(code, path string, failed func(error)) error {
-	if root, err := deliverableGitRoot(filepath.Dir(path)); err == nil {
+	root, rootErr := deliverableGitRoot(filepath.Dir(path))
+	if rootErr == nil {
+		// Every deliverable belongs in its project's window. Best effort: the
+		// rungs below land in whatever window is active, and the plain editor
+		// rung is still worth attempting when this fails.
+		if focusOrOpenProjectWindow(code, root) == nil {
+			waitProjectWindowReady(code, root)
+		}
 		if ignored, ok := deliverableGitIgnored(root, path); ok && !ignored {
 			if err := openDeliverableSCMDiff(code, root, path); err == nil {
 				return nil
@@ -112,12 +119,9 @@ func openDeliverableSCMDiff(code, root, path string) error {
 	if err := ensureDeliverableExt(code); err != nil {
 		return err
 	}
-	// -r focuses the window already holding the project; --open-url then lands
-	// in that window because the URI goes to the last-active one.
-	if err := runVSCodeCLI(code, 15*time.Second, "-r", root); err != nil {
-		return err
-	}
-	waitVSCodeReady(code)
+	// The window holding this project is already the active, loaded one
+	// (openTextInVSCode opened or focused it and waited for its renderer);
+	// --open-url lands in the last-active window.
 	link := "vscode://" + deliverableExtID + "/change?path=" + url.QueryEscape(path) + "&root=" + url.QueryEscape(root)
 	return runVSCodeCLI(code, 10*time.Second, "--open-url", link)
 }
@@ -157,16 +161,46 @@ func ensureDeliverableExt(code string) error {
 	return nil
 }
 
-// waitVSCodeReady is best-effort: on a cold start the window may still be
-// scanning extensions when the URI arrives. --status answers once an instance
-// is up; exhausting the deadline proceeds anyway rather than failing the open.
-func waitVSCodeReady(code string) {
-	deadline := time.Now().Add(15 * time.Second)
+// focusOrOpenProjectWindow makes the window holding root the one VS Code opens
+// into: --new-window means "focus the window that already has this folder, else
+// create one" — VS Code's existing-window check runs before forceNewWindow (see
+// doOpen in mainImpl.js), so an open project is focused rather than duplicated.
+// It must never be -r/--reuse-window: that forces the folder into the
+// last-active window and replaces whatever other project it was showing.
+// --new-window also beats window.openFoldersInNewWindow=off, where a bare
+// `code <root>` would fall back to the last-active window and reproduce this bug.
+func focusOrOpenProjectWindow(code, root string) error {
+	return runVSCodeCLI(code, 15*time.Second, "--new-window", root)
+}
+
+// Knobs so a test can shrink the wait without a 10s pass.
+var (
+	waitProjectWindowDeadline     = 10 * time.Second
+	waitProjectWindowPollInterval = 300 * time.Millisecond
+)
+
+// waitProjectWindowReady blocks until `code --status` reports a window whose
+// workspace folder is root's base name: those stats come from the window's own
+// renderer, so they only appear once its workbench — and its URL handler — is
+// up, and a URI sent earlier can be dropped. Best effort: an unparseable status
+// output (a future VS Code rewording it) returns at once so a format change
+// costs no latency, and the deadline proceeds anyway rather than failing the
+// open. The match is a base name, so a second window with the same directory
+// name can end the wait early: the worst case is a miss (the URI is dropped
+// before the target window is up), never another project's window being used —
+// which window is which is decided by VS Code on the exact URI.
+func waitProjectWindowReady(code, root string) {
+	name := filepath.Base(root)
+	deadline := time.Now().Add(waitProjectWindowDeadline)
 	for time.Now().Before(deadline) {
-		if _, err := runVSCodeCLIOutput(code, 3*time.Second, "--status"); err == nil {
+		out, err := runVSCodeCLIOutput(code, 3*time.Second, "--status")
+		if err != nil || !strings.Contains(out, "Workspace Stats") {
 			return
 		}
-		time.Sleep(500 * time.Millisecond)
+		if strings.Contains(out, "Folder ("+name+")") {
+			return
+		}
+		time.Sleep(waitProjectWindowPollInterval)
 	}
 }
 
