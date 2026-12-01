@@ -42,22 +42,26 @@
 # The VS Code panel extension is packaged here too, by
 # scripts/build-vscode-release-ext.sh (webview + host, with its own typecheck
 # and tests): one VSIX per platform built above, each carrying that platform's
-# vendor/ directory, under editors/vscode/out/. The host platform's VSIX is
-# installed into the local VS Code when its CLI is on PATH — so one run of this
-# script leaves this machine running what this checkout builds, extension
-# included. No 'code' (a release runner): the VSIXs are built and reported,
-# nothing is installed.
+# vendor/ directory, under editors/vscode/out/. The host platform's VSIX is then
+# installed into the local VS Code: one run of this script leaves this machine
+# running what this checkout builds, extension included, and a run that could
+# not install it fails instead of reporting a package nobody installed. A
+# machine that must not touch VS Code (the release runners, a server) says so
+# with FOREBRAIN_SKIP_VSCODE_EXT=1.
 #
 # Env:
 #   FOREBRAIN_VERSION            — package version (default: the VERSION file's content)
 #   FOREBRAIN_BUILD_TARGETS      — space-separated targets (e.g. "darwin/arm64 linux/amd64 windows/amd64"); default = host
 #   FOREBRAIN_SKIP_UI_BUILD      — set to 1 to skip the web UI rebuild and embed pkg/gateway/dist as-is
-#   FOREBRAIN_SKIP_VSCODE_EXT    — set to 1 to leave the VS Code extension alone (no VSIX, no install)
+#   FOREBRAIN_SKIP_VSCODE_EXT    — set to 1 to leave the VS Code extension alone (no VSIX, no install);
+#                                  required on a machine with no VS Code CLI to install into
 #   FOREBRAIN_CC_WINDOWS_AMD64   — C compiler for windows/amd64 cross-build (default: x86_64-w64-mingw32-gcc)
 #   FOREBRAIN_CC_LINUX_ARM64     — C compiler for linux/arm64 cross-build (default: aarch64-linux-gnu-gcc)
 #   FOREBRAIN_CC_LINUX_AMD64     — C compiler override for linux/amd64 cross-build
 #   FOREBRAIN_CC_DARWIN_ARM64    — C compiler override for darwin/arm64 cross-build
 #   FOREBRAIN_CC_DARWIN_AMD64    — C compiler override for darwin/amd64 cross-build
+#   VSCODE_EXTENSIONS_DIR        — where VS Code keeps installed extensions (default: ~/.vscode/extensions);
+#                                  the install check reads the platform VSIX's vendor/ binary there
 
 set -euo pipefail
 
@@ -254,9 +258,10 @@ done
 # The extension is packaged by its own script (it owns the webview build, the
 # host/webview gates and the vendor staging), never by a second copy of that
 # logic here: it turns the packages built above into one VSIX per platform, each
-# carrying its own binary. A machine without the VS Code CLI — the release
-# runners, a server — still gets the VSIX; it just has nothing to install it
-# into.
+# carrying its own binary. The host platform's VSIX then goes into this
+# machine's VS Code, and the run checks that what landed is that platform
+# package — a version match alone would also accept the small dev VSIX, which
+# runs whatever `forebrain` is on PATH.
 if [ "${FOREBRAIN_SKIP_VSCODE_EXT:-}" = "1" ]; then
   echo "==> leaving the VS Code extension alone (FOREBRAIN_SKIP_VSCODE_EXT=1)"
 else
@@ -265,11 +270,30 @@ else
   EXT_VERSION="$(node -p "require('$ROOT_DIR/editors/vscode/package.json').version")"
   HOST_TARGET="$(node -p "process.platform + '-' + process.arch")"
   VSIX="$ROOT_DIR/editors/vscode/out/forebrain-vscode-$EXT_VERSION-$HOST_TARGET.vsix"
-  if [ -f "$VSIX" ] && command -v code >/dev/null 2>&1; then
-    echo "==> installing $VSIX into VS Code (reload the window to pick it up)"
-    code --install-extension "$VSIX" --force
+  if [ ! -f "$VSIX" ]; then
+    echo "==> no $HOST_TARGET VSIX was produced ($VSIX): name this platform in FOREBRAIN_BUILD_TARGETS" >&2
+    exit 1
+  fi
+  if ! command -v code >/dev/null 2>&1; then
+    echo "==> no VS Code CLI on PATH, so nothing could be installed; set FOREBRAIN_SKIP_VSCODE_EXT=1 to mean that on purpose" >&2
+    exit 1
+  fi
+  echo "==> installing $VSIX into VS Code"
+  code --install-extension "$VSIX" --force
+  if ! code --list-extensions --show-versions | grep -ixq "forebrain.forebrain-vscode@$EXT_VERSION"; then
+    echo "==> VS Code does not list forebrain.forebrain-vscode@$EXT_VERSION after installing it" >&2
+    exit 1
+  fi
+  EXT_DIR="${VSCODE_EXTENSIONS_DIR:-$HOME/.vscode/extensions}/forebrain.forebrain-vscode-$EXT_VERSION"
+  if [ -d "$EXT_DIR" ]; then
+    VENDOR_BIN="$(ls -d "$EXT_DIR"/vendor/*/bin/forebrain* 2>/dev/null | head -1 || true)"
+    if [ -z "$VENDOR_BIN" ]; then
+      echo "==> $EXT_DIR carries no vendor/ binary: an older package is still installed" >&2
+      exit 1
+    fi
+    echo "==> installed: forebrain.forebrain-vscode@$EXT_VERSION, running $(echo "$VENDOR_BIN" | sed "s|^$EXT_DIR/||") (reload the window to pick it up)"
   else
-    echo "==> built only: $ROOT_DIR/editors/vscode/out/forebrain-vscode-$EXT_VERSION-*.vsix"
+    echo "==> installed: forebrain.forebrain-vscode@$EXT_VERSION (reload the window to pick it up); vendor/ not checked: no $EXT_DIR here"
   fi
 fi
 
