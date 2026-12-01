@@ -29,7 +29,7 @@
     v-else-if="page === 'accounts'"
     :variant="variant"
     :on-open-tab="onOpenTab"
-    @back="page = 'models'"
+    @back="show('models')"
     @login="openLogin"
   />
   <ModelsSettingsPage
@@ -61,24 +61,28 @@ import { forebrainApi, type LlmModelRow, type LlmProviderOption } from '@/lib/ap
 // actually adds or edits a model, not with the conversation.
 const ModelFormDrawer = defineAsyncComponent(() => import('@/components/models/ModelFormDrawer.vue'))
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     /** `panel` is the sidebar (pages carry their own title bars); `tab` is the
      *  editor tab, whose rail the surface around this draws. */
     variant?: 'panel' | 'tab'
     /** Opens the page in an editor tab; the tab itself has none to offer. */
     onOpenTab?: () => void
+    /** The page to open on: the tab was opened on one of them. */
+    initialPage?: 'models' | 'accounts'
   }>(),
-  { variant: 'panel', onOpenTab: undefined },
+  { variant: 'panel', onOpenTab: undefined, initialPage: 'models' },
 )
 
 const emit = defineEmits<{
   /** Back to the conversation: only the sidebar has one to go back to. */
   back: []
+  /** The page on screen changed: the tab's rail marks the one it is showing. */
+  page: [page: 'models' | 'accounts']
 }>()
 
 /** Which page is on screen; the form and a sign-in take over from it. */
-const page = ref<'models' | 'accounts'>('models')
+const page = ref<'models' | 'accounts'>(props.initialPage)
 const loginFor = ref<string | null>(null)
 
 /** The form, when it is open: which row, and whether the row is new. */
@@ -129,14 +133,20 @@ function closeForm(): void {
 /** 「订阅登录」: the accounts page, one row per service. */
 function openAccounts(): void {
   loginFor.value = null
-  page.value = 'accounts'
+  show('accounts')
 }
 
 /** 「重新登录 / 换个账号」 on a row's own source card: that one service's sign-in,
  *  inside the page it was opened from. */
 function openLogin(subscriptionId: string): void {
   loginFor.value = subscriptionId
-  page.value = 'accounts'
+  show('accounts')
+}
+
+/** One place that moves the page and tells the surface around it. */
+function show(next: 'models' | 'accounts'): void {
+  page.value = next
+  emit('page', next)
 }
 
 /** A form was saved: the list behind it is remounted, so it rereads itself. */
@@ -170,7 +180,7 @@ async function gotoRow(id: string): Promise<void> {
 function openModels(): void {
   loginFor.value = null
   closeForm()
-  page.value = 'models'
+  show('models')
 }
 
 defineExpose({ openModels })

@@ -5,7 +5,16 @@
   <div class="fhs" :data-testid="variant === 'tab' ? 'accounts-settings-tab' : 'accounts-settings'">
     <div class="page">
       <div class="page-head">
-        <button type="button" class="iconbtn" :aria-label="t('models.backToModels')" data-testid="accounts-back" @click="emit('back')">
+        <!-- In the tab the rail's 「模型管理」 is the way back (the prototype
+             draws no arrow there); the sidebar's page needs its own. -->
+        <button
+          v-if="variant === 'panel'"
+          type="button"
+          class="iconbtn"
+          :aria-label="t('models.backToModels')"
+          data-testid="accounts-back"
+          @click="emit('back')"
+        >
           <ArrowLeft class="ic" aria-hidden="true" />
         </button>
         <span class="page-title">{{ t('models.accountsTitle') }}</span>

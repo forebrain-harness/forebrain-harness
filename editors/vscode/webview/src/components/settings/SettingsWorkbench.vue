@@ -11,9 +11,9 @@
         <button
           type="button"
           class="rail-item"
-          :aria-current="page === 'models' ? 'true' : undefined"
+          :aria-current="current === 'models' ? 'true' : undefined"
           data-testid="settings-rail-models"
-          @click="backToModels"
+          @click="openModels"
         >
           <span>{{ t('models.modelsTitle') }}</span>
           <span class="grow" />
@@ -26,19 +26,10 @@
       </nav>
 
       <div class="wide-main">
-        <ProviderLoginPage
-          v-if="loginFor !== null"
-          :subscription-id="loginFor"
-          @back="loginFor = null"
-          @saved="loginFor = null"
-        />
-        <AccountSettingsPage
-          v-else-if="page === 'accounts'"
-          variant="tab"
-          @back="page = 'models'"
-          @login="openLogin"
-        />
-        <ModelsSettingsPage v-else variant="tab" @add="() => {}" @edit="() => {}" @subscribe="() => { page = 'accounts' }" />
+        <!-- The pages are {@link SettingsPages}, the same component the sidebar
+             mounts: the list, the form behind it, the accounts and a sign-in all
+             work here, and 返回 inside them walks the same way it does there. -->
+        <SettingsPages ref="pages" variant="tab" :initial-page="page" @page="current = $event" />
       </div>
     </div>
   </div>
@@ -46,22 +37,14 @@
 
 <script setup lang="ts">
 /**
- * The models page in an editor tab: a rail on the left, rows on the right. The
- * pages are the sidebar's own — no second copy of the list, the accounts or the
- * sign-in — and the rail only decides which one is on screen and where 返回
- * goes: a sign-in opened here comes back here, not to the conversation the
- * sidebar has hidden.
- *
- * The list's own 「添加模型」 and row clicks have nowhere to go in a tab: the
- * form is a page of the sidebar's machine, so the tab shows the pages it owns
- * and leaves creating and editing to the panel (the tab is for reading and for
- * the account work the sidebar is too narrow for).
+ * The models page in an editor tab: a rail on the left, the panel's pages on the
+ * right. The rail only decides where 「模型管理」 goes and where 「扩展设置」 opens
+ * — everything inside the pages is the sidebar's own machine, so the two
+ * surfaces cannot drift and neither keeps a second copy of the walk.
  */
 import { computed, ref } from 'vue'
 
-import AccountSettingsPage from './AccountSettingsPage.vue'
-import ModelsSettingsPage from './ModelsSettingsPage.vue'
-import ProviderLoginPage from './ProviderLoginPage.vue'
+import SettingsPages from './SettingsPages.vue'
 import { t } from '@/locales'
 
 import './settings.css'
@@ -78,18 +61,16 @@ const props = withDefaults(
   { settingsCount: 0, onOpenNative: undefined },
 )
 
-/** The pages this tab walks through: the two the app draws, and a sign-in. */
-const page = ref<'models' | 'accounts'>(props.page)
-const loginFor = ref<string | null>(null)
+const pages = ref<InstanceType<typeof SettingsPages> | null>(null)
+
+/** Which page is up, for the rail's own mark. */
+const current = ref<'models' | 'accounts'>(props.page)
 
 const countText = computed(() => t('models.groupCount', { n: props.settingsCount }))
 
-function backToModels(): void {
-  loginFor.value = null
-  page.value = 'models'
-}
-
-function openLogin(id: string): void {
-  loginFor.value = id
+/** 「模型管理」: the list, from wherever the tab had wandered. */
+function openModels(): void {
+  pages.value?.openModels()
+  current.value = 'models'
 }
 </script>
