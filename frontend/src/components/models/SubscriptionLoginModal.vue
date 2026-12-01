@@ -22,12 +22,12 @@
               v-if="subscription.account"
               :data-testid="`models-sub-account-${subscription.id}`"
             >
-              {{ accountLine(subscription.account) }}
+              {{ accountLine(t, subscription.account) }}
             </span>
             <span v-else>{{ describe(subscription) }}</span>
           </span>
           <BadgeComponent :variant="stateVariant(subscription.state)" :data-testid="`models-sub-state-${subscription.id}`">
-            {{ stateText(subscription) }}
+            {{ stateText(t, subscription) }}
           </BadgeComponent>
           <ChevronRight class="size-3.5" aria-hidden="true" />
         </button>
@@ -125,13 +125,13 @@
       <div v-if="current" class="acct" data-testid="models-login-account">
         <div class="acct__t">
           <b>{{ current.account?.name ?? t('models.accountUnknown') }}</b>
-          <span v-if="current.account && accountDetail(current.account)">（{{ accountDetail(current.account) }}）</span>
-          <BadgeComponent :variant="stateVariant(current.state)">{{ stateText(current) }}</BadgeComponent>
+          <span v-if="current.account && accountDetail(t, current.account)">（{{ accountDetail(t, current.account) }}）</span>
+          <BadgeComponent :variant="stateVariant(current.state)">{{ stateText(t, current) }}</BadgeComponent>
         </div>
         <!-- Two icons at the end of the bar, grey at rest (owner 2026-12-01):
              the sign-out a confirmation owns, and the switch that runs the flow
              again. The environment's own key offers neither. -->
-        <div v-if="!current.account?.envKey" class="acct__acts">
+        <div v-if="!isEnvKey(current.account)" class="acct__acts">
           <RowAction
             :icon="UserRound"
             :label="t('models.switchAccount')"
@@ -139,7 +139,7 @@
             @click="switchAccount"
           />
           <RowAction
-            v-if="current.canLogout"
+            v-if="canLogout(current.canLogout, current.account)"
             :icon="LogOut"
             :label="t('models.logout')"
             tone="danger"
@@ -284,6 +284,7 @@ import {
   type SubscriptionRow,
 } from '@/lib/api'
 import { useI18n } from '@/locales'
+import { accountDetail, accountLine, canLogout, isEnvKey, stateText, stateVariant } from '@/lib/subscriptionState'
 import { useSurfaceNavigation } from '@/composables/provideSurfaceNavigation'
 import { getSubscriptionFrontendPlugin } from '@/plugins/subscriptionPlugin'
 
@@ -384,31 +385,6 @@ function describe(subscription: SubscriptionRow): string {
   }
   if (subscription.flows.includes('paste_callback')) return t('models.pasteHint')
   return t('models.deviceHint')
-}
-
-function stateVariant(state: string): 'success' | 'gray' | 'warning' {
-  if (state === 'usable') return 'success'
-  if (state === 'dead' || state === 'unreachable') return 'warning'
-  return 'gray'
-}
-
-function stateText(subscription: SubscriptionRow): string {
-  return subscription.state === 'usable' ? t('models.stateUsable') : t('models.subscribeNotLoggedIn')
-}
-
-/** What the account's own line says: the name, the plan or organization in
- *  parentheses beside it (no dot separator, owner 2026-12-01) — the
- *  environment's own key names the variable instead of a detail the page would
- *  have to guess at. */
-function accountLine(account: SubscriptionAccount): string {
-  const detail = accountDetail(account)
-  return detail ? `${account.name}（${detail}）` : account.name
-}
-
-/** The detail beside a name, in one place: the environment's key reads as
- *  "provided by the environment", everything else as the vendor's own word. */
-function accountDetail(account: SubscriptionAccount): string {
-  return account.envKey ? t('models.accountEnvKey') : (account.detail ?? '')
 }
 
 /** The sign-out confirmation's message: what is removed, and — when the

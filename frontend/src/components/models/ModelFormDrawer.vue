@@ -349,6 +349,11 @@ import {
   type LlmProviderOption,
 } from '@/lib/api'
 import { useI18n } from '@/locales'
+import {
+  accountDetail,
+  stateLabel as stateLabelOf,
+  stateVariant as subscriptionStateVariant,
+} from '@/lib/subscriptionState'
 import { formatTokenCount } from '@/lib/forebrainGatewayRuntime'
 import { EFFORT_LEVELS } from '@/lib/effortLabel'
 
@@ -533,28 +538,14 @@ const saveBlocked = computed(() => {
   return !draft.model.trim()
 })
 
-const stateVariant = computed(() => {
-  const state = sourceRow.value?.sourceState ?? ''
-  return state === 'usable' ? 'success' : state === 'dead' || state === 'unreachable' ? 'warning' : 'gray'
-})
+// The sign-in's own words and colour come from the one shared judgement
+// (plan 422), so this card, the table and the plugin's page cannot drift.
+const stateVariant = computed(() => subscriptionStateVariant(sourceRow.value?.sourceState ?? ''))
 
-const stateLabel = computed(() => {
-  switch (sourceRow.value?.sourceState ?? '') {
-    case 'usable':
-      return t('models.stateUsable')
-    case 'dead':
-      return t('models.stateDead')
-    case 'unreachable':
-      return t('models.stateUnreachable')
-    default:
-      return t('models.stateMissing')
-  }
-})
+const stateLabel = computed(() => stateLabelOf(t, sourceRow.value?.sourceState ?? ''))
 
-/** The account line's second word: the environment's own key reads as
- *  "provided by the environment", everything else as the vendor's own word. */
 const sourceAccountDetail = computed(() =>
-  sourceRow.value?.sourceAccount?.envKey ? t('models.accountEnvKey') : (sourceRow.value?.sourceAccount?.detail ?? ''),
+  sourceRow.value?.sourceAccount ? accountDetail(t, sourceRow.value.sourceAccount) : '',
 )
 
 /** The sign-out's confirmation is open. */
