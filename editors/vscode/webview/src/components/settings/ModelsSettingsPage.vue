@@ -270,8 +270,6 @@ async function confirmRemove(): Promise<void> {
 // Opening asks for the list once: what the page showed last time is not what
 // is stored now.
 void reload()
-
-defineExpose({ reload })
 </script>
 
 <style scoped>

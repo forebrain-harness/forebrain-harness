@@ -262,7 +262,9 @@ describe('ModelsSettingsPage', () => {
 
     const rowText = wrapper.get('[data-testid="models-row-row-sub"]').text()
     expect(rowText).toContain('wubinwill@gmail.com')
-    expect(rowText).not.toContain('账号登录')
+    // The credential cell writes the account and nothing else: no word about
+    // where the login came from (owner 2026-12-01).
+    expect(rowText).not.toMatch(/账\s*号\s*登\s*录/)
     expect(wrapper.get('[data-testid="models-row-row-dead"]').text()).toContain('未登录')
   })
 

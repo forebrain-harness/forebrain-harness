@@ -78,8 +78,6 @@ const props = withDefaults(
   { settingsCount: 0, onOpenNative: undefined },
 )
 
-const emit = defineEmits<{ 'update:page': [page: 'models' | 'accounts'] }>()
-
 /** The pages this tab walks through: the two the app draws, and a sign-in. */
 const page = ref<'models' | 'accounts'>(props.page)
 const loginFor = ref<string | null>(null)
@@ -89,7 +87,6 @@ const countText = computed(() => t('models.groupCount', { n: props.settingsCount
 function backToModels(): void {
   loginFor.value = null
   page.value = 'models'
-  emit('update:page', 'models')
 }
 
 function openLogin(id: string): void {

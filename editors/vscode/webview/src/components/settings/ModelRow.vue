@@ -93,8 +93,8 @@ const protocolText = computed(() => {
 })
 
 /** Who the row's sign-in is signed in as — the account's name alone, with no
- *  「账号登录」 and no dot (owner 2026-12-01). A login that ended shows the
- *  badge instead. */
+ *  word about where it came from and no dot (owner 2026-12-01). A login that
+ *  ended shows the badge instead. */
 const accountName = computed(() => {
   if (!props.row.loginBacked) return ''
   if (props.row.sourceState !== 'usable' && props.row.sourceState !== 'unreachable') return ''
