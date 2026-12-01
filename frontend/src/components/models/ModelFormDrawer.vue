@@ -1,7 +1,14 @@
 <template>
-  <ForebrainDrawer :open="open" :title="mode === 'edit' ? t('models.drawerEdit') : t('models.drawerAdd')" @close="emit('close')">
+  <component
+    :is="shell"
+    :open="isPage ? undefined : open"
+    :title="shellTitle"
+    :on-open-tab="onOpenTab"
+    @close="emit('close')"
+  >
+    <div :class="{ 'mf-page': isPage }">
     <!-- A row a subscription wrote is not editable as a form: its endpoint,
-         path and key come from the sign-in. The drawer says where they came
+         path and key come from the sign-in. The form says where they came
          from, how that sign-in stands, and the one thing that can be changed —
          the model's own capabilities. -->
     <template v-if="sourceRow">
@@ -45,7 +52,7 @@
           <b>{{ sourceRow.sourceAccount.name }}</b>
           <span v-if="sourceAccountDetail">（{{ sourceAccountDetail }}）</span>
         </div>
-        <p>{{ sourceRow.loginBacked ? t('models.sourceLoginHint') : t('models.sourceKeyHint') }}</p>
+        <p v-if="!isPage">{{ sourceRow.loginBacked ? t('models.sourceLoginHint') : t('models.sourceKeyHint') }}</p>
       </div>
 
       <div class="rows">
@@ -126,7 +133,7 @@
           @update:verbatim="draft.verbatim = $event"
         />
         <RequestUrlLine :base-url="draft.baseUrl" :api-path="draft.apiPath" :verbatim="draft.verbatim" />
-        <span v-if="draft.verbatim" class="models-field__hint">{{ t('models.customProtocolHint') }}</span>
+        <span v-if="draft.verbatim && !isPage" class="models-field__hint">{{ t('models.customProtocolHint') }}</span>
       </div>
 
       <div class="models-field">
@@ -193,7 +200,7 @@
             {{ name }}
           </button>
         </div>
-        <span v-if="isCustom" class="models-field__hint">{{ t('models.modelNameHint') }}</span>
+        <span v-if="isCustom && !isPage" class="models-field__hint">{{ t('models.modelNameHint') }}</span>
       </div>
 
       <!-- Which provider's official data describes this model (owner
@@ -208,7 +215,7 @@
           spellcheck="false"
           data-testid="models-catalog-provider"
         />
-        <span class="models-field__hint">{{ t('models.catalogProviderHint') }}</span>
+        <span v-if="!isPage" class="models-field__hint">{{ t('models.catalogProviderHint') }}</span>
         <span v-if="catalogMatched" class="models-field__ok" data-testid="models-catalog-matched">{{ catalogMatched }}</span>
         <span v-else-if="catalogChecked" class="models-field__hint" data-testid="models-catalog-missing">{{ t('models.catalogNoMatch') }}</span>
       </div>
@@ -224,7 +231,7 @@
         />
         <div class="models-switch-row__text">
           <span class="models-switch-row__label">{{ t('models.subagentAllowed') }}</span>
-          <span class="models-field__hint">{{ t('models.subagentAllowedHint') }}</span>
+          <span v-if="!isPage" class="models-field__hint">{{ t('models.subagentAllowedHint') }}</span>
         </div>
       </div>
 
@@ -245,6 +252,8 @@
         @update:params="draft.params = $event"
       />
     </template>
+
+    </div>
 
     <!-- A refusal belongs to the surface that raised it: the page banner sits
          under the drawer's scrim. -->
@@ -289,7 +298,7 @@
         {{ saving ? t('common.loading') : t('common.save') }}
       </Button>
     </template>
-  </ForebrainDrawer>
+  </component>
 
   <!-- The sign-out asks first: removing a login is irreversible, the row stays
        but cannot call until the person signs in again, and a credential file
@@ -333,6 +342,7 @@ import BadgeComponent from '@/components/common/BadgeComponent.vue'
 import RowAction from '@/components/common/RowAction.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ForebrainDrawer from '@/components/common/ForebrainDrawer.vue'
+import ModelFormPage from '@/components/models/ModelFormPage.vue'
 import ModelCapsFields from '@/components/models/ModelCapsFields.vue'
 import SwitchComponent from '@/components/common/SwitchComponent.vue'
 import ModelSignature from '@/components/models/ModelSignature.vue'
@@ -370,9 +380,23 @@ const props = withDefaults(
     suggestions?: Record<string, string[]>
     /** The provider an add starts on (the composer's 「添加自定义模型」). */
     presetProvider?: string
+    /** Which frame this form wears. The web draws it in a drawer; the panel's
+     *  settings page draws the same form as a page (plan 422), with the page's
+     *  title bar and its two buttons at the foot. One form either way: the
+     *  fields, the validation, the test request and the catalog lookup are
+     *  here, once. */
+    variant?: 'drawer' | 'settings-page'
+    /** Present when the page may widen itself into an editor tab. */
+    onOpenTab?: () => void
   }>(),
-  { row: null, customId: 'custom', suggestions: () => ({}), presetProvider: '' },
+  { row: null, customId: 'custom', suggestions: () => ({}), presetProvider: '', variant: 'drawer', onOpenTab: undefined },
 )
+
+/** The page's own frame, or the drawer's: both take a title, a footer slot and
+ *  a close. */
+const isPage = computed(() => props.variant === 'settings-page')
+const shell = computed(() => (isPage.value ? ModelFormPage : ForebrainDrawer))
+const shellTitle = computed(() => (props.mode === 'edit' ? t('models.drawerEdit') : t('models.drawerAdd')))
 
 const emit = defineEmits<{
   close: []
@@ -887,6 +911,33 @@ async function refreshKey(): Promise<void> {
 </script>
 
 <style scoped>
+/* The panel draws this form as a settings page (plan 422): the fields read as
+   one column of labelled controls, like the editor's own settings, while the
+   controls stay the web's widgets — one implementation, two frames. */
+.mf-page {
+  display: flex;
+  flex-direction: column;
+}
+.mf-page .models-field {
+  gap: 3px;
+  padding: 9px 12px 11px;
+  border-bottom: 1px solid var(--vscode-panel-border, #2a2a2a);
+}
+.mf-page .models-field__label,
+.mf-page .models-switch-row__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--vscode-foreground, #cccccc);
+}
+.mf-page .models-field__hint,
+.mf-page .models-field__ok,
+.mf-page .models-field__bad {
+  font-size: 11.5px;
+}
+.mf-page .src {
+  padding: 9px 12px 11px;
+  border-bottom: 1px solid var(--vscode-panel-border, #2a2a2a);
+}
 .models-field {
   display: grid;
   gap: 6px;

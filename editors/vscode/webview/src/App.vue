@@ -363,15 +363,18 @@
 // The trust question rides the host's three-branch RPC; no TrustDialog is
 // drawn here. What its steps own is not wired yet: the todo chip, the
 // approval gate, the plan dock, the deliverable group.
-import { computed, inject, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, ref, watch } from 'vue'
 import { Bot, PanelRight, Plus, Sparkles } from 'lucide-vue-next'
 import ComposerBar from './components/ComposerBar.vue'
 import ThreadView from './components/ThreadView.vue'
 import TodoPanel from './components/TodoPanel.vue'
-import ModelFormDrawer from '@/components/models/ModelFormDrawer.vue'
 import AccountSettingsPage from './components/settings/AccountSettingsPage.vue'
 import ModelsSettingsPage from './components/settings/ModelsSettingsPage.vue'
 import ProviderLoginPage from './components/settings/ProviderLoginPage.vue'
+
+// The form carries CodeMirror through its params editor: it loads when a person
+// actually adds or edits a model, not with the conversation.
+const ModelFormDrawer = defineAsyncComponent(() => import('@/components/models/ModelFormDrawer.vue'))
 import McpNotice from '@/components/chat/McpNotice.vue'
 import LspRecommendationCard from '@/components/chat/LspRecommendationCard.vue'
 import PlanApprovalDock from '@/components/chat/PlanApprovalDock.vue'
