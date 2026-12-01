@@ -1,0 +1,171 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+
+import tip from '@/directives/tip'
+import { forebrainApi, GatewayHttpError, type SubscriptionRow } from '@/lib/api'
+import { setLocale } from '@/locales'
+import { InlineTeleport } from '@/test-utils/portal'
+
+import AccountSettingsPage from './AccountSettingsPage.vue'
+
+/**
+ * The subscription accounts (plan 422): one row per service, the state word
+ * saying what is wrong, and the row's actions appearing when they are needed.
+ * A working login stays quiet until the pointer is on it; a login that ended
+ * shows both of its actions at once.
+ */
+
+beforeAll(() => setLocale('zh'))
+afterEach(() => {
+  vi.restoreAllMocks()
+  document.body.innerHTML = ''
+})
+
+function subscription(overrides: Partial<SubscriptionRow> = {}): SubscriptionRow {
+  return { id: 'opencode', name: 'OpenCode', flows: ['device_code'], state: 'usable', ...overrides }
+}
+
+function mountPage(): VueWrapper {
+  return mount(AccountSettingsPage, {
+    attachTo: document.body,
+    global: { stubs: { teleport: InlineTeleport }, directives: { tip } },
+  })
+}
+
+describe('AccountSettingsPage', () => {
+  it('draws one row per service, a login that ended first and a working one last', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
+      subscription({ id: 'opencode', name: 'OpenCode', state: 'usable', account: { name: 'wubinwill@gmail.com', detail: 'Pro' } }),
+      subscription({ id: 'volcengine', name: '火山方舟', state: 'missing' }),
+      subscription({ id: 'qodercn', name: 'Qoder CN', state: 'dead', account: { name: 'li@example.test' } }),
+    ])
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const rows = wrapper.findAll('[data-testid^="acct-row-"]').map((row) => row.attributes('data-testid'))
+    expect(rows).toEqual(['acct-row-qodercn', 'acct-row-volcengine', 'acct-row-opencode'])
+    expect(wrapper.get('[data-testid="accounts-settings"]').text()).toContain('账号（3）')
+  })
+
+  it('keeps a working login’s two actions behind the pointer, and offers both of them', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
+      subscription({ account: { name: 'wubinwill@gmail.com', detail: 'Pro' } }),
+    ])
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    // jsdom does not compute the stylesheet, so the rule is asserted by the
+    // class the sheet hangs it on: `.acct-quiet .acct-acts { opacity: 0 }`.
+    expect(wrapper.get('[data-testid="acct-row-opencode"]').classes()).toContain('acct-quiet')
+    expect(wrapper.find('[data-testid="acct-switch-opencode"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="acct-logout-opencode"]').exists()).toBe(true)
+  })
+
+  it('shows both actions of a login that ended, with no quiet class', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
+      subscription({ state: 'dead', account: { name: 'li@example.test' } }),
+    ])
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const row = wrapper.get('[data-testid="acct-row-opencode"]')
+    expect(row.classes()).not.toContain('acct-quiet')
+    expect(wrapper.find('[data-testid="acct-relogin-opencode"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="acct-logout-opencode"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="acct-state-opencode"]').text()).toBe('登录已失效')
+    expect(wrapper.get('[data-testid="acct-hint-opencode"]').text()).toContain('重新登录后恢复')
+  })
+
+  it('offers a login that never happened one action: sign in', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([subscription({ state: 'missing' })])
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="acct-login-opencode"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="acct-logout-opencode"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="acct-row-opencode"]').text()).toContain('没有保存的账号名')
+  })
+
+  it('offers nothing at all on a login the environment provides, and names the variable', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
+      subscription({ account: { name: 'OPENCODE_API_KEY', envKey: true } }),
+    ])
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const row = wrapper.get('[data-testid="acct-row-opencode"]')
+    expect(row.findAll('button')).toHaveLength(0)
+    expect(wrapper.get('[data-testid="acct-hint-opencode"]').text()).toContain('OPENCODE_API_KEY')
+    expect(wrapper.get('[data-testid="acct-state-opencode"]').text()).toBe('已登录')
+  })
+
+  it('signs out only the service whose row asked, after naming it', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
+      subscription({ id: 'opencode', name: 'OpenCode', account: { name: 'wubinwill@gmail.com', detail: 'Pro' } }),
+      subscription({ id: 'chatgpt', name: 'ChatGPT', account: { name: 'wubinwill@gmail.com', detail: 'Plus', sharedPath: '~/.codex/auth.json' } }),
+    ])
+    const logout = vi.spyOn(forebrainApi, 'logoutSubscription').mockResolvedValue(undefined)
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="acct-logout-chatgpt"]').trigger('click')
+    await flushPromises()
+
+    // The confirmation names the service, its account, and the file that signs
+    // out with it — nothing is removed before it is confirmed.
+    expect(wrapper.get('[data-testid="logout-account"]').text()).toBe('ChatGPT（wubinwill@gmail.com（Plus））')
+    expect(document.body.textContent).toContain('~/.codex/auth.json')
+    expect(logout).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="logout-confirm"]').trigger('click')
+    await flushPromises()
+
+    expect(logout).toHaveBeenCalledTimes(1)
+    expect(logout).toHaveBeenCalledWith('chatgpt')
+  })
+
+  it('reports an external source on that row instead of claiming the sign-out', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
+      subscription({ id: 'qodercn', name: 'Qoder CN', account: { name: 'li@example.test' } }),
+    ])
+    vi.spyOn(forebrainApi, 'logoutSubscription').mockRejectedValue(
+      new GatewayHttpError(409, JSON.stringify({ externalLogin: true })),
+    )
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="acct-logout-qodercn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="logout-confirm"]').trigger('click')
+    await flushPromises()
+
+    const notice = wrapper.get('[data-testid="acct-notice-qodercn"]')
+    expect(notice.text()).toContain('本机保存的登录已删除，但环境变量或官方客户端仍会让这台机器重新登录。')
+  })
+
+  it('sends a row’s login to the page that signs that one service in', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([subscription({ state: 'dead' })])
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="acct-relogin-opencode"]').trigger('click')
+    expect(wrapper.emitted('login')?.[0]).toEqual(['opencode'])
+  })
+
+  it('goes back to the models page from its title bar', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([])
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="accounts-back"]').trigger('click')
+
+    expect(wrapper.emitted('back')).toBeTruthy()
+  })
+})

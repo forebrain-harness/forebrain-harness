@@ -28,6 +28,12 @@
         @edit="openEdit"
         @subscribe="openAccounts"
       />
+      <AccountSettingsPage
+        v-else-if="settingsPage === 'accounts'"
+        :on-open-tab="openSettingsTab"
+        @back="settingsPage = 'models'"
+        @login="openLogin"
+      />
     </div>
     <div v-else class="wv-chat">
     <header class="wv-h" data-testid="webview-header">
@@ -357,6 +363,7 @@ import ComposerBar from './components/ComposerBar.vue'
 import ThreadView from './components/ThreadView.vue'
 import TodoPanel from './components/TodoPanel.vue'
 import ModelFormDrawer from '@/components/models/ModelFormDrawer.vue'
+import AccountSettingsPage from './components/settings/AccountSettingsPage.vue'
 import ModelsSettingsPage from './components/settings/ModelsSettingsPage.vue'
 import McpNotice from '@/components/chat/McpNotice.vue'
 import LspRecommendationCard from '@/components/chat/LspRecommendationCard.vue'

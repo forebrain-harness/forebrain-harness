@@ -21,6 +21,14 @@
   font-size: 13px;
   line-height: 1.6;
 }
+/* A dialog's body borrows this sheet's words and buttons without the page's
+   frame: no height, no background, no column. */
+.fhs.inline {
+  display: block;
+  height: auto;
+  min-height: 0;
+  background: transparent;
+}
 .fhs *,
 .fhs *::before,
 .fhs *::after {
@@ -206,6 +214,21 @@
 .fhs .btn-primary:hover {
   background: var(--vscode-button-hoverBackground, #1177bb);
   border-color: var(--vscode-button-hoverBackground, #1177bb);
+}
+.fhs .btn-danger {
+  background: var(--vscode-inputValidation-errorBorder, #a1260d);
+  border-color: var(--vscode-inputValidation-errorBorder, #a1260d);
+  color: #ffffff;
+}
+.fhs .btn-danger:hover {
+  background: #8a1f0b;
+  border-color: #8a1f0b;
+}
+.fhs .fh-dialog-acts {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  width: 100%;
 }
 .fhs .btn[disabled] {
   opacity: 0.5;
