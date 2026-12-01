@@ -14,7 +14,7 @@
 - **Depends on**: none（与 422 并行；422 不改 `boot()`）
 - **Category**: Feature + Release（插件自闭环）
 - **Planned at**: 2026-12-01
-- **Status**: **APPROVED**（2026-12-01 评审；worktree `.worktrees/exec-423-vscode-bundled-binary`，分支 `exec-423-vscode-bundled-binary`，4 个提交 `07134bad..45b070f8`，基线 `dbdd80c0`；合并由 owner 决定，见文末「执行与评审记录」）
+- **Status**: **APPROVED 并已落 dev**（2026-12-01：rebase 到 `12e1cf6e`（含 422）后 ff-only 合入 → dev `95629be9`；与 422 同处一条 dev，合并态门禁全绿；worktree `.worktrees/exec-423-vscode-bundled-binary` 与同名分支已清理）
 
 ## Rulings this plan obeys（owner，2026-12-01，四条 user_interaction 全选推荐）
 
@@ -192,3 +192,4 @@
 - **未做/留给 owner**：① 真机 `code --install-extension` 冒烟（含把 PATH 上的 forebrain 挪走）；② 本机只产了 darwin-arm64 一个目标，另外四个 target 的 `vsce --target` 与 linux/win32 二进制要等 tag 触发的 `vsix` job 首次真跑；③ 市场发布另立计划（要 publisher 与 PAT）。
 - **已知小债（不阻塞）**：triple 表在 `src/platform.ts` 之外，`src/integration/runTests.ts` 还有一份测试脚手架副本（可改成 import `../platform`）；`platform.test.ts` 已守住 `platform.ts` 与 `npm/bin/forebrain.js` 的一致性。
 - **合入提示**：先合 422 再合 423；两个分支在 `package.json` / 两份 nls 上改动相邻但不重叠（已按 R3 保持键序）。
+- **已落 dev（2026-12-01）**：422 先 ff 进 dev（`12e1cf6e`），本分支 rebase 到该提交后 ff-only 合入 → dev `95629be9`，rebase 无冲突；两个 worktree 与同名分支已删除，未 push。**合并态门禁**：宿主 169 测试（168 过 / 1 既有 skip）、`verify-vscode-ext.sh` 绿、`npm run test:integration` 绿（真 VS Code「… the home setting are live」），422 的布局门禁 78 条在合并态同样全过。

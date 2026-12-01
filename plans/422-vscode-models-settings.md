@@ -14,7 +14,7 @@
 - **Depends on**: none（前置改动已在工作树）
 - **Category**: Feature（VS Code 面板模型管理）
 - **Planned at**: 2026-12-01
-- **Status**: **APPROVED**（2026-12-01 评审；worktree `.worktrees/exec-422-vscode-models-settings`，分支 `exec-422-vscode-models-settings`，12 个提交 `7269052c..6ae1e207`，基线 `dbdd80c0`；合并由 owner 决定，见文末「执行与评审记录」）
+- **Status**: **APPROVED 并已落 dev**（2026-12-01：rebase 到 `8d51b0ea` 后 ff-only 合入 → dev `12e1cf6e`；worktree `.worktrees/exec-422-vscode-models-settings` 与同名分支已清理。合并态门禁见文末）
 
 ## Rulings this plan obeys（owner，2026-12-01）
 
@@ -166,3 +166,4 @@
   - 模型列表一页取 200 条、不带分页器（原型无分页器；417 的 `TablePager` 随重排取消），服务端搜索仍走 `useServerList` 的 `q`。
 - **owner 真机待办（计划原样）**：① 侧栏 380px 列表/账号/登录/表单四页截图；② 页签往返（图标 → 页签、分类树两项、账号页与登录页留在页签里、返回回页签）；③ 真实设备码登录一次、对一家已登录的退出一次；④ 对被引用的模型点删除看到「不能删除」。
 - **合入提示**：与 plan 423 的唯一交集是 `editors/vscode/package.json` 与两份 `package.nls*.json`（本分支加 `customEditors`/`commands`/`editor.settings`/`command.manageModels`；423 加 `forebrain.home` 与 `config.binaryPath` 文案，未重排键序）。建议先合 422 再合 423，`settingsCount` 自动变 10。
+- **已落 dev（2026-12-01）**：分支先 rebase 到 `8d51b0ea`（评审记录），再在主树 ff-only 合入 → dev `12e1cf6e`；随后 423 也 rebase 到该提交并 ff 合入（dev `95629be9`），两条改动同处一条 dev、`extension.ts` 无冲突。**合并态门禁（在 dev 上重跑，不是分支上的数字）**：宿主 169 测试（168 过 / 1 既有 skip）、webview 12 文件 / 130 测试 + `npm run build`、frontend 203 文件 / 1692 测试、`plans/422-layout-gate.cjs` 78 条断言全过、`scripts/verify-vscode-ext.sh` 绿、`npm run test:integration` 绿（输出「… the session pick and the home setting are live in a real VS Code」）。分类树的「扩展设置（10）」在合并态由宿主真实设置项数得出，没有硬编码。
