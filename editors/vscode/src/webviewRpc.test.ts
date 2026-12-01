@@ -57,12 +57,14 @@ interface Harness {
   logs: string[];
   server: FakeServer;
   openedFolders: string[];
+  openedUrls: string[];
 }
 
 function makeHarness(overrides: Partial<WebviewRpcDeps> = {}, server = new FakeServer()): Harness {
   const posted: unknown[] = [];
   const logs: string[] = [];
   const openedFolders: string[] = [];
+  const openedUrls: string[] = [];
   const deps: WebviewRpcDeps = {
     post: (message) => posted.push(message),
     server: () => server,
@@ -78,9 +80,15 @@ function makeHarness(overrides: Partial<WebviewRpcDeps> = {}, server = new FakeS
     openPlanDoc: async () => {},
     openFileRange: async () => {},
     openWorkspaceFolder: async (root) => { openedFolders.push(root) },
+    openExternal: async (url) => {
+      openedUrls.push(url);
+      // The host's guard, from the test's side: an empty string is what the
+      // extraction above leaves where the webview named no address.
+      return url ? { opened: true } : { opened: false, reason: 'empty' as const };
+    },
     ...overrides,
   };
-  return { rpc: new WebviewRpc(deps), posted, logs, server, openedFolders };
+  return { rpc: new WebviewRpc(deps), posted, logs, server, openedFolders, openedUrls };
 }
 
 function replies(posted: unknown[]): { rpc: number; ok: boolean; result?: any; error?: string }[] {
@@ -187,6 +195,30 @@ test('openWorkspaceFolder without a root is refused before reaching the host', a
   await rpc.handleRpc(11, 'openWorkspaceFolder', {});
   assert.deepEqual(openedFolders, []);
   assert.match(replies(posted)[0].error ?? '', /a root is required/);
+});
+
+test('openExternal hands the host the address as a string, and its answer back', async () => {
+  const { rpc, posted, openedUrls } = makeHarness();
+  await rpc.handleRpc(12, 'openExternal', { url: 'https://a.b' });
+  assert.deepEqual(openedUrls, ['https://a.b']);
+  assert.deepEqual(replies(posted)[0].result, { opened: true });
+});
+
+test('openExternal without an address reaches the host as empty, which it refuses', async () => {
+  const { rpc, posted, openedUrls } = makeHarness();
+  await rpc.handleRpc(13, 'openExternal', {});
+  await rpc.handleRpc(14, 'openExternal', { url: 1 });
+  // Not the params object itself, and not whatever a non-string would print as:
+  // the guard reads a string, so anything else arrives empty.
+  assert.deepEqual(openedUrls, ['', '']);
+  assert.deepEqual(replies(posted)[0].result, { opened: false, reason: 'empty' });
+});
+
+test('openExternal without params at all is an error, not an empty address', async () => {
+  const { rpc, posted, openedUrls } = makeHarness();
+  await rpc.handleRpc(15, 'openExternal', null);
+  assert.deepEqual(openedUrls, []);
+  assert.match(replies(posted)[0].error ?? '', /params required/);
 });
 
 test('keeps nothing for a socket this dispatcher never opened', async () => {

@@ -273,6 +273,17 @@ describe('the language override', () => {
     transport.openWorkspaceFolder('/ws/newdir')
     expect(fakeHost.posted.at(-1)).toMatchObject({ type: 'rpc', method: 'openWorkspaceFolder', params: { root: '/ws/newdir' } })
   })
+
+  // A page the reader has to see outside the panel leaves through the host,
+  // which is the only side that owns a browser and owns the address guard.
+  it('hands an address to the host’s opener and returns its answer untouched', async () => {
+    const call = transport.openExternal('https://a.b/c')
+    const frame = lastRpc()
+    expect(frame).toMatchObject({ method: 'openExternal', params: { url: 'https://a.b/c' } })
+
+    deliver({ type: 'rpc', rpc: frame.rpc, ok: true, result: { opened: false, reason: 'scheme' } })
+    await expect(call).resolves.toEqual({ opened: false, reason: 'scheme' })
+  })
 })
 
 describe('the token invariant', () => {

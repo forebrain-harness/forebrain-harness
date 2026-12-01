@@ -21,6 +21,14 @@ export interface AppServerClient {
   subscribe(listener: (note: { method: string; params: any }) => void): () => void;
 }
 
+/**
+ * One open-in-the-browser request's outcome: `opened` false says why, and the
+ * panel shows one short sentence for any of them. Same fields as the webview's
+ * `OpenExternalResult` (frontend/src/composables/provideSurfaceNavigation.ts) —
+ * the two trees cannot import each other, so the shape is written twice.
+ */
+export type OpenExternalResult = { opened: boolean; reason?: 'empty' | 'scheme' | 'length' | 'failed' };
+
 /** The strings the webview sends with a trust question; the host's modal shows them verbatim. */
 export interface TrustStrings {
   readonly title: string;
@@ -65,6 +73,8 @@ export interface WebviewRpcDeps {
   readonly openFileRange: (request: unknown) => Promise<void>;
   /** Opens one folder in this window (forceReuseWindow); host guards an empty workspace. */
   readonly openWorkspaceFolder: (root: string) => Promise<void>;
+  /** Hands one address to the system browser; the host decides whether it may. */
+  readonly openExternal: (url: string) => Promise<OpenExternalResult>;
 }
 
 interface BufferedSocket {
@@ -171,6 +181,8 @@ export class WebviewRpc {
         return this.fileRange(params);
       case 'openWorkspaceFolder':
         return this.openWorkspaceFolder(params);
+      case 'openExternal':
+        return this.openExternal(params);
       default:
         throw new Error(`unknown rpc method: ${method}`);
     }
@@ -438,6 +450,16 @@ export class WebviewRpc {
       this.deps.log(`webview rpc: trust record failed, letting the send proceed: ${err instanceof Error ? err.message : String(err)}`);
     }
     return true;
+  }
+
+  /** The webview asks for an address to be opened outside itself (an OAuth
+   *  approval page, a key console). The address is taken out of the params and
+   *  handed on as a string: the host's guard is the one that judges it. */
+  private openExternal(params: unknown): Promise<OpenExternalResult> {
+    if (typeof params !== 'object' || params === null) throw new Error('openExternal: params required');
+    const raw = (params as { url?: unknown }).url;
+    const url = typeof raw === 'string' ? raw : '';
+    return this.deps.openExternal(url);
   }
 
   private async openWorkspaceFolder(params: unknown): Promise<void> {

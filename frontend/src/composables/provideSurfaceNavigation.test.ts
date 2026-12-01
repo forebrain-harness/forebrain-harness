@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
@@ -28,6 +28,13 @@ function recorder(): { calls: string[]; navigation: SurfaceNavigation } {
     navigation: {
       openConversation: (sessionId) => calls.push(`conversation:${sessionId}`),
       openSettingsPage: (tab, query) => calls.push(`settings:${tab}:${JSON.stringify(query ?? {})}`),
+      // The recorded surface has every page, like the web: which tabs it can
+      // show is a separate test below.
+      supportsSettingsPage: () => true,
+      openExternal: async (url) => {
+        calls.push(`external:${url}`)
+        return { opened: true }
+      },
     },
   }
 }
@@ -92,5 +99,45 @@ describe('useSurfaceNavigation', () => {
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatch(/^settings:logs:/)
     expect(JSON.parse(calls[0].slice('settings:logs:'.length))).toMatchObject({ session: 's-1' })
+  })
+
+  // The log page is a settings page, and a surface without one says so before
+  // the card offers the way there: the panel has no tab to land on.
+  it('leaves the log button out where the surface cannot show that page', async () => {
+    const { navigation } = recorder()
+    const wrapper = mount(RunErrorBlock, {
+      props: { text: '[400] Request contains an invalid argument.', session: 's-1' },
+      global: {
+        provide: { [SurfaceNavigationKey as symbol]: { ...navigation, supportsSettingsPage: () => false } },
+        directives: { tip },
+      },
+    })
+
+    expect(wrapper.find('[data-testid="run-error-logs"]').exists()).toBe(false)
+  })
+
+  // The web's own answers: every settings page exists, and an outside address
+  // opens a browser tab, exactly as the cards did before the seam had them.
+  it('keeps the browser’s own answers where nothing was published', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/settings', component: { template: '<div />' } }],
+    })
+    await router.push('/settings')
+    await router.isReady()
+    let surface: SurfaceNavigation | null = null
+    const Capture = defineComponent({
+      setup() {
+        surface = useSurfaceNavigation()
+        return () => h('div')
+      },
+    })
+    mount(Capture, { global: { plugins: [router] } })
+
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    expect(surface!.supportsSettingsPage('logs')).toBe(true)
+    await expect(surface!.openExternal('https://a.b/c')).resolves.toEqual({ opened: true })
+    expect(open).toHaveBeenCalledWith('https://a.b/c', '_blank', 'noopener')
+    open.mockRestore()
   })
 })

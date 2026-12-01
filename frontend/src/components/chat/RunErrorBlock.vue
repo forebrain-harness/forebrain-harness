@@ -11,9 +11,11 @@
     </div>
     <!-- The failed turn is the one thing an operator most often needs the raw
          log for, so the card carries the way there (plan 288): the log page,
-         already narrowed to this conversation and to this turn's window. -->
+         already narrowed to this conversation and to this turn's window. A
+         surface with no log page (the VS Code panel) offers nothing rather
+         than a button that lands on a settings page it cannot draw. -->
     <button
-      v-if="session"
+      v-if="session && navigation.supportsSettingsPage('logs')"
       v-tip:bottom="t('logs.viewLogsHint')"
       type="button"
       class="err-logs"

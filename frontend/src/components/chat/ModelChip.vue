@@ -64,9 +64,6 @@
         <p v-if="!visibleOptions.length" class="modelmenu__empty">{{ t('models.empty') }}</p>
       </div>
       <div class="modelmenu__foot">
-        <button type="button" data-testid="model-add-custom" @click="openAddCustom">
-          <Pencil class="size-3.5" aria-hidden="true" />{{ t('models.addCustom') }}
-        </button>
         <button type="button" data-testid="model-manage" @click="manage">
           <SlidersHorizontal class="size-3.5" aria-hidden="true" />{{ t('models.manage') }}
         </button>
@@ -76,21 +73,6 @@
     <p v-if="error && !open" role="alert" class="absolute bottom-full left-0 z-20 mb-2 w-72 rounded-lg border border-[var(--forebrain-danger)] bg-[var(--forebrain-surface)] px-2.5 py-2 text-[12px] text-[var(--forebrain-danger)]">
       {{ error }}
     </p>
-
-    <!-- 「添加自定义模型」 opens the same drawer the settings page uses, in its
-         custom mode: one form for one row, wherever it is opened from. -->
-    <ModelFormDrawer
-      v-if="formOpen"
-      :open="formOpen"
-      mode="add"
-      :providers="providers"
-      :protocols="protocols"
-      :custom-id="customId"
-      preset-provider="custom"
-      @close="formOpen = false"
-      @saved="onModelAdded"
-      @duplicate="onModelAdded"
-    />
   </div>
 </template>
 
@@ -109,17 +91,13 @@
  * difference the person is choosing between. Past eight rows a filter appears,
  * because that is the point a list stops being scannable.
  */
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
-import { Check, ChevronDown, Cpu, Pencil, Search, SlidersHorizontal } from 'lucide-vue-next'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { Check, ChevronDown, Cpu, Search, SlidersHorizontal } from 'lucide-vue-next'
 
 import ModelSignature from '@/components/models/ModelSignature.vue'
 import { forebrainApi, getErrorMessage, type SessionModelOption, type SessionModelSelection } from '@/lib/api'
 import { useSurfaceNavigation } from '@/composables/provideSurfaceNavigation'
 import { useI18n } from '@/locales'
-
-// The drawer carries CodeMirror through its params editor: it loads when the
-// person actually adds a model, not with the composer.
-const ModelFormDrawer = defineAsyncComponent(() => import('@/components/models/ModelFormDrawer.vue'))
 
 const props = defineProps<{
   sessionId: string
@@ -143,10 +121,6 @@ const switching = ref(false)
 const error = ref('')
 const filter = ref('')
 const rootRef = ref<HTMLElement | null>(null)
-const formOpen = ref(false)
-const providers = ref<import('@/lib/api').LlmProviderOption[]>([])
-const protocols = ref<{ apiPath: string; name: string }[]>([])
-const customId = ref('custom')
 
 const label = computed(() => {
   const selection = props.selection
@@ -237,25 +211,6 @@ async function choose(option: SessionModelOption) {
   } finally {
     switching.value = false
   }
-}
-
-async function openAddCustom(): Promise<void> {
-  open.value = false
-  try {
-    const listing = await forebrainApi.llmProviders()
-    providers.value = listing.providers
-    protocols.value = listing.protocols
-    customId.value = listing.customId
-  } catch {
-    providers.value = []
-  }
-  formOpen.value = true
-}
-
-/** The row landed: the page rereads its options, and this menu is stale. */
-function onModelAdded(): void {
-  formOpen.value = false
-  emit('saved')
 }
 
 function manage(): void {

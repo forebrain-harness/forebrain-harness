@@ -463,7 +463,9 @@ describe('the webview chat workbench — the faces it owed', () => {
     await settle()
 
     // A failed turn draws the same error card the web draws, but its log entry
-    // has nowhere to go: there is no Web UI to hand it to.
+    // is a settings page this surface does not have (plan 417): the card is
+    // there, the way to the log is not — and nothing is handed to a browser
+    // surface that does not exist either.
     await wrapper.findComponent(ComposerBar).vm.$emit('send', { text: 'go' })
     await settle()
     const start = lastFrame<WsSendFrame>((frame) => frame.method === 'ws.send')
@@ -474,8 +476,9 @@ describe('the webview chat workbench — the faces it owed', () => {
       frames: [JSON.stringify({ op: 'run_error', request_id: requestId, runId: 'r-1', error: '连接断了' })],
     })
     await settle()
-    await wrapper.get('[data-testid="run-error-logs"]').trigger('click')
-    await settle()
+
+    expect(wrapper.find('[data-testid="run-error"]').exists(), 'the card itself stays').toBe(true)
+    expect(wrapper.find('[data-testid="run-error-logs"]').exists()).toBe(false)
 
     const frame = lastFrame<{ type?: string; method?: string }>((f) => f.method === 'openWebUi')
     expect(frame, 'nothing is sent to a browser surface that does not exist').toBeUndefined()
@@ -634,3 +637,25 @@ describe('the webview chat workbench — the faces it owed', () => {
   })
 })
 
+/**
+ * The panel's own model management (plan 417): the model menu's foot sends the
+ * reader here, so what it opens has to be the panel's drawer — never the VS
+ * Code settings editor, which has no models page.
+ */
+describe('the panel manages models in its own drawer', () => {
+  it('opens the model drawer from the model menu, not the editor settings', async () => {
+    const wrapper = mountApp()
+    await settle()
+    expect(document.querySelector('[data-testid="model-manager"]'), 'nothing is open at the start').toBeNull()
+
+    await wrapper.get('[data-testid="model-chip"]').trigger('click')
+    await wrapper.get('[data-testid="model-manage"]').trigger('click')
+    await settle()
+
+    // The drawer is a sheet: it is drawn through a portal, so the document is
+    // where a person sees it.
+    expect(document.querySelector('[data-testid="model-manager"]')).not.toBeNull()
+    const commands = fakeHost.posted.filter((frame) => (frame as { id?: string }).id === 'forebrain.openPluginSettings')
+    expect(commands, 'the panel opens its own drawer, not the settings editor').toHaveLength(0)
+  })
+})

@@ -182,8 +182,15 @@
         />
         <p class="listnote">
           {{ t('models.keyPasteHint') }}
-          <a v-if="keyConsoleURL" :href="keyConsoleURL" target="_blank" rel="noopener">{{ keyConsoleURL }}</a>
+          <a
+            v-if="keyConsoleURL"
+            :href="keyConsoleURL"
+            target="_blank"
+            rel="noopener"
+            @click.prevent="openConsole"
+          >{{ keyConsoleURL }}</a>
         </p>
+        <p v-if="consoleRefused" class="bad" role="alert" data-testid="models-console-refused">{{ t('models.openRefused') }}</p>
       </div>
       <p v-if="provisionError" class="bad" data-testid="models-provision-error">{{ provisionError }}</p>
     </template>
@@ -277,6 +284,7 @@ import {
   type SubscriptionRow,
 } from '@/lib/api'
 import { useI18n } from '@/locales'
+import { useSurfaceNavigation } from '@/composables/provideSurfaceNavigation'
 import { getSubscriptionFrontendPlugin } from '@/plugins/subscriptionPlugin'
 
 /** The poll period on the gateway's own status endpoint: this only asks a local
@@ -297,6 +305,7 @@ const props = withDefaults(
 const emit = defineEmits<{ close: []; saved: []; changed: [] }>()
 
 const { t, locale } = useI18n()
+const navigation = useSurfaceNavigation()
 
 const step = ref<1 | 2 | 3>(1)
 const subscriptions = ref<SubscriptionRow[]>([...props.known])
@@ -327,6 +336,10 @@ const createKey = ref(false)
  *  says it is copied from. */
 const pastedKey = ref('')
 const keyConsoleURL = ref('')
+/** The console address could not be opened where this modal is drawn; the
+ *  line under the hint says so. Not `provisionError`: that one belongs to the
+ *  write, and a refused link must not read as a failed plan. */
+const consoleRefused = ref(false)
 /** The gateway answered that a chosen plan needs a key it cannot fetch. */
 const keyPasteAsked = ref(false)
 /** The sign-out's confirmation is open. */
@@ -437,6 +450,7 @@ function reset(): void {
   createKey.value = false
   pastedKey.value = ''
   keyConsoleURL.value = ''
+  consoleRefused.value = false
   keyPasteAsked.value = false
   logoutOpen.value = false
   notice.value = ''
@@ -591,7 +605,18 @@ function failureText(reason: string): string {
 
 function openAuthorization(): void {
   if (!url.value) return
-  window.open(url.value, '_blank', 'noopener')
+  void navigation.openExternal(url.value).then((result) => {
+    loginError.value = result.opened ? '' : t('models.openRefused')
+  })
+}
+
+/** The key console the next plan's key is copied from: it lives in the
+ *  vendor's browser page, so it leaves whatever surface this is drawn on. */
+function openConsole(): void {
+  if (!keyConsoleURL.value) return
+  void navigation.openExternal(keyConsoleURL.value).then((result) => {
+    consoleRefused.value = !result.opened
+  })
 }
 
 async function submitCallback(): Promise<void> {

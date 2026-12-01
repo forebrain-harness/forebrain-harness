@@ -12,6 +12,7 @@ import { Approvals } from './approvals';
 import { Deliverables } from './deliverables';
 import { ForebrainCommands } from './commands';
 import { WebviewRpc } from './webviewRpc';
+import { openableExternalUrl } from './openExternalUrl';
 import { registerChatParticipant } from './chatParticipant';
 
 // Module level so that `deactivate` can reach them: the subscription below
@@ -301,6 +302,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
       openWorkspaceFolder: async (root) => {
         if ((vscode.workspace.workspaceFolders ?? []).length > 0) return;
         await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(root), { forceReuseWindow: true });
+      },
+      // A page the reader has to see outside VS Code — an OAuth approval, a
+      // key console. Only an absolute https address leaves this window, and a
+      // failing open is an answer the panel can show, never an exception.
+      openExternal: async (url) => {
+        const openable = openableExternalUrl(url);
+        if (!('url' in openable)) {
+          log(`webview rpc: refusing to open ${JSON.stringify(url).slice(0, 120)} (${openable.reason})`);
+          return { opened: false, reason: openable.reason };
+        }
+        try {
+          await vscode.env.openExternal(vscode.Uri.parse(openable.url));
+        } catch (err) {
+          log(`webview rpc: opening ${openable.url} failed: ${err instanceof Error ? err.message : String(err)}`);
+          return { opened: false, reason: 'failed' };
+        }
+        return { opened: true };
       },
     });
 

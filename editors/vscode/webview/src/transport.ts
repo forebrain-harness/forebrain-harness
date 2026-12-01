@@ -15,6 +15,7 @@ import {
   setForebrainHttpAdapter,
 } from '@/lib/api'
 import { setNativeFileRangeSender, type FileLineRef } from '@/lib/fileLineLinks'
+import type { OpenExternalResult } from '@/composables/provideSurfaceNavigation'
 
 interface VsCodeApi {
   postMessage(message: unknown): void
@@ -380,6 +381,12 @@ export class WebviewTransport {
   /** Opens the plugin's own settings in VS Code. */
   openPluginSettings(): void {
     this.host.postMessage({ type: 'command', id: 'forebrain.openPluginSettings' })
+  }
+
+  /** Hands one address to the host's browser opener. The answer says whether
+   *  it opened, so a refused one can be said on screen. */
+  openExternal(url: string): Promise<OpenExternalResult> {
+    return this.request<OpenExternalResult>('openExternal', { url })
   }
 
   /** The host pushes the editor theme; dark is the one class the web app's

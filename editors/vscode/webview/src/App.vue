@@ -296,6 +296,7 @@
       @close="declineAllProjectServers"
     />
     <!-- Rewinding to a message: the preview says what it takes back. -->
+    <ModelManagerDrawer :open="modelManagerOpen" @close="modelManagerOpen = false" />
     <RewindDialog
       v-if="rewindOpen"
       :message="rewindTarget?.content ?? ''"
@@ -325,6 +326,7 @@ import { Bot, PanelRight, Plus, Sparkles } from 'lucide-vue-next'
 import ComposerBar from './components/ComposerBar.vue'
 import ThreadView from './components/ThreadView.vue'
 import TodoPanel from './components/TodoPanel.vue'
+import ModelManagerDrawer from './components/ModelManagerDrawer.vue'
 import McpNotice from '@/components/chat/McpNotice.vue'
 import LspRecommendationCard from '@/components/chat/LspRecommendationCard.vue'
 import PlanApprovalDock from '@/components/chat/PlanApprovalDock.vue'
@@ -363,6 +365,9 @@ const injectedTransport = inject(TRANSPORT_KEY)
 const transport: NonNullable<typeof injectedTransport> = injectedTransport
   ?? (() => { throw new Error('the chat workbench needs the webview transport provided') })()
 
+/** The model drawer: what the model menu's 「管理模型」 opens here. */
+const modelManagerOpen = ref(false)
+
 const stream = useChatStream()
 const {
   sessionId, mode, isStreaming, error, messages, historyLoading, historyError,
@@ -378,16 +383,20 @@ const {
 } = stream
 
 // The cards' "open the page that owns this" has no router here: another
-// conversation is this panel's own switch, and there is no browser-backed
-// settings page on this surface.
+// conversation is this panel's own switch, and the one settings page this
+// surface owns is the model drawer — everything else has no entry at all,
+// which the capability answer says before a card offers it.
 provideSurfaceNavigation({
   openConversation: (sid) => {
     if (sid && sid !== sessionId.value) void switchToSession(sid)
   },
-  // The plugin's settings are its own; unsupported ones have no entry here.
-  openSettingsPage: () => {
-    transport.openPluginSettings()
+  openSettingsPage: (tab) => {
+    if (tab === 'models') modelManagerOpen.value = true
   },
+  supportsSettingsPage: (tab) => tab === 'models',
+  // A page the reader has to see in a browser — an OAuth approval, a key
+  // console — leaves through the host, which judges the address.
+  openExternal: (url) => transport.openExternal(url),
 })
 
 // The workbench column and the machine's running roster — the same two

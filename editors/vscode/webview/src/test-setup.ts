@@ -18,7 +18,14 @@ config.global.directives = { ...config.global.directives, tip }
 // recorder over this one.
 config.global.provide = {
   ...config.global.provide,
-  [SurfaceNavigationKey as symbol]: { openConversation: () => {}, openSettingsPage: () => {} },
+  [SurfaceNavigationKey as symbol]: {
+    openConversation: () => {},
+    openSettingsPage: () => {},
+    // The panel's own two answers: no settings page but the model drawer, and
+    // outside addresses go out through the host.
+    supportsSettingsPage: (tab: string) => tab === 'models',
+    openExternal: async () => ({ opened: true }),
+  },
 }
 
 // The thread follows the turn with the same stick-to-bottom conversation the

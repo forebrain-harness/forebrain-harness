@@ -4,6 +4,7 @@ import tip from '@/directives/tip'
 
 import { forebrainApi, type SessionModelOption } from '@/lib/api'
 import { setLocale } from '@/locales'
+import { SurfaceNavigationKey } from '@/composables/provideSurfaceNavigation'
 import ModelChip from './ModelChip.vue'
 
 // The app registers `tip` once (main.ts); mounting here does the same, so an
@@ -72,6 +73,37 @@ describe('ModelChip', () => {
     const option = wrapper.get('[data-testid="model-option-gfmodel"]')
     expect(option.text()).toContain('GLM-5.3-Flash')
     expect(option.text()).not.toContain('gfmodel')
+  })
+
+  // One way in (owner 2026-12-01)：the menu's foot offers 「管理模型」 and
+  // nothing else. Adding a model is a thing the models page does, and a second
+  // entry here was an entry that could not finish what it started.
+  it('offers the models page as its only way in, and goes there', async () => {
+    const calls: string[] = []
+    const wrapper = mount(ModelChip, {
+      props: {
+        sessionId: 's1',
+        selection: { modelId: 'm-pro', provider: 'deepseek', model: 'deepseek-v4-pro', effort: '' },
+        options,
+      },
+      global: {
+        provide: {
+          [SurfaceNavigationKey as symbol]: {
+            openConversation: () => {},
+            openSettingsPage: (tab: string) => calls.push(tab),
+            supportsSettingsPage: () => true,
+            openExternal: async () => ({ opened: true }),
+          },
+        },
+      },
+    })
+    await wrapper.get('[data-testid="model-chip"]').trigger('click')
+
+    expect(wrapper.find('[data-testid="model-add-custom"]').exists()).toBe(false)
+    expect(wrapper.findAll('.modelmenu__foot button')).toHaveLength(1)
+
+    await wrapper.get('[data-testid="model-manage"]').trigger('click')
+    expect(calls).toEqual(['models'])
   })
 
   // A selection whose row the list no longer offers has no listing name to
