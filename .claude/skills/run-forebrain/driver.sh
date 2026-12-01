@@ -134,7 +134,7 @@ cmd_start() { # start [hang|stream|reply|usage|drip|toolcall|ask|shell|multishel
   if [ -n "${RESUME_ID:-}" ]; then launch="$BIN resume $RESUME_ID"; fi
 
   tmux new-session -d -s "$SESSION" -x 120 -y 40 -c "$PROJ" \
-    "FAKE_LLM_KEY=sk-local-fake FOREBRAIN_HOME=$HOME_DIR $launch 2>$WORK/tui.err; echo EXIT=\$?; exec bash"
+    "FAKE_LLM_KEY=sk-local-fake FOREBRAIN_HOME=$HOME_DIR FOREBRAIN_PEERS_DIR=$WORK/peers FOREBRAIN_PEER_SOCKET_DIR=$WORK/socks FOREBRAIN_PEERS_CC_DIR=$WORK/cc-peers FOREBRAIN_PEER_CC_SOCKET_DIR=$WORK/cc-socks $launch 2>$WORK/tui.err; echo EXIT=\$?; exec bash"
 
   # First launch in a new directory asks whether the directory is trusted.
   # Answered inside the wait for the composer rather than in a window of its

@@ -127,7 +127,9 @@ def cmd_open(d, cols=141, rows=30):
         die("nothing listens on port %d; run driver.sh serve <mode> first" % PORT)
     d = os.path.abspath(d)
     fresh(d)
-    env = "FAKE_LLM_KEY=sk-local-fake FOREBRAIN_HOME=%s" % shlex.quote(HOME_DIR)
+    env = "FAKE_LLM_KEY=sk-local-fake FOREBRAIN_HOME=%s FOREBRAIN_PEERS_DIR=%s FOREBRAIN_PEER_SOCKET_DIR=%s FOREBRAIN_PEERS_CC_DIR=%s FOREBRAIN_PEER_CC_SOCKET_DIR=%s" % (
+        shlex.quote(HOME_DIR), shlex.quote(path(WORK, "peers")), shlex.quote(path(WORK, "socks")),
+        shlex.quote(path(WORK, "cc-peers")), shlex.quote(path(WORK, "cc-socks")))
     cmd = "cd %s && %s exec python3 %s _proxy %s %d %d -- %s 2>%s" % (
         shlex.quote(PROJ), env, shlex.quote(SELF), shlex.quote(d), int(rows), int(cols),
         shlex.quote(BIN), shlex.quote(path(d, "proxy.err")))

@@ -41,7 +41,7 @@ ready() {
 }
 
 if ! ready; then
-  FOREBRAIN_HOME="$HOME_DIR" "$BIN" gateway start </dev/null >"$HOME_DIR/gw-init.log" 2>&1 &
+  FOREBRAIN_HOME="$HOME_DIR" FOREBRAIN_PEERS_DIR="$HOME_DIR/peers" FOREBRAIN_PEER_SOCKET_DIR="$HOME_DIR/socks" "$BIN" gateway start </dev/null >"$HOME_DIR/gw-init.log" 2>&1 &
   gwpid=$!
   for ((i = 0; i < 150; i++)); do
     ready && break

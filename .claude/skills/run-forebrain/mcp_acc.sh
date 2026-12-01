@@ -102,7 +102,7 @@ YAML
   local started_at
   started_at=$(python3 -c 'import time; print(time.time())')
   tmux new-session -d -s "$SESSION" -x 120 -y 40 -c "$PROJ" \
-    "FAKE_LLM_KEY=sk-local-fake FOREBRAIN_HOME=$HOME_DIR $BIN 2>$WORK/tui.err; echo EXIT=\$?; exec bash"
+    "FAKE_LLM_KEY=sk-local-fake FOREBRAIN_HOME=$HOME_DIR FOREBRAIN_PEERS_DIR=$WORK/peers FOREBRAIN_PEER_SOCKET_DIR=$WORK/socks FOREBRAIN_PEERS_CC_DIR=$WORK/cc-peers FOREBRAIN_PEER_CC_SOCKET_DIR=$WORK/cc-socks $BIN 2>$WORK/tui.err; echo EXIT=\$?; exec bash"
 
   local trusted=no quiet=0 i pane
   for ((i = 0; i < 300; i++)); do

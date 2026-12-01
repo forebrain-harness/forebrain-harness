@@ -68,7 +68,7 @@ YAML
   local launch="$BIN"
   if [ -n "${RESUME_ID:-}" ]; then launch="$BIN resume $RESUME_ID"; fi
   tmux new-session -d -s "$SESSION" -x 120 -y 45 -c "$PROJ" \
-    "DEEPSEEK_API_KEY=$DEEPSEEK_API_KEY FOREBRAIN_HOME=$HOME_DIR $launch 2>$WORK/tui.err; echo EXIT=\$?; exec bash"
+    "DEEPSEEK_API_KEY=$DEEPSEEK_API_KEY FOREBRAIN_HOME=$HOME_DIR FOREBRAIN_PEERS_DIR=$WORK/peers FOREBRAIN_PEER_SOCKET_DIR=$WORK/socks FOREBRAIN_PEERS_CC_DIR=$WORK/cc-peers FOREBRAIN_PEER_CC_SOCKET_DIR=$WORK/cc-socks $launch 2>$WORK/tui.err; echo EXIT=\$?; exec bash"
 
   if wait_for 20 "Trust this folder?" 2>/dev/null; then
     tmux send-keys -t "$SESSION" Down Enter   # the page opens on Quit

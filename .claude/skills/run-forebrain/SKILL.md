@@ -381,7 +381,10 @@ sessions.
   session will look hung until you do.
 - **The driver never touches `~/.forebrain`.** It uses an isolated `FOREBRAIN_HOME`
   under `$TMPDIR/forebrain-run`, so real sessions, history and credentials are
-  untouched and `$D reset` is safe.
+  untouched and `$D reset` is safe. The peer rendezvous directories are isolated
+  too (`FOREBRAIN_PEERS_DIR`/`FOREBRAIN_PEER_SOCKET_DIR` under `$WORK`, plus the
+  CC pair): they live machine-wide outside `FOREBRAIN_HOME`, so without this an
+  acceptance TUI shows up in every real session's `peer_list`.
 - **`-l` matters when sending text.** `tmux send-keys -t s -l 'text'` sends it
   literally; without `-l`, words like `Escape` or `Enter` are interpreted as key
   names. `$D submit`/`$D send` already use `-l`; `$D key` deliberately does not.

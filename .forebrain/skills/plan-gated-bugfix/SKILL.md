@@ -89,7 +89,7 @@ go vet ./...                                                    # CI 同款
 ```bash
 go build -tags fts5 -o ./build/bin/forebrain ./cmd/forebrain
 tmux new-session -d -s fbt -x 120 -y 42 \
-  'cd <隔离项目目录> && FOREBRAIN_HOME=<隔离临时home> ./build/bin/forebrain; echo EXIT_CODE=$?; sleep 300'
+  'cd <隔离项目目录> && FOREBRAIN_HOME=<隔离临时home> FOREBRAIN_PEERS_DIR=<隔离临时home>/peers FOREBRAIN_PEER_SOCKET_DIR=<隔离临时home>/socks FOREBRAIN_PEERS_CC_DIR=<隔离临时home>/cc-peers FOREBRAIN_PEER_CC_SOCKET_DIR=<隔离临时home>/cc-socks ./build/bin/forebrain; echo EXIT_CODE=$?; sleep 300'
 tmux send-keys -t fbt <按键>    # ↑/↓/Enter/j/k 驱动向导与选择器
 tmux capture-pane -t fbt -p     # 取证屏幕
 ```
