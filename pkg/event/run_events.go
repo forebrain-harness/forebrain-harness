@@ -618,6 +618,22 @@ type InputDeliveredPayload struct {
 	// empty when the content was not one envelope, and the page then shows
 	// Text, which is the whole of what arrived.
 	PeerBody string `json:"peer_body,omitempty"`
+	// PeerReceipts are a delivery note's rows, one per recipient: what became
+	// of each message this conversation sent (plan 420). They travel so a
+	// running page draws the note as the card a reloaded one draws from the
+	// transcript, instead of leaving the card empty until the page reloads.
+	PeerReceipts []InputDeliveredReceipt `json:"peer_receipts,omitempty"`
+}
+
+// InputDeliveredReceipt is one recipient's answer to a message this
+// conversation sent, as the delivery card draws it. The engine read it out of
+// its own receipt summary; a surface never parses the note (plan 420).
+type InputDeliveredReceipt struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+	Mark   string `json:"mark"`
+	Tone   int    `json:"tone"`
 }
 
 // FirstTokenPayload reports how long one run waited for the model's first

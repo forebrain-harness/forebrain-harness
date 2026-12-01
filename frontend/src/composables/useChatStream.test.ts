@@ -3393,6 +3393,44 @@ describe('conversation tool and approval timeline', () => {
     ])
   }))
 
+  // A delivery note handed to a running turn is drawn as its card, and the card
+  // needs its rows: the engine read them out of its own summary and sent them
+  // with the delivery, so a running page draws what a reload draws instead of an
+  // empty card (plan 420).
+  it('draws a delivery note with the rows the engine sent', withFakeWebSocket(async () => {
+    const { stream, socket, pendingSend } = await startLiveStream('live-note', 'run-note')
+
+    runEvent(socket, 'evt-1', 1, 'run-note', 'live-note', 'input_delivered', {
+      text: '<system-reminder>\nPeer message delivery update:\n- to proj-eb: held by the receiving session; it has not seen your message yet.\n</system-reminder>',
+      origin: 'peer_status',
+      peer_receipts: [{ name: 'proj-eb', status: 'held', mark: 'eb', tone: 3 }],
+    })
+
+    const note = stream.messages.value.find((message) => message.origin === 'peer_status')
+    expect(note?.peerReceipts).toEqual([{ name: 'proj-eb', status: 'held', mark: 'eb', tone: 3 }])
+
+    endTurn(socket, 'evt-done', 2, 'run-note', 'live-note')
+    await pendingSend
+  }))
+
+  // A delivery from a build that sent no rows leaves the message without them:
+  // the card then draws what it has, and nothing here invents a receipt.
+  it('leaves a delivery whose payload carries no rows without receipts', withFakeWebSocket(async () => {
+    const { stream, socket, pendingSend } = await startLiveStream('live-note-old', 'run-note-old')
+
+    runEvent(socket, 'evt-1', 1, 'run-note-old', 'live-note-old', 'input_delivered', {
+      text: '<system-reminder>\nPeer message delivery update:\n- to proj-eb: held by the receiving session.\n</system-reminder>',
+      origin: 'peer_status',
+    })
+
+    const note = stream.messages.value.find((message) => message.origin === 'peer_status')
+    expect(note?.origin).toBe('peer_status')
+    expect(note?.peerReceipts).toBeUndefined()
+
+    endTurn(socket, 'evt-done', 2, 'run-note-old', 'live-note-old')
+    await pendingSend
+  }))
+
   it('draws a goal as it runs: its lines, its rounds apart, and its check off the conversation', withFakeWebSocket(async () => {
     const { stream, socket, pendingSend } = await startLiveStream('live-goal', 'run-goal')
     const host = () => stream.messages.value.find((message) => message.runId === 'run-goal')

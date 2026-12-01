@@ -742,6 +742,85 @@ func parsePeerReceiptRow(name, state string) PeerReceiptRow {
 	}
 }
 
+// PeerReceiptDisplay is a delivery note as a person reads it (plan 420): the
+// card's list, one recipient per line, and the single line a queue preview
+// shows. Both are derived here rather than by a surface, because a note is this
+// process's own format and every surface that drew it raw painted the
+// system-reminder wrapper and the English prose written for the model.
+//
+// The gate is the note's own shape, not its rows: a person may well type
+// "- to builder: nothing delivered" into the queue, and what a person typed is
+// shown, queued and handed to the model exactly as they wrote it. A note whose
+// rows do not parse — a build that laid the wrapper and its list out on one
+// line yields no "- to " row — is still a note, so its wrapper is stripped and
+// what it said is returned rather than the tags it said it in.
+func PeerReceiptDisplay(content string) (cardBody, queueLine string, ok bool) {
+	if !strings.Contains(content, "<system-reminder>") ||
+		!strings.Contains(content, "Peer message delivery update:") {
+		return "", "", false
+	}
+	rows := ParsePeerReceiptSummary(content)
+	if len(rows) == 0 {
+		plain := stripReceiptWrapper(content)
+		return plain, "Delivery update: " + strings.Join(strings.Fields(plain), " "), true
+	}
+	lines := make([]string, 0, len(rows))
+	summaries := make([]string, 0, len(rows))
+	for _, row := range rows {
+		status, why := peerReceiptWords(row)
+		line := "- " + row.Name + ": " + status
+		if why != "" {
+			line += " (" + why + ")"
+		}
+		lines = append(lines, line)
+		summaries = append(summaries, row.Name+" ("+status+")")
+	}
+	return strings.Join(lines, "\n"), "Delivery update: " + strings.Join(summaries, ", "), true
+}
+
+// peerReceiptWords is one receipt row in the words a person reads, matching the
+// page's own sentences word for word so the two surfaces say the same thing
+// about the same receipt. A sentence this build did not write is kept as the
+// reason rather than replaced by a generic one (owner decision, plan 420): the
+// note still explains itself, and a vague "Expired" would drop the only account
+// of what happened.
+func peerReceiptWords(row PeerReceiptRow) (status, why string) {
+	switch row.Status {
+	case PeerReceiptHeld:
+		return "Waiting for release", "The other side has not seen it yet"
+	case PeerReceiptDelivered:
+		return "Delivered", "Released by the other side's user"
+	case PeerReceiptDenied:
+		return "Declined", "Declined by the other side's user"
+	case PeerReceiptRefused:
+		return "Refused", row.Reason
+	case PeerReceiptDropped:
+		return "Not delivered", row.Reason
+	default:
+		if row.Reason != "" {
+			return "Expired", row.Reason
+		}
+		return "Expired", "Expired with no answer"
+	}
+}
+
+// stripReceiptWrapper is a delivery note's text without the transport's markup:
+// the system-reminder tags and the sentence that heads the list, the lines they
+// left behind dropped. It is the last resort for a note whose rows did not
+// parse, so the reader still gets what the note said.
+func stripReceiptWrapper(content string) string {
+	plain := strings.ReplaceAll(content, "<system-reminder>", "")
+	plain = strings.ReplaceAll(plain, "</system-reminder>", "")
+	plain = strings.ReplaceAll(plain, "Peer message delivery update:", "")
+	kept := make([]string, 0, 4)
+	for _, line := range strings.Split(strings.ReplaceAll(plain, "\r\n", "\n"), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			kept = append(kept, trimmed)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
 // parenthesised is the text inside a receipt line's trailing parentheses.
 func parenthesised(state string) string {
 	open := strings.Index(state, "(")

@@ -65,9 +65,12 @@ func (s *ChatSession) DispatchSurfaceTurn(ctx context.Context, submission turn.T
 // message enters here rather than there — the sender is another session, not
 // somebody typing in this one.
 //
-// The row the turn leaves behind is meta with the origin "peer", so a replay
-// draws it as the message from elsewhere that it is.
-func (s *ChatSession) DispatchPeerTurn(ctx context.Context, sessionID, envelope string) error {
+// The row the turn leaves behind is meta with the prompt's own origin: "peer"
+// for another session's letter, "peer_status" for a delivery note this process
+// wrote, so a replay draws each as the card it was delivered as. The origin is
+// the caller's, not a constant, because both prompts reach this one dispatch and
+// a note stored as a letter replays as one, wrapper and all (plan 420).
+func (s *ChatSession) DispatchPeerTurn(ctx context.Context, sessionID, envelope, origin string) error {
 	if s == nil {
 		return nil
 	}
@@ -82,7 +85,7 @@ func (s *ChatSession) DispatchPeerTurn(ctx context.Context, sessionID, envelope 
 	parts := []llm.ContentPart{llm.Text(text)}
 	row := llm.UserMessage(parts...)
 	row.IsMeta = true
-	row.Origin = state.MessageOriginPeer
+	row.Origin = origin
 	return s.dispatchUserTurnContent(ctx, strings.TrimSpace(sessionID), "peer", text, text, text, parts,
 		state.MessagePartsJSON(row, text), nil, "", "", "", nil, nil, false, "peer", io.Discard)
 }

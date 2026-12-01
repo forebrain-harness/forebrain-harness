@@ -1451,7 +1451,7 @@ func TestReplayDrawsAPeerDeliveryNoteAsItsCard(t *testing.T) {
 	if card.Kind != FrameSystem || card.Title != "Delivery" {
 		t.Fatalf("delivery card kind=%s title=%q want a system card titled Delivery", card.Kind, card.Title)
 	}
-	if card.Content != "- to builder: released after approval and delivered." {
+	if card.Content != "- builder: Delivered (Released by the other side's user)" {
 		t.Fatalf("delivery card content=%q want the receipt list alone", card.Content)
 	}
 	if strings.Contains(card.Content, "system-reminder") || strings.Contains(card.Content, "delivery update") {
@@ -5588,4 +5588,45 @@ func TestHandleProjectReportsAFailedWrite(t *testing.T) {
 	frame, framed := projectTypeFrame(t, renderer, "project")
 	require.True(t, framed)
 	require.Equal(t, session.reply, frame.Content)
+}
+
+// The notice that a peer message for a finished subagent was forwarded to the
+// dispatcher arrives as a row another session wrote, and it is neither a letter
+// nor a receipt list: it is this process saying what it did with a message. Its
+// card says that in a sentence (plan 420), live and on resume alike, and never
+// the system-reminder prompt the model read.
+func TestPeerOriginCardForwardedNote(t *testing.T) {
+	note := "<system-reminder>\nA peer message addressed to your subagent builder arrived after that subagent finished, " +
+		"so it is delivered to you. Decide whether to continue the subagent with subagent_continue or to answer the sender yourself.\n" +
+		"</system-reminder>"
+
+	card, ok := peerOriginCard(state.MessageOriginPeer, note)
+	if !ok {
+		t.Fatal("a forwarded notice drew no card")
+	}
+	if card.Kind != MsgKindSystem || card.Title != "Forwarded message" {
+		t.Fatalf("forwarded notice card = %+v, want a system card titled Forwarded message", card)
+	}
+	want := "A peer message for builder arrived after that subagent finished; it was delivered to you."
+	if card.Content != want {
+		t.Fatalf("forwarded notice card content = %q, want %q", card.Content, want)
+	}
+	if !card.MarkdownBody {
+		t.Fatalf("forwarded notice card = %+v, want a Markdown body", card)
+	}
+
+	// The same row read back from the transcript draws the same card: the
+	// reader must not see one thing live and another on resume.
+	renderer := NewRenderer(nil, nil)
+	renderer.EnableViewportMode()
+	t.Cleanup(renderer.DisableViewportMode)
+	row := state.WithMessageOrigin(state.MessagePartsJSON(llm.UserMessage(llm.Text(note)), note), state.MessageOriginPeer)
+	replayTurnsToRenderer(renderer, []state.Message{{Role: "user", Content: note, PartsJSON: row}})
+	if len(renderer.vm.blocks) != 1 {
+		t.Fatalf("blocks=%d want 1", len(renderer.vm.blocks))
+	}
+	replayed := renderer.vm.blocks[0].frame
+	if replayed.Title != "Forwarded message" || replayed.Content != want {
+		t.Fatalf("replayed forwarded notice = %+v, want the card the live one drew", replayed)
+	}
 }

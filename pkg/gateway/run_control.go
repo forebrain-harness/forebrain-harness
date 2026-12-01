@@ -43,6 +43,12 @@ func toPendingInputPreview(in run.QueuePreview) turn.PendingInputPreview {
 // waiting its turn is the sender's words, never the envelope the model will
 // read (plan 246 §3.5). Only the display copy is unwrapped — the queue still
 // hands the model the text it received.
+//
+// The envelope is read first, deliberately: a letter whose own words quote a
+// delivery note is still a letter, and reading it as the note would rewrite
+// what the sender wrote. A note and the forwarded-message notice are
+// system-reminder text rather than envelopes, so their readings come after it,
+// each saying its one line (plan 420).
 func peerQueuedLines(lines []string) []string {
 	if len(lines) == 0 {
 		return lines
@@ -51,6 +57,14 @@ func peerQueuedLines(lines []string) []string {
 	for i, line := range lines {
 		if _, body, ok := process.PeerEnvelopeDisplay(line); ok {
 			out[i] = body
+			continue
+		}
+		if _, compact, ok := process.PeerReceiptDisplay(line); ok {
+			out[i] = compact
+			continue
+		}
+		if _, compact, ok := process.PeerForwardedNoteDisplay(line); ok {
+			out[i] = compact
 			continue
 		}
 		out[i] = line
@@ -319,12 +333,15 @@ func (s *Server) startReleasedPeerTurns(ctx context.Context, sessionID string, i
 			continue
 		}
 		if _, err := s.startDetachedTurn(detachedTurn{
-			SessionID:    sessionID,
-			Prompt:       in.Text,
-			Trigger:      "peer",
-			Origin:       turn.Origin{Surface: turn.SurfaceWebChat, ChannelID: "peer"},
-			Unattended:   true,
-			PromptOrigin: state.MessageOriginPeer,
+			SessionID:  sessionID,
+			Prompt:     in.Text,
+			Trigger:    "peer",
+			Origin:     turn.Origin{Surface: turn.SurfaceWebChat, ChannelID: "peer"},
+			Unattended: true,
+			// The entry's own origin, not "peer": the queue releases a note
+			// this process wrote with origin "peer_status", and a run that
+			// stored it as a letter replays as one (plan 420).
+			PromptOrigin: in.Origin,
 		}); err != nil {
 			slog.Error("peer message a finished run never took could not start its turn", "session_id", sessionID, "err", err)
 		}
@@ -333,6 +350,29 @@ func (s *Server) startReleasedPeerTurns(ctx context.Context, sessionID string, i
 
 // errNoTurnService reports a peer turn that had no engine behind it to start.
 var errNoTurnService = errors.New("gateway: no turn service to start a detached turn")
+
+// wakePeerTurn runs one peer prompt as a turn of its conversation: another
+// session's letter, or a delivery note this process wrote about the messages
+// that conversation sent.
+//
+// The prompt's own origin rides the turn. Both kinds of prompt reach this one
+// door, and the row a run stores is what a page replays: a note stored as a
+// letter replays as one, drawn with the system-reminder wrapper the model read
+// (plan 420). The surface is the caller's, since no page started this turn.
+func (gw *Server) wakePeerTurn(_ context.Context, p process.PeerPrompt, surface turn.Surface) error {
+	if gw == nil || gw.Core == nil {
+		return process.ErrPeerWakeUnavailable
+	}
+	_, err := gw.startDetachedTurn(detachedTurn{
+		SessionID:    p.SessionID,
+		Prompt:       p.Text,
+		Trigger:      "peer",
+		Origin:       turn.Origin{Surface: surface, ChannelID: "peer"},
+		Unattended:   true,
+		PromptOrigin: p.Origin,
+	})
+	return err
+}
 
 // stampRunEnd gives a run that ends here its clock, so replay closes it with
 // the "Worked for" line the page closed it with. An ending that persisted its
@@ -439,10 +479,33 @@ func (s *Server) watchRunQueue(q *run.InputQueue, runID, sessionID string) {
 			// the envelope itself (plan 200 §3, plan 246 §3.4).
 			if state.IsPeerOrigin(in.Origin) {
 				payload.Origin = in.Origin
-				if fromName, body, ok := process.PeerEnvelopeDisplay(in.Text); ok {
-					payload.FromName = fromName
-					payload.PeerMark, payload.PeerTone = process.PeerMark(fromName, "")
-					payload.PeerBody = body
+				switch {
+				case in.Origin == state.MessageOriginPeerStatus:
+					// A delivery note is not a letter: the page draws its rows,
+					// so they travel with the delivery and a running page shows
+					// the card a reloaded one reads from the transcript, rather
+					// than an empty card until the page reloads (plan 420).
+					for _, row := range process.ParsePeerReceiptSummary(in.Text) {
+						mark, tone := process.PeerMark(row.Name, "")
+						payload.PeerReceipts = append(payload.PeerReceipts, event.InputDeliveredReceipt{
+							Name:   row.Name,
+							Status: row.Status,
+							Reason: row.Reason,
+							Mark:   mark,
+							Tone:   tone,
+						})
+					}
+				default:
+					if fromName, body, ok := process.PeerEnvelopeDisplay(in.Text); ok {
+						payload.FromName = fromName
+						payload.PeerMark, payload.PeerTone = process.PeerMark(fromName, "")
+						payload.PeerBody = body
+					} else if forwarded, _, ok := process.PeerForwardedNoteDisplay(in.Text); ok {
+						// The notice that a message for a finished subagent was
+						// forwarded here: the page has a sentence for it, and
+						// nothing to paint out of the wrapper (plan 420).
+						payload.PeerBody = forwarded
+					}
 				}
 			}
 			_ = s.publishGatewayRunEvent(ctx, sessionID, runID, event.RunEventInputDelivered, payload)

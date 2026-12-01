@@ -10105,6 +10105,42 @@ func TestDeliveredPeerInputDrawsItsCardWithoutPanicking(t *testing.T) {
 	}
 }
 
+// A delivery note is not a letter from anyone: it is this process saying what
+// became of the messages the conversation sent. Both reach the same dispatch, so
+// the row the turn leaves behind carries the prompt's own origin — a note
+// stored as a letter replays as one, and a resume then drew the
+// system-reminder wrapper at the reader (plan 420, owner's report).
+func TestDispatchPeerTurnKeepsTheDeliveryNoteOrigin(t *testing.T) {
+	ctx := context.Background()
+	s := newCharacterizationSession(t, scriptedLLM{text: "noted"})
+	const sessionID = "peer-origin"
+	require.NoError(t, s.Env.Deps.SessionStore.Ensure(ctx, sessionID, sessionID))
+
+	lastOrigin := func(t *testing.T) string {
+		t.Helper()
+		var partsJSON string
+		if err := s.sessStore().DB().QueryRow(
+			dbx.Rebind(dbx.DialectOf(s.sessStore().DB()),
+				`SELECT parts FROM fb_messages WHERE session_id=? AND role='user' ORDER BY id DESC LIMIT 1`),
+			sessionID).Scan(&partsJSON); err != nil {
+			t.Fatalf("last user row: %v", err)
+		}
+		return state.MessageOrigin(partsJSON)
+	}
+
+	note := "<system-reminder>\nPeer message delivery update:\n- to builder: held by the receiving session; it has not seen your message yet.\n</system-reminder>"
+	require.NoError(t, s.DispatchPeerTurn(ctx, sessionID, note, state.MessageOriginPeerStatus))
+	if got := lastOrigin(t); got != state.MessageOriginPeerStatus {
+		t.Fatalf("a delivery note was stored with origin %q, want %q: a resume would draw it as a letter", got, state.MessageOriginPeerStatus)
+	}
+
+	letter := peer.Build(peer.Envelope{From: "uds:/tmp/a.sock", FromName: "builder", Body: "please review a.go"})
+	require.NoError(t, s.DispatchPeerTurn(ctx, sessionID, letter, state.MessageOriginPeer))
+	if got := lastOrigin(t); got != state.MessageOriginPeer {
+		t.Fatalf("a peer letter was stored with origin %q, want %q", got, state.MessageOriginPeer)
+	}
+}
+
 // The queue's delivered list is what carries the display form, so taking it
 // must hand the delivered submissions back rather than dropping them on the
 // floor.

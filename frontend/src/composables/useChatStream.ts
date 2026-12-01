@@ -2338,6 +2338,24 @@ function stringList(v: unknown): string[] {
   return v.map((item) => String(item ?? '').trim()).filter(Boolean)
 }
 
+/** One delivery note's receipt rows, as the engine read them out of its own
+ *  summary (plan 420). The payload is an untyped record, so every field is
+ *  coerced here rather than spread onto the message: what arrives is drawn. */
+function peerReceiptList(v: unknown): PeerReceipt[] {
+  if (!Array.isArray(v)) return []
+  return v.map((raw) => {
+    const row = (raw ?? {}) as Record<string, unknown>
+    const reason = String(row.reason ?? '').trim()
+    return {
+      name: String(row.name ?? '').trim(),
+      status: String(row.status ?? '').trim(),
+      ...(reason ? { reason } : {}),
+      mark: String(row.mark ?? '').trim(),
+      tone: Number(row.tone ?? 0) || 0,
+    }
+  })
+}
+
 function parsePendingInputPreview(raw: unknown): PendingInputPreview {
   const payload = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
   const data = payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
@@ -5857,6 +5875,10 @@ export function useChatStream() {
         // read, and the card draws this instead of it (plan 246 §3.4). The page
         // never parses an envelope — the engine reads it once, for both surfaces.
         const peerBody = String(payload.peerBody ?? payload.peer_body ?? '').trim()
+        // A delivery note's rows travel with the delivery, so a running page
+        // draws the card a reloaded page reads from the transcript instead of
+        // an empty one (plan 420).
+        const peerReceipts = peerReceiptList(payload.peerReceipts ?? payload.peer_receipts)
         const inserted: ChatMessage[] = [
           {
             id: userId,
@@ -5868,6 +5890,7 @@ export function useChatStream() {
             ...(peerBody ? { peerBody } : {}),
             ...(peerMark ? { peerMark } : {}),
             ...(peerFromName ? { peerTone } : {}),
+            ...(peerReceipts.length ? { peerReceipts } : {}),
           },
           { id: nextAnswerId, role: 'assistant', content: NOTHING_SAID_YET, runId },
         ]

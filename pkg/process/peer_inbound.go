@@ -65,6 +65,31 @@ const (
 // options are rather than deciding for it.
 const peerForwardedToDispatcherNote = "<system-reminder>\nA peer message addressed to your subagent %s arrived after that subagent finished, so it is delivered to you. Decide whether to continue the subagent with subagent_continue or to answer the sender yourself.\n</system-reminder>"
 
+// PeerForwardedNoteDisplay is that notice as a person reads it (plan 420): the
+// sentence a card shows and the one line a queue preview shows. It is read out
+// of the template above by its own placeholder, so the two cannot drift: change
+// the model's wording and this follows without a second literal to keep in
+// step. Content in any other shape yields false, and the caller keeps its own
+// reading of it.
+func PeerForwardedNoteDisplay(content string) (body, queueLine string, ok bool) {
+	head, tail, found := strings.Cut(peerForwardedToDispatcherNote, "%s")
+	if !found {
+		return "", "", false
+	}
+	note := strings.TrimSpace(content)
+	if !strings.HasPrefix(note, head) || !strings.HasSuffix(note, tail) {
+		return "", "", false
+	}
+	name := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(note, head), tail))
+	// The placeholder is one agent's name on one line; anything longer is a
+	// different note that happens to open and close the same way.
+	if name == "" || strings.Contains(name, "\n") {
+		return "", "", false
+	}
+	return "A peer message for " + name + " arrived after that subagent finished; it was delivered to you.",
+		"Message for " + name + " forwarded to you", true
+}
+
 // ErrPeerWakeUnavailable is what a surface returns from Wake when it cannot
 // start a turn for a peer prompt — no attached UI, no turn runtime. The message
 // is then refused rather than silently kept.

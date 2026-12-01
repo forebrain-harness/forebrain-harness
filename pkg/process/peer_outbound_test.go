@@ -15,6 +15,7 @@ package process
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -662,5 +663,118 @@ func TestPeerCandidateInAWorktreeIsNotSameTree(t *testing.T) {
 	}
 	if sub, ok := rows["worktree-host.submodule"]; !ok || !sub.SameTree {
 		t.Fatalf("submodule row = %#v, want it still in this tree", sub)
+	}
+}
+
+// A delivery note reaches a person as words, not as the wrapper and the prose
+// the model reads (plan 420): the card's list names each recipient with the
+// page's own state words, the queue's line is one row, and neither carries the
+// system-reminder framing. The two surfaces share this reading, so neither of
+// them parses the note itself.
+func TestPeerReceiptDisplay(t *testing.T) {
+	note := func(lines ...string) string { return peerReceiptSummary(lines) }
+	cases := []struct {
+		name      string
+		content   string
+		cardBody  string
+		queueLine string
+	}{
+		{
+			name:      "held",
+			content:   note(fmt.Sprintf(peerSummaryHeld, "builder")),
+			cardBody:  "- builder: Waiting for release (The other side has not seen it yet)",
+			queueLine: "Delivery update: builder (Waiting for release)",
+		},
+		{
+			name:      "delivered",
+			content:   note(fmt.Sprintf(peerSummaryDelivered, "builder")),
+			cardBody:  "- builder: Delivered (Released by the other side's user)",
+			queueLine: "Delivery update: builder (Delivered)",
+		},
+		{
+			name:      "denied",
+			content:   note(fmt.Sprintf(peerSummaryDenied, "builder")),
+			cardBody:  "- builder: Declined (Declined by the other side's user)",
+			queueLine: "Delivery update: builder (Declined)",
+		},
+		{
+			name:      "expired",
+			content:   note(fmt.Sprintf(peerSummaryExpired, "builder")),
+			cardBody:  "- builder: Expired (Expired with no answer)",
+			queueLine: "Delivery update: builder (Expired)",
+		},
+		{
+			name:      "refused keeps the engine's reason",
+			content:   note(fmt.Sprintf(peerSummaryRefused, "builder", "unknown agent")),
+			cardBody:  "- builder: Refused (unknown agent)",
+			queueLine: "Delivery update: builder (Refused)",
+		},
+		{
+			name:      "dropped keeps the engine's reason",
+			content:   note(fmt.Sprintf(peerSummaryDropped, "builder", "the inbox went away")),
+			cardBody:  "- builder: Not delivered (the inbox went away)",
+			queueLine: "Delivery update: builder (Not delivered)",
+		},
+		{
+			name: "two recipients stay one card and one queue row",
+			content: note(
+				fmt.Sprintf(peerSummaryHeld, "builder"),
+				fmt.Sprintf(peerSummaryDelivered, "docs-site"),
+			),
+			cardBody: "- builder: Waiting for release (The other side has not seen it yet)\n" +
+				"- docs-site: Delivered (Released by the other side's user)",
+			queueLine: "Delivery update: builder (Waiting for release), docs-site (Delivered)",
+		},
+		{
+			// A sentence this build did not write is the reader's only account
+			// of what happened, so it is kept as the reason (owner decision).
+			name:      "unrecognised sentence is kept as the reason",
+			content:   note("- to builder: quarantined by the relay until the next turn"),
+			cardBody:  "- builder: Expired (quarantined by the relay until the next turn)",
+			queueLine: "Delivery update: builder (Expired)",
+		},
+		{
+			// The owner's screenshot: a build laid the wrapper and its list out
+			// on one line, so no "- to " row exists to parse. The wrapper still
+			// comes off, in the card and in the queue alike.
+			name:      "squashed onto one line",
+			content:   `<system-reminder> Peer message delivery update: - to builder: held by the receiving session; it has not seen your message yet. </system-reminder>`,
+			cardBody:  "- to builder: held by the receiving session; it has not seen your message yet.",
+			queueLine: "Delivery update: - to builder: held by the receiving session; it has not seen your message yet.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cardBody, queueLine, ok := PeerReceiptDisplay(tc.content)
+			if !ok {
+				t.Fatalf("a delivery note was not recognised: %q", tc.content)
+			}
+			if cardBody != tc.cardBody {
+				t.Fatalf("card body = %q, want %q", cardBody, tc.cardBody)
+			}
+			if queueLine != tc.queueLine {
+				t.Fatalf("queue line = %q, want %q", queueLine, tc.queueLine)
+			}
+			for _, painted := range []string{cardBody, queueLine} {
+				if strings.Contains(painted, "system-reminder") || strings.Contains(painted, "Peer message delivery update:") {
+					t.Fatalf("the transport's own words reached the reader: %q", painted)
+				}
+			}
+		})
+	}
+}
+
+// A message a person typed is theirs: text that names a recipient and an
+// outcome but did not arrive in a note's wrapper is not rewritten (plan 420).
+// The gate is the wrapper, which only this process writes.
+func TestPeerReceiptDisplayLeavesTypedTextAlone(t *testing.T) {
+	for _, content := range []string{
+		"please reword:\n- to builder: nothing delivered\n- to docs-site: ping",
+		"<system-reminder>\nsomething else entirely\n</system-reminder>",
+		"",
+	} {
+		if cardBody, queueLine, ok := PeerReceiptDisplay(content); ok {
+			t.Fatalf("typed text was read as a delivery note: %q -> card %q queue %q", content, cardBody, queueLine)
+		}
 	}
 }

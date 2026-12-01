@@ -5045,11 +5045,23 @@ const composerQueueShortcutSeparator = " "
 // peerQueuedLine is a queued message as the preview rows show it: a peer
 // message waiting its turn is the sender's words, never the envelope the model
 // will read (plan 246 §3.5). The queue still hands the model the text it
-// received — only this display copy is unwrapped, and text that is not an
-// envelope is shown as it arrived.
+// received — only this display copy is unwrapped, and text that is none of
+// these is shown as it arrived.
+//
+// The envelope is read first, deliberately: a letter whose own words quote a
+// delivery note is still a letter, and reading it as the note would rewrite
+// what the sender wrote. A note and the forwarded-message notice are both
+// system-reminder text rather than envelopes, so their readings come after it
+// and each says its one line (plan 420).
 func peerQueuedLine(text string) string {
 	if _, body, ok := process.PeerEnvelopeDisplay(text); ok {
 		return body
+	}
+	if _, line, ok := process.PeerReceiptDisplay(text); ok {
+		return line
+	}
+	if _, line, ok := process.PeerForwardedNoteDisplay(text); ok {
+		return line
 	}
 	return text
 }

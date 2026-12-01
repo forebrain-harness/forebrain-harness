@@ -21,6 +21,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/mcp"
+	"github.com/forebrain-harness/forebrain-harness/pkg/peer"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
@@ -3482,4 +3483,224 @@ func TestReleasedAndRecalledInputsKeepTheTypedLine(t *testing.T) {
 	require.Equal(t, "a\nb", reply["message"])
 	require.Equal(t, "a b", queuedInputReply(run.Input{Text: "a b"}, true, turn.PendingInputPreview{})["message"],
 		"a message with no line of its own falls back to its text")
+}
+
+// ---- plan 420: delivery notes and forwarded notices as a person reads them ----
+
+// settleTurnExecutor ends a detached turn at once. These cases assert what the
+// gateway stored for the turn before it ran — its row and its origin — not what
+// a model said, so no provider is involved.
+type settleTurnExecutor struct{}
+
+func (settleTurnExecutor) Run(ctx context.Context, req turn.TurnRequest, started func(string)) (*agent.Result, error) {
+	if started != nil {
+		started(req.ExistingRunID)
+	}
+	return &agent.Result{}, nil
+}
+
+// detachedPeerServer is a server a peer wake can run on: a real session store,
+// the run store and a turn service whose executor finishes immediately.
+func detachedPeerServer(t *testing.T) *Server {
+	t.Helper()
+	s := cronTestServer(t)
+	s.Sessions = state.NewSessionStore(s.Env.SQL, "main")
+	s.Actions = &state.ActionService{DB: s.Env.SQL}
+	s.Core = turn.New(turn.WithSessionStore(s.Sessions), turn.WithRunExecutor(settleTurnExecutor{}))
+	return s
+}
+
+// awaitStoredUserOrigin waits for the turn's own row. A detached turn writes it
+// on its own goroutine, so nothing here may assert synchronously.
+func awaitStoredUserOrigin(t *testing.T, sessions *state.SessionStore, sid string) string {
+	t.Helper()
+	ctx := context.Background()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		rows, err := sessions.ListAllMessages(ctx, sid, 0)
+		require.NoError(t, err)
+		for _, row := range rows {
+			if row.Role == "user" {
+				return state.MessageOrigin(row.PartsJSON)
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the turn never stored its row")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+const planDeliveryNote = "<system-reminder>\nPeer message delivery update:\n" +
+	"- to proj-eb: held by the receiving session; it has not seen your message yet.\n" +
+	"</system-reminder>"
+
+// A delivery note a finished run released from its queue is not a letter from
+// anyone: it runs as the note it is, and the row it leaves says so, so a page
+// replaying the conversation draws the receipt list rather than the
+// system-reminder wrapper the model read (plan 420).
+func TestStartReleasedPeerTurnsKeepsNoteOrigin(t *testing.T) {
+	ctx := context.Background()
+	s := detachedPeerServer(t)
+	const sid = "peer-released-note"
+	require.NoError(t, s.Sessions.Ensure(ctx, sid, sid))
+
+	s.startReleasedPeerTurns(ctx, sid, []run.Input{{Text: planDeliveryNote, Origin: state.MessageOriginPeerStatus}})
+	require.Equal(t, state.MessageOriginPeerStatus, awaitStoredUserOrigin(t, s.Sessions, sid),
+		"a released delivery note stored as a letter replays as one")
+
+	// The letter in the same lane still runs as a letter.
+	const letterSID = "peer-released-letter"
+	require.NoError(t, s.Sessions.Ensure(ctx, letterSID, letterSID))
+	s.startReleasedPeerTurns(ctx, letterSID, []run.Input{{Text: peerLetterForTest("builder", "please review a.go"), Origin: state.MessageOriginPeer}})
+	require.Equal(t, state.MessageOriginPeer, awaitStoredUserOrigin(t, s.Sessions, letterSID))
+}
+
+// The same is true of the other door a peer prompt enters by: the wake that
+// starts a conversation's turn while it is idle.
+func TestPeerWakeKeepsTheNoteOrigin(t *testing.T) {
+	s := detachedPeerServer(t)
+	const sid = "peer-wake-note"
+	require.NoError(t, s.Sessions.Ensure(context.Background(), sid, sid))
+
+	require.NoError(t, s.wakePeerTurn(context.Background(), process.PeerPrompt{
+		SessionID: sid, Text: planDeliveryNote, Origin: state.MessageOriginPeerStatus,
+	}, turn.SurfaceWebChat))
+	require.Equal(t, state.MessageOriginPeerStatus, awaitStoredUserOrigin(t, s.Sessions, sid),
+		"a woken delivery note stored as a letter replays as one")
+
+	const letterSID = "peer-wake-letter"
+	require.NoError(t, s.Sessions.Ensure(context.Background(), letterSID, letterSID))
+	require.NoError(t, s.wakePeerTurn(context.Background(), process.PeerPrompt{
+		SessionID: letterSID, Text: peerLetterForTest("builder", "please review a.go"), Origin: state.MessageOriginPeer,
+	}, turn.SurfaceWebChat))
+	require.Equal(t, state.MessageOriginPeer, awaitStoredUserOrigin(t, s.Sessions, letterSID))
+}
+
+// peerLetterForTest is a real envelope, built by the protocol: a hand-written
+// one is not what a receiver parses.
+func peerLetterForTest(name, body string) string {
+	return peer.Build(peer.Envelope{From: "uds:/tmp/a.sock", FromName: name, Body: body})
+}
+
+// A queued delivery note and a queued forwarded-message notice are transport
+// text: the page's queue shows what they say in one line each, never the
+// system-reminder wrapper (plan 420). A letter still shows its sender's words —
+// including a letter whose own text quotes a note — and anything else is shown
+// as it arrived.
+func TestPeerQueuedLinesShowsDeliveryNotePlain(t *testing.T) {
+	forwarded := "<system-reminder>\nA peer message addressed to your subagent builder arrived after that subagent finished, " +
+		"so it is delivered to you. Decide whether to continue the subagent with subagent_continue or to answer the sender yourself.\n" +
+		"</system-reminder>"
+	letter := peerLetterForTest("builder", "please **review** line 12")
+	quoted := peerLetterForTest("builder", planDeliveryNote)
+	typed := "please reword:\n- to builder: nothing delivered"
+
+	got := peerQueuedLines([]string{planDeliveryNote, forwarded, letter, quoted, typed})
+	want := []string{
+		"Delivery update: proj-eb (Waiting for release)",
+		"Message for builder forwarded to you",
+		"please **review** line 12",
+		// The envelope is read first, deliberately: a letter that quotes a
+		// note is still the sender's letter.
+		planDeliveryNote,
+		typed,
+	}
+	require.Equal(t, want, got)
+	for _, line := range got[:2] {
+		require.NotContains(t, line, "system-reminder")
+		require.NotContains(t, line, "Peer message delivery update:")
+	}
+	require.Nil(t, peerQueuedLines(nil))
+}
+
+// A delivery note handed to a running turn carries its rows, so the page draws
+// the same card live that a reload reads from the transcript, instead of an
+// empty card until the page is reloaded (plan 420). A letter still carries its
+// sender and body, and the forwarded notice carries its sentence.
+func TestWatchRunQueuePublishesDeliveryNoteReceipts(t *testing.T) {
+	s := newRunInputTestServer(t)
+	runID := "run-delivered-note"
+	q := trackedQueue(t, s, runID)
+	require.True(t, q.Steer(run.Input{Text: planDeliveryNote, Origin: state.MessageOriginPeerStatus}))
+
+	delivery := q.Runtime().BeginSteerDelivery(context.Background())
+	require.NotNil(t, delivery)
+	require.True(t, delivery.Commit())
+
+	events, err := s.RunRT.ListRunEvents(context.Background(), runID, 100)
+	require.NoError(t, err)
+	var delivered []event.InputDeliveredPayload
+	for _, evt := range events {
+		if evt.Type != event.RunEventInputDelivered {
+			continue
+		}
+		var p event.InputDeliveredPayload
+		require.NoError(t, json.Unmarshal(evt.Payload, &p))
+		delivered = append(delivered, p)
+	}
+	require.Len(t, delivered, 1)
+	require.Equal(t, state.MessageOriginPeerStatus, delivered[0].Origin)
+	require.Len(t, delivered[0].PeerReceipts, 1)
+	require.Equal(t, "proj-eb", delivered[0].PeerReceipts[0].Name)
+	require.Equal(t, "held", delivered[0].PeerReceipts[0].Status)
+	require.NotEmpty(t, delivered[0].PeerReceipts[0].Mark, "the identity block is the engine's derivation")
+	require.Empty(t, delivered[0].PeerBody, "a note is not a letter")
+}
+
+// A forwarded notice handed to a running turn carries the sentence a person
+// reads, so the page never falls back to the wrapper in Text (plan 420).
+func TestWatchRunQueuePublishesForwardedNoticeBody(t *testing.T) {
+	s := newRunInputTestServer(t)
+	runID := "run-delivered-forwarded"
+	q := trackedQueue(t, s, runID)
+	forwarded := "<system-reminder>\nA peer message addressed to your subagent builder arrived after that subagent finished, " +
+		"so it is delivered to you. Decide whether to continue the subagent with subagent_continue or to answer the sender yourself.\n" +
+		"</system-reminder>"
+	require.True(t, q.Steer(run.Input{Text: forwarded, Origin: state.MessageOriginPeer}))
+
+	delivery := q.Runtime().BeginSteerDelivery(context.Background())
+	require.NotNil(t, delivery)
+	require.True(t, delivery.Commit())
+
+	events, err := s.RunRT.ListRunEvents(context.Background(), runID, 100)
+	require.NoError(t, err)
+	var delivered []event.InputDeliveredPayload
+	for _, evt := range events {
+		if evt.Type != event.RunEventInputDelivered {
+			continue
+		}
+		var p event.InputDeliveredPayload
+		require.NoError(t, json.Unmarshal(evt.Payload, &p))
+		delivered = append(delivered, p)
+	}
+	require.Len(t, delivered, 1)
+	require.Equal(t, "A peer message for builder arrived after that subagent finished; it was delivered to you.", delivered[0].PeerBody)
+	require.NotContains(t, delivered[0].PeerBody, "system-reminder")
+	require.Empty(t, delivered[0].FromName, "the notice names no sender; the letter that follows says who wrote")
+}
+
+// A subagent's queue preview is a display copy too: a peer letter waiting for
+// it is the sender's words, so the page does not paint the envelope the model
+// will read (plan 420). The letter is steered exactly the way the peer
+// pipeline steers one.
+func TestSubagentInputPreviewUnwrapsPeerLetter(t *testing.T) {
+	s, ws := newSubagentViewTestServer(t)
+	seedSubagentRecord(t, ws, "sid", "agent-1")
+	release := holdSubagentRunning(t, s)
+
+	envelope := peerLetterForTest("builder", "please **review** line 12")
+	got, err := run.SteerLiveSubagent(s.Runner, "sid", "agent-1", run.Input{
+		Text: envelope, Parts: []llm.ContentPart{llm.Text(envelope)}, Origin: state.MessageOriginPeer,
+	})
+	require.NoError(t, err)
+	require.Equal(t, run.SubagentDeliverySteered, got)
+
+	preview := subagentInputPreview(s.Runner, "sid", "agent-1")
+	require.Equal(t, []string{"please **review** line 12"}, preview.PendingSteers)
+
+	close(release)
+	require.Eventually(t, func() bool {
+		return !run.SubagentRunning(s.Runner, "sid", "agent-1")
+	}, 5*time.Second, 20*time.Millisecond, "the held execution never ended")
 }

@@ -4556,8 +4556,13 @@ func executeComposerSubmission(ctx context.Context, sigCh <-chan os.Signal, even
 // peerTurnDispatcher is the optional half of Session that runs a peer message as
 // a turn of its conversation without parsing it. Optional, so a surface without
 // an engine behind it (tests, replay) need not grow a method it would stub.
+//
+// The origin is the prompt's own — "peer" for a letter, "peer_status" for a
+// delivery note this process wrote — and it is carried rather than assumed: the
+// row the turn leaves behind is what a resume replays, and a note stored as a
+// letter replays as one, wrapper and all (plan 420).
 type peerTurnDispatcher interface {
-	DispatchPeerTurn(ctx context.Context, sessionID, envelope string) error
+	DispatchPeerTurn(ctx context.Context, sessionID, envelope, origin string) error
 }
 
 // executePeerTurn runs one peer message as a turn of the conversation on screen.
@@ -4598,7 +4603,7 @@ func executePeerTurn(ctx context.Context, events <-chan inputEvent, notifyCh <-c
 	renderer.RenderFrame(frame)
 	sessionID, envelope := strings.TrimSpace(prompt.SessionID), prompt.Text
 	dispatch := func(ctx context.Context, session Session) error {
-		return dispatcher.DispatchPeerTurn(ctx, sessionID, envelope)
+		return dispatcher.DispatchPeerTurn(ctx, sessionID, envelope, prompt.Origin)
 	}
 	return runTurnWithDispatch(ctx, nil, events, notifyCh, processNotify, session, renderer, tracker, state, envelope, "", "", nil, "", "", "", dispatch, clipboard, cmds, turnWorkedStatus, false)
 }

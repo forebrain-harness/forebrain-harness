@@ -2486,6 +2486,12 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 					m.PeerFromName = fromName
 					m.PeerBody = body
 					m.PeerMark, m.PeerTone = process.PeerMark(fromName, "")
+				} else if forwarded, _, ok := process.PeerForwardedNoteDisplay(m.Content); ok {
+					// The notice that a message for a finished subagent was
+					// forwarded here carries no sender: the page draws the
+					// sentence and the letter that follows it says who wrote
+					// (plan 420).
+					m.PeerBody = forwarded
 				}
 			case state.MessageOriginPeerStatus:
 				if rows := process.ParsePeerReceiptSummary(m.Content); len(rows) > 0 {
@@ -3485,9 +3491,16 @@ func (s *Server) publishSubagentPreview(ctx context.Context, sid, agentKey strin
 }
 
 // subagentInputPreview is a subagent's queued input as its own view shows it.
+// Every lane is a display copy, so it is read the same way the conversation's
+// own queue is: a peer letter waiting for a subagent is the sender's words, and
+// the page would otherwise paint the envelope the model will read (plan 420).
 func subagentInputPreview(r *run.Runner, sid, agentKey string) turn.PendingInputPreview {
 	p := run.SubagentInputPreview(r, sid, agentKey)
-	return turn.PendingInputPreview{PendingSteers: p.Steers, RejectedSteers: p.Rejected, QueuedMessages: p.FollowUp}
+	return turn.PendingInputPreview{
+		PendingSteers:  peerQueuedLines(p.Steers),
+		RejectedSteers: peerQueuedLines(p.Rejected),
+		QueuedMessages: peerQueuedLines(p.FollowUp),
+	}
 }
 
 // subagentInputRequest is the body of POST .../subagents/:agent/input.

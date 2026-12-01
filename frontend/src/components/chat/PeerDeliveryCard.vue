@@ -61,7 +61,10 @@ function statusLabel(status: string): string {
 /**
  * The plain reason beside the tag. The four common states have a sentence of
  * their own; a refusal or a drop carries the engine's reason, which is the only
- * place the protocol's own cause is written.
+ * place the protocol's own cause is written. Expired is both: the engine's own
+ * sentence when it sent one — a state the protocol reported that this build
+ * does not name arrives here with its words kept as the reason — and the
+ * generic sentence only when it did not (plan 420).
  */
 function reasonLabel(row: { status: string; reason?: string }): string {
   const reason = String(row.reason ?? '').trim()
@@ -73,7 +76,7 @@ function reasonLabel(row: { status: string; reason?: string }): string {
     case 'denied':
       return t('chat.peerReceiptDeniedWhy')
     case 'expired':
-      return t('chat.peerReceiptExpiredWhy')
+      return reason || t('chat.peerReceiptExpiredWhy')
     default:
       return reason
   }

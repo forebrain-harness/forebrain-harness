@@ -217,19 +217,8 @@ func BuildCoreServer(ctx context.Context, opts CoreOptions) (*CoreServer, error)
 	stopPeers := h.StartPeers(ctx, process.PeerSurface{
 		Kind:    opts.PeerKind,
 		Publish: gw.publishGatewayRunEvent,
-		Wake: func(ctx context.Context, p process.PeerPrompt) error {
-			if gw == nil || gw.Core == nil {
-				return process.ErrPeerWakeUnavailable
-			}
-			_, err := gw.startDetachedTurn(detachedTurn{
-				SessionID:    p.SessionID,
-				Prompt:       p.Text,
-				Trigger:      "peer",
-				Origin:       turn.Origin{Surface: opts.RunSurface, ChannelID: "peer"},
-				Unattended:   true,
-				PromptOrigin: state.MessageOriginPeer,
-			})
-			return err
+		Wake: func(wakeCtx context.Context, p process.PeerPrompt) error {
+			return gw.wakePeerTurn(wakeCtx, p, opts.RunSurface)
 		},
 	})
 	defer stopPeers()

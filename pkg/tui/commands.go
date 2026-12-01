@@ -367,12 +367,26 @@ func peerOriginCard(origin, content string) (Message, bool) {
 				title = "Received a message from " + name
 			}
 			body = displayBody
+		} else if forwarded, _, ok := process.PeerForwardedNoteDisplay(content); ok {
+			// The notice that a message for a finished subagent was forwarded
+			// here is this process talking about the transport, not a letter
+			// from anyone: it gets its own head and the sentence a person
+			// reads, never the system-reminder the model read (plan 420).
+			return Message{Kind: MsgKindSystem, Title: "Forwarded message", Content: forwarded, MarkdownBody: true}, true
 		}
 		// Both of this family's cards are another session's Markdown, and both
 		// are drawn as such (plan 246 §3.3).
 		return Message{Kind: MsgKindSystem, Title: title, Content: body, MarkdownBody: true, Marker: "↘"}, true
 	case state.MessageOriginPeerStatus:
-		return Message{Kind: MsgKindSystem, Title: "Delivery", Content: peerDeliveryBody(content), MarkdownBody: true}, true
+		// The note is this process's own receipt summary, so its human reading
+		// is derived once, in the engine, and every surface shares it (plan
+		// 420). Content in a shape that derivation does not recognise still
+		// loses the wrapper here rather than being drawn whole.
+		body, _, ok := process.PeerReceiptDisplay(content)
+		if !ok {
+			body = peerDeliveryBody(content)
+		}
+		return Message{Kind: MsgKindSystem, Title: "Delivery", Content: body, MarkdownBody: true}, true
 	}
 	return Message{}, false
 }

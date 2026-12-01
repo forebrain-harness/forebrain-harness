@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/peer"
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
@@ -1715,11 +1716,13 @@ func TestPeerCardBodyRendersMarkdown(t *testing.T) {
 
 // TestPeerDeliveryCardRendersMarkdown pins the delivery note's card as Markdown
 // too (owner decision, plan 246 §3.3): its rows become list items, so a wrapped
-// row continues under its bullet instead of running back to the margin.
+// row continues under its bullet instead of running back to the margin. What it
+// renders is the reader's own words (plan 420), derived by the engine from the
+// note, never the English prose and the system-reminder wrapper the model read.
 func TestPeerDeliveryCardRendersMarkdown(t *testing.T) {
 	note := "<system-reminder>\nPeer message delivery update:\n" +
 		"- to builder: released after approval and delivered.\n" +
-		"- to docs-site: held for approval and waiting on the person at that terminal.\n" +
+		"- to docs-site: refused (the receiving session declined this message because its operator is away from that terminal)\n" +
 		"</system-reminder>"
 	card, ok := peerOriginCard(state.MessageOriginPeerStatus, note)
 	if !ok {
@@ -1736,11 +1739,14 @@ func TestPeerDeliveryCardRendersMarkdown(t *testing.T) {
 	// The card's rows now open on the collapsible-card prefix ("  └ " with the
 	// continuation indent below it), so a wrapped row hangs under its bullet
 	// two cells in from there (plan 397).
-	if !strings.Contains(painted, "\n      person at that terminal.") {
+	if !strings.Contains(painted, "\n      this message because its operator is away from that\n") {
 		t.Fatalf("a wrapped delivery row did not continue under its bullet:\n%s", painted)
 	}
-	if !strings.Contains(painted, "released after approval and delivered.") {
+	if !strings.Contains(painted, "Delivered (Released by the other side's") {
 		t.Fatalf("delivery card lost its rows:\n%s", painted)
+	}
+	if strings.Contains(painted, "system-reminder") || strings.Contains(painted, "released after approval") {
+		t.Fatalf("delivery card kept the model-facing note:\n%s", painted)
 	}
 }
 
@@ -2697,5 +2703,65 @@ func TestPeerSendCardRendersMessageMarkdownAndFolds(t *testing.T) {
 	}
 	if plain := stripANSI(folded[1]); !strings.HasPrefix(plain, "  └ ") {
 		t.Fatalf("preview row = %q, want the rendered Markdown row under the collapsible-card prefix", plain)
+	}
+}
+
+// A queued delivery note and a queued forwarded-message notice are transport
+// text: the queue shows what they say in one line each, never the
+// system-reminder wrapper and never the English prose the model reads (plan
+// 420). An envelope still wins its own reading — a letter that quotes a note
+// inside itself is still a letter — and text that is none of these is shown as
+// it arrived.
+func TestPeerQueuedLineShowsDeliveryNotePlain(t *testing.T) {
+	note := "<system-reminder>\nPeer message delivery update:\n" +
+		"- to builder: held by the receiving session; it has not seen your message yet.\n" +
+		"</system-reminder>"
+	if got, want := peerQueuedLine(note), "Delivery update: builder (Waiting for release)"; got != want {
+		t.Fatalf("delivery note line = %q, want %q", got, want)
+	}
+
+	forwarded := "<system-reminder>\nA peer message addressed to your subagent builder arrived after that subagent finished, " +
+		"so it is delivered to you. Decide whether to continue the subagent with subagent_continue or to answer the sender yourself.\n" +
+		"</system-reminder>"
+	if got, want := peerQueuedLine(forwarded), "Message for builder forwarded to you"; got != want {
+		t.Fatalf("forwarded notice line = %q, want %q", got, want)
+	}
+
+	// The note whose wrapper and list a build squashed onto one line has no
+	// rows to read: the wrapper still comes off, in the queue as on the card,
+	// so the reader never sees the tags (owner's screenshot, plan 420).
+	squashed := "<system-reminder> Peer message delivery update: - to builder: held by the receiving session; it has not seen your message yet. </system-reminder>"
+	if got := peerQueuedLine(squashed); strings.Contains(got, "system-reminder") || strings.Contains(got, "Peer message delivery update:") {
+		t.Fatalf("a squashed note kept the wrapper in the queue: %q", got)
+	}
+
+	// A letter quoting a delivery note is the sender's words, all of them: the
+	// envelope's own reading comes first, so nothing inside it is rewritten.
+	letter := peer.Build(peer.Envelope{From: "uds:/tmp/a.sock", FromName: "builder", Body: note})
+	if got := peerQueuedLine(letter); strings.Contains(got, "Delivery update:") {
+		t.Fatalf("a letter quoting a note was rewritten as the note: %q", got)
+	} else if !strings.Contains(got, "held by the receiving session") {
+		t.Fatalf("a letter quoting a note lost its body: %q", got)
+	}
+
+	// What the person typed is theirs.
+	typed := "please reword:\n- to builder: nothing delivered"
+	if got := peerQueuedLine(typed); got != typed {
+		t.Fatalf("typed text was rewritten: %q", got)
+	}
+}
+
+// The queue preview draws that one line, so the wrapper cannot reach the
+// reader through the row either.
+func TestComposerPreviewDrawsDeliveryNoteAsOnePlainLine(t *testing.T) {
+	note := "<system-reminder>\nPeer message delivery update:\n" +
+		"- to builder: held by the receiving session; it has not seen your message yet.\n" +
+		"</system-reminder>"
+	rendered := strings.Join(queuePreviewPlainLines(ComposerPendingInputPreview{QueuedMessages: []string{note}}, 100), "\n")
+	if strings.Contains(rendered, "system-reminder") || strings.Contains(rendered, "delivery update") {
+		t.Fatalf("the queue preview kept the transport's words:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Delivery update: builder (Waiting for release)") {
+		t.Fatalf("the queue preview lost the receipt:\n%s", rendered)
 	}
 }

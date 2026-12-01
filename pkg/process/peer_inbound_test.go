@@ -1481,3 +1481,39 @@ func TestSubagentEndReportsAFailure(t *testing.T) {
 		t.Fatalf("failure prompt = %+v, want the roster key as a peer message", prompt)
 	}
 }
+
+// The second note this process writes into a conversation is the notice that a
+// message for a finished subagent was forwarded to whoever dispatched it. It is
+// model-facing prose in a system-reminder wrapper, and every surface that drew
+// it raw painted that wrapper at the reader (plan 420). Its human reading comes
+// out of the template itself, so the words cannot drift from the model's.
+func TestPeerForwardedNoteDisplay(t *testing.T) {
+	note := fmt.Sprintf(peerForwardedToDispatcherNote, "worktree-host.task-exec")
+	body, queueLine, ok := PeerForwardedNoteDisplay(note)
+	if !ok {
+		t.Fatalf("the forwarded notice was not recognised: %q", note)
+	}
+	wantBody := "A peer message for worktree-host.task-exec arrived after that subagent finished; it was delivered to you."
+	if body != wantBody {
+		t.Fatalf("body = %q, want %q", body, wantBody)
+	}
+	if want := "Message for worktree-host.task-exec forwarded to you"; queueLine != want {
+		t.Fatalf("queue line = %q, want %q", queueLine, want)
+	}
+	for _, painted := range []string{body, queueLine} {
+		if strings.Contains(painted, "system-reminder") || strings.Contains(painted, "subagent_continue") {
+			t.Fatalf("the model's own instructions reached the reader: %q", painted)
+		}
+	}
+
+	for _, content := range []string{
+		"",
+		"A peer message for builder arrived after that subagent finished; it was delivered to you.",
+		"<system-reminder>\nPeer message delivery update:\n- to builder: held by the receiving session\n</system-reminder>",
+		fmt.Sprintf(peerForwardedToDispatcherNote, " "),
+	} {
+		if body, queueLine, ok := PeerForwardedNoteDisplay(content); ok {
+			t.Fatalf("other text was read as a forwarded notice: %q -> body %q queue %q", content, body, queueLine)
+		}
+	}
+}
