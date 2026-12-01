@@ -285,6 +285,26 @@ describe('the language override', () => {
     await expect(call).resolves.toEqual({ opened: false, reason: 'scheme' })
   })
 
+  // The settings page's own title bar widens it: the same page in an editor
+  // tab, asked for by name so the tab opens on the page the reader was on.
+  it('asks the host for a settings page in an editor tab', async () => {
+    const call = transport.openSettingsTab('accounts')
+    const frame = lastRpc()
+    expect(frame).toMatchObject({ method: 'openSettingsTab', params: { page: 'accounts' } })
+
+    deliver({ type: 'rpc', rpc: frame.rpc, ok: true, result: null })
+    await expect(call).resolves.toBeNull()
+  })
+
+  // The tree's 「扩展设置（N）」 is the host's own count of what it contributes.
+  it('carries the settings count the host reports, and reads a missing one as none', () => {
+    const seen: { count?: number }[] = []
+    transport.onWorkspace((frame) => seen.push({ count: frame.settings?.settingsCount }))
+    deliver({ type: 'workspace', folders: [], settings: { settingsCount: 10 } })
+    deliver({ type: 'workspace', folders: [] })
+    expect(seen).toEqual([{ count: 10 }, { count: 0 }])
+  })
+
   // A tool image is read by the host — it owns the bytes and the file it writes
   // them to — and the page only names the image and the view it belongs to.
   it('loads a tool image through the host and answers its two addresses', async () => {

@@ -18,6 +18,19 @@ import {
 import { setNativeFileRangeSender, type FileLineRef } from '@/lib/fileLineLinks'
 import type { OpenExternalResult } from '@/composables/provideSurfaceNavigation'
 
+/** One workspace frame: this window's folders, the directory a conversation
+ *  runs in, and the panel settings the host owns. */
+export interface WorkspaceFrame {
+  folders: string[]
+  root?: string
+  settings?: {
+    followUpQueueMode: 'steer' | 'queue'
+    composerEnterBehavior: 'send' | 'newline'
+    /** How many settings the extension contributes. */
+    settingsCount: number
+  }
+}
+
 /** One loaded tool image's two addresses — the host's answer, unchanged. */
 export interface WorkspaceImage {
   readonly src: string
@@ -67,7 +80,7 @@ export class WebviewTransport {
   private readonly imageLoads = new Map<string, Promise<WorkspaceImage>>()
   private openSessionHandler: ((sessionId: string) => void) | null = null
   private activeSessionHandler: ((sessionId: string) => void) | null = null
-  private workspaceHandler: ((frame: { folders: string[]; root?: string; settings?: { followUpQueueMode: 'steer' | 'queue'; composerEnterBehavior: 'send' | 'newline' } }) => void) | null = null
+  private workspaceHandler: ((frame: WorkspaceFrame) => void) | null = null
   private localeHandler: ((locale: string) => void) | null = null
   private newChatHandler: (() => void) | null = null
 
@@ -85,7 +98,7 @@ export class WebviewTransport {
   }
 
   /** Registers what the app does when this window's folder layout arrives. */
-  onWorkspace(handler: (frame: { folders: string[]; root?: string; settings?: { followUpQueueMode: 'steer' | 'queue'; composerEnterBehavior: 'send' | 'newline' } }) => void): void {
+  onWorkspace(handler: (frame: WorkspaceFrame) => void): void {
     this.workspaceHandler = handler
   }
 
@@ -132,6 +145,11 @@ export class WebviewTransport {
         settings: {
           followUpQueueMode: parsedSettings.followUpQueueMode === 'queue' ? 'queue' : 'steer',
           composerEnterBehavior: parsedSettings.composerEnterBehavior === 'newline' ? 'newline' : 'send',
+          // The settings tree's 「扩展设置（N）」: the host's own count of what
+          // it contributes, never a number written down here.
+          settingsCount: Number.isFinite(Number(parsedSettings.settingsCount))
+            ? Number(parsedSettings.settingsCount)
+            : 0,
         },
       })
       return
@@ -385,6 +403,12 @@ export class WebviewTransport {
   /** Records a directory as trusted without asking anything on screen. */
   trustRecord(root: string): void {
     void this.request('trust.set', { root })
+  }
+
+  /** Opens one of the panel's settings pages in an editor tab (plan 422): the
+   *  wide form of the same page, where the sidebar has no room for a rail. */
+  openSettingsTab(page: 'models' | 'accounts'): Promise<void> {
+    return this.request<void>('openSettingsTab', { page })
   }
 
   /** Opens the plugin's own settings in VS Code. */
