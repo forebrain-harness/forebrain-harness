@@ -4,7 +4,7 @@
 >
 > **Executor instructions**: 按步执行，每步先跑验证命令并确认预期结果再进下一步。命中「STOP conditions」就停下报告，不要即兴改设计。完成后更新 `plans/README.md` 里本计划的状态行（若你是评审派出的执行器、评审负责维护索引，则不要改索引）。
 >
-> **基线**：**以内容锚点为准**（规划时 HEAD 为 `7e6df26f`，并行会话仍在前进，数字会过期；`editors/vscode/src/extension.ts` 此刻在工作树里是干净的，执行时若发现第三方改动先与该会话对账）。**drift check 用内容锚点，不用 `git diff <sha>`**：
+> **基线**：**以内容锚点为准**（并行会话持续提交，不写会过期的 SHA；`editors/vscode/src/extension.ts` 此刻在工作树里是干净的，执行时若发现第三方改动先与会话对账）。**drift check 用内容锚点，不用 `git diff <sha>`**：
 > - 逐条 `grep -n` 核对下面「Current state」里的引文是否仍逐字存在；任何一条对不上才是 STOP。
 > - `git status --porcelain` 只用来确认这些 in-scope 文件在本计划执行期间没有被**第三方**改动（本会话自己的改动是预期）。
 > - `frontend/src/locales/index.ts`、`editors/vscode/webview/src/components/SessionsPanel.vue`、`frontend/src/components/ForebrainPromptTextarea.vue` 有并行会话的未提交改动：**只做追加、不改邻行**，每次编辑前重跑 `grep`。
@@ -16,7 +16,7 @@
 - **Risk**: MED（`ModelChip` / `ModelFormDrawer` / `SubscriptionLoginModal` / `RunErrorBlock` / `provideSurfaceNavigation` 全部 web 与面板共用；宿主 `openExternal` 是安全面）
 - **Depends on**: none
 - **Category**: Bug Fix + Feature（VS Code 面板模型管理）
-- **Planned at**: 规划时工作树，2026-12-01
+- **Planned at**: 2026-12-01（以内容锚点为准）
 
 ## Rulings this plan obeys（owner，2026-12-01）
 
@@ -199,3 +199,19 @@ export interface SurfaceNavigation {
 - 面板新增任何 settings tab 都要两处一起答（能力位 + `openSettingsPage` 分流）；**永远不再让任何 tab 落到 `openPluginSettings`** 兜底。
 - 与 TUI/web 的对齐点：模型行事实与动作（选/设默认/编辑/删除/API Key/登录/登出）一一对应；面板不新增 web/TUI 都没有的概念。
 - 已知未修（留痕）：`pkg/appserver` 仍复用 `pkg/gateway` 的处理器（包级耦合，不在本期范围）；面板若日后需要运行日志页，再为 `'logs'` 加能力位与页面。`OpenInItemLink.vue`（`target="_blank"`）虽被 `open-in-chat/providers/items/*` 逐个引用，但**整个 open-in-chat 家族在 `frontend/src` 与 `editors/vscode/webview/src` 零引用**（已 grep），故不纳入本期。
+## Implementation Status
+
+- **Verdict**: APPROVE（tech lead 亲跑全部门禁与 done criteria，未复用执行器自报）
+- **Worktree**: `.worktrees/vscode-model-manager`，分支 `vscode-model-manager`，基于 `6e0acf41`，一个提交 `bbc39acb`（未 push，**合并由 owner 决定**）
+- **Tasks**: 1–9 全部 done；Task 0（旧入口的真机诊断）**skipped** —— 驱动 webview 的 Developer Tools 需要交互式面板，集成套件只起真机编辑器、不碰 webview DOM；该入口本期删除，被诊断的形状已不存在。
+- **我自己跑过的验证**（都在 worktree 内）：
+  - `editors/vscode`：`npm run typecheck` 通过；`npm test` → 141 pass / 1 skip / 0 fail
+  - `editors/vscode/webview`：`vue-tsc --noEmit` exit 0；`vitest run` → 8 files / 89 passed
+  - `frontend`：`pnpm test` → 200 files / 1673 passed；`pnpm typecheck` 通过
+  - `editors/vscode`：`npm run test:integration` → exit 0（`activation, commands, views and the session pick are live in a real VS Code`；临时链接主树的 `build/bin/forebrain`，跑完已删，工作树干净）
+  - 内容判据：`model-add-custom` 只在「断言其不存在」的用例里出现 1 次；`models.addCustom` 全仓 0 引用；`models.openRefused` 中英各 1 条；`transport.openExternal` / `webviewRpc` 的 `openExternal` 全链返回 `OpenExternalResult`
+- **Scope**：19 个文件，全部在计划 in-scope 内，**唯一例外** `editors/vscode/webview/src/test-setup.ts`（计划的测试注入口需要新增两个必填端口成员，否则 `ThreadView.test.ts` 报 `supportsSettingsPage is not a function`）——与计划给 `recorder()` 的理由同源，执行器已在报告里点明，判为可接受的有据偏离。
+- **Deviation 与理由**：①`{url:1}` 用严格 string 判断而非 `String()`（与计划验证期望的 `''` 一致，执行器注明）；②密钥控制台拒绝用局部 `consoleRefused` + 一行 `<p class="bad">`，而非复用 `provisionError`（后者属"计划写入失败"，会读成另一件事）——计划允许二选一；③抽屉宽度取 900 而非 `ForebrainDrawer` 的 560（560 下 models 表的 endpoint 列只剩 56px，实测 1 字符/行；900 下 213px 且无内滚动，`max-width:100%` 保证窄面板不溢出），理由写在组件注释里；④`App.test.ts` 里原来点 `run-error-logs` 的用例改为「卡在、入口不在」（按钮已按裁决移除）。
+- **未做 / 留给后续**：`transport.openPluginSettings()` 现在无调用方（`forebrain.openPluginSettings` 命令仍在 manifest 里）——是否删桥是后续小计划；owner 真机人工验收（订阅登录两分支、添加/编辑/删被 pin 行）仍未进行。
+- **合并与清理（owner 2026-12-01 指令「合并回主树dev分支，清理worktree和同名分支」）**：`git merge --ff-only vscode-model-manager` → dev `6e0acf41` → **`bbc39acb`**（19 文件 +900/−67，未 push）；worktree `.worktrees/vscode-model-manager` 与分支 `vscode-model-manager` 已删除。合并后在新 dev 上复跑门禁：extension `tsc` + `npm test` 141 pass/1 skip、webview `vue-tsc` 0 + `vitest` 89 passed、frontend `pnpm test` 1673 passed + `typecheck` 通过；`dist`（webview + extension）已重建。
+- **依赖影响**：419 建立在本次的端口与守卫之上，现在 dev 已含它们，419 的 worktree 可直接从 `bbc39acb` 起建（仍未派发，等 owner 指令）。

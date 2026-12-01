@@ -19,7 +19,7 @@
 - **Risk**: MED-HIGH（宿主把本地文件路径交给 `openExternal`；字节过 RPC 与写盘有资源成本）
 - **Depends on**: **417**（端口与守卫）
 - **Category**: Feature + Bug Fix（webview 里图片既显示不出也点不开）
-- **Planned at**: 规划时 HEAD `7e6df26f`（并行会话仍在前进，一律以内容锚点为准），2026-12-01
+- **Planned at**: 2026-12-01（**以内容锚点为准**；并行会话持续提交，不写会过期的 SHA）
 
 ## Why this matters
 
@@ -80,20 +80,34 @@ loadWorkspaceImage?: (path: string, scope: WorkspaceScope) => Promise<{ src: str
 **D. `ToolCallCard` 只改"怎么显示、怎么点"**
 
 - **取图时机（owner 已选：保持默认收起、展开才取）**：`props.open` 在面板里恒为 `undefined`（`ThreadView.vue:96`/`ChatView.vue:270` 只传 `:default-open="false"`，没有 `:open`），所以**不要**拿 `props.open` 当开关。`ToolCallCard` 自己维护 `expanded`：初始 `props.open ?? openedByDefault.value`（`:436-438`，与卡片真正的打开条件一致——将来某个 caller 传 `:default-open="true"` 时卡片开着却不取图就错了），**监听自己的 `update:open`**（`:8` 已在往上传这个事件）把它更新，**并跟随受控 `open` 的后续变化**：`watch(() => props.open, (v) => { if (v != null) expanded.value = v })`（`SubagentConversation.vue:34-36` 是受控用法：父级改折叠态时 reka-ui 不补发 `update:open`，不跟就会滞留）；`watch([() => props.step.previewPath, expanded])`——`expanded === true` 才取图，路径变了重取。无端口时不取（走原 `previewUrl`）。**不改** `ThreadView`/`ChatView`/`SubagentConversation` 的调用点。
-- **显示（两条互斥分支，写死）**：
-  - 有端口且拿到非空 `src` → `<img :src="src">`（**不用** `resolvedPreview || previewUrl` 这种回退：回退到相对路径就是一片破图）。
-  - 有端口但 `src === ''`（过大/失败）→ **不画 `<img>`**，画一行新文案 `chat.toolImageUnavailable`（中英各一条，加进 `frontend/src/locales/index.ts`；现有 `chat.toolImageOpen` 不能代替它——它是「点开」的提示语）。
-  - 无端口（web）→ 与今天逐字相同（`v-else-if="previewUrl"` + `<img :src="previewUrl">`）。
-- **点击**：**不要**静态写 `@click.prevent`（那会把 web 端 `target="_blank"` 的"新标签打开"一并掐死）。用 `@click="onImageClick"`：
+- **显示（一个状态机；本节只讲 `<img>` 画不画，文案统一在下面「渲染」段）**：面板侧用 `imageStatus: 'idle' | 'loading' | 'ready' | 'unavailable'`（初值 `idle`；展开后置 `loading`；`loadWorkspaceImage` 成功且 `src` 非空 → `ready`；`src === ''` 或抛错 → `unavailable`）。
+  - `idle`（未展开）与无端口（web）→ 与今天逐字相同：`v-else-if="previewUrl"` + `<img :src="previewUrl">`。
+  - `loading` → **不画 `<img>`**。
+  - `ready` → `<img :src="resolvedSrc">`（**不用** `resolvedPreview || previewUrl` 这种回退：回退到相对路径就是一片破图）。
+  - `unavailable` → **不画 `<img>`**。
+- **点击**：**不要**静态写 `@click.prevent`（那会把 web 端 `target="_blank"` 的"新标签打开"一并掐死）。`ToolCallCard` 里先注入端口：`const navigation = useSurfaceNavigation()`（该组件目前**没有**注入它，这是本计划新增的一行）；然后 `@click="onImageClick"`：
+  组件里**新增四个局部 ref**（该组件现在没有任何 notice/error ref；名字就按这四个，测试按它们写）：
   ```ts
+  const imageStatus = ref<'idle' | 'loading' | 'ready' | 'unavailable'>('idle')
+  const resolvedSrc = ref('')          // loadWorkspaceImage 返回的 src
+  const resolvedFileUri = ref('')      // 同一个返回里的 fileUri，点击用
+  const imageNotice = ref<'' | 'open-failed'>('')
+
   function onImageClick(event: MouseEvent) {
     const loader = navigation.loadWorkspaceImage
     if (!loader) return            // web：不 prevent，交给浏览器按 target=_blank 打开
     event.preventDefault()
-    if (!resolvedFileUri) return   // 取图失败/过大：那一行已写"这张图不可用"，点击无动作
-    void navigation.openExternal(resolvedFileUri).then((r) => { if (!r.opened) notice.value = r.reason ?? 'failed' })
+    if (!resolvedFileUri) return   // 取图失败/过大：已画"这张图不可用"，点击无动作
+    void navigation.openExternal(resolvedFileUri).then((r) => {
+      if (!r.opened) imageNotice.value = 'open-failed'
+    })
   }
   ```
+  渲染（媒体块内、`<a>` 之后一行；`role="status"`，`data-testid="tool-image-notice"`）——**每行文案只有一个触发源，别写重复分支**：
+  - `imageStatus === 'loading'` → `t('chat.toolImageLoading')`；
+  - `imageStatus === 'unavailable'` → `t('chat.toolImageUnavailable')`，**且不画 `<img>`**（与「显示」段是同一条规则，只有这一处实现）；
+  - `imageNotice === 'open-failed'` → `t('chat.toolImageOpenFailed')`（`imageNotice` 只在 `onImageClick` 里被置成这个值；owner 已选：打开失败要留一行提示）；
+  - 其余（`idle`/`ready` 且没打开失败）→ 不渲染这一行。
   `:href`/`target` 保留，`ToolCallCard.test.ts:59-60` 仍绿；**另加一条**「无端口时点击既不 `preventDefault` 也不调 `openExternal`」（这是行为回归，属性断言抓不到）。
 - 资源：**传输层按 `path+scope` 记忆一次**（`Map` 存 Promise），同一张图重复展开不再过 RPC。
 
@@ -121,7 +135,7 @@ export function openableExternalUrl(raw: unknown, allowedFiles: ReadonlySet<stri
 - `frontend/src/composables/provideSurfaceNavigation.ts`（可选 `loadWorkspaceImage`）+ `.test.ts`
 - `editors/vscode/webview/src/App.vue`（端口实现接 `transport.loadWorkspaceImage`）
 - `frontend/src/components/chat/ToolCallCard.vue` + `.test.ts`（显示 + 点击；属性保留）
-- `frontend/src/locales/index.ts`（新增 `chat.toolImageUnavailable`，中英各一条，**只追加**；该文件有并行会话改动，编辑前重跑 grep）
+- `frontend/src/locales/index.ts`（新增 **三条**：`chat.toolImageLoading`、`chat.toolImageUnavailable`、`chat.toolImageOpenFailed`，中英各一条，共 6 行，**只追加**；该文件有并行会话改动，编辑前重跑 grep）
 - 不动：`frontend/src/lib/api.ts` 的 `workspaceFileRawUrl`（web 仍用它）
 
 ## Verification
@@ -129,7 +143,7 @@ export function openableExternalUrl(raw: unknown, allowedFiles: ReadonlySet<stri
 - 纯函数：`cd editors/vscode && npm test` —— 守卫覆盖 §E 列出的全部用例（含空格路径与盘符）。
 - 宿主 RPC：`cd editors/vscode && npm run typecheck && npm test` —— `webviewRpc.test.ts`：`loadWorkspaceImage` 抽出 `path`/`scope`；缺 `path` 抛；`openExternal` 把 `allowedFiles` 交给守卫。
 - webview：`cd editors/vscode/webview && ./node_modules/.bin/vitest run` —— `transport.test.ts`：`loadWorkspaceImage` 发出 `{method:'loadWorkspaceImage'}`、返回 `{src, fileUri}`、同一 `path+scope` 只发一次。
-- 前端：`cd frontend && pnpm test` —— `ToolCallCard.test.ts` 原两条（`href`/`target`）仍绿；新增两条**必须先展开卡片**（媒体块在 `ToolContent` 里，卡片默认收起时既不渲染 `<img>` 也不触发 watch：mount 后 `await card.get('[data-slot="collapsible-trigger"]').trigger('click')` 或直接 `vm.$emit('update:open', true)`）：展开后 `img.src` 用解析出的 `src`、点击调 `openExternal(fileUri)`；无端口时逐字不变。
+- 前端：`cd frontend && pnpm test` —— `ToolCallCard.test.ts` 原两条（`href`/`target`）仍绿；新增四条用例**必须先展开卡片**（媒体块在 `ToolContent` 里，卡片默认收起时既不渲染 `<img>` 也不触发 watch：mount 后 `await card.get('[data-slot="collapsible-trigger"]').trigger('click')` 或直接 `vm.$emit('update:open', true)`）：展开后 `img.src` 用解析出的 `src`、点击调 `openExternal(fileUri)`；**无端口时点击既不 `preventDefault` 也不调 `openExternal`**（属性断言抓不到的行为回归）；展开后、`loadWorkspaceImage` 尚未 resolve 时 `tool-image-notice` 显示的是 **loading** 文案（不是 unavailable），resolve 且 `src` 非空后变成 `<img>`；`openExternal` 返回 `{opened:false}` 时出现打开失败文案。
 - 构建：`cd frontend && corepack pnpm --filter @forebrain/vscode-webview build`；`cd editors/vscode/webview && ./node_modules/.bin/vue-tsc --noEmit`。
 - **真机验收（必须人工，两处都要看）**：让一轮跑出工具图片（读一个 png / 生成一张图），分别在①侧栏面板、②会话标签页里确认：图片显示出来、点击用系统程序打开；再取一张 > 32 MiB 的图确认显示占位而不是卡死。
 
@@ -149,7 +163,8 @@ export function openableExternalUrl(raw: unknown, allowedFiles: ReadonlySet<stri
 - 侧栏面板与会话标签页**两处**工具图片都能显示（宿主临时文件 + `asWebviewUri`），点击能用系统程序打开；过大/取图失败时不画破图，画「这张图不可用」一行，且点击无动作。
 - 实测：**仅** `writtenImages` 里的文件可被 `file:` 打开；集合外、其他 scheme 一律拒绝（纯函数测试钉住，含带空格路径与 Windows 盘符）。
 - 单图 > 32 MiB 不取、不写盘，卡里显示占位而不是卡死；同一张图重复挂载不过 RPC。
-- web 端行为逐字不变（无端口时 `src`/`href`/`target` 与今天相同，`ToolCallCard.test.ts:59-60` 仍绿）。
+- web 端行为逐字不变：无端口时 `src`/`href`/`target` 与今天相同（`ToolCallCard.test.ts:59-60` 仍绿），且点击**不** `preventDefault`、**不**调 `openExternal`（`target=_blank` 照旧把图开进新标签）。
+- 三行文案各按时机出现：取图期间 `chat.toolImageLoading`（不画破图）、过大/失败 `chat.toolImageUnavailable`、打开失败 `chat.toolImageOpenFailed`（都挂在 `data-testid="tool-image-notice"` 上）。
 - 取图字节来源只有一条：app-server 的 `/api/workspace/file/raw`（带 `binary:true`，base64 回）。
 - 自闭环：不依赖 web 页面、不依赖 gateway 进程。
 
@@ -166,3 +181,20 @@ export function openableExternalUrl(raw: unknown, allowedFiles: ReadonlySet<stri
 - 面板"打开外部东西"的出口只有两个：`openExternal`（https + 受控 file）与既有 `openDeliverable`（按类型开文件/diff）；不要新增第三条。
 - 取图通道只有一条：`loadWorkspaceImage`（`binary:true` + `asWebviewUri`）。`<img src="/api/…">` 在 webview 里永远 404，永远别写回这种形式。
 - `OpenInItemLink.vue`（`target="_blank"`）被 `open-in-chat/providers/items/*` 引用，但**整个 open-in-chat 家族在 `frontend/src` 与 `editors/vscode/webview/src` 零引用**（已 grep），故不纳入本期。
+
+## 执行记录（2026-12-01，advisor 派发 + 评审）
+
+- **Verdict**: APPROVE（tech lead 亲跑全部门禁与 done criteria，未复用执行器自报）
+- **Worktree**: `.worktrees/plan-419-vscode-tool-images`，分支 `plan-419-vscode-tool-images`，基于 `bbc39acb`，一个提交 `27afd5d5`（14 文件 +752/−29，未 push，**合并由 owner 决定**）
+- **Tasks**: 1–8 全部 done。Task 2 的「先实测会话标签页」与 Task 7 的「真机 stub host 截图」只做到可做到的半边：本环境无 VS Code 宿主，标签页改前是否渲染无法测量；探针改用浏览器里渲染真组件 + 桩端口截图。
+- **我自己跑过的验证**（都在 worktree 内）：
+  - `editors/vscode`：`npm run typecheck` 通过；`npm test` → 148 pass / 1 skip / 0 fail（skip 是 `FOREBRAIN_E2E_BINARY` 门控的既有用例）；`npm run compile` 通过（`node:path`/`node:crypto`/`node:url` 打包无碍）
+  - `editors/vscode/webview`：`vitest run` → 8 files / 92 passed；`vue-tsc --noEmit` exit 0
+  - `frontend`：`pnpm test` → 200 files / 1680 passed；`pnpm typecheck` 通过；`corepack pnpm --filter @forebrain/vscode-webview build` 通过（`dist` 为 gitignore，构建后工作树干净）
+  - 内容判据：`ToolCallCard.test.ts:59-61`（`href === img.src`、`target=_blank`）原样未改且绿；守卫用例含带空格路径、`%20`、Windows 盘符、集合外 `file:`、`../` 逃逸、`file://remote-host`；基线 `bbc39acb` 上 `loadWorkspaceImage` 零命中（取图桥确实是新增）
+  - 视觉：执行器探针截图（`~/.forebrain/workspace/state/capture/1796093563336138000.png`）四个状态与设计一致——ready 画宿主地址、loading 不画 `<img>`、unavailable 一行文案无破图、web 无端口仍用相对 raw URL 且 `href/target` 不变；读数 `openExternal → file:///Users/…/images/ab12cd34ef567890.png`、`defaultPrevented → true`
+- **Scope**：14 个文件，全部在计划 in-scope 内，无越界改动；`frontend/src/lib/api.ts` 的 `workspaceFileRawUrl` 未动。
+- **Deviation 与理由**：①守卫改在 417 放的位置调用（`extension.ts` 的 `openExternal` dep 里 `openableExternalUrl(url, writtenImages)`），没有把 `allowedFiles` 塞进 `WebviewRpcDeps`——计划 §Files 把「openExternal 把 allowedFiles 交给守卫」记在 `webviewRpc.test.ts`，实际断言落在 `openExternalUrl.test.ts`；这样 417 的接缝与其三条用例原样不动，且**安全边界留在真正持有打开动作的宿主层**，webview 面向的分发器拿不到名单。判为有据且更严的偏离。②传输层记忆的 Promise 在答案没有 `src` 时删除条目（文件后来才出现时再开卡会真重试一次），「一张图一次 RPC」对成功取到的图成立。③提示行复用既有 `.tool-media-meta` 样式，未新增 class。
+- **未做 / 留给后续**：**STOP 条件 1（`asWebviewUri` + `localResourceRoots` 能否加载 `globalStorageUri` 下的文件）在本环境无法测量**——无 VS Code 宿主、无 `~/.vscode-test` 缓存、集成套件不含取图用例；这一条是 owner 真机验收的第一项，改前标签页是否能渲染同样待真机确认（`resolveCustomEditor` 此前完全没设 `webview.options`，`enableScripts` 也没开，补齐属于本计划已获授权的范围）。真机验收（两处可见、点击用系统程序打开、> 32 MiB 占位）NOT RUN。
+- **已知限制（非本期引入）**：`/api/workspace/file/raw` 自身有 6 MiB 上限（`2 × llm.DefaultMaxImageBytes`，超出 413），与 web 同一行为；因此 6–32 MiB 的图在**两个面都**显示「这张图片不可用」，宿主的 32 MiB 上限只是兜底。要放宽得先动 raw 路由的共享契约。
+- **合并与清理（owner 2026-12-01 指令「合并回主树dev分支，清理worktree和同名分支」）**：`git merge --ff-only plan-419-vscode-tool-images` → dev `bbc39acb` → **`27afd5d5`**（14 文件 +752/−29，未 push）；worktree `.worktrees/plan-419-vscode-tool-images` 与分支 `plan-419-vscode-tool-images` 已删除。合并后在新 dev 上复跑门禁：extension `tsc` + `npm test` 148 pass/1 skip、`npm run compile` ✓；webview `vue-tsc` 0 + `vitest` 92 passed、`pnpm --filter @forebrain/vscode-webview build` ✓；frontend `pnpm test` 1680 passed + `typecheck` ✓；`dist`（webview + extension）已重建。真机验收仍待 owner 打开 VS Code（面板侧栏 + 会话标签页）确认，第一项是 STOP 条件 1 的实测。
