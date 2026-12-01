@@ -80,6 +80,7 @@ test('the plugin settings, new-chat keybinding and add-to-thread menus are decla
   const properties = manifest.contributes.configuration.properties as Record<string, unknown>;
   for (const key of [
     'forebrain.binaryPath',
+    'forebrain.home',
     'forebrain.selectionTarget',
     'forebrain.includeDiagnostics',
     'forebrain.approvalNotifications',
@@ -104,6 +105,17 @@ test('the plugin settings, new-chat keybinding and add-to-thread menus are decla
     assert.ok(menus.includes(menu), `${menu} menu exists`);
     assert.ok(menus.includes('addToThread') || menus.includes('addFileToThread'), `${menu} carries an add-to-thread entry`);
   }
+});
+
+test('the home setting is machine-wide and empty by default', () => {
+  // Empty means `~/.forebrain`: the one home a locally installed forebrain
+  // also keeps. `application` scope keeps a window from picking another.
+  const home = (manifest.contributes.configuration.properties as Record<string, { type?: string; default?: unknown; scope?: string; description?: string }>)['forebrain.home'];
+  assert.ok(home, 'forebrain.home is declared');
+  assert.equal(home.type, 'string');
+  assert.equal(home.default, '');
+  assert.equal(home.scope, 'application');
+  assert.equal(home.description, '%config.home%');
 });
 
 test('the retired checklist tree and dev loading command are gone', () => {

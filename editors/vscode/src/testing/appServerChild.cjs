@@ -4,6 +4,8 @@
 // ok     — stays up, answers everything;
 // flap   — answers its probe then dies, so the link restarts and gives up;
 // hangup — answers the probe, then dies unanswered on the next call;
+// env    — answers every http call with the FOREBRAIN_HOME it was started with,
+//   so a test can see what the link handed its child;
 // exit-on-frame — answers the probe, then exits the moment the next frame
 //   starts arriving, so a write larger than the pipe buffer lands on a dying
 //   child (the EPIPE case).
@@ -30,7 +32,12 @@ function handle(message) {
   switch (message.method) {
     case 'http':
       if (mode === 'hangup' && answered) process.exit(4);
-      respond(message.id, { status: 200, statusText: 'OK', headers: {}, body: '{"ok":true}' });
+      respond(message.id, {
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        body: mode === 'env' ? JSON.stringify({ home: process.env.FOREBRAIN_HOME ?? '' }) : '{"ok":true}',
+      });
       answered = true;
       if (mode === 'flap') setTimeout(() => process.exit(5), 50);
       return;

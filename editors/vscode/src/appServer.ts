@@ -11,7 +11,6 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcessByStdio } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
-import * as path from 'node:path';
 import { stat } from 'node:fs/promises';
 
 /** What the panel says about the backend. No origin, no token, no brand. */
@@ -69,14 +68,11 @@ type Queued = {
 };
 
 /**
- * Finds the binary: the setting when it names a plain file, else the first
- * `forebrain` on PATH that is a plain file.
+ * Finds the binary: the first candidate that is a plain file, in the order
+ * `binaryCandidates` handed over (the setting, the extension's own vendor copy,
+ * then PATH).
  */
-export async function findForebrainBinary(
-  binaryPath: string,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<string | undefined> {
-  const candidates = binaryPath ? [binaryPath] : (env.PATH ?? '').split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, 'forebrain'));
+export async function findForebrainBinary(candidates: readonly string[]): Promise<string | undefined> {
   for (const candidate of candidates) {
     try {
       const info = await stat(candidate);
@@ -86,6 +82,17 @@ export async function findForebrainBinary(
     }
   }
   return undefined;
+}
+
+/**
+ * The environment the child inherits, with `FOREBRAIN_HOME` set when the
+ * `forebrain.home` setting names a directory. Left unset, the core keeps its own
+ * default (`~/.forebrain`) — the same home a locally installed forebrain uses,
+ * and a `FOREBRAIN_HOME` already in the reader's shell still means what it means
+ * for the CLI.
+ */
+export function childEnv(home: string, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return home === '' ? env : { ...env, FOREBRAIN_HOME: home };
 }
 
 /**
@@ -111,7 +118,7 @@ export class AppServerLink {
   private noteListeners = new Set<NotificationListener>();
 
   constructor(
-    private readonly binaryPath: string,
+    private readonly candidates: readonly string[],
     private readonly log: (line: string) => void,
     private readonly env: NodeJS.ProcessEnv = process.env,
     /** Test seam: the arguments to hand the binary (`['app-server']` in use). */
@@ -120,9 +127,9 @@ export class AppServerLink {
 
   /** Starts the child and resolves once the core has answered its first RPC. */
   async start(): Promise<void> {
-    const binary = await findForebrainBinary(this.binaryPath, this.env);
+    const binary = await findForebrainBinary(this.candidates);
     if (!binary) {
-      const detail = 'No forebrain binary found. Set forebrain.binaryPath or put forebrain on PATH.';
+      const detail = "No forebrain binary: the extension's vendor copy is missing (reinstall the extension) and forebrain is not on PATH. Or set forebrain.binaryPath.";
       this.setState({ kind: 'unavailable', reason: 'no-binary', detail });
       throw new AppServerError(detail);
     }

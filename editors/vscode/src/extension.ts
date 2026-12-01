@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { ChatPanel } from './panel';
 import { pickDelivery, readyFrameFor, renderWebviewHtml, type PanelState } from './panelHtml';
-import { readAppServerConfig } from './config';
-import { AppServerLink, httpBackend } from './appServer';
+import { binaryCandidates, readAppServerConfig } from './config';
+import { AppServerLink, childEnv, httpBackend } from './appServer';
 import { workspaceRootOf } from './workspaceRoot';
 import { CONVERSATION_VIEW_TYPE, conversationUriText, reviewDestination, sessionIdOf } from './conversationSurface';
 import { SETTINGS_VIEW_TYPE, settingsCountOf, settingsPageOf, settingsUriText, type SettingsPage } from './settingsSurface';
@@ -31,6 +31,8 @@ let linkUp = false;
  * the live one.
  */
 let socketGeneration = 0;
+/** The home the live child was started with; '' when it runs the core's default. */
+let runningHome = '';
 
 /** The answer for an image the panel cannot show: no address either way. */
 const NO_IMAGE = { src: '', fileUri: '' } as const;
@@ -58,6 +60,8 @@ export interface ForebrainExtensionApi {
   chatReady: () => boolean;
   /** Hands the chat view a conversation, as a pick in the Sessions view does. */
   openSession: (sessionId: string) => Promise<void>;
+  /** The home the running core was started in; '' when it runs `~/.forebrain`. */
+  home: () => string;
 }
 
 /**
@@ -623,9 +627,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
     // leaving it would make every later boot return here and the panel stuck.
     let server: AppServerLink | undefined;
     try {
-      const config = readAppServerConfig();
-      server = new AppServerLink(config.binaryPath, log);
+      const config = readAppServerConfig(vscode.workspace.getConfiguration('forebrain'));
+      const candidates = binaryCandidates(config.binaryPath, context.extension.extensionPath, process.platform, process.arch, process.env);
+      server = new AppServerLink(candidates, log, childEnv(config.home));
       link = server;
+      runningHome = config.home;
       server.onState(setPanelState);
       await server.start();
     } catch (err) {
@@ -680,7 +686,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
       sessionsPanel.post(frame);
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (!e.affectsConfiguration('forebrain.binaryPath')) return;
+      // A different binary or a different home needs a fresh child: the core
+      // reads its home once, when it starts, exactly as `forebrain --home` does.
+      if (!e.affectsConfiguration('forebrain.binaryPath') && !e.affectsConfiguration('forebrain.home')) return;
       // A different binary needs a fresh child; the old one may still be
       // running, so it is disposed, not dropped.
       const previous = link;
@@ -721,6 +729,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
     activeSession: () => String(pendingSession.sessions ?? ''),
     chatReady: () => chatPanel.pageLoaded,
     openSession: openChatSessionInHost,
+    home: () => runningHome,
   };
 }
 

@@ -3,22 +3,23 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AppServerError, AppServerLink, findForebrainBinary } from './appServer';
+import { AppServerError, AppServerLink, childEnv, findForebrainBinary } from './appServer';
 
 const FIXTURE = join(__dirname, '..', 'src', 'testing', 'appServerChild.cjs');
 
 interface LinkOptions {
-  readonly binary?: string;
+  readonly candidates?: readonly string[];
   readonly args?: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 function linkWith(options: LinkOptions, mode: string): { server: AppServerLink; states: string[]; logs: string[] } {
   const states: string[] = [];
   const logs: string[] = [];
   const server = new AppServerLink(
-    options.binary ?? process.execPath,
+    options.candidates ?? [process.execPath],
     (line) => logs.push(line),
-    process.env,
+    options.env ?? process.env,
     options.args ?? [FIXTURE, mode],
   );
   server.onState((state) => states.push(state.kind));
@@ -111,7 +112,7 @@ test('a child that keeps dying leaves the link unavailable, not restarting forev
 test('activate -> first RPC stays inside the documented start cap', { skip: !process.env.FOREBRAIN_E2E_BINARY }, async () => {
   const samples: number[] = [];
   for (let i = 0; i < 10; i++) {
-    const { server } = linkWith({ binary: process.env.FOREBRAIN_E2E_BINARY!, args: ['app-server'] }, 'ok');
+    const { server } = linkWith({ candidates: [process.env.FOREBRAIN_E2E_BINARY!], args: ['app-server'] }, 'ok');
     const startedAt = Date.now();
     await server.start();
     samples.push(Date.now() - startedAt);
@@ -151,30 +152,45 @@ test('dispose ends the child and rejects anything still pending', async () => {
   await assert.rejects(server.request('http', { method: 'GET', path: '/api/v1/projects' }), /closed/);
 });
 
-test('findForebrainBinary finds a plain file named forebrain on PATH', async () => {
+test('findForebrainBinary takes the first candidate that is a plain file', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'forebrain-bin-'));
   try {
     const binary = join(dir, 'forebrain');
     await writeFile(binary, '#!/bin/sh\n');
     // The implementation only stats for a file; a plain file is enough.
-    assert.equal(await findForebrainBinary('', { PATH: dir }), binary);
+    assert.equal(await findForebrainBinary([binary]), binary);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test('findForebrainBinary returns undefined when PATH holds no forebrain', async () => {
-  assert.equal(await findForebrainBinary('', { PATH: '/nonexistent-dir' }), undefined);
+test('findForebrainBinary returns undefined when no candidate is a file', async () => {
+  assert.equal(await findForebrainBinary([join('/', 'nonexistent-dir', 'forebrain')]), undefined);
+  assert.equal(await findForebrainBinary([]), undefined);
 });
 
-test('findForebrainBinary prefers the configured path', async () => {
-  assert.equal(await findForebrainBinary(process.execPath, { PATH: '/nonexistent-dir' }), process.execPath);
+test('findForebrainBinary keeps the order it was handed: setting, vendor, PATH', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forebrain-bin-'));
+  try {
+    // All three exist; the first one is the setting's, as `binaryCandidates`
+    // orders them.
+    const setting = join(dir, 'setting-forebrain');
+    const vendor = join(dir, 'vendor-forebrain');
+    const onPath = join(dir, 'path-forebrain');
+    for (const file of [setting, vendor, onPath]) await writeFile(file, '#!/bin/sh\n');
+    assert.equal(await findForebrainBinary([setting, vendor, onPath]), setting);
+    // The setting is gone: the extension's own vendor copy is next.
+    await rm(setting);
+    assert.equal(await findForebrainBinary([setting, vendor, onPath]), vendor);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
-test('start with no binary is unavailable with a no-binary reason and a detail', async () => {
+test('a missing binary names the vendor copy and the setting in its detail', async () => {
   const logs: string[] = [];
   const server = new AppServerLink(
-    join(tmpdir(), 'definitely-missing', 'forebrain'),
+    [join(tmpdir(), 'definitely-missing', 'forebrain')],
     (line) => logs.push(line),
     process.env,
     ['app-server'],
@@ -184,5 +200,42 @@ test('start with no binary is unavailable with a no-binary reason and a detail',
   const state = server.currentState;
   assert.ok(state.kind === 'unavailable', `kind ${state.kind}`);
   assert.equal(state.reason, 'no-binary');
-  assert.ok(state.detail.length > 0, 'the state carries a detail');
+  assert.match(state.detail, /vendor copy is missing/);
+  assert.match(state.detail, /forebrain\.binaryPath/);
+});
+
+test('childEnv leaves the environment alone when the home setting is empty', () => {
+  const base = { PATH: '/usr/bin', HOME: '/Users/me' };
+  assert.deepEqual(childEnv('', base), base);
+  // Not merely absent: the reader's own FOREBRAIN_HOME still means what it
+  // means for the CLI.
+  assert.equal(childEnv('', { FOREBRAIN_HOME: '/Users/me/.forebrain' }).FOREBRAIN_HOME, '/Users/me/.forebrain');
+});
+
+test('childEnv adds FOREBRAIN_HOME when the setting names a home', () => {
+  const base = { PATH: '/usr/bin' };
+  assert.deepEqual(childEnv('/tmp/fb-home', base), { PATH: '/usr/bin', FOREBRAIN_HOME: '/tmp/fb-home' });
+  // The caller's object is untouched.
+  assert.deepEqual(base, { PATH: '/usr/bin' });
+});
+
+test('the spawned child gets FOREBRAIN_HOME exactly when the setting names one', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'fb-home-'));
+  try {
+    const withHome = linkWith({ env: childEnv(home) }, 'env');
+    await withHome.server.start();
+    const answer = await withHome.server.request<{ body: string }>('http', { method: 'GET', path: '/api/v1/x' });
+    assert.deepEqual(JSON.parse(answer.body), { home });
+    await withHome.server.dispose();
+
+    // An empty setting: no FOREBRAIN_HOME of the extension's making, so the
+    // child would fall back to the core's own ~/.forebrain.
+    const bare = linkWith({ env: childEnv('', { PATH: process.env.PATH ?? '' }) }, 'env');
+    await bare.server.start();
+    const inherited = await bare.server.request<{ body: string }>('http', { method: 'GET', path: '/api/v1/x' });
+    assert.deepEqual(JSON.parse(inherited.body), { home: '' });
+    await bare.server.dispose();
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });

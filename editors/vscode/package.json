@@ -195,6 +195,12 @@
           "default": "",
           "description": "%config.binaryPath%"
         },
+        "forebrain.home": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "%config.home%"
+        },
         "forebrain.selectionTarget": {
           "type": "string",
           "enum": [
