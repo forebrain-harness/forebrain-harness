@@ -127,6 +127,63 @@ jobs:
             out/*
             npm/dist/@forebrain-harness/*
 
+  # One VSIX per platform, each carrying that platform's binary: the extension
+  # is a product of its own, so these are what a reader installs — no forebrain
+  # on the machine, nothing to download at first run.
+  vsix:
+    needs: [release-please, build]
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with: { version: 10.24.0 }
+      # The packager reads each VSIX back and the smoke below unpacks one, so
+      # both tools have to be on the runner.
+      - run: sudo apt-get update && sudo apt-get install -y unzip zip
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { path: artifacts }
+      # The script verifies the whole plugin first (webview typecheck/test/build
+      # and the extension host's), then stages each platform's vendor directory
+      # from the packages above and packages it with --target.
+      - name: Package the platform VSIXs
+        run: scripts/build-vscode-release-ext.sh --from artifacts
+      - name: "Smoke: every platform got a VSIX that carries its binary"
+        env:
+          VERSION: ${{ needs.release-please.outputs.version }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          declare -A triple=(
+            [darwin-arm64]=aarch64-apple-darwin
+            [darwin-x64]=x86_64-apple-darwin
+            [linux-x64]=x86_64-unknown-linux-gnu
+            [linux-arm64]=aarch64-unknown-linux-gnu
+            [win32-x64]=x86_64-pc-windows-gnu
+          )
+          for target in "${!triple[@]}"; do
+            vsix="editors/vscode/out/forebrain-vscode-$VERSION-$target.vsix"
+            [ -f "$vsix" ] || { echo "no VSIX for $target"; exit 1; }
+            binary="extension/vendor/${triple[$target]}/bin/forebrain"
+            if [ "$target" = win32-x64 ]; then binary="$binary.exe"; fi
+            unzip -l "$vsix" | grep -q "$binary" || { echo "$vsix carries no $binary"; exit 1; }
+          done
+          # This runner is linux-x64, so the binary inside that VSIX can be run
+          # here: unpack it the way the editor would and ask it its version.
+          work="$(mktemp -d)"
+          unzip -q "editors/vscode/out/forebrain-vscode-$VERSION-linux-x64.vsix" -d "$work"
+          got="$("$work/extension/vendor/x86_64-unknown-linux-gnu/bin/forebrain" --version)"
+          [ "$got" = "$TAG" ] || { echo "the packaged binary reports $got, not $TAG"; exit 1; }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vsix
+          path: editors/vscode/out/*.vsix
+          if-no-files-found: error
+
   dict:
     needs: release-please
     if: needs.release-please.outputs.release_created == 'true'
@@ -144,7 +201,7 @@ jobs:
           path: out/forebrain-dict.tar.gz
 
   github-assets:
-    needs: [release-please, build, dict]
+    needs: [release-please, build, vsix, dict]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -154,13 +211,13 @@ jobs:
           ref: ${{ needs.release-please.outputs.tag_name }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { path: artifacts }
-      - name: Upload binaries, dictionary bundle and checksums
+      - name: Upload binaries, dictionary bundle, VS Code extensions and checksums
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
           mkdir upload
-          find artifacts -maxdepth 3 -type f \( -name 'forebrain_*' -o -name 'forebrain-dict.tar.gz' \) -exec cp {} upload/ \;
+          find artifacts -maxdepth 3 -type f \( -name 'forebrain_*' -o -name 'forebrain-dict.tar.gz' -o -name 'forebrain-vscode-*.vsix' \) -exec cp {} upload/ \;
           (cd upload && sha256sum -- * > SHA256SUMS)
           gh release upload "$TAG" upload/* --clobber
       - uses: actions/setup-go@v5

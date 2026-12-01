@@ -39,12 +39,14 @@
 # .exe). The CJK fallback fonts are fetched once by
 # scripts/fetch-pdfium-fonts.sh and ship as the "fonts" asset.
 #
-# The VS Code panel extension is rebuilt here too, by
-# scripts/build-vscode-forebrain-ext.sh (webview + host, with its own typecheck
-# and tests, VSIX under editors/vscode/out/), and installed into the local VS
-# Code when its CLI is on PATH — so one run of this script leaves this machine
-# running what this checkout builds, extension included. No 'code' (a release
-# runner): the VSIX is built and reported, nothing is installed.
+# The VS Code panel extension is packaged here too, by
+# scripts/build-vscode-release-ext.sh (webview + host, with its own typecheck
+# and tests): one VSIX per platform built above, each carrying that platform's
+# vendor/ directory, under editors/vscode/out/. The host platform's VSIX is
+# installed into the local VS Code when its CLI is on PATH — so one run of this
+# script leaves this machine running what this checkout builds, extension
+# included. No 'code' (a release runner): the VSIXs are built and reported,
+# nothing is installed.
 #
 # Env:
 #   FOREBRAIN_VERSION            — package version (default: the VERSION file's content)
@@ -249,22 +251,25 @@ for target in $TARGETS; do
   build_target "$target"
 done
 
-# The extension is packaged by its own script (it owns the webview build and the
-# host/webview gates), never by a second copy of that logic here. A machine
-# without the VS Code CLI — the release runners, a server — still gets the VSIX;
-# it just has nothing to install it into.
+# The extension is packaged by its own script (it owns the webview build, the
+# host/webview gates and the vendor staging), never by a second copy of that
+# logic here: it turns the packages built above into one VSIX per platform, each
+# carrying its own binary. A machine without the VS Code CLI — the release
+# runners, a server — still gets the VSIX; it just has nothing to install it
+# into.
 if [ "${FOREBRAIN_SKIP_VSCODE_EXT:-}" = "1" ]; then
   echo "==> leaving the VS Code extension alone (FOREBRAIN_SKIP_VSCODE_EXT=1)"
 else
-  echo "==> building the VS Code extension"
-  "$ROOT_DIR/scripts/build-vscode-forebrain-ext.sh"
+  echo "==> packaging the VS Code extension per platform"
+  "$ROOT_DIR/scripts/build-vscode-release-ext.sh" --from "$DIST_DIR"
   EXT_VERSION="$(node -p "require('$ROOT_DIR/editors/vscode/package.json').version")"
-  VSIX="$ROOT_DIR/editors/vscode/out/forebrain-vscode-$EXT_VERSION.vsix"
-  if command -v code >/dev/null 2>&1; then
+  HOST_TARGET="$(node -p "process.platform + '-' + process.arch")"
+  VSIX="$ROOT_DIR/editors/vscode/out/forebrain-vscode-$EXT_VERSION-$HOST_TARGET.vsix"
+  if [ -f "$VSIX" ] && command -v code >/dev/null 2>&1; then
     echo "==> installing $VSIX into VS Code (reload the window to pick it up)"
     code --install-extension "$VSIX" --force
   else
-    echo "==> no 'code' on PATH; built only: $VSIX"
+    echo "==> built only: $ROOT_DIR/editors/vscode/out/forebrain-vscode-$EXT_VERSION-*.vsix"
   fi
 fi
 

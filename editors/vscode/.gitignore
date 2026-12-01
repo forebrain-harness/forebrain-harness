@@ -1,0 +1,3 @@
+# The release packager stages this platform's binary here before packaging it
+# (scripts/build-vscode-release-ext.sh); it is a build input, never committed.
+vendor/
