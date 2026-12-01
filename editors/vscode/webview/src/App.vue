@@ -28,6 +28,12 @@
         @edit="openEdit"
         @subscribe="openAccounts"
       />
+      <ProviderLoginPage
+        v-else-if="loginFor !== null"
+        :subscription-id="loginFor"
+        @back="loginFor = null"
+        @saved="loginFor = null"
+      />
       <AccountSettingsPage
         v-else-if="settingsPage === 'accounts'"
         :on-open-tab="openSettingsTab"
@@ -365,6 +371,7 @@ import TodoPanel from './components/TodoPanel.vue'
 import ModelFormDrawer from '@/components/models/ModelFormDrawer.vue'
 import AccountSettingsPage from './components/settings/AccountSettingsPage.vue'
 import ModelsSettingsPage from './components/settings/ModelsSettingsPage.vue'
+import ProviderLoginPage from './components/settings/ProviderLoginPage.vue'
 import McpNotice from '@/components/chat/McpNotice.vue'
 import LspRecommendationCard from '@/components/chat/LspRecommendationCard.vue'
 import PlanApprovalDock from '@/components/chat/PlanApprovalDock.vue'

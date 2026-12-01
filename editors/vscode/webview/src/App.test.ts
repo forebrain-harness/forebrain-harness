@@ -677,6 +677,34 @@ describe('the panel manages models in its own page', () => {
     expect(wrapper.find('[data-testid="webview-empty-hero"]').exists()).toBe(true)
   })
 
+  it('signs one service in from its own row, on its own page', async () => {
+    routes.push(
+      { prefix: '/api/llm-models', body: { models: [], total: 0, page: 1, pageSize: 200 } },
+      {
+        prefix: '/api/subscriptions',
+        body: [{ id: 'opencode', name: 'OpenCode', flows: ['device_code'], state: 'dead', account: { name: 'li@example.test' } }],
+      },
+      { prefix: '/api/auth/login/opencode', body: { provider: 'opencode', loginId: 'l-1', status: 'pending' } },
+    )
+    const wrapper = mountApp()
+    await settle()
+
+    await wrapper.get('[data-testid="model-chip"]').trigger('click')
+    await wrapper.get('[data-testid="model-manage"]').trigger('click')
+    await settle()
+    await wrapper.get('[data-testid="models-login"]').trigger('click')
+    await settle()
+
+    // 订阅登录 goes to the accounts page, one row per service…
+    expect(wrapper.find('[data-testid="accounts-settings"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="acct-relogin-opencode"]').trigger('click')
+    await settle()
+
+    // …and that row's own action opens its sign-in, titled with its name.
+    expect(wrapper.find('[data-testid="provider-login"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="login-title"]').text()).toBe('登录 OpenCode')
+  })
+
   it('widens the page into an editor tab when the title bar asks', async () => {
     routes.push({ prefix: '/api/llm-models', body: { models: [], total: 0, page: 1, pageSize: 200 } })
     const wrapper = mountApp()
