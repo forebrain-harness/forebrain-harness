@@ -493,6 +493,38 @@
   color: var(--vscode-foreground, #cccccc);
 }
 
+/* ---------- the sign-in's flow, drawn in this page ---------- */
+/* The flow is the web's own component: its words arrive in the brand's tokens,
+   which an editor page does not have. Inside the panel it takes the editor's
+   ink instead, so the instruction is readable on the editor's background. */
+.fhs .flow {
+  font-size: 12.5px;
+  color: var(--vscode-foreground, #cccccc);
+}
+.fhs .flow .stepl,
+.fhs .flow .auth p,
+.fhs .flow .listnote,
+.fhs .flow .wait,
+.fhs .flow .envhint {
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  font-size: 12px;
+}
+.fhs .flow .ucode {
+  border: 1px dashed var(--vscode-input-border, #3c3c3c);
+  border-radius: 3px;
+  padding: 6px;
+  font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 15px;
+  letter-spacing: 0.14em;
+  color: var(--vscode-foreground, #cccccc);
+}
+.fhs .flow .auth {
+  padding: 8px 12px;
+}
+.fhs .flow .flow-acts {
+  padding: 0 12px;
+}
+
 /* ---------- the sign-in's device code ---------- */
 .fhs .codebox {
   display: flex;

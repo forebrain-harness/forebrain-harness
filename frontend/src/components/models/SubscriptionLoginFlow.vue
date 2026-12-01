@@ -206,7 +206,10 @@
         {{ t('common.close') }}
       </Button>
       <template v-else>
+        <!-- The page variant has no list behind it: 上一步 would only lead
+             back to the subscription picker the panel does not draw. -->
         <Button
+          v-if="variant === 'modal'"
           type="button"
           variant="ghost"
           class="forebrain-btn forebrain-btn--ghost h-auto text-xs"

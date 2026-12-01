@@ -132,7 +132,7 @@
           :protocols="protocols"
           @update:verbatim="draft.verbatim = $event"
         />
-        <RequestUrlLine :base-url="draft.baseUrl" :api-path="draft.apiPath" :verbatim="draft.verbatim" />
+        <RequestUrlLine v-if="!isPage" :base-url="draft.baseUrl" :api-path="draft.apiPath" :verbatim="draft.verbatim" />
         <span v-if="draft.verbatim && !isPage" class="models-field__hint">{{ t('models.customProtocolHint') }}</span>
       </div>
 
