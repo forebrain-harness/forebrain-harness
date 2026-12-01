@@ -118,6 +118,11 @@
         "command": "forebrain.startReview",
         "title": "%command.startReview%",
         "icon": "$(search)"
+      },
+      {
+        "command": "forebrain.manageModels",
+        "title": "%command.manageModels%",
+        "icon": "$(gear)"
       }
     ],
     "chatParticipants": [
@@ -271,6 +276,16 @@
         "selector": [
           {
             "filenamePattern": "forebrain-chat:*"
+          }
+        ],
+        "defaultEditable": false
+      },
+      {
+        "viewType": "forebrain.settings",
+        "displayName": "%editor.settings%",
+        "selector": [
+          {
+            "filenamePattern": "forebrain-settings:*"
           }
         ],
         "defaultEditable": false

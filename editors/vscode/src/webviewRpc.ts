@@ -29,6 +29,11 @@ export interface AppServerClient {
  */
 export type OpenExternalResult = { opened: boolean; reason?: 'empty' | 'scheme' | 'length' | 'failed' };
 
+/** The two settings pages the panel draws: the models list and its
+ *  subscription accounts. A tab opened on either one is the same page (plan
+ *  422); anything else is the list. */
+export type SettingsTabPage = 'models' | 'accounts';
+
 /** The file view a tool image is read through — at most one of the two, the
  *  same scope every other workspace read of a step carries. */
 export interface WorkspaceImageScope {
@@ -94,6 +99,9 @@ export interface WebviewRpcDeps {
   readonly openWorkspaceFolder: (root: string) => Promise<void>;
   /** Hands one address to the system browser; the host decides whether it may. */
   readonly openExternal: (url: string) => Promise<OpenExternalResult>;
+  /** Opens the settings page this panel draws in an editor tab (plan 422): the
+   *  wide form of the same page, where the sidebar has no room. */
+  readonly openSettingsTab: (page: SettingsTabPage) => Promise<void>;
   /** Loads one tool image for `<img src>` and for opening it: the host reads
    *  the bytes over its own link, writes them beside its storage and answers
    *  the two addresses it made. An empty `src` is an image the panel cannot
@@ -207,6 +215,8 @@ export class WebviewRpc {
         return this.openWorkspaceFolder(params);
       case 'openExternal':
         return this.openExternal(params);
+      case 'openSettingsTab':
+        return this.openSettingsTab(params);
       case 'loadWorkspaceImage':
         return this.loadWorkspaceImage(params);
       default:
@@ -486,6 +496,16 @@ export class WebviewRpc {
     const raw = (params as { url?: unknown }).url;
     const url = typeof raw === 'string' ? raw : '';
     return this.deps.openExternal(url);
+  }
+
+  /** The panel's 「在编辑器页签打开」 (plan 422): a settings page in the editor
+   *  area, where the sidebar's 340–440px widens to a rail plus rows. The page
+   *  is the only thing this call takes, and a page this build does not know is
+   *  the list — never an error a reader has to read. */
+  private openSettingsTab(params: unknown): Promise<void> {
+    if (typeof params !== 'object' || params === null) throw new Error('openSettingsTab: params required');
+    const page = (params as { page?: unknown }).page;
+    return this.deps.openSettingsTab(page === 'accounts' ? 'accounts' : 'models');
   }
 
   /** One tool image: the path and the file view it is read through, out of the

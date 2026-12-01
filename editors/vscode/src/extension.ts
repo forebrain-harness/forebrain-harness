@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { ChatPanel } from './panel';
 import { pickDelivery, readyFrameFor, renderWebviewHtml, type PanelState } from './panelHtml';
@@ -7,6 +8,7 @@ import { readAppServerConfig } from './config';
 import { AppServerLink, httpBackend } from './appServer';
 import { workspaceRootOf } from './workspaceRoot';
 import { CONVERSATION_VIEW_TYPE, conversationUriText, reviewDestination, sessionIdOf } from './conversationSurface';
+import { SETTINGS_VIEW_TYPE, settingsCountOf, settingsPageOf, settingsUriText, type SettingsPage } from './settingsSurface';
 import { EMPTY_SESSION_STATE, reduceSessionMessage, reconcilePending, shouldNotifyRunEnd, type RunEnd, type SessionState } from './sessionState';
 import { SessionSocket, type ServerMessage } from './sessionSocket';
 import { StatusBar } from './statusBar';
@@ -240,11 +242,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
 
   /** The window's layout: the folders, the directory they run in, and the two
    *  composer settings the panel reads from this install. */
+  /** How many settings this extension contributes, for the settings tree's
+   *  「扩展设置（N）」: read once from this extension's own manifest, so a
+   *  setting a later plan adds is counted without editing the page. */
+  const settingsCount = settingsCountOf(
+    JSON.parse(readFileSync(vscode.Uri.joinPath(context.extensionUri, 'package.json').fsPath, 'utf-8')),
+  );
   const workspaceFrame = (): {
     type: 'workspace'
     folders: string[]
     root?: string
-    settings: { followUpQueueMode: 'steer' | 'queue'; composerEnterBehavior: 'send' | 'newline' }
+    settings: {
+      followUpQueueMode: 'steer' | 'queue'
+      composerEnterBehavior: 'send' | 'newline'
+      settingsCount: number
+    }
   } => {
     const folders = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
     const config = vscode.workspace.getConfiguration('forebrain');
@@ -255,6 +267,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
       settings: {
         followUpQueueMode: followUpOverride ?? (config.get<string>('followUpQueueMode', 'steer') === 'queue' ? 'queue' : 'steer'),
         composerEnterBehavior: config.get<string>('composerEnterBehavior', 'send') === 'newline' ? 'newline' : 'send',
+        settingsCount,
       },
     };
   };
@@ -448,6 +461,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
         }
         return { opened: true };
       },
+      openSettingsTab: (page) => openSettingsTab(page),
       loadWorkspaceImage: (imagePath, scope) => loadImageFor(webview, imagePath, scope),
     });
 
@@ -519,6 +533,52 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
     const id = String(sessionId ?? '').trim();
     if (!id) return;
     await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.parse(conversationUriText(id)), CONVERSATION_VIEW_TYPE);
+  };
+
+  /** The settings pages in an editor tab (plan 422): the same models page the
+   *  sidebar draws, widened — a rail on the left, one model per row on the
+   *  right. Its document carries only which page to draw. */
+  class SettingsDocument implements vscode.CustomDocument {
+    constructor(readonly uri: vscode.Uri) {}
+    dispose(): void {}
+  }
+  const settingsEditor: vscode.CustomReadonlyEditorProvider<SettingsDocument> = {
+    openCustomDocument(uri) {
+      return new SettingsDocument(uri);
+    },
+    resolveCustomEditor(document, panel): void {
+      panel.webview.options = {
+        enableScripts: true,
+        localResourceRoots: [distRoot(), imagesRoot()],
+      };
+      const rpc = new WebviewRpc(rpcDepsFor((message) => void panel.webview.postMessage(message), panel.webview));
+      panel.webview.html = renderWebviewHtml(panel.webview, distRoot(), 'index');
+      const page = settingsPageOf(document.uri);
+      const pushPage = (): void => void panel.webview.postMessage({ type: 'openSettings', page });
+      pushThemeTo(panel.webview);
+      pushWorkspaceTo(panel.webview);
+      pushLocaleTo(panel.webview);
+      pushPage();
+      panel.webview.onDidReceiveMessage((m: unknown) => {
+        // The page announces itself once its transport is installed: the theme
+        // and the page it was opened on go out again, because the resolve-time
+        // pushes raced the bundle load.
+        if ((m as { type?: unknown })?.type === 'ready') {
+          pushThemeTo(panel.webview);
+          pushWorkspaceTo(panel.webview);
+          pushLocaleTo(panel.webview);
+          pushPage();
+          return;
+        }
+        rpc.onMessage(m);
+      });
+      panel.onDidDispose(() => rpc.dispose());
+    },
+  };
+  /** Opens one settings page in the editor area; the palette entry and the
+   *  panel's own 「在编辑器页签打开」 both come through here. */
+  const openSettingsTab = async (page: SettingsPage): Promise<void> => {
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.parse(settingsUriText(page)), SETTINGS_VIEW_TYPE);
   };
   /** /review: inline keeps the chat, separate opens its own editor tab. */
   const startReview = async (): Promise<void> => {
@@ -593,6 +653,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
       webviewOptions: { enableFindWidget: false, retainContextWhenHidden: true },
     }),
     vscode.commands.registerCommand('forebrain.openConversation', (sessionId?: string) => openConversation(sessionId)),
+    vscode.window.registerCustomEditorProvider(SETTINGS_VIEW_TYPE, settingsEditor, {
+      webviewOptions: { enableFindWidget: false, retainContextWhenHidden: true },
+    }),
+    vscode.commands.registerCommand('forebrain.manageModels', () => openSettingsTab('models')),
     vscode.commands.registerCommand('forebrain.startReview', () => startReview()),
     vscode.commands.registerCommand('forebrain.toggleFollowUpQueue', () => {
       const current = workspaceFrame().settings.followUpQueueMode;

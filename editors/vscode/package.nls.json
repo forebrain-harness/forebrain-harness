@@ -34,5 +34,7 @@
   "config.localeOverride": "Force the panel language (e.g. zh-cn); empty follows VS Code.",
   "config.reviewDelivery": "Where a finished review lands: the current chat, or its own editor tab.",
   "config.reviewDelivery.inline": "Current chat",
-  "config.reviewDelivery.separate": "Separate editor tab"
+  "config.reviewDelivery.separate": "Separate editor tab",
+  "editor.settings": "Forebrain Settings",
+  "command.manageModels": "Forebrain: Manage Models"
 }

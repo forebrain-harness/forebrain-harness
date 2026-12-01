@@ -34,5 +34,7 @@
   "config.localeOverride": "强制面板语言（如 zh-cn）；留空跟随 VS Code。",
   "config.reviewDelivery": "评审结果落在哪里：当前聊天，或单独的编辑器页签。",
   "config.reviewDelivery.inline": "当前聊天",
-  "config.reviewDelivery.separate": "单独编辑器页签"
+  "config.reviewDelivery.separate": "单独编辑器页签",
+  "editor.settings": "Forebrain 设置",
+  "command.manageModels": "Forebrain：管理模型"
 }

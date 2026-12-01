@@ -58,6 +58,7 @@ interface Harness {
   server: FakeServer;
   openedFolders: string[];
   openedUrls: string[];
+  openedTabs: string[];
   imageLoads: { path: string; scope: unknown }[];
 }
 
@@ -67,6 +68,7 @@ function makeHarness(overrides: Partial<WebviewRpcDeps> = {}, server = new FakeS
   const openedFolders: string[] = [];
   const openedUrls: string[] = [];
   const imageLoads: { path: string; scope: unknown }[] = [];
+  const openedTabs: string[] = [];
   const deps: WebviewRpcDeps = {
     post: (message) => posted.push(message),
     server: () => server,
@@ -88,13 +90,14 @@ function makeHarness(overrides: Partial<WebviewRpcDeps> = {}, server = new FakeS
       // extraction above leaves where the webview named no address.
       return url ? { opened: true } : { opened: false, reason: 'empty' as const };
     },
+    openSettingsTab: async (page) => { openedTabs.push(page) },
     loadWorkspaceImage: async (path, scope) => {
       imageLoads.push({ path, scope });
       return { src: `https://file+.vscode-resource.vscode-cdn.net/images/${path.split('/').pop()}`, fileUri: `file:///storage/images/${path.split('/').pop()}` };
     },
     ...overrides,
   };
-  return { rpc: new WebviewRpc(deps), posted, logs, server, openedFolders, openedUrls, imageLoads };
+  return { rpc: new WebviewRpc(deps), posted, logs, server, openedFolders, openedUrls, openedTabs, imageLoads };
 }
 
 function replies(posted: unknown[]): { rpc: number; ok: boolean; result?: any; error?: string }[] {
@@ -248,6 +251,24 @@ test('loadWorkspaceImage carries a project view, and no view at all as undefined
     { path: '/proj/shot.png', scope: { sessionId: undefined, projectId: 'p1' } },
     { path: '/proj/shot.png', scope: { sessionId: undefined, projectId: undefined } },
   ]);
+});
+
+test('openSettingsTab opens the named page, and an unknown one is the models list', async () => {
+  const { rpc, openedTabs } = makeHarness();
+  await rpc.handleRpc(30, 'openSettingsTab', { page: 'accounts' });
+  await rpc.handleRpc(31, 'openSettingsTab', { page: 'models' });
+  await rpc.handleRpc(32, 'openSettingsTab', { page: 'nonsense' });
+  await rpc.handleRpc(33, 'openSettingsTab', {});
+
+  assert.deepEqual(openedTabs, ['accounts', 'models', 'models', 'models']);
+});
+
+test('openSettingsTab without params at all is an error, not a page', async () => {
+  const { rpc, posted, openedTabs } = makeHarness();
+  await rpc.handleRpc(34, 'openSettingsTab', null);
+
+  assert.deepEqual(openedTabs, []);
+  assert.match(replies(posted)[0].error ?? '', /params required/);
 });
 
 test('loadWorkspaceImage without a path is an error, not a read of the workspace root', async () => {
