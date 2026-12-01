@@ -7,7 +7,7 @@
 // uses; FOREBRAIN_VSCODE_PATH overrides it, and with neither the harness
 // downloads the version in FOREBRAIN_VSCODE_VERSION (default: stable).
 import { runTests } from '@vscode/test-electron'
-import { existsSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -18,6 +18,18 @@ function localCode(): string | undefined {
   const override = process.env.FOREBRAIN_VSCODE_PATH?.trim()
   if (override) return override
   return existsSync(MAC_APP) ? MAC_APP : undefined
+}
+
+/** The vendor triple the extension looks for, from the platform it runs on. */
+function hostTriple(): string | undefined {
+  const triples: Record<string, string> = {
+    'darwin-arm64': 'aarch64-apple-darwin',
+    'darwin-x64': 'x86_64-apple-darwin',
+    'linux-x64': 'x86_64-unknown-linux-gnu',
+    'linux-arm64': 'aarch64-unknown-linux-gnu',
+    'win32-x64': 'x86_64-pc-windows-gnu',
+  }
+  return triples[`${process.platform}-${process.arch}`]
 }
 
 async function main(): Promise<void> {
@@ -32,17 +44,27 @@ async function main(): Promise<void> {
   // tree's path is longer than that on its own.
   const userData = await mkdtemp(join(tmpdir(), 'fb-vsc-'))
   // The backend the extension spawns for itself — `forebrain app-server`, never
-  // a gateway — and the state home it works in. The binary is this checkout's
-  // own build, and the home is scratch, so a run never touches the reader's
-  // conversations.
-  const binary = resolve(root, '..', '..', 'build', 'bin', 'forebrain')
+  // a gateway — and the home it works in. The binary is this checkout's own
+  // build, staged where a released VSIX keeps it (vendor/<triple>/bin, with its
+  // assets beside it) so the run takes the product's path, not a setting only a
+  // test writes. The home is scratch, and reaches the core through the
+  // `forebrain.home` setting, so a run never touches the reader's conversations
+  // and the setting itself is under test.
+  const built = resolve(root, '..', '..', 'build', 'bin')
+  const triple = hostTriple()
+  const staged = triple ? join(root, 'vendor', triple, 'bin') : ''
   const home = await mkdtemp(join(tmpdir(), 'fb-home-'))
-  if (existsSync(binary)) {
-    await mkdir(join(userData, 'User'), { recursive: true })
-    await writeFile(join(userData, 'User', 'settings.json'), JSON.stringify({ 'forebrain.binaryPath': binary }, null, 2))
-  }
-  process.env.FOREBRAIN_HOME = home
+  let stagedBinary = false
   try {
+    if (triple && existsSync(join(built, process.platform === 'win32' ? 'forebrain.exe' : 'forebrain'))) {
+      await rm(join(root, 'vendor'), { recursive: true, force: true })
+      await mkdir(staged, { recursive: true })
+      cpSync(built, staged, { recursive: true })
+      chmodSync(join(staged, process.platform === 'win32' ? 'forebrain.exe' : 'forebrain'), 0o755)
+      stagedBinary = true
+    }
+    await mkdir(join(userData, 'User'), { recursive: true })
+    await writeFile(join(userData, 'User', 'settings.json'), JSON.stringify({ 'forebrain.home': home }, null, 2))
     await runTests({
       ...(executable ? { vscodeExecutablePath: executable } : { version: process.env.FOREBRAIN_VSCODE_VERSION ?? 'stable' }),
       extensionDevelopmentPath: root,
@@ -63,6 +85,7 @@ async function main(): Promise<void> {
     await rm(workspace, { recursive: true, force: true })
     await rm(userData, { recursive: true, force: true })
     await rm(home, { recursive: true, force: true })
+    if (stagedBinary) await rm(resolve(root, 'vendor'), { recursive: true, force: true })
   }
 }
 

@@ -8,6 +8,8 @@
 // with that message.
 import * as vscode from 'vscode'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import type { ForebrainExtensionApi } from '../extension'
 
 /** This extension's own id, from its manifest. */
@@ -67,16 +69,28 @@ async function contributedViewsFocus(extension: vscode.Extension<unknown>): Prom
  * `ready` a loaded page never sends again.
  *
  * The backend is the extension's own: it spawns `forebrain app-server` (never a
- * gateway), and the launcher points `forebrain.binaryPath` at this checkout's
- * build and gives it a scratch home.
+ * gateway) from the vendor copy the launcher staged under
+ * `vendor/<triple>/bin` — the same shape a released VSIX has — and gives it a
+ * scratch home through the `forebrain.home` setting.
  */
 async function pickReachesTheChatPage(api: ForebrainExtensionApi): Promise<void> {
-  const configured = String(vscode.workspace.getConfiguration('forebrain').get<string>('binaryPath', '') ?? '').trim()
-  assert.ok(configured !== '', 'this run needs the backend: build it with `make build` (the launcher passes forebrain.binaryPath)')
   await waitFor('the chat page to announce itself (ready)', () => api.chatReady())
   const picked = `s-integration-${Date.now()}`
   await api.openSession(picked)
   await waitFor(`the chat page to report it is showing ${picked}`, () => api.activeSession() === picked, 30_000)
+}
+
+/**
+ * The home setting, from the core's side: the window reports the home the
+ * running child was started in, and the core's own startup layout (`state/`,
+ * `workspace/`, `logs/`, `skills/`) appears there and nowhere else — which is
+ * what "one home, shared with a locally installed forebrain" means.
+ */
+async function homeIsTheSetting(api: ForebrainExtensionApi): Promise<void> {
+  const configured = String(vscode.workspace.getConfiguration('forebrain').get<string>('home', '') ?? '').trim()
+  assert.ok(configured !== '', 'this run needs a scratch home: the launcher writes forebrain.home (run `npm run test:integration`)')
+  assert.equal(api.home(), configured, 'the window runs in the home the setting names')
+  await waitFor(`the core to lay out its home in ${configured}`, () => existsSync(join(configured, 'state')) && existsSync(join(configured, 'workspace')), 30_000)
 }
 
 export async function run(): Promise<void> {
@@ -84,9 +98,10 @@ export async function run(): Promise<void> {
   await contributedCommandsExist(extension)
   await contributedViewsFocus(extension)
   await pickReachesTheChatPage(api)
+  await homeIsTheSetting(api)
   // The context keys the manifest's `when` clauses gate on: exactly one chat
   // container is shown, and the Sessions list is offered when its surface is.
   const secondary = vscode.commands.executeCommand('setContext', 'forebrain.doesNotSupportSecondarySidebar')
   assert.ok(secondary, 'the secondary-sidebar capability was decided at activation')
-  console.log('integration: activation, commands, views and the session pick are live in a real VS Code')
+  console.log('integration: activation, commands, views, the session pick and the home setting are live in a real VS Code')
 }
