@@ -722,6 +722,10 @@ type modelRemoveSession interface {
 	// already-gone row are replies, not errors; error is reserved for a write
 	// that failed.
 	DeleteConfiguredModel(ctx context.Context, modelID string) (string, error)
+	// ModelRemoveRefusal answers a delete the configuration would refuse,
+	// without deleting and without asking: the terminal says why at the click
+	// instead of confirming a question whose answer it already has (plan 422).
+	ModelRemoveRefusal(ctx context.Context, modelID string) (string, bool)
 }
 
 // DeleteConfiguredModel removes one configured row through the shared delete
@@ -731,6 +735,25 @@ type modelRemoveSession interface {
 // deleted row. The stored selection of a conversation that ran on the row is
 // left as written: its next message is refused at turn entry with the
 // existing re-choose diagnosis, exactly as after a web delete.
+// ModelRemoveRefusal is the same sentence DeleteConfiguredModel would reply
+// with, asked before anything is written and before the confirmation opens.
+func (s *ChatSession) ModelRemoveRefusal(ctx context.Context, modelID string) (string, bool) {
+	if s == nil || s.Env == nil || s.Env.SQL == nil {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(ctx, selectModelTimeout)
+	defer cancel()
+	cfg, err := s.Env.ComposedPersistedConfig(ctx)
+	if err != nil {
+		return "", false
+	}
+	refusal := process.LLMModelRefusalFor(&cfg, modelID)
+	if refusal == nil {
+		return "", false
+	}
+	return refusal.Error(), true
+}
+
 func (s *ChatSession) DeleteConfiguredModel(ctx context.Context, modelID string) (string, error) {
 	if s == nil || s.Env == nil || s.Env.SQL == nil {
 		return "", fmt.Errorf("the model table is unavailable: no runtime environment")

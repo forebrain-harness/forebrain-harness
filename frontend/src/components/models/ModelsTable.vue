@@ -37,20 +37,21 @@
     </template>
 
     <template #cell-key="{ row }">
-      <span v-if="row.loginBacked" class="key-none" data-testid="models-cell-account">{{ t('models.accountLogin') }}</span>
+      <!-- A sign-in row's key cell is the account's own name and nothing else
+           (owner 2026-12-01: no 「账号登录」 prefix, no dot separator): the
+           person reading the table sees who the machine is signed in as. -->
+      <span
+        v-if="row.loginBacked && row.sourceAccount"
+        class="key-none keyacct"
+        data-testid="models-cell-account-name"
+      >
+        {{ row.sourceAccount.name }}<template v-if="row.sourceAccount.detail">（{{ row.sourceAccount.detail }}）</template>
+      </span>
+      <span v-else-if="row.loginBacked" class="key-none" data-testid="models-cell-account">{{ t('models.stateMissing') }}</span>
       <span v-else-if="row.apiKeySet" class="forebrain-keymask" data-testid="models-cell-key">
         {{ bullets(row) }}<b>{{ row.apiKeyLast4 }}</b>
       </span>
       <BadgeComponent v-else variant="warning" data-testid="models-cell-key-unset">{{ t('models.keyUnset') }}</BadgeComponent>
-      <!-- The account's own name rides under 「账号登录」: the person reading the
-           table sees who the machine is signed in as without opening anything. -->
-      <span
-        v-if="row.loginBacked && row.sourceAccount"
-        class="keyacct"
-        data-testid="models-cell-account-name"
-      >
-        {{ row.sourceAccount.name }}
-      </span>
     </template>
 
     <template #cell-actions="{ row }">
@@ -206,11 +207,9 @@ function bullets(row: LlmModelRow): string {
   color: var(--forebrain-muted-text);
 }
 .keyacct {
-  display: block;
-  margin-top: 1px;
-  font-size: 11px;
-  line-height: 1.3;
-  color: var(--forebrain-muted-text);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--forebrain-text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

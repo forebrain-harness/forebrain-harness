@@ -1,0 +1,1225 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>VS Code 插件窄屏的模型管理 原型 422</title>
+<style>
+/* ============================================================================
+   两份令牌。
+   --ch-*：VS Code 窗口外壳，只作取景，不是设计面。
+   --s-*：设置面，取值就是 VS Code 主题变量（注释里写了对应的 --vscode-*），
+          实现时一整段替成 var(--vscode-xxx) 即可，版式不用改。
+   ========================================================================== */
+:root{
+  /* 稿纸（原型外框） */
+  --paper:#F2F3F5; --paper-ink:#1F2328; --paper-2:#5B6270; --paper-line:#DCDFE4;
+  /* 外壳：Dark+ */
+  --ch-tb:#3C3C3C; --ch-tb-ink:#CCCCCC;
+  --ch-ab:#333333; --ch-ab-ink:#D7D7D7; --ch-ab-ink2:#8A8A8A;
+  --ch-side:#252526; --ch-ed:#1E1E1E; --ch-ed-ink:#D4D4D4; --ch-ed-line:#2B2B2B;
+  --ch-status:#007ACC; --ch-status-ink:#FFFFFF; --ch-sel:#264F78;
+  --ch-tab:#2D2D2D;
+  /* 设置面：Dark+ */
+  --s-bg:#1E1E1E;        /* editor.background */
+  --s-rail:#252526;      /* sideBar.background */
+  --s-fg:#CCCCCC;        /* foreground */
+  --s-fg2:#9D9D9D;       /* descriptionForeground */
+  --s-line:#2B2B2B;      /* panel.border */
+  --s-hair:#2A2A2A;      /* 行分隔（settings 本身没有，这里用来扫读） */
+  --s-hover:#2A2D2E;     /* list.hoverBackground */
+  --s-sel:#37373D;       /* list.activeSelectionBackground */
+  --s-soft:#2A2A2D;       /* badge.background */
+  --s-in-bg:#313131;     /* input.background */
+  --s-in-bd:#3C3C3C;     /* input.border */
+  --s-in-fg:#CCCCCC;
+  --s-focus:#007FD4;     /* focusBorder */
+  --s-btn:#0E639C; --s-btn-h:#1177BB; --s-btn-fg:#FFFFFF;
+  --s-badge:#4D4D4D; --s-badge-fg:#CCCCCC;
+  --s-warn:#CCA700; --s-err:#F48771; --s-ok:#89D185;
+  --s-menu:#252526; --s-menu-bd:#454545; --s-menu-hover:#094771;
+  --s-link:#3794FF;   /* textLink.foreground */
+  --s-shadow:0 2px 8px rgba(0,0,0,.36);
+  --ui:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+}
+/* 外壳 + 设置面：Light+（两个面同时换，换一半就是 R-34 的破面） */
+.vsc.light{
+  --ch-tb:#DDDDDD; --ch-tb-ink:#333333;
+  --ch-ab:#2C2C32; --ch-ab-ink:#C8C8C8; --ch-ab-ink2:#868A90;
+  --ch-side:#F8F8F8; --ch-ed:#FFFFFF; --ch-ed-ink:#3B3B3B; --ch-ed-line:#E7E7E7;
+  --ch-status:#F8F8F8; --ch-status-ink:#616161; --ch-sel:#ADD6FF;
+  --ch-tab:#ECECEC;
+  --s-bg:#FFFFFF; --s-rail:#F8F8F8; --s-fg:#3B3B3B; --s-fg2:#6A6A6A;
+  --s-line:#E5E5E5; --s-hair:#F0F0F0; --s-hover:#F0F0F0; --s-sel:#E4E6F1;
+  --s-soft:#EBEBEB;
+  --s-in-bg:#FFFFFF; --s-in-bd:#CECECE; --s-in-fg:#3B3B3B;
+  --s-focus:#0090F1; --s-btn:#007ACC; --s-btn-h:#0062A3;
+  --s-badge:#EBEBEB; --s-badge-fg:#3B3B3B;
+  --s-warn:#8A6100; --s-err:#A1260D; --s-ok:#2E7D32;   /* warn 用 #8A6100：#BF8803 在白底只有 2.9:1 */
+  --s-menu:#F3F3F3; --s-menu-bd:#CECECE; --s-menu-hover:#0060C0;
+  --s-link:#0B5CAD;
+  --s-shadow:0 2px 8px rgba(0,0,0,.16);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--paper);color:var(--paper-ink);font:14px/1.6 var(--ui);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid #1F6FEB;outline-offset:1px}
+.ic{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* ---------- 稿纸 ---------- */
+.frame{max-width:1240px;margin:0 auto;padding:28px 22px 56px}
+.frame h1{font-size:21px;line-height:1.3;margin:0;font-weight:650;letter-spacing:-.01em}
+.pbadge{display:inline-block;border:1px solid #C9A227;color:#7A5C00;background:#FFF8E1;border-radius:3px;font-size:11px;padding:1px 6px;margin-left:9px;vertical-align:3px;font-weight:500}
+.frame .sub{margin:7px 0 0;color:var(--paper-2);font-size:13px;max-width:104ch}
+.frame .sub code{font-family:var(--mono);font-size:12px;background:#E7E9ED;border-radius:3px;padding:0 4px;color:#333}
+.toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:14px 0 0}
+.toolbar .tlabel{font-size:12px;color:var(--paper-2);margin-right:2px}
+.toolbar button{border:1px solid var(--paper-line);background:#fff;color:#3B4250;font-size:12.5px;padding:6px 10px;border-radius:5px}
+.toolbar button:hover{border-color:#AEB6C2;color:#1F2328}
+.toolbar button[aria-pressed="true"]{background:#E8EFFB;border-color:#9DB9E8;color:#1B4A9B}
+.toolbar .sep{width:1px;height:18px;background:var(--paper-line);margin:0 5px}
+.wslider{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--paper-2)}
+.wslider input[type="range"]{width:110px;accent-color:#1B4A9B}
+.wslider b{font-family:var(--mono);font-size:12px;color:#1F2328;font-weight:500;min-width:52px}
+.stage-wrap{overflow-x:auto;padding:14px 2px 4px}
+.stage{display:flex;justify-content:center}
+.caption{margin:8px 2px 0;color:var(--paper-2);font-size:13px;max-width:104ch;min-height:40px}
+.caption b{color:#333;font-weight:600}
+.caption code{font-family:var(--mono);font-size:12px;background:#E7E9ED;border-radius:3px;padding:0 4px}
+
+/* ---------- VS Code 窗口（外壳） ---------- */
+.vsc{width:1180px;height:840px;display:flex;flex-direction:column;background:var(--ch-ed);border:1px solid #C6CBD2;
+  border-radius:7px;overflow:hidden;box-shadow:0 1px 3px rgba(16,24,40,.10);font-size:12px;color:var(--ch-ed-ink)}
+.vsc-tb{height:30px;flex:none;display:flex;align-items:center;gap:9px;padding:0 10px;background:var(--ch-tb);color:var(--ch-tb-ink);font-size:11.5px}
+.vsc-tb .cc{flex:1;display:flex;justify-content:center}
+.vsc-tb .cc span{display:inline-flex;align-items:center;height:19px;padding:0 44px;border-radius:5px;background:rgba(127,127,127,.18);font-size:11px}
+.vsc-tb .lights{display:flex;gap:6px}
+.vsc-tb .lights i{width:9px;height:9px;border-radius:50%;background:rgba(127,127,127,.5);display:block}
+.vsc-body{flex:1;min-height:0;display:flex}
+.ab{width:44px;flex:none;background:var(--ch-ab);display:flex;flex-direction:column;align-items:center;padding:8px 0;gap:3px;color:var(--ch-ab-ink2)}
+.ab .i{width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:5px;position:relative}
+.ab .i .ic{width:18px;height:18px}
+.ab .i.on{color:var(--ch-ab-ink)}
+.ab .i.on::before{content:"";position:absolute;left:-6px;top:6px;bottom:6px;width:2px;background:#4C9AEA;border-radius:2px}
+.ab .grow{flex:1}
+/* 截图里的 Forebrain 活动栏图标：一个方框里嵌一个小方块 */
+.ab .i.fb{color:#fff;background:#3A67C6;border-radius:6px;width:30px;height:30px;margin-bottom:4px}
+.ab .i.fb .ic{width:17px;height:17px}
+.side{flex:none;background:var(--ch-side);display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--ch-ed-line)}
+.ed{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--ch-ed);color:var(--ch-ed-ink);position:relative;min-height:0}
+.ed-tabs{height:30px;flex:none;display:flex;align-items:stretch;border-bottom:1px solid var(--ch-ed-line);background:var(--ch-side);overflow:hidden}
+.ed-tab{display:flex;align-items:center;gap:5px;padding:0 9px;font-size:11.5px;color:var(--ch-ed-ink);opacity:.72;border-right:1px solid var(--ch-ed-line);white-space:nowrap;flex:none;max-width:210px;overflow:hidden}
+.ed-tab .tl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ed-tab.on{background:var(--ch-ed);opacity:1}
+.ed-code{flex:1;min-height:0;padding:10px 0;font-family:var(--mono);font-size:11.5px;line-height:1.85;overflow:hidden;opacity:.9}
+.ed-code .ln{display:flex;padding:0 14px}
+.ed-code .ln b{width:30px;flex:none;text-align:right;padding-right:14px;font-weight:400;opacity:.45}
+.ed-code .ln code{white-space:pre}
+.ed-code .k{color:#C586C0} .vsc.light .ed-code .k{color:#A626A4}
+.ed-code .s{color:#CE9178} .vsc.light .ed-code .s{color:#4078F2}
+.ed-code .c{opacity:.55;font-style:italic}
+.vsc-status{height:22px;flex:none;background:var(--ch-status);color:var(--ch-status-ink);display:flex;align-items:center;gap:12px;padding:0 10px;font-size:11px}
+.vsc-status .grow{flex:1}
+
+/* ---------- 设置面：公共 ---------- */
+.wv{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--s-bg);color:var(--s-fg);font-size:13px}
+.page{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+.page-head{height:34px;flex:none;display:flex;align-items:center;gap:6px;padding:0 8px 0 6px;border-bottom:1px solid var(--s-line)}
+.page-title{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.page-head .grow{flex:1}
+.iconbtn{width:26px;height:26px;flex:none;display:inline-flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--s-fg2);border-radius:4px}
+.iconbtn:hover{background:var(--s-hover);color:var(--s-fg)}
+.iconbtn .ic{width:15px;height:15px}
+.page-body{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden}
+/* 搜索框：设置编辑器顶部那条 */
+.search{position:relative;display:flex;align-items:center;flex:none;margin:8px 10px 0}
+.search .ic{position:absolute;left:7px;width:13px;height:13px;color:var(--s-fg2);pointer-events:none}
+.search input{width:100%;height:26px;padding:0 24px 0 26px;background:var(--s-in-bg);color:var(--s-in-fg);
+  border:1px solid var(--s-in-bd);border-radius:2px;font-size:12.5px;min-width:0}
+.search input::placeholder{color:var(--s-fg2)}
+.search input:focus{outline:1px solid var(--s-focus);outline-offset:-1px;border-color:var(--s-focus)}
+.search .clr{position:absolute;right:3px;width:20px;height:20px;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--s-fg2);border-radius:3px}
+.search .clr:hover{background:var(--s-hover);color:var(--s-fg)}
+.page-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 10px 6px}
+.btn{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;background:transparent;color:var(--s-fg);
+  border:1px solid var(--s-in-bd);border-radius:2px;font-size:12.5px;white-space:nowrap}
+.btn:hover{background:var(--s-hover)}
+.btn .ic{width:13px;height:13px}
+.btn-primary{background:var(--s-btn);border-color:var(--s-btn);color:var(--s-btn-fg)}
+.btn-primary:hover{background:var(--s-btn-h);border-color:var(--s-btn-h)}
+.btn[disabled]{opacity:.5;cursor:default}
+.group{display:flex;align-items:baseline;gap:2px;padding:10px 12px 5px;border-bottom:1px solid var(--s-line)}
+.group .gname{font-size:12.5px;font-weight:600}
+.group .gcount{font-size:11.5px;color:var(--s-fg2)}
+.group .grow{flex:1}
+
+/* ---------- 设置行：一行一个模型 ---------- */
+.mrow{position:relative;display:flex;align-items:flex-start;border-bottom:1px solid var(--s-hair)}
+.mrow:hover{background:var(--s-hover)}
+.mrow-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;padding:6px 26px 8px 12px;
+  background:none;border:0;text-align:left;color:inherit;font-size:inherit}
+.mrow-main:focus-visible{outline:1px solid var(--s-focus);outline-offset:-1px}
+.mrow-t{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+.mrow-name{font-size:13px;font-weight:600;color:var(--s-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.mrow-sub{font-size:11.5px;color:var(--s-fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mrow-addr{font-family:var(--mono);font-size:11px;color:var(--s-fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mrow-cred{font-size:11.5px;color:var(--s-fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mrow-cred .mono{font-family:var(--mono);font-size:11px;letter-spacing:.02em}
+.mrow-sub .pth{font-family:var(--mono);font-size:10.5px;padding:0 4px;border-radius:2px;background:var(--s-soft);color:var(--s-fg2)}
+.mrow-more{position:absolute;right:4px;top:4px;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;
+  border:0;background:transparent;color:var(--s-fg2);border-radius:3px}
+.mrow-more:hover,.mrow-more[aria-expanded="true"]{background:var(--s-sel);color:var(--s-fg)}
+.mrow-more .ic{width:14px;height:14px}
+.tag{display:inline-flex;align-items:center;height:15px;padding:0 5px;border-radius:2px;background:var(--s-badge);color:var(--s-badge-fg);font-size:10px;white-space:nowrap;flex:none}
+.tag-def{background:var(--s-btn);color:#fff}
+.tag-warn{background:transparent;border:1px solid var(--s-warn);color:var(--s-warn)}
+.tag-plain{background:transparent;border:1px solid var(--s-line-2);color:var(--s-fg2)}
+.tag-ok{background:transparent;border:1px solid var(--s-ok);color:var(--s-ok)}
+
+/* 订阅账号：一家一行，与模型行同形。动作是行尾图标（VS Code 设置行的齿轮那种），
+   只在有事可做时出现：登录着的行只在悬停/聚焦时露出，不抢眼；需要处理的行（失效、未登录）
+   把那一个动作常亮。解释只留一句，放在账号行下面。 */
+.acct{position:relative;display:flex;align-items:flex-start;border-bottom:1px solid var(--s-hair)}
+.acct:hover{background:var(--s-hover)}
+.acct-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;padding:6px 8px 7px 12px;background:none;border:0;text-align:left;color:inherit;font-size:inherit}
+.acct-main:focus-visible{outline:1px solid var(--s-focus);outline-offset:-1px}
+.acct-t{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+.acct-acts{position:absolute;right:4px;top:4px;display:flex;gap:1px}
+.acct-acts .iconbtn{width:22px;height:22px}
+.acct-acts .iconbtn .ic{width:14px;height:14px}
+.acct-quiet .acct-acts{opacity:0;transition:opacity .1s}
+.acct-quiet:hover .acct-acts,.acct-quiet:focus-within .acct-acts{opacity:1}
+.acct-hint{margin:0;font-size:11.5px;line-height:1.5;color:var(--s-fg2)}
+.acct-hint code{font-family:var(--mono);font-size:11px;background:var(--s-hover);border-radius:2px;padding:0 3px}
+.acct-notice{margin:2px 0 0;padding:4px 7px;border:1px solid var(--s-line);border-left:2px solid var(--s-warn);
+  border-radius:2px;background:var(--s-hover);font-size:11.5px;line-height:1.5;color:var(--s-fg)}
+/* 行尾图标一律同色（次级灰）：哪个是主动作靠排序与 title 说，不靠把某个图标画亮。 */
+/* 危险图标按钮：静止时与其他图标同色，悬停/聚焦时同一块底色，只有图标变红。 */
+.iconbtn.danger:hover,.iconbtn.danger:focus-visible{background:var(--s-hover);color:var(--s-err)}
+.dlg-acct{margin:0 0 6px;font-family:var(--mono);font-size:11.5px;color:var(--s-fg)}
+.src-ro{display:flex;align-items:center;gap:6px;min-height:26px;padding:0 4px 0 8px;border:1px solid var(--s-in-bd);border-radius:2px;background:var(--s-hover)}
+.src-name{flex:1;min-width:0;font-family:var(--mono);font-size:12px;color:var(--s-fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* 登录码 */
+.codebox{display:flex;align-items:center;justify-content:center;height:38px;margin-top:6px;border:1px dashed var(--s-in-bd);
+  border-radius:3px;font-family:var(--mono);font-size:17px;letter-spacing:.14em;color:var(--s-fg)}
+.aux{margin:12px 10px 14px;padding:8px 10px;border:1px dashed var(--paper-line);border-radius:3px;background:transparent}
+.aux-tag{display:inline-block;font-size:10px;color:#7A5C00;background:#FFF8E1;border:1px solid #E6D28A;border-radius:3px;padding:0 5px;margin-bottom:5px}
+
+/* 行内菜单：VS Code 右键菜单的尺寸与配色 */
+.menu{position:absolute;right:8px;top:27px;z-index:30;min-width:142px;max-width:calc(100% - 16px);padding:3px 0;background:var(--s-menu);
+  border:1px solid var(--s-menu-bd);border-radius:4px;box-shadow:var(--s-shadow)}
+.menu.up{top:auto;bottom:27px}
+.menu-item{display:block;width:100%;padding:3px 10px;background:none;border:0;text-align:left;font-size:12.5px;color:var(--s-fg);white-space:nowrap}
+.menu-item:hover,.menu-item:focus-visible{background:var(--s-menu-hover);color:#fff;outline:0}
+.menu-sep{height:1px;margin:3px 0;background:var(--s-menu-bd)}
+
+/* ---------- 状态样本 ---------- */
+.sample{padding:12px 10px 14px;border-bottom:1px dashed var(--paper-line)}
+.sample-tag{display:inline-block;font-size:10.5px;color:#7A5C00;background:#FFF8E1;border:1px solid #E6D28A;border-radius:3px;padding:0 5px;margin:0 12px 6px}
+.sample-inner{border:1px solid var(--s-line);border-radius:3px;background:var(--s-bg)}
+.state{padding:26px 16px;text-align:center;color:var(--s-fg2);font-size:12.5px}
+.state .lead{color:var(--s-fg);font-size:13px;margin-bottom:3px}
+.state .acts{display:flex;gap:6px;justify-content:center;margin-top:10px;flex-wrap:wrap}
+.spin{width:12px;height:12px;border:2px solid var(--s-line);border-top-color:var(--s-focus);border-radius:50%;display:inline-block;animation:spin .9s linear infinite;vertical-align:-1px;margin-right:6px}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ---------- 表单：设置页里的一组 field ---------- */
+.field{display:flex;flex-direction:column;gap:3px;padding:9px 12px 11px;border-bottom:1px solid var(--s-hair)}
+.flabel{font-size:12px;font-weight:600;color:var(--s-fg)}
+.fhint{margin:0;font-size:11.5px;line-height:1.5;color:var(--s-fg2)}
+.ferr{margin:0;font-size:11.5px;color:var(--s-err)}
+.input{width:100%;height:26px;padding:0 6px;background:var(--s-in-bg);color:var(--s-in-fg);
+  border:1px solid var(--s-in-bd);border-radius:2px;font-size:12.5px;min-width:0}
+.input.mono{font-family:var(--mono);font-size:12px}
+.input:focus{outline:1px solid var(--s-focus);outline-offset:-1px;border-color:var(--s-focus)}
+.input[aria-invalid="true"]{border-color:var(--s-err)}
+textarea.input{height:60px;padding:4px 6px;line-height:1.5;resize:vertical}
+.sel{position:relative;display:flex;align-items:center}
+.sel select{appearance:none;-webkit-appearance:none}
+.sel .ic{position:absolute;right:6px;width:13px;height:13px;color:var(--s-fg2);pointer-events:none}
+.two{display:flex;gap:6px}
+.two>*{flex:1;min-width:0}
+.check{display:flex;align-items:flex-start;gap:6px;font-size:12.5px;color:var(--s-fg);cursor:pointer}
+.check input{accent-color:var(--s-btn);margin:2px 0 0;flex:none}
+.check .h{display:block;font-size:11.5px;color:var(--s-fg2);line-height:1.5}
+.capgrid{display:flex;flex-wrap:wrap;gap:4px 14px}
+.ro{display:flex;align-items:center;gap:6px;height:26px;padding:0 6px;background:var(--s-hover);border:1px solid var(--s-in-bd);
+  border-radius:2px;font-family:var(--mono);font-size:12px;color:var(--s-fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.disclosure{display:flex;align-items:center;gap:6px;width:100%;padding:8px 12px;background:none;border:0;border-bottom:1px solid var(--s-hair);
+  text-align:left;font-size:12.5px;color:var(--s-fg)}
+.disclosure:hover{background:var(--s-hover)}
+.disclosure .ic{width:13px;height:13px;color:var(--s-fg2);transition:transform .12s}
+.disclosure[aria-expanded="true"] .ic{transform:rotate(90deg)}
+.disclosure .grow{flex:1}
+.disclosure .cnt{font-size:11px;color:var(--s-fg2)}
+.page-foot{flex:none;display:flex;gap:6px;justify-content:flex-end;padding:8px 10px;border-top:1px solid var(--s-line);background:var(--s-bg)}
+
+/* ---------- 宽屏：左分类树 + 右设置行 ---------- */
+.wide{flex:1;min-height:0;display:flex}
+.rail{width:186px;flex:none;background:var(--s-rail);border-right:1px solid var(--s-line);padding:6px 0;overflow-y:auto}
+.rail-h{padding:5px 12px 4px;font-size:11.5px;font-weight:600;color:var(--s-fg2)}
+.rail-item{display:flex;align-items:center;gap:6px;width:100%;height:22px;padding:0 12px;background:none;border:0;text-align:left;
+  font-size:13px;color:var(--s-fg);white-space:nowrap;overflow:hidden}
+.rail-item .n{font-size:12px;color:var(--s-fg2);flex:none}
+.rail-item:hover{background:var(--s-hover)}
+.rail-item[aria-current="true"]{background:var(--s-sel)}
+.rail-item.ind{padding-left:24px}
+.wide-main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--s-bg)}
+.wide-head{flex:none;padding:8px 12px 0}
+.wide-head .search{margin:0}
+.wide-body{flex:1;min-height:0;overflow-y:auto}
+.wrow{padding:8px 14px 10px}
+.wrow+.wrow{border-top:1px solid var(--s-hair)}
+
+/* ---------- 原生设置页（说明用，不是提案） ---------- */
+.nat{flex:1;min-height:0;display:flex}
+.nat-rail{width:206px;flex:none;background:var(--s-rail);border-right:1px solid var(--s-line);padding:8px 0;font-size:12.5px;overflow-y:auto}
+.nat-rail .it{display:flex;align-items:center;gap:5px;padding:2px 12px;color:var(--s-fg2);white-space:nowrap}
+.nat-rail .it.on{background:var(--s-sel);color:var(--s-fg);box-shadow:inset 0 0 0 1px var(--s-focus)}
+.nat-rail .it .ic{width:12px;height:12px}
+.nat-rail .it.ind{padding-left:30px}
+.nat-main{flex:1;min-width:0;display:flex;flex-direction:column}
+.tabs{display:flex;gap:0;padding:8px 12px 0;flex:none}
+.tab{height:24px;padding:0 12px;background:none;border:0;border-radius:3px;font-size:12.5px;color:var(--s-fg2)}
+.tab[aria-selected="true"]{background:var(--s-sel);color:var(--s-fg);font-weight:600}
+.nat-row{padding:10px 12px 12px}
+.nat-row.mod{box-shadow:inset 2px 0 0 #0078D4;padding-left:14px}
+.nat-row h4{margin:0 0 2px;font-size:13px;font-weight:600;color:var(--s-fg)}
+.nat-row p{margin:0 0 5px;font-size:12px;color:var(--s-fg2);line-height:1.5}
+.nat-row .ctrl{max-width:340px}
+.callout{margin:12px 12px 16px;padding:9px 11px;border:1px solid var(--s-line);border-left:3px solid var(--s-warn);
+  background:var(--s-hover);border-radius:2px;font-size:12px;line-height:1.65;color:var(--s-fg)}
+.callout b{color:var(--s-fg)}
+.callout .lbl{display:block;font-size:10.5px;color:#7A5C00;background:#FFF8E1;border:1px solid #E6D28A;border-radius:3px;padding:0 5px;width:max-content;margin-bottom:6px}
+
+/* ---------- 对话（入口场景） ---------- */
+.chat{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--s-bg);color:var(--s-fg)}
+.chat-h{height:30px;flex:none;display:flex;align-items:center;gap:4px;padding:0 6px 0 10px;border-bottom:1px solid var(--s-line)}
+.chat-h .t{font-size:12px;font-weight:600}
+.chat-h .grow{flex:1}
+.chat-b{flex:1;min-height:0;padding:10px;display:flex;flex-direction:column;gap:8px;overflow:hidden}
+.bub{border:1px solid var(--s-line);border-radius:4px;padding:6px 8px;font-size:12px;line-height:1.65;color:var(--s-fg);max-width:100%}
+.bub.me{background:var(--s-hover)}
+.chat-f{flex:none;padding:6px 8px 8px}
+.composer{position:relative;border:1px solid var(--s-in-bd);border-radius:4px;background:var(--s-in-bg);padding:6px}
+.composer .ph{font-size:12px;color:var(--s-fg2);padding:2px 2px 10px}
+.composer .row{display:flex;align-items:center;gap:5px}
+.composer .grow{flex:1}
+.chip{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 6px;border:1px solid var(--s-in-bd);border-radius:3px;
+  background:transparent;color:var(--s-fg);font-size:11.5px;max-width:100%;min-width:0}
+.chip .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip:hover{background:var(--s-hover)}
+.chip[aria-expanded="true"]{background:var(--s-sel)}
+.chip .ic{width:12px;height:12px;color:var(--s-fg2)}
+.send{width:24px;height:24px;display:flex;align-items:center;justify-content:center;border:0;border-radius:3px;background:var(--s-btn);color:#fff}
+.send .ic{width:13px;height:13px}
+/* 模型菜单 = quick pick */
+.pick{position:relative;min-width:0;display:flex}
+.pick-menu{position:absolute;left:6px;right:6px;bottom:34px;z-index:40;padding:3px 0;background:var(--s-menu);
+  border:1px solid var(--s-menu-bd);border-radius:4px;box-shadow:var(--s-shadow)}
+.pick-item{display:flex;width:100%;align-items:center;gap:6px;padding:3px 10px;background:none;border:0;text-align:left;font-size:12.5px;color:var(--s-fg)}
+.pick-item:hover,.pick-item:focus-visible{background:var(--s-menu-hover);color:#fff;outline:0}
+.pick-item .n{font-family:var(--mono);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.pick-item .grow{flex:1}
+.pick-item .tick{font-size:11px;color:inherit;opacity:.9}
+
+/* ---------- 对话框 ---------- */
+.scrim{position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.36)}
+.dlg{width:100%;max-width:300px;background:var(--s-menu);border:1px solid var(--s-menu-bd);border-radius:5px;box-shadow:var(--s-shadow);padding:12px}
+.dlg h3{margin:0 0 6px;font-size:13px;font-weight:600;color:var(--s-fg)}
+.dlg p{margin:0;font-size:12px;line-height:1.6;color:var(--s-fg2)}
+.dlg .pins{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0 0}
+.dlg .acts{display:flex;flex-direction:column;gap:6px;margin-top:12px}
+.dlg .acts .btn{justify-content:center;height:28px}
+.dlg .btn-danger{background:#A1260D;border-color:#A1260D;color:#fff}
+.vsc.light .dlg .btn-danger{background:#A1260D}
+.dlg .btn-danger:hover{background:#8A1F0B;border-color:#8A1F0B}
+
+/* ---------- 稿纸下方的口径 ---------- */
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(258px,1fr));gap:12px;margin:18px 0 0}
+.note{border:1px solid var(--paper-line);background:#fff;border-radius:6px;padding:12px 14px}
+.note h2{margin:0 0 5px;font-size:13px;font-weight:650;color:#1F2328}
+.note p{margin:0;font-size:12.5px;line-height:1.65;color:#4A5160}
+.note code{font-family:var(--mono);font-size:11.5px;background:#EEF0F3;border-radius:3px;padding:0 4px;color:#2C313A}
+.note ul{margin:4px 0 0;padding-left:17px;font-size:12.5px;line-height:1.65;color:#4A5160}
+</style>
+</head>
+<body>
+<main class="frame">
+  <h1>VS Code 插件的模型管理，窄屏重排<span class="pbadge">待你确认</span></h1>
+  <p class="sub">
+    五列宽表塞进 380px 侧栏会被切掉。本稿改成<b>设置编辑器的版式</b>：一行一个模型，不横向滚动；宽屏（编辑器页签）加左侧分类树。令牌对 <code>--vscode-*</code>。
+  </p>
+
+  <div class="toolbar" id="scenes" role="group" aria-label="原型场景"><span class="tlabel">场景</span></div>
+  <div class="toolbar" role="group" aria-label="视图">
+    <span class="tlabel">主题</span>
+    <button type="button" data-theme="dark" aria-pressed="true">Dark+（默认）</button>
+    <button type="button" data-theme="light" aria-pressed="false">Light+</button>
+    <span class="sep"></span>
+    <label class="wslider">侧栏宽度
+      <input type="range" id="wrange" min="340" max="440" step="20" value="380" aria-label="侧栏宽度">
+      <b id="wlabel">380px</b>
+    </label>
+    <span class="sep"></span>
+    <button type="button" id="reset">重置</button>
+  </div>
+
+  <div class="stage-wrap"><div class="stage"><div class="vsc" id="vsc"></div></div></div>
+  <p class="caption" id="cap"></p>
+
+  <section class="notes" aria-label="设计口径">
+    <div class="note">
+      <h2>版式照原生设置，UI 装不进去</h2>
+      <p>原生设置编辑器只渲染 <code>contributes.configuration</code> 的 9 个固定字段，不往里加假设置。模型页是 webview 里按同一版式画的，入口是模型菜单与命令面板 <code>Forebrain：管理模型</code>。</p>
+    </div>
+    <div class="note">
+      <h2>删除与退出</h2>
+      <p>被引用的模型点删除直接给「不能删除」并列出引用者，web、插件、终端同一规矩。退出登录只动那一家，确认框点名账号。</p>
+    </div>
+    <div class="note">
+      <h2>刷新留着</h2>
+      <p>模型在 app-server 里，web、TUI、别的机器都会改它。</p>
+    </div>
+  </section>
+</main>
+
+<script>
+'use strict';
+/* ============================ 图标（VS Code codicon 轮廓） ============================ */
+const I={
+  back:'<path d="m15 18-6-6 6-6"/>',
+  chevR:'<path d="m9 18 6-6-6-6"/>',
+  chevD:'<path d="m6 9 6 6 6-6"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+  plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
+  dots:'<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
+  refresh:'<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/>',
+  x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  tab:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>',
+  user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  key:'<circle cx="8" cy="12" r="4"/><path d="M12 12h9"/><path d="M17 12v4"/><path d="M20 12v3"/>',
+  login:'<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="m10 17 5-5-5-5"/><path d="M15 12H3"/>',
+  logout:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+  swap:'<path d="M16 3h5v5"/><path d="M21 3l-7 7"/><path d="M8 21H3v-5"/><path d="M3 21l7-7"/><path d="M21 16v5h-5"/><path d="M3 8V3h5"/>',
+  check:'<path d="M20 6 9 17l-5-5"/>',
+  send:'<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  fb:'<rect x="3" y="3" width="18" height="18" rx="4"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
+  chat:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  files:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+  gear:'<circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 4.6 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.5-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 11.8 4a2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 19.4 11a2 2 0 1 1 0 4z"/>'
+};
+const ic=(n,cls)=>`<svg class="ic ${cls||''}" viewBox="0 0 24 24" aria-hidden="true">${I[n]||''}</svg>`;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ============================ 数据（形状照真实行：来源截图） ============================ */
+const MODELS0=[
+  {id:'m1',name:'gpt-5.1-codex',prov:'OpenCode',src:'opencode',proto:'/chat/completions',addr:'https://opencode.ai/inference/go',cred:'account',def:true,pins:[]},
+  {id:'m2',name:'claude-sonnet-4-6',prov:'OpenCode',src:'opencode',proto:'/v1/messages',addr:'https://opencode.ai/inference/go',cred:'account',pins:['子代理 researcher']},
+  {id:'m3',name:'gpt-5.1',prov:'OpenCode',src:'opencode',proto:'/chat/completions',addr:'https://opencode.ai/inference/go',cred:'account',pins:[]},
+  {id:'m9',name:'gpt-5.5',prov:'ChatGPT',src:'chatgpt',proto:'原生协议',addr:'https://chatgpt.com/backend-api/codex',cred:'account',pins:[]},
+  {id:'m4',name:'claude-opus-4-6',prov:'OpenCode',src:'opencode',proto:'/v1/messages',addr:'https://opencode.ai/inference/go',cred:'account',pins:[]},
+  {id:'m5',name:'glm-4.6',prov:'智谱',proto:'/chat/completions',addr:'https://open.bigmodel.cn/api/coding/paas/v4',cred:'key',last4:'EIqw',pins:['计划评审','目标评估']},
+  {id:'m6',name:'glm-4.1-flash',prov:'智谱',proto:'/chat/completions',addr:'https://open.bigmodel.cn/api/coding/paas/v4',cred:'key',last4:'EIqw',pins:[]},
+  {id:'m7',name:'kimi-k2-turbo',prov:'Moonshot',proto:'自定义协议',verbatim:true,addr:'https://api.moonshot.cn/v1/chat',cred:'key',last4:'9f3d',pins:[]},
+  {id:'m8',name:'deepseek-v4-flash',prov:'DeepSeek',proto:'/chat/completions',addr:'https://api.deepseek.com/v1',cred:'key',last4:'',pins:[]}
+];
+/* 订阅按服务商各一行：状态、账号、凭据共不共用、能不能退出，都是这一家自己的。
+   env 表示这份登录由环境变量提供，界面不给退出按钮（web 同一套判定）。 */
+const SUBS0=[
+  {id:'opencode',name:'OpenCode',state:'usable',acct:'wubinwill@gmail.com',detail:'Pro',shared:'',flow:'device',env:false},
+  {id:'chatgpt',name:'ChatGPT',state:'usable',acct:'wubinwill@gmail.com',detail:'Plus',shared:'~/.codex/auth.json',flow:'paste',env:false},
+  {id:'qodercn',name:'Qoder CN',state:'dead',acct:'li@example.test',detail:'',shared:'',flow:'device',env:false},
+  {id:'volcengine',name:'火山方舟',state:'missing',acct:'',detail:'',shared:'',flow:'device',env:false},
+  {id:'opencode-go',name:'OpenCode Go',state:'env',acct:'OPENCODE_API_KEY',detail:'',shared:'',flow:'device',env:true}
+];
+const PROVIDERS=['OpenAI','Anthropic','OpenCode','Google','Moonshot','智谱','DeepSeek','自定义'];
+const PROTOS=['/chat/completions','/v1/messages','/v1/responses','自定义协议'];
+
+const SCEN=[
+  {id:'entry',t:'入口：模型菜单'},
+  {id:'list',t:'窄屏：模型列表'},
+  {id:'menu',t:'窄屏：行操作'},
+  {id:'add',t:'窄屏：添加模型'},
+  {id:'advanced',t:'窄屏：高级配置'},
+  {id:'subscribe',t:'窄屏：订阅账号'},
+  {id:'login',t:'窄屏：按服务商登录'},
+  {id:'states',t:'窄屏：加载 / 空 / 出错'},
+  {id:'wide',t:'宽屏：编辑器页签'},
+  {id:'native',t:'原生设置里能放什么'}
+];
+const CAPS={
+  entry:'模型菜单底部只留「管理模型」。',
+  list:'一行一个模型；点行编辑，⋯ 出菜单。',
+  menu:'设为默认、编辑、删除。被引用的行点删除直接拒绝。',
+  add:'标签在上，控件在下；高级配置收起。',
+  advanced:'「已改 N 项」在收起时也可见。',
+  subscribe:'行尾图标：登录着的行悬停才露，失效与未登录的行常显。',
+  login:'只处理点开的那一家。',
+  states:'加载 / 空 / 出错，真实产品一次只出现一种。',
+  wide:'同一批行，加左侧分类树。',
+  native:'只有那 9 项，不加任何东西。'
+};
+
+/* ============================ 状态 ============================ */
+let S={
+  scenario:'list', theme:'dark', width:380, q:'',
+  models:JSON.parse(JSON.stringify(MODELS0)), subs:JSON.parse(JSON.stringify(SUBS0)),
+  menuId:null, dialog:null, form:null, formErr:{}, adv:false,
+  loading:false, failed:false, empty:false, login:null, inTab:false,
+  chip:{open:false, id:'m1'}
+};
+const clone=o=>JSON.parse(JSON.stringify(o));
+const newForm=()=>({mode:'add',id:null,prov:'OpenAI',addr:'https://api.openai.com/v1',proto:'/chat/completions',key:'',name:'',catalog:'',account:false,src:null});
+const formFrom=m=>({mode:'edit',id:m.id,prov:m.prov,addr:m.addr,proto:m.proto,key:'',name:m.name,catalog:'',account:m.cred==='account',src:m.src||null});
+
+function ordered(){
+  const i=S.models.findIndex(m=>m.def);
+  if(i<=0)return S.models.slice();
+  const a=S.models.slice(); const [d]=a.splice(i,1); return [d,...a];
+}
+function visible(){
+  const q=S.q.trim().toLowerCase();
+  const list=ordered();
+  if(!q)return list;
+  return list.filter(m=>[m.name,m.prov,m.addr,accountOf(m),m.proto].join(' ').toLowerCase().includes(q));
+}
+
+/* ============================ 设置行 ============================ */
+const subOf=id=>S.subs.find(x=>x.id===id);
+/** 这一家现在还登录着吗：usable 与 env 都算，dead / missing 不算。 */
+const subLive=s=>!!s&&(s.state==='usable'||s.state==='env');
+/** 登录着的账号名：模型行的「账号登录」只写这一家的账号，退出后立刻不写。 */
+const accountOf=m=>{const s=subOf(m.src);return subLive(s)?(s.acct||''):'';};
+function keyLine(m){
+  if(m.cred==='account'){
+    const s=subOf(m.src), name=accountOf(m);
+    return name?`<span class="mrow-cred"><span class="mono">${esc(name)}</span></span>`
+                :`<span class="mrow-cred"><span class="tag tag-warn">未登录</span></span>`;
+  }
+  if(m.last4) return `<span class="mrow-cred">Key <span class="mono">${'•'.repeat(12)}${esc(m.last4)}</span></span>`;
+  return `<span class="mrow-cred"><span class="tag tag-warn">未设置 Key</span></span>`;
+}
+function rowHtml(m,idx,last){
+  const tags=[];
+  if(m.def)tags.push('<span class="tag tag-def">默认</span>');
+  if(m.pins&&m.pins.length)tags.push(`<span class="tag" title="${esc(m.pins.join('、'))}">被引用</span>`);
+  const proto=m.verbatim?'自定义协议':m.proto;
+  const open=S.menuId===m.id;
+  const up=idx>=last-1;
+  const menu=open?`<div class="menu${up?' up':''}" role="menu" aria-label="${esc(m.name)} 的操作">
+      ${m.def?'':`<button class="menu-item" role="menuitem" data-act="setdefault" data-id="${m.id}">设为默认</button>`}
+      <button class="menu-item" role="menuitem" data-act="edit" data-id="${m.id}">编辑</button>
+      <div class="menu-sep"></div>
+      <button class="menu-item" role="menuitem" data-act="del" data-id="${m.id}">删除</button>
+    </div>`:'';
+  return `<div class="mrow">
+    <button class="mrow-main" data-act="edit" data-id="${m.id}">
+      <span class="mrow-t"><span class="mrow-name">${esc(m.name)}</span>${tags.join('')}</span>
+      <span class="mrow-sub">${esc(m.prov)} <span class="pth">${esc(proto)}</span></span>
+      <span class="mrow-addr" title="${esc(m.addr)}">${esc(m.addr)}</span>
+      ${keyLine(m)}
+    </button>
+    <button class="mrow-more" data-act="menu" data-id="${m.id}" aria-haspopup="menu" aria-expanded="${open}" aria-label="${esc(m.name)} 的更多操作">${ic('dots')}</button>
+    ${menu}
+  </div>`;
+}
+
+/* ============================ 页：列表 ============================ */
+function searchHtml(){
+  return `<div class="search">
+    ${ic('search')}
+    <input id="msrch" type="search" value="${esc(S.q)}" placeholder="搜索模型、服务商或地址" aria-label="搜索模型、服务商或地址">
+    ${S.q?`<button class="clr" data-act="clr" aria-label="清空搜索">${ic('x')}</button>`:''}
+  </div>`;
+}
+function listPage(){
+  const rows=visible();
+  let body;
+  if(S.loading){
+    body=`<div class="state"><span class="spin"></span>正在读取模型</div>`;
+  }else if(S.failed){
+    body=`<div class="state"><div class="lead">读取失败</div><div class="acts"><button class="btn" data-act="refresh">重试</button></div></div>`;
+  }else if(!rows.length&&!S.q){
+    body=`<div class="state"><div class="lead">还没有模型</div><div class="acts">
+      <button class="btn btn-primary" data-act="add">${ic('plus')}添加模型</button>
+      <button class="btn" data-act="subscribe">订阅登录</button></div></div>`;
+  }else if(!rows.length){
+    body=`<div class="state">没有匹配「${esc(S.q)}」的模型。<div class="acts"><button class="btn" data-act="clr">清空搜索</button></div></div>`;
+  }else{
+    body=`<div id="mlist">${rows.map((m,i)=>rowHtml(m,i,rows.length)).join('')}</div>`;
+  }
+  return `<div class="page">
+    <div class="page-head">
+      <button class="iconbtn" data-act="back" aria-label="返回对话">${ic('back')}</button>
+      <span class="page-title">模型管理</span>
+      <span class="grow"></span>
+      <button class="iconbtn" data-act="opentab" aria-label="在编辑器页签打开" title="在编辑器页签打开">${ic('tab')}</button>
+    </div>
+    ${searchHtml()}
+    <div class="page-actions">
+      <button class="btn btn-primary" data-act="add">${ic('plus')}添加模型</button>
+      <button class="btn" data-act="subscribe">${ic('login')}订阅登录</button>
+      <span class="grow" style="flex:1"></span>
+      <button class="iconbtn" data-act="refresh" aria-label="刷新" title="刷新">${ic('refresh')}</button>
+    </div>
+    <div class="page-body">
+      <div class="group"><span class="gname">模型</span><span class="gcount">（${S.q?rows.length+' / '+S.models.length:S.models.length}）</span></div>
+      ${body}
+    </div>
+    ${dialogHtml()}
+  </div>`;
+}
+
+/* ============================ 页：表单 ============================ */
+function field(label,hint,ctrl,err,id){
+  const head=id?`<label class="flabel" for="${id}">${label}</label>`:`<span class="flabel">${label}</span>`;
+  return `<div class="field">
+    ${head}
+    ${ctrl}
+    ${err?`<p class="ferr" id="${id}-err">${esc(err)}</p>`:''}
+    ${hint?`<p class="fhint">${hint}</p>`:''}
+  </div>`;
+}
+/** 表单里的账号来源卡：这一行的账号来自哪一家，动作也只对那一家——与订阅账号页的行同形：
+ *  账号在左，两个灰图标在右（重新登录 / 退出），退出悬停才变红。 */
+function acctSourceField(f){
+  const sub=subOf(f.src);
+  const live=subLive(sub);
+  const acts=[];
+  if(!sub||sub.env){/* 环境变量提供的登录没有动作 */}
+  else{
+    acts.push(`<button class="iconbtn" data-act="login" data-id="${sub.id}" aria-label="重新登录" title="重新登录">${ic('refresh')}</button>`);
+    if(live)acts.push(`<button class="iconbtn danger" data-act="logout" data-id="${sub.id}" aria-label="退出登录" title="退出登录">${ic('logout')}</button>`);
+  }
+  const name=sub?(sub.env?`${esc(sub.acct)}（环境变量提供）`:(live?`${esc(sub.acct||'')}${sub.detail?'（'+esc(sub.detail)+'）':''}`:'未登录')):'';
+  return `<div class="field src">
+    <span class="flabel">API Key</span>
+    <div class="src-ro"><span class="src-name">${name}</span>${acts.join('')}</div>
+  </div>`;
+}
+function formPage(){
+  const f=S.form||newForm();
+  const e=S.formErr||{};
+  const advChanges=2;
+  const cap=(name,label,on)=>`<label class="check"><input type="checkbox" ${on?'checked':''} data-act="cap" data-cap="${name}">${label}</label>`;
+  return `<div class="page">
+    <div class="page-head">
+      <button class="iconbtn" data-act="back" aria-label="返回模型列表">${ic('back')}</button>
+      <span class="page-title">${f.mode==='add'?'添加模型':'编辑模型'}</span>
+      <span class="grow"></span>
+      <button class="iconbtn" data-act="opentab" aria-label="在编辑器页签打开" title="在编辑器页签打开">${ic('tab')}</button>
+    </div>
+    <div class="page-body">
+      ${field('服务商',null,
+        `<div class="sel"><select class="input" id="f-prov" data-f="prov">${PROVIDERS.map(p=>`<option ${p===f.prov?'selected':''}>${esc(p)}</option>`).join('')}</select>${ic('chevD')}</div>`,null,'f-prov')}
+      ${field('模型名称',null,
+        `<input class="input mono" id="f-name" data-f="name" value="${esc(f.name)}" placeholder="例如 gpt-5.1-codex" ${e.name?'aria-invalid="true" aria-describedby="f-name-err"':''}>`,e.name,'f-name')}
+      ${field('接口地址',null,
+        `<input class="input mono" id="f-addr" data-f="addr" value="${esc(f.addr)}" ${e.addr?'aria-invalid="true" aria-describedby="f-addr-err"':''}>`,e.addr,'f-addr')}
+      ${field('接口协议',null,
+        `<div class="sel"><select class="input" id="f-proto" data-f="proto">${PROTOS.map(p=>`<option ${p===f.proto?'selected':''}>${esc(p)}</option>`).join('')}</select>${ic('chevD')}</div>`,null,'f-proto')}
+      ${f.account
+        ? acctSourceField(f)
+        : field('API Key',null,
+            `<div class="two"><input class="input mono" id="f-key" data-f="key" type="password" value="${esc(f.key)}" placeholder="sk-…">
+             <button class="btn" data-act="test">测试连接</button></div>`,e.key,'f-key')}
+      <button class="disclosure" data-act="adv" aria-expanded="${S.adv}">${ic('chevR')}<span>高级配置</span><span class="grow"></span><span class="cnt">已改 ${advChanges} 项</span></button>
+      <div ${S.adv?'':'hidden'}>
+        <div class="field">
+          <span class="flabel">支持的输入</span>
+          <div class="capgrid">
+            ${cap('image','图片',true)}${cap('pdf','PDF',false)}${cap('video','视频',false)}${cap('audio','音频',false)}
+          </div>
+        </div>
+        <div class="field">
+          <label class="check"><input type="checkbox" checked data-act="cap" data-cap="reason"><span>思考模式</span></label>
+          <div class="sel" style="margin-top:6px"><select class="input"><option>medium</option><option>low</option><option>high</option></select>${ic('chevD')}</div>
+        </div>
+        ${field('上下文窗口 / 最大输出',null,
+          `<div class="two"><input class="input mono" id="f-win" value="200000"><input class="input mono" value="32000"></div>`,null,null)}
+        <div class="field">
+          <label class="check"><input type="checkbox" checked data-act="cap" data-cap="sub"><span>主代理可用它派子代理</span></label>
+        </div>
+        ${field('请求参数',null,
+          `<textarea class="input mono" spellcheck="false">{"reasoning":{"effort":"medium"}}</textarea>`,null,'f-params')}
+      </div>
+    </div>
+    <div class="page-foot">
+      <button class="btn" data-act="back">取消</button>
+      <button class="btn btn-primary" data-act="save">保存</button>
+    </div>
+    ${dialogHtml()}
+  </div>`;
+}
+
+/* ============================ 页：订阅账号（一家一行） ============================ */
+const SUB_TAG={usable:['已登录','tag-ok'],dead:['登录已失效','tag-warn'],missing:['未登录','tag-plain'],env:['已登录','tag-ok']};
+/** 账号行下面那一句：只说这一行为什么是现在的样子，不说别家的后果。
+ *  登录着、一切正常的行一句话都不说（web 的账号条也只写名字和 detail）。 */
+function acctHint(s){
+  if(s.env)return `由环境变量 <code>${esc(s.acct)}</code> 提供，这里不能退出`;
+  if(s.state==='dead')return '重新登录后恢复';
+  if(s.state==='missing')return '';
+  return '';
+}
+/** 行尾图标：能做的才画。登录着的行两个都在（切号、退出），但只在悬停时露出；
+ *  失效行两个都常显（重新登录、退出），未登录的行只画「登录」；环境变量行不画。 */
+function acctActions(s){
+  if(s.env)return '';
+  if(s.state==='missing')return `<button class="iconbtn login" data-act="login" data-id="${s.id}" aria-label="登录 ${esc(s.name)}" title="登录">${ic('login')}</button>`;
+  if(s.state==='dead')return `<button class="iconbtn login" data-act="login" data-id="${s.id}" aria-label="重新登录 ${esc(s.name)}" title="重新登录">${ic('refresh')}</button>
+    <button class="iconbtn danger" data-act="logout" data-id="${s.id}" aria-label="退出 ${esc(s.name)} 的登录" title="退出登录">${ic('logout')}</button>`;
+  return `<button class="iconbtn" data-act="login" data-id="${s.id}" aria-label="换个账号登录 ${esc(s.name)}" title="换个账号登录">${ic('swap')}</button>
+    <button class="iconbtn danger" data-act="logout" data-id="${s.id}" aria-label="退出 ${esc(s.name)} 的登录" title="退出登录">${ic('logout')}</button>`;
+}
+/** 需要处理的排前面（失效 → 未登录），正常登录的在后；同组按名字。 */
+function acctOrder(a,b){
+  const rank=s=>s.state==='dead'?0:s.state==='missing'?1:2;
+  const d=rank(a)-rank(b);
+  return d||a.name.localeCompare(b.name);
+}
+function acctCards(){
+  return S.subs.slice().sort(acctOrder).map(s=>{
+    const [label,cls]=SUB_TAG[s.state]||['未登录','tag-warn'];
+    const line=s.env?`${esc(s.acct)}（环境变量提供）`
+      :(s.acct?`${esc(s.acct)}${s.detail?'（'+esc(s.detail)+'）':''}`:'没有保存的账号名');
+    const quiet=!(s.state==='dead'||s.state==='missing');
+    return `<div class="acct ${quiet?'acct-quiet':''}">
+      <div class="acct-main">
+        <div class="acct-t"><span class="mrow-name">${esc(s.name)}</span><span class="tag ${cls}">${esc(label)}</span></div>
+        <span class="mrow-sub">${line}</span>
+        ${acctHint(s)?`<span class="acct-hint">${acctHint(s)}</span>`:''}
+        ${s.notice?`<p class="acct-notice" role="status">${esc(s.notice)}</p>`:''}
+      </div>
+      <div class="acct-acts">${acctActions(s)}</div>
+    </div>`;
+  }).join('');
+}
+function subPage(){
+  return `<div class="page">
+    <div class="page-head">
+      <button class="iconbtn" data-act="back" aria-label="返回模型列表">${ic('back')}</button>
+      <span class="page-title">订阅账号</span>
+      <span class="grow"></span>
+      ${S.inTab?'':'<button class="iconbtn" data-act="opentab" aria-label="在编辑器页签打开" title="在编辑器页签打开">'+ic('tab')+'</button>'}
+    </div>
+    <div class="page-body">
+      <div class="group"><span class="gname">账号</span><span class="gcount">（${S.subs.length}）</span></div>
+      ${acctCards()}
+    </div>
+    ${dialogHtml()}
+  </div>`;
+}
+
+/* ============================ 页：登录（只处理点开的那一家） ============================ */
+function loginBody(){
+  const s=subOf(S.login&&S.login.id)||S.subs[0];
+  const id=s.id;
+  return `
+      <div class="group"><span class="gname">第 2 步，共 3 步：登录</span></div>
+      <div class="field">
+        <p class="fhint">在浏览器打开此地址，输入代码确认</p>
+        <div class="ro" style="margin-top:6px">https://${esc(s.id)}.example.com/device</div>
+        <div class="codebox">ABCD-1234</div>
+        <div class="acct-acts" style="margin-top:8px">
+          <button class="btn sm" data-act="open-browser">${ic('tab')}在浏览器中打开</button>
+          <button class="btn sm" data-act="copy-code">复制代码</button>
+        </div>
+      </div>
+      <div class="state"><span class="spin"></span>等待授权</div>
+      <div class="aux"><span class="aux-tag">原型辅助</span>
+        <p class="fhint" style="margin:0 0 6px">真机里授权后自动前进</p>
+        <button class="btn sm" data-act="granted" data-id="${id}">模拟授权完成</button>
+      </div>`;
+}
+function loginPage(){
+  const s=subOf(S.login&&S.login.id)||S.subs[0];
+  if(!s)return subPage();
+  return `<div class="page">
+    <div class="page-head">
+      <button class="iconbtn" data-act="cancel-login" aria-label="返回订阅账号">${ic('back')}</button>
+      <span class="page-title">登录 ${esc(s.name)}</span>
+      <span class="grow"></span>
+    </div>
+    <div class="page-body">
+      ${loginBody()}
+    </div>
+    <div class="page-foot">
+      <button class="btn" data-act="cancel-login">取消</button>
+    </div>
+    ${dialogHtml()}
+  </div>`;
+}
+
+/* ============================ 页：三态样本 ============================ */
+function statesPage(){
+  return `<div class="page">
+    <div class="page-head">
+      <button class="iconbtn" data-act="back" aria-label="返回对话">${ic('back')}</button>
+      <span class="page-title">模型管理</span>
+      <span class="grow"></span>
+    </div>
+    <div class="page-body">
+      <div class="sample"><span class="sample-tag">状态样本 1</span>
+        <div class="sample-inner"><div class="state"><span class="spin"></span>正在读取模型</div></div></div>
+      <div class="sample"><span class="sample-tag">状态样本 2</span>
+        <div class="sample-inner"><div class="state"><div class="lead">还没有模型</div>
+          <div class="acts"><button class="btn btn-primary" data-act="add">${ic('plus')}添加模型</button><button class="btn" data-act="subscribe">订阅登录</button></div></div></div></div>
+      <div class="sample" style="border-bottom:0"><span class="sample-tag">状态样本 3</span>
+        <div class="sample-inner"><div class="state"><div class="lead">读取失败</div>
+          <div class="acts"><button class="btn" data-act="refresh">重试</button></div></div></div></div>
+    </div>
+  </div>`;
+}
+
+/* ============================ 对话框 ============================ */
+function dialogHtml(){
+  if(!S.dialog)return '';
+  if(S.dialog.kind==='logout'){
+    const sub=subOf(S.dialog.id);
+    if(!sub)return '';
+    const shared=sub.shared
+      ? `这份凭据与 Codex CLI 共用（${esc(sub.shared)}），退出会同时让 Codex CLI 退出登录。`
+      : '';
+    return `<div class="scrim"><div class="dlg" role="dialog" aria-modal="true" aria-labelledby="lt">
+      <h3 id="lt">退出登录？</h3>
+      <p class="dlg-acct">${esc(sub.name)}${sub.acct?'（'+esc(sub.acct)+'）':''}</p>
+      <p>将删除本机保存的登录凭据。${shared}已添加的模型会保留，但在重新登录前无法调用。</p>
+      <div class="acts">
+        <button class="btn btn-danger" data-act="confirm-logout" data-id="${sub.id}">退出登录</button>
+        <button class="btn" data-act="close-dlg">取消</button>
+      </div></div></div>`;
+  }
+  const m=S.models.find(x=>x.id===S.dialog.id);
+  if(!m)return '';
+  if(S.dialog.kind==='confirm'){
+    return `<div class="scrim"><div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dt">
+      <h3 id="dt">删除这个模型？</h3>
+      <p>删除后，用过它的会话下一条消息会被拒绝，需要用 /model 重新选。</p>
+      <div class="acts">
+        <button class="btn btn-primary" data-act="confirm-del">删除</button>
+        <button class="btn" data-act="close-dlg">取消</button>
+      </div></div></div>`;
+  }
+  if(S.dialog.kind==='refused'){
+    return `<div class="scrim"><div class="dlg" role="dialog" aria-modal="true" aria-labelledby="rt">
+      <h3 id="rt">不能删除</h3>
+      <p>它仍被下列设置引用，先把这些引用改成别的再删。</p>
+      <div class="pins">${(m.pins||[]).map(p=>`<span class="tag">${esc(p)}</span>`).join('')}</div>
+      <div class="acts"><button class="btn btn-primary" data-act="close-dlg">知道了</button></div></div></div>`;
+  }
+  return '';
+}
+
+/* ============================ 对话（入口场景） ============================ */
+function chatHtml(){
+  const open=S.chip.open;
+  const picks=S.models.slice(0,4);
+  return `<div class="chat">
+    <div class="chat-h"><span class="t">Forebrain</span><span class="grow"></span>
+      <button class="iconbtn" aria-label="新建对话">${ic('plus')}</button>
+      <button class="iconbtn" aria-label="更多">${ic('dots')}</button></div>
+    <div class="chat-b">
+      <div class="bub me">把 plans/422 的模型页按设置面板的版式重排，先出原型。</div>
+      <div class="bub">好。列表改成一行一个模型，地址单行省略，行尾 ⋯ 出菜单。链接、命令都按你现有文案来。</div>
+    </div>
+    <div class="chat-f">
+      <div class="composer">
+        ${open?`<div class="pick-menu" role="menu" aria-label="模型">
+          ${picks.map(m=>`<button class="pick-item" role="menuitem" data-act="pick" data-id="${m.id}">
+            <span class="n">${esc(m.name)}</span><span class="grow"></span>${m.def?`<span class="tick">${ic('check')}</span>`:''}</button>`).join('')}
+          <div class="menu-sep"></div>
+          <button class="pick-item" role="menuitem" data-act="tomanage">${ic('gear')}<span>管理模型</span></button>
+        </div>`:''}
+        <div class="ph">问点什么，@ 加文件，/ 加命令</div>
+        <div class="row">
+          <div class="pick">
+            <button class="chip" data-act="chip" aria-haspopup="menu" aria-expanded="${open}">
+              <span class="n">gpt-5.1-codex</span>${ic('chevD')}</button>
+          </div>
+          <span class="grow"></span>
+          <button class="send" aria-label="发送">${ic('send')}</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ============================ 宽屏页 ============================ */
+function widePage(){
+  const rows=visible();
+  return `<div class="wv">
+    <div class="wide">
+      <nav class="rail" aria-label="设置分类">
+        <div class="rail-h">Forebrain</div>
+        <button class="rail-item" aria-current="true"><span>模型管理</span><span class="grow" style="flex:1"></span></button>
+        <button class="rail-item" data-act="tonative"><span>扩展设置</span><span class="grow" style="flex:1"></span><span class="n">（9）</span></button>
+      </nav>
+      <div class="wide-main">
+        <div class="wide-head">
+          <div class="search">${ic('search')}
+            <input id="msrch" type="search" value="${esc(S.q)}" placeholder="搜索模型、服务商或地址" aria-label="搜索模型、服务商或地址">
+            ${S.q?`<button class="clr" data-act="clr" aria-label="清空搜索">${ic('x')}</button>`:''}
+          </div>
+        </div>
+        <div class="wide-body">
+          <div class="page-actions">
+            <button class="btn btn-primary" data-act="add">${ic('plus')}添加模型</button>
+            <button class="btn" data-act="subscribe">${ic('login')}订阅登录</button>
+            <span style="flex:1"></span>
+            <button class="btn" data-act="refresh">${ic('refresh')}刷新</button>
+          </div>
+          <div class="group"><span class="gname">模型</span><span class="gcount">（${S.q?rows.length+' / '+S.models.length:S.models.length}）</span></div>
+          <div>${rows.map((m,i)=>rowHtml(m,i,rows.length)).join('')}</div>
+        </div>
+        ${dialogHtml()}
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ============================ 原生设置（说明用） ============================ */
+function nativePage(){
+  return `<div class="wv">
+    <div class="nat">
+      <nav class="nat-rail" aria-label="设置分类">
+        <div class="it">常用（1）</div>
+        <div class="it">文本编辑器（2）</div>
+        <div class="it">工作台（1）</div>
+        <div class="it">扩展（9）</div>
+        <div class="it ind on">${ic('chevD')}Forebrain（9）</div>
+      </nav>
+      <div class="nat-main">
+        <div class="wide-head"><div class="search">${ic('search')}<input type="search" value="forebrain" aria-label="搜索设置"></div></div>
+        <div class="tabs"><button class="tab" aria-selected="true">用户</button><button class="tab" aria-selected="false">工作区</button></div>
+        <div class="nat-main" style="flex:1;min-height:0;overflow-y:auto">
+          <div class="nat-row">
+            <h4>Forebrain：审批通知</h4>
+            <p>聊天面板不可见时收到审批，显示 VS Code 通知。</p>
+            <label class="check"><input type="checkbox" checked> 显示通知</label>
+          </div>
+          <div class="nat-row mod">
+            <h4>Forebrain：二进制路径</h4>
+            <p>此窗口使用的 forebrain app-server 二进制路径。留空：在 PATH 中查找 forebrain。</p>
+            <div class="ctrl"><input class="input mono" value="/Users/doudou/workspace/unionj-cloud/forebrain-harness/build/b…"></div>
+          </div>
+          <div class="nat-row">
+            <h4>Forebrain：输入框 Enter 行为</h4>
+            <p>输入框里 Enter 的行为：发送，还是换行。</p>
+            <div class="ctrl sel"><select class="input"><option>发送</option><option>换行（Shift+Enter 发送）</option></select>${ic('chevD')}</div>
+          </div>
+          <div class="callout"><span class="lbl">原型说明</span>
+            <b>这一页只有那 9 项，不加任何东西。</b>模型管理在 webview 里，入口是模型菜单与命令面板。</div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ============================ 外壳 ============================ */
+function sidebarHtml(){
+  if(S.scenario==='entry')return chatHtml();
+  if(S.scenario==='wide'||S.scenario==='native')return chatHtml();
+  if(S.scenario==='subscribe'&&S.inTab)return chatHtml();
+  if(S.scenario==='login'&&S.inTab)return chatHtml();
+  if(S.scenario==='subscribe')return subPage();
+  if(S.scenario==='login')return loginPage();
+  if(S.scenario==='states')return statesPage();
+  if(S.scenario==='add'||S.scenario==='advanced')return formPage();
+  return listPage();
+}
+function editorHtml(){
+  if(S.scenario==='subscribe'&&S.inTab){
+    return `<div class="ed">
+      <div class="ed-tabs"><div class="ed-tab on"><span class="tl">Forebrain 设置</span></div><div class="ed-tab"><span class="tl">forebrain.ts</span></div></div>
+      <div class="wv"><div class="wide">
+        <nav class="rail" aria-label="设置分类">
+          <div class="rail-h">Forebrain</div>
+          <button class="rail-item" aria-current="true" data-act="back"><span>模型管理</span><span class="grow" style="flex:1"></span></button>
+          <button class="rail-item" data-act="tonative"><span>扩展设置</span><span class="grow" style="flex:1"></span><span class="n">（9）</span></button>
+        </nav>
+        <div class="wide-main">
+          <div class="page-head" style="border-bottom:1px solid var(--s-line)">
+            <span class="page-title">订阅账号</span><span class="grow"></span>
+          </div>
+          <div class="page-body" style="overflow-y:auto">
+            <div class="group"><span class="gname">账号</span><span class="gcount">（${S.subs.length}）</span></div>
+            ${acctCards()}
+          </div>
+        </div>
+      </div></div>
+    </div>`;
+  }
+  if(S.scenario==='login'&&S.inTab){
+    return `<div class="ed">
+      <div class="ed-tabs"><div class="ed-tab on"><span class="tl">Forebrain 设置</span></div><div class="ed-tab"><span class="tl">forebrain.ts</span></div></div>
+      <div class="wv"><div class="wide">
+        <nav class="rail" aria-label="设置分类">
+          <div class="rail-h">Forebrain</div>
+          <button class="rail-item" aria-current="true" data-act="cancel-login"><span>模型管理</span><span class="grow" style="flex:1"></span></button>
+          <button class="rail-item" data-act="tonative"><span>扩展设置</span><span class="grow" style="flex:1"></span><span class="n">（9）</span></button>
+        </nav>
+        <div class="wide-main"><div class="page-body" style="overflow-y:auto">
+          <div class="page-head" style="border-bottom:1px solid var(--s-line)">
+            <button class="iconbtn" data-act="cancel-login" aria-label="返回订阅账号">${ic('back')}</button>
+            <span class="page-title">登录 ${esc((subOf(S.login&&S.login.id)||S.subs[0]).name)}</span>
+          </div>
+          ${loginBody()}
+        </div></div>
+      </div></div>
+    </div>`;
+  }
+  if(S.scenario==='wide'){
+    return `<div class="ed">
+      <div class="ed-tabs"><div class="ed-tab on"><span class="tl">Forebrain 设置</span></div><div class="ed-tab"><span class="tl">forebrain.ts</span></div></div>
+      ${widePage()}
+    </div>`;
+  }
+  if(S.scenario==='native'){
+    return `<div class="ed">
+      <div class="ed-tabs"><div class="ed-tab on"><span class="tl">设置</span></div><div class="ed-tab"><span class="tl">forebrain.ts</span></div></div>
+      ${nativePage()}
+    </div>`;
+  }
+  return `<div class="ed">
+    <div class="ed-tabs"><div class="ed-tab on"><span class="tl">forebrain.ts</span></div><div class="ed-tab"><span class="tl">422-vscode-models-settings.md</span></div></div>
+    <div class="ed-code">
+      <div class="ln"><b>40</b><code><span class="k">func</span> (r *Runner) Models(ctx context.Context) ([]Row, error) {</code></div>
+      <div class="ln"><b>41</b><code>  rows, err := r.store.LLMModels(ctx, r.install.ID)</code></div>
+      <div class="ln"><b>42</b><code>  <span class="k">if</span> err != <span class="k">nil</span> {</code></div>
+      <div class="ln"><b>43</b><code>    <span class="k">return</span> <span class="k">nil</span>, fmt.Errorf(<span class="s">"models: %w"</span>, err)</code></div>
+      <div class="ln"><b>44</b><code>  }</code></div>
+      <div class="ln"><b>45</b><code>  <span class="c">// 面板走同一套 RPC，列表与表单不另起一套数据。</span></code></div>
+      <div class="ln"><b>46</b><code>  <span class="k">return</span> rows, <span class="k">nil</span></code></div>
+      <div class="ln"><b>47</b><code>}</code></div>
+      <div class="ln"><b>48</b><code></code></div>
+      <div class="ln"><b>49</b><code><span class="c">// 搜索在客户端过滤：模型通常十几个，分页留给会话列表。</span></code></div>
+      <div class="ln"><b>50</b><code><span class="k">func</span> match(row Row, q string) bool {</code></div>
+      <div class="ln"><b>51</b><code>  <span class="k">return</span> strings.Contains(strings.ToLower(row.Name), q)</code></div>
+      <div class="ln"><b>52</b><code>}</code></div>
+    </div>
+  </div>`;
+}
+function render(){
+  const w=(S.scenario==='wide'||S.scenario==='native')?300:S.width;
+  const vsc=document.getElementById('vsc');
+  vsc.className='vsc '+S.theme;
+  vsc.innerHTML=`
+    <div class="vsc-tb">
+      <span class="lights"><i></i><i></i><i></i></span>
+      <span class="cc"><span>${S.scenario==='native'?'设置':'forebrain-harness'}</span></span>
+      <span style="width:34px"></span>
+    </div>
+    <div class="vsc-body">
+      <div class="ab">
+        <div class="i fb">${ic('fb')}</div>
+        <div class="i on">${ic('chat')}</div>
+        <div class="i">${ic('files')}</div>
+        <div class="i">${ic('search')}</div>
+        <div class="grow"></div>
+        <div class="i">${ic('user')}</div>
+        <div class="i">${ic('gear')}</div>
+      </div>
+      <div class="side" style="width:${w}px">${sidebarHtml()}</div>
+      ${editorHtml()}
+    </div>
+    <div class="vsc-status"><span>${S.scenario==='list'?S.models.length+' 个模型':''}</span><span class="grow"></span><span>forebrain-harness</span><span>UTF-8</span><span>Go</span></div>`;
+  document.getElementById('cap').innerHTML=CAPS[S.scenario]||'';
+  // 搜索框保持焦点与光标位置：输入时不跳走
+  if(S.focusSearch){
+    const inp=document.getElementById('msrch');
+    if(inp){inp.focus();inp.setSelectionRange(inp.value.length,inp.value.length);}
+    S.focusSearch=false;
+  }
+  if(S.focusDlg){
+    const b=document.querySelector('.dlg .btn-primary, .dlg .btn-danger');
+    if(b)b.focus();
+    S.focusDlg=false;
+  }
+  if(S.focusMenu){
+    const b=document.querySelector('.menu-item');
+    if(b)b.focus();
+    S.focusMenu=false;
+  }
+}
+
+/* ============================ 交互 ============================ */
+function setScenario(id,keepFocus){
+  S.scenario=id; S.menuId=null; S.dialog=null; S.formErr={}; S.inTab=(id==='wide'||id==='native');
+  S.chip.open=(id==='entry');
+  if(id!=='login')S.login=null;
+  if(id==='menu'){const m=ordered().find(x=>!x.def);S.menuId=m?m.id:null;}
+  if(id==='add'){S.form=newForm();S.adv=false;}
+  else if(id==='advanced'){S.form=newForm();S.adv=true;}
+  else {S.form=null;S.adv=false;}
+  syncScenes(); render(); if(!keepFocus)document.querySelector('.vsc').scrollIntoView({block:'nearest'});
+}
+function save(){
+  const f=S.form; const e={};
+  if(!f.name.trim())e.name='写上模型名称，请求里的 model 就是它。';
+  if(!f.addr.trim())e.addr='写接口地址，例如 https://api.openai.com/v1。';
+  S.formErr=e;
+  if(Object.keys(e).length){ render(); const el=document.getElementById(e.name?'f-name':'f-addr'); if(el)el.focus(); return; }
+  if(f.mode==='edit'){
+    const m=S.models.find(x=>x.id===f.id);
+    Object.assign(m,{name:f.name.trim(),prov:f.prov,addr:f.addr.trim(),proto:f.proto,verbatim:f.proto==='自定义协议'});
+  }else{
+    S.models.push({id:'m'+Date.now(),name:f.name.trim(),prov:f.prov,addr:f.addr.trim(),proto:f.proto,
+      verbatim:f.proto==='自定义协议',cred:'key',last4:(f.key||'').slice(-4),pins:[]});
+  }
+  S.form=null; S.scenario='list'; syncScenes(); render();
+}
+document.addEventListener('click',ev=>{
+  const t=ev.target.closest('[data-act]');
+  if(!t)return;
+  const act=t.dataset.act, id=t.dataset.id;
+  if(act==='back'){
+    // 页签里进的订阅账号页回页签；登录页回它来的那页（页签里的账号页仍是页签里的）。
+    const from=S.scenario;
+    S.dialog=null;S.menuId=null;S.form=null;
+    if(from==='login'){S.login=null;S.scenario='subscribe';}
+    else if(S.inTab){S.scenario='wide';}
+    else{S.scenario='list';S.inTab=false;}
+    syncScenes();render();return;
+  }
+  if(act==='add'){S.scenario='add';S.form=newForm();S.adv=false;S.formErr={};syncScenes();render();return;}
+  if(act==='subscribe'){S.inTab=(S.scenario==='wide');S.scenario='subscribe';S.dialog=null;syncScenes();render();return;}
+  if(act==='opentab'){S.scenario='wide';S.inTab=true;syncScenes();render();return;}
+  if(act==='tonative'){S.scenario='native';syncScenes();render();return;}
+  if(act==='tomanage'){S.scenario='list';S.chip.open=false;syncScenes();render();return;}
+  if(act==='chip'){S.chip.open=!S.chip.open;render();return;}
+  if(act==='pick'){S.chip.id=id;S.chip.open=false;render();return;}
+  if(act==='menu'){S.menuId=(S.menuId===id?null:id);S.focusMenu=!!S.menuId;render();return;}
+  if(act==='setdefault'){S.models.forEach(m=>m.def=(m.id===id));S.menuId=null;render();return;}
+  if(act==='edit'){const m=S.models.find(x=>x.id===id);if(!m)return;S.form=formFrom(m);S.adv=false;S.formErr={};S.menuId=null;S.scenario='add';syncScenes();render();return;}
+  if(act==='del'){
+    /* 行里已经带着 pinnedBy：能删不能删此刻就知道，所以被引用的行直接给「不能删除」，
+       不再先问一句「删除这个模型？」。其余行照旧先确认。 */
+    const m=S.models.find(x=>x.id===id);
+    S.menuId=null;
+    S.dialog=(m&&m.pins&&m.pins.length)?{kind:'refused',id}:{kind:'confirm',id};
+    S.focusDlg=true;render();return;
+  }
+  if(act==='close-dlg'){S.dialog=null;render();return;}
+  if(act==='confirm-del'){
+    S.models=S.models.filter(x=>x.id!==S.dialog.id);
+    S.dialog=null;render();return;
+  }
+  if(act==='adv'){S.adv=!S.adv;render();return;}
+  if(act==='save'){save();return;}
+  if(act==='refresh'){S.loading=true;S.failed=false;render();
+    setTimeout(()=>{S.loading=false;render();},760);return;}
+  if(act==='clr'){S.q='';S.focusSearch=true;render();return;}
+  if(act==='logout'){S.dialog={kind:'logout',id};S.focusDlg=true;render();return;}
+  if(act==='confirm-logout'){
+    const sub=subOf(t.dataset.id);
+    if(sub){
+      if(sub.id==='qodercn'){
+        /* 409：本机凭据删了，官方客户端还会把它导回来。界面如实这么说，不宣称已退出。 */
+        sub.state='usable';sub.acct='adopted@official.example';sub.detail='官方客户端';
+        sub.notice='本机保存的登录已删除，但环境变量或官方客户端仍会让这台机器重新登录。';
+      }else{
+        sub.state='missing';sub.acct='';sub.detail='';sub.notice='';
+      }
+    }
+    S.dialog=null;render();return;
+  }
+  if(act==='login'){S.login={id};S.dialog=null;S.scenario='login';syncScenes();render();return;}
+  if(act==='cancel-login'){S.login=null;S.scenario='subscribe';syncScenes();render();return;}
+  if(act==='granted'){
+    const sub=subOf(t.dataset.id);
+    if(sub){sub.state='usable';sub.acct=sub.acct||'wubinwill@gmail.com';sub.detail=sub.detail||'Pro';sub.notice='';}
+    S.login=null;S.scenario='subscribe';syncScenes();render();return;
+  }
+  if(act==='open-browser'||act==='copy-code'){
+    const was=t.textContent.trim();
+    t.textContent=act==='copy-code'?'已复制':'已交给系统浏览器';
+    setTimeout(()=>{t.textContent=was;},1400);
+    return;
+  }
+  if(act==='test'){const b=t,was=b.textContent;b.textContent='连接正常';setTimeout(()=>{b.textContent=was;},1400);return;}
+  if(act==='rekey'){const b=t,was=b.textContent;b.textContent='已重新获取';setTimeout(()=>{b.textContent=was;},1400);return;}
+  if(act==='cap'){return;}
+});
+document.addEventListener('input',ev=>{
+  const t=ev.target;
+  if(t.id==='msrch'){S.q=t.value;S.focusSearch=true;render();return;}
+  if(t.dataset&&t.dataset.f&&S.form){
+    if(t.dataset.f==='key'){S.form.key=t.value;return;}
+    S.form[t.dataset.f]=t.value;return;
+  }
+});
+document.addEventListener('change',ev=>{
+  const t=ev.target;
+  if(t.dataset&&t.dataset.f&&S.form){S.form[t.dataset.f]=t.value;}
+});
+document.addEventListener('keydown',ev=>{
+  if(ev.key!=='Escape')return;
+  if(S.dialog){S.dialog=null;render();ev.preventDefault();return;}
+  if(S.menuId){S.menuId=null;render();ev.preventDefault();return;}
+  if(S.chip.open){S.chip.open=false;render();ev.preventDefault();}
+});
+
+/* ============================ 工具栏 ============================ */
+function syncScenes(){
+  document.querySelectorAll('#scenes button[data-scen]').forEach(b=>{
+    b.setAttribute('aria-pressed',String(b.dataset.scen===S.scenario));
+  });
+}
+function buildToolbar(){
+  const box=document.getElementById('scenes');
+  SCEN.forEach(s=>{
+    const b=document.createElement('button');
+    b.type='button';b.dataset.scen=s.id;b.textContent=s.t;
+    b.addEventListener('click',()=>setScenario(s.id));
+    box.appendChild(b);
+  });
+  document.querySelectorAll('[data-theme]').forEach(b=>{
+    b.addEventListener('click',()=>{
+      S.theme=b.dataset.theme;
+      document.querySelectorAll('[data-theme]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+      render();
+    });
+  });
+  const r=document.getElementById('wrange'), l=document.getElementById('wlabel');
+  r.addEventListener('input',()=>{S.width=Number(r.value);l.textContent=S.width+'px';render();});
+  document.getElementById('reset').addEventListener('click',()=>{
+    S={...S,scenario:'list',theme:'dark',width:380,q:'',menuId:null,dialog:null,form:null,formErr:{},adv:false,
+       models:clone(MODELS0),subs:clone(SUBS0),loading:false,failed:false,login:null,inTab:false,chip:{open:false,id:'m1'}};
+    r.value=380;l.textContent='380px';
+    document.querySelectorAll('[data-theme]').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.theme==='dark')));
+    syncScenes();render();
+  });
+}
+
+/* 初次渲染：允许 #scenario=list;theme=light;w=340 直接看某一面 */
+(function init(){
+  buildToolbar();
+  const h=location.hash.replace('#','');
+  if(h){
+    h.split(';').forEach(kv=>{
+      const [k,v]=kv.split('=');
+      if(k==='scenario'&&SCEN.some(s=>s.id===v))S.scenario=v;
+      if(k==='theme'&&(v==='light'||v==='dark'))S.theme=v;
+      if(k==='w')S.width=Math.min(440,Math.max(340,Number(v)||380));
+    });
+    document.querySelectorAll('[data-theme]').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.theme===S.theme)));
+    document.getElementById('wrange').value=S.width;
+    document.getElementById('wlabel').textContent=S.width+'px';
+  }
+  if(S.scenario==='add')S.form=newForm();
+  if(S.scenario==='advanced'){S.form=newForm();S.adv=true;}
+  if(S.scenario==='login')S.login={id:'opencode'};
+  S.chip.open=(S.scenario==='entry');
+  if(S.scenario==='menu'){const m=ordered().find(x=>!x.def);S.menuId=m?m.id:null;}
+  syncScenes();render();
+})();
+</script>
+</body>
+</html>

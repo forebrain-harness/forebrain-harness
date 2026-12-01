@@ -588,6 +588,35 @@ func TestDeleteLLMModelRefusesAPinnedRow(t *testing.T) {
 	}
 }
 
+// TestLLMModelRefusalForAnswersWithoutDeleting is the pre-check the terminal and
+// the two pages ask at the click (plan 422): the row's owners, and the row still
+// there, because nothing was written.
+func TestLLMModelRefusalForAnswersWithoutDeleting(t *testing.T) {
+	env, ctx, row := deleteEnvForTest(t)
+	cfg, err := env.ComposedPersistedConfig(ctx)
+	if err != nil {
+		t.Fatalf("read the stored configuration: %v", err)
+	}
+	if refusal := LLMModelRefusalFor(&cfg, row.ID); refusal != nil {
+		t.Fatalf("an unheld row = %+v, want no refusal", refusal)
+	}
+
+	if err := SetAgentDefaultModel(ctx, env.SQL, "main", row.ID); err != nil {
+		t.Fatalf("set main's default: %v", err)
+	}
+	cfg, err = env.ComposedPersistedConfig(ctx)
+	if err != nil {
+		t.Fatalf("read the stored configuration: %v", err)
+	}
+	refusal := LLMModelRefusalFor(&cfg, row.ID)
+	if refusal == nil || len(refusal.Defaults) != 1 || refusal.Defaults[0] != "main" {
+		t.Fatalf("refusal = %+v, want the default list alone", refusal)
+	}
+	if _, err := (&state.LLMModelStore{DB: env.SQL}).Get(ctx, row.ID); err != nil {
+		t.Fatalf("asking must leave the row alone: %v", err)
+	}
+}
+
 // TestLLMModelRefusalSentences pins the one English wording of a refusal (plan
 // 347): the default clause, the pin clause, and both at once. The both case is
 // the one the branch audit found missing — Error() printed the default sentence

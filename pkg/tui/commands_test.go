@@ -5210,6 +5210,7 @@ type modelRemoveTestSession struct {
 	*fakeSession
 	removes      []string
 	reply        string
+	refusal      string
 	err          error
 	nextPicker   *turn.Picker // answered once by ExecuteSurfaceSlash("/model")
 	nextReply    string
@@ -5219,6 +5220,12 @@ type modelRemoveTestSession struct {
 func (s *modelRemoveTestSession) DeleteConfiguredModel(_ context.Context, id string) (string, error) {
 	s.removes = append(s.removes, id)
 	return s.reply, s.err
+}
+
+// ModelRemoveRefusal answers the pre-check; both fields together say what the
+// config holds before anything is written.
+func (s *modelRemoveTestSession) ModelRemoveRefusal(_ context.Context, _ string) (string, bool) {
+	return s.refusal, s.refusal != ""
 }
 
 func (s *modelRemoveTestSession) ExecuteSurfaceSlash(ctx context.Context, sid, line string) (SlashOutcome, bool) {
@@ -5303,12 +5310,36 @@ func TestModelPickerRemoveDeletesAndReopensTheList(t *testing.T) {
 	require.NotNil(t, selector.opts[0].FooterActions[0].RowActive)
 }
 
-// A refused delete is a sentence the terminal says, and the list stays where
-// the person left it (plan 345).
-func TestModelPickerRemoveRefusalKeepsTheList(t *testing.T) {
+// A row the configuration refuses answers at the click (plan 422): the
+// confirmation never opens, nothing is written, and the list stays where the
+// person left it.
+func TestModelPickerRemoveRefusalAnswersAtTheClick(t *testing.T) {
 	session := &modelRemoveTestSession{
 		fakeSession: &fakeSession{},
-		reply:       "It is the default model of main; choose another default first.",
+		refusal:     "It is the default model of main; choose another default first.",
+	}
+	renderer := NewRenderer(nil, nil)
+	selector := &actionPanelSelector{
+		scriptedSelector: &scriptedSelector{},
+		actionSteps:      []actionStep{{action: FooterActionRemove, row: 0, ok: true}},
+	}
+	ctrl := newCommandController(session, renderer, selector, nil, "")
+	runSlashPicker(context.Background(), ctrl, renderer, nil, &streamState{sessionID: "s1"}, modelPickerForRemove())
+
+	require.Contains(t, frameText(renderer), "It is the default model of main; choose another default first.")
+	// No confirmation page, no delete, no re-read.
+	require.Empty(t, selector.richItems)
+	require.Empty(t, session.removes)
+	require.Equal(t, 0, session.executeCalls)
+	require.Empty(t, session.choices)
+}
+
+// A refusal the pre-check could not see still comes back from the write, as a
+// sentence, and the list stays (plan 345).
+func TestModelPickerRemoveServerRefusalKeepsTheList(t *testing.T) {
+	session := &modelRemoveTestSession{
+		fakeSession: &fakeSession{},
+		reply:       "It is still referenced by subagent explore; point those settings elsewhere first.",
 		nextPicker:  modelPickerForRemove(),
 	}
 	renderer := NewRenderer(nil, nil)
@@ -5320,7 +5351,7 @@ func TestModelPickerRemoveRefusalKeepsTheList(t *testing.T) {
 	runSlashPicker(context.Background(), ctrl, renderer, nil, &streamState{sessionID: "s1"}, modelPickerForRemove())
 
 	require.Equal(t, []string{"llm-1"}, session.removes)
-	require.Contains(t, frameText(renderer), "It is the default model of main; choose another default first.")
+	require.Contains(t, frameText(renderer), "It is still referenced by subagent explore")
 	require.Equal(t, 1, session.executeCalls)
 	require.Empty(t, session.choices)
 	// The refused row is still listed: the list re-opened with both rows.

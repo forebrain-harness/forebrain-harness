@@ -23,3 +23,17 @@ export function modelPinLabel(t: Translate, pin: LlmModelPinRef): string {
 export function modelPinLabels(t: Translate, pins?: LlmModelPinRef[]): string[] {
   return (pins ?? []).map((pin) => modelPinLabel(t, pin))
 }
+
+/**
+ * Who owns a row, as the refusal names them (plan 422): the agents that default
+ * to it, then the settings that pin it. The models row already carries both, so
+ * a click on 删除 can answer without a round trip; the server's own 409 answer
+ * feeds the same function when it knows an owner the row did not.
+ */
+export function refusedOwners(
+  t: Translate,
+  defaults?: string[],
+  pins?: LlmModelPinRef[],
+): string[] {
+  return [...(defaults ?? []).map(String), ...modelPinLabels(t, pins)]
+}

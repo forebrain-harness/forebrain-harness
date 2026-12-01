@@ -797,6 +797,22 @@ func modelPinLabels(pins []appcfg.ModelPin) string {
 	return strings.Join(out, ", ")
 }
 
+// LLMModelRefusalFor reports what would refuse deleting this row, without
+// deleting it: the same two guards DeleteLLMModel applies, asked ahead of a
+// confirmation a surface would otherwise put to the person (plan 422). nil when
+// nothing holds the row.
+func LLMModelRefusalFor(cfg *appcfg.Root, id string) *LLMModelRefusal {
+	if cfg == nil || id == "" {
+		return nil
+	}
+	defaults := appcfg.ModelDefaultAgents(cfg, id)
+	pins := appcfg.ModelPins(cfg, id)
+	if len(defaults) == 0 && len(pins) == 0 {
+		return nil
+	}
+	return &LLMModelRefusal{Defaults: defaults, Pins: pins}
+}
+
 // DeleteLLMModel removes one configured row — the one delete semantics both
 // surfaces share (plan 345). Two kinds of reference refuse it, because neither
 // may be rewritten behind the user's back:
@@ -822,10 +838,8 @@ func DeleteLLMModel(ctx context.Context, db *sql.DB, cfg *appcfg.Root, id string
 	if err != nil {
 		return err
 	}
-	defaults := appcfg.ModelDefaultAgents(cfg, stored.ID)
-	pins := appcfg.ModelPins(cfg, stored.ID)
-	if len(defaults) > 0 || len(pins) > 0 {
-		return &LLMModelRefusal{Defaults: defaults, Pins: pins}
+	if refusal := LLMModelRefusalFor(cfg, stored.ID); refusal != nil {
+		return refusal
 	}
 	return store.Delete(ctx, stored.ID)
 }

@@ -125,29 +125,28 @@
       <div v-if="current" class="acct" data-testid="models-login-account">
         <div class="acct__t">
           <b>{{ current.account?.name ?? t('models.accountUnknown') }}</b>
-          <span v-if="current.account">{{ accountDetail(current.account) }}</span>
+          <span v-if="current.account && accountDetail(current.account)">（{{ accountDetail(current.account) }}）</span>
           <BadgeComponent :variant="stateVariant(current.state)">{{ stateText(current) }}</BadgeComponent>
         </div>
+        <!-- Two icons at the end of the bar, grey at rest (owner 2026-12-01):
+             the sign-out a confirmation owns, and the switch that runs the flow
+             again. The environment's own key offers neither. -->
         <div v-if="!current.account?.envKey" class="acct__acts">
-          <Button
-            v-if="current.canLogout"
-            type="button"
-            variant="ghost"
-            class="forebrain-btn forebrain-btn--ghost acct-logout h-auto text-xs"
-            data-testid="models-logout"
-            @click="logoutOpen = true"
-          >
-            {{ t('models.logout') }}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            class="forebrain-btn forebrain-btn--ghost h-auto text-xs"
+          <RowAction
+            :icon="UserRound"
+            :label="t('models.switchAccount')"
             data-testid="models-switch-account"
             @click="switchAccount"
-          >
-            {{ t('models.switchAccount') }}
-          </Button>
+          />
+          <RowAction
+            v-if="current.canLogout"
+            :icon="LogOut"
+            :label="t('models.logout')"
+            tone="danger"
+            class="acct-logout"
+            data-testid="models-logout"
+            @click="logoutOpen = true"
+          />
         </div>
       </div>
       <p v-if="current?.account?.envKey" class="envhint" data-testid="models-login-envkey">
@@ -266,11 +265,12 @@
  * and one whose account has none asks before creating it.
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ChevronRight, ExternalLink } from 'lucide-vue-next'
+import { ChevronRight, ExternalLink, LogOut, UserRound } from 'lucide-vue-next'
 import { Button } from '@repo/shadcn-vue/components/ui/button'
 import { Input } from '@repo/shadcn-vue/components/ui/input'
 
 import BadgeComponent from '@/components/common/BadgeComponent.vue'
+import RowAction from '@/components/common/RowAction.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ForebrainModal from '@/components/common/ForebrainModal.vue'
 import OfferPicker from '@/components/models/OfferPicker.vue'
@@ -396,12 +396,13 @@ function stateText(subscription: SubscriptionRow): string {
   return subscription.state === 'usable' ? t('models.stateUsable') : t('models.subscribeNotLoggedIn')
 }
 
-/** What the account's own line says: the name, with the plan or organization
- *  beside it — the environment's own key names the variable instead of a
- *  detail the page would have to guess at. */
+/** What the account's own line says: the name, the plan or organization in
+ *  parentheses beside it (no dot separator, owner 2026-12-01) — the
+ *  environment's own key names the variable instead of a detail the page would
+ *  have to guess at. */
 function accountLine(account: SubscriptionAccount): string {
   const detail = accountDetail(account)
-  return detail ? `${account.name} · ${detail}` : account.name
+  return detail ? `${account.name}（${detail}）` : account.name
 }
 
 /** The detail beside a name, in one place: the environment's key reads as
@@ -894,13 +895,14 @@ onBeforeUnmount(() => {
 }
 .acct__acts {
   display: flex;
-  gap: 8px;
+  gap: 2px;
   flex: none;
 }
-.acct-logout {
-  color: var(--forebrain-danger);
+/* Grey at rest like its neighbour; the red is what the pointer reveals. */
+.acct-logout.forebrain-row-action--danger {
+  color: var(--forebrain-muted-text);
 }
-.acct-logout:hover {
+.acct-logout.forebrain-row-action--danger:hover {
   color: var(--forebrain-danger);
 }
 .envhint {

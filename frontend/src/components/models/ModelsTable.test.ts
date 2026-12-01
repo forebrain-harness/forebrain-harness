@@ -73,21 +73,21 @@ describe('ModelsTable', () => {
     expect(wrapper.findAll('[data-testid="models-cell-pinned"]')).toHaveLength(1)
   })
 })
-// The key cell names who a login-backed row is signed in as — the account's
-// own name rides under 「账号登录」 — and a row with no account to name keeps
-// the cell it always had.
+// The key cell of a sign-in row is the account's own name and nothing else
+// (owner 2026-12-01): no 「账号登录」 prefix, the plan in parentheses, no dot.
 describe('ModelsTable account name', () => {
-  it('shows the source account under the account sign-in label', () => {
+  it('shows the source account alone, its detail in parentheses', () => {
     const wrapper = mountTable([
       row({ source: 'chatgpt', sourceAccount: { name: 'dev@example.test', detail: 'plus' } }),
     ])
-    expect(wrapper.get('[data-testid="models-cell-account"]').text()).toBe('Account sign-in')
-    expect(wrapper.get('[data-testid="models-cell-account-name"]').text()).toBe('dev@example.test')
+    const cell = wrapper.get('[data-testid="models-cell-account-name"]').text()
+    expect(cell).toBe('dev@example.test（plus）')
+    expect(wrapper.find('[data-testid="models-cell-account"]').exists()).toBe(false)
   })
 
-  it('keeps the plain account sign-in cell when the row names no account', () => {
+  it('says Not signed in when the sign-in row names no account', () => {
     const wrapper = mountTable([row({ source: 'chatgpt' })])
     expect(wrapper.find('[data-testid="models-cell-account-name"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="models-cell-account"]').text()).toBe('Account sign-in')
+    expect(wrapper.get('[data-testid="models-cell-account"]').text()).toBe('Not signed in')
   })
 })

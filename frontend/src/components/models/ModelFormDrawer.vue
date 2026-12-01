@@ -9,51 +9,43 @@
         <div class="src__head">
           <b>{{ t('models.sourceFrom') }}</b>
           <span>{{ sourceRow.sourceName || sourceRow.source }}<template v-if="sourceRow.sourcePlan"> {{ sourceRow.sourcePlan }}</template></span>
-          <BadgeComponent :variant="stateVariant" class="ml-auto" data-testid="models-source-state">{{ stateLabel }}</BadgeComponent>
+          <BadgeComponent :variant="stateVariant" data-testid="models-source-state">{{ stateLabel }}</BadgeComponent>
+          <!-- The sign-in's actions are icons at the end of the head, the same as
+               every other row's (owner 2026-12-01): grey at rest, red only under
+               the pointer. The sign-out keeps its confirmation. -->
+          <div class="src__acts">
+            <RowAction
+              :icon="sourceRow.loginBacked ? LogIn : RotateCw"
+              :label="t('models.relogin')"
+              data-testid="models-relogin"
+              @click="emit('openSubscribe', sourceRow.source || '')"
+            />
+            <RowAction
+              v-if="!sourceRow.loginBacked"
+              :icon="KeyRound"
+              :label="t('models.refreshKey')"
+              :disabled="refreshing"
+              data-testid="models-refresh-key"
+              @click="refreshKey"
+            />
+            <RowAction
+              v-if="sourceRow.sourceCanLogout"
+              :icon="LogOut"
+              :label="t('models.logout')"
+              tone="danger"
+              class="src-logout"
+              data-testid="models-source-logout"
+              @click="logoutOpen = true"
+            />
+          </div>
         </div>
-        <!-- Who the row's sign-in is signed in as — the row is the snapshot, so
-             this is the drawer's account line until the page refreshes it. -->
+        <!-- Who the row's sign-in is signed in as: the account's name alone,
+             the plan in parentheses (no 「账号登录」, no dot). -->
         <div v-if="sourceRow.sourceAccount" class="src__acct" data-testid="models-source-account">
-          <span class="k">{{ t('models.currentAccount') }}</span>
           <b>{{ sourceRow.sourceAccount.name }}</b>
-          <span v-if="sourceRow.sourceAccount.detail">{{ sourceAccountDetail }}</span>
+          <span v-if="sourceAccountDetail">（{{ sourceAccountDetail }}）</span>
         </div>
         <p>{{ sourceRow.loginBacked ? t('models.sourceLoginHint') : t('models.sourceKeyHint') }}</p>
-        <div class="src__acts">
-          <Button
-            v-if="!sourceRow.loginBacked"
-            type="button"
-            variant="ghost"
-            class="forebrain-btn forebrain-btn--ghost h-auto gap-1.5 text-xs"
-            :disabled="refreshing"
-            data-testid="models-refresh-key"
-            @click="refreshKey"
-          >
-            <RotateCw class="size-3.5" aria-hidden="true" />{{ t('models.refreshKey') }}
-          </Button>
-          <!-- The sign-out of the sign-in this row rides on: the row itself
-               stays, and calls fail until the person signs in again. -->
-          <Button
-            v-if="sourceRow.sourceCanLogout"
-            type="button"
-            variant="ghost"
-            class="forebrain-btn forebrain-btn--ghost src-logout h-auto gap-1.5 text-xs"
-            data-testid="models-source-logout"
-            @click="logoutOpen = true"
-          >
-            <LogOut class="size-3.5" aria-hidden="true" />{{ t('models.logout') }}
-          </Button>
-          <Button
-            type="button"
-            :variant="sourceRow.loginBacked ? 'default' : 'ghost'"
-            class="forebrain-btn h-auto gap-1.5 text-xs"
-            :class="sourceRow.loginBacked ? 'forebrain-btn-primary' : 'forebrain-btn--ghost'"
-            data-testid="models-relogin"
-            @click="emit('openSubscribe', sourceRow.source || '')"
-          >
-            <LogIn class="size-3.5" aria-hidden="true" />{{ t('models.relogin') }}
-          </Button>
-        </div>
       </div>
 
       <div class="rows">
@@ -333,11 +325,12 @@
  *   read-only rather than as fields that would be rejected.
  */
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { CircleAlert, Eye, EyeClosed, LogIn, LogOut, RotateCw } from 'lucide-vue-next'
+import { CircleAlert, Eye, EyeClosed, KeyRound, LogIn, LogOut, RotateCw } from 'lucide-vue-next'
 import { Button } from '@repo/shadcn-vue/components/ui/button'
 import { Input } from '@repo/shadcn-vue/components/ui/input'
 
 import BadgeComponent from '@/components/common/BadgeComponent.vue'
+import RowAction from '@/components/common/RowAction.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ForebrainDrawer from '@/components/common/ForebrainDrawer.vue'
 import ModelCapsFields from '@/components/models/ModelCapsFields.vue'
@@ -1089,6 +1082,11 @@ async function refreshKey(): Promise<void> {
   gap: 8px;
   font-size: 13px;
 }
+.src__head .src__acts {
+  margin-left: auto;
+  flex-wrap: nowrap;
+  gap: 2px;
+}
 .src__head b {
   font-weight: 600;
 }
@@ -1105,10 +1103,6 @@ async function refreshKey(): Promise<void> {
   flex-wrap: wrap;
   font-size: 12.5px;
 }
-.src__acct .k {
-  color: var(--forebrain-muted-text);
-  font-size: 12px;
-}
 .src__acct b {
   font-weight: 600;
   font-size: 12.5px;
@@ -1118,10 +1112,12 @@ async function refreshKey(): Promise<void> {
   color: var(--forebrain-muted-text);
   font-size: 12px;
 }
-.src-logout {
-  color: var(--forebrain-danger);
+/* At rest this icon is as grey as its neighbours; the red is what the pointer
+   reveals, not what the card announces. */
+.src-logout.forebrain-row-action--danger {
+  color: var(--forebrain-muted-text);
 }
-.src-logout:hover {
+.src-logout.forebrain-row-action--danger:hover {
   color: var(--forebrain-danger);
 }
 .src__acts {

@@ -5677,6 +5677,14 @@ func runSlashPicker(ctx context.Context, cmds *commandController, renderer *Rend
 					if res.Row < 0 || res.Row >= len(picker.Items) {
 						continue
 					}
+					// A row the configuration already refuses answers at the
+					// click: confirming first would ask a question whose answer
+					// is on the row (plan 422, the same rule the web and the
+					// panel follow).
+					if sentence, refused := remover.ModelRemoveRefusal(ctx, picker.Items[res.Row].Value); refused {
+						renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "model", Content: sentence, Final: true})
+						continue
+					}
 					if !confirmModelRemove(cmds.selector, renderer, items[res.Row]) {
 						continue
 					}

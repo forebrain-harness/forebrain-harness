@@ -147,6 +147,27 @@ describe('ModelManagerDrawer', () => {
     expect(remove).toHaveBeenCalledWith('row-1')
   })
 
+  it('refuses a row that names its owners at the click, with no false confirm', async () => {
+    quietRegistry()
+    const owned = row({ defaultFor: ['coder'], pinnedBy: [{ kind: 'plan_review' }] })
+    vi.spyOn(forebrainApi, 'llmModelsPage').mockResolvedValue(page([owned]))
+    const remove = vi.spyOn(forebrainApi, 'deleteLlmModel').mockResolvedValue(undefined as never)
+
+    const wrapper = mountDrawer()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="models-remove-row-1"]').trigger('click')
+    await flushPromises()
+
+    // 「删除这个模型？」 never appears, and nothing was sent: the row already
+    // said who holds it, so the click can answer on its own.
+    expect(wrapper.find('[data-testid="confirm-ok"]').exists()).toBe(false)
+    const owners = wrapper.findAll('[data-testid="models-refused-agent"]').map((badge) => badge.text())
+    expect(owners).toContain('coder')
+    expect(owners).toContain('计划评审')
+    expect(remove).not.toHaveBeenCalled()
+  })
+
   it('names every owner when a pinned row cannot be deleted', async () => {
     quietRegistry()
     vi.spyOn(forebrainApi, 'llmModelsPage').mockResolvedValue(page([row()]))

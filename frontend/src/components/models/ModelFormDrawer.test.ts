@@ -514,11 +514,14 @@ describe('ModelFormDrawer account and sign-out', () => {
     })
     await flushPromises()
 
-    const account = wrapper.get('[data-testid="models-source-account"]')
-    expect(account.text()).toContain('当前账号')
-    expect(account.text()).toContain('dev@example.test')
-    expect(account.text()).toContain('plus')
+    // The account line is the name with the plan in parentheses: no 「当前账号」
+    // label and no dot separator (owner 2026-12-01).
+    const account = wrapper.get('[data-testid="models-source-account"]').text()
+    expect(account).toBe('dev@example.test（plus）')
     expect(wrapper.find('[data-testid="models-source-logout"]').exists()).toBe(true)
+    // The actions are icons, not text buttons: each names itself.
+    const actions = wrapper.findAll('[data-testid="models-source-card"] .forebrain-row-action')
+    expect(actions.map((a) => a.attributes('aria-label'))).toEqual(['重新登录', '退出登录'])
   })
 
   it('hides the account line and the sign-out when the row carries neither', async () => {

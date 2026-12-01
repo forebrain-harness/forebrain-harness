@@ -140,7 +140,7 @@ import {
   type LlmModelRow,
   type LlmProviderOption,
 } from '@/lib/api'
-import { modelPinLabels } from '@/lib/modelPins'
+import { refusedOwners } from '@/lib/modelPins'
 import { useI18n } from '@/locales'
 
 const { t } = useI18n()
@@ -258,6 +258,14 @@ async function makeDefault(row: LlmModelRow): Promise<void> {
 }
 
 function askRemove(row: LlmModelRow): void {
+  // The row already names its owners, so this click answers at once instead of
+  // asking 「删除这个模型？」 and refusing a moment later (owner 2026-12-01).
+  // The 409 below stays: the server knows an owner the row's copy may not.
+  const owners = refusedOwners(t, row.defaultFor, row.pinnedBy)
+  if (owners.length) {
+    refusedFor.value = owners
+    return
+  }
   removeRow.value = row
 }
 
@@ -276,10 +284,11 @@ async function confirmRemove(): Promise<void> {
       // page's language lives in localStorage and never reaches the request.
       const defaults = cause.payload?.defaultFor
       const pins = cause.payload?.pinnedBy
-      refusedFor.value = [
-        ...(Array.isArray(defaults) ? defaults.map(String) : []),
-        ...modelPinLabels(t, Array.isArray(pins) ? (pins as LlmModelPinRef[]) : []),
-      ]
+      refusedFor.value = refusedOwners(
+        t,
+        Array.isArray(defaults) ? defaults.map(String) : [],
+        Array.isArray(pins) ? (pins as LlmModelPinRef[]) : [],
+      )
       return
     }
     error.value = getErrorMessage(cause)

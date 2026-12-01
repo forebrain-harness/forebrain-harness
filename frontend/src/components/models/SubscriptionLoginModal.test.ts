@@ -311,7 +311,7 @@ describe('SubscriptionLoginModal', () => {
     const wrapper = mountModal()
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="models-sub-account-volcengine"]').text()).toBe('AKLT…f3a9 · STS')
+    expect(wrapper.find('[data-testid="models-sub-account-volcengine"]').text()).toBe('AKLT…f3a9（STS）')
     expect(wrapper.find('[data-testid="models-sub-account-chatgpt"]').exists()).toBe(false)
   })
 
