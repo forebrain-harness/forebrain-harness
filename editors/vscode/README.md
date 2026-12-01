@@ -22,16 +22,24 @@ Three views make up the alignment contract:
 
 ## Install
 
-```bash
-bash scripts/build-vscode-forebrain-ext.sh
-code --install-extension editors/vscode/out/forebrain-vscode-0.2.2.vsix
-```
-
-The extension needs the Harness CLI on `PATH` (or named by `forebrain.binaryPath`):
+Download the VSIX for your platform from the Release assets and install it — no Harness CLI, no first
+run download, nothing to configure:
 
 ```bash
-npm i -g @forebrain-harness/forebrain
+code --install-extension forebrain-vscode-<version>-<platform>.vsix
 ```
+
+The five platforms are `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64` and `win32-x64`. Each
+VSIX carries its own `forebrain` binary with the assets it reads (`tokenizers/`, `dict/`, `fonts/`,
+`models.json`, `libpdfium`), so the extension is a product on its own: it works offline and never looks
+for an installation on the machine.
+
+It keeps its data in `~/.forebrain` — the same home, with the same sessions, config, models and
+credentials, that a locally installed `forebrain` uses. Set `forebrain.home` to work somewhere else,
+and `forebrain.binaryPath` only to override the binary the extension ships (a development build, or a
+replacement on an internal network).
+
+To build the VSIXs yourself, see [Development](#development).
 
 ## Lifecycle
 
@@ -62,7 +70,8 @@ mechanism.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `forebrain.binaryPath` | empty | The `forebrain` binary this window runs. Empty: the first one on `PATH`. |
+| `forebrain.binaryPath` | empty | Override the binary this window runs. Empty: the binary the extension ships. |
+| `forebrain.home` | empty | Where Forebrain keeps its data (sessions, config, models, credentials). Empty: `~/.forebrain`, shared with a locally installed forebrain. |
 | `forebrain.selectionTarget` | `current` | Where `Ask About Selection`/`Ask About File` sends: the session the panel is showing, or always a new one (`always-new`). |
 | `forebrain.includeDiagnostics` | `true` | Append the file's current diagnostics to the prompt of `Ask About Selection`/`Ask About File`. |
 | `forebrain.approvalNotifications` | `true` | Show a notification for an approval that arrives while the chat panel is not visible. |
@@ -182,5 +191,10 @@ corepack pnpm --filter @forebrain/vscode-webview typecheck   # vue-tsc --noEmit
 corepack pnpm --filter @forebrain/vscode-webview test        # vitest run
 corepack pnpm --filter @forebrain/vscode-webview build       # vite build → editors/vscode/webview/dist
 
-bash scripts/build-vscode-forebrain-ext.sh   # 打 VSIX 到 editors/vscode/out/
+bash scripts/build-vscode-forebrain-ext.sh   # 打开发用 VSIX（不带二进制）到 editors/vscode/out/
+
+# The release VSIXs: one per platform, each carrying that platform's binary
+# (~86 MB for darwin-arm64; the binary itself is most of it).
+bash scripts/build-vscode-release-ext.sh                 # from npm/dist
+bash scripts/build-vscode-release-ext.sh --from artifacts  # from downloaded release artifacts
 ```

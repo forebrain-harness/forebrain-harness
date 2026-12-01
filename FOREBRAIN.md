@@ -51,6 +51,8 @@ Two runtime surfaces share one core:
 - `pkg/gateway` — HTTP/WS server and REST API; embeds the Vue build output (`pkg/gateway/dist`) via go:embed. Also binds channel integrations for the active agent.
 - `pkg/tui` — terminal application and its view projection (the interactive TUI).
 
+The VS Code extension (`editors/vscode`) is a third surface on the same core: each VSIX carries its own per-platform `forebrain` binary and runs `forebrain app-server` as its child, and it works in `~/.forebrain` — the same home as the CLI (`editors/vscode/README.md`).
+
 Core runtime (surface-agnostic):
 
 - `pkg/run` — lifecycle and interactive control of one agent run: controller, compaction, subagents, permissions, skills.
