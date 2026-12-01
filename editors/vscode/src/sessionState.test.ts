@@ -315,14 +315,23 @@ test('the used percent follows the ring, and the marker appears at its warning l
 
 test('only a bad run end that is new is announced, and never twice', () => {
   const failed = fold(event('turn_error', { run_id: 'r1', payload: { error: 'boom' } }));
-  assert.equal(shouldNotifyRunEnd(EMPTY_SESSION_STATE, failed, ''), true, 'a failed run is announced');
+  assert.equal(shouldNotifyRunEnd(EMPTY_SESSION_STATE, failed, '', false), true, 'a failed run is announced');
 
   const completed = reduceSessionMessage(failed, event('turn_completed', { run_id: 'r2' }));
-  assert.equal(shouldNotifyRunEnd(failed, completed, ''), false, 'a completed run is not worth a notification');
+  assert.equal(shouldNotifyRunEnd(failed, completed, '', false), false, 'a completed run is not worth a notification');
 
   const cancelled = reduceSessionMessage(completed, event('turn_cancelled', { run_id: 'r3' }));
-  assert.equal(shouldNotifyRunEnd(completed, cancelled, ''), true, 'a cancelled run is announced');
+  assert.equal(shouldNotifyRunEnd(completed, cancelled, '', false), true, 'a cancelled run is announced');
 
-  assert.equal(shouldNotifyRunEnd(EMPTY_SESSION_STATE, failed, 'r1'), false, 'the same run id is announced once');
-  assert.equal(shouldNotifyRunEnd(failed, failed, ''), false, 'reflecting the same end again announces nothing');
+  assert.equal(shouldNotifyRunEnd(EMPTY_SESSION_STATE, failed, 'r1', false), false, 'the same run id is announced once');
+  assert.equal(shouldNotifyRunEnd(failed, failed, '', false), false, 'reflecting the same end again announces nothing');
+});
+
+test('a revealed panel is left to show the run end itself', () => {
+  const failed = fold(event('turn_error', { run_id: 'r1', payload: { error: 'boom' } }));
+  assert.equal(
+    shouldNotifyRunEnd(EMPTY_SESSION_STATE, failed, '', true),
+    false,
+    'no notification while the panel is on screen',
+  );
 });

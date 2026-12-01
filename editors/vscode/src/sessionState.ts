@@ -198,12 +198,19 @@ function endRun(state: SessionState, runId: string, op: RunEnd['op'], source: Js
 }
 
 /**
- * Whether a run end is worth the native notification: a completed run is not
- * (the panel already shows it, and a notification would be noise), and neither
- * is one already announced — the same id (a reconnect replays the snapshot) or
- * the very same object reflected again (a pending reconciliation keeps it).
+ * Whether a run end is worth the native notification: only while the panel is
+ * off screen (a revealed panel already shows how the run ended), never for a
+ * completed run, and never twice — the same id (a reconnect replays the
+ * snapshot) or the very same object reflected again (a pending reconciliation
+ * keeps it).
  */
-export function shouldNotifyRunEnd(previous: SessionState, next: SessionState, notifiedRunId: string): boolean {
+export function shouldNotifyRunEnd(
+  previous: SessionState,
+  next: SessionState,
+  notifiedRunId: string,
+  panelVisible: boolean,
+): boolean {
+  if (panelVisible) return false;
   const end = next.lastRunEnd;
   if (!end || end.op === 'run_completed') return false;
   if (end === previous.lastRunEnd) return false;

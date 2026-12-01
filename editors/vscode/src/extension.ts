@@ -93,7 +93,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
     approvals.onState(previous, next, chatPanel.visible);
     deliverables.onRunEnd(previous, next);
     const end = next.lastRunEnd;
-    if (end && shouldNotifyRunEnd(previous, next, notifiedRunEnd)) {
+    if (end && shouldNotifyRunEnd(previous, next, notifiedRunEnd, chatPanel.visible)) {
       notifiedRunEnd = end.runId;
       void announceRunEnd(end);
     }
