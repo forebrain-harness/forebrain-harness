@@ -83,6 +83,7 @@ export class WebviewTransport {
   private workspaceHandler: ((frame: WorkspaceFrame) => void) | null = null
   private localeHandler: ((locale: string) => void) | null = null
   private newChatHandler: (() => void) | null = null
+  private openSettingsHandler: ((page: 'models' | 'accounts') => void) | null = null
 
   constructor(private readonly host: VsCodeApi) {}
 
@@ -100,6 +101,12 @@ export class WebviewTransport {
   /** Registers what the app does when this window's folder layout arrives. */
   onWorkspace(handler: (frame: WorkspaceFrame) => void): void {
     this.workspaceHandler = handler
+  }
+
+  /** Registers what the app does when the host opens a settings tab on it
+   *  (plan 422): the page the tab was opened on. */
+  onOpenSettings(handler: (page: 'models' | 'accounts') => void): void {
+    this.openSettingsHandler = handler
   }
 
   /** Registers what the app does when the host asks for a fresh chat. */
@@ -152,6 +159,10 @@ export class WebviewTransport {
             : 0,
         },
       })
+      return
+    }
+    if (frame.type === 'openSettings') {
+      this.openSettingsHandler?.((raw as { page?: unknown }).page === 'accounts' ? 'accounts' : 'models')
       return
     }
     if (frame.type === 'newChat') {

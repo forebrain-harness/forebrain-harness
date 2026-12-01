@@ -1,45 +1,16 @@
 <template>
   <div class="wv-app">
     <!-- The panel's own settings (plan 422): a whole page where the
-         conversation was, drawn like the editor's settings. The drawer this
-         replaces could not show a five-column table at 340px. -->
-    <div v-if="settingsPage" class="wv-page" data-testid="settings-page-host">
-      <ModelFormDrawer
-        v-if="settingsPage === 'models' && formOpen"
-        variant="settings-page"
-        :open="true"
-        :mode="formMode"
-        :row="formRow"
-        :providers="providers"
-        :protocols="protocols"
-        :custom-id="customId"
-        :on-open-tab="openSettingsTab"
-        @close="closeForm"
-        @saved="onFormSaved"
-        @duplicate="gotoRow"
-        @open-subscribe="openLogin"
-        @changed="onFormChanged"
-      />
-      <ModelsSettingsPage
-        v-else-if="settingsPage === 'models'"
-        :on-open-tab="openSettingsTab"
-        @back="settingsPage = null"
-        @add="openAdd"
-        @edit="openEdit"
-        @subscribe="openAccounts"
-      />
-      <ProviderLoginPage
-        v-else-if="loginFor !== null"
-        :subscription-id="loginFor"
-        @back="loginFor = null"
-        @saved="loginFor = null"
-      />
-      <AccountSettingsPage
-        v-else-if="settingsPage === 'accounts'"
-        :on-open-tab="openSettingsTab"
-        @back="settingsPage = 'models'"
-        @login="openLogin"
-      />
+         conversation was, drawn like the editor's settings — and the same
+         pages, with a rail, when the host opens them in an editor tab. -->
+    <SettingsWorkbench
+      v-if="settingsTabPage !== null"
+      :page="settingsTabPage"
+      :settings-count="settingsCount"
+      :on-open-native="() => transport.openPluginSettings()"
+    />
+    <div v-else-if="settingsPage" class="wv-page" data-testid="settings-page-host">
+      <SettingsPages :on-open-tab="openSettingsTab" @back="settingsPage = false" />
     </div>
     <div v-else class="wv-chat">
     <header class="wv-h" data-testid="webview-header">
@@ -363,18 +334,13 @@
 // The trust question rides the host's three-branch RPC; no TrustDialog is
 // drawn here. What its steps own is not wired yet: the todo chip, the
 // approval gate, the plan dock, the deliverable group.
-import { computed, defineAsyncComponent, inject, onMounted, ref, watch } from 'vue'
+import { computed, inject, onMounted, ref, watch } from 'vue'
 import { Bot, PanelRight, Plus, Sparkles } from 'lucide-vue-next'
 import ComposerBar from './components/ComposerBar.vue'
 import ThreadView from './components/ThreadView.vue'
 import TodoPanel from './components/TodoPanel.vue'
-import AccountSettingsPage from './components/settings/AccountSettingsPage.vue'
-import ModelsSettingsPage from './components/settings/ModelsSettingsPage.vue'
-import ProviderLoginPage from './components/settings/ProviderLoginPage.vue'
-
-// The form carries CodeMirror through its params editor: it loads when a person
-// actually adds or edits a model, not with the conversation.
-const ModelFormDrawer = defineAsyncComponent(() => import('@/components/models/ModelFormDrawer.vue'))
+import SettingsPages from './components/settings/SettingsPages.vue'
+import SettingsWorkbench from './components/settings/SettingsWorkbench.vue'
 import McpNotice from '@/components/chat/McpNotice.vue'
 import LspRecommendationCard from '@/components/chat/LspRecommendationCard.vue'
 import PlanApprovalDock from '@/components/chat/PlanApprovalDock.vue'
@@ -399,7 +365,7 @@ import { provideSurfaceNavigation } from '@/composables/provideSurfaceNavigation
 import { useWorkbench } from '@/composables/useWorkbench'
 import { agentRosterConversationTarget, useAgentRoster } from '@/composables/useAgentRoster'
 import { type DocTab } from '@/composables/useDocTabs'
-import { getErrorMessage, forebrainApi, type AgentRosterRow, type LlmModelRow, type LlmProviderOption, type ProjectRecord, type SessionModelOption, type SessionModelResponse, type WorkspaceScope } from '@/lib/api'
+import { getErrorMessage, forebrainApi, type AgentRosterRow, type ProjectRecord, type SessionModelOption, type SessionModelResponse, type WorkspaceScope } from '@/lib/api'
 import type { ArtifactView } from '@/lib/artifacts'
 import { baseName, sameRoot, targetFromFolder, targetFromProject, type ProjectTarget } from '@/lib/projectTarget'
 import { lastSessionIdValue } from '@/composables/useLastSession'
@@ -414,110 +380,28 @@ const transport: NonNullable<typeof injectedTransport> = injectedTransport
   ?? (() => { throw new Error('the chat workbench needs the webview transport provided') })()
 
 /**
- * The settings page on screen (plan 422): the models list, or the subscription
- * accounts reached from it. `null` is the conversation. Opening is a local
- * decision — the page is here before any request is answered.
+ * The settings page on screen (plan 422): `true` while the panel's own pages
+ * replace the conversation. Which of them, and the walk between them, belongs
+ * to {@link SettingsPages}; opening is a local decision, so the page is here
+ * before any request is answered.
  */
-const settingsPage = ref<'models' | 'accounts' | null>(null)
+const settingsPage = ref(false)
 
-/** The model form, when it is open over the list: which row, and whether the
- *  row being written is new. */
-const formOpen = ref(false)
-const formMode = ref<'add' | 'edit'>('add')
-const formRow = ref<LlmModelRow | null>(null)
+/** The page a settings tab was opened on, or null when this webview is the
+ *  sidebar. The host posts it; the tab draws its own rail around the pages. */
+const settingsTabPage = ref<'models' | 'accounts' | null>(null)
 
-/** The registry the form is built from: the built-in services, the protocols,
- *  and the id the custom entry carries. Read when a form first opens; a
- *  failure only leaves the picker on 「自定义」. */
-const providers = ref<LlmProviderOption[]>([])
-const protocols = ref<{ apiPath: string; name: string }[]>([])
-const customId = ref('custom')
-let registryAsked = false
+/** How many settings this extension contributes — the host's own count, for
+ *  the tab's 「扩展设置（N）」. Never a number written down here. */
+const settingsCount = ref(0)
 
-async function loadRegistry(): Promise<void> {
-  if (registryAsked) return
-  registryAsked = true
-  try {
-    const listing = await forebrainApi.llmProviders()
-    providers.value = listing.providers
-    protocols.value = listing.protocols
-    customId.value = listing.customId
-  } catch {
-    providers.value = []
-  }
-}
-
-/** Opens the page in an editor tab: where the sidebar's 340–440px widens to a
- *  rail and full-width rows. */
+/**
+ * Opens these pages in an editor tab: where the sidebar's 340–440px widens to
+ * a rail and full-width rows. The narrow layouts used to push drawers sideways
+ * for this width; a tab is the editor's own answer.
+ */
 function openSettingsTab(): void {
-  void transport.openSettingsTab(settingsPage.value === 'accounts' ? 'accounts' : 'models')
-}
-
-function openAdd(): void {
-  formMode.value = 'add'
-  formRow.value = null
-  formOpen.value = true
-  void loadRegistry()
-}
-
-function openEdit(row: LlmModelRow): void {
-  formMode.value = 'edit'
-  formRow.value = row
-  formOpen.value = true
-  void loadRegistry()
-}
-
-function closeForm(): void {
-  formOpen.value = false
-  formRow.value = null
-}
-
-/** The subscription whose sign-in page is open; null when none is. */
-const loginFor = ref<string | null>(null)
-
-/** 「订阅登录」: the accounts page, one row per service. */
-function openAccounts(): void {
-  loginFor.value = null
-  settingsPage.value = 'accounts'
-}
-
-/** 「重新登录 / 换个账号」 on a row's own source card: that one service's sign-in
- *  page, inside the page it was opened from. */
-function openLogin(subscriptionId: string): void {
-  loginFor.value = subscriptionId
-  settingsPage.value = 'accounts'
-}
-
-/** A form was saved: the list behind it is remounted, so it rereads itself. */
-function onFormSaved(): void {
-  closeForm()
-}
-
-/** A sign-in changed under an open form: the row's own snapshot is re-pointed
- *  at the fresh one, so its source card flips in place. */
-async function onFormChanged(): Promise<void> {
-  const openId = formOpen.value ? formRow.value?.id : undefined
-  if (!openId) return
-  try {
-    const answer = await forebrainApi.llmModelsPage({ page: 1, pageSize: 200 })
-    formRow.value = answer.rows.find((row) => row.id === openId) ?? formRow.value
-  } catch {
-    // The card keeps what it had: the next open rereads it anyway.
-  }
-}
-
-/** 「去编辑那一条」 on a duplicate refusal: the form opens on that row, whichever
- *  page it sits on — the same page-size-independent lookup the web makes. */
-async function gotoRow(id: string): Promise<void> {
-  formOpen.value = false
-  try {
-    const all = await forebrainApi.llmModelsPage({ page: 1, pageSize: 1000 })
-    const row = all.rows.find((entry) => entry.id === id)
-    if (!row) return
-    openEdit(row)
-  } catch (cause) {
-    error.value = getErrorMessage(cause)
-  }
+  void transport.openSettingsTab('models')
 }
 
 const stream = useChatStream()
@@ -543,7 +427,7 @@ provideSurfaceNavigation({
     if (sid && sid !== sessionId.value) void switchToSession(sid)
   },
   openSettingsPage: (tab) => {
-    if (tab === 'models') settingsPage.value = 'models'
+    if (tab === 'models') settingsPage.value = true
   },
   supportsSettingsPage: (tab) => tab === 'models',
   // A page the reader has to see in a browser — an OAuth approval, a key
@@ -595,6 +479,11 @@ function newChat() {
   resetForNewChat()
 }
 transport.onNewChat(() => newChat())
+// A settings tab is this same app in the editor area: the host names the page
+// it was opened on, and nothing here ever leaves that tab.
+transport.onOpenSettings((page) => {
+  settingsTabPage.value = page
+})
 
 // ---- the fresh chat: project pill, the first send ----
 const projects = ref<ProjectRecord[]>([])
@@ -678,6 +567,7 @@ transport.onWorkspace(({ folders, root, settings }) => {
   if (settings) {
     nextSubmissionDisposition.value = settings.followUpQueueMode
     composerEnterBehavior.value = settings.composerEnterBehavior
+    settingsCount.value = settings.settingsCount
   }
   void bindWorkspaceTarget(folders, root)
 })

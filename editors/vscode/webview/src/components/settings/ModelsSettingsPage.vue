@@ -9,7 +9,7 @@
         <button type="button" class="iconbtn" :aria-label="t('models.backToChat')" data-testid="models-back" @click="emit('back')">
           <ArrowLeft class="ic" aria-hidden="true" />
         </button>
-        <span class="page-title">{{ t('models.manage') }}</span>
+        <span class="page-title">{{ t('models.modelsTitle') }}</span>
         <span class="grow" />
         <button
           type="button"

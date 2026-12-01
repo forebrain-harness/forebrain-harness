@@ -296,6 +296,17 @@ describe('the language override', () => {
     await expect(call).resolves.toBeNull()
   })
 
+  // A settings tab is this same app in the editor area: the host names the page
+  // it was opened on, and anything it does not name is the models list.
+  it('hands the settings tab’s page to its listener', () => {
+    const seen: string[] = []
+    transport.onOpenSettings((page) => seen.push(page))
+    deliver({ type: 'openSettings', page: 'accounts' })
+    deliver({ type: 'openSettings', page: 'models' })
+    deliver({ type: 'openSettings', page: 'nonsense' })
+    expect(seen).toEqual(['accounts', 'models', 'models'])
+  })
+
   // The tree's 「扩展设置（N）」 is the host's own count of what it contributes.
   it('carries the settings count the host reports, and reads a missing one as none', () => {
     const seen: { count?: number }[] = []

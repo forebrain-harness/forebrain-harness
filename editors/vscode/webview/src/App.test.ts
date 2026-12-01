@@ -705,6 +705,29 @@ describe('the panel manages models in its own page', () => {
     expect(wrapper.get('[data-testid="login-title"]').text()).toBe('登录 OpenCode')
   })
 
+  it('draws the settings tab when the host opens one, rail and all', async () => {
+    routes.push({ prefix: '/api/llm-models', body: { models: [], total: 0, page: 1, pageSize: 200 } })
+    const wrapper = mountApp()
+    await settle()
+
+    transport.onHostMessage({
+      type: 'workspace',
+      folders: ['/ws/repo'],
+      root: '/ws/repo',
+      settings: { followUpQueueMode: 'steer', composerEnterBehavior: 'send', settingsCount: 10 },
+    })
+    await settle()
+    transport.onHostMessage({ type: 'openSettings', page: 'models' })
+    await settle()
+
+    // The tab is this app, not a second one: the same pages behind a rail, and
+    // the count is the host's own (plan 423 adds a tenth setting, this page
+    // must not have to know).
+    expect(wrapper.find('[data-testid="settings-workbench"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="webview-header"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="settings-native-count"]').text()).toBe('（10）')
+  })
+
   it('widens the page into an editor tab when the title bar asks', async () => {
     routes.push({ prefix: '/api/llm-models', body: { models: [], total: 0, page: 1, pageSize: 200 } })
     const wrapper = mountApp()
