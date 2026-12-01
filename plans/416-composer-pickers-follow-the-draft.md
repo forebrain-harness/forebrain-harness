@@ -5,7 +5,8 @@
 >
 > **Drift check（先跑）**：
 > `git status --porcelain -- pkg/tui` 必须为空、`git diff --stat b9554901 -- pkg/tui` 必须为空
-> （pkg/tui 在本计划写就时是干净的；若已有改动，先读「Current state」逐条比对，不符即 STOP）。
+> （pkg/tui 在本计划写就时是干净的；HEAD 之后可能已被别的提交推进——评审时已到 `934ada7e`——那不影响这条判据，
+> 它比的是 pkg/tui 相对基线的**内容**；若已有改动，先读「Current state」逐条比对，不符即 STOP）。
 > `frontend/src/components/ForebrainPromptTextarea.vue` 与 `.test.ts` 在本计划写就时**已带他人未提交改动**
 > （写就时 186 行：菜单重构 + agent 45 的标题栏删除），那属预期基线、**不是漂移、绝不能回退**：
 > 只核对下面七个锚点是否仍在（行号可漂移，按内容找）——
@@ -29,7 +30,9 @@
 - **owner 裁决（2026-12-01，两次 user_interaction）**：
   1. web 的同型缺陷**本期一并修**，先与 agent 45 对表（已完成）；
   2. 0 候选菜单**本期一并修**：↑/↓/Tab 还给历史与队列；`/` 选择器同一条规则一并修；
-  3. web 的「0 候选层吞掉 Enter」**本期一并修**（只有真的有待选项时才 consume）；
+  3. web 的「菜单吞掉 Enter」**本期一并修**：只有真的有待选项时才 consume，**root 层也不持 Enter/Tab**
+     （`@vscode/test-electron` 一次 Enter 就发出去；代价是 root 层的 Tab 变成浏览器默认行为＝焦点离开输入框，
+     owner 明确接受）；
   4. 0 候选 @ 菜单的**视觉保持现状**（仍画 8 行块 + 一行 `(no matching files)`，只是不再扣押键盘）——
      因此 `pkg/tui/render.go` / `reducer.go` 不动。
 
@@ -209,13 +212,14 @@ web（第二份实现，同一语义）：
 
 **In scope**（只准改这些文件）：
 
-- `pkg/tui/run.go` —— 三处：`resetComposerForActiveRunDraft` 清 `MentionOverlay`；`slashOverlayActive` 与
-  `mentionOverlayActive` 两个闸门都加「有可选项」。
-- `pkg/tui/chat_session_test.go` —— 新增回归用例（放 `TestUpdateMentionOverlayLifecycle` 之后）：@ 的复位+闸门、
-  `/` 的闸门各一段断言（可以是一个用例里的两段，也可以两个用例，执行者选一个并保持一致）。
-- `frontend/src/components/ForebrainPromptTextarea.vue` —— 追加 `textInput` 后置 watcher；把三个菜单层的
-  keydown 守卫改成「有可选项才吞键」（追加/就地改这几行，不重排他人改动）。
-- `frontend/src/components/ForebrainPromptTextarea.test.ts` —— 新增两个用例（追加）。
+- `pkg/tui/run.go` —— 四处：`resetComposerForActiveRunDraft` 清 `MentionOverlay`；`slashOverlayActive` 与
+  `mentionOverlayActive` 两个闸门都加「有可选项」；`slashMenuPanel` 的 0 匹配分支换成只写真键的 hint。
+- `pkg/tui/chat_session_test.go` —— 新增**一个**回归用例 `TestComposerPickersHoldTheKeyboardOnlyWithRows`
+  （放 `TestUpdateMentionOverlayLifecycle` 之后；@ 的复位+闸门、`/` 的闸门都在这一个用例里分段断言）。
+- `frontend/src/components/ForebrainPromptTextarea.vue` —— 追加 `textInput` 后置 watcher；三个菜单层的
+  keydown 守卫改成「有可选项才 consume，否则落穿」（就地改这几行，不重排他人改动）。
+- `frontend/src/components/ForebrainPromptTextarea.test.ts` —— 新增两个用例 + 改一条既有用例
+  （`resolves the @ picker against the conversation scope` 的进子菜单键由 Enter 换成 →）。
 - `plans/416-composer-pickers-follow-the-draft.md` 与 `plans/README.md` —— 计划正文与索引回填（两个都是 git tracked）。
 
 **Out of scope**（明确不碰）：
@@ -349,7 +353,7 @@ func TestComposerPickersHoldTheKeyboardOnlyWithRows(t *testing.T) {
 （若先红在 fixture 的两条 `fixture:` 断言上，`newMentionTestRoot`/内建命令表的形状与本计划不符 —— STOP 报告，
 不要改断言去迁就；`/mod` 的命中数在基线实测 = 1，`/` = 27，`/hel` = 0。）
 
-### Step 3: 修 TUI（三处，全在 `pkg/tui/run.go`）
+### Step 3: 修 TUI（四处，全在 `pkg/tui/run.go`）
 
 (a) `resetComposerForActiveRunDraft`（`run.go:3658-3676`）里，在 `s.composer.SlashOverlay = nil` 之后加一行，
 并在同处补一句注释（两个选择器都从草稿派生，草稿空了它们一起走——只清一个是本 bug 的形态）：
@@ -373,6 +377,28 @@ func TestComposerPickersHoldTheKeyboardOnlyWithRows(t *testing.T) {
 `pkg/tui/input_events.go:93-96` 那段闸门契约注释**一个字都不要改**（它描述的仍是「菜单持有键盘」，
 本计划只是让写入侧符合它）。
 
+(c) `pkg/tui/run.go:3936-3942 slashMenuPanel`：0 匹配时的那行提示现在是**假话**
+（面板无条件写 `↑/↓ to navigate Tab to complete Enter to run Esc to close`，而 Step 3(b) 之后这些键已不归面板；
+真机实测 0 匹配面板上按 ↑ 会回溯历史）。把 0 行分支的 hint 换成只写真的还成立的键：
+
+```go
+func slashMenuPanel(o *SlashOverlay) slashPanel {
+	b := newPanelBuilder()
+	if o == nil || len(o.Visible) == 0 {
+		// 没有可选项：↑/↓/Tab 已还给历史与跟发（见 renderComposerWithState 的闸门），
+		// 面板只剩 Enter（把这一行当命令跑）与 Esc（收起面板、保留草稿）两件事。
+		b.hint("Enter to run Esc to close")
+		b.text(panelIndent, "No matching commands", nil)
+		return b.panel()
+	}
+	b.hint("↑/↓ to navigate Tab to complete Enter to run Esc to close")
+	…
+}
+```
+
+（Esc 收起面板、保留草稿这一条已真机核过；有行的面板提示一个字不改，`TestSlashMenuPanelGroupsCommandsAndSkills`
+与 `TestSlashMenuPanelScrollsTheSelectionIntoView` 钉的都是有行的那支。）
+
 **Verify**：
 - `CGO_ENABLED=1 go test -tags fts5 ./pkg/tui -run 'TestComposerPickersHoldTheKeyboardOnlyWithRows' -count=1` → `ok`
 - `gofmt -l pkg/tui` → 无输出；`CGO_ENABLED=1 go vet -tags fts5 ./pkg/tui` → exit 0
@@ -394,7 +420,7 @@ printf 'b\n' > "$FOREBRAIN_RUN_WORK/proj/beta.txt"
 | S3 有候选仍持键 | 造好 alpha/beta 后：`start reply ok` → `send '@'` → `key Down` → `key Enter` | composer 变 `alpha.txt`（第二个候选 ⇒ ↓ 确实由菜单消费并移动了选中），footer 在，`$D messages` 没有新增（没被发送） |
 | S4 排队路径（Tab） | `start hang` → `submit 'first turn'` → `wait 'esc to interrupt' 25` → `send '@vscode/test-electron'` → `key Tab` | 那条消息进入排队预览、composer 清空、**没有**菜单；`$D messages` 仍只有 `first turn`（修复前：Tab 被空菜单吃掉，草稿和菜单原地不动） |
 | S5 无 @ 的普通回归 | `start reply ok` → `submit 'plain message'` → `wait 'Worked for' 25` | 正常发送、composer 干净、footer 在（改动没有波及普通路径） |
-| S6 `/` 选择器 | `start reply ok` → `submit 'hello first'` → `wait 'Worked for' 25` → `send '/zzzznosuchcommand'` → `key Up` | composer 变回 `hello first`（历史回溯恢复；修复前 ↑ 被 `No matching commands` 面板吃掉、草稿不动）；再 `send '/mod'` → `key Down` → 面板仍在、↓ 不落到历史（有匹配时照旧持键） |
+| S6 `/` 选择器 | `start reply ok` → `submit 'hello first'` → `wait 'Worked for' 25` → `send '/zzzznosuchcommand'`（面板此时只应写 `enter to run esc to close`——**屏幕上是小写**，渲染层会把 hint 折成小写；且不再出现 `↑/↓`）→ `key Up` | composer 变回 `hello first`（历史回溯恢复；修复前 ↑ 被 `No matching commands` 面板吃掉、草稿不动）；再 `send '/mod'` → `key Down` → 面板仍在、提示仍是完整那行、↓ 不落到历史（有匹配时照旧持键） |
 
 **Verify**：六条全部符合预期；S1/S2/S4/S6 各留一次 `$D screen` 的输出（S1/S2 用 `tail -14`，S6 用 `sed -n 14,32p`）进报告。
 
@@ -423,49 +449,74 @@ watch(
   是文件里已有的写法（`onCompositionEnd`，`:798`）；`watch`/`nextTick` 都已 import。
 - 函数声明会提升，watcher 写在 `syncMentionState` 定义（`:504`）之前也能调到它。
 
-(b) 0 候选的菜单层不再吞键（owner 2026-12-01 裁决：「只有真的有待选项时才 consume」）。
-`handleKeyDown` 里三处，**只改 files 与 bots 两层；root 层不动**（它永远有 `Bots`/`Files` 两行可选项，
-Enter 进子菜单是它的正常语义）：
+(b) 菜单的 keydown 改成「**有可选项才 consume，否则落穿**」。这是本步最容易写错的地方：
+`handleKeyDown` 是**一个**函数，后面还有 `Escape`、`duringRun + Tab`（跟发）、幽灵、`Enter`（发送）等分支，
+所以「没有可选项」时**必须直接不处理这个键继续往下走**，绝不能 `return`——`return` 退出整个函数，Enter 永远到不了发送分支。
+（第一版计划这里写成 `if (!cand) return`，评审实测改完仍发不出去，已改。）
+
+三个层各自的目标形状：
 
 ```ts
+  // root 层：只有 → 进子菜单；↑/↓ 仍归它（它永远有 Bots/Files 两行）。
+  // Enter / Tab 落穿：草稿里有 @token 时一次 Enter 就能发送（owner 2026-12-01 裁决）。
+  // Tab 落穿后由下面的既有分支接手：运行中 → `duringRun && Tab` 走跟发（queue-follow-up），
+  // 空闲 → 浏览器默认行为（焦点离开输入框）——后者是该裁决接受的代价。
+  if (mentionOpen.value && mentionMenuLevel.value === 'root') {
+    if (e.key === 'ArrowDown') { …原样… }
+    if (e.key === 'ArrowUp') { …原样… }
+    if (e.key === 'ArrowRight') {
+      e.preventDefault()
+      openSubmenu(rootMenuRows[highlightIndex.value] ?? 'bots')
+      return
+    }
+  }
+
+  // files 层：← 返回上一级；↑/↓ 只有真的有行时才拦；Tab/Enter 只有真的能插入时才拦。
   if (mentionOpen.value && mentionMenuLevel.value === 'files') {
-    if (e.key === 'ArrowLeft') { … return }            // 不变：返回上一级永远可用
+    if (e.key === 'ArrowLeft') { e.preventDefault(); backToRootMenu(); return }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       const len = fileCandidates.value.length
-      if (len === 0) return                            // 没有候选行：把方向键还给默认行为
-      e.stopPropagation()
-      e.preventDefault()
-      …                                                // 其余原样
-      return
+      if (len > 0) {
+        e.stopPropagation()
+        e.preventDefault()
+        const delta = e.key === 'ArrowDown' ? 1 : -1
+        highlightIndex.value = (highlightIndex.value + delta + len) % len
+        nextTick(() => scrollHighlightedFileIntoView())
+      }
+      return                       // 方向键没有别的含义，处理完就结束这一支
     }
     if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
       const cand = fileCandidates.value[highlightIndex.value]
-      if (!cand) return                                // 没有可选行：Enter 发送 / Tab 走焦点
-      e.preventDefault()
-      void applyFileCandidate(cand)
-      return
+      if (cand) {
+        e.preventDefault()
+        void applyFileCandidate(cand)
+        return
+      }
+      // 没有可选行：不 preventDefault、不 return —— Enter 落到发送分支，Tab 落到浏览器默认行为。
     }
   }
 ```
 
-bots 层（`filteredBots`，变量名是 `bot` 而不是 `cand`）照同样的形状改四处：
-`ArrowDown`/`ArrowUp` 把 `len === 0` 的早退提到 `stopPropagation`/`preventDefault` 之前；
-`Enter`/`Tab` 改成 `const bot = filteredBots.value[highlightIndex.value]; if (!bot) return;` 再 `preventDefault` + `applyMention(bot)`。
-注意顺序：`len === 0` / `!cand` / `!bot` 的早退必须放在 `preventDefault()` **之前**（放到后面等于没改）。
+bots 层（`filteredBots`，局部变量叫 `bot`）照 files 层同样的形状改四处：
+`ArrowDown`/`ArrowUp` 把 `stopPropagation`/`preventDefault` 收进 `if (len > 0)`；
+`Enter`/`Tab` 改成 `const bot = filteredBots.value[highlightIndex.value]; if (bot) { e.preventDefault(); applyMention(bot); return }`
+（`bot` 为空时落穿）。
 
 **Verify**：`cd frontend && corepack pnpm typecheck` → exit 0；
-`cd frontend && corepack pnpm vitest run src/components/ForebrainPromptTextarea.test.ts` → 21 passed（本步尚未加用例）。
+`cd frontend && corepack pnpm vitest run src/components/ForebrainPromptTextarea.test.ts` → 20 passed + 1 failed
+（既有的 `resolves the @ picker against the conversation scope` 会红，原因与改法见 Step 6 第 3 条）；TUI 侧见 Step 3。
 
-### Step 6: 写 web 回归用例，确认它们先红后绿
+### Step 6: 写/改 web 用例，确认它们先红后绿
 
-在 `frontend/src/components/ForebrainPromptTextarea.test.ts` 的 `describe('ForebrainPromptTextarea', …)` 内追加
-（位置：`ignores a mid-word @` 用例之后）。两条都用 `vi.waitFor`（该文件 `:370` 已有此写法）——
-**不要数 `nextTick`**：watcher 里再套 `nextTick` 会比一次 DOM 更新多一轮 render，两次 `nextTick` 之后菜单仍在
-（实测 tick2=1、tick3=0），照抄「两次 nextTick」会得到一条永远红的用例。
+三条改动，都在 `frontend/src/components/ForebrainPromptTextarea.test.ts`。
+
+**1. 新增：宿主清空草稿时菜单关闭。** 位置：`ignores a mid-word @` 之后。
 
 ```ts
 // 提交/撤回把草稿清空时走的是宿主对 ref 的直接写（submitForm 的 clearInput），没有 input 事件：
 // 选择器必须跟着草稿一起走，否则 @ 菜单留在空输入框上。
+// 断言用「有界 settle 循环」而不是 vi.waitFor：这条路径上 jsdom 会抛一个 select 事件，
+// 它也会触发 syncMentionState，于是没修好的代码在 waitFor 下也能等到菜单消失（空转）。
 it('closes the @ picker when the host clears the draft for a submission', async () => {
   const search = vi.spyOn(forebrainApi, 'mentionSearch').mockResolvedValue({ query: '', records: [] })
   try {
@@ -479,15 +530,20 @@ it('closes the @ picker when the host clears the draft for a submission', async 
     expect(composer.findAll('[role="menu"]').length).toBeGreaterThan(0)
 
     context().setTextInput('')          // 就是 clearInput() 做的那一次写入
-    await vi.waitFor(() => expect(composer.findAll('[role="menu"]')).toHaveLength(0))
+    for (let i = 0; i < 8 && composer.findAll('[role="menu"]').length > 0; i++) await nextTick()
+    expect(composer.findAll('[role="menu"]')).toHaveLength(0)
   } finally {
     search.mockRestore()
   }
 })
+```
 
-// 0 候选的层不吞 Enter：光标停在 @vscode/test-electron 上时，进到「Files」子菜单看见没有匹配，
-// 再按 Enter 必须把消息发出去（修复前这一下被 preventDefault 吞掉，消息发不出去）。
-it('sends on Enter from a menu level with nothing to pick', async () => {
+**2. 新增：root 层按一次 Enter 就发送。**（owner 2026-12-01 裁决「root 层也不持 Enter」）
+
+```ts
+// 草稿里有 @token、菜单停在 root 层（Bots/Files 两行）时按 Enter：菜单不持这个键，
+// 消息必须一次就发出去（修复前这一下被 openSubmenu 吞掉，只能点发送按钮或先 Esc）。
+it('sends on the first Enter while the @ menu sits at its root level', async () => {
   const search = vi.spyOn(forebrainApi, 'mentionSearch').mockResolvedValue({ query: '', records: [] })
   try {
     const { wrapper, composer } = mountComposer()
@@ -497,14 +553,12 @@ it('sends on Enter from a menu level with nothing to pick', async () => {
     ;(textarea.element as HTMLTextAreaElement).setSelectionRange(draft.length, draft.length)
     await textarea.trigger('input')
     await nextTick()
+    expect(composer.findAll('[role="menu"]').length).toBeGreaterThan(0)
 
-    await textarea.trigger('keydown', { key: 'ArrowDown' })   // root 高亮移到 Files
-    await textarea.trigger('keydown', { key: 'Enter' })       // 进 Files 子菜单，0 候选
-    await vi.waitFor(() => expect(search).toHaveBeenCalled())
-
-    await textarea.trigger('keydown', { key: 'Enter' })       // 没有可选行 → 必须落到发送
+    await textarea.trigger('keydown', { key: 'Enter' })
     await vi.waitFor(() => expect(wrapper.emitted('submit')).toHaveLength(1))
-    await vi.waitFor(() => expect(composer.findAll('[role="menu"]')).toHaveLength(0))
+    for (let i = 0; i < 8 && composer.findAll('[role="menu"]').length > 0; i++) await nextTick()
+    expect(composer.findAll('[role="menu"]')).toHaveLength(0)
   } finally {
     search.mockRestore()
   }
@@ -512,12 +566,18 @@ it('sends on Enter from a menu level with nothing to pick', async () => {
 ```
 
 （`mountComposer` 无需改：`PromptInputProvider` 自带 `onSubmit: msg => emit('submit', msg)`
-（`ai-elements-vue/.../PromptInputProvider.vue:15-26`），所以 `wrapper.emitted('submit')` 直接可用。）
+（`ai-elements-vue/.../PromptInputProvider.vue:15-26`），`wrapper.emitted('submit')` 直接可用；实测透传、且 `clearInput` 生效。）
+
+**3. 改一条既有用例**：`resolves the @ picker against the conversation scope`（`:359-370`）现在用
+`ArrowDown` + `Enter` 进 Files 子菜单——root 层不再持 Enter 之后这条路没了。它不是钉 Enter，而是钉「候选请求带上 scope」，
+所以改成 `ArrowDown` + `ArrowRight` 进子菜单即可，并在这条用例上方加一行注释：
+「root 层的 Enter 已还给发送（owner 2026-12-01），进子菜单用 →」。
 
 **Verify（先红）**：`cd frontend && corepack pnpm vitest run src/components/ForebrainPromptTextarea.test.ts`
-→ 2 failed（第一条卡在 `toHaveLength(0)` 超时，第二条 `submit` 一直没有 emit）。
-**再验绿**：Step 5 的两处改动在位后两条通过；若某条已绿，把对应改动临时注释掉跑一次确认它变红，立即恢复
-（不得把注释版留在工作区）。
+→ 新增两条**都红**（第一条卡在 `toHaveLength(0)`：8 个 tick 之后菜单仍在；第二条 `submit` 一直没有 emit），
+且第 3 条改完后绿。
+**再验绿**：Step 5 的改动在位后三条全绿（合计 **23 passed**）。若某条已绿，把对应改动临时注释掉跑一次确认它变红，
+立即恢复（不得把注释版留在工作区）。
 
 
 ### Step 7: 收口门禁
@@ -561,23 +621,34 @@ cd frontend && corepack pnpm typecheck && corepack pnpm vitest run src/component
 | 有候选的 @ 菜单开着时 Enter 接受（不发布空草稿，保住刚插入的 chip） | 保住 | **不变**（闸门仍为真） | 保持 |
 | 粘贴带 `@` 的包名 | 打开选择器，显示没有匹配 | **不变**（选择器跟随草稿；是否该开是设计问题，见 Scope） | 保持 |
 | web：点发送按钮/宿主清空草稿时 chat 菜单开着 | 菜单留着 | 菜单关闭（mention 与 slash 同一函数重算） | **刻意修复** |
-| web：`@token` 光标在 token 里，菜单停在 **files / bots 层且该层 0 候选**时按 Enter | `preventDefault` 吞掉，消息发不出去 | 落到默认行为：**Enter 发送**（提交后菜单也随之关闭） | **刻意修复（owner 裁决）** |
-| web：菜单停在 **root 层**（永远有 Bots/Files 两行）按 Enter | 进子菜单 | **不变**——root 层有可选项，Enter 仍归它；要到 files 层再 Enter 才发送 | 保持（有意保留，见 Maintenance） |
+| web：`@token` 光标在 token 里，菜单停在 **root 层**按 Enter | `openSubmenu` 吞掉，消息发不出去 | **一次 Enter 就发送**（提交后菜单也关闭） | **刻意修复（owner 裁决）** |
+| web：同上，菜单停在 **files / bots 层且该层 0 候选**时按 Enter / Tab | `preventDefault` 吞掉 | Enter 落到发送；Tab 落到浏览器默认行为 | **刻意修复（owner 裁决）** |
+| web：菜单停在 root 层按 **Tab** | 进子菜单 | 空闲时落到浏览器默认行为（焦点离开输入框，owner 接受该代价）；运行中走既有的跟发分支（`duringRun && Tab`） | **刻意修复（owner 裁决）** |
+| web：菜单停在 root 层按 **→** | 进子菜单 | **不变**（进子菜单改用 →） | 保持 |
 
 ## Test plan
 
 - TUI 新用例（`pkg/tui/chat_session_test.go`）：`TestComposerPickersHoldTheKeyboardOnlyWithRows`
   —— 覆盖：0 候选 @ 不持键、复位清 @ 选择器、渲染不再画 `(no matching files)`、@ 有候选仍持键、
-  `/` 0 匹配不持键、`/mod` 有匹配仍持键（六个断言组）。
+  `/` 0 匹配不持键、`/mod` 有匹配仍持键（六段断言）。
   结构照 `TestIdleSubagentViewHasNoInputBox`（渲染级断言）+ `TestUpdateMentionOverlayLifecycle`（夹具）。
-  已用 `-overlay` 实测：不打补丁红在第一条、打上三行后 PASS、整包 `./pkg/tui` `ok`（212s）。
-- web 新用例（`frontend/src/components/ForebrainPromptTextarea.test.ts`）两条：
-  `closes the @ picker when the host clears the draft for a submission`（程序化清空 → 菜单关闭）与
-  `sends on Enter from a menu level with nothing to pick`（0 候选层 → Enter 发送 + 菜单关闭）；
-  两条都用 `vi.waitFor`，照 `ignores a mid-word @` 的 harness。
-- 回归：`./pkg/tui` 整包（既有 200+ 用例，特别是 `TestReaderDoesNotEchoEmptyDraftAfterOverlayAccept`、
-  `TestOverlayAcceptKeepsComposerAttachmentThroughSeedEcho` —— 它们手写 `mentionOverlayActive.Store(true)`，
-  不依赖写入侧）；`./pkg/turn` 不改但跑一遍确认选择器语义未受影响；web 组件全文件用例。
+  已用 `-overlay` 实测：不打补丁红在第一条、打上 Step 3(a)(b) 三行后 PASS、整包 `./pkg/tui` `ok`（212s）；
+  既有 slash 面板测试里，`TestSlashMenuPanelGroupsCommandsAndSkills` / `TestSlashMenuPanelScrollsTheSelectionIntoView`
+  钉的是**有行**那支（提示一个字不改）；`TestSlashMenuPanel_NilOrEmptyShowsNoMatchRow` 钉 0 匹配那支，但它只断言
+  `got[1] == "  No matching commands"`、不查 hint，所以 Step 3(c) 不影响它（评审已实跑仍 PASS）。
+  Step 3(c) 的渲染结果由评审实测：0 匹配面板第 3 行是 `  enter to run esc to close`（小写），↑/↓/Tab 不再出现。
+- web 用例（`frontend/src/components/ForebrainPromptTextarea.test.ts`）三处：
+  新增 `closes the @ picker when the host clears the draft for a submission`（程序化清空 → 菜单关闭，
+  **有界 settle 循环**断言，不用 `vi.waitFor`）、
+  新增 `sends on the first Enter while the @ menu sits at its root level`（root 层 Enter → 一次发送 + 菜单关闭），
+  改既有 `resolves the @ picker against the conversation scope`（进子菜单的键由 Enter 换成 →，理由写在该用例上方）。
+  三条都照 `ignores a mid-word @` 的 harness。
+- 回归：`./pkg/tui` 整包（既有 200+ 用例，重点：
+  `TestReaderDoesNotEchoEmptyDraftAfterOverlayAccept` / `TestOverlayAcceptKeepsComposerAttachmentThroughSeedEcho`
+  —— 它们手写 `mentionOverlayActive.Store(true)`，不依赖写入侧；
+  `TestSlashMenuPanel_NilOrEmptyShowsNoMatchRow` —— 0 匹配面板那支，断言只落在行文案上；
+  `TestSlashMenuPanelGroupsCommandsAndSkills` / `TestSlashMenuPanelScrollsTheSelectionIntoView` —— 有行那支的提示逐字）；
+  `./pkg/turn` 不改但跑一遍确认选择器语义未受影响；web 组件全文件用例。
 - 真机：S1–S6（Step 4）+ web 定点（没有可脚本化的 web e2e，本条以组件用例为证）。
 
 ## Done criteria
@@ -588,18 +659,25 @@ cd frontend && corepack pnpm typecheck && corepack pnpm vitest run src/component
 - [ ] `CGO_ENABLED=1 go test -tags fts5 ./pkg/tui -count=1` → ok
 - [ ] `CGO_ENABLED=1 go test -tags fts5 ./pkg/turn -count=1` → ok
 - [ ] `gofmt -l pkg/tui` 无输出；`CGO_ENABLED=1 go vet -tags fts5 ./pkg/tui` exit 0
-- [ ] `cd frontend && corepack pnpm typecheck` exit 0；`corepack pnpm vitest run src/components/ForebrainPromptTextarea.test.ts` → **23 passed**
+- [ ] `cd frontend && corepack pnpm typecheck` exit 0；`corepack pnpm vitest run src/components/ForebrainPromptTextarea.test.ts` → **23 passed**（21 现有 + 2 新）
 - [ ] `grep -c "composer\.MentionOverlay = nil" pkg/tui/run.go` → **4**（基线 3 处：`:934` Esc、`:2723`
       `applyComposerDraft`、`:5280` 插话；加上本计划在 `resetComposerForActiveRunDraft` 新增的一处）
 - [ ] `grep -c "s\.composer\.MentionOverlay = nil" pkg/tui/run.go` → **2**（基线只有 `:2723` 一处写 `s.` 形式）
-- [ ] `grep -c "len(mentionOv.Visible) > 0" pkg/tui/run.go` → 1；`grep -c "len(overlay.Visible) > 0" pkg/tui/run.go` → 1
+- [ ] `grep -c "len(mentionOv.Visible) > 0" pkg/tui/run.go` → **1**（基线 0）
+- [ ] `grep -c "len(overlay.Visible) > 0" pkg/tui/run.go` → **4**（基线 3 处：`:1070` 发送侧替换 `/` 行、
+      `:2272` `/` 面板键、`:2281` @ 面板键——本计划的闸门复用的正是这同一形状，不是新造判据）
+- [ ] `grep -c "Enter to run Esc to close" pkg/tui/run.go` → **2**（0 匹配面板的新 hint 一处；有行那支的完整
+      `↑/↓ to navigate Tab to complete Enter to run Esc to close` 仍各含这个子串一处，所以是 2 不是 1——
+      核对时看这两行各自所在的分支，别用计数判断文案对错）
 - [ ] `grep -c "syncMentionState()" frontend/src/components/ForebrainPromptTextarea.vue` → **5**（基线 4：`:485`/`:504` 定义/`:789`/`:798`）
 - [ ] `grep -c "() => textInput.value" frontend/src/components/ForebrainPromptTextarea.vue` → **3**
       （基线 **2**：`:158` 的 `modelValue` getter 与 `:328` 的 watcher；`grep -c` 数的是子串，不是 `watch(` 的次数）
-- [ ] `grep -c "if (len === 0) return" frontend/src/components/ForebrainPromptTextarea.vue` → **3**
-      （files 层的 `ArrowDown || ArrowUp` 合并在一个分支里 ⇒ 1 处；bots 层 `ArrowDown`、`ArrowUp` 分开 ⇒ 2 处）
-- [ ] `grep -c "if (!cand) return" frontend/src/components/ForebrainPromptTextarea.vue` → **1**（files 层的 `Tab || Enter`）
-- [ ] `grep -c "if (!bot) return" frontend/src/components/ForebrainPromptTextarea.vue` → **2**（bots 层的 Enter、Tab）
+- [ ] `grep -cE "if \(len === 0\) return|if \(!cand\) return|if \(!bot\) return" frontend/src/components/ForebrainPromptTextarea.vue` → **0**
+      （早退形状一处都不许留：`return` 会退出整个 `handleKeyDown`，Enter 就到不了发送分支）
+- [ ] `grep -c "if (cand) {" frontend/src/components/ForebrainPromptTextarea.vue` → **1**（files 层 `Tab || Enter`）
+- [ ] `grep -c "if (bot) {" frontend/src/components/ForebrainPromptTextarea.vue` → **2**（bots 层 Enter、Tab）
+- [ ] `grep -cE "e.key === 'ArrowRight' \|\| e\.key === 'Tab'" frontend/src/components/ForebrainPromptTextarea.vue` → **0**
+      （root 层不再把 Tab/Enter 并进「进子菜单」）
 - [ ] 真机 S1–S6 全部符合预期，取证输出留在报告里
 - [ ] `git status --porcelain` 里本计划的改动只有 in-scope 六项（两个 pkg/tui 文件、两个 web 文件、本计划、`plans/README.md`），
       其余仍是他人既有改动、无越界、无回退
@@ -616,9 +694,12 @@ cd frontend && corepack pnpm typecheck && corepack pnpm vitest run src/component
   `TestTestFilesCorrespondToProductionFiles`）：那是已知预存问题，报告一行、不要顺手去修。
 - web 的七个锚点任一消失（说明有人又改了那两个文件）：先 peer 对表，别硬合。
 - web 用例在 watcher 在位时仍红：说明选择器还有第三个写入通道，回到 Step 5 重新定位，不要放宽断言。
-- web 第二条用例（0 候选层按 Enter 发送）在守卫在位仍红：先确认 `wrapper.emitted('submit')` 在该 harness 里到底由
-  `PromptInputProvider` 的默认 `onSubmit` 转发（`PromptInputProvider.vue:15-26`）；仍不 emit 就停下报告，
-  不要改成「断言 preventDefault 被调用」这类不钉行为的写法。
+- web 第二条用例（root 层按一次 Enter 发送）在守卫在位仍红：**先查守卫是不是写成了 `return`**（`return` 退出整个
+  `handleKeyDown`，Enter 到不了发送分支 —— 第一版计划就是栽在这里）；`wrapper.emitted('submit')` 本身是通的
+  （`PromptInputProvider` 默认 `onSubmit` 转发，`:15-26`），不要怀疑 harness、也不要改成「断言 preventDefault 被调用」
+  这类不钉行为的写法。
+- web 第一条用例（宿主清空草稿）在**未改动**的组件上就是绿的：说明断言落到了 jsdom 自己的 `select` 事件的时序上
+  （`vi.waitFor` 会等它）。改回「有界 settle 循环 + 断言 0」，若这样仍绿就停下报告——说明该路径另有第三个关闭通道。
 - 任何一步需要动 out-of-scope 文件（尤其 `pkg/tui/commands.go`、`input_events.go`、`ai-elements-vue/**`）：
   停下报告，交 owner 裁决。
 
@@ -633,9 +714,10 @@ cd frontend && corepack pnpm typecheck && corepack pnpm vitest run src/component
 - **reviewer 重点**：(1) `resetComposerForActiveRunDraft` 是否还有别的派生状态没清（本次只补了 mention）；
   (2) 两个闸门同时收窄后，真机 S3/S6 的「有可选项仍持有键盘」不能被破坏；(3) web 的 keydown 守卫早退必须在
   `preventDefault()` 之前（放到后面等于没改）。
-- **web 的 root 层仍持 Enter（有意）**：root 菜单永远有 `Bots`/`Files` 两行，Enter 进子菜单是它的正常语义；
-  从 root 进去到 0 候选的 files/bots 层后，Enter 才会落到发送。若将来 owner 要求「root 层也不持 Enter」，
-  那属于改菜单语义本身，不在本条不变量内。
+- **web 的 root 层不再持 Enter/Tab（owner 2026-12-01 裁决）**：进入子菜单只剩 `→`（或鼠标点击）。
+  这是「有可选项才 consume」在 root 层的刻意例外——root 的 `Bots`/`Files` 两行是**导航项**，不是可插入的候选，
+  所以它们换来的只是「按一次 Enter 就能发送 `@token`」。代价已知：root 层按 Tab 会让焦点离开输入框。
+  真机/组件测试都要钉住「root 层一次 Enter 发送」这条。
 - **web 的 `mentionSearch` 重复拉取**：评审实测在 root 层打字时调用次数为 **0**（只有进 files 层才拉），
   所以新增的 watcher 不会让打字路径多发请求；若将来在 root 层加了预取，这条要重测。
 - **刻意留着没动**：`run.go:934`（Esc）与 `:5280`（插话）两处手写 `MentionOverlay = nil`（修好后冗余但正确，
@@ -677,7 +759,7 @@ cd frontend && corepack pnpm typecheck && corepack pnpm vitest run src/component
 第二轮判「approve with changes」，两条实质发现已被采纳，并且各自又经本人独立复核：
 
 1. **web 用例的两条 `nextTick` 永远红**：`submitForm → clearInput` 之后 watcher 里再套一层 `nextTick`，比一次
-   DOM 更新多一轮 render（评审实测 tick2 仍 `menus=1`、tick3 才 0）。Step 6 的两条用例改成 `vi.waitFor`
+   DOM 更新多一轮 render（评审实测 tick2 仍 `menus=1`、tick3 才 0）。Step 6 的两条用例改成 `vi.waitFor`（第三轮评审又推翻了这个写法，见下面的第三轮记录）
    （该文件 `:370` 已有此写法），并在正文里写明「不要数 tick」。
 2. **web 的 Enter 被菜单吞掉**：`ForebrainPromptTextarea.vue:625-706` 三层菜单无论有没有可选项都 `preventDefault`，
    于是草稿含 `@vscode/test-electron` 时 Enter 发不出去。**owner 2026-12-01 裁决：本期一并修**（「0 候选层不吞键」）。
@@ -699,3 +781,108 @@ cd frontend && corepack pnpm typecheck && corepack pnpm vitest run src/component
 的用例一起跑——`TestComposerPickersHoldTheKeyboardOnlyWithRows` PASS，整包 `./pkg/tui` `ok`（212.494s），
 含 `/` 闸门那行，没有既有用例被收窄打红。web 两处改动本人**未**独立复跑（临时 vitest 文件必须落在
 `frontend/` 内才能解析 `@/` 别名），以评审的实测 + Step 6 的先红后绿为证。
+
+### 第三轮评审（同一评审模型）与 owner 裁决
+
+判 rework，6 条里 5 条被采纳（第 6 条是我自己的文档内不一致，一并修）：
+
+1. **Step 5(b) 写成 `return` 是错的**（最严重，已改）：`handleKeyDown` 是一个函数，`return` 退出整个函数，
+   后面 `Enter → submitForm()` 的发送分支永远跑不到。改成「有可选项才 `preventDefault` + `return`，
+   否则落穿」。评审实测：按 `return` 版改完，计划自己的第二条用例仍红（`wrapper.emitted('submit')` undefined、
+   日志只有 `files-enter no-cand, returning`）；改成落穿版后 `23 passed`。
+2. **第一条 web 用例在未改动的组件上是绿的（空转，已改）**：`vi.waitFor` 会等到 jsdom 自己抛的 `select` 事件
+   （它也会触发 `syncMentionState`），于是覆盖了「watcher 不在时应该红」。改成「有界 settle 循环 + 断言 0」：
+   评审实测基线 tick1–5 恒为 1、watcher 在位 tick3 变 0，这个写法在两边都判得准。我采纳它的结论，
+   但把写法定成循环（最多 8 个 tick）而不是写死 3 个，以免将来多一次 flush 又变成假红。
+3. **slash 闸门的 grep 判据写错（已改）**：基线 `len(overlay.Visible) > 0` 是 **3** 处（`run.go:1070/2272/2281`），
+   不是 1；`len(mentionOv.Visible) > 0` 基线是 0、改完 1。顺带采纳「复用既有形状」的说法——那三处正是
+   「有行才算」的现成判据，本计划的闸门照抄它，不是新造语义。
+4. **web 守卫的 grep 判据随形状同步改**（已改）：`return` 版的三条计数在落穿版下必然红，换成
+   「早退形状 0 处 + `if (cand) {` 1 处 + `if (bot) {` 2 处 + root 的 `ArrowRight || Tab` 0 处」。
+5. **`/` 面板 0 匹配时提示变成假话（已修，Step 3(c)）**：`slashMenuPanel` 无条件写
+   `↑/↓ to navigate Tab to complete Enter to run Esc to close`，而闸门收窄后这些键已不归面板；真机确认
+   0 匹配面板上按 ↑ 会回溯历史、Esc 会收起面板并保留草稿。0 行分支改成 `Enter to run Esc to close`；
+   有行那支一个字不改，钉它的两个既有测试不受影响。
+6. **Scope 与 Step 2/Done 打架（已改）**：钉死单个用例 `TestComposerPickersHoldTheKeyboardOnlyWithRows`。
+
+**owner 第四次裁决（本次 user_interaction）**：web 的 root 层**也不持 Enter**——`@vscode/test-electron` 要求
+一次 Enter 就发送，代价（root 层 Tab 变成浏览器默认行为、焦点离开输入框；进子菜单改用 `→`/点击）owner 明确接受。
+因此 Step 5(b)/Step 6 的第 2 条用例都按「root 层落穿」写，并且既有用例
+`resolves the @ picker against the conversation scope` 要从 `ArrowDown + Enter` 改成 `ArrowDown + →`
+（它钉的是 scope 透传，不是 Enter 这个键）。
+
+**我这侧未独立复跑的部分**：web 三处改动（含第 3 条对既有用例的改写）仍以 Step 6 的先红后绿为准；
+TUI 四处里前三处已用 `-overlay` 实测（用例 PASS + 整包 `ok` 212s），第 (c) 条提示文案改动未跑，
+但它只换了一个 `b.hint` 字面量、钉它的两个测试都在有行那支。
+
+### 第四轮评审（同一评审模型，同一基线）
+
+判 **approve**：上一轮 6 条全部落实，评审自己把计划里每条命令与 grep 判据在隔离 worktree 里跑了一遍，数字与计划一致
+（`len(overlay.Visible) > 0` 3 → 4、`len(mentionOv.Visible) > 0` 0 → 1、web 守卫 0/1/2/0、整包 `./pkg/tui` `ok 210–212s`、
+web `23 passed`、与「换回未改组件 → 2 failed | 21 passed」的红绿对照）。它另指出两处文字级小坑，均已就地改：
+
+1. S6 期望写的 `Enter to run Esc to close` 与实际屏幕不符——渲染层把 hint 折成**小写**
+   （评审渲染出来是 `  enter to run esc to close`）。S6 的核对改成「屏幕上应为小写那行、且不再出现 ↑/↓」。
+   源码里的 `b.hint("Enter to run Esc to close")` 保持大写，与既有 `↑/↓ to navigate Tab to complete …` 一致。
+2. 「钉它的两个既有测试都在有行那支」这句话不全：还有 `TestSlashMenuPanel_NilOrEmptyShowsNoMatchRow`（0 匹配那支），
+   但它只断言 `got[1] == "  No matching commands"`、不查 hint，所以不受影响（评审实跑仍 PASS）。Test plan 与回归清单已改。
+
+评审另确认：`resolves the @ picker against the conversation scope` 改成 `ArrowDown + →` 之后，
+在「改过的测试 + 未改的组件」上仍是绿的（21 passed / 2 failed 全是新增那两条），说明它没有顺势钉住新行为；
+`pnpm typecheck` 净。
+
+## Implementation Status
+
+- **Verdict: APPROVE**（tech lead 亲跑复核，2026-12-01）。
+- **Worktree**: `.worktrees/composer-pickers-follow-the-draft`，分支 `composer-pickers-follow-the-draft`，
+  起点 `6072a119`，单个提交 **`7e6df26f` `fix(composer): keep the @ and / pickers attached to the draft`**
+  （4 文件 +182/−20，未 push、未合并；合并由 owner 决定）。`dev` 仍停在 `6072a119`，未被动过。
+- **任务状态**：Step 1–7 done；Step 8（索引回填）由 reviewer 做，见下；所有 Done criteria 通过。
+
+### Reviewer 亲跑（不采信执行器报告）
+
+| 判据 | 我跑的结果 |
+|---|---|
+| 定点 `go test ./pkg/tui -run TestComposerPickersHoldTheKeyboardOnlyWithRows` | `ok 3.407s` |
+| 同用例在**基线** `run.go` 上（`-overlay`，仓库树零改动） | `--- FAIL … chat_session_test.go:12685: a picker with no candidates claimed the keyboard`（正是计划预测的那条） |
+| `go test ./pkg/tui -count=1` | `ok 212.324s` |
+| `go test ./pkg/turn -count=1` | `ok 4.370s` |
+| `gofmt -l pkg/tui` / `go vet -tags fts5 ./pkg/tui` | 无输出 / exit 0 |
+| `grep` 判据（run.go） | `composer.MentionOverlay = nil` **4**、`s.composer.…` **2**、`len(mentionOv.Visible) > 0` **1**、`len(overlay.Visible) > 0` **4**、`Enter to run Esc to close` **2** |
+| `grep` 判据（vue） | `syncMentionState()` **5**、`() => textInput.value` **3**、`if (cand) {` **1**、`if (bot) {` **2**、早退形状（`len === 0 return`/`!cand return`/`!bot return`）**0**、`'ArrowRight' \|\| … 'Tab'` **0** |
+| web `vitest run src/components/ForebrainPromptTextarea.test.ts` | **23 passed** |
+| 同套用例换回**基线组件**（`git show 6072a119:…vue` 覆盖后跑，随后 `git checkout --` 复原、工作树 clean） | **2 failed \| 21 passed**（红的是新增两条，改过的那条 scope 用例仍绿） |
+| `pnpm typecheck` | exit 0 |
+| 真机 S1–S6（我自己的隔离 home/端口 `fb416-lead`/8791） | S1 空 composer 无菜单、footer 回 `deepseek/deepseek-chat … 100%/1M`；S2 ↑ 回溯出 `@vscode/test-electron`；S3 `@`→↓→Enter 得 `alpha.txt`；S4 Tab 入队（`↳ @vscode/test-electron`，composer 空，`messages` 只有 `first turn`）；S5 普通发送正常；S6 `/zzzznosuchcommand` 面板 `No matching commands` + **小写** `enter to run esc to close`（无 ↑/↓）→ ↑ 回溯出 `hello first`，`/mod` 面板 `❯ /model` + 完整提示、↓ 不落到历史 |
+
+### 偏差（均接受）
+
+1. **执行顺序**：执行器先做 Step 5 再做 Step 6，先红证据用「临时恢复旧形状 → 跑 → 复原」取得（已记在其报告里，
+   我另行用基线组件复跑确认红态成立）。不影响验收。
+2. **环境**：新 worktree 缺 gitignored 的 `third_party/{libtokenizers,pdfium}` 与 `frontend/node_modules`，
+   执行器按 brief 从主树软链（含 workspace 包各自的 `node_modules`）；这些都不进 diff，`git status` 干净。
+3. **Step 8 跳过**（hand-off 约定：索引与计划文件由 reviewer 维护）。
+
+### 需要记一笔的无关 flake
+
+`pkg/tui` 整包首跑出现过一次 `vscode_open_test.go:386 TestWaitProjectWindowReady`
+（`want exactly one --status …; got []`）。该用例自带 1s 期限 + 10ms 轮询，满载下会假红；
+我单独连跑 3 次全过、整包复跑 `ok 212.324s`。与本次改动无关（`vscode_open.go` 未触碰），不属本计划范围。
+
+### 未做 / 留待 owner
+
+- 合并/推送：owner 决定（分支与 worktree 保持原样，未清理）。
+
+### 合并与清理（2026-12-01，owner 指令「合并回主树dev分支，清理worktree和同名分支」）
+
+- **合并**：主树 `dev` 原在 `6072a119`，feature 是其直接后代 → `git merge --ff-only composer-pickers-follow-the-draft`
+  **fast-forward `6072a119..7e6df26f`**（4 文件 +182/−20），**未 push**。合并前后主树工作区里他人的未提交改动
+  （`plans/*` 若干、`package-lock.json`）一份没碰。
+- **落 dev 后门禁复跑**（tech lead 亲跑）：`gofmt -l pkg/tui` 无输出；`go vet -tags fts5 ./pkg/tui` exit 0；
+  定点 `ok 0.710s`；整包 `pkg/tui` `ok 214.609s`；`pkg/turn` `ok 4.554s`；web `vitest` **23 passed**；`pnpm typecheck` exit 0。
+- **清理**：`git worktree remove .worktrees/composer-pickers-follow-the-draft`（删前核实工作树干净、
+  `merge-base --is-ancestor` 确认已全并入 dev）→ `git branch -d composer-pickers-follow-the-draft`（was `7e6df26f`）。
+  本人 `$TMPDIR` 下的验收/评审 scratch（`fb416-*`、`forebrain-run-mention`）一并删除。
+- **未删（不是我建的、也不是本计划交付物）**：三棵评审轮次留下的 detached 临时树
+  `.worktrees/plan-review-{1845644621,3131814012,4013958399}`，里面是评审方自己那份未提交的同类补丁（已被 `7e6df26f` 取代）。
+  要清就 `git worktree remove --force <path>`（各一棵，逐棵确认），我没动它们以免丢弃别人的改动。
