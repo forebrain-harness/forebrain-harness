@@ -12654,6 +12654,87 @@ func TestUpdateMentionOverlayLifecycle(t *testing.T) {
 	}
 }
 
+// 选择器是从草稿派生出来的，而「谁持有键盘」的闸门必须与「有没有可选项」一致：
+// 0 候选的 @ 菜单（"(no matching files)"）与 0 匹配的 / 面板（"No matching commands"）都不该
+// 扣押 ↑/↓/Tab，也不该在 Enter 时抑制「草稿已空」的回声；反过来，有可选项时它们照旧持键。
+func TestComposerPickersHoldTheKeyboardOnlyWithRows(t *testing.T) {
+	newMentionTestRoot(t)
+	renderer := NewRenderer(nil, nil)
+	renderer.viewportMode = true
+	state := &streamState{sessionID: "conv", session: &fakeSession{}}
+	t.Cleanup(func() {
+		mentionOverlayActive.Store(false)
+		slashOverlayActive.Store(false)
+		composerReadOnly.Store(false)
+		setMentionRoot("")
+	})
+
+	// 0 候选的 @ 菜单：画出来，但不持键。
+	draft := "@vscode/test-electron"
+	state.composer.Cursor = len([]rune(draft))
+	state.composer.HandleDraftUpdate(draft, nil)
+	if state.composer.MentionOverlay == nil {
+		t.Fatalf("fixture: %q must open the picker", draft)
+	}
+	renderComposerWithState(renderer, state)
+	lines := stripANSI(strings.Join(renderer.buildComposerBlock(renderer.composerState, 100).lines, "\n"))
+	if !strings.Contains(lines, "(no matching files)") {
+		t.Fatalf("fixture: the empty menu must be drawn, got %q", lines)
+	}
+	if mentionOverlayActive.Load() {
+		t.Fatal("a picker with no candidates claimed the keyboard")
+	}
+
+	// 发送路径：草稿走了，选择器不能留下（resetComposerForActiveRunDraft）。
+	state.composer.Text = draft
+	state.resetComposerForActiveRunDraft()
+	renderComposerWithState(renderer, state)
+	if state.composer.MentionOverlay != nil {
+		t.Fatalf("the emptied draft kept the picker: %#v", state.composer.MentionOverlay)
+	}
+	if mentionOverlayActive.Load() {
+		t.Fatal("the emptied draft still claims the keyboard")
+	}
+	lines = stripANSI(strings.Join(renderer.buildComposerBlock(renderer.composerState, 100).lines, "\n"))
+	if strings.Contains(lines, "(no matching files)") {
+		t.Fatalf("the composer still draws the dead menu: %q", lines)
+	}
+
+	// 有候选时闸门照旧：rows 在，方向键归菜单。
+	state.composer.Cursor = 1
+	state.composer.HandleDraftUpdate("@", nil)
+	renderComposerWithState(renderer, state)
+	if !mentionOverlayActive.Load() {
+		t.Fatal("a picker with rows must keep the arrow keys")
+	}
+
+	// / 选择器同一个形状：0 匹配时面板自己写着 "No matching commands"，但仍 Active=true。
+	cmd := "/zzzznosuchcommand"
+	state.composer.Cursor = len([]rune(cmd))
+	state.composer.HandleDraftUpdate(cmd, nil)
+	if state.composer.SlashOverlay == nil {
+		t.Fatalf("fixture: %q must open the slash picker", cmd)
+	}
+	if len(state.composer.SlashOverlay.Visible) != 0 {
+		t.Fatalf("fixture: %q must match nothing, got %d rows", cmd, len(state.composer.SlashOverlay.Visible))
+	}
+	renderComposerWithState(renderer, state)
+	if slashOverlayActive.Load() {
+		t.Fatal("a slash picker with no matches claimed the keyboard")
+	}
+
+	// 有匹配的 / 查询（内建命令表里 /mod 恰好只命中一个）仍归菜单。
+	state.composer.Cursor = len([]rune("/mod"))
+	state.composer.HandleDraftUpdate("/mod", nil)
+	renderComposerWithState(renderer, state)
+	if state.composer.SlashOverlay == nil || len(state.composer.SlashOverlay.Visible) == 0 {
+		t.Fatalf("fixture: /mod must match something: %+v", state.composer.SlashOverlay)
+	}
+	if !slashOverlayActive.Load() {
+		t.Fatal("a slash picker with matches must keep the arrow keys")
+	}
+}
+
 func TestMentionDismissSuppressionUntilDraftChanges(t *testing.T) {
 	newMentionTestRoot(t)
 	c := &ComposerState{}

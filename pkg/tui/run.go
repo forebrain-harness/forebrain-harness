@@ -3665,6 +3665,10 @@ func (s *streamState) resetComposerForActiveRunDraft() {
 	s.composer.PendingPastes = nil
 	s.composer.Attachments = nil
 	s.composer.SlashOverlay = nil
+	// Both pickers are derived from the draft and the cursor, and the draft just
+	// left the composer: clearing one of them is what left an @ menu hanging over
+	// an empty composer.
+	s.composer.MentionOverlay = nil
 	s.holdComposer = false
 	s.clearHistoryBrowse()
 	s.clearRestoredQueuedSubmission()
@@ -3867,8 +3871,12 @@ func renderComposerWithState(renderer *Renderer, state *streamState) {
 	}
 	overlay := state.composer.SlashOverlay
 	mentionOv := state.composer.MentionOverlay
-	slashOverlayActive.Store(overlay != nil && overlay.Active)
-	mentionOverlayActive.Store(mentionOv != nil && mentionOv.Active)
+	// A picker holds the keyboard only while it has rows to offer: with no
+	// candidates it just says so, and ↑/↓/Tab belong to history and follow-up
+	// again. It also stops suppressing the empty-draft echo on Enter, which is
+	// what left a dead menu over the empty composer.
+	slashOverlayActive.Store(overlay != nil && overlay.Active && len(overlay.Visible) > 0)
+	mentionOverlayActive.Store(mentionOv != nil && mentionOv.Active && len(mentionOv.Visible) > 0)
 	// Queue recall is handled by explicit modified key sequences; no global
 	// bare-Up queue gate is maintained.
 	rosterActive := agentRosterOperable(state.agentRoster, idle == "")
@@ -3935,11 +3943,15 @@ func renderComposerWithState(renderer *Renderer, state *streamState) {
 // command's description in one column beside the names.
 func slashMenuPanel(o *SlashOverlay) slashPanel {
 	b := newPanelBuilder()
-	b.hint("↑/↓ to navigate Tab to complete Enter to run Esc to close")
 	if o == nil || len(o.Visible) == 0 {
+		// No rows to offer: ↑/↓/Tab have gone back to history and follow-up (see
+		// the gates in renderComposerWithState), so the panel only has Enter (run
+		// this line as a command) and Esc (close the panel, keep the draft) left.
+		b.hint("Enter to run Esc to close")
 		b.text(panelIndent, "No matching commands", nil)
 		return b.panel()
 	}
+	b.hint("↑/↓ to navigate Tab to complete Enter to run Esc to close")
 	nameWidth := 0
 	for _, cmd := range o.Visible {
 		nameWidth = max(nameWidth, runewidth.StringWidth("/"+cmd.Name))

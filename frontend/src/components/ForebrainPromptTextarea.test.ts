@@ -353,9 +353,57 @@ describe('ForebrainPromptTextarea', () => {
     }
   })
 
+  // 提交/撤回把草稿清空时走的是宿主对 ref 的直接写（submitForm 的 clearInput），没有 input 事件：
+  // 选择器必须跟着草稿一起走，否则 @ 菜单留在空输入框上。
+  // 断言用「有界 settle 循环」而不是 vi.waitFor：这条路径上 jsdom 会抛一个 select 事件，
+  // 它也会触发 syncMentionState，于是没修好的代码在 waitFor 下也能等到菜单消失（空转）。
+  it('closes the @ picker when the host clears the draft for a submission', async () => {
+    const search = vi.spyOn(forebrainApi, 'mentionSearch').mockResolvedValue({ query: '', records: [] })
+    try {
+      const { composer, context } = mountComposer()
+      const textarea = composer.find('textarea')
+      const draft = '@vscode/test-electron'
+      ;(textarea.element as HTMLTextAreaElement).value = draft
+      ;(textarea.element as HTMLTextAreaElement).setSelectionRange(draft.length, draft.length)
+      await textarea.trigger('input')
+      await nextTick()
+      expect(composer.findAll('[role="menu"]').length).toBeGreaterThan(0)
+
+      context().setTextInput('')          // 就是 clearInput() 做的那一次写入
+      for (let i = 0; i < 8 && composer.findAll('[role="menu"]').length > 0; i++) await nextTick()
+      expect(composer.findAll('[role="menu"]')).toHaveLength(0)
+    } finally {
+      search.mockRestore()
+    }
+  })
+
+  // 草稿里有 @token、菜单停在 root 层（Bots/Files 两行）时按 Enter：菜单不持这个键，
+  // 消息必须一次就发出去（修复前这一下被 openSubmenu 吞掉，只能点发送按钮或先 Esc）。
+  it('sends on the first Enter while the @ menu sits at its root level', async () => {
+    const search = vi.spyOn(forebrainApi, 'mentionSearch').mockResolvedValue({ query: '', records: [] })
+    try {
+      const { wrapper, composer } = mountComposer()
+      const textarea = composer.find('textarea')
+      const draft = '@vscode/test-electron'
+      ;(textarea.element as HTMLTextAreaElement).value = draft
+      ;(textarea.element as HTMLTextAreaElement).setSelectionRange(draft.length, draft.length)
+      await textarea.trigger('input')
+      await nextTick()
+      expect(composer.findAll('[role="menu"]').length).toBeGreaterThan(0)
+
+      await textarea.trigger('keydown', { key: 'Enter' })
+      await vi.waitFor(() => expect(wrapper.emitted('submit')).toHaveLength(1))
+      for (let i = 0; i < 8 && composer.findAll('[role="menu"]').length > 0; i++) await nextTick()
+      expect(composer.findAll('[role="menu"]')).toHaveLength(0)
+    } finally {
+      search.mockRestore()
+    }
+  })
+
   // The @ picker resolves against the conversation's file view, so its scope
   // rides every candidate request: the composer is told which project or
   // session it belongs to and passes it straight through.
+  // root 层的 Enter 已还给发送（owner 2026-12-01），进子菜单用 →。
   it('resolves the @ picker against the conversation scope', async () => {
     const search = vi.spyOn(forebrainApi, 'mentionSearch').mockResolvedValue({ query: '', records: [] })
     try {
@@ -365,7 +413,7 @@ describe('ForebrainPromptTextarea', () => {
       ;(textarea.element as HTMLTextAreaElement).setSelectionRange(1, 1)
       await textarea.trigger('input')
       await textarea.trigger('keydown', { key: 'ArrowDown' })
-      await textarea.trigger('keydown', { key: 'Enter' })
+      await textarea.trigger('keydown', { key: 'ArrowRight' })
       await vi.waitFor(() => expect(search).toHaveBeenCalled())
       expect(search).toHaveBeenLastCalledWith('', { sessionId: 's1' })
     } finally {

@@ -347,6 +347,16 @@ watch(() => textInput.value, async (text) => {
   }
 })
 
+// 草稿不只被键盘改：提交会把它清空（宿主 submitForm → clearInput 直接写 ref），
+// 撤回/召回也会整段写回。两个选择器都是按草稿算出来的，这类写入必须同样重算，
+// 否则 @ 菜单会留在空输入框上，什么都不显示也关不掉。
+watch(
+  () => textInput.value,
+  () => {
+    nextTick(() => syncMentionState())
+  },
+)
+
 // A hint longer than the composer's width wraps; the textarea grows to show
 // it whole while it is there.
 watch(argumentHint, async (hint) => {
@@ -622,6 +632,9 @@ function handleKeyDown(e: KeyboardEvent) {
     return
   }
 
+  // 只有 → 进子菜单；↑/↓ 仍归它（它永远有 Bots/Files 两行）。
+  // Enter / Tab 落穿：草稿里有 @token 时一次 Enter 就能发送；Tab 交给下面的既有分支
+  // （运行中走跟发，空闲时是浏览器默认行为）。
   if (mentionOpen.value && mentionMenuLevel.value === 'root') {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
@@ -634,7 +647,7 @@ function handleKeyDown(e: KeyboardEvent) {
         (highlightIndex.value - 1 + rootMenuRows.length) % rootMenuRows.length
       return
     }
-    if (e.key === 'ArrowRight' || e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+    if (e.key === 'ArrowRight') {
       e.preventDefault()
       openSubmenu(rootMenuRows[highlightIndex.value] ?? 'bots')
       return
@@ -648,10 +661,10 @@ function handleKeyDown(e: KeyboardEvent) {
       return
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.stopPropagation()
-      e.preventDefault()
       const len = fileCandidates.value.length
       if (len > 0) {
+        e.stopPropagation()
+        e.preventDefault()
         const delta = e.key === 'ArrowDown' ? 1 : -1
         highlightIndex.value = (highlightIndex.value + delta + len) % len
         nextTick(() => scrollHighlightedFileIntoView())
@@ -659,10 +672,14 @@ function handleKeyDown(e: KeyboardEvent) {
       return
     }
     if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
-      e.preventDefault()
       const cand = fileCandidates.value[highlightIndex.value]
-      if (cand) void applyFileCandidate(cand)
-      return
+      if (cand) {
+        e.preventDefault()
+        void applyFileCandidate(cand)
+        return
+      }
+      // 没有可选行：不 preventDefault、不 return —— Enter 落到发送分支，
+      // Tab 落到浏览器默认行为（或运行中的跟发分支）。
     }
   }
 
@@ -673,36 +690,40 @@ function handleKeyDown(e: KeyboardEvent) {
       return
     }
     if (e.key === 'ArrowDown') {
-      e.stopPropagation()
-      e.preventDefault()
       const len = filteredBots.value.length
       if (len > 0) {
+        e.stopPropagation()
+        e.preventDefault()
         highlightIndex.value = (highlightIndex.value + 1) % len
         nextTick(() => scrollHighlightedBotIntoView())
       }
       return
     }
     if (e.key === 'ArrowUp') {
-      e.stopPropagation()
-      e.preventDefault()
       const len = filteredBots.value.length
       if (len > 0) {
+        e.stopPropagation()
+        e.preventDefault()
         highlightIndex.value = (highlightIndex.value - 1 + len) % len
         nextTick(() => scrollHighlightedBotIntoView())
       }
       return
     }
     if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
       const bot = filteredBots.value[highlightIndex.value]
-      if (bot) applyMention(bot)
-      return
+      if (bot) {
+        e.preventDefault()
+        applyMention(bot)
+        return
+      }
     }
     if (e.key === 'Tab') {
-      e.preventDefault()
       const bot = filteredBots.value[highlightIndex.value]
-      if (bot) applyMention(bot)
-      return
+      if (bot) {
+        e.preventDefault()
+        applyMention(bot)
+        return
+      }
     }
   }
 
