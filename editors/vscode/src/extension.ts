@@ -1,4 +1,6 @@
 import * as vscode from 'vscode';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { ChatPanel } from './panel';
 import { pickDelivery, readyFrameFor, renderWebviewHtml, type PanelState } from './panelHtml';
 import { readAppServerConfig } from './config';
@@ -27,6 +29,18 @@ let linkUp = false;
  * the live one.
  */
 let socketGeneration = 0;
+
+/** The answer for an image the panel cannot show: no address either way. */
+const NO_IMAGE = { src: '', fileUri: '' } as const;
+
+/** One image's ceiling: past this it is a file, not a preview. The raw route
+ *  refuses long before it (twice the largest image part the engine reads); this
+ *  is the panel's own backstop, so nothing oversized is ever written. */
+const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
+
+/** The image directory stays bounded: the newest 256 files, at most 512 MiB. */
+const MAX_IMAGE_FILES = 256;
+const MAX_IMAGE_DIR_BYTES = 512 * 1024 * 1024;
 
 /**
  * What this extension hands out once it is active: the three facts an
@@ -259,9 +273,122 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
     onConnectionState(panelState);
   };
 
-  /** The RPC dependencies every surface (sidebar views and editor tabs) shares. */
+  /** The tool images this window shows, beside its own storage: the one
+   *  directory a `file:` address from the panel may name, and the host's own
+   *  writes are what fill it. */
+  const imagesRoot = (): vscode.Uri => vscode.Uri.joinPath(context.globalStorageUri, 'images');
+  /** What this host wrote and may therefore open: the guard's only source. */
+  const writtenImages = new Set<string>();
+
+  /**
+   * Writes one image beside the host's storage under its content hash — the
+   * same image asked for twice is written once — and answers its address. The
+   * name keeps the extension the reader's file had, so the OS opener hands it
+   * to the right application.
+   */
+  const writeImage = async (bytes: Buffer, sourcePath: string): Promise<vscode.Uri> => {
+    const dir = imagesRoot();
+    await vscode.workspace.fs.createDirectory(dir);
+    const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+    const ext = path.extname(sourcePath).toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 8);
+    const file = vscode.Uri.joinPath(dir, `${digest}${ext}`);
+    // Ours from here on: a file already on disk carries the same bytes the
+    // hash names, and a write that fails below is only a missing preview.
+    writtenImages.add(file.fsPath);
+    try {
+      await vscode.workspace.fs.stat(file);
+    } catch {
+      await vscode.workspace.fs.writeFile(file, bytes);
+      await pruneImages().catch((err: unknown) => {
+        log(`images: trimming ${dir.fsPath} failed: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    }
+    return file;
+  };
+
+  /** Keeps the image directory bounded — newest first, 256 files and 512 MiB.
+   *  A file dropped here leaves the openable set with it. */
+  const pruneImages = async (): Promise<void> => {
+    const dir = imagesRoot();
+    const files: { uri: vscode.Uri; mtime: number; size: number }[] = [];
+    for (const [name] of await vscode.workspace.fs.readDirectory(dir)) {
+      const uri = vscode.Uri.joinPath(dir, name);
+      try {
+        const st = await vscode.workspace.fs.stat(uri);
+        if ((st.type & vscode.FileType.File) === 0) continue;
+        files.push({ uri, mtime: st.mtime, size: st.size });
+      } catch {
+        continue;
+      }
+    }
+    files.sort((a, b) => b.mtime - a.mtime);
+    let total = 0;
+    for (let index = 0; index < files.length; index += 1) {
+      total += files[index].size;
+      // The file just written is the newest: it is never the one thrown away.
+      if (index === 0 || (index < MAX_IMAGE_FILES && total <= MAX_IMAGE_DIR_BYTES)) continue;
+      try {
+        await vscode.workspace.fs.delete(files[index].uri, { useTrash: false });
+      } catch {
+        continue;
+      }
+      writtenImages.delete(files[index].uri.fsPath);
+    }
+  };
+
+  /**
+   * One tool image, end to end: the bytes come over this host's own app-server
+   * link (`GET /api/workspace/file/raw`, base64 because JSON-RPC has no bytes
+   * of its own), the host writes them and answers the two addresses the panel
+   * needs — `src` for `<img>`, `fileUri` for the OS opener. An empty `src` says
+   * the panel cannot show it; the reader sees one short line instead of a
+   * broken picture. Nothing here throws to the webview.
+   */
+  const loadImageFor = async (
+    webview: vscode.Webview,
+    imagePath: string,
+    scope: { sessionId?: string; projectId?: string },
+  ): Promise<{ src: string; fileUri: string }> => {
+    const query = new URLSearchParams({ path: imagePath });
+    if (scope.sessionId) query.set('session_id', scope.sessionId);
+    if (scope.projectId) query.set('project_id', scope.projectId);
+    let reply: { status: number; body: string };
+    try {
+      reply = await requireLink().request<{ status: number; body: string }>('http', {
+        method: 'GET',
+        path: `/api/workspace/file/raw?${query.toString()}`,
+        headers: {},
+        binary: true,
+      });
+    } catch (err) {
+      log(`image ${imagePath}: reading it failed: ${err instanceof Error ? err.message : String(err)}`);
+      return NO_IMAGE;
+    }
+    if (reply.status < 200 || reply.status >= 300) {
+      log(`image ${imagePath}: the raw route answered ${reply.status}`);
+      return NO_IMAGE;
+    }
+    const bytes = Buffer.from(String(reply.body ?? ''), 'base64');
+    if (bytes.byteLength === 0) return NO_IMAGE;
+    if (bytes.byteLength > MAX_IMAGE_BYTES) {
+      log(`image ${imagePath}: ${bytes.byteLength} bytes is past the ${MAX_IMAGE_BYTES}-byte ceiling`);
+      return NO_IMAGE;
+    }
+    try {
+      const file = await writeImage(bytes, imagePath);
+      return { src: webview.asWebviewUri(file).toString(), fileUri: file.toString() };
+    } catch (err) {
+      log(`image ${imagePath}: writing it failed: ${err instanceof Error ? err.message : String(err)}`);
+      return NO_IMAGE;
+    }
+  };
+
+  /** The RPC dependencies every surface (sidebar views and editor tabs) shares.
+   *  `webview` is the surface it serves: the image bridge builds addresses for
+   *  exactly that webview. */
   const rpcDepsFor = (
     post: (message: unknown) => void,
+    webview: vscode.Webview,
   ): ConstructorParameters<typeof WebviewRpc>[0] => ({
       post,
       server: () => requireLink(),
@@ -304,10 +431,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
         await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(root), { forceReuseWindow: true });
       },
       // A page the reader has to see outside VS Code — an OAuth approval, a
-      // key console. Only an absolute https address leaves this window, and a
-      // failing open is an answer the panel can show, never an exception.
+      // key console. Only an absolute https address leaves this window, or a
+      // file this host wrote for the panel to look at; a failing open is an
+      // answer the panel can show, never an exception.
       openExternal: async (url) => {
-        const openable = openableExternalUrl(url);
+        const openable = openableExternalUrl(url, writtenImages);
         if (!('url' in openable)) {
           log(`webview rpc: refusing to open ${JSON.stringify(url).slice(0, 120)} (${openable.reason})`);
           return { opened: false, reason: openable.reason };
@@ -320,10 +448,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
         }
         return { opened: true };
       },
+      loadWorkspaceImage: (imagePath, scope) => loadImageFor(webview, imagePath, scope),
     });
 
   const wireView = (view: vscode.WebviewView, entry: 'index' | 'sessions'): void => {
-    const rpc = new WebviewRpc(rpcDepsFor((message) => void view.webview.postMessage(message)));
+    const rpc = new WebviewRpc(rpcDepsFor((message) => void view.webview.postMessage(message), view.webview));
     view.webview.onDidReceiveMessage((m: unknown) => {
       // The app announces itself once its transport is installed; anything a
       // view asked for while it loaded goes out now — and the chat view that
@@ -355,8 +484,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
     pushLocaleTo(view.webview);
   };
 
-  const chatPanel = new ChatPanel(distRoot, 'index', (view) => wireView(view, 'index'));
-  const sessionsPanel = new ChatPanel(distRoot, 'sessions', (view) => wireView(view, 'sessions'));
+  const chatPanel = new ChatPanel(distRoot, imagesRoot, 'index', (view) => wireView(view, 'index'));
+  const sessionsPanel = new ChatPanel(distRoot, imagesRoot, 'sessions', (view) => wireView(view, 'sessions'));
 
   /** A conversation tab is the same workbench in a custom editor; its document
    *  carries only the session id. */
@@ -369,7 +498,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
       return new ConversationDocument(uri);
     },
     resolveCustomEditor(document, panel): void {
-      const rpc = new WebviewRpc(rpcDepsFor((message) => void panel.webview.postMessage(message)));
+      // The tab loads the same bundle the views do, and the images this host
+      // writes for it: without both roots the page could read neither.
+      panel.webview.options = {
+        enableScripts: true,
+        localResourceRoots: [distRoot(), imagesRoot()],
+      };
+      const rpc = new WebviewRpc(rpcDepsFor((message) => void panel.webview.postMessage(message), panel.webview));
       panel.webview.html = renderWebviewHtml(panel.webview, distRoot(), 'index');
       pushThemeTo(panel.webview);
       pushWorkspaceTo(panel.webview);

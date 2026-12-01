@@ -29,6 +29,25 @@ export interface AppServerClient {
  */
 export type OpenExternalResult = { opened: boolean; reason?: 'empty' | 'scheme' | 'length' | 'failed' };
 
+/** The file view a tool image is read through — at most one of the two, the
+ *  same scope every other workspace read of a step carries. */
+export interface WorkspaceImageScope {
+  readonly sessionId?: string;
+  readonly projectId?: string;
+}
+
+/**
+ * One loaded tool image's two addresses: `src` for `<img>` (a webview URI for
+ * the host's own copy of the bytes) and `fileUri` for the OS opener. Both are
+ * empty when the image could not be loaded. The webview writes the same two
+ * fields on its side of the channel, because the two trees cannot import each
+ * other.
+ */
+export interface WorkspaceImageAnswer {
+  readonly src: string;
+  readonly fileUri: string;
+}
+
 /** The strings the webview sends with a trust question; the host's modal shows them verbatim. */
 export interface TrustStrings {
   readonly title: string;
@@ -75,6 +94,11 @@ export interface WebviewRpcDeps {
   readonly openWorkspaceFolder: (root: string) => Promise<void>;
   /** Hands one address to the system browser; the host decides whether it may. */
   readonly openExternal: (url: string) => Promise<OpenExternalResult>;
+  /** Loads one tool image for `<img src>` and for opening it: the host reads
+   *  the bytes over its own link, writes them beside its storage and answers
+   *  the two addresses it made. An empty `src` is an image the panel cannot
+   *  show (too large, refused, gone) — never an exception. */
+  readonly loadWorkspaceImage: (path: string, scope: WorkspaceImageScope) => Promise<WorkspaceImageAnswer>;
 }
 
 interface BufferedSocket {
@@ -183,6 +207,8 @@ export class WebviewRpc {
         return this.openWorkspaceFolder(params);
       case 'openExternal':
         return this.openExternal(params);
+      case 'loadWorkspaceImage':
+        return this.loadWorkspaceImage(params);
       default:
         throw new Error(`unknown rpc method: ${method}`);
     }
@@ -460,6 +486,21 @@ export class WebviewRpc {
     const raw = (params as { url?: unknown }).url;
     const url = typeof raw === 'string' ? raw : '';
     return this.deps.openExternal(url);
+  }
+
+  /** One tool image: the path and the file view it is read through, out of the
+   *  params and handed on as strings. The host owns the read, the write and the
+   *  answer — this dispatcher only shapes them. */
+  private loadWorkspaceImage(params: unknown): Promise<WorkspaceImageAnswer> {
+    if (typeof params !== 'object' || params === null) throw new Error('loadWorkspaceImage: params required');
+    const request = params as { path?: unknown; scope?: unknown };
+    const path = typeof request.path === 'string' ? request.path.trim() : '';
+    if (!path) throw new Error('loadWorkspaceImage: a path is required');
+    const raw = (typeof request.scope === 'object' && request.scope !== null ? request.scope : {}) as Record<string, unknown>;
+    return this.deps.loadWorkspaceImage(path, {
+      sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : undefined,
+      projectId: typeof raw.projectId === 'string' ? raw.projectId : undefined,
+    });
   }
 
   private async openWorkspaceFolder(params: unknown): Promise<void> {

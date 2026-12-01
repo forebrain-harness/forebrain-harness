@@ -5,7 +5,7 @@
     :class="{ 'tool-card--on-line': onLine, 'tool-card--waiting': isWaiting }"
     :open="effectiveOpen ?? undefined"
     :default-open="open == null ? openedByDefault : undefined"
-    @update:open="emit('update:open', Boolean($event))"
+    @update:open="onOpenChange"
   >
     <ToolHeader
       :title="title"
@@ -58,7 +58,10 @@
       </div>
       <!-- An image step's pixels live behind a URL, never in the step payload:
            the thumbnail fetches them from the workspace raw endpoint, and a
-           click opens the full image in a new tab. -->
+           click opens the full image in a new tab. A surface that cannot read
+           the workspace by URL (the VS Code panel) loads the image through its
+           own portal instead and answers two addresses: one for the picture,
+           one for the click — this card asks whichever it was given. -->
       <template v-else-if="previewUrl">
         <a
           :href="previewUrl"
@@ -66,14 +69,21 @@
           target="_blank"
           rel="noopener"
           class="tool-media"
+          @click="onImageClick"
         >
           <img
-            :src="previewUrl"
+            v-if="showsThumbnail"
+            :src="thumbnailSrc"
             :alt="previewAlt"
             loading="lazy"
             class="max-h-40 w-auto rounded-md border border-border object-contain"
           />
         </a>
+        <!-- One line, one trigger: the image still loading, an image that is
+             not available, or a click that could not open it. -->
+        <div v-if="imageNoticeLine" class="tool-media-meta" role="status" data-testid="tool-image-notice">
+          {{ imageNoticeLine }}
+        </div>
         <!-- The thumbnail's facts, mirroring the TUI's ▤ line (width×height,
              encoded size, scaled). Each segment is honest per block kind: a
              sent image reports its encoded bytes, a refused or degraded one
@@ -217,6 +227,7 @@ import { t, useI18n } from '@/locales'
 import { forebrainApi, type WorkspaceScope } from '@/lib/api'
 import { skillCardTitle, imageBytesLabel, answeredAskEntries, type SubagentToolStep } from '@/composables/useChatStream'
 import { injectPendingActions } from '@/composables/providePendingActions'
+import { useSurfaceNavigation } from '@/composables/provideSurfaceNavigation'
 import type { ActionRow } from '@/composables/usePendingActions'
 import { approvalGateOf } from '@/lib/approvalGates'
 import type { ApprovalDecisionOption } from '@/lib/approvalSuggestions'
@@ -578,6 +589,109 @@ function openDoc() {
     return
   }
   emit('open-doc', docTabFor('title', title.value))
+}
+
+/**
+ * The image portal, when this surface has one. The web page has none: its own
+ * raw URL is the image, and an <img> pointed at it is right there. The VS Code
+ * panel cannot reach the workspace by URL at all — `/api/…` in a webview is a
+ * 404 — so its host loads the bytes and answers two addresses: `src` for the
+ * picture, `fileUri` for the OS opener.
+ */
+const navigation = useSurfaceNavigation()
+
+/** Where the picture stands: `idle` is the web's own URL, unchanged. */
+const imageStatus = ref<'idle' | 'loading' | 'ready' | 'unavailable'>('idle')
+const resolvedSrc = ref('')
+const resolvedFileUri = ref('')
+const imageNotice = ref<'' | 'open-failed'>('')
+
+/**
+ * Whether the card is open, in the card's own terms: the caller's state where
+ * it holds one, the card's default where it does not — the same two things the
+ * fold itself is drawn from. The pixels are fetched only once it opens; a
+ * folded card draws no media block at all, and a panel that loaded every image
+ * in a long transcript would pay for every one of them.
+ */
+const expanded = ref(props.open ?? openedByDefault.value)
+// A controlled caller can fold the card without reka-ui answering `update:open`
+// (the subagent view drives the fold from its own store), so the state is
+// followed rather than only heard.
+watch(() => props.open, (value) => {
+  if (value != null) expanded.value = value
+})
+
+function onOpenChange(value: boolean) {
+  expanded.value = value
+  emit('update:open', value)
+}
+
+/** The path the loaded addresses belong to: the same image re-opened is not re-read. */
+let loadedPath = ''
+/** Which read is the current one: a faster, older answer must not win. */
+let imageRequest = 0
+
+async function loadImage() {
+  const loader = navigation.loadWorkspaceImage
+  if (!loader || !expanded.value) return
+  const path = String(props.step.previewPath ?? '').trim()
+  if (!path || !previewUrl.value) return
+  if (imageStatus.value === 'ready' && loadedPath === path) return
+  const request = ++imageRequest
+  resolvedSrc.value = ''
+  resolvedFileUri.value = ''
+  loadedPath = ''
+  imageNotice.value = ''
+  imageStatus.value = 'loading'
+  let answer: { src: string; fileUri: string }
+  try {
+    answer = await loader(path, props.scope ?? {})
+  } catch {
+    if (request === imageRequest) imageStatus.value = 'unavailable'
+    return
+  }
+  if (request !== imageRequest) return
+  if (!answer.src) {
+    // Too large, refused or gone: one sentence, never a broken picture.
+    imageStatus.value = 'unavailable'
+    return
+  }
+  resolvedSrc.value = answer.src
+  resolvedFileUri.value = answer.fileUri
+  loadedPath = path
+  imageStatus.value = 'ready'
+}
+
+watch([() => props.step.previewPath, expanded], () => void loadImage(), { immediate: true })
+
+/** Whether the picture is drawn at all: `idle` and `ready` are the two that are. */
+const showsThumbnail = computed(() => imageStatus.value === 'idle' || imageStatus.value === 'ready')
+
+/** What the picture is drawn from: the host's address once it answered, else the card's own URL. */
+const thumbnailSrc = computed(() => (imageStatus.value === 'ready' ? resolvedSrc.value : previewUrl.value))
+
+/** The media block's one muted line — at most one trigger speaks. */
+const imageNoticeLine = computed(() => {
+  if (imageStatus.value === 'loading') return t('chat.toolImageLoading')
+  if (imageStatus.value === 'unavailable') return t('chat.toolImageUnavailable')
+  if (imageNotice.value === 'open-failed') return t('chat.toolImageOpenFailed')
+  return ''
+})
+
+/**
+ * A click on the thumbnail. A surface with no portal keeps the link it always
+ * had — the picture opens in a new tab. A surface with one hands the file it
+ * loaded to the OS: the webview URL the picture is drawn from is not something
+ * an OS opens, so the click asks for the file's own address instead.
+ */
+function onImageClick(event: MouseEvent) {
+  const loader = navigation.loadWorkspaceImage
+  if (!loader) return
+  event.preventDefault()
+  if (!resolvedFileUri.value) return
+  void navigation.openExternal(resolvedFileUri.value).then((result) => {
+    if (!result.opened) imageNotice.value = 'open-failed'
+  })
 }
 </script>
 

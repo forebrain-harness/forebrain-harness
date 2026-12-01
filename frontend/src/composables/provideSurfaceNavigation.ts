@@ -1,5 +1,6 @@
 import { inject, provide, type InjectionKey } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import type { WorkspaceScope } from '@/lib/api'
 
 /**
  * One open-outside-this-surface request's outcome: `opened` false says why, and
@@ -9,6 +10,13 @@ import { useRoute, useRouter } from 'vue-router'
  * other.
  */
 export type OpenExternalResult = { opened: boolean; reason?: 'empty' | 'scheme' | 'length' | 'failed' }
+
+/**
+ * One loaded workspace image's two addresses: `src` for `<img>` and `fileUri`
+ * for opening it outside the surface. The VS Code host writes both on its side
+ * of the channel, because the two trees cannot import each other.
+ */
+export type WorkspaceImageAnswer = { src: string; fileUri: string }
 
 /**
  * Where a card's "open the page that owns this" goes.
@@ -31,6 +39,12 @@ export interface SurfaceNavigation {
   supportsSettingsPage: (tab: string) => boolean
   /** Opens a page the reader must see outside this surface. */
   openExternal: (url: string) => Promise<OpenExternalResult>
+  /**
+   * Loads one workspace image for `<img src>` and for opening it; absent when
+   * the surface cannot reach the workspace itself. The web page leaves it out —
+   * its own raw URL is the image — and the card keeps drawing that URL.
+   */
+  loadWorkspaceImage?: (path: string, scope: WorkspaceScope) => Promise<WorkspaceImageAnswer>
 }
 
 /** Exported for the harnesses that mount one card under a surface's answers. */

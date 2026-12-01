@@ -58,6 +58,7 @@ interface Harness {
   server: FakeServer;
   openedFolders: string[];
   openedUrls: string[];
+  imageLoads: { path: string; scope: unknown }[];
 }
 
 function makeHarness(overrides: Partial<WebviewRpcDeps> = {}, server = new FakeServer()): Harness {
@@ -65,6 +66,7 @@ function makeHarness(overrides: Partial<WebviewRpcDeps> = {}, server = new FakeS
   const logs: string[] = [];
   const openedFolders: string[] = [];
   const openedUrls: string[] = [];
+  const imageLoads: { path: string; scope: unknown }[] = [];
   const deps: WebviewRpcDeps = {
     post: (message) => posted.push(message),
     server: () => server,
@@ -86,9 +88,13 @@ function makeHarness(overrides: Partial<WebviewRpcDeps> = {}, server = new FakeS
       // extraction above leaves where the webview named no address.
       return url ? { opened: true } : { opened: false, reason: 'empty' as const };
     },
+    loadWorkspaceImage: async (path, scope) => {
+      imageLoads.push({ path, scope });
+      return { src: `https://file+.vscode-resource.vscode-cdn.net/images/${path.split('/').pop()}`, fileUri: `file:///storage/images/${path.split('/').pop()}` };
+    },
     ...overrides,
   };
-  return { rpc: new WebviewRpc(deps), posted, logs, server, openedFolders, openedUrls };
+  return { rpc: new WebviewRpc(deps), posted, logs, server, openedFolders, openedUrls, imageLoads };
 }
 
 function replies(posted: unknown[]): { rpc: number; ok: boolean; result?: any; error?: string }[] {
@@ -219,6 +225,41 @@ test('openExternal without params at all is an error, not an empty address', asy
   await rpc.handleRpc(15, 'openExternal', null);
   assert.deepEqual(openedUrls, []);
   assert.match(replies(posted)[0].error ?? '', /params required/);
+});
+
+test('loadWorkspaceImage hands the host the image path and the view it is read through', async () => {
+  const { rpc, posted, imageLoads } = makeHarness();
+  await rpc.handleRpc(16, 'loadWorkspaceImage', { path: ' /proj/shot.png ', scope: { sessionId: 's1' } });
+
+  assert.deepEqual(imageLoads, [{ path: '/proj/shot.png', scope: { sessionId: 's1', projectId: undefined } }]);
+  // The answer is the host's two addresses, unchanged: this side makes neither.
+  assert.deepEqual(replies(posted)[0].result, {
+    src: 'https://file+.vscode-resource.vscode-cdn.net/images/shot.png',
+    fileUri: 'file:///storage/images/shot.png',
+  });
+});
+
+test('loadWorkspaceImage carries a project view, and no view at all as undefined', async () => {
+  const { rpc, imageLoads } = makeHarness();
+  await rpc.handleRpc(17, 'loadWorkspaceImage', { path: '/proj/shot.png', scope: { projectId: 'p1' } });
+  await rpc.handleRpc(18, 'loadWorkspaceImage', { path: '/proj/shot.png', scope: 'nonsense' });
+
+  assert.deepEqual(imageLoads, [
+    { path: '/proj/shot.png', scope: { sessionId: undefined, projectId: 'p1' } },
+    { path: '/proj/shot.png', scope: { sessionId: undefined, projectId: undefined } },
+  ]);
+});
+
+test('loadWorkspaceImage without a path is an error, not a read of the workspace root', async () => {
+  const { rpc, posted, imageLoads } = makeHarness();
+  await rpc.handleRpc(19, 'loadWorkspaceImage', {});
+  await rpc.handleRpc(20, 'loadWorkspaceImage', { path: '   ' });
+  await rpc.handleRpc(21, 'loadWorkspaceImage', null);
+
+  assert.deepEqual(imageLoads, []);
+  assert.match(replies(posted)[0].error ?? '', /a path is required/);
+  assert.match(replies(posted)[1].error ?? '', /a path is required/);
+  assert.match(replies(posted)[2].error ?? '', /params required/);
 });
 
 test('keeps nothing for a socket this dispatcher never opened', async () => {

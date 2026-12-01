@@ -397,6 +397,9 @@ provideSurfaceNavigation({
   // A page the reader has to see in a browser — an OAuth approval, a key
   // console — leaves through the host, which judges the address.
   openExternal: (url) => transport.openExternal(url),
+  // The panel cannot read the workspace itself: a tool image's pixels come
+  // through the host, which writes them where this page may show and open them.
+  loadWorkspaceImage: (path, scope) => transport.loadWorkspaceImage(path, scope),
 })
 
 // The workbench column and the machine's running roster — the same two

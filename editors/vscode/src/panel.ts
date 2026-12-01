@@ -19,6 +19,9 @@ export class ChatPanel implements vscode.WebviewViewProvider {
 
   constructor(
     private readonly distRoot: () => vscode.Uri,
+    /** Where the host writes the tool images this view shows: the second root
+     *  a webview may read from, beside the bundle it loads. */
+    private readonly imagesRoot: () => vscode.Uri,
     private readonly entry: 'index' | 'sessions',
     private readonly wire: (view: vscode.WebviewView) => void,
   ) {}
@@ -28,7 +31,10 @@ export class ChatPanel implements vscode.WebviewViewProvider {
     // A resolved view carries a fresh document: nothing in it is listening
     // until that page says `ready`.
     this.loaded = false;
-    view.webview.options = { enableScripts: true, localResourceRoots: [this.distRoot()] };
+    view.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [this.distRoot(), this.imagesRoot()],
+    };
     view.webview.html = this.html(view);
     view.webview.onDidReceiveMessage((m: unknown) => {
       const type = (m as { type?: unknown })?.type;

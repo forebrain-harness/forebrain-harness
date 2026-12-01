@@ -141,3 +141,47 @@ describe('useSurfaceNavigation', () => {
     open.mockRestore()
   })
 })
+/**
+ * The image portal is a surface's own ability, never a promise the seam makes:
+ * a surface that can reach the workspace (the web page, whose raw URL is the
+ * image) leaves it out, and the card keeps drawing that URL.
+ */
+describe('the image portal', () => {
+  it('is absent where the surface never published one', () => {
+    const { navigation } = recorder()
+    let surface: SurfaceNavigation | null = null
+    const Capture = defineComponent({
+      setup() {
+        surface = useSurfaceNavigation()
+        return () => h('div')
+      },
+    })
+    mount(Capture, { global: { provide: { [SurfaceNavigationKey as symbol]: navigation } } })
+    expect(surface!.loadWorkspaceImage).toBeUndefined()
+
+    // And the bare mount, which has no provider at all, has none either.
+    mount(Capture)
+    expect(surface!.loadWorkspaceImage).toBeUndefined()
+  })
+
+  it('answers with the surface’s own read where one published it', async () => {
+    const { navigation } = recorder()
+    const loadWorkspaceImage = vi.fn(async () => ({ src: 'https://file+.vscode-resource/x.png', fileUri: 'file:///x.png' }))
+    let surface: SurfaceNavigation | null = null
+    const Capture = defineComponent({
+      setup() {
+        surface = useSurfaceNavigation()
+        return () => h('div')
+      },
+    })
+    mount(Capture, {
+      global: { provide: { [SurfaceNavigationKey as symbol]: { ...navigation, loadWorkspaceImage } } },
+    })
+
+    await expect(surface!.loadWorkspaceImage!('/proj/shot.png', { sessionId: 's1' })).resolves.toEqual({
+      src: 'https://file+.vscode-resource/x.png',
+      fileUri: 'file:///x.png',
+    })
+    expect(loadWorkspaceImage).toHaveBeenCalledWith('/proj/shot.png', { sessionId: 's1' })
+  })
+})

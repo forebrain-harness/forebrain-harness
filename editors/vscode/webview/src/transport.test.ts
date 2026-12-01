@@ -284,6 +284,56 @@ describe('the language override', () => {
     deliver({ type: 'rpc', rpc: frame.rpc, ok: true, result: { opened: false, reason: 'scheme' } })
     await expect(call).resolves.toEqual({ opened: false, reason: 'scheme' })
   })
+
+  // A tool image is read by the host — it owns the bytes and the file it writes
+  // them to — and the page only names the image and the view it belongs to.
+  it('loads a tool image through the host and answers its two addresses', async () => {
+    const call = transport.loadWorkspaceImage('/proj/shot.png', { sessionId: 's1' })
+    const frame = lastRpc()
+    expect(frame).toMatchObject({
+      method: 'loadWorkspaceImage',
+      params: { path: '/proj/shot.png', scope: { sessionId: 's1' } },
+    })
+
+    deliver({
+      type: 'rpc',
+      rpc: frame.rpc,
+      ok: true,
+      result: { src: 'https://file+.vscode-resource.vscode-cdn.net/images/ab.png', fileUri: 'file:///storage/images/ab.png' },
+    })
+    await expect(call).resolves.toEqual({
+      src: 'https://file+.vscode-resource.vscode-cdn.net/images/ab.png',
+      fileUri: 'file:///storage/images/ab.png',
+    })
+  })
+
+  it('asks the host once for one image and view, however often a card opens', async () => {
+    const first = transport.loadWorkspaceImage('/proj/shot.png', { sessionId: 's1' })
+    const frame = lastRpc()
+    const before = fakeHost.posted.length
+    const second = transport.loadWorkspaceImage('/proj/shot.png', { sessionId: 's1' })
+    expect(fakeHost.posted.length).toBe(before)
+
+    deliver({ type: 'rpc', rpc: frame.rpc, ok: true, result: { src: 'https://x/ab.png', fileUri: 'file:///ab.png' } })
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { src: 'https://x/ab.png', fileUri: 'file:///ab.png' },
+      { src: 'https://x/ab.png', fileUri: 'file:///ab.png' },
+    ])
+    // A different view of the same path is a different read.
+    void transport.loadWorkspaceImage('/proj/shot.png', { sessionId: 's2' })
+    expect(lastRpc().params.scope).toEqual({ sessionId: 's2' })
+  })
+
+  it('answers an image the host could not load with no addresses at all', async () => {
+    const call = transport.loadWorkspaceImage('/proj/gone.png', { sessionId: 's1' })
+    const frame = lastRpc()
+    deliver({ type: 'rpc', rpc: frame.rpc, ok: false, error: 'the host could not read it' })
+    await expect(call).resolves.toEqual({ src: '', fileUri: '' })
+
+    // Not remembered: opening the card again asks again, in case it is there now.
+    void transport.loadWorkspaceImage('/proj/gone.png', { sessionId: 's1' })
+    expect(lastRpc().method).toBe('loadWorkspaceImage')
+  })
 })
 
 describe('the token invariant', () => {

@@ -13,9 +13,16 @@ import {
   setForebrainChatSocketTransport,
   setForebrainFetchTransport,
   setForebrainHttpAdapter,
+  type WorkspaceScope,
 } from '@/lib/api'
 import { setNativeFileRangeSender, type FileLineRef } from '@/lib/fileLineLinks'
 import type { OpenExternalResult } from '@/composables/provideSurfaceNavigation'
+
+/** One loaded tool image's two addresses — the host's answer, unchanged. */
+export interface WorkspaceImage {
+  readonly src: string
+  readonly fileUri: string
+}
 
 interface VsCodeApi {
   postMessage(message: unknown): void
@@ -56,6 +63,8 @@ export class WebviewTransport {
    *  webviewRpc.pendingNotes already covers on the host's side. */
   private readonly pendingNotes = new Map<number, SocketNote[]>()
   private nextId = 0
+  /** Loaded tool images by image path and file view: one read per image. */
+  private readonly imageLoads = new Map<string, Promise<WorkspaceImage>>()
   private openSessionHandler: ((sessionId: string) => void) | null = null
   private activeSessionHandler: ((sessionId: string) => void) | null = null
   private workspaceHandler: ((frame: { folders: string[]; root?: string; settings?: { followUpQueueMode: 'steer' | 'queue'; composerEnterBehavior: 'send' | 'newline' } }) => void) | null = null
@@ -387,6 +396,29 @@ export class WebviewTransport {
    *  it opened, so a refused one can be said on screen. */
   openExternal(url: string): Promise<OpenExternalResult> {
     return this.request<OpenExternalResult>('openExternal', { url })
+  }
+
+  /**
+   * One tool image's two addresses from the host: `src` for `<img>`, `fileUri`
+   * for the OS opener. A card asks again every time it is opened again, and the
+   * bytes cross the channel once per image and file view — the promise is
+   * remembered by that pair rather than the read repeated. A load that produced
+   * nothing is not remembered, so opening the card again once the file exists
+   * gets a real attempt.
+   */
+  loadWorkspaceImage(path: string, scope: WorkspaceScope): Promise<WorkspaceImage> {
+    const key = `${scope?.sessionId ?? ''}\u0000${scope?.projectId ?? ''}\u0000${path}`
+    const memo = this.imageLoads.get(key)
+    if (memo) return memo
+    const load = this.request<WorkspaceImage>('loadWorkspaceImage', { path, scope })
+      .then((answer) => ({ src: String(answer?.src ?? ''), fileUri: String(answer?.fileUri ?? '') }))
+      .catch((): WorkspaceImage => ({ src: '', fileUri: '' }))
+      .then((answer) => {
+        if (!answer.src) this.imageLoads.delete(key)
+        return answer
+      })
+    this.imageLoads.set(key, load)
+    return load
   }
 
   /** The host pushes the editor theme; dark is the one class the web app's

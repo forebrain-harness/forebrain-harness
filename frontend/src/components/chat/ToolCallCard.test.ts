@@ -7,6 +7,7 @@ import { setLocale } from '@/locales'
 import ToolCallCard from './ToolCallCard.vue'
 import { usePendingActions } from '@/composables/usePendingActions'
 import { PendingActionsKey } from '@/composables/providePendingActions'
+import { SurfaceNavigationKey, type SurfaceNavigation } from '@/composables/provideSurfaceNavigation'
 import type { ActionRow } from '@/composables/usePendingActions'
 import type { SubagentToolStep } from '@/composables/useChatStream'
 
@@ -734,5 +735,149 @@ describe('ToolCallCard deliverables', () => {
     })
     expect(exited.get('.tool-card').attributes('data-state')).toBe('closed')
     exited.unmount()
+  })
+})
+
+/**
+ * An image card on a surface that cannot reach the workspace by URL — the
+ * VS Code panel. Its host loads the bytes and answers two addresses, and the
+ * card draws the picture from one and hands the other to the OS opener. The
+ * web's own attributes stay exactly as they were, and a click there still
+ * belongs to the browser.
+ */
+describe('ToolCallCard images on a surface with its own portal', () => {
+  beforeAll(() => setLocale('en'))
+  afterEach(() => setLocale('en'))
+
+  const imageStep = () => stepOf({
+    previewKind: 'image',
+    previewPath: '/proj/shot.png',
+    previewWidth: 1200,
+    previewHeight: 600,
+  })
+
+  function navigationWith(overrides: Partial<SurfaceNavigation> = {}): SurfaceNavigation {
+    return {
+      openConversation: () => {},
+      openSettingsPage: () => {},
+      supportsSettingsPage: () => true,
+      openExternal: vi.fn(async () => ({ opened: true })),
+      ...overrides,
+    }
+  }
+
+  function mountWith(navigation: SurfaceNavigation, props: Record<string, unknown> = {}) {
+    return mount(ToolCallCard, {
+      props: { scope: { sessionId: 's1' }, step: imageStep(), ...props },
+      global: { provide: { [SurfaceNavigationKey as symbol]: navigation } },
+    })
+  }
+
+  /** The card folds its body away: the media block is not in the DOM until it opens. */
+  async function expand(card: ReturnType<typeof mountWith>) {
+    await card.get('[data-slot="collapsible-trigger"]').trigger('click')
+    await flushPromises()
+  }
+
+  it('draws the picture from the address the host made and opens the file it wrote', async () => {
+    const openExternal = vi.fn(async () => ({ opened: true }))
+    const loadWorkspaceImage = vi.fn(async () => ({
+      src: 'https://file+.vscode-resource.vscode-cdn.net/images/ab12.png',
+      fileUri: 'file:///storage/images/ab12.png',
+    }))
+    const card = mountWith(navigationWith({ openExternal, loadWorkspaceImage }))
+
+    // Folded, nothing is read: a long transcript costs nothing to scroll.
+    expect(loadWorkspaceImage).not.toHaveBeenCalled()
+    await expand(card)
+
+    expect(loadWorkspaceImage).toHaveBeenCalledWith('/proj/shot.png', { sessionId: 's1' })
+    expect(card.get('img').attributes('src')).toBe('https://file+.vscode-resource.vscode-cdn.net/images/ab12.png')
+    // The link keeps the address it always had; what it does on click changed.
+    expect(card.get('a').attributes('href')).toBe('/api/workspace/file/raw?path=%2Fproj%2Fshot.png&session_id=s1')
+    expect(card.get('a').attributes('target')).toBe('_blank')
+
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    card.get('a').element.dispatchEvent(click)
+    await flushPromises()
+
+    // The webview URL is not something an OS opens: the click is taken over and
+    // the file's own address goes out instead.
+    expect(click.defaultPrevented).toBe(true)
+    expect(openExternal).toHaveBeenCalledWith('file:///storage/images/ab12.png')
+    expect(card.find('[data-testid="tool-image-notice"]').exists()).toBe(false)
+  })
+
+  it('says the image is loading while the host has not answered, and never draws a broken picture', async () => {
+    let answer: (value: { src: string; fileUri: string }) => void = () => {}
+    const loadWorkspaceImage = vi.fn(() => new Promise<{ src: string; fileUri: string }>((resolve) => {
+      answer = resolve
+    }))
+    const card = mountWith(navigationWith({ loadWorkspaceImage }))
+    await expand(card)
+
+    // The relative raw URL means nothing in a webview: drawing it would be a
+    // broken picture, so the card waits and says so instead.
+    expect(card.find('img').exists()).toBe(false)
+    expect(card.get('[data-testid="tool-image-notice"]').text()).toBe('Loading the image…')
+
+    answer({ src: 'https://file+.vscode-resource.vscode-cdn.net/images/ab12.png', fileUri: 'file:///storage/images/ab12.png' })
+    await flushPromises()
+
+    expect(card.get('img').attributes('src')).toBe('https://file+.vscode-resource.vscode-cdn.net/images/ab12.png')
+    expect(card.find('[data-testid="tool-image-notice"]').exists()).toBe(false)
+  })
+
+  it('says an image is unavailable when the host could not produce one, and the click does nothing', async () => {
+    const openExternal = vi.fn(async () => ({ opened: true }))
+    // What the host answers for a picture past its ceiling or refused by the route.
+    const loadWorkspaceImage = vi.fn(async () => ({ src: '', fileUri: '' }))
+    const card = mountWith(navigationWith({ openExternal, loadWorkspaceImage }))
+    await expand(card)
+
+    expect(card.find('img').exists()).toBe(false)
+    expect(card.get('[data-testid="tool-image-notice"]').text()).toBe('This image is unavailable')
+
+    card.get('a').trigger('click')
+    await flushPromises()
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('says so when the system could not open the image', async () => {
+    const openExternal = vi.fn(async () => ({ opened: false, reason: 'scheme' as const }))
+    const loadWorkspaceImage = vi.fn(async () => ({
+      src: 'https://file+.vscode-resource.vscode-cdn.net/images/ab12.png',
+      fileUri: 'file:///storage/images/ab12.png',
+    }))
+    const card = mountWith(navigationWith({ openExternal, loadWorkspaceImage }))
+    await expand(card)
+
+    card.get('a').trigger('click')
+    await flushPromises()
+
+    expect(openExternal).toHaveBeenCalledWith('file:///storage/images/ab12.png')
+    expect(card.get('[data-testid="tool-image-notice"]').text()).toBe('Could not open the image with a system app')
+    // The picture is still there: only the opening failed.
+    expect(card.find('img').exists()).toBe(true)
+  })
+
+  it('leaves the web alone: no portal, the browser opens the picture in a new tab', async () => {
+    // The web page publishes no loader — its raw URL is the image.
+    const openExternal = vi.fn(async () => ({ opened: true }))
+    const card = mountWith(navigationWith({ openExternal }))
+    await expand(card)
+
+    const img = card.get('img')
+    expect(img.attributes('src')).toBe('/api/workspace/file/raw?path=%2Fproj%2Fshot.png&session_id=s1')
+    expect(card.get('a').attributes('href')).toBe(img.attributes('src'))
+    expect(card.get('a').attributes('target')).toBe('_blank')
+
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    card.get('a').element.dispatchEvent(click)
+    await flushPromises()
+
+    expect(click.defaultPrevented).toBe(false)
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(card.find('[data-testid="tool-image-notice"]').exists()).toBe(false)
   })
 })
