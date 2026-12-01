@@ -1,0 +1,705 @@
+/* The panel's settings pages (plan 422).
+ *
+ * This sheet is the authority of the surface's look, and that authority is VS
+ * Code's own theme: every colour is a `--vscode-*` token, with the Dark+
+ * value beside it so a harness outside the editor still lays out. Nothing here
+ * speaks the web app's brand tokens — the panel's models page is drawn like the
+ * editor's settings, not like a forebrain page in a frame.
+ *
+ * Every rule is nested under `.fhs` (forebrain settings): the sheet lands in
+ * the same bundle as the conversation, whose own classes (`btn`, `tag`, …) this
+ * page must never reach.
+ */
+.fhs {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--vscode-editor-background, #1e1e1e);
+  color: var(--vscode-foreground, #cccccc);
+  font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.fhs *,
+.fhs *::before,
+.fhs *::after {
+  box-sizing: border-box;
+}
+.fhs button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.fhs input,
+.fhs select,
+.fhs textarea {
+  font: inherit;
+  color: inherit;
+}
+.fhs :focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: -1px;
+}
+.fhs .ic {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.fhs .grow {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------- page ---------- */
+.fhs .page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.fhs .page-head {
+  height: 34px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 0 6px;
+  border-bottom: 1px solid var(--vscode-panel-border, #2b2b2b);
+}
+.fhs .page-title {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.fhs .iconbtn {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  border-radius: 4px;
+  padding: 0;
+}
+.fhs .iconbtn:hover,
+.fhs .iconbtn:focus-visible {
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+  color: var(--vscode-foreground, #cccccc);
+}
+.fhs .iconbtn .ic {
+  width: 15px;
+  height: 15px;
+}
+/* The dangerous icon is the same button until it is under the pointer: only
+   the glyph turns red (owner 2026-12-01) — no second hover background. */
+.fhs .iconbtn.danger:hover,
+.fhs .iconbtn.danger:focus-visible {
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+  color: var(--vscode-errorForeground, #f48771);
+}
+.fhs .page-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* The search box: the one the settings editor puts above its rows. */
+.fhs .search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin: 8px 10px 0;
+}
+.fhs .search .ic {
+  position: absolute;
+  left: 7px;
+  width: 13px;
+  height: 13px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  pointer-events: none;
+}
+.fhs .search input {
+  width: 100%;
+  height: 26px;
+  padding: 0 24px 0 26px;
+  background: var(--vscode-input-background, #313131);
+  color: var(--vscode-input-foreground, #cccccc);
+  border: 1px solid var(--vscode-input-border, #3c3c3c);
+  border-radius: 2px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+.fhs .search input::placeholder {
+  color: var(--vscode-input-placeholderForeground, #9d9d9d);
+}
+.fhs .search input:focus {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: -1px;
+  border-color: var(--vscode-focusBorder, #007fd4);
+}
+.fhs .search .clr {
+  position: absolute;
+  right: 3px;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  border-radius: 3px;
+  padding: 0;
+}
+.fhs .search .clr:hover {
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+  color: var(--vscode-foreground, #cccccc);
+}
+
+.fhs .page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 6px;
+}
+.fhs .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--vscode-foreground, #cccccc);
+  border: 1px solid var(--vscode-input-border, #3c3c3c);
+  border-radius: 2px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.fhs .btn:hover {
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+}
+.fhs .btn .ic {
+  width: 13px;
+  height: 13px;
+}
+.fhs .btn-primary {
+  background: var(--vscode-button-background, #0e639c);
+  border-color: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #ffffff);
+}
+.fhs .btn-primary:hover {
+  background: var(--vscode-button-hoverBackground, #1177bb);
+  border-color: var(--vscode-button-hoverBackground, #1177bb);
+}
+.fhs .btn[disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+.fhs .group {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  padding: 10px 12px 5px;
+  border-bottom: 1px solid var(--vscode-panel-border, #2b2b2b);
+}
+.fhs .group .gname {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.fhs .group .gcount {
+  font-size: 11.5px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+/* ---------- one model, one row ---------- */
+.fhs .mrow {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  border-bottom: 1px solid var(--vscode-panel-border, #2a2a2a);
+}
+.fhs .mrow:hover {
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+}
+.fhs .mrow-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 26px 8px 12px;
+  background: none;
+  border: 0;
+  text-align: left;
+  color: inherit;
+  font-size: inherit;
+}
+.fhs .mrow-main:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: -1px;
+}
+.fhs .mrow-t {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.fhs .mrow-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--vscode-foreground, #cccccc);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.fhs .mrow-sub,
+.fhs .mrow-cred {
+  font-size: 11.5px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fhs .mrow-addr {
+  font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fhs .mrow-cred .mono {
+  font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+.fhs .mrow-sub .pth {
+  font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: var(--vscode-badge-background, #2a2a2d);
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+.fhs .mrow-more {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  border-radius: 3px;
+  padding: 0;
+}
+.fhs .mrow-more:hover,
+.fhs .mrow-more[aria-expanded='true'] {
+  background: var(--vscode-list-activeSelectionBackground, #37373d);
+  color: var(--vscode-foreground, #cccccc);
+}
+.fhs .mrow-more .ic {
+  width: 14px;
+  height: 14px;
+}
+
+/* The row's menu, shaped like VS Code's own context menu. The content is
+   portalled, so these rules are global on purpose. */
+.fh-menu {
+  min-width: 142px;
+  padding: 3px 0;
+  background: var(--vscode-menu-background, #252526);
+  border: 1px solid var(--vscode-menu-border, #454545);
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+  color: var(--vscode-menu-foreground, #cccccc);
+}
+.fh-menu [role='menuitem'] {
+  display: block;
+  width: 100%;
+  padding: 3px 10px;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+  font-size: 12.5px;
+  white-space: nowrap;
+  color: inherit;
+}
+.fh-menu [role='menuitem']:hover,
+.fh-menu [role='menuitem']:focus,
+.fh-menu [role='menuitem'][data-highlighted] {
+  background: var(--vscode-menu-selectionBackground, #094771);
+  color: var(--vscode-menu-selectionForeground, #ffffff);
+  outline: 0;
+}
+
+/* ---------- tags ---------- */
+.fhs .tag {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 2px;
+  background: var(--vscode-badge-background, #4d4d4d);
+  color: var(--vscode-badge-foreground, #cccccc);
+  font-size: 10px;
+  white-space: nowrap;
+  flex: none;
+}
+.fhs .tag-def {
+  background: var(--vscode-button-background, #0e639c);
+  color: #ffffff;
+}
+.fhs .tag-warn {
+  background: transparent;
+  border: 1px solid var(--vscode-editorWarning-foreground, #cca700);
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+.fhs .tag-plain {
+  background: transparent;
+  border: 1px solid var(--vscode-panel-border, #3c3c3c);
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+.fhs .tag-ok {
+  background: transparent;
+  border: 1px solid var(--vscode-testing-iconPassed, #89d185);
+  color: var(--vscode-testing-iconPassed, #89d185);
+}
+
+/* ---------- one account, one row ---------- */
+.fhs .acct {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  border-bottom: 1px solid var(--vscode-panel-border, #2a2a2a);
+}
+.fhs .acct:hover {
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+}
+.fhs .acct-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px 7px 12px;
+}
+.fhs .acct-t {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.fhs .acct-acts {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  display: flex;
+  gap: 1px;
+}
+.fhs .acct-acts .iconbtn {
+  width: 22px;
+  height: 22px;
+}
+.fhs .acct-acts .iconbtn .ic {
+  width: 14px;
+  height: 14px;
+}
+/* A signed-in row offers its two actions only under the pointer: nothing is
+   wrong with it, so nothing on it asks for attention. A row that needs work
+   never carries this class — its actions stay visible. */
+.fhs .acct-quiet .acct-acts {
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+.fhs .acct-quiet:hover .acct-acts,
+.fhs .acct-quiet:focus-within .acct-acts {
+  opacity: 1;
+}
+.fhs .acct-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+.fhs .acct-hint code {
+  font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+  border-radius: 2px;
+  padding: 0 3px;
+}
+.fhs .acct-notice {
+  margin: 2px 0 0;
+  padding: 4px 7px;
+  border: 1px solid var(--vscode-panel-border, #2b2b2b);
+  border-left: 2px solid var(--vscode-editorWarning-foreground, #cca700);
+  border-radius: 2px;
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--vscode-foreground, #cccccc);
+}
+.fhs .dlg-acct {
+  margin: 0 0 6px;
+  font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  color: var(--vscode-foreground, #cccccc);
+}
+
+/* ---------- the sign-in's device code ---------- */
+.fhs .codebox {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 38px;
+  margin-top: 6px;
+  border: 1px dashed var(--vscode-input-border, #3c3c3c);
+  border-radius: 3px;
+  font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 17px;
+  letter-spacing: 0.14em;
+  color: var(--vscode-foreground, #cccccc);
+}
+.fhs .ro {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 6px;
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+  border: 1px solid var(--vscode-input-border, #3c3c3c);
+  border-radius: 2px;
+  font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- a form's fields ---------- */
+.fhs .field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 12px 11px;
+  border-bottom: 1px solid var(--vscode-panel-border, #2a2a2a);
+}
+.fhs .flabel {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--vscode-foreground, #cccccc);
+}
+.fhs .fhint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+.fhs .ferr {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--vscode-errorForeground, #f48771);
+}
+.fhs .input {
+  width: 100%;
+  height: 26px;
+  padding: 0 6px;
+  background: var(--vscode-input-background, #313131);
+  color: var(--vscode-input-foreground, #cccccc);
+  border: 1px solid var(--vscode-input-border, #3c3c3c);
+  border-radius: 2px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+.fhs .input.mono {
+  font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+}
+.fhs .input:focus {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: -1px;
+  border-color: var(--vscode-focusBorder, #007fd4);
+}
+.fhs .input[aria-invalid='true'] {
+  border-color: var(--vscode-errorForeground, #f48771);
+}
+.fhs textarea.input {
+  height: 60px;
+  padding: 4px 6px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.fhs .disclosure {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 12px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--vscode-panel-border, #2a2a2a);
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--vscode-foreground, #cccccc);
+}
+.fhs .disclosure:hover {
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+}
+.fhs .disclosure .ic {
+  width: 13px;
+  height: 13px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  transition: transform 0.12s;
+}
+.fhs .disclosure[aria-expanded='true'] .ic {
+  transform: rotate(90deg);
+}
+.fhs .disclosure .cnt {
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+.fhs .page-foot {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  padding: 8px 10px;
+  border-top: 1px solid var(--vscode-panel-border, #2b2b2b);
+  background: var(--vscode-editor-background, #1e1e1e);
+}
+
+/* ---------- the states ---------- */
+.fhs .state {
+  padding: 26px 16px;
+  text-align: center;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  font-size: 12.5px;
+}
+.fhs .state .lead {
+  color: var(--vscode-foreground, #cccccc);
+  font-size: 13px;
+  margin-bottom: 3px;
+}
+.fhs .state .acts {
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.fhs .spin {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--vscode-panel-border, #2b2b2b);
+  border-top-color: var(--vscode-focusBorder, #007fd4);
+  border-radius: 50%;
+  display: inline-block;
+  animation: fhs-spin 0.9s linear infinite;
+  vertical-align: -1px;
+  margin-right: 6px;
+}
+@keyframes fhs-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------- wide: a rail of categories, rows beside it ---------- */
+.fhs .wide {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.fhs .rail {
+  width: 186px;
+  flex: none;
+  background: var(--vscode-sideBar-background, #252526);
+  border-right: 1px solid var(--vscode-panel-border, #2b2b2b);
+  padding: 6px 0;
+  overflow-y: auto;
+}
+.fhs .rail-h {
+  padding: 5px 12px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+.fhs .rail-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 22px;
+  padding: 0 12px;
+  background: none;
+  border: 0;
+  text-align: left;
+  font-size: 13px;
+  color: var(--vscode-foreground, #cccccc);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.fhs .rail-item .n {
+  font-size: 12px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  flex: none;
+}
+.fhs .rail-item:hover {
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+}
+.fhs .rail-item[aria-current='true'] {
+  background: var(--vscode-list-activeSelectionBackground, #37373d);
+}
+.fhs .wide-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--vscode-editor-background, #1e1e1e);
+}
+.fhs .wide-head {
+  flex: none;
+  padding: 8px 12px 0;
+}
+.fhs .wide-head .search {
+  margin: 0;
+}
+.fhs .wide-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fhs *,
+  .fh-menu * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

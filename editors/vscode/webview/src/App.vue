@@ -1,5 +1,35 @@
 <template>
   <div class="wv-app">
+    <!-- The panel's own settings (plan 422): a whole page where the
+         conversation was, drawn like the editor's settings. The drawer this
+         replaces could not show a five-column table at 340px. -->
+    <div v-if="settingsPage" class="wv-page" data-testid="settings-page-host">
+      <ModelFormDrawer
+        v-if="settingsPage === 'models' && formOpen"
+        variant="settings-page"
+        :open="true"
+        :mode="formMode"
+        :row="formRow"
+        :providers="providers"
+        :protocols="protocols"
+        :custom-id="customId"
+        :on-open-tab="openSettingsTab"
+        @close="closeForm"
+        @saved="onFormSaved"
+        @duplicate="gotoRow"
+        @open-subscribe="openLogin"
+        @changed="onFormChanged"
+      />
+      <ModelsSettingsPage
+        v-else-if="settingsPage === 'models'"
+        :on-open-tab="openSettingsTab"
+        @back="settingsPage = null"
+        @add="openAdd"
+        @edit="openEdit"
+        @subscribe="openAccounts"
+      />
+    </div>
+    <div v-else class="wv-chat">
     <header class="wv-h" data-testid="webview-header">
       <span class="wv-h-title">{{ headerTitle }}</span>
       <!-- This conversation's own heartbeat, where the web's conversation
@@ -296,7 +326,6 @@
       @close="declineAllProjectServers"
     />
     <!-- Rewinding to a message: the preview says what it takes back. -->
-    <ModelManagerDrawer :open="modelManagerOpen" @close="modelManagerOpen = false" />
     <RewindDialog
       v-if="rewindOpen"
       :message="rewindTarget?.content ?? ''"
@@ -310,6 +339,7 @@
     <div v-if="rewindLine" class="wv-undo-line" data-testid="rewind-undo-line">
       <span>{{ rewindLine }}</span>
       <button type="button" class="wv-retry" data-testid="rewind-undo" @click="undoRewind">{{ t('chat.rewindUndo') }}</button>
+    </div>
     </div>
   </div>
 </template>
@@ -326,7 +356,8 @@ import { Bot, PanelRight, Plus, Sparkles } from 'lucide-vue-next'
 import ComposerBar from './components/ComposerBar.vue'
 import ThreadView from './components/ThreadView.vue'
 import TodoPanel from './components/TodoPanel.vue'
-import ModelManagerDrawer from './components/ModelManagerDrawer.vue'
+import ModelFormDrawer from '@/components/models/ModelFormDrawer.vue'
+import ModelsSettingsPage from './components/settings/ModelsSettingsPage.vue'
 import McpNotice from '@/components/chat/McpNotice.vue'
 import LspRecommendationCard from '@/components/chat/LspRecommendationCard.vue'
 import PlanApprovalDock from '@/components/chat/PlanApprovalDock.vue'
@@ -351,7 +382,7 @@ import { provideSurfaceNavigation } from '@/composables/provideSurfaceNavigation
 import { useWorkbench } from '@/composables/useWorkbench'
 import { agentRosterConversationTarget, useAgentRoster } from '@/composables/useAgentRoster'
 import { type DocTab } from '@/composables/useDocTabs'
-import { getErrorMessage, forebrainApi, type AgentRosterRow, type ProjectRecord, type SessionModelOption, type SessionModelResponse, type WorkspaceScope } from '@/lib/api'
+import { getErrorMessage, forebrainApi, type AgentRosterRow, type LlmModelRow, type LlmProviderOption, type ProjectRecord, type SessionModelOption, type SessionModelResponse, type WorkspaceScope } from '@/lib/api'
 import type { ArtifactView } from '@/lib/artifacts'
 import { baseName, sameRoot, targetFromFolder, targetFromProject, type ProjectTarget } from '@/lib/projectTarget'
 import { lastSessionIdValue } from '@/composables/useLastSession'
@@ -365,8 +396,112 @@ const injectedTransport = inject(TRANSPORT_KEY)
 const transport: NonNullable<typeof injectedTransport> = injectedTransport
   ?? (() => { throw new Error('the chat workbench needs the webview transport provided') })()
 
-/** The model drawer: what the model menu's 「管理模型」 opens here. */
-const modelManagerOpen = ref(false)
+/**
+ * The settings page on screen (plan 422): the models list, or the subscription
+ * accounts reached from it. `null` is the conversation. Opening is a local
+ * decision — the page is here before any request is answered.
+ */
+const settingsPage = ref<'models' | 'accounts' | null>(null)
+
+/** The model form, when it is open over the list: which row, and whether the
+ *  row being written is new. */
+const formOpen = ref(false)
+const formMode = ref<'add' | 'edit'>('add')
+const formRow = ref<LlmModelRow | null>(null)
+
+/** The registry the form is built from: the built-in services, the protocols,
+ *  and the id the custom entry carries. Read when a form first opens; a
+ *  failure only leaves the picker on 「自定义」. */
+const providers = ref<LlmProviderOption[]>([])
+const protocols = ref<{ apiPath: string; name: string }[]>([])
+const customId = ref('custom')
+let registryAsked = false
+
+async function loadRegistry(): Promise<void> {
+  if (registryAsked) return
+  registryAsked = true
+  try {
+    const listing = await forebrainApi.llmProviders()
+    providers.value = listing.providers
+    protocols.value = listing.protocols
+    customId.value = listing.customId
+  } catch {
+    providers.value = []
+  }
+}
+
+/** Opens the page in an editor tab: where the sidebar's 340–440px widens to a
+ *  rail and full-width rows. */
+function openSettingsTab(): void {
+  void transport.openSettingsTab(settingsPage.value === 'accounts' ? 'accounts' : 'models')
+}
+
+function openAdd(): void {
+  formMode.value = 'add'
+  formRow.value = null
+  formOpen.value = true
+  void loadRegistry()
+}
+
+function openEdit(row: LlmModelRow): void {
+  formMode.value = 'edit'
+  formRow.value = row
+  formOpen.value = true
+  void loadRegistry()
+}
+
+function closeForm(): void {
+  formOpen.value = false
+  formRow.value = null
+}
+
+/** The subscription whose sign-in page is open; null when none is. */
+const loginFor = ref<string | null>(null)
+
+/** 「订阅登录」: the accounts page, one row per service. */
+function openAccounts(): void {
+  loginFor.value = null
+  settingsPage.value = 'accounts'
+}
+
+/** 「重新登录 / 换个账号」 on a row's own source card: that one service's sign-in
+ *  page, inside the page it was opened from. */
+function openLogin(subscriptionId: string): void {
+  loginFor.value = subscriptionId
+  settingsPage.value = 'accounts'
+}
+
+/** A form was saved: the list behind it is remounted, so it rereads itself. */
+function onFormSaved(): void {
+  closeForm()
+}
+
+/** A sign-in changed under an open form: the row's own snapshot is re-pointed
+ *  at the fresh one, so its source card flips in place. */
+async function onFormChanged(): Promise<void> {
+  const openId = formOpen.value ? formRow.value?.id : undefined
+  if (!openId) return
+  try {
+    const answer = await forebrainApi.llmModelsPage({ page: 1, pageSize: 200 })
+    formRow.value = answer.rows.find((row) => row.id === openId) ?? formRow.value
+  } catch {
+    // The card keeps what it had: the next open rereads it anyway.
+  }
+}
+
+/** 「去编辑那一条」 on a duplicate refusal: the form opens on that row, whichever
+ *  page it sits on — the same page-size-independent lookup the web makes. */
+async function gotoRow(id: string): Promise<void> {
+  formOpen.value = false
+  try {
+    const all = await forebrainApi.llmModelsPage({ page: 1, pageSize: 1000 })
+    const row = all.rows.find((entry) => entry.id === id)
+    if (!row) return
+    openEdit(row)
+  } catch (cause) {
+    error.value = getErrorMessage(cause)
+  }
+}
 
 const stream = useChatStream()
 const {
@@ -391,7 +526,7 @@ provideSurfaceNavigation({
     if (sid && sid !== sessionId.value) void switchToSession(sid)
   },
   openSettingsPage: (tab) => {
-    if (tab === 'models') modelManagerOpen.value = true
+    if (tab === 'models') settingsPage.value = 'models'
   },
   supportsSettingsPage: (tab) => tab === 'models',
   // A page the reader has to see in a browser — an OAuth approval, a key

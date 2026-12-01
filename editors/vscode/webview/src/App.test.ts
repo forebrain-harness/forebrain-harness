@@ -638,24 +638,57 @@ describe('the webview chat workbench — the faces it owed', () => {
 })
 
 /**
- * The panel's own model management (plan 417): the model menu's foot sends the
- * reader here, so what it opens has to be the panel's drawer — never the VS
- * Code settings editor, which has no models page.
+ * The panel's own model management (plans 417 → 422): the model menu's foot
+ * sends the reader here, so what it opens has to be the panel's own page —
+ * never the VS Code settings editor, which has no models page.
  */
-describe('the panel manages models in its own drawer', () => {
-  it('opens the model drawer from the model menu, not the editor settings', async () => {
+describe('the panel manages models in its own page', () => {
+  it('opens the models page from the model menu, not the editor settings', async () => {
+    routes.push({ prefix: '/api/llm-models', body: { models: [], total: 0, page: 1, pageSize: 200 } })
     const wrapper = mountApp()
     await settle()
-    expect(document.querySelector('[data-testid="model-manager"]'), 'nothing is open at the start').toBeNull()
+    expect(wrapper.find('[data-testid="settings-page-host"]').exists(), 'nothing is open at the start').toBe(false)
 
     await wrapper.get('[data-testid="model-chip"]').trigger('click')
     await wrapper.get('[data-testid="model-manage"]').trigger('click')
     await settle()
 
-    // The drawer is a sheet: it is drawn through a portal, so the document is
-    // where a person sees it.
-    expect(document.querySelector('[data-testid="model-manager"]')).not.toBeNull()
+    // The page replaces the conversation rather than covering it.
+    expect(wrapper.find('[data-testid="models-settings"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="webview-header"]').exists()).toBe(false)
     const commands = fakeHost.posted.filter((frame) => (frame as { id?: string }).id === 'forebrain.openPluginSettings')
-    expect(commands, 'the panel opens its own drawer, not the settings editor').toHaveLength(0)
+    expect(commands, 'the panel opens its own page, not the settings editor').toHaveLength(0)
+  })
+
+  it('comes back to the conversation from the page', async () => {
+    routes.push({ prefix: '/api/llm-models', body: { models: [], total: 0, page: 1, pageSize: 200 } })
+    const wrapper = mountApp()
+    await settle()
+
+    await wrapper.get('[data-testid="model-chip"]').trigger('click')
+    await wrapper.get('[data-testid="model-manage"]').trigger('click')
+    await settle()
+
+    await wrapper.get('[data-testid="models-back"]').trigger('click')
+    await settle()
+
+    expect(wrapper.find('[data-testid="models-settings"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="webview-header"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="webview-empty-hero"]').exists()).toBe(true)
+  })
+
+  it('widens the page into an editor tab when the title bar asks', async () => {
+    routes.push({ prefix: '/api/llm-models', body: { models: [], total: 0, page: 1, pageSize: 200 } })
+    const wrapper = mountApp()
+    await settle()
+
+    await wrapper.get('[data-testid="model-chip"]').trigger('click')
+    await wrapper.get('[data-testid="model-manage"]').trigger('click')
+    await settle()
+    await wrapper.get('[data-testid="models-open-tab"]').trigger('click')
+    await settle()
+
+    const frame = lastFrame<AnyFrame>((f) => f.method === 'openSettingsTab')
+    expect(frame?.params).toMatchObject({ page: 'models' })
   })
 })
