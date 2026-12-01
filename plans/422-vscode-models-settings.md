@@ -14,6 +14,7 @@
 - **Depends on**: none（前置改动已在工作树）
 - **Category**: Feature（VS Code 面板模型管理）
 - **Planned at**: 2026-12-01
+- **Status**: **APPROVED**（2026-12-01 评审；worktree `.worktrees/exec-422-vscode-models-settings`，分支 `exec-422-vscode-models-settings`，12 个提交 `7269052c..6ae1e207`，基线 `dbdd80c0`；合并由 owner 决定，见文末「执行与评审记录」）
 
 ## Rulings this plan obeys（owner，2026-12-01）
 
@@ -149,3 +150,19 @@
 - 账号行的「悬停才露」只对 `usable` 行；新增状态（如 `unreachable`）归入「需要处理」那一组（动作常显），不要让它落进 quiet 组。
 - 第 3 步永远由 `SubscriptionLoginFlow` 画；面板若要改第 3 步，改的是 web 共用件，两边一起变。
 - 旧稿 `plans/417-vscode-model-manager-drawer.md` 是本计划的前身：它的「两个依次出现的抽屉」在列表层面被本计划取代（列表变页面），表单层面仍是抽屉。
+
+## 执行与评审记录（2026-12-01）
+
+- **执行器**：`general-purpose` subagent，隔离 worktree `.worktrees/exec-422-vscode-models-settings`，分支同名，从 `dbdd80c0` 起步（该提交 = dev `6a60e71b` + 本计划前置 + 计划与原型文件），12 个提交 `7269052c..6ae1e207`。
+- **评审裁决（派发时书面下达，与上文冲突处以此为准）**
+  - **R1 模型表单是「页」，不是抽屉**：原型场景「添加模型 / 高级配置」与计划自己的 Verification（表单是四页之一）都要整页，owner 本轮原话「vscode插件必须1比1还原原型稿」也指向页。落地＝`ModelFormDrawer` 保留唯一一份字段/校验/测试连接/catalog 逻辑，加 `variant="settings-page"`，由新 `frontend/src/components/models/ModelFormPage.vue` 套页壳（标题栏 + 页脚取消/保存），页内隐藏字段说明。web 抽屉行为与 `ModelFormDrawer.test.ts` 原样不变。
+  - **R2「扩展设置（N）」不硬编码 9**：宿主读自身 `package.json` 的 `contributes.configuration.properties` 数量（`src/settingsSurface.ts`），随既有 workspace 帧的 `settings.settingsCount` 下发；plan 423 的 `forebrain.home` 合入后自动变 10。
+  - **R3** 布局门禁留成可重跑脚本 `plans/422-layout-gate.cjs`（playwright 驱动构建产物，`GATE_NO_SHOTS=1` 只断言）。
+  - **R4** 保真口径：版式、层级、文案、动作时机照原型逐场景对；像素不追（真 `--vscode-*` 令牌会有色差）。
+- **评审自查（评审者在 worktree 内重跑，不采信执行器报告）**：frontend `pnpm typecheck` 净 + 203 文件 / 1692 测试；webview typecheck 净 + 12 文件 / 130 测试 + `npm run build` 成功；宿主 typecheck 净 + 154 测试（153 过 / 1 既有 skip）；`npm run test:integration` 绿（真 VS Code）；`plans/422-layout-gate.cjs` **78 条断言全过**（340/380/440 × 明暗 × 列表/账号/登录/表单/页签：溢出 0、登录行动作 opacity 0→1、`.fhint` 计数 0、无圆点）。Done criteria 逐条命中（`ModelManagerDrawer` 0 命中、`·` 0 命中、「账号登录」0 命中、`forebrain.settings` 与两份 nls 键齐、原型哈希 `85ddc547…0effd` 未变）。
+- **接受的偏差（执行器声明，评审认可）**
+  - 表单字段顺序沿用 web（服务商 → 接口地址 → 接口协议 → API Key → 模型名称），原型是 服务商 → 模型名称 → 接口地址 → 接口协议 → API Key：重排要动共用表单模板、会牵连 web，代价大于收益。
+  - 「主代理可用它派子代理」留在表单顶层（原型放在「高级配置」内）；「高级配置」折叠行沿用 web 的共用 disclosure，收起时显示 `展开`，有改动才出 `已改 N 项`。
+  - 模型列表一页取 200 条、不带分页器（原型无分页器；417 的 `TablePager` 随重排取消），服务端搜索仍走 `useServerList` 的 `q`。
+- **owner 真机待办（计划原样）**：① 侧栏 380px 列表/账号/登录/表单四页截图；② 页签往返（图标 → 页签、分类树两项、账号页与登录页留在页签里、返回回页签）；③ 真实设备码登录一次、对一家已登录的退出一次；④ 对被引用的模型点删除看到「不能删除」。
+- **合入提示**：与 plan 423 的唯一交集是 `editors/vscode/package.json` 与两份 `package.nls*.json`（本分支加 `customEditors`/`commands`/`editor.settings`/`command.manageModels`；423 加 `forebrain.home` 与 `config.binaryPath` 文案，未重排键序）。建议先合 422 再合 423，`settingsCount` 自动变 10。

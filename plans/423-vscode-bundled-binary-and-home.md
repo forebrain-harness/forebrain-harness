@@ -14,6 +14,7 @@
 - **Depends on**: none（与 422 并行；422 不改 `boot()`）
 - **Category**: Feature + Release（插件自闭环）
 - **Planned at**: 2026-12-01
+- **Status**: **APPROVED**（2026-12-01 评审；worktree `.worktrees/exec-423-vscode-bundled-binary`，分支 `exec-423-vscode-bundled-binary`，4 个提交 `07134bad..45b070f8`，基线 `dbdd80c0`；合并由 owner 决定，见文末「执行与评审记录」）
 
 ## Rulings this plan obeys（owner，2026-12-01，四条 user_interaction 全选推荐）
 
@@ -175,3 +176,19 @@
 - `forebrain.home` 与 `binaryPath` 一样是 `affectsConfiguration` 触发重 boot；若将来加了「运行中改 home 需确认」，放在 `extension.ts` 同一监听里。
 - vendor 的 triple 表与 `npm/bin/forebrain.js` 是两份拷贝：改一处要改两处，`platform.test.ts` 里放一条断言「五个 triple 与 npm/bin/forebrain.js 的字面量一致」（读文件比对），防止漂移。
 - 安装体积：五个平台各 ~100–130MB；若市场反馈体积问题，再议「通用 VSIX + 首启下载」（owner 已在本轮裁决里否掉，作为将来选项）。
+
+## 执行与评审记录（2026-12-01）
+
+- **执行器**：`general-purpose` subagent，隔离 worktree `.worktrees/exec-423-vscode-bundled-binary`，分支同名，从 `dbdd80c0` 起步（= dev `6a60e71b` + plan 422 的前置提交 + 两份计划与原型文件），4 个提交 `07134bad..45b070f8`。
+- **评审裁决（派发时书面下达）**
+  - **R1 不劫持 owner 的机器**：Step 6 的「装进本机 VS Code 并把 PATH 上的 forebrain 挪走」改成等价证明——VSIX 内容断言 + 把 VSIX 解包到临时目录、从解包后的 `extension/vendor/<triple>/bin/` 直接起 `forebrain app-server`（临时 `FOREBRAIN_HOME`，并在真实 RPC 上验证 assets 从二进制身边解析）+ 集成测试里证明 `api.home()` 与 `FOREBRAIN_HOME` 注入。真机 `code --install-extension` 是 owner 的验收项。
+  - **R2** 设置项计数由宿主下发（plan 422 的分类树读它），本计划只让 `forebrain.home` 成为其中一项，不改 webview。
+  - **R3** 与 422 共用的三个清单文件只做 `forebrain.home` 与 `config.binaryPath` 文案两处改动，不重排键序。
+- **评审自查（worktree 内重跑）**：宿主 typecheck 净 + 164 测试（163 过 / 1 既有 `FOREBRAIN_E2E_BINARY` skip）；`bash scripts/verify-vscode-ext.sh` → `vscode ext verified`；`npm run test:integration` 绿（真 VS Code，输出 `… the session pick and the home setting are live in a real VS Code`）；VSIX 自查：`editors/vscode/out/forebrain-vscode-0.2.2-darwin-arm64.vsix` **86 MB**（解包 190MB / 699 文件），含 `extension/vendor/aarch64-apple-darwin/bin/{forebrain,models.json,libpdfium.dylib,dict/,fonts/,tokenizers/}`，打包后的 `package.json` 里 `forebrain.home` = `{type:string,default:"",scope:"application"}`，设置项共 10 项。Done criteria 逐条命中。
+- **接受的偏差（执行器声明，评审认可）**
+  - `readAppServerConfig(section)` 不再自己取 `vscode.workspace.getConfiguration`（`vscode` 在 `dist-test` 里必须是 external，无法单测），改由 `extension.ts` 传段进来。
+  - `AppServerLink` 第一个参数改成候选列表，home 合并做成导出的 `childEnv(home)` 走既有 `env` 形参（计划里 `new AppServerLink(candidates, log, undefined, childEnv(...))` 的形参位置写错了，执行器按实际签名落地）。
+  - `src/testing/appServerChild.cjs` 加 `env` 模式（9 行），让注入在 spawn 处被证明，而不只在纯函数层。
+- **未做/留给 owner**：① 真机 `code --install-extension` 冒烟（含把 PATH 上的 forebrain 挪走）；② 本机只产了 darwin-arm64 一个目标，另外四个 target 的 `vsce --target` 与 linux/win32 二进制要等 tag 触发的 `vsix` job 首次真跑；③ 市场发布另立计划（要 publisher 与 PAT）。
+- **已知小债（不阻塞）**：triple 表在 `src/platform.ts` 之外，`src/integration/runTests.ts` 还有一份测试脚手架副本（可改成 import `../platform`）；`platform.test.ts` 已守住 `platform.ts` 与 `npm/bin/forebrain.js` 的一致性。
+- **合入提示**：先合 422 再合 423；两个分支在 `package.json` / 两份 nls 上改动相邻但不重叠（已按 R3 保持键序）。
