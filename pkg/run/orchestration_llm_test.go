@@ -13606,3 +13606,63 @@ func TestAdoptedReminderGateSnapshotCarriesReminder(t *testing.T) {
 			toolRows, transcriptRoles(t, store, sid))
 	}
 }
+
+// TestToolHandlerErrorKeepsTheModelTextAndBaresTheReason pins D1's split: the
+// model keeps reading "tool <name>: <reason>", the card reader gets the bare
+// reason, and the wrapper keeps the error chain a stop and a gate are found
+// through.
+func TestToolHandlerErrorKeepsTheModelTextAndBaresTheReason(t *testing.T) {
+	newToolMap := func(t *testing.T, name string, handler func(context.Context) (string, error)) map[string]*llm.Tool {
+		t.Helper()
+		entry, err := llm.NewTool(name, "test tool", func(ctx context.Context, _ *struct{}) (string, error) {
+			return handler(ctx)
+		})
+		if err != nil {
+			t.Fatalf("NewTool(%s): %v", name, err)
+		}
+		return map[string]*llm.Tool{name: entry}
+	}
+	call := func(name string) llm.ToolCall {
+		return llm.ToolCall{ID: "call-1", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: name, Arguments: "{}"}}
+	}
+
+	// An ordinary handler failure: the model's sentence is unchanged, the
+	// card's reason is bare.
+	failed := newToolMap(t, "explode", func(context.Context) (string, error) {
+		return "", errors.New("boom")
+	})
+	_, _, _, handlerErr := executeToolHandler(context.Background(), failed, call("explode"))
+	if handlerErr == nil {
+		t.Fatal("a failing handler must report an error")
+	}
+	if got, want := handlerErr.Error(), "tool explode: boom"; got != want {
+		t.Fatalf("model-facing error = %q, want %q", got, want)
+	}
+	if _, errText, _, _ := toolCompletedPayload(context.Background(), nil, nil, handlerErr, nil); errText != "boom" {
+		t.Fatalf("card reason = %q, want the bare reason", errText)
+	}
+
+	// A stop keeps its identity through the wrapper: it is what tells a
+	// surface the call ended early rather than failed.
+	stopped := newToolMap(t, "stopper", func(context.Context) (string, error) {
+		return "", context.Canceled
+	})
+	_, _, _, stopErr := executeToolHandler(context.Background(), stopped, call("stopper"))
+	if !errors.Is(stopErr, context.Canceled) {
+		t.Fatalf("the wrapper lost the stop: %v", stopErr)
+	}
+
+	// An approval gate still blanks the reason: its own card carries the
+	// question, so an error line beside it would say nothing.
+	gated := newToolMap(t, "gate", func(context.Context) (string, error) {
+		return "", &toolpkg.RequiresActionError{ActionID: "act-1", ActionKind: "gate", ToolName: "gate"}
+	})
+	_, _, _, gateErr := executeToolHandler(context.Background(), gated, call("gate"))
+	_, errText, actionID, actionKind := toolCompletedPayload(context.Background(), nil, nil, gateErr, nil)
+	if errText != "" {
+		t.Fatalf("gate reason = %q, want it blanked", errText)
+	}
+	if actionID != "act-1" || actionKind != "gate" {
+		t.Fatalf("gate identity = (%q, %q), want act-1/gate", actionID, actionKind)
+	}
+}

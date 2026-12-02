@@ -2482,6 +2482,20 @@ func loadedSkillIdentity(st *tool.State, toolName string, input map[string]any) 
 	}
 }
 
+// toolHandlerError is a handler's failure with the calling tool's name in front
+// of it. The model reads that prefix — every tool error has always read
+// "tool <name>: <reason>" and its wording is unchanged — while the card reader
+// gets the bare reason, because a tool identifier in a user-facing sentence is
+// noise at best: at the head of a failed card it says the same thing twice.
+type toolHandlerError struct {
+	name string
+	err  error
+}
+
+func (e *toolHandlerError) Error() string { return "tool " + e.name + ": " + e.err.Error() }
+
+func (e *toolHandlerError) Unwrap() error { return e.err }
+
 func executeToolHandler(ctx context.Context, toolMap map[string]*llm.Tool, call llm.ToolCall) (any, []llm.ContentPart, llm.ExecutionTiming, error) {
 	name := strings.TrimSpace(call.Function.Name)
 	tool := toolMap[name]
@@ -2490,7 +2504,7 @@ func executeToolHandler(ctx context.Context, toolMap map[string]*llm.Tool, call 
 	}
 	execution, err := tool.Execute(ctx, call.Function.Arguments)
 	if err != nil {
-		return execution.Result, nil, execution.Timing, fmt.Errorf("tool %s: %w", name, err)
+		return execution.Result, nil, execution.Timing, &toolHandlerError{name: name, err: err}
 	}
 	return execution.Result, toolResultContentParts(execution.Result), execution.Timing, nil
 }
@@ -2741,6 +2755,12 @@ func withToolStepCapture(ctx context.Context, stepID string) context.Context {
 func toolCompletedPayload(ctx context.Context, rawResult any, parts []llm.ContentPart, err error, governed []tool.GovernedOutput) (map[string]any, string, string, string) {
 	var req *tool.RequiresActionError
 	errText := errorString(err)
+	// The card's own words, not the model's: a handler failure carries the
+	// tool's name for the model alone, so the reason the user reads is bare.
+	var handlerErr *toolHandlerError
+	if errors.As(err, &handlerErr) {
+		errText = handlerErr.err.Error()
+	}
 	actionID := ""
 	actionKind := ""
 	if errors.As(err, &req) {
