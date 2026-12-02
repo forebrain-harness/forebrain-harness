@@ -18,6 +18,8 @@ const (
 	KindClaude Kind = "claude"
 	// KindCodex is the Codex CLI (~/.codex).
 	KindCodex Kind = "codex"
+	// KindWorkBuddy is WorkBuddy (~/.workbuddy).
+	KindWorkBuddy Kind = "workbuddy"
 )
 
 // SourceInfo is one row of the picker's source list: whether the application
@@ -37,9 +39,10 @@ type SourceInfo struct {
 // DetectSources lists the known sources in picker order. A source is listed
 // only when its data directory exists, so a machine with nothing installed
 // yields an empty list and the caller shows the no-sources message instead of
-// an empty picker. claudeHome/codexHome override the default roots (~/.claude,
-// $CODEX_HOME or ~/.codex); empty means "use the default".
-func DetectSources(claudeHome, codexHome string) []SourceInfo {
+// an empty picker. claudeHome/codexHome/workbuddyHome override the default
+// roots (~/.claude, $CODEX_HOME or ~/.codex, $WORKBUDDY_CONFIG_DIR or
+// ~/.workbuddy); empty means "use the default".
+func DetectSources(claudeHome, codexHome, workbuddyHome string) []SourceInfo {
 	out := []SourceInfo{}
 	if root := claudeRootAt(claudeHome); root != "" {
 		out = append(out, SourceInfo{
@@ -51,6 +54,12 @@ func DetectSources(claudeHome, codexHome string) []SourceInfo {
 		out = append(out, SourceInfo{
 			Kind: KindCodex, Title: "Codex", Detected: true, Available: true,
 			Description: sourceSummary(root, codexSourceCounts),
+		})
+	}
+	if root := workbuddyRootAt(workbuddyHome); root != "" {
+		out = append(out, SourceInfo{
+			Kind: KindWorkBuddy, Title: "WorkBuddy", Detected: true, Available: true,
+			Description: sourceSummary(root, workbuddySourceCounts),
 		})
 	}
 	return out
@@ -99,13 +108,16 @@ func SourceRootPrompt(kind Kind) (label, def string) {
 	switch kind {
 	case KindCodex:
 		return "Codex home (CODEX_HOME) — leave empty for the default directory", DefaultSourceRoot(KindCodex)
+	case KindWorkBuddy:
+		return "WorkBuddy home (WORKBUDDY_CONFIG_DIR) — leave empty for the default directory", DefaultSourceRoot(KindWorkBuddy)
 	default:
 		return "Claude Code home — leave empty for the default directory", DefaultSourceRoot(KindClaude)
 	}
 }
 
 // DefaultSourceRoot resolves a source's default root: $CODEX_HOME or ~/.codex
-// for Codex, $CLAUDE_HOME or ~/.claude for Claude Code.
+// for Codex, $WORKBUDDY_CONFIG_DIR or ~/.workbuddy for WorkBuddy, and
+// $CLAUDE_HOME or ~/.claude for Claude Code.
 func DefaultSourceRoot(kind Kind) string {
 	switch kind {
 	case KindCodex:
@@ -114,6 +126,14 @@ func DefaultSourceRoot(kind Kind) string {
 		}
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			return filepath.Join(home, ".codex")
+		}
+		return ""
+	case KindWorkBuddy:
+		if root := expandSourceRoot(os.Getenv("WORKBUDDY_CONFIG_DIR")); root != "" {
+			return root
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, ".workbuddy")
 		}
 		return ""
 	default:
@@ -154,6 +174,8 @@ func sourceRootMarkers(kind Kind) []string {
 	switch kind {
 	case KindCodex:
 		return []string{"sessions", "history.jsonl", "config.toml"}
+	case KindWorkBuddy:
+		return []string{"projects", "workbuddy.db", "settings.json"}
 	default:
 		return []string{"projects", "history.jsonl", "settings.json"}
 	}
@@ -188,8 +210,11 @@ func ValidateSourceRoot(kind Kind, input string) (string, error) {
 }
 
 func sourceDisplayName(kind Kind) string {
-	if kind == KindCodex {
+	switch kind {
+	case KindCodex:
 		return "Codex"
+	case KindWorkBuddy:
+		return "WorkBuddy"
 	}
 	return "Claude Code"
 }
@@ -199,6 +224,10 @@ var claudeRootOverride string
 
 // codexRootOverride lets tests point Codex discovery at a fixture directory.
 var codexRootOverride string
+
+// workbuddyRootOverride lets tests point WorkBuddy discovery at a fixture
+// directory.
+var workbuddyRootOverride string
 
 // claudeRoot resolves the Claude Code home under default resolution, or ""
 // when it is absent.
@@ -249,6 +278,37 @@ func codexRootAt(explicit string) string {
 	return DefaultSourceRoot(KindCodex)
 }
 
+// workbuddyRootAt resolves the WorkBuddy home with the same precedence
+// claudeRootAt applies, so an installed ~/.workbuddy and a relocated
+// $WORKBUDDY_CONFIG_DIR behave like the other two sources.
+func workbuddyRootAt(explicit string) string {
+	if root := expandSourceRoot(explicit); root != "" {
+		if info, err := os.Stat(root); err == nil && info.IsDir() {
+			return root
+		}
+		return ""
+	}
+	if workbuddyRootOverride != "" {
+		return workbuddyRootOverride
+	}
+	if root := expandSourceRoot(os.Getenv("WORKBUDDY_CONFIG_DIR")); root != "" {
+		if info, err := os.Stat(root); err == nil && info.IsDir() {
+			return root
+		}
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	root := filepath.Join(home, ".workbuddy")
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+	return root
+}
+
 // Options carries everything an import needs from the calling surface. The
 // paths and handles come from the composition root's environment, never from
 // process-global resolution, so a test drives the same code with a sandbox.
@@ -275,7 +335,8 @@ type Options struct {
 	Source Kind
 	// SourceRoot is the source application's home directory. Empty means the
 	// source's default root ($CLAUDE_HOME or ~/.claude; $CODEX_HOME or
-	// ~/.codex). Set by the picker's directory input, which validates through
+	// ~/.codex; $WORKBUDDY_CONFIG_DIR or ~/.workbuddy). Set by the picker's
+	// directory input, which validates through
 	// ValidateSourceRoot before an import runs.
 	SourceRoot string
 

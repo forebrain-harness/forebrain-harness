@@ -9,8 +9,9 @@
 // reversible, and each session is written in a single transaction so a
 // failure loses that session's work only.
 //
-// Both sources — Claude Code (~/.claude) and Codex (~/.codex) — share one
-// contract. The resume invariants (§1.2 of the Codex plan) apply to both:
+// All three sources — Claude Code (~/.claude), Codex (~/.codex) and WorkBuddy
+// (~/.workbuddy) — share one contract. The resume invariants (§1.2 of the
+// Codex plan) apply to all three:
 // every tool call is answered (an interrupted call gets a cancelled result;
 // the call row itself is never deleted), no row carries a role the
 // model-context rebuild would drop mid-context, each segment opens on a user
@@ -49,6 +50,11 @@
 //     catalog server, everything else becomes a custom lsp.servers entry.
 //   - codex_assets.go  — Codex memories, global instructions, user MCP,
 //     plugin skills, project configuration, and plan-mode extraction.
-//   - plan.go          — dry-run plan, the run orchestration for both
+//   - workbuddy.go     — WorkBuddy discovery (index, projects, memories,
+//     skills, plugin MCP, plans) and its line-format notes.
+//   - workbuddy_parse.go — WorkBuddy transcript jsonl → mapped rows.
+//   - workbuddy_assets.go — WorkBuddy units, memories, skills, plans and MCP
+//     writes.
+//   - plan.go          — dry-run plan, the run orchestration for the three
 //     sources, and the report.
 package migrate

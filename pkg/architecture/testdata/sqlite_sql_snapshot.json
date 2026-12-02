@@ -331,6 +331,7 @@
   "SELECT context_reset_message_id FROM fb_sessions WHERE id=?",
   "SELECT id FROM fb_projects WHERE agent_id=? AND root=? LIMIT 1",
   "SELECT id FROM fb_sessions WHERE origin='migrated' AND agent_id=? AND project_id IS NULL",
+  "SELECT id, COALESCE(cwd,''), COALESCE(custom_title,''), COALESCE(title,''), COALESCE(created_at,0), COALESCE(updated_at,0), COALESCE(deleted_at,0) FROM sessions",
   "SELECT id, IFNULL(cwd,''), IFNULL(title,''), IFNULL(git_branch,''), IFNULL(archived,0) FROM threads",
   "SELECT id, command, original_output, filtered_output,\n\t\t\toriginal_output_bytes, filtered_output_bytes, saved_tokens,\n\t\t\tsession_id, capability_id, capability_version, retrieve_count, retrieve_reason,\n\t\t\tkind, spool_path, spool_omitted_bytes, created_at_ms\n\t\t FROM output_records WHERE id = ?",
   "SELECT id, kind, command, session_id, original_output, filtered_output,\n\t\t\toriginal_output_bytes, filtered_output_bytes, saved_tokens,\n\t\t\tcapability_id, capability_version, retrieve_count, retrieve_reason,\n\t\t\tspool_path, spool_omitted_bytes, created_at_ms\n\t\t FROM output_records ORDER BY id",

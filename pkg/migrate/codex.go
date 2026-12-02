@@ -329,17 +329,24 @@ func (data *codexData) loadCodexState(path string) {
 	}
 }
 
-// openCodexSnapshot copies the database (plus its -wal/-shm) into a temp
-// directory and opens the copy read-only: the original belongs to a running
-// app, and copying first avoids both lock contention and WAL recovery on the
-// live file (§4.5). The second return value removes the temp directory; the
-// caller runs it after closing the database, so a dry-run-plus-run pair over
-// a large source leaves nothing behind.
+// openCodexSnapshot opens a read-only copy of a Codex SQLite store through the
+// shared snapshot opener.
 func openCodexSnapshot(path string) (*sql.DB, func(), error) {
+	return openSQLiteSnapshot(path, "codex")
+}
+
+// openSQLiteSnapshot is the shared snapshot opener for every source whose
+// state lives in a SQLite file: it copies the database (plus its -wal/-shm)
+// into a temp directory named after prefix and opens the copy read-only, so
+// the original — which belongs to a running app — is never locked and never
+// recovers a WAL under us (§4.5). The second return value removes the temp
+// directory; the caller runs it after closing the database, so a
+// dry-run-plus-run pair over a large source leaves nothing behind.
+func openSQLiteSnapshot(path, prefix string) (*sql.DB, func(), error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, nil, err
 	}
-	tmp, err := os.MkdirTemp("", "forebrain-migrate-codex-")
+	tmp, err := os.MkdirTemp("", "forebrain-migrate-"+prefix+"-")
 	if err != nil {
 		return nil, nil, err
 	}

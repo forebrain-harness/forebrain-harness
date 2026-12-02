@@ -141,6 +141,14 @@ func codexStageOrder(opts *Options) []string {
 	return enabledStages(opts, order)
 }
 
+// workbuddyStageOrder lists the categories a WorkBuddy import runs through, in
+// execution order, for the percent slicing. The source has no input history
+// and no language servers, so neither is a stage.
+func workbuddyStageOrder(opts *Options) []string {
+	order := []string{"sessions", "memories", "consolidating", "skills", "plans", "mcp"}
+	return enabledStages(opts, order)
+}
+
 // enabledStages keeps only the categories this run executes.
 func enabledStages(opts *Options, order []string) []string {
 	out := make([]string, 0, len(order))

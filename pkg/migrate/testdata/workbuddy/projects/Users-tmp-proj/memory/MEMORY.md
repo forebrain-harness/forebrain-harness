@@ -1,0 +1,2 @@
+- The tests need CGO and the fts5 tag.
+- Prefer absolute paths in tool calls.

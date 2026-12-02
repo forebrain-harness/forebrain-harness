@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/migrate"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
@@ -5659,5 +5661,46 @@ func TestPeerOriginCardForwardedNote(t *testing.T) {
 	replayed := renderer.vm.blocks[0].frame
 	if replayed.Title != "Forwarded message" || replayed.Content != want {
 		t.Fatalf("replayed forwarded notice = %+v, want the card the live one drew", replayed)
+	}
+}
+
+// migrateFakeSession gives the command controller the three migrate calls the
+// /migrate flow drives; the plain fakeSession has none of them.
+type migrateFakeSession struct{ *fakeSession }
+
+func (s *migrateFakeSession) BuildMigrateOptions(bool, string, string) *migrate.Options {
+	return nil
+}
+
+func (s *migrateFakeSession) PreviewMigrationAsync(context.Context, *migrate.Options, func()) {}
+
+func (s *migrateFakeSession) RunMigrationAsync(context.Context, *migrate.Options) {}
+
+// TestMigrateNoSourcesMessageNamesAllThree pins the refusal a machine with no
+// agent installed gets: all three sources by name and by default directory, so
+// the message keeps telling the truth as sources are added.
+func TestMigrateNoSourcesMessageNamesAllThree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.UserHomeDir reads USERPROFILE on Windows; the empty-HOME trick does not apply")
+	}
+	// Every root resolver falls back to os.UserHomeDir, which fails on an
+	// empty HOME — the only way a test can hide a source home that really
+	// exists on this machine.
+	t.Setenv("HOME", "")
+	t.Setenv("CLAUDE_HOME", "")
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("WORKBUDDY_CONFIG_DIR", "")
+
+	var out bytes.Buffer
+	renderer := NewRenderer(&out, &out)
+	ctrl := newCommandController(&migrateFakeSession{fakeSession: &fakeSession{}}, renderer, &stubSelector{}, nil, "")
+	if !ctrl.handleMigrate(context.Background(), "s-1") {
+		t.Fatal("handleMigrate did not handle the command")
+	}
+	text := frameText(renderer)
+	for _, want := range []string{"none of Claude Code (~/.claude)", "Codex (~/.codex)", "WorkBuddy (~/.workbuddy)"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("no-sources message missing %q:\n%s", want, text)
+		}
 	}
 }

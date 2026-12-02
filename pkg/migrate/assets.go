@@ -199,7 +199,7 @@ func importMemories(ctx context.Context, data *claudeData, opts *Options, claude
 				outcome.Written = append(outcome.Written, filename)
 				continue
 			}
-			name, err := importMemoryNote(backend, scope, file, opts.now())
+			name, err := importMemoryNote(backend, scope, file, "claude-code", opts.now())
 			if err != nil {
 				if strings.Contains(err.Error(), "already exists") {
 					outcome.Skipped = append(outcome.Skipped, name)
@@ -262,8 +262,10 @@ func memoryNames(files []string) []string {
 }
 
 // importMemoryNote converts one source memory file into an ad-hoc note and
-// returns the stored filename.
-func importMemoryNote(backend memory.Backend, scope memory.AddAdHocNoteScope, file string, now time.Time) (string, error) {
+// returns the stored filename. origin names the source application in the
+// note's trailing attribution line, so a note imported from one source is never
+// attributed to another.
+func importMemoryNote(backend memory.Backend, scope memory.AddAdHocNoteScope, file, origin string, now time.Time) (string, error) {
 	body, err := os.ReadFile(file)
 	if err != nil {
 		return "", err
@@ -291,12 +293,12 @@ func importMemoryNote(backend memory.Backend, scope memory.AddAdHocNoteScope, fi
 	if trimmed := strings.TrimSpace(noteBody); trimmed != "" {
 		builder.WriteString(trimmed + "\n\n")
 	}
-	origin := strings.TrimSpace(front["originSessionId"])
+	sessionOrigin := strings.TrimSpace(front["originSessionId"])
 	suffix := ""
-	if origin != "" {
-		suffix = " (session " + origin + ")"
+	if sessionOrigin != "" {
+		suffix = " (session " + sessionOrigin + ")"
 	}
-	builder.WriteString("---\norigin: claude-code memory " + filepath.Base(file) + suffix + "\n")
+	builder.WriteString("---\norigin: " + origin + " memory " + filepath.Base(file) + suffix + "\n")
 	path, err := backend.AddAdHocNote(scope, filename, builder.String())
 	if err != nil {
 		return filename, err

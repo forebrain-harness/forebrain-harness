@@ -13,15 +13,20 @@ import (
 // already forebrain's form, and an unknown native tool renders as a plain tool
 // card rather than being dropped.
 var toolNameMap = map[string]string{
-	"Bash":            "shell",
-	"Read":            "read_file",
-	"Write":           "write_file",
-	"Edit":            "edit_file",
-	"WebFetch":        "web_fetch",
-	"WebSearch":       "web_search",
-	"TaskCreate":      "session_todo",
-	"TaskUpdate":      "session_todo",
-	"TaskList":        "session_todo",
+	"Bash":       "shell",
+	"Read":       "read_file",
+	"Write":      "write_file",
+	"Edit":       "edit_file",
+	"WebFetch":   "web_fetch",
+	"WebSearch":  "web_search",
+	"TaskCreate": "session_todo",
+	"TaskUpdate": "session_todo",
+	"TaskList":   "session_todo",
+	// TaskGet reads one todo item and ViewImage shows a file the agent was
+	// handed: the first is the notes tool under another name, the second is
+	// the file reader with a source path.
+	"TaskGet":         "session_todo",
+	"ViewImage":       "read_file",
 	"AskUserQuestion": "user_interaction",
 	// Claude Code's Task and Codex's Agent dispatch a subagent: they are the
 	// subagent tool under another name, not the built-in notes tool.

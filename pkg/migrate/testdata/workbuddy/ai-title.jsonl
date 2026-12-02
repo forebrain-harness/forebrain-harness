@@ -1,0 +1,3 @@
+{"id":"u1","timestamp":1700000001000,"type":"message","role":"user","content":[{"type":"input_text","text":"<user_query>标题来自 ai-title</user_query>"}],"sessionId":"sid-title","cwd":"/tmp/nowhere","providerData":{"agent":"cli"}}
+{"id":"a1","parentId":"u1","timestamp":1700000002000,"type":"message","role":"assistant","content":[{"type":"output_text","text":"收到","providerData":{"annotations":[]}}],"status":"completed","sessionId":"sid-title","cwd":"/tmp/nowhere","providerData":{"messageId":"m1","model":"step-5","agent":"cli"}}
+{"id":"t1","sessionId":"sid-title","timestamp":1700000003000,"type":"ai-title","aiTitle":"AI 起的标题","cwd":"/tmp/nowhere"}

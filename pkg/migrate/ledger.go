@@ -252,8 +252,8 @@ func (l *unitLedger) plansSatisfied(fp unitFingerprint) bool {
 }
 
 // settledPlans is the plans value a session-import-time ledger row carries.
-// Claude units never depend on a parse for their plans (they are file
-// copies), so their list is settled empty; Codex units get their records
+// Claude and WorkBuddy units never depend on a parse for their plans (they are
+// file copies), so their list is settled empty; Codex units get their records
 // from the extraction that runs after the import, so their row records
 // "pending" (nil) and recordUnitPlans settles it.
 func (l *unitLedger) settledPlans() []ledgerPlanRecord {

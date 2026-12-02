@@ -353,3 +353,31 @@ func TestConsolidationTriggersOnGlobalInstructionsAlone(t *testing.T) {
 		t.Fatalf("settled CLAUDE.md run: calls = %d consolidation = %q", calls, third.Consolidation)
 	}
 }
+
+// TestRunSourceDispatchesWorkBuddy checks the third source is reachable
+// through the dispatchers the surface uses, with the casing and padding the
+// picker's value may carry, and that an unknown name is still refused.
+func TestRunSourceDispatchesWorkBuddy(t *testing.T) {
+	ctx := context.Background()
+	fixture := buildFixtureWorkBuddyHome(t)
+	opts := fixture.options(t, true)
+	for _, source := range []string{"workbuddy", " WorkBuddy "} {
+		report, err := RunSource(ctx, source, opts, nil)
+		if err != nil {
+			t.Fatalf("RunSource(%q): %v", source, err)
+		}
+		if report.Source != KindWorkBuddy || report.SourceRoot != fixture.root {
+			t.Fatalf("RunSource(%q) report = %q %q", source, report.Source, report.SourceRoot)
+		}
+		plan, _, err := PlanSource(ctx, source, opts, nil)
+		if err != nil {
+			t.Fatalf("PlanSource(%q): %v", source, err)
+		}
+		if plan.Source != KindWorkBuddy {
+			t.Fatalf("PlanSource(%q) source = %q", source, plan.Source)
+		}
+	}
+	if _, err := RunSource(ctx, "notes", opts, nil); err == nil || !strings.Contains(err.Error(), "unknown migration source") {
+		t.Fatalf("unknown source error = %v", err)
+	}
+}

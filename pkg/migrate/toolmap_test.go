@@ -28,3 +28,12 @@ func TestMapToolNameTaskAndAgentAreSubagents(t *testing.T) {
 			tool.DisplayHeader(tool.DisplayFrame{Title: meta.ToolName, Meta: meta, Final: true}, ""), source)
 	}
 }
+
+// TestMapToolNameTaskGetAndViewImage pins the two WorkBuddy spellings that
+// differ from Claude Code's: TaskGet reads the very list TaskCreate and
+// TaskUpdate write (so it is the same notes tool), and ViewImage opens a file
+// the user handed the agent (so it is the file reader).
+func TestMapToolNameTaskGetAndViewImage(t *testing.T) {
+	require.Equal(t, "session_todo", mapToolName("TaskGet"))
+	require.Equal(t, "read_file", mapToolName("ViewImage"))
+}

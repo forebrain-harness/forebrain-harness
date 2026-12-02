@@ -76,6 +76,42 @@ func TestSourceRootPromptPrefillsDefault(t *testing.T) {
 	}
 }
 
+// TestValidateSourceRootWorkBuddy checks the WorkBuddy home markers: a
+// directory holding projects/ and workbuddy.db is accepted, and an empty one
+// is refused by the WorkBuddy name.
+func TestValidateSourceRootWorkBuddy(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "workbuddy-home")
+	if err := os.MkdirAll(filepath.Join(home, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "workbuddy.db"), []byte{}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if root, err := ValidateSourceRoot(KindWorkBuddy, home); err != nil || root != home {
+		t.Fatalf("workbuddy root = %q err = %v", root, err)
+	}
+	empty := t.TempDir()
+	_, err := ValidateSourceRoot(KindWorkBuddy, empty)
+	if err == nil || !strings.Contains(err.Error(), "holds none of the markers of a WorkBuddy install") {
+		t.Fatalf("markerless workbuddy home = %v", err)
+	}
+}
+
+// TestSourceRootPromptWorkBuddy pins the picker's question for the third
+// source: its label names the environment variable and its prefill is the
+// default directory.
+func TestSourceRootPromptWorkBuddy(t *testing.T) {
+	t.Setenv("WORKBUDDY_CONFIG_DIR", "")
+	label, def := SourceRootPrompt(KindWorkBuddy)
+	if !strings.Contains(label, "WorkBuddy home") || !strings.Contains(label, "WORKBUDDY_CONFIG_DIR") {
+		t.Fatalf("label = %q", label)
+	}
+	if strings.TrimSpace(def) == "" || def != DefaultSourceRoot(KindWorkBuddy) {
+		t.Fatalf("default = %q", def)
+	}
+}
+
 // TestDetectSourcesWithOverrides checks an explicit home replaces default
 // detection for each source independently.
 func TestDetectSourcesWithOverrides(t *testing.T) {
@@ -83,6 +119,9 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	prevClaude, prevCodex := claudeRootOverride, codexRootOverride
 	claudeRootOverride, codexRootOverride = "", ""
 	t.Cleanup(func() { claudeRootOverride, codexRootOverride = prevClaude, prevCodex })
+	// The machine's own ~/.workbuddy must not add a row to the assertions
+	// below; point the environment at a directory that is not there.
+	t.Setenv("WORKBUDDY_CONFIG_DIR", filepath.Join(dir, "missing"))
 
 	fakeClaude := filepath.Join(dir, "c")
 	if err := os.MkdirAll(filepath.Join(fakeClaude, "projects"), 0o755); err != nil {
@@ -92,8 +131,12 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(fakeCodex, "sessions"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	fakeWorkBuddy := filepath.Join(dir, "w")
+	if err := os.MkdirAll(filepath.Join(fakeWorkBuddy, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
-	sources := DetectSources(fakeClaude, "")
+	sources := DetectSources(fakeClaude, "", "")
 	// The machine's own ~/.codex may or may not exist; only the Claude row
 	// this test pins down is asserted.
 	var claudeRow *SourceInfo
@@ -105,7 +148,7 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	if claudeRow == nil || !claudeRow.Available {
 		t.Fatalf("claude override = %+v", sources)
 	}
-	sources = DetectSources("", fakeCodex)
+	sources = DetectSources("", fakeCodex, "")
 	var codexRow *SourceInfo
 	for i := range sources {
 		if sources[i].Kind == KindCodex {
@@ -115,39 +158,76 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	if codexRow == nil || !codexRow.Available {
 		t.Fatalf("codex override = %+v", sources)
 	}
-	sources = DetectSources(fakeClaude, fakeCodex)
-	if len(sources) != 2 || sources[0].Kind != KindClaude || sources[1].Kind != KindCodex {
-		t.Fatalf("both overrides = %+v", sources)
+	sources = DetectSources("", "", fakeWorkBuddy)
+	var workbuddyRow *SourceInfo
+	for i := range sources {
+		if sources[i].Kind == KindWorkBuddy {
+			workbuddyRow = &sources[i]
+		}
+	}
+	if workbuddyRow == nil || !workbuddyRow.Available {
+		t.Fatalf("workbuddy override = %+v", sources)
+	}
+	sources = DetectSources(fakeClaude, fakeCodex, fakeWorkBuddy)
+	if len(sources) != 3 || sources[0].Kind != KindClaude || sources[1].Kind != KindCodex || sources[2].Kind != KindWorkBuddy {
+		t.Fatalf("all overrides = %+v", sources)
 	}
 }
 
-// Both sources describe the home the picker was given in the same terms:
-// sessions, subagent transcripts, memories, input history. The Codex row
-// used to carry nothing.
+// All three sources describe the home the picker was given in the same terms:
+// sessions, subagent transcripts, memories. The Codex row used to carry
+// nothing, and WorkBuddy has no input history to count.
 func TestDetectSourcesCountsEveryHomeAlike(t *testing.T) {
 	claude := buildFixtureHome(t)
 	codex := buildFixtureCodexHome(t)
+	workbuddy := buildFixtureWorkBuddyHome(t)
 	var rows []SourceInfo
-	for _, row := range DetectSources(claude.root, codex.root) {
+	for _, row := range DetectSources(claude.root, codex.root, workbuddy.root) {
 		rows = append(rows, row)
 	}
-	if len(rows) != 2 {
+	if len(rows) != 3 {
 		t.Fatalf("rows = %+v", rows)
 	}
 	for _, row := range rows {
-		if !strings.Contains(row.Description, "session") || !strings.Contains(row.Description, "input-history line") {
+		if !strings.Contains(row.Description, "session") || !strings.Contains(row.Description, "memor") {
+			t.Fatalf("%s row = %q", row.Title, row.Description)
+		}
+		if row.Kind == KindCodex {
+			// The Codex fixture spawns no subagent thread.
+			if !strings.Contains(row.Description, "input-history line") {
+				t.Fatalf("codex row = %q", row.Description)
+			}
+			continue
+		}
+		if !strings.Contains(row.Description, "subagent transcript") {
+			t.Fatalf("%s row = %q", row.Title, row.Description)
+		}
+		if row.Kind == KindWorkBuddy {
+			// The source has no input history at all.
+			if strings.Contains(row.Description, "input-history line") {
+				t.Fatalf("workbuddy row = %q", row.Description)
+			}
+			continue
+		}
+		if !strings.Contains(row.Description, "input-history line") {
 			t.Fatalf("%s row = %q", row.Title, row.Description)
 		}
 	}
 	if !strings.Contains(rows[0].Description, "1 subagent transcript") {
 		t.Fatalf("claude row = %q", rows[0].Description)
 	}
+	// The user profile of the fixture holds text, so it counts as a memory
+	// beside the global note and the two project files.
+	if !strings.Contains(rows[2].Description, "4 memories") {
+		t.Fatalf("workbuddy row = %q", rows[2].Description)
+	}
 
 	empty := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(empty, "projects"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range DetectSources(empty, "") {
+	t.Setenv("WORKBUDDY_CONFIG_DIR", filepath.Join(empty, "missing"))
+	for _, row := range DetectSources(empty, "", "") {
 		if row.Kind == KindClaude && row.Description != empty+" holds nothing to import" {
 			t.Fatalf("empty home row = %q", row.Description)
 		}

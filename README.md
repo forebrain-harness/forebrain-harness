@@ -54,9 +54,9 @@ team's chat apps talk to.
 - **Extensible.** Skills (bundled ones cover Word, Excel, PowerPoint and PDF
   documents, code review, frontend design, image editing and writing new
   skills), MCP servers, and hooks.
-- **Come as you are.** `/migrate` imports your Claude Code or Codex history —
-  sessions you can keep chatting in, memories, skills, plans, MCP servers and
-  input history.
+- **Come as you are.** `/migrate` imports your Claude Code, Codex or WorkBuddy
+  history — sessions you can keep chatting in, memories, skills, plans, MCP
+  servers and input history.
 - **One binary, Apache-2.0 licensed.** A single Go binary with the web UI embedded,
   installed through npm on macOS, Linux and Windows.
 
@@ -102,7 +102,7 @@ forebrain gateway stop
 ```
 
 Pick up where you left off with `/resume`, or `forebrain resume <session id>`.
-Coming from Claude Code or Codex? Run `/migrate`.
+Coming from Claude Code, Codex or WorkBuddy? Run `/migrate`.
 
 ## Features
 

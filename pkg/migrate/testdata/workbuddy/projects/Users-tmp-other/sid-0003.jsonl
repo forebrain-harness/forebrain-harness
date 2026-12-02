@@ -1,0 +1,2 @@
+{"id":"u1","timestamp":1700000001000,"type":"message","role":"user","content":[{"type":"input_text","text":"<user_query>已删除的会话</user_query>"}],"sessionId":"sid-0003","cwd":"__OTHER__","providerData":{"agent":"cli"}}
+{"id":"a1","parentId":"u1","timestamp":1700000002000,"type":"message","role":"assistant","content":[{"type":"output_text","text":"被删掉了","providerData":{"annotations":[]}}],"status":"completed","sessionId":"sid-0003","cwd":"__OTHER__","providerData":{"messageId":"m1","model":"step-5","agent":"cli"}}

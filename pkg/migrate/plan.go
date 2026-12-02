@@ -163,6 +163,8 @@ func RunSource(ctx context.Context, source string, opts *Options, progress func(
 		return RunClaude(ctx, opts, progress)
 	case KindCodex:
 		return RunCodex(ctx, opts, progress)
+	case KindWorkBuddy:
+		return RunWorkBuddy(ctx, opts, progress)
 	default:
 		return nil, fmt.Errorf("unknown migration source %q", source)
 	}
@@ -175,6 +177,8 @@ func PlanSource(ctx context.Context, source string, opts *Options, progress func
 		return PlanClaude(ctx, opts, progress)
 	case KindCodex:
 		return PlanCodex(ctx, opts, progress)
+	case KindWorkBuddy:
+		return PlanWorkBuddy(ctx, opts, progress)
 	default:
 		return nil, nil, fmt.Errorf("unknown migration source %q", source)
 	}
@@ -187,6 +191,19 @@ func PlanCodex(ctx context.Context, opts *Options, progress func(Progress)) (*Pl
 	runOpts := *opts
 	runOpts.DryRun = true
 	report, err := RunCodex(ctx, &runOpts, progress)
+	if err != nil {
+		return nil, nil, err
+	}
+	return reportToPlan(report), report, nil
+}
+
+// PlanWorkBuddy previews a WorkBuddy import without writing anything. It runs
+// the same discovery and parsing the real run uses, so the numbers it shows
+// are the numbers a run would produce on the same data.
+func PlanWorkBuddy(ctx context.Context, opts *Options, progress func(Progress)) (*Plan, *Report, error) {
+	runOpts := *opts
+	runOpts.DryRun = true
+	report, err := RunWorkBuddy(ctx, &runOpts, progress)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -277,7 +294,11 @@ func (p *Plan) Text() string {
 	if p.LSPEnabled > 0 || p.LSPWritten > 0 {
 		fmt.Fprintf(&b, "  Language servers: %d enabled %d added\n", p.LSPEnabled, p.LSPWritten)
 	}
-	fmt.Fprintf(&b, "  Input history: %s lines\n", formatCount(int64(p.HistoryLines)))
+	// A source with no input history (WorkBuddy) says nothing about it: the
+	// preview only names the categories a run would read.
+	if p.HistoryLines > 0 {
+		fmt.Fprintf(&b, "  Input history: %s lines\n", formatCount(int64(p.HistoryLines)))
+	}
 	if p.SourceBytes > 0 {
 		fmt.Fprintf(&b, "  Database: grows by about %s (%s of transcripts)\n", humanBytes(p.DBEstimate), humanBytes(p.SourceBytes))
 	} else {
@@ -298,10 +319,17 @@ func writeImportNotes(b *strings.Builder, source Kind, dryRun bool, projects []P
 		if dryRun {
 			copied = "would be copied"
 		}
+		// WorkBuddy's project configuration carries MCP servers only: its
+		// permission model is per-path sandbox rules with no forebrain
+		// counterpart, so the sentence must not promise permission rules.
+		what := "MCP servers and permission rules"
+		if source == KindWorkBuddy {
+			what = "MCP servers"
+		}
 		b.WriteString("\nProject files\n")
-		fmt.Fprintf(b, "  %s's MCP servers and permission rules %s into a .forebrain folder in each project below. "+
+		fmt.Fprintf(b, "  %s's %s %s into a .forebrain folder in each project below. "+
 			"The copies load in new sessions only, each server asks before it first starts and is authorized on its own "+
-			"even when a global one has the same name, and %s keeps reading its originals, so the two will drift apart.\n", name, copied, name)
+			"even when a global one has the same name, and %s keeps reading its originals, so the two will drift apart.\n", name, what, copied, name)
 		for _, project := range projects {
 			line := "  " + project.Path
 			if project.Unloaded != "" {
@@ -575,6 +603,85 @@ func RunCodex(ctx context.Context, opts *Options, progress func(Progress)) (*Rep
 	if len(data.PluginSkills) > 0 {
 		report.Notices = append(report.Notices,
 			"imported skills take effect in new sessions only — the current session's tool table is frozen")
+	}
+	reportOrphanedMigratedSessions(ctx, opts, report)
+	return report, nil
+}
+
+// RunWorkBuddy imports a WorkBuddy home's history under these options. It
+// never fails wholesale: category errors land in the report and the run moves
+// on, and every session writes in its own transaction (§6).
+//
+// Sessions do not use importUnitsCapture: WorkBuddy's plans are file copies
+// attributed by a transcript mention, so nothing downstream needs the parse
+// result, and a unit the ledger settles must not be parsed again.
+func RunWorkBuddy(ctx context.Context, opts *Options, progress func(Progress)) (*Report, error) {
+	if err := opts.validate(); err != nil {
+		return nil, err
+	}
+	root := workbuddyRootAt(opts.SourceRoot)
+	if root == "" {
+		return nil, fmt.Errorf("WorkBuddy's data directory (~/.workbuddy or $WORKBUDDY_CONFIG_DIR) was not found")
+	}
+	progress = withPercentProgress(progress, workbuddyStageOrder(opts))
+	if progress != nil {
+		progress(Progress{Stage: "discovering", Detail: root})
+	}
+	data, err := discoverWorkbuddy(root)
+	if err != nil {
+		return nil, err
+	}
+	report := &Report{Source: KindWorkBuddy, SourceRoot: root, DryRun: opts.DryRun}
+	for _, category := range []string{"sessions", "memories", "skills", "plans", "mcp"} {
+		if !opts.wants(category) {
+			report.SkippedCategories = append(report.SkippedCategories, category)
+		}
+	}
+
+	if opts.wants("sessions") {
+		ledger := newUnitLedger(ctx, opts, string(KindWorkBuddy))
+		sessions, rows, bytes := importUnits(ctx, workbuddyUnits(data, opts), parseWorkBuddyTranscript, opts, progress, ledger)
+		report.Sessions = sessions
+		report.MessageRows = rows
+		report.SourceBytes = bytes
+	}
+	if opts.wants("memories") {
+		memories, err := importWorkBuddyMemories(ctx, data, opts, progress)
+		report.Memories = memories
+		if err != nil {
+			report.Notices = append(report.Notices, "memory import stopped early: "+err.Error())
+		}
+		// The user instruction file is a memory-category asset, like Claude's
+		// CLAUDE.md and Codex's AGENTS.md.
+		if data.GlobalInstructionsPath != "" {
+			report.Memories = append(report.Memories, importWorkBuddyGlobalInstructions(data, opts))
+		}
+		if !opts.DryRun {
+			// Same gate as the other two sources, and for the same reason:
+			// only notes this run actually wrote owe a consolidation pass.
+			if report.writtenMemoryCount() > 0 {
+				report.Consolidation = consolidateNow(ctx, opts, progress)
+			} else {
+				report.Consolidation = "not run — no new notes"
+			}
+		}
+	}
+	if opts.wants("skills") {
+		report.Skills = importWorkBuddySkills(data, opts, progress)
+	}
+	if opts.wants("plans") {
+		report.Plans = importWorkBuddyPlans(data, opts, progress)
+	}
+	if opts.wants("mcp") {
+		userOutcomes, userNotices, err := importWorkBuddyUserMCP(data, opts)
+		report.MCP = append(report.MCP, userOutcomes...)
+		report.Notices = append(report.Notices, userNotices...)
+		if err != nil {
+			report.Notices = append(report.Notices, "user-level MCP import stopped early: "+err.Error())
+		}
+		projectOutcomes, projects := importWorkBuddyProjectMCP(data, opts, progress)
+		report.MCP = append(report.MCP, projectOutcomes...)
+		report.Projects = projects
 	}
 	reportOrphanedMigratedSessions(ctx, opts, report)
 	return report, nil
