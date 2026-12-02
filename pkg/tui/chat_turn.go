@@ -278,8 +278,8 @@ func (s *ChatSession) runAuditStepHook(sessionID string, prev func() tool.StepHo
 				s.notifyUIForSession(sid, PlanUpdatedMsg{Payload: *evt.PlanUpdate})
 			case event.RunEventToolStarted, event.RunEventToolOutputDelta, event.RunEventToolCompleted:
 				if evt.Kind == event.RunEventToolCompleted {
-					if name := skillDraftNameFromStep(evt.Output); name != "" {
-						s.noteSkillDraftSaved(name)
+					if note, ok := skillDraftSavedFromStep(evt.Output); ok {
+						s.noteSkillDraftSaved(note)
 					}
 				}
 				if strings.TrimSpace(evt.ToolName) == "" || !shouldNotifyToolStep(evt) || tool.ToolStepRendersAsPlan(evt) {

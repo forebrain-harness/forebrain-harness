@@ -880,7 +880,24 @@ func validateDraftForPublish(store VersionStore, name string) error {
 	if err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(filepath.Join(draft, "SKILL.md"))
+	return DraftPublishable(draft)
+}
+
+// DraftPublishable is the publish gate read-only: whether the draft in draftDir
+// could become the next version as it stands. It never creates, repairs or
+// touches anything, so a surface that promises "publish this" can check it and
+// stay silent rather than point a reader at a draft the gate would refuse.
+//
+// The rule is the publish's own — a SKILL.md that validates, parses, and whose
+// frontmatter names the skill — and the draft directory is named after the
+// skill, which is what makes the name check possible here.
+func DraftPublishable(draftDir string) error {
+	draftDir = strings.TrimSpace(draftDir)
+	if draftDir == "" {
+		return fmt.Errorf("cannot publish: the draft has no directory")
+	}
+	name := filepath.Base(filepath.Clean(draftDir))
+	raw, err := os.ReadFile(filepath.Join(draftDir, "SKILL.md"))
 	if err != nil {
 		return fmt.Errorf("the draft has no SKILL.md to publish: %w", err)
 	}

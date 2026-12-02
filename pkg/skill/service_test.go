@@ -543,3 +543,55 @@ func TestProjectSkillUpdateUsesTheProjectRoot(t *testing.T) {
 		t.Fatal("update without a project root must fail")
 	}
 }
+
+// TestDraftPublishableIsTheGateWithoutTheWrite pins the read-only half of the
+// publish gate (plan 425 D8): a surface that promises "publish this" checks it
+// first, so it never promises a draft the publish would refuse — and checking
+// never creates, repairs or touches a draft.
+func TestDraftPublishableIsTheGateWithoutTheWrite(t *testing.T) {
+	root := t.TempDir()
+	draftDir := filepath.Join(root, ".drafts", "release-flow")
+	writeDraft := func(body string) {
+		t.Helper()
+		if err := os.MkdirAll(draftDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(draftDir, "SKILL.md"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeDraft("---\nname: release-flow\ndescription: ships the release\n---\n\nbody\n")
+	if err := skill.DraftPublishable(draftDir); err != nil {
+		t.Fatalf("a draft the publish gate accepts must pass: %v", err)
+	}
+
+	// No SKILL.md at all.
+	if err := os.Remove(filepath.Join(draftDir, "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := skill.DraftPublishable(draftDir); err == nil || !strings.Contains(err.Error(), "no SKILL.md") {
+		t.Fatalf("a draft without SKILL.md = %v, want the gate's refusal", err)
+	}
+
+	// The frontmatter must carry a description.
+	writeDraft("---\nname: release-flow\n---\n\nbody\n")
+	if err := skill.DraftPublishable(draftDir); err == nil || !strings.HasPrefix(err.Error(), "cannot publish") {
+		t.Fatalf("a draft without a description = %v, want the gate's refusal", err)
+	}
+
+	// The frontmatter name must match the directory the draft is named after.
+	writeDraft("---\nname: another-skill\ndescription: ships the release\n---\n\nbody\n")
+	if err := skill.DraftPublishable(draftDir); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("a draft named after another skill = %v, want the gate's refusal", err)
+	}
+
+	// A check never creates a draft: the hint must not leave one behind.
+	missing := filepath.Join(root, ".drafts", "never-drafted")
+	if err := skill.DraftPublishable(missing); err == nil || !strings.Contains(err.Error(), "no SKILL.md") {
+		t.Fatalf("a missing draft = %v, want the gate's refusal", err)
+	}
+	if _, statErr := os.Stat(missing); !os.IsNotExist(statErr) {
+		t.Fatal("checking a draft created one")
+	}
+}

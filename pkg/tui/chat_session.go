@@ -173,13 +173,13 @@ type ChatSession struct {
 	shownEventsMu sync.Mutex
 	shownEvents   map[string]struct{}
 
-	// skillDraftMu guards skillDraftNotes: the skill names whose drafts the
-	// workshop wrote during the current turn (plan 037). The tool-step hook
-	// records a name from each skill write's structured output; the turn's
-	// end drains the list and leaves one "Draft <name> saved /skills to
-	// publish" line, which is the only hint the panel asks for.
+	// skillDraftMu guards skillDraftNotes: the drafts the workshop wrote during
+	// the current turn (plan 037). The tool-step hook records each skill write's
+	// structured output — the name and the draft directory — and the turn's end
+	// drains the list and leaves one "Draft <name> saved (/skills to publish)"
+	// line per draft that is still there and still publishable (plan 425).
 	skillDraftMu    sync.Mutex
-	skillDraftNotes []string
+	skillDraftNotes []skillDraftNote
 
 	approvalMu      sync.Mutex
 	approvalPending *chatApprovalResume

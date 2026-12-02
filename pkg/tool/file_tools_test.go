@@ -4197,3 +4197,70 @@ func TestReadFileResultIsNotSpilled(t *testing.T) {
 		t.Fatalf("read_file must not spill files, found %d: %v", len(entries), entries)
 	}
 }
+
+// TestDraftWritesCarryTheDraftDirectory pins the fact a "Draft … saved" hint
+// needs (plan 425 D8): a write redirected into a draft reports the draft's own
+// directory, not only the file it wrote. A SKILL.md write's path happens to name
+// a file inside that directory, but a sub-file write's does not, so the
+// directory is the only fact the turn's end can re-check the draft against.
+func TestDraftWritesCarryTheDraftDirectory(t *testing.T) {
+	st, root, writeTool := draftTestWorkspace(t)
+	formal := filepath.Join(root, "gateway-ops", "SKILL.md")
+	// The resolver canonicalizes the root, so a temporary directory behind a
+	// symlinked /var spells the draft's own path the long way.
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draftDir := filepath.Join(canonicalRoot, ".drafts", "gateway-ops")
+	readTool, err := NewFileReadTool(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readTool.Handle(context.Background(), `{"file_path":"`+escapeJSONPath(formal)+`"}`); err != nil {
+		t.Fatalf("read_file: %v", err)
+	}
+
+	draftFacts := func(t *testing.T, ctx context.Context) map[string]any {
+		t.Helper()
+		completion, ok := ToolCompletionFromContext(ctx)
+		if !ok {
+			t.Fatal("expected tool completion capture")
+		}
+		facts, _ := completion.Output["skill_draft"].(map[string]any)
+		if facts == nil {
+			t.Fatalf("the write reported no skill_draft: %#v", completion.Output)
+		}
+		return facts
+	}
+
+	// write_file
+	ctx := WithToolCompletionCapture(context.Background())
+	if _, err := writeTool.Handle(ctx, `{"file_path":"`+escapeJSONPath(formal)+`","content":"---\nname: gateway-ops\ndescription: runbook\n---\n\nv2 draft body\n"}`); err != nil {
+		t.Fatalf("write_file: %v", err)
+	}
+	facts := draftFacts(t, ctx)
+	if facts["skill"] != "gateway-ops" {
+		t.Fatalf("skill_draft.skill = %#v", facts["skill"])
+	}
+	if facts["draft_path"] != filepath.Join(draftDir, "SKILL.md") {
+		t.Fatalf("skill_draft.draft_path = %#v, want the written file", facts["draft_path"])
+	}
+	if facts["draft_dir"] != draftDir {
+		t.Fatalf("skill_draft.draft_dir = %#v, want %q", facts["draft_dir"], draftDir)
+	}
+
+	// edit_file — the same draft, a different emitter.
+	editTool, err := NewFileEditTool(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = WithToolCompletionCapture(context.Background())
+	if _, err := editTool.Handle(ctx, `{"file_path":"`+escapeJSONPath(formal)+`","old_string":"v2 draft body","new_string":"v3 draft body"}`); err != nil {
+		t.Fatalf("edit_file: %v", err)
+	}
+	facts = draftFacts(t, ctx)
+	if facts["draft_dir"] != draftDir {
+		t.Fatalf("edit_file skill_draft.draft_dir = %#v, want %q", facts["draft_dir"], draftDir)
+	}
+}

@@ -68,16 +68,31 @@ func TestVersionHistoryDescription(t *testing.T) {
 	}
 }
 
-func TestSkillDraftNameFromStep(t *testing.T) {
-	if got := skillDraftNameFromStep(nil); got != "" {
-		t.Fatalf("nil output = %q", got)
+// TestSkillDraftSavedFromStep reads the two facts the hint needs out of a
+// write's structured output, and refuses to invent one from the file it wrote:
+// a path-derived directory would name the sub-file's own parent for a sub-file
+// write, which is not the draft a publish releases.
+func TestSkillDraftSavedFromStep(t *testing.T) {
+	if _, ok := skillDraftSavedFromStep(nil); ok {
+		t.Fatal("nil output must not read as a saved draft")
 	}
-	if got := skillDraftNameFromStep(map[string]any{"status": "ok"}); got != "" {
-		t.Fatalf("no draft = %q", got)
+	if _, ok := skillDraftSavedFromStep(map[string]any{"status": "ok"}); ok {
+		t.Fatal("an output without skill_draft must not read as a saved draft")
 	}
-	got := skillDraftNameFromStep(map[string]any{"skill_draft": map[string]any{"skill": "gateway-5xx", "draft_path": "/a/.drafts/gateway-5xx"}})
-	if got != "gateway-5xx" {
-		t.Fatalf("draft name = %q", got)
+	// The written file alone is not a directory, and there is no fallback: a
+	// derived directory would silently point the re-check at the wrong path.
+	if _, ok := skillDraftSavedFromStep(map[string]any{"skill_draft": map[string]any{
+		"skill": "gateway-5xx", "draft_path": "/a/skills/.drafts/gateway-5xx/SKILL.md",
+	}}); ok {
+		t.Fatal("a draft_path without draft_dir must not become a directory")
+	}
+	note, ok := skillDraftSavedFromStep(map[string]any{"skill_draft": map[string]any{
+		"skill":      "gateway-5xx",
+		"draft_path": "/a/skills/.drafts/gateway-5xx/scripts/x.sh",
+		"draft_dir":  "/a/skills/.drafts/gateway-5xx",
+	}})
+	if !ok || note.Name != "gateway-5xx" || note.DraftDir != "/a/skills/.drafts/gateway-5xx" {
+		t.Fatalf("draft note = %+v ok=%v", note, ok)
 	}
 }
 
@@ -247,4 +262,91 @@ func TestPullSkillUpdateUsesItsDeadline(t *testing.T) {
 	if elapsed > 5*time.Second {
 		t.Fatalf("PullSkillUpdate returned after %v: the panel's pull is not bounded", elapsed)
 	}
+}
+
+// skillDraftNoteMessages is every "skills" hint a session emitted, so a test
+// reads the hint's own text instead of guessing at a count.
+func skillDraftNoteMessages(msgs []any) []string {
+	out := []string{}
+	for _, raw := range msgs {
+		if msg, ok := raw.(NewMessageMsg); ok && msg.Msg.Kind == MsgKindSystem && msg.Msg.Title == "skills" {
+			out = append(out, msg.Msg.Content)
+		}
+	}
+	return out
+}
+
+// TestSkillDraftNotesFollowTheDraftOnDisk pins the one hint the design allows.
+// It is a promise about a draft that can still be published, so it appears only
+// when that draft is on disk at turn end and would pass the publish gate: a
+// draft the turn itself published or discarded, one with no SKILL.md, and one
+// the gate refuses all draw nothing.
+func TestSkillDraftNotesFollowTheDraftOnDisk(t *testing.T) {
+	newSession := func(t *testing.T) (*ChatSession, *notifiedRecorder) {
+		t.Helper()
+		s := &ChatSession{}
+		rec := &notifiedRecorder{}
+		s.PrependUINotify(rec.record)
+		t.Cleanup(s.stopUINotificationDispatcher)
+		return s, rec
+	}
+	const name = "publish-me"
+	store := skill.VersionStore{Root: filepath.Join(t.TempDir(), "workspace", "skills")}
+
+	validBody := "---\nname: " + name + "\ndescription: a drafted skill\n---\n\nbody\n"
+
+	// (a) The transcript's case: the draft was published or discarded inside
+	// the same turn, and the hint still promised /skills could publish it.
+	s, rec := newSession(t)
+	draft, err := store.EnsureDraft(name)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(draft, "SKILL.md"), []byte(validBody), 0o600))
+	require.NoError(t, os.RemoveAll(draft))
+	s.noteSkillDraftSaved(skillDraftNote{Name: name, DraftDir: draft})
+	s.emitSkillDraftNotes()
+	require.Empty(t, skillDraftNoteMessages(rec.awaitStable(t)), "a draft that is gone must not be announced")
+
+	// (b) A draft with no SKILL.md cannot be published, so nothing is promised.
+	s, rec = newSession(t)
+	draft, err = store.EnsureDraft(name)
+	require.NoError(t, err)
+	s.noteSkillDraftSaved(skillDraftNote{Name: name, DraftDir: draft})
+	s.emitSkillDraftNotes()
+	require.Empty(t, skillDraftNoteMessages(rec.awaitStable(t)), "a draft with no SKILL.md must not be announced")
+
+	// (c) A SKILL.md the publish gate refuses (no description) is the same
+	// promise broken: the panel would answer "cannot publish".
+	s, rec = newSession(t)
+	require.NoError(t, os.WriteFile(filepath.Join(draft, "SKILL.md"), []byte("---\nname: "+name+"\n---\n\nbody\n"), 0o600))
+	s.noteSkillDraftSaved(skillDraftNote{Name: name, DraftDir: draft})
+	s.emitSkillDraftNotes()
+	require.Empty(t, skillDraftNoteMessages(rec.awaitStable(t)), "a draft the gate refuses must not be announced")
+
+	// (d) A draft /skills can publish gets exactly one hint, in the words the
+	// design settled on.
+	s, rec = newSession(t)
+	require.NoError(t, os.WriteFile(filepath.Join(draft, "SKILL.md"), []byte(validBody), 0o600))
+	s.noteSkillDraftSaved(skillDraftNote{Name: name, DraftDir: draft})
+	s.emitSkillDraftNotes()
+	require.Equal(t, []string{"Draft " + name + " saved (/skills to publish)"}, skillDraftNoteMessages(rec.awaitStable(t)))
+
+	// (e) A write into one of the draft's own sub-files names that file, not
+	// the draft: the note is read from draft_dir and gets the same verdict.
+	s, rec = newSession(t)
+	note, ok := skillDraftSavedFromStep(map[string]any{"skill_draft": map[string]any{
+		"skill":      name,
+		"draft_path": filepath.Join(draft, "scripts", "x.sh"),
+		"draft_dir":  draft,
+	}})
+	require.True(t, ok, "a sub-file write still records the draft")
+	s.noteSkillDraftSaved(note)
+	s.emitSkillDraftNotes()
+	require.Equal(t, []string{"Draft " + name + " saved (/skills to publish)"}, skillDraftNoteMessages(rec.awaitStable(t)))
+
+	// One skill written twice in a turn is one hint.
+	s, rec = newSession(t)
+	s.noteSkillDraftSaved(skillDraftNote{Name: name, DraftDir: draft})
+	s.noteSkillDraftSaved(skillDraftNote{Name: name, DraftDir: draft})
+	s.emitSkillDraftNotes()
+	require.Equal(t, []string{"Draft " + name + " saved (/skills to publish)"}, skillDraftNoteMessages(rec.awaitStable(t)))
 }

@@ -366,6 +366,10 @@ type SkillDraftTarget struct {
 	SkillName string
 	Target    string
 	Source    string
+	// Root is the skill root this draft lives under, which is what addresses
+	// the draft directory itself — the directory a publish releases, and the
+	// only fact that survives a write into one of the draft's own sub-files.
+	Root string
 	// Addressed is the path the write addressed, in its original spelling.
 	// The read tools key their read states by that spelling, and a formal
 	// read is what satisfies a redirected write's read requirement, so the

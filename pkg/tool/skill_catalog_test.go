@@ -633,7 +633,7 @@ func draftTestWorkspace(t *testing.T) (*State, string, *llm.Tool) {
 		if err != nil || !handled {
 			return SkillDraftTarget{}, handled, err
 		}
-		return SkillDraftTarget{SkillName: target.SkillName, Target: target.Target, Source: target.Source}, true, nil
+		return SkillDraftTarget{SkillName: target.SkillName, Target: target.Target, Source: target.Source, Root: target.Root}, true, nil
 	})
 	writeTool, err := NewFileWriteTool(st, nil)
 	if err != nil {

@@ -1047,26 +1047,36 @@ func selectSkillPaged(sel Selector, label string, items []SelectItem, defaultIdx
 
 // --- workshop draft note (design 3.6) ---
 
-// noteSkillDraftSaved records that the workshop wrote one skill's draft during
-// the current turn. The name arrives from each skill write's structured
-// output, so a turn that edited several skills leaves a line for each.
-func (s *ChatSession) noteSkillDraftSaved(name string) {
-	name = strings.TrimSpace(name)
-	if s == nil || name == "" {
+// skillDraftNote is one saved draft the workshop wrote this turn: the skill's
+// name, for the hint's text, and the draft directory, so the hint can check the
+// draft still exists and would pass the publish gate before promising it.
+type skillDraftNote struct {
+	Name     string
+	DraftDir string
+}
+
+// noteSkillDraftSaved records one saved draft for the turn's end. One skill
+// written twice in a turn is still one hint.
+func (s *ChatSession) noteSkillDraftSaved(note skillDraftNote) {
+	if s == nil {
+		return
+	}
+	name := strings.TrimSpace(note.Name)
+	if name == "" {
 		return
 	}
 	s.skillDraftMu.Lock()
 	defer s.skillDraftMu.Unlock()
 	for _, existing := range s.skillDraftNotes {
-		if existing == name {
+		if existing.Name == name {
 			return
 		}
 	}
-	s.skillDraftNotes = append(s.skillDraftNotes, name)
+	s.skillDraftNotes = append(s.skillDraftNotes, skillDraftNote{Name: name, DraftDir: strings.TrimSpace(note.DraftDir)})
 }
 
-// flushSkillDraftNotes takes the names recorded this turn and clears them.
-func (s *ChatSession) flushSkillDraftNotes() []string {
+// flushSkillDraftNotes takes the drafts recorded this turn and clears them.
+func (s *ChatSession) flushSkillDraftNotes() []skillDraftNote {
 	if s == nil {
 		return nil
 	}
@@ -1077,37 +1087,54 @@ func (s *ChatSession) flushSkillDraftNotes() []string {
 	return notes
 }
 
-// emitSkillDraftNotes leaves one "Draft <name> saved /skills to publish"
-// line per skill the workshop wrote this turn. It is the only hint the design
-// allows — no panel opens on its own.
+// emitSkillDraftNotes leaves one "Draft <name> saved (/skills to publish)" line
+// per draft the workshop wrote this turn and that /skills can still publish. It
+// is the only hint the design allows — no panel opens on its own — and it is a
+// promise, so it is only made about a draft that exists at turn end and passes
+// the publish gate: a draft this turn published or discarded, one with no
+// SKILL.md, and one the gate refuses all say nothing.
 func (s *ChatSession) emitSkillDraftNotes() {
-	for _, name := range s.flushSkillDraftNotes() {
+	for _, note := range s.flushSkillDraftNotes() {
+		if skill.DraftPublishable(note.DraftDir) != nil {
+			continue
+		}
 		s.notifyUI(NewMessageMsg{Msg: Message{
 			Kind:      MsgKindSystem,
 			Title:     "skills",
-			Content:   "Draft " + name + " saved /skills to publish",
+			Content:   "Draft " + note.Name + " saved (/skills to publish)",
 			Timestamp: time.Now(),
 		}})
 	}
 }
 
-// skillDraftNameFromStep reads the skill a completed write tool redirected
-// into a draft, from the structured output the write tool puts on the step.
-func skillDraftNameFromStep(output map[string]any) string {
+// skillDraftSavedFromStep reads the skill a completed write tool redirected into
+// a draft, and that draft's directory, from the structured output the write tool
+// puts on the step. A step with no draft directory is not a draft note at all:
+// the directory is the only fact the hint's re-check can work from, and a path
+// derived from draft_path would name the written file for a sub-file write.
+func skillDraftSavedFromStep(output map[string]any) (skillDraftNote, bool) {
 	if output == nil {
-		return ""
+		return skillDraftNote{}, false
 	}
 	raw, ok := output["skill_draft"]
 	if !ok {
-		return ""
+		return skillDraftNote{}, false
 	}
+	fields := map[string]string{}
 	switch v := raw.(type) {
 	case map[string]any:
-		if name, ok := v["skill"].(string); ok {
-			return strings.TrimSpace(name)
+		for _, key := range []string{"skill", "draft_dir"} {
+			if text, ok := v[key].(string); ok {
+				fields[key] = strings.TrimSpace(text)
+			}
 		}
 	case map[string]string:
-		return strings.TrimSpace(v["skill"])
+		for _, key := range []string{"skill", "draft_dir"} {
+			fields[key] = strings.TrimSpace(v[key])
+		}
 	}
-	return ""
+	if fields["skill"] == "" || fields["draft_dir"] == "" {
+		return skillDraftNote{}, false
+	}
+	return skillDraftNote{Name: fields["skill"], DraftDir: fields["draft_dir"]}, true
 }

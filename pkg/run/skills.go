@@ -541,6 +541,7 @@ func skillDraftResolver(roots []string) tool.SkillDraftResolver {
 			SkillName: target.SkillName,
 			Target:    target.Target,
 			Source:    target.Source,
+			Root:      target.Root,
 		}, true, nil
 	}
 }

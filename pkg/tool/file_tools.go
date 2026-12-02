@@ -1126,6 +1126,10 @@ func NewFileWriteTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 				output["skill_draft"] = map[string]any{
 					"skill":      res.Draft.SkillName,
 					"draft_path": res.Draft.Target,
+					// The draft directory itself, not the file the write
+					// landed in: a sub-file write's path names that file, so
+					// only this fact addresses the draft a publish releases.
+					"draft_dir": filepath.Join(res.Draft.Root, ".drafts", res.Draft.SkillName),
 				}
 			}
 			attachTurnDiff(output, abs, before, []byte(in.Content))
@@ -1376,6 +1380,10 @@ func NewFileEditToolWithOptions(st *State, opts FileEditOptions) (*llm.Tool, err
 				output["skill_draft"] = map[string]any{
 					"skill":      res.Draft.SkillName,
 					"draft_path": res.Draft.Target,
+					// The draft directory itself, not the file the write
+					// landed in: a sub-file write's path names that file, so
+					// only this fact addresses the draft a publish releases.
+					"draft_dir": filepath.Join(res.Draft.Root, ".drafts", res.Draft.SkillName),
 				}
 			}
 			attachTurnDiff(output, abs, raw, []byte(out))
