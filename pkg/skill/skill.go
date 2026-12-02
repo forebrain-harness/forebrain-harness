@@ -59,6 +59,10 @@ type Skill struct {
 	// through a builtin command instead set it to false so the command palette
 	// does not offer two entry points for one capability.
 	SlashCommand *bool `yaml:"slash-command,omitempty"`
+	// UserInvocable is the ecosystem spelling of SlashCommand, written by skills
+	// authored for other Agent Skills clients: false means the user does not
+	// invoke this skill directly, which here means no auto-derived slash command.
+	UserInvocable *bool `yaml:"user-invocable,omitempty"`
 	// ModelInvocation controls whether the model may load this skill on its own
 	// initiative. Nil (the frontmatter key absent) means yes, which is what
 	// every ordinary skill wants. A skill that writes and commits files into the
@@ -69,6 +73,9 @@ type Skill struct {
 	// that one hides the command and keeps the catalog entry, this one keeps the
 	// command and hides the catalog entry.
 	ModelInvocation *bool `yaml:"model-invocation,omitempty"`
+	// DisableModelInvocation is the ecosystem spelling of ModelInvocation,
+	// inverted: true means the model may not load this skill on its own.
+	DisableModelInvocation *bool `yaml:"disable-model-invocation,omitempty"`
 	// ArgumentHint is what the skill's slash command takes, the frontmatter
 	// key Claude Code uses for the same thing. Surfaces show it dimmed after
 	// the command while its argument is still empty; empty means the generic
@@ -115,7 +122,24 @@ func Parse(r io.Reader) (*Skill, error) {
 	}
 	skill.AllowedTools = normalizeAllowedTools(allowedTools.Tools)
 	skill.Body = body
+	skill.resolveFlagAliases()
 	return &skill, nil
+}
+
+// resolveFlagAliases folds the ecosystem spellings into the two fields the
+// rest of forebrain reads, so a skill written for another client carries the
+// meaning its author declared instead of silently ignoring the key. The
+// forebrain spelling wins when a file carries both, because it is the one this
+// client wrote.
+func (s *Skill) resolveFlagAliases() {
+	if s.SlashCommand == nil && s.UserInvocable != nil {
+		v := *s.UserInvocable
+		s.SlashCommand = &v
+	}
+	if s.ModelInvocation == nil && s.DisableModelInvocation != nil {
+		v := !*s.DisableModelInvocation
+		s.ModelInvocation = &v
+	}
 }
 
 // normalizeAllowedTools folds the two spellings of allowed-tools into the

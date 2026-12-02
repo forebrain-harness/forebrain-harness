@@ -16,6 +16,7 @@ package skill_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -113,6 +114,79 @@ BODY`
 	if strings.TrimSpace(s.Body) != "BODY" {
 		t.Fatalf("Body: expected %q, got %q", "BODY", s.Body)
 	}
+}
+
+// The ecosystem spells the two control keys differently: Claude Code and the
+// other Agent Skills clients write user-invocable and disable-model-invocation
+// where forebrain writes slash-command and model-invocation. A skill authored
+// for another client must carry the meaning its author declared instead of
+// silently ignoring the key, and forebrain's own spelling wins when a file
+// carries both. Absent keys stay nil: nil is the permissive default, not a
+// materialized yes.
+func TestParse_EcosystemFlagAliases(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
+	cases := []struct {
+		name        string
+		frontmatter string
+		wantSlash   *bool
+		wantModel   *bool
+	}{
+		{
+			name:        "disable-model-invocation true",
+			frontmatter: "name: x\ndescription: y\ndisable-model-invocation: true",
+			wantModel:   boolPtr(false),
+		},
+		{
+			name:        "disable-model-invocation false",
+			frontmatter: "name: x\ndescription: y\ndisable-model-invocation: false",
+			wantModel:   boolPtr(true),
+		},
+		{
+			name:        "user-invocable false",
+			frontmatter: "name: x\ndescription: y\nuser-invocable: false",
+			wantSlash:   boolPtr(false),
+		},
+		{
+			name:        "forebrain spelling wins when both disagree",
+			frontmatter: "name: x\ndescription: y\nslash-command: true\nuser-invocable: false\nmodel-invocation: false\ndisable-model-invocation: true",
+			wantSlash:   boolPtr(true),
+			wantModel:   boolPtr(false),
+		},
+		{
+			name:        "neither key leaves the permissive default",
+			frontmatter: "name: x\ndescription: y",
+			wantSlash:   nil,
+			wantModel:   nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := skill.Parse(strings.NewReader("---\n" + tc.frontmatter + "\n---\nBODY"))
+			if err != nil {
+				t.Fatalf("expected no error, got: %v", err)
+			}
+			if !sameBoolPtr(s.SlashCommand, tc.wantSlash) {
+				t.Fatalf("SlashCommand: expected %s, got %s", describeBoolPtr(tc.wantSlash), describeBoolPtr(s.SlashCommand))
+			}
+			if !sameBoolPtr(s.ModelInvocation, tc.wantModel) {
+				t.Fatalf("ModelInvocation: expected %s, got %s", describeBoolPtr(tc.wantModel), describeBoolPtr(s.ModelInvocation))
+			}
+		})
+	}
+}
+
+func sameBoolPtr(got, want *bool) bool {
+	if got == nil || want == nil {
+		return got == want
+	}
+	return *got == *want
+}
+
+func describeBoolPtr(v *bool) string {
+	if v == nil {
+		return "nil"
+	}
+	return fmt.Sprintf("%t", *v)
 }
 
 func TestParse_AllowedToolsAbsentStaysEmpty(t *testing.T) {
