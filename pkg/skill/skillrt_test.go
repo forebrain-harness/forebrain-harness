@@ -2,6 +2,7 @@ package skill
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -165,4 +166,82 @@ func (h *recordingSkillHandler) count(message string) int {
 		}
 	}
 	return n
+}
+
+// A loaded skill tells the model what its frontmatter declared: the two
+// execution-relevant fields ride in the <context> JSON, the declared tool set
+// rides there as a report, and a skill declaring none of the three renders the
+// exact key set it always had.
+func TestLoadActivationCarriesFrontmatterDeclarations(t *testing.T) {
+	cases := []struct {
+		name        string
+		frontmatter string
+		want        []string
+	}{
+		{
+			name:        "compatibility",
+			frontmatter: "compatibility: Requires Python 3.14+ and uv",
+			want:        []string{`"compatibility":"Requires Python 3.14+ and uv"`},
+		},
+		{
+			name:        "license",
+			frontmatter: "license: Apache-2.0",
+			want:        []string{`"license":"Apache-2.0"`},
+		},
+		{
+			name:        "allowed-tools",
+			frontmatter: "allowed-tools: read_file bash",
+			want:        []string{`"allowed_tools":["read_file","bash"]`},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "SKILL.md")
+			writeSkillFileWithFrontmatter(t, path, "name: declared-fields\ndescription: Declares frontmatter\n"+tc.frontmatter, "Body")
+			activation, err := LoadActivation(path)
+			if err != nil {
+				t.Fatalf("LoadActivation: %v", err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(activation.Content, want) {
+					t.Fatalf("loaded skill is missing %s:\n%s", want, activation.Content)
+				}
+			}
+		})
+	}
+
+	t.Run("none of the three keeps the seven keys", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "SKILL.md")
+		writeSkillFileWithFrontmatter(t, path, "name: bare\ndescription: Declares nothing", "Body")
+		activation, err := LoadActivation(path)
+		if err != nil {
+			t.Fatalf("LoadActivation: %v", err)
+		}
+		raw := contextJSON(t, activation.Content)
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("context is not a JSON object: %v\n%s", err, raw)
+		}
+		want := []string{"name", "root_dir", "skill_file", "access", "relative_paths", "directories", "files"}
+		if len(got) != len(want) {
+			t.Fatalf("context has %d keys, want %d: %s", len(got), len(want), raw)
+		}
+		for _, key := range want {
+			if _, ok := got[key]; !ok {
+				t.Fatalf("context is missing key %q: %s", key, raw)
+			}
+		}
+	})
+}
+
+func contextJSON(t *testing.T, content string) []byte {
+	t.Helper()
+	start := strings.Index(content, "<context>")
+	end := strings.Index(content, "</context>")
+	if start < 0 || end < 0 || end < start {
+		t.Fatalf("loaded skill has no <context> element:\n%s", content)
+	}
+	return []byte(content[start+len("<context>") : end])
 }

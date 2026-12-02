@@ -84,6 +84,14 @@ type mergedSkillEntry struct {
 	description string
 	body        string
 	metadata    map[string]any
+	// compatibility and license are the frontmatter's environment
+	// requirements and license, carried so the load can tell the model what
+	// the file declared.
+	compatibility string
+	license       string
+	// allowedTools is the declared tool set, carried only to be reported in the
+	// load's context — nothing enforces it (see skillActivationContext).
+	allowedTools []string
 	// modelInvocation carries the skill's `model-invocation` frontmatter flag
 	// with nil already resolved to yes, since the entry only ever exists to be
 	// rendered.
@@ -147,12 +155,15 @@ func (p *mergedSkillParser) collect() ([]mergedSkillEntry, error) {
 		seenDirs[dirKey] = struct{}{}
 		seenNames[nameKey] = struct{}{}
 		entries = append(entries, mergedSkillEntry{
-			dir:         found.Rel,
-			rootPath:    found.Dir,
-			name:        found.Name,
-			description: strings.TrimSpace(found.Skill.Description),
-			body:        strings.TrimSpace(found.Skill.Body),
-			metadata:    found.Skill.Metadata,
+			dir:           found.Rel,
+			rootPath:      found.Dir,
+			name:          found.Name,
+			description:   strings.TrimSpace(found.Skill.Description),
+			body:          strings.TrimSpace(found.Skill.Body),
+			metadata:      found.Skill.Metadata,
+			compatibility: strings.TrimSpace(found.Skill.Compatibility),
+			license:       strings.TrimSpace(found.Skill.License),
+			allowedTools:  found.Skill.AllowedTools,
 			modelInvocation: found.Skill.ModelInvocation == nil ||
 				*found.Skill.ModelInvocation,
 		})

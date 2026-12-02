@@ -52,6 +52,11 @@ type Skill struct {
 	// as a comma/whitespace-separated string, and both land here. Excluded
 	// from the strict frontmatter decode — Parse decodes the key loosely and
 	// normalizes — because the list spelling cannot unmarshal into a scalar.
+	//
+	// The declaration is shown to the model as `allowed_tools` in the load's
+	// `<context>` and never enforced: pre-approving tools from skill content
+	// would let a skill grant itself the user's approval, and the spec marks
+	// the field experimental. The permission system decides what runs.
 	AllowedTools []string `yaml:"-"`
 	// SlashCommand controls whether this skill is also surfaced as its own
 	// auto-derived slash command. Nil (the frontmatter key absent) means yes,

@@ -54,6 +54,16 @@ type skillActivationContext struct {
 	Directories   []string `json:"directories"`
 	Files         []string `json:"files"`
 	Truncated     bool     `json:"truncated,omitempty"`
+	// Compatibility is the frontmatter's environment requirements, verbatim. The
+	// spec's whole purpose for the field is to inform how the instructions are
+	// executed, which only helps if the model can see it.
+	Compatibility string `json:"compatibility,omitempty"`
+	License       string `json:"license,omitempty"`
+	// AllowedTools is the frontmatter's declared tool set, reported and NOT
+	// enforced: pre-approving tools from skill content would let a skill grant
+	// itself the user's approval, and the field is experimental in the spec. The
+	// permission system decides what runs.
+	AllowedTools []string `json:"allowed_tools,omitempty"`
 }
 
 // LoadActivation reads an installed SKILL.md and renders the same context that
@@ -95,6 +105,9 @@ func LoadActivation(skillFile string) (Activation, error) {
 		description:     strings.TrimSpace(sk.Description),
 		body:            strings.TrimSpace(sk.Body),
 		metadata:        sk.Metadata,
+		compatibility:   strings.TrimSpace(sk.Compatibility),
+		license:         strings.TrimSpace(sk.License),
+		allowedTools:    sk.AllowedTools,
 		modelInvocation: modelInvocation,
 	}
 	return Activation{
@@ -120,6 +133,9 @@ func renderSkillActivation(entry mergedSkillEntry) string {
 		Directories:   dirs,
 		Files:         files,
 		Truncated:     truncated,
+		Compatibility: entry.compatibility,
+		License:       entry.license,
+		AllowedTools:  entry.allowedTools,
 	}
 	raw, _ := json.Marshal(ctx)
 	// codex's shape: one <skill> element carrying the name, the path to the
