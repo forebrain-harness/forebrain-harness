@@ -1,6 +1,6 @@
 # 431 — Failed tool cards show the bare reason on every surface, replay included; the model reads the tool name once
 
-**Status**: TODO
+**Status**: **DONE, MERGED into dev** (`b11ae562`, owner 2026-12-02: 「合并回主树dev分支，再删除worktree和同名分支」). Executed in `.worktrees/exec-431-failed-card-bare-reason` (base `a8f15653`; the nine in-scope files are content-identical to `02d773a0`), verdict **APPROVE**, then rebased onto dev `30d0bc27` and fast-forwarded; the worktree and its branch are removed.
 **Priority / size / risk**: P2 / S / LOW
 **Baseline**: dev `02d773a0` (2026-12-02, plan 425 merged into dev at this commit)
 **Planned at**: 2026-12-02 by an `audit`/`plan` session (read-only; the only files it wrote are this plan and its row in `plans/README.md`). Cold-read by a fresh-context reviewer the same day; its findings are folded in (§12). Amended the same day with D4 on the owner's word (below).
@@ -362,3 +362,25 @@ Line numbers may drift; a mismatch in content is STOP 1, a moved line is not.
 - The envelope heading `**error** (<name>)` stays for channels; if the owner ever wants it gone there too, that is a `FormatToolStepResult` change with its own golden tests (`pkg/tool/format_test.go` `**error** (shell)` / `(read_file)` assertions) and a look at every `NotificationHook` consumer.
 - Follow-ups explicitly deferred (§4): the parallel-group step's `Error` field (not drawn or persisted), `:2988`'s quoted tool name (practically unreachable), and pre-display-part rows, which draw from their model-facing content verbatim and as completed cards — a decision about legacy rows, not about this prefix.
 - Cold read (2026-12-02, fresh-context reviewer, folded in): the second `normalizeFailedToolContent` caller `reducer.go:1067` and the fanout card it feeds; the parallel-group `Error` is not persisted (the first draft claimed it was); the STOP 5 grep needed `grep -v _test.go`; the replay fixture now carries the summary and `input` a real row has. D3 (model-side prefix) was added afterwards on the owner's word; its evidence is §2.7, not a model-behaviour A/B — none was run.
+
+## 13. Execution record (2026-12-02)
+
+**APPROVE, then merged.** Executor: one `general-purpose` subagent in `.worktrees/exec-431-failed-card-bare-reason`, base `a8f15653`; three commits — `7e9f1e95 fix(431): the terminal replays a failed call's bare reason (D1)`, `db8cefda fix(431): a failed call names the tool once for the model (D2, D3)`, `b11ae562 test(431): pin the bare failed reason on the web card and the webview` (their pre-rebase hashes were `5b2dcda7`/`4901cd03`/`b49fa47a`). Diff: nine files, +202/−61, exactly §5; `git status --porcelain` empty.
+
+**Merge (2026-12-02, owner's word).** dev was at `30d0bc27` (plans 432 and 433 already fast-forwarded in by their own session) and no in-scope file differed there from `a8f15653` (`git diff --stat a8f15653..dev -- <nine files>` empty), so the branch was rebased onto `30d0bc27` and `git merge --ff-only` landed it: dev `30d0bc27..b11ae562`. Merged-state gates re-run in the main checkout: `gofmt` empty, `vet ./pkg/run ./pkg/tui` silent, seven packages `ok` (`run` 50.5s, `tool` 33.5s, `tui` 215.4s, `gateway` 21.3s, `skill` 21.2s, `assembly` 3.5s, `memory` 9.6s), web `250 passed` + typecheck 0, webview `16 passed` + typecheck 0. The worktree and the branch of the same name are removed; other sessions' plans WIP was neither committed nor discarded. Not pushed.
+
+**Reviewer's own runs (not the executor's report):**
+
+- Terminal focused row → PASS ×4; `TestNormalizeFailedToolContent` with 8 subtests. Engine focused row → PASS ×2. Gateway reload row → PASS.
+- `0` / `0` / one `errors.New("raised too many approval gates in one call")` line / no `"tool %s` producer / no `Error executing` line in the diff.
+- `./pkg/run ./pkg/tool ./pkg/tui ./pkg/gateway` → four `ok` (46.7s / 19.9s / 211.1s / 11.1s); `gofmt -l cmd pkg third_party plugins` empty; `vet ./pkg/run ./pkg/tui` silent.
+- Web `ToolCallCard.test.ts` + `useChatStream.test.ts` → `Tests 250 passed`; `pnpm typecheck` exit 0. Webview `ThreadView.test.ts` → `Tests 16 passed`; `pnpm typecheck` exit 0.
+- **Red-before, independently:** `-overlay` swapped `render.go`, `reducer.go` and `chat_session_test.go` back to their `a8f15653` versions and ran the two new replay tests: both FAIL with §1's text (`replayed card body is not the bare reason: … └ tool peer_send: …` and `drawn call error = "tool subagent_send: …"`). The tests bear the fix; nothing was written to the tree.
+- **Real run** (project's `run-forebrain` skill, isolated home/port): live card `✗ Could not send a message to forebrain-harness-nobody` / `└ No agent named "forebrain-harness-nobody". Run peer_list to see who is reachable.`, `grep -c 'tool peer_send:'` → `0`; `fb_messages` model column → `Error executing tool 'peer_send': No agent named …` with no inner prefix (D3 on a real row); after `RESUME_ID=… start hang` the same two lines replay.
+
+**Deviations, all judged on merit and accepted:**
+
+1. Step 0's two vitest baseline rows were not run *before* the edit (the worktree needed `pnpm install` first, later than the Go rows). The after-edit counts match §6's baseline (web 250) and the web/webview diffs touch only test files, so the missing pre-edit run changed nothing.
+2. The `toolHandlerError` type deletion left a three-line doc comment on `executeToolHandler` (not spelled out in §3); it states the error is returned as it is and deliberately avoids the literal `Error executing`, so §6's wrapper-untouched grep stays empty.
+3. Fresh-worktree prerequisites, expected and gitignored: symlinks to the main tree's `third_party/pdfium` and `third_party/libtokenizers`, and one `pnpm install --frozen-lockfile` in `frontend/` (its workspace includes `editors/vscode/webview`).
+4. Real-run environment facts the skill did not record at the time: `peer_send`/`peer_list` are registered only with `ENABLE_SUBAGENT=1`, `peer_send` is a `session`-category gated tool (one Enter at its approval), and the default port was held by another session (used 8795).
