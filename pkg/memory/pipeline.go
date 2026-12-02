@@ -353,7 +353,8 @@ func serializeTranscriptForMemories(messages []llm.Message) (string, error) {
 				text := strings.TrimSpace(part.Text)
 				lower := strings.ToLower(text)
 				if (strings.HasPrefix(lower, "# agents.md instructions") && strings.HasSuffix(lower, "</instructions>")) ||
-					(strings.HasPrefix(lower, "<skill>") && strings.HasSuffix(lower, "</skill>")) {
+					(strings.HasPrefix(lower, "<skill>") && strings.HasSuffix(lower, "</skill>")) ||
+					strings.HasPrefix(text, llm.PreservedSkillLead) {
 					continue
 				}
 				parts = append(parts, part)

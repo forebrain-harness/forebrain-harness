@@ -409,6 +409,14 @@ type AgentMessageContent struct {
 	EncryptedContent string `json:"encrypted_content,omitempty"`
 }
 
+// PreservedSkillLead opens the meta user message a compaction appends to keep
+// the instructions of the skills the conversation activated (pkg/assembly).
+// Two layers key on this exact line: the compactor recognizes its own earlier
+// output by it, and the memory transcript leaves the message out by it, so
+// skill instructions are never extracted as something the user said. Change it
+// only with both callers in view.
+const PreservedSkillLead = "These skills are active in this conversation; their instructions remain in force:"
+
 // TextContent returns the concatenation of all text parts in the message.
 func (m Message) TextContent() string {
 	return TextContent(m.Parts...)

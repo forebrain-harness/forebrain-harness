@@ -87,6 +87,25 @@ func TestSerializeTranscriptForMemoriesLeavesOutReasoningCarry(t *testing.T) {
 	}
 }
 
+// The meta message a compaction appends to keep activated skill instructions
+// is not something the user said, and its body is not conversation: the memory
+// extraction must not read it as either.
+func TestSerializeTranscriptForMemoriesLeavesOutPreservedSkills(t *testing.T) {
+	block := "<skill>\n<name>review</name>\n<path>/s/review/SKILL.md</path>\nReview carefully.\n</skill>"
+	preserved := llm.UserMessage(llm.Text(llm.PreservedSkillLead + "\n" + block))
+	preserved.IsMeta = true
+	out, err := serializeTranscriptForMemories([]llm.Message{preserved, llm.UserMessage(llm.Text("remember this"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Review carefully.") || strings.Contains(out, llm.PreservedSkillLead) {
+		t.Fatalf("preserved skill instructions reached the memory transcript: %q", out)
+	}
+	if !strings.Contains(out, "remember this") {
+		t.Fatalf("the real user turn was lost: %q", out)
+	}
+}
+
 func TestParseStage1IsStrict(t *testing.T) {
 	valid := `{"raw_memory":"raw","rollout_summary":"summary","rollout_slug":null}`
 	if _, err := parseStage1(valid); err != nil {

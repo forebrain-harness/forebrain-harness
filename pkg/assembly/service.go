@@ -824,9 +824,9 @@ func retainedRealUserMessages(messages []llm.Message, budget int, e llm.Estimato
 	return selected
 }
 
-// preservedSkillLead opens the message this file appends to a compaction so a
-// later compaction can recognize its own output.
-const preservedSkillLead = "These skills are active in this conversation; their instructions remain in force:"
+// preservedSkillLead is the opening line of the message this file appends; the
+// constant is pkg/llm's because the memory transcript keys on it too.
+const preservedSkillLead = llm.PreservedSkillLead
 
 // preservedSkillInstructions returns one meta message carrying the skill
 // blocks this history activated, or nil when it activated none.
