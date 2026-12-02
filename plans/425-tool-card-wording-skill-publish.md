@@ -197,8 +197,8 @@ Not touched: `pkg/tui/render.go`, `pkg/tui/tool_header.go`, `ToolCallCard.vue`, 
 
 ## Implementation Status
 
-**Verdict**: APPROVE (tech lead review, 2026-12-02)
-**Worktree**: `.worktrees/exec-425-skill-publish-card`, branch `exec-425-skill-publish-card`, 10 commits off dev `375529c8` (`ccb66292` red-first tests → `b18d1bea` D1 → `d1520f4b` D5 → `f114c374` D3 meta → `93c8a4d5` D3 header → `d08b9aa4` D4+D7 → `7039f8ea` D2 → `607612e7` D6 TUI → `25a05f20` D6 web → `d16c068c` D8). Not pushed, not merged — merging is the owner's decision.
+**Verdict**: APPROVE (tech lead review, 2026-12-02). **Merged to dev `02d773a0`** (owner 2026-12-02: 「合并回主树dev，再删除worktree和同名分支」) — the parallel agents' WIP (70's present_files card rewording + e7's plans 426–430) was first committed as-is as `1908ee04` per the owner's standing rule, 425 rebased onto it (one real conflict: `header_actions.json` sorted golden + `header_parts_test.go` cover-test inputs — both sides kept, golden regenerated from the merged `HeaderActions()` = 122 entries), merged-state gates re-run green in the worktree (gofmt/vet, Go six packages, frontend typecheck + 1700 tests, webview typecheck + 139 tests), then `--ff-only` into dev (`1908ee04..02d773a0`). Worktree `.worktrees/exec-425-skill-publish-card` and branch removed.
+**Worktree**: (removed) `.worktrees/exec-425-skill-publish-card`, branch `exec-425-skill-publish-card`, 10 commits `78a77d11..02d773a0` after rebase (original `ccb66292..d16c068c` off `375529c8`). Not pushed.
 **Executor**: alibaba/deepseek-v4.1-flash-1017 (one round, no revisions needed).
 
 ### Scope
