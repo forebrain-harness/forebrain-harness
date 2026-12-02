@@ -377,6 +377,22 @@ func approvalConfirmationText(req turn.ToolApprovalRequest, decision turn.ToolAp
 			return "You canceled saving " + target, false
 		}
 	}
+	// A publish's gate names the skill and its next version; the generic tail
+	// below would answer with "run <input>" and leak the tool name the whole
+	// panel avoids.
+	if isSkillPublishApproval(req) {
+		name, _, ok := approvalSkillPublishInput(req)
+		if ok {
+			switch {
+			case decision.Approved:
+				return "You approved publishing " + name, true
+			case decision.Denied:
+				return "You did not approve publishing " + name, false
+			case decision.Cancelled:
+				return "You canceled publishing " + name, false
+			}
+		}
+	}
 	// Memory queries carry their whole argument JSON as the permission input, so
 	// the generic "run <input>" wording below would print that JSON back at the
 	// user. Name the action being authorized instead.

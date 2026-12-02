@@ -3194,6 +3194,36 @@ func TestSlashExecutionSurfaceRejectsUnsupportedChannelTrimmed(t *testing.T) {
 	require.Equal(t, `unsupported slash channel "cli"`, res.Reply)
 }
 
+// A publish's gate names the skill and its next version, never the tool: the
+// generic tail would have answered "You approved forebrain to run …" with the
+// call's JSON.
+func TestSkillPublishApprovalConfirmationText(t *testing.T) {
+	req := turn.ToolApprovalRequest{
+		ToolName:      "skill_publish",
+		ToolInputJSON: `{"name":"run-forebrain","note":"fix driver"}`,
+	}
+	for _, tc := range []struct {
+		name     string
+		decision turn.ToolApprovalDecision
+		want     string
+		approved bool
+	}{
+		{name: "approved", decision: turn.ToolApprovalDecision{Approved: true}, want: "You approved publishing run-forebrain", approved: true},
+		{name: "denied", decision: turn.ToolApprovalDecision{Denied: true}, want: "You did not approve publishing run-forebrain"},
+		{name: "canceled", decision: turn.ToolApprovalDecision{Cancelled: true}, want: "You canceled publishing run-forebrain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, approved := approvalConfirmationText(req, tc.decision)
+			if got != tc.want || approved != tc.approved {
+				t.Fatalf("confirmation=(%q, %v) want=(%q, %v)", got, approved, tc.want, tc.approved)
+			}
+			if strings.Contains(got, "skill_publish") || strings.Contains(got, `"note"`) {
+				t.Fatalf("confirmation leaked the tool name or its payload: %q", got)
+			}
+		})
+	}
+}
+
 func TestMemoryNoteApprovalConfirmationText(t *testing.T) {
 	req := turn.ToolApprovalRequest{
 		ToolName:      "memories_add_ad_hoc_note",
@@ -4236,6 +4266,53 @@ func TestApprovalOverlayOrdinaryWriteHasNoReasonLine(t *testing.T) {
 	lines, _ := overlay.buildApprovalContent(100)
 	if plain := stripANSI(strings.Join(lines, "\n")); strings.Contains(plain, "Reason:") {
 		t.Fatalf("ordinary write overlay grew a reason row:\n%s", plain)
+	}
+}
+
+// TestApprovalOverlaySkillPublishAsksAboutTheSkill pins the publish panel (plan
+// 425 D6): a title for the skill, the question and the note in the body, and an
+// Explain pane that adds the one fact the answer turns on. The tool's name, its
+// JSON rows and the "Sandbox: n/a (n/a)" line every other tool's pane carries
+// are all absent — a publish touches none of that.
+func TestApprovalOverlaySkillPublishAsksAboutTheSkill(t *testing.T) {
+	req := withServiceDecisions(turn.ToolApprovalRequest{
+		ToolName:      "skill_publish",
+		ToolInputJSON: `{"name":"run-forebrain","note":"fix driver","draft_path":"/w/skills/.drafts/run-forebrain/SKILL.md"}`,
+	})
+	overlay := newApprovalOverlay(context.Background(), io.Discard, nil, req, nil)
+	lines, _ := overlay.buildApprovalContent(80)
+	plain := stripANSI(strings.Join(lines, "\n"))
+	for _, want := range []string{
+		"Publish skill",
+		"Publish run-forebrain as its next version",
+		"Note: fix driver",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("publish overlay missing %q:\n%s", want, plain)
+		}
+	}
+	for _, raw := range []string{"skill_publish", "draft_path", "Tool: ", "Sandbox:"} {
+		if strings.Contains(plain, raw) {
+			t.Fatalf("publish overlay exposed %q:\n%s", raw, plain)
+		}
+	}
+
+	overlay.showExplain = true
+	lines, _ = overlay.buildApprovalContent(80)
+	plain = stripANSI(strings.Join(lines, "\n"))
+	for _, want := range []string{
+		"Publish run-forebrain as its next version",
+		"Note: fix driver",
+		"It takes effect in the next session",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("publish explain pane missing %q:\n%s", want, plain)
+		}
+	}
+	for _, raw := range []string{"skill_publish", "Sandbox:", "draft_path"} {
+		if strings.Contains(plain, raw) {
+			t.Fatalf("publish explain pane exposed %q:\n%s", raw, plain)
+		}
 	}
 }
 

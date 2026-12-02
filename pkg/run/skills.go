@@ -318,10 +318,13 @@ func RegisterSkillPublishTool(a tool.ToolAdder, st *tool.State, svc *skill.Servi
 					}
 				} else {
 					payload := map[string]any{
-						"name":          name,
-						"note":          note,
-						"draft_path":    draft,
-						"justification": fmt.Sprintf("Publish %q as its next version? It takes effect next session: this conversation keeps loading the copy it started with.", name),
+						"name":       name,
+						"note":       note,
+						"draft_path": draft,
+						// The effect alone: the card asks the question itself
+						// (plan 425), so a justification that repeated it would
+						// say "Publish x as its next version?" twice.
+						"justification": "It takes effect in the next session: this conversation keeps loading the copy it started with.",
 					}
 					id, pending, err := hook(ctx, "skill_publish", payload)
 					if err != nil {

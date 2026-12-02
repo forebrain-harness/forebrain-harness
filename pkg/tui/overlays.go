@@ -557,6 +557,8 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 		writeLine("\x1b[1mMemory note approval\x1b[0m")
 	case isApprovalMemoryQuery(o.req):
 		writeLine("\x1b[1mMemory access approval\x1b[0m")
+	case isSkillPublishApproval(o.req):
+		writeLine("\x1b[1mPublish skill\x1b[0m")
 	default:
 		writeLine("\x1b[1mTool approval\x1b[0m")
 	}
@@ -698,6 +700,18 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 	} else if isApprovalMemoryQuery(o.req) {
 		for _, detail := range memoryQueryApprovalDetails(o.req) {
 			writeLine("%s", detail)
+		}
+	} else if isSkillPublishApproval(o.req) {
+		// The question is about the skill's next version and the note the user
+		// is accepting: the tool's name and its JSON say neither.
+		name, note, ok := approvalSkillPublishInput(o.req)
+		if !ok {
+			writeLine("Publish details are unavailable.")
+		} else {
+			writeLine("Publish %s as its next version", name)
+			if note != "" {
+				writeLine("Note: %s", note)
+			}
 		}
 	} else if o.req.RequestedPermissions != nil {
 		writeLine("Tool: %s", toolName)
@@ -930,6 +944,20 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 				writeLine("%s", detail)
 			}
 			writeLine("Access: Your local memory store")
+		} else if isSkillPublishApproval(o.req) {
+			// The same two lines the panel states, then the one fact the
+			// reader has to know before answering: the release lands next
+			// session, not this one.
+			name, note, ok := approvalSkillPublishInput(o.req)
+			if !ok {
+				writeLine("Publish details are unavailable.")
+			} else {
+				writeLine("Publish %s as its next version", name)
+				if note != "" {
+					writeLine("Note: %s", note)
+				}
+				writeLine("It takes effect in the next session: this conversation keeps loading the copy it started with.")
+			}
 		} else {
 			for _, line := range approvalInputLines(o.req.ToolInputJSON) {
 				writeLine("%s", line)
@@ -946,7 +974,11 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 		if reason == "" {
 			reason = "n/a"
 		}
-		writeLine("Sandbox: %s (%s)", modeStr, reason)
+		// A publish touches no shell, no file and no sandbox: the line would
+		// print "n/a (n/a)" under a question that has nothing to do with it.
+		if !isSkillPublishApproval(o.req) {
+			writeLine("Sandbox: %s (%s)", modeStr, reason)
+		}
 	}
 
 	if o.showHelp {
@@ -1939,6 +1971,31 @@ func approvalIsBash(req turn.ToolApprovalRequest) bool {
 
 func isApprovalMemoryNote(req turn.ToolApprovalRequest) bool {
 	return strings.EqualFold(strings.TrimSpace(approvalToolName(req)), "memories_add_ad_hoc_note")
+}
+
+// isSkillPublishApproval reports the gate a publish's own question rides: the
+// panel then speaks of the skill and its version, never of the tool.
+func isSkillPublishApproval(req turn.ToolApprovalRequest) bool {
+	return strings.EqualFold(strings.TrimSpace(approvalToolName(req)), "skill_publish")
+}
+
+// approvalSkillPublishInput is the skill a publish would release and the note
+// the user is accepting — the two facts the question turns on.
+func approvalSkillPublishInput(req turn.ToolApprovalRequest) (name, note string, ok bool) {
+	raw := strings.TrimSpace(req.ToolInputJSON)
+	if raw == "" {
+		return "", "", false
+	}
+	var input struct {
+		Name string `json:"name"`
+		Note string `json:"note"`
+	}
+	if err := json.Unmarshal([]byte(raw), &input); err != nil {
+		return "", "", false
+	}
+	name = strings.TrimSpace(input.Name)
+	note = strings.TrimSpace(input.Note)
+	return name, note, name != ""
 }
 
 func approvalMemoryNoteInput(req turn.ToolApprovalRequest) (filename, note string, ok bool) {
