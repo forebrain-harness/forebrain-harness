@@ -19,6 +19,7 @@
         <SubscriptionLoginFlow
           variant="page"
           :initial-id="subscriptionId"
+          :mode="mode"
           @close="emit('back')"
           @saved="emit('saved')"
           @changed="emit('changed')"
@@ -48,6 +49,9 @@ import './settings.css'
 
 const props = defineProps<{
   subscriptionId: string
+  /** 继续用这个账号 (a row click) rather than signing this service in again
+   *  (an icon on the row). */
+  mode?: 'login' | 'continue'
 }>()
 
 const emit = defineEmits<{

@@ -764,6 +764,15 @@ const (
 	providerCustomCategory = "Custom"
 )
 
+// The two words a sign-in row adds to its account line. They say exactly what
+// the plugin's accounts page and the web's sign-in list say (「登录已失效」 and
+// 「未登录」): a sign-in that stands is named by its account alone, and the one
+// that needs work says what is wrong without being opened first.
+const (
+	providerSignInDead    = "sign-in no longer works"
+	providerSignInMissing = "not signed in"
+)
+
 // customChoice is the «Custom model» row: the provider is a fixed placeholder,
 // the model name is free text, and the protocol page decides the request shape.
 func customChoice() providerChoice {
@@ -791,18 +800,13 @@ func (s *llmSetup) providerRows() []providerRow {
 	for _, sub := range subscriptions() {
 		choice := subscriptionChoice(sub)
 		row := SelectItem{Label: choice.Label, Category: providerSignInCategory}
-		// A stored sign-in's row carries the account's own name: the name is
-		// the login's signal, so no separate state word rides the row. A
-		// login that reads no name leaves the row as plain as a sign-in that
-		// was never made — the state is the account page's to tell.
-		if s.probeSubscription(sub).State != turn.SignInMissing {
-			if acct, ok := s.accountFor(sub); ok {
-				row.Description = acct.Name
-				if acct.Detail != "" {
-					row.Description += " (" + acct.Detail + ")"
-				}
-			}
-		}
+		// The row states the same two facts the other surfaces state: who is
+		// signed in, and — for a sign-in that needs work — that it does. A
+		// login that stands says only the account: 「unreachable」 is not a
+		// failure here (the credential was never refused, only its catalogue
+		// could not be read), exactly as signing in carries on with it below.
+		acct, hasAccount := s.accountFor(sub)
+		row.Description = signInRowDescription(s.probeSubscription(sub).State, acct, hasAccount)
 		rows = append(rows, providerRow{
 			item:   row,
 			choice: choice,
@@ -828,6 +832,31 @@ func (s *llmSetup) providerRows() []providerRow {
 		choice: custom,
 	})
 	return rows
+}
+
+// signInRowDescription is one sign-in row's second line: who the machine is
+// signed in as, the word that says a sign-in no longer works (beside that name,
+// or alone when nothing readable is stored), or 「not signed in」 for a sign-in
+// that was never made. A sign-in whose catalogue could not be read stands: only
+// its name is shown.
+func signInRowDescription(state turn.SignInState, acct subscription.Account, hasAccount bool) string {
+	name := ""
+	if state != turn.SignInMissing && hasAccount {
+		name = acct.Name
+		if acct.Detail != "" {
+			name += " (" + acct.Detail + ")"
+		}
+	}
+	switch state {
+	case turn.SignInMissing:
+		return providerSignInMissing
+	case turn.SignInDead:
+		if name == "" {
+			return providerSignInDead
+		}
+		return name + ", " + providerSignInDead
+	}
+	return name
 }
 
 // providerRowHolds reports whether row is the one the user picked before. A
@@ -1453,13 +1482,10 @@ func (s *llmSetup) signInAnswer(flow string, err error) (bool, error) {
 
 // The account page's options, in the order the page lists them.
 const (
-	accountContinue = "Continue with this account"
-	accountSwitch   = "Sign in with another account"
-	// accountSwitchEnvKey is accountSwitch for a sign-in the environment
-	// provides: there is no "other" account to leave.
-	accountSwitchEnvKey = "Sign in with an account"
-	accountSignInAgain  = "Sign in again"
-	accountSignOut      = "Sign out"
+	accountContinue    = "Continue with this account"
+	accountSwitch      = "Sign in with another account"
+	accountSignInAgain = "Sign in again"
+	accountSignOut     = "Sign out"
 )
 
 // pickAccount is the account page: who this machine's stored sign-in is, and
@@ -1514,7 +1540,11 @@ func (s *llmSetup) pickAccount() (bool, error) {
 		case dead:
 			items = append(items, SelectItem{Label: accountSignInAgain})
 		case envKey:
-			items = append(items, SelectItem{Label: accountSwitchEnvKey})
+			// A sign-in the environment provides has no other account to
+			// switch to: the variable is what authenticates the requests (a
+			// stored login loses to it), so signing one in here would change
+			// the credential nobody uses. The plugin's accounts page draws
+			// the same single way on, for the same reason.
 		default:
 			items = append(items, SelectItem{Label: accountSwitch})
 		}
@@ -1528,7 +1558,7 @@ func (s *llmSetup) pickAccount() (bool, error) {
 		switch items[idx].Label {
 		case accountContinue:
 			return true, nil
-		case accountSwitch, accountSwitchEnvKey, accountSignInAgain:
+		case accountSwitch, accountSignInAgain:
 			forward, err := s.runSignInFlow(sub)
 			if err != nil {
 				return false, err

@@ -86,13 +86,16 @@ export function renderWebviewHtml(
 }
 
 /**
- * Pure so the tests hold it to its word: every `/assets/…` reference gains the
- * webview base, and the CSP names the webview scheme as the only source.
+ * Pure so the tests hold it to its word: every root-relative or Vite-relative
+ * `assets/…` reference gains the webview base, and the CSP names the webview
+ * scheme as the only source.
  */
 export function rewriteIndexHtml(html: string, cspSource: string, baseUrl: string): string {
   const withUris = html
     .split('src="/assets/').join(`src="${baseUrl}/assets/`)
-    .split('href="/assets/').join(`href="${baseUrl}/assets/`);
+    .split('href="/assets/').join(`href="${baseUrl}/assets/`)
+    .split('src="./assets/').join(`src="${baseUrl}/assets/`)
+    .split('href="./assets/').join(`href="${baseUrl}/assets/`);
   const csp =
     `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ` +
     `script-src ${cspSource}; style-src ${cspSource} 'unsafe-inline'; img-src ${cspSource} data:; font-src ${cspSource}">`;

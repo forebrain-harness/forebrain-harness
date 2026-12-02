@@ -1,18 +1,15 @@
 import { afterAll, describe, expect, it } from 'vitest'
 
 import { setLocale, t } from '@/locales'
-import type { SubscriptionAccount, SubscriptionRow } from './api'
-import { accountDetail, accountLine, canLogout, isEnvKey, stateLabel, stateText, stateVariant } from './subscriptionState'
+import type { SubscriptionAccount } from './api'
+import { accountDetail, accountLine, canLogout, holdsLogin, isEnvKey, stateVariant, stateWord } from './subscriptionState'
 
 /**
- * One judgement, three surfaces (plan 422): the models page, its form and the
- * plugin's settings page read the same `state` and must agree on the word, the
- * colour and whether a sign-out may be offered at all.
+ * One judgement, four surfaces (plan 422): the web's models page, its sign-in
+ * modal, the plugin's settings pages and the terminal's /connect read the same
+ * `state` and must agree on the word, the colour and whether a sign-out may be
+ * offered at all.
  */
-
-function subscription(overrides: Partial<SubscriptionRow> = {}): SubscriptionRow {
-  return { id: 'opencode', name: 'OpenCode', flows: ['device_code'], state: 'usable', ...overrides }
-}
 
 function account(overrides: Partial<SubscriptionAccount> = {}): SubscriptionAccount {
   return { name: 'wubinwill@gmail.com', detail: 'Pro', ...overrides }
@@ -21,28 +18,33 @@ function account(overrides: Partial<SubscriptionAccount> = {}): SubscriptionAcco
 describe('subscriptionState', () => {
   afterAll(() => setLocale('en'))
 
-  it('colours a usable login green, an ended one amber and an absent one grey', () => {
+  it('holds a login the vendor did not refuse, including one it could not be asked about', () => {
+    expect(holdsLogin('usable')).toBe(true)
+    // The credential stands; only the catalogue could not be read. The terminal
+    // has always carried on with it, and the other surfaces do too.
+    expect(holdsLogin('unreachable')).toBe(true)
+    expect(holdsLogin('dead')).toBe(false)
+    expect(holdsLogin('missing')).toBe(false)
+    expect(holdsLogin('')).toBe(false)
+  })
+
+  it('colours a login that stands green, an ended one amber and an absent one grey', () => {
     expect(stateVariant('usable')).toBe('success')
+    expect(stateVariant('unreachable')).toBe('success')
     expect(stateVariant('dead')).toBe('warning')
-    expect(stateVariant('unreachable')).toBe('warning')
     expect(stateVariant('missing')).toBe('gray')
   })
 
-  it('reads a subscription as signed in or not, in both languages', () => {
+  it('says one word, and only for a login that needs work', () => {
     setLocale('zh')
-    expect(stateText(t, subscription())).toBe('已登录')
-    expect(stateText(t, subscription({ state: 'dead' }))).toBe('未登录')
+    expect(stateWord(t, 'usable')).toBe('')
+    expect(stateWord(t, 'unreachable')).toBe('')
+    expect(stateWord(t, 'dead')).toBe('登录已失效')
+    expect(stateWord(t, 'missing')).toBe('未登录')
+    expect(stateWord(t, '')).toBe('未登录')
     setLocale('en')
-    expect(stateText(t, subscription())).toBe('Signed in')
-    expect(stateText(t, subscription({ state: 'dead' }))).toBe('Not signed in')
-  })
-
-  it('names all four states when a page reports rather than offers', () => {
-    setLocale('zh')
-    expect(stateLabel(t, 'usable')).toBe('已登录')
-    expect(stateLabel(t, 'dead')).toBe('登录已失效')
-    expect(stateLabel(t, 'unreachable')).toBe('无法确认登录状态')
-    expect(stateLabel(t, 'missing')).toBe('未登录')
+    expect(stateWord(t, 'dead')).toBe('Sign-in expired')
+    expect(stateWord(t, 'missing')).toBe('Not signed in')
   })
 
   it('never offers a sign-out the environment holds', () => {

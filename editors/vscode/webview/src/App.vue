@@ -324,6 +324,9 @@
       <button type="button" class="wv-retry" data-testid="rewind-undo" @click="undoRewind">{{ t('chat.rewindUndo') }}</button>
     </div>
     </div>
+    <!-- The shared icon actions use v-tip; the webview needs the same one
+         renderer the web app mounts, or their hover labels never appear. -->
+    <AppTooltip />
   </div>
 </template>
 
@@ -355,6 +358,7 @@ import ToolDocOutput from '@/components/chat/ToolDocOutput.vue'
 import ToolDocTitle from '@/components/chat/ToolDocTitle.vue'
 import SubagentDrawer from '@/components/chat/SubagentDrawer.vue'
 import SubagentTab from '@/components/chat/SubagentTab.vue'
+import AppTooltip from '@/components/common/AppTooltip.vue'
 import { TRANSPORT_KEY } from './transport'
 import { useChatStream, emptyPendingInputPreview, type ChatMessage, type PlanUpdateData } from '@/composables/useChatStream'
 import { useChatSessions } from '@/composables/useChatSessions'
@@ -1394,6 +1398,12 @@ function openDeliverable(artifact: ArtifactView) {
   color: var(--forebrain-text);
   font-family: var(--forebrain-ui-font);
   font-size: 13px;
+}
+.wv-chat {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 .wv-h {
   flex: none;

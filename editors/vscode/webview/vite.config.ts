@@ -13,6 +13,9 @@ const repoRoot = resolve(here, '../../..')
 const forebrainVersion = readFileSync(resolve(repoRoot, 'VERSION'), 'utf-8').trim()
 
 export default defineConfig({
+  // VS Code loads the bundle from a resource subdirectory, not a site root.
+  // Relative URLs keep lazy chunks and their CSS beside the entry bundle.
+  base: './',
   plugins: [vue()],
   // Component tests mount real components, so they need a DOM. The markdown
   // renderer's stylesheet needs the same inlining the web app's tests use:

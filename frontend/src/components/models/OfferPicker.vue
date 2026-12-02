@@ -218,13 +218,33 @@ function toggleSubagent(index: number, checked: boolean): void {
 .orow:last-of-type {
   border-bottom: 0;
 }
-.orow__check {
+/* The row's two boxes are 15px squares framing its first line: the model's own
+   checkbox at the start, the subagent authorization at the end. They sit 3px
+   into the row and centre their contents, so the two share one centre line
+   instead of each landing where its own box happens to start. */
+.orow__check,
+.orow__sub {
   display: flex;
+  align-items: center;
   padding-top: 3px;
 }
 .orow__check input {
   width: 15px;
   height: 15px;
+  accent-color: var(--forebrain-brand-1);
+}
+.orow__sub {
+  gap: 6px;
+  flex: none;
+  font-size: 11.5px;
+  line-height: 1;
+  color: var(--forebrain-muted-text);
+  white-space: nowrap;
+}
+.orow__sub input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
   accent-color: var(--forebrain-brand-1);
 }
 .orow__sig {

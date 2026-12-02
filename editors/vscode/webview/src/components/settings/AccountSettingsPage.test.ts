@@ -90,6 +90,37 @@ describe('AccountSettingsPage', () => {
     expect(wrapper.get('[data-testid="acct-row-opencode"]').text()).toContain('没有保存的账号名')
   })
 
+  it('opens a working login’s models when its row is clicked, and signs in only from the icon', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
+      subscription({ account: { name: 'wubinwill@gmail.com', detail: 'Pro' } }),
+    ])
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const main = wrapper.get('[data-testid="acct-continue-opencode"]')
+    expect(main.attributes('role')).toBe('button')
+    await main.trigger('click')
+    expect(wrapper.emitted('pickModels')).toEqual([['opencode']])
+    expect(wrapper.emitted('login')).toBeFalsy()
+
+    // 换个账号 still means the sign-in page, not the listing.
+    await wrapper.get('[data-testid="acct-switch-opencode"]').trigger('click')
+    expect(wrapper.emitted('login')).toEqual([['opencode']])
+  })
+
+  it('leaves a row that needs work without a click of its own', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([subscription({ state: 'dead', account: { name: 'li@example.test' } })])
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const main = wrapper.get('[data-testid="acct-continue-opencode"]')
+    expect(main.attributes('role')).toBeUndefined()
+    await main.trigger('click')
+    expect(wrapper.emitted('pickModels')).toBeFalsy()
+  })
+
   it('offers nothing at all on a login the environment provides, and names the variable', async () => {
     vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
       subscription({ account: { name: 'OPENCODE_API_KEY', envKey: true } }),
@@ -101,7 +132,10 @@ describe('AccountSettingsPage', () => {
     const row = wrapper.get('[data-testid="acct-row-opencode"]')
     expect(row.findAll('button')).toHaveLength(0)
     expect(wrapper.get('[data-testid="acct-hint-opencode"]').text()).toContain('OPENCODE_API_KEY')
-    expect(wrapper.get('[data-testid="acct-state-opencode"]').text()).toBe('已登录')
+    // The row says who holds the login and nothing about its state: 「已登录」
+    // would only repeat the account line (the same rule the terminal draws).
+    expect(wrapper.find('[data-testid="acct-state-opencode"]').exists()).toBe(false)
+    expect(row.get('[data-testid="acct-continue-opencode"]').attributes('role')).toBe('button')
   })
 
   it('signs out only the service whose row asked, after naming it', async () => {

@@ -3,25 +3,27 @@
        behind it, one service's sign-in, and the form. The sidebar shows one at
        a time where the conversation was; the editor tab shows the same ones
        beside its rail. One machine, two frames. -->
-  <ModelFormDrawer
-    v-if="page === 'models' && formOpen"
-    variant="settings-page"
-    :open="true"
-    :mode="formMode"
-    :row="formRow"
-    :providers="providers"
-    :protocols="protocols"
-    :custom-id="customId"
-    :on-open-tab="onOpenTab"
-    @close="closeForm"
-    @saved="onFormSaved"
-    @duplicate="gotoRow"
-    @open-subscribe="openLogin"
-    @changed="onFormChanged"
-  />
+  <div v-if="page === 'models' && formOpen" class="fhs">
+    <ModelFormDrawer
+      variant="settings-page"
+      :open="true"
+      :mode="formMode"
+      :row="formRow"
+      :providers="providers"
+      :protocols="protocols"
+      :custom-id="customId"
+      :on-open-tab="onOpenTab"
+      @close="closeForm"
+      @saved="onFormSaved"
+      @duplicate="gotoRow"
+      @open-subscribe="openLogin"
+      @changed="onFormChanged"
+    />
+  </div>
   <ProviderLoginPage
     v-else-if="loginFor !== null"
     :subscription-id="loginFor"
+    :mode="loginMode"
     @back="loginFor = null"
     @saved="loginFor = null"
   />
@@ -31,6 +33,7 @@
     :on-open-tab="onOpenTab"
     @back="show('models')"
     @login="openLogin"
+    @pick-models="continueLogin"
   />
   <ModelsSettingsPage
     v-else
@@ -84,6 +87,9 @@ const emit = defineEmits<{
 /** Which page is on screen; the form and a sign-in take over from it. */
 const page = ref<'models' | 'accounts'>(props.initialPage)
 const loginFor = ref<string | null>(null)
+/** Why that sign-in page is open: signing in again (an icon on the row), or
+ *  going on with the login the row already holds (the row itself). */
+const loginMode = ref<'login' | 'continue'>('login')
 
 /** The form, when it is open: which row, and whether the row is new. */
 const formOpen = ref(false)
@@ -139,6 +145,15 @@ function openAccounts(): void {
 /** 「重新登录 / 换个账号」 on a row's own source card: that one service's sign-in,
  *  inside the page it was opened from. */
 function openLogin(subscriptionId: string): void {
+  loginMode.value = 'login'
+  loginFor.value = subscriptionId
+  show('accounts')
+}
+
+/** Clicking a row whose login works: the models that login unlocked, without
+ *  asking the person to authorize anything again. */
+function continueLogin(subscriptionId: string): void {
+  loginMode.value = 'continue'
   loginFor.value = subscriptionId
   show('accounts')
 }

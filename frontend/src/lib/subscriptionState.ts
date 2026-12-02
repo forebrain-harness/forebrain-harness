@@ -1,45 +1,42 @@
 /**
- * How one subscription's sign-in reads (plan 422): its badge colour, its one
- * word, whether this surface may offer a sign-out, and who the machine is
- * signed in as.
+ * How one subscription's sign-in reads (plan 422): whether this machine holds
+ * it, its one word when something is wrong, its badge colour, whether this
+ * surface may offer a sign-out, and who the machine is signed in as.
  *
- * The web's models page, its form and the plugin's own settings page all draw
- * the same rows, and the API sends the same `state` to each of them — so the
- * judgement lives here once instead of in three copies that could drift.
+ * The web's models page, its form, the plugin's settings page and the terminal's
+ * /connect all draw the same sign-in, and the API sends the same `state` to
+ * each of them — so the judgement lives here once instead of in copies that
+ * could drift (owner 2026-12-01: the three surfaces must read alike).
  */
 import type { I18nKey } from '@/locales'
-import type { SubscriptionAccount, SubscriptionRow } from './api'
+import type { SubscriptionAccount } from './api'
 
 /** The app's own translator (src/locales/index.ts), so `t` from useI18n passes. */
 type Translate = (key: I18nKey, params?: Record<string, string | number>) => string
 
-/** The badge's colour: signed in, needs attention, or nothing to say yet. */
+/**
+ * Does this machine hold this sign-in? `unreachable` is one of these: the stored
+ * credential was never refused, only the vendor's catalogue could not be read,
+ * and the terminal's /connect has always carried on with the login in that case.
+ * Reading it as a failure is what put 「无法确认登录状态」 on a login the
+ * terminal signed straight into (owner 2026-12-01).
+ */
+export function holdsLogin(state: string): boolean {
+  return state === 'usable' || state === 'unreachable'
+}
+
+/** The sign-in's one word, and '' when there is nothing to say: a login that
+ *  stands is named by its account line alone, never by 「已登录」. */
+export function stateWord(t: Translate, state: string): string {
+  if (holdsLogin(state)) return ''
+  return state === 'dead' ? t('models.stateDead') : t('models.stateMissing')
+}
+
+/** The badge's colour: a login that stands is green, one that no longer works
+ *  warns, and one that was never made says nothing in colour. */
 export function stateVariant(state: string): 'success' | 'gray' | 'warning' {
-  if (state === 'usable') return 'success'
-  if (state === 'dead' || state === 'unreachable') return 'warning'
-  return 'gray'
-}
-
-/** The sign-in list's two words: a subscription either holds a login here or
- *  it does not. Anything short of usable reads as 「未登录」 — the list is
- *  choosing an account, not reporting why the last one ended. */
-export function stateText(t: Translate, subscription: SubscriptionRow): string {
-  return subscription.state === 'usable' ? t('models.stateUsable') : t('models.subscribeNotLoggedIn')
-}
-
-/** The four states by their own names, for the pages that report rather than
- *  offer: a dead login says so, and an unreachable one says it cannot tell. */
-export function stateLabel(t: Translate, state: string): string {
-  switch (state) {
-    case 'usable':
-      return t('models.stateUsable')
-    case 'dead':
-      return t('models.stateDead')
-    case 'unreachable':
-      return t('models.stateUnreachable')
-    default:
-      return t('models.stateMissing')
-  }
+  if (holdsLogin(state)) return 'success'
+  return state === 'dead' ? 'warning' : 'gray'
 }
 
 /** The environment holds this login: nothing here may end it. */

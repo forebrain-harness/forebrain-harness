@@ -5,10 +5,26 @@
        that needs work shows them always, because a reader must not have to
        hover to find out what is wrong. -->
   <div class="acct" :class="{ 'acct-quiet': quiet }" :data-testid="`acct-row-${subscription.id}`">
-    <div class="acct-main">
+    <!-- A login that works is the way on to the models it unlocked: the row
+         itself is the 「继续用这个账号」 action (the terminal's /connect has the
+         same one), and the two icons stay its own. -->
+    <div
+      class="acct-main"
+      :class="{ 'acct-main--link': canContinue }"
+      :role="canContinue ? 'button' : undefined"
+      :tabindex="canContinue ? 0 : undefined"
+      :aria-label="canContinue ? t('models.continueAccount') : undefined"
+      :data-testid="`acct-continue-${subscription.id}`"
+      @click="continueToModels"
+      @keydown.enter.prevent="continueToModels"
+      @keydown.space.prevent="continueToModels"
+    >
       <div class="acct-t">
         <span class="mrow-name">{{ subscription.name }}</span>
-        <span class="tag" :class="tagClass" :data-testid="`acct-state-${subscription.id}`">{{ tagText }}</span>
+        <!-- One word, and only when the login needs work: a sign-in that stands
+             is named by its account line alone (the same rule the terminal and
+             the web draw, owner 2026-12-01). -->
+        <span v-if="stateTag" class="tag" :class="tagClass" :data-testid="`acct-state-${subscription.id}`">{{ stateTag }}</span>
       </div>
       <span class="mrow-sub">{{ accountText }}</span>
       <span v-if="hint" class="acct-hint" :data-testid="`acct-hint-${subscription.id}`">{{ hint }}</span>
@@ -17,7 +33,7 @@
 
     <div v-if="!isEnv" class="acct-acts">
       <button
-        v-if="state === 'missing'"
+        v-if="shown === 'missing'"
         type="button"
         class="iconbtn"
         :aria-label="t('models.loginTitle', { name: subscription.name })"
@@ -27,7 +43,7 @@
       >
         <LogIn class="ic" aria-hidden="true" />
       </button>
-      <template v-else-if="state === 'dead' || state === 'unreachable'">
+      <template v-else-if="needsWork">
         <button
           type="button"
           class="iconbtn"
@@ -84,7 +100,7 @@ import { computed } from 'vue'
 import { ArrowLeftRight, LogIn, LogOut, RefreshCw } from 'lucide-vue-next'
 
 import type { SubscriptionRow } from '@/lib/api'
-import { accountLine, isEnvKey, stateLabel, stateVariant } from '@/lib/subscriptionState'
+import { accountLine, holdsLogin, isEnvKey, stateVariant, stateWord } from '@/lib/subscriptionState'
 import { t } from '@/locales'
 
 const props = defineProps<{
@@ -96,16 +112,31 @@ const props = defineProps<{
 const emit = defineEmits<{
   login: [id: string]
   logout: [subscription: SubscriptionRow]
+  /** 「继续用这个账号」: that service's models, for the login it already holds. */
+  pickModels: [id: string]
 }>()
 
 const state = computed(() => props.subscription.state)
 const isEnv = computed(() => isEnvKey(props.subscription.account))
+/** What the row reports: the environment's own login stands by definition. */
+const shown = computed(() => (isEnv.value ? 'usable' : state.value))
 
-/** The badge: 「已登录」 green, 「登录已失效」 amber, 「未登录」 neutral. A login
- *  held by the environment is a working one, and says so. */
-const tagText = computed(() => stateLabel(t, isEnv.value ? 'usable' : state.value))
+/** A working login — the environment's own counts — is a way on; anything that
+ *  needs work leads with its icon instead. */
+const canContinue = computed(() => holdsLogin(shown.value))
+
+function continueToModels(): void {
+  if (canContinue.value) emit('pickModels', props.subscription.id)
+}
+
+/** The one word a login that needs work says: 「登录已失效」 or 「未登录」. A
+ *  login that stands says nothing — 「已登录」 would repeat the account line. */
+const stateTag = computed(() => stateWord(t, shown.value))
+
+/** A login that ended: the row offers signing in again beside the sign-out. */
+const needsWork = computed(() => shown.value === 'dead')
 const tagClass = computed(() => {
-  const variant = stateVariant(isEnv.value ? 'usable' : state.value)
+  const variant = stateVariant(shown.value)
   return variant === 'success' ? 'tag-ok' : variant === 'warning' ? 'tag-warn' : 'tag-plain'
 })
 
@@ -123,10 +154,10 @@ const accountText = computed(() => {
  *  login cannot be ended here. */
 const hint = computed(() => {
   if (isEnv.value) return t('models.accountEnvHint', { name: props.subscription.account?.name ?? '' })
-  if (state.value === 'dead' || state.value === 'unreachable') return t('models.accountDeadHint')
+  if (shown.value === 'dead') return t('models.accountDeadHint')
   return ''
 })
 
 /** Nothing is wrong with a working login, so nothing on it asks for attention. */
-const quiet = computed(() => !isEnv.value && state.value !== 'dead' && state.value !== 'unreachable' && state.value !== 'missing')
+const quiet = computed(() => !isEnv.value && holdsLogin(shown.value))
 </script>

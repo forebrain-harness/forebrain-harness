@@ -3,37 +3,64 @@
     <p class="stepl" data-testid="models-subscribe-step">{{ stepText }}</p>
 
     <!-- Step 1: which subscription. Only the ones that can sign in are listed;
-         a key-only plan is an endpoint in 「添加模型」 instead. -->
+         a key-only plan is an endpoint in 「添加模型」 instead. The page is
+         opened for one service it already knows, so it draws no list at all:
+         it says what it is reading, or why that service's sign-in cannot
+         start, instead of a picker that only looks empty. -->
     <template v-if="step === 1">
-      <div class="subl">
-        <button
-          v-for="subscription in subscriptions"
-          :key="subscription.id"
+      <p v-if="reading" class="listnote" data-testid="models-login-reading">
+        <span class="spin" aria-hidden="true" />{{ t('models.readingModels') }}
+      </p>
+      <template v-else-if="readFailed">
+        <p class="bad" role="alert" data-testid="models-login-read-error">{{ t('models.loadFailed') }}</p>
+        <Button
           type="button"
-          class="subr"
-          :data-subscription="subscription.id"
-          @click="pickSubscription(subscription)"
+          variant="ghost"
+          class="forebrain-btn forebrain-btn--ghost h-auto text-xs"
+          data-testid="models-login-read-retry"
+          @click="loadSubscriptions()"
         >
-          <span class="subr__t">
-            <b>{{ subscription.name }}</b>
-            <!-- A stored sign-in's account replaces the flow sentence: the
-                 person is choosing between accounts, not between protocols. -->
-            <span
-              v-if="subscription.account"
-              :data-testid="`models-sub-account-${subscription.id}`"
-            >
-              {{ accountLine(t, subscription.account) }}
+          {{ t('models.retry') }}
+        </Button>
+      </template>
+      <p v-else-if="variant === 'page'" class="listnote" data-testid="models-login-unavailable">
+        {{ t('models.loginUnavailable', { name: initialId }) }}
+      </p>
+      <template v-else>
+        <div class="subl">
+          <button
+            v-for="subscription in subscriptions"
+            :key="subscription.id"
+            type="button"
+            class="subr"
+            :data-subscription="subscription.id"
+            @click="pickSubscription(subscription)"
+          >
+            <span class="subr__t">
+              <b>{{ subscription.name }}</b>
+              <!-- A stored sign-in's account replaces the flow sentence: the
+                   person is choosing between accounts, not between protocols. -->
+              <span
+                v-if="subscription.account"
+                :data-testid="`models-sub-account-${subscription.id}`"
+              >
+                {{ accountLine(t, subscription.account) }}
+              </span>
+              <span v-else>{{ describe(subscription) }}</span>
             </span>
-            <span v-else>{{ describe(subscription) }}</span>
-          </span>
-          <BadgeComponent :variant="stateVariant(subscription.state)" :data-testid="`models-sub-state-${subscription.id}`">
-            {{ stateText(t, subscription) }}
-          </BadgeComponent>
-          <ChevronRight class="size-3.5" aria-hidden="true" />
-        </button>
-      </div>
-      <p v-if="!subscriptions.length" class="listnote">{{ t('models.subscribeEmpty') }}</p>
-      <p class="listnote">{{ t('models.subscribeNote') }}</p>
+            <BadgeComponent
+              v-if="stateWord(t, subscription.state)"
+              :variant="stateVariant(subscription.state)"
+              :data-testid="`models-sub-state-${subscription.id}`"
+            >
+              {{ stateWord(t, subscription.state) }}
+            </BadgeComponent>
+            <ChevronRight class="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
+        <p v-if="!subscriptions.length" class="listnote">{{ t('models.subscribeEmpty') }}</p>
+        <p class="listnote">{{ t('models.subscribeNote') }}</p>
+      </template>
     </template>
 
     <!-- Step 2: the flow itself, one branch per kind the backend drives. -->
@@ -126,7 +153,6 @@
         <div class="acct__t">
           <b>{{ current.account?.name ?? t('models.accountUnknown') }}</b>
           <span v-if="current.account && accountDetail(t, current.account)">（{{ accountDetail(t, current.account) }}）</span>
-          <BadgeComponent :variant="stateVariant(current.state)">{{ stateText(t, current) }}</BadgeComponent>
         </div>
         <!-- Two icons at the end of the bar, grey at rest (owner 2026-12-01):
              the sign-out a confirmation owns, and the switch that runs the flow
@@ -153,6 +179,18 @@
         {{ t('models.envKeyHint', { name: current.account.name }) }}
       </p>
       <p v-if="offersError" class="bad" data-testid="models-offers-error">{{ offersError }}</p>
+      <!-- A listing the vendor did not answer is worth another ask: without one
+           the page would hold nothing to tick and no way to try again. -->
+      <Button
+        v-if="offersError"
+        type="button"
+        variant="ghost"
+        class="forebrain-btn forebrain-btn--ghost h-auto text-xs"
+        data-testid="models-offers-retry"
+        @click="loadOffers()"
+      >
+        {{ t('models.retry') }}
+      </Button>
       <OfferPicker
         v-else
         :offers="offers"
@@ -219,16 +257,7 @@
           {{ t('models.prev') }}
         </Button>
         <Button
-          v-if="step === 2 && pending"
-          type="button"
-          class="forebrain-btn forebrain-btn-primary h-auto text-xs"
-          data-testid="models-login-retry"
-          @click="restart"
-        >
-          {{ t('models.relogin') }}
-        </Button>
-        <Button
-          v-else-if="step === 3"
+          v-if="step === 3"
           type="button"
           class="forebrain-btn forebrain-btn-primary h-auto text-xs"
           :disabled="!chosen.length || provisioning || keyPasteMissing"
@@ -286,7 +315,7 @@ import {
   type SubscriptionRow,
 } from '@/lib/api'
 import { useI18n } from '@/locales'
-import { accountDetail, accountLine, canLogout, isEnvKey, stateText, stateVariant } from '@/lib/subscriptionState'
+import { accountDetail, accountLine, canLogout, holdsLogin, isEnvKey, stateVariant, stateWord } from '@/lib/subscriptionState'
 import { useSurfaceNavigation } from '@/composables/provideSurfaceNavigation'
 import { getSubscriptionFrontendPlugin } from '@/plugins/subscriptionPlugin'
 
@@ -305,8 +334,13 @@ const props = withDefaults(
      *  works (switching accounts is the point of opening it), and it has no
      *  list to step back to. The modal keeps both. */
     variant?: 'modal' | 'page'
+    /** Why it was opened: to sign in ('login', the default — the flow runs even
+     *  on a working login), or to go on with the login this machine already
+     *  holds ('continue' — the accounts page's row click), which opens the
+     *  models it unlocked without asking anyone to authorize anything. */
+    mode?: 'login' | 'continue'
   }>(),
-  { initialId: '', known: () => [], variant: 'modal' },
+  { initialId: '', known: () => [], variant: 'modal', mode: 'login' },
 )
 
 const emit = defineEmits<{ close: []; saved: []; changed: [] }>()
@@ -315,6 +349,11 @@ const { t, locale } = useI18n()
 const navigation = useSurfaceNavigation()
 
 const step = ref<1 | 2 | 3>(1)
+/** The subscription list is being read, and whether that read failed. A page
+ *  opened for one service has no list to fall back on, so a failed read must
+ *  say so rather than leave an empty picker looking like an empty registry. */
+const reading = ref(true)
+const readFailed = ref(false)
 const subscriptions = ref<SubscriptionRow[]>([...props.known])
 const current = ref<SubscriptionRow | null>(null)
 const loginId = ref('')
@@ -357,8 +396,18 @@ const notice = ref<'' | 'external' | 'failed'>('')
 
 let timer: ReturnType<typeof setTimeout> | null = null
 
+/** The step line counts the steps this flow draws: the page is opened for one
+ *  service and never shows the picker, so it signs in at its own step 1. */
 const stepText = computed(() =>
-  step.value === 1 ? t('models.subscribeStep1') : step.value === 2 ? t('models.subscribeStep2') : t('models.subscribeStep3'),
+  props.variant === 'page'
+    ? step.value === 3
+      ? t('models.loginPageStep2')
+      : t('models.loginPageStep1')
+    : step.value === 1
+      ? t('models.subscribeStep1')
+      : step.value === 2
+        ? t('models.subscribeStep2')
+        : t('models.subscribeStep3'),
 )
 
 /** Whether the chosen offers include a plan whose key the user has to paste:
@@ -412,6 +461,8 @@ function stopPoll(): void {
 function reset(): void {
   stopPoll()
   step.value = 1
+  reading.value = true
+  readFailed.value = false
   current.value = null
   loginId.value = ''
   url.value = ''
@@ -451,11 +502,17 @@ onMounted(() => {
  *  relogin entry) should be acted on — a reread that follows a sign-out must
  *  not walk back into the login it just removed. */
 async function loadSubscriptions(pick = true): Promise<void> {
+  reading.value = true
+  readFailed.value = false
   try {
     subscriptions.value = await forebrainApi.subscriptions()
-  } catch (cause) {
-    loginError.value = getErrorMessage(cause)
+  } catch {
+    // The step-1 block says the read failed and offers the retry beside it.
+    // The transport's own words are not a sentence for this page.
+    readFailed.value = true
     return
+  } finally {
+    reading.value = false
   }
   const wanted = pick && props.initialId ? subscriptions.value.find((entry) => entry.id === props.initialId) : undefined
   if (wanted) pickSubscription(wanted)
@@ -468,12 +525,16 @@ function pickSubscription(subscription: SubscriptionRow): void {
   chosen.value = []
   offers.value = []
   provisionError.value = ''
-  if (subscription.state === 'usable' && props.variant === 'modal') {
+  // A login this machine already holds carries the flow straight to what it
+  // unlocked: 「继续用这个账号」 from the accounts page, and every finished
+  // sign-in in the modal. Asking for a code anyway would be a lie.
+  const onThisLogin = props.variant === 'modal' || props.mode === 'continue'
+  if (holdsLogin(subscription.state) && onThisLogin) {
     void loadOffers()
     return
   }
   step.value = 2
-  void startLogin(props.variant === 'page' && subscription.state === 'usable')
+  void startLogin(props.variant === 'page' && holdsLogin(subscription.state))
 }
 
 async function startLogin(force = false): Promise<void> {
@@ -621,10 +682,6 @@ async function submitCallback(): Promise<void> {
   }
 }
 
-function restart(): void {
-  void startLogin()
-}
-
 /** Switching accounts runs the sign-in flow again on purpose — the gateway's
  *  "already signed in" shortcut is exactly what must not fire — and any flow
  *  still running from the same modal is ended first. */
@@ -665,6 +722,12 @@ async function doLogout(): Promise<void> {
     return
   }
   current.value = null
+  // The page has no picker to fall back to: a finished sign-out leaves it for
+  // the accounts list it was opened from.
+  if (props.variant === 'page') {
+    close()
+    return
+  }
   step.value = 1
 }
 

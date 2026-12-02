@@ -34,6 +34,15 @@ test('the native loader points assets at the webview base and seals them with a 
   assert.ok(!out.includes('token='), 'the loader carries no token');
 });
 
+test('relative Vite asset URLs also point at the webview base', () => {
+  const html = '<html><head><link rel="stylesheet" href="./assets/index-def456.css"></head><body>' +
+    '<script type="module" crossorigin src="./assets/entry-abc123.js"></script></body></html>';
+  const out = rewriteIndexHtml(html, 'vscode-webview://webview', 'https://file+.vscode.resource/base');
+
+  assert.ok(out.includes('src="https://file+.vscode.resource/base/assets/entry-abc123.js"'));
+  assert.ok(out.includes('href="https://file+.vscode.resource/base/assets/index-def456.css"'));
+});
+
 test('a missing webview build is told, not thrown', () => {
   assert.match(missingBuildHtml(), /webview build is missing/);
 });

@@ -761,7 +761,8 @@ func TestProviderPageShowsTheAccountBesideTheSignIn(t *testing.T) {
 	}
 
 	// A login that reads no account leaves the row as plain as a sign-in that
-	// was never made: the state is the account page's to tell.
+	// was never made: a sign-in that stands is named by its account alone, and
+	// the words it has are for the ones that need work (see the test below).
 	sub.hasAccount = false
 	plain := newLLMSetup(PromptConfig{Selector: &fakeSelector{}, Output: io.Discard, Home: t.TempDir()})
 	withSubscriptions(t, sub)
@@ -771,6 +772,43 @@ func TestProviderPageShowsTheAccountBesideTheSignIn(t *testing.T) {
 	}
 	if sub.probeCalls != 2 {
 		t.Fatalf("probe calls = %d, want one for the new setup", sub.probeCalls)
+	}
+}
+
+// The row says what the plugin's accounts page and the web's sign-in list say:
+// a sign-in that no longer works, and one that was never made, are stated on
+// the row; a sign-in that stands — a catalogue the vendor could not be asked
+// about included — is named by its account alone (owner 2026-12-01).
+func TestProviderPageStatesTheSignInsThatNeedWork(t *testing.T) {
+	sub := chatGPTLike()
+	sub.hasAccount = true
+	sub.account = subscription.Account{Name: "dev@example.test", Detail: "plus"}
+	withSubscriptions(t, sub)
+
+	description := func(check turn.SignInCheck) string {
+		t.Helper()
+		sub.check = check
+		setup := newLLMSetup(PromptConfig{Selector: &fakeSelector{}, Output: io.Discard, Home: t.TempDir()})
+		return setup.providerRows()[0].item.Description
+	}
+
+	if got := description(turn.SignInCheck{State: turn.SignInDead}); got != "dev@example.test (plus), sign-in no longer works" {
+		t.Fatalf("dead row = %q, want the account and the word", got)
+	}
+	// The credential was never refused, only its catalogue could not be read:
+	// every surface carries on with this login instead of calling it broken.
+	if got := description(turn.SignInCheck{State: turn.SignInUnreachable}); got != "dev@example.test (plus)" {
+		t.Fatalf("unreachable row = %q, want the account alone", got)
+	}
+	if got := description(turn.SignInCheck{State: turn.SignInUsable}); got != "dev@example.test (plus)" {
+		t.Fatalf("signed-in row = %q, want the account alone", got)
+	}
+	sub.hasAccount = false
+	if got := description(turn.SignInCheck{State: turn.SignInMissing}); got != "not signed in" {
+		t.Fatalf("signed-out row = %q, want the word", got)
+	}
+	if got := description(turn.SignInCheck{State: turn.SignInDead}); got != "sign-in no longer works" {
+		t.Fatalf("nameless dead row = %q, want the word alone", got)
 	}
 }
 
@@ -1050,9 +1088,11 @@ func TestAccountPageSwitchAccountRunsTheFlowAgain(t *testing.T) {
 	}
 }
 
-// A sign-in the environment provides is named, but no sign-out is offered for
-// it: the environment, not this store, is holding the login.
-func TestAccountPageEnvKeyOffersNoSignOut(t *testing.T) {
+// A sign-in the environment provides is named, and it offers one way on: no
+// sign-out (the environment, not this store, holds the login) and no second
+// account either — the variable is what authenticates the requests, so a stored
+// login signed in here would be one nothing uses.
+func TestAccountPageEnvKeyOffersOnlyContinue(t *testing.T) {
 	sub := openCodeLike()
 	sub.check = turn.SignInCheck{State: turn.SignInUsable}
 	sub.hasAccount = true
@@ -1068,8 +1108,8 @@ func TestAccountPageEnvKeyOffersNoSignOut(t *testing.T) {
 	if !strings.HasPrefix(selector.selectLabels[0], "OpenCode\nSigned in with OPENCODE_API_KEY from the environment.") {
 		t.Fatalf("account page title = %#v", selector.selectLabels[0])
 	}
-	if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{accountContinue, accountSwitchEnvKey}) {
-		t.Fatalf("account page options = %#v, want no sign-out for an environment sign-in", got)
+	if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{accountContinue}) {
+		t.Fatalf("account page options = %#v, want the only way on", got)
 	}
 }
 

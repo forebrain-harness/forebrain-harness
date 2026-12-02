@@ -25,6 +25,9 @@ const { createRequire } = require('node:module');
 const root = process.env.FOREBRAIN_REPO || path.resolve(__dirname, '..');
 const { chromium } = createRequire(path.join(root, 'frontend/package.json'))('@playwright/test');
 const dist = path.join(root, 'editors/vscode/webview/dist');
+// VS Code serves the webview from a resource subdirectory. Driving the real
+// build there keeps lazy form chunks on the same path resolution as the panel.
+const assetPrefix = '/extension';
 const shots = process.env.GATE_NO_SHOTS !== '1';
 const widths = [340, 380, 440];
 const themes = ['dark', 'light'];
@@ -63,7 +66,10 @@ const MODELS = [
 
 const SUBSCRIPTIONS = [
   { id: 'opencode', name: 'OpenCode', flows: ['device_code'], state: 'usable', account: { name: 'wubinwill@gmail.com', detail: 'Pro' } },
-  { id: 'chatgpt', name: 'ChatGPT', flows: ['paste_callback'], state: 'usable', account: { name: 'wubinwill@gmail.com', detail: 'Plus', sharedPath: '~/.codex/auth.json' } },
+  // ChatGPT answers `unreachable`: the credential is stored and was never
+  // refused, only its catalogue could not be read — the case the terminal has
+  // always carried on with, and the one this page must not call broken.
+  { id: 'chatgpt', name: 'ChatGPT', flows: ['paste_callback'], state: 'unreachable', account: { name: 'wubinwill@gmail.com', detail: 'Plus', sharedPath: '~/.codex/auth.json' } },
   { id: 'qodercn', name: 'Qoder CN', flows: ['device_code'], state: 'dead', account: { name: 'li@example.test' } },
   { id: 'volcengine', name: '火山方舟', flows: ['device_code'], state: 'missing' },
   { id: 'opencode-go', name: 'OpenCode Go', flows: ['device_code'], state: 'usable', account: { name: 'OPENCODE_API_KEY', envKey: true } },
@@ -78,6 +84,21 @@ const PROVIDERS = {
   protocols: [{ apiPath: '/chat/completions', name: 'OpenAI Chat Completions' }, { apiPath: '/v1/messages', name: 'Anthropic Messages' }],
   customId: 'custom',
 };
+
+const OFFERS = [
+  {
+    plan: 'pro', planName: 'Pro', provider: 'opencode', model: 'deepseek-v4.1-flash',
+    baseUrl: 'https://opencode.ai/inference/go', apiPath: '/chat/completions',
+    endpoint: 'https://opencode.ai/inference/go/chat/completions', contextWindow: 1_000_000,
+    supportsImages: true, default: true, held: false, fromStaticList: false, needsKey: false,
+  },
+  {
+    plan: 'pro', planName: 'Pro', provider: 'opencode', model: 'grok-4.7',
+    baseUrl: 'https://opencode.ai/inference/go', apiPath: '/chat/completions',
+    endpoint: 'https://opencode.ai/inference/go/chat/completions', contextWindow: 500_000,
+    supportsImages: true, default: false, held: false, fromStaticList: false, needsKey: false,
+  },
+];
 
 /* The two themes as VS Code hands them to a webview: the tokens this sheet
    reads, with the Dark+ and Light+ values (the prototype's own two sets). */
@@ -110,7 +131,7 @@ const TOKENS = {
 // The page is a webview with no host: this stands in for one. Every call the
 // app makes is answered from the fixtures above, so the screenshots show a
 // real render of the real bundle rather than a mock-up of one.
-const HOST_SCRIPT = ({ models, subscriptions, providers, tokens }) => {
+const HOST_SCRIPT = ({ models, subscriptions, providers, offers, tokens }) => {
   const post = (message) => window.postMessage(message, '*');
   const reply = (frame, body, status = 200) => post({
     type: 'rpc',
@@ -121,8 +142,13 @@ const HOST_SCRIPT = ({ models, subscriptions, providers, tokens }) => {
   const answers = (path) => {
     if (path.startsWith('/api/llm-models')) return { models, total: models.length, page: 1, pageSize: 200, defaultModelId: 'm1' };
     if (path.startsWith('/api/llm-providers')) return providers;
+    if (path.startsWith('/api/subscriptions/opencode/offers')) return offers;
+    if (path.startsWith('/api/subscriptions/chatgpt/offers')) return offers;
     if (path.startsWith('/api/subscriptions')) return subscriptions;
-    if (path.startsWith('/api/auth/login/')) return { provider: 'opencode', loginId: 'l-1', status: 'pending' };
+    if (path.startsWith('/api/auth/login/opencode')) {
+      return { provider: 'opencode', loginId: 'l-1', status: 'complete', account: { name: 'wubinwill@gmail.com', detail: 'Pro' }, canLogout: true };
+    }
+    if (path.startsWith('/api/auth/login/')) return { provider: 'qodercn', loginId: 'l-1', status: 'pending' };
     if (path.startsWith('/api/chat/sessions')) return { records: [], total: 0 };
     if (path.startsWith('/api/v1/projects')) return { projects: [] };
     if (path.startsWith('/api/chat/model')) return { records: [], status: [] };
@@ -133,6 +159,14 @@ const HOST_SCRIPT = ({ models, subscriptions, providers, tokens }) => {
       if (!message || message.type !== 'rpc') return;
       if (message.method === 'http') {
         const path = String(message.params?.path ?? '');
+        // A reader can be behind a gateway that does not answer: the run flips
+        // this to prove the page says so instead of drawing an empty list.
+        if (window.__gate?.failSubscriptions && path.startsWith('/api/subscriptions')) {
+          queueMicrotask(() => reply(message, { error: 'subscriptions unavailable' }, 500));
+          return;
+        }
+        // A sign-in that starts is counted: 「继续用这个账号」 must not begin one.
+        if (path.startsWith('/api/auth/login/') && window.__gate) window.__gate.loginStarts += 1;
         queueMicrotask(() => reply(message, answers(path)));
         return;
       }
@@ -152,6 +186,8 @@ const HOST_SCRIPT = ({ models, subscriptions, providers, tokens }) => {
   document.addEventListener('DOMContentLoaded', () => document.head.appendChild(style), { once: true });
   window.__gate = {
     frame: (message) => post(message),
+    failSubscriptions: false,
+    loginStarts: 0,
     setTokens(next) {
       style.textContent = `:root{${Object.entries(next).map(([name, value]) => `--vscode-${name}: ${value};`).join('')}}`;
     },
@@ -162,35 +198,64 @@ function serve(root) {
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2' };
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
-    const file = path.join(root, decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname));
+    if (!url.pathname.startsWith(`${assetPrefix}/`)) {
+      response.writeHead(404);
+      response.end('not found');
+      return;
+    }
+    const pathname = decodeURIComponent(url.pathname.slice(assetPrefix.length));
+    const file = path.join(root, pathname === '/' ? '/index.html' : pathname);
     if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
       response.writeHead(404);
       response.end('not found');
       return;
     }
+    let body = fs.readFileSync(file);
+    if (path.extname(file) === '.html') {
+      body = Buffer.from(body.toString()
+        .split('src="/assets/').join(`src="${assetPrefix}/assets/`)
+        .split('href="/assets/').join(`href="${assetPrefix}/assets/`)
+        .split('src="./assets/').join(`src="${assetPrefix}/assets/`)
+        .split('href="./assets/').join(`href="${assetPrefix}/assets/`));
+    }
     response.writeHead(200, { 'content-type': types[path.extname(file)] ?? 'application/octet-stream' });
-    response.end(fs.readFileSync(file));
+    response.end(body);
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
 /* ------------------------------------------------------------------ checks */
+function hexToRgb(hex) {
+  const value = hex.replace('#', '');
+  const number = Number.parseInt(value, 16);
+  return `rgb(${(number >> 16) & 255}, ${(number >> 8) & 255}, ${number & 255})`;
+}
+
 (async () => {
   assert.ok(fs.existsSync(path.join(dist, 'index.html')), 'build the webview first: cd editors/vscode/webview && npm run build');
   const server = process.env.GATE_URL ? null : await serve(dist);
   const origin = process.env.GATE_URL || `http://127.0.0.1:${server.address().port}`;
+  const entryUrl = process.env.GATE_URL
+    ? `${origin.replace(/\/$/, '')}/index.html`
+    : `${origin}${assetPrefix}/index.html`;
   const browser = await chromium.launch({ headless: true });
   const results = [];
   const check = (label, fn) => { fn(); results.push(label); };
   const errors = [];
+  const failedAssets = [];
 
   try {
     for (const theme of themes) {
       for (const width of widths) {
         const page = await browser.newPage({ viewport: { width, height: 900 } });
         page.on('pageerror', (error) => errors.push(`${theme}/${width}: ${error.message}`));
-        await page.addInitScript(`(${HOST_SCRIPT})(${JSON.stringify({ models: MODELS, subscriptions: SUBSCRIPTIONS, providers: PROVIDERS, tokens: TOKENS[theme] })})`);
-        await page.goto(`${origin}/index.html`);
+        page.on('response', (response) => {
+          if (response.status() >= 400 && /\.(?:js|css|woff2?)(?:\?|$)/.test(response.url())) {
+            failedAssets.push(`${theme}/${width}: ${response.status()} ${response.url()}`);
+          }
+        });
+        await page.addInitScript(`(${HOST_SCRIPT})(${JSON.stringify({ models: MODELS, subscriptions: SUBSCRIPTIONS, providers: PROVIDERS, offers: OFFERS, tokens: TOKENS[theme] })})`);
+        await page.goto(entryUrl);
         await page.waitForSelector('[data-testid="model-chip"]');
         await page.evaluate(({ theme }) => window.__gate.frame({ type: 'theme', dark: theme === 'dark' }), { theme });
         // The panel reads its words from the host's locale, the way VS Code
@@ -219,6 +284,18 @@ function serve(root) {
         await noOverflow('models page');
         check(`models page at ${width}px ${theme}: no sideways scroll`, () => {});
         if (shots) await page.screenshot({ path: path.join(__dirname, `422-shot-list-${theme}-${width}.png`) });
+
+        // The row menu's edit action loads the form chunk lazily. It must work
+        // from the webview's resource subpath, not only from a site root.
+        await page.click('[data-testid="models-more-m1"]');
+        await page.click('[data-testid="models-menu-edit-m1"]');
+        await page.waitForSelector('[data-testid="models-form-title"]');
+        const editTitle = (await page.textContent('[data-testid="models-form-title"]')).trim();
+        check(`models edit at ${width}px ${theme}: opens from the resource subpath`, () => {
+          assert.equal(editTitle, '编辑模型');
+        });
+        await page.click('[data-testid="models-form-back"]');
+        await page.waitForSelector('[data-testid="models-row-m1"]');
 
         // A working login's actions appear on focus, and only then.
         await page.click('[data-testid="models-login"]');
@@ -256,12 +333,62 @@ function serve(root) {
         const env = await page.evaluate(() => document.querySelectorAll('[data-testid="acct-row-opencode-go"] .acct-acts button').length);
         check(`accounts page at ${width}px ${theme}: an environment login offers nothing`, () => assert.equal(env, 0));
 
+        // The three surfaces state the same two facts (owner 2026-12-01): the
+        // word rides only the logins that need work, and a login whose catalogue
+        // could not be read still counts as signed in — ChatGPT here answers
+        // `unreachable` and draws exactly what a working login draws.
+        const words = await page.evaluate(() => {
+          const tag = (id) => document.querySelector(`[data-testid="acct-state-${id}"]`)?.textContent?.trim() ?? '';
+          const row = (id) => document.querySelector(`[data-testid="acct-row-${id}"]`);
+          return {
+            core: { tag: tag('opencode'), quiet: row('opencode').className.includes('acct-quiet') },
+            unreachable: {
+              tag: tag('chatgpt'),
+              quiet: row('chatgpt').className.includes('acct-quiet'),
+              clickable: document.querySelector('[data-testid="acct-continue-chatgpt"]')?.getAttribute('role'),
+              acts: [...row('chatgpt').querySelectorAll('.acct-acts button')].map((b) => b.dataset.testid),
+            },
+            dead: tag('qodercn'),
+            missing: tag('volcengine'),
+          };
+        });
+        check(`accounts page at ${width}px ${theme}: one word for the logins that need work, none for the rest`, () => {
+          assert.equal(words.core.tag, '');
+          assert.equal(words.core.quiet, true);
+          assert.equal(words.unreachable.tag, '');
+          assert.equal(words.unreachable.quiet, true);
+          assert.equal(words.unreachable.clickable, 'button');
+          assert.deepEqual(words.unreachable.acts, ['acct-switch-chatgpt', 'acct-logout-chatgpt']);
+          assert.equal(words.dead, '登录已失效');
+          assert.equal(words.missing, '未登录');
+        });
+
         await noOverflow('accounts page');
         check(`accounts page at ${width}px ${theme}: no sideways scroll`, () => {});
         // Nothing is focused when a reader arrives: the shot shows the rows at
         // rest, which is the state the reveal rule is about.
         await page.evaluate(() => document.activeElement?.blur?.());
         if (shots) await page.screenshot({ path: path.join(__dirname, `422-shot-accounts-${theme}-${width}.png`) });
+
+        // A working login is a way on: the row itself opens the models it
+        // unlocked, and no authorization is started for it.
+        await page.evaluate(() => { window.__gate.loginStarts = 0; });
+        await page.click('[data-testid="acct-continue-opencode"]');
+        await page.waitForSelector('[data-testid="models-login-account"]');
+        const continued = await page.evaluate(() => ({
+          step: document.querySelector('[data-testid="models-subscribe-step"]')?.textContent?.trim() ?? '',
+          starts: window.__gate.loginStarts,
+          offers: document.querySelectorAll('[data-offer]').length,
+          waiting: document.body.textContent.includes('等待授权'),
+        }));
+        check(`accounts page at ${width}px ${theme}: a working row opens its models without signing in`, () => {
+          assert.equal(continued.step, '第 2 步，共 2 步：选择模型');
+          assert.equal(continued.starts, 0, 'no sign-in is started to show a login that works');
+          assert.ok(continued.offers > 0, `the listing is drawn (${continued.offers} rows)`);
+          assert.equal(continued.waiting, false);
+        });
+        await page.click('[data-testid="login-cancel"]');
+        await page.waitForSelector('[data-testid="accounts-settings"]');
 
         // One service's sign-in, on its own page.
         await page.click('[data-testid="acct-relogin-qodercn"]');
@@ -272,7 +399,123 @@ function serve(root) {
         check(`login page at ${width}px ${theme}: named after the service it signs in`, () => assert.equal(title, '登录 Qoder CN'));
         await noOverflow('login page');
         check(`login page at ${width}px ${theme}: no sideways scroll`, () => {});
+        const loginUi = await page.evaluate(() => {
+          const open = document.querySelector('[data-testid="models-login-open"]');
+          const auth = document.querySelector('[data-testid="provider-login"] .auth');
+          const foot = document.querySelector('.page-foot');
+          return {
+            openBg: getComputedStyle(open).backgroundColor,
+            openColor: getComputedStyle(open).color,
+            // The terminal's /connect offers three options and no 重新登录: the
+            // page keeps the same set, so this button must be gone.
+            retry: document.querySelector('[data-testid="models-login-retry"]') !== null,
+            footerGap: foot.getBoundingClientRect().top - auth.getBoundingClientRect().bottom,
+          };
+        });
+        check(`login page at ${width}px ${theme}: editor colors, no 重新登录, footer spacing`, () => {
+          assert.equal(loginUi.openBg, hexToRgb(TOKENS[theme]['button-background']));
+          assert.equal(loginUi.openColor, hexToRgb(TOKENS[theme]['button-foreground']));
+          assert.equal(loginUi.retry, false, 'the page carries no 重新登录 button');
+          assert.ok(loginUi.footerGap >= 8, `the flow stays clear of the footer rule (${loginUi.footerGap}px)`);
+        });
+        // The page is opened for one service: it signs that one in at its own
+        // first step and never draws the subscription picker behind it.
+        const signInStep = await page.evaluate(() => ({
+          step: document.querySelector('[data-testid="models-subscribe-step"]')?.textContent?.trim() ?? '',
+          rows: document.querySelectorAll('[data-subscription]').length,
+          text: document.querySelector('[data-testid="provider-login"]')?.textContent ?? '',
+        }));
+        check(`login page at ${width}px ${theme}: signs the service in with no picker step`, () => {
+          assert.equal(signInStep.step, '第 1 步，共 2 步：登录');
+          assert.equal(signInStep.rows, 0);
+          assert.ok(!signInStep.text.includes('选择订阅'), signInStep.text.slice(0, 120));
+        });
         if (shots) await page.screenshot({ path: path.join(__dirname, `422-shot-login-${theme}-${width}.png`) });
+
+        // A gateway that does not answer leaves the page saying the read failed,
+        // with the retry beside it — not a picker that only looks empty — and the
+        // retry reads again and signs the service in.
+        await page.click('[data-testid="login-cancel"]');
+        await page.waitForSelector('[data-testid="accounts-settings"]');
+        await page.evaluate(() => { window.__gate.failSubscriptions = true; });
+        await page.click('[data-testid="acct-relogin-qodercn"]');
+        await page.waitForSelector('[data-testid="models-login-read-error"]');
+        const unread = await page.evaluate(() => ({
+          error: document.querySelector('[data-testid="models-login-read-error"]')?.textContent?.trim() ?? '',
+          retry: document.querySelector('[data-testid="models-login-read-retry"]')?.textContent?.trim() ?? '',
+          rows: document.querySelectorAll('[data-subscription]').length,
+          text: document.querySelector('[data-testid="provider-login"]')?.textContent ?? '',
+        }));
+        check(`login page at ${width}px ${theme}: a failed read is said, not drawn as an empty list`, () => {
+          assert.equal(unread.error, '读取失败');
+          assert.equal(unread.retry, '重试');
+          assert.equal(unread.rows, 0);
+          assert.ok(!unread.text.includes('今天没有可登录的订阅'), unread.text.slice(0, 120));
+        });
+        if (shots) await page.screenshot({ path: path.join(__dirname, `422-shot-login-read-failed-${theme}-${width}.png`) });
+        await page.evaluate(() => { window.__gate.failSubscriptions = false; });
+        await page.click('[data-testid="models-login-read-retry"]');
+        await page.waitForSelector('[data-testid="models-login-open"]');
+        const reread = (await page.textContent('[data-testid="models-subscribe-step"]')).trim();
+        check(`login page at ${width}px ${theme}: 重试 reads the list again and signs in`, () => {
+          assert.equal(reread, '第 1 步，共 2 步：登录');
+        });
+
+        // OpenCode's finished step: the account line is the state, the two
+        // actions name themselves on hover, and each subagent checkbox sits on
+        // the same centre line as its label.
+        await page.click('[data-testid="login-cancel"]');
+        await page.waitForSelector('[data-testid="accounts-settings"]');
+        await page.click('[data-testid="accounts-back"]');
+        await page.waitForSelector('[data-testid="models-settings"]');
+        await page.click('[data-testid="models-login"]');
+        await page.waitForSelector('[data-testid="acct-row-opencode"]');
+        await page.hover('[data-testid="acct-row-opencode"]');
+        await page.click('[data-testid="acct-switch-opencode"]');
+        await page.waitForSelector('[data-testid="models-login-account"]');
+        await page.waitForSelector('[data-offer-subagents="0"]');
+        const accountText = (await page.textContent('[data-testid="models-login-account"]')).trim();
+        check(`signed-in page at ${width}px ${theme}: account line replaces the status badge`, () => {
+          assert.ok(accountText.includes('wubinwill@gmail.com'), accountText);
+          assert.ok(!accountText.includes('已登录'), accountText);
+        });
+        await page.hover('[data-testid="models-switch-account"]');
+        await page.waitForSelector('[role="tooltip"]');
+        const switchTip = (await page.textContent('[role="tooltip"]')).trim();
+        await page.hover('[data-testid="models-logout"]');
+        await page.waitForFunction(() => document.querySelector('[role="tooltip"]')?.textContent?.includes('退出登录'));
+        const logoutTip = (await page.textContent('[role="tooltip"]')).trim();
+        check(`signed-in page at ${width}px ${theme}: both account actions have hover tips`, () => {
+          assert.ok(switchTip.includes('换个账号登录'), switchTip);
+          assert.ok(logoutTip.includes('退出登录'), logoutTip);
+        });
+        const subagentAlignment = await page.evaluate(() => {
+          const label = document.querySelector('.orow__sub');
+          const box = label.querySelector('input').getBoundingClientRect();
+          const text = label.querySelector('span').getBoundingClientRect();
+          // The row's own checkbox, on its first line: the subagent box answers
+          // it from the far end of the row, and the two must share a centre.
+          const row = document.querySelector('.orow__check input').getBoundingClientRect();
+          const centre = (rect) => (rect.top + rect.bottom) / 2;
+          return {
+            display: getComputedStyle(label).display,
+            alignItems: getComputedStyle(label).alignItems,
+            centreDelta: Math.abs(centre(box) - centre(text)),
+            rowDelta: Math.abs(centre(box) - centre(row)),
+          };
+        });
+        check(`signed-in page at ${width}px ${theme}: subagent checkbox and label are centred`, () => {
+          assert.equal(subagentAlignment.alignItems, 'center');
+          assert.ok(subagentAlignment.centreDelta <= 1, `centre delta ${subagentAlignment.centreDelta}px`);
+        });
+        check(`signed-in page at ${width}px ${theme}: subagent checkbox shares the row checkbox's centre line`, () => {
+          assert.ok(subagentAlignment.rowDelta <= 1, `row centre delta ${subagentAlignment.rowDelta}px`);
+        });
+        // The pointer is on the sign-out action from the tip check: move it off
+        // so the shot shows the page as a reader arrives, with no tip pinned
+        // over the step line above the bar.
+        await page.mouse.move(0, 0);
+        if (shots) await page.screenshot({ path: path.join(__dirname, `422-shot-signed-in-${theme}-${width}.png`) });
 
         // The form: a page, 高级配置 behind its disclosure, no field hints.
         await page.click('[data-testid="login-cancel"]');
@@ -294,6 +537,21 @@ function serve(root) {
           assert.equal(form.title, '添加模型');
           assert.equal(form.hints, 0, 'the panel’s fields carry no .fhint block');
           assert.equal(form.expanded, 'false', '高级配置 stays closed until asked');
+        });
+        const formUi = await page.evaluate(() => {
+          const save = document.querySelector('[data-testid="models-save"]');
+          const cancel = document.querySelector('[data-testid="models-cancel"]');
+          return {
+            saveBg: getComputedStyle(save).backgroundColor,
+            saveColor: getComputedStyle(save).color,
+            cancelBg: getComputedStyle(cancel).backgroundColor,
+            cancelColor: getComputedStyle(cancel).color,
+          };
+        });
+        check(`form page at ${width}px ${theme}: shared actions use editor colors`, () => {
+          assert.equal(formUi.saveBg, hexToRgb(TOKENS[theme]['button-background']));
+          assert.equal(formUi.saveColor, hexToRgb(TOKENS[theme]['button-foreground']));
+          assert.equal(formUi.cancelColor, hexToRgb(TOKENS[theme].foreground));
         });
         await noOverflow('form page');
         check(`form page at ${width}px ${theme}: no sideways scroll`, () => {});
@@ -332,6 +590,7 @@ function serve(root) {
     }
 
     assert.deepEqual(errors, [], 'no page errors while the pages were driven');
+    assert.deepEqual(failedAssets, [], 'no lazy asset failed to load from the webview resource subpath');
     console.log(`\n${results.length} checks passed`);
     for (const label of results) console.log(`  ok  ${label}`);
   } finally {

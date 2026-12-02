@@ -436,6 +436,11 @@
   flex-wrap: wrap;
   min-width: 0;
 }
+/* A login that works is a way on to its models: the row says so under the
+   pointer, and Enter or Space does the same from the keyboard. */
+.fhs .acct-main--link {
+  cursor: pointer;
+}
 .fhs .acct-acts {
   position: absolute;
   right: 4px;
@@ -521,8 +526,38 @@
 .fhs .flow .auth {
   padding: 8px 12px;
 }
+/* Shared form buttons keep the web app's brand fill unless the editor page
+   restates them. In a dark theme that fill is light while its label stays
+   white, so every settings action uses VS Code's own button tokens. The modal
+   selector covers dialogs teleported outside `.fhs`. */
+.fhs .forebrain-btn-primary,
+.forebrain-modal .forebrain-btn-primary {
+  background: var(--vscode-button-background, #0e639c);
+  border-color: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #ffffff);
+  box-shadow: none;
+}
+.fhs .forebrain-btn-primary:hover,
+.forebrain-modal .forebrain-btn-primary:hover {
+  background: var(--vscode-button-hoverBackground, #1177bb);
+  border-color: var(--vscode-button-hoverBackground, #1177bb);
+}
+.fhs .forebrain-btn-ghost,
+.fhs .forebrain-btn--ghost,
+.forebrain-modal .forebrain-btn-ghost,
+.forebrain-modal .forebrain-btn--ghost {
+  background: transparent;
+  border-color: var(--vscode-input-border, #3c3c3c);
+  color: var(--vscode-foreground, #cccccc);
+}
+.fhs .forebrain-btn-ghost:hover,
+.fhs .forebrain-btn--ghost:hover,
+.forebrain-modal .forebrain-btn-ghost:hover,
+.forebrain-modal .forebrain-btn--ghost:hover {
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+}
 .fhs .flow .flow-acts {
-  padding: 0 12px;
+  padding: 0 12px 12px;
 }
 
 /* ---------- the sign-in's device code ---------- */

@@ -70,15 +70,63 @@ function status(overrides: Partial<ProviderLoginStatus> = {}): ProviderLoginStat
 }
 
 describe('SubscriptionLoginModal', () => {
-  it('lists the subscriptions that can sign in, with how each one stands', async () => {
-    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue(subscriptions())
+  it('lists a word only where the sign-in needs work, and names who holds the rest', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
+      ...subscriptions(),
+      { id: 'qodercn', name: 'Qoder CN', flows: ['device_code'], state: 'dead', account: { name: 'li@example.test' } },
+      { id: 'other', name: 'Other', flows: ['device_code'], state: 'unreachable', account: { name: 'dev@example.test' } },
+    ])
     const wrapper = mountModal()
     await flushPromises()
 
-    expect(wrapper.findAll('[data-subscription]')).toHaveLength(3)
     expect(wrapper.text()).toContain('第 1 步')
-    expect(wrapper.find('[data-testid="models-sub-state-volcengine"]').text()).toBe('已登录')
+    // A login that stands is named by its account line alone — 「已登录」 would
+    // repeat it, and an unreachable one has not failed (the plugin and the
+    // terminal draw the same two rules).
+    expect(wrapper.find('[data-testid="models-sub-state-volcengine"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="models-sub-state-other"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="models-sub-state-chatgpt"]').text()).toBe('未登录')
+    expect(wrapper.find('[data-testid="models-sub-state-qodercn"]').text()).toBe('登录已失效')
+  })
+
+  it('says the list could not be read, and reads it again on 重试', async () => {
+    const read = vi.spyOn(forebrainApi, 'subscriptions')
+    read.mockRejectedValueOnce(new Error('boom'))
+    read.mockResolvedValue(subscriptions())
+
+    const wrapper = mountModal()
+    await flushPromises()
+
+    // An empty picker would claim there is nothing to sign in to; the failed
+    // read says so instead, with the retry beside it.
+    expect(wrapper.find('[data-testid="models-login-read-error"]').text()).toBe('读取失败')
+    expect(wrapper.text()).not.toContain('今天没有可登录的订阅')
+
+    await wrapper.get('[data-testid="models-login-read-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-subscription]')).toHaveLength(3)
+    expect(wrapper.find('[data-testid="models-login-read-error"]').exists()).toBe(false)
+  })
+
+  it('asks the listing again on 重试 after the vendor’s models could not be read', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue(subscriptions())
+    vi.spyOn(forebrainApi, 'startProviderLogin').mockResolvedValue({ provider: 'opencode-go', loginId: 'login-1' })
+    vi.spyOn(forebrainApi, 'providerLoginStatus').mockResolvedValue(status({ status: 'complete', flow: 'device_code' }))
+    const listing = vi.spyOn(forebrainApi, 'subscriptionOffers')
+    listing.mockRejectedValueOnce(new Error('boom'))
+    listing.mockResolvedValue([offer()])
+
+    const wrapper = mountModal()
+    await flushPromises()
+    await wrapper.find('[data-subscription="opencode-go"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="models-offers-error"]').exists()).toBe(true), { timeout: 5000 })
+
+    await wrapper.get('[data-testid="models-offers-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="models-offers-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-offer="0"]').exists()).toBe(true)
   })
 
   it('renders a device code and advances to the models when the poll completes', async () => {
@@ -145,6 +193,8 @@ describe('SubscriptionLoginModal', () => {
     expect(wrapper.text()).toContain('第 3 步')
     expect(start).not.toHaveBeenCalled()
     expect(wrapper.find('[data-offer="0"]').exists()).toBe(true)
+    // The account line is the state: a second “已登录” badge is redundant.
+    expect(wrapper.find('[data-testid="models-login-account"]').text()).not.toContain('已登录')
   })
 
   // What this install already holds is ticked, the way the terminal's /connect

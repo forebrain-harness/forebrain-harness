@@ -53,6 +53,7 @@
           :subscription="row"
           :notice="notices[row.id] ?? ''"
           @login="emit('login', $event)"
+          @pick-models="emit('pickModels', $event)"
           @logout="askLogout"
         />
       </div>
@@ -116,6 +117,8 @@ const emit = defineEmits<{
   back: []
   /** 「登录 / 重新登录 / 换个账号」: that one service's sign-in page. */
   login: [id: string]
+  /** A working login's row was clicked: the models it unlocked. */
+  pickModels: [id: string]
 }>()
 
 const subscriptions = ref<SubscriptionRow[]>([])

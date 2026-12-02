@@ -16,7 +16,7 @@
         <div class="src__head">
           <b>{{ t('models.sourceFrom') }}</b>
           <span>{{ sourceRow.sourceName || sourceRow.source }}<template v-if="sourceRow.sourcePlan"> {{ sourceRow.sourcePlan }}</template></span>
-          <BadgeComponent :variant="stateVariant" data-testid="models-source-state">{{ stateLabel }}</BadgeComponent>
+          <BadgeComponent v-if="stateLabel" :variant="stateVariant" data-testid="models-source-state">{{ stateLabel }}</BadgeComponent>
           <!-- The sign-in's actions are icons at the end of the head, the same as
                every other row's (owner 2026-12-01): grey at rest, red only under
                the pointer. The sign-out keeps its confirmation. -->
@@ -361,7 +361,7 @@ import {
 import { useI18n } from '@/locales'
 import {
   accountDetail,
-  stateLabel as stateLabelOf,
+  stateWord as stateWordOf,
   stateVariant as subscriptionStateVariant,
 } from '@/lib/subscriptionState'
 import { formatTokenCount } from '@/lib/forebrainGatewayRuntime'
@@ -566,7 +566,7 @@ const saveBlocked = computed(() => {
 // (plan 422), so this card, the table and the plugin's page cannot drift.
 const stateVariant = computed(() => subscriptionStateVariant(sourceRow.value?.sourceState ?? ''))
 
-const stateLabel = computed(() => stateLabelOf(t, sourceRow.value?.sourceState ?? ''))
+const stateLabel = computed(() => stateWordOf(t, sourceRow.value?.sourceState ?? ''))
 
 const sourceAccountDetail = computed(() =>
   sourceRow.value?.sourceAccount ? accountDetail(t, sourceRow.value.sourceAccount) : '',
