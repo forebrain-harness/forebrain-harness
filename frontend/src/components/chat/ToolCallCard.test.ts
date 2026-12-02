@@ -147,6 +147,11 @@ describe('ToolCallCard', () => {
     })
     expect(failed.find('[data-testid="peer-send"]').exists()).toBe(false)
     expect(failed.text()).toContain('no agent named')
+    // The reason verbatim: the header names the call, so the body carries no
+    // tool-name prefix and no error heading of its own (owner 2026-12-02).
+    expect(failed.find('.tool-body-error').text()).toBe('no agent named "x"')
+    expect(failed.text()).not.toContain('tool peer_send:')
+    expect(failed.text()).not.toContain('error (peer_send)')
   })
 
   it('draws a usable-models roster as its own card, and replays an older text-only answer as fields', () => {

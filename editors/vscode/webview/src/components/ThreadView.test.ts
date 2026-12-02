@@ -73,6 +73,18 @@ describe('the webview thread', () => {
     expect(card.props('step').status).toBe('failed')
   })
 
+  it('shows a failed call\'s reason verbatim — no tool-name prefix, no error heading', () => {
+    const card = mount(ToolCallCard, {
+      props: {
+        open: true,
+        step: { stepId: 's3', toolName: 'peer_send', summary: 'Could not send a message to x', status: 'failed', error: 'no agent named "x"' },
+      },
+    })
+    expect(card.find('.tool-body-error').text()).toBe('no agent named "x"')
+    expect(card.text()).not.toContain('tool peer_send:')
+    expect(card.text()).not.toContain('error (peer_send)')
+  })
+
   it('renders a subagent dispatch as its own card', () => {
     const wrapper = threadOf(messageWith([
       { kind: 'subagent', id: 'sb1', stepId: 'sb-step', step: { stepId: 'sb-step', toolName: 'subagent', summary: 'plan-reviewer', header: 'plan-reviewer', status: 'running' } },
