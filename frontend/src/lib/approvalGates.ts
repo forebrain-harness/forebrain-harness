@@ -24,6 +24,7 @@ export type ApprovalFamily =
   | 'enter_plan_mode'
   | 'mcp_tool'
   | 'protected_read'
+  | 'skill_publish'
   | 'fallback'
 
 export interface ApprovalFacts {
@@ -100,6 +101,9 @@ export function approvalFamily(kind: string, payload: Record<string, unknown>): 
   if (k === 'shell') return 'shell'
   if (k === 'enter_plan_mode') return 'enter_plan_mode'
   if (k === 'web_fetch') return 'web_fetch'
+  // A publish asks one question about one skill (plan 425): its own family, so
+  // the card says "publish" instead of the generic two-choice fallback.
+  if (k === 'skill_publish') return 'skill_publish'
   return 'fallback'
 }
 
@@ -503,6 +507,13 @@ function familyFacts(family: ApprovalFamily, payload: Record<string, unknown>): 
         bodyMarkdown: String(payload.note ?? ''),
       }
     }
+    case 'skill_publish': {
+      // The note is the one thing the reader is accepting besides the version
+      // itself: it is why this release exists, and the head already names the
+      // skill. A publish with no note (an older engine) draws no fact row.
+      const note = String(payload.note ?? '').trim()
+      return { family, facts: note ? [note] : [] }
+    }
     case 'protected_read': {
       return { family, facts: [String(payload.resolved_file_path ?? payload.file_path ?? '')] }
     }
@@ -552,6 +563,8 @@ export function approvalQuestion(family: ApprovalFamily, kind: string, payload: 
       return t('chat.approvalSearchQuestion')
     case 'memory_note':
       return t('chat.approvalMemoryQuestion')
+    case 'skill_publish':
+      return t('chat.approvalSkillPublishQuestion', { name: String(payload.name ?? '').trim() })
     case 'protected_read':
       return t('chat.approvalProtectedReadQuestion')
     case 'web_fetch':

@@ -314,6 +314,28 @@ describe('approvalGates', () => {
     expect(approvalQuestion('memory_note', 'memories_add_ad_hoc_note', {})).toBe('要我把这条记进长期记忆吗？')
   })
 
+  it('asks about publishing a skill, with the note as its one fact', () => {
+    // A publish is its own family: the two-choice fallback would ask a
+    // question about nothing, and the note is what the reader is accepting
+    // besides the next version (plan 425 D6).
+    expect(approvalFamily('skill_publish', {})).toBe('skill_publish')
+    expect(approvalQuestion('skill_publish', 'skill_publish', { name: 'run-forebrain' }))
+      .toBe('要将 run-forebrain 发布为新版本吗？')
+    expect(approvalFacts('skill_publish', { name: 'run-forebrain', note: 'fix driver' }).facts).toEqual(['fix driver'])
+    // The engine's effect sentence leads, and the note follows it.
+    const withRationale = approvalFacts('skill_publish', {
+      name: 'run-forebrain',
+      note: 'fix driver',
+      justification: 'It takes effect in the next session: this conversation keeps loading the copy it started with.',
+    })
+    expect(withRationale.facts).toEqual([
+      'It takes effect in the next session: this conversation keeps loading the copy it started with.',
+      'fix driver',
+    ])
+    // An older engine that sent no note draws no fact row.
+    expect(approvalFacts('skill_publish', { name: 'run-forebrain' }).facts).toEqual([])
+  })
+
   it('shows the protected read\'s path and the engine\'s reason, for any reading tool', () => {
     expect(approvalFacts('protected_read', { file_path: 'forebrain.yaml', resolved_file_path: '~/.forebrain/forebrain.yaml' }).facts)
       .toEqual(['~/.forebrain/forebrain.yaml'])

@@ -75,6 +75,9 @@ describe('usePendingActions approvalDecisionLabel', () => {
       ['web_search', 'cancel', '不要搜'],
       ['memory_note', 'accept', '记住这条'],
       ['memory_note', 'decline', '不要记'],
+      // A publish says publish, not allow (plan 425 D6).
+      ['skill_publish', 'accept', '发布'],
+      ['skill_publish', 'cancel', '不发布'],
       // Everything else.
       ['fallback', 'accept', '允许'],
       ['fallback', 'cancel', '不允许'],
@@ -110,7 +113,7 @@ describe('usePendingActions approvalDecisionLabel', () => {
     const retiredWords = ['批' + '准一次', '拒绝并中' + '断本轮']
     const families: ApprovalFacts['family'][] = [
       'file_write', 'file_edit', 'apply_patch', 'shell', 'shell_outside_sandbox',
-      'request_permissions', 'enter_plan_mode', 'mcp_tool', 'protected_read', 'web_search', 'memory_note', 'fallback',
+      'request_permissions', 'enter_plan_mode', 'mcp_tool', 'protected_read', 'web_search', 'memory_note', 'skill_publish', 'fallback',
     ]
     const decisions = [
       'accept', 'accept_for_session', 'accept_and_remember', 'accept_with_execpolicy_amendment',
@@ -134,6 +137,8 @@ describe('usePendingActions approvalDecisionLabel', () => {
     expect(label('accept', 'shell_outside_sandbox')).toBe('Run outside the sandbox')
     expect(label('cancel', 'protected_read')).toBe("Don't read")
     expect(label('decline', 'memory_note')).toBe("Don't keep it")
+    expect(label('accept', 'skill_publish')).toBe('Publish')
+    expect(label('cancel', 'skill_publish')).toBe("Don't publish")
     expect(label('cancel', 'fallback')).toBe("Don't allow")
   })
 })

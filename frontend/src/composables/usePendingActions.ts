@@ -641,6 +641,7 @@ export function usePendingActions(options: {
           case 'protected_read': return t('chat.approvalYesRead')
           case 'web_search': return t('chat.approvalSearchYes')
           case 'memory_note': return t('chat.approvalMemoryYes')
+          case 'skill_publish': return t('chat.approvalSkillPublishAccept')
           default: return t('chat.approvalYesAllow')
         }
       case 'accept_for_session':
@@ -662,6 +663,7 @@ export function usePendingActions(options: {
           case 'protected_read': return t('chat.approvalNoRead')
           case 'enter_plan_mode': return t('chat.approvalNoEnter')
           case 'web_search': return t('chat.approvalSearchNo')
+          case 'skill_publish': return t('chat.approvalSkillPublishDecline')
           default: return t('chat.approvalNo')
         }
     }
