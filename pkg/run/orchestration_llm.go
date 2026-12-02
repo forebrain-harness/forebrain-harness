@@ -2277,7 +2277,7 @@ func (w *toolOrchestrationLLM) runCallInPlace(
 		prevResume = resumeCtx
 		callCtx = tool.WithApprovedActionID(callCtx, rae.ActionID)
 	}
-	return orchestratedToolResult{index: index, call: call, err: fmt.Errorf("tool %s raised too many approval gates in one call", strings.TrimSpace(call.Function.Name))}, false
+	return orchestratedToolResult{index: index, call: call, err: errors.New("raised too many approval gates in one call")}, false
 }
 
 func (w *toolOrchestrationLLM) executeOneToolCall(
@@ -2377,7 +2377,7 @@ func (w *toolOrchestrationLLM) executeOneToolCall(
 		Category:        skillCategory,
 		Origin:          skillStepOrigin(skillCategory),
 		// A call the run's own context stopped ended early; it did not fail.
-		// executeToolHandler wraps the handler's error with %w, so the stop is
+		// executeToolHandler returns the handler's error as it is, so the stop is
 		// still reachable through errors.Is. A deadline is a timeout, not a
 		// stop, and stays a failure.
 		Canceled: errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded),
@@ -2482,20 +2482,9 @@ func loadedSkillIdentity(st *tool.State, toolName string, input map[string]any) 
 	}
 }
 
-// toolHandlerError is a handler's failure with the calling tool's name in front
-// of it. The model reads that prefix — every tool error has always read
-// "tool <name>: <reason>" and its wording is unchanged — while the card reader
-// gets the bare reason, because a tool identifier in a user-facing sentence is
-// noise at best: at the head of a failed card it says the same thing twice.
-type toolHandlerError struct {
-	name string
-	err  error
-}
-
-func (e *toolHandlerError) Error() string { return "tool " + e.name + ": " + e.err.Error() }
-
-func (e *toolHandlerError) Unwrap() error { return e.err }
-
+// executeToolHandler runs one call and returns its handler's error as it is:
+// the model's sentence already names the tool it answers and the result is
+// bound to its call, so the error text need not repeat the name.
 func executeToolHandler(ctx context.Context, toolMap map[string]*llm.Tool, call llm.ToolCall) (any, []llm.ContentPart, llm.ExecutionTiming, error) {
 	name := strings.TrimSpace(call.Function.Name)
 	tool := toolMap[name]
@@ -2504,7 +2493,7 @@ func executeToolHandler(ctx context.Context, toolMap map[string]*llm.Tool, call 
 	}
 	execution, err := tool.Execute(ctx, call.Function.Arguments)
 	if err != nil {
-		return execution.Result, nil, execution.Timing, &toolHandlerError{name: name, err: err}
+		return execution.Result, nil, execution.Timing, err
 	}
 	return execution.Result, toolResultContentParts(execution.Result), execution.Timing, nil
 }
@@ -2755,12 +2744,6 @@ func withToolStepCapture(ctx context.Context, stepID string) context.Context {
 func toolCompletedPayload(ctx context.Context, rawResult any, parts []llm.ContentPart, err error, governed []tool.GovernedOutput) (map[string]any, string, string, string) {
 	var req *tool.RequiresActionError
 	errText := errorString(err)
-	// The card's own words, not the model's: a handler failure carries the
-	// tool's name for the model alone, so the reason the user reads is bare.
-	var handlerErr *toolHandlerError
-	if errors.As(err, &handlerErr) {
-		errText = handlerErr.err.Error()
-	}
 	actionID := ""
 	actionKind := ""
 	if errors.As(err, &req) {

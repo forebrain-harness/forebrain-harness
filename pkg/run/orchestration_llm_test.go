@@ -4475,7 +4475,7 @@ func TestCancelledToolCallReportsTheStopNotAFailure(t *testing.T) {
 	defer cancel()
 
 	// Esc lands while the command runs: the tool returns the run's context
-	// error, which executeToolHandler wraps as "tool shell: …".
+	// error, which executeToolHandler returns as it is.
 	shellTool, err := llm.NewTool("shell", "run", func(ctx context.Context, _ *struct{}) (string, error) {
 		cancel()
 		<-ctx.Done()
@@ -13607,11 +13607,11 @@ func TestAdoptedReminderGateSnapshotCarriesReminder(t *testing.T) {
 	}
 }
 
-// TestToolHandlerErrorKeepsTheModelTextAndBaresTheReason pins D1's split: the
-// model keeps reading "tool <name>: <reason>", the card reader gets the bare
-// reason, and the wrapper keeps the error chain a stop and a gate are found
-// through.
-func TestToolHandlerErrorKeepsTheModelTextAndBaresTheReason(t *testing.T) {
+// TestFailedCallNamesTheToolOnceForTheModelAndBaresTheCardReason pins D3's
+// wording: the handler's error is the reason alone, the model reads the tool's
+// name once (from the wrapper), the card reader gets the same bare reason, and
+// the stop and the gate are still found by type.
+func TestFailedCallNamesTheToolOnceForTheModelAndBaresTheCardReason(t *testing.T) {
 	newToolMap := func(t *testing.T, name string, handler func(context.Context) (string, error)) map[string]*llm.Tool {
 		t.Helper()
 		entry, err := llm.NewTool(name, "test tool", func(ctx context.Context, _ *struct{}) (string, error) {
@@ -13626,8 +13626,8 @@ func TestToolHandlerErrorKeepsTheModelTextAndBaresTheReason(t *testing.T) {
 		return llm.ToolCall{ID: "call-1", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: name, Arguments: "{}"}}
 	}
 
-	// An ordinary handler failure: the model's sentence is unchanged, the
-	// card's reason is bare.
+	// An ordinary handler failure: the error is the bare reason, the model's
+	// sentence names the tool once, and the card's reason is the same text.
 	failed := newToolMap(t, "explode", func(context.Context) (string, error) {
 		return "", errors.New("boom")
 	})
@@ -13635,21 +13635,28 @@ func TestToolHandlerErrorKeepsTheModelTextAndBaresTheReason(t *testing.T) {
 	if handlerErr == nil {
 		t.Fatal("a failing handler must report an error")
 	}
-	if got, want := handlerErr.Error(), "tool explode: boom"; got != want {
-		t.Fatalf("model-facing error = %q, want %q", got, want)
+	if got, want := handlerErr.Error(), "boom"; got != want {
+		t.Fatalf("handler error = %q, want %q", got, want)
+	}
+	modelText := llm.TextContent(toolResultMessage(orchestratedToolResult{index: 0, call: call("explode"), err: handlerErr}).Parts...)
+	if got, want := modelText, "Error executing tool 'explode': boom"; got != want {
+		t.Fatalf("model-facing text = %q, want %q", got, want)
 	}
 	if _, errText, _, _ := toolCompletedPayload(context.Background(), nil, nil, handlerErr, nil); errText != "boom" {
 		t.Fatalf("card reason = %q, want the bare reason", errText)
 	}
 
-	// A stop keeps its identity through the wrapper: it is what tells a
+	// A stop keeps its identity through the executor: it is what tells a
 	// surface the call ended early rather than failed.
 	stopped := newToolMap(t, "stopper", func(context.Context) (string, error) {
 		return "", context.Canceled
 	})
 	_, _, _, stopErr := executeToolHandler(context.Background(), stopped, call("stopper"))
 	if !errors.Is(stopErr, context.Canceled) {
-		t.Fatalf("the wrapper lost the stop: %v", stopErr)
+		t.Fatalf("the executor lost the stop: %v", stopErr)
+	}
+	if _, errText, _, _ := toolCompletedPayload(context.Background(), nil, nil, stopErr, nil); errText != "context canceled" {
+		t.Fatalf("stopped call reason = %q, want the stop's own words", errText)
 	}
 
 	// An approval gate still blanks the reason: its own card carries the
