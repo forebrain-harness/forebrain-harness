@@ -132,7 +132,7 @@ export interface ChatMessage {
    * What this turn delivered (plan 153), as the run's end frame listed it:
    * every file the engine registered for the run, whether the model presented
    * it or a kept plan became the deliverable. The delivery group reads it and
-   * drops what a `present_files` card already drew.
+   * drops what a `present_files` call already named.
    */
   artifacts?: ArtifactView[]
   /**
@@ -1115,22 +1115,32 @@ function isExitPlanGate(toolName: string): boolean {
 
 /**
  * stepHoldsNoCard reports whether a tool step's card is withheld, bound to the
- * runtime's tool.ToolStepHoldsNoCard. present_files holds no card in any
- * state: it is the delivery pipeline's own machinery, the turn's delivery
- * group is the one account of the files, and its failures are not the
- * user's to debug. The exit-plan gate's wait is withheld while the call runs,
- * awaits the decision, or was abandoned to it - and of its settled answers
- * only the ones with something to say draw: a refusal in the user's own words
- * (denyFeedback), a failure, the exit itself. A wordless refusal is the answer
- * the page already stated in its own line, so it holds no card either.
+ * runtime's tool.ToolStepHoldsNoCard. The exit-plan gate's wait is withheld
+ * while the call runs, awaits the decision, or was abandoned to it - and of
+ * its settled answers only the ones with something to say draw: a refusal in
+ * the user's own words (denyFeedback), a failure, the exit itself. A wordless
+ * refusal is the answer the page already stated in its own line, so it holds
+ * no card either. A present_files call is never withheld: its card is drawn
+ * as its head alone (stepShowsHeadOnly).
  */
 export function stepHoldsNoCard(step: { toolName: string; status: string; denyFeedback?: string }): boolean {
   const name = String(step.toolName ?? '').trim().toLowerCase()
-  if (name === 'present_files') return true
   if (!isExitPlanGate(name)) return false
   const status = String(step.status ?? '').trim().toLowerCase()
   if (status === 'denied') return !String(step.denyFeedback ?? '').trim()
   return ['running', 'awaiting approval', 'canceled'].includes(status)
+}
+
+/**
+ * stepShowsHeadOnly reports whether a tool step's card is its head alone: the
+ * verb and its subject, and no output area under them, in every state and
+ * whatever body the step recorded. Bound to the runtime's
+ * tool.ToolStepHeadOnly. A present_files call hands its files to the turn's
+ * delivery group, which lists them once under the turn's last words (owner
+ * 2026-12-02); the card only says that the delivery happened.
+ */
+export function stepShowsHeadOnly(step: { toolName: string }): boolean {
+  return String(step.toolName ?? '').trim().toLowerCase() === 'present_files'
 }
 
 /**
@@ -5434,7 +5444,7 @@ export function useChatStream() {
     // The exit-plan gate's wait paints no card: its approval prompt is the
     // whole wait (stepHoldsNoCard). Its anchor still marks where the call was
     // made, so the gate's records land there. Every other call — a
-    // present_files included, though it too holds no card — keeps the block
+    // present_files included, whose card is its head alone — keeps the block
     // path: the block is data, and the timeline decides what is drawn.
     if (isExitPlanGate(step.toolName) && stepHoldsNoCard(step)) {
       ensureGateAnchor(assistantMessageId, step.stepId, '')

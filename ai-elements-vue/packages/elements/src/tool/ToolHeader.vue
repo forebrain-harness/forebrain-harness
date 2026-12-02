@@ -23,6 +23,12 @@ type ToolHeaderProps = {
   /** Whether the state is drawn on the activity line's node instead of here. */
   statusOnNode?: boolean
   /**
+   * Whether the head opens a body. A head-only card (a delivery, owner
+   * 2026-12-02) has nothing to open: the head is a plain line, no chevron, no
+   * trigger — a fold that opened on nothing would be a dead control.
+   */
+  foldable?: boolean
+  /**
    * Kept for callers that still pass it; the head draws no tool mark any more
    * (owner 2026-10-25) — on the activity line the node says what the card is.
    */
@@ -40,6 +46,7 @@ const props = withDefaults(defineProps<ToolHeaderProps>(), {
   lang: 'en',
   exitCode: undefined,
   statusOnNode: false,
+  foldable: true,
   icon: undefined,
 })
 
@@ -76,8 +83,13 @@ const exitLabel = computed(() => {
        duration rides apart on the right, a non-zero exit left of it, the state
        (unless the activity line's node carries it) and the fold at the end.
        The padding, the alt surface and the hairline belong to the caller's
-       context — on the activity line the row carries no box at all. -->
-  <CollapsibleTrigger :class="cn('tool-head', props.class)" v-bind="$attrs">
+       context — on the activity line the row carries no box at all. A
+       head-only card is the same line as a plain div, without the fold. -->
+  <component
+    :is="props.foldable ? CollapsibleTrigger : 'div'"
+    :class="cn('tool-head', props.class)"
+    v-bind="$attrs"
+  >
     <!-- A trigger is a button, which centres its text; the summary reads from
          the left like every other line of the card. One line whatever it
          holds: what does not fit ends in an ellipsis, and the eye button
@@ -111,8 +123,8 @@ const exitLabel = computed(() => {
     >{{ exitLabel }}</Badge>
     <span v-if="duration" class="dur">{{ duration }}</span>
     <StatusBadge v-if="!props.statusOnNode" :status="props.status" :label="props.statusLabel" />
-    <ChevronDownIcon class="tool-head-chev transition-transform group-data-[state=open]:rotate-180" aria-hidden="true" />
-  </CollapsibleTrigger>
+    <ChevronDownIcon v-if="props.foldable" class="tool-head-chev transition-transform group-data-[state=open]:rotate-180" aria-hidden="true" />
+  </component>
 </template>
 
 <style scoped>

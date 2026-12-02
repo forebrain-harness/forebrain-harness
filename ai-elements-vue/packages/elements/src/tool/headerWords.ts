@@ -110,9 +110,11 @@ export const HEADER_ACTION_ZH: Record<string, string> = {
   'Cleared notes': '已清空笔记',
   'Clearing notes': '正在清空笔记',
   'Failed to clear notes': '清空笔记失败',
-  'Presented files': '已交付文件',
-  'Presenting files': '正在交付文件',
-  'Failed to present files': '交付文件失败',
+  // Deliverables: the head names the first file and how many follow (pkg/tool
+  // presentFilesHeaderTarget); the files are listed in the turn's group.
+  'Delivered': '已交付',
+  'Delivering': '正在交付',
+  'Failed to deliver': '未能交付',
   'Asked user': '已询问用户',
   'Asking user': '正在询问用户',
   'Failed to ask user': '询问用户失败',

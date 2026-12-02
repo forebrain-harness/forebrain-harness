@@ -3156,7 +3156,9 @@ func TestAskClarifyReasonSpeaksClaudeCodeWords(t *testing.T) {
 
 // The exit-plan gate's wait paints no card on any surface: its approval prompt
 // is the whole wait, and a canceled gate was abandoned to that same wait. The
-// settled states still paint.
+// settled states still paint. A delivery is not withheld any more (owner
+// 2026-12-02): its card paints in every state, as its head alone
+// (TestToolStepHeadOnly).
 func TestToolStepHoldsNoCard(t *testing.T) {
 	for _, status := range []string{"running", "awaiting approval", "canceled"} {
 		if !ToolStepHoldsNoCard("exit_plan_mode", status, "") {
@@ -3175,20 +3177,6 @@ func TestToolStepHoldsNoCard(t *testing.T) {
 	if ToolStepHoldsNoCard("exit_plan_mode", "denied", "split the milestones first") {
 		t.Fatal("a gate refused in the user's own words keeps its card")
 	}
-	// present_files is delivery plumbing, not conversation: whatever state its
-	// call is in — running, settled, failed or abandoned — no surface paints a
-	// card for it. The turn's deliverables group is the one account of the
-	// files, so a card would always be a second one.
-	for _, status := range []string{"running", "awaiting approval", "completed", "failed", "cancelled", "canceled", ""} {
-		if !ToolStepHoldsNoCard("present_files", status, "") {
-			t.Fatalf("present_files/%q must hold no card", status)
-		}
-	}
-	for _, name := range []string{"Present_Files", "  PRESENT_FILES  ", "\tpresent_files\n"} {
-		if !ToolStepHoldsNoCard(name, "running", "") {
-			t.Fatalf("%q must hold no card: the name is normalized", name)
-		}
-	}
 	for _, tc := range []struct{ tool, status string }{
 		{"exit_plan_mode", "completed"},
 		{"exit_plan_mode", "failed"},
@@ -3198,6 +3186,30 @@ func TestToolStepHoldsNoCard(t *testing.T) {
 	} {
 		if ToolStepHoldsNoCard(tc.tool, tc.status, "") {
 			t.Fatalf("%s/%q paints its card", tc.tool, tc.status)
+		}
+	}
+	// A delivery paints in every state, whatever spelling its name came in.
+	for _, status := range []string{"running", "awaiting approval", "completed", "failed", "cancelled", "canceled", ""} {
+		for _, name := range []string{"present_files", "Present_Files", "  PRESENT_FILES  ", "\tpresent_files\n"} {
+			if ToolStepHoldsNoCard(name, status, "") {
+				t.Fatalf("%s/%q paints its card: a delivery is never withheld", name, status)
+			}
+		}
+	}
+}
+
+// TestToolStepHeadOnly pins the delivery card's shape: a present_files call
+// is drawn as its head alone on every surface — no output area, whatever its
+// body — and no other call is.
+func TestToolStepHeadOnly(t *testing.T) {
+	for _, name := range []string{"present_files", "Present_Files", "  PRESENT_FILES  ", "\tpresent_files\n"} {
+		if !ToolStepHeadOnly(name) {
+			t.Fatalf("%q is a head-only card: the name is normalized", name)
+		}
+	}
+	for _, name := range []string{"", "shell", "read_file", "exit_plan_mode", "present_file", "present_files_x"} {
+		if ToolStepHeadOnly(name) {
+			t.Fatalf("%q is not a head-only card", name)
 		}
 	}
 }

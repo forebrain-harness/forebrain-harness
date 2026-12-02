@@ -354,12 +354,13 @@ func newPresentFilesTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 		})
 }
 
-// Deliverable is one file a present_files call registered, in the shape a card
-// needs it: what to call it, what it is, where it lives in the project and how
+// Deliverable is one file a present_files call registered, in the shape a
+// card needs it: what to call it, what it is, where it lives in the project and how
 // many bytes it is. It is the structured half of the call's result, so every
-// surface that lists what a conversation delivered — the card, the turn's
-// deliverables group, a batch task's end notification — draws from these rows
-// instead of re-reading the JSON the model was handed.
+// surface that lists what a conversation delivered — the turn's deliverables
+// group, a batch task's end notification — draws from these rows instead of
+// re-reading the JSON the model was handed. The call's own card lists none:
+// it is its head alone (ToolStepHeadOnly).
 type Deliverable struct {
 	// ID is the artifact row's id: the identity of this version of the file,
 	// not of the file. A turn's deliverables group keys by the path it draws
@@ -490,7 +491,8 @@ func PrimaryOnlyToolName(name string) bool {
 
 // formatPresentFilesStep draws the deliverable card's body: one line per
 // presented file. Output the tool did not shape that way still gets a line
-// of prose — never the raw JSON.
+// of prose — never the raw JSON. No surface draws it (ToolStepHeadOnly: the
+// card is its head alone); it is what the step records as its display body.
 func formatPresentFilesStep(evt StepEvent, maxBytes int) (string, bool) {
 	items, _ := evt.Output["presented"].([]any)
 	lines := make([]string, 0, len(items))

@@ -1764,11 +1764,11 @@ const workbenchScope = computed<WorkspaceScope>(() => {
 const { refresh: workspaceTreeRefresh } = useWorkspaceTree(workbenchScope)
 
 /**
- * drawnBlocks is what the timeline draws: the message's blocks, minus a
- * present_files call — its card is the delivery pipeline's own machinery, and
- * the turn's delivery group is the one account of the files (owner
- * 2026-11-19). The block itself stays on the message: the group and the
- * fallbacks behind it read it.
+ * drawnBlocks is what the timeline draws: the message's blocks, minus a card
+ * the runtime withholds (the exit-plan gate's wait) and a card a stop left
+ * with nothing to say. A `present_files` call is drawn — as its head alone
+ * (ToolCallCard's headOnly); its block stays on the message whole, and the
+ * delivery group and the fallbacks behind it read the files from it.
  */
 function drawnBlocks(blocks?: ChatMessage['blocks']): NonNullable<ChatMessage['blocks']> {
   return (blocks ?? []).filter((block) =>

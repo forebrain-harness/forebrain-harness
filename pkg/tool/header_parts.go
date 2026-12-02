@@ -484,12 +484,18 @@ func DisplayHeaderParts(f DisplayFrame, cwd string) HeaderParts {
 		// business (the engine pairs each question with its answer).
 
 	case lower == "present_files":
+		// The delivery card is its head alone (ToolStepHeadOnly): the verb
+		// says what happened to the files and the target names them — the
+		// first one and how many follow. Where they are listed and opened is
+		// the turn's deliverables group, so the head never carries them in
+		// full. "Presented" was the tool's own name, not what a reader would
+		// call it; a delivery is.
 		if isFailed {
 			action = "Failed to " + FailedActionPhrase(lower)
 		} else if isRunning || isPending {
-			action = "Presenting files"
+			action = "Delivering"
 		} else {
-			action = "Presented files"
+			action = "Delivered"
 		}
 		target = presentFilesHeaderTarget(meta.Input)
 
@@ -693,7 +699,7 @@ func HeaderActions() []string {
 		"Searched memories", "Searching memories", "Failed to search memories",
 		"Memory search denied", "Memory search canceled",
 		// Deliverables
-		"Presented files", "Presenting files", "Failed to present files",
+		"Delivered", "Delivering", "Failed to deliver",
 		// Notes and questions
 		"Saved notes", "Saving notes", "Failed to save notes",
 		"Read notes", "Reading notes", "Failed to read notes",

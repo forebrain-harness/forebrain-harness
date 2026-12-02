@@ -198,6 +198,44 @@ func TestDisplayHeaderPartsPeerTools(t *testing.T) {
 	require.Equal(t, HeaderParts{Action: "Failed to list agents"}, DisplayHeaderParts(list("failed"), cwd))
 }
 
+// TestDisplayHeaderPartsPresentFiles pins the delivery card's head (owner
+// 2026-12-02): it says what happened to the files in a reader's words — a
+// delivery, never the tool's own name — and names the first file plus how
+// many follow, in every state. A stop or a refusal falls to the shared
+// state labels like every other call's.
+func TestDisplayHeaderPartsPresentFiles(t *testing.T) {
+	cwd := "/work/proj"
+	files := []any{
+		map[string]any{"path": "out/report.md", "title": "Q3 review"},
+		map[string]any{"path": "out/charts.xlsx"},
+		map[string]any{"path": "out/notes.md"},
+	}
+	one := DisplayFrame{Title: "present_files", Final: true, Meta: ToolMeta{
+		ToolName: "present_files", Status: "completed",
+		Input: map[string]any{"files": []any{map[string]any{"path": "/work/proj/out/report.md", "title": "Q3 review"}}},
+	}}
+	require.Equal(t, HeaderParts{Action: "Delivered", Target: "report.md"}, DisplayHeaderParts(one, cwd))
+
+	many := func(status string) DisplayFrame {
+		return DisplayFrame{Title: "present_files", Final: true, Meta: ToolMeta{
+			ToolName: "present_files", Status: status, Input: map[string]any{"files": files},
+		}}
+	}
+	require.Equal(t, HeaderParts{Action: "Delivered", Target: "report.md +2"}, DisplayHeaderParts(many("completed"), cwd))
+	require.Equal(t, HeaderParts{Action: "Delivering", Target: "report.md +2"}, DisplayHeaderParts(many("running"), cwd))
+	require.Equal(t, HeaderParts{Action: "Delivering", Target: "report.md +2"}, DisplayHeaderParts(many("awaiting approval"), cwd))
+	require.Equal(t, HeaderParts{Action: "Failed to deliver", Target: "report.md +2"}, DisplayHeaderParts(many("failed"), cwd))
+	require.Equal(t, HeaderParts{Action: "Canceled", Target: "report.md +2"}, DisplayHeaderParts(many("canceled"), cwd))
+
+	// The model's semantic title is the group's row, not the head's subject:
+	// the head names the file as it lives on disk.
+	// A call that named no file has nothing to point at; the verb stands alone.
+	none := DisplayFrame{Title: "present_files", Final: true, Meta: ToolMeta{
+		ToolName: "present_files", Status: "failed", Input: map[string]any{"files": []any{}},
+	}}
+	require.Equal(t, HeaderParts{Action: "Failed to deliver"}, DisplayHeaderParts(none, cwd))
+}
+
 // TestHeaderActionsCoverEveryKnownTool walks every known tool through every
 // status a card can carry and asserts the action is one the web's wording
 // table knows: a tool that starts wording itself outside the list leaves the
@@ -226,6 +264,7 @@ func TestHeaderActionsCoverEveryKnownTool(t *testing.T) {
 		"peer_send":                 {"to": "builder", "message": "hello"},
 		"peer_list":                 {},
 		"context_budget":            {},
+		"present_files":             {"files": []any{map[string]any{"path": "out/report.md"}}},
 		"mcp__github__create_issue": {"owner": "octocat", "repo": "hello", "title": "bug"},
 	}
 	retrieveWithQuery := map[string]any{"id": 7, "query": "go test"}

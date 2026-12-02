@@ -2129,12 +2129,13 @@ describe('ChatView delivers a turn once', () => {
 
   /**
    * A turn that presents a file, with the turn's own diff for it (owner
-   * 2026-11-19): no present_files card is drawn — the block stays as data for
-   * the group — and the group's one row is the file's path under the project
-   * root, carrying the turn's counts. The model's semantic title is not the
-   * row's label.
+   * 2026-11-19; card head owner 2026-12-02): the present_files card is drawn
+   * as its head alone — the verb in the reader's words and the first file's
+   * name, no body — and the group's one row is the file's path under the
+   * project root, carrying the turn's counts. The model's semantic title is
+   * not the row's label.
    */
-  it('draws no present card and labels the delivered row by path with counts', async () => {
+  it('draws the present card as its head alone and labels the delivered row by path with counts', async () => {
     setLocale('zh')
     const restore = mockSessionProject('/work/proj')
     try {
@@ -2152,6 +2153,7 @@ describe('ChatView delivers a turn once', () => {
                 toolName: 'present_files',
                 summary: 'presented files',
                 status: 'completed',
+                headerParts: { action: 'Delivered', target: 'Q3 报告.docx +1' },
                 result: {
                   presented: [
                     { id: 'a1', name: 'Q3 报告.docx', relPath: 'deliverables/Q3 报告.docx', title: 'Q3 报告的语义化标题', kind: 'document', preview: 'docx', size: 253952 },
@@ -2174,9 +2176,13 @@ describe('ChatView delivers a turn once', () => {
       const wrapper = await mountView({ ToolCallCard: false })
       await flushPromises()
 
-      // No present_files card anywhere on the page.
-      expect(wrapper.text()).not.toContain('已交付文件')
-      expect(wrapper.text()).not.toContain('present_files')
+      // The present_files card is on the page as its head alone: the delivery
+      // in the reader's words, the first file named, nothing under it.
+      const head = wrapper.get('.tool-head')
+      expect(head.text()).toContain('已交付')
+      expect(head.text()).toContain('Q3 报告.docx +1')
+      expect(wrapper.find('.tool-card-body').exists()).toBe(false)
+      expect(wrapper.find('.tool-head-chev').exists()).toBe(false)
 
       const group = wrapper.get('[data-testid="artifact-list"]')
       const rows = group.findAll('[data-testid="artifact-card"]')
@@ -2214,7 +2220,7 @@ describe('ChatView delivers a turn once', () => {
           content: '',
           runId: 'run-1',
           blocks: [
-            { kind: 'tool', step: { stepId: 'call-1', toolName: 'present_files', summary: 'presented files', header: '已交付文件', status: 'completed' } },
+            { kind: 'tool', step: { stepId: 'call-1', toolName: 'present_files', summary: 'presented files', header: 'Delivered Q3 报告.docx', headerParts: { action: 'Delivered', target: 'Q3 报告.docx' }, status: 'completed' } },
             { kind: 'assistant', text: '材料都做好了。', open: false },
           ],
           turnDiffs: [
@@ -2225,10 +2231,12 @@ describe('ChatView delivers a turn once', () => {
       listArtifacts([
         { id: 'a1', sessionId: 's1', runId: 'run-1', origin: 'model', name: 'Q3 报告.docx', path: '/work/proj/deliverables/Q3 报告.docx', relPath: 'deliverables/Q3 报告.docx', kind: 'document', preview: 'docx', size: 253952 },
       ])
-      const wrapper = await mountView()
+      const wrapper = await mountView({ ToolCallCard: false })
       await flushPromises()
 
-      expect(wrapper.text()).not.toContain('已交付文件')
+      // The reloaded turn's card is drawn too, as its head alone.
+      expect(wrapper.get('.tool-head').text()).toContain('已交付')
+      expect(wrapper.find('.tool-card-body').exists()).toBe(false)
       const rows = wrapper.findAll('[data-testid="artifact-card"]')
       expect(rows).toHaveLength(1)
       expect(rows[0].get('.m b').text()).toBe('deliverables/Q3 报告.docx')
@@ -2257,6 +2265,7 @@ describe('ChatView delivers a turn once', () => {
           toolName: 'present_files',
           summary: 'presented files',
           status: 'completed',
+          headerParts: { action: 'Delivered', target: name },
           result: { presented: [{ id, name, relPath, kind: 'document', preview: 'docx', size: 12 }] },
         },
       })
@@ -2277,10 +2286,14 @@ describe('ChatView delivers a turn once', () => {
           ],
         },
       ]
-      const wrapper = await mountView()
+      const wrapper = await mountView({ ToolCallCard: false })
       await flushPromises()
 
-      expect(wrapper.text()).not.toContain('已交付文件')
+      // Both runs' cards are drawn, each as its head alone.
+      const heads = wrapper.findAll('.tool-head')
+      expect(heads.map((head) => head.get('.verb').text())).toEqual(['已交付', '已交付'])
+      expect(heads.map((head) => head.get('.tgt').text())).toEqual(['Q3 报告.docx', '毛利.xlsx'])
+      expect(wrapper.find('.tool-card-body').exists()).toBe(false)
       const rows = wrapper.findAll('[data-testid="artifact-card"]')
       expect(rows).toHaveLength(2)
       expect(rows[0].get('.m b').text()).toBe('deliverables/Q3 报告.docx')

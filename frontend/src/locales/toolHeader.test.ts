@@ -43,6 +43,19 @@ describe('the card head vocabulary', () => {
     expect(headerActionWord('Failed to clear notes', 'zh')).toBe('清空笔记失败')
   })
 
+  // The delivery card (pkg/tool/header_parts.go): the head says what happened
+  // to the files in a reader's words and names the first one — never the
+  // tool's own name, which no reader would have said.
+  it('words a delivery by what happened to the files', () => {
+    expect(HEADER_ACTION_ZH['Presented files']).toBeUndefined()
+    expect(HEADER_ACTION_ZH['Presenting files']).toBeUndefined()
+    expect(headerActionWord('Delivered', 'zh')).toBe('已交付')
+    expect(headerActionWord('Delivering', 'zh')).toBe('正在交付')
+    expect(headerActionWord('Failed to deliver', 'zh')).toBe('未能交付')
+    expect(headerLine({ action: 'Delivered', target: 'report.pdf +2', duration: '0.1s' }, 'zh')).toBe('已交付 report.pdf +2 0.1s')
+    expect(headerLine({ action: 'Failed to deliver', target: 'report.pdf +2' }, 'en')).toBe('Failed to deliver report.pdf +2')
+  })
+
   it('words each process action and its wait suffix', () => {
     expect(headerActionWord('Started background process', 'zh')).toBe('已在后台启动')
     expect(headerActionWord('Starting background process', 'zh')).toBe('正在后台启动')

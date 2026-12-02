@@ -2440,15 +2440,16 @@ func (r *Reducer) reduceMessage(msg Message) []Frame {
 			}
 			r.collectTurnDiffs(msg)
 		}
-		// The exit-plan gate's wait, a wait abandoned before it resolved, and
-		// a present_files call in any state hold no card on any surface
-		// (tool.ToolStepHoldsNoCard): the gate's wait lives in its approval
-		// prompt, and the delivery's account is the turn's group. Every tool
-		// message reaches the transcript through here — the main agent's own
-		// step hook, the published-event funnel, replay — so this is the one
-		// place the rule is applied. The call still ends the response that
-		// preceded it, so the streamed text is sealed exactly as a drawn card
-		// would have sealed it.
+		// The exit-plan gate's wait and a wait abandoned before it resolved
+		// hold no card on any surface (tool.ToolStepHoldsNoCard): the gate's
+		// wait lives in its approval prompt. A present_files call draws its
+		// card — as its head alone (tool.ToolStepHeadOnly), the delivery's
+		// account being the turn's group. Every tool message reaches the
+		// transcript through here — the main agent's own step hook, the
+		// published-event funnel, replay — so this is the one place the rule
+		// is applied. The call still ends the response that preceded it, so
+		// the streamed text is sealed exactly as a drawn card would have
+		// sealed it.
 		if tool.ToolStepHoldsNoCard(firstNonEmpty(msg.ToolName, msg.ToolMeta.ToolName), msg.ToolMeta.Status, msg.ToolMeta.DenyFeedback) {
 			return r.flushBufferedText(r.agentBuf(strings.TrimSpace(msg.AgentID)), msg.Timestamp)
 		}

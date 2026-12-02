@@ -688,15 +688,50 @@ describe('ToolCallCard gates', () => {
 })
 
 /**
- * The turn's deliveries are drawn once, in the group under its last words
- * (plan 153 A7, owner 2026-10-27; owner 2026-11-19): a present_files call
- * holds no card at all — the timeline never mounts one — so the group is the
- * one account of the files. What this card still owns is the kept-plan exit:
- * the plan is the deliverable, nothing ran.
+ * The turn's deliveries are listed once, in the group under its last words
+ * (plan 153 A7, owner 2026-10-27). A present_files call draws its card as its
+ * head alone (owner 2026-12-02): the head says the delivery happened and names
+ * the first file, and nothing folds under it — the group is the one account of
+ * the files. What this card still owns is the kept-plan exit: the plan is the
+ * deliverable, nothing ran.
  */
 describe('ToolCallCard deliverables', () => {
   beforeAll(() => setLocale('zh'))
   afterEach(() => setLocale('zh'))
+
+  it('draws a delivery as its head alone: no fold, no chevron, no body', () => {
+    for (const step of [
+      // A live step: the gateway sent no display body for a delivery.
+      stepOf({
+        toolName: 'present_files', summary: 'presented files', status: 'completed',
+        headerParts: { action: 'Delivered', target: 'report.pdf +1', duration: '0.1s' },
+      }),
+      // A row stored before the rule: its display body is on the step, and it
+      // stays off the page.
+      stepOf({
+        toolName: 'present_files', summary: 'ran present_files', status: 'completed',
+        headerParts: { action: 'Delivered', target: 'report.pdf +1' },
+        output: '- **report.pdf** pdf 1.2 MB `out/report.pdf`',
+      }),
+      // A failure is its head too: the error is not drawn under it.
+      stepOf({
+        toolName: 'present_files', summary: 'ran present_files', status: 'failed', error: 'out/charts.xlsx is a directory',
+        headerParts: { action: 'Failed to deliver', target: 'report.pdf +1' },
+        output: '**error** (present_files)\n\n```\nout/charts.xlsx is a directory\n```',
+      }),
+    ]) {
+      // Even with `open: true` forced, there is nothing to open.
+      const wrapper = mount(ToolCallCard, { props: { step, open: true } })
+      expect(wrapper.get('.tool-head').text()).toContain(step.headerParts!.action === 'Delivered' ? '已交付' : '未能交付')
+      expect(wrapper.get('.tool-head').text()).toContain('report.pdf +1')
+      expect(wrapper.find('[data-slot="collapsible-trigger"]').exists()).toBe(false)
+      expect(wrapper.find('.tool-head-chev').exists()).toBe(false)
+      expect(wrapper.find('.tool-card-body').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('out/report.pdf')
+      expect(wrapper.text()).not.toContain('is a directory')
+      wrapper.unmount()
+    }
+  })
 
   it('opens the kept-plan exit by default, and only that exit', () => {
     // No `open` prop: the card decides, as the conversation's own call site

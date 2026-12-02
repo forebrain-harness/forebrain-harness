@@ -1,8 +1,8 @@
 # 425 — Tool card wording for `skill_publish` (and the failed-tool body), three surfaces
 
-**Status**: TODO (v7, after six review rounds by `alibaba/deepseek-v4.1-flash-1017`; owner rulings of 2026-12-02 folded)
+**Status**: DONE (v7, approved after seven review rounds; executed 2026-12-02 by `alibaba/deepseek-v4.1-flash-1017`, tech-lead review APPROVE — see Implementation Status at the end)
 **Priority / size / risk**: P1 / M / MED
-**Baseline**: dev `403e2c7e`; the **working tree** is the real baseline (44 dirty paths from other agents, §7 lists the ones this plan touches). Content baseline per file in §10.
+**Baseline**: dev `375529c8` (owner 2026-12-02: all WIP committed, dispatch from dev; the earlier `403e2c7e` anchors were re-verified on this commit — every §10 excerpt and key line number is unchanged). Working tree at dispatch: no dirty path in §5 scope (only e7's untracked `plans/427`, `plans/428`).
 **Owner's words (2026-12-02)**: 「skill_publish工具的消息卡卡头和output区域的UI必须重新设计，改成对用户更加友好的UI，失败消息卡的output区域直接显示失败原因，不要加 tool skill_publish: 这样的冗余啰嗦的废话文案，消息卡头不要直接出现skill_publish工具名，消息卡头必须改成语义化的，说人话的文案」+「web端、vscode插件端和tui端的同类文案问题必须本期一并修复」+「`.claude/skills`、`.agents`、跨工具目录、内置层是 forebrain 读但不版本化的 root 里的技能就不应该显示截图中 skills Draft run-forebrain saved /skills to publish 消息卡，定位根因，本期一并修复」(→ D8: the card is re-checked against the store at emit; the unversioned-root case never produces it in the first place)
 
 ## Owner rulings (binding)
@@ -159,11 +159,10 @@ Not touched: `pkg/tui/render.go`, `pkg/tui/tool_header.go`, `ToolCallCard.vue`, 
 9. **D6 web**: family/facts/question/labels + i18n keys + tests. Check: `pnpm typecheck`; `pnpm exec vitest run src/lib/approvalGates.test.ts src/composables/usePendingActions.test.ts`; `cd editors/vscode/webview && pnpm typecheck && pnpm exec vitest run`.
 9.5. **D8 hint re-check** (four files: `pkg/skill/service.go`, `pkg/tool/file_tools.go`, `pkg/tui/skills_versions.go`, `pkg/tui/chat_turn.go:280-283`): `pkg/skill` exports **`DraftPublishable(draftDir string) error`** and `validateDraftForPublish` becomes `EnsureDraft` + it; `pkg/tool/file_tools.go:1126-1129` and `1376-1379` add **`draft_dir`** (`filepath.Join(res.Draft.Root, ".drafts", res.Draft.SkillName)`) to the `skill_draft` output — `draft_path` stays (it is the written *file*, unusable as a directory); `skillDraftSavedFromStep` records `{Name, DraftDir}` from `draft_dir`; `emitSkillDraftNotes` emits only when `DraftPublishable(note.DraftDir) == nil`; copy parenthesised. Tests: **rewrite** the existing `TestSkillDraftNameFromStep` (71-82) to the struct form — it asserts a `string` and would otherwise fail to compile before any new case runs — then TUI cases **a–e** (e = a sub-file write), `pkg/skill` gate cases, and a **new** case in `pkg/tool/file_tools_test.go` asserting `skill_draft.draft_dir` on a redirected write (that file has no draft tests today — do not "extend" what is not there). Check: `go test -tags fts5 ./pkg/tui ./pkg/skill ./pkg/tool -run 'SkillDraftNotes|DraftPublishable|ValidateDraft|SkillDraft'`; red first — the "draft removed" case emits a card today. A green run with `draft_path` instead of `draft_dir` is the failure mode: the hint would be silently dead for every draft, so the executor must see case (d) and (e) emit exactly one card. A missing `draft_dir` is likewise a **silent skip, never a repair** — there is no fallback by design.
 10. **Full gates** = step 0. Check: all green; `pkg/architecture` gains no failure from this change (no new files).
-11. **Real run** (driver.sh, isolated `FOREBRAIN_RUN_WORK`/`SESSION`/`PORT`; `driver.sh` is dirty in the working tree — it is **mine** from the earlier fix, reuse as is): fake provider mode `reply` with a script that emits a `skill_publish` call for a name with no draft. Expected TUI: `● Could not publish skill never-drafted` / `never-drafted has no draft to publish`, `$D screen | grep -c skill_publish` = 0. Approval path: create a real draft under the isolated home's workspace skills, call again → overlay titled `Publish skill`; Enter → `✔ You approved publishing <name>` and `● Published skill <name> v1` + body; Esc → `You canceled publishing <name>`. Web: `gateway start` on the same home, reload the chat → the failed card shows the bare reason once. If the fake provider cannot script a tool call for `skill_publish`, say so in the Implementation Status and leave the TUI card to the unit tests; do not fake it.
+11. **Real run** (driver.sh, isolated `FOREBRAIN_RUN_WORK`/`SESSION`/`PORT`; `driver.sh` is committed in `375529c8` with the `$SKILL`-dir fix, use it as is): fake provider mode `reply` with a script that emits a `skill_publish` call for a name with no draft. Expected TUI: `● Could not publish skill never-drafted` / `never-drafted has no draft to publish`, `$D screen | grep -c skill_publish` = 0. Approval path: create a real draft under the isolated home's workspace skills, call again → overlay titled `Publish skill`; Enter → `✔ You approved publishing <name>` and `● Published skill <name> v1` + body; Esc → `You canceled publishing <name>`. Web: `gateway start` on the same home, reload the chat → the failed card shows the bare reason once. If the fake provider cannot script a tool call for `skill_publish`, say so in the Implementation Status and leave the TUI card to the unit tests; do not fake it.
 
 ## 7. Working-tree coordination (STOP 5's real set)
-Dirty paths this plan must edit, all held by another agent's WIP (hunks do not overlap the target regions, verified by `git diff` of each): `pkg/gateway/api_extra.go` (WIP ~1853-1943; target 2270-2300, 2458-2482), `pkg/gateway/api_extra_test.go`, `pkg/tui/chat_session.go` (not edited by this plan; `chat_session_test.go` is — append-only), `pkg/tui/chat_session_test.go`, `frontend/src/lib/api.ts` (WIP ~1870; target 155-229), `frontend/src/locales/index.ts` (WIP zh ~2160-2608, en ~4789-5234; target the approval keys near 2064-2084 / 4694-4714 — append inside the objects, do not reformat). `.forebrain/skills/run-forebrain/driver.sh`, `.versions/run-forebrain/manifest.json`, untracked `.versions/run-forebrain/v2/` are my own earlier publish. Rule: `peer_send` the holding agent before editing any of the four shared files; never revert/stash them; drift check is `git diff <path>` against §10's excerpts, not `sha..HEAD`.
-
+**Superseded 2026-12-02**: the owner committed all WIP before dispatch (dev `375529c8`); the executor's worktree starts from that commit and no file in §5 is held by another agent. STOP 5 therefore has nothing to fire on unless a *new* WIP appears in the main tree while the executor runs — in that case the executor stays inside its worktree (it never edits the main tree) and the reviewer handles the merge question. `git status --porcelain` at dispatch: only e7's untracked `plans/426–429`.
 ## 8. STOP conditions
 1. §2/§10 excerpt content mismatch — stop, re-anchor.
 2. Golden cannot be regenerated, or the TS golden is red after step 5 — stop.
@@ -195,3 +194,41 @@ Dirty paths this plan must edit, all held by another agent's WIP (hunks do not o
 - The user-only leak: an installed user-only skill **inside a versioned root** with no draft is told "has no draft to publish" (R4 branch 1); one in a read-only location gets the read-only sentence (branch 3). Accepted under R4; revisit if the `skill` tool's indistinguishability should extend here.
 - D4's English body is the entry point if tool bodies get i18n later.
 - Deferred: other tools' summary labels, notification hook title, old-row envelope cleanup beyond the reason.
+
+## Implementation Status
+
+**Verdict**: APPROVE (tech lead review, 2026-12-02)
+**Worktree**: `.worktrees/exec-425-skill-publish-card`, branch `exec-425-skill-publish-card`, 10 commits off dev `375529c8` (`ccb66292` red-first tests → `b18d1bea` D1 → `d1520f4b` D5 → `f114c374` D3 meta → `93c8a4d5` D3 header → `d08b9aa4` D4+D7 → `7039f8ea` D2 → `607612e7` D6 TUI → `25a05f20` D6 web → `d16c068c` D8). Not pushed, not merged — merging is the owner's decision.
+**Executor**: alibaba/deepseek-v4.1-flash-1017 (one round, no revisions needed).
+
+### Scope
+40 files, all in §5 except two, both judged in-scope on merit (undocumented in the report's FILES CHANGED list but explained under NOTES / necessary consequences of D8):
+- `pkg/tui/chat_session.go` (+12/−12): the `skillDraftNotes []string` field it owns becomes `[]skillDraftNote`. §5's "not edited by this plan" was the plan's own error (the field definition lives there; D8 cannot change the type without touching it).
+- `pkg/tool/skill_catalog.go` (+4) and `skill_catalog_test.go` (+2/−2): `tool.SkillDraftTarget` gains `Root`, which D8's `draft_dir` expression needs; the tool-side port struct did not carry it. The alternative — a path rule on `draft_path` — is exactly what the plan rejects for sub-file writes. Declared deviation, accepted.
+No new production files. Working tree clean at review.
+
+### Checks (reviewer's own run in the worktree)
+- gofmt: clean. go vet (tool/run/skill/gateway/tui/event): clean.
+- Go full suites: pkg/tool 26.0s, pkg/run 51.0s, pkg/skill 18.6s, pkg/gateway 18.2s, pkg/event 1.4s, pkg/tui 214.4s — all ok.
+- frontend: typecheck ok; vitest 203 files / 1697 tests ok. editors/vscode/webview: typecheck ok; 12 files / 139 tests ok.
+- pkg/architecture: the same four pre-existing failures as dev `375529c8` plus `TestWebBuildLoadsNoExternalAsset` (a fresh worktree has no `pkg/gateway/dist`) — no new failure; STOP 6 does not fire.
+- Red/green, D1: with `errors.As(err, &handlerErr)` short-circuited to false, `TestToolHandlerErrorKeepsTheModelTextAndBaresTheReason` fails with `card reason = "tool explode: boom", want the bare reason`; restored, shasum identical to HEAD.
+- Red/green, D8: with the `DraftPublishable` re-check short-circuited, `TestSkillDraftNotesFollowTheDraftOnDisk` fails at `skills_versions_test.go:307` (a removed draft still emits the hint); restored, shasum identical to HEAD.
+- Test audit: `TestSkillPublishCardStates` asserts action/target/suffix/body verbatim for all three states plus the stored summary; `TestFailedToolDisplayReasonReadsTheEnvelopeBack` is table-driven with exact `want`s; `api_extra_test` seeds a failed row, a published row and a legacy `tool x:`-prefixed row and asserts `rows[0].Error == "never-drafted has no draft to publish"`; `useChatStream.test.ts` asserts `reloaded.error === live.error` and `output` carries no `tool skill_publish:` prefix. Nothing asserts nothing.
+- Real run (driver.sh, isolated `/tmp/fb-425-review`, port 8793, binary built from the worktree):
+  - failed: `● Could not publish skill never-drafted` / `└ no skill named never-drafted is installed` — no tool name on the card.
+  - gate: card `○ Asking to publish skill publish-me`; overlay `Publish skill` / `Publish publish-me as its next version` / `Note: fix driver` — no `Tool:` line, no JSON rows, no `Sandbox: n/a`.
+  - approve: `✔ You approved publishing publish-me` / `● Published skill publish-me v1` / `└ v1 published. It takes effect in the next session.`
+  - Esc: `✗ You canceled publishing publish-me`; card head `Canceled publish-me` (generic overwrite kept by design).
+  - stored row (sqlite on the isolated home): model-facing `content` keeps `Error executing tool 'skill_publish': tool skill_publish: …` (R3: model side untouched); the display part's `body` is the envelope with the **bare** reason, `summary` is `failed: no skill named ghost is installed`, `invocation` is `publish skill ghost` — D1's three consumers and D7 all clean.
+  - Web reload (D2): covered by the Go row test and the frontend parity test above plus the executor's own `GET /messages` run; the reviewer did not re-launch the gateway (the driver's `serve` address/token were not read in time; the three other pieces of evidence agree).
+
+### Deviations recorded
+- Step 0.5's failed-body assertion was narrowed from "bare reason, tool name absent" to "reason present, no `tool <name>:` prefix": `format.go` still writes the `**error** (name)` heading by design (D2 is its documented inverse), and each surface strips that heading on the way in. Correct call.
+- Step 11's `screen | grep -c skill_publish = 0` is not achievable with the harness: the fake provider writes the assistant text `calling skill_publish` itself. The card lines and the stored row carry no tool name — which is the actual criterion.
+- `pnpm install --frozen-lockfile` runs in `frontend/` (the workspace root), not the repo root; `driver.sh`'s `model_seed.sh` lookup still names `.claude/skills/run-forebrain/` (fixed on dev by the earlier `$SKILL` commit, but this worktree predates nothing — the executor symlinked it temporarily and removed the symlink; tree clean).
+
+### Not done / left to the owner
+- Merge (expected trivial sorted-list conflicts with agent 70's present_files work in `header_actions.json` / `headerWords.ts`; regions otherwise disjoint).
+- Human look at the web/VS Code approval card in a real browser (the unit tests and the gateway row test cover it; no screenshot was taken).
+- Deferred as planned: tool-body i18n (D4 body stays English), other tools' summary labels, notification hook title, old-row envelope cleanup beyond the reason text.

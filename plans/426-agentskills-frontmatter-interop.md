@@ -14,13 +14,21 @@
 > reason to stop. Content mismatch in the two in-scope files against the
 > "Current state" excerpts below IS a STOP condition; moved line numbers alone
 > are not.
+>
+> HEAD may be ahead of `403e2c7e` (parallel work lands in other packages; the
+> tree was at `375529c8` when this plan was written). Only a change in the
+> in-scope paths matters, and there was none.
 
 ## Status
 
 - **Priority**: P1
 - **Effort**: S
 - **Risk**: LOW
-- **Depends on**: none (plans 427 and 428 depend on this one)
+- **Depends on**: none (427 waits for this one so the frontmatter key set is
+  final before it validates keys). 428 also edits `pkg/skill/skill.go` — a
+  comment on `AllowedTools` at `:50-55`, far from the two regions below — plus
+  `skill_test.go`/`skillrt_test.go`; land 426 first and 428 rebases, the regions
+  do not overlap.
 - **Category**: correctness (interoperability)
 - **Planned at**: commit `403e2c7e`, 2026-12-02
 
@@ -102,6 +110,20 @@ Measured on `403e2c7e` with a `-overlay` probe into package `skill`:
 skill, not an error, and nothing is logged). The `description` is legal YAML
 only once quoted or folded; every other field of that file is fine.
 
+Re-verified by the 2026-12-02 review with a `-overlay` probe (production file
+replaced, no source touched): the baseline scan returns 0 and `Parse` returns
+`yaml: line 3: mapping values are not allowed in this context`; with the Step 1
++ Step 2 code below applied, `./pkg/skill` is `ok` (11.4s) and
+`./pkg/run ./pkg/turn ./pkg/tool ./pkg/migrate` are `ok` with every existing
+test green. yaml.v2 facts the tests below rely on, measured the same way:
+
+- a top-level unquoted `key: a: b` is a parse error; after the repair
+  (`key: >-\n  a: b`) the same document decodes;
+- a *nested* unquoted `metadata:\n  note: a: b` is a parse error on its own
+  (line 5) and the repair never touches indented lines, so it stays one;
+- an indented line directly after a repaired line is folded into the same
+  value (plain-scalar continuation) — it can never swallow a top-level key.
+
 Repo conventions that apply:
 
 - Errors are package-level sentinels in `pkg/skill/errors.go`; a new failure
@@ -111,8 +133,9 @@ Repo conventions that apply:
   value" — see the comment at `pkg/skill/skill.go:56-76` and its use at
   `pkg/skill/activation.go:80-91`.
 - Test style: `pkg/skill/skill_test.go` writes a `SKILL.md` body inline and
-  asserts on the parsed struct; follow `TestParseAllowedToolsBothSpellings`
-  (the test that starts at `:79`).
+  asserts on the parsed struct; follow `TestParse_AllowedToolsListSpelling`
+  (`pkg/skill/skill_test.go:84`, preceded by the comment that explains why both
+  spellings must parse).
 
 ## Commands you will need
 
@@ -120,15 +143,32 @@ Repo conventions that apply:
 | --- | --- | --- |
 | Package tests | `CGO_ENABLED=1 go test -tags fts5 ./pkg/skill -count=1` | `ok` (baseline: 11.5s) |
 | Consumer packages | `CGO_ENABLED=1 go test -tags fts5 ./pkg/run ./pkg/turn ./pkg/tool ./pkg/migrate ./pkg/architecture -count=1` | `ok` for each |
-| Focused run | `CGO_ENABLED=1 go test -tags fts5 ./pkg/skill -run 'TestParse\|TestScan' -v` | each named test PASSes |
-| Format | `gofmt -l pkg/skill` | prints nothing |
 | Vet | `CGO_ENABLED=1 go vet -tags fts5 ./pkg/skill` | exit 0 |
 
-`pkg/architecture` has four pre-existing failures at this baseline (gateway
-`login_lock_test.go`, `serve_core_test.go`, lsp `jsonrpc_limit_test.go`, tui
-`deliverables_outcome_test.go`) — they must stay at four, and no new one may
-appear. If a package you touch fails in a file you did not change, stop and
-report rather than fixing it.
+Focused runs go in a code block, never in a table cell: a `|` inside a GFM
+table must be escaped as `\|`, and Go's `-run` would then read `\|` as a
+literal pipe, match **zero** tests and still exit 0 (`ok … [no tests to run]`
+— measured: 0 `=== RUN` against 12 with the bare pipe). Copy these exactly:
+
+```bash
+# Parser tests. Expected `--- PASS: TestParse` count: 9 on the untouched tree,
+# 10 after Step 1, 13 after Step 2; "no tests to run" must be 0.
+CGO_ENABLED=1 go test -tags fts5 ./pkg/skill -run 'TestParse' -count=1 -v > /tmp/skill-parse.log 2>&1
+grep -c '^--- PASS: TestParse' /tmp/skill-parse.log; grep -c 'no tests to run' /tmp/skill-parse.log
+
+# Scan-through test (Step 3). Expected exactly 1 PASS, named as in Step 3.
+CGO_ENABLED=1 go test -tags fts5 ./pkg/skill -run '^TestDiscoveryRepairsAnUnquotedColonDescription$' -count=1 -v | grep -E '^(--- |ok|FAIL)'
+```
+
+`pkg/architecture` has exactly four failing **tests** on the untouched tree
+(run 2026-12-02 on `375529c8`): `TestPackageShape` (36 packages, maximum 35),
+`TestEveryPackageHasDocGo`, `TestPackagesStayUnderThirtyProductionFiles`
+(`pkg/gateway` has 36, maximum 34) and `TestTestFilesCorrespondToProductionFiles`
+(its items are `pkg/gateway/login_lock_test.go`, `serve_core_test.go`,
+`pkg/lsp/jsonrpc_limit_test.go`, `pkg/tui/deliverables_outcome_test.go`). The
+gate is: `--- FAIL` lines = exactly those four names, no fifth. If a package
+you touch fails in a file you did not change, stop and report rather than
+fixing it.
 
 ## Scope
 
@@ -182,7 +222,9 @@ ModelInvocation *bool `yaml:"model-invocation,omitempty"`
 DisableModelInvocation *bool `yaml:"disable-model-invocation,omitempty"`
 ```
 
-Add one resolver and call it at the end of `Parse`, before `return`:
+Add one resolver and call it at the end of `Parse` — after
+`skill.Body = body`, before `return &skill, nil` (the only caller; the method
+is unexported, so no nil check is needed):
 
 ```go
 // resolveFlagAliases folds the ecosystem spellings into the two fields the
@@ -191,9 +233,6 @@ Add one resolver and call it at the end of `Parse`, before `return`:
 // forebrain spelling wins when a file carries both, because it is the one this
 // client wrote.
 func (s *Skill) resolveFlagAliases() {
-    if s == nil {
-        return
-    }
     if s.SlashCommand == nil && s.UserInvocable != nil {
         v := *s.UserInvocable
         s.SlashCommand = &v
@@ -205,7 +244,9 @@ func (s *Skill) resolveFlagAliases() {
 }
 ```
 
-Tests to add in `pkg/skill/skill_test.go` (model on `:79-100`):
+Tests to add in `pkg/skill/skill_test.go`, one table-driven test named
+`TestParse_EcosystemFlagAliases` placed right after
+`TestParse_AllowedToolsListSpelling` (`:84`), five cases:
 
 - `disable-model-invocation: true` → `*ModelInvocation == false`.
 - `disable-model-invocation: false` → `*ModelInvocation == true`.
@@ -214,8 +255,8 @@ Tests to add in `pkg/skill/skill_test.go` (model on `:79-100`):
 - neither key → both pointers stay nil (the permissive default is preserved —
   do not turn them into `true` pointers).
 
-**Verify**: `CGO_ENABLED=1 go test -tags fts5 ./pkg/skill -run TestParse -v` →
-every `TestParse*` PASSes, including the five new cases.
+**Verify**: the parser run in "Commands you will need" →
+`grep -c '^--- PASS: TestParse'` = **10**, `no tests to run` = 0.
 
 ### Step 2: Repair an unquoted `: ` value instead of dropping the skill
 
@@ -278,38 +319,58 @@ The second decode (`allowed-tools`) must then read the possibly repaired
 `yamlPart` — it already does, because it uses the same variable; confirm by
 reading the function after the edit.
 
-Tests to add:
+Tests to add (three tests, named as here; each fixture is a whole document
+passed to `Parse` through a `strings.NewReader`):
 
-- the "Current state" fixture: `Parse` succeeds, `Name == "pdf-processing"`,
+- `TestParse_RepairsAnUnquotedColonValue` — the "Current state" fixture:
+  `Parse` succeeds, `Name == "pdf-processing"`,
   `Description == "Use this skill when: the user asks about PDFs"` — exactly,
   spaces preserved.
-- a genuinely broken document (e.g. a tab-indented block that YAML rejects, or
-  `description: [unclosed`) still returns an error — the repair must not
-  manufacture a skill out of garbage.
-- a valid document whose description already contains `: ` **and** is quoted
-  parses unchanged (repair never runs).
-- a nested `metadata:` value containing `: ` (indented line) is not rewritten;
-  if the whole document is otherwise valid it parses.
+- `TestParse_RepairLeavesBrokenDocumentsBroken` — documents that must still
+  return an error (both measured: the error survives the retry):
+  `description: [unclosed`, and a tab-indented `description:\n\ttabbed`. Do
+  **not** use an indented continuation line as a "broken" example — it folds
+  into the repaired value (see Current state).
+- `TestParse_RepairTouchesOnlyTopLevelValues` — three cases pinning the
+  guard: (a) a quoted `description: "Use this: when asked"` decodes on the
+  first attempt and is unaffected (`Description == "Use this: when asked"`);
+  (b) a document whose `metadata:` carries `note: a: b` unquoted — that nested
+  line is invalid YAML by itself and the repair never touches indented lines,
+  so the document still returns an error (assert `err != nil`); (c) a document
+  that fails on a top-level `description: Use when: asked` and carries
+  `metadata:\n  note: "keep: me"` → parses, `Description == "Use when: asked"`,
+  `Metadata["note"] == "keep: me"` (the quoted nested line is left alone).
 
-**Verify**: `CGO_ENABLED=1 go test -tags fts5 ./pkg/skill -run TestParse -v` →
-PASS; then `CGO_ENABLED=1 go test -tags fts5 ./pkg/skill -count=1` → `ok`.
+**Verify**: the parser run in "Commands you will need" →
+`grep -c '^--- PASS: TestParse'` = **13**, `no tests to run` = 0; then
+`CGO_ENABLED=1 go test -tags fts5 ./pkg/skill -count=1` → `ok`.
 
 ### Step 3: Prove the end-to-end path
 
 Confirm the scan now accepts the fixture through the real discovery entry point
-rather than only through `Parse`: `pkg/skill/discover_test.go` already builds a
-temp root and calls `scanSkillRoots`; add one case there with the unquoted-colon
-file and assert it is discovered with the frontmatter name. Keep the existing
-"no description → skipped" case untouched.
+rather than only through `Parse`: `pkg/skill/discover_test.go` is
+`package skill` (internal) and already builds a temp root and calls
+`scanSkillRoots` directly — model on `TestDiscoveryIgnoresSkillsWithoutADescription`
+(`:27`), which stays untouched. Add one test named
+`TestDiscoveryRepairsAnUnquotedColonDescription`: write the "Current state"
+fixture into `<root>/pdf-processing/SKILL.md`, call `scanSkillRoots([]string{root})`
+and assert exactly one result whose `Name == "pdf-processing"` and
+`Description == "Use this skill when: the user asks about PDFs"`. Name it
+exactly so: the discovery tests in this file are `TestDiscovery*`, while the
+package's `TestScan*` tests live in other files and would be selected instead
+by a `-run TestScan` pattern.
 
-**Verify**: `CGO_ENABLED=1 go test -tags fts5 ./pkg/skill -run TestScan -v` →
-PASS.
+**Verify**: the scan run in "Commands you will need" → exactly one line
+`--- PASS: TestDiscoveryRepairsAnUnquotedColonDescription`, then `ok`.
 
 ## Test plan
 
 - New cases live in `pkg/skill/skill_test.go` (parse) and
-  `pkg/skill/discover_test.go` (scan), modeled on the tests named above.
-- Cases: alias keys (5), repair (4), scan-through (1) — 10 new assertions.
+  `pkg/skill/discover_test.go` (scan), modeled on the tests named above:
+  `TestParse_EcosystemFlagAliases` (5 cases), `TestParse_RepairsAnUnquotedColonValue`,
+  `TestParse_RepairLeavesBrokenDocumentsBroken` (2 cases),
+  `TestParse_RepairTouchesOnlyTopLevelValues` (3 cases) and
+  `TestDiscoveryRepairsAnUnquotedColonDescription`.
 - Regression: the whole `pkg/skill` suite, plus `pkg/run` (it consumes
   `Activation.ModelInvocation`/`SlashCommand`), `pkg/turn` (slash-command
   derivation), `pkg/tool`, `pkg/migrate`.
@@ -321,10 +382,13 @@ ALL must hold:
 - [ ] `CGO_ENABLED=1 go test -tags fts5 ./pkg/skill -count=1` exits 0
 - [ ] `CGO_ENABLED=1 go test -tags fts5 ./pkg/run ./pkg/turn ./pkg/tool ./pkg/migrate -count=1` exits 0
 - [ ] `gofmt -l pkg/skill` prints nothing; `CGO_ENABLED=1 go vet -tags fts5 ./pkg/skill` exits 0
+- [ ] `CGO_ENABLED=1 go test -tags fts5 ./pkg/skill -run 'TestParse' -count=1 -v | grep -c '^--- PASS: TestParse'` prints **13**, and the same run prints no `no tests to run`
+- [ ] `CGO_ENABLED=1 go test -tags fts5 ./pkg/skill -run '^TestDiscoveryRepairsAnUnquotedColonDescription$' -count=1 -v | grep -c '^--- PASS'` prints **1**
 - [ ] `grep -c 'disable-model-invocation' pkg/skill/skill.go` ≥ 1 and
       `grep -c 'user-invocable' pkg/skill/skill.go` ≥ 1
 - [ ] `grep -n 'repairUnquotedColonValues' pkg/skill/skill.go` shows the
-      function and exactly one call site
+      function and exactly one call site; `grep -c 'resolveFlagAliases' pkg/skill/skill.go` = 2 (definition + call)
+- [ ] `CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -c '^--- FAIL'` prints **4**
 - [ ] `git status --porcelain -- pkg/skill` lists only `skill.go`,
       `skill_test.go`, `discover_test.go`
 - [ ] `plans/README.md` row for 426 updated
@@ -334,9 +398,9 @@ ALL must hold:
 Stop and report back (do not improvise) if:
 
 - The decode block in `pkg/skill/skill.go` does not match the excerpt above.
-- The repair makes a document parse that the official guide would consider a
-  different skill (e.g. it swallows a `name:` line into a folded value) — that
-  is a wrong repair, not a test to relax.
+- The repair changes any line other than the top-level `key: value` lines it
+  rewrote (a top-level `name:` line can never be swallowed — it is not
+  indented). That is a wrong repair, not a test to relax.
 - Any existing test in `pkg/skill` turns red for a reason other than the new
   behavior; do not edit an existing expectation to make it pass.
 - You find yourself needing to touch `discover.go` to make step 3 pass.
@@ -347,8 +411,14 @@ Stop and report back (do not improvise) if:
   it; `pkg/skill/catalog.go` renders only name/description/path, and plan 428
   extends what the activation block carries.
 - The repair is deliberately narrow (top-level lines, only after a failed
-  decode). If a second malformed pattern shows up in the wild, add it as its
-  own repair with its own failing fixture — never widen the existing guard.
+  decode). One known consequence, measured: an indented line directly after a
+  repaired line is folded into the same value — that is YAML's plain-scalar
+  continuation and the correct reading of a multi-line plain value. If a
+  second malformed pattern shows up in the wild, add it as its own repair with
+  its own failing fixture — never widen the existing guard.
+- The two alias fields stay exported on `Skill` for the docs table (plan 430);
+  nothing serializes `Skill` as JSON (`hub.go` has its own DTO), so they leak
+  nowhere.
 - A reviewer should scrutinize: that the forebrain spelling still wins when
   both are present, and that absent keys leave nil pointers (the permissive
   default) rather than a materialized `true`.

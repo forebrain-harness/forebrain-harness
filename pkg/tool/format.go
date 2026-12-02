@@ -2692,20 +2692,18 @@ func subagentElapsedLabel(startedAt, finishedAt int64) string {
 }
 
 // ToolStepHoldsNoCard reports whether a tool step's transcript card is
-// withheld. Two calls hold none: present_files, in every state — it is the
-// delivery pipeline's own machinery, the turn's deliverables group is the one
-// account of the files it handed over, and its failures are not the user's to
-// debug — and the exit-plan gate's wait, which lives entirely in its approval
-// prompt, so no surface paints a card while the call runs, awaits the
-// decision, or was abandoned to that wait — waiting, abandoned and canceled
-// hold no card. Of the gate's settled answers only the ones with something to
-// say draw: a denial in the user's own words (denyFeedback), a failure, the
-// exit itself. A wordless denial is the answer a surface already stated in its
-// own line, so it holds no card either.
+// withheld. One call holds none: the exit-plan gate's wait, which lives
+// entirely in its approval prompt, so no surface paints a card while the call
+// runs, awaits the decision, or was abandoned to that wait — waiting,
+// abandoned and canceled hold no card. Of the gate's settled answers only the
+// ones with something to say draw: a denial in the user's own words
+// (denyFeedback), a failure, the exit itself. A wordless denial is the answer
+// a surface already stated in its own line, so it holds no card either.
+//
+// A present_files call is not withheld: its card is drawn on every surface as
+// its head alone (ToolStepHeadOnly).
 func ToolStepHoldsNoCard(toolName, status, denyFeedback string) bool {
 	switch strings.ToLower(strings.TrimSpace(toolName)) {
-	case "present_files":
-		return true
 	case "exit_plan_mode":
 		switch strings.TrimSpace(status) {
 		case "running", "awaiting approval", "canceled":

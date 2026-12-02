@@ -124,6 +124,16 @@ func StoppedCardSaysNothing(f DisplayFrame) bool {
 	return strings.TrimSpace(target) == "" && strings.TrimSpace(suffix) == ""
 }
 
+// ToolStepHeadOnly reports whether a tool step's card is its head alone: the
+// surface draws the verb and its subject and no output area under them, in
+// every state and whatever body the step recorded — the files a present_files
+// call handed over are listed once, in the turn's deliverables group under
+// its last words, so the card only says that the delivery happened (owner
+// 2026-12-02). The card itself is never withheld (ToolStepHoldsNoCard).
+func ToolStepHeadOnly(toolName string) bool {
+	return strings.EqualFold(strings.TrimSpace(toolName), "present_files")
+}
+
 func defaultToolInvocationTarget(title string, meta ToolMeta) string {
 	invocation := strings.TrimSpace(meta.Invocation)
 	if invocation == "" {
@@ -265,7 +275,7 @@ func FailedActionPhrase(toolName string) string {
 	case "user_interaction":
 		return "ask user"
 	case "present_files":
-		return "present files"
+		return "deliver"
 	case "intermediate_tool":
 		return "save notes"
 	case "memories_list":

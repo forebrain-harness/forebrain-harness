@@ -2111,12 +2111,10 @@ func replayToolMessage(turn state.Message, meta tool.ToolMeta, callIndex map[str
 	// The gate's wait holds no card on any surface, live included, and a
 	// canceled gate was abandoned to that same wait: replay records the
 	// abandonment only in the approval confirmation line, never in a card.
-	// A present_files record is hidden the same way — except when it carries
-	// structured deliverables: those rows are the turn's group, so the record
-	// must still reach the reducer, which hides its card and collects them.
-	// A legacy present record without rows drew a card that said nothing the
-	// group does not; it draws nothing now.
-	if tool.ToolStepHoldsNoCard(toolName, meta.Status, meta.DenyFeedback) && len(meta.Deliverables) == 0 {
+	// A present_files record is not dropped here: its card is drawn as its
+	// head alone (tool.ToolStepHeadOnly), and its rows still reach the
+	// reducer, which hands them to the turn's deliverables group.
+	if tool.ToolStepHoldsNoCard(toolName, meta.Status, meta.DenyFeedback) {
 		return Message{}, "", false
 	}
 	summary := strings.TrimSpace(transcriptToolSummaryWithMeta(body, meta))

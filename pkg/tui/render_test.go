@@ -145,6 +145,36 @@ func TestDeniedToolCardBodyCarriesTheUsersWords(t *testing.T) {
 	}
 }
 
+// A delivery card is its head alone (tool.ToolStepHeadOnly, owner 2026-12-02):
+// the verb and the file names, and no output area under them in any state —
+// not the rows a present_files step recorded, not its error, not the "(no
+// output)" placeholder an empty body would otherwise earn, and not the body a
+// row stored before this rule.
+func TestPresentFilesCardIsItsHeadAlone(t *testing.T) {
+	files := []any{map[string]any{"path": "out/report.md"}, map[string]any{"path": "out/charts.xlsx"}}
+	for _, tc := range []struct {
+		name, status, content, head string
+	}{
+		{"done", "completed", "- **report.md** markdown 2.0 KB `out/report.md`", "Delivered report.md +1"},
+		{"running", "running", "", "Delivering report.md +1"},
+		{"failed", "failed", "**error** (present_files)\n\n```\nout/charts.xlsx is a directory\n```", "Failed to deliver report.md +1"},
+		{"empty body", "completed", "", "Delivered report.md +1"},
+	} {
+		painted := stripANSI(strings.Join(renderFrameLines(Frame{
+			Kind: FrameTool, Title: "present_files", Final: tc.status != "running", Content: tc.content,
+			ToolMeta: tool.ToolMeta{ToolName: "present_files", Status: tc.status, Input: map[string]any{"files": files}},
+		}, 100, DiffThemeDark, 0), "\n"))
+		if !strings.Contains(painted, tc.head) {
+			t.Fatalf("%s: the head %q is missing:\n%s", tc.name, tc.head, painted)
+		}
+		for _, leaked := range []string{"(no output)", "`out/report.md`", "is a directory", "**error**"} {
+			if strings.Contains(painted, leaked) {
+				t.Fatalf("%s: the body %q leaked under a head-only card:\n%s", tc.name, leaked, painted)
+			}
+		}
+	}
+}
+
 // mcpOutputSectionText extracts the fenced block following an "output:" heading
 // and unwraps a recognized MCP envelope. Unrecognized bodies remain verbatim so
 // callers can show tool output that does not use MCP content blocks.

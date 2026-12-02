@@ -38,6 +38,7 @@ import {
   skillCardTitle,
   thinkingBlockLabel,
   stepHoldsNoCard,
+  stepShowsHeadOnly,
   stoppedCardSaysNothing,
   STOPPED_CALL_BODY,
   timelineBlockKey,
@@ -3274,12 +3275,12 @@ describe('conversation tool and approval timeline', () => {
     await pendingSend
   }))
 
-  // A present_files call is delivery plumbing, not conversation: the block
-  // stays as data for the turn's delivery group, and the group's merge across
-  // an approval resume must never depend on the run-end frame alone — the
-  // resumed run's frame lists only its own files, and the first run's
-  // presented rows would be lost with the block. No gate anchor is created
-  // for a present call: it is not a gate.
+  // A present_files call is drawn as its head alone and stays as data for the
+  // turn's delivery group, and the group's merge across an approval resume
+  // must never depend on the run-end frame alone — the resumed run's frame
+  // lists only its own files, and the first run's presented rows would be
+  // lost with the block. No gate anchor is created for a present call: it is
+  // not a gate.
   it('keeps both runs presented rows as data when a resumed run closes with only its own artifact', withFakeWebSocket(async () => {
     const { stream, socket, pendingSend } = await startLiveStream('live-cross-run', 'run-1')
 
@@ -3869,6 +3870,19 @@ describe('conversation tool and approval timeline', () => {
     expect(stepHoldsNoCard({ toolName: 'exit_plan_mode', status: 'canceled' })).toBe(true)
     expect(stepHoldsNoCard({ toolName: 'exit_plan_mode', status: 'completed' })).toBe(false)
     expect(stepHoldsNoCard({ toolName: 'shell', status: 'running' })).toBe(false)
+    // A delivery is never withheld (owner 2026-12-02): its card paints in every
+    // state, as its head alone.
+    for (const status of ['running', 'awaiting approval', 'completed', 'failed', 'canceled']) {
+      expect(stepHoldsNoCard({ toolName: 'present_files', status }), status).toBe(false)
+    }
+  })
+
+  it('marks exactly the delivery card as its head alone', () => {
+    expect(stepShowsHeadOnly({ toolName: 'present_files' })).toBe(true)
+    expect(stepShowsHeadOnly({ toolName: ' Present_Files ' })).toBe(true)
+    expect(stepShowsHeadOnly({ toolName: 'shell' })).toBe(false)
+    expect(stepShowsHeadOnly({ toolName: 'exit_plan_mode' })).toBe(false)
+    expect(stepShowsHeadOnly({ toolName: '' })).toBe(false)
   })
 
   it('drops the card a stop left with nothing to say, and settles the one that names its call', () => {

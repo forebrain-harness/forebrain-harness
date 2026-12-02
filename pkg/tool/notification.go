@@ -377,10 +377,11 @@ type ToolMeta struct {
 	// plan is the deliverable and must not be carried out.
 	PlanOnly bool `json:"plan_only,omitempty"`
 	// Deliverables is what a present_files call registered: the files the user
-	// receives from this conversation. The card and the turn's "deliverables"
-	// group both read these rows, and the row list is the only criterion — a
-	// step recorded before the tool reported them carries none, so an old
-	// session keeps the card it always had. Absent on every other call.
+	// receives from this conversation. The turn's "deliverables" group reads
+	// these rows (the call's own card is its head alone and lists nothing),
+	// and the row list is the only criterion — a step recorded before the
+	// tool reported them carries none, so an old session keeps the card it
+	// always had. Absent on every other call.
 	Deliverables []Deliverable `json:"deliverables,omitempty"`
 }
 

@@ -15,6 +15,7 @@
       :status="toolStatus"
       :status-label="toolStatusLabel"
       :status-on-node="onLine"
+      :foldable="!headOnly"
     >
       <template #after-title>
         <!-- The eye: the head's one line ended in an ellipsis, or the command
@@ -34,7 +35,10 @@
         </Button>
       </template>
     </ToolHeader>
-    <ToolContent class="tool-card-body">
+    <!-- A head-only card (a delivery) has no output area at all: the fold, the
+         chevron and this panel are the body's, and the turn's delivery group
+         is where its files are listed and opened. -->
+    <ToolContent v-if="!headOnly" class="tool-card-body">
       <!-- While the call waits on the reader, what the decision turns on is
            the panel (plan 138): the gate's facts replace the result the call
            has not produced yet. -->
@@ -225,7 +229,7 @@ import { Button } from '@repo/shadcn-vue/components/ui/button'
 import { Tool, ToolHeader, ToolContent, ToolOutput } from '@repo/elements/tool'
 import { t, useI18n } from '@/locales'
 import { forebrainApi, type WorkspaceScope } from '@/lib/api'
-import { skillCardTitle, imageBytesLabel, answeredAskEntries, type SubagentToolStep } from '@/composables/useChatStream'
+import { skillCardTitle, imageBytesLabel, answeredAskEntries, stepShowsHeadOnly, type SubagentToolStep } from '@/composables/useChatStream'
 import { injectPendingActions } from '@/composables/providePendingActions'
 import { useSurfaceNavigation } from '@/composables/provideSurfaceNavigation'
 import type { ActionRow } from '@/composables/usePendingActions'
@@ -500,6 +504,14 @@ const isShellBody = computed(() => (
   String(props.step.toolName ?? '').trim().toLowerCase() === 'shell'
   && (Boolean(props.step.shellCard) || toolStatus.value === 'running')
 ))
+
+/**
+ * A delivery's card is its head alone (stepShowsHeadOnly, bound to the
+ * runtime's tool.ToolStepHeadOnly): "Delivered report.pdf +2" says everything
+ * it has to say, and the turn's delivery group lists the files. Nothing is
+ * folded under the head — not the body the step recorded, not an older row's.
+ */
+const headOnly = computed(() => stepShowsHeadOnly({ toolName: String(props.step.toolName ?? '') }))
 
 /** A non-zero exit rides the head left of the duration; 0 and absent are the same. */
 /** A peer_list answer draws the roster; an empty roster still draws its own

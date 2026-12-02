@@ -6635,12 +6635,13 @@ func deliverableToolMessage(rows []tool.Deliverable, status, content string) New
 	}}
 }
 
-// TestPresentFilesHoldsNoCardButKeepsDeliverables pins the hidden plumbing
-// rule: a present_files call draws no card in any state — its rows are the
-// turn's group, its failure is not the user's to debug — while the structured
-// rows it reported still reach that group at the turn's close. A record with
-// no rows (a legacy "Presented files." card) draws nothing anywhere.
-func TestPresentFilesHoldsNoCardButKeepsDeliverables(t *testing.T) {
+// TestPresentFilesDrawsItsHeadAloneAndKeepsDeliverables pins the delivery
+// card's rule (owner 2026-12-02): a present_files call draws its card in
+// every state — its head alone, never its body (TestPresentFilesCardIsItsHeadAlone
+// pins the rendering) — while the structured rows it reported still reach the
+// turn's group at the turn's close. A record with no rows (a legacy
+// "Presented files." card) draws its head too and gives the turn no files.
+func TestPresentFilesDrawsItsHeadAloneAndKeepsDeliverables(t *testing.T) {
 	for _, tc := range []struct {
 		status  string
 		content string
@@ -6653,23 +6654,23 @@ func TestPresentFilesHoldsNoCardButKeepsDeliverables(t *testing.T) {
 	} {
 		r := &Reducer{}
 		frames := r.Reduce(deliverableToolMessage(deliverableRows(), tc.status, tc.content)).Frames
-		if len(frames) != 0 {
-			t.Fatalf("%s: frames = %#v, want no card at all", tc.status, frames)
+		if len(frames) != 1 || frames[0].Kind != FrameTool {
+			t.Fatalf("%s: frames = %#v, want the one head-only card", tc.status, frames)
 		}
 	}
-	// The hidden card's rows survive: the turn closes with one group holding
-	// both files.
+	// The card's rows survive: the turn closes with one group holding both
+	// files.
 	r := &Reducer{}
 	r.Reduce(deliverableToolMessage(deliverableRows(), "completed", ""))
 	ev := r.Reduce(RunEndedMsg{RunID: "run-1", ClosesTurn: true, EndedNormally: true})
 	if len(ev.Frames) != 1 || ev.Frames[0].Kind != FrameDeliverables || len(ev.Frames[0].Deliverables) != 2 {
-		t.Fatalf("closing frames = %#v, want the hidden call's two rows in one group", ev.Frames)
+		t.Fatalf("closing frames = %#v, want the call's two rows in one group", ev.Frames)
 	}
-	// A step recorded before the tool reported rows draws nothing and gives
+	// A step recorded before the tool reported rows draws its head and gives
 	// the turn no deliverables at all.
 	r2 := &Reducer{}
-	if frames := r2.Reduce(deliverableToolMessage(nil, "completed", "Presented files.")).Frames; len(frames) != 0 {
-		t.Fatalf("legacy rowless card = %#v, want nothing drawn", frames)
+	if frames := r2.Reduce(deliverableToolMessage(nil, "completed", "Presented files.")).Frames; len(frames) != 1 || frames[0].Kind != FrameTool {
+		t.Fatalf("legacy rowless card = %#v, want its head drawn", frames)
 	}
 	if got := r2.Reduce(RunEndedMsg{RunID: "run-1", ClosesTurn: true, EndedNormally: true}).Frames; len(got) != 0 {
 		t.Fatalf("a turn that presented no rows drew %#v", got)
@@ -7289,15 +7290,19 @@ func TestReplayDrawsTheGroupAboveItsWorkedLine(t *testing.T) {
 	if len(frames[group].Deliverables) != 2 {
 		t.Fatalf("replayed group rows = %#v", frames[group].Deliverables)
 	}
-	// No present_files card exists at all on replay either: the hidden call's
-	// records leave the group as the only trace of the delivery.
+	// Replay draws the delivery's card too, as its head alone: one card for
+	// the call, and the group remains the one place the files are listed.
+	cards := 0
 	for _, f := range frames {
-		if f.Kind == FrameTool && strings.EqualFold(strings.TrimSpace(f.ToolMeta.ToolName), "present_files") {
-			t.Fatalf("replay drew a present_files card: %#v", f)
+		if f.Kind != FrameTool {
+			continue
 		}
-		if f.Kind == FrameTool && strings.EqualFold(strings.TrimSpace(f.Title), "present_files") {
-			t.Fatalf("replay drew a present_files card: %#v", f)
+		if strings.EqualFold(strings.TrimSpace(f.ToolMeta.ToolName), "present_files") || strings.EqualFold(strings.TrimSpace(f.Title), "present_files") {
+			cards++
 		}
+	}
+	if cards != 1 {
+		t.Fatalf("replay drew %d present_files cards, want exactly one head-only card (frames %#v)", cards, frames)
 	}
 }
 

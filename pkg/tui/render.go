@@ -2289,6 +2289,16 @@ func (r *Renderer) renderCompactFrame(f Frame, fallbackTitle string, color strin
 		_, _ = fmt.Fprintln(r.out, wrapCardHeader(line, lineColor, r.layoutTermWidth()))
 	}
 
+	// A delivery card is its head alone (tool.ToolStepHeadOnly): the files are
+	// the turn's deliverables group's to list, and the body a present_files
+	// step recorded — its rows, its error, the "(no output)" placeholder an
+	// empty body would otherwise earn, or the body a row stored before this
+	// rule — is never drawn under the head.
+	if f.Kind == FrameTool && tool.ToolStepHeadOnly(title) {
+		_, _ = fmt.Fprintln(r.out)
+		return
+	}
+
 	if f.Kind == FrameTool && strings.EqualFold(strings.TrimSpace(f.ToolMeta.PreviewKind), "image") {
 		// An image step has no text body: one marker line naming the file, its
 		// pixel and encoded sizes, and the key that opens it. It never falls
