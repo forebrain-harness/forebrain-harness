@@ -225,6 +225,46 @@ func FormatToolStepResult(evt StepEvent, maxBytes int) (formatted string, trunca
 	return body, truncated
 }
 
+// failedToolEnvelopeHeading is what a failed tool's shared body opens with.
+const failedToolEnvelopeHeading = "**error**"
+
+// FailedToolDisplayReason reads the reason back out of a failed tool's shared
+// body — the inverse of the envelope FormatToolStepResult writes — so a surface
+// that kept only the body (a replayed row) shows the reader the same sentence
+// the live card showed, tool name and all absent. ok is false when the content
+// is not that envelope, which is every body that was not written by the failure
+// path.
+func FailedToolDisplayReason(body string) (string, bool) {
+	trimmed := strings.TrimSpace(body)
+	if !strings.HasPrefix(strings.ToLower(trimmed), failedToolEnvelopeHeading) {
+		return "", false
+	}
+	heading := trimmed
+	remainder := ""
+	if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
+		heading = strings.TrimSpace(trimmed[:idx])
+		remainder = strings.TrimSpace(trimmed[idx+1:])
+	}
+	// The envelope's own shape: a heading, then the reason in a fence.
+	if fenced := firstFencedBody(remainder); fenced != "" {
+		return fenced, true
+	}
+	if remainder != "" {
+		return remainder, true
+	}
+	// The one-line shape a migrated row can carry: `**error** (tool) reason`.
+	inline := strings.TrimSpace(heading[len(failedToolEnvelopeHeading):])
+	if strings.HasPrefix(inline, "(") {
+		if idx := strings.IndexByte(inline, ')'); idx >= 0 {
+			inline = strings.TrimSpace(inline[idx+1:])
+		}
+	}
+	if inline != "" {
+		return inline, true
+	}
+	return "", false
+}
+
 // skillLoadDisplayBody is the semantic text a completed or failed skill step
 // carries as its user-visible body. It names where the skill was loaded from
 // and, on failure, the raw error as-is: error text is what diagnosis needs, and

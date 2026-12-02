@@ -1183,7 +1183,7 @@ export function stoppedCardSaysNothing(step: SubagentToolStep): boolean {
  * When a row carries none, the card is left without a body rather than
  * falling back to the model-facing result, which was never meant to be read.
  */
-export function toolStepFromRow(row: { toolStepId?: string | null; toolMetaJson?: string | null; partsJson?: string | null; subagentCall?: SubagentCall | null; header?: string; headerParts?: HeaderParts | null; shellCard?: ShellCard | null; fileDiff?: FileDiffFacts | null; readableAnswer?: unknown }, call?: StoredToolCall): SubagentToolStep {
+export function toolStepFromRow(row: { toolStepId?: string | null; toolMetaJson?: string | null; partsJson?: string | null; subagentCall?: SubagentCall | null; header?: string; headerParts?: HeaderParts | null; shellCard?: ShellCard | null; fileDiff?: FileDiffFacts | null; readableAnswer?: unknown; error?: string }, call?: StoredToolCall): SubagentToolStep {
   const display = parseToolDisplayPart(row.partsJson)
   const meta = { ...toolMetaRecord(row.toolMetaJson), ...toolMetaRecord(display.toolMetaJson) }
   const toolName = metaString(meta, 'tool_name') || String(call?.name ?? '').trim()
@@ -1208,6 +1208,10 @@ export function toolStepFromRow(row: { toolStepId?: string | null; toolMetaJson?
     ...(denyFeedback ? { denyFeedback } : {}),
     status,
     output: display.body,
+    // A failed row's reason, read back by the gateway out of the stored body
+    // (plan 425 D2): the reloaded card shows the sentence the live one showed
+    // instead of re-rendering the failure envelope as Markdown.
+    ...(row.error ? { error: row.error } : {}),
     category: metaString(meta, 'category') || undefined,
     skillName: metaString(meta, 'skill_name') || undefined,
     skillPath: metaString(meta, 'skill_path') || undefined,

@@ -225,6 +225,12 @@ export interface ChatMessageRecord {
    * engine as its fields or its text (pkg/tool ReadableAnswer).
    */
   readableAnswer?: import('@/composables/useChatStream').ReadableAnswer | null
+  /**
+   * A failed tool row's reason, read back by the engine out of the stored body
+   * (plan 425 D2): the same sentence the live card's error line showed, so a
+   * reload does not render the failure envelope as Markdown.
+   */
+  error?: string
   memoryCitation?: MemoryCitation | null
 }
 

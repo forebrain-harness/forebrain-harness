@@ -2294,6 +2294,13 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 		// itself — the generic formatter's envelope, or what a migrated
 		// session recorded — read as its fields or its text.
 		ReadableAnswer *tool.ReadableAnswer `json:"readable_answer,omitempty"`
+		// Error is a failed tool row's reason, read back out of the body the
+		// engine stored (the failure envelope) exactly as the live card's
+		// error line read it, with the "tool <name>: " prefix the model's
+		// copy carries stripped. Absent on every other row: a page that
+		// reloads a failure must show the same sentence it showed live,
+		// without re-rendering the envelope as Markdown.
+		Error string `json:"error,omitempty"`
 		// SubagentCall is a tool row's card facts: what the subagent_* call
 		// it answered was about, derived once by the engine so the reloaded
 		// card says what the live one said. Transport only; the derivation
@@ -2468,7 +2475,17 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 				if diff := fileDiffFor(toolName, body); diff != nil {
 					m.FileDiff = diff
 				}
-				m.ReadableAnswer = readableAnswerFor(toolName, body, storedToolRowMeta(t.PartsJSON, t.ToolMetaJSON).Input)
+				toolMeta := storedToolRowMeta(t.PartsJSON, t.ToolMetaJSON)
+				m.ReadableAnswer = readableAnswerFor(toolName, body, toolMeta.Input)
+				// A failed call's reason, read back the way the live card read
+				// it: the body's envelope inverted, then the model's own "tool
+				// <name>: " prefix removed so a row persisted before the
+				// executor stopped writing one reloads clean too.
+				if strings.EqualFold(strings.TrimSpace(toolMeta.Status), "failed") {
+					if reason, ok := tool.FailedToolDisplayReason(body); ok {
+						m.Error = strings.TrimSpace(strings.TrimPrefix(reason, "tool "+toolName+": "))
+					}
+				}
 			case "assistant":
 				m.CallHeaderList = canceledCallHeaderList(displayRoot, t.PartsJSON)
 			}

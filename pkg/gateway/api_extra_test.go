@@ -11445,3 +11445,51 @@ func TestSessionPlanSurfacesCarryTheOwnedSet(t *testing.T) {
 	require.Equal(t, "plans/001-foundation.md", byName["001-foundation.md"])
 	require.Equal(t, "plans/README.md", byName["README.md"])
 }
+
+// TestToolRowFailureCarriesTheBareReason pins D2: a reloaded failed row carries
+// the reason the live card showed. The body's envelope is read back and the
+// model's "tool <name>: " prefix stripped, so a row persisted before the
+// executor stopped writing one reloads just as clean; a completed row carries
+// nothing.
+func TestToolRowFailureCarriesTheBareReason(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	require.NoError(t, sessions.Ensure(ctx, "s1", "s1"))
+
+	failed := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, ToolName: "skill_publish",
+		Input: map[string]any{"name": "never-drafted", "note": "first release"},
+		Error: "never-drafted has no draft to publish",
+	}
+	failedBody, _ := tool.FormatToolStepResult(failed, tool.DefaultMaxFormattedBody)
+	require.NoError(t, seedToolRow(ctx, sessions, "s1", "skill_publish", failedBody, tool.BuildToolMeta(failed)))
+
+	published := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, ToolName: "skill_publish",
+		Input:  map[string]any{"name": "run-forebrain", "note": "fix driver"},
+		Output: map[string]any{"preview_kind": "skill_publish", "skill_name": "run-forebrain", "skill_version": 2},
+	}
+	publishedBody, _ := tool.FormatToolStepResult(published, tool.DefaultMaxFormattedBody)
+	require.NoError(t, seedToolRow(ctx, sessions, "s1", "skill_publish", publishedBody, tool.BuildToolMeta(published)))
+
+	// A row written before D1 keeps the model's prefix inside its body.
+	legacyBody := "**error** (shell)\n\n```\ntool shell: context deadline exceeded\n```"
+	legacyMeta := tool.ToolMeta{ToolName: "shell", Status: "failed", Input: map[string]any{"command": "go test ./..."}}
+	require.NoError(t, seedToolRow(ctx, sessions, "s1", "shell", legacyBody, legacyMeta))
+
+	s := &Server{Sessions: sessions}
+	rec := cronRequest(t, s, http.MethodGet, "/api/chat/sessions/s1/messages", nil, s.handleChatMessages, "id", "s1")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var rows []struct {
+		Role  string `json:"role"`
+		Error string `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rows))
+	require.Len(t, rows, 3)
+	require.Equal(t, "never-drafted has no draft to publish", rows[0].Error)
+	require.Equal(t, "", rows[1].Error, "a completed row carries no error")
+	require.Equal(t, "context deadline exceeded", rows[2].Error, "an old row's model-facing prefix is stripped for the reader")
+}

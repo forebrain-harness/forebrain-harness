@@ -4033,3 +4033,35 @@ func TestBuildToolMetaProjectsThePublishedSkillVersion(t *testing.T) {
 	require.NoError(t, json.Unmarshal(ev.Payload, &completed))
 	require.Equal(t, 3, completed.ToolMeta.SkillVersion, "the canonical event lost the published version")
 }
+
+// TestFailedToolDisplayReasonReadsTheEnvelopeBack pins D2's inverse: the three
+// body shapes a failed tool's card can hold all read back to the reason alone,
+// so a reloaded row shows the sentence the live card showed instead of
+// re-rendering the envelope (tool name and fence) as Markdown.
+func TestFailedToolDisplayReasonReadsTheEnvelopeBack(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body, want string
+		ok               bool
+	}{
+		{"heading and fence", "**error** (skill_publish)\n\n```\nrun-forebrain has no draft to publish\n```", "run-forebrain has no draft to publish", true},
+		{"heading and remainder", "**error** (shell)\n\ntool shell: context deadline exceeded", "tool shell: context deadline exceeded", true},
+		{"inline", "**error** (shell) context deadline exceeded", "context deadline exceeded", true},
+		{"not an envelope", "Loaded from /w/skills/x/SKILL.md", "", false},
+		{"empty", "   ", "", false},
+	} {
+		got, ok := FailedToolDisplayReason(tc.body)
+		require.Equal(t, tc.ok, ok, tc.name)
+		require.Equal(t, tc.want, got, tc.name)
+	}
+
+	// The round trip: what the failure path writes is what this reads back.
+	written, _ := FormatToolStepResult(StepEvent{
+		Kind: StepKindToolCompleted, ToolName: "skill_publish",
+		Input: map[string]any{"name": "run-forebrain"},
+		Error: "run-forebrain has no draft to publish",
+	}, DefaultMaxFormattedBody)
+	reason, ok := FailedToolDisplayReason(written)
+	require.True(t, ok, "the envelope the failure path writes must parse back: %q", written)
+	require.Equal(t, "run-forebrain has no draft to publish", reason)
+}

@@ -3089,6 +3089,33 @@ describe('skill message cards', () => {
     expect(step.output).toContain('permission denied')
   })
 
+  it('reloads a failed card with the reason the live one showed, never the envelope', () => {
+    const reason = 'run-forebrain has no draft to publish'
+    const live = toolStepFromPayload(
+      {
+        stepId: 'call-failed-publish',
+        toolName: 'skill_publish',
+        displayBody: `**error** (skill_publish)\n\n\`\`\`\n${reason}\n\`\`\``,
+        error: reason,
+        toolMeta: { tool_name: 'skill_publish', status: 'failed', input: { name: 'run-forebrain', note: 'fix driver' } },
+      },
+      true,
+      'fallback-id',
+    )
+    // The gateway reads the reason back out of the stored body (plan 425 D2);
+    // the page only has to carry it onto the step.
+    const rowMeta = { tool_name: 'skill_publish', status: 'failed', input: { name: 'run-forebrain' } }
+    const reloaded = toolStepFromRow({
+      toolStepId: 'call-failed-publish',
+      toolMetaJson: JSON.stringify(rowMeta),
+      partsJson: JSON.stringify([{ type: 'tool_display', body: live.output, summary: 'failed: ran skill_publish', tool_meta_json: JSON.stringify(rowMeta) }]),
+      error: reason,
+    })
+    expect(reloaded.error).toBe(live.error)
+    expect(reloaded.error).toBe(reason)
+    expect(reloaded.output).not.toContain('tool skill_publish:')
+  })
+
   it('titles the terminal card from the identity, never from arguments or bodies', () => {
     const step = toolStepFromPayload(
       {
