@@ -222,6 +222,11 @@ func ValidateSpecWrite(raw []byte) error {
 	if err != nil {
 		return err
 	}
+	return validateSpecFields(parsed)
+}
+
+// validateSpecFields is the Agent Skills rule set every write gate shares.
+func validateSpecFields(parsed *Skill) error {
 	name := strings.TrimSpace(parsed.Name)
 	if name == "" {
 		return ErrMissingSkillName
@@ -236,6 +241,45 @@ func ValidateSpecWrite(raw []byte) error {
 		return ErrDescriptionTooLong
 	}
 	if utf8.RuneCountInString(parsed.Compatibility) > specCompatibilityMax {
+		return ErrCompatibilityTooLong
+	}
+	return nil
+}
+
+// ValidateSpecEdit is the gate for a SKILL.md that already exists on disk.
+// Forebrain refuses what an edit makes worse, not what the file inherited:
+// third-party skills arrive under names a strict client rejects and with
+// over-long descriptions, and refusing every edit to them would leave a skill
+// forebrain loads but the model can never fix. Every rule ValidateSpecWrite
+// applies applies here too — except on a field the edit left exactly as it
+// found it. A description is required on every write: an edit that drops it
+// takes the skill out of every listing. A prior file that does not parse gets
+// the full creation gate.
+func ValidateSpecEdit(current, next []byte) error {
+	parsed, err := Parse(bytes.NewReader(next))
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(parsed.Description) == "" {
+		return ErrMissingDescription
+	}
+	prior, err := Parse(bytes.NewReader(current))
+	if err != nil || prior == nil {
+		return validateSpecFields(parsed)
+	}
+	name := strings.TrimSpace(parsed.Name)
+	if name != strings.TrimSpace(prior.Name) {
+		if name == "" {
+			return ErrMissingSkillName
+		}
+		if !specSkillName(name) {
+			return fmt.Errorf("%q %w", name, ErrInvalidSkillName)
+		}
+	}
+	if parsed.Description != prior.Description && utf8.RuneCountInString(parsed.Description) > specDescriptionMax {
+		return ErrDescriptionTooLong
+	}
+	if parsed.Compatibility != prior.Compatibility && utf8.RuneCountInString(parsed.Compatibility) > specCompatibilityMax {
 		return ErrCompatibilityTooLong
 	}
 	return nil

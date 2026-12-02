@@ -267,3 +267,50 @@ func TestScanCarriesSpecWarningsForAKeptSkill(t *testing.T) {
 		t.Fatalf("warnings = %v, want the name and description departures", found[0].Warnings)
 	}
 }
+
+// An edit is refused for what it worsens and allowed to carry what it found:
+// the off-spec name and the over-long description an installed skill arrived
+// with do not block a fix, a rename that stays off-spec or a description that
+// grows past the limit do, and dropping the description always does.
+func TestValidateSpecEditRefusesOnlyWhatTheEditWorsens(t *testing.T) {
+	long := strings.Repeat("x", 1100)
+	inherited := "---\nname: deep_research\ndescription: " + long + "\n---\n\nbody\n"
+	cases := []struct {
+		name    string
+		current string
+		next    string
+		want    error // nil means allowed
+	}{
+		{"inherited name and description, body fixed", inherited,
+			"---\nname: deep_research\ndescription: " + long + "\n---\n\nbody, fixed\n", nil},
+		{"rename that stays off-spec", inherited,
+			"---\nname: Deep_Research\ndescription: short\n---\n\nbody\n", ErrInvalidSkillName},
+		{"rename that removes the name", inherited,
+			"---\ndescription: short\n---\n\nbody\n", ErrMissingSkillName},
+		{"description grows past the limit", "---\nname: deep_research\ndescription: short\n---\n\nbody\n",
+			"---\nname: deep_research\ndescription: " + long + "\n---\n\nbody\n", ErrDescriptionTooLong},
+		{"description removed", inherited,
+			"---\nname: deep_research\n---\n\nbody\n", ErrMissingDescription},
+		{"prior file does not parse gets the creation gate", "not frontmatter",
+			"---\nname: deep_research\ndescription: short\n---\n\nbody\n", ErrInvalidSkillName},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateSpecEdit([]byte(tc.current), []byte(tc.next))
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("an edit that inherits the file's own departures was refused: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+	// A conforming rename is allowed by the field gate; whether the new name
+	// matches the directory is the write guard's rule, not this one's.
+	if err := ValidateSpecEdit([]byte(inherited), []byte("---\nname: deep-research\ndescription: short\n---\n\nbody\n")); err != nil {
+		t.Fatalf("a conforming rename was refused: %v", err)
+	}
+}
