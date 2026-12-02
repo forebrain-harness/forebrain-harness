@@ -96,10 +96,12 @@ type llmModelRow struct {
 	APIKey      string `json:"api_key,omitempty"`
 	LoginBacked bool   `json:"login_backed"`
 	// Source is the subscription that wrote the row ("" = added by hand), and
-	// SourceName its label; SourceState is how that sign-in stands right now.
-	// SourceAccount is who it is signed in as (nil = no login or no name to
-	// show) and SourceCanLogout whether the row's source card may offer the
-	// sign-out.
+	// SourceName its label. SourceAccount is who it is signed in as (nil = no
+	// login or no name to show), read locally, and SourceCanLogout whether the
+	// row's source card may offer the sign-out. This list asks no vendor
+	// whether a sign-in still works, so SourceState is never filled here
+	// (owner 2026-12-02): a surface that needs that answer asks the
+	// subscriptions page, which probes.
 	Source          string               `json:"source,omitempty"`
 	SourcePlan      string               `json:"source_plan,omitempty"`
 	SourceName      string               `json:"source_name,omitempty"`
@@ -540,7 +542,10 @@ func (s *Server) llmModelRowOf(r *http.Request, scope llmModelScope, row state.L
 		out.SourceName = llmText(r, labelZH, label)
 		out.SourceState = states.of(row.Source)
 		out.SourceAccount = states.accountOf(row.Source)
-		out.SourceCanLogout = subscriptionCanLogout(sub, out.SourceState, out.SourceAccount)
+		// No state to judge here: the login this machine stored is the one the
+		// row's sign-out would remove, and whether it still works is not this
+		// list's question (owner 2026-12-02).
+		out.SourceCanLogout = subscriptionLoginStored(sub, out.SourceAccount)
 	}
 	return out
 }
@@ -560,6 +565,12 @@ func (s *Server) handleLLMModels(w http.ResponseWriter, r *http.Request) {
 // listLLMModels answers one page of the table. The order is the table's own
 // (oldest first): it is storage order, not priority, and it is the order every
 // picker offers.
+//
+// The answer is the stored rows alone (owner 2026-12-02): no vendor is asked
+// whether a sign-in still works, because this list is what a search box
+// re-reads on every pause of typing. A row of a subscription still names the
+// account it calls as — a local read — and 「is that sign-in still good」 is the
+// accounts page's question.
 func (s *Server) listLLMModels(w http.ResponseWriter, r *http.Request) {
 	scope, ok := s.llmModelScope(w, r)
 	if !ok {
@@ -570,12 +581,7 @@ func (s *Server) listLLMModels(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// One context for the whole page: the sign-in probes below share it, so a
-	// vendor that hangs delays this list by at most one discovery timeout
-	// rather than one per subscription row.
-	ctx, cancel := context.WithTimeout(r.Context(), modelsDiscoveryTimeout)
-	defer cancel()
-	states := newSubscriptionStates(s, ctx)
+	states := newStoredSubscriptionStates(s, r.Context())
 	out := make([]llmModelRow, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, s.llmModelRowOf(r, scope, row, states))
@@ -640,7 +646,7 @@ func (s *Server) createLLMModel(w http.ResponseWriter, r *http.Request) {
 		s.failLLMModelWrite(w, r, err)
 		return
 	}
-	states := newSubscriptionStates(s, r.Context())
+	states := newStoredSubscriptionStates(s, r.Context())
 	writeJSONStatus(w, http.StatusCreated, s.llmModelRowOf(r, scope, created, states))
 }
 
@@ -687,7 +693,7 @@ func (s *Server) updateLLMModel(w http.ResponseWriter, r *http.Request) {
 		s.failLLMModelWrite(w, r, err)
 		return
 	}
-	states := newSubscriptionStates(s, r.Context())
+	states := newStoredSubscriptionStates(s, r.Context())
 	writeJSON(w, s.llmModelRowOf(r, scope, updated, states))
 }
 

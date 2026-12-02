@@ -66,7 +66,7 @@
         </button>
       </div>
 
-      <div :class="variant === 'tab' ? 'wide-body' : 'page-body'">
+      <div ref="bodyRef" :class="variant === 'tab' ? 'wide-body' : 'page-body'" @scroll="loadMoreIfAtEnd">
         <div v-if="variant === 'tab'" class="page-actions">
           <button type="button" class="btn btn-primary" data-testid="models-add" @click="emit('add')">
             <Plus class="ic" aria-hidden="true" />{{ t('models.add') }}
@@ -111,15 +111,21 @@
             <button type="button" class="btn" data-testid="models-clear-search" @click="clearSearch">{{ t('models.clearSearch') }}</button>
           </div>
         </div>
-        <ModelRow
-          v-for="row in rows"
-          v-else
-          :key="row.id"
-          :row="row"
-          @edit="emit('edit', $event)"
-          @set-default="makeDefault"
-          @remove="askRemove"
-        />
+        <template v-else>
+          <ModelRow
+            v-for="row in rows"
+            :key="row.id"
+            :row="row"
+            @edit="emit('edit', $event)"
+            @set-default="makeDefault"
+            @remove="askRemove"
+          />
+          <!-- The next page is on its way: the list says so at its end rather
+               than stopping short with no word. -->
+          <div v-if="loading" class="state state--more" data-testid="models-loading-more">
+            <span class="spin" aria-hidden="true" />{{ t('models.loadingMore') }}
+          </div>
+        </template>
       </div>
 
       <ConfirmDialog
@@ -156,14 +162,13 @@
  * menu's 「管理模型」 opens in the sidebar, and the right-hand half of the same
  * page in an editor tab.
  *
- * The list is the server's: `useServerList` asks for a page and the search box
- * is its `q`, so the box narrows what the server sends rather than filtering a
- * copy here. One page carries the install's models — the count beside the group
- * header is the server's total, and there is no pager to hide rows behind
- * (a models list is a handful of rows; paging belongs to the conversation
- * lists).
+ * The rows are the server's: `useServerList` asks for a page, the search box is
+ * its `q`, and the list grows a page at a time as it is scrolled — reaching the
+ * end is this page's version of turning a page, exactly as the web's models
+ * table turns one with its pager. Nothing is filtered here: the box narrows
+ * what the server sends (owner 2026-12-02).
  */
-import { computed, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowLeft, LogIn, PanelTop, Plus, RotateCw, Search, X } from 'lucide-vue-next'
 
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -197,19 +202,60 @@ const emit = defineEmits<{
   edit: [row: LlmModelRow]
 }>()
 
-const { rows, total, q, loading, error, reload } = useServerList<LlmModelRow>(
+const { rows, total, page, q, loading, error, reload, hasMore } = useServerList<LlmModelRow>(
   (query) => forebrainApi.llmModelsPage(query),
-  // One page of a models list is the whole list: the page has no pager (the
-  // prototype has none either), so asking for ten would hide rows silently.
-  { pageSize: 200 },
+  // Twenty rows a page: enough that the first screen is full, small enough that
+  // the next one is already on its way when the person reaches the end.
+  { pageSize: 20, append: true },
 )
 
+/** What the box says is what the count line reports on: the rows the server
+ *  sent for it, against the whole table. */
+const countText = computed(() =>
+  q.value.trim()
+    ? t('models.groupCountFiltered', { shown: rows.value.length, total: total.value })
+    : t('models.groupCount', { n: total.value }),
+)
+
+const bodyRef = ref<HTMLElement | null>(null)
 const removeRow = ref<LlmModelRow | null>(null)
 const refusedFor = ref<string[]>([])
 
-const countText = computed(() =>
-  q.value.trim() ? t('models.groupCountFiltered', { shown: rows.value.length, total: total.value }) : t('models.groupCount', { n: total.value }),
-)
+/**
+ * One page more, when the list has been scrolled to its end — the page's own
+ * version of turning a page.
+ *
+ * Which element scrolls depends on the surface that hosts it: `.page-body` has
+ * a height to scroll in the editor tab and a tall panel, while a panel that
+ * gives the page no height lets the document scroll instead. So the scroller is
+ * the body when it really scrolls (a body taller than its content is not a
+ * scroller at all) and the document otherwise — otherwise a page nobody scrolled
+ * would read as already at the end and load the whole table at once.
+ *
+ * The last 64px count as the end: waiting for the exact bottom makes the next
+ * page arrive after the scroll has already stopped.
+ */
+function loadMoreIfAtEnd(): void {
+  if (loading.value || !hasMore.value) return
+  const body = bodyRef.value
+  const scrolls = body !== null && body.scrollHeight > body.clientHeight + 1
+  const remaining = scrolls
+    ? body.scrollHeight - body.clientHeight - body.scrollTop
+    : document.documentElement.scrollHeight - window.innerHeight - window.scrollY
+  if (remaining > 64) return
+  page.value += 1
+}
+
+// A page that does not fill the panel would leave nothing to scroll: ask again
+// until the list reaches the end of the viewport or the table runs out.
+watch(loading, (busy) => {
+  if (busy) return
+  void nextTick(loadMoreIfAtEnd)
+})
+
+// The document's own scroll (the panel that gives the page no height).
+onMounted(() => window.addEventListener('scroll', loadMoreIfAtEnd, { passive: true }))
+onBeforeUnmount(() => window.removeEventListener('scroll', loadMoreIfAtEnd))
 
 function refresh(): void {
   void reload()
@@ -267,8 +313,8 @@ async function confirmRemove(): Promise<void> {
   }
 }
 
-// Opening asks for the list once: what the page showed last time is not what
-// is stored now.
+// Opening asks for the first page once: what the page showed last time is not
+// what is stored now.
 void reload()
 </script>
 
@@ -278,5 +324,15 @@ void reload()
   flex-wrap: wrap;
   gap: 4px;
   margin-top: 8px;
+}
+/* The end of the list, while it is asking for the next page: one quiet line, so
+   the rows already read do not shift. */
+.state--more {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px 12px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  font-size: 11.5px;
 }
 </style>

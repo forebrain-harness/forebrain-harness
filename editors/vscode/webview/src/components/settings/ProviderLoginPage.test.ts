@@ -64,7 +64,7 @@ describe('ProviderLoginPage', () => {
     expect(wrapper.get('[data-testid="login-title"]').text()).toBe('登录 qodercn')
     // …and the failed read is said, with the retry beside it, rather than the
     // empty picker the page never had. No sign-in is started on a guess.
-    expect(wrapper.get('[data-testid="models-login-read-error"]').text()).toBe('读取失败')
+    expect(wrapper.get('[data-testid="models-login-read-error"]').text()).toBe('读取订阅账号失败')
     expect(wrapper.get('[data-testid="models-login-read-retry"]').text()).toBe('重试')
     expect(wrapper.find('[data-testid="models-login-unavailable"]').exists()).toBe(false)
     expect(started).not.toHaveBeenCalled()

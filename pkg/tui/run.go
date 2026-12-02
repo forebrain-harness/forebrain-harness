@@ -282,6 +282,18 @@ func Run(ctx context.Context, opts Options) error {
 	// the reducer — eliminating the data races and the selector deadlock.
 	notifyQ := event.New[any]()
 	notifyCh := notifyQ.Start(ctx)
+	// The run loop's barrier at a turn's end: the session's dispatcher worker
+	// is waited for first, so everything the finished turn notified is already
+	// in the surface queue, and the queue's own idle signal is what the loop
+	// then waits for before it hands the turn over (see runTurnWithDispatch).
+	// A session without the flush keeps the old single poll: nothing it
+	// notifies is owed to the loop.
+	if flusher, ok := opts.Session.(interface {
+		FlushUINotifications(context.Context)
+	}); ok {
+		state.flushNotifications = flusher.FlushUINotifications
+		state.idleNotifications = notifyQ.Idle
+	}
 	// The footer's ⇄ count is polled, not told: another process starting or
 	// stopping work in this tree is not something this one is notified of
 	// (plan 199 §3.5). The walk happens off the main loop and only its result
@@ -1955,6 +1967,20 @@ type streamState struct {
 	// silently rather than filing a switch nothing made.
 	recordedModeSession string
 	recordedMode        statepkg.Mode
+	// flushNotifications and idleNotifications let the run loop wait for the
+	// notifications a finished turn is still handing over. The session's
+	// notifications reach the loop through two asynchronous hops — the
+	// session's own dispatcher worker, then the surface queue's pump — while
+	// the turn's return travels a direct channel, so a loop that only polls
+	// its channel once the turn returned can find it empty with the turn's
+	// last messages still in flight. flush waits for the session worker (so
+	// every one of them is already in the surface queue); idle then hands
+	// back the channel the queue closes once it has handed the loop
+	// everything pushed so far. Both are nil where no such queue exists
+	// (tests driving the loop by hand), and the loop then drains exactly as
+	// it always did.
+	flushNotifications func(ctx context.Context)
+	idleNotifications  func() <-chan struct{}
 }
 
 // stateRoot returns the per-agent state root (the active agent's workspace
@@ -4447,6 +4473,15 @@ func runTurnWithDispatch(ctx context.Context, sigCh <-chan os.Signal, events <-c
 			}
 			processNotify(m)
 		case err := <-errCh:
+			// The turn has returned. Its notifications — the closing
+			// "Worked for" line above all — are still travelling: they cross
+			// the session's dispatcher and the surface queue's pump, while
+			// this return came straight over a channel. Settle them first,
+			// so the drain below reads a queue that already holds every one
+			// of them and the loop cannot hand the turn over with its last
+			// line still in flight — the line the next turn's first row must
+			// follow, not precede.
+			settleRunNotifications(ctx, state)
 			events = drainActiveRunEvents(ctx, events, notifyCh, processNotify, session, renderer, tracker, state, clipboard, cmds)
 			if errors.Is(err, statepkg.ErrSessionBusy) {
 				// The database refused the session: another live process owns
@@ -4612,6 +4647,13 @@ func drainActiveRunEvents(ctx context.Context, events <-chan inputEvent, notifyC
 	if events == nil && notifyCh == nil {
 		return nil
 	}
+	// The queue's idle channel is taken once: a Push after the queue went
+	// quiet reopens it, and the drain's question is about what was pushed
+	// before the turn returned, not about what comes later.
+	idle := runQueueIdle(state)
+	if notifyCh == nil {
+		idle = nil
+	}
 	for {
 		select {
 		case m, ok := <-notifyCh:
@@ -4661,9 +4703,89 @@ func drainActiveRunEvents(ctx context.Context, events <-chan inputEvent, notifyC
 				dispatchActiveRunInput(ctx, nil, events, notifyCh, processNotify, session, renderer, tracker, state, clipboard, ev, cmds)
 			}
 		default:
-			return events
+			// Nothing on either channel right now. Without a queue to ask,
+			// that is the end of the drain. With one, it may only be the gap
+			// before the pump hands over what it still holds — so the loop
+			// waits, reading the channel (which is also what frees a pump
+			// blocked on a full one) until the queue says it is quiet, and
+			// takes one last look for the item the pump handed over last.
+			// The turn's closing notification is thus never left for the
+			// next turn to render after its own first row.
+			if idle == nil {
+				return events
+			}
+			if queueIdle(idle) {
+				// The queue is already quiet; the pump's last hand-over may
+				// still be sitting on the channel, so look once more.
+				select {
+				case m, ok := <-notifyCh:
+					if ok && processNotify != nil {
+						processNotify(m)
+					}
+				default:
+				}
+				return events
+			}
+			select {
+			case m, ok := <-notifyCh:
+				if !ok {
+					notifyCh = nil
+					continue
+				}
+				if processNotify != nil {
+					processNotify(m)
+				}
+			case ev, ok := <-events:
+				if !ok {
+					return nil
+				}
+				if ev.kind == inputEventDone {
+					return nil
+				}
+				dispatchActiveRunInput(ctx, nil, events, notifyCh, processNotify, session, renderer, tracker, state, clipboard, ev, cmds)
+			case <-idle:
+				select {
+				case m, ok := <-notifyCh:
+					if ok && processNotify != nil {
+						processNotify(m)
+					}
+				default:
+				}
+				return events
+			case <-ctx.Done():
+				return events
+			}
 		}
 	}
+}
+
+// queueIdle reports whether the surface queue has closed its idle channel.
+func queueIdle(idle <-chan struct{}) bool {
+	select {
+	case <-idle:
+		return true
+	default:
+		return false
+	}
+}
+
+// settleRunNotifications waits for the finished turn's session worker to hand
+// its notifications to the surface queue, when the surface has one to wait
+// for. A loop driven without that queue (tests) has nothing to settle.
+func settleRunNotifications(ctx context.Context, state *streamState) {
+	if state == nil || state.flushNotifications == nil {
+		return
+	}
+	state.flushNotifications(ctx)
+}
+
+// runQueueIdle hands back the surface queue's idle channel for the drain, or
+// nil when the loop has no queue to wait on.
+func runQueueIdle(state *streamState) <-chan struct{} {
+	if state == nil || state.idleNotifications == nil {
+		return nil
+	}
+	return state.idleNotifications()
 }
 
 // nextAutomaticSubmission decides what follows a turn that just ended, by

@@ -176,9 +176,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import SwitchComponent from '@/components/common/SwitchComponent.vue'
 import ParamsJsonField from '@/components/models/ParamsJsonField.vue'
 import { EFFORT_CHOICES, effortLevelLabel } from '@/lib/effortLabel'
+import { MODEL_CAPABILITIES } from '@/lib/modelCaps'
 import { EMPTY_CHOICE, fromChoice, toChoice } from '@/lib/selectValue'
 import type { LlmModelCaps } from '@/lib/api'
-import { useI18n, type I18nKey } from '@/locales'
+import { useI18n } from '@/locales'
 
 const props = withDefaults(
   defineProps<{
@@ -218,12 +219,7 @@ const { t } = useI18n()
 /** The levels a person may tick: the six, `none` being a capability. */
 const pickableLevels = EFFORT_CHOICES
 
-const inputBoxes: { key: 'images' | 'pdf' | 'video' | 'audio'; label: I18nKey }[] = [
-  { key: 'images', label: 'models.capsImage' },
-  { key: 'pdf', label: 'models.capsPdf' },
-  { key: 'video', label: 'models.capsVideo' },
-  { key: 'audio', label: 'models.capsAudio' },
-]
+const inputBoxes = MODEL_CAPABILITIES
 
 const defaultEffort = computed(() => String(props.draft.defaultEffort ?? ''))
 

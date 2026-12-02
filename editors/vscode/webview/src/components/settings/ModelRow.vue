@@ -1,7 +1,10 @@
 <template>
-  <!-- One model, one row (plan 422): the name and its badges, the provider and
-       its protocol, the address on one line, and what the row calls with.
-       Nothing is cut off at 340px, and nothing scrolls sideways. -->
+  <!-- One model, one row (plan 422): the name and its badges, the provider, the
+       address on one line, and what the row calls with. No protocol chip: the
+       address already says where a request goes, and every word for it
+       (原生协议, 自定义协议, the path names) was that fact a second time
+       (owner 2026-12-02). Nothing is cut off at 340px, and nothing scrolls
+       sideways. -->
   <div class="mrow" :data-testid="`models-row-${row.id}`">
     <button type="button" class="mrow-main" :data-testid="`models-edit-${row.id}`" @click="emit('edit', row)">
       <span class="mrow-t">
@@ -9,10 +12,7 @@
         <span v-if="row.isDefault" class="tag tag-def">{{ t('models.defaultBadge') }}</span>
         <span v-if="owners.length" class="tag" :title="owners.join(t('models.pinJoin'))">{{ t('models.pinnedBadge') }}</span>
       </span>
-      <span class="mrow-sub">
-        {{ row.providerName || row.provider }}
-        <span class="pth">{{ protocolText }}</span>
-      </span>
+      <span class="mrow-sub">{{ row.providerName || row.provider }}</span>
       <span class="mrow-addr" :title="row.endpoint || row.baseUrl">{{ row.endpoint || row.baseUrl }}</span>
       <span class="mrow-cred">
         <span v-if="accountName" class="mono">{{ accountName }}</span>
@@ -84,22 +84,11 @@ const emit = defineEmits<{
 /** Who holds this row, in the page's words: the same list the refusal names. */
 const owners = computed(() => refusedOwners(t, props.row.defaultFor, props.row.pinnedBy))
 
-/** The protocol as the row speaks it: the path, or the word for a row that
- *  goes to its address as stored, or the word for one a sign-in drives. */
-const protocolText = computed(() => {
-  if (props.row.urlVerbatim) return t('models.customProtocol')
-  if (!props.row.apiPath && props.row.loginBacked) return t('models.nativeProtocol')
-  return props.row.apiPath
-})
-
 /** Who the row's sign-in is signed in as — the account's name alone, with no
- *  word about where it came from and no dot (owner 2026-12-01). A login that
- *  ended shows the badge instead. */
-const accountName = computed(() => {
-  if (!props.row.loginBacked) return ''
-  if (props.row.sourceState !== 'usable' && props.row.sourceState !== 'unreachable') return ''
-  return props.row.sourceAccount?.name ?? ''
-})
+ *  word about where it came from and no dot (owner 2026-12-01). The list is
+ *  told who this machine stored a login for and never whether it still works
+ *  (owner 2026-12-02), so a named account is the whole fact a row can show. */
+const accountName = computed(() => (props.row.loginBacked ? (props.row.sourceAccount?.name ?? '') : ''))
 
 /** The key as the page may show it: the mask and the last four characters,
  *  never a whole key. */

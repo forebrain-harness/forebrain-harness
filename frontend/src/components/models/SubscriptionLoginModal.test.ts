@@ -99,7 +99,7 @@ describe('SubscriptionLoginModal', () => {
 
     // An empty picker would claim there is nothing to sign in to; the failed
     // read says so instead, with the retry beside it.
-    expect(wrapper.find('[data-testid="models-login-read-error"]').text()).toBe('读取失败')
+    expect(wrapper.find('[data-testid="models-login-read-error"]').text()).toBe('读取订阅账号失败')
     expect(wrapper.text()).not.toContain('今天没有可登录的订阅')
 
     await wrapper.get('[data-testid="models-login-read-retry"]').trigger('click')

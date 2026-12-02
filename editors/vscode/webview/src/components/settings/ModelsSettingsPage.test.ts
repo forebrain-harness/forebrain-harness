@@ -197,10 +197,54 @@ describe('ModelsSettingsPage', () => {
     await flushPromises()
     await wrapper.get('[data-testid="models-search"]').setValue('glm')
     // The search waits for the typing to pause before it asks.
-    await new Promise((resolve) => setTimeout(resolve, 350))
+    await new Promise((resolve) => setTimeout(resolve, 250))
     await flushPromises()
 
-    expect(vi.mocked(forebrainApi.llmModelsPage).mock.lastCall?.[0]).toMatchObject({ q: 'glm' })
+    expect(vi.mocked(forebrainApi.llmModelsPage).mock.lastCall?.[0]).toMatchObject({ q: 'glm', page: 1 })
+  })
+
+  // Reaching the end of the list is this page's way of turning a page: the
+  // next one is appended to the rows already read (owner 2026-12-02).
+  it('loads the next page when the list is scrolled to its end', async () => {
+    const asked: number[] = []
+    vi.spyOn(forebrainApi, 'llmModelsPage').mockImplementation(async (query) => {
+      asked.push(query.page)
+      const rows = query.page === 1
+        ? Array.from({ length: 20 }, (_, i) => row({ id: `row-${i}`, model: `model-${i}` }))
+        : Array.from({ length: 5 }, (_, i) => row({ id: `row-${20 + i}`, model: `model-${20 + i}` }))
+      return { rows, total: 25, page: query.page, pageSize: query.pageSize, defaultModelId: 'row-0' }
+    })
+
+    const wrapper = mountPage()
+    // jsdom has no layout, so the scroller's geometry is stated: a panel that
+    // shows the first page with room left to scroll.
+    const body = wrapper.get('.page-body').element as HTMLElement
+    const geometry = (values: Partial<{ scrollHeight: number; clientHeight: number; scrollTop: number }>): void => {
+      for (const [key, value] of Object.entries(values)) {
+        Object.defineProperty(body, key, { value, configurable: true })
+      }
+    }
+    geometry({ scrollHeight: 1000, clientHeight: 300, scrollTop: 0 })
+
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid^="models-row-"]')).toHaveLength(20)
+    // Twenty rows a page, and the group header carries the table's own total.
+    expect(vi.mocked(forebrainApi.llmModelsPage).mock.lastCall?.[0]).toMatchObject({ pageSize: 20 })
+    expect(wrapper.get('[data-testid="models-settings"]').text()).toContain('（25）')
+    expect(asked).toEqual([1])
+
+    geometry({ scrollTop: 700 })
+    await wrapper.get('.page-body').trigger('scroll')
+    await flushPromises()
+
+    expect(asked).toEqual([1, 2])
+    expect(wrapper.findAll('[data-testid^="models-row-"]')).toHaveLength(25)
+    expect(wrapper.find('[data-testid="models-loading-more"]').exists()).toBe(false)
+
+    // Nothing is left: another scroll asks for nothing.
+    await wrapper.get('.page-body').trigger('scroll')
+    await flushPromises()
+    expect(asked).toEqual([1, 2])
   })
 
   it('says the list is empty, and offers the two ways to fill it', async () => {
@@ -234,7 +278,7 @@ describe('ModelsSettingsPage', () => {
     const wrapper = mountPage()
     await flushPromises()
     await wrapper.get('[data-testid="models-search"]').setValue('glm')
-    await new Promise((resolve) => setTimeout(resolve, 350))
+    await new Promise((resolve) => setTimeout(resolve, 250))
     await flushPromises()
 
     const noMatch = wrapper.get('[data-testid="models-no-match"]')
@@ -282,21 +326,29 @@ describe('ModelsSettingsPage', () => {
     expect(wrapper.get('[data-testid="models-row-row-nokey"]').text()).toContain('未设置 Key')
   })
 
-  it('names the protocol the row speaks: its path, 自定义协议, or 原生协议', async () => {
+  it('leaves the protocol off a row altogether, whatever the row speaks', async () => {
     vi.spyOn(forebrainApi, 'llmModelsPage').mockResolvedValue(
       page([
-        row({ id: 'row-path', apiPath: '/v1/messages' }),
+        row({ id: 'row-path', apiPath: '/v1/messages', endpoint: 'https://opencode.ai/inference/go/v1/messages' }),
         row({ id: 'row-verbatim', urlVerbatim: true, apiPath: '' }),
         row({ id: 'row-native', loginBacked: true, apiPath: '' }),
+        row({ id: 'row-rerouted', apiPath: '/responses' }),
       ]),
     )
 
     const wrapper = mountPage()
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="models-row-row-path"]').text()).toContain('/v1/messages')
-    expect(wrapper.get('[data-testid="models-row-row-verbatim"]').text()).toContain('自定义协议')
-    expect(wrapper.get('[data-testid="models-row-row-native"]').text()).toContain('原生协议')
+    // Owner 2026-12-02: the provider line names the provider and nothing else.
+    // No chip for any protocol — the path, 自定义协议 and 原生协议 all restated
+    // what the address line below already says.
+    const providerOf = (id: string) => wrapper.get(`[data-testid="models-row-${id}"] .mrow-sub`).text()
+    expect(providerOf('row-path')).toBe('深度求索')
+    expect(providerOf('row-verbatim')).toBe('深度求索')
+    expect(providerOf('row-native')).toBe('深度求索')
+    expect(providerOf('row-rerouted')).toBe('深度求索')
+    // The address still carries where the request goes.
+    expect(wrapper.get('[data-testid="models-row-row-path"] .mrow-addr').text()).toContain('/v1/messages')
   })
 
   it('hands a row click to the page that edits it, and 添加模型 to the form', async () => {

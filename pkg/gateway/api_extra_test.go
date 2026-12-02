@@ -6531,6 +6531,9 @@ func TestChatSessionModelEndpoints(t *testing.T) {
 			Model          string   `json:"model"`
 			Efforts        []string `json:"efforts"`
 			SupportsImages bool     `json:"supports_images"`
+			SupportsPDF    bool     `json:"supports_pdf"`
+			SupportsVideo  bool     `json:"supports_video"`
+			SupportsAudio  bool     `json:"supports_audio"`
 		} `json:"options"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
@@ -6540,18 +6543,20 @@ func TestChatSessionModelEndpoints(t *testing.T) {
 	// The chip draws the one display order (provider, then the model's name),
 	// so each row is read by the model it names, never by its position.
 	efforts := map[string][]string{}
-	images := map[string]bool{}
+	type modalities struct{ images, pdf, video, audio bool }
+	caps := map[string]modalities{}
 	for _, option := range got.Options {
 		efforts[option.Model] = option.Efforts
-		images[option.Model] = option.SupportsImages
+		caps[option.Model] = modalities{option.SupportsImages, option.SupportsPDF, option.SupportsVideo, option.SupportsAudio}
 	}
 	require.Equal(t, []string{"low", "high", "max"}, efforts["glm-5.3-flash"])
 	require.Empty(t, efforts["deepseek-chat"], "deepseek-chat does not reason, so it has no levels")
-	// The chip marks the models the catalog knows take images: only
-	// glm-5.3-flash does; deepseek-chat and deepseek-v4-pro are text-only.
-	require.True(t, images["glm-5.3-flash"])
-	require.False(t, images["deepseek-chat"])
-	require.False(t, images["deepseek-v4-pro"])
+	// The chip marks the modalities the catalog knows the model takes, every
+	// one of them: glm-5.3-flash reads text, images, video and PDF upstream;
+	// deepseek-chat and deepseek-v4-pro are text-only.
+	require.Equal(t, modalities{images: true, pdf: true, video: true}, caps["glm-5.3-flash"])
+	require.Equal(t, modalities{}, caps["deepseek-chat"])
+	require.Equal(t, modalities{}, caps["deepseek-v4-pro"])
 	require.Equal(t, []string{"low", "high", "max"}, efforts["deepseek-v4-pro"])
 	publishedBefore := run.PrimaryModelSelection(runner)
 

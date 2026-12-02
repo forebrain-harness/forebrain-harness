@@ -343,7 +343,10 @@ func TestLLMModelsAPISubscriptionRowIsAdvancedOnly(t *testing.T) {
 	require.Equal(t, "ChatGPT", row.SourceName)
 	require.True(t, *row.Caps.Images)
 	require.EqualValues(t, 256000, *row.Caps.ContextWindow)
-	require.Contains(t, []string{"usable", "missing", "unreachable", "dead"}, row.SourceState)
+	// The table answers from the stored row alone: no vendor was asked whether
+	// the sign-in still works, so no state is claimed (owner 2026-12-02).
+	require.Empty(t, row.SourceState)
+	require.Zero(t, chatGPT.probeCount())
 
 	// Refreshing the key is the subscription's own call, for the row that names
 	// it; a sign-in that stores no key has nothing to fetch.
@@ -1214,8 +1217,9 @@ func TestLLMModelsAPIListNamesTheSettingsThatPinARow(t *testing.T) {
 
 // A row a subscription wrote says who that sign-in is signed in as, so the
 // drawer can draw the account line, and whether its source card may offer the
-// sign-out. Both come from the request's own account cache: ten rows of one
-// subscription cost one local read.
+// sign-out. Both come from what this machine stored: ten rows of one
+// subscription cost one local read, and the list never asks the vendor whether
+// the sign-in still works (owner 2026-12-02).
 func TestLLMModelsAPIRowCarriesTheSourceAccount(t *testing.T) {
 	s, do := modelsPageServer(t)
 	chatGPT, _ := loginStubs(t)
@@ -1236,14 +1240,15 @@ func TestLLMModelsAPIRowCarriesTheSourceAccount(t *testing.T) {
 	require.Equal(t, "dev@example.test", acct["name"])
 	require.Equal(t, "plus", acct["detail"])
 	require.Equal(t, true, rows[0]["source_can_logout"])
+	require.Nil(t, rows[0]["source_state"], "the list claims nothing about a sign-in's health")
 
-	// With no account to name the field is absent, and the row keeps only
-	// its source state; a sign-out may still be offered.
+	// With no account to name the field is absent, and nothing else is claimed:
+	// a sign-in this machine cannot name is not one the row offers to remove.
 	chatGPT.hasAccount = false
 	rows, _ = llmModelRows(t, do)
 	require.Len(t, rows, 1)
 	require.Nil(t, rows[0]["source_account"])
-	require.Equal(t, true, rows[0]["source_can_logout"])
+	require.Nil(t, rows[0]["source_can_logout"])
 
 	// An environment-provided sign-in is named but never offered for
 	// sign-out: the false the wire omits is the absence itself.

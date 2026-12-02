@@ -237,7 +237,10 @@ func TestSubscriptionsAPIAccountAndLogout(t *testing.T) {
 	rows, _ := llmModelRows(t, do)
 	require.Len(t, rows, 1, "the model rows must survive the sign-out")
 	require.Equal(t, rowID, rows[0]["id"])
-	require.Equal(t, "missing", rows[0]["source_state"])
+	// The models list answers from the stored row and asks no vendor, so it
+	// claims no state at all — the subscriptions page above is where the
+	// sign-in's health is read (owner 2026-12-02).
+	require.Nil(t, rows[0]["source_state"])
 
 	// An external source answers 409 and says so, so the page never promises a
 	// signed-out state it did not reach.

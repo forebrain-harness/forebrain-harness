@@ -49,15 +49,21 @@ test('an image the model cannot take keeps its message and refuses only the turn
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
   await page.waitForSelector('textarea')
 
-  // The session model menu marks what the catalog knows takes images: the
-  // text-only entry carries no badge, deepseek-v4-flash does. Switching to the
+  // The session model menu marks every modality the catalog gives a row: the
+  // text-only entry carries no badge, deepseek-v4-flash marks its image, and
+  // the zhipuai row marks the three its entry names. Switching to the
   // text-only one is what makes the next turn refusable.
   await page.click('[data-testid="model-chip"]')
   const chatOption = page.locator('[data-testid="model-option-deepseek-v4-flash"]')
   const proOption = page.locator('[data-testid="model-option-deepseek-v4-pro"]')
-  await expect(chatOption).toContainText('支持图片')
+  await expect(chatOption).toContainText('图片')
   await expect(chatOption.locator('[data-testid="model-supports-images"]')).toBeVisible()
   await expect(proOption.locator('[data-testid="model-supports-images"]')).toHaveCount(0)
+  const glmOption = page.locator('[data-testid="model-option-glm-5.3-flash"]')
+  await expect(glmOption.locator('[data-testid="model-supports-images"]')).toHaveText('图片')
+  await expect(glmOption.locator('[data-testid="model-supports-pdf"]')).toHaveText('PDF')
+  await expect(glmOption.locator('[data-testid="model-supports-video"]')).toHaveText('视频')
+  await expect(glmOption.locator('[data-testid="model-supports-audio"]')).toHaveCount(0)
   await proOption.click()
   await expect(page.locator('[data-testid="model-chip"]')).toContainText('deepseek-v4-pro')
 

@@ -26,9 +26,12 @@ export function holdsLogin(state: string): boolean {
 }
 
 /** The sign-in's one word, and '' when there is nothing to say: a login that
- *  stands is named by its account line alone, never by 「已登录」. */
+ *  stands is named by its account line alone, never by 「已登录」. An empty
+ *  state is a surface that did not ask — the models list answers from the
+ *  stored rows and never asks a vendor whether a sign-in still works (owner
+ *  2026-12-02) — so it says nothing rather than calling the login missing. */
 export function stateWord(t: Translate, state: string): string {
-  if (holdsLogin(state)) return ''
+  if (holdsLogin(state) || state === '') return ''
   return state === 'dead' ? t('models.stateDead') : t('models.stateMissing')
 }
 

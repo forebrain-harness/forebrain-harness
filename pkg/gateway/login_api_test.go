@@ -147,6 +147,9 @@ type loginSubscription struct {
 	refreshed   []string
 	provisions  []subscription.ProvisionOptions
 	logoutCalls int
+	// probes counts the sign-in checks a surface asked for, so a test can pin
+	// that a list of stored rows asked none.
+	probes int
 }
 
 // newLoginSubscription builds one stand-in at its defaults: a sign-in with no
@@ -170,7 +173,19 @@ func (sub *loginSubscription) Label() (en, zh string) { return sub.label, sub.la
 func (sub *loginSubscription) Flows() []string { return sub.flows }
 
 func (sub *loginSubscription) Probe(context.Context, subscription.Env) turn.SignInCheck {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	sub.probes++
 	return sub.state
+}
+
+// probeCount is how many times a surface asked this sign-in whether it still
+// works. The models list must leave it at zero: that list answers from the
+// stored rows (owner 2026-12-02).
+func (sub *loginSubscription) probeCount() int {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	return sub.probes
 }
 
 func (sub *loginSubscription) Start(context.Context, subscription.Env, string) (subscription.Login, error) {

@@ -58,7 +58,14 @@
             bare
             class="modelmenu__sig"
           >
-            <span v-if="option.supportsImages" class="forebrain-chip-menu-badge" data-testid="model-supports-images">{{ t('chat.modelAcceptsImages') }}</span>
+            <span v-if="optionCaps(option).length" class="modelmenu__caps">
+              <span
+                v-for="cap in optionCaps(option)"
+                :key="cap.key"
+                class="forebrain-chip-menu-badge"
+                :data-testid="`model-supports-${cap.key}`"
+              >{{ t(cap.label) }}</span>
+            </span>
           </ModelSignature>
         </button>
         <p v-if="!visibleOptions.length" class="modelmenu__empty">{{ t('models.empty') }}</p>
@@ -90,12 +97,18 @@
  * name cannot tell two rows apart, and a bare name list would hide the very
  * difference the person is choosing between. Past eight rows a filter appears,
  * because that is the point a list stops being scannable.
+ *
+ * A row's right edge marks the input modalities the catalog says the row takes
+ * — 图片, PDF, 视频, 音频 — every one of them, because a model that reads a PDF
+ * but no picture is exactly what a picker has to show. Nothing is marked for a
+ * model nobody characterized.
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Check, ChevronDown, Cpu, Search, SlidersHorizontal } from 'lucide-vue-next'
 
 import ModelSignature from '@/components/models/ModelSignature.vue'
 import { forebrainApi, getErrorMessage, type SessionModelOption, type SessionModelSelection } from '@/lib/api'
+import { MODEL_CAPABILITIES } from '@/lib/modelCaps'
 import { useSurfaceNavigation } from '@/composables/provideSurfaceNavigation'
 import { useI18n } from '@/locales'
 
@@ -172,6 +185,16 @@ function providerNameOf(option: SessionModelOption): string {
   return providerNames.value[option.provider] ?? option.provider
 }
 
+/**
+ * The modalities a row marks, in the one order every surface lists them. The
+ * flags are the catalog's answer for this configured row (the gateway sends
+ * them from the same entry the model page reads), so a row that takes a PDF
+ * but no picture says so, and a row nobody characterized marks nothing.
+ */
+function optionCaps(option: SessionModelOption) {
+  return MODEL_CAPABILITIES.filter((cap) => option[cap.option])
+}
+
 function toggle(): void {
   open.value = !open.value
   if (open.value) ensureProviderNames()
@@ -240,12 +263,17 @@ defineExpose({ openMenu })
 </script>
 
 <style scoped>
-/* The design's `.badge.ok` inside the model menu: the option's name row is a
-   flex row, so `margin-left: auto` pins the badge to the option's right edge. */
+/* The design's `.badge.ok` inside the model menu: one pill per modality the
+   row takes, the group pinned to the option's right edge by its own margin. */
+.modelmenu__caps {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
 .forebrain-chip-menu-badge {
   display: inline-flex;
   align-items: center;
-  margin-left: auto;
   height: 18px;
   padding: 0 7px;
   border-radius: 999px;
@@ -311,6 +339,14 @@ defineExpose({ openMenu })
 }
 .modelmenu__sig {
   flex: 1;
+}
+/* Four modality pills are the most a row can carry. A long model name gives way
+   to them (ellipsis) instead of pushing them past the menu's edge, which is the
+   case that matters in a narrow panel. */
+.modelmenu__sig :deep(.modelsig__model) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .modelmenu__opt--on :deep(.modelsig__model) {
   color: var(--forebrain-brand-1);

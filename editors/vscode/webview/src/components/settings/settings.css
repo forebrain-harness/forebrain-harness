@@ -314,14 +314,6 @@
   font-size: 11px;
   letter-spacing: 0.02em;
 }
-.fhs .mrow-sub .pth {
-  font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 10.5px;
-  padding: 0 4px;
-  border-radius: 2px;
-  background: var(--vscode-badge-background, #2a2a2d);
-  color: var(--vscode-descriptionForeground, #9d9d9d);
-}
 .fhs .mrow-more {
   position: absolute;
   right: 4px;

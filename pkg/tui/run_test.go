@@ -8673,3 +8673,108 @@ func TestApplySlashOutcomeWithoutAttachmentsUnchanged(t *testing.T) {
 		t.Fatalf("parts = %+v, want the one text part", sub.Parts)
 	}
 }
+
+// TestFollowUpRendersAfterPreviousTurnWorkedForLine pins the transcript order
+// at a completed boundary with a queued follow-up: the turn that just ended
+// closes with its "Worked for" line, and only then does the follow-up the
+// boundary released open the next turn as a "you" row.
+//
+// The dispatch path is the production one: the session's notifications go
+// through event.Queue, whose pump goroutine forwards them to the consumer
+// channel asynchronously, while DispatchSurfaceTurn returns on errCh the
+// moment it has pushed RunEndedMsg. Without the barrier the run loop's last
+// drain polls the channel once, finds it empty with the pump still holding
+// the turn's notifications, and hands the turn over — the loop then draws the
+// follow-up's row first and the previous turn's "Worked for" line after it
+// (reproduced 5/5 before the barrier). The barrier is wired here the way
+// Run() wires it: the queue's pending count is what the drain waits out.
+func TestFollowUpRendersAfterPreviousTurnWorkedForLine(t *testing.T) {
+	notifyQ := event.New[any]()
+	notifyCh := notifyQ.Start(context.Background())
+	session := &fakeSession{}
+	// The fake has no dispatcher worker of its own: its notify pushes
+	// straight onto the queue, so the flush half of the barrier is a no-op
+	// and only the queue's idle signal is needed to wait the pump out.
+	session.notify = func(m any) { notifyQ.Push(m) }
+	state := &streamState{sessionID: "s1", session: session, idleNotifications: notifyQ.Idle}
+	session.enqueueFollowUp("s1", mustComposerSubmission("the queued follow-up"))
+
+	tracker := NewTracker()
+	var reducer Reducer
+	reducer.WithTracker(tracker)
+	var out bytes.Buffer
+	renderer := NewRenderer(&out, &out)
+	processNotify := func(m any) {
+		ev := reducer.Reduce(m)
+		for _, frame := range ev.Frames {
+			renderer.RenderFrame(frame)
+		}
+		if ev.WorkedStatus != "" {
+			renderer.RenderFrame(Frame{Kind: FrameStatus, Title: ev.WorkedStatus, Final: true})
+		}
+	}
+	sigCh := make(chan os.Signal)
+	events := make(chan inputEvent)
+	var worked string
+
+	// The main loop's shape (run.go): the turn runs, then the boundary
+	// releases the follow-up and the loop runs it as the next turn.
+	disposition, err := executeComposerSubmission(context.Background(), sigCh, events, notifyCh, processNotify, session, renderer, tracker, state, mustComposerSubmission("the first turn"), nil, nil, false, &worked)
+	if err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if disposition != runTurnCompleted {
+		t.Fatalf("first turn disposition = %q, want %q", disposition, runTurnCompleted)
+	}
+	// The barrier's contract, checked where it matters: by the time the loop
+	// holds the turn's disposition, nothing of that turn is still in flight,
+	// so the "Worked for" line is already on screen.
+	if !queueIdle(notifyQ.Idle()) {
+		t.Fatal("the finished turn's notifications were still in flight when the loop took its disposition")
+	}
+	if !hasWorkedForBlock(renderer) {
+		t.Fatalf("the finished turn's \"Worked for\" line was not rendered before the next turn: %#v", renderer.vm.blocks)
+	}
+	next, ok := nextAutomaticSubmission(state, disposition)
+	if !ok {
+		t.Fatal("the queued follow-up was not released at the completed boundary")
+	}
+	if _, err := executeComposerSubmission(context.Background(), sigCh, events, notifyCh, processNotify, session, renderer, tracker, state, next, nil, nil, true, &worked); err != nil {
+		t.Fatalf("follow-up turn: %v", err)
+	}
+	drainNotifications(notifyCh, processNotify)
+
+	workedIdx, followUpIdx := -1, -1
+	for i, block := range renderer.vm.blocks {
+		switch {
+		case block.frame.Kind == FrameStatus && strings.HasPrefix(block.frame.Title, "Worked for "):
+			if workedIdx < 0 {
+				workedIdx = i
+			}
+		case block.frame.Kind == FrameUser && block.frame.Content == "the queued follow-up":
+			if followUpIdx < 0 {
+				followUpIdx = i
+			}
+		}
+	}
+	if workedIdx < 0 {
+		t.Fatalf("no \"Worked for\" line was rendered: %#v", renderer.vm.blocks)
+	}
+	if followUpIdx < 0 {
+		t.Fatalf("the follow-up was not rendered as a user row: %#v", renderer.vm.blocks)
+	}
+	if workedIdx > followUpIdx {
+		t.Fatalf("the follow-up (block %d) was rendered above the previous turn's \"Worked for\" line (block %d): %#v", followUpIdx, workedIdx, renderer.vm.blocks)
+	}
+}
+
+// hasWorkedForBlock reports whether the transcript already holds a "Worked
+// for" status row.
+func hasWorkedForBlock(renderer *Renderer) bool {
+	for _, block := range renderer.vm.blocks {
+		if block.frame.Kind == FrameStatus && strings.HasPrefix(block.frame.Title, "Worked for ") {
+			return true
+		}
+	}
+	return false
+}

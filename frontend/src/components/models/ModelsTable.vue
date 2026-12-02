@@ -24,18 +24,6 @@
       <span class="addr" data-testid="models-cell-endpoint">{{ row.baseUrl }}</span>
     </template>
 
-    <template #cell-apiPath="{ row }">
-      <span v-if="row.urlVerbatim" class="forebrain-path forebrain-path--na" data-testid="models-cell-path">
-        {{ t('models.customProtocol') }}
-      </span>
-      <!-- A sign-in row whose endpoint speaks its own wire format: there is no
-           path to show, and saying so is honest where an empty cell is not. -->
-      <span v-else-if="!row.apiPath && row.loginBacked" class="forebrain-path forebrain-path--na" data-testid="models-cell-path">
-        {{ t('models.nativeProtocol') }}
-      </span>
-      <span v-else class="forebrain-path" data-testid="models-cell-path">{{ shownPath(row) }}</span>
-    </template>
-
     <template #cell-key="{ row }">
       <!-- A sign-in row's key cell is the account's own name and nothing else
            (owner 2026-12-01: no 「账号登录」 prefix, no dot separator): the
@@ -129,11 +117,10 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 /** The design's column widths: the model at a quarter, the endpoint taking the
- *  room the four fixed columns leave, the path and the mask fixed. */
+ *  room the three fixed columns leave, the mask fixed. */
 const columns = computed<DataColumn[]>(() => [
   { id: 'model', header: t('models.colModel'), size: 240 },
   { id: 'baseUrl', header: t('models.colEndpoint'), cellClass: 'models-addr-cell !whitespace-normal' },
-  { id: 'apiPath', header: t('models.colPath'), size: 160 },
   { id: 'key', header: t('models.colKey'), size: 140 },
   { id: 'actions', header: t('models.colActions'), size: 112, headerClass: 'text-center' },
 ])
@@ -162,13 +149,6 @@ function providerLine(row: LlmModelRow): string {
 /** The owners a pinned row's badge names, in the reader's language. */
 function pinnedTitle(row: LlmModelRow): string {
   return modelPinLabels(t, row.pinnedBy).join(t('models.pinJoin'))
-}
-
-/** The path a row's requests really take. A row that stores none is the engine's
- *  own Chat Completions default (the same reading the old page had), which is
- *  worth showing rather than an empty cell. */
-function shownPath(row: LlmModelRow): string {
-  return row.apiPath || '/chat/completions'
 }
 
 /** A key's mask: one bullet per hidden character, held between four and twelve

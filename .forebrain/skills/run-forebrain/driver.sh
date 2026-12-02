@@ -8,6 +8,10 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+# The sibling scripts live beside this one, wherever the skill is installed
+# (.forebrain/skills today); never hardcode the directory, or a moved skill
+# loses its provider and seed scripts.
+SKILL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK="${FOREBRAIN_RUN_WORK:-${TMPDIR:-/tmp}/forebrain-run}"
 SESSION="${FOREBRAIN_RUN_SESSION:-forebrain-run}"
 PORT="${FOREBRAIN_RUN_PORT:-8731}"
@@ -106,12 +110,12 @@ PY
     printf 'compact:\n  auto_compact_percent: %s\n' "$COMPACT_PERCENT" >> "$HOME_DIR/forebrain.yaml"
   fi
 
-  printf '%s' "sk-local-fake" | "$REPO/.claude/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" "$provider" "$model" "http://127.0.0.1:$PORT"
+  printf '%s' "sk-local-fake" | "$SKILL/model_seed.sh" "$BIN" "$HOME_DIR" "$provider" "$model" "http://127.0.0.1:$PORT"
 
   # FAKE_MARKER rides through to the fake provider untouched (the streamtools
   # mode's first tool call touches it): the provider inherits this process's
   # environment, and naming it here keeps that contract visible.
-  FAKE_MARKER="${FAKE_MARKER:-}" python3 "$REPO/.claude/skills/run-forebrain/fake_provider.py" "$mode" "$PORT" "$text" "$delay" \
+  FAKE_MARKER="${FAKE_MARKER:-}" python3 "$SKILL/fake_provider.py" "$mode" "$PORT" "$text" "$delay" \
     > "$WORK/provider.log" 2>&1 &
   echo $! > "$WORK/provider.pid"
   local i

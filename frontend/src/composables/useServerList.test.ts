@@ -49,7 +49,7 @@ describe('useServerList', () => {
 
     list.q.value = 'abc'
     await nextTick()
-    await vi.advanceTimersByTimeAsync(299)
+    await vi.advanceTimersByTimeAsync(199)
     expect(calls).toHaveLength(0)
     await vi.advanceTimersByTimeAsync(1)
     expect(calls).toHaveLength(1)
@@ -69,7 +69,7 @@ describe('useServerList', () => {
 
     list.q.value = 'abc'
     await nextTick()
-    await vi.advanceTimersByTimeAsync(300)
+    await vi.advanceTimersByTimeAsync(200)
     await flushPromises()
     expect(calls).toHaveLength(2)
     expect(calls[1]).toMatchObject({ q: 'abc', page: 1 })
@@ -109,6 +109,35 @@ describe('useServerList', () => {
     expect(list.page.value).toBe(2)
     await flushPromises()
     expect(calls).toHaveLength(1)
+  })
+
+  it('grows one list page after page when the surface scrolls instead of paging', async () => {
+    const pages: Record<number, Row[]> = { 1: [{ id: 'a' }, { id: 'b' }], 2: [{ id: 'c' }], 3: [] }
+    const { calls, fetch } = recordingFetch((query) => ({
+      rows: pages[query.page] ?? [],
+      total: 3,
+      page: query.page,
+      pageSize: query.pageSize,
+    }))
+    const list = useServerList<Row>(fetch, { append: true, pageSize: 2 })
+
+    await list.load()
+    expect(list.rows.value).toEqual([{ id: 'a' }, { id: 'b' }])
+    expect(list.hasMore.value).toBe(true)
+
+    list.page.value = 2
+    await flushPromises()
+    expect(calls[1]).toMatchObject({ page: 2, pageSize: 2 })
+    expect(list.rows.value).toEqual([{ id: 'a' }, { id: 'b' }, { id: 'c' }])
+    expect(list.hasMore.value).toBe(false)
+
+    // A write rebuilds the grown list from its first page instead of appending
+    // a page onto rows that may have moved.
+    list.page.value = 1
+    await flushPromises()
+    await list.reload()
+    expect(calls[calls.length - 1]).toMatchObject({ page: 1 })
+    expect(list.rows.value).toEqual([{ id: 'a' }, { id: 'b' }])
   })
 
   it('applies only the newest answer', async () => {

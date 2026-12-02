@@ -12,8 +12,8 @@ import ModelChip from './ModelChip.vue'
 config.global.directives = { tip }
 
 /**
- * The model menu's "accepts images" badge (the design's `.model-menu .badge.ok`)
- * and the entry point a refusal notice uses to open the menu.
+ * The model menu's modality badges (the design's `.model-menu .badge.ok`) and
+ * the entry point a refusal notice uses to open the menu.
  */
 
 beforeAll(() => {
@@ -28,6 +28,17 @@ afterEach(() => vi.restoreAllMocks())
 const options: SessionModelOption[] = [
   { id: 'm-pro', provider: 'deepseek', model: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro', efforts: ['low', 'medium', 'high', 'xhigh'], supportsImages: false },
   { id: 'm-flash', provider: 'deepseek', model: 'deepseek-v4-flash', label: 'DeepSeek V4 Flash', efforts: [], supportsImages: true },
+  {
+    id: 'm-glm',
+    provider: 'zhipuai',
+    model: 'glm-5.3-flash',
+    label: 'ZhipuAI/GLM 5.3 Flash',
+    efforts: [],
+    supportsImages: true,
+    supportsPdf: true,
+    supportsVideo: true,
+    supportsAudio: false,
+  },
 ]
 
 function mountChip(props: Record<string, unknown> = {}) {
@@ -42,13 +53,21 @@ function mountChip(props: Record<string, unknown> = {}) {
 }
 
 describe('ModelChip', () => {
-  it('marks only the models the catalog says accept images', async () => {
+  it('marks every modality the catalog says a model takes', async () => {
     const wrapper = mountChip()
     await wrapper.find('[data-testid="model-chip"]').trigger('click')
 
     const flash = wrapper.find('[data-testid="model-option-deepseek-v4-flash"]')
-    expect(flash.text()).toContain('支持图片')
+    expect(flash.text()).toContain('图片')
     expect(flash.find('[data-testid="model-supports-images"]').exists()).toBe(true)
+
+    // A model the catalog gives a PDF and a video says so, one pill per kind,
+    // with the same wording the model page's own switches use.
+    const glm = wrapper.find('[data-testid="model-option-glm-5.3-flash"]')
+    expect(glm.find('[data-testid="model-supports-images"]').exists()).toBe(true)
+    expect(glm.find('[data-testid="model-supports-pdf"]').text()).toBe('PDF')
+    expect(glm.find('[data-testid="model-supports-video"]').text()).toBe('视频')
+    expect(glm.find('[data-testid="model-supports-audio"]').exists()).toBe(false)
 
     const pro = wrapper.find('[data-testid="model-option-deepseek-v4-pro"]')
     expect(pro.find('[data-testid="model-supports-images"]').exists()).toBe(false)

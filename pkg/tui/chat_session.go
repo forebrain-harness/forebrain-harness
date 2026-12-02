@@ -121,6 +121,10 @@ type ChatSession struct {
 	uiDispatchStop    chan struct{}
 	uiDispatchStarted bool
 	uiDispatchStopped bool
+	// uiDispatchDelivering is 1 while the worker is inside the surface
+	// callback for one item and 0 otherwise, so a flush can tell an idle
+	// worker from one that has taken an item it has not handed over yet.
+	uiDispatchDelivering int
 
 	// mcpWatch* hold the one MCP startup subscription this session has open.
 	// It is re-armed per session id (see WatchMCPStartup), so the fields record
@@ -1483,8 +1487,38 @@ func (s *ChatSession) runUINotificationDispatcher(wake <-chan struct{}, stop <-c
 			msg := s.uiDispatchQueue[0]
 			s.uiDispatchQueue[0] = nil
 			s.uiDispatchQueue = s.uiDispatchQueue[1:]
+			s.uiDispatchDelivering++
 			s.uiDispatchMu.Unlock()
 			s.dispatchUINotification(msg)
+			s.uiDispatchMu.Lock()
+			s.uiDispatchDelivering--
+			s.uiDispatchMu.Unlock()
+		}
+	}
+}
+
+// FlushUINotifications waits until the worker has handed the surface callback
+// every notification enqueued so far. A producer that has finished its work
+// calls it before reporting completion, so "the producer is done" and "its
+// notifications are no longer in flight" are the same moment for the reader
+// on the other side — the surface's own queue, which the callback feeds, is
+// then the only place they can still be. It returns early when ctx ends, so a
+// surface callback that never returns cannot hang the caller for good.
+func (s *ChatSession) FlushUINotifications(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	for {
+		s.uiDispatchMu.Lock()
+		idle := len(s.uiDispatchQueue) == 0 && s.uiDispatchDelivering == 0
+		s.uiDispatchMu.Unlock()
+		if idle {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Millisecond):
 		}
 	}
 }

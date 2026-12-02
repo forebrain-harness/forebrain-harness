@@ -38,10 +38,10 @@
           <span class="gcount">{{ t('models.groupCount', { n: subscriptions.length }) }}</span>
         </div>
         <div v-if="loading && !subscriptions.length" class="state" data-testid="accounts-loading">
-          <span class="spin" aria-hidden="true" />{{ t('models.readingModels') }}
+          <span class="spin" aria-hidden="true" />{{ t('models.readingAccounts') }}
         </div>
         <div v-else-if="error" class="state" data-testid="accounts-error">
-          <div class="lead">{{ t('models.loadFailed') }}</div>
+          <div class="lead">{{ t('models.accountsLoadFailed') }}</div>
           <div class="acts">
             <button type="button" class="btn" data-testid="accounts-retry" @click="load">{{ t('models.retry') }}</button>
           </div>

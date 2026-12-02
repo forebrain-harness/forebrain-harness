@@ -447,7 +447,7 @@ function hexToRgb(hex) {
           text: document.querySelector('[data-testid="provider-login"]')?.textContent ?? '',
         }));
         check(`login page at ${width}px ${theme}: a failed read is said, not drawn as an empty list`, () => {
-          assert.equal(unread.error, '读取失败');
+          assert.equal(unread.error, '读取订阅账号失败');
           assert.equal(unread.retry, '重试');
           assert.equal(unread.rows, 0);
           assert.ok(!unread.text.includes('今天没有可登录的订阅'), unread.text.slice(0, 120));

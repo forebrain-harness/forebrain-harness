@@ -147,7 +147,9 @@ const { t } = useI18n()
 
 const { rows, total, page, pageSize, q, loading, error, load, reload } = useServerList<LlmModelRow>(
   (query) => forebrainApi.llmModelsPage(query),
-  { pageSize: 10 },
+  // Twenty rows a page: the size the plugin's scrolled list uses too, so the
+  // two surfaces read the models table in the same bites (owner 2026-12-02).
+  { pageSize: 20 },
 )
 
 /** The provider registry the form is built from, and the protocols it offers. */

@@ -1,6 +1,6 @@
 {
   "name": "run-forebrain",
-  "current": 1,
+  "current": 2,
   "versions": [
     {
       "v": 1,
@@ -10,6 +10,17 @@
         "files": 10,
         "added": 3600,
         "removed": 0
+      }
+    },
+    {
+      "v": 2,
+      "at": "2026-12-02T03:16:31Z",
+      "kind": "published",
+      "note": "driver.sh resolves its sibling scripts (model_seed.sh, fake_provider.py) from its own directory instead of the hardcoded .claude/skills path, which no longer matched where the skill is installed",
+      "stat": {
+        "files": 10,
+        "added": 6,
+        "removed": 2
       }
     }
   ]

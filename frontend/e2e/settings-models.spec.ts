@@ -72,9 +72,11 @@ test('adds a built-in model through the drawer, then refuses the same four field
   const row = rowOf(page, 'doubao-e2e-pro')
   await expect(row).toBeVisible()
   // The provider's name follows the page's language, so the row is asserted on
-  // the facts that never move: the address, the path and the key's tail.
+  // the facts that never move: the address and the key's tail. The protocol has
+  // its own column no more (owner 2026-12-02): the drawer above is where the
+  // request line names it.
   await expect(row).toContainText('https://ark.cn-beijing.volces.com/api/coding')
-  await expect(row).toContainText('/v1/messages')
+  await expect(row).not.toContainText('/v1/messages')
   // The key column is a mask: bullets and the last four, never the value.
   await expect(row.locator('[data-testid="models-cell-key"]')).toContainText('0001')
   await expect(row.locator('[data-testid="models-cell-key"]')).not.toContainText('ark-e2e-models')
@@ -130,8 +132,10 @@ test('a custom model cannot be saved without a protocol', async ({ page }) => {
 
   const row = rowOf(page, 'e2e/custom-model')
   await expect(row).toBeVisible()
-  await expect(row.locator('[data-testid="models-cell-path"]')).toHaveText('自定义协议')
+  // The row shows the address and nothing about the protocol: no chip for any
+  // of them, 自定义协议 included (owner 2026-12-02).
   await expect(row).toContainText('https://gateway.e2e.test/llm')
+  await expect(row).not.toContainText('自定义协议')
 })
 
 test('a custom model matches the entry its name is contained in, and remembers the provider it was told', async ({
@@ -222,16 +226,10 @@ test('the default model cannot be deleted, and the page names the agent that hol
   await expect(row.locator('[data-testid="models-cell-default"]')).toBeVisible()
 
   await row.locator('[data-testid^="models-remove-"]').click()
-  // The dialog states what a delete really does (plan 345): a conversation that
-  // used the row must re-choose, and the rows a setting keeps cannot be deleted
-  // at all — it no longer promises a fallback that never happened.
-  await expect(page.locator('.forebrain-confirm-message')).toHaveText(
-    '删除后，用过它的会话下一条消息会被拒绝，需要用 /model 重新选。被主代理默认、子代理、计划评审或目标评估引用的模型不能删除，请先改掉那些引用。',
-  )
-  await shot(page, 'models-delete-confirm')
-  await page.click('[data-testid="confirm-ok"]')
-
-  // The refusal is the server's own list of owners, shown as badges.
+  // The row already names the agent that holds it, so the click answers at once
+  // with the refusal instead of asking 「删除这个模型？」 and refusing a moment
+  // later (owner 2026-12-01; the server's own 409 list stays behind it for an
+  // owner the row's copy did not know).
   await expect(page.getByText('不能删除')).toBeVisible()
   await expect(page.locator('.forebrain-modal')).toContainText(
     '它仍被下列设置引用，先把这些引用改成别的再删。',
@@ -272,11 +270,11 @@ test('a model the plan review pins cannot be deleted either', async ({ page }) =
   await expect(pinnedBadge).toHaveAttribute('title', '计划评审')
 
   await row.locator('[data-testid^="models-remove-"]').click()
-  await page.click('[data-testid="confirm-ok"]')
 
-  // The refusal names the setting the way the terminal and the API do — in the
-  // page's own language, because the page writes the words from the kind the
-  // API sends (plan 347).
+  // The badge already told the page an owner holds this row, so the click
+  // refuses at once (owner 2026-12-01), and the refusal names the setting the
+  // way the terminal and the API do — in the page's own language, because the
+  // page writes the words from the kind the API sends (plan 347).
   await expect(page.getByText('不能删除')).toBeVisible()
   await expect(page.locator('.forebrain-modal')).toContainText(
     '它仍被下列设置引用，先把这些引用改成别的再删。',

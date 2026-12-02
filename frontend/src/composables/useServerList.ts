@@ -1,4 +1,4 @@
-import { ref, watch, type Ref } from 'vue'
+import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
 
 import { getErrorMessage, type ListPageMeta, type ListQuery } from '@/lib/api'
 
@@ -9,22 +9,29 @@ import { getErrorMessage, type ListPageMeta, type ListQuery } from '@/lib/api'
  *
  * What it answers: `load()` once at the start (the caller mounts the list) and
  * `reload()` after a write. From then on it loads itself — a new search term
- * after a 300ms pause, a changed filter, order or page size from page 1, and a
+ * after a short pause, a changed filter, order or page size from page 1, and a
  * page click straight to that page. The server's own `page` is written back
  * without asking for it again (a delete that empties the last page lands on the
  * one before it, and that row set is already the answer), and only the newest
  * request's answer is applied, so a slow earlier page can never overwrite a
  * newer one.
+ *
+ * A list that scrolls instead of paging says so with `append`: a page past the
+ * first is added to the rows already carried, `hasMore` says whether another
+ * one exists, and `reload()` starts over from page 1 (a write can move rows
+ * across pages, so the grown list is rebuilt rather than patched).
  */
 export interface ServerListOptions {
   pageSize?: number
   sort?: string
   order?: 'asc' | 'desc'
   filters?: Record<string, unknown>
+  /** Grow the one list instead of replacing it, page after page. */
+  append?: boolean
 }
 
 /** How long a search keystroke waits before it asks the server. */
-const SEARCH_DEBOUNCE_MS = 300
+const SEARCH_DEBOUNCE_MS = 200
 
 export interface ServerList<Row> {
   rows: Ref<Row[]>
@@ -37,6 +44,8 @@ export interface ServerList<Row> {
   filters: Ref<Record<string, unknown>>
   loading: Ref<boolean>
   error: Ref<string>
+  /** The rows carried are fewer than the server's total: one page is left. */
+  hasMore: ComputedRef<boolean>
   load: () => Promise<void>
   reload: () => Promise<void>
 }
@@ -45,13 +54,14 @@ export function useServerList<Row>(
   fetch: (query: ListQuery) => Promise<{ rows: Row[] } & ListPageMeta>,
   options: ServerListOptions = {},
 ): ServerList<Row> {
+  const append = options.append === true
   const rows = ref<Row[]>([]) as Ref<Row[]>
   const total = ref(0)
   const page = ref(1)
   const pageSize = ref(options.pageSize ?? 10)
   const q = ref('')
   const sort = ref(options.sort ?? '')
-  const order = ref<'asc' | 'desc'>(options.order ?? 'desc')
+  const order = ref(options.order ?? 'desc')
   const filters = ref<Record<string, unknown>>({ ...(options.filters ?? {}) })
   const loading = ref(false)
   const error = ref('')
@@ -78,7 +88,7 @@ export function useServerList<Row>(
         ...filters.value,
       })
       if (sequence !== latest) return
-      rows.value = answer.rows
+      rows.value = append && page.value > 1 ? [...rows.value, ...answer.rows] : answer.rows
       total.value = answer.total
       if (answer.page !== page.value) {
         applyingPage = true
@@ -132,6 +142,16 @@ export function useServerList<Row>(
     }, SEARCH_DEBOUNCE_MS)
   })
 
+  /** The rows carried are fewer than the server's total. */
+  const hasMore = computed(() => rows.value.length < total.value)
+
+  /** After a write: a grown list is rebuilt from its first page (a write can
+   *  move rows across pages), and a paged one re-asks the page it is on. */
+  async function reload(): Promise<void> {
+    if (append) firstPage()
+    await load()
+  }
+
   return {
     rows,
     total,
@@ -143,7 +163,8 @@ export function useServerList<Row>(
     filters,
     loading,
     error,
+    hasMore,
     load,
-    reload: load,
+    reload,
   }
 }

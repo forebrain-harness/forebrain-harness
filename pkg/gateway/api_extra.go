@@ -1850,9 +1850,10 @@ func (s *Server) handleChatSession(w http.ResponseWriter, r *http.Request) {
 
 // sessionModelOption is one model this conversation's primary agent is
 // configured with, as the session's model chip offers it: the configured row's
-// id and endpoint, plus the reasoning levels and image support the shared
-// catalog reports for it. The id is what tells twin rows of one provider/model
-// apart; the endpoint is what a picker has to show to tell them apart.
+// id and endpoint, plus the reasoning levels and the input modalities the
+// shared catalog reports for it. The id is what tells twin rows of one
+// provider/model apart; the endpoint is what a picker has to show to tell them
+// apart.
 type sessionModelOption struct {
 	ID       string `json:"id"`
 	Provider string `json:"provider"`
@@ -1867,8 +1868,14 @@ type sessionModelOption struct {
 	Efforts   []string `json:"efforts"`
 	// DefaultEffort is the effort a switch to this row pins when the request
 	// names none: the row's configured effort ("" when it configures none).
-	DefaultEffort  string `json:"default_effort"`
-	SupportsImages bool   `json:"supports_images"`
+	DefaultEffort string `json:"default_effort"`
+	// The four input modalities a picker marks, read from the catalog entry
+	// with the row's own switches laid over it (turn.ModelChoices): images
+	// keep their older answer here, the record's, when a listing gave one.
+	SupportsImages bool `json:"supports_images"`
+	SupportsPDF    bool `json:"supports_pdf"`
+	SupportsVideo  bool `json:"supports_video"`
+	SupportsAudio  bool `json:"supports_audio"`
 }
 
 // sessionModelEfforts names the reasoning levels one model offers: the
@@ -1933,6 +1940,9 @@ func (s *Server) sessionModelOptions(cfg *config.Root, agentName string) []sessi
 			Efforts:        sessionModelEfforts(records, choice.ReasoningEfforts, choice.Provider, choice.Model),
 			DefaultEffort:  choice.ConfiguredEffort,
 			SupportsImages: sessionModelSupportsImages(records, choice),
+			SupportsPDF:    choice.SupportsPDF,
+			SupportsVideo:  choice.SupportsVideo,
+			SupportsAudio:  choice.SupportsAudio,
 		})
 	}
 	return options

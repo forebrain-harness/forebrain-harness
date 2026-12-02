@@ -791,6 +791,14 @@ type ModelChoice struct {
 	// SupportsImages reports that the catalog knows this model accepts image
 	// input. Unknown models report false: a picker marks only what it knows.
 	SupportsImages bool
+	// SupportsPDF, SupportsVideo and SupportsAudio are the same answer for the
+	// three file kinds the catalog names beside images, read from the same
+	// entry and with the configured row's own switches laid over them — the
+	// model page's 「支持的输入」 boxes. A picker that marks modalities marks
+	// all four or none.
+	SupportsPDF   bool
+	SupportsVideo bool
+	SupportsAudio bool
 }
 
 // ModelEndpointLabel is the request URL a configured row sends to. The
@@ -831,6 +839,9 @@ func ModelChoices(cfg *appcfg.Root, agentName string) []ModelChoice {
 		}
 		if hit, ok := llm.LookupRow(choice.ID, provider, model); ok {
 			choice.SupportsImages = hit.SupportsAttachments
+			choice.SupportsPDF = hit.SupportsPDF
+			choice.SupportsVideo = hit.SupportsVideo
+			choice.SupportsAudio = hit.SupportsAudio
 		}
 		choice.ReasoningEfforts = modelReasoningEffortsForRow(choice.ID, provider, model, choice.APIPath)
 		choice.ConfiguredEffort = appcfg.ReasoningEffort(configured.Params)

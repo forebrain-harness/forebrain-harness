@@ -1867,6 +1867,12 @@ export interface SessionModelOption {
   /** True when the catalog knows this model takes image input; an unknown
    *  model reports false, so a picker marks only what it knows. */
   supportsImages?: boolean
+  /** The same answer for the three file kinds beside images, read from the
+   *  same catalog entry with the row's own 「支持的输入」 switches laid over it.
+   *  A picker that marks modalities marks every one it is told about. */
+  supportsPdf?: boolean
+  supportsVideo?: boolean
+  supportsAudio?: boolean
 }
 
 /** The conversation's effective model choice. An empty effort is the explicit

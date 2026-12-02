@@ -33805,3 +33805,85 @@ func TestParkedQueuedPeerTurnKeepsNewlines(t *testing.T) {
 		t.Fatalf("the parked peer turn lost the letter's newlines: %q", prompt.Text)
 	}
 }
+
+// FlushUINotifications returns only once the session's dispatcher worker has
+// handed the surface callback every notification enqueued so far — including
+// one the worker is inside the callback for when the flush is called. A
+// producer that reports completion after the flush therefore guarantees its
+// reader that nothing it notified is still in flight.
+func TestFlushUINotificationsWaitsForTheDispatcher(t *testing.T) {
+	s := newCharacterizationSession(t, nil)
+	t.Cleanup(func() { _ = s.Close() })
+
+	var mu sync.Mutex
+	var delivered []string
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	s.PrependUINotify(func(m any) {
+		if text, ok := m.(string); ok {
+			mu.Lock()
+			delivered = append(delivered, text)
+			mu.Unlock()
+		}
+		if m == "slow" {
+			close(entered)
+			<-release
+		}
+	})
+
+	s.notifyUI("slow")
+	<-entered
+	s.notifyUI("after")
+
+	flushed := make(chan struct{})
+	go func() {
+		s.FlushUINotifications(context.Background())
+		close(flushed)
+	}()
+	// The worker is parked inside the callback for "slow", so the flush must
+	// not return yet — "after" is still queued behind it.
+	select {
+	case <-flushed:
+		t.Fatal("FlushUINotifications returned while a notification was still being delivered")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-flushed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("FlushUINotifications did not return after the worker went idle")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(delivered) != 2 || delivered[0] != "slow" || delivered[1] != "after" {
+		t.Fatalf("delivered = %q, want [slow after]", delivered)
+	}
+}
+
+// A flush whose context ends first returns rather than waiting on a worker
+// that is stuck in a surface callback for good.
+func TestFlushUINotificationsReturnsWhenContextEnds(t *testing.T) {
+	s := newCharacterizationSession(t, nil)
+	t.Cleanup(func() { _ = s.Close() })
+
+	entered := make(chan struct{})
+	s.PrependUINotify(func(m any) {
+		if m == "stuck" {
+			close(entered)
+			<-time.After(time.Hour)
+		}
+	})
+	s.notifyUI("stuck")
+	<-entered
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-time.After(20 * time.Millisecond)
+		cancel()
+	}()
+	started := time.Now()
+	s.FlushUINotifications(ctx)
+	if time.Since(started) > 2*time.Second {
+		t.Fatalf("flush ignored its context: took %s", time.Since(started))
+	}
+}

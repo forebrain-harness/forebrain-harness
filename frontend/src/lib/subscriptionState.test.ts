@@ -41,7 +41,9 @@ describe('subscriptionState', () => {
     expect(stateWord(t, 'unreachable')).toBe('')
     expect(stateWord(t, 'dead')).toBe('登录已失效')
     expect(stateWord(t, 'missing')).toBe('未登录')
-    expect(stateWord(t, '')).toBe('未登录')
+    // '' is a surface that never asked (the models list reads stored rows only),
+    // so it says nothing rather than calling a stored login missing.
+    expect(stateWord(t, '')).toBe('')
     setLocale('en')
     expect(stateWord(t, 'dead')).toBe('Sign-in expired')
     expect(stateWord(t, 'missing')).toBe('Not signed in')

@@ -9,10 +9,10 @@
          start, instead of a picker that only looks empty. -->
     <template v-if="step === 1">
       <p v-if="reading" class="listnote" data-testid="models-login-reading">
-        <span class="spin" aria-hidden="true" />{{ t('models.readingModels') }}
+        <span class="spin" aria-hidden="true" />{{ t('models.readingAccounts') }}
       </p>
       <template v-else-if="readFailed">
-        <p class="bad" role="alert" data-testid="models-login-read-error">{{ t('models.loadFailed') }}</p>
+        <p class="bad" role="alert" data-testid="models-login-read-error">{{ t('models.accountsLoadFailed') }}</p>
         <Button
           type="button"
           variant="ghost"

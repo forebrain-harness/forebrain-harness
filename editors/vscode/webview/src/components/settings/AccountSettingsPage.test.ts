@@ -33,6 +33,25 @@ function mountPage(): VueWrapper {
 }
 
 describe('AccountSettingsPage', () => {
+  // The page reads subscriptions, so it says so: 「正在读取模型」 belonged to the
+  // models page and named the wrong thing entirely (owner 2026-12-02).
+  it('says it is reading the accounts while the list is on its way', async () => {
+    let answer: (rows: SubscriptionRow[]) => void = () => {}
+    vi.spyOn(forebrainApi, 'subscriptions').mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const loading = wrapper.get('[data-testid="accounts-loading"]').text()
+    expect(loading).toContain('正在读取订阅账号')
+    expect(loading).not.toContain('模型')
+
+    answer([subscription({ account: { name: 'wubinwill@gmail.com', detail: 'Pro' } })])
+    await flushPromises()
+    expect(wrapper.find('[data-testid="accounts-loading"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="accounts-settings"]').text()).toContain('wubinwill@gmail.com')
+  })
+
   it('draws one row per service, a login that ended first and a working one last', async () => {
     vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
       subscription({ id: 'opencode', name: 'OpenCode', state: 'usable', account: { name: 'wubinwill@gmail.com', detail: 'Pro' } }),

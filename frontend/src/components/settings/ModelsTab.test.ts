@@ -47,7 +47,7 @@ function row(overrides: Partial<LlmModelRow> = {}): LlmModelRow {
 }
 
 function page(rows: LlmModelRow[]) {
-  return { rows, total: rows.length, page: 1, pageSize: 10, defaultModelId: '' }
+  return { rows, total: rows.length, page: 1, pageSize: 20, defaultModelId: '' }
 }
 
 /** The page reads the model registry on mount; a models page needs neither to

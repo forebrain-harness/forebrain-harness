@@ -28,12 +28,22 @@ type Queue[T any] struct {
 	mu     sync.Mutex
 	buf    []T
 	signal chan struct{}
+	// idle is closed while the pump has nothing left to hand over: the
+	// buffer is empty and no item is mid-delivery. The first Push after
+	// that replaces it with an open one, so a consumer that waits on Idle
+	// is told exactly when the queue has gone quiet — and never told so
+	// while an item it has not received yet is still on its way.
+	idle       chan struct{}
+	delivering bool
 }
 
 // New returns a new empty Queue.
 func New[T any]() *Queue[T] {
+	idle := make(chan struct{})
+	close(idle)
 	return &Queue[T]{
 		signal: make(chan struct{}, 1),
+		idle:   idle,
 	}
 }
 
@@ -42,6 +52,10 @@ func New[T any]() *Queue[T] {
 func (q *Queue[T]) Push(item T) {
 	q.mu.Lock()
 	q.buf = append(q.buf, item)
+	// Something is on its way again, so the queue is no longer idle.
+	if len(q.buf) == 1 && !q.delivering {
+		q.idle = make(chan struct{})
+	}
 	q.mu.Unlock()
 	// Non-blocking signal to the pump. The signal channel is buffered (cap 1)
 	// so the first push after the pump drains always wakes it; extra pushes
@@ -88,6 +102,7 @@ func (q *Queue[T]) pump(ctx context.Context, out chan<- T) {
 			}
 			item := q.buf[0]
 			q.buf = q.buf[1:]
+			q.delivering = true
 			q.mu.Unlock()
 
 			select {
@@ -96,12 +111,38 @@ func (q *Queue[T]) pump(ctx context.Context, out chan<- T) {
 				// then stop. The consumer (main loop / WS writer) is tearing
 				// down and may already be gone.
 				q.bestEffortSend(out, item)
+				q.settleDelivery()
 				q.drainRemaining(out)
 				return
 			case out <- item:
+				q.settleDelivery()
 			}
 		}
 	}
+}
+
+// settleDelivery records that the pump handed one item over, and declares
+// the queue idle when nothing else is waiting. It runs after the send has
+// completed, so a consumer that has just received that item and asks again
+// sees the idle signal rather than a count that still includes it.
+func (q *Queue[T]) settleDelivery() {
+	q.mu.Lock()
+	q.delivering = false
+	if len(q.buf) == 0 {
+		close(q.idle)
+	}
+	q.mu.Unlock()
+}
+
+// Idle returns a channel that is closed once every item pushed so far has
+// been handed to the channel returned by Start. A later Push reopens it, so
+// a consumer that finished its own work selects on it — together with the
+// output channel, which frees a pump blocked on a full one — to wait out
+// the tail of what its producers pushed without polling.
+func (q *Queue[T]) Idle() <-chan struct{} {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.idle
 }
 
 // drainRemaining forwards all buffered items with a non-blocking best effort.

@@ -118,12 +118,18 @@ type subscriptionOffer struct {
 }
 
 // subscriptionStates answers each subscription's sign-in state once per
-// request. A probe asks the vendor, and the models table marks every row of one
-// subscription by the same answer, so a page with ten rows of one plan still
-// costs one call.
+// request. A probe asks the vendor, and the accounts page marks every row of
+// one subscription by the same answer, so a page with ten rows of one plan
+// still costs one call.
 type subscriptionStates struct {
-	s        *Server
-	ctx      context.Context
+	s   *Server
+	ctx context.Context
+	// probe asks the vendor whether a sign-in still works. The models table is
+	// a local read — it answers from the rows already stored — so the surface
+	// that draws it asks for the stored facts alone (owner 2026-12-02): a list
+	// request must never wait on a vendor, and its search box re-reads the list
+	// on every pause of typing.
+	probe    bool
 	state    map[string]string
 	accounts map[string]*subscriptionAccount
 }
@@ -131,7 +137,16 @@ type subscriptionStates struct {
 // newSubscriptionStates starts one request's answers. ctx bounds them: a page
 // that is already canceled must not keep probing.
 func newSubscriptionStates(s *Server, ctx context.Context) *subscriptionStates {
-	return &subscriptionStates{s: s, ctx: ctx, state: map[string]string{}, accounts: map[string]*subscriptionAccount{}}
+	return &subscriptionStates{s: s, ctx: ctx, probe: true, state: map[string]string{}, accounts: map[string]*subscriptionAccount{}}
+}
+
+// newStoredSubscriptionStates answers only what this machine stored: who a
+// subscription's sign-in belongs to, read locally, and nothing about whether it
+// still works. It is what the models table uses (owner 2026-12-02).
+func newStoredSubscriptionStates(s *Server, ctx context.Context) *subscriptionStates {
+	st := newSubscriptionStates(s, ctx)
+	st.probe = false
+	return st
 }
 
 // of answers how one subscription's sign-in stands: usable, missing, dead, or
@@ -140,6 +155,11 @@ func newSubscriptionStates(s *Server, ctx context.Context) *subscriptionStates {
 func (st *subscriptionStates) of(id string) string {
 	id = strings.ToLower(strings.TrimSpace(id))
 	if id == "" {
+		return ""
+	}
+	if !st.probe {
+		// Nothing is claimed: whether the sign-in still works is the vendor's
+		// answer, and this surface may not ask for it.
 		return ""
 	}
 	if answer, ok := st.state[id]; ok {
@@ -218,6 +238,18 @@ func subscriptionCanLogout(sub subscription.Subscription, state string, acct *su
 		return false
 	}
 	return acct == nil || !acct.EnvKey
+}
+
+// subscriptionLoginStored is subscriptionCanLogout for a surface that may not
+// probe: the subscription can remove a login, and the stored account — read
+// locally, never asked of the vendor — names who it is. A login whose file
+// carries no account name offers no sign-out here; the accounts page, which
+// asks the vendor, still does (owner 2026-12-02).
+func subscriptionLoginStored(sub subscription.Subscription, acct *subscriptionAccount) bool {
+	if _, ok := sub.(subscription.LogoutRemover); !ok {
+		return false
+	}
+	return acct != nil && !acct.EnvKey
 }
 
 // handleSubscriptions serves the registry: every subscription a surface offers,

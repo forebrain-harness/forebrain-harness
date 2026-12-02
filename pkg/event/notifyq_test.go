@@ -139,3 +139,108 @@ func TestQueueShutdownDrainsBestEffort(t *testing.T) {
 		}
 	}
 }
+
+// Idle is closed on a fresh queue, stays open from the first Push until the
+// pump has handed everything pushed to the output channel, closes again once
+// it has, and a later Push reopens it — so a consumer that waits on it is
+// told exactly when the queue went quiet, never while an item is still in
+// the buffer or mid-delivery.
+func TestQueueIdleTracksDelivery(t *testing.T) {
+	q := New[int]()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := q.Start(ctx)
+
+	if !chanClosed(q.Idle()) {
+		t.Fatal("a fresh queue is not idle")
+	}
+	// The consumer does not read: the output channel takes one item, so the
+	// pump hands over the first and blocks on the second — mid-delivery,
+	// with nothing left buffered, and the queue is still not idle.
+	q.Push(1)
+	q.Push(2)
+	if chanClosed(q.Idle()) {
+		t.Fatal("idle stayed closed after a Push")
+	}
+	// Reading the first item frees the pump to hand over the second; from
+	// then on the queue goes idle once that hand-over completes.
+	if m := <-out; m != 1 {
+		t.Fatalf("first item = %d, want 1", m)
+	}
+	if !waitForIdle(q, 5*time.Second) {
+		t.Fatal("queue did not go idle after every item was handed over")
+	}
+	// Idle means "handed to the channel", not "read by the consumer": the
+	// last item is still waiting on the channel.
+	if m := <-out; m != 2 {
+		t.Fatalf("second item = %d, want 2", m)
+	}
+	// A later Push reopens the signal rather than leaving it closed.
+	q.Push(3)
+	if chanClosed(q.Idle()) {
+		t.Fatal("idle stayed closed after a new Push")
+	}
+	if m := <-out; m != 3 {
+		t.Fatalf("third item = %d, want 3", m)
+	}
+	if !waitForIdle(q, 5*time.Second) {
+		t.Fatal("queue did not go idle after the third item")
+	}
+}
+
+// The idle signal and the output channel are readable together: when the
+// pump's last hand-over and the idle close land at once, a consumer selecting
+// on both must end up with the item either way — never told idle and left
+// with the item still on the channel.
+func TestQueueIdleNeverHidesTheLastItem(t *testing.T) {
+	for i := 0; i < 200; i++ {
+		q := New[int]()
+		ctx, cancel := context.WithCancel(context.Background())
+		out := q.Start(ctx)
+		q.Push(1)
+		idle := q.Idle()
+		got := 0
+		for got != 1 {
+			select {
+			case m := <-out:
+				got = m
+			case <-idle:
+				// Idle says quiet; the last hand-over may still be on the
+				// channel. One more look is what makes the two agree.
+				select {
+				case m := <-out:
+					got = m
+				default:
+				}
+				if got != 1 {
+					cancel()
+					t.Fatalf("round %d: told idle with the item still undelivered", i)
+				}
+			}
+		}
+		cancel()
+	}
+}
+
+func chanClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+func waitForIdle(q *Queue[int], d time.Duration) bool {
+	deadline := time.After(d)
+	for {
+		if chanClosed(q.Idle()) {
+			return true
+		}
+		select {
+		case <-deadline:
+			return false
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
