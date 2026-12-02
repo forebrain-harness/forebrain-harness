@@ -3973,6 +3973,18 @@ func TestSkillPublishCardStates(t *testing.T) {
 	require.Equal(t, "run-forebrain", parts.Target)
 	require.Equal(t, "v2", parts.Suffix)
 	require.Equal(t, "v2 published. It takes effect in the next session.", body)
+	// The stored summary names the skill too, not the tool's identifier.
+	require.Equal(t, "ran publish skill run-forebrain", SummarizeToolStep(StepEvent{
+		Kind:     StepKindToolCompleted,
+		ToolName: "skill_publish",
+		Input:    input,
+		Output: map[string]any{
+			"preview_kind":  "skill_publish",
+			"skill_name":    "run-forebrain",
+			"skill_version": 2,
+			"skill_path":    "/w/.forebrain/skills/run-forebrain",
+		},
+	}))
 
 	// Awaiting approval: the head asks about the skill, not the tool.
 	parts, body = render(StepEvent{

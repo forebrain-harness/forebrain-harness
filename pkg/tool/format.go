@@ -217,6 +217,8 @@ func FormatToolStepResult(evt StepEvent, maxBytes int) (formatted string, trunca
 		body, truncated = formatLSPStep(evt, maxBytes)
 	case "memories_list", "memories_read", "memories_search", "memories_add_ad_hoc_note":
 		body, truncated = formatMemoryToolStep(evt, toolName, maxBytes)
+	case "skill_publish":
+		body, truncated = formatSkillPublishStep(evt, maxBytes)
 	default:
 		body, truncated = formatGenericToolStep(evt, toolName, maxBytes)
 	}
@@ -234,6 +236,18 @@ func skillLoadDisplayBody(evt StepEvent, path string) string {
 		return "Failed to load from " + path + "\n" + evt.Error
 	}
 	return "Loaded from " + path
+}
+
+// formatSkillPublishStep is a completed publish's body: the one sentence a
+// person needs — what version was written and when it takes effect — instead of
+// the output map behind it. The version is the fact the head also names; a
+// publish that reported none still says what happened.
+func formatSkillPublishStep(evt StepEvent, maxBytes int) (string, bool) {
+	version, _ := firstInt(evt.Output, "skill_version")
+	if version <= 0 {
+		return clampBody("Published. It takes effect in the next session.", maxBytes)
+	}
+	return clampBody(fmt.Sprintf("v%d published. It takes effect in the next session.", version), maxBytes)
 }
 
 func BuildToolMeta(evt StepEvent) ToolMeta {
@@ -2930,6 +2944,11 @@ func toolInvocationNamedLabel(evt StepEvent) (string, bool) {
 		return "stop " + subagentCallName(evt), true
 	case "subagent_list":
 		return "list tasks", true
+	case "skill_publish":
+		// The stored summary names the skill, not the tool: "ran
+		// skill_publish {...}" reads as an identifier dump in a list of what a
+		// turn did.
+		return joinHeaderParts("publish skill", firstString(evt.Input, "name")), true
 	case "session_todo", "enter_plan_mode", "exit_plan_mode":
 		return tool + " " + compactFields(evt.Input, "action", "id", "path", "reason"), true
 	}
@@ -4470,7 +4489,8 @@ func toolBodyHasOwnReading(name string) bool {
 		"web_fetch", "webfetch", "retrieve_output", "lsp", "intermediate_tool",
 		"user_interaction", "request_permissions", "exit_plan_mode", "present_files",
 		"subagent_run", "subagent_fanout", "subagent_send", "subagent_status",
-		"subagent_wait", "subagent_continue", "subagent_close", "subagent_list":
+		"subagent_wait", "subagent_continue", "subagent_close", "subagent_list",
+		"skill_publish":
 		return true
 	}
 	return strings.HasPrefix(name, "memories_") || strings.HasPrefix(name, "mcp__")
