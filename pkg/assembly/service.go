@@ -837,58 +837,86 @@ const preservedSkillLead = llm.PreservedSkillLead
 // "Manage skill context over time"). They are re-attached verbatim, deduped by
 // skill name (the newest copy of a skill wins), bounded by budget, and marked
 // meta so no later pass mistakes them for something the user typed.
+//
+// A source is recognized by what produced it, never by what it looks like:
+// only the skill tool's own result carries an activation, and only this
+// file's own earlier message carries earlier activations. Any other tool can
+// return text that opens with <skill> — a file the model read, an MCP
+// response — and that is content, not an instruction the conversation adopted.
 func preservedSkillInstructions(messages []llm.Message, budget int, e llm.Estimator) []llm.Message {
+	calls := make(map[string]string)
+	for _, msg := range messages {
+		for _, call := range msg.ToolCalls {
+			calls[call.ID] = call.Function.Name
+		}
+	}
 	seen := make(map[string]bool)
 	kept := make([]string, 0, 4)
 	remaining := budget
-	for i := len(messages) - 1; i >= 0; i-- {
-		msg := messages[i]
-		text := strings.TrimSpace(msg.TextContent())
-		if msg.Role == llm.RoleTool {
-			if !strings.HasPrefix(text, "<skill>") {
-				continue
-			}
-		} else if !strings.HasPrefix(text, preservedSkillLead) {
-			continue
-		}
-		rest := text
-		for {
-			start := strings.Index(rest, "<skill>")
-			if start < 0 {
-				break
-			}
-			end := strings.Index(rest[start:], "</skill>")
-			if end < 0 {
-				break
-			}
-			end += start + len("</skill>")
-			block := rest[start:end]
-			rest = rest[end:]
-			nameStart := strings.Index(block, "<name>")
-			if nameStart < 0 {
-				continue
-			}
-			nameStart += len("<name>")
-			nameEnd := strings.Index(block[nameStart:], "</name>")
-			if nameEnd < 0 {
-				continue
-			}
-			name := strings.TrimSpace(block[nameStart : nameStart+nameEnd])
-			if name == "" || seen[name] {
-				continue
-			}
+	keep := func(block string) bool {
+		name := preservedSkillName(block)
+		if name != "" && !seen[name] {
 			cost := llm.EstimateTextWith(e, block)
 			if cost > remaining {
-				// A block that does not fit ends the pass: a partial block
-				// would be a truncated instruction.
-				return preservedSkillMessage(kept)
+				return false // ends the pass: never a partial or older copy
 			}
 			remaining -= cost
 			seen[name] = true
 			kept = append(kept, block)
 		}
+		return true
+	}
+	for i := len(messages) - 1; i >= 0; i-- {
+		msg := messages[i]
+		text := strings.TrimSpace(msg.TextContent())
+		switch {
+		case msg.Role == llm.RoleTool:
+			if calls[msg.ToolCallID] != skillToolName || !strings.HasPrefix(text, "<skill>") {
+				continue
+			}
+			// The skill tool returns exactly one rendered block, opening tag to
+			// closing tag: the whole result is the block, whatever the body says.
+			if !keep(text) {
+				return preservedSkillMessage(kept)
+			}
+		case msg.Role == llm.RoleUser && msg.IsMeta && strings.HasPrefix(text, preservedSkillLead):
+			// This file's own earlier output: the blocks after the lead line,
+			// each opening with the invariant marker. Read last-to-first so the
+			// final reversal leaves them oldest-first.
+			parts := strings.Split(strings.TrimPrefix(text, preservedSkillLead), "\n"+preservedSkillOpen)
+			for j := len(parts) - 1; j >= 0; j-- {
+				if strings.TrimSpace(parts[j]) == "" {
+					continue
+				}
+				if !keep(preservedSkillOpen + parts[j]) {
+					return preservedSkillMessage(kept)
+				}
+			}
+		}
 	}
 	return preservedSkillMessage(kept)
+}
+
+// skillToolName is the tool whose result is a rendered skill block.
+const skillToolName = "skill"
+
+// preservedSkillOpen is the invariant two-line opening of every rendered block
+// (pkg/skill/activation.go) and the join between the blocks of a preserved
+// message.
+const preservedSkillOpen = "<skill>\n<name>"
+
+// preservedSkillName reads the name off a block's second line, or "" when the
+// text does not open like a block or names nothing.
+func preservedSkillName(block string) string {
+	rest := strings.TrimPrefix(block, preservedSkillOpen)
+	if len(rest) == len(block) {
+		return ""
+	}
+	end := strings.Index(rest, "</name>")
+	if end < 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:end])
 }
 
 // preservedSkillMessage renders the kept blocks oldest-first as the meta
