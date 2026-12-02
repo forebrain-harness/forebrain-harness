@@ -3924,3 +3924,65 @@ func TestReadableToolAnswerDropsTheRowTheHeadNames(t *testing.T) {
 	require.True(t, ok)
 	require.Contains(t, answer.String(), "Id: 3")
 }
+
+// TestSkillPublishCardStates pins the card a publish draws (plan 425): the head
+// names the skill and never the tool, a failure's body is the bare reason the
+// executor hands over, and a completed publish says what changed and when it
+// lands instead of dumping its output map.
+func TestSkillPublishCardStates(t *testing.T) {
+	t.Parallel()
+	input := map[string]any{"name": "run-forebrain", "note": "fix driver"}
+	render := func(evt StepEvent) (HeaderParts, string) {
+		meta := BuildToolMeta(evt)
+		parts := DisplayHeaderParts(DisplayFrame{Title: evt.ToolName, Meta: meta, Final: true}, "")
+		body, _ := FormatToolStepResult(evt, DefaultMaxFormattedBody)
+		return parts, body
+	}
+
+	// Failed: the reason alone. The prefix D1 strips is already gone here (the
+	// execution layer proves that half), so this pins what the card owes the
+	// reader: no tool identifier in the head, no tool identifier in the body.
+	parts, body := render(StepEvent{
+		Kind:     StepKindToolCompleted,
+		ToolName: "skill_publish",
+		Input:    input,
+		Error:    "run-forebrain has no draft to publish",
+	})
+	require.Equal(t, "Could not publish skill", parts.Action)
+	require.Equal(t, "run-forebrain", parts.Target)
+	require.Equal(t, "", parts.Suffix)
+	require.Contains(t, body, "run-forebrain has no draft to publish")
+	require.NotContains(t, body, "tool skill_publish:")
+	require.NotContains(t, body, "skill_publish")
+
+	// Completed: the version is a fact the meta projects from the output, and
+	// the body is the sentence a person reads.
+	parts, body = render(StepEvent{
+		Kind:     StepKindToolCompleted,
+		ToolName: "skill_publish",
+		Input:    input,
+		Output: map[string]any{
+			"preview_kind":  "skill_publish",
+			"skill_name":    "run-forebrain",
+			"skill_version": 2,
+			"skill_path":    "/w/.forebrain/skills/run-forebrain",
+		},
+	})
+	require.Equal(t, "Published skill", parts.Action)
+	require.Equal(t, "run-forebrain", parts.Target)
+	require.Equal(t, "v2", parts.Suffix)
+	require.Equal(t, "v2 published. It takes effect in the next session.", body)
+
+	// Awaiting approval: the head asks about the skill, not the tool.
+	parts, body = render(StepEvent{
+		Kind:       StepKindToolCompleted,
+		ToolName:   "skill_publish",
+		Input:      input,
+		ActionID:   "act-1",
+		ActionKind: "skill_publish",
+		Output:     map[string]any{"requires_action": true},
+	})
+	require.Equal(t, "Asking to publish skill", parts.Action)
+	require.Equal(t, "run-forebrain", parts.Target)
+	require.Equal(t, "", body)
+}

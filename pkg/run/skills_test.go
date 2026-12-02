@@ -1478,3 +1478,76 @@ func stringFromTestAny(value any) string {
 	text, _ := value.(string)
 	return text
 }
+
+// A skill that is installed but has nothing drafted is a different situation
+// from a name nobody installed: the first has a fix (draft the change), the
+// second has none. The refusal says which one the reader is in.
+func TestSkillPublishRefusesAnInstalledSkillWithNoDraft(t *testing.T) {
+	svc, root := skillPublishFixture(t, "publish-me")
+	hook := &approvalRaisingHook{}
+	publishTool, _ := registerSkillPublishToolForTest(t, svc, hook.hook, nil)
+
+	_, err := publishTool.Execute(context.Background(), `{"name":"publish-me","note":"first release"}`)
+	var rae *tool.RequiresActionError
+	if !errors.As(err, &rae) || rae == nil {
+		t.Fatalf("err = %v, want the approval gate", err)
+	}
+	if _, err := publishTool.Execute(tool.WithApprovedActionID(context.Background(), rae.ActionID), `{"name":"publish-me","note":"first release"}`); err != nil {
+		t.Fatalf("approved publish: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, ".drafts", "publish-me")); err != nil {
+		t.Fatalf("remove draft: %v", err)
+	}
+
+	hook.asked = 0
+	_, err = publishTool.Execute(context.Background(), `{"name":"publish-me","note":"second release"}`)
+	if err == nil {
+		t.Fatal("publishing an installed skill with no draft must fail")
+	}
+	if got, want := err.Error(), "publish-me has no draft to publish"; got != want {
+		t.Fatalf("refusal = %q, want %q", got, want)
+	}
+	if hook.called() != 0 {
+		t.Fatalf("the hook was asked %d times; there is no draft to approve", hook.called())
+	}
+}
+
+// A skill forebrain reads but does not version — the cross-tool user
+// directories, .agents/.claude/.codex — can never be published from here, and
+// the refusal has to say so and name where publishing does work: otherwise the
+// reader is told a skill they can see is missing.
+func TestSkillPublishRefusesASkillInAReadOnlyLocation(t *testing.T) {
+	home := t.TempDir()
+	workspace := filepath.Join(home, "workspace")
+	// The cross-tool user roots come from the OS home, not from the service's.
+	t.Setenv("HOME", home)
+	readOnly := filepath.Join(home, ".claude", "skills", "borrowed")
+	if err := os.MkdirAll(readOnly, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "---\nname: borrowed\ndescription: A skill installed for another agent\n---\n\nbody\n"
+	if err := os.WriteFile(filepath.Join(readOnly, "SKILL.md"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := skill.NewServiceForWorkspace(home, workspace)
+	if err := svc.Refresh(); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	hook := &approvalRaisingHook{}
+	publishTool, _ := registerSkillPublishToolForTest(t, svc, hook.hook, nil)
+
+	_, err := publishTool.Execute(context.Background(), `{"name":"borrowed","note":"first release"}`)
+	if err == nil {
+		t.Fatal("publishing a skill in a read-only location must fail")
+	}
+	got := err.Error()
+	if !strings.HasPrefix(got, "borrowed is installed in a read-only skill location") {
+		t.Fatalf("refusal = %q, want the read-only-location sentence", got)
+	}
+	if !strings.Contains(got, filepath.Join(workspace, "skills")) {
+		t.Fatalf("refusal does not name where publishing works: %q", got)
+	}
+	if hook.called() != 0 {
+		t.Fatalf("the hook was asked %d times; nothing there can be published", hook.called())
+	}
+}
