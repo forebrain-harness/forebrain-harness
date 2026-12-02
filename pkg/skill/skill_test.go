@@ -189,6 +189,89 @@ func describeBoolPtr(v *bool) string {
 	return fmt.Sprintf("%t", *v)
 }
 
+// The official client guide names an unquoted ": " in a value as the most
+// common malformed-YAML case in skills authored for other clients, and asks
+// clients to retry with the value quoted or folded. Forebrain used to drop the
+// whole skill on the first decode failure, with no trace.
+func TestParse_RepairsAnUnquotedColonValue(t *testing.T) {
+	skillMD := `---
+name: pdf-processing
+description: Use this skill when: the user asks about PDFs
+---
+body`
+
+	s, err := skill.Parse(strings.NewReader(skillMD))
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	if s.Name != "pdf-processing" {
+		t.Fatalf("Name: expected %q, got %q", "pdf-processing", s.Name)
+	}
+	if s.Description != "Use this skill when: the user asks about PDFs" {
+		t.Fatalf("Description: expected %q, got %q", "Use this skill when: the user asks about PDFs", s.Description)
+	}
+}
+
+// The repair is a retry, not a rewrite of every document: a document that is
+// broken for another reason must still fail, and the error the caller sees is
+// the original decode error.
+func TestParse_RepairLeavesBrokenDocumentsBroken(t *testing.T) {
+	cases := []struct {
+		name string
+		doc  string
+	}{
+		{
+			name: "unclosed flow sequence",
+			doc:  "---\nname: x\ndescription: [unclosed\n---\nBODY",
+		},
+		{
+			name: "tab-indented value",
+			doc:  "---\nname: x\ndescription:\n\ttabbed\n---\nBODY",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := skill.Parse(strings.NewReader(tc.doc)); err == nil {
+				t.Fatalf("expected the broken document to still fail, got no error")
+			}
+		})
+	}
+}
+
+// The repair only rewrites top-level key lines. A quoted value is left to the
+// decoder, a nested line is never touched (so a nested malformed value stays
+// malformed), and a top-level repair does not swallow the keys below it.
+func TestParse_RepairTouchesOnlyTopLevelValues(t *testing.T) {
+	t.Run("quoted value decodes on the first attempt", func(t *testing.T) {
+		s, err := skill.Parse(strings.NewReader("---\nname: x\ndescription: \"Use this: when asked\"\n---\nBODY"))
+		if err != nil {
+			t.Fatalf("expected no error, got: %v", err)
+		}
+		if s.Description != "Use this: when asked" {
+			t.Fatalf("Description: expected %q, got %q", "Use this: when asked", s.Description)
+		}
+	})
+	t.Run("nested malformed value is not repaired", func(t *testing.T) {
+		doc := "---\nname: x\ndescription: y\nmetadata:\n  note: a: b\n---\nBODY"
+		if _, err := skill.Parse(strings.NewReader(doc)); err == nil {
+			t.Fatalf("expected the nested malformed value to still fail, got no error")
+		}
+	})
+	t.Run("repaired top-level value leaves nested keys alone", func(t *testing.T) {
+		doc := "---\nname: x\ndescription: Use when: asked\nmetadata:\n  note: \"keep: me\"\n---\nBODY"
+		s, err := skill.Parse(strings.NewReader(doc))
+		if err != nil {
+			t.Fatalf("expected no error, got: %v", err)
+		}
+		if s.Description != "Use when: asked" {
+			t.Fatalf("Description: expected %q, got %q", "Use when: asked", s.Description)
+		}
+		if s.Metadata["note"] != "keep: me" {
+			t.Fatalf("Metadata.note: expected %q, got %#v", "keep: me", s.Metadata["note"])
+		}
+	})
+}
+
 func TestParse_AllowedToolsAbsentStaysEmpty(t *testing.T) {
 	s, err := skill.Parse(strings.NewReader("---\nname: x\ndescription: y\n---\nBODY"))
 	if err != nil {

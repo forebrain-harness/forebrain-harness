@@ -112,7 +112,11 @@ func Parse(r io.Reader) (*Skill, error) {
 	// frontmatter, dropping the skill from every surface that reads SKILL.md.
 	var skill Skill
 	if err := yaml.Unmarshal([]byte(yamlPart), &skill); err != nil {
-		return nil, err
+		repaired, ok := repairUnquotedColonValues(yamlPart)
+		if !ok || yaml.Unmarshal([]byte(repaired), &skill) != nil {
+			return nil, err
+		}
+		yamlPart = repaired
 	}
 	var allowedTools struct {
 		Tools any `yaml:"allowed-tools"`
@@ -140,6 +144,43 @@ func (s *Skill) resolveFlagAliases() {
 		v := !*s.DisableModelInvocation
 		s.ModelInvocation = &v
 	}
+}
+
+// repairUnquotedColonValues rewrites top-level frontmatter lines whose bare
+// value contains ": " into a folded block scalar.
+//
+// It exists because other Agent Skills clients accept that spelling (their
+// parsers read the line as text) and skills in the wild are written that way;
+// the official client guide names it as the most common malformed-YAML case
+// and asks clients to retry with the value quoted or folded. It runs only
+// after a decode has already failed, so a valid document is never rewritten.
+func repairUnquotedColonValues(yamlPart string) (string, bool) {
+	lines := strings.Split(yamlPart, "\n")
+	changed := false
+	for i, line := range lines {
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			continue // a nested line: not a top-level key
+		}
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "" || value == "" || !strings.Contains(value, ": ") {
+			continue
+		}
+		// Already a quoted or structured value: leave it to the decoder.
+		if strings.ContainsRune("\"'|>[{&*!%@`", rune(value[0])) {
+			continue
+		}
+		lines[i] = key + ": >-\n  " + value
+		changed = true
+	}
+	if !changed {
+		return yamlPart, false
+	}
+	return strings.Join(lines, "\n"), true
 }
 
 // normalizeAllowedTools folds the two spellings of allowed-tools into the
