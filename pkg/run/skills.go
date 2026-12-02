@@ -1017,7 +1017,18 @@ func validateSkillWrite(path string, content []byte, canonicalRoots []string, is
 	if !ok {
 		return nil
 	}
-	if err := skill.ValidateSpecWrite(content); err != nil {
+	skillFile := filepath.Join(dir, "SKILL.md")
+	onDisk, _ := os.ReadFile(skillFile)
+	creating := len(onDisk) == 0
+	var err error
+	if creating {
+		err = skill.ValidateSpecWrite(content)
+	} else {
+		// An edit is judged on what it changes: a skill that arrived off-spec
+		// stays editable, a write that makes it worse is refused.
+		err = skill.ValidateSpecEdit(onDisk, content)
+	}
+	if err != nil {
 		// The parser's own error, unchanged: it names what is wrong with the
 		// file, and the model fixes it rather than being told a story about
 		// why it matters.
@@ -1028,7 +1039,15 @@ func validateSkillWrite(path string, content []byte, canonicalRoots []string, is
 		return err
 	}
 	slug := filepath.Base(dir)
-	if name := strings.TrimSpace(parsed.Name); name != "" && !strings.EqualFold(name, slug) {
+	name := strings.TrimSpace(parsed.Name)
+	renamed := true
+	if prior, perr := skill.Parse(strings.NewReader(string(onDisk))); !creating && perr == nil && prior != nil {
+		renamed = name != strings.TrimSpace(prior.Name)
+	}
+	// Exact on creation and on a rename, as the spec states it. A mismatch the
+	// file already carried is inherited — the model cannot rename a directory
+	// with a file write — and the scan reports it.
+	if name != "" && name != slug && (creating || renamed) {
 		return fmt.Errorf("frontmatter name %q does not match the skill directory %q: a skill is addressed by the name in its frontmatter, so the two must be spelled the same", name, slug)
 	}
 	// A skill whose name collides with a builtin slash command would take that

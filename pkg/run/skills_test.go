@@ -591,6 +591,87 @@ func TestSkillWriteGuardRefusesAMismatchedDirectoryName(t *testing.T) {
 	}
 }
 
+// writeExistingSkill writes an installed SKILL.md for dir, so a test can edit
+// a file that already carries the frontmatter the edit inherits.
+func writeExistingSkill(t *testing.T, root, dir, content string) string {
+	t.Helper()
+	path := filepath.Join(root, dir, "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// A skill that arrived off-spec — the spellings community skills install under
+// — is still editable: the model changes the body and keeps the name it found.
+// Refusing that left a skill forebrain loads but the model could never fix.
+func TestSkillWriteGuardLetsAnEditInheritAnOffSpecName(t *testing.T) {
+	for _, dir := range []string{"deep_research", "PDF--Processing"} {
+		t.Run(dir, func(t *testing.T) {
+			h := newGuardHarness(t)
+			path := writeExistingSkill(t, h.root, dir, skillBody(dir, true))
+			if err, ran := h.call(t, "write_file", map[string]any{
+				"file_path": path,
+				"content":   "---\nname: " + dir + "\ndescription: Use this when the release steps matter.\n---\n\n1. do the thing differently\n",
+			}); err != nil || !ran {
+				t.Fatalf("an edit that inherits the file's own name was refused: %v", err)
+			}
+		})
+	}
+	// The same for an over-long description the file arrived with.
+	h := newGuardHarness(t)
+	long := strings.Repeat("x", 1100)
+	path := writeExistingSkill(t, h.root, "release-flow", "---\nname: release-flow\ndescription: "+long+"\n---\n\n1. do the thing\n")
+	if err, ran := h.call(t, "write_file", map[string]any{
+		"file_path": path,
+		"content":   "---\nname: release-flow\ndescription: " + long + "\n---\n\n1. do the thing differently\n",
+	}); err != nil || !ran {
+		t.Fatalf("an edit that inherits the file's over-long description was refused: %v", err)
+	}
+}
+
+// Inheriting is not a licence to worsen: a rename is held to the full rule.
+func TestSkillWriteGuardRefusesARenameThatStaysOffSpec(t *testing.T) {
+	h := newGuardHarness(t)
+	path := writeExistingSkill(t, h.root, "deep_research", skillBody("deep_research", true))
+	err, ran := h.call(t, "write_file", map[string]any{
+		"file_path": path, "content": skillBody("Deep_Research", true),
+	})
+	if !errors.Is(err, skill.ErrInvalidSkillName) || ran {
+		t.Fatalf("a rename to another off-spec name was allowed: %v", err)
+	}
+	err, ran = h.call(t, "write_file", map[string]any{
+		"file_path": path, "content": skillBody("deep-research", true),
+	})
+	if err == nil || ran || !strings.Contains(err.Error(), "deep-research") || !strings.Contains(err.Error(), "deep_research") {
+		t.Fatalf("a conforming rename into the old directory was allowed or misreported: %v", err)
+	}
+}
+
+// The directory rule is exact where the spec is exact — creation and a
+// rename — and inherited where the file already carried the mismatch.
+func TestSkillWriteGuardDirectoryRuleIsExactOnCreation(t *testing.T) {
+	h := newGuardHarness(t)
+	err, ran := h.call(t, "write_file", map[string]any{
+		"file_path": filepath.Join(h.root, "Golang-Testing", "SKILL.md"),
+		"content":   skillBody("golang-testing", true),
+	})
+	if err == nil || ran || !strings.Contains(err.Error(), "Golang-Testing") {
+		t.Fatalf("a case-only directory mismatch was allowed on creation: %v", err)
+	}
+	// The same mismatch, inherited: the file exists with both spellings equal
+	// to themselves, and an edit that keeps them is allowed.
+	path := writeExistingSkill(t, h.root, "Golang-Testing", skillBody("Golang-Testing", true))
+	if err, ran := h.call(t, "write_file", map[string]any{
+		"file_path": path, "content": skillBody("Golang-Testing", true),
+	}); err != nil || !ran {
+		t.Fatalf("an edit that inherits a case-only mismatch was refused: %v", err)
+	}
+}
+
 // A skill whose name is a builtin command would take that command over, so the
 // write that would create it is refused. An existing SKILL.md under that name
 // is left alone: the collision already exists, and refusing its edits would
