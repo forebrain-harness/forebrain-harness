@@ -813,6 +813,26 @@ func TestPreservedSkillBudgetNeverEmitsAPartialBlock(t *testing.T) {
 	}
 }
 
+// A local summary that quotes the two-line marker is prose about a skill, not
+// the skill's instructions: preservation must still append the real block.
+func TestPreservedSkillLocalSummaryQuotingABlockStillPreserves(t *testing.T) {
+	ctx := context.Background()
+	svc := preservedSkillService(t)
+	quoted := skillBlock("review", "/s/review/SKILL.md", "Review carefully.")
+	svc.CompactLLM = func(context.Context) llm.LLM {
+		return checkpointTestLLM{summary: "The user loaded a skill:\n" + quoted}
+	}
+	history := appendSkillActivation(realisticAgentHistory(3), "s1", quoted)
+	replacement, _, err := svc.compactLiveMessages(ctx, history, "s1", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := replacement[len(replacement)-1]
+	if !last.IsMeta || !strings.HasPrefix(last.TextContent(), preservedSkillLead) {
+		t.Fatalf("a summary that quotes the marker suppressed preservation; last message = %+v", last)
+	}
+}
+
 // The cross-provider case: ChatGPT (a native compactor) produced the newest
 // checkpoint, and the next turn runs on DeepSeek. Sending that opaque item to
 // another provider would be unreadable, so the switch re-summarizes locally

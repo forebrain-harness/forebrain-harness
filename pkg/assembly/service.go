@@ -460,9 +460,12 @@ func (s Service) compactMessages(ctx context.Context, messages []llm.Message, to
 		strategy, source = strategyLocal, "model_summary"
 	}
 	// Provider-native compaction may already have kept the instructions; the
-	// check is cheap and a duplicate would double the skill's token cost.
+	// check is cheap and a duplicate would double the skill's token cost. The
+	// local path never keeps them (its replacement is user turns and a
+	// summary), so a summary that merely quotes the marker must not suppress
+	// the preservation.
 	preserved := []llm.Message(nil)
-	if !containsSkillBlock(replacement) {
+	if strategy != strategyRemote || !containsSkillBlock(replacement) {
 		preserved = preservedSkillInstructions(messages, localUserHistoryTokenBudget, est)
 		replacement = append(replacement, preserved...)
 	}
