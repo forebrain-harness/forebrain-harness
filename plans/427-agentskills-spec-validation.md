@@ -36,6 +36,19 @@
   this plan validates; land 426 first so each rule is written once)
 - **Category**: correctness (spec conformance) / dx
 - **Planned at**: commit `403e2c7e`, 2026-12-02
+- **Executed**: 2026-12-02 — worktree `.worktrees/exec-427-agentskills-spec-validation`,
+  branch `exec-427-agentskills-spec-validation`, commits `ecb6aa57`/`4281bea6`/`b95237eb`/
+  `f0d9a571`/`b33a391c`/`41f42158`, 基于 426（`ac5dac36`）.
+- **Verdict**: **APPROVE**. 评审亲自复跑：`./pkg/skill ./pkg/run ./pkg/turn ./pkg/tool` 全 ok、
+  `./pkg/gateway` ok；`gofmt -l pkg/skill pkg/run` 空、`vet` 退出 0；
+  `promotedSkillNamePattern` 全仓为 0；`ValidateSpecWrite` service=3 / run=1；
+  `TestPromote` 7 PASS；三个 step-4 用例 3 PASS;`pkg/architecture` `--- FAIL` = 4（四个既有名）；
+  in-scope 12 文件，`system_assets/` 未动。425 已落 dev，step 2 走 `DraftPublishable` 分支。
+- **Deviations**: ① `specIssue.String()` 用空格而非计划写的 `": "`——计划表格的五条警告串本身无冒号，
+  用冒号会改动用户可见措辞；② `specIssue.warning` 在 `SpecWarnings` 里恒 true（仅作收集载体）；
+  ③ `TestCreateRefusesWhatTheSpecRefuses` 需另设 `svc.ProjectRoot`（`NewServiceForWorkspace` 不设，
+  而 `Create` 需要；计划引用的既有夹具同样设置）；④ pull 行号随 426 rebase 漂到 `:1033`，按符号放置；
+  ⑤ 宽松半边改用导出的 `skill.Loader.Discover()`（测试在 package run，无法调未导出的 `scanSkillRoots`）。
 
 ## Why this matters
 

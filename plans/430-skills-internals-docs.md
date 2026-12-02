@@ -47,6 +47,20 @@
   frontmatter table — do not touch those three cells.
 - **Category**: docs
 - **Planned at**: commit `403e2c7e`, 2026-12-02 (documentation repo: `b204d3d`)
+- **Executed**: 2026-12-02 — 主仓 worktree `.worktrees/exec-430-skills-internals-docs`,
+  branch `exec-430-skills-internals-docs`, commit `a061eb46`, 基于 429（`02c3ac7e`）；
+  文档仓 branch `exec-430-skills-internals-docs`（从 `exec-428-activation-fields` 起），commit `7fd0a2c`.
+- **Verdict**: **APPROVE**. 评审亲自复跑：三条 `git grep` 闸门全 0；`argument-hint` 每页 1；
+  两个 `skills-and-tools` 页均列出 `~/.claude/skills`；`grep -n deferred` 为空；
+  `gofmt -l pkg/skill pkg/run` 空、`go build ./pkg/skill ./pkg/run` 退出 0；
+  主仓 diff 仅 `roots.go`/`runner.go`；文档仓 `show --stat` 恰为四页，标题序列未变（diff 中 0 条 `^[+-]#`），
+  他人 `docs/config/` 两个脏文件原样保留。重钉的每个 `file:line` 逐一用 `sed`/`grep` 复核解析到其所命名符号。
+- **Deviations**: 执行者超出计划字面清单，额外重钉了 15 处早已漂移的 `file:line`（含
+  `skill_catalog.go:490-512`/`:514-525`、`skillrt.go` collect/disabled/dedup/ordering、
+  `engine.go:1002-1005`、`instruction.go:340-352`、`seed.go:19-26`、`skills.go:582-584` 等）——
+  计划的 Test plan 要求「页内每个 file:line 都能解析」，且 STOP 条款允许按符号重钉，故判为服务计划意图、
+  在 in-scope 页面内的改动；每条均已核验。计划自设的 `.claude/skills` `grep -c` = 1 与其自身替换文本
+  （该串出现在第 1、4 行）矛盾，实测每页 2，意图成立。
 
 ## Why this matters
 

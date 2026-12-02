@@ -25,6 +25,15 @@
 - **Depends on**: none
 - **Category**: correctness (spec conformance — skill context over time)
 - **Planned at**: commit `403e2c7e`, 2026-12-02
+- **Executed**: 2026-12-02 — worktree `.worktrees/exec-429-compaction-keeps-skill-instructions`,
+  branch `exec-429-compaction-keeps-skill-instructions`, commits `b9bb3f03`/`02c3ac7e`, 基于 428（`59630f9d`）.
+- **Verdict**: **APPROVE**. 评审亲自复跑：`./pkg/assembly ./pkg/run ./pkg/turn` 全 ok；`gofmt` 空、
+  `vet` 退出 0；`preservedSkillInstructions` = 3、`preservedSkillLead` = 4、`func TestPreservedSkill` = 5；
+  聚焦运行 5 PASS / 0 `no tests to run`；in-scope 仅 `service.go` 与 `service_test.go`。
+  执行者另证承重：临时移除 step 2 接线后 1/2/4/5 号用例失败（3 号按设计两边都绿），已恢复。
+- **Deviations**: 测试夹具一处偏离计划——计划给的 fixture 未播种 session 行，而 `compactLiveMessages`
+  要写 checkpoint，空 store 会报 `sql: no rows in result set`（五例全红）；改为在
+  `preservedSkillService` 里向 store 播种一行（被测 history 仍显式传入，不影响断言）。纯测试侧新增。
 
 ## Why this matters
 

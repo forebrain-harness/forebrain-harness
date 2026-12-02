@@ -40,6 +40,16 @@
   regions do not overlap.
 - **Category**: correctness (spec conformance)
 - **Planned at**: commit `403e2c7e`, 2026-12-02
+- **Executed**: 2026-12-02 — 主仓 worktree `.worktrees/exec-428-agentskills-activation-fields`,
+  branch `exec-428-agentskills-activation-fields`, commit `59630f9d`, 基于 427（`41f42158`）；
+  文档仓 `forebrain-harness.github.io` branch `exec-428-activation-fields`, commit `7fcb784`.
+- **Verdict**: **APPROVE**. 评审亲自复跑：`./pkg/skill ./pkg/run ./pkg/tui` 全 ok；`gofmt` 空、
+  `vet` 退出 0；聚焦用例 1 PASS；`catalog.go` 未改；主仓 diff 仅 in-scope 四文件；
+  文档仓 `show --stat` 恰为两页、`allowed_tools` 每页一行，他人 `docs/config/` 两个脏文件原样保留。
+- **Deviations**: 计划 step 2 的结构体片段只加了 `Compatibility`/`License`，但 step 3 与文档单元格要求
+  `allowed_tools`，故 `mergedSkillEntry` 同时新增 `allowedTools` 并在 `collect()` 与 `LoadActivation`
+  两处填充（计划结构体片段本身含 `AllowedTools` 字段，仅填充行未写明）。
+  执行期本机磁盘一度 100% 满导致一次 `no space left on device`，清缓存后复跑全绿，未改任何断言。
 
 ## Why this matters
 

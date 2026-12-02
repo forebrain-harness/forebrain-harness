@@ -31,6 +31,17 @@
   do not overlap.
 - **Category**: correctness (interoperability)
 - **Planned at**: commit `403e2c7e`, 2026-12-02
+- **Executed**: 2026-12-02 — worktree `.worktrees/exec-426-agentskills-frontmatter-interop`,
+  branch `exec-426-agentskills-frontmatter-interop`, commits `0c4c7be8`/`d833e8b1`/`ac5dac36`,
+  rebased onto `02d773a0`（425 落地后）.
+- **Verdict**: **APPROVE**. 评审亲自复跑：`./pkg/skill` `./pkg/run` `./pkg/turn` `./pkg/tool`
+  `./pkg/migrate` `./pkg/gateway` 全 ok；`TestParse` 13 PASS / 0 `no tests to run`；
+  扫描用例 1 PASS；`gofmt` 空、`vet` 退出 0；`pkg/architecture` `--- FAIL` = 4（四个既有名）；
+  `-count=3` 全绿；`git diff --name-only 02d773a0..HEAD` 仅 in-scope 三文件。
+- **Deviations**: 计划自设的 `grep -c resolveFlagAliases` = 2 不成立——Go doc 注释以函数名开头，
+  实测 3（调用/注释/定义）；`git status --porcelain -- pkg/skill` 在分步提交后自然为空，
+  等价度量是 `git diff --name-only`。执行者另报告一次并行负载下的 `pkg/skill` 瞬时 FAIL，
+  7 次复跑 + `-count=3` 均未复现，未改任何既有断言。
 
 ## Why this matters
 
