@@ -121,6 +121,11 @@ export const HEADER_ACTION_ZH: Record<string, string> = {
   'User declined to answer questions': '用户拒绝回答提问',
   'Skill': '技能',
   'Loading skill': '正在加载技能',
+  // A publish card names the skill, never the tool (plan 425).
+  'Asking to publish skill': '正在请求发布技能',
+  'Publishing skill': '正在发布技能',
+  'Published skill': '已发布技能',
+  'Could not publish skill': '发布技能 … 失败',
   'Sent a message to': '已向 … 发送消息',
   'Sending a message to': '正在向 … 发送消息',
   'Could not send a message to': '向 … 发送消息失败',

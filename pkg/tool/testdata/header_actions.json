@@ -1,5 +1,6 @@
 [
   "Asked user",
+  "Asking to publish skill",
   "Asking user",
   "Called",
   "Calling",
@@ -8,6 +9,7 @@
   "Checking context budget",
   "Cleared notes",
   "Clearing notes",
+  "Could not publish skill",
   "Could not send a message",
   "Could not send a message to",
   "Created",
@@ -79,6 +81,8 @@
   "Output retrieval denied",
   "Permission request canceled",
   "Permission request denied",
+  "Published skill",
+  "Publishing skill",
   "Ran",
   "Read",
   "Read log of",

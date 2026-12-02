@@ -2424,6 +2424,14 @@ func TestStoredToolRowKeepsThePublishedSkillVersion(t *testing.T) {
 	parts := `[{"type":"tool_display","body":"v3 published. It takes effect in the next session.","tool_meta_json":` + strconv.Quote(string(encoded)) + `}]`
 	require.Equal(t, 3, storedToolRowMeta(parts, "").SkillVersion)
 
+	// The reloaded card's head names the skill and the version, exactly as the
+	// live one does — and never the tool.
+	header, headerParts, body, toolName := storedToolRowHeaderParts("", parts, "", 0)
+	require.Equal(t, "skill_publish", toolName)
+	require.Equal(t, "Published skill run-forebrain v3", header)
+	require.Equal(t, tool.HeaderParts{Action: "Published skill", Target: "run-forebrain", Suffix: "v3"}, headerParts)
+	require.Equal(t, "v3 published. It takes effect in the next session.", body)
+
 	// The live mirror decodes the same field off the ws payload.
 	live := toolCallMetaFromWS(map[string]any{"tool_meta": map[string]any{
 		"tool_name": "skill_publish", "status": "completed", "skill_version": float64(3),

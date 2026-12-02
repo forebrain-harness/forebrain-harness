@@ -3,6 +3,7 @@ package tool
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -560,6 +561,24 @@ func DisplayHeaderParts(f DisplayFrame, cwd string) HeaderParts {
 			target = display
 		}
 		suffix = MCPToolInputSummary(meta.Input)
+	case lower == "skill_publish":
+		// A publish card speaks of the skill, never of the tool. The name is
+		// the call's own input in every state (a failure's Output is empty);
+		// the version is a fact the meta projects from the output.
+		switch {
+		case isFailed:
+			action = "Could not publish skill"
+		case hdrStatus(f, "awaiting approval"):
+			action = "Asking to publish skill"
+		case isRunning:
+			action = "Publishing skill"
+		default:
+			action = "Published skill"
+			if v := meta.SkillVersion; v > 0 {
+				suffix = "v" + strconv.Itoa(v)
+			}
+		}
+		target = InputString(meta, "name")
 	default:
 		// A tool this build has no words for — in practice a row another
 		// agent recorded, brought in by /migrate — is named by what happened
@@ -716,6 +735,7 @@ func HeaderActions() []string {
 		"Checked context budget", "Checking context budget", "Failed to check context budget",
 		// Skill and MCP cards
 		"Loading skill", "Skill",
+		"Published skill", "Publishing skill", "Could not publish skill", "Asking to publish skill",
 		"MCP",
 		// Tools this build has no words for (migrated rows)
 		"Called", "Calling", "Failed to call",

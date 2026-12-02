@@ -265,6 +265,7 @@ func TestHeaderActionsCoverEveryKnownTool(t *testing.T) {
 		"peer_list":                 {},
 		"context_budget":            {},
 		"present_files":             {"files": []any{map[string]any{"path": "out/report.md"}}},
+		"skill_publish":             {"name": "publish-me", "note": "first release"},
 		"mcp__github__create_issue": {"owner": "octocat", "repo": "hello", "title": "bug"},
 	}
 	retrieveWithQuery := map[string]any{"id": 7, "query": "go test"}

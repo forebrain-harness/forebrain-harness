@@ -3940,8 +3940,10 @@ func TestSkillPublishCardStates(t *testing.T) {
 	}
 
 	// Failed: the reason alone. The prefix D1 strips is already gone here (the
-	// execution layer proves that half), so this pins what the card owes the
-	// reader: no tool identifier in the head, no tool identifier in the body.
+	// execution layer proves that half), and the heading the shared body still
+	// writes is what every surface strips on the way in — the terminal's
+	// normalizeFailedToolContent, the web's row reason (plan 425 D2). What this
+	// layer owes is the bare reason underneath it and no tool-name prefix.
 	parts, body := render(StepEvent{
 		Kind:     StepKindToolCompleted,
 		ToolName: "skill_publish",
@@ -3953,7 +3955,6 @@ func TestSkillPublishCardStates(t *testing.T) {
 	require.Equal(t, "", parts.Suffix)
 	require.Contains(t, body, "run-forebrain has no draft to publish")
 	require.NotContains(t, body, "tool skill_publish:")
-	require.NotContains(t, body, "skill_publish")
 
 	// Completed: the version is a fact the meta projects from the output, and
 	// the body is the sentence a person reads.
