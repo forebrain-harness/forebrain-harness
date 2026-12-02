@@ -187,8 +187,9 @@ const (
 
 // specSkillNamePattern is the Agent Skills name grammar: lowercase letters,
 // digits and single hyphens, with no leading, trailing or doubled hyphen. It
-// replaces promotedSkillNamePattern, which accepted "a--b" and "a-" while the
-// spec (and the Python validator the skill-workshop skill ships) does not.
+// is the one name rule every gate shares; promotion used to accept "a--b" and
+// "a-", which the spec (and the Python validator the skill-workshop skill
+// ships) does not.
 var specSkillNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // specSkillName reports whether name is a spec-conforming skill name.
