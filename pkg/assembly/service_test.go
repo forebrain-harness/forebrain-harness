@@ -527,6 +527,196 @@ func TestLocalClientSummarizesLocally(t *testing.T) {
 	}
 }
 
+// skillBlock renders one loaded-skill tool result in the exact shape
+// pkg/skill/activation.go produces: <skill>, <name>, <path>, then the body.
+func skillBlock(name, path, body string) string {
+	return "<skill>\n<name>" + name + "</name>\n<path>" + path + "</path>\n" + body + "\n</skill>"
+}
+
+// appendSkillActivation appends one model-loaded skill activation: an assistant
+// tool call and the tool result that carries its block.
+func appendSkillActivation(history []llm.Message, id, block string) []llm.Message {
+	return append(history,
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("loading")},
+			llm.ToolCall{ID: id, Type: "function", Function: llm.FunctionCall{Name: "skill", Arguments: `{"name":"review"}`}}),
+		llm.ToolResultMessage(id, llm.Text(block)),
+	)
+}
+
+// joinedMessageText concatenates every message's text, one per line.
+func joinedMessageText(messages []llm.Message) string {
+	texts := make([]string, len(messages))
+	for i, msg := range messages {
+		texts[i] = msg.TextContent()
+	}
+	return strings.Join(texts, "\n")
+}
+
+// preservedSkillService is the local summarizer fixture: a store, a summary-only
+// compact model, and a named session model. The store is seeded so the
+// checkpoint writer finds its session row; the seeded transcript is not the
+// history under test, which is passed explicitly.
+func preservedSkillService(t *testing.T) Service {
+	t.Helper()
+	sess := newCompactTestStore(t)
+	if _, err := sess.Append(context.Background(), "s1", "user", "seed"); err != nil {
+		t.Fatal(err)
+	}
+	return Service{
+		Sessions:     sess,
+		CompactLLM:   func(context.Context) llm.LLM { return checkpointTestLLM{summary: "handoff"} },
+		PrimaryModel: func(context.Context) (string, string) { return "deepseek", "deepseek-chat" },
+	}
+}
+
+// skillKeepingRemoteCompactor is a provider-native compactor whose replacement
+// already carries the skill block, so the preservation must not duplicate it.
+type skillKeepingRemoteCompactor struct{ calls int }
+
+func (f *skillKeepingRemoteCompactor) Compact(_ context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.CompactResult, error) {
+	f.calls++
+	return &llm.CompactResult{Messages: []llm.Message{
+		llm.UserMessage(llm.Text(skillBlock("review", "/s/review/SKILL.md", "Review carefully."))),
+	}}, nil
+}
+
+func (f *skillKeepingRemoteCompactor) Execute(context.Context, []llm.Message, []*llm.Tool) (*llm.Result, error) {
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("summary text")})
+	return &llm.Result{Message: &msg}, nil
+}
+
+// A model-loaded skill arrives as a tool result, which the local compactor
+// drops with the rest of the history. The replacement must re-attach it as a
+// meta user message so the next request still carries the instructions.
+func TestPreservedSkillLocalCompactionKeepsIt(t *testing.T) {
+	ctx := context.Background()
+	history := appendSkillActivation(realisticAgentHistory(3), "s1", skillBlock("review", "/s/review/SKILL.md", "Review carefully."))
+	replacement, _, err := preservedSkillService(t).compactLiveMessages(ctx, history, "s1", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := joinedMessageText(replacement)
+	if got := strings.Count(joined, "Review carefully."); got != 1 {
+		t.Fatalf("Review carefully. appears %d times, want 1: %q", got, joined)
+	}
+	if replacement[0].Role == llm.RoleTool {
+		t.Fatalf("first message is a tool result: %+v", replacement[0])
+	}
+	last := replacement[len(replacement)-1]
+	if last.Role != llm.RoleUser || !last.IsMeta || !strings.HasPrefix(last.TextContent(), preservedSkillLead) {
+		t.Fatalf("last message = %+v, want a meta user message opening with the lead", last)
+	}
+	if _, err := (&providerLikeLLM{limitTokens: 1 << 20}).Execute(ctx, replacement, nil); err != nil {
+		t.Fatalf("replacement is not a structurally valid request: %v", err)
+	}
+}
+
+// Two loads of the same skill: the newest copy wins, and only one block is
+// re-attached.
+func TestPreservedSkillNewestCopyWins(t *testing.T) {
+	ctx := context.Background()
+	history := appendSkillActivation(realisticAgentHistory(3), "s1", skillBlock("review", "/s/review/SKILL.md", "Review carefully."))
+	history = appendSkillActivation(history, "s2", skillBlock("review", "/s/review/SKILL.md", "Review twice."))
+	replacement, _, err := preservedSkillService(t).compactLiveMessages(ctx, history, "s1", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := joinedMessageText(replacement)
+	if strings.Contains(joined, "Review carefully.") {
+		t.Fatalf("the older copy survived: %q", joined)
+	}
+	if got := strings.Count(joined, "Review twice."); got != 1 {
+		t.Fatalf("Review twice. appears %d times, want 1: %q", got, joined)
+	}
+	if got := strings.Count(joined, "<skill>"); got != 1 {
+		t.Fatalf("<skill> appears %d times, want exactly one block: %q", got, joined)
+	}
+}
+
+// A history that never loaded a skill must come out exactly as before: the
+// retained user turn and the summary, with no preserved message.
+func TestPreservedSkillNoneChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	replacement, _, err := preservedSkillService(t).compactLiveMessages(ctx, realisticAgentHistory(4), "s1", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replacement) != 2 {
+		t.Fatalf("replacement has %d messages, want 2: %q", len(replacement), joinedMessageText(replacement))
+	}
+	if !strings.HasPrefix(replacement[1].TextContent(), SummaryPrefix) {
+		t.Fatalf("last message = %q, want the summary", replacement[1].TextContent())
+	}
+	for _, msg := range replacement {
+		if strings.HasPrefix(msg.TextContent(), preservedSkillLead) {
+			t.Fatalf("no-skill history gained a preserved message: %+v", msg)
+		}
+	}
+}
+
+// Provider-native compaction: a replacement that already carries the block is
+// left alone; an opaque replacement cannot be inspected, so the safe default
+// is to append the preserved message after it.
+func TestPreservedSkillRemoteCompaction(t *testing.T) {
+	ctx := context.Background()
+	history := appendSkillActivation(realisticAgentHistory(3), "s1", skillBlock("review", "/s/review/SKILL.md", "Review carefully."))
+
+	t.Run("provider kept the block", func(t *testing.T) {
+		svc := preservedSkillService(t)
+		svc.CompactLLM = func(context.Context) llm.LLM { return &skillKeepingRemoteCompactor{} }
+		svc.PrimaryModel = func(context.Context) (string, string) { return "openai", "gpt-test" }
+		replacement, _, err := svc.compactLiveMessages(ctx, history, "s1", false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(joinedMessageText(replacement), "Review carefully."); got != 1 {
+			t.Fatalf("Review carefully. appears %d times, want the one the provider kept", got)
+		}
+	})
+
+	t.Run("opaque replacement", func(t *testing.T) {
+		svc := preservedSkillService(t)
+		svc.CompactLLM = func(context.Context) llm.LLM { return &opaqueRemoteCompactor{} }
+		svc.PrimaryModel = func(context.Context) (string, string) { return "openai", "gpt-test" }
+		replacement, _, err := svc.compactLiveMessages(ctx, history, "s1", false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(replacement) < 2 {
+			t.Fatalf("replacement = %q, want the opaque item and the preserved message", joinedMessageText(replacement))
+		}
+		if replacement[0].Compaction == nil {
+			t.Fatalf("first message = %+v, want the untouched opaque item", replacement[0])
+		}
+		follow := replacement[1]
+		if follow.Role != llm.RoleUser || !follow.IsMeta || !strings.HasPrefix(follow.TextContent(), preservedSkillLead) {
+			t.Fatalf("second message = %+v, want the preserved meta message", follow)
+		}
+	})
+}
+
+// The preserved message is itself a source on the next compaction: feeding a
+// replacement back in must keep exactly one copy of the instructions.
+func TestPreservedSkillSurvivesASecondCompaction(t *testing.T) {
+	ctx := context.Background()
+	svc := preservedSkillService(t)
+	history := appendSkillActivation(realisticAgentHistory(3), "s1", skillBlock("review", "/s/review/SKILL.md", "Review carefully."))
+	first, _, err := svc.compactLiveMessages(ctx, history, "s1", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := svc.compactLiveMessages(ctx, first, "s1", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second) != len(first) {
+		t.Fatalf("second compaction changed the message count: %d -> %d", len(first), len(second))
+	}
+	if got := strings.Count(joinedMessageText(second), "Review carefully."); got != 1 {
+		t.Fatalf("Review carefully. appears %d times after a second compaction, want 1", got)
+	}
+}
+
 // The cross-provider case: ChatGPT (a native compactor) produced the newest
 // checkpoint, and the next turn runs on DeepSeek. Sending that opaque item to
 // another provider would be unreadable, so the switch re-summarizes locally
