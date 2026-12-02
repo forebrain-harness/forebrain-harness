@@ -24,6 +24,9 @@ type discoveredSkill struct {
 	Dir  string
 	Rel  string
 	Root string
+	// Warnings are the spec rules this kept skill departs from. They are
+	// reported, never enforced: the skill still loads.
+	Warnings []string
 }
 
 // scanSkillRoots walks roots in order and returns every skill directory under
@@ -53,22 +56,36 @@ type discoveredSkill struct {
 //     — so a skill without one could never be chosen, and listing it would only
 //     offer the user a toggle that changes nothing.
 func scanSkillRoots(roots []string) []discoveredSkill {
+	found, _ := scanSkillRootsWithSkips(roots)
+	return found
+}
+
+// skippedSkill is one directory the scanner rejected, with the reason. The
+// listing keeps the reason so a diagnostics pass can say why a skill the user
+// installed is not there.
+type skippedSkill struct {
+	Path   string
+	Reason string
+}
+
+func scanSkillRootsWithSkips(roots []string) ([]discoveredSkill, []skippedSkill) {
 	out := make([]discoveredSkill, 0, len(roots))
+	skipped := make([]skippedSkill, 0)
 	for _, root := range roots {
 		if strings.TrimSpace(root) == "" {
 			continue
 		}
 		absRoot := scanRootKey(root)
-		scanSkillDir(absRoot, absRoot, "", 0, &out)
+		scanSkillDir(absRoot, absRoot, "", 0, &out, &skipped)
 	}
-	return out
+	return out, skipped
 }
 
 // maxSkillNestingDepth is how far below a root a skill may live: a bundle
 // directory and the skill inside it, and no further.
 const maxSkillNestingDepth = 1
 
-func scanSkillDir(root, dir, rel string, depth int, out *[]discoveredSkill) {
+func scanSkillDir(root, dir, rel string, depth int, out *[]discoveredSkill, skipped *[]skippedSkill) {
 	items, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -88,16 +105,28 @@ func scanSkillDir(root, dir, rel string, depth int, out *[]discoveredSkill) {
 		}
 		raw, err := os.ReadFile(filepath.Join(skillDir, skillFileName))
 		if err != nil || len(raw) == 0 {
+			// A directory with no SKILL.md is a bundle and is descended into;
+			// one whose SKILL.md is there but unreadable or empty is a skill
+			// the user cannot use, so the scan says why it is missing.
+			if err == nil || !os.IsNotExist(err) {
+				*skipped = append(*skipped, skippedSkill{Path: skillDir, Reason: "SKILL.md is empty or unreadable"})
+			}
 			if depth < maxSkillNestingDepth {
-				scanSkillDir(root, skillDir, skillRel, depth+1, out)
+				scanSkillDir(root, skillDir, skillRel, depth+1, out, skipped)
 			}
 			continue
 		}
 		parsed, err := Parse(bytes.NewReader(raw))
 		if err != nil || parsed == nil {
+			reason := "SKILL.md does not parse"
+			if err != nil {
+				reason += ": " + err.Error()
+			}
+			*skipped = append(*skipped, skippedSkill{Path: skillDir, Reason: reason})
 			continue
 		}
 		if strings.TrimSpace(parsed.Description) == "" {
+			*skipped = append(*skipped, skippedSkill{Path: skillDir, Reason: ErrMissingDescription.Error()})
 			continue
 		}
 		absDir, err := skillAbs(skillDir)
@@ -110,11 +139,12 @@ func scanSkillDir(root, dir, rel string, depth int, out *[]discoveredSkill) {
 			name = leaf
 		}
 		*out = append(*out, discoveredSkill{
-			Skill: *parsed,
-			Name:  name,
-			Dir:   absDir,
-			Rel:   skillRel,
-			Root:  root,
+			Skill:    *parsed,
+			Name:     name,
+			Dir:      absDir,
+			Rel:      skillRel,
+			Root:     root,
+			Warnings: SpecWarnings(raw),
 		})
 	}
 }

@@ -1,9 +1,11 @@
 package skill
 
 import (
+	"log/slog"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 type Loader struct {
@@ -92,6 +94,19 @@ func newMergedSkillParser(roots []string, stateRoot string) *mergedSkillParser {
 	return &mergedSkillParser{roots: append([]string(nil), roots...), stateRoot: strings.TrimSpace(stateRoot)}
 }
 
+// loggedSkillIssues remembers which (path, issue) pairs this process already
+// logged, so a malformed skill is one Warn line per issue per process however
+// many listings run.
+var loggedSkillIssues sync.Map
+
+// logSkillIssueOnce writes one Warn line per (path, issue) per process.
+func logSkillIssueOnce(event, path, issue string, attrs ...any) {
+	if _, loaded := loggedSkillIssues.LoadOrStore(path+"\x00"+issue, struct{}{}); loaded {
+		return
+	}
+	slog.Warn(event, append([]any{"path", path, "issue", issue}, attrs...)...)
+}
+
 func (p *mergedSkillParser) collect() ([]mergedSkillEntry, error) {
 	if p == nil {
 		return nil, nil
@@ -102,7 +117,11 @@ func (p *mergedSkillParser) collect() ([]mergedSkillEntry, error) {
 	seenDirs := make(map[string]struct{})
 	seenNames := make(map[string]struct{})
 	entries := make([]mergedSkillEntry, 0)
-	for _, found := range scanSkillRoots(p.roots) {
+	foundSkills, skipped := scanSkillRootsWithSkips(p.roots)
+	for _, skippedDir := range skipped {
+		logSkillIssueOnce("skill skipped", skippedDir.Path, skippedDir.Reason)
+	}
+	for _, found := range foundSkills {
 		if disabled[NormalizeSkillPath(found.Dir)] {
 			continue
 		}
@@ -120,6 +139,11 @@ func (p *mergedSkillParser) collect() ([]mergedSkillEntry, error) {
 		if _, ok := seenNames[nameKey]; ok {
 			continue
 		}
+		// The guide's one explicit read-path rule: a frontmatter name that
+		// differs from the directory leaf is warned about, not dropped.
+		if frontName := strings.TrimSpace(found.Skill.Name); frontName != "" && filepath.Base(found.Dir) != frontName {
+			found.Warnings = append(found.Warnings, "name does not match its directory")
+		}
 		seenDirs[dirKey] = struct{}{}
 		seenNames[nameKey] = struct{}{}
 		entries = append(entries, mergedSkillEntry{
@@ -132,6 +156,9 @@ func (p *mergedSkillParser) collect() ([]mergedSkillEntry, error) {
 			modelInvocation: found.Skill.ModelInvocation == nil ||
 				*found.Skill.ModelInvocation,
 		})
+		for _, warning := range found.Warnings {
+			logSkillIssueOnce("skill does not follow the Agent Skills spec", found.Dir, warning, "skill", found.Name)
+		}
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		return strings.ToLower(entries[i].name) < strings.ToLower(entries[j].name)

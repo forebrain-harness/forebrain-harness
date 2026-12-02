@@ -1,9 +1,12 @@
 package skill
 
 import (
+	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -110,4 +113,56 @@ func skillMarkdownWithFrontmatter(frontmatter, body string) string {
 	b.WriteString(body)
 	b.WriteByte('\n')
 	return b.String()
+}
+
+// collect runs for every session start, catalog render and slash-command
+// refresh, so one malformed skill must produce one Warn line per issue per
+// process, not one per listing.
+func TestCollectLogsASkillIssueOnce(t *testing.T) {
+	root := t.TempDir()
+	writeDiscoverySkill(t, filepath.Join(root, "bare"), "name: bare", "body")
+
+	handler := &recordingSkillHandler{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(handler))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	parser := newMergedSkillParser([]string{root}, "")
+	for i := 0; i < 2; i++ {
+		if _, err := parser.collect(); err != nil {
+			t.Fatalf("collect: %v", err)
+		}
+	}
+	if got := handler.count("skill skipped"); got != 1 {
+		t.Fatalf("logged %d 'skill skipped' records, want 1", got)
+	}
+}
+
+type recordingSkillHandler struct {
+	mu       sync.Mutex
+	messages []string
+}
+
+func (h *recordingSkillHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *recordingSkillHandler) Handle(_ context.Context, record slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.messages = append(h.messages, record.Message)
+	return nil
+}
+
+func (h *recordingSkillHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *recordingSkillHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *recordingSkillHandler) count(message string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, m := range h.messages {
+		if m == message {
+			n++
+		}
+	}
+	return n
 }

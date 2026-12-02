@@ -214,3 +214,56 @@ func TestCreateAndUpdateRefuseASkillWithoutADescription(t *testing.T) {
 		t.Fatalf("update error = %v, want the missing-description refusal", err)
 	}
 }
+
+// The scan is the one place that decides what counts as a skill, so it also
+// reports why it dropped a directory: a diagnostics pass can then say what is
+// missing rather than leaving the user to wonder where the skill went.
+func TestScanReportsWhyASkillWasSkipped(t *testing.T) {
+	root := t.TempDir()
+	writeDiscoverySkill(t, filepath.Join(root, "good"), "name: good\ndescription: Does a thing", "body")
+	writeDiscoverySkill(t, filepath.Join(root, "bare"), "name: bare", "body")
+	writeDiscoverySkill(t, filepath.Join(root, "broken"), "name: [unclosed", "body")
+
+	found, skipped := scanSkillRootsWithSkips([]string{root})
+	if len(found) != 1 || found[0].Name != "good" {
+		t.Fatalf("scanner returned %+v, want only the good skill", found)
+	}
+	if len(skipped) != 2 {
+		t.Fatalf("skipped = %+v, want two directories", skipped)
+	}
+	byReason := make(map[string]bool, len(skipped))
+	for _, item := range skipped {
+		byReason[item.Reason] = true
+	}
+	if !byReason[ErrMissingDescription.Error()] {
+		t.Fatalf("skipped reasons = %+v, want the missing-description refusal", byReason)
+	}
+	sawParse := false
+	for reason := range byReason {
+		if strings.Contains(reason, "does not parse") {
+			sawParse = true
+		}
+	}
+	if !sawParse {
+		t.Fatalf("skipped reasons = %+v, want a parse failure", byReason)
+	}
+}
+
+// A kept skill that departs from the spec is not dropped: the scan carries the
+// departures so the read path can report them while still loading the skill.
+func TestScanCarriesSpecWarningsForAKeptSkill(t *testing.T) {
+	root := t.TempDir()
+	writeDiscoverySkill(t, filepath.Join(root, "pdf-processing"),
+		"name: PDF--Processing\ndescription: "+strings.Repeat("x", 1100), "body")
+
+	found, skipped := scanSkillRootsWithSkips([]string{root})
+	if len(skipped) != 0 {
+		t.Fatalf("a skill with a description was skipped: %+v", skipped)
+	}
+	if len(found) != 1 {
+		t.Fatalf("scanner returned %+v, want the off-spec skill kept", found)
+	}
+	if len(found[0].Warnings) != 2 {
+		t.Fatalf("warnings = %v, want the name and description departures", found[0].Warnings)
+	}
+}
