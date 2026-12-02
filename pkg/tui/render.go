@@ -2189,7 +2189,7 @@ func (r *Renderer) renderCompactFrame(f Frame, fallbackTitle string, color strin
 	}
 	content := strings.TrimSpace(f.Content)
 	if toolStatusFailed(f) {
-		content = normalizeFailedToolContent(content)
+		content = normalizeFailedToolContent(title, content)
 	}
 	if content == "" && title == "" {
 		return
@@ -2733,10 +2733,24 @@ const (
 	inlineCodeColor = "32"
 )
 
-// normalizeFailedToolContent removes the Markdown notification envelope used
-// for failed tools while preserving the actual failure detail. Plain tool
-// errors are returned unchanged.
-func normalizeFailedToolContent(content string) string {
+// normalizeFailedToolContent turns a failed tool's body into the sentence the
+// card shows: the Markdown notification envelope removed, then the model's own
+// "tool <name>: " prefix — a row persisted before the executor stopped writing
+// one (plan 425 D1) — removed the same way the gateway removes it when the web
+// reloads that row (plan 425 D2). A reason that merely begins with another
+// tool's prefix is a sentence, and stays.
+func normalizeFailedToolContent(toolName, content string) string {
+	reason := failedToolEnvelopeBody(content)
+	if name := strings.TrimSpace(toolName); name != "" {
+		reason = strings.TrimPrefix(reason, "tool "+name+": ")
+	}
+	return reason
+}
+
+// failedToolEnvelopeBody removes the Markdown notification envelope used for
+// failed tools while preserving the actual failure detail. Plain tool errors
+// are returned unchanged.
+func failedToolEnvelopeBody(content string) string {
 	trimmed := strings.TrimSpace(content)
 	const errorHeading = "**error**"
 	if !strings.HasPrefix(strings.ToLower(trimmed), errorHeading) {

@@ -2230,6 +2230,24 @@ func TestFailedDispatchCardSaysWhyOnceOnTheTaskRow(t *testing.T) {
 	}
 }
 
+// A subagent_* call recorded before plan 425 D1 kept the same prefix in its
+// stored body. Its replayed fanout card draws the call error from that body, so
+// the prefix reaches the card through this path too: the reason the card draws
+// is bare, exactly as the web draws the same row.
+func TestReplayFailedFanoutCallErrorIsBare(t *testing.T) {
+	const why = `No agent named "x". Run peer_list to see who is reachable.`
+	var r Reducer
+	fs := &fanoutState{}
+	r.applySubagentCallCompletion(fs, Message{
+		ToolName: "subagent_send",
+		Content:  "**error** (subagent_send)\n\n```\ntool subagent_send: " + why + "\n```",
+		ToolMeta: tool.ToolMeta{ToolName: "subagent_send", Status: "failed"},
+	})
+	if got := fanoutDrawnCallError(fs); got != why {
+		t.Fatalf("drawn call error = %q, want the bare reason %q", got, why)
+	}
+}
+
 // A subagent card's header follows how its own call ended, the way a tool
 // card's follows its status (toolHeaderColor): failed is red, canceled is
 // gray, a call that ended well keeps the amber. "Failed to check 1 task" in

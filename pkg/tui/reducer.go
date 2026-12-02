@@ -1064,7 +1064,7 @@ func (r *Reducer) applySubagentCallCompletion(fs *fanoutState, msg Message) {
 	case strings.EqualFold(status, "canceled"):
 		fs.CallStatus = "canceled"
 	case strings.EqualFold(status, "failed"):
-		fs.CallError = normalizeFailedToolContent(strings.TrimSpace(msg.Content))
+		fs.CallError = normalizeFailedToolContent(strings.TrimSpace(msg.ToolName), strings.TrimSpace(msg.Content))
 	}
 	if call == nil {
 		return

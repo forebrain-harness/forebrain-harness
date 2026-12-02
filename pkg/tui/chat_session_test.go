@@ -19881,43 +19881,98 @@ func TestRendererFailedToolRendersNormalizedErrorOnce(t *testing.T) {
 
 func TestNormalizeFailedToolContent(t *testing.T) {
 	tests := []struct {
-		name    string
-		content string
-		want    string
+		name     string
+		toolName string
+		content  string
+		want     string
 	}{
 		{
-			name:    "plain error",
-			content: "permission denied",
-			want:    "permission denied",
+			name:     "plain error",
+			toolName: "shell",
+			content:  "permission denied",
+			want:     "permission denied",
 		},
 		{
-			name:    "fenced envelope",
-			content: "**error** (shell)\n\n```\nfirst line\nsecond line\n```",
-			want:    "first line\nsecond line",
+			name:     "fenced envelope",
+			toolName: "shell",
+			content:  "**error** (shell)\n\n```\nfirst line\nsecond line\n```",
+			want:     "first line\nsecond line",
 		},
 		{
-			name:    "heading with plain remainder",
-			content: "**error** (shell)\npermission denied",
-			want:    "permission denied",
+			name:     "heading with plain remainder",
+			toolName: "shell",
+			content:  "**error** (shell)\npermission denied",
+			want:     "permission denied",
 		},
 		{
-			name:    "unclosed fence",
-			content: "**error** (shell)\n\n```\npermission denied",
-			want:    "permission denied",
+			name:     "unclosed fence",
+			toolName: "shell",
+			content:  "**error** (shell)\n\n```\npermission denied",
+			want:     "permission denied",
 		},
 		{
-			name:    "inline detail",
-			content: "**error** (shell) permission denied",
-			want:    "permission denied",
+			name:     "inline detail",
+			toolName: "shell",
+			content:  "**error** (shell) permission denied",
+			want:     "permission denied",
+		},
+		{
+			name:     "pre-D1 envelope",
+			toolName: "shell",
+			content:  "**error** (shell)\n\n```\ntool shell: context deadline exceeded\n```",
+			want:     "context deadline exceeded",
+		},
+		{
+			name:     "stored fenced text with the prefix",
+			toolName: "shell",
+			content:  "tool shell: permission denied",
+			want:     "permission denied",
+		},
+		{
+			name:     "another tool's prefix is a sentence",
+			toolName: "shell",
+			content:  "**error** (shell)\n\n```\ntool other: boom\n```",
+			want:     "tool other: boom",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := normalizeFailedToolContent(tt.content); got != tt.want {
-				t.Fatalf("normalizeFailedToolContent() = %q, want %q", got, tt.want)
+			if got := normalizeFailedToolContent(tt.toolName, tt.content); got != tt.want {
+				t.Fatalf("normalizeFailedToolContent(%q, %q) = %q, want %q", tt.toolName, tt.content, got, tt.want)
 			}
 		})
+	}
+}
+
+// A failed call's card body is the reason and nothing else: the header already
+// names the call, so a "tool <name>: " prefix under it says the same thing
+// twice (owner 2026-12-02). The engine writes the reason bare today; this pins
+// the card's own wording for the owner's own example.
+func TestFailedToolCardBodyIsTheBareReason(t *testing.T) {
+	const why = `No agent named "forebrain-harness-70". Run peer_list to see who is reachable.`
+	evt := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, StepID: "call-1", ToolName: "peer_send",
+		Input:    map[string]any{"to": "forebrain-harness-70", "message": "hi"},
+		Error:    why,
+		Duration: 120 * time.Millisecond,
+	}
+	rendered, ok := tool.BuildRenderedToolStepNotification("s", "r", "terminal", evt)
+	if !ok {
+		t.Fatal("a failed call must render a notification")
+	}
+	plain := stripANSI(renderToolCardFrame(Frame{
+		Kind: FrameTool, Title: "peer_send", StepID: "call-1",
+		Content: rendered.DisplayBody, Summary: toolStepSummary(evt),
+		ToolMeta: tool.BuildToolMeta(evt), Duration: evt.Duration,
+	}))
+	if !strings.Contains(plain, `└ No agent named "forebrain-harness-70"`) {
+		t.Fatalf("card body is not the bare reason:\n%s", plain)
+	}
+	for _, unwanted := range []string{"tool peer_send:", "(peer_send)"} {
+		if strings.Contains(plain, unwanted) {
+			t.Fatalf("card body carries %q:\n%s", unwanted, plain)
+		}
 	}
 }
 

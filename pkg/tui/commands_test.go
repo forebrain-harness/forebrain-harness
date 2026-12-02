@@ -4977,6 +4977,53 @@ func TestReplayContinueCardNamesTheSubagentsLastCall(t *testing.T) {
 	t.Fatal("no continue card was replayed")
 }
 
+// A call recorded before plan 425 D1 kept the model's own "tool <name>: "
+// prefix inside the stored display body. Replayed, its card shows the reason
+// the way the web shows the same row (425 D2): bare, under a header that
+// already names the call.
+func TestReplayFailedToolRowReadsTheBareReason(t *testing.T) {
+	const why = `No agent named "forebrain-harness-70". Run peer_list to see who is reachable.`
+	parts, err := json.Marshal([]any{
+		map[string]any{"type": "tool_result_meta", "tool_call_id": "call-1"},
+		map[string]any{
+			"type":           "tool_display",
+			"body":           "**error** (peer_send)\n\n```\ntool peer_send: " + why + "\n```",
+			"summary":        "failed: tool peer_send: " + why,
+			"tool_meta_json": `{"tool_name":"peer_send","status":"failed","invocation":"forebrain-harness-70","input":{"to":"forebrain-harness-70","message":"hi"}}`,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal the row's parts: %v", err)
+	}
+	turn := state.Message{
+		RunID: "run-1", Role: "tool", ToolStepID: "call-1", ExecDurationMs: 120,
+		Content:   "Error executing tool 'peer_send': tool peer_send: " + why,
+		PartsJSON: string(parts),
+	}
+	callIndex := map[string]replayToolCall{
+		"call-1": {name: "peer_send", args: `{"to":"forebrain-harness-70","message":"hi"}`},
+	}
+	msg, name, ok := replayToolMessage(turn, tool.ToolMeta{ToolName: "peer_send"}, callIndex, nil)
+	if !ok {
+		t.Fatal("a failed tool row must replay a card")
+	}
+	plain := stripANSI(renderToolCardFrame(Frame{
+		Kind: FrameTool, Title: name, StepID: "call-1",
+		Content: msg.Content, Summary: msg.Summary, ToolMeta: msg.ToolMeta, Duration: msg.Duration,
+	}))
+	if !strings.Contains(plain, `✗ Could not send a message to forebrain-harness-70`) {
+		t.Fatalf("replayed header does not name the call:\n%s", plain)
+	}
+	if !strings.Contains(plain, `└ No agent named "forebrain-harness-70"`) {
+		t.Fatalf("replayed card body is not the bare reason:\n%s", plain)
+	}
+	for _, unwanted := range []string{"tool peer_send:", "(peer_send)"} {
+		if strings.Contains(plain, unwanted) {
+			t.Fatalf("replayed card body carries %q:\n%s", unwanted, plain)
+		}
+	}
+}
+
 // --- /peers (plan 199 §3.4) ---
 
 // peersTestSession is the slice of Session /peers reads: the agents another
