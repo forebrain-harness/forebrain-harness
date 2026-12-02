@@ -148,9 +148,9 @@ func TestParse_EcosystemFlagAliases(t *testing.T) {
 		},
 		{
 			name:        "forebrain spelling wins when both disagree",
-			frontmatter: "name: x\ndescription: y\nslash-command: true\nuser-invocable: false\nmodel-invocation: false\ndisable-model-invocation: true",
+			frontmatter: "name: x\ndescription: y\nslash-command: true\nuser-invocable: false\nmodel-invocation: true\ndisable-model-invocation: true",
 			wantSlash:   boolPtr(true),
-			wantModel:   boolPtr(false),
+			wantModel:   boolPtr(true),
 		},
 		{
 			name:        "neither key leaves the permissive default",
