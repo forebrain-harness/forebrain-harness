@@ -295,16 +295,12 @@ func RegisterSkillPublishTool(a tool.ToolAdder, st *tool.State, svc *skill.Servi
 			if note == "" {
 				return "", fmt.Errorf("note is required: it is the line the user reads when asked to publish %q", name)
 			}
-			// A missing service and a missing draft are one refusal: there is
-			// nothing the model can do differently about either, and asking the
-			// user to approve a publish that validateDraftForPublish would then
-			// refuse wastes the answer it is teaching them to give.
-			draft := ""
-			if svc != nil {
-				draft = skillPublishDraftFile(svc, name)
-			}
-			if draft == "" {
-				return "", fmt.Errorf("no skill named %q is available in this session", name)
+			// A refusal closes the call before anyone is asked: asking the
+			// user to approve a publish that validateDraftForPublish would
+			// then refuse wastes the answer it is teaching them to give.
+			draft, refusal := skillPublishDraft(svc, name)
+			if refusal != "" {
+				return "", fmt.Errorf("%s", refusal)
 			}
 			// The question comes before the write: an unanswered publish is
 			// refused rather than assumed, the fail-closed rule exit_plan_mode
@@ -388,16 +384,27 @@ func RegisterSkillPublishTool(a tool.ToolAdder, st *tool.State, svc *skill.Servi
 	return nil
 }
 
-// skillPublishDraftFile resolves the draft SKILL.md a publish of name would
-// release, without creating one. The layer is the one PublishSkill itself
-// resolves — the first versioned root holding the skill's formal directory, its
-// draft, or its history — so the file named here is the file that would publish.
+// skillPublishDraft resolves the draft SKILL.md a publish of name would
+// release, without creating one, or the sentence that says why there is nothing
+// to publish. The layer is the one PublishSkill itself resolves — the first
+// versioned root holding the skill's formal directory, its draft, or its
+// history — so the file named here is the file that would publish.
 //
 // It walks the roots instead of asking the versioned listing
 // (Service.SkillVersionDetail), because that listing probes each installed
 // skill's upstream to fill its update marker: a gate must not wait on a network
 // round-trip to ask its question.
-func skillPublishDraftFile(svc *skill.Service, name string) string {
+//
+// The three refusals are three different situations for the reader: the skill is
+// here and needs a draft, the skill is here but nowhere versioned — a
+// cross-tool directory, the built-in layer, a place forebrain only reads — so
+// it can never be published from here, or nobody installed a skill by that name
+// at all.
+func skillPublishDraft(svc *skill.Service, name string) (string, string) {
+	missing := fmt.Sprintf("no skill named %s is installed", name)
+	if svc == nil {
+		return "", missing
+	}
 	for _, root := range skill.VersionedSkillRoots(svc.Home, svc.Workspace(), svc.ProjectRoot) {
 		st, err := skill.VersionStore{Root: root}.State(name)
 		if err != nil {
@@ -412,15 +419,72 @@ func skillPublishDraftFile(svc *skill.Service, name string) string {
 		// and a skill with no draft has nothing to publish, wherever else a
 		// copy of the same name happens to sit.
 		if !st.HasDraft {
-			return ""
+			return "", fmt.Sprintf("%s has no draft to publish", name)
 		}
 		draft := filepath.Join(st.DraftDir, "SKILL.md")
 		if info, err := os.Stat(draft); err != nil || info.IsDir() {
-			return ""
+			return "", fmt.Sprintf("%s has no draft to publish", name)
 		}
-		return draft
+		return draft, ""
 	}
-	return ""
+	// No versioned root owns the name. If forebrain still reads it, it is
+	// installed somewhere a publish cannot reach: say so, and name the
+	// locations that a publish does reach, so the reader knows where to move
+	// or recreate the skill.
+	if _, installed := installedSkillRoot(svc, name); installed {
+		return "", fmt.Sprintf("%s is installed in a read-only skill location. Only skills under %s can be published here.",
+			name, formatRootList(publishableSkillRoots(svc)))
+	}
+	return "", missing
+}
+
+// installedSkillRoot reports the directory the named skill is loaded from, so a
+// refusal can tell an unversioned installation apart from a name nobody has.
+// It asks the management listing, which scans every layer forebrain reads —
+// cross-tool user directories, the built-in layer, disabled aliases included:
+// being installed is the fact the reader needs.
+func installedSkillRoot(svc *skill.Service, name string) (string, bool) {
+	list, err := svc.List()
+	if err != nil {
+		return "", false
+	}
+	for _, item := range list {
+		if strings.EqualFold(strings.TrimSpace(item.Name), name) {
+			return strings.TrimSpace(item.RootPath), true
+		}
+	}
+	return "", false
+}
+
+// publishableSkillRoots is the three versioned layers this service publishes
+// into — the same list VersionedSkillLayers walks — in the order a reader would
+// look for them, with the empty ones dropped: a runtime built for a workspace
+// alone has no project root, and an empty piece would render as a blank entry in
+// the middle of a sentence.
+func publishableSkillRoots(svc *skill.Service) []string {
+	out := make([]string, 0, 3)
+	if root := strings.TrimSpace(svc.ProjectRoot); root != "" {
+		out = append(out, filepath.Join(root, ".forebrain", "skills"))
+	}
+	if root := strings.TrimSpace(svc.Workspace()); root != "" {
+		out = append(out, filepath.Join(root, "skills"))
+	}
+	if root := strings.TrimSpace(svc.Home); root != "" {
+		out = append(out, filepath.Join(root, "skills"))
+	}
+	return out
+}
+
+// formatRootList joins the publishable roots the way a sentence lists them:
+// commas between, "or" before the last.
+func formatRootList(roots []string) string {
+	switch len(roots) {
+	case 0:
+		return ""
+	case 1:
+		return roots[0]
+	}
+	return strings.Join(roots[:len(roots)-1], ", ") + " or " + roots[len(roots)-1]
 }
 
 // loadedSkillByName resolves a model-supplied name against the skills this

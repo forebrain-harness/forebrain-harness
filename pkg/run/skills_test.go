@@ -1150,7 +1150,7 @@ func TestSkillPublishRefusesANameWithNoDraft(t *testing.T) {
 	if err == nil {
 		t.Fatalf("publishing a skill with no draft must fail: %#v", exec.Result)
 	}
-	if got := err.Error(); got != `no skill named "never-drafted" is available in this session` {
+	if got := err.Error(); got != "no skill named never-drafted is installed" {
 		t.Fatalf("refusal = %q, want the missing-skill register", got)
 	}
 	if hook.called() != 0 {
@@ -1379,7 +1379,7 @@ func TestSkillPublishWithoutAServiceRefusesLikeAMissingSkill(t *testing.T) {
 	if err == nil {
 		t.Fatal("a missing skill service must refuse the call")
 	}
-	if got, want := err.Error(), `no skill named "publish-me" is available in this session`; got != want {
+	if got, want := err.Error(), "no skill named publish-me is installed"; got != want {
 		t.Fatalf("refusal = %q, want %q", got, want)
 	}
 	if hook.called() != 0 {
@@ -1549,5 +1549,38 @@ func TestSkillPublishRefusesASkillInAReadOnlyLocation(t *testing.T) {
 	}
 	if hook.called() != 0 {
 		t.Fatalf("the hook was asked %d times; nothing there can be published", hook.called())
+	}
+}
+
+// A skill copied into a versioned root by hand is a skill this root owns, and
+// it has no draft yet: the refusal has to say that rather than claim the name is
+// missing, or the model goes looking for a skill that is sitting right there.
+// The directory check outlives a Refresh (which bootstraps a created v1), and it
+// is the only thing that answers before one has run.
+func TestSkillPublishRefusesACopiedDirectoryBeforeRefresh(t *testing.T) {
+	home := t.TempDir()
+	workspace := filepath.Join(home, "workspace")
+	root := filepath.Join(workspace, "skills")
+	dir := filepath.Join(root, "copied-in")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "---\nname: copied-in\ndescription: A skill copied in by hand\n---\n\nbody\n"
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := skill.NewServiceForWorkspace(home, workspace)
+	hook := &approvalRaisingHook{}
+	publishTool, _ := registerSkillPublishToolForTest(t, svc, hook.hook, nil)
+
+	_, err := publishTool.Execute(context.Background(), `{"name":"copied-in","note":"first release"}`)
+	if err == nil {
+		t.Fatal("publishing a skill that has no draft must fail")
+	}
+	if got, want := err.Error(), "copied-in has no draft to publish"; got != want {
+		t.Fatalf("refusal = %q, want %q", got, want)
+	}
+	if hook.called() != 0 {
+		t.Fatalf("the hook was asked %d times; there is no draft to approve", hook.called())
 	}
 }
