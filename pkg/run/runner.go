@@ -1306,8 +1306,9 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	_ = RegisterCaptureTool(a, r.tools, r)
 	_ = RegisterSubagentTool(a, r.subagentFactory())
 	// This agent's workspace skills and its trusted project skill root are
-	// listed in the catalog; user, ~/.agents, and system roots are listed too but
-	// deferred. Either default can be overridden per skill from /skills.
+	// listed in the catalog; the user, ~/.agents, ~/.claude, ~/.codex and system
+	// roots are listed too, as layers of their own. Either default can be
+	// overridden per skill from /skills.
 	// Skills are described in the prompt catalog (skillCatalogLLM) and read
 	// from disk on demand. The roots are the same expression the catalog
 	// wrapper resolved above, so the catalog and the discovered set agree.

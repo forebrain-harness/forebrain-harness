@@ -29,12 +29,12 @@ var projectSkillDirs = [][]string{
 // the OS user home. They are the personal counterparts of the project dirs: a
 // skill library the user already installed for another agent works here too.
 //
-// Unlike the project dirs these are shared across agents — they follow the same
-// default as $FOREBRAIN_HOME/skills, deferred until the model looks for them. A
-// personal library can be large and was written for another agent's tool
-// names, so putting all of it in every prompt prefix would cost tokens in every
-// session for skills most sessions never use. Promote the ones worth having up
-// front per skill from /skills.
+// Unlike the project dirs these are shared across agents: they are a layer
+// of their own (skillLayers, OriginCrossTool) and are scanned with the rest,
+// so a skill installed for another agent's tool names loads here too. They
+// rank below $FOREBRAIN_HOME/skills and above the built-in .system layer,
+// which is what keeps a same-named personal skill in charge. Either default
+// can be overridden per skill from /skills.
 var userSkillDirs = [][]string{
 	{".agents", "skills"},
 	{".claude", "skills"},
