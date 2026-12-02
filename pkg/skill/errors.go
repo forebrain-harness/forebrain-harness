@@ -28,6 +28,17 @@ var (
 	// one is never loaded, listed, or offered anywhere, and creating or
 	// installing it would only leave the user a skill that does nothing.
 	ErrMissingDescription = errors.New("a skill needs a description in its SKILL.md frontmatter, or it is never loaded")
+	// ErrMissingSkillName is returned when a SKILL.md's frontmatter carries no name.
+	ErrMissingSkillName = errors.New("a skill needs a name in its SKILL.md frontmatter")
+	// ErrInvalidSkillName is returned when the frontmatter name breaks the Agent
+	// Skills name rule; the caller wraps it with the offending name.
+	ErrInvalidSkillName = errors.New("is not a valid Agent Skills name: use 1-64 lowercase letters, digits and single hyphens, with no hyphen at either end")
+	// ErrDescriptionTooLong is returned when the description is over the Agent
+	// Skills limit.
+	ErrDescriptionTooLong = errors.New("the description is over the Agent Skills limit of 1024 characters; shorten it")
+	// ErrCompatibilityTooLong is returned when compatibility is over the Agent
+	// Skills limit.
+	ErrCompatibilityTooLong = errors.New("compatibility is over the Agent Skills limit of 500 characters; shorten it")
 	// ErrGitMissing is returned when a package has to be fetched with git and
 	// git is not on PATH.
 	ErrGitMissing = errors.New("git is not installed, so skill packages cannot be fetched")

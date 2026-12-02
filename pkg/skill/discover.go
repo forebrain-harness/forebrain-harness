@@ -2,9 +2,12 @@ package skill
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // discoveredSkill is one directory the scanner accepted as a skill: the parsed
@@ -137,4 +140,110 @@ func ValidateSkillDir(dir string) error {
 		return err
 	}
 	return ValidateSkillContent(raw)
+}
+
+const (
+	// specNameMax is the spec's cap on the name field.
+	specNameMax = 64
+	// specDescriptionMax is the spec's cap on the description field.
+	specDescriptionMax = 1024
+	// specCompatibilityMax is the spec's cap on compatibility.
+	specCompatibilityMax = 500
+	// specBodyLineCap is the spec's "keep SKILL.md under 500 lines"
+	// recommendation, already applied to promoted skills.
+	specBodyLineCap = maxPromotedSkillLines
+)
+
+// specSkillNamePattern is the Agent Skills name grammar: lowercase letters,
+// digits and single hyphens, with no leading, trailing or doubled hyphen. It
+// replaces promotedSkillNamePattern, which accepted "a--b" and "a-" while the
+// spec (and the Python validator the skill-workshop skill ships) does not.
+var specSkillNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// specSkillName reports whether name is a spec-conforming skill name.
+func specSkillName(name string) bool {
+	return len(name) <= specNameMax && specSkillNamePattern.MatchString(name)
+}
+
+// specIssue is one departure from the spec. Warning issues do not stop a
+// write; they are reported through the log because the skill is still usable.
+type specIssue struct {
+	field   string
+	rule    string
+	warning bool
+}
+
+func (i specIssue) String() string {
+	return i.field + " " + i.rule
+}
+
+// ValidateSpecWrite refuses content that could not be published as a
+// spec-conforming skill. It is the gate for content forebrain itself writes:
+// the /skills forms, a publish, and a model's write of a SKILL.md.
+//
+// It is deliberately stricter than ValidateSkillContent, which stays the
+// lenient gate for what already exists on disk and for third-party packages —
+// the official client guide asks clients to load a non-conforming skill and
+// warn, never to drop it.
+func ValidateSpecWrite(raw []byte) error {
+	parsed, err := Parse(bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	name := strings.TrimSpace(parsed.Name)
+	if name == "" {
+		return ErrMissingSkillName
+	}
+	if !specSkillName(name) {
+		return fmt.Errorf("%q %w", name, ErrInvalidSkillName)
+	}
+	if strings.TrimSpace(parsed.Description) == "" {
+		return ErrMissingDescription
+	}
+	if utf8.RuneCountInString(parsed.Description) > specDescriptionMax {
+		return ErrDescriptionTooLong
+	}
+	if utf8.RuneCountInString(parsed.Compatibility) > specCompatibilityMax {
+		return ErrCompatibilityTooLong
+	}
+	return nil
+}
+
+// SpecWarnings lists the spec rules content breaks without being refused:
+// the 500-line recommendation, metadata values that are not strings, and an
+// over-long description, compatibility or off-spec name on a skill that
+// already exists on disk.
+func SpecWarnings(raw []byte) []string {
+	parsed, err := Parse(bytes.NewReader(raw))
+	if err != nil || parsed == nil {
+		return nil
+	}
+	issues := make([]specIssue, 0, 5)
+	for _, value := range parsed.Metadata {
+		if _, ok := value.(string); !ok {
+			issues = append(issues, specIssue{
+				field:   "metadata values",
+				rule:    `should be strings (quote numbers such as "1.0")`,
+				warning: true,
+			})
+			break
+		}
+	}
+	if strings.Count(parsed.Body, "\n")+1 > specBodyLineCap {
+		issues = append(issues, specIssue{field: "SKILL.md", rule: "is over the recommended 500 lines", warning: true})
+	}
+	if utf8.RuneCountInString(parsed.Description) > specDescriptionMax {
+		issues = append(issues, specIssue{field: "description", rule: "is over the Agent Skills limit of 1024 characters", warning: true})
+	}
+	if utf8.RuneCountInString(parsed.Compatibility) > specCompatibilityMax {
+		issues = append(issues, specIssue{field: "compatibility", rule: "is over the Agent Skills limit of 500 characters", warning: true})
+	}
+	if name := strings.TrimSpace(parsed.Name); name != "" && !specSkillName(name) {
+		issues = append(issues, specIssue{field: "name", rule: "is not a valid Agent Skills name", warning: true})
+	}
+	out := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		out = append(out, issue.String())
+	}
+	return out
 }
