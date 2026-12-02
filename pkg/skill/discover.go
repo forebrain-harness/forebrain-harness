@@ -144,7 +144,7 @@ func scanSkillDir(root, dir, rel string, depth int, out *[]discoveredSkill, skip
 			Dir:      absDir,
 			Rel:      skillRel,
 			Root:     root,
-			Warnings: SpecWarnings(raw),
+			Warnings: specWarnings(parsed),
 		})
 	}
 }
@@ -197,12 +197,11 @@ func specSkillName(name string) bool {
 	return len(name) <= specNameMax && specSkillNamePattern.MatchString(name)
 }
 
-// specIssue is one departure from the spec. Warning issues do not stop a
-// write; they are reported through the log because the skill is still usable.
+// specIssue is one departure from the spec; String() is the line the log
+// carries.
 type specIssue struct {
-	field   string
-	rule    string
-	warning bool
+	field string
+	rule  string
 }
 
 func (i specIssue) String() string {
@@ -294,28 +293,34 @@ func SpecWarnings(raw []byte) []string {
 	if err != nil || parsed == nil {
 		return nil
 	}
+	return specWarnings(parsed)
+}
+
+// specWarnings lists the spec rules a parsed skill breaks without being
+// refused; the scan calls it with the skill it just parsed, so a kept skill
+// is parsed once per scan, not twice.
+func specWarnings(parsed *Skill) []string {
 	issues := make([]specIssue, 0, 5)
 	for _, value := range parsed.Metadata {
 		if _, ok := value.(string); !ok {
 			issues = append(issues, specIssue{
-				field:   "metadata values",
-				rule:    `should be strings (quote numbers such as "1.0")`,
-				warning: true,
+				field: "metadata values",
+				rule:  `should be strings (quote numbers such as "1.0")`,
 			})
 			break
 		}
 	}
 	if strings.Count(parsed.Body, "\n")+1 > specBodyLineCap {
-		issues = append(issues, specIssue{field: "SKILL.md", rule: "is over the recommended 500 lines", warning: true})
+		issues = append(issues, specIssue{field: "SKILL.md", rule: "is over the recommended 500 lines"})
 	}
 	if utf8.RuneCountInString(parsed.Description) > specDescriptionMax {
-		issues = append(issues, specIssue{field: "description", rule: "is over the Agent Skills limit of 1024 characters", warning: true})
+		issues = append(issues, specIssue{field: "description", rule: "is over the Agent Skills limit of 1024 characters"})
 	}
 	if utf8.RuneCountInString(parsed.Compatibility) > specCompatibilityMax {
-		issues = append(issues, specIssue{field: "compatibility", rule: "is over the Agent Skills limit of 500 characters", warning: true})
+		issues = append(issues, specIssue{field: "compatibility", rule: "is over the Agent Skills limit of 500 characters"})
 	}
 	if name := strings.TrimSpace(parsed.Name); name != "" && !specSkillName(name) {
-		issues = append(issues, specIssue{field: "name", rule: "is not a valid Agent Skills name", warning: true})
+		issues = append(issues, specIssue{field: "name", rule: "is not a valid Agent Skills name"})
 	}
 	out := make([]string, 0, len(issues))
 	for _, issue := range issues {
