@@ -214,6 +214,31 @@ func TestPromoteRefusesUnsafeNamesAndOversizedSkills(t *testing.T) {
 	}
 }
 
+// The promotion name rule is the spec's, not a looser one: a doubled or
+// trailing hyphen is refused, and a conforming name still promotes.
+func TestPromoteRefusesNamesTheSpecRefuses(t *testing.T) {
+	svc := newMemoryPromotionService(t)
+	writeMemorySkill(t, svc, "my--skill", "name: my--skill\ndescription: Doubled hyphen", "Body")
+	writeMemorySkill(t, svc, "skill-", "name: skill-\ndescription: Trailing hyphen", "Body")
+	writeMemorySkill(t, svc, "my-skill", "name: my-skill\ndescription: Conforming", "Body")
+
+	items := mustListMemorySkills(t, svc)
+	for _, name := range []string{"my--skill", "skill-"} {
+		item := findMemorySkill(t, items, name)
+		if item.Promotable() {
+			t.Fatalf("%s: promoted a name the spec refuses (blocked=%q)", name, item.Blocked)
+		}
+	}
+	for _, name := range []string{"my--skill", "skill-"} {
+		if _, err := svc.PromoteMemorySkills([]string{name}); err == nil {
+			t.Fatalf("expected %q to be refused", name)
+		}
+	}
+	if _, err := svc.PromoteMemorySkills([]string{"my-skill"}); err != nil {
+		t.Fatalf("a conforming name was refused: %v", err)
+	}
+}
+
 // One refusal fails the whole call: a half-applied batch leaves the user to
 // work out which skills landed.
 func TestPromoteRefusesTheWholeBatchWhenOneEntryIsBlocked(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -29,11 +28,6 @@ const maxPromotedSkillLines = 500
 // boundary is simpler than routing a naming detail through
 // AuthoredSkillSource.
 const authoredSkillsDirName = "skills"
-
-// promotedSkillNamePattern is the name a skill may be promoted under. It is
-// stricter than what the frontmatter parser accepts because the name becomes a
-// directory, a tool name, and a slash command.
-var promotedSkillNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 // AuthoredSkill mirrors the shape of a memory-authored skill proposal that
 // skill needs in order to promote it: a display name and description, the
@@ -211,8 +205,8 @@ func (s *Service) promotedSkillStatus(item AuthoredSkill, target string) MemoryS
 // folder is the consolidation agent's whole filesystem, and promotion is the
 // one path out of it.
 func (s *Service) validatePromotableSkill(item AuthoredSkill) string {
-	if !promotedSkillNamePattern.MatchString(item.Name) {
-		return "name must be lowercase letters, digits and hyphens (max 64)"
+	if !specSkillName(item.Name) {
+		return "name must be 1-64 lowercase letters, digits and single hyphens, with no hyphen at either end"
 	}
 	if strings.TrimSpace(item.Description) == "" {
 		return "frontmatter has no description"
