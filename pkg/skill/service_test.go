@@ -2,6 +2,7 @@ package skill_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -492,6 +493,49 @@ func TestProjectSkillWritesRefuseWithoutAProjectRoot(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "workspace", "skills", "nowhere")); err == nil {
 		t.Fatal("a refused create still wrote a skill")
+	}
+}
+
+// The create gate is the spec's, so a skill forebrain writes is one a strict
+// client would accept: an off-spec name, a missing name and an over-long
+// description are all refused, while a conforming body still lands.
+func TestCreateRefusesWhatTheSpecRefuses(t *testing.T) {
+	home := t.TempDir()
+	svc := skill.NewServiceForWorkspace(home, filepath.Join(home, "workspace"))
+	svc.ProjectRoot = t.TempDir()
+
+	_, err := svc.Create(skill.CreateRequest{
+		Name:    "pdf-processing",
+		Content: "---\nname: PDF--Processing\ndescription: Does a thing\n---\n\nbody\n",
+	})
+	if !errors.Is(err, skill.ErrInvalidSkillName) {
+		t.Fatalf("create error = %v, want the invalid-name refusal", err)
+	}
+	if !strings.Contains(err.Error(), "PDF--Processing") {
+		t.Fatalf("create error %q does not name the offending value", err.Error())
+	}
+
+	_, err = svc.Create(skill.CreateRequest{
+		Name:    "demo",
+		Content: "---\ndescription: Does a thing\n---\n\nbody\n",
+	})
+	if !errors.Is(err, skill.ErrMissingSkillName) {
+		t.Fatalf("create error = %v, want the missing-name refusal", err)
+	}
+
+	_, err = svc.Create(skill.CreateRequest{
+		Name:    "demo",
+		Content: "---\nname: demo\ndescription: " + strings.Repeat("x", 1100) + "\n---\n\nbody\n",
+	})
+	if !errors.Is(err, skill.ErrDescriptionTooLong) {
+		t.Fatalf("create error = %v, want the description-length refusal", err)
+	}
+
+	if _, err := svc.Create(skill.CreateRequest{
+		Name:    "demo",
+		Content: "---\nname: demo\ndescription: Does a thing\n---\n\nbody\n",
+	}); err != nil {
+		t.Fatalf("a conforming skill was refused: %v", err)
 	}
 }
 

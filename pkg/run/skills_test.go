@@ -762,6 +762,38 @@ func TestSkillWriteGuardErrorIsTheParsersOwn(t *testing.T) {
 	}
 }
 
+// The model's write of a SKILL.md goes through the same spec gate as every
+// other authored write, while discovery stays lenient: the off-spec skill is
+// refused at write time and still loaded when it is already on disk.
+func TestValidateSkillWriteRefusesAnOffSpecName(t *testing.T) {
+	h := newGuardHarness(t)
+	content := "---\nname: PDF--Processing\ndescription: Use this when the user asks about PDFs.\n---\n\nbody\n"
+	err, _ := h.call(t, "write_file", map[string]any{
+		"file_path": filepath.Join(h.root, "pdf-processing", "SKILL.md"),
+		"content":   content,
+	})
+	if err == nil {
+		t.Fatal("a SKILL.md with an off-spec name was allowed to land")
+	}
+
+	// The leniency half: a skill already on disk is still discovered.
+	root := t.TempDir()
+	dir := filepath.Join(root, "pdf-processing")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	found, err := skill.Loader{Roots: []string{root}}.Discover()
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if len(found) != 1 || found[0].Name != "PDF--Processing" {
+		t.Fatalf("discovery returned %+v, want the off-spec skill still loaded", found)
+	}
+}
+
 // The runner used to resolve its skill roots twice: once for the catalog that
 // enters the cached prompt prefix and once for discovery, with the catalog side
 // re-deriving a project from the process working directory. In a gateway the
