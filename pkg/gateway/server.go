@@ -407,6 +407,12 @@ func gatewayToolMetaPayload(meta tool.ToolMeta) map[string]any {
 	if v := strings.TrimSpace(meta.SkillPath); v != "" {
 		out["skill_path"] = v
 	}
+	// A publish's version is a fact the card's head names, so it rides the same
+	// meta the history rows carry; without this copy the live head would say
+	// "Published skill x" and the replayed one "Published skill x v3".
+	if meta.SkillVersion > 0 {
+		out["skill_version"] = meta.SkillVersion
+	}
 	// Image preview facts ride the same meta the history rows carry, so a live
 	// step draws the same thumbnail a replayed row draws. Never base64: only
 	// the path and its facts.

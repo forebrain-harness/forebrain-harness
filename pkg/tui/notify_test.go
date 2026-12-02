@@ -1613,3 +1613,33 @@ func TestPaidTierResendReachesTheComposer(t *testing.T) {
 		t.Fatal("the offer stands after the turn was resent")
 	}
 }
+
+// A publish reaches a subagent's own view through subagentToolStepMsg: the
+// mirror must carry the published version with the rest of the meta, or that
+// view's head loses the "v3" the conversation's card shows.
+func TestSubagentToolStepMsgKeepsTheSkillVersion(t *testing.T) {
+	step := tool.StepEvent{
+		Kind:     event.RunEventToolCompleted,
+		StepID:   "step-published",
+		ToolName: "skill_publish",
+		Input:    map[string]any{"name": "deploy", "note": "first release"},
+		Output: map[string]any{
+			"preview_kind":  "skill_publish",
+			"skill_name":    "deploy",
+			"skill_version": 3,
+			"skill_path":    "/w/.forebrain/skills/deploy",
+		},
+	}
+	canonical, ok := tool.RunEventFromStep(context.Background(), "sess-1", "run-1", "tui", step)
+	if !ok {
+		t.Fatal("the publish must reach the surfaces as a canonical run event")
+	}
+	var completed event.ToolCallCompletedPayload
+	if err := json.Unmarshal(canonical.Payload, &completed); err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	msg := subagentToolStepMsg(canonical, completed.StepID, completed.ToolName, completed.Summary, completed.ToolMeta, canonical.Type)
+	if msg.Msg.ToolMeta.SkillVersion != 3 {
+		t.Fatalf("the mirror dropped the published version: %+v", msg.Msg.ToolMeta)
+	}
+}

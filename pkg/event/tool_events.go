@@ -75,6 +75,10 @@ type ToolCallMeta struct {
 	Category     string         `json:"category,omitempty"`
 	SkillName    string         `json:"skill_name,omitempty"`
 	SkillPath    string         `json:"skill_path,omitempty"`
+	// SkillVersion is the version a completed skill_publish produced, projected
+	// so the card's head names it from the same fact live and after a reload.
+	// Absent on every other call.
+	SkillVersion int `json:"skill_version,omitempty"`
 	// ResultLines and ResultOffset are the engine-observed extent of a paging
 	// read: how many content lines the engine returned and the 0-based line it
 	// started at. A surface labels the card with the returned page (lines

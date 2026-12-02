@@ -1632,6 +1632,7 @@ func subagentToolStepMsg(evt event.RunEvent, stepID, toolName, summary string, m
 			SkillPath:    strings.TrimSpace(meta.SkillPath),
 			ResultLines:  meta.ResultLines,
 			ResultOffset: meta.ResultOffset,
+			SkillVersion: meta.SkillVersion,
 			PlanOnly:     meta.PlanOnly,
 			// The preview facts are what make this card the same card the
 			// conversation draws. Dropping them left a child agent's image

@@ -275,6 +275,14 @@ func BuildToolMeta(evt StepEvent) ToolMeta {
 		meta.SkillName = name
 		meta.SkillPath = path
 	}
+	// A publish reports the version it wrote; the card's head names it. It is a
+	// fact like result_lines and the preview fields: projected here so the live
+	// card and a reloaded row derive the same head from the same numbers.
+	if meta.ToolName == "skill_publish" {
+		if v, ok := firstInt(evt.Output, "skill_version"); ok && v > 0 {
+			meta.SkillVersion = v
+		}
+	}
 	if call, ok := SubagentCallFromStep(evt); ok {
 		meta.SubagentCall = call
 	}

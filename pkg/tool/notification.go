@@ -71,7 +71,8 @@ func RunEventFromStep(ctx context.Context, sessionID, runID, channel string, evt
 		Invocation:   meta.Invocation, Input: meta.Input, AgentID: meta.AgentID,
 		AgentType: meta.AgentType, AgentKind: meta.AgentKind, Category: meta.Category,
 		SkillName: meta.SkillName, SkillPath: meta.SkillPath,
-		ResultLines: meta.ResultLines, ResultOffset: meta.ResultOffset,
+		SkillVersion: meta.SkillVersion,
+		ResultLines:  meta.ResultLines, ResultOffset: meta.ResultOffset,
 		PreviewKind: meta.PreviewKind, PreviewPath: meta.PreviewPath, PreviewMIME: meta.PreviewMIME,
 		PreviewWidth: meta.PreviewWidth, PreviewHeight: meta.PreviewHeight,
 		PreviewBytes: meta.PreviewBytes, PreviewScaled: meta.PreviewScaled,
@@ -338,6 +339,11 @@ type ToolMeta struct {
 	Category   string         `json:"category,omitempty"`
 	SkillName  string         `json:"skill_name,omitempty"`
 	SkillPath  string         `json:"skill_path,omitempty"`
+	// SkillVersion is the version a completed skill_publish produced, so the
+	// card's head can name it ("Published skill deploy v3") from the same fact
+	// live and after a reload. Zero for every other call and for a publish that
+	// did not complete.
+	SkillVersion int `json:"skill_version,omitempty"`
 	// ResultLines and ResultOffset are the engine-observed extent of a
 	// completed paging read (read_file): how many logical content lines the
 	// result actually holds and the 0-based file line it starts at. Input

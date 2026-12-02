@@ -3986,3 +3986,37 @@ func TestSkillPublishCardStates(t *testing.T) {
 	require.Equal(t, "run-forebrain", parts.Target)
 	require.Equal(t, "", body)
 }
+
+// TestBuildToolMetaProjectsThePublishedSkillVersion pins the one projected fact
+// a publish card's head needs: the version it wrote. It rides the meta — and so
+// the canonical event — the way result_lines and the preview facts do, so the
+// live card and a reloaded row derive the same head from the same numbers.
+func TestBuildToolMetaProjectsThePublishedSkillVersion(t *testing.T) {
+	t.Parallel()
+	published := StepEvent{
+		Kind:     StepKindToolCompleted,
+		ToolName: "skill_publish",
+		Input:    map[string]any{"name": "run-forebrain", "note": "fix driver"},
+		Output: map[string]any{
+			"preview_kind":  "skill_publish",
+			"skill_name":    "run-forebrain",
+			"skill_version": 3,
+			"skill_path":    "/w/.forebrain/skills/run-forebrain",
+		},
+	}
+	meta := BuildToolMeta(published)
+	require.Equal(t, 3, meta.SkillVersion)
+
+	// A failure carries no output, and a version of zero is not a fact.
+	require.Equal(t, 0, BuildToolMeta(StepEvent{Kind: StepKindToolCompleted, ToolName: "skill_publish",
+		Input: map[string]any{"name": "run-forebrain"}, Error: "run-forebrain has no draft to publish"}).SkillVersion)
+	// The fact belongs to this tool only: another tool's output is not a publish.
+	require.Equal(t, 0, BuildToolMeta(StepEvent{Kind: StepKindToolCompleted, ToolName: "shell",
+		Output: map[string]any{"skill_version": 3}}).SkillVersion)
+
+	ev, ok := RunEventFromStep(context.Background(), "s1", "r1", "test", published)
+	require.True(t, ok, "RunEventFromStep dropped the publish step")
+	var completed event.ToolCallCompletedPayload
+	require.NoError(t, json.Unmarshal(ev.Payload, &completed))
+	require.Equal(t, 3, completed.ToolMeta.SkillVersion, "the canonical event lost the published version")
+}

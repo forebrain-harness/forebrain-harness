@@ -443,6 +443,9 @@ func toolCallMetaFromWS(top map[string]any, nested map[string]any) event.ToolCal
 		meta.AgentKind = strings.TrimSpace(stringOr(metaMap["agent_kind"]))
 		meta.ResultLines = int(float64OrZero(metaMap["result_lines"]))
 		meta.ResultOffset = int(float64OrZero(metaMap["result_offset"]))
+		// A publish's version reaches the reloaded head through this decode; a
+		// missing copy compiles and silently drops the suffix on reload only.
+		meta.SkillVersion = int(float64OrZero(metaMap["skill_version"]))
 		meta.PreviewKind = strings.TrimSpace(stringOr(metaMap["preview_kind"]))
 		meta.PreviewPath = strings.TrimSpace(stringOr(metaMap["preview_path"]))
 		meta.PreviewMIME = strings.TrimSpace(stringOr(metaMap["preview_mime"]))

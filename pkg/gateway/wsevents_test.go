@@ -2406,3 +2406,33 @@ func TestCanonicalRunEventsKeepPlanOnly(t *testing.T) {
 		t.Fatalf("ordinary exit must not be marked plan-only: %+v", plain.ToolMeta)
 	}
 }
+
+// TestStoredToolRowKeepsThePublishedSkillVersion pins the reload road a
+// publish's version travels: the fact rides the stored tool_meta, the live ws
+// decode and the outbound meta payload, so a reloaded card's head knows the
+// version the live card showed. A missed mirror compiles and silently drops the
+// suffix on one surface only — this is the guard.
+func TestStoredToolRowKeepsThePublishedSkillVersion(t *testing.T) {
+	meta := tool.ToolMeta{
+		ToolName:     "skill_publish",
+		Status:       "completed",
+		Input:        map[string]any{"name": "run-forebrain", "note": "fix driver"},
+		SkillVersion: 3,
+	}
+	encoded, err := json.Marshal(meta)
+	require.NoError(t, err)
+	parts := `[{"type":"tool_display","body":"v3 published. It takes effect in the next session.","tool_meta_json":` + strconv.Quote(string(encoded)) + `}]`
+	require.Equal(t, 3, storedToolRowMeta(parts, "").SkillVersion)
+
+	// The live mirror decodes the same field off the ws payload.
+	live := toolCallMetaFromWS(map[string]any{"tool_meta": map[string]any{
+		"tool_name": "skill_publish", "status": "completed", "skill_version": float64(3),
+	}}, nil)
+	require.Equal(t, 3, live.SkillVersion)
+
+	// The outbound meta payload carries it, and carries nothing for a call that
+	// published nothing.
+	payload := gatewayToolMetaPayload(meta)
+	require.EqualValues(t, 3, payload["skill_version"])
+	require.NotContains(t, gatewayToolMetaPayload(tool.ToolMeta{ToolName: "skill_publish", Status: "completed"}), "skill_version")
+}
