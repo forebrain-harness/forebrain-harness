@@ -94,6 +94,32 @@ func TestDiscoveryAcceptsListSpelledAllowedTools(t *testing.T) {
 	}
 }
 
+// TestDiscoveryRepairsAnUnquotedColonDescription pins the repair at the one
+// gate that decides what counts as a skill: the official client guide's most
+// common malformed-YAML example used to make the scan return nothing at all —
+// not an error, not a listing, no trace.
+func TestDiscoveryRepairsAnUnquotedColonDescription(t *testing.T) {
+	root := t.TempDir()
+	writeDiscoverySkill(t, filepath.Join(root, "pdf-processing"),
+		"name: pdf-processing\ndescription: Use this skill when: the user asks about PDFs",
+		"body")
+
+	found := scanSkillRoots([]string{root})
+	if len(found) != 1 {
+		names := make([]string, 0, len(found))
+		for _, item := range found {
+			names = append(names, item.Name)
+		}
+		t.Fatalf("scanner returned %v, want the pdf-processing skill", names)
+	}
+	if found[0].Name != "pdf-processing" {
+		t.Fatalf("Name: expected %q, got %q", "pdf-processing", found[0].Name)
+	}
+	if found[0].Skill.Description != "Use this skill when: the user asks about PDFs" {
+		t.Fatalf("Description: expected %q, got %q", "Use this skill when: the user asks about PDFs", found[0].Skill.Description)
+	}
+}
+
 // TestDiscoveryFindsSkillsInsideABundleOnce covers the layout the built-in
 // skills ship in — a bundle directory holding several skills — and pins the
 // depth the scan stops at.
