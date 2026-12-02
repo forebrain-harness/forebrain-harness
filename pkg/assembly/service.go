@@ -459,6 +459,13 @@ func (s Service) compactMessages(ctx context.Context, messages []llm.Message, to
 		}
 		strategy, source = strategyLocal, "model_summary"
 	}
+	// Provider-native compaction may already have kept the instructions; the
+	// check is cheap and a duplicate would double the skill's token cost.
+	preserved := []llm.Message(nil)
+	if !containsSkillBlock(replacement) {
+		preserved = preservedSkillInstructions(messages, localUserHistoryTokenBudget, est)
+		replacement = append(replacement, preserved...)
+	}
 	if strings.TrimSpace(reason) == "" {
 		reason = "model_context_window_pressure"
 	}
@@ -472,7 +479,7 @@ func (s Service) compactMessages(ctx context.Context, messages []llm.Message, to
 		Reason:        reason,
 		SummarySource: source,
 		Summary:       summary,
-		ReplacedTurns: max(0, len(stripInitialContext(messages))-len(replacement)),
+		ReplacedTurns: max(0, len(stripInitialContext(messages))-(len(replacement)-len(preserved))),
 		TokensBefore:  before,
 		// After is what the NEXT request will project to, not the bare text of
 		// the replacement: the same basis Before is stated in, so the card's
@@ -815,6 +822,100 @@ func retainedRealUserMessages(messages []llm.Message, budget int, e llm.Estimato
 		selected[i], selected[j] = selected[j], selected[i]
 	}
 	return selected
+}
+
+// preservedSkillLead opens the message this file appends to a compaction so a
+// later compaction can recognize its own output.
+const preservedSkillLead = "These skills are active in this conversation; their instructions remain in force:"
+
+// preservedSkillInstructions returns one meta message carrying the skill
+// blocks this history activated, or nil when it activated none.
+//
+// A compaction replaces the history with a summary, and skill instructions are
+// durable behavioral guidance rather than conversation: losing them mid-run
+// degrades the work with no visible error (agentskills.io client guide,
+// "Manage skill context over time"). They are re-attached verbatim, deduped by
+// skill name (the newest copy of a skill wins), bounded by budget, and marked
+// meta so no later pass mistakes them for something the user typed.
+func preservedSkillInstructions(messages []llm.Message, budget int, e llm.Estimator) []llm.Message {
+	seen := make(map[string]bool)
+	kept := make([]string, 0, 4)
+	remaining := budget
+	for i := len(messages) - 1; i >= 0; i-- {
+		msg := messages[i]
+		text := strings.TrimSpace(msg.TextContent())
+		if msg.Role == llm.RoleTool {
+			if !strings.HasPrefix(text, "<skill>") {
+				continue
+			}
+		} else if !strings.HasPrefix(text, preservedSkillLead) {
+			continue
+		}
+		rest := text
+		for {
+			start := strings.Index(rest, "<skill>")
+			if start < 0 {
+				break
+			}
+			end := strings.Index(rest[start:], "</skill>")
+			if end < 0 {
+				break
+			}
+			end += start + len("</skill>")
+			block := rest[start:end]
+			rest = rest[end:]
+			nameStart := strings.Index(block, "<name>")
+			if nameStart < 0 {
+				continue
+			}
+			nameStart += len("<name>")
+			nameEnd := strings.Index(block[nameStart:], "</name>")
+			if nameEnd < 0 {
+				continue
+			}
+			name := strings.TrimSpace(block[nameStart : nameStart+nameEnd])
+			if name == "" || seen[name] {
+				continue
+			}
+			cost := llm.EstimateTextWith(e, block)
+			if cost > remaining {
+				// A block that does not fit ends the pass: a partial block
+				// would be a truncated instruction.
+				return preservedSkillMessage(kept)
+			}
+			remaining -= cost
+			seen[name] = true
+			kept = append(kept, block)
+		}
+	}
+	return preservedSkillMessage(kept)
+}
+
+// preservedSkillMessage renders the kept blocks oldest-first as the meta
+// message a compaction appends, or nil when nothing was kept.
+func preservedSkillMessage(blocks []string) []llm.Message {
+	if len(blocks) == 0 {
+		return nil
+	}
+	for i, j := 0, len(blocks)-1; i < j; i, j = i+1, j-1 {
+		blocks[i], blocks[j] = blocks[j], blocks[i]
+	}
+	msg := llm.UserMessage(llm.Text(preservedSkillLead + "\n" + strings.Join(blocks, "\n")))
+	msg.IsMeta = true
+	return []llm.Message{msg}
+}
+
+// containsSkillBlock reports whether any message already carries a rendered
+// skill block. The two-line marker is the invariant opening of every block
+// (pkg/skill/activation.go), so prose that merely mentions <skill> does not
+// count.
+func containsSkillBlock(messages []llm.Message) bool {
+	for _, msg := range messages {
+		if strings.Contains(msg.TextContent(), "<skill>\n<name>") {
+			return true
+		}
+	}
+	return false
 }
 
 func injectInitialContext(original, replacement []llm.Message) []llm.Message {
