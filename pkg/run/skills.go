@@ -1017,7 +1017,7 @@ func validateSkillWrite(path string, content []byte, canonicalRoots []string, is
 	if !ok {
 		return nil
 	}
-	if err := skill.ValidateSkillContent(content); err != nil {
+	if err := skill.ValidateSpecWrite(content); err != nil {
 		// The parser's own error, unchanged: it names what is wrong with the
 		// file, and the model fixes it rather than being told a story about
 		// why it matters.

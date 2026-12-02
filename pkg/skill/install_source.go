@@ -299,6 +299,7 @@ func installSkillDirWithLock(workspace, skillDir, destDir, installedName string,
 	if err := ValidateSkillDir(skillDir); err != nil {
 		return fmt.Errorf("cannot install %q: %w", strings.TrimSpace(installedName), err)
 	}
+	logSpecWarnings("install", installedName, skillDir)
 	targetDir := filepath.Join(destDir, installedName)
 	if err := os.RemoveAll(targetDir); err != nil {
 		return err

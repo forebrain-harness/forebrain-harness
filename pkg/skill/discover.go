@@ -3,6 +3,7 @@ package skill
 import (
 	"bytes"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -246,4 +247,17 @@ func SpecWarnings(raw []byte) []string {
 		out = append(out, issue.String())
 	}
 	return out
+}
+
+// logSpecWarnings reports the spec rules a skill forebrain is about to install
+// or pull departs from, without refusing it: the official client guide asks
+// clients to load a non-conforming skill and warn.
+func logSpecWarnings(action, name, dir string) {
+	raw, err := os.ReadFile(filepath.Join(strings.TrimSpace(dir), skillFileName))
+	if err != nil {
+		return
+	}
+	for _, warning := range SpecWarnings(raw) {
+		slog.Warn("skill does not follow the Agent Skills spec", "action", action, "skill", name, "path", dir, "issue", warning)
+	}
 }

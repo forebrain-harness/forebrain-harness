@@ -288,7 +288,7 @@ func (s *Service) Create(req CreateRequest) (*InspectResult, error) {
 	if name == "" {
 		return nil, fmt.Errorf("skill name required")
 	}
-	if err := ValidateSkillContent([]byte(req.Content)); err != nil {
+	if err := ValidateSpecWrite([]byte(req.Content)); err != nil {
 		return nil, fmt.Errorf("cannot create %q: %w", name, err)
 	}
 	dir, mdPath, err := s.projectSkillPath(name, true)
@@ -315,7 +315,7 @@ func (s *Service) Update(req UpdateRequest) (*InspectResult, error) {
 	}
 	// An update that drops the description would take the skill out of every
 	// listing without saying so; refuse it the same way a create is refused.
-	if err := ValidateSkillContent([]byte(req.Content)); err != nil {
+	if err := ValidateSpecWrite([]byte(req.Content)); err != nil {
 		return nil, fmt.Errorf("cannot update %q: %w", name, err)
 	}
 	// A versioned skill's change lands in its draft: the formal directory is
@@ -901,7 +901,7 @@ func DraftPublishable(draftDir string) error {
 	if err != nil {
 		return fmt.Errorf("the draft has no SKILL.md to publish: %w", err)
 	}
-	if err := ValidateSkillContent(raw); err != nil {
+	if err := ValidateSpecWrite(raw); err != nil {
 		return fmt.Errorf("cannot publish: %w", err)
 	}
 	parsed, err := Parse(bytes.NewReader(raw))
@@ -1033,6 +1033,7 @@ func (s *Service) PullUpdate(ctx context.Context, name string, replaceDraft bool
 	if err := ValidateSkillDir(skillDir.Path); err != nil {
 		return fmt.Errorf("cannot pull %q: %w", name, err)
 	}
+	logSpecWarnings("pull", name, skillDir.Path)
 	if err := os.MkdirAll(filepath.Join(store.Root, draftsDirName), 0o755); err != nil {
 		return err
 	}
