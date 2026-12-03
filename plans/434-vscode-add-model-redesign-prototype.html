@@ -1,0 +1,941 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>添加模型 · VS Code 设置页重设计</title>
+<style>
+/* The frame is review tooling. Everything inside .editor uses VS Code tokens. */
+:root {
+  color-scheme: light;
+  --paper: #f2f3f5;
+  --paper-ink: #25292f;
+  --paper-muted: #606875;
+  --paper-line: #d5dae1;
+  --bg: #ffffff;
+  --fg: #3b3b3b;
+  --muted: #616161;
+  --line: #e5e5e5;
+  --hover: #f0f0f0;
+  --selected: #e4e6f1;
+  --input: #ffffff;
+  --input-border: #cecece;
+  --focus: #0090f1;
+  --button: #007acc;
+  --button-hover: #0062a3;
+  --button-fg: #ffffff;
+  --secondary: #f3f3f3;
+  --secondary-hover: #e5e5e5;
+  --ok: #1d771d;
+  --error: #a1260d;
+  --shadow: 0 2px 8px rgb(0 0 0 / 18%);
+  --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1e1e1e;
+  --fg: #cccccc;
+  --muted: #9d9d9d;
+  --line: #2b2b2b;
+  --hover: #2a2d2e;
+  --selected: #37373d;
+  --input: #313131;
+  --input-border: #3c3c3c;
+  --focus: #007fd4;
+  --button: #0e639c;
+  --button-hover: #1177bb;
+  --secondary: #313131;
+  --secondary-hover: #3c3c3c;
+  --ok: #89d185;
+  --error: #f48771;
+  --shadow: 0 3px 12px rgb(0 0 0 / 48%);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --bg: #1e1e1e; --fg: #cccccc; --muted: #9d9d9d; --line: #2b2b2b;
+    --hover: #2a2d2e; --selected: #37373d; --input: #313131;
+    --input-border: #3c3c3c; --focus: #007fd4; --button: #0e639c;
+    --button-hover: #1177bb; --secondary: #313131; --secondary-hover: #3c3c3c;
+    --ok: #89d185; --error: #f48771; --shadow: 0 3px 12px rgb(0 0 0 / 48%);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--paper-ink); font: 13px/1.55 var(--ui); }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+button, input, select, textarea { -webkit-tap-highlight-color: transparent; }
+button:disabled { cursor: default; opacity: .55; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 1px solid var(--focus); outline-offset: -1px;
+}
+button:focus:not(:focus-visible) { outline: none; }
+[hidden] { display: none !important; }
+.review { max-width: 1040px; margin: auto; padding: 28px 20px 48px; }
+.review-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spacing: -.01em; }
+.review-note { margin: 6px 0 0; color: var(--paper-muted); max-width: 65ch; }
+.draft { flex: none; border: 1px solid var(--paper-line); border-radius: 3px; padding: 2px 7px; color: var(--paper-muted); font-size: 11px; }
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 20px 0 12px; }
+.toolbar-label { color: var(--paper-muted); font-size: 12px; margin-right: 3px; }
+.tool { min-height: 28px; padding: 3px 9px; color: var(--paper-ink); background: transparent; border: 1px solid var(--paper-line); border-radius: 4px; font-size: 12px; }
+.tool:hover { background: #e8ebef; }
+.tool[aria-pressed="true"] { border-color: #859bbc; background: #e4ebf5; }
+.toolbar-divider { height: 18px; width: 1px; margin: 0 5px; background: var(--paper-line); }
+.viewport { width: min(100%, 760px); margin: auto; transition: width .15s ease; }
+.editor { position: relative; height: 780px; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); color: var(--fg); border: 1px solid #b8bec7; border-radius: 5px; box-shadow: 0 1px 3px rgb(20 30 40 / 12%); }
+.page-head { flex: none; height: 40px; display: flex; align-items: center; gap: 7px; padding: 0 10px 0 7px; border-bottom: 1px solid var(--line); }
+.page-title { font-weight: 600; font-size: 13px; }
+.icon-btn { width: 26px; height: 26px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 3px; color: var(--muted); background: transparent; }
+.icon-btn:hover { color: var(--fg); background: var(--hover); }
+.icon { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.spacer { flex: 1; min-width: 0; }
+.page-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-color: var(--input-border) transparent; }
+.form-content { width: min(100%, 640px); margin: 0 auto; padding: 18px 20px 24px; }
+.field { display: flex; flex-direction: column; gap: 5px; padding: 12px 0; }
+.field + .field { border-top: 1px solid var(--line); }
+.field.model-field { border-top: 0; }
+.field-label { font-size: 12px; font-weight: 600; }
+.field-error { margin: 0; color: var(--error); font-size: 11.5px; }
+.control { width: 100%; height: 30px; min-width: 0; padding: 4px 8px; border: 1px solid var(--input-border); border-radius: 2px; color: var(--fg); background: var(--input); font-size: 12.5px; }
+.control::placeholder { color: var(--muted); opacity: 1; }
+.control[aria-invalid="true"] { border-color: var(--error); }
+.mono { font: 12px var(--mono); }
+.provider { position: relative; }
+.provider-trigger { display: flex; align-items: center; gap: 8px; text-align: left; }
+.provider-trigger .provider-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.provider-trigger .placeholder { color: var(--muted); }
+.provider-trigger .icon { width: 13px; height: 13px; color: var(--muted); }
+.provider-trigger[aria-expanded="true"] { border-color: var(--focus); outline: 1px solid var(--focus); outline-offset: -1px; }
+.popover { position: absolute; z-index: 10; top: calc(100% + 4px); left: 0; width: 100%; overflow: hidden; border: 1px solid var(--input-border); border-radius: 3px; background: var(--input); box-shadow: var(--shadow); }
+.provider-search-wrap { position: relative; padding: 6px; border-bottom: 1px solid var(--line); }
+.provider-search-wrap .icon { position: absolute; left: 13px; top: 13px; width: 13px; height: 13px; color: var(--muted); pointer-events: none; }
+.provider-search { height: 28px; padding-left: 28px; border-color: transparent; background: transparent; }
+.provider-search:focus-visible { outline-offset: -1px; }
+.provider-list { max-height: 238px; margin: 0; padding: 4px; list-style: none; overflow-y: auto; }
+.provider-option { width: 100%; min-height: 32px; display: flex; align-items: center; gap: 7px; padding: 6px 8px; text-align: left; border: 0; border-radius: 2px; background: transparent; color: var(--fg); }
+.provider-option:hover, .provider-option.active { background: var(--hover); }
+.provider-option[aria-selected="true"] { background: var(--selected); }
+.provider-option .check { margin-left: auto; width: 13px; height: 13px; visibility: hidden; }
+.provider-option[aria-selected="true"] .check { visibility: visible; }
+.provider-empty { padding: 18px 10px; text-align: center; color: var(--muted); font-size: 12px; }
+.model-name { position: relative; }
+.model-name .control { padding-right: 30px; }
+.model-name-toggle { position: absolute; top: 1px; right: 1px; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; background: transparent; color: var(--muted); border-radius: 2px; }
+.model-name-toggle:hover { background: var(--hover); color: var(--fg); }
+.model-name-toggle .icon { width: 13px; height: 13px; }
+.model-popover { max-height: 210px; overflow-y: auto; }
+.model-option { font: 11.5px var(--mono); }
+.model-option .model-id { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disclosure { width: 100%; min-height: 38px; display: flex; align-items: center; gap: 7px; padding: 8px 0; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--fg); text-align: left; }
+.disclosure:hover { color: var(--fg); background: var(--hover); }
+.disclosure .icon { width: 13px; height: 13px; color: var(--muted); transition: transform .12s; }
+.disclosure[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+.endpoint { position: relative; }
+.endpoint-input { position: relative; }
+.endpoint-input .control { padding-right: 30px; }
+.endpoint-toggle { position: absolute; top: 1px; right: 1px; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; background: transparent; color: var(--muted); border-radius: 2px; }
+.endpoint-toggle:hover { background: var(--hover); color: var(--fg); }
+.endpoint-toggle .icon { width: 13px; height: 13px; }
+.endpoint-popover { max-height: 210px; overflow-y: auto; }
+.endpoint-option { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.endpoint-option code { max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font: 10.5px var(--mono); white-space: nowrap; }
+.endpoint-option[aria-selected="true"] code { color: var(--fg); }
+.connection-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0; }
+.connection-fields .field { padding: 12px 0; }
+.connection-fields .field + .field { border-top: 0; }
+.protocol-select { position: relative; }
+.protocol-select .control { appearance: none; -webkit-appearance: none; padding-right: 30px; }
+.protocol-chevron { position: absolute; top: 50%; right: 9px; width: 13px; height: 13px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.control:disabled { color: var(--muted); border-color: var(--line); background: var(--input); cursor: default; }
+.protocol-chevron.is-disabled { opacity: .5; }
+.secret-wrap { position: relative; }
+.secret-wrap .control { padding-right: 34px; }
+.secret-toggle { position: absolute; right: 2px; top: 2px; width: 27px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 2px; background: transparent; color: var(--muted); }
+.secret-toggle:hover { background: var(--hover); color: var(--fg); }
+.test-row { display: flex; align-items: center; gap: 9px; }
+.test-result { margin: 0; flex: 1; color: var(--muted); font-size: 11.5px; }
+.test-result.ok { color: var(--ok); }
+.test-result.error { color: var(--error); }
+.btn { min-height: 28px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 3px 11px; border: 1px solid transparent; border-radius: 2px; background: var(--secondary); color: var(--fg); font-size: 12px; white-space: nowrap; }
+.btn:hover:not(:disabled) { background: var(--secondary-hover); }
+.btn.secondary { border-color: var(--input-border); background: transparent; }
+.btn.secondary:hover:not(:disabled) { background: var(--hover); }
+.btn.primary { background: var(--button); color: var(--button-fg); }
+.btn.primary:hover:not(:disabled) { background: var(--button-hover); }
+.btn .icon { width: 12px; height: 12px; }
+.spin { width: 11px; height: 11px; border: 1px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.check-row { display: flex; align-items: flex-start; gap: 7px; font-size: 12px; cursor: pointer; }
+.check-row input { margin: 3px 0 0; accent-color: var(--button); }
+.capabilities { display: flex; flex-wrap: wrap; gap: 9px 18px; }
+.capabilities .check-row { align-items: center; }
+.capabilities .check-row input { margin: 0; }
+.params { min-height: 64px; padding: 7px 8px; resize: vertical; line-height: 1.5; }
+.page-foot { flex: none; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 9px 20px; border-top: 1px solid var(--line); background: var(--bg); }
+.page-foot .btn { min-width: 62px; }
+.dialog-backdrop { position: absolute; z-index: 30; inset: 0; display: grid; place-items: center; padding: 20px; background: rgb(0 0 0 / 28%); }
+.dialog { width: min(100%, 340px); padding: 18px; border: 1px solid var(--input-border); border-radius: 4px; background: var(--bg); box-shadow: var(--shadow); }
+.dialog h2 { margin: 0 0 8px; font-size: 14px; }
+.dialog p { margin: 0; color: var(--muted); font-size: 12px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.success-view { flex: 1; display: grid; place-content: center; padding: 24px; text-align: center; }
+.success-view .icon { width: 24px; height: 24px; margin: auto; color: var(--ok); }
+.success-view h2 { margin: 12px 0 6px; font-size: 15px; }
+.success-view p { margin: 0 0 20px; color: var(--muted); font-size: 12px; }
+.success-view .btn { justify-self: center; }
+.review-caption { max-width: 760px; margin: 12px auto 0; color: var(--paper-muted); font-size: 12px; }
+.review-caption strong { color: var(--paper-ink); font-weight: 600; }
+.review-caption ul { padding-left: 18px; margin: 7px 0 0; }
+@media (max-width: 540px) {
+  .review { padding: 20px 10px 32px; }
+  .review-head { gap: 10px; }
+  .review-note { font-size: 12px; }
+  .toolbar-divider { display: none; }
+  .viewport { width: 100% !important; }
+  .editor { height: min(780px, calc(100vh - 210px)); min-height: 570px; }
+  .form-content { padding: 14px 14px 20px; }
+  .page-foot { padding: 9px 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+<body>
+<main class="review">
+  <header class="review-head">
+    <div>
+      <h1>添加模型，按 VS Code 的方式</h1>
+      <p class="review-note">沿用编辑器的控件、字号与主题色。先完成模型配置，再展开连接和高级设置。</p>
+    </div>
+    <span class="draft">交互原型 · 待确认</span>
+  </header>
+  <div class="toolbar" aria-label="原型预览控制">
+    <span class="toolbar-label">场景</span>
+    <button class="tool" data-scenario="empty" aria-pressed="true">空白表单</button>
+    <button class="tool" data-scenario="preset" aria-pressed="false">已选智谱</button>
+    <button class="tool" data-scenario="custom" aria-pressed="false">自定义服务</button>
+    <button class="tool" data-scenario="open" aria-pressed="false">服务商下拉</button>
+    <span class="toolbar-divider" aria-hidden="true"></span>
+    <button class="tool" id="theme-toggle" aria-pressed="false">深色主题</button>
+    <span class="toolbar-label">宽度</span>
+    <button class="tool" data-width="380" aria-pressed="true">380</button>
+    <button class="tool" data-width="440" aria-pressed="false">440</button>
+    <button class="tool" data-width="760" aria-pressed="false">760</button>
+  </div>
+  <div class="viewport" id="viewport" style="width:min(100%, 380px)">
+    <section class="editor" aria-label="VS Code 添加模型设置页原型">
+      <header class="page-head">
+        <button class="icon-btn" id="back" aria-label="返回模型列表" title="返回模型列表">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5M5 8h8"/></svg>
+        </button>
+        <span class="page-title">添加模型</span>
+        <span class="spacer"></span>
+        <button class="icon-btn" id="open-tab" aria-label="在编辑器页签打开" title="在编辑器页签打开">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1"/><path d="M2 6h12M7 6v7"/></svg>
+        </button>
+      </header>
+      <div class="page-body" id="page-body">
+        <form class="form-content" id="model-form" novalidate>
+          <div class="field">
+            <label class="field-label" id="provider-label">服务商</label>
+            <div class="provider" id="provider">
+              <button class="control provider-trigger" id="provider-trigger" type="button" role="combobox" aria-labelledby="provider-label provider-trigger" aria-controls="provider-list" aria-haspopup="listbox" aria-expanded="false">
+                <span class="provider-name placeholder" id="provider-name">选择服务商</span>
+                <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+              </button>
+              <div class="popover" id="provider-popover" hidden>
+                <div class="provider-search-wrap">
+                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4"/><path d="m9.5 9.5 3 3"/></svg>
+                  <input class="control provider-search" id="provider-search" type="search" placeholder="搜索服务商" aria-label="搜索服务商" aria-controls="provider-list" autocomplete="off">
+                </div>
+                <ul class="provider-list" id="provider-list" role="listbox" aria-labelledby="provider-label"></ul>
+                <div class="provider-empty" id="provider-empty" hidden>没有匹配的服务商，可选择「自定义」。</div>
+              </div>
+            </div>
+            <p class="field-error" id="provider-error" role="alert" hidden>请选择服务商。</p>
+          </div>
+          <div class="connection-fields">
+            <div class="field">
+              <label class="field-label" for="base-url">接口地址</label>
+              <div class="endpoint" id="endpoint">
+                <div class="endpoint-input">
+                  <input class="control mono" id="base-url" name="baseUrl" placeholder="https://api.example.com/v1" role="combobox" aria-autocomplete="none" aria-controls="endpoint-options" aria-expanded="false" autocomplete="off" spellcheck="false">
+                  <button class="endpoint-toggle" id="endpoint-toggle" type="button" aria-label="选择接口地址" aria-expanded="false" aria-controls="endpoint-options" title="选择接口地址" hidden>
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+                  </button>
+                </div>
+                <div class="popover endpoint-popover" id="endpoint-popover" hidden><ul class="provider-list" id="endpoint-options" role="listbox" aria-label="接口地址"></ul></div>
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label" for="protocol">接口协议</label>
+              <div class="protocol-select">
+                <select class="control" id="protocol" name="protocol">
+                  <option value="openai">OpenAI 兼容</option>
+                  <option value="anthropic">Anthropic Messages</option>
+                  <option value="responses">OpenAI Responses</option>
+                </select>
+                <svg class="icon protocol-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+              </div>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="api-key">API Key</label>
+            <div class="secret-wrap">
+              <input class="control mono" id="api-key" name="apiKey" type="password" placeholder="输入服务商提供的密钥" autocomplete="off" spellcheck="false">
+              <button class="secret-toggle" id="secret-toggle" type="button" aria-label="显示 API Key" aria-pressed="false" title="显示 API Key">
+                <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.3-4 6.5-4 6.5 4 6.5 4-2.3 4-6.5 4S1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/></svg>
+              </button>
+            </div>
+            <div class="test-row">
+              <button class="btn secondary" id="test-connection" type="button">测试连接</button>
+              <p class="test-result" id="test-result" role="status" hidden></p>
+            </div>
+          </div>
+          <div class="field model-field">
+            <label class="field-label" for="model-name">模型名称</label>
+            <div class="model-name" id="model-name-wrap">
+              <input class="control mono" id="model-name" name="model" placeholder="例如 glm-5" role="combobox" aria-autocomplete="none" aria-controls="model-options" aria-expanded="false" autocomplete="off" spellcheck="false" required>
+              <button class="model-name-toggle" id="model-name-toggle" type="button" aria-label="选择模型名称" aria-haspopup="listbox" aria-controls="model-options" aria-expanded="false" title="选择模型名称" hidden>
+                <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+              </button>
+              <div class="popover model-popover" id="model-popover" hidden><ul class="provider-list" id="model-options" role="listbox" aria-label="模型名称"></ul></div>
+            </div>
+            <p class="field-error" id="model-error" role="alert" hidden>请填写模型名称。</p>
+          </div>
+          <button class="disclosure" id="advanced-toggle" type="button" aria-expanded="false" aria-controls="advanced-details">
+            <svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+            <span>高级配置</span>
+          </button>
+          <div id="advanced-details" hidden>
+            <div class="field">
+              <span class="field-label">支持的输入</span>
+              <div class="capabilities">
+                <label class="check-row"><input type="checkbox" name="image">图片</label>
+                <label class="check-row"><input type="checkbox" name="pdf">PDF</label>
+                <label class="check-row"><input type="checkbox" name="video">视频</label>
+                <label class="check-row"><input type="checkbox" name="audio">音频</label>
+              </div>
+            </div>
+            <div class="field">
+              <label class="check-row"><input type="checkbox" id="subagent-allowed"><span>主代理可用它派子代理</span></label>
+            </div>
+            <div class="field">
+              <label class="field-label" for="default-effort">默认思考强度</label>
+              <select class="control" id="default-effort"><option value="">默认</option><option>low</option><option>medium</option><option>high</option></select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="params">请求参数</label>
+              <textarea class="control mono params" id="params" spellcheck="false" placeholder='{"temperature":0.2}'></textarea>
+              <p class="field-error" id="params-error" role="alert" hidden>请求参数不是有效的 JSON，请检查括号和引号。</p>
+            </div>
+          </div>
+        </form>
+      </div>
+      <footer class="page-foot" id="page-foot">
+        <span class="spacer"></span>
+        <button class="btn secondary" id="cancel" type="button">取消</button>
+        <button class="btn primary" id="save" type="submit" form="model-form">保存</button>
+      </footer>
+      <div class="dialog-backdrop" id="discard-dialog" hidden>
+        <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="discard-title" aria-describedby="discard-description">
+          <h2 id="discard-title">放弃未保存的更改？</h2>
+          <p id="discard-description">返回模型列表后，本次填写的内容不会保留。</p>
+          <div class="dialog-actions"><button class="btn secondary" id="keep-editing" type="button">继续编辑</button><button class="btn primary" id="discard" type="button">放弃更改</button></div>
+        </div>
+      </div>
+    </section>
+  </div>
+  <aside class="review-caption" aria-label="原型说明">
+    <strong>此稿解决的问题</strong>
+    <ul>
+      <li>模型名称默认是输入框；只有真的拉到候选才出现箭头，箭头只打开已拉到的演示列表。</li>
+      <li>Key 输入 200ms 防抖、失焦立即；先填 Key 再选服务商也会立即加载。</li>
+      <li>候选不按输入值过滤；自定义服务商、拉取失败或候选为空时保持输入框，不显示错误。</li>
+      <li>选中 Anthropic 兼容线路后，接口协议锁定为 Anthropic 并置灰；改地址后解锁。</li>
+      <li>380、440、760px 使用同一任务顺序；保存区固定，表单内容独立滚动。</li>
+    </ul>
+    <p>原型不连接真实服务，模型列表为演示数据。测试连接的成功与失败可通过密钥内容演示；保存只展示完成状态，不写入模型列表。</p>
+  </aside>
+</main>
+<script>
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  // The success view replaces the form in the page, not the form's own state
+  // or listeners. Keep the node so every new draft starts from the same form.
+  const modelForm = $('model-form');
+  const fieldControls = [...modelForm.querySelectorAll('input, select, textarea')]
+    .filter((control) => control.id !== 'provider-search');
+  const providers = [
+    { id: 'zhipuai', name: '智谱', search: 'zhipu bigmodel glm', url: 'https://open.bigmodel.cn/api/paas/v4', protocol: 'openai', models: ['glm-5', 'glm-5.3', 'glm-5.3-flash'], endpoints: [
+      { name: '标准国内', url: 'https://open.bigmodel.cn/api/paas/v4', protocol: 'openai' },
+      { name: '标准国际', url: 'https://api.z.ai/api/paas/v4', protocol: 'openai' },
+      { name: 'Coding Plan 国内', url: 'https://open.bigmodel.cn/api/coding/paas/v4', protocol: 'openai' },
+      { name: 'Coding Plan 国际', url: 'https://api.z.ai/api/coding/paas/v4', protocol: 'openai' },
+      { name: 'Coding Plan 国内（Anthropic）', url: 'https://open.bigmodel.cn/api/anthropic', protocol: 'anthropic' },
+      { name: 'Coding Plan 国际（Anthropic）', url: 'https://api.z.ai/api/anthropic', protocol: 'anthropic' }
+    ] },
+    { id: 'alibaba', name: '通义千问', search: 'alibaba qwen dashscope 百炼', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', protocol: 'openai', models: ['qwen3-max', 'qwen3-coder-plus', 'qwen3-vl-plus'], endpoints: [
+      { name: '标准版国内', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', protocol: 'openai' },
+      { name: '标准版国际', url: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', protocol: 'openai' },
+      { name: '编程套餐国内', url: 'https://coding.dashscope.aliyuncs.com/v1', protocol: 'openai' },
+      { name: '编程套餐国际', url: 'https://coding-intl.dashscope.aliyuncs.com/v1', protocol: 'openai' },
+      { name: 'Anthropic 兼容国内', url: 'https://dashscope.aliyuncs.com/apps/anthropic', protocol: 'anthropic' },
+      { name: 'Anthropic 兼容国际', url: 'https://dashscope-intl.aliyuncs.com/apps/anthropic', protocol: 'anthropic' },
+      { name: '编程套餐（Anthropic）', url: 'https://coding.dashscope.aliyuncs.com/apps/anthropic', protocol: 'anthropic' },
+      { name: 'Token Plan', url: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', protocol: 'openai' },
+      { name: 'Token Plan（Anthropic）', url: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic', protocol: 'anthropic' }
+    ] },
+    { id: 'deepseek', name: 'DeepSeek', search: 'deepseek 深度求索', url: 'https://api.deepseek.com', protocol: 'openai', models: ['deepseek-chat', 'deepseek-reasoner'], endpoints: [
+      { name: '标准 API', url: 'https://api.deepseek.com', protocol: 'openai' }
+    ] },
+    { id: 'moonshotai', name: 'Kimi', search: 'moonshot kimi 月之暗面', url: 'https://api.moonshot.cn/v1', protocol: 'openai', models: ['kimi-k2.5', 'kimi-k2-thinking', 'moonshot-v1-128k'], endpoints: [
+      { name: '国内', url: 'https://api.moonshot.cn/v1', protocol: 'openai' },
+      { name: '国际', url: 'https://api.moonshot.ai/v1', protocol: 'openai' },
+      { name: 'Kimi Code 国内', url: 'https://api.kimi.com/coding/v1', protocol: 'openai' },
+      { name: 'Kimi Code 国际', url: 'https://api.kimi.ai/coding/v1', protocol: 'openai' },
+      { name: 'Kimi Code 国内（Anthropic）', url: 'https://api.kimi.com/coding', protocol: 'anthropic' },
+      { name: 'Kimi Code 国际（Anthropic）', url: 'https://api.kimi.ai/coding', protocol: 'anthropic' }
+    ] },
+    { id: 'minimax', name: 'MiniMax', search: 'minimax 海螺', url: 'https://api.minimaxi.com/v1', protocol: 'openai', models: ['MiniMax-M2.1', 'MiniMax-M2', 'abab6.5'], endpoints: [
+      { name: '国内（OpenAI）', url: 'https://api.minimaxi.com/v1', protocol: 'openai' },
+      { name: '国际站（OpenAI）', url: 'https://api.minimax.io/v1', protocol: 'openai' },
+      { name: '国内（Anthropic）', url: 'https://api.minimaxi.com/anthropic', protocol: 'anthropic' },
+      { name: 'M Plan', url: 'https://api.minimax.cn/v1', protocol: 'openai' },
+      { name: 'M Plan（Anthropic）', url: 'https://api.minimax.cn/anthropic', protocol: 'anthropic' }
+    ] },
+    { id: 'meituan', name: '美团 LongCat', search: 'meituan longcat 美团', url: 'https://api.longcat.chat/openai', protocol: 'openai', models: ['LongCat-Flash-Chat', 'LongCat-Flash-Thinking'], endpoints: [
+      { name: '标准 API', url: 'https://api.longcat.chat/openai', protocol: 'openai' }
+    ] },
+    { id: 'tencent', name: '腾讯云 TokenHub', search: 'tencent hunyuan tokenhub 腾讯 混元', url: 'https://tokenhub.tencentmaas.com/v1', protocol: 'openai', models: ['hunyuan-t1', 'hunyuan-turbos-latest', 'hunyuan-vision'], endpoints: [
+      { name: '按量付费', url: 'https://tokenhub.tencentmaas.com/v1', protocol: 'openai' },
+      { name: 'Token Plan', url: 'https://tokenhub.tencentmaas.com/plan/v3', protocol: 'openai' },
+      { name: 'Token Plan（Anthropic）', url: 'https://tokenhub.tencentmaas.com/plan/anthropic', protocol: 'anthropic' }
+    ] },
+    { id: 'qianfan', name: '百度千帆', search: 'baidu qianfan ernie 百度', url: 'https://qianfan.baidubce.com/v2', protocol: 'openai', models: ['ernie-4.5-turbo', 'ernie-4.5-turbo-vision', 'ernie-4.5-turbo-32k'], endpoints: [
+      { name: '按量付费', url: 'https://qianfan.baidubce.com/v2', protocol: 'openai' }
+    ] },
+    { id: 'stepfun', name: '阶跃星辰', search: 'stepfun step 阶跃', url: 'https://api.stepfun.com/v1', protocol: 'openai', models: ['step-3.5', 'step-3', 'step-2-16k'], endpoints: [
+      { name: '按量付费', url: 'https://api.stepfun.com/v1', protocol: 'openai' },
+      { name: 'Step Plan', url: 'https://api.stepfun.com/step_plan/v1', protocol: 'openai' },
+      { name: 'Step Plan（Anthropic）', url: 'https://api.stepfun.com/step_plan', protocol: 'anthropic' }
+    ] },
+    { id: 'volcengine', name: '火山方舟', search: 'volcengine ark doubao 火山 豆包', url: 'https://ark.cn-beijing.volces.com/api/v3', protocol: 'openai', models: ['doubao-seed-1-6', 'doubao-seed-1-6-thinking', 'ark-code-latest'], endpoints: [
+      { name: '按量付费', url: 'https://ark.cn-beijing.volces.com/api/v3', protocol: 'openai' },
+      { name: 'Coding Plan', url: 'https://ark.cn-beijing.volces.com/api/coding/v3', protocol: 'openai' },
+      { name: 'Coding Plan（Anthropic）', url: 'https://ark.cn-beijing.volces.com/api/coding', protocol: 'anthropic' }
+    ] },
+    { id: 'byteplus', name: 'BytePlus（海外）', search: 'byteplus modelark', url: 'https://ark.ap-southeast.bytepluses.com/api/v3', protocol: 'openai', models: ['seed-1-6', 'seed-1-6-flash'], endpoints: [
+      { name: '标准 API', url: 'https://ark.ap-southeast.bytepluses.com/api/v3', protocol: 'openai' }
+    ] },
+    { id: 'custom', name: '自定义', search: 'custom 自定义', url: '', protocol: 'openai', models: [], endpoints: [] }
+  ];
+  const state = { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, modelActive: 0, providerModels: [], advanced: false, dirty: false, saved: false };
+  let lastFocused = null;
+  let apiKeyDebounce = null;
+  const selectedProvider = () => providers.find((item) => item.id === state.provider);
+  const filteredProviders = () => providers.filter((item) => (item.name + ' ' + item.search).toLowerCase().includes(state.query.trim().toLowerCase()));
+  const canListProviderModels = () => Boolean(selectedProvider() && selectedProvider().id !== 'custom' && $('api-key').value.trim());
+
+  function markDirty() {
+    state.dirty = true;
+    state.saved = false;
+  }
+  // The name picker appears only once a list actually arrived: an arrow over an
+  // empty list would promise something the provider never gave. The custom
+  // provider and a refused key therefore stay plain inputs.
+  function syncModelSelectable() {
+    const selectable = state.providerModels.length > 0;
+    $('model-name-toggle').hidden = !selectable;
+    if (!selectable) closeModels(false);
+  }
+  // An Anthropic-compatible line speaks one protocol, so the choice is made and
+  // greyed out instead of offered twice; typing another address releases it.
+  function lockProtocol() {
+    $('protocol').value = 'anthropic';
+    $('protocol').disabled = true;
+    document.querySelector('.protocol-chevron').classList.add('is-disabled');
+  }
+  function applyProtocol(protocol) {
+    if (protocol === 'anthropic') { lockProtocol(); return; }
+    $('protocol').disabled = false;
+    $('protocol').value = protocol;
+    document.querySelector('.protocol-chevron').classList.remove('is-disabled');
+  }
+  function unlockProtocol() {
+    if (!$('protocol').disabled) return;
+    $('protocol').disabled = false;
+    document.querySelector('.protocol-chevron').classList.remove('is-disabled');
+  }
+  function renderModelOptions() {
+    const box = $('model-options');
+    box.replaceChildren();
+    state.providerModels.forEach((id, index) => {
+      const li = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'provider-option model-option' + (index === state.modelActive ? ' active' : '');
+      button.id = 'model-option-' + index;
+      button.dataset.model = id;
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', String(id === $('model-name').value));
+      const label = document.createElement('span');
+      label.className = 'model-id';
+      label.textContent = id;
+      button.appendChild(label);
+      button.insertAdjacentHTML('beforeend', '<svg class="icon check" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7"/></svg>');
+      button.addEventListener('click', () => chooseModel(id));
+      li.appendChild(button);
+      box.appendChild(li);
+    });
+    $('model-name').setAttribute('aria-activedescendant', state.modelsOpen && state.providerModels.length ? 'model-option-' + state.modelActive : '');
+  }
+  function closeModels(restoreFocus = false) {
+    state.modelsOpen = false;
+    $('model-popover').hidden = true;
+    $('model-name-toggle').setAttribute('aria-expanded', 'false');
+    $('model-name').setAttribute('aria-expanded', 'false');
+    $('model-name').removeAttribute('aria-activedescendant');
+    if (restoreFocus) $('model-name').focus();
+  }
+  function openModels() {
+    if (!canListProviderModels() || !state.providerModels.length) return;
+    closeProviders(false);
+    closeEndpoints(false);
+    state.modelsOpen = true;
+    state.modelActive = Math.max(0, state.providerModels.indexOf($('model-name').value));
+    $('model-popover').hidden = false;
+    $('model-name-toggle').setAttribute('aria-expanded', 'true');
+    $('model-name').setAttribute('aria-expanded', 'true');
+    renderModelOptions();
+    $('model-name').focus();
+  }
+  function chooseModel(id) {
+    $('model-name').value = id;
+    $('model-name').removeAttribute('aria-invalid');
+    $('model-name').removeAttribute('aria-describedby');
+    $('model-error').hidden = true;
+    markDirty();
+    closeModels(true);
+  }
+  function invalidateProviderModels() {
+    state.providerModels = [];
+    state.modelActive = 0;
+    closeModels(false);
+    renderModelOptions();
+    syncModelSelectable();
+  }
+  function loadProviderModels() {
+    const item = selectedProvider();
+    const key = $('api-key').value.trim();
+    if (!item || item.id === 'custom' || !key) return;
+    state.providerModels = key.toLowerCase().includes('fail') ? [] : [...item.models];
+    state.modelActive = Math.max(0, state.providerModels.indexOf($('model-name').value));
+    renderModelOptions();
+    syncModelSelectable();
+  }
+  function openProviders() {
+    if (state.saved) return;
+    state.open = true;
+    state.query = '';
+    state.active = Math.max(0, filteredProviders().findIndex((item) => item.id === state.provider));
+    $('provider-trigger').setAttribute('aria-expanded', 'true');
+    $('provider-popover').hidden = false;
+    renderProviders();
+    $('provider-search').value = '';
+    $('provider-search').focus();
+  }
+  function closeProviders(restoreFocus = true) {
+    state.open = false;
+    $('provider-trigger').setAttribute('aria-expanded', 'false');
+    $('provider-popover').hidden = true;
+    if (restoreFocus) $('provider-trigger').focus();
+  }
+  function renderProviders() {
+    const list = filteredProviders();
+    if (state.active >= list.length) state.active = Math.max(0, list.length - 1);
+    $('provider-list').replaceChildren();
+    list.forEach((item, index) => {
+      const li = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'provider-option' + (index === state.active ? ' active' : '');
+      button.id = 'provider-option-' + item.id;
+      button.dataset.provider = item.id;
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', String(item.id === state.provider));
+      button.innerHTML = '<span>' + item.name + '</span><svg class="icon check" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7"/></svg>';
+      button.addEventListener('click', () => chooseProvider(item.id));
+      li.appendChild(button);
+      $('provider-list').appendChild(li);
+    });
+    $('provider-empty').hidden = list.length > 0;
+    $('provider-search').setAttribute('aria-activedescendant', list.length ? 'provider-option-' + list[state.active].id : '');
+  }
+  function chooseProvider(id) {
+    const item = providers.find((provider) => provider.id === id);
+    if (!item) return;
+    if (apiKeyDebounce) {
+      window.clearTimeout(apiKeyDebounce);
+      apiKeyDebounce = null;
+    }
+    state.provider = id;
+    $('provider-trigger').removeAttribute('aria-invalid');
+    $('provider-trigger').removeAttribute('aria-describedby');
+    $('provider-error').hidden = true;
+    $('provider-name').textContent = item.name;
+    $('provider-name').classList.remove('placeholder');
+    $('model-name').placeholder = item.models.length ? '例如 ' + item.models[0] : '';
+    $('base-url').value = item.url;
+    applyProtocol(item.protocol);
+    closeEndpoints();
+    renderEndpoints();
+    invalidateProviderModels();
+    closeProviders();
+    markDirty();
+    loadProviderModels();
+    $('model-name').focus();
+  }
+  function renderEndpoints() {
+    const item = selectedProvider();
+    const box = $('endpoint-options');
+    const list = item?.endpoints ?? [];
+    box.replaceChildren();
+    $('endpoint-toggle').hidden = list.length === 0;
+    list.forEach((endpoint, index) => {
+      const li = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'provider-option endpoint-option';
+      button.id = 'endpoint-option-' + index;
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', String(endpoint.url === $('base-url').value));
+      button.innerHTML = '<span>' + endpoint.name + '</span><code>' + endpoint.url + '</code>';
+      button.addEventListener('click', () => chooseEndpoint(endpoint));
+      li.appendChild(button);
+      box.appendChild(li);
+    });
+  }
+  function closeEndpoints(restoreFocus = false) {
+    state.endpointsOpen = false;
+    $('endpoint-popover').hidden = true;
+    $('endpoint-toggle').setAttribute('aria-expanded', 'false');
+    $('base-url').setAttribute('aria-expanded', 'false');
+    if (restoreFocus) $('base-url').focus();
+  }
+  // The list is never filtered by what the input already holds: picking one
+  // line must not hide the other the next time the arrow is pressed.
+  function openEndpoints() {
+    if (!selectedProvider()?.endpoints?.length) return;
+    closeProviders(false);
+    renderEndpoints();
+    state.endpointsOpen = true;
+    $('endpoint-popover').hidden = false;
+    $('endpoint-toggle').setAttribute('aria-expanded', 'true');
+    $('base-url').setAttribute('aria-expanded', 'true');
+    $('base-url').focus();
+  }
+  function chooseEndpoint(endpoint) {
+    $('base-url').value = endpoint.url;
+    applyProtocol(endpoint.protocol);
+    renderEndpoints();
+    invalidateProviderModels();
+    closeEndpoints(true);
+    markDirty();
+  }
+  function toggleAdvanced() {
+    state.advanced = !state.advanced;
+    $('advanced-toggle').setAttribute('aria-expanded', String(state.advanced));
+    $('advanced-details').hidden = !state.advanced;
+  }
+  function validate() {
+    let valid = true;
+    if (!state.provider) {
+      $('provider-trigger').setAttribute('aria-invalid', 'true');
+      $('provider-trigger').setAttribute('aria-describedby', 'provider-error');
+      $('provider-error').hidden = false;
+      valid = false;
+    } else {
+      $('provider-trigger').removeAttribute('aria-invalid');
+      $('provider-trigger').removeAttribute('aria-describedby');
+      $('provider-error').hidden = true;
+    }
+    if (!$('model-name').value.trim()) {
+      $('model-name').setAttribute('aria-invalid', 'true');
+      $('model-name').setAttribute('aria-describedby', 'model-error');
+      $('model-error').hidden = false;
+      valid = false;
+    } else {
+      $('model-name').removeAttribute('aria-invalid');
+      $('model-name').removeAttribute('aria-describedby');
+      $('model-error').hidden = true;
+    }
+    if ($('params').value.trim()) {
+      try {
+        JSON.parse($('params').value);
+        $('params').removeAttribute('aria-invalid');
+        $('params-error').hidden = true;
+      } catch {
+        $('params').setAttribute('aria-invalid', 'true');
+        $('params-error').hidden = false;
+        if (!state.advanced) toggleAdvanced();
+        valid = false;
+      }
+    }
+    if (!valid) {
+      const first = document.querySelector('[aria-invalid="true"]');
+      if (first) { first.focus(); first.scrollIntoView({ block: 'nearest', behavior: 'instant' }); }
+    }
+    return valid;
+  }
+  function testConnection() {
+    if (!validate()) return;
+    $('test-connection').disabled = true;
+    $('test-connection').innerHTML = '<span class="spin" aria-hidden="true"></span>正在测试';
+    $('test-result').className = 'test-result';
+    $('test-result').hidden = true;
+    $('test-result').textContent = '';
+    window.setTimeout(() => {
+      const key = $('api-key').value.trim();
+      const fail = !key || key.toLowerCase().includes('fail');
+      $('test-connection').disabled = false;
+      $('test-connection').textContent = '测试连接';
+      $('test-result').className = 'test-result ' + (fail ? 'error' : 'ok');
+      $('test-result').hidden = false;
+      $('test-result').textContent = fail ? '连接失败，请检查连接配置。' : '连接成功。';
+    }, 700);
+  }
+  function showDiscard() {
+    if (!state.dirty || state.saved) { resetForm('empty'); return; }
+    lastFocused = document.activeElement;
+    $('discard-dialog').hidden = false;
+    $('page-body').inert = true;
+    $('page-foot').inert = true;
+    $('keep-editing').focus();
+  }
+  function closeDiscard() {
+    $('discard-dialog').hidden = true;
+    $('page-body').inert = false;
+    $('page-foot').inert = false;
+    if (lastFocused) lastFocused.focus();
+  }
+  function saveModel() {
+    if (!validate()) return;
+    state.saved = true;
+    state.dirty = false;
+    const button = $('save');
+    button.disabled = true;
+    button.textContent = '保存中';
+    window.setTimeout(() => {
+      modelForm.hidden = true;
+      const success = document.createElement('div');
+      success.innerHTML = '<div class="success-view" role="status"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="m5 8 2 2 4-4"/></svg><h2>模型已保存</h2><p>原型到此结束。实际产品将返回模型列表，并可立即选用该模型。</p><button class="btn secondary" id="again" type="button">继续查看原型</button></div>';
+      $('page-body').appendChild(success);
+      $('page-foot').hidden = true;
+      $('again').addEventListener('click', () => { success.remove(); resetForm('empty'); });
+      $('again').focus();
+    }, 350);
+  }
+  function resetForm(scenario) {
+    if (apiKeyDebounce) {
+      window.clearTimeout(apiKeyDebounce);
+      apiKeyDebounce = null;
+    }
+    $('page-body').querySelectorAll('.success-view').forEach((view) => view.remove());
+    $('page-body').appendChild(modelForm);
+    modelForm.hidden = false;
+    closeProviders(false);
+    modelForm.reset();
+    Object.assign(state, { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, modelActive: 0, providerModels: [], advanced: false, dirty: false, saved: false });
+    unlockProtocol();
+    invalidateProviderModels();
+    $('page-foot').hidden = false;
+    $('page-foot').inert = false;
+    $('save').disabled = false;
+    $('save').textContent = '保存';
+    $('provider-name').textContent = '选择服务商';
+    $('provider-name').classList.add('placeholder');
+    $('provider-label').textContent = '服务商';
+    $('provider-trigger').removeAttribute('aria-invalid');
+    $('provider-trigger').removeAttribute('aria-describedby');
+    $('provider-error').hidden = true;
+    $('model-error').hidden = true;
+    $('model-name').removeAttribute('aria-invalid');
+    $('model-name').removeAttribute('aria-describedby');
+    $('model-name').placeholder = '例如 glm-5';
+    $('test-result').className = 'test-result';
+    $('test-result').hidden = true;
+    $('test-result').textContent = '';
+    $('test-connection').disabled = false;
+    $('test-connection').textContent = '测试连接';
+    $('advanced-toggle').setAttribute('aria-expanded', 'false');
+    $('advanced-details').hidden = true;
+    $('secret-toggle').setAttribute('aria-pressed', 'false');
+    $('secret-toggle').setAttribute('aria-label', '显示 API Key');
+    $('secret-toggle').title = '显示 API Key';
+    $('params-error').hidden = true;
+    $('params').removeAttribute('aria-invalid');
+    if (scenario === 'preset') {
+      $('api-key').value = 'demo-key-not-a-real-secret';
+      chooseProvider('zhipuai');
+      $('model-name').value = 'glm-5';
+      state.modelActive = Math.max(0, state.providerModels.indexOf('glm-5'));
+      renderModelOptions();
+      state.dirty = true;
+    } else if (scenario === 'custom') {
+      chooseProvider('custom');
+      $('base-url').focus();
+    } else {
+      closeEndpoints();
+      renderEndpoints();
+    }
+    if (scenario === 'open') openProviders();
+    document.querySelectorAll('[data-scenario]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.scenario === scenario)));
+    $('page-body').scrollTop = 0;
+  }
+
+  $('provider-trigger').addEventListener('click', () => state.open ? closeProviders() : openProviders());
+  $('provider-search').addEventListener('input', (event) => { state.query = event.target.value; state.active = 0; renderProviders(); });
+  $('provider-search').addEventListener('keydown', (event) => {
+    const list = filteredProviders();
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && list.length) {
+      event.preventDefault();
+      state.active = (state.active + (event.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length;
+      renderProviders();
+      const active = $('provider-list').children[state.active];
+      if (active) active.scrollIntoView({ block: 'nearest' });
+    } else if (event.key === 'Enter' && list.length) {
+      event.preventDefault();
+      chooseProvider(list[state.active].id);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      closeProviders();
+    } else if (event.key === 'Tab') {
+      closeProviders(false);
+    }
+  });
+  $('provider-trigger').addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openProviders(); }
+    if (event.key === 'Escape') closeProviders();
+  });
+  document.addEventListener('pointerdown', (event) => { if (state.open && !$('provider').contains(event.target)) closeProviders(false); });
+  document.addEventListener('pointerdown', (event) => { if (state.modelsOpen && !$('model-name-wrap').contains(event.target)) closeModels(false); });
+  $('model-name-toggle').addEventListener('click', () => state.modelsOpen ? closeModels(true) : openModels());
+  $('model-name').addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' && canListProviderModels() && state.providerModels.length) {
+      event.preventDefault();
+      if (!state.modelsOpen) openModels();
+      else {
+        state.modelActive = (state.modelActive + 1) % state.providerModels.length;
+        renderModelOptions();
+      }
+    } else if (event.key === 'ArrowUp' && state.modelsOpen) {
+      event.preventDefault();
+      state.modelActive = (state.modelActive - 1 + state.providerModels.length) % state.providerModels.length;
+      renderModelOptions();
+    } else if (event.key === 'Enter' && state.modelsOpen) {
+      event.preventDefault();
+      chooseModel(state.providerModels[state.modelActive]);
+    } else if (event.key === 'Escape' && state.modelsOpen) {
+      event.preventDefault();
+      closeModels(true);
+    } else if (event.key === 'Tab') {
+      closeModels(false);
+    }
+  });
+  $('api-key').addEventListener('input', () => {
+    invalidateProviderModels();
+    if (apiKeyDebounce) window.clearTimeout(apiKeyDebounce);
+    apiKeyDebounce = window.setTimeout(() => {
+      apiKeyDebounce = null;
+      loadProviderModels();
+    }, 200);
+  });
+  $('api-key').addEventListener('blur', () => {
+    if (apiKeyDebounce) {
+      window.clearTimeout(apiKeyDebounce);
+      apiKeyDebounce = null;
+    }
+    loadProviderModels();
+  });
+  // Listen on the scroll container so the provider search inside the form is
+  // not mistaken for a model edit; the model form itself keeps its listeners
+  // through the review's success/reset transitions.
+  $('page-body').addEventListener('input', (event) => {
+    if (!fieldControls.includes(event.target)) return;
+    markDirty();
+    if (event.target.id === 'base-url') unlockProtocol();
+    if (event.target.id === 'model-name') { $('model-name').removeAttribute('aria-invalid'); $('model-error').hidden = true; }
+  });
+  $('page-body').addEventListener('change', (event) => {
+    if (!fieldControls.includes(event.target)) return;
+    markDirty();
+  });
+  $('endpoint-toggle').addEventListener('click', () => state.endpointsOpen ? closeEndpoints(true) : openEndpoints());
+  $('base-url').addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown') { event.preventDefault(); openEndpoints(); }
+    else if (event.key === 'Escape') closeEndpoints(true);
+    else if (event.key === 'Tab') closeEndpoints(false);
+  });
+  $('endpoint-popover').addEventListener('keydown', (event) => {
+    const options = [...$('endpoint-options').querySelectorAll('button')];
+    if (!options.length) return;
+    if (event.key === 'Escape') { event.preventDefault(); closeEndpoints(true); }
+    else if (event.key === 'Tab') closeEndpoints(false);
+    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const current = options.indexOf(document.activeElement);
+      const next = (current + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+      options[next].focus();
+    }
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (state.endpointsOpen && !$('endpoint').contains(event.target)) closeEndpoints(false);
+  });
+  modelForm.addEventListener('submit', (event) => { event.preventDefault(); saveModel(); });
+  $('advanced-toggle').addEventListener('click', toggleAdvanced);
+  $('secret-toggle').addEventListener('click', () => {
+    const show = $('api-key').type === 'password';
+    $('api-key').type = show ? 'text' : 'password';
+    $('secret-toggle').setAttribute('aria-pressed', String(show));
+    $('secret-toggle').setAttribute('aria-label', show ? '隐藏 API Key' : '显示 API Key');
+    $('secret-toggle').title = show ? '隐藏 API Key' : '显示 API Key';
+  });
+  $('test-connection').addEventListener('click', testConnection);
+  $('cancel').addEventListener('click', showDiscard);
+  $('back').addEventListener('click', showDiscard);
+  $('keep-editing').addEventListener('click', closeDiscard);
+  $('discard').addEventListener('click', () => { $('discard-dialog').hidden = true; $('page-body').inert = false; $('page-foot').inert = false; resetForm('empty'); });
+  $('discard-dialog').addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') { event.preventDefault(); closeDiscard(); }
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      (document.activeElement === $('keep-editing') ? $('discard') : $('keep-editing')).focus();
+    }
+  });
+  $('open-tab').addEventListener('click', () => {
+    document.querySelectorAll('[data-width]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.width === '760')));
+    $('viewport').style.width = 'min(100%, 760px)';
+    $('open-tab').title = '已切换为宽屏预览；实际产品在编辑器页签打开';
+  });
+  $('theme-toggle').addEventListener('click', () => {
+    const dark = document.documentElement.dataset.theme !== 'dark';
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    $('theme-toggle').setAttribute('aria-pressed', String(dark));
+    $('theme-toggle').textContent = dark ? '浅色主题' : '深色主题';
+  });
+  document.querySelectorAll('[data-width]').forEach((button) => button.addEventListener('click', () => {
+    document.querySelectorAll('[data-width]').forEach((item) => item.setAttribute('aria-pressed', String(item === button)));
+    $('viewport').style.width = 'min(100%, ' + button.dataset.width + 'px)';
+  }));
+  document.querySelectorAll('[data-scenario]').forEach((button) => button.addEventListener('click', () => resetForm(button.dataset.scenario)));
+  resetForm('empty');
+})();
+</script>
+</body>
+</html>
