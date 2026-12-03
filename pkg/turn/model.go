@@ -404,13 +404,9 @@ type PickerItem struct {
 	EndpointTail string `json:"endpoint_tail,omitempty"`
 	// ValueLabel is the level's English display label, for the terminal picker
 	// only (the TUI is English-only per owner 2026-11-15). The web localizes
-	// from Label through effortLevelLabel(); Label stays the raw level id, so
-	// the wire value and the display name never have to agree.
+	// from Label through effortLevelLabel(); the terminal shows the wire value
+	// itself (owner 2026-12-02), so the two agree without a table.
 	ValueLabel string `json:"value_label,omitempty"`
-	// FromSetting marks the level the model row itself is configured with —
-	// not the level the conversation is pinned to, which is Current. The
-	// terminal draws a gear against it.
-	FromSetting bool `json:"from_setting,omitempty"`
 }
 
 // SlashChoice is a choice made in a Picker: the command that offered it and

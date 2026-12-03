@@ -80,9 +80,9 @@ type approvalOverlay struct {
 	planReviewFiltered []int
 	// planEffortPicking is true while the picker's second screen — the model's
 	// thinking levels — is open. planEffortModel is the row chosen on the first
-	// screen (it carries the levels and the configured one), planEffortOptions
-	// the levels drawn, "" being the bare 「Default」 entry a row without a
-	// configured level offers, and planEffortCursor the one under the ❯.
+	// screen (it carries the levels and the one it is configured with),
+	// planEffortOptions the levels drawn, and planEffortCursor the one under
+	// the ❯.
 	planEffortPicking bool
 	planEffortModel   turn.PlanReviewModelOption
 	planEffortPurpose planPickerPurpose
@@ -799,12 +799,11 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 		}
 		cursorLine = o.feedbackFirstRow + o.feedbackLayout.cursorRow
 	case o.planEffortPicking:
-		// The second screen is one column: the level's English name alone —
-		// never the raw id beside it (owner 2026-11-18: "Off none" is verbose)
-		// — and the gear on the level the row is configured with, tight
-		// against the name. The blank line the question needs under it is the
-		// one every panel's body gets (above), so adding another here would
-		// draw two.
+		// The second screen is one column: the wire value alone — the id the
+		// request carries, lower-cased (owner 2026-12-02), with nothing marking
+		// which level the model row is configured with (owner 2026-12-03).
+		// The blank line the question needs under it is the one every panel's
+		// body gets (above), so adding another here would draw two.
 		for i, effort := range o.planEffortOptions {
 			lead := panelIndent
 			if i == o.planEffortCursor {
@@ -814,14 +813,7 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 					o.focusStart = o.planReviewTopRow
 				}
 			}
-			label := turn.EffortEnglishLabel(effort)
-			row := lead + label
-			if effort != "" && effort == strings.TrimSpace(o.planEffortModel.DefaultEffort) {
-				// The gear marks the level the model row itself configures — not
-				// the one being chosen — and it sits against the name (owner
-				// 2026-11-15: tight, never out in the description column).
-				row += " " + panelAccentStyle.Render(selectorGearGlyph)
-			}
+			row := lead + turn.EffortEnglishLabel(effort)
 			writeLine("%s", row)
 			if i == o.planEffortCursor {
 				o.focusEnd = lineCount
@@ -1545,21 +1537,25 @@ func (o *approvalOverlay) exitPlanReviewMode() {
 
 // enterPlanEffortMode opens the picker's second screen on the row chosen on the
 // first one: the levels that row offers, opening on the one it is configured
-// with (and on the bare 「Default」 entry, first, when it configures none). The
-// first screen's list, cursor and filter are left exactly as they are, so Esc
-// returns to the row the user picked in the list they picked it from.
+// with and — for a row that configures none — on the level nearest to medium,
+// the one rule every surface shares (turn.PreselectedEffort). There is no bare
+// entry standing for "the provider decides" (owner 2026-12-03: 删掉 default/默认
+// 这个档位选项). The first screen's list, cursor and filter are left exactly as
+// they are, so Esc returns to the row the user picked in the list they picked it
+// from.
 func (o *approvalOverlay) enterPlanEffortMode(selected turn.PlanReviewModelOption, purpose planPickerPurpose) {
 	options := append([]string(nil), selected.Efforts...)
-	if strings.TrimSpace(selected.DefaultEffort) == "" {
-		options = append([]string{""}, options...)
-	}
+	preselected := turn.PreselectedEffort(selected.DefaultEffort, options, false)
 	o.planEffortPicking = true
 	o.planEffortModel = selected
 	o.planEffortPurpose = purpose
 	o.planEffortOptions = options
+	// 0 is the loop's starting point, not a fallback branch: PreselectedEffort
+	// answers with a level the row sends whenever the row has one, so the loop
+	// below always finds it.
 	o.planEffortCursor = 0
 	for i, effort := range options {
-		if effort != "" && effort == strings.TrimSpace(selected.DefaultEffort) {
+		if effort == preselected {
 			o.planEffortCursor = i
 			break
 		}
@@ -5011,14 +5007,12 @@ const (
 	selectorResetStyle  = "\x1b[0m"
 )
 
-// Picker glyphs: the cursor on the selected row, the check boxes of a
-// multi-select, and the gear that marks the level a model row is configured
-// with (an icon, not the words「model setting」— owner 2026-11-15).
+// Picker glyphs: the cursor on the selected row and the check boxes of a
+// multi-select.
 const (
 	selectorCursorGlyph    = "❯"
 	selectorCheckedGlyph   = "●"
 	selectorUncheckedGlyph = "○"
-	selectorGearGlyph      = "⚙"
 )
 
 // keyEditsTextField reports whether a key changes a text field's contents, and

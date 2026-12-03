@@ -6533,21 +6533,18 @@ func TestComposerFooterUsesTheOneEffortLabelTable(t *testing.T) {
 	}
 
 	renderer.SetComposerFooter(ComposerFooter{Model: "zhipuai/glm-5.3", ReasoningEffort: "xhigh"})
-	if got := primary(); !strings.Contains(got, "zhipuai/glm-5.3 xhigh") || strings.Contains(got, "xHigh") {
-		t.Fatalf("footer = %q, want the level named xhigh", got)
+	if got := primary(); !strings.Contains(got, "zhipuai/glm-5.3 xhigh") {
+		t.Fatalf("footer = %q, want the wire value the request carries", got)
 	}
 
 	renderer.SetComposerFooter(ComposerFooter{Model: "zhipuai/glm-5.3", ReasoningEffort: "none"})
 	got := primary()
-	if !strings.Contains(got, "zhipuai/glm-5.3 off") {
-		t.Fatalf("footer = %q, want the level named off", got)
-	}
-	if strings.Contains(got, "glm-5.3 none") || strings.Contains(got, "Default") || strings.Contains(got, "Off") {
-		t.Fatalf("footer = %q, want the level's name and no segment for an unpinned one", got)
+	if !strings.Contains(got, "zhipuai/glm-5.3 none") {
+		t.Fatalf("footer = %q, want the wire value the request carries", got)
 	}
 
 	renderer.SetComposerFooter(ComposerFooter{Model: "zhipuai/glm-5.3"})
-	if got := primary(); strings.Contains(got, "Default") || !strings.Contains(got, "zhipuai/glm-5.3") {
+	if got := primary(); strings.Contains(got, "default") || !strings.Contains(got, "zhipuai/glm-5.3") {
 		t.Fatalf("footer = %q, want the level segment gone when nothing is pinned", got)
 	}
 
@@ -6558,8 +6555,8 @@ func TestComposerFooterUsesTheOneEffortLabelTable(t *testing.T) {
 	})
 	renderer.setActiveViewLocked(agentID)
 	view := strings.TrimRight(strings.TrimSpace(stripANSI(renderer.composerFooterText(140))), " ")
-	if !strings.HasSuffix(view, "openai/gpt-4.1-mini off") {
-		t.Fatalf("subagent footer = %q, want the level named off", view)
+	if !strings.HasSuffix(view, "openai/gpt-4.1-mini none") {
+		t.Fatalf("subagent footer = %q, want the wire value the request carries", view)
 	}
 }
 

@@ -2420,9 +2420,9 @@ func TestConfigPanelRendersTheValueColumn(t *testing.T) {
 	items = builtin.builtinSubagentItems(builtin.sectionDoc("agents"))
 	lines = renderRichPage(items, "Built-in subagents", 120)
 	for label, status := range map[string]string{
-		"plan":          "High",
-		"explore":       "Medium",
-		"plan-reviewer": configRowDefaultEffort,
+		"plan":          "high",
+		"explore":       "medium",
+		"plan-reviewer": "default",
 	} {
 		row := renderedRow(t, lines, label)
 		if !strings.Contains(row, "openai/gpt-main") || !strings.HasSuffix(row, status) {
@@ -2491,7 +2491,7 @@ func TestConfigPanelValueColumnNotElided(t *testing.T) {
 	if !strings.Contains(plan, label) || strings.Contains(plan, "…") {
 		t.Fatalf("the plan row = %q, want the whole label in the value track", plan)
 	}
-	if !strings.HasSuffix(plan, "High") {
+	if !strings.HasSuffix(plan, "high") {
 		t.Fatalf("the plan row = %q, want the level's status beyond the value", plan)
 	}
 
@@ -4240,7 +4240,7 @@ func TestConfigPanelBuiltinSubagentsEntryProjectsTheAgentsStore(t *testing.T) {
 	// level as its status and the prototype's help sentence as its
 	// description — the one sentence all six rows carry.
 	explore := findRow(t, page, "explore")
-	if explore.Value != "openai/gpt-main" || explore.Status != "High" {
+	if explore.Value != "openai/gpt-main" || explore.Status != "high" {
 		t.Fatalf("explore's row = %q %q, want the named row and its level", explore.Value, explore.Status)
 	}
 	// The help sentence belongs to the type's editor, not to its row (plan
@@ -4256,7 +4256,7 @@ func TestConfigPanelBuiltinSubagentsEntryProjectsTheAgentsStore(t *testing.T) {
 	// The plan reviewer's global row reads the same way, with the row default
 	// for a level nobody set.
 	reviewer := findRow(t, page, "plan-reviewer")
-	if reviewer.Value != "deepseek/deepseek-v4-pro" || reviewer.Status != configRowDefaultEffort {
+	if reviewer.Value != "deepseek/deepseek-v4-pro" || reviewer.Status != "default" {
 		t.Fatalf("plan-reviewer's row = %q %q, want the named row and the row default", reviewer.Value, reviewer.Status)
 	}
 	// The goal evaluator is the sixth row, the plan reviewer's sibling.
@@ -4454,7 +4454,7 @@ func TestConfigPanelAgentPageSharedDefinitionIsReadOnly(t *testing.T) {
 	}
 	for label, want := range map[string]string{
 		"Description": "audits one repository area (shared)",
-		"Model":       "openai/gpt-main / High",
+		"Model":       "openai/gpt-main / high",
 		"Tools":       "read_only",
 		"Enabled":     "Off: this agent does not dispatch it",
 	} {
@@ -4518,12 +4518,30 @@ func configEffortModels() []appcfg.LLMModelConfig {
 	}
 }
 
+// effortLevelNames are the rows a thinking level's picker can draw, as the
+// terminal writes them: the wire value alone (owner 2026-12-02).
+var effortLevelNames = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// rowsAreEffortLevels reports whether a page is a level's picker: every row is a
+// thinking level and nothing else, which no other page in the panel is.
+func rowsAreEffortLevels(labels []string) bool {
+	if len(labels) == 0 {
+		return false
+	}
+	for _, label := range labels {
+		if !slices.Contains(effortLevelNames, label) {
+			return false
+		}
+	}
+	return true
+}
+
 // effortPickerItems is the page a level's picker drew: the one page whose rows
-// end in Row default.
+// are the model's levels alone.
 func effortPickerItems(t *testing.T, selector *scriptedSelector) []SelectItem {
 	t.Helper()
 	for _, items := range selector.richItems {
-		if slices.Contains(rowLabels(items), configRowDefaultEffort) {
+		if rowsAreEffortLevels(rowLabels(items)) {
 			return items
 		}
 	}
@@ -4532,8 +4550,9 @@ func effortPickerItems(t *testing.T, selector *scriptedSelector) []SelectItem {
 }
 
 // A thinking level is not typed: the picker offers the levels the model row
-// beside it can be given, in the one order every picker draws them, and the
-// empty value last as the row's own default (plan 319).
+// beside it can be given, in the one order every picker draws them, and no bare
+// entry for "the provider decides" (owner 2026-12-03: 删掉 default/默认 这个档位
+// 选项).
 func TestConfigPanelEffortPickerOffersTheModelsLevels(t *testing.T) {
 	useSetupCatalogWith(t, configEffortCatalog)
 	session := newConfigPanelSession(map[string]string{"agents": `{"goal_evaluator":{"model":"llm-grok"}}`})
@@ -4547,7 +4566,7 @@ func TestConfigPanelEffortPickerOffersTheModelsLevels(t *testing.T) {
 	}, nil, "agents")
 
 	got := rowLabels(effortPickerItems(t, selector))
-	want := []string{"Low", "Medium", "High", "xHigh", configRowDefaultEffort}
+	want := []string{"low", "medium", "high", "xhigh"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("picker = %v, want %v", got, want)
 	}
@@ -4557,7 +4576,7 @@ func TestConfigPanelEffortPickerOffersTheModelsLevels(t *testing.T) {
 }
 
 // The off switch is a capability of the row, not a level: a row the catalog lets
-// turn thinking off offers Off first, and the level it stores is the wire id.
+// turn thinking off offers none first, and the level it stores is the wire id.
 func TestConfigPanelEffortPickerOffersOffWhenTheRowAllowsIt(t *testing.T) {
 	useSetupCatalogWith(t, configEffortCatalog)
 	session := newConfigPanelSession(map[string]string{"agents": `{"goal_evaluator":{"model":"llm-off"}}`})
@@ -4571,15 +4590,15 @@ func TestConfigPanelEffortPickerOffersOffWhenTheRowAllowsIt(t *testing.T) {
 	}, nil, "agents")
 
 	got := rowLabels(effortPickerItems(t, selector))
-	want := []string{"Off", "Low", "Medium", "High", "xHigh", configRowDefaultEffort}
+	want := []string{"none", "low", "medium", "high", "xhigh"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("picker = %v, want %v", got, want)
 	}
 }
 
 // A level the client cannot send is not offered, whatever the row declares: the
-// Messages protocol rejects "none" outright, so Off is missing there while the
-// same model on the chat-completions path offers it.
+// Messages protocol rejects "none" outright, so the off switch is missing there
+// while the same model on the chat-completions path offers it.
 func TestConfigPanelEffortPickerDropsOffOnTheMessagesProtocol(t *testing.T) {
 	useSetupCatalogWith(t, configEffortCatalog)
 	session := newConfigPanelSession(map[string]string{"agents": `{"goal_evaluator":{"model":"llm-messages"}}`})
@@ -4593,7 +4612,7 @@ func TestConfigPanelEffortPickerDropsOffOnTheMessagesProtocol(t *testing.T) {
 	}, nil, "agents")
 
 	got := rowLabels(effortPickerItems(t, selector))
-	want := []string{"Low", "Medium", "High", "xHigh", configRowDefaultEffort}
+	want := []string{"low", "medium", "high", "xhigh"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("picker = %v, want %v", got, want)
 	}
@@ -4619,28 +4638,27 @@ func TestConfigPanelEffortPickerNeedsAModel(t *testing.T) {
 		t.Fatalf("the page must say a model comes first: %v", selector.richLabels)
 	}
 	for _, items := range selector.richItems {
-		if slices.Contains(rowLabels(items), configRowDefaultEffort) {
+		if rowsAreEffortLevels(rowLabels(items)) {
 			t.Fatalf("a picker opened with no model beside it: %v", rowLabels(items))
 		}
 	}
 }
 
-// The picked level is what the store gets, and Row default stores the empty
-// level itself (plan 324 D5): the loader reads "" as no override — the model
-// row's own default — and an unset key and an empty one mean the same thing
-// everywhere the level is read.
+// The picked level is what the store gets. The empty level is no longer a row to
+// pick (owner 2026-12-03): clearing it is a config-file edit, and a page with
+// nothing to offer says so instead of opening an empty list.
 func TestConfigPanelEffortPickerWritesTheChosenLevel(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		pick string
 		want string
 	}{
-		{name: "a level", pick: "xHigh", want: "xhigh"},
-		{name: "the row's default", pick: configRowDefaultEffort, want: ""},
+		{name: "a level", pick: "xhigh", want: "xhigh"},
+		{name: "another level", pick: "low", want: "low"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			useSetupCatalogWith(t, configEffortCatalog)
-			session := newConfigPanelSession(map[string]string{"agents": `{"goal_evaluator":{"model":"llm-grok","reasoning_effort":"low"}}`})
+			session := newConfigPanelSession(map[string]string{"agents": `{"goal_evaluator":{"model":"llm-grok","reasoning_effort":"medium"}}`})
 			session.snapshot.Models = configEffortModels()
 			selector := &scriptedSelector{}
 			runConfigPanel(t, session, selector, []richStep{
@@ -4661,12 +4679,40 @@ func TestConfigPanelEffortPickerWritesTheChosenLevel(t *testing.T) {
 			}
 			level, ok := saved.GoalEvaluator["reasoning_effort"]
 			if !ok {
-				t.Fatalf("row default dropped the key, want the empty level stored")
+				t.Fatalf("the pick dropped the key, want the level stored")
 			}
 			if level != tc.want {
 				t.Fatalf("reasoning_effort = %v, want %q", level, tc.want)
 			}
 		})
+	}
+}
+
+// A model reference nothing answers offers no level at all: the page says so
+// instead of opening an empty picker, and nothing is written (the empty level is
+// no longer a row to pick, owner 2026-12-03).
+func TestConfigPanelEffortPickerSaysSoWhenTheModelSendsNoLevel(t *testing.T) {
+	useSetupCatalogWith(t, configEffortCatalog)
+	session := newConfigPanelSession(map[string]string{"agents": `{"goal_evaluator":{"model":"nowhere/vanished"}}`})
+	session.snapshot.Models = configEffortModels()
+	selector := &scriptedSelector{}
+	runConfigPanel(t, session, selector, []richStep{
+		{label: "Built-in subagents", ok: true},
+		{label: "goal-evaluator", ok: true},
+		{label: "Thinking level", ok: true},
+		{ok: false},
+	}, nil, "agents")
+
+	if !strings.Contains(pageLabels(selector), configEffortNoLevelsNotice) {
+		t.Fatalf("the page must say the model sends no level: %v", selector.richLabels)
+	}
+	for _, items := range selector.richItems {
+		if rowsAreEffortLevels(rowLabels(items)) {
+			t.Fatalf("a picker opened with nothing to pick: %v", rowLabels(items))
+		}
+	}
+	if len(session.writes) != 0 {
+		t.Fatalf("opening the page wrote %+v, want nothing", session.writes)
 	}
 }
 
@@ -4725,18 +4771,18 @@ func TestConfigPanelEffortPickerOnAStoredModelRow(t *testing.T) {
 		// is the template's two fields (plan 329).
 		{label: "plan", ok: true},
 		{label: "Thinking level", ok: true},
-		{label: "High", ok: true},
+		{label: "high", ok: true},
 		{label: configUpRowLabel, ok: true},
 		// The plan reviewer's row has no level yet: its empty level opens
 		// the same picker, never the type list.
 		{label: "plan-reviewer", ok: true},
 		{label: "Thinking level", ok: true},
-		{label: "Medium", ok: true},
+		{label: "medium", ok: true},
 		{label: configUpRowLabel, ok: true},
 	}, nil, "agents")
 
 	got := rowLabels(effortPickerItems(t, selector))
-	want := []string{"Low", "Medium", "High", "xHigh", configRowDefaultEffort}
+	want := []string{"low", "medium", "high", "xhigh"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("picker = %v, want %v", got, want)
 	}
@@ -4798,8 +4844,8 @@ func TestConfigPanelEffortValueLabels(t *testing.T) {
 		t.Fatalf("the goal evaluator's page never opened: %v", selector.richLabels)
 	}
 	sectionLevel := findRow(t, goalPage, "Thinking level")
-	if sectionLevel.Value != configRowDefaultEffort {
-		t.Fatalf("the unset frame level = %q, want %q", sectionLevel.Value, configRowDefaultEffort)
+	if sectionLevel.Value != "default" {
+		t.Fatalf("the unset frame level = %q, want %q", sectionLevel.Value, "default")
 	}
 
 	// Path (b) and the type frames, over the projection's own page.
@@ -4814,8 +4860,8 @@ func TestConfigPanelEffortValueLabels(t *testing.T) {
 	overview := selector.richItems[1]
 	// The entry page's status names the stored level: "" is the row's own
 	// default, and a pin nobody set carries no status at all.
-	if plan := findRow(t, overview, "plan"); plan.Status != configRowDefaultEffort {
-		t.Fatalf("plan's status = %q, want %q", plan.Status, configRowDefaultEffort)
+	if plan := findRow(t, overview, "plan"); plan.Status != "default" {
+		t.Fatalf("plan's status = %q, want %q", plan.Status, "default")
 	}
 	verification := findRow(t, overview, "verification")
 	if verification.Status != "" || verification.Value != configFollowConversation {
@@ -4841,11 +4887,11 @@ func TestConfigPanelEffortValueLabels(t *testing.T) {
 	if planPage == nil || explorePage == nil {
 		t.Fatalf("both type frames must open: %v", selector.richLabels)
 	}
-	if got := findRow(t, planPage, "Thinking level").Value; got != configRowDefaultEffort {
-		t.Fatalf("the stored empty level = %q, want %q", got, configRowDefaultEffort)
+	if got := findRow(t, planPage, "Thinking level").Value; got != "default" {
+		t.Fatalf("the stored empty level = %q, want %q", got, "default")
 	}
-	if got := findRow(t, explorePage, "Thinking level").Value; got != configRowDefaultEffort {
-		t.Fatalf("the unset frame level = %q, want %q", got, configRowDefaultEffort)
+	if got := findRow(t, explorePage, "Thinking level").Value; got != "default" {
+		t.Fatalf("the unset frame level = %q, want %q", got, "default")
 	}
 }
 
@@ -4907,7 +4953,7 @@ func TestConfigPanelChoiceHeadCopy(t *testing.T) {
 		}
 	}
 	// The stored choices carry the check, and only they do.
-	if row := findRow(t, effortPickerItems(t, selector), "Low"); row.Status != configChoiceCheckStatus {
+	if row := findRow(t, effortPickerItems(t, selector), "low"); row.Status != configChoiceCheckStatus {
 		t.Fatalf("the stored level's option = %+v, want the check", row)
 	}
 	page := modelPickerPage(t, selector)
@@ -4956,7 +5002,7 @@ func TestConfigPanelEffortPickerOnASubagentEntry(t *testing.T) {
 		// page is the pin's two rows.
 		{label: "explore", ok: true},
 		{label: "Thinking level", ok: true},
-		{label: "xHigh", ok: true},
+		{label: "xhigh", ok: true},
 		{label: configUpRowLabel, ok: true},
 		{label: configUpRowLabel, ok: true},
 		{label: configUpRowLabel, ok: true},
@@ -4964,7 +5010,7 @@ func TestConfigPanelEffortPickerOnASubagentEntry(t *testing.T) {
 	}), nil, "agents")
 
 	got := rowLabels(effortPickerItems(t, selector))
-	want := []string{"Low", "Medium", "High", "xHigh", configRowDefaultEffort}
+	want := []string{"low", "medium", "high", "xhigh"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("picker = %v, want %v", got, want)
 	}
@@ -5335,21 +5381,6 @@ func TestConfigPanelModelPickerWritesPassTheStoreValidator(t *testing.T) {
 		t.Fatalf("goal_evaluator.model = %q, want the picked row's id %q", got, main.ID)
 	}
 
-	// Row default stores the empty level itself, and the loader reads it.
-	if err := session.UpdateConfigSection(ctx, "agents", json.RawMessage(`{"goal_evaluator":{"model":"`+main.ID+`","reasoning_effort":"low"}}`)); err != nil {
-		t.Fatalf("the seed must be a pair the loader accepts: %v", err)
-	}
-	run(t, []richStep{
-		{label: "Built-in subagents", ok: true},
-		{label: "goal-evaluator", ok: true},
-		{label: "Thinking level", ok: true},
-		{label: configRowDefaultEffort, ok: true},
-	}, "agents")
-	goal, _ = storedAgents(t)["goal_evaluator"].(map[string]any)
-	if got, _ := goal["reasoning_effort"].(string); got != "" {
-		t.Fatalf("goal_evaluator.reasoning_effort = %q, want the empty level stored", got)
-	}
-
 	// A re-pinned type row drops its level in the same write, and the whole
 	// agents document the projection saves is a shape the loader accepts.
 	if err := session.UpdateConfigSection(ctx, "agents", json.RawMessage(`{"subagent_models":{"explore":{"model":"`+main.ID+`","reasoning_effort":"low"}}}`)); err != nil {
@@ -5509,8 +5540,8 @@ func TestConfigPanelNestedTemplateExploreTypePage(t *testing.T) {
 	if model.Value != "openai/gpt-main" {
 		t.Fatalf("the Model row's value = %q, want the named row's label", model.Value)
 	}
-	if findRow(t, page, "Thinking level").Value != configRowDefaultEffort {
-		t.Fatalf("the unset level must read %q, the model row's own default", configRowDefaultEffort)
+	if findRow(t, page, "Thinking level").Value != "default" {
+		t.Fatalf("the unset level must read %q, the model row's own default", "default")
 	}
 }
 
@@ -5528,7 +5559,7 @@ func TestConfigPanelSystemSubagentPinEditsInPlace(t *testing.T) {
 	runConfigPanel(t, session, selector, agentSubagentsSteps([]richStep{
 		{label: "goal-evaluator", ok: true},
 		{label: "Thinking level", ok: true},
-		{label: "xHigh", ok: true},
+		{label: "xhigh", ok: true},
 		{ok: false},
 	}), nil, "agents")
 

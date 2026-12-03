@@ -2273,8 +2273,8 @@ func TestChooseModelEffortLeavesTheConfigFileAlone(t *testing.T) {
 			xhigh = item.Value
 		}
 	}
-	require.Equal(t, "Reasoning effort set to xHigh.", chooseInSession(t, s, "model-effort", xhigh).Reply,
-		"the reply names the level by its English display label (xHigh, as the web's en table spells it)")
+	require.Equal(t, "Reasoning effort set to xhigh.", chooseInSession(t, s, "model-effort", xhigh).Reply,
+		"the reply names the level by the wire value the request carries")
 
 	// The effort is this conversation's, so its row carries it.
 	sel := s.sessionModelState("s1")
@@ -14866,7 +14866,7 @@ func TestPromptMainLLMSetupChatGPTUsesOAuthWithoutAPIKey(t *testing.T) {
 	withSubscriptions(t, sub)
 	opened := browserMachine(t)
 	selector := &fakeSelector{
-		selects:  []string{"ChatGPT", "gpt-future", reasoningEffortUnset, subagentsNo},
+		selects:  []string{"ChatGPT", "gpt-future", subagentsNo},
 		confirms: []bool{true},
 	}
 	opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
@@ -15092,7 +15092,7 @@ func (s *fakeSelector) Confirm(label string, defaultValue bool) (bool, bool, err
 func TestPromptMainLLMSetupPersistsReasoningEffort(t *testing.T) {
 	useSetupTestCatalog(t)
 	selector := &fakeSelector{
-		selects: []string{"Anthropic", "claude-sonnet-4-6", "High", subagentsYes},
+		selects: []string{"Anthropic", "claude-sonnet-4-6", "high", subagentsYes},
 		inputs:  []string{"sk-test", "https://api.anthropic.com", ""},
 	}
 	opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
@@ -15132,29 +15132,30 @@ func TestPromptMainLLMSetupPersistsReasoningEffort(t *testing.T) {
 	}
 }
 
-func TestPromptMainLLMSetupProviderDefaultLeavesEffortUnset(t *testing.T) {
+// The level page is mandatory for a model that has levels (owner 2026-12-03:
+// 默认思考档位改成必选): Esc there is the step back a page, so it records no level
+// and writes none — the flow never moves forward with an unanswered level.
+func TestPromptMainLLMSetupEffortPageEscAnswersNothing(t *testing.T) {
 	useSetupTestCatalog(t)
-	selector := &fakeSelector{
-		selects: []string{"Anthropic", "claude-sonnet-4-6", reasoningEffortUnset},
-		inputs:  []string{"sk-test", "https://api.anthropic.com", ""},
+	cfg := setupTestConfig(t, &fakeSelector{})
+	selector := &effortBackSelector{fakeSelector: *cfg.Selector.(*fakeSelector), backAt: map[string]int{"Default reasoning effort": 1}}
+	cfg.Selector = selector
+	setup := apiKeyEffortSetup(cfg, "anthropic", "claude-sonnet-4-6", "https://api.anthropic.com")
+	defer setup.closeState()
+
+	ok, err := setup.promptDefaultEffort()
+	if err != nil || ok {
+		t.Fatalf("promptDefaultEffort ok=%t err=%v, want the Esc the page reports as no answer", ok, err)
 	}
-	opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
-	if err != nil || !ok {
-		t.Fatalf("PromptMainLLMSetup ok=%t err=%v", ok, err)
-	}
-	// "The provider decides" is an answer the save states, not a missing one.
-	if opts.CapDefaultEffort == nil || *opts.CapDefaultEffort != "" {
-		t.Fatalf("cap default = %v, want an explicit empty answer", opts.CapDefaultEffort)
-	}
-	if opts.UpdateParams || opts.ParamsJSON != "" {
-		t.Fatalf("params = %q (update=%t), want the save to write none", opts.ParamsJSON, opts.UpdateParams)
+	if setup.defaultEffort != "" || setup.effortAnswered {
+		t.Fatalf("answer = %q answered=%t, want nothing recorded", setup.defaultEffort, setup.effortAnswered)
 	}
 }
 
 func TestPromptMainLLMSetupKeepsOtherParamsWhenSettingEffort(t *testing.T) {
 	useSetupTestCatalog(t)
 	selector := &fakeSelector{
-		selects:  []string{"Anthropic", "claude-sonnet-4-6", "Low"},
+		selects:  []string{"Anthropic", "claude-sonnet-4-6", "low"},
 		inputs:   []string{"sk-test", "https://api.anthropic.com", ""},
 		confirms: []bool{true}, // the row exists, so the save asks before replacing it
 	}
@@ -30006,9 +30007,10 @@ func TestOnboardPickModelListsTheProvidersModels(t *testing.T) {
 		},
 		out: &out,
 		selector: &wizardSelector{
-			// The picker's second id, the level page and the authorization page —
-			// the same pages /connect asks, in the order onboarding asks them.
-			selects: []string{"OpenAI", "gpt-5.5-mini", reasoningEffortUnset, subagentsNo},
+			// The picker's second id and the authorization page — the pages
+			// onboarding asks. This model is in no catalog and names no level,
+			// so the level page is skipped (owner 2026-12-03).
+			selects: []string{"OpenAI", "gpt-5.5-mini", subagentsNo},
 			inputs:  []string{"sk-onboard", "https://api.openai.com/v1"},
 		},
 	}
@@ -30067,7 +30069,7 @@ func TestOnboardConfiguresLLMWhenMissing(t *testing.T) {
 				"gpt-5.5",
 				// The model's default thinking level (plan 311): the page names
 				// the levels the way every picker does.
-				"High",
+				"high",
 				// The subagent authorization page (283): onboarding asks it
 				// like /connect does, and the answer reaches the row.
 				subagentsYes,
@@ -30166,7 +30168,7 @@ func TestSelectLLMProviderUsesSelectorLabels(t *testing.T) {
 	choice, ok, err := PromptMainLLMSetup(PromptConfig{
 		Selector: &wizardSelector{
 			// provider, model, the default level, then the authorization (283)
-			selects: []string{"Anthropic", "claude-sonnet-4-6", "High", subagentsNo},
+			selects: []string{"Anthropic", "claude-sonnet-4-6", "high", subagentsNo},
 			inputs:  []string{"sk-test", "https://api.anthropic.com", ""},
 			confirms: []bool{
 				true,
@@ -30221,7 +30223,7 @@ func TestOnboardEscGoesBackAPage(t *testing.T) {
 	// drives: the model and its effort are asked again, and they open on what
 	// was chosen before.
 	selector := &backtrackSelector{fakeSelector: fakeSelector{
-		selects: []string{"OpenAI", "gpt-5.5", "High", "Low", subagentsNo},
+		selects: []string{"OpenAI", "gpt-5.5", "high", "low", subagentsNo},
 		inputs:  []string{"sk-live-secret"},
 	}, backAt: map[string]int{"Subagents": 1}}
 	w := &Wizard{rt: process.Context{Home: home, ConfigPath: cfgPath}, out: io.Discard, selector: selector}
@@ -30233,7 +30235,7 @@ func TestOnboardEscGoesBackAPage(t *testing.T) {
 	}
 	// Esc on the authorization lands on the level before it, and the page opens
 	// on the level answered there before.
-	if got := selector.selectDefaults[3]; got != "High" {
+	if got := selector.selectDefaults[3]; got != "high" {
 		t.Fatalf("effort default on the way back = %q, want the level chosen before", got)
 	}
 	loaded := composedConfigForTest(t, home)

@@ -4557,17 +4557,17 @@ func (r *Renderer) composerFooterSidesLocked() (string, string) {
 		formatComposerTokenStats(r.composerTokens.get(""))
 }
 
-// effortFooterLabel is the footer's thinking-level segment: the one label
-// table's name lowercased — none reads off, xhigh reads xhigh — because the
-// footer is an all-lowercase status line (owner 2026-11-18); /model and the
-// web chip keep the display names the label table gives. Nothing at all when
-// the row pins no level. The segment disappears rather than saying "Default":
-// a conversation that pins nothing has nothing to report.
+// effortFooterLabel is the footer's thinking-level segment: the level's wire
+// value, which the one label table already answers in lower case — none reads
+// none, xhigh reads xhigh — so the segment says exactly what the request sends.
+// Nothing at all when the conversation pins no level: a conversation that pins
+// nothing has nothing to report, and the word a sentence would use for it
+// ("default") never stands in for a level the user did not choose.
 func effortFooterLabel(level string) string {
 	if strings.TrimSpace(level) == "" {
 		return ""
 	}
-	return strings.ToLower(turn.EffortEnglishLabel(level))
+	return turn.EffortEnglishLabel(level)
 }
 
 // peerTreeFooterSegment is the footer's ⇄ count: how many other agents are

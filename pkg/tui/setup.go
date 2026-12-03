@@ -566,8 +566,14 @@ func (s *llmSetup) run() (process.Options, bool, error) {
 				continue
 			case setupReviewEndpointChanged:
 				// A different endpoint is a different model row, so the level
-				// and the authorization below it are answered again.
-				s.page, s.back = setupPageEffort, true
+				// and the authorization below it are answered again. A model
+				// without levels has no level page to go back to, and goes on
+				// from where it would have been.
+				if pages := s.flowPages(); slices.Contains(pages, setupPageEffort) {
+					s.page, s.back = setupPageEffort, true
+				} else {
+					s.page, s.back = pageAfterEffort(pages), true
+				}
 				continue
 			case setupReviewProvisionFailed:
 				// The sign-in's write failed: back to the list of models, with
@@ -599,10 +605,9 @@ func (s *llmSetup) run() (process.Options, bool, error) {
 // the long one — the address, the protocol, the key, the model, and only when
 // nothing knows the model's levels, the levels — while a subscription's model
 // list is one page on the way to the same pages every other way in passes. All
-// three end on the model's default thinking level and the subagent
-// authorization before the review, so nothing is written before the user has
-// seen what will be (plan 311): the effort page is the model's default, not an
-// override of an existing conversation.
+// three walk the model's default thinking level — when the model has one to
+// pick — and the subagent authorization before the review, so nothing is
+// written before the user has seen what will be (plan 311).
 func (s *llmSetup) flowPages() []int {
 	switch {
 	case s.choice.Custom:
@@ -610,7 +615,10 @@ func (s *llmSetup) flowPages() []int {
 		if s.asksThinkingLevels() {
 			pages = append(pages, setupPageThinking)
 		}
-		return append(pages, setupPageEffort, setupPageConnection, setupPageSubagents, setupPageReview)
+		if s.offersEffortPage() {
+			pages = append(pages, setupPageEffort)
+		}
+		return append(pages, setupPageConnection, setupPageSubagents, setupPageReview)
 	case s.choice.Subscription != "":
 		// A sign-in this machine stores — whatever its state, dead included,
 		// because a dead login is exactly the one to sign out of — gets the
@@ -618,12 +626,54 @@ func (s *llmSetup) flowPages() []int {
 		// signed in, and the way out. A machine with no login signs in first,
 		// so that page is the one the flow keeps.
 		if s.subscriptionHasLogin() {
-			return []int{setupPageProvider, setupPageAccount, setupPageOffers, setupPageEffort, setupPageSubagents, setupPageReview}
+			return s.withEffortPage(setupPageProvider, setupPageAccount, setupPageOffers)
 		}
-		return []int{setupPageProvider, setupPageCredentials, setupPageOffers, setupPageEffort, setupPageSubagents, setupPageReview}
+		return s.withEffortPage(setupPageProvider, setupPageCredentials, setupPageOffers)
 	default:
-		return []int{setupPageProvider, setupPageCredentials, setupPageModel, setupPageEffort, setupPageSubagents, setupPageReview}
+		return s.withEffortPage(setupPageProvider, setupPageCredentials, setupPageModel)
 	}
+}
+
+// withEffortPage ends a flow the way every way in ends: the model's default
+// thinking level when the model has one to pick, then the subagent
+// authorization, then the review.
+func (s *llmSetup) withEffortPage(pages ...int) []int {
+	if s.offersEffortPage() {
+		pages = append(pages, setupPageEffort)
+	}
+	return append(pages, setupPageSubagents, setupPageReview)
+}
+
+// offersEffortPage reports whether the model in force has a level to pick: the
+// page with nothing to list would be an empty list (owner 2026-12-03: 无档位时
+// 不显示该字段，不算必选). It opens the state DB once a model is named — on the
+// provider page there is nothing to look up, and the stored row would not be
+// this flow's — which flowPages pays twice a move; that is a local SQLite read.
+func (s *llmSetup) offersEffortPage() bool {
+	target := s.effortTargetFor()
+	if target.Model == "" {
+		return false
+	}
+	row, found, err := s.storedRow()
+	if err != nil {
+		// The row cannot be read: the page's own read will report the error, so
+		// the flow keeps the page rather than silently dropping a question.
+		return true
+	}
+	return !s.effortLevelsFor(target, row, found).empty()
+}
+
+// pageAfterEffort is the first page after the level page in the flow — the
+// connection test for a custom model, the subagent page for every other way
+// in — for a model whose level page is skipped. All four flowPages branches
+// carry Subagents; Custom carries Connection too.
+func pageAfterEffort(pages []int) int {
+	for _, page := range pages {
+		if page == setupPageConnection || page == setupPageSubagents {
+			return page
+		}
+	}
+	return pages[len(pages)-1]
 }
 
 // subscriptionSettled reports whether the chosen subscription's cached probe
@@ -688,9 +738,11 @@ func (s *llmSetup) step(pages []int, dir int) int {
 // review confirmed; a subscription's row is written by its own Provision just
 // before that, and this carries the same model to it (plan 311).
 func (s *llmSetup) options() process.Options {
-	// The page always answered: a nil pointer would mean "leave whatever the
-	// row has", and the review's confirmation is exactly the opposite.
-	effort := s.defaultEffort
+	// The page answered for the model it now names, or was skipped for a model
+	// with no level to pick — either way the row's old value is replaced, by ""
+	// in the skipped case. Reading s.defaultEffort here would carry the answer
+	// given for a model the person stepped back from.
+	effort := s.answeredEffort()
 	if s.choice.Subscription != "" {
 		offer, _ := s.selectedOffer()
 		return process.Options{
@@ -754,6 +806,11 @@ func (s *llmSetup) setChoice(choice providerChoice) {
 	if choice.Group == s.choice.Group && choice.Label == s.choice.Label {
 		return
 	}
+	// The handle belongs to the setup, not to the choice: reopening it lazily
+	// when the next page reads a row is one local SQLite open, while keeping it
+	// across the reset would leak the old one on every provider the person
+	// tries before settling.
+	s.closeState()
 	*s = llmSetup{cfg: s.cfg, page: s.page, choice: choice, selectedOfferIdx: -1}
 	s.baseURL = firstNonEmpty(managedProviderCurrentBaseURL(s.cfg, choice), choice.DefaultBaseURL)
 	if choice.SupportsAPIPath && strings.TrimSpace(choice.Provider) == strings.TrimSpace(s.cfg.Defaults.Provider) {
@@ -1167,25 +1224,16 @@ func (s *llmSetup) modelDataFact() string {
 }
 
 // customThinkingLevels are the levels a person may tick for a model no source
-// documents, in the one order every picker draws them (turn's effort order). The
-// web form offers the same six, so a level picked here is one that form shows
-// too, under the same name.
-var customThinkingLevels = []struct {
-	Level, English, Chinese string
-}{
-	{"minimal", "Minimal", "极低"},
-	{"low", "Low", "低"},
-	{"medium", "Medium", "中"},
-	{"high", "High", "高"},
-	{"xhigh", "xHigh", "最高"},
-	{"max", "Max", "极致"},
-}
+// documents, in the one order every picker draws them (turn's effort order).
+// Each row is the wire id itself — the value the request carries (owner
+// 2026-12-02) — so the web form's boxes read the same.
+var customThinkingLevels = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 
 // customThinkingOff is the capability page's seventh item: whether the model can
 // turn thinking off at all. It is a capability the row keeps in its own column,
 // never a level, so it is ticked independently of the six above and never
 // travels in the level list (plan 311).
-var customThinkingOff = struct{ Level, English, Chinese string }{"none", "Off", "关闭思考"}
+const customThinkingOff = "none"
 
 // asksThinkingLevels reports whether nothing documents this custom model's
 // thinking levels. That is the only case the form asks for them: a model the
@@ -1228,12 +1276,12 @@ func (s *llmSetup) customThinkingLevels() (bool, error) {
 	items := make([]SelectItem, 0, len(customThinkingLevels)+1)
 	checked := make([]int, 0, len(s.efforts)+1)
 	for _, level := range customThinkingLevels {
-		items = append(items, SelectItem{Label: level.Level + " " + level.Chinese, Description: level.English})
-		if slices.Contains(s.efforts, level.Level) {
+		items = append(items, SelectItem{Label: level})
+		if slices.Contains(s.efforts, level) {
 			checked = append(checked, len(items)-1)
 		}
 	}
-	items = append(items, SelectItem{Label: customThinkingOff.Level + " " + customThinkingOff.Chinese, Description: customThinkingOff.English})
+	items = append(items, SelectItem{Label: customThinkingOff})
 	if s.offDeclared {
 		checked = append(checked, len(items)-1)
 	}
@@ -1246,7 +1294,7 @@ func (s *llmSetup) customThinkingLevels() (bool, error) {
 	for _, idx := range idxs {
 		switch {
 		case idx >= 0 && idx < len(customThinkingLevels):
-			efforts = append(efforts, customThinkingLevels[idx].Level)
+			efforts = append(efforts, customThinkingLevels[idx])
 		case idx == len(customThinkingLevels):
 			off = true
 		}
@@ -1336,7 +1384,7 @@ func (s *llmSetup) probeParams() (*string, error) {
 	if err != nil {
 		return nil, err
 	}
-	params := string(appcfg.WithReasoningEffort(base, s.defaultEffort))
+	params := string(appcfg.WithReasoningEffort(base, s.answeredEffort()))
 	if params == "" {
 		return nil, nil
 	}
@@ -2418,16 +2466,22 @@ func (s *llmSetup) effortTargetFor() effortTarget {
 
 // effortLevels is one model's thinking levels as the default-effort page offers
 // them: the discrete levels a request can carry, and whether a mode that turns
-// thinking off belongs at their head. The two are different things — "Off" is
-// the capability, "Provider default" is saying nothing — so neither stands in
-// for the other.
+// thinking off belongs at their head. The two are different things — turning
+// thinking off is a capability the row declares — so neither stands in for the
+// other.
 type effortLevels struct {
 	Levels []string
 	Off    bool
 }
 
-// empty reports whether the model offers nothing but the provider's own default.
+// empty reports whether the model has no level the page could list.
 func (e effortLevels) empty() bool { return len(e.Levels) == 0 && !e.Off }
+
+// preselect is where the page opens when nothing names a level: the one rule
+// every surface shares (turn.PreselectedEffort).
+func (e effortLevels) preselect() string {
+	return turn.PreselectedEffort("", e.Levels, e.Off)
+}
 
 // allows reports whether a saved answer is still one this model offers; "" is
 // always offered, because it is the provider's own default rather than a level.
@@ -2553,12 +2607,14 @@ func splitEffortOff(efforts []string) ([]string, bool) {
 }
 
 // effortPageChoices is the page's list: the off switch first (it is the extreme
-// of the same scale), the levels in the one picker order, and the provider's own
-// default last. values maps what the page shows to the wire id it saves, so
-// nothing is ever parsed back out of a label.
+// of the same scale), then the levels in the one picker order. values maps a
+// label to the wire id it saves, so nothing is ever parsed back out of a label —
+// and there is no entry for "the provider decides" any more (owner 2026-12-03:
+// 删掉 default/默认 这个档位选项), which is why the list is empty only for a model
+// with nothing to pick, and that model never reaches this page.
 func effortPageChoices(offered effortLevels) ([]string, map[string]string) {
-	labels := make([]string, 0, len(offered.Levels)+2)
-	values := make(map[string]string, len(offered.Levels)+2)
+	labels := make([]string, 0, len(offered.Levels)+1)
+	values := make(map[string]string, len(offered.Levels)+1)
 	if offered.Off {
 		label := turn.EffortEnglishLabel("none")
 		labels = append(labels, label)
@@ -2569,17 +2625,13 @@ func effortPageChoices(offered effortLevels) ([]string, map[string]string) {
 		labels = append(labels, label)
 		values[label] = level
 	}
-	labels = append(labels, reasoningEffortUnset)
-	values[reasoningEffortUnset] = ""
 	return labels, values
 }
 
-// effortPageLabel names one wire id the way the page lists it.
+// effortPageLabel names one wire id the way the page lists it. "" reads as the
+// word a sentence needs for a row that configures no level ("default"), which is
+// the review line's and the note's use — no picker offers it as a row.
 func effortPageLabel(effort string) string {
-	effort = strings.ToLower(strings.TrimSpace(effort))
-	if effort == "" {
-		return reasoningEffortUnset
-	}
 	return turn.EffortEnglishLabel(effort)
 }
 
@@ -2588,10 +2640,14 @@ func effortPageLabel(effort string) string {
 // flow's answer for the same model, then the row's own value (a params effort
 // outranks the row's default, because that is the one a request carries), then —
 // for a model this sign-in just listed — the listing's own default, and finally
-// the provider's own default, which is what a fresh row starts on.
+// the level nearest to medium, which is where every surface's picker opens
+// (owner 2026-12-03: 默认选中默认值即可).
+//
+// The flow's own answer is read through answeredEffort: an answer given for a
+// model the person has since stepped back from does not preselect the next one.
 func (s *llmSetup) effortDefault(t effortTarget, row state.LLMModel, found bool, offered effortLevels) (string, string) {
-	if s.effortAnswered && s.effortIdentity == t.key() && offered.allows(s.defaultEffort) {
-		return effortPageLabel(s.defaultEffort), ""
+	if answered := s.answeredEffort(); answered != "" && offered.allows(answered) {
+		return effortPageLabel(answered), ""
 	}
 	if found {
 		for _, stored := range []string{reasoningEffortFromParamsJSON(row.ParamsJSON), row.CapDefaultEffort} {
@@ -2602,22 +2658,36 @@ func (s *llmSetup) effortDefault(t effortTarget, row state.LLMModel, found bool,
 			if offered.allows(stored) {
 				return effortPageLabel(stored), ""
 			}
-			return reasoningEffortUnset, effortPageLabel(stored) + " is no longer available for this model; the provider's own default applies."
+			return effortPageLabel(offered.preselect()), effortPageLabel(stored) + " is no longer available for this model."
 		}
-		return reasoningEffortUnset, ""
 	}
 	if t.Offer.Subscription != "" {
 		if effort := strings.ToLower(strings.TrimSpace(t.Offer.DefaultEffort)); effort != "" && offered.allows(effort) {
 			return effortPageLabel(effort), ""
 		}
 	}
-	return reasoningEffortUnset, ""
+	return effortPageLabel(offered.preselect()), ""
 }
 
-// promptDefaultEffort is the page every group passes: the thinking level this
-// model runs at when a request names none (plan 311). It is answered for one
-// model and endpoint, so stepping back to it shows this flow's answer and a
-// different model starts over. Esc leaves without answering anything.
+// answeredEffort is the level this flow chose for the model it now names, ""
+// when the page was never answered or was skipped for a model without levels:
+// the review, the probe and the save read this, never s.defaultEffort, which may
+// belong to a model the person stepped back from (owner 2026-12-03: 无档位时不
+// 显示该字段，不算必选 — and nothing is saved for a model that cannot take it).
+func (s *llmSetup) answeredEffort() string {
+	if s.effortAnswered && s.effortIdentity == s.effortTargetFor().key() {
+		return s.defaultEffort
+	}
+	return ""
+}
+
+// promptDefaultEffort is the page every group with a level to pick passes: the
+// thinking level this model runs at when a request names none (plan 311). It is
+// answered for one model and endpoint, so stepping back to it shows this flow's
+// answer and a different model starts over. Esc leaves without answering
+// anything, which is the step back a page — the flow never moves forward
+// without an answer, and a model with nothing to pick never reaches the page at
+// all (flowPages).
 func (s *llmSetup) promptDefaultEffort() (bool, error) {
 	target := s.effortTargetFor()
 	row, found, err := s.storedRow()
@@ -2628,9 +2698,6 @@ func (s *llmSetup) promptDefaultEffort() (bool, error) {
 	labels, values := effortPageChoices(offered)
 	defaultLabel, note := s.effortDefault(target, row, found, offered)
 	title := "Default reasoning effort\nChoose the default for " + target.Provider + "/" + target.Model + "."
-	if offered.empty() {
-		title += "\nNo discrete reasoning levels are available for this model."
-	}
 	if note != "" {
 		title += "\n" + note
 	}
@@ -2871,7 +2938,7 @@ func (s *llmSetup) pickSubagents() (bool, error) {
 // capabilities and the default are two different answers, so they get two lines
 // (plan 311).
 func (s *llmSetup) reviewFacts() []turn.StatusFact {
-	effort := turn.StatusFact{Label: "Default reasoning effort", Value: effortPageLabel(s.defaultEffort)}
+	effort := turn.StatusFact{Label: "Default reasoning effort", Value: effortPageLabel(s.answeredEffort())}
 	if s.choice.Custom {
 		return []turn.StatusFact{
 			{Label: "Provider", Value: appcfg.CustomProvider},
@@ -3052,10 +3119,6 @@ func promptModel(selector SetupSelector, options []modelOption, defaultValue str
 		}
 	}
 }
-
-// reasoningEffortUnset is the page's "the provider decides" answer: it saves the
-// empty default, which is a different answer from turning thinking off.
-const reasoningEffortUnset = "Provider default"
 
 // reasoningEffortFromParamsJSON is the effort a row's own params pin, the one a
 // request carries before the row's default is filled in.

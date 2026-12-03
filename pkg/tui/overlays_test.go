@@ -4758,9 +4758,8 @@ func TestExitPlanEffortPickerOpensOnTheRowsDefault(t *testing.T) {
 }
 
 // The second screen asks its question naming the model, keeps air between the
-// question and the levels, lists them in the one order every picker draws, marks
-// the row's configured level with the gear tight against the name, and confirms
-// with the level the cursor is on.
+// question and the levels, lists them in the one order every picker draws, shows
+// each as the wire value alone, and confirms with the level the cursor is on.
 func TestExitPlanEffortPickerConfirmsWithThePickedLevel(t *testing.T) {
 	req := effortPlanReviewRequest(t)
 	overlay := openEffortScreen(t, req, pickReview)
@@ -4768,9 +4767,9 @@ func TestExitPlanEffortPickerConfirmsWithThePickedLevel(t *testing.T) {
 	joined := strings.Join(lines, "\n")
 	for _, want := range []string{
 		"Which reasoning effort should deepseek/deepseek-v4-flash use? (Esc to go back)",
-		"❯ Low ⚙",
-		"  Off",
-		"  xHigh",
+		"❯ low",
+		"  none",
+		"  xhigh",
 		"esc to go back enter to confirm",
 	} {
 		if !strings.Contains(joined, want) {
@@ -4785,11 +4784,11 @@ func TestExitPlanEffortPickerConfirmsWithThePickedLevel(t *testing.T) {
 	if lines[question+1] != "" {
 		t.Fatalf("no blank line under the question:\n%s", joined)
 	}
-	if strings.TrimSpace(lines[question+2]) != "Off" {
+	if strings.TrimSpace(lines[question+2]) != "none" {
 		t.Fatalf("first level = %q, want the list in the one fixed order", lines[question+2])
 	}
-	if strings.TrimSpace(lines[question+3]) != "❯ Low ⚙" {
-		t.Fatalf("cursor row = %q, want the configured level, gear tight against the name", lines[question+3])
+	if strings.TrimSpace(lines[question+3]) != "❯ low" {
+		t.Fatalf("cursor row = %q, want the configured level, named by its wire value", lines[question+3])
 	}
 
 	// One step down picks the next level up.
@@ -4809,11 +4808,12 @@ func TestExitPlanEffortPickerConfirmsWithThePickedLevel(t *testing.T) {
 	}
 }
 
-// A row that configures no level offers the bare 「Default」 entry first, and
-// taking it submits the empty level: the engine then leaves the row's own
-// configuration in charge.
-func TestExitPlanEffortPickerOffersDefaultForARowWithoutOne(t *testing.T) {
+// A row that configures no level opens on the level nearest to medium — the one
+// rule every surface shares (owner 2026-12-03: 默认选中默认值即可). There is no bare
+// 「Default」 entry to take, and nothing marks the row's own level.
+func TestExitPlanEffortPickerOpensOnTheNearestToMediumForARowWithoutOne(t *testing.T) {
 	req := effortPlanReviewRequest(t)
+	req.PlanReviewModels[2].Efforts = []string{"low", "high"}
 	overlay := newApprovalOverlay(context.Background(), io.Discard, nil, req, nil)
 	overlay.enterPlanPickerMode(pickReview)
 	overlay.handlePlanReviewKey(parsedKey{kind: rawKeyDown}) // onto llm_row3: levels, no configured one
@@ -4821,16 +4821,23 @@ func TestExitPlanEffortPickerOffersDefaultForARowWithoutOne(t *testing.T) {
 		t.Fatal("a row with levels must open the second screen")
 	}
 	lines := effortScreenLines(t, overlay, 120)
+	joined := strings.Join(lines, "\n")
 	question := indexOfLine(lines, "Which reasoning effort should anthropic/claude-opus-4-1 use? (Esc to go back)")
 	if question < 0 {
-		t.Fatalf("question row missing:\n%s", strings.Join(lines, "\n"))
+		t.Fatalf("question row missing:\n%s", joined)
 	}
-	if strings.TrimSpace(lines[question+2]) != "❯ Default" {
-		t.Fatalf("first level = %q, want the bare Default entry", lines[question+2])
+	if got := strings.TrimSpace(lines[question+3]); got != "❯ high" {
+		t.Fatalf("cursor row = %q, want the level nearest to medium", got)
+	}
+	if strings.Contains(strings.ToLower(joined), "default") {
+		t.Fatalf("the screen still offers a default entry:\n%s", joined)
+	}
+	if strings.Contains(joined, "⚙") {
+		t.Fatalf("the screen still marks the row's own level:\n%s", joined)
 	}
 	decision, done := overlay.handlePlanEffortKey(parsedKey{kind: rawKeyEnter})
-	if !done || decision.Effort != "" {
-		t.Fatalf("decision=%#v, want the empty level the Default entry sends", decision)
+	if !done || decision.Effort != "high" {
+		t.Fatalf("decision=%#v, want the level the cursor opened on", decision)
 	}
 	if decision.RequestPlanReview == nil || decision.RequestPlanReview.ID != "llm_row3" {
 		t.Fatalf("decision=%#v, want the review of the row the second screen is about", decision)
@@ -5059,7 +5066,7 @@ func TestExitPlanEffortPickerLeavesAirBelowTheQuestion(t *testing.T) {
 		if lines[at+2] == "" {
 			t.Fatalf("%s: a second blank line under the question is one too many:\n%s", tc.name, strings.Join(lines, "\n"))
 		}
-		if !strings.HasPrefix(strings.TrimSpace(lines[at+2]), "❯ ") && !strings.HasPrefix(strings.TrimSpace(lines[at+2]), "Off") &&
+		if !strings.HasPrefix(strings.TrimSpace(lines[at+2]), "❯ ") && !strings.HasPrefix(strings.TrimSpace(lines[at+2]), "none") &&
 			strings.Contains(lines[at+2], "reasoning effort") {
 			t.Fatalf("%s: the row under the air = %q, want a level", tc.name, lines[at+2])
 		}

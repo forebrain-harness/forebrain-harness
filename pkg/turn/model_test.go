@@ -664,10 +664,10 @@ func TestChooseModelUsesTheModelsOwnEffortLevels(t *testing.T) {
 		for _, item := range res.Picker.Items {
 			labels = append(labels, item.Label)
 		}
-		// This conversation pins no level, so the bare 「Default」 entry leads
-		// the list, exactly as the web's effort chip draws it; the model's own
-		// levels follow, in the one fixed order.
-		require.Equal(t, append([]string{""}, tc.want...), labels, tc.model)
+		// This conversation pins no level, so the list is the model's own levels
+		// alone, in the one fixed order — no bare 「Default」 entry leads it any more
+		// (owner 2026-12-03).
+		require.Equal(t, tc.want, labels, tc.model)
 	}
 
 	// A level this model does not offer is refused rather than written.
@@ -776,7 +776,7 @@ func TestChooseReasoningEffortKeepsTheTwinRowItPicked(t *testing.T) {
 
 	res = Choose(f.ctx, SlashChoice{Command: "model-effort", Value: high})
 	require.True(t, res.Handled)
-	require.Equal(t, "Reasoning effort set to High.", res.Reply, "the reply names the level by its English display label")
+	require.Equal(t, "Reasoning effort set to high.", res.Reply, "the reply names the level by the wire value it sends")
 	require.Len(t, f.handler.chosen, 2, "calls = %v", f.calls())
 	require.Equal(t, second.Value, f.handler.chosen[1].ID, "the effort moved the conversation to the first twin")
 	require.NotEqual(t, items[0].Value, f.handler.chosen[1].ID)
@@ -834,7 +834,7 @@ func TestChooseReasoningEffortDoesNotWriteTheConfigFile(t *testing.T) {
 	value := encodeEffortChoice(f.choiceID(t, "openai", m.APIModel), f.choiceLabel(t, "openai", m.APIModel), "high", false)
 	res := Choose(f.ctx, SlashChoice{Command: "model-effort", Value: value})
 	require.True(t, res.Handled)
-	require.Equal(t, "Reasoning effort set to High.", res.Reply, "the reply names the level by its English display label")
+	require.Equal(t, "Reasoning effort set to high.", res.Reply, "the reply names the level by the wire value it sends")
 	require.NotEqual(t, -1, slices.Index(f.calls(), "select-effort(s1,high)"), "explicit effort pointer not passed: %v", f.calls())
 	after, err := os.ReadFile(f.cfgPath)
 	require.NoError(t, err)
@@ -1100,14 +1100,14 @@ func TestModelEffortPickerMatchesTheWebChipOrder(t *testing.T) {
 		labels = append(labels, item.Label)
 		values = append(values, item.ValueLabel)
 	}
-	// This conversation is pinned to "low" and the row configures no level, so
-	// the bare Default entry leads; the catalog's levels follow in EFFORT_LEVELS
-	// order — the row's list, which names "none" and drops "minimal", is not
-	// what the vendor says this model offers.
-	require.Equal(t, []string{"", "minimal", "low", "medium", "high"}, labels,
+	// This conversation is pinned to "low", so no bare entry leads any more: the
+	// catalog's levels alone, in EFFORT_LEVELS order — the row's list, which
+	// names "none" and drops "minimal", is not what the vendor says this model
+	// offers. The label is the wire value itself (owner 2026-12-02).
+	require.Equal(t, []string{"minimal", "low", "medium", "high"}, labels,
 		"the levels are the catalog's, in EFFORT_LEVELS order")
-	require.Equal(t, []string{"Default", "Minimal", "Low", "Medium", "High"}, values,
-		"each level carries the English name the TUI shows")
+	require.Equal(t, []string{"minimal", "low", "medium", "high"}, values,
+		"each row shows the wire value the request carries")
 
 	// The approval gate's second screen sorts through the same helper, so the
 	// two pickers cannot drift apart.
@@ -1134,60 +1134,65 @@ func TestModelEffortPickerOrdersTheRowsOwnLevelsWhenTheCatalogHasNone(t *testing
 	for _, item := range effortPickerItems(t, f, "openai", model) {
 		labels = append(labels, item.Label)
 	}
-	require.Equal(t, []string{"", "none", "low", "medium", "high"}, labels,
+	require.Equal(t, []string{"none", "low", "medium", "high"}, labels,
 		"a row the catalog does not describe still offers its own levels, in EFFORT_LEVELS order")
 }
 
-// The bare 「Default」 entry appears only when the empty level is a real choice:
-// the conversation pins no level, or the row configures none. When both have a
-// value, offering it would be a second copy of the one the row configures.
-func TestModelEffortPickerOffersDefaultOnlyWhenTheTruthIsToShow(t *testing.T) {
-	m := reasoningCapableModel(t)
-
-	// Nothing pinned: Default leads the list.
-	unpinned := modelEffortFixture(t, "", "")
-	require.Equal(t, "", effortPickerItems(t, unpinned, "openai", m.APIModel)[0].Label,
-		"an unpinned conversation starts on Default")
-
-	// A pinned level with a row that configures none: still Default first.
-	rowWithoutConfig := modelEffortFixture(t, "", "medium")
-	require.Equal(t, "", effortPickerItems(t, rowWithoutConfig, "openai", m.APIModel)[0].Label,
-		"a row that configures no level still offers the empty one")
-
-	// Both have a value: no Default entry at all.
-	bothSet := modelEffortFixture(t, "high", "medium")
-	for _, item := range effortPickerItems(t, bothSet, "openai", m.APIModel) {
-		require.NotEqual(t, "", item.Label,
-			"a pinned level with a configured row offers no Default entry")
+// The bare 「Default」 entry is gone from every picker (owner 2026-12-03: 删掉
+// default/默认 这个档位选项), so a level page always has a row under the cursor: a
+// conversation that pins no level opens on the row's own default when the model
+// offers it. The old gear that marked that level is gone too — the choice is
+// presented as the user's, not as a setting to be explained.
+func TestModelEffortPickerOpensOnTheRowsDefaultForALegacyEmptyPin(t *testing.T) {
+	const model = "gpt-effort-row-default"
+	entry := appcfg.AgentLLMProviderConfig{
+		Provider: "openai", Model: model,
+		APIKey: "${FOREBRAIN_TURN_MODEL_TEST_KEY}", BaseURL: "http://c.test/v1",
+		Params: appcfg.WithReasoningEffort(nil, "high"),
 	}
-}
-
-// 「the level the row configures」 and 「the level this conversation uses」 are two
-// different facts: the gear marks the first, Current marks the second. Merging
-// them is what made the old picker look as though the setting had not taken.
-func TestModelEffortPickerMarksFromSettingApartFromCurrent(t *testing.T) {
-	m := reasoningCapableModel(t)
-	f := modelEffortFixture(t, "high", "medium")
-	installRowEfforts(t, f.choiceID(t, "openai", m.APIModel), "openai/"+m.APIModel,
+	f := newModelSelectionFixtureWith(t, modelSelectionDocDefaultRow,
+		ModelSelectionState{Provider: "openai", Model: model, Set: true},
+		turnModelRows(entry)...)
+	installRowEfforts(t, f.choiceID(t, "openai", model), "openai/"+model,
 		[]string{"low", "medium", "high"})
 
-	var fromSetting, current []string
-	for _, item := range effortPickerItems(t, f, "openai", m.APIModel) {
-		if item.FromSetting {
-			fromSetting = append(fromSetting, item.Label)
-		}
-		if item.Current {
-			current = append(current, item.Label)
-		}
-	}
-	require.Equal(t, []string{"high"}, fromSetting, "the gear marks the level the row is configured with")
-	require.Equal(t, []string{"medium"}, current, "Current marks the level the conversation is pinned to")
+	items := effortPickerItems(t, f, "openai", model)
+	require.Len(t, items, 3)
+	require.True(t, items[2].Current, "an empty pin opens on the level the row configures")
+	require.Equal(t, "high", items[2].Label)
+
+	payload, err := json.Marshal(Picker{Command: "model-effort", Items: items})
+	require.NoError(t, err)
+	require.NotContains(t, string(payload), "setting",
+		"the settings marker is not part of the picker's shape any more")
+}
+
+// With nothing configured and nothing pinned, the picker opens on the level
+// nearest to medium — the one rule every surface shares.
+func TestModelEffortPickerOpensOnTheNearestToMediumWhenTheRowHasNoDefault(t *testing.T) {
+	const model = "gpt-effort-near-medium"
+	f := newModelSelectionFixtureWith(t, modelSelectionDocDefaultRow,
+		ModelSelectionState{Provider: "openai", Model: model, Set: true},
+		turnModelRows(appcfg.AgentLLMProviderConfig{
+			Provider: "openai", Model: model,
+			APIKey: "${FOREBRAIN_TURN_MODEL_TEST_KEY}", BaseURL: "http://c.test/v1",
+		})...)
+	installRowEfforts(t, f.choiceID(t, "openai", model), "openai/"+model,
+		[]string{"low", "high"})
+
+	items := effortPickerItems(t, f, "openai", model)
+	require.Len(t, items, 2)
+	require.True(t, items[1].Current, "the next level above medium is the nearest")
+	require.Equal(t, "high", items[1].Label)
 }
 
 // The English label table is a cross-surface contract: the TUI's lists and the
 // web's English UI must name the levels the same way. The web is the source, not
 // a copy of it: the values are read out of its own locale file, so a wording
 // changed there fails here instead of drifting silently (plan 318 F8).
+// The en table becomes the wire values themselves once plan 436 lands it in
+// frontend/src/locales/index.ts; until then this test is expected red (the
+// table still carries the display names Off/xHigh/Default).
 func TestEffortEnglishLabelMatchesTheWebEnTable(t *testing.T) {
 	keys := map[string]string{
 		"":        "chat.effortDefault",
@@ -1211,7 +1216,36 @@ func TestEffortEnglishLabelMatchesTheWebEnTable(t *testing.T) {
 		require.NotEmpty(t, zh[key], "frontend/src/locales/index.ts zh is missing %q", key)
 	}
 	require.Equal(t, "ultra", EffortEnglishLabel("ultra"), "a level this build does not rank keeps its own id")
-	require.Equal(t, "High", EffortEnglishLabel(" HIGH "), "the id is matched case- and space-insensitively")
+	require.Equal(t, "high", EffortEnglishLabel(" HIGH "), "the id is matched case- and space-insensitively")
+}
+
+// The one preselection rule every surface shares (owner 2026-12-03: 「默认选中
+// 默认值即可」): the row's configured level when the model offers it, else the
+// nearest to medium, else off, else nothing to pick.
+func TestPreselectedEffort(t *testing.T) {
+	cases := []struct {
+		name       string
+		configured string
+		levels     []string
+		off        bool
+		want       string
+	}{
+		{"the rows own level wins", "high", []string{"low", "medium", "high"}, false, "high"},
+		{"medium is the middle", "", []string{"low", "medium", "high"}, false, "medium"},
+		{"the next higher wins", "", []string{"low", "high"}, false, "high"},
+		{"a scale above medium keeps its lowest", "", []string{"xhigh", "max"}, false, "xhigh"},
+		{"a scale below medium keeps its highest", "", []string{"minimal", "low"}, false, "low"},
+		{"off alone is a level to open on", "", nil, true, "none"},
+		{"nothing to pick", "", nil, false, ""},
+		{"off is offered when the model can switch thinking off", "none", []string{"low"}, true, "none"},
+		{"off does not outbid a level", "", []string{"none", "low", "high"}, true, "high"},
+		{"the configured level is folded to lower case", "HIGH", []string{"low", "high"}, false, "high"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, PreselectedEffort(tc.configured, tc.levels, tc.off))
+		})
+	}
 }
 
 // The pickers share one order as well as one wording: the web chip's
@@ -1317,7 +1351,8 @@ func TestEffortChoiceRoundTripsTheEmptyDefault(t *testing.T) {
 	require.False(t, modelChanged)
 }
 
-// Taking the bare Default entry is a real choice: it pins the empty level (the
+// Taking the empty level is a real choice on the wire — an unrefreshed web page
+// or an old client can still send one — and it pins the empty level (the
 // provider decides), while a level the row does not offer is still refused.
 func TestChooseReasoningEffortAcceptsTheExplicitDefault(t *testing.T) {
 	m := reasoningCapableModel(t)
@@ -1326,7 +1361,7 @@ func TestChooseReasoningEffortAcceptsTheExplicitDefault(t *testing.T) {
 
 	res := Choose(f.ctx, SlashChoice{Command: "model-effort", Value: value})
 	require.True(t, res.Handled)
-	require.Equal(t, "Reasoning effort set to Default.", res.Reply)
+	require.Equal(t, "Reasoning effort set to default.", res.Reply)
 	require.NotEqual(t, -1, slices.Index(f.calls(), "select-effort(s1,)"),
 		"the empty level must reach the runtime: %v", f.calls())
 

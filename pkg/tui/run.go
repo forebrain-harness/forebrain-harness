@@ -5741,6 +5741,9 @@ func runSlashPicker(ctx context.Context, cmds *commandController, renderer *Rend
 	for {
 		// The picker opens on the item in force.
 		items := make([]SelectItem, len(picker.Items))
+		// -1 is "no row is in force": a conversation pinned to a level the
+		// model row no longer sends is Current on nothing, and the cursor lands
+		// on the first level.
 		current := -1
 		for i, item := range picker.Items {
 			items[i] = SelectItem{Label: item.Label, Description: item.Description}
@@ -5750,18 +5753,14 @@ func runSlashPicker(ctx context.Context, cmds *commandController, renderer *Rend
 				// provider apart (plan 267).
 				items[i].ElideTail = item.EndpointTail
 			}
-			// The effort list draws what the web's effort chip draws: the level's
-			// English name alone — never the raw level id beside it (owner
-			// 2026-11-18: "Off none" is verbose) — and the gear on the level the
-			// model row is configured with, against the name, never out in the
-			// description column (owner 2026-11-15). An item drawn before the list
+			// The effort list draws the wire value alone — the id the request
+			// carries, lower-cased (owner 2026-12-02), with nothing marking
+			// which level the model row is configured with (owner 2026-12-03:
+			// 把「模型设置」标签都删掉，对用户透明). An item drawn before the list
 			// carried a display name keeps its plain label.
 			if item.ValueLabel != "" {
 				items[i].Label = item.ValueLabel
 				items[i].Description = ""
-				if item.FromSetting {
-					items[i].Mark = selectorGearGlyph
-				}
 			}
 			if item.Current {
 				current = i

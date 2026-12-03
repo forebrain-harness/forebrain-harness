@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -301,32 +302,52 @@ func OrderedEfforts(levels []string) []string {
 	return append(out, extra...)
 }
 
-// EffortEnglishLabel is the English name of one thinking level, the label
-// every terminal surface shows: the TUI is English-only (owner 2026-11-15), and
-// "" is the bare entry a row without a configured level offers. The table is
-// the one frontend/src/locales/index.ts carries for the web's English UI, kept
-// in step by TestEffortEnglishLabelMatchesTheWebEnTable. A level this build
-// does not rank is shown as its own id.
+// EffortEnglishLabel is how a terminal surface writes one thinking level: the
+// wire id itself, lower-cased — the value the request carries (owner
+// 2026-12-02: 「只显示英文真实值，即实际发送给llm的值」; 「必须全小写，off改为none」).
+// "" is a row without a configured level and reads "default"; no picker lists
+// it. The table matches frontend/src/locales/index.ts en, kept in step by
+// TestEffortEnglishLabelMatchesTheWebEnTable. A level this build does not rank
+// is shown as its own id.
 func EffortEnglishLabel(id string) string {
-	switch strings.ToLower(strings.TrimSpace(id)) {
-	case "":
-		return "Default"
-	case "none":
-		return "Off"
-	case "minimal":
-		return "Minimal"
-	case "low":
-		return "Low"
-	case "medium":
-		return "Medium"
-	case "high":
-		return "High"
-	case "xhigh":
-		return "xHigh"
-	case "max":
-		return "Max"
+	id = strings.ToLower(strings.TrimSpace(id))
+	if id == "" {
+		return "default"
 	}
-	return strings.TrimSpace(id)
+	return id
+}
+
+// PreselectedEffort is the level a picker opens on when nothing pins one — the
+// one rule for every surface (owner 2026-12-03: 「默认选中默认值即可」): the
+// level the row configures when the model offers it; else the level nearest
+// "medium" in effortLevelOrder (medium, then the next higher, then the nearest
+// lower); else "none" when the model can only switch thinking off (off is true
+// only when "none" is one of the model's sendable levels); else "" (a model
+// with nothing to pick shows no effort field at all).
+func PreselectedEffort(configured string, levels []string, off bool) string {
+	configured = strings.ToLower(strings.TrimSpace(configured))
+	ordered := OrderedEfforts(levels)
+	if configured != "" && ((configured == "none" && off) || slices.Contains(ordered, configured)) {
+		return configured
+	}
+	if len(ordered) == 0 {
+		if off {
+			return "none"
+		}
+		return ""
+	}
+	at := slices.Index(effortLevelOrder, "medium")
+	for _, level := range effortLevelOrder[at:] {
+		if slices.Contains(ordered, level) {
+			return level
+		}
+	}
+	for i := at - 1; i >= 0; i-- {
+		if slices.Contains(ordered, effortLevelOrder[i]) {
+			return effortLevelOrder[i]
+		}
+	}
+	return ordered[0]
 }
 
 // DiscoverChatGPTModels returns the account's picker-visible subscription

@@ -782,12 +782,10 @@ func configBuiltinRowPath(name string) []string {
 	}
 }
 
-// configEffortSummary names a stored thinking level: empty is the model row's
-// own default, and everything else is the level through turn's one table.
+// configEffortSummary names a stored thinking level through turn's one table —
+// the wire value every surface shows, with "" reading as the word for a row that
+// configures none. It is the value column's wording only; no picker offers "".
 func configEffortSummary(level string) string {
-	if strings.TrimSpace(level) == "" {
-		return configRowDefaultEffort
-	}
 	return turn.EffortEnglishLabel(level)
 }
 
@@ -1307,21 +1305,34 @@ func (p *configPanel) editSecret(doc any, path []string, field configField, cur 
 }
 
 // editEffort is one thinking level's picker (plan 319): the levels the model
-// row beside it can be given, then the empty value — Row default, which follows
-// that row's own default — last. The level is a property of the model, never a
-// free string: a row without one has nothing to offer, because the loader
-// refuses an effort that names no model, so the page says which row to set
-// first and opens nothing. Row default stores the empty level itself (plan
-// 324 D5): the loader reads "" as no override, and an unset key and an empty
-// one mean the same thing everywhere the level is read.
+// row beside it can be given — the row's levels alone, because clearing the
+// level is now a config-file edit rather than a row of its own (owner
+// 2026-12-03: 删掉 default/默认 这个档位选项). The level is a property of the
+// model, never a free string: a row without one has nothing to offer, because
+// the loader refuses an effort that names no model, so the page says which row
+// to set first and opens nothing.
+//
+// The cursor opens on the level the field already holds; a field holding none
+// (or one this row no longer sends) opens on the one every surface preselects —
+// the row's own configured level, else the nearest to medium — and marks no
+// row, because nothing is stored.
 func (p *configPanel) editEffort(doc any, path []string, field configField, prompt string, cur any) (any, string) {
 	if configSiblingModelRef(doc, path) == "" {
 		return doc, configEffortNeedsModelNotice
 	}
 	levels := p.configEffortLevels(doc, path, cur)
-	items := make([]SelectItem, 0, len(levels)+1)
+	if len(levels) == 0 {
+		// The model row offers nothing this build can send for it: no level to
+		// pick, and nothing to clear to. The page says so and leaves the value
+		// as it is.
+		return doc, configEffortNoLevelsNotice
+	}
+	items := make([]SelectItem, 0, len(levels))
 	stored := configStoredEffort(cur)
-	defaultIdx := len(levels)
+	defaultIdx := slices.Index(levels, turn.PreselectedEffort(p.configSiblingConfiguredEffort(doc, path), levels, false))
+	if defaultIdx < 0 {
+		defaultIdx = 0
+	}
 	for i, level := range levels {
 		item := SelectItem{Label: turn.EffortEnglishLabel(level)}
 		if level == stored {
@@ -1334,11 +1345,6 @@ func (p *configPanel) editEffort(doc any, path []string, field configField, prom
 		}
 		items = append(items, item)
 	}
-	rowDefault := SelectItem{Label: configRowDefaultEffort}
-	if cur != nil && stored == "" {
-		rowDefault.Status = configChoiceCheckStatus
-	}
-	items = append(items, rowDefault)
 	idx, ok, err := p.page("", configChoiceKeys, items, defaultIdx)
 	if err != nil {
 		p.printError(err)
@@ -1346,9 +1352,6 @@ func (p *configPanel) editEffort(doc any, path []string, field configField, prom
 	}
 	if !ok || idx < 0 || idx >= len(items) {
 		return doc, ""
-	}
-	if idx == len(items)-1 {
-		return p.assign(doc, path, "", false, field.Label)
 	}
 	return p.assign(doc, path, levels[idx], false, field.Label)
 }
@@ -2013,9 +2016,6 @@ const (
 	// A shared custom subagent is marked on an agent's page, where the switch
 	// beside it is the agent's.
 	configSharedStatus = "Shared"
-	// configRowDefaultEffort is what an empty stored level means on a row that
-	// names a model: the model row's own default (plan 313's reading, kept).
-	configRowDefaultEffort = "Follow the model default"
 	// configEffortKey is the field every thinking level is stored under, and
 	// configEffortModelKey the sibling it belongs to: the two are keys of one
 	// stored map at every level of the agents section (plan 319).
@@ -2038,6 +2038,11 @@ const (
 	// beside it names none: the level is the model's, and the loader refuses a
 	// pair whose level names no model at all.
 	configEffortNeedsModelNotice = "Choose a model before setting its thinking level."
+	// configEffortNoLevelsNotice is what the level's page answers when the model
+	// it belongs to has no level this build can send: there is nothing to pick,
+	// and nothing to clear to either (owner 2026-12-03: the empty level is no
+	// longer a row), so the page says so and leaves the value alone.
+	configEffortNoLevelsNotice = "This model has no thinking level this build can send."
 	// The secret column's two words (plan 328 D3, prototype html:118): a set
 	// value is hidden and an unset one says so.
 	configSecretHiddenStatus = "[hidden]"
@@ -4149,6 +4154,24 @@ func configSiblingModelRef(doc any, path []string) string {
 	return strings.TrimSpace(ref)
 }
 
+// configSiblingConfiguredEffort is the thinking level the model row beside one
+// stored setting is configured with — the row's own 思考强度, which is where the
+// picker opens when the field itself holds nothing. It reads the same row
+// configModelEfforts resolves, through the params projection the model page
+// writes (appcfg.ReasoningEffort), and is "" when the row configures none or the
+// reference no longer resolves.
+func (p *configPanel) configSiblingConfiguredEffort(doc any, path []string) string {
+	ref := configSiblingModelRef(doc, path)
+	if ref == "" {
+		return ""
+	}
+	entry, ok := appcfg.ResolveModelRef(&appcfg.Root{LLMModels: p.models}, "main", ref)
+	if !ok {
+		return ""
+	}
+	return appcfg.ReasoningEffort(entry.Params)
+}
+
 // configStoredEffort is a stored level as the pickers compare it: lower-cased
 // and trimmed, empty when the setting is unset or holds no string.
 func configStoredEffort(value any) string {
@@ -4186,13 +4209,13 @@ func configFieldValueText(field configField, value any, exists bool) string {
 		}
 	}
 	// A thinking level reads through the panel's own effort wording (plan 327
-	// D1, prototype html:117-118), never as the raw id: a stored level — the
-	// empty string included — is a choice, so "" is the row's own default,
-	// while a key nobody stored leaves the choice to the provider.
+	// D1, prototype html:117-118), never as the raw id: the wire value every
+	// surface shows, and a stored "" reads as the word for a row that configures
+	// none, while a key nobody stored leaves the choice to the provider.
 	if configEffortField(field) {
 		level, _ := value.(string)
 		if !exists {
-			return configRowDefaultEffort
+			return turn.EffortEnglishLabel("")
 		}
 		return configEffortSummary(level)
 	}

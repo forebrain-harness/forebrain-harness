@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -841,7 +842,7 @@ func TestProviderPageStatesTheSignInsThatNeedWork(t *testing.T) {
 func TestConfigureSubscriptionAddsTheModelsTheUserTicks(t *testing.T) {
 	sub := chatGPTLike()
 	opened := browserMachine(t)
-	selector := &fakeSelector{confirms: []bool{true}, selects: []string{"gpt-second", reasoningEffortUnset, subagentsNo}}
+	selector := &fakeSelector{confirms: []bool{true}, selects: []string{"gpt-second", subagentsNo}}
 	cfg := setupTestConfig(t, selector)
 	// The other model was configured earlier and must not be written again.
 	otherID := offerRowSeed(t, cfg, sub, sub.offers[0], "sk-earlier-row")
@@ -896,7 +897,7 @@ func TestOffersPageLabelsModelsByVendorName(t *testing.T) {
 		ID: "qodercn", Label: "Qoder CN", LabelZH: "Qoder CN", LoginBacked: true,
 		Endpoints: []appcfg.ProviderEndpoint{{BaseURL: "https://gateway.qoder.com.cn"}},
 	})
-	selector := &fakeSelector{selects: []string{"Qwen3.8-Max", reasoningEffortUnset, subagentsNo}}
+	selector := &fakeSelector{selects: []string{"Qwen3.8-Max", subagentsNo}}
 	opts, ok, err := runSubscriptionSetup(t, setupTestConfig(t, selector), sub)
 	if err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -914,10 +915,12 @@ func TestOffersPageLabelsModelsByVendorName(t *testing.T) {
 // A machine that stores a sign-in — whatever its state, dead included, because
 // a dead login is exactly the one the account page offers to remove — walks the
 // account page between the list of sign-ins and the models. Only a machine with
-// no login signs in, so that page is the one the flow keeps.
+// no login signs in, so that page is the one the flow keeps. This listing names
+// no thinking level, so the level page is not part of the flow at all (owner
+// 2026-12-03: 无档位时不显示该字段).
 func TestSubscriptionFlowDropsSettledSignInPage(t *testing.T) {
-	loginPages := []int{setupPageProvider, setupPageAccount, setupPageOffers, setupPageEffort, setupPageSubagents, setupPageReview}
-	noLoginPages := []int{setupPageProvider, setupPageCredentials, setupPageOffers, setupPageEffort, setupPageSubagents, setupPageReview}
+	loginPages := []int{setupPageProvider, setupPageAccount, setupPageOffers, setupPageSubagents, setupPageReview}
+	noLoginPages := []int{setupPageProvider, setupPageCredentials, setupPageOffers, setupPageSubagents, setupPageReview}
 	for _, tc := range []struct {
 		name  string
 		check *turn.SignInCheck
@@ -941,6 +944,27 @@ func TestSubscriptionFlowDropsSettledSignInPage(t *testing.T) {
 				t.Fatalf("pages = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A listing whose model names thinking levels keeps the level page, between the
+// model list and the authorization.
+func TestSubscriptionFlowKeepsTheEffortPageForAModelWithLevels(t *testing.T) {
+	sub := qoderCNLike()
+	sub.offers[0].Efforts = []string{"low", "medium", "high"}
+	sub.offers[0].DefaultEffort = "medium"
+	withSubscriptions(t, sub)
+	cfg := setupTestConfig(t, &fakeSelector{})
+	setup := newLLMSetup(cfg)
+	setup.setChoice(subscriptionChoice(sub))
+	setup.probes = map[string]turn.SignInCheck{sub.ID(): {State: turn.SignInUsable}}
+	setup.offers = sub.offers
+	setup.selectedOfferIdx = 0
+	defer setup.closeState()
+
+	want := []int{setupPageProvider, setupPageAccount, setupPageOffers, setupPageEffort, setupPageSubagents, setupPageReview}
+	if got := setup.flowPages(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("pages = %v, want %v", got, want)
 	}
 }
 
@@ -1001,7 +1025,7 @@ func TestAccountPageContinueReachesTheOffers(t *testing.T) {
 	sub.check = turn.SignInCheck{State: turn.SignInUsable}
 	sub.hasAccount = true
 	sub.account = subscription.Account{Name: "dev@example.test", Detail: "plus"}
-	selector := &fakeSelector{selects: []string{accountContinue, "gpt-future", reasoningEffortUnset, subagentsNo}}
+	selector := &fakeSelector{selects: []string{accountContinue, "gpt-future", subagentsNo}}
 	opts, ok, err := runAccountPageSetup(t, setupTestConfig(t, selector), sub)
 	if err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -1094,7 +1118,7 @@ func TestAccountPageSwitchAccountRunsTheFlowAgain(t *testing.T) {
 		}}, nil
 	}
 	browserMachine(t)
-	selector := &fakeSelector{confirms: []bool{true}, selects: []string{accountSwitch, "gpt-switched", reasoningEffortUnset, subagentsNo}}
+	selector := &fakeSelector{confirms: []bool{true}, selects: []string{accountSwitch, "gpt-switched", subagentsNo}}
 	opts, ok, err := runAccountPageSetup(t, setupTestConfig(t, selector), sub)
 	if err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -1119,7 +1143,7 @@ func TestAccountPageEnvKeyOffersOnlyContinue(t *testing.T) {
 	sub.check = turn.SignInCheck{State: turn.SignInUsable}
 	sub.hasAccount = true
 	sub.account = subscription.Account{Name: "OPENCODE_API_KEY", EnvKey: true}
-	selector := &fakeSelector{selects: []string{accountContinue, "glm-5.3", reasoningEffortUnset, subagentsNo}}
+	selector := &fakeSelector{selects: []string{accountContinue, "glm-5.3", "high", subagentsNo}}
 	opts, ok, err := runAccountPageSetup(t, setupTestConfig(t, selector), sub)
 	if err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -1144,7 +1168,7 @@ func TestAccountPageWithoutTheCapabilitiesOffersNoSignOut(t *testing.T) {
 	sub.hasAccount = true
 	sub.account = subscription.Account{Name: "dev@example.test"}
 	wrapped := accountlessSubscription{sub}
-	selector := &fakeSelector{selects: []string{accountContinue, "gpt-future", reasoningEffortUnset, subagentsNo}}
+	selector := &fakeSelector{selects: []string{accountContinue, "gpt-future", subagentsNo}}
 	cfg := setupTestConfig(t, selector)
 	withSubscriptions(t, wrapped)
 	setup := newLLMSetup(cfg)
@@ -1296,7 +1320,7 @@ func TestConfigureSubscriptionReusesTheSavedSignIn(t *testing.T) {
 	sub := chatGPTLike()
 	sub.check = turn.SignInCheck{State: turn.SignInUsable}
 	opened := browserMachine(t)
-	selector := &fakeSelector{selects: []string{"gpt-future", reasoningEffortUnset, subagentsNo}}
+	selector := &fakeSelector{selects: []string{"gpt-future", subagentsNo}}
 	opts, ok, err := runSubscriptionSetup(t, setupTestConfig(t, selector), sub)
 	if err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -1320,7 +1344,7 @@ func TestConfigureSubscriptionReusesTheSavedSignIn(t *testing.T) {
 func TestConfigureSubscriptionMissingLoginRunsTheFlow(t *testing.T) {
 	sub := chatGPTLike()
 	opened := browserMachine(t)
-	selector := &fakeSelector{confirms: []bool{true}, selects: []string{"gpt-future", reasoningEffortUnset, subagentsNo}}
+	selector := &fakeSelector{confirms: []bool{true}, selects: []string{"gpt-future", subagentsNo}}
 	_, ok, err := runSubscriptionSetup(t, setupTestConfig(t, selector), sub)
 	if err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -1363,7 +1387,7 @@ func TestConfigureSubscriptionDeadLoginRunsTheFlow(t *testing.T) {
 		return turn.SignInCheck{State: turn.SignInUsable}
 	}
 	browserMachine(t)
-	selector := &fakeSelector{confirms: []bool{true}, selects: []string{"Sign in again", "gpt-future", reasoningEffortUnset, subagentsNo}}
+	selector := &fakeSelector{confirms: []bool{true}, selects: []string{"Sign in again", "gpt-future", subagentsNo}}
 	if _, ok, err := runSubscriptionSetup(t, setupTestConfig(t, selector), sub); err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
 	}
@@ -1424,7 +1448,7 @@ func TestConfigureSubscriptionFetchRetrySkipsRelogin(t *testing.T) {
 		return first.offers, nil
 	}
 	browserMachine(t)
-	selector := &fakeSelector{confirms: []bool{true, true}, selects: []string{"gpt-future", reasoningEffortUnset, subagentsNo}}
+	selector := &fakeSelector{confirms: []bool{true, true}, selects: []string{"gpt-future", subagentsNo}}
 	opts, ok, err := runSubscriptionSetup(t, setupTestConfig(t, selector), sub)
 	if err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -1447,7 +1471,7 @@ func TestConfigureSubscriptionPastesTheCallbackWhenHeadless(t *testing.T) {
 	sub := chatGPTLike()
 	opened := headlessMachine(t)
 	const pasted = "http://127.0.0.1:54623/auth/callback?code=abc"
-	selector := &fakeSelector{confirms: []bool{true}, inputs: []string{pasted}, selects: []string{"gpt-future", reasoningEffortUnset, subagentsNo}}
+	selector := &fakeSelector{confirms: []bool{true}, inputs: []string{pasted}, selects: []string{"gpt-future", subagentsNo}}
 	_, ok, err := runSubscriptionSetup(t, setupTestConfig(t, selector), sub)
 	if err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -1472,7 +1496,7 @@ func TestConfigureSubscriptionRejectedPasteTriesAgain(t *testing.T) {
 	selector := &fakeSelector{
 		confirms: []bool{true},
 		inputs:   []string{"http://localhost/wrong", "http://127.0.0.1:54623/auth/callback?code=abc"},
-		selects:  []string{"gpt-future", reasoningEffortUnset, subagentsNo},
+		selects:  []string{"gpt-future", subagentsNo},
 	}
 	if _, ok, err := runSubscriptionSetup(t, setupTestConfig(t, selector), sub); err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -1489,7 +1513,7 @@ func TestConfigureSubscriptionDeviceFlowShowsTheCode(t *testing.T) {
 	sub := openCodeLike()
 	opened := browserMachine(t)
 	out := &bytes.Buffer{}
-	cfg := setupTestConfig(t, &fakeSelector{confirms: []bool{true}, selects: []string{"glm-5.3", reasoningEffortUnset, subagentsNo}})
+	cfg := setupTestConfig(t, &fakeSelector{confirms: []bool{true}, selects: []string{"glm-5.3", "high", subagentsNo}})
 	cfg.Output = out
 	opts, ok, err := runSubscriptionSetup(t, cfg, sub)
 	if err != nil || !ok {
@@ -1524,7 +1548,7 @@ func TestConfigureSubscriptionAsksForTheKeyAPlanCannotFetch(t *testing.T) {
 	selector := &fakeSelector{
 		confirms: []bool{true},
 		inputs:   []string{pasted},
-		selects:  []string{"doubao-seed-2.1-pro", reasoningEffortUnset, subagentsNo},
+		selects:  []string{"doubao-seed-2.1-pro", subagentsNo},
 	}
 	cfg := setupTestConfig(t, selector)
 	cfg.Output = out
@@ -1577,7 +1601,7 @@ func TestVolcengineSubscriptionSetupSavesThroughExecute(t *testing.T) {
 	selector := &fakeSelector{
 		confirms: []bool{true},
 		inputs:   []string{pasted},
-		selects:  []string{"doubao-seed-2.1-pro", reasoningEffortUnset, subagentsNo},
+		selects:  []string{"doubao-seed-2.1-pro", subagentsNo},
 	}
 	cfg := setupTestConfig(t, selector)
 	opts, ok, err := runSubscriptionSetup(t, cfg, sub)
@@ -1659,8 +1683,8 @@ func TestConfigureSubscriptionProvisionFailureKeepsThePage(t *testing.T) {
 	cfg := setupTestConfig(t, &fakeSelector{
 		confirms: []bool{true},
 		selects: []string{
-			"gpt-future", reasoningEffortUnset, subagentsNo,
-			"gpt-second", reasoningEffortUnset, subagentsNo,
+			"gpt-future", subagentsNo,
+			"gpt-second", subagentsNo,
 		},
 	})
 	cfg.Output = out
@@ -1712,7 +1736,7 @@ func TestSignInShowsALiveProgressLine(t *testing.T) {
 	browserMachine(t)
 	renderer := NewRenderer(nil, nil)
 	sel := &connectProgressSelector{
-		fakeSelector: &fakeSelector{confirms: []bool{true}, selects: []string{"glm-5.3", reasoningEffortUnset, subagentsNo}},
+		fakeSelector: &fakeSelector{confirms: []bool{true}, selects: []string{"glm-5.3", "high", subagentsNo}},
 		raw:          newRawSelector(nil, renderer),
 	}
 	cfg := setupTestConfig(t, sel)
@@ -1825,7 +1849,9 @@ func TestCustomModelFlowSavesTheProviderItDescribes(t *testing.T) {
 		"Protocol":                  "OpenAI Chat Completions",
 		"Endpoint":                  "https://api.example.com/v1/chat/completions",
 		"Supported thinking levels": "medium, high",
-		"Default reasoning effort":  reasoningEffortUnset,
+		// The level page opens on the level nearest to medium and the fake
+		// answers with its default, so that is what the row is configured with.
+		"Default reasoning effort": "medium",
 	}
 	for label, value := range want {
 		if facts[label] != value {
@@ -2183,41 +2209,32 @@ func installRepoCatalog(t *testing.T) {
 }
 
 // TestConfigureEffortPageUsesTheModelsLevels pins /connect to the same levels
-// /model offers: the model's own catalog row, plus the "Provider default" escape
-// hatch, and no guessed level for a model whose row names none (plan 311: the
-// page asks every model, and a model with nothing to pick is offered the
-// provider's own default alone).
+// /model offers: the model's own catalog row, in the one picker order, opening on
+// the level nearest to medium. No row stands for the provider deciding any more
+// (owner 2026-12-03: 删掉 default/默认 这个档位选项), and a model with nothing to
+// choose gets no page at all.
 func TestConfigureEffortPageUsesTheModelsLevels(t *testing.T) {
 	installRepoCatalog(t)
 	for _, tc := range []struct {
 		provider, model string
 		baseURL         string
 		want            []string
+		cursor          string
 	}{
 		{
 			provider: "openai", model: "gpt-5", baseURL: "https://api.openai.com/v1",
-			want: []string{"Minimal", "Low", "Medium", "High", reasoningEffortUnset},
+			want: []string{"minimal", "low", "medium", "high"}, cursor: "medium",
 		},
 		{
 			provider: "openai", model: "gpt-5.5", baseURL: "https://api.openai.com/v1",
 			// This row's catalog entry names "none", so the off switch is part
 			// of the list — first, because it is the extreme of the same scale.
-			want: []string{"Off", "Low", "Medium", "High", "xHigh", reasoningEffortUnset},
+			want: []string{"none", "low", "medium", "high", "xhigh"}, cursor: "medium",
 		},
 		{
 			provider: "zhipuai", model: "glm-5.3-flash", baseURL: "https://api.z.ai/api/paas/v4",
-			want: []string{"Low", "High", "Max", reasoningEffortUnset},
-		},
-		{
-			// A toggle-only model: nothing discrete to choose, so the page is the
-			// provider's own default.
-			provider: "zhipuai", model: "glm-4.5", baseURL: "https://api.z.ai/api/paas/v4",
-			want: []string{reasoningEffortUnset},
-		},
-		{
-			// Not in the catalog at all: the same answer.
-			provider: "openai", model: "not-a-model", baseURL: "https://api.openai.com/v1",
-			want: []string{reasoningEffortUnset},
+			// No medium on this scale, so the next level up is the nearest.
+			want: []string{"low", "high", "max"}, cursor: "high",
 		},
 	} {
 		t.Run(tc.provider+"/"+tc.model, func(t *testing.T) {
@@ -2234,10 +2251,29 @@ func TestConfigureEffortPageUsesTheModelsLevels(t *testing.T) {
 			if !reflect.DeepEqual(selector.selectOptions[0], tc.want) {
 				t.Fatalf("options = %#v, want %#v", selector.selectOptions[0], tc.want)
 			}
-			// No level is guessed: a fresh row starts on the provider's own
-			// default, whatever the model offers.
-			if got := selector.selectDefaults[0]; got != reasoningEffortUnset {
-				t.Fatalf("cursor = %q, want the provider default", got)
+			if got := selector.selectDefaults[0]; got != tc.cursor {
+				t.Fatalf("cursor = %q, want the level nearest to medium", got)
+			}
+		})
+	}
+
+	// A toggle-only model and one the catalog does not describe have nothing to
+	// list: no page, so the flow skips it and saves no level.
+	for _, tc := range []struct {
+		provider, model, baseURL string
+	}{
+		{provider: "zhipuai", model: "glm-4.5", baseURL: "https://api.z.ai/api/paas/v4"},
+		{provider: "openai", model: "not-a-model", baseURL: "https://api.openai.com/v1"},
+	} {
+		t.Run("no page for "+tc.provider+"/"+tc.model, func(t *testing.T) {
+			cfg := setupTestConfig(t, &fakeSelector{})
+			setup := apiKeyEffortSetup(cfg, tc.provider, tc.model, tc.baseURL)
+			defer setup.closeState()
+			if setup.offersEffortPage() {
+				t.Fatal("a model with no level must not open the default-effort page")
+			}
+			if slices.Contains(setup.flowPages(), setupPageEffort) {
+				t.Fatalf("flowPages = %v, want no effort page", setup.flowPages())
 			}
 		})
 	}
@@ -2538,7 +2574,7 @@ func TestConfigureSubscriptionWritesTheSubagentSwitchByRowID(t *testing.T) {
 	browserMachine(t)
 	cfg := setupTestConfig(t, &fakeSelector{
 		confirms: []bool{true},
-		selects:  []string{"gpt-second", reasoningEffortUnset, subagentsYes},
+		selects:  []string{"gpt-second", subagentsYes},
 	})
 	opts, ok, err := runSubscriptionSetup(t, cfg, sub)
 	if err != nil || !ok {
@@ -2651,7 +2687,7 @@ func TestConfigureSubscriptionDeviceFlowWithoutAUserCode(t *testing.T) {
 	sub.login = newFakeLogin("https://opencode.ai/auth", "")
 	opened := browserMachine(t)
 	out := &bytes.Buffer{}
-	cfg := setupTestConfig(t, &fakeSelector{confirms: []bool{true}, selects: []string{"glm-5.3", reasoningEffortUnset, subagentsNo}})
+	cfg := setupTestConfig(t, &fakeSelector{confirms: []bool{true}, selects: []string{"glm-5.3", "high", subagentsNo}})
 	cfg.Output = out
 	opts, ok, err := runSubscriptionSetup(t, cfg, sub)
 	if err != nil || !ok {
@@ -2707,7 +2743,7 @@ func TestOffersPageOpensOnTheModelsAlreadyAdded(t *testing.T) {
 		BaseURL: "https://ark.cn-beijing.volces.com/api/plan", APIPath: "/v1/messages",
 		Plan: "agent-plan", PlanLabel: "Agent Plan",
 	})
-	selector := &fakeSelector{inputs: []string{"placeholder-key"}, selects: []string{"glm-5.3", reasoningEffortUnset, subagentsNo}}
+	selector := &fakeSelector{inputs: []string{"placeholder-key"}, selects: []string{"glm-5.3", "low", subagentsNo}}
 	cfg := setupTestConfig(t, selector)
 	offerRowSeed(t, cfg, sub, sub.offers[1], "placeholder-plan-key")
 
@@ -2735,7 +2771,7 @@ func TestOffersPageOpensOnALoginRowWhateverPathItShows(t *testing.T) {
 	// openCodeLike's offers carry a path for the rows they write; a real login
 	// listing carries none.
 	sub.offers[1].APIPath = ""
-	selector := &fakeSelector{selects: []string{"kimi-k3", reasoningEffortUnset, subagentsNo}}
+	selector := &fakeSelector{selects: []string{"kimi-k3", "max", subagentsNo}}
 	cfg := setupTestConfig(t, selector)
 	legacy := sub.offers[1]
 	legacy.APIPath = "/chat/completions"
@@ -2830,7 +2866,7 @@ func TestConfigureSubscriptionWaitOwnsTheInputAndStepsBackOnEscape(t *testing.T)
 func TestConfigureSubscriptionWaitDeliversTheOutcome(t *testing.T) {
 	sub := openCodeLike()
 	headlessMachine(t)
-	selector := &setupWaitSelector{fakeSelector: &fakeSelector{confirms: []bool{true}, selects: []string{"glm-5.3", reasoningEffortUnset, subagentsNo}}}
+	selector := &setupWaitSelector{fakeSelector: &fakeSelector{confirms: []bool{true}, selects: []string{"glm-5.3", "high", subagentsNo}}}
 	opts, ok, err := runSubscriptionSetup(t, setupTestConfig(t, selector), sub)
 	if err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -2850,7 +2886,7 @@ func TestConfigureSubscriptionWaitPropagatesTheFlowError(t *testing.T) {
 	headlessMachine(t)
 	expired := errors.New("code expired")
 	sub.login.waitErr = expired
-	selector := &setupWaitSelector{fakeSelector: &fakeSelector{confirms: []bool{true}, selects: []string{"glm-5.3", reasoningEffortUnset, subagentsNo}}}
+	selector := &setupWaitSelector{fakeSelector: &fakeSelector{confirms: []bool{true}, selects: []string{"glm-5.3", "high", subagentsNo}}}
 	_, ok, err := runSubscriptionSetup(t, setupTestConfig(t, selector), sub)
 	if !errors.Is(err, expired) {
 		t.Fatalf("configure err=%v, want the flow's error", err)
@@ -2867,7 +2903,7 @@ func TestConfigureSubscriptionPlainSelectorStillWaits(t *testing.T) {
 	headlessMachine(t)
 	opts, ok, err := runSubscriptionSetup(t, setupTestConfig(t, &fakeSelector{
 		confirms: []bool{true},
-		selects:  []string{"glm-5.3", reasoningEffortUnset, subagentsNo},
+		selects:  []string{"glm-5.3", "high", subagentsNo},
 	}), sub)
 	if err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -3332,7 +3368,10 @@ func TestConnectSetupPanelTestConnectionStaysInThePanel(t *testing.T) {
 	if !waitUntil(func() bool { return probeCtx.Err() != nil }) {
 		failure += "\nEsc did not cancel the request"
 	}
-	if back := waitForPanelTextFor(panel.render, "Default reasoning effort", 20*time.Second); !strings.Contains(back, "Default reasoning effort") {
+	// Nothing documents this model's levels and nothing was declared, so the
+	// level page is not part of the flow: Esc steps back one page, to the
+	// capability page before it.
+	if back := waitForPanelTextFor(panel.render, "Thinking levels this model supports", 20*time.Second); !strings.Contains(back, "Thinking levels this model supports") {
 		failure += fmt.Sprintf("\nEsc during the test did not return to the page before it; the panel shows:\n%s", back)
 	}
 	got := panel.finish(t, answer)
@@ -3374,7 +3413,7 @@ func TestConnectSetupPanelTestConnectionReportsItsAnswer(t *testing.T) {
 		failure = fmt.Sprintf("the request's answer never reached the panel:\n%s", shown)
 	}
 	panel.typeKeys(t, "\x1b")
-	if back := waitForPanelTextFor(panel.render, "Default reasoning effort", 20*time.Second); !strings.Contains(back, "Default reasoning effort") {
+	if back := waitForPanelTextFor(panel.render, "Thinking levels this model supports", 20*time.Second); !strings.Contains(back, "Thinking levels this model supports") {
 		failure += fmt.Sprintf("\na failed test did not go back a page; the panel shows:\n%s", back)
 	}
 	panel.keys.Close()
@@ -3512,7 +3551,7 @@ func TestConnectSetupPanelProvisionNoteErrorIsReported(t *testing.T) {
 	paintErr := errors.New("the report could not be painted")
 	out := &bytes.Buffer{}
 	cfg := setupTestConfig(t, &failingOverlaySelector{
-		fakeSelector: &fakeSelector{selects: []string{"glm-5.3", reasoningEffortUnset, subagentsNo}},
+		fakeSelector: &fakeSelector{selects: []string{"glm-5.3", "high", subagentsNo}},
 		err:          paintErr,
 	})
 	cfg.Output = out
@@ -3994,10 +4033,11 @@ func subscriptionEffortSetup(t *testing.T, cfg PromptConfig, offer subscription.
 	return setup
 }
 
-// The page every group passes (plan 311): its list is what the model can
-// actually be given, its cursor is the truth already stored for that model and
-// endpoint — the params effort a request carries before the row's own default —
-// and "Provider default" is an answer like any other, not "unanswered".
+// The page every group with a level to pick passes (plan 311): its list is what
+// the model can actually be given — no entry for "the provider decides" (owner
+// 2026-12-03) — and its cursor is the truth already stored for that model and
+// endpoint, else the level the row is configured with, else the one nearest to
+// medium.
 func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 	installEffortTestCatalog(t)
 
@@ -4012,24 +4052,24 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 		}
 	}
 
-	t.Run("a fresh row starts on the provider default", func(t *testing.T) {
+	t.Run("a fresh row starts on the nearest level to medium", func(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{})
 		setup := apiKeyEffortSetup(cfg, "openai", "levels-model", "https://api.openai.com/v1")
 		defer setup.closeState()
-		answer(t, setup, reasoningEffortUnset)
+		answer(t, setup, "medium")
 		selector := cfg.Selector.(*fakeSelector)
-		if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{"Low", "Medium", "High", reasoningEffortUnset}) {
+		if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "medium", "high"}) {
 			t.Fatalf("options = %#v", got)
 		}
-		if got := selector.selectDefaults[0]; got != reasoningEffortUnset {
-			t.Fatalf("cursor = %q, want the provider default", got)
+		if got := selector.selectDefaults[0]; got != "medium" {
+			t.Fatalf("cursor = %q, want the level nearest to medium", got)
 		}
 		if !strings.HasPrefix(selector.selectLabels[0], "Default reasoning effort\nChoose the default for openai/levels-model.") {
 			t.Fatalf("title = %q", selector.selectLabels[0])
 		}
-		// Provider default is an answer: "" here means "the provider decides",
-		// not "the page was never answered".
-		if !setup.effortAnswered || setup.defaultEffort != "" {
+		// The page answered for this model: the save writes the level, not an
+		// empty "the provider decides".
+		if !setup.effortAnswered || setup.defaultEffort != "medium" {
 			t.Fatalf("answer = %q answered=%t", setup.defaultEffort, setup.effortAnswered)
 		}
 		if setup.effortIdentity != setup.effortTargetFor().key() {
@@ -4046,9 +4086,9 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 		})
 		setup := apiKeyEffortSetup(cfg, "openai", "levels-model", "https://api.openai.com/v1")
 		defer setup.closeState()
-		answer(t, setup, "Medium")
+		answer(t, setup, "medium")
 		selector := cfg.Selector.(*fakeSelector)
-		if got := selector.selectDefaults[0]; got != "High" {
+		if got := selector.selectDefaults[0]; got != "high" {
 			t.Fatalf("cursor = %q, want the stored effort", got)
 		}
 		if setup.defaultEffort != "medium" {
@@ -4065,12 +4105,12 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 		})
 		setup := apiKeyEffortSetup(cfg, "openai", "levels-model", "https://api.openai.com/v1")
 		defer setup.closeState()
-		answer(t, setup, reasoningEffortUnset)
+		answer(t, setup, "medium")
 		selector := cfg.Selector.(*fakeSelector)
-		if got := selector.selectDefaults[0]; got != reasoningEffortUnset {
-			t.Fatalf("cursor = %q, want the provider default", got)
+		if got := selector.selectDefaults[0]; got != "medium" {
+			t.Fatalf("cursor = %q, want the level nearest to medium", got)
 		}
-		if title := selector.selectLabels[0]; !strings.Contains(title, "xHigh is no longer available for this model") {
+		if title := selector.selectLabels[0]; !strings.Contains(title, "xhigh is no longer available for this model") {
 			t.Fatalf("title = %q, want the note about the stale level", title)
 		}
 	})
@@ -4083,8 +4123,8 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 		})
 		setup := apiKeyEffortSetup(cfg, "openai", "levels-model", "https://api.openai.com/v1")
 		defer setup.closeState()
-		answer(t, setup, "Low")
-		if got := cfg.Selector.(*fakeSelector).selectDefaults[0]; got != "Low" {
+		answer(t, setup, "low")
+		if got := cfg.Selector.(*fakeSelector).selectDefaults[0]; got != "low" {
 			t.Fatalf("cursor = %q, want the row's default effort", got)
 		}
 	})
@@ -4093,21 +4133,21 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{})
 		setup := apiKeyEffortSetup(cfg, "openai", "levels-model", "https://api.openai.com/v1")
 		defer setup.closeState()
-		answer(t, setup, "High")
-		answer(t, setup, "High")
+		answer(t, setup, "high")
+		answer(t, setup, "high")
 		selector := cfg.Selector.(*fakeSelector)
-		if got := selector.selectDefaults[1]; got != "High" {
+		if got := selector.selectDefaults[1]; got != "high" {
 			t.Fatalf("cursor on the page shown again = %q, want this flow's answer", got)
 		}
 	})
 
-	t.Run("picking Off records none, which is not the provider default", func(t *testing.T) {
+	t.Run("picking the off switch records none", func(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{})
 		setup := apiKeyEffortSetup(cfg, "openai", "off-model", "https://api.openai.com/v1")
 		defer setup.closeState()
-		answer(t, setup, "Off")
+		answer(t, setup, "none")
 		selector := cfg.Selector.(*fakeSelector)
-		if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{"Off", "Low", "Medium", reasoningEffortUnset}) {
+		if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{"none", "low", "medium"}) {
 			t.Fatalf("options = %#v, want the off switch first", got)
 		}
 		if setup.defaultEffort != "none" {
@@ -4115,7 +4155,7 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 		}
 	})
 
-	t.Run("a row that says the model cannot turn thinking off hides Off", func(t *testing.T) {
+	t.Run("a row that says the model cannot turn thinking off hides the off switch", func(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{})
 		off := false
 		seedEffortRow(t, cfg, process.LLMModelInput{
@@ -4124,23 +4164,21 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 		})
 		setup := apiKeyEffortSetup(cfg, "openai", "off-model", "https://api.openai.com/v1")
 		defer setup.closeState()
-		answer(t, setup, "Low")
-		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"Low", "Medium", reasoningEffortUnset}) {
-			t.Fatalf("options = %#v, want no Off", got)
+		answer(t, setup, "low")
+		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "medium"}) {
+			t.Fatalf("options = %#v, want no off switch", got)
 		}
 	})
 
-	t.Run("a model nothing lists gets the provider default alone", func(t *testing.T) {
+	t.Run("a model nothing lists gets no page at all", func(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{})
 		setup := apiKeyEffortSetup(cfg, "openai", "toggle-model", "https://api.openai.com/v1")
 		defer setup.closeState()
-		answer(t, setup, reasoningEffortUnset)
-		selector := cfg.Selector.(*fakeSelector)
-		if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{reasoningEffortUnset}) {
-			t.Fatalf("options = %#v, want the provider default alone", got)
+		if setup.offersEffortPage() {
+			t.Fatal("a model with no level must not open the page")
 		}
-		if title := selector.selectLabels[0]; !strings.Contains(title, "No discrete reasoning levels are available for this model.") {
-			t.Fatalf("title = %q, want the sentence for a model with no levels", title)
+		if slices.Contains(setup.flowPages(), setupPageEffort) {
+			t.Fatalf("flowPages = %v, want no effort page", setup.flowPages())
 		}
 	})
 
@@ -4151,11 +4189,11 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 		setup.model, setup.baseURL = "messages-model", "https://api.example.test"
 		setup.apiPath = appcfg.APIPathAnthropicMessages
 		defer setup.closeState()
-		answer(t, setup, "Low")
+		answer(t, setup, "low")
 		selector := cfg.Selector.(*fakeSelector)
 		// The catalog names none and minimal; the Messages client sends
-		// neither, so Off is not offered and minimal is not either.
-		if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{"Low", "Medium", reasoningEffortUnset}) {
+		// neither, so neither is offered.
+		if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "medium"}) {
 			t.Fatalf("options = %#v", got)
 		}
 		if !strings.Contains(selector.selectLabels[0], "Choose the default for custom/messages-model.") {
@@ -4163,13 +4201,13 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 		}
 	})
 
-	t.Run("an anthropic model that can turn thinking off still gets no Off", func(t *testing.T) {
+	t.Run("an anthropic model that can turn thinking off still gets no off switch", func(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{})
 		setup := apiKeyEffortSetup(cfg, "anthropic", "claude-off-model", "https://api.anthropic.com")
 		defer setup.closeState()
-		answer(t, setup, "High")
-		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"Low", "High", reasoningEffortUnset}) {
-			t.Fatalf("options = %#v, want no Off for the Messages client", got)
+		answer(t, setup, "high")
+		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "high"}) {
+			t.Fatalf("options = %#v, want no off switch for the Messages client", got)
 		}
 	})
 
@@ -4181,17 +4219,17 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 			Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium",
 		})
 		defer setup.closeState()
-		answer(t, setup, "High")
+		answer(t, setup, "high")
 		selector := cfg.Selector.(*fakeSelector)
-		if got := selector.selectDefaults[0]; got != "Medium" {
+		if got := selector.selectDefaults[0]; got != "medium" {
 			t.Fatalf("cursor = %q, want the listing's default", got)
 		}
-		if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{"Low", "Medium", "High", reasoningEffortUnset}) {
+		if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "medium", "high"}) {
 			t.Fatalf("options = %#v", got)
 		}
 	})
 
-	t.Run("a row this install already holds keeps its own answer over the listing", func(t *testing.T) {
+	t.Run("a row this install already holds with no level of its own opens on the listing's default", func(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{})
 		seedEffortRow(t, cfg, process.LLMModelInput{
 			Provider: "chatgpt", Model: "gpt-future", BaseURL: openai.CodexBaseURL, APIPath: "/responses",
@@ -4202,11 +4240,138 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 			Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium",
 		})
 		defer setup.closeState()
-		answer(t, setup, reasoningEffortUnset)
-		if got := cfg.Selector.(*fakeSelector).selectDefaults[0]; got != reasoningEffortUnset {
-			t.Fatalf("cursor = %q, want the provider default the row states", got)
+		answer(t, setup, "high")
+		if got := cfg.Selector.(*fakeSelector).selectDefaults[0]; got != "medium" {
+			t.Fatalf("cursor = %q, want the listing's default", got)
 		}
 	})
+}
+
+// A model with nothing to pick has no level page at all (owner 2026-12-03: 无档位
+// 时不显示该字段，不算必选): the flow skips it, and the pages after it keep their
+// order — the connection test for a custom model, the authorization for every
+// other way in.
+func TestConfigureEffortPageSkipsWhenTheModelWithNoLevels(t *testing.T) {
+	cfg := setupTestConfig(t, &fakeSelector{})
+	setup := newLLMSetup(cfg)
+	setup.setChoice(customChoice())
+	setup.model, setup.baseURL = "nothing-documents-this", "https://api.example.test"
+	// The capability page was answered and declared nothing at all.
+	setup.efforts, setup.offDeclared, setup.thinkingAnswered = nil, false, true
+	defer setup.closeState()
+
+	pages := setup.flowPages()
+	if slices.Contains(pages, setupPageEffort) {
+		t.Fatalf("flowPages = %v, want no level page for a model with nothing to pick", pages)
+	}
+	if got, want := pageAfterEffort(pages), setupPageConnection; got != want {
+		t.Fatalf("pageAfterEffort = %d, want the custom form's connection page %d", got, want)
+	}
+
+	// The same for an API-key model nothing describes: the level page is gone,
+	// so the review's "Change endpoint…" goes on to the authorization.
+	keyed := apiKeyEffortSetup(setupTestConfig(t, &fakeSelector{}), "openai", "not-a-model", "https://api.openai.com/v1")
+	defer keyed.closeState()
+	if slices.Contains(keyed.flowPages(), setupPageEffort) {
+		t.Fatalf("flowPages = %v, want no level page", keyed.flowPages())
+	}
+	if got, want := pageAfterEffort(keyed.flowPages()), setupPageSubagents; got != want {
+		t.Fatalf("pageAfterEffort = %d, want the authorization page %d", got, want)
+	}
+}
+
+// Changing the endpoint on the review asks the level again, because a different
+// endpoint is a different model row and the level belongs to it (plan 311): the
+// answer given for the old endpoint is not kept.
+func TestConfigureReviewEndpointChangedReasksTheLevelForAModelWithLevels(t *testing.T) {
+	installEffortTestCatalog(t)
+	selector := &fakeSelector{
+		selects: []string{"OpenAI", "levels-model", "high", subagentsNo, "low", subagentsYes},
+		inputs:  []string{"sk-live", "https://api2.openai.com/v1", ""},
+		reviews: []string{"Change endpoint…"},
+	}
+	opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
+	if err != nil || !ok {
+		t.Fatalf("configure err=%v ok=%t", err, ok)
+	}
+	if got := strings.Count(strings.Join(selector.selectLabels, "\n"), "Default reasoning effort"); got != 2 {
+		t.Fatalf("level pages = %d, want the page asked again after the endpoint moved", got)
+	}
+	if got := strings.Count(strings.Join(selector.selectLabels, "\n"), "Model\n"); got != 1 {
+		t.Fatalf("the model page was visited again, want only the level page re-asked: %v", selector.selectLabels)
+	}
+	if opts.CapDefaultEffort == nil || *opts.CapDefaultEffort != "low" {
+		t.Fatalf("cap default = %v, want the answer given for the new endpoint", opts.CapDefaultEffort)
+	}
+}
+
+// Stepping back from the level page to a model that cannot take a level saves
+// nothing for it: the flow never keeps the answer given for the model the person
+// stepped away from, in the review, in the probe or in the save (owner
+// 2026-12-03).
+func TestConfigureEffortPageSkippedLeaksNoStaleAnswer(t *testing.T) {
+	installEffortTestCatalog(t)
+	selector := &effortBackSelector{
+		fakeSelector: fakeSelector{
+			// toggle-model is the row the catalog lists with no levels at all.
+			selects: []string{"OpenAI", "levels-model", "toggle-model", subagentsNo},
+			inputs:  []string{"sk-live"},
+		},
+		backAt: map[string]int{"Default reasoning effort": 1},
+	}
+	opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
+	if err != nil || !ok {
+		t.Fatalf("configure err=%v ok=%t", err, ok)
+	}
+	if opts.Model != "toggle-model" {
+		t.Fatalf("model = %q, want the model the page was stepped back to", opts.Model)
+	}
+	if opts.CapDefaultEffort == nil || *opts.CapDefaultEffort != "" {
+		t.Fatalf("cap default = %v, want no level for a model without one", opts.CapDefaultEffort)
+	}
+	fact := ""
+	for _, f := range selector.reviewFacts[len(selector.reviewFacts)-1] {
+		if f.Label == "Default reasoning effort" {
+			fact = f.Value
+		}
+	}
+	if fact != "default" {
+		t.Fatalf("review level = %q, want the word for a row that configures none", fact)
+	}
+
+	// The connection probe reads the same answer.
+	cfg := setupTestConfig(t, &fakeSelector{})
+	setup := apiKeyEffortSetup(cfg, "openai", "levels-model", "https://api.openai.com/v1")
+	defer setup.closeState()
+	setup.defaultEffort, setup.effortAnswered, setup.effortIdentity = "high", true, setup.effortTargetFor().key()
+	setup.model = "toggle-model"
+	params, err := setup.probeParams()
+	if err != nil {
+		t.Fatalf("probeParams: %v", err)
+	}
+	if params != nil && strings.Contains(*params, "effort") {
+		t.Fatalf("probe params = %q, want no effort for a model without levels", *params)
+	}
+}
+
+// With no medium on the scale, the page opens on the level nearest to it — the
+// next one up before the ones below (turn.PreselectedEffort).
+func TestConfigureEffortPageOpensOnTheNearestToMedium(t *testing.T) {
+	installEffortTestCatalog(t)
+	cfg := setupTestConfig(t, &fakeSelector{})
+	// The Messages client drops "none", so this row offers low and high alone.
+	setup := apiKeyEffortSetup(cfg, "anthropic", "claude-off-model", "https://api.anthropic.com")
+	defer setup.closeState()
+	if ok, err := setup.promptDefaultEffort(); err != nil || !ok {
+		t.Fatalf("promptDefaultEffort ok=%t err=%v", ok, err)
+	}
+	selector := cfg.Selector.(*fakeSelector)
+	if got := selector.selectDefaults[0]; got != "high" {
+		t.Fatalf("cursor = %q, want the level nearest to medium", got)
+	}
+	if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "high"}) {
+		t.Fatalf("options = %#v", got)
+	}
 }
 
 // strPtrTUI is one string's pointer, for the inputs that take an optional value.
@@ -4275,11 +4440,12 @@ func (s *effortBackSelector) MultiSelectRichTabbed(label string, items []SelectI
 	return s.fakeSelector.MultiSelectRichTabbed(label, items, opts)
 }
 
-// Every group passes the one default-effort page (plan 311): a subscription's
-// single model, a provider reached with a key, and the custom form whose
-// capability page stays a multi-select. The page's list is what the model can be
-// given — Off only where the model can turn thinking off *and* the client can
-// send it — and Provider default is always there.
+// Every group passes the one default-effort page (plan 311) when its model has a
+// level to pick: a subscription's single model, a provider reached with a key,
+// and the custom form whose capability page stays a multi-select. The page's list
+// is what the model can be given — the off switch only where the model can turn
+// thinking off *and* the client can send it — with no row standing for "the
+// provider decides".
 func TestConnectDefaultEffortAllGroups(t *testing.T) {
 	installEffortTestCatalog(t)
 
@@ -4292,7 +4458,7 @@ func TestConnectDefaultEffortAllGroups(t *testing.T) {
 		}}
 		selector := &fakeSelector{
 			confirms: []bool{true},
-			selects:  []string{"gpt-offered", "High", subagentsNo},
+			selects:  []string{"gpt-offered", "high", subagentsNo},
 		}
 		opts, ok, err := runSubscriptionSetup(t, setupTestConfig(t, selector), sub)
 		if err != nil || !ok {
@@ -4303,10 +4469,10 @@ func TestConnectDefaultEffortAllGroups(t *testing.T) {
 		}
 		// The listing's levels are the page's, and it opens on the listing's
 		// own default because this row is new.
-		if got := selector.selectOptions[1]; !reflect.DeepEqual(got, []string{"Low", "Medium", "High", reasoningEffortUnset}) {
+		if got := selector.selectOptions[1]; !reflect.DeepEqual(got, []string{"low", "medium", "high"}) {
 			t.Fatalf("effort page = %#v", got)
 		}
-		if got := selector.selectDefaults[1]; got != "Medium" {
+		if got := selector.selectDefaults[1]; got != "medium" {
 			t.Fatalf("effort cursor = %q, want the listing's default", got)
 		}
 		if opts.CapDefaultEffort == nil || *opts.CapDefaultEffort != "high" {
@@ -4316,7 +4482,7 @@ func TestConnectDefaultEffortAllGroups(t *testing.T) {
 
 	t.Run("an api key passes the same page and writes no params", func(t *testing.T) {
 		selector := &fakeSelector{
-			selects: []string{"OpenAI", "levels-model", "High", subagentsYes},
+			selects: []string{"OpenAI", "levels-model", "high", subagentsYes},
 			inputs:  []string{"sk-live"},
 		}
 		opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
@@ -4340,12 +4506,12 @@ func TestConnectDefaultEffortAllGroups(t *testing.T) {
 		}
 	})
 
-	t.Run("a custom model keeps its capability page and declares Off there", func(t *testing.T) {
+	t.Run("a custom model keeps its capability page and declares the off switch there", func(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{
 			confirms: []bool{false},
-			// minimal, low and the seventh item Off (plan 311).
+			// minimal, low and the seventh item (the off switch, plan 311).
 			multiSelects: [][]int{{0, 1, 6}},
-			selects:      []string{"Off"},
+			selects:      []string{"none"},
 		})
 		opts, ok, err := PromptMainLLMSetup(withCustomAnswers(cfg, customAnswers{
 			baseURL: "https://api.example.com/v1", protocol: "OpenAI Chat Completions",
@@ -4370,53 +4536,49 @@ func TestConnectDefaultEffortAllGroups(t *testing.T) {
 		}
 	})
 
-	t.Run("a model with nothing to pick still gets the page", func(t *testing.T) {
-		selector := &fakeSelector{selects: []string{"OpenAI", "toggle-model", reasoningEffortUnset, subagentsNo}, inputs: []string{"sk-live"}}
+	t.Run("a model with nothing to pick gets no page", func(t *testing.T) {
+		selector := &fakeSelector{selects: []string{"OpenAI", "toggle-model", subagentsNo}, inputs: []string{"sk-live"}}
 		opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
 		if err != nil || !ok {
 			t.Fatalf("configure err=%v ok=%t", err, ok)
 		}
-		var effortOptions []string
-		var title string
-		for i, label := range selector.selectLabels {
+		for _, label := range selector.selectLabels {
 			if strings.HasPrefix(label, "Default reasoning effort") {
-				effortOptions, title = selector.selectOptions[i], label
+				t.Fatalf("a model with no level opened the page: %q", label)
 			}
 		}
-		if !reflect.DeepEqual(effortOptions, []string{reasoningEffortUnset}) {
-			t.Fatalf("effort page = %#v, want the provider default alone", effortOptions)
-		}
-		if !strings.Contains(title, "No discrete reasoning levels are available for this model.") {
-			t.Fatalf("page = %q, want the sentence for a model with no levels", title)
-		}
+		// The save still states the answer explicitly, and that answer is empty:
+		// the row is left with no level of its own.
 		if opts.CapDefaultEffort == nil || *opts.CapDefaultEffort != "" {
-			t.Fatalf("cap default = %v, want an explicit provider default", opts.CapDefaultEffort)
+			t.Fatalf("cap default = %v, want the empty level", opts.CapDefaultEffort)
 		}
 	})
 
-	// Off is three states, not a toggle (plan 311): the model must be able to
-	// turn thinking off, and the client that serves it must be able to send it.
+	// The off switch is three states, not a toggle (plan 311): the model must be
+	// able to turn thinking off, and the client that serves it must be able to
+	// send it.
 	for _, tc := range []struct {
 		name     string
 		provider string
 		model    string
+		answer   string
 		want     []string
 	}{
 		{
-			name: "off-capable on a protocol that sends it", provider: "OpenAI", model: "off-model",
-			want: []string{"Off", "Low", "Medium", reasoningEffortUnset},
+			name: "off-capable on a protocol that sends it", provider: "OpenAI", model: "off-model", answer: "low",
+			want: []string{"none", "low", "medium"},
 		},
 		{
-			name: "no off capability", provider: "OpenAI", model: "levels-model",
-			want: []string{"Low", "Medium", "High", reasoningEffortUnset},
+			name: "no off capability", provider: "OpenAI", model: "levels-model", answer: "medium",
+			want: []string{"low", "medium", "high"},
 		},
 		{
-			name: "off-capable but the Messages client cannot send it", provider: "Anthropic", model: "claude-off-model",
-			want: []string{"Low", "High", reasoningEffortUnset},
+			name: "off-capable but the Messages client cannot send it", provider: "Anthropic", model: "claude-off-model", answer: "high",
+			want: []string{"low", "high"},
 		},
 	} {
-		t.Run("Off: "+tc.name, func(t *testing.T) {
-			selector := &fakeSelector{selects: []string{tc.provider, tc.model, reasoningEffortUnset, subagentsNo}, inputs: []string{"sk-live"}}
+		t.Run("off switch: "+tc.name, func(t *testing.T) {
+			selector := &fakeSelector{selects: []string{tc.provider, tc.model, tc.answer, subagentsNo}, inputs: []string{"sk-live"}}
 			cfg := setupTestConfig(t, selector)
 			if _, ok, err := PromptMainLLMSetup(cfg); err != nil || !ok {
 				t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -4460,6 +4622,8 @@ func TestConnectDefaultEffortNavigation(t *testing.T) {
 
 	t.Run("Esc on a subscription's level returns to the model list and writes nothing", func(t *testing.T) {
 		sub := chatGPTLike()
+		// A listing that names levels, so the page is part of this flow.
+		sub.offers[0].Efforts = []string{"low", "medium", "high"}
 		selector := &effortBackSelector{
 			fakeSelector: fakeSelector{confirms: []bool{true}, selects: []string{"gpt-future"}},
 			backAt:       map[string]int{"Default reasoning effort": 1},
@@ -4503,7 +4667,7 @@ func TestConnectDefaultEffortNavigation(t *testing.T) {
 	t.Run("changing the model asks the level again with that model's own list", func(t *testing.T) {
 		selector := &effortBackSelector{
 			fakeSelector: fakeSelector{
-				selects: []string{"OpenAI", "levels-model", "off-model", "Off", subagentsNo},
+				selects: []string{"OpenAI", "levels-model", "off-model", "none", subagentsNo},
 				inputs:  []string{"sk-live"},
 			},
 			backAt: map[string]int{"Default reasoning effort": 1},
@@ -4529,11 +4693,11 @@ func TestConnectDefaultEffortNavigation(t *testing.T) {
 				at = i
 			}
 		}
-		if at < 0 || !reflect.DeepEqual(selector.selectOptions[at], []string{"Off", "Low", "Medium", reasoningEffortUnset}) {
+		if at < 0 || !reflect.DeepEqual(selector.selectOptions[at], []string{"none", "low", "medium"}) {
 			t.Fatalf("effort page = %#v, want the second model's own list", selector.selectOptions)
 		}
-		if got := selector.selectDefaults[at]; got != reasoningEffortUnset {
-			t.Fatalf("second page cursor = %q, want the fresh model's default", got)
+		if got := selector.selectDefaults[at]; got != "medium" {
+			t.Fatalf("second page cursor = %q, want the fresh model's own default", got)
 		}
 	})
 }
@@ -4552,7 +4716,7 @@ func TestConnectDefaultEffortSubscriptionPersistsAfterExecute(t *testing.T) {
 		return process.Context{Home: cfg.Home, ConfigPath: cfg.ConfigPath, Config: appcfg.Root{}}
 	}
 
-	selector := &fakeSelector{confirms: []bool{true}, selects: []string{"gpt-official", "High", subagentsYes}}
+	selector := &fakeSelector{confirms: []bool{true}, selects: []string{"gpt-official", "high", subagentsYes}}
 	cfg := setupTestConfig(t, selector)
 	opts, ok, err := runSubscriptionSetup(t, cfg, sub)
 	if err != nil || !ok {
@@ -4581,9 +4745,10 @@ func TestConnectDefaultEffortSubscriptionPersistsAfterExecute(t *testing.T) {
 		t.Fatalf("row = %+v, want this flow's authorization", row)
 	}
 
-	// A second pass choosing the provider's own default clears both the level and
-	// the params effort, and the official default does not come back.
-	selector = &fakeSelector{confirms: []bool{true}, selects: []string{"gpt-official", reasoningEffortUnset, subagentsNo}}
+	// A second pass answers the level the user picks, which wins over both the level
+	// the row already carried and the listing's official default — the page is the
+	// user's answer, and it is always a level (owner 2026-12-03).
+	selector = &fakeSelector{confirms: []bool{true}, selects: []string{"gpt-official", "high", subagentsNo}}
 	cfg = setupTestConfig(t, selector)
 	seedEffortRow(t, cfg, process.LLMModelInput{
 		Provider: "chatgpt", Model: "gpt-official", BaseURL: openai.CodexBaseURL, APIPath: "/responses",
@@ -4598,8 +4763,8 @@ func TestConnectDefaultEffortSubscriptionPersistsAfterExecute(t *testing.T) {
 		t.Fatalf("Execute: %v", err)
 	}
 	row = readRow(t, cfg, rep.ModelID)
-	if row.CapDefaultEffort != "" {
-		t.Fatalf("cap_default_effort = %q, want it cleared", row.CapDefaultEffort)
+	if row.CapDefaultEffort != "high" {
+		t.Fatalf("cap_default_effort = %q, want the level the user picked", row.CapDefaultEffort)
 	}
 	if row.SubagentAllowed {
 		t.Fatalf("row = %+v, want the second pass's answer", row)
@@ -4629,7 +4794,7 @@ func TestConnectDefaultEffortUsesSelectedIdentity(t *testing.T) {
 			check:  turn.SignInCheck{State: turn.SignInUsable},
 			offers: []subscription.Offer{offerA, offerB},
 		}
-		selector := &fakeSelector{selects: []string{"Same Name", reasoningEffortUnset, subagentsNo}}
+		selector := &fakeSelector{selects: []string{"Same Name", subagentsNo}}
 		opts, ok, err := runSubscriptionSetup(t, setupTestConfig(t, selector), sub)
 		if err != nil || !ok {
 			t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -4650,7 +4815,7 @@ func TestConnectDefaultEffortUsesSelectedIdentity(t *testing.T) {
 			check:  turn.SignInCheck{State: turn.SignInUsable},
 			offers: []subscription.Offer{offerB},
 		}
-		selector = &fakeSelector{selects: []string{"Same Name", reasoningEffortUnset, subagentsNo}}
+		selector = &fakeSelector{selects: []string{"Same Name", subagentsNo}}
 		opts, ok, err = runSubscriptionSetup(t, setupTestConfig(t, selector), onlyB)
 		if err != nil || !ok {
 			t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -4697,23 +4862,24 @@ func TestConnectDefaultEffortUsesSelectedIdentity(t *testing.T) {
 		if ok, err := setup.promptDefaultEffort(); err != nil || !ok {
 			t.Fatalf("promptDefaultEffort ok=%t err=%v", ok, err)
 		}
-		if got := selector.selectDefaults[1]; got != "Low" {
+		if got := selector.selectDefaults[1]; got != "low" {
 			t.Fatalf("effort cursor = %q, want the mirror row's own level", got)
 		}
+		// The primary row is a different model row: it has no levels of its own,
+		// so it gets no page, and the mirror's answer never travels with it.
 		setup.selectedOfferIdx = 0
-		selector.selects = append(selector.selects, reasoningEffortUnset)
-		if ok, err := setup.promptDefaultEffort(); err != nil || !ok {
-			t.Fatalf("promptDefaultEffort ok=%t err=%v", ok, err)
+		if setup.offersEffortPage() {
+			t.Fatal("the primary row has no levels, want no effort page")
 		}
-		if got := selector.selectDefaults[2]; got != reasoningEffortUnset {
-			t.Fatalf("effort cursor = %q, want the primary row's empty answer, not the mirror's", got)
+		if got := setup.answeredEffort(); got != "" {
+			t.Fatalf("answer = %q, want the mirror row's level to stay on the mirror", got)
 		}
 		setup.closeState()
 	})
 
 	t.Run("the wire id is written, not the vendor's name", func(t *testing.T) {
 		sub := qoderCNLike()
-		selector := &fakeSelector{selects: []string{"Qwen3.8-Max", reasoningEffortUnset, subagentsNo}}
+		selector := &fakeSelector{selects: []string{"Qwen3.8-Max", subagentsNo}}
 		opts, ok, err := runSubscriptionSetup(t, setupTestConfig(t, selector), sub)
 		if err != nil || !ok {
 			t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -4733,7 +4899,7 @@ func TestConnectDefaultEffortUsesSelectedIdentity(t *testing.T) {
 		// carries the one it displayed.
 		legacy := sub.offers[0]
 		legacy.APIPath = "/chat/completions"
-		cfg := setupTestConfig(t, &fakeSelector{selects: []string{"glm-5.3", "High", subagentsNo}})
+		cfg := setupTestConfig(t, &fakeSelector{selects: []string{"glm-5.3", "high", subagentsNo}})
 		legacyID := offerRowSeed(t, cfg, sub, legacy, "sk-legacy-row")
 		seedEffortRow(t, cfg, process.LLMModelInput{
 			Provider: legacy.Provider, Model: legacy.Model, BaseURL: legacy.BaseURL, APIPath: legacy.APIPath,
@@ -4776,11 +4942,11 @@ func TestConnectDefaultEffortOffSplit(t *testing.T) {
 		return process.Context{Home: cfg.Home, ConfigPath: cfg.ConfigPath, Config: appcfg.Root{}}
 	}
 
-	t.Run("a custom model's Off tick is a column, never a level", func(t *testing.T) {
+	t.Run("a custom model's off tick is a column, never a level", func(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{
 			confirms:     []bool{false},
 			multiSelects: [][]int{{1, 2, 6}},
-			selects:      []string{"Off"},
+			selects:      []string{"none"},
 		})
 		opts, ok, err := PromptMainLLMSetup(withCustomAnswers(cfg, customAnswers{
 			baseURL: "https://api.example.com/v1", protocol: "OpenAI Chat Completions",
@@ -4839,11 +5005,11 @@ func TestConnectDefaultEffortOffSplit(t *testing.T) {
 				effortOptions = selector.selectOptions[i]
 			}
 		}
-		if !reflect.DeepEqual(effortOptions, []string{"Low", "High", reasoningEffortUnset}) {
-			t.Fatalf("effort page = %#v, want the levels just declared and no Off", effortOptions)
+		if !reflect.DeepEqual(effortOptions, []string{"low", "high"}) {
+			t.Fatalf("effort page = %#v, want the levels just declared and no off switch", effortOptions)
 		}
-		if opts.CapDefaultEffort == nil || *opts.CapDefaultEffort != "" {
-			t.Fatalf("cap default = %v, want the stale none replaced by the provider default", opts.CapDefaultEffort)
+		if opts.CapDefaultEffort == nil || *opts.CapDefaultEffort != "high" {
+			t.Fatalf("cap default = %v, want the level nearest to medium", opts.CapDefaultEffort)
 		}
 	})
 
@@ -4858,8 +5024,8 @@ func TestConnectDefaultEffortOffSplit(t *testing.T) {
 		if ok, err := setup.promptDefaultEffort(); err != nil || !ok {
 			t.Fatalf("promptDefaultEffort ok=%t err=%v", ok, err)
 		}
-		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"Low", "Medium", reasoningEffortUnset}) {
-			t.Fatalf("effort page = %#v, want the row's explicit no to hide Off", got)
+		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "medium"}) {
+			t.Fatalf("effort page = %#v, want the row's explicit no to hide the off switch", got)
 		}
 	})
 
@@ -4870,7 +5036,7 @@ func TestConnectDefaultEffortOffSplit(t *testing.T) {
 			BaseURL: openai.CodexBaseURL, APIPath: "/responses", PlanLabel: "ChatGPT plan", Default: true,
 			Efforts: []string{"none", "low", "medium"},
 		}}
-		selector := &fakeSelector{confirms: []bool{true}, selects: []string{"gpt-offered", "Off", subagentsNo}}
+		selector := &fakeSelector{confirms: []bool{true}, selects: []string{"gpt-offered", "none", subagentsNo}}
 		cfg := setupTestConfig(t, selector)
 		opts, ok, err := runSubscriptionSetup(t, cfg, sub)
 		if err != nil || !ok {
@@ -4902,7 +5068,7 @@ func TestConnectDefaultEffortProbeAndSession(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{
 			confirms:     []bool{false, true},
 			multiSelects: [][]int{{1, 3}},
-			selects:      []string{"High"},
+			selects:      []string{"high"},
 		})
 		// The row already carries request parameters and a level of its own.
 		params := `{"temperature":0.2,"reasoning":{"effort":"low"}}`
@@ -4931,7 +5097,7 @@ func TestConnectDefaultEffortProbeAndSession(t *testing.T) {
 		cfg = setupTestConfig(t, &fakeSelector{
 			confirms:     []bool{true, true},
 			multiSelects: [][]int{{1, 3}},
-			selects:      []string{"High"},
+			selects:      []string{"high"},
 		})
 		seedEffortRow(t, cfg, process.LLMModelInput{
 			Provider: "custom", Model: "gpt-4o-vendor", BaseURL: "https://api.example.com/v1",
@@ -4991,8 +5157,7 @@ func TestConnectDefaultEffortProbeAndSession(t *testing.T) {
 			label string
 			want  string
 		}{
-			{name: "a level", label: "High", want: "high"},
-			{name: "the provider's own default", label: reasoningEffortUnset, want: ""},
+			{name: "a level", label: "high", want: "high"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				selector := &fakeSelector{
@@ -5113,20 +5278,20 @@ func TestConnectDefaultEffortRendersSingleChoice(t *testing.T) {
 	effort := waitForPanelText(panel.render, "Default reasoning effort")
 	for _, want := range []string{
 		"Choose the default for chatgpt/gpt-future.",
-		"Low", "Medium", "High", "Provider default",
+		"low", "medium", "high",
 		"enter to confirm", "esc to go back",
 	} {
 		if !strings.Contains(effort, want) {
 			t.Fatalf("effort page = %q, want it to carry %q", effort, want)
 		}
 	}
-	if strings.Contains(effort, "Off") {
+	if strings.Contains(effort, "none") {
 		t.Fatalf("effort page = %q, this model cannot turn thinking off", effort)
 	}
-	// The wire ids are the levels' own; the page shows the names every other
-	// picker shows.
-	if strings.Contains(effort, "xHigh") && !strings.Contains(effort, "low") {
-		t.Fatalf("effort page = %q, want the levels the model offers", effort)
+	// The rows are the wire ids themselves (owner 2026-12-02), and no row stands
+	// for the provider deciding any more: the list is the model's levels alone.
+	if strings.Contains(effort, "xhigh") {
+		t.Fatalf("effort page = %q, want only the levels the model offers", effort)
 	}
 
 	// Esc goes back to the model list, not out of the flow: the person is one
@@ -5190,7 +5355,7 @@ func TestSetupPickModelListsTheProvidersModels(t *testing.T) {
 	selector := &fakeSelector{
 		// Z.AI offers six endpoints, so the provider page is followed by the
 		// endpoint page; this one is Messages-compatible.
-		selects: []string{"Z.AI", "Coding Plan China", "glm-5.3-flash", reasoningEffortUnset, subagentsNo},
+		selects: []string{"Z.AI", "Coding Plan China", "glm-5.3-flash", "low", subagentsNo},
 		inputs:  []string{"sk-zhipu"},
 	}
 	opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
@@ -5232,7 +5397,7 @@ func TestSetupPickModelFallsBackToTypingWhenTheProviderListsNothing(t *testing.T
 	calls := stubProviderModels(t, nil, errors.New("the API key was refused"))
 	var out bytes.Buffer
 	cfg := setupTestConfig(t, &fakeSelector{
-		selects: []string{"OpenAI", reasoningEffortUnset, subagentsNo},
+		selects: []string{"OpenAI", "medium", subagentsNo},
 		inputs:  []string{"sk-live", "gpt-5.5"},
 	})
 	cfg.Output = &out

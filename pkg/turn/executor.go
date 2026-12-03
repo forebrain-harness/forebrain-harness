@@ -928,25 +928,28 @@ func chooseModel(ctx Context, value string) Result {
 	}
 	configured := strings.TrimSpace(chosen.ConfiguredEffort)
 	ids := OrderedEfforts(chosen.ReasoningEfforts)
-	// The same list the web's effort chip draws: the levels in the one fixed
-	// order, and a bare 「Default」 entry first when the conversation pins no
-	// level or the row configures none — the two cases where the empty level is
-	// a real choice rather than a second copy of a named one.
-	if current == "" || configured == "" {
-		ids = append([]string{""}, ids...)
+	// The list is the model's own levels in the one fixed order: no bare entry
+	// stands for "the provider decides" any more (owner 2026-12-03: 删掉
+	// default/默认 这个档位选项). A conversation that pins no level (a legacy
+	// empty pin) opens on the one rule every surface shares — the row's
+	// default, else the nearest to medium — so the picker has a row under the
+	// cursor whenever the model offers one. A pin the row no longer sends is
+	// left as it is: no row is Current and the terminal opens on the first
+	// level (run.go's `current == -1`), which stays.
+	if current == "" {
+		current = PreselectedEffort(configured, ids, slices.Contains(ids, "none"))
 	}
 	items := make([]PickerItem, len(ids))
 	for i, effort := range ids {
 		items[i] = PickerItem{
 			Value: encodeEffortChoice(chosen.ID, chosen.Label, effort, changed),
 			// Label stays the raw level id: it is the protocol value the pick
-			// sends, and the web localizes it. ValueLabel is the terminal's
-			// English name; FromSetting marks the level the row configures,
-			// which is not Current (the level the conversation is pinned to).
-			Label:       effort,
-			ValueLabel:  EffortEnglishLabel(effort),
-			FromSetting: effort != "" && effort == configured,
-			Current:     effort == current,
+			// sends, and the web localizes it. ValueLabel is that same id, the
+			// value the request carries, because the terminal shows the wire
+			// value alone (owner 2026-12-02).
+			Label:      effort,
+			ValueLabel: EffortEnglishLabel(effort),
+			Current:    effort == current,
 		}
 	}
 	return Result{Handled: true, Reply: reply, Picker: &Picker{Command: "model-effort", Title: "Reasoning effort", Hint: "How long " + name + " thinks before it answers", Items: items}}
