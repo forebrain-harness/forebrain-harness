@@ -224,9 +224,9 @@ var builtinProviders = []BuiltinProvider{
 		Endpoints: []ProviderEndpoint{
 			{BaseURL: "https://api.z.ai/api/paas/v4", APIPath: APIPathChatCompletions, Hint: "GLM via OpenAI-compatible endpoint"},
 			{Label: "Coding Plan Global", LabelZH: "Coding Plan国际", BaseURL: "https://api.z.ai/api/anthropic", APIPath: APIPathAnthropicMessages},
-			{Label: "Coding Plan Global (OpenAI)", LabelZH: "Coding Plan国际（OpenAI 兼容）", BaseURL: "https://api.z.ai/api/coding/paas/v4", APIPath: APIPathChatCompletions},
+			{Label: "Coding Plan Global (OpenAI Chat Completions)", LabelZH: "Coding Plan国际（OpenAI Chat Completions）", BaseURL: "https://api.z.ai/api/coding/paas/v4", APIPath: APIPathChatCompletions},
 			{Label: "Coding Plan China", LabelZH: "Coding Plan国内", BaseURL: "https://open.bigmodel.cn/api/anthropic", APIPath: APIPathAnthropicMessages},
-			{Label: "Coding Plan China (OpenAI)", LabelZH: "Coding Plan国内（OpenAI 兼容）", BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4", APIPath: APIPathChatCompletions},
+			{Label: "Coding Plan China (OpenAI Chat Completions)", LabelZH: "Coding Plan国内（OpenAI Chat Completions）", BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4", APIPath: APIPathChatCompletions},
 			{Label: "Standard China", LabelZH: "标准国内", BaseURL: "https://open.bigmodel.cn/api/paas/v4", APIPath: APIPathChatCompletions},
 		},
 	},
@@ -238,9 +238,9 @@ var builtinProviders = []BuiltinProvider{
 			// The domestic pay-as-you-go host and the M Plan subscription share
 			// api.minimax.cn (the keys differ: sk-… and sk-cp-…), so it is one
 			// pair of endpoints rather than a row per plan (owner 2026-12-03).
-			{Label: "CN (OpenAI)", LabelZH: "国内（OpenAI 兼容）", BaseURL: "https://api.minimax.cn/v1", APIPath: APIPathChatCompletions},
+			{Label: "CN (OpenAI Chat Completions)", LabelZH: "国内（OpenAI Chat Completions）", BaseURL: "https://api.minimax.cn/v1", APIPath: APIPathChatCompletions},
 			{Label: "CN (Anthropic)", LabelZH: "国内（Anthropic 兼容）", BaseURL: "https://api.minimax.cn/anthropic", APIPath: APIPathAnthropicMessages},
-			{Label: "Global (OpenAI)", LabelZH: "国际站（OpenAI 兼容）", BaseURL: "https://api.minimax.io/v1", APIPath: APIPathChatCompletions},
+			{Label: "Global (OpenAI Chat Completions)", LabelZH: "国际站（OpenAI Chat Completions）", BaseURL: "https://api.minimax.io/v1", APIPath: APIPathChatCompletions},
 		},
 	},
 	{
@@ -248,7 +248,7 @@ var builtinProviders = []BuiltinProvider{
 		// longcat-2.5-preview, so no Models data is needed here.
 		ID: "meituan", Label: "Meituan LongCat", LabelZH: "美团 LongCat",
 		Endpoints: []ProviderEndpoint{
-			{Label: "OpenAI compatible", LabelZH: "OpenAI 兼容", BaseURL: "https://api.longcat.chat/openai/v1", APIPath: APIPathChatCompletions},
+			{Label: "OpenAI Chat Completions", LabelZH: "OpenAI Chat Completions", BaseURL: "https://api.longcat.chat/openai/v1", APIPath: APIPathChatCompletions},
 			{Label: "Anthropic compatible", LabelZH: "Anthropic 兼容", BaseURL: "https://api.longcat.chat/anthropic", APIPath: APIPathAnthropicMessages},
 		},
 	},
@@ -303,8 +303,8 @@ var builtinProviders = []BuiltinProvider{
 		Endpoints: []ProviderEndpoint{
 			{Label: "Coding Plan", LabelZH: "Coding Plan", BaseURL: "https://ark.cn-beijing.volces.com/api/coding", APIPath: APIPathAnthropicMessages},
 			{Label: "Agent Plan", LabelZH: "Agent Plan", BaseURL: "https://ark.cn-beijing.volces.com/api/plan", APIPath: APIPathAnthropicMessages},
-			{Label: "Coding Plan OpenAI", LabelZH: "Coding Plan OpenAI 兼容", BaseURL: "https://ark.cn-beijing.volces.com/api/coding/v3", APIPath: APIPathChatCompletions},
-			{Label: "Agent Plan OpenAI", LabelZH: "Agent Plan OpenAI 兼容", BaseURL: "https://ark.cn-beijing.volces.com/api/plan/v3", APIPath: APIPathChatCompletions},
+			{Label: "Coding Plan OpenAI", LabelZH: "Coding Plan OpenAI Chat Completions", BaseURL: "https://ark.cn-beijing.volces.com/api/coding/v3", APIPath: APIPathChatCompletions},
+			{Label: "Agent Plan OpenAI", LabelZH: "Agent Plan OpenAI Chat Completions", BaseURL: "https://ark.cn-beijing.volces.com/api/plan/v3", APIPath: APIPathChatCompletions},
 			{Label: "Pay as you go", LabelZH: "按量付费", BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIPath: APIPathChatCompletions},
 		},
 		Models: []BuiltinModel{

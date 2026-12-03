@@ -89,7 +89,7 @@ func TestBuiltinProviderRegistryShape(t *testing.T) {
 func TestBuiltinProviderNewProviderEndpoints(t *testing.T) {
 	cases := map[string][]ProviderEndpoint{
 		"meituan": {
-			{Label: "OpenAI compatible", LabelZH: "OpenAI 兼容", BaseURL: "https://api.longcat.chat/openai/v1", APIPath: APIPathChatCompletions},
+			{Label: "OpenAI Chat Completions", LabelZH: "OpenAI Chat Completions", BaseURL: "https://api.longcat.chat/openai/v1", APIPath: APIPathChatCompletions},
 			{Label: "Anthropic compatible", LabelZH: "Anthropic 兼容", BaseURL: "https://api.longcat.chat/anthropic", APIPath: APIPathAnthropicMessages},
 		},
 		"tencent": {
