@@ -44,7 +44,12 @@
 ## Implementation (2026-12-03)
 
 - **Branch**: `exec-434-model-name-picker`, worktree `.worktrees/exec-434-model-name-picker`,
-  started from `06fbc1db`. **Not merged** — merging and worktree cleanup are the owner's decision.
+  started from `06fbc1db`. **Merged into `dev` as `2f1d8069`** (owner 2026-12-03); the worktree and
+  the branch are deleted. The merge had to preserve another agent's uncommitted work in five files
+  the branch also touches (`frontend/src/lib/api.ts`, `pkg/process/llm_models{,_test}.go`,
+  `pkg/tui/setup{,_test}.go`): their diff was backed up, re-applied onto the merged content and
+  proven identical (same added/removed line set), and the merged tree passes `go vet` on both Go
+  packages plus `pnpm typecheck` and the 36 focused frontend tests.
 - **Commits**: `254f0b9f` `feat(models): list a provider's own models from its own API for the name
   picker` (16 files, +1672/−21); `623dddd8` `refactor(models): name the OpenAI protocol in endpoint
   labels` (3 files, +9/−9).
