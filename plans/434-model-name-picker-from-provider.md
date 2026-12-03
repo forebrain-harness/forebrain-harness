@@ -32,6 +32,43 @@
   gains no new row; ② the Qianfan provider id stays **`qianfan`** and `TestBuiltinProvidersAreUsableWithoutCatalogRows`
   is changed instead of the id (its `Models` table stays empty); ③ the existing assertions that pin an
   old endpoint/id set may be updated item by item (listed in Step 1).
+- **Also amended 2026-12-03 while the plan ran**: (a) two corrections the executor's probes forced —
+  volcengine already carried all five endpoints (`/api/coding`, `/api/plan`, `/api/coding/v3`,
+  `/api/plan/v3`, `/api/v3`) at the baseline, so its two table rows needed no work; and the Done
+  criterion's `/api/plan/v3` count of 0 was wrong (that row is pre-existing), so the grep now names
+  only the two lines this plan must keep out; (b) owner wording ruling: every endpoint label that
+  named the OpenAI protocol now says **「OpenAI Chat Completions」** in both languages
+  (`OpenAI 兼容` / `OpenAI compatible` / `(OpenAI)` / `Coding Plan OpenAI 兼容`), on all three
+  surfaces, because the labels come from one registry. `Anthropic 兼容` was not renamed.
+
+## Implementation (2026-12-03)
+
+- **Branch**: `exec-434-model-name-picker`, worktree `.worktrees/exec-434-model-name-picker`,
+  started from `06fbc1db`. **Not merged** — merging and worktree cleanup are the owner's decision.
+- **Commits**: `254f0b9f` `feat(models): list a provider's own models from its own API for the name
+  picker` (16 files, +1672/−21); `623dddd8` `refactor(models): name the OpenAI protocol in endpoint
+  labels` (3 files, +9/−9).
+- **Verdict**: APPROVE. Reviewer's own re-run in the worktree: `gofmt` clean; `go vet` (config,
+  gateway, process) exit 0; `pkg/config` focused + full ok (`TestProviderRegistryTokenPlanEndpoints`
+  passed, 9 assertions); `pkg/process -run TestListProviderModels` 7 PASS; `pkg/gateway -run
+  TestLLMModelProviderModels` 3 PASS; `pkg/tui -run 'TestSetupPickModel|TestOnboardPickModel|TestOnboard|
+  TestProviderGroupsGeneratedFromTheRegistryKeepTheOldList|TestSupportedProvidersMatchMainstreamSet|
+  TestSelectLLMProviderUsesSelectorLabels'` 12 PASS; `pnpm exec vitest run` 36 PASS; full frontend
+  204 files / 1713 tests; webview 12 files / 140 tests + typecheck; `pkg/architecture` fails the same
+  five as the baseline; every changed path in scope; `grep -rn 'OpenAI 兼容\|OpenAI兼容\|OpenAI
+  compatible' pkg frontend editors` → 0. Prototype re-checked at 380×900 in a browser capture: the
+  protocol control reads `OpenAI Chat Completions` with no clipping.
+- **Accepted deviations**: (1) the two expectation lists use the registry order
+  `[meituan, tencent, qianfan, stepfun, volcengine, byteplus]`, not the amendment's wording;
+  (2) `useSetupTestCatalog` / `installEffortTestCatalog` now also install a `listProviderModels`
+  stub answering the catalog's ids, which keeps ~19 pre-existing page tests on their scripted model
+  names without a network — the live path is proved by the four `TestSetupPickModel*` cases and the
+  onboarding case, which install their own answers; (3) all 22 registry rows are
+  「未经真实 Key 验证」: no provider key exists in this environment, every address was re-read from
+  its official page instead.
+- **Left open for the owner**: volcengine's English halves stay `Coding Plan OpenAI` / `Agent Plan
+  OpenAI` (they never spelled 兼容, so nothing was renamed there) while the Chinese halves now read
+  `… OpenAI Chat Completions`; spelling the English halves out too is a one-line change.
 
 ## Why this matters
 
@@ -711,7 +748,7 @@ Key 以 `fail-` 开头（演示失败）→ 箭头始终不出现、模型名称
 - [ ] `… -run 'TestOnboard' -count=1` 相对 Step 0 基线无红项（既有 4 条 onboarding 用例在设替身后仍绿）；`grep -n 'catalogModelOptions(s.choice.Provider)' pkg/tui/setup.go` **无输出**（内置路径不再读静态目录）；`grep -c 'listProviderModels' pkg/tui/setup.go` ≥ 3。
 - [ ] `grep -c 'models-model-name' frontend/src/components/models/ModelNameInput.vue` = 1，`ModelFormDrawer.vue` 内 = 0。
 - [ ] `grep -cE 'qianfan|stepfun|/plan/v3|/plan/anthropic|api\.moonshot\.cn/v1|api\.kimi\.(com|ai)/coding|token-plan\.cn-beijing|api\.minimax\.cn|/api/coding/v3|apps/anthropic' pkg/config/provider_registry.go` ≥ 18。
-- [ ] `grep -cE '/api/plan/v3|bytepluses\.com/api/coding/v3|qianfan\.baidubce\.com/anthropic' pkg/config/provider_registry.go` = 0（本期不登记的线路未被顺手加进去）。
+- [ ] `grep -cE 'bytepluses\.com/api/coding/v3|qianfan\.baidubce\.com/anthropic' pkg/config/provider_registry.go` = 0（本期不登记的两条线路未被顺手加进去）；`/api/plan/v3`（火山 Agent Plan OpenAI 兼容）在基线里就有，不在此列的清除范围内。
 - [ ] 前端全量、webview、`scripts/verify-vscode-ext.sh`：相对 Step 0 基线无新增红项。
 - [ ] `pkg/architecture` 失败集合与 Step 0 基线逐行一致。
 - [ ] 改动文件全部在 In scope 内（`git status --porcelain`）。
