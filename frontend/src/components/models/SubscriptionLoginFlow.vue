@@ -59,7 +59,6 @@
           </button>
         </div>
         <p v-if="!subscriptions.length" class="listnote">{{ t('models.subscribeEmpty') }}</p>
-        <p class="listnote">{{ t('models.subscribeNote') }}</p>
       </template>
     </template>
 

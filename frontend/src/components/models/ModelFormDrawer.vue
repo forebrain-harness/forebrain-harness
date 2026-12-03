@@ -52,7 +52,6 @@
           <b>{{ sourceRow.sourceAccount.name }}</b>
           <span v-if="sourceAccountDetail">（{{ sourceAccountDetail }}）</span>
         </div>
-        <p v-if="!isPage">{{ sourceRow.loginBacked ? t('models.sourceLoginHint') : t('models.sourceKeyHint') }}</p>
       </div>
 
       <div class="rows">
@@ -70,7 +69,6 @@
         </div>
       </div>
       <div class="src__switch">
-        {{ t('models.sourceSwitchHint') }}
         <button type="button" data-testid="models-open-subscribe" @click="emit('openSubscribe', sourceRow.source || '')">
           {{ t('models.openSubscribe') }}
         </button>
@@ -89,36 +87,13 @@
         />
       </div>
 
-      <!-- A provider serving more than one endpoint (a plan and its compatible
-           address) picks the address here; one endpoint needs no question. -->
-      <div v-if="endpoints.length > 1" class="models-field">
-        <span class="models-field__label">{{ t('models.endpoint') }}</span>
-        <div class="models-chips">
-          <button
-            v-for="(endpoint, index) in endpoints"
-            :key="endpoint.name"
-            type="button"
-            class="models-chip"
-            :class="{ 'models-chip--on': draft.endpointIndex === index }"
-            role="radio"
-            :aria-checked="draft.endpointIndex === index"
-            :data-endpoint="index"
-            @click="pickEndpoint(index)"
-          >
-            {{ endpoint.name }}
-          </button>
-        </div>
-      </div>
-
       <div class="models-field">
         <span class="models-field__label">{{ t('models.baseUrl') }}</span>
-        <Input
+        <EndpointInput
           v-model="draft.baseUrl"
-          class="forebrain-field h-[32px] font-mono text-[12px]"
-          placeholder="https://api.example.com/v1"
-          autocomplete="off"
-          spellcheck="false"
-          data-testid="models-base-url"
+          :endpoints="endpoints.length > 1 ? endpoints : []"
+          :placeholder="'https://api.example.com/v1'"
+          @pick="pickEndpoint"
         />
       </div>
 
@@ -133,7 +108,6 @@
           @update:verbatim="draft.verbatim = $event"
         />
         <RequestUrlLine v-if="!isPage" :base-url="draft.baseUrl" :api-path="draft.apiPath" :verbatim="draft.verbatim" />
-        <span v-if="draft.verbatim && !isPage" class="models-field__hint">{{ t('models.customProtocolHint') }}</span>
       </div>
 
       <div class="models-field">
@@ -187,20 +161,6 @@
           spellcheck="false"
           data-testid="models-model-name"
         />
-        <div v-if="suggestions.length" class="models-sugg">
-          {{ t('models.commonModels') }}
-          <button
-            v-for="name in suggestions"
-            :key="name"
-            type="button"
-            class="models-sugg__item"
-            :data-suggestion="name"
-            @click="draft.model = name"
-          >
-            {{ name }}
-          </button>
-        </div>
-        <span v-if="isCustom && !isPage" class="models-field__hint">{{ t('models.modelNameHint') }}</span>
       </div>
 
       <!-- Which provider's official data describes this model (owner
@@ -215,7 +175,6 @@
           spellcheck="false"
           data-testid="models-catalog-provider"
         />
-        <span v-if="!isPage" class="models-field__hint">{{ t('models.catalogProviderHint') }}</span>
         <span v-if="catalogMatched" class="models-field__ok" data-testid="models-catalog-matched">{{ catalogMatched }}</span>
         <span v-else-if="catalogChecked" class="models-field__hint" data-testid="models-catalog-missing">{{ t('models.catalogNoMatch') }}</span>
       </div>
@@ -231,7 +190,6 @@
         />
         <div class="models-switch-row__text">
           <span class="models-switch-row__label">{{ t('models.subagentAllowed') }}</span>
-          <span v-if="!isPage" class="models-field__hint">{{ t('models.subagentAllowedHint') }}</span>
         </div>
       </div>
 
@@ -341,6 +299,7 @@ import { Input } from '@repo/shadcn-vue/components/ui/input'
 import BadgeComponent from '@/components/common/BadgeComponent.vue'
 import RowAction from '@/components/common/RowAction.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import EndpointInput from '@/components/models/EndpointInput.vue'
 import ForebrainDrawer from '@/components/common/ForebrainDrawer.vue'
 import ModelFormPage from '@/components/models/ModelFormPage.vue'
 import ModelCapsFields from '@/components/models/ModelCapsFields.vue'
@@ -376,8 +335,6 @@ const props = withDefaults(
     providers: LlmProviderOption[]
     protocols: { apiPath: string; name: string }[]
     customId?: string
-    /** The models the catalog suggests for one provider (「常用」). */
-    suggestions?: Record<string, string[]>
     /** The provider an add starts on (the composer's 「添加自定义模型」). */
     presetProvider?: string
     /** Which frame this form wears. The web draws it in a drawer; the panel's
@@ -389,7 +346,7 @@ const props = withDefaults(
     /** Present when the page may widen itself into an editor tab. */
     onOpenTab?: () => void
   }>(),
-  { row: null, customId: 'custom', suggestions: () => ({}), presetProvider: '', variant: 'drawer', onOpenTab: undefined },
+  { row: null, customId: 'custom', presetProvider: '', variant: 'drawer', onOpenTab: undefined },
 )
 
 /** The page's own frame, or the drawer's: both take a title, a footer slot and
@@ -484,7 +441,6 @@ const endpoints = computed<LlmProviderEndpoint[]>(
   () => props.providers.find((provider) => provider.id === draft.provider)?.endpoints ?? [],
 )
 
-const suggestions = computed(() => (isCustom.value ? [] : (props.suggestions[draft.provider] ?? [])))
 
 /** The catalog entry the last answer came from ('' when nothing matched). */
 const catalogId = ref('')
@@ -619,13 +575,12 @@ function setDefaultEffort(level: string): void {
 }
 
 /** Picking an endpoint writes the address and the protocol it serves. */
-function pickEndpoint(index: number): void {
-  const endpoint = endpoints.value[index]
-  if (!endpoint) return
-  draft.endpointIndex = index
+function pickEndpoint(endpoint: LlmProviderEndpoint): void {
   draft.baseUrl = endpoint.baseUrl
   draft.apiPath = endpoint.apiPath
   draft.verbatim = false
+  const index = endpoints.value.findIndex((item) => item.baseUrl === endpoint.baseUrl)
+  draft.endpointIndex = Math.max(0, index)
 }
 
 /**

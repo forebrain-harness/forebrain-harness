@@ -133,7 +133,6 @@
       <div class="caps__json">
         <div class="caps__json-head">
           <b>{{ t('models.params') }}</b>
-          <span>{{ t('models.paramsHint') }}</span>
           <span v-if="prettyNote === 'ok'" class="caps__ok">{{ t('models.paramsPrettyOk') }}</span>
           <span v-else-if="prettyNote === 'bad'" class="caps__bad">{{ t('models.paramsPrettyBad') }}</span>
           <Button

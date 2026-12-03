@@ -34,7 +34,6 @@
 
       <div class="page-body">
         <div class="group">
-          <span class="gname">{{ t('models.accountsGroup') }}</span>
           <span class="gcount">{{ t('models.groupCount', { n: subscriptions.length }) }}</span>
         </div>
         <div v-if="loading && !subscriptions.length" class="state" data-testid="accounts-loading">

@@ -81,7 +81,6 @@
         </div>
 
         <div class="group">
-          <span class="gname">{{ t('models.colModel') }}</span>
           <span class="gcount">{{ countText }}</span>
         </div>
 

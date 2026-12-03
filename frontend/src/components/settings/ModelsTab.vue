@@ -65,7 +65,6 @@
       :providers="providers"
       :protocols="protocols"
       :custom-id="customId"
-      :suggestions="suggestions"
       @close="drawerOpen = false"
       @saved="onSaved"
       @duplicate="gotoRow"
@@ -156,10 +155,6 @@ const { rows, total, page, pageSize, q, loading, error, load, reload } = useServ
 const providers = ref<LlmProviderOption[]>([])
 const protocols = ref<{ apiPath: string; name: string }[]>([])
 const customId = ref('custom')
-/** The models the catalog suggests per provider (「常用」), read once and kept:
- *  it is a convenience, and a failure only leaves the chips out. */
-const suggestions = ref<Record<string, string[]>>({})
-
 const drawerOpen = ref(false)
 const drawerMode = ref<'add' | 'edit'>('add')
 const drawerRow = ref<LlmModelRow | null>(null)
@@ -184,20 +179,6 @@ async function loadRegistry(): Promise<void> {
     // The picker falls back to 「自定义」 only: a form that cannot name a
     // built-in provider still lets a person type one by hand.
     providers.value = []
-  }
-  try {
-    const listing = await forebrainApi.getModels({ limit: 500 })
-    const byProvider: Record<string, string[]> = {}
-    for (const record of listing.records) {
-      const provider = String(record.provider ?? '').trim()
-      const model = String(record.apiModel ?? record.modelId ?? '').trim()
-      if (!provider || !model) continue
-      const list = (byProvider[provider] ??= [])
-      if (list.length < 6 && !list.includes(model)) list.push(model)
-    }
-    suggestions.value = byProvider
-  } catch {
-    suggestions.value = {}
   }
 }
 

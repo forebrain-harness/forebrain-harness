@@ -35,7 +35,6 @@
           <CommandGroup :heading="t('models.providerGroupOther')">
             <CommandItem :value="t('models.providerCustom')" :data-provider="customId" @select="pick(customId)">
               {{ t('models.providerCustom') }}
-              <small class="prov__hint">{{ t('models.providerCustomHint') }}</small>
               <Check v-if="modelValue === customId" class="ml-auto size-3.5" aria-hidden="true" />
             </CommandItem>
           </CommandGroup>
