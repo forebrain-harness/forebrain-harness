@@ -861,6 +861,13 @@ const probeMaxOutputTokens = 16
 // back. It is what the models dialog's 测试连接 runs. The error is a short
 // sentence safe to show: its class first, and never the key, the request body
 // or the request URL.
+//
+// The first response is the whole answer this call wants. A reasoning model
+// may spend all 16 tokens thinking and end on the output limit with no text,
+// and that response still proves the endpoint, the key and the model; the
+// conversation-level continuation (which re-asks with the same budget) could
+// never fit thinking and an answer into 16 tokens, and only spent this test's
+// deadline — a healthy model then reported "no answer within 20s".
 func ProbeLLMModel(ctx context.Context, in LLMModelInput) error {
 	provider, model, baseURL, apiPath := appcfg.NormalizeLLMModelIdentity(in.Provider, in.Model, in.BaseURL, in.APIPath)
 	if provider == "" {
@@ -897,7 +904,7 @@ func ProbeLLMModel(ctx context.Context, in LLMModelInput) error {
 		// needs an API protocol"); it names no credential and no URL.
 		return err
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	probeCtx, cancel := context.WithTimeout(llm.WithoutOutputLimitContinuation(ctx), probeTimeout)
 	defer cancel()
 	if _, err := client.Execute(probeCtx, []llm.Message{llm.UserMessage(llm.Text("ping"))}, nil); err != nil {
 		return probeFailure(err)

@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"context"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -217,6 +218,19 @@ const (
 // Anthropic and a silent fragment on OpenAI.
 type OutputLimitRecovery struct{ rounds int }
 
+type outputLimitContinuationKey struct{}
+
+// WithoutOutputLimitContinuation marks the request made under ctx as one whose
+// answer is not re-asked when the output budget runs out: the first response
+// is the whole answer this call wants, whatever its finish reason. A
+// connection test is that call — its budget is deliberately tiny, a reasoning
+// model may spend all of it thinking, and the response still proves the
+// endpoint, the key and the model; re-asking with the same budget could never
+// fit the thinking and an answer, and only spends the test's deadline.
+func WithoutOutputLimitContinuation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, outputLimitContinuationKey{}, true)
+}
+
 // ShouldContinue decides whether the response just received is re-asked. Calls
 // are never continued: they are work the model already decided to do, and
 // re-asking would duplicate them. Neither is a response that produced nothing
@@ -224,10 +238,16 @@ type OutputLimitRecovery struct{ rounds int }
 // output budget ran out), and also when the report says the answer is whole
 // while the text plainly is not — an upstream that ends the stream mid-sentence
 // and still sends "stop" is the same failure as an honest length cut, and
-// trusting the report recorded half a sentence as a finished answer.
-func (r *OutputLimitRecovery) ShouldContinue(stopReason, fragment string, toolCalls int) bool {
+// trusting the report recorded half a sentence as a finished answer. A request
+// marked WithoutOutputLimitContinuation is never re-asked.
+func (r *OutputLimitRecovery) ShouldContinue(ctx context.Context, stopReason, fragment string, toolCalls int) bool {
 	if toolCalls > 0 {
 		return false
+	}
+	if ctx != nil {
+		if off, _ := ctx.Value(outputLimitContinuationKey{}).(bool); off {
+			return false
+		}
 	}
 	if !OutputLimitReached(stopReason) && !claimsCompleteButCut(stopReason, fragment) {
 		return false

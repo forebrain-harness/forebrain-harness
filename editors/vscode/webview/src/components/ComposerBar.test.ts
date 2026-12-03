@@ -114,6 +114,33 @@ describe('the webview composer', () => {
     expect(wrapper.findComponent({ name: 'EffortChip' }).exists()).toBe(true)
   })
 
+  it('enables model-row effort previews and forwards a new-chat effort pick', async () => {
+    const wrapper = bar()
+    const chip = wrapper.findComponent(ModelChip)
+    expect(chip.props('hoverEffort')).toBe(true)
+
+    const option = { id: 'm1', provider: 'openai', model: 'gpt-x', label: 'GPT X', efforts: ['low', 'high'] }
+    await chip.vm.$emit('pick', option, 'high')
+    expect(wrapper.emitted('pick-model')?.[0]).toEqual([option, 'high'])
+  })
+
+  it('opens the model menu when a model has no reasoning levels', async () => {
+    const wrapper = bar({
+      sessionId: 's-1',
+      sessionModelData: {
+        modelId: 'm-plain', provider: 'openai', model: 'gpt-plain', effort: '', options: [
+          { id: 'm-plain', provider: 'openai', model: 'gpt-plain', label: 'GPT Plain', efforts: null },
+        ],
+      },
+      freshChat: false,
+    })
+    const chip = wrapper.get('[data-testid="model-chip"]')
+    await chip.trigger('click')
+
+    expect(wrapper.find('[data-testid="model-chip"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="model-option-gpt-plain"]').exists()).toBe(true)
+  })
+
   it("says what a refused send or upload has to say, in the web's words", () => {
     const wrapper = bar({ composerNotice: { title: '消息没有发送', detail: '网关没有应答' } })
     expect(wrapper.get('[data-testid="composer-notice"]').text()).toContain('消息没有发送')

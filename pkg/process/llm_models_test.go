@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -729,6 +730,61 @@ func TestProbeLLMModelAcceptsARealAnswer(t *testing.T) {
 	}
 	if strings.Contains(gotBody, `"tools"`) {
 		t.Fatalf("probe body carries tools: %s", gotBody)
+	}
+}
+
+// writeProbeThinkingOnlyStream is the Chat Completions stream a reasoning
+// model answers the probe's 16-token request with, frame for frame what
+// StepFun's step-5 sent: every token of the budget spent on reasoning, no
+// answer text, and the finish frame naming the output limit.
+func writeProbeThinkingOnlyStream(w http.ResponseWriter) {
+	_, _ = w.Write([]byte("data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n"))
+	_, _ = w.Write([]byte("data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"We\"},\"finish_reason\":null}]}\n\n"))
+	_, _ = w.Write([]byte("data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\" need answer\"},\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":16,\"total_tokens\":28}}\n\n"))
+	_, _ = w.Write([]byte("data: [DONE]\n\n"))
+}
+
+// TestProbeLLMModelAcceptsAnAnswerCutByItsOwnBudget pins a reasoning model's
+// answer: step-5 spends the probe's whole 16-token budget on thinking and ends
+// with finish_reason "length" and no text. That is the model answering — the
+// endpoint, the key and the model id were all accepted — so the probe reports
+// the connection good after that one request. Re-asking with the same budget
+// can never fit thinking and an answer, and until the probe's deadline ran out
+// was what the connect panel showed as "no answer within 20s". The Responses
+// protocol reports the same cut as an incomplete response.
+func TestProbeLLMModelAcceptsAnAnswerCutByItsOwnBudget(t *testing.T) {
+	cases := []struct {
+		name    string
+		apiPath string
+		stream  func(w http.ResponseWriter)
+	}{
+		{"chat completions", appcfg.APIPathChatCompletions, writeProbeThinkingOnlyStream},
+		{"responses", appcfg.APIPathResponses, func(w http.ResponseWriter) {
+			_, _ = w.Write([]byte("data: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":16}}}\n\n"))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					return
+				}
+				requests.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				tc.stream(w)
+			}))
+			t.Cleanup(srv.Close)
+			in := probeInput(srv.URL)
+			in.APIPath = tc.apiPath
+			if err := ProbeLLMModel(context.Background(), in); err != nil {
+				t.Fatalf("probe error = %v", err)
+			}
+			if got := requests.Load(); got != 1 {
+				t.Fatalf("probe sent %d requests, want only the one that came back", got)
+			}
+		})
 	}
 }
 

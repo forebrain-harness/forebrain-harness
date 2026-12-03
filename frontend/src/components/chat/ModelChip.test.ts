@@ -276,4 +276,82 @@ describe('ModelChip', () => {
     // only the server knows (plan 300).
     expect(save.mock.calls[0][1]).not.toHaveProperty('effort')
   })
+
+  it('opens only the hovered model’s effort picker and saves both choices together', async () => {
+    const save = vi.spyOn(forebrainApi, 'saveSessionModel').mockResolvedValue({
+      modelId: 'm-pro', provider: 'deepseek', model: 'deepseek-v4-pro', effort: 'high',
+    })
+    const wrapper = mountChip({
+      hoverEffort: true,
+      selection: { modelId: 'm-flash', provider: 'deepseek', model: 'deepseek-v4-flash', effort: '' },
+    })
+    await wrapper.get('[data-testid="model-chip"]').trigger('click')
+
+    await wrapper.get('[data-testid="model-option-deepseek-v4-pro"]').trigger('pointerenter')
+    const picker = wrapper.get('[data-testid="model-effort-menu"]')
+    expect(picker.text()).toContain('思考强度')
+    expect(picker.findAll('[role="option"]').map((row) => row.attributes('data-testid'))).toEqual([
+      'model-effort-option-default',
+      'model-effort-option-low',
+      'model-effort-option-medium',
+      'model-effort-option-high',
+      'model-effort-option-xhigh',
+    ])
+    expect(picker.get('[data-testid="model-effort-option-default"]').attributes('aria-selected')).toBe('true')
+
+    await picker.get('[data-testid="model-effort-option-high"]').trigger('click')
+    expect(save).toHaveBeenCalledWith('s1', {
+      modelId: 'm-pro', provider: 'deepseek', model: 'deepseek-v4-pro', effort: 'high',
+    })
+    expect(wrapper.find('[data-testid="model-effort-menu"]').exists()).toBe(false)
+  })
+
+  it('keeps the hover picker opt-in and skips models without reasoning levels', async () => {
+    const regular = mountChip()
+    await regular.get('[data-testid="model-chip"]').trigger('click')
+    await regular.get('[data-testid="model-option-deepseek-v4-pro"]').trigger('pointerenter')
+    expect(regular.find('[data-testid="model-effort-menu"]').exists()).toBe(false)
+
+    const wrapper = mountChip({ hoverEffort: true })
+    await wrapper.get('[data-testid="model-chip"]').trigger('click')
+    await wrapper.get('[data-testid="model-option-deepseek-v4-pro"]').trigger('pointerenter')
+    expect(wrapper.find('[data-testid="model-effort-menu"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="model-option-deepseek-v4-flash"]').trigger('pointerenter')
+    expect(wrapper.find('[data-testid="model-effort-menu"]').exists()).toBe(false)
+  })
+
+  it('hands a hovered effort pick to a new chat with its model', async () => {
+    const wrapper = mountChip({ sessionId: '', hoverEffort: true })
+    await wrapper.get('[data-testid="model-chip"]').trigger('click')
+    await wrapper.get('[data-testid="model-option-deepseek-v4-pro"]').trigger('pointerenter')
+    await wrapper.get('[data-testid="model-effort-option-xhigh"]').trigger('click')
+
+    expect(wrapper.emitted('pick')?.[0]?.[0]).toMatchObject({ id: 'm-pro', provider: 'deepseek', model: 'deepseek-v4-pro' })
+    expect(wrapper.emitted('pick')?.[0]?.[1]).toBe('xhigh')
+  })
+
+  it.each([null, undefined])('opens the model menu when efforts is %s', async (efforts) => {
+    const option: SessionModelOption = {
+      id: 'm-plain',
+      provider: 'openai',
+      model: 'gpt-plain',
+      label: 'GPT Plain',
+      efforts,
+    }
+    const wrapper = mountChip({
+      hoverEffort: true,
+      selection: { modelId: 'm-plain', provider: 'openai', model: 'gpt-plain', effort: '' },
+      options: [option],
+    })
+
+    const chip = wrapper.get('[data-testid="model-chip"]')
+    await chip.trigger('pointerdown')
+    await chip.trigger('click')
+
+    expect(chip.attributes('aria-expanded')).toBe('true')
+    const row = wrapper.get('[data-testid="model-option-gpt-plain"]')
+    expect(row.attributes('aria-haspopup')).toBeUndefined()
+    await row.trigger('pointerenter')
+    expect(wrapper.find('[data-testid="model-effort-menu"]').exists()).toBe(false)
+  })
 })

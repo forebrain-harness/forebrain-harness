@@ -1259,6 +1259,11 @@ func (s *llmSetup) customThinkingLevels() (bool, error) {
 // wrong key or address is found here rather than on the first message. A failed
 // test saves nothing and goes back a page, which is where the answer to fix
 // lives.
+//
+// The request runs as a /connect stage: the panel stays up and says what it is
+// waiting for, and Esc cancels the request. Without it the question's page was
+// the last thing drawn, and the wait showed the main screen with its composer
+// locked — up to the probe's whole deadline, with nothing to say why.
 func (s *llmSetup) customTestConnection() (bool, error) {
 	test, ok, err := s.cfg.Selector.Confirm("Test connection?\nSends one short request to "+s.endpoint()+" before saving.", true)
 	if err != nil || !ok {
@@ -1272,8 +1277,7 @@ func (s *llmSetup) customTestConnection() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	start := time.Now()
-	probeErr := probeLLMModel(s.ctx(), process.LLMModelInput{
+	in := process.LLMModelInput{
 		Provider:    appcfg.CustomProvider,
 		Model:       s.model,
 		BaseURL:     s.baseURL,
@@ -1281,7 +1285,34 @@ func (s *llmSetup) customTestConnection() (bool, error) {
 		APIKey:      &key,
 		URLVerbatim: s.urlVerbatim,
 		ParamsJSON:  params,
-	})
+	}
+	start := time.Now()
+	// Written by the request's own goroutine and read only after its outcome
+	// was received: the channel hands the write over, so there is nothing to
+	// lock. A cancelled request's result is never read at all.
+	var probeErr error
+	work := func(ctx context.Context) error {
+		// The request's failure is the report below, not the stage's: the
+		// stage ends when the request does, and only leaving the page is
+		// its own error.
+		probeErr = probeLLMModel(ctx, in)
+		return nil
+	}
+	page := func() ConnectPanelPage {
+		return ConnectPanelPage{
+			Title: "Test connection",
+			Body:  "Sending one short request to " + s.endpoint() + "…",
+			Hint:  "Esc to cancel",
+		}
+	}
+	if err := s.runConnectStage(page, work, nil); err != nil {
+		if errors.Is(err, ErrCancelled) {
+			// Esc cancelled the request: back a page, as Esc on the question
+			// itself goes, and nothing was saved.
+			return false, nil
+		}
+		return false, err
+	}
 	if probeErr != nil {
 		logPromptChoice(s.cfg, "llmsetup.connection_failed", s.choice, map[string]any{"error": errString(probeErr)})
 		return false, s.note("Connection failed\n"+probeErr.Error(), "Nothing was saved.")

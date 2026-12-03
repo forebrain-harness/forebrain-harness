@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -36,20 +37,21 @@ func TestNormalizeStopReason(t *testing.T) {
 }
 
 func TestOutputLimitRecoveryShouldContinue(t *testing.T) {
+	ctx := context.Background()
 	var r OutputLimitRecovery
-	if r.ShouldContinue("output_limit", "fragment", 1) {
+	if r.ShouldContinue(ctx, "output_limit", "fragment", 1) {
 		t.Error("a response with tool calls is never continued")
 	}
-	if r.ShouldContinue("end_turn", "完整的一句话。", 0) {
+	if r.ShouldContinue(ctx, "end_turn", "完整的一句话。", 0) {
 		t.Error("a response that is neither cut by the output limit nor cut structurally is never continued")
 	}
-	if !r.ShouldContinue("output_limit", "fragment", 0) {
+	if !r.ShouldContinue(ctx, "output_limit", "fragment", 0) {
 		t.Error("the first cut-off response must continue")
 	}
 	for i := 0; i < OutputLimitContinuations; i++ {
 		_ = r.Resume("fragment")
 	}
-	if r.ShouldContinue("output_limit", "fragment", 0) {
+	if r.ShouldContinue(ctx, "output_limit", "fragment", 0) {
 		t.Errorf("the recovery must stop after %d continuations", OutputLimitContinuations)
 	}
 	if !r.Exhausted() {
@@ -248,9 +250,38 @@ func TestShouldContinueOnClaimedCompleteStop(t *testing.T) {
 	}
 	for _, tc := range cases {
 		var r OutputLimitRecovery
-		if got := r.ShouldContinue(tc.reason, tc.fragment, 0); got != tc.want {
+		if got := r.ShouldContinue(context.Background(), tc.reason, tc.fragment, 0); got != tc.want {
 			t.Errorf("ShouldContinue(%q, %.40q) = %v, want %v", tc.reason, tc.fragment, got, tc.want)
 		}
+	}
+}
+
+// A request marked WithoutOutputLimitContinuation is never re-asked, whatever
+// came back: the connection test sends it, and its first response — a thinking
+// model's included, cut by the test's own 16-token budget — is its answer.
+func TestOutputLimitRecoverySkipsAMarkedRequest(t *testing.T) {
+	const cutInsideBracket = "未评审范围：`sql/x.sql` 的 SQL 语义（那属于执"
+	ctx := WithoutOutputLimitContinuation(context.Background())
+	for _, reason := range []string{"output_limit", "max_tokens", "length", "stop"} {
+		var r OutputLimitRecovery
+		if r.ShouldContinue(ctx, reason, cutInsideBracket, 0) {
+			t.Errorf("ShouldContinue(%q) under WithoutOutputLimitContinuation = true, want the one response kept", reason)
+		}
+	}
+	// The switch rides on the request's context: an adapter's derived context
+	// (the streaming marker) keeps it, and a context without it continues as
+	// before — on the output limit, and on a "stop" the text contradicts.
+	child, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var r OutputLimitRecovery
+	if r.ShouldContinue(child, "length", "frag", 0) {
+		t.Error("a context derived from the marked one must keep the switch")
+	}
+	if !r.ShouldContinue(context.Background(), "length", "frag", 0) {
+		t.Error("an unmarked request must still continue on the output limit")
+	}
+	if !r.ShouldContinue(context.Background(), "stop", cutInsideBracket, 0) {
+		t.Error("an unmarked request must still continue a claimed-complete answer cut mid-bracket")
 	}
 }
 

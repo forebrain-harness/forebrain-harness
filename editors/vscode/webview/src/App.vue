@@ -849,11 +849,11 @@ watch(sessionId, (sid) => {
   void loadSessionModel(sid)
 }, { immediate: true })
 
-function pickDraftModel(option: SessionModelOption) {
+function pickDraftModel(option: SessionModelOption, effort?: string) {
   const data = sessionModelData.value
   if (!data) return
-  draftModel.value = { modelId: option.id, provider: option.provider, model: option.model }
-  sessionModelData.value = { ...data, modelId: option.id, provider: option.provider, model: option.model, effort: option.defaultEffort ?? '' }
+  draftModel.value = { modelId: option.id, provider: option.provider, model: option.model, ...(effort === undefined ? {} : { effort }) }
+  sessionModelData.value = { ...data, modelId: option.id, provider: option.provider, model: option.model, effort: effort ?? option.defaultEffort ?? '' }
 }
 
 // The catalog facts name the option in force; without a shared catalog row

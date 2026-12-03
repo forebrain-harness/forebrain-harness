@@ -1865,7 +1865,9 @@ export interface SessionModelOption {
    *  twin rows apart. Absent for a login-backed provider. */
   baseUrl?: string
   apiPath?: string
-  efforts: string[]
+  /** The gateway encodes a model with no reasoning levels as null; older
+   *  gateways may omit the field. Both mean there is no effort picker. */
+  efforts?: string[] | null
   /** The effort a switch to this row pins when the request names none: the
    *  row's configured effort (the model page's 「思考强度」), '' when it
    *  configures none. Absent from a list that predates the field. */

@@ -2050,8 +2050,11 @@ func TestCustomModelTestConnectionSuccess(t *testing.T) {
 	if *probes != 1 {
 		t.Fatalf("probes = %d, want one", *probes)
 	}
-	if !strings.Contains(out.String(), "claude-sonnet-4-6 answered in") {
-		t.Fatalf("report = %q, want the answering model and its time", out.String())
+	// A selector with no panel gets the stage as text: the sentence that says
+	// what is being waited for, written before the wait, then the answer.
+	waiting, answered := strings.Index(out.String(), "Sending one short request to "), strings.Index(out.String(), "claude-sonnet-4-6 answered in")
+	if waiting < 0 || answered < 0 || waiting > answered {
+		t.Fatalf("report = %q, want the wait's sentence before the answering model and its time", out.String())
 	}
 }
 
@@ -2978,7 +2981,15 @@ func paintedPanelText(r *Renderer) string {
 // waitForPanelText waits until the painted panel carries needle and answers the
 // panel's text either way, so the caller decides what a miss means.
 func waitForPanelText(r *Renderer, needle string) string {
-	deadline := time.Now().Add(5 * time.Second)
+	return waitForPanelTextFor(r, needle, 5*time.Second)
+}
+
+// waitForPanelTextFor is waitForPanelText with its own patience. Every page a
+// real terminal opens costs the input pause's retry window (about two seconds
+// with no background reader to acknowledge it), so a run that opens several
+// pages in a row needs more than the default to watch one of them.
+func waitForPanelTextFor(r *Renderer, needle string, within time.Duration) string {
+	deadline := time.Now().Add(within)
 	for {
 		text := paintedPanelText(r)
 		if strings.Contains(text, needle) || time.Now().After(deadline) {
@@ -3249,6 +3260,138 @@ func TestConnectSetupPanelFetchStaysInThePanel(t *testing.T) {
 	}
 }
 
+// startCustomConnectionSetup runs the wizard from the custom form's connection
+// page with the form already answered — the page a person reaches after the
+// model, its levels and its default.
+func startCustomConnectionSetup(t *testing.T, cfg PromptConfig, in process.LLMModelInput) <-chan setupAnswer {
+	t.Helper()
+	setup := newLLMSetup(cfg)
+	setup.setChoice(customChoice())
+	setup.baseURL, setup.apiPath, setup.urlVerbatim = in.BaseURL, in.APIPath, in.URLVerbatim
+	setup.apiKey, setup.model = *in.APIKey, in.Model
+	setup.page = setupPageConnection
+	answer := make(chan setupAnswer, 1)
+	go func() {
+		opts, ok, err := setup.run()
+		answer <- setupAnswer{opts: opts, ok: ok, err: err}
+	}()
+	return answer
+}
+
+// customConnectionInput is the step-5 row the connect panel was reported on: a
+// custom model speaking Chat Completions to one exact URL.
+func customConnectionInput() process.LLMModelInput {
+	return process.LLMModelInput{
+		Provider: appcfg.CustomProvider, Model: "step-5",
+		BaseURL: "https://api.example.com/v1/chat/completions",
+		APIPath: appcfg.APIPathChatCompletions, APIKey: strPtrTUI("sk-live"), URLVerbatim: true,
+	}
+}
+
+// The connection test is a /connect stage, like a sign-in's model fetch: once
+// the question is answered the panel says what it is waiting for and takes Esc.
+// The wait used to drop back to the main screen with its composer locked for up
+// to the probe's whole deadline, with nothing to say why.
+func TestConnectSetupPanelTestConnectionStaysInThePanel(t *testing.T) {
+	useSetupTestCatalog(t)
+	panel := newConnectPanel(t, 100, 40)
+	cfg := setupTestConfig(t, panel)
+	cfg.Output = panel.render.OutputWriter()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cfg.Context = ctx
+	requestCtx := make(chan context.Context, 1)
+	previous := probeLLMModel
+	probeLLMModel = func(ctx context.Context, _ process.LLMModelInput) error {
+		requestCtx <- ctx
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	t.Cleanup(func() { probeLLMModel = previous })
+	answer := startCustomConnectionSetup(t, cfg, customConnectionInput())
+
+	panel.typeKeys(t, "y\r")
+	var probeCtx context.Context
+	select {
+	case probeCtx = <-requestCtx:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the connection test never started")
+	}
+	const waiting = "Sending one short request to https://api.example.com/v1/chat/completions"
+	shown := waitForPanelTextFor(panel.render, waiting, 20*time.Second)
+	failure := ""
+	// The hint row is drawn in the key hints' own lower case ("esc to go back").
+	if !strings.Contains(shown, waiting) || !strings.Contains(strings.ToLower(shown), "esc to cancel") {
+		failure = fmt.Sprintf("the wait never became a panel that says what it waits for:\n%s", shown)
+	} else if text := transcriptText(panel.render); strings.Contains(text, "Sending one short request") {
+		failure = fmt.Sprintf("the wait was written into the transcript as well:\n%s", text)
+	}
+	// Esc on the page cancels the request beside it and goes back to the page
+	// before the question; the context the request runs on is the stage's own.
+	panel.typeKeys(t, "\x1b")
+	if !waitUntil(func() bool { return probeCtx.Err() != nil }) {
+		failure += "\nEsc did not cancel the request"
+	}
+	if back := waitForPanelTextFor(panel.render, "Default reasoning effort", 20*time.Second); !strings.Contains(back, "Default reasoning effort") {
+		failure += fmt.Sprintf("\nEsc during the test did not return to the page before it; the panel shows:\n%s", back)
+	}
+	got := panel.finish(t, answer)
+	if failure != "" {
+		t.Fatal(failure)
+	}
+	if got.ok || got.opts.Model != "" {
+		t.Fatalf("answer = %+v, want the wizard to step back with nothing saved", got)
+	}
+}
+
+// A request that answers reports on the panel the question's page always gave —
+// the failure and "Nothing was saved." — and then goes back a page, as before.
+func TestConnectSetupPanelTestConnectionReportsItsAnswer(t *testing.T) {
+	useSetupTestCatalog(t)
+	panel := newConnectPanel(t, 100, 40)
+	cfg := setupTestConfig(t, panel)
+	cfg.Output = panel.render.OutputWriter()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cfg.Context = ctx
+	release := make(chan struct{})
+	previous := probeLLMModel
+	probeLLMModel = func(context.Context, process.LLMModelInput) error {
+		<-release
+		return errors.New("the API key was refused")
+	}
+	t.Cleanup(func() { probeLLMModel = previous })
+	answer := startCustomConnectionSetup(t, cfg, customConnectionInput())
+
+	panel.typeKeys(t, "y\r")
+	if shown := waitForPanelTextFor(panel.render, "Sending one short request to", 20*time.Second); !strings.Contains(shown, "Sending one short request to") {
+		t.Fatalf("the wait never became a panel:\n%s", shown)
+	}
+	close(release)
+	shown := waitForPanelTextFor(panel.render, "Connection failed", 20*time.Second)
+	failure := ""
+	if !strings.Contains(shown, "Connection failed") || !strings.Contains(shown, "the API key was refused") || !strings.Contains(shown, "Nothing was saved.") {
+		failure = fmt.Sprintf("the request's answer never reached the panel:\n%s", shown)
+	}
+	panel.typeKeys(t, "\x1b")
+	if back := waitForPanelTextFor(panel.render, "Default reasoning effort", 20*time.Second); !strings.Contains(back, "Default reasoning effort") {
+		failure += fmt.Sprintf("\na failed test did not go back a page; the panel shows:\n%s", back)
+	}
+	panel.keys.Close()
+	var got setupAnswer
+	select {
+	case got = <-answer:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the setup did not return after the report was closed")
+	}
+	if failure != "" {
+		t.Fatal(failure)
+	}
+	if got.ok || got.opts.Model != "" {
+		t.Fatalf("answer = %+v, want a failed test to save nothing", got)
+	}
+}
+
 // A selector with no panel cannot pretend the callback arrived: Esc on its paste
 // page is the person stepping back, not a sign-in that then waits out the setup
 // window.
@@ -3341,8 +3484,16 @@ func TestConnectSetupPanelConnectionNoteErrorIsReported(t *testing.T) {
 	if !errors.Is(err, paintErr) {
 		t.Fatalf("configure err=%v, want the overlay's own failure", err)
 	}
-	if out.String() != "" {
-		t.Fatalf("output = %q, want the report not downgraded into it", out.String())
+	// The report's own words never reach the transcript. The wait's sentence
+	// does — a selector with no stage panel says what it waits for as text,
+	// like a sign-in's model fetch — and is not the report.
+	for _, want := range []string{"Connection failed", "Nothing was saved."} {
+		if strings.Contains(out.String(), want) {
+			t.Fatalf("output = %q, want the report not downgraded into it", out.String())
+		}
+	}
+	if !strings.Contains(out.String(), "Sending one short request to ") {
+		t.Fatalf("output = %q, want the wait's sentence before the report", out.String())
 	}
 }
 

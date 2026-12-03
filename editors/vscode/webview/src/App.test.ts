@@ -501,6 +501,39 @@ describe('the webview chat workbench — the faces it owed', () => {
     expect(wrapper.findComponent(ProjectPopover).exists(), 'a locked window offers no chooser').toBe(false)
   })
 
+  it('writes a hovered model and effort draft before the first turn', async () => {
+    const initial = { id: 'm-low', provider: 'openai', model: 'gpt-low', label: 'GPT Low', efforts: ['low', 'high'], defaultEffort: 'low' }
+    const picked = { id: 'm-high', provider: 'openai', model: 'gpt-high', label: 'GPT High', efforts: ['low', 'high'], defaultEffort: 'low' }
+    routes.length = 0
+    routes.push(
+      { prefix: '/api/v1/projects', body: { projects: [{ id: 'p-1', name: 'Repo One', root: '/ws/repo', trustLevel: 'trusted' }] } },
+      { prefix: '/api/chat/sessions', body: { records: [], total: 0 } },
+      { prefix: '/api/chat/sessions', method: 'POST', body: { id: 's-new' } },
+      { prefix: '/api/chat/sessions/s-new/messages', body: [] },
+      { prefix: '/api/chat/sessions/s-new/model', body: { modelId: 'm-high', provider: 'openai', model: 'gpt-high', effort: 'high', options: [initial, picked] } },
+      { prefix: '/api/chat/sessions/s-new/model', method: 'PUT', body: { modelId: 'm-high', provider: 'openai', model: 'gpt-high', effort: 'high' } },
+      { prefix: '/api/chat/model', body: { modelId: 'm-low', provider: 'openai', model: 'gpt-low', effort: 'low', options: [initial, picked] } },
+    )
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'workspace', folders: ['/ws/repo'], root: '/ws/repo' })
+    await settle()
+
+    const composer = wrapper.findComponent(ComposerBar)
+    await composer.vm.$emit('pick-model', picked, 'high')
+    expect(composer.props('sessionModelData')).toMatchObject({ modelId: 'm-high', effort: 'high' })
+    await composer.vm.$emit('send', { text: 'hi' })
+    await settle()
+
+    const saved = fakeHost.posted.find(
+      (frame) => String(frame.params?.method ?? '') === 'PUT'
+        && String(frame.params?.path ?? '') === '/api/chat/sessions/s-new/model',
+    )
+    expect(JSON.parse(String(saved?.params?.body ?? '{}'))).toEqual({
+      model_id: 'm-high', provider: 'openai', model: 'gpt-high', effort: 'high',
+    })
+  })
+
   it('still has a target to send into when creating the multi-root project fails', async () => {
     routes.length = 0
     routes.push(

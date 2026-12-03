@@ -99,8 +99,9 @@
                 :options="sessionModelData?.options ?? []"
                 :disabled="composerLocked || !sessionModelData"
                 :compact="compact"
+                hover-effort
                 @saved="emit('model-saved')"
-                @pick="(option: SessionModelOption) => emit('pick-model', option)"
+                @pick="(option: SessionModelOption, effort?: string) => emit('pick-model', option, effort)"
               />
               <EffortChip
                 v-if="!sessionModelData || sessionEfforts.length"
@@ -225,7 +226,7 @@ const emit = defineEmits<{
   (e: 'stop'): void
   (e: 'select-mode', mode: string): void
   (e: 'select-effort', effort: string): void
-  (e: 'pick-model', option: SessionModelOption): void
+  (e: 'pick-model', option: SessionModelOption, effort?: string): void
   (e: 'model-saved'): void
   (e: 'files-picked', files: PickedFile[]): void
   (e: 'queue-follow-up'): void
