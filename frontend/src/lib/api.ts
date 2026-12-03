@@ -4839,6 +4839,13 @@ export const forebrainApi = {
     return sendJSON<{ ok: boolean; error?: string }>('POST', '/llm-models/test', body)
   },
 
+  /** Which models the provider a not-yet-saved row points at lets the key use,
+   *  asked live. An empty list is also what a refused key or an unreachable
+   *  endpoint answers: the form then falls back to typing the name. */
+  listLlmProviderModels(body: { provider: string; baseUrl: string; apiPath: string; apiKey: string; urlVerbatim?: boolean }) {
+    return sendJSON<{ models: string[] }>('POST', '/llm-models/provider-models', toSnakeCase(body))
+  },
+
   /** What a model can do by default, for a form whose values may not be stored
    * yet. `effortsKnown` false means no source lists its levels. */
   llmModelCatalogCaps(query: {

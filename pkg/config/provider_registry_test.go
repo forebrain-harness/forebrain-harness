@@ -89,12 +89,15 @@ func TestBuiltinProviderRegistryShape(t *testing.T) {
 func TestBuiltinProviderNewProviderEndpoints(t *testing.T) {
 	cases := map[string][]ProviderEndpoint{
 		"meituan": {
-			{Label: "OpenAI compatible", LabelZH: "OpenAI 兼容", BaseURL: "https://api.longcat.chat/openai/v1", APIPath: APIPathChatCompletions},
+			{Label: "OpenAI Chat Completions", LabelZH: "OpenAI Chat Completions", BaseURL: "https://api.longcat.chat/openai/v1", APIPath: APIPathChatCompletions},
 			{Label: "Anthropic compatible", LabelZH: "Anthropic 兼容", BaseURL: "https://api.longcat.chat/anthropic", APIPath: APIPathAnthropicMessages},
 		},
 		"tencent": {
 			{Label: "China", LabelZH: "国内", BaseURL: "https://tokenhub.tencentmaas.com/v1", APIPath: APIPathChatCompletions},
 			{Label: "Global", LabelZH: "国际站", BaseURL: "https://tokenhub-intl.tencentmaas.com/v1", APIPath: APIPathChatCompletions},
+			// The Token Plan hosts plan 434 added, in the registry's order.
+			{Label: "Token Plan", LabelZH: "Token Plan", BaseURL: "https://tokenhub.tencentmaas.com/plan/v3", APIPath: APIPathChatCompletions},
+			{Label: "Token Plan (Anthropic)", LabelZH: "Token Plan（Anthropic 兼容）", BaseURL: "https://tokenhub.tencentmaas.com/plan/anthropic", APIPath: APIPathAnthropicMessages},
 		},
 	}
 	for id, want := range cases {
@@ -133,6 +136,13 @@ func TestBuiltinProviderNewProviderEndpoints(t *testing.T) {
 // prefix, or the registry carries the plan's model table itself (volcengine,
 // byteplus). A provider in neither state would offer models whose context
 // window, output limit and image support are all unknown.
+//
+// capabilityFromTheProviderList (2026-12-03) is the third way plan 434 added:
+// a provider whose own API is asked which models a key may use, so the window
+// and output limit are answered per model by the live list instead of by this
+// build's data. Qianfan has no catalog rows (the shipped data is under baidu/…)
+// and no registry model table, and its id is what owner kept; a row's 「数据服务商」
+// can still name baidu to read Qianfan's capability data from the catalog.
 func TestBuiltinProvidersAreUsableWithoutCatalogRows(t *testing.T) {
 	data, err := llm.RepoModelsJSONForTest()
 	if err != nil {
@@ -145,13 +155,14 @@ func TestBuiltinProvidersAreUsableWithoutCatalogRows(t *testing.T) {
 	llm.SetGlobalCatalogForTest(cat)
 	defer llm.SetGlobalCatalogForTest(nil)
 
+	capabilityFromTheProviderList := map[string]bool{"qianfan": true}
 	for _, p := range BuiltinProviders() {
 		if p.LoginBacked {
 			// chatgpt's models come from the account; opencode-go's catalog
 			// rows exist for reference only.
 			continue
 		}
-		if cat.HasProvider(p.ID) || len(p.Models) > 0 {
+		if cat.HasProvider(p.ID) || len(p.Models) > 0 || capabilityFromTheProviderList[p.ID] {
 			continue
 		}
 		t.Fatalf("provider %q has neither catalog rows nor a registry model table", p.ID)
@@ -211,5 +222,124 @@ func TestRegisterProviderPluginMarksLoginBackedAndCredentialsBacked(t *testing.T
 	_, _, _, apiPath := NormalizeLLMModelIdentity("plugin", "m", "https://plugin.example.test/", "")
 	if apiPath != "" {
 		t.Fatalf("login-backed plugin row keeps no api path, got %q", apiPath)
+	}
+}
+
+// TestProviderRegistryTokenPlanEndpoints pins plan 434's additions: every
+// domestic vendor whose official documentation states a Coding Plan / Token
+// Plan host (and, where offered, its Anthropic-compatible twin), plus the two
+// vendors the registry did not carry at all. A row here is an address a request
+// goes to, so each expectation is verbatim and each pair of protocols is asked
+// for separately.
+func TestProviderRegistryTokenPlanEndpoints(t *testing.T) {
+	// endpointsOf answers one provider's rows, failing when the provider is
+	// missing.
+	endpointsOf := func(id string) []ProviderEndpoint {
+		t.Helper()
+		p, ok := BuiltinProviderByID(id)
+		if !ok {
+			t.Fatalf("provider %q is missing from the registry", id)
+		}
+		return p.Endpoints
+	}
+	// has asks whether this exact address is served with this exact protocol:
+	// one address may carry both, and then it is two rows.
+	has := func(id, baseURL, apiPath string) bool {
+		t.Helper()
+		for _, e := range endpointsOf(id) {
+			if e.BaseURL == baseURL && e.APIPath == apiPath {
+				return true
+			}
+		}
+		return false
+	}
+	assertHas := func(id string, want ...[2]string) {
+		t.Helper()
+		for _, pair := range want {
+			if !has(id, pair[0], pair[1]) {
+				t.Fatalf("%s does not serve %s with %s: %+v", id, pair[0], pair[1], endpointsOf(id))
+			}
+		}
+	}
+
+	// ① Alibaba BaiLian: the Anthropic-compatible twin of the domestic host and
+	// Token Plan in both protocols.
+	assertHas("alibaba",
+		[2]string{"https://dashscope.aliyuncs.com/apps/anthropic", APIPathAnthropicMessages},
+		[2]string{"https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", APIPathChatCompletions},
+		[2]string{"https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic", APIPathAnthropicMessages},
+	)
+	// ② Moonshot: the open platform's domestic host and Kimi Code's own.
+	assertHas("moonshotai",
+		[2]string{"https://api.moonshot.cn/v1", APIPathChatCompletions},
+		[2]string{"https://api.kimi.com/coding/v1", APIPathChatCompletions},
+		[2]string{"https://api.kimi.com/coding", APIPathAnthropicMessages},
+	)
+	// ③ MiniMax: the domestic host serves pay-as-you-go and M Plan alike, and
+	// both protocols live on it. The old api.minimaxi.com domain gains no row.
+	assertHas("minimax",
+		[2]string{"https://api.minimax.cn/v1", APIPathChatCompletions},
+		[2]string{"https://api.minimax.cn/anthropic", APIPathAnthropicMessages},
+		[2]string{"https://api.minimax.io/v1", APIPathChatCompletions},
+	)
+	for _, e := range endpointsOf("minimax") {
+		if e.BaseURL == "https://api.minimaxi.com/v1" {
+			t.Fatalf("api.minimaxi.com/v1 is undocumented and must not be registered: %+v", e)
+		}
+	}
+	// ④ Tencent TokenHub: the plan's own hosts.
+	assertHas("tencent",
+		[2]string{"https://tokenhub.tencentmaas.com/plan/v3", APIPathChatCompletions},
+		[2]string{"https://tokenhub.tencentmaas.com/plan/anthropic", APIPathAnthropicMessages},
+	)
+	// ⑤ Volcengine Ark: both OpenAI-compatible data planes.
+	assertHas("volcengine",
+		[2]string{"https://ark.cn-beijing.volces.com/api/coding/v3", APIPathChatCompletions},
+		[2]string{"https://ark.cn-beijing.volces.com/api/v3", APIPathChatCompletions},
+	)
+	// ⑥ Baidu Qianfan, ⑦ StepFun: the two providers this plan added.
+	qianfan, ok := BuiltinProviderByID("qianfan")
+	if !ok {
+		t.Fatal("qianfan is missing from the registry")
+	}
+	if len(qianfan.Endpoints) != 1 {
+		t.Fatalf("qianfan endpoints = %d, want 1: %+v", len(qianfan.Endpoints), qianfan.Endpoints)
+	}
+	if got := qianfan.DefaultBaseURL(); got != "https://qianfan.baidubce.com/v2" {
+		t.Fatalf("qianfan default base URL = %q", got)
+	}
+	stepfun, ok := BuiltinProviderByID("stepfun")
+	if !ok {
+		t.Fatal("stepfun is missing from the registry")
+	}
+	if len(stepfun.Endpoints) != 3 {
+		t.Fatalf("stepfun endpoints = %d, want 3: %+v", len(stepfun.Endpoints), stepfun.Endpoints)
+	}
+	if got := stepfun.DefaultBaseURL(); got != "https://api.stepfun.com/v1" {
+		t.Fatalf("stepfun default base URL = %q", got)
+	}
+	// ⑧ Z.AI keeps its two Coding Plan hosts (the budget plan's Anthropic
+	// address is not documented, so nothing is added).
+	coding := 0
+	for _, e := range endpointsOf("zhipuai") {
+		if strings.Contains(e.BaseURL, "api/coding/paas/v4") {
+			coding++
+		}
+	}
+	if coding != 2 {
+		t.Fatalf("zhipuai Coding Plan endpoints = %d, want 2", coding)
+	}
+	// ⑨ One address with one protocol is one row across the whole registry:
+	// a duplicate would offer the same endpoint twice and let two rows answer
+	// to one identity.
+	seen := map[string]string{}
+	for _, p := range BuiltinProviders() {
+		for _, e := range p.Endpoints {
+			key := e.BaseURL + "\x00" + e.APIPath
+			if owner, ok := seen[key]; ok {
+				t.Fatalf("%s serves %s %s twice: also %s", p.ID, e.BaseURL, e.APIPath, owner)
+			}
+			seen[key] = p.ID
+		}
 	}
 }

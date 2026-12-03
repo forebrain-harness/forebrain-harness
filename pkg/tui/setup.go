@@ -297,6 +297,11 @@ var subscriptions = subscription.Registry
 // answers without a network.
 var probeLLMModel = process.ProbeLLMModel
 
+// listProviderModels asks the provider which models the key may use, live. It
+// is a variable for the same reason probeLLMModel is: a test answers without a
+// network (plan 434).
+var listProviderModels = process.ListProviderModels
+
 // modelsDiscoveryTimeout bounds one account model fetch. The sign-ins wait for a
 // human in another window and have their own long budget; a listing is one HTTP
 // call and must not hold the input loop for nearly as long.
@@ -2263,8 +2268,12 @@ func (s *llmSetup) statusOutput(title string) io.Writer {
 
 // pickModel asks which model to run. How hard it thinks is the next page's
 // question, for every way in (plan 311), so the model answer is the model.
+//
+// A provider reached with a key offers the models its own API lists for this key
+// (plan 434); a provider that answers nothing, refuses the key or is not asked
+// at all leaves the plain «Model ID» input, with nothing said about it.
 func (s *llmSetup) pickModel() (bool, error) {
-	options := catalogModelOptions(s.choice.Provider)
+	options := s.providerModelOptions()
 	model, ok, err := promptModel(s.cfg.Selector, options, firstNonEmpty(s.model, strings.TrimSpace(s.cfg.Defaults.Model)))
 	if err != nil || !ok {
 		if err == nil {
@@ -2274,6 +2283,66 @@ func (s *llmSetup) pickModel() (bool, error) {
 	}
 	s.model = model
 	return true, nil
+}
+
+// providerModelOptions asks the provider itself which models the typed key may
+// use — the same live list the web and VS Code name pickers offer (plan 434).
+// Nothing is invented when it does not answer: no options means the model page
+// is the plain input again (owner 2026-12-02: 静默改成手输), and nothing about
+// the failure is printed.
+func (s *llmSetup) providerModelOptions() []modelOption {
+	key := strings.TrimSpace(s.apiKey)
+	if key == "" || s.choice.Custom || s.choice.Subscription != "" {
+		// The same rule the web form applies: both a provider and a key, or
+		// there is nothing to ask. A custom model is typed (owner 2026-12-02),
+		// and a subscription's models come from its sign-in.
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(s.ctx(), modelsDiscoveryTimeout)
+	defer cancel()
+	ids, err := listProviderModels(ctx, process.LLMModelInput{
+		Provider:    s.choice.Provider,
+		BaseURL:     firstNonEmpty(managedProviderCurrentBaseURL(s.cfg, s.choice), s.choice.DefaultBaseURL),
+		APIPath:     s.providerModelAPIPath(),
+		APIKey:      &key,
+		URLVerbatim: s.urlVerbatim,
+	})
+	if err != nil {
+		return nil
+	}
+	options := make([]modelOption, 0, len(ids))
+	for _, id := range ids {
+		options = append(options, modelOption{Label: id, Value: id})
+	}
+	return options
+}
+
+// providerModelAPIPath is the protocol the endpoint the flow is on speaks. The
+// choice does not carry it (providerChoice has only SupportsAPIPath) and
+// s.apiPath is empty for a provider this configuration does not already name —
+// setChoice restores cfg.CurrentAPIPath only for the configured provider — so
+// the registry row whose BaseURL is the address in hand answers it. Filling in
+// the provider's default protocol instead would ask an Anthropic-compatible
+// endpoint (…/apps/anthropic, …/step_plan) at {base}/models with a bearer
+// token, which is a 404 (plan 434 Step 7 ①).
+func (s *llmSetup) providerModelAPIPath() string {
+	if path := strings.TrimSpace(s.apiPath); path != "" {
+		return path
+	}
+	row, ok := appcfg.BuiltinProviderByID(s.choice.Provider)
+	if !ok {
+		return ""
+	}
+	base := firstNonEmpty(s.baseURL, s.choice.DefaultBaseURL)
+	for _, endpoint := range row.Endpoints {
+		if endpoint.BaseURL == base {
+			return endpoint.APIPath
+		}
+	}
+	// An address the registry does not carry (a hand-edited one): the empty
+	// path is what the save normalizes too, so the list is asked at the same
+	// shape the row would store.
+	return ""
 }
 
 // effortTarget is the model the default-effort page configures: the identity a

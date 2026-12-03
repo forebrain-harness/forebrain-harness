@@ -14763,6 +14763,10 @@ func TestSupportedProvidersMatchMainstreamSet(t *testing.T) {
 		// Volcengine Ark and BytePlus ModelArk are offered by every surface.
 		"meituan",
 		"tencent",
+		// Owner 2026-12-02/03 (plan 434): Baidu Qianfan and StepFun, in the
+		// registry's own order — after Tencent, before Ark.
+		"qianfan",
+		"stepfun",
 		"volcengine",
 		"byteplus",
 	}
@@ -29981,6 +29985,63 @@ func composedConfigForTest(t *testing.T, home string) appcfg.Root {
 		t.Fatalf("no composed configuration for %s", home)
 	}
 	return cfg
+}
+
+func TestOnboardPickModelListsTheProvidersModels(t *testing.T) {
+	useSetupTestCatalog(t)
+	calls := stubProviderModels(t, []string{"gpt-5.5", "gpt-5.5-mini"}, nil)
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "forebrain.yaml")
+	if err := os.WriteFile(cfgPath, []byte("agents: {}\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	t.Setenv("FOREBRAIN_HOME", home)
+
+	var out strings.Builder
+	w := &Wizard{
+		rt: process.Context{
+			Home:       home,
+			ConfigPath: cfgPath,
+			Config:     appcfg.Root{},
+		},
+		out: &out,
+		selector: &wizardSelector{
+			// The picker's second id, the level page and the authorization page —
+			// the same pages /connect asks, in the order onboarding asks them.
+			selects: []string{"OpenAI", "gpt-5.5-mini", reasoningEffortUnset, subagentsNo},
+			inputs:  []string{"sk-onboard", "https://api.openai.com/v1"},
+		},
+	}
+	if err := w.run(context.Background()); err != nil {
+		t.Fatalf("run error: %v", err)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("list calls = %d, want one (onboarding asks the provider like /connect)", len(*calls))
+	}
+	asked := (*calls)[0]
+	if asked.Provider != "openai" {
+		t.Fatalf("list provider = %q, want openai", asked.Provider)
+	}
+	if asked.APIKey == nil || *asked.APIKey != "sk-onboard" {
+		t.Fatalf("list key = %v, want the key the onboarding page took", asked.APIKey)
+	}
+	db, err := process.StateDB(process.Context{Home: home, ConfigPath: cfgPath})
+	if err != nil {
+		t.Fatalf("open state database: %v", err)
+	}
+	defer db.Close()
+	row, found, err := (&state.LLMModelStore{DB: db}).FindByIdentity(context.Background(),
+		"openai", "gpt-5.5-mini", "https://api.openai.com/v1", appcfg.APIPathChatCompletions)
+	if err != nil || !found {
+		t.Fatalf("find the row: found=%t err=%v", found, err)
+	}
+	if row.Model != "gpt-5.5-mini" {
+		t.Fatalf("row model = %q", row.Model)
+	}
+	w.printSummary(&out)
+	if got := stripANSI(out.String()); !strings.Contains(got, "Model:  openai/gpt-5.5-mini") {
+		t.Fatalf("expected the picker's model in the summary, got %q", got)
+	}
 }
 
 func TestOnboardConfiguresLLMWhenMissing(t *testing.T) {

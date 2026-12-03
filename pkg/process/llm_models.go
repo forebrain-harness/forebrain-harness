@@ -14,12 +14,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -940,4 +942,156 @@ func probeErrorClass(err error) string {
 	default:
 		return "an unexpected response"
 	}
+}
+
+// listProviderModelsTimeout bounds one call to a provider's model list. A list
+// is one small GET, so the budget is the same 10s a listing already gets
+// (modelsDiscoveryTimeout in the terminal's setup); it must never hold a form
+// or a page for the 20s a probe may take.
+const listProviderModelsTimeout = 10 * time.Second
+
+// listProviderModelsMaxBody caps the answer. Every domestic provider answers
+// one page of ids — tens of them, a few KiB — so a body this large is either a
+// wrong URL answering something else or a broken gateway; either way it is not
+// a model list and the name picker falls back to typing.
+const listProviderModelsMaxBody = 4 << 20
+
+// listProviderModelsLimit asks an Anthropic-compatible host for one big page:
+// its /v1/models is paged (default 20), and a picker that silently offered
+// twenty ids would hide models the key may use.
+const listProviderModelsLimit = 1000
+
+// ListProviderModels asks the provider a configured row points at which models
+// the key may use, live. It is what the models form's name picker offers: the
+// provider's own list, in the provider's order, ids verbatim. Nothing here
+// merges in a catalog or a built-in table, so a model the provider has retired
+// is not offered and one it just shipped is.
+//
+// The list is never paged: every domestic provider answers one page of text
+// models (tens of ids), and a 4 MiB body cap bounds a runaway answer.
+//
+// The error is a short sentence safe to show — or, more to the point, safe to
+// swallow: its class alone, never the key, the response body or the URL. Every
+// caller this plan adds drops it silently and leaves the plain input in place
+// (owner 2026-12-02: 静默改成手输，不要显示任何错误和说明).
+func ListProviderModels(ctx context.Context, in LLMModelInput) ([]string, error) {
+	provider, _, baseURL, apiPath := appcfg.NormalizeLLMModelIdentity(in.Provider, in.Model, in.BaseURL, in.APIPath)
+	if baseURL == "" {
+		return nil, errors.New("base URL is required")
+	}
+	if appcfg.CredentialsBackedProvider(provider) {
+		// A subscription row's credential is a login, and the login is what
+		// lists and authenticates it: there is no key to ask with.
+		return nil, errors.New("sign-in models are listed by signing in")
+	}
+	key := ""
+	if in.APIKey != nil {
+		key = strings.TrimSpace(*in.APIKey)
+	}
+	if key == "" {
+		return nil, errors.New("an API key is required")
+	}
+
+	req, err := newListProviderModelsRequest(ctx, strings.TrimRight(baseURL, "/"), apiPath, key)
+	if err != nil {
+		return nil, errors.New("the request could not be built")
+	}
+	client := &http.Client{Timeout: listProviderModelsTimeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, listFailure(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, listProviderModelsMaxBody+1))
+	if err != nil {
+		return nil, listFailure(err)
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, listFailure(&llmStatusError{Status: resp.StatusCode})
+	}
+	if len(body) > listProviderModelsMaxBody {
+		return nil, errors.New("the answer was too large")
+	}
+	var answer struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		// The decoder's own sentence can quote a byte of the body, and a body
+		// is whatever the endpoint answered: the class alone travels.
+		return nil, errors.New("the answer was not a model list")
+	}
+	ids := make([]string, 0, len(answer.Data))
+	seen := make(map[string]bool, len(answer.Data))
+	for _, entry := range answer.Data {
+		id := strings.TrimSpace(entry.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// newListProviderModelsRequest builds the one GET a provider's list needs. The
+// protocol decides both the path and the header: an Anthropic-compatible host
+// serves /v1/models under an x-api-key (its base URL may or may not already end
+// in /v1), while everything else is the OpenAI-shaped {base}/models behind a
+// bearer token.
+func newListProviderModelsRequest(ctx context.Context, base, apiPath, key string) (*http.Request, error) {
+	endpoint := base + "/models"
+	anthropic := apiPath == appcfg.APIPathAnthropicMessages
+	if anthropic {
+		endpoint = strings.TrimSuffix(base, "/v1") + "/v1/models?limit=" + strconv.Itoa(listProviderModelsLimit)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if anthropic {
+		req.Header.Set("x-api-key", key)
+		req.Header.Set("anthropic-version", "2023-06-01")
+		return req, nil
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	return req, nil
+}
+
+// llmStatusError is a failed answer's status, carried to listFailure without
+// any of the response the provider sent.
+type llmStatusError struct {
+	Status int
+}
+
+func (e *llmStatusError) Error() string { return fmt.Sprintf("HTTP %d", e.Status) }
+
+// listFailure turns a model-list failure into the one sentence a caller may
+// log, shaped like probeFailure: the class first, and never the key, the
+// response body or the request URL.
+func listFailure(err error) error {
+	var status *llmStatusError
+	if errors.As(err, &status) {
+		switch status.Status {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return errors.New("the API key was refused")
+		case http.StatusNotFound:
+			return errors.New("the endpoint was not found")
+		}
+		return fmt.Errorf("the request failed: HTTP %d", status.Status)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("the provider did not answer in time")
+	}
+	var opErr *net.OpError
+	var urlErr *url.Error
+	if errors.As(err, &opErr) || errors.As(err, &urlErr) {
+		return errors.New("could not reach the base URL")
+	}
+	if errors.Is(err, context.Canceled) {
+		return errors.New("the request was cancelled")
+	}
+	return errors.New("the request failed")
 }

@@ -296,6 +296,28 @@ func useSetupTestCatalog(t *testing.T) {
 			t.Cleanup(func() { llm.SetGlobalCatalogForTest(embedded) })
 		}
 	}
+	stubProviderModelsFromCatalog(t)
+}
+
+// stubProviderModelsFromCatalog answers the live model list with the ids the
+// installed catalog fixture carries for the provider being asked. Before plan
+// 434 the built-in model page read that catalog itself; it now asks the provider
+// (pickModel → providerModelOptions), so a fixture that installs a catalog also
+// answers the list: the page a test drives keeps offering the ids it scripts, and
+// no test reaches a network. The live path itself is proved by the tests that
+// install their own answer (TestSetupPickModel*), which override this.
+func stubProviderModelsFromCatalog(t *testing.T) {
+	t.Helper()
+	previous := listProviderModels
+	listProviderModels = func(_ context.Context, in process.LLMModelInput) ([]string, error) {
+		records := turn.ListModelCatalog(turn.ModelCatalogQuery{Provider: in.Provider})
+		ids := make([]string, 0, len(records))
+		for _, rec := range records {
+			ids = append(ids, rec.APIModel)
+		}
+		return ids, nil
+	}
+	t.Cleanup(func() { listProviderModels = previous })
 }
 
 // fakeLogin is one running sign-in the setup drives: the registry hands it back
@@ -1728,6 +1750,24 @@ func stubLLMProbe(t *testing.T, errs ...error) *int {
 	return &calls
 }
 
+// stubProviderModels replaces the live model list (plan 434): each call records
+// the input it was asked with, and every call answers the same scripted ids —
+// or the scripted error, which is what a refusing provider looks like.
+func stubProviderModels(t *testing.T, ids []string, err error) *[]process.LLMModelInput {
+	t.Helper()
+	calls := []process.LLMModelInput{}
+	previous := listProviderModels
+	listProviderModels = func(_ context.Context, in process.LLMModelInput) ([]string, error) {
+		calls = append(calls, in)
+		if err != nil {
+			return nil, err
+		}
+		return append([]string(nil), ids...), nil
+	}
+	t.Cleanup(func() { listProviderModels = previous })
+	return &calls
+}
+
 // customAnswers is one pass through the custom form: the address, the protocol,
 // the key and the model name.
 type customAnswers struct {
@@ -2399,16 +2439,22 @@ func TestProviderGroupsGeneratedFromTheRegistryKeepTheOldList(t *testing.T) {
 				t.Fatalf("group %d choice %d differs from the list users know:\n got: %+v\nwant: %+v", i, j, got.Options[j], wantChoice)
 			}
 		}
-		// A provider may gain endpoints (Z.AI's Coding Plan hosts, 2026-11-07);
-		// nothing else may grow.
+		// A provider may gain endpoints (Z.AI's Coding Plan hosts, 2026-11-07;
+		// plan 434's Anthropic-compatible and plan hosts, 2026-12-03); nothing
+		// else may grow.
+		grewByPlan434 := map[string]bool{
+			"zhipuai": true, "alibaba": true, "moonshotai": true,
+			"minimax": true, "tencent": true, "volcengine": true,
+		}
 		for _, extra := range got.Options[len(want.Options):] {
-			if extra.Provider != "zhipuai" {
+			if !grewByPlan434[extra.Provider] {
 				t.Fatalf("group %d gained an endpoint nobody asked for: %+v", i, extra)
 			}
 		}
 	}
-	// The four new providers, in the registry's order.
-	wantNew := []string{"meituan", "tencent", "volcengine", "byteplus"}
+	// The six providers the registry gained after this list was written, in the
+	// registry's order (plan 434 put Qianfan and StepFun between Tencent and Ark).
+	wantNew := []string{"meituan", "tencent", "qianfan", "stepfun", "volcengine", "byteplus"}
 	generated := providerGroups[len(old):]
 	if len(generated) != len(wantNew) {
 		t.Fatalf("generated %d new groups %+v, want %v", len(generated), generated, wantNew)
@@ -3739,6 +3785,7 @@ func installEffortTestCatalog(t *testing.T) {
 	}
 	llm.SetGlobalCatalogForTest(cat)
 	t.Cleanup(func() { llm.SetGlobalCatalogForTest(cat) })
+	stubProviderModelsFromCatalog(t)
 }
 
 // readRow reads one stored model row back from the setup's own database: the
@@ -4980,4 +5027,138 @@ func modelRowsForTest(entries ...appcfg.AgentLLMProviderConfig) []appcfg.LLMMode
 		}
 	}
 	return rows
+}
+
+// The built-in model page offers what the provider itself lists for this key
+// (plan 434): the picker's ids are the answer's, in its order, and the request
+// that fetched them names the endpoint the flow chose — including an
+// Anthropic-compatible one, whose protocol comes from the registry row rather
+// than from the provider's default.
+func TestSetupPickModelListsTheProvidersModels(t *testing.T) {
+	calls := stubProviderModels(t, []string{"glm-5.3", "glm-5.3-flash"}, nil)
+	selector := &fakeSelector{
+		// Z.AI offers six endpoints, so the provider page is followed by the
+		// endpoint page; this one is Messages-compatible.
+		selects: []string{"Z.AI", "Coding Plan China", "glm-5.3-flash", reasoningEffortUnset, subagentsNo},
+		inputs:  []string{"sk-zhipu"},
+	}
+	opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
+	if err != nil || !ok {
+		t.Fatalf("configure err=%v ok=%t", err, ok)
+	}
+	if opts.Model != "glm-5.3-flash" {
+		t.Fatalf("model = %q, want the picker's second id", opts.Model)
+	}
+	// The flow saves the endpoint the plan's pages chose; the row's api_path is
+	// still the empty "the provider decides" this flow has always written, which
+	// the write path normalizes (unchanged by plan 434 — the picker only reads).
+	if opts.Provider != "zhipuai" || opts.BaseURL != "https://open.bigmodel.cn/api/anthropic" {
+		t.Fatalf("saved row = %s/%s, want the chosen Anthropic endpoint", opts.Provider, opts.BaseURL)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("list calls = %d, want exactly one", len(*calls))
+	}
+	asked := (*calls)[0]
+	if asked.Provider != "zhipuai" || asked.BaseURL != "https://open.bigmodel.cn/api/anthropic" {
+		t.Fatalf("list asked %+v, want the chosen provider and endpoint", asked)
+	}
+	if asked.APIPath != appcfg.APIPathAnthropicMessages {
+		t.Fatalf("list api path = %q, want the endpoint's own /v1/messages", asked.APIPath)
+	}
+	if asked.APIKey == nil || *asked.APIKey != "sk-zhipu" {
+		t.Fatalf("list key = %v, want the typed key", asked.APIKey)
+	}
+	// The page itself offered those ids, and the manual escape hatch after them.
+	modelOptions := selector.selectOptions[2]
+	if len(modelOptions) != 3 || modelOptions[0] != "glm-5.3" || modelOptions[1] != "glm-5.3-flash" || modelOptions[2] != manualModelInput {
+		t.Fatalf("model page options = %#v", modelOptions)
+	}
+}
+
+// A provider that answers nothing leaves the page exactly as it was before the
+// picker existed — one «Model ID» input — and says nothing about the failure.
+func TestSetupPickModelFallsBackToTypingWhenTheProviderListsNothing(t *testing.T) {
+	calls := stubProviderModels(t, nil, errors.New("the API key was refused"))
+	var out bytes.Buffer
+	cfg := setupTestConfig(t, &fakeSelector{
+		selects: []string{"OpenAI", reasoningEffortUnset, subagentsNo},
+		inputs:  []string{"sk-live", "gpt-5.5"},
+	})
+	cfg.Output = &out
+	opts, ok, err := PromptMainLLMSetup(cfg)
+	if err != nil || !ok {
+		t.Fatalf("configure err=%v ok=%t", err, ok)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("list calls = %d, want the one that was refused", len(*calls))
+	}
+	if opts.Model != "gpt-5.5" {
+		t.Fatalf("model = %q, want the typed id", opts.Model)
+	}
+	selector := cfg.Selector.(*fakeSelector)
+	for _, label := range selector.selectLabels {
+		if strings.HasPrefix(label, "Model\n") {
+			t.Fatalf("the model page was a picker although the provider listed nothing: %#v", selector.selectLabels)
+		}
+	}
+	typed := false
+	for _, label := range selector.inputLabels {
+		if strings.HasPrefix(label, "Model ID") {
+			typed = true
+		}
+	}
+	if !typed {
+		t.Fatalf("input pages = %#v, want the plain Model ID page", selector.inputLabels)
+	}
+	if strings.Contains(out.String(), "refused") {
+		t.Fatalf("output = %q, want nothing printed about the refusal", out.String())
+	}
+}
+
+// 「自定义」 is typed, never listed (owner 2026-12-02): the provider has no API to
+// ask, so nothing is asked.
+func TestSetupPickModelNeverAsksACustomProvider(t *testing.T) {
+	calls := stubProviderModels(t, []string{"should-not-appear"}, nil)
+	cfg := setupTestConfig(t, &fakeSelector{confirms: []bool{false}, multiSelects: [][]int{{}}})
+	opts, ok, err := PromptMainLLMSetup(withCustomAnswers(cfg, customAnswers{
+		baseURL: "https://api.example.com/v1", protocol: "OpenAI Chat Completions",
+		key: "sk-vendor", model: "gpt-4o-vendor",
+	}))
+	if err != nil || !ok {
+		t.Fatalf("configure err=%v ok=%t", err, ok)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("list calls = %d, want none for a custom model", len(*calls))
+	}
+	if opts.Model != "gpt-4o-vendor" {
+		t.Fatalf("model = %q", opts.Model)
+	}
+}
+
+// Without a key there is nothing to ask, and the page is the plain input: the
+// same rule the web form applies (both a provider and a key).
+func TestSetupPickModelDoesNotAskWithoutAKey(t *testing.T) {
+	calls := stubProviderModels(t, []string{"gpt-5.5"}, nil)
+	selector := &fakeSelector{inputs: []string{"gpt-5.5"}}
+	setup := newLLMSetup(setupTestConfig(t, selector))
+	setup.setChoice(providerChoice{
+		Group: "OpenAI", Label: "OpenAI API key", Provider: "openai",
+		DefaultBaseURL: "https://api.openai.com/v1", SupportsAPIPath: true,
+	})
+	setup.page = setupPageModel
+	ok, err := setup.pickModel()
+	if err != nil || !ok {
+		t.Fatalf("pickModel err=%v ok=%t", err, ok)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("list calls = %d, want none without a key", len(*calls))
+	}
+	if setup.model != "gpt-5.5" {
+		t.Fatalf("model = %q, want the typed id", setup.model)
+	}
+	for _, label := range selector.selectLabels {
+		if strings.HasPrefix(label, "Model\n") {
+			t.Fatalf("the model page was a picker without a key: %#v", selector.selectLabels)
+		}
+	}
 }
