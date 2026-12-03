@@ -1,7 +1,7 @@
 # 437 · 添加模型表单摊平（删「高级配置」分组）+ 默认思考档位必选
 
-**Status**: TODO
-**Baseline**: `dev` `ce2b25d7`（plan 434 已合并）
+**Status**: DONE
+**Baseline**: `dev` `f731411a`（plan 434 已合并 + owner 2026-12-03 的 `submit`；相对 `ce2b25d7` 本计划触及的文件只有行号漂移——`pkg/tui/setup.go` `customThinkingLevels` 从 `:1168` 移到 `:1173`，内容一致；所有「行号为 dev」的引用以函数名定位为准）
 **Priority**: P0 · **Effort**: M · **Risk**: LOW-MED（web 与 VS Code 模型管理共用 `ModelFormDrawer.vue`；TUI `/connect` 的「必选」已由 435 的页面语义覆盖）
 **Depends on**: 436（复用其 `preselectedEffort`；本计划**不改函数体**。若并行执行，先合并 436 再 rebase 本计划）
 **Phase of**: 435 → 436 → 437
@@ -236,3 +236,32 @@ cd frontend && corepack pnpm typecheck && corepack pnpm test
 - `catalogSettled` 与 `catalogChecked` 是两个事实：前者「目录回答过（成功/失败/超时）」门控保存，后者「目录认识这个模型」门控提示。目录查询期间（含 400ms 防抖）「思考强度」行显示 `models.capsEffortLoading`（`'查询中…'`/`'Looking up…'`）占位（owner 2026-12-03：「保留『读取中』占位行」「含防抖：沿用 effortsLoading」）；未填完表单时无占位、保存由空字段拦住。既有问题（不在本计划）：编辑态目录查询失败时 watcher 清掉存量默认档（`effortsKnown=false`、`sourceEfforts=[]` → 回落 `draft.efforts`）——dev `:588-595` 已如此。
 - TUI `/connect` 档位页对有档位模型是必答页（435 契约 5）——与 web 表单一致，没有「TUI 可跳过」的例外。
 - `plans/434-vscode-add-model-redesign-prototype.html` 原型仍画着「高级配置」分组；本计划不改原型（它是 434 的视觉契约，已执行完毕）。若 owner 要原型同步，另立。
+
+## Implementation Status
+
+**Verdict**: APPROVE（tech lead 在执行器 worktree 内独立重跑全部 Done 判据）
+**Worktree**: `.worktrees/exec-437-model-form-flat`，分支 `exec-437-model-form-flat`（**基于 436 分支 `exec-436-web-effort-wire` @ `050a3035` 开**，非 dev）
+**Executor**: alibaba/deepseek-v4.1-flash-1017
+**Commits**: `5a3412b1` on `050a3035`（5 files）
+**合并序提醒**: 437 在 436 之上，合并时 436 先（或 437 的分支已含 436，直接 ff 合 437 即同时带入 436）。
+
+### 评审者亲跑（worktree 内）
+- Done 1 scope：`git diff --name-only 050a3035..HEAD` = 5 个清单内文件。
+- Done 2 grep：唯一命中是 `ModelFormPage.test.ts:132` 的负断言 `expect(…models-advanced-toggle…).exists()).toBe(false)`——**计划 Step 3 自己要求的**，判据 2 与 Step 3 互相矛盾，执行器申报后按 Step 3 执行，正确；`capsEffortLoading` 在 `ModelCapsFields.vue` 1 处（占位行在用）。
+- Done 3：`EMPTY_CHOICE` 0。Done 4：四个 advanced 键 0；`capsEffortLoading` zh+en 各 1。
+- `corepack pnpm typecheck` exit 0；`corepack pnpm test` → **204 files / 1735 tests 全绿**（436 基线 1732 + 3 新例）。
+- webview `vue-tsc --noEmit` exit 0；`vitest run` → **12 / 143 全绿**（与基线一致）。
+- `saveBlocked` 顺序核实：`sourceRow` → `!provider` → 自定义协议 → `!model` → `!catalogSettled`（空字段先拦）。
+- Done 6 真机截图：执行器无浏览器会话，按计划跳过。
+
+### 偏差（执行器申报，评审核定为对契约的更准确实现）
+- **`catalogSettled` per-identity 重置 + `capsSeq` 守卫**（计划只写「三处置 true」）：不重置则改模型名后 400ms 防抖内点保存会写入**上一个模型**的预选档位（契约 3 明文要防的）；`finally` 仅在 `seq === capsSeq` 时 settle，同时防过期请求把新身份标为已 settle、以及「协议切换不 re-ask」路径让保存永久禁用（新增 custom-protocol 测试钉住）。**执行器对，计划原文有缺陷。**
+- 计划的「编辑态恢复时 `catalogChecked=true` 处同置 `catalogSettled=true`」未加：同一 watcher 里 `void loadCaps()` 会同 tick 覆盖，是死赋值。
+- 测试侧额外：6 个既有保存用例加 `settleCaps()` 等待；webview `saves through the one write…` 需 mock `llmModelCatalogCaps`（原未 mock、依赖活请求）。
+- 两处注释同步（`ModelCapsFields` 头、drawer 头行「advanced section」措辞），无行为变化。
+- 既有问题（计划已列为范围外）：编辑态目录查询**失败**时 watcher 清掉存量默认档。
+
+### 未做
+- 真机截图三张（Done 6）。
+
+**Merged**: `dev` `5910c2ca`（owner 2026-12-03「合并回主树dev分支，再删除worktree和同名分支」；ff 合并，rebase 后提交 `5a3412b1`→`5910c2ca`）；worktree 与同名分支已删除。合并态验证见 README 索引条目。

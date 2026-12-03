@@ -1,7 +1,7 @@
 # 435 · TUI 思考强度档位：显示真实 wire 值、删掉「默认」项、删掉「模型设置」标记
 
-**Status**: TODO
-**Baseline**: `dev` `ce2b25d7`（plan 434 已合并）
+**Status**: DONE
+**Baseline**: `dev` `f731411a`（plan 434 已合并 + owner 2026-12-03 的 `submit`；相对 `ce2b25d7` 本计划触及的文件只有行号漂移——`pkg/tui/setup.go` `customThinkingLevels` 从 `:1168` 移到 `:1173`，内容一致；所有「行号为 dev」的引用以函数名定位为准）
 **Priority**: P0 · **Effort**: M · **Risk**: MED（三端共用的 `pkg/turn` 标签表 + 四个 TUI 选择器 + `/connect` 页序）
 **Depends on**: 无（434 已合并；可先执行）。**合并序**：435 的 `TestEffortEnglishLabelMatchesTheWebEnTable` 在 436 Step 1 落地前为红，所以 435 **须在 436 之后或同时合并**进 `dev`，否则 `dev` 上 `pkg/turn` 红。
 **Phase of**: 435 → 436 → 437（三份独立可执行；三份全部落地才算完成 owner 裁决）
@@ -481,3 +481,33 @@ CGO_ENABLED=1 go test -tags fts5 -count=1 ./pkg/gateway ./pkg/process ./pkg/run
 - `FromSetting`/齿轮删除后，`/model` 与 web chip 不再提示「这档是模型行默认」——owner 明示「对用户透明，不需要向用户暴露细节」。
 - 存量 `""` 的会话在 `/model` 第二屏会以预选档位为 `Current`，按 Enter 即**写入**该档位（从「不传」变成「显式传」）——用户主动操作，可接受；436 的 `choose()` 同口径。
 - 旧 note `extensions/ad_hoc/notes/2026-11-18-*effort*` 与 `2026-11-19T10-18-21-effort-off-row-no-wire-id.md` 已被本裁决覆盖；执行器不改 memory，由本会话的 agent 在落地后追加覆盖 note。
+
+## Implementation Status
+
+**Verdict**: APPROVE（tech lead 在执行器 worktree 内独立重跑全部 Done 判据）
+**Worktree**: `.worktrees/exec-435-tui-effort-wire`，分支 `exec-435-tui-effort-wire`
+**Executor**: alibaba/deepseek-v4.1-flash-1017
+**Commits**: `5316cd2a` on `f731411a`（15 files，+885/−562）
+**合并序提醒**: 须在 436 之后或同时合并进 `dev`（`TestEffortEnglishLabelMatchesTheWebEnTable` 依赖 436 的 en 表）。
+
+### 评审者亲跑（worktree 内）
+- Done 1 scope：`git diff --name-only f731411a..HEAD` = 15 个清单内文件；`git status --porcelain` 空。
+- Done 2/3/4/5 grep：`reasoningEffortUnset|configRowDefaultEffort|Follow the model default|Provider default` 0；`FromSetting|from_setting|selectorGearGlyph` 0（含 pkg/gateway）；`"Off"|"xHigh"|"Minimal"` 0；`Chinese|极低|关闭思考` 0。
+- `gofmt -l cmd pkg third_party plugins` 空；`go vet -tags fts5 ./pkg/turn ./pkg/tui` exit 0；`go vet -tags fts5 ./...` exit 0。
+- `go test ./pkg/turn ./pkg/tui`：`pkg/tui` **ok**（228s）；`pkg/turn` 仅 `TestEffortEnglishLabelMatchesTheWebEnTable` FAIL（`level "xhigh" is named "xHigh" in frontend/src/locales/index.ts`）——唯一允许的红，436 落地后转绿。
+- `go test ./pkg/gateway ./pkg/process ./pkg/run`：三包 **ok**。gateway 无 golden 钉 `from_setting`。
+- Done 7 真机：执行器用 tmux `capture-pane` 文本截图三张（能力页 `minimal/low/medium/high/xhigh/max/none` 无中文无英文列；档位页 `none/minimal/❯ low` 无 Provider default 无齿轮；`/model` 第二屏同；footer `custom/gpt-4o-vendor low`）。PNG 截图未做（执行器环境限制，已申报）。
+
+### 偏差（执行器主动申报，评审核定为契约内）
+- **超出 STOP 阈值**：测试 diff +604/−380（计划表 + 67 + 30 的上限被超过）。原因：计划的测试表不完整——另有 ~12 个用例断言了被删的空行或显示名（`TestModelEffortPickerOrdersTheRowsOwnLevelsWhenTheCatalogHasNone`、`TestChooseModelUsesTheModelsOwnEffortLevels`、`TestConnectDefaultEffortSubscriptionPersistsAfterExecute`、`TestConnectDefaultEffortUsesSelectedIdentity` 子用例、`TestConnectSetupPanelTestConnection*`、`TestConfigPanelAgentPageSharedDefinitionIsReadOnly` 等）。逐条审核：语义变化仅为契约要求（删空行、小写、预选、无档位跳页、Esc 回退落点）。
+- `TestConnectDefaultEffortSubscriptionPersistsAfterExecute` 第二趟原「选 provider default 清空」路径消失 → 改为「用户选的档位胜过存量 `low` 与 listing 的 `medium`」。
+- `TestConnectDefaultEffortUsesSelectedIdentity` 的 primary-row 子用例：该行无档位 → 改为断言无页且 `answeredEffort()==""`（不泄漏）。
+- `TestConnectDefaultEffortNavigation` 订阅子测：`chatGPTLike()` 无档位，为保留「Esc 在档位页」前提给 offer 加了 `Efforts`。
+- `TestCustomModelFlowSavesTheProviderItDescribes`：review 行为 `"medium"` 而非计划写的 `"default"`——fake 对（现在必答的）档位页答了预选默认。计划此处写错，执行器对。
+- 新增 `TestPromptMainLLMSetupEffortPageEscAnswersNothing`（复用 `effortBackSelector`，按计划不新造 stub）。
+- 环境：worktree 缺 gitignored `third_party/`，从主树复制；Go build cache 残留已删 434 worktree 的 pkg-config 结果致链接失败，`go clean -cache` 修复。无仓库改动。
+
+### 未做
+- PNG 截图（Done 7 的「截图」以文本捕获代替）。
+
+**Merged**: `dev` `be7d7d2d`（owner 2026-12-03「合并回主树dev分支，再删除worktree和同名分支」；ff 合并，rebase 后提交 `5316cd2a`→`be7d7d2d`）；worktree 与同名分支已删除。合并态验证见 README 索引条目。

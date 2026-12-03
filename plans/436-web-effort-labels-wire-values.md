@@ -1,7 +1,7 @@
 # 436 · Web / VS Code 思考强度档位：显示真实 wire 值、删掉「默认」项与「模型设置」标记、子代理必填
 
-**Status**: TODO
-**Baseline**: `dev` `ce2b25d7`（plan 434 已合并）
+**Status**: DONE
+**Baseline**: `dev` `f731411a`（plan 434 已合并 + owner 2026-12-03 提交的 hover-effort 飞出菜单，含 `ModelChip.vue` 飞出、`App.vue` 双参 `pickDraftModel`、`api.ts` `efforts?: string[] | null`）
 **Priority**: P0 · **Effort**: L · **Risk**: MED（web 与 VS Code webview 共用 `frontend/src`；十余个组件 + 八个测试文件）
 **Depends on**: 无（可与 435 并行；435 的 `TestEffortEnglishLabelMatchesTheWebEnTable` 在本计划 Step 1 落地后转绿；437 复用本计划的 `preselectedEffort`）
 **Phase of**: 435 → 436 → 437
@@ -32,7 +32,8 @@ TUI 侧由 [435](435-tui-effort-labels-wire-values.md) 承担；模型表单摊�
    - 会话级：`EffortChip.vue`、`usePendingActions.ts` `planEffortOptions`（审批卡第二屏）。
    - 子代理级（owner：「子代理也删掉跟随项」「子代理必填：预选并写入具体档位」）：`SubagentConfigDrawer.vue`、`GlobalSubagentsGroup.vue`、`GoalEvaluatorModelGroup.vue`、`PlanReviewerModelGroup.vue`。
    - 模型表单的默认档位下拉：由 437 改；本计划**不动** `ModelCapsFields.vue` 的 `EMPTY_CHOICE` 项，只改它的双写（Step 2）。
-   - **不在范围、且不是空 pin 入口**：`editors/vscode/webview/src/App.vue` `pickDraftModel`（dev `:856`）与 web `frontend/src/views/ChatView.vue:1992` 的 `effort: option.defaultEffort ?? ''` 只更新**显示状态** `sessionModelData`；真正发给网关的 `draftModel` **不带 effort**，网关对无名 effort 的 PUT 派生行配置档位（`pkg/gateway/api_extra.go:2130-2138`）。本计划改了 chip 的 `currentId`（`props.effort || preselectedEffort(...)`）后，`''` 与预选值渲染完全相同，所以这两行无需改。owner 2026-12-03 撤回上一轮「纳入 436」的裁决（前提有误）。
+   - **模型菜单的 hover 飞出档位列表**（owner 2026-12-03 提交进 `f731411a`，不再是「他人未提交」）：`frontend/src/components/chat/ModelChip.vue` `effortPreviewOptions`（`:215-223`）含 `''` 首项——纳入范围，删掉它并把预览光标用 `preselectedEffort`。
+   - **VS Code `App.vue` 的 `pickDraftModel` 显示行**（`f731411a:852-857`）：双参版 `draftModel` 现在可带 `effort`（飞出菜单选档位时传），网关对带 effort 的 PUT 直接钉该值；对**未带** effort 的 PUT 派生行配置档位（`pkg/gateway/api_extra.go:2130-2138`）。`:856` 的 `effort: effort ?? option.defaultEffort ?? ''` 是显示状态，chip 改用 `currentId` 后 `''` 与预选值渲染相同——**不改**（owner 2026-12-03 撤回「纳入」的前提仍成立：它不是空 pin 入口）。web `ChatView.vue:1992` 同款，不改。
 4. **删掉「模型设置」标记**（owner：「把现有各端的「模型设置」标签都删掉」）：`EffortChip.vue` 的 `fromSetting` + `effort-setting-tag`、`usePendingActions.ts` 的 `fromSetting`、`PlanApprovalDock.vue` 的齿轮 `etag`、`UsableModelsCard.vue` 行默认档位的 `dtag`「默认」标签（同义：告诉用户这档是模型行配置的）、`GoalEvaluator/PlanReviewer` 的 `hintRowDefault`/`hintRowNone` 提示句（「模型页配置的默认强度：X」「该模型未配置默认强度」——同样是模型设置细节）。对应 locale 键删除（zh+en）：`chat.effortModelSetting`、`chat.usableModelsDefault`、`subagents.{goalEvaluator,planReviewer}.hintRowDefault`、`…hintRowNone`。
 5. **删掉双写**：英文下「显示名 + 小字 wire 值」会变成「medium medium」。`ModelCapsFields.vue` 的 `caps__en`、`GoalEvaluator/PlanReviewer` 的 `effortText` 改为只显示 `effortLevelLabel(level)`；中文下也只显示中文名。`EffortChip.vue` / `PlanApprovalDock.vue` 已有的同名守卫随空值项一起删（不再有 `<code>` 列）。
 6. **存量空 pin 的显示**（owner：「对用户透明，默认选中默认值即可」）：
@@ -90,7 +91,7 @@ export const EFFORT_CHOICES: string[] = EFFORT_LEVELS.filter((level) => level !=
 
 ### 工作树注意
 
-主树**他人未提交**：`ModelChip.vue`（+196，hover 飞出，其 `effortPreviewOptions` 含 `''` 项）、`ModelChip.test.ts`、`editors/vscode/webview/src/App.vue`（未提交 diff 把 `pickDraftModel(option)` 改成 `pickDraftModel(option, effort?)`，显示行改成 `effort ?? option.defaultEffort ?? ''`）、`App.test.ts`、`components/ComposerBar.vue`、`ComposerBar.test.ts`、`frontend/src/lib/api.ts`。执行器在新 worktree 从 `dev` 开分支——这些**不在** worktree 里，`dev` 上 `ModelChip.vue` 无飞出菜单。**本计划不改 `ModelChip.vue`/`ComposerBar.vue`/`App.vue`**（理由见契约 3 与维护说明）。
+基线 `f731411a` 已包含 hover-effort 飞出（`ModelChip.vue` 飞出菜单、`App.vue` 双参 `pickDraftModel`、`ComposerBar.vue` 的 `hover-effort` prop、`api.ts` `efforts?: string[] | null`）。主树干净。**本计划改 `ModelChip.vue` 的 `effortPreviewOptions`**；不改 `App.vue`/`ComposerBar.vue`/`ChatView.vue`（理由见契约 3）。
 
 ## 改动文件（且仅这些）
 
@@ -100,14 +101,15 @@ export const EFFORT_CHOICES: string[] = EFFORT_LEVELS.filter((level) => level !=
 - `frontend/src/composables/usePendingActions.ts` — `planEffortOptions`、`PlanEffortOption`、`pickedEffort` 三处置值
 - `frontend/src/components/chat/PlanApprovalDock.vue`
 - `frontend/src/components/chat/UsableModelsCard.vue` — 删 `dtag`
+- `frontend/src/components/chat/ModelChip.vue` — 仅 `effortPreviewOptions`（删 `''` 项）与 `:95`/`:101` 的 `'default'` key/testid 分支
 - `frontend/src/components/models/ModelCapsFields.vue` — 仅删 `caps__en` 双写
 - `frontend/src/components/subagents/SubagentConfigDrawer.vue`
 - `frontend/src/components/settings/GlobalSubagentsGroup.vue`
 - `frontend/src/components/settings/GoalEvaluatorModelGroup.vue`
 - `frontend/src/components/settings/PlanReviewerModelGroup.vue`
-- 测试：`frontend/src/lib/effortLabel.test.ts`、`components/chat/ComposerBar.test.ts`（EffortChip）、`components/chat/PlanApprovalDock.test.ts`、`components/chat/SubagentRunPill.test.ts`、`components/chat/UsableModelsCard.test.ts`、`components/settings/__tests__/GoalEvaluatorModelSelect.spec.ts`、`components/settings/GoalEvaluatorModelGroup.test.ts`、`components/settings/PlanReviewerModelGroup.test.ts`、`components/subagents/SubagentConfigDrawer.test.ts`、`components/settings/GlobalSubagentsGroup.test.ts`
+- 测试：`frontend/src/lib/effortLabel.test.ts`、`components/chat/ComposerBar.test.ts`（EffortChip）、`components/chat/PlanApprovalDock.test.ts`、`components/chat/SubagentRunPill.test.ts`、`components/chat/UsableModelsCard.test.ts`、`components/settings/__tests__/GoalEvaluatorModelSelect.spec.ts`、`components/settings/GoalEvaluatorModelGroup.test.ts`、`components/settings/PlanReviewerModelGroup.test.ts`、`components/subagents/SubagentConfigDrawer.test.ts`、`components/settings/GlobalSubagentsGroup.test.ts`、`components/chat/ModelChip.test.ts`（`:280-307` 飞出用例断言 `'model-effort-option-default'` 首位 → 改为无 default 项、预选 `aria-selected`）
 
-**范围外**：`pkg/**`（435）；`ModelFormDrawer.vue`、`ModelCapsFields.vue` 的 `EMPTY_CHOICE` 项与摊平（437）；`ModelChip.vue`、`ComposerBar.vue`、`editors/vscode/webview/src/App.vue`、`views/ChatView.vue:1992`（显示状态，不是 pin；见契约 3）；`editors/vscode/**` 其余（webview 通过 `@` 别名自动生效；`editors/vscode/src` 宿主扩展不涉及）；`views/SubagentsView.vue`（只读）。
+**范围外**：`pkg/**`（435）；`ModelFormDrawer.vue`、`ModelCapsFields.vue` 的 `EMPTY_CHOICE` 项与摊平（437）；`ComposerBar.vue`、`editors/vscode/webview/src/App.vue`、`views/ChatView.vue:1992`（显示状态，不是 pin；见契约 3）；`editors/vscode/**` 其余（webview 通过 `@` 别名自动生效；`editors/vscode/src` 宿主扩展不涉及）；`views/SubagentsView.vue`（只读）。
 
 ## 执行环境
 
@@ -211,7 +213,20 @@ const currentLabel = computed(() => (currentId.value ? effortLevelLabel(currentI
 
 `choose(next)`：**改为一律写**——`if (next === props.effort) return`（与 TUI 435 的「按 Enter 即写」同口径：点预选行 = 从 `''` 钉成该档位）。
 
-**Check 3**：`corepack pnpm vitest run src/components/chat/ComposerBar.test.ts` → 预期红并逐一改：
+**`ModelChip.vue`**（`:215-223`）：`effortPreviewOptions` 改为
+```ts
+const effortPreviewOptions = computed(() => {
+  const option = effortPreview.value
+  if (!option) return []
+  const efforts = effortsOf(option)
+  const known = EFFORT_LEVELS.filter((level) => efforts.includes(level))
+  const extra = efforts.filter((level) => !(EFFORT_LEVELS as readonly string[]).includes(level))
+  return [...known, ...extra]
+})
+```
+`:95` `:key="effort"`、`:101` testid `model-effort-option-${effort}`（删 `|| 'default'`）。预览光标 `previewEffort`（`:205-209`）：`isCurrent(option) ? props.selection?.effort ?? '' : option.defaultEffort ?? ''` → 两者都过 `preselectedEffort`：`isCurrent(option) ? (props.selection?.effort || preselectedEffort(option.defaultEffort, effortsOf(option))) : preselectedEffort(option.defaultEffort, effortsOf(option))`。`choose(effortPreview, '')`（`:341-347`）的空值路径随 `''` 项消失不可达，删。
+
+**Check 3**：`corepack pnpm vitest run src/components/chat/ComposerBar.test.ts src/components/chat/ModelChip.test.ts` → 预期红并逐一改：`ModelChip.test.ts:280-307`（`:293-299` 含 `'model-effort-option-default'` 首位 → 删该断言、首位改为 `'model-effort-option-low'` 或预选档；`:300` `aria-selected` 落在预选档）。其余 ComposerBar 用例：
 - `:111-115` `offers the model's levels when the model is configured with one`：ids 不变；`:116-118` 断言 `effort-setting-tag` 长度 1 → 删。
 - `:128-132` `offers 「默认」 when the model configures no level` → 改名 `shows the nearest-to-medium level as current when nothing configures one`：ids `['effort-option-low','effort-option-high']`、`aria-selected` 在 `high`、chip 文案 `高`。
 - `:140-143` `keeps showing a stored empty level as 「默认」` → 改名 `shows the row's default for a stored empty level, unmarked`：`defaultEffort='high'`、effort `''` → chip 文案 `高`、无 `effort-setting-tag`。
@@ -333,7 +348,7 @@ cd editors/vscode/webview && npx vue-tsc --noEmit && npx vitest run
 
 ## STOP 条件
 
-- 基线 drift：`git show dev:frontend/src/lib/effortLabel.ts | grep -c "chat.effortNone"` ≠ 1，或 `git show dev:frontend/src/components/chat/EffortChip.vue | grep -c showDefault` ≠ 1（说明他人未提交改动已合并）→ STOP，按「工作树注意」重写 Step 3 后再继续。
+- 基线 drift：`git show f731411a:frontend/src/lib/effortLabel.ts | grep -c "chat.effortNone"` ≠ 1，或 `git show f731411a:frontend/src/components/chat/ModelChip.vue | grep -c "\['', ...levels\]"` ≠ 1（飞出菜单的 `''` 项形态变了）→ STOP。
 - 子代理「必填」需要后端校验（例如存量行保存时后端拒绝）→ STOP（越界到 Go）。
 - `locales/index.ts` 删键导致 `editors/vscode/src`（宿主扩展）或 `frontend/e2e/**` 引用红 → 列出引用点；若在 `editors/vscode/src` → STOP。
 - Step 5 四个子代理组件之外的「跟随」文案被测试钉住且语义不同（如 `followLabel` 是模型下拉的）→ 不要改它，报告里说明。
@@ -341,9 +356,39 @@ cd editors/vscode/webview && npx vue-tsc --noEmit && npx vitest run
 
 ## 维护说明
 
-- **他人未提交改动的 follow-up**（合并时必做，不在本计划）：`ModelChip.vue` `effortPreviewOptions` 删 `''` 项（`return levels`），`:key`/testid 的 `'default'` 分支删，预览光标用 `preselectedEffort(option.defaultEffort, option.efforts ?? [])`；`App.vue:856` / `ChatView.vue:1992` 的 `effort: option.defaultEffort ?? ''` 是显示状态，chip 改用 `currentId` 后无需改；若 hover-effort 改动的合并者想顺手归一，口径是 `effort ?? preselectedEffort(...)`，但不是本计划的要求。
+- `App.vue:856` / `ChatView.vue:1992` 的 `effort: effort ?? option.defaultEffort ?? ''` 是显示状态，chip 改用 `currentId` 后无需改；若要顺手归一，口径是 `effort ?? preselectedEffort(option.defaultEffort, option.efforts ?? [])`，但不是本计划的要求。
+- `ComposerBar.vue:102-104` 的 `hover-effort` + `@pick="(option, effort?) => emit('pick-model', option, effort)"` 不动：飞出菜单删 `''` 项后，`effort` 参数永远是具体档位或 `undefined`（点模型行本身）。
 - `preselectedEffort` 是三端唯一预选口径的 TS 实现；437 的模型表单直接复用，**不改函数体**。
 - `chat.effortDefault` 键保留（`effortLevelLabel('')` 仍被 `SubagentRunPill` 等只读处用到），en 值 `'default'`。
 - `views/SubagentsView.vue` 的只读列表对存量空值仍显示「跟随主代理」——owner 裁决只针对选择器；若 owner 要求列表也透明化，另立计划。
 - 子代理存量行（`reasoning_effort=''`）在运行时继续继承模型行默认（`pkg/run/subagent.go` 不动）；「必填」只对之后保存的行生效。
 - 旧 note `extensions/ad_hoc/notes/2026-11-17T03-31-19-model-effort-pickers-match-311-prototype.md`、`2026-11-19T10-15-13-primary-model-and-thinking-level.md`、`2026-11-19T10-18-21-effort-off-row-no-wire-id.md` 已被本裁决覆盖；执行器不改 memory。
+
+## Implementation Status
+
+**Verdict**: APPROVE（tech lead 在执行器 worktree 内独立重跑全部 Done 判据）
+**Worktree**: `.worktrees/exec-436-web-effort-wire`，分支 `exec-436-web-effort-wire`
+**Executor**: alibaba/deepseek-v4.1-flash-1017
+**Commits**: `050a3035` on `f731411a`（23 files）
+
+### 评审者亲跑（worktree 内）
+- Done 1 scope：`git diff --name-only f731411a..HEAD` = 23 个清单内文件；`git status` 无非构建产物。
+- Done 2 grep（十二个模式）：0 命中。Done 3：`'Off'|'xHigh'|'Minimal'|'Low'|'Medium'|'High'|'Max'` 0 命中；en 八键为 wire 值（`none/minimal/max/default/low/medium/high/xhigh`），zh 七键保留中文。
+- `corepack pnpm typecheck` exit 0；`corepack pnpm test` → **204 files / 1732 tests 全绿**（基线 1718 + 新增 14）。
+- webview `npx vue-tsc --noEmit` exit 0；`npx vitest run` → **12 files / 143 tests 全绿**（与基线一致）。
+- Done 5 跨计划金测：在本 worktree `git checkout exec-435-tui-effort-wire -- pkg/turn/models.go pkg/turn/model_test.go` 后 `go test ./pkg/turn -run '^TestEffortEnglishLabelMatchesTheWebEnTable$'` → **ok**；复原后 `pkg/` 不在 diff。
+- Done 6 真机截图：执行器环境无浏览器/扩展宿主，按计划跳过；由 owner 在主树合并后补做。
+
+### 偏差（执行器申报，评审核定）
+- Step 2 与 Step 5 对 `GoalEvaluator/PlanReviewer` 合并执行：Step 1 删 `hint*` 键后旧 `effortText` + 三分支提示无法编译，直接改到最终形态；两次 Check 各跑一遍记录红→绿。
+- **`v-if` 条件**：计划写 `v-if="selected"`，执行器改为 `!selected || showEffort`（`showEffort = efforts.length > 0`）——契约 7「模型无档位 → 字段隐藏」要求整行隐藏而非只隐藏控件；**执行器对，计划写得不准**。
+- `showReset`：`draftEffort !== ''` → `draftEffort !== preselected`——预选后 draft 永远是具体档位，旧判据会让「恢复为模型默认」常显；必要连带。
+- 按 Done 2 额外删 4 个无消费者 locale 键（`effortFollowRow`、`typeEffortFollow`、`effortFollowModel`，zh+en）；grep 证实 0 消费者。
+- `ComposerBar.test.ts`「无设置标签」改用结构断言（行内无 `code`/`em`、无 `.forebrain-chip-menu-tag`）而非已删 testid。
+- `PlanReviewerModelGroup.test.ts`「恢复为模型默认」用例改为以存储 `low` 为起点（存储 `''` 的行按契约 7 打开即脏，原前提不成立）。
+- **未删的死样式**（清单外，执行器正确未碰）：`frontend/src/assets/main.css` 的 `.forebrain-chip-menu-val`/`.forebrain-chip-menu-tag`（2 处）；两个 settings 组件的 `.gc__select--unset`/`.pr__select--unset`。无行为影响；**登记为 follow-up**，不阻塞。
+
+### 未做
+- 真机截图三张（Done 6）。
+
+**Merged**: `dev` `050a3035`（owner 2026-12-03「合并回主树dev分支，再删除worktree和同名分支」；ff 合并，rebase 后提交 `050a3035`（未变））；worktree 与同名分支已删除。合并态验证见 README 索引条目。
