@@ -99,6 +99,16 @@ function mountDrawer(props: Record<string, unknown> = {}): VueWrapper {
   })
 }
 
+/**
+ * The capability lookup is debounced 400ms and the form does not save before it
+ * answers (owner 2026-12-03: a new row always stores a thinking level, and the
+ * answer decides whether it has one at all), so a case that saves waits it out.
+ */
+async function settleCaps(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 450))
+  await flushPromises()
+}
+
 describe('ModelFormDrawer', () => {
   beforeAll(() => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
@@ -124,6 +134,7 @@ describe('ModelFormDrawer', () => {
     // without typing sends the identity and the capabilities, never the key.
     const key = wrapper.find('[data-testid="models-api-key"]')
     expect((key.element as HTMLInputElement).value).toBe('sk-stored-key-9876')
+    await settleCaps()
     await wrapper.find('[data-testid="models-save"]').trigger('click')
     await flushPromises()
 
@@ -139,6 +150,7 @@ describe('ModelFormDrawer', () => {
     await flushPromises()
 
     await wrapper.find('[data-testid="models-api-key"]').setValue('sk-typed-1111')
+    await settleCaps()
     await wrapper.find('[data-testid="models-save"]').trigger('click')
     await flushPromises()
 
@@ -172,6 +184,7 @@ describe('ModelFormDrawer', () => {
     await flushPromises()
     await wrapper.find('[data-testid="models-api-key"]').setValue('sk-e2e-new')
     await wrapper.find('[data-testid="models-model-name"]').setValue('deepseek-v4-pro')
+    await settleCaps()
     await wrapper.find('[data-testid="models-save"]').trigger('click')
     await flushPromises()
 
@@ -195,7 +208,9 @@ describe('ModelFormDrawer', () => {
 
     await wrapper.find('[data-testid="models-protocol-trigger"]').trigger('click')
     await wrapper.find('[data-protocol="/responses"]').trigger('click')
-    await flushPromises()
+    // The protocol is what the lookup was waiting for: the row saves once its
+    // answer is in, not before.
+    await settleCaps()
     expect(wrapper.find('[data-testid="models-save"]').attributes('disabled')).toBeUndefined()
   })
 
@@ -277,6 +292,7 @@ describe('ModelFormDrawer catalog provider', () => {
     expect(matched.text()).toBe('官方数据：alibaba/qwen4-max-preview 1M 窗口')
     expect(wrapper.find('[data-testid="models-catalog-missing"]').exists()).toBe(false)
 
+    await settleCaps()
     await wrapper.find('[data-testid="models-save"]').trigger('click')
     await flushPromises()
     expect(update).toHaveBeenCalledTimes(1)
@@ -306,6 +322,7 @@ describe('ModelFormDrawer subagent authorization', () => {
     // anywhere in this form): the switch and its label are the whole control.
     expect(wrapper.text()).not.toContain('关闭时，只有你亲自选择才会用它')
 
+    await settleCaps()
     await wrapper.get('[data-testid="models-save"]').trigger('click')
     await flushPromises()
     const body = update.mock.calls[0][1] as Record<string, unknown>
@@ -322,6 +339,7 @@ describe('ModelFormDrawer subagent authorization', () => {
     await wrapper.get('[data-provider="deepseek"]').trigger('click')
     await flushPromises()
     await wrapper.get('[data-testid="models-model-name"]').setValue('deepseek-v4-pro')
+    await settleCaps()
     await wrapper.get('[data-testid="models-save"]').trigger('click')
     await flushPromises()
 
@@ -332,16 +350,13 @@ describe('ModelFormDrawer subagent authorization', () => {
 
 // The default thinking level shares the TUI's three-state rule (plan 311): the
 // dropdown offers what the model can be given — `none` among them only where the
-// model can turn thinking off *and* the protocol can send it — a stored value the
-// list no longer holds is reset rather than left to be refused, and the switch
-// beside it stays the capability it has always been.
+// model can turn thinking off *and* the protocol can send it — and the switch
+// beside it stays the capability it has always been. It is a required field
+// (owner 2026-12-03): there is no 「默认」 entry, a stored value the list no
+// longer holds is replaced by the level nearest `medium`, and a model with no
+// level at all shows no field and keeps no level.
 describe('ModelFormDrawer default effort', () => {
   const OFF_LABEL = '关闭思考'
-
-  async function openAdvanced(wrapper: VueWrapper): Promise<void> {
-    await wrapper.find('[data-testid="models-advanced-toggle"]').trigger('click')
-    await flushPromises()
-  }
 
   it('offers 关闭思考 where the model has the switch on', async () => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
@@ -353,7 +368,6 @@ describe('ModelFormDrawer default effort', () => {
       row: row({ caps: { reasoningOff: true }, effortsKnown: true, catalogCaps: { efforts: ['low', 'medium'], reasoningOff: true } }),
     })
     await flushPromises()
-    await openAdvanced(wrapper)
 
     const fields = wrapper.findComponent(ModelCapsFields)
     expect(fields.props('options')).toEqual(['none', 'low', 'medium'])
@@ -367,13 +381,12 @@ describe('ModelFormDrawer default effort', () => {
       row: row({ effortsKnown: true, catalogCaps: { efforts: ['low', 'high'] } }),
     })
     await flushPromises()
-    await openAdvanced(wrapper)
 
     expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual(['low', 'high'])
     wrapper.unmount()
   })
 
-  it('withdrawing 允许关闭思考 removes it and resets a stored 关闭思考', async () => {
+  it('withdrawing 允许关闭思考 swaps a stored 关闭思考 for the nearest-to-medium level', async () => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
       effortsKnown: true,
       efforts: ['none', 'low', 'high'],
@@ -388,25 +401,26 @@ describe('ModelFormDrawer default effort', () => {
       }),
     })
     await flushPromises()
-    await openAdvanced(wrapper)
     expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual(['none', 'low', 'high'])
 
     // The person says the model cannot turn thinking off after all: an explicit
     // no is not overruled by the catalog, and the stored 关闭思考 is no longer a
-    // value the list offers.
+    // value the list offers. The field is required, so it opens on the level
+    // nearest medium instead of on nothing.
     await wrapper.find('[data-switch="reasoningOff"]').trigger('click')
     await flushPromises()
     expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual(['low', 'high'])
 
+    await settleCaps()
     await wrapper.find('[data-testid="models-save"]').trigger('click')
     await flushPromises()
     const body = update.mock.calls[0][1] as Record<string, unknown>
-    expect((body.caps as Record<string, unknown>).defaultEffort).toBeUndefined()
+    expect((body.caps as Record<string, unknown>).defaultEffort).toBe('high')
     expect((body.caps as Record<string, unknown>).reasoningOff).toBe(false)
     wrapper.unmount()
   })
 
-  it('a protocol switch that makes the stored default illegal resets it', async () => {
+  it('a protocol switch that makes the stored default illegal preselects the nearest-to-medium level', async () => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockImplementation(async () => ({
       effortsKnown: true,
       // The Messages answer: none is not sendable, so the dropdown's list
@@ -419,14 +433,12 @@ describe('ModelFormDrawer default effort', () => {
     })
     // The capability lookup is debounced, so the answer for this endpoint is
     // what the dropdown ends up holding.
-    await new Promise((resolve) => setTimeout(resolve, 450))
-    await flushPromises()
-    await openAdvanced(wrapper)
+    await settleCaps()
     expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual(['low', 'medium'])
     await wrapper.find('[data-testid="models-save"]').trigger('click')
     await flushPromises()
     const body = update.mock.calls[0][1] as Record<string, unknown>
-    expect((body.caps as Record<string, unknown>).defaultEffort).toBeUndefined()
+    expect((body.caps as Record<string, unknown>).defaultEffort).toBe('medium')
     wrapper.unmount()
   })
 
@@ -441,7 +453,7 @@ describe('ModelFormDrawer default effort', () => {
       row: row({ caps: { reasoningOff: true } , catalogCaps: { efforts: ['low', 'medium'], reasoningOff: true } }),
     })
     await flushPromises()
-    await openAdvanced(wrapper)
+    await settleCaps()
 
     wrapper.findComponent(ModelCapsFields).vm.$emit('update:defaultEffort', 'none')
     await flushPromises()
@@ -453,29 +465,102 @@ describe('ModelFormDrawer default effort', () => {
     wrapper.unmount()
   })
 
-  it('saving 默认 omits default_effort and still sends the whole caps block', async () => {
-    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
-      effortsKnown: true,
-      efforts: ['low', 'medium'],
-      reasoningOff: true,
-    })
+  it('saving with no stored level preselects the nearest-to-medium level and sends it', async () => {
+    /** A new row saved without anyone touching the level: the levels the catalog
+     *  lists decide the one the form opens on, and the whole caps block travels
+     *  (the gateway replaces it, plan 311 §2.2). */
+    async function savedCaps(efforts: string[]): Promise<Record<string, unknown>> {
+      vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: true, efforts })
+      const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue(row())
+      const wrapper = mountDrawer({ mode: 'add', row: null })
+      await flushPromises()
+      await wrapper.find('[data-testid="models-provider-trigger"]').trigger('click')
+      await flushPromises()
+      await wrapper.find('[data-provider="deepseek"]').trigger('click')
+      await flushPromises()
+      await wrapper.find('[data-testid="models-model-name"]').setValue('glm-5.3')
+      await settleCaps()
+
+      await wrapper.find('[data-testid="models-save"]').trigger('click')
+      await flushPromises()
+      // One spy serves both cases, so the body is the last call's.
+      const body = (create.mock.lastCall?.[0] ?? {}) as Record<string, unknown>
+      wrapper.unmount()
+      return body as Record<string, unknown>
+    }
+
+    const noMedium = await savedCaps(['low', 'high'])
+    expect(noMedium).toHaveProperty('caps')
+    expect((noMedium.caps as Record<string, unknown>).defaultEffort).toBe('high')
+
+    const withMedium = await savedCaps(['none', 'low', 'medium'])
+    expect((withMedium.caps as Record<string, unknown>).defaultEffort).toBe('medium')
+  })
+
+  it('hides the level field for a model with no levels, and keeps no level for it', async () => {
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: true, efforts: [] })
     const update = vi.spyOn(forebrainApi, 'updateLlmModel').mockResolvedValue(row())
     const wrapper = mountDrawer({
-      row: row({ caps: { reasoningOff: true, defaultEffort: 'low' }, catalogCaps: { efforts: ['low', 'medium'], reasoningOff: true } }),
+      row: row({ effortsKnown: true, caps: { defaultEffort: 'low' }, catalogCaps: { efforts: ['low', 'medium'] } }),
     })
+    // The row's own data lists levels, so the field is there before the answer.
     await flushPromises()
-    await openAdvanced(wrapper)
+    expect(wrapper.find('[data-field="defaultEffort"]').exists()).toBe(true)
 
-    wrapper.findComponent(ModelCapsFields).vm.$emit('update:defaultEffort', '')
-    await flushPromises()
+    // This endpoint's answer lists none: no field, and the stored level goes with
+    // it rather than being saved for a model that cannot take one.
+    await settleCaps()
+    expect(wrapper.find('[data-field="defaultEffort"]').exists()).toBe(false)
     await wrapper.find('[data-testid="models-save"]').trigger('click')
     await flushPromises()
+    const body = update.mock.calls[0][1] as { caps: Record<string, unknown> }
+    expect(body.caps).not.toHaveProperty('defaultEffort')
+    wrapper.unmount()
+  })
 
-    const body = update.mock.calls[0][1] as Record<string, unknown>
-    // The gateway replaces the whole caps block, so an omitted default is the
-    // clearing (plan 311 §2.2): the block is still sent.
-    expect(body).toHaveProperty('caps')
-    expect((body.caps as Record<string, unknown>).defaultEffort).toBeUndefined()
+  it('shows no level row before there is anything to look up', async () => {
+    const wrapper = mountDrawer({ mode: 'add', row: null })
+    await flushPromises()
+
+    // No provider and no name: nothing is being asked, so the row is neither a
+    // dropdown nor a placeholder, and Save is off for the empty fields.
+    expect(wrapper.find('[data-field="defaultEffort"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('查询中')
+    expect(wrapper.find('[data-testid="models-save"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('holds Save until the catalog settles, and lets go when the lookup fails', async () => {
+    let refuse: (cause: Error) => void = () => {}
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockImplementation(
+      () => new Promise((_resolve, reject) => {
+        refuse = reject
+      }),
+    )
+    const wrapper = mountDrawer({ mode: 'add', row: null })
+    await flushPromises()
+    await wrapper.find('[data-testid="models-provider-trigger"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-provider="deepseek"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="models-model-name"]').setValue('glm-5.3')
+    await flushPromises()
+
+    // The lookup is on — its debounce included — so the row says so and nothing
+    // is saved: a new row always stores a level, and this answer says which.
+    expect(wrapper.text()).toContain('查询中')
+    expect(wrapper.find('[data-testid="models-save"]').attributes('disabled')).toBeDefined()
+
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    await flushPromises()
+    expect(wrapper.text()).toContain('查询中')
+
+    // A lookup that fails is an answer too: the boxes stand in for it.
+    refuse(new Error('the catalog is unreachable'))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('查询中')
+    expect(wrapper.find('[data-effort="low"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="models-save"]').attributes('disabled')).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -497,7 +582,6 @@ describe('ModelFormDrawer default effort', () => {
       }),
     })
     await flushPromises()
-    await openAdvanced(wrapper)
 
     const fields = wrapper.findComponent(ModelCapsFields)
     expect(fields.props('options')).toEqual(['low'])

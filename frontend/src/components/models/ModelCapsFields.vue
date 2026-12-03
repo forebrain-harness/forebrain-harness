@@ -1,21 +1,6 @@
 <template>
   <div class="caps">
-    <div class="caps__head">
-      <b>{{ t('models.advanced') }}</b>
-      <span class="caps__changed">{{ changedCount ? t('models.advancedChanged', { n: changedCount }) : '' }}</span>
-      <Button
-        type="button"
-        variant="ghost"
-        class="forebrain-btn forebrain-btn--ghost h-[26px] px-2.5 text-xs"
-        :aria-expanded="open"
-        data-testid="models-advanced-toggle"
-        @click="emit('update:open', !open)"
-      >
-        {{ open ? t('models.collapse') : t('models.expand') }}
-      </Button>
-    </div>
-
-    <div v-if="open" class="caps__rows">
+    <div class="caps__rows">
       <!-- 「支持的输入」: the name and its four boxes share one line (§Step 4). -->
       <div class="caps__row caps__row--inline">
         <div class="caps__label"><b>{{ t('models.capsInputs') }}</b></div>
@@ -73,24 +58,33 @@
         </div>
       </div>
 
-      <div class="caps__row">
+      <!-- The level is a required field where the model has levels (owner
+           2026-12-03): the dropdown is the only control and it always holds a
+           value, so there is no 「默认」 entry to go back to. A model that has
+           none shows no field at all; from the moment the lookup starts —
+           provider and name both set, its debounce included — the row says so
+           instead, which is part of why Save is not available yet. -->
+      <div v-if="options.length" class="caps__row">
         <div class="caps__label"><b>{{ t('models.capsEffort') }}</b></div>
         <div class="caps__ctl">
           <Select
-            :model-value="toChoice(defaultEffort)"
-            @update:model-value="(next) => emit('update:defaultEffort', fromChoice(next))"
+            :model-value="defaultEffort"
+            @update:model-value="(next) => emit('update:defaultEffort', String(next))"
           >
             <SelectTrigger class="caps__input" :aria-label="t('models.capsEffort')" data-field="defaultEffort">
-              <SelectValue :placeholder="effortsLoading ? t('models.capsEffortLoading') : ''" />
+              <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem :value="EMPTY_CHOICE">{{ t('chat.effortDefault') }}</SelectItem>
               <SelectItem v-for="level in options" :key="level" :value="level">
                 {{ effortLevelLabel(level) }}
               </SelectItem>
             </SelectContent>
           </Select>
         </div>
+      </div>
+      <div v-else-if="effortsLoading" class="caps__row">
+        <div class="caps__label"><b>{{ t('models.capsEffort') }}</b></div>
+        <div class="caps__ctl"><span class="caps__hint">{{ t('models.capsEffortLoading') }}</span></div>
       </div>
 
       <div class="caps__row">
@@ -158,8 +152,9 @@
 
 <script setup lang="ts">
 /**
- * The model form's advanced section (plan 266): what the model accepts, how it
- * thinks, how much it holds, and the request parameters merged into every call.
+ * The model form's capability rows (plan 266; flattened, no group, owner
+ * 2026-12-03): what the model accepts, how it thinks, how much it holds, and
+ * the request parameters merged into every call.
  *
  * Every control starts at the value the catalog reports — that is why the
  * switches and boxes are two-state rather than three: an untouched control *is*
@@ -176,7 +171,6 @@ import SwitchComponent from '@/components/common/SwitchComponent.vue'
 import ParamsJsonField from '@/components/models/ParamsJsonField.vue'
 import { EFFORT_CHOICES, effortLevelLabel } from '@/lib/effortLabel'
 import { MODEL_CAPABILITIES } from '@/lib/modelCaps'
-import { EMPTY_CHOICE, fromChoice, toChoice } from '@/lib/selectValue'
 import type { LlmModelCaps } from '@/lib/api'
 import { useI18n } from '@/locales'
 
@@ -199,8 +193,6 @@ const props = withDefaults(
     options: string[]
     effortsLoading?: boolean
     params: string
-    open: boolean
-    changedCount: number
   }>(),
   { effortsLoading: false },
 )
@@ -209,7 +201,6 @@ const emit = defineEmits<{
   'update:draft': [draft: LlmModelCaps]
   'update:draftEfforts': [levels: string[]]
   'update:params': [text: string]
-  'update:open': [open: boolean]
   'update:defaultEffort': [level: string]
 }>()
 
@@ -269,24 +260,9 @@ function pretty(): void {
 </script>
 
 <style scoped>
-.caps__head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 18px;
-  padding-top: 12px;
-  border-top: 1px solid var(--forebrain-divider);
-}
-.caps__head b {
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.caps__changed {
+.caps__hint {
   font-size: 12px;
   color: var(--forebrain-muted-text);
-}
-.caps__head :deep(.forebrain-btn) {
-  margin-left: auto;
 }
 .caps__row {
   display: grid;

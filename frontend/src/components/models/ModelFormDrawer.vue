@@ -195,7 +195,6 @@
       </div>
 
       <ModelCapsFields
-        v-model:open="advancedOpen"
         :draft="draft.caps"
         :catalog="catalogCaps"
         :draft-efforts="draft.efforts"
@@ -204,7 +203,6 @@
         :options="effortOptions"
         :efforts-loading="effortsLoading"
         :params="draft.params"
-        :changed-count="changedCount"
         @update:draft="setCaps"
         @update:draft-efforts="draft.efforts = $event"
         @update:default-effort="setDefaultEffort"
@@ -277,8 +275,8 @@
 /**
  * Add or edit one model (plan 266). A model is the four identity fields — the
  * service, the model name, the endpoint and the API path — plus whatever its
- * sign-in or its key needs; the advanced section is everything the catalog
- * already answers.
+ * sign-in or its key needs; the capability rows, flat among them, are
+ * everything the catalog already answers.
  *
  * Three things this drawer refuses to guess at:
  *
@@ -326,7 +324,7 @@ import {
   stateVariant as subscriptionStateVariant,
 } from '@/lib/subscriptionState'
 import { formatTokenCount } from '@/lib/forebrainGatewayRuntime'
-import { EFFORT_LEVELS } from '@/lib/effortLabel'
+import { EFFORT_LEVELS, preselectedEffort } from '@/lib/effortLabel'
 
 const props = withDefaults(
   defineProps<{
@@ -405,7 +403,6 @@ let providerModelsSeq = 0
  *  the last keystroke, or at once when the field loses focus — whichever comes
  *  first. */
 let apiKeyDebounce: ReturnType<typeof setTimeout> | null = null
-const advancedOpen = ref(false)
 const saving = ref(false)
 const refreshing = ref(false)
 const testing = ref(false)
@@ -533,6 +530,16 @@ onUnmounted(() => {
 const catalogId = ref('')
 /** True once a lookup has answered for the current provider and model name. */
 const catalogChecked = ref(false)
+/** True once the lookup for the current identity has settled — answered, failed
+ *  or timed out. Save waits for it: a new row always stores a thinking level
+ *  (owner 2026-12-03), and the answer is what says whether this model has one
+ *  at all. `catalogChecked` stays the narrower fact that the catalog knows this
+ *  model; a failed lookup settles here without checking anything, because the
+ *  checkboxes are the supported answer a model no source lists gets. */
+const catalogSettled = ref(false)
+/** Bumped by every lookup, so a superseded one cannot claim the form is settled
+ *  while the current question is still open. */
+let capsSeq = 0
 /** True while the drawer is filling the draft from a stored row, so the
  *  provider watcher does not mistake that for a person picking a provider. */
 let restoringDraft = false
@@ -581,20 +588,24 @@ const effortOptions = computed<string[]>(() => {
   return (EFFORT_LEVELS as readonly string[]).filter((level) => levels.includes(level))
 })
 
-/** A default the list no longer offers is not a choice anybody can make: the
- *  page says 「默认」 instead of leaving a value the save would refuse. Switching
- *  a protocol, withdrawing 「允许关闭思考」 or narrowing the levels all land
- *  here. */
+/** The level is a required field (owner 2026-12-03): a stored level this row no
+ *  longer offers, or none at all, opens on the one rule every surface shares —
+ *  and that is what the form saves. A model whose source answers with no level
+ *  shows no field and keeps no level (the stored one is dropped, so it is not
+ *  saved for a model that cannot take it). */
 watch(
   effortOptions,
   (levels) => {
     const stored = String(draft.caps.defaultEffort ?? '')
-    if (stored && !levels.includes(stored)) setDefaultEffort('')
+    if (!levels.length) {
+      if (stored) setDefaultEffort('')
+      return
+    }
+    if (stored && levels.includes(stored)) return
+    setDefaultEffort(preselectedEffort(catalogCaps.value.defaultEffort, levels))
   },
   { immediate: true },
 )
-
-const changedCount = computed(() => Object.keys(capsWrite.value).length + (draft.params.trim() ? 1 : 0))
 
 const saveBlocked = computed(() => {
   if (sourceRow.value) return false
@@ -602,7 +613,11 @@ const saveBlocked = computed(() => {
   // A custom provider must say which protocol it speaks: an address alone is
   // not a client, and 「自定义协议」 is the fourth choice that says so.
   if (isCustom.value && !draft.verbatim && !draft.apiPath) return true
-  return !draft.model.trim()
+  if (!draft.model.trim()) return true
+  // The catalog's answer decides the level field (owner 2026-12-03: a new row
+  // always saves one): nothing is saved before it settles — answered, failed
+  // or timed out. A failure falls back to the boxes, which is a supported path.
+  return !catalogSettled.value
 })
 
 // The sign-in's own words and colour come from the one shared judgement
@@ -675,7 +690,6 @@ function pickEndpoint(endpoint: LlmProviderEndpoint): void {
  * service with no endpoints is 「自定义」, whose address is whatever is typed.
  */
 function resetForProvider(): void {
-  advancedOpen.value = false
   storedPath.value = ''
   const first = endpoints.value[0]
   draft.endpointIndex = 0
@@ -792,7 +806,6 @@ watch(
       catalogChecked.value = true
       sourceEfforts.value = [...(row.catalogCaps.efforts ?? [])]
       effortsKnown.value = row.effortsKnown
-      advancedOpen.value = false
       void loadCaps()
       void settleRestore()
       return
@@ -810,7 +823,6 @@ watch(
     catalogChecked.value = false
     sourceEfforts.value = []
     effortsKnown.value = false
-    advancedOpen.value = false
     void settleRestore()
   },
   { immediate: true },
@@ -826,6 +838,25 @@ async function settleRestore(): Promise<void> {
   restoringDraft = false
 }
 
+/** How long the capability lookup may take before the form treats it as failed.
+ *  Save waits for that answer, and the API client's own timeout is ten minutes:
+ *  a hung request must not hold the button grey that long (owner 2026-12-03). */
+const CATALOG_TIMEOUT_MS = 8000
+
+/** `work`, or a rejection once `ms` is up — whichever comes first. The timer is
+ *  cleared either way, so an answer that beats it leaves nothing pending. */
+async function withinTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const expiry = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('the catalog did not answer in time')), ms)
+  })
+  try {
+    return await Promise.race([work, expiry])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 async function loadCaps(): Promise<void> {
   if (capsTimer) clearTimeout(capsTimer)
   const provider = draft.provider
@@ -836,22 +867,29 @@ async function loadCaps(): Promise<void> {
     catalogChecked.value = false
     return
   }
+  // Another provider, name or endpoint is another question: its own answer has
+  // not arrived, so nothing is saved against the previous one.
+  const seq = ++capsSeq
+  catalogSettled.value = false
   effortsLoading.value = true
   capsTimer = setTimeout(() => {
     capsTimer = null
     void (async () => {
       try {
         const apiPath = draft.apiPath
-        const answer = await forebrainApi.llmModelCatalogCaps({
-          provider,
-          model,
-          catalogProvider,
-          baseUrl: draft.baseUrl,
-          // The protocol decides which levels can be sent, so the answer is
-          // about this endpoint's own shape (plan 311).
-          apiPath,
-          id: props.mode === 'edit' ? props.row?.id : undefined,
-        })
+        const answer = await withinTimeout(
+          forebrainApi.llmModelCatalogCaps({
+            provider,
+            model,
+            catalogProvider,
+            baseUrl: draft.baseUrl,
+            // The protocol decides which levels can be sent, so the answer is
+            // about this endpoint's own shape (plan 311).
+            apiPath,
+            id: props.mode === 'edit' ? props.row?.id : undefined,
+          }),
+          CATALOG_TIMEOUT_MS,
+        )
         // The answer is for one identity: a later keystroke owns the next one,
         // and an answer for another provider, name or protocol would overwrite it.
         if (draft.provider !== provider || draft.model.trim() !== model) return
@@ -882,7 +920,13 @@ async function loadCaps(): Promise<void> {
         sourceEfforts.value = []
         effortsKnown.value = false
       } finally {
-        effortsLoading.value = false
+        // Settled once the last question asked has ended: answered, dropped by
+        // the guards above (nothing else is coming for that identity), failed or
+        // timed out. A newer request owns the flag until it ends itself.
+        if (seq === capsSeq) {
+          effortsLoading.value = false
+          catalogSettled.value = true
+        }
       }
     })()
   }, 400)

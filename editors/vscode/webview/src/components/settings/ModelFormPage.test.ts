@@ -9,10 +9,11 @@ import ModelFormDrawer from '@/components/models/ModelFormDrawer.vue'
 
 /**
  * The model form as the panel draws it (plan 422, R1): a page — the title bar
- * with its way back and its widen-into-a-tab action, the fields, 高级配置, and
- * the two buttons at the foot. The form itself is the web's, so this file only
- * holds what the page frame adds; the drawer's own behaviour is pinned by
- * `ModelFormDrawer.test.ts`, which is unchanged.
+ * with its way back and its widen-into-a-tab action, the fields (capability
+ * rows flat among them, owner 2026-12-03), and the two buttons at the foot. The
+ * form itself is the web's, so this file only holds what the page frame adds;
+ * the drawer's own behaviour is pinned by `ModelFormDrawer.test.ts`, which is
+ * unchanged.
  */
 
 // jsdom has no layout: reka's listbox calls this when its highlight moves.
@@ -118,24 +119,22 @@ describe('the model form drawn as a settings page', () => {
     expect(wrapper.text()).not.toContain('原样作为请求里的 model 参数发送。')
   })
 
-  it('keeps 高级配置 behind its disclosure, and says what changed once it is open', async () => {
+  it('shows every capability row flat, with no disclosure to open', async () => {
     vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
 
     const wrapper = mountPage()
     await flushPromises()
 
-    const disclosure = wrapper.get('[data-testid="models-advanced-toggle"]')
-    expect(disclosure.attributes('aria-expanded')).toBe('false')
-
-    await disclosure.trigger('click')
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="models-advanced-toggle"]').attributes('aria-expanded')).toBe('true')
+    // The panel's page is the web's form (owner 2026-12-03: no 高级配置 group),
+    // so the capability rows are simply part of it.
     expect(wrapper.text()).toContain('上下文窗口')
+    expect(wrapper.text()).toContain('最大输出')
+    expect(wrapper.find('[data-testid="models-advanced-toggle"]').exists()).toBe(false)
   })
 
   it('saves through the one write the drawer uses, and hands the page back', async () => {
     vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
     const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue({ ...row, id: 'row-new' })
 
     const wrapper = mountPage()
@@ -147,6 +146,9 @@ describe('the model form drawn as a settings page', () => {
     await flushPromises()
     await wrapper.get('[data-testid="models-api-key"]').setValue('sk-panel')
     await wrapper.get('[data-testid="models-model-name"]').setValue('deepseek-v4-pro')
+    // The capability lookup is debounced 400ms and Save waits for its answer.
+    await new Promise((resolve) => setTimeout(resolve, 450))
+    await flushPromises()
     await wrapper.get('[data-testid="models-save"]').trigger('click')
     await flushPromises()
 
