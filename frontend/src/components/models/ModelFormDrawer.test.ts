@@ -1,5 +1,5 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import tip from '@/directives/tip'
 import forebrainApi, { GatewayHttpError, type LlmModelRow } from '@/lib/api'
@@ -44,6 +44,17 @@ const PROVIDERS = [
     name: '深度求索',
     loginBacked: false,
     endpoints: [{ name: '标准', baseUrl: 'https://api.deepseek.com', apiPath: '/chat/completions' }],
+  },
+  {
+    // A second built-in provider with two protocols, for the cases that switch
+    // providers after the key (plan 434).
+    id: 'zhipuai',
+    name: '智谱',
+    loginBacked: false,
+    endpoints: [
+      { name: '标准', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', apiPath: '/chat/completions' },
+      { name: 'Coding Plan', baseUrl: 'https://open.bigmodel.cn/api/anthropic', apiPath: '/v1/messages' },
+    ],
   },
   { id: 'custom', name: '自定义', loginBacked: false, endpoints: [] },
 ]
@@ -291,7 +302,9 @@ describe('ModelFormDrawer subagent authorization', () => {
 
     expect(wrapper.find('[data-testid="models-subagent-allowed"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('主代理可用它派子代理')
-    expect(wrapper.text()).toContain('关闭时，只有你亲自选择才会用它')
+    // The field's own explanatory sentence is gone (owner 2026-12-02: no hints
+    // anywhere in this form): the switch and its label are the whole control.
+    expect(wrapper.text()).not.toContain('关闭时，只有你亲自选择才会用它')
 
     await wrapper.get('[data-testid="models-save"]').trigger('click')
     await flushPromises()
@@ -598,5 +611,209 @@ describe('ModelFormDrawer account and sign-out', () => {
     const message = wrapper.find('.forebrain-confirm-message').text()
     expect(message).toContain('/Users/dev/.codex/auth.json')
     expect(message).toContain('这份凭据与 Codex CLI 共用')
+  })
+})
+
+/**
+ * 「模型名称」 的候选项 (plan 434). The list is the provider's own, asked live, and
+ * the owner's rule is a timing rule: 200ms after the last keystroke in the key
+ * field, at once when that field loses focus, and at once when the provider is
+ * chosen after the key was typed. A failure is invisible — the plain input
+ * simply stays — and a list that belongs to a provider the form has left is
+ * never shown.
+ *
+ * Timers are faked here because the debounce is the contract; `advanceTimers`
+ * flushes the microtasks the component's awaits create, which is what
+ * `flushPromises` would do on real timers.
+ */
+describe('ModelFormDrawer model name picker', () => {
+  const ids = ['glm-5.3', 'glm-5.3-flash']
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function advance(ms: number): Promise<void> {
+    await vi.advanceTimersByTimeAsync(ms)
+  }
+
+  async function chooseProvider(wrapper: VueWrapper, id: string): Promise<void> {
+    await wrapper.find('[data-testid="models-provider-trigger"]').trigger('click')
+    await advance(0)
+    await wrapper.find(`[data-provider="${id}"]`).trigger('click')
+    await advance(0)
+  }
+
+  function keyField(wrapper: VueWrapper) {
+    return wrapper.find('[data-testid="models-api-key"]')
+  }
+
+  function arrow(wrapper: VueWrapper) {
+    return wrapper.find('[data-testid="models-model-toggle"]')
+  }
+
+  it('asks for the list 200ms after the key is typed, and offers what came back', async () => {
+    const list = vi.spyOn(forebrainApi, 'listLlmProviderModels').mockResolvedValue({ models: ids })
+    const wrapper = mountDrawer({ mode: 'add', row: null })
+    await advance(0)
+    await chooseProvider(wrapper, 'deepseek')
+    expect(list).not.toHaveBeenCalled()
+
+    await keyField(wrapper).setValue('sk-abc')
+    await advance(199)
+    expect(list).not.toHaveBeenCalled()
+    await advance(1)
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(list.mock.calls[0][0]).toEqual({
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com',
+      apiPath: '/chat/completions',
+      apiKey: 'sk-abc',
+      urlVerbatim: false,
+    })
+
+    // The arrow exists only now, and picking an id writes it into the field.
+    expect(arrow(wrapper).exists()).toBe(true)
+    await arrow(wrapper).trigger('click')
+    await wrapper.find('[data-model="glm-5.3-flash"]').trigger('click')
+    expect((wrapper.find('[data-testid="models-model-name"]').element as HTMLInputElement).value).toBe('glm-5.3-flash')
+    wrapper.unmount()
+  })
+
+  it('asks at once when the key field loses focus, and not again after it', async () => {
+    const list = vi.spyOn(forebrainApi, 'listLlmProviderModels').mockResolvedValue({ models: ids })
+    const wrapper = mountDrawer({ mode: 'add', row: null })
+    await advance(0)
+    await chooseProvider(wrapper, 'deepseek')
+
+    await keyField(wrapper).setValue('sk-abc')
+    await keyField(wrapper).trigger('blur')
+    await advance(0)
+    expect(list).toHaveBeenCalledTimes(1)
+    await advance(200)
+    expect(list).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('debounces a fast typist into one request carrying the last key', async () => {
+    const list = vi.spyOn(forebrainApi, 'listLlmProviderModels').mockResolvedValue({ models: ids })
+    const wrapper = mountDrawer({ mode: 'add', row: null })
+    await advance(0)
+    await chooseProvider(wrapper, 'deepseek')
+
+    for (const partial of ['sk-a', 'sk-ab', 'sk-abc']) {
+      await keyField(wrapper).setValue(partial)
+      await advance(80)
+    }
+    expect(list).not.toHaveBeenCalled()
+    await advance(120)
+    expect(list).toHaveBeenCalledTimes(1)
+    expect((list.mock.calls[0][0] as { apiKey: string }).apiKey).toBe('sk-abc')
+    wrapper.unmount()
+  })
+
+  it('never asks without a key, and never asks the custom entry', async () => {
+    const list = vi.spyOn(forebrainApi, 'listLlmProviderModels').mockResolvedValue({ models: ids })
+    const noKey = mountDrawer({ mode: 'add', row: null })
+    await advance(0)
+    await chooseProvider(noKey, 'deepseek')
+    await advance(1000)
+    expect(list).not.toHaveBeenCalled()
+    expect(arrow(noKey).exists()).toBe(false)
+    noKey.unmount()
+
+    const custom = mountDrawer({ mode: 'add', row: null })
+    await advance(0)
+    await chooseProvider(custom, 'custom')
+    await keyField(custom).setValue('sk-abc')
+    await advance(1000)
+    expect(list).not.toHaveBeenCalled()
+    expect(arrow(custom).exists()).toBe(false)
+    custom.unmount()
+  })
+
+  it('asks at once when the provider is chosen after the key', async () => {
+    const list = vi.spyOn(forebrainApi, 'listLlmProviderModels').mockResolvedValue({ models: ids })
+    const wrapper = mountDrawer({ mode: 'add', row: null })
+    await advance(0)
+
+    await keyField(wrapper).setValue('sk-abc')
+    await advance(1000)
+    expect(list).not.toHaveBeenCalled()
+
+    await chooseProvider(wrapper, 'zhipuai')
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(list.mock.calls[0][0]).toMatchObject({
+      provider: 'zhipuai',
+      baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+      apiPath: '/chat/completions',
+      apiKey: 'sk-abc',
+    })
+    wrapper.unmount()
+  })
+
+  it('says nothing when the provider refuses, leaving the plain input', async () => {
+    const list = vi.spyOn(forebrainApi, 'listLlmProviderModels').mockRejectedValue(new Error('the API key was refused'))
+    const wrapper = mountDrawer({ mode: 'add', row: null })
+    await advance(0)
+    await chooseProvider(wrapper, 'deepseek')
+    await keyField(wrapper).setValue('sk-abc')
+    await keyField(wrapper).trigger('blur')
+    await advance(0)
+    expect(list).toHaveBeenCalledTimes(1)
+
+    expect(arrow(wrapper).exists()).toBe(false)
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('refused')
+    expect(wrapper.find('[data-testid="models-save-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('does not ask when the provider changes but the key is empty, and asks once it is filled', async () => {
+    const list = vi.spyOn(forebrainApi, 'listLlmProviderModels').mockResolvedValue({ models: ids })
+    const wrapper = mountDrawer({ mode: 'add', row: null })
+    await advance(0)
+    await chooseProvider(wrapper, 'deepseek')
+    await chooseProvider(wrapper, 'zhipuai')
+    await advance(1000)
+    expect(list).not.toHaveBeenCalled()
+
+    await keyField(wrapper).setValue('sk-abc')
+    await advance(200)
+    expect(list).toHaveBeenCalledTimes(1)
+    expect((list.mock.calls[0][0] as { provider: string }).provider).toBe('zhipuai')
+    wrapper.unmount()
+  })
+
+  it('a request that lands after the provider changed does not resurrect the old list', async () => {
+    let answerFirst: (value: { models: string[] }) => void = () => {}
+    const first = new Promise<{ models: string[] }>((resolve) => {
+      answerFirst = resolve
+    })
+    const list = vi
+      .spyOn(forebrainApi, 'listLlmProviderModels')
+      .mockImplementationOnce(() => first)
+      .mockImplementationOnce(() => new Promise(() => {}))
+
+    const wrapper = mountDrawer({ mode: 'add', row: null })
+    await advance(0)
+    await chooseProvider(wrapper, 'deepseek')
+    await keyField(wrapper).setValue('sk-abc')
+    await advance(200)
+    expect(list).toHaveBeenCalledTimes(1)
+
+    // The provider changes while the first answer is still in flight: the list
+    // belongs to the provider that is gone, so it must not appear.
+    await chooseProvider(wrapper, 'zhipuai')
+    expect(list).toHaveBeenCalledTimes(2)
+    answerFirst({ models: ids })
+    await advance(0)
+    expect(arrow(wrapper).exists()).toBe(false)
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

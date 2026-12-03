@@ -124,6 +124,8 @@
               :placeholder="t('models.apiKeyPlaceholder')"
               :aria-label="t('models.apiKey')"
               data-testid="models-api-key"
+              @input="onAPIKeyInput"
+              @blur="onAPIKeyBlur"
             />
             <button
               type="button"
@@ -153,13 +155,12 @@
 
       <div class="models-field">
         <span class="models-field__label">{{ t('models.modelName') }}</span>
-        <Input
+        <ModelNameInput
           v-model="draft.model"
-          class="forebrain-field h-[32px] font-mono text-[12px]"
+          :options="providerModels"
+          :selectable="modelSelectable"
+          :loading="providerModelsLoading"
           :placeholder="t('models.modelNamePlaceholder')"
-          autocomplete="off"
-          spellcheck="false"
-          data-testid="models-model-name"
         />
       </div>
 
@@ -291,7 +292,7 @@
  *   endpoint, path and key belong to the sign-in, and the drawer shows them
  *   read-only rather than as fields that would be rejected.
  */
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { CircleAlert, Eye, EyeClosed, KeyRound, LogIn, LogOut, RotateCw } from 'lucide-vue-next'
 import { Button } from '@repo/shadcn-vue/components/ui/button'
 import { Input } from '@repo/shadcn-vue/components/ui/input'
@@ -300,6 +301,7 @@ import BadgeComponent from '@/components/common/BadgeComponent.vue'
 import RowAction from '@/components/common/RowAction.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EndpointInput from '@/components/models/EndpointInput.vue'
+import ModelNameInput from '@/components/models/ModelNameInput.vue'
 import ForebrainDrawer from '@/components/common/ForebrainDrawer.vue'
 import ModelFormPage from '@/components/models/ModelFormPage.vue'
 import ModelCapsFields from '@/components/models/ModelCapsFields.vue'
@@ -388,6 +390,21 @@ interface Draft {
 const draft = reactive<Draft>(blankDraft())
 const reveal = ref(false)
 const providerOpen = ref(false)
+/** The provider's own model ids, live: what the name field offers (plan 434).
+ *  Empty means there was nothing to offer — no request yet, a refused key, an
+ *  unreachable host, an empty answer or the custom entry. */
+const providerModels = ref<string[]>([])
+const providerModelsLoading = ref(false)
+/** The identity the list in hand answers for, so the same question asked twice
+ *  costs one request. */
+const providerModelsKey = ref('')
+/** Bumped by every request and by every change that invalidates the list, so an
+ *  answer that arrives after the form moved on is dropped instead of shown. */
+let providerModelsSeq = 0
+/** The key field's debounce (owner 2026-12-02): a request goes out 200ms after
+ *  the last keystroke, or at once when the field loses focus — whichever comes
+ *  first. */
+let apiKeyDebounce: ReturnType<typeof setTimeout> | null = null
 const advancedOpen = ref(false)
 const saving = ref(false)
 const refreshing = ref(false)
@@ -440,6 +457,76 @@ const providerName = computed(
 const endpoints = computed<LlmProviderEndpoint[]>(
   () => props.providers.find((provider) => provider.id === draft.provider)?.endpoints ?? [],
 )
+
+/** A real provider and a key are both needed before there is anything to ask:
+ *  the custom entry has no list, and a signed-in row's models come from the
+ *  sign-in. Both fields stay editable in any order — this is the question, not
+ *  a rule about the form. */
+const canListProviderModels = computed(
+  () => !isCustom.value && !sourceRow.value && Boolean(draft.provider) && Boolean(draft.apiKey.trim()),
+)
+
+/** The arrow appears only once a non-empty list actually arrived (owner
+ *  2026-12-03): a refused key or an empty answer leaves the plain input, with
+ *  no arrow to open. */
+const modelSelectable = computed(() => providerModels.value.length > 0)
+
+/** 「自定义协议」 sends to the address as stored, so it asks for the list as a
+ *  Chat Completions endpoint — the protocol whose {base}/models is the one a
+ *  gateway exposes. */
+function providerModelsAPIPath(): string {
+  return draft.verbatim ? '/chat/completions' : draft.apiPath
+}
+
+/** Ask the provider which models this key may use, once per identity. Every
+ *  trigger point funnels here and the guard decides: a missing provider or key
+ *  sends nothing (owner 2026-12-02: 只有服务商和api key都有值才发起请求). */
+async function loadProviderModels(): Promise<void> {
+  if (!canListProviderModels.value) return
+  const apiPath = providerModelsAPIPath()
+  const key = [draft.provider, draft.baseUrl, apiPath, draft.apiKey.trim()].join('|')
+  if (key === providerModelsKey.value) return
+  const seq = ++providerModelsSeq
+  providerModelsLoading.value = true
+  providerModels.value = []
+  try {
+    const answer = await forebrainApi.listLlmProviderModels({
+      provider: draft.provider,
+      baseUrl: draft.baseUrl,
+      apiPath,
+      apiKey: draft.apiKey.trim(),
+      urlVerbatim: draft.verbatim,
+    })
+    if (seq !== providerModelsSeq) return
+    providerModelsKey.value = key
+    providerModels.value = Array.isArray(answer.models) ? answer.models.filter((id) => Boolean(id)) : []
+  } catch {
+    // Silent (owner 2026-12-02): a refused key, an unreachable host and an
+    // answer that is not a list all leave the plain input, saying nothing.
+  } finally {
+    if (seq === providerModelsSeq) providerModelsLoading.value = false
+  }
+}
+
+/** A keystroke in the key field: ask 200ms after the typing stops. */
+function onAPIKeyInput(): void {
+  if (apiKeyDebounce) clearTimeout(apiKeyDebounce)
+  apiKeyDebounce = setTimeout(() => void loadProviderModels(), 200)
+}
+
+/** The key field lost focus: ask now, once — a request already debounced is
+ *  superseded, not repeated (its `seq` is dropped when the new one starts). */
+function onAPIKeyBlur(): void {
+  if (apiKeyDebounce) {
+    clearTimeout(apiKeyDebounce)
+    apiKeyDebounce = null
+  }
+  void loadProviderModels()
+}
+
+onUnmounted(() => {
+  if (apiKeyDebounce) clearTimeout(apiKeyDebounce)
+})
 
 
 /** The catalog entry the last answer came from ('' when nothing matched). */
@@ -619,6 +706,34 @@ watch(
     void loadCaps()
   },
 )
+
+// The list in hand answers for one identity: a provider, an address or a
+// protocol the form no longer names invalidates it. The key field is not in
+// here — its changes are the debounce's own trigger (plan 434 Step 6).
+//
+// Declared after the watcher above on purpose: Vue runs these in declaration
+// order, and the endpoint reset above writes the base URL the request must name.
+// Invalidate first, then ask (the second watcher below), so a request is never
+// thrown away by the invalidation that belongs to the same change.
+watch(
+  () => [draft.provider, draft.baseUrl, draft.apiPath] as const,
+  () => {
+    providerModelsSeq++
+    providerModels.value = []
+    providerModelsKey.value = ''
+  },
+)
+
+// Picking a provider asks at once (owner 2026-12-02): the person who typed the
+// key first gets the list the moment the provider names an endpoint. With no key
+// the guard above sends nothing, and the key side asks when it is filled in.
+watch(() => draft.provider, () => {
+  if (apiKeyDebounce) {
+    clearTimeout(apiKeyDebounce)
+    apiKeyDebounce = null
+  }
+  void loadProviderModels()
+})
 
 /**
  * What this model can do by default, and which levels a source lists for it.

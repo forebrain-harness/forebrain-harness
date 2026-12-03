@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -179,6 +180,18 @@ type llmModelWrite struct {
 type llmModelIdWrite struct {
 	llmModelWrite
 	ID string `json:"id"`
+}
+
+// llmProviderModelsWrite is what the model-name picker asks with: the identity
+// of a row the form has not saved yet. It deliberately carries no id — a saved
+// row's list is not a question this page asks — and no model: the whole point
+// is that the person does not know the name yet.
+type llmProviderModelsWrite struct {
+	Provider    string  `json:"provider"`
+	BaseURL     string  `json:"base_url"`
+	APIPath     string  `json:"api_path"`
+	APIKey      *string `json:"api_key"`
+	URLVerbatim *bool   `json:"url_verbatim"`
 }
 
 // llmModelCapsBody is what the capability lookup answers: the catalog's values
@@ -932,6 +945,50 @@ func (s *Server) handleLLMModelTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+// handleLLMModelProviderModels answers which models the provider a
+// not-yet-saved row points at lets this key use (process.ListProviderModels).
+// It is the models form's name picker, and it answers the way that picker
+// needs: a failure is an empty list on a 200, never a sentence — the form
+// silently falls back to typing the name (owner 2026-12-02), and the one place
+// the cause survives is a debug line that names neither the key nor the URL.
+//
+// The body names the row's identity only. No id may be sent: a saved row's
+// models are not this page's question, and reading a stored key here would be a
+// second way to spend a credential the form never showed.
+func (s *Server) handleLLMModelProviderModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method", http.StatusMethodNotAllowed)
+		return
+	}
+	var body llmProviderModelsWrite
+	if !decodeLLMModelBody(w, r, &body) {
+		return
+	}
+	key := ""
+	if body.APIKey != nil {
+		key = strings.TrimSpace(*body.APIKey)
+	}
+	in := process.LLMModelInput{
+		Provider:    body.Provider,
+		BaseURL:     body.BaseURL,
+		APIPath:     body.APIPath,
+		APIKey:      &key,
+		URLVerbatim: body.URLVerbatim != nil && *body.URLVerbatim,
+	}
+	ids, err := process.ListProviderModels(r.Context(), in)
+	if err != nil {
+		// The class alone: it names no host and no credential, and it is what
+		// an operator reading the log needs to know why the arrow stayed away.
+		slog.Debug("llm model list refused", "provider", strings.ToLower(strings.TrimSpace(body.Provider)), "cause", err.Error())
+		writeJSON(w, map[string]any{"models": []string{}})
+		return
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	writeJSON(w, map[string]any{"models": ids})
 }
 
 // handleLLMModelCatalogCaps answers what a model can do by default, for a form

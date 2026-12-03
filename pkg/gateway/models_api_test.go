@@ -304,6 +304,65 @@ func TestLLMModelsAPITestConnection(t *testing.T) {
 	require.NotContains(t, rec.Body.String(), "sk-stored")
 }
 
+// The name picker's route: the body's provider, address, protocol and key are
+// what the provider is asked with, and the answer is its own ids in its own
+// order. Nothing about the row travels back but the names.
+func TestLLMModelProviderModelsForwardsAndReturnsList(t *testing.T) {
+	_, do := modelsPageServer(t)
+
+	var gotPath, gotAuth string
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotAuth = r.URL.Path, r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"glm-5.3"},{"id":"glm-5.3-flash"}]}`))
+	}))
+	t.Cleanup(provider.Close)
+
+	rec := do(http.MethodPost, "/api/llm-models/provider-models",
+		`{"provider":"custom","base_url":"`+provider.URL+`","api_path":"/chat/completions","api_key":"sk-picker"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var body struct {
+		Models []string `json:"models"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, []string{"glm-5.3", "glm-5.3-flash"}, body.Models)
+	require.Equal(t, "/models", gotPath)
+	require.Equal(t, "Bearer sk-picker", gotAuth)
+	require.NotContains(t, rec.Body.String(), "sk-picker")
+}
+
+// A refused key is an empty list on a 200: the form must stay silently on the
+// plain input, so no status, sentence, address or key travels.
+func TestLLMModelProviderModelsAnswersEmptyOnFailure(t *testing.T) {
+	_, do := modelsPageServer(t)
+
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"invalid api key sk-leaky"}}`))
+	}))
+	t.Cleanup(refusing.Close)
+
+	rec := do(http.MethodPost, "/api/llm-models/provider-models",
+		`{"provider":"custom","base_url":"`+refusing.URL+`","api_path":"/chat/completions","api_key":"sk-leaky"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var body struct {
+		Models []string `json:"models"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.NotNil(t, body.Models)
+	require.Empty(t, body.Models)
+	for _, leak := range []string{"refused", "sk-leaky", refusing.URL, "127.0.0.1", "401"} {
+		require.NotContains(t, rec.Body.String(), leak)
+	}
+}
+
+// The picker is one POST: nothing is listed by opening a page.
+func TestLLMModelProviderModelsRefusesGet(t *testing.T) {
+	_, do := modelsPageServer(t)
+	rec := do(http.MethodGet, "/api/llm-models/provider-models")
+	require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+}
+
 // A row a subscription wrote keeps the model, the endpoint and the key its
 // sign-in chose: only its advanced settings are editable here.
 func TestLLMModelsAPISubscriptionRowIsAdvancedOnly(t *testing.T) {

@@ -434,6 +434,9 @@ func (s *Server) AttachExtraRoutes(routes Routes) {
 	api.Get("/llm-models/catalog-caps", s.handleLLMModelCatalogCaps)
 	api.Post("/llm-models/catalog-caps", s.handleLLMModelCatalogCaps)
 	api.Post("/llm-models/test", s.handleLLMModelTest)
+	// The models form's name picker: which models this provider and key let a
+	// not-yet-saved row use, asked live. A refusal answers an empty list.
+	api.Post("/llm-models/provider-models", s.handleLLMModelProviderModels)
 	api.Put("/llm-models/:id", s.handleLLMModelByID)
 	api.Delete("/llm-models/:id", s.handleLLMModelByID)
 	api.Put("/llm-models/:id/default", s.handleLLMModelSetDefault)

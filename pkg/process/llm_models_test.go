@@ -804,6 +804,209 @@ func TestProbeLLMModelRefusesSignInModels(t *testing.T) {
 	}
 }
 
+// listServer answers one model list and records what the request carried, so a
+// test can pin the shape the picker asks in (plan 434).
+func listServer(t *testing.T, status int, body string) (*httptest.Server, *http.Request) {
+	t.Helper()
+	got := &http.Request{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*got = *r
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, got
+}
+
+// listInput is a keyed request against one address, the way the form, the
+// gateway and /connect all build it.
+func listInput(base, apiPath, key string) LLMModelInput {
+	return LLMModelInput{Provider: "custom", BaseURL: base, APIPath: apiPath, APIKey: &key}
+}
+
+// An OpenAI-shaped host is asked at {base}/models behind a bearer token, and the
+// answer is the provider's own order: empty ids are skipped and one id listed
+// twice is offered once, in the place it first appeared.
+func TestListProviderModelsOpenAICompat(t *testing.T) {
+	srv, got := listServer(t, http.StatusOK,
+		`{"object":"list","data":[{"id":"glm-5.3"},{"id":""},{"id":"glm-5.3-flash"},{"id":"glm-5.3"}]}`)
+
+	ids, err := ListProviderModels(context.Background(), listInput(srv.URL+"/v1", appcfg.APIPathChatCompletions, "sk-list"))
+	if err != nil {
+		t.Fatalf("list error = %v", err)
+	}
+	if want := []string{"glm-5.3", "glm-5.3-flash"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("ids = %v, want %v", ids, want)
+	}
+	if got.Method != http.MethodGet {
+		t.Fatalf("method = %s", got.Method)
+	}
+	if got.URL.Path != "/v1/models" {
+		t.Fatalf("path = %s, want /v1/models", got.URL.Path)
+	}
+	if auth := got.Header.Get("Authorization"); auth != "Bearer sk-list" {
+		t.Fatalf("Authorization = %q", auth)
+	}
+	if key := got.Header.Get("x-api-key"); key != "" {
+		t.Fatalf("an OpenAI-shaped list carries no x-api-key, got %q", key)
+	}
+
+	// A body with no `data` member is an empty list, not a failure: the picker
+	// falls back to the plain input, which is the same answer an account with
+	// nothing to show gets (owner 2026-12-03).
+	empty, _ := listServer(t, http.StatusOK, `{"models":[{"id":"elsewhere"}]}`)
+	ids, err = ListProviderModels(context.Background(),
+		listInput(empty.URL, appcfg.APIPathChatCompletions, "sk-list"))
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("a body without data answered %v, %v; want no ids and no error", ids, err)
+	}
+}
+
+// An Anthropic-compatible host is asked for one big page under x-api-key, and
+// the /v1 its base URL may already end in is not doubled: the registry stores
+// bases with and without it.
+func TestListProviderModelsAnthropic(t *testing.T) {
+	for _, base := range []string{"", "/v1"} {
+		t.Run("base"+base, func(t *testing.T) {
+			srv, got := listServer(t, http.StatusOK, `{"data":[{"id":"MiniMax-M3.1-Flash"}]}`)
+			ids, err := ListProviderModels(context.Background(),
+				listInput(srv.URL+base, appcfg.APIPathAnthropicMessages, "sk-anthropic"))
+			if err != nil {
+				t.Fatalf("list error = %v", err)
+			}
+			if want := []string{"MiniMax-M3.1-Flash"}; !reflect.DeepEqual(ids, want) {
+				t.Fatalf("ids = %v, want %v", ids, want)
+			}
+			if got.URL.Path != "/v1/models" {
+				t.Fatalf("path = %s, want /v1/models (the base's own /v1 is not doubled)", got.URL.Path)
+			}
+			if limit := got.URL.Query().Get("limit"); limit != "1000" {
+				t.Fatalf("limit = %q, want one big page", limit)
+			}
+			if key := got.Header.Get("x-api-key"); key != "sk-anthropic" {
+				t.Fatalf("x-api-key = %q", key)
+			}
+			if version := got.Header.Get("anthropic-version"); version != "2023-06-01" {
+				t.Fatalf("anthropic-version = %q", version)
+			}
+			if auth := got.Header.Get("Authorization"); auth != "" {
+				t.Fatalf("an Anthropic list carries no bearer token, got %q", auth)
+			}
+		})
+	}
+}
+
+// Without an address or a key there is nothing to ask, and the refusal names
+// which half is missing.
+func TestListProviderModelsRefusesWithoutKeyOrURL(t *testing.T) {
+	empty := "  "
+	if _, err := ListProviderModels(context.Background(), LLMModelInput{Provider: "custom", APIKey: &empty}); err == nil ||
+		err.Error() != "base URL is required" {
+		t.Fatalf("no base URL: err = %v", err)
+	}
+	if _, err := ListProviderModels(context.Background(),
+		listInput("https://api.deepseek.com", appcfg.APIPathChatCompletions, "")); err == nil ||
+		err.Error() != "an API key is required" {
+		t.Fatalf("no key: err = %v", err)
+	}
+	if _, err := ListProviderModels(context.Background(),
+		listInput("https://api.deepseek.com", appcfg.APIPathChatCompletions, " \t ")); err == nil ||
+		err.Error() != "an API key is required" {
+		t.Fatalf("blank key: err = %v", err)
+	}
+}
+
+// A row a sign-in wrote is never asked with a key: the login lists it.
+func TestListProviderModelsRefusesSignInProvider(t *testing.T) {
+	key := "sk-something"
+	for _, provider := range []string{"chatgpt", "opencode-go"} {
+		_, err := ListProviderModels(context.Background(), LLMModelInput{
+			Provider: provider, BaseURL: "https://chatgpt.com/backend-api/codex", APIKey: &key,
+		})
+		if err == nil || err.Error() != "sign-in models are listed by signing in" {
+			t.Fatalf("%s: err = %v, want the sign-in sentence", provider, err)
+		}
+	}
+}
+
+// Every failure is a fixed sentence about its class: the response body, the
+// address it was asked at and the key itself never travel — this error is
+// swallowed by three surfaces, and one that leaked would leak into a log.
+func TestListProviderModelsSanitizesFailures(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{name: "unauthorized", status: http.StatusUnauthorized, body: `{"error":{"message":"bad key secret-value"}}`, want: "the API key was refused"},
+		{name: "forbidden", status: http.StatusForbidden, body: `{"error":"no access secret-value"}`, want: "the API key was refused"},
+		{name: "not found", status: http.StatusNotFound, body: `no such endpoint secret-value`, want: "the endpoint was not found"},
+		{name: "other status", status: http.StatusInternalServerError, body: `boom secret-value`, want: "the request failed: HTTP 500"},
+		{name: "not a list", status: http.StatusOK, body: `{"data":"secret-value"}`, want: "the answer was not a model list"},
+		{name: "not json", status: http.StatusOK, body: `secret-value is not json`, want: "the answer was not a model list"},
+	}
+	key := "sk-sanitize-secret"
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := listServer(t, tc.status, tc.body)
+			_, err := ListProviderModels(context.Background(),
+				listInput(srv.URL, appcfg.APIPathChatCompletions, key))
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			for _, leak := range []string{"secret", key, srv.URL, "127.0.0.1"} {
+				if strings.Contains(err.Error(), leak) {
+					t.Fatalf("error %q carries %q", err, leak)
+				}
+			}
+		})
+	}
+}
+
+// A host that never answers ends the call on the caller's own budget — a form
+// waits 10s at most, and a page that closed its form waits nothing at all.
+func TestListProviderModelsTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err := ListProviderModels(ctx, listInput(srv.URL, appcfg.APIPathChatCompletions, "sk-slow"))
+	if err == nil {
+		t.Fatal("a host that never answered was read as a list")
+	}
+	if strings.Contains(err.Error(), srv.URL) || strings.Contains(err.Error(), "sk-slow") {
+		t.Fatalf("error %q carries the address or the key", err)
+	}
+}
+
+// An answer bigger than the cap is refused rather than buffered: four megabytes
+// is already thousands of times one provider's list.
+func TestListProviderModelsCapsBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		chunk := bytes.Repeat([]byte("x"), 1<<16)
+		for written := 0; written < 5<<20; written += len(chunk) {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := ListProviderModels(context.Background(), listInput(srv.URL, appcfg.APIPathChatCompletions, "sk-big"))
+	if err == nil {
+		t.Fatal("a five-megabyte answer was read as a list")
+	}
+	if err.Error() != "the answer was too large" {
+		t.Fatalf("err = %v, want the size sentence", err)
+	}
+}
+
 // TestDatabaseCapsWinOverCatalog pins the two-layer answer a configured row
 // gets: the shipped catalog is the default, and the row's own capability
 // columns win over it. LookupCatalog stays the defaults-only answer the models
