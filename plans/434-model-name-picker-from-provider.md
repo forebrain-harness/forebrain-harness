@@ -22,6 +22,16 @@
 - **Surfaces**: VS Code 面板/页签的模型管理（复用 `ModelFormDrawer.vue`）、Web 设置 › 模型（同一个 `ModelFormDrawer.vue`）、TUI `/connect` 与 **首次运行的 onboarding/setup**（两者共用 `pkg/tui/setup.go` 的同一个 `llmSetup`）——**三面本期一并更新，缺一面即未完成**（owner 2026-12-02：「tui端的onboarding/setup也要纳入本期计划」）。
 - **Category**: feature
 - **Planned at**: commit `3b3e73ca`, 2026-12-02
+- **Amended**: 2026-12-03 by the reviewer, after the first dispatch stopped in Step 1.
+  What the stop proved: `platform.minimaxi.com/docs/api-reference/models/openai/list-models`
+  now 302-redirects to `platform.minimax.cn/…`, which documents `GET https://api.minimax.cn/v1/models`
+  only — no current official page states `https://api.minimaxi.com/v1` (that host still answers 401
+  without a key, so it is alive but undocumented). Owner rulings at that point: ① MiniMax's domestic
+  pay-as-you-go row becomes `api.minimax.cn`, merged with M Plan into **one** pair of domestic endpoints
+  (OpenAI compatible + Anthropic compatible) so no `(BaseURL, APIPath)` repeats, and `api.minimaxi.com`
+  gains no new row; ② the Qianfan provider id stays **`qianfan`** and `TestBuiltinProvidersAreUsableWithoutCatalogRows`
+  is changed instead of the id (its `Models` table stays empty); ③ the existing assertions that pin an
+  old endpoint/id set may be updated item by item (listed in Step 1).
 
 ## Why this matters
 
@@ -207,7 +217,7 @@ Anthropic 兼容线路的列表路径是 `{base}/v1/models`（本仓 Anthropic �
 | 网关聚焦 | `FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway/ -run 'TestLLMModelProviderModels' -count=1 -v` | ok，新用例全过 |
 | 分层门禁 | `FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture/ -count=1` | 与 Step 0 基线失败集合一致 |
 | 前端类型 | `cd frontend && pnpm typecheck` | exit 0 |
-| 前端聚焦 | `cd frontend && pnpm test -- src/components/models/ModelFormDrawer.test.ts src/components/models/ModelNameInput.test.ts` | 全过 |
+| 前端聚焦 | `cd frontend && pnpm exec vitest run src/components/models/ModelFormDrawer.test.ts src/components/models/ModelNameInput.test.ts` | 全过（`pnpm test -- <paths>` **不过滤**，2026-12-03 实测会跑全量 203 个文件） |
 | 前端全量 | `cd frontend && pnpm test` | 相对基线无新增红项 |
 | Webview | `cd editors/vscode/webview && npm run typecheck && npm run test` | 相对基线无新增红项 |
 | 插件总门禁 | `./scripts/verify-vscode-ext.sh` | 绿 |
@@ -230,7 +240,8 @@ Anthropic 兼容线路的列表路径是 `{base}/v1/models`（本仓 Anthropic �
 - `frontend/src/components/models/ModelFormDrawer.test.ts`
 - `pkg/tui/setup.go`（`pickModel` 改读实时列表；新增 `listProviderModels` 包级 var 作测试替身；自定义页不动）
 - `pkg/tui/setup_test.go`（新增用例）
-- `pkg/tui/chat_session_test.go`（**只改** `TestOnboardConfiguresLLMWhenMissing` 及其同族 onboarding 用例里对模型页的驱动方式；其他不动）
+- `pkg/tui/chat_session_test.go`（**只改** `TestOnboardConfiguresLLMWhenMissing` 及其同族 onboarding 用例里对模型页的驱动方式，
+  外加 Step 1 第 4、5 点列出的 `TestSupportedProvidersMatchMainstreamSet` 与 `TestSelectLLMProviderUsesSelectorLabels`；其他不动）
 - `plans/434-vscode-add-model-redesign-prototype.html`（模型名称改成同形态，候选项为演示数据）
 - `plans/README.md`（本计划状态行）
 
@@ -257,8 +268,13 @@ Anthropic 兼容线路的列表路径是 `{base}/v1/models`（本仓 Anthropic �
 ### Step 0: 记录基线
 
 在 worktree 跑「Commands」表全部命令，把结果原样记进报告（哪条绿、哪条红、红项用例名）。
-前端全量与 webview 预期有既有红项（工作树前置改动尚未更新测试）；`pkg/architecture` 预期有既有红项。
-后续只在**新增用例**上要求绿，且不得让基线绿项变红。
+前端全量与 webview 预期有既有红项（工作树前置改动尚未更新测试）——2026-12-03 实测：前端全量**恰 1 条**红，
+`ModelFormDrawer > subagent authorization > opens on the stored answer and saves the change`，
+断言的是前置提交删掉的那句说明文案；webview 全绿；`./scripts/verify-vscode-ext.sh` 绿。
+`pkg/architecture` 预期有既有红项（实测 5 条：包数 36>35、`pkg/appserver` 缺 doc.go、`pkg/gateway` 生产文件 36、
+若干测试文件无对应生产文件、`TestWebBuildLoadsNoExternalAsset`——最后一条只因新 worktree 里还没有
+`pkg/gateway/dist`，构建过 webview 后即转绿，属环境不属代码）。
+后续只在**新增用例**上要求绿，且不得让基线绿项变红；那 1 条前端红必须在 Step 8 转绿（测试文件在 In scope）。
 
 **Verify**: 报告列出每条命令的 exit code 与失败用例名。
 
@@ -284,10 +300,9 @@ Anthropic 兼容线路的列表路径是 `{base}/v1/models`（本仓 Anthropic �
 | `moonshotai` | `Kimi Code China (Anthropic)` / `Kimi Code 国内（Anthropic 兼容）` | `https://api.kimi.com/coding` | `APIPathAnthropicMessages` | 同页「Anthropic Compatible › China」 |
 | `moonshotai` | `Kimi Code Global` / `Kimi Code 国际` | `https://api.kimi.ai/coding/v1` | `APIPathChatCompletions` | 同页「Overseas」 |
 | `moonshotai` | `Kimi Code Global (Anthropic)` / `Kimi Code 国际（Anthropic 兼容）` | `https://api.kimi.ai/coding` | `APIPathAnthropicMessages` | 同页「Overseas」 |
-| `minimax`（现有，:199） | `CN (OpenAI)` / `国内（OpenAI 兼容）` | `https://api.minimaxi.com/v1` | `APIPathChatCompletions` | platform.minimaxi.com/docs/api-reference/models/openai/list-models（servers `https://api.minimaxi.com/v1`） |
-| `minimax` | `Global (OpenAI)` / `国际站（OpenAI 兼容）` | `https://api.minimax.io/v1` | `APIPathChatCompletions` | platform.minimax.io/docs/api-reference/models/openai/list-models |
-| `minimax` | `M Plan` / `M Plan` | `https://api.minimax.cn/v1` | `APIPathChatCompletions` | platform.minimax.cn/docs/m-plan/other-tools「配置参考 › OpenAI 兼容协议」；Key 前缀 `sk-cp-` |
-| `minimax` | `M Plan (Anthropic)` / `M Plan（Anthropic 兼容）` | `https://api.minimax.cn/anthropic` | `APIPathAnthropicMessages` | 同页「Anthropic 兼容协议」；m-plan/claude-code 同值 |
+| `minimax`（现有，:199） | `CN (OpenAI)` / `国内（OpenAI 兼容）` | `https://api.minimax.cn/v1` | `APIPathChatCompletions` | `platform.minimax.cn/docs/api-reference/models/openai/list-models`（`platform.minimaxi.com/…` 302 到此页；2026-12-03 复核：该页只写 `api.minimax.cn`）；按量与 M Plan 同一地址，Key 分别以 `sk-` 与 `sk-cp-` 开头 |
+| `minimax` | `CN (Anthropic)` / `国内（Anthropic 兼容）` | `https://api.minimax.cn/anthropic` | `APIPathAnthropicMessages` | `platform.minimax.cn/docs/m-plan/other-tools`「Anthropic 兼容协议」；同页 OpenAI 兼容为 `https://api.minimax.cn/v1` |
+| `minimax` | `Global (OpenAI)` / `国际站（OpenAI 兼容）` | `https://api.minimax.io/v1` | `APIPathChatCompletions` | `platform.minimax.io/docs/api-reference/models/openai/list-models` |
 | `tencent`（现有，:218） | `Token Plan` / `Token Plan` | `https://tokenhub.tencentmaas.com/plan/v3` | `APIPathChatCompletions` | cloud.tencent.com/document/product/1823/130119「获取 Base URL › OpenAI 兼容」；Key 前缀 `sk-tp-` |
 | `tencent` | `Token Plan (Anthropic)` / `Token Plan（Anthropic 兼容）` | `https://tokenhub.tencentmaas.com/plan/anthropic` | `APIPathAnthropicMessages` | 同页「Anthropic 兼容」 |
 | `volcengine`（现有，:229） | `Coding Plan (OpenAI)` / `Coding Plan（OpenAI 兼容）` | `https://ark.cn-beijing.volces.com/api/coding/v3` | `APIPathChatCompletions` | docs.volcengine.com/docs/ark/coding-plan-enterprise-ai-other-tools「专属 Base URL › OpenAI 接口协议」；个人版同值 |
@@ -313,6 +328,9 @@ Anthropic 兼容线路的列表路径是 `{base}/v1/models`（本仓 Anthropic �
 - 阶跃星辰历史 **Coding Plan**：官方页面明示「已停止新购」。
 - 千帆 **Token Plan**：与按量共用 `qianfan.baidubce.com/v2`，靠 Key 区分，无需另登记（来源：qianfan-api 列表页只给这一个 Host）。
 - 腾讯 TokenHub **按量** 的 Anthropic 兼容：官方页面只给 OpenAI 兼容 `/v1`；按量 OpenAI 兼容已在现有注册表。
+- **MiniMax 的旧域名 `api.minimaxi.com`**：实测两个路径都活着（无 Key 回 401），但当前没有任何官方页面写它
+  （`platform.minimaxi.com` 只 302 到 `platform.minimax.cn`）。本期不新增该域名的行；现有
+  `api.minimaxi.com/anthropic` 端点保留不动（owner 2026-12-03）。
 - 天翼云、京东云、七牛云、小米 MiMo、华为云、讯飞星火、商汤、联通云/移动云：本会话未核实到官方接入页，**整家不登记**；
   用户走「自定义」手输。
 
@@ -320,6 +338,14 @@ Anthropic 兼容线路的列表路径是 `{base}/v1/models`（本仓 Anthropic �
 `ID: "qianfan", Label: "Qianfan", LabelZH: "百度千帆", APIKeyLabel: "Qianfan API key"`，放在 `tencent` 之后、
 `volcengine` 之前；`ID: "stepfun", Label: "StepFun", LabelZH: "阶跃星辰", APIKeyLabel: "Step API key"`，放在
 `qianfan` 之后。每个新 endpoint 的 `Hint` 留空（TUI 的 choice 行自己派生 host）。
+
+**`qianfan` 这个 id 的两处连带（owner 2026-12-03 裁决：id 保留 `qianfan`，改测试）**：
+目录里只有 `baidu/…` 与 `stepfun/…` 前缀，没有 `qianfan`，所以
+`pkg/config/provider_registry_test.go` 的 `TestBuiltinProvidersAreUsableWithoutCatalogRows`
+（`:136-159`，要求每个非登录型内置厂商「目录有前缀」或「`BuiltinProvider.Models` 非空」）
+会因 `qianfan` 变红。改它：在循环里的豁免集合加 `"qianfan"`，注释写清日期与理由
+（**千帆按量/Token Plan 的窗口与输出上限本期没有目录行，模型名由服务商的实时列表给出（plan 434）；
+用户可在模型行的「Model provider」里指向 `baidu` 取到千帆的目录数据**）。不要改 id、不要填 `Models` 表。
 
 ** STOP 前置核实（必须先做，见 STOP conditions）**：用一把真实 Key 各打一次下列列表接口，确认 200 且
 `data[].id` 形态。拿不到 Key 的行**照表登记**，但在报告里标「未经真实 Key 验证」；任何一条返回形态
@@ -336,7 +362,6 @@ GET https://api.kimi.com/coding/v1/models
 GET https://api.kimi.com/coding/v1/models                                          (x-api-key)
 GET https://api.kimi.ai/coding/v1/models
 GET https://api.kimi.ai/coding/v1/models                                           (x-api-key)
-GET https://api.minimaxi.com/v1/models
 GET https://api.minimax.io/v1/models
 GET https://api.minimax.cn/v1/models
 GET https://api.minimax.cn/anthropic/v1/models                                     (x-api-key)
@@ -359,7 +384,27 @@ GET https://api.stepfun.com/step_plan/v1/models                                 
 端点数 = 3、`DefaultBaseURL() == "https://api.stepfun.com/v1"`；⑧ 现有 `zhipuai` Coding Plan 端点数仍 = 2
 （既有断言不动）；⑨ 全表无重复 `(BaseURL, APIPath)`。
 
+**既有断言随本期更新（owner 2026-12-03 授权：逐条按内容更新，只改集合不改语义）**——
+它们都在 In scope 里，且都会因本期新增端点/厂商变红，逐条改法：
+
+1. `pkg/config/provider_registry_test.go` `TestBuiltinProviderNewProviderEndpoints`（`:89-113`）
+   把 `tencent` 的期望从 2 端点改成 4（原两条 `tokenhub…/v1`、`tokenhub-intl…/v1` 在前，
+   新增 `Token Plan` 两条按 Step 1 表的顺序在后）。`meituan` 那格不动。
+2. `pkg/config/provider_registry_test.go` `TestBuiltinProvidersAreUsableWithoutCatalogRows`：按上一节的
+   `qianfan` 豁免改。
+3. `pkg/tui/setup_test.go` `TestProviderGroupsGeneratedFromTheRegistryKeepTheOldList`（`:2387-2432`）：
+   「多出的端点只许是 `zhipuai`」这句扩成本期获得新端点的厂商集合
+   （`zhipuai`、`alibaba`、`moonshotai`、`minimax`、`tencent`、`volcengine`），
+   `wantNew` 从 `[meituan, tencent, volcengine, byteplus]` 扩成
+   `[meituan, tencent, volcengine, byteplus, qianfan, stepfun]`（注册表顺序）。
+4. `pkg/tui/chat_session_test.go` `TestSupportedProvidersMatchMainstreamSet`（`:14750`）：
+   `want` 从 14 条扩到 16 条，在 `byteplus` 之后按注册表顺序加 `qianfan`、`stepfun`。
+5. `pkg/tui/chat_session_test.go` `TestSelectLLMProviderUsesSelectorLabels`（`:30102`）与
+   `TestOnboardEscGoesBackAPage` 都走到内置服务商的模型页并用目录名驱动选择：照 `probeLLMModel`
+   的替身范式设 `listProviderModels` 返回它 `selects` 里那个模型名，**不改它们的 `selects` 序列**。
+
 **Verify**: `gofmt -l pkg/config` 无输出；`go test ./pkg/config/ -run 'TestProviderRegistry|TestBuiltinProvider|TestDefaultBaseURL'` ok；
+`go test ./pkg/tui/ -run 'TestProviderGroupsGeneratedFromTheRegistryKeepTheOldList|TestSupportedProvidersMatchMainstreamSet|TestSelectLLMProviderUsesSelectorLabels' -count=1` ok；
 `grep -cE 'qianfan|stepfun' pkg/config/provider_registry.go` ≥ 6。
 
 ### Step 2: 进程层 — 列出服务商模型
@@ -551,10 +596,16 @@ listLlmProviderModels(body: { provider: string; baseUrl: string; apiPath: string
    }
    ```
 
-   要点：① `s.apiPath` 在内置服务商路径上由 `pickProvider()` 选端点时写入（`providerGroupsFromRegistry`，
-   `:314-345` 每个端点一行）；若该路径未设，用 `s.choice` 对应端点的 `APIPath`——执行者先打印一次确认，
-   不要猜。② `BaseURL` 取法照 `customBaseURL`/`effortTargetFor` 的既有口径（`:753`）。③ **失败返回 nil，
-   不打印**（owner 裁决 2）。
+   要点：① **`s.apiPath` 在内置路径上通常是空的**（2026-12-03 核实）：`providerChoice` 没有 `APIPath` 字段
+  （只有 `SupportsAPIPath bool`），`setChoice()`（`:741-753`）只在「该服务商就是已配置的服务商」时把
+  `cfg.CurrentAPIPath` 拿回来；新连一个服务商时 `s.apiPath == ""`，而 `NormalizeLLMModelIdentity`
+  会把它填成该厂商的**默认协议**（`minimax`/`anthropic` → `/v1/messages`，其余 → `/chat/completions`），
+  于是选了 Anthropic 兼容 endpoint（如 `…/apps/anthropic`）却按 `{base}/models` + Bearer 去问，必然 404。
+  所以：`apiPath := s.apiPath`；为空时**按 `s.baseURL` 在注册表里查选中的那条 endpoint**
+  （`BuiltinProviderByID(s.choice.Provider)` 的 `Endpoints` 里找 `BaseURL == s.baseURL`，取它的 `APIPath`），
+  查不到再用 `s.apiPath` 原值交给 `ListProviderModels`。不要新增 `providerChoice.APIPath` 字段（会牵动
+  `pkg/tui` 的其它 golden），也不要用默认协议硬填。② `BaseURL` 取法照 `customBaseURL`/`effortTargetFor`
+  的既有口径（`:753`）。③ **失败返回 nil，不打印**（owner 裁决 2）。
 
 3. `pickModel()` 的第一行改成：
 
@@ -615,7 +666,7 @@ listLlmProviderModels(body: { provider: string; baseUrl: string; apiPath: string
   - `a provider change while a request is in flight does not resurrect the old list`：第一次请求挂起，切服务商 → 列表为空；
     第一次的响应到达 → 列表**仍为空**（`seq` 守卫 + 失效 watch 先于拉取 watch）。
 
-**Verify**: `cd frontend && pnpm test -- src/components/models/ModelFormDrawer.test.ts src/components/models/ModelNameInput.test.ts` → 全过，新增 14 例。
+**Verify**: `cd frontend && pnpm exec vitest run src/components/models/ModelFormDrawer.test.ts src/components/models/ModelNameInput.test.ts` → 全过，新增 14 例。
 
 ### Step 9: 原型同步
 
@@ -653,7 +704,8 @@ Key 以 `fail-` 开头（演示失败）→ 箭头始终不出现、模型名称
 - [ ] `go test ./pkg/config/ -run TestProviderRegistryTokenPlanEndpoints` PASS（9 断言）；`./pkg/process/ -run TestListProviderModels` 7 PASS；`./pkg/gateway/ -run TestLLMModelProviderModels` 3 PASS。
 - [ ] `grep -n 'llm-models/provider-models' pkg/gateway/api_extra.go frontend/src/lib/api.ts` 两处各 1。
 - [ ] `grep -rn 'suggestions' frontend/src/components/models/ModelFormDrawer.vue frontend/src/components/settings/ModelsTab.vue` 无输出。
-- [ ] `cd frontend && pnpm typecheck` exit 0；`pnpm test -- src/components/models/ModelFormDrawer.test.ts src/components/models/ModelNameInput.test.ts` 全过且新增 14 例。
+- [ ] `cd frontend && pnpm typecheck` exit 0；`pnpm exec vitest run src/components/models/ModelFormDrawer.test.ts src/components/models/ModelNameInput.test.ts` 全过（含基线那 1 条转绿）且新增 14 例。
+- [ ] Step 1 那五处既有断言已按内容更新并绿：`go test ./pkg/config/ -run 'TestProviderRegistry|TestBuiltinProvider|TestDefaultBaseURL' -count=1` ok（含 `qianfan` 豁免）与 `go test ./pkg/tui/ -run 'TestProviderGroupsGeneratedFromTheRegistryKeepTheOldList|TestSupportedProvidersMatchMainstreamSet|TestSelectLLMProviderUsesSelectorLabels' -count=1` ok。
 - [ ] `grep -c '@open' frontend/src/components/models/ModelFormDrawer.vue` = 0（箭头不再触发请求）；`grep -cE 'setTimeout\(.*loadProviderModels.*200\)|@blur|watch\(\(\) => draft\.provider' frontend/src/components/models/ModelFormDrawer.vue` ≥ 3（Key 防抖、Key 失焦、服务商变化三个触发点都在）；`grep -c 'apiKeyEditable' frontend/src/components/models/ModelFormDrawer.vue` = 0（Key 字段不禁用，顺序不限）。
 - [ ] `FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tui/ -run 'TestSetupPickModel|TestOnboardPickModel' -count=1` → 5 PASS；
 - [ ] `… -run 'TestOnboard' -count=1` 相对 Step 0 基线无红项（既有 4 条 onboarding 用例在设替身后仍绿）；`grep -n 'catalogModelOptions(s.choice.Provider)' pkg/tui/setup.go` **无输出**（内置路径不再读静态目录）；`grep -c 'listProviderModels' pkg/tui/setup.go` ≥ 3。
@@ -669,6 +721,9 @@ Key 以 `fail-` 开头（演示失败）→ 箭头始终不出现、模型名称
 
 - 执行者复核「来源」列时，任一官方页面不可达、地址与表中不同，或某行找不到对应的官方页面 → 停下报告；
   **不要**按类推或二手资料补地址（owner：「未核实或无法核实的厂商不纳入本期计划」）。
+  **2026-12-03 已了结的一处**：MiniMax 国内按量那行原写 `api.minimaxi.com/v1`，其来源页已 302 到
+  `platform.minimax.cn/…` 且只写 `api.minimax.cn`；owner 裁决后的表已改成 `api.minimax.cn` 一对端点，
+  **这一行不要再停下**。
 - Step 1 的真实 Key 核实中，任一列表接口返回形态与「官方列表接口的事实」不同（`data` 外另有包装、`id` 改名、
   鉴权头不同、Anthropic 列表路径不是 `/v1/models`）→ 停下，把实际结构贴进报告，等 owner 裁决；
   **不要**在前端加兜底目录。
