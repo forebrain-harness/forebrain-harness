@@ -124,7 +124,7 @@ describe('SubagentConfigDrawer', () => {
     expect(wrapper.find('[data-testid="subagent-restore"]').exists()).toBe(false)
   })
 
-  it('disables the effort while the model follows the primary agent', async () => {
+  it('hides the effort while the model follows the primary agent', async () => {
     vi.mocked(forebrainApi.subagentConfig).mockResolvedValue(
       detail({ modelProvider: 'deepseek', model: 'm-deepseek', reasoningEffort: 'high', modelSource: 'agent' }),
     )
@@ -133,14 +133,32 @@ describe('SubagentConfigDrawer', () => {
     // Queried afresh each time: the drawer's contents are re-rendered by every
     // change, so a wrapper held across one would point at a stale element.
     const effort = () => wrapper.find('[data-testid="subagent-effort"]')
-    expect(effort().attributes('disabled')).toBeUndefined()
     expect(selectedText(effort().element as HTMLElement)).toBe('高')
 
     await pickOption(wrapper.find('[data-testid="subagent-model"]').element as HTMLElement, '跟随主代理（deepseek/deepseek-v4）')
 
-    // Following the primary agent takes the effort with it, and the box says so.
-    expect(effort().attributes('disabled')).toBeDefined()
-    expect(selectedText(effort().element as HTMLElement)).toBe('跟随主代理')
+    // Following the primary agent takes the effort with it: no model, no level
+    // field at all.
+    expect(effort().exists()).toBe(false)
+    expect(wrapper.find('[data-testid="subagent-model"]').exists()).toBe(true)
+  })
+
+  // A level is required, so it is never sent beside no model (the store refuses
+  // that): following the primary agent clears it.
+  it('clears the level when the model is cleared', async () => {
+    vi.mocked(forebrainApi.subagentConfig).mockResolvedValue(
+      detail({ modelProvider: 'deepseek', model: 'm-deepseek', reasoningEffort: 'high', modelSource: 'agent' }),
+    )
+    const wrapper = await openDrawer()
+
+    await pickOption(wrapper.find('[data-testid="subagent-model"]').element as HTMLElement, '跟随主代理（deepseek/deepseek-v4）')
+    await wrapper.find('[data-testid="subagent-save"]').trigger('click')
+    await flushPromises()
+
+    expect(forebrainApi.updateSubagentConfig).toHaveBeenCalledWith('main', 'explore', {
+      model: '',
+      reasoningEffort: '',
+    })
   })
 
   it('offers a chosen tool set without the subagent_* family', async () => {
@@ -236,10 +254,11 @@ describe('SubagentConfigDrawer', () => {
 
     expect(wrapper.find('.forebrain-drawer-head b').text()).toBe('查看系统子代理 goal-evaluator')
     expect(wrapper.findAll('input').every((input) => input.attributes('readonly') !== undefined)).toBe(true)
-    // Both dropdowns are the library's triggers, and both are off: nothing here
-    // is this page's to change.
+    // The model dropdown is the library's trigger, and it is off: nothing here is
+    // this page's to change. A system subagent follows the primary agent, so it
+    // has no level field to draw.
     const triggers = wrapper.findAll('[data-testid="subagent-model"], [data-testid="subagent-effort"]')
-    expect(triggers).toHaveLength(2)
+    expect(triggers).toHaveLength(1)
     expect(triggers.every((trigger) => trigger.attributes('disabled') !== undefined)).toBe(true)
     expect(wrapper.find('textarea').attributes('readonly')).toBeDefined()
     expect((wrapper.find('[data-testid="subagent-prompt"]').element as HTMLTextAreaElement).value).toBe('You check whether the objective is met.')
@@ -306,25 +325,22 @@ describe('SubagentConfigDrawer', () => {
     expect(agentScope.find('[data-testid="subagent-name"]').attributes('placeholder')).toContain('db-migrator')
   })
 
-  it('writes an empty effort tier as the empty string, not the select’s marker', async () => {
+  it('writes the preselected level for a model with no stored one', async () => {
     vi.mocked(forebrainApi.subagentConfig).mockResolvedValue(
-      detail({ modelProvider: 'deepseek', model: 'm-deepseek', reasoningEffort: 'high', modelSource: 'agent' }),
+      detail({ modelProvider: 'deepseek', model: 'm-deepseek', reasoningEffort: '', modelSource: 'agent' }),
     )
     const wrapper = await openDrawer()
 
-    // 跟随模型默认 is the empty string on the wire: a marker that no real value
-    // can equal stands in for it inside the list, and the form field — which is
-    // what the save carries — goes back to ''.
-    const effort = wrapper.find('[data-testid="subagent-effort"]')
-    await pickOption(effort.element as HTMLElement, '跟随模型默认')
-    expect(selectedText(wrapper.find('[data-testid="subagent-effort"]').element as HTMLElement)).toBe('跟随模型默认')
+    // A subagent's level is required: opening the row wrote the level the model
+    // opens on (nearest medium) into the form, so that is what the save carries.
+    expect(selectedText(wrapper.find('[data-testid="subagent-effort"]').element as HTMLElement)).toBe('中')
 
     await wrapper.find('[data-testid="subagent-save"]').trigger('click')
     await flushPromises()
 
     expect(forebrainApi.updateSubagentConfig).toHaveBeenCalledWith('main', 'explore', {
       model: 'm-deepseek',
-      reasoningEffort: '',
+      reasoningEffort: 'medium',
     })
   })
 

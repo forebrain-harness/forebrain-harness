@@ -20,16 +20,14 @@
         :key="option.id"
         type="button"
         class="forebrain-chip-menu-opt forebrain-chip-menu-opt--line"
-        :class="{ 'forebrain-chip-menu-opt--on': option.id === effort }"
+        :class="{ 'forebrain-chip-menu-opt--on': option.id === currentId }"
         role="option"
-        :aria-selected="option.id === effort"
-        :data-testid="`effort-option-${option.id || 'default'}`"
+        :aria-selected="option.id === currentId"
+        :data-testid="`effort-option-${option.id}`"
         @click="choose(option.id)"
       >
-        <i class="forebrain-chip-menu-lead" aria-hidden="true"><Check v-if="option.id === effort" class="size-3.5" /></i>
+        <i class="forebrain-chip-menu-lead" aria-hidden="true"><Check v-if="option.id === currentId" class="size-3.5" /></i>
         <b>{{ option.label }}</b>
-        <code v-if="option.value" class="forebrain-chip-menu-val">{{ option.value }}</code>
-        <em v-if="option.fromSetting" class="forebrain-chip-menu-tag" data-testid="effort-setting-tag">{{ t('chat.effortModelSetting') }}</em>
       </button>
     </div>
   </div>
@@ -38,21 +36,21 @@
 <script setup lang="ts">
 /**
  * How hard this conversation's model thinks, as one chip: the level the
- * conversation's row stores, out of the levels the model in force offers. 「默认」
- * — the level that pins nothing, so the provider applies its own — is listed
- * only when it is the truth to show: the row stores no level, or the model is
- * configured with none. The level the model page's 「思考强度」 configured is
- * marked, because selecting the model is what pins it. A choice is written to
- * the session's own row and rides the next turn, exactly as /model's effort
- * pick does.
+ * conversation's row stores, out of the levels the model in force offers. Every
+ * level is a row of its own — there is no 「默认」 entry and nothing marks the
+ * level the model page configured (owner 2026-12-03: the picker shows the wire
+ * value and leaves the model's own settings to the model page). A conversation
+ * that pins nothing shows, and marks, the level it would run on. A choice is
+ * written to the session's own row and rides the next turn, exactly as /model's
+ * effort pick does.
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Brain, Check, ChevronDown } from 'lucide-vue-next'
-import { EFFORT_LEVELS, effortLevelLabel } from '@/lib/effortLabel'
+import { EFFORT_LEVELS, effortLevelLabel, preselectedEffort } from '@/lib/effortLabel'
 import { useI18n } from '@/locales'
 
 const props = defineProps<{
-  /** The pinned effort: '' is the explicit model default. */
+  /** The pinned effort: '' is a conversation that pins nothing (legacy). */
   effort: string
   /** The levels the catalog offers for the model in force. */
   efforts: string[]
@@ -73,24 +71,15 @@ const optionsList = computed(() => {
   // `none` first); a level a source adds later keeps the server's place after them.
   const known: string[] = EFFORT_LEVELS.filter((level) => props.efforts.includes(level))
   const extra = props.efforts.filter((level) => !(EFFORT_LEVELS as readonly string[]).includes(level))
-  const configured = props.defaultEffort ?? ''
-  // 「默认」 is a row only when it is the truth to show: the conversation
-  // stores no level, or the model is configured with none.
-  const showDefault = props.effort === '' || configured === ''
-  const ids: string[] = showDefault ? ['', ...known, ...extra] : [...known, ...extra]
-  return ids.map((id) => {
-    const label = effortLevelLabel(id)
-    return {
-      id,
-      label,
-      // The level's own value name beside a translated label; not beside one that already reads the same.
-      value: id !== '' && label.toLowerCase() !== id.toLowerCase() ? id : '',
-      fromSetting: id !== '' && id === configured,
-    }
-  })
+  return [...known, ...extra].map((id) => ({ id, label: effortLevelLabel(id) }))
 })
 
-const currentLabel = computed(() => (props.effort ? effortLevelLabel(props.effort) : t('chat.effortDefault')))
+// The level the chip shows as current: the one the conversation pins, else —
+// a conversation that pins nothing (a legacy empty pin) — the one rule every
+// surface shares. The empty level is no longer a row, and nothing marks which
+// level the row configures (owner 2026-12-03).
+const currentId = computed(() => props.effort || preselectedEffort(props.defaultEffort, optionsList.value.map((o) => o.id)))
+const currentLabel = computed(() => (currentId.value ? effortLevelLabel(currentId.value) : t('chat.effortDefault')))
 
 async function choose(next: string) {
   open.value = false

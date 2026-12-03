@@ -147,8 +147,55 @@ describe('GlobalSubagentsGroup', () => {
     await wrapper.find('[data-shared-type-save="general-purpose"]').trigger('click')
     await flushPromises()
 
-    expect(update).toHaveBeenCalledWith('general-purpose', { model: 'llm-row-1', reasoningEffort: '' })
+    expect(update).toHaveBeenCalledWith('general-purpose', { model: 'llm-row-1', reasoningEffort: 'low' })
     expect(wrapper.find('[data-shared-type-saved="general-purpose"]').exists()).toBe(true)
+  })
+
+  // A type's level is required, so a row that stores none opens with the level
+  // it would run on already staged — and saving writes it.
+  it('preselects the nearest-to-medium level for an entry with no level and saves it', async () => {
+    vi.mocked(forebrainApi.fetchSharedSubagents).mockResolvedValue(
+      listing({
+        types: [
+          { type: 'general-purpose', model: '', reasoningEffort: '' },
+          { type: 'explore', model: 'llm-row-1', reasoningEffort: '' },
+          { type: 'plan', model: '', reasoningEffort: '' },
+          { type: 'verification', model: '', reasoningEffort: '' },
+        ],
+      }),
+    )
+    const update = vi
+      .spyOn(forebrainApi, 'updateSubagentTypeDefault')
+      .mockResolvedValue(listing({ types: [{ type: 'general-purpose', model: '', reasoningEffort: '' }, { type: 'explore', model: 'llm-row-1', reasoningEffort: 'low' }, ...listing().types.slice(2)] }))
+    const wrapper = await mountGroup()
+
+    const effort = wrapper.find('[data-shared-type="explore"] [data-shared-type-effort="explore"]')
+    expect((effort.element as HTMLSelectElement).value).toBe('low')
+    // The row differs from what was read, so its save is offered.
+    expect(wrapper.find('[data-shared-type-save="explore"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.find('[data-shared-type-save="explore"]').trigger('click')
+    await flushPromises()
+    expect(update).toHaveBeenCalledWith('explore', { model: 'llm-row-1', reasoningEffort: 'low' })
+  })
+
+  // A level without a model is a pair the store refuses, so following the
+  // primary agent clears it with the model.
+  it('clears the level when the type follows the primary agent', async () => {
+    const update = vi
+      .spyOn(forebrainApi, 'updateSubagentTypeDefault')
+      .mockResolvedValue(listing())
+    const wrapper = await mountGroup()
+
+    await wrapper.find('[data-shared-type="explore"] [data-goal-evaluator-clear]').trigger('click')
+    await flushPromises()
+
+    // No model, no level field: there is no level to show or to send.
+    expect(wrapper.find('[data-shared-type="explore"] [data-shared-type-effort="explore"]').exists()).toBe(false)
+
+    await wrapper.find('[data-shared-type-save="explore"]').trigger('click')
+    await flushPromises()
+    expect(update).toHaveBeenCalledWith('explore', { model: '', reasoningEffort: '' })
   })
 
   it('creates a shared subagent in the global drawer and reloads the registry', async () => {

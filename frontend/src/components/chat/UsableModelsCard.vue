@@ -23,7 +23,7 @@
             :key="effort"
             class="chip"
             :class="{ def: effort === row.defaultEffort }"
-          >{{ effort }}<span v-if="effort === row.defaultEffort" class="dtag">{{ t('chat.usableModelsDefault') }}</span></span>
+          >{{ effort }}</span>
         </div>
       </div>
     </div>
@@ -167,12 +167,5 @@ const groups = computed<Group[]>(() => {
   color: var(--forebrain-brand-1);
   background: var(--forebrain-brand-soft);
   border-color: var(--forebrain-brand-border);
-}
-
-.dtag {
-  font-family: var(--forebrain-ui-font);
-  font-size: 10.5px;
-  opacity: 0.8;
-  margin-left: 4px;
 }
 </style>

@@ -9,8 +9,8 @@
 
        It reads and writes the same form the tab does: `agents.goal_evaluator.model`
        holds a configured row's id, `agents.goal_evaluator.reasoning_effort` holds
-       "" while the level equals that row's own default (a live reading of the
-       model page) and the level only when it overrides it. -->
+       the level in force — the row's own one is preselected when the block opens
+       and written like any other (owner 2026-12-03). -->
   <div :class="bare ? 'gc gc--bare' : 'gc'" data-group="goal-evaluator-model">
     <header v-if="!bare" class="gc__head">
       <h3>{{ t('subagents.goalEvaluator.title') }}</h3>
@@ -30,7 +30,7 @@
         </div>
       </div>
 
-      <div class="gc__row" :class="{ 'gc__row--dirty': dirty }">
+      <div v-if="!selected || showEffort" class="gc__row" :class="{ 'gc__row--dirty': dirty }">
         <div class="gc__lab">
           <b>{{ t('subagents.goalEvaluator.effortLabel') }}</b>
           <span v-if="hint" class="gc__hint" data-goal-evaluator-hint>{{ hint }}</span>
@@ -47,11 +47,10 @@
         </div>
         <div class="gc__ctl">
           <select
+            v-if="showEffort"
             class="gc__select"
-            :class="{ 'gc__select--unset': !selected }"
             data-goal-evaluator-effort
-            :disabled="!selected"
-            :value="effectiveEffort"
+            :value="draftEffort"
             @change="onEffortChange"
           >
             <option v-for="option in effortOptions" :key="option.value" :value="option.value">
@@ -92,11 +91,11 @@
  * agent. Only two things are configurable — the model and the thinking level —
  * and both live in the page's own form, one group save each.
  */
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import GoalEvaluatorModelSelect from '@/components/settings/GoalEvaluatorModelSelect.vue'
 import type { SettingsGroup } from '@/lib/settingsSchema'
-import { effortLevelLabel } from '@/lib/effortLabel'
+import { effortLevelLabel, preselectedEffort } from '@/lib/effortLabel'
 import { useModelChoices } from '@/composables/useModelChoices'
 import { useI18n } from '@/locales'
 
@@ -122,46 +121,37 @@ const group: SettingsGroup = {
 }
 
 const modelId = computed(() => String(props.form.draft.value[MODEL_PATH] ?? ''))
-/** The stored level: "" means "whatever the row's own default is". */
+/** The level in force, always a concrete one once a model with levels is chosen. */
 const draftEffort = computed(() => String(props.form.draft.value[EFFORT_PATH] ?? ''))
 const selected = computed(() => choices.value.find((choice) => choice.id === modelId.value) ?? null)
-const rowDefault = computed(() => selected.value?.defaultEffort ?? '')
-/** What the select shows: the override, or the level the chosen row runs on. */
-const effectiveEffort = computed(() => draftEffort.value || rowDefault.value)
-
-/** The same 双写 the model page uses: 高 high, 极致 max, a source's own name as is. */
-const effortText = (level: string): string => `${effortLevelLabel(level)} ${level}`.trim()
+/** The level a picker opens on: the row's own, else the one nearest medium. */
+const preselected = computed(() => preselectedEffort(selected.value?.defaultEffort, selected.value?.efforts ?? []))
+/** A model with no levels has no level to show: the field is hidden. */
+const showEffort = computed(() => (selected.value?.efforts ?? []).length > 0)
 
 const effortOptions = computed(() => {
-  if (!selected.value) return [{ value: '', label: t('subagents.followPrimary') }]
-  const options = [{ value: '', label: t('subagents.goalEvaluator.effortFollowRow') }]
+  if (!selected.value) return []
+  const options: { value: string; label: string }[] = []
   for (const level of selected.value.efforts ?? []) {
-    options.push({ value: level, label: effortText(level) })
+    options.push({ value: level, label: effortLevelLabel(level) })
   }
   // A stored level the row no longer offers still has to be readable — and
   // selectable, so the reader can see what is actually configured.
-  const current = effectiveEffort.value
-  if (current && !(selected.value.efforts ?? []).includes(current)) {
-    options.push({ value: current, label: effortText(current) })
+  if (draftEffort.value && !(selected.value.efforts ?? []).includes(draftEffort.value)) {
+    options.push({ value: draftEffort.value, label: effortLevelLabel(draftEffort.value) })
   }
   return options
 })
 
 const hint = computed(() => {
-  const row = selected.value
   // A level is the model row's, so without one there is nothing to pick and the
   // block says which setting to choose first (the subagent drawer's own words).
-  if (!row) return t('subagents.effortNeedsModel')
-  if (effectiveEffort.value === rowDefault.value) {
-    return rowDefault.value
-      ? t('subagents.goalEvaluator.hintRowDefault', { effort: effortText(rowDefault.value) })
-      : t('subagents.goalEvaluator.hintRowNone')
-  }
-  return t('subagents.goalEvaluator.hintOverridden', { effort: effortText(effectiveEffort.value) })
+  if (!selected.value) return t('subagents.effortNeedsModel')
+  return t('subagents.goalEvaluator.hintScope')
 })
 
-/** An override is on when a level is stored: equal-to-default is stored as "". */
-const showReset = computed(() => Boolean(selected.value) && draftEffort.value !== '')
+/** The link is on while the level in force is not the one the row would open on. */
+const showReset = computed(() => Boolean(selected.value) && draftEffort.value !== preselected.value)
 
 const dirty = computed(() => props.form.groupDirty(group))
 const saving = ref(false)
@@ -170,23 +160,42 @@ const savedNotice = ref(false)
 const trayOpen = computed(() => dirty.value || savedNotice.value || Boolean(refusal.value?.message))
 let noticeTimer: ReturnType<typeof setTimeout> | undefined
 
-/** Choosing a row (or clearing the choice) always goes back to following the row. */
+/** Choosing a row (or clearing the choice) starts the level over: the watcher
+ *  below preselects one whenever the row offers levels. */
 function onModel(next: string): void {
   props.form.setValue(MODEL_PATH, next)
   props.form.setValue(EFFORT_PATH, '')
   refusal.value = null
 }
 
-/** The level the reader picked; equal to the row's own default is stored as "". */
+/**
+ * A row with levels pins one, so nothing is ever stored as "whatever the model
+ * runs on": the level the picker opens on is written into the form (owner
+ * 2026-12-03). Watching the id rather than the object: `choices` is re-assigned
+ * as a whole, and a fresh object for the same row must not re-preselect.
+ */
+watch(
+  () => selected.value?.id,
+  () => {
+    const efforts = selected.value?.efforts ?? []
+    if (!efforts.length) return
+    if (!efforts.includes(draftEffort.value)) {
+      props.form.setValue(EFFORT_PATH, preselected.value)
+    }
+  },
+  { immediate: true },
+)
+
+/** The level the reader picked. */
 function onEffortChange(event: Event): void {
   const next = (event.target as HTMLSelectElement).value
-  props.form.setValue(EFFORT_PATH, next === rowDefault.value ? '' : next)
+  props.form.setValue(EFFORT_PATH, next)
   refusal.value = null
 }
 
-/** 「恢复为模型默认」: back to the live reading, not a snapshot of it. */
+/** 「恢复为模型默认」: back to the level the row opens on. */
 function resetEffort(): void {
-  props.form.setValue(EFFORT_PATH, '')
+  props.form.setValue(EFFORT_PATH, preselected.value)
   refusal.value = null
 }
 

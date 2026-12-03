@@ -51,7 +51,7 @@ describe('SubagentRunPill', () => {
     const pill = wrapper.get('[data-testid="subagent-run-pill"]')
     expect(wrapper.get('[data-testid="subagent-budget"]').text()).toBe('65%')
     expect(pill.text()).toContain('glm-5.3-flash')
-    expect(pill.text()).toContain('High')
+    expect(pill.text()).toContain('high')
     expect(pill.attributes('aria-expanded')).toBe('false')
   })
 
@@ -64,7 +64,7 @@ describe('SubagentRunPill', () => {
     expect(card.text()).toContain('65%')
     expect(card.text()).toContain('650k / 1M')
     expect(card.text()).toContain('zhipuai/glm-5.3-flash')
-    expect(card.text()).toContain('High')
+    expect(card.text()).toContain('high')
     expect(wrapper.get('[data-testid="subagent-context-window"]').text()).toBe('1M')
     expect(card.text()).toContain('12.4k in 900 out')
     expect(card.text()).toContain('Model and reasoning are fixed at dispatch')

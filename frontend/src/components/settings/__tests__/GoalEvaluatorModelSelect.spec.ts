@@ -16,9 +16,9 @@ import SettingsSubagentsTab from '../SettingsSubagentsTab.vue'
  * and saving/discarding/reopening.
  *
  * What each save would store is the point of several cases, so they assert the
- * payload `PATCH /api/settings` receives: a level equal to the row's own
- * default is stored as "" (a live reading of the model page) and only a level
- * that overrides it is stored as itself.
+ * payload `PATCH /api/settings` receives: the level the block opened on is
+ * written like any other, so a row with levels always stores a concrete one
+ * (owner 2026-12-03).
  */
 
 /** Two rows of one provider/model (told apart by their address), a row whose
@@ -131,7 +131,7 @@ describe('GoalEvaluatorModelSelect (设置 子代理 /goal 评估模型)', () =>
     await flushPromises()
   }
 
-  it('opens unconfigured: both dropdowns say 跟随主代理, the level is disabled and says why, no save bar', async () => {
+  it('opens unconfigured: the model says 跟随主代理, there is no level control, no save bar', async () => {
     const wrapper = await open({})
 
     expect(block(wrapper).attributes('data-group')).toBe('goal-evaluator-model')
@@ -143,15 +143,13 @@ describe('GoalEvaluatorModelSelect (设置 子代理 /goal 评估模型)', () =>
     expect(block(wrapper).find('.gc__head p').exists()).toBe(false)
 
     expect(combo(wrapper).text()).toContain('跟随主代理')
-    const select = effort(wrapper)
-    expect(select.attributes('disabled')).toBeDefined()
-    expect(select.classes()).toContain('gc__select--unset')
-    expect((select.element as HTMLSelectElement).value).toBe('')
-    // One placeholder option and no levels: nothing to choose without a model.
-    expect(select.findAll('option').map((option) => option.text())).toEqual(['跟随主代理'])
+    // A level belongs to a model row, so with no model there is no level field
+    // at all — not a disabled one holding a placeholder.
+    expect(effort(wrapper).exists()).toBe(false)
+    expect(block(wrapper).find('.gc__select--unset').exists()).toBe(false)
 
-    // A level is the model row's, so the disabled control says which setting
-    // comes first instead of explaining nothing (plan 319).
+    // A level is the model row's, so the row says which setting comes first
+    // instead of explaining nothing (plan 319).
     expect(hint(wrapper).text()).toBe('先指定模型再选思考强度')
     expect(block(wrapper).find('[data-goal-evaluator-reset]').exists()).toBe(false)
     expect(block(wrapper).find('.gc__tray--open').exists()).toBe(false)
@@ -189,16 +187,13 @@ describe('GoalEvaluatorModelSelect (设置 子代理 /goal 评估模型)', () =>
     expect(block(wrapper).find('.gcs__menu').exists()).toBe(false)
 
     // The level is the row's own default, and the select is live again.
-    expect(effort(wrapper).attributes('disabled')).toBeUndefined()
-    expect(effort(wrapper).classes()).not.toContain('gc__select--unset')
     expect((effort(wrapper).element as HTMLSelectElement).value).toBe('high')
     expect(effort(wrapper).findAll('option').map((option) => option.text())).toEqual([
-      '跟随模型设置',
-      '低 low',
-      '中 medium',
-      '高 high',
+      '低',
+      '中',
+      '高',
     ])
-    expect(hint(wrapper).text()).toBe('模型页配置的默认强度：高 high')
+    expect(hint(wrapper).text()).toBe('仅影响目标评估子代理')
     expect(block(wrapper).find('[data-goal-evaluator-reset]').exists()).toBe(false)
   })
 
@@ -210,20 +205,19 @@ describe('GoalEvaluatorModelSelect (设置 子代理 /goal 评估模型)', () =>
     await pick(wrapper, 'llm-max')
     expect((effort(wrapper).element as HTMLSelectElement).value).toBe('max')
     expect(effort(wrapper).findAll('option').map((option) => option.text())).toEqual([
-      '跟随模型设置',
-      '低 low',
-      '高 high',
-      '极致 max',
+      '低',
+      '高',
+      '极致',
     ])
-    expect(hint(wrapper).text()).toBe('模型页配置的默认强度：极致 max')
+    expect(hint(wrapper).text()).toBe('仅影响目标评估子代理')
   })
 
-  it('overrides the level, restores it, and stores "" for the row’s own default', async () => {
+  it('overrides the level, restores it, and stores the level it opened on', async () => {
     const wrapper = await open({})
     await pick(wrapper, 'llm-a')
 
     await chooseLevel(wrapper, 'low')
-    expect(hint(wrapper).text()).toBe('已改为 低 low，仅影响目标评估子代理')
+    expect(hint(wrapper).text()).toBe('仅影响目标评估子代理')
     expect(block(wrapper).find('[data-goal-evaluator-reset]').text()).toBe('恢复为模型默认')
     expect((effort(wrapper).element as HTMLSelectElement).value).toBe('low')
 
@@ -238,35 +232,35 @@ describe('GoalEvaluatorModelSelect (设置 子代理 /goal 评估模型)', () =>
       {},
     )
 
-    // 恢复为模型默认 → back to the live reading, and that is stored as "".
+    // 恢复为模型默认 → back to the level the row opens on, which is stored too.
     vi.mocked(forebrainApi.saveSettings).mockClear()
     await block(wrapper).find('[data-goal-evaluator-reset]').trigger('click')
     await flushPromises()
-    expect(hint(wrapper).text()).toBe('模型页配置的默认强度：高 high')
+    expect((effort(wrapper).element as HTMLSelectElement).value).toBe('high')
     expect(block(wrapper).find('[data-goal-evaluator-reset]').exists()).toBe(false)
 
     await block(wrapper).find('[data-goal-evaluator-save]').trigger('click')
     await flushPromises()
     expect(forebrainApi.saveSettings).toHaveBeenCalledWith(
-      { 'agents.goal_evaluator.reasoning_effort': '' },
+      { 'agents.goal_evaluator.reasoning_effort': 'high' },
       {},
     )
   })
 
-  it('stores "" when the chosen level is the row’s own default, and the level otherwise', async () => {
+  it('stores the level the reader picked, the row default included', async () => {
     // A stored override, so both directions travel on the wire.
     const wrapper = await open({
       'agents.goal_evaluator.model': 'llm-a',
       'agents.goal_evaluator.reasoning_effort': 'low',
     })
-    expect(hint(wrapper).text()).toBe('已改为 低 low，仅影响目标评估子代理')
+    expect((effort(wrapper).element as HTMLSelectElement).value).toBe('low')
 
-    // Choosing the default level explicitly is the same setting as "follow it".
+    // Choosing the row's own level is a concrete choice as much as any other.
     await chooseLevel(wrapper, 'high')
     await block(wrapper).find('[data-goal-evaluator-save]').trigger('click')
     await flushPromises()
     expect(forebrainApi.saveSettings).toHaveBeenCalledWith(
-      { 'agents.goal_evaluator.reasoning_effort': '' },
+      { 'agents.goal_evaluator.reasoning_effort': 'high' },
       {},
     )
 
@@ -293,8 +287,7 @@ describe('GoalEvaluatorModelSelect (设置 子代理 /goal 评估模型)', () =>
 
     expect(combo(wrapper).text()).toContain('跟随主代理')
     expect(combo(wrapper).attributes('data-goal-evaluator-model')).toBe('')
-    expect(effort(wrapper).attributes('disabled')).toBeDefined()
-    expect((effort(wrapper).element as HTMLSelectElement).value).toBe('')
+    expect(effort(wrapper).exists()).toBe(false)
     expect(hint(wrapper).text()).toBe('先指定模型再选思考强度')
     expect(block(wrapper).find('[data-goal-evaluator-reset]').exists()).toBe(false)
     expect(block(wrapper).find('.gcs__menu').exists()).toBe(false)
@@ -336,7 +329,7 @@ describe('GoalEvaluatorModelSelect (设置 子代理 /goal 评估模型)', () =>
     })
     expect(combo(wrapper).text()).toContain('glm-5.3')
     expect((effort(wrapper).element as HTMLSelectElement).value).toBe('low')
-    expect(hint(wrapper).text()).toBe('已改为 低 low，仅影响目标评估子代理')
+    expect(hint(wrapper).text()).toBe('仅影响目标评估子代理')
     expect(block(wrapper).find('[data-goal-evaluator-reset]').exists()).toBe(true)
     expect(block(wrapper).find('.gc__tray--open').exists()).toBe(false)
   })
@@ -347,7 +340,7 @@ describe('GoalEvaluatorModelSelect (设置 子代理 /goal 评估模型)', () =>
     await block(first).find('[data-goal-evaluator-save]').trigger('click')
     await flushPromises()
     expect(forebrainApi.saveSettings).toHaveBeenLastCalledWith(
-      { 'agents.goal_evaluator.model': 'llm-a' },
+      { 'agents.goal_evaluator.model': 'llm-a', 'agents.goal_evaluator.reasoning_effort': 'high' },
       {},
     )
     first.unmount()
@@ -360,7 +353,7 @@ describe('GoalEvaluatorModelSelect (设置 子代理 /goal 评估模型)', () =>
     await block(second).find('[data-goal-evaluator-save]').trigger('click')
     await flushPromises()
     expect(forebrainApi.saveSettings).toHaveBeenLastCalledWith(
-      { 'agents.goal_evaluator.model': 'llm-a-twin' },
+      { 'agents.goal_evaluator.model': 'llm-a-twin', 'agents.goal_evaluator.reasoning_effort': 'low' },
       {},
     )
 
@@ -370,20 +363,18 @@ describe('GoalEvaluatorModelSelect (设置 子代理 /goal 评估模型)', () =>
     const reopened = await open({ 'agents.goal_evaluator.model': 'llm-a-twin' })
     expect((effort(reopened).element as HTMLSelectElement).value).toBe('low')
     expect(effort(reopened).findAll('option').map((option) => option.text())).toEqual([
-      '跟随模型设置',
-      '低 low',
-      '高 high',
+      '低',
+      '高',
     ])
   })
 
-  it('accepts a model with no levels: only 跟随模型设置, no level, no error', async () => {
+  it('hides the level field for a model with no levels', async () => {
     const wrapper = await open({})
     await pick(wrapper, 'llm-plain')
 
-    expect((effort(wrapper).element as HTMLSelectElement).value).toBe('')
-    expect(effort(wrapper).findAll('option').map((option) => option.text())).toEqual(['跟随模型设置'])
-    // 该模型未配置默认强度 — stated, not left blank and not an error.
-    expect(hint(wrapper).text()).toBe('该模型未配置默认强度')
+    // No level to choose, so no field and no line explaining a missing one.
+    expect(effort(wrapper).exists()).toBe(false)
+    expect(hint(wrapper).exists()).toBe(false)
     expect(block(wrapper).find('[data-goal-evaluator-reset]').exists()).toBe(false)
   })
 })

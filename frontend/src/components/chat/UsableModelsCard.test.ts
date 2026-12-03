@@ -42,11 +42,12 @@ describe('UsableModelsCard', () => {
     expect(rows[0].find('.flag.cur').text()).toBe('当前')
     expect(rows[1].find('.l2 .chip').exists()).toBe(true)
 
-    // Every level is a chip; the row's default carries the highlight and the tag.
+    // Every level is a chip; the row's default carries the highlight and nothing else.
     const chips = rows[0].findAll('.l2 .chip')
-    expect(chips.map((chip) => chip.text())).toEqual(['low', 'medium默认', 'high'])
+    expect(chips.map((chip) => chip.text())).toEqual(['low', 'medium', 'high'])
     expect(chips[1].classes()).toContain('def')
     expect(chips[0].classes()).not.toContain('def')
+    expect(rows[0].find('.dtag').exists()).toBe(false)
 
     // A row with no levels draws no chip line; the hand-off mark is an outline pill.
     expect(rows[2].find('.l2').exists()).toBe(false)

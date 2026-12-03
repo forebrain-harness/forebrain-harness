@@ -355,7 +355,7 @@ describe('PlanApprovalDock', () => {
 
   // plan 310: a row that offers thinking levels opens a second screen before
   // anything is sent; the question names that row and the list is the effort
-  // chip's — fixed order, the row's configured level marked with the gear.
+  // chip's — fixed order, nothing marked as the row's own setting.
   it("offers the picked row's effort levels before it submits", async () => {
     const approve = vi.spyOn(forebrainApi, 'actionsApprove').mockResolvedValue({} as never)
     const review = vi.spyOn(forebrainApi, 'actionPlanReview').mockResolvedValue(true)
@@ -385,13 +385,13 @@ describe('PlanApprovalDock', () => {
     expect(wrapper.get('[data-testid="exit-plan-effort-question"]').text()).toBe('zhipuai/glm-5.3 用哪档思考强度？')
     const options = wrapper.findAll('[data-testid="exit-plan-effort-option"]')
     expect(options.map((row) => row.get('.elabel').text())).toEqual(['关闭思考', '低', '中', '高'])
-    // The id is written beside every translated label, exactly as the effort
-    // chip does it: in a Chinese interface 「低」 and `low` differ.
-    expect(options.map((row) => (row.find('.ev').exists() ? row.find('.ev').text() : ''))).toEqual(['none', 'low', 'medium', 'high'])
+    // The label is the whole row: no wire id beside it and no setting mark.
+    expect(wrapper.findAll('.ev')).toHaveLength(0)
+    expect(wrapper.findAll('.etag')).toHaveLength(0)
     wrapper.unmount()
   })
 
-  it("opens on the row's configured effort and marks it with the setting gear", async () => {
+  it('opens on the nearest-to-medium level and shows no setting mark', async () => {
     const { wrapper } = mountDock(exitPlanAction(), {
       handOffAvailable: true,
       planReviewModels: [
@@ -411,17 +411,12 @@ describe('PlanApprovalDock', () => {
     const on = wrapper.get('[data-testid="exit-plan-effort-option"].is-on')
     expect(on.get('.elabel').text()).toBe('中')
     expect(on.find('.echk').exists()).toBe(true)
-    // The gear marks the row's own configured level — an icon with the words in
-    // its tooltip, not a text tag.
-    const gear = on.get('.etag')
-    expect(gear.attributes('aria-label')).toBe('模型设置')
-    expect(gear.attributes('title')).toBe('模型设置')
-    expect(gear.text()).toBe('')
-    expect(on.text()).not.toContain('模型设置')
+    // Nothing tells the reader the model row configures this level.
+    expect(wrapper.findAll('.etag')).toHaveLength(0)
     wrapper.unmount()
   })
 
-  it('offers 默认 for a row with no configured effort', async () => {
+  it('opens on the nearest-to-medium level when none is configured', async () => {
     const review = vi.spyOn(forebrainApi, 'actionPlanReview').mockResolvedValue(true)
     review.mockClear()
     const { wrapper } = mountDock(exitPlanAction(), {
@@ -437,17 +432,15 @@ describe('PlanApprovalDock', () => {
     await nextTick()
 
     const options = wrapper.findAll('[data-testid="exit-plan-effort-option"]')
-    expect(options.map((row) => row.get('.elabel').text())).toEqual(['默认', '低', '高'])
-    expect(options[0].get('.elabel').text()).toBe('默认')
-    // No row is configured with a level, so no gear anywhere.
+    expect(options.map((row) => row.get('.elabel').text())).toEqual(['低', '高'])
+    expect(options[1].classes()).toContain('is-on')
     expect(wrapper.findAll('.etag')).toHaveLength(0)
 
-    await options[0].trigger('click')
+    await options[1].trigger('click')
     await flushPromises()
-    // The bare Default entry sends the empty level, which leaves the row's own
-    // configuration in charge.
+    // The level the screen opened on is the one it sends.
     expect(review).toHaveBeenCalledWith('act-exit', {
-      provider: 'zhipuai', model: 'glm-5.3', modelId: 'row-b',
+      provider: 'zhipuai', model: 'glm-5.3', modelId: 'row-b', effort: 'high',
     })
     wrapper.unmount()
   })
@@ -672,8 +665,9 @@ describe('PlanApprovalDock', () => {
       expect(wrapper.get('[data-testid="exit-plan-effort-question"]').text())
         .toBe('Which reasoning effort should zhipuai/glm-5.3 use?')
       const options = wrapper.findAll('[data-testid="exit-plan-effort-option"]')
-      expect(options.map((row) => row.get('.elabel').text())).toEqual(['Low', 'High'])
-      expect(wrapper.get('.etag').attributes('aria-label')).toBe('Model setting')
+      // The English label is the wire value the request carries (owner 2026-12-02).
+      expect(options.map((row) => row.get('.elabel').text())).toEqual(['low', 'high'])
+      expect(wrapper.findAll('.etag')).toHaveLength(0)
       expect(wrapper.get('[data-testid="exit-plan-effort-back"]').text()).toContain('Back to models')
       wrapper.unmount()
     } finally {
@@ -706,8 +700,8 @@ describe('PlanApprovalDock', () => {
     // back inside the panel so a second Esc still arrives.
     await wrapper.findAll('[data-testid="exit-plan-hand-off-model"]')[1].trigger('click')
     await flushPromises()
-    // The row configures a level, so its list is the two it offers (no bare
-    // 「默认」 row to duplicate it).
+    // The row configures a level, so its list is the two it offers (nothing
+    // else to duplicate it).
     expect(wrapper.findAll('[data-testid="exit-plan-effort-option"]')).toHaveLength(2)
     expect(document.activeElement).toBe(wrapper.get('.xp-pick').element)
 

@@ -290,14 +290,14 @@ describe('ModelChip', () => {
     await wrapper.get('[data-testid="model-option-deepseek-v4-pro"]').trigger('pointerenter')
     const picker = wrapper.get('[data-testid="model-effort-menu"]')
     expect(picker.text()).toContain('思考强度')
+    // The row's levels alone, opening on the one nearest medium: no 「默认」 row.
     expect(picker.findAll('[role="option"]').map((row) => row.attributes('data-testid'))).toEqual([
-      'model-effort-option-default',
       'model-effort-option-low',
       'model-effort-option-medium',
       'model-effort-option-high',
       'model-effort-option-xhigh',
     ])
-    expect(picker.get('[data-testid="model-effort-option-default"]').attributes('aria-selected')).toBe('true')
+    expect(picker.get('[data-testid="model-effort-option-medium"]').attributes('aria-selected')).toBe('true')
 
     await picker.get('[data-testid="model-effort-option-high"]').trigger('click')
     expect(save).toHaveBeenCalledWith('s1', {

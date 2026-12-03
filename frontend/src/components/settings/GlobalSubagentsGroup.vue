@@ -27,6 +27,7 @@
           @update:model-value="(next: string) => onTypeModel(entry.type, next)"
         />
         <select
+          v-if="effortsFor(entry).length"
           class="gs__select"
           :disabled="!entry.model"
           :value="entry.reasoningEffort"
@@ -34,7 +35,6 @@
           :data-shared-type-effort="entry.type"
           @change="onTypeEffort(entry.type, $event)"
         >
-          <option value="">{{ t('subagents.shared.typeEffortFollow') }}</option>
           <option v-for="level in effortsFor(entry)" :key="level" :value="level">
             {{ effortLevelLabel(level) }}
           </option>
@@ -145,7 +145,7 @@
  * disabled for every agent until that agent's own page turns it on, so a switch
  * here would be a promise this surface cannot keep.
  */
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { Pencil, Plus, Trash2 } from 'lucide-vue-next'
 import { Button } from '@repo/shadcn-vue/components/ui/button'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -165,7 +165,7 @@ import {
   type SubagentConfigRow,
   type SubagentTypeDefault,
 } from '@/lib/api'
-import { effortLevelLabel } from '@/lib/effortLabel'
+import { effortLevelLabel, preselectedEffort } from '@/lib/effortLabel'
 import { useI18n } from '@/locales'
 
 const props = defineProps<{
@@ -238,16 +238,47 @@ function effortsFor(entry: SubagentTypeDefault): string[] {
     : listed
 }
 
-/** Choosing another row drops a level it does not offer; the row's own default
- *  is what an empty level means, so nothing is invented here. */
+/** Choosing another row pins a level of that row: with no model there is none
+ *  (the store refuses a level without one), and a row with levels preselects
+ *  the one rule every surface shares (owner 2026-12-03). */
 function onTypeModel(type: string, next: string): void {
   const entry = types.value.find((candidate) => candidate.type === type)
   if (!entry) return
   entry.model = next
-  const efforts = choices.value.find((choice) => choice.id === next)?.efforts ?? []
-  if (entry.reasoningEffort !== '' && !efforts.includes(entry.reasoningEffort)) entry.reasoningEffort = ''
   typeSaved.value[type] = false
+  const selected = choices.value.find((choice) => choice.id === next)
+  const efforts = selected?.efforts ?? []
+  if (!next) {
+    entry.reasoningEffort = ''
+    return
+  }
+  if (!efforts.includes(entry.reasoningEffort)) {
+    entry.reasoningEffort = preselectedEffort(selected?.defaultEffort, efforts)
+  }
 }
+
+/**
+ * A type's level is required, so a row that stores none opens with the level it
+ * would run on already staged — the save button then offers to write it. The
+ * watch covers both halves of the read: the rows arrive with `types` and the
+ * levels they offer arrive with `choices`.
+ */
+watch(
+  [choices, types],
+  () => {
+    for (const entry of types.value) {
+      if (!entry.model || entry.reasoningEffort) continue
+      const efforts = effortsFor(entry)
+      if (efforts.length) {
+        entry.reasoningEffort = preselectedEffort(
+          choices.value.find((choice) => choice.id === entry.model)?.defaultEffort,
+          efforts,
+        )
+      }
+    }
+  },
+  { immediate: true },
+)
 
 function onTypeEffort(type: string, event: Event): void {
   const entry = types.value.find((candidate) => candidate.type === type)

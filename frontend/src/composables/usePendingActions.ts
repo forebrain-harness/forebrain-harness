@@ -1,7 +1,7 @@
 import { computed, ref, watch, type Ref } from 'vue'
 import { GatewayHttpError, getErrorMessage, forebrainApi, type PlanReviewModelOption, type SessionApprovalRequest } from '@/lib/api'
 import { approvalGateOf, type ApprovalFacts } from '@/lib/approvalGates'
-import { EFFORT_LEVELS, effortLevelLabel } from '@/lib/effortLabel'
+import { EFFORT_LEVELS, effortLevelLabel, preselectedEffort } from '@/lib/effortLabel'
 import { useI18n } from '@/locales'
 import {
   approvalDecisions,
@@ -37,28 +37,24 @@ export type ActionRow = {
   subagentType?: string
 }
 
-/** One row of the picker's second screen: the level's id, whether it is the
- *  one the model row is configured with (the gear), and the localized label. */
-export type PlanEffortOption = { id: string; fromSetting: boolean; label: string }
+/** One row of the picker's second screen: the level's id and the localized
+ *  label. */
+export type PlanEffortOption = { id: string; label: string }
 
 /**
  * The thinking levels the approval card offers for one model, in the one order
  * every effort picker draws (EFFORT_LEVELS, the seven known ones first, then
  * any level this build does not rank), mirroring the web effort chip's own
- * list: a row that configures a level opens on it and marks it with the
- * setting gear, and the bare 「默认」 entry leads only when the row configures
- * none — the approval card has no session-pinned level to duplicate, so that is
- * the only case where the empty level is a real choice.
+ * list. The empty level is no longer a row and nothing marks the row's own
+ * default (owner 2026-12-03): the screen opens on the level every surface
+ * preselects, and the reader picks from there.
  */
 export function planEffortOptions(model: PlanReviewModelOption | null): PlanEffortOption[] {
   const efforts = model?.efforts ?? []
   const known = EFFORT_LEVELS.filter((level) => efforts.includes(level))
   const extra = efforts.filter((level) => !(EFFORT_LEVELS as readonly string[]).includes(level))
-  const configured = String(model?.defaultEffort ?? '')
-  const ids = configured === '' ? ['', ...known, ...extra] : [...known, ...extra]
-  return ids.map((id) => ({
+  return [...known, ...extra].map((id) => ({
     id,
-    fromSetting: id !== '' && id === configured,
     label: effortLevelLabel(id),
   }))
 }
@@ -489,9 +485,8 @@ export function usePendingActions(options: {
    *  decides straight away when it offers none — the one-step pick a row
    *  without levels has always had (plan 283). */
   function choosePlanModel(a: ActionRow, model: PlanReviewModelOption) {
-    // Whether the second screen opens is decided by the levels the row offers,
-    // not by the length of the drawn list: a row that configures no default
-    // still gets a bare 「默认」 entry, so the two counts differ.
+    // Whether the second screen opens is decided by the levels the row offers:
+    // a row without any has nothing to ask, so the pick is the decision.
     if ((model.efforts ?? []).length === 0) {
       if (pickPurposeFor(a) === 'handoff') {
         void handOffTo(a, model)
@@ -501,7 +496,7 @@ export function usePendingActions(options: {
       return
     }
     pickedModel.value = { ...pickedModel.value, [a.id]: model }
-    pickedEffort.value = { ...pickedEffort.value, [a.id]: String(model.defaultEffort ?? '') }
+    pickedEffort.value = { ...pickedEffort.value, [a.id]: preselectedEffort(model.defaultEffort, model.efforts ?? []) }
     modelPickStep.value = { ...modelPickStep.value, [a.id]: 'effort' }
   }
 
@@ -510,8 +505,7 @@ export function usePendingActions(options: {
   }
 
   /** Answering the level screen is the decision: the model carried from the
-   *  first screen travels with the level, and the empty level (the bare
-   *  「默认」 row) leaves the model row's own configuration in charge. */
+   *  first screen travels with the level. */
   function choosePlanEffort(a: ActionRow, effort: string) {
     const model = pickedModel.value[a.id] ?? null
     const purpose = pickPurposeFor(a)

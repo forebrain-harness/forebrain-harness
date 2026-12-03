@@ -90,17 +90,17 @@ describe('GoalEvaluatorModelGroup', () => {
     const wrapper = await mountGroup()
     expect(wrapper.find('[data-group="goal-evaluator-model"] h3').text()).toBe('/goal 评估模型')
     expect(wrapper.text()).toContain('思考强度')
-    // The empty value first (follow the row), then exactly the row's levels.
-    expect(effortValues(wrapper)).toEqual(['', 'low', 'high'])
-    // Nothing differs from the stored values: the save bar stays collapsed.
-    expect(wrapper.find('.gc__tray').classes()).not.toContain('gc__tray--open')
+    // Exactly the row's levels, with the one it opens on preselected — a stored
+    // empty level is written as that level, so the bar offers to save it.
+    expect(effortValues(wrapper)).toEqual(['low', 'high'])
+    expect(wrapper.find('.gc__tray').classes()).toContain('gc__tray--open')
   })
 
   it('offers Off as one of the row\'s own levels when the row lists it', async () => {
     const wrapper = await mountGroup()
     // The menu opens on mount (the prototype's state), so the row is one click.
     await wrapper.find('[data-goal-evaluator-option="llm-row-off"]').trigger('click')
-    expect(effortValues(wrapper)).toEqual(['', 'none', 'high'])
+    expect(effortValues(wrapper)).toEqual(['none', 'high'])
   })
 
   it('waits for a model, and says so', async () => {
@@ -110,19 +110,20 @@ describe('GoalEvaluatorModelGroup', () => {
       meta: { approvalPresetsVisible: true, claudeCodeAvailable: false, builtinHandoffPrompt: 'builtin prompt' },
     })
     const wrapper = await mountGroup()
-    expect((wrapper.find('[data-goal-evaluator-effort]').element as HTMLSelectElement).disabled).toBe(true)
+    // No model, no level field: the row says which setting comes first instead.
+    expect(wrapper.find('[data-goal-evaluator-effort]').exists()).toBe(false)
     expect(wrapper.find('[data-goal-evaluator-hint]').text()).toBe('先指定模型再选思考强度')
-    expect(effortValues(wrapper)).toEqual([''])
   })
 
-  it('clears the level when the model changes, and saves what was picked', async () => {
+  it('re-preselects the level when the model changes, and saves what was picked', async () => {
     const wrapper = await mountGroup()
     await wrapper.find('[data-goal-evaluator-effort]').setValue('high')
     expect((wrapper.find('[data-goal-evaluator-effort]').element as HTMLSelectElement).value).toBe('high')
 
-    // A level belongs to the row it was chosen for: another row starts over.
+    // A level belongs to the row it was chosen for: another row preselects its
+    // own (the nearest to medium across its levels).
     await wrapper.find('[data-goal-evaluator-option="llm-row-off"]').trigger('click')
-    expect((wrapper.find('[data-goal-evaluator-effort]').element as HTMLSelectElement).value).toBe('')
+    expect((wrapper.find('[data-goal-evaluator-effort]').element as HTMLSelectElement).value).toBe('high')
 
     await wrapper.find('[data-goal-evaluator-effort]').setValue('none')
     await wrapper.find('[data-goal-evaluator-save]').trigger('click')
@@ -137,7 +138,7 @@ describe('GoalEvaluatorModelGroup', () => {
     expect(wrapper.find('[data-goal-evaluator-saved]').exists()).toBe(true)
   })
 
-  it('saves the row default as an empty level, not as a level of its own', async () => {
+  it('saves the row default as its own level', async () => {
     vi.mocked(forebrainApi.settings).mockResolvedValue({
       values: {
         'agents.goal_evaluator.model': 'llm-row-1',
@@ -152,7 +153,7 @@ describe('GoalEvaluatorModelGroup', () => {
     await flushPromises()
     // Only the level differs from the stored row, so it is the one path saved.
     expect(forebrainApi.saveSettings).toHaveBeenCalledWith(
-      { 'agents.goal_evaluator.reasoning_effort': '' },
+      { 'agents.goal_evaluator.reasoning_effort': 'low' },
       {},
     )
   })

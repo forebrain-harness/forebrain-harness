@@ -68,7 +68,7 @@
               :data-effort="level"
               @change="toggleEffort(level, ($event.target as HTMLInputElement).checked)"
             />
-            {{ effortLevelLabel(level) }}<span class="caps__en">{{ level }}</span>
+            {{ effortLevelLabel(level) }}
           </label>
         </div>
       </div>
@@ -86,7 +86,7 @@
             <SelectContent>
               <SelectItem :value="EMPTY_CHOICE">{{ t('chat.effortDefault') }}</SelectItem>
               <SelectItem v-for="level in options" :key="level" :value="level">
-                {{ effortLevelLabel(level) }} <span class="caps__en">{{ level }}</span>
+                {{ effortLevelLabel(level) }}
               </SelectItem>
             </SelectContent>
           </Select>
@@ -340,14 +340,6 @@ function pretty(): void {
   width: 15px;
   height: 15px;
   accent-color: var(--forebrain-brand-1);
-}
-/* The English half of a level's label: smaller and quieter, so the Chinese
-   label stays the one the eye lands on. */
-.caps__en {
-  margin-left: 4px;
-  font-family: var(--forebrain-mono-font);
-  font-size: 11px;
-  color: var(--forebrain-muted-text);
 }
 .caps__input {
   height: 32px;

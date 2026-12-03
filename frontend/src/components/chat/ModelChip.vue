@@ -92,13 +92,13 @@
         <div class="modelmenu__effort-title">{{ t('chat.effortChipTitle') }}</div>
         <button
           v-for="effort in effortPreviewOptions"
-          :key="effort || 'default'"
+          :key="effort"
           type="button"
           class="modelmenu__effort-opt"
           :class="{ 'modelmenu__effort-opt--on': effort === previewEffort }"
           role="option"
           :aria-selected="effort === previewEffort"
-          :data-testid="`model-effort-option-${effort || 'default'}`"
+          :data-testid="`model-effort-option-${effort}`"
           :disabled="switching"
           @click="choose(effortPreview, effort)"
         >
@@ -144,7 +144,7 @@ import { Check, ChevronDown, Cpu, Search, SlidersHorizontal } from 'lucide-vue-n
 
 import ModelSignature from '@/components/models/ModelSignature.vue'
 import { forebrainApi, getErrorMessage, type SessionModelOption, type SessionModelSelection } from '@/lib/api'
-import { EFFORT_LEVELS, effortLevelLabel } from '@/lib/effortLabel'
+import { EFFORT_LEVELS, effortLevelLabel, preselectedEffort } from '@/lib/effortLabel'
 import { MODEL_CAPABILITIES } from '@/lib/modelCaps'
 import { useSurfaceNavigation } from '@/composables/provideSurfaceNavigation'
 import { useI18n } from '@/locales'
@@ -205,7 +205,8 @@ const visibleOptions = computed(() => {
 const previewEffort = computed(() => {
   const option = effortPreview.value
   if (!option) return ''
-  return isCurrent(option) ? props.selection?.effort ?? '' : option.defaultEffort ?? ''
+  const preselect = preselectedEffort(option.defaultEffort, effortsOf(option))
+  return isCurrent(option) ? props.selection?.effort || preselect : preselect
 })
 
 function effortsOf(option: SessionModelOption): string[] {
@@ -218,8 +219,7 @@ const effortPreviewOptions = computed(() => {
   const efforts = effortsOf(option)
   const known = EFFORT_LEVELS.filter((level) => efforts.includes(level))
   const extra = efforts.filter((level) => !(EFFORT_LEVELS as readonly string[]).includes(level))
-  const levels = [...known, ...extra]
-  return previewEffort.value === '' || !(option.defaultEffort ?? '') ? ['', ...levels] : levels
+  return [...known, ...extra]
 })
 
 /**

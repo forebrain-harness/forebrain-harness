@@ -95,23 +95,20 @@ describe('PlanReviewerModelGroup', () => {
     expect(wrapper.find('[data-group="plan-reviewer-model"] h3').text()).toBe('/plan 复核模型')
     expect(wrapper.text()).toContain('使用的模型')
     expect(wrapper.text()).toContain('思考强度')
-    // The stored row is echoed, and its own default level is what the select
-    // shows while no override is stored.
+    // The stored row is echoed, and the level it opens on is written into the
+    // draft — so the bar offers to save a stored empty level.
     expect((wrapper.find('[data-plan-reviewer-effort]').element as HTMLSelectElement).value).toBe('low')
-    // Nothing differs from the stored values: the save bar stays collapsed
-    // (its buttons are always in the DOM — the tray is what opens).
-    expect(wrapper.find('.pr__tray').classes()).not.toContain('pr__tray--open')
+    expect(wrapper.find('.pr__tray').classes()).toContain('pr__tray--open')
   })
 
-  it('choosing a model writes the row id and clears the level', async () => {
+  it('choosing a model writes the row id and preselects its level', async () => {
     const wrapper = await mountGroup()
-    // An override first, so clearing it is what the test can see.
     await wrapper.find('[data-plan-reviewer-effort]').setValue('high')
     expect((wrapper.find('[data-plan-reviewer-effort]').element as HTMLSelectElement).value).toBe('high')
 
-    // The clear x answers "" — the same event as choosing nothing.
+    // The clear x answers "": no model, so no level field either.
     await wrapper.find('[data-goal-evaluator-clear]').trigger('click')
-    expect((wrapper.find('[data-plan-reviewer-effort]').element as HTMLSelectElement).value).toBe('')
+    expect(wrapper.find('[data-plan-reviewer-effort]').exists()).toBe(false)
 
     await wrapper.find('[data-goal-evaluator-model]').trigger('click')
     await wrapper.find('[data-goal-evaluator-option="llm-row-1"]').trigger('click')
@@ -156,11 +153,20 @@ describe('PlanReviewerModelGroup', () => {
   })
 
   it('restores the row\'s own default level with 「恢复为模型默认」', async () => {
+    // Stored as the level the block opens on, so resetting leaves nothing to save.
+    vi.mocked(forebrainApi.settings).mockResolvedValue({
+      values: {
+        'agents.plan_reviewer.model': 'llm-row-1',
+        'agents.plan_reviewer.reasoning_effort': 'low',
+      },
+      secrets: {},
+      meta: { approvalPresetsVisible: true, claudeCodeAvailable: false, builtinHandoffPrompt: 'builtin prompt' },
+    })
     const wrapper = await mountGroup()
     await wrapper.find('[data-plan-reviewer-effort]').setValue('high')
     await wrapper.find('[data-plan-reviewer-reset]').trigger('click')
     expect((wrapper.find('[data-plan-reviewer-effort]').element as HTMLSelectElement).value).toBe('low')
-    // Back at the stored value: nothing left to save.
+    // Back at the stored level: nothing left to save.
     expect(wrapper.find('.pr__tray').classes()).not.toContain('pr__tray--open')
   })
 
@@ -173,26 +179,26 @@ describe('PlanReviewerModelGroup', () => {
   }
 
   // The levels are the chosen row's own answer — the API's list, in the API's
-  // order — and the empty value is the row's default, nothing else (plan 319).
+  // order — and every one of them is a level the form can store (plan 319).
   it('offers the levels the chosen row answers, Off only where it lists it', async () => {
     const wrapper = await mountGroup()
-    // The first row has two levels and no off switch: the follow-row value plus
-    // exactly those two, and no invented "none".
-    expect(effortValues(wrapper)).toEqual(['', 'low', 'high'])
+    // The first row has two levels and no off switch: exactly those two, and no
+    // invented "none".
+    expect(effortValues(wrapper)).toEqual(['low', 'high'])
 
     // The menu opens on mount (the prototype's state), so the row is one click.
     await wrapper.find('[data-goal-evaluator-option="llm-row-off"]').trigger('click')
     // This row does list `none`: it is offered as one of its levels.
-    expect(effortValues(wrapper)).toEqual(['', 'none', 'high', 'xhigh'])
+    expect(effortValues(wrapper)).toEqual(['none', 'high', 'xhigh'])
 
     await wrapper.find('[data-goal-evaluator-model]').trigger('click')
     await wrapper.find('[data-goal-evaluator-option="llm-row-plain"]').trigger('click')
-    // A row with no levels answers an empty list: the follow-row value alone.
-    expect(effortValues(wrapper)).toEqual([''])
+    // A row with no levels answers an empty list: the field is not drawn at all.
+    expect(wrapper.find('[data-plan-reviewer-effort]').exists()).toBe(false)
   })
 
-  // A level is the model row's, so the control waits for one and says which
-  // setting comes first rather than offering levels nothing can back.
+  // A level is the model row's, so the row says which setting comes first
+  // rather than offering levels nothing can back.
   it('waits for a model, and says so', async () => {
     vi.mocked(forebrainApi.settings).mockResolvedValue({
       values: { 'agents.plan_reviewer.model': '', 'agents.plan_reviewer.reasoning_effort': '' },
@@ -200,7 +206,7 @@ describe('PlanReviewerModelGroup', () => {
       meta: { approvalPresetsVisible: true, claudeCodeAvailable: false, builtinHandoffPrompt: 'builtin prompt' },
     })
     const wrapper = await mountGroup()
-    expect((wrapper.find('[data-plan-reviewer-effort]').element as HTMLSelectElement).disabled).toBe(true)
+    expect(wrapper.find('[data-plan-reviewer-effort]').exists()).toBe(false)
     expect(wrapper.find('[data-plan-reviewer-hint]').text()).toBe('先指定模型再选思考强度')
   })
 })

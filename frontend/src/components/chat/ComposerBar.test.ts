@@ -104,18 +104,16 @@ describe('EffortChip', () => {
   const ids = (wrapper: Awaited<ReturnType<typeof openMenu>>) =>
     wrapper.findAll('.forebrain-chip-menu-opt').map((option) => option.attributes('data-testid'))
 
-  // The model page configures a level: the menu is those levels alone, in the
-  // project's own order, with the configured one marked — and no 「默认」 row,
-  // because default-styled placeholders are not offered (plan 300, and the
-  // owner's own rule that the value in force is pre-selected instead).
+  // The menu is the levels the catalog offers, in the project's own order, and
+// nothing more: no 「默认」 row and no mark saying which level the model page
+// configured (owner 2026-12-03).
   it('offers the model’s levels when the model is configured with one', async () => {
     const wrapper = await openMenu({ effort: 'high', efforts: ['high', 'low'], defaultEffort: 'high' })
 
     expect(ids(wrapper)).toEqual(['effort-option-low', 'effort-option-high'])
     expect(wrapper.find('[data-testid="effort-option-default"]').exists()).toBe(false)
-    const tags = wrapper.findAll('[data-testid="effort-setting-tag"]')
-    expect(tags).toHaveLength(1)
-    expect(tags[0].element.closest('[role="option"]')!.getAttribute('data-testid')).toBe('effort-option-high')
+    // A row is the label alone: no wire id beside it and no setting mark.
+    expect(wrapper.findAll('.forebrain-chip-menu-opt code, .forebrain-chip-menu-opt em')).toHaveLength(0)
     expect(wrapper.find('[data-testid="effort-option-high"]').attributes('aria-selected')).toBe('true')
 
     await wrapper.find('[data-testid="effort-option-low"]').trigger('click')
@@ -123,25 +121,43 @@ describe('EffortChip', () => {
     wrapper.unmount()
   })
 
-  // A model that configures no level: 「默认」 is what the provider will apply,
-  // so it is a real row, selected, and nothing claims the model setting.
-  it('offers 「默认」 when the model configures no level', async () => {
+  // A conversation that pins nothing opens on the level it would run on — the
+  // nearest to medium when the model configures none of its own.
+  it('shows the nearest-to-medium level as current when nothing configures one', async () => {
     const wrapper = await openMenu({ effort: '', efforts: ['low', 'high'], defaultEffort: '' })
 
-    expect(ids(wrapper)).toEqual(['effort-option-default', 'effort-option-low', 'effort-option-high'])
-    expect(wrapper.find('[data-testid="effort-option-default"]').attributes('aria-selected')).toBe('true')
-    expect(wrapper.find('[data-testid="effort-setting-tag"]').exists()).toBe(false)
+    expect(ids(wrapper)).toEqual(['effort-option-low', 'effort-option-high'])
+    expect(wrapper.find('[data-testid="effort-option-high"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-testid="effort-chip"]').text()).toContain('高')
     wrapper.unmount()
   })
 
-  // A conversation whose row stores no level keeps reading 「默认」 even after
-  // the model page configured one: the row is what it runs on, and history is
-  // not rewritten (the setting only applies at the moment a model is picked).
-  it('keeps showing a stored empty level as 「默认」', async () => {
+  // The same for a stored empty level once the model page configured one: the
+  // chip reads that level, and nothing marks it as the row's setting.
+  it('shows the row’s default for a stored empty level, unmarked', async () => {
     const wrapper = await openMenu({ effort: '', efforts: ['low', 'high'], defaultEffort: 'high' })
 
-    expect(wrapper.find('[data-testid="effort-option-default"]').attributes('aria-selected')).toBe('true')
-    expect(wrapper.find('[data-testid="effort-option-high"] [data-testid="effort-setting-tag"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="effort-option-high"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-testid="effort-chip"]').text()).toContain('高')
+    expect(wrapper.findAll('.forebrain-chip-menu-tag')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('never lists a default row', async () => {
+    const wrapper = await openMenu({ effort: '', efforts: ['low'], defaultEffort: '' })
+
+    expect(ids(wrapper)).toEqual(['effort-option-low'])
+    expect(wrapper.find('[data-testid="effort-option-default"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  // Picking the level the chip already shows is a real choice: it pins what was
+  // only the level in force.
+  it('picking the preselected level pins it', async () => {
+    const wrapper = await openMenu({ effort: '', efforts: ['low', 'high'], defaultEffort: '' })
+
+    await wrapper.find('[data-testid="effort-option-high"]').trigger('click')
+    expect(wrapper.emitted('select')).toEqual([['high']])
     wrapper.unmount()
   })
 

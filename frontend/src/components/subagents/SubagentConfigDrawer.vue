@@ -66,30 +66,25 @@
       </div>
 
       <div class="sa-grid2">
-        <div class="sa-field">
+        <!-- A level belongs to the model it was chosen for: no model, or a model
+             with no levels, and there is nothing to pick — the field is hidden
+             rather than drawn empty. -->
+        <div v-if="canPickEffort && effortChoices.length" class="sa-field">
           <Label for="subagent-effort" class="sa-label block text-[12px] leading-[normal]">{{ t('subagents.fieldEffort') }}</Label>
-          <!-- An effort belongs to the model it was chosen for: while the model
-               follows the primary agent, so does the effort. An empty tier is
-               the empty string on the wire (the provider applies its own), hence
-               the sentinel. -->
           <Select
-            :model-value="toChoice(form.reasoningEffort)"
-            @update:model-value="(value) => (form.reasoningEffort = fromChoice(value))"
+            :model-value="form.reasoningEffort"
+            @update:model-value="(value) => (form.reasoningEffort = String(value ?? ''))"
           >
             <SelectTrigger
               id="subagent-effort"
               class="forebrain-field !h-[34px] w-full"
-              :disabled="readonly || !canPickEffort"
+              :disabled="readonly"
               :aria-label="t('subagents.fieldEffort')"
-              v-tip:top="effortTip"
               data-testid="subagent-effort"
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem :value="EMPTY_CHOICE">{{
-                canPickEffort ? t('subagents.effortFollowModel') : t('subagents.followPrimary')
-              }}</SelectItem>
               <SelectItem v-for="effort in effortChoices" :key="effort" :value="effort">{{ effortLevelLabel(effort) }}</SelectItem>
             </SelectContent>
           </Select>
@@ -286,7 +281,7 @@ import BadgeComponent from '@/components/common/BadgeComponent.vue'
 import ForebrainDrawer from '@/components/common/ForebrainDrawer.vue'
 import RadioField from '@/components/common/RadioField.vue'
 import ModelSignature from '@/components/models/ModelSignature.vue'
-import { effortLevelLabel } from '@/lib/effortLabel'
+import { effortLevelLabel, preselectedEffort } from '@/lib/effortLabel'
 import { EMPTY_CHOICE, fromChoice, toChoice } from '@/lib/selectValue'
 import {
   forebrainApi,
@@ -444,17 +439,16 @@ const modelChoices = computed<SessionModelOption[]>(() => {
 
 const canPickEffort = computed(() => form.model !== '')
 
+/** The chosen row, so the effort field can follow what it offers. */
 const selectedModel = computed(() => modelChoices.value.find((option) => rowValue(option) === form.model) ?? null)
 
 /** The efforts the chosen model takes; a stored effort the catalog no longer
- * names stays on the list, so it cannot silently turn into the default. */
+ * names stays on the list, so it cannot silently turn into another level. */
 const effortChoices = computed(() => {
   const listed = selectedModel.value?.efforts ?? []
   const current = form.reasoningEffort
   return current !== '' && !listed.includes(current) ? [current, ...listed] : listed
 })
-
-const effortTip = computed(() => (canPickEffort.value || readonly.value ? '' : t('subagents.effortNeedsModel')))
 
 /** 跟随主代理, naming the model the conversation runs on when the agent lists one. */
 const followLabel = computed(() => {
@@ -527,13 +521,32 @@ function toggleTool(name: string) {
     : [...form.allowedTools, name]
 }
 
-/** An effort is a property of the model chosen beside it: switching to another
- * model drops one it does not take, and following the primary agent drops it
- * too. */
+/** An effort is a property of the model chosen beside it: following the primary
+ * agent clears it with the model (the store refuses a level without one), and
+ * a row with levels preselects the one rule every surface shares — which is
+ * what the form then saves (owner 2026-12-03). */
 function onModelChange(choice: unknown) {
   form.model = fromChoice(choice)
-  const efforts = modelChoices.value.find((option) => rowValue(option) === form.model)?.efforts ?? []
-  if (form.reasoningEffort !== '' && !efforts.includes(form.reasoningEffort)) form.reasoningEffort = ''
+  const model = modelChoices.value.find((option) => rowValue(option) === form.model) ?? null
+  const efforts = model?.efforts ?? []
+  if (!model) {
+    form.reasoningEffort = ''
+    return
+  }
+  if (!efforts.includes(form.reasoningEffort)) form.reasoningEffort = preselectedEffort(model.defaultEffort, efforts)
+}
+
+/**
+ * The level a picker opens on, written into the form rather than only shown: a
+ * subagent's level is required, so opening a row that stores none preselects
+ * one and saving it writes it (owner 2026-12-03).
+ */
+function preselectEffort() {
+  if (readonly.value) return
+  const model = selectedModel.value
+  const efforts = model?.efforts ?? []
+  if (!model || !efforts.length) return
+  if (!efforts.includes(form.reasoningEffort)) form.reasoningEffort = preselectedEffort(model.defaultEffort, efforts)
 }
 
 /** 恢复默认: the box shows the harness's own text, and the save says "clear the
@@ -592,11 +605,13 @@ async function load() {
       baseUrl: choice.baseUrl,
       apiPath: choice.apiPath,
       efforts: choice.efforts,
+      defaultEffort: choice.defaultEffort,
       supportsImages: choice.supportsImages,
     }))
     if (loadedRecord) {
       detail.value = loadedRecord
       applyDetail(loadedRecord)
+      preselectEffort()
     }
     loaded.value = true
   } catch (error) {

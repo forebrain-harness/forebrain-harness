@@ -85,7 +85,7 @@
           </span>
           <button
             v-for="opt in effortOptions"
-            :key="`${action.id}-effort-${opt.id || 'default'}`"
+            :key="`${action.id}-effort-${opt.id}`"
             type="button"
             class="xp-model xp-effort"
             :class="opt.id === pickedEffort ? 'is-on' : ''"
@@ -96,19 +96,6 @@
             <span class="eleft">
               <Check v-if="opt.id === pickedEffort" class="echk" aria-hidden="true" />
               <b class="elabel">{{ opt.label }}</b>
-              <code v-if="opt.id && opt.label.toLowerCase() !== opt.id.toLowerCase()" class="ev">{{ opt.id }}</code>
-              <!-- The gear marks the level the model row itself configures —
-                   an icon, not the words, and tight against the name (owner
-                   2026-11-15). Its wording lives in the tooltip. -->
-              <span
-                v-if="opt.fromSetting"
-                class="etag"
-                role="img"
-                :title="t('chat.effortModelSetting')"
-                :aria-label="t('chat.effortModelSetting')"
-              >
-                <Settings class="size-[14px]" aria-hidden="true" />
-              </span>
             </span>
           </button>
         </template>
@@ -287,7 +274,7 @@
  * keep planning's words are required, and Esc on them is the wordless refusal.
  */
 import { computed, nextTick, onMounted, ref, watch, withDefaults } from 'vue'
-import { Check, ChevronLeft, Eye, LoaderCircle, Map, Settings } from 'lucide-vue-next'
+import { Check, ChevronLeft, Eye, LoaderCircle, Map } from 'lucide-vue-next'
 import { Kbd } from '@repo/shadcn-vue/components/ui/kbd'
 import { MessageResponse } from '@repo/elements/message'
 import { forebrainApi, type PlanReviewModelOption } from '@/lib/api'
@@ -798,9 +785,11 @@ function enterTakesTheOpeningChoice() {
 }
 
 /* The level screen (plan 310, prototype .xp-effort): the model card's own
-   visual, with the check, the label, the id written beside it when the two
-   differ, and the setting gear — all on the left, the gear tight against the
-   name (prototype .eleft gap:7px), never pushed to the far edge. */
+   visual, with the check and the label on the left, tight together (prototype
+   .eleft gap:7px), never pushed to the far edge. Nothing writes the level's id
+   beside the label any more: the English label is the wire value itself and the
+   Chinese one is the reader's own word for it (owner 2026-12-02), and no mark
+   says which level the model row configures (owner 2026-12-03). */
 .xp-effort .eleft {
   display: flex;
   align-items: center;
@@ -818,24 +807,6 @@ function enterTakesTheOpeningChoice() {
 .xp-effort .elabel {
   font-weight: 600;
   font-size: 12.5px;
-}
-
-.xp-effort .ev {
-  font-family: var(--forebrain-mono-font);
-  font-size: 11px;
-  color: var(--forebrain-muted-text);
-}
-
-.xp-effort .etag {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  color: var(--forebrain-brand-1);
-}
-
-.xp-effort .etag svg {
-  width: 14px;
-  height: 14px;
 }
 
 .xp-back {
