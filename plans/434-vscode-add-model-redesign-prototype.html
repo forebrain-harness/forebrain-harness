@@ -297,10 +297,6 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
                 <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.3-4 6.5-4 6.5 4 6.5 4-2.3 4-6.5 4S1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/></svg>
               </button>
             </div>
-            <div class="test-row" id="test-row" hidden>
-              <button class="btn secondary" id="test-connection" type="button">测试连接</button>
-              <p class="test-result" id="test-result" role="status" hidden></p>
-            </div>
           </div>
           <div class="field model-field">
             <label class="field-label" for="model-name">模型名称</label>
@@ -312,6 +308,10 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
               <div class="popover model-popover" id="model-popover" hidden><ul class="provider-list" id="model-options" role="listbox" aria-label="模型名称"></ul></div>
             </div>
             <p class="field-error" id="model-error" role="alert" hidden>请填写模型名称。</p>
+            <div class="test-row" id="test-row" hidden>
+              <button class="btn secondary" id="test-connection" type="button">测试连接</button>
+              <p class="test-result" id="test-result" role="status" hidden></p>
+            </div>
           </div>
           <div class="field" id="catalog-field" hidden>
             <label class="field-label" for="catalog-provider">数据服务商（可选）</label>
@@ -392,7 +392,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     <ul>
       <li>能力字段与连接字段同列，没有需要展开的分组；原型稿里没有的思考模式、允许关闭思考、支持的思考强度、上下文窗口、最大输出与数据服务商按同一套字段样式补在这里。</li>
       <li>默认思考强度是必填：没有「默认」这一项，选项就是该模型真有的档位，顺序与实现一致（关闭思考在最前）。它的箭头与接口协议是同一个自绘图标，浏览器不再画自己的箭头。</li>
-      <li>测试连接按钮默认隐藏，只有服务商已选、模型名非空、接口地址是 http(s)、自定义已选协议、请求参数是 JSON 对象时才出现，位置在 API Key 下方。</li>
+      <li>测试连接按钮默认隐藏，只有服务商已选、模型名非空、接口地址是 http(s)、自定义已选协议、请求参数是 JSON 对象时才出现；它属于模型名称，不在 API Key 的旁边或下方。</li>
       <li>模型名称默认是输入框；只有真的拉到候选才出现箭头，箭头只打开已拉到的演示列表。</li>
       <li>Key 输入 200ms 防抖、失焦立即；先填 Key 再选服务商也会立即加载。</li>
       <li>候选不按输入值过滤；自定义服务商、拉取失败或候选为空时保持输入框，不显示错误。</li>

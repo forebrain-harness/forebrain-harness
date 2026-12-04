@@ -674,25 +674,29 @@ function hexToRgb(hex) {
         await page.waitForFunction(() => document.querySelector('[data-testid="models-save"]').disabled === false);
         const filled = await page.evaluate(() => {
           const effort = document.querySelector('select[data-field="defaultEffort"]');
-          const key = document.querySelector('[data-testid="models-api-key"]').getBoundingClientRect();
+          const name = document.querySelector('[data-testid="models-model-name"]').getBoundingClientRect();
           const test = document.querySelector('[data-testid="models-test"]').getBoundingClientRect();
           const firstCapsRow = document.querySelector('.caps .mf-field');
           return {
             effortOptions: [...effort.options].map((option) => option.value),
             effortAppearance: getComputedStyle(effort).appearance,
             effortChevron: effort.parentElement.querySelector('svg') !== null,
-            testBelowKey: test.top >= key.bottom,
+            // The button belongs to the model name, not to the key (owner
+            // 2026-12-05): neither beside nor under the API Key field.
+            testInModelField: document.querySelector('[data-testid="models-test"]').closest('.mf-field--model') !== null,
+            testBelowName: test.top >= name.bottom,
             checkboxRows: document.querySelectorAll('.caps .mf-field input[type="checkbox"]').length,
             params: document.querySelector('[data-testid="models-params"]')?.tagName,
             firstCapsBorder: getComputedStyle(firstCapsRow).borderTopWidth,
           };
         });
-        check(`form page at ${width}px ${theme}: the filled form offers the level, the test and every capability row`, () => {
+        check(`form page at ${width}px ${theme}: the filled form offers the level, the test under the model name and every capability row`, () => {
           assert.deepEqual(filled.effortOptions, ['low', 'medium', 'high']);
           assert.ok(!filled.effortOptions.includes(''), 'the level is required: there is no empty option');
           assert.equal(filled.effortAppearance, 'none');
           assert.equal(filled.effortChevron, true, '默认思考强度 carries the page’s own chevron');
-          assert.equal(filled.testBelowKey, true, 'the test connection sits under the key field');
+          assert.equal(filled.testInModelField, true, 'the test connection lives in the model name’s field');
+          assert.equal(filled.testBelowName, true, 'the test connection sits under the model name input');
           assert.ok(filled.checkboxRows >= 4, `the checkbox rows are in the DOM (${filled.checkboxRows})`);
           assert.equal(filled.params, 'TEXTAREA');
           // Sibling selectors match the DOM tree, so the first row under `.caps`

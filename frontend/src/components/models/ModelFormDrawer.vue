@@ -171,9 +171,28 @@
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.3-4 6.5-4 6.5 4 6.5 4-2.3 4-6.5 4S1.5 8 1.5 8Z" /><circle cx="8" cy="8" r="2" /></svg>
           </button>
         </div>
-        <!-- The test is offered only once the gateway would accept it (owner
-             2026-12-04): the button used to sit beside the key and answer with
-             a backend refusal whenever the model name was still empty. -->
+      </div>
+
+      <div class="mf-field mf-field--model">
+        <label class="mf-label" for="mf-model-name">{{ t('models.modelName') }}</label>
+        <ModelNameInput
+          page
+          id="mf-model-name"
+          v-model="draft.model"
+          :options="providerModels"
+          :selectable="modelSelectable"
+          :loading="providerModelsLoading"
+          :placeholder="providerModels.length ? t('models.pageModelNameExample', { id: providerModels[0] }) : t('models.pageModelNamePlaceholder')"
+          :invalid="Boolean(pageErrors.model)"
+          :described-by="pageErrors.model ? 'mf-model-error' : undefined"
+          @update:model-value="onPageModelName"
+        />
+        <p v-if="pageErrors.model" id="mf-model-error" class="mf-error" role="alert">{{ pageErrors.model }}</p>
+        <!-- The test connection belongs to the model name, not to the key
+             (owner 2026-12-05): it is neither beside nor under the API Key
+             field, it sits under this one, because the model name is what the
+             test needs and what used to make the button answer with a refusal.
+             It is still offered only once the gateway would accept it. -->
         <div v-if="canTest" class="mf-test-row">
           <button
             type="button"
@@ -193,23 +212,6 @@
             data-testid="models-test-result"
           >{{ pageTestText }}</p>
         </div>
-      </div>
-
-      <div class="mf-field mf-field--model">
-        <label class="mf-label" for="mf-model-name">{{ t('models.modelName') }}</label>
-        <ModelNameInput
-          page
-          id="mf-model-name"
-          v-model="draft.model"
-          :options="providerModels"
-          :selectable="modelSelectable"
-          :loading="providerModelsLoading"
-          :placeholder="providerModels.length ? t('models.pageModelNameExample', { id: providerModels[0] }) : t('models.pageModelNamePlaceholder')"
-          :invalid="Boolean(pageErrors.model)"
-          :described-by="pageErrors.model ? 'mf-model-error' : undefined"
-          @update:model-value="onPageModelName"
-        />
-        <p v-if="pageErrors.model" id="mf-model-error" class="mf-error" role="alert">{{ pageErrors.model }}</p>
       </div>
 
       <!-- Which provider's official data describes this model (owner

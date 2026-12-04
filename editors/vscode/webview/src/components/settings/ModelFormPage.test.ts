@@ -296,6 +296,11 @@ describe('the model form drawn as a settings page', () => {
     await wrapper.get('[data-testid="models-model-name"]').setValue('deepseek-v4-pro')
     await flushPromises()
     expect(wrapper.find('[data-testid="models-test"]').exists()).toBe(true)
+    // The button belongs to the model name, not to the key (owner 2026-12-05):
+    // it must not sit beside or under the API Key field.
+    expect(wrapper.get('[data-testid="models-test"]').element.closest('.mf-field--model')).not.toBeNull()
+    const keyField = wrapper.get('[data-testid="models-api-key"]').element.closest('.mf-field')
+    expect(keyField?.querySelector('[data-testid="models-test"]')).toBeNull()
 
     await wrapper.get('[data-testid="models-model-name"]').setValue('')
     await flushPromises()
