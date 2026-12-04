@@ -4,9 +4,21 @@
     :open="isPage ? undefined : open"
     :title="shellTitle"
     :on-open-tab="onOpenTab"
-    @close="emit('close')"
+    :inert="isPage && discardOpen ? true : undefined"
+    @close="requestClose"
   >
-    <div :class="{ 'mf-page': isPage }">
+    <!-- The page's fields live in a real `<form>`, so Enter in a text field
+         saves the way the prototype's does; the drawer is a plain block and
+         carries none of these attributes. -->
+    <component
+      :is="isPage ? 'form' : 'div'"
+      ref="pageRef"
+      :class="{ 'mf-page': isPage }"
+      :novalidate="isPage ? '' : undefined"
+      @submit.prevent="save"
+      @input="onPageInput"
+      @change="onPageChange"
+    >
     <!-- A row a subscription wrote is not editable as a form: its endpoint,
          path and key come from the sign-in. The form says where they came
          from, how that sign-in stands, and the one thing that can be changed —
@@ -73,6 +85,173 @@
           {{ t('models.openSubscribe') }}
         </button>
       </div>
+    </template>
+
+    <!-- The panel's settings page (plan 438): the same fields, drawn as the
+         editor's own settings page — 1:1 with
+         plans/434-vscode-add-model-redesign-prototype.html. Every class is
+         `mf-*` and the whole look lives in `modelFormPage.css`; the web drawer
+         below is untouched. -->
+    <template v-else-if="isPage">
+      <div class="mf-field">
+        <label class="mf-label" id="mf-provider-label">{{ t('models.provider') }}</label>
+        <ProviderCombobox
+          page
+          v-model="draft.provider"
+          :providers="providers"
+          :custom-id="customId"
+          :open="providerOpen"
+          :invalid="Boolean(pageErrors.provider)"
+          :described-by="pageErrors.provider ? 'mf-provider-error' : undefined"
+          @update:open="providerOpen = $event"
+          @update:model-value="onPageProvider"
+        />
+        <p v-if="pageErrors.provider" id="mf-provider-error" class="mf-error" role="alert">{{ pageErrors.provider }}</p>
+      </div>
+
+      <div class="mf-connection">
+        <div class="mf-field">
+          <label class="mf-label" for="mf-base-url">{{ t('models.baseUrl') }}</label>
+          <EndpointInput
+            page
+            id="mf-base-url"
+            v-model="draft.baseUrl"
+            :endpoints="endpoints"
+            :placeholder="'https://api.example.com/v1'"
+            :invalid="Boolean(pageErrors.baseUrl)"
+            :described-by="pageErrors.baseUrl ? 'mf-base-url-error' : undefined"
+            @update:model-value="onPageBaseUrl"
+            @pick="pickEndpoint"
+          />
+          <p v-if="pageErrors.baseUrl" id="mf-base-url-error" class="mf-error" role="alert">{{ pageErrors.baseUrl }}</p>
+        </div>
+
+        <div class="mf-field">
+          <label class="mf-label" for="mf-protocol">{{ t('models.protocol') }}</label>
+          <ProtocolPicker
+            page
+            id="mf-protocol"
+            v-model="draft.apiPath"
+            :verbatim="draft.verbatim"
+            :allow-verbatim="isCustom"
+            :stored-path="storedPath"
+            :protocols="protocols"
+            :disabled="protocolLocked"
+            :invalid="Boolean(pageErrors.protocol)"
+            :described-by="pageErrors.protocol ? 'mf-protocol-error' : undefined"
+            @update:verbatim="draft.verbatim = $event"
+          />
+          <p v-if="pageErrors.protocol" id="mf-protocol-error" class="mf-error" role="alert">{{ pageErrors.protocol }}</p>
+        </div>
+      </div>
+
+      <div class="mf-field">
+        <label class="mf-label" for="mf-api-key">{{ t('models.apiKey') }}</label>
+        <div class="mf-secret">
+          <input
+            id="mf-api-key"
+            v-model="draft.apiKey"
+            :type="reveal ? 'text' : 'password'"
+            class="mf-control mf-mono"
+            autocomplete="off"
+            spellcheck="false"
+            :placeholder="t('models.pageApiKeyPlaceholder')"
+            data-testid="models-api-key"
+            @input="onAPIKeyInput"
+            @blur="onAPIKeyBlur"
+          />
+          <button
+            type="button"
+            class="mf-eye"
+            :aria-pressed="reveal"
+            :aria-label="reveal ? t('models.pageKeyHide') : t('models.pageKeyShow')"
+            :title="reveal ? t('models.pageKeyHide') : t('models.pageKeyShow')"
+            @click="reveal = !reveal"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.3-4 6.5-4 6.5 4 6.5 4-2.3 4-6.5 4S1.5 8 1.5 8Z" /><circle cx="8" cy="8" r="2" /></svg>
+          </button>
+        </div>
+        <!-- The test is offered only once the gateway would accept it (owner
+             2026-12-04): the button used to sit beside the key and answer with
+             a backend refusal whenever the model name was still empty. -->
+        <div v-if="canTest" class="mf-test-row">
+          <button
+            type="button"
+            class="mfp-btn mfp-btn--secondary"
+            :disabled="testing"
+            data-testid="models-test"
+            @click="test"
+          >
+            <span v-if="testing" class="mf-spin" aria-hidden="true" />
+            {{ testing ? t('models.pageTesting') : t('models.test') }}
+          </button>
+          <p
+            v-if="testState"
+            class="mf-test-result"
+            :class="testState === 'ok' ? 'mf-test-result--ok' : 'mf-test-result--error'"
+            role="status"
+            data-testid="models-test-result"
+          >{{ pageTestText }}</p>
+        </div>
+      </div>
+
+      <div class="mf-field mf-field--model">
+        <label class="mf-label" for="mf-model-name">{{ t('models.modelName') }}</label>
+        <ModelNameInput
+          page
+          id="mf-model-name"
+          v-model="draft.model"
+          :options="providerModels"
+          :selectable="modelSelectable"
+          :loading="providerModelsLoading"
+          :placeholder="providerModels.length ? t('models.pageModelNameExample', { id: providerModels[0] }) : t('models.pageModelNamePlaceholder')"
+          :invalid="Boolean(pageErrors.model)"
+          :described-by="pageErrors.model ? 'mf-model-error' : undefined"
+          @update:model-value="onPageModelName"
+        />
+        <p v-if="pageErrors.model" id="mf-model-error" class="mf-error" role="alert">{{ pageErrors.model }}</p>
+      </div>
+
+      <!-- Which provider's official data describes this model (owner
+           2026-11-16): optional, never sent with a request, and it only decides
+           which catalog entry the window, output limit and levels come from. -->
+      <div v-if="isCustom" class="mf-field">
+        <label class="mf-label" for="mf-catalog-provider">{{ t('models.catalogProvider') }}</label>
+        <input
+          id="mf-catalog-provider"
+          v-model="draft.catalogProvider"
+          class="mf-control mf-mono"
+          autocomplete="off"
+          spellcheck="false"
+          data-testid="models-catalog-provider"
+        />
+        <p v-if="catalogMatched" class="mf-note mf-note--ok" data-testid="models-catalog-matched">{{ catalogMatched }}</p>
+        <p v-else-if="catalogChecked" class="mf-note" data-testid="models-catalog-missing">{{ t('models.catalogNoMatch') }}</p>
+      </div>
+
+      <ModelCapsFields
+        page
+        :draft="draft.caps"
+        :catalog="catalogCaps"
+        :draft-efforts="draft.efforts"
+        :source-efforts="sourceEfforts"
+        :efforts-known="effortsKnown"
+        :options="effortOptions"
+        :efforts-loading="effortsLoading"
+        :params="draft.params"
+        :subagent-allowed="draft.subagentAllowed"
+        :params-error="pageErrors.params"
+        @update:draft="setCaps"
+        @update:draft-efforts="draft.efforts = $event"
+        @update:default-effort="setDefaultEffort"
+        @update:params="draft.params = $event"
+        @update:subagent-allowed="draft.subagentAllowed = $event"
+      />
+
+      <!-- A `<form>` with no submit button never submits on Enter, and the
+           foot's Save is outside the form: this is the one the text fields
+           reach, and no pointer can. -->
+      <button type="submit" class="mf-submit-proxy" tabindex="-1" aria-hidden="true" />
     </template>
 
     <template v-else>
@@ -210,7 +389,7 @@
       />
     </template>
 
-    </div>
+    </component>
 
     <!-- A refusal belongs to the surface that raised it: the page banner sits
          under the drawer's scrim. -->
@@ -242,20 +421,60 @@
     </div>
 
     <template #footer>
-      <Button type="button" variant="ghost" class="forebrain-btn forebrain-btn--ghost h-auto text-xs" data-testid="models-cancel" @click="emit('close')">
-        {{ t('common.cancel') }}
-      </Button>
-      <Button
-        type="button"
-        class="forebrain-btn forebrain-btn-primary h-auto text-xs"
-        :disabled="saving || saveBlocked"
-        data-testid="models-save"
-        @click="save"
-      >
-        {{ saving ? t('common.loading') : t('common.save') }}
-      </Button>
+      <template v-if="isPage">
+        <button type="button" class="mfp-btn mfp-btn--secondary" data-testid="models-cancel" @click="requestClose">
+          {{ t('common.cancel') }}
+        </button>
+        <button
+          type="button"
+          class="mfp-btn mfp-btn--primary"
+          :disabled="pageSaveDisabled"
+          data-testid="models-save"
+          @click="save"
+        >
+          {{ saving ? t('models.pageSaving') : t('common.save') }}
+        </button>
+      </template>
+      <template v-else>
+        <Button type="button" variant="ghost" class="forebrain-btn forebrain-btn--ghost h-auto text-xs" data-testid="models-cancel" @click="emit('close')">
+          {{ t('common.cancel') }}
+        </Button>
+        <Button
+          type="button"
+          class="forebrain-btn forebrain-btn-primary h-auto text-xs"
+          :disabled="saving || saveBlocked"
+          data-testid="models-save"
+          @click="save"
+        >
+          {{ saving ? t('common.loading') : t('common.save') }}
+        </Button>
+      </template>
     </template>
   </component>
+
+  <!-- Leaving a page with unsaved changes asks first: the prototype's own
+       340px dialog, drawn outside the page so the body and the foot can go
+       inert behind it. -->
+  <div v-if="discardOpen" class="mf-dialog-backdrop" @keydown="onDialogKeydown">
+    <div
+      class="mf-dialog"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="mf-discard-title"
+      aria-describedby="mf-discard-message"
+    >
+      <h2 id="mf-discard-title">{{ t('models.pageDiscardTitle') }}</h2>
+      <p id="mf-discard-message">{{ t('models.pageDiscardMessage') }}</p>
+      <div class="mf-dialog-actions">
+        <button ref="keepRef" type="button" class="mfp-btn mfp-btn--secondary" @click="closeDiscard">
+          {{ t('models.pageKeepEditing') }}
+        </button>
+        <button type="button" class="mfp-btn mfp-btn--primary" @click="discardChanges">
+          {{ t('models.pageDiscard') }}
+        </button>
+      </div>
+    </div>
+  </div>
 
   <!-- The sign-out asks first: removing a login is irreversible, the row stays
        but cannot call until the person signs in again, and a credential file
@@ -325,6 +544,7 @@ import {
 } from '@/lib/subscriptionState'
 import { formatTokenCount } from '@/lib/forebrainGatewayRuntime'
 import { EFFORT_LEVELS, preselectedEffort } from '@/lib/effortLabel'
+import './modelFormPage.css'
 
 const props = withDefaults(
   defineProps<{
@@ -620,6 +840,191 @@ const saveBlocked = computed(() => {
   return !catalogSettled.value
 })
 
+/* ------------------------------------------------------------ the page's own
+   state (plan 438). Nothing below this line runs for `variant="drawer"`: every
+   handler is gated on `isPage`, and the drawer draws none of these classes. */
+
+/** The form element the page's fields live in — the first invalid control is
+ *  looked up inside it, so a second mounted form cannot steal the focus. */
+const pageRef = ref<HTMLElement | null>(null)
+/** Something the person typed or picked that has not been saved. */
+const pageDirty = ref(false)
+/** One message per field the gateway would refuse; cleared as each is fixed. */
+const pageErrors = reactive({ provider: '', model: '', baseUrl: '', protocol: '', params: '' })
+/** 「放弃未保存的更改？」 is open. */
+const discardOpen = ref(false)
+const keepRef = ref<HTMLButtonElement | null>(null)
+/** Where the keyboard was when the dialog opened, so it can go back. */
+let discardReturn: HTMLElement | null = null
+/** An Anthropic-compatible line chose the protocol, so the field is greyed out
+ *  until the address is typed by hand (the prototype's own rule). */
+const protocolLocked = ref(false)
+
+/** `llmBaseURLLooksHTTP`, mirrored: a scheme the client can call and a host. */
+function isHTTPBaseURL(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && Boolean(url.host)
+  } catch {
+    return false
+  }
+}
+
+/** `ParseLLMRequestParamsJSON`, mirrored: an object, or `null`, which the
+ *  backend accepts and returns nil for. The page must not be stricter. */
+function isJSONObject(raw: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed === null) return true
+    return typeof parsed === 'object' && !Array.isArray(parsed)
+  } catch {
+    return false
+  }
+}
+
+/** Everything `handleLLMModelTest` / `llmModelFromWrite` / `ProbeLLMModel`
+ *  refuse outright, judged once and used in both places that need it: the test
+ *  button's visibility and the page's own validation. */
+function pageProblems(): { provider: boolean; model: boolean; baseUrl: '' | 'empty' | 'invalid'; protocol: boolean; params: boolean } {
+  const base = draft.baseUrl.trim()
+  return {
+    provider: !draft.provider,
+    model: !draft.model.trim(),
+    baseUrl: !base ? 'empty' : isHTTPBaseURL(base) ? '' : 'invalid',
+    protocol: isCustom.value && !draft.verbatim && !draft.apiPath.trim(),
+    params: Boolean(draft.params.trim()) && !isJSONObject(draft.params.trim()),
+  }
+}
+
+function pageHasProblem(problems: ReturnType<typeof pageProblems>): boolean {
+  return problems.provider || problems.model || problems.baseUrl !== '' || problems.protocol || problems.params
+}
+
+/** The test connection is offered only once the request would be accepted. A
+ *  subscription row has no test at all: its identity comes from the sign-in. */
+const canTest = computed(() => !sourceRow.value && !pageHasProblem(pageProblems()))
+
+/** The catalog lookup is in flight for a name that is already typed (plan
+ *  437's required level). An empty form is not this: the prototype's Save is
+ *  clickable there and answers with inline messages instead. */
+const catalogPending = computed(
+  () => !sourceRow.value && Boolean(draft.provider) && Boolean(draft.model.trim()) && !catalogSettled.value,
+)
+
+const pageSaveDisabled = computed(() => saving.value || catalogPending.value)
+
+/** What the test row says: the outcome, and the reason the gateway gave. */
+const pageTestText = computed(() => {
+  if (testState.value === 'ok') return t('models.pageTestOk')
+  const reason = testState.value
+  return reason ? `${t('models.pageTestFailed')}（${reason}）` : t('models.pageTestFailed')
+})
+
+function markDirty(): void {
+  if (isPage.value) pageDirty.value = true
+}
+
+/** Writes the messages, then finds the first control the messages belong to.
+ *  The lookup waits a tick: `:invalid` only becomes `aria-invalid` once Vue
+ *  has rendered it, and a synchronous query would always find nothing. */
+async function pageValidate(): Promise<boolean> {
+  const problems = pageProblems()
+  pageErrors.provider = problems.provider ? t('models.pageProviderRequired') : ''
+  pageErrors.model = problems.model ? t('models.pageModelRequired') : ''
+  pageErrors.baseUrl =
+    problems.baseUrl === 'empty'
+      ? t('models.pageBaseUrlRequired')
+      : problems.baseUrl === 'invalid'
+        ? t('models.pageBaseUrlInvalid')
+        : ''
+  pageErrors.protocol = problems.protocol ? t('models.pageProtocolRequired') : ''
+  pageErrors.params = problems.params ? t('models.pageParamsInvalid') : ''
+  if (!pageHasProblem(problems)) return true
+  await nextTick()
+  const first = pageRef.value?.querySelector<HTMLElement>('[aria-invalid="true"]')
+  first?.focus()
+  first?.scrollIntoView({ block: 'nearest' })
+  return false
+}
+
+/** Leaving with unsaved changes asks first; anything else just leaves. */
+function requestClose(): void {
+  if (isPage.value && pageDirty.value) {
+    discardReturn = document.activeElement as HTMLElement | null
+    discardOpen.value = true
+    void nextTick(() => keepRef.value?.focus())
+    return
+  }
+  emit('close')
+}
+
+function closeDiscard(): void {
+  discardOpen.value = false
+  discardReturn?.focus()
+  discardReturn = null
+}
+
+function discardChanges(): void {
+  discardOpen.value = false
+  discardReturn = null
+  emit('close')
+}
+
+/** The dialog keeps the keyboard: Escape goes back to editing, Tab moves
+ *  between its two buttons and nowhere else. */
+function onDialogKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeDiscard()
+    return
+  }
+  if (event.key !== 'Tab') return
+  event.preventDefault()
+  const buttons = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('.mf-dialog button')]
+  const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
+  buttons[(current + 1) % buttons.length]?.focus()
+}
+
+/** The provider search box is a control, but not a field the form stores:
+ *  typing in it must not make the page dirty. */
+function isSearchBox(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && Boolean(target.closest('.mf-search'))
+}
+
+function onPageInput(event: Event): void {
+  if (!isPage.value || isSearchBox(event.target)) return
+  markDirty()
+  const field = (event.target as HTMLElement).getAttribute('data-testid')
+  if (field === 'models-base-url') pageErrors.baseUrl = ''
+  else if (field === 'models-model-name') pageErrors.model = ''
+  else if (field === 'models-params') pageErrors.params = ''
+}
+
+function onPageChange(event: Event): void {
+  if (!isPage.value || isSearchBox(event.target)) return
+  markDirty()
+  if ((event.target as HTMLElement).getAttribute('data-testid') === 'models-protocol-select') {
+    pageErrors.protocol = ''
+  }
+}
+
+function onPageProvider(): void {
+  pageErrors.provider = ''
+  markDirty()
+}
+
+function onPageBaseUrl(): void {
+  pageErrors.baseUrl = ''
+  // A hand-typed address releases the protocol the line had chosen.
+  protocolLocked.value = false
+  markDirty()
+}
+
+function onPageModelName(): void {
+  pageErrors.model = ''
+  markDirty()
+}
+
 // The sign-in's own words and colour come from the one shared judgement
 // (plan 422), so this card, the table and the plugin's page cannot drift.
 const stateVariant = computed(() => subscriptionStateVariant(sourceRow.value?.sourceState ?? ''))
@@ -683,6 +1088,12 @@ function pickEndpoint(endpoint: LlmProviderEndpoint): void {
   draft.verbatim = false
   const index = endpoints.value.findIndex((item) => item.baseUrl === endpoint.baseUrl)
   draft.endpointIndex = Math.max(0, index)
+  // An Anthropic-compatible line speaks one protocol, so the page greys the
+  // field out instead of offering the choice twice. This runs after
+  // `onPageBaseUrl` (the component emits the value before the pick), so
+  // picking such a line ends locked.
+  protocolLocked.value = endpoint.apiPath === '/v1/messages'
+  markDirty()
 }
 
 /**
@@ -706,6 +1117,9 @@ function resetForProvider(): void {
   // Only a custom row names the provider its data lives under (owner
   // 2026-11-16): another provider's row is described by its own pair.
   if (!isCustom.value) draft.catalogProvider = ''
+  // A provider whose first line is Anthropic-compatible opens with that
+  // protocol already chosen; one with no lines opens unlocked.
+  protocolLocked.value = first?.apiPath === '/v1/messages'
 }
 
 watch(
@@ -717,6 +1131,14 @@ watch(
     // row's address and disable Save.
     if (restoringDraft) return
     resetForProvider()
+    // The provider's first line just wrote the address and the protocol, so a
+    // message about either is no longer true. Only messages that stopped being
+    // true are cleared here; a service with no lines leaves both standing.
+    if (isPage.value) {
+      const problems = pageProblems()
+      if (!problems.baseUrl) pageErrors.baseUrl = ''
+      if (!problems.protocol) pageErrors.protocol = ''
+    }
     void loadCaps()
   },
 )
@@ -780,6 +1202,13 @@ watch(
     duplicateId.value = ''
     reveal.value = false
     providerOpen.value = false
+    // A row that is opened, or another row, starts clean: nothing typed yet,
+    // nothing to confirm, and no protocol locked by a line nobody picked.
+    pageDirty.value = false
+    discardOpen.value = false
+    discardReturn = null
+    protocolLocked.value = false
+    Object.assign(pageErrors, { provider: '', model: '', baseUrl: '', protocol: '', params: '' })
     const row = props.row
     if (props.mode === 'edit' && row) {
       originalKey.value = row.apiKey ?? ''
@@ -938,7 +1367,16 @@ function capsBody(): LlmModelCaps {
 }
 
 async function save(): Promise<void> {
-  if (saving.value || saveBlocked.value) return
+  if (saving.value) return
+  // The page answers a bad form with its own inline messages, and holds Save
+  // while the catalog lookup that decides the level is still in flight. The
+  // drawer keeps its own rule; a subscription row only changes capabilities,
+  // so neither applies to it.
+  if (isPage.value && !sourceRow.value) {
+    if (!(await pageValidate()) || catalogPending.value) return
+  } else if (saveBlocked.value) {
+    return
+  }
   saving.value = true
   saveError.value = ''
   duplicateId.value = ''
@@ -1025,29 +1463,10 @@ async function refreshKey(): Promise<void> {
 </script>
 
 <style scoped>
-/* The panel draws this form as a settings page (plan 422): the fields read as
-   one column of labelled controls, like the editor's own settings, while the
-   controls stay the web's widgets — one implementation, two frames. */
-.mf-page {
-  display: flex;
-  flex-direction: column;
-}
-.mf-page .models-field {
-  gap: 3px;
-  padding: 9px 12px 11px;
-  border-bottom: 1px solid var(--vscode-panel-border, #2a2a2a);
-}
-.mf-page .models-field__label,
-.mf-page .models-switch-row__label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--vscode-foreground, #cccccc);
-}
-.mf-page .models-field__hint,
-.mf-page .models-field__ok,
-.mf-page .models-field__bad {
-  font-size: 11.5px;
-}
+/* The panel draws this form as a settings page (plan 422, redrawn by plan
+   438): its fields are `mf-*` and their whole look lives in
+   `modelFormPage.css`. What is left here is the subscription card, which the
+   page still shows with the web's own styles. */
 .mf-page .src {
   padding: 9px 12px 11px;
   border-bottom: 1px solid var(--vscode-panel-border, #2a2a2a);

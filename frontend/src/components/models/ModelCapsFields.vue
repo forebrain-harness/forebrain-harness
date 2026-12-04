@@ -1,5 +1,152 @@
 <template>
-  <div class="caps">
+  <!-- The panel's settings page (plan 438) draws these as the prototype's own
+       rows: a label over its control, native checkboxes, and a plain textarea
+       for the request parameters. The web drawer keeps the rows below. -->
+  <div v-if="page" class="caps">
+    <div class="mf-field">
+      <span class="mf-label">{{ t('models.capsInputs') }}</span>
+      <div class="mf-caps">
+        <label v-for="box in inputBoxes" :key="box.key" class="mf-check">
+          <input
+            type="checkbox"
+            :checked="Boolean(draft[box.key])"
+            :data-cap="box.key"
+            @change="setFlag(box.key, ($event.target as HTMLInputElement).checked)"
+          />
+          <span>{{ t(box.label) }}</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="mf-field">
+      <label class="mf-check">
+        <input
+          type="checkbox"
+          :checked="subagentAllowed"
+          data-testid="models-subagent-allowed"
+          @change="emit('update:subagentAllowed', ($event.target as HTMLInputElement).checked)"
+        />
+        <span>{{ t('models.subagentAllowed') }}</span>
+      </label>
+    </div>
+
+    <div class="mf-field">
+      <label class="mf-check">
+        <input
+          type="checkbox"
+          :checked="draft.reasoning !== false"
+          data-switch="reasoning"
+          @change="setFlag('reasoning', ($event.target as HTMLInputElement).checked)"
+        />
+        <span>{{ t('models.capsReasoning') }}</span>
+      </label>
+    </div>
+
+    <div class="mf-field">
+      <label class="mf-check">
+        <input
+          type="checkbox"
+          :checked="draft.reasoningOff === true"
+          data-switch="reasoningOff"
+          @change="setFlag('reasoningOff', ($event.target as HTMLInputElement).checked)"
+        />
+        <span>{{ t('models.capsReasoningOff') }}</span>
+      </label>
+    </div>
+
+    <!-- A source that listed the levels answered the question: the levels are
+         the dropdown's own options, so they are not offered again as boxes. -->
+    <div v-if="!effortsKnown" class="mf-field">
+      <span class="mf-label">{{ t('models.capsEfforts') }}</span>
+      <div class="mf-caps">
+        <label v-for="level in pickableLevels" :key="level" class="mf-check">
+          <input
+            type="checkbox"
+            :checked="draftEfforts.includes(level)"
+            :data-effort="level"
+            @change="toggleEffort(level, ($event.target as HTMLInputElement).checked)"
+          />
+          <span>{{ effortLevelLabel(level) }}</span>
+        </label>
+      </div>
+    </div>
+
+    <!-- The level is a required field where the model has levels (owner
+         2026-12-03): the dropdown is the only control and it always holds a
+         value, so there is no 「默认」 entry to go back to. Its arrow is the
+         page's own chevron inside the control, never the browser's. -->
+    <div v-if="options.length" class="mf-field">
+      <label class="mf-label" :for="effortId">{{ t('models.pageDefaultEffort') }}</label>
+      <div class="mf-select">
+        <select
+          :id="effortId"
+          class="mf-control"
+          :value="defaultEffort"
+          data-field="defaultEffort"
+          @change="emit('update:defaultEffort', ($event.target as HTMLSelectElement).value)"
+        >
+          <option v-for="level in options" :key="level" :value="level">{{ effortLevelLabel(level) }}</option>
+        </select>
+        <svg class="mf-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+      </div>
+    </div>
+    <div v-else-if="effortsLoading" class="mf-field">
+      <span class="mf-label">{{ t('models.pageDefaultEffort') }}</span>
+      <span class="mf-note">{{ t('models.capsEffortLoading') }}</span>
+    </div>
+
+    <div class="mf-field">
+      <label class="mf-label" :for="contextId">{{ t('models.capsContext') }}</label>
+      <div class="mf-num">
+        <input
+          :id="contextId"
+          type="text"
+          inputmode="numeric"
+          class="mf-control"
+          :value="draft.contextWindow ?? ''"
+          :placeholder="placeholder(catalog.contextWindow)"
+          data-field="contextWindow"
+          @input="setNumber('contextWindow', ($event.target as HTMLInputElement).value)"
+        />
+        <span class="mf-unit">{{ t('models.capsTokens') }}</span>
+      </div>
+    </div>
+
+    <div class="mf-field">
+      <label class="mf-label" :for="maxOutputId">{{ t('models.capsMaxOutput') }}</label>
+      <div class="mf-num">
+        <input
+          :id="maxOutputId"
+          type="text"
+          inputmode="numeric"
+          class="mf-control"
+          :value="draft.maxOutput ?? ''"
+          :placeholder="placeholder(catalog.maxOutput)"
+          data-field="maxOutput"
+          @input="setNumber('maxOutput', ($event.target as HTMLInputElement).value)"
+        />
+        <span class="mf-unit">{{ t('models.capsTokens') }}</span>
+      </div>
+    </div>
+
+    <div class="mf-field">
+      <label class="mf-label" :for="paramsId">{{ t('models.params') }}</label>
+      <textarea
+        :id="paramsId"
+        class="mf-control mf-mono mf-params"
+        :value="params"
+        :placeholder='`{"temperature":0.2}`'
+        :aria-invalid="paramsError ? 'true' : undefined"
+        :aria-describedby="paramsError ? `${paramsId}-error` : undefined"
+        spellcheck="false"
+        data-testid="models-params"
+        @input="emit('update:params', ($event.target as HTMLTextAreaElement).value)"
+      ></textarea>
+      <p v-if="paramsError" :id="`${paramsId}-error`" class="mf-error" role="alert">{{ paramsError }}</p>
+    </div>
+  </div>
+
+  <div v-else class="caps">
     <div class="caps__rows">
       <!-- 「支持的输入」: the name and its four boxes share one line (§Step 4). -->
       <div class="caps__row caps__row--inline">
@@ -193,8 +340,15 @@ const props = withDefaults(
     options: string[]
     effortsLoading?: boolean
     params: string
+    /** Drawn as the panel's settings page (plan 438): the prototype's own rows,
+     *  with the page's own validation message under the parameters. */
+    page?: boolean
+    /** Whether the agent may pick this row for a subagent on its own; the page
+     *  draws it as one of the prototype's checkboxes. */
+    subagentAllowed?: boolean
+    paramsError?: string
   }>(),
-  { effortsLoading: false },
+  { effortsLoading: false, page: false, subagentAllowed: false, paramsError: '' },
 )
 
 const emit = defineEmits<{
@@ -202,9 +356,18 @@ const emit = defineEmits<{
   'update:draftEfforts': [levels: string[]]
   'update:params': [text: string]
   'update:defaultEffort': [level: string]
+  'update:subagentAllowed': [allowed: boolean]
 }>()
 
 const { t } = useI18n()
+
+/** The ids the page's labels point at: a label's `for` has to name the control
+ *  itself, and these rows are drawn twice in one document only when the drawer
+ *  and the page are both mounted, which never happens. */
+const effortId = 'mf-default-effort'
+const contextId = 'mf-context-window'
+const maxOutputId = 'mf-max-output'
+const paramsId = 'mf-params'
 
 /** The levels a person may tick: the six, `none` being a capability. */
 const pickableLevels = EFFORT_CHOICES

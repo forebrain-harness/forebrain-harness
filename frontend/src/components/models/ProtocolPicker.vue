@@ -1,5 +1,25 @@
 <template>
-  <div ref="rootRef" class="proto">
+  <!-- The panel's settings page draws this as the editor's own `<select>`
+       (plan 438): a native control with the page's own arrow, which is also
+       what the 1:1 prototype shows. The web drawer keeps the listbox below. -->
+  <div v-if="page" class="mf-select">
+    <select
+      :id="id"
+      class="mf-control"
+      :value="selectValue"
+      :disabled="disabled"
+      :aria-invalid="invalid ? 'true' : undefined"
+      :aria-describedby="describedBy"
+      data-testid="models-protocol-select"
+      @change="onSelect"
+    >
+      <option v-if="!selectValue" value="" disabled>{{ t('models.protocolPlaceholder') }}</option>
+      <option v-for="option in pageOptions" :key="option.value" :value="option.value">{{ option.name }}</option>
+    </select>
+    <svg class="mf-chevron" :class="{ 'mf-chevron--off': disabled }" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+  </div>
+
+  <div v-else ref="rootRef" class="proto">
     <button
       type="button"
       class="proto__head"
@@ -73,6 +93,14 @@ const props = defineProps<{
   storedPath?: string
   /** The three protocol entries the gateway lists, in its order. */
   protocols: { apiPath: string; name: string }[]
+  /** Drawn as the panel's settings page (plan 438): a native `<select>` in the
+   *  page's own order, greyed out while an Anthropic-compatible line has made
+   *  the choice. */
+  page?: boolean
+  disabled?: boolean
+  invalid?: boolean
+  describedBy?: string
+  id?: string
 }>()
 
 const emit = defineEmits<{ 'update:modelValue': [value: string]; 'update:verbatim': [value: boolean] }>()
@@ -100,6 +128,11 @@ interface ProtoOption {
  */
 const ORDER = ['/v1/messages', '/chat/completions', '/responses']
 
+/** The page's own order, which is the prototype's: Chat Completions first. The
+ *  gateway lists them chat / responses / messages (`pkg/gateway/models_api.go`),
+ *  and the page does not take the wire's order for the one the reader sees. */
+const PAGE_ORDER = ['/chat/completions', '/v1/messages', '/responses']
+
 const options = computed<ProtoOption[]>(() => {
   const known = [...props.protocols].sort(
     (a, b) => ORDER.indexOf(a.apiPath) - ORDER.indexOf(b.apiPath),
@@ -125,6 +158,27 @@ const options = computed<ProtoOption[]>(() => {
   return list
 })
 
+/** The page's `<select>` entries: the three in the prototype's order, then the
+ *  path the row already stores when none of the three names it, then
+ *  「自定义协议」 for a custom provider. */
+const pageOptions = computed<{ value: string; name: string }[]>(() => {
+  const known = [...props.protocols].sort(
+    (a, b) => PAGE_ORDER.indexOf(a.apiPath) - PAGE_ORDER.indexOf(b.apiPath),
+  )
+  const list = known.map((protocol) => ({ value: protocol.apiPath, name: protocol.name }))
+  const stored = String(props.storedPath ?? '')
+  if (stored && !known.some((protocol) => protocol.apiPath === stored)) {
+    list.push({ value: stored, name: t('models.protocolCurrent') })
+  }
+  if (props.allowVerbatim) list.push({ value: VERBATIM, name: t('models.customProtocol') })
+  return list
+})
+
+/** What the `<select>` shows. A native control can only show one value, so the
+ *  verbatim choice has to be a value of its own: binding `modelValue` here
+ *  would snap 「自定义协议」 back to whatever path the draft still holds. */
+const selectValue = computed(() => (props.verbatim ? VERBATIM : props.modelValue))
+
 const current = computed(() => {
   if (props.verbatim) return options.value.find((option) => option.verbatim) ?? null
   return options.value.find((option) => option.value === props.modelValue && !option.verbatim) ?? null
@@ -135,6 +189,10 @@ function pick(value: string): void {
   const verbatim = value === VERBATIM
   emit('update:verbatim', verbatim)
   if (!verbatim) emit('update:modelValue', value)
+}
+
+function onSelect(event: Event): void {
+  pick((event.target as HTMLSelectElement).value)
 }
 
 function onDocPointerDown(event: PointerEvent): void {

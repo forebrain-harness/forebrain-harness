@@ -13,8 +13,9 @@
 //   - a working login's actions are invisible until the row is focused, and a
 //     login that ended shows both of its actions at rest;
 //   - no dot `·` separator anywhere on the pages;
-//   - the form's page carries no field-description block (`.fhint`), and
-//     「高级配置」 stays behind its disclosure until it is opened;
+//   - the form's page carries no field-description block (`.fhint`), draws the
+//     editor's own controls at the prototype's measurements, and answers an
+//     incomplete form with its own inline messages;
 //   - the editor tab draws the rail beside the same rows.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -29,6 +30,9 @@ const dist = path.join(root, 'editors/vscode/webview/dist');
 // build there keeps lazy form chunks on the same path resolution as the panel.
 const assetPrefix = '/extension';
 const shots = process.env.GATE_NO_SHOTS !== '1';
+// GATE_SHOT_DIR keeps a run's screenshots out of the tree; without it they land
+// beside this file and show up as untracked files.
+const shotDir = process.env.GATE_SHOT_DIR || __dirname;
 const widths = [340, 380, 440];
 const themes = ['dark', 'light'];
 
@@ -79,9 +83,20 @@ const PROVIDERS = {
   providers: [
     { id: 'openai', name: 'OpenAI', loginBacked: false, endpoints: [{ name: '标准', baseUrl: 'https://api.openai.com/v1', apiPath: '/chat/completions' }] },
     { id: 'deepseek', name: 'DeepSeek', loginBacked: false, endpoints: [{ name: '标准', baseUrl: 'https://api.deepseek.com/v1', apiPath: '/chat/completions' }] },
+    // Its first line is Anthropic-compatible, so choosing it locks the protocol
+    // and greys the field out (the prototype's own rule).
+    { id: 'minimax', name: 'MiniMax', loginBacked: false, endpoints: [
+      { name: '国际站', baseUrl: 'https://api.minimax.io/anthropic', apiPath: '/v1/messages' },
+      { name: '国内（OpenAI）', baseUrl: 'https://api.minimax.cn/v1', apiPath: '/chat/completions' },
+    ] },
     { id: 'custom', name: '自定义', loginBacked: false, endpoints: [] },
   ],
-  protocols: [{ apiPath: '/chat/completions', name: 'OpenAI Chat Completions' }, { apiPath: '/v1/messages', name: 'Anthropic Messages' }],
+  // The gateway's own order (`pkg/gateway/models_api.go`).
+  protocols: [
+    { apiPath: '/chat/completions', name: 'OpenAI Chat Completions' },
+    { apiPath: '/responses', name: 'OpenAI Responses' },
+    { apiPath: '/v1/messages', name: 'Anthropic Messages' },
+  ],
   customId: 'custom',
 };
 
@@ -140,6 +155,13 @@ const HOST_SCRIPT = ({ models, subscriptions, providers, offers, tokens }) => {
     result: { status, statusText: '', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) },
   });
   const answers = (path) => {
+    // The form's own three calls answer before the list branch below, which
+    // would otherwise swallow them.
+    if (path.startsWith('/api/llm-models/provider-models')) return { models: ['glm-5', 'glm-5.3'] };
+    if (path.startsWith('/api/llm-models/test')) return { ok: true };
+    if (path.startsWith('/api/llm-models/catalog-caps')) {
+      return { effortsKnown: true, efforts: ['low', 'medium', 'high'], contextWindow: 128000, maxOutput: 16384 };
+    }
     if (path.startsWith('/api/llm-models')) return { models, total: models.length, page: 1, pageSize: 200, defaultModelId: 'm1' };
     if (path.startsWith('/api/llm-providers')) return providers;
     if (path.startsWith('/api/subscriptions/opencode/offers')) return offers;
@@ -238,7 +260,12 @@ function hexToRgb(hex) {
   const entryUrl = process.env.GATE_URL
     ? `${origin.replace(/\/$/, '')}/index.html`
     : `${origin}${assetPrefix}/index.html`;
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({
+    headless: !process.env.GATE_HEADED,
+    // GATE_CHANNEL=chrome drives the machine's own installed Chrome instead of
+    // Playwright's bundled build: the owner's "real machine" run.
+    channel: process.env.GATE_CHANNEL || undefined,
+  });
   const results = [];
   const check = (label, fn) => { fn(); results.push(label); };
   const errors = [];
@@ -272,7 +299,7 @@ function hexToRgb(hex) {
         const noOverflow = async (what) => {
           const overflow = await page.evaluate(() => {
             const root = document.querySelector('.fhs');
-            const scrollers = [document.scrollingElement, root, ...document.querySelectorAll('.fhs .page-body, .fhs .wide-body, .fhs .page')];
+            const scrollers = [document.scrollingElement, root, ...document.querySelectorAll('.fhs .page-body, .fhs .wide-body, .fhs .page, .fhs .mfp-body')];
             return scrollers
               .filter(Boolean)
               .map((element) => ({ element: element.className || element.tagName, over: element.scrollWidth - element.clientWidth }))
@@ -283,7 +310,7 @@ function hexToRgb(hex) {
 
         await noOverflow('models page');
         check(`models page at ${width}px ${theme}: no sideways scroll`, () => {});
-        if (shots) await page.screenshot({ path: path.join(__dirname, `422-shot-list-${theme}-${width}.png`) });
+        if (shots) await page.screenshot({ path: path.join(shotDir, `422-shot-list-${theme}-${width}.png`) });
 
         // The row menu's edit action loads the form chunk lazily. It must work
         // from the webview's resource subpath, not only from a site root.
@@ -368,7 +395,7 @@ function hexToRgb(hex) {
         // Nothing is focused when a reader arrives: the shot shows the rows at
         // rest, which is the state the reveal rule is about.
         await page.evaluate(() => document.activeElement?.blur?.());
-        if (shots) await page.screenshot({ path: path.join(__dirname, `422-shot-accounts-${theme}-${width}.png`) });
+        if (shots) await page.screenshot({ path: path.join(shotDir, `422-shot-accounts-${theme}-${width}.png`) });
 
         // A working login is a way on: the row itself opens the models it
         // unlocked, and no authorization is started for it.
@@ -430,7 +457,7 @@ function hexToRgb(hex) {
           assert.equal(signInStep.rows, 0);
           assert.ok(!signInStep.text.includes('选择订阅'), signInStep.text.slice(0, 120));
         });
-        if (shots) await page.screenshot({ path: path.join(__dirname, `422-shot-login-${theme}-${width}.png`) });
+        if (shots) await page.screenshot({ path: path.join(shotDir, `422-shot-login-${theme}-${width}.png`) });
 
         // A gateway that does not answer leaves the page saying the read failed,
         // with the retry beside it — not a picker that only looks empty — and the
@@ -452,7 +479,7 @@ function hexToRgb(hex) {
           assert.equal(unread.rows, 0);
           assert.ok(!unread.text.includes('今天没有可登录的订阅'), unread.text.slice(0, 120));
         });
-        if (shots) await page.screenshot({ path: path.join(__dirname, `422-shot-login-read-failed-${theme}-${width}.png`) });
+        if (shots) await page.screenshot({ path: path.join(shotDir, `422-shot-login-read-failed-${theme}-${width}.png`) });
         await page.evaluate(() => { window.__gate.failSubscriptions = false; });
         await page.click('[data-testid="models-login-read-retry"]');
         await page.waitForSelector('[data-testid="models-login-open"]');
@@ -515,9 +542,10 @@ function hexToRgb(hex) {
         // so the shot shows the page as a reader arrives, with no tip pinned
         // over the step line above the bar.
         await page.mouse.move(0, 0);
-        if (shots) await page.screenshot({ path: path.join(__dirname, `422-shot-signed-in-${theme}-${width}.png`) });
+        if (shots) await page.screenshot({ path: path.join(shotDir, `422-shot-signed-in-${theme}-${width}.png`) });
 
-        // The form: a page, 高级配置 behind its disclosure, no field hints.
+        // The form: a page drawn in the editor's own controls, at the
+        // prototype's measurements, with no field descriptions.
         await page.click('[data-testid="login-cancel"]');
         await page.waitForSelector('[data-testid="accounts-settings"]');
         await page.click('[data-testid="accounts-back"]');
@@ -525,42 +553,172 @@ function hexToRgb(hex) {
         await page.click('[data-testid="models-add"]');
         await page.waitForSelector('[data-testid="models-form-title"]');
         const form = await page.evaluate(() => {
-          const body = document.querySelector('[data-testid="models-form-title"]');
-          const disclosure = document.querySelector('[data-testid="models-advanced-toggle"]');
-          return {
-            title: body?.textContent?.trim(),
-            hints: document.querySelectorAll('.fhint:not(.acct-hint)').length,
-            expanded: disclosure?.getAttribute('aria-expanded'),
-          };
-        });
-        check(`form page at ${width}px ${theme}: a page with no field descriptions`, () => {
-          assert.equal(form.title, '添加模型');
-          assert.equal(form.hints, 0, 'the panel’s fields carry no .fhint block');
-          assert.equal(form.expanded, 'false', '高级配置 stays closed until asked');
-        });
-        const formUi = await page.evaluate(() => {
+          const head = document.querySelector('.mfp-head');
+          const body = document.querySelector('.mf-page');
+          const label = document.querySelector('.mf-page .mf-label');
+          const control = document.querySelector('.mf-page .mf-control');
+          const protocol = document.querySelector('[data-testid="models-protocol-select"]');
           const save = document.querySelector('[data-testid="models-save"]');
           const cancel = document.querySelector('[data-testid="models-cancel"]');
+          const pointed = {};
+          for (const id of ['mf-base-url', 'mf-protocol', 'mf-model-name']) {
+            const target = document.querySelector(`label[for="${id}"]`) ? document.getElementById(id) : null;
+            pointed[id] = target ? target.tagName : null;
+          }
           return {
+            title: document.querySelector('[data-testid="models-form-title"]')?.textContent?.trim(),
+            hints: document.querySelectorAll('.fhint:not(.acct-hint)').length,
+            headHeight: Math.round(head.getBoundingClientRect().height),
+            paddingTop: getComputedStyle(body).paddingTop,
+            paddingLeft: getComputedStyle(body).paddingLeft,
+            labelSize: getComputedStyle(label).fontSize,
+            labelWeight: getComputedStyle(label).fontWeight,
+            controlHeight: Math.round(control.getBoundingClientRect().height),
+            controlRadius: getComputedStyle(control).borderRadius,
+            controlBg: getComputedStyle(control).backgroundColor,
+            protocolAppearance: getComputedStyle(protocol).appearance,
+            protocolChevron: protocol.parentElement.querySelector('svg') !== null,
+            test: document.querySelector('[data-testid="models-test"]') !== null,
+            capsFields: document.querySelectorAll('.caps .mf-field').length,
+            capsDisclosure: document.querySelector('.caps button[aria-expanded]') !== null,
+            saveMinWidth: getComputedStyle(save).minWidth,
             saveBg: getComputedStyle(save).backgroundColor,
             saveColor: getComputedStyle(save).color,
             cancelBg: getComputedStyle(cancel).backgroundColor,
             cancelColor: getComputedStyle(cancel).color,
+            cancelBorderWidth: getComputedStyle(cancel).borderTopWidth,
+            cancelBorderColor: getComputedStyle(cancel).borderTopColor,
+            pointed,
           };
         });
-        check(`form page at ${width}px ${theme}: shared actions use editor colors`, () => {
-          assert.equal(formUi.saveBg, hexToRgb(TOKENS[theme]['button-background']));
-          assert.equal(formUi.saveColor, hexToRgb(TOKENS[theme]['button-foreground']));
-          assert.equal(formUi.cancelColor, hexToRgb(TOKENS[theme].foreground));
+        check(`form page at ${width}px ${theme}: the editor's own controls at the prototype's measurements`, () => {
+          assert.equal(form.title, '添加模型');
+          assert.equal(form.hints, 0, 'the panel’s fields carry no .fhint block');
+          assert.equal(form.headHeight, 40, 'the title bar is 40px');
+          assert.equal(form.paddingTop, '14px', 'narrow widths use 14px 14px 20px');
+          assert.equal(form.paddingLeft, '14px', 'narrow widths use 14px 14px 20px');
+          assert.equal(form.labelSize, '12px');
+          assert.equal(form.labelWeight, '600');
+          assert.equal(form.controlHeight, 30);
+          assert.equal(form.controlRadius, '2px');
+          assert.equal(form.controlBg, hexToRgb(TOKENS[theme]['input-background']));
+          // The arrow is the page's own, drawn inside the control: the browser
+          // must not be painting one of its own beside it.
+          assert.equal(form.protocolAppearance, 'none');
+          assert.equal(form.protocolChevron, true, 'the protocol select carries the page’s chevron');
+          assert.equal(form.test, false, 'an incomplete form offers no test connection');
+          assert.equal(form.capsDisclosure, false, 'no disclosure is left to open');
+          assert.equal(form.capsFields, 8, 'every capability row is a flat mf-field');
+          assert.equal(form.saveMinWidth, '62px');
+          assert.equal(form.saveBg, hexToRgb(TOKENS[theme]['button-background']));
+          assert.equal(form.saveColor, hexToRgb(TOKENS[theme]['button-foreground']));
+          assert.equal(form.cancelBg, 'rgba(0, 0, 0, 0)');
+          assert.equal(form.cancelColor, hexToRgb(TOKENS[theme].foreground));
+          assert.equal(form.cancelBorderWidth, '1px');
+          assert.equal(form.cancelBorderColor, hexToRgb(TOKENS[theme]['input-border']));
+          assert.deepEqual(form.pointed, { 'mf-base-url': 'INPUT', 'mf-protocol': 'SELECT', 'mf-model-name': 'INPUT' });
         });
         await noOverflow('form page');
         check(`form page at ${width}px ${theme}: no sideways scroll`, () => {});
-        if (shots) await page.screenshot({ path: path.join(__dirname, `422-shot-form-${theme}-${width}.png`) });
+        if (shots) await page.screenshot({ path: path.join(shotDir, `422-shot-form-${theme}-${width}.png`) });
 
-        await page.click('[data-testid="models-advanced-toggle"]');
-        const opened = await page.getAttribute('[data-testid="models-advanced-toggle"]', 'aria-expanded');
-        check(`form page at ${width}px ${theme}: 高级配置 opens`, () => assert.equal(opened, 'true'));
-        if (shots) await page.screenshot({ path: path.join(__dirname, `422-shot-advanced-${theme}-${width}.png`) });
+        // An incomplete form is answered here, not by the gateway.
+        await page.click('[data-testid="models-save"]');
+        await page.waitForSelector('.mf-page [aria-invalid="true"]');
+        const refused = await page.evaluate(() => ({
+          alerts: [...document.querySelectorAll('.mf-page [role="alert"]')].map((node) => node.textContent.trim()),
+          invalid: [...document.querySelectorAll('.mf-page [aria-invalid="true"]')].map((node) => ({
+            testid: node.getAttribute('data-testid'),
+            border: getComputedStyle(node).borderTopColor,
+          })),
+          stillOnForm: document.querySelector('[data-testid="models-form-title"]') !== null,
+        }));
+        check(`form page at ${width}px ${theme}: an incomplete form is answered inline, in the error colour`, () => {
+          assert.deepEqual(refused.alerts.sort(), ['请填写接口地址。', '请填写模型名称。', '请选择服务商。'].sort());
+          assert.deepEqual(
+            refused.invalid.map((entry) => entry.testid).sort(),
+            ['models-base-url', 'models-model-name', 'models-provider-trigger'],
+          );
+          for (const entry of refused.invalid) {
+            assert.equal(entry.border, hexToRgb(TOKENS[theme].errorForeground), `${entry.testid} wears the error border`);
+          }
+          assert.equal(refused.stillOnForm, true);
+        });
+
+        // An Anthropic-compatible first line chooses the protocol and greys
+        // the field out; typing an address releases it again.
+        await page.click('[data-testid="models-provider-trigger"]');
+        await page.waitForSelector('[data-testid="models-provider-search"]');
+        await page.click('[data-provider="minimax"]');
+        await page.waitForFunction(() => document.querySelector('[data-testid="models-protocol-select"]')?.disabled === true);
+        const locked = await page.evaluate(() => ({
+          disabled: document.querySelector('[data-testid="models-protocol-select"]').disabled,
+          value: document.querySelector('[data-testid="models-protocol-select"]').value,
+          arrow: document.querySelector('[data-testid="models-endpoint-toggle"]') !== null,
+        }));
+        check(`form page at ${width}px ${theme}: an Anthropic-compatible line locks the protocol`, () => {
+          assert.equal(locked.disabled, true);
+          assert.equal(locked.value, '/v1/messages');
+          assert.equal(locked.arrow, true, 'the address field offers its lines');
+        });
+        await page.fill('[data-testid="models-base-url"]', 'https://api.minimax.cn/v1');
+        await page.waitForFunction(() => document.querySelector('[data-testid="models-protocol-select"]')?.disabled === false);
+        check(`form page at ${width}px ${theme}: typing an address releases the protocol`, () => {});
+
+        // A key asks the provider for its ids; a model name asks the catalog
+        // for the model's own answer.
+        await page.fill('[data-testid="models-api-key"]', 'sk-gate');
+        await page.waitForSelector('[data-testid="models-model-toggle"]');
+        await page.fill('[data-testid="models-model-name"]', 'glm-5');
+        await page.waitForSelector('select[data-field="defaultEffort"]');
+        await page.waitForFunction(() => document.querySelector('[data-testid="models-save"]').disabled === false);
+        const filled = await page.evaluate(() => {
+          const effort = document.querySelector('select[data-field="defaultEffort"]');
+          const key = document.querySelector('[data-testid="models-api-key"]').getBoundingClientRect();
+          const test = document.querySelector('[data-testid="models-test"]').getBoundingClientRect();
+          const firstCapsRow = document.querySelector('.caps .mf-field');
+          return {
+            effortOptions: [...effort.options].map((option) => option.value),
+            effortAppearance: getComputedStyle(effort).appearance,
+            effortChevron: effort.parentElement.querySelector('svg') !== null,
+            testBelowKey: test.top >= key.bottom,
+            checkboxRows: document.querySelectorAll('.caps .mf-field input[type="checkbox"]').length,
+            params: document.querySelector('[data-testid="models-params"]')?.tagName,
+            firstCapsBorder: getComputedStyle(firstCapsRow).borderTopWidth,
+          };
+        });
+        check(`form page at ${width}px ${theme}: the filled form offers the level, the test and every capability row`, () => {
+          assert.deepEqual(filled.effortOptions, ['low', 'medium', 'high']);
+          assert.ok(!filled.effortOptions.includes(''), 'the level is required: there is no empty option');
+          assert.equal(filled.effortAppearance, 'none');
+          assert.equal(filled.effortChevron, true, '默认思考强度 carries the page’s own chevron');
+          assert.equal(filled.testBelowKey, true, 'the test connection sits under the key field');
+          assert.ok(filled.checkboxRows >= 4, `the checkbox rows are in the DOM (${filled.checkboxRows})`);
+          assert.equal(filled.params, 'TEXTAREA');
+          // Sibling selectors match the DOM tree, so the first row under `.caps`
+          // gets its rule here, not from the row above it.
+          assert.equal(filled.firstCapsBorder, '1px');
+        });
+        await noOverflow('filled form page');
+        check(`form page at ${width}px ${theme}: the filled form does not scroll sideways`, () => {});
+        if (shots) await page.screenshot({ path: path.join(shotDir, `422-shot-form-filled-${theme}-${width}.png`) });
+
+        // Leaving with unsaved changes asks first.
+        await page.fill('[data-testid="models-model-name"]', 'glm-5.3');
+        await page.click('[data-testid="models-form-back"]');
+        await page.waitForSelector('[role="alertdialog"]');
+        if (shots) await page.screenshot({ path: path.join(shotDir, `422-shot-form-discard-${theme}-${width}.png`) });
+        await page.click('.mf-dialog-actions .mfp-btn--secondary');
+        await page.waitForFunction(() => document.querySelector('[role="alertdialog"]') === null);
+        const kept = await page.evaluate(() => document.querySelector('[data-testid="models-form-title"]') !== null);
+        check(`form page at ${width}px ${theme}: 继续编辑 closes the question and keeps the form`, () => {
+          assert.equal(kept, true);
+        });
+        await page.click('[data-testid="models-form-back"]');
+        await page.waitForSelector('[role="alertdialog"]');
+        await page.click('.mf-dialog-actions .mfp-btn--primary');
+        await page.waitForSelector('[data-testid="models-row-m1"]');
+        check(`form page at ${width}px ${theme}: 放弃更改 returns to the list`, () => {});
 
         // No dot separator anywhere the panel draws.
         const dots = await page.evaluate(() => (document.querySelector('.fhs')?.innerText ?? '').includes('·'));
@@ -583,7 +741,28 @@ function hexToRgb(hex) {
         });
         await noOverflow('settings tab');
         check(`settings tab ${theme}: no sideways scroll`, () => {});
-        if (shots) await page.screenshot({ path: path.join(__dirname, `422-shot-tab-${theme}.png`) });
+
+        // The same form, widened into a tab: the column keeps its 640px and the
+        // roomier padding the prototype uses above 540px.
+        await page.click('[data-testid="models-add"]');
+        await page.waitForSelector('[data-testid="models-form-title"]');
+        const tabForm = await page.evaluate(() => {
+          const body = document.querySelector('.mf-page');
+          return {
+            paddingTop: getComputedStyle(body).paddingTop,
+            paddingLeft: getComputedStyle(body).paddingLeft,
+            width: Math.round(body.getBoundingClientRect().width),
+          };
+        });
+        check(`settings tab ${theme}: the form column is 640px with the wide padding`, () => {
+          // The prototype's own `padding: 18px 20px 24px`.
+          assert.equal(tabForm.paddingTop, '18px');
+          assert.equal(tabForm.paddingLeft, '20px');
+          assert.equal(tabForm.width, 640);
+        });
+        await noOverflow('settings tab form');
+        check(`settings tab ${theme}: the form does not scroll sideways`, () => {});
+        if (shots) await page.screenshot({ path: path.join(shotDir, `422-shot-tab-${theme}.png`) });
 
         await page.close();
       }

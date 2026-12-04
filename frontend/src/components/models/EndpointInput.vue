@@ -1,6 +1,7 @@
 <template>
   <div ref="rootRef" class="endpoint">
     <input
+      :id="id"
       :value="modelValue"
       class="forebrain-field endpoint__input h-[32px] font-mono text-[12px]"
       :class="{ 'endpoint__input--open': open }"
@@ -10,7 +11,9 @@
       aria-autocomplete="none"
       :aria-expanded="open"
       aria-controls="model-endpoints"
-      :aria-label="t('models.baseUrl')"
+      :aria-label="page ? undefined : t('models.baseUrl')"
+      :aria-invalid="invalid ? 'true' : undefined"
+      :aria-describedby="describedBy"
       autocomplete="off"
       spellcheck="false"
       data-testid="models-base-url"
@@ -22,8 +25,8 @@
       v-if="endpoints.length"
       type="button"
       class="endpoint__toggle"
-      :aria-label="t('models.baseUrl')"
-      :title="t('models.baseUrl')"
+      :aria-label="page ? t('models.pageEndpointPick') : t('models.baseUrl')"
+      :title="page ? t('models.pageEndpointPick') : t('models.baseUrl')"
       aria-haspopup="listbox"
       :aria-expanded="open"
       aria-controls="model-endpoints"
@@ -82,6 +85,16 @@ const props = defineProps<{
   /** The chosen provider's lines; more than one is what earns the arrow. */
   endpoints: LlmProviderEndpoint[]
   placeholder: string
+  /** Drawn as the panel's settings page (plan 438): the arrow names the action
+   *  it performs, and the input's accessible name comes from its own `<label>`
+   *  rather than from a second copy of the field's name. */
+  page?: boolean
+  /** The field failed validation: the page writes the red border and the
+   *  message id onto the input itself, which a fall-through attribute on the
+   *  root `div` could never reach. */
+  invalid?: boolean
+  describedBy?: string
+  id?: string
 }>()
 
 const emit = defineEmits<{

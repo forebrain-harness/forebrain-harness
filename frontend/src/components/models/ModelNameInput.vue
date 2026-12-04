@@ -1,6 +1,7 @@
 <template>
   <div ref="rootRef" class="mname">
     <input
+      :id="id"
       :value="modelValue"
       class="forebrain-field mname__input h-[32px] font-mono text-[12px]"
       :class="{ 'mname__input--open': open, 'mname__input--arrow': selectable }"
@@ -9,7 +10,9 @@
       aria-autocomplete="none"
       :aria-expanded="open"
       aria-controls="model-names"
-      :aria-label="t('models.modelName')"
+      :aria-label="page ? undefined : t('models.modelName')"
+      :aria-invalid="invalid ? 'true' : undefined"
+      :aria-describedby="describedBy"
       autocomplete="off"
       spellcheck="false"
       data-testid="models-model-name"
@@ -17,12 +20,14 @@
       @keydown.down.prevent="openList"
       @keydown.escape="closeList(true)"
       @keydown.tab="closeList(false)"
+      @keydown.enter="onEnter"
     />
     <button
       v-if="selectable"
       type="button"
       class="mname__toggle"
-      :aria-label="t('models.modelName')"
+      :aria-label="page ? t('models.pageModelPick') : t('models.modelName')"
+      :title="page ? t('models.pageModelPick') : undefined"
       aria-haspopup="listbox"
       :aria-expanded="open"
       aria-controls="model-names"
@@ -69,7 +74,7 @@
  * this is the plain input it has always been (owner 2026-12-03: the component's
  * shape follows the result, not the conditions).
  */
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { Check, ChevronDown, Loader2 } from 'lucide-vue-next'
 
 import { useI18n } from '@/locales'
@@ -83,6 +88,17 @@ const props = defineProps<{
   /** A request is in flight; the list shows it and says nothing. */
   loading: boolean
   placeholder: string
+  /** Drawn as the panel's settings page (plan 438): the arrow names the action
+   *  it performs, the input's accessible name comes from its own `<label>`, a
+   *  list that is no longer there closes itself, and Enter inside the open list
+   *  no longer submits the form the page wraps this field in. */
+  page?: boolean
+  /** The field failed validation: the page writes the red border and the
+   *  message id onto the input itself, which a fall-through attribute on the
+   *  root `div` could never reach. */
+  invalid?: boolean
+  describedBy?: string
+  id?: string
 }>()
 
 const emit = defineEmits<{
@@ -105,6 +121,21 @@ function closeList(restoreFocus: boolean): void {
 function onInput(event: Event): void {
   emit('update:modelValue', (event.target as HTMLInputElement).value)
 }
+
+/** The page wraps this field in a real `<form>`, so Enter in the open list must
+ *  not also submit it: the key belongs to the list. */
+function onEnter(event: KeyboardEvent): void {
+  if (props.page && open.value) event.preventDefault()
+}
+
+/** A list that is no longer in hand must not stay open over an empty box: the
+ *  arrow disappears with it, so an open list would promise what is gone. */
+watch(
+  () => props.options.length,
+  (count) => {
+    if (props.page && count === 0) open.value = false
+  },
+)
 
 function pick(option: string): void {
   emit('update:modelValue', option)

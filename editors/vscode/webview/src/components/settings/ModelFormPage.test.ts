@@ -8,12 +8,13 @@ import { InlineTeleport } from '@/test-utils/portal'
 import ModelFormDrawer from '@/components/models/ModelFormDrawer.vue'
 
 /**
- * The model form as the panel draws it (plan 422, R1): a page — the title bar
- * with its way back and its widen-into-a-tab action, the fields (capability
+ * The model form as the panel draws it (plan 422, R1; redrawn 1:1 with the
+ * prototype by plan 438): a page — the title bar with its way back and its
+ * widen-into-a-tab action, the fields in the editor's own controls (capability
  * rows flat among them, owner 2026-12-03), and the two buttons at the foot. The
- * form itself is the web's, so this file only holds what the page frame adds;
- * the drawer's own behaviour is pinned by `ModelFormDrawer.test.ts`, which is
- * unchanged.
+ * form itself is the web's, so this file holds what the page adds and what the
+ * page answers with; the drawer's own behaviour is pinned by
+ * `ModelFormDrawer.test.ts`, which is unchanged.
  */
 
 // jsdom has no layout: reka's listbox calls this when its highlight moves.
@@ -35,9 +36,25 @@ const PROVIDERS = {
       loginBacked: false,
       endpoints: [{ name: '标准', baseUrl: 'https://api.deepseek.com', apiPath: '/chat/completions' }],
     },
+    {
+      // Its first line is Anthropic-compatible, so choosing it locks the
+      // protocol (the prototype's own rule).
+      id: 'minimax',
+      name: 'MiniMax',
+      loginBacked: false,
+      endpoints: [
+        { name: '国际站', baseUrl: 'https://api.minimax.io/anthropic', apiPath: '/v1/messages' },
+        { name: '国内（OpenAI）', baseUrl: 'https://api.minimax.cn/v1', apiPath: '/chat/completions' },
+      ],
+    },
     { id: 'custom', name: '自定义', loginBacked: false, endpoints: [] },
   ],
-  protocols: [{ apiPath: '/chat/completions', name: 'OpenAI Chat Completions' }],
+  // The gateway's own order (`pkg/gateway/models_api.go`).
+  protocols: [
+    { apiPath: '/chat/completions', name: 'OpenAI Chat Completions' },
+    { apiPath: '/responses', name: 'OpenAI Responses' },
+    { apiPath: '/v1/messages', name: 'Anthropic Messages' },
+  ],
   customId: 'custom',
 }
 
@@ -79,6 +96,22 @@ function mountPage(overrides: Record<string, unknown> = {}): VueWrapper {
     global: { stubs: { teleport: InlineTeleport }, directives: { tip } },
   })
 }
+
+/** Opens the page's provider popover and clicks one entry. */
+async function pickProvider(wrapper: VueWrapper, id: string): Promise<void> {
+  await wrapper.get('[data-testid="models-provider-trigger"]').trigger('click')
+  await flushPromises()
+  await wrapper.get(`[data-provider="${id}"]`).trigger('click')
+  await flushPromises()
+}
+
+/** Lets the 400ms capability lookup ask and answer. */
+async function settleCatalog(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 450))
+  await flushPromises()
+}
+
+const alerts = (wrapper: VueWrapper): string[] => wrapper.findAll('[role="alert"]').map((node) => node.text())
 
 describe('the model form drawn as a settings page', () => {
   it('draws a page, not a drawer: its own title bar with a way back', async () => {
@@ -125,11 +158,15 @@ describe('the model form drawn as a settings page', () => {
     const wrapper = mountPage()
     await flushPromises()
 
-    // The panel's page is the web's form (owner 2026-12-03: no 高级配置 group),
-    // so the capability rows are simply part of it.
+    // The panel's page is the web's form (owner 2026-12-03: the capability
+    // rows are simply part of it), so there is nothing left to expand: the
+    // rows are `mf-field`s in the form's own column and no control inside them
+    // owns an expanded state.
     expect(wrapper.text()).toContain('上下文窗口')
     expect(wrapper.text()).toContain('最大输出')
-    expect(wrapper.find('[data-testid="models-advanced-toggle"]').exists()).toBe(false)
+    const caps = wrapper.get('.caps')
+    expect(caps.findAll('.mf-field').length).toBeGreaterThan(0)
+    expect(caps.find('button[aria-expanded]').exists()).toBe(false)
   })
 
   it('saves through the one write the drawer uses, and hands the page back', async () => {
@@ -187,5 +224,331 @@ describe('the model form drawn as a settings page', () => {
 
     expect(create).not.toHaveBeenCalled()
     expect(wrapper.emitted('close')).toBeTruthy()
+  })
+
+  it('answers an empty form itself, and sends nothing to the gateway', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue({ ...row, id: 'row-new' })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+
+    expect(create).not.toHaveBeenCalled()
+    expect(alerts(wrapper)).toEqual(
+      expect.arrayContaining(['请选择服务商。', '请填写模型名称。', '请填写接口地址。']),
+    )
+    expect(wrapper.get('[data-testid="models-provider-trigger"]').attributes('aria-invalid')).toBe('true')
+    expect(wrapper.get('[data-testid="models-model-name"]').attributes('aria-invalid')).toBe('true')
+    expect(wrapper.get('[data-testid="models-base-url"]').attributes('aria-invalid')).toBe('true')
+  })
+
+  it('refuses request parameters that parse but are not an object', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue({ ...row, id: 'row-new' })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="models-params"]').setValue('[1]')
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+
+    expect(create).not.toHaveBeenCalled()
+    expect(alerts(wrapper)).toContain('请求参数不是有效的 JSON，请检查括号和引号。')
+    expect(wrapper.get('[data-testid="models-params"]').attributes('aria-invalid')).toBe('true')
+  })
+
+  it('locks the protocol for an Anthropic-compatible line, and releases it when the address is typed', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'minimax')
+
+    const locked = wrapper.get('[data-testid="models-protocol-select"]')
+    expect(locked.attributes('disabled')).toBeDefined()
+    expect((locked.element as HTMLSelectElement).value).toBe('/v1/messages')
+
+    await wrapper.get('[data-testid="models-base-url"]').setValue('https://api.minimax.cn/v1')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="models-protocol-select"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.get('[data-testid="models-endpoint-toggle"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-endpoint="国际站"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="models-protocol-select"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('offers the test connection only once the gateway would accept it', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
+    const test = vi.spyOn(forebrainApi, 'testLlmModel').mockResolvedValue({ ok: true })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="models-test"]').exists()).toBe(false)
+
+    await pickProvider(wrapper, 'deepseek')
+    expect(wrapper.find('[data-testid="models-test"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="models-model-name"]').setValue('deepseek-v4-pro')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="models-test"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="models-model-name"]').setValue('')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="models-test"]').exists()).toBe(false)
+    expect(test).not.toHaveBeenCalled()
+  })
+
+  it('asks the provider for its model ids once the key settles, and shows the arrow', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    const list = vi
+      .spyOn(forebrainApi, 'listLlmProviderModels')
+      .mockResolvedValue({ models: ['deepseek-v4-pro', 'deepseek-chat'] })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'deepseek')
+    await wrapper.get('[data-testid="models-api-key"]').setValue('sk-panel')
+    // The key field's own debounce is 200ms.
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    await flushPromises()
+
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(list.mock.calls[0][0]).toMatchObject({ provider: 'deepseek', apiKey: 'sk-panel' })
+    expect(wrapper.find('[data-testid="models-model-toggle"]').exists()).toBe(true)
+  })
+
+  it('says what the test answered, with the reason when it refused', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
+    const test = vi.spyOn(forebrainApi, 'testLlmModel').mockResolvedValue({ ok: true })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'deepseek')
+    await wrapper.get('[data-testid="models-model-name"]').setValue('deepseek-v4-pro')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="models-test"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="models-test-result"]').text()).toBe('连接成功。')
+
+    test.mockResolvedValue({ ok: false, error: 'the API key was refused' })
+    await wrapper.get('[data-testid="models-test"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="models-test-result"]').text()).toBe(
+      '连接失败，请检查连接配置。（the API key was refused）',
+    )
+  })
+
+  it('asks before dropping what was typed', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="models-model-name"]').setValue('deepseek-v4-pro')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="models-form-back"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('close')).toBeFalsy()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+
+    await wrapper.get('.mf-dialog-actions .mfp-btn--secondary').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(wrapper.emitted('close')).toBeFalsy()
+
+    await wrapper.get('[data-testid="models-form-back"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('.mf-dialog-actions .mfp-btn--primary').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('close')).toBeTruthy()
+  })
+
+  it('draws the capability rows in the prototype’s own controls', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+      effortsKnown: true,
+      efforts: ['low', 'medium', 'high'],
+      contextWindow: 128000,
+      maxOutput: 16384,
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'custom')
+    await wrapper.get('[data-testid="models-model-name"]').setValue('glm-5')
+    await settleCatalog()
+
+    expect(wrapper.get('[data-testid="models-subagent-allowed"]').attributes('type')).toBe('checkbox')
+    expect(wrapper.get('[data-switch="reasoning"]').attributes('type')).toBe('checkbox')
+    expect(wrapper.get('[data-switch="reasoningOff"]').attributes('type')).toBe('checkbox')
+
+    // 「默认思考强度」 is a native select inside the page's own `.mf-select`,
+    // with the page's chevron beside it — never the browser's own arrow, which
+    // is what the owner's screenshot showed growing out of the control.
+    const effort = wrapper.get('select[data-field="defaultEffort"]').element as HTMLSelectElement
+    expect(effort.parentElement?.classList.contains('mf-select')).toBe(true)
+    expect(effort.parentElement?.querySelector('svg.mf-chevron')).toBeTruthy()
+    const levels = [...effort.options].map((option) => option.value)
+    expect(levels).toEqual(['low', 'medium', 'high'])
+    expect(levels).not.toContain('')
+
+    expect(wrapper.get('[data-testid="models-params"]').element.tagName).toBe('TEXTAREA')
+    expect(wrapper.find('input[data-field="contextWindow"]').exists()).toBe(true)
+    expect(wrapper.find('input[data-field="maxOutput"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="models-catalog-missing"]').exists()).toBe(true)
+  })
+
+  it('opens the provider list as the page’s own popover, with 自定义 last', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="models-provider-trigger"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="models-provider-search"]').exists()).toBe(true)
+    const listed = () => wrapper.findAll('[data-provider]').map((node) => node.attributes('data-provider'))
+    expect(listed()).toEqual(['deepseek', 'minimax', 'custom'])
+    // One flat list: no group headings.
+    expect(wrapper.text()).not.toContain('内置服务商')
+
+    await wrapper.get('[data-testid="models-provider-search"]').setValue('mini')
+    await flushPromises()
+    expect(listed()).toEqual(['minimax'])
+
+    await wrapper.get('[data-provider="minimax"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="models-provider-search"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="models-provider-trigger"]').text()).toContain('MiniMax')
+  })
+
+  it('offers the endpoint arrow for a provider with a single line', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="models-endpoint-toggle"]').exists()).toBe(false)
+
+    await pickProvider(wrapper, 'deepseek')
+    expect(wrapper.find('[data-testid="models-endpoint-toggle"]').exists()).toBe(true)
+  })
+
+  it('asks a custom provider for its protocol, and stops asking once it has one', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
+    const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue({ ...row, id: 'row-new' })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'custom')
+    await wrapper.get('[data-testid="models-base-url"]').setValue('https://api.example.com/v1')
+    await wrapper.get('[data-testid="models-model-name"]').setValue('glm-5')
+    await settleCatalog()
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+
+    expect(create).not.toHaveBeenCalled()
+    expect(alerts(wrapper)).toContain('请选择接口协议。')
+    expect(wrapper.get('[data-testid="models-protocol-select"]').attributes('aria-invalid')).toBe('true')
+
+    await wrapper.get('[data-testid="models-protocol-select"]').setValue('/chat/completions')
+    await flushPromises()
+    expect(alerts(wrapper)).not.toContain('请选择接口协议。')
+  })
+
+  it('asks for an endpoint the client can call', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
+    const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue({ ...row, id: 'row-new' })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'custom')
+    await wrapper.get('[data-testid="models-model-name"]').setValue('glm-5')
+    await settleCatalog()
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+
+    expect(create).not.toHaveBeenCalled()
+    expect(alerts(wrapper)).toContain('请填写接口地址。')
+    expect(wrapper.get('[data-testid="models-base-url"]').attributes('aria-invalid')).toBe('true')
+
+    await wrapper.get('[data-testid="models-base-url"]').setValue('ftp://x')
+    await settleCatalog()
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+
+    expect(create).not.toHaveBeenCalled()
+    expect(alerts(wrapper)).toContain('接口地址必须是 http(s) 地址。')
+    expect(wrapper.get('[data-testid="models-base-url"]').attributes('aria-invalid')).toBe('true')
+  })
+
+  it('keeps Enter and Tab inside the provider popover', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue({ ...row, id: 'row-new' })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="models-provider-trigger"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="models-provider-search"]').setValue('mini')
+    await flushPromises()
+
+    const search = wrapper.get('[data-testid="models-provider-search"]').element as HTMLInputElement
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    search.dispatchEvent(enter)
+    await flushPromises()
+
+    // Enter picks the highlighted entry and never reaches the form's submit.
+    expect(enter.defaultPrevented).toBe(true)
+    expect(wrapper.find('[data-testid="models-provider-search"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="models-provider-trigger"]').text()).toContain('MiniMax')
+    expect(create).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="models-provider-trigger"]').trigger('click')
+    await flushPromises()
+    const reopened = wrapper.get('[data-testid="models-provider-search"]').element as HTMLInputElement
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    reopened.dispatchEvent(tab)
+    await flushPromises()
+
+    // Tab closes the list and keeps its own default: it is the only way out.
+    expect(tab.defaultPrevented).toBe(false)
+    expect(wrapper.find('[data-testid="models-provider-search"]').exists()).toBe(false)
+  })
+
+  it('points every label at the control itself', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    vi.spyOn(forebrainApi, 'listLlmProviderModels').mockResolvedValue({ models: ['deepseek-v4-pro'] })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'deepseek')
+    await wrapper.get('[data-testid="models-api-key"]').setValue('sk-panel')
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    await flushPromises()
+
+    expect(document.getElementById('mf-base-url')).toBe(wrapper.get('[data-testid="models-base-url"]').element)
+    expect(document.getElementById('mf-protocol')).toBe(wrapper.get('[data-testid="models-protocol-select"]').element)
+    expect(document.getElementById('mf-model-name')).toBe(wrapper.get('[data-testid="models-model-name"]').element)
+
+    // The name comes from the label, so a second copy on the input would only
+    // override it in the accessibility tree.
+    expect(wrapper.get('[data-testid="models-base-url"]').attributes('aria-label')).toBeUndefined()
+    expect(wrapper.get('[data-testid="models-model-name"]').attributes('aria-label')).toBeUndefined()
+    expect(wrapper.get('[data-testid="models-endpoint-toggle"]').attributes('aria-label')).toBe('选择接口地址')
+    expect(wrapper.get('[data-testid="models-model-toggle"]').attributes('aria-label')).toBe('选择模型名称')
+
+    const trigger = wrapper.get('[data-testid="models-provider-trigger"]')
+    expect(trigger.attributes('aria-labelledby')).toBe('mf-provider-label mf-provider-trigger')
+    expect(document.getElementById('mf-provider-label')).toBeTruthy()
+    expect(document.getElementById('mf-provider-trigger')).toBe(trigger.element)
   })
 })

@@ -1,0 +1,751 @@
+/* The model form drawn as a VS Code settings page (plan 438).
+ *
+ * One stylesheet owns the whole look of that page: the page shell's own
+ * `mfp-*` rules and every `mf-*` rule the form's fields wear. It is a
+ * transcription of plans/434-vscode-add-model-redesign-prototype.html's
+ * `:89-190` block, with two changes the plugin forces on it:
+ *
+ * - every class carries a prefix, because the webview also loads the web app's
+ *   global sheet (`editors/vscode/webview/src/main.ts`) and the panel's own
+ *   `settings.css`, and both define unprefixed `.btn` / `.field` / `.mono`;
+ * - every colour is a `--vscode-*` token with the prototype's Dark+ value as
+ *   the fallback, so the page follows whichever theme the host hands it.
+ *
+ * The page is not the web drawer: `ModelFormDrawer.vue`'s `variant="drawer"`
+ * branch draws none of these classes, so nothing here can reach it.
+ */
+
+/* ------------------------------------------------------------ the tokens */
+.mfp,
+.mf-dialog-backdrop {
+  --bg: var(--vscode-editor-background, #1e1e1e);
+  --fg: var(--vscode-foreground, #cccccc);
+  --muted: var(--vscode-descriptionForeground, #9d9d9d);
+  --line: var(--vscode-panel-border, #2b2b2b);
+  --hover: var(--vscode-list-hoverBackground, #2a2d2e);
+  --selected: var(--vscode-list-activeSelectionBackground, #37373d);
+  --input: var(--vscode-input-background, #313131);
+  --input-border: var(--vscode-input-border, #3c3c3c);
+  --placeholder: var(--vscode-input-placeholderForeground, #9d9d9d);
+  --focus: var(--vscode-focusBorder, #007fd4);
+  --button: var(--vscode-button-background, #0e639c);
+  --button-hover: var(--vscode-button-hoverBackground, #1177bb);
+  --button-fg: var(--vscode-button-foreground, #ffffff);
+  --secondary: var(--vscode-button-secondaryBackground, #313131);
+  --secondary-hover: var(--vscode-button-secondaryHoverBackground, #3c3c3c);
+  --ok: var(--vscode-testing-iconPassed, #89d185);
+  --error: var(--vscode-errorForeground, #f48771);
+  --shadow: 0 3px 12px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.48));
+  --ui: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif);
+  --mono: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}
+
+/* -------------------------------------------------------------- the shell */
+.mfp {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--ui);
+  font-size: 13px;
+}
+.mfp button,
+.mfp input,
+.mfp select,
+.mfp textarea {
+  font: inherit;
+}
+.mfp button {
+  cursor: pointer;
+}
+.mfp button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+/* Every glyph on this page is the prototype's own 15px / 1.7-stroke line icon,
+   including the ones the reused web components draw with lucide: the arrows
+   must not change shape between one field and the next. */
+.mfp svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+.mfp-head {
+  flex: none;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px 0 7px;
+  border-bottom: 1px solid var(--line);
+}
+.mfp-title {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.mfp-grow {
+  flex: 1;
+  min-width: 0;
+}
+.mfp-iconbtn {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+}
+/* `.fhs button` restates `font` and `color` at 0-1-1, so every rule below that
+   sets either on a button is written at 0-2-0 to win without depending on the
+   order the bundler emits the two stylesheets in. */
+.mfp .mfp-iconbtn {
+  color: var(--muted);
+}
+.mfp .mfp-iconbtn:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.mfp .mfp-icon {
+  width: 15px;
+  height: 15px;
+}
+.mfp-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-color: var(--input-border) transparent;
+}
+.mfp-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: 48px;
+  padding: 9px 20px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+.mfp-foot .mfp-btn {
+  min-width: 62px;
+}
+
+/* -------------------------------------------------------------- the buttons
+   `.fhs button` restates `font` and `color` at 0-1-1, so these are 0-2-0. */
+.mfp .mfp-btn {
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 3px 11px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: var(--secondary);
+  color: var(--fg);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.mfp .mfp-btn:hover:not(:disabled) {
+  background: var(--secondary-hover);
+}
+.mfp .mfp-btn--secondary {
+  border-color: var(--input-border);
+  background: transparent;
+}
+.mfp .mfp-btn--secondary:hover:not(:disabled) {
+  background: var(--hover);
+}
+.mfp .mfp-btn--primary {
+  background: var(--button);
+  color: var(--button-fg);
+}
+.mfp .mfp-btn--primary:hover:not(:disabled) {
+  background: var(--button-hover);
+}
+.mfp .mfp-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* --------------------------------------------------------------- the fields */
+.mfp .mf-page {
+  width: min(100%, 640px);
+  margin: 0 auto;
+  padding: 18px 20px 24px;
+}
+.mfp .mf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 12px 0;
+}
+.mfp .mf-field + .mf-field {
+  border-top: 1px solid var(--line);
+}
+/* 「模型名称」 opens the second half of the form, so it carries no rule of its
+   own: same specificity as the rule above, later in the sheet. */
+.mfp .mf-field.mf-field--model {
+  border-top: 0;
+}
+/* 「接口地址」 and 「接口协议」 are one group: the line between them would cut
+   a pair the reader reads together. */
+.mfp .mf-connection .mf-field + .mf-field {
+  border-top: 0;
+}
+/* Sibling selectors match the DOM tree, not the visual column: the capability
+   rows live under `.caps`, so the first of them is not the next sibling of
+   「模型名称」 and gets no line unless it is given one here. */
+.mfp .caps > .mf-field:first-child {
+  border-top: 1px solid var(--line);
+}
+.mfp .mf-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+.mfp .mf-error {
+  margin: 0;
+  color: var(--error);
+  font-size: 11.5px;
+}
+.mfp .mf-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.mfp .mf-note--ok {
+  color: var(--ok);
+}
+
+.mfp .mf-control {
+  width: 100%;
+  height: 30px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 2px;
+  background: var(--input);
+  color: var(--fg);
+  font-size: 12.5px;
+}
+.mfp .mf-control::placeholder {
+  color: var(--placeholder);
+  opacity: 1;
+}
+.mfp .mf-mono {
+  font: 12px var(--mono);
+}
+.mfp .mf-control:disabled {
+  border-color: var(--line);
+  background: var(--input);
+  color: var(--muted);
+  cursor: default;
+}
+
+/* A `<select>` and the arrow beside it. The browser's own arrow is switched
+   off (`appearance: none`) and this one is drawn inside the control, which is
+   what keeps 「默认思考强度」 from growing a second, taller arrow of its own
+   (owner 2026-12-04). */
+.mfp .mf-select {
+  position: relative;
+}
+.mfp .mf-select .mf-control {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 30px;
+}
+.mfp .mf-chevron {
+  position: absolute;
+  top: 50%;
+  right: 9px;
+  width: 13px;
+  height: 13px;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+.mfp .mf-chevron--off {
+  opacity: 0.5;
+}
+
+/* The provider trigger: a control that is also a button. */
+.mfp .mf-provider {
+  position: relative;
+}
+.mfp .mf-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+.mfp .mf-trigger-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mfp .mf-trigger-name--empty {
+  color: var(--muted);
+}
+.mfp .mf-trigger svg {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+.mfp .mf-trigger[aria-expanded='true'] {
+  border-color: var(--focus);
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+
+/* The popover the provider list opens in. */
+.mfp .mf-pop {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--input-border);
+  border-radius: 3px;
+  background: var(--input);
+  box-shadow: var(--shadow);
+}
+.mfp .mf-search-wrap {
+  position: relative;
+  padding: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.mfp .mf-search-wrap svg {
+  position: absolute;
+  left: 13px;
+  top: 13px;
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.mfp .mf-search {
+  height: 28px;
+  padding-left: 28px;
+  border-color: transparent;
+  background: transparent;
+}
+.mfp .mf-list {
+  max-height: 238px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  overflow-y: auto;
+}
+.mfp .mf-opt {
+  width: 100%;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  text-align: left;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--fg);
+}
+.mfp .mf-opt:hover,
+.mfp .mf-opt--active {
+  background: var(--hover);
+}
+.mfp .mf-opt[aria-selected='true'] {
+  background: var(--selected);
+}
+.mfp .mf-opt-check {
+  margin-left: auto;
+  width: 13px;
+  height: 13px;
+  visibility: hidden;
+}
+.mfp .mf-opt[aria-selected='true'] .mf-opt-check {
+  visibility: visible;
+}
+.mfp .mf-empty {
+  padding: 18px 10px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* API Key, and the test row under it. */
+.mfp .mf-secret {
+  position: relative;
+}
+.mfp .mf-secret .mf-control {
+  padding-right: 34px;
+}
+.mfp .mf-eye {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 27px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--muted);
+}
+.mfp .mf-eye:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.mfp .mf-eye svg {
+  width: 15px;
+  height: 15px;
+}
+.mfp .mf-test-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.mfp .mf-test-result {
+  margin: 0;
+  flex: 1;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.mfp .mf-test-result--ok {
+  color: var(--ok);
+}
+.mfp .mf-test-result--error {
+  color: var(--error);
+}
+.mfp .mf-spin {
+  width: 11px;
+  height: 11px;
+  border: 1px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: mf-spin 0.8s linear infinite;
+}
+@keyframes mf-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The capability rows: checkboxes, and the two numbers with their unit. */
+.mfp .mf-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.mfp .mf-check input {
+  margin: 3px 0 0;
+  accent-color: var(--button);
+}
+.mfp .mf-caps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px 18px;
+}
+.mfp .mf-caps .mf-check {
+  align-items: center;
+}
+.mfp .mf-caps .mf-check input {
+  margin: 0;
+}
+.mfp .mf-num {
+  position: relative;
+}
+.mfp .mf-num .mf-control {
+  padding-right: 44px;
+}
+.mfp .mf-unit {
+  position: absolute;
+  top: 50%;
+  right: 9px;
+  transform: translateY(-50%);
+  color: var(--muted);
+  font-size: 11.5px;
+  pointer-events: none;
+}
+.mfp .mf-params {
+  min-height: 64px;
+  padding: 7px 8px;
+  resize: vertical;
+  line-height: 1.5;
+}
+
+/* The page's own submit: a real `<button type="submit">` that no pointer can
+   reach. Without it a form with no submit button never submits on Enter, and
+   the foot's Save sits outside the form. */
+.mfp .mf-submit-proxy {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* The refusal blocks the drawer raises are the web's; inside the page they
+   wear the editor's own validation colours. */
+.mfp .forebrain-err-block {
+  margin: 0 20px 12px;
+  border: 1px solid var(--vscode-inputValidation-errorBorder, #be1100);
+  border-radius: 2px;
+  background: var(--vscode-inputValidation-errorBackground, #5a1d1d);
+  color: var(--vscode-errorForeground, #f48771);
+  font-size: 12px;
+}
+
+/* ------------------------------------------------- the reused web controls
+   `EndpointInput` and `ModelNameInput` keep their own DOM and behaviour; only
+   their look is restated here. Their scoped rules compile to `.x[data-v-hash]`
+   (0-2-0), so every rule below is written at 0-3-0 to win without depending on
+   the order the bundler happens to emit the stylesheets in. */
+.mfp .mf-page .endpoint__input,
+.mfp .mf-page .mname__input {
+  height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 2px;
+  background: var(--input);
+  color: var(--fg);
+  font: 12px var(--mono);
+  box-shadow: none;
+  outline: none;
+}
+/* The arrow sits inside the control, so the text must stop short of it. The
+   address field only reserves that room while it has an arrow to show. */
+.mfp .mf-page .mname__input--arrow,
+.mfp .mf-page .endpoint__input:has(+ .endpoint__toggle) {
+  padding-right: 30px;
+}
+.mfp .mf-page .endpoint__input--open,
+.mfp .mf-page .mname__input--open {
+  border-color: var(--focus);
+  box-shadow: none;
+}
+.mfp .mf-page .endpoint__toggle,
+.mfp .mf-page .mname__toggle {
+  top: 1px;
+  right: 1px;
+  width: 28px;
+  height: 28px;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--muted);
+}
+.mfp .mf-page .endpoint__toggle:hover,
+.mfp .mf-page .endpoint__toggle[aria-expanded='true'],
+.mfp .mf-page .mname__toggle:hover,
+.mfp .mf-page .mname__toggle[aria-expanded='true'] {
+  background: var(--hover);
+  color: var(--fg);
+}
+.mfp .mf-page .endpoint__toggle svg,
+.mfp .mf-page .mname__toggle svg {
+  width: 13px;
+  height: 13px;
+}
+.mfp .mf-page .endpoint__pop,
+.mfp .mf-page .mname__pop {
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 210px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--input-border);
+  border-radius: 3px;
+  background: var(--input);
+  box-shadow: var(--shadow);
+  z-index: 10;
+}
+/* A line of the address list is a name over its URL, with no tick: the address
+   itself is the thing being read. */
+.mfp .mf-page .endpoint__opt {
+  min-height: 32px;
+  padding: 6px 8px;
+  border-radius: 2px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  background: transparent;
+  outline: none;
+}
+.mfp .mf-page .endpoint__opt-body {
+  width: 100%;
+  gap: 2px;
+}
+.mfp .mf-page .endpoint__opt:hover,
+.mfp .mf-page .endpoint__opt:focus-visible {
+  background: var(--hover);
+}
+.mfp .mf-page .endpoint__opt--on {
+  background: var(--selected);
+}
+.mfp .mf-page .endpoint__opt svg {
+  display: none;
+}
+.mfp .mf-page .endpoint__name {
+  font-size: 13px;
+  color: var(--fg);
+}
+.mfp .mf-page .endpoint__url {
+  max-width: 100%;
+  font-size: 10.5px;
+  font-family: var(--mono);
+  color: var(--muted);
+}
+.mfp .mf-page .endpoint__opt--on .endpoint__url {
+  color: var(--fg);
+}
+.mfp .mf-page .mname__opt {
+  min-height: 32px;
+  padding: 6px 8px;
+  gap: 7px;
+  border-radius: 2px;
+  background: transparent;
+  font: 11.5px var(--mono);
+  outline: none;
+}
+.mfp .mf-page .mname__opt:hover,
+.mfp .mf-page .mname__opt:focus-visible {
+  background: var(--hover);
+}
+.mfp .mf-page .mname__opt--on {
+  background: var(--selected);
+}
+.mfp .mf-page .mname__opt svg {
+  width: 13px;
+  height: 13px;
+}
+.mfp .mf-page .mname__id {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The focus ring, and then the error border. Both are 0-3-0, so they follow
+   the overrides above and are in turn followed by nothing that outranks them:
+   a red border must not be undone by the field's own resting colour. */
+.mfp .mf-page button:focus-visible,
+.mfp .mf-page input:focus-visible,
+.mfp .mf-page select:focus-visible,
+.mfp .mf-page textarea:focus-visible,
+.mfp .mfp-head button:focus-visible,
+.mfp .mfp-foot button:focus-visible,
+.mf-dialog button:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+.mfp .mf-page [aria-invalid='true'] {
+  border-color: var(--error);
+}
+
+/* ------------------------------------------------------------ the dialog
+   「放弃未保存的更改？」 is drawn outside `.mfp` (the page body and foot are
+   inert while it is open), so it carries its own token set above. */
+.mf-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgb(0 0 0 / 28%);
+}
+.mf-dialog {
+  width: min(100%, 340px);
+  padding: 18px;
+  border: 1px solid var(--input-border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--ui);
+  font-size: 13px;
+  box-shadow: var(--shadow);
+}
+.mf-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+.mf-dialog p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.mf-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+/* The dialog's buttons are the page's buttons; they live outside `.mfp`. */
+.mf-dialog .mfp-btn {
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 3px 11px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: var(--secondary);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mf-dialog .mfp-btn--secondary {
+  border-color: var(--input-border);
+  background: transparent;
+}
+.mf-dialog .mfp-btn--secondary:hover {
+  background: var(--hover);
+}
+.mf-dialog .mfp-btn--primary {
+  background: var(--button);
+  color: var(--button-fg);
+}
+.mf-dialog .mfp-btn--primary:hover {
+  background: var(--button-hover);
+}
+
+/* ----------------------------------------------------------- narrow widths */
+@media (max-width: 540px) {
+  .mfp .mf-page {
+    padding: 14px 14px 20px;
+  }
+  .mfp-foot {
+    padding: 9px 14px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mfp .mf-spin {
+    animation: none;
+  }
+}
