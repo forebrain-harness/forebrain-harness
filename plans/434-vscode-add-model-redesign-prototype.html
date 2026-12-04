@@ -129,10 +129,6 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
 .model-popover { max-height: 210px; overflow-y: auto; }
 .model-option { font: 11.5px var(--mono); }
 .model-option .model-id { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.disclosure { width: 100%; min-height: 38px; display: flex; align-items: center; gap: 7px; padding: 8px 0; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--fg); text-align: left; }
-.disclosure:hover { color: var(--fg); background: var(--hover); }
-.disclosure .icon { width: 13px; height: 13px; color: var(--muted); transition: transform .12s; }
-.disclosure[aria-expanded="true"] .chevron { transform: rotate(90deg); }
 .endpoint { position: relative; }
 .endpoint-input { position: relative; }
 .endpoint-input .control { padding-right: 30px; }
@@ -174,6 +170,11 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
 .capabilities .check-row { align-items: center; }
 .capabilities .check-row input { margin: 0; }
 .params { min-height: 64px; padding: 7px 8px; resize: vertical; line-height: 1.5; }
+.field-note { margin: 0; color: var(--muted); font-size: 11.5px; }
+.field-note.ok { color: var(--ok); }
+.num-wrap { position: relative; }
+.num-wrap .control { padding-right: 44px; }
+.num-unit { position: absolute; top: 50%; right: 9px; transform: translateY(-50%); color: var(--muted); font-size: 11.5px; pointer-events: none; }
 .page-foot { flex: none; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 9px 20px; border-top: 1px solid var(--line); background: var(--bg); }
 .page-foot .btn { min-width: 62px; }
 .dialog-backdrop { position: absolute; z-index: 30; inset: 0; display: grid; place-items: center; padding: 20px; background: rgb(0 0 0 / 28%); }
@@ -209,7 +210,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
   <header class="review-head">
     <div>
       <h1>添加模型，按 VS Code 的方式</h1>
-      <p class="review-note">沿用编辑器的控件、字号与主题色。先完成模型配置，再展开连接和高级设置。</p>
+      <p class="review-note">沿用编辑器的控件、字号与主题色。一页写完连接与能力，没有需要展开的分组。</p>
     </div>
     <span class="draft">交互原型 · 待确认</span>
   </header>
@@ -219,6 +220,8 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     <button class="tool" data-scenario="preset" aria-pressed="false">已选智谱</button>
     <button class="tool" data-scenario="custom" aria-pressed="false">自定义服务</button>
     <button class="tool" data-scenario="open" aria-pressed="false">服务商下拉</button>
+    <button class="tool" data-scenario="levels" aria-pressed="false">手动勾选档位</button>
+    <button class="tool" data-scenario="loading" aria-pressed="false">档位查询中</button>
     <span class="toolbar-divider" aria-hidden="true"></span>
     <button class="tool" id="theme-toggle" aria-pressed="false">深色主题</button>
     <span class="toolbar-label">宽度</span>
@@ -270,18 +273,21 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
                 </div>
                 <div class="popover endpoint-popover" id="endpoint-popover" hidden><ul class="provider-list" id="endpoint-options" role="listbox" aria-label="接口地址"></ul></div>
               </div>
+              <p class="field-error" id="base-url-error" role="alert" hidden>请填写接口地址。</p>
             </div>
-            <div class="field">
-              <label class="field-label" for="protocol">接口协议</label>
-              <div class="protocol-select">
-                <select class="control" id="protocol" name="protocol">
-                  <option value="openai">OpenAI Chat Completions</option>
-                  <option value="anthropic">Anthropic Messages</option>
-                  <option value="responses">OpenAI Responses</option>
-                </select>
-                <svg class="icon protocol-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
-              </div>
+          <div class="field">
+            <label class="field-label" for="protocol">接口协议</label>
+            <div class="protocol-select">
+              <select class="control" id="protocol" name="protocol">
+                <option value="" disabled selected>选择接口协议</option>
+                <option value="openai">OpenAI Chat Completions</option>
+                <option value="anthropic">Anthropic Messages</option>
+                <option value="responses">OpenAI Responses</option>
+              </select>
+              <svg class="icon protocol-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
             </div>
+            <p class="field-error" id="protocol-error" role="alert" hidden>请选择接口协议。</p>
+          </div>
           </div>
           <div class="field">
             <label class="field-label" for="api-key">API Key</label>
@@ -291,7 +297,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
                 <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.3-4 6.5-4 6.5 4 6.5 4-2.3 4-6.5 4S1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/></svg>
               </button>
             </div>
-            <div class="test-row">
+            <div class="test-row" id="test-row" hidden>
               <button class="btn secondary" id="test-connection" type="button">测试连接</button>
               <p class="test-result" id="test-result" role="status" hidden></p>
             </div>
@@ -307,32 +313,63 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
             </div>
             <p class="field-error" id="model-error" role="alert" hidden>请填写模型名称。</p>
           </div>
-          <button class="disclosure" id="advanced-toggle" type="button" aria-expanded="false" aria-controls="advanced-details">
-            <svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
-            <span>高级配置</span>
-          </button>
-          <div id="advanced-details" hidden>
-            <div class="field">
-              <span class="field-label">支持的输入</span>
-              <div class="capabilities">
-                <label class="check-row"><input type="checkbox" name="image">图片</label>
-                <label class="check-row"><input type="checkbox" name="pdf">PDF</label>
-                <label class="check-row"><input type="checkbox" name="video">视频</label>
-                <label class="check-row"><input type="checkbox" name="audio">音频</label>
-              </div>
+          <div class="field" id="catalog-field" hidden>
+            <label class="field-label" for="catalog-provider">数据服务商（可选）</label>
+            <input class="control mono" id="catalog-provider" name="catalogProvider" autocomplete="off" spellcheck="false">
+            <p class="field-note ok" id="catalog-matched" hidden></p>
+            <p class="field-note" id="catalog-missing" hidden>官方数据里没有这个模型，能力按下面的勾选处理。</p>
+          </div>
+          <div class="field">
+            <span class="field-label">支持的输入</span>
+            <div class="capabilities">
+              <label class="check-row"><input type="checkbox" name="image">图片</label>
+              <label class="check-row"><input type="checkbox" name="pdf">PDF</label>
+              <label class="check-row"><input type="checkbox" name="video">视频</label>
+              <label class="check-row"><input type="checkbox" name="audio">音频</label>
             </div>
-            <div class="field">
-              <label class="check-row"><input type="checkbox" id="subagent-allowed"><span>主代理可用它派子代理</span></label>
+          </div>
+          <div class="field">
+            <label class="check-row"><input type="checkbox" id="subagent-allowed"><span>主代理可用它派子代理</span></label>
+          </div>
+          <div class="field">
+            <label class="check-row"><input type="checkbox" id="reasoning" checked><span>思考模式</span></label>
+          </div>
+          <div class="field">
+            <label class="check-row"><input type="checkbox" id="reasoning-off"><span>允许关闭思考</span></label>
+          </div>
+          <div class="field" id="efforts-field" hidden>
+            <span class="field-label">支持的思考强度</span>
+            <div class="capabilities" id="effort-boxes"></div>
+          </div>
+          <div class="field" id="default-effort-field" hidden>
+            <label class="field-label" for="default-effort">默认思考强度</label>
+            <div class="protocol-select">
+              <select class="control" id="default-effort"></select>
+              <svg class="icon protocol-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
             </div>
-            <div class="field">
-              <label class="field-label" for="default-effort">默认思考强度</label>
-              <select class="control" id="default-effort"><option value="">默认</option><option>low</option><option>medium</option><option>high</option></select>
+          </div>
+          <div class="field" id="effort-loading-field" hidden>
+            <span class="field-label">默认思考强度</span>
+            <p class="field-note">查询中…</p>
+          </div>
+          <div class="field">
+            <label class="field-label" for="context-window">上下文窗口</label>
+            <div class="num-wrap">
+              <input class="control" id="context-window" name="contextWindow" type="text" inputmode="numeric" autocomplete="off">
+              <span class="num-unit">词元</span>
             </div>
-            <div class="field">
-              <label class="field-label" for="params">请求参数</label>
-              <textarea class="control mono params" id="params" spellcheck="false" placeholder='{"temperature":0.2}'></textarea>
-              <p class="field-error" id="params-error" role="alert" hidden>请求参数不是有效的 JSON，请检查括号和引号。</p>
+          </div>
+          <div class="field">
+            <label class="field-label" for="max-output">最大输出</label>
+            <div class="num-wrap">
+              <input class="control" id="max-output" name="maxOutput" type="text" inputmode="numeric" autocomplete="off">
+              <span class="num-unit">词元</span>
             </div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="params">请求参数</label>
+            <textarea class="control mono params" id="params" spellcheck="false" placeholder='{"temperature":0.2}'></textarea>
+            <p class="field-error" id="params-error" role="alert" hidden>请求参数不是有效的 JSON，请检查括号和引号。</p>
           </div>
         </form>
       </div>
@@ -353,10 +390,15 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
   <aside class="review-caption" aria-label="原型说明">
     <strong>此稿解决的问题</strong>
     <ul>
+      <li>能力字段与连接字段同列，没有需要展开的分组；原型稿里没有的思考模式、允许关闭思考、支持的思考强度、上下文窗口、最大输出与数据服务商按同一套字段样式补在这里。</li>
+      <li>默认思考强度是必填：没有「默认」这一项，选项就是该模型真有的档位，顺序与实现一致（关闭思考在最前）。它的箭头与接口协议是同一个自绘图标，浏览器不再画自己的箭头。</li>
+      <li>测试连接按钮默认隐藏，只有服务商已选、模型名非空、接口地址是 http(s)、自定义已选协议、请求参数是 JSON 对象时才出现，位置在 API Key 下方。</li>
       <li>模型名称默认是输入框；只有真的拉到候选才出现箭头，箭头只打开已拉到的演示列表。</li>
       <li>Key 输入 200ms 防抖、失焦立即；先填 Key 再选服务商也会立即加载。</li>
       <li>候选不按输入值过滤；自定义服务商、拉取失败或候选为空时保持输入框，不显示错误。</li>
       <li>选中 Anthropic 兼容线路后，接口协议锁定为 Anthropic 并置灰；改地址后解锁。</li>
+      <li>保存前在本页校验：服务商、模型名称、接口地址（必须是 http(s)）、自定义服务商的接口协议、请求参数（必须是 JSON 对象或 null），都给出内联提示并标红控件。</li>
+      <li>有未保存的更改时点返回或取消，先问一句。</li>
       <li>380、440、760px 使用同一任务顺序；保存区固定，表单内容独立滚动。</li>
     </ul>
     <p>原型不连接真实服务，模型列表为演示数据。测试连接的成功与失败可通过密钥内容演示；保存只展示完成状态，不写入模型列表。</p>
@@ -372,7 +414,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
   const fieldControls = [...modelForm.querySelectorAll('input, select, textarea')]
     .filter((control) => control.id !== 'provider-search');
   const providers = [
-    { id: 'zhipuai', name: '智谱', search: 'zhipu bigmodel glm', url: 'https://open.bigmodel.cn/api/paas/v4', protocol: 'openai', models: ['glm-5', 'glm-5.3', 'glm-5.3-flash'], endpoints: [
+    { id: 'zhipuai', name: '智谱', search: 'zhipu bigmodel glm', url: 'https://open.bigmodel.cn/api/paas/v4', protocol: 'openai', models: ['glm-5', 'glm-5.3', 'glm-5.3-flash'], efforts: ['minimal', 'low', 'medium', 'high'], reasoningOff: true, endpoints: [
       { name: '标准国内', url: 'https://open.bigmodel.cn/api/paas/v4', protocol: 'openai' },
       { name: '标准国际', url: 'https://api.z.ai/api/paas/v4', protocol: 'openai' },
       { name: 'Coding Plan 国内', url: 'https://open.bigmodel.cn/api/coding/paas/v4', protocol: 'openai' },
@@ -380,7 +422,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       { name: 'Coding Plan 国内（Anthropic）', url: 'https://open.bigmodel.cn/api/anthropic', protocol: 'anthropic' },
       { name: 'Coding Plan 国际（Anthropic）', url: 'https://api.z.ai/api/anthropic', protocol: 'anthropic' }
     ] },
-    { id: 'alibaba', name: '通义千问', search: 'alibaba qwen dashscope 百炼', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', protocol: 'openai', models: ['qwen3-max', 'qwen3-coder-plus', 'qwen3-vl-plus'], endpoints: [
+    { id: 'alibaba', name: '通义千问', search: 'alibaba qwen dashscope 百炼', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', protocol: 'openai', models: ['qwen3-max', 'qwen3-coder-plus', 'qwen3-vl-plus'], efforts: ['low', 'medium', 'high', 'xhigh'], reasoningOff: true, endpoints: [
       { name: '标准版国内', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', protocol: 'openai' },
       { name: '标准版国际', url: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', protocol: 'openai' },
       { name: '编程套餐国内', url: 'https://coding.dashscope.aliyuncs.com/v1', protocol: 'openai' },
@@ -391,10 +433,10 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       { name: 'Token Plan', url: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', protocol: 'openai' },
       { name: 'Token Plan（Anthropic）', url: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic', protocol: 'anthropic' }
     ] },
-    { id: 'deepseek', name: 'DeepSeek', search: 'deepseek 深度求索', url: 'https://api.deepseek.com', protocol: 'openai', models: ['deepseek-chat', 'deepseek-reasoner'], endpoints: [
+    { id: 'deepseek', name: 'DeepSeek', search: 'deepseek 深度求索', url: 'https://api.deepseek.com', protocol: 'openai', models: ['deepseek-chat', 'deepseek-reasoner'], efforts: ['low', 'medium', 'high'], reasoningOff: true, endpoints: [
       { name: '标准 API', url: 'https://api.deepseek.com', protocol: 'openai' }
     ] },
-    { id: 'moonshotai', name: 'Kimi', search: 'moonshot kimi 月之暗面', url: 'https://api.moonshot.cn/v1', protocol: 'openai', models: ['kimi-k2.5', 'kimi-k2-thinking', 'moonshot-v1-128k'], endpoints: [
+    { id: 'moonshotai', name: 'Kimi', search: 'moonshot kimi 月之暗面', url: 'https://api.moonshot.cn/v1', protocol: 'openai', models: ['kimi-k2.5', 'kimi-k2-thinking', 'moonshot-v1-128k'], efforts: ['minimal', 'low', 'medium', 'high'], reasoningOff: false, endpoints: [
       { name: '国内', url: 'https://api.moonshot.cn/v1', protocol: 'openai' },
       { name: '国际', url: 'https://api.moonshot.ai/v1', protocol: 'openai' },
       { name: 'Kimi Code 国内', url: 'https://api.kimi.com/coding/v1', protocol: 'openai' },
@@ -402,49 +444,164 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       { name: 'Kimi Code 国内（Anthropic）', url: 'https://api.kimi.com/coding', protocol: 'anthropic' },
       { name: 'Kimi Code 国际（Anthropic）', url: 'https://api.kimi.ai/coding', protocol: 'anthropic' }
     ] },
-    { id: 'minimax', name: 'MiniMax', search: 'minimax 海螺', url: 'https://api.minimax.io/anthropic', protocol: 'anthropic', models: ['MiniMax-M2.1', 'MiniMax-M2', 'abab6.5'], endpoints: [
+    { id: 'minimax', name: 'MiniMax', search: 'minimax 海螺', url: 'https://api.minimax.io/anthropic', protocol: 'anthropic', models: ['MiniMax-M2.1', 'MiniMax-M2', 'abab6.5'], efforts: ['low', 'medium', 'high', 'max'], reasoningOff: true, endpoints: [
       { name: '国际站', url: 'https://api.minimax.io/anthropic', protocol: 'anthropic' },
       { name: '国内', url: 'https://api.minimaxi.com/anthropic', protocol: 'anthropic' },
       { name: '国内（OpenAI）', url: 'https://api.minimax.cn/v1', protocol: 'openai' },
       { name: '国内（Anthropic）', url: 'https://api.minimax.cn/anthropic', protocol: 'anthropic' },
       { name: '国际站（OpenAI）', url: 'https://api.minimax.io/v1', protocol: 'openai' }
     ] },
-    { id: 'meituan', name: '美团 LongCat', search: 'meituan longcat 美团', url: 'https://api.longcat.chat/openai', protocol: 'openai', models: ['LongCat-Flash-Chat', 'LongCat-Flash-Thinking'], endpoints: [
+    { id: 'meituan', name: '美团 LongCat', search: 'meituan longcat 美团', url: 'https://api.longcat.chat/openai', protocol: 'openai', models: ['LongCat-Flash-Chat', 'LongCat-Flash-Thinking'], efforts: ['low', 'medium', 'high'], reasoningOff: false, endpoints: [
       { name: '标准 API', url: 'https://api.longcat.chat/openai', protocol: 'openai' }
     ] },
-    { id: 'tencent', name: '腾讯云 TokenHub', search: 'tencent hunyuan tokenhub 腾讯 混元', url: 'https://tokenhub.tencentmaas.com/v1', protocol: 'openai', models: ['hunyuan-t1', 'hunyuan-turbos-latest', 'hunyuan-vision'], endpoints: [
+    { id: 'tencent', name: '腾讯云 TokenHub', search: 'tencent hunyuan tokenhub 腾讯 混元', url: 'https://tokenhub.tencentmaas.com/v1', protocol: 'openai', models: ['hunyuan-t1', 'hunyuan-turbos-latest', 'hunyuan-vision'], efforts: ['low', 'medium', 'high'], reasoningOff: true, endpoints: [
       { name: '按量付费', url: 'https://tokenhub.tencentmaas.com/v1', protocol: 'openai' },
       { name: 'Token Plan', url: 'https://tokenhub.tencentmaas.com/plan/v3', protocol: 'openai' },
       { name: 'Token Plan（Anthropic）', url: 'https://tokenhub.tencentmaas.com/plan/anthropic', protocol: 'anthropic' }
     ] },
-    { id: 'qianfan', name: '百度千帆', search: 'baidu qianfan ernie 百度', url: 'https://qianfan.baidubce.com/v2', protocol: 'openai', models: ['ernie-4.5-turbo', 'ernie-4.5-turbo-vision', 'ernie-4.5-turbo-32k'], endpoints: [
+    { id: 'qianfan', name: '百度千帆', search: 'baidu qianfan ernie 百度', url: 'https://qianfan.baidubce.com/v2', protocol: 'openai', models: ['ernie-4.5-turbo', 'ernie-4.5-turbo-vision', 'ernie-4.5-turbo-32k'], efforts: ['low', 'medium', 'high'], reasoningOff: false, endpoints: [
       { name: '按量付费', url: 'https://qianfan.baidubce.com/v2', protocol: 'openai' }
     ] },
-    { id: 'stepfun', name: '阶跃星辰', search: 'stepfun step 阶跃', url: 'https://api.stepfun.com/v1', protocol: 'openai', models: ['step-3.5', 'step-3', 'step-2-16k'], endpoints: [
+    { id: 'stepfun', name: '阶跃星辰', search: 'stepfun step 阶跃', url: 'https://api.stepfun.com/v1', protocol: 'openai', models: ['step-3.5', 'step-3', 'step-2-16k'], efforts: ['low', 'medium', 'high'], reasoningOff: true, endpoints: [
       { name: '按量付费', url: 'https://api.stepfun.com/v1', protocol: 'openai' },
       { name: 'Step Plan', url: 'https://api.stepfun.com/step_plan/v1', protocol: 'openai' },
       { name: 'Step Plan（Anthropic）', url: 'https://api.stepfun.com/step_plan', protocol: 'anthropic' }
     ] },
-    { id: 'volcengine', name: '火山方舟', search: 'volcengine ark doubao 火山 豆包', url: 'https://ark.cn-beijing.volces.com/api/v3', protocol: 'openai', models: ['doubao-seed-1-6', 'doubao-seed-1-6-thinking', 'ark-code-latest'], endpoints: [
+    { id: 'volcengine', name: '火山方舟', search: 'volcengine ark doubao 火山 豆包', url: 'https://ark.cn-beijing.volces.com/api/v3', protocol: 'openai', models: ['doubao-seed-1-6', 'doubao-seed-1-6-thinking', 'ark-code-latest'], efforts: ['minimal', 'low', 'medium', 'high'], reasoningOff: true, endpoints: [
       { name: '按量付费', url: 'https://ark.cn-beijing.volces.com/api/v3', protocol: 'openai' },
       { name: 'Coding Plan', url: 'https://ark.cn-beijing.volces.com/api/coding/v3', protocol: 'openai' },
       { name: 'Coding Plan（Anthropic）', url: 'https://ark.cn-beijing.volces.com/api/coding', protocol: 'anthropic' }
     ] },
-    { id: 'byteplus', name: 'BytePlus（海外）', search: 'byteplus modelark', url: 'https://ark.ap-southeast.bytepluses.com/api/v3', protocol: 'openai', models: ['seed-1-6', 'seed-1-6-flash'], endpoints: [
+    { id: 'byteplus', name: 'BytePlus（海外）', search: 'byteplus modelark', url: 'https://ark.ap-southeast.bytepluses.com/api/v3', protocol: 'openai', models: ['seed-1-6', 'seed-1-6-flash'], efforts: ['low', 'medium', 'high'], reasoningOff: false, endpoints: [
       { name: '标准 API', url: 'https://ark.ap-southeast.bytepluses.com/api/v3', protocol: 'openai' }
     ] },
-    { id: 'custom', name: '自定义', search: 'custom 自定义', url: '', protocol: 'openai', models: [], endpoints: [] }
+    { id: 'custom', name: '自定义', search: 'custom 自定义', url: '', protocol: 'openai', models: [], efforts: [], reasoningOff: false, endpoints: [] }
   ];
-  const state = { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, modelActive: 0, providerModels: [], advanced: false, dirty: false, saved: false };
+  const state = { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, modelActive: 0, providerModels: [], ticked: [], effortsLoading: false, dirty: false, saved: false };
   let lastFocused = null;
   let apiKeyDebounce = null;
   const selectedProvider = () => providers.find((item) => item.id === state.provider);
   const filteredProviders = () => providers.filter((item) => (item.name + ' ' + item.search).toLowerCase().includes(state.query.trim().toLowerCase()));
   const canListProviderModels = () => Boolean(selectedProvider() && selectedProvider().id !== 'custom' && $('api-key').value.trim());
 
+  // The picker order every surface shares: `none` first, because it is the
+  // absence of thinking rather than a level of it.
+  const EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  const EFFORT_LABELS = { none: '关闭思考', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '最高', max: '极致' };
+  const levelLabel = (level) => EFFORT_LABELS[level] || level;
+  // The six a person may tick; `none` is a capability, not a level to choose.
+  const EFFORT_CHOICES = EFFORT_LEVELS.filter((level) => level !== 'none');
+  // Where the levels come from: the provider's own answer, or the boxes ticked
+  // by hand when no source lists them.
+  const effortsKnown = () => Boolean(selectedProvider()?.efforts?.length) || state.ticked.length > 0;
+  const sourceEfforts = () => (selectedProvider()?.efforts?.length ? selectedProvider().efforts : state.ticked);
+  // The dropdown's own options: the levels this model can be given, `none`
+  // among them only where turning thinking off is both possible and sendable.
+  const effortOptions = () => {
+    const named = sourceEfforts();
+    const off = $('reasoning-off').checked || named.includes('none');
+    const levels = named.filter((level) => level !== 'none');
+    if (off) levels.push('none');
+    return EFFORT_LEVELS.filter((level) => levels.includes(level));
+  };
+  // The level a picker opens on: the one already chosen when it is still
+  // offered, else the nearest to `medium`.
+  function preselectedEffort(levels, current) {
+    if (current && levels.includes(current)) return current;
+    const known = levels.filter((level) => level !== 'none');
+    if (!known.length) return levels[0] || '';
+    const at = EFFORT_LEVELS.indexOf('medium');
+    return known.find((level) => EFFORT_LEVELS.indexOf(level) >= at)
+      || [...known].reverse().find((level) => EFFORT_LEVELS.indexOf(level) < at)
+      || known[0];
+  }
+
+  function isHTTPBaseURL(value) {
+    try {
+      const url = new URL(value);
+      return (url.protocol === 'http:' || url.protocol === 'https:') && Boolean(url.host);
+    } catch {
+      return false;
+    }
+  }
+  // What the backend accepts: an object, or `null`, which it reads as nil.
+  function isJSONObject(raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed === null) return true;
+      return typeof parsed === 'object' && !Array.isArray(parsed);
+    } catch {
+      return false;
+    }
+  }
+  const isCustomProtocolChosen = () => Boolean($('protocol').value);
+
+  // The gateway refuses these outright, so the test connection is offered only
+  // once none of them is true.
+  function pageProblems() {
+    const base = $('base-url').value.trim();
+    return {
+      provider: !state.provider,
+      model: !$('model-name').value.trim(),
+      baseUrl: !base ? 'empty' : isHTTPBaseURL(base) ? '' : 'invalid',
+      protocol: state.provider === 'custom' && !isCustomProtocolChosen(),
+      params: Boolean($('params').value.trim()) && !isJSONObject($('params').value.trim()),
+    };
+  }
+  const hasProblem = (problems) => problems.provider || problems.model || problems.baseUrl !== '' || problems.protocol || problems.params;
+  function syncTestRow() {
+    $('test-row').hidden = hasProblem(pageProblems());
+  }
+
   function markDirty() {
     state.dirty = true;
     state.saved = false;
+    syncTestRow();
+  }
+
+  // The level field: the boxes when no source listed levels, the dropdown when
+  // one did (or the boxes were ticked), nothing at all for a model with none.
+  function syncEffortFields() {
+    const levels = effortOptions();
+    const boxes = $('efforts-field');
+    const dropdown = $('default-effort-field');
+    const loading = $('effort-loading-field');
+    boxes.hidden = effortsKnown();
+    if (!boxes.hidden) renderEffortBoxes();
+    dropdown.hidden = !levels.length || state.effortsLoading;
+    loading.hidden = !state.effortsLoading;
+    if (!levels.length) return;
+    const select = $('default-effort');
+    const kept = select.value;
+    select.replaceChildren();
+    levels.forEach((level) => {
+      const option = document.createElement('option');
+      option.value = level;
+      option.textContent = levelLabel(level);
+      select.appendChild(option);
+    });
+    select.value = preselectedEffort(levels, kept);
+  }
+  function renderEffortBoxes() {
+    const box = $('effort-boxes');
+    box.replaceChildren();
+    EFFORT_CHOICES.forEach((level) => {
+      const label = document.createElement('label');
+      label.className = 'check-row';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.dataset.effort = level;
+      input.checked = state.ticked.includes(level);
+      input.addEventListener('change', () => {
+        const next = input.checked ? [...state.ticked, level] : state.ticked.filter((entry) => entry !== level);
+        state.ticked = EFFORT_CHOICES.filter((entry) => next.includes(entry));
+        markDirty();
+        syncEffortFields();
+      });
+      label.appendChild(input);
+      label.appendChild(document.createTextNode(levelLabel(level)));
+      box.appendChild(label);
+    });
   }
   // The name picker appears only once a list actually arrived: an arrow over an
   // empty list would promise something the provider never gave. The custom
@@ -452,6 +609,9 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
   function syncModelSelectable() {
     const selectable = state.providerModels.length > 0;
     $('model-name-toggle').hidden = !selectable;
+    // The placeholder names the first id the provider actually answered with,
+    // never a static demo list.
+    $('model-name').placeholder = selectable ? '例如 ' + state.providerModels[0] : '例如 glm-5';
     if (!selectable) closeModels(false);
   }
   // An Anthropic-compatible line speaks one protocol, so the choice is made and
@@ -471,6 +631,13 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     if (!$('protocol').disabled) return;
     $('protocol').disabled = false;
     document.querySelector('.protocol-chevron').classList.remove('is-disabled');
+  }
+  // 「数据服务商」 belongs to a custom row only: another provider's row is
+  // described by its own pair.
+  function syncCatalogField() {
+    $('catalog-field').hidden = state.provider !== 'custom';
+    $('catalog-matched').hidden = true;
+    $('catalog-missing').hidden = true;
   }
   function renderModelOptions() {
     const box = $('model-options');
@@ -585,21 +752,25 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       apiKeyDebounce = null;
     }
     state.provider = id;
+    state.ticked = [];
     $('provider-trigger').removeAttribute('aria-invalid');
     $('provider-trigger').removeAttribute('aria-describedby');
     $('provider-error').hidden = true;
     $('provider-name').textContent = item.name;
     $('provider-name').classList.remove('placeholder');
-    $('model-name').placeholder = item.models.length ? '例如 ' + item.models[0] : '';
+    // A service that speaks no known protocol opens on the placeholder: the
+    // reader picks one, and Save says so until they do.
+    if (item.id === 'custom') $('protocol').value = '';
     $('base-url').value = item.url;
-    applyProtocol(item.protocol);
+    applyProtocol(item.id === 'custom' ? '' : item.protocol);
     closeEndpoints();
     renderEndpoints();
     invalidateProviderModels();
+    syncCatalogField();
+    syncEffortFields();
     closeProviders();
     markDirty();
     loadProviderModels();
-    $('model-name').focus();
   }
   function renderEndpoints() {
     const item = selectedProvider();
@@ -648,45 +819,29 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     closeEndpoints(true);
     markDirty();
   }
-  function toggleAdvanced() {
-    state.advanced = !state.advanced;
-    $('advanced-toggle').setAttribute('aria-expanded', String(state.advanced));
-    $('advanced-details').hidden = !state.advanced;
+  function setInvalid(control, errorId, message) {
+    if (!message) {
+      control.removeAttribute('aria-invalid');
+      control.removeAttribute('aria-describedby');
+      $(errorId).hidden = true;
+      return true;
+    }
+    control.setAttribute('aria-invalid', 'true');
+    control.setAttribute('aria-describedby', errorId);
+    $(errorId).textContent = message;
+    $(errorId).hidden = false;
+    return false;
   }
+  // The same rules the implementation uses, so a form this prototype calls
+  // complete is one the gateway would accept.
   function validate() {
-    let valid = true;
-    if (!state.provider) {
-      $('provider-trigger').setAttribute('aria-invalid', 'true');
-      $('provider-trigger').setAttribute('aria-describedby', 'provider-error');
-      $('provider-error').hidden = false;
-      valid = false;
-    } else {
-      $('provider-trigger').removeAttribute('aria-invalid');
-      $('provider-trigger').removeAttribute('aria-describedby');
-      $('provider-error').hidden = true;
-    }
-    if (!$('model-name').value.trim()) {
-      $('model-name').setAttribute('aria-invalid', 'true');
-      $('model-name').setAttribute('aria-describedby', 'model-error');
-      $('model-error').hidden = false;
-      valid = false;
-    } else {
-      $('model-name').removeAttribute('aria-invalid');
-      $('model-name').removeAttribute('aria-describedby');
-      $('model-error').hidden = true;
-    }
-    if ($('params').value.trim()) {
-      try {
-        JSON.parse($('params').value);
-        $('params').removeAttribute('aria-invalid');
-        $('params-error').hidden = true;
-      } catch {
-        $('params').setAttribute('aria-invalid', 'true');
-        $('params-error').hidden = false;
-        if (!state.advanced) toggleAdvanced();
-        valid = false;
-      }
-    }
+    const problems = pageProblems();
+    const baseMessage = problems.baseUrl === 'empty' ? '请填写接口地址。' : problems.baseUrl === 'invalid' ? '接口地址必须是 http(s) 地址。' : '';
+    let valid = setInvalid($('provider-trigger'), 'provider-error', problems.provider ? '请选择服务商。' : '');
+    valid = setInvalid($('model-name'), 'model-error', problems.model ? '请填写模型名称。' : '') && valid;
+    valid = setInvalid($('base-url'), 'base-url-error', baseMessage) && valid;
+    valid = setInvalid($('protocol'), 'protocol-error', problems.protocol ? '请选择接口协议。' : '') && valid;
+    valid = setInvalid($('params'), 'params-error', problems.params ? '请求参数不是有效的 JSON，请检查括号和引号。' : '') && valid;
     if (!valid) {
       const first = document.querySelector('[aria-invalid="true"]');
       if (first) { first.focus(); first.scrollIntoView({ block: 'nearest', behavior: 'instant' }); }
@@ -707,7 +862,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       $('test-connection').textContent = '测试连接';
       $('test-result').className = 'test-result ' + (fail ? 'error' : 'ok');
       $('test-result').hidden = false;
-      $('test-result').textContent = fail ? '连接失败，请检查连接配置。' : '连接成功。';
+      $('test-result').textContent = fail ? '连接失败，请检查连接配置。（the API key was refused）' : '连接成功。';
     }, 700);
   }
   function showDiscard() {
@@ -751,7 +906,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     modelForm.hidden = false;
     closeProviders(false);
     modelForm.reset();
-    Object.assign(state, { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, modelActive: 0, providerModels: [], advanced: false, dirty: false, saved: false });
+    Object.assign(state, { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, modelActive: 0, providerModels: [], ticked: [], effortsLoading: false, dirty: false, saved: false });
     unlockProtocol();
     invalidateProviderModels();
     $('page-foot').hidden = false;
@@ -768,28 +923,62 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     $('model-name').removeAttribute('aria-invalid');
     $('model-name').removeAttribute('aria-describedby');
     $('model-name').placeholder = '例如 glm-5';
+    $('base-url-error').hidden = true;
+    $('base-url').removeAttribute('aria-invalid');
+    $('base-url').removeAttribute('aria-describedby');
+    $('protocol-error').hidden = true;
+    $('protocol').removeAttribute('aria-invalid');
+    $('protocol').removeAttribute('aria-describedby');
     $('test-result').className = 'test-result';
     $('test-result').hidden = true;
     $('test-result').textContent = '';
     $('test-connection').disabled = false;
     $('test-connection').textContent = '测试连接';
-    $('advanced-toggle').setAttribute('aria-expanded', 'false');
-    $('advanced-details').hidden = true;
     $('secret-toggle').setAttribute('aria-pressed', 'false');
     $('secret-toggle').setAttribute('aria-label', '显示 API Key');
     $('secret-toggle').title = '显示 API Key';
     $('params-error').hidden = true;
     $('params').removeAttribute('aria-invalid');
+    $('params').removeAttribute('aria-describedby');
+    $('reasoning').checked = true;
+    $('reasoning-off').checked = false;
+    $('context-window').placeholder = '';
+    $('max-output').placeholder = '';
+    syncCatalogField();
+    syncEffortFields();
+    syncTestRow();
     if (scenario === 'preset') {
       $('api-key').value = 'demo-key-not-a-real-secret';
       chooseProvider('zhipuai');
       $('model-name').value = 'glm-5';
       state.modelActive = Math.max(0, state.providerModels.indexOf('glm-5'));
       renderModelOptions();
+      $('context-window').placeholder = '128000';
+      $('max-output').placeholder = '16384';
       state.dirty = true;
+      syncTestRow();
     } else if (scenario === 'custom') {
       chooseProvider('custom');
       $('base-url').focus();
+    } else if (scenario === 'levels') {
+      // No source lists this model's levels: the boxes are the answer, and
+      // ticking them is what brings the dropdown into existence.
+      chooseProvider('custom');
+      $('base-url').value = 'https://api.example.com/v1';
+      $('protocol').value = 'openai';
+      $('model-name').value = 'glm-5';
+      state.ticked = ['low', 'medium', 'high'];
+      $('reasoning-off').checked = true;
+      syncEffortFields();
+      syncTestRow();
+      state.dirty = true;
+    } else if (scenario === 'loading') {
+      chooseProvider('zhipuai');
+      $('model-name').value = 'glm-5';
+      state.effortsLoading = true;
+      syncEffortFields();
+      state.dirty = true;
+      syncTestRow();
     } else {
       closeEndpoints();
       renderEndpoints();
@@ -869,12 +1058,24 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
   $('page-body').addEventListener('input', (event) => {
     if (!fieldControls.includes(event.target)) return;
     markDirty();
-    if (event.target.id === 'base-url') unlockProtocol();
+    if (event.target.id === 'base-url') {
+      unlockProtocol();
+      $('base-url').removeAttribute('aria-invalid');
+      $('base-url').removeAttribute('aria-describedby');
+      $('base-url-error').hidden = true;
+    }
     if (event.target.id === 'model-name') { $('model-name').removeAttribute('aria-invalid'); $('model-error').hidden = true; }
+    if (event.target.id === 'params') { $('params').removeAttribute('aria-invalid'); $('params-error').hidden = true; }
   });
   $('page-body').addEventListener('change', (event) => {
     if (!fieldControls.includes(event.target)) return;
     markDirty();
+    if (event.target.id === 'protocol') {
+      $('protocol').removeAttribute('aria-invalid');
+      $('protocol').removeAttribute('aria-describedby');
+      $('protocol-error').hidden = true;
+    }
+    if (event.target.id === 'reasoning-off' || event.target.id === 'default-effort') syncEffortFields();
   });
   $('endpoint-toggle').addEventListener('click', () => state.endpointsOpen ? closeEndpoints(true) : openEndpoints());
   $('base-url').addEventListener('keydown', (event) => {
@@ -898,7 +1099,6 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     if (state.endpointsOpen && !$('endpoint').contains(event.target)) closeEndpoints(false);
   });
   modelForm.addEventListener('submit', (event) => { event.preventDefault(); saveModel(); });
-  $('advanced-toggle').addEventListener('click', toggleAdvanced);
   $('secret-toggle').addEventListener('click', () => {
     const show = $('api-key').type === 'password';
     $('api-key').type = show ? 'text' : 'password';
