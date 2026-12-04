@@ -160,7 +160,7 @@ const HOST_SCRIPT = ({ models, subscriptions, providers, offers, tokens }) => {
     if (path.startsWith('/api/llm-models/provider-models')) return { models: ['glm-5', 'glm-5.3'] };
     if (path.startsWith('/api/llm-models/test')) return { ok: true };
     if (path.startsWith('/api/llm-models/catalog-caps')) {
-      return { effortsKnown: true, efforts: ['low', 'medium', 'high'], contextWindow: 128000, maxOutput: 16384 };
+      return { effortsKnown: true, efforts: ['low', 'medium', 'high'], contextWindow: 128000, maxOutput: 32768 };
     }
     if (path.startsWith('/api/llm-models')) return { models, total: models.length, page: 1, pageSize: 200, defaultModelId: 'm1' };
     if (path.startsWith('/api/llm-providers')) return providers;
@@ -581,6 +581,20 @@ function hexToRgb(hex) {
             test: document.querySelector('[data-testid="models-test"]') !== null,
             capsFields: document.querySelectorAll('.caps .mf-field').length,
             capsDisclosure: document.querySelector('.caps button[aria-expanded]') !== null,
+            sliders: {
+              context: document.querySelector('input[type="range"][data-field="contextWindow"]') !== null,
+              output: document.querySelector('input[type="range"][data-field="maxOutput"]') !== null,
+            },
+            // Nothing else lives in those two rows: no box to tick, no unit, no
+            // note explaining what a token is.
+            sliderRowExtras: ['contextWindow', 'maxOutput'].map((field) => {
+              const row = document.querySelector(`input[data-field="${field}"]`).closest('.mf-field');
+              return {
+                checkbox: row.querySelector('input[type="checkbox"]') !== null,
+                unit: row.querySelector('.mf-unit') !== null,
+                note: row.querySelector('.mf-note') !== null,
+              };
+            }),
             saveMinWidth: getComputedStyle(save).minWidth,
             saveBg: getComputedStyle(save).backgroundColor,
             saveColor: getComputedStyle(save).color,
@@ -609,6 +623,16 @@ function hexToRgb(hex) {
           assert.equal(form.test, false, 'an incomplete form offers no test connection');
           assert.equal(form.capsDisclosure, false, 'no disclosure is left to open');
           assert.equal(form.capsFields, 8, 'every capability row is a flat mf-field');
+          // The two numbers are sliders, and nothing else lives in their rows.
+          assert.deepEqual(form.sliders, { context: true, output: true }, 'the two numbers are sliders');
+          assert.deepEqual(
+            form.sliderRowExtras,
+            [
+              { checkbox: false, unit: false, note: false },
+              { checkbox: false, unit: false, note: false },
+            ],
+            'a slider row carries no checkbox, unit or note',
+          );
           assert.equal(form.saveMinWidth, '62px');
           assert.equal(form.saveBg, hexToRgb(TOKENS[theme]['button-background']));
           assert.equal(form.saveColor, hexToRgb(TOKENS[theme]['button-foreground']));
@@ -685,6 +709,23 @@ function hexToRgb(hex) {
             // 2026-12-05): neither beside nor under the API Key field.
             testInModelField: document.querySelector('[data-testid="models-test"]').closest('.mf-field--model') !== null,
             testBelowName: test.top >= name.bottom,
+            // The two numbers are sliders resting on the ceiling (owner
+            // 2026-12-05): the model data answers 128000 and 32768, so the
+            // window offers 16K / 64K / 128K and the output 4K / 16K / 33K /
+            // 64K / 128K, each resting on its own last stop.
+            contextRange: document.querySelector('input[type="range"][data-field="contextWindow"]')?.value ?? null,
+            contextMax: document.querySelector('input[type="range"][data-field="contextWindow"]')?.max ?? null,
+            contextText: document.querySelector('input[data-field="contextWindow"]').closest('.mf-field').querySelector('.mf-tick-label--current')?.textContent?.trim() ?? '',
+            outputRange: document.querySelector('input[type="range"][data-field="maxOutput"]')?.value ?? null,
+            outputMax: document.querySelector('input[type="range"][data-field="maxOutput"]')?.max ?? null,
+            outputText: document.querySelector('input[data-field="maxOutput"]').closest('.mf-field').querySelector('.mf-tick-label--current')?.textContent?.trim() ?? '',
+            // The rail shares the other fields' column: its edges are the
+            // params textarea's.
+            rail: (() => {
+              const rail = document.querySelector('.mf-rail').getBoundingClientRect();
+              const params = document.querySelector('[data-testid="models-params"]').getBoundingClientRect();
+              return { left: Math.round(rail.left), right: Math.round(rail.right), paramsLeft: Math.round(params.left), paramsRight: Math.round(params.right) };
+            })(),
             checkboxRows: document.querySelectorAll('.caps .mf-field input[type="checkbox"]').length,
             params: document.querySelector('[data-testid="models-params"]')?.tagName,
             firstCapsBorder: getComputedStyle(firstCapsRow).borderTopWidth,
@@ -697,6 +738,17 @@ function hexToRgb(hex) {
           assert.equal(filled.effortChevron, true, '默认思考强度 carries the page’s own chevron');
           assert.equal(filled.testInModelField, true, 'the test connection lives in the model name’s field');
           assert.equal(filled.testBelowName, true, 'the test connection sits under the model name input');
+          // The fixture answers 128000 and 32768: the window offers three stops
+          // and its own value is the ceiling, so it rests there; the output
+          // offers five and its own 32768 joined them, so it rests on that.
+          assert.equal(filled.contextMax, '2');
+          assert.equal(filled.contextRange, '2', 'the context slider rests on its own 128K');
+          assert.equal(filled.contextText, '128K');
+          assert.equal(filled.outputMax, '4');
+          assert.equal(filled.outputRange, '2', 'the output slider rests on its own 33K');
+          assert.equal(filled.outputText, '33K');
+          assert.equal(filled.rail.left, filled.rail.paramsLeft, 'the rail starts where the other controls start');
+          assert.equal(filled.rail.right, filled.rail.paramsRight, 'the rail ends where the other controls end');
           assert.ok(filled.checkboxRows >= 4, `the checkbox rows are in the DOM (${filled.checkboxRows})`);
           assert.equal(filled.params, 'TEXTAREA');
           // Sibling selectors match the DOM tree, so the first row under `.caps`
@@ -706,6 +758,24 @@ function hexToRgb(hex) {
         await noOverflow('filled form page');
         check(`form page at ${width}px ${theme}: the filled form does not scroll sideways`, () => {});
         if (shots) await page.screenshot({ path: path.join(shotDir, `422-shot-form-filled-${theme}-${width}.png`) });
+
+        // The whole rail is the hit area: a real press a third of the way along
+        // it jumps the thumb to the nearest stop, no aiming at the bar.
+        const railBox = await page.evaluate(() => {
+          const box = document.querySelector('input[data-field="contextWindow"]').closest('.mf-range').getBoundingClientRect();
+          return { x: box.left, y: box.top + box.height / 2, width: box.width };
+        });
+        await page.mouse.click(railBox.x + railBox.width / 3, railBox.y);
+        await page.waitForFunction(
+          () => document.querySelector('input[data-field="contextWindow"]').closest('.mf-field').querySelector('.mf-tick-label--current')?.textContent?.trim() === '64K',
+        );
+        check(`form page at ${width}px ${theme}: a press anywhere on the rail jumps to the nearest stop`, () => {});
+        // Put the thumb back so the screenshots and the discard step below see
+        // the resting state again.
+        await page.mouse.click(railBox.x + railBox.width - 2, railBox.y);
+        await page.waitForFunction(
+          () => document.querySelector('input[data-field="contextWindow"]').closest('.mf-field').querySelector('.mf-tick-label--current')?.textContent?.trim() === '128K',
+        );
 
         // Leaving with unsaved changes asks first.
         await page.fill('[data-testid="models-model-name"]', 'glm-5.3');

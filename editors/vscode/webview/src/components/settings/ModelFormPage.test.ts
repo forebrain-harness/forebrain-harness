@@ -113,6 +113,32 @@ async function settleCatalog(): Promise<void> {
 
 const alerts = (wrapper: VueWrapper): string[] => wrapper.findAll('[role="alert"]').map((node) => node.text())
 
+/** The field one slider row lives in, so a row's own scale is read from it. */
+function sliderRow(wrapper: VueWrapper, field: string): Element {
+  const row = wrapper.get(`input[data-field="${field}"]`).element.closest('.mf-field')
+  if (!row) throw new Error(`no .mf-field around ${field}`)
+  return row
+}
+const contextRow = (wrapper: VueWrapper): Element => sliderRow(wrapper, 'contextWindow')
+const outputRow = (wrapper: VueWrapper): Element => sliderRow(wrapper, 'maxOutput')
+
+/** A complete form whose catalog answers the two numbers the sliders read. */
+async function mountSliderPage(caps: { contextWindow: number; maxOutput: number }) {
+  vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+  vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+    effortsKnown: true,
+    efforts: ['low', 'medium', 'high'],
+    ...caps,
+  })
+  const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue({ ...row, id: 'row-new' })
+  const wrapper = mountPage()
+  await flushPromises()
+  await pickProvider(wrapper, 'deepseek')
+  await wrapper.get('[data-testid="models-model-name"]').setValue('deepseek-v4-pro')
+  await settleCatalog()
+  return { wrapper, create }
+}
+
 describe('the model form drawn as a settings page', () => {
   it('draws a page, not a drawer: its own title bar with a way back', async () => {
     vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
@@ -405,9 +431,130 @@ describe('the model form drawn as a settings page', () => {
     expect(levels).not.toContain('')
 
     expect(wrapper.get('[data-testid="models-params"]').element.tagName).toBe('TEXTAREA')
-    expect(wrapper.find('input[data-field="contextWindow"]').exists()).toBe(true)
-    expect(wrapper.find('input[data-field="maxOutput"]').exists()).toBe(true)
+    // The two numbers are sliders: a rail, a thumb, and one tick with its K/M
+    // label per stop. Nothing else lives in those rows.
+    expect(wrapper.get('input[data-field="contextWindow"]').attributes('type')).toBe('range')
+    expect(wrapper.get('input[data-field="maxOutput"]').attributes('type')).toBe('range')
+    expect(wrapper.find('.mf-rail').exists()).toBe(true)
+    expect(wrapper.find('.mf-thumb').exists()).toBe(true)
+    expect(wrapper.findAll('.mf-tick').length).toBeGreaterThan(0)
     expect(wrapper.find('[data-testid="models-catalog-missing"]').exists()).toBe(true)
+  })
+
+  it('rests both sliders on the catalog’s own stop, and stores nothing for it', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+      effortsKnown: true,
+      efforts: ['low', 'medium', 'high'],
+      contextWindow: 128000,
+      maxOutput: 32768,
+    })
+    const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue({ ...row, id: 'row-new' })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'deepseek')
+    await wrapper.get('[data-testid="models-model-name"]').setValue('deepseek-v4-pro')
+    await settleCatalog()
+
+    // 上下文窗口 offers 16K / 64K / 128K and rests on the ceiling;
+    // 最大输出 offers 4K / 16K / 33K / 64K / 128K and rests on its own 33K.
+    const context = wrapper.get('input[data-field="contextWindow"]').element as HTMLInputElement
+    expect(context.type).toBe('range')
+    expect(context.max).toBe('2')
+    expect(context.value).toBe('2')
+    expect(contextRow(wrapper).querySelector('.mf-tick-label--current')?.textContent).toBe('128K')
+    expect(outputRow(wrapper).querySelector('.mf-tick-label--current')?.textContent).toBe('33K')
+    expect(contextRow(wrapper).querySelector('input[type="checkbox"]')).toBeNull()
+    expect(outputRow(wrapper).querySelector('input[type="checkbox"]')).toBeNull()
+
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+    // An untouched row stores nothing, so the drawer writes no override.
+    expect(create.mock.calls[0][0].caps ?? {}).not.toHaveProperty('contextWindow')
+  })
+
+  it('moving the context slider to the 64K stop stores it', async () => {
+    const { wrapper, create } = await mountSliderPage({ contextWindow: 128000, maxOutput: 32768 })
+
+    await wrapper.get('input[data-field="contextWindow"]').setValue(1)
+    await flushPromises()
+
+    expect(contextRow(wrapper).querySelector('.mf-tick-label--current')?.textContent).toBe('64K')
+
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+    expect(create.mock.calls[0][0].caps).toMatchObject({ contextWindow: 64000 })
+  })
+
+  it('moving it back to the ceiling stores the catalog’s own value, which is no override', async () => {
+    const { wrapper, create } = await mountSliderPage({ contextWindow: 128000, maxOutput: 32768 })
+
+    await wrapper.get('input[data-field="contextWindow"]').setValue(1)
+    await flushPromises()
+    await wrapper.get('input[data-field="contextWindow"]').setValue(2)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+    expect(create.mock.calls[0][0].caps ?? {}).not.toHaveProperty('contextWindow')
+  })
+
+  it('falls back to a 1M ceiling when no source answers', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockRejectedValue(new Error('no source lists this model'))
+    const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue({ ...row, id: 'row-new' })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'deepseek')
+    await wrapper.get('[data-testid="models-model-name"]').setValue('deepseek-v4-pro')
+    await settleCatalog()
+
+    // 上下文窗口 offers 64K / 256K / 1M and 最大输出 16K / 64K / 256K / 1M.
+    const context = wrapper.get('input[data-field="contextWindow"]').element as HTMLInputElement
+    const output = wrapper.get('input[data-field="maxOutput"]').element as HTMLInputElement
+    expect(context.max).toBe('2')
+    expect(context.value).toBe('2')
+    expect(output.max).toBe('3')
+    expect(output.value).toBe('3')
+
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+    const saved = create.mock.calls[0][0].caps ?? {}
+    expect(saved).not.toHaveProperty('contextWindow')
+    expect(saved).not.toHaveProperty('maxOutput')
+
+    await wrapper.get('input[data-field="contextWindow"]').setValue(0)
+    await flushPromises()
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+    expect(create.mock.calls[1][0].caps).toMatchObject({ contextWindow: 64000 })
+  })
+
+  it('never offers a stop above the model’s own context window', async () => {
+    const { wrapper } = await mountSliderPage({ contextWindow: 128000, maxOutput: 32768 })
+
+    // A K/M label read back as the token count it stands for.
+    const tokens = (text: string | null | undefined): number => {
+      const match = /^([\d.]+)([KM])$/.exec(text ?? '')
+      return match ? Number(match[1]) * (match[2] === 'M' ? 1000000 : 1000) : Number.NaN
+    }
+    for (const row of [contextRow(wrapper), outputRow(wrapper)]) {
+      const stops = [...row.querySelectorAll('.mf-tick-label')].map((node) => tokens(node.textContent))
+      expect(Math.max(...stops)).toBeLessThanOrEqual(128000)
+    }
+    // The ceiling is the model's own context window, so the last stop is it.
+    expect(tokens(contextRow(wrapper).querySelector('.mf-tick-label--end')?.textContent)).toBe(128000)
+  })
+
+  it('draws one label when two neighbours round to the same K', async () => {
+    const { wrapper } = await mountSliderPage({ contextWindow: 128000, maxOutput: 16384 })
+
+    // 16384 sits next to the fixed 16000 stop and both read 16K: the row's own
+    // value keeps the label, the fixed one steps aside.
+    const labels = [...outputRow(wrapper).querySelectorAll('.mf-tick-label')].map((node) => node.textContent)
+    expect(labels.filter((text) => text === '16K')).toHaveLength(1)
   })
 
   it('opens the provider list as the page’s own popover, with 自定义 last', async () => {

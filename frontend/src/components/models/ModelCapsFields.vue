@@ -95,37 +95,86 @@
       <span class="mf-note">{{ t('models.capsEffortLoading') }}</span>
     </div>
 
+    <!-- 「上下文窗口」 and 「最大输出」 are sliders (owner 2026-12-05): a thick
+         rounded rail, an upright bar for the thumb, and one tick with its K/M
+         label per stop. No unit, no note, no box: what a token is needs no
+         explaining here. The whole rail is the hit area, so nobody has to aim
+         at a six-pixel bar; the hidden range input keeps the keyboard. -->
     <div class="mf-field">
       <label class="mf-label" :for="contextId">{{ t('models.capsContext') }}</label>
-      <div class="mf-num">
+      <div
+        class="mf-range"
+        :style="{ '--p': String(progress('contextWindow')) }"
+        @pointerdown="onPress('contextWindow', $event)"
+        @pointermove="onMove('contextWindow', $event)"
+        @pointerup="onRelease"
+        @pointercancel="onRelease"
+      >
+        <div class="mf-rail"><div class="mf-fill" /></div>
+        <div class="mf-thumb" />
         <input
           :id="contextId"
-          type="text"
-          inputmode="numeric"
-          class="mf-control"
-          :value="draft.contextWindow ?? ''"
-          :placeholder="placeholder(catalog.contextWindow)"
+          ref="contextInput"
+          type="range"
+          min="0"
+          :max="stopsFor('contextWindow').length - 1"
+          step="1"
+          :value="stopIndex('contextWindow')"
+          :aria-valuetext="currentLabel('contextWindow')"
           data-field="contextWindow"
-          @input="setNumber('contextWindow', ($event.target as HTMLInputElement).value)"
+          @input="onInput('contextWindow', $event)"
         />
-        <span class="mf-unit">{{ t('models.capsTokens') }}</span>
+      </div>
+      <div class="mf-scale">
+        <template v-for="(stop, index) in stopsFor('contextWindow')" :key="index">
+          <span class="mf-tick" :style="{ left: at(index, 'contextWindow') }" />
+          <span
+            v-if="drawsLabel('contextWindow', index)"
+            class="mf-tick-label"
+            :class="labelClass('contextWindow', index)"
+            :data-index="index"
+            :style="{ left: at(index, 'contextWindow') }"
+          >{{ tokenLabel(stop) }}</span>
+        </template>
       </div>
     </div>
 
     <div class="mf-field">
       <label class="mf-label" :for="maxOutputId">{{ t('models.capsMaxOutput') }}</label>
-      <div class="mf-num">
+      <div
+        class="mf-range"
+        :style="{ '--p': String(progress('maxOutput')) }"
+        @pointerdown="onPress('maxOutput', $event)"
+        @pointermove="onMove('maxOutput', $event)"
+        @pointerup="onRelease"
+        @pointercancel="onRelease"
+      >
+        <div class="mf-rail"><div class="mf-fill" /></div>
+        <div class="mf-thumb" />
         <input
           :id="maxOutputId"
-          type="text"
-          inputmode="numeric"
-          class="mf-control"
-          :value="draft.maxOutput ?? ''"
-          :placeholder="placeholder(catalog.maxOutput)"
+          ref="outputInput"
+          type="range"
+          min="0"
+          :max="stopsFor('maxOutput').length - 1"
+          step="1"
+          :value="stopIndex('maxOutput')"
+          :aria-valuetext="currentLabel('maxOutput')"
           data-field="maxOutput"
-          @input="setNumber('maxOutput', ($event.target as HTMLInputElement).value)"
+          @input="onInput('maxOutput', $event)"
         />
-        <span class="mf-unit">{{ t('models.capsTokens') }}</span>
+      </div>
+      <div class="mf-scale">
+        <template v-for="(stop, index) in stopsFor('maxOutput')" :key="index">
+          <span class="mf-tick" :style="{ left: at(index, 'maxOutput') }" />
+          <span
+            v-if="drawsLabel('maxOutput', index)"
+            class="mf-tick-label"
+            :class="labelClass('maxOutput', index)"
+            :data-index="index"
+            :style="{ left: at(index, 'maxOutput') }"
+          >{{ tokenLabel(stop) }}</span>
+        </template>
       </div>
     </div>
 
@@ -368,6 +417,184 @@ const effortId = 'mf-default-effort'
 const contextId = 'mf-context-window'
 const maxOutputId = 'mf-max-output'
 const paramsId = 'mf-params'
+
+/** The fixed stops between a row's floor and its ceiling, four times apart, so
+ *  every label has room and the thumb lands on round numbers. */
+const LADDER = [1000, 4000, 16000, 64000, 256000, 1000000, 4000000, 16000000]
+/** The round values a floor may land on. */
+const NICE = [
+  1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 512000, 1000000, 2000000, 4000000, 8000000, 16000000,
+]
+/** The ceiling both rows use when models.json carries no context for this model. */
+const DEFAULT_MAX = 1000000
+
+type SliderKey = 'contextWindow' | 'maxOutput'
+
+/** The row's own value from the catalog. */
+function officialFor(key: SliderKey): number | undefined {
+  return key === 'contextWindow' ? props.catalog.contextWindow : props.catalog.maxOutput
+}
+
+/** A token count in K or M: 1M and 128K, never a raw number. */
+function tokenLabel(value: number): string {
+  if (value >= 1000000) {
+    const millions = Math.round((value / 1000000) * 10) / 10
+    return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`
+  }
+  return `${Math.round(value / 1000)}K`
+}
+
+/** The largest round value not above the one asked for. */
+function niceFloor(value: number): number {
+  let best = NICE[0]
+  for (const step of NICE) if (step <= value) best = step
+  return best
+}
+
+/** The stops one row offers. The model's context window is the ceiling for
+ *  both rows (1M when models.json has none); the floor is a fraction of that
+ *  ceiling, an eighth for the window and a thirty-second for the output, so no
+ *  row offers a value too small to mean anything. The row's own official value
+ *  joins the stops when it is not one of them, so the thumb can rest exactly on
+ *  what the catalog says. */
+function stopsFor(key: SliderKey): number[] {
+  const max = props.catalog.contextWindow ?? DEFAULT_MAX
+  const official = officialFor(key)
+  const min = niceFloor(max / (key === 'contextWindow' ? 8 : 32))
+  if (min >= max) return [max]
+  let stops = [min, ...LADDER.filter((value) => value > min && value < max), max]
+  if (official !== undefined && official > min && official < max && !stops.includes(official)) {
+    stops = [...stops, official].sort((a, b) => a - b)
+  }
+  return stops
+}
+
+/** Where an untouched row sits: on its own official value when that is a stop,
+ *  on the floor when the official value is below it, else on the ceiling. */
+function restIndex(key: SliderKey): number {
+  const stops = stopsFor(key)
+  const official = officialFor(key)
+  const officialIndex = official === undefined ? -1 : stops.indexOf(official)
+  if (officialIndex >= 0) return officialIndex
+  if (official !== undefined && official < stops[0]) return 0
+  return stops.length - 1
+}
+
+/** The stop the thumb is on: the stored value's own stop, the nearest one when
+ *  an older row stores a value no stop names, and the resting stop while the
+ *  row is untouched. */
+function stopIndex(key: SliderKey): number {
+  const stops = stopsFor(key)
+  const stored = props.draft[key]
+  if (stored === undefined) return restIndex(key)
+  const exact = stops.indexOf(stored)
+  if (exact >= 0) return exact
+  let best = 0
+  let distance = Math.abs(stops[0] - stored)
+  for (let index = 1; index < stops.length; index += 1) {
+    const next = Math.abs(stops[index] - stored)
+    if (next < distance) {
+      best = index
+      distance = next
+    }
+  }
+  return best
+}
+
+/** How far along the rail the thumb sits, 0 to 1. */
+function progress(key: SliderKey): number {
+  const stops = stopsFor(key)
+  return stops.length > 1 ? stopIndex(key) / (stops.length - 1) : 0
+}
+
+/** A stop's place on the rail: the thumb's travel is inset 4px at each end, so
+ *  the first and last stops sit inside the rounded corners. */
+function at(index: number, key: SliderKey): string {
+  const stops = stopsFor(key)
+  return `calc(4px + (100% - 8px) * ${stops.length > 1 ? index / (stops.length - 1) : 0})`
+}
+
+/** Two neighbours that round to the same K would read as one label twice: the
+ *  row's own value keeps its label, the fixed one steps aside. */
+function drawsLabel(key: SliderKey, index: number): boolean {
+  const stops = stopsFor(key)
+  const texts = stops.map(tokenLabel)
+  const official = officialFor(key)
+  const officialIndex = official === undefined ? -1 : stops.indexOf(official)
+  const twin = texts[index - 1] === texts[index] || texts[index + 1] === texts[index]
+  return !twin || index === officialIndex
+}
+
+function labelClass(key: SliderKey, index: number): Record<string, boolean> {
+  const stops = stopsFor(key)
+  return {
+    'mf-tick-label--current': index === stopIndex(key),
+    'mf-tick-label--start': index === 0,
+    'mf-tick-label--end': index === stops.length - 1,
+  }
+}
+
+/** What the current stop reads, and what a screen reader hears in place of the
+ *  raw index the control carries. */
+function currentLabel(key: SliderKey): string {
+  return tokenLabel(stopsFor(key)[stopIndex(key)])
+}
+
+/** Moving the thumb stores that stop's value — the same shape `setNumber`
+ *  writes for the drawer. An untouched row stores nothing, so the drawer
+ *  writes no override for it. */
+function setStop(key: SliderKey, index: number): void {
+  if (!Number.isFinite(index)) return
+  const stops = stopsFor(key)
+  const bounded = Math.min(stops.length - 1, Math.max(0, Math.trunc(index)))
+  if (stops[bounded] === props.draft[key]) return
+  emit('update:draft', { ...props.draft, [key]: stops[bounded] })
+}
+
+function onInput(key: SliderKey, event: Event): void {
+  setStop(key, Number((event.target as HTMLInputElement).value))
+}
+
+const contextInput = ref<HTMLInputElement | null>(null)
+const outputInput = ref<HTMLInputElement | null>(null)
+let dragging: SliderKey | null = null
+
+function inputFor(key: SliderKey): HTMLInputElement | null {
+  return key === 'contextWindow' ? contextInput.value : outputInput.value
+}
+
+/** The stop nearest to where the pointer is, measured along the rail's own
+ *  travel. */
+function nearestStop(key: SliderKey, clientX: number): number {
+  const box = inputFor(key)?.closest('.mf-range')?.getBoundingClientRect()
+  const stops = stopsFor(key)
+  if (!box) return stopIndex(key)
+  const p = Math.min(1, Math.max(0, (clientX - box.left - 4) / (box.width - 8)))
+  return Math.round(p * (stops.length - 1))
+}
+
+/** The whole rail is the hit area: a press jumps to the nearest stop and a
+ *  drag follows, so nobody has to aim at a six-pixel bar. The hidden input
+ *  takes the focus, which is what keeps the arrow keys working. */
+function onPress(key: SliderKey, event: PointerEvent): void {
+  dragging = key
+  try {
+    ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+  } catch {
+    // A synthetic pointer has nothing to capture; the drag still works while
+    // the pointer stays over the rail.
+  }
+  inputFor(key)?.focus()
+  setStop(key, nearestStop(key, event.clientX))
+}
+
+function onMove(key: SliderKey, event: PointerEvent): void {
+  if (dragging === key) setStop(key, nearestStop(key, event.clientX))
+}
+
+function onRelease(): void {
+  dragging = null
+}
 
 /** The levels a person may tick: the six, `none` being a capability. */
 const pickableLevels = EFFORT_CHOICES

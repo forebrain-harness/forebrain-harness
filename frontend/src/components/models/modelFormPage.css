@@ -473,20 +473,92 @@
 .mfp .mf-caps .mf-check input {
   margin: 0;
 }
-.mfp .mf-num {
+/* 「上下文窗口」 and 「最大输出」 are sliders (owner 2026-12-05): a thick rounded
+   rail, the chosen part of it filled, an upright bar for the thumb, and one
+   tick with its K/M label per stop. The rail and its scale share the other
+   fields' column, so their left and right edges line up with every other
+   control on the page. The whole rail is the hit area, so nobody has to aim at
+   a six-pixel bar; the hidden range input keeps the keyboard. */
+.mfp .mf-range {
   position: relative;
+  height: 34px;
+  touch-action: none;
+  cursor: pointer;
 }
-.mfp .mf-num .mf-control {
-  padding-right: 44px;
+.mfp .mf-rail {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border: 1px solid var(--input-border);
+  border-radius: 8px;
+  background: var(--input);
 }
-.mfp .mf-unit {
+.mfp .mf-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: calc(4px + (100% - 8px) * var(--p, 0));
+  background: color-mix(in srgb, var(--focus) 30%, var(--input));
+}
+.mfp .mf-thumb {
   position: absolute;
   top: 50%;
-  right: 9px;
-  transform: translateY(-50%);
-  color: var(--muted);
-  font-size: 11.5px;
+  left: calc(4px + (100% - 8px) * var(--p, 0));
+  width: 6px;
+  height: 28px;
+  border-radius: 3px;
+  background: var(--focus);
+  transform: translate(-50%, -50%);
   pointer-events: none;
+}
+.mfp .mf-range input {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: calc(100% - 8px);
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.mfp .mf-range:focus-within .mf-rail {
+  border-color: var(--focus);
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+.mfp .mf-scale {
+  position: relative;
+  height: 30px;
+  margin-top: 5px;
+}
+.mfp .mf-tick {
+  position: absolute;
+  top: 0;
+  width: 1px;
+  height: 8px;
+  background: var(--muted);
+  opacity: 0.7;
+  transform: translateX(-50%);
+}
+.mfp .mf-tick-label {
+  position: absolute;
+  top: 12px;
+  transform: translateX(-50%);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mfp .mf-tick-label--current {
+  color: var(--fg);
+  font-weight: 600;
+}
+.mfp .mf-tick-label--start {
+  transform: translateX(-4px);
+}
+.mfp .mf-tick-label--end {
+  transform: translateX(calc(-100% + 4px));
 }
 .mfp .mf-params {
   min-height: 64px;

@@ -172,9 +172,23 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
 .params { min-height: 64px; padding: 7px 8px; resize: vertical; line-height: 1.5; }
 .field-note { margin: 0; color: var(--muted); font-size: 11.5px; }
 .field-note.ok { color: var(--ok); }
-.num-wrap { position: relative; }
-.num-wrap .control { padding-right: 44px; }
-.num-unit { position: absolute; top: 50%; right: 9px; transform: translateY(-50%); color: var(--muted); font-size: 11.5px; pointer-events: none; }
+/* 「上下文窗口」 and 「最大输出」: a thick rounded rail, the chosen part of it
+   filled, an upright bar for the thumb, and one tick with its K/M label per
+   stop. The rail and its scale share the other fields' column, so their left and
+   right edges line up with every other control. The whole rail is the hit area,
+   so nobody has to aim at a six-pixel bar. */
+.range { position: relative; height: 34px; touch-action: none; cursor: pointer; }
+.rail { position: absolute; inset: 0; overflow: hidden; border: 1px solid var(--input-border); border-radius: 8px; background: var(--input); }
+.fill { position: absolute; top: 0; bottom: 0; left: 0; width: calc(4px + (100% - 8px) * var(--p, 0)); background: color-mix(in srgb, var(--focus) 30%, var(--input)); }
+.thumb { position: absolute; top: 50%; left: calc(4px + (100% - 8px) * var(--p, 0)); width: 6px; height: 28px; border-radius: 3px; background: var(--focus); transform: translate(-50%, -50%); pointer-events: none; }
+.range input { position: absolute; top: 0; bottom: 0; left: 4px; width: calc(100% - 8px); margin: 0; opacity: 0; pointer-events: none; }
+.range:focus-within .rail { border-color: var(--focus); outline: 1px solid var(--focus); outline-offset: -1px; }
+.scale { position: relative; height: 30px; margin-top: 5px; }
+.tick { position: absolute; top: 0; width: 1px; height: 8px; background: var(--muted); opacity: .7; transform: translateX(-50%); }
+.tick-label { position: absolute; top: 12px; transform: translateX(-50%); color: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tick-label.current { color: var(--fg); font-weight: 600; }
+.tick-label.edge-start { transform: translateX(-4px); }
+.tick-label.edge-end { transform: translateX(calc(-100% + 4px)); }
 .page-foot { flex: none; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 9px 20px; border-top: 1px solid var(--line); background: var(--bg); }
 .page-foot .btn { min-width: 62px; }
 .dialog-backdrop { position: absolute; z-index: 30; inset: 0; display: grid; place-items: center; padding: 20px; background: rgb(0 0 0 / 28%); }
@@ -354,17 +368,21 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
           </div>
           <div class="field">
             <label class="field-label" for="context-window">上下文窗口</label>
-            <div class="num-wrap">
-              <input class="control" id="context-window" name="contextWindow" type="text" inputmode="numeric" autocomplete="off">
-              <span class="num-unit">词元</span>
+            <div class="range" id="context-window-range">
+              <div class="rail"><div class="fill"></div></div>
+              <div class="thumb"></div>
+              <input type="range" id="context-window" name="contextWindow" min="0" step="1" autocomplete="off">
             </div>
+            <div class="scale" id="context-window-scale"></div>
           </div>
           <div class="field">
             <label class="field-label" for="max-output">最大输出</label>
-            <div class="num-wrap">
-              <input class="control" id="max-output" name="maxOutput" type="text" inputmode="numeric" autocomplete="off">
-              <span class="num-unit">词元</span>
+            <div class="range" id="max-output-range">
+              <div class="rail"><div class="fill"></div></div>
+              <div class="thumb"></div>
+              <input type="range" id="max-output" name="maxOutput" min="0" step="1" autocomplete="off">
             </div>
+            <div class="scale" id="max-output-scale"></div>
           </div>
           <div class="field">
             <label class="field-label" for="params">请求参数</label>
@@ -392,6 +410,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     <ul>
       <li>能力字段与连接字段同列，没有需要展开的分组；原型稿里没有的思考模式、允许关闭思考、支持的思考强度、上下文窗口、最大输出与数据服务商按同一套字段样式补在这里。</li>
       <li>默认思考强度是必填：没有「默认」这一项，选项就是该模型真有的档位，顺序与实现一致（关闭思考在最前）。它的箭头与接口协议是同一个自绘图标，浏览器不再画自己的箭头。</li>
+      <li>上下文窗口与最大输出是滑块：粗圆角轨道、已选段填色、竖条滑块头，轨道下每个档位一条刻度和一个 K/M 标签，当前档位的标签加粗。档位固定，滑块只能停在档位上；整条轨道都是点按区，点哪里滑块头就跳到最近的档位，按住拖动跟随，也可以用方向键。两行的上限都是 models.json 里该模型的 context，查不到时按 1M 算；最低档位按上限算出来（窗口取八分之一，输出取三十二分之一），不给太小的值。没有说明文案、没有勾选框、没有「词元」。</li>
       <li>测试连接按钮默认隐藏，只有服务商已选、模型名非空、接口地址是 http(s)、自定义已选协议、请求参数是 JSON 对象时才出现；它属于模型名称，不在 API Key 的旁边或下方。</li>
       <li>模型名称默认是输入框；只有真的拉到候选才出现箭头，箭头只打开已拉到的演示列表。</li>
       <li>Key 输入 200ms 防抖、失焦立即；先填 Key 再选服务商也会立即加载。</li>
@@ -414,7 +433,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
   const fieldControls = [...modelForm.querySelectorAll('input, select, textarea')]
     .filter((control) => control.id !== 'provider-search');
   const providers = [
-    { id: 'zhipuai', name: '智谱', search: 'zhipu bigmodel glm', url: 'https://open.bigmodel.cn/api/paas/v4', protocol: 'openai', models: ['glm-5', 'glm-5.3', 'glm-5.3-flash'], efforts: ['minimal', 'low', 'medium', 'high'], reasoningOff: true, endpoints: [
+    { id: 'zhipuai', name: '智谱', search: 'zhipu bigmodel glm', url: 'https://open.bigmodel.cn/api/paas/v4', protocol: 'openai', models: ['glm-5', 'glm-5.3', 'glm-5.3-flash'], efforts: ['minimal', 'low', 'medium', 'high'], reasoningOff: true, contextWindow: 128000, maxOutput: 32768, endpoints: [
       { name: '标准国内', url: 'https://open.bigmodel.cn/api/paas/v4', protocol: 'openai' },
       { name: '标准国际', url: 'https://api.z.ai/api/paas/v4', protocol: 'openai' },
       { name: 'Coding Plan 国内', url: 'https://open.bigmodel.cn/api/coding/paas/v4', protocol: 'openai' },
@@ -422,7 +441,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       { name: 'Coding Plan 国内（Anthropic）', url: 'https://open.bigmodel.cn/api/anthropic', protocol: 'anthropic' },
       { name: 'Coding Plan 国际（Anthropic）', url: 'https://api.z.ai/api/anthropic', protocol: 'anthropic' }
     ] },
-    { id: 'alibaba', name: '通义千问', search: 'alibaba qwen dashscope 百炼', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', protocol: 'openai', models: ['qwen3-max', 'qwen3-coder-plus', 'qwen3-vl-plus'], efforts: ['low', 'medium', 'high', 'xhigh'], reasoningOff: true, endpoints: [
+    { id: 'alibaba', name: '通义千问', search: 'alibaba qwen dashscope 百炼', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', protocol: 'openai', models: ['qwen3-max', 'qwen3-coder-plus', 'qwen3-vl-plus'], efforts: ['low', 'medium', 'high', 'xhigh'], reasoningOff: true, contextWindow: 1000000, maxOutput: 32768, endpoints: [
       { name: '标准版国内', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', protocol: 'openai' },
       { name: '标准版国际', url: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', protocol: 'openai' },
       { name: '编程套餐国内', url: 'https://coding.dashscope.aliyuncs.com/v1', protocol: 'openai' },
@@ -433,10 +452,10 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       { name: 'Token Plan', url: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', protocol: 'openai' },
       { name: 'Token Plan（Anthropic）', url: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic', protocol: 'anthropic' }
     ] },
-    { id: 'deepseek', name: 'DeepSeek', search: 'deepseek 深度求索', url: 'https://api.deepseek.com', protocol: 'openai', models: ['deepseek-chat', 'deepseek-reasoner'], efforts: ['low', 'medium', 'high'], reasoningOff: true, endpoints: [
+    { id: 'deepseek', name: 'DeepSeek', search: 'deepseek 深度求索', url: 'https://api.deepseek.com', protocol: 'openai', models: ['deepseek-chat', 'deepseek-reasoner'], efforts: ['low', 'medium', 'high'], reasoningOff: true, contextWindow: 128000, maxOutput: 8192, endpoints: [
       { name: '标准 API', url: 'https://api.deepseek.com', protocol: 'openai' }
     ] },
-    { id: 'moonshotai', name: 'Kimi', search: 'moonshot kimi 月之暗面', url: 'https://api.moonshot.cn/v1', protocol: 'openai', models: ['kimi-k2.5', 'kimi-k2-thinking', 'moonshot-v1-128k'], efforts: ['minimal', 'low', 'medium', 'high'], reasoningOff: false, endpoints: [
+    { id: 'moonshotai', name: 'Kimi', search: 'moonshot kimi 月之暗面', url: 'https://api.moonshot.cn/v1', protocol: 'openai', models: ['kimi-k2.5', 'kimi-k2-thinking', 'moonshot-v1-128k'], efforts: ['minimal', 'low', 'medium', 'high'], reasoningOff: false, contextWindow: 262144, maxOutput: 16384, endpoints: [
       { name: '国内', url: 'https://api.moonshot.cn/v1', protocol: 'openai' },
       { name: '国际', url: 'https://api.moonshot.ai/v1', protocol: 'openai' },
       { name: 'Kimi Code 国内', url: 'https://api.kimi.com/coding/v1', protocol: 'openai' },
@@ -444,45 +463,180 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       { name: 'Kimi Code 国内（Anthropic）', url: 'https://api.kimi.com/coding', protocol: 'anthropic' },
       { name: 'Kimi Code 国际（Anthropic）', url: 'https://api.kimi.ai/coding', protocol: 'anthropic' }
     ] },
-    { id: 'minimax', name: 'MiniMax', search: 'minimax 海螺', url: 'https://api.minimax.io/anthropic', protocol: 'anthropic', models: ['MiniMax-M2.1', 'MiniMax-M2', 'abab6.5'], efforts: ['low', 'medium', 'high', 'max'], reasoningOff: true, endpoints: [
+    { id: 'minimax', name: 'MiniMax', search: 'minimax 海螺', url: 'https://api.minimax.io/anthropic', protocol: 'anthropic', models: ['MiniMax-M2.1', 'MiniMax-M2', 'abab6.5'], efforts: ['low', 'medium', 'high', 'max'], reasoningOff: true, contextWindow: 200000, maxOutput: 16384, endpoints: [
       { name: '国际站', url: 'https://api.minimax.io/anthropic', protocol: 'anthropic' },
       { name: '国内', url: 'https://api.minimaxi.com/anthropic', protocol: 'anthropic' },
       { name: '国内（OpenAI）', url: 'https://api.minimax.cn/v1', protocol: 'openai' },
       { name: '国内（Anthropic）', url: 'https://api.minimax.cn/anthropic', protocol: 'anthropic' },
       { name: '国际站（OpenAI）', url: 'https://api.minimax.io/v1', protocol: 'openai' }
     ] },
-    { id: 'meituan', name: '美团 LongCat', search: 'meituan longcat 美团', url: 'https://api.longcat.chat/openai', protocol: 'openai', models: ['LongCat-Flash-Chat', 'LongCat-Flash-Thinking'], efforts: ['low', 'medium', 'high'], reasoningOff: false, endpoints: [
+    { id: 'meituan', name: '美团 LongCat', search: 'meituan longcat 美团', url: 'https://api.longcat.chat/openai', protocol: 'openai', models: ['LongCat-Flash-Chat', 'LongCat-Flash-Thinking'], efforts: ['low', 'medium', 'high'], reasoningOff: false, contextWindow: 131072, maxOutput: 8192, endpoints: [
       { name: '标准 API', url: 'https://api.longcat.chat/openai', protocol: 'openai' }
     ] },
-    { id: 'tencent', name: '腾讯云 TokenHub', search: 'tencent hunyuan tokenhub 腾讯 混元', url: 'https://tokenhub.tencentmaas.com/v1', protocol: 'openai', models: ['hunyuan-t1', 'hunyuan-turbos-latest', 'hunyuan-vision'], efforts: ['low', 'medium', 'high'], reasoningOff: true, endpoints: [
+    { id: 'tencent', name: '腾讯云 TokenHub', search: 'tencent hunyuan tokenhub 腾讯 混元', url: 'https://tokenhub.tencentmaas.com/v1', protocol: 'openai', models: ['hunyuan-t1', 'hunyuan-turbos-latest', 'hunyuan-vision'], efforts: ['low', 'medium', 'high'], reasoningOff: true, contextWindow: 32768, maxOutput: 8192, endpoints: [
       { name: '按量付费', url: 'https://tokenhub.tencentmaas.com/v1', protocol: 'openai' },
       { name: 'Token Plan', url: 'https://tokenhub.tencentmaas.com/plan/v3', protocol: 'openai' },
       { name: 'Token Plan（Anthropic）', url: 'https://tokenhub.tencentmaas.com/plan/anthropic', protocol: 'anthropic' }
     ] },
-    { id: 'qianfan', name: '百度千帆', search: 'baidu qianfan ernie 百度', url: 'https://qianfan.baidubce.com/v2', protocol: 'openai', models: ['ernie-4.5-turbo', 'ernie-4.5-turbo-vision', 'ernie-4.5-turbo-32k'], efforts: ['low', 'medium', 'high'], reasoningOff: false, endpoints: [
+    { id: 'qianfan', name: '百度千帆', search: 'baidu qianfan ernie 百度', url: 'https://qianfan.baidubce.com/v2', protocol: 'openai', models: ['ernie-4.5-turbo', 'ernie-4.5-turbo-vision', 'ernie-4.5-turbo-32k'], efforts: ['low', 'medium', 'high'], reasoningOff: false, contextWindow: 131072, maxOutput: 16384, endpoints: [
       { name: '按量付费', url: 'https://qianfan.baidubce.com/v2', protocol: 'openai' }
     ] },
-    { id: 'stepfun', name: '阶跃星辰', search: 'stepfun step 阶跃', url: 'https://api.stepfun.com/v1', protocol: 'openai', models: ['step-3.5', 'step-3', 'step-2-16k'], efforts: ['low', 'medium', 'high'], reasoningOff: true, endpoints: [
+    { id: 'stepfun', name: '阶跃星辰', search: 'stepfun step 阶跃', url: 'https://api.stepfun.com/v1', protocol: 'openai', models: ['step-3.5', 'step-3', 'step-2-16k'], efforts: ['low', 'medium', 'high'], reasoningOff: true, contextWindow: 65536, maxOutput: 8192, endpoints: [
       { name: '按量付费', url: 'https://api.stepfun.com/v1', protocol: 'openai' },
       { name: 'Step Plan', url: 'https://api.stepfun.com/step_plan/v1', protocol: 'openai' },
       { name: 'Step Plan（Anthropic）', url: 'https://api.stepfun.com/step_plan', protocol: 'anthropic' }
     ] },
-    { id: 'volcengine', name: '火山方舟', search: 'volcengine ark doubao 火山 豆包', url: 'https://ark.cn-beijing.volces.com/api/v3', protocol: 'openai', models: ['doubao-seed-1-6', 'doubao-seed-1-6-thinking', 'ark-code-latest'], efforts: ['minimal', 'low', 'medium', 'high'], reasoningOff: true, endpoints: [
+    { id: 'volcengine', name: '火山方舟', search: 'volcengine ark doubao 火山 豆包', url: 'https://ark.cn-beijing.volces.com/api/v3', protocol: 'openai', models: ['doubao-seed-1-6', 'doubao-seed-1-6-thinking', 'ark-code-latest'], efforts: ['minimal', 'low', 'medium', 'high'], reasoningOff: true, contextWindow: 400000, maxOutput: 32768, endpoints: [
       { name: '按量付费', url: 'https://ark.cn-beijing.volces.com/api/v3', protocol: 'openai' },
       { name: 'Coding Plan', url: 'https://ark.cn-beijing.volces.com/api/coding/v3', protocol: 'openai' },
       { name: 'Coding Plan（Anthropic）', url: 'https://ark.cn-beijing.volces.com/api/coding', protocol: 'anthropic' }
     ] },
-    { id: 'byteplus', name: 'BytePlus（海外）', search: 'byteplus modelark', url: 'https://ark.ap-southeast.bytepluses.com/api/v3', protocol: 'openai', models: ['seed-1-6', 'seed-1-6-flash'], efforts: ['low', 'medium', 'high'], reasoningOff: false, endpoints: [
+    { id: 'byteplus', name: 'BytePlus（海外）', search: 'byteplus modelark', url: 'https://ark.ap-southeast.bytepluses.com/api/v3', protocol: 'openai', models: ['seed-1-6', 'seed-1-6-flash'], efforts: ['low', 'medium', 'high'], reasoningOff: false, contextWindow: 262144, maxOutput: 16384, endpoints: [
       { name: '标准 API', url: 'https://ark.ap-southeast.bytepluses.com/api/v3', protocol: 'openai' }
     ] },
-    { id: 'custom', name: '自定义', search: 'custom 自定义', url: '', protocol: 'openai', models: [], efforts: [], reasoningOff: false, endpoints: [] }
+    { id: 'custom', name: '自定义', search: 'custom 自定义', url: '', protocol: 'openai', models: [], efforts: [], reasoningOff: false, contextWindow: undefined, maxOutput: undefined, endpoints: [] }
   ];
-  const state = { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, modelActive: 0, providerModels: [], ticked: [], effortsLoading: false, dirty: false, saved: false };
+  const state = { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, modelActive: 0, providerModels: [], ticked: [], effortsLoading: false, stored: { contextWindow: undefined, maxOutput: undefined }, dirty: false, saved: false };
   let lastFocused = null;
   let apiKeyDebounce = null;
   const selectedProvider = () => providers.find((item) => item.id === state.provider);
   const filteredProviders = () => providers.filter((item) => (item.name + ' ' + item.search).toLowerCase().includes(state.query.trim().toLowerCase()));
   const canListProviderModels = () => Boolean(selectedProvider() && selectedProvider().id !== 'custom' && $('api-key').value.trim());
+
+  // The fixed stops between a row's floor and its ceiling, four times apart, so
+  // every label has room and the thumb lands on round numbers.
+  const LADDER = [1000, 4000, 16000, 64000, 256000, 1000000, 4000000, 16000000];
+  // The round values a floor may land on.
+  const NICE = [1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 512000, 1000000, 2000000, 4000000, 8000000, 16000000];
+  const DEFAULT_MAX = 1000000;
+  /** A token count in K or M: 1M and 128K, never a raw number. */
+  function label(value) {
+    if (value >= 1000000) {
+      const m = Math.round((value / 1000000) * 10) / 10;
+      return (Number.isInteger(m) ? m : m.toFixed(1)) + 'M';
+    }
+    return Math.round(value / 1000) + 'K';
+  }
+  /** The largest round value not above the one asked for. */
+  function niceFloor(value) {
+    let best = NICE[0];
+    for (const step of NICE) if (step <= value) best = step;
+    return best;
+  }
+  /** The stops one row offers. The model's context window is the ceiling for
+   *  both rows (1M when models.json has none); the floor is a fraction of that
+   *  ceiling, an eighth for the window and a thirty-second for the output, so
+   *  no row offers a value too small to mean anything. The row's own official
+   *  value joins the stops when it is not one of them. */
+  function stopsFor(key) {
+    const provider = selectedProvider();
+    const max = provider?.contextWindow ?? DEFAULT_MAX;
+    const official = key === 'contextWindow' ? provider?.contextWindow : provider?.maxOutput;
+    const min = niceFloor(max / (key === 'contextWindow' ? 8 : 32));
+    if (min >= max) return { stops: [max], official };
+    let stops = [min, ...LADDER.filter((value) => value > min && value < max), max];
+    if (official !== undefined && official > min && official < max && !stops.includes(official)) {
+      stops = [...stops, official].sort((a, b) => a - b);
+    }
+    return { stops, official };
+  }
+  const SLIDER_FIELDS = [
+    { key: 'contextWindow', input: 'context-window', range: 'context-window-range', scale: 'context-window-scale' },
+    { key: 'maxOutput', input: 'max-output', range: 'max-output-range', scale: 'max-output-scale' },
+  ];
+  /** Where an untouched row sits: on its own official value when that is a
+   *  stop, on the floor when the official value is below it, else on the
+   *  ceiling. A stored value no stop names sits on the nearest one. */
+  function stopIndex(field) {
+    const { stops, official } = stopsFor(field.key);
+    const stored = state.stored[field.key];
+    const officialIndex = official === undefined ? -1 : stops.indexOf(official);
+    if (stored === undefined) {
+      if (officialIndex >= 0) return officialIndex;
+      if (official !== undefined && official < stops[0]) return 0;
+      return stops.length - 1;
+    }
+    const exact = stops.indexOf(stored);
+    if (exact >= 0) return exact;
+    let best = 0;
+    let distance = Math.abs(stops[0] - stored);
+    for (let index = 1; index < stops.length; index += 1) {
+      const next = Math.abs(stops[index] - stored);
+      if (next < distance) { best = index; distance = next; }
+    }
+    return best;
+  }
+  function syncSlider(field) {
+    const { stops, official } = stopsFor(field.key);
+    const input = $(field.input);
+    const range = $(field.range);
+    const scale = $(field.scale);
+    const index = stopIndex(field);
+    const at = (stop) => `calc(4px + (100% - 8px) * ${stops.length > 1 ? stop / (stops.length - 1) : 0})`;
+    input.min = '0';
+    input.max = String(stops.length - 1);
+    input.step = '1';
+    input.value = String(index);
+    input.setAttribute('aria-valuetext', label(stops[index]));
+    range.style.setProperty('--p', String(stops.length > 1 ? index / (stops.length - 1) : 0));
+    scale.replaceChildren();
+    const texts = stops.map(label);
+    const officialIndex = official === undefined ? -1 : stops.indexOf(official);
+    stops.forEach((stop, stopAt) => {
+      const tick = document.createElement('span');
+      tick.className = 'tick';
+      tick.style.left = at(stopAt);
+      scale.appendChild(tick);
+      // Two neighbours that round to the same K would read as one label twice:
+      // the row's own value keeps its label, the fixed one steps aside.
+      const twin = texts[stopAt - 1] === texts[stopAt] || texts[stopAt + 1] === texts[stopAt];
+      if (twin && stopAt !== officialIndex) return;
+      const text = document.createElement('span');
+      text.className = 'tick-label' + (stopAt === index ? ' current' : '') + (stopAt === 0 ? ' edge-start' : stopAt === stops.length - 1 ? ' edge-end' : '');
+      text.dataset.index = String(stopAt);
+      text.style.left = at(stopAt);
+      text.textContent = texts[stopAt];
+      scale.appendChild(text);
+    });
+  }
+  function syncSliders() { SLIDER_FIELDS.forEach(syncSlider); }
+  function setStop(field, index) {
+    const { stops } = stopsFor(field.key);
+    const bounded = Math.min(stops.length - 1, Math.max(0, index));
+    if (stops[bounded] === state.stored[field.key]) return;
+    state.stored[field.key] = stops[bounded];
+    markDirty();
+    syncSlider(field);
+  }
+  // The whole rail is the hit area. A press jumps to the nearest stop and a
+  // drag follows the pointer, so nobody has to aim at a six-pixel bar; the
+  // hidden range input keeps the keyboard.
+  function bindSlider(field) {
+    const range = $(field.range);
+    const input = $(field.input);
+    const nearest = (clientX) => {
+      const box = range.querySelector('.rail').getBoundingClientRect();
+      const { stops } = stopsFor(field.key);
+      const p = Math.min(1, Math.max(0, (clientX - box.left - 4) / (box.width - 8)));
+      return Math.round(p * (stops.length - 1));
+    };
+    input.addEventListener('input', () => setStop(field, Number(input.value)));
+    let dragging = false;
+    range.addEventListener('pointerdown', (event) => {
+      dragging = true;
+      try {
+        range.setPointerCapture(event.pointerId);
+      } catch {
+        // A synthetic pointer has nothing to capture; the drag still works
+        // while the pointer stays over the rail.
+      }
+      input.focus();
+      setStop(field, nearest(event.clientX));
+    });
+    range.addEventListener('pointermove', (event) => { if (dragging) setStop(field, nearest(event.clientX)); });
+    range.addEventListener('pointerup', () => { dragging = false; });
+    range.addEventListener('pointercancel', () => { dragging = false; });
+  }
 
   // The picker order every surface shares: `none` first, because it is the
   // absence of thinking rather than a level of it.
@@ -753,6 +907,9 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     }
     state.provider = id;
     state.ticked = [];
+    // A new provider is a new model: nothing the reader set on the old one
+    // carries over, so both sliders go back to following the model data.
+    state.stored = { contextWindow: undefined, maxOutput: undefined };
     $('provider-trigger').removeAttribute('aria-invalid');
     $('provider-trigger').removeAttribute('aria-describedby');
     $('provider-error').hidden = true;
@@ -768,6 +925,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     invalidateProviderModels();
     syncCatalogField();
     syncEffortFields();
+    syncSliders();
     closeProviders();
     markDirty();
     loadProviderModels();
@@ -906,7 +1064,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     modelForm.hidden = false;
     closeProviders(false);
     modelForm.reset();
-    Object.assign(state, { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, modelActive: 0, providerModels: [], ticked: [], effortsLoading: false, dirty: false, saved: false });
+    Object.assign(state, { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, modelActive: 0, providerModels: [], ticked: [], effortsLoading: false, stored: { contextWindow: undefined, maxOutput: undefined }, dirty: false, saved: false });
     unlockProtocol();
     invalidateProviderModels();
     $('page-foot').hidden = false;
@@ -942,10 +1100,9 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     $('params').removeAttribute('aria-describedby');
     $('reasoning').checked = true;
     $('reasoning-off').checked = false;
-    $('context-window').placeholder = '';
-    $('max-output').placeholder = '';
     syncCatalogField();
     syncEffortFields();
+    syncSliders();
     syncTestRow();
     if (scenario === 'preset') {
       $('api-key').value = 'demo-key-not-a-real-secret';
@@ -953,8 +1110,6 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       $('model-name').value = 'glm-5';
       state.modelActive = Math.max(0, state.providerModels.indexOf('glm-5'));
       renderModelOptions();
-      $('context-window').placeholder = '128000';
-      $('max-output').placeholder = '16384';
       state.dirty = true;
       syncTestRow();
     } else if (scenario === 'custom') {
@@ -1077,6 +1232,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     }
     if (event.target.id === 'reasoning-off' || event.target.id === 'default-effort') syncEffortFields();
   });
+  SLIDER_FIELDS.forEach(bindSlider);
   $('endpoint-toggle').addEventListener('click', () => state.endpointsOpen ? closeEndpoints(true) : openEndpoints());
   $('base-url').addEventListener('keydown', (event) => {
     if (event.key === 'ArrowDown') { event.preventDefault(); openEndpoints(); }
