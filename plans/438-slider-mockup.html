@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>438 上下文窗口 / 最大输出 滑块小样</title>
+<style>
+/* A review mockup for the two slider rows of the plugin's add-model page
+   (plan 438). It is not the product: the product draws these rows inside
+   ModelCapsFields.vue's page branch. Everything here is the page's own token
+   set, so the mockup shows what the panel will show. */
+:root {
+  color-scheme: dark;
+  --paper: #17181a;
+  --paper-ink: #d6d8dc;
+  --paper-muted: #8b9098;
+  --paper-line: #30343a;
+  --bg: #1e1e1e;
+  --fg: #cccccc;
+  --muted: #9d9d9d;
+  --line: #2b2b2b;
+  --input: #313131;
+  --input-border: #3c3c3c;
+  --focus: #007fd4;
+  --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --paper: #f2f3f5;
+  --paper-ink: #25292f;
+  --paper-muted: #606875;
+  --paper-line: #d5dae1;
+  --bg: #ffffff;
+  --fg: #3b3b3b;
+  --muted: #616161;
+  --line: #e5e5e5;
+  --input: #ffffff;
+  --input-border: #cecece;
+  --focus: #0090f1;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--paper-ink); font: 13px/1.55 var(--ui); }
+button { font: inherit; cursor: pointer; }
+.review { max-width: 760px; margin: 0 auto; padding: 24px 16px 40px; }
+h1 { margin: 0 0 4px; font-size: 18px; font-weight: 650; }
+.note { margin: 0 0 16px; color: var(--paper-muted); max-width: 62ch; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 12px; }
+.toolbar-label { color: var(--paper-muted); font-size: 12px; margin-right: 2px; }
+.tool { min-height: 28px; padding: 3px 9px; color: var(--paper-ink); background: transparent; border: 1px solid var(--paper-line); border-radius: 4px; font-size: 12px; }
+.tool[aria-pressed="true"] { border-color: #859bbc; background: #e4ebf5; color: #25292f; }
+.viewport { width: min(100%, 380px); margin: 0 auto; transition: width .15s ease; }
+.editor { background: var(--bg); color: var(--fg); border: 1px solid #b8bec7; border-radius: 5px; padding: 0 14px; }
+.card + .card { border-top: 1px solid var(--line); }
+.field { padding: 12px 0 10px; }
+.field + .field { border-top: 1px solid var(--line); }
+.field-label { display: block; margin-bottom: 8px; font-size: 12px; font-weight: 600; }
+
+/* The row: a thick rounded rail, the chosen part of it filled, an upright
+   bar for the thumb, and one tick per stop under it. The rail and its scale
+   share the other fields' column, so their left and right edges line up with
+   every other control on the page. The whole rail is the hit area: a press
+   anywhere jumps the thumb to the nearest stop and a drag follows, so the bar
+   never has to be aimed at. Every stop carries its K/M label, so the scale
+   never changes shape while the thumb moves; the current stop's label is the
+   only one in the page's own colour and weight. */
+.range { position: relative; height: 34px; touch-action: none; cursor: pointer; }
+.rail { position: absolute; inset: 0; overflow: hidden; border: 1px solid var(--input-border); border-radius: 8px; background: var(--input); }
+.fill { position: absolute; top: 0; bottom: 0; left: 0; width: calc(4px + (100% - 8px) * var(--p, 0)); background: color-mix(in srgb, var(--focus) 30%, var(--input)); }
+.thumb { position: absolute; top: 50%; left: calc(4px + (100% - 8px) * var(--p, 0)); width: 6px; height: 28px; border-radius: 3px; background: var(--focus); transform: translate(-50%, -50%); pointer-events: none; }
+.range input { position: absolute; top: 0; bottom: 0; left: 4px; width: calc(100% - 8px); margin: 0; opacity: 0; pointer-events: none; }
+.range:focus-within .rail { border-color: var(--focus); outline: 1px solid var(--focus); outline-offset: -1px; }
+.scale { position: relative; height: 30px; margin-top: 5px; }
+.tick { position: absolute; top: 0; width: 1px; height: 8px; background: var(--muted); opacity: .7; transform: translateX(-50%); }
+.tick-label { position: absolute; top: 12px; transform: translateX(-50%); color: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tick-label.current { color: var(--fg); font-weight: 600; }
+.tick-label.edge-start { transform: translateX(-4px); }
+.tick-label.edge-end { transform: translateX(calc(-100% + 4px)); }
+.caption { max-width: 760px; margin: 12px auto 0; color: var(--paper-muted); font-size: 12px; }
+.caption ul { margin: 6px 0 0; padding-left: 18px; }
+</style>
+</head>
+<body>
+<main class="review">
+  <h1>上下文窗口 / 最大输出 滑块小样</h1>
+  <p class="note">粗圆角轨道、已选段填色、竖条滑块头；轨道下每个档位一条刻度和一个 K/M 标签，当前档位的标签加粗。滑块只能停在档位上。整条轨道都是点按区：点哪里滑块头就跳到最近的档位，按住拖动跟随。models.json 里该模型的 context 是两行的上限，查不到时上限 1M；最低档位按上限算出来，不给太小的值。也可以用方向键。没有说明文案、没有勾选框、没有「词元」。</p>
+  <div class="toolbar" aria-label="小样控制">
+    <span class="toolbar-label">宽度</span>
+    <button class="tool" data-width="340" aria-pressed="false">340</button>
+    <button class="tool" data-width="380" aria-pressed="true">380</button>
+    <button class="tool" data-width="440" aria-pressed="false">440</button>
+    <button class="tool" data-width="640" aria-pressed="false">640</button>
+    <span class="toolbar-label" style="margin-left:8px">主题</span>
+    <button class="tool" id="theme" aria-pressed="false">浅色</button>
+  </div>
+  <div class="viewport" id="viewport">
+    <section class="editor" aria-label="滑块小样">
+      <div class="card" data-context="128000" data-output="32768">
+        <div class="field" data-key="contextWindow" data-label="上下文窗口"></div>
+        <div class="field" data-key="maxOutput" data-label="最大输出"></div>
+      </div>
+      <div class="card" data-context="262144" data-output="65536">
+        <div class="field" data-key="contextWindow" data-label="上下文窗口"></div>
+        <div class="field" data-key="maxOutput" data-label="最大输出"></div>
+      </div>
+      <div class="card">
+        <div class="field" data-key="contextWindow" data-label="上下文窗口"></div>
+        <div class="field" data-key="maxOutput" data-label="最大输出"></div>
+      </div>
+    </section>
+  </div>
+  <aside class="caption">
+    <strong>三组分别演示</strong>
+    <ul>
+      <li>models.json：context 128000、output 32768。上下文窗口 16K / 64K / 128K，默认停在 128K；最大输出 4K / 33K / 64K / 128K，默认停在官方输出 33K。</li>
+      <li>context 262144（不在固定档位上），它成了上限：上下文窗口 32K / 64K / 256K / 262K；最大输出 8K / 16K / 66K / 256K / 262K，默认停在官方输出 66K。</li>
+      <li>models.json 里没有这个模型，上限按 1M 算：上下文窗口 64K / 256K / 1M；最大输出 16K / 64K / 256K / 1M，两行都默认停在 1M。</li>
+    </ul>
+  </aside>
+</main>
+<script>
+(() => {
+  'use strict';
+  // The fixed stops between the floor and the ceiling, four times apart, so
+  // every label has room and the thumb lands on round numbers.
+  const LADDER = [1000, 4000, 16000, 64000, 256000, 1000000, 4000000, 16000000];
+  // The round values a floor may land on.
+  const NICE = [1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 512000, 1000000, 2000000, 4000000, 8000000, 16000000];
+  const DEFAULT_MAX = 1000000;
+  /** A token count in K or M: 1M and 128K, never a raw number. */
+  function label(value) {
+    if (value >= 1000000) {
+      const m = Math.round((value / 1000000) * 10) / 10;
+      return (Number.isInteger(m) ? m : m.toFixed(1)) + 'M';
+    }
+    return Math.round(value / 1000) + 'K';
+  }
+  /** The largest round value not above the one asked for. */
+  function niceFloor(value) {
+    let best = NICE[0];
+    for (const step of NICE) if (step <= value) best = step;
+    return best;
+  }
+  /** The stops one row offers. The model's context window is the ceiling for
+   *  both rows (1M when models.json has none); the floor is a fraction of that
+   *  ceiling, an eighth for the window and a thirty-second for the output, so
+   *  no row offers a value too small to mean anything. The row's own official
+   *  value joins the stops when it is not one of them. */
+  function stopsFor(key, catalog) {
+    const max = catalog.context ?? DEFAULT_MAX;
+    const official = key === 'contextWindow' ? catalog.context : catalog.output;
+    const min = niceFloor(max / (key === 'contextWindow' ? 8 : 32));
+    if (min >= max) return { stops: [max], official };
+    let stops = [min, ...LADDER.filter((value) => value > min && value < max), max];
+    if (official !== undefined && official > min && official < max && !stops.includes(official)) {
+      stops = [...stops, official].sort((a, b) => a - b);
+    }
+    return { stops, official };
+  }
+
+  function draw(field) {
+    const key = field.dataset.key;
+    const card = field.closest('.card');
+    const catalog = {
+      context: card.dataset.context === undefined ? undefined : Number(card.dataset.context),
+      output: card.dataset.output === undefined ? undefined : Number(card.dataset.output),
+    };
+    const { stops, official } = stopsFor(key, catalog);
+    let stored;
+    field.innerHTML = '';
+    const name = document.createElement('span');
+    name.className = 'field-label';
+    name.textContent = field.dataset.label;
+    const range = document.createElement('div');
+    range.className = 'range';
+    range.innerHTML = '<div class="rail"><div class="fill"></div></div><div class="thumb"></div><input type="range">';
+    const input = range.querySelector('input');
+    const scale = document.createElement('div');
+    scale.className = 'scale';
+    field.append(name, range, scale);
+
+    const at = (index) => `calc(4px + (100% - 8px) * ${stops.length > 1 ? index / (stops.length - 1) : 0})`;
+    const texts = stops.map((stop) => label(stop));
+    const officialIndex = official === undefined ? -1 : stops.indexOf(official);
+    stops.forEach((stop, index) => {
+      const tick = document.createElement('span');
+      tick.className = 'tick';
+      tick.style.left = at(index);
+      scale.appendChild(tick);
+      // Two neighbours that round to the same K would read as one label twice:
+      // the row's own value keeps its label, the fixed one steps aside.
+      const twin = texts[index - 1] === texts[index] || texts[index + 1] === texts[index];
+      if (twin && index !== officialIndex) return;
+      const text = document.createElement('span');
+      text.className = 'tick-label' + (index === 0 ? ' edge-start' : index === stops.length - 1 ? ' edge-end' : '');
+      text.dataset.index = String(index);
+      text.style.left = at(index);
+      text.textContent = texts[index];
+      scale.appendChild(text);
+    });
+
+    /** Where an untouched row sits: on its own official value when that is a
+     *  stop, else on the ceiling. */
+    function restIndex() {
+      if (officialIndex >= 0) return officialIndex;
+      if (official !== undefined && official < stops[0]) return 0;
+      return stops.length - 1;
+    }
+    function show() {
+      const index = stored === undefined ? restIndex() : stops.indexOf(stored);
+      input.value = String(index);
+      range.style.setProperty('--p', String(stops.length > 1 ? index / (stops.length - 1) : 0));
+      for (const node of scale.querySelectorAll('.tick-label')) {
+        node.classList.toggle('current', Number(node.dataset.index) === index);
+      }
+    }
+    input.min = '0';
+    input.max = String(stops.length - 1);
+    input.step = '1';
+    input.setAttribute('aria-label', field.dataset.label);
+    input.addEventListener('input', () => {
+      stored = stops[Number(input.value)];
+      show();
+    });
+    // The whole rail is the hit area. A press jumps to the nearest stop and a
+    // drag follows the pointer, so nobody has to aim at a four-pixel bar; the
+    // hidden range input keeps the keyboard.
+    const rail = range.querySelector('.rail');
+    const nearest = (clientX) => {
+      const box = rail.getBoundingClientRect();
+      const p = Math.min(1, Math.max(0, (clientX - box.left - 4) / (box.width - 8)));
+      return Math.round(p * (stops.length - 1));
+    };
+    const moveTo = (clientX) => {
+      const index = nearest(clientX);
+      if (index === stops.indexOf(stored)) return;
+      stored = stops[index];
+      show();
+    };
+    let dragging = false;
+    range.addEventListener('pointerdown', (event) => {
+      dragging = true;
+      try {
+        range.setPointerCapture(event.pointerId);
+      } catch {
+        // A synthetic pointer has nothing to capture; the drag still works
+        // while the pointer stays over the rail.
+      }
+      input.focus();
+      moveTo(event.clientX);
+    });
+    range.addEventListener('pointermove', (event) => {
+      if (dragging) moveTo(event.clientX);
+    });
+    const release = () => {
+      dragging = false;
+    };
+    range.addEventListener('pointerup', release);
+    range.addEventListener('pointercancel', release);
+    show();
+  }
+
+  document.querySelectorAll('.field').forEach(draw);
+
+  document.querySelectorAll('[data-width]').forEach((button) => {
+    button.addEventListener('click', () => {
+      document.querySelectorAll('[data-width]').forEach((other) => other.setAttribute('aria-pressed', String(other === button)));
+      document.getElementById('viewport').style.width = `min(100%, ${button.dataset.width}px)`;
+    });
+  });
+  document.getElementById('theme').addEventListener('click', (event) => {
+    const dark = document.documentElement.dataset.theme !== 'dark';
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    event.currentTarget.setAttribute('aria-pressed', String(dark));
+    event.currentTarget.textContent = dark ? '浅色' : '深色';
+  });
+
+  // `?theme=light&w=340` opens the mockup in that state, for a screenshot.
+  const asked = new URLSearchParams(location.search);
+  if (asked.get('theme') === 'light') document.getElementById('theme').click();
+  const width = asked.get('w');
+  const widthButton = width && document.querySelector(`[data-width="${width}"]`);
+  if (widthButton) widthButton.click();
+})();
+</script>
+</body>
+</html>
