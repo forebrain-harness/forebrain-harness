@@ -197,6 +197,15 @@ describe('approvalGates', () => {
       justification: 'The sandbox blocked writing to /tmp/out. Allow this command to write only there?',
     }
     expect(approvalFacts('shell_outside_sandbox', scoped).facts).toEqual(['可写 /tmp/out'])
+    // …and the network the sandbox removed is asked for alone, the same way.
+    const networkScoped = {
+      approval_reason: 'sandbox_denied',
+      scoped_sandbox_retry: true,
+      sandbox_denial_reason: 'dial tcp 93.184.216.34:443: connect: operation not permitted',
+      additional_permissions: { network: { enabled: true } },
+      justification: 'The sandbox blocked the network for this command. Allow it to reach the network only?',
+    }
+    expect(approvalFacts('shell_outside_sandbox', networkScoped).facts).toEqual(['可访问网络'])
     expect(approvalQuestion('shell_outside_sandbox', 'shell', {})).toBe('沙箱拦下了这条命令，要在沙箱外运行吗？')
   })
 

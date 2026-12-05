@@ -978,6 +978,15 @@ func requestSandboxRetryApproval(ctx context.Context, st *State, rt *AgentToolRu
 		payload["additional_permissions"] = additional
 		payload["justification"] = "The sandbox blocked writing to " + path + ". Allow this command to write only there?"
 		payload["scoped_sandbox_retry"] = true
+	} else if safety.IsNetworkDenial(decision, res) {
+		// The network the sandbox removed is one permission too (owner
+		// 2026-12-05): a denial that is the network's asks for the network alone,
+		// and the retry stays in the sandbox. Asking for the host instead would
+		// grant more than the command needs.
+		payload["sandbox_permissions"] = string(safety.SandboxPermissionsWithAdditionalPermissions)
+		payload["additional_permissions"] = &safety.RequestPermissionProfile{Network: safety.NewNetworkPermissionProfile(true)}
+		payload["justification"] = "The sandbox blocked the network for this command. Allow it to reach the network only?"
+		payload["scoped_sandbox_retry"] = true
 	}
 	if len(req.prefixRule) > 0 {
 		payload["prefix_rule"] = append([]string(nil), req.prefixRule...)

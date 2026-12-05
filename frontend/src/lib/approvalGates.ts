@@ -439,9 +439,13 @@ function familyFacts(family: ApprovalFamily, payload: Record<string, unknown>): 
       // never made. The engine writes it in English and the terminal shows it
       // the same way; translating it here would be inventing a second wording.
       if (payload.scoped_sandbox_retry === true) {
-        const facts = permissionEntries(payload.additional_permissions)
-          .filter((entry) => entry.access === 'write')
-          .map((entry) => t('chat.approvalFactsWrite', { path: entry.path }))
+        const facts = [
+          ...permissionEntries(payload.additional_permissions)
+            .filter((entry) => entry.access === 'write')
+            .map((entry) => t('chat.approvalFactsWrite', { path: entry.path })),
+          // The network the sandbox removed is asked for alone, the same way.
+          ...(permissionNetworkEnabled(payload.additional_permissions) ? [t('chat.approvalFactsNetwork')] : []),
+        ]
         return { family, facts }
       }
       const denial = String(payload.sandbox_denial_reason ?? '').trim()
