@@ -211,9 +211,11 @@ func BuildCoreServer(ctx context.Context, opts CoreOptions) (*CoreServer, error)
 		},
 	}.Start(ctx)
 	defer stopReaper()
-	// The gateway registers as a local peer too (plan 195): the same
-	// per-process service the TUI runs, carrying the gateway's own agent
-	// list. Stopped with the reaper, before the environment goes away.
+	// The gateway keeps the in-process half of the peer service (plan 195,
+	// narrowed by 46022f7c): a conversation's own agents deliver to each other
+	// through it, but the gateway registers no peer record, so no other
+	// process can address it. Stopped with the reaper, before the environment
+	// goes away.
 	stopPeers := h.StartPeers(ctx, process.PeerSurface{
 		Kind:    opts.PeerKind,
 		Publish: gw.publishGatewayRunEvent,
