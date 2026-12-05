@@ -1766,6 +1766,48 @@ describe('ChatView activity line', () => {
     expect(wrapper.get('[data-testid="activity-fold"]').classes()).toContain('is-open')
     wrapper.unmount()
   })
+
+  /**
+   * A turn waiting on a decision is open, so nothing inside it sits behind the
+   * fold head (owner 2026-11-28). The plan approval waits at the input's place
+   * rather than on a tool card, so it is the conversation's own pending plan
+   * approval that makes the planner's turn — the last assistant message —
+   * awaiting: the reviewer it dispatched stays reachable while it runs.
+   */
+  it('keeps the planner’s turn open while its plan approval waits', async () => {
+    setLocale('en')
+    const turn = (id: string, answer: string) => ({
+      id, role: 'assistant', content: '',
+      blocks: [
+        { kind: 'tool', step: { stepId: `c-${id}`, toolName: 'shell', summary: 'ran ls', header: 'Ran ls', status: 'completed' } },
+        { kind: 'assistant', text: answer, open: false },
+      ],
+    })
+    ;(fake as { messages: { value: unknown[] } }).messages.value = [
+      { id: 'u1', role: 'user', content: 'go' },
+      turn('a1', 'read the layout'),
+      { id: 'u2', role: 'user', content: 'plan it' },
+      turn('a2', 'here is the plan'),
+    ]
+    const list = vi.spyOn(forebrainApi, 'actionsList').mockResolvedValue([
+      { id: 'act-plan', kind: 'exit_plan_mode', status: 'pending', payloadJson: '{}', createdAt: 0, updatedAt: 0 },
+    ])
+    const request = vi.spyOn(forebrainApi, 'sessionApprovalRequest').mockRejectedValue(new Error('the dock is stubbed here'))
+    const wrapper = await mountView({ PlanApprovalDock: true })
+    await flushPromises()
+
+    const folds = wrapper.findAll('[data-testid="activity-fold"]')
+    expect(folds).toHaveLength(2)
+    // The planner's turn — the last assistant message — waits on the reader.
+    expect(folds[1]!.attributes('data-state')).toBe('awaiting')
+    expect(folds[1]!.classes()).toContain('is-open')
+    // The earlier turn settled before the plan was ever asked about.
+    expect(folds[0]!.attributes('data-state')).toBe('done')
+    expect(folds[0]!.classes()).not.toContain('is-open')
+    wrapper.unmount()
+    list.mockRestore()
+    request.mockRestore()
+  })
 })
 
 // Plan 173: reaching the top of the thread pages the conversation's earlier
