@@ -1,0 +1,460 @@
+// Acceptance for the model-catalog echo in the add-model prototype (plan 440):
+// the page named plans/434-vscode-add-model-redesign-prototype.html.
+//
+//   node plans/440-prototype-model-catalog-echo.test.cjs
+//
+// Headed Chrome on purpose (`channel: 'chrome'`), opened straight from file://:
+// this pins what a person sees in the installed browser, and the prototype
+// ships with connect-src 'none'. It needs a desktop session, so it is a
+// reviewer's command, not a CI gate. PROTOTYPE_SHOTS_DIR writes screenshots
+// into that directory; without it nothing is written to the repository.
+//
+// What it pins: the five capability fields answer with the catalog entry the
+// model name resolves to, `none` shows up only where the catalog declares it,
+// a miss falls back to the demo provider, and every degenerate catalog value
+// (explicit 0, output above context, missing output) reads as itself.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+
+const root = process.env.FOREBRAIN_REPO || path.resolve(__dirname, '..');
+const { chromium } = createRequire(path.join(root, 'frontend/package.json'))('@playwright/test');
+const htmlPath = path.join(__dirname, '434-vscode-add-model-redesign-prototype.html');
+const html = fs.readFileSync(htmlPath, 'utf8');
+const shotsDir = process.env.PROTOTYPE_SHOTS_DIR || '';
+
+const NONE = { image: false, pdf: false, video: false, audio: false };
+
+(async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: false });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const errors = [];
+  const network = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  page.on('request', (request) => { if (/^https?:/.test(request.url())) network.push(request.url()); });
+  const results = [];
+  let failure = null;
+
+  const frame = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+  const shot = async (name) => {
+    if (!shotsDir) return;
+    fs.mkdirSync(shotsDir, { recursive: true });
+    await page.screenshot({ path: path.join(shotsDir, `440-${name}.png`), fullPage: true });
+  };
+  const readState = () => page.evaluate(() => {
+    const byId = (id) => document.getElementById(id);
+    const checked = (name) => document.querySelector(`input[name="${name}"]`).checked;
+    const select = byId('default-effort');
+    const current = (id) => byId(id).querySelector('.tick-label.current');
+    return {
+      catalogKey: byId('model-name-wrap').dataset.catalogKey ?? '',
+      inputs: { image: checked('image'), pdf: checked('pdf'), video: checked('video'), audio: checked('audio') },
+      reasoning: byId('reasoning').checked,
+      hidden: {
+        efforts: byId('efforts-field').hidden,
+        default: byId('default-effort-field').hidden,
+        loading: byId('effort-loading-field').hidden,
+      },
+      boxes: [...document.querySelectorAll('#effort-boxes input[data-effort]')].map((input) => ({
+        level: input.dataset.effort,
+        label: input.parentElement.textContent.trim(),
+        checked: input.checked,
+      })),
+      options: [...select.options].map((option) => ({ value: option.value, label: option.textContent })),
+      selected: select.value,
+      selectedLabel: select.selectedOptions[0] ? select.selectedOptions[0].textContent : '',
+      context: byId('context-window-range').dataset.value,
+      output: byId('max-output-range').dataset.value,
+      contextLabel: current('context-window-scale') ? current('context-window-scale').textContent : '',
+      outputLabel: current('max-output-scale') ? current('max-output-scale').textContent : '',
+      reasoningOffField: Boolean(byId('reasoning-off-field')),
+    };
+  });
+  const expectRow = (state, want) => {
+    if (want.catalogKey !== undefined) assert.equal(state.catalogKey, want.catalogKey, 'catalogKey');
+    if (want.inputs !== undefined) assert.deepEqual(state.inputs, want.inputs, 'supported inputs');
+    if (want.reasoning !== undefined) assert.equal(state.reasoning, want.reasoning, 'supports thinking');
+    if (want.options !== undefined) assert.deepEqual(state.options.map((option) => option.value), want.options, 'effort options');
+    if (want.firstLabel !== undefined) assert.equal(state.options[0] ? state.options[0].label : '', want.firstLabel, 'first option label');
+    if (want.selected !== undefined) assert.equal(state.selected, want.selected, 'default effort');
+    if (want.selectedLabel !== undefined) assert.equal(state.selectedLabel, want.selectedLabel, 'default effort label');
+    if (want.context !== undefined) assert.equal(state.context, String(want.context), 'context data-value');
+    if (want.output !== undefined) assert.equal(state.output, String(want.output), 'output data-value');
+    if (want.hidden !== undefined) assert.deepEqual(state.hidden, want.hidden, 'hidden effort fields');
+  };
+  const chooseProvider = async (id) => {
+    await page.locator('#provider-trigger').click();
+    await page.locator(`#provider-list [data-provider="${id}"]`).click();
+    await frame();
+  };
+  // A row is always built from the blank scenario, so nothing an earlier case
+  // left behind can answer for the next one.
+  const row = async (provider, model, dataProvider) => {
+    await page.locator('[data-scenario="empty"]').click();
+    await frame();
+    await chooseProvider(provider);
+    if (dataProvider !== undefined) await page.locator('#catalog-provider').fill(dataProvider);
+    if (model !== undefined) await page.locator('#model-name').fill(model);
+    await frame();
+    return readState();
+  };
+  const log = (label, state) => console.log(`  ${label}: ${JSON.stringify(state)}`);
+  // 「关闭」 as a person would see it: an option or a box that is actually laid
+  // out, not one a hidden field still holds.
+  const visibleCloseLabels = () => page.evaluate(() => [...document.querySelectorAll('#model-form option, #model-form .check-row')]
+    .filter((node) => node.textContent.trim() === '关闭')
+    .filter((node) => {
+      const box = node.getBoundingClientRect();
+      return box.width > 0 && box.height > 0;
+    }).length);
+  const check = async (label, fn) => {
+    await fn();
+    results.push(label);
+    console.log(`PASS ${label}`);
+  };
+
+  try {
+    assert(/connect-src 'none'/.test(html), 'the prototype must stay zero-network');
+    await page.goto('file://' + htmlPath);
+    await frame();
+    const embedded = await page.evaluate(() => {
+      const node = document.getElementById('model-catalog');
+      return node ? Object.keys(JSON.parse(node.textContent)).length : 0;
+    });
+    assert.equal(embedded, 889, 'the embedded catalog must hold every models.json entry');
+    assert.deepEqual(network, [], 'the page must not ask the network for anything');
+    assert.deepEqual(errors, [], 'browser console errors');
+    console.log(`PASS load smoke: ${embedded} models, 0 network requests, 0 console errors`);
+
+    await check('A zhipuai + glm-5.3 echoes the catalog entry', async () => {
+      const state = await row('zhipuai', 'glm-5.3');
+      log('A', state);
+      expectRow(state, {
+        catalogKey: 'zhipuai/glm-5.3',
+        inputs: NONE,
+        reasoning: true,
+        options: ['low', 'high', 'max'],
+        selected: 'high',
+        selectedLabel: '高',
+        context: 1000000,
+        output: 131072,
+      });
+      assert(!state.options.some((option) => option.value === 'none'), 'no 关闭 without a catalog none');
+    });
+
+    await check('A2 alibaba + qwen4-max echoes inputs, levels and limits', async () => {
+      const state = await row('alibaba', 'qwen4-max');
+      log('A2', state);
+      expectRow(state, {
+        catalogKey: 'alibaba/qwen4-max',
+        inputs: { image: true, pdf: true, video: true, audio: false },
+        reasoning: true,
+        options: ['none', 'low', 'high', 'xhigh'],
+        firstLabel: '关闭',
+        selected: 'high',
+        selectedLabel: '高',
+        context: 1000000,
+        output: 262144,
+      });
+    });
+
+    await check('B zhipuai + glm-5 has no effort levels, so the field hides', async () => {
+      const state = await row('zhipuai', 'glm-5');
+      log('B', state);
+      expectRow(state, {
+        catalogKey: 'zhipuai/glm-5',
+        inputs: NONE,
+        reasoning: true,
+        context: 202752,
+        output: 131072,
+        hidden: { efforts: true, default: true, loading: true },
+      });
+      assert.equal(await visibleCloseLabels(), 0, 'a hidden effort field shows no 关闭');
+    });
+
+    await check('C deepseek-chat does not think, so every effort field hides', async () => {
+      const state = await row('deepseek', 'deepseek-chat');
+      log('C', state);
+      expectRow(state, {
+        catalogKey: 'deepseek/deepseek-chat',
+        inputs: NONE,
+        reasoning: false,
+        hidden: { efforts: true, default: true, loading: true },
+        context: 1000000,
+        output: 384000,
+      });
+    });
+
+    await check('D moonshotai + kimi-k2.5 echoes image and video', async () => {
+      const state = await row('moonshotai', 'kimi-k2.5');
+      log('D', state);
+      expectRow(state, {
+        catalogKey: 'moonshotai/kimi-k2.5',
+        inputs: { image: true, pdf: false, video: true, audio: false },
+        reasoning: true,
+        context: 262144,
+        output: 262144,
+      });
+    });
+
+    await check('E alibaba + qwen3-vl-plus echoes its own output limit', async () => {
+      const state = await row('alibaba', 'qwen3-vl-plus');
+      log('E', state);
+      expectRow(state, {
+        catalogKey: 'alibaba/qwen3-vl-plus',
+        inputs: { image: true, pdf: false, video: true, audio: false },
+        reasoning: true,
+        context: 262144,
+        output: 32768,
+      });
+    });
+
+    await check('F custom + data provider zhipuai answers like the zhipuai row', async () => {
+      const state = await row('custom', 'glm-5.3', 'zhipuai');
+      log('F', state);
+      expectRow(state, {
+        catalogKey: 'zhipuai/glm-5.3',
+        inputs: NONE,
+        reasoning: true,
+        options: ['low', 'high', 'max'],
+        selected: 'high',
+        context: 1000000,
+        output: 131072,
+      });
+    });
+
+    await check('G custom + no data provider resolves the short name in sorted order', async () => {
+      const state = await row('custom', 'glm-5.3', '');
+      log('G', state);
+      expectRow(state, {
+        catalogKey: 'opencode-go/glm-5.3',
+        inputs: NONE,
+        reasoning: true,
+        options: ['low', 'high', 'max'],
+        selected: 'high',
+        context: 1000000,
+        output: 131072,
+      });
+    });
+
+    await check('H1 a catalog miss offers 关闭 first, unticked, and no separate switch', async () => {
+      const blank = await row('custom', '');
+      log('H1 empty name', blank);
+      assert.equal(blank.catalogKey, '');
+      assert.equal(blank.hidden.efforts, false, 'the boxes answer a miss');
+      assert.equal(blank.hidden.default, true, 'no dropdown while nothing is ticked');
+      assert.equal(blank.boxes[0].label, '关闭', 'the first box is 关闭');
+      assert.deepEqual(blank.boxes.map((box) => box.level), ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+      assert(!blank.boxes.some((box) => box.checked), 'nothing is ticked by default');
+      assert.equal(blank.reasoningOffField, false, 'the separate 允许关闭思考 switch is gone');
+      const miss = await row('custom', 'prototype-manual-levels');
+      log('H1 unmatched name', miss);
+      assert.equal(miss.catalogKey, '');
+      assert.equal(miss.boxes[0].label, '关闭');
+      assert(!miss.boxes.some((box) => box.checked));
+      assert.equal(miss.reasoningOffField, false);
+      assert(!html.includes('允许关闭思考') && !html.includes('关闭思考'), 'the old wording is gone from the page');
+    });
+
+    await check('H2 the manual-levels scenario leads with 关闭 and opens on 中', async () => {
+      await page.locator('[data-scenario="levels"]').click();
+      await frame();
+      const state = await readState();
+      log('H2', state);
+      assert.equal(state.catalogKey, '');
+      expectRow(state, {
+        options: ['none', 'low', 'medium', 'high'],
+        firstLabel: '关闭',
+        selected: 'medium',
+        selectedLabel: '中',
+        hidden: { efforts: false, default: false, loading: true },
+      });
+      assert.deepEqual(state.boxes.filter((box) => box.checked).map((box) => box.level), ['none', 'low', 'medium', 'high']);
+      assert.equal(state.reasoningOffField, false);
+    });
+
+    await check('I the thinking switch hides the effort field and gives the choice back', async () => {
+      await row('alibaba', 'qwen4-max');
+      await page.locator('#default-effort').selectOption('xhigh');
+      await frame();
+      await page.locator('#reasoning').click();
+      await frame();
+      const off = await readState();
+      log('I off', off);
+      assert.equal(off.reasoning, false);
+      assert.deepEqual(off.hidden, { efforts: true, default: true, loading: true });
+      await page.locator('#reasoning').click();
+      await frame();
+      const on = await readState();
+      log('I on', on);
+      assert.equal(on.reasoning, true);
+      assert.deepEqual(on.hidden, { efforts: true, default: false, loading: true });
+      assert.equal(on.selected, 'xhigh');
+      assert.equal(on.selectedLabel, '最高');
+      assert.equal(on.options[0].label, '关闭');
+    });
+
+    await check('J both widths and both themes stay free of horizontal overflow', async () => {
+      for (const width of ['380', '760']) {
+        await page.locator(`[data-width="${width}"]`).click();
+        for (const theme of ['light', 'dark']) {
+          const dark = await page.evaluate(() => document.documentElement.dataset.theme === 'dark');
+          if (dark !== (theme === 'dark')) await page.locator('#theme-toggle').click();
+          await frame();
+          const overflow = await page.evaluate(() => ({
+            page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            editor: document.querySelector('.editor').scrollWidth - document.querySelector('.editor').clientWidth,
+            body: document.querySelector('.page-body').scrollWidth - document.querySelector('.page-body').clientWidth,
+          }));
+          log(`J ${width} ${theme}`, overflow);
+          assert.deepEqual(overflow, { page: 0, editor: 0, body: 0 }, `${width}px ${theme} overflows sideways`);
+          await shot(`J-${width}-${theme}`);
+        }
+      }
+      assert.deepEqual(errors, [], 'browser console errors');
+      await page.locator('[data-width="380"]').click();
+      await page.evaluate(() => {
+        if (document.documentElement.dataset.theme === 'dark') document.getElementById('theme-toggle').click();
+      });
+      await frame();
+    });
+
+    await check('K an output above its context window keeps what the catalog says', async () => {
+      const state = await row('custom', 'canopylabs/orpheus-v1-english');
+      log('K', state);
+      expectRow(state, { catalogKey: 'canopylabs/orpheus-v1-english', context: 4000, output: 50000 });
+    });
+
+    await check('L an explicit zero context and output read as 0K, not as the floor', async () => {
+      const state = await row('custom', 'openai/gpt-image-1');
+      log('L', state);
+      expectRow(state, { catalogKey: 'openai/gpt-image-1', context: 0, output: 0 });
+      assert.equal(state.contextLabel, '0K');
+      assert.equal(state.outputLabel, '0K');
+    });
+
+    await check('M an explicit zero output under a real context reads as 0K', async () => {
+      const state = await row('custom', 'alibaba/qwen-image-2.1');
+      log('M', state);
+      expectRow(state, { catalogKey: 'alibaba/qwen-image-2.1', context: 8192, output: 0 });
+      assert.equal(state.outputLabel, '0K');
+    });
+
+    await check('N qianfan resolves the baidu catalog prefix', async () => {
+      const state = await row('qianfan', 'ernie-4.5-21b-a3b');
+      log('N', state);
+      expectRow(state, {
+        catalogKey: 'baidu/ernie-4.5-21b-a3b',
+        inputs: NONE,
+        reasoning: false,
+        context: 131072,
+        output: 8000,
+      });
+    });
+
+    await check('O byteplus resolves the bytedance-seed catalog prefix', async () => {
+      const state = await row('byteplus', 'seed-1-6');
+      log('O', state);
+      expectRow(state, {
+        catalogKey: 'bytedance-seed/seed-1-6',
+        inputs: { image: true, pdf: false, video: true, audio: false },
+        reasoning: true,
+        context: 256000,
+        output: 64000,
+      });
+    });
+
+    await check('P a hit that becomes a miss starts over, and a miss keeps hand ticks', async () => {
+      const hit = await row('custom', 'qwen4-max', 'alibaba');
+      log('P hit', hit);
+      expectRow(hit, { catalogKey: 'alibaba/qwen4-max', context: 1000000, output: 262144 });
+      await page.locator('#model-name').fill('no-such-model-in-the-catalog');
+      await frame();
+      const miss = await readState();
+      log('P miss', miss);
+      assert.equal(miss.catalogKey, '');
+      assert.deepEqual(miss.inputs, NONE, 'the previous model inputs must not survive');
+      assert(!miss.boxes.some((box) => box.checked), 'the previous model levels must not survive');
+      assert.equal(miss.hidden.efforts, false, 'a custom row with no demo levels shows the boxes');
+      await page.locator('#effort-boxes input[data-effort="low"]').click();
+      await page.locator('input[name="image"]').click();
+      await frame();
+      await page.locator('#model-name').press('End');
+      await page.keyboard.type('x');
+      await frame();
+      const kept = await readState();
+      log('P kept', kept);
+      assert.equal(kept.catalogKey, '');
+      assert.deepEqual(kept.inputs, { image: true, pdf: false, video: false, audio: false });
+      assert.deepEqual(kept.boxes.filter((box) => box.checked).map((box) => box.level), ['low']);
+      assert.equal(kept.context, '1000000', 'a miss falls back to the demo provider values');
+      assert.equal(kept.output, '1000000');
+    });
+
+    await check('P2 a data provider is trimmed and stripped of slashes before the lookup', async () => {
+      const state = await row('custom', 'glm-5.3', '/zhipuai/');
+      log('P2', state);
+      expectRow(state, {
+        catalogKey: 'zhipuai/glm-5.3',
+        inputs: NONE,
+        reasoning: true,
+        options: ['low', 'high', 'max'],
+        selected: 'high',
+        context: 1000000,
+        output: 131072,
+      });
+    });
+
+    await check('Q a short name shared by two catalog ids answers with the first in sorted order', async () => {
+      const state = await row('zhipuai', 'kimi-k2.5');
+      log('Q', state);
+      expectRow(state, { catalogKey: 'moonshotai/kimi-k2.5', context: 262144, output: 262144 });
+    });
+
+    await check('R a missing output falls back to 1M without passing the context window', async () => {
+      const state = await row('custom', 'aleph-alpha/kolibri-1');
+      log('R', state);
+      expectRow(state, { catalogKey: 'aleph-alpha/kolibri-1', context: 1048576, output: 1000000 });
+      assert.notEqual(state.outputLabel, '0K');
+    });
+
+    await check('R2 a missing output under a small context is capped by that context', async () => {
+      const state = await row('custom', 'allenai/olmocr-2-7b');
+      log('R2', state);
+      expectRow(state, { catalogKey: 'allenai/olmocr-2-7b', context: 16384, output: 16384 });
+    });
+
+    await check('S a hand-ticked level joins the dropdown without moving the chosen default', async () => {
+      await page.locator('[data-scenario="levels"]').click();
+      await frame();
+      await page.locator('#default-effort').selectOption('low');
+      await frame();
+      await page.locator('#effort-boxes input[data-effort="xhigh"]').click();
+      await frame();
+      const state = await readState();
+      log('S', state);
+      expectRow(state, {
+        options: ['none', 'low', 'medium', 'high', 'xhigh'],
+        firstLabel: '关闭',
+        selected: 'low',
+        selectedLabel: '低',
+      });
+    });
+
+    assert.deepEqual(errors, [], 'browser console errors');
+    assert.deepEqual(network, [], 'the page must not ask the network for anything');
+    console.log(`PASS: ${results.length} checks + 1 load smoke`);
+  } catch (error) {
+    failure = error;
+  } finally {
+    await browser.close();
+  }
+
+  if (failure) {
+    console.error(`FAIL after ${results.length} checks: ${failure.message}`);
+    console.error(failure.stack);
+    process.exit(1);
+  }
+})();
