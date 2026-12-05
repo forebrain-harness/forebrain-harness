@@ -576,6 +576,53 @@ func TestHandOffPlanRecordsTheEffort(t *testing.T) {
 	}
 }
 
+// Where the executor works rides in the same file as the row (plan 439): a
+// hand-off approved outside any repository runs in place, and the recurring
+// reminder reads the recorded fact back instead of probing again. A file
+// written before the field existed reads back with false, which is right —
+// those hand-offs could only be approved inside a repository.
+func TestHandOffPlanRecordsWhereTheExecutorRuns(t *testing.T) {
+	home := t.TempDir()
+	sid := "sid-hand-off-inplace"
+
+	if _, err := Switch(home, sid, ModePlan); err != nil {
+		t.Fatalf("Switch to plan: %v", err)
+	}
+	if _, err := HandOffPlan(home, sid, ModeAgent, PlanHandOff{
+		ModelID: "llm_row2", Provider: "zhipuai", Model: "glm-5.3", InPlace: true,
+	}); err != nil {
+		t.Fatalf("HandOffPlan: %v", err)
+	}
+	stored, err := Get(home, sid)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if stored.PlanHandOff == nil || !stored.PlanHandOff.InPlace {
+		t.Fatalf("stored = %+v, want the hand-off recorded as in place", stored.PlanHandOff)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "state", "modes", sid+".json"))
+	if err != nil {
+		t.Fatalf("read mode file: %v", err)
+	}
+	if !strings.Contains(string(raw), `"in_place": true`) {
+		t.Fatalf("mode file = %s, want the in-place fact in it", raw)
+	}
+
+	// A file written before the field existed reads back without it.
+	legacy := filepath.Join(home, "state", "modes", "sid-legacy-inplace.json")
+	if err := os.WriteFile(legacy, []byte(`{"mode":"agent","has_exited_plan":true,`+
+		`"plan_hand_off":{"model_id":"llm_row2","provider":"zhipuai","model":"glm-5.3"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old, err := Get(home, "sid-legacy-inplace")
+	if err != nil {
+		t.Fatalf("Get legacy: %v", err)
+	}
+	if old.PlanHandOff == nil || old.PlanHandOff.InPlace {
+		t.Fatalf("legacy hand-off = %+v, want the row recorded as not in place", old.PlanHandOff)
+	}
+}
+
 // T12b/T43: plan ownership is the episode's set. Starting an episode
 // (agent -> plan) clears it; a stray enter_plan_mode inside plan mode
 // (plan -> plan) must not erase the set the conversation already wrote.
