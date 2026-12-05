@@ -603,11 +603,14 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       state.ticked = [];
       setInputChecks([]);
       $('reasoning').checked = true;
-    }
-    if (model) {
-      setInputChecks(model[0]);
-      $('reasoning').checked = model[1];
-      state.ticked = model[2] ? [...model[2]] : [];
+      // The row starts over, so the catalog's answer replaces what was on
+      // screen. A sync that resolves to the same entry again is not a new row
+      // and leaves the reader's own edits alone.
+      if (model) {
+        setInputChecks(model[0]);
+        $('reasoning').checked = model[1];
+        state.ticked = model[2] ? [...model[2]] : [];
+      }
     }
     syncEffortFields();
     syncSliders();

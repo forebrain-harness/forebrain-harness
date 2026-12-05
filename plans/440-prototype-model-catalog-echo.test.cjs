@@ -443,6 +443,41 @@ const NONE = { image: false, pdf: false, video: false, audio: false };
       });
     });
 
+    await check('T a sync that resolves to the same entry keeps hand edits', async () => {
+      const state = await row('alibaba', 'qwen4-max');
+      await page.locator('input[name="image"]').click();
+      await page.locator('#model-name').press('End');
+      await page.keyboard.type(' ');
+      await frame();
+      const kept = await readState();
+      log('T hand-edited inputs', kept);
+      expectRow(kept, {
+        catalogKey: 'alibaba/qwen4-max',
+        inputs: { image: false, pdf: true, video: true, audio: false },
+      });
+      await page.locator('#reasoning').click();
+      await frame();
+      await page.locator('#model-name').fill('QWEN4-MAX');
+      await frame();
+      const off = await readState();
+      log('T thinking off, same entry in another case', off);
+      expectRow(off, {
+        catalogKey: 'alibaba/qwen4-max',
+        reasoning: false,
+        inputs: { image: false, pdf: true, video: true, audio: false },
+        hidden: { efforts: true, default: true, loading: true },
+      });
+      await page.locator('#model-name').fill('qwen3-vl-plus');
+      await frame();
+      const fresh = await readState();
+      log('T another model starts over', fresh);
+      expectRow(fresh, {
+        catalogKey: 'alibaba/qwen3-vl-plus',
+        reasoning: true,
+        inputs: { image: true, pdf: false, video: true, audio: false },
+      });
+    });
+
     assert.deepEqual(errors, [], 'browser console errors');
     assert.deepEqual(network, [], 'the page must not ask the network for anything');
     console.log(`PASS: ${results.length} checks + 1 load smoke`);
