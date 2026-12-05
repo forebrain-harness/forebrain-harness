@@ -560,24 +560,31 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 	case isSkillPublishApproval(o.req):
 		writeLine("\x1b[1mPublish skill\x1b[0m")
 	default:
-		writeLine("\x1b[1mTool approval\x1b[0m")
+		// The question this approval asks, in the words the person answers.
+		// The tool's name is the engine's own label for the call, and the
+		// reader is approving what the call does (owner 2026-12-05).
+		writeLine("\x1b[1m%s\x1b[0m", approvalTitle(o.req))
 	}
-	if agentID := strings.TrimSpace(o.req.AgentID); agentID != "" {
-		label := agentID
+	if strings.TrimSpace(o.req.AgentID) != "" {
+		// The worker's kind names who is blocked, the way the web card names
+		// it; a roster id is the engine's label for the worker, not a name
+		// the reader gave it.
 		if subtype := strings.TrimSpace(o.req.SubagentType); subtype != "" {
-			label += " (" + subtype + ")"
+			writeLine("Requested by the %s subagent", subtype)
+		} else {
+			writeLine("Requested by a subagent")
 		}
-		writeLine("Requesting subagent: %s", label)
 	}
-	toolName := approvalToolName(o.req)
+	// Where an approved command runs — on the host, or back inside the
+	// sandbox with one more allowance — read once for the title and for the
+	// command's own lines.
+	sandboxAsk, _ := approvalSandboxAskOf(o.req)
 
 	if isApprovalEnterPlanMode(o.req) {
-		writeLine("Tool: %s", toolName)
 		if reason := approvalEnterPlanReason(o.req); reason != "" {
 			writeLine("Reason: %s", reason)
 		}
 	} else if isApprovalExitPlanMode(o.req) {
-		writeLine("Tool: %s", toolName)
 		planContent := approvalPlanContent(o)
 		if planContent != "" {
 			writeLine("")
@@ -714,13 +721,20 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 			}
 		}
 	} else if o.req.RequestedPermissions != nil {
-		writeLine("Tool: %s", toolName)
-		for _, entry := range o.req.RequestedPermissions.Permissions.FileSystem.Entries {
-			writeLine("%s: %s", strings.ToUpper(string(entry.Access)), entry.Path.Path)
+		// What a yes grants, one line each. A request may carry the network
+		// alone — a profile with no file-system part keeps that part nil — so
+		// each part is read only when the request has one.
+		permissions := o.req.RequestedPermissions.Permissions
+		if fs := permissions.FileSystem; fs != nil {
+			for _, entry := range fs.Entries {
+				writeLine("%s: %s", approvalPermissionAccess(entry.Access), entry.Path.Path)
+			}
+		}
+		if permissions.Network.AllowsNetwork() {
+			writeLine("Network: yes")
 		}
 	} else if approvalHasFileDiff(o.req) {
 		fp, diffText := approvalFileDiff(o.req)
-		writeLine("Tool: %s", toolName)
 		if fp != "" {
 			writeLine("Path: %s", fp)
 		}
@@ -737,29 +751,39 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 				lineCount++
 			}
 		}
-	} else if approvalIsBash(o.req) {
+	} else if approvalIsBash(o.req) || sandboxAsk != sandboxNotInvolved {
 		if cmd := approvalShellCommand(o.req); cmd != "" {
 			writeLine("Command: %s", cmd)
 		}
-		if reason := strings.TrimSpace(o.req.Reason); reason != "" {
+		// A command the sandbox refused carries the sandbox's own words for
+		// the refusal: the title has already asked the question the engine
+		// wraps them in, so the reason is given without that wrapping.
+		if denial := approvalSandboxDenial(o.req); denial != "" {
+			writeLine("The sandbox blocked it: %s", denial)
+		} else if reason := strings.TrimSpace(o.req.Reason); reason != "" {
 			writeLine("Reason: %s", reason)
 		}
 		if desc := strings.TrimSpace(o.req.Description); desc != "" {
 			writeLine("Description: %s", desc)
 		}
 		if profile := strings.TrimSpace(o.req.SandboxProfile); profile != "" {
-			if o.req.ProfileElevation {
+			switch {
+			case o.req.ProfileElevation:
 				writeLine("Sandbox profile: %s → %s (this command only)", profile, strings.TrimSpace(o.req.RequestedProfile))
-			} else {
+			case sandboxAsk == sandboxModelAskedOutside:
+				// A yes takes the command out of every profile, so the line
+				// says where it goes rather than naming the one it leaves.
+				writeLine("Sandbox profile: %s → none (this command only)", profile)
+			default:
 				writeLine("Sandbox profile: %s", profile)
 			}
 		}
 	} else {
-		if toolName != "" {
-			writeLine("Tool: %s", toolName)
-		}
-		for _, line := range approvalInputLines(o.req.ToolInputJSON) {
+		for _, line := range approvalArgLines(o.req) {
 			writeLine("%s", line)
+		}
+		if reason := approvalJustification(o.req); reason != "" {
+			writeLine("Reason: %s", reason)
 		}
 	}
 	if !approvalIsBash(o.req) && !isApprovalEnterPlanMode(o.req) && !isApprovalExitPlanMode(o.req) {
@@ -1961,6 +1985,165 @@ func approvalToolName(req turn.ToolApprovalRequest) string {
 	return strings.TrimSpace(req.ToolName)
 }
 
+// approvalTitle is the line the overlay opens with for every family that has
+// no title of its own: the question this approval asks, in the words the
+// person answers it with. It is the web card's own question (the
+// approvalQuestion table in frontend/src/lib/approvalGates.ts), so the two
+// surfaces ask the same thing; the tool's name appears nowhere in it — that
+// is the engine's label for the call, not what the reader is approving
+// (owner 2026-12-05).
+func approvalTitle(req turn.ToolApprovalRequest) string {
+	switch {
+	case isApprovalExitPlanMode(req):
+		return "Carry out the plan?"
+	case isApprovalEnterPlanMode(req):
+		return "Enter plan mode?"
+	case req.RequestedPermissions != nil:
+		return "Grant these permissions?"
+	}
+	if ask, path := approvalSandboxAskOf(req); ask != sandboxNotInvolved {
+		return approvalSandboxTitle(ask, path)
+	}
+	tool := strings.ToLower(strings.TrimSpace(approvalToolName(req)))
+	switch safety.CanonicalToolName(tool) {
+	case "Bash":
+		return "Run this command?"
+	case "Write":
+		if approvalWriteOverwrites(req) {
+			return "Overwrite this file?"
+		}
+		return "Create this file?"
+	case "Edit", "MultiEdit":
+		return "Change this file?"
+	case "Read":
+		return "Read this file?"
+	}
+	if tool == "apply_patch" {
+		return "Apply this patch?"
+	}
+	if strings.HasPrefix(tool, "mcp__") {
+		parts := strings.Split(tool, "__")
+		if len(parts) > 2 && parts[1] != "" {
+			return "Call " + strings.Join(parts[2:], "__") + " on " + parts[1] + "?"
+		}
+	}
+	return "Allow this call?"
+}
+
+// An overwrite replaces what is there; the engine counted the lines it
+// replaces, and a new file has none (0 or no count at all).
+func approvalWriteOverwrites(req turn.ToolApprovalRequest) bool {
+	var input struct {
+		ExistingLines *int `json:"existing_lines"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(req.ToolInputJSON)), &input) != nil {
+		return false
+	}
+	return input.ExistingLines != nil && *input.ExistingLines > 0
+}
+
+// approvalSandboxAsk names what a shell approval changes about where or how
+// far the command runs, read from the markers the engine writes into the
+// payload (pkg/tool/shell_tool.go: the shell tool's own approval payload and
+// requestSandboxRetryApproval). Each is a different question with a different
+// answer — a retry on the host, the model's own request to leave the sandbox,
+// or a retry that stays inside it with one more allowance — and the title is
+// where the reader learns which one they are approving.
+type approvalSandboxAsk int
+
+const (
+	sandboxNotInvolved approvalSandboxAsk = iota
+	sandboxRetryOnHost
+	sandboxModelAskedOutside
+	sandboxRetryWritesOnePath
+	sandboxRetryReachesNetwork
+)
+
+func approvalSandboxAskOf(req turn.ToolApprovalRequest) (approvalSandboxAsk, string) {
+	raw := strings.TrimSpace(req.ToolInputJSON)
+	if !strings.HasPrefix(raw, "{") {
+		return sandboxNotInvolved, ""
+	}
+	var payload struct {
+		SandboxPermissions string `json:"sandbox_permissions"`
+		ApprovalReason     string `json:"approval_reason"`
+		ScopedRetry        bool   `json:"scoped_sandbox_retry"`
+		Additional         *struct {
+			FileSystem *struct {
+				Entries []struct {
+					Access string `json:"access"`
+					Path   struct {
+						Path string `json:"path"`
+					} `json:"path"`
+				} `json:"entries"`
+			} `json:"file_system"`
+		} `json:"additional_permissions"`
+	}
+	if json.Unmarshal([]byte(raw), &payload) != nil {
+		return sandboxNotInvolved, ""
+	}
+	switch {
+	case payload.ScopedRetry && payload.Additional != nil:
+		// The engine offers one allowance or the other, never both
+		// (requestSandboxRetryApproval): a path it names, else the network.
+		if fs := payload.Additional.FileSystem; fs != nil && len(fs.Entries) > 0 {
+			for _, entry := range fs.Entries {
+				if entry.Access == string(safety.FileSystemAccessWrite) {
+					return sandboxRetryWritesOnePath, strings.TrimSpace(entry.Path.Path)
+				}
+			}
+		}
+		return sandboxRetryReachesNetwork, ""
+	case payload.SandboxPermissions == string(safety.SandboxPermissionsRequireEscalated):
+		if payload.ApprovalReason == "sandbox_denied" {
+			return sandboxRetryOnHost, ""
+		}
+		return sandboxModelAskedOutside, ""
+	}
+	return sandboxNotInvolved, ""
+}
+
+func approvalSandboxTitle(ask approvalSandboxAsk, path string) string {
+	switch ask {
+	case sandboxRetryWritesOnePath:
+		return "Let this command write " + path + " and retry inside the sandbox?"
+	case sandboxRetryReachesNetwork:
+		return "Let this command reach the network and retry inside the sandbox?"
+	case sandboxNotInvolved:
+		return "Run this command?"
+	default:
+		// The sandbox refused it, or the model asked: either way an approved
+		// retry runs on the host, outside every sandbox.
+		return "Run this command outside the sandbox?"
+	}
+}
+
+// approvalSandboxDenial is the sandbox's own sentence for a refusal, when the
+// payload carries one.
+func approvalSandboxDenial(req turn.ToolApprovalRequest) string {
+	var input struct {
+		Denial string `json:"sandbox_denial_reason"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(req.ToolInputJSON)), &input) != nil {
+		return ""
+	}
+	return strings.TrimSpace(input.Denial)
+}
+
+// approvalPermissionAccess is a permission entry's access as a word on a line.
+func approvalPermissionAccess(access safety.FileSystemPermissionAccess) string {
+	switch access {
+	case safety.FileSystemAccessRead:
+		return "Read"
+	case safety.FileSystemAccessWrite:
+		return "Write"
+	case safety.FileSystemAccessDeny:
+		return "Deny"
+	default:
+		return string(access)
+	}
+}
+
 func approvalIsBash(req turn.ToolApprovalRequest) bool {
 	return strings.EqualFold(safety.CanonicalToolName(approvalToolName(req)), "Bash")
 }
@@ -2314,6 +2497,27 @@ func approvalInputLines(raw string) []string {
 		return nil
 	}
 	return tool.ReadableJSONLines(input)
+}
+
+// approvalArgLines is approvalInputLines for a call with no shape of its own:
+// the arguments without the markers the engine stamps on every forced
+// approval (pkg/tool markProtectedApproval and its kin). They say that a
+// question is being asked, which the title already does, and the sentence the
+// engine wrote for it is the overlay's reason line. The Explain pane keeps
+// the whole payload, markers included.
+func approvalArgLines(req turn.ToolApprovalRequest) []string {
+	var payload map[string]any
+	if json.Unmarshal([]byte(strings.TrimSpace(req.ToolInputJSON)), &payload) != nil {
+		return approvalInputLines(req.ToolInputJSON)
+	}
+	for _, marker := range []string{"force_tool_approval", "approval_reason", "justification"} {
+		delete(payload, marker)
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+	return tool.ReadableJSONLines(string(raw))
 }
 
 func isApprovalEnterPlanMode(req turn.ToolApprovalRequest) bool {
