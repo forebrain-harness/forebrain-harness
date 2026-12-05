@@ -166,6 +166,14 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
 @keyframes spin { to { transform: rotate(360deg); } }
 .check-row { display: flex; align-items: flex-start; gap: 7px; font-size: 12px; cursor: pointer; }
 .check-row input { margin: 3px 0 0; accent-color: var(--button); }
+.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; font-size: 12px; cursor: pointer; }
+.switch { position: relative; flex: none; width: 30px; height: 16px; margin: 0; appearance: none; -webkit-appearance: none; border: 1px solid var(--input-border); border-radius: 9px; background: transparent; cursor: pointer; transition: background-color .12s ease, border-color .12s ease; }
+.switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); transition: transform .12s ease, background-color .12s ease; }
+.switch-row:hover .switch { border-color: var(--fg); }
+.switch:checked, .switch-row:hover .switch:checked { border-color: var(--button); background: var(--button); }
+.switch-row:hover .switch:checked { border-color: var(--button-hover); background: var(--button-hover); }
+.switch:checked::before { background: var(--button-fg); transform: translateX(14px); }
+.switch:focus-visible { outline: 1px solid var(--focus); outline-offset: 2px; }
 .capabilities { display: flex; flex-wrap: wrap; gap: 9px 18px; }
 .capabilities .check-row { align-items: center; }
 .capabilities .check-row input { margin: 0; }
@@ -343,13 +351,13 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
             </div>
           </div>
           <div class="field">
-            <label class="check-row"><input type="checkbox" id="subagent-allowed"><span>主代理可用它派子代理</span></label>
+            <label class="switch-row"><span>主代理可用它派子代理</span><input class="switch" type="checkbox" id="subagent-allowed" role="switch"></label>
           </div>
           <div class="field">
-            <label class="check-row"><input type="checkbox" id="reasoning" checked><span>思考模式</span></label>
+            <label class="switch-row"><span>支持思考模式</span><input class="switch" type="checkbox" id="reasoning" role="switch" checked></label>
           </div>
-          <div class="field">
-            <label class="check-row"><input type="checkbox" id="reasoning-off"><span>允许关闭思考</span></label>
+          <div class="field" id="reasoning-off-field">
+            <label class="switch-row"><span>允许关闭思考</span><input class="switch" type="checkbox" id="reasoning-off" role="switch"></label>
           </div>
           <div class="field" id="efforts-field" hidden>
             <span class="field-label">支持的思考强度</span>
@@ -408,7 +416,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
   <aside class="review-caption" aria-label="原型说明">
     <strong>此稿解决的问题</strong>
     <ul>
-      <li>能力字段与连接字段同列，没有需要展开的分组；原型稿里没有的思考模式、允许关闭思考、支持的思考强度、上下文窗口、最大输出与数据服务商按同一套字段样式补在这里。</li>
+      <li>能力字段与连接字段同列，没有需要展开的分组；原型稿里没有的支持思考模式、允许关闭思考、支持的思考强度、上下文窗口、最大输出与数据服务商按同一套字段样式补在这里。</li>
       <li>默认思考强度是必填：没有「默认」这一项，选项就是该模型真有的档位，顺序与实现一致（关闭思考在最前）。它的箭头与接口协议是同一个自绘图标，浏览器不再画自己的箭头。</li>
       <li>上下文窗口与最大输出是滑块：粗圆角轨道、已选段填色、竖条滑块头，轨道下每个档位一条刻度和一个 K/M 标签，当前档位的标签加粗。档位固定，滑块只能停在档位上；整条轨道都是点按区，点哪里滑块头就跳到最近的档位，按住拖动跟随，也可以用方向键。两行的上限都是 models.json 里该模型的 context，查不到时按 1M 算；最低档位按上限算出来（窗口取八分之一，输出取三十二分之一），不给太小的值。没有说明文案、没有勾选框、没有「词元」。</li>
       <li>测试连接按钮默认隐藏，只有服务商已选、模型名非空、接口地址是 http(s)、自定义已选协议、请求参数是 JSON 对象时才出现；它属于模型名称，不在 API Key 的旁边或下方。</li>
@@ -650,10 +658,10 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
   const effortsKnown = () => Boolean(selectedProvider()?.efforts?.length) || state.ticked.length > 0;
   const sourceEfforts = () => (selectedProvider()?.efforts?.length ? selectedProvider().efforts : state.ticked);
   // The dropdown's own options: the levels this model can be given, `none`
-  // among them only where turning thinking off is both possible and sendable.
+  // among them only where thinking is supported and can be turned off.
   const effortOptions = () => {
     const named = sourceEfforts();
-    const off = $('reasoning-off').checked || named.includes('none');
+    const off = $('reasoning').checked && ($('reasoning-off').checked || named.includes('none'));
     const levels = named.filter((level) => level !== 'none');
     if (off) levels.push('none');
     return EFFORT_LEVELS.filter((level) => levels.includes(level));
@@ -711,6 +719,10 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     state.dirty = true;
     state.saved = false;
     syncTestRow();
+  }
+
+  function syncReasoningOffField() {
+    $('reasoning-off-field').hidden = !$('reasoning').checked;
   }
 
   // The level field: the boxes when no source listed levels, the dropdown when
@@ -1100,6 +1112,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     $('params').removeAttribute('aria-describedby');
     $('reasoning').checked = true;
     $('reasoning-off').checked = false;
+    syncReasoningOffField();
     syncCatalogField();
     syncEffortFields();
     syncSliders();
@@ -1230,7 +1243,10 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       $('protocol').removeAttribute('aria-describedby');
       $('protocol-error').hidden = true;
     }
-    if (event.target.id === 'reasoning-off' || event.target.id === 'default-effort') syncEffortFields();
+    if (event.target.id === 'reasoning') {
+      syncReasoningOffField();
+      syncEffortFields();
+    } else if (event.target.id === 'reasoning-off' || event.target.id === 'default-effort') syncEffortFields();
   });
   SLIDER_FIELDS.forEach(bindSlider);
   $('endpoint-toggle').addEventListener('click', () => state.endpointsOpen ? closeEndpoints(true) : openEndpoints());
