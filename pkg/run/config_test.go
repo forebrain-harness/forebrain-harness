@@ -2993,6 +2993,37 @@ func TestPlanHandOffReminderIsTheTechLeadContract(t *testing.T) {
 	if text := allReminderText(inner3.gotMsgs); strings.Contains(text, planImplementationReminderMarker) {
 		t.Fatalf("kept-only session must not get an implementation reminder: %q", text)
 	}
+
+	// A hand-off recorded as in place (plan 439) reminds with the in-place
+	// contract: the executor's changes are reviewed in the project directory,
+	// never in a worktree. A fresh capture, so the worktree reminder from the
+	// start of this test stays out of the assertion.
+	inPlace := state.PlanHandOff{ModelID: "llm_row2", Provider: "zhipuai", Model: "glm-5.3", InPlace: true}
+	if err := state.Set(home, sid, state.State{Mode: state.ModeAgent, HasExitedPlan: true, PlanHandOff: &inPlace}); err != nil {
+		t.Fatalf("state.Set: %v", err)
+	}
+	seedPlanFile(t, home, sid, "001-report.md", "# Plan\n\n- [ ] write the report")
+	inner4 := &capturingLLM{}
+	w4 := wrapPlanModeLLMFor(inner4, home, "", state.ProjectTypeCoding)
+	if _, err := w4.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("go"))}, nil); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if text := allReminderText(inner4.gotMsgs); !strings.Contains(text, "You are the tech lead for an approved plan") || !strings.Contains(text, "directly in the project directory") {
+		t.Fatalf("an in-place hand-off must remind with the in-place contract: %q", text)
+	}
+	for _, gone := range []string{".worktrees", "review the executor's worktree"} {
+		if text := allReminderText(inner4.gotMsgs); strings.Contains(text, gone) {
+			t.Fatalf("an in-place hand-off reminder must not say %q: %q", gone, text)
+		}
+	}
+
+	// Its sparse form says the same.
+	sparseInPlace := buildPlanHandOffReminder("/plans/p/plan.md", inPlace, "sparse")
+	for _, want := range []string{planImplementationReminderMarker, state.ImplementationHeading, "review the executor's changes in the project directory yourself"} {
+		if !strings.Contains(sparseInPlace, want) {
+			t.Fatalf("sparse in-place hand-off reminder = %q, want %q", sparseInPlace, want)
+		}
+	}
 }
 
 // modelRowsForTest is how a fixture seeds the install's model table (plan 315):
@@ -3237,7 +3268,7 @@ func TestPlanSetHandOffReminderIsTheSetContract(t *testing.T) {
 		t.Fatalf("execute: %v", err)
 	}
 	text := allReminderText(inner.gotMsgs)
-	want := planImplementationReminderMarker + "\n\n" + tool.HandOffPlanSetExecutionPrompt(set.EntryPath(), set.PhasePaths(), "zhipuai/glm-5.3", "llm_row2", "xhigh")
+	want := planImplementationReminderMarker + "\n\n" + tool.HandOffPlanSetExecutionPrompt(set.EntryPath(), set.PhasePaths(), "zhipuai/glm-5.3", "llm_row2", "xhigh", false)
 	if !strings.Contains(text, want) {
 		t.Fatalf("handed-off set reminder is not the set contract:\n got: %q\nwant: %q", text, want)
 	}
@@ -3250,6 +3281,28 @@ func TestPlanSetHandOffReminderIsTheSetContract(t *testing.T) {
 	wantSparse := planImplementationReminderMarker + ". Plan set handed to zhipuai/glm-5.3: 0 of 2 phases carry their implementation record. Next phase: " + next + ". Dispatch its executor, review, and record the verdict."
 	if sparse != wantSparse {
 		t.Fatalf("sparse set hand-off reminder:\n got: %q\nwant: %q", sparse, wantSparse)
+	}
+}
+
+// T28 for a set handed off in place (plan 439): the full reminder is the
+// in-place set contract, and the sparse form — which never named a worktree —
+// reads the same as before.
+func TestPlanSetHandOffReminderInPlaceIsTheInPlaceSetContract(t *testing.T) {
+	set := state.PlanSet{
+		Entry:  state.PlanFile{Path: "/p/plans/README.md"},
+		Phases: []state.PlanFile{{Path: "/p/plans/001.md"}, {Path: "/p/plans/002.md"}},
+	}
+	h := state.PlanHandOff{ModelID: "llm_row2", Provider: "zhipuai", Model: "glm-5.3", Effort: "xhigh", InPlace: true}
+	got := buildPlanSetHandOffReminder(set, h, 0, len(set.Phases), "", "full")
+	want := planImplementationReminderMarker + "\n\n" + tool.HandOffPlanSetExecutionPrompt(set.EntryPath(), set.PhasePaths(), "zhipuai/glm-5.3", "llm_row2", "xhigh", true)
+	if got != want {
+		t.Fatalf("in-place set hand-off reminder:\n got: %q\nwant: %q", got, want)
+	}
+	if strings.Contains(got, ".worktrees") {
+		t.Fatalf("an in-place set reminder must not name a worktree directory: %q", got)
+	}
+	if sparse := buildPlanSetHandOffReminder(set, h, 0, 2, "", "sparse"); strings.Contains(sparse, "worktree") {
+		t.Fatalf("the sparse set hand-off reminder never named a worktree: %q", sparse)
 	}
 }
 
