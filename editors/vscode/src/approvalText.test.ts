@@ -43,6 +43,29 @@ test('the headline says whether an approved command leaves the sandbox, read fro
   assert.equal(approvalHeadline(command, {}, l10n), 'Forebrain wants to run this command');
 });
 
+test('every built-in tool is announced by what it does; only a name that is neither built-in nor MCP gets the generic line', () => {
+  // The closed set of tools the source registers (pkg/tool registry.go and
+  // registerSessionAndMemoryTools; pkg/run capture.go, skills.go,
+  // subagent.go, peer_tools.go). pkg/tui's
+  // TestEveryBuiltInToolHasAnApprovalTitle reads the registry itself and
+  // checks this file names each one.
+  const builtIn = [
+    'context_budget', 'edit_file', 'enter_plan_mode', 'exit_plan_mode', 'intermediate_tool',
+    'memories_add_ad_hoc_note', 'memories_list', 'memories_read', 'memories_search', 'present_files',
+    'process', 'read_file', 'request_permissions', 'retrieve_output', 'session_todo', 'shell',
+    'web_fetch', 'web_search', 'write_file', 'lsp', 'capture', 'skill', 'skill_publish',
+    'list_usable_models', 'peer_list', 'peer_send', 'subagent_run', 'subagent_fanout', 'subagent_send',
+    'subagent_continue', 'subagent_close', 'subagent_wait', 'subagent_status', 'subagent_list', 'apply_patch',
+  ];
+  for (const tool of builtIn) {
+    const headline = approvalHeadline({ ...pending(), toolName: tool, kind: tool }, {}, l10n);
+    assert.notEqual(headline, 'Forebrain needs your approval', tool);
+    assert.match(headline, /^Forebrain (wants|is asking|has)/, tool);
+  }
+  assert.equal(approvalHeadline(pending({ toolName: 'third_party_tool', kind: 'third_party_tool' }), {}, l10n), 'Forebrain needs your approval');
+  assert.equal(approvalHeadline(pending({ toolName: 'mcp__github__create_issue', kind: 'mcp__github__create_issue' }), {}, l10n), 'Forebrain wants to call create_issue on github');
+});
+
 test('the detail is the command, the path or the page — never the call\'s own JSON', () => {
   assert.equal(approvalDetail('ls -la'), 'ls -la');
   assert.equal(approvalDetail('x'.repeat(500)).length, 200, 'a long input is cut to one line of it');

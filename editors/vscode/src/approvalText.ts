@@ -96,48 +96,108 @@ export function approvalHeadline(pending: PendingApproval, payload: ApprovalPayl
     const parts = tool.split('__');
     return l10n.t('Forebrain wants to call {0} on {1}', parts.slice(2).join('__'), parts[1] ?? '');
   }
-  switch (tool) {
-    case 'bash':
-      return l10n.t('Forebrain wants to run this command');
-    case 'write':
-      return Number(payload.existing_lines ?? 0) > 0
-        ? l10n.t('Forebrain wants to overwrite this file')
-        : l10n.t('Forebrain wants to write this file');
-    case 'edit':
-    case 'multiedit':
-      return l10n.t('Forebrain wants to change this file');
-    case 'read':
-      return l10n.t('Forebrain wants to read this file');
-    case 'apply_patch':
-      return l10n.t('Forebrain wants to apply a patch');
-    case 'webfetch':
-      return l10n.t('Forebrain wants to fetch this page from the public web');
-    case 'websearch':
-      return l10n.t('Forebrain wants to search the public web');
-    case 'memories_add_ad_hoc_note':
-      return l10n.t('Forebrain wants to keep a note in long-term memory');
-    case 'memories_read':
-    case 'memories_list':
-    case 'memories_search':
-      return l10n.t('Forebrain wants to look through your memories');
-    case 'enter_plan_mode':
-      return l10n.t('Forebrain wants to enter plan mode');
-    case 'exit_plan_mode':
-      return l10n.t('Forebrain has finished the plan and wants to start carrying it out');
-    case 'skill_publish':
-      return l10n.t('Forebrain wants to publish {0} as its next version', String(payload.name ?? '').trim());
-    case 'retrieve_output':
-      return l10n.t('Forebrain wants to read saved output');
-    default:
-      return l10n.t('Forebrain needs your approval');
-  }
+  const headline = builtinHeadlines[tool];
+  return headline ? headline(payload, l10n) : l10n.t('Forebrain needs your approval');
 }
 
+type Headline = (payload: ApprovalPayload, l10n: ApprovalLocalizer) => string;
+
+function argText(payload: ApprovalPayload, key: string): string {
+  return String(payload[key] ?? '').trim();
+}
+
+/** What every built-in tool's call does, by the engine's name for it — the
+ *  closed set the source registers, worded alike in the web card and the
+ *  terminal (pkg/tui's TestEveryBuiltInToolHasAnApprovalTitle reads the
+ *  registry and checks this table names each tool). A name that is neither
+ *  a built-in tool nor an MCP call is the one case left with the generic
+ *  line. */
+const builtinHeadlines: Record<string, Headline> = {
+  shell: (_payload, l10n) => l10n.t('Forebrain wants to run this command'),
+  bash: (_payload, l10n) => l10n.t('Forebrain wants to run this command'),
+  write_file: (_payload, l10n) => l10n.t('Forebrain wants to write this file'),
+  write: (payload, l10n) => (Number(payload.existing_lines ?? 0) > 0
+    ? l10n.t('Forebrain wants to overwrite this file')
+    : l10n.t('Forebrain wants to write this file')),
+  edit_file: (_payload, l10n) => l10n.t('Forebrain wants to change this file'),
+  edit: (_payload, l10n) => l10n.t('Forebrain wants to change this file'),
+  multiedit: (_payload, l10n) => l10n.t('Forebrain wants to change this file'),
+  read_file: (_payload, l10n) => l10n.t('Forebrain wants to read this file'),
+  read: (_payload, l10n) => l10n.t('Forebrain wants to read this file'),
+  apply_patch: (_payload, l10n) => l10n.t('Forebrain wants to apply a patch'),
+  web_fetch: (_payload, l10n) => l10n.t('Forebrain wants to fetch this page from the public web'),
+  webfetch: (_payload, l10n) => l10n.t('Forebrain wants to fetch this page from the public web'),
+  web_search: (_payload, l10n) => l10n.t('Forebrain wants to search the public web'),
+  websearch: (_payload, l10n) => l10n.t('Forebrain wants to search the public web'),
+  request_permissions: (_payload, l10n) => l10n.t('Forebrain is asking for permissions'),
+  enter_plan_mode: (_payload, l10n) => l10n.t('Forebrain wants to enter plan mode'),
+  exit_plan_mode: (_payload, l10n) => l10n.t('Forebrain has finished the plan and wants to start carrying it out'),
+  memories_add_ad_hoc_note: (_payload, l10n) => l10n.t('Forebrain wants to keep a note in long-term memory'),
+  memories_read: (_payload, l10n) => l10n.t('Forebrain wants to look through your memories'),
+  memories_list: (_payload, l10n) => l10n.t('Forebrain wants to look through your memories'),
+  memories_search: (_payload, l10n) => l10n.t('Forebrain wants to look through your memories'),
+  skill_publish: (payload, l10n) => l10n.t('Forebrain wants to publish {0} as its next version', argText(payload, 'name')),
+  skill: (payload, l10n) => l10n.t('Forebrain wants to load the skill {0}', argText(payload, 'name')),
+  retrieve_output: (_payload, l10n) => l10n.t('Forebrain wants to read saved output'),
+  lsp: (_payload, l10n) => l10n.t('Forebrain wants to look up code symbols'),
+  process: (payload, l10n) => {
+    switch (argText(payload, 'action').toLowerCase()) {
+      case 'start':
+        return l10n.t('Forebrain wants to start this command in the background');
+      case 'kill':
+        return l10n.t('Forebrain wants to stop this background process');
+      case 'wait':
+        return l10n.t('Forebrain wants to wait for this background process to be ready');
+      case 'log':
+        return l10n.t("Forebrain wants to read this background process's log");
+      case 'list':
+        return l10n.t('Forebrain wants to list the background processes');
+      default:
+        return l10n.t('Forebrain wants to manage a background process');
+    }
+  },
+  capture: (payload, l10n) => {
+    switch (argText(payload, 'mode').toLowerCase()) {
+      case 'screen':
+        return l10n.t('Forebrain wants to capture the screen');
+      case 'region':
+        return l10n.t('Forebrain wants to capture part of the screen');
+      case 'browser':
+        return l10n.t('Forebrain wants to capture this page in a headless browser');
+      default:
+        return l10n.t('Forebrain wants to take a screenshot');
+    }
+  },
+  peer_list: (_payload, l10n) => l10n.t('Forebrain wants to list the agents in this conversation'),
+  peer_send: (payload, l10n) => l10n.t('Forebrain wants to send this message to {0}', argText(payload, 'to')),
+  list_usable_models: (_payload, l10n) => l10n.t('Forebrain wants to list the configured models'),
+  session_todo: (_payload, l10n) => l10n.t('Forebrain wants to update the checklist'),
+  intermediate_tool: (_payload, l10n) => l10n.t('Forebrain wants to take a working note'),
+  context_budget: (_payload, l10n) => l10n.t('Forebrain wants to read how full the context is'),
+  present_files: (_payload, l10n) => l10n.t('Forebrain wants to deliver these files'),
+  // A dispatch names the kind of worker it starts when it says which (the
+  // argument is optional: omitted is a fork-style run).
+  subagent_run: (payload, l10n) => (argText(payload, 'subagent_type')
+    ? l10n.t('Forebrain wants to start the {0} subagent on this task', argText(payload, 'subagent_type'))
+    : l10n.t('Forebrain wants to start a subagent on this task')),
+  subagent_send: (payload, l10n) => (argText(payload, 'subagent_type')
+    ? l10n.t('Forebrain wants to start the {0} subagent in the background', argText(payload, 'subagent_type'))
+    : l10n.t('Forebrain wants to start a subagent in the background')),
+  subagent_fanout: (payload, l10n) => l10n.t('Forebrain wants to start {0} subagents on these tasks', Array.isArray(payload.tasks) ? payload.tasks.length : 0),
+  subagent_continue: (_payload, l10n) => l10n.t('Forebrain wants to continue that subagent with this message'),
+  subagent_close: (_payload, l10n) => l10n.t('Forebrain wants to close that subagent'),
+  subagent_wait: (_payload, l10n) => l10n.t('Forebrain wants to wait for that subagent'),
+  subagent_status: (_payload, l10n) => l10n.t('Forebrain wants to check on that subagent'),
+  subagent_list: (_payload, l10n) => l10n.t('Forebrain wants to list the subagents'),
+};
+
 /** The second line: the command, the path or the page, when the engine's
- *  permission input is one of those. For a tool with neither it is the call's
- *  own JSON — the engine's wire format, not a description of the call — and
- *  nothing is shown. */
-export function approvalDetail(permissionInput: unknown): string {
+ *  permission input is one of those — or the command the stored payload
+ *  names, for a tool whose input is its arguments (a process start). For a
+ *  tool with neither the input is the call's own JSON — the engine's wire
+ *  format, not a description of the call — and nothing is shown. */
+export function approvalDetail(permissionInput: unknown, payload: ApprovalPayload = {}): string {
+  if (typeof payload.command === 'string' && payload.command.trim()) return payload.command;
   if (typeof permissionInput === 'object' && permissionInput !== null) {
     const command = (permissionInput as { readonly command?: unknown }).command;
     if (typeof command === 'string') return command;

@@ -113,7 +113,7 @@ export class Approvals {
     const headline = approvalHeadline(pending, payload, this.deps.l10n);
     // A permission request's input is the engine's name for the request, not
     // a thing to show; the panel's card lists what it asks for.
-    const detail = isPermissionRequest(pending) ? '' : approvalDetail(pending.permissionInput);
+    const detail = isPermissionRequest(pending) ? '' : approvalDetail(pending.permissionInput, payload);
     return detail ? `${headline}\n${detail}` : headline;
   }
 
