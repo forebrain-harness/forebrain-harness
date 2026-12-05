@@ -1503,6 +1503,159 @@ func TestSubmitCodingTurnRegistersUnpresentedWrittenFiles(t *testing.T) {
 	}
 }
 
+// TestSubmitCodingTurnRegistersWritesAContinuedSubagentMadeAfterItsFirstEnd
+// is the owner's 2026-12-05 report (plan 438): a coding turn reviewed an
+// executor's work in its worktree, and the turn's deliverables carried only
+// the plan file. The executor is a subagent an earlier turn dispatched, and
+// the reviewing turn continued it (subagent_continue): a continuation runs
+// under the run id the executor was dispatched with, whose parent_run_id
+// still names the dispatching turn, so the reviewing turn's run tree never
+// reaches what it wrote for it — neither its ledger rows nor its shell
+// steps. The top-up therefore reads the turn by its clock as well: what the
+// conversation recorded since the reviewing run began is that turn's,
+// whichever run it was recorded under. The executor's steps from before the
+// turn stay another turn's, and a version the conversation already holds is
+// not delivered twice.
+func TestSubmitCodingTurnRegistersWritesAContinuedSubagentMadeAfterItsFirstEnd(t *testing.T) {
+	env := newDeliverableEnv(t, state.ProjectTypeCoding)
+	ctx := context.Background()
+
+	// The dispatching turn dispatched the executor and has already ended:
+	// its settle delivered the executor's first write, and the executor's
+	// own shell step from that turn wrote a file nobody delivered.
+	dispatchRun, err := env.runs.CreateRun(ctx, env.session, "dispatch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := env.runs.CreateSubagentRun(ctx, dispatchRun.ID, env.session, "executor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstWrite := env.write(t, ".worktrees/exec/src/first.go", "package a\n")
+	oldShellWrite := env.write(t, ".worktrees/exec/src/old-gen.go", "package old\n")
+	env.recordChange(t, child.ID, firstWrite, false)
+	if _, err := env.sessions.AddArtifact(ctx, state.Artifact{
+		SessionID: env.session, RunID: dispatchRun.ID, Path: firstWrite,
+		RelPath: ".worktrees/exec/src/first.go", Name: "first.go", Kind: "code",
+		SHA256: rowsOf(t, firstWrite), Origin: state.ArtifactOriginFallback,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.runs.SetStatus(ctx, dispatchRun.ID, state.RunStatusDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.appendShellStepAt(child.ID, time.Now().Add(-time.Hour), oldShellWrite); err != nil {
+		t.Fatal(err)
+	}
+
+	// The reviewing turn continues the executor — a continuation marks its
+	// run running again — and the executor writes more while that turn is
+	// alive: two files by its file tools, one by a shell command.
+	lateWrite := env.write(t, ".worktrees/exec/src/late.go", "package b\n")
+	otherWrite := env.write(t, ".worktrees/exec/plans/gate.cjs", "// gate\n")
+	shellWrite := env.write(t, ".worktrees/exec/src/gen.go", "package gen\n")
+	rows, out := env.submitCodingTurn(t, nil, func(*state.Run) error {
+		if err := env.runs.SetStatus(ctx, child.ID, state.RunStatusRunning); err != nil {
+			return err
+		}
+		env.recordChange(t, child.ID, lateWrite, false)
+		env.recordChange(t, child.ID, otherWrite, false)
+		return env.appendShellStep(child.ID, shellWrite)
+	})
+
+	var got []string
+	for _, row := range rows {
+		got = append(got, row.RelPath)
+	}
+	sort.Strings(got)
+	want := []string{".worktrees/exec/plans/gate.cjs", ".worktrees/exec/src/gen.go", ".worktrees/exec/src/late.go"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("review turn's deliverables = %v, want the continued executor's three writes of this turn (run %s)", got, out.RunID)
+	}
+	for _, row := range rows {
+		if row.Origin != state.ArtifactOriginFallback {
+			t.Fatalf("row %+v is not a fallback row", row)
+		}
+	}
+}
+
+// TestSubmitCodingTurnTopsUpVersionsOfFailedAndCancelledTurns is the owner's
+// 2026-12-05 ruling on what a stopped turn leaves behind: a turn that failed
+// or was cancelled delivers nothing — its group is withheld on every surface
+// (owner 2026-11-23) — so the versions it wrote, by its file tools or by a
+// shell step, reach the user when the next turn that ends normally tops them
+// up. A version a completed turn already delivered is not delivered twice,
+// however it was written.
+func TestSubmitCodingTurnTopsUpVersionsOfFailedAndCancelledTurns(t *testing.T) {
+	env := newDeliverableEnv(t, state.ProjectTypeCoding)
+	ctx := context.Background()
+
+	// A completed turn delivered one file by its file tool and one by a
+	// shell step; neither is a later turn's to deliver again.
+	shown := env.write(t, "plans/shown.md", "# shown\n")
+	shownByShell := env.write(t, "src/shown-by-shell.go", "package shown\n")
+	rows, done := env.submitCodingTurn(t, nil, func(turn *state.Run) error {
+		env.recordChange(t, turn.ID, shown, false)
+		return env.appendShellStep(turn.ID, shownByShell)
+	})
+	if len(rows) != 2 {
+		t.Fatalf("completed turn's deliverables = %+v, want both writes", rows)
+	}
+	if err := env.runs.SetStatus(ctx, done.RunID, state.RunStatusDone); err != nil {
+		t.Fatal(err)
+	}
+
+	// A cancelled turn wrote one file; its settle registered it under it, and
+	// no surface drew the group.
+	cancelledWrite := env.write(t, ".worktrees/exec/src/cancelled.go", "package cancelled\n")
+	_, cancelled := env.submitCodingTurn(t, context.Canceled, func(turn *state.Run) error {
+		env.recordChange(t, turn.ID, cancelledWrite, false)
+		return nil
+	})
+	if err := env.runs.SetStatus(ctx, cancelled.RunID, state.RunStatusCancelled); err != nil {
+		t.Fatal(err)
+	}
+	env.backdate(t, cancelled.RunID, []string{cancelledWrite}, 2*time.Second)
+	// A failed turn wrote one file by its file tool and one by a shell step.
+	// It is a stopped turn too: it settles its own writes and tops up nothing
+	// the cancelled turn left — that waits for a turn that ends done.
+	failedWrite := env.write(t, ".worktrees/exec/src/failed.go", "package failed\n")
+	failedShell := env.write(t, ".worktrees/exec/src/failed-gen.go", "package failedgen\n")
+	failedRows, failed := env.submitCodingTurn(t, errors.New("boom"), func(turn *state.Run) error {
+		env.recordChange(t, turn.ID, failedWrite, false)
+		return env.appendShellStep(turn.ID, failedShell)
+	})
+	if len(failedRows) != 2 {
+		t.Fatalf("failed turn's deliverables = %+v, want exactly its own two writes", failedRows)
+	}
+	if err := env.runs.SetStatus(ctx, failed.RunID, state.RunStatusFailed); err != nil {
+		t.Fatal(err)
+	}
+	env.backdate(t, failed.RunID, []string{failedWrite}, 2*time.Second)
+
+	// The next turn ends normally, writes one file of its own and presents
+	// nothing: it delivers its own write and the three withheld versions.
+	own := env.write(t, "src/own.go", "package own\n")
+	rows, out := env.submitCodingTurn(t, nil, func(turn *state.Run) error {
+		env.recordChange(t, turn.ID, own, false)
+		return nil
+	})
+	var got []string
+	for _, row := range rows {
+		got = append(got, row.RelPath)
+	}
+	sort.Strings(got)
+	want := []string{".worktrees/exec/src/cancelled.go", ".worktrees/exec/src/failed-gen.go", ".worktrees/exec/src/failed.go", "src/own.go"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("turn's deliverables = %v, want its own write and the three withheld versions (run %s)", got, out.RunID)
+	}
+	for _, row := range rows {
+		if row.Origin != state.ArtifactOriginFallback || row.RunID != out.RunID {
+			t.Fatalf("row %+v is not a fallback row of this turn", row)
+		}
+	}
+}
+
 // TestSubmitCodingTurnWithNoPresentationStillListsWrites is the worst case the
 // owner chose: a coding turn that presented nothing still delivers the files
 // its tools wrote.
@@ -1622,6 +1775,12 @@ func TestSubmitCodingTopUpTruncatesAtLimitSorted(t *testing.T) {
 // appendShellStep stores one completed shell step whose diff reports the given
 // changed files, the way the tool layer leaves it for the top-up to read.
 func (e *deliverableEnv) appendShellStep(runID string, changed ...string) error {
+	return e.appendShellStepAt(runID, time.Time{}, changed...)
+}
+
+// appendShellStepAt is appendShellStep at a given moment; a zero time is now.
+// A step backdated before a turn began is another turn's.
+func (e *deliverableEnv) appendShellStepAt(runID string, at time.Time, changed ...string) error {
 	payload, err := json.Marshal(map[string]any{
 		"output": map[string]any{
 			"shell_edit_diff": map[string]any{"changed_files": changed},
@@ -1632,10 +1791,34 @@ func (e *deliverableEnv) appendShellStep(runID string, changed ...string) error 
 	}
 	_, err = e.runs.AppendSessionEvent(context.Background(), state.SessionEvent{
 		ID: uuid.NewString(), SessionID: e.session, RunID: runID,
-		Type:    event.RunEventToolCompleted,
-		Payload: payload,
+		Type:      event.RunEventToolCompleted,
+		Payload:   payload,
+		CreatedAt: at,
 	})
 	return err
+}
+
+// backdate moves what a stopped turn left into an earlier second than the
+// next turn begins: the ledger rows of the given paths, and the run's
+// updated_at, which the top-up reads runs of the turn by. Its clock is whole
+// seconds (fb_runs.created_at), so turns a test runs inside one second would
+// otherwise read an earlier turn's writes as the later turn's own.
+func (e *deliverableEnv) backdate(t *testing.T, runID string, paths []string, by time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	for _, path := range paths {
+		if _, err := e.runs.DB.ExecContext(ctx,
+			`UPDATE fb_file_changes SET created_at_ms=created_at_ms-? WHERE session_id=? AND path=?`,
+			by.Milliseconds(), e.session, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runID != "" {
+		if _, err := e.runs.DB.ExecContext(ctx,
+			`UPDATE fb_runs SET updated_at=updated_at-? WHERE id=?`, int64(by.Seconds()), runID); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // rowsOf hashes a file the way the store's rows do.

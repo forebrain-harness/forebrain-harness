@@ -272,9 +272,10 @@ func (s *Service) Submit(ctx context.Context, req TurnRequest, sink EventSink) (
 		// presented none (deliverables.go), and every surface's closing frame
 		// reads the rows when this returns: settle them before the terminal
 		// event goes out, and let the turn's own cancellation through — the
-		// files already landed.
+		// files already landed. A stopped turn tops up no earlier version:
+		// its own rows are never drawn either (owner 2026-11-23).
 		if pt, root := s.deliverableScope(ctx, req.SessionID); root != "" {
-			s.collectTurnDeliverables(ctx, req.SessionID, runID, pt, root)
+			s.collectTurnDeliverables(ctx, req.SessionID, runID, pt, root, false)
 		}
 		s.publish(ctx, sink, event.RunEvent{RunID: runID, SessionID: req.SessionID, Type: event.RunEventTurnCancelled})
 		telemetry.Emit(ctx, slog.LevelInfo, "turn", "turn cancelled",
@@ -287,9 +288,10 @@ func (s *Service) Submit(ctx context.Context, req TurnRequest, sink EventSink) (
 		out.Error = err
 		endBatch(state.TaskStatusFailed, "", err)
 		// A failed turn still wrote what it wrote, and its error frame lists the
-		// turn's deliverables: settle before the event goes out.
+		// turn's deliverables: settle before the event goes out. It tops up
+		// no earlier version — its own rows are never drawn either.
 		if pt, root := s.deliverableScope(ctx, req.SessionID); root != "" {
-			s.collectTurnDeliverables(ctx, req.SessionID, runID, pt, root)
+			s.collectTurnDeliverables(ctx, req.SessionID, runID, pt, root, false)
 		}
 		s.publish(ctx, sink, event.RunEvent{RunID: runID, SessionID: req.SessionID, Type: event.RunEventTurnError})
 		telemetry.Emit(ctx, slog.LevelError, "turn", "turn failed",
@@ -314,9 +316,11 @@ func (s *Service) Submit(ctx context.Context, req TurnRequest, sink EventSink) (
 		out.Status = TurnCompleted
 		out.Result = result
 		// The completed frame is where a coding turn's list comes from: settle
-		// the turn's writes before the event that carries it goes out.
+		// the turn's writes before the event that carries it goes out. This is
+		// also the one ending that tops up the versions the stopped turns
+		// before it left unshown (owner 2026-12-05).
 		if pt, root := s.deliverableScope(ctx, req.SessionID); root != "" {
-			s.collectTurnDeliverables(ctx, req.SessionID, runID, pt, root)
+			s.collectTurnDeliverables(ctx, req.SessionID, runID, pt, root, true)
 		}
 		s.publish(ctx, sink, event.RunEvent{RunID: runID, SessionID: req.SessionID, Type: event.RunEventTurnCompleted})
 		// The answer's size and preview come from the result the run produced

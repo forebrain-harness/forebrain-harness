@@ -42,78 +42,133 @@ CREATE TABLE fb_messages (
 
 func insertRun(t *testing.T, db *sql.DB, id, sessionID string) {
 	t.Helper()
+	insertRunAt(t, db, id, sessionID, 1, 1)
+}
+
+// insertRunAt is insertRun at a given second: created_at is the turn's clock
+// for the deliverable top-up (runSince in rewind.go) and updated_at is what
+// a continuation of the run touches.
+func insertRunAt(t *testing.T, db *sql.DB, id, sessionID string, createdAt, updatedAt int64) {
+	t.Helper()
 	if _, err := db.Exec(
-		dbx.Rebind(dbx.DialectOf(db), `INSERT INTO fb_runs(id, session_id, input_text, status, created_at, updated_at) VALUES(?,?,?,'done',1,1)`),
-		id, sessionID, id); err != nil {
+		dbx.Rebind(dbx.DialectOf(db), `INSERT INTO fb_runs(id, session_id, input_text, status, created_at, updated_at) VALUES(?,?,?,'done',?,?)`),
+		id, sessionID, id, createdAt, updatedAt); err != nil {
 		t.Fatalf("insert run %s: %v", id, err)
 	}
 }
 
+// insertFileChangeAt is one ledger row at a given millisecond, written the
+// way RecordFileChange would have written it then.
+func insertFileChangeAt(t *testing.T, db *sql.DB, sessionID, runID, path string, deleted bool, createdAtMs int64) {
+	t.Helper()
+	gone := 0
+	if deleted {
+		gone = 1
+	}
+	if _, err := db.Exec(dbx.Rebind(dbx.DialectOf(db),
+		`INSERT INTO fb_file_changes(session_id, run_id, step_id, anchor_message_id, path, existed_before, before_snapshot, after_sha256, deleted, created_at_ms) VALUES(?,?,'',0,?,0,'','',?,?)`),
+		sessionID, runID, path, gone, createdAtMs); err != nil {
+		t.Fatalf("insert file change %s: %v", path, err)
+	}
+}
+
 // TestFileChangesForRunTree pins the tracked write set the turn-end
-// deliverable top-up delivers: one run's tree, and nothing beside it.
+// deliverable top-up delivers: the turn's run tree plus what the conversation
+// recorded since the turn began — a subagent the turn continued keeps the run
+// id of the turn that dispatched it, so only the clock finds its late writes
+// — and nothing beside them: not a write from before the turn, not another
+// conversation's.
 func TestFileChangesForRunTree(t *testing.T) {
 	ctx := context.Background()
 	db := openSessionDB(t)
 	store := NewSessionStore(db, "main")
 	require.NoError(t, store.Ensure(ctx, "s-tree", "s-tree"))
 	require.NoError(t, store.Ensure(ctx, "s-other", "s-other"))
-	insertRun(t, db, "root", "s-tree")
-	insertChildRun(t, db, "child", "s-tree", "root")
-	insertChildRun(t, db, "grandchild", "s-tree", "child")
-	insertRun(t, db, "sibling", "s-tree")
-	insertRun(t, db, "foreign", "s-other")
-	for _, row := range []FileChange{
-		{SessionID: "s-tree", RunID: "root", Path: "/repo/root.go"},
-		{SessionID: "s-tree", RunID: "child", Path: "/repo/child.go", Deleted: true},
-		{SessionID: "s-tree", RunID: "grandchild", Path: "/repo/grandchild.go"},
-		{SessionID: "s-tree", RunID: "sibling", Path: "/repo/sibling.go"},
-		{SessionID: "s-other", RunID: "foreign", Path: "/repo/foreign.go"},
+	const turn = 1_000_000 // the second the turn began
+	insertRunAt(t, db, "root", "s-tree", turn, turn+5)
+	insertChildRunAt(t, db, "child", "s-tree", "root", turn+1, turn+2)
+	insertChildRunAt(t, db, "grandchild", "s-tree", "child", turn+2, turn+3)
+	// An earlier turn, over before this one began.
+	insertRunAt(t, db, "sibling", "s-tree", turn-500, turn-400)
+	// The turn that dispatched the executor, and the executor itself: its
+	// first write belongs to that turn, its late one to the turn that
+	// continued it.
+	insertRunAt(t, db, "earlier", "s-tree", turn-900, turn-800)
+	insertChildRunAt(t, db, "executor", "s-tree", "earlier", turn-800, turn+60)
+	insertRunAt(t, db, "foreign", "s-other", turn-10, turn+10)
+	for _, row := range []struct {
+		session, run, path string
+		deleted            bool
+		atMs               int64
+	}{
+		{"s-tree", "root", "/repo/root.go", false, turn*1000 + 1},
+		{"s-tree", "child", "/repo/child.go", true, turn*1000 + 2},
+		{"s-tree", "grandchild", "/repo/grandchild.go", false, turn*1000 + 3},
+		{"s-tree", "executor", "/repo/executor-first.go", false, (turn - 700) * 1000},
+		{"s-tree", "executor", "/repo/executor-late.go", false, turn*1000 + 60_000},
+		{"s-tree", "sibling", "/repo/sibling.go", false, (turn - 300) * 1000},
+		{"s-other", "foreign", "/repo/foreign.go", false, turn*1000 + 5},
 	} {
-		require.NoError(t, store.RecordFileChange(ctx, row))
+		insertFileChangeAt(t, db, row.session, row.run, row.path, row.deleted, row.atMs)
 	}
 	rows, err := store.FileChangesForRunTree(ctx, "s-tree", "root")
 	require.NoError(t, err)
-	require.Len(t, rows, 3)
-	require.Equal(t, "/repo/root.go", rows[0].Path)
-	require.Equal(t, "/repo/child.go", rows[1].Path)
+	require.Equal(t, []string{"/repo/root.go", "/repo/child.go", "/repo/grandchild.go", "/repo/executor-late.go"}, fileChangePaths(rows))
 	require.True(t, rows[1].Deleted, "a deleted write is a row the caller filters")
-	require.Equal(t, "/repo/grandchild.go", rows[2].Path)
-	// A mid-tree run sees its own subtree only.
-	sub, err := store.FileChangesForRunTree(ctx, "s-tree", "child")
-	require.NoError(t, err)
-	require.Len(t, sub, 2)
-	// An unknown run seeds an empty tree.
+	// An unknown run seeds an empty tree, and its clock reads as none: the
+	// conversation's rows since never were a turn's.
 	none, err := store.FileChangesForRunTree(ctx, "s-tree", "nope")
 	require.NoError(t, err)
 	require.Empty(t, none)
 }
 
+func fileChangePaths(rows []FileChangeRow) []string {
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.Path)
+	}
+	return out
+}
+
 func insertChildRun(t *testing.T, db *sql.DB, id, sessionID, parentID string) {
 	t.Helper()
+	insertChildRunAt(t, db, id, sessionID, parentID, 1, 1)
+}
+
+func insertChildRunAt(t *testing.T, db *sql.DB, id, sessionID, parentID string, createdAt, updatedAt int64) {
+	t.Helper()
 	if _, err := db.Exec(
-		dbx.Rebind(dbx.DialectOf(db), `INSERT INTO fb_runs(id, session_id, parent_run_id, input_text, status, created_at, updated_at) VALUES(?,?,?,?,'done',1,1)`),
-		id, sessionID, parentID, id); err != nil {
+		dbx.Rebind(dbx.DialectOf(db), `INSERT INTO fb_runs(id, session_id, parent_run_id, input_text, status, created_at, updated_at) VALUES(?,?,?,?,'done',?,?)`),
+		id, sessionID, parentID, id, createdAt, updatedAt); err != nil {
 		t.Fatalf("insert child run %s: %v", id, err)
 	}
 }
 
 // TestRunTreeIDs pins the id list the top-up reads shell steps for: the run,
-// its descendants, and nothing outside the conversation.
+// its descendants, every run of the conversation a continuation touched since
+// the run began (the run's own clock tells those steps apart), and nothing
+// outside the conversation.
 func TestRunTreeIDs(t *testing.T) {
 	ctx := context.Background()
 	db := openSessionDB(t)
 	store := NewSessionStore(db, "main")
 	require.NoError(t, store.Ensure(ctx, "s-tree", "s-tree"))
 	require.NoError(t, store.Ensure(ctx, "s-other", "s-other"))
-	insertRun(t, db, "root", "s-tree")
-	insertChildRun(t, db, "child", "s-tree", "root")
-	insertChildRun(t, db, "grandchild", "s-tree", "child")
-	insertRun(t, db, "sibling", "s-tree")
-	insertRun(t, db, "foreign", "s-other")
+	const turn = 1_000_000
+	insertRunAt(t, db, "root", "s-tree", turn, turn+5)
+	insertChildRunAt(t, db, "child", "s-tree", "root", turn+1, turn+2)
+	insertChildRunAt(t, db, "grandchild", "s-tree", "child", turn+2, turn+3)
+	insertRunAt(t, db, "sibling", "s-tree", turn-500, turn-400)
+	insertRunAt(t, db, "earlier", "s-tree", turn-900, turn-800)
+	// The executor an earlier turn dispatched and this turn went on to
+	// continue: in by its updated_at, though no parent link reaches it.
+	insertChildRunAt(t, db, "executor", "s-tree", "earlier", turn-800, turn+60)
+	insertRunAt(t, db, "foreign", "s-other", turn-10, turn+10)
 	ids, err := store.RunTreeIDs(ctx, "s-tree", "root")
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"root", "child", "grandchild"}, ids)
-	// A run id that belongs to another conversation grows no tree here.
+	require.ElementsMatch(t, []string{"root", "child", "grandchild", "executor"}, ids)
+	// A run id that belongs to another conversation grows no tree here, and
+	// borrows no clock either: that conversation's runs stay its own.
 	foreign, err := store.RunTreeIDs(ctx, "s-other", "root")
 	require.NoError(t, err)
 	require.Empty(t, foreign)

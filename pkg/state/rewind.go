@@ -228,6 +228,15 @@ func (s *SessionStore) AllFileChanges(ctx context.Context, sessionID string) ([]
 // grow a tree here. Both spellings number their parameters the same way: the
 // session and the run id, ahead of whatever the statement wrapped around the
 // CTE asks.
+//
+// runSince* is the turn's other half. A subagent a turn continues
+// (subagent_continue) runs under the run id and the parent of the turn that
+// dispatched it, so the tree of the turn that continued it never reaches what
+// it wrote for that turn; the clocks do — the run row's created_at is when the
+// turn began, and what the conversation recorded after that is the turn's
+// whatever run it was recorded under. The predicate carries the session the
+// way the seed does, and an unknown or foreign run reads as NULL, which no
+// comparison satisfies: such a run grows no tree and no turn either.
 const (
 	runTreeCTE = `WITH RECURSIVE run_tree(id) AS (
   SELECT id FROM fb_runs WHERE session_id=? AND id=?
@@ -241,25 +250,35 @@ const (
   SELECT r.id FROM fb_runs r JOIN run_tree t ON r.parent_run_id=t.id
 )
 `
+	// runSince is the turn's start in seconds, as the two spellings of the
+	// tree number their parameters: SQLite and MySQL repeat the session and
+	// the run id as the third and fourth '?', PostgreSQL as $4 and $5.
+	runSinceSQLite   = `(SELECT created_at FROM fb_runs WHERE session_id=? AND id=?)`
+	runSincePostgres = `(SELECT created_at FROM fb_runs WHERE session_id=$4 AND id=$5)`
 )
 
-// FileChangesForRunTree returns the changes recorded under the given run and
-// every run it spawned, oldest first: the tracked write set the turn-end
-// deliverable top-up delivers (pkg/turn/deliverables.go). The outer predicate
-// carries the session id — fb_file_changes is indexed by session, not by run.
+// FileChangesForRunTree returns the tracked write set of the turn that runID
+// names, oldest first: the changes recorded under that run and every run it
+// spawned, plus every change recorded in the conversation since the run began
+// (runSince). It is what the turn-end deliverable top-up delivers
+// (pkg/turn/deliverables.go). The outer predicate carries the session id —
+// fb_file_changes is indexed by session, not by run.
 func (s *SessionStore) FileChangesForRunTree(ctx context.Context, sessionID, runID string) ([]FileChangeRow, error) {
 	sid := strings.TrimSpace(sessionID)
+	run := strings.TrimSpace(runID)
 	return s.queryFileChanges(ctx, dbx.SQL{
-		SQLite:   runTreeCTE + changedFileColumns + changedFileFromSQLite + ` AND run_id IN (SELECT id FROM run_tree) ORDER BY id ASC`,
-		MySQL:    runTreeCTE + changedFileColumns + changedFileFromSQLite + ` AND run_id IN (SELECT id FROM run_tree) ORDER BY id ASC`,
-		Postgres: runTreeCTEPostgres + changedFileColumns + ` FROM fb_file_changes WHERE session_id=$3 AND run_id IN (SELECT id FROM run_tree) ORDER BY id ASC`,
-	}, sid, strings.TrimSpace(runID), sid)
+		SQLite:   runTreeCTE + changedFileColumns + changedFileFromSQLite + ` AND (run_id IN (SELECT id FROM run_tree) OR created_at_ms>=` + runSinceSQLite + `*1000) ORDER BY id ASC`,
+		MySQL:    runTreeCTE + changedFileColumns + changedFileFromSQLite + ` AND (run_id IN (SELECT id FROM run_tree) OR created_at_ms>=` + runSinceSQLite + `*1000) ORDER BY id ASC`,
+		Postgres: runTreeCTEPostgres + changedFileColumns + ` FROM fb_file_changes WHERE session_id=$3 AND (run_id IN (SELECT id FROM run_tree) OR created_at_ms>=` + runSincePostgres + `*1000) ORDER BY id ASC`,
+	}, sid, run, sid, sid, run)
 }
 
-// RunTreeIDs returns the ids of the given run and every run it spawned: the
-// runs whose shell steps the turn-end deliverable top-up reads for changes
+// RunTreeIDs returns the ids of the given run and every run it spawned, plus
+// every run of the conversation updated since the given run began (runSince):
+// the runs whose shell steps the turn-end deliverable top-up reads for changes
 // the file-change ledger never sees. The seed is scoped to the session the
-// same way FileChangesForRunTree's is.
+// same way FileChangesForRunTree's is, and so is the second half — a run of
+// another conversation is never read here.
 func (s *SessionStore) RunTreeIDs(ctx context.Context, sessionID, runID string) ([]string, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("run tree: session store unavailable")
@@ -269,7 +288,7 @@ func (s *SessionStore) RunTreeIDs(ctx context.Context, sessionID, runID string) 
 	if sid == "" || runID == "" {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, runTreeIDsSQL.For(dbx.DialectOf(s.db)), sid, runID)
+	rows, err := s.db.QueryContext(ctx, runTreeIDsSQL.For(dbx.DialectOf(s.db)), sid, runID, sid, sid, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -286,9 +305,9 @@ func (s *SessionStore) RunTreeIDs(ctx context.Context, sessionID, runID string) 
 }
 
 var runTreeIDsSQL = dbx.SQL{
-	SQLite:   runTreeCTE + `SELECT id FROM fb_runs WHERE id IN (SELECT id FROM run_tree)`,
-	MySQL:    runTreeCTE + `SELECT id FROM fb_runs WHERE id IN (SELECT id FROM run_tree)`,
-	Postgres: runTreeCTEPostgres + `SELECT id FROM fb_runs WHERE id IN (SELECT id FROM run_tree)`,
+	SQLite:   runTreeCTE + `SELECT id FROM fb_runs WHERE id IN (SELECT id FROM run_tree) UNION SELECT id FROM fb_runs WHERE session_id=? AND updated_at>=` + runSinceSQLite,
+	MySQL:    runTreeCTE + `SELECT id FROM fb_runs WHERE id IN (SELECT id FROM run_tree) UNION SELECT id FROM fb_runs WHERE session_id=? AND updated_at>=` + runSinceSQLite,
+	Postgres: runTreeCTEPostgres + `SELECT id FROM fb_runs WHERE id IN (SELECT id FROM run_tree) UNION SELECT id FROM fb_runs WHERE session_id=$3 AND updated_at>=` + runSincePostgres,
 }
 
 func (s *SessionStore) queryFileChanges(ctx context.Context, q dbx.SQL, args ...any) ([]FileChangeRow, error) {

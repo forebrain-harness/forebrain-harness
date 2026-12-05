@@ -148,6 +148,57 @@ SELECT ` + artifactColumns + `
  ORDER BY created_at DESC, row_id DESC
  LIMIT 1`,
 	}
+	// artifactDeliveredVersionSQL is the coding top-up's version check with
+	// the ruling of 2026-11-23 folded in: a version is delivered when a row
+	// of its bytes hangs under a run that ended done — the group every
+	// surface draws — or under a run still parked on an approval, whose group
+	// is not decided yet, or under the run settling now, whose group this
+	// settle precedes. A row under a run that failed or was cancelled was
+	// never drawn and does not count.
+	artifactDeliveredVersionSQL = dbx.SQL{
+		SQLite: `
+SELECT 1
+  FROM fb_artifacts a JOIN fb_runs r ON r.id=a.run_id
+ WHERE a.session_id=? AND a.agent_id=? AND a.path=? AND a.sha256=?
+   AND (r.status IN (?, ?) OR a.run_id=?)
+ LIMIT 1`,
+		MySQL: `
+SELECT 1
+  FROM fb_artifacts a JOIN fb_runs r ON r.id=a.run_id
+ WHERE a.session_id=? AND a.agent_id=? AND a.path=? AND a.sha256=?
+   AND (r.status IN (?, ?) OR a.run_id=?)
+ LIMIT 1`,
+		Postgres: `
+SELECT 1
+  FROM fb_artifacts a JOIN fb_runs r ON r.id=a.run_id
+ WHERE a.session_id=$1 AND a.agent_id=$2 AND a.path=$3 AND a.sha256=$4
+   AND (r.status IN ($5, $6) OR a.run_id=$7)
+ LIMIT 1`,
+	}
+	// undeliveredTrackedPathsSQL names every path the conversation tracked and
+	// may still owe the user: each path the ledger holds a live write of, and
+	// each path registered under a turn that failed or was cancelled — the
+	// only place a shell step's file is found by, it having no ledger row.
+	undeliveredTrackedPathsSQL = dbx.SQL{
+		SQLite: `
+SELECT path FROM fb_file_changes WHERE session_id=? AND deleted=0
+UNION
+SELECT a.path
+  FROM fb_artifacts a JOIN fb_runs r ON r.id=a.run_id
+ WHERE a.session_id=? AND a.agent_id=? AND r.status IN (?, ?)`,
+		MySQL: `
+SELECT path FROM fb_file_changes WHERE session_id=? AND deleted=0
+UNION
+SELECT a.path
+  FROM fb_artifacts a JOIN fb_runs r ON r.id=a.run_id
+ WHERE a.session_id=? AND a.agent_id=? AND r.status IN (?, ?)`,
+		Postgres: `
+SELECT path FROM fb_file_changes WHERE session_id=$1 AND deleted=0
+UNION
+SELECT a.path
+  FROM fb_artifacts a JOIN fb_runs r ON r.id=a.run_id
+ WHERE a.session_id=$2 AND a.agent_id=$3 AND r.status IN ($4, $5)`,
+	}
 )
 
 // AddArtifact registers one delivered file under this agent's conversation.
@@ -309,6 +360,67 @@ func (s *SessionStore) LatestArtifactByPath(ctx context.Context, sessionID, path
 		return Artifact{}, false, err
 	}
 	return a, true, nil
+}
+
+// HasDeliveredVersion reports whether the conversation was shown this version
+// of a path: a row of these bytes under a run that ended done — the group
+// every surface draws — or under a run still parked on an approval, whose
+// group is not decided yet, or under the run settling now, whose group this
+// settle precedes. A row under a turn that failed or was cancelled was never
+// drawn (owner 2026-11-23) and does not count: that is what lets the next
+// turn that ends normally top the version up (owner 2026-12-05).
+func (s *SessionStore) HasDeliveredVersion(ctx context.Context, sessionID, path, sha256, runID string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, errors.New("session store unavailable")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	path = strings.TrimSpace(path)
+	sha256 = strings.TrimSpace(sha256)
+	if sessionID == "" || path == "" || sha256 == "" {
+		return false, nil
+	}
+	var one int
+	err := s.db.QueryRowContext(ctx, artifactDeliveredVersionSQL.For(dbx.DialectOf(s.db)),
+		sessionID, s.AgentID(), path, sha256,
+		string(RunStatusDone), string(RunStatusWaitingAction), strings.TrimSpace(runID)).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// UndeliveredTrackedPaths returns the conversation's tracked paths the coding
+// top-up may still owe the user (owner 2026-12-05): every path the ledger
+// holds a live write of, and every path registered under a turn that failed or
+// was cancelled. It is a superset on purpose — most of these versions were
+// delivered under turns that ended done — and HasDeliveredVersion on the
+// file's current bytes is what tells the owed ones apart.
+func (s *SessionStore) UndeliveredTrackedPaths(ctx context.Context, sessionID string) ([]string, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("session store unavailable")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, undeliveredTrackedPathsSQL.For(dbx.DialectOf(s.db)),
+		sessionID, sessionID, s.AgentID(), string(RunStatusFailed), string(RunStatusCancelled))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		out = append(out, path)
+	}
+	return out, rows.Err()
 }
 
 // SessionProjectScope resolves the delivery scope one conversation froze at

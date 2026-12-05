@@ -1896,7 +1896,7 @@ describe('ChatView delivers a turn once', () => {
 
     const groups = wrapper.findAll('[data-testid="artifact-list"]')
     expect(groups).toHaveLength(1)
-    expect(groups[0].get('.artifacts-h b').text()).toBe('本轮交付物')
+    expect(groups[0].get('.artifacts-h b').text()).toBe('交付物')
     // Two files, each once — the card's rows and the frame's are the same two.
     expect(groups[0].findAll('[data-testid="artifact-card"]')).toHaveLength(2)
     // Not a step of the activity line: the group sits outside the blocks.
@@ -2096,7 +2096,7 @@ describe('ChatView delivers a turn once', () => {
     await flushPromises()
 
     // A plan among other files is not "the plan only": the group names files.
-    expect(wrapper.get('.artifacts-h b').text()).toBe('本轮交付物')
+    expect(wrapper.get('.artifacts-h b').text()).toBe('交付物')
     expect(wrapper.findAll('[data-testid="artifact-card"]')).toHaveLength(2)
     setLocale('en')
     wrapper.unmount()
@@ -2111,7 +2111,7 @@ describe('ChatView delivers a turn once', () => {
     const wrapper = await mountView()
     await flushPromises()
 
-    expect(wrapper.get('.artifacts-h b').text()).toBe('本轮交付物')
+    expect(wrapper.get('.artifacts-h b').text()).toBe('交付物')
     setLocale('en')
     wrapper.unmount()
   })

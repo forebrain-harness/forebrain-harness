@@ -54,8 +54,9 @@ type deliverableScopeSource interface {
 }
 
 // deliverableChangeSource is the optional slice the tracked write set is read
-// through: the file-change ledger scoped to the run tree, and the run ids of
-// that tree.
+// through: the file-change ledger scoped to the turn (the run tree, plus what
+// the conversation recorded since the run began), and the runs of that turn
+// whose shell steps are read.
 type deliverableChangeSource interface {
 	FileChangesForRunTree(ctx context.Context, sessionID, runID string) ([]state.FileChangeRow, error)
 	RunTreeIDs(ctx context.Context, sessionID, runID string) ([]string, error)
@@ -69,11 +70,12 @@ type deliverableEventSource interface {
 }
 
 // deliverableArtifactStore is the artifact store the top-up writes through —
-// BatchArtifactStore plus the session-level version check that keeps
-// unchanged bytes from being delivered twice.
+// BatchArtifactStore plus the two reads that keep a version from being
+// delivered twice and find the versions no surface drew.
 type deliverableArtifactStore interface {
 	AddArtifact(ctx context.Context, a state.Artifact) (state.Artifact, error)
-	LatestArtifactByPath(ctx context.Context, sessionID, path string) (state.Artifact, bool, error)
+	HasDeliveredVersion(ctx context.Context, sessionID, path, sha256, runID string) (bool, error)
+	UndeliveredTrackedPaths(ctx context.Context, sessionID string) ([]string, error)
 }
 
 // deliverableScope resolves the conversation's delivery scope: the project
@@ -122,12 +124,17 @@ func deliverablePathExcluded(rel string) bool {
 	return false
 }
 
-// shellChangedPaths reads the changed paths a run's shell steps reported,
-// from the raw completion payloads the diff rides in. ChangedFiles — not the
-// diff's file records — is the source: binary and large files appear only
-// there. The turn_diff_updated companion carries even less and is never
-// consulted.
-func shellChangedPaths(ctx context.Context, events deliverableEventSource, runID string) []string {
+// shellChangedPaths reads the changed paths a run's shell steps reported
+// since the turn began, from the raw completion payloads the diff rides in.
+// ChangedFiles — not the diff's file records — is the source: binary and
+// large files appear only there. The turn_diff_updated companion carries even
+// less and is never consulted.
+//
+// The clock matters for a run the turn continued rather than spawned
+// (subagent_continue keeps the run id of the turn that dispatched it): its
+// steps from before this turn are another turn's, whatever it went on to do
+// in this one, and are left out here.
+func shellChangedPaths(ctx context.Context, events deliverableEventSource, runID string, since time.Time) []string {
 	rows, err := events.ListRunEventsOfTypes(ctx, runID, event.RunEventToolCompleted)
 	if err != nil {
 		slog.WarnContext(ctx, "turn deliverable shell steps not read", "run_id", runID, "err", err)
@@ -135,6 +142,9 @@ func shellChangedPaths(ctx context.Context, events deliverableEventSource, runID
 	}
 	var out []string
 	for _, row := range rows {
+		if row.CreatedAt.Before(since) {
+			continue
+		}
 		var payload map[string]any
 		if err := json.Unmarshal(row.Payload, &payload); err != nil {
 			continue
@@ -161,12 +171,14 @@ func (s *Service) CollectRunDeliverables(ctx context.Context, sessionID, runID s
 		return
 	}
 	// Only a conversation's own run settles here. A subagent's writes ride its
-	// parent's turn-end settle (the run-tree read covers them), and a child
-	// settling first would make the parent skip them: the version check is
-	// session-level by path, so the same bytes already delivered under the child
-	// read as delivered for the parent's frame. The recovery paths cannot tell
-	// the two apart from memory — FindRunByAction returns the wait's own run,
-	// which a subagent's gate wrote — so the guard lives here, not at the call.
+	// parent's turn-end settle (the turn-scoped read covers them — a subagent
+	// spawned by the turn through the run tree, one the turn continued
+	// through the turn's clock), and a child settling first would make the
+	// parent skip them: the version check is session-level by path, so the
+	// same bytes already delivered under the child read as delivered for the
+	// parent's frame. The recovery paths cannot tell the two apart from
+	// memory — FindRunByAction returns the wait's own run, which a subagent's
+	// gate wrote — so the guard lives here, not at the call.
 	// Fail closed: without the run store the parent/child question cannot be
 	// answered, and settling unguarded is the very failure this guard exists for.
 	if s.runEventStore == nil {
@@ -180,16 +192,33 @@ func (s *Service) CollectRunDeliverables(ctx context.Context, sessionID, runID s
 	if root == "" {
 		return
 	}
-	s.collectTurnDeliverables(ctx, sessionID, runID, pt, root)
+	// The runs a surface settles itself ended without a turn end of their own
+	// — cancelled, failed, a gate that expired — and deliver nothing, so they
+	// top up no earlier version either: that is the next turn that ends
+	// normally.
+	s.collectTurnDeliverables(ctx, sessionID, runID, pt, root, false)
 }
 
 // collectTurnDeliverables is the turn-end top-up itself: every tracked change
-// the run tree made that the conversation does not already hold as this
-// version is registered as a fallback deliverable of the run. It never
-// returns an error and never changes the turn's outcome — a file that cannot
-// be read, hashed or compared is logged and skipped, and the next turn's
-// comparison still sees it.
-func (s *Service) collectTurnDeliverables(ctx context.Context, sessionID, runID, projectType, projectRoot string) {
+// the turn made that the conversation does not already hold as this version is
+// registered as a fallback deliverable of the run. The turn is more than the
+// run's tree: a subagent the turn continued (subagent_continue) keeps the run
+// id and the parent of the turn that dispatched it, so it is found by the
+// clock instead — what the conversation recorded since the run began is the
+// turn's, whatever run it was recorded under (owner 2026-12-05: a review turn
+// that had the executor finish the work delivered only the plan file).
+//
+// endedNormally is the turn that ends done, and only such a turn also settles
+// what the stopped turns before it left unshown (owner 2026-12-05): a failed or
+// cancelled turn delivers nothing on any surface, so the versions it wrote are
+// topped up by the next turn that does, after its own writes and under the
+// same cap. A version counts as shown when a row of its bytes hangs under a
+// turn that ended done; a file the conversation tracked whose current bytes no
+// such row holds is owed, whoever wrote them last. It never returns an error
+// and never changes the turn's outcome — a file that cannot be read, hashed or
+// compared is logged and skipped, and the next turn's comparison still sees
+// it.
+func (s *Service) collectTurnDeliverables(ctx context.Context, sessionID, runID, projectType, projectRoot string, endedNormally bool) {
 	sid := strings.TrimSpace(sessionID)
 	runID = strings.TrimSpace(runID)
 	root := strings.TrimSpace(projectRoot)
@@ -227,6 +256,15 @@ func (s *Service) collectTurnDeliverables(ctx context.Context, sessionID, runID,
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), turnDeliverableTimeout)
 	defer cancel()
 
+	// The turn's clock is the run row's creation. A run the store cannot
+	// name has no tree either, so there is nothing left to settle.
+	run, err := s.runEventStore.GetRun(ctx, runID)
+	if err != nil || run == nil {
+		slog.WarnContext(ctx, "turn deliverable run not read", "session", sid, "run_id", runID, "err", err)
+		return
+	}
+	since := time.Unix(run.CreatedAt, 0)
+
 	root = canonicalDeliverablePath(root)
 	home := ""
 	if s.workspaceRoot != "" {
@@ -234,12 +272,13 @@ func (s *Service) collectTurnDeliverables(ctx context.Context, sessionID, runID,
 	}
 
 	// The tracked write set, keyed by canonical path: the ledger first, then
-	// the shell steps of every run in the tree (a failed or cancelled
-	// command's writes ride the same payload a successful one's do). The raw
-	// spellings are kept beside the key — the ledger records the path the
-	// tool resolved (symlinks unevaluated) while the shell diff records the
-	// physical one, and the version comparison below must recognize a
-	// delivered row under either.
+	// the shell steps of every run of the turn (a failed or cancelled
+	// command's writes ride the same payload a successful one's do). Both
+	// reads cover the run's tree and, by the clock, what was recorded since
+	// the run began. The raw spellings are kept beside the key — the ledger
+	// records the path the tool resolved (symlinks unevaluated) while the
+	// shell diff records the physical one, and the version comparison below
+	// must recognize a delivered row under either.
 	paths := make(map[string][]string)
 	addPath := func(path string) {
 		if strings.TrimSpace(path) == "" {
@@ -268,7 +307,7 @@ func (s *Service) collectTurnDeliverables(ctx context.Context, sessionID, runID,
 		slog.WarnContext(ctx, "turn deliverable run tree not read", "session", sid, "run_id", runID, "err", err)
 	}
 	for _, id := range runIDs {
-		for _, path := range shellChangedPaths(ctx, events, id) {
+		for _, path := range shellChangedPaths(ctx, events, id, since) {
 			addPath(path)
 		}
 	}
@@ -282,61 +321,63 @@ func (s *Service) collectTurnDeliverables(ctx context.Context, sessionID, runID,
 	sort.Strings(candidates)
 
 	registered := 0
-	for _, path := range candidates {
+	// settle registers path unless the conversation already holds this
+	// version. It reports whether the top-up may go on: the cap and the clock
+	// are what end it.
+	settle := func(path string, spellings []string) bool {
 		if registered >= turnDeliverablePathLimit {
-			slog.WarnContext(ctx, "turn deliverable top-up truncated", "limit", turnDeliverablePathLimit, "candidates", len(candidates))
-			break
+			slog.WarnContext(ctx, "turn deliverable top-up truncated", "limit", turnDeliverablePathLimit)
+			return false
 		}
 		if ctx.Err() != nil {
 			slog.WarnContext(ctx, "turn deliverable top-up timed out", "session", sid, "run_id", runID, "registered", registered)
-			slog.WarnContext(ctx, "turn deliverable top-up incomplete", "registered", registered, "candidates", len(candidates))
-			return
+			slog.WarnContext(ctx, "turn deliverable top-up incomplete", "registered", registered)
+			return false
 		}
-		spellings := paths[path]
 		if !filepath.IsAbs(path) {
-			continue
+			return true
 		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			continue
+			return true
 		}
 		if deliverablePathExcluded(rel) {
-			continue
+			return true
 		}
 		if home != "" {
 			if homeRel, err := filepath.Rel(home, path); err == nil && (homeRel == "." || (homeRel != ".." && !strings.HasPrefix(homeRel, ".."+string(filepath.Separator)) && !filepath.IsAbs(homeRel))) {
-				continue
+				return true
 			}
 		}
 		if _, err := os.Stat(path); err != nil {
 			// Gone again — deleted since it was written, or a path the
 			// command only touched. Nothing to deliver.
-			continue
+			return true
 		}
 		sum, kind, mimeType, preview, size, mtimeNS, err := hashArtifactFile(path)
 		if err != nil {
 			slog.WarnContext(ctx, "turn deliverable not hashed", "session", sid, "path", path, "err", err)
-			continue
+			return true
 		}
 		// The version comparison recognizes a delivered row under either
 		// spelling the file was recorded as: the model presented one, the
 		// ledger wrote another.
 		delivered := false
 		for _, candidate := range append([]string{path}, spellings...) {
-			latest, found, err := artifacts.LatestArtifactByPath(ctx, sid, candidate)
+			shown, err := artifacts.HasDeliveredVersion(ctx, sid, candidate, sum, runID)
 			if err != nil {
 				slog.WarnContext(ctx, "turn deliverable version not read", "session", sid, "path", candidate, "err", err)
 				continue
 			}
-			if found && latest.SHA256 == sum {
-				// This version is already delivered — presented by the model,
-				// or topped up by an earlier turn of the conversation.
+			if shown {
+				// This version is already delivered — presented by the
+				// model, or topped up by an earlier turn that ended done.
 				delivered = true
 				break
 			}
 		}
 		if delivered {
-			continue
+			return true
 		}
 		name := filepath.Base(path)
 		if _, err := artifacts.AddArtifact(ctx, state.Artifact{
@@ -355,9 +396,37 @@ func (s *Service) collectTurnDeliverables(ctx context.Context, sessionID, runID,
 			Origin:    state.ArtifactOriginFallback,
 		}); err != nil {
 			slog.WarnContext(ctx, "turn deliverable not recorded", "session", sid, "path", path, "err", err)
-			continue
+			return true
 		}
 		registered++
+		return true
+	}
+	for _, path := range candidates {
+		if !settle(path, paths[path]) {
+			return
+		}
+	}
+
+	// Then, for a turn that ends done, what the stopped turns before it left
+	// unshown: the paths the conversation tracked and never drew this version
+	// of — a failed or cancelled turn's writes, a subagent's writes under a
+	// turn that was stopped — are topped up here, the turn's own writes first.
+	// A path the turn set just settled is not visited twice.
+	if endedNormally {
+		earlier, err := artifacts.UndeliveredTrackedPaths(ctx, sid)
+		if err != nil {
+			slog.WarnContext(ctx, "turn deliverable earlier paths not read", "session", sid, "run_id", runID, "err", err)
+		} else {
+			sort.Strings(earlier)
+			for _, path := range earlier {
+				if _, inTurn := paths[canonicalDeliverablePath(path)]; inTurn {
+					continue
+				}
+				if !settle(path, nil) {
+					return
+				}
+			}
+		}
 	}
 	if registered > 0 {
 		slog.InfoContext(ctx, "turn deliverables topped up", "session", sid, "run_id", runID, "count", registered)
