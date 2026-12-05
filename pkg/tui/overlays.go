@@ -322,10 +322,10 @@ func buildProposedOverlayChoices(req turn.ToolApprovalRequest) []overlayChoice {
 // buildExitPlanChoices lays the exit-plan rows out in one order for both
 // project types: agree-class first, then No, then the review rows (owner
 // 2026-11-10). The number keys follow the visible rows, so they move with
-// what the request offers — the hand-off row only when a git repository and
-// another model make it real, the again row only when a continuable previous
-// review exists — while y, n and m keep their semantic jumps wherever the
-// rows land.
+// what the request offers — the hand-off row only when another model makes
+// it real (plan 439 dropped the git-repository half), the again row only
+// when a continuable previous review exists — while y, n and m keep their
+// semantic jumps wherever the rows land.
 func buildExitPlanChoices(req turn.ToolApprovalRequest, percentUsed int) []overlayChoice {
 	handOff := overlayChoice{label: "Yes, hand off to another model", isHandOff: true}
 	review := overlayChoice{label: "Ask another model to review this plan", isPlanReview: true}

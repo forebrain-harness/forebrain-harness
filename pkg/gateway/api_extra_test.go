@@ -10698,9 +10698,7 @@ func TestHandleSessionPeersHeldIsEmptyWithoutAPeerService(t *testing.T) {
 	}
 }
 
-// handOffExitPlanServer is exitPlanServer with the project rooted in a real
-// git repository: the hand-off row needs one, because the executor's
-// worktree is created from it.
+// handOffExitPlanServer is exitPlanServer with the project rooted in a real git repository, which since plan 439 only decides where the executor works.
 func handOffExitPlanServer(t *testing.T, cfg *appcfg.Root) (*Server, *state.RunStore, *state.ActionService, string, string) {
 	t.Helper()
 	s, runs, actions, actionID, sid := exitPlanServer(t, cfg)
@@ -10750,9 +10748,7 @@ func seedPreviousReview(t *testing.T, runs *state.RunStore, reviewID string) {
 	require.NoError(t, err)
 }
 
-// A hand-off approval names a row the gate offered, over a project rooted in
-// a git repository; anything less is refused before the action resolves, and
-// a valid one lands in the action's answer for the replay to read.
+// A hand-off approval names a row the gate offered; anything less is refused before the action resolves, and a valid one lands in the action's answer for the replay to read.
 func TestGatewayApproveHandOffModel(t *testing.T) {
 	ctx := context.Background()
 	s, _, actions, actionID, _ := handOffExitPlanServer(t, twinRowPlanReviewConfig())
@@ -10771,14 +10767,15 @@ func TestGatewayApproveHandOffModel(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, act.AnswerJSON, `"hand_off_model":{"id":"row-2","provider":"openai","model":"gpt-5.1"}`)
 
-	// A project outside any repository cannot take a hand-off: the executor
-	// has no worktree to run in.
-	plain, _, _, plainAction, _ := exitPlanServer(t, twinRowPlanReviewConfig())
+	// A project outside any repository hands off in place (plan 439).
+	plain, _, plainActions, plainAction, _ := exitPlanServer(t, twinRowPlanReviewConfig())
 	rec = cronRequest(t, plain, http.MethodPost, "/api/actions/"+plainAction+"/approve",
 		map[string]any{"hand_off_model": map[string]string{"id": "row-2", "provider": "openai", "model": "gpt-5.1"}},
 		plain.handleActionsApprove, "id", plainAction)
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), "hand off needs a git repository")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	plainAct, err := plainActions.Get(ctx, plainAction)
+	require.NoError(t, err)
+	require.Contains(t, plainAct.AnswerJSON, `"hand_off_model":{"id":"row-2"`)
 }
 
 // installRowEfforts gives the twin-row fixture's rows the thinking levels the
@@ -10914,14 +10911,13 @@ func TestSessionApprovalRequestCarriesPreviousReviewAndHandOff(t *testing.T) {
 	require.Equal(t, "task-r1", out.PreviousPlanReview.AgentID)
 	require.Equal(t, "row-2", out.PreviousPlanReview.Model.ID)
 
-	// Outside a repository the hand-off row is off: the wire says so without
-	// naming a reason the card would have to translate.
+	// Outside a repository the hand-off is still offered (plan 439): the row is on wherever there is a model to hand to.
 	plain, plainRuns, _, _, _ := exitPlanServer(t, twinRowPlanReviewConfig())
 	seedPreviousReview(t, plainRuns, "plan-review:r1")
 	rec = cronRequest(t, plain, http.MethodGet, "/api/chat/sessions/s1/approval-request", nil, plain.handleSessionApprovalRequest, "id", "s1")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
-	require.False(t, out.HandOffAvailable)
+	require.True(t, out.HandOffAvailable)
 	require.NotNil(t, out.PreviousPlanReview)
 }
 

@@ -619,9 +619,7 @@ func (s *ChatSession) approvalGate() *turn.PendingApprovalGate {
 				modelConfigFromChatSession(s), chatSessionActiveAgentName(s), sel.ModelID, sel.Provider, sel.Model,
 			)
 		},
-		// The hand-off row needs the project's root: the executor's worktree
-		// is created from its repository. A conversation whose runner resolves
-		// no root cannot hand off, which is what an empty answer says.
+		// The project root the plan-directory wiring uses. A hand-off no longer depends on it (plan 439).
 		ProjectRoot: func(_ context.Context, sessionID string) string {
 			// The same accessor the plan-directory wiring uses: approval reads the
 			// directory the model was told to write into.

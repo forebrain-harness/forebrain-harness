@@ -4564,9 +4564,7 @@ func (s *Server) handleActionsApprove(w http.ResponseWriter, r *http.Request) {
 		Choice: decision, Exec: body.ExecPolicyAmendment,
 		Permissions: body.RequestPermissionsResponse, Update: body.Update, Reason: body.Reason, ClearContext: body.ClearContext, PlanOnly: body.PlanOnly,
 	}
-	// A hand-off is validated against the gate before it resolves anything:
-	// the row must still be offered (a git-backed project and a model that is
-	// not the conversation's own), exactly as the terminal's picker offers it.
+	// A hand-off is validated against the gate before it resolves anything: the row must still be offered (a model that is not the conversation's own), exactly as the terminal's picker offers it.
 	if body.HandOffModel != nil {
 		act, err := s.Actions.Get(r.Context(), id)
 		if err != nil {
@@ -4579,7 +4577,7 @@ func (s *Server) handleActionsApprove(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req == nil || !req.HandOffAvailable {
-			http.Error(w, "hand off needs a git repository and another configured model", http.StatusBadRequest)
+			http.Error(w, "hand off needs another configured model", http.StatusBadRequest)
 			return
 		}
 		allowed := false
