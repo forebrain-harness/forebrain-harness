@@ -9,7 +9,7 @@
 # is never printed: the config references ${FOREBRAIN_E2E_ZHIPU_KEY}, and the
 # launched process gets it from a 0600 file this script writes and deletes.
 #
-# Subcommands mirror .claude/skills/run-forebrain/driver.sh. `start` brings up
+# Subcommands mirror .forebrain/skills/run-forebrain/driver.sh. `start` brings up
 # the home, the config, the proxy and the tmux session; `control` flips the
 # proxy between pass/drop-subagent/drop-all; the rest drive and read the TUI.
 #
@@ -104,7 +104,7 @@ YAML
 
   # Models live in the state database's model table, not the yaml (plans
   # 262/315). The key reaches the seed on stdin, never a command line.
-  printf '%s' "$key" | "$REPO/.claude/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" "$PROVIDER" "$MODEL" "http://127.0.0.1:$PROXY_PORT"
+  printf '%s' "$key" | "$REPO/.forebrain/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" "$PROVIDER" "$MODEL" "http://127.0.0.1:$PROXY_PORT"
   unset key
 
   python3 "$REPO/scripts/acceptance/flaky_proxy.py" "$PROXY_PORT" "$UPSTREAM" "$CONTROL" \

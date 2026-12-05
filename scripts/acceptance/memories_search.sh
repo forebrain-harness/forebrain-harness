@@ -113,7 +113,7 @@ YAML
 
 # Models live in the state database's model table, not the yaml (plans
 # 262/315); seed the fake provider's row the same way the driver does.
-printf '%s' "sk-local-fake" | "$REPO/.claude/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" deepseek deepseek-v4-flash "http://127.0.0.1:$PORT"
+printf '%s' "sk-local-fake" | "$REPO/.forebrain/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" deepseek deepseek-v4-flash "http://127.0.0.1:$PORT"
 
 tmux kill-session -t "$SESSION" 2>/dev/null || true
 # The fake provider answers the first request with a memories_search call whose
