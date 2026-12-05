@@ -140,6 +140,9 @@ func (e *Engine) EvaluateForSession(store *Store, sessionID, toolName, input str
 	if isSafeInternalTool(tool) {
 		return Decision{Behavior: BehaviorAllow, Mode: mode, Reason: "safe_internal_default_allow"}
 	}
+	if isApprovalFreeTool(tool) {
+		return Decision{Behavior: BehaviorAllow, Mode: mode, Reason: "approval_free_default_allow"}
+	}
 	if isShellTool(tool) {
 		policy := ApprovalOnRequest
 		if store != nil {
@@ -464,6 +467,27 @@ var safeInternalTools = map[string]struct{}{
 	"subagent_wait":     {},
 	"subagent_status":   {},
 	"subagent_list":     {},
+}
+
+// approvalFreeTools are asked about by no approval preset (owner 2026-12-05).
+// Each is a capability of the product itself rather than a reach beyond the
+// workspace: capture takes the picture the call asked for, the two peer tools
+// are how the agents of one conversation speak to each other, and
+// list_usable_models reads the model table. A rule the operator wrote still
+// governs them — the deny and ask rules are matched first — but no preset
+// adds such a rule, so under every preset these calls simply run. A capture
+// whose command the sandbox refuses still asks like any other refused
+// command (pkg/run/capture.go): that question is the sandbox's, not a preset's.
+var approvalFreeTools = map[string]struct{}{
+	"capture":            {},
+	"list_usable_models": {},
+	"peer_list":          {},
+	"peer_send":          {},
+}
+
+func isApprovalFreeTool(toolName string) bool {
+	_, ok := approvalFreeTools[strings.ToLower(strings.TrimSpace(toolName))]
+	return ok
 }
 
 // IsSafeReadOnlyTool reports whether a tool only reads state and is safe to

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
@@ -45,6 +46,14 @@ func (r *Runner) newToolPermissionMiddleware() llm.ToolMiddleware {
 			decision := r.evaluateToolPermission(sessionID, name, payload)
 			decision = r.applyMCPToolApprovalPolicy(ctx, name, decision)
 			requestPermissions := strings.EqualFold(name, "request_permissions")
+			// A background process's read-only actions read back what a start
+			// already did, and no preset asks about them (owner 2026-12-05):
+			// not a question, and not the refusal a never-ask policy turns an
+			// unanswered question into. A deny rule the operator wrote is the
+			// one thing that still refuses them.
+			if processReadsBack(name, payload) && !(decision.Behavior == safety.BehaviorDeny && decision.Matched != nil) {
+				return next(ctx, arguments)
+			}
 			if decision.Behavior == safety.BehaviorDeny {
 				if requestPermissions {
 					return deniedRequestPermissionsResult(ctx, next, arguments, requestPermissionsPolicyDenyReason(decision))
@@ -91,7 +100,7 @@ func (r *Runner) newToolPermissionMiddleware() llm.ToolMiddleware {
 			}
 			// Known-safe commands skip the prompt under unless-trusted, matching
 			// the upstream safelist, whichever default reason was reached.
-			if strings.EqualFold(name, "shell") && decision.IsUnmatchedAsk() &&
+			if isShellPermissionKind(name) && decision.IsUnmatchedAsk() &&
 				r.PermissionSnapshotForSession(sessionID).ApprovalPolicy.Mode == safety.ApprovalUnlessTrusted &&
 				safety.ShellCommandIsKnownSafe(permissionInput(name, payload)) {
 				return next(tool.WithPolicyApproved(ctx, true), arguments)
@@ -630,13 +639,53 @@ func permissionToolName(kind string) string {
 	return k
 }
 
+// processCommand reports the two actions of the process tool that change
+// something — a start launches a command and a kill ends one — and so are
+// commands by another name (owner 2026-12-05): both answer to the shell's
+// rules, the prefixes a person remembered and the dangerous-command question
+// alike, evaluated as the command they are. The kill is evaluated as the
+// `kill <pid>` the shell would have run. A start with no command is not a
+// command and is left to the tool's own refusal.
+func processCommand(kind string, payload map[string]any) (string, bool) {
+	if !strings.EqualFold(strings.TrimSpace(kind), "process") {
+		return "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(payloadString(payload, "action"))) {
+	case "start":
+		if cmd := strings.TrimSpace(payloadString(payload, "command")); cmd != "" {
+			return cmd, true
+		}
+	case "kill":
+		return "kill", true
+	}
+	return "", false
+}
+
+// processReadsBack reports the process actions that only read what a start
+// already did: the list, a log, and a wait that probes a port, an address or
+// the log. They change nothing, so no preset asks about them.
+func processReadsBack(kind string, payload map[string]any) bool {
+	if !strings.EqualFold(strings.TrimSpace(kind), "process") {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(payloadString(payload, "action"))) {
+	case "log", "list", "wait":
+		return true
+	}
+	return false
+}
+
 // permissionToolNameFor maps a tool kind onto the policy name its rules are
 // written against, taking the payload into account where one kind answers to
 // two policies. The lsp tool is that case: a call that names a file reads that
 // file, so the Read rules govern it, while the file-less workspace symbol
-// search is the read-only LSP policy itself.
+// search is the read-only LSP policy itself. A process start or kill is a
+// shell command (processCommand).
 func permissionToolNameFor(kind string, payload map[string]any) string {
 	k := strings.TrimSpace(kind)
+	if _, ok := processCommand(k, payload); ok {
+		return "Bash"
+	}
 	if strings.EqualFold(k, "lsp") {
 		if p, ok := payload["file_path"].(string); ok && strings.TrimSpace(p) != "" {
 			return "Read"
@@ -648,6 +697,9 @@ func permissionToolNameFor(kind string, payload map[string]any) string {
 
 func permissionInput(kind string, payload map[string]any) string {
 	k := strings.TrimSpace(kind)
+	if cmd, ok := processCommand(k, payload); ok {
+		return cmd
+	}
 	switch {
 	case strings.EqualFold(safety.CanonicalToolName(k), "Bash"):
 		if cmd, ok := payload["command"].(string); ok {
@@ -701,6 +753,13 @@ func permissionInput(kind string, payload map[string]any) string {
 func (r *Runner) evaluateToolPermission(sessionID, kind string, payload map[string]any) safety.Decision {
 	toolName := permissionToolNameFor(kind, payload)
 	input := permissionInput(kind, payload)
+	if input == "kill" && r.tools != nil {
+		// The pid the registry holds, so the rules see the command the shell
+		// would have run; an id this runner does not hold stays `kill`.
+		if pid := r.tools.ProcessPID(kind, payload); pid > 0 {
+			input = "kill " + strconv.Itoa(pid)
+		}
+	}
 	decision := r.EvaluatePermissionForSession(sessionID, toolName, input)
 	if decision.Matched != nil {
 		return decision
@@ -731,8 +790,12 @@ func (r *Runner) rewrittenShellPermissionInput(kind, input string) string {
 	return strings.TrimSpace(result.Command)
 }
 
+// isShellPermissionKind reports the kinds whose calls are evaluated as shell
+// commands: the shell tool, and the process tool's start and kill (the only
+// process actions that reach an evaluation).
 func isShellPermissionKind(kind string) bool {
-	return strings.EqualFold(safety.CanonicalToolName(strings.TrimSpace(kind)), "Bash")
+	kind = strings.TrimSpace(kind)
+	return strings.EqualFold(safety.CanonicalToolName(kind), "Bash") || strings.EqualFold(kind, "process")
 }
 
 // payloadForcesToolApproval reports whether a payload asks for an approval the

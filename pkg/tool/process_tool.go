@@ -248,6 +248,22 @@ func (s *State) ProcessStartedCommand(toolName string, input map[string]any) str
 	return rec.command
 }
 
+// ProcessPID is the pid of the process a process call acts on, read before
+// the call runs for the one thing that needs it: a kill is evaluated the way
+// the shell evaluates `kill <pid>` (pkg/run/permissions.go). 0 for every other
+// tool and action, and for an id this state does not hold.
+func (s *State) ProcessPID(toolName string, input map[string]any) int {
+	if s == nil || !strings.EqualFold(strings.TrimSpace(toolName), "process") ||
+		!strings.EqualFold(strings.TrimSpace(stringFromAny(input["action"])), "kill") {
+		return 0
+	}
+	rec, ok := s.processRegistryFor().get(intFromAny(input["id"]))
+	if !ok {
+		return 0
+	}
+	return rec.handle.PID()
+}
+
 // KillProcesses ends every process this State started that is still running,
 // newest first: a runner's teardown owns the background processes its sessions
 // started, because nothing else in the product does (owner 2026-11-23,
