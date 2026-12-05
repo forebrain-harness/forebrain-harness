@@ -256,9 +256,9 @@ test('handing the plan to another model approves with the row on the wire and th
   await page.addInitScript(() => localStorage.setItem('forebrain-locale', 'zh'))
   await signIn(page)
 
-  // The hand-off needs somewhere to run the executor (a git repository, plan
-  // 283) and the config holds other models: this project is a repository of
-  // its own, so the gate offers the row for real.
+  // The config holds other models, so the gate offers the row (plan 439: a
+  // repository is no longer required; here it only means the project is a
+  // repository).
   const repo = mkdtempSync(join(process.env.E2E_PROJECT_PARENT!, 'e2e-exit-plan-git-'))
   execFileSync('git', ['init', '-q', repo])
   const session = await seedSessionInRoot(page, repo, 'e2e-exit-plan')
@@ -271,11 +271,12 @@ test('handing the plan to another model approves with the row on the wire and th
   await expect(handOff).toBeVisible()
   await expect(handOff).toHaveText('交给其他模型执行')
 
-  // The picker is the review list wearing its second caption: the grey line
-  // says where the implementation runs, and every row names its endpoint.
+  // The picker is the review list wearing its second caption; it carries no
+  // explanatory line, the same as the terminal (owner 2026-12-04), and every
+  // row names its endpoint.
   await handOff.click()
   await expect(page.locator('.xp-pick .cap')).toHaveText('交给哪个模型执行？')
-  await expect(page.locator('.xp-pick .hint')).toHaveText('在新的 worktree 里实施，不动当前分支')
+  await expect(page.locator('.xp-pick .hint')).toHaveCount(0)
   const rows = page.locator('[data-testid="exit-plan-hand-off-model"]')
   await expect(rows.nth(1)).toContainText('http')
 

@@ -103,7 +103,6 @@
           <span class="cap">
             {{ pickPurpose === 'handoff' ? t('chat.exitPlanHandOffChoose') : t('chat.exitPlanReviewChoose') }}
           </span>
-          <span v-if="pickPurpose === 'handoff'" class="hint">{{ t('chat.exitPlanHandOffHint') }}</span>
           <button
             v-for="model in reviewModels"
             :key="`${action.id}-model-${model.id || model.provider + '/' + model.model}-${model.provider}-${model.model}`"
@@ -718,13 +717,6 @@ function enterTakesTheOpeningChoice() {
 .xp-pick .cap {
   font-size: 12.5px;
   color: var(--forebrain-text-2);
-}
-
-/* Handing the plan over runs it somewhere else: the one line under the caption
-   says where, so the choice is not mistaken for "run it here" (plan 283). */
-.xp-pick .hint {
-  font-size: 11.5px;
-  color: var(--forebrain-muted-text);
 }
 
 .xp-model {

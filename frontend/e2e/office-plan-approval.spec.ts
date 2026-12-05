@@ -109,15 +109,16 @@ test('an office plan is answered in the office\'s four words, never the coding o
   await expect(page.locator('[data-testid="exit-plan-approve-clear"]')).toHaveCount(0)
   await expect(page.locator('[data-testid="exit-plan-approve"]')).toHaveCount(0)
   await expect(page.locator('[data-testid="exit-plan-keep-planning"]')).toHaveCount(0)
-  // plan 283's two rows stay hidden here for the right reasons: the hand-off
-  // needs a git repository (this project is a plain directory), and no review
-  // has run yet, so there is nothing for 再评审 to continue. These are negative
-  // assertions, not a proof of the gate: the positive control is the same
-  // suite's exit-plan-approval.spec.ts, where the hand-off button, the hand-off
-  // model rows and the 再评审 row are asserted visible. Here a plain (non-git)
-  // directory hides the hand-off, and no prior review hides 再评审 — the two
-  // toHaveCount(0) rows pin just those gating conditions.
-  await expect(page.locator('[data-testid="exit-plan-hand-off"]')).toHaveCount(0)
+  // A plain (non-git) directory: since plan 439 the hand-off button shows
+  // here as well — the gate only needs another model — so it is asserted
+  // visible, except under a real model (E2E_REAL_LLM=1), whose install seeds
+  // a single row and leaves nothing to hand to. 再评审 stays hidden because no
+  // review has run yet. The positive control for the hand-off's model rows and
+  // the 再评审 row is the same suite's exit-plan-approval.spec.ts.
+  if (process.env.E2E_REAL_LLM !== '1') {
+    await expect(page.locator('[data-testid="exit-plan-hand-off"]')).toBeVisible()
+    await expect(page.locator('[data-testid="exit-plan-hand-off"]')).toHaveText('交给其他模型执行')
+  }
   await expect(page.locator('[data-testid="exit-plan-review-again"]')).toHaveCount(0)
   // 修改计划 asks for the words the planner will read, and only then sends them.
   await expect(page.locator('[data-testid="exit-plan-feedback"]')).toHaveCount(0)
