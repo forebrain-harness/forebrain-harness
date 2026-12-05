@@ -619,10 +619,9 @@ type ToolApprovalRequest struct {
 	// dispatched a subagent, or its model is no longer configured.
 	PreviousPlanReview *PreviousPlanReview
 	// HandOffAvailable reports whether the user may hand this plan to another
-	// model (语义 1): the session's project root is inside a git repository
-	// and at least one configured model is not the conversation's current
-	// one. The executor runs in its own git worktree, so a project outside a
-	// repository cannot take a hand-off.
+	// model (语义 1, plan 439): at least one configured model is not the
+	// conversation's current one. Where the project lives does not decide
+	// it; a project outside any repository hands off in place.
 	HandOffAvailable bool
 	// ProjectType is the type of the conversation the gate belongs to. The
 	// terminal picks its exit-plan choice group from it; empty means coding.

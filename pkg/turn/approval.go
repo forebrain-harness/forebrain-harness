@@ -1936,11 +1936,10 @@ type PendingApprovalGate struct {
 	// with no configured model to ask has no choice to offer.
 	ReviewModels func(sessionID string) []PlanReviewModelOption
 	// ProjectRoot resolves the root of the project the session works in. The
-	// gate uses it twice: it locates the project's plans/ directory (the plans
-	// this conversation owns live there), and it decides whether the plan can be
-	// handed to another model (the executor needs a git repository for its
-	// worktree). Nil, or returning an empty string, leaves HandOffAvailable
-	// false and falls back to the state-area plans/ directory.
+	// gate uses it to locate the project's plans/ directory (the plans this
+	// conversation owns live there). Nil, or returning an empty string, falls
+	// back to the state-area plans/ directory. Whether a hand-off runs in a
+	// worktree or in place is settled when the approved exit replays, not here.
 	ProjectRoot func(ctx context.Context, sessionID string) string
 }
 
@@ -2083,11 +2082,10 @@ func (g *PendingApprovalGate) PendingForRun(ctx context.Context, sessionID, runI
 				}
 			}
 		}
-		// The hand-off row needs a git repository (the executor's worktree)
-		// and a model to hand to. The models are checked first — a session
-		// with none skips the git subprocess entirely.
-		req.HandOffAvailable = hasNonCurrentModel(req.PlanReviewModels) &&
-			g.ProjectRoot != nil && tool.MainWorktreeRoot(ctx, g.ProjectRoot(ctx, sessionID)) != ""
+		// A hand-off needs somewhere to hand to: a model that is not the
+		// conversation's own. Where the project lives no longer decides it
+		// (plan 439) — a project outside any repository hands off in place.
+		req.HandOffAvailable = hasNonCurrentModel(req.PlanReviewModels)
 	}
 	return &req, nil
 }
