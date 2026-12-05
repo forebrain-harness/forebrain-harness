@@ -14817,7 +14817,7 @@ func TestPromptMainLLMSetupQwenMethodsUseDistinctEndpoints(t *testing.T) {
 			selector := &fakeSelector{
 				selects:  []string{"Qwen Cloud", tt.method, "qwen3.5-plus"},
 				inputs:   []string{"sk-qwen", "", "", ""},
-				confirms: []bool{true},
+				confirms: []bool{false}, // no connection test
 			}
 			opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
 			if err != nil {
@@ -14841,7 +14841,7 @@ func TestPromptMainLLMSetupGoogleUsesCanonicalProviderID(t *testing.T) {
 	selector := &fakeSelector{
 		selects:  []string{"Google", "gemini-3.1-pro-preview"},
 		inputs:   []string{"sk-google", "", "", ""},
-		confirms: []bool{true},
+		confirms: []bool{false}, // no connection test
 	}
 	opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
 	if err != nil {
@@ -14909,9 +14909,9 @@ func TestPromptMainLLMSetupChatGPTRequiresExplicitLoginOptIn(t *testing.T) {
 func TestPromptMainLLMSetupMiniMaxUsesAnthropicEndpoint(t *testing.T) {
 	useSetupTestCatalog(t)
 	selector := &fakeSelector{
-		selects:  []string{"MiniMax", "MiniMax API key (Global) — Endpoint: api.minimax.io", "MiniMax-M2.7"},
+		selects:  []string{"MiniMax", "MiniMax API key (Global) — api.minimax.io", "MiniMax-M2.7"},
 		inputs:   []string{"sk-minimax", "", ""},
-		confirms: []bool{true},
+		confirms: []bool{false}, // no connection test
 	}
 	opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
 	if err != nil {
@@ -14924,13 +14924,13 @@ func TestPromptMainLLMSetupMiniMaxUsesAnthropicEndpoint(t *testing.T) {
 		t.Fatalf("provider = %q", opts.Provider)
 	}
 	// No trailing slash: one normalized endpoint per provider, the same rule
-	// the row's identity follows (plan 259/260). The Messages client appends
-	// "/v1/messages" under it either way.
+	// the row's identity follows (plan 259/260). The path is the endpoint's own
+	// protocol, so the Messages client appends "/v1/messages" under it.
 	if opts.BaseURL != "https://api.minimax.io/anthropic" {
 		t.Fatalf("base_url = %q", opts.BaseURL)
 	}
-	if opts.APIPath != "" {
-		t.Fatalf("api_path = %q, want empty", opts.APIPath)
+	if opts.APIPath != appcfg.APIPathAnthropicMessages {
+		t.Fatalf("api_path = %q, want %q", opts.APIPath, appcfg.APIPathAnthropicMessages)
 	}
 }
 
@@ -15092,8 +15092,9 @@ func (s *fakeSelector) Confirm(label string, defaultValue bool) (bool, bool, err
 func TestPromptMainLLMSetupPersistsReasoningEffort(t *testing.T) {
 	useSetupTestCatalog(t)
 	selector := &fakeSelector{
-		selects: []string{"Anthropic", "claude-sonnet-4-6", "high", subagentsYes},
-		inputs:  []string{"sk-test", "https://api.anthropic.com", ""},
+		selects:  []string{"Anthropic", "claude-sonnet-4-6", "high", subagentsYes},
+		inputs:   []string{"sk-test", "https://api.anthropic.com", ""},
+		confirms: []bool{false}, // no connection test
 	}
 	opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
 	if err != nil || !ok {
@@ -15157,7 +15158,7 @@ func TestPromptMainLLMSetupKeepsOtherParamsWhenSettingEffort(t *testing.T) {
 	selector := &fakeSelector{
 		selects:  []string{"Anthropic", "claude-sonnet-4-6", "low"},
 		inputs:   []string{"sk-test", "https://api.anthropic.com", ""},
-		confirms: []bool{true}, // the row exists, so the save asks before replacing it
+		confirms: []bool{false, true}, // no connection test; the row exists, so the save asks before replacing it
 	}
 	cfg := setupTestConfig(t, selector)
 	// The row already carries request parameters and an effort: the save keeps
@@ -29926,8 +29927,8 @@ func (f *wizardSelector) Select(string, []string, string) (string, bool, error) 
 	return v, true, nil
 }
 
-func (f *wizardSelector) MultiSelect(string, []string, []string) ([]string, bool, error) {
-	return nil, false, nil
+func (f *wizardSelector) MultiSelect(_ string, _ []string, defaults []string) ([]string, bool, error) {
+	return defaults, true, nil
 }
 
 func (f *wizardSelector) Input(label string, defaultValue string) (string, bool, error) {
@@ -30012,6 +30013,8 @@ func TestOnboardPickModelListsTheProvidersModels(t *testing.T) {
 			// so the level page is skipped (owner 2026-12-03).
 			selects: []string{"OpenAI", "gpt-5.5-mini", subagentsNo},
 			inputs:  []string{"sk-onboard", "https://api.openai.com/v1"},
+			// The connection test is asked for every model reached with a key.
+			confirms: []bool{false},
 		},
 	}
 	if err := w.run(context.Background()); err != nil {
@@ -30083,7 +30086,7 @@ func TestOnboardConfiguresLLMWhenMissing(t *testing.T) {
 				"",
 				"",
 			},
-			confirms: []bool{true},
+			confirms: []bool{false}, // no connection test
 		},
 	}
 	if err := w.run(context.Background()); err != nil {
@@ -30171,7 +30174,7 @@ func TestSelectLLMProviderUsesSelectorLabels(t *testing.T) {
 			selects: []string{"Anthropic", "claude-sonnet-4-6", "high", subagentsNo},
 			inputs:  []string{"sk-test", "https://api.anthropic.com", ""},
 			confirms: []bool{
-				true,
+				false, // no connection test
 			},
 		},
 		Home:       home,
@@ -30219,22 +30222,23 @@ func TestOnboardEscGoesBackAPage(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 	t.Setenv("FOREBRAIN_HOME", home)
-	// Esc on the subagent authorization page (283) is the step back this test
-	// drives: the model and its effort are asked again, and they open on what
-	// was chosen before.
+	// Esc on the supported-inputs page is the step back this test drives: it
+	// lands on the level, which is asked again and opens on what was chosen
+	// before; Esc on the connection question lands back on the inputs.
 	selector := &backtrackSelector{fakeSelector: fakeSelector{
-		selects: []string{"OpenAI", "gpt-5.5", "high", "low", subagentsNo},
-		inputs:  []string{"sk-live-secret"},
-	}, backAt: map[string]int{"Subagents": 1}}
+		selects:  []string{"OpenAI", "gpt-5.5", "high", "low", subagentsNo},
+		inputs:   []string{"sk-live-secret"},
+		confirms: []bool{false, false}, // no connection test, on either pass
+	}, backAt: map[string]int{"Supported inputs": 1, "Test connection?": 1}}
 	w := &Wizard{rt: process.Context{Home: home, ConfigPath: cfgPath}, out: io.Discard, selector: selector}
 	if err := w.run(context.Background()); err != nil {
 		t.Fatalf("run error: %v", err)
 	}
-	if got := strings.Join(selector.pages, " → "); got != "Welcome to Forebrain Harness → OpenAI API key → Model → Default reasoning effort → Subagents → Default reasoning effort → Subagents → Review" {
+	if got := strings.Join(selector.pages, " → "); got != "Welcome to Forebrain Harness → OpenAI API key → Model → Default reasoning effort → Supported inputs → Default reasoning effort → Supported inputs → Test connection? → Supported inputs → Test connection? → Subagents → Review" {
 		t.Fatalf("pages = %s", got)
 	}
-	// Esc on the authorization lands on the level before it, and the page opens
-	// on the level answered there before.
+	// Esc on the inputs lands on the level before it, and the page opens on the
+	// level answered there before.
 	if got := selector.selectDefaults[3]; got != "high" {
 		t.Fatalf("effort default on the way back = %q, want the level chosen before", got)
 	}
@@ -30268,7 +30272,7 @@ func TestSetupBackOnProvidersOpensOnTheChoiceMade(t *testing.T) {
 			if strings.HasPrefix(tc.name, "by plan") {
 				title = "Qwen API key"
 			}
-			selector := &backtrackSelector{fakeSelector: fakeSelector{selects: tc.selects, inputs: []string{"sk-test"}}, backAt: map[string]int{title: 1}}
+			selector := &backtrackSelector{fakeSelector: fakeSelector{selects: tc.selects, inputs: []string{"sk-test"}, confirms: []bool{false}}, backAt: map[string]int{title: 1}}
 			if _, _, err := PromptMainLLMSetup(setupTestConfig(t, selector)); err != nil {
 				t.Fatalf("setup: %v", err)
 			}
@@ -30320,8 +30324,25 @@ func (s *backtrackSelector) SelectRich(label string, items []SelectItem, default
 	return s.fakeSelector.SelectRich(label, items, defaultIdx)
 }
 
-func (s *backtrackSelector) MultiSelect(string, []string, []string) ([]string, bool, error) {
-	return nil, false, nil
+func (s *backtrackSelector) MultiSelect(label string, options []string, defaultOptions []string) ([]string, bool, error) {
+	if s.page(label) {
+		return nil, false, nil
+	}
+	return s.fakeSelector.MultiSelect(label, options, defaultOptions)
+}
+
+func (s *backtrackSelector) MultiSelectRichTabbed(label string, items []SelectItem, opts TabbedSelectOptions) ([]int, bool, error) {
+	if s.page(label) {
+		return nil, false, nil
+	}
+	return s.fakeSelector.MultiSelectRichTabbed(label, items, opts)
+}
+
+func (s *backtrackSelector) Confirm(label string, defaultValue bool) (bool, bool, error) {
+	if s.page(label) {
+		return false, false, nil
+	}
+	return s.fakeSelector.Confirm(label, defaultValue)
 }
 
 func (s *backtrackSelector) Secret(label string, defaultValue string) (string, bool, error) {

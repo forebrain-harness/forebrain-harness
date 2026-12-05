@@ -233,13 +233,14 @@ var builtinProviders = []BuiltinProvider{
 	{
 		ID: "minimax", Label: "MiniMax", LabelZH: "MiniMax",
 		Endpoints: []ProviderEndpoint{
-			{Label: "Global", LabelZH: "国际站", BaseURL: "https://api.minimax.io/anthropic", APIPath: APIPathAnthropicMessages, ChoiceLabel: "MiniMax API key (Global)", Hint: "Endpoint: api.minimax.io"},
-			{Label: "CN", LabelZH: "国内", BaseURL: "https://api.minimaxi.com/anthropic", APIPath: APIPathAnthropicMessages, ChoiceLabel: "MiniMax API key (CN)", Hint: "Endpoint: api.minimaxi.com"},
+			{Label: "Global", LabelZH: "国际站", BaseURL: "https://api.minimax.io/anthropic", APIPath: APIPathAnthropicMessages, ChoiceLabel: "MiniMax API key (Global)"},
 			// The domestic pay-as-you-go host and the M Plan subscription share
 			// api.minimax.cn (the keys differ: sk-… and sk-cp-…), so it is one
 			// pair of endpoints rather than a row per plan (owner 2026-12-03).
+			// api.minimaxi.com is the host the docs replaced; it gains no row
+			// (platform.minimax.cn/docs/m-plan/other-tools, owner 2026-12-04).
+			{Label: "CN", LabelZH: "国内", BaseURL: "https://api.minimax.cn/anthropic", APIPath: APIPathAnthropicMessages, ChoiceLabel: "MiniMax API key (CN)"},
 			{Label: "CN (OpenAI Chat Completions)", LabelZH: "国内（OpenAI Chat Completions）", BaseURL: "https://api.minimax.cn/v1", APIPath: APIPathChatCompletions},
-			{Label: "CN (Anthropic)", LabelZH: "国内（Anthropic 兼容）", BaseURL: "https://api.minimax.cn/anthropic", APIPath: APIPathAnthropicMessages},
 			{Label: "Global (OpenAI Chat Completions)", LabelZH: "国际站（OpenAI Chat Completions）", BaseURL: "https://api.minimax.io/v1", APIPath: APIPathChatCompletions},
 		},
 	},

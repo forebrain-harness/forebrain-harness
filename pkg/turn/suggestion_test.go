@@ -329,3 +329,32 @@ func TestSuggestionStaleGenerationDropped(t *testing.T) {
 		t.Fatalf("stale generation set Current=%q", got)
 	}
 }
+
+// TestSuggestionOutlivesTurnContext: the prediction starts once the turn has
+// ended, and a surface may cancel its turn context the moment the turn loop
+// returns — the terminal does, in executeComposerSubmission. That cancellation
+// must not reach the generation, or every offer dies before the model answers.
+func TestSuggestionOutlivesTurnContext(t *testing.T) {
+	h := newSuggHarness(t, []Surface{SurfaceTUI}, true)
+	turnCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelled := make(chan struct{})
+	seen := make(chan error, 1)
+	h.generate = func(ctx context.Context, sid, _ string) (string, error) {
+		h.calls <- sid
+		<-cancelled
+		seen <- ctx.Err()
+		return "run the tests", nil
+	}
+	h.g.turnEnded(turnCtx, h.req(), "r1")
+	waitCall(t, h.calls)
+	cancel() // the turn loop returned: its context is gone
+	close(cancelled)
+	if err := <-seen; err != nil {
+		t.Fatalf("generation inherited the turn's cancellation: %v", err)
+	}
+	waitEvent(t, h.events, event.RunEventPromptSuggested)
+	if got := h.g.Current("s1"); got != "run the tests" {
+		t.Fatalf("Current=%q want run the tests", got)
+	}
+}

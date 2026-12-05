@@ -276,15 +276,18 @@ func TestProviderRegistryTokenPlanEndpoints(t *testing.T) {
 		[2]string{"https://api.kimi.com/coding", APIPathAnthropicMessages},
 	)
 	// ③ MiniMax: the domestic host serves pay-as-you-go and M Plan alike, and
-	// both protocols live on it. The old api.minimaxi.com domain gains no row.
+	// both protocols live on it. The old api.minimaxi.com domain gains no row
+	// (the docs replaced it with api.minimax.cn: platform.minimax.cn/docs/
+	// m-plan/other-tools).
 	assertHas("minimax",
 		[2]string{"https://api.minimax.cn/v1", APIPathChatCompletions},
 		[2]string{"https://api.minimax.cn/anthropic", APIPathAnthropicMessages},
 		[2]string{"https://api.minimax.io/v1", APIPathChatCompletions},
+		[2]string{"https://api.minimax.io/anthropic", APIPathAnthropicMessages},
 	)
 	for _, e := range endpointsOf("minimax") {
-		if e.BaseURL == "https://api.minimaxi.com/v1" {
-			t.Fatalf("api.minimaxi.com/v1 is undocumented and must not be registered: %+v", e)
+		if strings.Contains(e.BaseURL, "api.minimaxi.com") {
+			t.Fatalf("api.minimaxi.com is undocumented and must not be registered: %+v", e)
 		}
 	}
 	// ④ Tencent TokenHub: the plan's own hosts.

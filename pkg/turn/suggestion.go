@@ -318,6 +318,16 @@ func (g *suggester) turnEnded(ctx context.Context, req TurnRequest, runID string
 	gen := st.gen
 	g.mu.Unlock()
 	go func() {
+		// The turn is over by the time this runs, and a surface's turn context
+		// ends with it — the terminal cancels its per-turn context the moment
+		// the turn loop returns — so the prediction must not ride on that
+		// context: it would be cancelled before the model answered, every
+		// time. It keeps the context's values (the session, its cache key)
+		// and outlives its cancellation, as the publication below does.
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ctx = context.WithoutCancel(ctx)
 		sugg, err := g.cfg.Generate(ctx, sid, runID)
 		if err != nil || sugg == "" {
 			return

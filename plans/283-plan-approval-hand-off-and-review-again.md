@@ -147,6 +147,9 @@ Space to tick · Enter to continue · Esc to go back
 ## 语义（全部落在引擎，TUI 与网关只做呈现）
 
 1. **交接可用性** `HandOffAvailable` = 会话项目根在 git 仓库内（`tool.MainWorktreeRoot(ctx, root) != ""`）**且** `PlanReviewModels` 里至少有一个 `Current == false` 的模型。编码、办公一样；跑批没有 exit_plan_mode，不涉及。
+
+> **2026-12-04 修订（计划 439）**：owner 裁决去掉「项目根在 git 仓库内」这半个条件。HandOffAvailable 只看非当前模型；项目根不在 git 仓库内时交接照常出现，执行子代理原地实施（state.PlanHandOff.InPlace），契约与测试见 439。网页交接选择器的灰字说明同时删除（网页说明文案与终端保持一致）。
+
 2. **交接决定** = 批准 exit_plan_mode，答复 JSON 多一个 `hand_off_model: {id, provider, model}`。只对 `exit_plan_mode` + `accept` 有效；不能和 `clear_context`、`plan_only` 同时出现。用户可以选当前模型（列表里有它，只是光标不落在它上面），语义照旧成立。
 3. **重放**：`exit_plan_mode` 工具在被批准后重放时（`session_tools.go` 的批准路径，和 `plan_only` 同一处）读出 `hand_off_model`：照常退出计划模式，同时把交接记进会话的模式状态（`state.State.PlanHandOff`），结果 JSON 带 `hand_off_model`、给人看的 `message`、以及只给模型看的 `on_completion` = **交接合同**（下文全文）。
 4. **交接合同**照 improve 技能 `execute` 变体（`.claude/skills/improve/references/closing-the-loop.md`）改写：前置检查 → 派**一个** `general-purpose` 执行子代理（带 `model` 参数）→ 子代理在 `<main worktree>/.worktrees/<name>` 从 HEAD 新建 worktree 与分支、在里面按计划实施并提交 → 主代理在 worktree 里重跑验收、核对范围、读完整 diff、审测试 → APPROVE / REVISE（`subagent_continue`，最多两轮）/ BLOCK → 写实施记录。主代理不合并、不推送、不碰用户分支、不删 worktree。

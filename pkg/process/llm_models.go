@@ -521,6 +521,12 @@ type LLMModelInput struct {
 	// rather than 0, because 0 is not a window.
 	CapContextWindow *int64
 	CapImages        *bool
+	// CapPDF, CapVideo and CapAudio are CapImages for the three other kinds of
+	// input: the row's own values, which win over the catalog's. nil keeps the
+	// stored value on an update and leaves the row without one on a create.
+	CapPDF   *bool
+	CapVideo *bool
+	CapAudio *bool
 	// CapReasoningOff is whether a mode that turns thinking off exists: the
 	// row's value, rendered as "none" at the head of its levels. nil keeps the
 	// stored value on an update and leaves the row without one on a create.
@@ -631,6 +637,18 @@ func UpsertLLMModel(ctx context.Context, db *sql.DB, in LLMModelInput) (string, 
 			images := *in.CapImages
 			row.CapImages = &images
 		}
+		if in.CapPDF != nil {
+			pdf := *in.CapPDF
+			row.CapPDF = &pdf
+		}
+		if in.CapVideo != nil {
+			video := *in.CapVideo
+			row.CapVideo = &video
+		}
+		if in.CapAudio != nil {
+			audio := *in.CapAudio
+			row.CapAudio = &audio
+		}
 		if in.CapReasoningOff != nil {
 			off := *in.CapReasoningOff
 			row.CapReasoningOff = &off
@@ -677,6 +695,21 @@ func UpsertLLMModel(ctx context.Context, db *sql.DB, in LLMModelInput) (string, 
 		named := *in.CapImages
 		images = &named
 	}
+	var pdf *bool
+	if in.CapPDF != nil {
+		named := *in.CapPDF
+		pdf = &named
+	}
+	var video *bool
+	if in.CapVideo != nil {
+		named := *in.CapVideo
+		video = &named
+	}
+	var audio *bool
+	if in.CapAudio != nil {
+		named := *in.CapAudio
+		audio = &named
+	}
 	var reasoningOff *bool
 	if in.CapReasoningOff != nil {
 		named := *in.CapReasoningOff
@@ -706,6 +739,9 @@ func UpsertLLMModel(ctx context.Context, db *sql.DB, in LLMModelInput) (string, 
 		CapEfforts:       efforts,
 		CapContextWindow: window,
 		CapImages:        images,
+		CapPDF:           pdf,
+		CapVideo:         video,
+		CapAudio:         audio,
 		CapReasoningOff:  reasoningOff,
 		CapDefaultEffort: defaultEffort,
 		Source:           strings.TrimSpace(in.Source),

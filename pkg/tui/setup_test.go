@@ -1912,8 +1912,10 @@ func TestCustomModelKnownLevelsSkipTheQuestion(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
 	}
-	if len(selector.multiLabels) != 0 {
-		t.Fatalf("multi-select pages = %v, want no thinking-levels page", selector.multiLabels)
+	for _, label := range selector.multiLabels {
+		if strings.HasPrefix(label, "Thinking levels this model supports") {
+			t.Fatalf("multi-select pages = %v, want no thinking-levels page", selector.multiLabels)
+		}
 	}
 	if len(opts.CapEfforts) != 0 {
 		t.Fatalf("levels = %#v, want none written for a documented model", opts.CapEfforts)
@@ -2015,8 +2017,10 @@ func TestCustomModelFlowSkipsTheLevelsPageWhenTheCatalogKnowsTheModel(t *testing
 	})); err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
 	}
-	if len(selector.multiLabels) != 0 {
-		t.Fatalf("multi-select pages = %v, want no thinking-levels page", selector.multiLabels)
+	for _, label := range selector.multiLabels {
+		if strings.HasPrefix(label, "Thinking levels this model supports") {
+			t.Fatalf("multi-select pages = %v, want no thinking-levels page", selector.multiLabels)
+		}
 	}
 }
 
@@ -2439,7 +2443,7 @@ var providerGroupsBeforeTheRegistry = []providerGroup{
 		Options: []providerChoice{{
 			Group:           "MiniMax",
 			Label:           "MiniMax API key (Global)",
-			Hint:            "Endpoint: api.minimax.io",
+			Hint:            "api.minimax.io",
 			Provider:        "minimax",
 			DefaultBaseURL:  "https://api.minimax.io/anthropic",
 			SupportsAPIPath: false,
@@ -2447,9 +2451,9 @@ var providerGroupsBeforeTheRegistry = []providerGroup{
 		}, {
 			Group:           "MiniMax",
 			Label:           "MiniMax API key (CN)",
-			Hint:            "Endpoint: api.minimaxi.com",
+			Hint:            "api.minimax.cn",
 			Provider:        "minimax",
-			DefaultBaseURL:  "https://api.minimaxi.com/anthropic",
+			DefaultBaseURL:  "https://api.minimax.cn/anthropic",
 			SupportsAPIPath: false,
 			APIKeyLabel:     "MiniMax API key",
 		}},
@@ -2533,6 +2537,137 @@ func TestProviderGroupsGeneratedFromTheRegistryKeepTheOldList(t *testing.T) {
 	}
 	if anthropicProtocol != 2 {
 		t.Fatalf("zhipuai Messages endpoints = %d, want 2", anthropicProtocol)
+	}
+}
+
+// The endpoint row the person picks decides the protocol its row is saved with,
+// not the provider's default one. MiniMax serves Chat Completions and Anthropic
+// Messages on one host, so a row that took the provider's default path asked
+// https://api.minimax.cn/v1/v1/messages — a 404 the vendor answers with
+// "404 page not found" (owner 2026-12-04: configuring MiniMax this way and then
+// talking to it failed with exactly that).
+func TestProviderEndpointRowKeepsItsOwnProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		provider string
+		label    string
+		wantURL  string
+	}{
+		{
+			name: "MiniMax CN Chat Completions", provider: "minimax",
+			label:   "CN (OpenAI Chat Completions)",
+			wantURL: "https://api.minimax.cn/v1/chat/completions",
+		},
+		{
+			name: "MiniMax CN Messages", provider: "minimax",
+			label:   "MiniMax API key (CN)",
+			wantURL: "https://api.minimax.cn/anthropic/v1/messages",
+		},
+		{
+			name: "BaiLian Anthropic", provider: "alibaba",
+			label:   "Anthropic China",
+			wantURL: "https://dashscope.aliyuncs.com/apps/anthropic/v1/messages",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup := newLLMSetup(setupTestConfig(t, &fakeSelector{}))
+			defer setup.closeState()
+			choice, ok := providerChoiceNamed(tc.provider, tc.label)
+			if !ok {
+				t.Fatalf("%s offers no %q endpoint", tc.provider, tc.label)
+			}
+			setup.setChoice(choice)
+			setup.model = "endpoint-model"
+			opts := setup.options()
+			// The identity the save normalizes, composed into the URL the client
+			// finally asks, is the one thing a person can check against the docs.
+			_, _, baseURL, apiPath := appcfg.NormalizeLLMModelIdentity(
+				opts.Provider, opts.Model, opts.BaseURL, opts.APIPath)
+			if got := baseURL + apiPath; got != tc.wantURL {
+				t.Fatalf("request URL = %q, want %q", got, tc.wantURL)
+			}
+		})
+	}
+}
+
+// providerChoiceNamed finds the row the provider page renders for one endpoint.
+func providerChoiceNamed(provider, label string) (providerChoice, bool) {
+	for _, group := range providerGroups {
+		for _, option := range group.Options {
+			if option.Provider == provider && option.Label == label {
+				return option, true
+			}
+		}
+	}
+	return providerChoice{}, false
+}
+
+// optionsRequestURL is the URL the row a flow would save is finally asked at:
+// the identity the save normalizes, composed the way the client composes it.
+func optionsRequestURL(opts process.Options) string {
+	_, _, baseURL, apiPath := appcfg.NormalizeLLMModelIdentity(
+		opts.Provider, opts.Model, opts.BaseURL, opts.APIPath)
+	return baseURL + apiPath
+}
+
+// Reopening the flow on the row this defect wrote repairs it rather than
+// repeating it: the stored path is the provider's default protocol, which says
+// nothing about the endpoint — and it is the value the flow used to leave behind
+// when it dropped the endpoint's own.
+func TestReopeningTheFlowRepairsAStoredDefaultPath(t *testing.T) {
+	cfg := setupTestConfig(t, &fakeSelector{})
+	cfg.Defaults.Provider = "minimax"
+	cfg.CurrentBaseURL = "https://api.minimax.cn/v1"
+	cfg.CurrentAPIPath = appcfg.APIPathAnthropicMessages
+	setup := newLLMSetup(cfg)
+	defer setup.closeState()
+	choice, ok := providerChoiceNamed("minimax", "CN (OpenAI Chat Completions)")
+	if !ok {
+		t.Fatal("MiniMax offers no Chat Completions endpoint")
+	}
+	setup.setChoice(choice)
+	setup.model = "MiniMax-M4"
+	if got, want := optionsRequestURL(setup.options()), "https://api.minimax.cn/v1/chat/completions"; got != want {
+		t.Fatalf("request URL = %q, want %q", got, want)
+	}
+}
+
+// A protocol the person chose for themselves is a fact about their row, not a
+// default: reopening the flow on it keeps it.
+func TestReopeningTheFlowKeepsAChosenProtocol(t *testing.T) {
+	cfg := setupTestConfig(t, &fakeSelector{})
+	cfg.Defaults.Provider = "openai"
+	cfg.CurrentBaseURL = "https://api.openai.com/v1"
+	cfg.CurrentAPIPath = appcfg.APIPathResponses
+	setup := newLLMSetup(cfg)
+	defer setup.closeState()
+	choice, ok := providerChoiceNamed("openai", "OpenAI API key")
+	if !ok {
+		t.Fatal("OpenAI has no API-key row")
+	}
+	setup.setChoice(choice)
+	setup.model = "gpt-5.5"
+	if got, want := optionsRequestURL(setup.options()), "https://api.openai.com/v1/responses"; got != want {
+		t.Fatalf("request URL = %q, want %q", got, want)
+	}
+}
+
+// 「Change endpoint…」 takes the protocol of the address typed when that address
+// is one of the provider's rows: an Anthropic row moved onto the /v1 host must
+// not keep /v1/messages, which is the mistake this flow made on its own.
+func TestChangeEndpointTakesTheTypedAddressesProtocol(t *testing.T) {
+	setup := newLLMSetup(setupTestConfig(t, &fakeSelector{inputs: []string{"https://api.minimax.cn/v1"}}))
+	defer setup.closeState()
+	choice, ok := providerChoiceNamed("minimax", "MiniMax API key (CN)")
+	if !ok {
+		t.Fatal("MiniMax offers no CN Messages endpoint")
+	}
+	setup.setChoice(choice)
+	if err := setup.editEndpoint(); err != nil {
+		t.Fatalf("editEndpoint: %v", err)
+	}
+	if got, want := setup.baseURL+setup.apiPath, "https://api.minimax.cn/v1/chat/completions"; got != want {
+		t.Fatalf("endpoint = %q, want %q", got, want)
 	}
 }
 
@@ -3368,10 +3503,9 @@ func TestConnectSetupPanelTestConnectionStaysInThePanel(t *testing.T) {
 	if !waitUntil(func() bool { return probeCtx.Err() != nil }) {
 		failure += "\nEsc did not cancel the request"
 	}
-	// Nothing documents this model's levels and nothing was declared, so the
-	// level page is not part of the flow: Esc steps back one page, to the
-	// capability page before it.
-	if back := waitForPanelTextFor(panel.render, "Thinking levels this model supports", 20*time.Second); !strings.Contains(back, "Thinking levels this model supports") {
+	// Esc steps back one page, to the supported-inputs page before the
+	// question.
+	if back := waitForPanelTextFor(panel.render, "Supported inputs", 20*time.Second); !strings.Contains(back, "Supported inputs") {
 		failure += fmt.Sprintf("\nEsc during the test did not return to the page before it; the panel shows:\n%s", back)
 	}
 	got := panel.finish(t, answer)
@@ -3413,7 +3547,7 @@ func TestConnectSetupPanelTestConnectionReportsItsAnswer(t *testing.T) {
 		failure = fmt.Sprintf("the request's answer never reached the panel:\n%s", shown)
 	}
 	panel.typeKeys(t, "\x1b")
-	if back := waitForPanelTextFor(panel.render, "Thinking levels this model supports", 20*time.Second); !strings.Contains(back, "Thinking levels this model supports") {
+	if back := waitForPanelTextFor(panel.render, "Supported inputs", 20*time.Second); !strings.Contains(back, "Supported inputs") {
 		failure += fmt.Sprintf("\na failed test did not go back a page; the panel shows:\n%s", back)
 	}
 	panel.keys.Close()
@@ -4264,19 +4398,19 @@ func TestConfigureEffortPageSkipsWhenTheModelWithNoLevels(t *testing.T) {
 	if slices.Contains(pages, setupPageEffort) {
 		t.Fatalf("flowPages = %v, want no level page for a model with nothing to pick", pages)
 	}
-	if got, want := pageAfterEffort(pages), setupPageConnection; got != want {
-		t.Fatalf("pageAfterEffort = %d, want the custom form's connection page %d", got, want)
+	if got, want := pageAfterEffort(pages), setupPageInputs; got != want {
+		t.Fatalf("pageAfterEffort = %d, want the custom form's supported-inputs page %d", got, want)
 	}
 
 	// The same for an API-key model nothing describes: the level page is gone,
-	// so the review's "Change endpoint…" goes on to the authorization.
+	// so the review's "Change endpoint…" goes on to the inputs page.
 	keyed := apiKeyEffortSetup(setupTestConfig(t, &fakeSelector{}), "openai", "not-a-model", "https://api.openai.com/v1")
 	defer keyed.closeState()
 	if slices.Contains(keyed.flowPages(), setupPageEffort) {
 		t.Fatalf("flowPages = %v, want no level page", keyed.flowPages())
 	}
-	if got, want := pageAfterEffort(keyed.flowPages()), setupPageSubagents; got != want {
-		t.Fatalf("pageAfterEffort = %d, want the authorization page %d", got, want)
+	if got, want := pageAfterEffort(keyed.flowPages()), setupPageInputs; got != want {
+		t.Fatalf("pageAfterEffort = %d, want the supported-inputs page %d", got, want)
 	}
 }
 
@@ -4286,9 +4420,10 @@ func TestConfigureEffortPageSkipsWhenTheModelWithNoLevels(t *testing.T) {
 func TestConfigureReviewEndpointChangedReasksTheLevelForAModelWithLevels(t *testing.T) {
 	installEffortTestCatalog(t)
 	selector := &fakeSelector{
-		selects: []string{"OpenAI", "levels-model", "high", subagentsNo, "low", subagentsYes},
-		inputs:  []string{"sk-live", "https://api2.openai.com/v1", ""},
-		reviews: []string{"Change endpoint…"},
+		selects:  []string{"OpenAI", "levels-model", "high", subagentsNo, "low", subagentsYes},
+		inputs:   []string{"sk-live", "https://api2.openai.com/v1", ""},
+		confirms: []bool{false, false}, // no connection test, before or after the endpoint moves
+		reviews:  []string{"Change endpoint…"},
 	}
 	opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
 	if err != nil || !ok {
@@ -4314,8 +4449,9 @@ func TestConfigureEffortPageSkippedLeaksNoStaleAnswer(t *testing.T) {
 	selector := &effortBackSelector{
 		fakeSelector: fakeSelector{
 			// toggle-model is the row the catalog lists with no levels at all.
-			selects: []string{"OpenAI", "levels-model", "toggle-model", subagentsNo},
-			inputs:  []string{"sk-live"},
+			selects:  []string{"OpenAI", "levels-model", "toggle-model", subagentsNo},
+			inputs:   []string{"sk-live"},
+			confirms: []bool{false}, // no connection test
 		},
 		backAt: map[string]int{"Default reasoning effort": 1},
 	}
@@ -4482,8 +4618,9 @@ func TestConnectDefaultEffortAllGroups(t *testing.T) {
 
 	t.Run("an api key passes the same page and writes no params", func(t *testing.T) {
 		selector := &fakeSelector{
-			selects: []string{"OpenAI", "levels-model", "high", subagentsYes},
-			inputs:  []string{"sk-live"},
+			selects:  []string{"OpenAI", "levels-model", "high", subagentsYes},
+			inputs:   []string{"sk-live"},
+			confirms: []bool{false}, // no connection test
 		}
 		opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
 		if err != nil || !ok {
@@ -4531,13 +4668,18 @@ func TestConnectDefaultEffortAllGroups(t *testing.T) {
 		}
 		// The capability page is still a multi-select: that is a declaration of
 		// what the model takes, not a choice of models.
-		if len(cfg.Selector.(*fakeSelector).multiLabels) != 1 {
-			t.Fatalf("capability pages = %#v, want one", cfg.Selector.(*fakeSelector).multiLabels)
+		labels := cfg.Selector.(*fakeSelector).multiLabels
+		if len(labels) == 0 || !strings.HasPrefix(labels[0], "Thinking levels this model supports") {
+			t.Fatalf("capability pages = %#v, want the thinking levels page first", labels)
 		}
 	})
 
 	t.Run("a model with nothing to pick gets no page", func(t *testing.T) {
-		selector := &fakeSelector{selects: []string{"OpenAI", "toggle-model", subagentsNo}, inputs: []string{"sk-live"}}
+		selector := &fakeSelector{
+			selects:  []string{"OpenAI", "toggle-model", subagentsNo},
+			inputs:   []string{"sk-live"},
+			confirms: []bool{false}, // no connection test
+		}
 		opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
 		if err != nil || !ok {
 			t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -4578,7 +4720,11 @@ func TestConnectDefaultEffortAllGroups(t *testing.T) {
 		},
 	} {
 		t.Run("off switch: "+tc.name, func(t *testing.T) {
-			selector := &fakeSelector{selects: []string{tc.provider, tc.model, tc.answer, subagentsNo}, inputs: []string{"sk-live"}}
+			selector := &fakeSelector{
+				selects:  []string{tc.provider, tc.model, tc.answer, subagentsNo},
+				inputs:   []string{"sk-live"},
+				confirms: []bool{false}, // no connection test
+			}
 			cfg := setupTestConfig(t, selector)
 			if _, ok, err := PromptMainLLMSetup(cfg); err != nil || !ok {
 				t.Fatalf("configure err=%v ok=%t", err, ok)
@@ -4606,8 +4752,9 @@ func TestConnectDefaultEffortNavigation(t *testing.T) {
 	t.Run("Esc on the level returns to the model page", func(t *testing.T) {
 		selector := &effortBackSelector{
 			fakeSelector: fakeSelector{
-				selects: []string{"OpenAI", "levels-model"},
-				inputs:  []string{"sk-live"},
+				selects:  []string{"OpenAI", "levels-model"},
+				inputs:   []string{"sk-live"},
+				confirms: []bool{false}, // no connection test
 			},
 			backAt: map[string]int{"Default reasoning effort": 1},
 		}
@@ -4667,8 +4814,9 @@ func TestConnectDefaultEffortNavigation(t *testing.T) {
 	t.Run("changing the model asks the level again with that model's own list", func(t *testing.T) {
 		selector := &effortBackSelector{
 			fakeSelector: fakeSelector{
-				selects: []string{"OpenAI", "levels-model", "off-model", "none", subagentsNo},
-				inputs:  []string{"sk-live"},
+				selects:  []string{"OpenAI", "levels-model", "off-model", "none", subagentsNo},
+				inputs:   []string{"sk-live"},
+				confirms: []bool{false}, // no connection test
 			},
 			backAt: map[string]int{"Default reasoning effort": 1},
 		}
@@ -5163,7 +5311,7 @@ func TestConnectDefaultEffortProbeAndSession(t *testing.T) {
 				selector := &fakeSelector{
 					selects:  []string{"OpenAI", "levels-model", tc.label, subagentsNo},
 					inputs:   []string{"sk-live"},
-					confirms: []bool{true},
+					confirms: []bool{false, true}, // no connection test; replace the stored key
 				}
 				session := &recordingSession{}
 				var out bytes.Buffer
@@ -5355,8 +5503,9 @@ func TestSetupPickModelListsTheProvidersModels(t *testing.T) {
 	selector := &fakeSelector{
 		// Z.AI offers six endpoints, so the provider page is followed by the
 		// endpoint page; this one is Messages-compatible.
-		selects: []string{"Z.AI", "Coding Plan China", "glm-5.3-flash", "low", subagentsNo},
-		inputs:  []string{"sk-zhipu"},
+		selects:  []string{"Z.AI", "Coding Plan China", "glm-5.3-flash", "low", subagentsNo},
+		inputs:   []string{"sk-zhipu"},
+		confirms: []bool{false}, // no connection test
 	}
 	opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
 	if err != nil || !ok {
@@ -5397,8 +5546,9 @@ func TestSetupPickModelFallsBackToTypingWhenTheProviderListsNothing(t *testing.T
 	calls := stubProviderModels(t, nil, errors.New("the API key was refused"))
 	var out bytes.Buffer
 	cfg := setupTestConfig(t, &fakeSelector{
-		selects: []string{"OpenAI", "medium", subagentsNo},
-		inputs:  []string{"sk-live", "gpt-5.5"},
+		selects:  []string{"OpenAI", "medium", subagentsNo},
+		inputs:   []string{"sk-live", "gpt-5.5"},
+		confirms: []bool{false}, // no connection test
 	})
 	cfg.Output = &out
 	opts, ok, err := PromptMainLLMSetup(cfg)
@@ -5476,5 +5626,258 @@ func TestSetupPickModelDoesNotAskWithoutAKey(t *testing.T) {
 		if strings.HasPrefix(label, "Model\n") {
 			t.Fatalf("the model page was a picker without a key: %#v", selector.selectLabels)
 		}
+	}
+}
+
+// Every model configured with a typed key — a built-in provider's or a custom
+// one — states the inputs it accepts and may send one request before the review,
+// in that order and after the default thinking level. A sign-in's row comes
+// from its listing, so its flow asks neither.
+func TestKeyedFlowsAskTheInputsThenTheConnectionTest(t *testing.T) {
+	installEffortTestCatalog(t)
+
+	keyed := apiKeyEffortSetup(setupTestConfig(t, &fakeSelector{}), "openai", "levels-model", "https://api.openai.com/v1")
+	defer keyed.closeState()
+	if got, want := keyed.flowPages(), []int{
+		setupPageProvider, setupPageCredentials, setupPageModel, setupPageEffort,
+		setupPageInputs, setupPageConnection, setupPageSubagents, setupPageReview,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("api-key flow = %v, want %v", got, want)
+	}
+
+	custom := newLLMSetup(setupTestConfig(t, &fakeSelector{}))
+	custom.setChoice(customChoice())
+	custom.model, custom.baseURL, custom.apiPath = "messages-model", "https://api.example.com/v1", appcfg.APIPathChatCompletions
+	defer custom.closeState()
+	if got, want := custom.flowPages(), []int{
+		setupPageProvider, setupPageBaseURL, setupPageProtocol, setupPageCredentials, setupPageCustomModel, setupPageCatalogProvider,
+		setupPageEffort, setupPageInputs, setupPageConnection, setupPageSubagents, setupPageReview,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("custom flow = %v, want %v", got, want)
+	}
+
+	offer := subscription.Offer{Subscription: "chatgpt", Provider: "chatgpt", Model: "gpt-offered", BaseURL: "https://chatgpt.example.com"}
+	sub := subscriptionEffortSetup(t, setupTestConfig(t, &fakeSelector{}), offer)
+	defer sub.closeState()
+	pages := sub.flowPages()
+	if slices.Contains(pages, setupPageInputs) || slices.Contains(pages, setupPageConnection) {
+		t.Fatalf("sign-in flow = %v, want neither the inputs page nor the connection test", pages)
+	}
+}
+
+// Walking the api-key flow end to end: the pages come in that order, the test
+// sends one request to the provider the key was typed for, and the ticked
+// inputs are what the review lists and the options carry.
+func TestAPIKeyFlowAsksTheInputsBeforeTheConnectionTest(t *testing.T) {
+	installEffortTestCatalog(t)
+	probes := stubLLMProbeInput(t)
+	selector := &backtrackSelector{fakeSelector: fakeSelector{
+		selects:      []string{"OpenAI", "levels-model", "high", subagentsNo},
+		inputs:       []string{"sk-live"},
+		confirms:     []bool{true},
+		multiSelects: [][]int{{0, 1}}, // images and PDF
+	}}
+	opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
+	if err != nil || !ok {
+		t.Fatalf("configure err=%v ok=%t", err, ok)
+	}
+	want := "Connect a model → OpenAI API key → Model → Default reasoning effort → Supported inputs → Test connection? → Subagents → Review"
+	if got := strings.Join(selector.pages, " → "); got != want {
+		t.Fatalf("pages = %s, want %s", got, want)
+	}
+	if got := selector.multiOptions[0]; !reflect.DeepEqual(got, []string{"Images", "PDF", "Video", "Audio"}) {
+		t.Fatalf("inputs page = %#v, want the four kinds as one multi-select", got)
+	}
+	if len(*probes) != 1 {
+		t.Fatalf("probes = %d, want the one test request", len(*probes))
+	}
+	in := (*probes)[0]
+	if in.Provider != "openai" || in.Model != "levels-model" || in.BaseURL != "https://api.openai.com/v1" ||
+		in.APIKey == nil || *in.APIKey != "sk-live" {
+		t.Fatalf("probe input = %+v, want the row this save writes", in)
+	}
+	if opts.CapImages == nil || !*opts.CapImages || opts.CapPDF == nil || !*opts.CapPDF ||
+		opts.CapVideo == nil || *opts.CapVideo || opts.CapAudio == nil || *opts.CapAudio {
+		t.Fatalf("options = %+v, want images and PDF only", opts)
+	}
+}
+
+// A failed test on the api-key flow reports it, saves nothing, and goes back a
+// page — the supported-inputs page — where the answers can be changed.
+func TestAPIKeyTestConnectionFailureSavesNothing(t *testing.T) {
+	installEffortTestCatalog(t)
+	stubLLMProbe(t, errors.New("the API key was refused"))
+	out := &bytes.Buffer{}
+	selector := &backtrackSelector{fakeSelector: fakeSelector{
+		selects:  []string{"OpenAI", "levels-model", "high", subagentsNo},
+		inputs:   []string{"sk-wrong"},
+		confirms: []bool{true, false}, // test once, then skip it
+	}}
+	cfg := setupTestConfig(t, selector)
+	cfg.Output = out
+	if _, ok, err := PromptMainLLMSetup(cfg); err != nil || !ok {
+		t.Fatalf("configure err=%v ok=%t", err, ok)
+	}
+	for _, want := range []string{"Connection failed", "the API key was refused", "Nothing was saved."} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("report = %q, want it to carry %q", out.String(), want)
+		}
+	}
+	if got := strings.Count(strings.Join(selector.pages, " → "), "Supported inputs"); got != 2 {
+		t.Fatalf("pages = %s, want the inputs page asked again after the failure", strings.Join(selector.pages, " → "))
+	}
+}
+
+// The page opens on what the model data says the model accepts: the models.json
+// this build ships and the one in the forebrain home.
+func TestInputsPageOpensOnTheModelData(t *testing.T) {
+	dir := t.TempDir()
+	shipped, home := filepath.Join(dir, "models.json"), filepath.Join(dir, "home", "models.json")
+	if err := os.MkdirAll(filepath.Dir(home), 0o755); err != nil {
+		t.Fatalf("home dir: %v", err)
+	}
+	if err := os.WriteFile(shipped, []byte(`{"openai/shipped-model": {"id":"openai/shipped-model",
+		"attachment": true, "modalities": {"input": ["text", "pdf"]}}}`), 0o600); err != nil {
+		t.Fatalf("write shipped: %v", err)
+	}
+	if err := os.WriteFile(home, []byte(`{"openai/home-model": {"id":"openai/home-model",
+		"attachment": false, "modalities": {"input": ["text", "video", "audio"]}}}`), 0o600); err != nil {
+		t.Fatalf("write home: %v", err)
+	}
+	cat, err := llm.LoadWithSupplement(shipped, home)
+	if err != nil {
+		t.Fatalf("load model data: %v", err)
+	}
+	llm.SetGlobalCatalogForTest(cat)
+	if data, err := llm.RepoModelsJSONForTest(); err == nil {
+		if embedded, err := llm.Parse(data); err == nil {
+			t.Cleanup(func() { llm.SetGlobalCatalogForTest(embedded) })
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		model string
+		want  []int
+	}{
+		{"the shipped file", "shipped-model", []int{0, 1}},
+		{"the home file", "home-model", []int{2, 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := setupTestConfig(t, &fakeSelector{})
+			setup := apiKeyEffortSetup(cfg, "openai", tc.model, "https://api.openai.com/v1")
+			defer setup.closeState()
+			if ok, err := setup.pickInputs(); err != nil || !ok {
+				t.Fatalf("pickInputs ok=%t err=%v", ok, err)
+			}
+			selector := cfg.Selector.(*fakeSelector)
+			if got := selector.multiDefaults[0]; !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("page opened on %v, want %v", got, tc.want)
+			}
+			if !reflect.DeepEqual(setup.inputs, inputKindsFor(tc.want)) {
+				t.Fatalf("answer = %v, want the kinds the page opened on", setup.inputs)
+			}
+		})
+	}
+
+	// A custom model reads the same data through the provider its page named.
+	cfg := setupTestConfig(t, &fakeSelector{})
+	setup := newLLMSetup(cfg)
+	setup.setChoice(customChoice())
+	setup.model, setup.baseURL, setup.apiPath = "home-model", "https://api.example.com/v1", appcfg.APIPathChatCompletions
+	setup.catalogProvider = "openai"
+	defer setup.closeState()
+	if ok, err := setup.pickInputs(); err != nil || !ok {
+		t.Fatalf("pickInputs ok=%t err=%v", ok, err)
+	}
+	if got := cfg.Selector.(*fakeSelector).multiDefaults[0]; !reflect.DeepEqual(got, []int{2, 3}) {
+		t.Fatalf("custom page opened on %v, want the home file's video and audio", got)
+	}
+}
+
+// inputKindsFor is the kind ids the page's row indices stand for.
+func inputKindsFor(idxs []int) []string {
+	kinds := make([]string, 0, len(idxs))
+	for _, idx := range idxs {
+		kinds = append(kinds, inputKinds[idx].ID)
+	}
+	return kinds
+}
+
+// A model neither file describes opens on what the row being replaced already
+// states, so re-connecting it does not silently drop those inputs.
+func TestInputsPageOpensOnTheStoredRowForAModelNothingDescribes(t *testing.T) {
+	installEffortTestCatalog(t)
+	cfg := setupTestConfig(t, &fakeSelector{})
+	seedEffortRow(t, cfg, process.LLMModelInput{
+		Provider: "openai", Model: "unlisted-model", BaseURL: "https://api.openai.com/v1",
+		APIKey: strPtrTUI("sk-old"), CapPDF: boolPtrTUI(true),
+	})
+	setup := apiKeyEffortSetup(cfg, "openai", "unlisted-model", "https://api.openai.com/v1")
+	defer setup.closeState()
+	if ok, err := setup.pickInputs(); err != nil || !ok {
+		t.Fatalf("pickInputs ok=%t err=%v", ok, err)
+	}
+	if got := cfg.Selector.(*fakeSelector).multiDefaults[0]; !reflect.DeepEqual(got, []int{1}) {
+		t.Fatalf("page opened on %v, want the row's PDF", got)
+	}
+}
+
+// The page's answer is the row's own: the save writes all four columns, on a
+// new row and over the one it replaces.
+func TestInputsAnswerIsSavedOnTheRow(t *testing.T) {
+	installEffortTestCatalog(t)
+	rt := func(cfg PromptConfig) process.Context {
+		return process.Context{Home: cfg.Home, ConfigPath: cfg.ConfigPath, Config: appcfg.Root{}}
+	}
+
+	cfg := setupTestConfig(t, &fakeSelector{
+		selects:      []string{"OpenAI", "levels-model", "high", subagentsNo},
+		inputs:       []string{"sk-live"},
+		confirms:     []bool{false},
+		multiSelects: [][]int{{1, 3}}, // PDF and audio
+	})
+	opts, ok, err := PromptMainLLMSetup(cfg)
+	if err != nil || !ok {
+		t.Fatalf("configure err=%v ok=%t", err, ok)
+	}
+	if !containsFact(cfg.Selector.(*fakeSelector).reviewFacts[0], "Supported inputs", "PDF, Audio") {
+		t.Fatalf("review facts = %#v, want the Supported inputs line", cfg.Selector.(*fakeSelector).reviewFacts)
+	}
+	rep, err := process.Execute(rt(cfg), opts)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	row := readRow(t, cfg, rep.ModelID)
+	if row.CapImages == nil || *row.CapImages || row.CapPDF == nil || !*row.CapPDF ||
+		row.CapVideo == nil || *row.CapVideo || row.CapAudio == nil || !*row.CapAudio {
+		t.Fatalf("row caps = images %v pdf %v video %v audio %v, want PDF and audio only",
+			row.CapImages, row.CapPDF, row.CapVideo, row.CapAudio)
+	}
+
+	// Re-configuring the same row replaces all four with the new answer.
+	seeded := setupTestConfig(t, &fakeSelector{
+		selects:      []string{"OpenAI", "levels-model", "high", subagentsNo},
+		inputs:       []string{"sk-live"},
+		confirms:     []bool{false, true}, // no test; replace the stored key
+		multiSelects: [][]int{{0}},        // images only
+	})
+	seedEffortRow(t, seeded, process.LLMModelInput{
+		Provider: "openai", Model: "levels-model", BaseURL: "https://api.openai.com/v1",
+		APIKey: strPtrTUI("sk-old"), CapPDF: boolPtrTUI(true), CapAudio: boolPtrTUI(true),
+	})
+	opts, ok, err = PromptMainLLMSetup(seeded)
+	if err != nil || !ok {
+		t.Fatalf("configure again err=%v ok=%t", err, ok)
+	}
+	rep, err = process.Execute(rt(seeded), opts)
+	if err != nil {
+		t.Fatalf("Execute again: %v", err)
+	}
+	row = readRow(t, seeded, rep.ModelID)
+	if row.CapImages == nil || !*row.CapImages || row.CapPDF == nil || *row.CapPDF ||
+		row.CapVideo == nil || *row.CapVideo || row.CapAudio == nil || *row.CapAudio {
+		t.Fatalf("row caps = images %v pdf %v video %v audio %v, want images only",
+			row.CapImages, row.CapPDF, row.CapVideo, row.CapAudio)
 	}
 }

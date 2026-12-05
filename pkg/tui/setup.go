@@ -293,7 +293,7 @@ type providerGroup struct {
 var subscriptions = subscription.Registry
 
 // probeLLMModel sends the smallest real request a configured model accepts. The
-// custom form's «Test connection?» is this probe, and it is a variable so a test
+// «Test connection?» page is this probe, and it is a variable so a test
 // answers without a network.
 var probeLLMModel = process.ProbeLLMModel
 
@@ -395,7 +395,8 @@ const (
 	setupPageCatalogProvider // custom: whose model data describes it (optional)
 	setupPageThinking        // custom: the levels a model no source knows supports
 	setupPageEffort          // every group: the model's default thinking level
-	setupPageConnection      // custom: send one request before saving
+	setupPageInputs          // a model reached with a key: the inputs it accepts
+	setupPageConnection      // a model reached with a key: send one request before saving
 	setupPageOffers          // a subscription's model to add
 	setupPageAccount         // who a stored sign-in is, and the way out of it
 	setupPageSubagents       // may the agent pick this row for subagents on its own?
@@ -492,6 +493,13 @@ type llmSetup struct {
 	// thinkingAnswered records that the capability page was answered, so the
 	// page opens on this flow's ticks rather than on the stored row's.
 	thinkingAnswered bool
+	// inputs are the kinds of input the supported-inputs page ticked for the
+	// model being configured. inputsAnswered records that the page was
+	// answered, and inputsIdentity names the model and endpoint the answer
+	// belongs to, so a different one never inherits it.
+	inputs         []string
+	inputsAnswered bool
+	inputsIdentity string
 	// db is the state database the rows are written to, opened on first use.
 	db *sql.DB
 }
@@ -530,8 +538,10 @@ func (s *llmSetup) run() (process.Options, bool, error) {
 			forward, err = s.customThinkingLevels()
 		case setupPageEffort:
 			forward, err = s.promptDefaultEffort()
+		case setupPageInputs:
+			forward, err = s.pickInputs()
 		case setupPageConnection:
-			forward, err = s.customTestConnection()
+			forward, err = s.testConnection()
 		case setupPageOffers:
 			forward, err = s.pickOffers()
 			if err != nil && errors.Is(err, ErrCancelled) {
@@ -607,7 +617,10 @@ func (s *llmSetup) run() (process.Options, bool, error) {
 // list is one page on the way to the same pages every other way in passes. All
 // three walk the model's default thinking level — when the model has one to
 // pick — and the subagent authorization before the review, so nothing is
-// written before the user has seen what will be (plan 311).
+// written before the user has seen what will be (plan 311). A model reached
+// with a typed key also states the inputs it accepts and sends one request
+// before the review; a sign-in's row comes from its listing, so it states
+// neither.
 func (s *llmSetup) flowPages() []int {
 	switch {
 	case s.choice.Custom:
@@ -615,10 +628,7 @@ func (s *llmSetup) flowPages() []int {
 		if s.asksThinkingLevels() {
 			pages = append(pages, setupPageThinking)
 		}
-		if s.offersEffortPage() {
-			pages = append(pages, setupPageEffort)
-		}
-		return append(pages, setupPageConnection, setupPageSubagents, setupPageReview)
+		return s.withKeyedModelPages(pages...)
 	case s.choice.Subscription != "":
 		// A sign-in this machine stores — whatever its state, dead included,
 		// because a dead login is exactly the one to sign out of — gets the
@@ -630,18 +640,31 @@ func (s *llmSetup) flowPages() []int {
 		}
 		return s.withEffortPage(setupPageProvider, setupPageCredentials, setupPageOffers)
 	default:
-		return s.withEffortPage(setupPageProvider, setupPageCredentials, setupPageModel)
+		return s.withKeyedModelPages(setupPageProvider, setupPageCredentials, setupPageModel)
 	}
 }
 
-// withEffortPage ends a flow the way every way in ends: the model's default
-// thinking level when the model has one to pick, then the subagent
-// authorization, then the review.
+// withEffortPage ends a sign-in's flow: the model's default thinking level when
+// the model has one to pick, then the subagent authorization, then the review.
+// The row such a flow writes carries the inputs its listing declared, and its
+// credential is the login the sign-in already proved, so neither the inputs
+// page nor the connection test is asked.
 func (s *llmSetup) withEffortPage(pages ...int) []int {
 	if s.offersEffortPage() {
 		pages = append(pages, setupPageEffort)
 	}
 	return append(pages, setupPageSubagents, setupPageReview)
+}
+
+// withKeyedModelPages ends a flow whose model is configured with a typed key —
+// a built-in provider's or a custom one — the way every such flow ends: the
+// model's default thinking level when it has one to pick, the inputs it
+// accepts, the connection test, the subagent authorization and the review.
+func (s *llmSetup) withKeyedModelPages(pages ...int) []int {
+	if s.offersEffortPage() {
+		pages = append(pages, setupPageEffort)
+	}
+	return append(pages, setupPageInputs, setupPageConnection, setupPageSubagents, setupPageReview)
 }
 
 // offersEffortPage reports whether the model in force has a level to pick: the
@@ -664,12 +687,12 @@ func (s *llmSetup) offersEffortPage() bool {
 }
 
 // pageAfterEffort is the first page after the level page in the flow — the
-// connection test for a custom model, the subagent page for every other way
-// in — for a model whose level page is skipped. All four flowPages branches
-// carry Subagents; Custom carries Connection too.
+// inputs page for a model reached with a key, the subagent page for a sign-in —
+// for a model whose level page is skipped. All four flowPages branches carry
+// Subagents; the keyed ones carry Inputs and Connection too.
 func pageAfterEffort(pages []int) int {
 	for _, page := range pages {
-		if page == setupPageConnection || page == setupPageSubagents {
+		if page == setupPageInputs || page == setupPageConnection || page == setupPageSubagents {
 			return page
 		}
 	}
@@ -770,6 +793,10 @@ func (s *llmSetup) options() process.Options {
 			// The page asked, so its answer is this configuration's fact.
 			SubagentAllowed:  s.subagentAllowed,
 			CapDefaultEffort: &effort,
+			CapImages:        inputCap(s.inputs, inputKindImages),
+			CapPDF:           inputCap(s.inputs, inputKindPDF),
+			CapVideo:         inputCap(s.inputs, inputKindVideo),
+			CapAudio:         inputCap(s.inputs, inputKindAudio),
 		}
 		if s.thinkingAnswered {
 			// The off switch is a capability the page declared, never a level:
@@ -787,6 +814,12 @@ func (s *llmSetup) options() process.Options {
 		Model:            s.model,
 		SubagentAllowed:  s.subagentAllowed,
 		CapDefaultEffort: &effort,
+		// Every keyed flow carries the inputs page, so the answer is always
+		// about the model this save writes.
+		CapImages: inputCap(s.inputs, inputKindImages),
+		CapPDF:    inputCap(s.inputs, inputKindPDF),
+		CapVideo:  inputCap(s.inputs, inputKindVideo),
+		CapAudio:  inputCap(s.inputs, inputKindAudio),
 	}
 }
 
@@ -813,8 +846,21 @@ func (s *llmSetup) setChoice(choice providerChoice) {
 	s.closeState()
 	*s = llmSetup{cfg: s.cfg, page: s.page, choice: choice, selectedOfferIdx: -1}
 	s.baseURL = firstNonEmpty(managedProviderCurrentBaseURL(s.cfg, choice), choice.DefaultBaseURL)
+	// The endpoint row carries the protocol the requests use. One host can serve
+	// both (MiniMax's api.minimax.cn, BaiLian's …/apps/anthropic), and the
+	// provider's default protocol would compose a URL the vendor answers with a
+	// 404 — …/v1/v1/messages for MiniMax (owner 2026-12-04).
+	if choice.Subscription == "" && !choice.Custom {
+		s.apiPath = s.endpointAPIPath()
+	}
+	// A configured provider's stored path answers only when it is a choice of
+	// its own: the provider's default protocol is what the endpoint row states
+	// anyway, and it is the value this very flow used to leave behind (a host
+	// that serves another protocol under that address).
 	if choice.SupportsAPIPath && strings.TrimSpace(choice.Provider) == strings.TrimSpace(s.cfg.Defaults.Provider) {
-		s.apiPath = strings.TrimSpace(s.cfg.CurrentAPIPath)
+		if stored := strings.TrimSpace(s.cfg.CurrentAPIPath); stored != "" && !isProviderDefaultAPIPath(choice.Provider, stored) {
+			s.apiPath = stored
+		}
 	}
 	logPromptChoice(s.cfg, "llmsetup.prompt.provider_selected", choice, nil)
 }
@@ -1303,16 +1349,16 @@ func (s *llmSetup) customThinkingLevels() (bool, error) {
 	return true, nil
 }
 
-// customTestConnection offers one real request before anything is saved, so a
-// wrong key or address is found here rather than on the first message. A failed
-// test saves nothing and goes back a page, which is where the answer to fix
-// lives.
+// testConnection offers one real request before anything is saved, for every
+// model configured with a typed key, so a wrong key or address is found here
+// rather than on the first message. A failed test saves nothing and goes back a
+// page, which is where the answer to fix lives.
 //
 // The request runs as a /connect stage: the panel stays up and says what it is
 // waiting for, and Esc cancels the request. Without it the question's page was
 // the last thing drawn, and the wait showed the main screen with its composer
 // locked — up to the probe's whole deadline, with nothing to say why.
-func (s *llmSetup) customTestConnection() (bool, error) {
+func (s *llmSetup) testConnection() (bool, error) {
 	test, ok, err := s.cfg.Selector.Confirm("Test connection?\nSends one short request to "+s.endpoint()+" before saving.", true)
 	if err != nil || !ok {
 		return false, err
@@ -1326,7 +1372,9 @@ func (s *llmSetup) customTestConnection() (bool, error) {
 		return false, err
 	}
 	in := process.LLMModelInput{
-		Provider:    appcfg.CustomProvider,
+		// The custom form's own placeholder, or the provider whose key was
+		// typed: the row this save writes, probed as it will be saved.
+		Provider:    strings.TrimSpace(s.choice.Provider),
 		Model:       s.model,
 		BaseURL:     s.baseURL,
 		APIPath:     s.apiPath,
@@ -2382,7 +2430,7 @@ func (s *llmSetup) providerModelOptions() []modelOption {
 	ids, err := listProviderModels(ctx, process.LLMModelInput{
 		Provider:    s.choice.Provider,
 		BaseURL:     firstNonEmpty(managedProviderCurrentBaseURL(s.cfg, s.choice), s.choice.DefaultBaseURL),
-		APIPath:     s.providerModelAPIPath(),
+		APIPath:     s.endpointAPIPath(),
 		APIKey:      &key,
 		URLVerbatim: s.urlVerbatim,
 	})
@@ -2396,32 +2444,46 @@ func (s *llmSetup) providerModelOptions() []modelOption {
 	return options
 }
 
-// providerModelAPIPath is the protocol the endpoint the flow is on speaks. The
-// choice does not carry it (providerChoice has only SupportsAPIPath) and
-// s.apiPath is empty for a provider this configuration does not already name —
-// setChoice restores cfg.CurrentAPIPath only for the configured provider — so
-// the registry row whose BaseURL is the address in hand answers it. Filling in
-// the provider's default protocol instead would ask an Anthropic-compatible
-// endpoint (…/apps/anthropic, …/step_plan) at {base}/models with a bearer
-// token, which is a 404 (plan 434 Step 7 ①).
-func (s *llmSetup) providerModelAPIPath() string {
+// endpointAPIPath is the protocol the endpoint the flow is on speaks: the path
+// this flow carries, else the registry row whose BaseURL is the address in hand
+// (setChoice takes it from there, so a hand-edited address is the case left).
+// Filling in the provider's default protocol instead would ask an
+// Anthropic-compatible endpoint (…/apps/anthropic, …/step_plan) at
+// {base}/models with a bearer token — a 404 — and would compose …/v1/v1/messages
+// for a host that serves Chat Completions under /v1 (plan 434 Step 7 ①, owner
+// 2026-12-04).
+func (s *llmSetup) endpointAPIPath() string {
 	if path := strings.TrimSpace(s.apiPath); path != "" {
 		return path
 	}
+	return s.registryEndpointAPIPath(firstNonEmpty(s.baseURL, s.choice.DefaultBaseURL))
+}
+
+// registryEndpointAPIPath is the protocol this provider's registry row serves
+// under base. An address the registry does not carry (hand-edited) answers ""
+// — the empty path is what the save normalizes too, so a caller asking a
+// provider its model list asks at the same shape the row would store.
+func (s *llmSetup) registryEndpointAPIPath(base string) string {
 	row, ok := appcfg.BuiltinProviderByID(s.choice.Provider)
 	if !ok {
 		return ""
 	}
-	base := firstNonEmpty(s.baseURL, s.choice.DefaultBaseURL)
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
 	for _, endpoint := range row.Endpoints {
-		if endpoint.BaseURL == base {
+		if strings.TrimRight(endpoint.BaseURL, "/") == base {
 			return endpoint.APIPath
 		}
 	}
-	// An address the registry does not carry (a hand-edited one): the empty
-	// path is what the save normalizes too, so the list is asked at the same
-	// shape the row would store.
 	return ""
+}
+
+// isProviderDefaultAPIPath reports whether path is the protocol the provider
+// speaks when no endpoint row says otherwise — the value a save fills in for an
+// empty path, so it states no choice of its own (config.NormalizeLLMModelIdentity
+// treats an empty path and that default as one identity).
+func isProviderDefaultAPIPath(provider, path string) bool {
+	_, _, _, def := appcfg.NormalizeLLMModelIdentity(provider, "", "", "")
+	return def != "" && def == strings.TrimSpace(path)
 }
 
 // effortTarget is the model the default-effort page configures: the identity a
@@ -2716,6 +2778,132 @@ func (s *llmSetup) promptDefaultEffort() (bool, error) {
 	return true, nil
 }
 
+// The kinds of input a model may be handed. They are one answer with several
+// parts, so the supported-inputs page is a group of check boxes and never four
+// switches (owner 2026-11-07); the ids are the row's own cap columns and the
+// labels are what the page and the review say.
+const (
+	inputKindImages = "images"
+	inputKindPDF    = "pdf"
+	inputKindVideo  = "video"
+	inputKindAudio  = "audio"
+)
+
+// inputKinds is the page's four rows, in the order it lists them: the same
+// four the models page shows as 图片 / PDF / 视频 / 音频.
+var inputKinds = []struct {
+	ID    string
+	Label string
+}{
+	{inputKindImages, "Images"},
+	{inputKindPDF, "PDF"},
+	{inputKindVideo, "Video"},
+	{inputKindAudio, "Audio"},
+}
+
+// pickInputs asks which kinds of input the model accepts — its own page, after
+// the default thinking level and before the connection test. Ticking none is a
+// valid answer: the model takes text only.
+func (s *llmSetup) pickInputs() (bool, error) {
+	const title = "Supported inputs\nTick the kinds this model accepts. Leave empty for a text-only model."
+	target := s.effortTargetFor()
+	row, found, err := s.storedRow()
+	if err != nil {
+		return false, err
+	}
+	selected := s.inputsDefault(target, row, found)
+	items := make([]SelectItem, 0, len(inputKinds))
+	checked := make([]int, 0, len(inputKinds))
+	for i, kind := range inputKinds {
+		items = append(items, SelectItem{Label: kind.Label})
+		if slices.Contains(selected, kind.ID) {
+			checked = append(checked, i)
+		}
+	}
+	idxs, ok, err := multiSelectRichTabbed(s.cfg.Selector, title, items, TabbedSelectOptions{Checked: checked})
+	if err != nil || !ok {
+		return false, err
+	}
+	kinds := make([]string, 0, len(idxs))
+	for _, idx := range idxs {
+		if idx >= 0 && idx < len(inputKinds) {
+			kinds = append(kinds, inputKinds[idx].ID)
+		}
+	}
+	s.inputs, s.inputsAnswered, s.inputsIdentity = kinds, true, target.key()
+	logPromptChoice(s.cfg, "llmsetup.inputs.selected", s.choice, map[string]any{
+		"model": target.Model, "inputs": kinds,
+	})
+	return true, nil
+}
+
+// inputsDefault is where the supported-inputs page opens: what this flow
+// already answered for the same model and endpoint, else what the model data
+// says the model accepts — the models.json this build ships and the one in the
+// forebrain home — else what the row being replaced states, for a model
+// neither file describes.
+func (s *llmSetup) inputsDefault(target effortTarget, row state.LLMModel, found bool) []string {
+	if s.inputsAnswered && s.inputsIdentity == target.key() {
+		return s.inputs
+	}
+	if hit, ok := llm.LookupCatalog(target.CatalogProvider, target.Model); ok {
+		var kinds []string
+		if hit.SupportsAttachments {
+			kinds = append(kinds, inputKindImages)
+		}
+		if hit.SupportsPDF {
+			kinds = append(kinds, inputKindPDF)
+		}
+		if hit.SupportsVideo {
+			kinds = append(kinds, inputKindVideo)
+		}
+		if hit.SupportsAudio {
+			kinds = append(kinds, inputKindAudio)
+		}
+		return kinds
+	}
+	if !found {
+		return nil
+	}
+	var kinds []string
+	for _, kind := range []struct {
+		ID  string
+		Cap *bool
+	}{
+		{inputKindImages, row.CapImages},
+		{inputKindPDF, row.CapPDF},
+		{inputKindVideo, row.CapVideo},
+		{inputKindAudio, row.CapAudio},
+	} {
+		if kind.Cap != nil && *kind.Cap {
+			kinds = append(kinds, kind.ID)
+		}
+	}
+	return kinds
+}
+
+// inputCap is one kind's answer as the row's own column. The page answers all
+// four, so each is a stated value rather than "leave the stored one alone".
+func inputCap(kinds []string, kind string) *bool {
+	on := slices.Contains(kinds, kind)
+	return &on
+}
+
+// inputsLabel is the kinds the supported-inputs page ticked, as the review
+// lists them.
+func inputsLabel(kinds []string) string {
+	var labels []string
+	for _, kind := range inputKinds {
+		if slices.Contains(kinds, kind.ID) {
+			labels = append(labels, kind.Label)
+		}
+	}
+	if len(labels) == 0 {
+		return "None"
+	}
+	return strings.Join(labels, ", ")
+}
+
 type setupReviewAction int
 
 const (
@@ -2936,9 +3124,10 @@ func (s *llmSetup) pickSubagents() (bool, error) {
 // requests go, the default thinking level it runs at, and who may pick it for a
 // subagent. The custom form lists its declared levels beside the default —
 // capabilities and the default are two different answers, so they get two lines
-// (plan 311).
+// (plan 311). A model reached with a key also lists the inputs it accepts.
 func (s *llmSetup) reviewFacts() []turn.StatusFact {
 	effort := turn.StatusFact{Label: "Default reasoning effort", Value: effortPageLabel(s.answeredEffort())}
+	inputs := turn.StatusFact{Label: "Supported inputs", Value: inputsLabel(s.inputs)}
 	if s.choice.Custom {
 		return []turn.StatusFact{
 			{Label: "Provider", Value: appcfg.CustomProvider},
@@ -2948,6 +3137,7 @@ func (s *llmSetup) reviewFacts() []turn.StatusFact {
 			{Label: "Model data", Value: s.modelDataFact()},
 			{Label: "Supported thinking levels", Value: thinkingLabel(s.efforts, s.offDeclared)},
 			effort,
+			inputs,
 			{Label: "Subagents", Value: subagentAllowedLabel(s.subagentAllowed)},
 		}
 	}
@@ -2973,6 +3163,7 @@ func (s *llmSetup) reviewFacts() []turn.StatusFact {
 		{Label: "Model", Value: s.model},
 		{Label: "Endpoint", Value: endpoint},
 		effort,
+		inputs,
 		{Label: "Subagents", Value: subagentAllowedLabel(s.subagentAllowed)},
 	}
 }
@@ -3011,9 +3202,13 @@ func (s *llmSetup) editEndpoint() error {
 		return err
 	}
 	baseURL = firstNonEmpty(strings.TrimSpace(baseURL), s.choice.DefaultBaseURL)
-	apiPath := s.apiPath
+	// The address names the endpoint, and the endpoint names the protocol: a
+	// typed address that is one of this provider's registry rows answers the
+	// path below, rather than leaving the previous endpoint's path to be
+	// appended to a host that serves another one (…/v1/v1/messages).
+	apiPath := firstNonEmpty(s.registryEndpointAPIPath(baseURL), s.apiPath)
 	if s.choice.SupportsAPIPath {
-		value, ok, err := s.cfg.Selector.Input("API path\nLeave empty for the provider's default.", s.apiPath)
+		value, ok, err := s.cfg.Selector.Input("API path\nLeave empty for the provider's default.", apiPath)
 		if err != nil || !ok {
 			return err
 		}

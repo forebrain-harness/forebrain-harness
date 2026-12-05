@@ -333,3 +333,61 @@ func TestExecuteSavesProviderTheBuildDoesNotKnow(t *testing.T) {
 		}
 	})
 }
+
+// TestExecuteModelInputs is the save contract the setup's supported-inputs page
+// relies on: each kind of input is the row's own column, so a stated answer is
+// written — also over what the row held — and nil states nothing, leaving the
+// stored value alone, which is what a sign-in's row, written from its listing,
+// needs from the same save.
+func TestExecuteModelInputs(t *testing.T) {
+	const (
+		provider = "openai"
+		model    = "gpt-5"
+		baseURL  = "https://api.openai.com/v1"
+		key      = "sk-test-inputs"
+	)
+	options := func(images, pdf, video, audio *bool) Options {
+		return Options{
+			Provider: provider, Model: model, BaseURL: baseURL, APIKey: key,
+			CapImages: images, CapPDF: pdf, CapVideo: video, CapAudio: audio,
+		}
+	}
+	on, off := true, false
+
+	t.Run("a new row stores every stated kind", func(t *testing.T) {
+		install := newDefaultEffortInstall(t)
+		rep, err := Execute(install.rt, options(&off, &on, &off, &on))
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		row := install.row(rep.ModelID)
+		if row.CapImages == nil || *row.CapImages || row.CapPDF == nil || !*row.CapPDF ||
+			row.CapVideo == nil || *row.CapVideo || row.CapAudio == nil || !*row.CapAudio {
+			t.Fatalf("row caps = images %v pdf %v video %v audio %v, want PDF and audio only",
+				row.CapImages, row.CapPDF, row.CapVideo, row.CapAudio)
+		}
+	})
+
+	t.Run("an existing row's stated kinds are replaced and unstated ones kept", func(t *testing.T) {
+		install := newDefaultEffortInstall(t)
+		id := install.seed(LLMModelInput{
+			Provider: provider, Model: model, BaseURL: baseURL, APIKey: strPtr(key),
+			CapImages: &on, CapPDF: &on, CapVideo: &on, CapAudio: &on,
+		})
+		rep, err := Execute(install.rt, options(&off, nil, nil, nil))
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if rep.ModelID != id {
+			t.Fatalf("ModelID = %q, want the seeded row %q", rep.ModelID, id)
+		}
+		row := install.row(id)
+		if row.CapImages == nil || *row.CapImages {
+			t.Fatalf("images = %v, want the answer to replace the stored yes", row.CapImages)
+		}
+		if row.CapPDF == nil || !*row.CapPDF || row.CapVideo == nil || !*row.CapVideo || row.CapAudio == nil || !*row.CapAudio {
+			t.Fatalf("row caps = pdf %v video %v audio %v, want the stored ones kept",
+				row.CapPDF, row.CapVideo, row.CapAudio)
+		}
+	})
+}

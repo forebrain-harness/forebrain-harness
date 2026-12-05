@@ -40,6 +40,14 @@ type Options struct {
 	// custom form declared it (plan 311): a capability the row keeps in its own
 	// column, never a level. nil leaves the stored value alone.
 	CapReasoningOff *bool
+	// CapImages, CapPDF, CapVideo and CapAudio are the kinds of input the
+	// model accepts, as the setup's supported-inputs page answered them. nil
+	// states nothing about a kind and leaves the stored row's own value alone —
+	// a sign-in's row comes from its listing and is never asked here.
+	CapImages *bool
+	CapPDF    *bool
+	CapVideo  *bool
+	CapAudio  *bool
 	// CatalogProvider is the provider whose model data describes a custom
 	// model (owner 2026-11-16); "" names none. Only a custom row may carry it,
 	// so Execute writes it only for provider "custom".
@@ -149,6 +157,22 @@ func Execute(rt Context, opts Options) (Report, error) {
 	if opts.CapReasoningOff != nil {
 		off := *opts.CapReasoningOff
 		in.CapReasoningOff = &off
+	}
+	if opts.CapImages != nil {
+		images := *opts.CapImages
+		in.CapImages = &images
+	}
+	if opts.CapPDF != nil {
+		pdf := *opts.CapPDF
+		in.CapPDF = &pdf
+	}
+	if opts.CapVideo != nil {
+		video := *opts.CapVideo
+		in.CapVideo = &video
+	}
+	if opts.CapAudio != nil {
+		audio := *opts.CapAudio
+		in.CapAudio = &audio
 	}
 	// The catalog provider describes where a custom model's official data
 	// lives; a built-in provider's row is described by its own pair, so only a
