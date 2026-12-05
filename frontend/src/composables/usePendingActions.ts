@@ -1,6 +1,6 @@
 import { computed, ref, watch, type Ref } from 'vue'
 import { GatewayHttpError, getErrorMessage, forebrainApi, type PlanReviewModelOption, type SessionApprovalRequest } from '@/lib/api'
-import { approvalGateOf, type ApprovalFacts } from '@/lib/approvalGates'
+import { approvalGateOf, parseApprovalPayload, type ApprovalFacts } from '@/lib/approvalGates'
 import { EFFORT_LEVELS, effortLevelLabel, preselectedEffort } from '@/lib/effortLabel'
 import { useI18n } from '@/locales'
 import {
@@ -641,6 +641,10 @@ export function usePendingActions(options: {
           case 'web_search': return t('chat.approvalSearchYes')
           case 'memory_note': return t('chat.approvalMemoryYes')
           case 'skill_publish': return t('chat.approvalSkillPublishAccept')
+          // A background start is a command by another name and answers to
+          // the shell's rules (pkg/run/permissions.go), so it answers with the
+          // shell's own verb.
+          case 'builtin_tool': return isBackgroundStart(action) ? t('chat.approvalYesRun') : t('chat.approvalYesAllow')
           default: return t('chat.approvalYesAllow')
         }
       case 'accept_for_session':
@@ -663,9 +667,17 @@ export function usePendingActions(options: {
           case 'enter_plan_mode': return t('chat.approvalNoEnter')
           case 'web_search': return t('chat.approvalSearchNo')
           case 'skill_publish': return t('chat.approvalSkillPublishDecline')
+          case 'builtin_tool': return isBackgroundStart(action) ? t('chat.approvalNoRun') : t('chat.approvalNo')
           default: return t('chat.approvalNo')
         }
     }
+  }
+
+  // Whether a pending action is a process start: the one built-in call that
+  // launches a command, answered in the shell's verbs.
+  function isBackgroundStart(action?: ActionRow): boolean {
+    if (!action || String(action.kind ?? '').trim().toLowerCase() !== 'process') return false
+    return String(parseApprovalPayload(action.payloadJson).action ?? '').trim().toLowerCase() === 'start'
   }
 
   // A subagent's request names the worker that is blocked. The primary agent's
