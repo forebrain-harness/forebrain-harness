@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -1970,28 +1969,15 @@ func TestLastPlanReviewTakesTheNewestStartedWithSpawn(t *testing.T) {
 	}
 }
 
-// TestPendingForRunOffersPreviousReviewAndHandOff pins the gate's two new
-// facts: PreviousPlanReview is the newest continuable review whose model is
-// still configured, and HandOffAvailable needs a git repository plus a model
-// that is not the current one — the models are checked before git runs, so a
-// session with nothing to hand to never spawns the subprocess.
+// TestPendingForRunOffersPreviousReviewAndHandOff pins the gate's two facts:
+// PreviousPlanReview is the newest continuable review whose model is still
+// configured, and HandOffAvailable needs a model that is not the current one
+// — and nothing else: a project outside any repository offers the hand-off
+// too and runs it in place (plan 439).
 func TestPendingForRunOffersPreviousReviewAndHandOff(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not installed")
-	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
-	repo := t.TempDir()
-	git := func(args ...string) {
-		t.Helper()
-		out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	git("init", "-q")
-	git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init")
 
 	at := time.Now().UTC()
 	models := []PlanReviewModelOption{
@@ -2011,21 +1997,17 @@ func TestPendingForRunOffersPreviousReviewAndHandOff(t *testing.T) {
 				event.SubagentSpawnedPayload{AgentID: "agent-r1", TaskID: "task-r1", ParentToolCallID: "plan-review:r1"}, at.Add(time.Second)),
 		},
 	}}
-	gitCalls := 0
 	gate := &PendingApprovalGate{
 		Runs:         runs,
 		Actions:      &fakeApprovalActions{action: &state.Action{Kind: "exit_plan_mode"}},
 		ReviewModels: func(string) []PlanReviewModelOption { return models },
-		ProjectRoot: func(context.Context, string) string {
-			gitCalls++
-			return repo
-		},
+		// A project root outside any repository.
+		ProjectRoot: func(context.Context, string) string { return t.TempDir() },
 	}
 	req, err := gate.PendingForRun(context.Background(), "s1", "run-1")
 	require.NoError(t, err)
 	require.NotNil(t, req)
-	require.True(t, req.HandOffAvailable)
-	require.Equal(t, 1, gitCalls)
+	require.True(t, req.HandOffAvailable, "plan 439: a project outside any repository still offers the hand-off")
 	if req.PreviousPlanReview == nil {
 		t.Fatal("PreviousPlanReview = nil, want the newest continuable review")
 	}
@@ -2041,17 +2023,8 @@ func TestPendingForRunOffersPreviousReviewAndHandOff(t *testing.T) {
 		t.Fatal("a review whose model is gone was still offered")
 	}
 
-	// Only the current model configured: no hand-off, and git never runs.
+	// Only the current model configured: no hand-off.
 	gate.ReviewModels = func(string) []PlanReviewModelOption { return models[:1] }
-	before := gitCalls
-	req, err = gate.PendingForRun(context.Background(), "s1", "run-1")
-	require.NoError(t, err)
-	require.False(t, req.HandOffAvailable)
-	require.Equal(t, before, gitCalls, "the git subprocess ran although no model is available")
-
-	// A project outside any repository cannot take a hand-off.
-	gate.ReviewModels = func(string) []PlanReviewModelOption { return models }
-	gate.ProjectRoot = func(context.Context, string) string { return t.TempDir() }
 	req, err = gate.PendingForRun(context.Background(), "s1", "run-1")
 	require.NoError(t, err)
 	require.False(t, req.HandOffAvailable)
@@ -2311,4 +2284,17 @@ func TestSlashPlanShowsThePlanItHadBeforeEnteringPlanMode(t *testing.T) {
 		require.True(t, res.Handled)
 		require.Contains(t, res.Reply, "there is no plan yet")
 	})
+}
+
+// The kind alone is not the requester's stamp: the primary agent passes a
+// kind as an argument when it dispatches a typed subagent, and that call is
+// the primary's own.
+func TestActionSubagentNeedsTheStampedID(t *testing.T) {
+	if agentID, subagentType := ActionSubagent(&state.Action{PayloadJSON: `{"subagent_type":"explore"}`}); agentID != "" || subagentType != "" {
+		t.Fatalf("a call with no stamped id was reported as raised by %q/%q", agentID, subagentType)
+	}
+	agentID, subagentType := ActionSubagent(&state.Action{PayloadJSON: `{"agent_id":"subagent-a88eee5d","subagent_type":"explore"}`})
+	if agentID != "subagent-a88eee5d" || subagentType != "explore" {
+		t.Fatalf("a stamped call reports %q/%q", agentID, subagentType)
+	}
 }

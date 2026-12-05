@@ -64,6 +64,13 @@ type PlanHandOff struct {
 	// empty when they picked none and the row's own configuration decides. A
 	// mode file written before the picker had a second screen decodes with "".
 	Effort string `json:"effort,omitempty"`
+	// InPlace records that the hand-off runs in place: the project root was
+	// outside any git repository when the user approved, so the executor
+	// works directly in the project directory — no worktree, branch or
+	// commit. A mode file written before the field existed decodes with
+	// false, which is right: those hand-offs could only be approved inside
+	// a repository.
+	InPlace bool `json:"in_place,omitempty"`
 }
 
 func modePath(home, sessionID string) string {

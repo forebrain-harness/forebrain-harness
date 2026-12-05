@@ -495,6 +495,52 @@ func TestScopedSandboxRetryIsNotUpgradedToUnsandboxedExecution(t *testing.T) {
 	}
 }
 
+// A denial about the network the sandbox removed becomes a request for the
+// network alone: the retry stays in the sandbox with exactly that granted
+// (owner 2026-12-05). A pending prompt authorizes nothing yet, and an answer
+// policy gives without asking covers the network grant too — never unsandboxed
+// host execution.
+func TestSandboxRetryOffersTheNetworkAlone(t *testing.T) {
+	st := NewState(t.TempDir())
+	var payload map[string]any
+	st.SetActionHook(func(_ context.Context, _ string, in any) (string, bool, error) {
+		payload, _ = in.(map[string]any)
+		return "act-network", true, nil
+	})
+	denial := `Get "https://example.com": dial tcp 93.184.216.34:443: connect: operation not permitted`
+	blocked := safety.SandboxDecision{UseSandbox: true, NetworkBlocked: true}
+	authorized, err := requestSandboxRetryApproval(WithToolCompletionCapture(context.Background()), st, nil, sandboxedShellRequest{
+		command: "go mod download", profile: safety.ProfileWorkspaceWrite,
+	}, safety.CommandResult{Stderr: denial, ExitCode: 1}, blocked, nil, denial)
+	// A pending prompt comes back as the action it raised, and authorizes nothing yet.
+	var pending *RequiresActionError
+	if !errors.As(err, &pending) || pending.ActionID != "act-network" || authorized {
+		t.Fatalf("a pending prompt must raise the action and authorize nothing: authorized=%v err=%v", authorized, err)
+	}
+	if payload["scoped_sandbox_retry"] != true || payload["sandbox_permissions"] != string(safety.SandboxPermissionsWithAdditionalPermissions) {
+		t.Fatalf("a network denial did not produce a network-scoped request: %#v", payload)
+	}
+	profile, _ := payload["additional_permissions"].(*safety.RequestPermissionProfile)
+	if profile == nil || profile.FileSystem != nil || !profile.Network.AllowsNetwork() {
+		t.Fatalf("additional_permissions = %#v, want the network and nothing else", payload["additional_permissions"])
+	}
+	if just, _ := payload["justification"].(string); !strings.Contains(just, "network") {
+		t.Fatalf("justification = %q, want it to name the network", just)
+	}
+
+	// Policy answers without asking: the answer covers the network grant only.
+	st.SetActionHook(func(context.Context, string, any) (string, bool, error) { return "", false, nil })
+	authorized, err = requestSandboxRetryApproval(context.Background(), st, nil, sandboxedShellRequest{
+		command: "go mod download", profile: safety.ProfileWorkspaceWrite,
+	}, safety.CommandResult{Stderr: denial, ExitCode: 1}, blocked, nil, denial)
+	if err != nil {
+		t.Fatalf("requestSandboxRetryApproval: %v", err)
+	}
+	if authorized {
+		t.Fatal("an approval for the network must not authorize running outside the sandbox")
+	}
+}
+
 // End to end through the real platform sandbox: a write the sandbox refuses,
 // with policy that already authorizes the command, must complete rather than
 // come back as `sandbox denied command`.
@@ -643,7 +689,9 @@ func TestShellRewriteIsDeterministicAcrossReplay(t *testing.T) {
 }
 
 // Command rewriting always runs now (plan 203): there is no switch, so every
-// shell command reaches the approval prompt in the form that will actually run.
+// shell command that asks reaches the approval prompt in the form that will
+// actually run. The call here escalates from a sandbox, which is a real
+// request; from a session with no sandbox it would add nothing and not ask.
 func TestShellRewriteIsAlwaysOn(t *testing.T) {
 	ws := t.TempDir()
 	st := NewState(ws)
@@ -656,7 +704,7 @@ func TestShellRewriteIsAlwaysOn(t *testing.T) {
 		return "act-1", true, nil
 	})
 
-	rt := &AgentToolRuntime{Cfg: &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess}}
+	rt := &AgentToolRuntime{Cfg: &appcfg.Root{SandboxMode: appcfg.SandboxModeWorkspaceWrite}}
 
 	_, _ = invokeShell(t, st, rt, &ShellInput{Command: "npm install lodash", SandboxPermissions: "require_escalated"})
 	if !strings.Contains(gotCommand, "--no-progress") && !strings.Contains(gotCommand, "--no-color") {

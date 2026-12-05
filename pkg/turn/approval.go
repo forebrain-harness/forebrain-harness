@@ -675,6 +675,13 @@ func actionPayload(act *state.Action) (map[string]any, error) {
 // same identity the wait row carries, read from the action itself so a surface
 // can name the requester after the wait has been released by an in-place
 // answer. The conversation the action belongs to is its SessionID column.
+//
+// The run's hook stamps a subagent's call with both its id and its kind
+// (pkg/run/runner.go). The kind alone is not the stamp: it is also the name of
+// an argument the primary agent passes when it dispatches a typed subagent
+// (subagent_run, subagent_send), and reading that as the requester had the
+// card say a subagent asked for a call the primary made. The id is what says
+// a subagent raised it; without it nobody did.
 func ActionSubagent(act *state.Action) (agentID, subagentType string) {
 	if act == nil {
 		return "", ""
@@ -686,7 +693,11 @@ func ActionSubagent(act *state.Action) (agentID, subagentType string) {
 	if json.Unmarshal([]byte(act.PayloadJSON), &payload) != nil {
 		return "", ""
 	}
-	return strings.TrimSpace(payload.AgentID), strings.TrimSpace(payload.SubagentType)
+	agentID = strings.TrimSpace(payload.AgentID)
+	if agentID == "" {
+		return "", ""
+	}
+	return agentID, strings.TrimSpace(payload.SubagentType)
 }
 
 func persistentCommandRule(update safety.PermissionUpdate) bool {
@@ -1936,11 +1947,10 @@ type PendingApprovalGate struct {
 	// with no configured model to ask has no choice to offer.
 	ReviewModels func(sessionID string) []PlanReviewModelOption
 	// ProjectRoot resolves the root of the project the session works in. The
-	// gate uses it twice: it locates the project's plans/ directory (the plans
-	// this conversation owns live there), and it decides whether the plan can be
-	// handed to another model (the executor needs a git repository for its
-	// worktree). Nil, or returning an empty string, leaves HandOffAvailable
-	// false and falls back to the state-area plans/ directory.
+	// gate uses it to locate the project's plans/ directory (the plans this
+	// conversation owns live there). Nil, or returning an empty string, falls
+	// back to the state-area plans/ directory. Whether a hand-off runs in a
+	// worktree or in place is settled when the approved exit replays, not here.
 	ProjectRoot func(ctx context.Context, sessionID string) string
 }
 
@@ -2083,11 +2093,10 @@ func (g *PendingApprovalGate) PendingForRun(ctx context.Context, sessionID, runI
 				}
 			}
 		}
-		// The hand-off row needs a git repository (the executor's worktree)
-		// and a model to hand to. The models are checked first — a session
-		// with none skips the git subprocess entirely.
-		req.HandOffAvailable = hasNonCurrentModel(req.PlanReviewModels) &&
-			g.ProjectRoot != nil && tool.MainWorktreeRoot(ctx, g.ProjectRoot(ctx, sessionID)) != ""
+		// A hand-off needs somewhere to hand to: a model that is not the
+		// conversation's own. Where the project lives no longer decides it
+		// (plan 439) — a project outside any repository hands off in place.
+		req.HandOffAvailable = hasNonCurrentModel(req.PlanReviewModels)
 	}
 	return &req, nil
 }

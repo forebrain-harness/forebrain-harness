@@ -1218,7 +1218,7 @@ real_start() { # real_start <fixture> [--plan] [--type X] [--no-git]
   # entry used to carry as params.
   local seed_key
   seed_key="$(set -a; . "$CREDS"; set +a; printf '%s' "${FOREBRAIN_E2E_ZHIPU_KEY:-}")"
-  printf '%s' "$seed_key" | "$REPO/.claude/skills/run-forebrain/model_seed.sh" \
+  printf '%s' "$seed_key" | "$REPO/.forebrain/skills/run-forebrain/model_seed.sh" \
     "$BIN" "$HOME_DIR" "$REAL_PROVIDER" "$REAL_MODEL" "$REAL_BASE_URL" \
     harness-seeded-model "" "{\"reasoning\":{\"effort\":\"$REAL_REASONING_EFFORT\"}}"
   unset seed_key

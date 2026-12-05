@@ -4564,9 +4564,7 @@ func (s *Server) handleActionsApprove(w http.ResponseWriter, r *http.Request) {
 		Choice: decision, Exec: body.ExecPolicyAmendment,
 		Permissions: body.RequestPermissionsResponse, Update: body.Update, Reason: body.Reason, ClearContext: body.ClearContext, PlanOnly: body.PlanOnly,
 	}
-	// A hand-off is validated against the gate before it resolves anything:
-	// the row must still be offered (a git-backed project and a model that is
-	// not the conversation's own), exactly as the terminal's picker offers it.
+	// A hand-off is validated against the gate before it resolves anything: the row must still be offered (a model that is not the conversation's own), exactly as the terminal's picker offers it.
 	if body.HandOffModel != nil {
 		act, err := s.Actions.Get(r.Context(), id)
 		if err != nil {
@@ -4579,7 +4577,7 @@ func (s *Server) handleActionsApprove(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req == nil || !req.HandOffAvailable {
-			http.Error(w, "hand off needs a git repository and another configured model", http.StatusBadRequest)
+			http.Error(w, "hand off needs another configured model", http.StatusBadRequest)
 			return
 		}
 		allowed := false
@@ -9806,6 +9804,31 @@ func settingsRangeRefused(field *settingsResolvedField) error {
 	return settingsRefused(field.path, field.rule, "取值不在允许范围内")
 }
 
+// settingsItem is one patched value: the field it belongs to and the raw JSON
+// the page sent for it.
+type settingsItem struct {
+	field *settingsResolvedField
+	raw   json.RawMessage
+}
+
+// settingsItemLoads applies one patched item to a copy of the stored
+// configuration and runs the loader's checks on the result: how a refusal is
+// attributed when a patch wrote several items together.
+func settingsItemLoads(base config.Root, item settingsItem) bool {
+	one, err := cloneSettingsRoot(base)
+	if err != nil {
+		return false
+	}
+	one.LLMModels = base.LLMModels
+	if item.field.settingsAssign(&one, item.raw) != nil {
+		return false
+	}
+	if normalizeMemoryModelPath(&one, item.field.path) != nil || normalizeSystemModelPath(&one, item.field.path) != nil {
+		return false
+	}
+	return settingsCandidateLoads(one) == nil
+}
+
 // ===== Settings page: GET/PATCH /api/settings (plan 191 §3.1) =====
 // handleSettings serves the settings page's reads and group saves.
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
@@ -9917,7 +9940,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	// memory choices) resolves against the table this install actually has.
 	candidate.LLMModels = base.LLMModels
 
-	applied := make([]*settingsResolvedField, 0, len(req.Values)+len(req.Secrets))
+	items := make([]settingsItem, 0, len(req.Values)+len(req.Secrets))
 	for _, path := range settingsOrder {
 		field := settingsByPath[path]
 		raw, ok := req.Values[path]
@@ -9956,19 +9979,32 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 			writeSettingsJSON(w, http.StatusBadRequest, settingsPatchError{Path: path, Message: err.Error()})
 			return
 		}
-		// The item just written is the one a value-domain refusal names: the
-		// loader's own checks are what judge it, and its Chinese range
-		// description is what the page shows (plan 191 §0.1, §0.20).
-		if err := settingsCandidateLoads(candidate); err != nil {
-			refusal := settingsRangeRefused(field).(*settingsPatchRefusal)
-			writeSettingsJSON(w, http.StatusBadRequest, refusal.body)
-			return
-		}
-		applied = append(applied, field)
+		items = append(items, settingsItem{field: field, raw: raw})
 	}
-	if len(applied) == 0 {
+	if len(items) == 0 {
 		writeSettingsJSON(w, http.StatusOK, wrote)
 		return
+	}
+	// The loader's own checks judge the candidate every item was applied to,
+	// not each item on its own: a patch is one write, and two items that are
+	// only valid together — a cleared row's model and its level — must not be
+	// refused halfway on a state that is never stored. A refusal names the
+	// item that fails on its own, else the last one written: its Chinese
+	// range description is what the page shows (plan 191 §0.1, §0.20).
+	if err := settingsCandidateLoads(candidate); err != nil {
+		refused := items[len(items)-1].field
+		for _, item := range items {
+			if !settingsItemLoads(base, item) {
+				refused = item.field
+				break
+			}
+		}
+		writeSettingsJSON(w, http.StatusBadRequest, settingsRangeRefused(refused).(*settingsPatchRefusal).body)
+		return
+	}
+	applied := make([]*settingsResolvedField, len(items))
+	for i, item := range items {
+		applied[i] = item.field
 	}
 
 	sections := settingsSectionsOf(applied)

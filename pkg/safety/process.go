@@ -537,10 +537,12 @@ var sandboxDeniedKeywords = []string{
 // classify a command as denied together with the sandbox's own fact that it
 // blocked the network (SandboxDecision.NetworkBlocked).
 //
-// The wording matters: a kernel denial here is EPERM ("Operation not
-// permitted"), but curl, git and the Go toolchain each rewrite it into their
-// own sentence, so the errno keyword never appears. These are the sentences
-// those tools actually print (measured against a real seatbelt sandbox).
+// The wording matters: curl, git and the Go toolchain each rewrite a kernel
+// denial into their own sentence, so the errno keyword never appears in theirs
+// — but Go's net package keeps it, naming the socket call it was making
+// ("dial tcp …: connect: operation not permitted", "listen tcp …: bind:
+// operation not permitted"). Those are the sentences these tools actually
+// print (measured against a real seatbelt sandbox).
 var networkDeniedKeywords = []string{
 	"could not resolve host",
 	"no such host",
@@ -551,6 +553,8 @@ var networkDeniedKeywords = []string{
 	"couldn't connect to server",
 	"network is unreachable",
 	"no route to host",
+	"connect: operation not permitted",
+	"bind: operation not permitted",
 }
 
 // networkDeniedVetoes are the connect failures that mean the opposite: the
@@ -663,6 +667,15 @@ func SandboxDenialDetail(decision SandboxDecision, result CommandResult) string 
 		return networkDenialDetail(result)
 	}
 	return ""
+}
+
+// IsNetworkDenial reports whether the sandbox's denial of result was about the
+// network: the sandbox removed the network and the output says the command
+// could not reach a host or open a socket. It is what lets a retry ask for the
+// network alone; a denial with the sandbox's fact missing is a host that is
+// offline, and a write the sandbox refused is not the network's.
+func IsNetworkDenial(decision SandboxDecision, result CommandResult) bool {
+	return decision.NetworkBlocked && networkDenialDetail(result) != ""
 }
 
 // networkDenialDetail is the output line that says the command could not reach

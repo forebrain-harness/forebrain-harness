@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 
@@ -71,30 +71,36 @@ function event(session: string, runId: string, eventId: string, type: string, pa
     VALUES('${session}', '${runId}', '${eventId}', '${type}', '${sqlJson(payload)}', ${atMs});`
 }
 
-/** The project key the gateway resolves its plan directory by: the launch
- * project root — symlinks evaluated, exactly as memory.ProjectRoot resolves
- * it — with its separators turned into dashes (memory.ProjectKey). */
-function projectKey(): string {
-  const root = process.env.E2E_PROJECT_PARENT
-  if (!root) throw new Error('E2E_PROJECT_PARENT must point at the gateway launch project')
-  return realpathSync(root).replace(/[/\\:]/g, '-')
-}
-
-/** Write the plan the parked approval is asking about, under the state root,
- * the project key and the session directory the gateway itself resolves —
- * plans live per conversation (plans/<projectKey>/<session>/), so the seed
- * must land in the parked session's own directory. */
-function seedPlan(session: string, markdown: string): void {
+/** The gateway's active state root in this harness: `forebrain.yaml` names no
+ *  primary-agent workspace, so config.ActiveStateRoot falls back to
+ *  <home>/workspace — the directory the session mode files live under. */
+function stateRoot(): string {
   const home = process.env.E2E_HOME
   if (!home) throw new Error('E2E_HOME must point at the gateway FOREBRAIN_HOME')
-  const path = `${home}/workspace/plans/${projectKey()}/${session}/plan.md`
-  mkdirSync(path.slice(0, path.lastIndexOf('/')), { recursive: true })
-  writeFileSync(path, markdown)
+  return join(home, 'workspace')
 }
 
-/** A session parked on a pending exit-plan approval, with the plan in place.
- * Returns the ids the page will read. */
-function parkExitPlan(session: string, suffix: string): { runId: string; actionId: string } {
+/** Write the plan the parked approval is asking about the way the model's own
+ *  plan write leaves it (2d631c54): the file inside the session's project
+ *  plans/ directory, and the session's mode file naming it under plan_files.
+ *  The gateway resolves a conversation's plan by that ownership —
+ *  state.PlanSetForSession — never by the newest file in a shared directory,
+ *  so a plan written anywhere else reads as no plan at all. */
+function seedPlan(root: string, session: string, markdown: string): void {
+  const path = join(realpathSync(root), 'plans', 'plan.md')
+  mkdirSync(path.slice(0, path.lastIndexOf('/')), { recursive: true })
+  writeFileSync(path, markdown)
+  const modeFile = join(stateRoot(), 'state', 'modes', `${session}.json`)
+  let mode: Record<string, unknown> = {}
+  if (existsSync(modeFile)) mode = JSON.parse(readFileSync(modeFile, 'utf8')) as Record<string, unknown>
+  mode.plan_files = [...new Set([...((mode.plan_files as string[] | undefined) ?? []), path])]
+  mkdirSync(modeFile.slice(0, modeFile.lastIndexOf('/')), { recursive: true })
+  writeFileSync(modeFile, `${JSON.stringify(mode, null, 2)}\n`)
+}
+
+/** A session parked on a pending exit-plan approval, with the plan in place
+ *  in the project root it belongs to. Returns the ids the page will read. */
+function parkExitPlan(root: string, session: string, suffix: string): { runId: string; actionId: string } {
   const now = Math.floor(Date.now() / 1000)
   const runId = `run-e2e-exitplan-${suffix}`
   const actionId = `act-e2e-exitplan-${suffix}`
@@ -106,7 +112,7 @@ function parkExitPlan(session: string, suffix: string): { runId: string; actionI
     INSERT INTO fb_run_waits(run_id, action_id, tool_name, tool_input_json, created_at, updated_at)
       VALUES('${runId}', '${actionId}', 'exit_plan_mode', '{}', ${now - 60}, ${now - 60});
   `)
-  seedPlan(session, '# 计划：退出计划模式的网页审批\n\n1. 先读 README。\n2. 再对照计划逐条检查。\n')
+  seedPlan(root, session, '# 计划：退出计划模式的网页审批\n\n1. 先读 README。\n2. 再对照计划逐条检查。\n')
   return { runId, actionId }
 }
 
@@ -116,7 +122,7 @@ test('a parked exit-plan approval takes the input\'s place, with no card in the 
   await signIn(page)
 
   const session = await seedSessionInRoot(page, process.env.E2E_PROJECT_PARENT!, 'e2e-exit-plan')
-  parkExitPlan(session, 'idle')
+  parkExitPlan(process.env.E2E_PROJECT_PARENT!, session, 'idle')
   // The seeded plan must be the one the gateway itself resolves — the same
   // scope the approval-request read uses — or the card would have no plan to
   // show and a review nothing to review.
@@ -158,7 +164,7 @@ test('a review in flight is an event away: the card says so and the reviewer has
   await signIn(page)
 
   const session = await seedSessionInRoot(page, process.env.E2E_PROJECT_PARENT!, 'e2e-exit-plan')
-  const { runId, actionId } = parkExitPlan(session, 'running')
+  const { runId, actionId } = parkExitPlan(process.env.E2E_PROJECT_PARENT!, session, 'running')
   const now = Math.floor(Date.now() / 1000)
   const reviewId = 'plan-review:e2e-running'
   sqlite(`
@@ -208,7 +214,7 @@ test('asking for a review hands it to the planner: the card closes silently', as
   await signIn(page)
 
   const session = await seedSessionInRoot(page, process.env.E2E_PROJECT_PARENT!, 'e2e-exit-plan')
-  parkExitPlan(session, 'live')
+  parkExitPlan(process.env.E2E_PROJECT_PARENT!, session, 'live')
 
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
   const card = page.locator('[data-testid="exit-plan-approval"]')
@@ -256,13 +262,13 @@ test('handing the plan to another model approves with the row on the wire and th
   await page.addInitScript(() => localStorage.setItem('forebrain-locale', 'zh'))
   await signIn(page)
 
-  // The hand-off needs somewhere to run the executor (a git repository, plan
-  // 283) and the config holds other models: this project is a repository of
-  // its own, so the gate offers the row for real.
+  // The config holds other models, so the gate offers the row (plan 439: a
+  // repository is no longer required; here it only means the project is a
+  // repository).
   const repo = mkdtempSync(join(process.env.E2E_PROJECT_PARENT!, 'e2e-exit-plan-git-'))
   execFileSync('git', ['init', '-q', repo])
   const session = await seedSessionInRoot(page, repo, 'e2e-exit-plan')
-  parkExitPlan(session, 'handoff')
+  parkExitPlan(repo, session, 'handoff')
 
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
   const dock = page.locator('[data-testid="exit-plan-approval"]')
@@ -271,11 +277,12 @@ test('handing the plan to another model approves with the row on the wire and th
   await expect(handOff).toBeVisible()
   await expect(handOff).toHaveText('交给其他模型执行')
 
-  // The picker is the review list wearing its second caption: the grey line
-  // says where the implementation runs, and every row names its endpoint.
+  // The picker is the review list wearing its second caption; it carries no
+  // explanatory line, the same as the terminal (owner 2026-12-04), and every
+  // row names its endpoint.
   await handOff.click()
   await expect(page.locator('.xp-pick .cap')).toHaveText('交给哪个模型执行？')
-  await expect(page.locator('.xp-pick .hint')).toHaveText('在新的 worktree 里实施，不动当前分支')
+  await expect(page.locator('.xp-pick .hint')).toHaveCount(0)
   const rows = page.locator('[data-testid="exit-plan-hand-off-model"]')
   await expect(rows.nth(1)).toContainText('http')
 
@@ -283,17 +290,20 @@ test('handing the plan to another model approves with the row on the wire and th
   // The level screen, then the decision: the hand-off carries the level the
   // user picked, and the question names the executor it is about (plan 310).
   const effort = page.locator('[data-testid="exit-plan-effort-option"]')
-  // This row configures no level of its own, so the bare 「默认」 row leads the
-  // catalog's low/high/max: four levels to choose from, in the chip's order.
-  await expect(effort).toHaveCount(4)
-  await expect(effort.first().locator('.elabel')).toHaveText('默认')
+  // This row configures no level of its own, so the screen offers the
+  // catalog's low/high/max in the chip's order and no 「默认」 row (owner
+  // 2026-12-03): three levels, and it opens on 高 — the one nearest medium.
+  await expect(effort).toHaveCount(3)
+  await expect(effort.first().locator('.elabel')).toHaveText('低')
+  await expect(effort.nth(1).locator('.elabel')).toHaveText('高')
+  await expect(effort.nth(1)).toHaveClass(/is-on/)
   await expect(page.locator('[data-testid="exit-plan-effort-question"]')).toContainText('用哪档思考强度？')
   const approve = page.waitForRequest((req) => req.url().includes('/approve') && req.method() === 'POST')
-  await effort.nth(2).click()
+  await effort.nth(1).click()
   const body = await (await approve).postDataJSON()
   // The engine hands off by configured row id — two rows of one provider/model
   // are two executors — never without one, and names the level with it: the
-  // third row is 高, which the engine knows as 'high'.
+  // second row is 高, which the engine knows as 'high'.
   expect(body?.hand_off_model).toMatchObject({
     id: expect.any(String), provider: expect.any(String), model: expect.any(String),
     effort: 'high',
@@ -324,7 +334,7 @@ test('Esc on the level screen goes back to the models and sends nothing', async 
   const session = await seedSessionInRoot(page, process.env.E2E_PROJECT_PARENT!, 'e2e-exit-plan')
   // Its own suffix: the parked rows are keyed by it in the shared state
   // database, and 'live' is the review test's above.
-  parkExitPlan(session, 'escape')
+  parkExitPlan(process.env.E2E_PROJECT_PARENT!, session, 'escape')
 
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
   const dock = page.locator('[data-testid="exit-plan-approval"]')
@@ -372,12 +382,16 @@ test('a review handed back is asked again in its own conversation: the continuat
   await signIn(page)
 
   const session = await seedSessionInRoot(page, process.env.E2E_PROJECT_PARENT!, 'e2e-exit-plan')
-  seedPlan(session, '# 计划：交接后的复审\n\n1. 先读 README。\n2. 再对照计划逐条检查。\n')
 
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
   // Plan mode is the person's own switch; the gate only exists while it is on.
   await page.click('[data-testid="mode-chip"]')
   await page.click('[data-testid="mode-option-plan"]')
+  await expect(page.locator('[data-testid="mode-chip"]')).toContainText('计划')
+  // Entering plan mode starts a fresh episode and forgets earlier ownership,
+  // so the planner's plan is seeded once the switch has landed — the way its
+  // own write inside plan mode leaves it.
+  seedPlan(process.env.E2E_PROJECT_PARENT!, session, '# 计划：交接后的复审\n\n1. 先读 README。\n2. 再对照计划逐条检查。\n')
   await page.fill('textarea', `[[e2e:tool-call]]${JSON.stringify({ name: 'exit_plan_mode', arguments: {} })}\n\n计划写好了，退出计划模式。`)
   await page.press('textarea', 'Enter')
   const dock = page.locator('[data-testid="exit-plan-approval"]')
@@ -391,7 +405,8 @@ test('a review handed back is asked again in its own conversation: the continuat
   await expect(reviewer).toBeVisible()
   await reviewer.click()
   // A row that offers levels asks which one before anything is sent (plan
-  // 310): the second row is 低, so the reviewer runs at 'low'.
+  // 310). The screen has no 「默认」 row (owner 2026-12-03): its rows are the
+  // catalog's 低/高/极致, so the second row is 高 and the reviewer runs at 'high'.
   await page.locator('[data-testid="exit-plan-effort-option"]').nth(1).click()
   // The review runs as its own subagent and finishes into the planner; the
   // dock leaves until the planner asks again.
@@ -466,7 +481,7 @@ test('approving with the context cleared says so on the wire and brings the inpu
   await signIn(page)
 
   const session = await seedSessionInRoot(page, process.env.E2E_PROJECT_PARENT!, 'e2e-exit-plan')
-  parkExitPlan(session, 'approve')
+  parkExitPlan(process.env.E2E_PROJECT_PARENT!, session, 'approve')
 
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
   await expect(page.locator('[data-testid="exit-plan-approval"]')).toBeVisible()

@@ -245,7 +245,7 @@ fi
 #     every run uses (owner ruling 2026-10-22) sorts first. Keys reach the
 #     seed on stdin, never a command line.
 export FOREBRAIN_GATEWAY_TOKEN="$TOKEN"
-SEED="$REPO/.claude/skills/run-forebrain/model_seed.sh"
+SEED="$REPO/.forebrain/skills/run-forebrain/model_seed.sh"
 NOW_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 if [ "$REAL_LLM" = "1" ]; then
   printf '%s' "$FOREBRAIN_E2E_ZHIPU_KEY" | "$SEED" "$BIN" "$HOME_DIR" zhipuai glm-5.3-flash "http://127.0.0.1:$PROXY_PORT" e2e-primary "$NOW_MS"

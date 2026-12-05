@@ -65,7 +65,7 @@ agents:
       enable_subagent: false
 YAML
 
-  printf '%s' "sk-local-fake" | "$REPO/.claude/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" deepseek deepseek-v4-flash "http://127.0.0.1:$PORT"
+  printf '%s' "sk-local-fake" | "$REPO/.forebrain/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" deepseek deepseek-v4-flash "http://127.0.0.1:$PORT"
 
   python3 "$REPO/scripts/acceptance/fake_provider.py" "$mode" "$PORT" "$text" "$delay" \
     > "$WORK/provider.log" 2>&1 &

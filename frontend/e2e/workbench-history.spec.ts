@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 
@@ -41,16 +41,9 @@ function sqlJson(value: unknown): string {
 
 const projectRoot = join(process.env.E2E_PROJECT_PARENT ?? '', 'e2e-bench-history')
 
-/** The project key the gateway resolves its plan directory by: the session's
- *  project root — symlinks evaluated, exactly as memory.ProjectRoot resolves it
- *  — with its separators turned into dashes (memory.ProjectKey). */
-function projectKey(): string {
-  return realpathSync(projectRoot).replace(/[/\\:]/g, '-')
-}
-
 /** A scratch project directory of its own, wiped before and after: the plan
- *  files are written into the home, but the conversation still has to belong
- *  to a project the gateway will open. */
+ *  files are written into its plans/ directory, where the gateway lists a
+ *  project's plans from (2d631c54), and the conversation belongs to it. */
 function seedFixture(): void {
   rmSync(projectRoot, { recursive: true, force: true })
   mkdirSync(projectRoot, { recursive: true })
@@ -60,15 +53,13 @@ test.afterEach(() => {
   rmSync(projectRoot, { recursive: true, force: true })
 })
 
-/** One plan file in the conversation's own plan directory, at a stated moment.
+/** One plan file in the project's own plan directory, at a stated moment.
  *  A conversation that replans writes a new file each time, so two files are
  *  two versions of the same conversation's plan. */
-function seedPlanFile(session: string, name: string, markdown: string, writtenAtMs: number): void {
-  const home = process.env.E2E_HOME
-  if (!home) throw new Error('E2E_HOME must point at the gateway FOREBRAIN_HOME')
-  const dir = `${home}/workspace/plans/${projectKey()}/${session}`
+function seedPlanFile(name: string, markdown: string, writtenAtMs: number): void {
+  const dir = join(projectRoot, 'plans')
   mkdirSync(dir, { recursive: true })
-  const path = `${dir}/${name}`
+  const path = join(dir, name)
   writeFileSync(path, markdown)
   const at = new Date(writtenAtMs)
   utimesSync(path, at, at)
@@ -127,8 +118,8 @@ test('the workbench keeps the questions it was asked and the plans it wrote', as
   seedFixture()
   const session = await seedSessionInRoot(page, projectRoot, 'e2e-bench-history')
   const nowMs = Date.now()
-  seedPlanFile(session, 'older-plan.md', OLDER_PLAN, nowMs - 60 * 60 * 1000)
-  seedPlanFile(session, 'newer-plan.md', NEWER_PLAN, nowMs - 60 * 1000)
+  seedPlanFile('older-plan.md', OLDER_PLAN, nowMs - 60 * 60 * 1000)
+  seedPlanFile('newer-plan.md', NEWER_PLAN, nowMs - 60 * 1000)
   seedAnsweredAsk(session, 'act-e2e-ask-old', '这次只改网页吗？', Math.floor(nowMs / 1000) - 600)
   seedAnsweredAsk(session, 'act-e2e-ask-new', '这次改到哪一层？', Math.floor(nowMs / 1000) - 60)
 

@@ -57,9 +57,7 @@ func approvalGateOn(home string, cfg *config.Root, runner *run.Runner, runs *sta
 		}
 		return turn.PlanReviewModelOptions(cfg, agentName, sel.ModelID, sel.Provider, sel.Model)
 	}
-	// The hand-off row needs the project's root: the executor's worktree is
-	// created from its repository, so a conversation outside any project or
-	// repository cannot take one.
+	// The project root the plan directory resolves from. A hand-off no longer depends on it (plan 439): where the executor works is settled when the approved exit replays.
 	gate.ProjectRoot = func(ctx context.Context, sessionID string) string {
 		if projects == nil {
 			return ""

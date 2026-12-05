@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
@@ -15,11 +15,12 @@ import { seedSessionInRoot, shot, signIn } from './support'
  * only appears when a reviewer is configured.
  *
  * The turn is a real one: the conversation is put in plan mode through the
- * page's own mode switch, the plan file the model would have written is in
- * place (the words a model writes cannot be scripted, but the file it writes
- * lives at one path), and the model's `exit_plan_mode` call is scripted
- * through the fake provider's marker — so the approval is raised by the engine
- * and answered through the same endpoint every surface answers it with.
+ * page's own mode switch, the plan file the model would have written is put
+ * in place once the switch has landed (the words a model writes cannot be
+ * scripted, but the file it writes lives at one path), and the model's
+ * `exit_plan_mode` call is scripted through the fake provider's marker — so
+ * the approval is raised by the engine and answered through the same endpoint
+ * every surface answers it with.
  */
 
 /** The gateway's scratch home (web_e2e.sh exports it). */
@@ -29,22 +30,29 @@ function gatewayHome(): string {
   return home
 }
 
-/** The project key the gateway resolves plan paths by: the project root with
- *  its symlinks evaluated and separators turned into dashes, exactly as
- *  state.ProjectKeyForRoot does it. */
-function projectKeyOf(root: string): string {
-  return realpathSync(root).replace(/[/\\:]/g, '-')
-}
-
 const PLAN_TEXT = '# 计划：把季度材料整理成一份交付\n\n1. 收集三条渠道的原始数据。\n2. 汇总成一份报告，附一张分布图。\n'
 
-/** The plan the model "wrote", under the state root, the project key and the
- *  session directory the gateway itself resolves — plans live per
- *  conversation (plans/<projectKey>/<session>/). */
+/** The gateway's active state root in this harness: `forebrain.yaml` names no
+ *  primary-agent workspace, so config.ActiveStateRoot falls back to
+ *  <home>/workspace — the directory the session mode files live under. */
+function stateRoot(): string {
+  return join(gatewayHome(), 'workspace')
+}
+
+/** The plan the model "wrote", the way its own write leaves it (2d631c54): the
+ *  file in the project's plans/ directory, and the session's mode file naming
+ *  it under plan_files. The gateway resolves a conversation's plan by that
+ *  ownership (state.PlanSetForSession), never by the newest file around. */
 function seedPlan(root: string, session: string): void {
-  const dir = join(gatewayHome(), 'workspace', 'plans', projectKeyOf(root), session)
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'plan.md'), PLAN_TEXT)
+  const path = join(realpathSync(root), 'plans', 'plan.md')
+  mkdirSync(path.slice(0, path.lastIndexOf('/')), { recursive: true })
+  writeFileSync(path, PLAN_TEXT)
+  const modeFile = join(stateRoot(), 'state', 'modes', `${session}.json`)
+  let mode: Record<string, unknown> = {}
+  if (existsSync(modeFile)) mode = JSON.parse(readFileSync(modeFile, 'utf8')) as Record<string, unknown>
+  mode.plan_files = [...new Set([...((mode.plan_files as string[] | undefined) ?? []), path])]
+  mkdirSync(modeFile.slice(0, modeFile.lastIndexOf('/')), { recursive: true })
+  writeFileSync(modeFile, `${JSON.stringify(mode, null, 2)}\n`)
 }
 
 /** The message whose scripted call leaves plan mode, which is the gate. */
@@ -68,18 +76,20 @@ async function parkedOfficePlan(page: Page): Promise<string> {
   expect(info.ok(), await info.text()).toBeTruthy()
   expect(((await info.json()) as { project_type?: string }).project_type).toBe('office')
 
-  seedPlan(root, session)
-  // The plan the gateway resolves is the one this spec wrote: the dock's body
-  // and the deliverable both come from that file.
-  const plan = await page.request.get(`/api/chat/sessions/${encodeURIComponent(session)}/plan-md`)
-  expect(String(((await plan.json()) as { markdown?: string }).markdown ?? '')).toContain('汇总成一份报告')
-
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
   // Plan mode is the person's own switch, and the office gate only exists
   // while it is on: exit_plan_mode in agent mode is a hallucination.
   await page.click('[data-testid="mode-chip"]')
   await page.click('[data-testid="mode-option-plan"]')
   await expect(page.locator('[data-testid="mode-chip"]')).toContainText('计划')
+  // Entering plan mode starts a fresh episode and forgets earlier ownership,
+  // so the plan is seeded once the switch has landed, the way the model's own
+  // write inside plan mode leaves it.
+  seedPlan(root, session)
+  // The plan the gateway resolves is the one this spec wrote: the dock's body
+  // and the deliverable both come from that file.
+  const plan = await page.request.get(`/api/chat/sessions/${encodeURIComponent(session)}/plan-md`)
+  expect(String(((await plan.json()) as { markdown?: string }).markdown ?? '')).toContain('汇总成一份报告')
 
   await page.fill('textarea', EXIT_PLAN_MESSAGE)
   await page.press('textarea', 'Enter')
@@ -109,15 +119,16 @@ test('an office plan is answered in the office\'s four words, never the coding o
   await expect(page.locator('[data-testid="exit-plan-approve-clear"]')).toHaveCount(0)
   await expect(page.locator('[data-testid="exit-plan-approve"]')).toHaveCount(0)
   await expect(page.locator('[data-testid="exit-plan-keep-planning"]')).toHaveCount(0)
-  // plan 283's two rows stay hidden here for the right reasons: the hand-off
-  // needs a git repository (this project is a plain directory), and no review
-  // has run yet, so there is nothing for 再评审 to continue. These are negative
-  // assertions, not a proof of the gate: the positive control is the same
-  // suite's exit-plan-approval.spec.ts, where the hand-off button, the hand-off
-  // model rows and the 再评审 row are asserted visible. Here a plain (non-git)
-  // directory hides the hand-off, and no prior review hides 再评审 — the two
-  // toHaveCount(0) rows pin just those gating conditions.
-  await expect(page.locator('[data-testid="exit-plan-hand-off"]')).toHaveCount(0)
+  // A plain (non-git) directory: since plan 439 the hand-off button shows
+  // here as well — the gate only needs another model — so it is asserted
+  // visible, except under a real model (E2E_REAL_LLM=1), whose install seeds
+  // a single row and leaves nothing to hand to. 再评审 stays hidden because no
+  // review has run yet. The positive control for the hand-off's model rows and
+  // the 再评审 row is the same suite's exit-plan-approval.spec.ts.
+  if (process.env.E2E_REAL_LLM !== '1') {
+    await expect(page.locator('[data-testid="exit-plan-hand-off"]')).toBeVisible()
+    await expect(page.locator('[data-testid="exit-plan-hand-off"]')).toHaveText('交给其他模型执行')
+  }
   await expect(page.locator('[data-testid="exit-plan-review-again"]')).toHaveCount(0)
   // 修改计划 asks for the words the planner will read, and only then sends them.
   await expect(page.locator('[data-testid="exit-plan-feedback"]')).toHaveCount(0)

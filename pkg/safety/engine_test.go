@@ -837,3 +837,30 @@ func TestDefaultsWithNoRules(t *testing.T) {
 		})
 	}
 }
+
+// No approval preset asks about these calls (owner 2026-12-05): capture, the
+// two peer tools and list_usable_models are the product's own capabilities,
+// not a reach beyond the workspace. A rule the operator wrote still governs
+// them — an ask or deny is their word — but no preset adds one.
+func TestApprovalFreeToolsRunUnderEveryPreset(t *testing.T) {
+	for _, policy := range []AskForApproval{ApprovalOnRequest, ApprovalNever, ApprovalUnlessTrusted} {
+		s := NewStore()
+		s.SetApprovalPolicy(ApprovalPolicy{Mode: policy})
+		for _, name := range []string{"capture", "peer_list", "peer_send", "list_usable_models"} {
+			if d := NewEngine().Evaluate(s, name, ""); d.Behavior != BehaviorAllow {
+				t.Errorf("%s under %s: %s (%s), want allow", name, policy, d.Behavior, d.Reason)
+			}
+		}
+	}
+
+	asked := NewStore()
+	asked.AddRule(SourceLocalSettings, BehaviorAsk, PermissionRuleValue{ToolName: "capture"})
+	if d := NewEngine().Evaluate(asked, "capture", ""); d.Behavior != BehaviorAsk || d.Matched == nil {
+		t.Fatalf("an explicit ask rule must still ask: %s (%s)", d.Behavior, d.Reason)
+	}
+	denied := NewStore()
+	denied.AddRule(SourceLocalSettings, BehaviorDeny, PermissionRuleValue{ToolName: "peer_send"})
+	if d := NewEngine().Evaluate(denied, "peer_send", ""); d.Behavior != BehaviorDeny {
+		t.Fatalf("an explicit deny rule must still deny: %s (%s)", d.Behavior, d.Reason)
+	}
+}

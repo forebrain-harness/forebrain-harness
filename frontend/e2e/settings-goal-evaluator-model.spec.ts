@@ -102,18 +102,19 @@ test('the goal-evaluator block is the subagents tab’s last group and opens unc
   expect(order.saBeforeGoal).toBe(true)
   expect(order.peersBetween).toBe(true)
 
-  // Nothing configured: both controls say 跟随主代理, and the level is disabled.
+  // Nothing configured: the model control says 跟随主代理. A level belongs to a
+  // model row, so with no row there is no level control at all (owner
+  // 2026-12-03), and the block says which setting comes first.
   await expect(block.locator('[data-goal-evaluator-model]')).toContainText('跟随主代理')
-  await expect(block.locator('[data-goal-evaluator-effort]')).toBeDisabled()
-  await expect(block.locator('[data-goal-evaluator-effort]')).toHaveValue('')
-  // The block explains what an unconfigured level needs: pick a model first.
-  await expect(block.locator('[data-goal-evaluator-hint]')).toHaveCount(1)
+  await expect(block.locator('[data-goal-evaluator-effort]')).toHaveCount(0)
+  await expect(block.locator('[data-goal-evaluator-hint]')).toHaveText('先指定模型再选思考强度')
   await shot(page, 'settings-goal-evaluator-unconfigured')
 })
 
-test('picks a row, stores its id and the live level, then overrides and clears', async ({ page }) => {
+test('picks a row, stores its id and the level it opens on, then overrides and clears', async ({ page }) => {
   await openBlock(page)
-  // A row whose own default level is 高 high, so 跟随 and an override differ.
+  // A row whose own default level is 高 high, so following the row and an
+  // override differ.
   const id = await seedModel(page, {
     provider: 'deepseek',
     model: 'deepseek-e2e-goal',
@@ -127,32 +128,33 @@ test('picks a row, stores its id and the live level, then overrides and clears',
   const block = page.locator('[data-group="goal-evaluator-model"]')
   await pickRow(page, id)
 
-  // The echo is the model and its provider, and the level follows the row.
+  // The echo is the model and its provider, and the picker opens on the row's
+  // own default level: nothing is left as "whatever the model runs on" (owner
+  // 2026-12-03). The hint names the scope alone; no reset while it is followed.
   await expect(block.locator('[data-goal-evaluator-model]')).toContainText('deepseek-e2e-goal')
   await expect(block.locator('[data-goal-evaluator-model]')).not.toContainText('https://api.deepseek.com')
   await expect(block.locator('[data-goal-evaluator-effort]')).toHaveValue('high')
   await expect(block.locator('[data-goal-evaluator-effort]')).toBeEnabled()
-  await expect(block.locator('[data-goal-evaluator-hint]')).toHaveText('模型页配置的默认强度：高 high')
+  await expect(block.locator('[data-goal-evaluator-hint]')).toHaveText('仅影响目标评估子代理')
   await expect(block.locator('[data-goal-evaluator-reset]')).toHaveCount(0)
 
-  // Saving the row while the level equals its default stores "" — the live
-  // reading — and the page says so.
+  // Saving stores the row's id and the level it opened on, by name, and the
+  // page says so.
   await block.locator('[data-goal-evaluator-save]').click()
   await expect(block.locator('[data-goal-evaluator-saved]')).toHaveText('✓ 已保存，下一轮对话生效')
   let values = await storedSettings(page)
   expect(values['agents.goal_evaluator.model']).toBe(id)
-  expect(values['agents.goal_evaluator.reasoning_effort']).toBe('')
+  expect(values['agents.goal_evaluator.reasoning_effort']).toBe('high')
 
   // Reopened, the block comes back on exactly that.
   await page.reload({ waitUntil: 'networkidle' })
   await dismissMenu(page)
   await expect(block.locator('[data-goal-evaluator-model]')).toContainText('deepseek-e2e-goal')
   await expect(block.locator('[data-goal-evaluator-effort]')).toHaveValue('high')
-  await expect(block.locator('[data-goal-evaluator-hint]')).toHaveText('模型页配置的默认强度：高 high')
 
-  // An override is stored as itself, and the hint and the reset link say so.
+  // An override is stored as itself, and the reset link appears to say the
+  // level no longer follows the row.
   await block.locator('[data-goal-evaluator-effort]').selectOption('low')
-  await expect(block.locator('[data-goal-evaluator-hint]')).toHaveText('已改为 低 low，仅影响目标评估子代理')
   await expect(block.locator('[data-goal-evaluator-reset]')).toHaveText('恢复为模型默认')
   await block.locator('[data-goal-evaluator-save]').click()
   await expect(block.locator('[data-goal-evaluator-saved]')).toHaveText('✓ 已保存，下一轮对话生效')
@@ -161,30 +163,34 @@ test('picks a row, stores its id and the live level, then overrides and clears',
   expect(values['agents.goal_evaluator.reasoning_effort']).toBe('low')
 
   // The same row reopened keeps the override, and 恢复为模型默认 takes it back
-  // to the live level — stored as "" again, not as a snapshot of it.
+  // to the row's own level — stored as that level, not as a blank.
   await page.reload({ waitUntil: 'networkidle' })
   await dismissMenu(page)
   await expect(block.locator('[data-goal-evaluator-effort]')).toHaveValue('low')
-  await expect(block.locator('[data-goal-evaluator-hint]')).toHaveText('已改为 低 low，仅影响目标评估子代理')
   await block.locator('[data-goal-evaluator-reset]').click()
   await expect(block.locator('[data-goal-evaluator-effort]')).toHaveValue('high')
-  await expect(block.locator('[data-goal-evaluator-hint]')).toHaveText('模型页配置的默认强度：高 high')
+  await expect(block.locator('[data-goal-evaluator-reset]')).toHaveCount(0)
   await block.locator('[data-goal-evaluator-save]').click()
   await expect(block.locator('[data-goal-evaluator-saved]')).toHaveText('✓ 已保存，下一轮对话生效')
   values = await storedSettings(page)
-  expect(values['agents.goal_evaluator.reasoning_effort']).toBe('')
+  expect(values['agents.goal_evaluator.reasoning_effort']).toBe('high')
 
-  // The caret turns into a clear x on hover, and the x empties both controls.
+  // The caret turns into a clear x on hover, and the x empties the model —
+  // and with no model there is no level control any more, only the line that
+  // says which setting comes first.
   await block.locator('.gcs__caret-zone').hover()
   await expect(block.locator('[data-goal-evaluator-clear]')).toBeVisible()
   await block.locator('[data-goal-evaluator-clear]').click()
   await expect(block.locator('[data-goal-evaluator-model]')).toContainText('跟随主代理')
-  await expect(block.locator('[data-goal-evaluator-effort]')).toBeDisabled()
-  await expect(block.locator('[data-goal-evaluator-effort]')).toHaveValue('')
-  // The block explains what an unconfigured level needs: pick a model first.
-  await expect(block.locator('[data-goal-evaluator-hint]')).toHaveCount(1)
+  await expect(block.locator('[data-goal-evaluator-effort]')).toHaveCount(0)
+  await expect(block.locator('[data-goal-evaluator-hint]')).toHaveText('先指定模型再选思考强度')
 
+  // The gateway's own answer is what proves the save: the notice alone could
+  // be the previous save's, still on screen.
+  const cleared = page.waitForResponse((res) => res.url().includes('/api/settings') && res.request().method() === 'PATCH')
   await block.locator('[data-goal-evaluator-save]').click()
+  const clearedResponse = await cleared
+  expect(clearedResponse.ok(), await clearedResponse.text()).toBe(true)
   await expect(block.locator('[data-goal-evaluator-saved]')).toHaveText('✓ 已保存，下一轮对话生效')
   values = await storedSettings(page)
   expect(values['agents.goal_evaluator.model']).toBe('')
@@ -195,5 +201,5 @@ test('picks a row, stores its id and the live level, then overrides and clears',
   await page.reload({ waitUntil: 'networkidle' })
   await dismissMenu(page)
   await expect(block.locator('[data-goal-evaluator-model]')).toContainText('跟随主代理')
-  await expect(block.locator('[data-goal-evaluator-effort]')).toBeDisabled()
+  await expect(block.locator('[data-goal-evaluator-effort]')).toHaveCount(0)
 })

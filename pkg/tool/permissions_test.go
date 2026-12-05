@@ -44,18 +44,10 @@ func TestRequestPermissionsRegistration(t *testing.T) {
 	}
 }
 
-// The shell schema offers sandbox-external permissions unconditionally now:
-// there is no switch to turn them off, so a model that needs a path outside the
-// sandbox can always ask for it through the approval prompt.
-func TestShellAdditionalPermissionsAreAlwaysOffered(t *testing.T) {
-	shell, err := NewShellTool(NewState(t.TempDir()), &AgentToolRuntime{Cfg: &appcfg.Root{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	properties, _ := shell.InputSchema()["properties"].(map[string]any)
-	if _, ok := properties["additional_permissions"]; !ok {
-		t.Fatal("additional_permissions missing from the shell schema")
-	}
+// The engine's scoped sandbox retry is replayed with with_additional_permissions
+// and the permission the denial named, once the person approves, so that input
+// still validates.
+func TestShellScopedRetryInputValidates(t *testing.T) {
 	ctx := WithProjectRoot(context.Background(), t.TempDir())
 	in := &ShellInput{
 		Command:               "true",

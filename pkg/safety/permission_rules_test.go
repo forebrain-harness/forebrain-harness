@@ -3031,6 +3031,38 @@ func TestNetworkBlockedIgnoresAmbiguousConnectErrors(t *testing.T) {
 	}
 }
 
+// The network a sandbox removed is one permission, and the denial that says
+// the command needed it is told apart on its own (owner 2026-12-05): that is
+// what lets the retry ask for the network alone instead of for the host. A
+// program reports it the resolver's way, or — Go programs — as a socket call
+// the sandbox refused.
+func TestNetworkDenialIsToldApartFromTheRest(t *testing.T) {
+	blocked := SandboxDecision{UseSandbox: true, NetworkBlocked: true}
+	for _, output := range []string{
+		"curl: (6) Could not resolve host: example.com",
+		`Get "https://example.com": dial tcp 93.184.216.34:443: connect: operation not permitted`,
+		"listen tcp 0.0.0.0:8080: bind: operation not permitted",
+	} {
+		if !IsNetworkDenial(blocked, CommandResult{ExitCode: 1, Stderr: output}) {
+			t.Fatalf("network denial not recognised: %q", output)
+		}
+	}
+	for _, output := range []string{
+		"curl: (7) Failed to connect to 127.0.0.1 port 6060: Connection refused",
+		"open /repo/.git/index.lock: operation not permitted",
+		"--- FAIL: TestOAuth (0.00s)",
+	} {
+		if IsNetworkDenial(blocked, CommandResult{ExitCode: 1, Stderr: output}) {
+			t.Fatalf("a failure that is not the network's was taken for one: %q", output)
+		}
+	}
+	// Without the sandbox's own fact the same output is a host that is offline.
+	offline := CommandResult{ExitCode: 6, AggregatedOutput: "curl: (6) Could not resolve host: example.com\n"}
+	if IsNetworkDenial(SandboxDecision{UseSandbox: true}, offline) {
+		t.Fatal("a host-side network failure was taken for a sandbox denial")
+	}
+}
+
 // Approving a permission request is a question of how long the grant lasts, not
 // of who reviews it (plan 203): three answers and no reviewer.
 func TestRequestPermissionsOffersThreeDecisions(t *testing.T) {

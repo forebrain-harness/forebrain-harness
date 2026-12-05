@@ -172,7 +172,9 @@ const MEMORY_FILE = `# Community memory\n\n## User preferences\n\n- 用中文回
 
 const ROUND_TRIP: Array<{ name: string; content: () => string }> = [
   { name: 'FOREBRAIN.md', content: () => readFileSync(join(repoRoot, 'FOREBRAIN.md'), 'utf8') },
-  { name: 'SKILL.md', content: () => readFileSync(join(repoRoot, '.forebrain/skills/plan-gated-bugfix/SKILL.md'), 'utf8') },
+  // A skill from the live tree: plan-gated-bugfix was archived under
+  // .forebrain/skills/.versions/ and is no longer at the path this used to read.
+  { name: 'SKILL.md', content: () => readFileSync(join(repoRoot, '.forebrain/skills/tui-row-edge-audit/SKILL.md'), 'utf8') },
   // Notably NOT `memory.md`: this filesystem is case-insensitive, so a
   // `memory.md` seed would collide with the core `MEMORY.md`.
   { name: 'notes/community.md', content: () => MEMORY_FILE },

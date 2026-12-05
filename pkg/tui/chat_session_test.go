@@ -4204,7 +4204,9 @@ func TestApprovalOverlayGenericToolInputReadsAsFieldsNotJSON(t *testing.T) {
 	plain := stripANSI(strings.Join(lines, "\n"))
 
 	for _, want := range []string{
-		"Tool: mcp__demo__search",
+		// The title is the question in the reader's words; the tool's own
+		// name is the engine's label for the call (owner 2026-12-05).
+		"Call search on demo?",
 		"Query: deploy",
 		"Options:",
 		"Limit: 10",
@@ -4218,7 +4220,7 @@ func TestApprovalOverlayGenericToolInputReadsAsFieldsNotJSON(t *testing.T) {
 			t.Fatalf("generic tool overlay missing %q:\n%s", want, plain)
 		}
 	}
-	for _, forbidden := range []string{`{"`, `"query"`, `"options"`} {
+	for _, forbidden := range []string{`{"`, `"query"`, `"options"`, "Tool: ", "mcp__demo__search"} {
 		if strings.Contains(plain, forbidden) {
 			t.Fatalf("generic tool overlay exposed raw JSON (%s):\n%s", forbidden, plain)
 		}
@@ -4245,7 +4247,7 @@ func TestApprovalOverlayShowsWhyAProtectedWriteWasStopped(t *testing.T) {
 	plain := stripANSI(strings.Join(lines, "\n"))
 
 	for _, want := range []string{
-		"Tool: write_file",
+		"Create this file?",
 		"Path: /home/u/.forebrain/skills/release/SKILL.md",
 		"Reason: Writing",
 		"loads its instructions from",
@@ -4266,6 +4268,28 @@ func TestApprovalOverlayOrdinaryWriteHasNoReasonLine(t *testing.T) {
 	lines, _ := overlay.buildApprovalContent(100)
 	if plain := stripANSI(strings.Join(lines, "\n")); strings.Contains(plain, "Reason:") {
 		t.Fatalf("ordinary write overlay grew a reason row:\n%s", plain)
+	}
+}
+
+// A permission request may carry the network alone. Its profile then has no
+// file-system part, and the overlay used to read that part unconditionally —
+// a nil dereference that took the terminal down on the request — while never
+// naming the one thing a yes granted.
+func TestApprovalOverlayNetworkOnlyPermissionRequestNamesTheNetwork(t *testing.T) {
+	req := withServiceDecisions(turn.ToolApprovalRequest{
+		ToolName: "request_permissions",
+		RequestedPermissions: &safety.RequestPermissionsResponse{
+			Permissions: safety.RequestPermissionProfile{Network: safety.NewNetworkPermissionProfile(true)},
+			Scope:       safety.GrantScopeTurn,
+		},
+	})
+	overlay := newApprovalOverlay(context.Background(), io.Discard, nil, req, nil)
+	lines, _ := overlay.buildApprovalContent(80)
+	plain := stripANSI(strings.Join(lines, "\n"))
+	for _, want := range []string{"Network: yes", "Yes, grant these permissions for this turn"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("network-only permission overlay missing %q:\n%s", want, plain)
+		}
 	}
 }
 
@@ -5564,7 +5588,7 @@ func TestApprovalOverlay_RerenderDoesNotStartWithBlankLine(t *testing.T) {
 	if strings.HasPrefix(rendered, "\r\n") {
 		t.Fatalf("rerender must not start with leading blank line; output bytes: %q", rendered[:min(len(rendered), 20)])
 	}
-	if !strings.Contains(rendered, "Tool approval") {
+	if !strings.Contains(rendered, "Allow this call?") {
 		t.Fatalf("rerender should contain overlay content; output:\n%q", rendered)
 	}
 }
@@ -5594,7 +5618,7 @@ func TestApprovalOverlay_RerenderAccountsForMultilineWrappedCommandRows(t *testi
 	width, _ = overlay.termSize()
 	lines, _ = overlay.buildApprovalContent(width)
 	rendered := overlaySeparatorLine(width) + "\n" + strings.Join(lines, "\n")
-	if !strings.Contains(rendered, "Tool approval") {
+	if !strings.Contains(rendered, "Run this command?") {
 		t.Fatalf("rerender should contain overlay content; output:\n%q", rendered)
 	}
 }
@@ -5642,12 +5666,16 @@ func TestApprovalOverlay_RunClearsOverlayBeforeReturning(t *testing.T) {
 		t.Fatalf("expected approved decision, got %#v", decision)
 	}
 	rendered := out.String()
-	if !strings.Contains(rendered, "Tool approval") {
+	if !strings.Contains(rendered, "Allow this call?") {
 		t.Fatalf("expected overlay render, output:\n%s", rendered)
 	}
 }
 
-func TestApprovalOverlay_NonBashToolHeaderUsesToolNameAndInput(t *testing.T) {
+// TestApprovalOverlay_UnknownToolAsksInPlainWords pins the overlay of a call
+// with no shape of its own: the title is the question in the reader's words,
+// and the tool's name — the engine's label for the call — appears nowhere in
+// it (owner 2026-12-05).
+func TestApprovalOverlay_UnknownToolAsksInPlainWords(t *testing.T) {
 	req := turn.ToolApprovalRequest{
 		ToolName:           "custom_tool",
 		ToolInputJSON:      `{}`,
@@ -5659,17 +5687,13 @@ func TestApprovalOverlay_NonBashToolHeaderUsesToolNameAndInput(t *testing.T) {
 	lines, _ := overlay.buildApprovalContent(width)
 	rendered := overlaySeparatorLine(width) + "\n" + strings.Join(lines, "\n")
 
-	if strings.Contains(rendered, "Tool approval {}") {
-		t.Fatalf("title should not include raw input JSON; output:\n%s", rendered)
+	if !strings.Contains(rendered, "Allow this call?") {
+		t.Fatalf("title should be the question in plain words; output:\n%s", rendered)
 	}
-	if strings.Contains(rendered, "Bash command: {}") {
-		t.Fatalf("non-bash tool must not render Bash command row; output:\n%s", rendered)
-	}
-	if !strings.Contains(rendered, "Tool: custom_tool") {
-		t.Fatalf("non-bash tool name not rendered; output:\n%s", rendered)
-	}
-	if strings.Contains(rendered, "Input: {}") {
-		t.Fatalf("empty JSON input should be hidden; output:\n%s", rendered)
+	for _, forbidden := range []string{"Tool approval", "Tool: ", "custom_tool", "Input: {}"} {
+		if strings.Contains(rendered, forbidden) {
+			t.Fatalf("overlay must not show %q; output:\n%s", forbidden, rendered)
+		}
 	}
 }
 
@@ -5728,7 +5752,7 @@ func TestApprovalOverlay_ViewportModeSkipsLeadingBlankLine(t *testing.T) {
 	if strings.HasPrefix(rendered, "\r\n") {
 		t.Fatalf("viewport-mode first render must not start with leading \\r\\n; output: %q", rendered[:min(len(rendered), 30)])
 	}
-	if !strings.Contains(rendered, "Tool approval") {
+	if !strings.Contains(rendered, "Run this command?") {
 		t.Fatalf("expected approval header in render; output:\n%s", rendered)
 	}
 }

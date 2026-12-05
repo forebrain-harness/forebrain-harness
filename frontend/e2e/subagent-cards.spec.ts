@@ -138,13 +138,21 @@ test('a fanout card carries its tasks, their clocks, and nothing raw', async ({ 
   // success count that includes it.
   await expect(rows.nth(2)).toContainText('（空任务）')
   await expect(rows.nth(2)).toContainText('skipped: empty prompt')
-  // The running task's latest tool is named once — no separate tally line.
-  await expect(rows.nth(1)).toContainText('最近：read pkg/catalog/dir.go')
+  // The running task's latest tool is named once by its card head — a running
+  // read reads 正在读取, the engine's own wording — and no separate tally line.
+  await expect(rows.nth(1)).toContainText('最近：正在读取')
   const text = await body.innerText()
   expect(text).not.toContain('{"')
   expect(text).not.toContain('status=')
   expect(text).not.toMatch(/^\s*\+?\d*\s*tool uses?\s*$/m)
   await shot(page, 'subagent-cards-fanout')
+
+  // The settled turn sits folded behind one handle (owner 2026-11-28): a
+  // reader opens it to reach the card's rows.
+  const fold = page.locator('[data-testid="activity-fold"]').first()
+  await expect(fold).not.toHaveClass(/is-open/)
+  await page.locator('[data-testid="activity-fold-handle"]').first().click()
+  await expect(fold).toHaveClass(/is-open/)
 
   // The row is the way into that subagent's own view — which opens beside the
   // conversation, in its drawer, never in place of it.

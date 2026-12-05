@@ -18,7 +18,7 @@ bytes moved.
 ## Preconditions
 
 - macOS or Linux with `tmux`, `python3`, `go` (CGO available), `sqlite3`.
-- The repo's driver skill exists: `.claude/skills/run-forebrain/driver.sh` (see its
+- The repo's driver skill exists: `.forebrain/skills/run-forebrain/driver.sh` (see its
   `SKILL.md` for the fake-provider model; this skill only adds a workflow on
   top).
 - A fixture file the tool call will read, and the JSON for that tool call.

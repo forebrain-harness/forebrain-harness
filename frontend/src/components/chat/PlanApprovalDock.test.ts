@@ -209,7 +209,7 @@ describe('PlanApprovalDock', () => {
     await wrapper.get('[data-testid="exit-plan-hand-off"]').trigger('click')
     await nextTick()
     expect(wrapper.get('.xp-pick .cap').text()).toBe('交给哪个模型执行？')
-    expect(wrapper.get('.xp-pick .hint').text()).toBe('在新的 worktree 里实施，不动当前分支')
+    expect(wrapper.find('.xp-pick .hint').exists()).toBe(false)
     const rows = wrapper.findAll('[data-testid="exit-plan-hand-off-model"]')
     expect(rows).toHaveLength(2)
     await rows[1].trigger('click')

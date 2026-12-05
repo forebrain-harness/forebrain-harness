@@ -323,6 +323,13 @@ test('a subagent run hangs on the activity line, and its cut head opens in the d
   await expect(view.locator('.activity-line')).toHaveCount(1)
   await expect(view.locator('.tool-status--node.tool-status--done')).toHaveCount(1)
 
+  // The run has settled, so its process sits folded behind one handle (owner
+  // 2026-11-28): a reader opens the fold before the cards inside it.
+  const fold = view.locator('[data-testid="activity-fold"]').first()
+  await expect(fold).not.toHaveClass(/is-open/)
+  await view.locator('[data-testid="activity-fold-handle"]').first().click()
+  await expect(fold).toHaveClass(/is-open/)
+
   // The one-line head is cut in the drawer's narrow column: the eye opens the
   // whole command as a document tab of this same drawer.
   const eye = view.locator('[data-testid="tool-show-all"]').first()

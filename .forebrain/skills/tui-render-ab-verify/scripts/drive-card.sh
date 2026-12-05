@@ -17,7 +17,7 @@ set -euo pipefail
 WORK="${1:-}"; SESSION="${2:-}"; PORT="${3:-}"; FIXTURE="${4:-}"
 TOOL_ARGS="${5:-}"; PROMPT="${6:-}"; OUT="${7:-}"; DEPTH="${8:-truecolor}"
 REPO="${FOREBRAIN_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)}"
-D="$REPO/.claude/skills/run-forebrain/driver.sh"
+D="$REPO/.forebrain/skills/run-forebrain/driver.sh"
 ATTEMPTS="${ATTEMPTS:-3}"
 # Wait after the turn reaches the provider, for the card to paint.
 SETTLE="${SETTLE:-5}"

@@ -1798,16 +1798,31 @@ function firstFoldIndexOf(msg: ChatMessage): number {
 
 /**
  * What the turn is doing now, in the words the call cards already use: a gate
- * waiting on the reader, the live run, or a turn that has settled.
+ * waiting on the reader — a tool card's, or the plan approval that waits at
+ * the input's place — the live run, or a turn that has settled.
  */
 function foldStateOf(msg: ChatMessage): FoldState {
   if (msg.role !== 'assistant') return 'done'
   for (const block of msg.blocks ?? []) {
     if (block.kind === 'tool' && gatePendingOf(msg, block.step.stepId)) return 'awaiting'
   }
+  // The plan approval is not parked on a tool card, so the lookup above never
+  // sees it. It is the conversation's own planner that is waiting: its turn is
+  // the last assistant message while the approval is pending, and that turn
+  // waits on the reader like any gated one.
+  if (exitPlanPending.value && lastAssistantMessage() === msg) return 'awaiting'
   const last = messages.value[messages.value.length - 1]
   if (isStreaming.value && last === msg) return 'running'
   return 'done'
+}
+
+/** The conversation's latest assistant turn. */
+function lastAssistantMessage(): ChatMessage | undefined {
+  for (let i = messages.value.length - 1; i >= 0; i--) {
+    const message = messages.value[i]
+    if (message?.role === 'assistant') return message
+  }
+  return undefined
 }
 
 /**

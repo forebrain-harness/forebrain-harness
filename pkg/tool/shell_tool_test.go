@@ -528,18 +528,6 @@ func TestShellToolSchemaKeepsEscalationFieldsOptional(t *testing.T) {
 			t.Fatalf("execApprovals=%v prefix_rule must be optional", execApprovals)
 		}
 
-		if execApprovals {
-			additional, _ := props["additional_permissions"].(map[string]any)
-			if got := additional["type"]; got != "object" {
-				t.Fatalf("execApprovals=true additional_permissions type must be a plain object, got %#v", got)
-			}
-			if required["additional_permissions"] {
-				t.Fatalf("execApprovals=true additional_permissions must be optional")
-			}
-		} else if _, present := props["additional_permissions"]; present {
-			t.Fatalf("execApprovals=false additional_permissions must be dropped from the schema")
-		}
-
 		// command is the one field the shell handler truly requires.
 		if !required["command"] {
 			t.Fatalf("execApprovals=%v command must be required", execApprovals)
@@ -2426,5 +2414,94 @@ func TestShellDefaultTimeoutIsTwoMinutes(t *testing.T) {
 	}
 	if !strings.Contains(shellToolDescription, "timeout_ms defaults to 120000") {
 		t.Fatalf("shellToolDescription must teach the 120000 default: %q", shellToolDescription)
+	}
+}
+
+// A request to leave the sandbox is a question for the person — unless no
+// sandbox holds the default call, in which case there is nothing to escalate
+// from and the call runs as the default call it is (owner 2026-12-05).
+func TestShellToolAsksBeforeLeavingTheSandbox(t *testing.T) {
+	workspace := t.TempDir()
+	for _, tc := range []struct {
+		name     string
+		cfg      *appcfg.Root
+		wantAsks int32
+	}{
+		{name: "escalated from a sandbox", cfg: &appcfg.Root{SandboxMode: appcfg.SandboxModeWorkspaceWrite}, wantAsks: 1},
+		{name: "escalated with no sandbox to leave", cfg: &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := NewState(workspace)
+			var asks atomic.Int32
+			st.SetActionHook(func(context.Context, string, any) (string, bool, error) {
+				asks.Add(1)
+				return "act-1", true, nil
+			})
+			tool, err := NewShellTool(st, &AgentToolRuntime{Cfg: tc.cfg})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(map[string]any{
+				"command": "printf hi", "sandbox_permissions": "require_escalated", "justification": "needs the host",
+			})
+			ctx := WithProjectRoot(context.Background(), workspace)
+			out, handleErr := tool.Handle(ctx, string(raw))
+			if got := asks.Load(); got != tc.wantAsks {
+				t.Fatalf("raised %d approval request(s), want %d (err=%v)", got, tc.wantAsks, handleErr)
+			}
+			if tc.wantAsks > 0 {
+				var pending *RequiresActionError
+				if !errors.As(handleErr, &pending) {
+					t.Fatalf("err=%v, want a pending approval", handleErr)
+				}
+				return
+			}
+			if handleErr != nil {
+				t.Fatalf("with no sandbox to leave the call must run: %v", handleErr)
+			}
+			if body, _ := out.(string); !strings.Contains(body, `"exit_code":0`) {
+				t.Fatalf("unexpected shell output: %v", out)
+			}
+		})
+	}
+}
+
+// The scoped sandbox retry is the engine's own: after the sandbox denies a
+// command it offers the person a retry with exactly the permission the denial
+// named, and an approved one is replayed with with_additional_permissions
+// (owner 2026-12-05: the value is the engine's, and is not in the model's
+// schema).
+func TestShellToolRunsTheScopedRetryAPersonApproved(t *testing.T) {
+	workspace := t.TempDir()
+	networkOff := false
+	st := NewState(workspace)
+	var asks atomic.Int32
+	st.SetActionHook(func(context.Context, string, any) (string, bool, error) {
+		asks.Add(1)
+		return "act-1", true, nil
+	})
+	tool, err := NewShellTool(st, &AgentToolRuntime{
+		Cfg: &appcfg.Root{
+			SandboxMode:           appcfg.SandboxModeWorkspaceWrite,
+			SandboxWorkspaceWrite: appcfg.SandboxWorkspaceWrite{NetworkAccess: &networkOff},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"command": "printf hi", "sandbox_permissions": "with_additional_permissions",
+		"additional_permissions": map[string]any{"network": map[string]any{"enabled": true}},
+	})
+	ctx := WithApprovedActionID(WithProjectRoot(context.Background(), workspace), "act-1")
+	out, err := tool.Handle(ctx, string(raw))
+	if err != nil {
+		t.Fatalf("an approved scoped retry must run: %v", err)
+	}
+	if got := asks.Load(); got != 0 {
+		t.Fatalf("an approved replay raised %d approval request(s)", got)
+	}
+	if body, _ := out.(string); !strings.Contains(body, `"exit_code":0`) {
+		t.Fatalf("unexpected shell output: %v", out)
 	}
 }

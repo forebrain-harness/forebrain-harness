@@ -1701,7 +1701,7 @@ export interface ActionApprovalBody {
   /**
    * Approve a coding or office plan by handing it to another model (plan 283):
    * the primary agent dispatches one executor subagent on this configured row,
-   * which implements the plan in its own git worktree. The engine refuses it on
+   * which implements the plan in its own git worktree, or in place when the project has no repository. The engine refuses it on
    * any other kind of gate, and never together with `clearContext` or
    * `planOnly`.
    */
@@ -1796,8 +1796,7 @@ export interface SessionApprovalRequest {
     model: PlanReviewModelOption
   } | null
   /**
-   * True when this approval may be handed to another model: the conversation's
-   * project is a git repository and at least one other model is configured.
+   * True when this approval may be handed to another model: at least one other model is configured (plan 439: where the project lives no longer decides it).
    */
   handOffAvailable?: boolean
 }

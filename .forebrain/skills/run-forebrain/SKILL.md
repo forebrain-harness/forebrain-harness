@@ -4,7 +4,7 @@ description: Build, launch, drive and screenshot the forebrain TUI for real - se
 ---
 
 forebrain is a Go terminal UI. It takes over the terminal, so an agent drives it
-through `.claude/skills/run-forebrain/driver.sh`, which wraps it in tmux and points
+through `.forebrain/skills/run-forebrain/driver.sh`, which wraps it in tmux and points
 it at a fake OpenAI-compatible provider whose timing you control. Paths below
 are relative to the repo root.
 
@@ -42,7 +42,7 @@ repo. Nothing else is needed — no API key, no network.
 ## Run (agent path)
 
 ```bash
-D=.claude/skills/run-forebrain/driver.sh
+D=.forebrain/skills/run-forebrain/driver.sh
 
 $D start hang                       # build if needed + launch; provider accepts and never answers
 $D submit 'this is the wrong question'
@@ -131,7 +131,7 @@ writes the user message, the environment-context message and the answer, all
 ### A worked example: Esc before the model answers
 
 ```bash
-D=.claude/skills/run-forebrain/driver.sh
+D=.forebrain/skills/run-forebrain/driver.sh
 $D reset; $D start hang
 $D submit 'this is the wrong question'
 $D wait 'esc to interrupt' 25
@@ -159,7 +159,7 @@ check of a click-to-caret change — a unit test can pass while the app puts the
 caret five characters off.
 
 ```bash
-D=.claude/skills/run-forebrain/driver.sh
+D=.forebrain/skills/run-forebrain/driver.sh
 $D reset; $D start hang
 osascript -e 'set the clipboard to (read (POSIX file "/tmp/fb-chip.png") as «class PNGf»)'
 $D key C-v                                   # the chip: [Image #1]
@@ -226,7 +226,7 @@ opens a Terminal.app window and uses `screencapture`; the diff needs Pillow
 (`python3 -c 'import PIL'` must succeed).
 
 ```bash
-R=.claude/skills/run-forebrain
+R=.forebrain/skills/run-forebrain
 $R/paint_dump.sh $TMPDIR/fb-paint                      # record this checkout's painter
 $R/paint_dump.sh $TMPDIR/fb-paint-old a329b89~1        # ...and an older commit, in a throwaway worktree
 python3 $R/term_replay.py run $TMPDIR/fb-paint         # replay in Terminal.app, screenshot every step
@@ -267,7 +267,7 @@ an input method's marked text. macOS only; the owner types with Sogou pinyin.
 `keys`: it needs two permissions, and the input method in its Chinese mode.
 
 ```bash
-R=.claude/skills/run-forebrain
+R=.forebrain/skills/run-forebrain
 D=$TMPDIR/fb-live
 $R/driver.sh serve reply ok                        # home, config, fake provider; no tmux
 python3 $R/term_live.py open $D/fb 131 30          # forebrain in its own window, 131x30

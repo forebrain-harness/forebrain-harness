@@ -170,7 +170,7 @@ agents:
 YAML
   # Models live in the state database's model table, not the yaml (plans
   # 262/315). The key goes to the seed on stdin, never a command line.
-  printf '%s' "$KEY" | "$REPO/.claude/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" "$PROVIDER" "$1" "$BASE_URL"
+  printf '%s' "$KEY" | "$REPO/.forebrain/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" "$PROVIDER" "$1" "$BASE_URL"
 }
 
 # --- tmux + DB helpers ----------------------------------------------------

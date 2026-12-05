@@ -77,11 +77,15 @@ func agentRuntimeEnv(rt *AgentToolRuntime) []string {
 }
 
 type ShellInput struct {
-	Command               string                           `json:"command" jsonschema:"description=Shell command to run."`
-	Description           string                           `json:"description,omitempty" jsonschema:"description=Human-readable description of what this command does."`
-	TimeoutMs             int                              `json:"timeout_ms,omitempty" jsonschema:"description=Timeout in milliseconds (default 120000)."`
-	SandboxPermissions    safety.SandboxPermissions        `json:"sandbox_permissions,omitempty" jsonschema:"enum=use_default,enum=with_additional_permissions,enum=require_escalated" jsonschema_description:"Per-command sandbox override. Defaults to use_default; use with_additional_permissions with additional_permissions, or require_escalated for unsandboxed execution."`
-	AdditionalPermissions *safety.RequestPermissionProfile `json:"additional_permissions,omitempty" jsonschema_description:"Sandboxed filesystem or network access for this command; only with sandbox_permissions set to with_additional_permissions. Omit when not needed."`
+	Command            string                    `json:"command" jsonschema:"description=Shell command to run."`
+	Description        string                    `json:"description,omitempty" jsonschema:"description=Human-readable description of what this command does."`
+	TimeoutMs          int                       `json:"timeout_ms,omitempty" jsonschema:"description=Timeout in milliseconds (default 120000)."`
+	SandboxPermissions safety.SandboxPermissions `json:"sandbox_permissions,omitempty" jsonschema:"enum=use_default,enum=require_escalated" jsonschema_description:"Per-command sandbox override. Defaults to use_default; use require_escalated with a justification for unsandboxed execution. When the sandbox blocks a command, the person is offered a scoped retry; you do not request that yourself."`
+	// AdditionalPermissions is the engine's own field: a scoped sandbox retry
+	// is replayed with it once the person approves. The model's schema does not
+	// carry it (owner 2026-12-05); a call that carries it without an approved
+	// retry behind it is just the default call, and an approved replay honors it.
+	AdditionalPermissions *safety.RequestPermissionProfile `json:"additional_permissions,omitempty" jsonschema:"-"`
 	Justification         string                           `json:"justification,omitempty" jsonschema_description:"User-facing approval question for require_escalated; omit otherwise."`
 	PrefixRule            []string                         `json:"prefix_rule,omitempty" jsonschema_description:"Reusable approval prefix for the command; only with sandbox_permissions require_escalated. Omit when not needed."`
 }
@@ -110,7 +114,7 @@ func NewShellTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 			}
 			sandboxBypassApproved := SandboxBypassApprovedFromContext(ctx)
 			if !in.SandboxPermissions.Valid() {
-				return "", fmt.Errorf("sandbox_permissions must be use_default, with_additional_permissions, or require_escalated")
+				return "", fmt.Errorf("sandbox_permissions must be use_default or require_escalated")
 			}
 			// `justification` is only meaningful alongside an explicit sandbox
 			// selection. An omitted field deserializes to the empty string,
@@ -183,6 +187,15 @@ func NewShellTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 					editDiff: editDiff, boundary: boundary,
 				})
 			}
+			// with_additional_permissions is the engine's own value: the scoped
+			// sandbox retry is replayed with it once the person approves. The
+			// model's schema does not carry it (owner 2026-12-05), so a call that
+			// carries it without an approved retry behind it is just the default
+			// call it would have been.
+			if in.SandboxPermissions == safety.SandboxPermissionsWithAdditionalPermissions && ApprovedActionIDFromContext(ctx) == "" {
+				in.SandboxPermissions = safety.SandboxPermissionsUseDefault
+				in.AdditionalPermissions = nil
+			}
 			assessment := safety.AssessShellCommand(cmd)
 			mutation := safety.ClassifyShellCommand(cmd, shellAllowedRoots(ctx, st, rt), wdAbs)
 			readOnlyCommand := mutation == safety.ShellMutationReadOnly
@@ -195,6 +208,18 @@ func NewShellTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 			// filesystem mutation. Unknown commands run in the configured sandbox
 			// or prompt according to policy; they never enter GuardWrite("").
 			requestedBypass := in.SandboxPermissions != safety.SandboxPermissionsUseDefault
+			// A request for more than the default call has is a question for the
+			// person — unless no sandbox holds the default call, in which case there
+			// is nothing to escalate from and the call runs as the default call it
+			// is (owner 2026-12-05). That path cannot widen anything, which is what
+			// makes skipping the question safe under any approval policy.
+			if requestedBypass && !sandboxBypassApproved && ApprovedActionIDFromContext(ctx) == "" {
+				if defaultCallLeavesTheSandbox(ctx, cfg, cmd) {
+					in.SandboxPermissions = safety.SandboxPermissionsUseDefault
+					in.AdditionalPermissions = nil
+					requestedBypass = false
+				}
+			}
 			if requestedBypass && !sandboxBypassApproved && ApprovedActionIDFromContext(ctx) == "" {
 				policy := safety.ApprovalPolicy{Mode: safety.ApprovalOnRequest}
 				if rt != nil && (rt.PermissionSnapshotForSession != nil || rt.PermissionSnapshot != nil) {
@@ -953,6 +978,15 @@ func requestSandboxRetryApproval(ctx context.Context, st *State, rt *AgentToolRu
 		payload["additional_permissions"] = additional
 		payload["justification"] = "The sandbox blocked writing to " + path + ". Allow this command to write only there?"
 		payload["scoped_sandbox_retry"] = true
+	} else if safety.IsNetworkDenial(decision, res) {
+		// The network the sandbox removed is one permission too (owner
+		// 2026-12-05): a denial that is the network's asks for the network alone,
+		// and the retry stays in the sandbox. Asking for the host instead would
+		// grant more than the command needs.
+		payload["sandbox_permissions"] = string(safety.SandboxPermissionsWithAdditionalPermissions)
+		payload["additional_permissions"] = &safety.RequestPermissionProfile{Network: safety.NewNetworkPermissionProfile(true)}
+		payload["justification"] = "The sandbox blocked the network for this command. Allow it to reach the network only?"
+		payload["scoped_sandbox_retry"] = true
 	}
 	if len(req.prefixRule) > 0 {
 		payload["prefix_rule"] = append([]string(nil), req.prefixRule...)
@@ -1228,9 +1262,10 @@ func validateShellAdditionalPermissions(ctx context.Context, in *ShellInput, rt 
 	}
 	usesAdditional := in.SandboxPermissions == safety.SandboxPermissionsWithAdditionalPermissions
 	if !usesAdditional {
-		if in.AdditionalPermissions != nil {
-			return fmt.Errorf("`additional_permissions` requires `sandbox_permissions` set to `with_additional_permissions`")
-		}
+		// The field belongs to the engine's scoped retry. Without that value
+		// behind it the call is the model's, whose schema does not carry the
+		// field at all (owner 2026-12-05): it is ignored, not refused.
+		in.AdditionalPermissions = nil
 		return nil
 	}
 	if in.AdditionalPermissions == nil {
@@ -1291,6 +1326,20 @@ func additionalPermissionsPreapproved(ctx context.Context, rt *AgentToolRuntime,
 		cwd,
 	)
 	return err == nil && reflect.DeepEqual(materialized.Permissions, covered.Permissions)
+}
+
+// defaultCallLeavesTheSandbox reports whether no sandbox holds the default
+// call for this command — a full-access session, or a machine without a sandbox
+// — so there is nothing to escalate from (owner 2026-12-05). The manager
+// decides it the way it does for the sandboxed execution, so the two can never
+// disagree.
+func defaultCallLeavesTheSandbox(ctx context.Context, cfg *appcfg.Root, command string) bool {
+	if cfg == nil {
+		return false
+	}
+	manager := safety.NewManager()
+	defer manager.Close()
+	return !manager.DecideShellCommand(cfg, command, safety.SandboxPermissionsUseDefault, callSandboxProfile(ctx, cfg), false).UseSandbox
 }
 
 func shellBuiltinRequiresApproval(cmd string) bool {

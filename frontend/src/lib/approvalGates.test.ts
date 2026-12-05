@@ -20,7 +20,9 @@ describe('approvalGates', () => {
     // would say — including the path-scoped variant.
     expect(approvalFamily('shell', { approval_reason: 'sandbox_denied' })).toBe('shell_outside_sandbox')
     expect(approvalFamily('shell', { sandbox_permissions: 'require_escalated' })).toBe('shell_outside_sandbox')
-    expect(approvalFamily('shell', { profile_elevation: true })).toBe('shell_outside_sandbox')
+    // A read-only worker's elevation keeps the command in the sandbox: it is
+    // a plain command card with one more fact, not a sandbox question.
+    expect(approvalFamily('shell', { profile_elevation: true })).toBe('shell')
     // A read that asks is the protected-path read, and the engine says which
     // reads those are by tagging the payload — not by which tool ran. `lsp`
     // reads through the same authorizeRead (pkg/tool/search.go) and asks the
@@ -31,7 +33,10 @@ describe('approvalGates', () => {
     }
     expect(approvalFamily('read_file', protectedRead)).toBe('protected_read')
     expect(approvalFamily('lsp', protectedRead)).toBe('protected_read')
-    expect(approvalFamily('read_file', {})).toBe('fallback')
+    // A plain read and a file-less symbol lookup are built-in tools with a
+    // question of their own, not the two-choice card.
+    expect(approvalFamily('read_file', {})).toBe('builtin_tool')
+    expect(approvalFamily('process', { action: 'kill', id: 3 })).toBe('builtin_tool')
     expect(approvalFamily('write_file', {})).toBe('file_write')
     expect(approvalFamily('edit_file', {})).toBe('file_edit')
     expect(approvalFamily('apply_patch', {})).toBe('apply_patch')
@@ -46,7 +51,29 @@ describe('approvalGates', () => {
     // A question is not an approval; a caller that lands here with one gets
     // the two-choice card, never a card pretending to know more.
     expect(approvalFamily('user_interaction', {})).toBe('fallback')
-    expect(approvalFamily('lsp', {})).toBe('fallback')
+    expect(approvalFamily('lsp', {})).toBe('builtin_tool')
+  })
+
+  it('gives every built-in tool a card of its own; only a name that is neither built-in nor MCP falls back', () => {
+    // The closed set of tools the source registers (pkg/tool registry.go,
+    // registerSessionAndMemoryTools; pkg/run capture.go, skills.go,
+    // subagent.go, peer_tools.go). pkg/tui's
+    // TestEveryBuiltInToolHasAnApprovalTitle reads the registry itself and
+    // checks this file names each one, so the list cannot quietly fall
+    // behind a new tool.
+    const builtIn = [
+      'context_budget', 'edit_file', 'enter_plan_mode', 'exit_plan_mode', 'intermediate_tool',
+      'memories_add_ad_hoc_note', 'memories_list', 'memories_read', 'memories_search', 'present_files',
+      'process', 'read_file', 'request_permissions', 'retrieve_output', 'session_todo', 'shell',
+      'web_fetch', 'web_search', 'write_file', 'lsp', 'capture', 'skill', 'skill_publish',
+      'list_usable_models', 'peer_list', 'peer_send', 'subagent_run', 'subagent_fanout', 'subagent_send',
+      'subagent_continue', 'subagent_close', 'subagent_wait', 'subagent_status', 'subagent_list', 'apply_patch',
+    ]
+    for (const kind of builtIn) {
+      expect(approvalFamily(kind, {}), kind).not.toBe('fallback')
+    }
+    expect(approvalFamily('mcp__github__create_issue', {})).toBe('mcp_tool')
+    expect(approvalFamily('some_third_party_tool', {})).toBe('fallback')
   })
 
   it('counts written lines the way every surface does: a trailing newline is not a line', () => {
@@ -184,7 +211,7 @@ describe('approvalGates', () => {
       '沙箱拦下了这条命令',
       'listen tcp 127.0.0.1:0: bind: operation not permitted',
     ])
-    expect(approvalFacts('shell_outside_sandbox', {}).facts).toEqual(['沙箱拦下了这条命令'])
+    expect(approvalFacts('shell_outside_sandbox', { approval_reason: 'sandbox_denied' }).facts).toEqual(['沙箱拦下了这条命令'])
     // The scoped retry the engine writes: the scope it would gain, and — since
     // the engine also names the denial it is retrying — no second sentence.
     const scoped = {
@@ -197,7 +224,16 @@ describe('approvalGates', () => {
       justification: 'The sandbox blocked writing to /tmp/out. Allow this command to write only there?',
     }
     expect(approvalFacts('shell_outside_sandbox', scoped).facts).toEqual(['可写 /tmp/out'])
-    expect(approvalQuestion('shell_outside_sandbox', 'shell', {})).toBe('沙箱拦下了这条命令，要在沙箱外运行吗？')
+    // …and the network the sandbox removed is asked for alone, the same way.
+    const networkScoped = {
+      approval_reason: 'sandbox_denied',
+      scoped_sandbox_retry: true,
+      sandbox_denial_reason: 'dial tcp 93.184.216.34:443: connect: operation not permitted',
+      additional_permissions: { network: { enabled: true } },
+      justification: 'The sandbox blocked the network for this command. Allow it to reach the network only?',
+    }
+    expect(approvalFacts('shell_outside_sandbox', networkScoped).facts).toEqual(['可访问网络'])
+    expect(approvalQuestion('shell_outside_sandbox', 'shell', { approval_reason: 'sandbox_denied' })).toBe('沙箱拦下了这条命令，要在沙箱外运行吗？')
   })
 
   it('reads a permission entry\'s location out of the object the engine marshals', () => {
@@ -379,11 +415,12 @@ describe('approvalGates', () => {
       justification: 'The sandbox blocked this command: write outside roots. Allow it to run outside the sandbox?',
     }).rationale).toBeUndefined()
     // An escalation the engine never refused has no denial reason to render, so
-    // the sentence the model wrote for it is all the card has to go on.
+    // the sentence the model wrote for it is all the card has to go on — and
+    // nothing on the card claims the sandbox blocked a command it never ran.
     expect(approvalFacts('shell_outside_sandbox', {
       sandbox_permissions: 'require_escalated',
       justification: 'Installing dependencies writes outside the project, so ask before doing it.',
-    }).facts).toEqual(['Installing dependencies writes outside the project, so ask before doing it.', '沙箱拦下了这条命令'])
+    }).facts).toEqual(['Installing dependencies writes outside the project, so ask before doing it.'])
   })
 
   it('adds the fetch\'s routing facts only when the payload carries them', () => {

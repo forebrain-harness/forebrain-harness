@@ -231,7 +231,7 @@ describe('ApprovalCard', () => {
         justification: 'The sandbox blocked writing to /tmp/out. Allow this command to write only there?',
       },
       decisions: ['accept', 'accept_for_session', 'cancel'],
-      question: '沙箱拦下了这条命令，要在沙箱外运行吗？', facts: ['可写 /tmp/out'], buttons: ['在沙箱外运行', '这类命令不再问', '不要运行'],
+      question: '沙箱拦下了这条命令，允许它写 /tmp/out、在沙箱里重试吗？', facts: ['可写 /tmp/out'], buttons: ['允许写入', '这类命令不再问', '不要运行'],
     },
     {
       id: 'act-permissions', kind: 'request_permissions',
@@ -287,9 +287,10 @@ describe('ApprovalCard', () => {
       question: '要我把这条记进长期记忆吗？', facts: ['note.md 项目记忆'], buttons: ['记住这条', '不要记'],
     },
     {
-      // A call no family claimed still leads with the engine's reason: it is
-      // the only grounded thing that card has to say.
-      id: 'act-fallback', kind: 'lsp', payload: { operation: 'workspace_symbols', query: 'Gateway', justification: 'The runtime asked for this read.' },
+      // A call that is neither a built-in tool nor an MCP call (every built-in
+      // tool has a question of its own now) still leads with the engine's
+      // reason: it is the only grounded thing that card has to say.
+      id: 'act-fallback', kind: 'third_party_tool', payload: { operation: 'workspace_symbols', query: 'Gateway', justification: 'The runtime asked for this read.' },
       decisions: ['accept', 'cancel'],
       question: '要允许这次调用吗？', facts: ['The runtime asked for this read.'], buttons: ['允许', '不允许'],
     },

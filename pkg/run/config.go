@@ -1030,9 +1030,16 @@ func buildPlanImplementationReminder(planFile, kind string) string {
 // buildPlanHandOffReminder is buildPlanImplementationReminder for a plan the
 // user handed to another model: the full form carries the whole tech-lead
 // contract (the marker and heading it shares keep the reminder accounting
-// untouched), the sparse one only the review-and-record core of it.
+// untouched), the sparse one only the review-and-record core of it. A hand-off
+// recorded as in place (plan 439) gets the in-place wording of both.
 func buildPlanHandOffReminder(planFile string, h state.PlanHandOff, kind string) string {
 	if kind == "sparse" {
+		if h.InPlace {
+			return fmt.Sprintf(
+				"%s: before you report the work finished, review the executor's changes in the project directory yourself and append a '%s' section to the plan file %s with your verdict.",
+				planImplementationReminderMarker, state.ImplementationHeading, planFile,
+			)
+		}
 		return fmt.Sprintf(
 			"%s: before you report the work finished, review the executor's worktree yourself and append a '%s' section to the plan file %s with your verdict.",
 			planImplementationReminderMarker, state.ImplementationHeading, planFile,
@@ -1040,7 +1047,7 @@ func buildPlanHandOffReminder(planFile string, h state.PlanHandOff, kind string)
 	}
 	display := llm.FormatProviderModel(h.Provider, h.Model)
 	ref := strings.TrimSpace(h.ModelID)
-	return planImplementationReminderMarker + " - read carefully.\n\n" + tool.HandOffPlanExecutionPrompt(planFile, display, ref, h.Effort)
+	return planImplementationReminderMarker + " - read carefully.\n\n" + tool.HandOffPlanExecutionPrompt(planFile, display, ref, h.Effort, h.InPlace)
 }
 
 // planSetContractSection is appended to the full plan-mode reminder (coding and
@@ -1117,7 +1124,7 @@ func buildPlanSetHandOffReminder(planSet state.PlanSet, h state.PlanHandOff, don
 		return fmt.Sprintf(planSetHandOffSparseFormat, display, done, total, target)
 	}
 	ref := strings.TrimSpace(h.ModelID)
-	return planImplementationReminderMarker + "\n\n" + tool.HandOffPlanSetExecutionPrompt(planSet.EntryPath(), planSet.PhasePaths(), display, ref, h.Effort)
+	return planImplementationReminderMarker + "\n\n" + tool.HandOffPlanSetExecutionPrompt(planSet.EntryPath(), planSet.PhasePaths(), display, ref, h.Effort, h.InPlace)
 }
 
 // firstUnfinishedPlanPhase reports the first phase of a set that does not carry
