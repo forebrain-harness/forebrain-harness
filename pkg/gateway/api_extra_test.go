@@ -10195,6 +10195,30 @@ func TestSettingsPatchNormalizesGoalEvaluatorModelToRowID(t *testing.T) {
 	require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
 	require.Equal(t, "low", stored(t).Agents.GoalEvaluator.ReasoningEffort)
 
+	// Clearing the row is one patch from the page — both empties together —
+	// and it is stored as that. The loader's checks judge the candidate every
+	// item was applied to: judged one item at a time, the model's empty would
+	// meet the level still stored beside it and be refused halfway.
+	saved = settingsPatch(t, s, map[string]any{
+		"agents.goal_evaluator.model":            "",
+		"agents.goal_evaluator.reasoning_effort": "",
+	}, nil)
+	require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+	require.Empty(t, stored(t).Agents.GoalEvaluator.Model)
+	require.Empty(t, stored(t).Agents.GoalEvaluator.ReasoningEffort)
+
+	// Two items that are wrong together are still refused, and the refusal
+	// names the one that is wrong on its own: a level with no model.
+	saved = settingsPatch(t, s, map[string]any{
+		"agents.goal_evaluator.model":            "",
+		"agents.goal_evaluator.reasoning_effort": "high",
+	}, nil)
+	require.Equal(t, http.StatusBadRequest, saved.Code, saved.Body.String())
+	path, message = refusalOf(t, saved.Body.Bytes())
+	require.Equal(t, "agents.goal_evaluator.reasoning_effort", path)
+	require.NotEmpty(t, message)
+	require.Empty(t, stored(t).Agents.GoalEvaluator.ReasoningEffort, "a refused patch must not move the stored row")
+
 	// A legacy label is translated to the row it names, never stored as a label.
 	saved = settingsPatch(t, s, map[string]any{"agents.goal_evaluator.model": "deepseek/deepseek-v4-pro"}, nil)
 	require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
