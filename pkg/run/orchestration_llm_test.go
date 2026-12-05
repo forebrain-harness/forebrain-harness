@@ -1736,16 +1736,18 @@ func TestEditOutsideWorkspaceFromSubagentAsksForApproval(t *testing.T) {
 // request_permissions used to be refused outright for any child run, so a
 // subagent that needed access it did not have was told the question could not
 // be asked. It now suspends on the shared action queue like any other gate, and
-// the action names the worker so the operator knows who is waiting.
+// the action names the worker so the operator knows who is waiting. A read is
+// not the request to show it with: the file tools already read outside the
+// workspace without an approval (owner 2026-12-05), so that request is answered
+// where it stands. The network is a real request.
 func TestRequestPermissionsFromSubagentAsksForApproval(t *testing.T) {
-	project, target := outsideWorkspaceFile(t)
+	project, _ := outsideWorkspaceFile(t)
 	r, st := outsideWorkspaceRunner(t, project, safety.ApprovalOnRequest)
 	permTool, err := toolpkg.NewRequestPermissionsTool(st, &toolpkg.AgentToolRuntime{Actions: r.Actions})
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := `{"reason":"read the source the task named","permissions":{"file_system":{"read":["` +
-		strings.ReplaceAll(filepath.Dir(target), `\`, `\\`) + `"]}}}`
+	args := `{"reason":"reach the registry the task named","permissions":{"network":{"enabled":true}}}`
 
 	for name, base := range map[string]context.Context{
 		"typed subagent": toolpkg.WithSubagentType(context.Background(), "explore"),
@@ -9175,8 +9177,10 @@ func TestToolPermissionMiddlewareRequestPermissionsCreatesDedicatedAction(t *tes
 		t.Fatal(err)
 	}
 	wrapped := r.newToolPermissionMiddleware()(permissionTool, permissionTool.Handle)
-	outside := filepath.Join(filepath.Dir(root), "external")
-	_, err = wrapped(context.Background(), `{"reason":"inspect","permissions":{"file_system":{"read":["`+outside+`"]}}}`)
+	// A read would add nothing — the file tools read outside the workspace
+	// without an approval (owner 2026-12-05) — so the request that must create
+	// the dedicated action is for the network.
+	_, err = wrapped(context.Background(), `{"reason":"inspect","permissions":{"network":{"enabled":true}}}`)
 	var req *toolpkg.RequiresActionError
 	if !errors.As(err, &req) || req.ActionID != "act-permissions" || req.ActionKind != "request_permissions" {
 		t.Fatalf("expected dedicated request_permissions action, got %T %v", err, err)

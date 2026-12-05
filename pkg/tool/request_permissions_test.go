@@ -4697,12 +4697,13 @@ func TestRequestPermissionsResolvesProjectRootPathAndRaisesAction(t *testing.T) 
 	}
 }
 
-// A subagent that needs a path outside its scope puts the question to the
+// A subagent that needs something it does not have puts the question to the
 // operator, exactly as the primary agent does. Refusing the tool here used to
-// leave the worker with nothing to do but abandon the path it was sent to read.
+// leave the worker with nothing to do but abandon the task. A read is not the
+// request to show it with: reading outside the workspace needs no grant, so
+// that request is answered where it stands (owner 2026-12-05). The network is.
 func TestSubagentRequestPermissionsRaisesApprovalAction(t *testing.T) {
 	cwd := t.TempDir()
-	outside := t.TempDir()
 	st := NewState(filepath.Join(cwd, "workspace"))
 	raised := ""
 	st.SetActionHook(func(_ context.Context, kind string, _ any) (string, bool, error) {
@@ -4716,7 +4717,7 @@ func TestSubagentRequestPermissionsRaisesApprovalAction(t *testing.T) {
 	for _, subtype := range []string{"explore", "general-purpose"} {
 		raised = ""
 		ctx := WithSubagentType(WithProjectRoot(context.Background(), cwd), subtype)
-		_, err := tool.Handle(ctx, `{"reason":"inspect","permissions":{"file_system":{"read":["`+escapeJSONPath(outside)+`"]}}}`)
+		_, err := tool.Handle(ctx, `{"reason":"inspect","permissions":{"network":{"enabled":true}}}`)
 		var req *RequiresActionError
 		if !errors.As(err, &req) || req.ActionKind != requestPermissionsActionKind {
 			t.Fatalf("%s: want a pending approval, got %v", subtype, err)
@@ -4751,11 +4752,12 @@ func TestReadOnlySubagentCannotRequestWriteAccess(t *testing.T) {
 	if asked != 0 {
 		t.Fatal("a write request from a read-only type must not reach the operator")
 	}
-	// The same worker may still ask to read that directory.
-	_, err = tool.Handle(ctx, `{"reason":"inspect","permissions":{"file_system":{"read":["`+escapeJSONPath(outside)+`"]}}}`)
+	// The same worker may still put a real request to the operator. (A read of
+	// that directory would not be one: it needs no grant, owner 2026-12-05.)
+	_, err = tool.Handle(ctx, `{"reason":"inspect","permissions":{"network":{"enabled":true}}}`)
 	var req *RequiresActionError
 	if !errors.As(err, &req) {
-		t.Fatalf("read request from a read-only type must still ask, got %v", err)
+		t.Fatalf("a network request from a read-only type must still ask, got %v", err)
 	}
 	if asked != 1 {
 		t.Fatalf("action hook calls = %d, want 1", asked)
@@ -5267,5 +5269,90 @@ func TestPlanModeOwnershipComesFromTheFileToolAlone(t *testing.T) {
 	}
 	if got, _ := state.Get(stateRoot, sid); len(got.PlanFiles) != 1 || got.PlanFiles[0] != file {
 		t.Fatalf("PlanFiles=%v want %q", got.PlanFiles, file)
+	}
+}
+
+// A request for permissions the conversation already holds changes nothing, so
+// it is not a question (owner 2026-12-05): the tool answers with what is
+// granted and says why nobody was asked. That covers a grant the person already
+// gave and a read of the conversation's own roots, which it already reads. A
+// write, or a path beyond both, still asks.
+func TestRequestPermissionsAlreadyHeldDoesNotPrompt(t *testing.T) {
+	// A grant is stored the way an approval normalizes it: by its real path.
+	granted, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := safety.NewStore()
+	store.AddFileSystemGrant(safety.FileSystemPermissionGrant{
+		Entry:     safety.FileSystemPermissionEntry{Path: safety.NewFileSystemPermissionPath(granted), Access: safety.FileSystemAccessRead},
+		Scope:     safety.GrantScopeSession,
+		SessionID: "s1",
+	})
+	st := NewState(workspace)
+	var asks atomic.Int32
+	st.SetActionHook(func(context.Context, string, any) (string, bool, error) {
+		asks.Add(1)
+		return "act-1", true, nil
+	})
+	// A path the install denies reading is the one read that is still a real
+	// request: without a grant the file tools refuse it.
+	denied, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SetReadPolicy([]string{denied}, nil, nil, workspace)
+	tool, err := NewRequestPermissionsTool(st, &AgentToolRuntime{
+		PermissionSnapshot:           store.Snapshot,
+		PermissionSnapshotForSession: store.SnapshotForSession,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithConversationSessionID(WithProjectRoot(WithToolCompletionCapture(WithPolicyApprovalReasonCapture(context.Background())), workspace), "s1")
+	request := func(access string, paths ...string) string {
+		raw, _ := json.Marshal(map[string]any{
+			"reason":      "read the checkout",
+			"permissions": map[string]any{"file_system": map[string]any{access: paths}},
+		})
+		return string(raw)
+	}
+	for _, held := range []struct{ name, args string }{
+		{"a granted read", request("read", granted)},
+		{"a read of the conversation's own roots", request("read", workspace)},
+		{"a read outside the workspace, which the file tools already read", request("read", filepath.Join(t.TempDir(), "elsewhere"))},
+	} {
+		asks.Store(0)
+		if _, err := tool.Handle(ctx, held.args); err != nil {
+			t.Fatalf("%s: a request that adds nothing must not fail: %v", held.name, err)
+		}
+		if got := asks.Load(); got != 0 {
+			t.Fatalf("%s: raised %d approval request(s)", held.name, got)
+		}
+		completed, ok := ToolCompletionFromContext(ctx)
+		if !ok {
+			t.Fatalf("%s: expected captured tool completion", held.name)
+		}
+		if got := completed.Output["approval_status"]; got != "auto_approved" {
+			t.Fatalf("%s: approval_status=%v want auto_approved", held.name, got)
+		}
+		if got, _ := completed.Output["approval_reason"].(string); !strings.Contains(got, "already held") {
+			t.Fatalf("%s: approval_reason=%q, want it to say the permissions were already held", held.name, got)
+		}
+	}
+	for _, real := range []struct{ name, args string }{
+		{"a write", request("write", workspace)},
+		{"a read the install denies", request("read", denied)},
+	} {
+		if _, err := tool.Handle(ctx, real.args); err == nil {
+			t.Fatalf("%s: a real request must ask", real.name)
+		}
+	}
+	if got := asks.Load(); got != 2 {
+		t.Fatalf("raised %d approval request(s), want one per real request", got)
 	}
 }

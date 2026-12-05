@@ -195,6 +195,20 @@ func NewShellTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 			// filesystem mutation. Unknown commands run in the configured sandbox
 			// or prompt according to policy; they never enter GuardWrite("").
 			requestedBypass := in.SandboxPermissions != safety.SandboxPermissionsUseDefault
+			// A request for more than the default call has is a question for the
+			// person. A request that changes nothing about how the call runs is
+			// not one (owner 2026-12-05): it asks only for what the default call
+			// may already do — and what the conversation was granted is part of
+			// that, since the grants are composed into every default call. So it
+			// runs as the default call it is. That path cannot widen anything,
+			// which is what makes skipping the question safe under any policy.
+			if requestedBypass && !sandboxBypassApproved && ApprovedActionIDFromContext(ctx) == "" {
+				if escalationAddsNothing(ctx, st, rt, cfg, wdAbs, in) {
+					in.SandboxPermissions = safety.SandboxPermissionsUseDefault
+					in.AdditionalPermissions = nil
+					requestedBypass = false
+				}
+			}
 			if requestedBypass && !sandboxBypassApproved && ApprovedActionIDFromContext(ctx) == "" {
 				policy := safety.ApprovalPolicy{Mode: safety.ApprovalOnRequest}
 				if rt != nil && (rt.PermissionSnapshotForSession != nil || rt.PermissionSnapshot != nil) {
@@ -1291,6 +1305,97 @@ func additionalPermissionsPreapproved(ctx context.Context, rt *AgentToolRuntime,
 		cwd,
 	)
 	return err == nil && reflect.DeepEqual(materialized.Permissions, covered.Permissions)
+}
+
+// escalationAddsNothing reports whether a shell call's request for more than
+// the default permissions would change nothing about how it runs, which makes
+// the question for the person redundant (owner 2026-12-05). It is so when:
+//
+//   - no sandbox holds the default call: there is nothing to escalate from;
+//   - with_additional_permissions asks only for what the default call already
+//     has. Both sandboxes read the whole filesystem unless a rule denies a
+//     path, so a read is covered unless the install denies it (a glob deny
+//     cannot be judged here, so any deny pattern leaves the question); a write
+//     is covered inside the roots the default call may write and outside its
+//     denied ones; and the network is covered when the sandbox already reaches
+//     it.
+//
+// A deny entry narrows the call instead of widening it and is not judged: the
+// call asks, as it always did. "What the default call may do" is composed the
+// way the sandboxed execution composes it, so it is what the call will get.
+func escalationAddsNothing(ctx context.Context, st *State, rt *AgentToolRuntime, cfg *appcfg.Root, cwd string, in *ShellInput) bool {
+	if in == nil || cfg == nil {
+		return false
+	}
+	snap := permissionSnapshotForRun(permissionSnapshotForContext(ctx, st, rt), RunIDFromContext(ctx))
+	manager := safety.NewManager()
+	defer manager.Close()
+	if !manager.DecideShellCommand(cfg, in.Command, safety.SandboxPermissionsUseDefault, callSandboxProfile(ctx, cfg), false).UseSandbox {
+		return true
+	}
+	if in.SandboxPermissions != safety.SandboxPermissionsWithAdditionalPermissions || in.AdditionalPermissions == nil {
+		return false
+	}
+	runtime := manager.UpdateConfig(cfg, shellToolSettingsSources(rt, cfg), snap, cwd, cwd, os.TempDir(), sandboxAdditionalDirs(ctx, st))
+	if net := in.AdditionalPermissions.Network; net != nil && net.Enabled != nil && *net.Enabled && !runtime.NetworkEnabled {
+		return false
+	}
+	fs := in.AdditionalPermissions.FileSystem
+	if fs == nil {
+		return true
+	}
+	reads := append([]string(nil), fs.Read...)
+	writes := append([]string(nil), fs.Write...)
+	for _, entry := range fs.Entries {
+		if entry.Path.Type != "" && entry.Path.Type != safety.FileSystemPermissionPathTypePath {
+			return false
+		}
+		switch entry.Access {
+		case safety.FileSystemAccessRead:
+			reads = append(reads, entry.Path.Path)
+		case safety.FileSystemAccessWrite:
+			writes = append(writes, entry.Path.Path)
+		default:
+			return false
+		}
+	}
+	if len(reads) > 0 && len(runtime.Filesystem.DenyReadPatterns) > 0 {
+		return false
+	}
+	for _, path := range reads {
+		resolved, ok := permissionPathAt(cwd, path)
+		if !ok || underAnyRoot(runtime.Filesystem.DenyRead, resolved) {
+			return false
+		}
+	}
+	for _, path := range writes {
+		resolved, ok := permissionPathAt(cwd, path)
+		if !ok || !underAnyRoot(runtime.Filesystem.AllowWrite, resolved) || underAnyRoot(runtime.Filesystem.DenyWrite, resolved) {
+			return false
+		}
+	}
+	return true
+}
+
+// permissionPathAt resolves a requested permission path the way the sandbox
+// does: absolute as given, otherwise against the session's working directory.
+func permissionPathAt(cwd, path string) (string, bool) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", false
+	}
+	return safety.FileSystemPermissionPath{Type: safety.FileSystemPermissionPathTypePath, Path: path}.Resolve(cwd)
+}
+
+// underAnyRoot reports whether path lands inside one of the roots, resolving
+// symlinks on both sides the way the write guard's containment does.
+func underAnyRoot(roots []string, path string) bool {
+	for _, root := range roots {
+		if strings.TrimSpace(root) != "" && PathWithinRoot(path, root) {
+			return true
+		}
+	}
+	return false
 }
 
 func shellBuiltinRequiresApproval(cmd string) bool {

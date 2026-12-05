@@ -72,7 +72,18 @@ func NewRequestPermissionsTool(st *State, rt *AgentToolRuntime) (*llm.Tool, erro
 				CaptureToolOutput(ctx, out)
 				return string(b), nil
 			}
-			if ApprovedActionIDFromContext(ctx) == "" && !PolicyApprovedFromContext(ctx) {
+			// A request that changes nothing is not a question (owner
+			// 2026-12-05): one for what this conversation already holds is
+			// answered with the grant, and so is one that only asks to read what
+			// the conversation already reads — the grant it would store adds
+			// nothing to that. The card says why nobody was asked.
+			alreadyHeld := ApprovedActionIDFromContext(ctx) == "" && !PolicyApprovedFromContext(ctx) &&
+				(additionalPermissionsPreapproved(ctx, rt, normalized.Permissions) ||
+					requestReadsWhatItAlreadyReads(ctx, st, normalized.Permissions))
+			if alreadyHeld {
+				CapturePolicyApprovalReason(ctx, "the requested permissions are already held by this conversation")
+			}
+			if ApprovedActionIDFromContext(ctx) == "" && !PolicyApprovedFromContext(ctx) && !alreadyHeld {
 				hook := st.ActionHook()
 				if hook == nil {
 					return "", fmt.Errorf("request_permissions requires an approval service")
@@ -257,6 +268,50 @@ func requestPermissionsCWD(ctx context.Context) string {
 		return filepath.Clean(wd)
 	}
 	return filepath.Clean(abs)
+}
+
+// requestReadsWhatItAlreadyReads reports whether a request asks for nothing but
+// to read paths the conversation already reads without a question (owner
+// 2026-12-05): reading is not confined to the workspace — the file tools read
+// outside it without an approval, and so does every sandbox — so the grant such
+// a request would store adds nothing. A path a deny rule forbids, or one inside
+// FOREBRAIN_HOME that the file tools ask about, is a real request; so are a
+// write and the network.
+func requestReadsWhatItAlreadyReads(ctx context.Context, st *State, requested safety.RequestPermissionProfile) bool {
+	if requested.Network != nil || requested.FileSystem == nil {
+		return false
+	}
+	fs := requested.FileSystem
+	cwd := requestPermissionsCWD(ctx)
+	held := func(path safety.FileSystemPermissionPath) bool {
+		if path.Type != "" && path.Type != safety.FileSystemPermissionPathTypePath {
+			return false
+		}
+		resolved, ok := path.Resolve(cwd)
+		if !ok {
+			return false
+		}
+		resolution, err := resolveReadFilePath(ctx, st, resolved)
+		if err != nil {
+			return false
+		}
+		abs := resolution.Abs
+		return !st.ReadPathDeniedIn(ctx, abs) && st.ProtectedReadReason(abs) == ""
+	}
+	if len(fs.Read) == 0 && len(fs.Entries) == 0 {
+		return false
+	}
+	for _, path := range fs.Read {
+		if !held(safety.NewFileSystemPermissionPath(path)) {
+			return false
+		}
+	}
+	for _, entry := range fs.Entries {
+		if entry.Access != safety.FileSystemAccessRead || !held(entry.Path) {
+			return false
+		}
+	}
+	return len(fs.Write) == 0
 }
 
 func requestPermissionsPayload(ctx context.Context, in *RequestPermissionsInput, requestedBy string) map[string]any {

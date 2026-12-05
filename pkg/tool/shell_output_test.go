@@ -643,7 +643,9 @@ func TestShellRewriteIsDeterministicAcrossReplay(t *testing.T) {
 }
 
 // Command rewriting always runs now (plan 203): there is no switch, so every
-// shell command reaches the approval prompt in the form that will actually run.
+// shell command that asks reaches the approval prompt in the form that will
+// actually run. The call here escalates from a sandbox, which is a real
+// request; from a session with no sandbox it would add nothing and not ask.
 func TestShellRewriteIsAlwaysOn(t *testing.T) {
 	ws := t.TempDir()
 	st := NewState(ws)
@@ -656,7 +658,7 @@ func TestShellRewriteIsAlwaysOn(t *testing.T) {
 		return "act-1", true, nil
 	})
 
-	rt := &AgentToolRuntime{Cfg: &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess}}
+	rt := &AgentToolRuntime{Cfg: &appcfg.Root{SandboxMode: appcfg.SandboxModeWorkspaceWrite}}
 
 	_, _ = invokeShell(t, st, rt, &ShellInput{Command: "npm install lodash", SandboxPermissions: "require_escalated"})
 	if !strings.Contains(gotCommand, "--no-progress") && !strings.Contains(gotCommand, "--no-color") {
