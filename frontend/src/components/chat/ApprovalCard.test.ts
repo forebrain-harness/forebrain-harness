@@ -287,9 +287,10 @@ describe('ApprovalCard', () => {
       question: '要我把这条记进长期记忆吗？', facts: ['note.md 项目记忆'], buttons: ['记住这条', '不要记'],
     },
     {
-      // A call no family claimed still leads with the engine's reason: it is
-      // the only grounded thing that card has to say.
-      id: 'act-fallback', kind: 'lsp', payload: { operation: 'workspace_symbols', query: 'Gateway', justification: 'The runtime asked for this read.' },
+      // A call that is neither a built-in tool nor an MCP call (every built-in
+      // tool has a question of its own now) still leads with the engine's
+      // reason: it is the only grounded thing that card has to say.
+      id: 'act-fallback', kind: 'third_party_tool', payload: { operation: 'workspace_symbols', query: 'Gateway', justification: 'The runtime asked for this read.' },
       decisions: ['accept', 'cancel'],
       question: '要允许这次调用吗？', facts: ['The runtime asked for this read.'], buttons: ['允许', '不允许'],
     },

@@ -25,7 +25,8 @@ export type ApprovalFamily =
   | 'mcp_tool'
   | 'protected_read'
   | 'skill_publish'
-  | 'fallback'
+  | 'builtin_tool'          // every other built-in tool: process, capture, peer_send, … — a question of its own
+  | 'fallback'              // nothing but the engine's name is known: neither a built-in tool nor an MCP call
 
 export interface ApprovalFacts {
   family: ApprovalFamily
@@ -133,6 +134,10 @@ export function approvalFamily(kind: string, payload: Record<string, unknown>): 
   // A publish asks one question about one skill (plan 425): its own family, so
   // the card says "publish" instead of the generic two-choice fallback.
   if (k === 'skill_publish') return 'skill_publish'
+  // Every tool the source registers has a question of its own; only a name
+  // that is neither a built-in tool nor an MCP call is left with the
+  // two-choice card.
+  if (builtinQuestionKinds.has(k)) return 'builtin_tool'
   return 'fallback'
 }
 
@@ -271,6 +276,119 @@ function dangerousRuleFact(rule: string): string {
   return key ? t(key) : ''
 }
 
+/** What each built-in tool's call does, as the question its card asks — by
+ *  the name the engine parks it under. A built-in tool reaches an approval
+ *  by design or because a rule, or the default ask (pkg/safety/engine.go),
+ *  makes its calls ask, and a reader should never meet one as an unnamed
+ *  call (owner 2026-12-05). The table is the closed set of tools the source
+ *  registers: pkg/tui's TestEveryBuiltInToolHasAnApprovalTitle reads the
+ *  registry and fails on a tool missing here, so a new built-in tool cannot
+ *  fall to the generic card unawares. The terminal and the VS Code
+ *  notification word the same tools in their own tables. */
+type BuiltinQuestion = (payload: Record<string, unknown>) => string
+
+const processQuestions: Record<string, I18nKey> = {
+  start: 'chat.approvalProcessStartQuestion',
+  kill: 'chat.approvalProcessKillQuestion',
+  wait: 'chat.approvalProcessWaitQuestion',
+  log: 'chat.approvalProcessLogQuestion',
+  list: 'chat.approvalProcessListQuestion',
+}
+
+const captureQuestions: Record<string, I18nKey> = {
+  screen: 'chat.approvalCaptureScreenQuestion',
+  region: 'chat.approvalCaptureRegionQuestion',
+  browser: 'chat.approvalCaptureBrowserQuestion',
+}
+
+function argText(payload: Record<string, unknown>, key: string): string {
+  return String(payload[key] ?? '').trim()
+}
+
+const builtinQuestions: Record<string, BuiltinQuestion> = {
+  // The tools whose cards have a family of their own are named here too, for
+  // a call that reaches an approval by a rule instead (a plain read that a
+  // rule makes ask).
+  'read_file': () => t('chat.approvalReadFileQuestion'),
+  'write_file': () => t('chat.approvalWriteNewQuestion'),
+  'edit_file': () => t('chat.approvalEditQuestion'),
+  'apply_patch': () => t('chat.approvalPatchQuestion'),
+  'shell': () => t('chat.approvalShellQuestion'),
+  'request_permissions': () => t('chat.approvalPermissionsQuestion'),
+  'web_fetch': () => t('chat.webFetchQuestion'),
+  'web_search': () => t('chat.approvalSearchQuestion'),
+  'enter_plan_mode': () => t('chat.approvalEnterPlanQuestion'),
+  'exit_plan_mode': () => t('chat.exitPlanQuestion'),
+  'memories_add_ad_hoc_note': () => t('chat.approvalMemoryQuestion'),
+  'skill_publish': (payload) => t('chat.approvalSkillPublishQuestion', { name: argText(payload, 'name') }),
+  'retrieve_output': () => t('chat.approvalSavedOutputQuestion'),
+  'memories_list': () => t('chat.approvalMemoriesListQuestion'),
+  'memories_read': () => t('chat.approvalMemoriesReadQuestion'),
+  'memories_search': () => t('chat.approvalMemoriesSearchQuestion'),
+  'lsp': () => t('chat.approvalLspQuestion'),
+  'process': (payload) => {
+    const key = processQuestions[argText(payload, 'action').toLowerCase()]
+    return t(key ?? 'chat.approvalProcessQuestion')
+  },
+  'capture': (payload) => {
+    const key = captureQuestions[argText(payload, 'mode').toLowerCase()]
+    return t(key ?? 'chat.approvalCaptureQuestion')
+  },
+  'peer_list': () => t('chat.approvalPeerListQuestion'),
+  'peer_send': (payload) => t('chat.approvalPeerSendQuestion', { agent: argText(payload, 'to') }),
+  'list_usable_models': () => t('chat.approvalModelsQuestion'),
+  'skill': (payload) => t('chat.approvalSkillQuestion', { name: argText(payload, 'name') }),
+  'session_todo': () => t('chat.approvalTodoQuestion'),
+  'intermediate_tool': () => t('chat.approvalNoteQuestion'),
+  'context_budget': () => t('chat.approvalContextBudgetQuestion'),
+  'present_files': () => t('chat.approvalPresentFilesQuestion'),
+  'subagent_run': (payload) => subagentQuestion(payload, 'chat.approvalSubagentRunQuestion', 'chat.approvalSubagentRunNoTypeQuestion'),
+  'subagent_send': (payload) => subagentQuestion(payload, 'chat.approvalSubagentSendQuestion', 'chat.approvalSubagentSendNoTypeQuestion'),
+  'subagent_fanout': (payload) => t('chat.approvalSubagentFanoutQuestion', { n: Array.isArray(payload.tasks) ? payload.tasks.length : 0 }),
+  'subagent_continue': () => t('chat.approvalSubagentContinueQuestion'),
+  'subagent_close': () => t('chat.approvalSubagentCloseQuestion'),
+  'subagent_wait': () => t('chat.approvalSubagentWaitQuestion'),
+  'subagent_status': () => t('chat.approvalSubagentStatusQuestion'),
+  'subagent_list': () => t('chat.approvalSubagentListQuestion'),
+}
+
+// A dispatch names the kind of worker it starts when it says which (the
+// argument is optional: omitted is a fork-style run).
+function subagentQuestion(payload: Record<string, unknown>, typed: I18nKey, fork: I18nKey): string {
+  const type = argText(payload, 'subagent_type')
+  return type ? t(typed, { type }) : t(fork)
+}
+
+const builtinQuestionKinds = new Set(Object.keys(builtinQuestions))
+
+/** The first few scalar arguments under the labels their own keys read as,
+ *  in key order so the same call always shows the same lines: what a call
+ *  with no shape of its own sends (an MCP tool, a built-in tool asked by a
+ *  rule). A key is not a sentence: `repo` is "Repo", and a body collapsed
+ *  into a 500-line wall is not a fact. The two keys the permission layer
+ *  stamps on every parked call (pkg/run/permissions.go: its category and an
+ *  MCP server's approval policy) are the engine's bookkeeping, not the
+ *  call's arguments, and the engine's reason sentence (`justification`)
+ *  already leads the card as its rationale. The requester's id and kind,
+ *  which the run's hook stamps on a subagent's call (pkg/run/runner.go),
+ *  are the card's own requester line, so they are skipped for a subagent's
+ *  call — the two dispatch tools that take a kind as an argument answer to
+ *  the primary agent alone and are never stamped. The terminal's block
+ *  labels the same way (pkg/tui/overlays.go approvalArgLines). */
+function argumentFacts(payload: Record<string, unknown>, requesterAgentId = ''): string[] {
+  const facts: string[] = []
+  const stamped = requesterAgentId.trim() !== ''
+  for (const key of Object.keys(payload).sort()) {
+    if (facts.length >= 3) break
+    if (key === 'category' || key === 'mcp_approval_mode' || key === 'justification') continue
+    if (stamped && (key === 'agent_id' || key === 'subagent_type')) continue
+    const value = payload[key]
+    if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') continue
+    facts.push(`${mcpFieldLabel(key)}: ${mcpFieldValue(value)}`)
+  }
+  return facts
+}
+
 /** A payload key as a label: snake_case and camelCase read as lowercase
  * words, the first letter capitalised ("resumedAgentId" reads "Resumed agent
  * id") — the rule every terminal value applies (pkg/tool readableFieldLabel). */
@@ -377,8 +495,8 @@ function permissionNetworkEnabled(permissions: unknown): boolean {  const profil
  * it, for the reason pkg/tui/overlays.go:1842-1848 records: enumerating tags
  * means every new reason silently renders as a bare question.
  */
-export function approvalFacts(family: ApprovalFamily, payload: Record<string, unknown>): ApprovalFacts {
-  return withRationale(familyFacts(family, payload), payload)
+export function approvalFacts(family: ApprovalFamily, payload: Record<string, unknown>, agentId = ''): ApprovalFacts {
+  return withRationale(familyFacts(family, payload, String(agentId ?? '').trim()), payload)
 }
 
 /** The engine's sentence, once. The sandbox branch already renders the denial
@@ -394,7 +512,7 @@ function withRationale(facts: ApprovalFacts, payload: Record<string, unknown>): 
   return { ...facts, rationale, facts: [rationale, ...facts.facts] }
 }
 
-function familyFacts(family: ApprovalFamily, payload: Record<string, unknown>): ApprovalFacts {
+function familyFacts(family: ApprovalFamily, payload: Record<string, unknown>, agentId = ''): ApprovalFacts {
   switch (family) {
     case 'file_write': {
       const content = String(payload.content ?? '')
@@ -523,22 +641,10 @@ function familyFacts(family: ApprovalFamily, payload: Record<string, unknown>): 
       const reason = String(payload.reason ?? '').trim()
       return { family, facts: reason ? [reason] : [] }
     }
-    case 'mcp_tool': {
-      // The first few scalar inputs under the labels their own keys read as, in
-      // key order so the same call always shows the same lines. A key is not a
-      // sentence: `repo` is "Repo", and a body collapsed into a 500-line wall is
-      // not a fact — the card states what is being sent, in the fewest words
-      // that say it (pkg/tui/overlays.go:1780-1788 does the same labelling for
-      // the terminal's block).
-      const facts: string[] = []
-      for (const key of Object.keys(payload).sort()) {
-        if (facts.length >= 3) break
-        const value = payload[key]
-        if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') continue
-        facts.push(`${mcpFieldLabel(key)}: ${mcpFieldValue(value)}`)
-      }
-      return { family, facts }
-    }
+    case 'mcp_tool':
+      return { family, facts: argumentFacts(payload, agentId) }
+    case 'builtin_tool':
+      return { family, facts: argumentFacts(payload, agentId) }
     case 'web_search': {
       const query = String(payload.query ?? '').trim()
       const rawLimit = Number(payload.results_limit)
@@ -614,6 +720,10 @@ export function approvalQuestion(family: ApprovalFamily, kind: string, payload: 
       return t('chat.approvalPermissionsQuestion')
     case 'enter_plan_mode':
       return t('chat.approvalEnterPlanQuestion')
+    case 'builtin_tool': {
+      const question = builtinQuestions[String(kind ?? '').trim().toLowerCase()]
+      return question ? question(payload) : t('chat.approvalFallbackQuestion')
+    }
     case 'mcp_tool': {
       const parts = String(kind ?? '').trim().toLowerCase().split('__')
       const server = parts[1] ?? ''
@@ -645,8 +755,11 @@ export function approvalQuestion(family: ApprovalFamily, kind: string, payload: 
  * reader behind the store's `approvalGate`, so the card that hangs on the gated
  * call reads the same gate wherever it is drawn, provider or none.
  */
-export function approvalGateOf(action: { kind: string; payloadJson: string }): { facts: ApprovalFacts; question: string } {
+export function approvalGateOf(action: { kind: string; payloadJson: string; agentId?: string }): { facts: ApprovalFacts; question: string } {
   const payload = parseApprovalPayload(action.payloadJson)
   const family = approvalFamily(action.kind, payload)
-  return { facts: approvalFacts(family, payload), question: approvalQuestion(family, action.kind, payload) }
+  return {
+    facts: approvalFacts(family, payload, action.agentId),
+    question: approvalQuestion(family, action.kind, payload),
+  }
 }

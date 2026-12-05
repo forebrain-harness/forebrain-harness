@@ -33,7 +33,10 @@ describe('approvalGates', () => {
     }
     expect(approvalFamily('read_file', protectedRead)).toBe('protected_read')
     expect(approvalFamily('lsp', protectedRead)).toBe('protected_read')
-    expect(approvalFamily('read_file', {})).toBe('fallback')
+    // A plain read and a file-less symbol lookup are built-in tools with a
+    // question of their own, not the two-choice card.
+    expect(approvalFamily('read_file', {})).toBe('builtin_tool')
+    expect(approvalFamily('process', { action: 'kill', id: 3 })).toBe('builtin_tool')
     expect(approvalFamily('write_file', {})).toBe('file_write')
     expect(approvalFamily('edit_file', {})).toBe('file_edit')
     expect(approvalFamily('apply_patch', {})).toBe('apply_patch')
@@ -48,7 +51,29 @@ describe('approvalGates', () => {
     // A question is not an approval; a caller that lands here with one gets
     // the two-choice card, never a card pretending to know more.
     expect(approvalFamily('user_interaction', {})).toBe('fallback')
-    expect(approvalFamily('lsp', {})).toBe('fallback')
+    expect(approvalFamily('lsp', {})).toBe('builtin_tool')
+  })
+
+  it('gives every built-in tool a card of its own; only a name that is neither built-in nor MCP falls back', () => {
+    // The closed set of tools the source registers (pkg/tool registry.go,
+    // registerSessionAndMemoryTools; pkg/run capture.go, skills.go,
+    // subagent.go, peer_tools.go). pkg/tui's
+    // TestEveryBuiltInToolHasAnApprovalTitle reads the registry itself and
+    // checks this file names each one, so the list cannot quietly fall
+    // behind a new tool.
+    const builtIn = [
+      'context_budget', 'edit_file', 'enter_plan_mode', 'exit_plan_mode', 'intermediate_tool',
+      'memories_add_ad_hoc_note', 'memories_list', 'memories_read', 'memories_search', 'present_files',
+      'process', 'read_file', 'request_permissions', 'retrieve_output', 'session_todo', 'shell',
+      'web_fetch', 'web_search', 'write_file', 'lsp', 'capture', 'skill', 'skill_publish',
+      'list_usable_models', 'peer_list', 'peer_send', 'subagent_run', 'subagent_fanout', 'subagent_send',
+      'subagent_continue', 'subagent_close', 'subagent_wait', 'subagent_status', 'subagent_list', 'apply_patch',
+    ]
+    for (const kind of builtIn) {
+      expect(approvalFamily(kind, {}), kind).not.toBe('fallback')
+    }
+    expect(approvalFamily('mcp__github__create_issue', {})).toBe('mcp_tool')
+    expect(approvalFamily('some_third_party_tool', {})).toBe('fallback')
   })
 
   it('counts written lines the way every surface does: a trailing newline is not a line', () => {
