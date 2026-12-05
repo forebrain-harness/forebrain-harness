@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1085,7 +1086,7 @@ func TestCodingExitPlanModeNeedsNoPlanMode(t *testing.T) {
 // drifted sentence here is a behavior change, not a wording tweak. The
 // rendering must also consume every placeholder — no %! artifact survives.
 func TestHandOffContractRendersVerbatim(t *testing.T) {
-	rendered := HandOffPlanExecutionPrompt("/plans/283/plan.md", "zhipuai/glm-5.3", "llm_row2", "xhigh")
+	rendered := HandOffPlanExecutionPrompt("/plans/283/plan.md", "zhipuai/glm-5.3", "llm_row2", "xhigh", false)
 	if strings.Contains(rendered, "%!") {
 		t.Fatalf("a placeholder was not consumed:\n%s", rendered)
 	}
@@ -1154,7 +1155,7 @@ NOTES: deviations, revision rounds, anything left unresolved`
 		t.Fatalf("contract drifted:\n got: %q\nwant: %q", rendered, want)
 	}
 	// An approval that named no level names none in the contract either.
-	plain := HandOffPlanExecutionPrompt("/plans/283/plan.md", "zhipuai/glm-5.3", "llm_row2", "")
+	plain := HandOffPlanExecutionPrompt("/plans/283/plan.md", "zhipuai/glm-5.3", "llm_row2", "", false)
 	if wantPlain := strings.ReplaceAll(want, `model "llm_row2", reasoning_effort "xhigh"`, `model "llm_row2"`); plain != wantPlain {
 		t.Fatalf("no-level contract drifted:\n got: %q\nwant: %q", plain, wantPlain)
 	}
@@ -1165,11 +1166,102 @@ NOTES: deviations, revision rounds, anything left unresolved`
 	}
 }
 
+// TestHandOffInPlaceContractRendersVerbatim pins the in-place hand-off
+// contract (plan 439) byte for byte, on the same terms as the worktree one
+// above. It must also carry nothing that presumes a repository: no worktree,
+// no diff against a commit, no "confirm this is a git repository".
+func TestHandOffInPlaceContractRendersVerbatim(t *testing.T) {
+	rendered := HandOffPlanExecutionPrompt("/plans/283/plan.md", "zhipuai/glm-5.3", "llm_row2", "xhigh", true)
+	if strings.Contains(rendered, "%!") {
+		t.Fatalf("a placeholder was not consumed:\n%s", rendered)
+	}
+	const want = `You are the tech lead for an approved plan. The user handed its implementation to another model, zhipuai/glm-5.3. The plan file is:
+
+  /plans/283/plan.md
+
+It remains writable in this mode; keep the original plan readable beside the implementation record.
+
+You do not implement the plan yourself. One executor subagent does, on zhipuai/glm-5.3, directly in the project directory: there is no git history to start a worktree from, so there is no branch or commit to isolate the work. You dispatch it, review its work the way a tech lead reviews a pull request against its spec, and give the verdict. Never initialize a repository, commit or discard anything in the project yourself.
+
+## Before you dispatch
+
+1. Run the plan's drift check yourself in the project directory, and if the plan declares dependencies, confirm they are complete. A mismatch is a STOP: report it to the user instead of dispatching. If the plan's drift check, one of its steps or one of its done criteria needs git history, there is none to use here: take the files as they stand as the baseline, skip the git part, say so in your record, and continue.
+
+## Dispatch exactly one executor
+
+Read the whole plan file now. Call subagent_run with subagent_type "general-purpose", model "llm_row2", reasoning_effort "xhigh", a short title, and a task made of these four parts, in order:
+
+The model and thinking level in that call are the user's own approval choices: pass them exactly as written. Never substitute another model or thinking level, and never add a thinking level the call does not name.
+
+1. Where to work. Do not pass a "worktree" argument: there is no git history to start one from, so the dispatch runs the executor directly in the project directory and every edit lands in the project's own files. Your brief tells the executor that it works in place; never ask it to create a repository, a worktree or a branch.
+2. This preamble, word for word:
+   You are the executor for the implementation plan below. Work directly in the project directory: there is no git history to start a worktree from, so there is no worktree and no branch. Follow the plan step by step. Run every verification command and confirm the expected result before moving on. Touch only the files the plan lists as in scope. If any STOP condition occurs, stop immediately and report. Do not improvise around obstacles. Do not initialize a repository, commit, or change anything the plan does not name: your edits land directly in the project's files and no branch holds a copy of what was there. Skip any instruction to update a backlog index or the plan file: your reviewer maintains them. If a plan step or check needs git history (a commit, a branch, a worktree, a diff against a base), skip it, say so under NOTES, and continue. Before reporting, audit every claim in your report against an actual tool result from this session; only report what you can point to evidence for, and if a verification failed or was skipped, say so plainly. When finished, reply with exactly the report format below.
+3. This report format:
+   STATUS: COMPLETE | STOPPED
+   STEPS: per step - done/skipped + verification command result
+   STOPPED BECAUSE: (only if STOPPED) which STOP condition, what was observed
+   FILES CHANGED: list, with what changed in each file
+   NOTES: deviations, surprises, judgment calls
+4. The plan itself, copied in whole, followed by its file path. Do not summarize or shorten it.
+
+## Review: your real job
+
+Run your checks in the project directory, where the executor worked. Never fix anything yourself.
+
+1. Re-run every done criterion of the plan there. Do not trust the report: verify.
+2. Scope: there is no base commit to diff against, so the executor's FILES CHANGED list is the change set. Check every path on it against the plan's in-scope list. Any change outside scope fails review.
+3. Read every changed file where the executor says it changed something. Judge it against the plan's intent (does it solve the actual problem?) and against the project conventions the plan names.
+4. Audit the new tests: read what they assert. A test that asserts nothing meaningful proves nothing.
+
+Documented deviations are judged on merit: a minimal, explained adaptation that serves the plan's intent and stays in scope is acceptable; an undocumented deviation fails review.
+
+## Verdict
+
+- APPROVE: every criterion passes in your own run, scope is clean, quality holds.
+- REVISE: fixable gaps. Send the same executor specific, actionable feedback with subagent_continue, then review again. At most two revision rounds; after that, BLOCK.
+- BLOCK: a STOP condition was hit, scope was violated beyond repair, or the revision rounds ran out.
+
+## Close the plan loop
+
+Before your final answer, mark each plan task done, partially done or not done and append exactly the heading ## Implementation Status to the plan file. Record the verdict, that the work was done in place with nothing committed, every deviation and why, anything not done, and each verification result you ran yourself.
+
+Finish with this report; omit BLOCKED BECAUSE unless blocked:
+
+VERDICT: APPROVE | BLOCK
+CHANGES: in place in the project directory, nothing committed
+CHECKS: each done criterion - pass or fail, from your own run
+SCOPE: files changed, and anything outside scope
+BLOCKED BECAUSE: what stopped it
+NOTES: deviations, revision rounds, anything left unresolved`
+	if rendered != want {
+		t.Fatalf("in-place contract drifted:\n got: %q\nwant: %q", rendered, want)
+	}
+	// An approval that named no level names none in the contract either.
+	plain := HandOffPlanExecutionPrompt("/plans/283/plan.md", "zhipuai/glm-5.3", "llm_row2", "", true)
+	if wantPlain := strings.ReplaceAll(want, `model "llm_row2", reasoning_effort "xhigh"`, `model "llm_row2"`); plain != wantPlain {
+		t.Fatalf("no-level in-place contract drifted:\n got: %q\nwant: %q", plain, wantPlain)
+	}
+	for _, marker := range []string{"subagent_run", `model "llm_row2", reasoning_effort "xhigh"`, "FILES CHANGED: list, with what changed in each file", "CHANGES: in place in the project directory, nothing committed", state.ImplementationHeading, "general-purpose"} {
+		if !strings.Contains(rendered, marker) {
+			t.Fatalf("in-place contract missing %q", marker)
+		}
+	}
+	for _, gone := range []string{".worktrees", "git diff", "git status --porcelain", "WORKTREE:", "Confirm the project is a git repository", "Read the full diff"} {
+		if strings.Contains(rendered, gone) {
+			t.Fatalf("in-place contract still presumes a repository (%q):\n%s", gone, rendered)
+		}
+	}
+}
+
 // TestExitPlanModeHandOffRecordsTheRowAndReturnsTheContract pins the replay:
 // an approved answer carrying hand_off_model leaves plan mode, writes the row
 // into the mode state, and answers with the hand-off contract rather than the
 // self-execution one.
 func TestExitPlanModeHandOffRecordsTheRowAndReturnsTheContract(t *testing.T) {
+	// This replay was written for the worktree contract; it keeps running that
+	// variant (plan 439 added the in-place one beside it).
+	t.Cleanup(func() { handOffRunsInPlace = defaultHandOffRunsInPlace })
+	handOffRunsInPlace = func(context.Context, string) bool { return false }
 	st, rt, home, sid := officePlanOnlySetup(t, `{"decision":"accept","hand_off_model":{"id":"llm_row2","provider":"zhipuai","model":"glm-5.3"}}`)
 
 	tool, err := newExitPlanModeToolFor(st, home, "", rt)
@@ -1217,6 +1309,48 @@ func TestExitPlanModeHandOffRecordsTheRowAndReturnsTheContract(t *testing.T) {
 	if final.PlanHandOff == nil || final.PlanHandOff.ModelID != "llm_row2" || final.PlanHandOff.Model != "glm-5.3" {
 		t.Fatalf("mode state must record the hand-off row: %+v", final)
 	}
+	if final.PlanHandOff.InPlace {
+		t.Fatal("a git-backed project must not record an in-place hand-off")
+	}
+}
+
+// TestExitPlanModeHandOffOutsideARepositoryRunsInPlace pins the replay for a
+// project with no repository (plan 439): the hand-off is recorded as in place,
+// the message says the executor works directly in the project directory, and
+// on_completion is the in-place contract. The fixture's context carries no
+// project root, so the default decision applies untouched — no test double.
+func TestExitPlanModeHandOffOutsideARepositoryRunsInPlace(t *testing.T) {
+	st, rt, home, sid := officePlanOnlySetup(t, `{"decision":"accept","hand_off_model":{"id":"llm_row2","provider":"zhipuai","model":"glm-5.3"}}`)
+
+	tool, err := newExitPlanModeToolFor(st, home, "", rt)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	tctx := withSession(context.Background(), sid)
+	tctx = WithConversationSessionID(tctx, "conv-office-exit")
+	tctx = WithRunID(tctx, "run-office-exit")
+	raw, err := tool.Handle(tctx, `{}`)
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(raw.(string)), &obj); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	wantMsg := "Exited plan mode. The user handed this plan to zhipuai/glm-5.3: dispatch one executor subagent on that model to carry it out directly in the project directory, then review its work. Do not implement the plan yourself."
+	if obj["message"] != wantMsg {
+		t.Fatalf("message must be the verbatim in-place hand-off sentence:\n got: %q\nwant: %q", obj["message"], wantMsg)
+	}
+	if got, want := obj["on_completion"], HandOffPlanExecutionPrompt(officePlanFile(home), "zhipuai/glm-5.3", "llm_row2", "", true); got != want {
+		t.Fatalf("on_completion is not the in-place hand-off contract:\n got: %q\nwant: %q", got, want)
+	}
+	if strings.Contains(obj["on_completion"].(string), ".worktrees") {
+		t.Fatal("an in-place hand-off contract must not name a worktree directory")
+	}
+	final, _ := state.Get(home, sid)
+	if final.PlanHandOff == nil || !final.PlanHandOff.InPlace {
+		t.Fatalf("mode state must record the hand-off as in place: %+v", final.PlanHandOff)
+	}
 }
 
 // The level the user picked rides the result and the contract as arguments
@@ -1224,6 +1358,9 @@ func TestExitPlanModeHandOffRecordsTheRowAndReturnsTheContract(t *testing.T) {
 // pass it to subagent_run, and the mode state still records it so the
 // recurring reminder keeps naming it.
 func TestExitPlanModeHandOffCarriesThePickedLevelIntoTheContract(t *testing.T) {
+	// Written for the worktree contract, like the test above.
+	t.Cleanup(func() { handOffRunsInPlace = defaultHandOffRunsInPlace })
+	handOffRunsInPlace = func(context.Context, string) bool { return false }
 	st, rt, home, sid := officePlanOnlySetup(t, `{"decision":"accept","hand_off_model":{"id":"llm_row2","provider":"zhipuai","model":"glm-5.3","effort":"medium"}}`)
 	tool, err := newExitPlanModeToolFor(st, home, "", rt)
 	if err != nil {
@@ -1345,7 +1482,7 @@ NOTES: deviations, surprises, judgment calls and anything left unresolved`
 func TestHandOffPlanSetContractRendersVerbatim(t *testing.T) {
 	entry := "/proj/plans/README.md"
 	phases := []string{"/proj/plans/001-foundation.md", "/proj/plans/002-storage.md"}
-	rendered := HandOffPlanSetExecutionPrompt(entry, phases, "zhipuai/glm-5.3", "llm_row2", "xhigh")
+	rendered := HandOffPlanSetExecutionPrompt(entry, phases, "zhipuai/glm-5.3", "llm_row2", "xhigh", false)
 	if strings.Contains(rendered, "%!") {
 		t.Fatalf("a placeholder was not consumed:\n%s", rendered)
 	}
@@ -1397,9 +1534,98 @@ NOTES: deviations, revision rounds, anything left unresolved`
 		t.Fatalf("plan-set hand-off contract drifted:\n got: %q\nwant: %q", rendered, want)
 	}
 	// An approval that named no level names none in the contract either.
-	plain := HandOffPlanSetExecutionPrompt(entry, phases, "zhipuai/glm-5.3", "llm_row2", "")
+	plain := HandOffPlanSetExecutionPrompt(entry, phases, "zhipuai/glm-5.3", "llm_row2", "", false)
 	if wantPlain := strings.ReplaceAll(want, `model "llm_row2", reasoning_effort "xhigh"`, `model "llm_row2"`); plain != wantPlain {
 		t.Fatalf("no-level plan-set contract drifted:\n got: %q\nwant: %q", plain, wantPlain)
+	}
+}
+
+// TestHandOffPlanSetInPlaceContractRendersVerbatim pins the in-place plan-set
+// contract (plan 439) byte for byte, whole, on the same terms as T18.
+func TestHandOffPlanSetInPlaceContractRendersVerbatim(t *testing.T) {
+	entry := "/proj/plans/README.md"
+	phases := []string{"/proj/plans/001-foundation.md", "/proj/plans/002-storage.md"}
+	rendered := HandOffPlanSetExecutionPrompt(entry, phases, "zhipuai/glm-5.3", "llm_row2", "xhigh", true)
+	if strings.Contains(rendered, "%!") {
+		t.Fatalf("a placeholder was not consumed:\n%s", rendered)
+	}
+	const want = `You are the tech lead for an approved plan set. The user handed its implementation to another model, zhipuai/glm-5.3. The index is:
+
+  /proj/plans/README.md
+
+The phase files, in execution order:
+
+  /proj/plans/001-foundation.md
+  /proj/plans/002-storage.md
+
+They remain writable in this mode; keep each original plan readable beside its implementation record.
+
+You do not implement the set yourself. One executor subagent per phase does, on zhipuai/glm-5.3, directly in the project directory: there is no git history to start a worktree from, so there is no branch or commit to isolate the work. You dispatch them in the order listed, review each one's work the way a tech lead reviews a pull request against its spec, and give the verdict. Never initialize a repository, commit or discard anything in the project yourself.
+
+## Before you dispatch
+
+1. Run the plan's drift check yourself in the project directory, and if the plan declares dependencies, confirm they are complete. A mismatch is a STOP: report it to the user instead of dispatching. If the plan's drift check, one of its steps or one of its done criteria needs git history, there is none to use here: take the files as they stand as the baseline, skip the git part, say so in your record, and continue.
+
+## Dispatch one executor per phase
+
+Read the whole phase file now. For each phase in the order listed, call subagent_run with subagent_type "general-purpose", model "llm_row2", reasoning_effort "xhigh", a short title naming the phase, and a task made of these four parts, in order:
+
+The model and thinking level in every call are the user's own approval choices: pass them exactly as written, the same on every call. Never substitute another model or thinking level, and never add a thinking level the call does not name.
+
+1. Where to work. Do not pass a "worktree" argument: there is no git history to start one from, so the dispatch runs the executor directly in the project directory and every edit lands in the project's own files. Your brief tells the executor that it works in place; never ask it to create a repository, a worktree or a branch.
+2. This preamble, word for word:
+   You are the executor for the implementation plan below. Work directly in the project directory: there is no git history to start a worktree from, so there is no worktree and no branch. Follow the plan step by step. Run every verification command and confirm the expected result before moving on. Touch only the files the plan lists as in scope. If any STOP condition occurs, stop immediately and report. Do not improvise around obstacles. Do not initialize a repository, commit, or change anything the plan does not name: your edits land directly in the project's files and no branch holds a copy of what was there. Skip any instruction to update a backlog index or the plan file: your reviewer maintains them. If a plan step or check needs git history (a commit, a branch, a worktree, a diff against a base), skip it, say so under NOTES, and continue. Before reporting, audit every claim in your report against an actual tool result from this session; only report what you can point to evidence for, and if a verification failed or was skipped, say so plainly. When finished, reply with exactly the report format below.
+3. This report format:
+   STATUS: COMPLETE | STOPPED
+   STEPS: per step - done/skipped + verification command result
+   STOPPED BECAUSE: (only if STOPPED) which STOP condition, what was observed
+   FILES CHANGED: list, with what changed in each file
+   NOTES: deviations, surprises, judgment calls
+4. The phase plan itself, copied in whole, followed by its file path. Do not summarize or shorten it.
+
+Wait for each executor's report and give its verdict before dispatching the next phase. APPROVE: continue to the next phase. BLOCK: stop; do not dispatch the remaining phases. Each phase's work is already in the project's files, so the next executor starts from them as they are.
+
+## Review: your real job
+
+Run your checks in the project directory, where the executor worked. Never fix anything yourself.
+
+1. Re-run every done criterion of the plan there. Do not trust the report: verify.
+2. Scope: there is no base commit to diff against, so the executor's FILES CHANGED list is the change set. Check every path on it against the plan's in-scope list. Any change outside scope fails review.
+3. Read every changed file where the executor says it changed something. Judge it against the plan's intent (does it solve the actual problem?) and against the project conventions the plan names.
+4. Audit the new tests: read what they assert. A test that asserts nothing meaningful proves nothing.
+
+Documented deviations are judged on merit: a minimal, explained adaptation that serves the plan's intent and stays in scope is acceptable; an undocumented deviation fails review.
+
+## Verdict
+
+- APPROVE: every criterion passes in your own run, scope is clean, quality holds.
+- REVISE: fixable gaps. Send the same executor specific, actionable feedback with subagent_continue, then review again. At most two revision rounds; after that, BLOCK.
+- BLOCK: a STOP condition was hit, scope was violated beyond repair, or the revision rounds ran out.
+
+## Close the plan loop
+
+Before your final answer, mark each plan task done, partially done or not done and append exactly the heading ## Implementation Status to EACH phase file as its verdict lands. Record the verdict, that the phase was done in place with nothing committed, every deviation and why, anything not done, and each verification result you ran yourself. Update the README.md status table row for each phase (TODO / IN PROGRESS / DONE / BLOCKED / REJECTED); do not edit rows that are not yours.
+
+Finish with this report; omit BLOCKED BECAUSE unless blocked:
+
+VERDICT: APPROVE | BLOCK
+CHANGES: per phase — in place in the project directory, nothing committed
+CHECKS: each done criterion of each phase - pass or fail, from your own run
+SCOPE: files changed, and anything outside scope
+BLOCKED BECAUSE: what stopped it
+NOTES: deviations, revision rounds, anything left unresolved`
+	if rendered != want {
+		t.Fatalf("in-place plan-set hand-off contract drifted:\n got: %q\nwant: %q", rendered, want)
+	}
+	// An approval that named no level names none in the contract either.
+	plain := HandOffPlanSetExecutionPrompt(entry, phases, "zhipuai/glm-5.3", "llm_row2", "", true)
+	if wantPlain := strings.ReplaceAll(want, `model "llm_row2", reasoning_effort "xhigh"`, `model "llm_row2"`); plain != wantPlain {
+		t.Fatalf("no-level in-place plan-set contract drifted:\n got: %q\nwant: %q", plain, wantPlain)
+	}
+	for _, gone := range []string{"WORKTREE:", ".worktrees", "merged into the checkout"} {
+		if strings.Contains(rendered, gone) {
+			t.Fatalf("in-place plan-set contract still presumes worktrees (%q):\n%s", gone, rendered)
+		}
 	}
 }
 
@@ -1420,7 +1646,7 @@ func TestSinglePlanContractsSurviveTheSharedSections(t *testing.T) {
 	if strings.Index(exec, planExecuteContractSection) > strings.Index(exec, planSelfReviewSection) {
 		t.Fatalf("the execution contract lists review before execution")
 	}
-	hand := HandOffPlanExecutionPrompt("/plans/283/plan.md", "zhipuai/glm-5.3", "llm_row2", "xhigh")
+	hand := HandOffPlanExecutionPrompt("/plans/283/plan.md", "zhipuai/glm-5.3", "llm_row2", "xhigh", false)
 	for _, section := range []string{planHandOffBeforeDispatchSection, planHandOffReviewSection, planHandOffVerdictSection, planHandOffExecutorPreamble, planHandOffReportFormat} {
 		if n := strings.Count(hand, section); n != 1 {
 			t.Fatalf("section appears %d times in the hand-off contract, want 1", n)
@@ -1428,6 +1654,73 @@ func TestSinglePlanContractsSurviveTheSharedSections(t *testing.T) {
 	}
 	if strings.Contains(hand, "%!") {
 		t.Fatalf("hand-off contract placeholder not consumed:\n%s", hand)
+	}
+
+	// Plan 439: the in-place variant says each of its own four sections once
+	// and none of the worktree variant's — and the other way round.
+	inPlace := HandOffPlanExecutionPrompt("/plans/283/plan.md", "zhipuai/glm-5.3", "llm_row2", "xhigh", true)
+	for _, section := range []string{handOffInPlace.beforeDispatch, handOffInPlace.preamble, handOffInPlace.reportFormat, handOffInPlace.review} {
+		if n := strings.Count(inPlace, section); n != 1 {
+			t.Fatalf("in-place section appears %d times in the in-place contract, want 1", n)
+		}
+		if n := strings.Count(hand, section); n != 0 {
+			t.Fatalf("in-place section appears %d times in the worktree contract, want 0", n)
+		}
+	}
+	for _, section := range []string{planHandOffBeforeDispatchSection, planHandOffExecutorPreamble, planHandOffReportFormat, planHandOffReviewSection} {
+		if n := strings.Count(inPlace, section); n != 0 {
+			t.Fatalf("worktree section appears %d times in the in-place contract, want 0", n)
+		}
+	}
+	// Every sentence both variants share is in both, once.
+	for _, shared := range []string{
+		planHandOffBeforeDispatchHeading, planHandOffReviewHeading,
+		planHandOffPreambleOpen, planHandOffPreambleSteps, planHandOffPreambleSkipsIndex, planHandOffPreambleBeforeReporting,
+		planHandOffReportHead, planHandOffReportMiddle, planHandOffReportTail,
+		planHandOffNeverFix, planHandOffDoNotTrust, planHandOffOutOfScopeFails, planHandOffJudgeIt, planHandOffAuditAndDeviations,
+		planHandOffVerdictSection,
+	} {
+		for name, contract := range map[string]string{"worktree": hand, "in-place": inPlace} {
+			if n := strings.Count(contract, shared); n != 1 {
+				t.Fatalf("a shared sentence appears %d times in the %s contract, want 1: %q", n, name, shared)
+			}
+		}
+	}
+}
+
+// TestHandOffRunsInPlaceWithoutUsableHistory pins the default decision with
+// real git and no test double: a project outside any repository runs in place,
+// and so does a repository with no commit yet — `git worktree list` answers
+// that one with a root, but `worktree add … HEAD` dies on the unborn HEAD.
+// One commit is what turns the hand-off back to a worktree.
+func TestHandOffRunsInPlaceWithoutUsableHistory(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	ctx := context.Background()
+	if !handOffRunsInPlace(ctx, t.TempDir()) {
+		t.Fatal("a project outside any repository must run in place")
+	}
+	repo := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	// A root is found here; only the missing commit says there is nothing to
+	// check a worktree out from.
+	if MainWorktreeRoot(ctx, repo) == "" {
+		t.Fatal("fixture: `git worktree list` no longer names the root of a repository without commits")
+	}
+	if !handOffRunsInPlace(ctx, repo) {
+		t.Fatal("a repository without a commit has no worktree to start from and must run in place")
+	}
+	git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init")
+	if handOffRunsInPlace(ctx, repo) {
+		t.Fatal("a repository with a commit must hand off into a worktree")
 	}
 }
 
@@ -1481,6 +1774,9 @@ func TestExitPlanModeApprovedSetCarriesTheSetContract(t *testing.T) {
 // T22: handing a plan set off names the set, the per-phase dispatch, the set
 // hand-off contract and the phase list — never the single-plan sentence.
 func TestExitPlanModeHandedOffSetCarriesTheSetContract(t *testing.T) {
+	// Written for the worktree contract, like the single-plan replay above.
+	t.Cleanup(func() { handOffRunsInPlace = defaultHandOffRunsInPlace })
+	handOffRunsInPlace = func(context.Context, string) bool { return false }
 	st, rt, home, sid, phases := officePlanSetSetup(t, `{"decision":"accept","hand_off_model":{"id":"llm_row2","provider":"zhipuai","model":"glm-5.3","effort":"xhigh"}}`)
 	tool, err := newExitPlanModeToolFor(st, home, "", rt)
 	if err != nil {
@@ -1499,7 +1795,7 @@ func TestExitPlanModeHandedOffSetCarriesTheSetContract(t *testing.T) {
 	if obj["message"] != wantMsg {
 		t.Fatalf("message drifted:\n got: %q\nwant: %q", obj["message"], wantMsg)
 	}
-	if got, want := obj["on_completion"], HandOffPlanSetExecutionPrompt(index, phases, "zhipuai/glm-5.3", "llm_row2", "xhigh"); got != want {
+	if got, want := obj["on_completion"], HandOffPlanSetExecutionPrompt(index, phases, "zhipuai/glm-5.3", "llm_row2", "xhigh", false); got != want {
 		t.Fatalf("on_completion is not the plan-set hand-off contract:\n got: %q\nwant: %q", got, want)
 	}
 	files, _ := obj["plan_files"].([]any)
@@ -1515,6 +1811,38 @@ func TestExitPlanModeHandedOffSetCarriesTheSetContract(t *testing.T) {
 	final, _ := state.Get(home, sid)
 	if final.PlanHandOff == nil || final.PlanHandOff.Effort != "xhigh" {
 		t.Fatalf("mode state must record the hand-off row and level: %+v", final.PlanHandOff)
+	}
+}
+
+// TestExitPlanModeHandedOffSetOutsideARepositoryRunsInPlace is T22 for a
+// project with no repository (plan 439): the set's message and contract are
+// the in-place variant, and the hand-off is recorded as in place. No test
+// double: the fixture's context carries no project root.
+func TestExitPlanModeHandedOffSetOutsideARepositoryRunsInPlace(t *testing.T) {
+	st, rt, home, sid, phases := officePlanSetSetup(t, `{"decision":"accept","hand_off_model":{"id":"llm_row2","provider":"zhipuai","model":"glm-5.3","effort":"xhigh"}}`)
+	tool, err := newExitPlanModeToolFor(st, home, "", rt)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	raw, err := tool.Handle(exitSetCtx(sid), `{}`)
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(raw.(string)), &obj); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	index := filepath.Join(state.PlanDir("", home), "README.md")
+	wantMsg := "Exited plan mode. The user handed this plan set to zhipuai/glm-5.3: dispatch one executor subagent per phase in NNN order on that model, each directly in the project directory, then review each one's work. Do not implement the plans yourself."
+	if obj["message"] != wantMsg {
+		t.Fatalf("message drifted:\n got: %q\nwant: %q", obj["message"], wantMsg)
+	}
+	if got, want := obj["on_completion"], HandOffPlanSetExecutionPrompt(index, phases, "zhipuai/glm-5.3", "llm_row2", "xhigh", true); got != want {
+		t.Fatalf("on_completion is not the in-place plan-set hand-off contract:\n got: %q\nwant: %q", got, want)
+	}
+	final, _ := state.Get(home, sid)
+	if final.PlanHandOff == nil || !final.PlanHandOff.InPlace || final.PlanHandOff.Effort != "xhigh" {
+		t.Fatalf("mode state must record the hand-off as in place, with the level: %+v", final.PlanHandOff)
 	}
 }
 

@@ -665,37 +665,74 @@ func phasePathBlock(phases []string) string {
 	return strings.Join(lines, "\n")
 }
 
-// planHandOffBeforeDispatchSection, planHandOffExecutorPreamble,
-// planHandOffReportFormat, planHandOffReviewSection and planHandOffVerdictSection
-// are the parts an approved plan and an approved plan set share verbatim. The
-// hand-off contract is the twin of the execution contract above and moves with
-// it: these words exist once, and both contracts splice them in.
-const planHandOffBeforeDispatchSection = `## Before you dispatch
+// The hand-off contract comes in two variants that differ in one thing:
+// where the executor works. With a git history to start from, the executor
+// works in a worktree of its own (plan 283); with none — the project sits
+// outside any repository, or inside one that has no commit yet — it works
+// in place, directly in the project directory (plan 439). Both variants are
+// the twin of the execution contract above and move with it, and every
+// sentence they share is written once here. planHandOffBeforeDispatchSection,
+// planHandOffExecutorPreamble, planHandOffReportFormat, planHandOffReviewSection
+// and planHandOffVerdictSection are the worktree variant's parts, spliced in
+// whole by both the single-plan and the plan-set contract; their
+// planHandOffInPlace… counterparts say the same things for the in-place
+// variant. handOffWording names which set a rendering uses.
+const planHandOffBeforeDispatchHeading = `## Before you dispatch
 
-1. Confirm the project is a git repository: "git rev-parse --show-toplevel" must succeed. If it does not, stop and tell the user this hand-off needs a git repository.
+`
+
+const planHandOffPreambleOpen = `You are the executor for the implementation plan below. `
+
+const planHandOffPreambleSteps = ` Follow the plan step by step. Run every verification command and confirm the expected result before moving on. Touch only the files the plan lists as in scope. If any STOP condition occurs, stop immediately and report. Do not improvise around obstacles.`
+
+const planHandOffPreambleSkipsIndex = ` Skip any instruction to update a backlog index or the plan file: your reviewer maintains them.`
+
+const planHandOffPreambleBeforeReporting = ` Before reporting, audit every claim in your report against an actual tool result from this session; only report what you can point to evidence for, and if a verification failed or was skipped, say so plainly. When finished, reply with exactly the report format below.`
+
+const planHandOffReportHead = `3. This report format:
+   STATUS: COMPLETE | STOPPED
+`
+
+const planHandOffReportMiddle = `   STEPS: per step - done/skipped + verification command result
+   STOPPED BECAUSE: (only if STOPPED) which STOP condition, what was observed
+`
+
+const planHandOffReportTail = `   NOTES: deviations, surprises, judgment calls`
+
+const planHandOffReviewHeading = `## Review: your real job
+
+`
+
+const planHandOffNeverFix = ` Never fix anything yourself.`
+
+const planHandOffDoNotTrust = `. Do not trust the report: verify.`
+
+const planHandOffOutOfScopeFails = ` Any change outside scope fails review.`
+
+const planHandOffJudgeIt = ` Judge it against the plan's intent (does it solve the actual problem?) and against the project conventions the plan names.`
+
+const planHandOffAuditAndDeviations = `4. Audit the new tests: read what they assert. A test that asserts nothing meaningful proves nothing.
+
+Documented deviations are judged on merit: a minimal, explained adaptation that serves the plan's intent and stays in scope is acceptable; an undocumented deviation fails review.`
+
+const planHandOffBeforeDispatchSection = planHandOffBeforeDispatchHeading + `1. Confirm the project is a git repository: "git rev-parse --show-toplevel" must succeed. If it does not, stop and tell the user this hand-off needs a git repository.
 2. Run the plan's drift check yourself in the current checkout, and if the plan declares dependencies, confirm they are complete. A mismatch is a STOP: report it to the user instead of dispatching.
 3. Run "git status --porcelain". A new worktree starts from the last commit, so uncommitted changes in files the plan touches will not be in it. If there are any, ask the user with user_interaction whether to proceed from the last commit or to wait. Never commit, stash or discard their changes yourself.`
 
-const planHandOffExecutorPreamble = `You are the executor for the implementation plan below. Work only inside the git worktree named above. Follow the plan step by step. Run every verification command and confirm the expected result before moving on. Touch only the files the plan lists as in scope. If any STOP condition occurs, stop immediately and report. Do not improvise around obstacles. A fresh worktree has no installed dependencies or build output: install and build what the verification commands need first. Commit your work in the worktree, on its own branch, following the plan's git workflow when it has one; never push, merge or touch any other branch. Skip any instruction to update a backlog index or the plan file: your reviewer maintains them. Before reporting, audit every claim in your report against an actual tool result from this session; only report what you can point to evidence for, and if a verification failed or was skipped, say so plainly. When finished, reply with exactly the report format below.`
+const planHandOffExecutorPreamble = planHandOffPreambleOpen + `Work only inside the git worktree named above.` + planHandOffPreambleSteps +
+	` A fresh worktree has no installed dependencies or build output: install and build what the verification commands need first. Commit your work in the worktree, on its own branch, following the plan's git workflow when it has one; never push, merge or touch any other branch.` +
+	planHandOffPreambleSkipsIndex + planHandOffPreambleBeforeReporting
 
-const planHandOffReportFormat = `3. This report format:
-   STATUS: COMPLETE | STOPPED
-   WORKTREE: path and branch
-   STEPS: per step - done/skipped + verification command result
-   STOPPED BECAUSE: (only if STOPPED) which STOP condition, what was observed
-   FILES CHANGED: list
-   NOTES: deviations, surprises, judgment calls`
+const planHandOffReportFormat = planHandOffReportHead + `   WORKTREE: path and branch
+` + planHandOffReportMiddle + `   FILES CHANGED: list
+` + planHandOffReportTail
 
-const planHandOffReviewSection = `## Review: your real job
+const planHandOffReviewSection = planHandOffReviewHeading + `Run your checks inside the executor's worktree; it is isolated and disposable.` + planHandOffNeverFix + `
 
-Run your checks inside the executor's worktree; it is isolated and disposable. Never fix anything yourself.
-
-1. Re-run every done criterion of the plan in the worktree. Do not trust the report: verify.
-2. Scope: compare "git -C <worktree> diff --stat <base>..HEAD" and "git -C <worktree> status --porcelain" with the plan's in-scope list, where <base> is the commit the worktree started from. Any change outside scope fails review.
-3. Read the full diff. Judge it against the plan's intent (does it solve the actual problem?) and against the project conventions the plan names.
-4. Audit the new tests: read what they assert. A test that asserts nothing meaningful proves nothing.
-
-Documented deviations are judged on merit: a minimal, explained adaptation that serves the plan's intent and stays in scope is acceptable; an undocumented deviation fails review.`
+1. Re-run every done criterion of the plan in the worktree` + planHandOffDoNotTrust + `
+2. Scope: compare "git -C <worktree> diff --stat <base>..HEAD" and "git -C <worktree> status --porcelain" with the plan's in-scope list, where <base> is the commit the worktree started from.` + planHandOffOutOfScopeFails + `
+3. Read the full diff.` + planHandOffJudgeIt + `
+` + planHandOffAuditAndDeviations
 
 const planHandOffVerdictSection = `## Verdict
 
@@ -703,58 +740,202 @@ const planHandOffVerdictSection = `## Verdict
 - REVISE: fixable gaps. Send the same executor specific, actionable feedback with subagent_continue, then review again. At most two revision rounds; after that, BLOCK.
 - BLOCK: a STOP condition was hit, scope was violated beyond repair, or the revision rounds ran out.`
 
+const planHandOffInPlaceBeforeDispatchSection = planHandOffBeforeDispatchHeading + `1. Run the plan's drift check yourself in the project directory, and if the plan declares dependencies, confirm they are complete. A mismatch is a STOP: report it to the user instead of dispatching. If the plan's drift check, one of its steps or one of its done criteria needs git history, there is none to use here: take the files as they stand as the baseline, skip the git part, say so in your record, and continue.`
+
+const planHandOffInPlaceExecutorPreamble = planHandOffPreambleOpen + `Work directly in the project directory: there is no git history to start a worktree from, so there is no worktree and no branch.` + planHandOffPreambleSteps +
+	` Do not initialize a repository, commit, or change anything the plan does not name: your edits land directly in the project's files and no branch holds a copy of what was there.` +
+	planHandOffPreambleSkipsIndex +
+	` If a plan step or check needs git history (a commit, a branch, a worktree, a diff against a base), skip it, say so under NOTES, and continue.` +
+	planHandOffPreambleBeforeReporting
+
+const planHandOffInPlaceReportFormat = planHandOffReportHead + planHandOffReportMiddle + `   FILES CHANGED: list, with what changed in each file
+` + planHandOffReportTail
+
+const planHandOffInPlaceReviewSection = planHandOffReviewHeading + `Run your checks in the project directory, where the executor worked.` + planHandOffNeverFix + `
+
+1. Re-run every done criterion of the plan there` + planHandOffDoNotTrust + `
+2. Scope: there is no base commit to diff against, so the executor's FILES CHANGED list is the change set. Check every path on it against the plan's in-scope list.` + planHandOffOutOfScopeFails + `
+3. Read every changed file where the executor says it changed something.` + planHandOffJudgeIt + `
+` + planHandOffAuditAndDeviations
+
+// The sentences that differ between the two variants and say the same thing
+// in the single-plan and the plan-set contract.
+const planHandOffWorktreeWhere = `in its own git worktree`
+
+const planHandOffInPlaceWhere = `directly in the project directory: there is no git history to start a worktree from, so there is no branch or commit to isolate the work`
+
+const planHandOffInPlaceLeadRule = `Never initialize a repository, commit or discard anything in the project yourself.`
+
+const planHandOffWorktreeRecord = `the worktree path and branch, the executor's commits`
+
+const planHandOffInPlaceWhereToWork = `1. Where to work. Do not pass a "worktree" argument: there is no git history to start one from, so the dispatch runs the executor directly in the project directory and every edit lands in the project's own files. Your brief tells the executor that it works in place; never ask it to create a repository, a worktree or a branch.`
+
+// handOffWording is the part of the hand-off contract that says where the
+// executor works. The two contract formats splice it in and hold every other
+// sentence once; handOffInWorktree and handOffInPlace are the two sets.
+type handOffWording struct {
+	// leadWhere and setLeadWhere complete "One executor subagent … does, on
+	// <model>, …" in the single-plan and the plan-set contract: where the
+	// executor works. Only the worktree's set variant says "each", since
+	// every phase gets a worktree of its own.
+	leadWhere    string
+	setLeadWhere string
+	// leadRule and setLeadRule close the opening paragraph with what the tech
+	// lead must never do itself.
+	leadRule    string
+	setLeadRule string
+	// beforeDispatch is the whole "## Before you dispatch" section.
+	beforeDispatch string
+	// whereToWork and setWhereToWork are item 1 of the dispatch brief.
+	whereToWork    string
+	setWhereToWork string
+	// preamble is item 2 of the dispatch brief, word for word.
+	preamble string
+	// reportFormat is item 3 of the dispatch brief.
+	reportFormat string
+	// review is the whole "## Review: your real job" section.
+	review string
+	// setPhaseHandover closes the plan set's per-phase waiting rule with where
+	// the next phase starts from.
+	setPhaseHandover string
+	// record and setRecord are what "Record the verdict, …" names next.
+	record    string
+	setRecord string
+	// changes and setChanges are the report line under VERDICT that says where
+	// the work landed.
+	changes    string
+	setChanges string
+}
+
+var handOffInWorktree = handOffWording{
+	leadWhere:        planHandOffWorktreeWhere,
+	setLeadWhere:     `each ` + planHandOffWorktreeWhere,
+	leadRule:         `Never merge, push, rebase or commit on the user's current branch, and never remove the executor's worktree or branch: merging is the user's decision.`,
+	setLeadRule:      `Never merge, push, rebase or commit on the user's current branch, and never remove an executor's worktree or branch: merging is the user's decision.`,
+	beforeDispatch:   planHandOffBeforeDispatchSection,
+	whereToWork:      `1. Where to work. Pick a short kebab-case name after the plan (the plan file name is the natural source) and pass it as subagent_run's "worktree" argument. The dispatch creates <main worktree>/.worktrees/<name> on a new branch <name> from HEAD and runs the executor inside it: every read, edit, command and commit happens there and nowhere else. Your brief tells the executor it is already in that worktree; never ask it to create one.`,
+	setWhereToWork:   `1. Where to work. Pick a short kebab-case name after the phase file (the phase file name is the natural source) and pass it as subagent_run's "worktree" argument. The dispatch creates <main worktree>/.worktrees/<name> on a new branch <name> from HEAD and runs the executor inside it: every read, edit, command and commit happens there and nowhere else. Your brief tells the executor it is already in that worktree; never ask it to create one.`,
+	preamble:         planHandOffExecutorPreamble,
+	reportFormat:     planHandOffReportFormat,
+	review:           planHandOffReviewSection,
+	setPhaseHandover: `When a phase depends on an earlier phase's work being merged into the checkout the next worktree starts from, tell the user it is ready to merge and wait for them with user_interaction; never merge it yourself.`,
+	record:           planHandOffWorktreeRecord,
+	setRecord:        planHandOffWorktreeRecord,
+	changes:          `WORKTREE: path and branch (merging it is the user's decision)`,
+	setChanges:       `WORKTREE: per phase — path and branch (merging them is the user's decision)`,
+}
+
+var handOffInPlace = handOffWording{
+	leadWhere:        planHandOffInPlaceWhere,
+	setLeadWhere:     planHandOffInPlaceWhere,
+	leadRule:         planHandOffInPlaceLeadRule,
+	setLeadRule:      planHandOffInPlaceLeadRule,
+	beforeDispatch:   planHandOffInPlaceBeforeDispatchSection,
+	whereToWork:      planHandOffInPlaceWhereToWork,
+	setWhereToWork:   planHandOffInPlaceWhereToWork,
+	preamble:         planHandOffInPlaceExecutorPreamble,
+	reportFormat:     planHandOffInPlaceReportFormat,
+	review:           planHandOffInPlaceReviewSection,
+	setPhaseHandover: `Each phase's work is already in the project's files, so the next executor starts from them as they are.`,
+	record:           `that the work was done in place with nothing committed`,
+	setRecord:        `that the phase was done in place with nothing committed`,
+	changes:          `CHANGES: in place in the project directory, nothing committed`,
+	setChanges:       `CHANGES: per phase — in place in the project directory, nothing committed`,
+}
+
 // planHandOffContractFormat is the contract a handed-off plan runs under,
 // written after the improve skill's execute variant (owner 2026-11-10): the
 // primary agent stays as the tech lead, one executor subagent does the work
-// on the chosen model in its own git worktree, and the verdict is the tech
-// lead's own review. The placeholders are the plan file path (%[1]s), the
-// model's display name (%[2]s, used twice), the model-and-level argument clause
-// passed to subagent_run (%[3]s: always the configured row id, plus
-// reasoning_effort when the approval named one) and
-// state.ImplementationHeading (%[4]s).
+// on the chosen model, and the verdict is the tech lead's own review. Where
+// the executor works — its own git worktree, or in place (plan 439) — is the
+// wording's (handOffWording); the format holds only what both variants say
+// alike. The placeholders are the plan file path (%[1]s), the model's display
+// name (%[2]s, used twice), the model-and-level argument clause passed to
+// subagent_run (%[3]s: always the configured row id, plus reasoning_effort
+// when the approval named one), state.ImplementationHeading (%[4]s) and the
+// wording, in field order (%[5]s to %[13]s).
 const planHandOffContractFormat = `You are the tech lead for an approved plan. The user handed its implementation to another model, %[2]s. The plan file is:
 
   %[1]s
 
 It remains writable in this mode; keep the original plan readable beside the implementation record.
 
-You do not implement the plan yourself. One executor subagent does, on %[2]s, in its own git worktree. You dispatch it, review its work the way a tech lead reviews a pull request against its spec, and give the verdict. Never merge, push, rebase or commit on the user's current branch, and never remove the executor's worktree or branch: merging is the user's decision.` +
-	"\n\n" + planHandOffBeforeDispatchSection +
-	"\n\n" + `## Dispatch exactly one executor
+You do not implement the plan yourself. One executor subagent does, on %[2]s, %[5]s. You dispatch it, review its work the way a tech lead reviews a pull request against its spec, and give the verdict. %[6]s
+
+%[7]s
+
+## Dispatch exactly one executor
 
 Read the whole plan file now. Call subagent_run with subagent_type "general-purpose", %[3]s, a short title, and a task made of these four parts, in order:
 
 The model and thinking level in that call are the user's own approval choices: pass them exactly as written. Never substitute another model or thinking level, and never add a thinking level the call does not name.
 
-1. Where to work. Pick a short kebab-case name after the plan (the plan file name is the natural source) and pass it as subagent_run's "worktree" argument. The dispatch creates <main worktree>/.worktrees/<name> on a new branch <name> from HEAD and runs the executor inside it: every read, edit, command and commit happens there and nowhere else. Your brief tells the executor it is already in that worktree; never ask it to create one.
+%[8]s
 2. This preamble, word for word:
-   ` +
-	planHandOffExecutorPreamble +
-	"\n" + planHandOffReportFormat +
-	"\n" + `4. The plan itself, copied in whole, followed by its file path. Do not summarize or shorten it.` +
-	"\n\n" + planHandOffReviewSection +
-	"\n\n" + planHandOffVerdictSection +
-	"\n\n" + `## Close the plan loop
+   %[9]s
+%[10]s
+4. The plan itself, copied in whole, followed by its file path. Do not summarize or shorten it.
 
-Before your final answer, mark each plan task done, partially done or not done and append exactly the heading %[4]s to the plan file. Record the verdict, the worktree path and branch, the executor's commits, every deviation and why, anything not done, and each verification result you ran yourself.
+%[11]s
+
+` + planHandOffVerdictSection + `
+
+## Close the plan loop
+
+Before your final answer, mark each plan task done, partially done or not done and append exactly the heading %[4]s to the plan file. Record the verdict, %[12]s, every deviation and why, anything not done, and each verification result you ran yourself.
 
 Finish with this report; omit BLOCKED BECAUSE unless blocked:
 
 VERDICT: APPROVE | BLOCK
-WORKTREE: path and branch (merging it is the user's decision)
+%[13]s
 CHECKS: each done criterion - pass or fail, from your own run
 SCOPE: files changed, and anything outside scope
 BLOCKED BECAUSE: what stopped it
 NOTES: deviations, revision rounds, anything left unresolved`
+
+// handOffRunsInPlace decides where an approved hand-off's executor works.
+// It is true — the executor works directly in the project directory — when
+// the project root is outside any repository, or inside one that has no
+// commit for a worktree to start from (a fresh `git init` answers
+// `git worktree list` with a root and an all-zero HEAD, and the dispatch
+// would then fail on `worktree add … HEAD`). A test swaps it to pin either
+// contract without building a repository fixture.
+var handOffRunsInPlace = defaultHandOffRunsInPlace
+
+func defaultHandOffRunsInPlace(ctx context.Context, projectRoot string) bool {
+	root := MainWorktreeRoot(ctx, projectRoot)
+	return root == "" || !repoHasCommit(ctx, root)
+}
+
+// repoHasCommit reports whether the repository at dir has a commit a new
+// worktree can be checked out from: HEAD resolves there.
+func repoHasCommit(ctx context.Context, dir string) bool {
+	out, err := shellDiffRun(ctx, shellDiffDiscoveryEnv(), worktreeGitTimeout, nil,
+		"-C", dir, "rev-parse", "--verify", "--quiet", "HEAD")
+	return err == nil && strings.TrimSpace(out) != ""
+}
+
+// handOffWordingFor picks the wording of the variant an approved hand-off
+// runs under.
+func handOffWordingFor(inPlace bool) handOffWording {
+	if inPlace {
+		return handOffInPlace
+	}
+	return handOffInWorktree
+}
 
 // HandOffPlanExecutionPrompt is the contract the tech lead executes a handed-
 // off plan under. modelRef is the configured row id, never a provider/model
 // pair; effort is the level the user picked on the approval card ("" when
 // they picked none). Both travel to the dispatch through this prompt: the
 // model passes them as subagent_run's model and reasoning_effort arguments,
-// and the dispatch never reads them back from session state.
-func HandOffPlanExecutionPrompt(planFile, modelDisplay, modelRef, effort string) string {
-	return fmt.Sprintf(planHandOffContractFormat, planFile, modelDisplay, handOffArgs(modelRef, effort), state.ImplementationHeading)
+// and the dispatch never reads them back from session state. inPlace selects
+// the variant whose executor works directly in the project directory; false
+// is the variant whose executor works in its own git worktree.
+func HandOffPlanExecutionPrompt(planFile, modelDisplay, modelRef, effort string, inPlace bool) string {
+	w := handOffWordingFor(inPlace)
+	return fmt.Sprintf(planHandOffContractFormat, planFile, modelDisplay, handOffArgs(modelRef, effort), state.ImplementationHeading,
+		w.leadWhere, w.leadRule, w.beforeDispatch, w.whereToWork, w.preamble, w.reportFormat, w.review, w.record, w.changes)
 }
 
 // handOffArgs is the model-and-level clause every hand-off contract passes to
@@ -769,11 +950,12 @@ func handOffArgs(modelRef, effort string) string {
 }
 
 // planSetHandOffContractFormat is planHandOffContractFormat for a set: one
-// executor subagent per phase, dispatched in NNN order, each in its own git
-// worktree, reviewed and approved phase by phase. The placeholders are the index
-// path (%[1]s), the model's display name (%[2]s, used twice), the phase paths in
-// execution order (%[3]s), the model-and-level argument clause (%[4]s) and
-// state.ImplementationHeading (%[5]s).
+// executor subagent per phase, dispatched in NNN order, reviewed and approved
+// phase by phase, each in its own git worktree or each in place (plan 439).
+// The placeholders are the index path (%[1]s), the model's display name
+// (%[2]s, used twice), the phase paths in execution order (%[3]s), the
+// model-and-level argument clause (%[4]s), state.ImplementationHeading (%[5]s)
+// and the wording (%[6]s to %[15]s).
 const planSetHandOffContractFormat = `You are the tech lead for an approved plan set. The user handed its implementation to another model, %[2]s. The index is:
 
   %[1]s
@@ -784,48 +966,50 @@ The phase files, in execution order:
 
 They remain writable in this mode; keep each original plan readable beside its implementation record.
 
-You do not implement the set yourself. One executor subagent per phase does, on %[2]s, each in its own git worktree. You dispatch them in the order listed, review each one's work the way a tech lead reviews a pull request against its spec, and give the verdict. Never merge, push, rebase or commit on the user's current branch, and never remove an executor's worktree or branch: merging is the user's decision.` +
-	"\n\n" + planHandOffBeforeDispatchSection +
-	"\n\n" + `## Dispatch one executor per phase
+You do not implement the set yourself. One executor subagent per phase does, on %[2]s, %[6]s. You dispatch them in the order listed, review each one's work the way a tech lead reviews a pull request against its spec, and give the verdict. %[7]s
+
+%[8]s
+
+## Dispatch one executor per phase
 
 Read the whole phase file now. For each phase in the order listed, call subagent_run with subagent_type "general-purpose", %[4]s, a short title naming the phase, and a task made of these four parts, in order:
 
 The model and thinking level in every call are the user's own approval choices: pass them exactly as written, the same on every call. Never substitute another model or thinking level, and never add a thinking level the call does not name.
 
-1. Where to work. Pick a short kebab-case name after the phase file (the phase file name is the natural source) and pass it as subagent_run's "worktree" argument. The dispatch creates <main worktree>/.worktrees/<name> on a new branch <name> from HEAD and runs the executor inside it: every read, edit, command and commit happens there and nowhere else. Your brief tells the executor it is already in that worktree; never ask it to create one.
+%[9]s
 2. This preamble, word for word:
-   ` +
-	planHandOffExecutorPreamble +
-	"\n" + planHandOffReportFormat +
-	`
+   %[10]s
+%[11]s
 4. The phase plan itself, copied in whole, followed by its file path. Do not summarize or shorten it.
 
-Wait for each executor's report and give its verdict before dispatching the next phase. APPROVE: continue to the next phase. BLOCK: stop; do not dispatch the remaining phases. When a phase depends on an earlier phase's work being merged into the checkout the next worktree starts from, tell the user it is ready to merge and wait for them with user_interaction; never merge it yourself.
+Wait for each executor's report and give its verdict before dispatching the next phase. APPROVE: continue to the next phase. BLOCK: stop; do not dispatch the remaining phases. %[12]s
 
-` +
-	planHandOffReviewSection +
-	"\n\n" +
-	planHandOffVerdictSection +
-	`
+%[13]s
+
+` + planHandOffVerdictSection + `
 
 ## Close the plan loop
 
-Before your final answer, mark each plan task done, partially done or not done and append exactly the heading %[5]s to EACH phase file as its verdict lands. Record the verdict, the worktree path and branch, the executor's commits, every deviation and why, anything not done, and each verification result you ran yourself. Update the README.md status table row for each phase (TODO / IN PROGRESS / DONE / BLOCKED / REJECTED); do not edit rows that are not yours.
+Before your final answer, mark each plan task done, partially done or not done and append exactly the heading %[5]s to EACH phase file as its verdict lands. Record the verdict, %[14]s, every deviation and why, anything not done, and each verification result you ran yourself. Update the README.md status table row for each phase (TODO / IN PROGRESS / DONE / BLOCKED / REJECTED); do not edit rows that are not yours.
 
 Finish with this report; omit BLOCKED BECAUSE unless blocked:
 
 VERDICT: APPROVE | BLOCK
-WORKTREE: per phase — path and branch (merging them is the user's decision)
+%[15]s
 CHECKS: each done criterion of each phase - pass or fail, from your own run
 SCOPE: files changed, and anything outside scope
 BLOCKED BECAUSE: what stopped it
 NOTES: deviations, revision rounds, anything left unresolved`
 
 // HandOffPlanSetExecutionPrompt is the contract the tech lead executes a handed-
-// off plan set under: the same model-and-level clause and the same
-// user-decides-the-merge rule as the single-plan contract, applied per phase.
-func HandOffPlanSetExecutionPrompt(entry string, phases []string, modelDisplay, modelRef, effort string) string {
-	return fmt.Sprintf(planSetHandOffContractFormat, entry, modelDisplay, phasePathBlock(phases), handOffArgs(modelRef, effort), state.ImplementationHeading)
+// off plan set under: the same model-and-level clause as the single-plan
+// contract, applied per phase, and — as there — the user decides any merge
+// when the executors worked in worktrees. inPlace selects the variant whose
+// executors work directly in the project directory.
+func HandOffPlanSetExecutionPrompt(entry string, phases []string, modelDisplay, modelRef, effort string, inPlace bool) string {
+	w := handOffWordingFor(inPlace)
+	return fmt.Sprintf(planSetHandOffContractFormat, entry, modelDisplay, phasePathBlock(phases), handOffArgs(modelRef, effort), state.ImplementationHeading,
+		w.setLeadWhere, w.setLeadRule, w.beforeDispatch, w.setWhereToWork, w.preamble, w.reportFormat, w.setPhaseHandover, w.review, w.setRecord, w.setChanges)
 }
 
 // newExitPlanModeToolFor is newExitPlanModeTool for a concrete runtime. A nil
@@ -929,6 +1113,12 @@ func newExitPlanModeToolFor(st *State, stateRoot, projectKey string, rt *AgentTo
 					// the self-execution one. The conversation's own model stays —
 					// the primary agent is the tech lead, the chosen row runs the
 					// executor subagent.
+					//
+					// Where the executor works is settled here, once, from the
+					// project root the plan was written under: with no repository
+					// that can start a worktree, the hand-off runs in place (plan
+					// 439), and the recurring reminder reads the recorded fact back.
+					handOff.InPlace = handOffRunsInPlace(ctx, strings.TrimSpace(projectRoot))
 					if _, err := state.HandOffPlan(stateRoot, sid, restored, handOff); err != nil {
 						return "", err
 					}
@@ -944,12 +1134,20 @@ func newExitPlanModeToolFor(st *State, stateRoot, projectKey string, rt *AgentTo
 						"plan_file":      planFile,
 						"hand_off_model": handOffModel,
 						"message":        "Exited plan mode. The user handed this plan to " + display + ": dispatch one executor subagent on that model to carry it out in its own git worktree, then review its work. Do not implement the plan yourself.",
-						"on_completion":  HandOffPlanExecutionPrompt(planFile, display, ref, handOff.Effort),
+						"on_completion":  HandOffPlanExecutionPrompt(planFile, display, ref, handOff.Effort, handOff.InPlace),
 					}
 					if planSet.IsSet() {
 						result["plan_files"] = planSet.PhasePaths()
 						result["message"] = "Exited plan mode. The user handed this plan set to " + display + ": dispatch one executor subagent per phase in NNN order on that model, each in its own git worktree, then review each one's work. Do not implement the plans yourself."
-						result["on_completion"] = HandOffPlanSetExecutionPrompt(planFile, planSet.PhasePaths(), display, ref, handOff.Effort)
+						result["on_completion"] = HandOffPlanSetExecutionPrompt(planFile, planSet.PhasePaths(), display, ref, handOff.Effort, handOff.InPlace)
+					}
+					if handOff.InPlace {
+						// No git history to start a worktree from: the executor works
+						// directly in the project directory (plan 439).
+						result["message"] = "Exited plan mode. The user handed this plan to " + display + ": dispatch one executor subagent on that model to carry it out directly in the project directory, then review its work. Do not implement the plan yourself."
+						if planSet.IsSet() {
+							result["message"] = "Exited plan mode. The user handed this plan set to " + display + ": dispatch one executor subagent per phase in NNN order on that model, each directly in the project directory, then review each one's work. Do not implement the plans yourself."
+						}
 					}
 					b, _ := json.Marshal(result)
 					return string(b), nil
