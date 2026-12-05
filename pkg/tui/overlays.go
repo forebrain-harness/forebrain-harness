@@ -2027,7 +2027,149 @@ func approvalTitle(req turn.ToolApprovalRequest) string {
 			return "Call " + strings.Join(parts[2:], "__") + " on " + parts[1] + "?"
 		}
 	}
+	if title, ok := builtinApprovalTitle(tool, approvalInput(req)); ok {
+		return title
+	}
+	// Not a built-in tool and not an MCP call: nothing is known of it but
+	// that it wants a yes. TestEveryBuiltInToolHasAnApprovalTitle keeps
+	// every built-in tool out of this branch.
 	return "Allow this call?"
+}
+
+// approvalInput is the call's own payload as a map, for the title tables that
+// read an argument out of it; a payload that is no object reads as empty.
+func approvalInput(req turn.ToolApprovalRequest) map[string]any {
+	var payload map[string]any
+	if json.Unmarshal([]byte(strings.TrimSpace(req.ToolInputJSON)), &payload) != nil {
+		return map[string]any{}
+	}
+	return payload
+}
+
+func approvalArg(payload map[string]any, key string) string {
+	text, _ := payload[key].(string)
+	return strings.TrimSpace(text)
+}
+
+const approvalFallbackTitle = "Allow this call?"
+
+// builtinApprovalTitle is what every built-in tool's call does, by the name
+// the engine parks it under. A built-in tool reaches an approval either by
+// design or because a rule (or the default ask, pkg/safety/engine.go) makes
+// its calls ask, and the title is where the reader learns what they are
+// approving. The set is closed — every name here is a tool the source
+// registers — so it is written out in full rather than left to a fallback:
+// TestEveryBuiltInToolHasAnApprovalTitle reads the registry and fails on a
+// tool that has no entry (owner 2026-12-05). The web card and the VS Code
+// notification carry the same table in their own words.
+var builtinApprovalTitles = map[string]func(payload map[string]any) string{
+	"apply_patch":              fixed("Apply this patch?"),
+	"capture":                  captureApprovalTitle,
+	"context_budget":           fixed("Read how full the context is?"),
+	"intermediate_tool":        fixed("Take a working note?"),
+	"list_usable_models":       fixed("List the configured models?"),
+	"lsp":                      fixed("Look up code symbols?"),
+	"memories_add_ad_hoc_note": fixed("Keep this in long-term memory?"),
+	"memories_list":            fixed("List your memory files?"),
+	"memories_read":            fixed("Read this memory file?"),
+	"memories_search":          fixed("Search your memories?"),
+	"peer_list":                fixed("List the agents in this conversation?"),
+	"peer_send":                peerSendApprovalTitle,
+	"present_files":            fixed("Deliver these files?"),
+	"process":                  processApprovalTitle,
+	"read_file":                fixed("Read this file?"),
+	"request_permissions":      fixed("Grant these permissions?"),
+	"retrieve_output":          fixed("Read this saved output?"),
+	"session_todo":             fixed("Update the checklist?"),
+	"skill":                    skillApprovalTitle,
+	"skill_publish":            fixed("Publish this skill as its next version?"),
+	"subagent_close":           fixed("Close that subagent?"),
+	"subagent_continue":        fixed("Continue that subagent with this message?"),
+	"subagent_fanout":          subagentFanoutApprovalTitle,
+	"subagent_list":            fixed("List the subagents?"),
+	"subagent_run":             startsSubagent("on this task?"),
+	"subagent_send":            startsSubagent("in the background?"),
+	"subagent_status":          fixed("Check on that subagent?"),
+	"subagent_wait":            fixed("Wait for that subagent?"),
+	"web_fetch":                fixed("Fetch this page from the public web?"),
+	"web_search":               fixed("Search the public web?"),
+	"write_file":               fixed("Write this file?"),
+}
+
+func builtinApprovalTitle(tool string, payload map[string]any) (string, bool) {
+	title, ok := builtinApprovalTitles[strings.ToLower(strings.TrimSpace(tool))]
+	if !ok {
+		return "", false
+	}
+	return title(payload), true
+}
+
+func fixed(title string) func(map[string]any) string {
+	return func(map[string]any) string { return title }
+}
+
+// A background process is one tool with five actions; each is its own
+// question, and the reader should not have to read the arguments to tell
+// a start from a kill.
+func processApprovalTitle(payload map[string]any) string {
+	switch strings.ToLower(approvalArg(payload, "action")) {
+	case "start":
+		return "Start this command in the background?"
+	case "kill":
+		return "Stop this background process?"
+	case "wait":
+		return "Wait for this background process to be ready?"
+	case "log":
+		return "Read this background process's log?"
+	case "list":
+		return "List the background processes?"
+	default:
+		return "Manage a background process?"
+	}
+}
+
+// The whole display, part of it, or a page in a headless browser: screen is
+// the one that can take another window's private content, so it is named.
+func captureApprovalTitle(payload map[string]any) string {
+	switch strings.ToLower(approvalArg(payload, "mode")) {
+	case "screen":
+		return "Capture the screen?"
+	case "region":
+		return "Capture part of the screen?"
+	case "browser":
+		return "Capture this page in a headless browser?"
+	default:
+		return "Take a screenshot?"
+	}
+}
+
+// The recipient and the skill name are required arguments of their calls,
+// so each title names the one it was given.
+func peerSendApprovalTitle(payload map[string]any) string {
+	return "Send this message to " + approvalArg(payload, "to") + "?"
+}
+
+func skillApprovalTitle(payload map[string]any) string {
+	return "Load the skill " + approvalArg(payload, "name") + "?"
+}
+
+// A dispatch names the kind of worker it starts when it says which; the
+// roster id is never the reader's name for it.
+func startsSubagent(what string) func(map[string]any) string {
+	return func(payload map[string]any) string {
+		if subtype := approvalArg(payload, "subagent_type"); subtype != "" {
+			return "Start the " + subtype + " subagent " + what
+		}
+		return "Start a subagent " + what
+	}
+}
+
+func subagentFanoutApprovalTitle(payload map[string]any) string {
+	tasks, _ := payload["tasks"].([]any)
+	if len(tasks) == 0 {
+		return "Start subagents on these tasks?"
+	}
+	return fmt.Sprintf("Start %d subagents on these tasks?", len(tasks))
 }
 
 // An overwrite replaces what is there; the engine counted the lines it
@@ -2500,18 +2642,25 @@ func approvalInputLines(raw string) []string {
 }
 
 // approvalArgLines is approvalInputLines for a call with no shape of its own:
-// the arguments without the markers the engine stamps on every forced
-// approval (pkg/tool markProtectedApproval and its kin). They say that a
-// question is being asked, which the title already does, and the sentence the
-// engine wrote for it is the overlay's reason line. The Explain pane keeps
-// the whole payload, markers included.
+// the arguments without the markers the engine stamps on a parked call. The
+// forced-approval markers (pkg/tool markProtectedApproval and its kin) say
+// that a question is being asked, which the title already does, and the
+// sentence the engine wrote for it is the overlay's reason line. The
+// permission layer's category is its own classification, and the requester's
+// id and kind, which the run's hook stamps on a subagent's call
+// (pkg/run/runner.go), are already the line under the title. The Explain
+// pane keeps the whole payload, markers included.
 func approvalArgLines(req turn.ToolApprovalRequest) []string {
 	var payload map[string]any
 	if json.Unmarshal([]byte(strings.TrimSpace(req.ToolInputJSON)), &payload) != nil {
 		return approvalInputLines(req.ToolInputJSON)
 	}
-	for _, marker := range []string{"force_tool_approval", "approval_reason", "justification"} {
+	for _, marker := range []string{"force_tool_approval", "approval_reason", "justification", "category"} {
 		delete(payload, marker)
+	}
+	if strings.TrimSpace(req.AgentID) != "" {
+		delete(payload, "agent_id")
+		delete(payload, "subagent_type")
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
