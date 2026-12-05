@@ -189,7 +189,6 @@ export interface ChatMessageRecord {
   /** The run's final checklist state, on its "worked" row. */
   planDone?: number
   planTotal?: number
-  planActive?: string
   /** A finished compaction the server placed in the history; its row role is "compaction". */
   compaction?: Record<string, unknown> | null
   /** A line of a /goal the server placed in the history; its row role is "goal". */

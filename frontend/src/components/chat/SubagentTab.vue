@@ -43,7 +43,6 @@
       :label="workingLabel"
       :reason="retryLine?.reason"
       :plan="retryLine ? undefined : (record.plan && record.plan.total > 0 ? record.plan : undefined)"
-      :tail="retryLine ? '' : (record.plan?.active ?? '')"
     />
 
     <div class="subagent-composer">

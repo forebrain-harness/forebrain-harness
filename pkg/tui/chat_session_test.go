@@ -9871,7 +9871,7 @@ func TestTrackerResetClearsSessionScopedCounters(t *testing.T) {
 	tracker.ObserveAgent("task-1", "", time.Time{})
 	tracker.ObserveToolStep("", "read-1", "read_file", "")
 	tracker.ObserveUsageDelta("run-1", 1500, 200)
-	tracker.ObservePlanProgress(2, 5, "reviewing")
+	tracker.ObservePlanProgress(2, 5)
 
 	tracker.Reset()
 

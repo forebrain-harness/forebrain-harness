@@ -255,12 +255,11 @@ func TestRunEventWSMessageAndPayloadFallbacks(t *testing.T) {
 func TestPlanUpdatedUsesRunEventWSMessage(t *testing.T) {
 	src := wsServerMsg{RequestID: "req", RunID: "run", SessionID: "s", TraceID: "trace"}
 	payload := event.PlanUpdatedPayload{
-		Title:       "Updated Plan",
-		Explanation: "Writing tests",
-		Completed:   1,
-		Total:       2,
+		Title:     "Updated Plan",
+		Completed: 1,
+		Total:     2,
 		Items: []event.PlanUpdateItem{
-			{ID: "1", Content: "Write tests", Status: "in_progress", Active: "Writing tests"},
+			{ID: "1", Content: "Write tests", Status: "in_progress"},
 		},
 	}
 	evt := event.NewRunEvent("evt-plan", "run", "s", event.RunEventPlanUpdated, payload, time.Now())
@@ -283,7 +282,7 @@ func TestPlanUpdatedUsesRunEventWSMessage(t *testing.T) {
 	if err := json.Unmarshal(got.Payload, &gotPayload); err != nil {
 		t.Fatalf("unmarshal plan payload: %v", err)
 	}
-	if gotPayload.Explanation != "Writing tests" || gotPayload.Completed != 1 || gotPayload.Total != 2 {
+	if gotPayload.Completed != 1 || gotPayload.Total != 2 || len(gotPayload.Items) != 1 {
 		t.Fatalf("unexpected plan payload: %+v", gotPayload)
 	}
 }
@@ -1793,7 +1792,7 @@ func planEvent(t *testing.T, runID string, payload event.PlanUpdatedPayload) sta
 func TestLastPlanProgressOfRun(t *testing.T) {
 	t.Parallel()
 	store := &stubPlanEventStore{events: []state.SessionEvent{
-		planEvent(t, "run-1", event.PlanUpdatedPayload{Completed: 1, Total: 3, Explanation: "first"}),
+		planEvent(t, "run-1", event.PlanUpdatedPayload{Completed: 1, Total: 3}),
 		planEvent(t, "run-1", event.PlanUpdatedPayload{Completed: 2, Total: 3, Items: []event.PlanUpdateItem{
 			{ID: "1", Content: "done", Status: "completed"},
 			{ID: "2", Content: "short", Status: "in_progress"},
@@ -1801,8 +1800,8 @@ func TestLastPlanProgressOfRun(t *testing.T) {
 		planEvent(t, "run-2", event.PlanUpdatedPayload{Completed: 9, Total: 9}),
 	}}
 	got := lastPlanProgressOfRun(context.Background(), store, "run-1")
-	if got.Done != 2 || got.Total != 3 || got.Active != "short" {
-		t.Fatalf("progress = %+v, want {2 3 short}", got)
+	if got.Done != 2 || got.Total != 3 {
+		t.Fatalf("progress = %+v, want {2 3}", got)
 	}
 	// A run with no checklist reports zeros, not a stale other-run value.
 	empty := lastPlanProgressOfRun(context.Background(), store, "run-3")
@@ -1838,7 +1837,7 @@ func TestLastPlanProgressOfRunIgnoresSubagentChecklists(t *testing.T) {
 // showed.
 func TestCanonicalRunEndingsCarryPlanFacts(t *testing.T) {
 	t.Parallel()
-	facts := event.RunPlanFacts{PlanDone: 1, PlanTotal: 3, PlanActive: "short"}
+	facts := event.RunPlanFacts{PlanDone: 1, PlanTotal: 3}
 	for _, op := range []string{"run_completed", "run_cancelled", "run_error"} {
 		events := canonicalRunEventsFromWS(wsServerMsg{Op: op, RunID: "run-1", SessionID: "s1", RunPlanFacts: facts})
 		require.NotEmpty(t, events, op)

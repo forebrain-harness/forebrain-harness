@@ -133,11 +133,10 @@ describe('SubagentTab', () => {
 
   it('draws the working line between the transcript and the composer', async () => {
     setLocale('zh')
-    const { wrapper } = mountTab({ record: record({ plan: { done: 1, total: 3, active: 'fix the middleware' } }) })
+    const { wrapper } = mountTab({ record: record({ plan: { done: 1, total: 3 } }) })
     const working = wrapper.get('[data-testid="subagent-working"]')
     expect(working.text()).toContain('工作中')
     expect(working.text()).toContain('1/3')
-    expect(working.text()).toContain('fix the middleware')
     expect(working.find('.plan-check').exists()).toBe(true)
 
     // Below the transcript and above the composer, the terminal's order.

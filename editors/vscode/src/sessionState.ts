@@ -17,14 +17,12 @@ export interface PlanItem {
   id: string;
   content: string;
   status: string;
-  active: string;
 }
 
 export interface Checklist {
   /** Roster key of the agent whose list this is; 'primary' when the payload's agent_id is empty. */
   readonly agent: string;
   readonly title: string;
-  readonly explanation: string;
   readonly completed: number;
   readonly total: number;
   readonly items: readonly PlanItem[];
@@ -228,12 +226,11 @@ function checklistOf(payload: Json): Checklist {
   return {
     agent: str(payload.agent_id) || 'primary',
     title: str(payload.title),
-    explanation: str(payload.explanation),
     completed: num(payload.completed),
     total: num(payload.total),
     items: asArray(payload.items).map((entry) => {
       const item = asObject(entry);
-      return { id: str(item.id), content: str(item.content), status: str(item.status), active: str(item.active) };
+      return { id: str(item.id), content: str(item.content), status: str(item.status) };
     }),
   };
 }
@@ -277,28 +274,11 @@ export function reconcilePending(state: SessionState, pendingIds: readonly strin
   return pending.length === state.pending.length ? state : { ...state, pending };
 }
 
-/**
- * The progress the status bar shows: null when no checklist exists.
- *
- * The active title follows the harness's own rule (`PlanProgressOf`): among the
- * items in progress, the shortest label wins, the item's own `active` label
- * before its content, ties keeping the first.
- */
-export function checklistProgress(state: SessionState): { done: number; total: number; active: string } | null {
+/** The progress the status bar shows: null when no checklist exists. */
+export function checklistProgress(state: SessionState): { done: number; total: number } | null {
   const primary = state.checklists.find((c) => c.agent === 'primary');
   if (!primary) return null;
-  return { done: primary.completed, total: primary.total, active: activeTitle(primary.items) };
-}
-
-function activeTitle(items: readonly PlanItem[]): string {
-  let best = '';
-  for (const item of items) {
-    if (item.status.trim() !== 'in_progress') continue;
-    const title = item.active.trim() || item.content.trim();
-    if (title === '') continue;
-    if (best === '' || title.length < best.length) best = title;
-  }
-  return best;
+  return { done: primary.completed, total: primary.total };
 }
 
 /** The panel ring's warning line, in used percent. */

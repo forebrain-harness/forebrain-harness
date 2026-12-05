@@ -6,16 +6,15 @@
     >
       <SquareCheck class="plan-check" aria-hidden="true" />{{ plan.done }}/{{ plan.total }}
     </span>
-    <span v-if="plan.active" class="whitespace-nowrap font-sans">{{ plan.active }}</span>
   </span>
 </template>
 
 <script setup lang="ts">
 /**
- * The checklist facts of a run's status lines: the checkbox, done/total, and
- * the task in flight. The conversation's working line, every worked line, and
- * a subagent view's working line all draw these as the same segments, the way
- * the terminal draws ☑N/M · task on both of its lines.
+ * The checklist facts of a run's status lines: the checkbox and done/total.
+ * The conversation's working line, every worked line, and a subagent view's
+ * working line all draw these as the same segments, the way the terminal draws
+ * its ☑N/M on both of its lines.
  */
 import { SquareCheck } from 'lucide-vue-next'
 import { useI18n } from '@/locales'

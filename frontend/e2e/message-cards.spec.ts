@@ -197,10 +197,9 @@ test('the todo card says 更新待办 in a Chinese interface', async ({ page }) 
     ${toolRow(session, 'run-e2e-cards-todo', 'call-todo', 'session_todo', 'updated 1 todo', 'Updated Plan', now - 45)}
     ${event(session, 'run-e2e-cards-todo', 'e2e-cards-plan-updated', 'plan_updated', {
       title: 'Updated Plan',
-      explanation: '读 README',
       completed: 0,
       total: 1,
-      items: [{ id: '1', content: '读 README', status: 'in_progress', active: '读 README' }],
+      items: [{ id: '1', content: '读 README', status: 'in_progress' }],
     }, (now - 44) * 1000)}
   `)
 

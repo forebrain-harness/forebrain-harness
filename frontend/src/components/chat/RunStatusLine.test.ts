@@ -17,14 +17,13 @@ describe('RunStatusLine', () => {
     const wrapper = mount(RunStatusLine, {
       props: {
         label: 'Working (1m 12s • esc to interrupt)',
-        plan: { done: 3, total: 5, active: 'fix the middleware' },
+        plan: { done: 3, total: 5 },
         tail: 'first token 1.2s',
       },
     })
     const segments = wrapper.findAll('.run-status-seg').map((seg) => seg.text())
     expect(segments[0]).toBe('Working (1m 12s • esc to interrupt)')
     expect(segments[1]).toContain('3/5')
-    expect(segments[1]).toContain('fix the middleware')
     expect(segments[2]).toBe('first token 1.2s')
     // No separator dot joins the segments (owner ruling): the flex gap does it.
     expect(wrapper.text()).not.toContain('·')

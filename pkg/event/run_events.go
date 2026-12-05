@@ -229,9 +229,8 @@ type BatchExecutionPayload struct {
 // worked line and the terminal's names the checklist whichever way it ended.
 // Empty when the run had no checklist.
 type RunPlanFacts struct {
-	PlanDone   int    `json:"plan_done,omitempty"`
-	PlanTotal  int    `json:"plan_total,omitempty"`
-	PlanActive string `json:"plan_active,omitempty"`
+	PlanDone  int `json:"plan_done,omitempty"`
+	PlanTotal int `json:"plan_total,omitempty"`
 }
 
 // Artifact is one delivered file as integrators and surfaces receive it.
@@ -751,19 +750,13 @@ type PlanUpdateItem struct {
 	ID      string `json:"id,omitempty"`
 	Content string `json:"content,omitempty"`
 	Status  string `json:"status,omitempty"`
-	Active  string `json:"active,omitempty"`
 }
 
 type PlanUpdatedPayload struct {
-	Title       string           `json:"title,omitempty"`
-	Explanation string           `json:"explanation,omitempty"`
-	Completed   int              `json:"completed,omitempty"`
-	Total       int              `json:"total,omitempty"`
-	Items       []PlanUpdateItem `json:"items,omitempty"`
-	// Active is the in-progress item's title, the one a working line names, as
-	// PlanProgressOf derives it — carried here so every surface reports the
-	// same task without deriving it again.
-	Active string `json:"active,omitempty"`
+	Title     string           `json:"title,omitempty"`
+	Completed int              `json:"completed,omitempty"`
+	Total     int              `json:"total,omitempty"`
+	Items     []PlanUpdateItem `json:"items,omitempty"`
 	// AgentID is the roster key of the subagent whose todo list this is, empty
 	// for the primary agent. A plan update is the rendering of a session_todo
 	// call, so it belongs to the same view that call's card would have, and a

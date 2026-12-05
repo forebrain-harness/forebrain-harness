@@ -5283,18 +5283,14 @@ func formatRetryCountdown(remaining time.Duration) string {
 }
 
 func formatWorkingCounters(c Counters) string {
-	// The counters report the checklist and nothing else: ☑N/M progress and,
-	// when tasks are in flight, the shortest active title. The ☑ (U+2611) is
-	// plain standard Unicode — every terminal renders it with its default text
-	// style and no font ships with the binary. Token spend and tool/agent
-	// counts are tracked but no longer painted.
+	// The counters report the checklist and nothing else: ☑N/M progress. The
+	// ☑ (U+2611) is plain standard Unicode — every terminal renders it with its
+	// default text style and no font ships with the binary. Token spend and
+	// tool/agent counts are tracked but no longer painted.
 	if c.PlanTotal <= 0 {
 		return ""
 	}
 	progress := "☑" + strconv.Itoa(c.PlanDone) + "/" + strconv.Itoa(c.PlanTotal)
-	if active := strings.TrimSpace(c.PlanActive); active != "" {
-		progress += " " + active
-	}
 	return progress
 }
 

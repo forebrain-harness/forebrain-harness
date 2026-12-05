@@ -7496,13 +7496,10 @@ func planTitle(p event.PlanUpdatedPayload) string {
 }
 
 func planText(p event.PlanUpdatedPayload) string {
-	if len(p.Items) == 0 && strings.TrimSpace(p.Explanation) == "" {
+	if len(p.Items) == 0 {
 		return "(empty plan)"
 	}
 	var b strings.Builder
-	if explanation := strings.TrimSpace(p.Explanation); explanation != "" {
-		b.WriteString(explanation)
-	}
 	for _, item := range p.Items {
 		content := strings.TrimSpace(item.Content)
 		if content == "" {

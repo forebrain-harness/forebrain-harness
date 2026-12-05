@@ -2267,7 +2267,6 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 		FirstTokenMs int64              `json:"first_token_ms,omitempty"`
 		PlanDone     int                `json:"plan_done,omitempty"`
 		PlanTotal    int                `json:"plan_total,omitempty"`
-		PlanActive   string             `json:"plan_active,omitempty"`
 		Compaction   *chatCompactionRow `json:"compaction,omitempty"`
 		Goal         *chatGoalRow       `json:"goal,omitempty"`
 		PartsJSON    string             `json:"parts_json,omitempty"`
@@ -2564,7 +2563,7 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 			}
 			if s.RunRT != nil {
 				progress := lastPlanProgressOfRun(r.Context(), s.RunRT, line.RunID)
-				worked.PlanDone, worked.PlanTotal, worked.PlanActive = progress.Done, progress.Total, progress.Active
+				worked.PlanDone, worked.PlanTotal = progress.Done, progress.Total
 			}
 			out = append(out, worked)
 		}

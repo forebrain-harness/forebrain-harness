@@ -48,17 +48,13 @@ export interface PlanUpdateItem {
   id?: string
   content: string
   status: string
-  active?: string
 }
 
 export interface PlanUpdateData {
   title: string
-  explanation?: string
   completed?: number
   total?: number
   items: PlanUpdateItem[]
-  /** The in-progress item's title, as the engine derived it once — the task a working line names. */
-  active?: string
   /** Roster key of the subagent whose list this is; absent for the conversation's own plan. */
   agentId?: string
 }
@@ -127,7 +123,6 @@ export interface ChatMessage {
   planUpdates?: PlanUpdateData[]
   workedPlanDone?: number
   workedPlanTotal?: number
-  workedPlanActive?: string
   /**
    * What this turn delivered (plan 153), as the run's end frame listed it:
    * every file the engine registered for the run, whether the model presented
@@ -1527,7 +1522,6 @@ function applyRunWorkedLine(message: ChatMessage, row: ChatMessageRecord) {
     const planDone = Number(row.planDone)
     message.workedPlanTotal = planTotal
     message.workedPlanDone = Number.isFinite(planDone) ? planDone : 0
-    if (typeof row.planActive === 'string' && row.planActive.trim()) message.workedPlanActive = row.planActive
   }
 }
 
@@ -2125,7 +2119,6 @@ export interface RuntimeStatus {
   toolName?: string
   planCompleted?: number
   planTotal?: number
-  planActive?: string
   /** The round a running /goal is in. */
   goalRound?: number
   /** Set while the goal's check reads the workspace. */
@@ -2433,7 +2426,6 @@ function parsePlanUpdatePayload(raw: unknown): PlanUpdateData | null {
       id: typeof item.id === 'string' ? item.id : undefined,
       content: String(item.content ?? '').trim(),
       status: String(item.status ?? 'pending').trim() || 'pending',
-      active: typeof item.active === 'string' ? item.active.trim() || undefined : undefined,
     }))
     .filter((item) => item.content)
   const completed = typeof data.completed === 'number'
@@ -2446,16 +2438,13 @@ function parsePlanUpdatePayload(raw: unknown): PlanUpdateData | null {
     : typeof data.total === 'string'
       ? Number.parseInt(data.total, 10)
       : undefined
-  const explanation = String(data.explanation ?? '').trim()
   const rawTitle = String(data.title ?? '').trim()
   const engineTitle = ENGINE_TITLES[rawTitle]
   return {
     title: (engineTitle ? translate(engineTitle) : rawTitle) || translate('chat.updatedPlan'),
-    explanation: explanation || undefined,
     completed: Number.isFinite(completed) ? completed : undefined,
     total: Number.isFinite(total) ? total : undefined,
     items,
-    active: String(data.active ?? '').trim() || undefined,
     agentId: String(data.agentId ?? '').trim() || undefined,
   }
 }
@@ -2523,7 +2512,6 @@ export function computeWorkedDurationMs(startedAt?: string, finishedAt?: string)
 export interface WorkedPlanProgress {
   done: number
   total: number
-  active?: string
 }
 
 /**
@@ -2619,12 +2607,12 @@ export function thinkingBlockLabel(
  * when the run had one, then the finish time. Every surface that shows a
  * conversation draws it from this, so a run reads the same wherever it ran.
  */
-export function workedLineOf(  msg: Pick<ChatMessage, 'role' | 'workedDurationMs' | 'firstTokenMs' | 'runFinishedAt' | 'workedPlanDone' | 'workedPlanTotal' | 'workedPlanActive'>,
+export function workedLineOf(  msg: Pick<ChatMessage, 'role' | 'workedDurationMs' | 'firstTokenMs' | 'runFinishedAt' | 'workedPlanDone' | 'workedPlanTotal'>,
   tr: TranslateFn = translate,
 ): WorkedLine {
   if (msg.role !== 'assistant') return { label: '' }
   const plan = msg.workedPlanTotal && msg.workedPlanTotal > 0
-    ? { done: msg.workedPlanDone ?? 0, total: msg.workedPlanTotal, active: msg.workedPlanActive }
+    ? { done: msg.workedPlanDone ?? 0, total: msg.workedPlanTotal }
     : undefined
   return formatWorkedDurationLabel(msg.workedDurationMs, tr, msg.runFinishedAt, plan, msg.firstTokenMs)
 }
@@ -2635,7 +2623,6 @@ export function workedLineText(line: WorkedLine): string {
     line.label,
     line.firstToken ?? '',
     line.plan ? `${line.plan.done}/${line.plan.total}` : '',
-    line.plan?.active ?? '',
     line.time ?? '',
   ]
     .filter(Boolean)
@@ -2655,7 +2642,7 @@ function runEndPatch(finishedAt: string | undefined, elapsedMs: unknown, runStar
   return {
     ...(finishedAt ? { runFinishedAt: finishedAt } : {}),
     ...(workedDurationMs != null ? { workedDurationMs } : {}),
-    ...(plan && plan.total > 0 ? { workedPlanDone: plan.done, workedPlanTotal: plan.total, workedPlanActive: plan.active } : {}),
+    ...(plan && plan.total > 0 ? { workedPlanDone: plan.done, workedPlanTotal: plan.total } : {}),
     ...(artifacts?.length ? { artifacts } : {}),
     completedNormally,
   }
@@ -2681,8 +2668,7 @@ function planProgressOfPayload(payload: Record<string, unknown>): WorkedPlanProg
   const done = Number(payload.planDone)
   const total = Number(payload.planTotal)
   if (!Number.isFinite(total) || total <= 0) return undefined
-  const active = typeof payload.planActive === 'string' && payload.planActive.trim() ? payload.planActive : undefined
-  return { done: Number.isFinite(done) ? done : 0, total, active }
+  return { done: Number.isFinite(done) ? done : 0, total }
 }
 
 export function formatRuntimeDuration(durationMs: number): string {
@@ -2953,9 +2939,9 @@ export function subagentCallView(
 
 /**
  * The label of a run's live status line, plus the checklist facts that belong
- * beside it as segments (checkbox, done/total, the task in flight). The label
- * says how long and what kind of run; the plan is structure the caller draws,
- * never English baked into the sentence.
+ * beside it as segments (checkbox and done/total). The label says how long and
+ * what kind of run; the plan is structure the caller draws, never English
+ * baked into the sentence.
  */
 export interface RuntimeStatusLabel {
   label: string
@@ -2965,7 +2951,7 @@ export interface RuntimeStatusLabel {
 export function formatRuntimeStatusLabel(status: RuntimeStatus, tr: TranslateFn = translate): RuntimeStatusLabel {
   const duration = formatRuntimeDuration(status.elapsedMs)
   const plan = (status.planTotal ?? 0) > 0
-    ? { done: status.planCompleted ?? 0, total: status.planTotal ?? 0, active: status.planActive || undefined }
+    ? { done: status.planCompleted ?? 0, total: status.planTotal ?? 0 }
     : undefined
   // The wait the run already spent on the model's first token, in the same
   // segment style the worked line uses, once it is known.
@@ -4655,9 +4641,9 @@ export function useChatStream() {
         updateSubagent(agentId, (entry) => ({
           ...entry,
           // The facts its working line shows and its next worked line closes
-          // with — the payload's own active task, not its explanation.
+          // with.
           plan: (plan.total ?? 0) > 0
-            ? { done: plan.completed ?? 0, total: plan.total ?? 0, active: plan.active }
+            ? { done: plan.completed ?? 0, total: plan.total ?? 0 }
             : undefined,
           blocks: [
             ...closeStreamedBlocks(entry.blocks, ['assistant', 'thinking'], evt.createdAt),
@@ -4928,9 +4914,6 @@ export function useChatStream() {
       ...runtimeStatus.value,
       planCompleted: planUpdate.completed,
       planTotal: planUpdate.total,
-      // The task in flight is the payload's own derivation, not its
-      // explanation line — the same title the terminal's working line names.
-      planActive: planUpdate.active,
     }
   }
 

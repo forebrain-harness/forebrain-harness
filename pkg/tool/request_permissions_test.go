@@ -4189,7 +4189,7 @@ func TestSessionTodoInputAcceptsTodoWriteShape(t *testing.T) {
 	in := sessionTodoInput{
 		Action: "set",
 		Items: []sessionTodoItem{
-			{ID: "1", Content: "Write tests", Status: "in_progress", Title: "Writing tests"},
+			{ID: "1", Content: "Write tests", Status: "in_progress"},
 		},
 	}
 	got := normalizeSessionTodoItems(in)
@@ -4300,9 +4300,6 @@ func TestSessionTodoSetReplacesPreviousChecklist(t *testing.T) {
 	if got.PlanUpdate.Total != 2 || got.PlanUpdate.Completed != 1 {
 		t.Fatalf("progress counted stale rows: completed=%d total=%d", got.PlanUpdate.Completed, got.PlanUpdate.Total)
 	}
-	if got.PlanUpdate.Explanation != "Write it up" {
-		t.Fatalf("two plans active at once: %q", got.PlanUpdate.Explanation)
-	}
 }
 
 // A subagent keeps its own todo list, and its plan card belongs in that
@@ -4402,40 +4399,6 @@ func TestSessionTodoSetEmitsPlanUpdatedStep(t *testing.T) {
 	}
 	if got.PlanUpdate.Completed != 0 || got.PlanUpdate.Total != 2 {
 		t.Fatalf("unexpected plan progress: completed=%d total=%d", got.PlanUpdate.Completed, got.PlanUpdate.Total)
-	}
-	if got.PlanUpdate.Explanation != "Write tests" {
-		t.Fatalf("unexpected explanation: %#v", got.PlanUpdate.Explanation)
-	}
-	if got.PlanUpdate.Items[0].Active != "Write tests" {
-		t.Fatalf("unexpected first item active label: %#v", got.PlanUpdate.Items[0])
-	}
-}
-
-func TestSessionTodoSetPersistsTitleIntoPlanUpdate(t *testing.T) {
-	st := NewState()
-	var got StepEvent
-	st.SetStepHook(func(ctx context.Context, evt StepEvent) {
-		got = evt
-	})
-	tool, err := newSessionTodoTool(st, t.TempDir())
-	if err != nil {
-		t.Fatalf("newSessionTodoTool: %v", err)
-	}
-	_, err = tool.Handle(llm.WithAgentSessionID(context.Background(), "s1"), `{"action":"set","items":[{"id":"1","content":"Write tests","status":"in_progress","title":"Writing tests"},{"id":"2","content":"Ship","status":"completed"}]}`)
-	if err != nil {
-		t.Fatalf("Handle: %v", err)
-	}
-	if got.PlanUpdate == nil {
-		t.Fatalf("expected plan update, got %#v", got)
-	}
-	if got.PlanUpdate.Completed != 1 || got.PlanUpdate.Total != 2 {
-		t.Fatalf("unexpected plan progress: completed=%d total=%d", got.PlanUpdate.Completed, got.PlanUpdate.Total)
-	}
-	if got.PlanUpdate.Explanation != "Writing tests" {
-		t.Fatalf("unexpected explanation: %#v", got.PlanUpdate.Explanation)
-	}
-	if got.PlanUpdate.Items[0].Active != "Writing tests" {
-		t.Fatalf("unexpected item active label: %#v", got.PlanUpdate.Items[0])
 	}
 }
 
@@ -5048,9 +5011,9 @@ func TestMemorySearchReturnsTheConfiguredTopK(t *testing.T) {
 }
 
 // TestSessionTodoPlanUpdateLabelsFoldToSingleLine pins the semantics of the
-// plan-card labels: a title or content is one line by definition, so a
-// model that writes a tab or a newline into one gets it folded to a space when
-// the label becomes UI text, not passed through to the terminal row below.
+// plan-card rows: a content is one line by definition, so a model that writes a
+// tab or a newline into one gets it folded to a space when it becomes UI text,
+// not passed through to the terminal row below.
 func TestSessionTodoPlanUpdateLabelsFoldToSingleLine(t *testing.T) {
 	st := NewState()
 	var got StepEvent
@@ -5062,21 +5025,18 @@ func TestSessionTodoPlanUpdateLabelsFoldToSingleLine(t *testing.T) {
 		t.Fatalf("newSessionTodoTool: %v", err)
 	}
 	_, err = tool.Handle(llm.WithAgentSessionID(context.Background(), "s1"),
-		`{"action":"set","items":[{"id":"1","content":"write\nthe\ttests","status":"in_progress","title":"writing\nthe\ttests"},{"id":"2","content":"  spaced   out  ","status":"pending"}]}`)
+		`{"action":"set","items":[{"id":"1","content":"write\nthe\ttests","status":"in_progress"},{"id":"2","content":"  spaced   out  ","status":"pending"}]}`)
 	if err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
 	if got.PlanUpdate == nil {
 		t.Fatalf("expected plan update, got %#v", got)
 	}
-	if got.PlanUpdate.Explanation != "writing the tests" {
-		t.Fatalf("explanation must be one folded line, got %q", got.PlanUpdate.Explanation)
+	if got.PlanUpdate.Items[0].Content != "write the tests" {
+		t.Fatalf("item rows must fold to single lines: %#v", got.PlanUpdate.Items[0])
 	}
-	if strings.ContainsAny(got.PlanUpdate.Explanation, "\n\t\r") {
-		t.Fatalf("explanation carries a raw whitespace control: %q", got.PlanUpdate.Explanation)
-	}
-	if got.PlanUpdate.Items[0].Content != "write the tests" || got.PlanUpdate.Items[0].Active != "writing the tests" {
-		t.Fatalf("item labels must fold to single lines: %#v", got.PlanUpdate.Items[0])
+	if strings.ContainsAny(got.PlanUpdate.Items[0].Content, "\n\t\r") {
+		t.Fatalf("item row carries a raw whitespace control: %q", got.PlanUpdate.Items[0].Content)
 	}
 	if got.PlanUpdate.Items[1].Content != "spaced out" {
 		t.Fatalf("whitespace runs must collapse to one space: %q", got.PlanUpdate.Items[1].Content)

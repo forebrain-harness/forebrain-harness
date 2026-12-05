@@ -80,19 +80,18 @@ test('a plan update replaces the list of its own agent, and the primary list sta
       title: 'child plan',
       completed: 0,
       total: 1,
-      items: [{ id: 'c1', content: 'child step', status: 'in_progress', active: 'child label' }],
+      items: [{ id: 'c1', content: 'child step', status: 'in_progress' }],
     },
   });
   const primary = event('plan_updated', {
     run_id: 'r1',
     payload: {
       title: 'Fix the bug',
-      explanation: 'why',
       completed: 1,
       total: 3,
       items: [
-        { id: '1', content: 'read', status: 'completed', active: '' },
-        { id: '2', content: 'write', status: 'in_progress', active: 'writing' },
+        { id: '1', content: 'read', status: 'completed' },
+        { id: '2', content: 'write', status: 'in_progress' },
       ],
     },
   });
@@ -103,12 +102,10 @@ test('a plan update replaces the list of its own agent, and the primary list sta
     'the subagent list arriving first does not put it first',
   );
   assert.equal(state.checklists[0].title, 'Fix the bug');
-  assert.equal(state.checklists[0].explanation, 'why');
   assert.deepEqual(state.checklists[0].items[1], {
     id: '2',
     content: 'write',
     status: 'in_progress',
-    active: 'writing',
   });
   assert.equal(state.checklists[1].title, 'child plan');
 
@@ -235,7 +232,7 @@ test('frames this reducer does not consume change nothing, and no field is ever 
   }
   assert.deepEqual(
     fold(event('plan_updated', { payload: {} })),
-    { ...EMPTY_SESSION_STATE, checklists: [{ agent: 'primary', title: '', explanation: '', completed: 0, total: 0, items: [] }] },
+    { ...EMPTY_SESSION_STATE, checklists: [{ agent: 'primary', title: '', completed: 0, total: 0, items: [] }] },
     'a plan update with no fields at all still yields an empty primary checklist',
   );
 });
@@ -248,7 +245,7 @@ test('reconcilePending drops the approvals the gateway no longer lists', () => {
   assert.deepEqual(reconcilePending(reconciled, []).pending, []);
 });
 
-test('checklistProgress reads the primary checklist and names its shortest in-progress item', () => {
+test('checklistProgress reads the primary checklist\'s counters', () => {
   assert.equal(checklistProgress(EMPTY_SESSION_STATE), null, 'no checklist, no progress');
   const state = fold(
     event('plan_updated', {
@@ -266,12 +263,12 @@ test('checklistProgress reads the primary checklist and names its shortest in-pr
         items: [
           { id: '1', content: 'read the file', status: 'completed' },
           { id: '2', content: 'write a much longer label', status: 'in_progress' },
-          { id: '3', content: 'short', status: 'in_progress', active: 'wl' },
+          { id: '3', content: 'short', status: 'in_progress' },
         ],
       },
     }),
   );
-  assert.deepEqual(checklistProgress(state), { done: 1, total: 4, active: 'wl' });
+  assert.deepEqual(checklistProgress(state), { done: 1, total: 4 });
 });
 
 test('a primary budget update lands, a subagent one is ignored, and no field is ever required', () => {

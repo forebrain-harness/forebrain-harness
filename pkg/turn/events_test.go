@@ -335,12 +335,12 @@ func lastPlanEvent(t *testing.T, runID string, payload event.PlanUpdatedPayload)
 }
 
 // TestLastPlanProgressOfRun pins the engine-level lookup both surfaces close a
-// run with: the last checklist update's counters and active title, zeros for a
-// run that has no checklist, and zeros (not a panic) for a nil store.
+// run with: the last checklist update's counters, zeros for a run that has no
+// checklist, and zeros (not a panic) for a nil store.
 func TestLastPlanProgressOfRun(t *testing.T) {
 	t.Parallel()
 	store := &stubPlanEventStore{events: []state.SessionEvent{
-		lastPlanEvent(t, "run-1", event.PlanUpdatedPayload{Completed: 1, Total: 3, Explanation: "first"}),
+		lastPlanEvent(t, "run-1", event.PlanUpdatedPayload{Completed: 1, Total: 3}),
 		lastPlanEvent(t, "run-1", event.PlanUpdatedPayload{Completed: 2, Total: 3, Items: []event.PlanUpdateItem{
 			{ID: "1", Content: "done", Status: "completed"},
 			{ID: "2", Content: "short", Status: "in_progress"},
@@ -350,7 +350,6 @@ func TestLastPlanProgressOfRun(t *testing.T) {
 	got := LastPlanProgressOfRun(context.Background(), store, "run-1")
 	require.Equal(t, 2, got.Done)
 	require.Equal(t, 3, got.Total)
-	require.Equal(t, "short", got.Active)
 	// A run with no checklist reports zeros, not a stale other-run value.
 	require.Equal(t, event.PlanProgress{}, LastPlanProgressOfRun(context.Background(), store, "run-3"))
 	// No store at all is the same silence rather than a nil dereference.
@@ -374,7 +373,7 @@ func TestPlanProgressAtRunEnds(t *testing.T) {
 		return event.RunEvent{ID: typ + "-" + runID, RunID: runID, Type: typ, CreatedAt: at}
 	}
 	events := []event.RunEvent{
-		planEvent("run-1", event.PlanUpdatedPayload{Completed: 1, Total: 3, Explanation: "first"}),
+		planEvent("run-1", event.PlanUpdatedPayload{Completed: 1, Total: 3}),
 		planEvent("run-1", event.PlanUpdatedPayload{Completed: 2, Total: 3, Items: []event.PlanUpdateItem{
 			{ID: "1", Content: "done", Status: "completed"},
 			{ID: "2", Content: "short", Status: "in_progress"},
@@ -386,7 +385,7 @@ func TestPlanProgressAtRunEnds(t *testing.T) {
 	}
 
 	got := PlanProgressAtRunEnds(events)
-	require.Equal(t, event.PlanProgress{Done: 2, Total: 3, Active: "short"}, got["run-1"])
+	require.Equal(t, event.PlanProgress{Done: 2, Total: 3}, got["run-1"])
 	// run-2 updated no conversation checklist of its own: it reports what its
 	// live line read when it closed, not zeros and not the subagent's list.
 	require.Equal(t, got["run-1"], got["run-2"])

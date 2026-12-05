@@ -137,7 +137,7 @@ func TestReducerAppendsCountersToWorkedStatus(t *testing.T) {
 	tracker.ObserveAgent("agent-1", "", time.Time{})
 	tracker.ObserveToolStep("", "read-1", "read_file", "")
 	tracker.ObserveUsageDelta("r1", 1500, 300)
-	tracker.ObservePlanProgress(1, 2, "Writing tests")
+	tracker.ObservePlanProgress(1, 2)
 	_ = r.Reduce(NewMessageMsg{Msg: Message{Kind: MsgKindTool, StepID: "read-1"}})
 	_ = r.Reduce(NewMessageMsg{Msg: Message{
 		Kind:    MsgKindAssistant,
@@ -153,7 +153,7 @@ func TestReducerAppendsCountersToWorkedStatus(t *testing.T) {
 		t.Fatalf("expected assistant frame, got %#v", ev.Frames)
 	}
 	got := ev.WorkedStatus
-	if !strings.HasPrefix(got, "Worked for 1m 02s ☑1/2 Writing tests ") || !workedCompletionSuffix.MatchString(got) {
+	if !strings.HasPrefix(got, "Worked for 1m 02s ☑1/2 ") || !workedCompletionSuffix.MatchString(got) {
 		t.Fatalf("unexpected worked status: %q", ev.WorkedStatus)
 	}
 }
@@ -863,12 +863,12 @@ func TestReducerRoutesSubagentPlanIntoItsOwnView(t *testing.T) {
 	var r Reducer
 	r.WithTracker(tracker)
 	r.Reduce(PlanUpdatedMsg{Payload: event.PlanUpdatedPayload{
-		Title: "Updated Plan", Explanation: "Writing tests", Completed: 1, Total: 2,
+		Title: "Updated Plan", Completed: 1, Total: 2,
 		Items: []event.PlanUpdateItem{{Content: "Write tests", Status: "in_progress"}},
 	}})
 
 	out := r.Reduce(PlanUpdatedMsg{Payload: event.PlanUpdatedPayload{
-		Title: "Updated Plan", Explanation: "Reading source", Completed: 0, Total: 5,
+		Title: "Updated Plan", Completed: 0, Total: 5,
 		Items:   []event.PlanUpdateItem{{Content: "Read source", Status: "in_progress"}},
 		AgentID: "task-1",
 	}})
@@ -882,7 +882,7 @@ func TestReducerRoutesSubagentPlanIntoItsOwnView(t *testing.T) {
 		t.Fatalf("unexpected plan content: %q", out.Frames[0].Content)
 	}
 	snap := tracker.SnapshotSession()
-	if snap.PlanDone != 1 || snap.PlanTotal != 2 || snap.PlanActive != "Write tests" {
+	if snap.PlanDone != 1 || snap.PlanTotal != 2 {
 		t.Fatalf("a subagent's plan overwrote the conversation's progress: %+v", snap)
 	}
 }
@@ -892,10 +892,9 @@ func TestReducerMapsPlanUpdatedMessage(t *testing.T) {
 	var r Reducer
 	r.WithTracker(tracker)
 	out := r.Reduce(PlanUpdatedMsg{Payload: event.PlanUpdatedPayload{
-		Title:       "Updated Plan",
-		Explanation: "Writing tests",
-		Completed:   1,
-		Total:       2,
+		Title:     "Updated Plan",
+		Completed: 1,
+		Total:     2,
 		Items: []event.PlanUpdateItem{
 			{Content: "Write tests", Status: "in_progress"},
 			{Content: "Ship", Status: "pending"},
@@ -907,11 +906,11 @@ func TestReducerMapsPlanUpdatedMessage(t *testing.T) {
 	if out.Frames[0].Title != "Updated Plan" {
 		t.Fatalf("expected Updated Plan title, got %q", out.Frames[0].Title)
 	}
-	if !strings.Contains(out.Frames[0].Content, "Writing tests") || !strings.Contains(out.Frames[0].Content, "▣ Write tests") || !strings.Contains(out.Frames[0].Content, "□ Ship") {
+	if !strings.Contains(out.Frames[0].Content, "▣ Write tests") || !strings.Contains(out.Frames[0].Content, "□ Ship") {
 		t.Fatalf("unexpected plan content: %q", out.Frames[0].Content)
 	}
 	snap := tracker.SnapshotSession()
-	if snap.PlanDone != 1 || snap.PlanTotal != 2 || snap.PlanActive != "Write tests" {
+	if snap.PlanDone != 1 || snap.PlanTotal != 2 {
 		t.Fatalf("unexpected tracker plan progress: %+v", snap)
 	}
 }

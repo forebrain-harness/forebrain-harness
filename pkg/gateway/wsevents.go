@@ -767,7 +767,7 @@ func (s *Server) runPlanFacts(ctx context.Context, runID string) event.RunPlanFa
 type runPlanEventLister = turn.RunPlanEventLister
 
 // lastPlanProgressOfRun folds the run's final checklist update into the
-// worked line's three facts. It is the engine's lookup, kept here as the
+// worked line's two facts. It is the engine's lookup, kept here as the
 // gateway's own name for it.
 func lastPlanProgressOfRun(ctx context.Context, runs runPlanEventLister, runID string) event.PlanProgress {
 	return turn.LastPlanProgressOfRun(ctx, runs, runID)

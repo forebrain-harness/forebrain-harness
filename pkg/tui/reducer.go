@@ -200,7 +200,6 @@ type Counters struct {
 	Duration     time.Duration
 	PlanDone     int
 	PlanTotal    int
-	PlanActive   string
 	// GoalRound is the round a running /goal is in, 0 when none is running.
 	GoalRound int
 	// GoalEvaluating is set while the goal's check reads the workspace.
@@ -1867,17 +1866,10 @@ func (r *Reducer) Reduce(msg any) EventResult {
 		// being overwritten by a worker's checklist.
 		agentID := strings.TrimSpace(m.Payload.AgentID)
 		if r.tracker != nil {
-			// The task in flight is the payload's own derivation, which the
-			// engine computed once; events persisted before it carried one
-			// still replay through the same rule, where it lives.
-			active := strings.TrimSpace(m.Payload.Active)
-			if active == "" {
-				active = shortestActiveTaskTitle(m.Payload.Items, m.Payload.Explanation)
-			}
 			if agentID == "" {
-				r.tracker.ObservePlanProgress(m.Payload.Completed, m.Payload.Total, active)
+				r.tracker.ObservePlanProgress(m.Payload.Completed, m.Payload.Total)
 			} else {
-				r.tracker.ObserveAgentPlanProgress(agentID, m.Payload.Completed, m.Payload.Total, active)
+				r.tracker.ObserveAgentPlanProgress(agentID, m.Payload.Completed, m.Payload.Total)
 			}
 		}
 		frame := Frame{Kind: FramePlan, Title: planTitle(m.Payload), Content: planText(m.Payload), RunID: r.activeRunID, Final: true, AgentID: agentID}
@@ -2264,18 +2256,6 @@ func (r *Reducer) formatWorkedStatusTitle(workDuration time.Duration, runID stri
 // later.
 func workedCompletionTime(t time.Time) string {
 	return t.Format("15:04")
-}
-
-// shortestActiveTaskTitle picks the title the working line reports for a
-// checklist with tasks in flight. Several items can be in progress at once,
-// but the line has room for one title, not a list, and the shortest is the
-// most legible stand-in; ties keep the first. A checklist with no in-progress
-// item falls back to the payload's own summary line. The rule itself —
-// including an item's in-progress label taking precedence over its checklist
-// text — lives in pkg/event, so the web surface's worked line reports the
-// same title; this is the terminal's forwarding to it.
-func shortestActiveTaskTitle(items []event.PlanUpdateItem, fallback string) string {
-	return event.PlanProgressOf(items, 0, 0, fallback).Active
 }
 
 // workedForPrefix opens the line that closes a run — live, replayed and in a
@@ -9070,7 +9050,6 @@ type Tracker struct {
 	runUsage       map[string]Counters
 	planDone       int
 	planTotal      int
-	planActive     string
 	goalRound      int
 	goalEvaluating bool
 	activeRunID    string
@@ -9164,7 +9143,6 @@ func (t *Tracker) Reset() {
 	t.runUsage = make(map[string]Counters)
 	t.planDone = 0
 	t.planTotal = 0
-	t.planActive = ""
 	t.goalRound = 0
 	t.goalEvaluating = false
 	t.activeRunID = ""
@@ -9339,7 +9317,7 @@ func (t *Tracker) ObserveAgentPaused(agentID string, paused bool) {
 
 // ObserveAgentPlanProgress records a subagent's own checklist progress, which
 // its view reports the way the composer reports the conversation's.
-func (t *Tracker) ObserveAgentPlanProgress(agentID string, done, total int, active string) {
+func (t *Tracker) ObserveAgentPlanProgress(agentID string, done, total int) {
 	if t == nil {
 		return
 	}
@@ -9351,7 +9329,6 @@ func (t *Tracker) ObserveAgentPlanProgress(agentID string, done, total int, acti
 	run := t.agentRunLocked(agentID)
 	run.counters.PlanDone = done
 	run.counters.PlanTotal = total
-	run.counters.PlanActive = strings.TrimSpace(active)
 	t.mu.Unlock()
 }
 
@@ -9551,7 +9528,6 @@ func (t *Tracker) SnapshotRun(runID string) Counters {
 	c.OutputTokens += t.runSubagentOut[runID]
 	c.PlanDone = t.planDone
 	c.PlanTotal = t.planTotal
-	c.PlanActive = t.planActive
 	return c
 }
 
@@ -9568,7 +9544,6 @@ func (t *Tracker) SnapshotActiveRun() Counters {
 	c.OutputTokens += t.runSubagentOut[t.activeRunID]
 	c.PlanDone = t.planDone
 	c.PlanTotal = t.planTotal
-	c.PlanActive = t.planActive
 	c.GoalRound = t.goalRound
 	c.GoalEvaluating = t.goalEvaluating
 	c.Retry = t.retries[""]
@@ -9684,11 +9659,10 @@ func (t *Tracker) SnapshotSession() Counters {
 		Agents:       t.agents,
 		PlanDone:     t.planDone,
 		PlanTotal:    t.planTotal,
-		PlanActive:   t.planActive,
 	}
 }
 
-func (t *Tracker) ObservePlanProgress(done int, total int, active string) {
+func (t *Tracker) ObservePlanProgress(done int, total int) {
 	if t == nil {
 		return
 	}
@@ -9698,11 +9672,9 @@ func (t *Tracker) ObservePlanProgress(done int, total int, active string) {
 	if total < 0 {
 		total = 0
 	}
-	active = strings.TrimSpace(active)
 	t.mu.Lock()
 	t.planDone = done
 	t.planTotal = total
-	t.planActive = active
 	t.mu.Unlock()
 }
 

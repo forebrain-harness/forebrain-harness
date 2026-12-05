@@ -81,7 +81,6 @@
   "A turn is running": "正在运行一轮",
   "Tools in flight: {0}": "进行中的工具：{0}",
   "Subagents: {0}": "子代理：{0}",
-  "Checklist: {0}/{1} — {2}": "待办：{0}/{1}，{2}",
   "Checklist: {0}/{1}": "待办：{0}/{1}",
   "Approvals waiting: {0}": "等待审批：{0}",
   "Context: {0}% used, {1} of {2} tokens, auto-compact at {3} tokens": "上下文：已占用 {0}%（{1}/{2} tokens，达到 {3} tokens 自动压缩）",

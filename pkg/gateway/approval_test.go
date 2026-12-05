@@ -1036,7 +1036,7 @@ func TestRunEndingsCarryTheRunsChecklistFacts(t *testing.T) {
 	require.NoError(t, s.publishGatewayRunEvent(ctx, "session-plan", rn.ID, event.RunEventTurnCancelled, event.TurnCancelledPayload{Message: "cancelled"}))
 	require.NoError(t, s.publishGatewayRunEvent(ctx, "session-plan", rn.ID, event.RunEventTurnError, event.TurnErrorPayload{Error: "boom", Message: "boom"}))
 
-	want := event.RunPlanFacts{PlanDone: 2, PlanTotal: 5, PlanActive: "wire the API"}
+	want := event.RunPlanFacts{PlanDone: 2, PlanTotal: 5}
 	cancelled, err := runs.ListRunEventsOfTypes(ctx, rn.ID, event.RunEventTurnCancelled)
 	require.NoError(t, err)
 	require.Len(t, cancelled, 1)

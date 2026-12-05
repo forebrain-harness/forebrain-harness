@@ -7,7 +7,6 @@
     <PlanHeader class="plan-card-head">
       <PlanTitle class="plan-card-title">{{ plan.title || t('chat.updatedPlan') }}</PlanTitle>
     </PlanHeader>
-    <TaskItem v-if="plan.explanation" class="plan-card-why">{{ plan.explanation }}</TaskItem>
     <div class="plan-card-items">
       <TaskItem
         v-for="item in plan.items"
@@ -93,12 +92,6 @@ function planStatusClass(status: string): string {
   font-weight: 600;
   line-height: 1.2;
   color: var(--forebrain-brand-1);
-}
-
-.plan-card-why {
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--forebrain-text-2);
 }
 
 .plan-card-items {

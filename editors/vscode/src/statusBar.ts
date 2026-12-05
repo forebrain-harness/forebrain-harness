@@ -34,11 +34,7 @@ export class StatusBar {
     if (state.runActive) lines.push(vscode.l10n.t('A turn is running'));
     if (state.toolsInFlight > 0) lines.push(vscode.l10n.t('Tools in flight: {0}', state.toolsInFlight));
     if (state.subagents > 0) lines.push(vscode.l10n.t('Subagents: {0}', state.subagents));
-    if (progress) {
-      lines.push(progress.active
-        ? vscode.l10n.t('Checklist: {0}/{1} — {2}', progress.done, progress.total, progress.active)
-        : vscode.l10n.t('Checklist: {0}/{1}', progress.done, progress.total));
-    }
+    if (progress) lines.push(vscode.l10n.t('Checklist: {0}/{1}', progress.done, progress.total));
     if (state.pending.length > 0) lines.push(vscode.l10n.t('Approvals waiting: {0}', state.pending.length));
     const view = contextBudgetView(state);
     if (view) {

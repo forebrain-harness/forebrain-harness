@@ -4088,8 +4088,8 @@ func TestResumedWorkedLineCarriesItsChecklistAndIsTheDrawerEntry(t *testing.T) {
 		}
 	}
 	require.Len(titles, 2, "one closing line per run")
-	require.Contains(titles[0], "☑2/3 Writing tests", "the run's own checklist, as live reported it")
-	require.Contains(titles[1], "☑2/3 Writing tests", "a run that updated nothing reports the state it inherited")
+	require.Contains(titles[0], "☑2/3", "the run's own checklist, as live reported it")
+	require.Contains(titles[1], "☑2/3", "a run that updated nothing reports the state it inherited")
 	require.NotContains(titles[1], "子代理事项")
 
 	// The replayed token is a drawer entry exactly like the live one.

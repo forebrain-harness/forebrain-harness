@@ -125,24 +125,6 @@ type sessionTodoItem struct {
 	ID      string `json:"id"`
 	Content string `json:"content"`
 	Status  string `json:"status" jsonschema:"enum=pending,enum=in_progress,enum=completed,enum=cancelled"`
-	Title   string `json:"title,omitempty" jsonschema_description:"Short present-tense label shown while this row is in progress, e.g. 'Writing tests'. Defaults to content."`
-}
-
-// UnmarshalJSON accepts the title under its former name, active_form, so a
-// model that still sends it is understood.
-func (it *sessionTodoItem) UnmarshalJSON(b []byte) error {
-	type plain sessionTodoItem
-	aux := struct {
-		*plain
-		LegacyActiveForm string `json:"active_form"`
-	}{plain: (*plain)(it)}
-	if err := json.Unmarshal(b, &aux); err != nil {
-		return err
-	}
-	if it.Title == "" {
-		it.Title = aux.LegacyActiveForm
-	}
-	return nil
 }
 
 // Both fields are optional on the wire: the handler reads the checklist back
@@ -170,7 +152,6 @@ func normalizeSessionTodoItems(in sessionTodoInput) []sessionTodoItem {
 			ID:      id,
 			Content: it.Content,
 			Status:  status,
-			Title:   strings.TrimSpace(it.Title),
 		})
 	}
 	return out
@@ -230,7 +211,6 @@ func newSessionTodoTool(st *State, stateRoot string) (*llm.Tool, error) {
 						ID:      it.ID,
 						Content: it.Content,
 						Status:  st,
-						Title:   it.Title,
 					})
 				}
 				l, err := state.Replace(stateRoot, sid, items)
@@ -247,11 +227,11 @@ func newSessionTodoTool(st *State, stateRoot string) (*llm.Tool, error) {
 	)
 }
 
-// singleLineText normalizes a model-written label to the single line its field
+// singleLineText normalizes model-written text to the single line it
 // semantically is: runs of any whitespace (spaces, tabs, newlines) collapse to
-// one space. A title like "step\tone" or a content carrying a literal
-// newline is not two rows of a plan — it is one label written carelessly — and
-// letting the raw bytes reach the terminal breaks every row painted below it.
+// one space. A content carrying a literal newline is not two rows of a plan —
+// it is one row written carelessly — and letting the raw bytes reach the
+// terminal breaks every row painted below it.
 func singleLineText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
@@ -273,37 +253,17 @@ func emitPlanUpdateStep(ctx context.Context, st *State, l state.List) {
 		// subagent's view rather than the conversation the parent is having.
 		AgentID: strings.TrimSpace(HookAgentIDFromContext(ctx)),
 	}
-	activeLabels := make([]string, 0, len(l.Items))
 	for _, item := range l.Items {
 		content := singleLineText(item.Content)
 		if content == "" {
 			continue
 		}
-		active := singleLineText(item.Title)
-		if active == "" && item.Status == state.StatusInProgress {
-			active = content
-		}
-		if active != "" && item.Status == state.StatusInProgress {
-			activeLabels = append(activeLabels, active)
-		}
 		payload.Items = append(payload.Items, event.PlanUpdateItem{
 			ID:      strings.TrimSpace(item.ID),
 			Content: content,
 			Status:  strings.TrimSpace(string(item.Status)),
-			Active:  active,
 		})
 	}
-	switch len(activeLabels) {
-	case 0:
-		payload.Explanation = ""
-	case 1:
-		payload.Explanation = activeLabels[0]
-	default:
-		payload.Explanation = strings.Join(activeLabels, " ")
-	}
-	// The working line's task is derived once, here, by the one rule every
-	// surface shares — not re-derived by each reader of the payload.
-	payload.Active = event.PlanProgressOf(payload.Items, payload.Completed, payload.Total, payload.Explanation).Active
 	step(ctx, StepEvent{
 		Kind:       event.RunEventPlanUpdated,
 		StepID:     "plan-update-" + strconv.FormatInt(time.Now().UnixNano(), 10),

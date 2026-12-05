@@ -274,23 +274,17 @@ func countPlanDrawerOffScreen(entries []planDrawerEntry, scroll, end int) (above
 // body of bodyWidth cells, together with the entries the overflow hint counts
 // and the first row of the ▣ item.
 //
-// planText writes the plan's Explanation first and the items after it, and
-// emitPlanUpdateStep sets the Explanation to the active item's own label when
-// exactly one item is active — which would show the active item twice, once
-// without a status glyph. A leading line that is not an item line is therefore
-// dropped, unless it is the whole content (an explanation-only or empty plan
-// list, which is shown as it stands). Items are soft-wrapped by display width
-// with their continuation rows hanging under the item's text: an item's text is
-// never ellipsized.
+// planText writes one row per item, each prefixed with its status glyph; the
+// only line it writes without one is the "(empty plan)" placeholder, which is
+// drawn as it stands. Items are soft-wrapped by display width with their
+// continuation rows hanging under the item's text: an item's text is never
+// ellipsized.
 func planDrawerContentRows(content string, bodyWidth int) (rows []string, entries []planDrawerEntry, activeRow int) {
 	activeRow = -1
 	if bodyWidth < 1 {
 		bodyWidth = 1
 	}
 	lines := strings.Split(content, "\n")
-	if len(lines) > 1 && !planDrawerIsItemLine(lines[0]) {
-		lines = lines[1:]
-	}
 	for _, line := range lines {
 		line = strings.TrimRight(line, " \t")
 		if strings.TrimSpace(line) == "" {
@@ -324,13 +318,6 @@ func planDrawerContentRows(content string, bodyWidth int) (rows []string, entrie
 		}
 	}
 	return rows, entries, activeRow
-}
-
-// planDrawerIsItemLine reports whether a Content line is a plan item: planText
-// prefixes every item with statusGlyph and one space, and prefixes nothing else.
-func planDrawerIsItemLine(line string) bool {
-	_, _, ok := planDrawerItemParts(line)
-	return ok
 }
 
 // planDrawerItemParts splits an item line into its status glyph and the text

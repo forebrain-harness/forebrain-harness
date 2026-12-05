@@ -635,7 +635,6 @@ describe('ChatView run status line', () => {
       elapsedMs: 72_000,
       planCompleted: 3,
       planTotal: 5,
-      planActive: 'fix the middleware',
       firstTokenMs: 1200,
     }
     const wrapper = await mountView()
@@ -645,7 +644,6 @@ describe('ChatView run status line', () => {
     const text = line.text().replace(/\s+/g, ' ')
     expect(text).toContain('Working (1m 12s • esc to interrupt)')
     expect(text).toContain('3/5')
-    expect(text).toContain('fix the middleware')
     expect(text).toContain('first token 1.2s')
     // The terminal puts the first-token wait last, after the checklist.
     expect(text.indexOf('3/5')).toBeLessThan(text.indexOf('first token 1.2s'))
@@ -662,7 +660,6 @@ describe('ChatView run status line', () => {
       elapsedMs: 72_000,
       planCompleted: 3,
       planTotal: 5,
-      planActive: 'fix the middleware',
       retry: { attempt: 2, total: 10, deadline: Date.now() + 8000, status: 0 },
     }
     const wrapper = await mountView()

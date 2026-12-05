@@ -19,7 +19,7 @@
  * The line above the composer while something runs, on both surfaces that have
  * one: the conversation and a subagent's tab. It reads in the terminal's order
  * — the state, then its checklist, then whatever else the run measured — and
- * every segment but the last one stays whole, so a long task name is the only
+ * every segment but the last one stays whole, so a long tail segment is the only
  * thing ever cut off. A network retry replaces the whole line with `reason`
  * first (why the run waits) and the label (the countdown and the attempt), and
  * the reason is then the one segment that yields its overflow.

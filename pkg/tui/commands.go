@@ -914,9 +914,8 @@ func replayWorkedFrame(line turn.RunWorkedLine, plan event.PlanProgress) Frame {
 	// The counters the live line carried, in the same place and wording: the
 	// run's own checklist state, so a resumed row keeps its ☑N/M entry.
 	if counters := formatWorkingCounters(Counters{
-		PlanDone:   plan.Done,
-		PlanTotal:  plan.Total,
-		PlanActive: plan.Active,
+		PlanDone:  plan.Done,
+		PlanTotal: plan.Total,
 	}); counters != "" {
 		parts = append(parts, counters)
 	}

@@ -80,7 +80,7 @@ func planUpdateOfEvent(typ string, payload json.RawMessage) (event.PlanUpdatedPa
 }
 
 // LastPlanProgressOfRun folds the run's final checklist update into the
-// worked line's three facts. A run without a checklist reports zeros — the
+// worked line's two facts. A run without a checklist reports zeros — the
 // same silence the terminal's formatWorkingCounters produces.
 func LastPlanProgressOfRun(ctx context.Context, runs RunPlanEventLister, runID string) event.PlanProgress {
 	runID = strings.TrimSpace(runID)
@@ -93,7 +93,7 @@ func LastPlanProgressOfRun(ctx context.Context, runs RunPlanEventLister, runID s
 	}
 	for i := len(events) - 1; i >= 0; i-- {
 		if last, ok := planUpdateOfEvent(events[i].Type, events[i].Payload); ok {
-			return event.PlanProgressOf(last.Items, last.Completed, last.Total, last.Explanation)
+			return event.PlanProgressOf(last.Completed, last.Total)
 		}
 	}
 	return event.PlanProgress{}
@@ -112,7 +112,7 @@ func PlanProgressAtRunEnds(events []event.RunEvent) map[string]event.PlanProgres
 	var current event.PlanProgress
 	for _, evt := range events {
 		if update, ok := planUpdateOfEvent(evt.Type, evt.Payload); ok {
-			current = event.PlanProgressOf(update.Items, update.Completed, update.Total, update.Explanation)
+			current = event.PlanProgressOf(update.Completed, update.Total)
 		}
 		if runID := strings.TrimSpace(evt.RunID); runID != "" {
 			out[runID] = current

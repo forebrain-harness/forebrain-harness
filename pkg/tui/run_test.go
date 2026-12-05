@@ -3306,17 +3306,17 @@ func TestWorkingStatusFormatterDoesNotAdvertiseBackgroundInTmux(t *testing.T) {
 // figures are tracked but never shown, and the line re-reads the checklist on
 // every tick.
 func TestWorkingStatusFormatterAppendsLatestCounters(t *testing.T) {
-	counters := Counters{Tools: 1, InputTokens: 1500, OutputTokens: 300, Agents: 1, PlanDone: 1, PlanTotal: 3, PlanActive: "Writing tests"}
+	counters := Counters{Tools: 1, InputTokens: 1500, OutputTokens: 300, Agents: 1, PlanDone: 1, PlanTotal: 3}
 	formatter := workingStatusFormatter(func() Counters {
 		return counters
 	})
 	got := formatter(20*time.Second, 2, "")
-	if got != "- Working (20s • esc to interrupt) ☑1/3 Writing tests" {
+	if got != "- Working (20s • esc to interrupt) ☑1/3" {
 		t.Fatalf("unexpected working status counters: %q", got)
 	}
-	counters = Counters{Tools: 3, InputTokens: 2000, OutputTokens: 1000, PlanDone: 2, PlanTotal: 3, PlanActive: "Reviewing the diff"}
+	counters = Counters{Tools: 3, InputTokens: 2000, OutputTokens: 1000, PlanDone: 2, PlanTotal: 3}
 	got = formatter(21*time.Second, 3, "")
-	if got != "\\ Working (21s • esc to interrupt) ☑2/3 Reviewing the diff" {
+	if got != "\\ Working (21s • esc to interrupt) ☑2/3" {
 		t.Fatalf("expected formatter to read latest counters each tick, got %q", got)
 	}
 }
@@ -3326,10 +3326,10 @@ func TestWorkingStatusFormatterAppendsLatestCounters(t *testing.T) {
 func TestWorkingStatusFormatterOmitsFirstToken(t *testing.T) {
 	t.Setenv("TMUX", "")
 	formatter := workingStatusFormatter(func() Counters {
-		return Counters{PlanDone: 1, PlanTotal: 3, PlanActive: "Writing tests", FirstToken: 1200 * time.Millisecond}
+		return Counters{PlanDone: 1, PlanTotal: 3, FirstToken: 1200 * time.Millisecond}
 	})
 	got := formatter(20*time.Second, 0, "")
-	if got != "| Working (20s • esc to interrupt) ☑1/3 Writing tests" {
+	if got != "| Working (20s • esc to interrupt) ☑1/3" {
 		t.Fatalf("working status with first token measured = %q", got)
 	}
 }
@@ -3893,7 +3893,7 @@ func TestSwitchStreamSessionResetsTransientSessionState(t *testing.T) {
 	tracker.ObserveAgent("agent-1", "", time.Time{})
 	tracker.ObserveToolStep("", "read-1", "read_file", "")
 	tracker.ObserveUsageDelta("run-1", 1500, 300)
-	tracker.ObservePlanProgress(1, 3, "drafting")
+	tracker.ObservePlanProgress(1, 3)
 
 	state := &streamState{
 		sessionID: "s1",
@@ -4886,14 +4886,13 @@ func TestFormatWorkingCountersIncludesPlanProgress(t *testing.T) {
 	got := formatWorkingCounters(Counters{
 		PlanDone:     1,
 		PlanTotal:    3,
-		PlanActive:   "Writing tests",
 		Agents:       2,
 		Tools:        4,
 		InputTokens:  1500,
 		OutputTokens: 300,
 	})
-	if got != "☑1/3 Writing tests" {
-		t.Fatalf("working counters = %q, want plan progress and the active title only (agents, tools and tokens are no longer reported)", got)
+	if got != "☑1/3" {
+		t.Fatalf("working counters = %q, want plan progress only (agents, tools and tokens are no longer reported)", got)
 	}
 	if got := formatWorkingCounters(Counters{InputTokens: 1500, OutputTokens: 300, Tools: 2}); got != "" {
 		t.Fatalf("counters without a checklist must render nothing, got %q", got)
@@ -4901,84 +4900,13 @@ func TestFormatWorkingCountersIncludesPlanProgress(t *testing.T) {
 }
 
 // With a checklist active, the checklist is the only counter reported — the
-// ☑N/M progress and the shortest active title — and the headline keeps saying
-// "Working", never the title.
-func TestWorkingStatusFormatterKeepsWorkingHeadlineAndShowsActiveTask(t *testing.T) {
-	counters := Counters{PlanDone: 1, PlanTotal: 3, PlanActive: "Writing tests", InputTokens: 1500, OutputTokens: 300}
+// ☑N/M progress — and the headline keeps saying "Working".
+func TestWorkingStatusFormatterKeepsWorkingHeadlineAndShowsChecklistCounters(t *testing.T) {
+	counters := Counters{PlanDone: 1, PlanTotal: 3, InputTokens: 1500, OutputTokens: 300}
 	formatter := workingStatusFormatter(func() Counters { return counters })
 	got := formatter(20*time.Second, 2, "")
-	if got != "- Working (20s • esc to interrupt) ☑1/3 Writing tests" {
+	if got != "- Working (20s • esc to interrupt) ☑1/3" {
 		t.Fatalf("working line = %q, want literal headline with checklist progress only", got)
-	}
-}
-
-// Several checklist items can be in flight at once, but the working line names
-// only one — the shortest in-progress title, ties keeping the first. Anything
-// else (no in-progress item, no items at all) falls back to the payload's own
-// summary, and titles are compared and reported trimmed.
-func TestShortestActiveTaskTitle(t *testing.T) {
-	cases := []struct {
-		name     string
-		items    []event.PlanUpdateItem
-		fallback string
-		want     string
-	}{
-		{
-			name: "several in-progress items pick the shortest",
-			items: []event.PlanUpdateItem{
-				{Content: "write the long integration test suite", Status: "in_progress"},
-				{Content: "writing tests", Status: "in_progress"},
-				{Content: "review the whole diff carefully", Status: "in_progress"},
-				{Content: "pending item", Status: "pending"},
-			},
-			fallback: "explanation",
-			want:     "writing tests",
-		},
-		{
-			name: "the in-progress label wins over the checklist content",
-			items: []event.PlanUpdateItem{
-				{Content: "P1 pkg/llm/openai 发现客户端 + 契约测试", Active: "实现P1订阅模型发现客户端", Status: "in_progress"},
-				{Content: "P2 pkg/turn", Active: "实现P2", Status: "pending"},
-			},
-			fallback: "explanation",
-			want:     "实现P1订阅模型发现客户端",
-		},
-		{
-			name: "a tie keeps the first",
-			items: []event.PlanUpdateItem{
-				{Content: "ab", Status: "in_progress"},
-				{Content: "cd", Status: "in_progress"},
-			},
-			fallback: "explanation",
-			want:     "ab",
-		},
-		{
-			name:     "no in-progress item falls back",
-			items:    []event.PlanUpdateItem{{Content: "done thing", Status: "completed"}},
-			fallback: "explanation",
-			want:     "explanation",
-		},
-		{
-			name:     "empty items fall back",
-			fallback: "explanation",
-			want:     "explanation",
-		},
-		{
-			name: "surrounding whitespace is trimmed",
-			items: []event.PlanUpdateItem{
-				{Content: "  writing tests  ", Status: "in_progress"},
-				{Content: "pending item", Status: "pending"},
-			},
-			fallback: "explanation",
-			want:     "writing tests",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := shortestActiveTaskTitle(tc.items, tc.fallback); got != tc.want {
-				t.Fatalf("shortestActiveTaskTitle() = %q, want %q", got, tc.want)
-			}
-		})
 	}
 }
 

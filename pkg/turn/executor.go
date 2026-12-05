@@ -1123,7 +1123,6 @@ func copySlashSessionState(ctx Context, sourceSessionID, targetSessionID string)
 				ID:      item.ID,
 				Content: item.Content,
 				Status:  item.Status,
-				Title:   item.Title,
 			})
 		}
 		if _, err := state.Replace(stateRoot, targetSessionID, items); err != nil {

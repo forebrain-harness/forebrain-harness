@@ -45,10 +45,10 @@ describe('SubagentConversation', () => {
       props: {
         record: record({
           status: 'done',
-          plan: { done: 2, total: 5, active: 'Fix the reducer' },
+          plan: { done: 2, total: 5 },
           blocks: [
             { kind: 'prompt', text: 'review the plan' },
-            { kind: 'worked', id: 'worked:exec-1', durationMs: 60_000, finishedAt: new Date().toISOString(), plan: { done: 2, total: 5, active: 'Fix the reducer' } },
+            { kind: 'worked', id: 'worked:exec-1', durationMs: 60_000, finishedAt: new Date().toISOString(), plan: { done: 2, total: 5 } },
           ],
         }),
       },

@@ -160,7 +160,7 @@ describe('useChatStream helpers', () => {
     const rows = [
       { role: 'user', content: 'first', runId: 'r1' },
       { role: 'assistant', content: 'answer', runId: 'r1' },
-      { role: 'worked', content: '', runId: 'r1', runStartedAt: '2026-10-03T09:00:00Z', runFinishedAt: '2026-10-03T09:00:05Z', workedDurationMs: 5000, firstTokenMs: 1200, planDone: 1, planTotal: 2, planActive: 'tests' },
+      { role: 'worked', content: '', runId: 'r1', runStartedAt: '2026-10-03T09:00:00Z', runFinishedAt: '2026-10-03T09:00:05Z', workedDurationMs: 5000, firstTokenMs: 1200, planDone: 1, planTotal: 2 },
       // A run that failed before it said anything: its message, then its line.
       { role: 'user', content: 'second', runId: 'r2' },
       { role: 'worked', content: '', runId: 'r2', runStartedAt: '2026-10-03T09:01:00Z', runFinishedAt: '2026-10-03T09:01:02Z', workedDurationMs: 2000 },
@@ -168,7 +168,7 @@ describe('useChatStream helpers', () => {
     ]
     const conversation = conversationFromTranscript(rows)
     expect(conversation.map((m) => `${m.role}:${m.content}`)).toEqual(['user:first', 'assistant:answer', 'user:second', 'assistant:', 'user:third'])
-    expect(conversation[1]).toMatchObject({ runId: 'r1', workedDurationMs: 5000, firstTokenMs: 1200, workedPlanDone: 1, workedPlanTotal: 2, workedPlanActive: 'tests', runFinishedAt: '2026-10-03T09:00:05Z' })
+    expect(conversation[1]).toMatchObject({ runId: 'r1', workedDurationMs: 5000, firstTokenMs: 1200, workedPlanDone: 1, workedPlanTotal: 2, runFinishedAt: '2026-10-03T09:00:05Z' })
     expect(conversation[3]).toMatchObject({ runId: 'r2', workedDurationMs: 2000 })
     expect(conversation[3].blocks).toBeUndefined()
   })
@@ -242,19 +242,17 @@ describe('useChatStream helpers', () => {
 
     const direct = applyPlanUpdateToMessage(base, {
       title: 'Updated Plan',
-      explanation: 'Writing tests',
       completed: 1,
       total: 2,
-      items: [{ content: 'Write tests', status: 'in_progress', active: 'Writing tests' }],
+      items: [{ content: 'Write tests', status: 'in_progress' }],
     })
 
     expect(direct.planUpdates).toEqual([
       {
         title: 'Updated Plan',
-        explanation: 'Writing tests',
         completed: 1,
         total: 2,
-        items: [{ content: 'Write tests', status: 'in_progress', active: 'Writing tests' }],
+        items: [{ content: 'Write tests', status: 'in_progress' }],
       },
     ])
 
@@ -262,19 +260,17 @@ describe('useChatStream helpers', () => {
       type: 'plan_updated',
       payload: {
         title: 'Updated Plan',
-        explanation: 'Shipping',
         completed: 1,
         total: 3,
-        items: [{ id: '1', content: 'Ship', status: 'pending', active: 'Shipping' }],
+        items: [{ id: '1', content: 'Ship', status: 'pending' }],
       },
     })
 
     expect(fromEvent.planUpdates?.[0]).toEqual({
       title: 'Updated Plan',
-      explanation: 'Shipping',
       completed: 1,
       total: 3,
-      items: [{ id: '1', content: 'Ship', status: 'pending', active: 'Shipping' }],
+      items: [{ id: '1', content: 'Ship', status: 'pending' }],
     })
 
     // The engine's canonical "Updated Plan" is a name, not copy: a Chinese
@@ -285,7 +281,6 @@ describe('useChatStream helpers', () => {
         type: 'plan_updated',
         payload: {
           title: 'Updated Plan',
-          explanation: 'Writing tests',
           completed: 1,
           total: 2,
           items: [{ content: 'Write tests', status: 'in_progress' }],
@@ -297,7 +292,6 @@ describe('useChatStream helpers', () => {
         type: 'plan_updated',
         payload: {
           title: 'Migration plan',
-          explanation: 'Writing tests',
           completed: 1,
           total: 2,
           items: [{ content: 'Write tests', status: 'in_progress' }],
@@ -333,9 +327,9 @@ describe('useChatStream helpers', () => {
 
   it('carries the checklist progress the engine reported, and drops empty checklists', () => {
     const finished = todayAt(15, 4)
-    const withPlan = formatWorkedDurationLabel(72_000, undefined, finished.toISOString(), { done: 3, total: 5, active: 'short task' })
-    expect(withPlan).toEqual({ label: 'Worked for 1m 12s', plan: { done: 3, total: 5, active: 'short task' }, time: '15:04' })
-    expect(workedLineText(withPlan)).toBe('Worked for 1m 12s 3/5 short task 15:04')
+    const withPlan = formatWorkedDurationLabel(72_000, undefined, finished.toISOString(), { done: 3, total: 5 })
+    expect(withPlan).toEqual({ label: 'Worked for 1m 12s', plan: { done: 3, total: 5 }, time: '15:04' })
+    expect(workedLineText(withPlan)).toBe('Worked for 1m 12s 3/5 15:04')
     // A checklist of zero total is no checklist at all.
     expect(formatWorkedDurationLabel(1000, undefined, undefined, { done: 0, total: 0 }).plan).toBeUndefined()
   })
@@ -416,8 +410,7 @@ describe('useChatStream helpers', () => {
       elapsedMs: 141000,
       planCompleted: 1,
       planTotal: 3,
-      planActive: 'Writing tests',
-    })).toEqual({ label: 'Working (2m 21s • esc to interrupt)', plan: { done: 1, total: 3, active: 'Writing tests' } })
+    })).toEqual({ label: 'Working (2m 21s • esc to interrupt)', plan: { done: 1, total: 3 } })
     expect(formatRuntimeStatusLabel({ kind: 'reconnecting', elapsedMs: 67000, attempt: 1, maxAttempts: 5 }).label).toBe('Reconnecting... 1/5 (1m 07s • esc to interrupt)')
     expect(formatRuntimeStatusLabel({ kind: 'idle', elapsedMs: 0 })).toEqual({ label: '' })
   })
@@ -1136,7 +1129,6 @@ describe('useChatStream helpers', () => {
           finished_at: '2026-06-11T00:00:01.000Z',
           plan_done: 2,
           plan_total: 5,
-          plan_active: 'wire the API',
         })
         await pendingSend.catch(() => {})
 
@@ -1144,7 +1136,6 @@ describe('useChatStream helpers', () => {
           role: 'assistant',
           workedPlanDone: 2,
           workedPlanTotal: 5,
-          workedPlanActive: 'wire the API',
         })
       } finally {
         chatMessagesSpy.mockRestore()
@@ -1862,10 +1853,9 @@ describe('useChatStream helpers', () => {
           created_at: '2026-06-14T00:00:00.000Z',
           payload: {
             title: 'Updated Plan',
-            items: [{ id: '1', content: 'Inspect code', status: 'in_progress', active: 'Inspecting code' }],
+            items: [{ id: '1', content: 'Inspect code', status: 'in_progress' }],
             completed: 0,
             total: 1,
-            explanation: 'Inspecting code',
           },
         },
       })
@@ -2189,7 +2179,7 @@ describe('useChatStream helpers', () => {
     }
   })
 
-  it('reports the checklist on the working line as structure, from the payload’s own active task', async () => {
+  it('reports the checklist on the working line as structure', async () => {
     FakeChatWebSocket.instances = []
     const originalWebSocket = globalThis.WebSocket
     Object.defineProperty(globalThis, 'WebSocket', {
@@ -2209,18 +2199,17 @@ describe('useChatStream helpers', () => {
         data: { type, run_id: 'run-1', session_id: 's1', created_at: '2026-06-14T00:00:00.000Z', payload },
       })
 
-      // The conversation's plan: the working line keeps its facts, but the
-      // task is the payload's own active title, not its explanation.
+      // The conversation's plan: the working line carries its counters.
       runEvent('plan_updated', {
-        title: 'Updated Plan', explanation: 'an explanation that is not the task',
-        completed: 2, total: 5, active: 'Fix the reducer',
+        title: 'Updated Plan',
+        completed: 2, total: 5,
         items: [{ id: 'a', content: 'Fix the reducer', status: 'in_progress' }],
       })
       // A shell call starts the working line, the way every run does.
       runEvent('tool_call_started', { tool_name: 'shell' })
       const line = formatRuntimeStatusLabel(stream.runtimeStatus.value)
       expect(line.label).not.toContain('Tasks')
-      expect(line.plan).toEqual({ done: 2, total: 5, active: 'Fix the reducer' })
+      expect(line.plan).toEqual({ done: 2, total: 5 })
 
       // A subagent's own plan lands in its own transcript, with the same
       // facts its worked line will close with.
@@ -2230,12 +2219,12 @@ describe('useChatStream helpers', () => {
       })
       runEvent('plan_updated', {
         agent_id: 'task-2',
-        title: 'Updated Plan', explanation: 'not the active title',
-        completed: 1, total: 3, active: 'Reading the source',
+        title: 'Updated Plan',
+        completed: 1, total: 3,
         items: [{ id: 'b', content: 'Read the source', status: 'in_progress' }],
       })
       const entry = stream.subagents.value.find((row) => row.agentId === 'task-2')
-      expect(entry?.plan).toEqual({ done: 1, total: 3, active: 'Reading the source' })
+      expect(entry?.plan).toEqual({ done: 1, total: 3 })
 
       socket.message({
         op: 'run_completed',
@@ -2278,18 +2267,15 @@ describe('useChatStream helpers', () => {
         agent_id: 'task-explore-1', agent_type: 'explore', task_id: 'task-explore-1',
         task: 'read the source', execution_id: 'exec-1',
       })
-      // The conversation's own plan. The active task is the payload's own
-      // derivation, the way the engine publishes it.
+      // The conversation's own plan.
       runEvent('plan_updated', {
-        title: 'Updated Plan', explanation: 'Checking the target', completed: 1, total: 2,
-        active: 'Checking the target',
+        title: 'Updated Plan', completed: 1, total: 2,
         items: [{ id: 'a', content: 'Check the target', status: 'in_progress' }],
       })
       // The subagent's plan, which belongs to its own view.
       runEvent('plan_updated', {
         agent_id: 'task-explore-1',
-        title: 'Updated Plan', explanation: 'Reading the source', completed: 0, total: 3,
-        active: 'Reading the source',
+        title: 'Updated Plan', completed: 0, total: 3,
         items: [{ id: 'b', content: 'Read the source', status: 'in_progress' }],
       })
 
@@ -2298,18 +2284,17 @@ describe('useChatStream helpers', () => {
       expect(planBlocks).toHaveLength(1)
       expect(planBlocks[0]).toMatchObject({
         kind: 'plan',
-        plan: { explanation: 'Reading the source', total: 3 },
+        plan: { total: 3 },
       })
       // The subagent's working line facts are its own, from the same payload.
-      expect(entry?.plan).toEqual({ done: 0, total: 3, active: 'Reading the source' })
+      expect(entry?.plan).toEqual({ done: 0, total: 3 })
 
       // The conversation keeps only its own, and its progress line is not
       // overwritten by the worker's checklist.
       const primary = stream.messages.value[stream.messages.value.length - 1]
       expect(primary?.planUpdates).toHaveLength(1)
-      expect(primary?.planUpdates?.[0]).toMatchObject({ explanation: 'Checking the target', total: 2 })
+      expect(primary?.planUpdates?.[0]).toMatchObject({ total: 2 })
       expect(stream.runtimeStatus.value.planTotal).toBe(2)
-      expect(stream.runtimeStatus.value.planActive).toBe('Checking the target')
 
       socket.message({
         op: 'run_completed',
@@ -3500,7 +3485,7 @@ describe('conversation tool and approval timeline', () => {
     const { stream, socket, pendingSend } = await startLiveStream('live-plan-tools', 'run-plan-tools')
 
     runEvent(socket, 'evt-1', 1, 'run-plan-tools', 'live-plan-tools', 'plan_updated', {
-      title: 'Plan', explanation: 'Look around', completed: 0, total: 1,
+      title: 'Plan', completed: 0, total: 1,
       items: [{ id: 'a', content: 'Look around', status: 'in_progress' }],
     })
     runEvent(socket, 'evt-2', 2, 'run-plan-tools', 'live-plan-tools', 'tool_call_started', {

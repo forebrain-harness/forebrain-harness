@@ -246,8 +246,7 @@ func TestPlanDrawerLatestFrame(t *testing.T) {
 	}
 }
 
-// A plan list is shown with its own status glyphs and hanging indents; the
-// Explanation line planText writes first is only shown when it IS the content.
+// A plan list is shown with its own status glyphs and hanging indents.
 func TestPlanDrawerContent(t *testing.T) {
 	layout := buildPlanDrawerLayout(planDrawerTestFrame(), 40, 40, 0, true)
 	rows := plainPlanDrawerRows(layout.rows)
@@ -288,30 +287,6 @@ func TestPlanDrawerContent(t *testing.T) {
 			continue
 		}
 		break
-	}
-
-	// planText writes the Explanation first, and emitPlanUpdateStep sets it to
-	// the active item's own label. That line carries no status glyph, so the
-	// drawer drops it instead of showing the active item twice.
-	withExplanation := planFrameFor(event.PlanUpdatedPayload{
-		Explanation: "修改 pkg/tui/input_events.go 的鼠标交互并验证 hover",
-		Items: []event.PlanUpdateItem{
-			planTodoItem("构建修复前二进制", "completed"),
-			planTodoItem("修改 pkg/tui/input_events.go 的鼠标交互并验证 hover", "in_progress"),
-		},
-	})
-	explained := buildPlanDrawerLayout(withExplanation, 40, 20, 0, true)
-	active := 0
-	for _, row := range plainPlanDrawerRows(explained.rows) {
-		if strings.HasPrefix(strings.TrimRight(row, " "), "修改 pkg/tui") {
-			t.Fatalf("the explanation line is drawn as an item-less row: %q\n%s", row, strings.Join(plainPlanDrawerRows(explained.rows), "\n"))
-		}
-		if strings.HasPrefix(row, "▣ ") {
-			active++
-		}
-	}
-	if active != 1 {
-		t.Fatalf("the active item is drawn on %d rows, want exactly one glyph row:\n%s", active, strings.Join(plainPlanDrawerRows(explained.rows), "\n"))
 	}
 
 	// An emptied list is shown as its placeholder, not as nothing at all.
@@ -392,14 +367,14 @@ func TestPlanDrawerOverflowHintCountsRowsWithoutItems(t *testing.T) {
 		"第四行很长的中文计划正文用于验证换行以后逐行计入溢出提示",
 	}, "\n")}
 	layout := buildPlanDrawerLayout(plain, 40, 5, 0, true)
-	if layout.rowsTotal != 6 || len(layout.rows) != 3 {
-		t.Fatalf("plain frame laid out rowsTotal=%d visible=%d, want 6 / 3 (leading line dropped, 2 rows per line)", layout.rowsTotal, len(layout.rows))
+	if layout.rowsTotal != 8 || len(layout.rows) != 3 {
+		t.Fatalf("plain frame laid out rowsTotal=%d visible=%d, want 8 / 3 (2 rows per line)", layout.rowsTotal, len(layout.rows))
 	}
 	if layout.above != 0 || layout.below != layout.rowsTotal-len(layout.rows) {
 		t.Fatalf("plain frame reports above %d / below %d, want row counts 0 / %d: %+v", layout.above, layout.below, layout.rowsTotal-len(layout.rows), layout)
 	}
-	if hint := layout.planDrawerHint(); hint != "3 below" {
-		t.Fatalf("hint = %q, want %q (display rows, because a plain frame has no items)", hint, "3 below")
+	if hint := layout.planDrawerHint(); hint != "5 below" {
+		t.Fatalf("hint = %q, want %q (display rows, because a plain frame has no items)", hint, "5 below")
 	}
 }
 
