@@ -3914,10 +3914,13 @@ func renderComposerWithState(renderer *Renderer, state *streamState) {
 	}
 	agentRosterActive.Store(rosterActive)
 	agentRosterFocused.Store(state.agentRosterFocused)
-	rosterStopArmed := false
+	// The stop key is armed with the draft on screen now: the raw reader stops
+	// on x only while its line still equals it (see agentRosterStopArmed).
+	var rosterStopArmed *string
 	if state.agentRosterFocused && rosterActive {
 		if row, ok := renderer.RosterCursorRow(state.agentRoster); ok && strings.EqualFold(strings.TrimSpace(row.Kind), "subagent") {
-			rosterStopArmed = true
+			draft := state.composer.DraftText
+			rosterStopArmed = &draft
 		}
 	}
 	agentRosterStopArmed.Store(rosterStopArmed)

@@ -110,13 +110,15 @@ var agentRosterActive atomic.Bool
 // navigation instead of input-history nav. Set by run.go's event loop.
 var agentRosterFocused atomic.Bool
 
-// agentRosterStopArmed reports whether a bare 'x' should stop the selected
-// roster subagent instead of typing into the composer. True when the roster
-// is focused and the selected row is a subagent. The raw reader additionally
-// requires the composer line to be empty before intercepting, so an 'x'
-// typed mid-sentence (e.g. "fix") still inserts. Set by run.go's event loop
-// alongside agentRosterFocused.
-var agentRosterStopArmed atomic.Bool
+// agentRosterStopArmed is the draft the composer showed when the agent roster
+// took keyboard focus on a subagent row, or nil while the shortcut is off
+// (roster unfocused, or its cursor on the primary row). Set by run.go's event
+// loop alongside agentRosterFocused. The raw reader intercepts a bare 'x' as
+// the stop key only while its line still equals that draft: a draft typed
+// before focusing the roster does not stand in the way (owner report,
+// 2026-12-04), while text typed after it — which hands the keyboard back to
+// the composer — makes the 'x' ordinary input again.
+var agentRosterStopArmed atomic.Pointer[string]
 
 // Deprecated compatibility state for older focused tests. Queue recall does not
 // consult this flag; bare Up remains history navigation.
@@ -1846,26 +1848,27 @@ func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty raw
 							continue
 						}
 						// Intercept bare 'x' to stop the selected roster subagent
-						// when the roster is focused, the selected row is a subagent,
-						// and the composer line is empty. Held text counts as typed
-						// input here: it is committed first so the shortcut cannot
-						// swallow a character the reader has already accepted, and
-						// so an 'x' that follows one is treated as ordinary input.
-						if r == 'x' && agentRosterStopArmed.Load() {
-							if held := pasteBurst.flushBeforeModifiedInput(); held != "" {
-								previous := cloneRunes(line)
-								previousCursor := cursor
-								line, cursor = insertRunesAtCursor(line, cursor, []rune(held))
-								if out != nil {
-									redrawRawInputBuffer(out, previous, previousCursor, line, cursor)
+						// when the roster is focused on it and the composer still
+						// holds what it held when the roster took focus. Held text
+						// is committed first and counts as typed: it changes the
+						// line, so an 'x' that follows it is ordinary input.
+						if r == 'x' {
+							if armed := agentRosterStopArmed.Load(); armed != nil {
+								if held := pasteBurst.flushBeforeModifiedInput(); held != "" {
+									previous := cloneRunes(line)
+									previousCursor := cursor
+									line, cursor = insertRunesAtCursor(line, cursor, []rune(held))
+									if out != nil {
+										redrawRawInputBuffer(out, previous, previousCursor, line, cursor)
+									}
+									ch <- inputEvent{kind: inputEventDraft, draft: string(line), cursor: cursor}
 								}
-								ch <- inputEvent{kind: inputEventDraft, draft: string(line), cursor: cursor}
-							}
-							if len(line) == 0 {
-								pasteBurst.clearWindowAfterNonChar()
-								pendingUTF8 = pendingUTF8[:0]
-								ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyRosterStop}
-								continue
+								if string(line) == *armed {
+									pasteBurst.clearWindowAfterNonChar()
+									pendingUTF8 = pendingUTF8[:0]
+									ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyRosterStop}
+									continue
+								}
 							}
 						}
 						// A character typed over a selection replaces it: the

@@ -2097,9 +2097,10 @@ func TestPasteBurstSecondCharacterDoesNotEraseTheFirst(t *testing.T) {
 
 // TestReadRawInputEventsKeepsACharTypedBeforeTheRosterStopKey drives the same
 // window through the real reader. The roster-stop shortcut intercepts a bare 'x'
-// only while the composer is empty, and text the reader is still holding is
-// typed input: it must be committed rather than dropped along with the
-// shortcut's burst-window reset, and the 'x' after it must be ordinary input.
+// only while the composer holds what it held when the roster took focus, and
+// text the reader is still holding is typed input: it must be committed rather
+// than dropped along with the shortcut's burst-window reset, and the 'x' after
+// it must be ordinary input.
 func TestReadRawInputEventsKeepsACharTypedBeforeTheRosterStopKey(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -2109,9 +2110,9 @@ func TestReadRawInputEventsKeepsACharTypedBeforeTheRosterStopKey(t *testing.T) {
 	}
 	defer r.Close()
 
-	// The shortcut only arms while a roster row is selected.
-	agentRosterStopArmed.Store(true)
-	defer agentRosterStopArmed.Store(false)
+	// The shortcut only arms while a roster row is selected; the composer
+	// was empty when it did.
+	armRosterStop(t, "")
 
 	events := readRawInputEvents(ctx, r, io.Discard, stubRawInputController{}, nil)
 	if _, err := w.Write([]byte("a")); err != nil { // held, not yet committed
@@ -2148,6 +2149,152 @@ func TestReadRawInputEventsKeepsACharTypedBeforeTheRosterStopKey(t *testing.T) {
 			_ = w.Close()
 			t.Fatal("timed out waiting for the submitted line")
 		}
+	}
+}
+
+// typeRawInputText writes text the way a person types it, one byte per pause
+// longer than the paste-burst interval, so every character reaches the
+// reader's line as typed input rather than as one pasted block.
+func typeRawInputText(t *testing.T, w *os.File, text string) {
+	t.Helper()
+	for _, b := range []byte(text) {
+		if _, err := w.Write([]byte{b}); err != nil {
+			t.Fatalf("write %q: %v", b, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// rawInputEventsUntil reads a raw reader's events until a predicate holds and
+// hands back everything it read on the way, the match included.
+func rawInputEventsUntil(t *testing.T, events <-chan inputEvent, match func(inputEvent) bool) []inputEvent {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	var got []inputEvent
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				t.Fatalf("reader closed before the expected event; events so far: %+v", got)
+			}
+			got = append(got, ev)
+			if match(ev) {
+				return got
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for the expected event; events so far: %+v", got)
+		}
+	}
+}
+
+func rawInputDraftEvent(ev inputEvent) bool { return ev.kind == inputEventDraft }
+
+func rawInputLineEvent(ev inputEvent) bool { return ev.kind == inputEventLine }
+
+func rosterStopHotkeys(events []inputEvent) int {
+	n := 0
+	for _, ev := range events {
+		if ev.kind == inputEventHotkey && ev.hotkey == hotkeyRosterStop {
+			n++
+		}
+	}
+	return n
+}
+
+// armRosterStop does what the event loop does when the roster takes focus on
+// a subagent row: it arms the shortcut with the draft the composer shows.
+func armRosterStop(t *testing.T, draft string) {
+	t.Helper()
+	agentRosterStopArmed.Store(&draft)
+	t.Cleanup(func() { agentRosterStopArmed.Store(nil) })
+}
+
+// TestReadRawInputEventsRosterStopKeyStopsWithTextInTheComposer is the owner's
+// report (2026-12-04): with a draft already typed, focusing the roster and
+// pressing x typed an x instead of stopping the subagent. The shortcut is
+// armed with the draft the composer showed when the roster took focus, and an
+// x that finds the line still equal to it stops whatever the line holds.
+func TestReadRawInputEventsRosterStopKeyStopsWithTextInTheComposer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe error: %v", err)
+	}
+	defer r.Close()
+	events := readRawInputEvents(ctx, r, io.Discard, stubRawInputController{}, nil)
+
+	// The draft typed before the roster takes focus, committed character by
+	// character on the reader's idle timer.
+	typeRawInputText(t, w, "fix the bug")
+	rawInputEventsUntil(t, events, func(ev inputEvent) bool {
+		return rawInputDraftEvent(ev) && ev.draft == "fix the bug"
+	})
+	armRosterStop(t, "fix the bug")
+
+	if _, err := w.Write([]byte("x")); err != nil {
+		t.Fatalf("write roster key: %v", err)
+	}
+	// Enter pressed while input is still held is the paste gesture, not a
+	// submit: let the x settle first.
+	time.Sleep(40 * time.Millisecond)
+	if _, err := w.Write([]byte("\r")); err != nil {
+		t.Fatalf("write enter: %v", err)
+	}
+	got := rawInputEventsUntil(t, events, rawInputLineEvent)
+
+	if n := rosterStopHotkeys(got); n != 1 {
+		t.Fatalf("roster stop hotkeys = %d, want 1: x with a draft in the composer must stop the subagent (events %+v)", n, got)
+	}
+	last := got[len(got)-1]
+	if last.line != "fix the bug" {
+		t.Fatalf("submitted line = %q, want %q: the roster key must not land in the draft", last.line, "fix the bug")
+	}
+}
+
+// The other half of the contract: text typed after the roster took focus
+// still turns the x into input, so "fix" typed on a focused roster does not
+// stop the subagent. The draft the reader holds after that typing no longer
+// equals the one the roster was armed with.
+func TestReadRawInputEventsRosterStopKeyIsInputAfterTypingOnTheRoster(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe error: %v", err)
+	}
+	defer r.Close()
+	events := readRawInputEvents(ctx, r, io.Discard, stubRawInputController{}, nil)
+
+	typeRawInputText(t, w, "fix the bug")
+	rawInputEventsUntil(t, events, func(ev inputEvent) bool {
+		return rawInputDraftEvent(ev) && ev.draft == "fix the bug"
+	})
+	armRosterStop(t, "fix the bug")
+
+	// The event loop has not yet taken the focus back (it does that on the
+	// draft), so the shortcut is still armed when the x arrives.
+	if _, err := w.Write([]byte("s")); err != nil {
+		t.Fatalf("write typed char: %v", err)
+	}
+	rawInputEventsUntil(t, events, func(ev inputEvent) bool {
+		return rawInputDraftEvent(ev) && ev.draft == "fix the bugs"
+	})
+	if _, err := w.Write([]byte("x")); err != nil {
+		t.Fatalf("write x: %v", err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if _, err := w.Write([]byte("\r")); err != nil {
+		t.Fatalf("write enter: %v", err)
+	}
+	got := rawInputEventsUntil(t, events, rawInputLineEvent)
+
+	if n := rosterStopHotkeys(got); n != 0 {
+		t.Fatalf("roster stop hotkeys = %d, want 0: an x after typing on the roster is input (events %+v)", n, got)
+	}
+	last := got[len(got)-1]
+	if last.line != "fix the bugsx" {
+		t.Fatalf("submitted line = %q, want %q", last.line, "fix the bugsx")
 	}
 }
 

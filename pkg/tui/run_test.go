@@ -4683,6 +4683,50 @@ func TestAgentRosterHotkeyStopNoOpWhenNotFocused(t *testing.T) {
 	}
 }
 
+// Arming the roster-stop shortcut publishes the draft the composer shows at
+// that moment. The raw reader stops on x only while its line still equals that
+// draft, so a draft typed before focusing the roster must not keep x as input
+// (owner report, 2026-12-04) while typing after focusing still does.
+func TestRosterStopIsArmedWithTheDraftShownWhenTheRosterTookFocus(t *testing.T) {
+	renderer := NewRenderer(io.Discard, io.Discard)
+	roster := rosterFocusFixture()
+	renderer.MoveRosterCursor(roster, 1)
+	state := &streamState{
+		sessionID:          "parent",
+		session:            &fakeSession{},
+		agentRosterFocused: true,
+		agentRoster:        roster,
+	}
+	state.composer.DraftText, state.composer.Cursor = "fix the bug", len("fix the bug")
+	t.Cleanup(func() { agentRosterStopArmed.Store(nil) })
+
+	renderComposerWithState(renderer, state)
+
+	if got := agentRosterStopArmed.Load(); got == nil || *got != "fix the bug" {
+		t.Fatalf("armed draft = %v, want the composer's draft: the shortcut is armed with it", got)
+	}
+}
+
+// The same render disarms the shortcut when the roster loses focus, so a
+// stale draft cannot keep intercepting x from the composer.
+func TestRosterStopIsDisarmedWhenTheRosterLosesFocus(t *testing.T) {
+	renderer := NewRenderer(io.Discard, io.Discard)
+	roster := rosterFocusFixture()
+	renderer.MoveRosterCursor(roster, 1)
+	state := &streamState{
+		sessionID:   "parent",
+		session:     &fakeSession{},
+		agentRoster: roster,
+	}
+	t.Cleanup(func() { agentRosterStopArmed.Store(nil) })
+
+	renderComposerWithState(renderer, state)
+
+	if got := agentRosterStopArmed.Load(); got != nil {
+		t.Fatalf("armed draft = %q with the keyboard in the composer, want the shortcut off", *got)
+	}
+}
+
 // Shift+tab cycles the modes instead of toggling one, the way Claude Code's
 // does — in this repository's own words: default → plan mode → full access →
 // default. Full access is the stop that changes the conversation's preset, and
