@@ -675,6 +675,13 @@ func actionPayload(act *state.Action) (map[string]any, error) {
 // same identity the wait row carries, read from the action itself so a surface
 // can name the requester after the wait has been released by an in-place
 // answer. The conversation the action belongs to is its SessionID column.
+//
+// The run's hook stamps a subagent's call with both its id and its kind
+// (pkg/run/runner.go). The kind alone is not the stamp: it is also the name of
+// an argument the primary agent passes when it dispatches a typed subagent
+// (subagent_run, subagent_send), and reading that as the requester had the
+// card say a subagent asked for a call the primary made. The id is what says
+// a subagent raised it; without it nobody did.
 func ActionSubagent(act *state.Action) (agentID, subagentType string) {
 	if act == nil {
 		return "", ""
@@ -686,7 +693,11 @@ func ActionSubagent(act *state.Action) (agentID, subagentType string) {
 	if json.Unmarshal([]byte(act.PayloadJSON), &payload) != nil {
 		return "", ""
 	}
-	return strings.TrimSpace(payload.AgentID), strings.TrimSpace(payload.SubagentType)
+	agentID = strings.TrimSpace(payload.AgentID)
+	if agentID == "" {
+		return "", ""
+	}
+	return agentID, strings.TrimSpace(payload.SubagentType)
 }
 
 func persistentCommandRule(update safety.PermissionUpdate) bool {

@@ -2285,3 +2285,16 @@ func TestSlashPlanShowsThePlanItHadBeforeEnteringPlanMode(t *testing.T) {
 		require.Contains(t, res.Reply, "there is no plan yet")
 	})
 }
+
+// The kind alone is not the requester's stamp: the primary agent passes a
+// kind as an argument when it dispatches a typed subagent, and that call is
+// the primary's own.
+func TestActionSubagentNeedsTheStampedID(t *testing.T) {
+	if agentID, subagentType := ActionSubagent(&state.Action{PayloadJSON: `{"subagent_type":"explore"}`}); agentID != "" || subagentType != "" {
+		t.Fatalf("a call with no stamped id was reported as raised by %q/%q", agentID, subagentType)
+	}
+	agentID, subagentType := ActionSubagent(&state.Action{PayloadJSON: `{"agent_id":"subagent-a88eee5d","subagent_type":"explore"}`})
+	if agentID != "subagent-a88eee5d" || subagentType != "explore" {
+		t.Fatalf("a stamped call reports %q/%q", agentID, subagentType)
+	}
+}
