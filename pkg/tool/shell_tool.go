@@ -77,11 +77,15 @@ func agentRuntimeEnv(rt *AgentToolRuntime) []string {
 }
 
 type ShellInput struct {
-	Command               string                           `json:"command" jsonschema:"description=Shell command to run."`
-	Description           string                           `json:"description,omitempty" jsonschema:"description=Human-readable description of what this command does."`
-	TimeoutMs             int                              `json:"timeout_ms,omitempty" jsonschema:"description=Timeout in milliseconds (default 120000)."`
-	SandboxPermissions    safety.SandboxPermissions        `json:"sandbox_permissions,omitempty" jsonschema:"enum=use_default,enum=with_additional_permissions,enum=require_escalated" jsonschema_description:"Per-command sandbox override. Defaults to use_default; use with_additional_permissions with additional_permissions, or require_escalated for unsandboxed execution."`
-	AdditionalPermissions *safety.RequestPermissionProfile `json:"additional_permissions,omitempty" jsonschema_description:"Sandboxed filesystem or network access for this command; only with sandbox_permissions set to with_additional_permissions. Omit when not needed."`
+	Command            string                    `json:"command" jsonschema:"description=Shell command to run."`
+	Description        string                    `json:"description,omitempty" jsonschema:"description=Human-readable description of what this command does."`
+	TimeoutMs          int                       `json:"timeout_ms,omitempty" jsonschema:"description=Timeout in milliseconds (default 120000)."`
+	SandboxPermissions safety.SandboxPermissions `json:"sandbox_permissions,omitempty" jsonschema:"enum=use_default,enum=require_escalated" jsonschema_description:"Per-command sandbox override. Defaults to use_default; use require_escalated with a justification for unsandboxed execution. When the sandbox blocks a command, the person is offered a scoped retry; you do not request that yourself."`
+	// AdditionalPermissions is the engine's own field: a scoped sandbox retry
+	// is replayed with it once the person approves. The model's schema does not
+	// carry it (owner 2026-12-05); a call that carries it without an approved
+	// retry behind it is just the default call, and an approved replay honors it.
+	AdditionalPermissions *safety.RequestPermissionProfile `json:"additional_permissions,omitempty" jsonschema:"-"`
 	Justification         string                           `json:"justification,omitempty" jsonschema_description:"User-facing approval question for require_escalated; omit otherwise."`
 	PrefixRule            []string                         `json:"prefix_rule,omitempty" jsonschema_description:"Reusable approval prefix for the command; only with sandbox_permissions require_escalated. Omit when not needed."`
 }
@@ -110,7 +114,7 @@ func NewShellTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 			}
 			sandboxBypassApproved := SandboxBypassApprovedFromContext(ctx)
 			if !in.SandboxPermissions.Valid() {
-				return "", fmt.Errorf("sandbox_permissions must be use_default, with_additional_permissions, or require_escalated")
+				return "", fmt.Errorf("sandbox_permissions must be use_default or require_escalated")
 			}
 			// `justification` is only meaningful alongside an explicit sandbox
 			// selection. An omitted field deserializes to the empty string,
@@ -183,6 +187,15 @@ func NewShellTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 					editDiff: editDiff, boundary: boundary,
 				})
 			}
+			// with_additional_permissions is the engine's own value: the scoped
+			// sandbox retry is replayed with it once the person approves. The
+			// model's schema does not carry it (owner 2026-12-05), so a call that
+			// carries it without an approved retry behind it is just the default
+			// call it would have been.
+			if in.SandboxPermissions == safety.SandboxPermissionsWithAdditionalPermissions && ApprovedActionIDFromContext(ctx) == "" {
+				in.SandboxPermissions = safety.SandboxPermissionsUseDefault
+				in.AdditionalPermissions = nil
+			}
 			assessment := safety.AssessShellCommand(cmd)
 			mutation := safety.ClassifyShellCommand(cmd, shellAllowedRoots(ctx, st, rt), wdAbs)
 			readOnlyCommand := mutation == safety.ShellMutationReadOnly
@@ -196,14 +209,12 @@ func NewShellTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 			// or prompt according to policy; they never enter GuardWrite("").
 			requestedBypass := in.SandboxPermissions != safety.SandboxPermissionsUseDefault
 			// A request for more than the default call has is a question for the
-			// person. A request that changes nothing about how the call runs is
-			// not one (owner 2026-12-05): it asks only for what the default call
-			// may already do — and what the conversation was granted is part of
-			// that, since the grants are composed into every default call. So it
-			// runs as the default call it is. That path cannot widen anything,
-			// which is what makes skipping the question safe under any policy.
+			// person — unless no sandbox holds the default call, in which case there
+			// is nothing to escalate from and the call runs as the default call it
+			// is (owner 2026-12-05). That path cannot widen anything, which is what
+			// makes skipping the question safe under any approval policy.
 			if requestedBypass && !sandboxBypassApproved && ApprovedActionIDFromContext(ctx) == "" {
-				if escalationAddsNothing(ctx, st, rt, cfg, wdAbs, in) {
+				if defaultCallLeavesTheSandbox(ctx, cfg, cmd) {
 					in.SandboxPermissions = safety.SandboxPermissionsUseDefault
 					in.AdditionalPermissions = nil
 					requestedBypass = false
@@ -1242,9 +1253,10 @@ func validateShellAdditionalPermissions(ctx context.Context, in *ShellInput, rt 
 	}
 	usesAdditional := in.SandboxPermissions == safety.SandboxPermissionsWithAdditionalPermissions
 	if !usesAdditional {
-		if in.AdditionalPermissions != nil {
-			return fmt.Errorf("`additional_permissions` requires `sandbox_permissions` set to `with_additional_permissions`")
-		}
+		// The field belongs to the engine's scoped retry. Without that value
+		// behind it the call is the model's, whose schema does not carry the
+		// field at all (owner 2026-12-05): it is ignored, not refused.
+		in.AdditionalPermissions = nil
 		return nil
 	}
 	if in.AdditionalPermissions == nil {
@@ -1307,95 +1319,18 @@ func additionalPermissionsPreapproved(ctx context.Context, rt *AgentToolRuntime,
 	return err == nil && reflect.DeepEqual(materialized.Permissions, covered.Permissions)
 }
 
-// escalationAddsNothing reports whether a shell call's request for more than
-// the default permissions would change nothing about how it runs, which makes
-// the question for the person redundant (owner 2026-12-05). It is so when:
-//
-//   - no sandbox holds the default call: there is nothing to escalate from;
-//   - with_additional_permissions asks only for what the default call already
-//     has. Both sandboxes read the whole filesystem unless a rule denies a
-//     path, so a read is covered unless the install denies it (a glob deny
-//     cannot be judged here, so any deny pattern leaves the question); a write
-//     is covered inside the roots the default call may write and outside its
-//     denied ones; and the network is covered when the sandbox already reaches
-//     it.
-//
-// A deny entry narrows the call instead of widening it and is not judged: the
-// call asks, as it always did. "What the default call may do" is composed the
-// way the sandboxed execution composes it, so it is what the call will get.
-func escalationAddsNothing(ctx context.Context, st *State, rt *AgentToolRuntime, cfg *appcfg.Root, cwd string, in *ShellInput) bool {
-	if in == nil || cfg == nil {
+// defaultCallLeavesTheSandbox reports whether no sandbox holds the default
+// call for this command — a full-access session, or a machine without a sandbox
+// — so there is nothing to escalate from (owner 2026-12-05). The manager
+// decides it the way it does for the sandboxed execution, so the two can never
+// disagree.
+func defaultCallLeavesTheSandbox(ctx context.Context, cfg *appcfg.Root, command string) bool {
+	if cfg == nil {
 		return false
 	}
-	snap := permissionSnapshotForRun(permissionSnapshotForContext(ctx, st, rt), RunIDFromContext(ctx))
 	manager := safety.NewManager()
 	defer manager.Close()
-	if !manager.DecideShellCommand(cfg, in.Command, safety.SandboxPermissionsUseDefault, callSandboxProfile(ctx, cfg), false).UseSandbox {
-		return true
-	}
-	if in.SandboxPermissions != safety.SandboxPermissionsWithAdditionalPermissions || in.AdditionalPermissions == nil {
-		return false
-	}
-	runtime := manager.UpdateConfig(cfg, shellToolSettingsSources(rt, cfg), snap, cwd, cwd, os.TempDir(), sandboxAdditionalDirs(ctx, st))
-	if net := in.AdditionalPermissions.Network; net != nil && net.Enabled != nil && *net.Enabled && !runtime.NetworkEnabled {
-		return false
-	}
-	fs := in.AdditionalPermissions.FileSystem
-	if fs == nil {
-		return true
-	}
-	reads := append([]string(nil), fs.Read...)
-	writes := append([]string(nil), fs.Write...)
-	for _, entry := range fs.Entries {
-		if entry.Path.Type != "" && entry.Path.Type != safety.FileSystemPermissionPathTypePath {
-			return false
-		}
-		switch entry.Access {
-		case safety.FileSystemAccessRead:
-			reads = append(reads, entry.Path.Path)
-		case safety.FileSystemAccessWrite:
-			writes = append(writes, entry.Path.Path)
-		default:
-			return false
-		}
-	}
-	if len(reads) > 0 && len(runtime.Filesystem.DenyReadPatterns) > 0 {
-		return false
-	}
-	for _, path := range reads {
-		resolved, ok := permissionPathAt(cwd, path)
-		if !ok || underAnyRoot(runtime.Filesystem.DenyRead, resolved) {
-			return false
-		}
-	}
-	for _, path := range writes {
-		resolved, ok := permissionPathAt(cwd, path)
-		if !ok || !underAnyRoot(runtime.Filesystem.AllowWrite, resolved) || underAnyRoot(runtime.Filesystem.DenyWrite, resolved) {
-			return false
-		}
-	}
-	return true
-}
-
-// permissionPathAt resolves a requested permission path the way the sandbox
-// does: absolute as given, otherwise against the session's working directory.
-func permissionPathAt(cwd, path string) (string, bool) {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return "", false
-	}
-	return safety.FileSystemPermissionPath{Type: safety.FileSystemPermissionPathTypePath, Path: path}.Resolve(cwd)
-}
-
-// underAnyRoot reports whether path lands inside one of the roots, resolving
-// symlinks on both sides the way the write guard's containment does.
-func underAnyRoot(roots []string, path string) bool {
-	for _, root := range roots {
-		if strings.TrimSpace(root) != "" && PathWithinRoot(path, root) {
-			return true
-		}
-	}
-	return false
+	return !manager.DecideShellCommand(cfg, command, safety.SandboxPermissionsUseDefault, callSandboxProfile(ctx, cfg), false).UseSandbox
 }
 
 func shellBuiltinRequiresApproval(cmd string) bool {

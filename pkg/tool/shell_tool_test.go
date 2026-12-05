@@ -528,18 +528,6 @@ func TestShellToolSchemaKeepsEscalationFieldsOptional(t *testing.T) {
 			t.Fatalf("execApprovals=%v prefix_rule must be optional", execApprovals)
 		}
 
-		if execApprovals {
-			additional, _ := props["additional_permissions"].(map[string]any)
-			if got := additional["type"]; got != "object" {
-				t.Fatalf("execApprovals=true additional_permissions type must be a plain object, got %#v", got)
-			}
-			if required["additional_permissions"] {
-				t.Fatalf("execApprovals=true additional_permissions must be optional")
-			}
-		} else if _, present := props["additional_permissions"]; present {
-			t.Fatalf("execApprovals=false additional_permissions must be dropped from the schema")
-		}
-
 		// command is the one field the shell handler truly requires.
 		if !required["command"] {
 			t.Fatalf("execApprovals=%v command must be required", execApprovals)
@@ -2429,70 +2417,18 @@ func TestShellDefaultTimeoutIsTwoMinutes(t *testing.T) {
 	}
 }
 
-// redundantEscalationConfig is the session's ordinary sandbox: writes in the
-// workspace, and the network on unless a case switches it off.
-func redundantEscalationConfig(network *bool) *appcfg.Root {
-	return &appcfg.Root{
-		SandboxMode:           appcfg.SandboxModeWorkspaceWrite,
-		SandboxWorkspaceWrite: appcfg.SandboxWorkspaceWrite{NetworkAccess: network},
-	}
-}
-
-// A request for more than the default call has is a question for the person. A
-// request the default call already covers is not one: run as the default call
-// it is, the result is the same (owner 2026-12-05 — a tech lead's drift check
-// asked to read its own checkout and then waited for a person). Both sandboxes
-// read the whole filesystem unless a rule denies a path, so a read is covered
-// unless it is denied; a write is covered inside the roots the default call may
-// write; the network is covered when the sandbox already reaches it; and with
-// no sandbox holding the default call there is nothing to escalate from.
-// Anything else still asks, and a dangerous command asks whatever it requests.
-func TestShellToolRunsAnEscalationTheDefaultCallAlreadyCovers(t *testing.T) {
+// A request to leave the sandbox is a question for the person — unless no
+// sandbox holds the default call, in which case there is nothing to escalate
+// from and the call runs as the default call it is (owner 2026-12-05).
+func TestShellToolAsksBeforeLeavingTheSandbox(t *testing.T) {
 	workspace := t.TempDir()
-	// A write outside the workspace and outside the sandbox's temp roots: this
-	// package's own directory, which the default call may not write.
-	outside, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	networkOff := false
-	entry := func(path, access string) map[string]any {
-		return map[string]any{"file_system": map[string]any{"entries": []any{
-			map[string]any{"path": map[string]any{"type": "path", "path": path}, "access": access},
-		}}}
-	}
 	for _, tc := range []struct {
-		name        string
-		command     string
-		cfg         *appcfg.Root
-		permissions string
-		input       map[string]any
-		wantAsks    int32
+		name     string
+		cfg      *appcfg.Root
+		wantAsks int32
 	}{
-		{name: "read the workspace", cfg: redundantEscalationConfig(nil), permissions: "with_additional_permissions",
-			input: entry(workspace, "read")},
-		{name: "read the workspace by a relative path", cfg: redundantEscalationConfig(nil), permissions: "with_additional_permissions",
-			input: entry(".", "read")},
-		{name: "read the workspace by the shorthand list", cfg: redundantEscalationConfig(nil), permissions: "with_additional_permissions",
-			input: map[string]any{"file_system": map[string]any{"read": []string{workspace}}}},
-		{name: "read outside the workspace", cfg: redundantEscalationConfig(nil), permissions: "with_additional_permissions",
-			input: entry(filepath.Join(t.TempDir(), "notes.txt"), "read")},
-		{name: "write inside the workspace", command: "printf hi > out.txt", cfg: redundantEscalationConfig(nil), permissions: "with_additional_permissions",
-			input: entry(filepath.Join(workspace, "out.txt"), "write")},
-		{name: "write inside the sandbox's temp roots", command: "printf hi > out.txt", cfg: redundantEscalationConfig(nil), permissions: "with_additional_permissions",
-			input: entry(filepath.Join(t.TempDir(), "out.txt"), "write")},
-		{name: "the network, which the sandbox already reaches", cfg: redundantEscalationConfig(nil), permissions: "with_additional_permissions",
-			input: map[string]any{"network": map[string]any{"enabled": true}}},
-		{name: "escalated with no sandbox to leave", cfg: &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess},
-			permissions: "require_escalated", input: map[string]any{"justification": "needs the host"}},
-		{name: "the network, switched off", cfg: redundantEscalationConfig(&networkOff), permissions: "with_additional_permissions",
-			input: map[string]any{"network": map[string]any{"enabled": true}}, wantAsks: 1},
-		{name: "write outside the workspace", cfg: redundantEscalationConfig(nil), permissions: "with_additional_permissions",
-			input: entry(filepath.Join(outside, "redundant-escalation-probe.txt"), "write"), wantAsks: 1},
-		{name: "escalated from a sandbox", cfg: redundantEscalationConfig(nil),
-			permissions: "require_escalated", input: map[string]any{"justification": "needs the host"}, wantAsks: 1},
-		{name: "a dangerous command, whatever it asks for", command: `echo "$(printf hi)"`, cfg: redundantEscalationConfig(nil),
-			permissions: "with_additional_permissions", input: entry(workspace, "read"), wantAsks: 1},
+		{name: "escalated from a sandbox", cfg: &appcfg.Root{SandboxMode: appcfg.SandboxModeWorkspaceWrite}, wantAsks: 1},
+		{name: "escalated with no sandbox to leave", cfg: &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := NewState(workspace)
@@ -2505,25 +2441,13 @@ func TestShellToolRunsAnEscalationTheDefaultCallAlreadyCovers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			command := tc.command
-			if command == "" {
-				command = "printf hi"
-			}
-			input := map[string]any{"command": command, "sandbox_permissions": tc.permissions}
-			if tc.permissions == "with_additional_permissions" {
-				input["additional_permissions"] = tc.input
-			} else {
-				for key, value := range tc.input {
-					input[key] = value
-				}
-			}
-			raw, _ := json.Marshal(input)
-			// The session works in the workspace: that is where a relative
-			// permission path resolves and where the command runs.
+			raw, _ := json.Marshal(map[string]any{
+				"command": "printf hi", "sandbox_permissions": "require_escalated", "justification": "needs the host",
+			})
 			ctx := WithProjectRoot(context.Background(), workspace)
 			out, handleErr := tool.Handle(ctx, string(raw))
 			if got := asks.Load(); got != tc.wantAsks {
-				t.Fatalf("raised %d approval request(s), want %d (err=%v, out=%v)", got, tc.wantAsks, handleErr, out)
+				t.Fatalf("raised %d approval request(s), want %d (err=%v)", got, tc.wantAsks, handleErr)
 			}
 			if tc.wantAsks > 0 {
 				var pending *RequiresActionError
@@ -2533,7 +2457,7 @@ func TestShellToolRunsAnEscalationTheDefaultCallAlreadyCovers(t *testing.T) {
 				return
 			}
 			if handleErr != nil {
-				t.Fatalf("a covered request must run: %v", handleErr)
+				t.Fatalf("with no sandbox to leave the call must run: %v", handleErr)
 			}
 			if body, _ := out.(string); !strings.Contains(body, `"exit_code":0`) {
 				t.Fatalf("unexpected shell output: %v", out)
@@ -2542,22 +2466,14 @@ func TestShellToolRunsAnEscalationTheDefaultCallAlreadyCovers(t *testing.T) {
 	}
 }
 
-// A request for what the conversation was already granted — by the person, or
-// by the policy — is not a second question: the grants are composed into every
-// default call, so the request adds nothing and the call runs with them.
-func TestShellToolDoesNotAskAgainForAGrantedEscalation(t *testing.T) {
+// The scoped sandbox retry is the engine's own: after the sandbox denies a
+// command it offers the person a retry with exactly the permission the denial
+// named, and an approved one is replayed with with_additional_permissions
+// (owner 2026-12-05: the value is the engine's, and is not in the model's
+// schema).
+func TestShellToolRunsTheScopedRetryAPersonApproved(t *testing.T) {
 	workspace := t.TempDir()
-	// A grant is stored the way an approval normalizes it: by its real path.
-	granted, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := safety.NewStore()
-	store.AddFileSystemGrant(safety.FileSystemPermissionGrant{
-		Entry:     safety.FileSystemPermissionEntry{Path: safety.NewFileSystemPermissionPath(granted), Access: safety.FileSystemAccessWrite},
-		Scope:     safety.GrantScopeSession,
-		SessionID: "s1",
-	})
+	networkOff := false
 	st := NewState(workspace)
 	var asks atomic.Int32
 	st.SetActionHook(func(context.Context, string, any) (string, bool, error) {
@@ -2565,65 +2481,27 @@ func TestShellToolDoesNotAskAgainForAGrantedEscalation(t *testing.T) {
 		return "act-1", true, nil
 	})
 	tool, err := NewShellTool(st, &AgentToolRuntime{
-		Cfg:                          redundantEscalationConfig(nil),
-		PermissionSnapshot:           store.Snapshot,
-		PermissionSnapshotForSession: store.SnapshotForSession,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(granted, "note.txt")
-	raw, _ := json.Marshal(map[string]any{
-		"command": "printf hi > " + target, "sandbox_permissions": "with_additional_permissions",
-		"additional_permissions": map[string]any{"file_system": map[string]any{"write": []string{granted}}},
-	})
-	ctx := WithConversationSessionID(WithProjectRoot(context.Background(), workspace), "s1")
-	if _, err := tool.Handle(ctx, string(raw)); err != nil {
-		t.Fatalf("a granted request must run: %v", err)
-	}
-	if got := asks.Load(); got != 0 {
-		t.Fatalf("raised %d approval request(s) for an already granted permission", got)
-	}
-	if body, err := os.ReadFile(target); err != nil || strings.TrimSpace(string(body)) != "hi" {
-		t.Fatalf("the granted write did not land: %q, %v", body, err)
-	}
-}
-
-// A read the install denies is not covered: it is a real request, and it asks.
-func TestShellToolStillAsksForAReadTheInstallDenies(t *testing.T) {
-	workspace := t.TempDir()
-	denied, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := safety.NewStore()
-	store.AddFileSystemGrant(safety.FileSystemPermissionGrant{
-		Entry:     safety.FileSystemPermissionEntry{Path: safety.NewFileSystemPermissionPath(denied), Access: safety.FileSystemAccessDeny},
-		Scope:     safety.GrantScopeSession,
-		SessionID: "s1",
-	})
-	st := NewState(workspace)
-	var asks atomic.Int32
-	st.SetActionHook(func(context.Context, string, any) (string, bool, error) {
-		asks.Add(1)
-		return "act-1", true, nil
-	})
-	tool, err := NewShellTool(st, &AgentToolRuntime{
-		Cfg:                          redundantEscalationConfig(nil),
-		PermissionSnapshot:           store.Snapshot,
-		PermissionSnapshotForSession: store.SnapshotForSession,
+		Cfg: &appcfg.Root{
+			SandboxMode:           appcfg.SandboxModeWorkspaceWrite,
+			SandboxWorkspaceWrite: appcfg.SandboxWorkspaceWrite{NetworkAccess: &networkOff},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(map[string]any{
 		"command": "printf hi", "sandbox_permissions": "with_additional_permissions",
-		"additional_permissions": map[string]any{"file_system": map[string]any{"read": []string{filepath.Join(denied, "key.txt")}}},
+		"additional_permissions": map[string]any{"network": map[string]any{"enabled": true}},
 	})
-	ctx := WithConversationSessionID(WithProjectRoot(context.Background(), workspace), "s1")
-	_, handleErr := tool.Handle(ctx, string(raw))
-	var pending *RequiresActionError
-	if !errors.As(handleErr, &pending) || asks.Load() != 1 {
-		t.Fatalf("a denied read must ask: err=%v, asks=%d", handleErr, asks.Load())
+	ctx := WithApprovedActionID(WithProjectRoot(context.Background(), workspace), "act-1")
+	out, err := tool.Handle(ctx, string(raw))
+	if err != nil {
+		t.Fatalf("an approved scoped retry must run: %v", err)
+	}
+	if got := asks.Load(); got != 0 {
+		t.Fatalf("an approved replay raised %d approval request(s)", got)
+	}
+	if body, _ := out.(string); !strings.Contains(body, `"exit_code":0`) {
+		t.Fatalf("unexpected shell output: %v", out)
 	}
 }
