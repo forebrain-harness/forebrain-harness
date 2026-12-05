@@ -120,8 +120,44 @@ test('a new pending approval warns with Approve, Deny and Open panel while the p
 
   assert.equal(h.calls.length, 1);
   assert.equal(h.calls[0].kind, 'warning');
-  assert.match(h.calls[0].message, /Forebrain: allow Bash\?/);
+  // The headline names what the call does; the tool's name is the engine's.
+  assert.match(h.calls[0].message, /Forebrain wants to run this command/);
   assert.deepEqual(h.calls[0].items, ['Approve', 'Deny', 'Open panel']);
+  h.approvals.dispose();
+});
+
+test('a command the sandbox blocked is announced as leaving the sandbox, read from the pending row', async () => {
+  // The socket frame carries no payload; whether an approved command runs on
+  // the host is in the stored row, and the headline must not leave it out.
+  const h = makeHarness({
+    getAnswer: async () => [{
+      id: 'a10',
+      payload_json: JSON.stringify({
+        command: 'go test ./...', sandbox_permissions: 'require_escalated',
+        approval_reason: 'sandbox_denied', sandbox_denial_reason: 'bind: operation not permitted',
+      }),
+    }],
+  });
+  h.approvals.onState(state([]), state([pending('a10', 'Bash')]), false);
+  await flush();
+
+  assert.equal(h.calls.length, 1);
+  assert.match(h.calls[0].message, /outside the sandbox/);
+  assert.ok(h.getPaths.includes('/api/actions?status=pending&session_id=session-1&limit=50'), h.getPaths.join('\n'));
+  h.approvals.dispose();
+});
+
+test('a permission request offers Open panel only: its grant is answered over the list the card shows', async () => {
+  // The engine refuses a plain "accept" for a permission request, and the
+  // reader has to see what a grant covers before choosing how long it lasts.
+  const h = makeHarness();
+  h.approvals.onState(state([]), state([{ ...pending('a11', 'request_permissions'), kind: 'request_permissions' }]), false);
+  await flush();
+
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].kind, 'information');
+  assert.deepEqual(h.calls[0].items, ['Open panel']);
+  assert.doesNotMatch(h.calls[0].message, /request_permissions/);
   h.approvals.dispose();
 });
 
@@ -389,7 +425,7 @@ test('an ask whose form cannot be fetched falls back to Open panel only', async 
 
   assert.equal(h.calls.length, 1);
   assert.deepEqual(h.calls[0].items, ['Open panel']);
-  assert.ok(h.logs.some((line) => line.includes('ask fetch failed: boom')), h.logs.join('\n'));
+  assert.ok(h.logs.some((line) => line.includes('pending row fetch failed: boom')), h.logs.join('\n'));
   h.approvals.dispose();
 });
 

@@ -12,7 +12,7 @@
 // status bar can trust: a decision made in the panel, in a terminal or in
 // another window shows up here as the id disappearing.
 import { parseAskChoice, type AskChoice } from './askChoice';
-import { approvalDetail, approvalHeadline } from './approvalText';
+import { approvalDetail, approvalHeadline, isPermissionRequest, type ApprovalPayload } from './approvalText';
 import type { PendingApproval, SessionState } from './sessionState';
 
 const RECONCILE_MS = 4_000;
@@ -20,7 +20,8 @@ const RECONCILE_MS = 4_000;
 /** One row of `GET /api/actions?status=pending&session_id=…`. */
 interface PendingAction {
   readonly id: string;
-  /** The row's stored AskForm, snake_case; the question card reads it. */
+  /** The row's stored payload, snake_case: the engine's own record of what the
+   *  call wants — an ask's form, a command's sandbox markers. */
   readonly payload_json?: string;
 }
 
@@ -86,26 +87,49 @@ export class Approvals {
       await this.announceAsk(pending);
       return;
     }
-    const text = this.notificationText(pending);
-    // Only a tool approval can be answered with two buttons here.
+    // What the approval changes is in the stored payload, which the socket
+    // frame does not carry: whether a command would run outside the sandbox
+    // is the one thing the headline must not leave out.
+    const text = this.notificationText(pending, await this.fetchPayload(pending.actionId));
+    // Only a call the panel answers with a plain yes gets two buttons here. A
+    // permission request is granted for how long it lasts, over a list the
+    // reader has to see — and the engine refuses a plain "accept" for it.
+    const plainYes = Boolean(pending.toolName) && !isPermissionRequest(pending);
     const approve = this.deps.l10n.t('Approve');
     const openPanel = this.deps.l10n.t('Open panel');
-    const choice = pending.toolName
+    const choice = plainYes
       ? await this.deps.notify.warning(text, approve, this.deps.l10n.t('Deny'), openPanel)
       : await this.deps.notify.information(text, openPanel);
     if (choice === openPanel) {
       this.deps.focusPanel();
       return;
     }
-    if (choice === undefined) return; // dismissed: the card in the panel still stands
+    if (choice === undefined || !plainYes) return; // dismissed: the card in the panel still stands
     await this.decide(pending.actionId, choice === approve ? 'accept' : 'deny');
   }
 
   /** The notification's first and second line, shared by both paths. */
-  private notificationText(pending: PendingApproval): string {
-    const headline = approvalHeadline(pending);
-    const detail = approvalDetail(pending.permissionInput);
+  private notificationText(pending: PendingApproval, payload: ApprovalPayload = {}): string {
+    const headline = approvalHeadline(pending, payload, this.deps.l10n);
+    // A permission request's input is the engine's name for the request, not
+    // a thing to show; the panel's card lists what it asks for.
+    const detail = isPermissionRequest(pending) ? '' : approvalDetail(pending.permissionInput);
     return detail ? `${headline}\n${detail}` : headline;
+  }
+
+  /** The stored payload of one pending action: what the engine wrote the call
+   *  wants. A row the app server cannot give leaves an empty payload, and the
+   *  headline then says only what is true of every approval. */
+  private async fetchPayload(actionId: string): Promise<ApprovalPayload> {
+    const row = await this.fetchPendingRow(actionId);
+    const raw = row?.payload_json?.trim();
+    if (!raw) return {};
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as ApprovalPayload) : {};
+    } catch {
+      return {};
+    }
   }
 
   /**
@@ -206,22 +230,25 @@ export class Approvals {
     }
   }
 
-  /**
-   * The ask form behind one pending id, or null when it is not the one-question
-   * subset this surface may answer. The form is not in the socket frame; the
-   * pending list already fetched from the app server is where it lives.
-   */
   private async fetchAsk(actionId: string): Promise<AskChoice | null> {
+    const row = await this.fetchPendingRow(actionId);
+    return row ? parseAskChoice(row.payload_json) : null;
+  }
+
+  /** One pending action's row, from the list the app server keeps; null when
+   *  the app server cannot answer, and the next tick or the panel still can. */
+  private async fetchPendingRow(actionId: string): Promise<PendingAction | null> {
     const session = this.deps.boundSession();
     if (!session) return null;
     try {
-      const rows = await this.deps.http().getJson<readonly PendingAction[]>(
-        `/api/actions?status=pending&session_id=${encodeURIComponent(session)}&limit=50`,
-      );
-      const row = rows.find((r) => r.id === actionId);
-      return row ? parseAskChoice(row.payload_json) : null;
+      const rows = await this.deps
+        .http()
+        .getJson<readonly PendingAction[]>(
+          `/api/actions?status=pending&session_id=${encodeURIComponent(session)}&limit=50`,
+        );
+      return rows.find((r) => r.id === actionId) ?? null;
     } catch (err) {
-      this.deps.log(`approvals: ask fetch failed: ${err instanceof Error ? err.message : String(err)}`);
+      this.deps.log(`approvals: pending row fetch failed: ${err instanceof Error ? err.message : String(err)}`);
       return null;
     }
   }
