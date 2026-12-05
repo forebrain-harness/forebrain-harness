@@ -629,7 +629,12 @@ export function usePendingActions(options: {
           case 'file_edit': return t('chat.approvalYesEdit')
           case 'apply_patch': return t('chat.approvalYesApply')
           case 'shell': return t('chat.approvalYesRun')
-          case 'shell_outside_sandbox': return t('chat.approvalYesRunOutside')
+          // The yes says what it does: a scoped retry never leaves the
+          // sandbox, so its button grants the allowance, not the host.
+          case 'shell_outside_sandbox':
+            if (gate?.ask === 'write_once') return t('chat.approvalYesSandboxWrite')
+            if (gate?.ask === 'network_once') return t('chat.approvalYesSandboxNetwork')
+            return t('chat.approvalYesRunOutside')
           case 'enter_plan_mode': return t('chat.approvalYesEnterPlan')
           case 'mcp_tool': return t('chat.approvalYesCall')
           case 'protected_read': return t('chat.approvalYesRead')

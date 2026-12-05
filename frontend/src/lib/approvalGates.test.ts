@@ -20,7 +20,9 @@ describe('approvalGates', () => {
     // would say — including the path-scoped variant.
     expect(approvalFamily('shell', { approval_reason: 'sandbox_denied' })).toBe('shell_outside_sandbox')
     expect(approvalFamily('shell', { sandbox_permissions: 'require_escalated' })).toBe('shell_outside_sandbox')
-    expect(approvalFamily('shell', { profile_elevation: true })).toBe('shell_outside_sandbox')
+    // A read-only worker's elevation keeps the command in the sandbox: it is
+    // a plain command card with one more fact, not a sandbox question.
+    expect(approvalFamily('shell', { profile_elevation: true })).toBe('shell')
     // A read that asks is the protected-path read, and the engine says which
     // reads those are by tagging the payload — not by which tool ran. `lsp`
     // reads through the same authorizeRead (pkg/tool/search.go) and asks the
@@ -184,7 +186,7 @@ describe('approvalGates', () => {
       '沙箱拦下了这条命令',
       'listen tcp 127.0.0.1:0: bind: operation not permitted',
     ])
-    expect(approvalFacts('shell_outside_sandbox', {}).facts).toEqual(['沙箱拦下了这条命令'])
+    expect(approvalFacts('shell_outside_sandbox', { approval_reason: 'sandbox_denied' }).facts).toEqual(['沙箱拦下了这条命令'])
     // The scoped retry the engine writes: the scope it would gain, and — since
     // the engine also names the denial it is retrying — no second sentence.
     const scoped = {
@@ -206,7 +208,7 @@ describe('approvalGates', () => {
       justification: 'The sandbox blocked the network for this command. Allow it to reach the network only?',
     }
     expect(approvalFacts('shell_outside_sandbox', networkScoped).facts).toEqual(['可访问网络'])
-    expect(approvalQuestion('shell_outside_sandbox', 'shell', {})).toBe('沙箱拦下了这条命令，要在沙箱外运行吗？')
+    expect(approvalQuestion('shell_outside_sandbox', 'shell', { approval_reason: 'sandbox_denied' })).toBe('沙箱拦下了这条命令，要在沙箱外运行吗？')
   })
 
   it('reads a permission entry\'s location out of the object the engine marshals', () => {
@@ -388,11 +390,12 @@ describe('approvalGates', () => {
       justification: 'The sandbox blocked this command: write outside roots. Allow it to run outside the sandbox?',
     }).rationale).toBeUndefined()
     // An escalation the engine never refused has no denial reason to render, so
-    // the sentence the model wrote for it is all the card has to go on.
+    // the sentence the model wrote for it is all the card has to go on — and
+    // nothing on the card claims the sandbox blocked a command it never ran.
     expect(approvalFacts('shell_outside_sandbox', {
       sandbox_permissions: 'require_escalated',
       justification: 'Installing dependencies writes outside the project, so ask before doing it.',
-    }).facts).toEqual(['Installing dependencies writes outside the project, so ask before doing it.', '沙箱拦下了这条命令'])
+    }).facts).toEqual(['Installing dependencies writes outside the project, so ask before doing it.'])
   })
 
   it('adds the fetch\'s routing facts only when the payload carries them', () => {

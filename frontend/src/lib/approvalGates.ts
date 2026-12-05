@@ -51,6 +51,32 @@ export interface ApprovalFacts {
   rationale?: string
   /** The memory note's own body, shown scrollable and never truncated. */
   bodyMarkdown?: string
+  /** What a sandbox-family approval changes about where the command runs.
+   *  Present only for `shell_outside_sandbox`: the family's question and
+   *  yes-button are worded per ask, because they are different decisions. */
+  ask?: SandboxAsk
+}
+
+/**
+ * The four things a sandbox-family approval can be, read from the payload the
+ * engine wrote (pkg/tool/shell_tool.go). An approved retry on the host and a
+ * retry kept inside the sandbox are not the same decision, so the card asks
+ * each in its own words.
+ */
+export type SandboxAsk =
+  | 'outside'             // the sandbox denied it; an approved retry runs on the host
+  | 'outside_requested'   // the model asked to run outside the sandbox; nothing was denied
+  | 'write_once'          // the retry stays in the sandbox and may write one path
+  | 'network_once'        // the retry stays in the sandbox and may reach the network
+
+export function sandboxAskOf(payload: Record<string, unknown>): SandboxAsk {
+  if (payload.scoped_sandbox_retry === true) {
+    // The engine offers one allowance or the other, never both.
+    return permissionEntries(payload.additional_permissions).some((entry) => entry.access === 'write')
+      ? 'write_once'
+      : 'network_once'
+  }
+  return payload.approval_reason === 'sandbox_denied' ? 'outside' : 'outside_requested'
 }
 
 /** A pending action's payload as the engine wrote it: snake_case keys, raw. */
@@ -69,7 +95,10 @@ export function parseApprovalPayload(payloadJson: string): Record<string, unknow
 /**
  * Which family a pending approval belongs to. The order is the engine's
  * evaluation order and must not be reshuffled: a sandbox-denied retry can also
- * be a shell action, so that check comes before the kind's own branch.
+ * be a shell action, so that check comes before the kind's own branch. A
+ * read-only worker's elevation (`profile_elevation`) is not a sandbox
+ * question: the command stays in the sandbox and gains write access for this
+ * one call, which is a fact of the plain command card.
  */
 export function approvalFamily(kind: string, payload: Record<string, unknown>): ApprovalFamily {
   const k = String(kind ?? '').trim().toLowerCase()
@@ -78,7 +107,7 @@ export function approvalFamily(kind: string, payload: Record<string, unknown>): 
   // this function with one has miscalled it, and fallback is the two-choice
   // card that says only what it truly knows.
   if (k === 'user_interaction') return 'fallback'
-  if (payload.approval_reason === 'sandbox_denied' || payload.sandbox_permissions === 'require_escalated' || payload.profile_elevation === true) {
+  if (payload.approval_reason === 'sandbox_denied' || payload.sandbox_permissions === 'require_escalated') {
     return 'shell_outside_sandbox'
   }
   if (k === 'request_permissions') return 'request_permissions'
@@ -429,28 +458,46 @@ function familyFacts(family: ApprovalFamily, payload: Record<string, unknown>): 
       // The engine's own conclusion, by the name it wrote into the payload; a
       // command it found nothing dangerous in has no line here.
       const sentence = dangerousRuleFact(String(payload.dangerous_rule ?? '').trim().toLowerCase())
-      return { family, facts: sentence ? [sentence] : [] }
+      // A read-only worker's command: a yes widens this one call to the
+      // workspace, inside the sandbox — the engine stamps the payload, and
+      // without the line the card reads like any other command.
+      const elevated = payload.profile_elevation === true
+      return {
+        family,
+        facts: [
+          ...(sentence ? [sentence] : []),
+          ...(elevated ? [t('chat.approvalFactsElevatedCommand')] : []),
+        ],
+      }
     }
     case 'shell_outside_sandbox': {
+      const ask = sandboxAskOf(payload)
       // A scoped retry is about the scope it would gain, not the sandbox it
       // left; everything else is the sandbox's own boundary, plus the reason it
       // gave, verbatim: the denial can be about the network as readily as about
       // the filesystem, so a sentence naming files would be a claim the engine
       // never made. The engine writes it in English and the terminal shows it
       // the same way; translating it here would be inventing a second wording.
-      if (payload.scoped_sandbox_retry === true) {
+      if (ask === 'write_once' || ask === 'network_once') {
         const facts = [
           ...permissionEntries(payload.additional_permissions)
             .filter((entry) => entry.access === 'write')
             .map((entry) => t('chat.approvalFactsWrite', { path: entry.path })),
           // The network the sandbox removed is asked for alone, the same way.
-          ...(permissionNetworkEnabled(payload.additional_permissions) ? [t('chat.approvalFactsNetwork')] : []),
+          ...(ask === 'network_once' ? [t('chat.approvalFactsNetwork')] : []),
         ]
-        return { family, facts }
+        return { family, ask, facts }
+      }
+      if (ask === 'outside_requested') {
+        // Nothing was denied: the model asked, and its own sentence (the
+        // rationale) is what says why. A "blocked" line here would be a
+        // refusal the sandbox never gave.
+        return { family, ask, facts: [] }
       }
       const denial = String(payload.sandbox_denial_reason ?? '').trim()
       return {
         family,
+        ask,
         facts: denial
           ? [t('chat.approvalFactsSandboxBlocked'), denial]
           : [t('chat.approvalFactsSandboxBlocked')],
@@ -551,8 +598,18 @@ export function approvalQuestion(family: ApprovalFamily, kind: string, payload: 
       return t('chat.approvalPatchQuestion')
     case 'shell':
       return t('chat.approvalShellQuestion')
-    case 'shell_outside_sandbox':
+    case 'shell_outside_sandbox': {
+      // The same family, four decisions: the question says which one it is,
+      // because "outside the sandbox" is false of a retry that stays inside.
+      const ask = sandboxAskOf(payload)
+      if (ask === 'outside_requested') return t('chat.approvalShellOutsideAskedQuestion')
+      if (ask === 'write_once') {
+        const path = permissionEntries(payload.additional_permissions).find((entry) => entry.access === 'write')?.path ?? ''
+        return t('chat.approvalSandboxWriteQuestion', { path })
+      }
+      if (ask === 'network_once') return t('chat.approvalSandboxNetworkQuestion')
       return t('chat.approvalShellOutsideQuestion')
+    }
     case 'request_permissions':
       return t('chat.approvalPermissionsQuestion')
     case 'enter_plan_mode':

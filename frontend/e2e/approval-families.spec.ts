@@ -139,10 +139,10 @@ test('every approval family asks its own question, with its own facts and decisi
 
   // ③ The sandbox: what it did, and the reason it gave in its own words — the
   // denial can be about the network as readily as about files. A scoped retry
-  // says the scope it would gain instead.
+  // never leaves the sandbox, so its question says what it would gain instead.
   await expect(card('act-e2e-sandbox')).toContainText('沙箱拦下了这条命令，要在沙箱外运行吗？')
   await expect(facts('act-e2e-sandbox')).toHaveText(['沙箱拦下了这条命令', 'write outside project roots'])
-  await expect(card('act-e2e-sandbox-scoped')).toContainText('沙箱拦下了这条命令，要在沙箱外运行吗？')
+  await expect(card('act-e2e-sandbox-scoped')).toContainText('沙箱拦下了这条命令，允许它写 /tmp/out、在沙箱里重试吗？')
   await expect(facts('act-e2e-sandbox-scoped')).toHaveText(['可写 /tmp/out'])
 
   // ④ A permission request lists what it asks for, one line each, read out of

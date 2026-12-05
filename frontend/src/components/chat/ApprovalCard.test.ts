@@ -231,7 +231,7 @@ describe('ApprovalCard', () => {
         justification: 'The sandbox blocked writing to /tmp/out. Allow this command to write only there?',
       },
       decisions: ['accept', 'accept_for_session', 'cancel'],
-      question: '沙箱拦下了这条命令，要在沙箱外运行吗？', facts: ['可写 /tmp/out'], buttons: ['在沙箱外运行', '这类命令不再问', '不要运行'],
+      question: '沙箱拦下了这条命令，允许它写 /tmp/out、在沙箱里重试吗？', facts: ['可写 /tmp/out'], buttons: ['允许写入', '这类命令不再问', '不要运行'],
     },
     {
       id: 'act-permissions', kind: 'request_permissions',
