@@ -678,6 +678,596 @@ NOTES: deviations, revision rounds, anything left unresolved
 			return fmt.Sprintf(
 				"%s: before you report the work finished, review the executor's changes in the project directory yourself and append a '%s' section to the plan file %s with your verdict.",
 				planImplementationReminderMarker, state.ImplementationHeading, planFile,
-			)
-		}
+		)
+	}
 ```
+
+## Implementation Status
+
+**结论：COMPLETE**（2026-12-05 执行，含 Step 12 真机冒烟；执行后按 owner 裁决追加三笔：消冗余卡点、三端审批文案、免审批清单与 process 策略）。25 个提交已以合并提交 `8e914be9` 并入 dev（2026-12-06，owner 指令「合并回主树 dev 分支，删除 worktree 和同名分支」），worktree `.worktrees/exec-439-hand-off-in-place` 与同名分支已删除；未 push。合并后在 dev 上重跑的门禁见文末「合并后门禁」。
+
+| 提交 | 内容 |
+|------|------|
+| `63429d11` | chore：13 个验收脚本与技能树文件的旧路径 → `.forebrain/skills/run-forebrain` |
+| `cdc7fe66` | feat(state)：`PlanHandOff.InPlace` |
+| `9fc03170` | feat(turn)：`HandOffAvailable` 去掉 git 条件 |
+| `5ebaccc4` | feat(tool)：原地判定、原地版契约、回放记 `InPlace` |
+| `d672becf` | feat(run)：循环提醒跟随 `InPlace` |
+| `a3f2f314` | feat(gateway)：非 git 目录的交接批准通过；三处过期注释 |
+| `64dbf950` | feat(web)：删交接选择器的说明行与两个 locale 键 |
+| `7f8c9e37` | fix(web)：停在计划审批上的回合保持展开（owner 裁决一并修，见下） |
+| `4470fafc` | fix(gateway)：设置的 patch 在全部项写入后整体校验（同上） |
+| `c4f6d6e8` | docs(gateway)：改正网关 peer 服务的过期注释（同上） |
+| `1fc6e3b2` | test(e2e)：计划夹具按会话归属落进项目 `plans/`（同上） |
+| `995a6093` | test(e2e)：四份 spec 跟上现行界面（同上） |
+| `a1154311` | test(e2e)：退役网关已无法接收的「扣留 peer 消息」用例与假 peer 脚本（同上） |
+| `6549d96c` | fix(tool)：不问「什么也不改变」的提权申请（执行后 owner 追加，见下） |
+| `8ea1bb0f` | refactor(tool)：`with_additional_permissions` 只留给引擎，从模型 schema 拿掉（同上） |
+| `51b91152` | fix(tool)：沙箱拦下网络时，重试只要网络、留在沙箱里（同上） |
+| `5ea87f2b` | fix(tui)：审批面板按语义提问、不再出现工具名；顺带修只申请网络时的面板崩溃（执行后 owner 追加，见下） |
+| `f1304aa6` | fix(web)：沙箱类审批按真实授权分别措辞（同上） |
+| `9b65b9c1` | fix(vscode)：原生通知按「要做什么」措辞，权限申请不再给必然失败的「批准」（同上） |
+| `51d71312` | fix(turn)：只有带上运行钩子盖的 id 才算子智能体发起，`subagent_type` 单独不算（执行后 owner 再追加，见下） |
+| `f7aedba3` | fix(tui)：每个内置工具都有自己的审批标题，并用注册表做完整性门禁（同上） |
+| `82050e21` | fix(web)：每个内置工具都有自己的审批卡片（同上） |
+| `93846d19` | fix(vscode)：原生通知按内置工具逐一措辞（同上） |
+| `bfea5cab` | feat(permissions)：capture、peer、模型列表与 process 只读动作任何预设都不问；process 的 start/kill 走 shell 规则（执行后 owner 再追加，见下） |
+| `49dc59a4` | fix(web)：后台启动命令的卡片用 shell 的动词（运行 / 不要运行）（同上） |
+
+### 落地了什么
+
+- **gate**（`pkg/turn/approval.go`、`model.go`）：`HandOffAvailable = hasNonCurrentModel(…)`，不再跑 git；注释同步。
+- **状态**（`pkg/state/mode.go`）：`InPlace bool json:"in_place,omitempty"`，旧文件解码为 false。
+- **契约与回放**（`pkg/tool/session_tools.go`）：`handOffRunsInPlace`（包级替身，默认 `root == "" || !repoHasCommit(root)`）在 `state.HandOffPlan` 之前落定 `handOff.InPlace`；两个入口函数加 `inPlace bool`。契约的切法（执行者裁量）：每种形状一个格式串，只写两版相同的句子；差异集中在 `handOffWording` 词表（`handOffInWorktree`／`handOffInPlace`），共享句级常量 14 个只写一份。`inPlace == false` 的渲染由两个未改动的 worktree golden 证明逐字不变。
+- **提醒**（`pkg/run/config.go`）：完整形态透传 `h.InPlace`；稀疏形态二选一。
+- **网关**：预检文案改为 `hand off needs another configured model`。
+- **网页**：`PlanApprovalDock.vue` 删说明行与样式，`locales/index.ts` 删两个键，`api.ts` 两段注释；网页不加任何说明（owner 裁决，与终端一致）。
+- **脚本与技能树**：13 个文件只换路径字符串（21 处）；`.forebrain/skills/.versions/` 冻结存档未动。
+
+### 验证结果（最终一轮全门禁，Step 13 之前重跑）
+
+| 检查 | 结果 |
+|------|------|
+| `gofmt -l pkg cmd` | 无输出 |
+| `go vet -tags fts5` 六个包 | exit 0 |
+| `go test ./pkg/turn ./pkg/state ./pkg/tool`（全量） | 三行 `ok`（1708 PASS / 0 FAIL / 16 既有 SKIP；新增 5+1 个用例全部 `--- PASS`） |
+| `go test ./pkg/run -run 'HandOff\|PlanSet\|Reminder'` | `ok` |
+| `go test ./pkg/gateway -run 'HandOff\|SessionApprovalRequest'` | `ok`（gateway 全量亦 `ok`；Settings 相关 15/15） |
+| `go test ./pkg/tui -run 'TestExitPlan\|…'` | `ok` |
+| `pnpm install --frozen-lockfile` / `pnpm typecheck` | exit 0 / exit 0 |
+| `pnpm test -- PlanApprovalDock` | 204 文件 / 1736 用例全过（该脚本不过滤，跑的是全量；`PlanApprovalDock.test.ts` 单跑 25/25） |
+| 网页 e2e（表中命令，两条 spec） | 9 passed，0 failed |
+| 网页 e2e **全量**（改了共用的折叠逻辑后加跑） | 223 条：222 passed、1 skipped（真模型用例在假模型模式下按设计跳过）、0 failed |
+
+Done criteria 逐条：gofmt/vet ✓；四条 Go 测试 `ok`、新用例 `--- PASS` ✓；typecheck/单测 ✓；两条 spec 的 e2e 0 failed ✓；旧路径 grep 无输出 ✓；改动文件全部在「In scope」清单或 owner 裁决追加的范围内（见「偏离」第 6 条）✓；`git diff 087acdc5 -- pkg/tool/session_tools_test.go \| grep -c '^[-+].*in its own git worktree'` = 0 ✓；`grep -c 'hand off needs a git repository' pkg/gateway/api_extra.go` = 0 ✓；`Confirm the project is a git repository` 只命中 `:718` 的 worktree 版常量 ✓；`git grep -c 'exitPlanHandOffHint\|xp-pick .hint' -- frontend/src` 命中 1 处，即 Step 10.4 要求写的否定断言 `PlanApprovalDock.test.ts`（计划这条 grep 与 Step 10.4 自相矛盾，以 Step 10.4 为准；生产源码零残留）✓；Step 12 七条证据见下 ✓；README 状态行已更新、283 修订注已加 ✓。
+
+### Step 12 真机冒烟（glm-5.3-flash，两个场景）
+
+**怎么跑的**（路径 B）：`web_e2e.sh` 的真模型模式先跑一遍以构建真二进制、UI 与隔离 home；但它只在网关启动前播**一行**模型，而审批闸门读的是启动时合成的模型快照，一行就没有交接行。所以用附录 C 的驱动脚本（照 harness 的步骤）在网关启动前再播第二行 glm-5.3-flash（直连地址；模型表对「服务商+模型+地址」有唯一索引），起代理与网关，再用附录 D 的 Playwright 驱动跑真 Chrome。凭据按 harness 约定取自 `~/.forebrain/e2e-zhipu.env`（600），只经管道喂给播种脚本；冒烟用的隔离 home 跑完即删。复跑：把附录 C 存成 `439-smoke-drive.sh`、附录 D 存成 `frontend/e2e/zz-smoke-439.spec.ts`，`bash 439-smoke-drive.sh <仓库根>`（先按上法让 harness 在 `$TMPDIR/forebrain-web-e2e-439-smoke` 焊好工件），跑完删掉临时 spec 与该目录。两份驱动原本是主工作区里未跟踪的文件，`plans/` 只收文档，所以原文收进附录、文件已删。
+
+**场景一（非 git 临时目录）**，通过两次（67s 与 103s）：
+
+- ① 审批面板出现交接行「交给其他模型执行」；选择器标题「交给哪个模型执行？」，`.xp-pick .hint` 为 0（断言）。
+- ② 目录内容：`notes.txt plans`——没有 `.worktrees/`、没有 `.git/`；`notes.txt` 读回为 `goodbye`。
+- ③ 收尾报告：第一次逐字——
+  ```
+  VERDICT: APPROVE
+  CHANGES: in place in the project directory, nothing committed（本环境无 git 历史；执行子…
+  ```
+  第二次模型用自己的话收尾：「结论：通过 / 变更：在项目目录就地完成，未提交任何内容 / 检查：notes.txt 内容为 goodbye — 通过（本人亲自 read_file 实测）…」。
+- ④ 谁改的文件（状态库事件，`tool_meta.agent_id`）：两次里对 `notes.txt` 的唯一一次 `edit_file` 都来自执行子代理（`subagent-a88eee5d-…`、`subagent-eff8c33d-…`）；主代理没有 agent 的写入只有计划文件：
+  ```
+  write_file plans/notes-hello-to-goodbye.md agent=(none: the primary)
+  edit_file notes.txt agent=subagent-eff8c33d-cfc3-46c8-94f4-b57df08245a9
+  edit_file plans/notes-hello-to-goodbye.md agent=(none: the primary)
+  ```
+  计划文件带 `## Implementation Status`：true。
+
+**场景二（有提交的 git 临时目录）**，通过（80s）：
+
+- ⑤ `.worktrees/001-replace-hello/` 出现，分支在其上：
+  ```
+  …/smoke-439-worktree                               7228066 [main]
+  …/smoke-439-worktree/.worktrees/001-replace-hello  7228066 [001-replace-hello]
+  ```
+- ⑥ 主检出 `git status --porcelain`：`?? plans/`——只有主代理在计划模式写下的计划文件；除它与被忽略的 `.worktrees/` 外无变化（计划原文写的是「除 .worktrees/ 外没有变化」，没算到 395 起计划就落在项目 `plans/` 里，这是设计内产物）。
+- ⑦ 收尾报告：
+  ```
+  VERDICT: APPROVE
+  WORKTREE: `.worktrees/001-replace-hello`，分支 `001-replace-hello`（基于 `7228066 init`；合并是你的决定）
+  SCOPE: 仅 `notes.txt`，无范围外改动
+  ```
+  执行子代理的编辑：`edit_file .worktrees/001-replace-hello/notes.txt agent=subagent-190fda4e-e98d-4bcb-8d3f-cfdc31b2c3c2`。
+
+**真模型下的观察（如实记录，不属 439 的回归）**：
+
+1. 收尾报告的格式遵从度有波动：四次走完的真机回合里，三次带 `VERDICT:`；`CHANGES: in place…` 逐字出现一次，`WORKTREE:` 行出现一次且用中文标点（中文界面）。机制不依赖它；原地的两次里有一次模型完全用中文散文收尾。
+2. worktree 场景的第一次尝试停在一条待批准的 `shell` 上：worktree 版契约（283 原样）让技术负责人自己跑 `git rev-parse … && git status --porcelain`，在「工作区写入」审批模式下要人批准（之前还有一次模型自己带错参数的调用失败）。人点批准即可继续；通过的那次没有触发。驱动脚本只替人批准「纯 git 子命令」并逐条打印。
+3. worktree 场景里执行子代理没有 commit（计划写了「不要用 shell」），改动以未提交形式留在 worktree 分支上，技术负责人在 NOTES 里记为偏离。
+
+### 偏离与判断
+
+1. **环境**：计划的 `CGO_LDFLAGS="-L…/lib -lpdfium"` 让 `pkg/state` 的测试二进制在 dyld 处中止（`Library not loaded: @rpath/libpdfium.dylib`）。照仓库先例 `scripts/multi-replica-test.sh:44` 追加 `-Wl,-rpath,<libdir>`。不改代码。
+2. **范围核对基点**：worktree 基点是 `03adc126`（`087acdc5` 的后代，drift check 允许）；`087acdc5..03adc126` 带着 438 的 9 个前端文件，不是本计划的改动，所以范围核对用 `git diff --stat 03adc126`。
+3. **计划内部不一致，以附录为准**：附录 B 计划集开头段没有 `each`（`…does, on <model>, directly in the project directory…`），而「差异清单」第 1 条按机械替换会得到 `each directly…`。Step 5 明文「以附录 A/B 为准，逐字照写」，照附录；`each` 只留在 worktree 词表的 `setLeadWhere` 里。脚本逐字节核对两个新 golden 与附录 A/B 相等。
+4. **Done criterion 的 grep**：`git grep -c 'exitPlanHandOffHint\|xp-pick .hint' -- frontend/src` 命中 1，是 Step 10.4 要求写的否定断言；生产源码为零。
+5. **office e2e 的新注释**用英文（该文件注释以英文为主，计划给的是中文概述）。
+6. **执行中 owner 裁决**「既存缺陷和测试失败必须本期一并修复」。e2e 门禁最初 9 条里 7 条失败，在只叠加路径修复的基线 worktree 上同样 7 条失败，根因是 2026-11-30 `2d631c54`（计划统一进项目 `plans/`、按归属解析）与 2026-12-01 脚本路径失效之后没人跑过。随后为核对共用的折叠逻辑跑了全量，又暴露 6 条别的 spec 的既有失败。于是**原 In scope 之外多改了**：`frontend/src/views/ChatView.vue` 与其测试（真缺陷：停在计划审批上的回合被折叠收起、折叠头挡住里面的卡片；394 已裁定「等待批准的回合必须展开」，漏了不挂在工具卡上的这一种审批）；`pkg/gateway/api_extra.go` 与测试（真缺陷：设置的 patch 逐项写入后立刻整体校验，一次清空「模型 + 档位」被中途拒绝；网页上一次保存的提示还挂着，把拒绝盖住了）；`pkg/gateway/serve_run.go` 一段注释；六份 e2e spec（夹具按归属落计划、技能文件换成在册的、goal evaluator 跟上 436 的契约、任务行按卡头、已结束回合先展开再点）；删除 `frontend/e2e/peer-fake.mjs` 与一条用例（网关自 `46022f7c` 起不再注册 peer，那条用例测的能力已移除）。
+7. **Step 0 的登记被别的会话带进了 dev**：并行会话的提交 `194e377f` 一并提交了本计划副本、README 的状态行与 283 的修订注（内容完好）。所以它们现在是 dev 上的受跟踪文件，本次的状态更新是主工作区里两处未提交的文档改动。
+8. **dev 已前进**：`194e377f`、`b119ef6c`、`fa55dd65` 三个提交在基点之后。合并时未 rebase：`git merge-tree` 预演无冲突，按仓库惯例以合并提交并入；三个文本重叠文件（`frontend/src/locales/index.ts`、`frontend/src/views/ChatView.test.ts`、`pkg/tui/chat_session_test.go`）自动合并，合并后在 dev 上重跑了全部相关门禁（见下）。
+9. **凭据**：`~/.forebrain/e2e-zhipu.env` 里原有的 key 被上游拒绝（直连与经代理都是 `401 身份验证失败`，code 1000）；owner 另给了一把，已写入同一文件（600）。key 不在任何仓库文件、报告或记忆里。
+
+### 执行后追加：消掉冗余的审批卡点（owner 2026-12-05，「同类冗余卡点必须在本期一并定位和修复」）
+
+真机冒烟里那一下审批与 worktree 无关：命令本身是已知安全的，是 glm-5.3-flash 给它多带了 `with_additional_permissions`（申请读自己的项目目录），而「申请提权」按定义要问人。枚举了工具层全部 12 处会问人的闸门（`&RequiresActionError{`），逐个判断「不问的话结果是否完全一样」，一样的改为不问；随后 owner 裁决把模型用错的那个旋钮本身拿掉。两笔提交，`6549d96c`、`8ea1bb0f`：
+
+| 现在的行为 | 依据 |
+|------------|------|
+| `with_additional_permissions` 与 `additional_permissions` 不在模型的 schema 里（`jsonschema:"-"`，枚举只剩 `use_default`、`require_escalated`）。这个值只归引擎：沙箱拒绝写入后它提出「只允许写那里」的重试，批准后带这个值回放，照旧按授权运行。模型不知有此字段，带着它而没有已批准重试的调用就是默认调用，静默处理、不报错 | `pkg/tool/shell_tool.go`（`ShellInput` 注释、handler 开头一段） |
+| `require_escalated` 而默认调用本就不在沙箱里（完全访问，或机器没有沙箱）：无从提权，按默认调用直接跑 | `defaultCallLeavesTheSandbox` |
+| `request_permissions` 申请已持有的权限，或只申请读会话本来就能读的路径（文件工具读工作区之外本就不需要审批）：回答 `auto_approved` 并写明原因 | `additionalPermissionsPreapproved`、`requestReadsWhatItAlreadyReads` |
+
+仍然问人：从沙箱里的 `require_escalated`、`request_permissions` 的写/网络/被拒绝读取的路径、文件工具在根之外的读写、`web_fetch`/`web_search`、沙箱拒绝后的重试、计划模式的进出——不问的结果不一样（会被拒或不执行），不属冗余。worktree 的 `.git` 范围按 owner 裁决保持现状。
+
+**拿掉 `with_additional_permissions` 的代价与补法**（owner 的目标是提高工具调用首次成功率）：模型失去「事前窄授权」，需要窄权限时只能先按默认调用跑、被沙箱拒、再由引擎提重试，多一次失败。写入类：引擎的重试本就按目录只放行被拒的那个目录，授权面不变。网络类：重试原来是整个离开沙箱，比以前宽——`51b91152` 改成只要网络、留在沙箱里（`safety.IsNetworkDenial` 按引擎自己的「沙箱移除了网络」事实加输出措辞判定，补认 Go 式 `connect/bind: operation not permitted`）；策略不问自答时同样只覆盖网络授权，不会变成离开沙箱；卡片多一行「可访问网络」。
+
+验证：先写复现测试确认红，修复后转绿；`pkg/tool`、`pkg/run`、`pkg/turn` 全量 `ok`，gateway 审批相关 `ok`，gofmt/vet 干净。按 owner 裁决「不为废弃或删掉的语义写单元测试」：钉冗余提示与已删字段的测试一并删除，留下的只覆盖仍然成立的行为（从沙箱里提权要问、无沙箱可离开时直接跑、已批准的范围内重试照旧回放、引擎自己的输入照旧通过校验）。四个既有测试原钉的是冗余的提示，改为钉一个真实的申请（子代理的 `request_permissions` 要到达共享队列，用网络申请来验；改写测试从沙箱里提权）。
+
+### 执行后再追加：三端审批文案（owner 2026-12-05，「文案必须说人话、与真实语义一致，三端同类问题一并修复」）
+
+起因是截图：TUI 审批面板的标题「Tool approval」与副标题「Tool: exit_plan_mode」——向用户暴露了工具名。逐端盘点、逐个对照引擎真实载荷后改，三笔提交 `5ea87f2b`、`f1304aa6`、`9b65b9c1`。
+
+**判定文案对错的引擎事实**（`pkg/tool/shell_tool.go`、`pkg/safety/permission_types.go`）：
+
+- 沙箱拒绝后的重试有两种：`require_escalated`（批准后到主机、沙箱外跑）与 `scoped_sandbox_retry` + `with_additional_permissions`（批准后留在沙箱里，只多一个可写目录或多联网，二者互斥）。
+- 模型自己申请 `require_escalated` 时沙箱什么也没拦（`approval_reason=require_escalated`，无拒绝原因）。
+- `profile_elevation` 是只读子智能体任何一次审批都会带的标记：同意 = 这一次按 workspace-write 跑、仍在沙箱里，不是沙箱问题。
+- `request_permissions` 的合法决定只有 `grant_for_turn`/`grant_for_session`/`decline`，`accept` 被拒。
+
+| 端 | 原文案与问题 | 现在 |
+|----|-------------|------|
+| TUI（`pkg/tui/overlays.go`） | 没有专属标题的面板一律 `Tool approval` + `Tool: <工具名>`（计划进出、权限申请、文件读写与补丁、命令、MCP、未知工具）；`Requesting subagent: <内部 id> (<类型>)`；未知工具的参数行夹带引擎标记 | 标题即问句，与网页英文问句同词：`Carry out the plan?`／`Enter plan mode?`／`Grant these permissions?`／`Create|Overwrite this file?`／`Change this file?`／`Apply this patch?`／`Read this file?`／`Call <tool> on <server>?`／`Allow this call?`；命令按子情形：`Run this command?`／`Run this command outside the sandbox?`／`Let this command write <path> and retry inside the sandbox?`／`Let this command reach the network and retry inside the sandbox?`；`Requested by the explore subagent`；拒绝原因 `The sandbox blocked it: <沙箱原话>`（标题已提问，不再重复引擎包了问句的那句）；模型申请沙箱外时 `Sandbox profile: workspace-write → none (this command only)`；引擎标记不再进正文，理由走 `Reason:`（Explain 面板仍看全量） |
+| 网页（VS Code 面板同源） | 沙箱家族固定问「要在沙箱外运行吗？」、按钮固定「在沙箱外运行」——对沙箱内重试与只读提权都是假话；模型主动申请时还多一行「沙箱拦下了这条命令」 | 按子情形：沙箱外重试（不变）／「这条命令申请在沙箱外运行，要允许吗？」／「沙箱拦下了这条命令，允许它写 {path}、在沙箱里重试吗？」+「允许写入」／「…允许它联网、在沙箱里重试吗？」+「允许联网」；`profile_elevation` 归回普通命令卡，加一行「只读子智能体的命令：同意后，仅这一条可以在工作区里写文件」 |
+| VS Code 原生通知 | `Forebrain: allow Bash?`（引擎内部名），第二行是调用的原始 JSON，看不出批准后命令会到沙箱外 | 标题说「要做什么」（21 条，中英），沙箱子情形读 pending 行的载荷（socket 帧不带，沿用 ask 路径取行的做法）；原始 JSON 不再当第二行；权限申请只给「打开面板」 |
+
+**顺带修掉的既存缺陷（先复现再修）**：
+
+1. TUI 收到只申请网络的 `request_permissions` 时，profile 的文件系统部分是 nil，面板无条件解引用 → SIGSEGV（`overlays.go:718`，复现用例在修复前 panic），而且从不显示「同意的是联网」。已修，回归用例 `TestApprovalOverlayNetworkOnlyPermissionRequestNamesTheNetwork`。
+2. VS Code 通知里权限申请的「批准」发的是 `accept`，引擎回 `unsupported request_permissions decision "accept"`，按钮从来不能用，弹出的还是引擎术语。
+
+**按 owner「不要为文案类修改写单元测试」**：没有为文案新增单测，只把钉住旧文案的既有断言改成新文案（`approvalGates.test.ts`、`ApprovalCard.test.ts`、`chat_session_test.go`、e2e `approval-families.spec.ts`）；新增用例只覆盖行为（空指针崩溃、沙箱内外的判定、通知读 pending 行、权限申请不给批准）。
+
+| 验证 | 结果 |
+|------|------|
+| `gofmt -l pkg` / `go vet ./pkg/tui` | 无输出 |
+| `go test ./pkg/tui ./pkg/turn`（全量） | `ok`（230s）/ `ok` |
+| 前端 `pnpm typecheck` / `pnpm test` | exit 0 / 204 文件 1736 过 |
+| 网页 e2e `approval-families.spec.ts`（真二进制 + 真 Chrome） | 2 passed |
+| 五种沙箱/提权卡片在真页面逐张截图核对（临时 spec，已删） | 问句、事实行、按钮与上表一致 |
+| VS Code 扩展 `npm run typecheck` / `npm test` / `npm run compile` | exit 0 / 173 例 172 过 1 跳过（含 zh-cn 翻译完备性门禁）/ 构建成功 |
+| VS Code webview `typecheck` / `test` / `build` | exit 0 / 12 文件 163 过 / 构建成功 |
+
+**没做与局限**：TUI 面板与 VS Code 原生通知没有在真终端、真 VS Code 里实跑（没有交互式 TTY；VS Code 集成套件要拉起 VS Code），依据是同一条渲染路径的测试输出。有专属标题的五个 TUI 面板（网页搜索/抓取、记忆笔记/查询、已保存输出、发布技能）不在「Tool approval」之列，措辞未动。模型侧的拒绝前缀「Tool approval denied by user: …」（`pkg/state/schema_migrations.go` 识别它）是喂给模型的，不是给人看的，未动。TUI 只有英文。
+
+### 执行后再追加（二）：内置工具的审批文案各归其位（owner 2026-12-05，「所有内置工具都必须有定制的符合工具语义的审批标题和文案」）
+
+owner 追问为什么会有「Call <tool> on <server>?」「Allow this call?」和「未知工具」。先回答：前者是 MCP 工具（外部服务器带的，源码里穷举不出来，只能按服务器名和工具名说）；后两者是兜底——而兜底确实被内置工具撞上了。**用代码跑出来而不是读出来的事实**（临时测试：`NewStore` + `Engine.EvaluateForSession` 逐个工具求默认决定；`RegisterDefaultTools` 取注册表）：
+
+- 注册表里 coding 会话 20 个工具 + `pkg/run` 另注册的 14 个（capture、skill、skill_publish、list_usable_models、peer_list、peer_send、subagent_run/fanout/send/continue/close/wait/status/list）+ lsp + 非工具 kind `apply_patch`。
+- **没有任何规则时默认就是 ask** 的内置工具：`capture`、`process`、`peer_list`、`peer_send`、`list_usable_models`（`pkg/safety/engine.go` 的 `default_ask`；不在安全只读/内部两张表里）。它们每次调用都经通用权限闸门（`pkg/run/permissions.go:107`）停在一个通用审批上——这就是「未知工具」的来源。
+- 其余内置工具（lsp、memories_*、retrieve_output、skill、session_todo、intermediate_tool、context_budget、present_files、subagent_*）默认放行，但只要有一条 ask 规则同样落到通用审批。
+
+| 改动 | 内容 |
+|------|------|
+| 三端各一张「工具 → 问句」表（TUI 31 个工具名、网页 34 条问句中英各一、VS Code 新增 29 条标题及中译） | 按工具的真实语义、必要时按参数措辞：`process` 分 start/kill/wait/log/list（「要在后台启动这条命令吗？」「要停止这个后台进程吗？」…），`capture` 分 screen/region/browser，`peer_send` 带收件人，`subagent_run`/`subagent_send` 带/不带类型两种，`subagent_fanout` 带个数，`skill` 带名字；其余各一句。MCP 保持「要调用 {server} 的 {tool} 吗？」 |
+| 网页 | 新增 family `builtin_tool`：问句查表，事实行复用 MCP 卡的「参数逐行」渲染；兜底卡片只剩「既非内置也非 MCP」的名字 |
+| TUI | `approvalTitle` 先查专属分支（计划、权限、沙箱、文件、补丁、MCP），再查内置表，最后才是「Allow this call?」 |
+| VS Code | `builtinHeadlines` 表替代 switch 的零散分支；`process start` 的命令作为通知第二行（取自 pending 行的载荷） |
+| 引擎标记不进正文（两端） | 参数行跳过 `category`（权限层给每次停下的调用盖的分类）、`mcp_approval_mode`（服务器的审批策略配置）、`justification`（已作为理由行领头）；子智能体发起的调用再跳过 `agent_id`/`subagent_type`（标题下「由子智能体 X 发起」已说）——此前真实 MCP 卡片会把「Category: mcp」「Mcp approval mode: prompt」当事实行显示 |
+| 顺带修的既存缺陷（先红后绿） | `turn.ActionSubagent` 把载荷里的 `subagent_type` 单独当成「子智能体发起」：主代理派发 `subagent_run`/`subagent_send` 时这个键是它自己传的参数，卡片却说「由子智能体 explore 发起」。改为只有带上钩子同写的 `agent_id` 才算；`TestActionSubagentNeedsTheStampedID` 在旧代码上报 `""/"explore"` |
+
+**完整性门禁**（防下一个内置工具悄悄掉回兜底）：`pkg/tui/approval_wording_test.go` 的 `TestEveryBuiltInToolHasAnApprovalTitle` 用**真实注册表**取默认工具名（`RegisterDefaultTools` 交给一个只记名字的 `ToolAdder`），加上 `pkg/run` 另注册的名单，逐个断言标题不是兜底；再读 `frontend/src/lib/approvalGates.ts` 与 `editors/vscode/src/approvalText.ts` 源码，断言每个名字都是表键或 case 标签——三端由一道门禁看住。网页与 VS Code 各有一条同名单的结构性断言（`approvalFamily(kind) !== 'fallback'`、标题不是通用句）。这些测试不断言具体文案（owner：不为文案写单测），只断言「有专属文案」。
+
+| 验证 | 结果 |
+|------|------|
+| `gofmt -l` / `go vet ./pkg/tui ./pkg/turn` | 无输出 |
+| `go test ./pkg/tui`（全量，改完 `ActionSubagent` 后重跑）/ `./pkg/turn`（全量） | `ok`（230s）/ `ok` |
+| `go test ./pkg/gateway -run 'Action\|Approval\|Subagent\|Pending'` | `ok` |
+| 前端 `pnpm typecheck` / `pnpm test` | exit 0 / 204 文件 1737 过 |
+| 网页 e2e `approval-families.spec.ts`（真二进制 + 真 Chrome） | 2 passed |
+| 8 张新卡片在真页面逐张截图核对（临时 spec，已删；载荷带 `category`/`mcp_approval_mode` 盖章） | 问句与事实行正确，引擎标记不显示，主代理的 `subagent_run` 不再有「由子智能体发起」 |
+| VS Code 扩展 typecheck / `npm test` / `compile` | exit 0 / 174 例 173 过 1 跳过 / 构建成功 |
+| VS Code webview typecheck / test / build | exit 0 / 163 过 / 构建成功 |
+
+**局限**：门禁里的 `pkg/run` 注册名单是手写的（这些工具的注册函数需要 Runner/Factory，测试里造不出来），新增一个 run 包工具时要同步加进 `runRegisteredTools`；默认工具集那 20 个由注册表驱动，不会漏。TUI 与 VS Code 仍没有在真终端、真 VS Code 里实跑。网页这批新卡片的按钮保持通用的「允许 / 不允许」（没有为每个工具再造动词）。
+
+### 执行后再追加（三）：免审批清单与 process 的审批策略（owner 2026-12-05）
+
+owner 裁决两条：① `capture`、`process` 的只读动作（列表、读日志）、`peer_list`、`peer_send`、`list_usable_models` 在任何审批预设模式下都免审批、直接放行；② `process` 的写操作与 shell 工具的审批策略保持一致。
+
+**先复现**（改之前写测试看红）：
+
+- 引擎层：`NewStore` + 各预设下求默认决定——这四个工具在 on-request / unless-trusted 下是 `ask (default_ask)`，在 never 下是 `deny (never_policy_default_deny)`。
+- 运行层：经真实权限中间件调用 `process` 的 list / log / wait / start / kill，都停在 `approval required for "process"`（never 下直接被拒）。
+
+**改法**（`bfea5cab`）：
+
+| 对象 | 现在 |
+|------|------|
+| `capture`、`peer_list`、`peer_send`、`list_usable_models` | 引擎加 `approvalFreeTools`：没有任何规则命中时直接放行（`approval_free_default_allow`），任何预设都不问。操作者显式写的 deny / ask 规则仍然先匹配、仍然管用（预设本身不加这种规则） |
+| `process` 的 `log` / `list` / `wait` | 中间件在拒绝分支之前直接放行；never 预设把「没人回答的 ask」变成拒绝，这条路也绕开；只有显式 deny 规则仍拒绝 |
+| `process` 的 `start` | 按它启动的那条命令求值：工具名映射成 `Bash`、输入是命令本身。于是：普通命令在 on-request 下不问（沙箱兜着，与同一条 shell 命令一样）；危险命令问；unless-trusted 下未知命令问、已知安全命令不问；没有沙箱时问；用户给 shell 记过的前缀规则同样覆盖它。**仍然进沙箱**（计划 388：后台不是放松隔离的理由）——带 `bypass_sandbox` 的记忆规则会让 shell 调用到主机跑，但不会让后台进程到主机跑 |
+| `process` 的 `kill` | 按 shell 会跑的 `kill <pid>` 求值（pid 取自注册表）：`kill` 既不危险也非已知安全，所以 on-request / never 下不问，unless-trusted 下问，针对 `kill` 的规则同样生效。只能杀本 runner 自己启动的进程（按 id） |
+
+`wait` 没有副作用（探测端口、地址、读日志），归入只读动作一并放行——owner 原话括号里只列了「列表、读日志」，这是我按「只读」的定义做的判断，可随时改回。
+
+**卡片**：`process start` 仍可能问（危险命令、unless-trusted、无沙箱），卡片是上一轮的「要在后台启动这条命令吗？」，按钮改成 shell 的动词「运行 / 不要运行」（`49dc59a4`）。
+
+**capture 留下的一个决定（未替 owner 定）**：按字面「不弹审批」，本轮拿掉的是每次调用都弹的那张「要截屏吗？」。沙箱拒绝截屏命令时的那一张（「沙箱拦下了这条命令，要在沙箱外运行吗？」，`pkg/run/capture.go`）**保留**——它是沙箱边界的问题，不是审批预设的问题，与 shell 被沙箱拒绝时同一条路；而且拿掉它等于让截屏命令在「工作区写入」预设下不经询问直接到主机跑，这与 owner 2026-11-23 的裁决相反（「显示服务不在 profile 里不是放宽 profile 的理由，是问的理由」）。如果 owner 的意思是这一张也不要，需要另行裁决：要么截屏命令默认到主机跑（不问），要么保持沙箱内失败。
+
+| 验证 | 结果 |
+|------|------|
+| `gofmt -l pkg` / `go vet` safety、run、tool | 无输出 |
+| `go test ./pkg/safety ./pkg/tool ./pkg/run`（全量） | 三行 `ok` |
+| `go test ./pkg/gateway ./pkg/tui ./pkg/turn`（全量） | 三行 `ok`（tui 231s） |
+| 新测试：`TestApprovalFreeToolsRunUnderEveryPreset`（含显式 ask / deny 规则仍生效）、`TestProcessReadonlyActionsRunWithoutApproval`、`TestProcessStartFollowsTheShellPolicy`、`TestProcessKillFollowsTheShellPolicy` | 先红后绿 |
+| 前端 typecheck / 全量单测 | exit 0 / 204 文件 1737 过 |
+| 网页 e2e（真二进制 + 真 Chrome）：`approval-families`、`logs`、`message-cards` + 临时真流程 spec（已删） | 13 passed |
+
+临时真流程 spec 的做法：假模型每个会话只脚本一次工具调用（第一个不带 tool 消息的请求），所以每个用例开一个新会话发第一条消息。结果：`process start "sleep 20"`、`process list`、`process log`、`list_usable_models`、`peer_list` 各自真正执行（会话里有 tool 结果）、没有任何审批卡；`process start "rm -rf /tmp/e2e-nowhere"` 停在 `fb_actions`（kind `process`，载荷带命令），页面显示「要在后台启动这条命令吗？运行 / 不要运行」。既有 e2e `logs`、`message-cards` 原本对 `peer_list` 的审批做了「有就点允许」的兼容，现在不再出现，照常通过。
+
+### 报告项
+
+- `.forebrain/skills/.versions/**`（run-forebrain v1/v2、tui-render-ab-verify v1）里同样的旧路径未改：已发布版本的冻结存档。
+- 除 `web_e2e.sh` 外的六个验收脚本与技能树各文件只改了路径，没有各自实跑。
+- `audit execute` 的参考文档 `pkg/skill/system_assets/audit/references/closing-the-loop.md` 本期未改，另开计划。
+- 范围外顺带看到、未动：`pkg/skill/system_assets/run/SKILL.md:111` 还有一处 `.claude/skills/run-forebrain`；`plans/**` 历史计划里的旧路径。
+- 原地交接的已知局限（计划「取舍」节已写）：shell 写入不在文件变更记录里；探针的「git 失败」与「不在仓库内」不分。
+
+### 维护提示
+
+- 再改交接契约的措辞时四个 golden 一起看：共享句级常量改一处，两个 worktree golden 与两个原地 golden 同时受影响。
+- `TestSinglePlanContractsSurviveTheSharedSections` 的对照段钉着「每个共享句两版各恰好一次、各自的四段互不出现」；新增共享句要加进那张表。
+- `foldStateOf` 现在把「本会话的计划审批在等」也算作 awaiting；若将来审批挪到工具卡上，那条分支可以删。
+- 设置 patch 的拒绝归因：先看哪一项单独应用也会失败，否则记在最后写入的一项上。
+
+### 合并后门禁（dev @ `8e914be9`，2026-12-06）
+
+| 检查 | 结果 |
+|------|------|
+| `gofmt -l pkg cmd` / `go build ./...` | 无输出 / exit 0 |
+| `go test ./pkg/safety ./pkg/tool ./pkg/run ./pkg/turn ./pkg/gateway ./pkg/tui`（全量） | 六行 `ok`（tui 232s） |
+| 前端 `pnpm typecheck` / `pnpm test` | exit 0 / 204 文件 1737 过 |
+| VS Code 扩展 typecheck / `npm test`；webview typecheck / test | exit 0 / 174 例 173 过 1 跳过；exit 0 / 163 过 |
+| 网页 e2e（真二进制 + 真 Chrome）：`approval-families`、`exit-plan-approval`、`logs`、`message-cards` | 18 passed |
+
+合并只带代码；本记录与 `plans/README.md` 的状态行以紧随其后的 `docs(plans)` 提交落进 dev。
+
+### 附录 C：真机冒烟的驱动脚本（`439-smoke-drive.sh`）
+
+````bash
+#!/usr/bin/env bash
+# Plan 439 Step 12, real-model smoke: the harness's real-LLM environment, with
+# the second model row seeded BEFORE the gateway composes its config (the
+# approval gate reads that snapshot, so a hand-off needs two rows at startup).
+# Lives outside the repository; holds no credential itself — the key is read
+# from the harness's own ~/.forebrain/e2e-zhipu.env and reaches the seeder on
+# stdin. The scratch home keeps the key in its model table (by design), so the
+# caller deletes $W afterwards.
+set -euo pipefail
+
+REPO="${1:?repo worktree}"
+W="${TMPDIR:-/tmp}/forebrain-web-e2e-439-smoke"
+HOME_DIR="$W/home"; PROJ="$W/proj"; WEBUI="$W/webui"; BIN="$W/forebrain"; SHOTS="$W/shots"
+GW_PORT=8771; PROXY_PORT=8773
+UPSTREAM="https://open.bigmodel.cn/api/coding/paas/v4"
+export PATH=$PATH:/usr/local/go/bin
+export FOREBRAIN_PEERS_DIR="$W/peers"
+export FOREBRAIN_PEER_SOCKET_DIR="$W/socks"
+[ -x "$BIN" ] && [ -d "$WEBUI" ] && [ -f "$HOME_DIR/forebrain.yaml" ] || { echo "smoke-drive: $W lacks the harness's artefacts"; exit 1; }
+
+pkill -f "$BIN gateway start" 2>/dev/null || true
+pkill -f "flaky_proxy.py $PROXY_PORT" 2>/dev/null || true
+sleep 0.3
+
+set -a; . "$HOME/.forebrain/e2e-zhipu.env"; set +a
+TOKEN="$(openssl rand -hex 32)"
+export FOREBRAIN_GATEWAY_TOKEN="$TOKEN"
+
+NOW_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+# Two rows of glm-5.3-flash: the harness's (through the proxy) and this one
+# (the upstream directly) — the model table is unique on provider, model and
+# address, and the picker names each row's endpoint, so the two stay apart.
+printf '%s' "$FOREBRAIN_E2E_ZHIPU_KEY" | "$REPO/.forebrain/skills/run-forebrain/model_seed.sh" \
+  "$BIN" "$HOME_DIR" zhipuai glm-5.3-flash "$UPSTREAM" smoke-second "$NOW_MS" 2>&1 | sed -E 's/(api_key|Bearer)[^ ]*/[redacted]/g'
+echo "model rows (no secrets):"
+sqlite3 "$HOME_DIR/state/forebrain.state.sqlite" "SELECT id, provider, model, base_url FROM fb_llm_models ORDER BY created_at;"
+
+: > "$W/proxy.log"
+printf 'pass\n' > "$W/flaky-control"
+( exec python3 "$REPO/scripts/acceptance/flaky_proxy.py" "$PROXY_PORT" "$UPSTREAM" "$W/flaky-control" >> "$W/proxy.log" 2>&1 ) &
+PROXY_PID=$!
+for _ in $(seq 1 50); do grep -q LISTENING "$W/proxy.log" 2>/dev/null && break; sleep 0.1; done
+grep -q LISTENING "$W/proxy.log" || { echo "smoke-drive: flaky proxy never bound"; exit 1; }
+
+: > "$W/gateway.out"; : > "$W/gateway.err"
+( cd "$PROJ" && exec env FOREBRAIN_HOME="$HOME_DIR" FOREBRAIN_GATEWAY_TOKEN="$TOKEN" \
+    FOREBRAIN_STATIC_DIST="$WEBUI" "$BIN" gateway start > "$W/gateway.out" 2> "$W/gateway.err" ) &
+GW_PID=$!
+cleanup() { kill "$GW_PID" "$PROXY_PID" 2>/dev/null || true; sleep 0.3; pkill -f "$BIN gateway start" 2>/dev/null || true; }
+trap cleanup EXIT
+for _ in $(seq 1 150); do
+  curl -fsS "http://127.0.0.1:$GW_PORT/healthz" > /dev/null 2>&1 && break
+  kill -0 "$GW_PID" 2>/dev/null || { tail -20 "$W/gateway.err"; exit 1; }
+  sleep 0.2
+done
+curl -fsS "http://127.0.0.1:$GW_PORT/healthz" > /dev/null || { echo "smoke-drive: gateway never answered /healthz"; exit 1; }
+echo "smoke-drive: gateway up on $GW_PORT (pid $GW_PID), proxy on $PROXY_PORT"
+
+START=$SECONDS
+set +e
+( cd "$REPO/frontend" && \
+  E2E_BASE_URL="http://127.0.0.1:$GW_PORT" E2E_TOKEN="$TOKEN" E2E_GATEWAY_OUT="$W/gateway.out" \
+  E2E_SHOTS="$SHOTS" E2E_REAL_LLM=1 E2E_FLAKY_CONTROL="$W/flaky-control" \
+  E2E_PROJECT_PARENT="$PROJ" E2E_HOME="$HOME_DIR" E2E_SKILL_ZIP="$W/fixtures/demo-skill.zip" \
+  corepack pnpm e2e e2e/zz-smoke-439.spec.ts ${SPEC_GREP:-} )
+CODE=$?
+set -e
+echo "SMOKE exit: $CODE (playwright took $((SECONDS-START))s)"
+exit $CODE
+````
+
+### 附录 D：真机冒烟的 Playwright 驱动（存成 `frontend/e2e/zz-smoke-439.spec.ts`）
+
+````ts
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, test, type Page } from '@playwright/test'
+
+import { seedSessionInRoot, signIn } from './support'
+
+/**
+ * Plan 439's real-model smoke (NOT part of the suite — deleted after the run):
+ * an approved hand-off on a real model, once in a project that is no git
+ * repository (the executor works in place) and once in a repository with a
+ * commit (the executor works in a worktree).
+ *
+ * What is asserted strictly is the mechanism: the hand-off row, the picker
+ * without an explanatory line, the approval, who edited the file, where the
+ * work landed, what the main checkout carries. The tech lead's closing report
+ * is the model's own prose: whether it carried the contract's report lines
+ * verbatim is recorded per run, not asserted — a real model does not always
+ * keep the format, and the mechanism does not depend on it.
+ */
+
+const KEY = process.env.FOREBRAIN_E2E_ZHIPU_KEY ?? ''
+const PROXY = process.env.FOREBRAIN_E2E_PROXY_PORT ?? ''
+const PARENT = process.env.E2E_PROJECT_PARENT ?? ''
+const SHOTS = process.env.E2E_SHOTS ?? ''
+
+const PROMPT = [
+  '请为下面这个一步改动写一份计划并提交审批：把项目根目录下 notes.txt 里的单词 hello 改成 goodbye（只改这一个文件）。',
+  '计划只含一步：用 edit_file 修改 notes.txt；验证方式：用 read_file 读回 notes.txt，确认内容是 goodbye。不要用 shell，不要做任何别的事。',
+  '请先把计划写进计划文件，然后立即调用 exit_plan_mode 提交审批。',
+].join('\n')
+
+function sql(query: string): string {
+  const home = process.env.E2E_HOME
+  if (!home) throw new Error('E2E_HOME must point at the gateway FOREBRAIN_HOME')
+  const found = execFileSync('find', [home, '-name', 'forebrain.state.sqlite'], { encoding: 'utf8' })
+    .split('\n').map((line) => line.trim()).filter(Boolean)
+  if (!found[0]) throw new Error('no state database found under E2E_HOME')
+  return execFileSync('sqlite3', ['-cmd', '.timeout 5000', found[0], query], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+}
+
+/** A hand-off needs a second row to hand to. The driver seeds it before the
+ *  gateway composes its config; a row added after startup is invisible to the
+ *  approval gate, so this only adds one when the list is short. */
+async function ensureSecondRow(page: Page): Promise<void> {
+  const res = await page.request.get('/api/llm-models')
+  const rows = (await res.json()) as unknown[]
+  const list = Array.isArray(rows) ? rows : ((rows as { models?: unknown[] }).models ?? [])
+  if (list.length >= 2) return
+  if (!KEY || !PROXY) throw new Error('FOREBRAIN_E2E_ZHIPU_KEY and FOREBRAIN_E2E_PROXY_PORT must be in the environment')
+  const created = await page.request.post('/api/llm-models', {
+    data: { provider: 'zhipuai', model: 'glm-5.3-flash', base_url: `http://127.0.0.1:${PROXY}`, api_key: KEY },
+  })
+  expect(created.ok(), await created.text()).toBe(true)
+}
+
+/** The git subcommands a person approves without reading twice: the drift
+ *  check and the review the tech lead runs, and the executor's staging and
+ *  committing inside its own worktree. Everything else stays pending. */
+const PLAIN_GIT = /^git (--no-pager )?(rev-parse|status|diff|log|show|worktree|branch|add|commit)( |$)/
+function plainGit(command: string): boolean {
+  const segments = command.split(/&&|;/).map((segment) => segment.trim()).filter(Boolean)
+  return segments.length > 0 && segments.every((segment) => PLAIN_GIT.test(segment))
+}
+
+/** The engine's own record that the handed-off turn ended. On the way, a
+ *  shell gate that waits for the person is approved when it is plain git in
+ *  this scratch repository — what the person driving the smoke would click. */
+async function waitForTurnEnd(page: Page, session: string, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  const seen = new Set<string>()
+  while (Date.now() < deadline) {
+    const done = Number(sql(`SELECT count(*) FROM fb_session_events WHERE session_id='${session}' AND event_type='turn_completed';`).trim())
+    if (done >= 1) return
+    const pending = sql(`SELECT id || char(31) || kind || char(31) || COALESCE(json_extract(payload_json,'$.command'),'') FROM fb_actions WHERE session_id='${session}' AND status='pending';`)
+    for (const row of pending.split('\n')) {
+      const [id, kind, command = ''] = row.split('\u001f')
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      if (kind === 'shell' && plainGit(command)) {
+        const res = await page.request.post(`/api/actions/${id}/approve`, { data: {} })
+        console.log(`SMOKE-439 approved for the person (plain git, scratch repo) -> HTTP ${res.status()}: ${command}`)
+      } else {
+        console.log(`SMOKE-439 left pending for a person: ${kind}: ${command.slice(0, 200)}`)
+      }
+    }
+    await page.waitForTimeout(3000)
+  }
+  throw new Error(`the handed-off turn of ${session} did not complete within ${Math.round(timeoutMs / 60000)} minutes`)
+}
+
+/** The tech lead's last words of the conversation, as the engine stored them. */
+function finalMessageOf(session: string): string {
+  return sql(`SELECT content FROM fb_messages WHERE session_id='${session}' AND role='assistant' AND content<>'' ORDER BY rowid DESC LIMIT 1;`).trim()
+}
+
+/** The contract's report lines, when the closing message kept the format. */
+function reportLinesOf(text: string): string {
+  return text.split('\n').filter((line) => /^(VERDICT|CHANGES|WORKTREE|CHECKS|SCOPE|STATUS):/.test(line.trim())).join('\n')
+}
+
+/** Every completed write_file/edit_file under this run's project directory:
+ *  which agent made it, through which tool. A subagent's tool events are
+ *  recorded on the conversation's timeline with the agent's id in tool_meta;
+ *  the primary's carry none. */
+function editsUnder(root: string): Array<{ tool: string; agent: string; path: string }> {
+  const real = realpathSync(root)
+  const out = sql(`SELECT session_id || char(31) || payload_json FROM fb_session_events WHERE event_type='tool_call_completed' AND json_extract(payload_json,'$.description') IN ('tool edit_file','tool write_file') ORDER BY rowid;`)
+  const edits: Array<{ tool: string; agent: string; path: string }> = []
+  for (const line of out.split('\n')) {
+    const at = line.indexOf('\u001f')
+    if (at < 0) continue
+    let payload: Record<string, unknown> = {}
+    try { payload = JSON.parse(line.slice(at + 1)) as Record<string, unknown> } catch { continue }
+    const output = (payload.output ?? {}) as Record<string, unknown>
+    const path = String(output.abs_path ?? '')
+    if (!path.startsWith(real + '/')) continue
+    const meta = (payload.tool_meta ?? {}) as Record<string, unknown>
+    edits.push({ tool: String(payload.description ?? '').replace(/^tool /, ''), agent: String(meta.agent_id ?? ''), path: path.slice(real.length + 1) })
+  }
+  return edits
+}
+
+/** Whether the plan file carries the implementation record the contract asks for. */
+function implementationRecorded(root: string): boolean {
+  const dir = join(root, 'plans')
+  if (!existsSync(dir)) return false
+  return readdirSync(dir).some((name) => name.endsWith('.md') && readFileSync(join(dir, name), 'utf8').includes('## Implementation Status'))
+}
+
+/** Plan mode on the page, the plan asked for, the hand-off approved — then the
+ *  turn's end. Returns the conversation id. */
+async function handOffAndReview(page: Page, root: string, name: string): Promise<string> {
+  const session = await seedSessionInRoot(page, root, `smoke-439-${name}`)
+  await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
+  await page.click('[data-testid="mode-chip"]')
+  await page.click('[data-testid="mode-option-plan"]')
+  await expect(page.locator('[data-testid="mode-chip"]')).toContainText('计划')
+  await page.fill('textarea', PROMPT)
+  await page.press('textarea', 'Enter')
+
+  // ① The approval panel offers the hand-off row; the picker asks one
+  //   question and carries no explanatory line.
+  const dock = page.locator('[data-testid="exit-plan-approval"]')
+  await expect(dock).toBeVisible({ timeout: 15 * 60_000 })
+  const handOff = page.locator('[data-testid="exit-plan-hand-off"]')
+  await expect(handOff).toBeVisible()
+  await expect(handOff).toHaveText('交给其他模型执行')
+  await handOff.click()
+  await expect(page.locator('.xp-pick .cap')).toHaveText('交给哪个模型执行？')
+  await expect(page.locator('.xp-pick .hint')).toHaveCount(0)
+  await page.screenshot({ path: join(SHOTS, `smoke-439-${name}-picker.png`) })
+  const rows = page.locator('[data-testid="exit-plan-hand-off-model"]')
+  await expect(rows).toHaveCount(2)
+  await rows.nth(1).click()
+  const effort = page.locator('[data-testid="exit-plan-effort-option"]')
+  await expect(effort.first()).toBeVisible()
+  await effort.nth(1).click()
+  await expect(dock).toHaveCount(0, { timeout: 60_000 })
+
+  // The tech lead dispatches the executor, reviews, and ends the turn.
+  await waitForTurnEnd(page, session, 25 * 60_000)
+  await page.waitForTimeout(2000)
+  await page.screenshot({ path: join(SHOTS, `smoke-439-${name}-report.png`), fullPage: true })
+  return session
+}
+
+function logClosing(name: string, session: string, root: string): string {
+  const final = finalMessageOf(session)
+  const lines = reportLinesOf(final)
+  console.log(`SMOKE-439[${name}] closing message (as stored, first 600 chars):\n${final.slice(0, 600)}`)
+  console.log(`SMOKE-439[${name}] contract report lines kept verbatim:\n${lines || '(none — the model closed in its own words)'}`)
+  console.log(`SMOKE-439[${name}] plan file carries "## Implementation Status": ${implementationRecorded(root)}`)
+  return lines
+}
+
+test.describe.configure({ mode: 'serial' })
+
+test('smoke 439 — in place: a project outside any repository', async ({ page }) => {
+  test.setTimeout(45 * 60_000)
+  await page.addInitScript(() => localStorage.setItem('forebrain-locale', 'zh'))
+  await signIn(page)
+  await ensureSecondRow(page)
+
+  // Outside any repository: the harness's own launch project is a git
+  // repository, so the in-place project lives in a scratch directory of its
+  // own under the system temp.
+  const root = mkdtempSync(join(tmpdir(), 'smoke-439-inplace-'))
+  writeFileSync(join(root, 'notes.txt'), 'hello\n')
+
+  const started = Date.now()
+  const session = await handOffAndReview(page, root, 'inplace')
+  console.log(`SMOKE-439[inplace] took ${Math.round((Date.now() - started) / 1000)}s`)
+  const lines = logClosing('inplace', session, root)
+
+  // ② The executor edited the target file; nothing of git is in the directory.
+  expect(readFileSync(join(root, 'notes.txt'), 'utf8')).toContain('goodbye')
+  expect(existsSync(join(root, '.worktrees'))).toBe(false)
+  expect(existsSync(join(root, '.git'))).toBe(false)
+  console.log('SMOKE-439[inplace] dir: ' + readdirSync(root).join(' '))
+  // ③ Whether the closing report named where the work landed, verbatim.
+  console.log(`SMOKE-439[inplace] ③ "CHANGES: in place in the project directory, nothing committed" verbatim: ${lines.includes('CHANGES: in place in the project directory, nothing committed')}`)
+  // ④ The target file's edits are the executor's, never the primary's.
+  const edits = editsUnder(root)
+  console.log('SMOKE-439[inplace] writes/edits under the project:\n' + edits.map((e) => `  ${e.tool} ${e.path} agent=${e.agent || '(none: the primary)'}`).join('\n'))
+  const targetEdits = edits.filter((e) => e.path === 'notes.txt')
+  expect(targetEdits.length, 'the target file was edited through the file tools').toBeGreaterThan(0)
+  for (const edit of targetEdits) expect(edit.agent, `${edit.tool} notes.txt`).not.toBe('')
+})
+
+test('smoke 439 — worktree: a repository with a commit', async ({ page }) => {
+  test.setTimeout(45 * 60_000)
+  await page.addInitScript(() => localStorage.setItem('forebrain-locale', 'zh'))
+  await signIn(page)
+  await ensureSecondRow(page)
+
+  const root = join(PARENT, 'smoke-439-worktree')
+  // A repository that starts clean, whatever an earlier attempt left behind.
+  rmSync(join(root, '.worktrees'), { recursive: true, force: true })
+  rmSync(join(root, 'plans'), { recursive: true, force: true })
+  mkdirSync(root, { recursive: true })
+  writeFileSync(join(root, 'notes.txt'), 'hello\n')
+  execFileSync('git', ['init', '-q', root])
+  execFileSync('git', ['-C', root, 'add', '-A'])
+  execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'init'])
+  expect(execFileSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8' })).toBe('')
+
+  const started = Date.now()
+  const session = await handOffAndReview(page, root, 'worktree')
+  console.log(`SMOKE-439[worktree] took ${Math.round((Date.now() - started) / 1000)}s`)
+  const lines = logClosing('worktree', session, root)
+
+  // ⑤ The executor's worktree is there, on its own branch.
+  const worktrees = existsSync(join(root, '.worktrees')) ? readdirSync(join(root, '.worktrees')) : []
+  console.log('SMOKE-439[worktree] .worktrees/: ' + worktrees.join(' '))
+  console.log('SMOKE-439[worktree] git worktree list:\n' + execFileSync('git', ['-C', root, 'worktree', 'list'], { encoding: 'utf8' }))
+  console.log('SMOKE-439[worktree] git branch:\n' + execFileSync('git', ['-C', root, 'branch', '--list'], { encoding: 'utf8' }))
+  expect(worktrees.length).toBeGreaterThan(0)
+  console.log('SMOKE-439[worktree] edits under the project (main checkout and worktree):\n' + editsUnder(root).map((e) => `  ${e.tool} ${e.path} agent=${e.agent || '(none: the primary)'}`).join('\n'))
+  // ⑥ The main checkout carries nothing of the implementation. The planner's
+  //   own plans/ directory is its artifact, written in plan mode before the
+  //   hand-off; beside it and the ignored .worktrees/, nothing may differ.
+  const status = execFileSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8' })
+  console.log('SMOKE-439[worktree] git status --porcelain (main checkout): ' + JSON.stringify(status))
+  const unexpected = status.split('\n').filter((line) => line.trim() !== '' && !/plans\//.test(line) && !/\.worktrees\//.test(line))
+  expect(unexpected, 'the main checkout must carry nothing of the implementation').toEqual([])
+  // ⑦ Whether the closing report named the worktree and its branch, verbatim.
+  console.log(`SMOKE-439[worktree] ⑦ "WORKTREE: <path> and <branch>" verbatim: ${/^WORKTREE: .+ and .+$/m.test(lines)}`)
+})
+````
