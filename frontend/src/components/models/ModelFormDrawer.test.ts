@@ -356,9 +356,9 @@ describe('ModelFormDrawer subagent authorization', () => {
 // longer holds is replaced by the level nearest `medium`, and a model with no
 // level at all shows no field and keeps no level.
 describe('ModelFormDrawer default effort', () => {
-  const OFF_LABEL = '关闭思考'
+  const OFF_LABEL = '关闭'
 
-  it('offers 关闭思考 where the model has the switch on', async () => {
+  it('offers 关闭 where the model has the switch on', async () => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
       effortsKnown: true,
       efforts: ['low', 'medium'],
@@ -404,7 +404,7 @@ describe('ModelFormDrawer default effort', () => {
     expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual(['none', 'low', 'high'])
 
     // The person says the model cannot turn thinking off after all: an explicit
-    // no is not overruled by the catalog, and the stored 关闭思考 is no longer a
+    // no is not overruled by the catalog, and the stored 关闭 is no longer a
     // value the list offers. The field is required, so it opens on the level
     // nearest medium instead of on nothing.
     await wrapper.find('[data-switch="reasoningOff"]').trigger('click')
@@ -442,7 +442,7 @@ describe('ModelFormDrawer default effort', () => {
     wrapper.unmount()
   })
 
-  it('saves 关闭思考 as default_effort none', async () => {
+  it('saves 关闭 as default_effort none', async () => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
       effortsKnown: true,
       efforts: ['low', 'medium'],

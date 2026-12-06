@@ -320,7 +320,7 @@ func (s ModelsDevSource) Fetch(ctx context.Context, row Row, apiKey string) (Inf
 		// as it did when this answer came from the upstream document.
 		info.Efforts = levels
 	}
-	images := hit.SupportsAttachments
+	images := hit.SupportsImage
 	info.Images = &images
 	return info, nil
 }

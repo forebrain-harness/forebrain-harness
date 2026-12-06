@@ -592,6 +592,37 @@ func TestModelChoicesKeepCatalogEffortLevels(t *testing.T) {
 	require.Equal(t, []string{"minimal", "low", "medium", "high"}, choices[0].ReasoningEfforts)
 }
 
+// The picker's 「支持图片」 marker reads the catalog's input modalities, not
+// the attachment gate (plan 443): attachment:true with no image in
+// modalities.input shows no images, one with image does.
+func TestModelChoicesReadImagesFromTheInputModalities(t *testing.T) {
+	cat, err := llm.Parse([]byte(`{
+		"openai/attach-only": {"id":"openai/attach-only","attachment":true,
+			"modalities":{"input":["text","pdf"]},"limit":{"context":128000,"output":16384}},
+		"openai/image-model": {"id":"openai/image-model","attachment":true,
+			"modalities":{"input":["text","image"]},"limit":{"context":128000,"output":16384}}
+	}`))
+	require.NoError(t, err)
+	llm.SetGlobalCatalogForTest(cat)
+	if data, err := llm.RepoModelsJSONForTest(); err == nil {
+		if embedded, err := llm.Parse(data); err == nil {
+			t.Cleanup(func() { llm.SetGlobalCatalogForTest(embedded) })
+		}
+	}
+	cfg := appcfg.Root{
+		LLMModels: turnModelRows(appcfg.AgentLLMProviderConfig{Provider: "openai", Models: appcfg.StringList{"attach-only", "image-model"}}),
+		Agents: appcfg.AgentsSection{Definitions: map[string]appcfg.AgentDefinition{
+			"main": {Primary: true},
+		}},
+	}
+	byModel := map[string]bool{}
+	for _, choice := range ModelChoices(&cfg, "main") {
+		byModel[choice.Model] = choice.SupportsImages
+	}
+	require.False(t, byModel["attach-only"], "attachment alone is not the image answer")
+	require.True(t, byModel["image-model"])
+}
+
 // A row's levels are its own *and* its protocol's: the same model offered on a
 // Messages endpoint drops what the Anthropic client cannot send, on Chat
 // Completions keeps every level, and a Google row has none to offer because the

@@ -174,7 +174,7 @@ func openCodeModelRecord(provider, id string, meta opencode.ModelMeta, known boo
 			record.ContextWindow = hit.ContextWindow
 		}
 		record.CanReason = hit.CanReason
-		record.SupportsAttachments = hit.SupportsAttachments
+		record.SupportsAttachments = hit.SupportsImage
 		record.AttachmentsKnown = true
 	}
 	record.ReasoningEfforts = ModelReasoningEfforts(provider, id)
@@ -703,7 +703,7 @@ func modelRecordFromCatalog(m llm.Model) ModelRecord {
 		ContextWindow:       m.ContextWindow,
 		DefaultMaxTokens:    m.DefaultMaxTokens,
 		CanReason:           m.CanReason,
-		SupportsAttachments: m.SupportsAttachments,
+		SupportsAttachments: m.SupportsImage,
 		// A catalog row is this build's answer about the model: it is what a
 		// row left with no image switch falls back to, so it knows.
 		AttachmentsKnown: true,
@@ -859,7 +859,7 @@ func ModelChoices(cfg *appcfg.Root, agentName string) []ModelChoice {
 			URLVerbatim: configured.URLVerbatim,
 		}
 		if hit, ok := llm.LookupRow(choice.ID, provider, model); ok {
-			choice.SupportsImages = hit.SupportsAttachments
+			choice.SupportsImages = hit.SupportsImage
 			choice.SupportsPDF = hit.SupportsPDF
 			choice.SupportsVideo = hit.SupportsVideo
 			choice.SupportsAudio = hit.SupportsAudio

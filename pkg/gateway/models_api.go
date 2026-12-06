@@ -341,6 +341,8 @@ func llmModelCapsOfRow(row state.LLMModel) llmModelCaps {
 // llmModelCatalogCaps is what the catalog says a model can do, without any
 // configured row's overrides (pkg/llm.LookupCatalogFor): the form's advanced
 // switches start here and send null for a value that still matches it.
+// Images is the input-modality answer (SupportsImage) the form echo and every
+// 「支持图片」 marker read, not the attachment gate the runtime applies.
 // catalogProvider is the row's own answer about where its data lives (owner
 // 2026-11-16); "" asks the model name alone. apiPath is the protocol the row
 // speaks, and the levels are reported through it: a level the client that sends
@@ -352,7 +354,7 @@ func llmModelCatalogCaps(provider, model, catalogProvider, apiPath string) (llmM
 	if !ok {
 		return llmModelCaps{}, ""
 	}
-	images, reasoning := hit.SupportsAttachments, hit.CanReason
+	images, reasoning := hit.SupportsImage, hit.CanReason
 	caps := llmModelCaps{Images: &images, Reasoning: &reasoning}
 	if efforts, known := hit.ReasoningEfforts(); known && len(efforts) > 0 {
 		caps.Efforts = llmSendableEfforts(provider, model, apiPath, efforts)
@@ -1182,8 +1184,9 @@ func (s *Server) llmModelFromWrite(r *http.Request, write llmModelWrite, stored 
 	}
 	// 2. The protocol. 「自定义协议」 sends to base_url exactly as stored, so
 	// its path only names the request shape and is always Chat Completions;
-	// only a custom model may use it. A custom model otherwise names one of the
-	// three protocols; a built-in provider's path may be any path it serves.
+	// only a custom model may use it. A custom model writes a request path:
+	// one of the three protocols, or a path of its own, which the Chat
+	// Completions client appends to the base URL.
 	if verbatim {
 		if !custom {
 			return row, llmRefuse(r, http.StatusBadRequest,
@@ -1198,10 +1201,6 @@ func (s *Server) llmModelFromWrite(r *http.Request, write llmModelWrite, stored 
 			"请选择接口协议", "choose the API protocol")
 	}
 	provider, model, baseURL, apiPath = config.NormalizeLLMModelIdentity(provider, model, baseURL, apiPath)
-	if custom && !verbatim && !isLLMProtocolPath(apiPath) {
-		return row, llmRefuse(r, http.StatusBadRequest,
-			"请选择接口协议", "choose the API protocol")
-	}
 	// 3. Request parameters are the provider's own fields, merged into the
 	// request: anything but a JSON object would be a body nothing can send.
 	params := row.ParamsJSON
@@ -1305,17 +1304,6 @@ func (s *Server) llmModelCapsValid(r *http.Request, provider, model, apiPath str
 		return llmRefuse(r, http.StatusBadRequest, "最大输出必须是正整数", "the output limit must be a positive number")
 	}
 	return nil
-}
-
-// isLLMProtocolPath reports whether apiPath is one of the three protocols a
-// custom model can be configured with.
-func isLLMProtocolPath(apiPath string) bool {
-	switch apiPath {
-	case config.APIPathChatCompletions, config.APIPathResponses, config.APIPathAnthropicMessages:
-		return true
-	default:
-		return false
-	}
 }
 
 // llmBaseURLLooksHTTP reports whether raw is an absolute http(s) URL naming a

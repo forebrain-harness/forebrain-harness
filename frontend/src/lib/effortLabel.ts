@@ -4,7 +4,7 @@ import { t } from '@/locales'
  * A reasoning effort's label: the English UI writes the wire id itself,
  * lower-cased (none / minimal / low / medium / high / xhigh / max — the value
  * the request carries, owner 2026-12-02); the Chinese UI keeps its own names
- * (关闭思考 / 极低 / 低 / 中 / 高 / 最高 / 极致); '' reads 'default' and a level a
+ * (关闭 / 极低 / 低 / 中 / 高 / 最高 / 极致); '' reads 'default' and a level a
  * source adds later is shown as it is named.
  *
  * This is the one place the wording lives: the conversation's chip, the

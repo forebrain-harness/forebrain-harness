@@ -46,6 +46,11 @@ type Hit struct {
 	DefaultMaxTokens    int64  `json:"default_max_tokens,omitempty"`
 	CanReason           bool   `json:"can_reason,omitempty"`
 	SupportsAttachments bool   `json:"supports_attachments,omitempty"`
+	// SupportsImage is the catalog's modalities.input containing "image". It
+	// is the answer the form echo, the model list and the model picker read;
+	// SupportsAttachments stays the gate the runtime applies before an image
+	// is actually handed to a request.
+	SupportsImage bool `json:"supports_image,omitempty"`
 	// SupportsPDF, SupportsVideo and SupportsAudio are the catalog's
 	// modalities.input, the same facts as SupportsAttachments for the three
 	// non-image kinds (a configured row's own switches lay over them).
@@ -77,6 +82,8 @@ type Model struct {
 	DefaultMaxTokens    int64  `json:"default_max_tokens"`
 	CanReason           bool   `json:"can_reason"`
 	SupportsAttachments bool   `json:"supports_attachments"`
+	// SupportsImage is modalities.input containing "image"; see Hit.
+	SupportsImage bool `json:"supports_image"`
 	// SupportsPDF, SupportsVideo and SupportsAudio are modalities.input; see Hit.
 	SupportsPDF   bool `json:"supports_pdf"`
 	SupportsVideo bool `json:"supports_video"`
@@ -267,6 +274,7 @@ func buildCatalog(raw map[string]rawEntry) *Catalog {
 			DefaultMaxTokens:    int64(e.Limit.Output),
 			CanReason:           e.Reasoning,
 			SupportsAttachments: e.Attachment,
+			SupportsImage:       inputModalities[mediaKindImage],
 			SupportsPDF:         inputModalities[mediaKindPDF],
 			SupportsVideo:       inputModalities[mediaKindVideo],
 			SupportsAudio:       inputModalities[mediaKindAudio],
@@ -759,6 +767,7 @@ func hitFromModel(m Model) Hit {
 		DefaultMaxTokens:    m.DefaultMaxTokens,
 		CanReason:           m.CanReason,
 		SupportsAttachments: m.SupportsAttachments,
+		SupportsImage:       m.SupportsImage,
 		SupportsPDF:         m.SupportsPDF,
 		SupportsVideo:       m.SupportsVideo,
 		SupportsAudio:       m.SupportsAudio,
@@ -1171,11 +1180,13 @@ func LeadingTokenLooksLikeFilesystemPath(tok string) bool {
 	return false
 }
 
-// mediaKindPDF, mediaKindVideo and mediaKindAudio are the modalities.input
-// spellings of the three non-image kinds. They are restated rather than reused
-// from native_media.go's MediaKind so a catalog value that happens to differ in
-// case still reads: the catalog is third-party data.
+// mediaKindImage, mediaKindPDF, mediaKindVideo and mediaKindAudio are the
+// modalities.input spellings of the image and the three non-image kinds. They
+// are restated rather than reused from native_media.go's MediaKind so a catalog
+// value that happens to differ in case still reads: the catalog is third-party
+// data.
 const (
+	mediaKindImage = "image"
 	mediaKindPDF   = "pdf"
 	mediaKindVideo = "video"
 	mediaKindAudio = "audio"

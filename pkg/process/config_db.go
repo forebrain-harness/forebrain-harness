@@ -264,6 +264,7 @@ func installBuiltinModelTables() {
 				ContextWindow:       m.ContextWindow,
 				DefaultMaxTokens:    m.MaxOutput,
 				SupportsAttachments: m.Images,
+				SupportsImage:       m.Images,
 			})
 		}
 		llm.SetBuiltinModels(provider.ID, models)

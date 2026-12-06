@@ -161,14 +161,14 @@ describe('EffortChip', () => {
     wrapper.unmount()
   })
 
-  // A model that allows turning thinking off puts 「关闭思考」 first: the catalog
+  // A model that allows turning thinking off puts 「关闭」 first: the catalog
   // already lists none first, and the menu keeps the project's order.
-  it('leads with 关闭思考 for a model that may switch thinking off', async () => {
+  it('leads with 关闭 for a model that may switch thinking off', async () => {
     const wrapper = await openMenu({ effort: 'low', efforts: ['low', 'none'], defaultEffort: 'low' })
 
     const options = wrapper.findAll('.forebrain-chip-menu-opt')
     expect(options[0].attributes('data-testid')).toBe('effort-option-none')
-    expect(options[0].text()).toContain('关闭思考')
+    expect(options[0].text()).toContain('关闭')
     wrapper.unmount()
   })
 })

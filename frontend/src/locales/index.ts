@@ -2197,7 +2197,7 @@ const zh = {
   'chat.imageRefusedRecover': '对话里有图片，换支持图片的模型后继续。',
   'chat.imageRefusedSwitch': '换模型',
   'chat.effortChipTitle': '思考强度',
-  'chat.effortNone': '关闭思考',
+  'chat.effortNone': '关闭',
   'chat.effortMinimal': '极低',
   'chat.effortMax': '极致',
   'chat.effortDefault': '默认',

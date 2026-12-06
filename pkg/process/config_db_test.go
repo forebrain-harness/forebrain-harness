@@ -13,6 +13,7 @@ import (
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	openaiauth "github.com/forebrain-harness/forebrain-harness/pkg/llm/openai"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/opencode"
 	"github.com/forebrain-harness/forebrain-harness/pkg/mcp"
@@ -913,5 +914,19 @@ func TestConfigDBFingerprintMovesWithSubagentAllowed(t *testing.T) {
 	}
 	if after := fingerprint(); bytes.Equal(before, after) {
 		t.Fatal("flipping subagent_allowed left the fingerprint unchanged; the next turn would run on the old row")
+	}
+}
+
+// The installer is where the plan model tables join the catalog lookup: the
+// registry's Images is the only capability source there, so it must answer
+// both the attachment gate and the image modality (plan 443).
+func TestInstallBuiltinModelTablesAnswersImages(t *testing.T) {
+	installBuiltinModelTables()
+	hit, ok := llm.LookupCatalog("volcengine", "doubao-seed-2.1-pro")
+	if !ok {
+		t.Fatal("volcengine's plan table must carry doubao-seed-2.1-pro")
+	}
+	if !hit.SupportsAttachments || !hit.SupportsImage {
+		t.Fatalf("hit = %+v, want SupportsAttachments and SupportsImage both true", hit)
 	}
 }

@@ -384,7 +384,7 @@ describe('PlanApprovalDock', () => {
     expect(review).not.toHaveBeenCalled()
     expect(wrapper.get('[data-testid="exit-plan-effort-question"]').text()).toBe('zhipuai/glm-5.3 用哪档思考强度？')
     const options = wrapper.findAll('[data-testid="exit-plan-effort-option"]')
-    expect(options.map((row) => row.get('.elabel').text())).toEqual(['关闭思考', '低', '中', '高'])
+    expect(options.map((row) => row.get('.elabel').text())).toEqual(['关闭', '低', '中', '高'])
     // The label is the whole row: no wire id beside it and no setting mark.
     expect(wrapper.findAll('.ev')).toHaveLength(0)
     expect(wrapper.findAll('.etag')).toHaveLength(0)

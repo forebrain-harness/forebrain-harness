@@ -191,6 +191,26 @@ func TestLLMModelsAPICustomNeedsAProtocol(t *testing.T) {
 	require.True(t, row.Custom)
 }
 
+// A custom row stores the request path its reader typed: one of the three
+// protocols or a path of its own, which the Chat Completions client appends to
+// the base URL. A path with no leading slash is normalized to one.
+func TestLLMModelsAPICustomTypedPathIsStored(t *testing.T) {
+	_, do := modelsPageServer(t)
+	id := createModel(t, do,
+		`{"provider":"custom","model":"vendor/model-x","base_url":"https://llm.example.com/v1","api_path":"/v1/run","api_key":"sk-custom"}`)
+
+	rows, _ := llmModelRows(t, do)
+	row := llmModelByID(t, rows, id)
+	require.Equal(t, "/v1/run", row["api_path"])
+	require.Equal(t, false, row["url_verbatim"])
+
+	typed := createModel(t, do,
+		`{"provider":"custom","model":"vendor/model-y","base_url":"https://llm.example.com/v1","api_path":"v1/run","api_key":"sk-custom"}`)
+	rows, _ = llmModelRows(t, do)
+	row = llmModelByID(t, rows, typed)
+	require.Equal(t, "/v1/run", row["api_path"])
+}
+
 // A sign-in-backed provider is added by signing in, never typed in.
 func TestLLMModelsAPIRefusesASignInProvider(t *testing.T) {
 	_, do := modelsPageServer(t)
@@ -438,7 +458,7 @@ func TestLLMModelsAPICatalogCaps(t *testing.T) {
 	llm.SetBuiltinModels("gateway-test-provider", []llm.Model{{
 		ID: "m1", Provider: "gateway-test-provider", APIModel: "m1",
 		ContextWindow: 128000, DefaultMaxTokens: 4096,
-		SupportsAttachments: true, CanReason: true,
+		SupportsAttachments: true, SupportsImage: true, CanReason: true,
 		ReasoningOptions: []llm.ReasoningOption{{Type: "effort", Values: []string{"low", "high"}}},
 		ReasoningKnown:   true,
 	}})
@@ -466,6 +486,43 @@ func TestLLMModelsAPICatalogCaps(t *testing.T) {
 	require.JSONEq(t, `{"efforts_known":false}`, rec.Body.String())
 
 	require.Equal(t, http.StatusBadRequest, do(http.MethodGet, "/api/llm-models/catalog-caps").Code)
+
+	// Attachment alone is not the image answer: a built-in entry the registry
+	// marks as taking images but whose input modalities name none shows no
+	// images in the form.
+	t.Run("attachment alone is not the image answer", func(t *testing.T) {
+		llm.SetBuiltinModels("gateway-attach-only", []llm.Model{{
+			ID: "m2", Provider: "gateway-attach-only", APIModel: "m2",
+			ContextWindow: 8000, DefaultMaxTokens: 1000,
+			SupportsAttachments: true,
+		}})
+		t.Cleanup(func() { llm.SetBuiltinModels("gateway-attach-only", nil) })
+		rec := do(http.MethodGet, "/api/llm-models/catalog-caps?provider=gateway-attach-only&model=m2")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var body llmModelCapsBody
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		require.NotNil(t, body.Images)
+		require.False(t, *body.Images, rec.Body.String())
+	})
+
+	// A shipped catalog entry with attachment:true and no image in its input
+	// modalities answers the same way. The catalog-caps endpoint carries no
+	// PDF field of its own; the modality answer itself is pinned in
+	// pkg/llm's TestCatalogImageModalityIsItsOwnField.
+	t.Run("a catalog entry answers images from the input modalities", func(t *testing.T) {
+		useGatewayCatalog(t, `{
+			"mistralish/mistral-large": {"id":"mistralish/mistral-large","attachment":true,
+				"modalities":{"input":["text","pdf"]},
+				"limit":{"context":131072,"output":4096}}
+		}`)
+		rec := do(http.MethodGet, "/api/llm-models/catalog-caps?provider=mistralish&model=mistral-large")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var body llmModelCapsBody
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		require.NotNil(t, body.Images)
+		require.False(t, *body.Images, rec.Body.String())
+		require.Equal(t, "mistralish/mistral-large", body.CatalogID)
+	})
 }
 
 // A capability answer is only the levels the client that sends this row's

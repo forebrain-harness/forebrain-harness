@@ -33,7 +33,7 @@ describe('effortLevelLabel', () => {
   it('speaks the reader’s language', () => {
     setLocale('zh')
     expect(['none', 'minimal', 'low', 'xhigh', 'max', ''].map(effortLevelLabel)).toEqual([
-      '关闭思考',
+      '关闭',
       '极低',
       '低',
       '最高',

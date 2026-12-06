@@ -92,6 +92,43 @@ func TestLookupPreservesInputLimit(t *testing.T) {
 	}
 }
 
+// The image modality is its own answer: attachment:true with no "image" in
+// modalities.input keeps the attachment gate but shows no images anywhere the
+// input modalities are read (plan 443).
+func TestCatalogImageModalityIsItsOwnField(t *testing.T) {
+	data := []byte(`{
+		"vendor/attach-only": {"id":"vendor/attach-only","attachment":true,
+			"modalities":{"input":["text","pdf"]},"limit":{"context":1000}},
+		"vendor/image-model": {"id":"vendor/image-model","attachment":true,
+			"modalities":{"input":["text","image"]},"limit":{"context":1000}}
+	}`)
+	c, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldGlobal := globalCat
+	globalCat = c
+	t.Cleanup(func() { globalCat = oldGlobal })
+
+	attach, ok := Lookup("vendor", "attach-only")
+	if !ok {
+		t.Fatal("attach-only must be found")
+	}
+	if !attach.SupportsAttachments || !attach.SupportsPDF {
+		t.Fatalf("attach-only = %+v, want SupportsAttachments and SupportsPDF true", attach)
+	}
+	if attach.SupportsImage {
+		t.Fatalf("attach-only = %+v, want SupportsImage false", attach)
+	}
+	image, ok := Lookup("vendor", "image-model")
+	if !ok {
+		t.Fatal("image-model must be found")
+	}
+	if !image.SupportsAttachments || !image.SupportsImage {
+		t.Fatalf("image-model = %+v, want SupportsAttachments and SupportsImage true", image)
+	}
+}
+
 // The helpers below were production functions that only the tests in this
 // package ever called. They live here so the production files carry no
 // unused code while the tests keep exercising the live code underneath.
