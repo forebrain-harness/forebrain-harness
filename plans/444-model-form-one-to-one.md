@@ -21,7 +21,7 @@
 - **Depends on**: 443（原型稿合同、`supports_image`、「关闭」文案）
 - **Category**: feature
 - **Planned at**: 443 落地后的 dev，2026-12-05
-- **Status**: TODO
+- **Status**: DONE（2026-12-06 execute＋评审 APPROVE，1 轮修订；提交 `76cd48db`＋`9b8ac3bf` 在 `.worktrees/444-model-form-one-to-one`，基点 `05910428`，经 owner 授权 ff-only 落 dev `9b8ac3bf`，未 push；详见文末 Implementation Status）
 
 ## Why this matters
 
@@ -415,3 +415,49 @@ git status --short                                                   # 没有 pl
 - 网关更新是整体替换，所以「不发」就是「清空存量覆盖值」；终端的保存路径是「nil 保留」，445 另行处理。
 - 网关把目录的 0 当作无数据，页面滑块没有 0 档；原型稿对显式 0 按 `0K` 回显，是已知差异。
 - 存量行若地址是已登记线路而协议与线路不一致，打开时以线路为准改写草稿（不标脏），保存后才落库。
+
+## Implementation Status
+
+**Verdict**: APPROVE（执行评审，1 轮修订后通过；2026-12-06）
+**Executor**: `zhipuai/glm-5.3-flash`（model id `llm-legacy-2b142de00d7808ed`，reasoning max），独立执行子代理
+**Worktree**: `.worktrees/444-model-form-one-to-one`，分支 `444-model-form-one-to-one`，基点 `05910428`（dev，含 443 的合并与计划记录）。2026-12-06 经 owner 授权在主树 ff-only 落 dev `9b8ac3bf`，未 push；worktree 与同名分支保留。
+**Commits**: `76cd48db` feat(models): align the model form with the 444 prototype（12 文件 +762/−186）；`9b8ac3bf` fix(models): clear the protocol error on 自定义协议; stale docs（5 文件 +35/−20）。合计 12 文件 +792/−201。
+
+### 任务完成情况
+
+| Step | 状态 | 结果 |
+|---|---|---|
+| Drift check | 完成 | HEAD `05910428`；六个 in-scope 路径无未提交改动；`supports_image` 与 `chat.effortNone': '关闭'` 命中；Current state 承重摘录逐一核对 |
+| 1 `EFFORT_CHOICES` 与本地化 | 完成 | `EFFORT_CHOICES = [...EFFORT_LEVELS]`；`capsReasoning`「支持思考模式」/`Supports thinking`；`capsReasoningOff` 两语言删除；`pageProtocolRequired` 改写；新增 `pageProtocolPath` |
+| 2 `ModelFormDrawer.vue` 逻辑 | 完成 | `effortOptions`/`capsWrite` 按计划片段；`registeredLine`/`protocolLocked` 计算属性与 `[provider, baseUrl]` watcher；三处旧赋值删除；存量行在 `settleRestore()` 后按线路改正（不标脏）；新行预填 `protocols[0]`；`protocolPath` 校验三处；`loadCaps` 的 `reasoningOff` 清理删除 |
+| 3 `ModelCapsFields.vue` | 完成 | 两个 `role="switch"` 行，`reasoningOff` 行删除（两面）；`reasoningOn` 约束档位框、默认档位、查询中；`effectiveOutput`/`officialFor`/`stopsFor` 按 R6 |
+| 4 `ProtocolPicker.vue` | 完成 | `allowVerbatim` 组合框分支（计划标记原样）置于最前；页面 `<select>` 去占位行；抽屉触发钮 `:disabled`；`choices`/`openList`/`onArrow`/`choose`/`onType`/`close` |
+| 5 `modelFormPage.css` | 完成 | 开关样式按计划块追加（带 `.mfp` 前缀，见偏差 1）；组合框页面覆盖样式镜像接口地址组合框 |
+| 6 单元测试 | 完成 | 计划列出的改写与新增用例全部落地；评审修订轮补「选「自定义协议」清协议错误」与「查询中随思考模式隐藏」两处断言 |
+| 7 布局门禁 | 完成 | `capsFields === 7`、`switchRows` 深比较、`reasoningOffRow === false`、`checkboxRows >= 1`、锁定流程按新规则改写（见偏差 4） |
+| 8 验证 | 完成 | 见下 |
+| 9 收尾 | 评审方完成 | 本节与 README 行由评审方更新 |
+
+### 评审方亲自复跑的结果（2026-12-06，最终提交 `9b8ac3bf`，全部在 worktree 内）
+
+- 范围：`git diff --stat 05910428..HEAD` 恰 12 文件，全部在 Files to change 第 1–7 条；`git status --porcelain` 为空；`plans/` 下无截图残留。
+- frontend：`pnpm typecheck` 通过；`pnpm test` 204 文件 / 1748 测试，退出码 0。
+- webview：`npm run build` 通过；`pnpm --filter @forebrain/vscode-webview typecheck` 通过；`pnpm --filter @forebrain/vscode-webview test` 12 文件 / 169 测试通过。
+- 布局门禁：`GATE_CHANNEL=chrome GATE_NO_SHOTS=1` 204 checks passed（退出码 0）；headed 带 `GATE_SHOT_DIR` 204 checks passed，50 张截图。目检 380 浅色/深色空表单与 380 浅色填充表单：接口协议直接显示第一项无占位行、两个开关（支持思考模式默认开）、「允许关闭思考」行消失、「关闭」排档位框第一项、MiniMax 国内线路 `https://api.minimax.cn/v1` 下协议置灰为 OpenAI Chat Completions、滑块 16K–128K / 4K–128K 停在 33K；与原型稿 380 面板逐行一致。
+- Web e2e：`FOREBRAIN_E2E_SPEC=e2e/settings-models.spec.ts scripts/acceptance/web_e2e.sh` 7 passed，`web e2e: PASS`；跑完端口 8761–8763 无残留监听。
+- 首轮（`76cd48db`）同样五组门禁评审方各跑过一遍，结果相同；首轮另做过一次对照：把九个 frontend 文件临时换回基点版本后 `pnpm test` 退出码 0，换回后与 HEAD 字节一致。
+
+### 偏差与判断
+
+1. Step 5 的开关 CSS 带 `.mfp` 前缀（文件里其余规则都这样前缀）；不带前缀时 `.mf-switch:focus-visible`（0-2-0）会输给既有的 `.mfp .mf-page input:focus-visible`（0-3-0）而丢掉 `outline-offset: 2px`。声明与计划块一致。接受。
+2. 抽屉的 `ProtocolPicker` 用法补 `:disabled="protocolLocked"`（Step 2 未列）。Step 4.2 给抽屉触发钮加 `:disabled`、Step 6 的抽屉新用例「已登记线路后 `models-protocol-trigger` 带 `disabled`」与 R4「抽屉行为规则与页面一致」都要求它。接受。
+3. 组合框选项不带 `data-protocol`（计划标记如此），e2e 两处改用 `page.getByRole('option', { name })`，属计划的「按实跑结果修断言」。接受。
+4. 门禁 `:677-690` 的锁定流程改写：计划写「锁定断言按新规则仍成立」，实跑不成立——旧流程手输 `https://api.minimax.cn/v1` 等「解锁」，而该地址是 MiniMax 的已登记 OpenAI 线路，按 R4 会重新锁定。改为：手输未登记地址 `https://api.minimax.example/v1` 解锁且值保持 `/v1/messages`，再输回 `https://api.minimax.cn/v1` 重新锁定为 `/chat/completions`。接受。
+5. webview 目录里裸跑 `pnpm` 报 `ERR_PNPM_CATALOG_ENTRY_NOT_FOUND_FOR_SPEC`（`catalog:` 条目在 `frontend/pnpm-workspace.yaml`），typecheck/test 改为在 `frontend/` 下 `pnpm --filter @forebrain/vscode-webview …`；`npm run build` 照计划在 webview 目录跑。接受。
+6. 评审修订（第 1 轮）：①页面选「自定义协议」只发 `update:verbatim`，原先的处理器不清 `pageErrors.protocol`，「请选择或输入接口协议。」会一直挂到下次校验——444 之前 `<select>` 的选择走 `update:modelValue` 会清，原型稿也每次选择都清。改为 `@update:verbatim="draft.verbatim = $event; pageErrors.protocol = ''"`，webview 用例先红（`expected [ '请选择或输入接口协议。' ] to not include …`）后绿。②webview 用例「关掉思考模式隐藏档位框、默认档位、查询中」原未断言查询中：改为 `llmModelCatalogCaps` 永不返回，断言「查询中」在关闭前存在、关闭后不存在。③四处仍在描述旧规则的注释改写（`ProtocolPicker` 的 `page` prop、`ModelCapsFields` 的 `options`/`subagentAllowed` prop 与 `pickableLevels`），执行者另在 in-scope 文件里找出四处同类残留一并改（门禁夹具注释、流程注释、检查名，webview 测试夹具注释）。
+7. `third_party` 下载经本地代理 `127.0.0.1:7897`（执行者称按 owner 指示；首次直连中途被断）。只影响取数，未进提交。
+
+### 未做与遗留
+
+- `pnpm test` 在新 worktree 里偶发退出码 1：`SubagentConversation.test.ts` 的 `vue-stream-markdown` 懒加载在环境拆除后才返回（`EnvironmentTeardownError`），1748 个测试本身全过。评审方在 `76cd48db` 上三次运行两次退出 1、一次退出 0；同一环境把 frontend 文件换回基点版本后退出 0。属既有竞态，与本计划改动无关，444 未碰聊天组件；未处理，单列给 owner。
+- worktree 与同名分支保留（合并由 owner 授权评审方 ff-only 执行）。
