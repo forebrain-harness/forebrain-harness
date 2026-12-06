@@ -21,7 +21,7 @@
 - **Depends on**: 443（原型稿合同、`supports_image`、「关闭」文案）
 - **Category**: feature
 - **Planned at**: 443 落地后的 dev，2026-12-05
-- **Status**: DONE（2026-12-06 execute＋评审 APPROVE，1 轮修订；提交 `76cd48db`＋`9b8ac3bf` 在 `.worktrees/444-model-form-one-to-one`，基点 `05910428`，经 owner 授权 ff-only 落 dev `9b8ac3bf`，未 push；详见文末 Implementation Status）
+- **Status**: DONE（2026-12-06 execute＋评审 APPROVE，1 轮修订；提交 `76cd48db`＋`9b8ac3bf` 落 dev `9b8ac3bf`；合并后复审发现「命中但无档位」判据未达，补修 `87b45049`＋`52d34569`（第 2、3 轮）经 owner 授权 ff-only 落 dev `52d34569`，未 push；详见文末 Implementation Status）
 
 ## Why this matters
 
@@ -421,7 +421,7 @@ git status --short                                                   # 没有 pl
 **Verdict**: APPROVE（执行评审，1 轮修订后通过；2026-12-06）
 **Executor**: `zhipuai/glm-5.3-flash`（model id `llm-legacy-2b142de00d7808ed`，reasoning max），独立执行子代理
 **Worktree**: `.worktrees/444-model-form-one-to-one`，分支 `444-model-form-one-to-one`，基点 `05910428`（dev，含 443 的合并与计划记录）。2026-12-06 经 owner 授权在主树 ff-only 落 dev `9b8ac3bf`，未 push；worktree 与同名分支保留。
-**Commits**: `76cd48db` feat(models): align the model form with the 444 prototype（12 文件 +762/−186）；`9b8ac3bf` fix(models): clear the protocol error on 自定义协议; stale docs（5 文件 +35/−20）。合计 12 文件 +792/−201。
+**Commits**: `76cd48db` feat(models): align the model form with the 444 prototype（12 文件 +762/−186）；`9b8ac3bf` fix(models): clear the protocol error on 自定义协议; stale docs（5 文件 +35/−20）；合并后补修 `87b45049` fix(models): a catalog hit without levels shows no boxes 与 `52d34569` fix(models): a catalog hit keeps the catalog's levels in the dropdown（合计 4 文件 +179/−17，见文末「评审后补修」）。
 
 ### 任务完成情况
 
@@ -461,3 +461,11 @@ git status --short                                                   # 没有 pl
 
 - `pnpm test` 在新 worktree 里偶发退出码 1：`SubagentConversation.test.ts` 的 `vue-stream-markdown` 懒加载在环境拆除后才返回（`EnvironmentTeardownError`），1748 个测试本身全过。评审方在 `76cd48db` 上三次运行两次退出 1、一次退出 0；同一环境把 frontend 文件换回基点版本后退出 0。属既有竞态，与本计划改动无关，444 未碰聊天组件；未处理，单列给 owner。
 - worktree 与同名分支保留（合并由 owner 授权评审方 ff-only 执行）。
+
+### 评审后补修（2026-12-06，合并后复审发现 Done 判据未达）
+
+- **缺口**：R2 与 Done 判据要求「命中但无档位则整组字段不显示」「目录命中不发 `efforts`/`reasoning_off`」，但计划 Step 2 的两段代码都以 `effortsKnown` 判定，而网关把它定义为「有来源列出了本构建能发送的档位」（`efforts_known = len(efforts) > 0`，`pkg/gateway/models_api.go:1081`）。目录命中但未声明档位的模型（如 `openai/gpt-4o`，`/catalog-caps` 回 `efforts_known:false` 且 `catalog_id` 非空）因此被当成未命中：两面仍显示手选框，保存会把勾选写成 `efforts`。评审方用一次性探针测试复现（抽屉 7 个勾选框），原型稿对任何命中都是整组不显示（`effortsListed = Boolean(state.catalogModel) || …`）。这是计划自身代码片段对不上自身判据，首轮评审未察。
+- **修法**（执行者同一 worktree，分支 rebase 到 dev `776f4ace`）：`ModelFormDrawer.vue` 新增 `catalogHit = computed(() => catalogId.value !== '')`（命中＝`/catalog-caps` 答案带 `catalog_id`，答案到达前取打开行的存量 `catalog_id`）；`effortOptions` 对命中只取 `sourceEfforts`（目录列了就是目录的，没列就是空），对未命中才取勾选；`capsWrite` 的档位分支加 `!catalogHit`；`ModelCapsFields.vue` 新增 `catalogHit` prop，手选框与「查询中」两分支对命中不渲染。保存体对命中不带 `efforts`/`reasoningOff`/`defaultEffort`（存量默认档位由既有 watcher 在选项为空时清掉）。
+- **修订轮**：第 2 轮 `87b45049` 把 `effortOptions` 写成 `if (catalogHit) return []`，对所有命中（含有档位的）清空默认档位下拉——评审方复查发现这是自己 brief 里「For such a model … `effortOptions` is empty」一句指代不清所致，用探针复现（`zhipuai/glm-5` 命中带档位 → 选项 `[]`、下拉消失），遂发第 3 轮更正自己的指令（超出交接规定的两轮上限，原因记在这里）。第 3 轮 `52d34569` 改为 `catalogHit || effortsKnown || sourceEfforts.length ? sourceEfforts : draft.efforts`，并给既有「命中模型」夹具补上真实的 `catalog_id`。
+- **新增用例**：抽屉三条（命中无档位不显示任何档位字段；其存量行保存体不带 `efforts`/`reasoningOff`/`defaultEffort`；命中带档位保留下拉与存量默认档位、保存体 `defaultEffort` 照发且无 `efforts`/`reasoningOff`），页面两条（命中无档位无字段；命中带档位下拉三项）。先红后绿。
+- **评审方在 `52d34569` 亲跑**：frontend typecheck 0、`pnpm test` 204 文件/1751 测试退出码 0；webview build 0、typecheck 0、12 文件/171 测试；布局门禁两遍各 204 checks（50 张截图，填充表单默认档位下拉仍在）；Web e2e 7 passed；`git status --short` 干净。2026-12-06 经 owner 授权 ff-only 落 dev `52d34569`，未 push。
