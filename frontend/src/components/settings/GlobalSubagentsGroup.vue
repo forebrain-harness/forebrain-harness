@@ -12,7 +12,8 @@
   <!-- The built-in subagent types' install-wide rows (P4): one card, the
        four public types' per-type rows and the two system types' model rows
        (the /goal evaluator and the exit-plan reviewer, whose groups fold in here
-       bare). Same semantics as the panel's Built-in subagents page, on the
+       bare), plus the idle composer's next-step suggestion row (plan 453).
+       Same semantics as the panel's Built-in subagents page, on the
        settings surface this install uses. -->
   <section v-if="props.form" class="gs" data-group="builtin-subagents">
     <header class="gs__head">
@@ -54,6 +55,7 @@
       </div>
       <GoalEvaluatorModelGroup v-if="props.form" bare :form="props.form" />
       <PlanReviewerModelGroup v-if="props.form" bare :form="props.form" />
+      <PromptSuggestionModelGroup v-if="props.form" bare :form="props.form" />
     </div>
   </section>
   <section class="gs" data-group="shared-subagents">
@@ -155,6 +157,7 @@ import RowActions from '@/components/common/RowActions.vue'
 import GoalEvaluatorModelSelect from '@/components/settings/GoalEvaluatorModelSelect.vue'
 import GoalEvaluatorModelGroup from '@/components/settings/GoalEvaluatorModelGroup.vue'
 import PlanReviewerModelGroup from '@/components/settings/PlanReviewerModelGroup.vue'
+import PromptSuggestionModelGroup from '@/components/settings/PromptSuggestionModelGroup.vue'
 import type { useSettingsForm } from '@/components/settings/form/useSettingsForm'
 import SubagentConfigDrawer from '@/components/subagents/SubagentConfigDrawer.vue'
 import { useModelChoices } from '@/composables/useModelChoices'
@@ -169,7 +172,7 @@ import { effortLevelLabel, preselectedEffort } from '@/lib/effortLabel'
 import { useI18n } from '@/locales'
 
 const props = defineProps<{
-  /** The settings form the two system rows read and write: their paths live
+  /** The settings form the system rows read and write: their paths live
    *  in the same PATCH the tab's own groups use. Absent renders the registry
    *  alone (the component tests do exactly that). */
   form?: ReturnType<typeof useSettingsForm>

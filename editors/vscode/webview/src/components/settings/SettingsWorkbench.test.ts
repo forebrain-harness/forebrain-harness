@@ -9,9 +9,10 @@ import { InlineTeleport } from '@/test-utils/portal'
 import SettingsWorkbench from './SettingsWorkbench.vue'
 
 /**
- * The settings tab (plan 422): a rail with exactly two entries — the models
- * page and the extension's own settings — and the sidebar's pages on the right.
- * The count beside 「扩展设置」 is the host's, never a number written here.
+ * The settings tab (plan 422): a rail of categories — the models page, the
+ * extension's own settings and the next-step suggestion (plan 453) — and the
+ * sidebar's pages on the right. The count beside 「扩展设置」 is the host's,
+ * never a number written here.
  */
 
 beforeAll(() => setLocale('zh'))
@@ -33,20 +34,42 @@ function mountTab(overrides: Record<string, unknown> = {}): VueWrapper {
 }
 
 describe('SettingsWorkbench', () => {
-  it('draws two rail entries, both flush, and counts only the extension’s settings', async () => {
+  it('draws three rail entries, both flush, and counts only the extension’s settings', async () => {
     vi.spyOn(forebrainApi, 'llmModelsPage').mockResolvedValue({ rows: [], total: 0, page: 1, pageSize: 200, defaultModelId: '' })
 
     const wrapper = mountTab()
     await flushPromises()
 
     const items = wrapper.findAll('.rail-item')
-    expect(items).toHaveLength(2)
+    expect(items).toHaveLength(3)
     expect(items[0].text()).toBe('模型管理')
     expect(items[0].attributes('aria-current')).toBe('true')
     // 订阅账号 is not a branch of this tree, and the models entry carries no
     // count: only the extension's own settings do (owner 2026-12-01).
     expect(items[1].text()).toContain('扩展设置')
+    // The next-step suggestion's entry is appended last, so the two that were
+    // there keep their place (plan 453).
+    expect(items[2].text()).toBe('下一步推荐')
     expect(wrapper.get('[data-testid="settings-native-count"]').text()).toBe('（10）')
+  })
+
+  it('opens the next-step suggestion page from the rail', async () => {
+    vi.spyOn(forebrainApi, 'llmModelsPage').mockResolvedValue({ rows: [], total: 0, page: 1, pageSize: 200, defaultModelId: '' })
+    vi.spyOn(forebrainApi, 'settings').mockResolvedValue({
+      values: { 'agents.prompt_suggestion.model': '', 'agents.prompt_suggestion.reasoning_effort': '' },
+      secrets: {},
+      meta: { approvalPresetsVisible: true, claudeCodeAvailable: false, builtinHandoffPrompt: 'builtin prompt' },
+    })
+    vi.spyOn(forebrainApi, 'llmModelChoices').mockResolvedValue([])
+
+    const wrapper = mountTab()
+    await flushPromises()
+    await wrapper.get('[data-testid="settings-rail-suggestions"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="suggestion-settings-page"]').exists()).toBe(true)
+    const items = wrapper.findAll('.rail-item')
+    expect(items[2].attributes('aria-current')).toBe('true')
   })
 
   it('sends 「扩展设置」 to the editor’s own settings page', async () => {

@@ -69,6 +69,20 @@ var zeroIsTheDefault = map[string]string{
 	"agents.plan_reviewer.tools":            "the reviewer's tool set is read-only and fixed",
 	"agents.plan_reviewer.continuable":      "the model never dispatches it; a review is continued only from the approval",
 	"agents.plan_reviewer.enabled":          "the reviewer is not a dispatchable type",
+	// The idle composer's next-step suggestion row is that shape once more
+	// (plan 453): it starts unconfigured, and its empty value is the setting —
+	// no row is "follow the conversation's own model", and no effort is
+	// "follow that model's own level". Registering a model here would invent
+	// one the install never chose. The rest are a custom subagent's fields,
+	// which this row never carries: the suggestion has no description, prompt,
+	// tool set or lifecycle of its own.
+	"agents.prompt_suggestion.model":            "empty follows the conversation's own model",
+	"agents.prompt_suggestion.reasoning_effort": "empty follows that model's own thinking level",
+	"agents.prompt_suggestion.description":      "the suggestion is not a dispatchable type",
+	"agents.prompt_suggestion.system_prompt":    "the built-in prompt is the suggestion's",
+	"agents.prompt_suggestion.tools":            "the suggestion's tool set is read-only and fixed",
+	"agents.prompt_suggestion.continuable":      "the model never dispatches it; a suggestion is one prediction",
+	"agents.prompt_suggestion.enabled":          "the suggestion is not a dispatchable type",
 }
 
 // TestStoredConfigDefaultsCoverEveryField is the registry's guard (plan 207

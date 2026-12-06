@@ -1159,3 +1159,84 @@ func TestAgentDefinitionOrderRoundTrips(t *testing.T) {
 		t.Fatalf("a definition without the new fields serialises as\n%s\nwant\n%s", got, want)
 	}
 }
+
+// TestValidatePromptSuggestionModel is the idle composer's next-step
+// suggestion row under the rule every other global model-and-level row gets
+// (plan 453): a thinking level needs a model, a row id has to resolve, and an
+// empty row follows the conversation.
+func TestValidatePromptSuggestionModel(t *testing.T) {
+	resolves := func(ref string) bool { return ref == "llm-suggestion" }
+	cases := []struct {
+		name  string
+		entry SubagentConfig
+		check func(t *testing.T, err error)
+	}{
+		{
+			name:  "an empty row is accepted",
+			entry: SubagentConfig{},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatalf("the unconfigured row was refused: %v", err)
+				}
+			},
+		},
+		{
+			name:  "a configured row id is accepted",
+			entry: SubagentConfig{Model: "llm-suggestion", ReasoningEffort: "low"},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatalf("a resolvable row id was refused: %v", err)
+				}
+			},
+		},
+		{
+			name:  "a row id no row carries is refused",
+			entry: SubagentConfig{Model: "llm-gone"},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), `model "llm-gone" must be provider/model`) {
+					t.Fatalf("err = %v, want the shape sentence for a value that resolves to nothing", err)
+				}
+				if !strings.Contains(err.Error(), "agents.prompt_suggestion") {
+					t.Fatalf("err = %v, want the path the settings page writes", err)
+				}
+			},
+		},
+		{
+			name:  "effort without a model is refused",
+			entry: SubagentConfig{ReasoningEffort: "high"},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), "thinking level requires a model") {
+					t.Fatalf("err = %v, want the effort rule", err)
+				}
+				if !strings.Contains(err.Error(), "agents.prompt_suggestion") {
+					t.Fatalf("err = %v, want the path the settings page writes", err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t, ValidatePromptSuggestionModel(tc.entry, resolves))
+		})
+	}
+
+	// The loader runs it with no definitions present: the fresh install's
+	// shape, where validatePrimaryAgents has already returned.
+	root := Root{
+		LLMModels: []LLMModelConfig{{ID: "llm-suggestion", Provider: "deepseek", Model: "deepseek-v4-pro"}},
+		Agents: AgentsSection{
+			PromptSuggestion: SubagentConfig{Model: "llm-suggestion", ReasoningEffort: "high"},
+		},
+	}
+	if err := FinishLoad(&root); err != nil {
+		t.Fatalf("a configured suggestion row was refused on an install with no definitions: %v", err)
+	}
+	root.Agents.PromptSuggestion = SubagentConfig{ReasoningEffort: "high"}
+	if err := FinishLoad(&root); err == nil || !strings.Contains(err.Error(), "agents.prompt_suggestion: thinking level requires a model") {
+		t.Fatalf("err = %v, want the loader to refuse an effort with no model", err)
+	}
+}

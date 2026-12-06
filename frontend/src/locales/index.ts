@@ -736,6 +736,16 @@ const zh = {
   'subagents.planReviewer.discard': '放弃更改',
   'subagents.planReviewer.save': '保存',
   'subagents.planReviewer.saved': '已保存，下一轮对话生效',
+  // 下一步推荐（plan 453）：编辑器里以 bare 方式挂在「内置子代理」那一节，
+  // 所以行标签自带主语 —— 这一页已经有两行都叫「使用的模型」。
+  'subagents.promptSuggestion.title': '下一步推荐',
+  'subagents.promptSuggestion.modelLabel': '下一步推荐 · 使用的模型',
+  'subagents.promptSuggestion.effortLabel': '下一步推荐 · 思考强度',
+  'subagents.promptSuggestion.effortReset': '恢复为模型默认',
+  'subagents.promptSuggestion.hintScope': '仅影响下一步推荐',
+  'subagents.promptSuggestion.discard': '放弃更改',
+  'subagents.promptSuggestion.save': '保存',
+  'subagents.promptSuggestion.saved': '已保存，下一轮对话生效',
   // 设置 · 子代理 · 「全局共享子代理」（plan 314）：一份定义所有主代理共用，
   // 每个主代理在自己的子代理页单独启用；同一组里还有四个内置类型的全局默认行。
   'subagents.shared.title': '全局共享子代理',
@@ -2494,6 +2504,8 @@ const zh = {
   'models.pinSubagent': '子代理 {name}',
   'models.pinPlanReview': '计划评审',
   'models.pinGoalEvaluator': '目标评估',
+  'models.pinPromptSuggestion': '下一步推荐',
+  'models.promptSuggestionTitle': '下一步推荐',
   // The row itself says it is pinned (plan 348), and the title separates the
   // owners in the reader's own language.
   'models.pinnedBadge': '被引用',
@@ -3433,6 +3445,16 @@ const en: Record<keyof typeof zh, string> = {
   'subagents.planReviewer.discard': 'Discard changes',
   'subagents.planReviewer.save': 'Save',
   'subagents.planReviewer.saved': 'Saved, applies to the next turn',
+  // The next-step suggestion (plan 453): drawn bare under the built-in
+  // subagents section, so its row labels carry the subject themselves.
+  'subagents.promptSuggestion.title': 'Next-step suggestion',
+  'subagents.promptSuggestion.modelLabel': 'Next-step suggestion · model',
+  'subagents.promptSuggestion.effortLabel': 'Next-step suggestion · thinking level',
+  'subagents.promptSuggestion.effortReset': 'Restore the model default',
+  'subagents.promptSuggestion.hintScope': 'Affects only the next-step suggestion',
+  'subagents.promptSuggestion.discard': 'Discard changes',
+  'subagents.promptSuggestion.save': 'Save',
+  'subagents.promptSuggestion.saved': 'Saved, applies to the next turn',
   'subagents.shared.title': 'Shared subagents',
   'subagents.builtin.title': 'Built-in subagents',
   'subagents.shared.empty': 'No shared subagents yet. Once one exists, every primary agent can enable it on its own subagents page.',
@@ -5172,6 +5194,8 @@ const en: Record<keyof typeof zh, string> = {
   'models.pinSubagent': 'subagent {name}',
   'models.pinPlanReview': 'plan review',
   'models.pinGoalEvaluator': 'goal evaluator',
+  'models.pinPromptSuggestion': 'next-step suggestion',
+  'models.promptSuggestionTitle': 'Next-step suggestion',
   'models.pinnedBadge': 'Referenced',
   'models.pinJoin': ', ',
   'models.drawerAdd': 'Add model',

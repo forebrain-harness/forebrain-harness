@@ -338,6 +338,16 @@ var configSectionSchemas = []configSectionSchema{
 				Path: "subagent_models", Label: "Built-in subagents", Kind: configFieldBuiltinSubagents, Group: "Defaults",
 				Hint: "The 6 built-in subagent types, always on. Each carries an install-wide model and thinking level; an agent may override them.",
 			},
+			// The idle composer's next-step suggestion runs on a model and a
+			// thinking level of its own (plan 453). An empty model follows the
+			// conversation, which is what the suggestion has always done.
+			{
+				Path: "prompt_suggestion.model", Label: "Suggestion model", Kind: configFieldModel, Group: "Next-step suggestion",
+				ModelFlavor: configModelFlavorGlobal, ModelEmpty: "Follow conversation",
+				ModelEmptyDesc: "No pin; the suggestion runs on the conversation's own model.",
+				Hint:           "The model that predicts the next message shown as ghost text in the idle composer.",
+			},
+			{Path: "prompt_suggestion.reasoning_effort", Label: "Suggestion thinking level", Kind: configFieldEffort, Group: "Next-step suggestion", Requires: "model"},
 			{
 				Path: "defaults.network_retry_max", Label: "Network retries", Kind: configFieldNumber, DefaultValue: "10", Group: "Defaults",
 				Min: 0, Max: 15, Clamp: true, Unit: "attempts", Hint: "Zero disables network retries.",

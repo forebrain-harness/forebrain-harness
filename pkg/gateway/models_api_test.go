@@ -1434,3 +1434,70 @@ func TestLLMModelsAPIRowCarriesTheSourceAccount(t *testing.T) {
 	require.Equal(t, "OPENCODE_API_KEY", envAcct["name"])
 	require.Nil(t, rows[0]["source_can_logout"])
 }
+
+// TestLLMModelsAPIDeleteRefusesAPinnedPromptSuggestionRow is the next-step
+// suggestion's half of the delete guard (plan 453): the row it names cannot
+// be deleted behind it, and the refusal names the setting in Chinese while
+// the payload keeps the machine kind.
+func TestLLMModelsAPIDeleteRefusesAPinnedPromptSuggestionRow(t *testing.T) {
+	s, do := modelsPageServer(t)
+	pinned := createModel(t, do, `{"provider":"deepseek","model":"deepseek-v4","base_url":"https://api.deepseek.com","api_key":"sk-first"}`)
+	require.NoError(t, s.Env.UpdateRootSection(context.Background(), "agents", func(cfg *appcfg.Root) error {
+		cfg.Agents.PromptSuggestion = appcfg.SubagentConfig{Model: pinned}
+		return nil
+	}))
+
+	rec := do(http.MethodDelete, "/api/llm-models/"+pinned)
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	var conflict struct {
+		Error      string                        `json:"error"`
+		DefaultFor []string                      `json:"default_for"`
+		PinnedBy   []struct{ Kind, Name string } `json:"pinned_by"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &conflict))
+	require.Len(t, conflict.PinnedBy, 1)
+	require.Equal(t, "prompt_suggestion", conflict.PinnedBy[0].Kind)
+	require.Equal(t, "", conflict.PinnedBy[0].Name)
+	require.Empty(t, conflict.DefaultFor)
+	require.Contains(t, conflict.Error, "下一步推荐")
+
+	rows, _ := llmModelRows(t, do)
+	llmModelByID(t, rows, pinned)
+}
+
+// TestLLMModelsAPIListNamesThePromptSuggestionPin is the same pin as the list
+// reports it: the kind is the machine word the page localizes, and the
+// install-wide kind omits the name.
+func TestLLMModelsAPIListNamesThePromptSuggestionPin(t *testing.T) {
+	s, do := modelsPageServer(t)
+	pinned := createModel(t, do, `{"provider":"deepseek","model":"deepseek-v4","base_url":"https://api.deepseek.com","api_key":"sk-first"}`)
+	unpinned := createModel(t, do, `{"provider":"deepseek","model":"deepseek-v4-flash","base_url":"https://api.deepseek.com","api_key":"sk-first"}`)
+	require.NoError(t, s.Env.UpdateRootSection(context.Background(), "agents", func(cfg *appcfg.Root) error {
+		cfg.Agents.PromptSuggestion = appcfg.SubagentConfig{Model: pinned}
+		return nil
+	}))
+
+	for _, language := range []string{"", "zh-CN", "en-US,en;q=0.9"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/llm-models?page=1&page_size=100", nil)
+		if language != "" {
+			req.Header.Set("Accept-Language", language)
+		}
+		rec := httptest.NewRecorder()
+		s.listLLMModels(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var body struct {
+			Models []map[string]any `json:"models"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+
+		row := llmModelByID(t, body.Models, pinned)
+		pins, ok := row["pinned_by"].([]any)
+		require.True(t, ok, "%q: pinned_by = %v, want one entry", language, row["pinned_by"])
+		require.Len(t, pins, 1)
+		pin, ok := pins[0].(map[string]any)
+		require.True(t, ok, "%q: pin = %v", language, pins[0])
+		require.Equal(t, "prompt_suggestion", pin["kind"])
+		require.NotContains(t, pin, "name")
+		require.NotContains(t, llmModelByID(t, body.Models, unpinned), "pinned_by")
+	}
+}

@@ -218,6 +218,15 @@ func validateLoadedRoot(r *Root) error {
 	}); err != nil {
 		return err
 	}
+	// The idle composer's next-step suggestion row is judged the same way: one
+	// global row, system-dispatched, checked against the same model table
+	// (plan 453).
+	if err := ValidatePromptSuggestionModel(r.Agents.PromptSuggestion, func(ref string) bool {
+		_, ok := ResolveModelRef(r, "main", ref)
+		return ok
+	}); err != nil {
+		return err
+	}
 	// The per-type model rows are global for the same reason, and resolve
 	// against the same table: one verdict for the whole section (plan 315).
 	if err := ValidateSubagentModels(r.Agents.SubagentModels, func(ref string) bool {

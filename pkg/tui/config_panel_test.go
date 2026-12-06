@@ -6378,3 +6378,45 @@ func TestConfigPanelNestedSubagentCreateWritesOnce(t *testing.T) {
 		}
 	})
 }
+
+// TestConfigPanelPromptSuggestionPair pins the next-step suggestion's two
+// fields on the /config panel (plan 453): a model row and the thinking level
+// that needs it, together in their own group. An unset model row is the empty
+// string — the suggestion follows the conversation, which is what it has
+// always done.
+func TestConfigPanelPromptSuggestionPair(t *testing.T) {
+	schema, ok := configSectionSchemaFor("agents")
+	if !ok {
+		t.Fatal("no agents section")
+	}
+	fields := map[string]configField{}
+	for _, f := range schema.Fields {
+		fields[f.Path] = f
+	}
+	model, ok := fields["prompt_suggestion.model"]
+	if !ok {
+		t.Fatal("the agents section has no prompt_suggestion.model field")
+	}
+	if model.Kind != configFieldModel {
+		t.Fatalf("prompt_suggestion.model kind = %v, want a model picker", model.Kind)
+	}
+	if model.ModelEmptyValue != "" {
+		t.Fatalf("prompt_suggestion.model empty value = %q, want the empty string: an unset row follows the conversation", model.ModelEmptyValue)
+	}
+	if model.Group != "Next-step suggestion" {
+		t.Fatalf("prompt_suggestion.model group = %q, want %q", model.Group, "Next-step suggestion")
+	}
+	effort, ok := fields["prompt_suggestion.reasoning_effort"]
+	if !ok {
+		t.Fatal("the agents section has no prompt_suggestion.reasoning_effort field")
+	}
+	if effort.Kind != configFieldEffort {
+		t.Fatalf("prompt_suggestion.reasoning_effort kind = %v, want a thinking level", effort.Kind)
+	}
+	if effort.Requires != "model" {
+		t.Fatalf("prompt_suggestion.reasoning_effort requires = %q, want model", effort.Requires)
+	}
+	if effort.Group != model.Group {
+		t.Fatalf("the pair sits in two groups: %q and %q", model.Group, effort.Group)
+	}
+}

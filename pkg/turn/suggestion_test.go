@@ -2,6 +2,9 @@ package turn
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -356,5 +359,93 @@ func TestSuggestionOutlivesTurnContext(t *testing.T) {
 	waitEvent(t, h.events, event.RunEventPromptSuggested)
 	if got := h.g.Current("s1"); got != "run the tests" {
 		t.Fatalf("Current=%q want run the tests", got)
+	}
+}
+
+// warnCapture collects the warning-level records the default logger emits, so
+// a test can assert on the log a failure leaves behind.
+type warnCapture struct {
+	recs chan slog.Record
+}
+
+func (h *warnCapture) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= slog.LevelWarn
+}
+
+func (h *warnCapture) Handle(_ context.Context, r slog.Record) error {
+	select {
+	case h.recs <- r:
+	default:
+	}
+	return nil
+}
+
+func (h *warnCapture) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *warnCapture) WithGroup(string) slog.Handler      { return h }
+
+// attrValue reads one attribute of a record as a string.
+func attrValue(r slog.Record, key string) string {
+	out := ""
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == key {
+			out = a.Value.String()
+			return false
+		}
+		return true
+	})
+	return out
+}
+
+// TestSuggestionFailureIsLogged: a failed prediction used to vanish — the
+// offer simply never appeared and the reader could not tell a silent model
+// from a broken one. The failure must leave exactly one warning naming the
+// session and the run, and must publish nothing.
+func TestSuggestionFailureIsLogged(t *testing.T) {
+	h := newSuggHarness(t, []Surface{SurfaceTUI}, true)
+	h.generate = func(_ context.Context, sid, _ string) (string, error) {
+		h.calls <- sid
+		return "", errors.New("boom")
+	}
+
+	logs := &warnCapture{recs: make(chan slog.Record, 16)}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(logs))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	h.g.turnEnded(context.Background(), h.req(), "r1")
+	waitCall(t, h.calls)
+
+	var rec slog.Record
+	select {
+	case rec = <-logs.recs:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no warning logged for the failed suggestion")
+	}
+	if rec.Level != slog.LevelWarn {
+		t.Fatalf("warning level = %v, want warn", rec.Level)
+	}
+	if rec.Message != "prompt suggestion failed" {
+		t.Fatalf("warning message = %q, want %q", rec.Message, "prompt suggestion failed")
+	}
+	if got := attrValue(rec, "err"); !strings.Contains(got, "boom") {
+		t.Fatalf("warning err attribute = %q, want it to mention boom", got)
+	}
+	if got := attrValue(rec, "session"); got != "s1" {
+		t.Fatalf("warning session attribute = %q, want s1", got)
+	}
+	if got := attrValue(rec, "run"); got != "r1" {
+		t.Fatalf("warning run attribute = %q, want r1", got)
+	}
+	// Exactly one warning: the failure is logged once, not once per reader.
+	select {
+	case extra := <-logs.recs:
+		t.Fatalf("unexpected second warning: %q", extra.Message)
+	case <-time.After(50 * time.Millisecond):
+	}
+	// A failed generation publishes nothing.
+	select {
+	case e := <-h.events:
+		t.Fatalf("unexpected event %s after a failed generation", e.Type)
+	case <-time.After(50 * time.Millisecond):
 	}
 }

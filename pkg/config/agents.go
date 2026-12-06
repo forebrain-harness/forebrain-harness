@@ -27,6 +27,11 @@ type AgentsSection struct {
 	// the approval card still wins — and an empty row leaves that default as
 	// it is.
 	PlanReviewer SubagentConfig `yaml:"plan_reviewer,omitempty" json:"plan_reviewer,omitempty"`
+	// PromptSuggestion is the model and thinking level the idle composer's
+	// next-step suggestion runs on (plan 453): one global row, system-dispatched,
+	// configured like the two rows above. Empty follows the conversation's own
+	// model and its own level.
+	PromptSuggestion SubagentConfig `yaml:"prompt_suggestion,omitempty" json:"prompt_suggestion,omitempty"`
 	// SubagentModels holds the install-wide default model row for each public
 	// built-in subagent type (plan 315): a global-table row id + reasoning
 	// effort, shared by every primary agent. An agent's own override
@@ -509,6 +514,13 @@ func ValidateGoalEvaluatorModel(entry SubagentConfig, refResolves func(string) b
 // row's own configuration path as the where string.
 func ValidatePlanReviewerModel(entry SubagentConfig, refResolves func(string) bool) error {
 	return validateSubagentModel("agents.plan_reviewer", "agents.plan_reviewer: thinking level requires a model.", entry, refResolves)
+}
+
+// ValidatePromptSuggestionModel is the same verdict for the idle composer's
+// next-step suggestion row (plan 453): another global, system-dispatched row,
+// judged exactly like the plan reviewer's.
+func ValidatePromptSuggestionModel(entry SubagentConfig, refResolves func(string) bool) error {
+	return validateSubagentModel("agents.prompt_suggestion", "agents.prompt_suggestion: thinking level requires a model.", entry, refResolves)
 }
 
 // validateCustomSubagentBody checks the definition a custom subagent carries: a

@@ -1383,3 +1383,36 @@ func storeAgentsSectionForTest(t *testing.T, home, cfgPath, section, doc string)
 		t.Fatalf("store the %s section: %v", section, err)
 	}
 }
+
+// TestDeleteLLMModelRefusesAPinnedPromptSuggestionRow is the next-step
+// suggestion's half of the delete guard (plan 453): the idle composer's row
+// names a model row the loader requires to resolve, so the row cannot be
+// deleted behind it — deleting it would leave the composed configuration
+// invalid and fail every later turn.
+func TestDeleteLLMModelRefusesAPinnedPromptSuggestionRow(t *testing.T) {
+	env, ctx, row := deleteEnvForTest(t)
+	if err := env.UpdateRootSection(ctx, "agents", func(cfg *appcfg.Root) error {
+		cfg.Agents.PromptSuggestion = appcfg.SubagentConfig{Model: row.ID}
+		return nil
+	}); err != nil {
+		t.Fatalf("pin the row: %v", err)
+	}
+	cfg, err := env.ComposedPersistedConfig(ctx)
+	if err != nil {
+		t.Fatalf("read the stored configuration: %v", err)
+	}
+	err = DeleteLLMModel(ctx, env.SQL, &cfg, row.ID)
+	var refusal *LLMModelRefusal
+	if !errors.As(err, &refusal) {
+		t.Fatalf("delete = %v, want a refusal", err)
+	}
+	if len(refusal.Pins) != 1 || refusal.Pins[0] != (appcfg.ModelPin{Kind: appcfg.ModelPinPromptSuggestion}) || len(refusal.Defaults) != 0 {
+		t.Fatalf("refusal = %+v, want the pin list alone", refusal)
+	}
+	if _, err := (&state.LLMModelStore{DB: env.SQL}).Get(ctx, row.ID); err != nil {
+		t.Fatalf("the refused row must survive: %v", err)
+	}
+	if _, err := composeConfig(ctx, env); err != nil {
+		t.Fatalf("the configuration must still compose: %v", err)
+	}
+}

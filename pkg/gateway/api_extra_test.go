@@ -11513,3 +11513,72 @@ func TestToolRowFailureCarriesTheBareReason(t *testing.T) {
 	require.Equal(t, "", rows[1].Error, "a completed row carries no error")
 	require.Equal(t, "context deadline exceeded", rows[2].Error, "an old row's model-facing prefix is stripped for the reader")
 }
+
+// TestSettingsPatchNormalizesPromptSuggestionModelToRowID is the idle
+// composer's next-step suggestion row under the settings page's own rule
+// (plan 453): a row id is stored, a legacy label is translated to the row it
+// names, a value no row carries is refused, and the row is two settings, not
+// a whole subagent entry.
+func TestSettingsPatchNormalizesPromptSuggestionModelToRowID(t *testing.T) {
+	s, db := settingsServer(t)
+	ctx := context.Background()
+	store := &state.LLMModelStore{DB: db}
+	pro, err := store.Create(ctx, state.LLMModel{
+		Provider: "deepseek", Model: "deepseek-v4-pro",
+		BaseURL: "https://api.deepseek.com", APIPath: "/chat/completions", APIKey: "sk-suggestion-pro",
+	})
+	require.NoError(t, err)
+
+	stored := func(t *testing.T) appcfg.Root {
+		t.Helper()
+		cfg, err := s.persistedConfig(ctx)
+		require.NoError(t, err)
+		return cfg
+	}
+	refusalOf := func(t *testing.T, body []byte) (path, message string) {
+		t.Helper()
+		var refusal struct {
+			Path    string `json:"path"`
+			Message string `json:"message"`
+		}
+		require.NoError(t, json.Unmarshal(body, &refusal))
+		return refusal.Path, refusal.Message
+	}
+
+	// Empty stays empty: no global row is a legitimate configuration.
+	saved := settingsPatch(t, s, map[string]any{"agents.prompt_suggestion.model": ""}, nil)
+	require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+	require.Empty(t, stored(t).Agents.PromptSuggestion.Model)
+
+	// A row id is the accepted form, and the id is what is stored.
+	saved = settingsPatch(t, s, map[string]any{"agents.prompt_suggestion.model": pro.ID}, nil)
+	require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+	require.Equal(t, pro.ID, stored(t).Agents.PromptSuggestion.Model)
+
+	// The effort is accepted next to a model, and stored as written.
+	saved = settingsPatch(t, s, map[string]any{"agents.prompt_suggestion.reasoning_effort": "low"}, nil)
+	require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+	require.Equal(t, "low", stored(t).Agents.PromptSuggestion.ReasoningEffort)
+
+	// A legacy label is translated to the row it names, never stored as a label.
+	saved = settingsPatch(t, s, map[string]any{"agents.prompt_suggestion.model": "deepseek/deepseek-v4-pro"}, nil)
+	require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+	require.Equal(t, pro.ID, stored(t).Agents.PromptSuggestion.Model)
+
+	// A value no row carries is refused, naming the field, and the stored row
+	// does not move.
+	saved = settingsPatch(t, s, map[string]any{"agents.prompt_suggestion.model": "deepseek/no-such-model"}, nil)
+	require.Equal(t, http.StatusBadRequest, saved.Code, saved.Body.String())
+	path, message := refusalOf(t, saved.Body.Bytes())
+	require.Equal(t, "agents.prompt_suggestion.model", path)
+	require.Equal(t, "这个设置项要选一个已配置的模型", message)
+	require.Equal(t, pro.ID, stored(t).Agents.PromptSuggestion.Model, "a refused write must not move the stored row")
+
+	// The row is two settings, not a whole subagent entry: any other field of
+	// it is not a registered path.
+	saved = settingsPatch(t, s, map[string]any{"agents.prompt_suggestion.tools": "read_only"}, nil)
+	require.Equal(t, http.StatusBadRequest, saved.Code, saved.Body.String())
+	path, message = refusalOf(t, saved.Body.Bytes())
+	require.Equal(t, "agents.prompt_suggestion.tools", path)
+	require.Equal(t, "没有这个配置项", message)
+}

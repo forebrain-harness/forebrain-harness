@@ -295,12 +295,14 @@ func TestModelPinsNamesTheSettingsThatMustResolve(t *testing.T) {
 				{Name: "notes", SystemPrompt: "keep notes", Model: "row-2"},
 			}},
 		},
-		SubagentModels: map[string]SubagentConfig{"explore": {Model: "row-1"}},
-		PlanReviewer:   SubagentConfig{Model: "row-1"},
-		GoalEvaluator:  SubagentConfig{Model: "row-1"},
+		SubagentModels:   map[string]SubagentConfig{"explore": {Model: "row-1"}},
+		PlanReviewer:     SubagentConfig{Model: "row-1"},
+		GoalEvaluator:    SubagentConfig{Model: "row-1"},
+		PromptSuggestion: SubagentConfig{Model: "row-1"},
 	}}
 	want := []ModelPin{
 		{Kind: ModelPinGoalEvaluator},
+		{Kind: ModelPinPromptSuggestion},
 		{Kind: ModelPinPlanReview},
 		{Kind: ModelPinSubagent, Name: "explore"},
 		{Kind: ModelPinSubagent, Name: "repo-auditor"},
@@ -347,6 +349,7 @@ func TestModelPinEnglish(t *testing.T) {
 	}{
 		{ModelPin{Kind: ModelPinPlanReview}, "plan review"},
 		{ModelPin{Kind: ModelPinGoalEvaluator}, "goal evaluator"},
+		{ModelPin{Kind: ModelPinPromptSuggestion}, "next-step suggestion"},
 		{ModelPin{Kind: ModelPinSubagent, Name: "explore"}, "subagent explore"},
 		{ModelPin{Kind: ModelPinSubagent, Name: "  explore  "}, "subagent explore"},
 		{ModelPin{Kind: ModelPinSubagent}, "subagent"},
@@ -390,6 +393,12 @@ func TestDanglingReferencesTheLoaderRefusesAreExactlyThePinnedOnes(t *testing.T)
 			name: "goal evaluator",
 			doc:  "agents:\n  goal_evaluator:\n    model: " + dangling + "\n",
 			root: Root{Agents: AgentsSection{GoalEvaluator: SubagentConfig{Model: dangling}}},
+			pin:  true,
+		},
+		{
+			name: "next-step suggestion",
+			doc:  "agents:\n  prompt_suggestion:\n    model: " + dangling + "\n",
+			root: Root{Agents: AgentsSection{PromptSuggestion: SubagentConfig{Model: dangling}}},
 			pin:  true,
 		},
 		{

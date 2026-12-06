@@ -15,6 +15,8 @@ export function modelPinLabel(t: Translate, pin: LlmModelPinRef): string {
       return t('models.pinPlanReview')
     case 'goal_evaluator':
       return t('models.pinGoalEvaluator')
+    case 'prompt_suggestion':
+      return t('models.pinPromptSuggestion')
     default:
       return t('models.pinSubagent', { name: pin.name ?? '' }).trim()
   }

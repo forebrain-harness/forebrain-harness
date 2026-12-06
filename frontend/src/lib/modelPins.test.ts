@@ -15,6 +15,7 @@ describe('modelPinLabel', () => {
     setLocale('zh')
     expect(modelPinLabel(t, { kind: 'plan_review' })).toBe('计划评审')
     expect(modelPinLabel(t, { kind: 'goal_evaluator' })).toBe('目标评估')
+    expect(modelPinLabel(t, { kind: 'prompt_suggestion' })).toBe('下一步推荐')
     expect(modelPinLabel(t, { kind: 'subagent', name: 'explore' })).toBe('子代理 explore')
   })
 
@@ -22,6 +23,7 @@ describe('modelPinLabel', () => {
     setLocale('en')
     expect(modelPinLabel(t, { kind: 'plan_review' })).toBe('plan review')
     expect(modelPinLabel(t, { kind: 'goal_evaluator' })).toBe('goal evaluator')
+    expect(modelPinLabel(t, { kind: 'prompt_suggestion' })).toBe('next-step suggestion')
     expect(modelPinLabel(t, { kind: 'subagent', name: 'explore' })).toBe('subagent explore')
   })
 

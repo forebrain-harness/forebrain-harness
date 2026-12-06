@@ -1,9 +1,11 @@
 <template>
   <!-- The settings tab (plan 422): the same pages the sidebar draws, with a
        rail of categories beside them. 「订阅账号」 is reached from the models
-       page, so the rail has exactly two entries and neither of them counts
+       page, so the rail's entries are categories and none of them counts
        pages — the count beside 「扩展设置」 is the settings the extension
-       contributes, which is the editor's own number (owner 2026-12-01). -->
+       contributes, which is the editor's own number (owner 2026-12-01).
+       The third entry is the idle composer's next-step suggestion (plan 453),
+       appended last so the two that were there keep their place. -->
   <div class="fhs" data-testid="settings-workbench">
     <div class="wide">
       <nav class="rail" aria-label="设置分类">
@@ -22,6 +24,16 @@
           <span>{{ t('models.extensionSettings') }}</span>
           <span class="grow" />
           <span class="n" data-testid="settings-native-count">{{ countText }}</span>
+        </button>
+        <button
+          type="button"
+          class="rail-item"
+          :aria-current="current === 'suggestions' ? 'true' : undefined"
+          data-testid="settings-rail-suggestions"
+          @click="openSuggestions"
+        >
+          <span>{{ t('models.promptSuggestionTitle') }}</span>
+          <span class="grow" />
         </button>
       </nav>
 
@@ -52,7 +64,7 @@ import './settings.css'
 const props = withDefaults(
   defineProps<{
     /** The page the tab was opened on. */
-    page: 'models' | 'accounts'
+    page: 'models' | 'accounts' | 'suggestions'
     /** How many settings the extension contributes, from the host's own frame. */
     settingsCount?: number
     /** Opens the extension's settings in the editor, where they live. */
@@ -64,7 +76,7 @@ const props = withDefaults(
 const pages = ref<InstanceType<typeof SettingsPages> | null>(null)
 
 /** Which page is up, for the rail's own mark. */
-const current = ref<'models' | 'accounts'>(props.page)
+const current = ref<'models' | 'accounts' | 'suggestions'>(props.page)
 
 const countText = computed(() => t('models.groupCount', { n: props.settingsCount }))
 
@@ -72,5 +84,11 @@ const countText = computed(() => t('models.groupCount', { n: props.settingsCount
 function openModels(): void {
   pages.value?.openModels()
   current.value = 'models'
+}
+
+/** 「下一步推荐」: the idle composer's suggestion row (plan 453). */
+function openSuggestions(): void {
+  pages.value?.openSuggestions()
+  current.value = 'suggestions'
 }
 </script>

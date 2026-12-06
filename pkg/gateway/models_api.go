@@ -791,6 +791,8 @@ func modelPinLabelZH(pin config.ModelPin) string {
 		return "计划评审"
 	case config.ModelPinGoalEvaluator:
 		return "目标评估"
+	case config.ModelPinPromptSuggestion:
+		return "下一步推荐"
 	default:
 		if name := strings.TrimSpace(pin.Name); name != "" {
 			return "子代理 " + name

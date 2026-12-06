@@ -15,6 +15,7 @@ package turn
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -329,7 +330,14 @@ func (g *suggester) turnEnded(ctx context.Context, req TurnRequest, runID string
 		}
 		ctx = context.WithoutCancel(ctx)
 		sugg, err := g.cfg.Generate(ctx, sid, runID)
-		if err != nil || sugg == "" {
+		if err != nil {
+			// A failed prediction is otherwise invisible: the offer simply
+			// never appears, and the reader cannot tell a silent model from a
+			// broken one. Log it so the cause is findable (plan 453).
+			slog.WarnContext(ctx, "prompt suggestion failed", "session", sid, "run", runID, "err", err)
+			return
+		}
+		if sugg == "" {
 			return
 		}
 		g.mu.Lock()

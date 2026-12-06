@@ -9455,6 +9455,11 @@ var settingsFieldList = []settingsField{
 	// check's rather than on the per-agent subagent page.
 	{path: "agents.plan_reviewer.model", section: "agents", kind: settingsText},
 	{path: "agents.plan_reviewer.reasoning_effort", section: "agents", kind: settingsText},
+	// The idle composer's next-step suggestion runs on its own model and
+	// thinking level (plan 453): one global row, system-dispatched, configured
+	// beside the two rows above.
+	{path: promptSuggestionModelPath, section: "agents", kind: settingsText},
+	{path: "agents.prompt_suggestion.reasoning_effort", section: "agents", kind: settingsText},
 
 	// 对等通信（只存库的段；行仅在检测到 Claude Code 时显示，见 meta）
 	{path: "peers.claude_code", section: "peers", kind: settingsBool, def: false},
@@ -10063,12 +10068,14 @@ func normalizeMemoryModelPath(cfg *config.Root, path string) error {
 	return nil
 }
 
-// The system subagents' model rows: the /goal evaluator's (plan 299) and the
-// exit-plan approval's reviewer (plan 313). Each is one global row, chosen on
-// the settings page's subagent tab.
+// The system subagents' model rows: the /goal evaluator's (plan 299), the
+// exit-plan approval's reviewer (plan 313) and the idle composer's next-step
+// suggestion (plan 453). Each is one global row, chosen on the settings page's
+// subagent tab.
 const (
-	goalEvaluatorModelPath = "agents.goal_evaluator.model"
-	planReviewerModelPath  = "agents.plan_reviewer.model"
+	goalEvaluatorModelPath    = "agents.goal_evaluator.model"
+	planReviewerModelPath     = "agents.plan_reviewer.model"
+	promptSuggestionModelPath = "agents.prompt_suggestion.model"
 )
 
 // normalizeSystemModelPath puts one of those rows' models into the form the
@@ -10088,6 +10095,8 @@ func normalizeSystemModelPath(cfg *config.Root, path string) error {
 		row = &cfg.Agents.GoalEvaluator
 	case planReviewerModelPath:
 		row = &cfg.Agents.PlanReviewer
+	case promptSuggestionModelPath:
+		row = &cfg.Agents.PromptSuggestion
 	default:
 		return nil
 	}

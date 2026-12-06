@@ -1469,11 +1469,13 @@ func (s *Server) autoContinueConfig() turn.AutoContinueConfig {
 // promptSuggestionConfig is the web half of the idle composer's next-step ghost
 // (plan 344): the same engine state machine the terminal uses, generating
 // through the session's own runner and publishing on the same run-event bus so
-// every page watching the session draws the same offer.
+// every page watching the session draws the same offer. The model and thinking
+// level come from agents.prompt_suggestion; an unconfigured row follows the
+// conversation (plan 453).
 func (s *Server) promptSuggestionConfig() turn.PromptSuggestionConfig {
 	return turn.PromptSuggestionConfig{
 		Generate: func(ctx context.Context, sessionID, _ string) (string, error) {
-			return run.CompactionService(s.runnerFor(ctx, sessionID), s.Sessions).SuggestNextStep(ctx, sessionID)
+			return run.SuggestNextStep(ctx, s.runnerFor(ctx, sessionID), s.Sessions, sessionID)
 		},
 		Events:   s.RunEvents(),
 		Surfaces: []turn.Surface{turn.SurfaceWebChat},

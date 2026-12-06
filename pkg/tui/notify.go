@@ -1846,10 +1846,12 @@ func openProcessChatSession(ctx context.Context, cfg *config.Root, cwd string) (
 // promptSuggestionConfig builds the engine's next-step offer port for this
 // surface: generation is the assembly service's cached-prefix fork of the
 // conversation, reached through the same per-session runner compaction uses.
+// The model and thinking level come from agents.prompt_suggestion; an
+// unconfigured row follows the conversation (plan 453).
 func (s *ChatSession) promptSuggestionConfig(enabled bool) turn.PromptSuggestionConfig {
 	return turn.PromptSuggestionConfig{
 		Generate: func(ctx context.Context, sessionID, _ string) (string, error) {
-			return run.CompactionService(s.conversationRunner(sessionID), s.sessStore()).SuggestNextStep(ctx, sessionID)
+			return run.SuggestNextStep(ctx, s.conversationRunner(sessionID), s.sessStore(), sessionID)
 		},
 		Events:   event.SinkFunc(s.publishRunEvent),
 		Surfaces: []turn.Surface{turn.SurfaceTUI},

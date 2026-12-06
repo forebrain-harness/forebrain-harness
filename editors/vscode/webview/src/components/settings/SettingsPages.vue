@@ -35,6 +35,7 @@
     @login="openLogin"
     @pick-models="continueLogin"
   />
+  <SuggestionSettingsPage v-else-if="page === 'suggestions'" />
   <ModelsSettingsPage
     v-else
     :variant="variant"
@@ -58,6 +59,7 @@ import { defineAsyncComponent, ref } from 'vue'
 import AccountSettingsPage from './AccountSettingsPage.vue'
 import ModelsSettingsPage from './ModelsSettingsPage.vue'
 import ProviderLoginPage from './ProviderLoginPage.vue'
+import SuggestionSettingsPage from './SuggestionSettingsPage.vue'
 import { forebrainApi, type LlmModelRow, type LlmProviderOption } from '@/lib/api'
 
 // The form carries CodeMirror through its params editor: it loads when a person
@@ -72,7 +74,7 @@ const props = withDefaults(
     /** Opens the page in an editor tab; the tab itself has none to offer. */
     onOpenTab?: () => void
     /** The page to open on: the tab was opened on one of them. */
-    initialPage?: 'models' | 'accounts'
+    initialPage?: 'models' | 'accounts' | 'suggestions'
   }>(),
   { variant: 'panel', onOpenTab: undefined, initialPage: 'models' },
 )
@@ -81,11 +83,11 @@ const emit = defineEmits<{
   /** Back to the conversation: only the sidebar has one to go back to. */
   back: []
   /** The page on screen changed: the tab's rail marks the one it is showing. */
-  page: [page: 'models' | 'accounts']
+  page: [page: 'models' | 'accounts' | 'suggestions']
 }>()
 
 /** Which page is on screen; the form and a sign-in take over from it. */
-const page = ref<'models' | 'accounts'>(props.initialPage)
+const page = ref<'models' | 'accounts' | 'suggestions'>(props.initialPage)
 const loginFor = ref<string | null>(null)
 /** Why that sign-in page is open: signing in again (an icon on the row), or
  *  going on with the login the row already holds (the row itself). */
@@ -159,7 +161,7 @@ function continueLogin(subscriptionId: string): void {
 }
 
 /** One place that moves the page and tells the surface around it. */
-function show(next: 'models' | 'accounts'): void {
+function show(next: 'models' | 'accounts' | 'suggestions'): void {
   page.value = next
   emit('page', next)
 }
@@ -198,5 +200,12 @@ function openModels(): void {
   show('models')
 }
 
-defineExpose({ openModels })
+/** The rail's 「下一步推荐」: the idle composer's suggestion row (plan 453). */
+function openSuggestions(): void {
+  loginFor.value = null
+  closeForm()
+  show('suggestions')
+}
+
+defineExpose({ openModels, openSuggestions })
 </script>
