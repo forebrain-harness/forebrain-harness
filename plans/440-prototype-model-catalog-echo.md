@@ -25,7 +25,7 @@
 - **Depends on**: 434、438 的原型视觉契约；本计划只改原型与计划目录内的生成/验收脚本，不改生产表单。
 - **Category**: feature
 - **Planned at**: commit `fa55dd651253c7e5c5ef1e9820e500d413a0bf76`，2026-12-05
-- **Status**: DONE（2026-12-05 execute＋评审 APPROVE，1 轮修订；worktree `.worktrees/440-prototype-model-catalog-echo`，提交 `548ef3a8`＋`a517c23f`，未合并；详见文末 Implementation Status）
+- **Status**: DONE（2026-12-05 execute＋评审 APPROVE，1 轮修订；原提交 `548ef3a8`＋`a517c23f`，rebase 到 dev 后连同计划 442 于 2026-12-05 ff-only 落 dev `2ef8ef68`，未 push；详见文末 Implementation Status）
 - **评审**: 独立 plan 子代理冷读通过；外部 deepseek-v4.1-flash 五轮评审，最后一轮 Verdict 为 approve、无未决问题。前四轮的有效发现已核实并折入（默认值污染、levels 误命中、生产匹配规则、退化目录值、可复跑验收、caption 文案、生成脚本 bootstrap、状态复位、短名称排序、零值口径、缺失输出回退及其封顶、`catalogKey` 语义、手选默认保持、`wasHidden` 读取时机、五元组校验、HEAD 漂移措辞）；第五轮两条改进（`wasHidden` 只对 miss 生效、`grep -q` 静默通过的措辞）也已采纳。owner 已裁决范围、图片来源、匹配规则、输出缺失回退、回退封顶与后续计划时机，见下。
 
 ## Why this matters
@@ -518,7 +518,7 @@ node plans/440-prototype-model-catalog-echo.test.cjs
 
 **Verdict**: APPROVE（执行评审，1 轮修订后通过）
 **Executor**: `custom/minimax-m4`（reasoning max），独立执行子代理
-**Worktree**: `.worktrees/440-prototype-model-catalog-echo`，分支 `440-prototype-model-catalog-echo`，基点 `aadc0a81`（dev 上的本计划基线提交）。未合并、未 push，合并由 owner 决定。
+**Worktree**: `.worktrees/440-prototype-model-catalog-echo`，分支 `440-prototype-model-catalog-echo`，基点 `aadc0a81`（dev 上的本计划基线提交）。2026-12-05 按 owner 指令 rebase 到 dev 后 ff-only 落 dev `2ef8ef68`（两个提交变为 `e4120096`、`69d0054e`，其后是计划 442 的原型提交），未 push；worktree 与同名分支暂保留。
 **Commits**: `548ef3a8` feat(plans): 434 prototype echoes models.json capabilities；`a517c23f` fix(plans): keep hand edits when a sync resolves to the same entry
 
 ### 任务完成情况
