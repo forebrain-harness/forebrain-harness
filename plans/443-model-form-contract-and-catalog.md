@@ -19,7 +19,7 @@
 - **Depends on**: 440、442（原型稿现状，已在 dev）
 - **Category**: feature（契约层）
 - **Planned at**: dev `60d0445a`，2026-12-05
-- **Status**: TODO
+- **Status**: DONE（2026-12-06 execute＋评审 APPROVE，0 轮修订；提交 `b74534e2` 在 `.worktrees/443-model-form-contract-and-catalog`，基点 `584a910d`，经 owner 授权 ff-only 落 dev `b74534e2`，未 push；详见文末 Implementation Status）
 - **后续**: 444（前端表单两面）与 445（终端 `/connect`）都以本计划落地后的原型稿和 `supports_image` 为前提。
 
 ## Why this matters
@@ -257,3 +257,46 @@ node plans/440-prototype-model-catalog-echo.test.cjs           # PASS: 27 checks
 - 网关把目录的 0 当作无数据（`hit.ContextWindow > 0` 才下发），原型稿对 16 条显式 0 的非对话模型按 `0K` 回显；这是已知差异，不改网关。
 - 「支持图片」现在有两个来源：界面与写入行的默认值（表单回显、模型行列表、选择器、会话模型选项、终端的输入页默认值、订阅登录的 `CapImages`）读输入模态；运行时发图闸门对没有覆盖值的行仍读 `attachment`。`models.json` 里 `attachment:true` 但输入模态无 `image` 的 15 个模型：界面显示不支持图片；经终端或订阅登录配置后行里存「不支持图片」，运行时随之拒收；只靠目录的行运行时仍放行。owner 已知并选择如此。
 - 自定义行的请求路径由 Chat Completions 客户端拼接发送（`rewriteOpenAIChatPathRoundTripper`）；Anthropic 与 Responses 两种协议仍由路径常量识别。
+
+## Implementation Status
+
+**Verdict**: APPROVE（执行评审，0 轮修订；2026-12-06）
+**Executor**: `zhipuai/glm-5.3-flash`（model id `llm-legacy-2b142de00d7808ed`，reasoning max），独立执行子代理
+**Worktree**: `.worktrees/443-model-form-contract-and-catalog`，分支 `443-model-form-contract-and-catalog`，基点 `584a910d`（dev 上的本计划集基线提交）。2026-12-06 经 owner 授权在主树 ff-only 落 dev `b74534e2`，未 push；worktree 与同名分支保留（444、445 的 Drift check 以此为准）。
+**Commits**: `b74534e2` feat(models): image modality, custom paths, 关闭 label（18 文件 +305/−69）
+
+### 任务完成情况
+
+| Step | 状态 | 结果 |
+|---|---|---|
+| Drift check | 完成 | 基点 `584a910d` 是 `60d0445a` 的后代，九个 in-scope 路径无未提交改动，三处承重摘录对上 |
+| 1 原型稿补「自定义协议」第四项 | 完成 | `PROTOCOL_VERBATIM`/`PROTOCOL_CHOICES`、`state.protocolVerbatim`、`chooseProtocol(index)`、分隔线、`focus` 全选与 `input` 回路径、`pageProblems` 两条件、`chooseProvider` 清理、说明文案；用例 `V` 覆盖键盘三次 `ArrowDown` 到第四项、回车、保存无协议错误、敲 `x` 得路径提示 |
+| 2 目录未命中「勾了才进下拉」 | 完成 | `effortOptions()` 两支合一；说明文案第二条改写；用例 `W` 覆盖 `['high']`→`['low','high']`→`['none','low','high']`→取消勾选回 `['low','high']`，默认保持「高」 |
+| 3 验收脚本 | 完成 | 用例 `V` 扩四项断言与分隔线位置，新增用例 `W`；`node --check` 通过、行尾空白 0 |
+| 4 目录图片字段、回显与网关校验 | 完成 | `Hit`/`Model` 加 `SupportsImage`、`mediaKindImage`、`buildCatalog`/`hitFromModel` 透传；安装器 `SupportsImage: m.Images`；`llmModelCatalogCaps`、`modelinfo.go:323`、`turn/models.go` 三处改读 `SupportsImage`；网关删三常量拒绝与 `isLLMProtocolPath`（全仓无其他调用方），保留「没有协议 → 400」；五处测试按 Step 4.5 落地 |
+| 5 全局「关闭」文案 | 完成 | `chat.effortNone` 改「关闭」，`effortLabel.ts` 注释；四个钉字面量测试只改期望值与用例名，未新增用例 |
+| 6 验证 | 完成 | 见下「评审方亲自复跑的结果」 |
+| 7 收尾 | 评审方完成 | 本节与 README 行由评审方更新 |
+
+### 评审方亲自复跑的结果（2026-12-06，全部在 worktree 内）
+
+- 范围：`git diff --stat 584a910d..HEAD` 恰 18 文件，逐一对照 Files to change 第 1–9 条，无一遗漏、无一多余；`git status --porcelain` 为空；执行者从主树拷入的 `third_party/libtokenizers/` 在 `.gitignore` 内，未进提交。
+- Go：`gofmt -l` 空；`go vet -tags fts5` 五包通过；`go test -tags fts5 ./pkg/llm ./pkg/llm/modelinfo ./pkg/gateway ./pkg/process ./pkg/turn -count=1` 五包 `ok`。`pkg/architecture` 失败集与主树基线逐条对照：相同的 4 个既有 FAIL，worktree 多出的 `TestWebBuildLoadsNoExternalAsset` 是新 worktree 没有 `pkg/gateway/dist` 构建产物（报「no documents were read… the guard would pass on anything」），与本计划改动无关，失败明细里没有任何 in-scope 文件。
+- 先红后绿（评审方复现）：把 `pkg/gateway/models_api.go` 临时换回基点版本，`TestLLMModelsAPICustomTypedPathIsStored`（`createModel` 得 400）与 `TestLLMModelsAPICatalogCaps` 两条新子测变红；换回后恢复，`models_api.go` 与 HEAD 字节一致。
+- 前端：`pnpm typecheck` 通过；`pnpm test` 204 文件 / 1737 测试全绿。
+- 原型稿：`node plans/440-model-catalog-snapshot.cjs --check` 输出 `889 models`；主脚本与验收脚本 `node --check` 通过；本机 headed Chrome `node plans/440-prototype-model-catalog-echo.test.cjs` 输出 `PASS: 27 checks + 1 load smoke`。目检 `443-protocol-list-open.png`（列表四项，分隔线后「自定义协议 / 直接请求接口地址，不拼接路径」）与 `443-verbatim-selected.png`（输入框显示「自定义协议」、界面字体），两张在会话 state 目录 `capture/`。
+- 运行时闸门与覆盖：`pkg/run/image_input.go:247` 仍读 `hit.SupportsAttachments`；`applyModelOverride`（`catalog.go:896`）未动；`pkg/tui/setup.go:2851` 仍读 `SupportsAttachments`（445 范围）；`isLLMProtocolPath` 全仓 0 命中。
+
+### 偏差与判断
+
+1. Step 5.4 复核命令不为空，剩 3 处「关闭思考」：`locales/index.ts:2546`（`models.capsReasoningOff`「允许关闭思考」能力项文案，444 删除该控件时一并处理）、`effortLabel.ts:35`（描述该能力项的注释）、`frontend/src/lib/testdata/config-db-settings-preview.html:659`（测试夹具，不在 Files to change）。三处都不是档位标签，档位标签本身已全仓清零。接受。
+2. 计划的「`body.PDF` 按模态」子测无法落地：`llmModelCatalogCaps` 从不下发 `PDF`。改为断言 `Images:false` 与 `CatalogID` 命中，模态本身由 `pkg/llm` 的 `TestCatalogImageModalityIsItsOwnField` 钉住。接受。
+3. 用例 `V`「列表打开」一步的 `marked` 数组随第四项扩成 4 个。接受。
+4. `resetForm` 在 `modelForm.reset()` 后补一行把输入框的 `mono` 类加回（`protocolVerbatim` 选中后重置表单，否则字体不还原）。计划外一行，服务于 Step 1.8 的意图。接受。
+5. `Model.SupportsImage` 的 JSON 标签是 `supports_image`（无 `omitempty`），与同结构体的 `supports_attachments`/`supports_pdf` 一致；计划原文写的是 `supports_image,omitempty`。按结构体既有惯例，接受。
+6. 新 worktree 的 libtokenizers 下载停滞，执行者从主树只读拷贝 `third_party/`（gitignored），随后跑取数脚本确认钉住的版本一致。接受。
+
+### 未做与遗留
+
+- 「允许关闭思考」控件与 `models.capsReasoningOff` 文案留给 444；终端 `/connect` 的输入页默认值与档位页留给 445。
+- `frontend/src/lib/testdata/config-db-settings-preview.html:659` 夹具里的 `关闭思考 none` 标签未改（不在任何计划的 Files to change）。
