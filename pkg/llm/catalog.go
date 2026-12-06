@@ -68,7 +68,18 @@ type Hit struct {
 	// all — different data from a field that is present and empty.
 	ReasoningOptions []ReasoningOption `json:"reasoning_options,omitempty"`
 	ReasoningKnown   bool              `json:"reasoning_known,omitempty"`
+	// BuiltinTable marks an answer that came from the built-in model table
+	// (SetBuiltinModels: volcengine, byteplus), not from models.json. The table
+	// is capability data for providers the file has no rows for; it is not the
+	// catalog, and nothing serializes it.
+	BuiltinTable bool `json:"-"`
 }
+
+// CatalogHit reports that models.json describes this model. Its thinking
+// levels are then the catalog's alone, whatever a configured row stored
+// (owner 2026-12-05); a model only the built-in table knows, or no entry at
+// all, takes its levels from the row.
+func (h Hit) CatalogHit() bool { return h.CatalogID != "" && !h.BuiltinTable }
 
 // Model is a full model entry in the catalog.
 type Model struct {
@@ -742,6 +753,7 @@ func LookupCatalog(provider, apiModel string) (Hit, bool) {
 	if !ok {
 		if m, found := builtinModel(provider, apiModel); found {
 			hit, ok = hitFromModel(m), true
+			hit.BuiltinTable = true
 		}
 	}
 	// A custom model is a name the user typed, so the catalog is asked again
@@ -788,7 +800,8 @@ const customModelProvider = "custom"
 // catalog's value.
 type ModelOverride struct {
 	SupportsImages, SupportsPDF, SupportsVideo, SupportsAudio, CanReason, ReasoningOff *bool
-	// Efforts replaces the levels a model offers when non-nil. PDF, Video and
+	// Efforts replaces the levels a model offers when non-nil — a row the
+	// catalog does not describe, or a login-backed provider's. PDF, Video and
 	// Audio are what a model may be handed directly, read the same way the
 	// image switch is: the row wins over the catalog.
 	Efforts []string
@@ -913,6 +926,14 @@ func applyModelOverride(provider string, hit Hit, override ModelOverride) Hit {
 	if override.MaxOutput != nil {
 		hit.DefaultMaxTokens = *override.MaxOutput
 	}
+	// A model models.json describes offers its levels alone, whatever the row
+	// stored (owner 2026-12-05). The row's own levels and off switch answer a
+	// login-backed provider and a model the catalog does not describe; on a
+	// catalog hit they used to come back as a level the form no longer shows,
+	// or a 「关闭」 the catalog never declared.
+	if hit.CatalogHit() && !LoginBackedProvider(provider) {
+		override.Efforts, override.ReasoningOff = nil, nil
+	}
 	switch {
 	case override.CanReason != nil && !*override.CanReason:
 		// A model the row says does not reason: no levels to pick from, and
@@ -921,14 +942,13 @@ func applyModelOverride(provider string, hit Hit, override ModelOverride) Hit {
 		hit.ReasoningKnown = true
 	case override.Efforts != nil || override.ReasoningOff != nil:
 		levels, _ := effortsFromOptions(hit.ReasoningOptions, hit.ReasoningKnown)
-		// The row's own levels answer two cases: the catalog has no discrete
-		// level to offer (the setup wizard's gap-filler, asked when the file
-		// could not answer), and a login-backed provider, whose levels are the
-		// account's live answer and not models.json's (owner 2026-11-10).
-		// Otherwise the catalog's vendor data is the single source and the
-		// row's stale answer must not shadow it (owner 2026-11-16) — the same
-		// rule the web write path applies when it refuses to hand-edit the
-		// levels of a model its vendor describes.
+		// A catalog hit cannot reach this branch: the guard above cleared its
+		// row's levels and off switch, and the catalog's answer stands. The
+		// branch answers two cases only — a login-backed provider, whose
+		// levels are the account's live answer and not models.json's
+		// (owner 2026-11-10), and a model the catalog does not describe,
+		// whose levels are the capability page's hand-picked list
+		// (owner 2026-12-05).
 		if override.Efforts != nil && (len(levels) == 0 || LoginBackedProvider(provider)) {
 			levels = override.Efforts
 		}
@@ -1000,8 +1020,10 @@ func ReasoningEfforts(provider, apiModel string) (levels []string, known bool) {
 }
 
 // ReasoningEffortsRow is ReasoningEfforts for a caller that knows the
-// configured row: its own levels win over the catalog's and over a same-pair
-// sibling's.
+// configured row: the row's own levels answer only a model the catalog does
+// not describe and a login-backed provider — on a catalog hit the catalog's
+// stand (owner 2026-12-05) — and the named row, not the pair, is the identity
+// over a same-pair sibling's.
 func ReasoningEffortsRow(rowID, provider, apiModel string) (levels []string, known bool) {
 	hit, ok := LookupRow(rowID, provider, apiModel)
 	if !ok {
@@ -1016,9 +1038,9 @@ func ReasoningEffortsRow(rowID, provider, apiModel string) (levels []string, kno
 // override over the catalog entry for the pair (or the override's CatalogKey)
 // exactly as LookupRow lays the registry's, so the merge rule is the same one the
 // picker reads: the catalog's vendor levels are the single source when it
-// documents discrete levels and the provider is not login-backed, and the row's
-// own levels only fill a gap the catalog leaves or override a login-backed
-// provider (owner 2026-11-16).
+// describes the model and the provider is not login-backed, and the row's
+// own levels are read only where the catalog misses or for a login-backed
+// provider (owner 2026-12-05).
 func ReasoningEffortsWithOverride(provider, apiModel string, override ModelOverride) (levels []string, known bool) {
 	hit, _ := LookupCatalogFor(provider, apiModel, override.CatalogKey)
 	return applyModelOverride(provider, hit, override).ReasoningEfforts()

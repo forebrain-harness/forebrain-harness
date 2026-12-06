@@ -387,3 +387,85 @@ test('the settings page keeps the two other global surfaces: the memory models a
   await expect(row).not.toContainText('e2e-value')
   await shot(page, 'models-settings-vars-filled')
 })
+
+test('a catalog hit keeps the catalog’s levels whatever the row stores; a model nothing describes keeps its own, 关闭 first', async ({
+  page,
+}) => {
+  await preferChinese(page)
+  await signIn(page)
+
+  // The case stands on zhipuai/glm-5 being a catalog hit that names no
+  // discrete levels. If the shipped catalog changes that answer, the case is
+  // standing on the wrong model — say so instead of quietly passing.
+  const caps = await page.request.get(
+    '/api/llm-models/catalog-caps?provider=zhipuai&model=glm-5&base_url=https://open.bigmodel.cn/api/paas/v4',
+  )
+  expect(caps.ok(), await caps.text()).toBeTruthy()
+  const capsBody = (await caps.json()) as { catalog_id?: string; efforts?: string[] }
+  expect(capsBody.catalog_id, 'zhipuai/glm-5 should be a catalog hit').toBeTruthy()
+  expect(capsBody.efforts ?? [], 'the hit should name no discrete levels').toEqual([])
+
+  // A hit row stores a hand-ticked past: levels, an off switch and a default.
+  // The catalog's answer outranks every one of them at read time; the row
+  // keeps them as stored (owner 2026-11-19).
+  await seedModel(page, {
+    provider: 'zhipuai',
+    model: 'glm-5',
+    base_url: 'https://open.bigmodel.cn/api/paas/v4',
+    api_key: 'sk-e2e',
+    caps: { efforts: ['low', 'high'], reasoning_off: true, default_effort: 'high' },
+  })
+  // A model nothing describes keeps its own declaration, 关闭 leading the list.
+  await seedModel(page, {
+    provider: 'custom',
+    model: 'e2e-vendor-model',
+    base_url: 'https://llm.example.com',
+    api_path: '/chat/completions',
+    api_key: 'sk-e2e',
+    caps: { efforts: ['low', 'high'], reasoning_off: true, default_effort: 'none' },
+  })
+
+  // What the pickers read: the hit row offers no levels and no default of its
+  // own; the miss row offers the row's own with 关闭 first and its stored
+  // default.
+  const choices = await page.request.get('/api/llm-models/choices')
+  expect(choices.ok(), await choices.text()).toBeTruthy()
+  const list = (await choices.json()) as Array<{
+    provider: string
+    model: string
+    base_url?: string
+    efforts?: string[] | null
+    default_effort?: string
+  }>
+  const hit = list.find((c) => c.provider === 'zhipuai' && c.model === 'glm-5')
+  expect(hit, 'the hit row is offered').toBeTruthy()
+  expect(hit!.efforts ?? []).toEqual([])
+  expect(hit!.default_effort ?? '').toBe('')
+  const miss = list.find((c) => c.provider === 'custom' && c.model === 'e2e-vendor-model')
+  expect(miss, 'the miss row is offered').toBeTruthy()
+  expect(miss!.efforts ?? []).toEqual(['none', 'low', 'high'])
+  expect(miss!.default_effort ?? '').toBe('none')
+
+  // The drawer replays the stored 关闭 as a tick, and saving the row untouched
+  // keeps the stored declaration whole.
+  await page.goto(MODELS, { waitUntil: 'networkidle' })
+  const missRow = rowOf(page, 'e2e-vendor-model')
+  await expect(missRow).toBeVisible()
+  await missRow.locator('[data-testid^="models-edit-"]').click()
+  await expect(page.locator('.forebrain-drawer-head b')).toHaveText('编辑模型')
+  await expect(page.locator('[data-effort="none"]')).toBeChecked()
+  await shot(page, 'models-drawer-stored-off')
+  await page.click('[data-testid="models-save"]')
+  await expect(page.locator('.forebrain-drawer-head')).toHaveCount(0)
+
+  // The listing is paginated; the spec's earlier cases have filled page one.
+  const rows = await page.request.get('/api/llm-models?page=1&page_size=100')
+  expect(rows.ok(), await rows.text()).toBeTruthy()
+  const page_ = (await rows.json()) as {
+    models?: Array<{ id: string; provider?: string; model?: string; caps?: { reasoning_off?: boolean; default_effort?: string } }>
+  }
+  const saved = (page_.models ?? []).find((r) => r.model === 'e2e-vendor-model' && r.provider === 'custom')
+  expect(saved, 'the saved row is in the table').toBeTruthy()
+  expect(saved!.caps?.reasoning_off).toBe(true)
+  expect(saved!.caps?.default_effort).toBe('none')
+})

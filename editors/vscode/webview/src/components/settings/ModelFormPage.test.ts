@@ -218,6 +218,38 @@ describe('the model form drawn as a settings page', () => {
 
     expect(create.mock.calls[0][0]).toMatchObject({ provider: 'deepseek', model: 'deepseek-v4-pro', apiKey: 'sk-panel' })
     expect(wrapper.emitted('saved')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('editing a stored row keeps 关闭 ticked, offers it first, and saves it back', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    // The gateway's real answer for a stored row: the row's own declaration,
+    // never a level named none (plan 446 R3 — 关闭 is the off switch).
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false, efforts: ['low', 'high'] })
+    const update = vi.spyOn(forebrainApi, 'updateLlmModel').mockResolvedValue({ ...row, id: 'row-1' })
+
+    const wrapper = mountPage({
+      mode: 'edit',
+      row: {
+        ...row,
+        caps: { efforts: ['low', 'high'], reasoningOff: true, defaultEffort: 'none' },
+        catalogCaps: { efforts: ['low', 'high'] },
+      },
+    })
+    await flushPromises()
+    expect((wrapper.get('[data-effort="none"]').element as HTMLInputElement).checked).toBe(true)
+
+    // The capability lookup is debounced 400ms and Save waits for its answer.
+    await new Promise((resolve) => setTimeout(resolve, 450))
+    await flushPromises()
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+    expect((update.mock.calls[0][1] as { caps: Record<string, unknown> }).caps).toEqual({
+      efforts: ['low', 'high'],
+      reasoningOff: true,
+      defaultEffort: 'none',
+    })
+    wrapper.unmount()
   })
 
   it('opens the sign-in of the subscription that wrote a row, from its own card', async () => {

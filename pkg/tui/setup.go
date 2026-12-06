@@ -805,7 +805,7 @@ func (s *llmSetup) options() process.Options {
 		if efforts == nil {
 			efforts = []string{}
 		}
-		if hit, ok := llm.LookupCatalog(s.catalogLookupProvider(), s.model); ok {
+		if hit, ok := llm.LookupCatalog(s.catalogLookupProvider(), s.model); ok && hit.CatalogHit() {
 			efforts, off = []string{}, false
 			if levels, known := hit.ReasoningEfforts(); known && slices.Contains(levels, "none") {
 				off = true
@@ -1320,8 +1320,8 @@ func (s *llmSetup) asksThinkingLevels() bool {
 	if !s.choice.Custom || s.model == "" {
 		return false
 	}
-	_, ok := llm.LookupCatalog(s.catalogLookupProvider(), s.model)
-	return !ok
+	hit, ok := llm.LookupCatalog(s.catalogLookupProvider(), s.model)
+	return !ok || !hit.CatalogHit()
 }
 
 // customThinkingLevels lets the user state the levels the model takes, 「none」
@@ -2595,7 +2595,7 @@ func (s *llmSetup) effortLevelsFor(t effortTarget, row state.LLMModel, found boo
 	catalogHit := false
 	if hit, ok := llm.LookupCatalog(t.CatalogProvider, t.Model); ok {
 		catalogLevels, catalogKnown = hit.ReasoningEfforts()
-		catalogHit = true
+		catalogHit = hit.CatalogHit()
 	}
 	discrete, catalogOff := splitEffortOff(catalogLevels)
 
@@ -3213,16 +3213,17 @@ func (s *llmSetup) protocolLabel() string {
 
 // thinkingLabel is the levels a custom model was told to support, as the review
 // lists them. The off switch is named apart from them because it is not one of
-// them: a model that can turn thinking off says so after the levels.
+// them: a model that can turn thinking off says so after the levels, and alone
+// when there are none.
 func thinkingLabel(efforts []string, off bool) string {
-	label := strings.Join(efforts, ", ")
+	parts := append([]string(nil), efforts...)
 	if off {
-		label = strings.TrimSpace(label + ", " + turn.EffortEnglishLabel("none"))
+		parts = append(parts, turn.EffortEnglishLabel("none"))
 	}
-	if label == "" {
+	if len(parts) == 0 {
 		return "Not set"
 	}
-	return label
+	return strings.Join(parts, ", ")
 }
 
 // editEndpoint changes the base URL and, where the provider takes one, the API

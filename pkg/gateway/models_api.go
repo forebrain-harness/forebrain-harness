@@ -116,10 +116,10 @@ type llmModelRow struct {
 	// Caps is this row's own overrides, CatalogCaps what the catalog says
 	// without them.
 	Caps llmModelCaps `json:"caps"`
-	// EffortsKnown reports that a source listed this model's thinking levels,
-	// marking the catalog-sourced answer for display and reference. The row's
-	// own caps stay editable either way and are stored as the user's assertion
-	// (owner 2026-11-19): catalog-sourced levels are not immutable.
+	// EffortsKnown reports that a source listed this model's thinking levels.
+	// A row's own caps are stored as asked (owner 2026-11-19); on a model
+	// models.json describes they are neither reported here nor read at runtime
+	// (owner 2026-12-05).
 	EffortsKnown bool         `json:"efforts_known"`
 	CatalogCaps  llmModelCaps `json:"catalog_caps"`
 	IsDefault    bool         `json:"is_default"`
@@ -201,7 +201,8 @@ type llmModelCapsBody struct {
 	EffortsKnown  bool   `json:"efforts_known"`
 	EffortsSource string `json:"efforts_source,omitempty"`
 	// CatalogID is the catalog entry the values came from ("" for a name the
-	// catalog does not describe), so the drawer shows what it matched.
+	// catalog does not describe and for a model only the built-in model table
+	// knows), so the drawer shows what it matched.
 	CatalogID string `json:"catalog_id,omitempty"`
 }
 
@@ -348,14 +349,23 @@ func llmModelCapsOfRow(row state.LLMModel) llmModelCaps {
 // speaks, and the levels are reported through it: a level the client that sends
 // this row's requests cannot carry is not a capability the page may offer, and
 // neither is the off switch that level list would have named. The second result
-// names the entry the answer came from.
+// names the models.json entry the answer came from, "" for a model the file
+// does not describe and for one only the built-in model table knows.
 func llmModelCatalogCaps(provider, model, catalogProvider, apiPath string) (llmModelCaps, string) {
 	hit, ok := llm.LookupCatalogFor(provider, model, llm.JoinProviderModel(catalogProvider, model))
 	if !ok {
 		return llmModelCaps{}, ""
 	}
 	images, reasoning := hit.SupportsImage, hit.CanReason
-	caps := llmModelCaps{Images: &images, Reasoning: &reasoning}
+	caps := llmModelCaps{Images: &images}
+	// The built-in model table is not the catalog (llm.Hit.CatalogHit): it
+	// knows windows and modalities and says nothing about reasoning, so the
+	// form's own default stands, as it does for a name nothing describes.
+	catalogID := ""
+	if hit.CatalogHit() {
+		caps.Reasoning = &reasoning
+		catalogID = hit.CatalogID
+	}
 	if efforts, known := hit.ReasoningEfforts(); known && len(efforts) > 0 {
 		caps.Efforts = llmSendableEfforts(provider, model, apiPath, efforts)
 		// The catalog's off switch is its own level list naming "none": that is
@@ -376,7 +386,7 @@ func llmModelCatalogCaps(provider, model, catalogProvider, apiPath string) (llmM
 		output := hit.DefaultMaxTokens
 		caps.MaxOutput = &output
 	}
-	return caps, hit.CatalogID
+	return caps, catalogID
 }
 
 // llmSendableEfforts keeps the thinking levels this build can actually put on the
@@ -540,8 +550,10 @@ func (s *Server) llmModelRowOf(r *http.Request, scope llmModelScope, row state.L
 	// same way: the picker offers only levels this row's client can send.
 	// Storing an unsendable default is allowed now — the client drops it on
 	// the way out — so this trimming exists for picker clarity, not to prevent
-	// a refused save (plan 311; owner 2026-11-19).
-	if !out.EffortsKnown && row.CapEfforts != nil {
+	// a refused save (plan 311; owner 2026-11-19). A catalog hit is not such
+	// a row: its levels are the catalog's alone, and the ones its row stores
+	// are neither reported here nor sent (owner 2026-12-05).
+	if !out.EffortsKnown && out.CatalogID == "" && row.CapEfforts != nil {
 		out.CatalogCaps.Efforts = llmSendableEfforts(row.Provider, row.Model, row.APIPath, row.CapEfforts)
 	}
 	// An off switch the protocol cannot send is not an answer this picker can
@@ -1082,10 +1094,10 @@ func (s *Server) handleLLMModelCatalogCaps(w http.ResponseWriter, r *http.Reques
 	if body.EffortsKnown {
 		body.EffortsSource = effortsSource
 	}
-	// A row no source lists but which declares its own levels answers from that
-	// declaration, trimmed the same way, so the form's dropdown and the
-	// terminal's page agree.
-	if !body.EffortsKnown && stored != nil && stored.CapEfforts != nil {
+	// A model the catalog does not describe, which no source lists levels for
+	// but which declares its own, answers from that declaration, trimmed the
+	// same way, so the form's dropdown and the terminal's page agree.
+	if !body.EffortsKnown && body.CatalogID == "" && stored != nil && stored.CapEfforts != nil {
 		body.Efforts = llmSendableEfforts(provider, model, apiPath, stored.CapEfforts)
 	}
 	// Same rule as a row's own answer: an off switch the protocol cannot send is

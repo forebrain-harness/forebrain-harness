@@ -508,9 +508,10 @@ func (m LLMModel) ConfigRow() (appcfg.LLMModelConfig, error) {
 // all — unless it names the catalog entry its data lives under (owner
 // 2026-11-16), which is an instruction about where to read the capabilities
 // from even when the row overrides none of them. It lives in pkg/state — which
-// already imports pkg/config and pkg/llm — rather than on appcfg.LLMModelCaps,
-// because pkg/config's production files do not import pkg/llm and must not
-// start to (the package graph pins that).
+// already imports pkg/config and pkg/llm — because it reads both pkg/config's
+// row type and pkg/llm's override type. pkg/config's production code itself
+// imports pkg/llm since plan 446 (Layer 1 depending on Layer 0, which
+// packageLayer allows), so the graph's config→llm edge is expected.
 func ModelOverrideFromCaps(caps appcfg.LLMModelCaps, catalogProvider, model string) (llm.ModelOverride, bool) {
 	catalogKey := ""
 	if provider := strings.TrimSpace(catalogProvider); provider != "" {

@@ -266,25 +266,28 @@ func TestNeedsFirstSetupReportsAnUnreachableDatabase(t *testing.T) {
 // provider-option assertions do not depend on the embedded asset's ordering.
 // The reasoning_options mirror each model's real shipped row: the levels a
 // picker offers are catalog data now, so a fixture without them would describe
-// a model with nothing to choose.
+// a model with nothing to choose. Every entry carries its "id": an entry
+// without one is not a catalog hit (llm.Hit.CatalogHit — the Web form has
+// always worked this way, an empty catalog_id being a miss), and all 889
+// entries of the shipped catalog carry one.
 func useSetupTestCatalog(t *testing.T) {
 	t.Helper()
 	cat, err := llm.Parse([]byte(`{
-		"anthropic/claude-sonnet-4-6": {"name": "Claude Sonnet 4.6", "reasoning": true,
+		"anthropic/claude-sonnet-4-6": {"id": "anthropic/claude-sonnet-4-6", "name": "Claude Sonnet 4.6", "reasoning": true,
 			"reasoning_options": [{"type": "effort", "values": ["low", "medium", "high", "max"]}, {"type": "budget_tokens", "min": 1024}],
 			"limit": {"context": 200000, "output": 64000}},
-		"anthropic/claude-haiku-lite": {"name": "Claude Haiku Lite", "reasoning": false,
+		"anthropic/claude-haiku-lite": {"id": "anthropic/claude-haiku-lite", "name": "Claude Haiku Lite", "reasoning": false,
 			"limit": {"context": 200000, "output": 32000}},
-		"alibaba/qwen3.5-plus": {"name": "Qwen3.5 Plus", "reasoning": true,
+		"alibaba/qwen3.5-plus": {"id": "alibaba/qwen3.5-plus", "name": "Qwen3.5 Plus", "reasoning": true,
 			"reasoning_options": [{"type": "toggle"}, {"type": "budget_tokens"}],
 			"limit": {"context": 131072, "output": 8192}},
-		"google/gemini-3.1-pro-preview": {"name": "Gemini 3.1 Pro Preview", "reasoning": true,
+		"google/gemini-3.1-pro-preview": {"id": "google/gemini-3.1-pro-preview", "name": "Gemini 3.1 Pro Preview", "reasoning": true,
 			"reasoning_options": [{"type": "effort", "values": ["low", "medium", "high"]}],
 			"limit": {"context": 1000000, "output": 65536}},
-		"minimax/MiniMax-M2.7": {"name": "MiniMax M2.7", "reasoning": true,
+		"minimax/MiniMax-M2.7": {"id": "minimax/MiniMax-M2.7", "name": "MiniMax M2.7", "reasoning": true,
 			"reasoning_options": [],
 			"limit": {"context": 204800, "output": 24576}},
-		"openai/gpt-5.5": {"name": "GPT-5.5", "reasoning": true,
+		"openai/gpt-5.5": {"id": "openai/gpt-5.5", "name": "GPT-5.5", "reasoning": true,
 			"reasoning_options": [{"type": "effort", "values": ["none", "low", "medium", "high", "xhigh"]}],
 			"limit": {"context": 272000, "output": 128000}}
 	}`))
@@ -2086,6 +2089,75 @@ func TestCustomModelLevelsPageLeadsWithNoneAndSavesTheOffSwitch(t *testing.T) {
 	}
 	if !reflect.DeepEqual(opts.CapEfforts, []string{"minimal"}) {
 		t.Fatalf("levels = %#v, want the ticked levels without none", opts.CapEfforts)
+	}
+}
+
+// The review names the off switch apart from the levels: a model told only to
+// turn thinking off shows "none" there, not the empty level list with
+// ", none" glued onto it (plan 446).
+func TestCustomModelReviewNamesTheOffSwitchAlone(t *testing.T) {
+	useSetupTestCatalog(t)
+	stubLLMProbe(t)
+	selector := &fakeSelector{confirms: []bool{false}, multiSelects: [][]int{{0}}}
+	cfg := setupTestConfig(t, selector)
+	opts, ok, err := PromptMainLLMSetup(withCustomAnswers(cfg, customAnswers{
+		baseURL:  "https://api.example.com/v1",
+		protocol: "OpenAI Chat Completions",
+		key:      "sk-vendor",
+		model:    "gpt-4o-vendor",
+	}))
+	if err != nil || !ok {
+		t.Fatalf("configure err=%v ok=%t", err, ok)
+	}
+	facts := map[string]string{}
+	for _, fact := range selector.reviewFacts[0] {
+		facts[fact.Label] = fact.Value
+	}
+	if got := facts["Supported thinking levels"]; got != "none" {
+		t.Fatalf("review levels = %q, want none alone", got)
+	}
+	if opts.CapReasoningOff == nil || !*opts.CapReasoningOff {
+		t.Fatalf("reasoning off = %v, want the none tick", opts.CapReasoningOff)
+	}
+	if len(opts.CapEfforts) != 0 {
+		t.Fatalf("levels = %#v, want an empty list", opts.CapEfforts)
+	}
+}
+
+// A built-in-table model is not a catalog hit (llm.Hit.CatalogHit): the
+// default-effort page reads its row's hand-ticked levels, exactly as it does
+// for a model nothing describes, while a catalog hit that declares no levels
+// still answers with nothing (plan 446).
+func TestEffortLevelsForBuiltinTableModelReadsTheRow(t *testing.T) {
+	installEffortTestCatalog(t)
+	llm.SetBuiltinModels("volcengine", []llm.Model{{ID: "doubao-seed-2.1-pro"}})
+	t.Cleanup(func() { llm.SetBuiltinModels("volcengine", nil) })
+
+	cfg := setupTestConfig(t, &fakeSelector{})
+	seedEffortRow(t, cfg, process.LLMModelInput{
+		Provider: "volcengine", Model: "doubao-seed-2.1-pro", BaseURL: "https://ark.cn-beijing.volces.com/api/v3",
+		APIKey: strPtrTUI("sk-ark"), CapEfforts: &[]string{"low", "high"},
+	})
+	setup := apiKeyEffortSetup(cfg, "volcengine", "doubao-seed-2.1-pro", "https://ark.cn-beijing.volces.com/api/v3")
+	defer setup.closeState()
+	levels := setup.effortLevelsFor(setup.effortTargetFor(), state.LLMModel{
+		Provider: "volcengine", Model: "doubao-seed-2.1-pro",
+		BaseURL:    "https://ark.cn-beijing.volces.com/api/v3",
+		CapEfforts: []string{"low", "high"},
+	}, true)
+	if !reflect.DeepEqual(levels.Levels, []string{"low", "high"}) {
+		t.Fatalf("levels = %#v, want the row's [low high]", levels.Levels)
+	}
+
+	// The control: a catalog hit that declares no levels gets no levels, found
+	// row or not.
+	quiet := apiKeyEffortSetup(cfg, "openai", "quiet-model", "https://api.openai.com/v1")
+	defer quiet.closeState()
+	if got := quiet.effortLevelsFor(quiet.effortTargetFor(), state.LLMModel{
+		Provider: "openai", Model: "quiet-model", BaseURL: "https://api.openai.com/v1",
+		CapEfforts: []string{"low", "high"},
+	}, true); !got.empty() {
+		t.Fatalf("quiet-model levels = %#v, want empty", got)
 	}
 }
 
@@ -4320,12 +4392,15 @@ func installEffortTestCatalog(t *testing.T) {
 // registerQoderCNLoginBacked registers a qodercn provider factory the way a
 // subscription plugin does, so its rows count as login-backed
 // (llm.LoginBackedProvider): the account's live answer, read even where the
-// catalog knows the model.
+// catalog knows the model. The registration answers this test alone — the
+// cleanup removes it, so a later test does not see qodercn as login-backed
+// only because this one ran first.
 func registerQoderCNLoginBacked(t *testing.T) {
 	t.Helper()
 	llm.RegisterProviderFactory("qodercn", func(llm.ProviderLLMRequest) (llm.LLM, error) {
 		return nil, nil
 	})
+	t.Cleanup(func() { llm.UnregisterProviderFactory("qodercn") })
 }
 
 // readRow reads one stored model row back from the setup's own database: the

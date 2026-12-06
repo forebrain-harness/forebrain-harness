@@ -656,7 +656,7 @@ const SS_MODELS = [
   {id:'llm-demo-07', model:'hy3',                 providerName:'腾讯云 TokenHub', base:'https://tokenhub.tencentmaas.com/v1',          path:'/chat/completions', efforts:[],                                       defaultEffort:''},
   {id:'llm-demo-08', model:'gpt-5.5',             providerName:'ChatGPT',        base:'https://chatgpt.com/backend-api/codex',        path:'/responses',       efforts:['minimal','low','medium','high','xhigh'], defaultEffort:'medium'},
 ];
-const SS_LAB = {none:'关闭思考 none', minimal:'极低 minimal', low:'低 low', medium:'中 medium', high:'高 high', xhigh:'最高 xhigh', max:'极致 max'};
+const SS_LAB = {none:'关闭 none', minimal:'极低 minimal', low:'低 low', medium:'中 medium', high:'高 high', xhigh:'最高 xhigh', max:'极致 max'};
 const SS_DEFAULT = () => ({model:'', effort:''});
 let SS_DRAFT = {}, SS_SAVED = {}, SS_OPEN = true, SS_QUERY = '', SS_NOTICE = false;
 SS_ROWS.forEach(r => { SS_DRAFT[r.id] = SS_DEFAULT(); SS_SAVED[r.id] = SS_DEFAULT(); });
