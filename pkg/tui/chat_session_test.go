@@ -33688,6 +33688,98 @@ func TestCancelledApprovalCardIsACancelWithNoWords(t *testing.T) {
 	}
 }
 
+// A cancelled question is the one gate whose card is not wordless: the ask's
+// refusal body is what it asked, and it is the card the runtime records for
+// the call and the replay draws ("User declined to answer questions" over
+// the questions). The question overlay prints no confirmation line, so a
+// canceled card with no words — which the reducer drops — left the live
+// transcript with nothing but "Worked for" after an Esc, while a resume of
+// the same session drew the declined card.
+func TestCancelledAskKeepsTheRefusalCardTheRuntimeRecords(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	actions := newTestActions(t, db)
+	if err := state.NewSessionStore(db, "main").Ensure(ctx, "session-1", "session-1"); err != nil {
+		t.Fatal(err)
+	}
+	form := state.AskForm{Kind: "user_interaction", SessionID: "session-1", Questions: []state.AskQuestion{{
+		ID: "q1", Prompt: "Which database?",
+		Options: []state.AskOption{{ID: "a", Label: "Postgres"}, {ID: "b", Label: "MySQL"}},
+	}}}
+	act, err := actions.CreateAsk(ctx, form)
+	if err != nil {
+		t.Fatalf("CreateAsk: %v", err)
+	}
+	if _, err := actions.Cancel(ctx, act.ID, "cancelled"); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	args, err := json.Marshal(map[string]any{"questions": []map[string]any{{
+		"id": "q1", "header": "DB", "prompt": "Which database?",
+		"options": []map[string]any{{"id": "a", "label": "Postgres"}, {"id": "b", "label": "MySQL"}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := map[string]any{}
+	if err := json.Unmarshal(args, &input); err != nil {
+		t.Fatal(err)
+	}
+	p := &chatApprovalResume{
+		ActionID: act.ID, RunID: "run-1", SessionID: "session-1",
+		ToolName: "user_interaction",
+		SessionSnapshot: []llm.Message{llm.AssistantMessage(nil, llm.ToolCall{
+			ID: "call-1", Type: llm.ToolTypeFunction,
+			Function: llm.FunctionCall{Name: "user_interaction", Arguments: string(args)},
+		})},
+	}
+	cs := sessionEnv{Home: home, ActionSvc: actions, Runner: &run.Runner{Deps: &run.Deps{Home: home}}}.session()
+	toolCards := make(chan Message, 4)
+	cs.PrependUINotify(func(msg any) {
+		if m, ok := msg.(NewMessageMsg); ok && m.Msg.Kind == MsgKindTool {
+			toolCards <- m.Msg
+		}
+	})
+	t.Cleanup(cs.stopUINotificationDispatcher)
+	cs.notifyToolApprovalDenied(p, act.ID)
+	select {
+	case got := <-toolCards:
+		// The runtime's own card: DeniedToolStep with no words — the cancel's
+		// "cancelled" is the engine's fallback word, never the user's.
+		if got.ToolMeta.Status != "denied" {
+			t.Fatalf("cancelled ask card status = %q, want the runtime's denied", got.ToolMeta.Status)
+		}
+		if got.ToolMeta.DenyFeedback != "" {
+			t.Fatalf("the cancel's fallback word leaked into the card as the user's words: %q", got.ToolMeta.DenyFeedback)
+		}
+		if want := tool.DeniedToolDisplayBody("user_interaction", input, ""); got.Content != want || !strings.Contains(got.Content, "Which database?") {
+			t.Fatalf("cancelled ask card body = %q, want what it asked: %q", got.Content, want)
+		}
+		// The reducer draws it, and it says what happened.
+		var r Reducer
+		frames := r.Reduce(NewMessageMsg{Msg: got}).Frames
+		cards := 0
+		for _, f := range frames {
+			if f.Kind != FrameTool {
+				continue
+			}
+			cards++
+			if header := tool.DisplayHeader(tool.DisplayFrame{Title: "user_interaction", Meta: f.ToolMeta, Final: true, Content: f.Content}, ""); header != "User declined to answer questions" {
+				t.Fatalf("card header = %q, want the declined ask's", header)
+			}
+		}
+		if cards != 1 {
+			t.Fatalf("card count = %d, want the cancelled ask's one card: %#v", cards, frames)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for the cancelled ask's card")
+	}
+}
+
 // When the action cannot be read the verdict is unknown, and the card keeps the
 // shape it has always had — a denial with no words — rather than guessing. It
 // draws nothing (the gate rule drops a wordless refusal), which loses nothing:

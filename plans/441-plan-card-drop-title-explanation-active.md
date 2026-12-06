@@ -1,6 +1,6 @@
 # 441 · plan 卡三删：payload 的 Explanation、item 的 title、工作行任务名（Active）
 
-**Status**: DONE（**APPROVE**，2026-12-05；worktree `.worktrees/exec-441-plan-card-drop-labels`／分支同名，提交 `7fcdf13f`，基点 `8e914be9`，未合并——见文末「Implementation Status」）
+**Status**: DONE（**APPROVE**，2026-12-05；**已合并**：owner 指令下 rebase 到 `aadc0a81` 后 `--ff-only` 落 dev `72ce75c0`，worktree 与同名分支已删——见文末「Implementation Status」）
 **基线**: dev `fa55dd65`（2026-12-05）；下列全部源码锚点均在该提交上核实（含一轮独立冷读评审，2026-12-05，发现已全部折入），执行前逐条 `git show fa55dd65:<path> | sed -n 'A,Bp'` 对照，内容不一致即 STOP。
 **类型 / 优先级 / 规模 / 风险**: UI + 引擎契约删除 / P1 / M / MED（三端 UI 与两条线上 JSON 契约 `plan_updated`、run-end payload 变窄，旧键自然忽略）
 **worktree**: `.worktrees/exec-441-plan-card-drop-labels`（从 dev 建）
@@ -358,7 +358,7 @@ dev 在计划审批期间前进：`fa55dd65` → **`8e914be9`**（439 合并 `8e
 ## Implementation Status
 
 **VERDICT: APPROVE**（2026-12-05；执行器 alibaba/deepseek-v4.1-flash-1017，tech lead 在同一 worktree 独立重跑全部 Done 判据）
-**WORKTREE**: `.worktrees/exec-441-plan-card-drop-labels`，分支 `exec-441-plan-card-drop-labels`，基点 `8e914be9`（dev），单提交 `7fcdf13f`「fix(plan): the checklist is its rows and its counters」——41 文件 +163/−621，未 push、未合并（合并是 owner 的决定）。
+**WORKTREE**: `.worktrees/exec-441-plan-card-drop-labels`，分支 `exec-441-plan-card-drop-labels`，基点 `8e914be9`（dev），单提交 `7fcdf13f`「fix(plan): the checklist is its rows and its counters」——41 文件 +163/−621。**合并（2026-12-06，owner 指令「合并回主树dev分支，删除worktree和同名分支」）**：dev 已前进两个 docs 提交（`f34b555c`、`aadc0a81`，只动 plans/），在 worktree 内 `git rebase dev` → `72ce75c0`（`git diff 7fcdf13f HEAD -- pkg frontend editors cmd scripts` 为空，代码与评审过的提交逐字节一致），主树 `git merge --ff-only` 落 dev；`pkg/tui/chat_session_test.go` 带另一会话（-69）的 92 行未提交 WIP，按「备份→restore→merge→`apply --3way`→新增行逐行比对一致→reset 取消暂存」贴回，已回执对方。合并态门禁（主树亲跑）：gofmt 空、vet 静默、event/state/tool/turn/gateway ok、`pkg/architecture` 恰 4 个基线既有 FAIL、frontend typecheck 0 错 + 1737 测试、VS Code 宿主 173 过、webview 163 过（`pkg/tui` 全量在主树未跑——树上带 -69 的 WIP；该提交的 `pkg/tui` 已在 worktree 以同代码跑过 ok 231s）。随后 `git worktree remove` + `git branch -d` 完成；未 push。
 
 **任务状态**：Step 0（基线门禁 + 改前取证 4 份）done；Step 1（event/state/tool/turn）done；Step 2（TUI）done；Step 3（gateway）done；Step 4（web，含 e2e 种子）done；Step 5（VS Code 宿主）done；Step 6（全量门禁）done；Step 7（真机 5 份）done。§9 第 3 问按裁决只写答案不实施。
 
