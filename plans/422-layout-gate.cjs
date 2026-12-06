@@ -83,7 +83,7 @@ const PROVIDERS = {
   providers: [
     { id: 'openai', name: 'OpenAI', loginBacked: false, endpoints: [{ name: '标准', baseUrl: 'https://api.openai.com/v1', apiPath: '/chat/completions' }] },
     { id: 'deepseek', name: 'DeepSeek', loginBacked: false, endpoints: [{ name: '标准', baseUrl: 'https://api.deepseek.com/v1', apiPath: '/chat/completions' }] },
-    // Its first line is Anthropic-compatible, so choosing it locks the protocol
+    // Its first line is a registered line, so choosing it locks the protocol
     // and greys the field out (the prototype's own rule).
     { id: 'minimax', name: 'MiniMax', loginBacked: false, endpoints: [
       { name: '国际站', baseUrl: 'https://api.minimax.io/anthropic', apiPath: '/v1/messages' },
@@ -677,8 +677,8 @@ function hexToRgb(hex) {
           assert.equal(refused.stillOnForm, true);
         });
 
-        // An Anthropic-compatible first line chooses the protocol and greys
-        // the field out; typing an address releases it again.
+        // A registered first line chooses the protocol and greys the field
+        // out; an address nobody registered releases it again.
         await page.click('[data-testid="models-provider-trigger"]');
         await page.waitForSelector('[data-testid="models-provider-search"]');
         await page.click('[data-provider="minimax"]');
@@ -688,7 +688,7 @@ function hexToRgb(hex) {
           value: document.querySelector('[data-testid="models-protocol-select"]').value,
           arrow: document.querySelector('[data-testid="models-endpoint-toggle"]') !== null,
         }));
-        check(`form page at ${width}px ${theme}: an Anthropic-compatible line locks the protocol`, () => {
+        check(`form page at ${width}px ${theme}: a registered line locks the protocol`, () => {
           assert.equal(locked.disabled, true);
           assert.equal(locked.value, '/v1/messages');
           assert.equal(locked.arrow, true, 'the address field offers its lines');

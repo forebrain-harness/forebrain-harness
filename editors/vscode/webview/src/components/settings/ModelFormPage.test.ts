@@ -37,7 +37,7 @@ const PROVIDERS = {
       endpoints: [{ name: '标准', baseUrl: 'https://api.deepseek.com', apiPath: '/chat/completions' }],
     },
     {
-      // Its first line is Anthropic-compatible, so choosing it locks the
+      // Its first line is a registered line, so choosing it locks the
       // protocol (the prototype's own rule).
       id: 'minimax',
       name: 'MiniMax',
@@ -676,7 +676,7 @@ describe('the model form drawn as a settings page', () => {
     expect(wrapper.get('[data-testid="models-protocol-input"]').attributes('aria-invalid')).toBe('true')
   })
 
-  it('「自定义协议」 saves verbatim, with the stored completions path', async () => {
+  it('「自定义协议」 clears the protocol error, and saves verbatim with the stored completions path', async () => {
     vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
     const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue({ ...row, id: 'row-new' })
@@ -687,9 +687,20 @@ describe('the model form drawn as a settings page', () => {
     await wrapper.get('[data-testid="models-base-url"]').setValue('https://api.example.com/v1')
     await wrapper.get('[data-testid="models-model-name"]').setValue('glm-5')
     await settleCatalog()
+
+    // A save without a protocol is refused here; choosing 「自定义协议」 must
+    // clear that message, not leave it standing until the next validation.
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+    expect(create).not.toHaveBeenCalled()
+    expect(alerts(wrapper)).toContain('请选择或输入接口协议。')
+    expect(wrapper.get('[data-testid="models-protocol-input"]').attributes('aria-invalid')).toBe('true')
+
     await wrapper.get('[data-testid="models-protocol-trigger"]').trigger('click')
     await wrapper.get('#model-protocol-3').trigger('click')
     await flushPromises()
+    expect(alerts(wrapper)).not.toContain('请选择或输入接口协议。')
+    expect(wrapper.find('[data-testid="models-protocol-input"]').attributes('aria-invalid')).toBeUndefined()
 
     await wrapper.get('[data-testid="models-save"]').trigger('click')
     await flushPromises()
@@ -698,19 +709,21 @@ describe('the model form drawn as a settings page', () => {
 
   it('turning thinking off hides the level boxes, the dropdown and the lookup row', async () => {
     vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
-    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
+    // The lookup never answers, so the row keeps saying 查询中 while it is in
+    // flight — the third row the switch has to take down with it.
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockImplementation(() => new Promise(() => {}))
     const wrapper = mountPage()
     await flushPromises()
     await pickProvider(wrapper, 'deepseek')
     await wrapper.get('[data-testid="models-model-name"]').setValue('glm-5')
     await settleCatalog()
 
-    await wrapper.get('[data-effort="low"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('select[data-field="defaultEffort"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('查询中')
+    expect(wrapper.find('[data-effort]').exists()).toBe(true)
 
     await wrapper.get('[data-switch="reasoning"]').trigger('click')
     await flushPromises()
+    expect(wrapper.text()).not.toContain('查询中')
     expect(wrapper.find('select[data-field="defaultEffort"]').exists()).toBe(false)
     expect(wrapper.find('[data-effort]').exists()).toBe(false)
   })

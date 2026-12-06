@@ -144,8 +144,8 @@ const props = defineProps<{
   /** The three protocol entries the gateway lists, in its order. */
   protocols: { apiPath: string; name: string }[]
   /** Drawn as the panel's settings page (plan 438): a native `<select>` in the
-   *  page's own order, greyed out while an Anthropic-compatible line has made
-   *  the choice. */
+   *  page's own order, greyed out while the address is one of the provider's
+   *  registered lines — the control then shows that line's protocol. */
   page?: boolean
   disabled?: boolean
   invalid?: boolean

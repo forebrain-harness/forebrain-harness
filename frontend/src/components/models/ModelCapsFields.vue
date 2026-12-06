@@ -351,11 +351,12 @@ const props = withDefaults(
     /** Levels a source listed; empty when none did. */
     sourceEfforts: string[]
     effortsKnown: boolean
-    /** The default-effort dropdown's levels, in picker order: the levels this
-     *  model can be given, `none` among them only where turning thinking off is
-     *  both possible and sendable. The caller computes them, because it is also
-     *  the one that has to reset a stored default those levels no longer offer
-     *  (plan 311). */
+    /** The default-effort dropdown's levels, in picker order: the levels as the
+     *  catalog lists them (「关闭」 only where the catalog declares it), or —
+     *  for a model the catalog does not know — the levels ticked by hand,
+     *  「关闭」 among them once it is ticked. The caller computes them, because
+     *  it is also the one that has to reset a stored default those levels no
+     *  longer offer. */
     options: string[]
     effortsLoading?: boolean
     params: string
@@ -363,7 +364,7 @@ const props = withDefaults(
      *  with the page's own validation message under the parameters. */
     page?: boolean
     /** Whether the agent may pick this row for a subagent on its own; the page
-     *  draws it as one of the prototype's checkboxes. */
+     *  draws it as one of the prototype's switch rows. */
     subagentAllowed?: boolean
     paramsError?: string
   }>(),
@@ -582,7 +583,8 @@ function onRelease(): void {
   dragging = null
 }
 
-/** The levels a person may tick: the six, `none` being a capability. */
+/** The levels a person may tick: the seven, 「关闭」 (`none`) first — it is a
+ *  level of its own now, and ticking it stores the off switch. */
 const pickableLevels = EFFORT_CHOICES
 
 const inputBoxes = MODEL_CAPABILITIES

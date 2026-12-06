@@ -139,7 +139,7 @@
             :disabled="protocolLocked"
             :invalid="Boolean(pageErrors.protocol)"
             :described-by="pageErrors.protocol ? 'mf-protocol-error' : undefined"
-            @update:verbatim="draft.verbatim = $event"
+            @update:verbatim="draft.verbatim = $event; pageErrors.protocol = ''"
             @update:model-value="pageErrors.protocol = ''"
           />
           <p v-if="pageErrors.protocol" id="mf-protocol-error" class="mf-error" role="alert">{{ pageErrors.protocol }}</p>
