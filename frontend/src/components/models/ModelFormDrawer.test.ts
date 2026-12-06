@@ -404,6 +404,7 @@ describe('ModelFormDrawer default effort', () => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
       effortsKnown: true,
       efforts: ['none', 'low', 'medium'],
+      catalogId: 'deepseek/deepseek-v4-pro',
     })
     const wrapper = mountDrawer({
       row: row({ effortsKnown: true, catalogCaps: { efforts: ['none', 'low', 'medium'] } }),
@@ -420,6 +421,7 @@ describe('ModelFormDrawer default effort', () => {
       effortsKnown: true,
       efforts: ['low', 'medium'],
       reasoningOff: true,
+      catalogId: 'deepseek/deepseek-v4-pro',
     })
     const off = mountDrawer({
       row: row({ caps: { reasoningOff: true }, effortsKnown: true, catalogCaps: { efforts: ['low', 'medium'], reasoningOff: true } }),
@@ -430,7 +432,11 @@ describe('ModelFormDrawer default effort', () => {
   })
 
   it('leaves it out where the model cannot turn thinking off', async () => {
-    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: true, efforts: ['low', 'high'] })
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+      effortsKnown: true,
+      efforts: ['low', 'high'],
+      catalogId: 'deepseek/deepseek-v4-pro',
+    })
     const wrapper = mountDrawer({
       row: row({ effortsKnown: true, catalogCaps: { efforts: ['low', 'high'] } }),
     })
@@ -496,7 +502,11 @@ describe('ModelFormDrawer default effort', () => {
   })
 
   it('a row the catalog knows saves neither efforts nor reasoning_off', async () => {
-    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: true, efforts: ['low', 'medium'] })
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+      effortsKnown: true,
+      efforts: ['low', 'medium'],
+      catalogId: 'deepseek/deepseek-v4-pro',
+    })
     const update = vi.spyOn(forebrainApi, 'updateLlmModel').mockResolvedValue(row())
     const wrapper = mountDrawer({
       row: row({
@@ -524,6 +534,7 @@ describe('ModelFormDrawer default effort', () => {
       // The Messages answer: none is not sendable, so the dropdown's list
       // narrows and the stored default has no home.
       efforts: ['low', 'medium'],
+      catalogId: 'deepseek/deepseek-v4-pro',
     }))
     const update = vi.spyOn(forebrainApi, 'updateLlmModel').mockResolvedValue(row())
     const wrapper = mountDrawer({
@@ -544,6 +555,7 @@ describe('ModelFormDrawer default effort', () => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
       effortsKnown: true,
       efforts: ['none', 'low', 'medium'],
+      catalogId: 'deepseek/deepseek-v4-pro',
     })
     const update = vi.spyOn(forebrainApi, 'updateLlmModel').mockResolvedValue(row())
     const wrapper = mountDrawer({
@@ -567,7 +579,11 @@ describe('ModelFormDrawer default effort', () => {
      *  lists decide the one the form opens on, and the whole caps block travels
      *  (the gateway replaces it, plan 311 §2.2). */
     async function savedCaps(efforts: string[]): Promise<Record<string, unknown>> {
-      vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: true, efforts })
+      vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+        effortsKnown: true,
+        efforts,
+        catalogId: 'deepseek/glm-5.3',
+      })
       const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue(row())
       const wrapper = mountDrawer({ mode: 'add', row: null })
       await flushPromises()
@@ -689,11 +705,13 @@ describe('ModelFormDrawer default effort', () => {
 })
 
 // A catalog hit is a model the catalog knows — its answer matched an entry, or
-// the opened row carries the id it matched when saved. Its levels are the
-// catalog's business alone: a hit that names no levels offers none, whatever
-// the row stored, and nothing about levels travels with the save (plan 444
-// R2). Only a model the catalog does not know offers the ticked boxes.
-describe('ModelFormDrawer catalog hit without levels', () => {
+// the opened row carries the id it matched when saved. A hit's levels are the
+// catalog's business: the dropdown offers the catalog's own list (a hit that
+// names no levels names none, and then the whole level group is hidden),
+// whatever the row stored, and nothing about levels travels with the save
+// (plan 444 R2). Only a model the catalog does not know offers the ticked
+// boxes.
+describe('ModelFormDrawer catalog hits', () => {
   it('a hit the catalog answers with no levels shows no level fields', async () => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
       effortsKnown: false,
@@ -737,6 +755,44 @@ describe('ModelFormDrawer catalog hit without levels', () => {
     expect(caps).not.toHaveProperty('efforts')
     expect(caps).not.toHaveProperty('reasoningOff')
     expect(caps).not.toHaveProperty('defaultEffort')
+    wrapper.unmount()
+  })
+
+  it('a hit with levels keeps the catalog list and the stored default', async () => {
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+      effortsKnown: true,
+      efforts: ['low', 'medium', 'high'],
+      catalogId: 'zhipuai/glm-5',
+    })
+    const update = vi.spyOn(forebrainApi, 'updateLlmModel').mockResolvedValue(row())
+    const wrapper = mountDrawer({
+      row: row({
+        provider: 'custom',
+        custom: true,
+        model: 'glm-5',
+        catalogId: 'zhipuai/glm-5',
+        // The row stores the catalog answer it was saved against, efforts
+        // included — that is what keeps the stored default standing through
+        // the window before the lookup answers.
+        catalogCaps: { efforts: ['low', 'medium', 'high'] },
+        caps: { defaultEffort: 'high' },
+      }),
+    })
+    await flushPromises()
+    await settleCaps()
+
+    // The catalog knows this model and lists its levels: the dropdown carries
+    // them, and the stored default stays — a hit is not a wipe.
+    expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual(['low', 'medium', 'high'])
+    expect(wrapper.find('[data-field="defaultEffort"]').exists()).toBe(true)
+    expect(wrapper.find('[data-effort]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+    const caps = (update.mock.calls[0][1] as { caps: Record<string, unknown> }).caps
+    expect(caps.defaultEffort).toBe('high')
+    expect(caps).not.toHaveProperty('efforts')
+    expect(caps).not.toHaveProperty('reasoningOff')
     wrapper.unmount()
   })
 })

@@ -128,6 +128,7 @@ async function mountSliderPage(caps: { contextWindow: number; maxOutput?: number
   vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
     effortsKnown: true,
     efforts: ['low', 'medium', 'high'],
+    catalogId: 'deepseek/deepseek-v4-pro',
     ...caps,
   })
   const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue({ ...row, id: 'row-new' })
@@ -469,6 +470,7 @@ describe('the model form drawn as a settings page', () => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
       effortsKnown: true,
       efforts: ['low', 'medium', 'high'],
+      catalogId: 'deepseek/deepseek-v4-pro',
       contextWindow: 128000,
       maxOutput: 32768,
     })
@@ -745,6 +747,26 @@ describe('the model form drawn as a settings page', () => {
     expect(wrapper.find('[data-effort]').exists()).toBe(false)
     expect(wrapper.find('select[data-field="defaultEffort"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('查询中')
+  })
+
+  it('a catalog hit with levels keeps the catalog list in the dropdown', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    // The catalog knows this model and lists its levels: the page's dropdown
+    // carries them, and no ticked boxes stand in for a list that exists.
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+      effortsKnown: true,
+      efforts: ['low', 'medium', 'high'],
+      catalogId: 'zhipuai/glm-5',
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'deepseek')
+    await wrapper.get('[data-testid="models-model-name"]').setValue('glm-5')
+    await settleCatalog()
+
+    const effort = wrapper.get('select[data-field="defaultEffort"]').element as HTMLSelectElement
+    expect([...effort.options].map((option) => option.value)).toEqual(['low', 'medium', 'high'])
+    expect(wrapper.find('[data-effort]').exists()).toBe(false)
   })
 
   it('asks for an endpoint the client can call', async () => {

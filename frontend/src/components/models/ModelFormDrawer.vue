@@ -806,14 +806,13 @@ const capsWrite = computed<LlmModelCaps>(() => {
 })
 
 /** The dropdown's own options: the levels this model can be given. A model the
- *  catalog knows has none of its own here — the catalog's answer rules, and a
- *  hit that names no levels names none — while a model it does not know offers
- *  the levels ticked by hand, 「关闭」 among them once it is ticked (owner
- *  2026-12-05). */
+ *  catalog knows offers the levels as the catalog lists them — a hit that
+ *  names no levels names none — whatever the row stored; a model it does not
+ *  know offers the levels ticked by hand, 「关闭」 among them once it is
+ *  ticked (owner 2026-12-05). */
 const effortOptions = computed<string[]>(() => {
-  if (catalogHit.value) return []
   const named =
-    effortsKnown.value || sourceEfforts.value.length
+    catalogHit.value || effortsKnown.value || sourceEfforts.value.length
       ? [...sourceEfforts.value]
       : [...draft.efforts]
   return (EFFORT_LEVELS as readonly string[]).filter((level) => named.includes(level))
