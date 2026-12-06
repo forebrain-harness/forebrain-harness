@@ -20,7 +20,7 @@
 - **Depends on**: 443（`SupportsImage`）
 - **Category**: feature
 - **Planned at**: 443 落地后的 dev，2026-12-05
-- **Status**: TODO
+- **Status**: DONE（2026-12-06 execute＋评审 APPROVE，1 轮修订；提交 `bfc196a0`＋`1a23a1ee` 在 `.worktrees/445-connect-form-prototype-rules`，基点 `7c988dcc`，经 owner 授权 ff-only 落 dev `1a23a1ee`，未 push；详见文末 Implementation Status）
 
 ## Why this matters
 
@@ -198,6 +198,49 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tui -count=
 - 443 未落 dev，或 Drift check 不符。
 - 需要改 `pkg/turn`、`pkg/process`、网关、Web 或 VS Code 才能完成。
 - `pkg/tui` 出现与本计划无关的红灯：记录后继续；新增失败即 STOP。
+
+## Implementation Status
+
+**Verdict**: APPROVE（执行评审，1 轮修订后通过；2026-12-06）
+**Executor**: `zhipuai/glm-5.3-flash`（model id `llm-legacy-2b142de00d7808ed`，reasoning max），独立执行子代理
+**Worktree**: `.worktrees/445-connect-form-prototype-rules`，分支 `445-connect-form-prototype-rules`，基点 `7c988dcc`（dev，含 443、444 的合并与计划记录）。2026-12-06 经 owner 授权在主树 ff-only 落 dev `1a23a1ee`，未 push；worktree 与同名分支保留。
+**Commits**: `bfc196a0` feat(tui): custom model form per prototype rules（2 文件 +319/−84）；`1a23a1ee` fix(tui): a catalog-known model reads no row levels（2 文件 +99/−17）。合计 2 文件 +406/−89。
+
+### 任务完成情况
+
+| Step | 状态 | 结果 |
+|---|---|---|
+| Drift check | 完成 | HEAD `7c988dcc`；`pkg/tui` 与 `pkg/llm/catalog.go` 无未提交改动；`SupportsImage` 命中；Current state 承重摘录逐段核对 |
+| 1 档位页 | 完成 | 七项表 `none` 在首，`customThinkingOff` 删除，标题更新，选项直接遍历表（`turn.EffortEnglishLabel`），存量行的选中集合含 `CapReasoningOff` 为真时的 `none`，收尾按计划；`asksThinkingLevels` 改 `return !ok`；`effortLevelsFor` 行分支按评审裁决改写（见偏差 1） |
+| 2 保存重算 | 完成 | `options()` 自定义分支按计划片段：`CapEfforts` 非 nil 总写出，命中取 `[]` 与目录是否含 `none`，未命中取手选 |
+| 3 协议页 | 完成 | 第五项「Enter a request path」，`typedRequestPath()` 空 or 非 `/` 开头重问，`s.apiPath, s.urlVerbatim = path, false`；新标题；预选跳过第五项（见偏差 2） |
+| 4 图片默认值 | 完成 | `inputsDefault` 读 `hit.SupportsImage`，注释写明 owner 裁决 |
+| 5 测试 | 完成 | 计划列出的既有用例改写与四条新用例落地，先红后绿；修订轮按裁决改写两条钉旧优先级的子测并补三条订阅/命中对照 |
+| 6 验证 | 完成 | 见下 |
+| 7 收尾 | 评审方完成 | 本节与 README 行由评审方更新 |
+
+### 评审方亲自复跑的结果（2026-12-06，最终提交 `1a23a1ee`，全部在 worktree 内）
+
+- 范围：`git diff --stat 7c988dcc..HEAD` 恰 2 文件（`pkg/tui/setup.go`、`pkg/tui/setup_test.go`），均在 Files to change；`git status --porcelain` 为空。
+- `gofmt -l pkg/tui` 空；`CGO_ENABLED=1 go vet -tags fts5 ./pkg/tui` 退出码 0。
+- 聚焦 `go test -tags fts5 ./pkg/tui -run 'TestCustomModel|TestConnectDefaultEffort|TestConfigureEffortPage|TestInputsPage|TestOnboard' -count=1`：`ok 12.185s`，29 个顶层用例、51 个子测全 PASS，含四条新用例与修订轮的五条子测。
+- 整包 `go test -tags fts5 ./pkg/tui -count=1`：`ok 230.251s`，0 个 `--- FAIL`。
+- 真机：执行者按 run-forebrain 的 driver 在 tmux 走 `/connect` → Custom model → 协议页 → 「Enter a request path」输入 `/v1/run` → 模型名 `gpt-4o-vendor`（目录未命中）→ 档位页 → review → 保存。评审方复读三张 `capture-pane -p`：协议页五行、新标题；档位页 `none` 排第一、共七项、末尾无单独 off 项；review `Protocol: /v1/run`、`Endpoint: https://api.example.com/v1/v1/run`、`Default reasoning effort: none`；执行者另查库：保存行 `api_path=/v1/run | url_verbatim=0 | cap_efforts_json=[] | cap_reasoning_off=1`。修订轮未动 `customProtocol`/`customThinkingLevels`/`options()`（diff 核对 0 处），三张截图仍对最终提交有效。
+
+### 偏差与判断
+
+1. 评审裁决（第 1 轮）：`effortLevelsFor` 行分支。执行者只给 `CapEfforts` 加了条件、保留行里 `CapReasoningOff` 的旧优先级，并把条件写成 `!catalogKnown && (… || LoginBacked)`（`catalogKnown` 是 `ReasoningEfforts().known`）。评审裁定按 Step 1.3 原文两头都改：「目录命中」以 `llm.LookupCatalog` 是否命中为准（命中但未声明档位也算命中），非订阅行命中后既不读 `CapEfforts` 也不读 `CapReasoningOff`；订阅（login-backed）行照旧两者都读——原写法让命中模型的订阅行不再读 `CapEfforts`，违背「订阅行照旧」。最终：`catalogHit` 取自 `LookupCatalog`，`loginBacked := llm.LoginBackedProvider(t.Provider)`，`row.CapEfforts != nil && (loginBacked || !catalogHit)`，`row.CapReasoningOff != nil && (loginBacked || !catalogHit)`。
+2. 协议页第五项与「OpenAI Chat Completions」同路径同 `Verbatim=false`，`customProtocol` 的预选循环跳过末项，否则已配 chat-completions 的模型会被预选到「Enter a request path」。计划外两行，服务于「只作列表项」。接受。
+3. 测试：Step 5 写「断言里的选项顺序不变」，但 `TestConnectDefaultEffortDefaultSelection`「a row that says the model cannot turn thinking off hides the off switch」与 `TestConnectDefaultEffortOffSplit`「an explicit no wins over the catalog's none」钉的正是 Step 1.3 要退役的规则（内置行 `CapReasoningOff=false` 压过目录的 `none`）。评审裁定两条改期望为目录的 `none` 保留（`["none","low","medium"]`）并改名；另补三条对照：订阅行 `CapReasoningOff=false` 仍隐藏 `none`、订阅行 `CapEfforts` 仍压过目录档位、目录命中但无档位（`openai/quiet-model`，无 `reasoning_options`）不读行的手选档位而无档位页、目录未命中照旧读行。
+4. 测试夹具：`registerQoderCNLoginBacked` 用 `llm.RegisterProviderFactory("qodercn", …)` 让行算作 login-backed（`llm.LoginBackedProvider` 查的是 provider factory，不是 appcfg 插件），照 `pkg/turn/models_test.go` 的先例不做注销；本文件其余 `qodercn` 用例本就按 login-backed 写。全局注册无清理是既有的测试隔离瑕疵，记录不扩。
+5. `third_party` 下载停滞，从主树只读拷贝（gitignored，未进提交）；数据卷一度只剩 503MiB 导致链接失败，执行者按 owner 的 macos-disk-reclaim 技能 `go clean -cache` 回收 13G（Docker 未运行、未动数据），此后约 10Gi 可用。
+6. 真机二进制在提交前构建，版本串显示基点 `7c988dcc`，但页面内容（五行协议页、新标题、`none` 在首）证明编译进的是 worktree 的新代码。
+
+### 未做与遗留
+
+- review 行「Supported thinking levels: , none」：只勾 `none` 时 `thinkingLabel` 把空档位列表与 off 拼成「, none」，旧代码同样输出，属既有的外观问题，不在本计划范围。
+- 过渡期不一致（owner 已选「保存时按新规则重算」）：目录命中但无档位的模型若行里留着旧的手选档位，终端与 Web 表单都不再显示它们，运行时 `applyModelOverride` 与网关行读路径仍按「目录无档位则读行」把旧覆盖值当真，直到该行经任一面重新保存被清成空档位。运行时不在本计划范围。
+- worktree 与同名分支保留（合并由 owner 授权评审方 ff-only 执行）。
 
 ## Maintenance notes
 
