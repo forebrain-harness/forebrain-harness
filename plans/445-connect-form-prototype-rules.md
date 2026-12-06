@@ -203,7 +203,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tui -count=
 
 **Verdict**: APPROVE（执行评审，1 轮修订后通过；2026-12-06）
 **Executor**: `zhipuai/glm-5.3-flash`（model id `llm-legacy-2b142de00d7808ed`，reasoning max），独立执行子代理
-**Worktree**: `.worktrees/445-connect-form-prototype-rules`，分支 `445-connect-form-prototype-rules`，基点 `7c988dcc`（dev，含 443、444 的合并与计划记录）。2026-12-06 经 owner 授权在主树 ff-only 落 dev `1a23a1ee`，未 push；worktree 与同名分支保留。
+**Worktree**: `.worktrees/445-connect-form-prototype-rules`，分支 `445-connect-form-prototype-rules`，基点 `7c988dcc`（dev，含 443、444 的合并与计划记录）。2026-12-06 经 owner 授权在主树 ff-only 落 dev `1a23a1ee`，未 push；2026-12-06 按 owner 指令删除 worktree 与同名分支（两个提交都在 dev 上）。
 **Commits**: `bfc196a0` feat(tui): custom model form per prototype rules（2 文件 +319/−84）；`1a23a1ee` fix(tui): a catalog-known model reads no row levels（2 文件 +99/−17）。合计 2 文件 +406/−89。
 
 ### 任务完成情况
@@ -240,7 +240,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tui -count=
 
 - review 行「Supported thinking levels: , none」：只勾 `none` 时 `thinkingLabel` 把空档位列表与 off 拼成「, none」，旧代码同样输出，属既有的外观问题，不在本计划范围。
 - 过渡期不一致（owner 已选「保存时按新规则重算」）：目录命中但无档位的模型若行里留着旧的手选档位，终端与 Web 表单都不再显示它们，运行时 `applyModelOverride` 与网关行读路径仍按「目录无档位则读行」把旧覆盖值当真，直到该行经任一面重新保存被清成空档位。运行时不在本计划范围。
-- worktree 与同名分支保留（合并由 owner 授权评审方 ff-only 执行）。
+- worktree 与同名分支已按 owner 指令删除（合并由 owner 授权评审方 ff-only 执行）。
 
 ## Maintenance notes
 

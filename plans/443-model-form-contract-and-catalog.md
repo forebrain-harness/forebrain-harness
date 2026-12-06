@@ -262,7 +262,7 @@ node plans/440-prototype-model-catalog-echo.test.cjs           # PASS: 27 checks
 
 **Verdict**: APPROVE（执行评审，0 轮修订；2026-12-06）
 **Executor**: `zhipuai/glm-5.3-flash`（model id `llm-legacy-2b142de00d7808ed`，reasoning max），独立执行子代理
-**Worktree**: `.worktrees/443-model-form-contract-and-catalog`，分支 `443-model-form-contract-and-catalog`，基点 `584a910d`（dev 上的本计划集基线提交）。2026-12-06 经 owner 授权在主树 ff-only 落 dev `b74534e2`，未 push；worktree 与同名分支保留（444、445 的 Drift check 以此为准）。
+**Worktree**: `.worktrees/443-model-form-contract-and-catalog`，分支 `443-model-form-contract-and-catalog`，基点 `584a910d`（dev 上的本计划集基线提交）。2026-12-06 经 owner 授权在主树 ff-only 落 dev `b74534e2`，未 push；2026-12-06 按 owner 指令删除 worktree 与同名分支（提交都在 dev 上）。
 **Commits**: `b74534e2` feat(models): image modality, custom paths, 关闭 label（18 文件 +305/−69）
 
 ### 任务完成情况

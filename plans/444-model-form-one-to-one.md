@@ -420,7 +420,7 @@ git status --short                                                   # 没有 pl
 
 **Verdict**: APPROVE（执行评审，1 轮修订后通过；2026-12-06）
 **Executor**: `zhipuai/glm-5.3-flash`（model id `llm-legacy-2b142de00d7808ed`，reasoning max），独立执行子代理
-**Worktree**: `.worktrees/444-model-form-one-to-one`，分支 `444-model-form-one-to-one`，基点 `05910428`（dev，含 443 的合并与计划记录）。2026-12-06 经 owner 授权在主树 ff-only 落 dev `9b8ac3bf`，未 push；worktree 与同名分支保留。
+**Worktree**: `.worktrees/444-model-form-one-to-one`，分支 `444-model-form-one-to-one`，基点 `05910428`（dev，含 443 的合并与计划记录）。2026-12-06 经 owner 授权在主树 ff-only 落 dev `9b8ac3bf`，未 push；2026-12-06 按 owner 指令删除 worktree 与同名分支（四个提交都在 dev 上，分支尖 `52d34569`）。
 **Commits**: `76cd48db` feat(models): align the model form with the 444 prototype（12 文件 +762/−186）；`9b8ac3bf` fix(models): clear the protocol error on 自定义协议; stale docs（5 文件 +35/−20）；合并后补修 `87b45049` fix(models): a catalog hit without levels shows no boxes 与 `52d34569` fix(models): a catalog hit keeps the catalog's levels in the dropdown（合计 4 文件 +179/−17，见文末「评审后补修」）。
 
 ### 任务完成情况
@@ -460,7 +460,7 @@ git status --short                                                   # 没有 pl
 ### 未做与遗留
 
 - `pnpm test` 在新 worktree 里偶发退出码 1：`SubagentConversation.test.ts` 的 `vue-stream-markdown` 懒加载在环境拆除后才返回（`EnvironmentTeardownError`），1748 个测试本身全过。评审方在 `76cd48db` 上三次运行两次退出 1、一次退出 0；同一环境把 frontend 文件换回基点版本后退出 0。属既有竞态，与本计划改动无关，444 未碰聊天组件；未处理，单列给 owner。
-- worktree 与同名分支保留（合并由 owner 授权评审方 ff-only 执行）。
+- worktree 与同名分支已按 owner 指令删除（合并由 owner 授权评审方 ff-only 执行）。
 
 ### 评审后补修（2026-12-06，合并后复审发现 Done 判据未达）
 

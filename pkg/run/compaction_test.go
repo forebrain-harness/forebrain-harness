@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -334,6 +336,85 @@ func TestConversationSummaryRequestStartsLikeTheConversation(t *testing.T) {
 	}
 	if strings.Join(toolNames(turnTools), ",") != strings.Join(toolNames(summaryTools), ",") || len(summaryTools) == 0 {
 		t.Fatalf("summary tools %v differ from the turn's %v", toolNames(summaryTools), toolNames(turnTools))
+	}
+}
+
+// TestConversationSummaryRunsOnTheSessionsOwnModel pins the model a request
+// sent outside a turn runs on. The idle composer's next-step suggestion — and
+// an explicit /compact — reach the model through this summarizer with the
+// turn's outer context, which carries no model selection: RunContent injects
+// the session's stored row into the run's own context only. Without resolving
+// that row here the request falls through to the agent's configured default,
+// another provider entirely, whose refusal is silent.
+func TestConversationSummaryRunsOnTheSessionsOwnModel(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	const sid = "cli-summary-model"
+	_, _ = sessions.Append(ctx, sid, "user", "what does the service do?")
+	_, _ = sessions.Append(ctx, sid, "assistant", "it compacts conversations")
+	if stored, err := sessions.SaveSessionModelSelection(ctx, sid, state.SessionModelSelection{
+		ModelID: "llm-2", Provider: "openai", Model: "gpt-session",
+	}); err != nil || !stored {
+		t.Fatalf("store the session's own model row: stored=%v err=%v", stored, err)
+	}
+
+	var mu sync.Mutex
+	calls := map[string]int{}
+	answer := func(name string) http.HandlerFunc {
+		return func(rw http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			calls[name]++
+			mu.Unlock()
+			rw.Header().Set("Content-Type", "application/json")
+			resp := map[string]any{
+				"id":      "chatcmpl-test",
+				"object":  "chat.completion",
+				"created": 1,
+				"model":   name,
+				"choices": []map[string]any{{
+					"index":         0,
+					"message":       map[string]any{"role": "assistant", "content": "run the tests"},
+					"finish_reason": "stop",
+				}},
+			}
+			if err := json.NewEncoder(rw).Encode(resp); err != nil {
+				t.Errorf("encode response: %v", err)
+			}
+		}
+	}
+	defaultSrv := httptest.NewServer(answer("gpt-default"))
+	t.Cleanup(defaultSrv.Close)
+	sessionSrv := httptest.NewServer(answer("gpt-session"))
+	t.Cleanup(sessionSrv.Close)
+
+	cfg := &appcfg.Root{LLMModels: modelRowsForTest(
+		appcfg.AgentLLMProviderConfig{Provider: "openai", Model: "gpt-default", APIKey: "k", BaseURL: defaultSrv.URL + "/v1"},
+		appcfg.AgentLLMProviderConfig{Provider: "openai", Model: "gpt-session", APIKey: "k", BaseURL: sessionSrv.URL + "/v1"},
+	), Agents: appcfg.AgentsSection{Definitions: map[string]appcfg.AgentDefinition{
+		"main": {Primary: true, DefaultModel: "llm-1"},
+	}}}
+	r := &Runner{Deps: (&Deps{Home: home, AgentName: "main", SessionStore: sessions}).WithConfig(cfg), FileResolver: PathResolver{}}
+	if err := r.Load(); err != nil {
+		t.Fatal(err)
+	}
+
+	summarize := CompactionService(r, sessions).ConversationSummary(sid)
+	if summarize == nil {
+		t.Fatal("a loaded runner has no conversation summarizer")
+	}
+	if _, err := summarize(ctx, llm.UserMessage(llm.Text("suggest the next step"))); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls["gpt-default"] != 0 || calls["gpt-session"] == 0 {
+		t.Fatalf("the request reached %v, want every request on the session's own model and none on the configured default", calls)
 	}
 }
 

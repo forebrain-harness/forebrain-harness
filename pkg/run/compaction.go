@@ -380,6 +380,36 @@ func CompactionService(r *Runner, sessions *state.SessionStore) assembly.Service
 	return out
 }
 
+// conversationModelSelection carries the conversation's own model choice into a
+// request sent outside a turn. RunContent injects the session's stored row into
+// the run's own context only, so a caller that keeps the turn's outer context —
+// the idle composer's next-step suggestion, an explicit /compact — reaches the
+// chain with no selection and falls through to the agent's configured default:
+// another provider, with none of the cached prefix the request was shaped for.
+// A context that already carries a selection keeps it, and a row the live
+// config no longer offers injects nothing, so such a request runs as it did.
+func (r *Runner) conversationModelSelection(ctx context.Context, sessionID string) context.Context {
+	if r == nil || r.Deps == nil || r.Deps.SessionStore == nil {
+		return ctx
+	}
+	if _, ok := SessionModelSelectionFromContext(ctx); ok {
+		return ctx
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return ctx
+	}
+	row, hasRow, err := r.Deps.SessionStore.SessionModelSelection(ctx, sid)
+	if err != nil || !hasRow {
+		return ctx
+	}
+	resolved, err := resolveSessionModelRow(r, row)
+	if err != nil {
+		return ctx
+	}
+	return WithSessionModelSelection(ctx, resolved)
+}
+
 // conversationSummarizer sends a stored conversation's summary request as its
 // next request would be sent: the conversation's head and history, the
 // agent's tools, through the chain that shapes a request's prefix — the same
@@ -396,6 +426,7 @@ func (r *Runner) conversationSummarizer(sessionID string) assembly.ConversationS
 	tools := main.Tools()
 	return func(ctx context.Context, instruction llm.Message) (*llm.Result, error) {
 		ctx = llm.WithAgentSessionID(ctx, sessionID)
+		ctx = r.conversationModelSelection(ctx, sessionID)
 		// A fork runs on the system frozen at its birth (decision D6), so its
 		// head is that system and its tools are the fork runtime's — the same
 		// prefix its continuation replays. Everything else starts at the
