@@ -207,6 +207,21 @@ func (s *compactionAdoptionSink) record(messages []llm.Message) {
 	s.adopted = true
 }
 
+// peek returns the recorded compacted history without consuming it, so a writer
+// that runs while the model call is still in flight can build its rows on the
+// checkpoint instead of the pre-compaction history the loop has not replaced yet.
+func (s *compactionAdoptionSink) peek() ([]llm.Message, bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.adopted {
+		return nil, false
+	}
+	return s.replaced, true
+}
+
 // take returns the recorded compacted history exactly once, clearing the sink so
 // the next inner call starts fresh.
 func (s *compactionAdoptionSink) take() ([]llm.Message, bool) {

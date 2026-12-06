@@ -913,7 +913,11 @@ func TestCompactionGuardKeepsAHistorysCheckpointToItself(t *testing.T) {
 		llm.UserMessage(llm.Text("child task")),
 		llm.UserMessage(llm.Text(strings.Repeat("large child history\n", 300))),
 	}
+	// A run-scoped call compacts only when something will adopt the
+	// replacement, so these two histories carry an adoption sink the way the
+	// orchestration loop installs one.
 	childCtx := llm.WithAgentSessionID(tool.WithRunID(context.Background(), "shared-run"), "worker-child")
+	childCtx = withCompactionAdoptionSink(childCtx, &compactionAdoptionSink{})
 	if _, err := recoverable.Execute(childCtx, child, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -922,6 +926,7 @@ func TestCompactionGuardKeepsAHistorysCheckpointToItself(t *testing.T) {
 		llm.AssistantMessage([]llm.ContentPart{llm.Text("parent answer")}),
 	}
 	parentCtx := llm.WithAgentSessionID(tool.WithRunID(context.Background(), "shared-run"), "conversation-parent")
+	parentCtx = withCompactionAdoptionSink(parentCtx, &compactionAdoptionSink{})
 	if _, err := recoverable.Execute(parentCtx, parent, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1034,6 +1039,10 @@ func TestCompactionOfAHistoryThatCarriesAnotherHistorysTail(t *testing.T) {
 		llm.UserMessage(llm.Text(strings.Repeat("large history\n", 300))),
 	}
 	parentCtx := llm.WithAgentSessionID(tool.WithRunID(context.Background(), "steered-run"), "conversation-parent")
+	// A run-scoped call compacts only when something will adopt the
+	// replacement, so this one carries an adoption sink the way the
+	// orchestration loop installs one.
+	parentCtx = withCompactionAdoptionSink(parentCtx, &compactionAdoptionSink{})
 	// The dispatching call's context: a provisional tail of one message, marked
 	// for the parent's history.
 	parentCall := withProvisionalTail(parentCtx, parentCtx, len(history)+1, 1)
@@ -1229,5 +1238,43 @@ func TestCompactionServiceReadsTheSessionsOwnRow(t *testing.T) {
 	})
 	if hit, ok := svc.ModelHit(wideCtx); !ok || hit.ContextWindow != 64000 {
 		t.Fatalf("twin-row ModelHit = %+v ok=%v, want the wide row's 64000 window", hit, ok)
+	}
+}
+
+// peek is the read-only twin of take: a writer that runs while the model call
+// is still in flight builds its rows on the checkpoint without consuming the
+// one replacement the loop is going to adopt.
+func TestCompactionAdoptionSinkPeekDoesNotConsume(t *testing.T) {
+	sink := &compactionAdoptionSink{}
+	if _, ok := sink.peek(); ok {
+		t.Fatal("peek reported a replacement before one was recorded")
+	}
+	replaced := []llm.Message{
+		llm.UserMessage(llm.Text("checkpoint")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("provisional")}),
+	}
+	sink.record(replaced)
+
+	first, ok := sink.peek()
+	if !ok || len(first) != 2 || first[0].TextContent() != "checkpoint" {
+		t.Fatalf("first peek = %v ok=%v, want the recorded replacement", first, ok)
+	}
+	second, ok := sink.peek()
+	if !ok || len(second) != len(first) {
+		t.Fatalf("second peek = %v ok=%v, want the same replacement again", second, ok)
+	}
+	if _, ok := sink.peek(); !ok {
+		t.Fatal("peek consumed the replacement; it must stay pending for the loop's take")
+	}
+
+	taken, ok := sink.take()
+	if !ok || len(taken) != 2 || taken[1].TextContent() != "provisional" {
+		t.Fatalf("take = %v ok=%v, want the recorded replacement once", taken, ok)
+	}
+	if _, ok := sink.take(); ok {
+		t.Fatal("take handed out the replacement twice")
+	}
+	if _, ok := sink.peek(); ok {
+		t.Fatal("peek reported a replacement after take consumed it")
 	}
 }

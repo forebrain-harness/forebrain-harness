@@ -176,6 +176,73 @@ func (g *compactRunGuard) get(key string) (base []llm.Message, baseLen int, ok b
 	return entry.compactedBase, entry.baseLen, true
 }
 
+// forget drops the cached base for a history whose next request no longer
+// starts with it: nobody adopted the replacement, so splicing it in would
+// repeat the checkpoint's head inside the request.
+func (g *compactRunGuard) forget(key string) {
+	if g == nil || key == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, ok := g.entries[key]; !ok {
+		return
+	}
+	delete(g.entries, key)
+	for i, k := range g.order {
+		if k == key {
+			g.order = append(g.order[:i], g.order[i+1:]...)
+			break
+		}
+	}
+}
+
+// guardBaseIsAdopted reports whether a request starts with exactly the base the
+// guard cached for it, message for message.
+func guardBaseIsAdopted(base, messages []llm.Message, baseLen int) bool {
+	if baseLen > len(messages) {
+		return false
+	}
+	for i := 0; i < baseLen; i++ {
+		if !sameHistoryMessage(base[i], messages[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameHistoryMessage is the strict identity two copies of one conversation
+// message are recognised by: the run guard splicing a cached checkpoint into a
+// request, and an approval-gate snapshot being replayed over the projection.
+// It reads the same keys pkg/state's messagesAlign reconciles on — a tool row
+// by the call it answers, an assistant row by the id of the call it made,
+// everything else by its text — and deliberately leaves out the fuzzy
+// containment that function allows a user row: here "the user typed it again"
+// must not read as "this is the same message".
+func sameHistoryMessage(cached, message llm.Message) bool {
+	if cached.Compaction != nil || message.Compaction != nil {
+		return cached.Compaction != nil && message.Compaction != nil &&
+			strings.TrimSpace(cached.Compaction.ID) == strings.TrimSpace(message.Compaction.ID)
+	}
+	if strings.TrimSpace(cached.Role) != strings.TrimSpace(message.Role) {
+		return false
+	}
+	switch strings.TrimSpace(cached.Role) {
+	case llm.RoleTool:
+		id := strings.TrimSpace(cached.ToolCallID)
+		return id != "" && id == strings.TrimSpace(message.ToolCallID)
+	case llm.RoleAssistant:
+		if len(cached.ToolCalls) > 0 || len(message.ToolCalls) > 0 {
+			if len(cached.ToolCalls) == 0 || len(message.ToolCalls) == 0 {
+				return false
+			}
+			return strings.TrimSpace(cached.ToolCalls[0].ID) == strings.TrimSpace(message.ToolCalls[0].ID)
+		}
+	}
+	text := strings.TrimSpace(llm.TextContent(cached.Parts...))
+	return text != "" && text == strings.TrimSpace(llm.TextContent(message.Parts...))
+}
+
 // set caches the compacted base for the given history.
 //
 // baseLen is stored as the compacted length because the orchestration loop
@@ -452,6 +519,12 @@ func (r recoverableLLM) Execute(ctx context.Context, messages []llm.Message, too
 		return nil, err
 	}
 	lastErr := err
+	// resend is the list every later retry of this turn sends. A reactive
+	// compaction replaces it: the checkpoint is committed and the loop has been
+	// handed the replacement, so a 529 retry that re-sent `messages` would ask
+	// the provider for the pre-compaction history again and leave the new
+	// checkpoint behind.
+	resend := messages
 
 	if isContextWindowExceeded(lastErr) {
 		// The provider just told us this prompt does not fit. That is the only
@@ -463,6 +536,7 @@ func (r recoverableLLM) Execute(ctx context.Context, messages []llm.Message, too
 		// proactive compaction. Never recover by silently dropping exchanges.
 		if compacted, ok := r.forceCompact(ctx, messages, tail, tools, est); ok {
 			recordCompactionAdoption(ctx, compacted)
+			resend = compacted
 			if !llm.ResendSafe(ctx) {
 				// The failed request had produced something a resend would
 				// duplicate; the caller finishes from it.
@@ -497,7 +571,7 @@ func (r recoverableLLM) Execute(ctx context.Context, messages []llm.Message, too
 				return nil, lastErr
 			}
 			llm.ResetStreamProgress(ctx)
-			if res2, err2 := r.inner.Execute(ctx, messages, tools); err2 == nil {
+			if res2, err2 := r.inner.Execute(ctx, resend, tools); err2 == nil {
 				return res2, nil
 			} else {
 				lastErr = err2
@@ -535,18 +609,37 @@ func blankOutputError(err error) error {
 // at all.
 func (r recoverableLLM) applyRunScopedCompact(ctx context.Context, messages []llm.Message, tools []*llm.Tool, est llm.Estimator) ([]llm.Message, int, bool) {
 	key := historyKey(ctx)
+	if key != "" && compactionAdoptionSinkFromContext(ctx) == nil {
+		// A call that names a run but carries no adoption sink has nobody to
+		// take the replacement a compaction produces. Compacting anyway commits
+		// a boundary no session adopts: the conversation keeps the
+		// pre-compaction history while every reader projects from the
+		// checkpoint, and the two stop describing one conversation. Not
+		// compacting is the only outcome that leaves them agreeing.
+		slog.WarnContext(ctx, "compaction skipped: this call has no adopter for its replacement",
+			"run_id", strings.TrimSpace(tool.RunIDFromContext(ctx)), "messages", len(messages))
+		return messages, 0, false
+	}
 	tail, separable := provisionalTailLen(ctx, len(messages))
-	if base, baseLen, ok := r.runGuard.get(key); ok && baseLen <= len(messages) {
-		newMsgs := messages[baseLen:]
-		if tail > len(newMsgs) {
-			// A cached base reaching into the provisional messages is not the
-			// history the orchestration loop described.
-			separable = false
+	if base, baseLen, ok := r.runGuard.get(key); ok {
+		if guardBaseIsAdopted(base, messages, baseLen) {
+			newMsgs := messages[baseLen:]
+			if tail > len(newMsgs) {
+				// A cached base reaching into the provisional messages is not the
+				// history the orchestration loop described.
+				separable = false
+			}
+			combined := make([]llm.Message, 0, len(base)+len(newMsgs))
+			combined = append(combined, base...)
+			combined = append(combined, newMsgs...)
+			messages = combined
+		} else {
+			// Nobody adopted the replacement this entry caches, so this request
+			// does not start with it: splicing would repeat the checkpoint's head
+			// inside the request. Drop the entry and compact this call on its own
+			// history.
+			r.runGuard.forget(key)
 		}
-		combined := make([]llm.Message, 0, len(base)+len(newMsgs))
-		combined = append(combined, base...)
-		combined = append(combined, newMsgs...)
-		messages = combined
 	}
 	if !separable {
 		// A checkpoint is durable, and a steer riding on this call is still the
@@ -615,6 +708,13 @@ func (r recoverableLLM) observeOverflow(ctx context.Context, err error, estimate
 }
 
 func (r recoverableLLM) forceCompact(ctx context.Context, messages []llm.Message, tail int, tools []*llm.Tool, est llm.Estimator) ([]llm.Message, bool) {
+	if historyKey(ctx) != "" && compactionAdoptionSinkFromContext(ctx) == nil {
+		// Same rule as applyRunScopedCompact: a reactive checkpoint with no
+		// adopter commits a boundary nobody takes.
+		slog.WarnContext(ctx, "reactive compaction skipped: this call has no adopter for its replacement",
+			"run_id", strings.TrimSpace(tool.RunIDFromContext(ctx)), "messages", len(messages))
+		return messages, false
+	}
 	if tail < 0 {
 		return messages, false
 	}

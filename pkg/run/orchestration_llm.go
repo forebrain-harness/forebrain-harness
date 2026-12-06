@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
 	"github.com/forebrain-harness/forebrain-harness/pkg/hook"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
@@ -210,14 +212,16 @@ func (w *toolOrchestrationLLM) steerMessages(ctx context.Context, entries []Turn
 //
 // The flush runs on the stream goroutine that committed, while the loop is
 // parked inside its model call; AppendMessageSequenceForRun is the same
-// transactional reconcile every block-end flush uses.
-func (w *toolOrchestrationLLM) publishSteerOnCommit(ctx context.Context, delivery *SteerDelivery, transcript *transcriptProgress, session *[]llm.Message, model string, held []tool.StepEvent) {
+// transactional reconcile every block-end flush uses. base is read at that
+// moment, not captured: the call it commits inside may already have published a
+// compaction the loop has not adopted yet.
+func (w *toolOrchestrationLLM) publishSteerOnCommit(ctx context.Context, delivery *SteerDelivery, transcript *transcriptProgress, base func() []llm.Message, model string, held []tool.StepEvent) {
 	if len(held) == 0 {
 		return
 	}
 	step := tool.StepHookFromContext(ctx, w.state)
 	delivery.OnCommit(func() {
-		transcript.flush(context.WithoutCancel(ctx), *session, model, nil)
+		transcript.flush(context.WithoutCancel(ctx), base(), model, nil)
 		if step == nil {
 			return
 		}
@@ -225,6 +229,24 @@ func (w *toolOrchestrationLLM) publishSteerOnCommit(ctx context.Context, deliver
 			step(ctx, evt)
 		}
 	})
+}
+
+// trimCarriedSteers drops the trailing steer messages a compaction replacement
+// still carries: the checkpoint stops before them (see provisionalTail), so a
+// caller that has just rolled those steers back must not keep them either.
+// A replacement too short to hold them is adopted whole — its boundary is
+// already committed, and dropping it would leave the session describing a
+// different conversation than the projection every later read is built from.
+func trimCarriedSteers(ctx context.Context, replaced []llm.Message, carried int) []llm.Message {
+	if carried <= 0 {
+		return replaced
+	}
+	if len(replaced) < carried {
+		slog.WarnContext(ctx, "compaction replacement is shorter than the steers it carries; adopting it whole",
+			"replacement", len(replaced), "carried", carried)
+		return replaced
+	}
+	return replaced[:len(replaced)-carried]
 }
 
 // steerMessage is the steer itself, as the model reads it. A steer written on
@@ -320,6 +342,39 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 	// pre-compaction history — and its summary — after every checkpoint boundary.
 	adoptionSink := &compactionAdoptionSink{}
 	ctx = withCompactionAdoptionSink(ctx, adoptionSink)
+	// checkpointBase is the history every write that happens before the loop
+	// adopts a mid-turn compaction must build on. While a model call is in
+	// flight the sink may already hold the replacement that call published,
+	// while the loop's own session is still the pre-compaction history: a
+	// writer that used it would re-append that history after the boundary the
+	// checkpoint already committed, and every later projection would carry it.
+	// The replacement already ends with the call's provisional tail, and a
+	// reminder an inner wrapper recorded is in the coordinate space of the
+	// request built on it — so swapping the base corrects both at once.
+	checkpointBase := func() []llm.Message {
+		if replaced, ok := adoptionSink.peek(); ok {
+			return replaced
+		}
+		return session
+	}
+	// adoptPendingReplacement makes the replacement a model call published
+	// while it was in flight the live session, and reports whether there was
+	// one. carried is how many trailing messages the caller has just rolled
+	// back (the steers the call was carrying); they stay out of the session.
+	//
+	// The replacement is never dropped. Peek first, take only when there is
+	// something to take: the old guard cleared the sink and then threw the
+	// replacement away when it was shorter than the steers, leaving a session
+	// that no longer matched the committed boundary.
+	adoptPendingReplacement := func(carried int) bool {
+		replaced, ok := adoptionSink.peek()
+		if !ok {
+			return false
+		}
+		adoptionSink.take()
+		session = trimCarriedSteers(ctx, replaced, carried)
+		return true
+	}
 	// Install a plan-reminder adoption sink for the same reason: a reminder the
 	// plan-mode wrapper injects into a request belongs to this session, in the
 	// position the model saw it. Persisting it out of band from inside the call
@@ -535,6 +590,13 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 		if stopErr != nil {
 			return nil, stopErr
 		}
+		// The stop hooks' re-ask went through the whole chain, so it may have
+		// compacted: adopt what it published before the answer is assembled on
+		// it. Nothing else takes the sink on this path.
+		if adoptPendingReplacement(0) {
+			adoptReminders()
+			partialCapture.Set(session)
+		}
 		if !sameUsage(latestUsage, resolved) {
 			// The end-of-turn hooks re-asked the model: that request is billed
 			// too, and it is the only request of a call `latestUsage` did not
@@ -622,7 +684,7 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 					if carry, carryModel := collector.reasoningCarry(); carry != "" {
 						prov.Name, prov.ReasoningModel = carry, carryModel
 					}
-					provSession := append([]llm.Message(nil), session...)
+					provSession := append([]llm.Message(nil), checkpointBase()...)
 					// The reminders this request was sent with are adopted into
 					// the live session only after the call returns, which is
 					// after this write. The transcript is written by suffix from
@@ -732,9 +794,7 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 			// instead would replace the answer this call already showed and the
 			// steers appended below it. It stops before the provisional tail, so
 			// the tail is trimmed off it the same way.
-			if replaced, ok := adoptionSink.take(); ok && len(replaced) >= carried {
-				session = replaced[:len(replaced)-carried]
-			}
+			adoptPendingReplacement(carried)
 			// The reminders this request was sent with belong to the turn that
 			// carries on from here: the model was shown them, and the next call
 			// is built from this session. Adopted at the positions this session
@@ -775,7 +835,7 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 				session = append(session, msgs...)
 				inFlightSteers = delivery
 				partialCapture.Set(session)
-				w.publishSteerOnCommit(ctx, delivery, transcript, &session, modelForTranscript(), held)
+				w.publishSteerOnCommit(ctx, delivery, transcript, checkpointBase, modelForTranscript(), held)
 				delivery.CommitNow()
 			}
 			continue
@@ -807,6 +867,13 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 			// above is what decided to enter this branch, not what happened
 			// inside it.
 			refused = exec != nil && exec.dispatched() && exec.refusedStop()
+			// A mid-turn compaction that finished inside the cancelled call
+			// published its checkpoint and the boundary is already committed:
+			// adopt it before anything is written, or the flush below re-appends
+			// the pre-compaction history after that boundary.
+			if adoptPendingReplacement(0) {
+				adoptReminders()
+			}
 			prov := collector.result().Message
 			session = append(session, *prov)
 			noteResponseCompleted()
@@ -839,12 +906,11 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 				inFlightSteers.Rollback()
 				inFlightSteers = nil
 				session = session[:sessionBeforeSteers]
-				if replaced, ok := adoptionSink.take(); ok && len(replaced) >= steerCount {
+				if adoptPendingReplacement(steerCount) {
 					// A mid-turn compaction finished inside the abandoned call. Its
 					// checkpoint stops before the steers (see provisionalTail), so
 					// the replacement ends with exactly the steer messages: keep the
 					// checkpoint, drop them.
-					session = replaced[:len(replaced)-steerCount]
 				}
 				// The turn ends on the answer it had already reached, and endTurn
 				// appends it again below, so it leaves the session here. It sits at
@@ -867,7 +933,7 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 					sessionBeforeSteers = len(session)
 					msgs, held := w.steerMessages(ctx, delivery.Entries())
 					session = append(session, msgs...)
-					w.publishSteerOnCommit(ctx, delivery, transcript, &session, modelForTranscript(), held)
+					w.publishSteerOnCommit(ctx, delivery, transcript, checkpointBase, modelForTranscript(), held)
 					delivery.CommitNow()
 					continue
 				}
@@ -897,6 +963,14 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 			// them out of the session too, so the partial transcript this failed
 			// turn persists does not carry a user message that is going to be
 			// sent again.
+			//
+			// The count is read before the rollback truncates the session: after
+			// it, len(session)-sessionBeforeSteers is 0 for every call, exactly as
+			// in the interrupted branch above.
+			steerCount := 0
+			if inFlightSteers != nil {
+				steerCount = len(session) - sessionBeforeSteers
+			}
 			if inFlightSteers != nil {
 				rolledBack := inFlightSteers.Rollback()
 				inFlightSteers = nil
@@ -904,6 +978,13 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 					session = session[:sessionBeforeSteers]
 					partialCapture.Set(session)
 				}
+			}
+			// A compaction that finished inside the failed call committed its
+			// boundary, and this turn's persisters write the capture, not
+			// Result.Session: leaving the pre-compaction history in it writes
+			// that history after the boundary every reader projects from.
+			if adoptPendingReplacement(steerCount) {
+				partialCapture.Set(session)
 			}
 			return res, err
 		}
@@ -922,8 +1003,7 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 		// compacted messages; only the freshly produced response must still be
 		// appended. This bounds the persisted transcript and prevents the
 		// pre-compaction history/summary from being written after the boundary.
-		if replaced, ok := adoptionSink.take(); ok {
-			session = replaced
+		if adoptPendingReplacement(0) {
 			// The replacement is the history the recordCompactionAdoption
 			// callback saw, which is the request as it stood before this call's
 			// reminders were injected: it does not carry them, so they are
@@ -1031,7 +1111,7 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 					session = append(session, msgs...)
 					inFlightSteers = delivery
 					partialCapture.Set(session)
-					w.publishSteerOnCommit(ctx, delivery, transcript, &session, modelForTranscript(), held)
+					w.publishSteerOnCommit(ctx, delivery, transcript, checkpointBase, modelForTranscript(), held)
 					delivery.CommitNow()
 					continue
 				}
@@ -1147,7 +1227,7 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 			msgs, held := w.steerMessages(ctx, delivery.Entries())
 			session = append(session, msgs...)
 			partialCapture.Set(session)
-			w.publishSteerOnCommit(ctx, delivery, transcript, &session, modelForTranscript(), held)
+			w.publishSteerOnCommit(ctx, delivery, transcript, checkpointBase, modelForTranscript(), held)
 			delivery.CommitNow()
 		}
 	}
@@ -1364,6 +1444,36 @@ type resumeSnapshot struct {
 	stopped bool
 }
 
+// resumeSnapshotMatchesTheProjection reports whether an approval gate's
+// snapshot and the projection the resume was handed describe the same
+// conversation: the projection already ends with the row the gate parked on
+// (the surface persisted the gate's partial row), or one of the two is a prefix
+// of the other.
+func resumeSnapshotMatchesTheProjection(snapshot, projection []llm.Message, pendingIdx int) bool {
+	if n := len(projection); n > 0 && sameHistoryMessage(projection[n-1], snapshot[pendingIdx]) {
+		return true
+	}
+	overlap := min(len(projection), pendingIdx)
+	for i := 0; i < overlap; i++ {
+		if !sameHistoryMessage(snapshot[i], projection[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// projectionCarriesACompactionCheckpoint reports whether the projection the
+// resume was handed starts from a compaction checkpoint — an opaque provider
+// checkpoint item, or the handoff summary a local compaction writes.
+func projectionCarriesACompactionCheckpoint(projection []llm.Message) bool {
+	for _, msg := range projection {
+		if msg.Compaction != nil || state.IsCompactSummaryMessage(msg) {
+			return true
+		}
+	}
+	return false
+}
+
 // consumeResumeSnapshot extracts and clears the resume state, so subsequent
 // recursive Execute calls don't re-replay. The snapshot contains the assistant
 // tool_use that triggered approval and may already include tool_result messages
@@ -1395,14 +1505,36 @@ func (w *toolOrchestrationLLM) consumeResumeSnapshot(ctx context.Context, curren
 	// has changed since the last one in the history — a clear-context resume
 	// that carries none, a changed launch cwd — gets the current message added
 	// ahead of the pending call, which leaves everything before it cached.
-	session := make([]llm.Message, 0, pendingIdx+2)
-	session = append(session, state.Session[:pendingIdx]...)
-	if environment, found := latestPromptCacheEnvironmentMessage(currentSession); found {
-		if previous, had := latestPromptCacheEnvironment(session); !had || previous != environment.TextContent() {
-			session = append(session, environment)
+	//
+	// Verbatim replay is only right while the snapshot still describes the
+	// conversation the projection describes. A snapshot taken before a
+	// compaction the projection has since moved past is the case that matters:
+	// replaying it would put the pre-compaction rows back after the checkpoint
+	// boundary, and the request would carry a history the transcript no longer
+	// has. Such a snapshot is rebuilt from the projection instead — the parked
+	// row and the results the gate already completed stay its own.
+	//
+	// A clear-context resume is deliberately a different conversation on both
+	// sides: its snapshot is minimal by construction, and the projection is the
+	// fresh context. It is not a projection that moved past the snapshot, so it
+	// keeps the verbatim replay.
+	var session []llm.Message
+	if !resumeSnapshotMatchesTheProjection(state.Session, currentSession, pendingIdx) &&
+		projectionCarriesACompactionCheckpoint(currentSession) {
+		session = append([]llm.Message(nil), currentSession...)
+		if n := len(session); n == 0 || !sameHistoryMessage(session[n-1], pending) {
+			session = append(session, pending)
 		}
+	} else {
+		session = make([]llm.Message, 0, pendingIdx+2)
+		session = append(session, state.Session[:pendingIdx]...)
+		if environment, found := latestPromptCacheEnvironmentMessage(currentSession); found {
+			if previous, had := latestPromptCacheEnvironment(session); !had || previous != environment.TextContent() {
+				session = append(session, environment)
+			}
+		}
+		session = append(session, pending)
 	}
-	session = append(session, pending)
 	completed := completedToolResultsAfterAssistant(state.Session[pendingIdx+1:], pending)
 	denied := state.Denied
 	denyReason := state.DenyReason

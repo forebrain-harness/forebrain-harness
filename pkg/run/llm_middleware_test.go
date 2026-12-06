@@ -808,3 +808,172 @@ func TestInputRailIgnoresTheRuntimeEnvironmentBlock(t *testing.T) {
 		t.Fatalf("inner calls = %d, want 1", inner.calls)
 	}
 }
+
+// recordingGuardLLM answers every request with text and keeps each one.
+type recordingGuardLLM struct{ calls [][]llm.Message }
+
+func (m *recordingGuardLLM) Execute(_ context.Context, messages []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.calls = append(m.calls, append([]llm.Message(nil), messages...))
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("done")})
+	return &llm.Result{Message: &msg}, nil
+}
+
+// The run guard exists to serve a replacement the loop adopted. When a call
+// compacts and nobody adopts the result — a failed call, a stop-hook re-ask, a
+// resume under the same run id — the next request for that history does not
+// start with the cached checkpoint, and splicing it in repeats the checkpoint's
+// head inside the request. The guard must forget the entry and compact this
+// call on its own history.
+func TestRunGuardSplicesOnlyAnAdoptedBase(t *testing.T) {
+	inner := &recordingGuardLLM{}
+	var compacted [][]llm.Message
+	recoverable := WrapRecoverableLLM(inner, nil, &CompactChainDeps{
+		ConfigContextTokens: 500,
+		TryCompact: func(_ context.Context, messages []llm.Message, _ []*llm.Tool, _ bool, _ int) ([]llm.Message, bool, error) {
+			compacted = append(compacted, append([]llm.Message(nil), messages...))
+			return []llm.Message{llm.UserMessage(llm.Text("checkpoint"))}, true, nil
+		},
+	}, 0, 0)
+	// The sink is installed and never taken: the call compacts, and nobody
+	// adopts the replacement.
+	ctx := withCompactionAdoptionSink(
+		llm.WithAgentSessionID(tool.WithRunID(context.Background(), "guard-run"), "guard-session"),
+		&compactionAdoptionSink{},
+	)
+
+	first := []llm.Message{
+		llm.UserMessage(llm.Text("one")),
+		llm.UserMessage(llm.Text(strings.Repeat("large history\n", 300))),
+	}
+	if _, err := recoverable.Execute(ctx, first, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The caller never adopted the checkpoint, so it sends its own history
+	// again — the same run id, the same conversation.
+	second := []llm.Message{
+		llm.UserMessage(llm.Text("one")),
+		llm.UserMessage(llm.Text("two")),
+		llm.UserMessage(llm.Text(strings.Repeat("large history\n", 300))),
+	}
+	if _, err := recoverable.Execute(ctx, second, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(compacted) != 2 {
+		t.Fatalf("compactions = %d, want one per call", len(compacted))
+	}
+	got := compacted[1]
+	if len(got) != len(second) || got[0].TextContent() != "one" || got[1].TextContent() != "two" {
+		t.Fatalf("the second compaction saw %v, want the caller's own history untouched", roles(got))
+	}
+	for _, msg := range got {
+		if msg.TextContent() == "checkpoint" {
+			t.Fatalf("a checkpoint nobody adopted was spliced into the request: %v", roles(got))
+		}
+	}
+}
+
+// A call that names a run but carries no adoption sink has nobody to take the
+// replacement a compaction produces. Compacting anyway commits a boundary no
+// session adopts, and the conversation keeps the pre-compaction history while
+// every reader projects from the checkpoint — the two stop describing one
+// conversation. Neither the proactive checkpoint nor the reactive overflow
+// recovery may compact for such a call.
+func TestNoAdopterMeansNoCompaction(t *testing.T) {
+	inner := &failingLLM{err: &llm.APIError{StatusCode: 400, Message: "maximum context length exceeded"}}
+	compactions := 0
+	recoverable := WrapRecoverableLLM(inner, nil, &CompactChainDeps{
+		ConfigContextTokens: 500,
+		TryCompact: func(context.Context, []llm.Message, []*llm.Tool, bool, int) ([]llm.Message, bool, error) {
+			compactions++
+			return []llm.Message{llm.UserMessage(llm.Text("checkpoint"))}, true, nil
+		},
+	}, 0, 0)
+	ctx := llm.WithAgentSessionID(tool.WithRunID(context.Background(), "no-adopter-run"), "no-adopter-session")
+	history := []llm.Message{llm.UserMessage(llm.Text(strings.Repeat("large history\n", 300)))}
+
+	if _, err := recoverable.Execute(ctx, history, nil); err == nil {
+		t.Fatal("Execute must surface the provider's overflow error")
+	}
+	if compactions != 0 {
+		t.Fatalf("compactions = %d, want none: a call with no adopter must not compact", compactions)
+	}
+	if inner.calls != 1 {
+		t.Fatalf("inner calls = %d, want the one request, never a compacted resend", inner.calls)
+	}
+	if _, _, ok := recoverable.(recoverableLLM).runGuard.get(historyKey(ctx)); ok {
+		t.Fatal("a call with no adopter cached a checkpoint nobody will adopt")
+	}
+}
+
+// The guard above is scoped to calls that name a run. A direct caller with no
+// run id keeps the behaviour it always had: its slice is compacted whole.
+func TestAdopterlessCallStillCompactsWithoutARunID(t *testing.T) {
+	inner := &recordingGuardLLM{}
+	compactions := 0
+	recoverable := WrapRecoverableLLM(inner, nil, &CompactChainDeps{
+		ConfigContextTokens: 500,
+		TryCompact: func(context.Context, []llm.Message, []*llm.Tool, bool, int) ([]llm.Message, bool, error) {
+			compactions++
+			return []llm.Message{llm.UserMessage(llm.Text("checkpoint"))}, true, nil
+		},
+	}, 0, 0)
+	history := []llm.Message{llm.UserMessage(llm.Text(strings.Repeat("large history\n", 300)))}
+
+	if _, err := recoverable.Execute(context.Background(), history, nil); err != nil {
+		t.Fatal(err)
+	}
+	if compactions != 1 {
+		t.Fatalf("compactions = %d, want the call's own compaction", compactions)
+	}
+	if len(inner.calls) != 1 || len(inner.calls[0]) != 1 || inner.calls[0][0].TextContent() != "checkpoint" {
+		t.Fatalf("inner request = %v, want the compacted history", roles(inner.calls[0]))
+	}
+}
+
+// overflowThen529LLM rejects the first request as too large, the second as
+// overloaded, and answers the third.
+type overflowThen529LLM struct {
+	calls int
+	seen  [][]llm.Message
+}
+
+func (m *overflowThen529LLM) Execute(_ context.Context, messages []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.calls++
+	m.seen = append(m.seen, append([]llm.Message(nil), messages...))
+	switch m.calls {
+	case 1:
+		return nil, &llm.APIError{StatusCode: 400, Message: "maximum context length exceeded"}
+	case 2:
+		return nil, &llm.APIError{StatusCode: 529, Message: "overloaded"}
+	}
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("answered")})
+	return &llm.Result{Message: &msg}, nil
+}
+
+// A reactive compaction replaces the request; every later retry of that turn
+// must send the replacement. Re-sending the original list throws the checkpoint
+// away and asks the provider for the pre-compaction history again.
+func TestReactiveCompactionResendsTheCheckpointOn529(t *testing.T) {
+	inner := &overflowThen529LLM{}
+	checkpoint := []llm.Message{llm.UserMessage(llm.Text("checkpoint"))}
+	recoverable := WrapRecoverableLLM(inner, nil, &CompactChainDeps{
+		TryCompact: func(context.Context, []llm.Message, []*llm.Tool, bool, int) ([]llm.Message, bool, error) {
+			return checkpoint, true, nil
+		},
+	}, 0, 0)
+	ctx := withCompactionAdoptionSink(tool.WithRunID(context.Background(), "run-529"), &compactionAdoptionSink{})
+
+	res, err := recoverable.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("oversized history"))}, nil)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if res == nil || res.Message == nil || res.Message.TextContent() != "answered" {
+		t.Fatalf("result = %+v, want the 529 retry's answer", res)
+	}
+	if inner.calls != 3 {
+		t.Fatalf("inner calls = %d, want the overflow, the compacted resend and the 529 retry", inner.calls)
+	}
+	if len(inner.seen[2]) != 1 || inner.seen[2][0].TextContent() != "checkpoint" {
+		t.Fatalf("the 529 retry sent %v, want the compacted checkpoint", roles(inner.seen[2]))
+	}
+}

@@ -143,6 +143,10 @@ func TestStreamingOverflowRecoversAndContinues(t *testing.T) {
 	wrapped := WrapRecoverableLLM(inner, nil, deps, 0, 0)
 
 	ctx := toolpkg.WithRunID(context.Background(), "run-overflow")
+	// A run-scoped call compacts only when something will adopt the
+	// replacement, so this one carries an adoption sink the way the
+	// orchestration loop installs one.
+	ctx = withCompactionAdoptionSink(ctx, &compactionAdoptionSink{})
 	res, err := wrapped.Execute(ctx, history, nil)
 	if err != nil {
 		t.Fatalf("overflow was not recovered: %v", err)
@@ -220,8 +224,11 @@ func TestOverflowTeachesWindowSoNextRunCompactsProactively(t *testing.T) {
 		deps, 0, 0,
 	)
 
+	// A run-scoped call compacts only when something will adopt the
+	// replacement, so each run here carries an adoption sink the way the
+	// orchestration loop installs one.
 	// First run: rejected once, recovered reactively.
-	if _, err := wrapped.Execute(toolpkg.WithRunID(context.Background(), "run-1"), history, nil); err != nil {
+	if _, err := wrapped.Execute(withCompactionAdoptionSink(toolpkg.WithRunID(context.Background(), "run-1"), &compactionAdoptionSink{}), history, nil); err != nil {
 		t.Fatalf("first run: %v", err)
 	}
 	firstRunCalls := inner.calls
@@ -231,7 +238,7 @@ func TestOverflowTeachesWindowSoNextRunCompactsProactively(t *testing.T) {
 
 	// Second run with the same oversized history: the learned ceiling must make
 	// the threshold fire before the call, so the provider is never rejected again.
-	if _, err := wrapped.Execute(toolpkg.WithRunID(context.Background(), "run-2"), history, nil); err != nil {
+	if _, err := wrapped.Execute(withCompactionAdoptionSink(toolpkg.WithRunID(context.Background(), "run-2"), &compactionAdoptionSink{}), history, nil); err != nil {
 		t.Fatalf("second run: %v", err)
 	}
 	if got := inner.calls - firstRunCalls; got != 1 {
@@ -261,7 +268,10 @@ func TestOverflowWithoutRecoveryStillReportsProviderError(t *testing.T) {
 			},
 		}, 0, 0,
 	)
-	_, err := wrapped.Execute(toolpkg.WithRunID(context.Background(), "run-fail"), history, nil)
+	// A run-scoped call compacts only when something will adopt the
+	// replacement, so this one carries an adoption sink the way the
+	// orchestration loop installs one.
+	_, err := wrapped.Execute(withCompactionAdoptionSink(toolpkg.WithRunID(context.Background(), "run-fail"), &compactionAdoptionSink{}), history, nil)
 	if err == nil || !strings.Contains(err.Error(), "context_length_exceeded") {
 		t.Fatalf("err=%v want the provider overflow error", err)
 	}
@@ -4008,6 +4018,10 @@ func TestRecoverableLLMCompactsAndRetriesAfterContextOverflow(t *testing.T) {
 	)
 	ctx, sinkState := newCompactionStreamTestContext()
 	ctx = toolpkg.WithRunID(ctx, "run-reactive")
+	// A run-scoped call compacts only when something will adopt the
+	// replacement, so this one carries an adoption sink the way the
+	// orchestration loop installs one.
+	ctx = withCompactionAdoptionSink(ctx, &compactionAdoptionSink{})
 	res, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("oversized history"))}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -13675,5 +13689,521 @@ func TestFailedCallNamesTheToolOnceForTheModelAndBaresTheCardReason(t *testing.T
 	}
 	if actionID != "act-1" || actionKind != "gate" {
 		t.Fatalf("gate identity = (%q, %q), want act-1/gate", actionID, actionKind)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Plan 450: a writer that runs before the loop adopts a mid-turn compaction
+// must build its rows on the checkpoint, never on the pre-compaction history.
+// ---------------------------------------------------------------------------
+
+// checkpointLeakFixture is the shape the incident had: a stored pre-compaction
+// history whose first user message the checkpoint keeps, and the replacement the
+// inner wrapper hands the loop to adopt.
+type checkpointLeakFixture struct {
+	t           *testing.T
+	sid         string
+	store       *state.SessionStore
+	runID       string
+	pre         []llm.Message
+	replacement []llm.Message
+}
+
+func newCheckpointLeakFixture(t *testing.T, sid string) checkpointLeakFixture {
+	t.Helper()
+	store, runID := newProgressStore(t, sid)
+	pre := []llm.Message{
+		llm.UserMessage(llm.Text("task")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("old work")},
+			llm.ToolCall{ID: "call-old", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "note", Arguments: "{}"}}),
+		llm.ToolResultMessage("call-old", llm.Text("old result")),
+		llm.UserMessage(llm.Text("old follow-up")),
+	}
+	if err := store.AppendMessageSequence(context.Background(), sid, pre, "gpt-main", ""); err != nil {
+		t.Fatalf("seed the pre-compaction history: %v", err)
+	}
+	replacement := []llm.Message{
+		llm.UserMessage(llm.Text("summary of the earlier turns")),
+		llm.UserMessage(llm.Text("task")),
+		{Compaction: &llm.CompactionState{Type: "compaction", ID: "cmp_1", EncryptedContent: "opaque"}},
+	}
+	return checkpointLeakFixture{t: t, sid: sid, store: store, runID: runID, pre: pre, replacement: replacement}
+}
+
+// compact does what recoverableLLM's compaction does, in its order: the
+// checkpoint boundary is committed to the transcript first, then the
+// replacement is handed to the loop through the adoption sink.
+func (fx checkpointLeakFixture) compact(ctx context.Context) {
+	fx.t.Helper()
+	if err := fx.store.AppendCompactCheckpoint(context.WithoutCancel(ctx), fx.sid, "Session compacted", state.CompactBoundaryPart{
+		Trigger: "auto", Strategy: "remote_v2", ReplacementHistory: fx.replacement,
+		WindowNumber: 1, FirstWindowID: "w1", PreviousWindowID: "w1", WindowID: "w2",
+	}); err != nil {
+		fx.t.Fatalf("commit the compaction checkpoint: %v", err)
+	}
+	recordCompactionAdoption(ctx, fx.replacement)
+}
+
+func isPreCompactionText(text string) bool {
+	switch strings.TrimSpace(text) {
+	case "old work", "old result", "old follow-up":
+		return true
+	}
+	return false
+}
+
+// storedCallIDCounts counts each tool call id per row kind — an assistant row
+// that made the call, and a tool row that answers it. A pre-compaction id
+// appearing more than once per kind is the leak: the tail was written again
+// after the checkpoint boundary.
+func storedCallIDCounts(t *testing.T, store *state.SessionStore, sid string) map[string]int {
+	t.Helper()
+	rows, err := store.ListAllMessages(context.Background(), sid, 0)
+	if err != nil {
+		t.Fatalf("list rows: %v", err)
+	}
+	counts := map[string]int{}
+	for _, row := range rows {
+		msg, ok := state.ParseMessage(row.Role, row.Content, row.PartsJSON)
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(msg.Role) {
+		case llm.RoleTool:
+			if id := strings.TrimSpace(msg.ToolCallID); id != "" {
+				counts["tool:"+id]++
+			}
+		case llm.RoleAssistant:
+			for _, tc := range msg.ToolCalls {
+				if id := strings.TrimSpace(tc.ID); id != "" {
+					counts["assistant:"+id]++
+				}
+			}
+		}
+	}
+	return counts
+}
+
+// assertNoPreCompactionLeak is the incident's shape: the pre-compaction tail
+// appears exactly once, and the projected context the next request is built
+// from carries none of it.
+func assertNoPreCompactionLeak(t *testing.T, fx checkpointLeakFixture) {
+	t.Helper()
+	counts := storedCallIDCounts(t, fx.store, fx.sid)
+	for _, key := range []string{"assistant:call-old", "tool:call-old"} {
+		if counts[key] != 1 {
+			t.Fatalf("the pre-compaction %s row appears %d times, want only the seeded row: %v", key, counts[key], counts)
+		}
+	}
+	rows, err := fx.store.ListRecentMessages(context.Background(), fx.sid, 200)
+	if err != nil {
+		t.Fatalf("list the projected context: %v", err)
+	}
+	for _, row := range rows {
+		if isPreCompactionText(row.Content) {
+			t.Fatalf("the projected context carries the pre-compaction row %q after the checkpoint: %+v", row.Content, rows)
+		}
+	}
+}
+
+// checkpointScriptLLM plays the inner model of the incident from a script.
+type checkpointScriptLLM struct {
+	calls  int
+	script []func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error)
+}
+
+func (m *checkpointScriptLLM) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	i := m.calls
+	m.calls++
+	if i >= len(m.script) {
+		return nil, fmt.Errorf("script exhausted at call %d", i+1)
+	}
+	return m.script[i](ctx, llm.StreamSinkFrom(ctx))
+}
+
+func answerText(text string) (*llm.Result, error) {
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text(text)})
+	return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+}
+
+func TestBeforeStartWritesTheCheckpointNotThePreCompactionSession(t *testing.T) {
+	ctx := context.Background()
+	fx := newCheckpointLeakFixture(t, "checkpoint-beforestart")
+
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "note", ReadOnly: true, ConcurrencySafe: true})
+	note, err := llm.NewTool("note", "note", func(context.Context, *struct{}) (string, error) { return "noted", nil })
+	if err != nil {
+		t.Fatalf("note tool: %v", err)
+	}
+	call := streamCall("call-new", "note")
+
+	inner := &checkpointScriptLLM{script: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			fx.compact(ctx)
+			sink.OnToolCallReady(call)
+			msg := llm.AssistantMessage(nil, call)
+			return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+		},
+		func(context.Context, *llm.StreamSink) (*llm.Result, error) { return answerText("done") },
+	}}
+	w := wrapToolOrchestrationLLMWithProgress(inner, st, "", fx.store, func(context.Context) string { return "gpt-main" })
+	execCtx := llm.WithStreamSink(llm.WithAgentSessionID(toolpkg.WithRunID(ctx, fx.runID), fx.sid), streamTestSink())
+
+	if _, err := w.Execute(execCtx, fx.pre, []*llm.Tool{note}); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	assertNoPreCompactionLeak(t, fx)
+}
+
+// The flush beforeStart runs must add exactly one row — the provisional
+// assistant message. Anything else means the reconciler found no anchor in the
+// checkpoint and re-appended a tail after the new boundary.
+func TestBeforeStartWritesExactlyOneRow(t *testing.T) {
+	ctx := context.Background()
+	fx := newCheckpointLeakFixture(t, "checkpoint-onerow")
+
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "note", ReadOnly: true, ConcurrencySafe: true})
+	note, err := llm.NewTool("note", "note", func(context.Context, *struct{}) (string, error) { return "noted", nil })
+	if err != nil {
+		t.Fatalf("note tool: %v", err)
+	}
+	call := streamCall("call-new", "note")
+
+	rowsBeforeFlush, rowsAfterFlush := -1, -1
+	inner := &checkpointScriptLLM{script: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			fx.compact(ctx)
+			rowsBeforeFlush = transcriptRowCount(t, fx.store, fx.sid)
+			sink.OnToolCallReady(call)
+			rowsAfterFlush = transcriptRowCount(t, fx.store, fx.sid)
+			msg := llm.AssistantMessage(nil, call)
+			return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+		},
+		func(context.Context, *llm.StreamSink) (*llm.Result, error) { return answerText("done") },
+	}}
+	w := wrapToolOrchestrationLLMWithProgress(inner, st, "", fx.store, func(context.Context) string { return "gpt-main" })
+	execCtx := llm.WithStreamSink(llm.WithAgentSessionID(toolpkg.WithRunID(ctx, fx.runID), fx.sid), streamTestSink())
+
+	if _, err := w.Execute(execCtx, fx.pre, []*llm.Tool{note}); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if rowsBeforeFlush < 0 || rowsAfterFlush < 0 {
+		t.Fatal("the streamed call never reached beforeStart")
+	}
+	if got := rowsAfterFlush - rowsBeforeFlush; got != 1 {
+		t.Fatalf("the provisional flush added %d rows, want exactly the 1 provisional assistant row", got)
+	}
+	// The pre-compaction rows are still there, once each: a smaller flush must
+	// not have been bought by writing something else instead.
+	if total, seeded := transcriptRowCount(t, fx.store, fx.sid), len(fx.pre)+1; total < seeded {
+		t.Fatalf("the transcript holds %d rows, fewer than the %d seeded plus the boundary", total, seeded)
+	}
+	assertNoPreCompactionLeak(t, fx)
+}
+
+// A skill-carrying steer publishes its card on the goroutine that committed,
+// while the loop is parked inside the model call: that flush must build on the
+// checkpoint too.
+func TestSteerCommitFlushWritesTheCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	fx := newCheckpointLeakFixture(t, "checkpoint-steercommit")
+
+	skillDir := t.TempDir()
+	skillPath := filepath.Join(skillDir, "skills", "review", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillPath, []byte("---\nname: review\ndescription: review changes\n---\nReview carefully."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "note", ReadOnly: true, ConcurrencySafe: true})
+	rt := NewTurnInputRuntime()
+	q := NewInputQueue()
+	q.Attach(rt)
+	note, err := llm.NewTool("note", "note", func(context.Context, *struct{}) (string, error) {
+		// The person steers while the tool runs, so the delivery is taken at
+		// the boundary this batch ends on.
+		if !q.Steer(Input{Text: "/review", Display: "/review", Parts: []llm.ContentPart{llm.Text("review it")}, SkillName: "review", SkillPath: skillPath}) {
+			t.Fatal("the skill steer was refused")
+		}
+		return "noted", nil
+	})
+	if err != nil {
+		t.Fatalf("note tool: %v", err)
+	}
+	call := streamCall("call-new", "note")
+
+	committed := false
+	inner := &checkpointScriptLLM{script: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
+		func(context.Context, *llm.StreamSink) (*llm.Result, error) {
+			msg := llm.AssistantMessage(nil, call)
+			return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+		},
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			fx.compact(ctx)
+			if sink.OnResponseStarted != nil {
+				sink.OnResponseStarted()
+			}
+			committed = true
+			return answerText("done")
+		},
+	}}
+	w := wrapToolOrchestrationLLMWithProgress(inner, st, "", fx.store, func(context.Context) string { return "gpt-main" })
+	execCtx := WithTurnInputRuntime(
+		llm.WithStreamSink(llm.WithAgentSessionID(toolpkg.WithRunID(ctx, fx.runID), fx.sid), streamTestSink()),
+		rt,
+	)
+
+	if _, err := w.Execute(execCtx, fx.pre, []*llm.Tool{note}); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !committed {
+		t.Fatal("the second call never reached its response boundary")
+	}
+	assertNoPreCompactionLeak(t, fx)
+}
+
+// A turn cancelled while its call is still streaming settles the tools it
+// started and writes the exchange. That write must adopt the checkpoint the
+// call published, or the cancellation persists the pre-compaction tail.
+func TestCancelledCallAfterCompactionWritesTheCheckpoint(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fx := newCheckpointLeakFixture(t, "checkpoint-cancelled")
+
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "note", ReadOnly: true, ConcurrencySafe: true})
+	note, err := llm.NewTool("note", "note", func(ctx context.Context, _ *struct{}) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	})
+	if err != nil {
+		t.Fatalf("note tool: %v", err)
+	}
+	call := streamCall("call-new", "note")
+
+	inner := &checkpointScriptLLM{script: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
+		func(ctx context.Context, sink *llm.StreamSink) (*llm.Result, error) {
+			fx.compact(ctx)
+			sink.OnToolCallReady(call)
+			cancel()
+			return nil, context.Canceled
+		},
+	}}
+	w := wrapToolOrchestrationLLMWithProgress(inner, st, "", fx.store, func(context.Context) string { return "gpt-main" })
+	execCtx := llm.WithStreamSink(llm.WithAgentSessionID(toolpkg.WithRunID(ctx, fx.runID), fx.sid), streamTestSink())
+
+	if _, err := w.Execute(execCtx, fx.pre, []*llm.Tool{note}); err == nil {
+		t.Fatal("a cancelled call must end the turn with an error")
+	}
+	assertNoPreCompactionLeak(t, fx)
+}
+
+// A call that fails without producing anything leaves the capture the
+// cancelled-turn persisters write. That capture must be the checkpoint.
+func TestFailedCallAfterCompactionCapturesTheCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	fx := newCheckpointLeakFixture(t, "checkpoint-failed")
+
+	st := toolpkg.NewState(t.TempDir())
+	capture := NewPartialSessionCapture()
+	inner := &checkpointScriptLLM{script: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
+		func(ctx context.Context, _ *llm.StreamSink) (*llm.Result, error) {
+			fx.compact(ctx)
+			return nil, errors.New("provider said no")
+		},
+	}}
+	w := wrapToolOrchestrationLLMWithProgress(inner, st, "", fx.store, func(context.Context) string { return "gpt-main" })
+	execCtx := WithPartialSessionCapture(
+		llm.WithStreamSink(llm.WithAgentSessionID(toolpkg.WithRunID(ctx, fx.runID), fx.sid), streamTestSink()),
+		capture,
+	)
+
+	if _, err := w.Execute(execCtx, fx.pre, nil); err == nil {
+		t.Fatal("a failed call must end the turn with an error")
+	}
+	captured := capture.Snapshot()
+	if len(captured) != len(fx.replacement) {
+		t.Fatalf("the capture holds %d messages, want the %d-row checkpoint: %v", len(captured), len(fx.replacement), roles(captured))
+	}
+	for _, msg := range captured {
+		if isPreCompactionText(msg.TextContent()) {
+			t.Fatalf("the capture still holds the pre-compaction row %q: %v", msg.TextContent(), roles(captured))
+		}
+	}
+}
+
+// hookTranscriptPathKey rebuilds tool's unexported context key for the hook
+// transcript path. No production caller sets that value, so the stop-hook
+// re-ask is reachable only from a test that constructs the key itself; the key
+// type is read back off a value an exported setter stored.
+func hookTranscriptPathKey(t *testing.T) any {
+	t.Helper()
+	field := reflect.ValueOf(toolpkg.WithHookAgentID(context.Background(), "probe")).Elem().FieldByName("key")
+	if !field.IsValid() {
+		t.Fatal("a context value carries no key field to read the key type from")
+	}
+	stored := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface()
+	keyType := reflect.TypeOf(stored)
+	if keyType.Kind() != reflect.String {
+		t.Fatalf("tool context key type = %v, want a string kind", keyType)
+	}
+	return reflect.ValueOf("forebrain_hook_transcript_path").Convert(keyType).Interface()
+}
+
+// The stop hook's re-ask goes through the whole chain, so it can compact. The
+// answer the turn ends on must be assembled from the checkpoint that re-ask
+// published, not from the history the loop still held.
+func TestStopHookReaskAdoptsTheCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	fx := newCheckpointLeakFixture(t, "checkpoint-stophook")
+
+	st := toolpkg.NewState(t.TempDir())
+	st.SetRuntimeValue("hooks_runtime", &hook.Runtime{
+		Home: t.TempDir(),
+		Cfg: &appcfg.Root{Hooks: appcfg.HooksSettings{
+			hook.EventStop: {{Hooks: []appcfg.HookCommand{{
+				Type:    appcfg.HookTypeCommand,
+				Command: `echo '{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"keep going"}}'`,
+			}}}},
+		}},
+	})
+
+	inner := &checkpointScriptLLM{script: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
+		func(context.Context, *llm.StreamSink) (*llm.Result, error) { return answerText("first answer") },
+		func(ctx context.Context, _ *llm.StreamSink) (*llm.Result, error) {
+			fx.compact(ctx)
+			return answerText("second answer")
+		},
+	}}
+	w := wrapToolOrchestrationLLMWithProgress(inner, st, "", fx.store, func(context.Context) string { return "gpt-main" })
+	execCtx := llm.WithStreamSink(llm.WithAgentSessionID(toolpkg.WithRunID(ctx, fx.runID), fx.sid), streamTestSink())
+	execCtx = context.WithValue(execCtx, hookTranscriptPathKey(t), filepath.Join(t.TempDir(), "transcript.jsonl"))
+
+	res, err := w.Execute(execCtx, fx.pre, nil)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if inner.calls != 2 {
+		t.Fatalf("inner calls = %d, want the stop hook's re-ask as the second call", inner.calls)
+	}
+	if res == nil || res.Message == nil || res.Message.TextContent() != "second answer" {
+		t.Fatalf("result = %+v, want the re-ask's answer", res)
+	}
+	for _, msg := range res.Session {
+		if isPreCompactionText(msg.TextContent()) {
+			t.Fatalf("Result.Session still carries the pre-compaction row %q: %v", msg.TextContent(), roles(res.Session))
+		}
+	}
+	if len(res.Session) != len(fx.replacement)+1 {
+		t.Fatalf("Result.Session = %v, want the checkpoint plus the answer", roles(res.Session))
+	}
+}
+
+// An approval gate parks the run on a tool call and stores the session it was
+// holding. When the run resumes, that snapshot is replayed verbatim so a
+// provider's implicit prefix cache keeps serving — but only while it still
+// describes the conversation the projection describes. A snapshot taken before
+// a mid-turn compaction is older than the checkpoint the projection now starts
+// from: replaying it puts the pre-compaction rows back after the boundary, and
+// the request carries a history the transcript no longer has.
+func TestResumeAfterACompactionRebuildsFromTheProjection(t *testing.T) {
+	ctx := context.Background()
+	fx := newCheckpointLeakFixture(t, "checkpoint-resume")
+	if err := fx.store.AppendCompactCheckpoint(ctx, fx.sid, "Session compacted", state.CompactBoundaryPart{
+		Trigger: "auto", Strategy: "remote_v2", ReplacementHistory: fx.replacement,
+		WindowNumber: 1, FirstWindowID: "w1", PreviousWindowID: "w1", WindowID: "w2",
+	}); err != nil {
+		t.Fatalf("commit the compaction checkpoint: %v", err)
+	}
+	projection, err := fx.store.ListTranscriptMessages(ctx, fx.sid, 200)
+	if err != nil {
+		t.Fatalf("read the projection: %v", err)
+	}
+
+	pending := llm.AssistantMessage([]llm.ContentPart{llm.Text("about to ask")},
+		llm.ToolCall{ID: "call-gate", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "note", Arguments: "{}"}})
+	// The gate's snapshot: the pre-compaction history the loop was holding when
+	// it parked, plus the row it parked on.
+	snapshot := append(append([]llm.Message(nil), fx.pre...), pending)
+	resumeCtx := toolpkg.WithToolApprovalResume(ctx, &toolpkg.ToolApprovalResumeState{Session: snapshot})
+
+	var w toolOrchestrationLLM
+	got, ok := w.consumeResumeSnapshot(resumeCtx, projection)
+	if !ok {
+		t.Fatal("the resume snapshot was not consumed")
+	}
+	for _, msg := range got.session {
+		if isPreCompactionText(msg.TextContent()) {
+			t.Fatalf("the resumed session replayed the pre-compaction row %q after the checkpoint: %v", msg.TextContent(), roles(got.session))
+		}
+	}
+	if len(got.session) != len(projection)+1 {
+		t.Fatalf("resumed session = %v, want the projection plus the parked row", roles(got.session))
+	}
+	if !sameHistoryMessage(got.session[len(got.session)-1], pending) {
+		t.Fatalf("the resumed session does not end with the parked row: %v", roles(got.session))
+	}
+	if len(got.pendingMsg.ToolCalls) != 1 || got.pendingMsg.ToolCalls[0].ID != "call-gate" {
+		t.Fatalf("pending row = %+v, want the call the gate parked on", got.pendingMsg)
+	}
+}
+
+// The take guard used to clear the sink and then throw the replacement away
+// when it was shorter than the steers the caller had just rolled back. The
+// boundary is already committed, so a dropped replacement leaves the session
+// describing a different conversation than every later projection. The
+// replacement is adopted whatever its length.
+func TestTakeGuardDoesNotDropTheReplacement(t *testing.T) {
+	ctx := context.Background()
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "note", ReadOnly: true, ConcurrencySafe: true})
+	rt := NewTurnInputRuntime()
+	q := NewInputQueue()
+	q.Attach(rt)
+	note, err := llm.NewTool("note", "note", func(context.Context, *struct{}) (string, error) {
+		// Two steers are queued while the tool runs, so the delivery the next
+		// call carries is longer than the replacement that call publishes.
+		for _, text := range []string{"first steer", "second steer"} {
+			if !q.Steer(Input{Text: text, Parts: []llm.ContentPart{llm.Text(text)}}) {
+				t.Fatalf("steer %q was refused", text)
+			}
+		}
+		return "noted", nil
+	})
+	if err != nil {
+		t.Fatalf("note tool: %v", err)
+	}
+	call := streamCall("call-new", "note")
+	replacement := []llm.Message{llm.UserMessage(llm.Text("checkpoint"))}
+
+	inner := &checkpointScriptLLM{script: []func(context.Context, *llm.StreamSink) (*llm.Result, error){
+		func(context.Context, *llm.StreamSink) (*llm.Result, error) {
+			msg := llm.AssistantMessage(nil, call)
+			return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+		},
+		func(ctx context.Context, _ *llm.StreamSink) (*llm.Result, error) {
+			recordCompactionAdoption(ctx, replacement)
+			return nil, errors.New("provider said no")
+		},
+	}}
+	capture := NewPartialSessionCapture()
+	w := wrapToolOrchestrationLLM(inner, st)
+	execCtx := WithPartialSessionCapture(WithTurnInputRuntime(ctx, rt), capture)
+	pre := []llm.Message{
+		llm.UserMessage(llm.Text("task")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("old work")}),
+	}
+
+	if _, err := w.Execute(execCtx, pre, []*llm.Tool{note}); err == nil {
+		t.Fatal("a failed call must end the turn with an error")
+	}
+	captured := capture.Snapshot()
+	if len(captured) != 1 || captured[0].TextContent() != "checkpoint" {
+		t.Fatalf("the capture holds %v, want the replacement the failed call published", roles(captured))
 	}
 }
