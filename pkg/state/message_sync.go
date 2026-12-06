@@ -349,6 +349,13 @@ func sameToolCallIDs(a, b []llm.ToolCall) bool {
 // text. Identity, not equality: a row stored by a partial writer is never an
 // identical copy of the message the finished run reports.
 func messagesAlign(stored, message llm.Message) bool {
+	// An opaque remote-compaction checkpoint item: it carries no role, no text
+	// and no tool call, so the branches below have nothing to compare and the
+	// row reads as a message the run never had. Its checkpoint id is the one
+	// thing that identifies it.
+	if stored.Compaction != nil && message.Compaction != nil {
+		return strings.TrimSpace(stored.Compaction.ID) == strings.TrimSpace(message.Compaction.ID)
+	}
 	role := strings.TrimSpace(stored.Role)
 	if role != strings.TrimSpace(message.Role) {
 		return false
@@ -426,6 +433,12 @@ func (c canonicalMessageIndex) lastMatch(stored llm.Message) (int, bool) {
 // text, which is how the partial row a gate stored - text, no calls yet - finds
 // the finished message it became.
 func messageMatchKeys(msg llm.Message) []string {
+	// A stored compaction row parses to a message with no role at all, so no
+	// role branch below can give it an identity - without one it can never
+	// anchor the reconciliation and the run's tail reads as new.
+	if msg.Compaction != nil {
+		return []string{"compaction:" + msg.Compaction.ID}
+	}
 	role := strings.TrimSpace(msg.Role)
 	text := messageText(msg)
 	switch role {

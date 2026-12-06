@@ -111,6 +111,70 @@ func TestCompactionSummaryCheckpointRoundTripsThroughMessageParts(t *testing.T) 
 	}
 }
 
+// A stored "compaction" row is an opaque provider checkpoint item: ParseMessage
+// keeps its Compaction state and drops the row's own role, so what comes back
+// has an empty Role and no text, no tool call - nothing the text-based branches
+// can compare. Its identity is the checkpoint's ID, and that is the only thing
+// the reconciler may key it on.
+func TestCompactionRowIdentityIsItsCheckpointID(t *testing.T) {
+	checkpoint := llm.Message{Compaction: &llm.CompactionState{Type: "compaction", ID: "cmp_1", EncryptedContent: "opaque"}}
+	parsed, ok := ParseMessage("compaction", "", MessagePartsJSON(checkpoint, ""))
+	if !ok {
+		t.Fatal("a stored compaction row did not parse")
+	}
+	if parsed.Compaction == nil || parsed.Compaction.ID != "cmp_1" {
+		t.Fatalf("parsed compaction = %+v, want the checkpoint id cmp_1", parsed.Compaction)
+	}
+	if strings.TrimSpace(parsed.Role) != "" {
+		t.Fatalf("parsed role = %q, want the empty role a compaction row carries", parsed.Role)
+	}
+	if keys := messageMatchKeys(parsed); len(keys) != 1 || keys[0] != "compaction:cmp_1" {
+		t.Fatalf("match keys = %v, want the checkpoint id alone", keys)
+	}
+	if !messagesAlign(parsed, checkpoint) {
+		t.Fatal("a stored compaction row does not align with the checkpoint it was stored from")
+	}
+	other := llm.Message{Compaction: &llm.CompactionState{Type: "compaction", ID: "cmp_2", EncryptedContent: "opaque"}}
+	if messagesAlign(parsed, other) {
+		t.Fatal("two checkpoints carrying different ids aligned")
+	}
+	index := newCanonicalMessageIndex([]llm.Message{llm.UserMessage(llm.Text("summary")), checkpoint})
+	if pos, found := index.lastMatch(parsed); !found || pos != 1 {
+		t.Fatalf("lastMatch = (%d,%v), want the checkpoint at index 1", pos, found)
+	}
+}
+
+// A provider-side compaction checkpoint ends its replacement with an opaque
+// Compaction item, so that row is the tail of both the stored projection and
+// the run's message list. It has to be the reconciler's anchor: with no
+// identity for it the anchor falls back to the summary row before it, and the
+// checkpoint item plus everything after it reads as new.
+func TestCompactionRowAnchorsTheReconciler(t *testing.T) {
+	ctx := context.Background()
+	s := NewSessionStore(openSessionDB(t), "main")
+	replacement := []llm.Message{
+		llm.UserMessage(llm.Text("summary")),
+		{Compaction: &llm.CompactionState{Type: "compaction", ID: "cmp_1", EncryptedContent: "opaque"}},
+	}
+	part := CompactBoundaryPart{Trigger: "auto", Strategy: "remote_v2", ReplacementHistory: replacement, WindowNumber: 1, FirstWindowID: "w", WindowID: "w"}
+	if err := s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.listTranscriptStoredMessages(ctx, s.DB(), "s", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := storedTranscriptMessages(rows)
+	if len(stored) != len(replacement) {
+		t.Fatalf("stored projection = %d rows, want the %d the checkpoint replaced", len(stored), len(replacement))
+	}
+	canonical := append(append([]llm.Message{}, replacement...), llm.AssistantMessage([]llm.ContentPart{llm.Text("continued")}))
+	plan := planTranscriptAppend(stored, canonical)
+	if plan.start != len(canonical)-1 {
+		t.Fatalf("plan.start = %d, want %d: only the row after the checkpoint is new", plan.start, len(canonical)-1)
+	}
+}
+
 // assistantCall is the assistant message a model emits when it answers with
 // text and a tool call in the same response.
 func assistantCall(text, callID, toolName string) llm.Message {
