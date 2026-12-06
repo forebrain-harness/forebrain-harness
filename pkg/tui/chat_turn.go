@@ -1180,6 +1180,12 @@ func (s *ChatSession) resumeAfterRejectedStop(actionID string) bool {
 	return true
 }
 
+// isAskTool names the user_interaction call: the one gate whose cancelled
+// card is not wordless, because what it asked is the card's body.
+func isAskTool(toolName string) bool {
+	return strings.EqualFold(strings.TrimSpace(toolName), "user_interaction")
+}
+
 // notifyToolApprovalDenied replaces the pending approval card before the
 // asynchronous denied resume calls back into the model. The orchestration run
 // continues with a denial tool result, but the original UI tool step is done.
@@ -1241,13 +1247,20 @@ func (s *ChatSession) notifyToolApprovalDenied(p *chatApprovalResume, actionID s
 	// gate rule, which loses nothing — this card never held anything but
 	// "(no output)" — and the confirmation line is drawn from its own record,
 	// not from this read.
+	//
+	// A cancelled question is the exception: it keeps the refusal card the
+	// runtime records for the call — DeniedToolStep with no words, its body
+	// what it asked — the card the replay draws. The question overlay prints
+	// no confirmation line, and its Esc never reaches the run's own stop line,
+	// so a wordless canceled card, which the reducer drops, left the live
+	// transcript saying nothing about the cancelled ask.
 	feedback := ""
 	deliveredReview := false
 	if status == "denied" && s.actionSvc() != nil {
 		if act, err := s.actionSvc().Get(context.Background(), actionID); err == nil && act != nil {
-			if act.Status == state.ActionCancelled {
+			if act.Status == state.ActionCancelled && !isAskTool(toolName) {
 				status = "canceled"
-			} else {
+			} else if act.Status != state.ActionCancelled {
 				feedback = act.Error
 				deliveredReview = turn.ActionIsReviewDelivered(act)
 			}

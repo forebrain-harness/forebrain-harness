@@ -25,7 +25,7 @@
 - **Depends on**: 434、438 的原型视觉契约；本计划只改原型与计划目录内的生成/验收脚本，不改生产表单。
 - **Category**: feature
 - **Planned at**: commit `fa55dd651253c7e5c5ef1e9820e500d413a0bf76`，2026-12-05
-- **Status**: TODO
+- **Status**: DONE（2026-12-05 execute＋评审 APPROVE，1 轮修订；worktree `.worktrees/440-prototype-model-catalog-echo`，提交 `548ef3a8`＋`a517c23f`，未合并；详见文末 Implementation Status）
 - **评审**: 独立 plan 子代理冷读通过；外部 deepseek-v4.1-flash 五轮评审，最后一轮 Verdict 为 approve、无未决问题。前四轮的有效发现已核实并折入（默认值污染、levels 误命中、生产匹配规则、退化目录值、可复跑验收、caption 文案、生成脚本 bootstrap、状态复位、短名称排序、零值口径、缺失输出回退及其封顶、`catalogKey` 语义、手选默认保持、`wasHidden` 读取时机、五元组校验、HEAD 漂移措辞）；第五轮两条改进（`wasHidden` 只对 miss 生效、`grep -q` 静默通过的措辞）也已采纳。owner 已裁决范围、图片来源、匹配规则、输出缺失回退、回退封顶与后续计划时机，见下。
 
 ## Why this matters
@@ -222,6 +222,7 @@ owner 已选择只改原型，因此以下差异是本计划接受并记录的�
   - 命中 key 变化、hit→miss，或服务商/数据服务商范围变化时，重置 `state.stored`、`state.ticked` 与四个输入勾选。
   - miss→miss 且范围未变时保留用户手选的输入与档位，不在每次按键时清空。
   - 命中时把目录值写入五项字段；未命中且需要重置时回到既有服务商演示值并清零 inputs。
+  - 目录值只在 `reset` 为真时写入。模型名只改了空白或大小写、数据服务商仍解析到同一目录 id 时 `reset` 为假，用户对「支持的输入」与「支持思考模式」的手动修改必须保留（执行评审修订，用例 T）。
   - 调用 `syncEffortFields()`、`syncSliders()`、`syncTestRow()`。
   - 不调用 `markDirty()`：调用它的模型名 input 已负责标脏；resetForm 的场景各自管理 dirty。
 
@@ -427,7 +428,7 @@ node --check plans/440-prototype-model-catalog-echo.test.cjs
 node plans/440-prototype-model-catalog-echo.test.cjs
 ```
 
-预期：前两条通过；验收脚本输出 1 项加载冒烟（`889 models`、零网络、控制台 0 错误）加 A-S（含 H1/H2、P/P2、R/R2）共 23 项用例 PASS，最后输出 `PASS: 23 checks + 1 load smoke`。脚本必须可由 reviewer 在原仓库直接复跑，不依赖会话 state 目录里的临时文件。
+预期：前两条通过；验收脚本输出 1 项加载冒烟（`889 models`、零网络、控制台 0 错误）加 A-T（含 H1/H2、P/P2、R/R2）共 24 项用例 PASS，最后输出 `PASS: 24 checks + 1 load smoke`。脚本必须可由 reviewer 在原仓库直接复跑，不依赖会话 state 目录里的临时文件。
 
 ### Step 8：本机 Chrome 真机验证矩阵
 
@@ -456,6 +457,7 @@ node plans/440-prototype-model-catalog-echo.test.cjs
 | R | 自定义 + 全 key `aleph-alpha/kolibri-1` | 目录命中但 output 缺失/null；context=1048576；自定义无演示值，output 回退 1M 且不超过 context，`output data-value=1000000`，不显示 `0K` |
 | R2 | 自定义 + 全 key `allenai/olmocr-2-7b` | 目录命中但 output 缺失/null，context=16384；output 回退值封顶到 context，`data-value=16384`，不是 1M |
 | S | H2 手动档位场景中把默认档位改成「低」，再勾选「最高」 | 勾选集合变为 `none/low/medium/high/xhigh` 且保留；新档位仍在列表时默认档位保持「低」，不跳回「离 medium 最近」的「中」 |
+| T | 通义千问 + `qwen4-max`，取消勾选图片后在模型名末尾加空格；再关掉支持思考模式并把模型名改成大写 `QWEN4-MAX`；最后改成 `qwen3-vl-plus` | 前两步仍是同一命中：图片保持不勾选，支持思考模式保持关闭且强度字段隐藏；改成另一模型后整行重来：支持思考模式恢复为 true，图片与视频按 `qwen3-vl-plus` 的目录值勾选 |
 
 每个用例输出实际 DOM 状态与 `data-value`，全部 PASS 后才算完成。验证结束后确认没有遗留 Chrome 进程。
 
@@ -469,25 +471,26 @@ node plans/440-prototype-model-catalog-echo.test.cjs
 
 - 数据源哈希与 889 条目录深比较。
 - 生成脚本 `--check` 与主脚本 `node --check`。
-- 可复跑验收脚本 1 项加载冒烟加 A-S（含 H1/H2、P/P2、R/R2）共 23 项全部 PASS。
+- 可复跑验收脚本 1 项加载冒烟加 A-T（含 H1/H2、P/P2、R/R2）共 24 项全部 PASS。
 - 零网络请求断言、380/760px、浅/深主题无溢出，控制台无错误。
 - 生产文件零改动。
 
 ## Done criteria
 
-- [ ] 目标 HTML 内嵌目录与当前 `assets/models.json` 生成的 889 条紧凑快照完全一致。
-- [ ] 五项字段在命中时只取命中模型值，未命中时干净回退，不残留上一个模型的值。
-- [ ] 匹配规则镜像生产：完整 key → 短名称；custom-only 名称精确/包含回退；排序稳定。
-- [ ] `qianfan -> baidu`、`byteplus -> bytedance-seed` 映射生效。
-- [ ] 独立「允许关闭思考」配置及所有死引用清零。
-- [ ] 目录命中时，「关闭」只在 `values` 含 `none` 时出现且为第一项；目录未命中时，「关闭」作为回退第一项。
-- [ ] 支持思考模式关闭时强度手选框、默认档位与加载占位全部隐藏，开启后恢复。
-- [ ] `levels` 场景使用真实未命中名称，隐藏下拉占位值不污染预选。
-- [ ] 退化目录值按规则回显：显式 0 显示 `0K`；目录显式 output 大于 context 时按原值；output 缺失/null 时回退服务商值、再回退 1M，并封顶到 context（用例 L/M/K/R/R2）。
-- [ ] 手选档位时，已选默认档位仍在列表内就保持不变，不跳回「离 medium 最近」；`wasHidden` 在任何 hidden 赋值之前读取，且只对目录未命中生效（用例 H2、I、S）。
-- [ ] 生成脚本与验收脚本已入 plans/，reviewer 可直接复跑；验收脚本的语法与行尾空白检查在脚本创建之后执行。
-- [ ] 验收 1 项加载冒烟加 A-S（含 H1/H2、P/P2、R/R2）共 23 项全部通过，控制台 0 错误、零外部网络请求。
-- [ ] 只改 Files to change 中的五个路径，生产文件零改动。
+- [x] 目标 HTML 内嵌目录与当前 `assets/models.json` 生成的 889 条紧凑快照完全一致。
+- [x] 五项字段在命中时只取命中模型值，未命中时干净回退，不残留上一个模型的值。
+- [x] 匹配规则镜像生产：完整 key → 短名称；custom-only 名称精确/包含回退；排序稳定。
+- [x] `qianfan -> baidu`、`byteplus -> bytedance-seed` 映射生效。
+- [x] 独立「允许关闭思考」配置及所有死引用清零。
+- [x] 目录命中时，「关闭」只在 `values` 含 `none` 时出现且为第一项；目录未命中时，「关闭」作为回退第一项。
+- [x] 支持思考模式关闭时强度手选框、默认档位与加载占位全部隐藏，开启后恢复。
+- [x] `levels` 场景使用真实未命中名称，隐藏下拉占位值不污染预选。
+- [x] 退化目录值按规则回显：显式 0 显示 `0K`；目录显式 output 大于 context 时按原值；output 缺失/null 时回退服务商值、再回退 1M，并封顶到 context（用例 L/M/K/R/R2）。
+- [x] 手选档位时，已选默认档位仍在列表内就保持不变，不跳回「离 medium 最近」；`wasHidden` 在任何 hidden 赋值之前读取，且只对目录未命中生效（用例 H2、I、S）。
+- [x] 生成脚本与验收脚本已入 plans/，reviewer 可直接复跑；验收脚本的语法与行尾空白检查在脚本创建之后执行。
+- [x] 验收 1 项加载冒烟加 A-T（含 H1/H2、P/P2、R/R2）共 24 项全部通过，控制台 0 错误、零外部网络请求。
+- [x] 同一命中内再次同步（模型名只改空白或大小写）不覆盖用户对输入与支持思考模式的手动修改；换成另一模型才整行重来（用例 T）。
+- [x] 只改 Files to change 中的五个路径，生产文件零改动。
 
 ## STOP conditions
 
@@ -510,3 +513,45 @@ node plans/440-prototype-model-catalog-echo.test.cjs
 - 68 KB 目录只在页面加载时解析一次，排序键缓存一次；模型输入只做哈希表查找，不新增网络、定时器或后台任务。
 - 生产表单与聊天档位仍保留旧「允许关闭思考 / 关闭思考」语义，这是 owner 明确接受的本轮原型单独迭代；owner 已决定本轮后再立生产同步计划，不能在本期夹带。
 - headed 本机 Chrome 验收需要交互式桌面会话，不是 CI 安全门禁；CI 只跑生成器 `--check`、两个脚本的 `node --check` 与零网络静态断言。
+
+## Implementation Status
+
+**Verdict**: APPROVE（执行评审，1 轮修订后通过）
+**Executor**: `custom/minimax-m4`（reasoning max），独立执行子代理
+**Worktree**: `.worktrees/440-prototype-model-catalog-echo`，分支 `440-prototype-model-catalog-echo`，基点 `aadc0a81`（dev 上的本计划基线提交）。未合并、未 push，合并由 owner 决定。
+**Commits**: `548ef3a8` feat(plans): 434 prototype echoes models.json capabilities；`a517c23f` fix(plans): keep hand edits when a sync resolves to the same entry
+
+### 任务完成情况
+
+| Step | 状态 | 结果 |
+|---|---|---|
+| 1 基线与数据源复核 | 完成 | HEAD 为 `fa55dd65` 的后代，两个哈希与计划一致，目录 889 条 |
+| 2 目录生成脚本 | 完成 | `plans/440-model-catalog-snapshot.cjs`：首跑建块、`--check`、五元组校验、字节幂等 |
+| 3 内嵌目录与匹配状态 | 完成 | 数据块 889 条；匹配镜像生产；加载冒烟并入验收脚本 |
+| 4 五项回显 | 完成 | 命中取目录值；显式 0、output 大于 context、缺失 output 的回退与封顶 |
+| 5 删除独立开关并修正文案 | 完成 | 旧文案 0 命中；三段说明文案按计划逐字替换；preset 与 levels 场景更新 |
+| 6 静态验证 | 完成 | 评审方复跑全过 |
+| 7 验收脚本 | 完成 | `plans/440-prototype-model-catalog-echo.test.cjs`，本机 headed Chrome |
+| 8 真机矩阵 | 完成 | A-T 共 24 项加加载冒烟全过 |
+| 9 收尾 | 由评审方完成 | README 440 行与本节由评审方更新；执行者按交接前言在其分支提交 |
+
+### 评审方亲自复跑的结果
+
+- 范围：`git diff --stat aadc0a81..HEAD` 只有原型 HTML、生成脚本、验收脚本三个文件，全部在 `plans/`；`git status --porcelain` 为空；`assets/models.json` 哈希不变；生产文件零改动。
+- 内嵌目录：评审方自写比对脚本逐条对照 `assets/models.json`，889/889 一致，无多余键；生成器 `--check` 输出 `889 models`，重复写入前后文件哈希相同。
+- 静态门禁：`git diff --check`、两个脚本与主脚本的 `node --check`、行尾空白、死引用 grep、CSP `connect-src 'none'` 全部通过。
+- 验收脚本：`PASS: 24 checks + 1 load smoke`，加载冒烟为 889 models、0 网络请求、0 控制台错误。
+- 评审方独立探针 9 组：大小写目录 id、命中之间切换、尾随空格、内置服务商未命中的回退、数据服务商下的短名称回退与无包含回退、包含回退、Space 键开关、四个演示场景、旧文案清零，全部通过。
+- 目检截图：380 浅色与 760 深色无重叠无溢出；手选档位场景里「支持的思考强度」勾选框与「默认思考强度」下拉同屏，版式正常。
+
+### 偏差与判断
+
+1. 执行者在其 worktree 分支上提交了两个 commit（计划 Step 9 原文写「不要提交」）。按交接前言「在 worktree 自己的分支上提交」执行，未 push、未碰其他分支，接受。
+2. 目录未命中且已有手选档位时，「支持的思考强度」勾选框与「默认思考强度」下拉同时显示。原先一旦勾选就隐藏勾选框，无法再勾第二档，用例 S 也无法执行。该偏差有据、服务于计划意图，接受。
+3. 评审修订（第 1 轮）：`syncCatalogModel()` 原先每次同步都写入目录的输入、支持思考模式与 ticked，命中不变时的一次按键（尾随空格、大小写变化）会丢掉用户的手动修改。已改为只在整行重来（`reset`）时写入，并新增用例 T。计划 Approach 第 2 节已补一句说明。
+4. worktree 没有 `frontend/node_modules`，执行者把 `@playwright/test@1.64.0` 装在被 git 忽略的 `.tmp/pw` 并软链到 `frontend/node_modules/@playwright`，未进入提交；主 checkout 可直接复跑验收脚本。
+
+### 未做与遗留
+
+- 生产表单与聊天档位未同步，按 owner 裁决本轮后另立计划。
+- headed 本机 Chrome 验收需要桌面会话，不是 CI 门禁。

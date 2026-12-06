@@ -1662,9 +1662,14 @@ func (s *ChatSession) notifyInPlaceRefusedCard(gate turn.SubagentApprovalGate, r
 			input = map[string]any{"raw": raw}
 		}
 	}
+	// A cancelled question keeps the refusal card the runtime records for the
+	// call, as the parked path does (notifyToolApprovalDenied): the question
+	// overlay prints no confirmation line, so its body — what it asked — is
+	// the one account of the cancelled ask.
+	cancelled := decision.Cancelled && !isAskTool(toolName)
 	var refused tool.StepEvent
 	body := ""
-	if decision.Cancelled {
+	if cancelled {
 		// Cancelling and refusing are different decisions: the call never ran
 		// either way, but a cancel is the run being stopped, not the user
 		// answering this call with words. Its card reads as canceled with no
@@ -1686,7 +1691,7 @@ func (s *ChatSession) notifyInPlaceRefusedCard(gate turn.SubagentApprovalGate, r
 	if meta.Status == "" {
 		meta.Status = "denied"
 	}
-	if decision.Cancelled {
+	if cancelled {
 		meta.Status = "canceled"
 	}
 	s.notifyUI(NewMessageMsg{Msg: Message{

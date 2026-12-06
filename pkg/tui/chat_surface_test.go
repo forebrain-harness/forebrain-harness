@@ -1703,6 +1703,35 @@ func TestInlineApprovalCancelledCardIsACancel(t *testing.T) {
 	require.Empty(t, card.Msg.Content)
 }
 
+// A question cancelled in place is the exception: its card is the refusal the
+// runtime records for the call — "User declined to answer questions" over
+// what was asked — the same card the replay draws. The question overlay prints
+// no confirmation line, so a wordless canceled card, which the gate rule
+// drops, left the transcript with nothing that said the question was
+// cancelled.
+func TestInlineApprovalCancelledAskKeepsTheRefusalCard(t *testing.T) {
+	cs, _, _, runID, rae := inlineGateSession(t, "user_interaction")
+	cards := make(chan NewMessageMsg, 4)
+	cs.PrependUINotify(func(msg any) {
+		if m, ok := msg.(NewMessageMsg); ok && m.Msg.Kind == MsgKindTool {
+			cards <- m
+		}
+	})
+
+	gate, ok := turn.SubagentApprovalGateFromError(rae)
+	require.True(t, ok)
+	cs.notifyInPlaceRefusedCard(gate, turn.ToolApprovalRequest{
+		SessionID: "s1", RunID: runID, ToolName: "user_interaction",
+		ToolStepID:    "call-inline",
+		ToolInputJSON: `{"questions":[{"id":"q1","prompt":"Pick one","options":[{"id":"A","label":"Alpha"},{"id":"B","label":"Beta"}]}]}`,
+	}, turn.ToolApprovalDecision{Cancelled: true})
+
+	card := requireUIMessage(t, cards)
+	require.Equal(t, "denied", card.Msg.ToolMeta.Status)
+	require.Empty(t, card.Msg.ToolMeta.DenyFeedback)
+	require.Equal(t, "Pick one (Alpha / Beta)", card.Msg.Content)
+}
+
 // A user_interaction question answered in place records the answer on the
 // action and dispatches no resume: the waiting call reads it on its re-run.
 func TestInlineApprovalAnswersAUserInteractionInPlace(t *testing.T) {
