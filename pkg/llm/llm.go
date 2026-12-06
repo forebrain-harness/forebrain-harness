@@ -582,6 +582,16 @@ func RegisterProviderFactory(provider string, factory ProviderLLMFactory) {
 	providerFactoriesMu.Unlock()
 }
 
+// UnregisterProviderFactory removes a provider's registered factory. A test
+// that installs one restores the registry with it, so a provider is
+// login-backed only for the test that says so; an unknown provider is a no-op.
+func UnregisterProviderFactory(provider string) {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	providerFactoriesMu.Lock()
+	delete(providerFactories, p)
+	providerFactoriesMu.Unlock()
+}
+
 // HasProviderFactory reports whether a provider has a registered factory.
 func HasProviderFactory(provider string) bool {
 	p := strings.ToLower(strings.TrimSpace(provider))

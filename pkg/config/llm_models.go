@@ -6,9 +6,12 @@ package config
 
 import (
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 )
 
 // LLMModelConfig is one configured model as the runtime reads it: a row of the
@@ -383,11 +386,33 @@ func ProviderFromModelRow(row LLMModelConfig) AgentLLMProviderConfig {
 	}
 	// The row's own default effort wins only when the params do not already
 	// name one: an explicit reasoning.effort is a concrete choice for this
-	// entry, and a row-level default is what fills its absence.
-	if effort := strings.TrimSpace(row.Caps.DefaultEffort); effort != "" && ReasoningEffort(out.Params) == "" {
+	// entry, and a row-level default is what fills its absence. A model
+	// models.json describes offers the levels the catalog lists alone (owner
+	// 2026-12-05): a stored default the catalog does not list for it is left
+	// over from a hand-ticked list that rule retired, and is not sent.
+	if effort := strings.TrimSpace(row.Caps.DefaultEffort); effort != "" && ReasoningEffort(out.Params) == "" &&
+		rowDefaultEffortApplies(provider, model, row, effort) {
 		out.Params = WithReasoningEffort(out.Params, effort)
 	}
 	return out
+}
+
+// rowDefaultEffortApplies reports whether a row's stored default effort is a
+// level its model offers. The catalog decides for a model it describes; a row
+// it does not describe, a sign-in-backed provider's row and a model only the
+// built-in model table knows keep the user's assertion (owner 2026-11-19). A
+// row that turned thinking off offers no level at all, whatever the catalog
+// lists: the runtime sends none for it.
+func rowDefaultEffortApplies(provider, model string, row LLMModelConfig, effort string) bool {
+	if row.Caps.Reasoning != nil && !*row.Caps.Reasoning {
+		return false
+	}
+	hit, ok := llm.LookupCatalogFor(provider, model, llm.JoinProviderModel(row.CatalogProvider, model))
+	if !ok || !hit.CatalogHit() || llm.LoginBackedProvider(provider) {
+		return true
+	}
+	levels, known := hit.ReasoningEfforts()
+	return known && slices.Contains(levels, strings.ToLower(strings.TrimSpace(effort)))
 }
 
 // danglingModelRefWarned keys the warn-once for a default_model reference no

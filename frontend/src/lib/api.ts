@@ -1432,7 +1432,8 @@ export interface LlmModelCatalogCaps extends LlmModelCaps {
   /** Which source answered ('chatgpt', 'volcengine', 'modelsdev'). */
   effortsSource?: string
   /** The catalog entry the values came from ('' when nothing describes this
-   *  name), so the form can show what it matched. */
+   *  name — a model only the built-in model table knows included), so the
+   *  form can show what it matched. */
   catalogId?: string
 }
 
@@ -1467,7 +1468,9 @@ export interface LlmModelRow {
    *  2026-11-16); absent means "match the model name alone". Never sent with a
    *  request. */
   catalogProvider?: string
-  /** The catalog entry this row's `catalogCaps` came from. */
+  /** The catalog entry this row's `catalogCaps` came from ('' for a model
+   *  nothing describes, a model only the built-in model table knows
+   *  included). */
   catalogId?: string
   apiKeySet: boolean
   apiKeyLast4?: string

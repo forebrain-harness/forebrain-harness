@@ -472,7 +472,7 @@ func TestLLMModelsAPICatalogCaps(t *testing.T) {
 	require.EqualValues(t, 128000, *body.ContextWindow)
 	require.EqualValues(t, 4096, *body.MaxOutput)
 	require.True(t, *body.Images)
-	require.True(t, *body.Reasoning)
+	require.Nil(t, body.Reasoning, "the built-in table says nothing about reasoning")
 	require.Equal(t, []string{"low", "high"}, body.Efforts)
 	// The built-in table is part of the default layer, and the shipped catalog
 	// source answers from it (owner 2026-11-09): the levels are known, and the
@@ -584,7 +584,7 @@ func TestLLMModelCapsReportOnlyWhatTheClientCanSend(t *testing.T) {
 		require.Empty(t, body.EffortsSource)
 	})
 
-	t.Run("a toggle-only model is unknown, and the person may pick the levels", func(t *testing.T) {
+	t.Run("a toggle-only model is unknown; the row's levels are stored but a catalog hit reports the catalog's answer", func(t *testing.T) {
 		_, do := modelsPageServer(t)
 		id := createModel(t, do, `{"provider":"openai","model":"gateway-toggle-model","base_url":"https://api.openai.com/v1","api_key":"sk-toggle"}`)
 		rows, _ := llmModelRows(t, do)
@@ -592,15 +592,36 @@ func TestLLMModelCapsReportOnlyWhatTheClientCanSend(t *testing.T) {
 		require.Empty(t, llmModelCapsOf(t, row["catalog_caps"]).Efforts)
 		require.Equal(t, false, row["efforts_known"], "no source listed a level this build can send")
 
-		// The engine's gap-filler: what the person ticks is stored, and the row
-		// then reports it (still not as a source's answer).
+		// The engine's gap-filler: what the person ticks is stored as asked
+		// (owner 2026-11-19). A catalog hit's form answer stays the catalog's,
+		// though: a toggle names no levels, whatever the row stored — the
+		// stored levels are the row's own declaration now, reported by caps
+		// and read by the runtime where the catalog is silent, but not by
+		// catalog_caps (owner 2026-12-05).
 		rec := do(http.MethodPut, "/api/llm-models/"+id, `{"caps":{"efforts":["high","low"]}}`)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		rows, _ = llmModelRows(t, do)
 		row = llmModelByID(t, rows, id)
-		require.Equal(t, []string{"low", "high"}, llmModelCapsOf(t, row["catalog_caps"]).Efforts,
-			"the declared levels are reported in the one picker order")
+		require.Empty(t, llmModelCapsOf(t, row["catalog_caps"]).Efforts,
+			"the catalog hit names no levels; the row's stored ones are neither reported here nor sent")
 		require.Equal(t, false, row["efforts_known"])
+		require.Equal(t, []string{"high", "low"}, llmModelCapsOf(t, row["caps"]).Efforts,
+			"the user's assertion is stored as asked (owner 2026-11-19)")
+	})
+
+	t.Run("a catalog hit's stored levels do not reach the form", func(t *testing.T) {
+		_, do := modelsPageServer(t)
+		id := createModel(t, do, `{"provider":"openai","model":"gateway-toggle-model","base_url":"https://api.openai.com/v1","api_key":"sk-toggle"}`)
+		rec := do(http.MethodPut, "/api/llm-models/"+id, `{"caps":{"efforts":["high","low"]}}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		rec = do(http.MethodGet, "/api/llm-models/catalog-caps?id="+id+"&provider=openai&model=gateway-toggle-model&base_url=https://api.openai.com/v1")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var body llmModelCapsBody
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		require.Empty(t, body.Efforts, "the catalog hit names no levels; the row's stored ones do not answer the form")
+		require.Equal(t, "openai/gateway-toggle-model", body.CatalogID)
+		require.False(t, body.EffortsKnown)
 	})
 
 	t.Run("a vendor that lists levels no longer decides them", func(t *testing.T) {
@@ -615,6 +636,42 @@ func TestLLMModelCapsReportOnlyWhatTheClientCanSend(t *testing.T) {
 		require.Equal(t, []string{"xhigh"}, llmModelCapsOf(t, row["caps"]).Efforts,
 			"the user's assertion is stored even though the catalog lists its own levels")
 	})
+}
+
+// TestLLMModelCapsBuiltinTableIsNotTheCatalog pins the boundary the form's
+// 「目录命中」 rests on: a model only the built-in model table knows is not a
+// catalog hit. The table knows windows and modalities and says nothing about
+// reasoning, so the answer carries no catalog_id and asserts no reasoning,
+// and a row's stored levels answer for the model exactly as they do for a
+// name nothing describes.
+func TestLLMModelCapsBuiltinTableIsNotTheCatalog(t *testing.T) {
+	useGatewayCatalog(t, "{}")
+	llm.SetBuiltinModels("volcengine", []llm.Model{{ID: "doubao-seed-2.1-pro", Provider: "volcengine", ContextWindow: 256000, DefaultMaxTokens: 256000}})
+	t.Cleanup(func() { llm.SetBuiltinModels("volcengine", nil) })
+	_, do := modelsPageServer(t)
+
+	rec := do(http.MethodGet, "/api/llm-models/catalog-caps?provider=volcengine&model=doubao-seed-2.1-pro&base_url=https://ark.cn-beijing.volces.com/api/v3&api_path=/chat/completions")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var body llmModelCapsBody
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Empty(t, body.CatalogID, "the built-in table is not the catalog")
+	require.Nil(t, body.Reasoning, "the built-in table says nothing about reasoning")
+	require.EqualValues(t, 256000, *body.ContextWindow)
+	require.False(t, body.EffortsKnown)
+
+	id := createModel(t, do, `{"provider":"volcengine","model":"doubao-seed-2.1-pro","base_url":"https://ark.cn-beijing.volces.com/api/v3","api_key":"sk-ark","caps":{"efforts":["low","high"],"reasoning_off":true}}`)
+	rows, _ := llmModelRows(t, do)
+	row := llmModelByID(t, rows, id)
+	require.Empty(t, row["catalog_id"], "the row of a built-in-table model names no catalog entry")
+	require.Equal(t, []string{"low", "high"}, llmModelCapsOf(t, row["catalog_caps"]).Efforts,
+		"the stored levels answer for a model no catalog describes")
+
+	rec = do(http.MethodGet, "/api/llm-models/catalog-caps?id="+id+"&provider=volcengine&model=doubao-seed-2.1-pro&base_url=https://ark.cn-beijing.volces.com/api/v3")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var withRow llmModelCapsBody
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &withRow))
+	require.Equal(t, []string{"low", "high"}, withRow.Efforts)
+	require.Empty(t, withRow.CatalogID)
 }
 
 // llmModelCapsOf decodes one capability answer the way the drawer reads it.

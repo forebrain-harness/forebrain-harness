@@ -646,19 +646,40 @@ func TestModelOverrideReplacesCapabilities(t *testing.T) {
 	}
 }
 
-// TestModelOverrideEffortsAndReasoningOff pins the levels a row offers, with
-// "none" first when the row allows turning reasoning off. The levels themselves
-// are the catalog's: a row's own answer only fills in when the catalog has no
-// discrete level to offer (TestReasoningEffortsRowVendorLevelsWinOverStaleRowGapFiller),
-// so the row naming [medium] here changes nothing (owner 2026-11-16).
-func TestModelOverrideEffortsAndReasoningOff(t *testing.T) {
+// TestModelOverrideCatalogHitKeepsTheCatalogsLevels pins the levels of a
+// catalog hit: they are the catalog's alone, whatever the row stored
+// (owner 2026-12-05). anthropic/claude-sonnet-5's catalog lists [low high];
+// the row naming [medium] plus an off switch used to come back as
+// [none low high] — a 「关闭」 the catalog never declared, prefixed onto
+// levels the form no longer shows.
+func TestModelOverrideCatalogHitKeepsTheCatalogsLevels(t *testing.T) {
 	installCatalogForOverrideTest(t, overrideTestCatalog)
 	off := true
 	setOverridesByPair(map[string]ModelOverride{
 		"anthropic/claude-sonnet-5": {Efforts: []string{"medium"}, ReasoningOff: &off},
 	})
-	if levels, known := ReasoningEfforts("anthropic", "claude-sonnet-5"); !known || !reflect.DeepEqual(levels, []string{"none", "low", "high"}) {
-		t.Fatalf("levels = %v known=%v; want [none low high]", levels, known)
+	if levels, known := ReasoningEfforts("anthropic", "claude-sonnet-5"); !known || !reflect.DeepEqual(levels, []string{"low", "high"}) {
+		t.Fatalf("levels = %v known=%v; want the catalog's [low high]", levels, known)
+	}
+}
+
+// TestModelOverrideCatalogOffSwitchIsTheCatalogs pins the off switch of a
+// catalog hit, separately from the levels (installCatalogForOverrideTest
+// clears the previous overrides): the row's own reasoning_off=false must not
+// mute the 「关闭」 the catalog declares. custom/qwen4-max-preview's catalog
+// lists [none low high xhigh]; the answer stays the catalog's, the same
+// verdict the 445 terminal review reached.
+func TestModelOverrideCatalogOffSwitchIsTheCatalogs(t *testing.T) {
+	installCatalogForOverrideTest(t, `{
+	"custom/qwen4-max-preview": {"id":"custom/qwen4-max-preview","limit":{"context":262144,"output":65536},"reasoning":true,
+		"reasoning_options":[{"type":"effort","values":["none","low","high","xhigh"]}]}
+}`)
+	no := false
+	setOverridesByPair(map[string]ModelOverride{
+		"custom/qwen4-max-preview": {ReasoningOff: &no},
+	})
+	if levels, known := ReasoningEfforts("custom", "qwen4-max-preview"); !known || !reflect.DeepEqual(levels, []string{"none", "low", "high", "xhigh"}) {
+		t.Fatalf("levels = %v known=%v; want the catalog's [none low high xhigh]", levels, known)
 	}
 }
 
@@ -685,31 +706,70 @@ func TestReasoningEffortsRowVendorLevelsWinOverStaleRowGapFiller(t *testing.T) {
 	}
 }
 
-// TestModelOverrideGapFillerLevelsStillFillIn pins the other half of the rule:
-// when the catalog has no discrete level to offer, the row's own answer is the
-// answer. That is a model the catalog does not name at all, and a model it
-// describes as reasoning with nothing to pick between (a toggle or a token
-// budget) — "the user's to pick" both times, never a level list to shadow.
-func TestModelOverrideGapFillerLevelsStillFillIn(t *testing.T) {
+// TestModelOverrideLevelsFillInOnlyWhereTheCatalogIsSilent pins the other half
+// of the rule: the row's own answer is the answer only where the catalog is
+// silent — a model the catalog does not name at all. A model it describes gets
+// the catalog's answer as it stands: no discrete level to pick between (a
+// toggle) means none offered and known; no reasoning_options field at all
+// means nothing offered and not known, and the form hands such a model a
+// hand-picked list (owner 2026-12-05).
+func TestModelOverrideLevelsFillInOnlyWhereTheCatalogIsSilent(t *testing.T) {
 	installCatalogForOverrideTest(t, `{
 	"acme/toggle-reasoner": {"id":"acme/toggle-reasoner","limit":{"context":1000,"output":100},"reasoning":true,
-		"reasoning_options":[]}
+		"reasoning_options":[]},
+	"acme/quiet-model": {"id":"acme/quiet-model","limit":{"context":1000,"output":100},"reasoning":true}
 }`)
 	setOverridesByPair(map[string]ModelOverride{
 		"custom/brand-new-model": {Efforts: []string{"low", "xhigh"}},
 		"acme/toggle-reasoner":   {Efforts: []string{"medium", "max"}},
+		"acme/quiet-model":       {Efforts: []string{"low", "high"}},
 	})
 	for _, tc := range []struct {
 		provider, model string
 		want            []string
+		wantKnown       bool
 	}{
-		{"custom", "brand-new-model", []string{"low", "xhigh"}},
-		{"acme", "toggle-reasoner", []string{"medium", "max"}},
+		{"custom", "brand-new-model", []string{"low", "xhigh"}, true},
+		{"acme", "toggle-reasoner", nil, true},
+		{"acme", "quiet-model", nil, false},
 	} {
 		levels, known := ReasoningEfforts(tc.provider, tc.model)
-		if !known || !reflect.DeepEqual(levels, tc.want) {
-			t.Fatalf("%s/%s levels = %v known=%v; want the row's %v", tc.provider, tc.model, levels, known, tc.want)
+		if known != tc.wantKnown || !reflect.DeepEqual(levels, tc.want) {
+			t.Fatalf("%s/%s levels = %v known=%v; want %v known=%v", tc.provider, tc.model, levels, known, tc.want, tc.wantKnown)
 		}
+	}
+}
+
+// TestBuiltinTableModelIsNotACatalogHit pins what counts as a catalog hit: a
+// model only the built-in model table knows is not one. The table carries
+// windows and modalities for providers models.json has no rows for; it says
+// nothing about thinking levels, so its hit carries the BuiltinTable mark and
+// the model's row keeps answering for itself.
+func TestBuiltinTableModelIsNotACatalogHit(t *testing.T) {
+	installCatalogForOverrideTest(t, overrideTestCatalog)
+	SetBuiltinModels("acme", []Model{{ID: "plan-model", ContextWindow: 1000, DefaultMaxTokens: 100}})
+	t.Cleanup(func() { SetBuiltinModels("acme", nil) })
+
+	hit, ok := LookupCatalog("acme", "plan-model")
+	if !ok {
+		t.Fatal("acme/plan-model did not resolve from the built-in table")
+	}
+	if !hit.BuiltinTable {
+		t.Fatal("acme/plan-model resolved from the built-in table without the BuiltinTable mark")
+	}
+	if hit.CatalogHit() {
+		t.Fatal("acme/plan-model counts as a catalog hit; the built-in table is not the catalog")
+	}
+	if hit.CatalogID != "plan-model" {
+		t.Fatalf("CatalogID = %q; want \"plan-model\"", hit.CatalogID)
+	}
+	if openaiHit, ok := LookupCatalog("openai", "gpt-4o"); !ok || !openaiHit.CatalogHit() || openaiHit.BuiltinTable {
+		t.Fatalf("openai/gpt-4o: ok=%v catalogHit=%v builtinTable=%v; want a plain catalog hit", ok, openaiHit.CatalogHit(), openaiHit.BuiltinTable)
+	}
+
+	SetModelOverrides(map[string]ModelOverride{"row-plan": {Efforts: []string{"low", "high"}}}, map[string]string{"row-plan": "acme/plan-model"})
+	if levels, known := ReasoningEffortsRow("row-plan", "acme", "plan-model"); !known || !reflect.DeepEqual(levels, []string{"low", "high"}) {
+		t.Fatalf("levels = %v known=%v; want the row's [low high]", levels, known)
 	}
 }
 
@@ -1180,6 +1240,39 @@ func TestRegisterProviderFactoryAndBuiltinModels(t *testing.T) {
 
 	if _, ok, err := BuildProviderLLM(ProviderLLMRequest{Provider: "nosuch"}); ok || err != nil {
 		t.Fatalf("a provider without a factory answers ok=false err=nil, got ok=%t err=%v", ok, err)
+	}
+}
+
+// TestUnregisterProviderFactory pins the cleanup half of the registry: a test
+// that installs a factory removes it again, so a provider is login-backed only
+// for the test that says so (plan 446 — setup_test and models_test leaked
+// registrations, and later tests only passed by execution order). Unknown
+// providers and repeat removals are no-ops.
+func TestUnregisterProviderFactory(t *testing.T) {
+	providerFactoriesMu.Lock()
+	previous := providerFactories
+	providerFactories = map[string]ProviderLLMFactory{}
+	providerFactoriesMu.Unlock()
+	t.Cleanup(func() {
+		providerFactoriesMu.Lock()
+		providerFactories = previous
+		providerFactoriesMu.Unlock()
+	})
+
+	RegisterProviderFactory("plug-tmp", func(ProviderLLMRequest) (LLM, error) { return stubPluginLLM{}, nil })
+	if !HasProviderFactory("plug-tmp") || !LoginBackedProvider("plug-tmp") {
+		t.Fatal("a registered provider is known and login-backed")
+	}
+
+	UnregisterProviderFactory("PLUG-TMP")
+	if HasProviderFactory("plug-tmp") || LoginBackedProvider("plug-tmp") {
+		t.Fatal("an unregistered provider is neither login-backed nor known")
+	}
+
+	UnregisterProviderFactory("PLUG-TMP") // already gone: no-op
+	UnregisterProviderFactory("never-registered")
+	if HasProviderFactory("never-registered") {
+		t.Fatal("removing an unknown provider must stay a no-op")
 	}
 }
 

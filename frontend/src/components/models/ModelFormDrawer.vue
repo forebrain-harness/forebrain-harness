@@ -806,15 +806,13 @@ const capsWrite = computed<LlmModelCaps>(() => {
 })
 
 /** The dropdown's own options: the levels this model can be given. A model the
- *  catalog knows offers the levels as the catalog lists them — a hit that
- *  names no levels names none — whatever the row stored; a model it does not
- *  know offers the levels ticked by hand, 「关闭」 among them once it is
- *  ticked (owner 2026-12-05). */
+ *  catalog knows, or one a source lists levels for, offers that list as it
+ *  stands — a hit that names no levels names none — whatever the row stored; a
+ *  model nothing lists offers the levels ticked by hand, 「关闭」 among them once
+ *  it is ticked (owner 2026-12-05). The row's stored declaration only seeds the
+ *  boxes when the drawer opens; after that the boxes are the answer. */
 const effortOptions = computed<string[]>(() => {
-  const named =
-    catalogHit.value || effortsKnown.value || sourceEfforts.value.length
-      ? [...sourceEfforts.value]
-      : [...draft.efforts]
+  const named = catalogHit.value || effortsKnown.value ? [...sourceEfforts.value] : [...draft.efforts]
   return (EFFORT_LEVELS as readonly string[]).filter((level) => named.includes(level))
 })
 
@@ -1246,7 +1244,10 @@ watch(
         apiKey: row.apiKey ?? '',
         params: row.params ?? '',
         caps: { ...row.catalogCaps, ...row.caps },
-        efforts: [...(row.caps.efforts ?? [])],
+        // 「关闭」 is stored as the off switch, never as a level (the gateway
+        // refuses none inside efforts), so the stored switch ticks the first
+        // box.
+        efforts: [...(row.caps.reasoningOff ? ['none'] : []), ...(row.caps.efforts ?? [])],
       } satisfies Partial<Draft>)
       catalogCaps.value = { ...row.catalogCaps }
       catalogId.value = row.catalogId ?? ''

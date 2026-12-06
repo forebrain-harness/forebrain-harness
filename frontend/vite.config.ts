@@ -17,6 +17,9 @@ export default defineConfig({
   // what keeps a test rendering the same component tree the browser does.
   test: {
     environment: 'jsdom',
+    // src/test-utils/setup.ts: every test file waits out the dynamic imports it
+    // left in flight before its environment is torn down.
+    setupFiles: ['./src/test-utils/setup.ts'],
     // The Markdown renderer pulls in a stylesheet. Externalized dependencies
     // are not put through Vite, so the CSS import reaches Node as an unknown
     // file extension; inlining it lets the same pipeline the app uses handle it.

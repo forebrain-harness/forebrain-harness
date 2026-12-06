@@ -450,7 +450,7 @@ describe('ModelFormDrawer default effort', () => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
     const update = vi.spyOn(forebrainApi, 'updateLlmModel').mockResolvedValue(row())
     const wrapper = mountDrawer({
-      row: row({ caps: { efforts: ['none', 'low', 'high'], defaultEffort: 'none' } }),
+      row: row({ caps: { efforts: ['low', 'high'], reasoningOff: true, defaultEffort: 'none' } }),
     })
     await flushPromises()
     expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual(['none', 'low', 'high'])
@@ -489,7 +489,7 @@ describe('ModelFormDrawer default effort', () => {
   it('a model the catalog does not know saves the ticked levels, 关闭 as the off switch', async () => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
     const update = vi.spyOn(forebrainApi, 'updateLlmModel').mockResolvedValue(row())
-    const wrapper = mountDrawer({ row: row({ caps: { efforts: ['none', 'low'] } }) })
+    const wrapper = mountDrawer({ row: row({ caps: { efforts: ['low'], reasoningOff: true } }) })
     await flushPromises()
     await settleCaps()
     await wrapper.find('[data-testid="models-save"]').trigger('click')
@@ -498,6 +498,45 @@ describe('ModelFormDrawer default effort', () => {
     const caps = (update.mock.calls[0][1] as { caps: Record<string, unknown> }).caps
     expect(caps.reasoningOff).toBe(true)
     expect(caps.efforts).toEqual(['low'])
+    wrapper.unmount()
+  })
+
+  it('editing a stored row keeps 关闭 ticked, offers it first, and saves it back', async () => {
+    // The gateway's real answer for a stored row: the row's own declaration,
+    // never a level named none (plan 446 R3 — 关闭 is the off switch).
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false, efforts: ['low', 'high'] })
+    const update = vi.spyOn(forebrainApi, 'updateLlmModel').mockResolvedValue(row())
+    const wrapper = mountDrawer({
+      row: row({ caps: { efforts: ['low', 'high'], reasoningOff: true, defaultEffort: 'none' }, catalogCaps: { efforts: ['low', 'high'] } }),
+    })
+    await flushPromises()
+    expect((wrapper.find('[data-effort="none"]').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual(['none', 'low', 'high'])
+    expect(wrapper.findComponent(ModelCapsFields).props('draftEfforts')).toEqual(['none', 'low', 'high'])
+
+    await settleCaps()
+    expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual(['none', 'low', 'high'])
+
+    await wrapper.find('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+    expect((update.mock.calls[0][1] as { caps: Record<string, unknown> }).caps).toEqual({
+      efforts: ['low', 'high'],
+      reasoningOff: true,
+      defaultEffort: 'none',
+    })
+    wrapper.unmount()
+  })
+
+  it('ticking a box on a stored row adds the level to the dropdown', async () => {
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false, efforts: ['low', 'high'] })
+    const wrapper = mountDrawer({
+      row: row({ caps: { efforts: ['low', 'high'], reasoningOff: true, defaultEffort: 'none' }, catalogCaps: { efforts: ['low', 'high'] } }),
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-effort="medium"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual(['none', 'low', 'medium', 'high'])
     wrapper.unmount()
   })
 
@@ -677,27 +716,27 @@ describe('ModelFormDrawer default effort', () => {
     wrapper.unmount()
   })
 
-  it('a row no source lists offers the levels it declares, trimmed', async () => {
+  it("a stored row's dropdown follows its boxes, as a new row's does", async () => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
       effortsKnown: false,
       // The gateway answered from the row's own declaration, already trimmed to
       // what the protocol can send.
-      efforts: ['low'],
+      efforts: ['minimal', 'low'],
     })
     const wrapper = mountDrawer({
       row: row({
         provider: 'custom',
         custom: true,
-        apiPath: '/v1/messages',
+        apiPath: '/chat/completions',
         caps: { efforts: ['minimal', 'low'] },
         effortsKnown: false,
-        catalogCaps: { efforts: ['low'] },
+        catalogCaps: { efforts: ['minimal', 'low'] },
       }),
     })
     await flushPromises()
 
     const fields = wrapper.findComponent(ModelCapsFields)
-    expect(fields.props('options')).toEqual(['low'])
+    expect(fields.props('options')).toEqual(['minimal', 'low'])
     // The checkboxes still replay the row's own declaration.
     expect(fields.props('draftEfforts')).toEqual(['minimal', 'low'])
     wrapper.unmount()

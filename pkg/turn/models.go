@@ -194,11 +194,13 @@ func ModelReasoningEfforts(provider, model string) []string {
 }
 
 // ModelReasoningEffortsRow is ModelReasoningEfforts for a caller that knows the
-// configured row: the row's own levels win over the catalog's, and over a
-// same-pair sibling's (owner 2026-11-10). It asks the pair alone; a caller that
-// also holds the row's api_path — ModelChoices, which is where a picker's list
-// comes from — goes through modelReasoningEffortsForRow and gets the levels
-// trimmed by the protocol the row speaks.
+// configured row: the row's own levels answer only a model the catalog does
+// not describe and a login-backed provider — on a catalog hit the catalog's
+// stand (owner 2026-12-05) — and the named row, not the pair, is the identity
+// over a same-pair sibling's (owner 2026-11-10). It asks the pair alone; a
+// caller that also holds the row's api_path — ModelChoices, which is where a
+// picker's list comes from — goes through modelReasoningEffortsForRow and gets
+// the levels trimmed by the protocol the row speaks.
 func ModelReasoningEffortsRow(modelID, provider, model string) []string {
 	return modelReasoningEffortsForRow(modelID, provider, model, "")
 }

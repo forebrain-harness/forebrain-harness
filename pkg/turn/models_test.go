@@ -1173,6 +1173,7 @@ func TestSetupReasoningEfforts(t *testing.T) {
 	// mistaken for the Anthropic client by its path or by a name that looks
 	// like one.
 	llm.RegisterProviderFactory("plug311", func(llm.ProviderLLMRequest) (llm.LLM, error) { return nil, nil })
+	t.Cleanup(func() { llm.UnregisterProviderFactory("plug311") })
 	require.Equal(t, []string{"none", "low", "high"},
 		SetupReasoningEfforts("plug311", "claude-sonnet-4-5", "/v1/messages", []string{"none", "low", "high"}))
 

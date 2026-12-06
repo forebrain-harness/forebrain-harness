@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 )
 
 // TestNormalizeLLMModelIdentity pins the one identity form the table's unique
@@ -488,5 +490,82 @@ func TestConfiguredLLMsAppliesTheRowsOwnCaps(t *testing.T) {
 	}
 	if view[1].MaxOutputTokens != 0 {
 		t.Fatalf("MaxOutputTokens = %d, want 0 when the row names none", view[1].MaxOutputTokens)
+	}
+}
+
+// TestProviderFromModelRowDropsADefaultTheCatalogDoesNotOffer pins the
+// request-parameter half of the catalog-hit rule: a model models.json
+// describes offers the levels the catalog lists alone (owner 2026-12-05), so
+// a stored default the catalog does not list for it — a leftover from a
+// hand-ticked list that rule retired — is not sent. A row the catalog does
+// not describe, a model only the built-in table knows and a login-backed
+// provider's row keep the stored default. A row that turned thinking off
+// offers no level at all, whatever the catalog lists: the runtime sends none
+// for it, so the request must not carry one.
+func TestProviderFromModelRowDropsADefaultTheCatalogDoesNotOffer(t *testing.T) {
+	cat, err := llm.Parse([]byte(`{
+	"zhipuai/toggle-model": {"id":"zhipuai/toggle-model","limit":{"context":1000,"output":100},"reasoning":true,
+		"reasoning_options":[{"type":"toggle"}]},
+	"zhipuai/level-model": {"id":"zhipuai/level-model","limit":{"context":1000,"output":100},"reasoning":true,
+		"reasoning_options":[{"type":"effort","values":["low","high","max"]}]},
+	"openai/plain-model": {"id":"openai/plain-model","limit":{"context":1000,"output":100}}
+}`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	llm.SetGlobalCatalogForTest(cat)
+	t.Cleanup(func() {
+		// The TestMain installed the repository's own catalog; put it back.
+		if data, err := llm.RepoModelsJSONForTest(); err == nil {
+			if repo, err := llm.Parse(data); err == nil {
+				llm.SetGlobalCatalogForTest(repo)
+			}
+		}
+	})
+
+	no := false
+	for _, tc := range []struct {
+		name string
+		row  LLMModelConfig
+		want string
+	}{
+		{"a hit whose catalog lists no discrete level", LLMModelConfig{
+			ID: "r1", Provider: "zhipuai", Model: "toggle-model", BaseURL: "https://open.bigmodel.cn/api/paas/v4",
+			Caps: LLMModelCaps{DefaultEffort: "high"},
+		}, ""},
+		{"a hit whose catalog says nothing about reasoning", LLMModelConfig{
+			ID: "r2", Provider: "openai", Model: "plain-model", BaseURL: "https://api.openai.com/v1",
+			Caps: LLMModelCaps{DefaultEffort: "medium"},
+		}, ""},
+		{"a hit whose catalog lists the stored level", LLMModelConfig{
+			ID: "r3", Provider: "zhipuai", Model: "level-model", BaseURL: "https://open.bigmodel.cn/api/paas/v4",
+			Caps: LLMModelCaps{DefaultEffort: "Max"},
+		}, "max"},
+		{"a hit whose catalog does not list the stored level", LLMModelConfig{
+			ID: "r4", Provider: "zhipuai", Model: "level-model", BaseURL: "https://open.bigmodel.cn/api/paas/v4",
+			Caps: LLMModelCaps{DefaultEffort: "medium"},
+		}, ""},
+		{"a model the catalog does not describe", LLMModelConfig{
+			ID: "r5", Provider: "acme", Model: "vendor-model", BaseURL: "https://llm.example.com",
+			Caps: LLMModelCaps{DefaultEffort: "high"},
+		}, "high"},
+		{"a model only the built-in table knows", func() LLMModelConfig {
+			llm.SetBuiltinModels("acme", []llm.Model{{ID: "plan-model"}})
+			t.Cleanup(func() { llm.SetBuiltinModels("acme", nil) })
+			return LLMModelConfig{
+				ID: "r6", Provider: "acme", Model: "plan-model", BaseURL: "https://llm.example.com",
+				Caps: LLMModelCaps{DefaultEffort: "high"},
+			}
+		}(), "high"},
+		{"a hit whose row turned thinking off", LLMModelConfig{
+			ID: "r7", Provider: "zhipuai", Model: "level-model", BaseURL: "https://open.bigmodel.cn/api/paas/v4",
+			Caps: LLMModelCaps{Reasoning: &no, DefaultEffort: "high"},
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ReasoningEffort(ProviderFromModelRow(tc.row).Params); got != tc.want {
+				t.Fatalf("request effort = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
