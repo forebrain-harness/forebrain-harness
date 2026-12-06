@@ -43,8 +43,8 @@ describe('effortLevelLabel', () => {
     setLocale('en')
   })
 
-  it('offers the six pickable levels, `none` being a capability', () => {
-    expect(EFFORT_CHOICES).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+  it('offers the seven pickable levels, 「关闭」 first', () => {
+    expect(EFFORT_CHOICES).toEqual(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
   })
 })
 

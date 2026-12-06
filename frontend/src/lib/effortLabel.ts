@@ -31,9 +31,9 @@ export function effortLevelLabel(id: string): string {
  *  the absence of thinking rather than a level of it. */
 export const EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 
-/** The levels a user may pick by hand: the seven without `none`, which is not a
- *  level to choose but a capability of its own («允许关闭思考»). */
-export const EFFORT_CHOICES: string[] = EFFORT_LEVELS.filter((level) => level !== 'none')
+/** The levels a person may pick by hand, in the picker's order: `none` (「关闭」)
+ *  first — it is the first level of 「支持的思考强度」, not a switch of its own. */
+export const EFFORT_CHOICES: string[] = [...EFFORT_LEVELS]
 
 /**
  * The level a picker opens on when nothing pins one — the one rule for every

@@ -119,10 +119,11 @@ test('a custom model cannot be saved without a protocol', async ({ page }) => {
   await expect(page.locator('[data-testid="models-save"]')).toBeDisabled()
   await shot(page, 'models-drawer-custom-no-protocol')
 
-  // 「自定义协议」 is the custom provider's fourth choice: the address is the
-  // whole request, and the line above says so instead of appending a path.
+  // 「自定义协议」 is the custom provider's fourth choice in the combobox: the
+  // address is the whole request, and the line above says so instead of
+  // appending a path.
   await page.click('[data-testid="models-protocol-trigger"]')
-  await page.click('[data-protocol="@verbatim"]')
+  await page.getByRole('option', { name: '自定义协议' }).click()
   await expect(page.locator('[data-testid="models-request-line"]')).toContainText('实际请求（原样）')
   await expect(page.locator('[data-testid="models-request-line"]')).not.toContainText('/chat/completions')
   await shot(page, 'models-drawer-custom-verbatim')
@@ -153,7 +154,7 @@ test('a custom model matches the entry its name is contained in, and remembers t
   await page.click('[data-provider="custom"]')
   await page.fill('[data-testid="models-base-url"]', 'https://gateway.e2e.test/llm')
   await page.click('[data-testid="models-protocol-trigger"]')
-  await page.click('[data-protocol="/chat/completions"]')
+  await page.getByRole('option', { name: 'OpenAI Chat Completions' }).click()
   await page.fill('[data-testid="models-api-key"]', 'sk-e2e-catalog-3311')
   await page.fill('[data-testid="models-model-name"]', 'sonnet-4-6')
 

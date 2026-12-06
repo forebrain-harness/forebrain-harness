@@ -140,6 +140,7 @@
             :invalid="Boolean(pageErrors.protocol)"
             :described-by="pageErrors.protocol ? 'mf-protocol-error' : undefined"
             @update:verbatim="draft.verbatim = $event"
+            @update:model-value="pageErrors.protocol = ''"
           />
           <p v-if="pageErrors.protocol" id="mf-protocol-error" class="mf-error" role="alert">{{ pageErrors.protocol }}</p>
         </div>
@@ -286,6 +287,7 @@
           :allow-verbatim="isCustom"
           :stored-path="storedPath"
           :protocols="protocols"
+          :disabled="protocolLocked"
           @update:verbatim="draft.verbatim = $event"
         />
         <RequestUrlLine v-if="!isPage" :base-url="draft.baseUrl" :api-path="draft.apiPath" :verbatim="draft.verbatim" />
@@ -780,34 +782,32 @@ const capsWrite = computed<LlmModelCaps>(() => {
   const out: LlmModelCaps = {}
   const catalog = catalogCaps.value
   const caps = draft.caps
-  for (const key of ['images', 'pdf', 'video', 'audio', 'reasoning', 'reasoningOff'] as const) {
+  for (const key of ['images', 'pdf', 'video', 'audio', 'reasoning'] as const) {
     if (caps[key] !== undefined && caps[key] !== catalog[key]) out[key] = caps[key]
   }
-  if (draft.efforts.length) out.efforts = [...draft.efforts]
+  // A model the catalog knows keeps the catalog's levels, and an update
+  // replaces the stored caps whole; the boxes answer only for one it does not
+  // know, and a ticked 「关闭」 is stored as the off switch, never as a level.
+  if (!effortsKnown.value && draft.efforts.length) {
+    out.efforts = draft.efforts.filter((level) => level !== 'none')
+    if (draft.efforts.includes('none')) out.reasoningOff = true
+  }
   if (caps.defaultEffort) out.defaultEffort = caps.defaultEffort
   if (caps.contextWindow !== undefined && caps.contextWindow !== catalog.contextWindow) out.contextWindow = caps.contextWindow
   if (caps.maxOutput !== undefined && caps.maxOutput !== catalog.maxOutput) out.maxOutput = caps.maxOutput
   return out
 })
 
-/** The default-effort dropdown's levels, in the one picker order: the levels the
- *  model can be given — a source's own list, trimmed by the answer to what this
- *  protocol can send, or the boxes the person ticked — with `none` at their head
- *  only where the model can turn thinking off and that answer can be sent. The
- *  off capability is resolved by precedence, never by OR: the form's own switch
- *  when it has been touched, then the catalog's, then a level list naming
- *  `none` (plan 311). */
+/** The dropdown's own options: the levels this model can be given, as the
+ *  catalog lists them (「关闭」 only where it is declared), or — for a model the
+ *  catalog does not know — the levels ticked by hand, 「关闭」 among them once
+ *  it is ticked (owner 2026-12-05). */
 const effortOptions = computed<string[]>(() => {
   const named =
     effortsKnown.value || sourceEfforts.value.length
       ? [...sourceEfforts.value]
       : [...draft.efforts]
-  const off = draft.caps.reasoningOff ?? catalogCaps.value.reasoningOff ?? named.includes('none')
-  // `none` is the capability, not one of the levels: it is in the list only when
-  // the answer above says so, whatever the source's own list carried.
-  const levels = named.filter((level) => level !== 'none')
-  if (off) levels.push('none')
-  return (EFFORT_LEVELS as readonly string[]).filter((level) => levels.includes(level))
+  return (EFFORT_LEVELS as readonly string[]).filter((level) => named.includes(level))
 })
 
 /** The level is a required field (owner 2026-12-03): a stored level this row no
@@ -835,6 +835,7 @@ const saveBlocked = computed(() => {
   // A custom provider must say which protocol it speaks: an address alone is
   // not a client, and 「自定义协议」 is the fourth choice that says so.
   if (isCustom.value && !draft.verbatim && !draft.apiPath) return true
+  if (isCustom.value && !draft.verbatim && !draft.apiPath.trim().startsWith('/')) return true
   if (!draft.model.trim()) return true
   // The catalog's answer decides the level field (owner 2026-12-03: a new row
   // always saves one): nothing is saved before it settles — answered, failed
@@ -858,9 +859,22 @@ const discardOpen = ref(false)
 const keepRef = ref<HTMLButtonElement | null>(null)
 /** Where the keyboard was when the dialog opened, so it can go back. */
 let discardReturn: HTMLElement | null = null
-/** An Anthropic-compatible line chose the protocol, so the field is greyed out
- *  until the address is typed by hand (the prototype's own rule). */
-const protocolLocked = ref(false)
+/** The address decides the protocol: a registered line speaks one protocol, so
+ *  the control is greyed out while the address is one of the provider's lines
+ *  and takes that line's protocol; any other address releases it and keeps
+ *  what the row had (owner 2026-12-05). */
+const registeredLine = computed(() => endpoints.value.find((endpoint) => endpoint.baseUrl === draft.baseUrl.trim()) ?? null)
+const protocolLocked = computed(() => registeredLine.value !== null)
+watch(
+  () => [draft.provider, draft.baseUrl] as const,
+  () => {
+    if (restoringDraft) return
+    const line = registeredLine.value
+    if (!line) return
+    draft.apiPath = line.apiPath
+    draft.verbatim = false
+  },
+)
 
 /** `llmBaseURLLooksHTTP`, mirrored: a scheme the client can call and a host. */
 function isHTTPBaseURL(value: string): boolean {
@@ -887,19 +901,20 @@ function isJSONObject(raw: string): boolean {
 /** Everything `handleLLMModelTest` / `llmModelFromWrite` / `ProbeLLMModel`
  *  refuse outright, judged once and used in both places that need it: the test
  *  button's visibility and the page's own validation. */
-function pageProblems(): { provider: boolean; model: boolean; baseUrl: '' | 'empty' | 'invalid'; protocol: boolean; params: boolean } {
+function pageProblems(): { provider: boolean; model: boolean; baseUrl: '' | 'empty' | 'invalid'; protocol: boolean; protocolPath: boolean; params: boolean } {
   const base = draft.baseUrl.trim()
   return {
     provider: !draft.provider,
     model: !draft.model.trim(),
     baseUrl: !base ? 'empty' : isHTTPBaseURL(base) ? '' : 'invalid',
     protocol: isCustom.value && !draft.verbatim && !draft.apiPath.trim(),
+    protocolPath: isCustom.value && !draft.verbatim && Boolean(draft.apiPath.trim()) && !draft.apiPath.trim().startsWith('/'),
     params: Boolean(draft.params.trim()) && !isJSONObject(draft.params.trim()),
   }
 }
 
 function pageHasProblem(problems: ReturnType<typeof pageProblems>): boolean {
-  return problems.provider || problems.model || problems.baseUrl !== '' || problems.protocol || problems.params
+  return problems.provider || problems.model || problems.baseUrl !== '' || problems.protocol || problems.protocolPath || problems.params
 }
 
 /** The test connection is offered only once the request would be accepted. A
@@ -939,7 +954,11 @@ async function pageValidate(): Promise<boolean> {
       : problems.baseUrl === 'invalid'
         ? t('models.pageBaseUrlInvalid')
         : ''
-  pageErrors.protocol = problems.protocol ? t('models.pageProtocolRequired') : ''
+  pageErrors.protocol = problems.protocol
+    ? t('models.pageProtocolRequired')
+    : problems.protocolPath
+      ? t('models.pageProtocolPath')
+      : ''
   pageErrors.params = problems.params ? t('models.pageParamsInvalid') : ''
   if (!pageHasProblem(problems)) return true
   await nextTick()
@@ -1017,8 +1036,6 @@ function onPageProvider(): void {
 
 function onPageBaseUrl(): void {
   pageErrors.baseUrl = ''
-  // A hand-typed address releases the protocol the line had chosen.
-  protocolLocked.value = false
   markDirty()
 }
 
@@ -1090,11 +1107,6 @@ function pickEndpoint(endpoint: LlmProviderEndpoint): void {
   draft.verbatim = false
   const index = endpoints.value.findIndex((item) => item.baseUrl === endpoint.baseUrl)
   draft.endpointIndex = Math.max(0, index)
-  // An Anthropic-compatible line speaks one protocol, so the page greys the
-  // field out instead of offering the choice twice. This runs after
-  // `onPageBaseUrl` (the component emits the value before the pick), so
-  // picking such a line ends locked.
-  protocolLocked.value = endpoint.apiPath === '/v1/messages'
   markDirty()
 }
 
@@ -1119,9 +1131,6 @@ function resetForProvider(): void {
   // Only a custom row names the provider its data lives under (owner
   // 2026-11-16): another provider's row is described by its own pair.
   if (!isCustom.value) draft.catalogProvider = ''
-  // A provider whose first line is Anthropic-compatible opens with that
-  // protocol already chosen; one with no lines opens unlocked.
-  protocolLocked.value = first?.apiPath === '/v1/messages'
 }
 
 watch(
@@ -1205,11 +1214,10 @@ watch(
     reveal.value = false
     providerOpen.value = false
     // A row that is opened, or another row, starts clean: nothing typed yet,
-    // nothing to confirm, and no protocol locked by a line nobody picked.
+    // nothing to confirm.
     pageDirty.value = false
     discardOpen.value = false
     discardReturn = null
-    protocolLocked.value = false
     Object.assign(pageErrors, { provider: '', model: '', baseUrl: '', protocol: '', params: '' })
     const row = props.row
     if (props.mode === 'edit' && row) {
@@ -1238,11 +1246,25 @@ watch(
       sourceEfforts.value = [...(row.catalogCaps.efforts ?? [])]
       effortsKnown.value = row.effortsKnown
       void loadCaps()
-      void settleRestore()
+      // A stored row whose address is one of its provider's registered lines
+      // speaks that line's protocol, whatever the row stored: the draft is
+      // corrected once the restore has ended, and nothing is marked dirty —
+      // the correction lands with the next save.
+      void settleRestore().then(() => {
+        const line = registeredLine.value
+        if (line) {
+          draft.apiPath = line.apiPath
+          draft.verbatim = false
+        }
+      })
       return
     }
     originalKey.value = ''
     Object.assign(draft, blankDraft())
+    // A new row opens on the page dropdown's own first entry: with no provider
+    // chosen there is no line to derive the protocol from, so the select shows
+    // what the draft holds. Picking 自定义 empties it again (resetForProvider).
+    draft.apiPath = props.protocols[0]?.apiPath ?? ''
     // An add opened from the composer starts on the provider it named: the
     // drawer is one form, and 「添加自定义模型」 is that form already on 自定义.
     if (props.presetProvider) {
@@ -1327,22 +1349,11 @@ async function loadCaps(): Promise<void> {
         if (draft.catalogProvider.trim() !== catalogProvider) return
         if (draft.apiPath !== apiPath) return
         const { effortsKnown: known, effortsSource: _source, catalogId: matched, ...caps } = answer
-        const previous = catalogCaps.value
         catalogCaps.value = caps
         catalogId.value = String(matched ?? '')
         catalogChecked.value = true
         sourceEfforts.value = [...(caps.efforts ?? [])]
         effortsKnown.value = known
-        // The switches start at the catalog's own answer, so one that still
-        // equals it is the catalog's answer and not the person's: a new answer
-        // — another endpoint's protocol, say — replaces it instead of leaving a
-        // stale override behind that would keep offering what this client
-        // cannot send.
-        if (draft.caps.reasoningOff !== undefined && draft.caps.reasoningOff === previous.reasoningOff) {
-          const next = { ...draft.caps }
-          delete next.reasoningOff
-          draft.caps = next
-        }
       } catch {
         // The lookup is a convenience: without it the checkboxes are offered,
         // which is the same answer a model no source lists gets. The last

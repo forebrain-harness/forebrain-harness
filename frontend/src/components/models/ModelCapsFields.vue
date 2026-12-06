@@ -19,44 +19,26 @@
     </div>
 
     <div class="mf-field">
-      <label class="mf-check">
-        <input
-          type="checkbox"
-          :checked="subagentAllowed"
-          data-testid="models-subagent-allowed"
-          @change="emit('update:subagentAllowed', ($event.target as HTMLInputElement).checked)"
-        />
+      <label class="mf-switch-row">
         <span>{{ t('models.subagentAllowed') }}</span>
+        <input class="mf-switch" type="checkbox" role="switch" :checked="subagentAllowed" data-testid="models-subagent-allowed"
+          @change="emit('update:subagentAllowed', ($event.target as HTMLInputElement).checked)" />
       </label>
     </div>
 
     <div class="mf-field">
-      <label class="mf-check">
-        <input
-          type="checkbox"
-          :checked="draft.reasoning !== false"
-          data-switch="reasoning"
-          @change="setFlag('reasoning', ($event.target as HTMLInputElement).checked)"
-        />
+      <label class="mf-switch-row">
         <span>{{ t('models.capsReasoning') }}</span>
-      </label>
-    </div>
-
-    <div class="mf-field">
-      <label class="mf-check">
-        <input
-          type="checkbox"
-          :checked="draft.reasoningOff === true"
-          data-switch="reasoningOff"
-          @change="setFlag('reasoningOff', ($event.target as HTMLInputElement).checked)"
-        />
-        <span>{{ t('models.capsReasoningOff') }}</span>
+        <input class="mf-switch" type="checkbox" role="switch" :checked="draft.reasoning !== false" data-switch="reasoning"
+          @change="setFlag('reasoning', ($event.target as HTMLInputElement).checked)" />
       </label>
     </div>
 
     <!-- A source that listed the levels answered the question: the levels are
-         the dropdown's own options, so they are not offered again as boxes. -->
-    <div v-if="!effortsKnown" class="mf-field">
+         the dropdown's own options, so they are not offered again as boxes.
+         Both hide while thinking is off: a model that does not think has no
+         levels to give (owner 2026-12-05). -->
+    <div v-if="!effortsKnown && reasoningOn" class="mf-field">
       <span class="mf-label">{{ t('models.capsEfforts') }}</span>
       <div class="mf-caps">
         <label v-for="level in pickableLevels" :key="level" class="mf-check">
@@ -75,7 +57,7 @@
          2026-12-03): the dropdown is the only control and it always holds a
          value, so there is no 「默认」 entry to go back to. Its arrow is the
          page's own chevron inside the control, never the browser's. -->
-    <div v-if="options.length" class="mf-field">
+    <div v-if="options.length && reasoningOn" class="mf-field">
       <label class="mf-label" :for="effortId">{{ t('models.pageDefaultEffort') }}</label>
       <div class="mf-select">
         <select
@@ -90,7 +72,7 @@
         <svg class="mf-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
       </div>
     </div>
-    <div v-else-if="effortsLoading" class="mf-field">
+    <div v-else-if="effortsLoading && reasoningOn" class="mf-field">
       <span class="mf-label">{{ t('models.pageDefaultEffort') }}</span>
       <span class="mf-note">{{ t('models.capsEffortLoading') }}</span>
     </div>
@@ -225,21 +207,9 @@
         </div>
       </div>
 
-      <div class="caps__row">
-        <div class="caps__label"><b>{{ t('models.capsReasoningOff') }}</b></div>
-        <div class="caps__ctl">
-          <SwitchComponent
-            :model-value="draft.reasoningOff === true"
-            :aria-label="t('models.capsReasoningOff')"
-            data-switch="reasoningOff"
-            @update:model-value="setFlag('reasoningOff', $event)"
-          />
-        </div>
-      </div>
-
       <!-- A source that listed the levels answered the question: the levels are
            the dropdown's own options, so they are not offered again as boxes. -->
-      <div v-if="!effortsKnown" class="caps__row caps__row--stack">
+      <div v-if="!effortsKnown && reasoningOn" class="caps__row caps__row--stack">
         <div class="caps__label"><b>{{ t('models.capsEfforts') }}</b></div>
         <div class="caps__ctl caps__checks">
           <label v-for="level in pickableLevels" :key="level" class="caps__check">
@@ -260,7 +230,7 @@
            none shows no field at all; from the moment the lookup starts —
            provider and name both set, its debounce included — the row says so
            instead, which is part of why Save is not available yet. -->
-      <div v-if="options.length" class="caps__row">
+      <div v-if="options.length && reasoningOn" class="caps__row">
         <div class="caps__label"><b>{{ t('models.capsEffort') }}</b></div>
         <div class="caps__ctl">
           <Select
@@ -278,7 +248,7 @@
           </Select>
         </div>
       </div>
-      <div v-else-if="effortsLoading" class="caps__row">
+      <div v-else-if="effortsLoading && reasoningOn" class="caps__row">
         <div class="caps__label"><b>{{ t('models.capsEffort') }}</b></div>
         <div class="caps__ctl"><span class="caps__hint">{{ t('models.capsEffortLoading') }}</span></div>
       </div>
@@ -410,6 +380,10 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
+/** Thinking is on unless the row says it is off: the levels and their dropdown
+ *  belong to a model that thinks, so they hide while this is false. */
+const reasoningOn = computed(() => props.draft.reasoning !== false)
+
 /** The ids the page's labels point at: a label's `for` has to name the control
  *  itself, and these rows are drawn twice in one document only when the drawer
  *  and the page are both mounted, which never happens. */
@@ -430,9 +404,17 @@ const DEFAULT_MAX = 1000000
 
 type SliderKey = 'contextWindow' | 'maxOutput'
 
+/** The output limit the row answers with: the catalog's own when it states
+ *  one, else 1M and never past the context window. The gateway sends no 0. */
+function effectiveOutput(): number {
+  const stated = props.catalog.maxOutput
+  if (stated !== undefined) return stated
+  return Math.min(DEFAULT_MAX, props.catalog.contextWindow ?? DEFAULT_MAX)
+}
+
 /** The row's own value from the catalog. */
 function officialFor(key: SliderKey): number | undefined {
-  return key === 'contextWindow' ? props.catalog.contextWindow : props.catalog.maxOutput
+  return key === 'contextWindow' ? props.catalog.contextWindow : effectiveOutput()
 }
 
 /** A token count in K or M: 1M and 128K, never a raw number. */
@@ -451,14 +433,18 @@ function niceFloor(value: number): number {
   return best
 }
 
-/** The stops one row offers. The model's context window is the ceiling for
- *  both rows (1M when models.json has none); the floor is a fraction of that
- *  ceiling, an eighth for the window and a thirty-second for the output, so no
- *  row offers a value too small to mean anything. The row's own official value
- *  joins the stops when it is not one of them, so the thumb can rest exactly on
- *  what the catalog says. */
+/** The stops one row offers. The context window is the ceiling of its own row
+ *  (1M when models.json has none); an output the catalog states above it keeps
+ *  what it declared, and one it does not state answers with 1M capped by the
+ *  window. The floor is a fraction of that ceiling, an eighth for the window
+ *  and a thirty-second for the output, so no row offers a value too small to
+ *  mean anything. The row's own official value joins the stops when it is not
+ *  one of them, so the thumb can rest exactly on what the catalog says. */
 function stopsFor(key: SliderKey): number[] {
-  const max = props.catalog.contextWindow ?? DEFAULT_MAX
+  const context = props.catalog.contextWindow ?? DEFAULT_MAX
+  // The context window is the ceiling of its own row; an output the catalog
+  // states above it keeps what it declared.
+  const max = key === 'contextWindow' ? context : Math.max(context, effectiveOutput())
   const official = officialFor(key)
   const min = niceFloor(max / (key === 'contextWindow' ? 8 : 32))
   if (min >= max) return [max]

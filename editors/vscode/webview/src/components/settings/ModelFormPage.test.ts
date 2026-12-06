@@ -123,7 +123,7 @@ const contextRow = (wrapper: VueWrapper): Element => sliderRow(wrapper, 'context
 const outputRow = (wrapper: VueWrapper): Element => sliderRow(wrapper, 'maxOutput')
 
 /** A complete form whose catalog answers the two numbers the sliders read. */
-async function mountSliderPage(caps: { contextWindow: number; maxOutput: number }) {
+async function mountSliderPage(caps: { contextWindow: number; maxOutput?: number }) {
   vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
   vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
     effortsKnown: true,
@@ -285,7 +285,7 @@ describe('the model form drawn as a settings page', () => {
     expect(wrapper.get('[data-testid="models-params"]').attributes('aria-invalid')).toBe('true')
   })
 
-  it('locks the protocol for an Anthropic-compatible line, and releases it when the address is typed', async () => {
+  it('locks the protocol for any registered line, and releases it for an address nobody registered', async () => {
     vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
 
     const wrapper = mountPage()
@@ -296,15 +296,34 @@ describe('the model form drawn as a settings page', () => {
     expect(locked.attributes('disabled')).toBeDefined()
     expect((locked.element as HTMLSelectElement).value).toBe('/v1/messages')
 
+    // An address nobody registered hands the choice back and keeps the value.
+    await wrapper.get('[data-testid="models-base-url"]').setValue('https://api.minimax.example/v1')
+    await flushPromises()
+    const released = wrapper.get('[data-testid="models-protocol-select"]')
+    expect(released.attributes('disabled')).toBeUndefined()
+    expect((released.element as HTMLSelectElement).value).toBe('/v1/messages')
+
+    // Typing another registered line back re-locks the field, on that line's
+    // protocol.
     await wrapper.get('[data-testid="models-base-url"]').setValue('https://api.minimax.cn/v1')
     await flushPromises()
-    expect(wrapper.get('[data-testid="models-protocol-select"]').attributes('disabled')).toBeUndefined()
+    const openai = wrapper.get('[data-testid="models-protocol-select"]')
+    expect(openai.attributes('disabled')).toBeDefined()
+    expect((openai.element as HTMLSelectElement).value).toBe('/chat/completions')
 
+    // The line the row started on locks again through its chip.
     await wrapper.get('[data-testid="models-endpoint-toggle"]').trigger('click')
     await flushPromises()
     await wrapper.get('[data-endpoint="国际站"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="models-protocol-select"]').attributes('disabled')).toBeDefined()
+    expect((wrapper.get('[data-testid="models-protocol-select"]').element as HTMLSelectElement).value).toBe('/v1/messages')
+
+    // Picking an OpenAI line from the registry does the same.
+    await pickProvider(wrapper, 'deepseek')
+    const deepseek = wrapper.get('[data-testid="models-protocol-select"]')
+    expect(deepseek.attributes('disabled')).toBeDefined()
+    expect((deepseek.element as HTMLSelectElement).value).toBe('/chat/completions')
   })
 
   it('offers the test connection only once the gateway would accept it', async () => {
@@ -418,7 +437,11 @@ describe('the model form drawn as a settings page', () => {
 
     expect(wrapper.get('[data-testid="models-subagent-allowed"]').attributes('type')).toBe('checkbox')
     expect(wrapper.get('[data-switch="reasoning"]').attributes('type')).toBe('checkbox')
-    expect(wrapper.get('[data-switch="reasoningOff"]').attributes('type')).toBe('checkbox')
+    // The two permission rows are the prototype's switches; the four capability
+    // boxes are checkboxes still, and the old 「允许关闭思考」 row is gone.
+    expect(wrapper.findAll('[role="switch"]')).toHaveLength(2)
+    expect(wrapper.find('[data-switch="reasoningOff"]').exists()).toBe(false)
+    expect(wrapper.findAll('.mf-caps input[type="checkbox"]')).toHaveLength(4)
 
     // 「默认思考强度」 is a native select inside the page's own `.mf-select`,
     // with the page's chevron beside it — never the browser's own arrow, which
@@ -557,6 +580,24 @@ describe('the model form drawn as a settings page', () => {
     expect(labels.filter((text) => text === '16K')).toHaveLength(1)
   })
 
+  it('an output the catalog states above its window keeps its own ceiling', async () => {
+    const { wrapper } = await mountSliderPage({ contextWindow: 4000, maxOutput: 50000 })
+
+    // The output row's ceiling is its own 50K, past the 4K window: its last
+    // stop reads 50K and the thumb rests there untouched.
+    const output = wrapper.get('input[data-field="maxOutput"]').element as HTMLInputElement
+    expect(outputRow(wrapper).querySelector('.mf-tick-label--end')?.textContent).toBe('50K')
+    expect(output.value).toBe(output.max)
+    expect(outputRow(wrapper).querySelector('.mf-tick-label--current')?.textContent).toBe('50K')
+  })
+
+  it('an output the catalog does not state stops at the window, capped at 1M', async () => {
+    const { wrapper } = await mountSliderPage({ contextWindow: 16384 })
+
+    // No stated output: the row answers with the window itself and rests on it.
+    expect(outputRow(wrapper).querySelector('.mf-tick-label--current')?.textContent).toBe('16K')
+  })
+
   it('opens the provider list as the page’s own popover, with 自定义 last', async () => {
     vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
 
@@ -607,12 +648,71 @@ describe('the model form drawn as a settings page', () => {
     await flushPromises()
 
     expect(create).not.toHaveBeenCalled()
-    expect(alerts(wrapper)).toContain('请选择接口协议。')
-    expect(wrapper.get('[data-testid="models-protocol-select"]').attributes('aria-invalid')).toBe('true')
+    expect(alerts(wrapper)).toContain('请选择或输入接口协议。')
+    expect(wrapper.get('[data-testid="models-protocol-input"]').attributes('aria-invalid')).toBe('true')
 
-    await wrapper.get('[data-testid="models-protocol-select"]').setValue('/chat/completions')
+    await wrapper.get('[data-testid="models-protocol-input"]').setValue('/chat/completions')
     await flushPromises()
-    expect(alerts(wrapper)).not.toContain('请选择接口协议。')
+    expect(alerts(wrapper)).not.toContain('请选择或输入接口协议。')
+  })
+
+  it('refuses a typed protocol path that does not start with /', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
+    const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue({ ...row, id: 'row-new' })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'custom')
+    await wrapper.get('[data-testid="models-base-url"]').setValue('https://api.example.com/v1')
+    await wrapper.get('[data-testid="models-model-name"]').setValue('glm-5')
+    await settleCatalog()
+    await wrapper.get('[data-testid="models-protocol-input"]').setValue('chat/completions')
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+
+    expect(create).not.toHaveBeenCalled()
+    expect(alerts(wrapper)).toContain('接口协议必须是以 / 开头的路径。')
+    expect(wrapper.get('[data-testid="models-protocol-input"]').attributes('aria-invalid')).toBe('true')
+  })
+
+  it('「自定义协议」 saves verbatim, with the stored completions path', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
+    const create = vi.spyOn(forebrainApi, 'createLlmModel').mockResolvedValue({ ...row, id: 'row-new' })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'custom')
+    await wrapper.get('[data-testid="models-base-url"]').setValue('https://api.example.com/v1')
+    await wrapper.get('[data-testid="models-model-name"]').setValue('glm-5')
+    await settleCatalog()
+    await wrapper.get('[data-testid="models-protocol-trigger"]').trigger('click')
+    await wrapper.get('#model-protocol-3').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+    expect(create.mock.calls[0][0]).toMatchObject({ apiPath: '/chat/completions', urlVerbatim: true })
+  })
+
+  it('turning thinking off hides the level boxes, the dropdown and the lookup row', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'deepseek')
+    await wrapper.get('[data-testid="models-model-name"]').setValue('glm-5')
+    await settleCatalog()
+
+    await wrapper.get('[data-effort="low"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('select[data-field="defaultEffort"]').exists()).toBe(true)
+
+    await wrapper.get('[data-switch="reasoning"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('select[data-field="defaultEffort"]').exists()).toBe(false)
+    expect(wrapper.find('[data-effort]').exists()).toBe(false)
   })
 
   it('asks for an endpoint the client can call', async () => {
@@ -674,6 +774,19 @@ describe('the model form drawn as a settings page', () => {
     // Tab closes the list and keeps its own default: it is the only way out.
     expect(tab.defaultPrevented).toBe(false)
     expect(wrapper.find('[data-testid="models-provider-search"]').exists()).toBe(false)
+  })
+
+  it('a custom provider draws the protocol as the combobox input, still labelled', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'custom')
+
+    expect(wrapper.find('[data-testid="models-protocol-select"]').exists()).toBe(false)
+    expect(document.getElementById('mf-protocol')).toBe(wrapper.get('[data-testid="models-protocol-input"]').element)
+    // The label comes from the field's own label element.
+    expect(wrapper.get('[data-testid="models-protocol-input"]').attributes('aria-label')).toBeUndefined()
   })
 
   it('points every label at the control itself', async () => {

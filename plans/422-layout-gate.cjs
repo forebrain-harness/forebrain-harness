@@ -581,6 +581,10 @@ function hexToRgb(hex) {
             test: document.querySelector('[data-testid="models-test"]') !== null,
             capsFields: document.querySelectorAll('.caps .mf-field').length,
             capsDisclosure: document.querySelector('.caps button[aria-expanded]') !== null,
+            // The two permission rows are the prototype's own switches (plan
+            // 444), and 「允许关闭思考」 is gone.
+            switchRows: [...document.querySelectorAll('.caps .mf-field input[role="switch"]')].map((el) => el.getAttribute('data-testid') ?? el.getAttribute('data-switch')),
+            reasoningOffRow: document.querySelector('.caps [data-switch="reasoningOff"]') !== null,
             sliders: {
               context: document.querySelector('input[type="range"][data-field="contextWindow"]') !== null,
               output: document.querySelector('input[type="range"][data-field="maxOutput"]') !== null,
@@ -622,7 +626,11 @@ function hexToRgb(hex) {
           assert.equal(form.protocolChevron, true, 'the protocol select carries the page’s chevron');
           assert.equal(form.test, false, 'an incomplete form offers no test connection');
           assert.equal(form.capsDisclosure, false, 'no disclosure is left to open');
-          assert.equal(form.capsFields, 8, 'every capability row is a flat mf-field');
+          // inputs, subagent, supports-thinking, the level boxes, the two
+          // sliders and the parameters — the off-switch row is gone (plan 444).
+          assert.equal(form.capsFields, 7, 'every capability row is a flat mf-field');
+          assert.deepEqual(form.switchRows, ['models-subagent-allowed', 'reasoning'], 'the two permission rows are role=switch');
+          assert.equal(form.reasoningOffRow, false, '「允许关闭思考」 has no row of its own');
           // The two numbers are sliders, and nothing else lives in their rows.
           assert.deepEqual(form.sliders, { context: true, output: true }, 'the two numbers are sliders');
           assert.deepEqual(
@@ -685,9 +693,21 @@ function hexToRgb(hex) {
           assert.equal(locked.value, '/v1/messages');
           assert.equal(locked.arrow, true, 'the address field offers its lines');
         });
-        await page.fill('[data-testid="models-base-url"]', 'https://api.minimax.cn/v1');
+        // An address nobody registered releases the choice and keeps the
+        // value; a registered line locks it again, on that line's protocol
+        // (plan 444's rule, either direction).
+        await page.fill('[data-testid="models-base-url"]', 'https://api.minimax.example/v1');
         await page.waitForFunction(() => document.querySelector('[data-testid="models-protocol-select"]')?.disabled === false);
-        check(`form page at ${width}px ${theme}: typing an address releases the protocol`, () => {});
+        const released = await page.evaluate(() => document.querySelector('[data-testid="models-protocol-select"]').value);
+        check(`form page at ${width}px ${theme}: typing an unregistered address releases the protocol, value kept`, () => {
+          assert.equal(released, '/v1/messages');
+        });
+        await page.fill('[data-testid="models-base-url"]', 'https://api.minimax.cn/v1');
+        await page.waitForFunction(() => document.querySelector('[data-testid="models-protocol-select"]')?.disabled === true);
+        const relocked = await page.evaluate(() => document.querySelector('[data-testid="models-protocol-select"]').value);
+        check(`form page at ${width}px ${theme}: typing a registered line re-locks the protocol to its own`, () => {
+          assert.equal(relocked, '/chat/completions');
+        });
 
         // A key asks the provider for its ids; a model name asks the catalog
         // for the model's own answer.
@@ -749,7 +769,7 @@ function hexToRgb(hex) {
           assert.equal(filled.outputText, '33K');
           assert.equal(filled.rail.left, filled.rail.paramsLeft, 'the rail starts where the other controls start');
           assert.equal(filled.rail.right, filled.rail.paramsRight, 'the rail ends where the other controls end');
-          assert.ok(filled.checkboxRows >= 4, `the checkbox rows are in the DOM (${filled.checkboxRows})`);
+          assert.ok(filled.checkboxRows >= 1, `the capability boxes are in the DOM (${filled.checkboxRows})`);
           assert.equal(filled.params, 'TEXTAREA');
           // Sibling selectors match the DOM tree, so the first row under `.caps`
           // gets its rule here, not from the row above it.
