@@ -478,6 +478,165 @@ const NONE = { image: false, pdf: false, video: false, audio: false };
       });
     });
 
+    // The address decides the protocol: a registered line pins it and greys
+    // the select out; any other address hands the choice back.
+    const protocolState = () => page.evaluate(() => {
+      const select = document.getElementById('protocol');
+      return {
+        value: select.value,
+        disabled: select.disabled,
+        chevron: document.querySelector('.protocol-chevron').classList.contains('is-disabled'),
+      };
+    });
+    const pickEndpoint = async (url) => {
+      await page.locator('#endpoint-toggle').click();
+      await page.locator('#endpoint-options button').filter({ hasText: url }).click();
+      await frame();
+    };
+
+    await check('U a registered line pins and disables the protocol; another address releases it', async () => {
+      const pinned = [
+        ['zhipuai', 'openai'], ['alibaba', 'openai'], ['deepseek', 'openai'], ['moonshotai', 'openai'],
+        ['minimax', 'anthropic'], ['meituan', 'openai'], ['tencent', 'openai'], ['qianfan', 'openai'],
+        ['stepfun', 'openai'], ['volcengine', 'openai'], ['byteplus', 'openai'],
+      ];
+      for (const [provider, value] of pinned) {
+        await page.locator('[data-scenario="empty"]').click();
+        await frame();
+        await chooseProvider(provider);
+        const state = await protocolState();
+        log(`U ${provider} default line`, state);
+        assert.deepEqual(state, { value, disabled: true, chevron: true }, `${provider} opens on its first line`);
+      }
+      await page.locator('[data-scenario="empty"]').click();
+      await frame();
+      await chooseProvider('zhipuai');
+      await pickEndpoint('https://open.bigmodel.cn/api/anthropic');
+      let state = await protocolState();
+      log('U anthropic line from the list', state);
+      assert.deepEqual(state, { value: 'anthropic', disabled: true, chevron: true });
+      await pickEndpoint('https://open.bigmodel.cn/api/coding/paas/v4');
+      state = await protocolState();
+      log('U openai line from the list (the reported one)', state);
+      assert.deepEqual(state, { value: 'openai', disabled: true, chevron: true });
+      await shot('U-coding-plan-openai');
+      await page.locator('#base-url').press('End');
+      await page.keyboard.type('x');
+      await frame();
+      state = await protocolState();
+      log('U another address', state);
+      assert.deepEqual(state, { value: 'openai', disabled: false, chevron: false });
+      await page.locator('#protocol').selectOption('responses');
+      await frame();
+      assert.equal((await protocolState()).value, 'responses', 'a released select takes another protocol');
+      await page.locator('#base-url').fill('https://open.bigmodel.cn/api/anthropic');
+      await frame();
+      state = await protocolState();
+      log('U a typed registered line', state);
+      assert.deepEqual(state, { value: 'anthropic', disabled: true, chevron: true });
+      await page.locator('#endpoint-toggle').focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'api-key', 'Tab skips the disabled select');
+      await page.locator('[data-scenario="custom"]').click();
+      await frame();
+      const custom = await page.evaluate(() => ({
+        selectHidden: document.getElementById('protocol-select-wrap').hidden,
+        boxHidden: document.getElementById('protocol-input-wrap').hidden,
+        value: document.getElementById('protocol-input').value,
+      }));
+      log('U custom', custom);
+      assert.deepEqual(custom, { selectHidden: true, boxHidden: false, value: '' }, 'a custom row types or picks its protocol path');
+    });
+
+    // A custom service's protocol is a combobox: its value is a request path,
+    // picked from the three protocols or typed in.
+    const protocolBox = () => page.evaluate(() => ({
+      selectHidden: document.getElementById('protocol-select-wrap').hidden,
+      boxHidden: document.getElementById('protocol-input-wrap').hidden,
+      value: document.getElementById('protocol-input').value,
+      expanded: document.getElementById('protocol-input').getAttribute('aria-expanded'),
+      popoverHidden: document.getElementById('protocol-popover').hidden,
+      options: [...document.querySelectorAll('#protocol-options button')].map((button) => ({
+        name: button.querySelector('span').textContent,
+        path: button.querySelector('code').textContent,
+        selected: button.getAttribute('aria-selected'),
+        marked: button.classList.contains('active'),
+      })),
+      active: document.getElementById('protocol-input').getAttribute('aria-activedescendant') || '',
+      focused: document.activeElement.id,
+      invalid: document.getElementById('protocol-input').getAttribute('aria-invalid'),
+      error: document.getElementById('protocol-error').hidden ? '' : document.getElementById('protocol-error').textContent,
+    }));
+
+    await check('V a custom service picks or types its protocol path', async () => {
+      await page.locator('[data-scenario="custom"]').click();
+      await frame();
+      let box = await protocolBox();
+      log('V custom opens', box);
+      assert.deepEqual([box.selectHidden, box.boxHidden, box.value], [true, false, '']);
+      await page.locator('#save').click();
+      await frame();
+      box = await protocolBox();
+      assert.deepEqual([box.error, box.invalid], ['请选择或输入接口协议。', 'true']);
+      await page.locator('#protocol-input').fill('chat/completions');
+      await frame();
+      assert.equal((await protocolBox()).error, '', 'typing clears the refusal');
+      await page.locator('#save').click();
+      await frame();
+      box = await protocolBox();
+      log('V path without a leading slash', box);
+      assert.deepEqual([box.error, box.invalid], ['接口协议必须是以 / 开头的路径。', 'true']);
+      await page.locator('#protocol-input').fill('');
+      await page.locator('#protocol-input').press('ArrowDown');
+      await frame();
+      box = await protocolBox();
+      log('V list opened', box);
+      assert.deepEqual([box.popoverHidden, box.expanded, box.active, box.focused], [false, 'true', 'protocol-option-0', 'protocol-input']);
+      assert.deepEqual(box.options.map((option) => option.name), ['OpenAI Chat Completions', 'Anthropic Messages', 'OpenAI Responses']);
+      assert.deepEqual(box.options.map((option) => option.path), ['/chat/completions', '/v1/messages', '/responses']);
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      await frame();
+      box = await protocolBox();
+      assert.deepEqual([box.active, box.options.map((option) => option.marked)], ['protocol-option-2', [false, false, true]]);
+      await page.keyboard.press('Enter');
+      await frame();
+      box = await protocolBox();
+      log('V picked with the keyboard', box);
+      assert.deepEqual([box.value, box.popoverHidden, box.expanded, box.focused], ['/responses', true, 'false', 'protocol-input']);
+      await page.locator('#protocol-toggle').click();
+      await frame();
+      assert.equal((await protocolBox()).popoverHidden, false, 'the arrow opens the list');
+      await page.locator('#protocol-option-1').click();
+      await frame();
+      box = await protocolBox();
+      log('V picked with the mouse', box);
+      assert.deepEqual([box.value, box.popoverHidden, box.options[1].selected], ['/v1/messages', true, 'true']);
+      await shot('V-custom-protocol');
+      await page.locator('#protocol-input').fill('/my/own/path');
+      await frame();
+      assert.equal((await protocolBox()).value, '/my/own/path', 'a path of the reader\'s own stays as typed');
+      await page.locator('#protocol-input').press('ArrowDown');
+      await frame();
+      assert.equal((await protocolBox()).popoverHidden, false);
+      await page.locator('#protocol-input').press('Escape');
+      await frame();
+      assert.equal((await protocolBox()).popoverHidden, true, 'Escape closes the list');
+      await page.locator('#protocol-toggle').click();
+      await frame();
+      // The page title sits above the open list, where a person would click to dismiss it.
+      await page.locator('.page-title').click();
+      await frame();
+      assert.equal((await protocolBox()).popoverHidden, true, 'a click outside closes the list');
+      // Another provider takes the select back, and coming back to custom starts empty.
+      await chooseProvider('zhipuai');
+      box = await protocolBox();
+      assert.deepEqual([box.selectHidden, box.boxHidden], [false, true]);
+      await chooseProvider('custom');
+      box = await protocolBox();
+      assert.deepEqual([box.selectHidden, box.boxHidden, box.value], [true, false, '']);
+    });
+
     assert.deepEqual(errors, [], 'browser console errors');
     assert.deepEqual(network, [], 'the page must not ask the network for anything');
     console.log(`PASS: ${results.length} checks + 1 load smoke`);

@@ -298,17 +298,25 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
               <p class="field-error" id="base-url-error" role="alert" hidden>请填写接口地址。</p>
             </div>
           <div class="field">
-            <label class="field-label" for="protocol">接口协议</label>
-            <div class="protocol-select">
+            <label class="field-label" id="protocol-label" for="protocol">接口协议</label>
+            <div class="protocol-select" id="protocol-select-wrap">
               <select class="control" id="protocol" name="protocol">
-                <option value="" disabled selected>选择接口协议</option>
                 <option value="openai">OpenAI Chat Completions</option>
                 <option value="anthropic">Anthropic Messages</option>
                 <option value="responses">OpenAI Responses</option>
               </select>
               <svg class="icon protocol-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
             </div>
-            <p class="field-error" id="protocol-error" role="alert" hidden>请选择接口协议。</p>
+            <div class="endpoint" id="protocol-input-wrap" hidden>
+              <div class="endpoint-input">
+                <input class="control mono" id="protocol-input" name="protocolPath" placeholder="/chat/completions" role="combobox" aria-labelledby="protocol-label" aria-autocomplete="none" aria-controls="protocol-options" aria-expanded="false" autocomplete="off" spellcheck="false">
+                <button class="endpoint-toggle" id="protocol-toggle" type="button" aria-label="选择接口协议" aria-haspopup="listbox" aria-controls="protocol-options" aria-expanded="false" title="选择接口协议">
+                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+                </button>
+              </div>
+              <div class="popover endpoint-popover" id="protocol-popover" hidden><ul class="provider-list" id="protocol-options" role="listbox" aria-labelledby="protocol-label"></ul></div>
+            </div>
+            <p class="field-error" id="protocol-error" role="alert" hidden>请选择或输入接口协议。</p>
           </div>
           </div>
           <div class="field">
@@ -420,7 +428,8 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       <li>模型名称默认是输入框；只有真的拉到候选才出现箭头，箭头只打开已拉到的演示列表。</li>
       <li>Key 输入 200ms 防抖、失焦立即；先填 Key 再选服务商也会立即加载。</li>
       <li>候选不按输入值过滤；自定义服务商、拉取失败或候选为空时保持输入框，不显示错误。</li>
-      <li>选中 Anthropic 兼容线路后，接口协议锁定为 Anthropic 并置灰；改地址后解锁。</li>
+      <li>接口地址是所选服务商的已登记线路时，接口协议自动选中该线路的配套协议并置灰；手改地址后解锁。</li>
+      <li>自定义服务商的接口协议可选可输：从三种协议里选一个，或输入自己的接口路径；请求地址是接口地址拼上这个路径。</li>
       <li>保存前在本页校验：服务商、模型名称、接口地址（必须是 http(s)）、自定义服务商的接口协议、请求参数（必须是 JSON 对象或 null），都给出内联提示并标红控件。</li>
       <li>有未保存的更改时点返回或取消，先问一句。</li>
       <li>380、440、760px 使用同一任务顺序；保存区固定，表单内容独立滚动。</li>
@@ -505,7 +514,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     ] },
     { id: 'custom', name: '自定义', search: 'custom 自定义', url: '', protocol: 'openai', models: [], efforts: [], contextWindow: undefined, maxOutput: undefined, endpoints: [] }
   ];
-  const state = { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, modelActive: 0, providerModels: [], ticked: [], effortsLoading: false, stored: { contextWindow: undefined, maxOutput: undefined }, dirty: false, saved: false, catalogKey: '', catalogModel: null, catalogScope: '', lastEffortSignature: '' };
+  const state = { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, protocolOpen: false, protocolActive: 0, modelActive: 0, providerModels: [], ticked: [], effortsLoading: false, stored: { contextWindow: undefined, maxOutput: undefined }, dirty: false, saved: false, catalogKey: '', catalogModel: null, catalogScope: '', lastEffortSignature: '' };
   let lastFocused = null;
   let apiKeyDebounce = null;
   const selectedProvider = () => providers.find((item) => item.id === state.provider);
@@ -837,21 +846,32 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       return false;
     }
   }
-  const isCustomProtocolChosen = () => Boolean($('protocol').value);
+  // What a row sends as its protocol. A custom service names a request path,
+  // picked from the three below or typed in, and its request address is its
+  // base URL with that path appended; any other provider names one of the three.
+  const PROTOCOLS = [
+    { path: '/chat/completions', name: 'OpenAI Chat Completions' },
+    { path: '/v1/messages', name: 'Anthropic Messages' },
+    { path: '/responses', name: 'OpenAI Responses' },
+  ];
+  const isCustomProvider = () => state.provider === 'custom';
+  const protocolValue = () => (isCustomProvider() ? $('protocol-input').value.trim() : $('protocol').value);
 
   // The gateway refuses these outright, so the test connection is offered only
   // once none of them is true.
   function pageProblems() {
     const base = $('base-url').value.trim();
+    const protocol = isCustomProvider() ? protocolValue() : '';
     return {
       provider: !state.provider,
       model: !$('model-name').value.trim(),
       baseUrl: !base ? 'empty' : isHTTPBaseURL(base) ? '' : 'invalid',
-      protocol: state.provider === 'custom' && !isCustomProtocolChosen(),
+      protocol: isCustomProvider() && !protocol,
+      protocolPath: Boolean(protocol) && !protocol.startsWith('/'),
       params: Boolean($('params').value.trim()) && !isJSONObject($('params').value.trim()),
     };
   }
-  const hasProblem = (problems) => problems.provider || problems.model || problems.baseUrl !== '' || problems.protocol || problems.params;
+  const hasProblem = (problems) => problems.provider || problems.model || problems.baseUrl !== '' || problems.protocol || problems.protocolPath || problems.params;
   function syncTestRow() {
     $('test-row').hidden = hasProblem(pageProblems());
   }
@@ -933,23 +953,23 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     $('model-name').placeholder = selectable ? '例如 ' + state.providerModels[0] : '例如 glm-5';
     if (!selectable) closeModels(false);
   }
-  // An Anthropic-compatible line speaks one protocol, so the choice is made and
-  // greyed out instead of offered twice; typing another address releases it.
-  function lockProtocol() {
-    $('protocol').value = 'anthropic';
-    $('protocol').disabled = true;
-    document.querySelector('.protocol-chevron').classList.add('is-disabled');
-  }
-  function applyProtocol(protocol) {
-    if (protocol === 'anthropic') { lockProtocol(); return; }
-    $('protocol').disabled = false;
-    $('protocol').value = protocol;
-    document.querySelector('.protocol-chevron').classList.remove('is-disabled');
-  }
-  function unlockProtocol() {
-    if (!$('protocol').disabled) return;
-    $('protocol').disabled = false;
-    document.querySelector('.protocol-chevron').classList.remove('is-disabled');
+  // A registered line speaks one protocol, so whenever the address is one of
+  // the provider's own lines the protocol is that line's and is greyed out
+  // instead of offered twice; any other address releases it and keeps the
+  // protocol the reader last had.
+  function syncProtocol() {
+    // A custom service picks or types its protocol path; the select is for
+    // every other provider.
+    const custom = isCustomProvider();
+    $('protocol-select-wrap').hidden = custom;
+    $('protocol-input-wrap').hidden = !custom;
+    if (custom) return;
+    const address = $('base-url').value;
+    const line = (selectedProvider()?.endpoints ?? []).find((endpoint) => endpoint.url === address);
+    const select = $('protocol');
+    select.disabled = Boolean(line);
+    if (line) select.value = line.protocol;
+    document.querySelector('.protocol-chevron').classList.toggle('is-disabled', select.disabled);
   }
   // 「数据服务商」 belongs to a custom row only: another provider's row is
   // described by its own pair.
@@ -1081,11 +1101,11 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     $('provider-error').hidden = true;
     $('provider-name').textContent = item.name;
     $('provider-name').classList.remove('placeholder');
-    // A service that speaks no known protocol opens on the placeholder: the
-    // reader picks one, and Save says so until they do.
-    if (item.id === 'custom') $('protocol').value = '';
+    // A custom service speaks no known protocol, so its protocol opens empty:
+    // the reader picks or types one, and Save says so until they do.
+    if (item.id === 'custom') { $('protocol').value = ''; $('protocol-input').value = ''; }
     $('base-url').value = item.url;
-    applyProtocol(item.id === 'custom' ? '' : item.protocol);
+    syncProtocol();
     closeEndpoints();
     renderEndpoints();
     invalidateProviderModels();
@@ -1136,11 +1156,66 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
   }
   function chooseEndpoint(endpoint) {
     $('base-url').value = endpoint.url;
-    applyProtocol(endpoint.protocol);
+    syncProtocol();
     renderEndpoints();
     invalidateProviderModels();
     closeEndpoints(true);
     markDirty();
+  }
+  // 「接口协议」 for a custom service is a combobox: the three protocols are
+  // offered as choices, and a path of the reader's own may be typed instead.
+  // Like the endpoint list, it is never filtered by what the input holds.
+  function renderProtocolOptions() {
+    const box = $('protocol-options');
+    box.replaceChildren();
+    const current = protocolValue();
+    PROTOCOLS.forEach((protocol, index) => {
+      const li = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'provider-option endpoint-option' + (state.protocolOpen && index === state.protocolActive ? ' active' : '');
+      button.id = 'protocol-option-' + index;
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', String(protocol.path === current));
+      button.innerHTML = '<span>' + protocol.name + '</span><code>' + protocol.path + '</code>';
+      button.addEventListener('click', () => chooseProtocol(protocol.path));
+      li.appendChild(button);
+      box.appendChild(li);
+    });
+    $('protocol-input').setAttribute('aria-activedescendant', state.protocolOpen ? 'protocol-option-' + state.protocolActive : '');
+  }
+  function closeProtocols(restoreFocus = false) {
+    state.protocolOpen = false;
+    $('protocol-popover').hidden = true;
+    $('protocol-toggle').setAttribute('aria-expanded', 'false');
+    $('protocol-input').setAttribute('aria-expanded', 'false');
+    renderProtocolOptions();
+    if (restoreFocus) $('protocol-input').focus();
+  }
+  function openProtocols() {
+    if (!isCustomProvider()) return;
+    closeProviders(false);
+    closeEndpoints(false);
+    state.protocolOpen = true;
+    state.protocolActive = Math.max(0, PROTOCOLS.findIndex((protocol) => protocol.path === protocolValue()));
+    $('protocol-popover').hidden = false;
+    $('protocol-toggle').setAttribute('aria-expanded', 'true');
+    $('protocol-input').setAttribute('aria-expanded', 'true');
+    renderProtocolOptions();
+    $('protocol-input').focus();
+  }
+  function chooseProtocol(path) {
+    $('protocol-input').value = path;
+    clearProtocolError();
+    markDirty();
+    closeProtocols(true);
+  }
+  function clearProtocolError() {
+    [$('protocol'), $('protocol-input')].forEach((control) => {
+      control.removeAttribute('aria-invalid');
+      control.removeAttribute('aria-describedby');
+    });
+    $('protocol-error').hidden = true;
   }
   function setInvalid(control, errorId, message) {
     if (!message) {
@@ -1163,7 +1238,8 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     let valid = setInvalid($('provider-trigger'), 'provider-error', problems.provider ? '请选择服务商。' : '');
     valid = setInvalid($('model-name'), 'model-error', problems.model ? '请填写模型名称。' : '') && valid;
     valid = setInvalid($('base-url'), 'base-url-error', baseMessage) && valid;
-    valid = setInvalid($('protocol'), 'protocol-error', problems.protocol ? '请选择接口协议。' : '') && valid;
+    const protocolMessage = problems.protocol ? '请选择或输入接口协议。' : problems.protocolPath ? '接口协议必须是以 / 开头的路径。' : '';
+    valid = setInvalid(isCustomProvider() ? $('protocol-input') : $('protocol'), 'protocol-error', protocolMessage) && valid;
     valid = setInvalid($('params'), 'params-error', problems.params ? '请求参数不是有效的 JSON，请检查括号和引号。' : '') && valid;
     if (!valid) {
       const first = document.querySelector('[aria-invalid="true"]');
@@ -1229,8 +1305,8 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     modelForm.hidden = false;
     closeProviders(false);
     modelForm.reset();
-    Object.assign(state, { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, modelActive: 0, providerModels: [], ticked: [], effortsLoading: false, stored: { contextWindow: undefined, maxOutput: undefined }, dirty: false, saved: false, catalogKey: '', catalogModel: null, catalogScope: '', lastEffortSignature: '' });
-    unlockProtocol();
+    Object.assign(state, { provider: '', query: '', active: 0, open: false, endpointsOpen: false, modelsOpen: false, protocolOpen: false, protocolActive: 0, modelActive: 0, providerModels: [], ticked: [], effortsLoading: false, stored: { contextWindow: undefined, maxOutput: undefined }, dirty: false, saved: false, catalogKey: '', catalogModel: null, catalogScope: '', lastEffortSignature: '' });
+    syncProtocol();
     invalidateProviderModels();
     $('page-foot').hidden = false;
     $('page-foot').inert = false;
@@ -1249,9 +1325,8 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     $('base-url-error').hidden = true;
     $('base-url').removeAttribute('aria-invalid');
     $('base-url').removeAttribute('aria-describedby');
-    $('protocol-error').hidden = true;
-    $('protocol').removeAttribute('aria-invalid');
-    $('protocol').removeAttribute('aria-describedby');
+    closeProtocols(false);
+    clearProtocolError();
     $('test-result').className = 'test-result';
     $('test-result').hidden = true;
     $('test-result').textContent = '';
@@ -1284,7 +1359,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
       // ticking them is what brings the dropdown into existence.
       chooseProvider('custom');
       $('base-url').value = 'https://api.example.com/v1';
-      $('protocol').value = 'openai';
+      $('protocol-input').value = '/chat/completions';
       $('model-name').value = 'prototype-manual-levels';
       state.ticked = ['none', 'low', 'medium', 'high'];
       syncEffortFields();
@@ -1383,22 +1458,19 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
     if (!fieldControls.includes(event.target)) return;
     markDirty();
     if (event.target.id === 'base-url') {
-      unlockProtocol();
+      syncProtocol();
       $('base-url').removeAttribute('aria-invalid');
       $('base-url').removeAttribute('aria-describedby');
       $('base-url-error').hidden = true;
     }
     if (event.target.id === 'model-name') { $('model-name').removeAttribute('aria-invalid'); $('model-error').hidden = true; }
     if (event.target.id === 'params') { $('params').removeAttribute('aria-invalid'); $('params-error').hidden = true; }
+    if (event.target.id === 'protocol-input') clearProtocolError();
   });
   $('page-body').addEventListener('change', (event) => {
     if (!fieldControls.includes(event.target)) return;
     markDirty();
-    if (event.target.id === 'protocol') {
-      $('protocol').removeAttribute('aria-invalid');
-      $('protocol').removeAttribute('aria-describedby');
-      $('protocol-error').hidden = true;
-    }
+    if (event.target.id === 'protocol') clearProtocolError();
     if (event.target.id === 'reasoning' || event.target.id === 'default-effort') syncEffortFields();
   });
   SLIDER_FIELDS.forEach(bindSlider);
@@ -1422,6 +1494,28 @@ h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; letter-spac
   });
   document.addEventListener('pointerdown', (event) => {
     if (state.endpointsOpen && !$('endpoint').contains(event.target)) closeEndpoints(false);
+  });
+  $('protocol-toggle').addEventListener('click', () => state.protocolOpen ? closeProtocols(true) : openProtocols());
+  // The list is driven from the input: the arrow keys move a marker, Enter
+  // picks the marked path, Escape and Tab close the list.
+  $('protocol-input').addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!state.protocolOpen) { openProtocols(); return; }
+      state.protocolActive = (state.protocolActive + (event.key === 'ArrowDown' ? 1 : -1) + PROTOCOLS.length) % PROTOCOLS.length;
+      renderProtocolOptions();
+    } else if (event.key === 'Enter' && state.protocolOpen) {
+      event.preventDefault();
+      chooseProtocol(PROTOCOLS[state.protocolActive].path);
+    } else if (event.key === 'Escape' && state.protocolOpen) {
+      event.preventDefault();
+      closeProtocols(true);
+    } else if (event.key === 'Tab') {
+      closeProtocols(false);
+    }
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (state.protocolOpen && !$('protocol-input-wrap').contains(event.target)) closeProtocols(false);
   });
   modelForm.addEventListener('submit', (event) => { event.preventDefault(); saveModel(); });
   $('secret-toggle').addEventListener('click', () => {
