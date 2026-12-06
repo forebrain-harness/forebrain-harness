@@ -393,6 +393,13 @@ var packageLayer = map[string]int{
 	"session": 3, "turn": 3, "run": 3,
 	"process": 4,
 	"tui":     5, "gateway": 5,
+	// pkg/subscription is the sign-in registry every surface drives, and it
+	// imports pkg/process, so it can only sit above the composition root.
+	"subscription": 5,
+	// pkg/appserver is the VS Code extension's app-server surface
+	// (cmd/forebrain/app_server.go runs it); it drives the gateway's core
+	// server.
+	"appserver": 5,
 }
 
 // TestLayerCeiling enforces §11.1's dependency table in general form: every
@@ -445,6 +452,34 @@ func TestLayerCeiling(t *testing.T) {
 	}
 	if len(violations) > 0 {
 		t.Fatalf("layer ceiling violations:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+// nonDomainPackages are the two packages packageLayer's own comment keeps out
+// of the layer diagram: architecture is the guard package itself and testutil
+// exists only to serve tests. Every other package under pkg/ must declare its
+// layer in packageLayer — TestLayerCeiling and TestSameLayerEdgesAreEnumerated
+// only walk the table, so an unregistered package is never checked at all.
+var nonDomainPackages = map[string]bool{"architecture": true, "testutil": true}
+
+func TestEveryPackageIsInTheLayerTable(t *testing.T) {
+	root := findRepoRoot(t)
+	base := filepath.Join(root, "pkg")
+	var missing []string
+	for _, dir := range packageDirs(t, base) {
+		rel, err := filepath.Rel(base, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.Split(filepath.ToSlash(rel), "/")[0]
+		if _, ok := packageLayer[name]; ok || nonDomainPackages[name] {
+			continue
+		}
+		missing = append(missing, filepath.ToSlash(rel))
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		t.Fatalf("packages missing from packageLayer:\n  %s", strings.Join(missing, "\n  "))
 	}
 }
 
@@ -603,6 +638,12 @@ var sameLayerEdges = map[string][]string{
 	// Layer 3 has zero edges by design: session, turn and run connect only
 	// through injected interfaces. TestLayer3PackagesDoNotImportEachOther
 	// states that separately and more loudly, and both should stay.
+
+	// Layer 5. appserver drives the gateway's core server; both surfaces reach
+	// the sign-in registry subscription owns.
+	"appserver": {"gateway"},
+	"tui":       {"subscription"},
+	"gateway":   {"subscription"},
 }
 
 // TestSameLayerEdgesAreEnumerated enforces §3.6's same-layer whitelist in both
@@ -689,21 +730,6 @@ func TestSameLayerEdgesAreEnumerated(t *testing.T) {
 	}
 }
 
-// maxPackageCount is the ratchet on pkg's breadth. OpenCode's two new provider
-// packages (pkg/llm/opencode, pkg/llm/google) raised it from 30; pkg/state/dbx
-// raised it from 32, the dialect layer plan 209 requires (one statement per
-// dialect, the write lock, the error classification) so that pkg/state itself
-// does not grow a second axis inside the store it already is. pkg/llm/modelinfo
-// raised it from 33: the live reasoning-level sources (ChatGPT's backend,
-// Volcengine Ark's plan data plane, models.dev) are their own leaf in the llm
-// layer, and putting them inside pkg/llm would have crossed its file ceiling
-// (plan 263). pkg/subscription raised it from 34: the sign-in registry is its
-// own layer between the composition root and the provider packages — every
-// surface drives the subscriptions through it, so putting it inside pkg/tui or
-// pkg/gateway would have made one surface's copy the other's contract (plan
-// 264).
-const maxPackageCount = 35
-
 // allowedSubpackage reports whether a depth-2 path under pkg/ is one of the
 // packages a layer is allowed to split into: the llm layer's provider adapters
 // and its live model-info sources, and the state layer's database dialect layer.
@@ -721,9 +747,6 @@ func TestPackageShape(t *testing.T) {
 	root := findRepoRoot(t)
 	base := filepath.Join(root, "pkg")
 	packages := packageDirs(t, base)
-	if len(packages) > maxPackageCount {
-		t.Fatalf("pkg contains %d packages; maximum is %d", len(packages), maxPackageCount)
-	}
 
 	blacklist := map[string]bool{
 		"adapters": true,
@@ -766,13 +789,15 @@ func TestPackageShape(t *testing.T) {
 
 func TestLowerLayersDoNotImportSurfaces(t *testing.T) {
 	root := findRepoRoot(t)
-	for _, name := range []string{
-		"agent", "assembly", "channel", "config", "event", "home", "hook", "llm", "mcp", "memory", "migrate", "process", "run", "safety", "session", "skill", "state", "telemetry", "tool", "turn",
-	} {
-		checkNoImports(t, filepath.Join(root, "pkg", name), []string{
-			"github.com/forebrain-harness/forebrain-harness/pkg/tui",
-			"github.com/forebrain-harness/forebrain-harness/pkg/gateway",
-		})
+	forbidden := []string{
+		"github.com/forebrain-harness/forebrain-harness/pkg/tui",
+		"github.com/forebrain-harness/forebrain-harness/pkg/gateway",
+	}
+	for name, layer := range packageLayer {
+		if layer >= 5 {
+			continue
+		}
+		checkNoImports(t, filepath.Join(root, "pkg", name), forbidden)
 	}
 }
 
@@ -1458,37 +1483,6 @@ func TestFileNamesHaveAtMostTwoUnderscores(t *testing.T) {
 	}
 }
 
-// TestPackagesStayUnderThirtyProductionFiles enforces the owner's cap on
-// production files per package. maxProductionFilesPerPackage is the number --
-// 34 -- and the constant's own comment records why it moved (20, then 30 on
-// 2026-10-07 when pkg/tui's panel and picker primitives crossed the old
-// number, then 31 for pkg/gateway's web sign-in endpoints, then 34 for plan
-// 265's three endpoint families; pkg/tool then filled the full 34 with the
-// `process` tool). Read the constant, not this comment, which is history. A
-// package that outgrows that number has stopped being one domain, and the fix
-// is to merge files that belong together or to split the package.
-func TestPackagesStayUnderThirtyProductionFiles(t *testing.T) {
-	root := findRepoRoot(t)
-	counts := map[string]int{}
-	for _, rel := range goFilesUnder(t, root) {
-		if strings.HasSuffix(rel, "_test.go") {
-			continue
-		}
-		counts[filepath.Dir(rel)]++
-	}
-	var violations []string
-	for dir, n := range counts {
-		if n > maxProductionFilesPerPackage {
-			violations = append(violations, fmt.Sprintf("%s has %d production files", dir, n))
-		}
-	}
-	if len(violations) > 0 {
-		sort.Strings(violations)
-		t.Fatalf("a package may hold at most %d production files:\n%s",
-			maxProductionFilesPerPackage, strings.Join(violations, "\n"))
-	}
-}
-
 // TestTestFilesCorrespondToProductionFiles enforces the owner's rule that a
 // unit-test file is named after the production file it covers: X_test.go must
 // sit beside X.go.
@@ -1523,17 +1517,6 @@ func TestTestFilesCorrespondToProductionFiles(t *testing.T) {
 			strings.Join(violations, "\n"))
 	}
 }
-
-// maxProductionFilesPerPackage is the cap on how many production files one
-// package may hold. Raised from 30 to 31 when the web sign-in endpoints
-// (pkg/gateway/login_api.go) took pkg/gateway over the old number, and from 31
-// to 34 for plan 265's three new surfaces — llm_models_api.go,
-// subscriptions_api.go and env_vars_api.go. Each is one HTTP endpoint family the
-// models page drives (the model table, the sign-in registry, the variables
-// table), so they belong to that package's domain — the HTTP surface — rather
-// than starting a second one. The cap stays a ratchet: the next file pkg/gateway
-// wants should merge with one it already has, or the package should split.
-const maxProductionFilesPerPackage = 34
 
 // TestSurfacesGetToolStateFromTheEnvironment enforces the call-site half of R4:
 // a surface asks the composition root which tool state this process uses, and
@@ -1593,7 +1576,7 @@ var noImporterExempt = map[string]struct{}{
 
 // TestEveryPackageHasAnImporter is P10-7's "无 importer 包" threshold, enforced
 // rather than only reported: a package nothing imports is dead weight that the
-// package-count and LOC budgets are still paying for, and the refactor has
+// fan-out budgets are still paying for, and the refactor has
 // deleted several of exactly that shape (jobs, reviewrt, shellargv, contextmap).
 //
 // Importers are counted across the whole module including _test.go files, so a

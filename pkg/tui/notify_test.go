@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1641,5 +1644,238 @@ func TestSubagentToolStepMsgKeepsTheSkillVersion(t *testing.T) {
 	msg := subagentToolStepMsg(canonical, completed.StepID, completed.ToolName, completed.Summary, completed.ToolMeta, canonical.Type)
 	if msg.Msg.ToolMeta.SkillVersion != 3 {
 		t.Fatalf("the mirror dropped the published version: %+v", msg.Msg.ToolMeta)
+	}
+}
+
+// Live-path cases: they drive the run-end notification notify.go decides on
+// (RunEndedMsg.EndedNormally), so they sit beside notify_test.go's own tests.
+// A turn's deliverables group is the result of work that finished: a turn the
+// user stopped or a request that failed says nothing about the files it wrote
+// (owner 2026-11-23). These tests drive the real dispatch path — a scripted
+// provider, a real store, the real reducer — because the defect was that the
+// closing run-end drew the group whatever had ended the run.
+
+// presentThenLLM answers its first call with a present_files tool call and its
+// second with whatever the scenario scripts: an error (a failed turn) or a
+// wait on the context (a cancelled one). entered closes when the second call
+// begins, so a cancellation test stops the turn after the file was presented.
+type presentThenLLM struct {
+	args    string
+	err     error
+	entered chan struct{}
+	once    sync.Once
+	calls   int
+	mu      sync.Mutex
+}
+
+func (m *presentThenLLM) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.mu.Lock()
+	m.calls++
+	first := m.calls == 1
+	m.mu.Unlock()
+	if first {
+		msg := llm.AssistantMessage(nil, llm.ToolCall{
+			ID:       "call-present",
+			Type:     llm.ToolTypeFunction,
+			Function: llm.FunctionCall{Name: "present_files", Arguments: m.args},
+		})
+		return &llm.Result{Message: &msg}, nil
+	}
+	m.once.Do(func() { close(m.entered) })
+	if m.err != nil {
+		return nil, m.err
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// uiCapture records the notifications the surface really emitted, in order.
+type uiCapture struct {
+	mu   sync.Mutex
+	msgs []any
+}
+
+func (c *uiCapture) add(m any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.msgs = append(c.msgs, m)
+}
+
+func (c *uiCapture) snapshot() []any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]any(nil), c.msgs...)
+}
+
+// awaitRunEnd waits for the closing run-end notification: the dispatcher is a
+// goroutine, so the last message of a turn arrives after DispatchSurfaceTurn
+// returned.
+func (c *uiCapture) awaitRunEnd(t *testing.T) []any {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		msgs := c.snapshot()
+		for _, m := range msgs {
+			if _, ok := m.(RunEndedMsg); ok {
+				return msgs
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no RunEndedMsg arrived; captured %d notifications", len(msgs))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// deliverableFrames reduces the captured notifications the way the surface
+// does and returns the deliverables groups they drew.
+func deliverableFrames(msgs []any) []Frame {
+	r := &Reducer{}
+	var out []Frame
+	for _, m := range msgs {
+		for _, f := range r.Reduce(m).Frames {
+			if f.Kind == FrameDeliverables {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
+}
+
+// presentFilesSession wires a characterization session whose project holds one
+// file the scripted provider presents before the turn ends.
+func presentFilesSession(t *testing.T, client llm.LLM) (*ChatSession, string) {
+	t.Helper()
+	s := newCharacterizationSession(t, nil)
+	project := t.TempDir()
+	target := filepath.Join(project, "report.md")
+	if err := os.WriteFile(target, []byte("# report\n\nthe turn's work\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	s.runner().ProjectRoot = project
+	args, err := json.Marshal(map[string]any{"files": []map[string]string{{"path": target, "title": "Report"}}})
+	if err != nil {
+		t.Fatalf("marshal present_files args: %v", err)
+	}
+	if p, ok := client.(*presentThenLLM); ok {
+		p.args = string(args)
+	}
+	restore := run.SetLLMOverrideForTest(client)
+	t.Cleanup(restore)
+	if err := s.runner().Load(); err != nil {
+		t.Fatalf("Runner.Load: %v", err)
+	}
+	return s, project
+}
+
+// TestFailedTurnShowsNoDeliverables is the owner's screenshot: the provider
+// refused the request (HTTP 429) after the turn had presented a file, and the
+// transcript still closed with a deliverables group above the error. A failed
+// turn delivers nothing.
+func TestFailedTurnShowsNoDeliverables(t *testing.T) {
+	client := &presentThenLLM{err: errors.New("Allocated quota exceeded (HTTP 429 Too Many Requests)"), entered: make(chan struct{})}
+	s, _ := presentFilesSession(t, client)
+	capture := &uiCapture{}
+	s.PrependUINotify(capture.add)
+
+	err := s.DispatchSurfaceTurn(context.Background(), turn.TurnSubmission{
+		SessionID: "deliverables-failed",
+		UserText:  "write the report",
+	})
+	if err == nil {
+		t.Fatal("the scripted provider failed, so the dispatch must report the failure")
+	}
+	got := captureCharacterization(t, s, "deliverables-failed")
+	if len(got.Runs) != 1 || got.Runs[0].Status != state.RunStatusFailed {
+		t.Fatalf("Runs = %+v, want one failed run", got.Runs)
+	}
+	if groups := deliverableFrames(capture.awaitRunEnd(t)); len(groups) != 0 {
+		t.Fatalf("a failed turn drew deliverables: %#v", groups)
+	}
+}
+
+// TestCancelledTurnShowsNoDeliverables is the other half of the rule: the user
+// stops the turn after it presented a file. The files it wrote are still on
+// disk, but the turn says nothing about them.
+func TestCancelledTurnShowsNoDeliverables(t *testing.T) {
+	client := &presentThenLLM{entered: make(chan struct{})}
+	s, _ := presentFilesSession(t, client)
+	capture := &uiCapture{}
+	s.PrependUINotify(capture.add)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.DispatchSurfaceTurn(ctx, turn.TurnSubmission{
+			SessionID: "deliverables-cancelled",
+			UserText:  "write the report",
+		})
+	}()
+	select {
+	case <-client.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the provider never reached its second call")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cancelled dispatch never returned")
+	}
+	got := captureCharacterization(t, s, "deliverables-cancelled")
+	if len(got.Runs) != 1 || got.Runs[0].Status != state.RunStatusCancelled {
+		t.Fatalf("Runs = %+v, want one cancelled run", got.Runs)
+	}
+	if groups := deliverableFrames(capture.awaitRunEnd(t)); len(groups) != 0 {
+		t.Fatalf("a cancelled turn drew deliverables: %#v", groups)
+	}
+}
+
+// TestCompletedTurnStillShowsDeliverables guards the other side of the rule: a
+// turn that finished its work still closes with its group.
+func TestCompletedTurnStillShowsDeliverables(t *testing.T) {
+	s := newCharacterizationSession(t, nil)
+	project := t.TempDir()
+	target := filepath.Join(project, "report.md")
+	if err := os.WriteFile(target, []byte("# report\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	s.runner().ProjectRoot = project
+	args, err := json.Marshal(map[string]any{"files": []map[string]string{{"path": target, "title": "Report"}}})
+	if err != nil {
+		t.Fatalf("marshal present_files args: %v", err)
+	}
+	final := llm.AssistantMessage([]llm.ContentPart{llm.Text("The report is ready.")})
+	restore := run.SetLLMOverrideForTest(&sequencedLLM{results: []*llm.Result{
+		{Message: func() *llm.Message {
+			msg := llm.AssistantMessage(nil, llm.ToolCall{
+				ID:       "call-present",
+				Type:     llm.ToolTypeFunction,
+				Function: llm.FunctionCall{Name: "present_files", Arguments: string(args)},
+			})
+			return &msg
+		}()},
+		{Message: &final},
+	}})
+	t.Cleanup(restore)
+	if err := s.runner().Load(); err != nil {
+		t.Fatalf("Runner.Load: %v", err)
+	}
+	capture := &uiCapture{}
+	s.PrependUINotify(capture.add)
+	if err := s.DispatchSurfaceTurn(context.Background(), turn.TurnSubmission{
+		SessionID: "deliverables-completed",
+		UserText:  "write the report",
+	}); err != nil {
+		t.Fatalf("DispatchSurfaceTurn: %v", err)
+	}
+	got := captureCharacterization(t, s, "deliverables-completed")
+	if len(got.Runs) != 1 || got.Runs[0].Status != state.RunStatusDone {
+		t.Fatalf("Runs = %+v, want one completed run", got.Runs)
+	}
+	groups := deliverableFrames(capture.awaitRunEnd(t))
+	if len(groups) != 1 || len(groups[0].Deliverables) == 0 {
+		t.Fatalf("a completed turn drew %#v, want its one deliverables group", groups)
 	}
 }

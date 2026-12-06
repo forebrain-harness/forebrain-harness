@@ -512,5 +512,5 @@ sessions.
 CGO_ENABLED=1 go test -tags fts5 ./pkg/tui ./pkg/turn ./pkg/state -count=1
 ```
 
-`pkg/architecture` enforces repo-wide structure (e.g. at most 20 production
-files per package) and is worth running after adding files.
+`pkg/architecture` enforces repo-wide structure (package layering, package
+shape, file naming) and is worth running after adding files.

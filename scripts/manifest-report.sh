@@ -4,10 +4,9 @@
 # the prompt-prefix cache baseline.
 #
 # This only *reports*. Every threshold in it is asserted by a guard test in
-# pkg/architecture (package count, fan-out ratchet, production-file count,
-# no-importer, cache baseline coverage), and CI fails through `go test`. Adding
-# a second copy of the thresholds here would be exactly the duplicate
-# implementation the guards exist to prevent.
+# pkg/architecture (fan-out ratchet, no-importer, cache baseline coverage), and
+# CI fails through `go test`. Adding a second copy of the thresholds here would
+# be exactly the duplicate implementation the guards exist to prevent.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)

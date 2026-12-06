@@ -5738,3 +5738,109 @@ func TestMigrateNoSourcesMessageNamesAllThree(t *testing.T) {
 		}
 	}
 }
+
+// Replay-path cases: they drive commands.go's replay renderer
+// (renderReplayDeliverables, replayFrameDeliverables), so they sit beside
+// commands_test.go's own tests.
+// TestReplayShowsNoDeliverablesForFailedOrCancelledTurn pins the resumed
+// conversation's half of the rule: the stored terminal event of a failed or
+// cancelled run still carries its artifact rows (the record of what it wrote),
+// and the replay must not draw them as the turn's delivery.
+func TestReplayShowsNoDeliverablesForFailedOrCancelledTurn(t *testing.T) {
+	artifacts := event.RunArtifacts{Artifacts: []event.Artifact{{
+		ID: "art-1", Name: "report.md", Title: "Report", Kind: "markdown", RelPath: "report.md", Size: 32,
+	}}}
+	for _, tc := range []struct {
+		name    string
+		typ     string
+		payload any
+	}{
+		{"failed", event.RunEventTurnError, event.TurnErrorPayload{Error: "HTTP 429", RunArtifacts: artifacts}},
+		{"cancelled", event.RunEventTurnCancelled, event.TurnCancelledPayload{Message: "cancelled", RunArtifacts: artifacts}},
+	} {
+		payload, err := json.Marshal(tc.payload)
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", tc.name, err)
+		}
+		rows := replayFrameDeliverables([]event.RunEvent{{Type: tc.typ, RunID: "run-1", Payload: payload}})["run-1"]
+		if len(rows.rows) != 0 || !rows.withheld {
+			t.Fatalf("%s: replay delivery = %#v, want no rows and the group withheld", tc.name, rows)
+		}
+	}
+	// The completed run's rows still replay.
+	payload, err := json.Marshal(event.TurnCompletedPayload{RunArtifacts: artifacts})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	rows := replayFrameDeliverables([]event.RunEvent{{Type: event.RunEventTurnCompleted, RunID: "run-1", Payload: payload}})["run-1"]
+	if len(rows.rows) != 1 || rows.withheld {
+		t.Fatalf("completed replay delivery = %#v, want the one delivered file", rows)
+	}
+}
+
+// TestReplayCompletedEndingWinsOverAStrayError pins the run that recovered: a
+// transient failure recorded beside the run's own completed ending does not
+// withhold the delivery, whatever order the log holds the two events in.
+func TestReplayCompletedEndingWinsOverAStrayError(t *testing.T) {
+	artifacts := event.RunArtifacts{Artifacts: []event.Artifact{{ID: "art-1", Name: "report.md", RelPath: "report.md"}}}
+	completedPayload, err := json.Marshal(event.TurnCompletedPayload{RunArtifacts: artifacts})
+	if err != nil {
+		t.Fatalf("marshal completed: %v", err)
+	}
+	errorPayload, err := json.Marshal(event.TurnErrorPayload{Error: "transient"})
+	if err != nil {
+		t.Fatalf("marshal error: %v", err)
+	}
+	completed := event.RunEvent{Type: event.RunEventTurnCompleted, RunID: "run-1", Payload: completedPayload}
+	failed := event.RunEvent{Type: event.RunEventTurnError, RunID: "run-1", Payload: errorPayload}
+	for _, order := range [][]event.RunEvent{{failed, completed}, {completed, failed}} {
+		delivery := replayFrameDeliverables(order)["run-1"]
+		if delivery.withheld || len(delivery.rows) != 1 {
+			t.Fatalf("delivery = %#v, want the completed run's file delivered", delivery)
+		}
+	}
+}
+
+// TestReplayWithholdsTheGroupOfAFailedOrCancelledTurn is the resumed
+// conversation's whole group: the turn presented files live and its stored
+// ending was a failure or a cancel. Neither half of the group — what the
+// present_files row carried, nor what the terminal event carried — is drawn.
+// A completed ending still draws the union of both.
+func TestReplayWithholdsTheGroupOfAFailedOrCancelledTurn(t *testing.T) {
+	frameOnly := event.Artifact{ID: "art-topup", Name: "notes.txt", Title: "notes.txt", Kind: "text", RelPath: "out/notes.txt", Size: 12}
+	for _, tc := range []struct {
+		name       string
+		typ        string
+		payload    any
+		wantGroups int
+	}{
+		{"failed", event.RunEventTurnError, event.TurnErrorPayload{Error: "HTTP 429", RunArtifacts: event.RunArtifacts{Artifacts: []event.Artifact{frameOnly}}}, 0},
+		{"cancelled", event.RunEventTurnCancelled, event.TurnCancelledPayload{Message: "cancelled", RunArtifacts: event.RunArtifacts{Artifacts: []event.Artifact{frameOnly}}}, 0},
+		{"completed", event.RunEventTurnCompleted, event.TurnCompletedPayload{RunArtifacts: event.RunArtifacts{Artifacts: []event.Artifact{frameOnly}}}, 1},
+	} {
+		payload, err := json.Marshal(tc.payload)
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", tc.name, err)
+		}
+		turns := replayedDeliverableTurns(true, deliverableRows())
+		events := []event.RunEvent{{Type: tc.typ, RunID: "run-1", Payload: payload}}
+		renderer := NewRenderer(nil, nil)
+		renderer.EnableViewportMode()
+		replayTimelineWithWorkers(renderer, turns, events, &Reducer{}, nil, nil)
+		groups := 0
+		rows := 0
+		for _, block := range renderer.vm.blocks {
+			if block.frame.Kind == FrameDeliverables {
+				groups++
+				rows = len(block.frame.Deliverables)
+			}
+		}
+		renderer.DisableViewportMode()
+		if groups != tc.wantGroups {
+			t.Fatalf("%s: replay drew %d deliverables groups, want %d", tc.name, groups, tc.wantGroups)
+		}
+		if tc.wantGroups == 1 && rows != len(deliverableRows())+1 {
+			t.Fatalf("%s: replayed group holds %d rows, want the presented files plus the top-up", tc.name, rows)
+		}
+	}
+}

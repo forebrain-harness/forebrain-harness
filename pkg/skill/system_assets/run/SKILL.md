@@ -143,8 +143,8 @@ which of the two you are reporting on.
 Running the app does not replace the checks; it is the check they cannot do. In this
 repository the gates are `make test` (which is
 `CGO_ENABLED=1 go test -tags fts5 ./... -count=1` — a bare `go test ./...` fails on
-pdfium here), `gofmt -l`, `go vet`, and `pkg/architecture`, which enforces at most 34
-production files per package and at most two underscores in a file name and is worth
+pdfium here), `gofmt -l`, `go vet`, and `pkg/architecture`, which enforces the package layering
+and at most two underscores in a file name and is worth
 running after adding files. In another project, find the equivalents from CI and run
 those.
 
