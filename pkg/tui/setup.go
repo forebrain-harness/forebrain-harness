@@ -613,7 +613,8 @@ func (s *llmSetup) run() (process.Options, bool, error) {
 
 // flowPages is the pages this choice's flow walks, in order. The custom form is
 // the long one — the address, the protocol, the key, the model, and only when
-// nothing knows the model's levels, the levels — while a subscription's model
+// the catalog does not know the model, the levels (owner 2026-12-05) — while a
+// subscription's model
 // list is one page on the way to the same pages every other way in passes. All
 // three walk the model's default thinking level — when the model has one to
 // pick — and the subagent authorization before the review, so nothing is
@@ -786,7 +787,6 @@ func (s *llmSetup) options() process.Options {
 			APIPath:     s.apiPath,
 			Model:       s.model,
 			URLVerbatim: s.urlVerbatim,
-			CapEfforts:  s.efforts,
 			// The page asked, so its answer is this configuration's fact: ''
 			// matches the model name alone (owner 2026-11-16).
 			CatalogProvider: s.catalogProvider,
@@ -798,12 +798,21 @@ func (s *llmSetup) options() process.Options {
 			CapVideo:         inputCap(s.inputs, inputKindVideo),
 			CapAudio:         inputCap(s.inputs, inputKindAudio),
 		}
-		if s.thinkingAnswered {
-			// The off switch is a capability the page declared, never a level:
-			// an unanswered page states nothing about it.
-			off := s.offDeclared
-			opts.CapReasoningOff = &off
+		// The levels are the catalog's when it knows the model and the boxes' when
+		// it does not; 「none」 is the off switch either way. Both are always stated:
+		// a nil field would keep whatever the row stored before (owner 2026-12-05).
+		efforts, off := slices.DeleteFunc(slices.Clone(s.efforts), func(level string) bool { return level == "none" }), s.offDeclared
+		if efforts == nil {
+			efforts = []string{}
 		}
+		if hit, ok := llm.LookupCatalog(s.catalogLookupProvider(), s.model); ok {
+			efforts, off = []string{}, false
+			if levels, known := hit.ReasoningEfforts(); known && slices.Contains(levels, "none") {
+				off = true
+			}
+		}
+		opts.CapEfforts = efforts
+		opts.CapReasoningOff = &off
 		return opts
 	}
 	return process.Options{
@@ -1178,9 +1187,12 @@ func (s *llmSetup) customBaseURL() (bool, error) {
 	}
 }
 
-// customProtocols are the four request shapes the custom form offers. The last
-// one sends to the address exactly as stored, which is what a proxy or a
+// customProtocols are the request shapes the custom form offers. "Custom
+// protocol" sends to the address exactly as stored, which is what a proxy or a
 // non-standard gateway needs; the path it carries only names the wire protocol.
+// The last row is not a protocol but the door to typing one: a vendor whose
+// interface sits on its own request path names it here, and the path is
+// appended to the base URL as is (owner 2026-12-05).
 var customProtocols = []struct {
 	Label    string
 	Hint     string
@@ -1191,17 +1203,23 @@ var customProtocols = []struct {
 	{"OpenAI Chat Completions", appcfg.APIPathChatCompletions, appcfg.APIPathChatCompletions, false},
 	{"OpenAI Responses", appcfg.APIPathResponses, appcfg.APIPathResponses, false},
 	{"Custom protocol", "Send to the URL as is", appcfg.APIPathChatCompletions, true},
+	{"Enter a request path", "Type the path the client appends to the base URL", appcfg.APIPathChatCompletions, false},
 }
 
 // customProtocol asks which request shape the endpoint speaks. It is required:
-// the base URL alone says nothing about the body the model expects.
+// the base URL alone says nothing about the body the model expects. The typed
+// path is for an interface that follows none of the named protocols; it must
+// start with /, because it is appended to the base URL as is (owner
+// 2026-12-05).
 func (s *llmSetup) customProtocol() (bool, error) {
-	const title = "Custom model Protocol\nRequired. It decides the request format and whether a path is appended to the base URL."
+	const title = "Custom model Protocol\nRequired. Pick a protocol, enter the request path the client appends to the base URL, or send to the URL as is."
 	items := make([]SelectItem, len(customProtocols))
 	chosen := -1
 	for i, protocol := range customProtocols {
 		items[i] = SelectItem{Label: protocol.Label, Description: protocol.Hint}
-		if protocol.APIPath == s.apiPath && protocol.Verbatim == s.urlVerbatim {
+		// The typed-path row is an action, never a preselection: only the
+		// named protocols answer "what this model already speaks".
+		if i < len(customProtocols)-1 && protocol.APIPath == s.apiPath && protocol.Verbatim == s.urlVerbatim {
 			chosen = i
 		}
 	}
@@ -1209,8 +1227,29 @@ func (s *llmSetup) customProtocol() (bool, error) {
 	if err != nil || !ok || idx < 0 || idx >= len(customProtocols) {
 		return false, err
 	}
+	if idx == len(customProtocols)-1 {
+		return s.typedRequestPath()
+	}
 	s.apiPath, s.urlVerbatim = customProtocols[idx].APIPath, customProtocols[idx].Verbatim
 	return true, nil
+}
+
+// typedRequestPath asks for the request path a client appends to the base URL.
+// Empty or relative answers name no route, so the page asks again until the
+// path starts with /.
+func (s *llmSetup) typedRequestPath() (bool, error) {
+	const title = "Request path\nThe path the client appends to the base URL, like /chat/completions. It must start with /."
+	for {
+		value, ok, err := s.cfg.Selector.Input(title, "")
+		if err != nil || !ok {
+			return false, err
+		}
+		path := strings.TrimSpace(value)
+		if strings.HasPrefix(path, "/") {
+			s.apiPath, s.urlVerbatim = path, false
+			return true, nil
+		}
+	}
 }
 
 // customModel asks for the model name. It is sent verbatim as the request's
@@ -1269,40 +1308,26 @@ func (s *llmSetup) modelDataFact() string {
 	return value
 }
 
-// customThinkingLevels are the levels a person may tick for a model no source
-// documents, in the one order every picker draws them (turn's effort order).
-// Each row is the wire id itself — the value the request carries (owner
-// 2026-12-02) — so the web form's boxes read the same.
-var customThinkingLevels = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+// customThinkingLevels are the levels a person ticks by hand, 「none」 first:
+// a model that can run with thinking off says so by ticking it (owner
+// 2026-12-05); it is a level here, not a switch of its own.
+var customThinkingLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
-// customThinkingOff is the capability page's seventh item: whether the model can
-// turn thinking off at all. It is a capability the row keeps in its own column,
-// never a level, so it is ticked independently of the six above and never
-// travels in the level list (plan 311).
-const customThinkingOff = "none"
-
-// asksThinkingLevels reports whether nothing documents this custom model's
-// thinking levels. That is the only case the form asks for them: a model the
-// catalog knows carries its own list, and asking would offer a choice the model
-// never agreed to. The catalog's own answer is read, without a configured row's
-// override laid over it, so a sibling row's levels cannot decide this.
+// asksThinkingLevels: a model the catalog knows carries its own levels, or
+// none at all — either way the form has nothing to ask. Only a model it does
+// not know has its levels ticked by hand (owner 2026-12-05).
 func (s *llmSetup) asksThinkingLevels() bool {
 	if !s.choice.Custom || s.model == "" {
 		return false
 	}
-	hit, ok := llm.LookupCatalog(s.catalogLookupProvider(), s.model)
-	if !ok {
-		return true
-	}
-	levels, _ := hit.ReasoningEfforts()
-	return len(levels) == 0
+	_, ok := llm.LookupCatalog(s.catalogLookupProvider(), s.model)
+	return !ok
 }
 
-// customThinkingLevels lets the user state the levels the model takes and
-// whether it can turn thinking off. Ticking none is a valid answer — the model
-// simply gets no effort picker.
+// customThinkingLevels lets the user state the levels the model takes, 「none」
+// first: ticking it is how a person says the model can run with thinking off.
 func (s *llmSetup) customThinkingLevels() (bool, error) {
-	const title = "Thinking levels this model supports\nNo official levels found for this model, so tick the ones it takes. Leave empty to skip."
+	const title = "Thinking levels this model supports\nNo official levels found for this model, so tick the ones it takes. Tick none when it can run with thinking off. Leave empty to skip."
 	if !s.thinkingAnswered {
 		// The row this install already holds answers for it, so reconnecting
 		// opens on what it declares rather than on an empty list.
@@ -1319,33 +1344,29 @@ func (s *llmSetup) customThinkingLevels() (bool, error) {
 			}
 		}
 	}
-	items := make([]SelectItem, 0, len(customThinkingLevels)+1)
+	items := make([]SelectItem, 0, len(customThinkingLevels))
 	checked := make([]int, 0, len(s.efforts)+1)
-	for _, level := range customThinkingLevels {
-		items = append(items, SelectItem{Label: level})
-		if slices.Contains(s.efforts, level) {
-			checked = append(checked, len(items)-1)
+	for i, level := range customThinkingLevels {
+		items = append(items, SelectItem{Label: turn.EffortEnglishLabel(level)})
+		if slices.Contains(s.efforts, level) || (level == "none" && s.offDeclared) {
+			checked = append(checked, i)
 		}
-	}
-	items = append(items, SelectItem{Label: customThinkingOff})
-	if s.offDeclared {
-		checked = append(checked, len(items)-1)
 	}
 	idxs, ok, err := multiSelectRichTabbed(s.cfg.Selector, title, items, TabbedSelectOptions{Checked: checked})
 	if err != nil || !ok {
 		return false, err
 	}
 	efforts := make([]string, 0, len(idxs))
-	off := false
 	for _, idx := range idxs {
-		switch {
-		case idx >= 0 && idx < len(customThinkingLevels):
+		if idx >= 0 && idx < len(customThinkingLevels) {
 			efforts = append(efforts, customThinkingLevels[idx])
-		case idx == len(customThinkingLevels):
-			off = true
 		}
 	}
-	s.efforts, s.offDeclared, s.thinkingAnswered = efforts, off, true
+	// none is the off switch: its tick is declared apart and never travels in
+	// the level list (plan 311).
+	s.offDeclared = slices.Contains(efforts, "none")
+	s.efforts = slices.DeleteFunc(slices.Clone(efforts), func(level string) bool { return level == "none" })
+	s.thinkingAnswered = true
 	return true, nil
 }
 
@@ -2576,17 +2597,23 @@ func (s *llmSetup) effortLevelsFor(t effortTarget, row state.LLMModel, found boo
 	}
 	discrete, catalogOff := splitEffortOff(catalogLevels)
 
-	// The row's own levels answer two cases only: no catalog level to offer (the
-	// form's gap-filler), and a login-backed provider, whose levels are the
-	// account's live answer. A vendor's documented levels outrank a stale row
-	// (owner 2026-11-16), the same rule the runtime override follows.
+	// The row's own levels answer one case only: a model the catalog does not
+	// know, whose levels the form's capability page ticked by hand (owner
+	// 2026-12-05). A vendor's documented levels outrank a stale row (owner
+	// 2026-11-16), the same rule the runtime override follows.
 	rowLevels, rowLevelsKnown := []string(nil), false
 	rowOff, rowOffKnown := false, false
 	if found {
 		switch {
 		case row.CapReasoning != nil && !*row.CapReasoning:
 			rowLevels, rowLevelsKnown = nil, true
-		case row.CapEfforts != nil && (len(discrete) == 0 || llm.LoginBackedProvider(t.Provider)):
+		// The row's hand-ticked levels fill the gap only for a model the
+		// catalog does not know (owner 2026-12-05): a model the catalog knows
+		// offers the catalog's own levels, whatever an older row ticked by
+		// hand. A model the catalog does not know has no discrete levels, so
+		// the row is its only answer — the login-backed disjunct this arm used
+		// to carry only mattered when the catalog answered.
+		case row.CapEfforts != nil && !catalogKnown && (len(discrete) == 0 || llm.LoginBackedProvider(t.Provider)):
 			rowLevels, rowLevelsKnown = append([]string(nil), row.CapEfforts...), true
 		}
 		if row.CapReasoningOff != nil {
@@ -2848,7 +2875,13 @@ func (s *llmSetup) inputsDefault(target effortTarget, row state.LLMModel, found 
 	}
 	if hit, ok := llm.LookupCatalog(target.CatalogProvider, target.Model); ok {
 		var kinds []string
-		if hit.SupportsAttachments {
+		// Images follow the input modality, not the attachment flag: a model
+		// that accepts attachments but lists no image among its input
+		// modalities takes none, and the save writes that, so the runtime
+		// rejects images for it too (owner 2026-12-05: 终端默认值也改输入模态).
+		// A model neither file describes still opens on the row below, whose
+		// answer follows the attachment flag.
+		if hit.SupportsImage {
 			kinds = append(kinds, inputKindImages)
 		}
 		if hit.SupportsPDF {

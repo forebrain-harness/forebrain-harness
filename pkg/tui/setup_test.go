@@ -1793,10 +1793,12 @@ func stubProviderModels(t *testing.T, ids []string, err error) *[]process.LLMMod
 }
 
 // customAnswers is one pass through the custom form: the address, the protocol,
-// the key and the model name.
+// the typed request path (when the protocol row is «Enter a request path»), the
+// key and the model name.
 type customAnswers struct {
 	baseURL         string
 	protocol        string
+	protocolPath    string
 	key             string
 	model           string
 	catalogProvider string
@@ -1808,7 +1810,7 @@ type customAnswers struct {
 func TestCustomModelFlowSavesTheProviderItDescribes(t *testing.T) {
 	useSetupTestCatalog(t)
 	probes := stubLLMProbe(t)
-	selector := &fakeSelector{confirms: []bool{false}, multiSelects: [][]int{{2, 3}}}
+	selector := &fakeSelector{confirms: []bool{false}, multiSelects: [][]int{{3, 4}}}
 	cfg := setupTestConfig(t, selector)
 	opts, ok, err := PromptMainLLMSetup(withCustomAnswers(cfg, customAnswers{
 		baseURL:  "https://api.example.com/v1",
@@ -2000,37 +2002,233 @@ func TestCustomModelFlowAsksForAnOptionalProvider(t *testing.T) {
 
 // A bare custom model a catalog entry names by its last segment carries that
 // entry's levels, so the form does not ask for evidence it already has — even
-// when the person left the optional provider empty.
+// when the person left the optional provider empty. A model the catalog knows
+// without levels gets the same silence: there is nothing to ask either way
+// (owner 2026-12-05).
 func TestCustomModelFlowSkipsTheLevelsPageWhenTheCatalogKnowsTheModel(t *testing.T) {
 	useSetupCatalogWith(t, `{
 		"alibaba/qwen4-max-preview": {"id":"alibaba/qwen4-max-preview","reasoning":true,
 			"reasoning_options":[{"type":"effort","values":["low","high"]}],
+			"limit":{"context":1000000,"output":262144}},
+		"alibaba/qwen4-nano": {"id":"alibaba/qwen4-nano","reasoning":true,
+			"reasoning_options":[],
 			"limit":{"context":1000000,"output":262144}}
 	}`)
 	stubLLMProbe(t)
-	selector := &fakeSelector{confirms: []bool{false}}
-	if _, ok, err := PromptMainLLMSetup(withCustomAnswers(setupTestConfig(t, selector), customAnswers{
+
+	t.Run("a model the catalog documents with levels", func(t *testing.T) {
+		selector := &fakeSelector{confirms: []bool{false}}
+		if _, ok, err := PromptMainLLMSetup(withCustomAnswers(setupTestConfig(t, selector), customAnswers{
+			baseURL:  "https://api.example.com/v1",
+			protocol: "OpenAI Chat Completions",
+			key:      "sk-known",
+			model:    "qwen4-max-preview",
+		})); err != nil || !ok {
+			t.Fatalf("configure err=%v ok=%t", err, ok)
+		}
+		for _, label := range selector.multiLabels {
+			if strings.HasPrefix(label, "Thinking levels this model supports") {
+				t.Fatalf("multi-select pages = %v, want no thinking-levels page", selector.multiLabels)
+			}
+		}
+	})
+
+	t.Run("a model the catalog knows without levels", func(t *testing.T) {
+		selector := &fakeSelector{confirms: []bool{false}, multiSelects: [][]int{{}}}
+		opts, ok, err := PromptMainLLMSetup(withCustomAnswers(setupTestConfig(t, selector), customAnswers{
+			baseURL:         "https://api.example.com/v1",
+			protocol:        "OpenAI Chat Completions",
+			key:             "sk-known",
+			model:           "qwen4-nano",
+			catalogProvider: "alibaba",
+		}))
+		if err != nil || !ok {
+			t.Fatalf("configure err=%v ok=%t", err, ok)
+		}
+		for _, label := range selector.multiLabels {
+			if strings.HasPrefix(label, "Thinking levels this model supports") {
+				t.Fatalf("multi-select pages = %v, want no thinking-levels page", selector.multiLabels)
+			}
+		}
+		// The save still states the capability: no hand-ticked levels, no off
+		// switch — the catalog's own empty answer.
+		if len(opts.CapEfforts) != 0 {
+			t.Fatalf("levels = %#v, want the catalog's empty answer", opts.CapEfforts)
+		}
+		if opts.CapReasoningOff == nil || *opts.CapReasoningOff {
+			t.Fatalf("reasoning off = %v, want false", opts.CapReasoningOff)
+		}
+	})
+}
+
+// The levels page leads with none: a model that can run with thinking off says
+// so by ticking it, and the tick saves as the off switch, never as a level
+// (owner 2026-12-05).
+func TestCustomModelLevelsPageLeadsWithNoneAndSavesTheOffSwitch(t *testing.T) {
+	useSetupTestCatalog(t)
+	stubLLMProbe(t)
+	selector := &fakeSelector{confirms: []bool{false}, multiSelects: [][]int{{0, 1}}}
+	cfg := setupTestConfig(t, selector)
+	opts, ok, err := PromptMainLLMSetup(withCustomAnswers(cfg, customAnswers{
 		baseURL:  "https://api.example.com/v1",
 		protocol: "OpenAI Chat Completions",
-		key:      "sk-known",
-		model:    "qwen4-max-preview",
-	})); err != nil || !ok {
+		key:      "sk-vendor",
+		model:    "gpt-4o-vendor",
+	}))
+	if err != nil || !ok {
 		t.Fatalf("configure err=%v ok=%t", err, ok)
 	}
-	for _, label := range selector.multiLabels {
-		if strings.HasPrefix(label, "Thinking levels this model supports") {
-			t.Fatalf("multi-select pages = %v, want no thinking-levels page", selector.multiLabels)
-		}
+	if got := selector.multiOptions[0]; len(got) == 0 || got[0] != "none" {
+		t.Fatalf("levels page = %v, want none first", got)
 	}
+	if opts.CapReasoningOff == nil || !*opts.CapReasoningOff {
+		t.Fatalf("reasoning off = %v, want the none tick", opts.CapReasoningOff)
+	}
+	if !reflect.DeepEqual(opts.CapEfforts, []string{"minimal"}) {
+		t.Fatalf("levels = %#v, want the ticked levels without none", opts.CapEfforts)
+	}
+}
+
+// A model the catalog knows saves the catalog's own capability, over whatever
+// an older row declared by hand: no levels of its own, and the off switch only
+// when the catalog lists none (owner 2026-12-05).
+func TestCustomModelKnownModelSavesTheCatalogsLevels(t *testing.T) {
+	useSetupCatalogWith(t, `{
+		"alibaba/qwen-off": {"id":"alibaba/qwen-off","reasoning":true,
+			"reasoning_options":[{"type":"effort","values":["none","low","high"]}],
+			"limit":{"context":1000000,"output":262144}},
+		"alibaba/qwen-plain": {"id":"alibaba/qwen-plain","reasoning":true,
+			"reasoning_options":[{"type":"effort","values":["low","high"]}],
+			"limit":{"context":1000000,"output":262144}}
+	}`)
+	stubLLMProbe(t)
+	rt := func(cfg PromptConfig) process.Context {
+		return process.Context{Home: cfg.Home, ConfigPath: cfg.ConfigPath, Config: appcfg.Root{}}
+	}
+	for _, tc := range []struct {
+		name    string
+		model   string
+		wantOff bool
+	}{
+		{"the catalog lists none", "qwen-off", true},
+		{"the catalog lists no none", "qwen-plain", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// No connection test; the save replaces the seeded row's key.
+			cfg := setupTestConfig(t, &fakeSelector{confirms: []bool{false, true}, multiSelects: [][]int{{}}})
+			// A row from the old rules carries hand-ticked levels and its own
+			// off declaration, the opposite of what the catalog says now.
+			seedEffortRow(t, cfg, process.LLMModelInput{
+				Provider: "custom", Model: tc.model, BaseURL: "https://api.example.com/v1",
+				APIPath: appcfg.APIPathChatCompletions, APIKey: strPtrTUI("sk-old"),
+				CapEfforts: &[]string{"low", "medium"}, CapReasoningOff: boolPtrTUI(!tc.wantOff),
+			})
+			selector := cfg.Selector.(*fakeSelector)
+			opts, ok, err := PromptMainLLMSetup(withCustomAnswers(cfg, customAnswers{
+				baseURL:         "https://api.example.com/v1",
+				protocol:        "OpenAI Chat Completions",
+				key:             "sk-new",
+				model:           tc.model,
+				catalogProvider: "alibaba",
+			}))
+			if err != nil || !ok {
+				t.Fatalf("configure err=%v ok=%t", err, ok)
+			}
+			for _, label := range selector.multiLabels {
+				if strings.HasPrefix(label, "Thinking levels this model supports") {
+					t.Fatalf("multi-select pages = %v, want no thinking-levels page", selector.multiLabels)
+				}
+			}
+			if len(opts.CapEfforts) != 0 {
+				t.Fatalf("levels = %#v, want the catalog's empty answer", opts.CapEfforts)
+			}
+			if opts.CapReasoningOff == nil || *opts.CapReasoningOff != tc.wantOff {
+				t.Fatalf("reasoning off = %v, want %t", opts.CapReasoningOff, tc.wantOff)
+			}
+			rep, err := process.Execute(rt(cfg), opts)
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			row := readRow(t, cfg, rep.ModelID)
+			if !reflect.DeepEqual(row.CapEfforts, []string{}) {
+				t.Fatalf("cap_efforts = %#v, want the stale ticks cleared", row.CapEfforts)
+			}
+			if row.CapReasoningOff == nil || *row.CapReasoningOff != tc.wantOff {
+				t.Fatalf("cap_reasoning_off = %v, want %t", row.CapReasoningOff, tc.wantOff)
+			}
+		})
+	}
+}
+
+// The protocol's «Enter a request path» row asks for the path the client
+// appends to the base URL: a vendor whose interface is its own gets its own
+// route, typed, and the review names it (owner 2026-12-05).
+func TestCustomModelTypedRequestPathIsAppendedToTheBaseURL(t *testing.T) {
+	useSetupTestCatalog(t)
+	stubLLMProbe(t)
+
+	t.Run("a typed path is appended to the base URL", func(t *testing.T) {
+		selector := &fakeSelector{confirms: []bool{false}, multiSelects: [][]int{{}}}
+		cfg := setupTestConfig(t, selector)
+		opts, ok, err := PromptMainLLMSetup(withCustomAnswers(cfg, customAnswers{
+			baseURL:      "https://api.example.com/v1",
+			protocol:     "Enter a request path",
+			protocolPath: "/v1/run",
+			key:          "sk-vendor",
+			model:        "gpt-4o-vendor",
+		}))
+		if err != nil || !ok {
+			t.Fatalf("configure err=%v ok=%t", err, ok)
+		}
+		if opts.APIPath != "/v1/run" || opts.URLVerbatim {
+			t.Fatalf("endpoint = %+v, want the typed path", opts)
+		}
+		options := selector.selectOptions[1]
+		if len(options) == 0 || options[len(options)-1] != "Enter a request path" {
+			t.Fatalf("protocol page = %v, want the typed-path row last", options)
+		}
+		facts := map[string]string{}
+		for _, fact := range selector.reviewFacts[0] {
+			facts[fact.Label] = fact.Value
+		}
+		if facts["Protocol"] != "/v1/run" || facts["Endpoint"] != "https://api.example.com/v1/v1/run" {
+			t.Fatalf("review = %+v, want the typed path appended to the base URL", facts)
+		}
+	})
+
+	t.Run("a path without its leading slash is asked again", func(t *testing.T) {
+		selector := &fakeSelector{
+			confirms:     []bool{false},
+			multiSelects: [][]int{{}},
+			selects:      []string{"Custom model", "Enter a request path"},
+			inputs:       []string{"https://api.example.com/v1", "v1/run", "/v1/run", "sk-vendor", "gpt-4o-vendor", ""},
+		}
+		opts, ok, err := PromptMainLLMSetup(setupTestConfig(t, selector))
+		if err != nil || !ok {
+			t.Fatalf("configure err=%v ok=%t", err, ok)
+		}
+		if got := strings.Count(strings.Join(selector.inputLabels, "\n"), "Request path"); got != 2 {
+			t.Fatalf("request-path pages = %d, want the invalid answer asked again (%v)", got, selector.inputLabels)
+		}
+		if opts.APIPath != "/v1/run" || opts.URLVerbatim {
+			t.Fatalf("endpoint = %+v, want the second answer", opts)
+		}
+	})
 }
 
 // withCustomAnswers scripts a custom run's answers onto a config, from the
 // /connect first page: the provider list's «Custom model» row, then the
-// protocol, the address, the key, the model name, and the optional provider
-// whose official data describes it (an unanswered page takes "").
+// protocol, the typed request path when the protocol row asks for one, the
+// address, the key, the model name, and the optional provider whose official
+// data describes it (an unanswered page takes "").
 func withCustomAnswers(cfg PromptConfig, answers customAnswers) PromptConfig {
 	selector := cfg.Selector.(*fakeSelector)
-	selector.inputs = append([]string{answers.baseURL, answers.key, answers.model, answers.catalogProvider}, selector.inputs...)
+	inputs := []string{answers.baseURL}
+	if answers.protocolPath != "" {
+		inputs = append(inputs, answers.protocolPath)
+	}
+	inputs = append(inputs, answers.key, answers.model, answers.catalogProvider)
+	selector.inputs = append(inputs, selector.inputs...)
 	selector.selects = append([]string{"Custom model", answers.protocol}, selector.selects...)
 	return cfg
 }
@@ -4646,8 +4844,9 @@ func TestConnectDefaultEffortAllGroups(t *testing.T) {
 	t.Run("a custom model keeps its capability page and declares the off switch there", func(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{
 			confirms: []bool{false},
-			// minimal, low and the seventh item (the off switch, plan 311).
-			multiSelects: [][]int{{0, 1, 6}},
+			// none, minimal and low: none is the page's first item now (owner
+			// 2026-12-05), and its tick is the off switch.
+			multiSelects: [][]int{{0, 1, 2}},
 			selects:      []string{"none"},
 		})
 		opts, ok, err := PromptMainLLMSetup(withCustomAnswers(cfg, customAnswers{
@@ -4795,7 +4994,7 @@ func TestConnectDefaultEffortNavigation(t *testing.T) {
 		selector := &effortBackSelector{
 			fakeSelector: fakeSelector{
 				confirms:     []bool{false},
-				multiSelects: [][]int{{1}},
+				multiSelects: [][]int{{2}},
 				selects:      []string{"Custom model", "OpenAI Chat Completions"},
 				inputs:       []string{"https://api.example.com/v1", "sk-vendor", "gpt-4o-vendor", ""},
 			},
@@ -5092,8 +5291,9 @@ func TestConnectDefaultEffortOffSplit(t *testing.T) {
 
 	t.Run("a custom model's off tick is a column, never a level", func(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{
-			confirms:     []bool{false},
-			multiSelects: [][]int{{1, 2, 6}},
+			confirms: []bool{false},
+			// none, low and medium: none first, then the ticks.
+			multiSelects: [][]int{{0, 2, 3}},
 			selects:      []string{"none"},
 		})
 		opts, ok, err := PromptMainLLMSetup(withCustomAnswers(cfg, customAnswers{
@@ -5124,7 +5324,7 @@ func TestConnectDefaultEffortOffSplit(t *testing.T) {
 			// Declining the connection test, then confirming the save over the
 			// row this install already holds.
 			confirms:     []bool{false, true},
-			multiSelects: [][]int{{1, 3}},
+			multiSelects: [][]int{{2, 4}},
 		})
 		// The row declared Off and a none default last time; this pass ticks low
 		// and high and leaves Off unticked.
@@ -5144,7 +5344,7 @@ func TestConnectDefaultEffortOffSplit(t *testing.T) {
 		}
 		// The capability page opened on the stored declaration; the save withdrew
 		// it, so the level page has no Off and the stale none is not offered.
-		if got := selector.multiDefaults[0]; !reflect.DeepEqual(got, []int{1, 2, 6}) {
+		if got := selector.multiDefaults[0]; !reflect.DeepEqual(got, []int{0, 2, 3}) {
 			t.Fatalf("capability page opened on %v, want the row's declaration replayed", got)
 		}
 		var effortOptions []string
@@ -5215,7 +5415,7 @@ func TestConnectDefaultEffortProbeAndSession(t *testing.T) {
 		probes := stubLLMProbeInput(t)
 		cfg := setupTestConfig(t, &fakeSelector{
 			confirms:     []bool{false, true},
-			multiSelects: [][]int{{1, 3}},
+			multiSelects: [][]int{{2, 4}},
 			selects:      []string{"high"},
 		})
 		// The row already carries request parameters and a level of its own.
@@ -5244,7 +5444,7 @@ func TestConnectDefaultEffortProbeAndSession(t *testing.T) {
 		// level chosen on the page.
 		cfg = setupTestConfig(t, &fakeSelector{
 			confirms:     []bool{true, true},
-			multiSelects: [][]int{{1, 3}},
+			multiSelects: [][]int{{2, 4}},
 			selects:      []string{"high"},
 		})
 		seedEffortRow(t, cfg, process.LLMModelInput{
@@ -5760,7 +5960,9 @@ func TestInputsPageOpensOnTheModelData(t *testing.T) {
 		model string
 		want  []int
 	}{
-		{"the shipped file", "shipped-model", []int{0, 1}},
+		// attachment says nothing about images any more: the input modality
+		// does, and [text, pdf] holds none (owner 2026-12-05).
+		{"the shipped file", "shipped-model", []int{1}},
 		{"the home file", "home-model", []int{2, 3}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
