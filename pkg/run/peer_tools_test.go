@@ -65,9 +65,12 @@ func (f *peerFixture) record(t *testing.T, taskID, conversationSessionID string,
 }
 
 // running marks the subagent's channel as executing, the state a message may
-// steer into.
+// steer into, and files it in the live registry the way a real dispatch does:
+// peer_list reads that registry, so an executing subagent is only listed when
+// it has a handle there.
 func (f *peerFixture) running(t *testing.T, entry agent.HistoryEntry) *subagentChannel {
 	t.Helper()
+	agent.RegistryFor(f.fac.subagentScopeRoot()).Start(entry, func() {})
 	ch := subagentChannelFor(f.fac, entry)
 	ch.mu.Lock()
 	ch.running = &subagentExecution{executionID: "exec-" + entry.TaskID}
@@ -263,6 +266,10 @@ func TestPeerListNamesTheAgentsOneCanMessage(t *testing.T) {
 	}
 	running := f.record(t, "task-peer-busy", "conv-peer-list", agent.StatusRunning)
 	f.running(t, running)
+	// The ledger still calls this one running, but nothing in this process is
+	// executing it: peer_send answers it "idle", so it is not an agent one can
+	// message either.
+	f.record(t, "task-peer-idle", "conv-peer-list", agent.StatusRunning)
 	f.record(t, "task-other-conversation", "conv-someone-else", agent.StatusRunning)
 
 	text, err := f.call(t, primaryContext("conv-peer-list"), "peer_list", map[string]any{})
@@ -274,19 +281,15 @@ func TestPeerListNamesTheAgentsOneCanMessage(t *testing.T) {
 		t.Fatalf("self = %v, want %q", answer["self"], peerParentName)
 	}
 	agents, _ := answer["agents"].([]any)
-	if len(agents) != 2 {
-		t.Fatalf("agents = %#v, want this conversation's two subagents", agents)
+	if len(agents) != 1 {
+		t.Fatalf("agents = %#v, want only the subagent that is executing", agents)
 	}
 	first, _ := agents[0].(map[string]any)
 	if first["name"] != "task-peer-busy" || first["status"] != "running" {
-		t.Fatalf("agents[0] = %#v, want the running subagent first", first)
+		t.Fatalf("agents[0] = %#v, want the running subagent", first)
 	}
 	if first["kind"] != "explore" || first["task"] != "Map the router" {
 		t.Fatalf("agents[0] = %#v, want its type and title", first)
-	}
-	second, _ := agents[1].(map[string]any)
-	if second["name"] != "task-peer-done" || second["status"] != "finished" {
-		t.Fatalf("agents[1] = %#v, want the finished subagent last", second)
 	}
 
 	text, err = f.call(t, subagentContext("task-peer-busy", "conv-peer-list"), "peer_list", map[string]any{})
@@ -304,6 +307,59 @@ func TestPeerListNamesTheAgentsOneCanMessage(t *testing.T) {
 	parent, _ := agents[0].(map[string]any)
 	if parent["name"] != peerParentName || parent["kind"] != "primary" {
 		t.Fatalf("agents[0] = %#v, want the dispatching agent", parent)
+	}
+}
+
+// The roster is the address book peer_send delivers through, so it lists the
+// subagents a message can still reach and nobody else: a finished one, a record
+// this process is not executing, and another conversation's subagent are all
+// names peer_send refuses.
+func TestPeerListOmitsSubagentsThatTakeNoMessage(t *testing.T) {
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	registry := agent.RegistryFor(f.fac.subagentScopeRoot())
+	// Every one of these has a live handle, which is what makes the roster's
+	// own status rule the thing under test: the ones this process is not
+	// executing are the names peer_send answers "idle" to.
+	finished := f.record(t, "task-omit-done", "conv-peer-omit", agent.StatusOK)
+	registry.Start(finished, func() {})
+	idle := f.record(t, "task-omit-idle", "conv-peer-omit", agent.StatusRunning)
+	registry.Start(idle, func() {})
+	executing := f.record(t, "task-omit-busy", "conv-peer-omit", agent.StatusRunning)
+	f.running(t, executing)
+	elsewhere := f.record(t, "task-omit-elsewhere", "conv-peer-omit-other", agent.StatusRunning)
+	registry.Start(elsewhere, func() {})
+
+	text, err := f.call(t, primaryContext("conv-peer-omit"), "peer_list", map[string]any{})
+	if err != nil {
+		t.Fatalf("peer_list: %v", err)
+	}
+	answer := decodePeerAnswer(t, text)
+	agents, _ := answer["agents"].([]any)
+	if len(agents) != 1 {
+		t.Fatalf("agents = %#v, want only the subagent that is executing", agents)
+	}
+	only, _ := agents[0].(map[string]any)
+	if only["name"] != "task-omit-busy" || only["status"] != "running" {
+		t.Fatalf("agents[0] = %#v, want the executing subagent", only)
+	}
+	if only["kind"] != "explore" || only["task"] != "Map the router" {
+		t.Fatalf("agents[0] = %#v, want its type and title", only)
+	}
+
+	// A conversation whose subagents have all stopped has nobody to list, and
+	// says so rather than answering with an empty roster and no word.
+	quiet := newPeerFixture(t, state.ProjectTypeCoding)
+	quiet.record(t, "task-omit-quiet", "conv-peer-omit-quiet", agent.StatusOK)
+	text, err = quiet.call(t, primaryContext("conv-peer-omit-quiet"), "peer_list", map[string]any{})
+	if err != nil {
+		t.Fatalf("peer_list with nothing executing: %v", err)
+	}
+	answer = decodePeerAnswer(t, text)
+	if agents, _ := answer["agents"].([]any); len(agents) != 0 {
+		t.Fatalf("agents = %#v, want nobody", agents)
+	}
+	if answer["note"] != "No other agents are reachable right now." {
+		t.Fatalf("note = %v, want the empty-roster note", answer["note"])
 	}
 }
 
@@ -597,7 +653,8 @@ func (f *peerFixture) withPeers(port PeerDirectory) *fakePeerDirectory {
 // the other processes, with who is where and what they are doing.
 func TestPeerListMergesTheAgentsOfOtherProcesses(t *testing.T) {
 	f := newPeerFixture(t, state.ProjectTypeCoding)
-	f.record(t, "task-peer-local", "conv-peer-merge", agent.StatusRunning)
+	localEntry := f.record(t, "task-peer-local", "conv-peer-merge", agent.StatusRunning)
+	f.running(t, localEntry)
 	f.withPeers(&fakePeerDirectory{listing: PeerListing{Peers: []PeerEntry{
 		{Name: "elsewhere-1", Kind: "terminal", Status: "busy", Task: "Refactoring the importer", Cwd: "/repo/shared", SameTree: true, ActiveAgo: 90 * time.Second},
 		{Name: "elsewhere-2", Kind: "gateway conversation", Status: "idle", Cwd: "/elsewhere", ActiveAgo: 3 * time.Hour},
@@ -687,7 +744,8 @@ func TestPeerToolsStayInsideABatchConversation(t *testing.T) {
 	dir := f.withPeers(&fakePeerDirectory{listing: PeerListing{Peers: []PeerEntry{
 		{Name: "elsewhere-1", Kind: "terminal", Status: "busy"},
 	}}})
-	f.record(t, "task-peer-batch-local", "conv-peer-batch-only", agent.StatusRunning)
+	batchLocal := f.record(t, "task-peer-batch-local", "conv-peer-batch-only", agent.StatusRunning)
+	f.running(t, batchLocal)
 
 	text, err := f.call(t, primaryContext("conv-peer-batch-only"), "peer_list", map[string]any{})
 	if err != nil {
@@ -717,7 +775,8 @@ func TestPeerToolsStayInsideABatchConversation(t *testing.T) {
 // resolve are the conversation's own.
 func TestPeerToolsNameOnlyTheirOwnAgentsWithoutAPort(t *testing.T) {
 	f := newPeerFixture(t, state.ProjectTypeCoding)
-	f.record(t, "task-peer-solo", "conv-peer-solo", agent.StatusRunning)
+	solo := f.record(t, "task-peer-solo", "conv-peer-solo", agent.StatusRunning)
+	f.running(t, solo)
 
 	text, err := f.call(t, primaryContext("conv-peer-solo"), "peer_list", map[string]any{})
 	if err != nil {

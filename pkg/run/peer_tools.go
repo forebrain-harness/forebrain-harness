@@ -193,19 +193,24 @@ func peerList(ctx context.Context, fac Factory) (string, error) {
 			}},
 		}
 	} else {
-		records, err := agent.ListMerged(fac.subagentScopeRoot(), agent.Query{
+		// The live registry is the whole answer: a subagent that is still
+		// executing has a handle there, and a finished one has none, so the
+		// ledger half of ListMerged could only ever contribute rows peer_send
+		// refuses. Reading the registry also keeps this off the disk.
+		records := agent.RegistryFor(fac.subagentScopeRoot()).List(agent.Query{
 			SessionID: conversationSessionID,
 			Limit:     peerListLimit,
 		})
-		if err != nil {
-			return "", err
-		}
 		agents := make([]peerAgent, 0, len(records))
 		for _, record := range records {
+			status := peerAgentStatus(subagentPhase(fac, record))
+			if status != "running" {
+				continue
+			}
 			agents = append(agents, peerAgent{
 				Name:   subagentRosterKey(record),
 				Kind:   strings.TrimSpace(record.AgentType),
-				Status: peerAgentStatus(subagentPhase(fac, record)),
+				Status: status,
 				Task:   truncateRunes(peerTaskText(record), peerTaskPreviewRunes),
 			})
 		}

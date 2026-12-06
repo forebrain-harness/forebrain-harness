@@ -1,12 +1,17 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 )
 
 type Status string
@@ -96,6 +101,24 @@ func historyPath(workspaceRoot string) string {
 	return filepath.Join(strings.TrimSpace(workspaceRoot), "state", "subagent-history.jsonl")
 }
 
+// The ledger is one file every process on this machine shares, and compaction
+// replaces it, so an append and a compaction take turns through this lock. The
+// wait is bounded on purpose: a subagent's whole life must never hang behind
+// another process's compaction, and an append that loses the race is repaired
+// rather than dropped.
+var (
+	historyLockWait = 2 * time.Second
+	historyLockPoll = 20 * time.Millisecond
+)
+
+// errHistoryLockBusy says another process held the ledger lock for the whole
+// bounded wait.
+var errHistoryLockBusy = errors.New("subagent ledger lock is held by another process")
+
+// errHistoryLockUnsupported says this platform has no ledger lock at all, so
+// nothing here may replace the ledger under another process's append.
+var errHistoryLockUnsupported = errors.New("subagent ledger lock is not supported on this platform")
+
 func AppendHistory(workspaceRoot string, entry HistoryEntry) error {
 	workspaceRoot = strings.TrimSpace(workspaceRoot)
 	if workspaceRoot == "" {
@@ -111,17 +134,220 @@ func AppendHistory(workspaceRoot string, entry HistoryEntry) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(historyPath(workspaceRoot), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
 	b, err := json.Marshal(entry)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(append(b, '\n'))
-	return err
+	line := append(b, '\n')
+	// Losing the lock is not a reason to drop the record: the append goes ahead
+	// and is checked for the race below.
+	release, lockErr := acquireHistoryLock(workspaceRoot)
+	if lockErr != nil {
+		release = nil
+	}
+	f, err := os.OpenFile(historyPath(workspaceRoot), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		if release != nil {
+			release()
+		}
+		return err
+	}
+	_, writeErr := f.Write(line)
+	// The handle's own stat is the only way to tell which inode this line
+	// landed in, so it has to be taken before the handle is closed.
+	fi, statErr := f.Stat()
+	closeErr := f.Close()
+	if release != nil {
+		release()
+	}
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if lockErr != nil && statErr == nil {
+		// This append ran without the lock, so a compaction may have replaced
+		// the ledger while the handle was open: the line would then sit in an
+		// inode no reader ever opens again. Write it once more against the path
+		// as it is now.
+		if now, err := os.Stat(historyPath(workspaceRoot)); err == nil && !os.SameFile(fi, now) {
+			again, err := os.OpenFile(historyPath(workspaceRoot), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+			if err != nil {
+				return err
+			}
+			_, err = again.Write(line)
+			if closeErr := again.Close(); err == nil {
+				err = closeErr
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if statErr == nil {
+		maybeCompactHistory(workspaceRoot, fi.Size())
+	}
+	return nil
+}
+
+// historyScanChunkBytes is how much of the ledger one backwards read pulls in.
+// The ledger is append-only, so the rows a bounded query wants are at its tail:
+// reading the last chunk or two answers it without holding the whole file in
+// memory, which is what keeps a 56 MB ledger from costing 56 MB per listing.
+var historyScanChunkBytes = 1 << 20
+
+// A ledger worth compacting at all, and how far it must have grown past the
+// size the last compaction saw before it is worth doing again. Compaction
+// rewrites the whole file, so it runs on growth, not on every append.
+var (
+	historyCompactMinBytes int64 = 16 << 20
+	historyCompactGrowth   int64 = 2
+)
+
+// historyCompactMemo remembers the size each ledger had when a compaction last
+// read it, keyed by workspace root.
+var historyCompactMemo sync.Map
+
+// maybeCompactHistory is the writer's trigger: it runs a compaction when the
+// ledger has grown past both thresholds, and stays out of the way otherwise.
+// A busy lock or a failed compaction is left for the next append to retry.
+func maybeCompactHistory(workspaceRoot string, size int64) {
+	if size < historyCompactMinBytes {
+		return
+	}
+	if last, ok := historyCompactMemo.Load(workspaceRoot); ok && size < last.(int64)*historyCompactGrowth {
+		return
+	}
+	_ = CompactHistory(workspaceRoot)
+}
+
+// CompactHistory rewrites the ledger with only the rows a reader can still
+// return: for each entry key, the last row appended under it, which is the one
+// ListHistory hands out. Everything else -- a row whose key disagrees with its
+// siblings on scope, a line no reader can parse -- is kept, because a reader
+// that filters before it deduplicates can still be the only one to return it.
+func CompactHistory(workspaceRoot string) error {
+	workspaceRoot = strings.TrimSpace(workspaceRoot)
+	path := historyPath(workspaceRoot)
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		// A directory where the ledger should be is not something to rewrite,
+		// and it is not a reason to leave a lock file behind either.
+		return nil
+	}
+	release, err := acquireHistoryLock(workspaceRoot)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	historyCompactMemo.Store(workspaceRoot, int64(len(raw)))
+
+	lines := splitLedgerLines(raw)
+	keys := make([]string, len(lines))
+	parsed := make([]bool, len(lines))
+	last := make(map[string]int, len(lines))
+	scope := make(map[string]string, len(lines))
+	const disagree = "\x00disagree"
+	for i, line := range lines {
+		var entry HistoryEntry
+		if err := json.Unmarshal(bytes.TrimSpace(line), &entry); err != nil {
+			continue
+		}
+		entry = normalizeEntry(entry)
+		key := entryKey(entry)
+		keys[i] = key
+		parsed[i] = true
+		last[key] = i
+		// The reader filters on these before it deduplicates, so two rows of
+		// one key that differ here are two rows a query can still reach.
+		own := entry.SessionID + "\x00" + entry.ParentRunID + "\x00" + entry.TaskID + "\x00" + entry.RunID
+		if prev, ok := scope[key]; ok && prev != own {
+			scope[key] = disagree
+			continue
+		}
+		if _, ok := scope[key]; !ok {
+			scope[key] = own
+		}
+	}
+
+	kept := make([][]byte, 0, len(lines))
+	for i, line := range lines {
+		if !parsed[i] || scope[keys[i]] == disagree || last[keys[i]] == i {
+			kept = append(kept, line)
+		}
+	}
+	if len(kept) == len(lines) {
+		return nil
+	}
+
+	// Every kept row ends in a newline, including one a crash left half
+	// written: without it the next append would be swallowed into that row and
+	// be lost with it.
+	var out bytes.Buffer
+	out.Grow(len(raw))
+	for _, line := range kept {
+		out.Write(line)
+		out.WriteByte('\n')
+	}
+	if int64(out.Len())*5 >= int64(len(raw))*4 {
+		// Under a fifth saved is not worth a rewrite.
+		return nil
+	}
+
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "subagent-history.jsonl.compact-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(out.Bytes()); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	// The ledger keeps the permissions it had; a compaction is not a reason to
+	// tighten or widen who can read what an agent delegated.
+	if err := os.Chmod(tmpName, info.Mode().Perm()); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// splitLedgerLines cuts the ledger into its rows. A trailing newline ends the
+// last row rather than starting an empty one, and a file with no rows at all
+// has none.
+func splitLedgerLines(raw []byte) [][]byte {
+	trimmed := bytes.TrimSuffix(raw, []byte{'\n'})
+	if len(trimmed) == 0 {
+		return nil
+	}
+	return bytes.Split(trimmed, []byte{'\n'})
 }
 
 func ListHistory(workspaceRoot string, q Query) ([]HistoryEntry, error) {
@@ -130,47 +356,103 @@ func ListHistory(workspaceRoot string, q Query) ([]HistoryEntry, error) {
 	if !filepath.IsAbs(strings.TrimSpace(workspaceRoot)) {
 		return []HistoryEntry{}, nil
 	}
-	raw, err := os.ReadFile(historyPath(workspaceRoot))
+	f, err := os.Open(historyPath(workspaceRoot))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []HistoryEntry{}, nil
 		}
 		return nil, err
 	}
+	defer f.Close()
+	size, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return nil, err
+	}
+	return scanHistory(f, size, q)
+}
+
+// scanHistory reads the ledger backwards from size, a chunk at a time, and
+// returns the records this query wants newest-first: the same rows, in the same
+// order, the whole-file reader returned. A read error is never mistaken for the
+// end of the file -- a ledger path that is a directory opens and seeks fine and
+// only fails on read, and a caller that treats that as "no records" would
+// answer from an empty ledger instead of saying it could not read.
+func scanHistory(r io.ReaderAt, size int64, q Query) ([]HistoryEntry, error) {
 	limit := q.Limit
 	unbounded := limit < 0
 	if limit == 0 {
 		limit = 20
 	}
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	capacity := limit
 	if unbounded {
 		capacity = 64
 	}
 	out := make([]HistoryEntry, 0, capacity)
 	seen := make(map[string]struct{}, capacity)
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if line == "" {
-			continue
+	full := false
+	// take folds one ledger line into out the way the whole-file reader did --
+	// blank and unparseable lines skipped, the entry normalized before its key
+	// is computed, a key seen already dropped -- and says when the caller has
+	// all it asked for.
+	take := func(line []byte) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			return
 		}
 		var entry HistoryEntry
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			continue
+		if err := json.Unmarshal(line, &entry); err != nil {
+			return
 		}
 		entry = normalizeEntry(entry)
 		if !matchesQuery(entry, q) {
-			continue
+			return
 		}
 		key := entryKey(entry)
 		if _, ok := seen[key]; ok {
-			continue
+			return
 		}
 		seen[key] = struct{}{}
 		out = append(out, entry)
 		if !unbounded && len(out) >= limit {
-			break
+			full = true
 		}
+	}
+	// carry is the half line that starts before the block just read: it only
+	// becomes a whole line once the block before it is in hand.
+	var carry []byte
+	offset := size
+scan:
+	for offset > 0 {
+		n := int64(historyScanChunkBytes)
+		if n > offset {
+			n = offset
+		}
+		offset -= n
+		block := make([]byte, n)
+		if _, err := r.ReadAt(block, offset); err != nil {
+			return nil, err
+		}
+		data := append(append(make([]byte, 0, len(block)+len(carry)), block...), carry...)
+		cut := bytes.IndexByte(data, '\n')
+		if cut < 0 {
+			// No line break in what is in hand: the whole of it is the head of
+			// a line that starts further back.
+			carry = data
+			continue
+		}
+		carry = data[:cut]
+		lines := bytes.Split(data[cut+1:], []byte{'\n'})
+		for i := len(lines) - 1; i >= 0; i-- {
+			take(lines[i])
+			if full {
+				break scan
+			}
+		}
+	}
+	if !full {
+		// The head of the file is whatever the last carry left: its first
+		// line, or the whole file when it holds no line break at all.
+		take(carry)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].UpdatedAt == out[j].UpdatedAt {
