@@ -2592,31 +2592,31 @@ func (e effortLevels) allows(effort string) bool {
 // provider name or a model name beyond the catalog's own `none` entry.
 func (s *llmSetup) effortLevelsFor(t effortTarget, row state.LLMModel, found bool) effortLevels {
 	catalogLevels, catalogKnown := []string(nil), false
+	catalogHit := false
 	if hit, ok := llm.LookupCatalog(t.CatalogProvider, t.Model); ok {
 		catalogLevels, catalogKnown = hit.ReasoningEfforts()
+		catalogHit = true
 	}
 	discrete, catalogOff := splitEffortOff(catalogLevels)
 
-	// The row's own levels answer one case only: a model the catalog does not
-	// know, whose levels the form's capability page ticked by hand (owner
-	// 2026-12-05). A vendor's documented levels outrank a stale row (owner
-	// 2026-11-16), the same rule the runtime override follows.
+	// The row's own levels and off switch answer two cases: a login-backed
+	// provider, whose levels are the account's live answer, and a model the
+	// catalog does not know, whose levels the form's capability page ticked by
+	// hand. A model the catalog knows — even one it answers for without naming
+	// levels — offers the catalog's answer alone, whatever the row stored
+	// (owner 2026-12-05). A vendor's documented levels outrank a stale row
+	// (owner 2026-11-16), the same rule the runtime override follows.
+	loginBacked := llm.LoginBackedProvider(t.Provider)
 	rowLevels, rowLevelsKnown := []string(nil), false
 	rowOff, rowOffKnown := false, false
 	if found {
 		switch {
 		case row.CapReasoning != nil && !*row.CapReasoning:
 			rowLevels, rowLevelsKnown = nil, true
-		// The row's hand-ticked levels fill the gap only for a model the
-		// catalog does not know (owner 2026-12-05): a model the catalog knows
-		// offers the catalog's own levels, whatever an older row ticked by
-		// hand. A model the catalog does not know has no discrete levels, so
-		// the row is its only answer — the login-backed disjunct this arm used
-		// to carry only mattered when the catalog answered.
-		case row.CapEfforts != nil && !catalogKnown && (len(discrete) == 0 || llm.LoginBackedProvider(t.Provider)):
+		case row.CapEfforts != nil && (loginBacked || !catalogHit):
 			rowLevels, rowLevelsKnown = append([]string(nil), row.CapEfforts...), true
 		}
-		if row.CapReasoningOff != nil {
+		if row.CapReasoningOff != nil && (loginBacked || !catalogHit) {
 			rowOff, rowOffKnown = *row.CapReasoningOff, true
 		}
 	}

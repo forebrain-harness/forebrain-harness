@@ -4290,6 +4290,8 @@ func TestConnectSetupPanelFetchRetryReusesTheLogin(t *testing.T) {
 // one whose levels only survive on a protocol that can send them.
 func installEffortTestCatalog(t *testing.T) {
 	t.Helper()
+	// quiet-model carries no reasoning_options field at all: the catalog
+	// answers for the model without naming levels — a hit, and known-nothing.
 	cat, err := llm.Parse([]byte(`{
 		"openai/levels-model": {"id": "openai/levels-model", "reasoning": true,
 			"reasoning_options": [{"type": "effort", "values": ["low", "medium", "high"]}]},
@@ -4297,6 +4299,11 @@ func installEffortTestCatalog(t *testing.T) {
 			"reasoning_options": [{"type": "effort", "values": ["none", "low", "medium"]}]},
 		"openai/toggle-model": {"id": "openai/toggle-model", "reasoning": true,
 			"reasoning_options": []},
+		"openai/quiet-model": {"id": "openai/quiet-model", "reasoning": true},
+		"qodercn/off-model": {"id": "qodercn/off-model", "reasoning": true,
+			"reasoning_options": [{"type": "effort", "values": ["none", "low", "medium"]}]},
+		"qodercn/levels-model": {"id": "qodercn/levels-model", "reasoning": true,
+			"reasoning_options": [{"type": "effort", "values": ["low", "medium", "high"]}]},
 		"custom/messages-model": {"id": "custom/messages-model", "reasoning": true,
 			"reasoning_options": [{"type": "effort", "values": ["none", "minimal", "low", "medium"]}]},
 		"anthropic/claude-off-model": {"id": "anthropic/claude-off-model", "reasoning": true,
@@ -4308,6 +4315,17 @@ func installEffortTestCatalog(t *testing.T) {
 	llm.SetGlobalCatalogForTest(cat)
 	t.Cleanup(func() { llm.SetGlobalCatalogForTest(cat) })
 	stubProviderModelsFromCatalog(t)
+}
+
+// registerQoderCNLoginBacked registers a qodercn provider factory the way a
+// subscription plugin does, so its rows count as login-backed
+// (llm.LoginBackedProvider): the account's live answer, read even where the
+// catalog knows the model.
+func registerQoderCNLoginBacked(t *testing.T) {
+	t.Helper()
+	llm.RegisterProviderFactory("qodercn", func(llm.ProviderLLMRequest) (llm.LLM, error) {
+		return nil, nil
+	})
 }
 
 // readRow reads one stored model row back from the setup's own database: the
@@ -4487,7 +4505,7 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 		}
 	})
 
-	t.Run("a row that says the model cannot turn thinking off hides the off switch", func(t *testing.T) {
+	t.Run("a catalog-known model keeps the catalog's none, not the row's legacy no", func(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{})
 		off := false
 		seedEffortRow(t, cfg, process.LLMModelInput{
@@ -4497,8 +4515,55 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 		setup := apiKeyEffortSetup(cfg, "openai", "off-model", "https://api.openai.com/v1")
 		defer setup.closeState()
 		answer(t, setup, "low")
-		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "medium"}) {
-			t.Fatalf("options = %#v, want no off switch", got)
+		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"none", "low", "medium"}) {
+			t.Fatalf("options = %#v, want the catalog's own none; the row's legacy no is not read", got)
+		}
+	})
+
+	t.Run("a login-backed row's own levels still outrank the catalog's", func(t *testing.T) {
+		registerQoderCNLoginBacked(t)
+		cfg := setupTestConfig(t, &fakeSelector{})
+		seedEffortRow(t, cfg, process.LLMModelInput{
+			Provider: "qodercn", Model: "levels-model", BaseURL: "https://gateway.qoder.com.cn",
+			APIKey: strPtrTUI("sk-live"), CapEfforts: &[]string{"low", "high"},
+		})
+		setup := apiKeyEffortSetup(cfg, "qodercn", "levels-model", "https://gateway.qoder.com.cn")
+		defer setup.closeState()
+		answer(t, setup, "high")
+		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "high"}) {
+			t.Fatalf("options = %#v, want the login-backed row's own levels", got)
+		}
+	})
+
+	t.Run("a catalog hit that declares no levels ignores the row's hand-ticked ones", func(t *testing.T) {
+		cfg := setupTestConfig(t, &fakeSelector{})
+		seedEffortRow(t, cfg, process.LLMModelInput{
+			Provider: "openai", Model: "quiet-model", BaseURL: "https://api.openai.com/v1",
+			APIKey: strPtrTUI("sk-old"), CapEfforts: &[]string{"low", "high"},
+		})
+		setup := apiKeyEffortSetup(cfg, "openai", "quiet-model", "https://api.openai.com/v1")
+		defer setup.closeState()
+		if setup.offersEffortPage() {
+			t.Fatal("a catalog hit with no levels must not open the level page on the row's ticks")
+		}
+		if slices.Contains(setup.flowPages(), setupPageEffort) {
+			t.Fatalf("flowPages = %v, want no effort page", setup.flowPages())
+		}
+	})
+
+	t.Run("a model the catalog does not know keeps the row's hand-ticked levels", func(t *testing.T) {
+		cfg := setupTestConfig(t, &fakeSelector{})
+		seedEffortRow(t, cfg, process.LLMModelInput{
+			Provider: "openai", Model: "never-listed-model", BaseURL: "https://api.openai.com/v1",
+			APIKey: strPtrTUI("sk-old"), CapEfforts: &[]string{"low", "high"},
+		})
+		setup := apiKeyEffortSetup(cfg, "openai", "never-listed-model", "https://api.openai.com/v1")
+		defer setup.closeState()
+		if ok, err := setup.promptDefaultEffort(); err != nil || !ok {
+			t.Fatalf("promptDefaultEffort ok=%t err=%v", ok, err)
+		}
+		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "high"}) {
+			t.Fatalf("options = %#v, want the row's hand-ticked levels", got)
 		}
 	})
 
@@ -5361,7 +5426,7 @@ func TestConnectDefaultEffortOffSplit(t *testing.T) {
 		}
 	})
 
-	t.Run("an explicit no wins over the catalog's none", func(t *testing.T) {
+	t.Run("a catalog-known model keeps the catalog's none, not the row's legacy no", func(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{})
 		seedEffortRow(t, cfg, process.LLMModelInput{
 			Provider: "openai", Model: "off-model", BaseURL: "https://api.openai.com/v1",
@@ -5372,8 +5437,25 @@ func TestConnectDefaultEffortOffSplit(t *testing.T) {
 		if ok, err := setup.promptDefaultEffort(); err != nil || !ok {
 			t.Fatalf("promptDefaultEffort ok=%t err=%v", ok, err)
 		}
+		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"none", "low", "medium"}) {
+			t.Fatalf("effort page = %#v, want the catalog's own none; the row's legacy no is not read", got)
+		}
+	})
+
+	t.Run("a login-backed row keeps its own no over the catalog's none", func(t *testing.T) {
+		registerQoderCNLoginBacked(t)
+		cfg := setupTestConfig(t, &fakeSelector{})
+		seedEffortRow(t, cfg, process.LLMModelInput{
+			Provider: "qodercn", Model: "off-model", BaseURL: "https://gateway.qoder.com.cn",
+			APIKey: strPtrTUI("sk-live"), CapReasoningOff: boolPtrTUI(false),
+		})
+		setup := apiKeyEffortSetup(cfg, "qodercn", "off-model", "https://gateway.qoder.com.cn")
+		defer setup.closeState()
+		if ok, err := setup.promptDefaultEffort(); err != nil || !ok {
+			t.Fatalf("promptDefaultEffort ok=%t err=%v", ok, err)
+		}
 		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "medium"}) {
-			t.Fatalf("effort page = %#v, want the row's explicit no to hide the off switch", got)
+			t.Fatalf("effort page = %#v, want the login-backed row's own no to hide the off switch", got)
 		}
 	})
 
