@@ -688,6 +688,59 @@ describe('ModelFormDrawer default effort', () => {
   })
 })
 
+// A catalog hit is a model the catalog knows — its answer matched an entry, or
+// the opened row carries the id it matched when saved. Its levels are the
+// catalog's business alone: a hit that names no levels offers none, whatever
+// the row stored, and nothing about levels travels with the save (plan 444
+// R2). Only a model the catalog does not know offers the ticked boxes.
+describe('ModelFormDrawer catalog hit without levels', () => {
+  it('a hit the catalog answers with no levels shows no level fields', async () => {
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+      effortsKnown: false,
+      catalogId: 'openai/gpt-4o',
+    })
+    const wrapper = mountDrawer({
+      row: row({ provider: 'custom', custom: true, model: 'gpt-4o', catalogId: 'openai/gpt-4o' }),
+    })
+    await flushPromises()
+    await settleCaps()
+
+    expect(wrapper.find('[data-effort]').exists()).toBe(false)
+    expect(wrapper.find('[data-field="defaultEffort"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('查询中')
+    wrapper.unmount()
+  })
+
+  it('a legacy row on such a hit saves neither levels nor a default', async () => {
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+      effortsKnown: false,
+      catalogId: 'openai/gpt-4o',
+    })
+    const update = vi.spyOn(forebrainApi, 'updateLlmModel').mockResolvedValue(row())
+    const wrapper = mountDrawer({
+      row: row({
+        provider: 'custom',
+        custom: true,
+        model: 'gpt-4o',
+        catalogId: 'openai/gpt-4o',
+        caps: { efforts: ['low', 'high'], defaultEffort: 'high' },
+      }),
+    })
+    await flushPromises()
+    await settleCaps()
+    await wrapper.find('[data-testid="models-save"]').trigger('click')
+    await flushPromises()
+
+    // The update replaces the stored caps whole, so leaving the stored level
+    // overrides out is what takes the row back to the catalog.
+    const caps = (update.mock.calls[0][1] as { caps: Record<string, unknown> }).caps
+    expect(caps).not.toHaveProperty('efforts')
+    expect(caps).not.toHaveProperty('reasoningOff')
+    expect(caps).not.toHaveProperty('defaultEffort')
+    wrapper.unmount()
+  })
+})
+
 // The source card names who the row's sign-in is signed in as, and its
 // sign-out is a confirmation that hands the removal to the page that owns the
 // rows — the drawer stays open on whatever the fresh row says.

@@ -728,6 +728,25 @@ describe('the model form drawn as a settings page', () => {
     expect(wrapper.find('[data-effort]').exists()).toBe(false)
   })
 
+  it('a catalog hit the catalog answers with no levels shows no level fields', async () => {
+    vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
+    // The catalog names this model but lists no levels for it: the whole level
+    // group stays hidden, like a hit that declares levels — not like a miss.
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+      effortsKnown: false,
+      catalogId: 'openai/gpt-4o',
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'deepseek')
+    await wrapper.get('[data-testid="models-model-name"]').setValue('gpt-4o')
+    await settleCatalog()
+
+    expect(wrapper.find('[data-effort]').exists()).toBe(false)
+    expect(wrapper.find('select[data-field="defaultEffort"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('查询中')
+  })
+
   it('asks for an endpoint the client can call', async () => {
     vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })

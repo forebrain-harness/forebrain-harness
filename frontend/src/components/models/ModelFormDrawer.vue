@@ -239,6 +239,7 @@
         :draft-efforts="draft.efforts"
         :source-efforts="sourceEfforts"
         :efforts-known="effortsKnown"
+        :catalog-hit="catalogHit"
         :options="effortOptions"
         :efforts-loading="effortsLoading"
         :params="draft.params"
@@ -383,6 +384,7 @@
         :draft-efforts="draft.efforts"
         :source-efforts="sourceEfforts"
         :efforts-known="effortsKnown"
+        :catalog-hit="catalogHit"
         :options="effortOptions"
         :efforts-loading="effortsLoading"
         :params="draft.params"
@@ -752,6 +754,10 @@ onUnmounted(() => {
 
 /** The catalog entry the last answer came from ('' when nothing matched). */
 const catalogId = ref('')
+/** The catalog names this model — its answer matched an entry, or the opened
+ *  row carries the id it matched when saved. Its levels are the catalog's
+ *  business alone: this form offers none of its own, whatever the row stored. */
+const catalogHit = computed(() => catalogId.value !== '')
 /** True once a lookup has answered for the current provider and model name. */
 const catalogChecked = ref(false)
 /** True once the lookup for the current identity has settled — answered, failed
@@ -785,10 +791,11 @@ const capsWrite = computed<LlmModelCaps>(() => {
   for (const key of ['images', 'pdf', 'video', 'audio', 'reasoning'] as const) {
     if (caps[key] !== undefined && caps[key] !== catalog[key]) out[key] = caps[key]
   }
-  // A model the catalog knows keeps the catalog's levels, and an update
-  // replaces the stored caps whole; the boxes answer only for one it does not
-  // know, and a ticked 「关闭」 is stored as the off switch, never as a level.
-  if (!effortsKnown.value && draft.efforts.length) {
+  // An update replaces the stored caps whole. A model the catalog knows keeps
+  // the catalog's answer, so nothing about levels travels; the boxes answer
+  // only for a model it does not know, and a ticked 「关闭」 is stored as the
+  // off switch, never as a level.
+  if (!catalogHit.value && !effortsKnown.value && draft.efforts.length) {
     out.efforts = draft.efforts.filter((level) => level !== 'none')
     if (draft.efforts.includes('none')) out.reasoningOff = true
   }
@@ -798,11 +805,13 @@ const capsWrite = computed<LlmModelCaps>(() => {
   return out
 })
 
-/** The dropdown's own options: the levels this model can be given, as the
- *  catalog lists them (「关闭」 only where it is declared), or — for a model the
- *  catalog does not know — the levels ticked by hand, 「关闭」 among them once
- *  it is ticked (owner 2026-12-05). */
+/** The dropdown's own options: the levels this model can be given. A model the
+ *  catalog knows has none of its own here — the catalog's answer rules, and a
+ *  hit that names no levels names none — while a model it does not know offers
+ *  the levels ticked by hand, 「关闭」 among them once it is ticked (owner
+ *  2026-12-05). */
 const effortOptions = computed<string[]>(() => {
+  if (catalogHit.value) return []
   const named =
     effortsKnown.value || sourceEfforts.value.length
       ? [...sourceEfforts.value]

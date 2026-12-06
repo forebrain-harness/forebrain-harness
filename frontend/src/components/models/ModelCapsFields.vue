@@ -38,7 +38,7 @@
          the dropdown's own options, so they are not offered again as boxes.
          Both hide while thinking is off: a model that does not think has no
          levels to give (owner 2026-12-05). -->
-    <div v-if="!effortsKnown && reasoningOn" class="mf-field">
+    <div v-if="!effortsKnown && !catalogHit && reasoningOn" class="mf-field">
       <span class="mf-label">{{ t('models.capsEfforts') }}</span>
       <div class="mf-caps">
         <label v-for="level in pickableLevels" :key="level" class="mf-check">
@@ -72,7 +72,7 @@
         <svg class="mf-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
       </div>
     </div>
-    <div v-else-if="effortsLoading && reasoningOn" class="mf-field">
+    <div v-else-if="effortsLoading && reasoningOn && !catalogHit" class="mf-field">
       <span class="mf-label">{{ t('models.pageDefaultEffort') }}</span>
       <span class="mf-note">{{ t('models.capsEffortLoading') }}</span>
     </div>
@@ -209,7 +209,7 @@
 
       <!-- A source that listed the levels answered the question: the levels are
            the dropdown's own options, so they are not offered again as boxes. -->
-      <div v-if="!effortsKnown && reasoningOn" class="caps__row caps__row--stack">
+      <div v-if="!effortsKnown && !catalogHit && reasoningOn" class="caps__row caps__row--stack">
         <div class="caps__label"><b>{{ t('models.capsEfforts') }}</b></div>
         <div class="caps__ctl caps__checks">
           <label v-for="level in pickableLevels" :key="level" class="caps__check">
@@ -248,7 +248,7 @@
           </Select>
         </div>
       </div>
-      <div v-else-if="effortsLoading && reasoningOn" class="caps__row">
+      <div v-else-if="effortsLoading && reasoningOn && !catalogHit" class="caps__row">
         <div class="caps__label"><b>{{ t('models.capsEffort') }}</b></div>
         <div class="caps__ctl"><span class="caps__hint">{{ t('models.capsEffortLoading') }}</span></div>
       </div>
@@ -351,6 +351,10 @@ const props = withDefaults(
     /** Levels a source listed; empty when none did. */
     sourceEfforts: string[]
     effortsKnown: boolean
+    /** The catalog names this model (a matched entry): its levels are the
+     *  catalog's business, so the level group stays hidden whatever the row
+     *  stored — a hit that names no levels offers none. */
+    catalogHit?: boolean
     /** The default-effort dropdown's levels, in picker order: the levels as the
      *  catalog lists them (「关闭」 only where the catalog declares it), or —
      *  for a model the catalog does not know — the levels ticked by hand,
@@ -368,7 +372,7 @@ const props = withDefaults(
     subagentAllowed?: boolean
     paramsError?: string
   }>(),
-  { effortsLoading: false, page: false, subagentAllowed: false, paramsError: '' },
+  { effortsLoading: false, page: false, subagentAllowed: false, paramsError: '', catalogHit: false },
 )
 
 const emit = defineEmits<{
