@@ -417,15 +417,24 @@ func (c canonicalMessageIndex) lastMatch(stored llm.Message) (int, bool) {
 	}
 	// A user row is stored as the user typed it while the run carries the
 	// pipeline-enriched copy, so the two are equivalent without being equal.
+	// Only an unambiguous candidate can anchor the tail: with several canonical
+	// messages containing the stored text, taking the last one would push the
+	// append start past rows the transcript never stored, and those rows would
+	// be dropped in silence. An ambiguous row falls back to exact identity,
+	// which the key lookup above already tried.
 	if strings.TrimSpace(stored.Role) != llm.RoleUser {
 		return 0, false
 	}
-	for i := len(c.canonical) - 1; i >= 0; i-- {
+	match, candidates := -1, 0
+	for i := range c.canonical {
 		if fuzzyUserMatch(stored, c.canonical[i]) {
-			return i, true
+			match, candidates = i, candidates+1
 		}
 	}
-	return 0, false
+	if candidates != 1 {
+		return 0, false
+	}
+	return match, true
 }
 
 // messageMatchKeys lists the identities a message can be recognised by, most

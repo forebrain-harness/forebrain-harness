@@ -946,3 +946,28 @@ func writeRepairableLegacyHistory(t *testing.T, stateRoot string) string {
 	}
 	return path
 }
+
+// A short stored user row matches every canonical message that contains it, and
+// taking the last one pushes the append start past rows the transcript never
+// stored — those rows are then dropped in silence. An ambiguous row must fall
+// back to exact identity, which leaves the whole list new.
+func TestFuzzyUserAnchorDoesNotSkipUnstoredRows(t *testing.T) {
+	stored := []storedTranscriptMessage{
+		{rowID: 1, message: llm.UserMessage(llm.Text("go"))},
+	}
+	canonical := []llm.Message{
+		llm.UserMessage(llm.Text("please go ahead")),                               // contains the stored text
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("not in the transcript")}), // X
+		llm.UserMessage(llm.Text("now go again")),                                  // also contains it
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("the new answer")}),        // the new row
+	}
+	plan := planTranscriptAppend(stored, canonical)
+	if plan.start != 0 {
+		t.Fatalf("plan.start = %d, want 0: an ambiguous user row must not anchor the tail past unstored rows", plan.start)
+	}
+	for _, i := range []int{1, 3} {
+		if i < plan.start {
+			t.Fatalf("canonical row %d is not appended (start=%d): it would be dropped in silence", i, plan.start)
+		}
+	}
+}

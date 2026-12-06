@@ -3049,3 +3049,499 @@ func TestEnsureSeedsOnePresetRowPerSession(t *testing.T) {
 		t.Fatalf("preset rows for one session = %d, want 1", rows)
 	}
 }
+
+// projectionToolCallIDs lists every tool call id a projected conversation
+// carries, from both sides of the pair: the calls an assistant row issues and
+// the call a tool row answers.
+func projectionToolCallIDs(t *testing.T, messages []llm.Message) []string {
+	t.Helper()
+	var ids []string
+	for _, msg := range messages {
+		for _, call := range msg.ToolCalls {
+			ids = append(ids, strings.TrimSpace(call.ID))
+		}
+		if id := strings.TrimSpace(msg.ToolCallID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// A compacted prefix that leaked past the boundary stored the pre-checkpoint
+// history a second time, so the projection would feed the model the same call
+// and the same result twice. The checkpoint already carries the pair, so the
+// post-boundary copy of it is dropped — while the audit transcript still shows
+// every row that was written.
+func TestProjectionDropsRowsTheCheckpointAlreadyAnswers(t *testing.T) {
+	ctx := context.Background()
+	store := NewSessionStore(openSessionDB(t), "main")
+	if err := store.Ensure(ctx, "s", "s"); err != nil {
+		t.Fatal(err)
+	}
+	history := []llm.Message{
+		llm.UserMessage(llm.Text("do it")),
+		assistantCall("working", "call-1", "shell"),
+		llm.ToolResultMessage("call-1", llm.Text("ok")),
+	}
+	if err := store.AppendNewMessages(ctx, "s", "", history, "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendCompactCheckpoint(ctx, "s", "Session compacted", CompactBoundaryPart{
+		Trigger: "auto", Strategy: "local", ReplacementHistory: history,
+		WindowNumber: 1, FirstWindowID: "w", WindowID: "w",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The leak: the same pair written again after the boundary.
+	if err := store.AppendNewMessages(ctx, "s", "", history[1:], "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	projected, err := store.ListTranscriptMessages(ctx, "s", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := projectionToolCallIDs(t, projected)
+	if len(ids) != 2 {
+		t.Fatalf("projected tool call ids = %v, want the checkpoint's pair exactly once", ids)
+	}
+	for _, id := range ids {
+		if id != "call-1" {
+			t.Fatalf("projected tool call id = %q, want call-1", id)
+		}
+	}
+	rows, err := store.ListRecentMessages(ctx, "s", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := projectionToolCallIDs(t, messagesOf(rows)); len(got) != 2 {
+		t.Fatalf("ListRecentMessages tool call ids = %v, want the checkpoint's pair exactly once", got)
+	}
+
+	// Nothing is deleted: the audit transcript still shows the leaked rows.
+	all, err := store.ListAllMessages(ctx, "s", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := projectionToolCallIDs(t, messagesOf(all)); len(got) != 4 {
+		t.Fatalf("ListAllMessages tool call ids = %v, want all four stored occurrences", got)
+	}
+}
+
+// messagesOf is the llm.Message view of stored rows, the shape the tool call id
+// assertions read.
+func messagesOf(rows []Message) []llm.Message {
+	out := make([]llm.Message, 0, len(rows))
+	for _, row := range rows {
+		msg, ok := ParseMessage(row.Role, row.Content, row.PartsJSON)
+		if !ok {
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
+// A person repeating themselves is not a leak: the rule only recognises tool
+// call ids the checkpoint holds as a complete pair, so a user row that happens
+// to repeat the checkpoint's text stays in the projection.
+func TestProjectionKeepsALegitimatelyRepeatedUserMessage(t *testing.T) {
+	ctx := context.Background()
+	store := NewSessionStore(openSessionDB(t), "main")
+	if err := store.Ensure(ctx, "s", "s"); err != nil {
+		t.Fatal(err)
+	}
+	history := []llm.Message{
+		llm.UserMessage(llm.Text("run the tests")),
+		assistantCall("working", "call-1", "shell"),
+		llm.ToolResultMessage("call-1", llm.Text("ok")),
+	}
+	if err := store.AppendNewMessages(ctx, "s", "", history, "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendCompactCheckpoint(ctx, "s", "Session compacted", CompactBoundaryPart{
+		Trigger: "auto", Strategy: "local", ReplacementHistory: history,
+		WindowNumber: 1, FirstWindowID: "w", WindowID: "w",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendNewMessages(ctx, "s", "", []llm.Message{llm.UserMessage(llm.Text("run the tests"))}, "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	projected, err := store.ListTranscriptMessages(ctx, "s", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var users int
+	for _, msg := range projected {
+		if strings.TrimSpace(msg.Role) == llm.RoleUser && strings.TrimSpace(msg.TextContent()) == "run the tests" {
+			users++
+		}
+	}
+	if users != 2 {
+		t.Fatalf("projected repeats of the user message = %d, want both copies kept", users)
+	}
+}
+
+// The checkpoint truncated a result: it carries the call but not the answer, so
+// the post-boundary answer is the only one there is and must survive.
+func TestProjectionKeepsAnAnswerTheCheckpointTruncated(t *testing.T) {
+	ctx := context.Background()
+	store := NewSessionStore(openSessionDB(t), "main")
+	if err := store.Ensure(ctx, "s", "s"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendNewMessages(ctx, "s", "", []llm.Message{
+		llm.UserMessage(llm.Text("do it")),
+		assistantCall("working", "call-1", "shell"),
+		llm.ToolResultMessage("call-1", llm.Text("ok")),
+	}, "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+	// The checkpoint keeps the call and drops its result.
+	if err := store.AppendCompactCheckpoint(ctx, "s", "Session compacted", CompactBoundaryPart{
+		Trigger: "auto", Strategy: "local",
+		ReplacementHistory: []llm.Message{
+			llm.UserMessage(llm.Text("do it")),
+			assistantCall("working", "call-1", "shell"),
+		},
+		WindowNumber: 1, FirstWindowID: "w", WindowID: "w",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendNewMessages(ctx, "s", "", []llm.Message{llm.ToolResultMessage("call-1", llm.Text("ok"))}, "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	projected, err := store.ListTranscriptMessages(ctx, "s", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answers int
+	for _, msg := range projected {
+		if strings.TrimSpace(msg.Role) == llm.RoleTool && strings.TrimSpace(msg.ToolCallID) == "call-1" {
+			answers++
+		}
+	}
+	if answers != 1 {
+		t.Fatalf("projected answers for call-1 = %d, want the post-boundary answer kept", answers)
+	}
+}
+
+// The rows a checkpoint replaces carry no model of their own, so until a new
+// assistant row lands after the boundary the projection named no model at all
+// and the "the model changed, compact" trigger was skipped for the first turn
+// after every compaction. The replacement inherits what the newest row before
+// the boundary carried.
+func TestProjectionCarriesTheModelTheCheckpointReplaced(t *testing.T) {
+	ctx := context.Background()
+	store := NewSessionStore(openSessionDB(t), "main")
+	if err := store.Ensure(ctx, "s", "s"); err != nil {
+		t.Fatal(err)
+	}
+	history := []llm.Message{
+		llm.UserMessage(llm.Text("do it")),
+		assistantCall("working", "call-1", "shell"),
+		llm.ToolResultMessage("call-1", llm.Text("ok")),
+	}
+	if err := store.AppendNewMessages(ctx, "s", "", history, "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendCompactCheckpoint(ctx, "s", "Session compacted", CompactBoundaryPart{
+		Trigger: "auto", Strategy: "local", ReplacementHistory: history,
+		WindowNumber: 1, FirstWindowID: "w", WindowID: "w",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// No assistant row after the boundary yet: the projection is the checkpoint.
+	rows, err := store.ListRecentMessages(ctx, "s", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("projection is empty after a compaction")
+	}
+	// lastAssistantModel's input: the newest assistant row that names a model.
+	got := ""
+	for i := len(rows) - 1; i >= 0; i-- {
+		if !strings.EqualFold(strings.TrimSpace(rows[i].Role), string(llm.RoleAssistant)) {
+			continue
+		}
+		if model := strings.TrimSpace(rows[i].Model); model != "" {
+			got = model
+			break
+		}
+	}
+	if got != "model-a" {
+		t.Fatalf("last assistant model after a compaction = %q, want the model the checkpoint replaced", got)
+	}
+}
+
+// orphanToolCallID returns the id of a tool result in rows that no assistant
+// row in rows issued, or "" when every result has its call.
+func orphanToolCallID(rows []Message) string {
+	issued := map[string]bool{}
+	for _, row := range rows {
+		msg, ok := ParseMessage(row.Role, row.Content, row.PartsJSON)
+		if !ok || strings.TrimSpace(msg.Role) != llm.RoleAssistant {
+			continue
+		}
+		for _, call := range msg.ToolCalls {
+			if id := strings.TrimSpace(call.ID); id != "" {
+				issued[id] = true
+			}
+		}
+	}
+	for _, row := range rows {
+		msg, ok := ParseMessage(row.Role, row.Content, row.PartsJSON)
+		if !ok || strings.TrimSpace(msg.Role) != llm.RoleTool {
+			continue
+		}
+		if id := strings.TrimSpace(msg.ToolCallID); id != "" && !issued[id] {
+			return id
+		}
+	}
+	return ""
+}
+
+// A window cut from the tail can open on a tool result whose call the cut took
+// with it, and a result that answers nothing is a request no provider accepts.
+func TestProjectionTruncationKeepsToolCallPairs(t *testing.T) {
+	ctx := context.Background()
+	store := NewSessionStore(openSessionDB(t), "main")
+	if err := store.Ensure(ctx, "s", "s"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendCompactCheckpoint(ctx, "s", "Session compacted", CompactBoundaryPart{
+		Trigger: "auto", Strategy: "local",
+		ReplacementHistory: []llm.Message{llm.UserMessage(llm.Text("do it"))},
+		WindowNumber:       1, FirstWindowID: "w", WindowID: "w",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Three complete pairs after the boundary: a window of four rows that keeps
+	// the checkpoint leaves three tail rows, which opens on the middle result.
+	if err := store.AppendNewMessages(ctx, "s", "", []llm.Message{
+		assistantCall("a", "call-a", "shell"), llm.ToolResultMessage("call-a", llm.Text("ra")),
+		assistantCall("b", "call-b", "shell"), llm.ToolResultMessage("call-b", llm.Text("rb")),
+		assistantCall("c", "call-c", "shell"), llm.ToolResultMessage("call-c", llm.Text("rc")),
+	}, "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := store.ListRecentMessages(ctx, "s", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if orphan := orphanToolCallID(rows); orphan != "" {
+		t.Fatalf("truncated projection opens on a result nothing answers: call %q, rows=%+v", orphan, rows)
+	}
+	if len(rows) == 0 {
+		t.Fatal("truncated projection is empty")
+	}
+	if strings.TrimSpace(rows[0].Content) != "do it" {
+		t.Fatalf("truncated projection lost the checkpoint row: first row = %q", rows[0].Content)
+	}
+}
+
+// The checkpoint is the floor the whole conversation rests on: a limit smaller
+// than the replacement history returns the checkpoint whole rather than a
+// window that opens in the middle of it.
+func TestProjectionTruncationKeepsTheCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	store := NewSessionStore(openSessionDB(t), "main")
+	if err := store.Ensure(ctx, "s", "s"); err != nil {
+		t.Fatal(err)
+	}
+	replacement := []llm.Message{
+		llm.UserMessage(llm.Text("summary")),
+		assistantCall("a", "call-a", "shell"), llm.ToolResultMessage("call-a", llm.Text("ra")),
+		assistantCall("b", "call-b", "shell"), llm.ToolResultMessage("call-b", llm.Text("rb")),
+	}
+	if err := store.AppendCompactCheckpoint(ctx, "s", "Session compacted", CompactBoundaryPart{
+		Trigger: "auto", Strategy: "local", ReplacementHistory: replacement,
+		WindowNumber: 1, FirstWindowID: "w", WindowID: "w",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendNewMessages(ctx, "s", "", []llm.Message{
+		llm.UserMessage(llm.Text("next")),
+		assistantCall("c", "call-c", "shell"), llm.ToolResultMessage("call-c", llm.Text("rc")),
+	}, "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := store.ListRecentMessages(ctx, "s", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != len(replacement) {
+		t.Fatalf("projection under a limit smaller than the checkpoint = %d rows, want the %d checkpoint rows", len(rows), len(replacement))
+	}
+	ids := projectionToolCallIDs(t, messagesOf(rows))
+	if len(ids) != 4 {
+		t.Fatalf("checkpoint tool call ids = %v, want both pairs", ids)
+	}
+}
+
+// The boundary row and the tail after it have to come from one snapshot: read
+// outside the caller's transaction, a checkpoint committing between the two
+// reads leaves the projection holding the old boundary and the new tail. This
+// is deterministic on purpose — the boundary the transaction sets is one only
+// that transaction can see.
+func TestBoundaryRowIsReadThroughTheCallersTx(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	store := NewSessionStore(db, "main")
+	if err := store.Ensure(ctx, "s", "s"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendNewMessages(ctx, "s", "", []llm.Message{llm.UserMessage(llm.Text("before"))}, "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := dbx.BeginTx(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	replacement := []llm.Message{llm.UserMessage(llm.Text("summary of before"))}
+	boundaryID, err := insertMessage(ctx, tx, messageRow{
+		SessionID:  "s",
+		Role:       "system",
+		Visibility: messageVisible,
+		Content:    "Session compacted",
+		PartsJSON: PartsJSONWithCompactPart("Session compacted", EncodeCompactBoundaryPart(CompactBoundaryPart{
+			Trigger: "auto", Strategy: "local", ReplacementHistory: replacement,
+			WindowNumber: 1, FirstWindowID: "w", WindowID: "w",
+		})),
+		CreatedAt: time.Now().Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, setCompactBoundarySQL.For(tx.Dialect()),
+		boundaryID, time.Now().Unix(), "s", store.AgentID()); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := store.listTranscriptStoredMessages(ctx, tx, "s", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("projection inside the transaction = %d rows, want the 1 the boundary it just set replaced", len(rows))
+	}
+	if strings.TrimSpace(rows[0].Content) != "summary of before" {
+		t.Fatalf("projection inside the transaction = %q, want the new boundary's replacement", rows[0].Content)
+	}
+}
+
+// The user-visible symptom of the leak is that the session compacts again on
+// every turn, because the projection carries a second copy of the whole
+// pre-checkpoint history. Counting tool rows is not enough to accept the fix:
+// user rows and plain assistant text stay by the owner's ruling, so the
+// acceptance is the size the projection returns to.
+func TestProjectionAfterHealingIsBackToCheckpointPlusNewRows(t *testing.T) {
+	ctx := context.Background()
+	store := NewSessionStore(openSessionDB(t), "main")
+	if err := store.Ensure(ctx, "s", "s"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The pre-checkpoint history: 12 call/result pairs with full-size results,
+	// interleaved with the user rows that asked for them.
+	const pairs = 12
+	fullResult := strings.Repeat("result line\n", 400)
+	shortResult := "truncated by the checkpoint"
+	history := make([]llm.Message, 0, pairs*3)
+	replacement := make([]llm.Message, 0, pairs*2+1)
+	replacement = append(replacement, llm.UserMessage(llm.Text("summary of the earlier work")))
+	for i := 0; i < pairs; i++ {
+		callID := fmt.Sprintf("call-%02d", i)
+		history = append(history,
+			llm.UserMessage(llm.Text(fmt.Sprintf("question %d", i))),
+			assistantCall(fmt.Sprintf("working on %d", i), callID, "shell"),
+			llm.ToolResultMessage(callID, llm.Text(fullResult)),
+		)
+		// What the checkpoint kept: the same calls, the results it truncated.
+		replacement = append(replacement,
+			assistantCall(fmt.Sprintf("working on %d", i), callID, "shell"),
+			llm.ToolResultMessage(callID, llm.Text(shortResult)),
+		)
+	}
+	if err := store.AppendNewMessages(ctx, "s", "", history, "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendCompactCheckpoint(ctx, "s", "Session compacted", CompactBoundaryPart{
+		Trigger: "auto", Strategy: "local", ReplacementHistory: replacement,
+		WindowNumber: 1, FirstWindowID: "w", WindowID: "w",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The leak: the whole pre-checkpoint history written again after the boundary.
+	if err := store.AppendNewMessages(ctx, "s", "", history, "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+	newRows := []llm.Message{
+		llm.UserMessage(llm.Text("next question")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("the new answer")}),
+	}
+	if err := store.AppendNewMessages(ctx, "s", "", newRows, "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	healed, err := store.ListRecentMessages(ctx, "s", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	healedTokens := TokenCountWithEstimation(healed)
+
+	// What the projection held while the leak was unhealed: the checkpoint plus
+	// every post-boundary row.
+	boundaryID, part, err := store.LatestCompactBoundary(ctx, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	future, err := store.listStoredMessagesAfterRowID(ctx, store.DB(), "s", boundaryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaked := make([]Message, 0, len(part.ReplacementHistory)+len(future))
+	for _, msg := range part.ReplacementHistory {
+		leaked = append(leaked, Message{Role: msg.Role, Content: msg.TextContent(), PartsJSON: MessagePartsJSON(msg, msg.TextContent())})
+	}
+	for _, row := range future {
+		leaked = append(leaked, messageFromStored(row))
+	}
+	leakedTokens := TokenCountWithEstimation(leaked)
+
+	// The size the projection is allowed to return to: the checkpoint, the
+	// residual user rows the ruling keeps, and the two new rows.
+	allowed := make([]Message, 0, len(part.ReplacementHistory)+len(future))
+	for _, msg := range part.ReplacementHistory {
+		allowed = append(allowed, Message{Role: msg.Role, Content: msg.TextContent(), PartsJSON: MessagePartsJSON(msg, msg.TextContent())})
+	}
+	for _, row := range future {
+		msg := messageFromStored(row)
+		if strings.EqualFold(strings.TrimSpace(msg.Role), string(llm.RoleUser)) {
+			allowed = append(allowed, msg)
+			continue
+		}
+		// The one new assistant row issues nothing, so the rule keeps it too.
+		if parsed, ok := ParseMessage(msg.Role, msg.Content, msg.PartsJSON); ok &&
+			strings.TrimSpace(parsed.Role) == llm.RoleAssistant && len(parsed.ToolCalls) == 0 {
+			allowed = append(allowed, msg)
+		}
+	}
+	allowedTokens := TokenCountWithEstimation(allowed)
+
+	if healedTokens > allowedTokens {
+		t.Fatalf("healed projection = %d tokens, want at most the checkpoint + residual user rows + new rows (%d)", healedTokens, allowedTokens)
+	}
+	if healedTokens*3 > leakedTokens {
+		t.Fatalf("healed projection = %d tokens, want at most a third of the leaked %d", healedTokens, leakedTokens)
+	}
+}

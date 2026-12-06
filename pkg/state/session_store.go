@@ -2618,7 +2618,7 @@ func (s trailingColumnScanner) Scan(dest ...any) error {
 }
 
 func (s *SessionStore) listProjectedMessageRows(ctx context.Context, q dbtx, sessionID string, boundaryID int64, limit int) ([]storedMessage, bool, error) {
-	boundaryRow, ok, err := s.loadStoredMessageByRowID(ctx, boundaryID)
+	boundaryRow, ok, err := s.loadStoredMessageByRowID(ctx, q, boundaryID)
 	if err != nil || !ok {
 		return nil, false, err
 	}
@@ -2629,6 +2629,10 @@ func (s *SessionStore) listProjectedMessageRows(ctx context.Context, q dbtx, ses
 
 	// A compact checkpoint is a replacement, not a synthetic summary followed
 	// by selected old rows. Rebuild exactly the persisted replacement history.
+	inheritRunID, inheritMessageID, inheritModel, err := s.preBoundaryRowIdentity(ctx, q, sessionID, boundaryID)
+	if err != nil {
+		return nil, false, err
+	}
 	out := make([]storedMessage, 0, len(meta.ReplacementHistory)+8)
 	for i, msg := range meta.ReplacementHistory {
 		role := strings.TrimSpace(msg.Role)
@@ -2637,9 +2641,12 @@ func (s *SessionStore) listProjectedMessageRows(ctx context.Context, q dbtx, ses
 		}
 		out = append(out, storedMessage{
 			ID:        -int64(len(meta.ReplacementHistory) - i),
+			RunID:     inheritRunID,
 			Role:      role,
 			Content:   msg.TextContent(),
+			MessageID: inheritMessageID,
 			PartsJSON: MessagePartsJSON(msg, msg.TextContent()),
+			Model:     inheritModel,
 			CreatedAt: boundaryRow.CreatedAt,
 		})
 	}
@@ -2648,7 +2655,7 @@ func (s *SessionStore) listProjectedMessageRows(ctx context.Context, q dbtx, ses
 	if err != nil {
 		return nil, false, err
 	}
-	for _, row := range futureRows {
+	for _, row := range dropRowsTheCheckpointAlreadyAnswers(meta.ReplacementHistory, futureRows) {
 		if _, isBoundary := ParseCompactBoundaryPart(row.PartsJSON); isBoundary {
 			continue
 		}
@@ -2664,19 +2671,206 @@ func (s *SessionStore) listProjectedMessageRows(ctx context.Context, q dbtx, ses
 	}
 
 	if limit > 0 && len(out) > limit {
-		out = out[len(out)-limit:]
+		out = truncateProjection(out, len(meta.ReplacementHistory), limit)
 	}
 	return out, true, nil
 }
 
-func (s *SessionStore) loadStoredMessageByRowID(ctx context.Context, rowID int64) (storedMessage, bool, error) {
+// truncateProjection cuts a projection to limit rows from the tail under two
+// rules the naive cut breaks.
+//
+// The checkpoint is the floor the whole conversation now rests on, so the cut
+// never reaches into it: a window that opens inside the replacement history
+// would drop the summary and hand the model a conversation that starts in the
+// middle. When the checkpoint alone is longer than limit it is returned whole
+// and the tail is dropped instead.
+//
+// The window also never opens on a tool result whose call the cut took with
+// it: a result that answers nothing is a request no provider accepts, so the
+// cut moves forward until the first kept row stands on its own.
+func truncateProjection(out []storedMessage, checkpoint int, limit int) []storedMessage {
+	if limit <= 0 || len(out) <= limit || checkpoint > len(out) {
+		return out
+	}
+	tail := limit - checkpoint
+	start := len(out)
+	if tail > 0 {
+		start = len(out) - tail
+	}
+	start = projectionWindowStart(out, checkpoint, start)
+	kept := make([]storedMessage, 0, checkpoint+len(out)-start)
+	kept = append(kept, out[:checkpoint]...)
+	kept = append(kept, out[start:]...)
+	return kept
+}
+
+// projectionWindowStart moves a cut point forward past every leading tool
+// result whose call no kept assistant row issues.
+func projectionWindowStart(out []storedMessage, checkpoint int, start int) int {
+	if start >= len(out) {
+		return start
+	}
+	issued := make(map[string]struct{}, len(out))
+	collectIssuedCalls := func(rows []storedMessage) {
+		for _, row := range rows {
+			msg, ok := ParseMessage(row.Role, row.Content, row.PartsJSON)
+			if !ok || strings.TrimSpace(msg.Role) != llm.RoleAssistant {
+				continue
+			}
+			for _, call := range msg.ToolCalls {
+				if id := strings.TrimSpace(call.ID); id != "" {
+					issued[id] = struct{}{}
+				}
+			}
+		}
+	}
+	collectIssuedCalls(out[:checkpoint])
+	collectIssuedCalls(out[start:])
+	// Advancing only ever drops tool rows, so the set of issued calls cannot
+	// change while the loop runs.
+	for start < len(out) {
+		msg, ok := ParseMessage(out[start].Role, out[start].Content, out[start].PartsJSON)
+		if !ok || strings.TrimSpace(msg.Role) != llm.RoleTool {
+			break
+		}
+		if _, answered := issued[strings.TrimSpace(msg.ToolCallID)]; answered {
+			break
+		}
+		start++
+	}
+	return start
+}
+
+// dropRowsTheCheckpointAlreadyAnswers removes post-boundary rows the checkpoint
+// already carries: a tool result whose call the checkpoint both issued and
+// answered, and the assistant row that re-issues only such calls. The pair goes
+// together — dropping the result alone leaves a call nothing answers.
+//
+// It is the read-side backstop for a compacted prefix that leaked past the
+// boundary, and it recognises only ids the checkpoint holds as a complete pair.
+// An id the checkpoint issued but never answered stays, because the checkpoint
+// truncated that result and the post-boundary row is the only answer there is;
+// user rows and plain assistant text are never touched, so a person repeating
+// themselves keeps both copies.
+func dropRowsTheCheckpointAlreadyAnswers(replacement []llm.Message, future []storedMessage) []storedMessage {
+	answered := checkpointAnsweredCallIDs(replacement)
+	if len(answered) == 0 || len(future) == 0 {
+		return future
+	}
+	out := make([]storedMessage, 0, len(future))
+	for _, row := range future {
+		msg, ok := ParseMessage(row.Role, row.Content, row.PartsJSON)
+		if !ok {
+			out = append(out, row)
+			continue
+		}
+		switch strings.TrimSpace(msg.Role) {
+		case llm.RoleTool:
+			if _, dup := answered[strings.TrimSpace(msg.ToolCallID)]; dup {
+				continue
+			}
+		case llm.RoleAssistant:
+			// A plain assistant row issues nothing and is never a duplicate.
+			if len(msg.ToolCalls) > 0 && everyToolCallIDIn(msg.ToolCalls, answered) {
+				continue
+			}
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// checkpointAnsweredCallIDs is the set the rule is written against: ids the
+// checkpoint's replacement history both issued from an assistant row and
+// answered from a tool row. An id only one side holds is not in it.
+func checkpointAnsweredCallIDs(replacement []llm.Message) map[string]struct{} {
+	issued := make(map[string]struct{}, len(replacement))
+	answered := make(map[string]struct{}, len(replacement))
+	for _, msg := range replacement {
+		switch strings.TrimSpace(msg.Role) {
+		case llm.RoleAssistant:
+			for _, call := range msg.ToolCalls {
+				if id := strings.TrimSpace(call.ID); id != "" {
+					issued[id] = struct{}{}
+				}
+			}
+		case llm.RoleTool:
+			if id := strings.TrimSpace(msg.ToolCallID); id != "" {
+				answered[id] = struct{}{}
+			}
+		}
+	}
+	for id := range answered {
+		if _, ok := issued[id]; !ok {
+			delete(answered, id)
+		}
+	}
+	return answered
+}
+
+// everyToolCallIDIn reports whether every call a row issues is one the
+// checkpoint already answered. An assistant row that also issues a call the
+// checkpoint never saw keeps its whole row: dropping only the answered calls
+// would leave the unanswered one with no row to carry it.
+func everyToolCallIDIn(calls []llm.ToolCall, answered map[string]struct{}) bool {
+	for _, call := range calls {
+		if _, ok := answered[strings.TrimSpace(call.ID)]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// preBoundaryRowIdentity reads what the newest visible row before the boundary
+// carried: the run, message id and model a replacement row inherits.
+//
+// A replacement row is rebuilt from the checkpoint alone and carries none of
+// them, so until a new assistant row lands after the boundary the projection
+// names no model at all — and the "the model changed, compact" trigger, which
+// reads the last assistant row's model, is skipped for the first turn after
+// every compaction. The row the checkpoint replaced is the one that answers.
+func (s *SessionStore) preBoundaryRowIdentity(ctx context.Context, q dbtx, sessionID string, boundaryID int64) (runID string, messageID string, model string, err error) {
+	if s == nil || s.db == nil || boundaryID <= 0 {
+		return "", "", "", nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", "", "", nil
+	}
+	d := dbx.DialectOf(q)
+	var run sql.NullString
+	err = q.QueryRowContext(ctx, `
+		SELECT run_id, message_id, model
+		FROM fb_messages
+		WHERE session_id = `+dbx.Placeholder(d, 1)+`
+		  AND visibility = 'visible'
+		  AND id < `+dbx.Placeholder(d, 2)+`
+		ORDER BY id DESC
+		LIMIT 1`,
+		sessionID,
+		boundaryID,
+	).Scan(&run, &messageID, &model)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", "", nil
+	}
+	if err != nil {
+		return "", "", "", err
+	}
+	return run.String, messageID, model, nil
+}
+
+// loadStoredMessageByRowID reads one row through q, the caller's own
+// transaction: a boundary row read outside it lets a concurrent checkpoint
+// commit between the two reads, and the projection then mixes the old boundary
+// with the new tail.
+func (s *SessionStore) loadStoredMessageByRowID(ctx context.Context, q dbtx, rowID int64) (storedMessage, bool, error) {
 	if s == nil || s.db == nil || rowID <= 0 {
 		return storedMessage{}, false, nil
 	}
-	row, err := scanMessageWithRun(s.db.QueryRowContext(ctx, `
+	row, err := scanMessageWithRun(q.QueryRowContext(ctx, `
 		SELECT `+messageColumnsJoined+`
 		FROM fb_messages m LEFT JOIN fb_runs r ON r.id = m.run_id
-		WHERE m.id = `+dbx.Placeholder(dbx.DialectOf(s.db), 1),
+		WHERE m.id = `+dbx.Placeholder(dbx.DialectOf(q), 1),
 		rowID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return storedMessage{}, false, nil
@@ -3774,7 +3968,7 @@ func (s *SessionStore) modelContextFloor(ctx context.Context, q dbtx, sessionID 
 		return 0, 0, false, err
 	}
 	if boundaryID > 0 {
-		row, ok, loadErr := s.loadStoredMessageByRowID(ctx, boundaryID)
+		row, ok, loadErr := s.loadStoredMessageByRowID(ctx, q, boundaryID)
 		if loadErr != nil {
 			return 0, 0, false, loadErr
 		}
