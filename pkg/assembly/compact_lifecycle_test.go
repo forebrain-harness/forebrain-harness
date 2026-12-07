@@ -248,6 +248,37 @@ func TestPostCompactHookCannotUndoACommittedCheckpoint(t *testing.T) {
 	}
 }
 
+// TestReactiveCompactionCarriesTheReactiveTrigger pins how a compaction the
+// provider forced is announced: the lifecycle's own trigger says "reactive"
+// instead of the scheduled compaction's "auto", and the compacted payload
+// keeps the Reactive flag every surface words from ("/context" reads it as
+// "forced by the provider rejecting a full context").
+func TestReactiveCompactionCarriesTheReactiveTrigger(t *testing.T) {
+	sink, svc := seedCompactSession(t, "s1")
+	history, err := svc.Sessions.ListTranscriptMessages(context.Background(), "s1", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := svc.TryCompactOnMessages(context.Background(), history, nil, "s1", true, nil, 0); err != nil || !ok {
+		t.Fatalf("compact: ok=%v err=%v", ok, err)
+	}
+	events := sink.all()
+	var started event.ContextCompactingPayload
+	if events[0].Type != event.RunEventContextCompacting || json.Unmarshal(events[0].Payload, &started) != nil {
+		t.Fatalf("first event = %s", events[0].Type)
+	}
+	if started.Trigger != "reactive" {
+		t.Fatalf("started trigger = %q, want reactive: a compaction the provider forced must not be announced as a scheduled one", started.Trigger)
+	}
+	var done event.ContextCompactedPayload
+	if end := events[len(events)-1]; end.Type != event.RunEventContextCompacted || json.Unmarshal(end.Payload, &done) != nil {
+		t.Fatalf("last event = %s", end.Type)
+	}
+	if !done.Reactive {
+		t.Fatalf("compacted = %+v, want the Reactive flag the surfaces read", done)
+	}
+}
+
 // TestFormatCompactBannerReadsAsOneLine pins the banner's wording: counts
 // without a unit glued to them, the saving as a percentage, and the time.
 func TestFormatCompactBannerReadsAsOneLine(t *testing.T) {

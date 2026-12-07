@@ -2641,7 +2641,11 @@ func TestChatMessagesPlacesEachCompactionAsItsOwnRow(t *testing.T) {
 		t.Helper()
 		part := state.CompactBoundaryPart{Trigger: "manual", Strategy: "local", WindowID: windowID, WindowNumber: 1,
 			ReplacementHistory: []llm.Message{llm.UserMessage(llm.Text(state.CompactSummaryPrefix + "\nsummary"))}}
-		if err := s.Sessions.AppendCompactCheckpoint(ctx, "s1", "summary", part); err != nil {
+		previous, _, err := s.Sessions.LatestCompactBoundary(ctx, "s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Sessions.AppendCompactCheckpoint(ctx, "s1", "summary", part, previous); err != nil {
 			t.Fatal(err)
 		}
 	}

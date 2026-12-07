@@ -3711,13 +3711,25 @@ func generateSessionTitle(content string) string {
 	return content
 }
 
+// ErrCompactBoundaryMoved reports that a checkpoint was refused because the
+// session's compaction boundary is no longer the one it was written against:
+// another compaction committed a boundary in between, so this one would add a
+// second checkpoint for the same window — two cards on the timeline, an orphan
+// checkpoint row, and a boundary whose ReplacementHistory no longer matches the
+// transcript. The loser writes nothing and must not retry.
+var ErrCompactBoundaryMoved = errors.New("compact boundary moved: another compaction wrote a checkpoint first")
+
 // AppendCompactCheckpoint records a compaction checkpoint: the system row that
 // carries the summary text and its compact-boundary part, and the session's
 // pointer to that row. The three facts are one state change — a row without the
 // pointer is a stray summary the next request replays as an ordinary system
 // message, and a pointer to a row without its part is a checkpoint every reader
 // rejects — so they commit in one transaction or not at all.
-func (s *SessionStore) AppendCompactCheckpoint(ctx context.Context, sessionID string, text string, part CompactBoundaryPart) error {
+//
+// expectPreviousBoundaryRowID is the boundary the caller read before it
+// summarized (0 = none), checked inside that same transaction: two compactions
+// of one session that both read the same predecessor cannot both commit.
+func (s *SessionStore) AppendCompactCheckpoint(ctx context.Context, sessionID string, text string, part CompactBoundaryPart, expectPreviousBoundaryRowID int64) error {
 	if s == nil || s.db == nil {
 		return errors.New("append compact checkpoint: session store unavailable")
 	}
@@ -3738,6 +3750,18 @@ func (s *SessionStore) AppendCompactCheckpoint(ctx context.Context, sessionID st
 	// primary agent owns before anything is written.
 	if err := s.ensureSession(ctx, tx, sessionID, sessionID, SessionBirth{}); err != nil {
 		return err
+	}
+	// The conditional write. Every dialect serializes writers on this
+	// transaction (SQLite takes the write lock at BEGIN, MySQL and PostgreSQL
+	// a global one), so reading the boundary here and comparing it with what
+	// the caller summarized against is atomic: a compaction that lost the race
+	// writes no row and no pointer.
+	current, err := s.compactBoundaryRowID(ctx, tx, sessionID)
+	if err != nil {
+		return err
+	}
+	if current != expectPreviousBoundaryRowID {
+		return ErrCompactBoundaryMoved
 	}
 	rowID, err := insertMessage(ctx, tx, messageRow{
 		SessionID:  sessionID,
@@ -3950,6 +3974,21 @@ func (s *SessionStore) sessionContextResetRowID(ctx context.Context, q dbtx, ses
 		return 0, nil
 	}
 	return rowID.Int64, nil
+}
+
+// SessionContextResetRowID returns the session's context-reset cursor (0 when
+// never cleared), as read by the model-context projection: rows with id <= the
+// cursor are outside the context. A compaction that started before a clear
+// reads it before committing its checkpoint, so a checkpoint summarizing
+// history the user has since cleared never becomes the model context.
+func (s *SessionStore) SessionContextResetRowID(ctx context.Context, sessionID string) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	if err := s.requireOwned(ctx, s.db, sessionID); err != nil {
+		return 0, err
+	}
+	return s.sessionContextResetRowID(ctx, s.db, sessionID)
 }
 
 // modelContextFloor computes the row-id floor for model-context projection. It

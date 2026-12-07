@@ -123,6 +123,27 @@ func TestContextReportReadsLikeTheConversation(t *testing.T) {
 	}
 }
 
+// A compaction the provider forced is not a scheduled one, and /context says
+// which it was: the Reactive flag on the compacted event is what the section
+// words from, never the trigger string.
+func TestContextReportSaysAReactiveCompactionWasForced(t *testing.T) {
+	at := time.Date(2026, 9, 1, 10, 30, 0, 0, time.UTC)
+	log := compactionLogStub{events: []state.SessionEvent{
+		{Type: event.RunEventContextCompacted, Payload: event.EncodePayload(event.ContextCompactedPayload{
+			Trigger: "auto", Reactive: true, Strategy: "local", CreatedAtUTC: at.Format(time.RFC3339), TokensBefore: 182_000, TokensAfter: 12_300,
+		})},
+	}}
+	reply := ContextReport(context.Background(), ContextSources{
+		Compactions: log,
+		Gauge:       StatusContext{PercentLeft: 88, UsedTokens: 24_100, WindowTokens: 200_000, AutoCompactAt: 180_000},
+	}, "s")
+	want := "Compactions\n  1 compaction in this conversation; the latest, at " + at.Local().Format("Jan 2 15:04") +
+		", was forced by the provider rejecting a full context and took it from 182k to 12k tokens."
+	if !strings.Contains(reply, want) {
+		t.Fatalf("report misses %q:\n%s", want, reply)
+	}
+}
+
 // Before any turn there is no snapshot and nothing compacted: the report says
 // so in words instead of showing empty counters.
 func TestContextReportBeforeTheFirstTurn(t *testing.T) {

@@ -77,7 +77,7 @@ func TestAppendMessageSequenceUnderstandsOpaqueCheckpoint(t *testing.T) {
 	text := "Session compacted"
 	replacement := []llm.Message{llm.UserMessage(llm.Text("summary")), {Compaction: &llm.CompactionState{ID: "cmp", EncryptedContent: "opaque"}}}
 	part := CompactBoundaryPart{Trigger: "auto", Strategy: "remote_v2", ReplacementHistory: replacement, WindowNumber: 1, FirstWindowID: "w", WindowID: "w"}
-	if err := s.AppendCompactCheckpoint(ctx, "s", text, part); err != nil {
+	if err := s.AppendCompactCheckpoint(ctx, "s", text, part, 0); err != nil {
 		t.Fatal(err)
 	}
 	run := append([]llm.Message{llm.SystemMessage("instructions")}, replacement...)
@@ -157,7 +157,7 @@ func TestCompactionRowAnchorsTheReconciler(t *testing.T) {
 		{Compaction: &llm.CompactionState{Type: "compaction", ID: "cmp_1", EncryptedContent: "opaque"}},
 	}
 	part := CompactBoundaryPart{Trigger: "auto", Strategy: "remote_v2", ReplacementHistory: replacement, WindowNumber: 1, FirstWindowID: "w", WindowID: "w"}
-	if err := s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part); err != nil {
+	if err := s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part, 0); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.listTranscriptStoredMessages(ctx, s.DB(), "s", 100)

@@ -13738,7 +13738,7 @@ func (fx checkpointLeakFixture) compact(ctx context.Context) {
 	if err := fx.store.AppendCompactCheckpoint(context.WithoutCancel(ctx), fx.sid, "Session compacted", state.CompactBoundaryPart{
 		Trigger: "auto", Strategy: "remote_v2", ReplacementHistory: fx.replacement,
 		WindowNumber: 1, FirstWindowID: "w1", PreviousWindowID: "w1", WindowID: "w2",
-	}); err != nil {
+	}, 0); err != nil {
 		fx.t.Fatalf("commit the compaction checkpoint: %v", err)
 	}
 	recordCompactionAdoption(ctx, fx.replacement)
@@ -14117,7 +14117,7 @@ func TestResumeAfterACompactionRebuildsFromTheProjection(t *testing.T) {
 	if err := fx.store.AppendCompactCheckpoint(ctx, fx.sid, "Session compacted", state.CompactBoundaryPart{
 		Trigger: "auto", Strategy: "remote_v2", ReplacementHistory: fx.replacement,
 		WindowNumber: 1, FirstWindowID: "w1", PreviousWindowID: "w1", WindowID: "w2",
-	}); err != nil {
+	}, 0); err != nil {
 		t.Fatalf("commit the compaction checkpoint: %v", err)
 	}
 	projection, err := fx.store.ListTranscriptMessages(ctx, fx.sid, 200)

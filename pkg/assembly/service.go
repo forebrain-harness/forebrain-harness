@@ -193,6 +193,13 @@ func (s Service) compactSession(ctx context.Context, sid string, messages []llm.
 	if len(messages) == 0 {
 		return Result{}, errors.New(ErrorMessageNotEnoughMessages)
 	}
+	// The newest row this compaction covers, read before the summary request:
+	// a context reset that lands while the model is summarizing is only
+	// visible against the row the compaction started from.
+	coveredRowID, err := s.Sessions.LastTranscriptRowID(ctx, sid)
+	if err != nil {
+		return Result{}, err
+	}
 	if s.PreCompact != nil {
 		if err := s.PreCompact(ctx, sid, trigger); err != nil {
 			return Result{}, err
@@ -212,16 +219,23 @@ func (s Service) compactSession(ctx context.Context, sid string, messages []llm.
 	if previousClient != nil {
 		summarizeAsConversation = nil
 	}
-	replacement, res, err := s.compactMessages(ctx, messages, nil, sid, trigger, reason, previousClient, summarizeAsConversation, local)
+	// The summary request goes to the model the history was written for when
+	// there is one, so that model's window is what sizes it — not the smaller
+	// one the conversation runs on now.
+	target := s.currentSummaryModel(ctx)
+	if previousClient != nil {
+		target = s.previousSummaryModel(previousModel)
+	}
+	replacement, res, err := s.compactMessages(ctx, messages, nil, sid, trigger, reason, previousClient, summarizeAsConversation, local, target)
 	if err != nil && previousClient != nil {
 		if _, remote := previousClient.(llm.ContextCompactor); remote && shouldRetryWithCurrentModel(err) {
-			replacement, res, err = s.compactMessages(ctx, messages, nil, sid, trigger, reason, nil, conversation, local)
+			replacement, res, err = s.compactMessages(ctx, messages, nil, sid, trigger, reason, nil, conversation, local, s.currentSummaryModel(ctx))
 		}
 	}
 	if err != nil {
 		return Result{}, err
 	}
-	if res, err = s.persistCheckpoint(ctx, sid, replacement, res); err != nil {
+	if res, err = s.persistCheckpoint(ctx, sid, replacement, res, coveredRowID); err != nil {
 		return Result{}, err
 	}
 	s.runPostCompact(ctx, sid, trigger)
@@ -367,7 +381,14 @@ func (s Service) TryCompactOnMessages(ctx context.Context, messages []llm.Messag
 	if before <= 0 {
 		before = llm.EstimateMessagesWith(s.estimator(ctx), messages)
 	}
-	ctx, run := s.beginCompaction(ctx, sessionID, "auto", before)
+	// A compaction the provider forced is announced as what it is: the
+	// lifecycle's trigger is the only place a surface learns the compaction was
+	// reactive before its payload lands.
+	trigger := "auto"
+	if reactive {
+		trigger = "reactive"
+	}
+	ctx, run := s.beginCompaction(ctx, sessionID, trigger, before)
 	replacement, result, err := s.compactLiveMessages(ctx, messages, sessionID, reactive, conversation)
 	if err != nil {
 		run.fail(err)
@@ -383,6 +404,13 @@ func (s Service) TryCompactOnMessages(ctx context.Context, messages []llm.Messag
 }
 
 func (s Service) compactLiveMessages(ctx context.Context, messages []llm.Message, sessionID string, reactive bool, conversation ConversationSummarizer) ([]llm.Message, Result, error) {
+	// The newest row this compaction covers, read before the summary request:
+	// a context reset that lands while the model is summarizing is only
+	// visible against the row the compaction started from.
+	coveredRowID, err := s.Sessions.LastTranscriptRowID(ctx, normalizedSessionID(sessionID))
+	if err != nil {
+		return nil, Result{}, err
+	}
 	if s.PreCompact != nil {
 		if err := s.PreCompact(ctx, sessionID, "auto"); err != nil {
 			return nil, Result{}, err
@@ -395,22 +423,50 @@ func (s Service) compactLiveMessages(ctx context.Context, messages []llm.Message
 		// just refused as too large; it cannot carry the summary either.
 		conversation = nil
 	}
-	replacement, result, err := s.compactMessages(ctx, messages, nil, sessionID, "auto", reason, nil, conversation, false)
+	replacement, result, err := s.compactMessages(ctx, messages, nil, sessionID, "auto", reason, nil, conversation, false, s.currentSummaryModel(ctx))
 	if err != nil {
 		return nil, Result{}, err
 	}
 	result.Reactive = reactive
-	if result, err = s.persistCheckpoint(ctx, sessionID, replacement, result); err != nil {
+	if result, err = s.persistCheckpoint(ctx, sessionID, replacement, result, coveredRowID); err != nil {
 		return nil, Result{}, err
 	}
 	s.runPostCompact(ctx, sessionID, "auto")
 	return replacement, result, nil
 }
 
+// summaryRequestModel names the provider/model/row a compaction's summary
+// request is actually sent to, which is what its input budget must be sized
+// for. The conversation's own model carries its configured row; a downshift's
+// previous model is known by its provider/model pair alone — the message row
+// records no configured-row id for it — so its row is "".
+type summaryRequestModel struct {
+	provider string
+	model    string
+	row      string
+}
+
+// currentSummaryModel names the model the conversation's own requests go to.
+func (s Service) currentSummaryModel(ctx context.Context) summaryRequestModel {
+	provider, model := s.projectionModel(ctx)
+	return summaryRequestModel{provider: provider, model: model, row: s.modelRow(ctx)}
+}
+
+// previousSummaryModel names the model a history was written for, which
+// summarizes it when the conversation has since moved to another one.
+func (s Service) previousSummaryModel(model string) summaryRequestModel {
+	provider := ""
+	if s.ModelProvider != nil {
+		provider = s.ModelProvider(model)
+	}
+	return summaryRequestModel{provider: provider, model: model}
+}
+
 // compactMessages replaces a history with one checkpoint. local forces the
 // portable path: a provider switch must not carry the previous provider's
-// opaque item into its new checkpoint.
-func (s Service) compactMessages(ctx context.Context, messages []llm.Message, tools []*llm.Tool, sessionID, trigger, reason string, client llm.LLM, conversation ConversationSummarizer, local bool) ([]llm.Message, Result, error) {
+// opaque item into its new checkpoint. target is the model the summary request
+// goes to — client itself, which is not always the conversation's own model.
+func (s Service) compactMessages(ctx context.Context, messages []llm.Message, tools []*llm.Tool, sessionID, trigger, reason string, client llm.LLM, conversation ConversationSummarizer, local bool, target summaryRequestModel) ([]llm.Message, Result, error) {
 	if client == nil && s.CompactLLM != nil {
 		client = s.CompactLLM(ctx)
 	}
@@ -450,7 +506,7 @@ func (s Service) compactMessages(ctx context.Context, messages []llm.Message, to
 			}
 		}
 		if err != nil {
-			if fallback, fallbackSummary, fallbackErr := s.localFallbackAfterRemoteFailure(ctx, client, messages, conversation, err, est); fallbackErr == nil {
+			if fallback, fallbackSummary, fallbackErr := s.localFallbackAfterRemoteFailure(ctx, client, messages, conversation, err, est, target); fallbackErr == nil {
 				replacement, summary = fallback, fallbackSummary
 				strategy, source = strategyLocal, "model_summary"
 			} else {
@@ -465,7 +521,7 @@ func (s Service) compactMessages(ctx context.Context, messages []llm.Message, to
 		}
 	} else {
 		var err error
-		replacement, summary, err = s.localCompact(ctx, client, messages, conversation, est)
+		replacement, summary, err = s.localCompact(ctx, client, messages, conversation, est, target)
 		if err != nil {
 			return nil, Result{}, err
 		}
@@ -519,7 +575,7 @@ func (w executeOnlyLLM) Execute(ctx context.Context, messages []llm.Message, too
 	return w.inner.Execute(ctx, messages, tools)
 }
 
-func (s Service) localFallbackAfterRemoteFailure(ctx context.Context, client llm.LLM, messages []llm.Message, conversation ConversationSummarizer, remoteErr error, est llm.Estimator) ([]llm.Message, string, error) {
+func (s Service) localFallbackAfterRemoteFailure(ctx context.Context, client llm.LLM, messages []llm.Message, conversation ConversationSummarizer, remoteErr error, est llm.Estimator, target summaryRequestModel) ([]llm.Message, string, error) {
 	if remoteErr == nil {
 		return nil, "", errors.New("compact: remote compaction failed")
 	}
@@ -529,7 +585,7 @@ func (s Service) localFallbackAfterRemoteFailure(ctx context.Context, client llm
 	if !shouldRetryWithCurrentModel(remoteErr) {
 		return nil, "", remoteErr
 	}
-	fallback, summary, localErr := s.localCompact(ctx, executeOnlyLLM{inner: client}, messages, conversation, est)
+	fallback, summary, localErr := s.localCompact(ctx, executeOnlyLLM{inner: client}, messages, conversation, est, target)
 	if localErr == nil {
 		return fallback, summary, nil
 	}
@@ -551,8 +607,9 @@ func (s Service) localFallbackAfterRemoteFailure(ctx context.Context, client llm
 // conversation's request with a tool call instead of the summary.
 //
 // est sizes the history against the budget — the session model's estimator,
-// so "it fits" is judged in the unit the model's own tokenizer counts.
-func (s Service) localCompact(ctx context.Context, model llm.LLM, messages []llm.Message, conversation ConversationSummarizer, est llm.Estimator) ([]llm.Message, string, error) {
+// so "it fits" is judged in the unit the model's own tokenizer counts. target
+// is the model the request goes to, which sizes that budget.
+func (s Service) localCompact(ctx context.Context, model llm.LLM, messages []llm.Message, conversation ConversationSummarizer, est llm.Estimator, target summaryRequestModel) ([]llm.Message, string, error) {
 	prompt := strings.TrimSpace(s.Prompt)
 	if prompt == "" {
 		prompt = DefaultPrompt
@@ -560,7 +617,7 @@ func (s Service) localCompact(ctx context.Context, model llm.LLM, messages []llm
 	promptMsg := llm.UserMessage(llm.Text(prompt + "\n\n" + summaryReplyInstruction))
 	// budget <= 0 means the window is unknown, in which case the full history is
 	// tried first and only shrunk in response to an actual rejection.
-	budget := s.summaryInputBudget(ctx, messages)
+	budget := s.summaryInputBudget(ctx, messages, target.provider, target.model, target.row)
 	var lastErr error
 	attempted := false
 	// One observed context for every attempt, so a retry's output continues
@@ -704,17 +761,29 @@ func (s Service) modelLimits(ctx context.Context, provider, model string) (llm.H
 	return llm.Lookup(provider, model)
 }
 
-// summaryInputBudget returns the token budget for a summarization request,
-// reserving room for the summary output. It prefers the learned window for the
-// active model over the catalog value, and falls back to a fraction of the
-// history when no model is known.
-func (s Service) summaryInputBudget(ctx context.Context, messages []llm.Message) int {
-	provider, model := "", ""
+// summaryModelLimits answers what the model a summary request goes to may do.
+// The conversation's configured row describes the conversation's own model, so
+// that model's limits come from it; a request to another model is answered by
+// its provider/model pair alone, because nothing records a configured row for
+// it.
+func (s Service) summaryModelLimits(ctx context.Context, provider, model string) (llm.Hit, bool) {
 	if s.PrimaryModel != nil {
-		provider, model = s.PrimaryModel(ctx)
+		if currentProvider, currentModel := s.PrimaryModel(ctx); !strings.EqualFold(currentProvider, provider) || !strings.EqualFold(currentModel, model) {
+			return llm.Lookup(provider, model)
+		}
 	}
-	limits, _ := s.modelLimits(ctx, provider, model)
-	window := llm.EffectiveWindowForRow(s.modelRow(ctx), provider, model, limits.Limits().EffectiveInputLimit())
+	return s.modelLimits(ctx, provider, model)
+}
+
+// summaryInputBudget returns the token budget for a summarization request,
+// reserving room for the summary output. It is sized for the provider/model/row
+// the request is actually sent to — a downshift summarizes with the previous
+// model, whose window is not the one the conversation now runs on. It prefers
+// the learned window for that model over the catalog value, and falls back to a
+// fraction of the history when no model is known.
+func (s Service) summaryInputBudget(ctx context.Context, messages []llm.Message, provider, model, row string) int {
+	limits, _ := s.summaryModelLimits(ctx, provider, model)
+	window := llm.EffectiveWindowForRow(row, provider, model, limits.Limits().EffectiveInputLimit())
 	if window <= 0 {
 		// Unknown window. Returning 0 tells the caller to send the full history
 		// first: guessing a budget here would trim a history that may well have
@@ -754,7 +823,11 @@ func isRecoverableStructuralError(err error) bool {
 	return llm.IsStructuralRequestError(err)
 }
 
-func (s Service) persistCheckpoint(ctx context.Context, sessionID string, replacement []llm.Message, result Result) (Result, error) {
+// persistCheckpoint commits one compaction's checkpoint. coveredRowID is the
+// newest transcript row the compaction read before it summarized: a context
+// reset at or after that row supersedes everything the checkpoint would
+// summarize, so it is refused rather than committed.
+func (s Service) persistCheckpoint(ctx context.Context, sessionID string, replacement []llm.Message, result Result, coveredRowID int64) (Result, error) {
 	if s.Sessions == nil {
 		return Result{}, errors.New("nil session store")
 	}
@@ -771,7 +844,24 @@ func (s Service) persistCheckpoint(ctx context.Context, sessionID string, replac
 	}
 	reportCompactProgress(ctx, savingPercent, event.CompactPhaseSaving)
 	sid := normalizedSessionID(sessionID)
-	_, previous, err := s.Sessions.LatestCompactBoundary(ctx, sid)
+	// A context reset that landed while this compaction was summarizing
+	// supersedes everything it read: the boundary would sit after the reset
+	// cursor, so the projection would hand the model a summary of the history
+	// the user just cleared. No boundary, no completion — the compaction is
+	// reported as failed.
+	resetRowID, err := s.Sessions.SessionContextResetRowID(ctx, sid)
+	if err != nil {
+		return Result{}, err
+	}
+	if resetRowID > 0 && resetRowID >= coveredRowID {
+		return Result{}, errors.New("compact: the context was cleared while summarizing; no checkpoint written")
+	}
+	// The boundary this checkpoint is written against travels with it: the
+	// store refuses the write when another compaction has moved the boundary
+	// since it was read, so two concurrent compactions of one session cannot
+	// both claim the same window. The loser's summary request is already spent
+	// and is not retried — a retry would only race the winner again.
+	previousRowID, previous, err := s.Sessions.LatestCompactBoundary(ctx, sid)
 	if err != nil {
 		return Result{}, err
 	}
@@ -802,7 +892,7 @@ func (s Service) persistCheckpoint(ctx context.Context, sessionID string, replac
 		FirstWindowID:      firstWindowID,
 		PreviousWindowID:   previousWindowID,
 		WindowID:           windowID,
-	}); err != nil {
+	}, previousRowID); err != nil {
 		return Result{}, err
 	}
 	result.BoundaryID = windowID

@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
@@ -285,7 +287,7 @@ func TestLocalCompactShrinksHistoryUntilItFits(t *testing.T) {
 	full := llm.EstimateMessages(history)
 	model := &retryingCompactTestLLM{tokenBudget: full / 4}
 	svc := Service{}
-	replacement, summary, err := svc.localCompact(context.Background(), model, history, nil, llm.DefaultEstimator())
+	replacement, summary, err := svc.localCompact(context.Background(), model, history, nil, llm.DefaultEstimator(), summaryRequestModel{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +313,7 @@ func TestRemoteFailureFallsBackToActivePrimaryLocalSummary(t *testing.T) {
 	ctx := context.Background()
 	model := &remoteFallbackTestLLM{compactErr: errors.New("context_length_exceeded during compact"), executeSummary: "active primary summary"}
 	svc := Service{CompactLLM: func(context.Context) llm.LLM { return model }}
-	replacement, res, err := svc.compactMessages(ctx, []llm.Message{llm.UserMessage(llm.Text("important user context"))}, nil, "s1", "auto", "", nil, nil, false)
+	replacement, res, err := svc.compactMessages(ctx, []llm.Message{llm.UserMessage(llm.Text("important user context"))}, nil, "s1", "auto", "", nil, nil, false, svc.currentSummaryModel(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +333,7 @@ func TestRemoteFailureFallsBackToActivePrimaryLocalSummary(t *testing.T) {
 
 func TestRemoteAndLocalFailuresReturnBothReasons(t *testing.T) {
 	model := &remoteFallbackTestLLM{compactErr: errors.New("status 500 remote compact"), executeErr: errors.New("local prompt failed")}
-	_, _, err := (Service{CompactLLM: func(context.Context) llm.LLM { return model }}).compactMessages(context.Background(), []llm.Message{llm.UserMessage(llm.Text("history"))}, nil, "s1", "auto", "", nil, nil, false)
+	_, _, err := (Service{CompactLLM: func(context.Context) llm.LLM { return model }}).compactMessages(context.Background(), []llm.Message{llm.UserMessage(llm.Text("history"))}, nil, "s1", "auto", "", nil, nil, false, summaryRequestModel{})
 	if err == nil || !strings.Contains(err.Error(), "status 500 remote compact") || !strings.Contains(err.Error(), "local summary fallback failed") || !strings.Contains(err.Error(), "local prompt failed") {
 		t.Fatalf("err=%v", err)
 	}
@@ -341,7 +343,7 @@ func TestRemoteCancellationDoesNotFallback(t *testing.T) {
 	for _, err := range []error{context.Canceled, context.DeadlineExceeded} {
 		t.Run(fmt.Sprint(err), func(t *testing.T) {
 			model := &remoteFallbackTestLLM{compactErr: err, executeSummary: "should not run"}
-			_, _, gotErr := (Service{CompactLLM: func(context.Context) llm.LLM { return model }}).compactMessages(context.Background(), []llm.Message{llm.UserMessage(llm.Text("history"))}, nil, "s1", "auto", "", nil, nil, false)
+			_, _, gotErr := (Service{CompactLLM: func(context.Context) llm.LLM { return model }}).compactMessages(context.Background(), []llm.Message{llm.UserMessage(llm.Text("history"))}, nil, "s1", "auto", "", nil, nil, false, summaryRequestModel{})
 			if !errors.Is(gotErr, err) || model.executeCalls != 0 {
 				t.Fatalf("err=%v executeCalls=%d", gotErr, model.executeCalls)
 			}
@@ -1346,7 +1348,7 @@ func TestLocalCompactOnRealisticOverflowHistory(t *testing.T) {
 	full := llm.EstimateMessages(history)
 	model := &providerLikeLLM{limitTokens: full / 8}
 	svc := Service{}
-	replacement, summary, err := svc.localCompact(context.Background(), model, history, nil, llm.DefaultEstimator())
+	replacement, summary, err := svc.localCompact(context.Background(), model, history, nil, llm.DefaultEstimator(), summaryRequestModel{})
 	t.Logf("calls=%d lastErr=%q err=%v", model.calls, model.lastErr, err)
 	if err != nil {
 		t.Fatalf("localCompact failed: %v (calls=%d, lastErr=%s)", err, model.calls, model.lastErr)
@@ -1414,7 +1416,7 @@ func TestLocalCompactBudgetsWithSessionEstimator(t *testing.T) {
 	llm.RecordSuccess(provider, model, 100_000, 0)
 	ctx := context.Background()
 	svc := Service{PrimaryModel: func(context.Context) (string, string) { return provider, model }}
-	budget := svc.summaryInputBudget(ctx, nil)
+	budget := svc.summaryInputBudget(ctx, nil, provider, model, "")
 	if budget <= 0 {
 		t.Fatalf("fixture: %s/%s has no summary budget", provider, model)
 	}
@@ -1448,7 +1450,7 @@ func TestLocalCompactBudgetsWithSessionEstimator(t *testing.T) {
 		return &llm.Result{Message: &msg}, nil
 	}
 	client := &recordingSummaryLLM{}
-	replacement, result, err := svc.compactMessages(ctx, history, nil, "s1", "auto", "", client, conversation, false)
+	replacement, result, err := svc.compactMessages(ctx, history, nil, "s1", "auto", "", client, conversation, false, svc.currentSummaryModel(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1486,6 +1488,217 @@ func TestTrimHistoryToFitUsesGivenEstimator(t *testing.T) {
 	}
 }
 
+// resetDuringSummaryLLM clears the context while the summary request is in
+// flight, the way /clear lands on a compaction that is already summarizing.
+type resetDuringSummaryLLM struct {
+	store   *state.SessionStore
+	summary string
+}
+
+func (f resetDuringSummaryLLM) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	if _, err := f.store.SetSessionContextResetToLatest(ctx, "s1"); err != nil {
+		return nil, err
+	}
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text(f.summary)})
+	return &llm.Result{Message: &msg}, nil
+}
+
+// TestCompactionDoesNotResurrectAClearedContext pins the boundary a /clear
+// wins: a compaction that was already summarizing when the context was cleared
+// commits no checkpoint, so the projection stays at the reset cursor instead of
+// handing the model a summary of the history the user just cleared.
+func TestCompactionDoesNotResurrectAClearedContext(t *testing.T) {
+	ctx := context.Background()
+	sess := newCompactTestStore(t)
+	for i := 0; i < 3; i++ {
+		if _, err := sess.Append(ctx, "s1", "user", "old question"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sess.Append(ctx, "s1", "assistant", "old answer"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sink := &recordingSink{}
+	svc := Service{Sessions: sess, Events: sink, CompactLLM: func(context.Context) llm.LLM {
+		return resetDuringSummaryLLM{store: sess, summary: "summary of the cleared history"}
+	}}
+	if _, err := svc.ManualCompactSession(ctx, "s1", "manual"); err == nil {
+		t.Fatal("a compaction whose history was cleared must not report success")
+	}
+	if boundary, _, err := sess.LatestCompactBoundary(ctx, "s1"); err != nil || boundary != 0 {
+		t.Fatalf("boundary = %d err=%v, want none: the cleared history must not come back as a checkpoint", boundary, err)
+	}
+	msgs, err := sess.ListTranscriptMessages(ctx, "s1", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 0 {
+		texts := make([]string, 0, len(msgs))
+		for _, m := range msgs {
+			texts = append(texts, m.Role+":"+m.TextContent())
+		}
+		t.Fatalf("model context after the clear = %d messages, want none: %v", len(msgs), texts)
+	}
+	for _, evt := range sink.all() {
+		if evt.Type == event.RunEventContextCompacted {
+			t.Fatal("a refused checkpoint must not publish a completed compaction")
+		}
+	}
+	if events := sink.all(); events[len(events)-1].Type != event.RunEventContextCompactError {
+		t.Fatalf("last event = %s, want the compaction reported as failed", events[len(events)-1].Type)
+	}
+}
+
+// TestDownshiftSummaryIsSizedForTheModelItIsSentTo pins the downshift: the
+// history was written for the previous, larger model, which summarizes it — so
+// the summary request must be sized for that model's window, not trimmed to the
+// smaller one the conversation runs on now. A request trimmed to the new
+// model's budget drops history the old model could have read; one sized by the
+// old window and sent to the new model is refused.
+func TestDownshiftSummaryIsSizedForTheModelItIsSentTo(t *testing.T) {
+	llm.ResetObservedForTest()
+	t.Cleanup(llm.ResetObservedForTest)
+	const oldProvider, oldModel = "oldprov", "old-model"
+	const newProvider, newModel = "newprov", "new-model"
+	// Neither model is in the catalog: an accepted prompt is what gives each
+	// its window — 1M for the model that wrote the history, 200k for the one
+	// the conversation switched to.
+	llm.RecordSuccess(oldProvider, oldModel, 1_000_000, 0)
+	llm.RecordSuccess(newProvider, newModel, 200_000, 0)
+	ctx := context.Background()
+	sess := newCompactTestStore(t)
+	if _, err := sess.Append(ctx, "s1", "user", "history"); err != nil {
+		t.Fatal(err)
+	}
+	// A history that fits the previous model's summary budget and not the new
+	// model's: about 300k tokens, between (200k-50k)*0.85 and (1M-250k)*0.85.
+	history := []llm.Message{llm.SystemMessage("system prompt"), llm.UserMessage(llm.Text("user request"))}
+	for i := 0; i < 30; i++ {
+		text := strings.Repeat("x", 40_000)
+		if i%2 == 0 {
+			history = append(history, llm.AssistantMessage([]llm.ContentPart{llm.Text(text)}))
+		} else {
+			history = append(history, llm.UserMessage(llm.Text(text)))
+		}
+	}
+	full := llm.EstimateMessages(history)
+	newBudget := (200_000 - 200_000/4) * 85 / 100
+	oldBudget := (1_000_000 - 1_000_000/4) * 85 / 100
+	if full <= newBudget || full > oldBudget {
+		t.Fatalf("fixture: history = %d tokens, want it between the new budget %d and the old one %d", full, newBudget, oldBudget)
+	}
+	previous := &retryingCompactTestLLM{tokenBudget: 1 << 30}
+	current := &retryingCompactTestLLM{tokenBudget: 1 << 30}
+	svc := Service{
+		Sessions:           sess,
+		PrimaryModel:       func(context.Context) (string, string) { return newProvider, newModel },
+		CompactLLM:         func(context.Context) llm.LLM { return current },
+		CompactLLMForModel: func(string) llm.LLM { return previous },
+		ModelProvider:      func(string) string { return oldProvider },
+	}
+	if _, err := svc.compactSession(ctx, "s1", history, "auto", "model_downshift", oldModel, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(current.sawTokens) != 0 {
+		t.Fatalf("the current model was asked to summarize: %v", current.sawTokens)
+	}
+	if len(previous.sawTokens) != 1 {
+		t.Fatalf("the previous model saw %d requests (%v), want the one summary request", len(previous.sawTokens), previous.sawTokens)
+	}
+	if sent := previous.sawTokens[0]; sent < full {
+		t.Fatalf("the summary request carried %d tokens of a %d-token history: it was trimmed to the new model's budget %d, not the %d the model it was sent to can read", sent, full, newBudget, oldBudget)
+	}
+}
+
+// TestConcurrentCompactionsPersistOneBoundary pins the race one layer up: two
+// persistCheckpoint calls that both read "no boundary yet" each compute window
+// 1, and only one may write it. The other returns the conflict, and the
+// session keeps the winner's single boundary — one card on the timeline, and a
+// boundary whose replacement history matches the transcript.
+//
+// The interleaving is forced rather than hoped for: the test holds SQLite's
+// write lock while both compactions start, so each one reads the boundary (a
+// read never waits for a writer in WAL) and then queues on the lock for its
+// own write. Without that, two compactions that happen to run one after the
+// other both commit legitimately — window 1 and then window 2.
+func TestConcurrentCompactionsPersistOneBoundary(t *testing.T) {
+	ctx := context.Background()
+	sess, db := newCompactTestStoreWithDB(t)
+	if _, err := sess.Append(ctx, "s1", "user", "history"); err != nil {
+		t.Fatal(err)
+	}
+	svc := Service{Sessions: sess}
+	replacement := []llm.Message{llm.UserMessage(llm.Text("retained user turn"))}
+	result := Result{Trigger: "auto", Strategy: "local", Summary: "handoff"}
+
+	coveredRowID, err := sess.LastTranscriptRowID(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 2)
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	results := make([]Result, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			started <- struct{}{}
+			results[i], errs[i] = svc.persistCheckpoint(ctx, "s1", replacement, result, coveredRowID)
+		}(i)
+	}
+	<-started
+	<-started
+	// Both have read the boundary and are queued on the write lock by now; the
+	// wait is the margin for a goroutine that has only just been scheduled.
+	time.Sleep(300 * time.Millisecond)
+	if err := held.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	won, moved := -1, 0
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			if won >= 0 {
+				t.Fatalf("both compactions committed a boundary: %v", errs)
+			}
+			won = i
+		case errors.Is(err, state.ErrCompactBoundaryMoved):
+			moved++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if won < 0 || moved != 1 {
+		t.Fatalf("errs = %v, want one checkpoint and one ErrCompactBoundaryMoved", errs)
+	}
+	if results[won].WindowNumber != 1 || results[won].BoundaryID == "" {
+		t.Fatalf("winner = %+v, want window 1 with its boundary id", results[won])
+	}
+	boundary, latest, err := sess.LatestCompactBoundary(ctx, "s1")
+	if err != nil || boundary == 0 || latest.WindowNumber != 1 {
+		t.Fatalf("boundary = %d %+v err=%v", boundary, latest, err)
+	}
+	all, err := sess.ListAllMessages(ctx, "s1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoints := 0
+	for _, row := range all {
+		if _, ok := state.ParseCompactBoundaryPart(row.PartsJSON); ok {
+			checkpoints++
+		}
+	}
+	if checkpoints != 1 {
+		t.Fatalf("checkpoint rows = %d, want the single boundary that won", checkpoints)
+	}
+}
+
 // The summary budget reads the row the conversation runs on when the caller
 // supplies one: the pair alone knows no window here (no catalog entry), so the
 // only answer comes from ModelHit (owner 2026-11-10, plan 283 Part E).
@@ -1493,13 +1706,13 @@ func TestSummaryBudgetReadsTheSessionsRow(t *testing.T) {
 	svc := Service{PrimaryModel: func(context.Context) (string, string) {
 		return "deepseek", "deepseek-not-in-any-catalog"
 	}}
-	if got := svc.summaryInputBudget(context.Background(), nil); got != 0 {
+	if got := svc.summaryInputBudget(context.Background(), nil, "deepseek", "deepseek-not-in-any-catalog", ""); got != 0 {
 		t.Fatalf("budget without a row = %d, want 0 for an unknown window", got)
 	}
 	svc.ModelHit = func(context.Context) (llm.Hit, bool) {
 		return llm.Hit{ContextWindow: 64000}, true
 	}
-	if got := svc.summaryInputBudget(context.Background(), nil); got <= 0 {
+	if got := svc.summaryInputBudget(context.Background(), nil, "deepseek", "deepseek-not-in-any-catalog", ""); got <= 0 {
 		t.Fatalf("budget with the row = %d, want a positive budget", got)
 	}
 }

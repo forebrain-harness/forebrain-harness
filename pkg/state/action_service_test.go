@@ -953,7 +953,7 @@ func TestReplacementCheckpointProjectsExactHistoryAndSuffix(t *testing.T) {
 	}
 	text := "Session compacted"
 	part := CompactBoundaryPart{Trigger: "manual", Strategy: "remote_v2", ReplacementHistory: replacement, WindowNumber: 1, FirstWindowID: "w1", WindowID: "w1"}
-	if err := s.AppendCompactCheckpoint(ctx, "checkpoint", text, part); err != nil {
+	if err := s.AppendCompactCheckpoint(ctx, "checkpoint", text, part, 0); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = s.Append(ctx, "checkpoint", "assistant", "future answer")
@@ -979,7 +979,7 @@ func TestMemoryTranscriptIgnoresCompactionProjection(t *testing.T) {
 	_, _ = s.Append(ctx, "memory-history", "user", "old transcript evidence")
 	text := "Session compacted"
 	part := CompactBoundaryPart{Trigger: "manual", Strategy: "local", ReplacementHistory: []llm.Message{llm.UserMessage(llm.Text("compressed summary"))}, WindowNumber: 1, FirstWindowID: "w1", WindowID: "w1"}
-	if err := s.AppendCompactCheckpoint(ctx, "memory-history", text, part); err != nil {
+	if err := s.AppendCompactCheckpoint(ctx, "memory-history", text, part, 0); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = s.Append(ctx, "memory-history", "assistant", "new answer")
@@ -1002,7 +1002,7 @@ func TestContextResetSupersedesCheckpoint(t *testing.T) {
 	_, _ = s.Append(ctx, "s", "user", "old")
 	text := "Session compacted"
 	part := CompactBoundaryPart{Trigger: "manual", Strategy: "local", ReplacementHistory: []llm.Message{llm.UserMessage(llm.Text("summary"))}, WindowNumber: 1, FirstWindowID: "w", WindowID: "w"}
-	if err := s.AppendCompactCheckpoint(ctx, "s", text, part); err != nil {
+	if err := s.AppendCompactCheckpoint(ctx, "s", text, part, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SetSessionContextResetToLatest(ctx, "s"); err != nil {

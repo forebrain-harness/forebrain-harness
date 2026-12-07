@@ -2,7 +2,10 @@ package state
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
@@ -59,7 +62,7 @@ func TestProjectionSkipsStrayPostBoundarySummary(t *testing.T) {
 		summaryMessage("authoritative"),
 	}
 	part := CompactBoundaryPart{Trigger: "auto", Strategy: "local", ReplacementHistory: replacement, WindowNumber: 1, FirstWindowID: "w", WindowID: "w"}
-	if err := s.AppendCompactCheckpoint(ctx, "s", text, part); err != nil {
+	if err := s.AppendCompactCheckpoint(ctx, "s", text, part, 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -114,6 +117,90 @@ func previewRoles(msgs []llm.Message) []string {
 	return out
 }
 
+// checkpointRows counts the checkpoint rows a session holds, which is what a
+// second boundary for one window would double.
+func checkpointRows(t *testing.T, s *SessionStore, sessionID string) int {
+	t.Helper()
+	all, err := s.ListAllMessages(context.Background(), sessionID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, row := range all {
+		if _, ok := ParseCompactBoundaryPart(row.PartsJSON); ok {
+			n++
+		}
+	}
+	return n
+}
+
+// TestConcurrentCompactionsWriteOneCheckpoint pins the conditional write: two
+// compactions of one session that both read "no boundary yet" cannot both
+// commit. The loser is refused with ErrCompactBoundaryMoved and writes
+// nothing — one checkpoint for the window, no orphan row, and a boundary whose
+// replacement history still matches the transcript.
+func TestConcurrentCompactionsWriteOneCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	s := NewSessionStore(openSessionDB(t), "main")
+	if _, err := s.Append(ctx, "s", "user", "history"); err != nil {
+		t.Fatal(err)
+	}
+	part := func(windowID string, windowNumber uint64) CompactBoundaryPart {
+		return CompactBoundaryPart{
+			Trigger: "auto", Strategy: "local", ReplacementHistory: []llm.Message{summaryMessage("handoff")},
+			WindowNumber: windowNumber, FirstWindowID: "w0", PreviousWindowID: "w0", WindowID: windowID,
+		}
+	}
+	// Both compactions read the boundary before either wrote one.
+	const expectNoBoundary = 0
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errs[i] = s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part(fmt.Sprintf("w%d", i), 1), expectNoBoundary)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	committed, refused := 0, 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			committed++
+		case errors.Is(err, ErrCompactBoundaryMoved):
+			refused++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if committed != 1 || refused != 1 {
+		t.Fatalf("committed = %d, refused = %d (errs = %v), want one checkpoint and one ErrCompactBoundaryMoved", committed, refused, errs)
+	}
+	if got := checkpointRows(t, s, "s"); got != 1 {
+		t.Fatalf("checkpoint rows = %d, want the single one that won", got)
+	}
+	boundary, latest, err := s.LatestCompactBoundary(ctx, "s")
+	if err != nil || boundary == 0 || latest.WindowNumber != 1 {
+		t.Fatalf("boundary = %d %+v err=%v", boundary, latest, err)
+	}
+
+	// A later compaction writes against the boundary it read: passing that one
+	// commits, passing a stale one is refused and leaves nothing behind.
+	if err := s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part("w2", 2), boundary); err != nil {
+		t.Fatalf("the next checkpoint, written against the boundary it read: %v", err)
+	}
+	if err := s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part("w3", 3), expectNoBoundary); !errors.Is(err, ErrCompactBoundaryMoved) {
+		t.Fatalf("a stale expectation = %v, want ErrCompactBoundaryMoved", err)
+	}
+	if got := checkpointRows(t, s, "s"); got != 2 {
+		t.Fatalf("checkpoint rows = %d, want two — the refused write must leave nothing behind", got)
+	}
+}
+
 // TestAppendCompactCheckpointIsOneStateChange pins that a checkpoint row, its
 // boundary part and the session's pointer to it land together: the projection
 // reads the replacement at once, and a session another primary agent owns is
@@ -124,7 +211,7 @@ func TestAppendCompactCheckpointIsOneStateChange(t *testing.T) {
 	s := NewSessionStore(db, "main")
 	_, _ = s.Append(ctx, "s", "user", "old history")
 	part := CompactBoundaryPart{Trigger: "manual", Strategy: "local", ReplacementHistory: []llm.Message{summaryMessage("handoff")}, WindowNumber: 1, FirstWindowID: "w", WindowID: "w"}
-	if err := s.AppendCompactCheckpoint(ctx, "s", "handoff", part); err != nil {
+	if err := s.AppendCompactCheckpoint(ctx, "s", "handoff", part, 0); err != nil {
 		t.Fatal(err)
 	}
 	boundary, latest, err := s.LatestCompactBoundary(ctx, "s")
@@ -137,7 +224,7 @@ func TestAppendCompactCheckpointIsOneStateChange(t *testing.T) {
 	}
 
 	other := NewSessionStore(db, "someone-else")
-	if err := other.AppendCompactCheckpoint(ctx, "s", "stolen", part); err == nil {
+	if err := other.AppendCompactCheckpoint(ctx, "s", "stolen", part, boundary); err == nil {
 		t.Fatal("another primary agent's session must be refused")
 	}
 	all, err := s.ListAllMessages(ctx, "s", 0)
