@@ -480,6 +480,17 @@ type llmSetup struct {
 	// account page. A vendor call, unlike the account read, so it is cached.
 	usage      map[string]string
 	usageAsked map[string]bool
+	// usageMu guards usage and usageAsked: the meter is read off the UI
+	// goroutine (startUsagePrefetch) and painted on it (usageLine).
+	usageMu sync.Mutex
+	// usageWG counts the meter reads still running, so the page they decorate
+	// can leave without leaving them behind.
+	usageWG sync.WaitGroup
+	// usageCtx is the parent every meter read is bounded by, created by the
+	// first askUsage and cancelled by stopUsagePrefetch, and usageCancel ends
+	// it: cancellation is what makes a vendor call in flight return at once.
+	usageCtx    context.Context
+	usageCancel context.CancelFunc
 	// subagentAllowed is the authorization page's answer: may the agent pick
 	// this model for a subagent on its own? (owner 2026-11-10)
 	subagentAllowed bool
@@ -519,7 +530,11 @@ func newLLMSetup(cfg PromptConfig) *llmSetup {
 func (s *llmSetup) run() (process.Options, bool, error) {
 	defer setSetupPage(s.cfg.Selector, 0, 0)
 	defer s.closeState()
+	// Registered after closeState, so it runs before it: the meter reads are
+	// stopped and joined before the state database they read through closes.
+	defer s.stopUsagePrefetch()
 	logPromptEvent(s.cfg, "llmsetup.prompt.start", nil)
+	s.startUsagePrefetch(s.ctx())
 	for {
 		pages := s.flowPages()
 		setSetupPage(s.cfg.Selector, s.pageIndex(pages)+1, len(pages))
@@ -1079,32 +1094,11 @@ func (s *llmSetup) accountFor(sub subscription.Subscription) (subscription.Accou
 // person is waiting on, so it gets a short budget and a failure prints nothing.
 const usageReadTimeout = 5 * time.Second
 
-// usageLine is the plan's remaining allowance as one line of figures — "5h 58% ·
-// wk 12%", "5h ∞" where the plan says unlimited — and no words besides the two
-// window labels: it sits under the account line as data, not as a sentence. A
-// subscription without the capability, a machine with no login, an unreadable
-// answer and a vendor that refuses all print nothing.
-func (s *llmSetup) usageLine(sub subscription.Subscription) string {
-	reader, ok := sub.(subscription.UsageReader)
-	if !ok {
-		return ""
-	}
-	if s.usageAsked[sub.ID()] {
-		return s.usage[sub.ID()]
-	}
-	if s.usage == nil {
-		s.usage = make(map[string]string, len(subscriptions()))
-	}
-	if s.usageAsked == nil {
-		s.usageAsked = make(map[string]bool, len(subscriptions()))
-	}
-	s.usageAsked[sub.ID()] = true
-	usageCtx, cancel := context.WithTimeout(context.Background(), usageReadTimeout)
-	defer cancel()
-	usage, found, err := reader.Usage(usageCtx, s.signInEnv())
-	if err != nil || !found {
-		return ""
-	}
+// usageMeterLine is the plan's remaining allowance as one line of figures —
+// "5h 58% · wk 12%", "5h ∞" where the plan says unlimited — and no words
+// besides the two window labels: it sits under the account line as data, not as
+// a sentence. A plan that meters nothing prints nothing.
+func usageMeterLine(usage subscription.Usage) string {
 	parts := make([]string, 0, len(usage.Windows))
 	for _, window := range usage.Windows {
 		// Two meters, a figure each and nothing else: the account line above
@@ -1120,11 +1114,112 @@ func (s *llmSetup) usageLine(sub subscription.Subscription) string {
 			parts = append(parts, fmt.Sprintf("%s %d%%", label, *window.RemainingPercent))
 		}
 	}
-	line := strings.Join(parts, " · ")
-	if line != "" {
-		s.usage[sub.ID()] = line
+	return strings.Join(parts, " · ")
+}
+
+// usageLine is the plan meter this setup already read, "" until it lands. A
+// subscription without the capability, a machine with no login, an unreadable
+// answer and a vendor that refuses all print nothing. The read itself runs
+// beside the page (askUsage), never in front of it: a decoration may not hold
+// the page a person is waiting on, and the first frame after a sign-in may well
+// show no meter yet.
+func (s *llmSetup) usageLine(sub subscription.Subscription) string {
+	if _, ok := sub.(subscription.UsageReader); !ok {
+		return ""
 	}
-	return line
+	s.askUsage(s.ctx(), sub)
+	s.usageMu.Lock()
+	defer s.usageMu.Unlock()
+	return s.usage[sub.ID()]
+}
+
+// usageReads is the parent every meter read runs under: one cancellable context
+// per setup, made by the first read and ended by stopUsagePrefetch, so a vendor
+// call still thinking when the page leaves is cancelled rather than waited on.
+func (s *llmSetup) usageReads(ctx context.Context) context.Context {
+	s.usageMu.Lock()
+	defer s.usageMu.Unlock()
+	if s.usageCtx == nil {
+		s.usageCtx, s.usageCancel = context.WithCancel(ctx)
+	}
+	return s.usageCtx
+}
+
+// askUsage starts the meter read for sub once per setup run and returns at
+// once: the vendor call runs beside the page, and the line is painted from
+// s.usage whenever a repaint finds it. env is resolved here, on the UI
+// goroutine, because the state database is opened lazily and is not safe to
+// touch from the reader.
+func (s *llmSetup) askUsage(ctx context.Context, sub subscription.Subscription) {
+	reader, ok := sub.(subscription.UsageReader)
+	if !ok {
+		return
+	}
+	s.usageMu.Lock()
+	if s.usageAsked == nil {
+		s.usageAsked = make(map[string]bool, len(subscriptions()))
+		s.usage = make(map[string]string, len(subscriptions()))
+	}
+	if s.usageAsked[sub.ID()] {
+		s.usageMu.Unlock()
+		return
+	}
+	s.usageAsked[sub.ID()] = true
+	s.usageMu.Unlock()
+	env := s.signInEnv()
+	reads := s.usageReads(ctx)
+	s.usageWG.Add(1)
+	go func() {
+		defer s.usageWG.Done()
+		readCtx, cancel := context.WithTimeout(reads, usageReadTimeout)
+		defer cancel()
+		usage, found, err := reader.Usage(readCtx, env)
+		if err != nil {
+			return
+		}
+		s.usageMu.Lock()
+		defer s.usageMu.Unlock()
+		// A sign-out while the read was in flight forgets the id; its late
+		// answer must not bring the meter back.
+		if !s.usageAsked[sub.ID()] {
+			return
+		}
+		if found {
+			s.usage[sub.ID()] = usageMeterLine(usage)
+		}
+	}()
+}
+
+// startUsagePrefetch asks the meter of every sign-in this machine already
+// holds, so the account page usually finds it read by the time the person
+// reaches it.
+func (s *llmSetup) startUsagePrefetch(ctx context.Context) {
+	for _, sub := range subscriptions() {
+		if _, ok := sub.(subscription.UsageReader); !ok {
+			continue
+		}
+		if s.probeSubscription(sub).State != turn.SignInUsable {
+			continue
+		}
+		s.askUsage(ctx, sub)
+	}
+}
+
+// waitUsagePrefetch returns when every meter read started so far has ended.
+func (s *llmSetup) waitUsagePrefetch() { s.usageWG.Wait() }
+
+// stopUsagePrefetch cancels the meter reads still in flight and joins them:
+// cancellation is what makes a vendor call return at once, so the wait after it
+// is short by construction.
+func (s *llmSetup) stopUsagePrefetch() {
+	s.usageMu.Lock()
+	cancel := s.usageCancel
+	s.usageCtx, s.usageCancel = nil, nil
+	s.usageMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.usageWG.Wait()
 }
 
 // forgetSubscription drops everything this setup cached about one sign-in: its
@@ -1135,8 +1230,12 @@ func (s *llmSetup) forgetSubscription(id string) {
 	delete(s.probes, id)
 	delete(s.accounts, id)
 	delete(s.accountsAsked, id)
+	// The meter may be written by a read still in flight, so it goes under the
+	// same lock the reader takes; the reader drops its own late answer.
+	s.usageMu.Lock()
 	delete(s.usage, id)
 	delete(s.usageAsked, id)
+	s.usageMu.Unlock()
 	s.offers = nil
 	s.selectedOfferIdx = -1
 }
