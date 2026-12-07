@@ -136,3 +136,11 @@ git mv plans/449-minimax-m-plan-login.md plans/457-minimax-m-plan-login.md
 
 - 评审重点：没有误改 sendable-levels 的任何引用；`git mv` 保留了历史（`git log --follow`）。
 - 以后立计划前先 `ls plans/ | tail -3` 取下一个空号——撞号的根因是同日两个会话各自取号。
+
+## Implementation Status
+
+- **Verdict**: APPROVE（2026-12-07 `execute`，advisor 复核执行器 `general-purpose`）。
+- **Worktree**: `.worktrees/461-rename-plan-449`／分支同名，起点 dev `f5ef76f4`；提交 `b2c4a3f9`（`docs(plans): renumber the MiniMax plan to 457`）。4 个路径：`plans/449-minimax-m-plan-login.md` → `plans/457-minimax-m-plan-login.md`（`git mv`＋标题行）、`plans/README.md`（implement 条目链接与编号、1 行 457 表格行）、`pkg/config/llm_models.go:41`、`pkg/process/llm_models.go:543`。已 `--ff-only` 落 dev `f5ef76f4..b2c4a3f9`，未 push。
+- **advisor 亲跑**: `ls plans/ | grep -c '^449-'` → 1；`head -1 plans/457-minimax-m-plan-login.md` → `# 457 — …`；`grep -c "457-minimax-m-plan-login" plans/README.md` → 2；`grep -n "449-minimax" plans/README.md` 无输出；`grep -rn "plan 449" pkg` 只剩 `pkg/gateway/models_api.go:378`；`gofmt -l pkg/config pkg/process` 无输出；`go build -tags fts5 ./pkg/config/ ./pkg/process/` exit 0；`git diff --stat` 恰 4 个路径。
+- **偏差（已接受）**: Done criteria 的 `grep -rn "449-minimax" . --include=*.md` 无输出与「改号后无残留」无法同时满足——458/459/460 计划正文、本计划自身与 README 458–461 表格行仍写「plan 449」，而 Scope 把这些提法列为 out of scope。执行器未扩大 diff，评审方据此判为计划自身措辞过严，不是实现缺陷。（README 里指本计划的「plan 449」已由评审方在这次 `execute` 的索引更新中改为「plan 457」。）
+- **未做（Scope 明确排除）**: 457 计划正文的「状态：DONE（dev 工作区未提交）」仍是旧说法；现真值为源码已提交 `f5ef76f4`。

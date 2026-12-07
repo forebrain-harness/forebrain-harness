@@ -178,4 +178,19 @@ GitHub 默认分支切换由 owner 在网页上做（脚本不动）。**Verify*
 
 ## Decision
 
-（Step 2 后由执行者填写：日期、owner 原话、所选方案。）
+- **日期**: 2026-12-07（`execute` 派发前的 Step 2 提问，由 advisor 代为记录）。
+- **owner 原话**:
+  - 方案选择: `B：squash 晋升（推荐）`
+  - `pkg/gateway/dist` STOP 项（本计划 Step 3 的 B 与 STOP 条件最后一条）: `A：按 dev 的树（删掉 main 上的 dist）`
+- **所选方案**: B —— squash 晋升。脚本从 `origin/main` 开 `release/promote-<sha>`，把 dev 的树整体搬上一个 `-s` 提交，不自动 push、不自动开 PR；`RELEASING.md` §1 与 `CONTRIBUTING.md` DCO 一节随改；三案共同项（`ci.yml` 的 push 触发加 `dev`）一并落地。
+- **dist 裁决的证据**: `git ls-files pkg/gateway/dist | wc -l` → 1（只 `.gitkeep`，`//go:embed all:dist` 仍匹配）；`git ls-tree -r --name-only origin/main pkg/gateway/dist | wc -l` → 690；`.github/workflows/release.yml:82` 在打包前把 `pkg/gateway/dist` 清到只剩 `.gitkeep` 再重建 UI，所以晋升提交删掉 main 上 v0.1.1 的旧产物是有意为之。
+- **未选**: A（main 重新扎根，需远端强推）、C（dev 作发布分支，改 `release-please` 与默认分支）。
+
+## Implementation Status
+
+- **Verdict**: APPROVE（2026-12-07 `execute`，advisor 复核执行器 `general-purpose`）。
+- **Worktree**: `.worktrees/462-release-path`／分支同名，起点 dev `f5ef76f4`；提交 `291b4472`（`feat(release): add the script that promotes dev's tree to main`）、`9cec5724`（`docs(release): describe how dev reaches main`）、`f2b8128e`（`ci: run the checks on dev too`）。4 文件：`scripts/promote-dev-to-main.sh`（新，可执行）、`docs/maintainers/RELEASING.md`、`CONTRIBUTING.md`、`.github/workflows/ci.yml`。已 `--no-ff` 并入 dev（合并提交 `2628d18a`），未 push、未动远端。
+- **advisor 亲跑**: `bash -n scripts/promote-dev-to-main.sh` exit 0；`--dry-run` 打印 `==> promoting dev (f5ef76f4) onto origin/main (bd2b8b8c) as release/promote-f5ef76f4` 与 `3416 files changed, 696024 insertions(+), 188900 deletions(-)`——与 `git diff --shortstat origin/main dev` 逐字相同；跑完 `git branch --show-current` 仍是原分支、`git status --porcelain` 空、无残留 `release/*` 分支；脏树（未跟踪文件）`--dry-run` 被拒 exit 1；PyYAML 断言 `on.push.branches == ['main','dev']`、`on.pull_request.branches == ['main']`；`grep -n "rebase --signoff main" CONTRIBUTING.md` 无输出、`grep -n "promote-dev-to-main" docs/maintainers/RELEASING.md` 命中。
+- **无法在本机验证**: 非 `--dry-run` 的提交半边——`git fetch origin` 在这台机器上连不上 GitHub（SSH 超时），脚本在 fetch 处 exit 128 并由 `EXIT` trap 复原。执行器改用本地重放证明：从 `bd2b8b8c` 起一个分支、`git rm -r -q .` + `git checkout dev -- .` + `git add -A` 后，`git diff --cached --quiet dev` 判定树与 dev 完全一致、`pkg/gateway/dist` 只剩 `.gitkeep`。owner 需在一台能访问 GitHub 的机器上首跑一次真跑，确认打印的 push / `gh pr create` 两行。
+- **偏差（已接受）**: `--dry-run` 不做 `git fetch origin`（只读本地已知的 `origin/main` 并把它打印出来，头部注释写明「真跑才 fetch」）。理由是无网的 dry run 会挂死，而计划对 dry run 的要求正是「不写任何东西」。
+- **发现、未修（计划 Scope 外，记给 owner）**: ①`scripts/setup-github/ruleset-main.json:33` 的必需检查 `Web UI build is release-managed` 在本仓库已无 workflow 产出（`origin/main` 上有 `scripts/check-webui-dist.sh`，dev 没有），晋升 PR 前必须先删该必需检查或补一个产出它的 workflow，否则任何 PR 都合不进 main；②`RELEASING.md` §4 仍描述那条检查及其修复命令，晋升之后不再适用。

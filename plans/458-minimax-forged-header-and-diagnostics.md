@@ -279,3 +279,11 @@ func CredentialsFile(provider string) string {
 - 评审重点：Step 2 的「改回去必须 FAIL」证据是否真的跑过；Step 3 后 `ErrNoLogin` 是否被 `errors.Is` 而非字符串匹配。
 - 以后若官方客户端改了时区头的算法，`model-resolver-helpers.ts` 是唯一出处；本仓库只跟它对齐。
 - 延后：真登录（需 owner 账号）仍是 plan 449 的遗留，不在本计划内。
+
+## Implementation Status
+
+- **Verdict**: APPROVE（2026-12-07 `execute`，advisor 复核执行器 `general-purpose`）。
+- **Worktree**: `.worktrees/458-minimax-alignment`／分支同名，起点 dev `f5ef76f4`；提交 `7a4e8277`（时区头）、`105c9447`（`ErrNoLogin`＋报错措辞）、`465dcb40`（登录文件名）。已 `--no-ff` 并入 dev（合并提交 `fe6b951a`），未 push；`plans/README.md` 与本计划文件由评审方维护，执行器未动。
+- **advisor 亲跑**: `gofmt -l pkg/llm/minimax pkg/run` 无输出；`go vet -tags fts5 ./pkg/llm/minimax/ ./pkg/run/` 静默；`pkg/llm/minimax`＋`pkg/subscription`＋`pkg/run` 三包 `ok`（run 49.2s）；`-race ./pkg/llm/minimax/` `ok`；`grep -rn "strconv.Itoa(-offset)"` 与 `grep -rn "CredentialsPrefix" --include=*.go pkg` 均无输出；`ErrNoLogin` 在 `auth.go:17` 与 `pkg/run/config.go:645` 各有命中；负证亲跑：`-overlay` 把 Step 1 改回 `-offset` 后 `TestTransportForCodeAnnouncesTheAgentIdentity` FAIL（`X-Mavis-Timezone-Offset = "-28800", want "28800"`），原文件不变即为 `offset`。
+- **执行器报告（advisor 未复跑）**: `pkg/run` 侧负证（把旧 `auth.go`/`config.go` stash 后收紧断言 FAIL，报 `…run /connect: open …/minimax-minimax-mcode.json: no such file or directory`）；三条提交各过 `scripts/check-commit-message.sh`。
+- **偏差（已接受）**: ①`auth.go` 的 `Credentials` 文档注释一并改（`FOREBRAIN_HOME/minimax-<provider>.json` → `FOREBRAIN_HOME/<provider id>.json`）——Step 4 使原注释为假，同文件、同一次提交；②`LoadProcessCredentials` 的 store 分支（`raw == nil`）没有既有测试能驱动，该改动的证据是阅读加文件分支的等价性，未新增测试（新增需要动 `pkg/state` 之外的夹具，超出 Scope）。

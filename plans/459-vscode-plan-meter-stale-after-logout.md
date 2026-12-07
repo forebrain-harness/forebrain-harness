@@ -226,3 +226,11 @@ async function confirmLogout(): Promise<void> {
 - 评审重点：Step 2 的回写前核对是否真的以 `subscriptions.value` 的最新状态为准；新用例的「注释掉必须 FAIL」证据是否跑过。
 - 以后若账号页改成实时推送状态（而不是重读列表），Step 1 的裁剪点要跟着挪到状态更新处。
 - 延后：网页端同类「迟到响应覆盖」在 `loadOffers` 里本来就存在（offers 也没有请求序号），与现状一致，不在本计划内。
+
+## Implementation Status
+
+- **Verdict**: APPROVE（2026-12-07 `execute`，advisor 复核执行器 `general-purpose`）。
+- **Worktree**: `.worktrees/459-vscode-plan-meter`／分支同名，起点 dev `f5ef76f4`；提交 `d86fccce`（2 文件，+29 测试／+8 实现）。已 `--no-ff` 并入 dev（合并提交 `c25ea45c`），未 push。
+- **advisor 亲跑**: `cd frontend && corepack pnpm --filter @forebrain/vscode-webview typecheck` exit 0；同 filter 的 `test` → 13 文件 / 178 例全过（基线 177＋新用例 1）；`grep -n "drops the plan meter once its row is signed out"` 命中；`AccountSettingsPage.vue` 里 `state !== 'usable'` 2 处（`loadUsage` 入口与回写前）。
+- **执行器报告（advisor 未复跑）**: 把 Step 1 的裁剪临时注释掉后单文件 vitest `1 failed | 14 passed`，失败断言是 `acct-usage-minimax-mplan` 的 `expected true to be false`；恢复后通过。
+- **偏差/边界**: `SubscriptionRow.state` 实为 `string`（取值写在 `frontend/src/lib/api.ts` 的 doc 注释里，不是字面量联合），新用例按本文件既有写法用 `state: 'missing'`；Step 2 的回写前核对没有独立用例——签出后 `row.state !== 'usable'` 已在入口挡住重读，计划只要求 Step 1 的负证。

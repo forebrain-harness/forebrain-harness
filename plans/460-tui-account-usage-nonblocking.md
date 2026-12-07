@@ -387,3 +387,11 @@ func TestAccountPageNeverWaitsForThePlanMeter(t *testing.T) {
 - 以后若选择器契约加了「实时重绘」能力（像登录面板的 live line），可把预读结果推给选择器而不是等下次重绘；本计划的缓存与锁可直接复用。
 - 首次进账号页时若预读尚未返回，这一帧没有额度行，下次重绘才有——这是刻意的取舍（不阻塞优先于首帧齐全），写在了 `askUsage` 的注释里。
 - 延后：网页端 `loadOffers` 的迟到响应覆盖（与 offers 同模式）不在本计划内。
+
+## Implementation Status
+
+- **Verdict**: APPROVE（2026-12-07 `execute`，advisor 复核执行器 `general-purpose`）。
+- **Worktree**: `.worktrees/460-tui-usage-prefetch`／分支同名，起点 dev `f5ef76f4`；提交 `fd36841e`（`pkg/tui/setup.go` +129/−30、`pkg/tui/setup_test.go` +69/−3）。已 `--no-ff` 并入 dev（合并提交 `56468100`），未 push。
+- **advisor 亲跑**: `gofmt -l pkg/tui` 无输出；`go vet -tags fts5 ./pkg/tui/` 静默；`-run TestAccountPage` `ok`；`-race -run TestAccountPage` `ok` 且无 `DATA RACE`；整包 `./pkg/tui/` `ok` 229.9s；`grep -n "reader.Usage(" pkg/tui/setup.go` 仅 1 处（`setup.go:1176`，`askUsage` 的 goroutine 内）；`usageMu` 覆盖 `usageLine`/`askUsage`/`usageReads`/`stopUsagePrefetch`/`forgetSubscription`；负证亲跑——`-overlay` 把 `go func()` 改成同步调用后 `TestAccountPageNeverWaitsForThePlanMeter` 5.00s 超时 FAIL（`the account page waited for the plan meter`），不带 overlay 即 `ok`。
+- **执行器报告（advisor 未复跑）**: 真机＝隔离 `FOREBRAIN_HOME` 的 fake-provider TUI，向状态库播种 `auth.minimax-mcode` 后 `/connect` → MiniMax Code (Global)：账号页 0.026s（第二次 0.065s）画屏、无额度行，Esc 退出 0.084s；`run-forebrain` 的 `REPO` 在 worktree 布局下少一层，靠预建 `$WORK/forebrain` 绕过，未改 harness。
+- **偏差（已接受）**: 采用计划允许的第二种做法——cancel 存到 `llmSetup` 字段（`usageCtx`/`usageCancel`，由第一次 `askUsage` 建立、`stopUsagePrefetch` 取消并清空）。原因：`runAccountPageSetupAwaiting(await=false)` 是在 `run()` 之外发起的预读，run 局部的 ctx 取消不到它，新用例会与自己的 5s 截止赛跑。`startUsagePrefetch` 对每个订阅做的 `probeSubscription` 与 provider 页同款、只读本地登录，未新增网络调用。
