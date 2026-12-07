@@ -1,8 +1,13 @@
 // The one-time final credential sync of plan 188 W12: between 187 (reads
 // from the database) and 188 (writes to it), token refreshes kept writing the
 // login files and the MCP overlay tree. Whichever side is newer wins into the
-// database here; after the switch nothing writes those files again, so the
-// comparison converges and later runs store nothing.
+// database here; the comparison converges and later runs store nothing.
+//
+// The login files are still written by one path: the onboarding wizard runs
+// before the environment opens, so the credential store is not installed yet
+// and a sign-in there writes the file. The environment installs the store
+// afterwards — so the runtime reads the row — and this sync carries that
+// login into the row the runtime reads.
 package process
 
 import (
@@ -15,6 +20,7 @@ import (
 	"strings"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm/minimax"
 	openaiauth "github.com/forebrain-harness/forebrain-harness/pkg/llm/openai"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/opencode"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
@@ -36,12 +42,12 @@ var (
 	}
 )
 
-// syncLegacyCredentialFilesIfNeeded compares the two login files and the MCP
+// syncLegacyCredentialFilesIfNeeded compares the login files and the MCP
 // overlay tree against their database rows by stamp: a file newer than the row
 // its content belongs to is the transition's last word, and its bytes win into
 // the row; a row at least as new keeps what it holds. The comparison is
 // idempotent — storing stamps the row with now, so the file is never newer
-// again unless something writes it, and nothing does after this switch.
+// again unless something writes it.
 func syncLegacyCredentialFilesIfNeeded(ctx context.Context, sqlDB *sql.DB, home string) error {
 	store := &state.ConfigStore{DB: sqlDB}
 	// ChatGPT's file is wherever the file-era configuration pointed it
@@ -51,10 +57,27 @@ func syncLegacyCredentialFilesIfNeeded(ctx context.Context, sqlDB *sql.DB, home 
 	if persisted, err := appcfg.LoadPersisted(filepath.Join(strings.TrimSpace(home), "forebrain.yaml")); err == nil {
 		chatGPTPath = openaiauth.ResolvePath(home, persisted.Credentials.ChatGPT)
 	}
-	for _, item := range []struct{ section, path string }{
+	// Every login file is the file-side half of one credential row: the row
+	// is what the runtime reads, the file is what a sign-in wrote before the
+	// environment opened and installed the store.
+	type loginFile struct{ section, path string }
+	files := []loginFile{
 		{"auth.chatgpt", chatGPTPath},
 		{"auth.opencode", opencode.DefaultPath(home)},
-	} {
+	}
+	// The MiniMax M plan logins (plan 457) are a third family of login
+	// files, one per sign-in, and they are carried into their rows like the
+	// two above. Without that, a sign-in that succeeded is a login the
+	// runtime cannot find: the agent's runtime refuses to build ("MiniMax M
+	// plan login required for provider minimax-mcode-cn; run /connect"), and
+	// the terminal dies right after onboarding.
+	for _, provider := range minimax.ProviderIDs() {
+		files = append(files, loginFile{
+			section: minimaxCredentialSection(provider),
+			path:    minimax.DefaultPath(home, provider),
+		})
+	}
+	for _, item := range files {
 		if err := syncCredentialFileRow(ctx, sqlDB, store, item.section, item.path); err != nil {
 			return err
 		}
