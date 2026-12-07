@@ -1,6 +1,6 @@
 # 450：自动压缩提前触发的根因修复 —— 压缩后不再把压缩前 session 写回 transcript
 
-Status: TODO
+Status: DONE
 Priority: P0（owner 2026-12-06 报的真机事故根因；owner 裁决「同类问题本期一并修」）
 Depends on: **451 的 Step 0 必须先落地**（`"compaction"` 行的身份键与对齐规则，改动在
 `pkg/state/message_sync.go`，提交归 451；450 本次提交只含 `pkg/run`）。先跑 451 Step 0 的

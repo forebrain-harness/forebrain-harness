@@ -1,6 +1,6 @@
 # 452：让三处自动压缩口径一致（窗口来源 / 阈值分母 / 溢出上界单位 / 校准 / 用量口径）
 
-Status: TODO
+Status: DONE
 Priority: P1
 Depends on: 450、451 先落地（都改 `pkg/run/llm_middleware.go` / `pkg/state`）；本计划之后
 才是 454（同改 `pkg/assembly/service.go`）与 455（同在 `pkg/llm`）。**执行序：450 → 451 →

@@ -1,6 +1,6 @@
 # 455：原生文件 / 图片部件的占用估算（mid-turn 高估、pre-turn 低估）
 
-Status: TODO
+Status: DONE
 Priority: P2
 Depends on: 与 452 串行（同在 `pkg/llm`）；执行序 450 → 451 → 452 → 454 → 455。
 
@@ -65,6 +65,8 @@ In scope（只允许改这些）：
   重算」测试；**不 import `pkg/pdf`**）
 - `pkg/process`（把 `pdf.PageCount` 注入 `run.Deps.PageCount`；组合根）
 - `pkg/pdf`（**新增只解析不渲染的 `PageCount`**；不改渲染路径）
+- `pkg/architecture/cache_test.go`（**只改一行**：`fanOutBudgets["process"].current` 20 → 21，
+  加一段与 2026-10-15 `tool` 先例同形、带日期的注；owner 2026-12-06 裁决）
 - `pkg/llm/native_media.go`、`pkg/llm/tokenizers.go`、`pkg/llm/llm.go`
   （`ContentPart` 加 `EstimatedTokens int \`json:"-"\``）+ `pkg/llm` 测试
 - `pkg/state/usage.go`（`contentBlocksJSON` 写 `est_tokens`）、
@@ -74,7 +76,8 @@ Out of scope（明确不动）：
 - `pkg/assembly/**`、`pkg/tui/**`、`pkg/gateway/**`
 - 阈值 / 校准 / 用量口径（452）、写入侧（450）、投影（451）、生命周期（454）
 - `pkg/pdf` 的渲染路径与其余 API
-- `pkg/architecture/**`（**不抬 `run` 的 fan-out ratchet**）
+- `pkg/architecture/**` 除上面那一行外的一切（`run` 的 fan-out 保持 14；`tool` 不做
+  pdf API 的通道）
 
 ## Baseline 与 drift check
 
@@ -95,10 +98,10 @@ grep -n "func rehydrateImageReferences\|func rehydrateNativeMediaReference" pkg/
 grep -n "^func RenderFile\|PageCount\|FPDF_GetPageCount" pkg/pdf/render.go
 ```
 
-STOP 条件：任一符号语义与上面描述不符；或 452 尚未落地（两者都改 `pkg/llm`）；或
-`pkg/pdf` 的 `PageCount` 加不出来且 `RenderFile(…, 1, 1, …)` 的耗时不可接受（报告，
-不要自己写 PDF 解析器）；或 Step 2 的 seam 做完后 `pkg/architecture` 仍红
-（`run` 的 fan-out 必须保持 14 —— 不要抬 ratchet，owner 2026-12-06 裁决）。
+STOP 条件：任一符号语义与上面描述不符；或 `pkg/pdf` 的 `PageCount` 加不出来且
+`RenderFile(…, 1, 1, …)` 的耗时不可接受（报告，不要自己写 PDF 解析器）；或对真实 PDF
+页数明显不准（±30% 以上）；或改了 `process` 上限之后 `pkg/architecture` 仍红
+（`run` 的 fan-out 必须保持 14，`process` 只允许 20 → 21 这一行改动）。
 
 ## Steps
 
@@ -136,7 +139,12 @@ ratchet**。
   与附件进入请求的那条路径）调它，`EstimatedTokens = max(pages, 1) * llm.ImageTokens`；
   取不到（不是 PDF / 打不开 / 钩子为 nil）时按 Approach 的保守上界。
 - `pkg/process`（组合根）：把 `pdf.PageCount` 注入 `run.Deps.PageCount`。
-  **`pkg/architecture` 不动**（ratchet 保持 14）。
+  **`pkg/process` 的 fan-out 也刚好到顶**（`fanOutBudgets["process"] = {current: 20,
+  target: -1}`；探针实测加上 `pkg/pdf` 后 `TestFanOutOnlyShrinks` 报
+  `pkg/process fan-out grew to 21, ceiling is 20`）。`cache_test.go` 自己的注释写着
+  「注入替代方案没有具有预算余量的宿主包（run、process、tui、gateway 都在最大值）」。
+  owner 2026-12-06 裁决：**`process` 上限 20 → 21**，带一段与 2026-10-15 `tool` 先例
+  同形、带日期的注；`run` 的 14 不动，`tool` 不做 pdf API 的通道。
 
 Check：`TestPdfPageCountDoesNotRender`（20 页 PDF → 20；打不开的字节 → error）、
 `TestAttachmentEstimateUsesTheRealPageCount`（一份 20 页的真实 PDF → 40000；一份
@@ -188,7 +196,7 @@ CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1
 - 文件部件不再按字节估 token（单测）。
 - 页数由 `pkg/pdf` 在读字节处经 `run.Deps.PageCount`（`pkg/process` 注入）给出；
   `pkg/llm` 不做字节扫描、不 import `pkg/pdf`；`pkg/run` 不 import `pkg/pdf`，
-  `run` 的 fan-out 保持 14（`pkg/architecture` 绿）。
+  `run` 的 fan-out 保持 14；`process` 的 fan-out 按裁决 20 → 21（`pkg/architecture` 绿）。
 - 存储的引用带着估算，pre-turn 读它、mid-turn 重算后与它相等（单测）。
 - 图片仍是 2000 / 张（单测）。
 - `EstimatedTokens` 不出现在任何 JSON 里（单测）。
@@ -209,22 +217,62 @@ CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1
 
 ## Implementation Status
 
-**IN PROGRESS — 未落地（2026-12-06）**
+**APPROVE（2026-12-06，tech lead 复核），已合并进 dev**
 
-- 执行者：`custom/minimax-m4`（effort max），worktree
+- 执行者：`zhipuai/glm-5.4`（effort max，owner 指定；此前 minimax-m4 的两次派发分别
+  STOP / 被 429 打断，均无改动）。worktree
   `/Users/doudou/workspace/unionj-cloud/forebrain-harness/.worktrees/455-native-media-estimate`
-  （分支 `455-native-media-estimate`，基点 `6df64094` = 450/451/452/454 已落地），工作树干净，
-  **没有提交、没有改动**。
-- **第一次派发 STOP（成立，我已复核）**：Step 2 原写法要求 `pkg/run` 调 `pdf.PageCount`，
-  而 `pkg/run` 正卡在 fan-out ratchet 上（`pkg/architecture/cache_test.go:220`：
-  `run {current: 14, target: 12}`，注释「never raise it」）；执行者用探针实测加上这条边后
-  `TestFanOutOnlyShrinks` 报 `pkg/run fan-out grew to 15, ceiling is 14`。这使本计划
-  「页数由 `pkg/pdf` 在读字节处给出」与「门禁全绿；改动只在 In scope」两条 Done 判据互斥。
-- **owner 2026-12-06 裁决：注入 seam，不抬 ratchet**。计划已就地修订：`pkg/pdf.PageCount`
-  （只解析不渲染）→ `run.Deps.PageCount` 注入钩子（`pkg/run` 不 import `pkg/pdf`，与
-  `MCPDiagnostics` 同形）→ `pkg/process` 在组合根注入（`open.go` 与 `runner_pool.go` 的
-  生产构造点）；In scope 加入 `pkg/process`，`pkg/architecture` 明确不动；Step 5 门禁加
-  `TestFanOutOnlyShrinks|TestLayerCeiling` 与「`pkg/run` 不 import `pkg/pdf`」两条判据。
-- **续跑两次被基础设施打断**（HTTP 429「已达到 Token Plan 用量上限」，0.7s 与 5.0s），
-  均未产生任何改动。下一步：额度恢复后对同一执行者 `subagent_continue`（不要新派一个，
-  以免重做或覆盖）。
+  （分支 `455-native-media-estimate`）。4 个提交 `41cc52aa`（`pkg/pdf.PageCount`）→
+  `990a07df`（process 上限 20 → 21）→ `c7dc46e9`（run/process seam）→ `16f9edf4`
+  （估算器 + 存行），rebase 到 dev `809617d0` 后按 owner 指令由我 `--ff-only` 合并；
+  随后单独提交 `d1db6dfa`（`chore(architecture): regenerate the package graph for the
+  page-count estimate`）。worktree 与分支已删，未 push。中途一次 DNS 故障
+  （`open.bigmodel.cn` 解析失败）打断，`subagent_continue` 续跑完成；网络故障不是 STOP。
+- **两次 STOP，两次 owner 裁决**：
+  1. `pkg/run` 直接 import `pkg/pdf` 会把 fan-out 从 14 抬到 15（ratchet「never raise it」）
+     → 改为 `run.Deps.PageCount` 注入钩子 + `pkg/process` 注入。
+  2. `pkg/process` 也刚到顶（`process {current: 20, target: -1}`，探针报
+     `grew to 21, ceiling is 20`；`cache_test.go` 自己的注释写着「run、process、tui、
+     gateway 都在最大值」）→ **owner 裁决：`process` 上限 20 → 21**，带与 2026-10-15
+     `tool` 先例同形、带日期的注（唯一一处 `pkg/architecture` 改动）；`run` 的 14 不动，
+     `tool` 不做 pdf API 的通道。
+- 落地内容（23 文件 +677 −49）：`pkg/pdf.PageCount(path, data)`（只打开 +
+  `FPDF_GetPageCount`，`RenderFile` 零改动）；`run.Deps.PageCount`（对应 `MCPDiagnostics`）、
+  `(r *Runner).pageCount()`、`transcriptSession.pageCount` 经 `history()` →
+  `rehydrateImageReferences` → `rehydrateNativeMediaReference` 传递，`build()` 顶部给
+  本轮 parts 盖戳（`withFilePartEstimates`），只在 PDF MIME 下解码部件自身字节；
+  `pkg/process` 的 `Open` 字面量装 `pdf.PageCount`、`runner_pool` 从 `baseDeps` 复制；
+  `ContentPart.EstimatedTokens int json:"-"`；`FilePartTokens` = 携带的估算，否则
+  `size==0 → 0`、非 PDF → `ImageTokens`、PDF → `min(max(bytes/1024,1),1000)×ImageTokens`；
+  `contentBlocksJSON` 只在 `> 0` 时写 `est_tokens`，`ParseMessageParts` 读回。
+- **我亲自复跑**（worktree 内，rebase 前）：
+  - 11 条新测试全 `ok`（pdf 0.708s / llm 0.874s / state 1.011s / run 0.555s / process 1.016s）
+  - 突变复核：把 `FilePartTokens` 换回 `size / 4` → `TestFilePartTokensUsesTheCarriedEstimate`
+    FAIL；恢复后干净
+  - `gofmt -l cmd pkg third_party plugins` 空；`./pkg/architecture` `ok 1.983s`
+    （`run 14` / `process 21` / `tool 9`）；`grep -rn "forebrain-harness/pkg/pdf" pkg/run/*.go | grep -v _test` 为空
+  - 门禁：`./pkg/pdf` `ok 0.963s`、`./pkg/llm/...` 8 包全 ok（llm 185.429s）、
+    `./pkg/state` `ok 7.845s`、`./pkg/run` `ok 52.174s`、`./pkg/assembly` `ok 3.827s`
+  - rebase 到 `809617d0` 后、合并后在主 checkout：architecture `ok 2.126s`、11 条新测试全 ok、
+    6 个目录 gofmt 净
+  - 真实 PDF 抽查（执行者做，8 份含线性化 Xcode License.pdf 15/15、扫描件 2/2 与
+    231/231、普通 234/234、426/426、244/244、2/2、4/4；与 `pdfinfo` 偏差 0%；
+    `git diff 5b48d859 HEAD -- pkg/pdf/` 为空，抽查结果对最终提交仍有效）
+  - **未由我复跑**：`./pkg/process` 全量（执行者跑过 `ok 235s`；我只跑了它的注入测试）。
+- 偏差与判断（均判为可接受）：
+  1. 保守上界多了一个下限：`min(max(bytes/1024, 1), 1000) × ImageTokens`（计划原文对
+     <1 KiB 的 PDF 会算出 0，不是「上界」）；既有断言 `FilePartTokens(300 bytes) == 75`
+     改为 `ImageTokens`。
+  2. `estimateImageTokens` 对**任何**带估算的部件类型都读 `EstimatedTokens`（pre-turn 读到的
+     存储形状是 `[attachment]` 文本行，必须如此）；pre-turn 因此比存储值多算该行自身约 10 token。
+  3. pool 构造点从 `Open` 的 `baseDeps` 复制而不是自己 import `pdf`；`open.go:204/207/220`
+     的裸 `run.Deps{}` 是手工装配环境的空回退，保持裸。
+  4. `UserInputParts`（导出，gateway 调用方不在 scope）传 nil 计数器，其 parts 在请求组装时
+     由 `transcriptSession.build` 盖戳；`compaction.go` 的 `transcriptSession` 不带
+     `nativeMedia`、从不重建 PDF，没拿计数器。
+  5. `pkg/architecture` 的测试文件配对规则：注入测试放进既有 `open_test.go`。
+  6. `graph.json` 的重新生成不在 In scope，按先例作为 dev 上的独立提交落地。
+- 成本备注（执行者量的）：历史每次请求重建部件，所以每个 PDF 附件每次请求要打开一次
+  pdfium —— 简单 20 页文件 67 µs，真实 15–40 MB 文件约 1 s/个。如成为问题，
+  (path, size, mtime) 缓存是后续工作，不在本计划内。
+- 未做：可选的真机复核（带一份 20 页 PDF 开会话）。

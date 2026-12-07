@@ -1,6 +1,6 @@
 # 454：压缩生命周期与摘要请求的正确性（reactive 标注 / 并发检查点 / 清空与边界 / 降档摘要预算）
 
-Status: TODO
+Status: DONE
 Priority: P1
 Depends on: 450（写入侧）、451（`pkg/state` 读侧）先落地；与 452 串行（都改 `pkg/assembly/service.go`）。
 

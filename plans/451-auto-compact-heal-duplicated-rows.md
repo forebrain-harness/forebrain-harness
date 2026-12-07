@@ -1,6 +1,6 @@
 # 451：读侧修复 —— 投影丢弃「检查点已经回答过」的 post-boundary 行
 
-Status: TODO
+Status: DONE
 Priority: P1
 Depends on: 450（写入侧先修好，读侧规则才不会持续产生新目标）。
 **例外：Step 0 是唯一可以先于 450 执行的步骤** —— 450 的 Step 2 断言依赖它。
