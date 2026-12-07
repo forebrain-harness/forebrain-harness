@@ -168,6 +168,9 @@ async function loadUsage(row: SubscriptionRow): Promise<void> {
   try {
     const read = await forebrainApi.subscriptionUsage(row.id)
     if (!read.supported || !read.signedIn || !read.windows.length) return
+    // The list may have been reread while this read was in flight (a sign-out
+    // on this page): only a row that is still signed in keeps its meter.
+    if (subscriptions.value.find((entry) => entry.id === row.id)?.state !== 'usable') return
     usages.value = { ...usages.value, [row.id]: read }
   } catch {
     // A vendor that will not answer leaves the row without a meter.
@@ -179,6 +182,11 @@ async function load(): Promise<void> {
   error.value = ''
   try {
     subscriptions.value = await forebrainApi.subscriptions()
+    // A row that is no longer signed in must not keep the meter it read while
+    // it was: the list is the truth about who is signed in, the meter only
+    // decorates a row that is.
+    const usable = new Set(subscriptions.value.filter((row) => row.state === 'usable').map((row) => row.id))
+    usages.value = Object.fromEntries(Object.entries(usages.value).filter(([id]) => usable.has(id)))
     // One read per signed-in row, beside the list: a row's meter arriving late
     // must never hold the page.
     for (const row of subscriptions.value) void loadUsage(row)

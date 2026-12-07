@@ -89,6 +89,35 @@ describe('AccountSettingsPage', () => {
     expect(wrapper.get('[data-testid="acct-usage-minimax-mplan"]').text()).toBe('5h 58% · 周 ∞')
   })
 
+  // The meter decorates the account line above it: once that line says the
+  // login is gone, the numbers that belonged to it go with it (plan 459).
+  it('drops the plan meter once its row is signed out', async () => {
+    const rows = [
+      subscription({ id: 'minimax-mplan', name: 'MiniMax M Plan', state: 'usable', account: { name: 'me@example.test' } }),
+    ]
+    vi.spyOn(forebrainApi, 'subscriptions').mockImplementation(async () => rows.map((row) => ({ ...row })))
+    vi.spyOn(forebrainApi, 'subscriptionUsage').mockResolvedValue({
+      supported: true,
+      signedIn: true,
+      windows: [{ kind: 'interval', remaining_percent: 58, unlimited: false }],
+    })
+    vi.spyOn(forebrainApi, 'logoutSubscription').mockImplementation(async () => {
+      // The sign-out removes the login; the service stays on the list.
+      rows[0] = { ...rows[0], state: 'missing', account: undefined }
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="acct-usage-minimax-mplan"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="acct-logout-minimax-mplan"]').trigger('click')
+    await wrapper.get('[data-testid="logout-confirm"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="acct-row-minimax-mplan"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="acct-usage-minimax-mplan"]').exists()).toBe(false)
+  })
+
   it('draws no meter when the plan does not report one', async () => {
     vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
       subscription({ id: 'opencode', name: 'OpenCode', state: 'usable', account: { name: 'me@example.test' } }),
