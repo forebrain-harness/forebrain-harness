@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	pdfium "github.com/klippa-app/go-pdfium"
 	"github.com/klippa-app/go-pdfium/references"
@@ -446,6 +447,83 @@ func TestEmptyPDFIsActionable(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "no pages") {
 		t.Fatalf("error = %q, want it to mention no pages", err)
+	}
+}
+
+// TestPdfPageCountDoesNotRender pins PageCount to parsing alone. The count is
+// the document's length and agrees with what RenderFile reports for the same
+// bytes. A document whose pages RenderFile refuses — 14400 pt a side, over
+// the pixel budget — still counts, which it could not if counting went
+// through the render loop's page-size check. What each call costs on the
+// renderable file is logged rather than asserted: a count is milliseconds
+// against the seconds rasterising takes.
+func TestPdfPageCountDoesNotRender(t *testing.T) {
+	data := simplePDF(20)
+	path := filepath.Join(t.TempDir(), "twenty.pdf")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	renderStart := time.Now()
+	rendered, err := RenderFile(path, data, 0, 0, Options{})
+	renderElapsed := time.Since(renderStart)
+	if err != nil {
+		t.Fatalf("RenderFile: %v", err)
+	}
+	countStart := time.Now()
+	pages, err := PageCount(path, data)
+	countElapsed := time.Since(countStart)
+	if err != nil {
+		t.Fatalf("PageCount: %v", err)
+	}
+	if pages != 20 || pages != rendered.PageCount {
+		t.Fatalf("PageCount = %d, want 20 (RenderFile reports %d)", pages, rendered.PageCount)
+	}
+	t.Logf("20-page PDF: RenderFile (%d pages) took %s, PageCount took %s", len(rendered.Pages), renderElapsed, countElapsed)
+
+	huge := mediaBoxPDF(20, 14400, 14400)
+	hugePath := filepath.Join(t.TempDir(), "huge.pdf")
+	if err := os.WriteFile(hugePath, huge, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RenderFile(hugePath, huge, 0, 0, Options{}); err == nil {
+		t.Fatal("a 14400x14400 pt page was rendered despite the pixel budget")
+	}
+	if pages, err := PageCount(hugePath, huge); err != nil || pages != 20 {
+		t.Fatalf("PageCount on pages RenderFile refuses = %d, %v; want 20, nil", pages, err)
+	}
+}
+
+// TestPageCountRefusesWhatRenderFileRefuses pins that a document RenderFile
+// cannot open is one PageCount cannot count, saying the same thing: a caller
+// that falls back on a failed count falls back for exactly the files the
+// renderer rejects.
+func TestPageCountRefusesWhatRenderFileRefuses(t *testing.T) {
+	cases := []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"encrypted", encryptedPDF("hunter2"), "password-protected"},
+		{"empty", simplePDF(0), "no pages"},
+		{"not a pdf", []byte("not a pdf at all"), "could not be"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "doc.pdf")
+			if err := os.WriteFile(path, tc.data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RenderFile(path, tc.data, 0, 0, Options{}); err == nil {
+				t.Fatal("RenderFile accepted a document it should refuse")
+			}
+			pages, err := PageCount(path, tc.data)
+			if err == nil {
+				t.Fatalf("PageCount = %d, want an error", pages)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %q, want it to mention %q", err, tc.want)
+			}
+		})
 	}
 }
 

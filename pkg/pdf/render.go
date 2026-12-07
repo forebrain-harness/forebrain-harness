@@ -179,6 +179,44 @@ func RenderFile(path string, data []byte, start, maxPages int, opts Options) (Re
 	return result, nil
 }
 
+// PageCount reports how many pages the PDF whose bytes are data has, and
+// renders none of them: the document is opened and counted through the same
+// steps RenderFile takes before its first page, then closed. It is for a
+// caller that needs the document's length as a number — an occupancy
+// estimate that reads a PDF by its pages the way a provider bills it — and
+// must not pay for bitmaps to learn it. path names the file in error
+// messages only.
+//
+// A password-protected, damaged or empty document fails the way RenderFile
+// does, with the same message, so a caller that degrades on failure
+// degrades alike whichever of the two it asked.
+func PageCount(path string, data []byte) (int, error) {
+	dirs := FontDirs(os.Getenv("FOREBRAIN_HOME"))
+	// The pool is initialised once per process, so it is handed the same
+	// directories RenderFile would give it: one PDFium configuration however
+	// the two are first reached.
+	instance, err := renderPool(dirs).GetInstanceWithContext(context.Background())
+	if err != nil {
+		return 0, fmt.Errorf("pdf: get pdfium instance: %w", err)
+	}
+	defer instance.Close()
+
+	document, err := instance.OpenDocument(&requests.OpenDocument{File: &data})
+	if err != nil {
+		return 0, openError(err)
+	}
+	defer instance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: document.Document})
+
+	count, err := instance.FPDF_GetPageCount(&requests.FPDF_GetPageCount{Document: document.Document})
+	if err != nil {
+		return 0, fmt.Errorf("pdf: page count: %w", err)
+	}
+	if count.PageCount == 0 {
+		return 0, errors.New("this PDF has no pages")
+	}
+	return count.PageCount, nil
+}
+
 // openError turns a PDFium open failure into a message the model can act on:
 // unlocking a password-protected file, or giving up on a damaged one.
 func openError(err error) error {
