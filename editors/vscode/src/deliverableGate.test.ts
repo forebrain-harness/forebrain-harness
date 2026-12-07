@@ -3,23 +3,35 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { clampLineRange, deliverableOpenKind, fileRangeRequestOf, openableDeliverables, resolveWorkspaceFile, shouldAnnounceDelivery } from './deliverableGate';
 
-const ROOT = path.resolve('/ws/repo');
-const OTHER = path.resolve('/ws/other');
+// The paths the gate is handed are whatever the host reports, on whichever
+// operating system it runs, so both spellings are spelled out here and neither
+// is derived from `path` of the running machine: a POSIX path is POSIX on
+// Windows too, and a drive path is Windows on macOS and Linux.
+const ROOT = '/ws/repo';
+const OTHER = '/ws/other';
+const WROOT = 'C:/ws/repo';
+const WOTHER = 'D:/ws/other';
 
 function delivered(...paths: string[]): { path: string; title: string }[] {
-  return paths.map((p) => ({ path: p, title: path.basename(p) }));
+  return paths.map((p) => ({ path: p, title: path.posix.basename(p) }));
 }
 
 test('a file inside a workspace folder may be opened', () => {
-  const files = delivered(`${ROOT}/out/report.md`, `${ROOT}/a.png`);
-  assert.deepEqual(openableDeliverables(files, [ROOT]), files);
-  assert.deepEqual(openableDeliverables([{ path: ROOT, title: 'root' }], [ROOT]), [{ path: ROOT, title: 'root' }]);
-  assert.deepEqual(openableDeliverables(files, [OTHER, ROOT]), files, 'any of the folders counts');
+  for (const root of [ROOT, WROOT]) {
+    const files = delivered(`${root}/out/report.md`, `${root}/a.png`);
+    assert.deepEqual(openableDeliverables(files, [root]), files, root);
+    assert.deepEqual(openableDeliverables([{ path: root, title: 'root' }], [root]), [{ path: root, title: 'root' }], root);
+    assert.deepEqual(openableDeliverables(files, [root === ROOT ? OTHER : WOTHER, root]), files, 'any of the folders counts');
+  }
 });
 
 test('a path that climbs out of the folder with .. may not be opened', () => {
-  const files = delivered(`${ROOT}/../etc/passwd`, `${ROOT}/out/../../secret.txt`);
-  assert.deepEqual(openableDeliverables(files, [ROOT]), []);
+  for (const root of [ROOT, WROOT]) {
+    const files = delivered(`${root}/../etc/passwd`, `${root}/out/../../secret.txt`);
+    assert.deepEqual(openableDeliverables(files, [root]), [], root);
+  }
+  // A drive path on another drive is outside, however it is spelled.
+  assert.deepEqual(openableDeliverables(delivered('D:/ws/repo/a.png', 'C:\\ws\\repo2\\a.png'), [WROOT]), []);
 });
 
 test('a relative path may not be opened', () => {
@@ -62,24 +74,39 @@ test('the extension match ignores case and a missing extension reads as text', (
 });
 
 test('a relative link path resolves under the first folder that holds it', () => {
-  const present = new Set([`${OTHER}/pkg/a.go`, `${ROOT}/pkg/b.go`]);
-  const exists = (p: string) => present.has(p);
-  assert.equal(resolveWorkspaceFile('pkg/a.go', [ROOT, OTHER], exists), `${OTHER}/pkg/a.go`);
-  assert.equal(resolveWorkspaceFile('pkg/b.go', [ROOT, OTHER], exists), `${ROOT}/pkg/b.go`);
-  // Folder order decides: the first hit wins, not the last.
-  present.add(`${ROOT}/pkg/a.go`);
-  assert.equal(resolveWorkspaceFile('pkg/a.go', [ROOT, OTHER], exists), `${ROOT}/pkg/a.go`);
-  assert.equal(resolveWorkspaceFile('pkg/missing.go', [ROOT, OTHER], exists), null);
+  for (const root of [ROOT, WROOT]) {
+    const other = root === ROOT ? OTHER : WOTHER;
+    const posix = root === ROOT;
+    const join = (base: string, rest: string) => (posix ? path.posix.join(base, rest) : path.win32.join(base, rest));
+    const present = new Set([join(other, 'pkg/a.go'), join(root, 'pkg/b.go')]);
+    const exists = (p: string) => present.has(p);
+    assert.equal(resolveWorkspaceFile('pkg/a.go', [root, other], exists), join(other, 'pkg/a.go'), root);
+    assert.equal(resolveWorkspaceFile('pkg/b.go', [root, other], exists), join(root, 'pkg/b.go'), root);
+    // Folder order decides: the first hit wins, not the last.
+    present.add(join(root, 'pkg/a.go'));
+    assert.equal(resolveWorkspaceFile('pkg/a.go', [root, other], exists), join(root, 'pkg/a.go'), root);
+    assert.equal(resolveWorkspaceFile('pkg/missing.go', [root, other], exists), null, root);
+  }
 });
 
 test('an absolute link path still must land inside a workspace folder', () => {
   const exists = () => true;
-  assert.equal(resolveWorkspaceFile(`${ROOT}/pkg/a.go`, [ROOT], exists), `${ROOT}/pkg/a.go`);
-  assert.equal(resolveWorkspaceFile('/etc/passwd', [ROOT], exists), null);
-  assert.equal(resolveWorkspaceFile(`${ROOT}/../secret.go`, [ROOT], exists), null);
-  assert.equal(resolveWorkspaceFile('pkg/../../secret.go', [ROOT], exists), null);
-  assert.equal(resolveWorkspaceFile('', [ROOT], exists), null);
-  assert.equal(resolveWorkspaceFile('pkg/a.go', [], exists), null);
+  for (const root of [ROOT, WROOT]) {
+    const posix = root === ROOT;
+    const join = (base: string, rest: string) => (posix ? path.posix.join(base, rest) : path.win32.join(base, rest));
+    const outside = posix ? '/etc/passwd' : 'C:/Windows/System32/drivers/etc/hosts';
+    assert.equal(resolveWorkspaceFile(join(root, 'pkg/a.go'), [root], exists), join(root, 'pkg/a.go'), root);
+    assert.equal(resolveWorkspaceFile(outside, [root], exists), null, root);
+    assert.equal(resolveWorkspaceFile(join(root, '../secret.go'), [root], exists), null, root);
+    assert.equal(resolveWorkspaceFile('pkg/../../secret.go', [root], exists), null, root);
+    assert.equal(resolveWorkspaceFile('', [root], exists), null, root);
+    assert.equal(resolveWorkspaceFile('pkg/a.go', [], exists), null, root);
+  }
+  // A drive path resolves as Windows does even when the host running the
+  // check is not Windows, and a POSIX path as POSIX does on every host.
+  assert.equal(resolveWorkspaceFile('D:/ws/repo/pkg/a.go', [WROOT], exists), null, 'another drive is outside');
+  assert.equal(resolveWorkspaceFile('C:\\ws\\repo\\pkg\\a.go', [WROOT], exists), 'C:\\ws\\repo\\pkg\\a.go', 'backslash spelling');
+  assert.equal(resolveWorkspaceFile('/etc/passwd', [WROOT], exists), null, 'a POSIX absolute path is not a drive path');
 });
 
 test('a range request is admitted only in shape', () => {

@@ -19,26 +19,34 @@ import { fileURLToPath } from 'node:url';
 
 const MAX_URL_LENGTH = 2048;
 
-/** A path on a Windows drive, or a UNC share: compared the way Windows does. */
-const WINDOWS_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/;
-
 /**
  * The form two spellings of one path are compared in. A file the host wrote and
  * the URI it handed out decode to the same path, so normalising either decides
- * it — and a Windows path (which a POSIX host decodes from `file:///C:/…`) is
- * normalised by Windows rules rather than turned into `C:/…`.
+ * it — and a Windows path is normalised by Windows rules rather than turned
+ * into `C:/…`, whichever host is running the check.
  */
 function pathKey(file: string): string {
-  return WINDOWS_PATH.test(file) ? path.win32.normalize(file) : path.posix.normalize(file);
+  return /^(?:[A-Za-z]:[\\/]|\\\\)/.test(file) ? path.win32.normalize(file) : path.posix.normalize(file);
 }
 
-/** The filesystem path a `file:` URL names, or null when it names none. */
-function decodedFilePath(parsed: URL): string | null {
+/** A file: URL whose third slash would read as a UNC host name to a Windows
+ *  decoder (`file:///C:/…`): handed over as `file://C:/…` below. */
+const DRIVE_FILE_URL = /^file:\/\/\/(?=[A-Za-z]:[\\/])/;
+
+/** The filesystem path a `file:` URL names, or null when it names none.
+ *  `windows` decides how the authority and the drive are read: a drive-letter
+ *  URL is Windows on every host, but a POSIX host's own `file:///Users/…` is
+ *  refused by the Windows decoder (its third slash reads as a UNC host); the
+ *  caller says which host's rules apply. */
+function decodedFilePath(parsed: URL, windows: boolean): string | null {
   try {
-    const file = fileURLToPath(parsed);
-    // Decoding a drive-letter URL on a POSIX host keeps the URL's leading
-    // slash (`file:///C:/x` → `/C:/x`); dropping it lets one set serve both.
-    return /^\/[A-Za-z]:[\\/]/.test(file) ? file.slice(1) : file;
+    // `fileURLToPath` refuses one spelling on Windows — `file:///C:/…`, whose
+    // third slash a Windows host takes for a UNC host name — so a drive-letter
+    // URL is handed over as `file://C:/…`. A remote host decodes to nothing on
+    // either side.
+    const text = parsed.href;
+    const input = windows && DRIVE_FILE_URL.test(text) ? text.replace(/^file:\/\/\//, 'file://') : text;
+    return fileURLToPath(input, { windows });
   } catch {
     return null;
   }
@@ -47,6 +55,7 @@ function decodedFilePath(parsed: URL): string | null {
 export function openableExternalUrl(
   raw: unknown,
   allowedFiles: ReadonlySet<string>,
+  options: { windows?: boolean } = {},
 ): { url: string } | { reason: 'empty' | 'scheme' | 'length' } {
   const text = typeof raw === 'string' ? raw.trim() : '';
   if (!text) return { reason: 'empty' };
@@ -60,7 +69,7 @@ export function openableExternalUrl(
   // `URL` lowercases the protocol it parsed, so one comparison covers `HTTPS`.
   if (parsed.protocol === 'https:') return { url: text };
   if (parsed.protocol !== 'file:') return { reason: 'scheme' };
-  const file = decodedFilePath(parsed);
+  const file = decodedFilePath(parsed, options.windows ?? process.platform === 'win32');
   if (!file) return { reason: 'scheme' };
   const key = pathKey(file);
   for (const allowed of allowedFiles) {

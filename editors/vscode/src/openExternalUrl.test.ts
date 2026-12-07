@@ -13,6 +13,11 @@ import { openableExternalUrl } from './openExternalUrl';
 /** The host's own images: the only files a `file:` address may name. */
 const OWN_IMAGES = new Set<string>(['/Users/me/Library/Application Support/Code/User/globalStorage/forebrain.forebrain/images/abcd1234ef567890.png']);
 
+// A `file:` address is decoded by the path style it names, not by the host
+// running this check: this macOS address names a POSIX path on Windows too, so
+// the expectation is the same on every operating system.
+const MAC_POSIX: { windows: false } = { windows: false };
+
 test('an absolute https address opens', () => {
   assert.deepEqual(openableExternalUrl('https://a.b/c', OWN_IMAGES), { url: 'https://a.b/c' });
   assert.deepEqual(openableExternalUrl('HTTPS://open.example.com/device?code=AB12', OWN_IMAGES), {
@@ -43,11 +48,11 @@ test('an address longer than a browser bar opens nothing', () => {
 
 test('a file this host wrote opens, by the URI the host itself handed out', () => {
   const own = 'file:///Users/me/Library/Application%20Support/Code/User/globalStorage/forebrain.forebrain/images/abcd1234ef567890.png';
-  assert.deepEqual(openableExternalUrl(own, OWN_IMAGES), { url: own });
+  assert.deepEqual(openableExternalUrl(own, OWN_IMAGES, MAC_POSIX), { url: own });
   // The same address with the spaces spelled out: the decoded path is what the
   // set holds, so the encoding a webview happens to send does not decide.
   const spelled = 'file:///Users/me/Library/Application Support/Code/User/globalStorage/forebrain.forebrain/images/abcd1234ef567890.png';
-  assert.deepEqual(openableExternalUrl(spelled, OWN_IMAGES), { url: spelled });
+  assert.deepEqual(openableExternalUrl(spelled, OWN_IMAGES, MAC_POSIX), { url: spelled });
 });
 
 test('a file this host did not write is refused', () => {
@@ -59,10 +64,10 @@ test('a file this host did not write is refused', () => {
     // Path traversal out of the images directory decodes to somewhere else.
     'file:///Users/me/Library/Application%20Support/Code/User/globalStorage/forebrain.forebrain/images/../secrets.json',
   ]) {
-    assert.deepEqual(openableExternalUrl(raw, OWN_IMAGES), { reason: 'scheme' }, raw);
+    assert.deepEqual(openableExternalUrl(raw, OWN_IMAGES, MAC_POSIX), { reason: 'scheme' }, raw);
   }
   // Nothing written yet: even the file: form of an address is refused.
-  assert.deepEqual(openableExternalUrl('file:///etc/passwd', new Set<string>()), { reason: 'scheme' });
+  assert.deepEqual(openableExternalUrl('file:///etc/passwd', new Set<string>(), MAC_POSIX), { reason: 'scheme' });
 });
 
 test('a Windows drive address decodes to the path the host recorded', () => {
