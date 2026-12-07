@@ -12,8 +12,12 @@ import (
 	"time"
 )
 
+// ErrNoLogin is the answer when no sign-in is stored for a provider:
+// nothing is wrong with what is stored — nothing is stored at all.
+var ErrNoLogin = errors.New("no MiniMax sign-in stored on this machine")
+
 // Credentials is one MiniMax sign-in, in the shape this package writes to
-// FOREBRAIN_HOME/minimax-<provider>.json. The field names are the token
+// FOREBRAIN_HOME/<provider id>.json. The field names are the token
 // endpoint's own, so the file is readable by anyone who knows the protocol;
 // identity and region say which grant and which account system it belongs to.
 type Credentials struct {
@@ -30,10 +34,14 @@ type Credentials struct {
 	Scope string `json:"scope,omitempty"`
 }
 
-// Load reads credentials from an explicit file path.
+// Load reads credentials from an explicit file path. A file that is not there
+// is ErrNoLogin: the login was never stored, which is not a broken one.
 func Load(path string) (Credentials, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return Credentials{}, ErrNoLogin
+		}
 		return Credentials{}, err
 	}
 	c, err := parseCredentials(raw)
@@ -104,7 +112,9 @@ func LoadProcessCredentials(ctx context.Context, home, provider string) (Credent
 			return Credentials{}, err
 		}
 		if raw == nil {
-			return Credentials{}, fmt.Errorf("MiniMax credentials in %s are incomplete; run /connect to log in", path)
+			// The store answers nil for "no row", the same absence the file
+			// branch sees as a missing file.
+			return Credentials{}, ErrNoLogin
 		}
 		c, err := parseCredentials(raw)
 		if err != nil {

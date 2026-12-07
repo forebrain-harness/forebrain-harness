@@ -642,7 +642,10 @@ func newMiniMaxLLM(prov, model, baseURL string, cfg *LLMProviderYAML) (llm.LLM, 
 	// composition root installed the store, the file otherwise — exactly like
 	// the transport that follows.
 	if _, err := client.Load(context.Background()); err != nil {
-		return nil, fmt.Errorf("MiniMax M plan login required for provider %s; run /connect: %w", prov, err)
+		if errors.Is(err, minimax.ErrNoLogin) {
+			return nil, fmt.Errorf("MiniMax M plan login required for provider %s; run /connect", prov)
+		}
+		return nil, fmt.Errorf("MiniMax M plan login for provider %s is unreadable; run /connect again: %w", prov, err)
 	}
 	inference := strings.TrimSpace(baseURL)
 	if inference == "" {

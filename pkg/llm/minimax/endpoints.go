@@ -53,9 +53,6 @@ const (
 	// Anthropic transport. The login is the credential; this value is not.
 	PlaceholderAPIKey = "sk-xxx"
 
-	// CredentialsPrefix is the base name of the login files, one per
-	// provider id, resolved against FOREBRAIN_HOME.
-	CredentialsPrefix = "minimax-"
 	// CredentialsSuffix is the login file's extension.
 	CredentialsSuffix = ".json"
 )
@@ -187,10 +184,10 @@ func ParseProvider(provider string) (Identity, Region, bool) {
 	return "", "", false
 }
 
-// CredentialsFile is the login file's name for one provider id, resolved
-// against FOREBRAIN_HOME so it sits beside forebrain.yaml.
+// CredentialsFile is the login file's name for one provider id (which already
+// carries the vendor prefix), resolved against FOREBRAIN_HOME.
 func CredentialsFile(provider string) string {
-	return CredentialsPrefix + strings.ToLower(strings.TrimSpace(provider)) + CredentialsSuffix
+	return strings.ToLower(strings.TrimSpace(provider)) + CredentialsSuffix
 }
 
 // DefaultPath is where one sign-in's credentials live under home.
