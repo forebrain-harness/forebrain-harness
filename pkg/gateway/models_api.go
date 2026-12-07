@@ -200,6 +200,11 @@ type llmModelCapsBody struct {
 	llmModelCaps
 	EffortsKnown  bool   `json:"efforts_known"`
 	EffortsSource string `json:"efforts_source,omitempty"`
+	// SendableEfforts is every level the client that sends this row's requests can
+	// put on the wire (turn.SendableEfforts): what the form's boxes may offer for
+	// a model no source describes (owner 2026-12-06). Nil means the protocol
+	// carries no effort parameter.
+	SendableEfforts []string `json:"sendable_efforts"`
 	// CatalogID is the catalog entry the values came from ("" for a name the
 	// catalog does not describe and for a model only the built-in model table
 	// knows), so the drawer shows what it matched.
@@ -369,10 +374,10 @@ func llmModelCatalogCaps(provider, model, catalogProvider, apiPath string) (llmM
 	if efforts, known := hit.ReasoningEfforts(); known && len(efforts) > 0 {
 		caps.Efforts = llmSendableEfforts(provider, model, apiPath, efforts)
 		// The catalog's off switch is its own level list naming "none": that is
-		// the capability, reported apart from the levels it appears in. Leaving
-		// it out made the form's own dropdown the only place the answer could
-		// come from, and it had none (plan 311). A level list the protocol trims
-		// "none" out of is no longer an off switch anybody can use.
+		// the capability, reported apart from the levels it appears in (plan
+		// 311). A toggle beside the levels puts none there (plan 449). A level
+		// list the protocol trims "none" out of is no longer an off switch
+		// anybody can use.
 		if slices.Contains(caps.Efforts, "none") {
 			off := true
 			caps.ReasoningOff = &off
@@ -1078,6 +1083,7 @@ func (s *Server) handleLLMModelCatalogCaps(w http.ResponseWriter, r *http.Reques
 	body := llmModelCapsBody{}
 	apiPath := llmModelAPIPathOf(write, stored)
 	body.llmModelCaps, body.CatalogID = llmModelCatalogCaps(provider, model, llmModelCatalogProviderOf(write, stored), apiPath)
+	body.SendableEfforts = turn.SendableEfforts(provider, model, apiPath)
 	// The dropdown offers only what the row's protocol can send (plans 311, 318):
 	// a custom Messages model must not show the levels its client drops.
 	effortsSource := ""

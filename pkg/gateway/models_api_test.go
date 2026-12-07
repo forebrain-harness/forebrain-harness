@@ -483,7 +483,7 @@ func TestLLMModelsAPICatalogCaps(t *testing.T) {
 	// A model nothing lists has no catalog values at all.
 	rec = do(http.MethodGet, "/api/llm-models/catalog-caps?provider=deepseek&model=nothing-at-all")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.JSONEq(t, `{"efforts_known":false}`, rec.Body.String())
+	require.JSONEq(t, `{"efforts_known":false,"sendable_efforts":["none","minimal","low","medium","high","xhigh","max"]}`, rec.Body.String())
 
 	require.Equal(t, http.StatusBadRequest, do(http.MethodGet, "/api/llm-models/catalog-caps").Code)
 
@@ -523,6 +523,61 @@ func TestLLMModelsAPICatalogCaps(t *testing.T) {
 		require.False(t, *body.Images, rec.Body.String())
 		require.Equal(t, "mistralish/mistral-large", body.CatalogID)
 	})
+}
+
+// The form's boxes may offer only what the client that sends this row's
+// requests can put on the wire (owner 2026-12-06), so the capability answer
+// names that list apart from the model's own levels.
+func TestLLMModelCatalogCapsNamesWhatTheProtocolCanSend(t *testing.T) {
+	_, do := modelsPageServer(t)
+
+	// A miss: the answer is the protocol's own list.
+	rec := do(http.MethodGet, "/api/llm-models/catalog-caps?provider=custom&model=vendor-model&api_path=/v1/messages")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var body llmModelCapsBody
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, []string{"none", "low", "medium", "high", "xhigh", "max"}, body.SendableEfforts)
+
+	rec = do(http.MethodGet, "/api/llm-models/catalog-caps?provider=custom&model=vendor-model&api_path=/chat/completions")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	body = llmModelCapsBody{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, body.SendableEfforts)
+
+	// A provider whose name alone decides the client.
+	rec = do(http.MethodGet, "/api/llm-models/catalog-caps?provider=minimax&model=MiniMax-M3")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	body = llmModelCapsBody{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, []string{"none", "low", "medium", "high", "xhigh", "max"}, body.SendableEfforts)
+
+	// A protocol that carries no effort parameter answers nil — the key is in
+	// the JSON with a null value, so the form reads it as "nothing to offer"
+	// rather than "every level".
+	rec = do(http.MethodGet, "/api/llm-models/catalog-caps?provider=opencode-go&model=gemini-unknown&base_url=https://llm.example.com")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	value, present := raw["sendable_efforts"]
+	require.True(t, present, "sendable_efforts must be present in %s", rec.Body.String())
+	require.Nil(t, value)
+
+	// A catalog hit: the entry's toggle leads its levels with none, and the
+	// Messages line cannot trim any of them away.
+	useGatewayCatalog(t, `{"acme/switchable": {"id":"acme/switchable","reasoning":true,"reasoning_options":[{"type":"toggle"},{"type":"effort","values":["low","high"]}]}}`)
+	rec = do(http.MethodGet, "/api/llm-models/catalog-caps?provider=acme&model=switchable&base_url=https://llm.example.com")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	body = llmModelCapsBody{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, []string{"none", "low", "high"}, body.Efforts)
+	require.NotNil(t, body.ReasoningOff)
+	require.True(t, *body.ReasoningOff)
+
+	rec = do(http.MethodGet, "/api/llm-models/catalog-caps?provider=acme&model=switchable&base_url=https://llm.example.com&api_path=/v1/messages")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	body = llmModelCapsBody{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, []string{"none", "low", "high"}, body.Efforts, "none, low and high are all sendable on Messages")
 }
 
 // A capability answer is only the levels the client that sends this row's
@@ -1181,10 +1236,12 @@ func TestLLMModelCapsOffDefault(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var body llmModelCapsBody
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-		// The Messages client sends neither none nor minimal, so the model's own
-		// off capability cannot be offered there either.
-		require.Equal(t, []string{"low", "medium"}, body.Efforts)
-		require.Nil(t, body.ReasoningOff)
+		// The Messages client sends neither minimal nor a level outside its
+		// set; none it sends as no effort parameter at all, so the model's own
+		// off capability stays offered there.
+		require.Equal(t, []string{"none", "low", "medium"}, body.Efforts)
+		require.NotNil(t, body.ReasoningOff)
+		require.True(t, *body.ReasoningOff)
 
 		// The same model on a protocol that sends everything keeps them.
 		rec = do(http.MethodGet, "/api/llm-models/catalog-caps?provider=custom&model=gateway-messages-model&api_path=/chat/completions")

@@ -6557,7 +6557,7 @@ func TestChatSessionModelEndpoints(t *testing.T) {
 	require.Equal(t, modalities{images: true, pdf: true, video: true}, caps["glm-5.3-flash"])
 	require.Equal(t, modalities{}, caps["deepseek-chat"])
 	require.Equal(t, modalities{}, caps["deepseek-v4-pro"])
-	require.Equal(t, []string{"low", "high", "max"}, efforts["deepseek-v4-pro"])
+	require.Equal(t, []string{"none", "low", "high", "max"}, efforts["deepseek-v4-pro"])
 	publishedBefore := run.PrimaryModelSelection(runner)
 
 	// A conversation that does not exist yet reads the same model and options
@@ -6916,7 +6916,7 @@ func TestSessionModelOptionsCarryOpenCodeEfforts(t *testing.T) {
 	require.Len(t, options, 3)
 	require.Equal(t, []string{"low", "high", "max"}, options[0].Efforts)
 	require.Empty(t, options[1].Efforts, "a toggle-only model has no level to pick")
-	require.Equal(t, []string{"low", "medium", "xhigh"}, options[2].Efforts, "the Anthropic client can send xhigh")
+	require.Equal(t, []string{"none", "low", "medium", "xhigh"}, options[2].Efforts, "the Anthropic client can send xhigh")
 }
 
 // One provider/model configured twice is two rows — two endpoints, two level

@@ -891,17 +891,18 @@ func TestSubagentEffortMustBeOneItsModelRowCanSend(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, "high", findSubagentEntry(t, f.subagentEntries(t), "explore").ReasoningEffort)
 
-	// The custom-subagent path answers the same way: none is off, which this
-	// protocol cannot say either.
+	// The custom-subagent path answers the same way: none is off, and the
+	// Messages client sends it as no effort parameter at all (owner 2026-12-06).
 	rec = f.do(t, http.MethodPost, "/api/agents/primary/main/subagents", map[string]any{
 		"name": "alpha", "description": "handles alpha", "system_prompt": "You handle alpha.",
 		"model": messagesRow, "reasoning_effort": "none",
 	})
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "none", findSubagentEntry(t, f.subagentEntries(t), "alpha").ReasoningEffort)
 
 	// Nothing named is the row's own default, which is always allowed.
 	rec = f.do(t, http.MethodPost, "/api/agents/primary/main/subagents", map[string]any{
-		"name": "alpha", "description": "handles alpha", "system_prompt": "You handle alpha.",
+		"name": "beta", "description": "handles beta", "system_prompt": "You handle beta.",
 		"model": messagesRow, "reasoning_effort": "",
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
