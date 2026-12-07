@@ -3933,7 +3933,9 @@ func TestMiniMaxLoginTokenIsWhatLeavesAfterConnect(t *testing.T) {
 }
 
 // A MiniMax row without the login says where one comes from, verbatim: the
-// sentence a person reads must name the command that fixes it.
+// sentence a person reads must name the command that fixes it, and only that —
+// nothing is stored, so the row must not be blamed for a file that was never
+// read.
 func TestMiniMaxRowWithoutALoginPointsAtConnect(t *testing.T) {
 	t.Setenv("FOREBRAIN_HOME", t.TempDir())
 	_, err := NewLLMFromYAML(&LLMProviderYAML{
@@ -3941,7 +3943,14 @@ func TestMiniMaxRowWithoutALoginPointsAtConnect(t *testing.T) {
 		Model:    "MiniMax-M3.1-Flash",
 		BaseURL:  "https://agent.minimax.io/mavis/api/v1/llm",
 	})
-	if err == nil || !strings.Contains(err.Error(), "/connect") {
-		t.Fatalf("err = %v, want a login hint", err)
+	if err == nil {
+		t.Fatal("err = nil, want a login hint")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "login required") || !strings.Contains(msg, "/connect") {
+		t.Fatalf("err = %q, want a login hint that names /connect", msg)
+	}
+	if strings.Contains(msg, "are incomplete") || strings.Contains(msg, ".json") {
+		t.Fatalf("err = %q, want no claim about a stored file: nothing is stored", msg)
 	}
 }
