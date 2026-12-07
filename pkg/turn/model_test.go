@@ -649,7 +649,7 @@ func TestChooseModelUsesTheModelsOwnEffortLevels(t *testing.T) {
 		{model: "minimax-m3"},
 		// Anthropic messages: the catalog's levels, all of which the client
 		// can send.
-		{model: "qwen3.8-max", want: []string{"low", "medium", "xhigh"}},
+		{model: "qwen3.8-max", want: []string{"none", "low", "medium", "xhigh"}},
 	} {
 		res := Choose(f.ctx, SlashChoice{Command: "model", Value: f.choiceLabel(t, "opencode-go", tc.model)})
 		require.True(t, res.Handled)

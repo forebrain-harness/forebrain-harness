@@ -150,8 +150,8 @@ func TestModelAssetCoversUpstream(t *testing.T) {
 		{id: "openai/gpt-5.5", efforts: []string{"none", "low", "medium", "high", "xhigh"}},
 		{id: "xai/grok-4.3", efforts: []string{"none", "low", "medium", "high", "xhigh"}},
 		{id: "zhipuai/glm-5.3-flash", efforts: []string{"low", "high", "max"}},
-		{id: "anthropic/claude-sonnet-5", efforts: []string{"low", "medium", "high", "xhigh", "max"}},
-		{id: "alibaba/qwen3.8-max", efforts: []string{"low", "medium", "xhigh"}},
+		{id: "anthropic/claude-sonnet-5", efforts: []string{"none", "low", "medium", "high", "xhigh", "max"}},
+		{id: "alibaba/qwen3.8-max", efforts: []string{"none", "low", "medium", "xhigh"}},
 		{id: "opencode-go/glm-5.3", efforts: []string{"low", "high", "max"}},
 		// A toggle, a token budget, or a model that does not reason at all:
 		// the row exists, the levels are empty.

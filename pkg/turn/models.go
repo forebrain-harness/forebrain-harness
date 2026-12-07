@@ -231,6 +231,16 @@ func SetupReasoningEfforts(provider, model, apiPath string, levels []string) []s
 	return filterSendableEfforts(provider, model, apiPath, OrderedEfforts(levels))
 }
 
+// SendableEfforts is every thinking level the client that sends this row's
+// requests can put on the wire, in effortLevelOrder: the list a form offers to
+// tick for a model no source describes (owner 2026-12-06: the boxes list what
+// the protocol can send, nothing else). It is filterSendableEfforts asked
+// about all the levels at once; a protocol that carries no effort parameter
+// answers nil.
+func SendableEfforts(provider, model, apiPath string) []string {
+	return filterSendableEfforts(provider, model, apiPath, effortLevelOrder)
+}
+
 // filterSendableEfforts keeps the levels this build can put on the wire for a
 // model, in the order the caller named them.
 //
@@ -247,9 +257,13 @@ func filterSendableEfforts(provider, model, apiPath string, levels []string) []s
 		// The generateContent client carries no effort parameter.
 		return nil
 	case opencode.ProtocolAnthropic:
+		// The Messages client writes output_config.effort and nothing else, so a
+		// level outside the API's set would be dropped from the request. 「关闭」 is
+		// the exception: it is sent as no effort parameter at all, which is thinking
+		// off on this protocol as on every other (owner 2026-12-06).
 		out := make([]string, 0, len(levels))
 		for _, level := range levels {
-			if anthropic.AcceptsEffort(level) {
+			if level == "none" || anthropic.AcceptsEffort(level) {
 				out = append(out, level)
 			}
 		}

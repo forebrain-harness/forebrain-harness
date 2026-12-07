@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -133,7 +134,8 @@ var reasoningEffortLevels = map[string]bool{
 // reasoning_options name, in file order, de-duplicated, and restricted to
 // levels this build knows how to send. known is false when the entry carries
 // no reasoning_options field at all; known with no levels means the model
-// reasons with nothing to pick between (a toggle or a token budget).
+// reasons with nothing to pick between (a toggle or a token budget alone); a
+// toggle beside levels is the off switch and puts none first.
 func (m Model) ReasoningEfforts() ([]string, bool) {
 	return effortsFromOptions(m.ReasoningOptions, m.ReasoningKnown)
 }
@@ -143,24 +145,36 @@ func (h Hit) ReasoningEfforts() ([]string, bool) {
 	return effortsFromOptions(h.ReasoningOptions, h.ReasoningKnown)
 }
 
+// effortsFromOptions lists the discrete levels an entry's reasoning_options
+// name, in file order, de-duplicated, and restricted to levels this build
+// knows how to send. A toggle (reasons or does not) beside levels is the off
+// switch: it puts "none" first, the way a vendor that names none in its
+// values declares the same thing (owner 2026-12-06). A toggle with nothing to
+// switch between adds no level: the entry stays "known, no levels".
 func effortsFromOptions(options []ReasoningOption, known bool) ([]string, bool) {
 	if !known {
 		return nil, false
 	}
 	var out []string
 	seen := make(map[string]bool, len(options))
+	toggle := false
 	for _, option := range options {
-		if !strings.EqualFold(strings.TrimSpace(option.Type), "effort") {
-			continue
-		}
-		for _, value := range option.Values {
-			level := strings.ToLower(strings.TrimSpace(value))
-			if level == "" || !reasoningEffortLevels[level] || seen[level] {
-				continue
+		switch strings.ToLower(strings.TrimSpace(option.Type)) {
+		case "toggle":
+			toggle = true
+		case "effort":
+			for _, value := range option.Values {
+				level := strings.ToLower(strings.TrimSpace(value))
+				if level == "" || !reasoningEffortLevels[level] || seen[level] {
+					continue
+				}
+				seen[level] = true
+				out = append(out, level)
 			}
-			seen[level] = true
-			out = append(out, level)
 		}
+	}
+	if toggle && len(out) > 0 && !seen["none"] {
+		out = append([]string{"none"}, out...)
 	}
 	return out, true
 }
@@ -952,7 +966,7 @@ func applyModelOverride(provider string, hit Hit, override ModelOverride) Hit {
 		if override.Efforts != nil && (len(levels) == 0 || LoginBackedProvider(provider)) {
 			levels = override.Efforts
 		}
-		if override.ReasoningOff != nil && *override.ReasoningOff {
+		if override.ReasoningOff != nil && *override.ReasoningOff && !slices.Contains(levels, "none") {
 			levels = append([]string{"none"}, levels...)
 		}
 		hit.ReasoningOptions = []ReasoningOption{{Type: "effort", Values: levels}}
