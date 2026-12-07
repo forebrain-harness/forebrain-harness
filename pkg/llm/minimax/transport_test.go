@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -70,8 +71,9 @@ func TestTransportForCodeAnnouncesTheAgentIdentity(t *testing.T) {
 			t.Fatalf("%s = %q, want %q (headers %v)", want.header, got, want.value, seen)
 		}
 	}
-	if seen.Get("X-Mavis-Timezone-Offset") == "" {
-		t.Fatalf("no timezone header: %v", seen)
+	_, offset := time.Now().Zone()
+	if got, want := seen.Get("X-Mavis-Timezone-Offset"), strconv.Itoa(offset); got != want {
+		t.Fatalf("X-Mavis-Timezone-Offset = %q, want %q (seconds east of UTC, the official client's getTimezoneOffset()*-60)", got, want)
 	}
 }
 

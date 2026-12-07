@@ -58,8 +58,11 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		// gateway reads both.
 		clone.Header.Set("x-api-key", PlaceholderAPIKey)
 		clone.Header.Set("X-Mavis-Agent-Id", "main")
+		// Seconds east of UTC, which is what Zone already reports and what the
+		// official client computes (getTimezoneOffset() * -60 there): UTC+8 is
+		// 28800, not -28800.
 		_, offset := time.Now().Zone()
-		clone.Header.Set("X-Mavis-Timezone-Offset", strconv.Itoa(-offset))
+		clone.Header.Set("X-Mavis-Timezone-Offset", strconv.Itoa(offset))
 		if session := strings.TrimSpace(llm.AgentSessionIDFromContext(req.Context())); session != "" {
 			clone.Header.Set("X-Mavis-Session-Id", session)
 		}
