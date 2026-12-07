@@ -1090,6 +1090,7 @@ func (p *RunnerPool) buildEntryLocked(ctx context.Context, project state.Project
 		AgentName:     baseDeps.AgentName,
 		StateDir:      baseDeps.StateDir,
 		Actions:       baseDeps.Actions,
+		PageCount:     baseDeps.PageCount,
 		MCPServers:    frozenServers,
 		MCPProject:    mcpRes.ProjectRoot,
 		MCPDisabled:   mcpRes.Disabled,

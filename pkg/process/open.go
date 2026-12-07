@@ -24,6 +24,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/lsp"
 	"github.com/forebrain-harness/forebrain-harness/pkg/mcp"
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
+	"github.com/forebrain-harness/forebrain-harness/pkg/pdf"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/session"
@@ -708,6 +709,12 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 		MemoryStore:      memStore,
 		SessionStore:     sessStore,
 		RunRT:            runSvc,
+		// A PDF attachment is estimated by its pages, and the renderer's own
+		// page counter is the one that knows them. The composition root is
+		// the only layer that may import it (pkg/run may not), so it is
+		// injected here and the runner pool copies it into every project
+		// runner.
+		PageCount: pdf.PageCount,
 	}
 	// No re-resolution either: the base runner never hosts MCP, so a
 	// conversation that begins re-resolves on its project's runner, never

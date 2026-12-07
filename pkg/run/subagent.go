@@ -3614,6 +3614,7 @@ func continueForkSubagent(ctx context.Context, fac Factory, record agent.History
 		nativeMedia: func(ctx context.Context) llm.NativeMediaKinds {
 			return NativeMediaKinds(ctx, own, record.WorkerSessionID)
 		},
+		pageCount: own.pageCount(),
 	}
 	history, err := ts.history(ctx, record.WorkerSessionID)
 	if err != nil {

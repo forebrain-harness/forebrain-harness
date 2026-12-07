@@ -89,6 +89,15 @@ type Deps struct {
 	// list it was built with would keep reporting the one it froze at
 	// startup.
 	MCPDiagnostics func(frozen []appcfg.MCPServerConfig) mcp.ProjectMCPScopeSummary
+	// PageCount reports how many pages a PDF has without rendering it. It is
+	// pdf.PageCount, installed by the composition root — the one place that
+	// may import the renderer's package: pkg/run may not (its fan-out is at
+	// the architecture ceiling), and pkg/llm sits below both. A PDF
+	// attachment is estimated by its pages the way a provider bills it, so
+	// the reader that rebuilds one from disk asks this for its length
+	// (stampFilePartEstimate). Nil on a Runner assembled without one; its
+	// PDFs are then estimated by the conservative bound.
+	PageCount func(path string, data []byte) (int, error)
 	// MCPResolve re-resolves this Runner's effective MCP list from the
 	// configuration and the project files on disk. Composition supplies it:
 	// pkg/process is the one place that knows the three scope layers, the
@@ -1275,6 +1284,7 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 		resolver:            runnerFileResolver{r},
 		projectInstructions: instructionsFor,
 		nativeMedia:         func(ctx context.Context) llm.NativeMediaKinds { return NativeMediaKinds(ctx, r, "") },
+		pageCount:           r.pageCount(),
 	}
 	a.SetSessionBuilder(r.transcript.build)
 	// The permission runtime is rebuilt on every load regardless of the action

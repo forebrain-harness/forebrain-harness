@@ -86,6 +86,10 @@ type transcriptSession struct {
 	// Nil means none — a builder assembled without one (tests, a surface with
 	// no capability data) replays every attachment as the text it always was.
 	nativeMedia func(ctx context.Context) llm.NativeMediaKinds
+	// pageCount sizes a PDF attachment by its pages as the request is built
+	// (Deps.PageCount). Nil — a builder assembled without one — leaves the
+	// history's and the live input's PDFs to the conservative bound.
+	pageCount func(path string, data []byte) (int, error)
 }
 
 // mediaKindsFor answers what the conversation's model takes directly, but only
@@ -163,7 +167,7 @@ func (t transcriptSession) history(ctx context.Context, sessionID string) ([]llm
 	if err != nil {
 		return nil, err
 	}
-	transcript := rehydrateImageReferences(ctx, t.resolver, entries, t.mediaKindsFor(ctx, entries))
+	transcript := rehydrateImageReferences(ctx, t.resolver, entries, t.mediaKindsFor(ctx, entries), t.pageCount)
 	if len(transcript) == 0 {
 		transcript = []llm.Message{}
 	}
@@ -174,6 +178,11 @@ func (t transcriptSession) history(ctx context.Context, sessionID string) ([]llm
 // input.
 func (t transcriptSession) build(ctx context.Context, parts []llm.ContentPart) ([]llm.Message, int, error) {
 	messages := t.head(ctx)
+	// The turn's own attachments are sized here, once, for every branch
+	// below: a surface hands over the parts it built, and the first request
+	// of the turn then estimates a PDF by the same page count every later
+	// replay of its row does.
+	parts = t.withFilePartEstimates(ctx, parts)
 	addendum := strings.TrimSpace(tool.SystemAddendumFromContext(ctx))
 	activations, _ := explicitSkillActivationsFromContext(ctx)
 	// One activation message per explicitly selected skill, in load order,
@@ -252,6 +261,20 @@ func maxOne(n int) int {
 		return 1
 	}
 	return 0
+}
+
+// withFilePartEstimates returns parts with each PDF file part carrying what
+// it costs the model, on a copy: the parts are the surface's. A builder
+// without a page counter returns them as they are.
+func (t transcriptSession) withFilePartEstimates(ctx context.Context, parts []llm.ContentPart) []llm.ContentPart {
+	if t.pageCount == nil {
+		return parts
+	}
+	out := append([]llm.ContentPart(nil), parts...)
+	for i := range out {
+		stampFilePartEstimate(ctx, &out[i], t.pageCount)
+	}
+	return out
 }
 
 // FileReferenceResolver maps a file_id (from a persisted file_reference part)
@@ -339,10 +362,13 @@ func (r FilertResolver) ResolveFilePath(ctx context.Context, fileID string) (str
 // Rehydration is best-effort: any failure (missing resolver, unresolved path,
 // unreadable file, unsupported format) leaves the original text placeholder
 // intact. The function never returns an error.
-func rehydrateImageReferences(ctx context.Context, resolver FileReferenceResolver, entries []state.TranscriptEntry, media llm.NativeMediaKinds) []llm.Message {
+//
+// pageCount sizes a rebuilt PDF by its pages (Deps.PageCount); nil leaves it
+// to the conservative bound.
+func rehydrateImageReferences(ctx context.Context, resolver FileReferenceResolver, entries []state.TranscriptEntry, media llm.NativeMediaKinds, pageCount func(path string, data []byte) (int, error)) []llm.Message {
 	out := make([]llm.Message, len(entries))
 	for i, e := range entries {
-		out[i] = rehydrateMessageMedia(ctx, resolver, e.Message, e.FileRefs, media)
+		out[i] = rehydrateMessageMedia(ctx, resolver, e.Message, e.FileRefs, media, pageCount)
 	}
 	return out
 }
@@ -353,9 +379,13 @@ func rehydrateImageReferences(ctx context.Context, resolver FileReferenceResolve
 // it sends the same message now as every later request replays, so the
 // request's prefix stays cached and the turn's own message is never written
 // to the transcript a second time.
+//
+// The parts are the turn's live input and reach the request through the
+// session builder, which sizes their PDFs when it assembles the request
+// (transcriptSession.build); nothing is counted here.
 func UserInputParts(ctx context.Context, resolver FileReferenceResolver, partsJSON string, media llm.NativeMediaKinds) []llm.ContentPart {
 	parts, _, _, _ := state.ParseMessageParts(partsJSON, "")
-	return rehydrateMessageMedia(ctx, resolver, llm.UserMessage(parts...), state.ExtractFileRefInfos(partsJSON), media).Parts
+	return rehydrateMessageMedia(ctx, resolver, llm.UserMessage(parts...), state.ExtractFileRefInfos(partsJSON), media, nil).Parts
 }
 
 // rehydrateMessageMedia replaces the text placeholder ParseMessageParts
@@ -370,15 +400,15 @@ func UserInputParts(ctx context.Context, resolver FileReferenceResolver, partsJS
 //
 // A user row's images are then each followed by the line naming the file they
 // are stored in (withImageSourceNotes), so the model can open it itself.
-func rehydrateMessageMedia(ctx context.Context, resolver FileReferenceResolver, msg llm.Message, refs []state.FileRefInfo, media llm.NativeMediaKinds) llm.Message {
-	msg = rehydrateMessageFileMedia(ctx, resolver, msg, refs, media)
+func rehydrateMessageMedia(ctx context.Context, resolver FileReferenceResolver, msg llm.Message, refs []state.FileRefInfo, media llm.NativeMediaKinds, pageCount func(path string, data []byte) (int, error)) llm.Message {
+	msg = rehydrateMessageFileMedia(ctx, resolver, msg, refs, media, pageCount)
 	if msg.Role == llm.RoleUser {
 		msg.Parts = withImageSourceNotes(msg.Parts)
 	}
 	return msg
 }
 
-func rehydrateMessageFileMedia(ctx context.Context, resolver FileReferenceResolver, msg llm.Message, refs []state.FileRefInfo, media llm.NativeMediaKinds) llm.Message {
+func rehydrateMessageFileMedia(ctx context.Context, resolver FileReferenceResolver, msg llm.Message, refs []state.FileRefInfo, media llm.NativeMediaKinds, pageCount func(path string, data []byte) (int, error)) llm.Message {
 	if resolver == nil || len(refs) == 0 || (msg.Role != llm.RoleUser && msg.Role != llm.RoleTool) {
 		return msg
 	}
@@ -397,11 +427,11 @@ func rehydrateMessageFileMedia(ctx context.Context, resolver FileReferenceResolv
 			// directly; every other file keeps the placeholder it has always
 			// replayed as, byte for byte.
 			if media.Any() {
-				rehydrateNativeMediaReference(ctx, resolver, &parts, ref, media)
+				rehydrateNativeMediaReference(ctx, resolver, &parts, ref, media, pageCount)
 			}
 			continue
 		}
-		if mime == "" && media.Any() && rehydrateNativeMediaReference(ctx, resolver, &parts, ref, media) {
+		if mime == "" && media.Any() && rehydrateNativeMediaReference(ctx, resolver, &parts, ref, media, pageCount) {
 			// A reference stored without its type is still a PDF, an audio clip
 			// or a video when its bytes say so — the same rule an image follows
 			// below, asked first because only one of the two can send it.
@@ -518,7 +548,10 @@ func InputPreview(s string, max int) string {
 // the model sees on this request is the message the turn sent. Nothing here
 // reads a file the model does not take: a conversation that never switches to a
 // model with the capability pays nothing.
-func rehydrateNativeMediaReference(ctx context.Context, resolver FileReferenceResolver, parts *[]llm.ContentPart, ref state.FileRefInfo, media llm.NativeMediaKinds) bool {
+//
+// pageCount sizes the rebuilt PDF by its pages; nil leaves it to the
+// conservative bound.
+func rehydrateNativeMediaReference(ctx context.Context, resolver FileReferenceResolver, parts *[]llm.ContentPart, ref state.FileRefInfo, media llm.NativeMediaKinds, pageCount func(path string, data []byte) (int, error)) bool {
 	kind := llm.NativeMediaKindOfMIME(ref.MIMEType)
 	if !media.Has(kind) && kind != "" {
 		return false
@@ -548,6 +581,7 @@ func rehydrateNativeMediaReference(ctx context.Context, resolver FileReferenceRe
 		replacePlaceholder(parts, placeholder, llm.Text(note))
 		return true
 	}
+	stampFilePartEstimate(ctx, &part, pageCount)
 	replacePlaceholder(parts, placeholder, part)
 	return true
 }

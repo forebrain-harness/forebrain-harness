@@ -412,7 +412,7 @@ func TestToolImageRowPersistsAsReferenceAndRehydratesIdentically(t *testing.T) {
 	// base64 string and MIME included.
 	entries, err := sess.ListTranscriptMessagesWithRefs(ctx, "s1", 100)
 	require.NoError(t, err)
-	msgs := rehydrateImageReferences(ctx, PathResolver{}, entries, llm.NativeMediaKinds{})
+	msgs := rehydrateImageReferences(ctx, PathResolver{}, entries, llm.NativeMediaKinds{}, nil)
 	var rehydrated *llm.Message
 	for i := range msgs {
 		if msgs[i].Role == llm.RoleTool {
@@ -430,7 +430,7 @@ func TestToolImageRowPersistsAsReferenceAndRehydratesIdentically(t *testing.T) {
 	require.NoError(t, os.Remove(imgPath))
 	entries, err = sess.ListTranscriptMessagesWithRefs(ctx, "s1", 100)
 	require.NoError(t, err)
-	msgs = rehydrateImageReferences(ctx, PathResolver{}, entries, llm.NativeMediaKinds{})
+	msgs = rehydrateImageReferences(ctx, PathResolver{}, entries, llm.NativeMediaKinds{}, nil)
 	for i := range msgs {
 		if msgs[i].Role != llm.RoleTool {
 			continue
@@ -490,7 +490,7 @@ func TestToolImageRowRehydratesWithinProviderSideLimit(t *testing.T) {
 
 	entries, err := sess.ListTranscriptMessagesWithRefs(ctx, "s1", 100)
 	require.NoError(t, err)
-	msgs := rehydrateImageReferences(ctx, PathResolver{}, entries, llm.NativeMediaKinds{})
+	msgs := rehydrateImageReferences(ctx, PathResolver{}, entries, llm.NativeMediaKinds{}, nil)
 	var rehydrated *llm.Message
 	for i := range msgs {
 		if msgs[i].Role == llm.RoleTool {
@@ -580,7 +580,7 @@ func TestUserImageAttachmentRehydratesIdenticallyToLiveImageFile(t *testing.T) {
 	// Reload + rehydrate reproduces the live part field for field.
 	entries, err := sess.ListTranscriptMessagesWithRefs(ctx, "s1", 100)
 	require.NoError(t, err)
-	msgs := rehydrateImageReferences(ctx, PathResolver{}, entries, llm.NativeMediaKinds{})
+	msgs := rehydrateImageReferences(ctx, PathResolver{}, entries, llm.NativeMediaKinds{}, nil)
 	var rehydrated *llm.Message
 	for i := range msgs {
 		if msgs[i].Role == llm.RoleUser {
@@ -604,7 +604,7 @@ func TestUserImageAttachmentRehydratesIdenticallyToLiveImageFile(t *testing.T) {
 
 	entries, err = sess.ListTranscriptMessagesWithRefs(ctx, "s1", 100)
 	require.NoError(t, err)
-	msgs = rehydrateImageReferences(ctx, PathResolver{}, entries, llm.NativeMediaKinds{})
+	msgs = rehydrateImageReferences(ctx, PathResolver{}, entries, llm.NativeMediaKinds{}, nil)
 	rehydrated = nil
 	for i := range msgs {
 		if msgs[i].Role == llm.RoleUser {
@@ -649,7 +649,7 @@ func TestReviewRowReplaysWithoutASecondMention(t *testing.T) {
 
 	entries, err := sess.ListTranscriptMessagesWithRefs(ctx, "s1", 100)
 	require.NoError(t, err)
-	msgs := rehydrateImageReferences(ctx, PathResolver{}, entries, llm.NativeMediaKinds{})
+	msgs := rehydrateImageReferences(ctx, PathResolver{}, entries, llm.NativeMediaKinds{}, nil)
 	require.Len(t, msgs, 1)
 	got := msgs[0].Parts
 	require.Len(t, got, 3, "parts = %#v", got)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/lsp"
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
+	"github.com/forebrain-harness/forebrain-harness/pkg/pdf"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
@@ -756,5 +758,54 @@ func TestRegisteredInnerProjectKeepsTheLaunchBoundaryItHad(t *testing.T) {
 	}
 	if got := env.deps().Config().SandboxMode; got != appcfg.SandboxModeReadOnly {
 		t.Fatalf("sandbox = %q, want read-only", got)
+	}
+}
+
+// The composition root is the one layer that may import pkg/pdf (its fan-out
+// ceiling was raised from 20 to 21 for this on 2026-12-06), so both Deps it
+// builds carry the renderer's page counter: the base runtime's, installed by
+// Open, and a project runner's, which the pool copies from it. A PDF
+// attachment is then estimated by its pages on every runner; pkg/run cannot
+// take the import itself.
+func TestCompositionRootInstallsThePDFPageCounter(t *testing.T) {
+	ctx := context.Background()
+	home, project := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENAI_API_KEY", "test-key")
+	cfg := activeAgentTestConfig()
+	env, err := Open(ctx, OpenOptions{
+		Home: home, LaunchDir: project, Config: &cfg,
+		SessionSource: memory.SessionSourceTUI,
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	resetProcessWideInstalls(t)
+	t.Cleanup(func() { env.Close() })
+
+	want := reflect.ValueOf(pdf.PageCount).Pointer()
+	if got := reflect.ValueOf(env.Deps.PageCount).Pointer(); got != want {
+		t.Fatalf("base runtime Deps.PageCount is %#x, want pdf.PageCount (%#x)", got, want)
+	}
+
+	projects := state.NewProjectStore(env.SQL, env.Deps.AgentName)
+	proj, err := projects.Create(ctx, state.CreateProjectInput{Name: "pdf", Root: "/tmp/pool-pdf", ProjectKey: "-tmp-pool-pdf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ensurePoolSessions(t, env, "sess-pdf")
+	if err := projects.BindSession(ctx, "sess-pdf", proj.ID); err != nil {
+		t.Fatal(err)
+	}
+	pool := NewRunnerPool(env, 4)
+	defer pool.Close()
+	r := pool.RunnerForSession(ctx, "sess-pdf")
+	if r == nil || r.Deps == nil {
+		t.Fatal("no project runner for the bound session")
+	}
+	if got := reflect.ValueOf(r.Deps.PageCount).Pointer(); got != want {
+		t.Fatalf("project runner Deps.PageCount is %#x, want pdf.PageCount (%#x)", got, want)
 	}
 }

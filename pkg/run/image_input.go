@@ -217,7 +217,7 @@ func sessionHistoryCarriesImage(ctx context.Context, r *Runner, sessionID string
 	if err != nil {
 		return false
 	}
-	for _, msg := range rehydrateImageReferences(ctx, r.FileResolver, entries, NativeMediaKinds(ctx, r, sid)) {
+	for _, msg := range rehydrateImageReferences(ctx, r.FileResolver, entries, NativeMediaKinds(ctx, r, sid), r.pageCount()) {
 		for _, part := range msg.Parts {
 			if part.Type == llm.ContentTypeImageBase64 || part.Type == llm.ContentTypeImageURL {
 				return true

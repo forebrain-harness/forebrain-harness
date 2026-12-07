@@ -69,6 +69,14 @@ type ContentPart struct {
 	// reload re-derives the exact same part from the file. It never reaches a
 	// provider — every projection switches on Type and ignores it.
 	SourcePath string
+	// EstimatedTokens is what the local occupancy estimator counts this part
+	// as, when the reader that built it already knows: a PDF's page count ×
+	// ImageTokens, taken where its bytes were read. It is for the local
+	// estimator only — never serialized to a provider, and never part of a
+	// row: the row carries it as a file_reference's est_tokens, and a replay
+	// recomputes it from the same bytes. Zero means the estimator's own rule
+	// applies.
+	EstimatedTokens int `json:"-"`
 }
 
 // CompactionState is an opaque server-generated Responses API compaction item.
