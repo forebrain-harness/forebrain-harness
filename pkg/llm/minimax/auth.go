@@ -17,7 +17,7 @@ import (
 var ErrNoLogin = errors.New("no MiniMax sign-in stored on this machine")
 
 // Credentials is one MiniMax sign-in, in the shape this package writes to
-// FOREBRAIN_HOME/minimax-<provider>.json. The field names are the token
+// FOREBRAIN_HOME/<provider id>.json. The field names are the token
 // endpoint's own, so the file is readable by anyone who knows the protocol;
 // identity and region say which grant and which account system it belongs to.
 type Credentials struct {
