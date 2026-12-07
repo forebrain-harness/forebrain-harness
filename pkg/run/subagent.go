@@ -4884,7 +4884,8 @@ func orderedEffortLevels(levels []string) []string {
 // then keep only what the client this row speaks can put on the wire
 // (opencode.ClientProtocol is the same decision pkg/run/config.go builds the
 // client with). Google's generateContent carries no effort parameter;
-// Anthropic's Messages client drops the levels AcceptsEffort rejects.
+// Anthropic's Messages client drops the levels AcceptsEffort rejects, none
+// excepted: it is sent as no effort parameter at all.
 func sendableEffortLevels(provider, model, apiPath string, levels []string) []string {
 	levels = orderedEffortLevels(levels)
 	switch opencode.ClientProtocol(provider, model, apiPath) {
@@ -4893,7 +4894,7 @@ func sendableEffortLevels(provider, model, apiPath string, levels []string) []st
 	case opencode.ProtocolAnthropic:
 		out := make([]string, 0, len(levels))
 		for _, level := range levels {
-			if anthropic.AcceptsEffort(level) {
+			if level == "none" || anthropic.AcceptsEffort(level) {
 				out = append(out, level)
 			}
 		}

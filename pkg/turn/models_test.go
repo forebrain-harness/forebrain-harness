@@ -569,7 +569,7 @@ func TestModelChoicesReasoningEffortsForOpenCode(t *testing.T) {
 	require.Empty(t, byModel["minimax-m3"], "a toggle-only model has no level to pick")
 	// Anthropic protocol: the levels are the model's own, and the client can
 	// send every one of them (xhigh included).
-	require.Equal(t, []string{"low", "medium", "xhigh"}, byModel["qwen3.8-max"])
+	require.Equal(t, []string{"none", "low", "medium", "xhigh"}, byModel["qwen3.8-max"])
 	require.Empty(t, byModel["gemini-4-argon-contributor"], "the Google client has no effort parameter")
 	require.Empty(t, byModel["qwen3.7-plus"], "models.json has no row for it, so nothing is claimed")
 }
@@ -826,9 +826,9 @@ func TestModelReasoningEffortsFromTheCatalog(t *testing.T) {
 		{provider: "zhipuai", model: "glm-5.3-flash", want: []string{"low", "high", "max"}},
 		{provider: "zhipuai", model: "glm-4.5", want: nil, why: "a toggle, no discrete level"},
 		{provider: "deepseek", model: "deepseek-chat", want: nil, why: "the model does not reason"},
-		{provider: "anthropic", model: "claude-sonnet-5", want: []string{"low", "medium", "high", "xhigh", "max"}},
+		{provider: "anthropic", model: "claude-sonnet-5", want: []string{"none", "low", "medium", "high", "xhigh", "max"}},
 		{provider: "anthropic", model: "claude-haiku-4-5", want: nil, why: "a token budget, no discrete level"},
-		{provider: "alibaba", model: "qwen3.8-max", want: []string{"low", "medium", "xhigh"}},
+		{provider: "alibaba", model: "qwen3.8-max", want: []string{"none", "low", "medium", "xhigh"}},
 		{provider: "opencode-go", model: "glm-5.3", want: []string{"low", "high", "max"}},
 		{provider: "opencode-go", model: "gemini-4-argon-contributor", want: nil, why: "google protocol sends no effort"},
 		{provider: "opencode", model: "claude-sonnet-4-5", want: nil, why: "a token budget, no discrete level"},
@@ -880,23 +880,24 @@ func TestAnthropicProtocolModelsOfferOnlySendableLevels(t *testing.T) {
 		require.Equal(t, opencode.ProtocolAnthropic, protocol, "%s/%s must ride the Anthropic client", tc.provider, tc.model)
 	}
 
-	// none/minimal are outside the client's set, so they are never offered —
-	// on the OpenCode surfaces just as much as on the provider itself.
-	require.Equal(t, []string{"low", "medium", "xhigh"}, ModelReasoningEfforts("opencode-go", "qwen3.8-max"))
-	require.Equal(t, []string{"low", "max"}, ModelReasoningEfforts("opencode", "qwen3.8-flash"))
-	require.Equal(t, []string{"low", "high", "max"}, ModelReasoningEfforts("anthropic", "claude-test-tier"))
+	// minimal is outside the client's set, so it is never offered; none is
+	// sent as no effort parameter at all (owner 2026-12-06) — on the OpenCode
+	// surfaces just as much as on the provider itself.
+	require.Equal(t, []string{"none", "low", "medium", "xhigh"}, ModelReasoningEfforts("opencode-go", "qwen3.8-max"))
+	require.Equal(t, []string{"none", "low", "max"}, ModelReasoningEfforts("opencode", "qwen3.8-flash"))
+	require.Equal(t, []string{"none", "low", "high", "max"}, ModelReasoningEfforts("anthropic", "claude-test-tier"))
 
 	// The OpenAI-compatible client passes the parameter through, so there the
 	// catalog's own values are what a picker offers.
 	require.Equal(t, []string{"none", "minimal", "low"}, ModelReasoningEfforts("openai", "gpt-test-tier"))
 
-	// A row that names nothing this client can send yields no effort page at
-	// all rather than an empty one.
+	// A row whose every level but none the client drops yields the off switch
+	// alone rather than an empty effort page.
 	only, err := llm.Parse([]byte(`{"opencode-go/qwen3.8-max": {"id": "opencode-go/qwen3.8-max", "reasoning": true,
 		"reasoning_options": [{"type": "effort", "values": ["none", "minimal"]}]}}`))
 	require.NoError(t, err)
 	llm.SetGlobalCatalogForTest(only)
-	require.Empty(t, ModelReasoningEfforts("opencode-go", "qwen3.8-max"))
+	require.Equal(t, []string{"none"}, ModelReasoningEfforts("opencode-go", "qwen3.8-max"))
 }
 
 // The static catalog is the reference data, not the chat list: non-chat entries
@@ -1146,15 +1147,15 @@ func TestSetupReasoningEfforts(t *testing.T) {
 	require.Equal(t, input, levels, "the caller's slice is never modified")
 
 	// A provider whose client is the Anthropic one drops the levels it rejects,
-	// by name ...
-	require.Equal(t, []string{"low", "medium", "high", "max"},
+	// by name — none excepted: it is sent as no effort parameter at all ...
+	require.Equal(t, []string{"none", "low", "medium", "high", "max"},
 		SetupReasoningEfforts("anthropic", "claude-sonnet-5", "", []string{"none", "minimal", "low", "medium", "high", "max"}))
-	require.Equal(t, []string{"low", "medium", "xhigh", "max"},
+	require.Equal(t, []string{"none", "low", "medium", "xhigh", "max"},
 		SetupReasoningEfforts("minimax", "MiniMax-M2.7", "", []string{"none", "low", "xhigh", "medium", "max"}))
 	// ... and by path, which is what a custom model names instead.
-	require.Equal(t, []string{"low", "medium"}, SetupReasoningEfforts("custom", "vendor-model", "/v1/messages",
+	require.Equal(t, []string{"none", "low", "medium"}, SetupReasoningEfforts("custom", "vendor-model", "/v1/messages",
 		[]string{"none", "minimal", "low", "medium"}))
-	require.Equal(t, []string{"low", "medium"}, SetupReasoningEfforts("custom", "vendor-model", "/messages/",
+	require.Equal(t, []string{"none", "low", "medium"}, SetupReasoningEfforts("custom", "vendor-model", "/messages/",
 		[]string{"none", "minimal", "low", "medium"}), "a trailing slash still names Messages")
 	// The other two protocols pass the parameter through.
 	require.Equal(t, []string{"none", "minimal", "low"},
@@ -1166,7 +1167,7 @@ func TestSetupReasoningEfforts(t *testing.T) {
 	// no effort parameter at all, and the Anthropic one trims.
 	require.Nil(t, SetupReasoningEfforts("opencode-go", "gemini-4-argon-contributor", "/chat/completions",
 		[]string{"none", "low", "high"}))
-	require.Equal(t, []string{"low", "high"},
+	require.Equal(t, []string{"none", "low", "high"},
 		SetupReasoningEfforts("opencode", "claude-sonnet-4-5", "/chat/completions", []string{"none", "low", "high"}))
 
 	// A plugin's factory owns the request shape, so its provider is never
@@ -1180,4 +1181,19 @@ func TestSetupReasoningEfforts(t *testing.T) {
 	// Nothing to offer is nothing to ask.
 	require.Nil(t, SetupReasoningEfforts("openai", "gpt-5", "", nil))
 	require.Nil(t, SetupReasoningEfforts("openai", "gpt-5", "", []string{}))
+}
+
+// SendableEfforts is what a form may offer to tick for a model no source
+// describes (owner 2026-12-06): every level the client that sends this row's
+// requests can put on the wire, in the one picker order.
+func TestSendableEfforts(t *testing.T) {
+	require.Equal(t, []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"},
+		SendableEfforts("custom", "vendor-model", "/chat/completions"))
+	require.Equal(t, []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"},
+		SendableEfforts("custom", "vendor-model", "/responses"))
+	require.Equal(t, []string{"none", "low", "medium", "high", "xhigh", "max"},
+		SendableEfforts("custom", "vendor-model", "/v1/messages"))
+	require.Equal(t, []string{"none", "low", "medium", "high", "xhigh", "max"},
+		SendableEfforts("minimax", "MiniMax-M3", ""))
+	require.Nil(t, SendableEfforts("opencode-go", "gemini-4-argon-contributor", ""))
 }

@@ -172,8 +172,8 @@ func TestParseCarriesKindAndReasoningOptions(t *testing.T) {
 	if !gpt5.ReasoningKnown {
 		t.Fatal("openai/gpt-5 must report its reasoning_options as known")
 	}
-	if levels, _ := gpt5.ReasoningEfforts(); !reflect.DeepEqual(levels, []string{"minimal", "low"}) {
-		t.Fatalf("openai/gpt-5 levels = %v, want [minimal low]", levels)
+	if levels, _ := gpt5.ReasoningEfforts(); !reflect.DeepEqual(levels, []string{"none", "minimal", "low"}) {
+		t.Fatalf("openai/gpt-5 levels = %v, want [none minimal low]", levels)
 	}
 
 	whisper, ok := c.LookupModel("openai/whisper-large-v3")
@@ -220,8 +220,30 @@ func TestReasoningEffortsMergesEffortsInOrder(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	m, _ := c.LookupModel("alibaba/qwen3.8-max")
-	if levels, known := m.ReasoningEfforts(); !known || !reflect.DeepEqual(levels, []string{"low", "medium", "xhigh"}) {
-		t.Fatalf("levels = %v, known=%v; want [low medium xhigh]", levels, known)
+	if levels, known := m.ReasoningEfforts(); !known || !reflect.DeepEqual(levels, []string{"none", "low", "medium", "xhigh"}) {
+		t.Fatalf("levels = %v, known=%v; want [none low medium xhigh]", levels, known)
+	}
+}
+
+func TestReasoningEffortsToggleIsTheOffSwitch(t *testing.T) {
+	installCatalogForOverrideTest(t, `{
+		"acme/switchable": {"id":"acme/switchable","reasoning":true,
+			"reasoning_options":[{"type":"toggle"},{"type":"effort","values":["low","high"]}]},
+		"acme/toggle-only": {"id":"acme/toggle-only","reasoning":true,
+			"reasoning_options":[{"type":"toggle"}]},
+		"acme/levels-only": {"id":"acme/levels-only","reasoning":true,
+			"reasoning_options":[{"type":"effort","values":["low","high"]}]}
+	}`)
+	levels, known := ReasoningEfforts("acme", "switchable")
+	if !known || !reflect.DeepEqual(levels, []string{"none", "low", "high"}) {
+		t.Fatalf("toggle + levels: levels = %v known=%v; want [none low high]", levels, known)
+	}
+	// A toggle with nothing to switch between is still "known, no levels" (plan 444).
+	if levels, known := ReasoningEfforts("acme", "toggle-only"); !known || len(levels) != 0 {
+		t.Fatalf("toggle only: levels = %v known=%v; want no levels, known", levels, known)
+	}
+	if levels, known := ReasoningEfforts("acme", "levels-only"); !known || !reflect.DeepEqual(levels, []string{"low", "high"}) {
+		t.Fatalf("levels only: levels = %v known=%v; want [low high]", levels, known)
 	}
 }
 
@@ -297,7 +319,7 @@ func TestCatalogSupplementFillsAbsentReasoningOptions(t *testing.T) {
 	if !known {
 		t.Fatal("reasoning levels are unknown; the home file's reasoning_options did not reach the shipped row")
 	}
-	if want := []string{"low", "high", "max"}; !reflect.DeepEqual(levels, want) {
+	if want := []string{"none", "low", "high", "max"}; !reflect.DeepEqual(levels, want) {
 		t.Fatalf("levels = %v, want %v", levels, want)
 	}
 	hit, ok := Lookup("deepseek", "deepseek-v4.1-flash")

@@ -258,6 +258,92 @@ describe('ModelFormDrawer', () => {
     wrapper.unmount()
   })
 
+  it('a miss on the Messages line is offered only what that client sends', async () => {
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+      effortsKnown: false,
+      sendableEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    })
+    const wrapper = mountDrawer({ mode: 'add', row: null })
+    await flushPromises()
+    await wrapper.find('[data-testid="models-provider-trigger"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-provider="custom"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="models-model-name"]').setValue('vendor-model')
+    await wrapper.find('[data-testid="models-protocol-trigger"]').trigger('click')
+    await wrapper.find('#model-protocol-1').trigger('click')
+    await settleCaps()
+
+    const levels = wrapper.findAll('[data-effort]').map((box) => box.attributes('data-effort'))
+    expect(levels).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
+    wrapper.unmount()
+  })
+
+  it('changing the protocol asks again, and a tick the new protocol cannot send goes with it', async () => {
+    const caps = vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockImplementation(async (query) =>
+      (query as { apiPath?: string }).apiPath === '/v1/messages'
+        ? { effortsKnown: false, sendableEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] }
+        : { effortsKnown: false, sendableEfforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
+    )
+    const wrapper = mountDrawer({ mode: 'add', row: null })
+    await flushPromises()
+    await wrapper.find('[data-testid="models-provider-trigger"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-provider="custom"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="models-model-name"]').setValue('vendor-model')
+    await wrapper.find('[data-testid="models-protocol-trigger"]').trigger('click')
+    await wrapper.find('#model-protocol-0').trigger('click')
+    await settleCaps()
+
+    await wrapper.find('[data-effort="minimal"]').trigger('click')
+    await wrapper.find('[data-effort="low"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual(['minimal', 'low'])
+
+    await wrapper.find('[data-testid="models-protocol-trigger"]').trigger('click')
+    await wrapper.find('#model-protocol-1').trigger('click')
+    await settleCaps()
+
+    expect(caps.mock.calls.some((call) => (call[0] as { apiPath?: string }).apiPath === '/v1/messages')).toBe(true)
+    expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual(['low'])
+    expect(wrapper.findComponent(ModelCapsFields).props('draftEfforts')).toEqual(['low'])
+    expect(wrapper.find('[data-effort="minimal"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('a protocol that carries no effort parameter offers nothing to tick', async () => {
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false, sendableEfforts: null })
+    const wrapper = mountDrawer({ mode: 'add', row: null })
+    await flushPromises()
+    await wrapper.find('[data-testid="models-provider-trigger"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-provider="custom"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="models-model-name"]').setValue('vendor-model')
+    await wrapper.find('[data-testid="models-protocol-trigger"]').trigger('click')
+    await wrapper.find('#model-protocol-0').trigger('click')
+    await settleCaps()
+
+    expect(wrapper.findAll('[data-effort]').length).toBe(0)
+    expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('a catalog model with a toggle leads its levels with 关闭', async () => {
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+      effortsKnown: true,
+      catalogId: 'zhipuai/glm-5.2',
+      efforts: ['none', 'high', 'max'],
+      reasoningOff: true,
+    })
+    const wrapper = mountDrawer()
+    await flushPromises()
+    await settleCaps()
+    expect(wrapper.findComponent(ModelCapsFields).props('options')).toEqual(['none', 'high', 'max'])
+    wrapper.unmount()
+  })
+
   it('a subscription row offers only its capabilities for editing', async () => {
     const update = vi.spyOn(forebrainApi, 'updateLlmModel').mockResolvedValue(row())
     const wrapper = mountDrawer({
@@ -570,8 +656,9 @@ describe('ModelFormDrawer default effort', () => {
   it('a protocol switch that makes the stored default illegal preselects the nearest-to-medium level', async () => {
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockImplementation(async () => ({
       effortsKnown: true,
-      // The Messages answer: none is not sendable, so the dropdown's list
-      // narrows and the stored default has no home.
+      // The Messages answer: an answer that names neither none nor the stored
+      // default, so the dropdown's list narrows and the stored default has no
+      // home.
       efforts: ['low', 'medium'],
       catalogId: 'deepseek/deepseek-v4-pro',
     }))

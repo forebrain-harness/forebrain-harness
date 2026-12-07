@@ -86,6 +86,8 @@ func newAgentLLM(apiKey, baseURL, model string, maxTokens int64, transport http.
 		c.maxTokens = maxTokens
 	}
 	if len(effort) > 0 {
+		// "none" is not one of the five on purpose: it sends no effort at all,
+		// which is thinking off (owner 2026-12-06).
 		if level := normalizeEffort(effort[0]); AcceptsEffort(level) {
 			c.effort = anthropicapi.OutputConfigEffort(level)
 		}

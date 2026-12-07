@@ -1435,6 +1435,11 @@ export interface LlmModelCatalogCaps extends LlmModelCaps {
    *  name — a model only the built-in model table knows included), so the
    *  form can show what it matched. */
   catalogId?: string
+  /** Every level the client that sends this row's requests can put on the wire
+   *  (turn.SendableEfforts): what the boxes may offer for a model no source
+   *  describes. Null when the protocol carries no effort parameter; absent
+   *  only from an answer that predates it, which the form reads as "every level". */
+  sendableEfforts?: string[] | null
 }
 
 /** One pin the API sends: a machine kind, and the name it applies to. */

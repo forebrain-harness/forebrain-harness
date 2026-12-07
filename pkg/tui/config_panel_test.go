@@ -4599,7 +4599,7 @@ func TestConfigPanelEffortPickerOffersOffWhenTheRowAllowsIt(t *testing.T) {
 // A level the client cannot send is not offered, whatever the row declares: the
 // Messages protocol rejects "none" outright, so the off switch is missing there
 // while the same model on the chat-completions path offers it.
-func TestConfigPanelEffortPickerDropsOffOnTheMessagesProtocol(t *testing.T) {
+func TestConfigPanelEffortPickerKeepsOffOnTheMessagesProtocol(t *testing.T) {
 	useSetupCatalogWith(t, configEffortCatalog)
 	session := newConfigPanelSession(map[string]string{"agents": `{"goal_evaluator":{"model":"llm-messages"}}`})
 	session.snapshot.Models = configEffortModels()
@@ -4612,7 +4612,7 @@ func TestConfigPanelEffortPickerDropsOffOnTheMessagesProtocol(t *testing.T) {
 	}, nil, "agents")
 
 	got := rowLabels(effortPickerItems(t, selector))
-	want := []string{"low", "medium", "high", "xhigh"}
+	want := []string{"none", "low", "medium", "high", "xhigh"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("picker = %v, want %v", got, want)
 	}

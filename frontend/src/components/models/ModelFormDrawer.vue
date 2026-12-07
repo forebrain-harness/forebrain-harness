@@ -238,6 +238,7 @@
         :catalog="catalogCaps"
         :draft-efforts="draft.efforts"
         :source-efforts="sourceEfforts"
+        :sendable-levels="sendableEfforts"
         :efforts-known="effortsKnown"
         :catalog-hit="catalogHit"
         :options="effortOptions"
@@ -383,6 +384,7 @@
         :catalog="catalogCaps"
         :draft-efforts="draft.efforts"
         :source-efforts="sourceEfforts"
+        :sendable-levels="sendableEfforts"
         :efforts-known="effortsKnown"
         :catalog-hit="catalogHit"
         :options="effortOptions"
@@ -639,6 +641,9 @@ const duplicateId = ref('')
  *  numbers' placeholders show. */
 const catalogCaps = ref<LlmModelCaps>({})
 const sourceEfforts = ref<string[]>([])
+/** Every level the protocol can send, from the last capability answer; all
+ *  seven until one arrives, so the boxes are never hidden behind a lookup. */
+const sendableEfforts = ref<string[]>([...EFFORT_LEVELS])
 const effortsKnown = ref(false)
 const effortsLoading = ref(false)
 /** The refusal block, scrolled into view when it lands: the drawer's body
@@ -810,10 +815,11 @@ const capsWrite = computed<LlmModelCaps>(() => {
  *  stands — a hit that names no levels names none — whatever the row stored; a
  *  model nothing lists offers the levels ticked by hand, 「关闭」 among them once
  *  it is ticked (owner 2026-12-05). The row's stored declaration only seeds the
- *  boxes when the drawer opens; after that the boxes are the answer. */
+ *  boxes when the drawer opens; after that the boxes are the answer. Either
+ *  way the list is trimmed to what the protocol can send. */
 const effortOptions = computed<string[]>(() => {
   const named = catalogHit.value || effortsKnown.value ? [...sourceEfforts.value] : [...draft.efforts]
-  return (EFFORT_LEVELS as readonly string[]).filter((level) => named.includes(level))
+  return (EFFORT_LEVELS as readonly string[]).filter((level) => named.includes(level) && sendableEfforts.value.includes(level))
 })
 
 /** The level is a required field (owner 2026-12-03): a stored level this row no
@@ -1202,11 +1208,30 @@ let capsTimer: ReturnType<typeof setTimeout> | null = null
 // The endpoint chips write the address; a chip clicked back to where it was
 // must not undo an edit the person made after it.
 watch(
-  () => [draft.provider, draft.model, draft.baseUrl, draft.catalogProvider] as const,
+  () => [draft.provider, draft.model, draft.baseUrl, draft.catalogProvider, draft.apiPath] as const,
   () => {
     void loadCaps()
   },
 )
+
+// The protocol decides which levels can be sent (so does the provider name:
+// anthropic, minimax), so the last answer no longer holds once either changes.
+// A reset here — not inside loadCaps, which every keystroke calls — keeps the
+// Messages boxes from flickering between seven and six while typing.
+watch(
+  () => [draft.provider, draft.apiPath] as const,
+  () => {
+    sendableEfforts.value = [...EFFORT_LEVELS]
+  },
+)
+
+// A level the protocol cannot send is not this model's answer: a tick that
+// stopped being sendable when the protocol changed goes with the protocol.
+watch(sendableEfforts, (sendable) => {
+  if (draft.efforts.some((level) => !sendable.includes(level))) {
+    draft.efforts = draft.efforts.filter((level) => sendable.includes(level))
+  }
+})
 
 /** The drawer is opened on another row: start from that row's values. */
 watch(
@@ -1357,12 +1382,16 @@ async function loadCaps(): Promise<void> {
         if (draft.provider !== provider || draft.model.trim() !== model) return
         if (draft.catalogProvider.trim() !== catalogProvider) return
         if (draft.apiPath !== apiPath) return
-        const { effortsKnown: known, effortsSource: _source, catalogId: matched, ...caps } = answer
+        const { effortsKnown: known, effortsSource: _source, catalogId: matched, sendableEfforts: sendable, ...caps } = answer
         catalogCaps.value = caps
         catalogId.value = String(matched ?? '')
         catalogChecked.value = true
         sourceEfforts.value = [...(caps.efforts ?? [])]
         effortsKnown.value = known
+        // Three states: an answer that predates the field changes nothing
+        // (seven stands), null is a protocol without an effort parameter, and
+        // an array is copied.
+        if (sendable !== undefined) sendableEfforts.value = sendable === null ? [] : [...sendable]
       } catch {
         // The lookup is a convenience: without it the checkboxes are offered,
         // which is the same answer a model no source lists gets. The last
@@ -1370,6 +1399,7 @@ async function loadCaps(): Promise<void> {
         // boxes read the draft's own answer now.
         sourceEfforts.value = []
         effortsKnown.value = false
+        sendableEfforts.value = [...EFFORT_LEVELS]
       } finally {
         // Settled once the last question asked has ended: answered, dropped by
         // the guards above (nothing else is coming for that identity), failed or

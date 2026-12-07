@@ -2092,6 +2092,34 @@ func TestCustomModelLevelsPageLeadsWithNoneAndSavesTheOffSwitch(t *testing.T) {
 	}
 }
 
+// The levels page offers a custom model only what the protocol it names can
+// put on the wire: on Messages that is 关闭 and 低 to 致致, never 极低
+// (owner 2026-12-06).
+func TestCustomModelLevelsPageListsOnlyWhatTheProtocolCanSend(t *testing.T) {
+	useSetupTestCatalog(t)
+	stubLLMProbe(t)
+	selector := &fakeSelector{confirms: []bool{false}, multiSelects: [][]int{{0}}}
+	cfg := setupTestConfig(t, selector)
+	opts, ok, err := PromptMainLLMSetup(withCustomAnswers(cfg, customAnswers{
+		baseURL:  "https://api.example.com/v1",
+		protocol: "Anthropic Messages",
+		key:      "sk-vendor",
+		model:    "gpt-4o-vendor",
+	}))
+	if err != nil || !ok {
+		t.Fatalf("configure err=%v ok=%t", err, ok)
+	}
+	if got := selector.multiOptions[0]; !reflect.DeepEqual(got, []string{"none", "low", "medium", "high", "xhigh", "max"}) {
+		t.Fatalf("levels page = %v, want the six the Messages client sends", got)
+	}
+	if opts.CapReasoningOff == nil || !*opts.CapReasoningOff {
+		t.Fatalf("reasoning off = %v, want the none tick", opts.CapReasoningOff)
+	}
+	if len(opts.CapEfforts) != 0 {
+		t.Fatalf("levels = %#v, want no level beyond the off switch", opts.CapEfforts)
+	}
+}
+
 // The review names the off switch apart from the levels: a model told only to
 // turn thinking off shows "none" there, not the empty level list with
 // ", none" glued onto it (plan 446).
@@ -4664,8 +4692,9 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 		answer(t, setup, "low")
 		selector := cfg.Selector.(*fakeSelector)
 		// The catalog names none and minimal; the Messages client sends
-		// neither, so neither is offered.
-		if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "medium"}) {
+		// neither minimal nor a level outside its set, none it sends as no
+		// effort parameter at all.
+		if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{"none", "low", "medium"}) {
 			t.Fatalf("options = %#v", got)
 		}
 		if !strings.Contains(selector.selectLabels[0], "Choose the default for custom/messages-model.") {
@@ -4673,13 +4702,13 @@ func TestConnectDefaultEffortDefaultSelection(t *testing.T) {
 		}
 	})
 
-	t.Run("an anthropic model that can turn thinking off still gets no off switch", func(t *testing.T) {
+	t.Run("an anthropic model that can turn thinking off gets the off switch", func(t *testing.T) {
 		cfg := setupTestConfig(t, &fakeSelector{})
 		setup := apiKeyEffortSetup(cfg, "anthropic", "claude-off-model", "https://api.anthropic.com")
 		defer setup.closeState()
 		answer(t, setup, "high")
-		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "high"}) {
-			t.Fatalf("options = %#v, want no off switch for the Messages client", got)
+		if got := cfg.Selector.(*fakeSelector).selectOptions[0]; !reflect.DeepEqual(got, []string{"none", "low", "high"}) {
+			t.Fatalf("options = %#v, want the off switch first for the Messages client", got)
 		}
 	})
 
@@ -4833,7 +4862,8 @@ func TestConfigureEffortPageSkippedLeaksNoStaleAnswer(t *testing.T) {
 func TestConfigureEffortPageOpensOnTheNearestToMedium(t *testing.T) {
 	installEffortTestCatalog(t)
 	cfg := setupTestConfig(t, &fakeSelector{})
-	// The Messages client drops "none", so this row offers low and high alone.
+	// The Messages client drops "minimal"; "none" it sends as no effort
+	// parameter at all, so this row offers none, low and high.
 	setup := apiKeyEffortSetup(cfg, "anthropic", "claude-off-model", "https://api.anthropic.com")
 	defer setup.closeState()
 	if ok, err := setup.promptDefaultEffort(); err != nil || !ok {
@@ -4843,7 +4873,7 @@ func TestConfigureEffortPageOpensOnTheNearestToMedium(t *testing.T) {
 	if got := selector.selectDefaults[0]; got != "high" {
 		t.Fatalf("cursor = %q, want the level nearest to medium", got)
 	}
-	if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{"low", "high"}) {
+	if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{"none", "low", "high"}) {
 		t.Fatalf("options = %#v", got)
 	}
 }
@@ -5054,8 +5084,8 @@ func TestConnectDefaultEffortAllGroups(t *testing.T) {
 			want: []string{"low", "medium", "high"},
 		},
 		{
-			name: "off-capable but the Messages client cannot send it", provider: "Anthropic", model: "claude-off-model", answer: "high",
-			want: []string{"low", "high"},
+			name: "off-capable and the Messages client sends it as no effort at all", provider: "Anthropic", model: "claude-off-model", answer: "high",
+			want: []string{"none", "low", "high"},
 		},
 	} {
 		t.Run("off switch: "+tc.name, func(t *testing.T) {

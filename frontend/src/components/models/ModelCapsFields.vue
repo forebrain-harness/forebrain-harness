@@ -37,8 +37,9 @@
     <!-- A source that listed the levels answered the question: the levels are
          the dropdown's own options, so they are not offered again as boxes.
          Both hide while thinking is off: a model that does not think has no
-         levels to give (owner 2026-12-05). -->
-    <div v-if="!effortsKnown && !catalogHit && reasoningOn" class="mf-field">
+         levels to give (owner 2026-12-05), and a protocol that carries no
+         effort parameter has nothing to offer either. -->
+    <div v-if="!effortsKnown && !catalogHit && reasoningOn && pickableLevels.length" class="mf-field">
       <span class="mf-label">{{ t('models.capsEfforts') }}</span>
       <div class="mf-caps">
         <label v-for="level in pickableLevels" :key="level" class="mf-check">
@@ -209,7 +210,7 @@
 
       <!-- A source that listed the levels answered the question: the levels are
            the dropdown's own options, so they are not offered again as boxes. -->
-      <div v-if="!effortsKnown && !catalogHit && reasoningOn" class="caps__row caps__row--stack">
+      <div v-if="!effortsKnown && !catalogHit && reasoningOn && pickableLevels.length" class="caps__row caps__row--stack">
         <div class="caps__label"><b>{{ t('models.capsEfforts') }}</b></div>
         <div class="caps__ctl caps__checks">
           <label v-for="level in pickableLevels" :key="level" class="caps__check">
@@ -350,6 +351,9 @@ const props = withDefaults(
     draftEfforts: string[]
     /** Levels a source listed; empty when none did. */
     sourceEfforts: string[]
+    /** Every level the protocol can send (the caller's last capability answer):
+     *  the boxes offer these alone, 「关闭」 among them. */
+    sendableLevels: string[]
     effortsKnown: boolean
     /** The catalog names this model (a matched entry): its levels are the
      *  catalog's business, so the level group stays hidden whatever the row
@@ -587,9 +591,9 @@ function onRelease(): void {
   dragging = null
 }
 
-/** The levels a person may tick: the seven, 「关闭」 (`none`) first — it is a
- *  level of its own now, and ticking it stores the off switch. */
-const pickableLevels = EFFORT_CHOICES
+/** The levels a person may tick: what the protocol can send, in the picker's
+ *  order, 「关闭」 first when it is among them (owner 2026-12-06). */
+const pickableLevels = computed(() => EFFORT_CHOICES.filter((level) => props.sendableLevels.includes(level)))
 
 const inputBoxes = MODEL_CAPABILITIES
 

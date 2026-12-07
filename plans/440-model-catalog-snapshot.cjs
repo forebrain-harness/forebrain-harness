@@ -70,10 +70,13 @@ function buildSnapshot(raw) {
   for (const [id, entry] of Object.entries(raw)) {
     const model = entry ?? {};
     const effortOption = (model.reasoning_options ?? []).find((option) => option && option.type === 'effort');
+    // A toggle (reasons or does not) is the off switch: where the entry also
+    // names levels, 「关闭」 leads them, the way the runtime reads it (plan 449).
+    const toggle = (model.reasoning_options ?? []).some((option) => option && option.type === 'toggle');
     const tuple = [
       model.modalities?.input,
       model.reasoning,
-      effortOption ? [...new Set(effortOption.values ?? [])] : null,
+      effortOption ? [...new Set([...(toggle ? ['none'] : []), ...(effortOption.values ?? [])])] : null,
       model.limit?.context,
       model.limit?.output ?? null,
     ];

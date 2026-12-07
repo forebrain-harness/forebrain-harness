@@ -1308,11 +1308,6 @@ func (s *llmSetup) modelDataFact() string {
 	return value
 }
 
-// customThinkingLevels are the levels a person ticks by hand, 「none」 first:
-// a model that can run with thinking off says so by ticking it (owner
-// 2026-12-05); it is a level here, not a switch of its own.
-var customThinkingLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
-
 // asksThinkingLevels: a model the catalog knows carries its own levels, or
 // none at all — either way the form has nothing to ask. Only a model it does
 // not know has its levels ticked by hand (owner 2026-12-05).
@@ -1326,6 +1321,8 @@ func (s *llmSetup) asksThinkingLevels() bool {
 
 // customThinkingLevels lets the user state the levels the model takes, 「none」
 // first: ticking it is how a person says the model can run with thinking off.
+// The page lists only what this row's protocol can put on the wire — on the
+// Messages client it never lists minimal (owner 2026-12-06).
 func (s *llmSetup) customThinkingLevels() (bool, error) {
 	const title = "Thinking levels this model supports\nNo official levels found for this model, so tick the ones it takes. Tick none when it can run with thinking off. Leave empty to skip."
 	if !s.thinkingAnswered {
@@ -1344,9 +1341,12 @@ func (s *llmSetup) customThinkingLevels() (bool, error) {
 			}
 		}
 	}
-	items := make([]SelectItem, 0, len(customThinkingLevels))
+	// The row is saved with these three values (:saveRow), so they decide the
+	// client — and a custom row's provider is always custom here.
+	levels := turn.SendableEfforts(strings.TrimSpace(s.choice.Provider), s.model, s.apiPath)
+	items := make([]SelectItem, 0, len(levels))
 	checked := make([]int, 0, len(s.efforts)+1)
-	for i, level := range customThinkingLevels {
+	for i, level := range levels {
 		items = append(items, SelectItem{Label: turn.EffortEnglishLabel(level)})
 		if slices.Contains(s.efforts, level) || (level == "none" && s.offDeclared) {
 			checked = append(checked, i)
@@ -1358,8 +1358,8 @@ func (s *llmSetup) customThinkingLevels() (bool, error) {
 	}
 	efforts := make([]string, 0, len(idxs))
 	for _, idx := range idxs {
-		if idx >= 0 && idx < len(customThinkingLevels) {
-			efforts = append(efforts, customThinkingLevels[idx])
+		if idx >= 0 && idx < len(levels) {
+			efforts = append(efforts, levels[idx])
 		}
 	}
 	// none is the off switch: its tick is declared apart and never travels in
