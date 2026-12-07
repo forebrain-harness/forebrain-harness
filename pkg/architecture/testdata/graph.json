@@ -20,7 +20,7 @@
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/assembly",
-      "loc": 3572,
+      "loc": 3662,
       "fan_in": 5,
       "fan_out": 9
     },
@@ -170,7 +170,7 @@
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/state",
-      "loc": 24516,
+      "loc": 24555,
       "fan_in": 14,
       "fan_out": 3
     },
