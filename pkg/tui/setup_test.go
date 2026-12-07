@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -408,10 +409,15 @@ type fakeSubscription struct {
 	accountErr error
 	logoutErr  error
 	// usage is the plan meter this sign-in reports, usageFound whether a login
-	// is stored, and usageErr what a failing read answers.
+	// is stored, and usageErr what a failing read answers. usageGate, when set,
+	// holds the read until it is closed or the read is cancelled, so a case can
+	// watch the page while the vendor is still thinking; usageCalls counts the
+	// reads made.
 	usage      subscription.Usage
 	usageFound bool
 	usageErr   error
+	usageGate  chan struct{}
+	usageCalls atomic.Int32
 
 	probeCalls  int
 	startCalls  int
@@ -424,7 +430,15 @@ type fakeSubscription struct {
 }
 
 // Usage answers the plan meter with the stub's own windows.
-func (s *fakeSubscription) Usage(context.Context, subscription.Env) (subscription.Usage, bool, error) {
+func (s *fakeSubscription) Usage(ctx context.Context, _ subscription.Env) (subscription.Usage, bool, error) {
+	s.usageCalls.Add(1)
+	if s.usageGate != nil {
+		select {
+		case <-s.usageGate:
+		case <-ctx.Done():
+			return subscription.Usage{}, false, ctx.Err()
+		}
+	}
 	return s.usage, s.usageFound, s.usageErr
 }
 
@@ -1021,12 +1035,27 @@ func TestEscOnOffersPageReturnsToProviderPage(t *testing.T) {
 }
 
 // runAccountPageSetup runs the wizard from the account page of a subscription
-// whose probe answer is sub's, for the tests that are about that page.
+// whose probe answer is sub's, for the tests that are about that page. The plan
+// meter is prefetched the way run() asks for it — beside the page, never in
+// front of it — and joined here, so a page that carries a meter is drawn with
+// it.
 func runAccountPageSetup(t *testing.T, cfg PromptConfig, sub *fakeSubscription) (process.Options, bool, error) {
+	t.Helper()
+	return runAccountPageSetupAwaiting(t, cfg, sub, true)
+}
+
+// runAccountPageSetupAwaiting is runAccountPageSetup with the prefetch joined
+// only when await is set: the case that watches a page drawn while the vendor is
+// still thinking starts the read and leaves it in flight.
+func runAccountPageSetupAwaiting(t *testing.T, cfg PromptConfig, sub *fakeSubscription, await bool) (process.Options, bool, error) {
 	t.Helper()
 	withSubscriptions(t, sub)
 	setup := newLLMSetup(cfg)
 	setup.setChoice(subscriptionChoice(sub))
+	setup.startUsagePrefetch(context.Background())
+	if await {
+		setup.waitUsagePrefetch()
+	}
 	setup.page = setupPageAccount
 	return setup.run()
 }
@@ -1077,6 +1106,40 @@ func TestAccountPageShowsThePlanMeter(t *testing.T) {
 	title := selector.selectLabels[0]
 	if !strings.Contains(title, "5h 58% · wk ∞") {
 		t.Fatalf("account page title = %q, want the plan meter", title)
+	}
+}
+
+// The account page is drawn while the vendor is still thinking: the meter is
+// read beside the page, never in front of it, and a read still in flight when
+// the page leaves is cancelled and joined.
+func TestAccountPageNeverWaitsForThePlanMeter(t *testing.T) {
+	sub := chatGPTLike()
+	sub.check = turn.SignInCheck{State: turn.SignInUsable}
+	sub.hasAccount = true
+	sub.account = subscription.Account{Name: "dev@example.test"}
+	percent := 58
+	sub.usageFound = true
+	sub.usage = subscription.Usage{Windows: []subscription.UsageWindow{{Kind: subscription.UsageInterval, RemainingPercent: &percent}}}
+	sub.usageGate = make(chan struct{})
+	selector := &fakeSelector{selects: []string{accountContinue, "gpt-future", subagentsNo}}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := runAccountPageSetupAwaiting(t, setupTestConfig(t, selector), sub, false)
+		done <- err
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the account page waited for the plan meter")
+	}
+	if sub.usageCalls.Load() != 1 {
+		t.Fatalf("usage reads = %d, want exactly 1 (asked beside the page)", sub.usageCalls.Load())
+	}
+	if strings.Contains(selector.selectLabels[0], "58%") {
+		t.Fatalf("account page title = %q, want no meter before the vendor answered", selector.selectLabels[0])
+	}
+	if !strings.Contains(selector.selectLabels[0], "Signed in as dev@example.test") {
+		t.Fatalf("account page title = %q, want the account line", selector.selectLabels[0])
 	}
 }
 
