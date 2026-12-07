@@ -700,6 +700,84 @@ const NONE = { image: false, pdf: false, video: false, audio: false };
       expectRow(noneGone, { options: ['low', 'high'], selected: 'high', selectedLabel: '高' });
     });
 
+    await check('X1 a miss on the Messages line is offered only what that client sends: 关闭 then 低 to 致致, no 极低', async () => {
+      await row('custom', 'prototype-manual-levels');
+      await page.locator('#protocol-input').fill('/v1/messages');
+      await frame();
+      const messages = await readState();
+      log('X1 messages', messages);
+      assert.equal(messages.hidden.efforts, false, 'the boxes answer a miss');
+      assert.deepEqual(messages.boxes.map((box) => box.level), ['none', 'low', 'medium', 'high', 'xhigh', 'max'], 'the Messages client offers 关闭 and 低 to 致致');
+      assert.equal(messages.boxes[0].label, '关闭', 'the first box is 关闭');
+      assert(!messages.boxes.some((box) => box.label === '极低'), 'no 极低 on the Messages line');
+      await page.locator('#protocol-input').fill('/chat/completions');
+      await frame();
+      const openai = await readState();
+      log('X1 openai', openai);
+      assert.deepEqual(openai.boxes.map((box) => box.level), ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], 'the Chat Completions client offers every level');
+    });
+
+    await check('X2 a tick the protocol cannot send goes with the protocol', async () => {
+      await row('custom', 'prototype-manual-levels');
+      await page.locator('#protocol-input').fill('/chat/completions');
+      await frame();
+      await page.locator('#effort-boxes input[data-effort="minimal"]').click();
+      await page.locator('#effort-boxes input[data-effort="low"]').click();
+      await frame();
+      const ticked = await readState();
+      log('X2 ticked', ticked);
+      expectRow(ticked, { options: ['minimal', 'low'] });
+      await page.locator('#protocol-input').fill('/v1/messages');
+      await frame();
+      const narrowed = await readState();
+      log('X2 narrowed', narrowed);
+      assert.equal(await page.locator('#effort-boxes input[data-effort="minimal"]').count(), 0, 'minimal is gone with the protocol');
+      assert.equal(await page.locator('#effort-boxes input[data-effort="low"]').isChecked(), true, 'low survives the switch');
+      expectRow(narrowed, { options: ['low'] });
+    });
+
+    await check('X3 a catalog model with a toggle leads its levels with 关闭', async () => {
+      const state = await row('zhipuai', 'glm-5.2');
+      log('X3', state);
+      assert.equal(state.hidden.efforts, true, 'a hit hides the boxes');
+      assert.equal(state.hidden.default, false, 'the dropdown answers');
+      expectRow(state, { catalogKey: 'zhipuai/glm-5.2', options: ['none', 'high', 'max'], firstLabel: '关闭', selected: 'high' });
+    });
+
+    await check('X4 a catalog hit is trimmed by its line too', async () => {
+      await row('custom', 'gpt-5', 'openai');
+      await page.locator('#protocol-input').fill('/v1/messages');
+      await frame();
+      const messages = await readState();
+      log('X4 messages', messages);
+      assert.equal(messages.hidden.efforts, true, 'a hit offers the dropdown, not the boxes');
+      expectRow(messages, { options: ['low', 'medium', 'high'] });
+      await page.locator('#protocol-input').fill('/chat/completions');
+      await frame();
+      const openai = await readState();
+      log('X4 openai', openai);
+      expectRow(openai, { options: ['minimal', 'low', 'medium', 'high'] });
+    });
+
+    await check('X5 a registered line that changes the protocol narrows the boxes with it', async () => {
+      await row('zhipuai', 'prototype-manual-levels');
+      await page.locator('#base-url').fill('https://open.bigmodel.cn/api/anthropic');
+      await frame();
+      const anthropic = await readState();
+      log('X5 anthropic line', anthropic);
+      const protocol = await page.locator('#protocol').evaluate((node) => ({ value: node.value, disabled: node.disabled }));
+      assert.equal(protocol.value, 'anthropic', 'the line fixes the protocol');
+      assert.equal(protocol.disabled, true, 'the protocol is greyed out');
+      // A provider that names its own efforts answers with the dropdown, not
+      // the boxes; the line's protocol is what trims that answer (探针 X5).
+      expectRow(anthropic, { options: ['low', 'medium', 'high'] });
+      await page.locator('#base-url').fill('https://open.bigmodel.cn/api/paas/v4');
+      await frame();
+      const openai = await readState();
+      log('X5 openai line', openai);
+      expectRow(openai, { options: ['minimal', 'low', 'medium', 'high'] });
+    });
+
     assert.deepEqual(errors, [], 'browser console errors');
     assert.deepEqual(network, [], 'the page must not ask the network for anything');
     console.log(`PASS: ${results.length} checks + 1 load smoke`);
