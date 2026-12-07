@@ -109,7 +109,10 @@ work under the project's license. CI checks this for every pull request;
 commits made by bots are exempt.
 
 - Sign a single commit with `git commit -s`.
-- Add a sign-off to existing commits with `git rebase --signoff main`.
+- Add a sign-off to existing commits with `git rebase --signoff dev`.
+- Open pull requests against `dev`: releases are promoted from it, and `main`
+  only receives those promotions (see
+  [RELEASING.md](docs/maintainers/RELEASING.md)).
 - With `make hooks` installed, the sign-off is added automatically.
 
 ## Ground rules

@@ -8,7 +8,20 @@ repository is configured on GitHub, and what the first go-live looked like.
 Releases are fully automated; nobody runs `npm publish` or
 `gh release create` by hand.
 
-1. A PR is merged into `main` (squash merge, Conventional Commits title).
+`dev` is where the work happens; `main` only receives *promotions* — one
+squashed commit whose tree is exactly `dev`'s. The two branches share no
+ancestor (`dev` was rewritten by filter-repo on 2026-10-28..30, so
+`git merge-base dev origin/main` is empty), which is why a promotion carries
+the tree instead of merging the history: the detail of every change stays on
+`dev`, where `git log` and `git blame` look for it.
+
+1. A promotion PR is merged into `main` (squash merge, Conventional Commits
+   title). `scripts/promote-dev-to-main.sh` builds `release/promote-<sha>` on
+   top of `origin/main`, sets its tree to `dev`'s and commits it with `-s`; it
+   never pushes, so push the branch and open the PR it prints. Because
+   release-please writes the CHANGELOG entry from the squash commit's body, the
+   PR body carries the summary of what is being promoted: one line per commit
+   since the previous promotion (`git log --oneline`).
 2. The Release workflow (`.github/workflows/release.yml`) runs on every push
    to `main`. release-please maintains a single open release PR: it bumps the
    version in `VERSION` and `npm/package.json` (including the five
@@ -31,7 +44,8 @@ Releases are fully automated; nobody runs `npm publish` or
    - publishes the five platform npm packages and then the launcher
      `@forebrain-harness/forebrain` (environment `npm`, with provenance).
 
-Merging the release PR is the only manual step, and it belongs to the owner.
+Promoting `dev` and merging the release PR are the only manual steps, and both
+belong to the owner.
 
 ## 2. Versioning
 
