@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -147,4 +148,43 @@ func TestOnlyAPDFReachesThePageCounter(t *testing.T) {
 	stampFilePartEstimate(context.Background(), &doc, counter)
 	require.Equal(t, 1, calls)
 	require.Equal(t, 7*llm.ImageTokens, doc.EstimatedTokens)
+}
+
+// The two compaction checkpoints read one number for the same PDF. The row
+// is written from the live part — its estimate travels as the reference's
+// est_tokens — and the pre-turn checkpoint parses that row, where the
+// [attachment] line stands in for the file; the mid-turn checkpoint replays
+// the row from disk and counts the pages again on the same bytes. The
+// attachment adds exactly the stored estimate to either message.
+func TestStoredEstimateMatchesTheRehydratedOne(t *testing.T) {
+	ctx := context.Background()
+	const text = "summarise this"
+	twenty := writeFile(t, "twenty.pdf", pagesPDF(20))
+	live, err := llm.FileFromPath(twenty)
+	require.NoError(t, err)
+	stampFilePartEstimate(ctx, &live, pdf.PageCount)
+	want := 20 * llm.ImageTokens
+	require.Equal(t, want, live.EstimatedTokens)
+
+	// Written the way a user row is.
+	row := state.Message{Role: llm.RoleUser, Content: text, PartsJSON: state.ContentPartsJSON([]llm.ContentPart{llm.Text(text), live}, text)}
+	var blocks []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(row.PartsJSON), &blocks))
+	require.Equal(t, float64(want), blocks[1]["est_tokens"], "the row's reference: %#v", blocks[1])
+
+	// Read back the way each checkpoint reads it.
+	preTurn, ok := state.ParseMessage(row.Role, row.Content, row.PartsJSON)
+	require.True(t, ok)
+	parts, _, _, _ := state.ParseMessageParts(row.PartsJSON, "")
+	entry := state.TranscriptEntry{Message: llm.UserMessage(parts...), FileRefs: state.ExtractFileRefInfos(row.PartsJSON)}
+	replayed := replayedPDFPart(t, entry, pdf.PageCount)
+	require.Equal(t, want, replayed.EstimatedTokens, "the replay recounted another number")
+	require.Equal(t, want, llm.FilePartTokens(replayed))
+	midTurn := llm.UserMessage(llm.Text(text), replayed)
+
+	est := llm.DefaultEstimator()
+	of := func(parts ...llm.ContentPart) int { return llm.EstimateMessageWith(est, llm.UserMessage(parts...)) }
+	require.Equal(t, of(llm.Text(text))+want, of(midTurn.Parts...), "mid-turn: the attachment must add exactly the stored estimate")
+	placeholder := llm.Text("[attachment] twenty.pdf (application/pdf)")
+	require.Equal(t, of(llm.Text(text), placeholder)+want, of(preTurn.Parts...), "pre-turn: the attachment must add exactly the stored estimate")
 }

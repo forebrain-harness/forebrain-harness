@@ -157,12 +157,21 @@ func contentBlocksJSON(parts []llm.ContentPart, fallbackText string) []map[strin
 			// without its bytes either way: the row says which file was sent,
 			// not what was in it.
 			if src := strings.TrimSpace(part.SourcePath); src != "" {
-				blocks = append(blocks, map[string]any{
+				reference := map[string]any{
 					"type":      PartTypeFileReference,
 					"file_id":   src,
 					"label":     filepath.Base(src),
 					"mime_type": strings.TrimSpace(part.MIMEType),
-				})
+				}
+				// What the file was estimated at where its bytes were read —
+				// a PDF by its pages — travels with the reference, so the
+				// row is estimated by it without reading the file again. A
+				// part that was given no estimate stores none rather than a
+				// number nobody took.
+				if part.EstimatedTokens > 0 {
+					reference["est_tokens"] = part.EstimatedTokens
+				}
+				blocks = append(blocks, reference)
 				break
 			}
 			blocks = append(blocks, llm.FilePartSummary(part))

@@ -1003,3 +1003,33 @@ func TestReconfigureRetriesFailedResolution(t *testing.T) {
 		t.Fatal("a reload dropped a loaded tokenizer")
 	}
 }
+
+// The estimator reads the estimate a part carries before its own rule — a
+// PDF sized by its pages where its bytes were read, live or replayed from
+// the row — whatever the part's type: the stored form of a PDF attachment is
+// the [attachment] line, and that line carries the estimate. Everything else
+// keeps its rule: an image is still ImageTokens.
+func TestEstimateReadsTheCarriedEstimateFirst(t *testing.T) {
+	est := DefaultEstimator()
+	const text = "summarise this"
+	pdf := FileBase64("demo.pdf", "application/pdf", strings.Repeat("A", 4<<20))
+	pdf.EstimatedTokens = 20 * ImageTokens
+	placeholder := Text("[attachment] demo.pdf (application/pdf)")
+	placeholder.EstimatedTokens = 20 * ImageTokens
+
+	plain := UserMessage(Text(text))
+	image := UserMessage(Text(text), ImageBase64("image/png", "AAAA"))
+	if got := EstimateMessageWith(est, image) - EstimateMessageWith(est, plain); got != ImageTokens {
+		t.Fatalf("an image estimates at %d, want ImageTokens %d", got, ImageTokens)
+	}
+
+	file := UserMessage(Text(text), pdf)
+	if got := EstimateMessageWith(est, file); got != EstimateMessageWith(est, plain)+20*ImageTokens {
+		t.Fatalf("a file part carrying an estimate counts %d, want %d (the estimate, not its bytes)", got, 20*ImageTokens)
+	}
+	line := UserMessage(Text(text), placeholder)
+	want := EstimateMessageWith(est, UserMessage(Text(text), Text(placeholder.Text))) + 20*ImageTokens
+	if got := EstimateMessageWith(est, line); got != want {
+		t.Fatalf("an [attachment] line carrying an estimate counts %d, want %d", got, want)
+	}
+}

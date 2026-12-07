@@ -1189,7 +1189,8 @@ func Configure(c TokenEstimateOptions) error {
 // ImageTokens is the per-image token allowance used when the real dimensions
 // are not available. Attached screenshots commonly land in this range across
 // providers; decoding every image to size it exactly is not worth the cost for
-// a budget estimate.
+// a budget estimate. A native PDF is read in the same unit, per rendered page
+// (FilePartTokens): it is what a provider bills the document by.
 const ImageTokens = 2000
 
 // EstimateText estimates the tokens of a string with the default estimator.
@@ -1230,15 +1231,20 @@ func EstimateMessage(msg Message) int {
 	return EstimateMessageWith(DefaultEstimator(), msg)
 }
 
-// estimateImageTokens accounts for image parts, which carry no text and so
-// would otherwise be invisible to occupancy accounting despite costing on the
-// order of a thousand tokens each. A file part — a PDF, an audio clip, a video —
-// is invisible the same way and is counted by its size: bytes over four, which
-// is what the same bytes would cost as text and therefore never under-reads a
-// request the provider bills for.
+// estimateImageTokens accounts for the parts that carry no text and so would
+// otherwise be invisible to occupancy accounting despite costing on the order
+// of a thousand tokens each. An image is a flat allowance. A file part — a
+// PDF, an audio clip, a video — is counted by the estimate it carries when
+// the reader that built it took one (a PDF by its page count), whatever the
+// part's type: the stored form of a PDF attachment is the [attachment] line,
+// and that line carries the estimate. Everything else keeps its rule.
 func estimateImageTokens(parts []ContentPart) int {
 	total := 0
 	for _, part := range parts {
+		if part.EstimatedTokens > 0 {
+			total += part.EstimatedTokens
+			continue
+		}
 		switch part.Type {
 		case ContentTypeImageBase64, ContentTypeImageURL:
 			total += ImageTokens

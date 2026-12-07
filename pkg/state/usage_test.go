@@ -270,6 +270,41 @@ func TestContentPartsFallbackIsRepairedLikeContent(t *testing.T) {
 	}
 }
 
+// A stored file_reference carries the estimate its part was given where its
+// bytes were read — a 20-page PDF's 40,000 — and the row's message reads it
+// back on the [attachment] line the model would see, so the pre-turn
+// occupancy estimate and the mid-turn one, which recounts the replayed
+// bytes, read one number. A reference stored without an estimate carries no
+// est_tokens at all rather than a number nobody took.
+func TestFileReferenceRowCarriesItsEstimate(t *testing.T) {
+	pdf := llm.FileBase64("demo.pdf", "application/pdf", "AAAA")
+	pdf.SourcePath = "/tmp/demo.pdf"
+	pdf.EstimatedTokens = 20 * llm.ImageTokens
+	const text = "summarise this"
+
+	var blocks []map[string]any
+	if err := json.Unmarshal([]byte(ContentPartsJSON([]llm.ContentPart{llm.Text(text), pdf}, "")), &blocks); err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 2 || blocks[1]["est_tokens"] != float64(20*llm.ImageTokens) {
+		t.Fatalf("blocks = %#v, want the reference carrying est_tokens %d", blocks, 20*llm.ImageTokens)
+	}
+
+	unestimated := pdf
+	unestimated.EstimatedTokens = 0
+	if stored := ContentPartsJSON([]llm.ContentPart{unestimated}, ""); strings.Contains(stored, "est_tokens") {
+		t.Fatalf("a reference without an estimate carries one: %s", stored)
+	}
+
+	msg, ok := ParseMessage("user", text, ContentPartsJSON([]llm.ContentPart{llm.Text(text), pdf}, ""))
+	if !ok {
+		t.Fatal("ParseMessage rejected a user row")
+	}
+	if len(msg.Parts) != 2 || msg.Parts[1].Text != "[attachment] demo.pdf (application/pdf)" || msg.Parts[1].EstimatedTokens != 20*llm.ImageTokens {
+		t.Fatalf("parts = %#v, want the [attachment] line carrying the estimate", msg.Parts)
+	}
+}
+
 // measuredBatchUsage is the usage one real response measured: the complete
 // prompt it sent (1834 fresh tokens + 131840 read from cache) plus the 1143 it
 // generated = 134817. It is the number the footer divided by the 900k

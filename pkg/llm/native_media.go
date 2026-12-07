@@ -450,12 +450,26 @@ func filePartKey(part ContentPart) (mimeType string, bytes int) {
 	return mimeType, len(part.FileBase64) / 4 * 3
 }
 
-// FilePartTokens is what one file part adds to an occupancy estimate: its
-// decoded size over four, which is what the same bytes would cost as text. A
-// part without bytes costs nothing.
+// FilePartTokens is what one file part adds to an occupancy estimate. A part
+// that carries an estimate — a PDF's page count × ImageTokens, taken where
+// its bytes were read — is counted by it: a provider bills a native PDF by
+// its rendered pages, not by its bytes. A PDF nobody counted (encrypted,
+// damaged, or built where no counter is installed) is read conservatively,
+// one page's worth per KiB and at least one, up to a thousand: over-read once
+// rather than under-read until the provider overflows. An audio clip or a
+// video costs ImageTokens. A part without bytes costs nothing.
 func FilePartTokens(part ContentPart) int {
+	if part.EstimatedTokens > 0 {
+		return part.EstimatedTokens
+	}
 	_, size := filePartKey(part)
-	return size / 4
+	if size == 0 {
+		return 0
+	}
+	if NativeMediaKindOfMIME(part.MIMEType) != MediaKindPDF {
+		return ImageTokens
+	}
+	return min(max(size/1024, 1), 1000) * ImageTokens
 }
 
 // FilePartSummary is one file part as a log, a row or an estimator sees it:

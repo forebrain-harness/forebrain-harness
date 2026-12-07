@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -148,8 +149,10 @@ func TestFilePartIsReportedWithoutItsBytes(t *testing.T) {
 			t.Fatalf("a summary must never carry the bytes: %#v", summary)
 		}
 	}
-	if tokens := FilePartTokens(part); tokens != 75 {
-		t.Fatalf("FilePartTokens = %d, want 75 (300 bytes / 4)", tokens)
+	// 300 bytes is under one KiB, and a document always has at least one
+	// page: the conservative bound starts there (TestFilePartTokensUsesTheCarriedEstimate).
+	if tokens := FilePartTokens(part); tokens != ImageTokens {
+		t.Fatalf("FilePartTokens = %d, want ImageTokens %d (at least one page)", tokens, ImageTokens)
 	}
 }
 
@@ -160,6 +163,57 @@ func TestNativeMediaTooLargeNoteNamesTheLimitAndNotThePath(t *testing.T) {
 	}
 	if strings.Contains(note, "inline") && strings.Contains(note, "/tmp") {
 		t.Fatalf("note = %q, must not carry a path", note)
+	}
+}
+
+// A file part is estimated by what it costs the model, not by its bytes. A
+// part that carries an estimate — a PDF's page count × ImageTokens, taken
+// where its bytes were read — is counted by it as is. A PDF nobody counted
+// (encrypted, damaged, no counter installed) is read conservatively: one
+// page's worth per KiB, from at least one page (a document always has one)
+// up to a thousand. A 4 MB PDF is then 2,000,000 where its bytes as text were
+// ~1,000,000 and its real cost as pages is a fraction of that: over-read once
+// rather than under-read until the provider overflows. An audio clip or a
+// video costs ImageTokens; a part without bytes costs nothing.
+func TestFilePartTokensUsesTheCarriedEstimate(t *testing.T) {
+	carried := FileBase64("demo.pdf", "application/pdf", strings.Repeat("A", 400))
+	carried.EstimatedTokens = 6000
+	fourMB := FileBase64("big.pdf", "application/pdf", strings.Repeat("A", (4<<20)/3*4))
+	cases := []struct {
+		name string
+		part ContentPart
+		want int
+	}{
+		{"carried estimate", carried, 6000},
+		{"uncounted 4 MB PDF: the bound", fourMB, 1000 * ImageTokens},
+		{"uncounted 300-byte PDF: at least one page", FileBase64("small.pdf", "application/pdf", strings.Repeat("A", 400)), ImageTokens},
+		{"uncounted 3 KiB PDF: three pages' worth", FileBase64("doc.pdf", "application/pdf", strings.Repeat("A", 4096)), 3 * ImageTokens},
+		{"audio clip, however large", FileBase64("clip.mp3", "audio/mpeg", strings.Repeat("A", 4<<20)), ImageTokens},
+		{"no bytes", FileBase64("empty.pdf", "application/pdf", ""), 0},
+	}
+	for _, tc := range cases {
+		if got := FilePartTokens(tc.part); got != tc.want {
+			t.Errorf("%s: FilePartTokens = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	if got := FilePartTokens(fourMB); got == len(fourMB.FileBase64)/4*3/4 {
+		t.Fatalf("a 4 MB PDF is still read as its bytes over four: %d", got)
+	}
+}
+
+// EstimatedTokens is for the local estimator only. A ContentPart is
+// serialized whole wherever a request is logged or shipped
+// (turn.TurnRequest.Parts carries it under a json tag, and the struct has
+// no tags of its own), so the field must never appear in any JSON.
+func TestEstimatedTokensNeverSerializes(t *testing.T) {
+	b, err := json.Marshal(ContentPart{Type: ContentTypeFileBase64, FileName: "demo.pdf", EstimatedTokens: 6000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"EstimatedTokens", "estimated_tokens", "6000"} {
+		if strings.Contains(string(b), forbidden) {
+			t.Fatalf("a serialized part leaks %q: %s", forbidden, b)
+		}
 	}
 }
 

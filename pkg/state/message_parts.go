@@ -576,7 +576,14 @@ func ParseMessageParts(partsJSON string, fallbackText string) ([]llm.ContentPart
 				text = strings.TrimSpace(text + " (" + mimeType + ")")
 			}
 			if text != "" {
-				content = append(content, llm.Text("[attachment] "+text))
+				line := llm.Text("[attachment] " + text)
+				// The estimate the reference was stored with — what the file
+				// cost where its bytes were read — rides on the line, so the
+				// occupancy estimate reads the file by it without the bytes.
+				if n, ok := numericField(part["est_tokens"]); ok && n > 0 {
+					line.EstimatedTokens = int(n)
+				}
+				content = append(content, line)
 			}
 		case PartTypeToolCalls:
 			rawCalls, _ := part["tool_calls"].([]any)
