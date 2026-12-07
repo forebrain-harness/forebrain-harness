@@ -469,3 +469,87 @@ test('a catalog hit keeps the catalog’s levels whatever the row stores; a mode
   expect(saved!.caps?.reasoning_off).toBe(true)
   expect(saved!.caps?.default_effort).toBe('none')
 })
+
+test('the boxes list what the protocol can send, and a catalog toggle leads with 关闭', async ({ page }) => {
+  await preferChinese(page)
+  await signIn(page)
+
+  // A miss on the Messages line: the gateway answers with the six the client
+  // can put on the wire, and names no catalog entry for it.
+  await seedModel(page, {
+    provider: 'custom',
+    model: 'e2e-messages-model',
+    base_url: 'https://llm.example.com',
+    api_path: '/v1/messages',
+    api_key: 'sk-e2e',
+  })
+  const caps = await page.request.get(
+    '/api/llm-models/catalog-caps?provider=custom&model=e2e-messages-model&api_path=/v1/messages',
+  )
+  expect(caps.ok(), await caps.text()).toBeTruthy()
+  const capsBody = (await caps.json()) as {
+    sendable_efforts?: string[] | null
+    catalog_id?: string
+  }
+  expect(capsBody.sendable_efforts ?? []).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
+  expect(capsBody.catalog_id ?? '').toBe('')
+
+  // The edit drawer offers the boxes only what that client sends: no 极低 on
+  // Messages, 关闭 among the six.
+  await openModels(page)
+  const row = rowOf(page, 'e2e-messages-model')
+  await expect(row).toBeVisible()
+  await row.locator('[data-testid^="models-edit-"]').click()
+  await expect(page.locator('.forebrain-drawer-head b')).toHaveText('编辑模型')
+  await expect(page.locator('[data-effort="minimal"]')).toHaveCount(0)
+  await expect(page.locator('[data-effort="none"]')).toBeVisible()
+  await expect(page.locator('[data-effort]')).toHaveCount(6)
+  await page.click('[data-testid="models-cancel"]')
+  await expect(page.locator('.forebrain-drawer-head')).toHaveCount(0)
+
+  // The catalog's toggle+levels entries lead their levels with 关闭; the
+  // alibaba line this case stands on must still be a toggle with levels, or
+  // the case is standing on the wrong entry (STOP condition).
+  const providers = await page.request.get('/api/llm-providers')
+  expect(providers.ok(), await providers.text()).toBeTruthy()
+  const listing = (await providers.json()) as {
+    providers: Array<{ id: string; endpoints: Array<{ name: string; base_url: string; api_path: string }> }>
+  }
+  const alibaba = listing.providers.find((p) => p.id === 'alibaba')
+  expect(alibaba, 'alibaba is in the registry').toBeTruthy()
+  const line = (alibaba!.endpoints ?? []).find((e) => e.base_url === 'https://dashscope.aliyuncs.com/apps/anthropic')
+  expect(line, 'the registered Anthropic 兼容国内 line exists').toBeTruthy()
+  const hit = await page.request.get(
+    `/api/llm-models/catalog-caps?provider=alibaba&model=qwen3.8-flash&base_url=${encodeURIComponent(line!.base_url)}&api_path=${encodeURIComponent(line!.api_path)}`,
+  )
+  expect(hit.ok(), await hit.text()).toBeTruthy()
+  const hitBody = (await hit.json()) as {
+    efforts?: string[]
+    reasoning_off?: boolean | null
+    sendable_efforts?: string[] | null
+    catalog_id?: string
+  }
+  expect(hitBody.catalog_id, 'alibaba/qwen3.8-flash should be a catalog hit').toBeTruthy()
+  expect((hitBody.efforts ?? [])[0]).toBe('none')
+  expect(hitBody.reasoning_off).toBe(true)
+  expect(hitBody.sendable_efforts ?? []).not.toContain('minimal')
+
+  // The add drawer on that line: the registered address locks the protocol,
+  // and the catalog's answer leads the dropdown with 关闭.
+  await page.click('[data-testid="models-add"]')
+  await expect(page.locator('.forebrain-drawer-head b')).toHaveText('添加模型')
+  await page.click('[data-testid="models-provider-trigger"]')
+  await page.click('[data-provider="alibaba"]')
+  await page.fill('[data-testid="models-base-url"]', line!.base_url)
+  await page.fill('[data-testid="models-model-name"]', 'qwen3.8-flash')
+  await expect(page.locator('[data-field="defaultEffort"]')).toBeVisible()
+  await page.locator('[data-field="defaultEffort"]').click()
+  const options = page.locator('[role="option"]')
+  await expect(options).toHaveCount(4)
+  await expect(options.first()).toHaveText('关闭')
+  // While the dropdown is open the select layer blocks outside clicks, so the
+  // way out is Escape — it puts the dropdown away and closes the drawer with
+  // nothing saved.
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.forebrain-drawer-head')).toHaveCount(0)
+})
