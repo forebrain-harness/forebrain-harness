@@ -81,6 +81,16 @@ npm install -g @forebrain-harness/forebrain
 Prebuilt archives for every platform are attached to each
 [GitHub release](https://github.com/forebrain-harness/forebrain-harness/releases).
 
+In VS Code, install the Forebrain extension the same way — one VSIX per platform,
+carrying its own binary:
+
+```bash
+code --install-extension forebrain-vscode-<version>-<platform>.vsix
+```
+
+Building both from this checkout on Windows has its own section:
+[Building on Windows](#building-on-windows).
+
 Start it in your project:
 
 ```bash
@@ -244,6 +254,66 @@ scripts/install-assets.sh ./build/bin       # models.json beside the binary
 
 The `fts5` tag is required: memory search needs SQLite's full-text index.
 
+### Building on Windows
+
+`make` and `build-platform-packages.sh` are POSIX tools. On Windows run the
+PowerShell port, which does the same work in the same order — the subscription
+plugin bridges, the web UI, the binary (CGO), the npm platform package, the
+VSIX and its install into the local VS Code:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\npm\scripts\build-platform-packages.ps1
+```
+
+From PowerShell 7 (`pwsh`) or with the execution policy relaxed,
+`.\npm\scripts\build-platform-packages.ps1` works directly. Run it from any
+directory: it locates the repository itself, and it finds Git Bash, Node ≥ 20
+and the User PATH entries (a winget or rustup install) without a new terminal.
+
+| Flag | Effect |
+| --- | --- |
+| `-SkipUiBuild` | Embed the existing `pkg/gateway/dist` (same as `FOREBRAIN_SKIP_UI_BUILD=1`) |
+| `-SkipVscodeExt` | Build no VSIX and leave VS Code alone (same as `FOREBRAIN_SKIP_VSCODE_EXT=1`) |
+| `-Version 0.1.2` | Package version (default: the `VERSION` file) |
+| `-Targets "windows/amd64"` | Targets, space-separated (default: the host) |
+| `-NodeHome <dir>` | Node ≥ 20 to use for the frontend and the extension |
+
+The environment variables the `.sh` reads (`FOREBRAIN_BUILD_TARGETS`,
+`FOREBRAIN_VERSION`, `FOREBRAIN_CC_*`, `FOREBRAIN_GITHUB_MIRROR`,
+`FOREBRAIN_NPM_REGISTRY`, `https_proxy`) apply unchanged.
+
+What a Windows build needs on `PATH`:
+
+| Tool | Why | Install (winget) |
+| --- | --- | --- |
+| Git for Windows | `bash`, `cygpath`, `tar`, `unzip`, `sha256sum` for every script step | `winget install Git.Git` |
+| Go 1.26+ | the binary (CGO on) | `winget install GoLang.Go` |
+| mingw-w64 gcc | the C compiler CGO links with (`C:\msys64\mingw64\bin` on `PATH`) | `winget install MSYS2.MSYS2` then `pacman -S mingw-w64-x86_64-gcc` in an MSYS2 shell |
+| pkg-config | `pkg/pdf` links PDFium through `cgo pkg-config: pdfium` | `pacman -S mingw-w64-x86_64-pkgconf`, or `choco install pkgconfiglite` |
+| jq | `scripts/fetch-pdfium.sh` resolves release asset ids | `winget install jqlang.jq` |
+| Rust (rustup) | the tokenizers archive is compiled from source on Windows; the script adds the `x86_64-pc-windows-gnu` target itself | `winget install Rustlang.Rustup` |
+| Node.js 20+ | the web UI (Vite) and the VSIX | `winget install OpenJS.NodeJS.LTS` |
+
+The script handles the two PATH gaps a Windows install leaves behind: it finds
+Git Bash from the usual install locations when `cygpath` is not on `PATH`, and
+it appends the User `PATH` (where winget and rustup record their tools) to the
+process it starts. A tool still reported missing was installed outside those
+paths — reopen the terminal, or add its folder to the User `PATH` yourself.
+
+On a network where `github.com` is slow or blocked, set
+`FOREBRAIN_GITHUB_MIRROR` (e.g. `https://ghfast.top/`) or a proxy — the pinned
+sha256 still decides what is accepted:
+
+```powershell
+$env:FOREBRAIN_GITHUB_MIRROR = 'https://ghfast.top/'
+# or, for every tool (git, cargo, curl, go) at once:
+$env:https_proxy = 'http://127.0.0.1:7897'; $env:http_proxy = $env:https_proxy
+```
+
+Output: `npm\dist\@forebrain-harness\forebrain-win32-x64\` and
+`editors\vscode\out\forebrain-vscode-<version>-win32-x64.vsix`, installed into
+VS Code when the run ends — reload the window to activate it.
+
 <details>
 <summary>Testing the npm packaging</summary>
 
@@ -254,6 +324,11 @@ Build the platform package for your machine and link the launcher:
 cd npm && npm link
 forebrain --version
 ```
+
+On Windows use the PowerShell port (`.\npm\scripts\build-platform-packages.ps1`,
+see [Building on Windows](#building-on-windows)); it produces the same package
+and also installs the VS Code extension, so add `-SkipVscodeExt` when only the
+npm package is wanted.
 
 The script builds only the host platform by default; set
 `FOREBRAIN_BUILD_TARGETS="darwin/arm64 linux/amd64"` to cross-build (each target
@@ -270,9 +345,10 @@ npm i -g forebrain-harness-forebrain-<version>.tgz
 | Scenario                            | Use                                                             |
 | ----------------------------------- | --------------------------------------------------------------- |
 | Iterating on Go code                | `make pdfium pdfium-fonts` once + the `PKG_CONFIG_PATH`-prefixed `go build -tags fts5` (see the day-to-day block above) + `scripts/install-dictionary.sh` + `scripts/install-assets.sh` |
-| Iterating on the launcher / package | `build-platform-packages.sh` + `npm link`                       |
+| Iterating on the launcher / package | `build-platform-packages.sh` + `npm link` (Windows: `build-platform-packages.ps1 -SkipVscodeExt`) |
 | Verifying a release before publish  | `npm pack` + global install                                     |
 | Publishing                          | `build-platform-packages.sh` for every target + `npm publish`   |
+| Installing the VS Code extension    | `build-platform-packages.ps1` (no flags): packages the VSIX and installs it into the local VS Code |
 
 </details>
 
