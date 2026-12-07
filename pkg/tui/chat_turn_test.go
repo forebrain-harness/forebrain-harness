@@ -264,7 +264,7 @@ func TestPrimaryFooterBudgetIsUnchangedByTheEngineMove(t *testing.T) {
 
 	// The turn-end notification: the session's occupancy, budgeted on the
 	// conversation's model, no configured compact limit.
-	usage, ok := run.ContextOccupancy(ctx, s.sessStore(), "s-budget")
+	usage, ok := run.ContextOccupancy(ctx, s.sessStore(), "s-budget", llm.EstimatorFor("zhipuai", "glm-5.3"))
 	require.True(t, ok)
 	got, ok := s.tokenBudgetMessageFromUsage("s-budget", usage)
 	require.True(t, ok)

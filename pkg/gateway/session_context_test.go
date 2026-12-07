@@ -567,3 +567,34 @@ func TestChannelSessionPrefixHelpers(t *testing.T) {
 	require.Contains(t, state.NewForSurface("webchat", ""), "web-")
 	require.Contains(t, state.NewForSurface("cli", ""), "cli-")
 }
+
+// remaining_context_tokens reports what is left, not what is used (plan 452).
+// It used to be overwritten with the gauge's used tokens, so a consumer reading
+// it as remaining was handed the opposite of the truth.
+func TestContextSnapshotReportsRemainingNotUsed(t *testing.T) {
+	home := t.TempDir()
+	runner := &run.Runner{Deps: &run.Deps{Home: home}}
+	tools := tool.NewState(home)
+	setRunnerToolsForTest(runner, tools)
+
+	// A snapshot that already carries the field keeps it.
+	require.NoError(t, tools.SetContextSnapshot("s1", map[string]any{
+		"session_id":               "s1",
+		"remaining_context_tokens": 119808,
+	}))
+	s := &Server{Home: home, Runner: runner, Env: &process.Environment{Root: home, Runner: runner}}
+	budget := state.TokenBudgetOptions{AutoCompactPercent: 90, FallbackContextTokens: 200000}
+	withSnapshot := s.subagentContextBody(context.Background(), "s1", "", "zhipuai", "glm-5.3", 40000, budget)
+	require.Equal(t, 119808, intAny(withSnapshot["remaining_context_tokens"]))
+
+	// A snapshot without it gets window minus used, floored at zero.
+	require.NoError(t, tools.SetContextSnapshot("s2", map[string]any{"session_id": "s2"}))
+	withoutSnapshot := s.subagentContextBody(context.Background(), "s2", "", "zhipuai", "glm-5.3", 40000, budget)
+	window := intAny(withoutSnapshot["available_window_tokens"])
+	require.Greater(t, window, 40000, "fixture precondition: the gauge needs a window larger than the usage")
+	require.Equal(t, window-40000, intAny(withoutSnapshot["remaining_context_tokens"]))
+
+	// A used count over the window floors at zero rather than going negative.
+	over := s.subagentContextBody(context.Background(), "s2", "", "zhipuai", "glm-5.3", window+1, budget)
+	require.Equal(t, 0, intAny(over["remaining_context_tokens"]))
+}

@@ -2,6 +2,7 @@
 package run
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -3013,18 +3014,116 @@ func AgentModelRow(r *Runner, conversationSessionID string, subagent *agent.Hist
 	return strings.TrimSpace(PrimaryModelStateForSession(r, store, conversationSessionID).ModelID)
 }
 
+// occupancyCacheCap bounds the readings one process remembers. It is the same
+// order as the compaction run guard's own cap; a dropped entry only costs that
+// session one more read.
+const occupancyCacheCap = 64
+
+// occupancyEntry pins the store it was read from. The cache is keyed by the
+// store's address, and an address is only a stable identity while something
+// still refers to the store — without the pin, a freed store's address could be
+// handed to the next one and serve it the previous store's reading.
+type occupancyEntry struct {
+	store *state.SessionStore
+	usage int
+}
+
+// occupancyCache is package-level on purpose (plan 452): ContextOccupancy is a
+// package function and most of its callers — the terminal's /context and
+// /status, the footer repaint seam, the gateway's slash handlers — hold no
+// Runner, so a per-Runner cache would have had to change those surfaces'
+// interfaces to be reachable at all.
+type occupancyCache struct {
+	mu      sync.Mutex
+	entries map[string]occupancyEntry
+	order   *list.List
+	elems   map[string]*list.Element
+}
+
+var contextOccupancyCache = &occupancyCache{
+	entries: map[string]occupancyEntry{},
+	order:   list.New(),
+	elems:   map[string]*list.Element{},
+}
+
+// occupancyCacheKey names one reading: the store it came from, the session, the
+// newest transcript row id at the time, and the estimator that counted it. The
+// estimator joins the key because two agents can measure one worker session on
+// different models.
+func occupancyCacheKey(store *state.SessionStore, sessionID string, latestRowID int64, estimator string) string {
+	return fmt.Sprintf("%p\x00%s\x00%d\x00%s", store, sessionID, latestRowID, estimator)
+}
+
+func (c *occupancyCache) get(key string) (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok {
+		return 0, false
+	}
+	c.order.MoveToFront(c.elems[key])
+	return entry.usage, true
+}
+
+func (c *occupancyCache) set(key string, store *state.SessionStore, usage int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.elems[key]; ok {
+		c.entries[key] = occupancyEntry{store: store, usage: usage}
+		c.order.MoveToFront(el)
+		return
+	}
+	c.elems[key] = c.order.PushFront(key)
+	c.entries[key] = occupancyEntry{store: store, usage: usage}
+	for c.order.Len() > occupancyCacheCap {
+		oldest := c.order.Back()
+		if oldest == nil {
+			break
+		}
+		c.order.Remove(oldest)
+		evicted := oldest.Value.(string)
+		delete(c.entries, evicted)
+		delete(c.elems, evicted)
+	}
+}
+
 // ContextOccupancy is how much of the context window a session fills right
-// now: the whole prompt of its last API response. Every gauge reads it — the
-// footer of either surface, /status, /context — so they never disagree.
-func ContextOccupancy(ctx context.Context, store *state.SessionStore, sessionID string) (int, bool) {
+// now: the prompt the provider last measured plus a local estimate of every row
+// appended after it. It is the same function and the same row limit the
+// pre-turn checkpoint decides on, so /context, /status and the footer cannot
+// disagree with it, and a checkpoint's replacement rows — which carry no usage
+// of their own — no longer read as an empty context (plan 452).
+//
+// e is the estimator of the model that session runs on: the count has to be in
+// the unit its own compaction decision uses.
+//
+// The reading is cached per (store, session, newest row id, estimator). The
+// footer repaints this on every response and /status on every open, and reading
+// and estimating a long history costs tens of milliseconds; row ids are
+// monotonic and the transcript is append-only, so a newest row id that has not
+// moved is the one condition under which the answer cannot have changed.
+func ContextOccupancy(ctx context.Context, store *state.SessionStore, sessionID string, e llm.Estimator) (int, bool) {
 	if store == nil {
 		return 0, false
 	}
-	turns, err := store.ListRecentMessages(ctx, sessionID, 400)
+	// The newest visible transcript row is the invalidation point: row ids are
+	// monotonic and the transcript is append-only, so a row id that has not
+	// moved means the reading cannot have changed.
+	latestRowID, err := store.LastTranscriptRowID(ctx, sessionID)
 	if err != nil {
 		return 0, false
 	}
-	return state.TokenCountFromLastAPIResponse(turns), true
+	key := occupancyCacheKey(store, sessionID, latestRowID, e.Name())
+	if usage, ok := contextOccupancyCache.get(key); ok {
+		return usage, true
+	}
+	turns, err := store.ListRecentMessages(ctx, sessionID, 5000)
+	if err != nil {
+		return 0, false
+	}
+	usage := state.TokenCountWithEstimationFor(turns, e)
+	contextOccupancyCache.set(key, store, usage)
+	return usage, true
 }
 
 // ContextBudget is the context gauge of one agent of a conversation holding
@@ -3033,12 +3132,13 @@ func ContextOccupancy(ctx context.Context, store *state.SessionStore, sessionID 
 // Usage 0 is a fresh context, which shows the whole window.
 func ContextBudget(r *Runner, conversationSessionID string, subagent *agent.HistoryEntry, usage int) (event.TokenBudgetUpdatedPayload, bool) {
 	provider, model, _ := AgentModel(r, conversationSessionID, subagent)
-	limits, _ := llm.LookupRow(AgentModelRow(r, conversationSessionID, subagent), provider, model)
+	rowID := AgentModelRow(r, conversationSessionID, subagent)
+	limits, _ := llm.LookupRow(rowID, provider, model)
 	var cfg *appcfg.Root
 	if r != nil {
 		cfg = r.Config()
 	}
-	payload, ok := contextBudgetPayload(usage, model, limits, cfg)
+	payload, ok := contextBudgetPayload(usage, rowID, provider, model, limits, cfg)
 	if !ok {
 		return event.TokenBudgetUpdatedPayload{}, false
 	}
@@ -3063,20 +3163,26 @@ func CallingAgentContextBudget(r *Runner, ctx context.Context) (event.TokenBudge
 	if sessionID == "" {
 		return event.TokenBudgetUpdatedPayload{}, false
 	}
-	usage, ok := ContextOccupancy(ctx, r.SessionStore, sessionID)
+	provider, model := r.agentModelFor(ctx)
+	usage, ok := ContextOccupancy(ctx, r.SessionStore, sessionID, llm.EstimatorFor(provider, model))
 	if !ok {
 		return event.TokenBudgetUpdatedPayload{}, false
 	}
-	_, model := r.agentModelFor(ctx)
 	limits, _ := r.modelHitFor(ctx)
-	return contextBudgetPayload(usage, model, limits, r.Config())
+	return contextBudgetPayload(usage, r.agentModelRowFor(ctx), provider, model, limits, r.Config())
 }
 
 // contextBudgetPayload computes one agent's gauge from its measured usage and
 // reports it unless the calculation itself produced nothing to show — the same
 // condition the surface footers used before the computation moved here.
-func contextBudgetPayload(usage int, model string, limits llm.Hit, cfg *appcfg.Root) (event.TokenBudgetUpdatedPayload, bool) {
-	budget := state.CalculateTokenBudgetWithOptions(usage, model, limits, CompactBudgetOptions(cfg))
+//
+// The window is the one resolution every compaction threshold reads
+// (state.ResolveEffectiveWindow), so the gauge's denominator is the one the
+// pre-turn and mid-turn checkpoints fire at (plan 452).
+func contextBudgetPayload(usage int, rowID, provider, model string, limits llm.Hit, cfg *appcfg.Root) (event.TokenBudgetUpdatedPayload, bool) {
+	opts := CompactBudgetOptions(cfg)
+	opts.EffectiveWindow = state.ResolveEffectiveWindow(rowID, provider, model, limits, opts.FallbackContextTokens)
+	budget := state.CalculateTokenBudgetWithOptions(usage, model, limits, opts)
 	if usage > 0 {
 		if budget.PercentLeft <= 0 && budget.TokenUsage <= 0 {
 			return event.TokenBudgetUpdatedPayload{}, false
@@ -3104,7 +3210,10 @@ func PublishContextBudget(r *Runner, runID, sessionID string) bool {
 	if r == nil || r.SessionStore == nil {
 		return false
 	}
-	usage, ok := ContextOccupancy(context.Background(), r.SessionStore, sessionID)
+	// The estimator is the one the gauge below is sized by, so the count is in
+	// the unit its own budget divides by.
+	provider, model, _ := AgentModel(r, sessionID, nil)
+	usage, ok := ContextOccupancy(context.Background(), r.SessionStore, sessionID, llm.EstimatorFor(provider, model))
 	if !ok || usage <= 0 {
 		return false
 	}

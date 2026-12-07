@@ -185,6 +185,65 @@ func TestUncataloguedModelUsesTheConfiguredWindow(t *testing.T) {
 	}
 }
 
+// TokenBudgetOptions.EffectiveWindow is the window the caller already resolved
+// for the row the request actually goes to. When it is set it wins over the
+// catalog-derived one, so the gauge and every checkpoint can be handed one
+// size (plan 452).
+func TestEffectiveWindowOptionOverridesTheCatalogWindow(t *testing.T) {
+	limits := llm.Hit{ContextWindow: 1000}
+	got := CalculateTokenBudgetWithOptions(0, "test-model", limits, TokenBudgetOptions{
+		AutoCompactPercent: 50,
+		EffectiveWindow:    400,
+	})
+	if got.EffectiveContextWindow != 400 {
+		t.Fatalf("effective window = %d, want the caller's 400", got.EffectiveContextWindow)
+	}
+	if got.AutoCompactThreshold != 200 {
+		t.Fatalf("threshold = %d, want 200 (50%% of 400)", got.AutoCompactThreshold)
+	}
+}
+
+// An unset or non-positive EffectiveWindow leaves the catalog-derived window in
+// force: a caller that resolved nothing still gets the model's own window.
+func TestEffectiveWindowOptionFallsBackToTheCatalogWindow(t *testing.T) {
+	limits := llm.Hit{ContextWindow: 1000}
+	for _, opts := range []TokenBudgetOptions{
+		{AutoCompactPercent: 50},
+		{AutoCompactPercent: 50, EffectiveWindow: 0},
+		{AutoCompactPercent: 50, EffectiveWindow: -1},
+	} {
+		got := CalculateTokenBudgetWithOptions(0, "test-model", limits, opts)
+		if got.EffectiveContextWindow != 1000 || got.AutoCompactThreshold != 500 {
+			t.Fatalf("opts %+v: window = %d, threshold = %d; want 1000/500", opts, got.EffectiveContextWindow, got.AutoCompactThreshold)
+		}
+	}
+}
+
+// ResolveEffectiveWindow is the one resolution: the row's catalog entry, its
+// effective input limit, the configured fallback — and what the provider has
+// demonstrated for that row, which caps a catalog window the provider refused.
+func TestResolveEffectiveWindowAppliesWhatTheProviderDemonstrated(t *testing.T) {
+	llm.ResetObservedForTest()
+	t.Cleanup(llm.ResetObservedForTest)
+
+	hit := llm.Hit{ContextWindow: 1_000_000}
+	if got := ResolveEffectiveWindow("row-a", "zhipuai", "glm-5.3", hit, 128000); got != 1_000_000 {
+		t.Fatalf("uncorrected window = %d, want the catalog's 1000000", got)
+	}
+	llm.RecordOverflowForRow("row-a", "zhipuai", "glm-5.3", 300_000, 0)
+	if got := ResolveEffectiveWindow("row-a", "zhipuai", "glm-5.3", hit, 128000); got != 299_999 {
+		t.Fatalf("capped window = %d, want 299999", got)
+	}
+	// Another row naming the same pair keeps its own catalog window.
+	if got := ResolveEffectiveWindow("row-b", "zhipuai", "glm-5.3", hit, 128000); got != 1_000_000 {
+		t.Fatalf("row-b window = %d, want the catalog's 1000000", got)
+	}
+	// A model the catalog does not know falls back to the configured window.
+	if got := ResolveEffectiveWindow("", "", "uncatalogued", llm.Hit{}, 128000); got != 128000 {
+		t.Fatalf("uncatalogued window = %d, want the configured 128000", got)
+	}
+}
+
 // TestContentPartsFallbackIsRepairedLikeContent pins plan 258: a row whose parts
 // come from the fallback text (a compaction or an imported boundary) carries
 // the same repaired text the content column does — one U+FFFD per run of

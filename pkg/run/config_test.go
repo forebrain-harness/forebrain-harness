@@ -1837,7 +1837,7 @@ func TestCallingAgentContextBudgetMatchesContextBudget(t *testing.T) {
 	}
 	r := &Runner{Deps: (&Deps{SessionStore: sess}).WithConfig(cfg)}
 
-	usage, ok := ContextOccupancy(ctx, sess, "session-1")
+	usage, ok := ContextOccupancy(ctx, sess, "session-1", llm.EstimatorFor("zhipuai", "glm-5.3"))
 	if !ok || usage != 152500 {
 		t.Fatalf("ContextOccupancy = %d, %v; want the measured 152500", usage, ok)
 	}
@@ -3755,4 +3755,97 @@ func TestSessionTodoReminderClosedReNudgesAfterFiveTurns(t *testing.T) {
 	if text := todoReminderSent(t, next, got); text != sessionTodoFollowThroughText {
 		t.Fatalf("reminder body=%q", text)
 	}
+}
+
+// occupancyFixture seeds a session of rows rows whose measured response sits at
+// the head, so a reading that anchors on the last API response has to estimate
+// every row after it — the worst case the 5000-row path can be asked for.
+func occupancyFixture(tb testing.TB, rows int) *state.SessionStore {
+	tb.Helper()
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(tb.TempDir(), "state.sqlite"))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() { _ = db.Close() })
+	sess := state.NewSessionStore(db, "main")
+	if err := sess.Ensure(ctx, "bench", "bench"); err != nil {
+		tb.Fatal(err)
+	}
+	run, err := (&state.RunStore{DB: db}).CreateRun(ctx, "bench", "seed")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if _, err := sess.AppendStructuredMessageForRun(
+		ctx, "bench", run.ID, "assistant", "answer", "msg-0",
+		state.ContentPartsJSON(nil, "answer"), "glm-5.3",
+		`{"input_tokens":120000,"output_tokens":2000}`, "", "", state.MessageExecTiming{},
+	); err != nil {
+		tb.Fatal(err)
+	}
+	rest := make([]llm.Message, 0, rows-1)
+	for i := 1; i < rows; i++ {
+		text := fmt.Sprintf("row %d ", i) + strings.Repeat("filler ", 40)
+		if i%2 == 1 {
+			rest = append(rest, llm.UserMessage(llm.Text(text)))
+		} else {
+			rest = append(rest, llm.AssistantMessage([]llm.ContentPart{llm.Text(text)}))
+		}
+	}
+	if err := sess.AppendNewMessages(ctx, "bench", run.ID, rest, "glm-5.3", ""); err != nil {
+		tb.Fatal(err)
+	}
+	return sess
+}
+
+// BenchmarkContextOccupancy5000Rows is the gate on what the footer refresh now
+// costs (plan 452): the gauge reads and estimates up to 5000 rows where it used
+// to read 400 and stop at the last API response.
+func BenchmarkContextOccupancy5000Rows(b *testing.B) {
+	sess := occupancyFixture(b, 2000)
+	est := llm.EstimatorFor("zhipuai", "glm-5.3")
+	ctx := context.Background()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok := ContextOccupancy(ctx, sess, "bench", est); !ok {
+			b.Fatal("ContextOccupancy returned false")
+		}
+	}
+}
+
+// TestContextOccupancyCostAgainstTheOldReading records the baseline the change
+// is judged against: the same 2000-row session read the old way and the new
+// way, 100 times each, both uncached. It is what justified the package-level
+// cache in ContextOccupancy.
+func TestContextOccupancyCostAgainstTheOldReading(t *testing.T) {
+	sess := occupancyFixture(t, 2000)
+	est := llm.EstimatorFor("zhipuai", "glm-5.3")
+	ctx := context.Background()
+
+	const iterations = 100
+	oldDurations := make([]time.Duration, 0, iterations)
+	newDurations := make([]time.Duration, 0, iterations)
+	for i := 0; i < iterations; i++ {
+		start := time.Now()
+		turns, err := sess.ListRecentMessages(ctx, "bench", 400)
+		if err != nil {
+			t.Fatalf("ListRecentMessages: %v", err)
+		}
+		_ = state.TokenCountFromLastAPIResponse(turns)
+		oldDurations = append(oldDurations, time.Since(start))
+
+		start = time.Now()
+		turns, err = sess.ListRecentMessages(ctx, "bench", 5000)
+		if err != nil {
+			t.Fatalf("ListRecentMessages: %v", err)
+		}
+		_ = state.TokenCountWithEstimationFor(turns, est)
+		newDurations = append(newDurations, time.Since(start))
+	}
+	sort.Slice(oldDurations, func(i, j int) bool { return oldDurations[i] < oldDurations[j] })
+	sort.Slice(newDurations, func(i, j int) bool { return newDurations[i] < newDurations[j] })
+	t.Logf("400-row reading: p50=%s p99=%s",
+		oldDurations[iterations/2], oldDurations[iterations*99/100-1])
+	t.Logf("5000-row reading: p50=%s p99=%s",
+		newDurations[iterations/2], newDurations[iterations*99/100-1])
 }

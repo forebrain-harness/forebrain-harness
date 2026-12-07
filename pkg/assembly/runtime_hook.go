@@ -62,6 +62,10 @@ func NewRuntimeHook(params HookParams) *Hook {
 			return llm.EstimatorFor(provider, model)
 		}
 	}
+	// The pressure warning divides by the window the compaction checkpoints
+	// resolve (plan 452), which needs the model and its row's hit.
+	hook.ModelProvider = params.PrimaryModel
+	hook.ModelHitProvider = params.ModelHit
 	hook.ModeProvider = StoredModeProvider(modeStateRoot(hook.Home, hook.WorkspaceRoot))
 	hook.ReadStatesProvider = params.ReadStatesProvider
 	hook.SnapshotWriter = params.SnapshotWriter

@@ -76,7 +76,7 @@ func (s *ChatSession) HandleContextSlash(ctx context.Context, sessionID, channel
 		src.Compactions = runs
 	}
 	sessionModel := s.sessionModelState(sid)
-	used, _ := run.ContextOccupancy(ctx, s.sessStore(), sid)
+	used, _ := run.ContextOccupancy(ctx, s.sessStore(), sid, llm.EstimatorFor(sessionModel.Provider, sessionModel.Model))
 	src.Gauge = turn.ContextGaugeOf(sessionModel.ModelID, sessionModel.Provider, sessionModel.Model, used, s.compactBudgetOptions())
 	return turn.ContextReport(ctx, src, sid), true
 }
@@ -135,7 +135,7 @@ func (s *ChatSession) statusSource(cfg *appcfg.Root, sessionID string, side bool
 		Instructions: instructions,
 		ConfigFiles:  turn.StatusConfigFiles(cfg, cr.MCPProjectStatus().ProjectRoot),
 		ContextUsage: func() (int, state.TokenBudgetOptions) {
-			used, _ := run.ContextOccupancy(context.Background(), s.sessStore(), sid)
+			used, _ := run.ContextOccupancy(context.Background(), s.sessStore(), sid, llm.EstimatorFor(provider, model))
 			return used, s.compactBudgetOptions()
 		},
 	}

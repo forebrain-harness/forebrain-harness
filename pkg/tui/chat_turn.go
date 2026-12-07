@@ -1607,7 +1607,8 @@ func (s *ChatSession) SurfaceContextOccupancy(sessionID string) (int, bool) {
 	if s == nil {
 		return 0, false
 	}
-	return run.ContextOccupancy(context.Background(), s.sessStore(), sessionID)
+	sessionModel := s.sessionModelState(sessionID)
+	return run.ContextOccupancy(context.Background(), s.sessStore(), sessionID, llm.EstimatorFor(sessionModel.Provider, sessionModel.Model))
 }
 
 // SurfaceComposerTokenStats is the footer's budget for a context holding

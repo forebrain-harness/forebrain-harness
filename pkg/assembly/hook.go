@@ -29,6 +29,12 @@ type Hook struct {
 	// on, so the context panel counts the conversation in the unit the
 	// compaction decision does. Nil counts with the default estimator.
 	EstimatorProvider func(sessionID string) llm.Estimator
+	// ModelProvider names the provider/model one session's conversation runs
+	// on and ModelHitProvider answers the capability row it comes from, so the
+	// pressure warning divides by the same window the compaction checkpoints do
+	// (plan 452). Nil leaves the catalog window in force.
+	ModelProvider    func(sessionID string) (string, string)
+	ModelHitProvider func(sessionID string) (llm.Hit, bool)
 }
 
 func NewHook(cfg *appcfg.Root, store *state.SessionStore) *Hook {
@@ -122,17 +128,42 @@ func (h *Hook) Assemble(ctx context.Context, hc hook.HookContext, text string) (
 		res.ModelContextTokens = limits.Context
 		res.MaxOutputTokens = limits.EffectiveOutputReserve()
 		// The same denominator the auto-compaction threshold divides by, so the
-		// warning and the checkpoint agree on how full the window is.
-		effInput := state.EffectiveInputWindow(limits, h.Cfg.Agents.Defaults.ContextInject.ModelContextTokens)
+		// warning and the checkpoint agree on how full the window is — resolved
+		// the one way (state.ResolveEffectiveWindow), so it also carries what
+		// the provider has demonstrated for this row (plan 452).
+		provider, model := "", ""
+		if h.ModelProvider != nil {
+			provider, model = h.ModelProvider(sid)
+		}
+		rowID := ""
+		if h.Store != nil {
+			if sel, ok, err := h.Store.SessionModelSelection(context.Background(), sid); err == nil && ok {
+				rowID = strings.TrimSpace(sel.ModelID)
+			}
+		}
+		hit, hitKnown := llm.Hit{}, false
+		if h.ModelHitProvider != nil {
+			hit, hitKnown = h.ModelHitProvider(sid)
+		}
+		if !hitKnown {
+			// No row-aware provider: the limits this hook already resolved are
+			// the catalog side of the window.
+			hit = llm.Hit{
+				ContextWindow:    int64(limits.Context),
+				InputTokenLimit:  int64(limits.Input),
+				DefaultMaxTokens: int64(limits.Output),
+			}
+		}
+		effInput := state.ResolveEffectiveWindow(rowID, provider, model, hit, h.Cfg.Agents.Defaults.ContextInject.ModelContextTokens)
 		res.EffectiveInputTokens = effInput
 		// Conversation size: the whole prompt the model last reported (cache
 		// reads and writes included) plus its output, then a local estimate of
 		// what was appended since — or of everything, before any usage came
-		// back. Read from the session's own messages, the same input the
-		// composer footer's gauge uses, and estimated with the session model's
-		// estimator as the compaction decision is, so the numbers agree.
+		// back. Read from the session's own messages with the same function and
+		// the same row limit the pre-turn checkpoint decides on, so the warning
+		// and that checkpoint cannot state different sizes (plan 452).
 		if h.Store != nil {
-			if turns, err := h.Store.ListRecentMessages(context.Background(), sid, 400); err == nil {
+			if turns, err := h.Store.ListRecentMessages(context.Background(), sid, 5000); err == nil {
 				if h.EstimatorProvider != nil {
 					res.ConversationTokens = state.TokenCountWithEstimationFor(turns, h.EstimatorProvider(sid))
 				} else {

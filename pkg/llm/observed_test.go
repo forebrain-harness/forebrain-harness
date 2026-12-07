@@ -64,12 +64,70 @@ func TestRejectionOutranksStaleProvenValue(t *testing.T) {
 	}
 }
 
-func TestProjectionNeverShrinksTheEstimate(t *testing.T) {
+// The overhead is the LATEST signed gap, in both directions (plan 452): a
+// projection that over-counted comes back down on the next response, and one
+// that under-counted goes up. A max-only ratchet pinned a single over-count
+// onto every later request of the run.
+func TestProjectionFollowsTheLatestObservationBothWays(t *testing.T) {
 	resetObserved()
-	// Provider counted fewer tokens than estimated (heavy prompt caching).
+	// The estimator over-counted: the provider counted 50k where it said 100k.
 	RecordSuccess("openai", "gpt-5", 50_000, 100_000)
-	if got := Project("openai", "gpt-5", 100_000); got != 100_000 {
-		t.Fatalf("projected=%d want 100000 (must not shrink)", got)
+	if got := Project("openai", "gpt-5", 100_000); got != 50_000 {
+		t.Fatalf("projected = %d, want 50000: the projection must come down", got)
+	}
+	// The next response under-counted: the projection follows the new gap.
+	RecordSuccess("openai", "gpt-5", 130_000, 100_000)
+	if got := Project("openai", "gpt-5", 100_000); got != 130_000 {
+		t.Fatalf("projected = %d, want 130000: the projection must follow the new gap", got)
+	}
+	// A projection never reads as "nothing was sent".
+	RecordSuccess("openai", "gpt-5", 1, 100_000)
+	if got := Project("openai", "gpt-5", 100_000); got != 1 {
+		t.Fatalf("projected = %d, want the floor 1", got)
+	}
+}
+
+// Two conversations on one row keep their own overhead (plan 452): a thin
+// request in one must not lower the other's projection, and a session with
+// nothing learned projects its own estimate.
+func TestOverheadIsPerSession(t *testing.T) {
+	resetObserved()
+	RecordSuccessForRow("row-a", "zai", "glm-5.3", "est", "session-fat", 150_000, 100_000)
+	if got := ProjectForRow("row-a", "zai", "glm-5.3", "est", "session-fat", 200_000); got != 250_000 {
+		t.Fatalf("fat session projection = %d, want 250000", got)
+	}
+	// A thin request in another session teaches a negative gap of its own.
+	RecordSuccessForRow("row-a", "zai", "glm-5.3", "est", "session-thin", 40_000, 100_000)
+	if got := ProjectForRow("row-a", "zai", "glm-5.3", "est", "session-thin", 100_000); got != 40_000 {
+		t.Fatalf("thin session projection = %d, want 40000", got)
+	}
+	// The other session's projection is untouched by it.
+	if got := ProjectForRow("row-a", "zai", "glm-5.3", "est", "session-fat", 200_000); got != 250_000 {
+		t.Fatalf("fat session projection = %d, want 250000 unchanged", got)
+	}
+	if got := ProjectForRow("row-a", "zai", "glm-5.3", "est", "session-new", 200_000); got != 200_000 {
+		t.Fatalf("new session projection = %d, want the estimate unchanged", got)
+	}
+}
+
+// A row repointed at another provider/model must not inherit the previous
+// model's refusal bound or its overhead (plan 452).
+func TestObservationKeySeparatesModelsBehindOneRow(t *testing.T) {
+	resetObserved()
+	RecordOverflowForRow("row-a", "zai", "glm-5.3", 300_000, 0)
+	RecordSuccessForRow("row-a", "zai", "glm-5.3", "est", "", 150_000, 100_000)
+
+	if got := EffectiveWindowForRow("row-a", "zai", "glm-5.4", 1_000_000); got != 1_000_000 {
+		t.Fatalf("new model window = %d, want the catalog's 1000000", got)
+	}
+	if got := ProjectForRow("row-a", "zai", "glm-5.4", "est", "", 100_000); got != 100_000 {
+		t.Fatalf("new model projection = %d, want the estimate unchanged", got)
+	}
+	if got := EffectiveWindowForRow("row-a", "zai", "glm-5.3", 1_000_000); got != 299_999 {
+		t.Fatalf("old model window = %d, want its own cap 299999", got)
+	}
+	if got := ProjectForRow("row-a", "zai", "glm-5.3", "est", "", 100_000); got != 150_000 {
+		t.Fatalf("old model projection = %d, want 150000", got)
 	}
 }
 
@@ -97,7 +155,7 @@ func TestOverheadIsAddedNotScaled(t *testing.T) {
 	if got := Project("deepseek", "deepseek-v4-flash", 300_000); got != 314_000 {
 		t.Fatalf("projected=%d want 314000; a %dx scale factor would read %d", got, 22_000/8_000, 300_000*22_000/8_000)
 	}
-	// A later, larger measurement raises the overhead; it never compounds.
+	// A later measurement replaces the gap; it never compounds.
 	RecordSuccess("deepseek", "deepseek-v4-flash", 348_000, 300_000)
 	if got := Project("deepseek", "deepseek-v4-flash", 300_000); got != 348_000 {
 		t.Fatalf("projected=%d want 348000", got)
@@ -187,7 +245,7 @@ func TestOverheadIsPerEstimator(t *testing.T) {
 	if got := EffectiveWindow("zai", "glm-5.3", 128_000); got != 180_000 {
 		t.Fatalf("window = %d, want 180000 proven under glm-5", got)
 	}
-	// glm-5's overhead grew to 10k; rune_div4's is untouched.
+	// glm-5's latest measurement replaced its gap with 10k; rune_div4's is untouched.
 	if got := ProjectFor("zai", "glm-5.3", "glm-5", 200_000); got != 210_000 {
 		t.Fatalf("glm-5 projection = %d, want 210000", got)
 	}
@@ -210,7 +268,7 @@ func TestObservationsStayWithTheirRow(t *testing.T) {
 	t.Cleanup(ResetObservedForTest)
 
 	RecordOverflowForRow("row-a", "deepseek", "deepseek-v4", 300000, 0)
-	RecordSuccessForRow("row-a", "deepseek", "deepseek-v4", "estimate", 120000, 100000)
+	RecordSuccessForRow("row-a", "deepseek", "deepseek-v4", "estimate", "", 120000, 100000)
 
 	if got := EffectiveWindowForRow("row-a", "deepseek", "deepseek-v4", 200000); got != 299999 && got != 200000 {
 		t.Fatalf("row-a window = %d, want its own cap", got)
@@ -218,10 +276,10 @@ func TestObservationsStayWithTheirRow(t *testing.T) {
 	if got := EffectiveWindowForRow("row-b", "deepseek", "deepseek-v4", 200000); got != 200000 {
 		t.Fatalf("row-b window = %d, want its catalog window untouched", got)
 	}
-	if got := ProjectForRow("row-b", "deepseek", "deepseek-v4", "estimate", 1000); got != 1000 {
+	if got := ProjectForRow("row-b", "deepseek", "deepseek-v4", "estimate", "", 1000); got != 1000 {
 		t.Fatalf("row-b projection = %d, want the estimate unchanged", got)
 	}
-	if got := ProjectForRow("row-a", "deepseek", "deepseek-v4", "estimate", 1000); got != 21000 {
+	if got := ProjectForRow("row-a", "deepseek", "deepseek-v4", "estimate", "", 1000); got != 21000 {
 		t.Fatalf("row-a projection = %d, want its own overhead added", got)
 	}
 	// The pair bucket is a separate caller's: it neither sees the row's

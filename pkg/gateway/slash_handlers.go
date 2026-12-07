@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/mcp"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
@@ -64,7 +65,7 @@ func (s *Server) HandleContextSlash(ctx context.Context, sessionID, channel stri
 		r = s.Runner
 	}
 	sel := run.PrimaryModelStateForSession(r, s.Sessions, sessionID)
-	used, _ := run.ContextOccupancy(ctx, s.Sessions, sessionID)
+	used, _ := run.ContextOccupancy(ctx, s.Sessions, sessionID, llm.EstimatorFor(sel.Provider, sel.Model))
 	src.Gauge = turn.ContextGaugeOf(sel.ModelID, sel.Provider, sel.Model, used, s.compactBudgetOptions())
 	return turn.ContextReport(ctx, src, sessionID), true
 }
@@ -109,7 +110,7 @@ func (s *Server) HandleStatusSlash(sessionID, channel string, side bool) (string
 		MCP:         s.mcpInventorySource(r, cfg),
 		ConfigFiles: turn.StatusConfigFiles(cfg, r.MCPProjectStatus().ProjectRoot),
 		ContextUsage: func() (int, state.TokenBudgetOptions) {
-			used, _ := run.ContextOccupancy(ctx, s.Sessions, sessionID)
+			used, _ := run.ContextOccupancy(ctx, s.Sessions, sessionID, llm.EstimatorFor(sel.Provider, sel.Model))
 			return used, s.compactBudgetOptions()
 		},
 	}

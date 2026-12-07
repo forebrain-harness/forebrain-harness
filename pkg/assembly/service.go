@@ -269,6 +269,10 @@ func (s Service) autoCompactDecision(ctx context.Context, sessionID string) (aut
 	budget := state.CalculateTokenBudgetWithOptions(usage, model, limits, state.TokenBudgetOptions{
 		AutoCompactPercent:    s.AutoCompactPercent,
 		FallbackContextTokens: s.ConfigContextTokens,
+		// The same window the mid-turn checkpoint and the gauge divide by
+		// (plan 452): the row's catalog entry, its effective input limit, the
+		// configured fallback, and what the provider has demonstrated for it.
+		EffectiveWindow: state.ResolveEffectiveWindow(s.modelRow(ctx), provider, model, limits, s.ConfigContextTokens),
 	})
 	previousModel := lastAssistantModel(turns)
 	if previousModel != "" {
@@ -285,7 +289,12 @@ func (s Service) autoCompactDecision(ctx context.Context, sessionID string) (aut
 			previousLimits, previousKnown := llm.Lookup(previousProvider, previousModel)
 			currentLimits, currentKnown := s.modelLimits(ctx, provider, model)
 			if previousKnown && currentKnown {
-				if reason := modelChangeCompactReason(usage, budget.AutoCompactThreshold, previousLimits, currentLimits); reason != "" {
+				// Both sides go through the one window resolution (plan 452):
+				// a downshift is judged against the windows the provider has
+				// actually demonstrated, not the raw catalog limits.
+				previousWindow := state.ResolveEffectiveWindow("", previousProvider, previousModel, previousLimits, s.ConfigContextTokens)
+				currentWindow := state.ResolveEffectiveWindow(s.modelRow(ctx), provider, model, currentLimits, s.ConfigContextTokens)
+				if reason := modelChangeCompactReason(usage, budget.AutoCompactThreshold, previousLimits, currentLimits, previousWindow, currentWindow); reason != "" {
 					return autoCompactDecision{Should: true, Usage: usage, Reason: reason, PreviousModel: previousModel}, nil
 				}
 			}
@@ -322,16 +331,19 @@ func (s Service) autoCompactDecision(ctx context.Context, sessionID string) (aut
 	return autoCompactDecision{Should: usage >= threshold, Usage: usage, Reason: "model_context_window_pressure"}, nil
 }
 
-func modelChangeCompactReason(usage int, currentAutoLimit int, previous, current llm.Hit) string {
+// modelChangeCompactReason decides whether a model switch alone forces a
+// checkpoint. previousWindow and currentWindow are the two sides resolved by
+// state.ResolveEffectiveWindow, so a downshift is judged against the windows
+// the provider has demonstrated for each model rather than their raw catalog
+// limits (plan 452).
+func modelChangeCompactReason(usage int, currentAutoLimit int, previous, current llm.Hit, previousWindow, currentWindow int) string {
 	if previous.CompHash != "" && current.CompHash != "" && previous.CompHash != current.CompHash {
 		return "comp_hash_changed"
 	}
-	previousLimit := previous.Limits().EffectiveInputLimit()
-	currentLimit := current.Limits().EffectiveInputLimit()
-	if previousLimit <= currentLimit {
+	if previousWindow <= currentWindow {
 		return ""
 	}
-	if usage >= currentLimit {
+	if usage >= currentWindow {
 		return "model_downshift"
 	}
 	if usage > currentAutoLimit {
@@ -363,7 +375,7 @@ func (s Service) TryCompactOnMessages(ctx context.Context, messages []llm.Messag
 	}
 	result.TokensBefore = before
 	provider, model := s.projectionModel(ctx)
-	result.TokensAfter = llm.ProjectRequestTokensForRow(s.modelRow(ctx), provider, model, s.estimator(ctx), replacement, tools)
+	result.TokensAfter = llm.ProjectRequestTokensForRow(s.modelRow(ctx), provider, model, s.estimator(ctx), llm.AgentSessionIDFromContext(ctx), replacement, tools)
 	run.finish(result)
 	// The checkpoint excludes initial instructions. Reinject current initial
 	// context for the request that immediately follows a mid-turn compaction.
@@ -489,7 +501,7 @@ func (s Service) compactMessages(ctx context.Context, messages []llm.Message, to
 		// two numbers can be read against each other. No tool schemas here —
 		// the summary path does not carry them, which understates the next
 		// request by that block (~2% of a window) and never overstates it.
-		TokensAfter: llm.ProjectForRow(s.modelRow(ctx), provider, model, est.Name(), llm.EstimateMessagesWith(est, replacement)),
+		TokensAfter: llm.ProjectForRow(s.modelRow(ctx), provider, model, est.Name(), llm.AgentSessionIDFromContext(ctx), llm.EstimateMessagesWith(est, replacement)),
 	}
 	return replacement, result, nil
 }

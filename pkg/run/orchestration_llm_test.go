@@ -297,10 +297,10 @@ func TestToolSchemasCountTowardOccupancy(t *testing.T) {
 	// but the tiny message alone does not.
 	modelLimit := int(float64(schemaTokens) * 1.05)
 	msgs := []llm.Message{llm.UserMessage(llm.Text("hi"))}
-	if shouldCompactMessages(msgs, modelLimit, nil, nil, "", "") {
+	if shouldCompactMessages(context.Background(), msgs, modelLimit, nil, nil, "", "") {
 		t.Fatal("tiny history without tools must not trigger compaction")
 	}
-	if !shouldCompactMessages(msgs, modelLimit, nil, []*llm.Tool{tool}, "", "") {
+	if !shouldCompactMessages(context.Background(), msgs, modelLimit, nil, []*llm.Tool{tool}, "", "") {
 		t.Fatalf("tool schema (%d tokens) must push occupancy over the threshold (limit=%d)", schemaTokens, modelLimit)
 	}
 }
@@ -3845,13 +3845,13 @@ func TestInputPreview(t *testing.T) {
 func TestAutoCompactPercentSetsTheMidTurnThreshold(t *testing.T) {
 	// ~600 tokens: past half of a 1000-token window, well under 90% of it.
 	msgs := []llm.Message{llm.UserMessage(llm.Text(strings.Repeat("x", 2400)))}
-	if !shouldCompactMessages(msgs, 1000, &CompactChainDeps{AutoCompactPercent: 50}, nil, "", "") {
+	if !shouldCompactMessages(context.Background(), msgs, 1000, &CompactChainDeps{AutoCompactPercent: 50}, nil, "", "") {
 		t.Fatal("a 50% threshold must fire at 60% occupancy")
 	}
-	if shouldCompactMessages(msgs, 1000, &CompactChainDeps{AutoCompactPercent: 90}, nil, "", "") {
+	if shouldCompactMessages(context.Background(), msgs, 1000, &CompactChainDeps{AutoCompactPercent: 90}, nil, "", "") {
 		t.Fatal("a 90% threshold must not fire at 60% occupancy")
 	}
-	if shouldCompactMessages(msgs, 1000, nil, nil, "", "") {
+	if shouldCompactMessages(context.Background(), msgs, 1000, nil, nil, "", "") {
 		t.Fatal("an unset percent must keep the default threshold")
 	}
 	for _, tc := range []struct{ in, want int }{
@@ -3902,7 +3902,7 @@ func TestCompactIfNeededUsesSingleCheckpointPath(t *testing.T) {
 		assertAndExerciseMutedCompactionSink(t, ctx)
 		return []llm.Message{llm.UserMessage(llm.Text("replacement"))}, true, nil
 	}}
-	out, did := compactIfNeeded(ctx, msgs, json.RawMessage(`{"model_context_tokens":100}`), deps, callTools)
+	out, did := compactIfNeeded(ctx, msgs, msgs, json.RawMessage(`{"model_context_tokens":100}`), deps, callTools)
 	if !did || called != 1 || len(out) != 1 || out[0].TextContent() != "replacement" {
 		t.Fatalf("did=%v called=%d out=%+v", did, called, out)
 	}
@@ -3917,7 +3917,7 @@ func TestCompactIfNeededKeepsTheHistoryWhenCompactionFails(t *testing.T) {
 	deps := &CompactChainDeps{TryCompact: func(context.Context, []llm.Message, []*llm.Tool, bool, int) ([]llm.Message, bool, error) {
 		return nil, false, errors.New("provider compact failed")
 	}}
-	out, did := compactIfNeeded(context.Background(), msgs, json.RawMessage(`{"model_context_tokens":100}`), deps, nil)
+	out, did := compactIfNeeded(context.Background(), msgs, msgs, json.RawMessage(`{"model_context_tokens":100}`), deps, nil)
 	if did || len(out) != len(msgs) || out[0].TextContent() != msgs[0].TextContent() {
 		t.Fatalf("did=%v out=%+v", did, out)
 	}

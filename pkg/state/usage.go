@@ -66,6 +66,16 @@ type TokenBudget struct {
 	ShouldAutoCompact      bool
 }
 
+// ResolveEffectiveWindow is the one window resolution every compaction
+// threshold and every gauge reads: the row's catalog entry, its effective input
+// limit, the configured fallback, and what the provider has demonstrated for
+// that row. Callers pass the hit they already resolved for the row the request
+// actually goes to, so the gauge, the pre-turn checkpoint and the mid-turn
+// checkpoint fire at one size (plan 452).
+func ResolveEffectiveWindow(rowID, provider, model string, hit llm.Hit, fallbackContextTokens int) int {
+	return llm.EffectiveWindowForRow(rowID, provider, model, EffectiveInputWindow(hit.Limits(), fallbackContextTokens))
+}
+
 type TokenBudgetOptions struct {
 	// AutoCompactPercent is the share of the effective input window at which
 	// automatic compaction starts. 0 selects the default; a value outside the
@@ -74,6 +84,13 @@ type TokenBudgetOptions struct {
 	// FallbackContextTokens is the configured context window, used when the
 	// model catalog does not know this model's window.
 	FallbackContextTokens int
+	// EffectiveWindow, when > 0, is the window the threshold and PercentLeft are
+	// measured against, overriding the catalog-derived one. Callers pass the window
+	// they resolved for the row the request actually goes to — row overrides, then
+	// the catalog, then the snapshot/config fallback, then what the provider has
+	// demonstrated — so the gauge, the pre-turn checkpoint and the mid-turn
+	// checkpoint fire at one size.
+	EffectiveWindow int
 }
 
 // autoCompactPercent is the share in force: the configured one, clamped to the
@@ -274,7 +291,10 @@ func CalculateTokenBudget(tokenUsage int, model string, limits llm.Hit) TokenBud
 }
 
 func CalculateTokenBudgetWithOptions(tokenUsage int, model string, limits llm.Hit, opts TokenBudgetOptions) TokenBudget {
-	effective := EffectiveInputWindow(limits.Limits(), opts.FallbackContextTokens)
+	effective := opts.EffectiveWindow
+	if effective <= 0 {
+		effective = EffectiveInputWindow(limits.Limits(), opts.FallbackContextTokens)
+	}
 	contextWindow := int(limits.ContextWindow)
 	if contextWindow <= 0 {
 		contextWindow = opts.FallbackContextTokens

@@ -531,7 +531,7 @@ func (r recoverableLLM) Execute(ctx context.Context, messages []llm.Message, too
 		// authoritative statement about the real window we ever get, so record it
 		// before recovering: overflow errors carry no limit number, and the
 		// catalog's window may be wrong in either direction.
-		r.observeOverflow(ctx, lastErr, sent)
+		r.observeOverflow(ctx, lastErr, est, sent)
 		// A provider overflow uses the same replacement-checkpoint operation as
 		// proactive compaction. Never recover by silently dropping exchanges.
 		if compacted, ok := r.forceCompact(ctx, messages, tail, tools, est); ok {
@@ -661,7 +661,7 @@ func (r recoverableLLM) applyRunScopedCompact(ctx context.Context, messages []ll
 		}
 	}
 	compactCtx, release := compactionContext(ctx)
-	head, compacted := compactIfNeeded(compactCtx, head, snapshotRaw, r.compactDeps, tools)
+	head, compacted := compactIfNeeded(compactCtx, messages, head, snapshotRaw, r.compactDeps, tools)
 	release()
 	if !compacted {
 		return messages, tail, false
@@ -690,21 +690,28 @@ func (r recoverableLLM) observeSuccess(ctx context.Context, res *llm.Result, est
 		// The settled size was still accepted, which is all the window needs.
 		estimated = 0
 	}
-	llm.RecordSuccessForRow(r.compactDeps.activeModelRow(ctx), provider, model, est.Name(), realInput, estimated)
+	llm.RecordSuccessForRow(r.compactDeps.activeModelRow(ctx), provider, model, est.Name(), llm.AgentSessionIDFromContext(ctx), realInput, estimated)
 }
 
 // observeOverflow records a rejected prompt size as an upper bound on the real
 // window. Providers report overflow without a limit number, so the size Forebrain Harness
 // sent is the only measurement available.
-func (r recoverableLLM) observeOverflow(ctx context.Context, err error, estimated int) {
+//
+// The bound is stated in the unit occupancy is stated in (plan 452): the
+// provider's own count when the error carried usage, else the size this request
+// projects to. A bare local estimate is a different quantity and would cap the
+// window below the size the same request is measured against.
+func (r recoverableLLM) observeOverflow(ctx context.Context, err error, est llm.Estimator, estimated int) {
 	provider, model := r.compactDeps.activeModel(ctx)
+	row := r.compactDeps.activeModelRow(ctx)
 	realInput := 0
 	// The last attempt's input is the measurement: a retried request's error
 	// carries the sum over dead attempts, which would inflate the bound.
 	if usage := llm.LastAttemptUsageFromError(err); usage != nil {
 		realInput = usage.InputTokens + usage.CacheReadInputTokens + usage.CacheCreationInputTokens
 	}
-	llm.RecordOverflowForRow(r.compactDeps.activeModelRow(ctx), provider, model, realInput, estimated)
+	projected := llm.ProjectForRow(row, provider, model, est.Name(), llm.AgentSessionIDFromContext(ctx), estimated)
+	llm.RecordOverflowForRow(row, provider, model, realInput, projected)
 }
 
 func (r recoverableLLM) forceCompact(ctx context.Context, messages []llm.Message, tail int, tools []*llm.Tool, est llm.Estimator) ([]llm.Message, bool) {
@@ -720,9 +727,11 @@ func (r recoverableLLM) forceCompact(ctx context.Context, messages []llm.Message
 	}
 	head, provisional := messages[:len(messages)-tail], messages[len(messages)-tail:]
 	provider, model := r.compactDeps.activeModel(ctx)
-	// The rejected request is this one: its projected size is what the
-	// compaction card reports as the occupancy it fired at.
-	occupancy := requestOccupancy(r.compactDeps.activeModelRow(ctx), provider, model, tools, head)
+	// The rejected request is this one: its projected size — the provisional
+	// tail included, the size the decision is made on — is what the compaction
+	// card reports as the occupancy it fired at. The checkpoint still folds in
+	// only the settled head.
+	occupancy := requestOccupancy(ctx, r.compactDeps.activeModelRow(ctx), provider, model, tools, messages)
 	compactCtx, release := compactionContext(ctx)
 	compacted, ok := r.compactDeps.tryCompact(compactCtx, head, tools, true, occupancy)
 	release()

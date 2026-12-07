@@ -356,15 +356,15 @@ func TestCompactUserTruncationPreservesPrefixAndSuffix(t *testing.T) {
 }
 
 func TestModelChangeCompactionReasons(t *testing.T) {
-	if got := modelChangeCompactReason(1, 90, llm.Hit{CompHash: "old"}, llm.Hit{CompHash: "new"}); got != "comp_hash_changed" {
+	if got := modelChangeCompactReason(1, 90, llm.Hit{CompHash: "old"}, llm.Hit{CompHash: "new"}, 0, 0); got != "comp_hash_changed" {
 		t.Fatalf("hash reason=%q", got)
 	}
 	previous := llm.Hit{ContextWindow: 200}
 	current := llm.Hit{ContextWindow: 100}
-	if got := modelChangeCompactReason(91, 90, previous, current); got != "model_downshift" {
+	if got := modelChangeCompactReason(91, 90, previous, current, 200, 100); got != "model_downshift" {
 		t.Fatalf("downshift reason=%q", got)
 	}
-	if got := modelChangeCompactReason(60, 90, previous, current); got != "" {
+	if got := modelChangeCompactReason(60, 90, previous, current, 200, 100); got != "" {
 		t.Fatalf("usage under the new window and threshold must not compact, got %q", got)
 	}
 }

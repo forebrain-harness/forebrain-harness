@@ -39,7 +39,8 @@ func TestCompactModelLimitDoesNotRequireSnapshot(t *testing.T) {
 		{name: "configured window stands in for an uncatalogued model", model: "uncatalogued-compact-test", configContextTokens: 128000, want: 128000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := compactModelLimit(tc.snapshot, "", tc.provider, tc.model, tc.configContextTokens); got != tc.want {
+			rowHit, rowKnown := llm.LookupRow("", tc.provider, tc.model)
+			if got := compactModelLimit(tc.snapshot, "", tc.provider, tc.model, tc.configContextTokens, rowHit, rowKnown); got != tc.want {
 				t.Fatalf("window=%d want %d", got, tc.want)
 			}
 		})
@@ -731,17 +732,17 @@ func TestShouldCompactMessagesUsesActiveModelEstimator(t *testing.T) {
 	const provider, model = "test-provider", "model-x"
 	msgs := []llm.Message{llm.UserMessage(llm.Text(strings.Repeat("x", 3000)))}
 
-	if shouldCompactMessages(msgs, modelLimit, nil, nil, provider, model) {
+	if shouldCompactMessages(context.Background(), msgs, modelLimit, nil, nil, provider, model) {
 		t.Fatal("default estimator compacted below the threshold")
 	}
 
 	restore := llm.SetEstimatorForTest(provider, model, scaledEstimator{})
-	should := shouldCompactMessages(msgs, modelLimit, nil, nil, provider, model)
+	should := shouldCompactMessages(context.Background(), msgs, modelLimit, nil, nil, provider, model)
 	restore()
 	if !should {
 		t.Fatal("shouldCompactMessages did not use the active model's estimator")
 	}
-	if shouldCompactMessages(msgs, modelLimit, nil, nil, provider, model) {
+	if shouldCompactMessages(context.Background(), msgs, modelLimit, nil, nil, provider, model) {
 		t.Fatal("restored estimator still compacted")
 	}
 }
@@ -1119,10 +1120,12 @@ func TestCompactModelLimitStaysWithItsRow(t *testing.T) {
 	t.Cleanup(llm.ResetObservedForTest)
 	llm.RecordOverflowForRow("row-a", "deepseek", "deepseek-v4", 30000, 0)
 
-	if got := compactModelLimit(nil, "row-b", "deepseek", "deepseek-v4", 32000); got != 32000 {
+	hitB, knownB := llm.LookupRow("row-b", "deepseek", "deepseek-v4")
+	if got := compactModelLimit(nil, "row-b", "deepseek", "deepseek-v4", 32000, hitB, knownB); got != 32000 {
 		t.Fatalf("row-b limit = %d, want its own 32000", got)
 	}
-	if got := compactModelLimit(nil, "row-a", "deepseek", "deepseek-v4", 32000); got != 29999 {
+	hitA, knownA := llm.LookupRow("row-a", "deepseek", "deepseek-v4")
+	if got := compactModelLimit(nil, "row-a", "deepseek", "deepseek-v4", 32000, hitA, knownA); got != 29999 {
 		t.Fatalf("row-a limit = %d, want its own refusal cap 29999", got)
 	}
 }
@@ -1276,5 +1279,492 @@ func TestCompactionAdoptionSinkPeekDoesNotConsume(t *testing.T) {
 	}
 	if _, ok := sink.peek(); ok {
 		t.Fatal("peek reported a replacement after take consumed it")
+	}
+}
+
+// oneWindowRunner builds a Runner over a real state store with one session that
+// already carries a measured assistant row, so the gauge, the pre-turn
+// checkpoint and the mid-turn checkpoint can all be read against it.
+func oneWindowRunner(t *testing.T, sids ...string) (*Runner, *state.SessionStore, *appcfg.Root) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ensureRunSessions(t, db, sids...)
+	sess := state.NewSessionStore(db, "main")
+	cfg := &appcfg.Root{
+		LLMModels: modelRowsForTest(appcfg.AgentLLMProviderConfig{
+			Provider: "zhipuai", Model: "glm-5.3", APIKey: "key", BaseURL: "https://example.invalid",
+		}),
+		Agents: appcfg.AgentsSection{Definitions: map[string]appcfg.AgentDefinition{
+			"main": {Primary: true, DefaultModel: "llm-1"},
+		}},
+	}
+	return &Runner{Deps: (&Deps{SessionStore: sess}).WithConfig(cfg)}, sess, cfg
+}
+
+// seedMeasuredRow appends one assistant row whose stored usage is exactly
+// input tokens, with nothing after it, so the pre-turn checkpoint measures
+// that number and nothing else.
+func seedMeasuredRow(t *testing.T, sess *state.SessionStore, sid string, inputTokens int) {
+	t.Helper()
+	ctx := context.Background()
+	run, err := (&state.RunStore{DB: sess.DB()}).CreateRun(ctx, sid, "seed")
+	if err != nil {
+		t.Fatalf("CreateRun(%s): %v", sid, err)
+	}
+	if _, err := sess.AppendStructuredMessageForRun(
+		ctx, sid, run.ID, "assistant", "answer", "msg-1",
+		state.ContentPartsJSON(nil, "answer"), "glm-5.3",
+		fmt.Sprintf(`{"input_tokens":%d,"output_tokens":0}`, inputTokens), "", "", state.MessageExecTiming{},
+	); err != nil {
+		t.Fatalf("AppendStructuredMessageForRun(%s): %v", sid, err)
+	}
+	if _, err := sess.SaveSessionModelSelection(ctx, sid, state.SessionModelSelection{
+		ModelID: "llm-1", Provider: "zhipuai", Model: "glm-5.3",
+	}); err != nil {
+		t.Fatalf("SaveSessionModelSelection(%s): %v", sid, err)
+	}
+}
+
+// One window for all three measurements (plan 452): a provider refusal caps the
+// row's window, and the pre-turn checkpoint, the mid-turn checkpoint and the
+// footer gauge must all fire at that same size.
+func TestPreTurnAndGaugeThresholdMatchTheMidTurnWindow(t *testing.T) {
+	llm.ResetObservedForTest()
+	t.Cleanup(llm.ResetObservedForTest)
+
+	const provider, model, rowID = "zhipuai", "glm-5.3", "llm-1"
+	r, sess, cfg := oneWindowRunner(t, "session-below", "session-at")
+	opts := CompactBudgetOptions(cfg)
+	ctx := WithSessionModelSelection(context.Background(), PrimaryModelState{ModelID: rowID, Provider: provider, Model: model})
+
+	// The provider refused a 300k prompt on this row: every threshold is
+	// measured against the window that refusal demonstrates.
+	llm.RecordOverflowForRow(rowID, provider, model, 300_000, 0)
+
+	deps := &CompactChainDeps{
+		AutoCompactPercent:  opts.AutoCompactPercent,
+		ConfigContextTokens: opts.FallbackContextTokens,
+		ActiveModel:         func(context.Context) (string, string) { return provider, model },
+		ActiveModelRow:      func(context.Context) string { return rowID },
+		ModelHit:            r.modelHitFor,
+	}
+	hit, known := deps.modelHit(ctx)
+	midTurnWindow := compactModelLimit(nil, rowID, provider, model, opts.FallbackContextTokens, hit, known)
+	if midTurnWindow != 299_999 {
+		t.Fatalf("mid-turn window = %d, want the refusal cap 299999", midTurnWindow)
+	}
+	threshold := midTurnWindow * autoCompactPercent(deps) / 100
+
+	seedMeasuredRow(t, sess, "session-below", threshold-1)
+	seedMeasuredRow(t, sess, "session-at", threshold)
+
+	// The gauge.
+	gauge, ok := ContextBudget(r, "session-at", nil, threshold)
+	if !ok {
+		t.Fatal("ContextBudget returned false for a measured session")
+	}
+	if gauge.AutoCompactThreshold != threshold || gauge.EffectiveWindow != midTurnWindow {
+		t.Fatalf("gauge threshold = %d of window %d, want %d of %d",
+			gauge.AutoCompactThreshold, gauge.EffectiveWindow, threshold, midTurnWindow)
+	}
+
+	// The pre-turn checkpoint: it must flip at exactly that size.
+	svc := CompactionService(r, sess)
+	belowShould, belowUsage, err := svc.ShouldAutoCompactSession(ctx, "session-below", "")
+	if err != nil {
+		t.Fatalf("pre-turn below: %v", err)
+	}
+	atShould, atUsage, err := svc.ShouldAutoCompactSession(ctx, "session-at", "")
+	if err != nil {
+		t.Fatalf("pre-turn at: %v", err)
+	}
+	if belowUsage != threshold-1 || atUsage != threshold {
+		t.Fatalf("pre-turn measured %d and %d, want %d and %d", belowUsage, atUsage, threshold-1, threshold)
+	}
+	if belowShould || !atShould {
+		t.Fatalf("pre-turn fires at %d..%d, want exactly %d", belowUsage, atUsage, threshold)
+	}
+
+	// The mid-turn checkpoint.
+	if compactThresholdReached(threshold-1, midTurnWindow, deps) {
+		t.Fatalf("mid-turn fired one token under the threshold %d", threshold)
+	}
+	if !compactThresholdReached(threshold, midTurnWindow, deps) {
+		t.Fatalf("mid-turn did not fire at the threshold %d", threshold)
+	}
+}
+
+// A dispatch on a row added after this turn's configuration was adopted runs
+// on that row's own capability projection. The gauge the subagent's
+// context_budget call reads and the checkpoint that would compact its history
+// mid-turn must resolve that same window (plan 452).
+func TestSubagentGaugeAndCompactionShareOneWindow(t *testing.T) {
+	llm.ResetObservedForTest()
+	t.Cleanup(llm.ResetObservedForTest)
+
+	const provider, model, rowID = "zhipuai", "glm-5.3", "llm-1"
+	r, sess, cfg := oneWindowRunner(t, "session-1")
+	opts := CompactBudgetOptions(cfg)
+	seedMeasuredRow(t, sess, "session-1", 40_000)
+
+	dispatchWindow := int64(64_000)
+	caps := llm.ModelOverride{ContextWindow: &dispatchWindow}
+	dispatch := WithSubagentModelOverride(llm.WithAgentSessionID(context.Background(), "session-1"), SubagentModelOverride{
+		ModelID: rowID, Provider: provider, Model: model, Caps: &caps,
+	})
+
+	gauge, ok := CallingAgentContextBudget(r, dispatch)
+	if !ok {
+		t.Fatal("CallingAgentContextBudget returned false for a measured worker session")
+	}
+
+	deps := &CompactChainDeps{
+		AutoCompactPercent:  opts.AutoCompactPercent,
+		ConfigContextTokens: opts.FallbackContextTokens,
+		ActiveModel:         func(ctx context.Context) (string, string) { return r.agentModelFor(ctx) },
+		ActiveModelRow:      func(ctx context.Context) string { return r.agentModelRowFor(ctx) },
+		ModelHit:            r.modelHitFor,
+	}
+	hit, known := deps.modelHit(dispatch)
+	midTurnWindow := compactModelLimit(nil, deps.activeModelRow(dispatch), provider, model, opts.FallbackContextTokens, hit, known)
+
+	if midTurnWindow != int(dispatchWindow) {
+		t.Fatalf("mid-turn window = %d, want the dispatch row's own %d", midTurnWindow, dispatchWindow)
+	}
+	if gauge.EffectiveWindow != midTurnWindow || gauge.AutoCompactThreshold != midTurnWindow*autoCompactPercent(deps)/100 {
+		t.Fatalf("gauge = %d of %d, checkpoint = %d; want one window",
+			gauge.AutoCompactThreshold, gauge.EffectiveWindow, midTurnWindow)
+	}
+
+	// The installed row table alone would have answered with the catalog's
+	// window, so this really is the override both sides read.
+	plain, _ := llm.LookupRow(rowID, provider, model)
+	if int(plain.ContextWindow) == midTurnWindow {
+		t.Fatalf("test row does not exercise the override: catalog window is already %d", midTurnWindow)
+	}
+}
+
+// A refusal whose error carries no usage still has to bound the window in the
+// unit occupancy is stated in (plan 452): the size the request projects to,
+// and never below what the provider has already accepted for that row.
+func TestOverflowWithoutUsageCapsTheWindowInProjectedUnits(t *testing.T) {
+	const provider, model, rowID = "zhipuai", "glm-5.3", "llm-1"
+	for _, tc := range []struct {
+		name          string
+		acceptedReal  int
+		acceptedEst   int
+		refusedEst    int
+		wantRejected  int
+		wantMidWindow int
+	}{
+		{
+			name: "the projection is the bound",
+			// 100k accepted behind a 90k estimate teaches a 10k gap; the refused
+			// request projects to 160k, and the bare estimate would say 150k.
+			acceptedReal: 100_000, acceptedEst: 90_000, refusedEst: 150_000,
+			wantRejected: 160_000, wantMidWindow: 159_999,
+		},
+		{
+			name: "the bound never falls under the last real usage",
+			// 200k accepted behind a 180k estimate; the refused request projects
+			// to 170k, below what this row has demonstrably accepted.
+			acceptedReal: 200_000, acceptedEst: 180_000, refusedEst: 150_000,
+			wantRejected: 200_000, wantMidWindow: 199_999,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			llm.ResetObservedForTest()
+			t.Cleanup(llm.ResetObservedForTest)
+
+			r, sess, cfg := oneWindowRunner(t, "session-1")
+			opts := CompactBudgetOptions(cfg)
+			seedMeasuredRow(t, sess, "session-1", 100_000)
+			ctx := WithSessionModelSelection(context.Background(), PrimaryModelState{ModelID: rowID, Provider: provider, Model: model})
+			est := llm.EstimatorFor(provider, model)
+
+			llm.RecordSuccessForRow(rowID, provider, model, est.Name(), "", tc.acceptedReal, tc.acceptedEst)
+
+			deps := &CompactChainDeps{
+				AutoCompactPercent:  opts.AutoCompactPercent,
+				ConfigContextTokens: opts.FallbackContextTokens,
+				ActiveModel:         func(context.Context) (string, string) { return provider, model },
+				ActiveModelRow:      func(context.Context) string { return rowID },
+				ModelHit:            r.modelHitFor,
+			}
+			recoverableLLM{compactDeps: deps}.observeOverflow(ctx, fmt.Errorf("context window exceeded"), est, tc.refusedEst)
+
+			obs, ok := llm.GetForRow(rowID, provider, model)
+			if !ok {
+				t.Fatal("the overflow was not recorded")
+			}
+			if obs.RejectedInput != tc.wantRejected {
+				t.Fatalf("RejectedInput = %d, want %d (the bare estimate was %d)", obs.RejectedInput, tc.wantRejected, tc.refusedEst)
+			}
+
+			hit, known := deps.modelHit(ctx)
+			midTurn := compactModelLimit(nil, rowID, provider, model, opts.FallbackContextTokens, hit, known)
+			if midTurn != tc.wantMidWindow {
+				t.Fatalf("mid-turn window = %d, want %d", midTurn, tc.wantMidWindow)
+			}
+			gauge, ok := ContextBudget(r, "session-1", nil, 100_000)
+			if !ok {
+				t.Fatal("ContextBudget returned false for a measured session")
+			}
+			if gauge.EffectiveWindow != midTurn || gauge.AutoCompactThreshold != midTurn*autoCompactPercent(deps)/100 {
+				t.Fatalf("gauge = %d of %d, want the checkpoint's %d", gauge.AutoCompactThreshold, gauge.EffectiveWindow, midTurn)
+			}
+		})
+	}
+}
+
+// The gauge counts what was appended after the response the provider measured
+// (plan 452): the old reading stopped at that response, so a large tool result
+// landing behind it left the footer reporting a full window while the pre-turn
+// checkpoint was already over the threshold.
+func TestGaugeCountsRowsAppendedAfterTheLastResponse(t *testing.T) {
+	const provider, model, rowID = "zhipuai", "glm-5.3", "llm-1"
+	ctx := context.Background()
+	r, sess, _ := oneWindowRunner(t, "session-1")
+	est := llm.EstimatorFor(provider, model)
+	seedMeasuredRow(t, sess, "session-1", 100_000)
+
+	anchorOnly, ok := ContextOccupancy(ctx, sess, "session-1", est)
+	if !ok || anchorOnly != 100_000 {
+		t.Fatalf("anchor-only occupancy = %d, %v; want the measured 100000", anchorOnly, ok)
+	}
+
+	toolRun, err := (&state.RunStore{DB: sess.DB()}).CreateRun(ctx, "session-1", "tool")
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	toolText := strings.Repeat("tool output ", 4000)
+	toolMsg := llm.ToolResultMessage("call-1", llm.Text(toolText))
+	if _, err := sess.AppendStructuredMessageForRun(
+		ctx, "session-1", toolRun.ID, "tool", toolText, "call-1",
+		state.MessagePartsJSON(toolMsg, toolText), model, "", "", "", state.MessageExecTiming{},
+	); err != nil {
+		t.Fatalf("AppendStructuredMessageForRun: %v", err)
+	}
+
+	after, ok := ContextOccupancy(ctx, sess, "session-1", est)
+	if !ok {
+		t.Fatal("ContextOccupancy returned false")
+	}
+	if after <= anchorOnly {
+		t.Fatalf("occupancy = %d, want more than the anchor's %d once a large tool result lands behind it", after, anchorOnly)
+	}
+
+	// The pre-turn checkpoint measures the same number.
+	preCtx := WithSessionModelSelection(llm.WithAgentSessionID(ctx, "session-1"), PrimaryModelState{ModelID: rowID, Provider: provider, Model: model})
+	_, preTurn, err := CompactionService(r, sess).ShouldAutoCompactSession(preCtx, "session-1", "")
+	if err != nil {
+		t.Fatalf("ShouldAutoCompactSession: %v", err)
+	}
+	if preTurn != after {
+		t.Fatalf("pre-turn occupancy = %d, gauge = %d; they must be one number", preTurn, after)
+	}
+}
+
+// A checkpoint's replacement rows carry no usage of their own. Reading the last
+// API response alone reported zero — the footer showed a full window on a
+// conversation that had just been compacted (plan 452).
+func TestGaugeDoesNotResetToAFullWindowAfterACheckpoint(t *testing.T) {
+	const provider, model = "zhipuai", "glm-5.3"
+	ctx := context.Background()
+	_, sess, _ := oneWindowRunner(t, "session-1")
+	est := llm.EstimatorFor(provider, model)
+	if _, err := sess.SaveSessionModelSelection(ctx, "session-1", state.SessionModelSelection{
+		ModelID: "llm-1", Provider: provider, Model: model,
+	}); err != nil {
+		t.Fatalf("SaveSessionModelSelection: %v", err)
+	}
+	run, err := (&state.RunStore{DB: sess.DB()}).CreateRun(ctx, "session-1", "checkpoint")
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	replacement := []llm.Message{
+		llm.UserMessage(llm.Text(strings.Repeat("summary of the compacted history ", 500))),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("carrying on")}),
+	}
+	if err := sess.AppendMessageSequenceForRun(ctx, "session-1", run.ID, replacement, model, ""); err != nil {
+		t.Fatalf("AppendMessageSequenceForRun: %v", err)
+	}
+
+	if got := state.TokenCountFromLastAPIResponse(mustListRecent(t, sess, "session-1")); got != 0 {
+		t.Fatalf("fixture precondition: the old reading = %d, want 0", got)
+	}
+	got, ok := ContextOccupancy(ctx, sess, "session-1", est)
+	if !ok || got <= 0 {
+		t.Fatalf("occupancy = %d, %v; want the replacement rows estimated, not an empty context", got, ok)
+	}
+	want := llm.EstimateMessagesWith(est, replacement)
+	if got != want {
+		t.Fatalf("occupancy = %d, want the estimator's %d", got, want)
+	}
+}
+
+func mustListRecent(t *testing.T, sess *state.SessionStore, sid string) []state.Message {
+	t.Helper()
+	turns, err := sess.ListRecentMessages(context.Background(), sid, 5000)
+	if err != nil {
+		t.Fatalf("ListRecentMessages: %v", err)
+	}
+	return turns
+}
+
+// The mid-turn decision measures the whole request, the provisional tail
+// included (plan 452): a steer riding on the call can push it over the
+// threshold. The checkpoint it produces still folds in only the settled head —
+// a retracted steer must never survive in a durable boundary.
+func TestProvisionalTailPushesTheDecisionOverTheThreshold(t *testing.T) {
+	llm.ResetObservedForTest()
+	t.Cleanup(llm.ResetObservedForTest)
+
+	const provider, model, rowID = "zhipuai", "glm-5.3", "llm-1"
+	est := llm.EstimatorFor(provider, model)
+	head := []llm.Message{llm.UserMessage(llm.Text("settled history"))}
+	tail := make([]llm.Message, 0, 40)
+	for i := 0; i < 40; i++ {
+		tail = append(tail, llm.UserMessage(llm.Text("queued steer "+strings.Repeat("x", 200))))
+	}
+	all := append(append([]llm.Message(nil), head...), tail...)
+	headOccupancy := llm.EstimateRequestTokens(est, head, nil)
+	allOccupancy := llm.EstimateRequestTokens(est, all, nil)
+
+	var seenMessages []llm.Message
+	var seenOccupancy int
+	deps := &CompactChainDeps{
+		AutoCompactPercent: 90,
+		ActiveModel:        func(context.Context) (string, string) { return provider, model },
+		ActiveModelRow:     func(context.Context) string { return rowID },
+		ModelHit: func(context.Context) (llm.Hit, bool) {
+			// A window whose 90% share sits between the head alone and the
+			// whole request.
+			return llm.Hit{ContextWindow: int64(allOccupancy)}, true
+		},
+		TryCompact: func(_ context.Context, msgs []llm.Message, _ []*llm.Tool, _ bool, occupancy int) ([]llm.Message, bool, error) {
+			seenMessages, seenOccupancy = msgs, occupancy
+			return []llm.Message{llm.UserMessage(llm.Text("checkpoint"))}, true, nil
+		},
+	}
+	if compactThresholdReached(headOccupancy, allOccupancy, deps) {
+		t.Fatalf("fixture precondition: the head alone (%d) already fires at the window %d", headOccupancy, allOccupancy)
+	}
+
+	ctx := context.Background()
+	if _, did := compactIfNeeded(ctx, head, head, nil, deps, nil); did {
+		t.Fatal("the head alone must not fire the checkpoint")
+	}
+	if _, did := compactIfNeeded(ctx, all, head, nil, deps, nil); !did {
+		t.Fatal("the provisional tail pushed the request over the threshold and the checkpoint did not fire")
+	}
+	if len(seenMessages) != len(head) || seenMessages[0].TextContent() != head[0].TextContent() {
+		t.Fatalf("checkpoint folded in %d messages, want only the %d settled ones", len(seenMessages), len(head))
+	}
+	if seenOccupancy != allOccupancy {
+		t.Fatalf("card occupancy = %d, want the whole request's %d", seenOccupancy, allOccupancy)
+	}
+}
+
+// The mid-turn checkpoint must count the tool table a typed subagent actually
+// gets (plan 452). The filter is installed twice — once below the checkpoint so
+// the summary chain keeps its contract, once above it so the checkpoint's own
+// occupancy is measured against the filtered table — and applying it twice
+// changes nothing.
+func TestTypedSubagentOccupancyCountsTheFilteredToolTable(t *testing.T) {
+	llm.ResetObservedForTest()
+	t.Cleanup(llm.ResetObservedForTest)
+
+	tools := []*llm.Tool{mustNamedTool(t, "read_file"), mustNamedTool(t, "write_file"), mustNamedTool(t, "shell")}
+	ctx := tool.WithSubagentType(context.Background(), "explore")
+	msgs := []llm.Message{llm.UserMessage(llm.Text("find the bug"))}
+
+	build := func(outerFilter bool) (seenByCheckpoint []*llm.Tool, seenByProvider []*llm.Tool) {
+		inner := &captureToolsLLM{}
+		deps := &CompactChainDeps{
+			ActiveModel:    func(context.Context) (string, string) { return "zhipuai", "glm-5.3" },
+			ActiveModelRow: func(context.Context) string { return "llm-1" },
+			// A window of one token so the checkpoint always fires and the
+			// tools it counted can be read off the TryCompact call.
+			ModelHit: func(context.Context) (llm.Hit, bool) { return llm.Hit{ContextWindow: 1}, true },
+			TryCompact: func(_ context.Context, _ []llm.Message, got []*llm.Tool, _ bool, _ int) ([]llm.Message, bool, error) {
+				seenByCheckpoint = append([]*llm.Tool(nil), got...)
+				return nil, false, nil
+			},
+		}
+		var chain llm.LLM = WrapRecoverableLLM(inner, nil, deps, 0, 0)
+		if outerFilter {
+			chain = wrapTypedSubagentToolFilterLLM(chain)
+		}
+		if _, err := chain.Execute(ctx, msgs, tools); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		return seenByCheckpoint, inner.tools
+	}
+
+	filteredCheckpoint, filteredProvider := build(true)
+	if containsName(toolNamesOnly(filteredCheckpoint), "write_file") {
+		t.Fatalf("the checkpoint counted the unfiltered table: %v", toolNamesOnly(filteredCheckpoint))
+	}
+	if !containsName(toolNamesOnly(filteredCheckpoint), "read_file") {
+		t.Fatalf("the checkpoint lost a tool the subagent can call: %v", toolNamesOnly(filteredCheckpoint))
+	}
+	if strings.Join(toolNamesOnly(filteredProvider), ",") != strings.Join(toolNamesOnly(filteredCheckpoint), ",") {
+		t.Fatalf("the provider saw %v, the checkpoint counted %v; they must be one table",
+			toolNamesOnly(filteredProvider), toolNamesOnly(filteredCheckpoint))
+	}
+
+	// Without the outer installation the checkpoint still counts the table the
+	// orchestration loop handed down — which is what this change fixes.
+	unfilteredCheckpoint, _ := build(false)
+	if !containsName(toolNamesOnly(unfilteredCheckpoint), "write_file") {
+		t.Fatalf("the control case no longer shows the unfiltered table: %v", toolNamesOnly(unfilteredCheckpoint))
+	}
+}
+
+// The summary chain keeps its own filter (plan 452): a compaction's summary
+// request must still be sent with the tools a typed subagent sees, byte for byte
+// like that subagent's own requests.
+func TestSummaryChainStillSeesTheFilteredToolTable(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	const sid = "cli-summary-tools"
+	if _, err := sessions.Append(ctx, sid, "user", "what does the service do?"); err != nil {
+		t.Fatal(err)
+	}
+
+	model := &recordingTextLLM{}
+	restore := SetLLMOverrideForTest(model)
+	defer restore()
+	cfg := &appcfg.Root{LLMModels: modelRowsForTest(appcfg.AgentLLMProviderConfig{Provider: "openai", Model: "gpt-main", APIKey: "k", BaseURL: "http://127.0.0.1:9/v1"}), Agents: appcfg.AgentsSection{Definitions: map[string]appcfg.AgentDefinition{
+		"main": {Primary: true, DefaultModel: "llm-1"},
+	}}}
+	r := &Runner{Deps: (&Deps{Home: home, AgentName: "main", SessionStore: sessions}).WithConfig(cfg), FileResolver: PathResolver{}}
+	if err := r.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if r.summaryLLM == nil {
+		t.Fatal("a loaded runner has no summary chain")
+	}
+
+	tools := []*llm.Tool{mustNamedTool(t, "read_file"), mustNamedTool(t, "write_file"), mustNamedTool(t, "shell")}
+	summaryCtx := tool.WithSubagentType(llm.WithAgentSessionID(ctx, sid), "explore")
+	if _, err := r.summaryLLM.Execute(summaryCtx, []llm.Message{llm.UserMessage(llm.Text("summarize"))}, tools); err != nil {
+		t.Fatalf("summary chain: %v", err)
+	}
+	seen := toolNamesOnly(model.tools[len(model.tools)-1])
+	if containsName(seen, "write_file") || !containsName(seen, "read_file") {
+		t.Fatalf("the summary request carried %v, want the typed subagent's filtered table", seen)
 	}
 }

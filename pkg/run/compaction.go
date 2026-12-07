@@ -17,19 +17,21 @@ import (
 // compactModelLimit resolves the budget independently of the optional context
 // snapshot. Resume and worker runs may never execute the interactive assembly
 // hook, and a snapshot can describe a previously selected model.
-func compactModelLimit(snapshotRaw json.RawMessage, rowID, provider, model string, configContextTokens int) int {
-	limits, known := llm.LookupRow(rowID, provider, model)
-	window := limits.Limits().EffectiveInputLimit()
-	if !known || window <= 0 {
-		window = modelContextLimitFromSnapshot(snapshotRaw)
+//
+// hit is the capability row the request actually goes to, resolved by the
+// caller — the installed row table plus any dispatch-time override
+// (SubagentModelOverride.Caps) — so the window this checkpoint fires at is the
+// one the gauge reads (plan 452).
+func compactModelLimit(snapshotRaw json.RawMessage, rowID, provider, model string, configContextTokens int, hit llm.Hit, known bool) int {
+	if !known || hit.Limits().EffectiveInputLimit() <= 0 {
+		if window := modelContextLimitFromSnapshot(snapshotRaw); window > 0 {
+			return llm.EffectiveWindowForRow(rowID, provider, model, window)
+		}
 	}
-	if window <= 0 {
-		// Match the pre-turn path's fallback for uncatalogued models, including
-		// the configured context window; a missing snapshot must not disable
-		// compaction.
-		window = state.EffectiveInputWindow(limits.Limits(), configContextTokens)
-	}
-	return llm.EffectiveWindowForRow(rowID, provider, model, window)
+	// Match the pre-turn path's fallback for uncatalogued models, including
+	// the configured context window; a missing snapshot must not disable
+	// compaction.
+	return state.ResolveEffectiveWindow(rowID, provider, model, hit, configContextTokens)
 }
 
 // modelContextLimitFromSnapshot extracts the effective input window size used
@@ -76,6 +78,12 @@ type CompactChainDeps struct {
 	// naming one provider/model keep their own (owner 2026-11-10). "" falls back
 	// to the pair, which is what a caller that knows no row has.
 	ActiveModelRow func(ctx context.Context) string
+	// ModelHit resolves the capability row the next call actually goes to: the
+	// installed row table plus any dispatch-time override
+	// (SubagentModelOverride.Caps), which LookupRow alone does not see. The
+	// window this checkpoint fires at is therefore the one the gauge reads
+	// (plan 452). Nil falls back to the installed row table.
+	ModelHit func(ctx context.Context) (llm.Hit, bool)
 }
 
 func (d *CompactChainDeps) activeModel(ctx context.Context) (string, string) {
@@ -93,6 +101,20 @@ func (d *CompactChainDeps) activeModelRow(ctx context.Context) string {
 	return d.ActiveModelRow(ctx)
 }
 
+// modelHit is the capability row this checkpoint's request goes to. A deps
+// without ModelHit falls back to the installed row table, which is what every
+// caller had before plan 452.
+func (d *CompactChainDeps) modelHit(ctx context.Context) (llm.Hit, bool) {
+	if d == nil {
+		return llm.Hit{}, false
+	}
+	if d.ModelHit != nil {
+		return d.ModelHit(ctx)
+	}
+	provider, model := d.activeModel(ctx)
+	return llm.LookupRow(d.activeModelRow(ctx), provider, model)
+}
+
 func (d *CompactChainDeps) tryCompact(ctx context.Context, messages []llm.Message, tools []*llm.Tool, reactive bool, occupancy int) ([]llm.Message, bool) {
 	if d == nil || d.TryCompact == nil {
 		return nil, false
@@ -106,34 +128,43 @@ func (d *CompactChainDeps) tryCompact(ctx context.Context, messages []llm.Messag
 // compactIfNeeded implements the single checkpoint path. Crossing the
 // configured percent of the window replaces the active history with one compact
 // checkpoint.
+//
+// decision and checkpoint are different slices on purpose (plan 452): the
+// decision measures the whole request the call is about to make, the provisional
+// tail included, so a steer riding on it can push the request over the
+// threshold; the checkpoint still compacts only the settled head, which is the
+// only part a durable boundary may fold in. When there is no provisional tail
+// the two are the same slice.
 func compactIfNeeded(
 	ctx context.Context,
-	messages []llm.Message,
+	decision []llm.Message,
+	checkpoint []llm.Message,
 	snapshotRaw json.RawMessage,
 	deps *CompactChainDeps,
 	tools []*llm.Tool,
 ) ([]llm.Message, bool) {
 	provider, model := deps.activeModel(ctx)
-	modelLimit := compactModelLimit(snapshotRaw, deps.activeModelRow(ctx), provider, model, deps.ConfigContextTokens)
+	hit, known := deps.modelHit(ctx)
+	modelLimit := compactModelLimit(snapshotRaw, deps.activeModelRow(ctx), provider, model, deps.ConfigContextTokens, hit, known)
 	if deps == nil || modelLimit <= 0 || deps.TryCompact == nil {
-		return messages, false
+		return checkpoint, false
 	}
-	occupancy := requestOccupancy(deps.activeModelRow(ctx), provider, model, tools, messages)
+	occupancy := requestOccupancy(ctx, deps.activeModelRow(ctx), provider, model, tools, decision)
 	if !compactThresholdReached(occupancy, modelLimit, deps) {
-		return messages, false
+		return checkpoint, false
 	}
-	compacted, ok := deps.tryCompact(ctx, messages, tools, false, occupancy)
+	compacted, ok := deps.tryCompact(ctx, checkpoint, tools, false, occupancy)
 	if !ok {
-		return messages, false
+		return checkpoint, false
 	}
 	return compacted, true
 }
 
-func shouldCompactMessages(messages []llm.Message, modelLimit int, deps *CompactChainDeps, tools []*llm.Tool, provider, model string) bool {
+func shouldCompactMessages(ctx context.Context, messages []llm.Message, modelLimit int, deps *CompactChainDeps, tools []*llm.Tool, provider, model string) bool {
 	if modelLimit <= 0 {
 		return false
 	}
-	return compactThresholdReached(requestOccupancy("", provider, model, tools, messages), modelLimit, deps)
+	return compactThresholdReached(requestOccupancy(ctx, "", provider, model, tools, messages), modelLimit, deps)
 }
 
 // requestOccupancy is this request's projected size: the history plus the tool
@@ -147,9 +178,10 @@ func shouldCompactMessages(messages []llm.Message, modelLimit int, deps *Compact
 // server-real minus local-estimate; if the decision counted with a different
 // tokenizer than the observation measured against, the learned overhead would
 // be added to the wrong base and the two checkpoints would fire at different
-// real sizes.
-func requestOccupancy(rowID, provider, model string, tools []*llm.Tool, messages []llm.Message) int {
-	return llm.ProjectRequestTokensForRow(rowID, provider, model, llm.EstimatorFor(provider, model), messages, tools)
+// real sizes. The agent session travels with it for the same reason: the
+// overhead is that session's own invisible prefix (plan 452).
+func requestOccupancy(ctx context.Context, rowID, provider, model string, tools []*llm.Tool, messages []llm.Message) int {
+	return llm.ProjectRequestTokensForRow(rowID, provider, model, llm.EstimatorFor(provider, model), llm.AgentSessionIDFromContext(ctx), messages, tools)
 }
 
 // compactThresholdReached reports whether occupancy has crossed this

@@ -3190,7 +3190,8 @@ func SubagentContextBudget(ctx context.Context, r *Runner, conversationSessionID
 	if r != nil && r.Deps != nil {
 		store = r.Deps.SessionStore
 	}
-	usage, _ := ContextOccupancy(ctx, store, record.WorkerSessionID)
+	provider, model, _ := AgentModel(r, conversationSessionID, &record)
+	usage, _ := ContextOccupancy(ctx, store, record.WorkerSessionID, llm.EstimatorFor(provider, model))
 	return ContextBudget(r, conversationSessionID, &record, usage)
 }
 
@@ -3214,7 +3215,7 @@ func SubagentContextGauge(ctx context.Context, r *Runner, conversationSessionID,
 		store = r.Deps.SessionStore
 		budget = CompactBudgetOptions(r.Config())
 	}
-	used, _ = ContextOccupancy(ctx, store, record.WorkerSessionID)
+	used, _ = ContextOccupancy(ctx, store, record.WorkerSessionID, llm.EstimatorFor(provider, model))
 	return record.WorkerSessionID, modelID, provider, model, used, budget, nil
 }
 
@@ -3231,7 +3232,8 @@ func publishSubagentContextBudget(fac Factory, record agent.HistoryEntry) {
 	// The turn-end refresh reports a measured context; a worker session with
 	// nothing recorded yet has nothing to say that its view's opening gauge
 	// has not already said.
-	usage, ok := ContextOccupancy(context.Background(), own.SessionStore, record.WorkerSessionID)
+	provider, model, _ := AgentModel(own, record.SessionID, &record)
+	usage, ok := ContextOccupancy(context.Background(), own.SessionStore, record.WorkerSessionID, llm.EstimatorFor(provider, model))
 	if !ok || usage <= 0 {
 		return
 	}

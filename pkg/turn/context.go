@@ -109,6 +109,9 @@ func ContextGaugeOf(modelID, provider, model string, usage int, opts state.Token
 	// The row is named so two rows sharing a provider/model keep their own
 	// window (owner 2026-11-10).
 	limits, _ := llm.LookupRow(strings.TrimSpace(modelID), strings.TrimSpace(provider), strings.TrimSpace(model))
+	// The window the compaction checkpoints divide by, resolved the one way
+	// (plan 452): the gauge's denominator is not the raw catalog window.
+	opts.EffectiveWindow = state.ResolveEffectiveWindow(strings.TrimSpace(modelID), strings.TrimSpace(provider), strings.TrimSpace(model), limits, opts.FallbackContextTokens)
 	budget := state.CalculateTokenBudgetWithOptions(usage, strings.TrimSpace(model), limits, opts)
 	return StatusContext{
 		PercentLeft:   budget.PercentLeft,

@@ -690,7 +690,7 @@ func TestObserveOverflowLearnsTheRejectedAttemptNotTheMergedTotal(t *testing.T) 
 	r := recoverableLLM{compactDeps: &CompactChainDeps{
 		ActiveModel: func(context.Context) (string, string) { return "m175prov", "m175model" },
 	}}
-	r.observeOverflow(context.Background(), execErr, 400_000)
+	r.observeOverflow(context.Background(), execErr, llm.EstimatorFor("m175prov", "m175model"), 400_000)
 	obs, ok := llm.Get("m175prov", "m175model")
 	if !ok {
 		t.Fatal("the overflow was not recorded")

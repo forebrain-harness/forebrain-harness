@@ -3809,7 +3809,13 @@ func (s *Server) subagentContextBody(ctx context.Context, workerSessionID, model
 	gauge := turn.ContextGaugeOf(modelID, provider, model, used, budget)
 	body["model_context_tokens"] = gauge.WindowTokens
 	body["available_window_tokens"] = gauge.WindowTokens
-	body["remaining_context_tokens"] = gauge.UsedTokens
+	// remaining_context_tokens keeps the snapshot's meaning — what is left — and
+	// is only filled in when the snapshot carries none (plan 452). It used to be
+	// overwritten with the used token count, so a consumer reading it as
+	// remaining was handed the opposite of the truth.
+	if _, present := body["remaining_context_tokens"]; !present {
+		body["remaining_context_tokens"] = max(0, gauge.WindowTokens-gauge.UsedTokens)
+	}
 	body["percent_left"] = gauge.PercentLeft
 	if s.Sessions != nil {
 		if boundaryID, part, err := s.Sessions.LatestCompactBoundary(ctx, workerSessionID); err == nil && boundaryID > 0 {

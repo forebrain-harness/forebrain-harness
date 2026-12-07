@@ -1082,6 +1082,9 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 		ActiveModelRow: func(ctx context.Context) string {
 			return r.agentModelRowFor(ctx)
 		},
+		// The checkpoint's window is the gauge's: the row table plus any
+		// dispatch-time override the subagent's own requests run under.
+		ModelHit: r.modelHitFor,
 		TryCompact: func(ctx context.Context, msgs []llm.Message, tools []*llm.Tool, reactive bool, occupancy int) ([]llm.Message, bool, error) {
 			// Compaction owns model history, so it remains scoped to the worker
 			// session. Only permission decisions use ConversationSessionID.
@@ -1118,6 +1121,21 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	// The dedup lives inside the wrapper this hands it to, which is rebuilt on
 	// every Load along with it, so the Runner has no reason to keep a
 	// reference of its own.
+	//
+	// A typed subagent's tool table is filtered a second time here, above the
+	// checkpoint (plan 452). The installation above stays where it is so the
+	// summary chain keeps sending the request byte for byte like the
+	// conversation's own; this one makes the mid-turn checkpoint count the
+	// table the subagent actually gets, instead of the unfiltered one the
+	// orchestration loop handed down. Applying the filter twice is idempotent:
+	// dropSubagentManagementTools and filterToolsForSubagentSubtype are
+	// per-name predicates that preserve the order of what survives.
+	//
+	// Known, bounded residual: planModeLLM sits below this checkpoint and in
+	// plan mode drops enter_plan_mode / exit_plan_mode, so the checkpoint still
+	// counts up to two schemas the provider never sees. Re-implementing plan
+	// mode's trimming above the checkpoint would be a second copy of that rule.
+	llmClient = wrapTypedSubagentToolFilterLLM(llmClient)
 	llmClient = wrapGuardrailsLLM(llmClient, r.Config(), newGuardrailRunDedup())
 	stateDir := strings.TrimSpace(r.StateDir)
 	if stateDir == "" {
