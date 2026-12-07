@@ -38,7 +38,7 @@ type LLMModelConfig struct {
 	// this names the catalog entry its capabilities come from. "" means the
 	// row's own pair. A custom row names one on its form; a sign-in row's
 	// write names the key-based provider of the same vendor (the MiniMax M
-	// plan rows name "minimax", plan 449), and it is never sent.
+	// plan rows name "minimax", plan 457), and it is never sent.
 	CatalogProvider string
 }
 
