@@ -2645,7 +2645,7 @@ func TestChatMessagesPlacesEachCompactionAsItsOwnRow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Sessions.AppendCompactCheckpoint(ctx, "s1", "summary", part, previous); err != nil {
+		if err := s.Sessions.AppendCompactCheckpoint(ctx, "s1", "summary", part, previous, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -1376,7 +1376,7 @@ func TestForkIntoCopiesTheConversationAsStored(t *testing.T) {
 		ReplacementHistory: []llm.Message{llm.UserMessage(llm.Text("summary of what came before"))},
 		WindowNumber:       1,
 		WindowID:           "w1",
-	}, 0); err != nil {
+	}, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	must(store.Append(ctx, "src", "user", "run the tests"))
@@ -3089,7 +3089,7 @@ func TestProjectionDropsRowsTheCheckpointAlreadyAnswers(t *testing.T) {
 	if err := store.AppendCompactCheckpoint(ctx, "s", "Session compacted", CompactBoundaryPart{
 		Trigger: "auto", Strategy: "local", ReplacementHistory: history,
 		WindowNumber: 1, FirstWindowID: "w", WindowID: "w",
-	}, 0); err != nil {
+	}, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	// The leak: the same pair written again after the boundary.
@@ -3162,7 +3162,7 @@ func TestProjectionKeepsALegitimatelyRepeatedUserMessage(t *testing.T) {
 	if err := store.AppendCompactCheckpoint(ctx, "s", "Session compacted", CompactBoundaryPart{
 		Trigger: "auto", Strategy: "local", ReplacementHistory: history,
 		WindowNumber: 1, FirstWindowID: "w", WindowID: "w",
-	}, 0); err != nil {
+	}, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.AppendNewMessages(ctx, "s", "", []llm.Message{llm.UserMessage(llm.Text("run the tests"))}, "model-a", ""); err != nil {
@@ -3207,7 +3207,7 @@ func TestProjectionKeepsAnAnswerTheCheckpointTruncated(t *testing.T) {
 			assistantCall("working", "call-1", "shell"),
 		},
 		WindowNumber: 1, FirstWindowID: "w", WindowID: "w",
-	}, 0); err != nil {
+	}, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.AppendNewMessages(ctx, "s", "", []llm.Message{llm.ToolResultMessage("call-1", llm.Text("ok"))}, "model-a", ""); err != nil {
@@ -3251,7 +3251,7 @@ func TestProjectionCarriesTheModelTheCheckpointReplaced(t *testing.T) {
 	if err := store.AppendCompactCheckpoint(ctx, "s", "Session compacted", CompactBoundaryPart{
 		Trigger: "auto", Strategy: "local", ReplacementHistory: history,
 		WindowNumber: 1, FirstWindowID: "w", WindowID: "w",
-	}, 0); err != nil {
+	}, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -3318,7 +3318,7 @@ func TestProjectionTruncationKeepsToolCallPairs(t *testing.T) {
 		Trigger: "auto", Strategy: "local",
 		ReplacementHistory: []llm.Message{llm.UserMessage(llm.Text("do it"))},
 		WindowNumber:       1, FirstWindowID: "w", WindowID: "w",
-	}, 0); err != nil {
+	}, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	// Three complete pairs after the boundary: a window of four rows that keeps
@@ -3363,7 +3363,7 @@ func TestProjectionTruncationKeepsTheCheckpoint(t *testing.T) {
 	if err := store.AppendCompactCheckpoint(ctx, "s", "Session compacted", CompactBoundaryPart{
 		Trigger: "auto", Strategy: "local", ReplacementHistory: replacement,
 		WindowNumber: 1, FirstWindowID: "w", WindowID: "w",
-	}, 0); err != nil {
+	}, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.AppendNewMessages(ctx, "s", "", []llm.Message{
@@ -3478,7 +3478,7 @@ func TestProjectionAfterHealingIsBackToCheckpointPlusNewRows(t *testing.T) {
 	if err := store.AppendCompactCheckpoint(ctx, "s", "Session compacted", CompactBoundaryPart{
 		Trigger: "auto", Strategy: "local", ReplacementHistory: replacement,
 		WindowNumber: 1, FirstWindowID: "w", WindowID: "w",
-	}, 0); err != nil {
+	}, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	// The leak: the whole pre-checkpoint history written again after the boundary.

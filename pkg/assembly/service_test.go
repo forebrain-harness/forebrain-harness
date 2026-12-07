@@ -1549,6 +1549,85 @@ func TestCompactionDoesNotResurrectAClearedContext(t *testing.T) {
 	}
 }
 
+// clearOnSavingSink records every event a compaction publishes and clears the
+// session's context when the first "saving" progress report arrives: the
+// compaction has read the boundary and is about to open its write
+// transaction. That is where a /clear lands in the race pinned below — after
+// the compaction's last read of the reset cursor, before the boundary write.
+type clearOnSavingSink struct {
+	recordingSink
+	store   *state.SessionStore
+	cleared bool
+	err     error
+}
+
+func (s *clearOnSavingSink) Publish(ctx context.Context, evt event.RunEvent) error {
+	if !s.cleared && evt.Type == event.RunEventContextCompactProgress {
+		var p event.ContextCompactProgressPayload
+		if json.Unmarshal(evt.Payload, &p) == nil && p.Phase == event.CompactPhaseSaving {
+			s.cleared = true
+			_, s.err = s.store.SetSessionContextResetToLatest(ctx, "s1")
+		}
+	}
+	return s.recordingSink.Publish(ctx, evt)
+}
+
+// TestCompactionRefusesAClearThatLandsAfterThePrecheck pins the window a
+// reset check outside the write transaction leaves open: the clear lands
+// after the compaction has read the reset cursor and before the boundary
+// transaction opens, so that read saw the old cursor and the boundary would
+// revive the cleared history. The sink above lands the clear exactly there,
+// on the real code path; the check has to hold inside the transaction.
+func TestCompactionRefusesAClearThatLandsAfterThePrecheck(t *testing.T) {
+	ctx := context.Background()
+	sess := newCompactTestStore(t)
+	for i := 0; i < 3; i++ {
+		if _, err := sess.Append(ctx, "s1", "user", "old question"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sess.Append(ctx, "s1", "assistant", "old answer"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sink := &clearOnSavingSink{store: sess}
+	svc := Service{Sessions: sess, Events: sink, CompactLLM: func(context.Context) llm.LLM {
+		return checkpointTestLLM{summary: "summary of the cleared history"}
+	}}
+	_, err := svc.ManualCompactSession(ctx, "s1", "manual")
+	if sink.err != nil {
+		t.Fatal(sink.err)
+	}
+	if !sink.cleared {
+		t.Fatal("no saving progress report reached the sink: the clear never landed")
+	}
+	if !errors.Is(err, state.ErrContextResetDuringCompact) {
+		t.Errorf("compaction error = %v, want ErrContextResetDuringCompact", err)
+	}
+	if boundary, _, err := sess.LatestCompactBoundary(ctx, "s1"); err != nil || boundary != 0 {
+		t.Errorf("boundary = %d err=%v, want none: the cleared history must not come back as a checkpoint", boundary, err)
+	}
+	msgs, err := sess.ListTranscriptMessages(ctx, "s1", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 0 {
+		texts := make([]string, 0, len(msgs))
+		for _, m := range msgs {
+			texts = append(texts, m.Role+":"+m.TextContent())
+		}
+		t.Errorf("model context after the clear = %d messages, want none: %v", len(msgs), texts)
+	}
+	events := sink.all()
+	for _, evt := range events {
+		if evt.Type == event.RunEventContextCompacted {
+			t.Errorf("a refused checkpoint must not publish a completed compaction")
+		}
+	}
+	if last := events[len(events)-1].Type; last != event.RunEventContextCompactError {
+		t.Errorf("last event = %s, want the compaction reported as failed", last)
+	}
+}
+
 // TestDownshiftSummaryIsSizedForTheModelItIsSentTo pins the downshift: the
 // history was written for the previous, larger model, which summarizes it — so
 // the summary request must be sized for that model's window, not trimmed to the

@@ -842,25 +842,16 @@ func (s Service) persistCheckpoint(ctx context.Context, sessionID string, replac
 	if len(projected) == 0 {
 		return Result{}, errors.New("compact: refusing to persist a checkpoint with no replacement history")
 	}
-	reportCompactProgress(ctx, savingPercent, event.CompactPhaseSaving)
 	sid := normalizedSessionID(sessionID)
-	// A context reset that landed while this compaction was summarizing
-	// supersedes everything it read: the boundary would sit after the reset
-	// cursor, so the projection would hand the model a summary of the history
-	// the user just cleared. No boundary, no completion — the compaction is
-	// reported as failed.
-	resetRowID, err := s.Sessions.SessionContextResetRowID(ctx, sid)
-	if err != nil {
-		return Result{}, err
-	}
-	if resetRowID > 0 && resetRowID >= coveredRowID {
-		return Result{}, errors.New("compact: the context was cleared while summarizing; no checkpoint written")
-	}
 	// The boundary this checkpoint is written against travels with it: the
 	// store refuses the write when another compaction has moved the boundary
 	// since it was read, so two concurrent compactions of one session cannot
 	// both claim the same window. The loser's summary request is already spent
-	// and is not retried — a retry would only race the winner again.
+	// and is not retried — a retry would only race the winner again. The
+	// newest row the checkpoint covers travels with it for the same reason:
+	// inside that transaction the store refuses a checkpoint a context reset
+	// has overtaken, instead of a boundary that sits after the reset cursor
+	// and hands the model a summary of history the user just cleared.
 	previousRowID, previous, err := s.Sessions.LatestCompactBoundary(ctx, sid)
 	if err != nil {
 		return Result{}, err
@@ -883,6 +874,9 @@ func (s Service) persistCheckpoint(ctx context.Context, sessionID string, replac
 		previousWindowID = initialWindowID
 	}
 	text := strings.TrimSpace(result.Summary)
+	// Saving is the checkpoint write itself, so the phase is reported after
+	// the reads that precede it, right before the boundary transaction.
+	reportCompactProgress(ctx, savingPercent, event.CompactPhaseSaving)
 	if err := s.Sessions.AppendCompactCheckpoint(ctx, sid, text, state.CompactBoundaryPart{
 		Trigger:            result.Trigger,
 		Strategy:           result.Strategy,
@@ -892,7 +886,7 @@ func (s Service) persistCheckpoint(ctx context.Context, sessionID string, replac
 		FirstWindowID:      firstWindowID,
 		PreviousWindowID:   previousWindowID,
 		WindowID:           windowID,
-	}, previousRowID); err != nil {
+	}, previousRowID, coveredRowID); err != nil {
 		return Result{}, err
 	}
 	result.BoundaryID = windowID

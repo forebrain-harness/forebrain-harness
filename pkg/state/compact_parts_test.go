@@ -62,7 +62,7 @@ func TestProjectionSkipsStrayPostBoundarySummary(t *testing.T) {
 		summaryMessage("authoritative"),
 	}
 	part := CompactBoundaryPart{Trigger: "auto", Strategy: "local", ReplacementHistory: replacement, WindowNumber: 1, FirstWindowID: "w", WindowID: "w"}
-	if err := s.AppendCompactCheckpoint(ctx, "s", text, part, 0); err != nil {
+	if err := s.AppendCompactCheckpoint(ctx, "s", text, part, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -161,7 +161,7 @@ func TestConcurrentCompactionsWriteOneCheckpoint(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			errs[i] = s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part(fmt.Sprintf("w%d", i), 1), expectNoBoundary)
+			errs[i] = s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part(fmt.Sprintf("w%d", i), 1), expectNoBoundary, 0)
 		}(i)
 	}
 	close(start)
@@ -190,10 +190,10 @@ func TestConcurrentCompactionsWriteOneCheckpoint(t *testing.T) {
 
 	// A later compaction writes against the boundary it read: passing that one
 	// commits, passing a stale one is refused and leaves nothing behind.
-	if err := s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part("w2", 2), boundary); err != nil {
+	if err := s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part("w2", 2), boundary, 0); err != nil {
 		t.Fatalf("the next checkpoint, written against the boundary it read: %v", err)
 	}
-	if err := s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part("w3", 3), expectNoBoundary); !errors.Is(err, ErrCompactBoundaryMoved) {
+	if err := s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part("w3", 3), expectNoBoundary, 0); !errors.Is(err, ErrCompactBoundaryMoved) {
 		t.Fatalf("a stale expectation = %v, want ErrCompactBoundaryMoved", err)
 	}
 	if got := checkpointRows(t, s, "s"); got != 2 {
@@ -211,7 +211,7 @@ func TestAppendCompactCheckpointIsOneStateChange(t *testing.T) {
 	s := NewSessionStore(db, "main")
 	_, _ = s.Append(ctx, "s", "user", "old history")
 	part := CompactBoundaryPart{Trigger: "manual", Strategy: "local", ReplacementHistory: []llm.Message{summaryMessage("handoff")}, WindowNumber: 1, FirstWindowID: "w", WindowID: "w"}
-	if err := s.AppendCompactCheckpoint(ctx, "s", "handoff", part, 0); err != nil {
+	if err := s.AppendCompactCheckpoint(ctx, "s", "handoff", part, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	boundary, latest, err := s.LatestCompactBoundary(ctx, "s")
@@ -224,11 +224,56 @@ func TestAppendCompactCheckpointIsOneStateChange(t *testing.T) {
 	}
 
 	other := NewSessionStore(db, "someone-else")
-	if err := other.AppendCompactCheckpoint(ctx, "s", "stolen", part, boundary); err == nil {
+	if err := other.AppendCompactCheckpoint(ctx, "s", "stolen", part, boundary, 0); err == nil {
 		t.Fatal("another primary agent's session must be refused")
 	}
 	all, err := s.ListAllMessages(ctx, "s", 0)
 	if err != nil || len(all) != 2 {
 		t.Fatalf("rows after the refused write = %d err=%v, want the original two", len(all), err)
+	}
+}
+
+// TestAppendCompactCheckpointRefusesAClearedContext pins the reset check
+// inside the boundary transaction: once the context is cleared at or past the
+// row a checkpoint summarizes, the checkpoint is refused — no row, no pointer.
+// A caller that declares no coverage (coveredRowID 0) is not checked.
+func TestAppendCompactCheckpointRefusesAClearedContext(t *testing.T) {
+	ctx := context.Background()
+	s := NewSessionStore(openSessionDB(t), "main")
+	for i := 0; i < 3; i++ {
+		if _, err := s.Append(ctx, "s", "user", fmt.Sprintf("question %d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	covered, err := s.LastTranscriptRowID(ctx, "s")
+	if err != nil || covered <= 0 {
+		t.Fatalf("covered row = %d err=%v, want the third transcript row", covered, err)
+	}
+	part := CompactBoundaryPart{Trigger: "auto", Strategy: "local", ReplacementHistory: []llm.Message{summaryMessage("handoff")}, WindowNumber: 1, FirstWindowID: "w", WindowID: "w"}
+	if _, err := s.SetSessionContextResetToLatest(ctx, "s"); err != nil {
+		t.Fatal(err)
+	}
+	err = s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part, 0, covered)
+	if !errors.Is(err, ErrContextResetDuringCompact) {
+		t.Fatalf("append after the clear: err = %v, want ErrContextResetDuringCompact", err)
+	}
+	if boundary, latest, err := s.LatestCompactBoundary(ctx, "s"); err != nil || boundary != 0 {
+		t.Fatalf("boundary = %d %+v err=%v, want none: a refused checkpoint leaves no pointer", boundary, latest, err)
+	}
+	all, err := s.ListAllMessages(ctx, "s", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range all {
+		if row.Role == "system" {
+			t.Fatalf("a checkpoint row survived the refusal: %+v", row)
+		}
+	}
+	// No declared coverage, no check: the callers that pass 0 keep writing.
+	if err := s.AppendCompactCheckpoint(ctx, "s", "Session compacted", part, 0, 0); err != nil {
+		t.Fatalf("append with no declared coverage after a clear: %v", err)
+	}
+	if boundary, _, err := s.LatestCompactBoundary(ctx, "s"); err != nil || boundary == 0 {
+		t.Fatalf("boundary = %d err=%v, want the undeclared checkpoint written", boundary, err)
 	}
 }

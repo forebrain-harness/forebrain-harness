@@ -3719,6 +3719,12 @@ func generateSessionTitle(content string) string {
 // transcript. The loser writes nothing and must not retry.
 var ErrCompactBoundaryMoved = errors.New("compact boundary moved: another compaction wrote a checkpoint first")
 
+// ErrContextResetDuringCompact reports that a checkpoint was refused because
+// the session's context was cleared while the compaction was summarizing: the
+// boundary would sit after the reset cursor, so the projection would hand the
+// model a summary of history the user had just cleared. Nothing is written.
+var ErrContextResetDuringCompact = errors.New("compact refused: the context was cleared while summarizing")
+
 // AppendCompactCheckpoint records a compaction checkpoint: the system row that
 // carries the summary text and its compact-boundary part, and the session's
 // pointer to that row. The three facts are one state change — a row without the
@@ -3729,7 +3735,12 @@ var ErrCompactBoundaryMoved = errors.New("compact boundary moved: another compac
 // expectPreviousBoundaryRowID is the boundary the caller read before it
 // summarized (0 = none), checked inside that same transaction: two compactions
 // of one session that both read the same predecessor cannot both commit.
-func (s *SessionStore) AppendCompactCheckpoint(ctx context.Context, sessionID string, text string, part CompactBoundaryPart, expectPreviousBoundaryRowID int64) error {
+// coveredRowID is the newest row the checkpoint summarizes (0 = not declared):
+// a context reset at or past it means the user cleared that history while it
+// was being summarized, so the checkpoint is refused — also inside the
+// transaction, so the reset cursor is read under the write lock the boundary
+// write already holds rather than in a read that could precede the clear.
+func (s *SessionStore) AppendCompactCheckpoint(ctx context.Context, sessionID string, text string, part CompactBoundaryPart, expectPreviousBoundaryRowID, coveredRowID int64) error {
 	if s == nil || s.db == nil {
 		return errors.New("append compact checkpoint: session store unavailable")
 	}
@@ -3762,6 +3773,15 @@ func (s *SessionStore) AppendCompactCheckpoint(ctx context.Context, sessionID st
 	}
 	if current != expectPreviousBoundaryRowID {
 		return ErrCompactBoundaryMoved
+	}
+	if coveredRowID > 0 {
+		resetRowID, err := s.sessionContextResetRowID(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		if resetRowID > 0 && resetRowID >= coveredRowID {
+			return ErrContextResetDuringCompact
+		}
 	}
 	rowID, err := insertMessage(ctx, tx, messageRow{
 		SessionID:  sessionID,
