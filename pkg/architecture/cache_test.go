@@ -226,7 +226,13 @@ var fanOutBudgets = map[string]fanOutBudget{
 	// language-server pool and hands each runner its view, the same reason
 	// it imports pkg/mcp, and pkg/peer: the local peer protocol the
 	// composition root runs for both surfaces (plan 195).
-	"process": {current: 20, target: -1}, // §3.7 sets no limit for the composition root
+	// The composition root also imports pkg/pdf, the way the tool layer does
+	// (see tool above): it is the one place that can inject pdf.PageCount
+	// into run.Deps.PageCount — plan 455 reads a file part's occupancy by
+	// its pages — because pkg/run may not import pkg/pdf and every other
+	// host sits at its measured maximum. The owner raised this one ceiling
+	// from 20 to 21 on 2026-12-06; it may not grow again without the owner.
+	"process": {current: 21, target: -1}, // §3.7 sets no limit for the composition root
 
 	// The P4–P7 gap. Both may import only process, turn, event, config, llm
 	// and channel; both currently reach twenty. TUI is at twenty: /migrate is
