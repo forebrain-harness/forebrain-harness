@@ -20,6 +20,7 @@ import (
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm/minimax"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/opencode"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
@@ -3848,4 +3849,99 @@ func TestContextOccupancyCostAgainstTheOldReading(t *testing.T) {
 		oldDurations[iterations/2], oldDurations[iterations*99/100-1])
 	t.Logf("5000-row reading: p50=%s p99=%s",
 		newDurations[iterations/2], newDurations[iterations*99/100-1])
+}
+
+// TestMiniMaxLoginTokenIsWhatLeavesAfterConnect pins the M plan contract end to
+// end: a login-backed MiniMax row configured with no api_key reaches the wire
+// with the stored login, and each grant announces the identity its plan bills
+// through (the agent product's own headers, or just the CLI grant's agent).
+func TestMiniMaxLoginTokenIsWhatLeavesAfterConnect(t *testing.T) {
+	for _, tc := range []struct {
+		provider    string
+		accessToken string
+		wantAPIKey  string
+		wantAgent   string
+		// wantAgentPrefix is checked when the version rides inside the value
+		// (the CLI grant announces "mmx-cli/<version>").
+		wantAgentPrefix string
+		wantAgentID     string
+	}{
+		{
+			provider:    "minimax-mcode",
+			accessToken: "mm-access",
+			wantAPIKey:  minimax.PlaceholderAPIKey,
+			wantAgent:   minimax.UserAgentCode,
+			wantAgentID: "main",
+		},
+		{
+			provider:    "minimax-mplan-cn",
+			accessToken: "mm-plan",
+			// The open-platform surface treats x-api-key as the API-key
+			// credential, so the placeholder must not ride along.
+			wantAPIKey:      "",
+			wantAgentPrefix: minimax.UserAgentPlanPrefix,
+		},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("FOREBRAIN_HOME", root)
+			identity, region, ok := minimax.ParseProvider(tc.provider)
+			if !ok {
+				t.Fatalf("%q does not parse", tc.provider)
+			}
+			if err := minimax.Save(minimax.DefaultPath(root, tc.provider), minimax.Credentials{
+				AccessToken:  tc.accessToken,
+				RefreshToken: "refresh-token",
+				ExpiresAt:    time.Now().Add(2 * time.Hour),
+				Identity:     identity,
+				Region:       region,
+			}); err != nil {
+				t.Fatalf("save MiniMax login: %v", err)
+			}
+			srv, calls := openCodeGateway(t)
+			runOpenCodeClient(t, &LLMProviderYAML{
+				Provider: tc.provider,
+				Model:    "MiniMax-M3.1-Flash",
+				BaseURL:  srv.URL,
+			})
+			got := calls()
+			if len(got) != 1 {
+				t.Fatalf("requests = %+v, want exactly 1", got)
+			}
+			if got[0].Path != "/v1/messages" {
+				t.Fatalf("path = %q, want the Messages endpoint under the row's base", got[0].Path)
+			}
+			if got[0].Auth != "Bearer "+tc.accessToken {
+				t.Fatalf("Authorization = %q, want the MiniMax login token", got[0].Auth)
+			}
+			if apiKey := got[0].Header.Get("x-api-key"); apiKey != tc.wantAPIKey {
+				t.Fatalf("x-api-key = %q, want %q", apiKey, tc.wantAPIKey)
+			}
+			switch {
+			case tc.wantAgentPrefix != "":
+				if !strings.HasPrefix(got[0].Agent, tc.wantAgentPrefix) {
+					t.Fatalf("User-Agent = %q, want the %q prefix", got[0].Agent, tc.wantAgentPrefix)
+				}
+			case got[0].Agent != tc.wantAgent:
+				t.Fatalf("User-Agent = %q, want %q", got[0].Agent, tc.wantAgent)
+			}
+			if agentID := got[0].Header.Get("X-Mavis-Agent-Id"); agentID != tc.wantAgentID {
+				t.Fatalf("X-Mavis-Agent-Id = %q, want %q", agentID, tc.wantAgentID)
+			}
+		})
+	}
+}
+
+// A MiniMax row without the login says where one comes from, verbatim: the
+// sentence a person reads must name the command that fixes it.
+func TestMiniMaxRowWithoutALoginPointsAtConnect(t *testing.T) {
+	t.Setenv("FOREBRAIN_HOME", t.TempDir())
+	_, err := NewLLMFromYAML(&LLMProviderYAML{
+		Provider: "minimax-mcode",
+		Model:    "MiniMax-M3.1-Flash",
+		BaseURL:  "https://agent.minimax.io/mavis/api/v1/llm",
+	})
+	if err == nil || !strings.Contains(err.Error(), "/connect") {
+		t.Fatalf("err = %v, want a login hint", err)
+	}
 }

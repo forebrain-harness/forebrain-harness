@@ -24,6 +24,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/anthropic"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/google"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm/minimax"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/openai"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/opencode"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
@@ -399,6 +400,9 @@ func NewLLMFromYAML(cfg *LLMProviderYAML) (llm.LLM, error) {
 	if prov == "opencode" || prov == "opencode-go" {
 		return newOpenCodeLLM(prov, model, apiKey, baseURL, cfg)
 	}
+	if _, _, ok := minimax.ParseProvider(prov); ok {
+		return newMiniMaxLLM(prov, model, baseURL, cfg)
+	}
 	// A provider a local subscription plugin registered a factory for builds
 	// its own client: the login is the credential, and the factory owns the
 	// endpoint and the request shape, so the key and URL checks below do not
@@ -608,6 +612,51 @@ func newOpenCodeLLM(prov, model, apiKey, baseURL string, cfg *LLMProviderYAML) (
 			openCodePlaceholderKey, clientBase, model, 0, maxTokens, "", cfg.Params.Bytes(), transport,
 		)), nil
 	}
+}
+
+// newMiniMaxLLM builds the client for one MiniMax M plan sign-in.
+//
+// The login is the credential: a row's api_key is never read — an M plan row
+// holds none — and a missing login is refused with the sentence /connect
+// answers. Both grants speak Anthropic Messages, so one client serves all four
+// rows; what differs is the transcription the transport stamps (the agent
+// identity, or just the CLI grant's own User-Agent), which is what the plan
+// bills through.
+func newMiniMaxLLM(prov, model, baseURL string, cfg *LLMProviderYAML) (llm.LLM, error) {
+	ident, region, ok := minimax.ParseProvider(prov)
+	if !ok {
+		return nil, fmt.Errorf("unknown MiniMax provider %s", prov)
+	}
+	// pkg/llm is Layer 0 and cannot read pkg/home, so the version the login
+	// grant's User-Agent names is installed here, at the composition root.
+	minimax.SetClientVersion(home.Version)
+	root, err := home.Root()
+	if err != nil {
+		return nil, err
+	}
+	client, err := minimax.NewClient(prov, root)
+	if err != nil {
+		return nil, err
+	}
+	// The presence check reads the stored login — the database row once the
+	// composition root installed the store, the file otherwise — exactly like
+	// the transport that follows.
+	if _, err := client.Load(context.Background()); err != nil {
+		return nil, fmt.Errorf("MiniMax M plan login required for provider %s; run /connect: %w", prov, err)
+	}
+	inference := strings.TrimSpace(baseURL)
+	if inference == "" {
+		inference = minimax.InferenceBase(ident, region)
+	}
+	auth := &minimax.Transport{Provider: prov, Home: root}
+	// Requests carry the installed HTTP wrapper, the same chain every other
+	// provider runs through.
+	auth.Base = llm.WrapHTTPTransport(nil)
+	maxTokens := llm.OutputTokenCap(prov, model, cfg.MaxOutputTokens)
+	return wrapUsageAccountingLLM(anthropic.NewAgentLLMWithTransport(
+		minimax.PlaceholderAPIKey, inference, model, int64(maxTokens), auth,
+		requestReasoningEffort(cfg.Params),
+	)), nil
 }
 
 func requestReasoningEffort(params appcfg.LLMRequestParams) string {

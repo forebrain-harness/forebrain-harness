@@ -1071,7 +1071,10 @@ func ReasoningEffortsWithOverride(provider, apiModel string, override ModelOverr
 // kind of account: the plugin answers the live listing after login.
 func LoginBackedProvider(provider string) bool {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "chatgpt", "opencode", "opencode-go":
+	case "chatgpt", "opencode", "opencode-go",
+		// The four MiniMax M plan sign-ins, spelled out because this package
+		// sits below pkg/llm/minimax and cannot import it.
+		"minimax-mcode", "minimax-mcode-cn", "minimax-mplan", "minimax-mplan-cn":
 		return true
 	}
 	return HasProviderFactory(provider)

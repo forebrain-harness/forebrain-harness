@@ -36,7 +36,9 @@ type LLMModelConfig struct {
 	// CatalogProvider is the provider whose model data describes Model (owner
 	// 2026-11-16): the row's own Provider/Model stay what requests use, while
 	// this names the catalog entry its capabilities come from. "" means the
-	// row's own pair. Only a custom row may name one, and it is never sent.
+	// row's own pair. A custom row names one on its form; a sign-in row's
+	// write names the key-based provider of the same vendor (the MiniMax M
+	// plan rows name "minimax", plan 449), and it is never sent.
 	CatalogProvider string
 }
 

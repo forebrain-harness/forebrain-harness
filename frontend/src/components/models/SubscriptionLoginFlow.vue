@@ -153,6 +153,8 @@
           <b>{{ current.account?.name ?? t('models.accountUnknown') }}</b>
           <span v-if="current.account && accountDetail(t, current.account)">（{{ accountDetail(t, current.account) }}）</span>
         </div>
+        <!-- The plan's remaining allowance, when it meters one. -->
+        <p v-if="usageLine" class="acct__use" data-testid="models-plan-usage">{{ usageLine }}</p>
         <!-- Two icons at the end of the bar, grey at rest (owner 2026-12-01):
              the sign-out a confirmation owns, and the switch that runs the flow
              again. The environment's own key offers neither. -->
@@ -312,6 +314,7 @@ import {
   type SubscriptionAccount,
   type SubscriptionOffer,
   type SubscriptionRow,
+  type SubscriptionUsage,
 } from '@/lib/api'
 import { useI18n } from '@/locales'
 import { accountDetail, accountLine, canLogout, holdsLogin, isEnvKey, stateVariant, stateWord } from '@/lib/subscriptionState'
@@ -366,6 +369,10 @@ const pasteUrl = ref('')
 const pasteError = ref('')
 const offers = ref<SubscriptionOffer[]>([])
 const offersError = ref('')
+/** The plan's remaining allowance, when this sign-in meters one: the account
+ *  bar carries it as a second line. A subscription that meters nothing, and a
+ *  vendor that refuses the read, leave it null — the account stays true. */
+const usage = ref<SubscriptionUsage | null>(null)
 const chosen = ref<number[]>([])
 /** The chosen offers the agent may pick for subagents on its own (plan 283).
  *  Empty is the default: an installation only opens what the user opens. */
@@ -414,6 +421,23 @@ const stepText = computed(() =>
 const keyPasteNeeded = computed(
   () => keyPasteAsked.value || chosen.value.some((index) => offers.value[index]?.needsKey === true),
 )
+
+/** The plan meter as one line of figures — "5h 58% · 周 12%" — or '' when the
+ *  sign-in meters nothing, the read failed, or no window published a share. */
+const usageLine = computed(() => {
+  const windows = usage.value?.windows ?? []
+  const parts = windows
+    .map((window) => {
+      // Two figures and two window labels; the account bar above says who this
+      // is, so the meter adds nothing but what is left.
+      const label = window.kind === 'weekly' ? t('models.usageWeek') : t('models.usageInterval')
+      if (window.unlimited) return `${label} ∞`
+      if (typeof window.remaining_percent !== 'number') return ''
+      return `${label} ${window.remaining_percent}%`
+    })
+    .filter(Boolean)
+  return parts.join(' · ')
+})
 
 /** The add button stays closed until the key a plan asks for is there. */
 const keyPasteMissing = computed(() => keyPasteNeeded.value && !pastedKey.value.trim())
@@ -730,6 +754,21 @@ async function doLogout(): Promise<void> {
   step.value = 1
 }
 
+/** Reads the plan meter behind the account bar. Optional throughout: a
+ *  subscription without one, and a vendor that will not answer, leave the bar
+ *  as it was. */
+async function loadUsage(): Promise<void> {
+  const subscription = current.value
+  usage.value = null
+  if (!subscription) return
+  try {
+    const read = await forebrainApi.subscriptionUsage(subscription.id)
+    usage.value = read.supported && read.signedIn ? read : null
+  } catch {
+    usage.value = null
+  }
+}
+
 async function loadOffers(): Promise<void> {
   const subscription = current.value
   if (!subscription) return
@@ -738,6 +777,7 @@ async function loadOffers(): Promise<void> {
   step.value = 3
   offersError.value = ''
   provisionError.value = ''
+  void loadUsage()
   try {
     offers.value = await forebrainApi.subscriptionOffers(subscription.id)
     // What this install already holds is ticked, the way the terminal's
@@ -917,6 +957,7 @@ onBeforeUnmount(() => {
 .acct {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
   margin-top: 6px;
   padding: 11px 14px;
@@ -938,6 +979,12 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 .acct__t span {
+  font-size: 12px;
+  color: var(--forebrain-muted-text);
+}
+.acct__use {
+  flex-basis: 100%;
+  margin: 0;
   font-size: 12px;
   color: var(--forebrain-muted-text);
 }

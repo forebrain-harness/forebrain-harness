@@ -1595,6 +1595,28 @@ export interface SubscriptionRow {
   canLogout?: boolean
 }
 
+/** One allowance a plan meters: the share left, whether the window is unlimited
+ *  on this plan, and when it refills (an RFC 3339 moment, absent when the vendor
+ *  published none). */
+export interface SubscriptionUsageWindow {
+  /** 'interval' (the rolling window) or 'weekly'. */
+  kind: string
+  remaining_percent?: number
+  unlimited: boolean
+  resets_at?: string
+}
+
+/** A plan's remaining allowance. supported=false for a sign-in that meters
+ *  nothing — the page then shows the account alone. */
+export interface SubscriptionUsage {
+  supported: boolean
+  /** A login is stored: without one there is no meter to paint. */
+  signedIn?: boolean
+  /** The model family the numbers belong to, when the vendor names one. */
+  model?: string
+  windows: SubscriptionUsageWindow[]
+}
+
 /** One model a finished sign-in unlocked. */
 export interface SubscriptionOffer {
   plan: string
@@ -4895,6 +4917,27 @@ export const forebrainApi = {
     return api
       .get<SubscriptionOffer[] | { offers?: SubscriptionOffer[] }>(`/subscriptions/${encodeURIComponent(id)}/offers`)
       .then((res) => (Array.isArray(res.data) ? res.data : (res.data?.offers ?? [])))
+  },
+
+  /** A plan's remaining allowance for one subscription. A sign-in without a
+   *  meter answers supported=false; a vendor refusal is an error the page
+   *  swallows, because the meter is optional. */
+  subscriptionUsage(id: string): Promise<SubscriptionUsage> {
+    // The gateway answers in its own snake_case wire shape; the page reads the
+    // camelCase interface.
+    return api
+      .get<{
+        supported?: boolean
+        signed_in?: boolean
+        model?: string
+        windows?: SubscriptionUsageWindow[]
+      }>(`/subscriptions/${encodeURIComponent(id)}/usage`)
+      .then((res): SubscriptionUsage => ({
+        supported: res.data?.supported === true,
+        signedIn: res.data?.signed_in === true,
+        model: String(res.data?.model ?? ''),
+        windows: Array.isArray(res.data?.windows) ? res.data.windows : [],
+      }))
   },
 
   /** Writes the chosen offers as model rows. A plan holding several keys asks

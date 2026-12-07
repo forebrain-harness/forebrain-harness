@@ -252,8 +252,9 @@ func ResetPluginsForTest() {
 func Registry() []Subscription {
 	pluginSubsMu.RLock()
 	defer pluginSubsMu.RUnlock()
-	subs := make([]Subscription, 0, 3+len(pluginSubs))
+	subs := make([]Subscription, 0, 3+len(pluginSubs)+len(minimaxSignIns))
 	subs = append(subs, chatGPT{}, openCodeGo{}, volcengine{})
+	subs = append(subs, minimaxSubscriptions()...)
 	subs = append(subs, pluginSubs...)
 	return subs
 }

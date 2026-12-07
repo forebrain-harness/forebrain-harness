@@ -474,6 +474,12 @@ type llmSetup struct {
 	// no account is not read again on the next page.
 	accounts      map[string]subscription.Account
 	accountsAsked map[string]bool
+	// usage is the plan meter this setup already read for a subscription, one
+	// per id, and usageAsked marks the ids already read: a plan that answers no
+	// meter (or answers badly) is not asked again on the next repaint of the
+	// account page. A vendor call, unlike the account read, so it is cached.
+	usage      map[string]string
+	usageAsked map[string]bool
 	// subagentAllowed is the authorization page's answer: may the agent pick
 	// this model for a subagent on its own? (owner 2026-11-10)
 	subagentAllowed bool
@@ -1069,6 +1075,58 @@ func (s *llmSetup) accountFor(sub subscription.Subscription) (subscription.Accou
 	return acct, true
 }
 
+// usageReadTimeout bounds the plan meter read. It is a decoration on a page a
+// person is waiting on, so it gets a short budget and a failure prints nothing.
+const usageReadTimeout = 5 * time.Second
+
+// usageLine is the plan's remaining allowance as one line of figures — "5h 58% ·
+// wk 12%", "5h ∞" where the plan says unlimited — and no words besides the two
+// window labels: it sits under the account line as data, not as a sentence. A
+// subscription without the capability, a machine with no login, an unreadable
+// answer and a vendor that refuses all print nothing.
+func (s *llmSetup) usageLine(sub subscription.Subscription) string {
+	reader, ok := sub.(subscription.UsageReader)
+	if !ok {
+		return ""
+	}
+	if s.usageAsked[sub.ID()] {
+		return s.usage[sub.ID()]
+	}
+	if s.usage == nil {
+		s.usage = make(map[string]string, len(subscriptions()))
+	}
+	if s.usageAsked == nil {
+		s.usageAsked = make(map[string]bool, len(subscriptions()))
+	}
+	s.usageAsked[sub.ID()] = true
+	usageCtx, cancel := context.WithTimeout(context.Background(), usageReadTimeout)
+	defer cancel()
+	usage, found, err := reader.Usage(usageCtx, s.signInEnv())
+	if err != nil || !found {
+		return ""
+	}
+	parts := make([]string, 0, len(usage.Windows))
+	for _, window := range usage.Windows {
+		// Two meters, a figure each and nothing else: the account line above
+		// already says who this is, and the page is a form, not a dashboard.
+		label := "5h"
+		if window.Kind == subscription.UsageWeekly {
+			label = "wk"
+		}
+		switch {
+		case window.Unlimited:
+			parts = append(parts, label+" ∞")
+		case window.RemainingPercent != nil:
+			parts = append(parts, fmt.Sprintf("%s %d%%", label, *window.RemainingPercent))
+		}
+	}
+	line := strings.Join(parts, " · ")
+	if line != "" {
+		s.usage[sub.ID()] = line
+	}
+	return line
+}
+
 // forgetSubscription drops everything this setup cached about one sign-in: its
 // probe, its account, and the models its listing unlocked. A sign-out or a new
 // sign-in changes all three, and a page that reads them again must not meet the
@@ -1077,6 +1135,8 @@ func (s *llmSetup) forgetSubscription(id string) {
 	delete(s.probes, id)
 	delete(s.accounts, id)
 	delete(s.accountsAsked, id)
+	delete(s.usage, id)
+	delete(s.usageAsked, id)
 	s.offers = nil
 	s.selectedOfferIdx = -1
 }
@@ -1684,6 +1744,9 @@ func (s *llmSetup) pickAccount() (bool, error) {
 			line = strings.TrimSpace(line + " This sign-in no longer works; sign in again or sign out.")
 		}
 		title += line
+		if usage := s.usageLine(sub); usage != "" {
+			title += "\n" + usage
+		}
 
 		items := []SelectItem{}
 		if !dead {

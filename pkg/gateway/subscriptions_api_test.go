@@ -6,10 +6,12 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/subscription"
@@ -278,4 +280,68 @@ func TestSubscriptionsAPIAccountAndLogout(t *testing.T) {
 
 	// Only POST is served; anything else is the routes' uniform 405.
 	require.Equal(t, http.StatusMethodNotAllowed, do(http.MethodGet, "/api/subscriptions/chatgpt/logout").Code)
+}
+
+// The plan meter one subscription reports: the windows a surface paints, the
+// "no login stored" answer that is not an error, and a vendor refusal that is.
+func TestSubscriptionsAPIUsage(t *testing.T) {
+	_, do := modelsPageServer(t)
+	chatGPT, _ := loginStubs(t)
+	previous := gatewaySubscriptions
+	gatewaySubscriptions = func() []subscription.Subscription { return []subscription.Subscription{chatGPT} }
+	t.Cleanup(func() { gatewaySubscriptions = previous })
+
+	percent := 58
+	chatGPT.mu.Lock()
+	chatGPT.usage = subscription.Usage{Model: "MiniMax-M3", Windows: []subscription.UsageWindow{
+		{Kind: subscription.UsageInterval, RemainingPercent: &percent, ResetsAt: time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)},
+		{Kind: subscription.UsageWeekly, Unlimited: true},
+	}}
+	chatGPT.usageFound = true
+	chatGPT.mu.Unlock()
+
+	rec := do(http.MethodGet, "/api/subscriptions/chatgpt/usage")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var body struct {
+		Supported bool   `json:"supported"`
+		SignedIn  bool   `json:"signed_in"`
+		Model     string `json:"model"`
+		Windows   []struct {
+			Kind             string `json:"kind"`
+			RemainingPercent *int   `json:"remaining_percent"`
+			Unlimited        bool   `json:"unlimited"`
+			ResetsAt         string `json:"resets_at"`
+		} `json:"windows"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.True(t, body.Supported)
+	require.True(t, body.SignedIn)
+	require.Equal(t, "MiniMax-M3", body.Model)
+	require.Len(t, body.Windows, 2)
+	require.Equal(t, "interval", body.Windows[0].Kind)
+	require.Equal(t, 58, *body.Windows[0].RemainingPercent)
+	require.Equal(t, "2026-12-07T12:00:00Z", body.Windows[0].ResetsAt)
+	require.Equal(t, "weekly", body.Windows[1].Kind)
+	require.True(t, body.Windows[1].Unlimited)
+	require.Empty(t, body.Windows[1].ResetsAt)
+
+	// No login stored: a supported meter with nothing to show, not an error.
+	chatGPT.mu.Lock()
+	chatGPT.usageFound = false
+	chatGPT.mu.Unlock()
+	rec = do(http.MethodGet, "/api/subscriptions/chatgpt/usage")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.True(t, body.Supported)
+	require.False(t, body.SignedIn)
+	require.Empty(t, body.Windows)
+
+	// A vendor that will not answer: the meter is optional, and the page keeps
+	// the account line it already has.
+	chatGPT.mu.Lock()
+	chatGPT.usageFound = true
+	chatGPT.usageErr = errors.New("auth failed")
+	chatGPT.mu.Unlock()
+	rec = do(http.MethodGet, "/api/subscriptions/chatgpt/usage")
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
 }

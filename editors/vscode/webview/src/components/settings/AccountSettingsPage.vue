@@ -51,6 +51,7 @@
           :key="row.id"
           :subscription="row"
           :notice="notices[row.id] ?? ''"
+          :usage="usages[row.id]"
           @login="emit('login', $event)"
           @pick-models="emit('pickModels', $event)"
           @logout="askLogout"
@@ -98,7 +99,13 @@ import { ArrowLeft, PanelTop } from 'lucide-vue-next'
 
 import ForebrainModal from '@/components/common/ForebrainModal.vue'
 import AccountRow from './AccountRow.vue'
-import { forebrainApi, GatewayHttpError, getErrorMessage, type SubscriptionRow } from '@/lib/api'
+import {
+  forebrainApi,
+  GatewayHttpError,
+  getErrorMessage,
+  type SubscriptionRow,
+  type SubscriptionUsage,
+} from '@/lib/api'
 import { accountLine } from '@/lib/subscriptionState'
 import { t } from '@/locales'
 
@@ -127,6 +134,10 @@ const logoutRow = ref<SubscriptionRow | null>(null)
 /** What a sign-out ended in, per service: the external source that will sign
  *  this machine back in. Kept per row, so one row's answer is not another's. */
 const notices = ref<Record<string, string>>({})
+/** The plan meter of each service that meters one, per id. Read after the
+ *  list, one request per signed-in row, and absent when the read fails: the
+ *  meter is a decoration on a row whose account line is already true. */
+const usages = ref<Record<string, SubscriptionUsage>>({})
 
 /** Needs work first (a login that ended, then one that never happened), the
  *  working ones after; each group by name. */
@@ -152,11 +163,25 @@ const logoutMessage = computed(() => {
   return shared ? text + t('models.logoutShared', { path: shared }) : text
 })
 
+async function loadUsage(row: SubscriptionRow): Promise<void> {
+  if (row.state !== 'usable') return
+  try {
+    const read = await forebrainApi.subscriptionUsage(row.id)
+    if (!read.supported || !read.signedIn || !read.windows.length) return
+    usages.value = { ...usages.value, [row.id]: read }
+  } catch {
+    // A vendor that will not answer leaves the row without a meter.
+  }
+}
+
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
     subscriptions.value = await forebrainApi.subscriptions()
+    // One read per signed-in row, beside the list: a row's meter arriving late
+    // must never hold the page.
+    for (const row of subscriptions.value) void loadUsage(row)
   } catch (cause) {
     error.value = getErrorMessage(cause)
   } finally {

@@ -865,9 +865,14 @@ func TestLLMModelsAPIProviders(t *testing.T) {
 	require.NotEmpty(t, body.Providers)
 	require.Equal(t, "chatgpt", body.Providers[0].ID)
 	require.True(t, body.Providers[0].LoginBacked)
-	require.Equal(t, "openai", body.Providers[2].ID, "the registry's order is display order")
-	require.Equal(t, "OpenAI", body.Providers[2].Name)
-	require.Equal(t, "https://api.openai.com/v1", body.Providers[2].Endpoints[0].BaseURL)
+	// The sign-in providers lead the list; the four MiniMax M plan rows follow
+	// the two older sign-ins (owner 2026-12-07), and the keyed providers after
+	// them.
+	require.Equal(t, "minimax-mcode", body.Providers[2].ID, "the registry's order is display order")
+	require.True(t, body.Providers[2].LoginBacked)
+	require.Equal(t, "openai", body.Providers[6].ID)
+	require.Equal(t, "OpenAI", body.Providers[6].Name)
+	require.Equal(t, "https://api.openai.com/v1", body.Providers[6].Endpoints[0].BaseURL)
 	require.Len(t, body.Protocols, 3)
 	require.Equal(t, "custom", body.CustomID)
 }

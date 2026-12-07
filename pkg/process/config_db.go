@@ -23,6 +23,7 @@ import (
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	homepkg "github.com/forebrain-harness/forebrain-harness/pkg/home"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm/minimax"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/modelinfo"
 	openaiauth "github.com/forebrain-harness/forebrain-harness/pkg/llm/openai"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/opencode"
@@ -899,6 +900,27 @@ func (s dbMCPOAuthStore) SaveOAuth(ctx context.Context, projectKey, serverName s
 	return s.store.SaveMCPOAuthRow(ctx, projectKey, serverName, raw)
 }
 
+// dbMiniMaxCredentialStore adapts the same table to pkg/llm/minimax's port.
+// That port is keyed per sign-in rather than per section, because one vendor
+// holds four logins here (minimax-mcode, minimax-mcode-cn, minimax-mplan,
+// minimax-mplan-cn), so the section name is derived from the provider id and
+// each login gets its own row beside auth.chatgpt and auth.opencode.
+type dbMiniMaxCredentialStore struct {
+	store *state.ConfigStore
+}
+
+func minimaxCredentialSection(provider string) string {
+	return "auth." + strings.ToLower(strings.TrimSpace(provider))
+}
+
+func (s dbMiniMaxCredentialStore) LoadCredentials(ctx context.Context, provider string) (json.RawMessage, error) {
+	return s.store.LoadCredential(ctx, minimaxCredentialSection(provider))
+}
+
+func (s dbMiniMaxCredentialStore) SaveCredentials(ctx context.Context, provider string, raw json.RawMessage) error {
+	return s.store.SaveCredential(ctx, minimaxCredentialSection(provider), raw)
+}
+
 // installCredentialStores installs the database-backed implementations
 // behind the credential storage ports openai, opencode, and mcp declare,
 // after the state database has opened and the legacy import filled the rows
@@ -911,6 +933,7 @@ func installCredentialStores(sqlDB *sql.DB) {
 	store := &state.ConfigStore{DB: sqlDB}
 	openaiauth.SetCredentialsStore(dbCredentialStore{store: store, section: "auth.chatgpt"})
 	opencode.SetCredentialsStore(dbCredentialStore{store: store, section: "auth.opencode"})
+	minimax.SetCredentialsStore(dbMiniMaxCredentialStore{store: store})
 	mcp.SetOAuthOverlayStore(dbMCPOAuthStore{store: store})
 }
 

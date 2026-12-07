@@ -27,6 +27,9 @@
         <span v-if="stateTag" class="tag" :class="tagClass" :data-testid="`acct-state-${subscription.id}`">{{ stateTag }}</span>
       </div>
       <span class="mrow-sub">{{ accountText }}</span>
+      <!-- The plan's remaining allowance, when it meters one (the same line the
+           web's account bar and the terminal's account page draw). -->
+      <span v-if="usageText" class="acct-usage" :data-testid="`acct-usage-${subscription.id}`">{{ usageText }}</span>
       <span v-if="hint" class="acct-hint" :data-testid="`acct-hint-${subscription.id}`">{{ hint }}</span>
       <p v-if="notice" class="acct-notice" role="status" :data-testid="`acct-notice-${subscription.id}`">{{ notice }}</p>
     </div>
@@ -99,7 +102,7 @@
 import { computed } from 'vue'
 import { ArrowLeftRight, LogIn, LogOut, RefreshCw } from 'lucide-vue-next'
 
-import type { SubscriptionRow } from '@/lib/api'
+import type { SubscriptionRow, SubscriptionUsage } from '@/lib/api'
 import { accountLine, holdsLogin, isEnvKey, stateVariant, stateWord } from '@/lib/subscriptionState'
 import { t } from '@/locales'
 
@@ -107,6 +110,8 @@ const props = defineProps<{
   subscription: SubscriptionRow
   /** What this row's last sign-out ended in (a 409 external source), or none. */
   notice?: string
+  /** The plan's remaining allowance, when this service meters one. */
+  usage?: SubscriptionUsage
 }>()
 
 const emit = defineEmits<{
@@ -147,6 +152,21 @@ const accountText = computed(() => {
   const account = props.subscription.account
   if (!account) return t('models.accountMissing')
   return accountLine(t, account)
+})
+
+/** The plan meter as one line of figures — 「5h 58% · 周 12%」 — or '' when the
+ *  service meters nothing, the read failed, or no window published a share. */
+const usageText = computed(() => {
+  const windows = props.usage?.windows ?? []
+  const parts = windows
+    .map((window) => {
+      const label = window.kind === 'weekly' ? t('models.usageWeek') : t('models.usageInterval')
+      if (window.unlimited) return `${label} ∞`
+      if (typeof window.remaining_percent !== 'number') return ''
+      return `${label} ${window.remaining_percent}%`
+    })
+    .filter(Boolean)
+  return parts.join(' · ')
 })
 
 /** The one sentence a row gets, and only when it explains something the row

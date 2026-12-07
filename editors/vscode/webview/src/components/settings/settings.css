@@ -293,6 +293,11 @@
   white-space: nowrap;
   max-width: 100%;
 }
+.fhs .acct-usage {
+  font-size: 11.5px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
 .fhs .mrow-sub,
 .fhs .mrow-cred {
   font-size: 11.5px;

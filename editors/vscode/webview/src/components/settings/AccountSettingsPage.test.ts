@@ -67,6 +67,41 @@ describe('AccountSettingsPage', () => {
     expect(wrapper.get('[data-testid="accounts-settings"]').text()).toContain('账号（3）')
   })
 
+  // A plan that meters requests shows what is left on its row; a service that
+  // meters nothing (and one whose meter the vendor refuses) shows the account
+  // alone.
+  it('shows the plan meter on a row that reports one', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
+      subscription({ id: 'minimax-mplan', name: 'MiniMax M Plan', state: 'usable', account: { name: 'me@example.test' } }),
+    ])
+    vi.spyOn(forebrainApi, 'subscriptionUsage').mockResolvedValue({
+      supported: true,
+      signedIn: true,
+      windows: [
+        { kind: 'interval', remaining_percent: 58, unlimited: false },
+        { kind: 'weekly', unlimited: true },
+      ],
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="acct-usage-minimax-mplan"]').text()).toBe('5h 58% · 周 ∞')
+  })
+
+  it('draws no meter when the plan does not report one', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
+      subscription({ id: 'opencode', name: 'OpenCode', state: 'usable', account: { name: 'me@example.test' } }),
+    ])
+    vi.spyOn(forebrainApi, 'subscriptionUsage').mockResolvedValue({ supported: false, windows: [] })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid^="acct-usage-"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="accounts-settings"]').text()).toContain('me@example.test')
+  })
+
   it('keeps a working login’s two actions behind the pointer, and offers both of them', async () => {
     vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
       subscription({ account: { name: 'wubinwill@gmail.com', detail: 'Pro' } }),

@@ -136,6 +136,11 @@ type loginSubscription struct {
 	hasAccount bool
 	accountErr error
 	logoutErr  error
+	// usage is the plan meter this sign-in reports, usageFound whether a
+	// login is stored at all, and usageErr what a failing read answers.
+	usage      subscription.Usage
+	usageFound bool
+	usageErr   error
 	// handle is the sign-in this subscription hands the gateway. A test sets url,
 	// code and answer before starting it.
 	handle *loginHandle
@@ -237,6 +242,13 @@ func (sub *loginSubscription) Account(context.Context, subscription.Env) (subscr
 	sub.mu.Lock()
 	defer sub.mu.Unlock()
 	return sub.account, sub.hasAccount, sub.accountErr
+}
+
+// Usage answers the plan meter with the stub's own numbers.
+func (sub *loginSubscription) Usage(context.Context, subscription.Env) (subscription.Usage, bool, error) {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	return sub.usage, sub.usageFound, sub.usageErr
 }
 
 // Logout answers the sign-out with the stub's own verdict, counting the calls.

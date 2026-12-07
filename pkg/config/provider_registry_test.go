@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm/minimax"
 )
 
 // TestBuiltinProviderRegistryShape pins the invariants every surface relies
@@ -344,5 +345,50 @@ func TestProviderRegistryTokenPlanEndpoints(t *testing.T) {
 			}
 			seen[key] = p.ID
 		}
+	}
+}
+
+// The four MiniMax M plan rows are the client package's own inference bases:
+// the registry copies them because it must not import the provider package, and
+// this pins the copies to the originals (the same rule the ChatGPT and OpenCode
+// rows follow).
+func TestMiniMaxPlanEndpointsMatchTheProviderPackage(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		baseURL  string
+	}{
+		{"minimax-mcode", miniMaxCodeEndpointURL},
+		{"minimax-mcode-cn", miniMaxCodeCNEndpointURL},
+		{"minimax-mplan", miniMaxPlanEndpointURL},
+		{"minimax-mplan-cn", miniMaxPlanCNEndpointURL},
+	} {
+		provider, ok := BuiltinProviderByID(tc.provider)
+		if !ok {
+			t.Fatalf("%q is not a built-in provider", tc.provider)
+		}
+		if !provider.LoginBacked {
+			t.Fatalf("%q must be login-backed: its row carries no key", tc.provider)
+		}
+		if len(provider.Endpoints) != 1 || provider.Endpoints[0].BaseURL != tc.baseURL {
+			t.Fatalf("%q endpoints = %+v, want the single base url %q", tc.provider, provider.Endpoints, tc.baseURL)
+		}
+		identity, region, ok := minimax.ParseProvider(tc.provider)
+		if !ok {
+			t.Fatalf("%q does not parse in pkg/llm/minimax", tc.provider)
+		}
+		if want := minimax.InferenceBase(identity, region); tc.baseURL != want {
+			t.Fatalf("%q copied base url = %q, want %q", tc.provider, tc.baseURL, want)
+		}
+		// A sign-in endpoint takes no api path: the login decides the protocol,
+		// and both MiniMax grants speak Messages through the client pkg/run
+		// builds for them.
+		for _, endpoint := range provider.Endpoints {
+			if endpoint.APIPath != "" {
+				t.Fatalf("%q endpoint %q states a path (%q); the login owns it", tc.provider, endpoint.Label, endpoint.APIPath)
+			}
+		}
+	}
+	if !CredentialsBackedProvider("minimax-mcode") || !CredentialsBackedProvider("minimax-mplan-cn") {
+		t.Fatal("a MiniMax M plan row is authenticated by its login, not by a key")
 	}
 }

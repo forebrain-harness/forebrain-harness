@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
@@ -579,5 +580,72 @@ func (s *Server) failSubscriptionWrite(w http.ResponseWriter, r *http.Request, e
 	slog.Debug("subscription write failed", "err", err)
 	writeJSONStatus(w, http.StatusInternalServerError, map[string]any{
 		"error": llmText(r, "写入失败，请重试", "the write failed; try again"),
+	})
+}
+
+// subscriptionUsageWindow is one meter a plan reports: the share left, whether
+// the window is unlimited on this plan, and when it refills.
+type subscriptionUsageWindow struct {
+	Kind             string `json:"kind"`
+	RemainingPercent *int   `json:"remaining_percent,omitempty"`
+	Unlimited        bool   `json:"unlimited"`
+	// ResetsAt is an RFC 3339 moment, or absent when the vendor published
+	// none.
+	ResetsAt string `json:"resets_at,omitempty"`
+}
+
+// handleSubscriptionUsage serves a plan's remaining allowance for one
+// subscription. A subscription with no meter answers supported=false rather
+// than an error: the page asks every sign-in, and "this plan does not meter
+// requests" is an answer. A vendor that refuses the read is a 503 with its
+// message left in the log, because the meter is optional and the account header
+// the page already has stays true.
+func (s *Server) handleSubscriptionUsage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method", http.StatusMethodNotAllowed)
+		return
+	}
+	sub, ok := s.subscriptionRoute(w, r)
+	if !ok {
+		return
+	}
+	reader, ok := sub.(subscription.UsageReader)
+	if !ok {
+		writeJSON(w, map[string]any{"supported": false})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), modelsDiscoveryTimeout)
+	defer cancel()
+	usage, found, err := reader.Usage(ctx, s.subscriptionEnv())
+	if err != nil {
+		slog.Debug("subscription usage unavailable", "subscription", sub.ID(), "err", err)
+		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{
+			"error": llmText(r, "读不到这个计划的用量", "this plan's usage could not be read"),
+		})
+		return
+	}
+	// A machine with no stored login has no meter to paint, whatever the
+	// subscription answered: the page shows the sign-in state alone.
+	if !found {
+		writeJSON(w, map[string]any{"supported": true, "signed_in": false, "windows": []subscriptionUsageWindow{}})
+		return
+	}
+	windows := make([]subscriptionUsageWindow, 0, len(usage.Windows))
+	for _, window := range usage.Windows {
+		row := subscriptionUsageWindow{
+			Kind:             string(window.Kind),
+			RemainingPercent: window.RemainingPercent,
+			Unlimited:        window.Unlimited,
+		}
+		if !window.ResetsAt.IsZero() {
+			row.ResetsAt = window.ResetsAt.UTC().Format(time.RFC3339)
+		}
+		windows = append(windows, row)
+	}
+	writeJSON(w, map[string]any{
+		"supported": true,
+		"signed_in": found,
+		"model":     usage.Model,
+		"windows":   windows,
 	})
 }

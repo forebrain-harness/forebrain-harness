@@ -82,6 +82,17 @@ type BuiltinProvider struct {
 const (
 	chatGPTEndpointBaseURL = "https://chatgpt.com/backend-api/codex"
 	openCodeGoEndpointURL  = "https://opencode.ai/inference/go"
+
+	// The four MiniMax M plan rows are the client package's own inference
+	// bases (pkg/llm/minimax.InferenceBase). Two grants reach the M plan —
+	// the agent app's own backend and the CLI grant's Anthropic-compatible
+	// open-platform surface — and each exists in both account systems, so
+	// one row per (grant, region). provider_registry_test.go pins them to
+	// the package.
+	miniMaxCodeEndpointURL   = "https://agent.minimax.io/mavis/api/v1/llm"
+	miniMaxCodeCNEndpointURL = "https://agent.minimax.cn/mavis/api/v1/llm"
+	miniMaxPlanEndpointURL   = "https://api.minimax.io/anthropic"
+	miniMaxPlanCNEndpointURL = "https://api.minimax.cn/anthropic"
 )
 
 // builtinProviders is the display order every surface shows. Adding a
@@ -103,6 +114,45 @@ var builtinProviders = []BuiltinProvider{
 			BaseURL:     openCodeGoEndpointURL,
 			ChoiceLabel: "Sign in with OpenCode (Go subscription)",
 			Hint:        "Device-code login; use your Go/Go Plus quota",
+		}},
+	},
+	{
+		// MiniMax's M plan, reached two ways (owner 2026-12-07): the agent
+		// app's own sign-in bills through the agent backend, and the CLI
+		// grant is the route the vendor documents for third-party tools.
+		ID: "minimax-mcode", Label: "MiniMax Code", LabelZH: "MiniMax Code",
+		Hint: "M plan subscription", LoginBacked: true,
+		Endpoints: []ProviderEndpoint{{
+			BaseURL:     miniMaxCodeEndpointURL,
+			ChoiceLabel: "Sign in with MiniMax Code (Global)",
+			Hint:        "Device-code login; use your M plan quota",
+		}},
+	},
+	{
+		ID: "minimax-mcode-cn", Label: "MiniMax Code", LabelZH: "MiniMax Code",
+		Hint: "M plan subscription", LoginBacked: true,
+		Endpoints: []ProviderEndpoint{{
+			BaseURL:     miniMaxCodeCNEndpointURL,
+			ChoiceLabel: "Sign in with MiniMax Code (China)",
+			Hint:        "Device-code login; use your M plan quota",
+		}},
+	},
+	{
+		ID: "minimax-mplan", Label: "MiniMax M Plan", LabelZH: "MiniMax M 计划",
+		Hint: "M plan subscription", LoginBacked: true,
+		Endpoints: []ProviderEndpoint{{
+			BaseURL:     miniMaxPlanEndpointURL,
+			ChoiceLabel: "Sign in with MiniMax M Plan (Global)",
+			Hint:        "Device-code login; Anthropic-compatible M plan endpoint",
+		}},
+	},
+	{
+		ID: "minimax-mplan-cn", Label: "MiniMax M Plan", LabelZH: "MiniMax M 计划",
+		Hint: "M plan subscription", LoginBacked: true,
+		Endpoints: []ProviderEndpoint{{
+			BaseURL:     miniMaxPlanCNEndpointURL,
+			ChoiceLabel: "Sign in with MiniMax M Plan (China)",
+			Hint:        "Device-code login; Anthropic-compatible M plan endpoint",
 		}},
 	},
 	{

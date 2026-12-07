@@ -384,6 +384,46 @@ describe('SubscriptionLoginModal', () => {
     expect(wrapper.find('[data-testid="models-switch-account"]').exists()).toBe(true)
   })
 
+  // A plan that meters requests carries its remaining allowance under the
+  // account: two figures and two window labels, nothing else.
+  it('shows the plan meter under the account', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue(subscriptions())
+    vi.spyOn(forebrainApi, 'subscriptionOffers').mockResolvedValue([offer({ provider: 'volcengine' })])
+    vi.spyOn(forebrainApi, 'subscriptionUsage').mockResolvedValue({
+      supported: true,
+      signedIn: true,
+      windows: [
+        { kind: 'interval', remaining_percent: 58, unlimited: false },
+        { kind: 'weekly', unlimited: true },
+      ],
+    })
+
+    const wrapper = mountModal()
+    await flushPromises()
+    await wrapper.find('[data-subscription="volcengine"]').trigger('click')
+    await flushPromises()
+
+    const meter = wrapper.find('[data-testid="models-plan-usage"]')
+    expect(meter.exists()).toBe(true)
+    expect(meter.text()).toBe('5h 58% · 周 ∞')
+  })
+
+  // A sign-in that meters nothing (and one whose meter the vendor refuses)
+  // leaves the bar as it was: the account line is what the page promises.
+  it('draws no meter when the plan does not report one', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue(subscriptions())
+    vi.spyOn(forebrainApi, 'subscriptionOffers').mockResolvedValue([offer({ provider: 'volcengine' })])
+    vi.spyOn(forebrainApi, 'subscriptionUsage').mockResolvedValue({ supported: false, windows: [] })
+
+    const wrapper = mountModal()
+    await flushPromises()
+    await wrapper.find('[data-subscription="volcengine"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="models-login-account"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="models-plan-usage"]').exists()).toBe(false)
+  })
+
   // A confirmed sign-out removes the login, tells the page that owns the table
   // to refresh, and lands the person back on the first step.
   it('signs out through the confirmation and returns to the first step', async () => {

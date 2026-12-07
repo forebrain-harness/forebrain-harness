@@ -14802,8 +14802,11 @@ func TestSupportedProvidersMatchMainstreamSet(t *testing.T) {
 	for _, sub := range subscription.Registry() {
 		signIns = append(signIns, sub.ID())
 	}
-	if !reflect.DeepEqual(signIns, []string{"chatgpt", "opencode-go", "volcengine"}) {
-		t.Fatalf("sign-ins = %#v, want the registry's three", signIns)
+	if !reflect.DeepEqual(signIns, []string{
+		"chatgpt", "opencode-go", "volcengine",
+		"minimax-mcode", "minimax-mcode-cn", "minimax-mplan", "minimax-mplan-cn",
+	}) {
+		t.Fatalf("sign-ins = %#v, want the registry's seven", signIns)
 	}
 	for i := range want {
 		if got[i] != want[i] {

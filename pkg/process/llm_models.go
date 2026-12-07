@@ -537,9 +537,11 @@ type LLMModelInput struct {
 	// non-nil "" states the listing names no default.
 	CapDefaultEffort *string
 	// CatalogProvider is the provider whose model data describes this row's
-	// model (owner 2026-11-16), for a custom model whose official data is
-	// filed under another provider. nil keeps the stored value on an update;
-	// a non-nil "" clears it; a new row without one carries none.
+	// model (owner 2026-11-16): a custom model whose official data is filed
+	// under another provider, or a sign-in row whose vendor models are filed
+	// under the key-based provider's catalog (the MiniMax M plan rows name
+	// "minimax", plan 449). nil keeps the stored value on an update; a
+	// non-nil "" clears it; a new row without one carries none.
 	CatalogProvider *string
 }
 

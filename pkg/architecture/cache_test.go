@@ -741,7 +741,7 @@ func TestSameLayerEdgesAreEnumerated(t *testing.T) {
 // and its live model-info sources, and the state layer's database dialect layer.
 func allowedSubpackage(rel string) bool {
 	switch rel {
-	case "llm/anthropic", "llm/openai", "llm/opencode", "llm/google", "llm/hftok", "llm/modelinfo":
+	case "llm/anthropic", "llm/openai", "llm/opencode", "llm/google", "llm/minimax", "llm/hftok", "llm/modelinfo":
 		return true
 	case "state/dbx":
 		return true
@@ -772,7 +772,7 @@ func TestPackageShape(t *testing.T) {
 		}
 		parts := strings.Split(filepath.ToSlash(rel), "/")
 		// The only depth-2 packages allowed: the provider adapters under
-		// pkg/llm (anthropic, openai, opencode, google), plus pkg/llm/hftok,
+		// pkg/llm (anthropic, openai, opencode, google, minimax), plus pkg/llm/hftok,
 		// the leaf counting package (stdlib + the tokenizers binding only)
 		// that sits in the llm layer — and pkg/state/dbx, the database
 		// dialect layer plan 209 puts beside the store: it depends on three

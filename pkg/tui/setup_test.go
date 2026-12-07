@@ -407,6 +407,11 @@ type fakeSubscription struct {
 	hasAccount bool
 	accountErr error
 	logoutErr  error
+	// usage is the plan meter this sign-in reports, usageFound whether a login
+	// is stored, and usageErr what a failing read answers.
+	usage      subscription.Usage
+	usageFound bool
+	usageErr   error
 
 	probeCalls  int
 	startCalls  int
@@ -416,6 +421,11 @@ type fakeSubscription struct {
 	options     []subscription.ProvisionOptions
 	envs        []subscription.Env
 	logoutCalls int
+}
+
+// Usage answers the plan meter with the stub's own windows.
+func (s *fakeSubscription) Usage(context.Context, subscription.Env) (subscription.Usage, bool, error) {
+	return s.usage, s.usageFound, s.usageErr
 }
 
 // accountlessSubscription hides the account and sign-out capabilities a
@@ -1044,6 +1054,51 @@ func TestAccountPageContinueReachesTheOffers(t *testing.T) {
 	}
 	if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{accountContinue, accountSwitch, accountSignOut}) {
 		t.Fatalf("account page options = %#v, want continue, switch and sign out", got)
+	}
+}
+
+// The account page carries the plan's remaining allowance when the sign-in
+// meters one: one line under the account, "5h 58% · wk ∞", figures only.
+func TestAccountPageShowsThePlanMeter(t *testing.T) {
+	sub := chatGPTLike()
+	sub.check = turn.SignInCheck{State: turn.SignInUsable}
+	sub.hasAccount = true
+	sub.account = subscription.Account{Name: "dev@example.test"}
+	percent := 58
+	sub.usageFound = true
+	sub.usage = subscription.Usage{Windows: []subscription.UsageWindow{
+		{Kind: subscription.UsageInterval, RemainingPercent: &percent},
+		{Kind: subscription.UsageWeekly, Unlimited: true},
+	}}
+	selector := &fakeSelector{selects: []string{accountContinue, "gpt-future", subagentsNo}}
+	if _, _, err := runAccountPageSetup(t, setupTestConfig(t, selector), sub); err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+	title := selector.selectLabels[0]
+	if !strings.Contains(title, "5h 58% · wk ∞") {
+		t.Fatalf("account page title = %q, want the plan meter", title)
+	}
+}
+
+// A vendor that will not answer leaves the page without a meter, and the
+// account line above it stands.
+func TestAccountPageWithoutAPlanMeterShowsTheAccountAlone(t *testing.T) {
+	sub := chatGPTLike()
+	sub.check = turn.SignInCheck{State: turn.SignInUsable}
+	sub.hasAccount = true
+	sub.account = subscription.Account{Name: "dev@example.test"}
+	sub.usageFound = true
+	sub.usageErr = errors.New("auth failed")
+	selector := &fakeSelector{selects: []string{accountContinue, "gpt-future", subagentsNo}}
+	if _, _, err := runAccountPageSetup(t, setupTestConfig(t, selector), sub); err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+	title := selector.selectLabels[0]
+	if strings.Contains(title, "∞") || strings.Contains(title, "58%") {
+		t.Fatalf("account page title = %q, want no meter", title)
+	}
+	if !strings.Contains(title, "Signed in as dev@example.test") {
+		t.Fatalf("account page title = %q, want the account line", title)
 	}
 }
 

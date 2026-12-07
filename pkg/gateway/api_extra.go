@@ -447,6 +447,7 @@ func (s *Server) AttachExtraRoutes(routes Routes) {
 	// the sign-out that removes a stored login.
 	api.Get("/subscriptions", s.handleSubscriptions)
 	api.Get("/subscriptions/:id/offers", s.handleSubscriptionOffers)
+	api.Get("/subscriptions/:id/usage", s.handleSubscriptionUsage)
 	api.Post("/subscriptions/:id/provision", s.handleSubscriptionProvision)
 	api.Post("/subscriptions/:id/logout", s.handleSubscriptionLogout)
 	// The operator's variables (plan 259), which took over from the home .env:
