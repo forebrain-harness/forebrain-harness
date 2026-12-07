@@ -8978,14 +8978,14 @@ func TestSendableEffortLevelsMatchThePickerSetup(t *testing.T) {
 		levels   []string
 		want     []string
 	}{
-		{"anthropic", "claude-sonnet-5", "", []string{"none", "minimal", "low", "medium", "high", "max"}, []string{"low", "medium", "high", "max"}},
-		{"minimax", "MiniMax-M2.7", "", []string{"none", "low", "xhigh", "medium", "max"}, []string{"low", "medium", "xhigh", "max"}},
-		{"custom", "vendor-model", "/v1/messages", []string{"none", "minimal", "low", "medium"}, []string{"low", "medium"}},
-		{"custom", "vendor-model", "/messages/", []string{"none", "minimal", "low", "medium"}, []string{"low", "medium"}},
+		{"anthropic", "claude-sonnet-5", "", []string{"none", "minimal", "low", "medium", "high", "max"}, []string{"none", "low", "medium", "high", "max"}},
+		{"minimax", "MiniMax-M2.7", "", []string{"none", "low", "xhigh", "medium", "max"}, []string{"none", "low", "medium", "xhigh", "max"}},
+		{"custom", "vendor-model", "/v1/messages", []string{"none", "minimal", "low", "medium"}, []string{"none", "low", "medium"}},
+		{"custom", "vendor-model", "/messages/", []string{"none", "minimal", "low", "medium"}, []string{"none", "low", "medium"}},
 		{"custom", "vendor-model", "/chat/completions", []string{"low", "none", "minimal"}, []string{"none", "minimal", "low"}},
 		{"custom", "vendor-model", "/responses", []string{"low", "none", "minimal"}, []string{"none", "minimal", "low"}},
 		{"opencode-go", "gemini-4-argon-contributor", "/chat/completions", []string{"none", "low", "high"}, nil},
-		{"opencode", "claude-sonnet-4-5", "/chat/completions", []string{"none", "low", "high"}, []string{"low", "high"}},
+		{"opencode", "claude-sonnet-4-5", "/chat/completions", []string{"none", "low", "high"}, []string{"none", "low", "high"}},
 		{"openai", "gpt-5", "", nil, nil},
 		{"openai", "gpt-5", "", []string{}, nil},
 	}
@@ -9740,12 +9740,12 @@ func TestSubagentContinueRePinsModelAndEdgeCases(t *testing.T) {
 	})
 	ctx := dispatchTestCtx()
 
-	// Protocol check always runs: the anthropic protocol cannot send "none".
+	// Protocol check always runs: the anthropic protocol cannot send "minimal".
 	rec := agent.HistoryEntry{ModelProvider: claude.Provider, Model: claude.Model,
 		ModelID: claude.ID, ModelLive: true, ReasoningEffort: "low"}
-	if _, err := applySubagentContinueModel(ctx, fix.fac, rec, &SubagentContinueInput{ReasoningEffort: "none"}); err == nil ||
+	if _, err := applySubagentContinueModel(ctx, fix.fac, rec, &SubagentContinueInput{ReasoningEffort: "minimal"}); err == nil ||
 		!strings.Contains(err.Error(), "cannot send thinking level") {
-		t.Fatalf("protocol must refuse none on anthropic: %v", err)
+		t.Fatalf("protocol must refuse minimal on anthropic: %v", err)
 	}
 
 	// An unknown-level row is not judged: the level is applied as given.
@@ -10266,9 +10266,9 @@ func TestSubagentReasoningEffortValidation(t *testing.T) {
 		!strings.Contains(err.Error(), "does not offer") || !strings.Contains(err.Error(), "low, medium, high") {
 		t.Fatalf("non-member level must be refused with the offered list: %v", err)
 	}
-	if _, err := subagentModelOverrideForRef(ctx, fix.fac, claude.ID, "none"); err == nil ||
+	if _, err := subagentModelOverrideForRef(ctx, fix.fac, claude.ID, "minimal"); err == nil ||
 		!strings.Contains(err.Error(), "cannot send thinking level") {
-		t.Fatalf("anthropic protocol must refuse none: %v", err)
+		t.Fatalf("anthropic protocol must refuse minimal: %v", err)
 	}
 	if pin, err := subagentModelOverrideForRef(ctx, fix.fac, unknown.ID, "xhigh"); err != nil || pin.Effort != "xhigh" {
 		t.Fatalf("a model with no known levels is not judged: (%q, %v)", pin.Effort, err)
