@@ -254,17 +254,32 @@ Check：
   检查点仍不含 steer）。
 - `pkg/tui`、`pkg/gateway` 的 `/context`、`/status` 相关测试全绿。
 
-### Step 5 — 工具表过滤移到检查点之上
+### Step 5 — 工具表过滤移到检查点之上（2026-12-06 执行 STOP 后修订）
 
-`pkg/run/runner.go`：把 `llmClient = wrapTypedSubagentToolFilterLLM(llmClient)` 移到
-`WrapRecoverableLLM(...)` **之后**、`wrapGuardrailsLLM` **之前**。先确认两者之间没有
-wrapper 改 `tools`（`wrapPlanModeLLMFor` / `wrapLSPDiagnosticsReminderLLM` /
-`wrapPeerAwarenessReminderLLM` / `wrapSessionTodoReminderLLM` 只加消息，不动工具表；
-若发现有一个动工具表，STOP 并报告）。语义不变（provider 仍收到过滤后的工具表），
-但 mid-turn 的 `EstimateToolsWith` 从此数的是真正发出去的那张。
+**原写法已被执行者实测证伪，改为「装两次」**：
 
-Check：`TestTypedSubagentOccupancyCountsTheFilteredToolTable`。若移动后任何既有测试
-变红且无法在 10 分钟内定位，STOP 并报告（不要为了过测试改过滤语义）。
+- 第一次执行时 STOP：计划写「把 `wrapTypedSubagentToolFilterLLM` 移到
+  `WrapRecoverableLLM` 之后」，并要求「先确认两者之间没有 wrapper 改 `tools`」。实测
+  `planModeLLM.Execute`（`pkg/run/config.go:762`）会改工具表
+  （`withoutTool(tools, "enter_plan_mode")` / `withoutTool(tools, "exit_plan_mode")`
+  五处），而且 `summaryChain`（`pkg/run/runner.go:1016`）是在过滤器仍装着时从
+  `llmClient` 建的 —— 把过滤器移出去会让摘要请求带上**未过滤**的工具表，破坏
+  「summary 请求与对话请求字节同前缀」的既有契约（runner.go:984-989 的注释）。
+- **修订后的做法（`pkg/run/runner.go`）**：
+  1. **保留** `:983` 的那次安装（`summaryChain` 因此完全不变）；
+  2. 在 `WrapRecoverableLLM(...)` **之后**、`wrapGuardrailsLLM` **之前**再装一次
+     `wrapTypedSubagentToolFilterLLM` —— mid-turn 检查点从此数的是 typed subagent 真正
+     拿到的那张表。
+  3. 两次安装是幂等的：三个工具谓词（`withoutTool`、`dropSubagentManagementTools`、
+     `filterToolsForSubagentSubtype`）都是按名字、保序的纯谓词，重复应用结果相同。
+- **残余（写进代码注释与执行记录，不要去补）**：`planModeLLM` 在检查点**下面**，plan
+  mode 下它还会再摘掉 `enter_plan_mode` / `exit_plan_mode` 两个工具，所以检查点仍会把
+  这两张 schema 算进去 —— 有界、已知的高估。**不要**在检查点之上重新实现 plan mode 的
+  工具裁剪（那会是第二份实现）。
+
+Check：`TestTypedSubagentOccupancyCountsTheFilteredToolTable`（occupancy 数的是过滤后的
+表）；`TestSummaryChainStillSeesTheFilteredToolTable`（摘要请求仍带过滤后的表）。若移动后
+任何既有测试变红且无法在 10 分钟内定位，STOP 并报告（不要为了过测试改过滤语义）。
 
 **pre-turn 不数工具表是刻意的，本步不改**：`TokenCountWithEstimationFor`
 （`pkg/state/usage.go`）锚在 provider 的真实 usage 上，而真实 usage 已经包含工具表与
@@ -345,3 +360,55 @@ benchmark 的判据：`ns/op` 折算的 p99 必须在 5 ms 内（`-benchtime 200
   若改变隐藏前缀（skills 目录、memory 指令、reminder），下一个响应就会把它学进去 ——
   这是预期行为，不要再加 max 之类的保护。
 - `observed.go` 顶部的设计注释是这段代码的论证记录，改语义必须同步改注释。
+
+## Implementation Status
+
+**APPROVE（2026-12-06，tech lead 复核），已合并进 dev**
+
+- 执行者：`custom/minimax-m4`（effort max）。worktree
+  `/Users/doudou/workspace/unionj-cloud/forebrain-harness/.worktrees/452-measurement-agreement`
+  （分支 `452-measurement-agreement`，基点 `685989a8`）。**第一次派发 STOP**（Step 5 的前置
+  条件不成立，见下），我修订计划的 Step 5 后 `subagent_continue` 续跑完成。落地提交
+  `1321e1bb`，rebase 到 dev `69bb1449`（453 已并入）后为 `94e96c3f`，按 owner 指令由我
+  `--ff-only` 合并进 dev；随后单独提交 `599c6f9e`
+  （`chore(architecture): regenerate the package graph for the measurement fix`）。
+  worktree 与分支已删，未 push。
+- **STOP 与修订**：执行者实测 `planModeLLM.Execute`（`pkg/run/config.go:762`）会用
+  `withoutTool` 改工具表（5 处），且 `summaryChain`（`pkg/run/runner.go:1016`）是在过滤器
+  仍装着时从 `llmClient` 建的 —— 把过滤器移出 `WrapRecoverableLLM` 会让摘要请求带上未过滤
+  的工具表。两点我都亲自复核属实，于是把 Step 5 改成「装两次 + 写明 plan mode 的残余」，
+  保留 `:983` 的安装（`summaryChain` 不变）、在 `WrapRecoverableLLM` 之后
+  `wrapGuardrailsLLM` 之前再装一次。
+- 落地内容（25 文件 +1206 −143）：`state.ResolveEffectiveWindow` +
+  `TokenBudgetOptions.EffectiveWindow` 及四个调用方（`compactModelLimit` 经新的
+  `CompactChainDeps.ModelHit`、`autoCompactDecision`、`modelChangeCompactReason`、
+  `contextBudgetPayload`、`turn.ContextGaugeOf`）；`observeOverflow` 记投影尺寸并以
+  `Observation.LastRealInput` 托底；overhead 改「最近一次带符号 gap、按 session 分键、
+  LRU 上界 64」，observation key 加 provider/model；`ContextOccupancy` 改锚点 + 估算
+  （9 个生产调用点 + 2 个测试点）并加包级缓存；`compactIfNeeded` 分决策切片与检查点切片；
+  工具过滤装两次；`remaining_context_tokens` 不再被覆盖成已用量。
+- **我亲自复跑**（worktree 内，rebase 前）：
+  - `gofmt -l cmd pkg third_party plugins` 空；`go vet -tags fts5 ./...` exit 0；
+    `./pkg/llm/...`（含 7 个子包）、`./pkg/state` `ok 6.402s`、`./pkg/assembly` `ok 2.933s`、
+    `./pkg/run` `ok 51.643s`、`./pkg/turn` `ok 5.930s`、`./pkg/tui` `ok 234.111s`、
+    `./pkg/gateway` `ok 11.305s`、`./pkg/architecture` `ok 2.529s`
+  - benchmark：`BenchmarkContextOccupancy5000Rows-10  200  114735 ns/op`（0.11 ms，预算 5 ms）
+  - rebase 到 `69bb1449` 后：architecture `ok 1.909s`、llm/state/assembly/run/turn 全 ok
+  - 合并后在主 checkout：architecture `ok 2.408s`、11 条点名的三处新测试 `ok 0.641s`
+- 偏差五条（均判为可接受）：
+  1. 没有新增 `LatestMessageRowID`：改用已有的 `SessionStore.LastTranscriptRowID`
+     （`pkg/state/session_store.go`，`SELECT MAX(id) … AND visibility='visible'` + `requireOwned`），
+     语义相同且不新增近似重复的 API。
+  2. 两个 In-scope 之外的文件被签名改动 forced 触及：`pkg/llm/tokenizers.go`（+8/−4，
+     `ProjectRequestTokensForRow` / `ProjectRequestTokens` 串 `sessionID`）与
+     `pkg/assembly/runtime_hook.go`（+4，接 `hook.ModelProvider` / `hook.ModelHitProvider`）；
+     另有两个计划未点名的测试文件跟着改签名（`pkg/run/orchestration_llm_test.go`、
+     `pkg/gateway/session_context_test.go`）。
+  3. 缓存键除 `(sessionID, 最新行 id)` 外还带 store 指针与估算器 —— 执行者的测试撞出两个
+     真实问题（同进程两个 store 里同名 session 的行 id 会重排；同一 worker session 可被两个
+     agent 用不同模型量），不改会读到脏值。
+  4. `ContextOccupancy` 生产调用点是 9 个（计划写 10），全部覆盖。
+  5. 自报覆盖缺口：Step 5 新增的那次安装只在组合层面被证明（`TestTypedSubagentOccupancyCountsTheFilteredToolTable`
+     自己搭组合），只有 `TestSummaryChainStillSeesTheFilteredToolTable` 读 `runner.go` 的接线
+     （且它红在 `:983` 那次安装上）。
+- 未做：真机 `zhipuai/glm-5.4` 长会话复核。

@@ -260,3 +260,79 @@ sqlite3 -readonly "$DB" "SELECT count(*) FROM fb_messages f WHERE f.session_id='
   存在」的 tool call id。将来若出现新的 pre-checkpoint 写入点，先修写入侧。
 - 若将来给检查点换了存储形状（`ReplacementHistory` 之外的来源），`C` 的构造必须
   跟着改，否则规则会静默失效。
+
+## Implementation Status
+
+**Step 0 — APPROVE（2026-12-06，tech lead 复核）**
+
+- 执行者：`custom/minimax-m4`（effort max），worktree
+  `/Users/doudou/workspace/unionj-cloud/forebrain-harness/.worktrees/451-heal-duplicated-rows`，
+  分支 `451-heal-duplicated-rows`，基点 `eb068bea`，提交 `272fb9fa`
+  （`fix(state): a compaction checkpoint row is its own identity`），未 push、未合并。
+- 落地内容：`pkg/state/message_sync.go` +13（`messagesAlign` 首部特判两侧
+  `Compaction != nil` → 比 `Compaction.ID`；`messageMatchKeys` 在 role switch 之前返回
+  `compaction:<id>`）；`pkg/state/message_sync_test.go` +64（`TestCompactionRowIdentityIsItsCheckpointID`、
+  `TestCompactionRowAnchorsTheReconciler`，加进既有文件，未新建）。
+- 范围：`git diff --stat eb068bea..HEAD` = 2 文件 / +77 −0，全在 In scope；工作树干净。
+- **我亲自复跑**（worktree 内，PKG_CONFIG_PATH + CGO_CFLAGS/CGO_LDFLAGS 带 rpath）：
+  - 绿：`go test -tags fts5 ./pkg/state -run 'TestCompactionRow' -count=1` → `ok 0.314s`
+  - 红（把 `message_sync.go` 临时换回 `eb068bea` 版）：两条都 FAIL，
+    `match keys = [], want the checkpoint id alone` /
+    `plan.start = 1, want 2: only the row after the checkpoint is new` —— 与计划预判逐字一致
+  - 门禁：`gofmt -l cmd pkg third_party plugins` 空；`go vet -tags fts5 ./pkg/state/...` 净；
+    `go test -tags fts5 ./pkg/state ./pkg/run ./pkg/assembly -count=1` → `ok 5.606s` /
+    `ok 46.557s` / `ok 2.288s`；`go test -tags fts5 ./pkg/architecture -count=1` → `ok 2.330s`
+    （`TestFileNamesHaveAtMostTwoUnderscores` 与 `TestTestFilesCorrespondToProductionFiles` 均过）。
+- 偏差：无。执行者按计划逐字实现，未加空 `Compaction.ID` 守卫（计划未要求；已记为观察）。
+- 环境备注（下一个执行者会撞上）：worktree 里需从主 checkout 复制 gitignored 的
+  `third_party/libtokenizers/<triple>`、`third_party/pdfium/<triple>` 与 `pkg/gateway/dist`
+  （否则 `pkg/architecture` 的 `TestWebBuildLoadsNoExternalAsset` 因空构建产物红）；只设
+  `PKG_CONFIG_PATH` 不够，全局 `CGO_LDFLAGS` 会把 `-lpdfium` 塞进每个 cgo 二进制，需要
+  `-Wl,-rpath,$PDFIUM/lib`（`scripts/multi-replica-test.sh` 的写法）。
+
+**Steps 1–7 — APPROVE（2026-12-06，tech lead 复核），已合并进 dev**
+
+- 执行者：`custom/minimax-m4`（effort max），worktree
+  `/Users/doudou/workspace/unionj-cloud/forebrain-harness/.worktrees/451-heal-rows`
+  （分支 `451-heal-rows`，基点 `8a1dcf5f` = 450 已落地）。中途一次 HTTP 429（token plan
+  额度耗尽）中断，`subagent_continue` 续跑完成；429 不是 STOP。落地提交 `70c23805`，
+  rebase 到 dev `3a24a4f8`（446 已并入）后为 `c6087031`，按 owner 指令由我 `--ff-only`
+  合并进 dev；随后按 446 的先例单独提交 `685989a8`
+  （`chore(architecture): regenerate the package graph for the projection fix`，
+  `scripts/package-graph.sh` 因 `pkg/state` 行数变化改写 `graph.json`）。worktree 与分支已删，未 push。
+- 落地内容（4 文件，全在 In scope）：
+  - `session_store.go` +208 −10：`dropRowsTheCheckpointAlreadyAnswers` +
+    `checkpointAnsweredCallIDs`（C = assistant 发出 ∩ tool 回答）+ `everyToolCallIDIn`；
+    `truncateProjection` + `projectionWindowStart`（截断不进检查点、窗口不从无主 tool
+    结果开始）；`loadStoredMessageByRowID` 加 `dbtx` 形参、两个调用点都传 `q`；
+    `preBoundaryRowIdentity` 让替换行继承 `RunID / MessageID / Model`。
+  - `message_sync.go` +15 −10：`lastMatch` 的模糊 user 回退改为「canonical 侧恰好一个
+    候选才成立」。
+  - 测试 +521（全部加进既有 `session_store_test.go` / `message_sync_test.go`，未新建文件）：
+    计划点名的 8 条 + `TestProjectionAfterHealingIsBackToCheckpointPlusNewRows`。
+- **我亲自复跑**（worktree 内，rebase 前）：
+  - 绿：9 个新测试 `ok 0.519s`；`gofmt` 空、`go vet -tags fts5 ./pkg/state/...` 净；
+    `go test -tags fts5 ./pkg/state ./pkg/run ./pkg/assembly -count=1` →
+    `ok 5.446s` / `ok 48.032s` / `ok 2.546s`；`./pkg/architecture` → `ok 2.409s`
+  - 红（把 `session_store.go` + `message_sync.go` 换回基点）：9 条里 7 条 FAIL
+    （`TestProjectionDropsRowsTheCheckpointAlreadyAnswers`、
+    `TestProjectionCarriesTheModelTheCheckpointReplaced`、
+    `TestProjectionTruncationKeepsToolCallPairs`、`TestProjectionTruncationKeepsTheCheckpoint`、
+    `TestBoundaryRowIsReadThroughTheCallersTx`、`TestFuzzyUserAnchorDoesNotSkipUnstoredRows`、
+    `TestProjectionAfterHealingIsBackToCheckpointPlusNewRows`）；两条负向单测按设计恒绿。
+  - 事故会话只读 SQL：边界 707165 之后「`tool_step_id` 已在边界之前出现过」的 tool 行
+    = **1017**（与 1009 行泄漏块同量级）。
+  - rebase 到 `3a24a4f8` 后：`./pkg/architecture` 绿；`scripts/package-graph.sh` 会改写
+    `graph.json`（已按先例单独提交）。
+  - 合并后在主 checkout 复跑：9 个新测试 `ok 0.418s`、`./pkg/architecture` `ok 2.568s`、
+    4 个文件 gofmt 净。
+- 偏差三条（均判为可接受）：
+  1. Step 3 的测试落在 `pkg/state`：它断言的是 `lastAssistantModel` 读取的那个事实
+     （投影里最新一条带 model 的 assistant 行），因为 `lastAssistantModel` 是
+     `pkg/assembly` 的未导出函数而 `pkg/assembly` 不在 In scope。
+  2. Step 5 同时把 `modelContextFloor` 的边界读取改成走 `q`（不一起改的话，事务内刚设的
+     边界行看不见，投影会静默退回整份 transcript）；两处都在 `session_store.go`。
+  3. `graph.json` 的重新生成不在 In scope，按 446 的先例作为 dev 上的独立提交落地。
+- 残留（按 owner 裁决保留，未自行扩大规则）：事故批次里的 user 行与纯文本 assistant 行
+  仍在投影里，会在下一次自动压缩时被新检查点整体替换。
+- 未做：真机 `zhipuai/glm-5.4` 长会话复核。

@@ -181,3 +181,56 @@ CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1
   不要自己 `UPDATE fb_sessions SET compact_boundary_message_id`。
 - `ContextCompactedPayload` 的 `Reactive` 是 surface 唯一区分被迫压缩的字段，新增
   surface 必须读它，不要再从 trigger 字符串猜。
+
+## Implementation Status
+
+**APPROVE（2026-12-06，tech lead 复核），已合并进 dev**
+
+- 执行者：`custom/minimax-m4`（effort max）。worktree
+  `/Users/doudou/workspace/unionj-cloud/forebrain-harness/.worktrees/454-compaction-lifecycle`
+  （分支 `454-compaction-lifecycle`，基点 `599c6f9e` = 450/451/452 已落地），提交
+  `397a42bd` `fix(compaction): end a compaction the way it actually ended`。dev 未前进，
+  按 owner 指令由我 `--ff-only` 合并；随后单独提交 `6df64094`
+  （`chore(architecture): regenerate the package graph for the compaction lifecycle fix`）。
+  worktree 与分支已删，未 push。
+- 落地内容（11 文件 +541 −56）：
+  - `pkg/state/session_store.go`：`ErrCompactBoundaryMoved`；
+    `AppendCompactCheckpoint(…, expectPreviousBoundaryRowID)` 在同一个事务里读
+    `compact_boundary_message_id` 并比对，不匹配就什么都不写；导出读
+    `SessionContextResetRowID`。
+  - `pkg/assembly/service.go`：`beginCompaction` 的 trigger 按 `reactive` 取
+    `"reactive"` / `"auto"`；`compactSession` 与 `compactLiveMessages` 在**压缩开始时**抓
+    `LastTranscriptRowID` 作为 `coveredRowID`，`persistCheckpoint(…, coveredRowID)` 在提交
+    边界前核对 reset cursor（`resetRowID > 0 && resetRowID >= coveredRowID` → 拒绝、不写
+    边界、不发完成事件）；`summaryRequestModel` + `currentSummaryModel` /
+    `previousSummaryModel`，`summaryInputBudget(…, provider, model, row)`（降档路径 row 传 `""`）。
+  - 测试：`TestReactiveCompactionCarriesTheReactiveTrigger`、
+    `TestConcurrentCompactionsWriteOneCheckpoint`、`TestConcurrentCompactionsPersistOneBoundary`、
+    `TestCompactionDoesNotResurrectAClearedContext`、
+    `TestDownshiftSummaryIsSizedForTheModelItIsSentTo`、
+    `TestContextReportSaysAReactiveCompactionWasForced`。
+- **我亲自复跑**（worktree 内）：
+  - `gofmt -l cmd pkg third_party plugins` 空；6 条新测试 `ok`（assembly 1.299s /
+    state 0.511s / turn 0.521s）；`-race` 并发测试 `ok`（state 4.154s / assembly 4.460s）；
+    门禁 `assembly` `ok 3.313s`、`event` `ok 0.767s`、`state` `ok 5.707s`、
+    `turn` `ok 5.075s`、`architecture` `ok 2.190s`。
+  - 合并后在主 checkout：architecture `ok 2.365s`、6 条新测试 `ok`（assembly 0.783s /
+    state 0.673s / turn 0.442s）。
+  - 未由我复跑：`pkg/tui`（本阶段没有改任何 tui 文件；执行者跑过 `ok 231.316s`）。
+- 偏差与判断（均判为可接受）：
+  1. 两个 In-scope 之外的**测试**文件因 `AppendCompactCheckpoint` 签名变化必须改：
+     `pkg/run/orchestration_llm_test.go`（2 处调用）与 `pkg/gateway/api_extra_test.go`
+     （它的 checkpoint 夹具现在读 `LatestCompactBoundary` 再传）。无生产文件越界。
+  2. Step 2 的 assembly 并发测试靠「先拿 SQLite 写锁 300 ms」逼出交错；交错没撞上时会
+     **响亮地失败**（不会假绿），可接受但属时序依赖。
+  3. Step 3 按计划设计仍留一个窗口：reset 落在「读 reset cursor」与「边界事务提交」之间时
+     挡不住（TOCTOU），已在执行记录里写明。
+  4. Step 4 需要计划字面之外的一个决定：`summaryInputBudget` 不能再走 `s.modelLimits`
+     （它按会话配置的 row 回答），新增 `summaryModelLimits` 在「被命名的模型不同于
+     `PrimaryModel`」时按 provider/model pair 回答。
+  5. 计划的 Verification 里「卡上写 forced by the provider…」这一条没有落点：TUI 压缩卡只渲染
+     token 与时长，措辞在 `/context`（`compactionTriggerText`）与事件 payload；两者分别由
+     `pkg/turn` 与 `pkg/assembly` 的新测试钉住。
+- 既有、未动：`persistCheckpoint` 对还没有存储行的 session 会在 `EnsureInitialWindowID`
+  报 `sql: no rows in result set`。
+- 未做：真机 `zhipuai/glm-5.4` 复核。

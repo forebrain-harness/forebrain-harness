@@ -28,7 +28,7 @@
 > for f in pkg/llm/anthropic/agent_llm.go pkg/llm/opencode/endpoints.go frontend/src/components/models/ModelCapsFields.vue frontend/src/lib/effortLabel.ts plans/434-vscode-add-model-redesign-prototype.html plans/440-model-catalog-snapshot.cjs plans/440-prototype-model-catalog-echo.test.cjs; do printf '%s %s\n' "$(shasum -a 256 "$f" | cut -c1-12)" "$f"; done
 > ```
 >
-> | 基线哈希前 12 位（dev `ae74023e`；447 落地后的 `4477e41a` 上已复核不变） | 文件 |
+> | 基线哈希前 12 位（dev `ae74023e`；447、446 落地后的 `3a24a4f8` 上已复核不变，内容锚点也逐一复核） | 文件 |
 > |---|---|
 > | `2c27f1435d58` | `pkg/llm/anthropic/agent_llm.go` |
 > | `4f4a29b3bec7` | `pkg/llm/opencode/endpoints.go` |
@@ -244,7 +244,7 @@ const protocolValue = () => (isCustomProvider() ? $('protocol-input').value.trim
 3. `pkg/turn/models.go`、`pkg/turn/models_test.go`、`pkg/turn/model_test.go`（只改断言）
 4. `pkg/run/subagent.go`、`pkg/run/subagent_test.go`
 5. `pkg/llm/anthropic/agent_llm.go`（只改一段注释）
-6. `pkg/gateway/models_api.go`、`pkg/gateway/models_api_test.go`、`pkg/gateway/api_extra_test.go`（只改断言）
+6. `pkg/gateway/models_api.go`、`pkg/gateway/models_api_test.go`、`pkg/gateway/api_extra_test.go`、`pkg/gateway/subagents_api_test.go`（两个 `_test` 都只改断言；`TestSubagentEffortMustBeOneItsModelRowCanSend` 在 `subagents_api_test.go` 里，Step 2 的表把它误记在 `models_api_test.go` 名下，执行者 2026-12-07 实测后在此更正）
 7. `frontend/src/lib/api.ts`、`frontend/src/components/models/ModelFormDrawer.vue`、`ModelCapsFields.vue`、`ModelFormDrawer.test.ts`
 8. `editors/vscode/webview/src/components/settings/ModelFormPage.test.ts`
 9. `pkg/tui/setup.go`、`pkg/tui/setup_test.go`、`pkg/tui/config_panel_test.go`（只改断言）
@@ -280,6 +280,7 @@ const protocolValue = () => (isCustomProvider() ? $('protocol-input').value.trim
 3. Go 与前端基线：
 
    ```bash
+   cd frontend && pnpm build && cd ..                   # 新 worktree 没有前端构建产物；pkg/architecture 的 TestWebBuildLoadsNoExternalAsset 读 pkg/gateway/dist
    export FOREBRAIN_HOME="$(mktemp -d)"
    export PKG_CONFIG_PATH="$PWD/third_party/pdfium/$(go env GOOS)_$(go env GOARCH)"
    go test -tags fts5 ./pkg/architecture -count=1 > "$LOG/arch-baseline.txt" 2>&1; echo $?   # 447 落地后应为 ok；失败就记下用例名
@@ -364,7 +365,7 @@ const protocolValue = () => (isCustomProvider() ? $('protocol-input').value.trim
    - X2：仍在自定义服务、`/chat/completions`、同一个未命中模型名：点 `minimal` 与 `low` 两个框，`options` 是 `['minimal', 'low']`；`fill('/v1/messages')` 后 `[data-effort="minimal"]` 不存在，`low` 仍勾选，`options` 是 `['low']`。
    - X3：`row('zhipuai', 'glm-5.2')`（目录 `zhipuai/glm-5.2` 是 toggle 加 `[high max]`）：`hidden.efforts` 为真、`hidden.default` 为假，`options` 是 `['none', 'high', 'max']`，首项文案 `关闭`，`selected` 是 `high`（离「中」最近的一档，437 的规则）。
    - X4：`row('custom', 'gpt-5', 'openai')`（第三个参数是数据服务商；目录 `openai/gpt-5` 是 `[minimal low medium high]`，没有 toggle）：`fill('/v1/messages')` 后 `hidden.efforts` 为真（命中不出手选框）、`options` 是 `['low', 'medium', 'high']`（`minimal` 被线路剔掉，没有 toggle 所以没有 `none`）；`fill('/chat/completions')` 后 `options` 是 `['minimal', 'low', 'medium', 'high']`。
-   - X5：`row('zhipuai', 'prototype-manual-levels')`，把 `#base-url` 改成智谱的已登记 Anthropic 线路 `https://open.bigmodel.cn/api/anthropic`（`fill` 后 `frame()`）：`#protocol` 的值是 `anthropic` 且 `disabled`，勾选框是 X1 的六档；再改回 `https://open.bigmodel.cn/api/paas/v4`，七档回来。
+   - X5：`row('zhipuai', 'prototype-manual-levels')`，把 `#base-url` 改成智谱的已登记 Anthropic 线路 `https://open.bigmodel.cn/api/anthropic`（`fill` 后 `frame()`）：`#protocol` 的值是 `anthropic` 且 `disabled`，`options` 是 `['low', 'medium', 'high']`；再改回 `https://open.bigmodel.cn/api/paas/v4`，`options` 是 `['minimal', 'low', 'medium', 'high']`。（计划初稿写的是「勾选框是 X1 的六档」，不对：原型稿里智谱这个服务商条目自带 provider 级 `efforts`，未命中模型的勾选框不出、下拉才是答案面，被线路裁掉的是下拉里的 `minimal`；执行者 2026-12-07 按实测更正，检查标题保持原文。）
 
 **检查**：
 
@@ -764,3 +765,19 @@ cd ../../.. && pnpm --filter @forebrain/vscode-webview typecheck && pnpm --filte
 - 能力查询失败或超时时，表单按七档画勾选框（不阻塞保存）：此时用户可能勾到发不出的档位，网关照存，运行时裁掉。这是降级，不是常态。
 - 评审时要盯：Step 2 表与 Step 3 点名的用例是否只改了期望值与说旧规则的用例名、注释；`pkg/run` 的镜像有没有同改（漏了它测试会红，只改测试不改镜像会把红灯压掉）；Step 4 的重置 watcher 与答案落地谁先谁后（重置只跟协议与服务商走，答案落地覆盖它）；Step 1 的五条新验收用例是否都在本机 Chrome 里跑过。
 - 没做、已报给 owner：写路径不按协议拒收档位（owner 2026-11-19 原样入库）；`minimal` 在 OpenAI 线路上对具体模型是否有效。
+
+## Implementation Status
+
+- **结论**：APPROVE（评审主会话 2026-12-07），0 轮修订。
+- **执行者**：zhipuai/glm-5.3-flash（effort max），worktree `.worktrees/449-sendable-levels-toggle-off`，分支 `449-sendable-levels-toggle-off`，起点 `3a24a4f8`（446 合并后的 dev），八个提交 `1e5a9e50`（原型稿）、`ac27a251`（llm）、`f4109bd1`（run）、`4c340d97`（gateway）、`490f8bcc`（web）、`4e1fe58f`（tui）、`deb37d5b`（e2e）、`c553853f`（graph.json），26 文件 +613／−107，工作树干净。owner 2026-12-07 授权合并并清理：评审方在主检出 `git merge --no-ff` 落 dev（合并提交 `18ba4f69`，与 dev `6df64094` 的唯一冲突是 `pkg/architecture/testdata/graph.json`，按合并后的树用 `scripts/package-graph.sh` 重新生成后随合并提交；其余五个共同文件自动合并）；在合并后的树上亲跑 gofmt 空、vet 过、`pkg/architecture` ok、Go 七包 ok、frontend typecheck 0、`pnpm test` 205 文件／1764 测试全过、webview 13 文件／175 测试全过（证据 `…/449/review/merged-dev.txt`）；worktree `.worktrees/449-sendable-levels-toggle-off` 与同名分支已删除。未 push。
+- **每一步**：Step 0 到 Step 7 全部完成，检查全部通过；Step 8 的计划文件与 README 改动由评审方完成。
+- **评审方亲跑（在 worktree 里）**：`gofmt` 空、`go vet` 五包过；`go test -tags fts5 -count=1` 七包全 `ok`（首轮并行跑 `pkg/run` 撞了一次登记在案的 TempDir 清理竞态偶发 `TestRosterStopReachesEveryExecutionOfTheSubagent`：`testing.go:1464: TempDir RemoveAll cleanup: unlinkat … directory not empty`，与本计划改动无关，单包重跑 `ok` 47.3s；llm 191.7s、config 1.8s、turn 4.1s、gateway 10.5s、tui 229.5s、process 242.6s）；`pkg/architecture` `ok`；`scripts/package-graph.sh` 之后 graph.json 无未提交改动；frontend typecheck 0，`pnpm test` 204 文件／1757 测试全过、退出码 0、无 `Errors`；webview 12 文件／173 测试全过；快照 `--check` 通过（889 models），原型稿验收 `PASS: 32 checks + 1 load smoke`、退出码 0、行尾空白 0；`FOREBRAIN_E2E_SPEC=e2e/settings-models.spec.ts scripts/acceptance/web_e2e.sh` 9 passed、`web e2e: PASS`，8761 到 8763 无残留监听；布局门禁 204 checks passed。证据：`~/.forebrain/workspace/state/verify/cli-33546976-3e29-4048-842b-6dcc65fe916f/449/review/`。
+- **执行者侧证据**：同目录 `exec/`（28 个文件）：快照前后比对恰好 31 条多出开头的 `none`（`snapshot-before.txt`／`snapshot-after.txt`）；Step 2 的 21 条红灯逐条核对红因后改期望；终端真机 `$LOG/tui-levels-page.txt` 档位页六项 `none low medium high xhigh max`、无 `minimal`，`$LOG/tui-review.txt` 第 30 行 `Supported thinking levels:  none`。
+- **偏差（都已核对，均成立）**：
+  1. X5 断言的是下拉而不是勾选框：原型稿里智谱的服务商条目自带 provider 级 `efforts`，未命中模型的勾选框不出、下拉才是答案面。计划已按实更正。
+  2. 既有 webview 用例「refuses a typed protocol path that does not start with /」在保存前加 `settleCatalog()`：能力查询的 watcher 加上 `draft.apiPath` 之后，输入协议路径会触发一次新查询，页面版「查询未回按住保存」的既有门会拦下立即保存。行为是计划要求的，用例按计划意图补了等待，产品代码没动。
+  3. e2e 第 4 步关抽屉用 Escape：reka 下拉展开时外部点击被拦，Escape 先收起下拉并关掉抽屉，未保存，与「不保存，关掉抽屉」等价。
+  4. `pkg/gateway/subagents_api_test.go` 不在计划的 Files to change 里：`TestSubagentEffortMustBeOneItsModelRowCanSend` 实际在这个文件，计划表把它误记在 `models_api_test.go` 名下。改动恰为表里 prescribed 的两条（`none` 的 POST 从 400 改断言 200 且库里是 `none`；紧随的空档位 POST 改名 `beta`），Files to change 已更正。
+  5. 终端真机：`.forebrain/skills/.versions/run-forebrain/v2/driver.sh` 的 `REPO` 推算少一层目录（按 `.claude/skills/run-forebrain` 的布局写的），`$D build` 在 worktree 布局下报错；执行者没改 driver，按它的 build 步骤手工构建进 `$FOREBRAIN_RUN_WORK`。这是 run-forebrain 技能 v2 的缺陷，已报 owner；临时目录 `$TMPDIR/forebrain-run-449` 未进提交。
+  6. Step 2 表里的行号因 446 落地已漂（`pkg/tui` 两条在 `TestConnectDefaultEffortDefaultSelection` 内、gateway 那条在 `subagents_api_test.go:893` 附近），执行者全部按内容锚定，无内容不符。
+- **没做**：无。Done criteria 逐条成立。

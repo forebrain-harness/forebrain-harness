@@ -331,3 +331,54 @@ CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1
   （tool 行按 `ToolCallID`、assistant 按首个 tool call id、其余按文本相等），**不做**
   user 行的模糊包含匹配 —— 模糊匹配在这里会把「用户重打了一遍」误判成「已采用」。
 - 451 的读侧修复只针对**已经**被写坏的会话；本计划修好之后新会话不会再产生那种行。
+
+## Implementation Status
+
+**APPROVE（2026-12-06，tech lead 复核），已合并进 dev**
+
+- 执行者：`custom/minimax-m4`（effort max）。worktree
+  `/Users/doudou/workspace/unionj-cloud/forebrain-harness/.worktrees/450-checkpoint-leak`
+  （分支 `450-checkpoint-leak`，基点 `272fb9fa` = 451 Step 0），提交 `8a1dcf5f`
+  `fix(run): stop writing the pre-checkpoint session after a compaction`。
+  中途一次 HTTP 529（服务集群过载）中断，`subagent_continue` 续跑完成；529 不是 STOP。
+  按 owner 指令「你来合并回主树 dev 分支」由我 `--ff-only` 合并：dev `272fb9fa` →
+  `8a1dcf5f`（6 文件 +1028 −35），worktree 与分支已删，未 push。
+- 落地内容（全部 `pkg/run`，全在 In scope）：
+  - `compaction.go` +15：`compactionAdoptionSink.peek()`（不清空）。
+  - `llm_middleware.go` +122：`compactRunGuard.forget`、`guardBaseIsAdopted`、
+    `sameHistoryMessage`（严格身份，含 `Compaction`）；guard 只在请求以缓存 base 开头时
+    拼接，否则 `forget`；`resend` 取代 `messages` 作为 529 / blank 重试的列表；
+    `applyRunScopedCompact` 与 `forceCompact` 在「有 run id 却无 adoption sink」时直接返回
+    并 warn。
+  - `orchestration_llm.go` +174：`checkpointBase()`（peek）、`adoptPendingReplacement(carried)`
+    （peek → take → `trimCarriedSteers`，替换过短时整份采用 + warn，不再丢替换）、
+    `publishSteerOnCommit` 改为提交时读 base、`beforeStart` / 取消分支 / 错误分支 /
+    `endTurn` 全部采用 pending replacement；`consumeResumeSnapshot` 的重建规则。
+- **我亲自复跑**（worktree 内）：
+  - 红（把 `orchestration_llm.go` 换回 `272fb9fa`）：
+    `TestBeforeStartWritesTheCheckpointNotThePreCompactionSession` FAIL
+    （`the pre-compaction assistant:call-old row appears 2 times`）、
+    `TestBeforeStartWritesExactlyOneRow` FAIL（`the provisional flush added 4 rows, want exactly the 1 provisional assistant row`）
+  - 绿：13 个新测试全 `--- PASS`；`gofmt -l cmd pkg third_party plugins` 空；
+    `go vet -tags fts5 ./pkg/run/... ./pkg/state/...` 净；
+    `go test -tags fts5 ./pkg/run ./pkg/state ./pkg/assembly -count=1` →
+    `ok 49.876s` / `ok 6.146s` / `ok 2.684s`；`./pkg/architecture` → `ok 2.732s`
+  - 合并后在主 checkout 复跑：6 文件 gofmt 净、13 个新测试 `ok 1.203s`。
+- 偏差两条（均判为可接受，已在此记录）：
+  1. 计划说「现有约 20 处直接 `WrapRecoverableLLM` 的单测都没有 run id」——实测其中 6 个
+     有（`shared-run`、`steered-run`、`run-reactive`、`run-overflow`、`run-1`/`run-2`、
+     `run-fail`），新规则让它们不再压缩；执行者给这 6 个测试装上
+     `withCompactionAdoptionSink(ctx, &compactionAdoptionSink{})`（生产形状），守卫本身未改。
+  2. Step 5 的字面规则会打断三个既有恢复测试（clear-context resume、cancelled-denied
+     resume、adopted-reminder gate snapshot）；实现改为「两份列表不一致**且**投影带压缩
+     检查点（`msg.Compaction != nil` 或 `state.IsCompactSummaryMessage`）时才从投影重建」，
+     clear-context resume 保持逐字重放。为此给 `orchestration_llm.go` 加了 `pkg/state`
+     import（分层合法，架构门禁绿）。
+- 同类问题 B（`pkg/run/goal.go` 的 `persistGoalRounds`）核实**不成立**：`agent.Result.Session`
+  只由 `toolOrchestrationLLM` 的 `endTurn` / `shouldStopAfterToolResult` 产出，都在采用之后；
+  `goal.go` 未动。
+- 观察（不阻塞，建议后续单独看）：stop-hook 续跑路径在生产上不可达 ——
+  `tool.HookTranscriptPathFromContext` 全仓没有 setter，`applyStopHooks` 总在 re-ask 之前返回。
+  Step 2.6 的修复与 `TestStopHookReaskAdoptsTheCheckpoint`（用 reflect/unsafe 触达该路径）
+  因此守的是一条死路径。
+- 未做：真机 `zhipuai/glm-5.4` 长会话复核；已损坏会话的读侧修复属于 451。

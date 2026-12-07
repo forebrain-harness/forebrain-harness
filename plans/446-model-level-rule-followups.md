@@ -39,8 +39,8 @@
 > | `ded1f44bf01f` | `plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/config-db-settings-preview.html` |
 >
 > `pkg/architecture/testdata/graph.json`（此刻 `e6ae6cb02656`）不进上表：CI 用它核对包的行数与依赖边（`scripts/package-graph.sh`，`.github/workflows/ci.yml:63-66`），任何一个落 dev 的 Go 改动都可能改写它（另一个会话的 447 也在重新生成它），哈希对不上不算漂移，本计划在 Step 10 自己重新生成它。
-
-唯一的例外处理：另一个会话的 453（「下一步推荐」钉模型）会在 `pkg/config/llm_models.go` 加 `ModelPinPromptSuggestion` 常量、`ModelPin.English()` 一个 case、`ModelPins()` 一条 pin，在 `pkg/gateway/models_api.go` 的 `modelPinLabelZH` 加一个 case，与本计划的改动不重叠。开工时这两个文件的哈希若不符，先 `git diff 58433926..HEAD -- pkg/config/llm_models.go pkg/gateway/models_api.go` 逐行看：差异只有上述几处，就把表里这两个哈希改成当时 dev 的值并继续；有别的差异仍 STOP。
+>
+> 唯一的例外处理：另一个会话的 453（「下一步推荐」钉模型）会在 `pkg/config/llm_models.go` 加 `ModelPinPromptSuggestion` 常量、`ModelPin.English()` 一个 case、`ModelPins()` 一条 pin，在 `pkg/gateway/models_api.go` 的 `modelPinLabelZH` 加一个 case，与本计划的改动不重叠。开工时这两个文件的哈希若不符，先 `git diff 58433926..HEAD -- pkg/config/llm_models.go pkg/gateway/models_api.go` 逐行看：差异只有上述几处，就把表里这两个哈希改成当时 dev 的值并继续；有别的差异仍 STOP。
 
 ## Status
 
@@ -259,6 +259,7 @@ func thinkingLabel(efforts []string, off bool) string {
 2. Go 基线（输出重定向到日志再 `echo $?`，别让管道吞掉退出码）：
 
    ```bash
+   cd frontend && pnpm build && cd ..                   # 新 worktree 没有前端构建产物；pkg/architecture 的 TestWebBuildLoadsNoExternalAsset 读 pkg/gateway/dist
    export FOREBRAIN_HOME="$(mktemp -d)"
    export PKG_CONFIG_PATH="$PWD/third_party/pdfium/$(go env GOOS)_$(go env GOARCH)"
    go test -tags fts5 ./pkg/architecture -count=1 > "$LOG/arch-baseline.txt" 2>&1; echo $?
@@ -281,11 +282,11 @@ func thinkingLabel(efforts []string, off bool) string {
 **先写红测试**（`pkg/llm/catalog_test.go`）：
 
 - `TestModelOverrideEffortsAndReasoningOff`（`:654-663`）改名 `TestModelOverrideCatalogHitKeepsTheCatalogsLevels`。命中 `anthropic/claude-sonnet-5`（目录 `[low high]`）行 `{Efforts: []string{"medium"}, ReasoningOff: &off}`：期望从 `[none low high]` 改成 `[low high]`，known 为真。
-- 新增 `TestModelOverrideCatalogOffSwitchIsTheCatalogs`（单独一个测试：`installCatalogForOverrideTest` 会清空上一次的覆盖值，`:581`，对照不能塞进上一个测试）：目录条目照 `:676-679` 的 `custom/qwen4-max-preview`（`[none low high xhigh]`），行 `ReasoningOff` 为假，期望仍是目录的 `[none low high xhigh]`（行的「否」压不过目录的 `none`，与 445 终端评审裁决同一条）。此刻红（回 `[low high xhigh]`）。
+- 新增 `TestModelOverrideCatalogOffSwitchIsTheCatalogs`（单独一个测试：`installCatalogForOverrideTest` 会清空上一次的覆盖值，`:581`，对照不能塞进上一个测试）：目录条目照 `:676-679` 的 `custom/qwen4-max-preview`（`[none low high xhigh]`），行 `ReasoningOff` 为假，期望是目录的 `[none low high xhigh]`（行的「否」压不过目录的 `none`，与 445 终端评审裁决同一条）。这一条修复前就是绿的，不是红测试：`applyModelOverride` 的第二个分支只在 `ReasoningOff` 为真时前置 `none`，行里的「否」从来不把目录的 `none` 滤掉（执行者 2026-12-06 实测修复前 PASS）。它钉的是本步改完之后不能变的既有行为。
 - `TestModelOverrideGapFillerLevelsStillFillIn`（`:693-714`）改名 `TestModelOverrideLevelsFillInOnlyWhereTheCatalogIsSilent`：`custom/brand-new-model`（未命中）照旧期望行的 `[low xhigh]`、known 为真；`acme/toggle-reasoner`（命中、`reasoning_options: []`）期望改成 `nil`、known 为真；内联目录里再加一条 `"acme/quiet-model": {"id":"acme/quiet-model","limit":{"context":1000,"output":100},"reasoning":true}`（命中、没有 `reasoning_options` 字段），行 `{Efforts: []string{"low","high"}}`，期望 `nil`、known 为假（运行时对命中行不再读行的档位，目录自己也没说，表单会给这种模型出手选框）。表格加一列 `wantKnown`。注意别拿 `overrideTestCatalog` 的 `openai/gpt-4o`（`:586`）当「没有 `reasoning_options`」的例子：它有，值是 `[low medium high]`。
 - 新增 `TestBuiltinTableModelIsNotACatalogHit`：`installCatalogForOverrideTest(t, overrideTestCatalog)`；`SetBuiltinModels("acme", []Model{{ID: "plan-model", ContextWindow: 1000, DefaultMaxTokens: 100}})` 加 `t.Cleanup(func() { SetBuiltinModels("acme", nil) })`。断言：`LookupCatalog("acme", "plan-model")` 命中、`hit.BuiltinTable` 为真、`hit.CatalogHit()` 为假、`hit.CatalogID == "plan-model"`；对照 `LookupCatalog("openai", "gpt-4o")` 的 `CatalogHit()` 为真、`BuiltinTable` 为假；装 `SetModelOverrides(map[string]ModelOverride{"row-plan": {Efforts: []string{"low", "high"}}}, map[string]string{"row-plan": "acme/plan-model"})` 后 `ReasoningEffortsRow("row-plan", "acme", "plan-model")` 回 `[low high]`、known 为真。
 
-跑 `go test -tags fts5 ./pkg/llm -run 'TestModelOverride|TestBuiltinTable' -count=1`：改期望的两条此时编译不过（`BuiltinTable`、`CatalogHit` 还不存在）。为了让「红」是行为上的红，第一步先只加字段与方法、不改 `LookupCatalog` 与 `applyModelOverride`，跑一次：两条改期望的用例与新用例的 `CatalogHit()` 断言红（回的还是行的档位、`[none …]`，内置表命中没有标记）。红的原因不是这句就 STOP。
+跑 `go test -tags fts5 ./pkg/llm -run 'TestModelOverride|TestBuiltinTable' -count=1`：改期望的两条此时编译不过（`BuiltinTable`、`CatalogHit` 还不存在）。为了让「红」是行为上的红，第一步先只加字段与方法、不改 `LookupCatalog` 与 `applyModelOverride`，跑一次：两条改期望的用例（`TestModelOverrideCatalogHitKeepsTheCatalogsLevels`、`TestModelOverrideLevelsFillInOnlyWhereTheCatalogIsSilent`）与 `TestBuiltinTableModelIsNotACatalogHit` 的 `CatalogHit()` 断言红（回的还是行的档位、`[none …]`，内置表命中没有标记）；`TestModelOverrideCatalogOffSwitchIsTheCatalogs` 此时是绿的（见上）。红的原因不是这句就 STOP。
 
 **再改代码**（`pkg/llm/catalog.go`）：
 
@@ -701,3 +702,19 @@ GATE_CHANNEL=chrome GATE_NO_SHOTS=1 node plans/422-layout-gate.cjs > "$LOG/gate.
 - `sourceEfforts` 在 `ModelCapsFields.vue` 里是没人用的 prop，本次不清理。
 - 评审时要盯：Step 1 里被改期望的测试是否只改了钉着退役规则的那几条；Step 6 之后 `pkg/tui` 有没有用例靠显式注册才转绿（那说明它此前依赖泄漏）；Step 7 的八遍是否都在新 worktree 里跑。
 - 没做、已报给 owner：`pkg/architecture` 的预存失败（另一会话在修）；两份夹具第 526 行的漂移；`plans/311-connect-prototype.html`、`WEB_REDESIGN_AND_GATEWAY_ACCESS/llm-models-preview.html`、`plan-handoff-preview.html` 里的「关闭思考」。
+
+## Implementation Status
+
+- **结论**：APPROVE（评审主会话 2026-12-07）。一轮修订：执行者按 STOP 条件停过一次，原因是计划文本的一处错误，不是代码问题（见偏差 1）。
+- **执行者**：zhipuai/glm-5.3-flash（effort max），worktree `.worktrees/446-model-level-rule-followups`，分支 `446-model-level-rule-followups`，起点 `eb068bea`（dev 当时的 HEAD），提交 `fc25d111`（22 文件，+660／−109，含重新生成的 `pkg/architecture/testdata/graph.json`）。owner 2026-12-07 授权合并：评审方在主检出 `git merge --no-ff` 落 dev（合并提交 `6309b4ca`，与 dev `8a1dcf5f` 零冲突），合并后重跑 `scripts/package-graph.sh` 单独提交 `3a24a4f8`（dev 上 450 的两个提交改了 `pkg/state`、`pkg/run` 的行数）；在合并后的树上亲跑 gofmt 空、`pkg/architecture` ok、Go 七包 ok（证据 `…/446/review/merged-dev-go.txt`）；worktree `.worktrees/446-model-level-rule-followups` 与同名分支已删除。未 push。
+- **每一步**：Step 0 到 Step 10 全部完成，检查全部通过；Step 11 的计划文件与 README 改动由评审方完成。
+- **评审方亲跑（在 worktree 里）**：`gofmt` 空、`go vet` 六包过；`go test -tags fts5 -count=1` 七包全 `ok`（llm 170s、config 3.8s、turn 5.3s、run 47.7s、gateway 13.7s、tui 234s、process 239s）；`pkg/architecture` `ok`；`scripts/package-graph.sh` 之后 `git status --porcelain -- pkg/architecture/testdata/graph.json` 为空；frontend typecheck 0，`pnpm test` 204 文件／1753 测试全过、退出码 0、无 `Errors` 行；webview 12 文件／172 测试全过；`FOREBRAIN_E2E_SPEC=e2e/settings-models.spec.ts scripts/acceptance/web_e2e.sh` 8 passed、`web e2e: PASS`，8761 到 8763 无残留监听；布局门禁 204 checks passed、退出码 0。证据：`~/.forebrain/workspace/state/verify/cli-33546976-3e29-4048-842b-6dcc65fe916f/446/review/`。执行者侧证据在同目录的 `exec/` 与 `446-shots/terminal-review.txt`（第 30 行 `Supported thinking levels:  none`）。
+- **红测试**：Step 1 三条、Step 2 四条子测、Step 3 三条、Step 4 两条、Step 5 四条、Step 6 编译失败，都按计划写的原因先红后绿；`pnpm test` 修后八遍退出码 0、无 `Errors`（基线三遍这一次全绿，偶发 F 没有复现）。
+- **偏差**：
+  1. 计划文本错误（已改正）：`TestModelOverrideCatalogOffSwitchIsTheCatalogs` 修复前就是绿的。`applyModelOverride` 只在 `ReasoningOff` 为真时前置 `none`，行里的「否」从不把目录的 `none` 滤掉，计划里「此刻红（回 `[low high xhigh]`）」不成立。评审裁定它是钉住既有行为的对照测试，保留不改；计划已按实改写。
+  2. 新 worktree 里 `pkg/architecture` 的 `TestWebBuildLoadsNoExternalAsset` 要先有 `pkg/gateway/dist`：Step 0 先 `cd frontend && pnpm build`。两个计划的 Step 0 已补上这一行。
+  3. 三个第三方下载脚本直连不通，带本机代理 `http://127.0.0.1:7897` 成功。
+  4. e2e 新用例开发中修了两次用例自身的脚本问题（`/api/llm-models` 的回答是 `{models:[…]}` 且分页，取行时带 `page_size=100`），产品代码零改动。
+  5. webview 默认 reporter 计 171 条、JSON reporter 计 172 条，是 vitest 的显示口径，全部通过、退出码 0。
+  6. 执行者为终端真机在 worktree 里建了未跟踪的 `.claude/skills/run-forebrain/`（driver 的落点约定），没有进提交；合并不受影响。
+- **没做**：无。Done criteria 逐条成立。
