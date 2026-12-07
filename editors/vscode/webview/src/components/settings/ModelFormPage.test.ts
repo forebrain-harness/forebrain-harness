@@ -359,6 +359,27 @@ describe('the model form drawn as a settings page', () => {
     expect((deepseek.element as HTMLSelectElement).value).toBe('/chat/completions')
   })
 
+  it('a miss on the Messages line is offered only what that client sends', async () => {
+    vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({
+      effortsKnown: false,
+      sendableEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    await pickProvider(wrapper, 'custom')
+    await wrapper.get('[data-testid="models-model-name"]').setValue('vendor-model')
+    await wrapper.get('[data-testid="models-protocol-trigger"]').trigger('click')
+    await wrapper.get('#model-protocol-1').trigger('click')
+    await settleCatalog()
+
+    const levels = wrapper.findAll('[data-effort]').map((box) => box.attributes('data-effort'))
+    expect(levels).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
+    // The page's default-effort control is a native select: with nothing
+    // ticked yet it does not appear at all.
+    expect(wrapper.find('select[data-field="defaultEffort"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('offers the test connection only once the gateway would accept it', async () => {
     vi.spyOn(forebrainApi, 'llmProviders').mockResolvedValue(PROVIDERS)
     vi.spyOn(forebrainApi, 'llmModelCatalogCaps').mockResolvedValue({ effortsKnown: false })
@@ -702,6 +723,9 @@ describe('the model form drawn as a settings page', () => {
     await wrapper.get('[data-testid="models-model-name"]').setValue('glm-5')
     await settleCatalog()
     await wrapper.get('[data-testid="models-protocol-input"]').setValue('chat/completions')
+    // Changing the protocol asks the gateway again (plan 449): the page holds
+    // Save while that lookup is in flight, so the answer comes first.
+    await settleCatalog()
     await wrapper.get('[data-testid="models-save"]').trigger('click')
     await flushPromises()
 
