@@ -175,6 +175,22 @@ jobs:
           CGO_ENABLED: "1"
         run: go list -tags fts5 -f '{{.GoFiles}}' ./pkg/channel | grep -q silk_cgo.go
 
+  # Plan 467 Step 0: the three named-pipe primitives must hold on Windows
+  # before the transport is built on them, so this job runs only them until
+  # Step 5 gives it the full peer and process run.
+  windows-peer-tests:
+    name: Windows peer and process tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: go test (named-pipe primitives)
+        run: go test -count=1 -timeout 10m -v -run TestWindowsPipe ./pkg/peer/
+
   macos:
     name: macOS build (CGO)
     runs-on: macos-14
