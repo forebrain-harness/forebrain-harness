@@ -20,6 +20,14 @@ type endpointConn interface {
 	// peerIdentity is who the kernel says is on the other end: its pid and
 	// this machine's user identity for it ("<uid>" on darwin/linux, the user
 	// SID on Windows).
+	//
+	// darwin and linux ask the socket (LOCAL_PEERCRED, SO_PEERCRED). Windows
+	// has no single call for both ends: a pipe server impersonates its client
+	// (ImpersonateNamedPipeClient, then the thread's token), while a pipe
+	// client cannot impersonate the server at all and instead reads the pid
+	// GetNamedPipeServerProcessId gives it and opens that process's own token.
+	// Both routes are proven by endpoint_windows_test.go, and both ends of a
+	// connection get the same answer they would get on a Unix socket.
 	peerIdentity() (pid int, identity string, ok bool)
 }
 

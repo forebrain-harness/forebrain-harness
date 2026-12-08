@@ -1,4 +1,4 @@
-//go:build !darwin && !linux
+//go:build !darwin && !linux && !windows
 
 package peer
 
@@ -18,6 +18,9 @@ func selfIdentity() string { return "" }
 
 // fileOwnerUID is unavailable; vetSocketDir then refuses to listen anywhere.
 func fileOwnerUID(os.FileInfo) (int, bool) { return 0, false }
+
+// machineGUID names the Windows machine; nothing here builds a pid domain.
+func machineGUID() string { return "" }
 
 // processExists cannot be answered without the peer protocol's process
 // facilities.

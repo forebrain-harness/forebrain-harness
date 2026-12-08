@@ -76,6 +76,9 @@ func Enabled() bool {
 // with different environments. Only the stat happens here — nothing is read,
 // written or created.
 func ClaudeCodeDetected() bool {
+	if !claudeCodeSupported() {
+		return false
+	}
 	if testing.Testing() {
 		if _, ok := envValue(ccRegistryDirEnv); !ok {
 			return false
@@ -88,6 +91,15 @@ func ClaudeCodeDetected() bool {
 	info, err := os.Stat(dir)
 	return err == nil && info.IsDir()
 }
+
+// claudeCodeSupported reports whether CC mode can exist on this platform at
+// all.
+//
+// Owner ruling 2026-12-08: interop with Claude Code is unavailable on Windows
+// until a spike has established what local transport Claude Code's Windows
+// build speaks. Until then the switch must not appear and no process may enter
+// CC mode, so nothing here reads or writes Claude Code's directories.
+func claudeCodeSupported() bool { return runtime.GOOS != "windows" }
 
 // Layout is the one directory pair a process registers, advertises and listens
 // in. ClaudeCode says which of the two modes it is: true is CC mode (Claude
@@ -109,6 +121,9 @@ type Layout struct {
 // binary that has not overridden both CC paths is forced into FB mode, so no
 // test can reach the real ~/.claude/sessions or /tmp/cc-socks.
 func NewLayout(claudeCode bool) Layout {
+	if claudeCode && !claudeCodeSupported() {
+		claudeCode = false
+	}
 	if claudeCode && testing.Testing() {
 		if _, ok := envValue(ccRegistryDirEnv); !ok {
 			claudeCode = false
@@ -129,12 +144,16 @@ func NewLayout(claudeCode bool) Layout {
 // Prepare creates the directories this layout writes in, 0700, and returns the
 // first error. FB mode creates its rendezvous directory; CC mode never does —
 // Claude Code's directory missing is an error the caller reports, not a
-// directory this package invents.
+// directory this package invents. Where endpoints are named pipes there is no
+// socket directory to create.
 func (l Layout) Prepare() error {
 	if !l.ClaudeCode {
 		if err := os.MkdirAll(l.Dir, directoryMode); err != nil {
 			return err
 		}
+	}
+	if !endpointHasDirectory() {
+		return nil
 	}
 	return os.MkdirAll(l.SocketDir, directoryMode)
 }
@@ -200,10 +219,18 @@ func fbRegistryDir() (string, bool) {
 	return filepath.Join(cache, "forebrain", "peers"), true
 }
 
-// fbSocketDir is forebrain's own socket namespace.
+// fbSocketDir is forebrain's own socket namespace: a directory where endpoints
+// are files, and on Windows the seed of the pipe namespace.
 func fbSocketDir() (string, bool) {
 	if dir, ok := envValue(socketDirEnv); ok {
 		return filepath.Clean(dir), true
+	}
+	switch runtime.GOOS {
+	case "windows":
+		// A named pipe lives in the machine's pipe namespace, not in a
+		// directory: with no override every process of this user meets in the
+		// namespace derived from that user's identity.
+		return "", true
 	}
 	if base, ok := envValue(runtimeDirEnv); ok {
 		return filepath.Join(base, "fb-socks"), true

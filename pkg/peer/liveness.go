@@ -91,7 +91,7 @@ func PIDDomain() string {
 		case "linux":
 			pidDomain.value = "darwin:" + machineID() + ":" + pidNamespace()
 		case "windows":
-			pidDomain.value = "windows:" + machineID()
+			pidDomain.value = "windows:" + machineGUID()
 		}
 	})
 	return pidDomain.value

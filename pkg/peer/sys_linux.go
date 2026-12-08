@@ -31,6 +31,10 @@ func fileOwnerUID(info os.FileInfo) (int, bool) {
 	return int(stat.Uid), true
 }
 
+// machineGUID names the Windows machine; a pid domain here is built from this
+// platform's own sources, so it never asks for one.
+func machineGUID() string { return "" }
+
 // processExists reports whether pid names a live process; a process we may not
 // signal (EPERM) exists all the same.
 func processExists(pid int) bool {
