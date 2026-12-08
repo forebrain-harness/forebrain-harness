@@ -163,6 +163,11 @@ func recordPID(name string) (int, bool) {
 // writeFileAtomic replaces dir/name with data in one rename, so a reader never
 // sees a half-written file: the temporary is a dot file with eight random hex
 // digits, exactly the shape Claude Code's own writes leave behind.
+//
+// A file written with keyFileMode is a key file — the one file here nobody else
+// may read — so it is handed to restrictToOwner once it is in place. On darwin
+// and linux the mode already says so; on Windows the file's DACL has to be
+// replaced. Records stay 0644, readable by anyone, as they always were.
 func writeFileAtomic(dir, name string, data []byte, perm os.FileMode) error {
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -185,9 +190,15 @@ func writeFileAtomic(dir, name string, data []byte, perm os.FileMode) error {
 			os.Remove(tmp)
 			return err
 		}
-		if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
+		path := filepath.Join(dir, name)
+		if err := os.Rename(tmp, path); err != nil {
 			os.Remove(tmp)
 			return err
+		}
+		if perm == keyFileMode {
+			if err := restrictToOwner(path); err != nil {
+				return err
+			}
 		}
 		return nil
 	}

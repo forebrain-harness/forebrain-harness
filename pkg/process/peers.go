@@ -550,7 +550,7 @@ func (svc *peerService) teardownSocketLocked() {
 		svc.server = nil
 	}
 	if svc.socketPath != "" {
-		_ = os.Remove(svc.socketPath)
+		_ = peer.RemoveEndpoint(svc.socketPath)
 	}
 	svc.socketPath = ""
 	svc.addr = ""
@@ -772,7 +772,7 @@ func (svc *peerService) HandleFrame(ctx context.Context, in peer.Inbound) {
 		features = rec.PeerFeatures
 	}
 	if scheme, target := peer.DecodeAddress(in.Frame.From); scheme == "uds" && target != "" {
-		if !peer.ReplyTargetAllowed(target, local, os.Getuid(), features) {
+		if !peer.ReplyTargetAllowed(target, local, peer.SelfIdentity(), features) {
 			// The frame's sender can never be answered where it asks, so the
 			// message is not taken either: a message whose fate cannot be
 			// reported would leave its sender waiting forever.

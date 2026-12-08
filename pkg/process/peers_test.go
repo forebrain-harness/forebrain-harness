@@ -5,8 +5,9 @@
 //
 // Every case points all four directory overrides at its own temporary
 // directories — a test binary without them would read and write the user's
-// real entries — and both socket directories come from /tmp, whose sticky
-// bit is what the socket directory vetting expects.
+// real entries — and both socket directories come from the platform's short
+// temporary namespace: on darwin and linux /tmp, whose sticky bit is what the
+// socket directory vetting expects.
 package process
 
 import (
@@ -15,6 +16,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -34,15 +36,26 @@ type peerTestDirs struct {
 	ccSock string
 }
 
+// socketTempBase is where a test's socket directory is created: /tmp where an
+// endpoint is a file, because a socket path may not exceed 103 bytes and
+// t.TempDir is too deep on macOS for that, and the platform temporary directory
+// where an endpoint is a pipe name, which has no length limit but also no /tmp.
+func socketTempBase() string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	return "/tmp"
+}
+
 func peerTestDirsFor(t *testing.T) peerTestDirs {
 	t.Helper()
 	base := t.TempDir()
-	fbSock, err := os.MkdirTemp("/tmp", "fbp")
+	fbSock, err := os.MkdirTemp(socketTempBase(), "fbp")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(fbSock) })
-	ccSock, err := os.MkdirTemp("/tmp", "fbp")
+	ccSock, err := os.MkdirTemp(socketTempBase(), "fbp")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +230,7 @@ func TestPeerServiceRegistersInFBModeByDefault(t *testing.T) {
 	if keys != 1 {
 		t.Fatalf("found %d key files, want 1", keys)
 	}
-	socket := filepath.Join(env.dirs.fbSock, pid+".sock")
+	socket := peer.EndpointName(env.dirs.fbSock, pid+".sock")
 	info, err := os.Stat(socket)
 	if err != nil {
 		t.Fatalf("socket: %v", err)
@@ -297,7 +310,7 @@ func TestPeerServiceFBModeSourceGate(t *testing.T) {
 	defer stop()
 	waitFor(t, "the FB record", func() bool { return ownRecord(t, env.dirs.fbDir) != nil })
 
-	serviceSocket := filepath.Join(env.dirs.fbSock, fmt.Sprintf("%d.sock", os.Getpid()))
+	serviceSocket := peer.EndpointName(env.dirs.fbSock, fmt.Sprintf("%d.sock", os.Getpid()))
 	// The sender is this test process: its record takes over this pid's own
 	// file, which is exactly what a foreign same-pid entry would look like to
 	// the gate.
@@ -411,7 +424,7 @@ func TestPeerServiceCCModeLeavesTheFBSideAlone(t *testing.T) {
 	if err := os.MkdirAll(env.dirs.fbDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := peer.WriteRecord(env.dirs.fbDir, peer.Record{PID: 4123456, Kind: "interactive", Name: "stranger", MessagingSocketPath: filepath.Join(env.dirs.fbSock, "4123456.sock")}); err != nil {
+	if err := peer.WriteRecord(env.dirs.fbDir, peer.Record{PID: 4123456, Kind: "interactive", Name: "stranger", MessagingSocketPath: peer.EndpointName(env.dirs.fbSock, "4123456.sock")}); err != nil {
 		t.Fatal(err)
 	}
 	env.setSwitch(true)

@@ -274,10 +274,10 @@ func pathUnderRoot(root, path string) bool {
 	if root == "" || path == "" {
 		return false
 	}
-	if path == root {
+	if pathsEqual(path, root) {
 		return true
 	}
-	return strings.HasPrefix(path, root+string(filepath.Separator))
+	return pathWithin(root, path)
 }
 
 // workTree is one agent's directory as the peer guards see it: root and
@@ -304,7 +304,7 @@ func (w *workTree) contains(path string) bool {
 	if !pathUnderRoot(w.root, path) {
 		return false
 	}
-	for dir := path; dir != w.root && len(dir) > len(w.root); dir = filepath.Dir(dir) {
+	for dir := path; !pathsEqual(dir, w.root) && len(dir) > len(w.root); dir = filepath.Dir(dir) {
 		linked, seen := w.linked[dir]
 		if !seen {
 			linked = tool.IsLinkedWorktreeTop(dir)
@@ -677,6 +677,27 @@ func relativeToRoot(root, path string) string {
 		return filepath.ToSlash(rel)
 	}
 	return path
+}
+
+// pathsEqual and pathWithin compare two already-resolved paths the way this
+// platform's file system does: byte for byte on darwin and linux, ignoring case
+// on Windows, where one directory has many spellings.
+//
+// They are the only two places the difference is allowed to appear: every
+// comparison the peer guards make goes through them, so a work tree, a ledger
+// line and a record's cwd meet on Windows exactly as they do elsewhere.
+func pathsEqual(a, b string) bool { return comparePathEqual(a, b) }
+
+// pathWithin reports whether path is inside root, both already resolved.
+func pathWithin(root, path string) bool {
+	if root == "" || path == "" {
+		return false
+	}
+	prefix := root + string(filepath.Separator)
+	if len(path) < len(prefix) {
+		return false
+	}
+	return comparePathEqual(path[:len(prefix)], prefix)
 }
 
 // subagentKeyFromContext is the roster key a subagent run answers to.

@@ -42,7 +42,7 @@ func touchContext(session string) context.Context {
 // foreignAddress is another process's address: no peer of this one answers on
 // it, so a line written from it is another agent's write.
 func foreignAddress() string {
-	return peer.EncodeUDS(filepath.Join("/tmp", "fbp-other", "900.sock"))
+	return peer.EncodeUDS(peer.EndpointName("fbp-other", "900.sock"))
 }
 
 // writeForeignTouch records one other agent's write in the ledger.
@@ -194,7 +194,7 @@ func TestPeerWorkTreeAnswersWhenTheServiceNeverStarted(t *testing.T) {
 	}
 	// A live process of this user in the same tree. Nothing listens on the
 	// socket it names, so an answer that dials cannot reach it.
-	rec := terminalPeer(filepath.Join(env.dirs.fbSock, "900271.sock"), env.LaunchDir, "editing",
+	rec := terminalPeer(peer.EndpointName(env.dirs.fbSock, "900271.sock"), env.LaunchDir, "editing",
 		peer.ExtAgent{ID: "cli-editing", Name: "editing", Kind: "primary", Root: env.LaunchDir,
 			Status: peer.StatusBusy, Task: "Rewriting the importer"})
 	rec.PID = os.Getppid()
@@ -228,7 +228,7 @@ func TestPeerWorkTreeAnswersWhileTheFirstRegistrationIsRetried(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rec := terminalPeer(filepath.Join(env.dirs.fbSock, "900272.sock"), env.LaunchDir, "editing",
+	rec := terminalPeer(peer.EndpointName(env.dirs.fbSock, "900272.sock"), env.LaunchDir, "editing",
 		peer.ExtAgent{ID: "cli-editing", Name: "editing", Kind: "primary", Root: env.LaunchDir,
 			Status: peer.StatusBusy, Task: "Rewriting the importer"})
 	rec.PID = os.Getppid()
@@ -282,7 +282,7 @@ func TestPeerWorkTreeDirectoryFallbackNeedsNoRegistration(t *testing.T) {
 		return peer.ExtAgent{ID: "cli-" + name, Name: name, Kind: "primary", Root: agentRoot,
 			Status: peer.StatusBusy, Task: "Editing " + name}
 	}
-	socket := filepath.Join(env.dirs.fbSock, "900272.sock")
+	socket := peer.EndpointName(env.dirs.fbSock, "900272.sock")
 
 	// A live process of this user in the same tree — and the files it wrote,
 	// keyed the same way the registered path keys them.

@@ -2,10 +2,8 @@ package peer
 
 import (
 	"os"
-	"os/exec"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -13,24 +11,9 @@ import (
 // procStartShape is the exact shape of `ps -o lstart=` in the C locale.
 var procStartShape = regexp.MustCompile(`^[A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}$`)
 
-// psStart is what Claude Code itself would record for pid: the trimmed output
-// of `LC_ALL=C TZ=UTC ps -o lstart= -p <pid>`. ps appears in this test only, to
-// prove the in-process reading agrees with it byte for byte; the production
-// code never runs a command.
-func psStart(t *testing.T, pid int) string {
-	t.Helper()
-	cmd := exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid))
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC")
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("ps -p %d: %v", pid, err)
-	}
-	return strings.TrimSpace(string(out))
-}
-
 func TestProcStartMatchesPS(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		t.Skip("no process start time on this platform")
+		t.Skip("no ps to compare against on this platform; TestProcStartWindowsIsStable covers it")
 	}
 	for _, pid := range []int{os.Getpid(), 1} {
 		got, ok := ProcStart(pid)
@@ -40,7 +23,7 @@ func TestProcStartMatchesPS(t *testing.T) {
 		if !procStartShape.MatchString(got) {
 			t.Fatalf("ProcStart(%d) = %q, which does not match the ps shape", pid, got)
 		}
-		if want := psStart(t, pid); got != want {
+		if want, ok := psStart(t, pid); ok && got != want {
 			t.Fatalf("ProcStart(%d) = %q, ps says %q", pid, got, want)
 		}
 	}
@@ -60,6 +43,10 @@ func TestPIDDomain(t *testing.T) {
 	case "linux":
 		if !strings.HasPrefix(domain, "darwin:") || strings.Count(domain, ":") != 2 {
 			t.Fatalf("PIDDomain = %q, want the darwin:<machine-id>:<ns> form", domain)
+		}
+	case "windows":
+		if !strings.HasPrefix(domain, "windows:") {
+			t.Fatalf("PIDDomain = %q, want the windows:<machine-guid> form", domain)
 		}
 	default:
 		if domain != "" {
@@ -107,14 +94,4 @@ func TestAlive(t *testing.T) {
 	if Alive(Record{PID: self, ProcStart: start, PIDDomain: PIDDomain(), MessagingSocketPath: "/tmp/fbp-no-such-socket.sock"}) {
 		t.Fatal("a record with a dead socket is alive")
 	}
-}
-
-// deadPID runs a short-lived child and returns the pid once it has exited.
-func deadPID(t *testing.T) int {
-	t.Helper()
-	cmd := exec.Command("sleep", "0")
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("sleep 0: %v", err)
-	}
-	return cmd.Process.Pid
 }

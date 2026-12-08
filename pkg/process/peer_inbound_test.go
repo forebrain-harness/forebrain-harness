@@ -1072,7 +1072,7 @@ fbMode:
 	fbSendFrom, fbSender := startSender(t, svc.env.dirs.fbSock)
 	svc.sendFrom, svc.sender, svc.dir = fbSendFrom, fbSender, svc.env.dirs.fbDir
 	svc.cwd = ""
-	svc.socket = filepath.Join(svc.env.dirs.fbSock, fmt.Sprintf("%d.sock", os.Getpid()))
+	svc.socket = peer.EndpointName(svc.env.dirs.fbSock, fmt.Sprintf("%d.sock", os.Getpid()))
 	svc.sendFrame(t, envelopeOf(peer.EncodeUDS(fbSendFrom), "after the switch", withFromMode("prompting")), nil)
 	if receipt := svc.receipt(t, "the FB hold"); receipt.Status != peer.StatusHeld {
 		t.Fatalf("FB-mode receipt = %s, want held", receipt.Status)
@@ -1110,7 +1110,7 @@ func sendPeerQueueBound(t *testing.T, svc *peerTestService, bodies string) {
 	t.Helper()
 	in := svc.env.peers.inbox
 	first := svc.sendFrom
-	second := filepath.Join(svc.env.dirs.fbSock, "424343.sock")
+	second := peer.EndpointName(svc.env.dirs.fbSock, "424343.sock")
 	bound := peer.DefaultLimits.MaxQueuedPeerMessages
 	const fromFirst = 29
 	for i := 0; i < bound; i++ {
