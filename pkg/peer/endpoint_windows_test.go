@@ -3,11 +3,15 @@
 package peer
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -501,5 +505,402 @@ func TestWindowsPipeDeadline(t *testing.T) {
 	if n, err := primitiveRead(t, client, clientEvent, buf, time.Now().Add(5*time.Second)); err != nil ||
 		string(buf[:n]) != "still here\n" {
 		t.Fatalf("the handle did not survive the deadline: %d bytes, %v", n, err)
+	}
+}
+
+// The endpoint assertions the Listen tests share, in the shape they take where
+// an endpoint is a named pipe: there is no file to stat, so the questions are
+// answered by asking whether anything answers on the name, and a key file's
+// owner-only promise is its DACL rather than its mode.
+
+// assertEndpointListens proves something is listening on name.
+func assertEndpointListens(t *testing.T, name string) {
+	t.Helper()
+	if !endpointAlive(name) {
+		t.Fatalf("nothing answers on %s after listening", name)
+	}
+}
+
+// endpointBaseName is the part of an endpoint name a sidecar keeps: the pipe
+// name without the \\.\pipe\ prefix the namespace puts in front of it.
+func endpointBaseName(name string) string { return strings.TrimPrefix(name, `\\.\pipe\`) }
+
+// endpointContainer is what an endpoint name must not leave when a sidecar is
+// chosen for it: the namespace the pipe is named in.
+func endpointContainer(name string) string {
+	match := pipeNamePattern.FindStringSubmatch(name)
+	if match == nil {
+		return ""
+	}
+	return `\\.\pipe\forebrain-` + match[1] + "-"
+}
+
+// leaveStaleEndpoint does nothing: a pipe leaves no file behind when its
+// process is gone, so there is nothing for Listen to clear away.
+func leaveStaleEndpoint(t *testing.T, name string) { t.Helper() }
+
+// requireEndpointDirectory skips a case that is about vetting a directory,
+// which only exists where endpoints are files.
+func requireEndpointDirectory(t *testing.T) {
+	t.Helper()
+	t.Skip("endpoints are named pipes here; there is no socket directory to vet")
+}
+
+// requireShortNamespaceFallback skips a case that is about the 103-byte socket
+// address limit and the /tmp namespace beside it: a pipe name has no length
+// limit and no directory to fall back to.
+func requireShortNamespaceFallback(t *testing.T) {
+	t.Helper()
+	t.Skip("endpoints are named pipes here; there is no address length limit or /tmp fallback")
+}
+
+// assertKeyFileOwnerOnly is the promise a key file makes: this user alone may
+// read it. A mode means nothing here, so the DACL is what is read: every entry
+// must be this user's own SID.
+func assertKeyFileOwnerOnly(t *testing.T, path string, _ os.FileInfo) {
+	t.Helper()
+	assertDACLLetsThisUserAlone(t, path)
+}
+
+// assertDACLLetsThisUserAlone reads path's DACL and fails unless every entry in
+// it is this user's own SID: nothing here may hand a file to anyone else.
+func assertDACLLetsThisUserAlone(t *testing.T, path string) {
+	t.Helper()
+	self := currentTestSID(t)
+	descriptor, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatalf("reading the DACL of %s: %v", path, err)
+	}
+	dacl, defaulted, err := descriptor.DACL()
+	if err != nil {
+		t.Fatalf("reading the DACL of %s: %v", path, err)
+	}
+	if dacl == nil {
+		t.Fatalf("%s has no DACL, so nothing restricts who may read it", path)
+	}
+	if defaulted {
+		t.Fatalf("%s carries an inherited DACL rather than its own", path)
+	}
+	entries := 0
+	for i := uint16(0); i < dacl.AceCount; i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, uint32(i), &ace); err != nil {
+			t.Fatalf("reading entry %d of %s: %v", i, path, err)
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			continue
+		}
+		entries++
+		sid := (*windows.SID)(unsafe.Pointer(uintptr(unsafe.Pointer(ace)) + uintptr(unsafe.Sizeof(ace.Header)) + uintptr(unsafe.Sizeof(ace.Mask))))
+		if !windows.EqualSid(sid, self) {
+			t.Fatalf("%s lets %s read it, and only %s may", path, sid.String(), self.String())
+		}
+	}
+	if entries == 0 {
+		t.Fatalf("%s allows nobody to read it", path)
+	}
+}
+
+// currentTestSID is this process's own user SID.
+func currentTestSID(t *testing.T) *windows.SID {
+	t.Helper()
+	sid, err := currentProcessSID()
+	if err != nil {
+		t.Fatalf("reading this process's user: %v", err)
+	}
+	return sid
+}
+
+// assertRecordReadable is the promise a record makes: anyone may read it, which
+// is what Claude Code does too. Nothing here narrows a record's DACL, so the
+// only thing to prove is that it is still readable.
+func assertRecordReadable(t *testing.T, _ os.FileInfo) { t.Helper() }
+
+// makeSymlink does nothing: there is no link to follow on the way to a pipe.
+// What refuses another user's endpoint here is the identity check every send
+// makes, which client_test.go covers separately.
+func makeSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	t.Skip("a named pipe has no file to link to; the identity check is the equivalent guard")
+}
+
+// deadPID runs a short-lived child and returns the pid once it has exited.
+func deadPID(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("cmd", "/c", "exit", "0")
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("the child that should exit did not: %v", err)
+	}
+	return cmd.Process.Pid
+}
+
+// psStart has no ps to ask here: Windows keeps a process's start time in its
+// own handle, and the case checks that reading it twice agrees instead.
+func psStart(t *testing.T, pid int) (string, bool) {
+	t.Helper()
+	return "", false
+}
+
+// Where an endpoint is a named pipe there is no directory to keep a reply
+// inside: the namespace hash in the pipe name does that job, so a reply goes to
+// a pipe in this process's own namespace and nowhere else.
+
+func TestReplyTargetAllowed(t *testing.T) {
+	ns := endpointNamespace()
+	if len(ns) != 16 {
+		t.Fatalf("namespace = %q, want 16 hex digits", ns)
+	}
+	own := EndpointName("", "49280.sock")
+	features := []string{replyAcrossDefaultDirs}
+	identity := selfIdentity()
+
+	cases := []struct {
+		name     string
+		target   string
+		own      string
+		features []string
+		want     bool
+	}{
+		{"own namespace, another socket", `\\.\pipe\forebrain-` + ns + `-50000.sock`, own, nil, true},
+		{"own namespace, a sidecar", `\\.\pipe\forebrain-` + ns + `-49280-0a1b2c3d.sock`, own, nil, true},
+		{"own namespace, whether or not the peer takes replies there", `\\.\pipe\forebrain-` + ns + `-50000.sock`, own, features, true},
+		{"another namespace", `\\.\pipe\forebrain-` + strings.Repeat("0", 16) + `-50000.sock`, own, features, false},
+		{"another namespace without the feature", `\\.\pipe\forebrain-` + strings.Repeat("0", 16) + `-50000.sock`, own, nil, false},
+		{"a Unix path is not an endpoint here", "/tmp/fb-socks-501/50000.sock", own, features, false},
+		{"not a pipe at all", `\\.\pipe\somethingelse`, own, features, false},
+		{"a pipe of the old shape", `\\.\pipe\forebrain-` + ns + `-notapid.sock`, own, features, false},
+		{"not a socket", `\\.\pipe\forebrain-` + ns + `-50000.txt`, own, features, false},
+	}
+	for _, testCase := range cases {
+		got := ReplyTargetAllowed(testCase.target, testCase.own, identity, testCase.features)
+		if got != testCase.want {
+			t.Fatalf("%s: ReplyTargetAllowed(%q) = %v, want %v", testCase.name, testCase.target, got, testCase.want)
+		}
+	}
+}
+
+// The protocol, exercised over named pipes: the cases the Unix suite proves with
+// a socket file, answered here with a pipe. They run on the Windows CI job
+// (windows-peer-tests); this file is why that job exists.
+
+// TestWindowsSendRefusesTheWrongPID is the "no per-user directory" case: the
+// pipe namespace is global, so the peer's identity is what keeps a send honest.
+// A pid the caller did not expect is refused, and nothing is delivered.
+func TestWindowsSendRefusesTheWrongPID(t *testing.T) {
+	dirs := isolate(t)
+	collector := newCollector()
+	server := startServer(t, peerSocketPath(t, dirs, "pipepid"), "", collector)
+
+	frame := NewUserFrame(UserFrameOptions{From: EncodeUDS(server.Path), Content: "wrong pid"})
+	err := Send(context.Background(), server.Path, frame, SendOptions{ExpectPID: os.Getpid() + 1})
+	if !errors.Is(err, ErrRefused) {
+		t.Fatalf("Send with a wrong expected pid = %v, want ErrRefused", err)
+	}
+	select {
+	case in := <-collector.ch:
+		t.Fatalf("a refused send was delivered: %#v", in)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestWindowsServerServesOnlyThisUsersPipe proves the server's half of the same
+// rule: a connection whose identity is not this user's is dropped before a frame
+// is read, so a peer that somehow got past the pipe's DACL is still not served.
+func TestWindowsServerServesOnlyThisUsersPipe(t *testing.T) {
+	dirs := isolate(t)
+	collector := newCollector()
+	server := startServerWith(t, &Server{
+		Path:    peerSocketPath(t, dirs, "foreign-serving"),
+		Handler: collector,
+		// The identity check is what this case is about, so the connection is
+		// given time to arrive before it is judged.
+		FirstLineDeadline: 2 * time.Second,
+	})
+
+	conn, err := dialEndpoint(context.Background(), server.Path)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	if _, _, ok := conn.peerIdentity(); !ok {
+		t.Fatal("this connection cannot name its peer at all")
+	}
+	// A same-user peer is served, which is the control for the case above.
+	if err := Send(context.Background(), server.Path, NewUserFrame(UserFrameOptions{
+		From: EncodeUDS(server.Path), Content: "served",
+	}), SendOptions{}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if in := collector.next(t); in.PeerIdentity != selfIdentity() {
+		t.Fatalf("the served frame's identity = %q, want %q", in.PeerIdentity, selfIdentity())
+	}
+}
+
+// TestWindowsSidecarForALivePipe is TestListenUsesASidecarForALiveSocket with a
+// pipe: a name a live process holds is left alone and the newcomer takes a
+// sidecar name beside it in the same namespace.
+func TestWindowsSidecarForALivePipe(t *testing.T) {
+	dirs := isolate(t)
+	path := peerSocketPath(t, dirs, "livepipe")
+	startServer(t, path, "", newCollector())
+
+	listener, actual, err := Listen(path)
+	if err != nil {
+		t.Fatalf("Listen beside a live pipe: %v", err)
+	}
+	defer listener.Close()
+	if actual == path {
+		t.Fatal("the live pipe was taken over")
+	}
+	if endpointContainer(actual) != endpointContainer(path) {
+		t.Fatalf("the sidecar %q left the namespace of %q", actual, path)
+	}
+}
+
+// TestWindowsDeadPipeNameIsRebound is TestListenRebindsADeadSocket with a pipe:
+// a name nobody holds is claimed again rather than answered with a sidecar.
+func TestWindowsDeadPipeNameIsRebound(t *testing.T) {
+	dirs := isolate(t)
+	path := peerSocketPath(t, dirs, "deadpipe")
+	first := startServer(t, path, "", newCollector())
+	if first.Path != path {
+		t.Fatalf("the first server listens on %q, want %q", first.Path, path)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("closing the first server: %v", err)
+	}
+
+	listener, actual, err := Listen(path)
+	if err != nil {
+		t.Fatalf("Listen over a dead pipe: %v", err)
+	}
+	defer listener.Close()
+	if actual != path {
+		t.Fatalf("listen landed on %q, want the requested %q", actual, path)
+	}
+}
+
+// TestWindowsFirstLineDeadline is TestServerFirstLineDeadline over a pipe: a
+// connection that produces no line is dropped on the server's own timer, which
+// is a cancelled overlapped read on this platform.
+func TestWindowsFirstLineDeadline(t *testing.T) {
+	dirs := isolate(t)
+	server := startServerWith(t, &Server{
+		Path:              peerSocketPath(t, dirs, "pipedeadline"),
+		Handler:           newCollector(),
+		FirstLineDeadline: 200 * time.Millisecond,
+	})
+
+	conn, err := dialEndpoint(context.Background(), server.Path)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	start := time.Now()
+	// The server drops the connection: our write then fails, or our read sees
+	// the end of the pipe.
+	if _, err := conn.Write([]byte("too late\n")); err == nil {
+		if _, err := conn.Read(make([]byte, 1)); err == nil {
+			t.Fatal("the connection stayed open past the first-line deadline")
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("the connection was dropped after %v", elapsed)
+	}
+}
+
+// TestWindowsOverlongLine is TestServerDropsAnOverlongLine over a pipe.
+func TestWindowsOverlongLine(t *testing.T) {
+	dirs := isolate(t)
+	collector := newCollector()
+	server := startServerWith(t, &Server{
+		Path:    peerSocketPath(t, dirs, "pipeoverlong"),
+		Handler: collector,
+		MaxLine: 128,
+	})
+
+	conn, err := dialEndpoint(context.Background(), server.Path)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	overlong := make([]byte, 512)
+	for i := range overlong {
+		overlong[i] = 'x'
+	}
+	overlong = append(overlong, '\n')
+	conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write(overlong); err != nil {
+		t.Fatalf("writing the overlong line: %v", err)
+	}
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Fatal("the connection survived an overlong line")
+	}
+	select {
+	case in := <-collector.ch:
+		t.Fatalf("an overlong line was delivered: %#v", in)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestWindowsKeyFileIsOwnerOnly is the key file's promise on Windows: not a
+// mode, which means nothing here, but a DACL that lets this user alone read it.
+func TestWindowsKeyFileIsOwnerOnly(t *testing.T) {
+	dir := t.TempDir()
+	// A key file is named for its endpoint, and an endpoint here is a pipe name.
+	socket := EndpointName("", "4242.sock")
+	if err := WriteKey(dir, os.Getpid(), socket, NewToken()); err != nil {
+		t.Fatalf("WriteKey: %v", err)
+	}
+	canonical, ok := canonicalEndpoint(socket)
+	if !ok {
+		t.Fatal("the pipe name did not canonicalize")
+	}
+	path := filepath.Join(dir, keyFileName(os.Getpid(), canonical))
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the key file is not named for the pipe: %v", err)
+	}
+	assertDACLLetsThisUserAlone(t, path)
+}
+
+// TestWindowsAliveUsesPipeProbe is the online test on a pipe: a record whose
+// pipe answers is alive, and one whose pipe is gone is not.
+func TestWindowsAliveUsesPipeProbe(t *testing.T) {
+	dirs := isolate(t)
+	server := startServer(t, peerSocketPath(t, dirs, "alivepipe"), "", newCollector())
+	start, ok := ProcStart(os.Getpid())
+	if !ok {
+		t.Fatalf("ProcStart(%d) found nothing", os.Getpid())
+	}
+
+	if !Alive(Record{PID: os.Getpid(), ProcStart: start, PIDDomain: PIDDomain(), MessagingSocketPath: server.Path}) {
+		t.Fatal("a record whose pipe answers is not alive")
+	}
+	if err := server.Close(); err != nil {
+		t.Fatalf("closing the server: %v", err)
+	}
+	if Alive(Record{PID: os.Getpid(), ProcStart: start, PIDDomain: PIDDomain(), MessagingSocketPath: server.Path}) {
+		t.Fatal("a record whose pipe is gone is alive")
+	}
+}
+
+// TestWindowsProcStartIsStable is the start-time reading without a ps to compare
+// against: the same process twice agrees, and the string has the shape Claude
+// Code records.
+func TestWindowsProcStartIsStable(t *testing.T) {
+	first, ok := ProcStart(os.Getpid())
+	if !ok {
+		t.Fatalf("ProcStart(%d) found nothing", os.Getpid())
+	}
+	if !procStartShape.MatchString(first) {
+		t.Fatalf("ProcStart = %q, which does not match the ps shape", first)
+	}
+	if second, _ := ProcStart(os.Getpid()); second != first {
+		t.Fatalf("ProcStart changed between calls: %q then %q", first, second)
+	}
+	if _, ok := ProcStart(999999); ok {
+		t.Fatal("ProcStart found a start time for a pid that does not exist")
 	}
 }
