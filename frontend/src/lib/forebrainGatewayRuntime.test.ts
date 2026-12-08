@@ -9,6 +9,7 @@ import {
   isSupportedForebrainRunEventSchema,
   parseCompactionEvent,
   parseForebrainMcpStatusMessage,
+  parseForebrainPeerTreeMessage,
   parseForebrainRunEventMessage,
   parseForebrainSessionBoundMessage,
   parseForebrainSkillLifecycleNotification,
@@ -451,5 +452,27 @@ describe('parseForebrainMcpStatusMessage', () => {
     const status = parseForebrainMcpStatusMessage({ op: 'mcp_status_event', data: { generation: 'gen-2', servers: [] } })
     expect(status?.servers).toEqual([])
     expect(status?.pending).toBe(false)
+  })
+})
+
+describe('parseForebrainPeerTreeMessage', () => {
+  it('reads the session whose same-tree roster changed', () => {
+    const event = parseForebrainPeerTreeMessage({ op: 'peer_tree_event', session_id: 's-9' })
+    expect(event?.sessionId).toBe('s-9')
+  })
+
+  it('accepts the camelCase id a camel-cased frame carries', () => {
+    expect(parseForebrainPeerTreeMessage({ op: 'peer_tree_event', sessionId: 's-9' })?.sessionId).toBe('s-9')
+  })
+
+  it('is null for any other op, so no other outbound message reads as a change', () => {
+    expect(parseForebrainPeerTreeMessage({ op: 'mcp_status_event', session_id: 's-9' })).toBeNull()
+    expect(parseForebrainPeerTreeMessage({ op: 'session_bound', session_id: 's-9' })).toBeNull()
+    expect(parseForebrainPeerTreeMessage({ op: 'peer_tree' })).toBeNull()
+  })
+
+  it('is null without a session, which names nothing to read', () => {
+    expect(parseForebrainPeerTreeMessage({ op: 'peer_tree_event' })).toBeNull()
+    expect(parseForebrainPeerTreeMessage({ op: 'peer_tree_event', session_id: '   ' })).toBeNull()
   })
 })

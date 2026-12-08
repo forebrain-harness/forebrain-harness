@@ -23,6 +23,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	statepkg "github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/mattn/go-runewidth"
 	"golang.org/x/term"
@@ -294,10 +295,10 @@ func Run(ctx context.Context, opts Options) error {
 		state.flushNotifications = flusher.FlushUINotifications
 		state.idleNotifications = notifyQ.Idle
 	}
-	// The footer's ⇄ count is polled, not told: another process starting or
-	// stopping work in this tree is not something this one is notified of
-	// (plan 199 §3.5). The walk happens off the main loop and only its result
-	// is applied there.
+	// The footer's ⇄ roster is told, not polled: the rendezvous directory's own
+	// watch says when a process arrived, left or rewrote its record (plan 466,
+	// replacing plan 199 §3.5's clock). The walk happens off the main loop and
+	// only its result is applied there.
 	go watchPeerTreeCount(ctx, opts.Session, notifyQ)
 	// The MCP startup line, which is driven by status messages but has to keep
 	// its own clock: the snapshot only changes when a server does, and a line
@@ -1872,6 +1873,10 @@ type streamState struct {
 	// each is a turn of its own, so the idle loop runs them the way it runs a
 	// due continuation — one per pass, in the order the senders were answered.
 	peerDue []process.PeerPrompt
+	// peerTree is the roster the last change delivered: the other agents in
+	// this conversation's directory tree — what the footer's ⇄ counts and what
+	// the panel it opens lists, so the two cannot disagree (plan 466).
+	peerTree []tool.WorkTreePeer
 	// panel is the interactive slash panel (/status, /mcp) owned by this
 	// loop. It is composer state, not a modal: keys arrive through the same
 	// event stream, notifications keep flowing, and the transcript keeps

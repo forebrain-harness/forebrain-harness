@@ -137,6 +137,12 @@ type Environment struct {
 	// is a no-op, different means the full re-application runs. Open seeds it
 	// from the first composed root.
 	configFingerprint []byte
+	// peerTreeMu guards the listeners that are told when the rendezvous
+	// directory changes (plan 466). It is a lock of its own, never taken while
+	// the registration's is: the watcher calls the listeners, and a listener
+	// that waited for the registration's lock would hold up a mode switch.
+	peerTreeMu        sync.Mutex
+	peerTreeListeners []*peerTreeListener
 	poolOnce          sync.Once
 	pool              *RunnerPool
 	// LSP is the process-wide language-server pool; lspManager is the

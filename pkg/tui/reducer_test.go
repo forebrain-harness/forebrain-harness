@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -6588,7 +6589,7 @@ func TestPeerSendCardKeepsItsMarkerWhenFolded(t *testing.T) {
 	}
 }
 
-// A count read off the loop paints the composer without disturbing anything
+// A roster read off the loop paints the composer without disturbing anything
 // else, and any other message stays with the reducer.
 func TestPeerTreeCountNotificationPaintsTheFooter(t *testing.T) {
 	renderer := NewRenderer(io.Discard, io.Discard)
@@ -6597,14 +6598,110 @@ func TestPeerTreeCountNotificationPaintsTheFooter(t *testing.T) {
 	if handlePeerTreeCountNotification(renderer, state, TokenUsageDeltaMsg{}) {
 		t.Fatal("an unrelated message must fall through to the reducer")
 	}
-	if !handlePeerTreeCountNotification(renderer, state, PeerTreeCountMsg{Count: 3}) {
-		t.Fatal("a tree count is handled here")
+	if !handlePeerTreeCountNotification(renderer, state, PeerTreeCountMsg{Peers: make([]tool.WorkTreePeer, 3)}) {
+		t.Fatal("a tree roster is handled here")
 	}
 	renderer.mu.Lock()
 	count := renderer.peerCount
 	renderer.mu.Unlock()
 	if count != 3 {
 		t.Fatalf("renderer peer count = %d, want 3", count)
+	}
+	if len(state.peerTree) != 3 {
+		t.Fatalf("state roster = %d rows, want 3", len(state.peerTree))
+	}
+}
+
+// peerTreeTestSession is a conversation whose same-tree roster only changes
+// when it says so: what the footer needs is the read after each signal.
+type peerTreeTestSession struct {
+	Session
+	mu   sync.Mutex
+	rows []tool.WorkTreePeer
+	feed chan struct{}
+	done chan struct{}
+	once sync.Once
+}
+
+func (s *peerTreeTestSession) PeerWorkTreePeers(context.Context) []tool.WorkTreePeer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]tool.WorkTreePeer, len(s.rows))
+	copy(out, s.rows)
+	return out
+}
+
+func (s *peerTreeTestSession) SubscribePeerTree(context.Context) (<-chan struct{}, func()) {
+	return s.feed, func() { s.once.Do(func() { close(s.done) }) }
+}
+
+// TestPeerTreeCountFollowsTheDirectory pins the change-driven read: one roster
+// at start, one after each change, and a goroutine that leaves with its
+// context. Nothing here is on a clock.
+func TestPeerTreeCountFollowsTheDirectory(t *testing.T) {
+	session := &peerTreeTestSession{
+		rows: []tool.WorkTreePeer{{Name: "peer-a"}, {Name: "peer-b"}},
+		feed: make(chan struct{}, 1),
+		done: make(chan struct{}),
+	}
+	queue := event.New[any]()
+	ctx, cancel := context.WithCancel(context.Background())
+	out := queue.Start(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		watchPeerTreeCount(ctx, session, queue)
+	}()
+
+	first, ok := nextPeerTreeMsg(t, out)
+	if !ok || len(first.Peers) != 2 {
+		t.Fatalf("first roster = %+v, want the two rows", first.Peers)
+	}
+	session.feed <- struct{}{}
+	if msg, ok := nextPeerTreeMsg(t, out); !ok || len(msg.Peers) != 2 {
+		t.Fatalf("roster after the first change = %+v, want the two rows", msg.Peers)
+	}
+	session.feed <- struct{}{}
+	if msg, ok := nextPeerTreeMsg(t, out); !ok || len(msg.Peers) != 2 {
+		t.Fatalf("roster after the second change = %+v, want the two rows", msg.Peers)
+	}
+
+	cancel()
+	exited := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(exited)
+	}()
+	select {
+	case <-exited:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("the watch did not leave with its context")
+	}
+	select {
+	case <-session.done:
+	default:
+		t.Fatal("the subscription was not cancelled")
+	}
+}
+
+// nextPeerTreeMsg takes the next roster the queue delivered, waiting a moment
+// for the loop to produce it.
+func nextPeerTreeMsg(t *testing.T, out <-chan any) (PeerTreeCountMsg, bool) {
+	t.Helper()
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case raw, ok := <-out:
+			if !ok {
+				return PeerTreeCountMsg{}, false
+			}
+			if msg, ok := raw.(PeerTreeCountMsg); ok {
+				return msg, true
+			}
+		case <-deadline:
+			return PeerTreeCountMsg{}, false
+		}
 	}
 }
 

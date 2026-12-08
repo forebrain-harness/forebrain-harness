@@ -2185,6 +2185,7 @@ import {
   isTerminalRunEventType,
   parseForebrainGatewayServerHello,
   parseForebrainMcpStatusMessage,
+  parseForebrainPeerTreeMessage,
   parseForebrainRunEventMessage,
   parseForebrainSessionBoundMessage,
   compactionFromHistoryRow,
@@ -3923,10 +3924,34 @@ export function useChatStream() {
   }
 
   /**
+   * peerTreeLive makes the same-tree roster a live read: while it is on, every
+   * bind reads it once and every peer_tree_event reads it again (plan 466). The
+   * web chat leaves it off, so its requests are unchanged; the app-server's
+   * webview turns it on for the footer's ⇄ count (plan 465). There is no timer
+   * behind it: the roster is read when the server says the directory changed.
+   */
+  let peerTreeLive = false
+
+  function setPeerTreeLive(on: boolean) {
+    peerTreeLive = on === true
+  }
+
+  /** readPeerTreeIfLive re-reads the drawer's payload on a bind or a directory
+   *  change, and does nothing at all while the live read is off. */
+  function readPeerTreeIfLive(sid?: string) {
+    if (!peerTreeLive) return
+    const target = String(sid ?? sessionId.value ?? '').trim()
+    if (!target) return
+    void refreshPeerDirectory()
+  }
+
+  /**
    * refreshPeerDirectory reads the drawer's payload: the files this directory is
    * having edited and the agents other processes host. It is read when the
-   * drawer opens, when a held message arrives, and when the reader pages the
-   * "other directories" list — the same payload carries all three.
+   * drawer opens, when a held message arrives, when the reader pages the
+   * "other directories" list, and — on the app-server's webview — when the
+   * server says the directory changed (plan 466). The same payload carries all
+   * of it.
    */
   async function refreshPeerDirectory(page = peerDirectoryPage.value) {
     const sid = String(sessionId.value ?? '').trim()
@@ -4195,12 +4220,26 @@ export function useChatStream() {
             // this socket carries counts them to tell the two apart — the
             // first attach is already preceded by that page's own read.
             noteSessionBound(target)
+            // A bind is the one moment a page knows it has missed nothing since
+            // subscribing: the events that follow only say "changed", so the
+            // roster is read here (plan 466).
+            readPeerTreeIfLive(target)
             ready()
             return
           }
           const mcpStatusMsg = parseForebrainMcpStatusMessage(raw)
           if (mcpStatusMsg) {
             mcpStatus.value = mcpStatusMsg
+            return
+          }
+          const peerTreeMsg = parseForebrainPeerTreeMessage(raw)
+          if (peerTreeMsg) {
+            // The server says this conversation's same-tree roster may have
+            // changed; the authoritative rows are the directory read, so a page
+            // that shows them reads again (plan 466).
+            if (peerTreeLive && peerTreeMsg.sessionId === String(sessionId.value ?? '').trim()) {
+              void refreshPeerDirectory()
+            }
             return
           }
           if (String(raw.op ?? '').trim() === 'stream_partial') {
@@ -6430,6 +6469,10 @@ export function useChatStream() {
             if (sid) persistLastSessionId(sid)
 			if (sid) void startSessionObserver(sid)
           }
+          // Every bind — the first attach and a reconnect's rebind — is where
+          // the live same-tree roster is read: the events that follow only say
+          // "changed" (plan 466).
+          readPeerTreeIfLive(sid)
           return { terminal: sessionSwitched }
         }
         if (op === 'stream_partial') {
@@ -6734,6 +6777,15 @@ export function useChatStream() {
             const mcpStatusMsg = parseForebrainMcpStatusMessage(rawMsg)
             if (mcpStatusMsg) {
               mcpStatus.value = mcpStatusMsg
+              return
+            }
+            const peerTreeMsg = parseForebrainPeerTreeMessage(rawMsg)
+            if (peerTreeMsg) {
+              // This socket's conversation heard that its same-tree roster may
+              // have changed; the rows are the directory read (plan 466).
+              if (peerTreeLive && peerTreeMsg.sessionId === String(sessionId.value ?? '').trim()) {
+                void refreshPeerDirectory()
+              }
               return
             }
             const runEvent = parseForebrainRunEventMessage(rawMsg)
@@ -7343,6 +7395,7 @@ export function useChatStream() {
     peerDirectoryPage,
     peerDirectoryLoading,
     refreshPeerDirectory,
+    setPeerTreeLive,
     answerPeerHeld,
     lspRecommendation,
     contextSignals,
