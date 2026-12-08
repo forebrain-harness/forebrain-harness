@@ -38,9 +38,7 @@ func TestWriteKeyAndFindToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the key file is not named for the canonical socket path: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("key mode = %v, want 0600", info.Mode().Perm())
-	}
+	assertKeyFileOwnerOnly(t, path, info)
 
 	data, err := os.ReadFile(path)
 	if err != nil {

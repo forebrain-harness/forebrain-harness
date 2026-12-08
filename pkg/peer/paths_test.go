@@ -3,6 +3,7 @@ package peer
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -17,6 +18,14 @@ type testDirs struct {
 	ccSocket string
 }
 
+// socketTempBase is where a test's socket directory is created.
+func socketTempBase() string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	return "/tmp"
+}
+
 // isolate points every directory this package knows at a fresh temporary tree
 // and returns the paths. Nothing a test does can then reach the real FB
 // directory, ~/.claude/sessions or /tmp/*-socks.
@@ -24,8 +33,10 @@ func isolate(t *testing.T) testDirs {
 	t.Helper()
 	root := t.TempDir()
 	// t.TempDir is too deep on macOS for a socket path (sun_path is 104
-	// bytes), so the socket directory is created short under /tmp.
-	sockets, err := os.MkdirTemp("/tmp", "fbp")
+	// bytes), so the socket directory is created short under the platform's own
+	// temporary namespace: /tmp where an endpoint is a file, and the temporary
+	// directory where it is a pipe name (which has no length limit).
+	sockets, err := os.MkdirTemp(socketTempBase(), "fbp")
 	if err != nil {
 		t.Fatalf("mkdtemp: %v", err)
 	}
@@ -156,6 +167,7 @@ func TestNewLayoutNeedsBothCCOverridesForCCMode(t *testing.T) {
 }
 
 func TestSocketPathFallsBackToTheShortNamespace(t *testing.T) {
+	requireShortNamespaceFallback(t)
 	dirs := isolate(t)
 	deep := dirs.sockets + strings.Repeat("/deeper", 20)
 
@@ -179,6 +191,7 @@ func TestSocketPathFallsBackToTheShortNamespace(t *testing.T) {
 }
 
 func TestVetSocketDir(t *testing.T) {
+	requireEndpointDirectory(t)
 	root := t.TempDir()
 
 	private := filepath.Join(root, "private")

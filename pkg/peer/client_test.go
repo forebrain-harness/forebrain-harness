@@ -22,9 +22,7 @@ func TestSendRefusesASymlinkWhenAsked(t *testing.T) {
 	collector := newCollector()
 	server := startServer(t, peerSocketPath(t, dirs, "real"), "", collector)
 	link := peerSocketPath(t, dirs, "link")
-	if err := os.Symlink(server.Path, link); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
+	makeSymlink(t, server.Path, link)
 
 	frame := NewUserFrame(UserFrameOptions{From: "uds:/tmp/x.sock", Content: "hi"})
 	err := Send(context.Background(), link, frame, SendOptions{NoFollowSymlink: true})

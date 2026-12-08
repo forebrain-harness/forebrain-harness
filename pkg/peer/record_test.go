@@ -53,9 +53,7 @@ func TestWriteRecordRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	if info.Mode().Perm() != 0o644 {
-		t.Fatalf("record mode = %v, want 0644", info.Mode().Perm())
-	}
+	assertRecordReadable(t, info)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
