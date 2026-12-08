@@ -4,6 +4,10 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main]
+  # main and dev have no common history, so a branch cut from dev cannot open a
+  # pull request against main and its push starts no run. Manual dispatch is
+  # how such a branch gets CI.
+  workflow_dispatch:
 
 permissions:
   contents: read
