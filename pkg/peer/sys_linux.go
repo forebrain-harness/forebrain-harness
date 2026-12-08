@@ -18,9 +18,9 @@ import (
 // userHZ is the unit of /proc/<pid>/stat's starttime, fixed at 100 on Linux.
 const userHZ = 100
 
-// selfUID is this process's user id, the only user whose connections and
-// directories the protocol serves.
-func selfUID() int { return os.Getuid() }
+// selfIdentity is this process's user identity, the only user whose connections
+// and directories the protocol serves: the decimal uid.
+func selfIdentity() string { return strconv.Itoa(os.Getuid()) }
 
 // fileOwnerUID reads the owner of a directory entry.
 func fileOwnerUID(info os.FileInfo) (int, bool) {

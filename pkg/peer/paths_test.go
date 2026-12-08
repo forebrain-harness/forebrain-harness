@@ -3,7 +3,6 @@ package peer
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -163,7 +162,7 @@ func TestSocketPathFallsBackToTheShortNamespace(t *testing.T) {
 	t.Setenv(socketDirEnv, deep)
 	fb := NewLayout(false)
 	fbPath := fb.SocketPath(4242)
-	if want := "/tmp/fb-socks-" + strconv.Itoa(selfUID()) + "/4242.sock"; fbPath != want {
+	if want := "/tmp/fb-socks-" + selfIdentity() + "/4242.sock"; fbPath != want {
 		t.Fatalf("FB fallback = %q, want %q", fbPath, want)
 	}
 	if _, err := os.Stat(deep); !os.IsNotExist(err) {
@@ -174,7 +173,7 @@ func TestSocketPathFallsBackToTheShortNamespace(t *testing.T) {
 	t.Setenv(ccSocketDirEnv, deep)
 	cc := NewLayout(true)
 	ccPath := cc.SocketPath(4242)
-	if want := "/tmp/cc-socks-" + strconv.Itoa(selfUID()) + "/4242.sock"; ccPath != want {
+	if want := "/tmp/cc-socks-" + selfIdentity() + "/4242.sock"; ccPath != want {
 		t.Fatalf("CC fallback = %q, want %q", ccPath, want)
 	}
 }

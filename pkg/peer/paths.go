@@ -47,12 +47,12 @@ const directoryMode os.FileMode = 0o700
 //
 // Cross-process coordination is always on (owner ruling 2026-10-31), so this
 // is not a switch: it answers a capability question (the protocol is
-// implemented for darwin and linux only) and a test-safety question (a test
+// implemented for darwin, linux and windows) and a test-safety question (a test
 // binary that has not pointed both FB directories somewhere of its own would
 // otherwise read and write the user's real entries).
 func Enabled() bool {
 	switch runtime.GOOS {
-	case "darwin", "linux":
+	case "darwin", "linux", "windows":
 	default:
 		return false
 	}
@@ -95,7 +95,10 @@ func ClaudeCodeDetected() bool {
 type Layout struct {
 	ClaudeCode bool
 	Dir        string
-	SocketDir  string
+	// SocketDir is the directory endpoints live in on darwin and linux, and
+	// the namespace they are named in on Windows (empty there means the
+	// default namespace).
+	SocketDir string
 }
 
 // NewLayout builds the layout for the mode the caller decided on. claudeCode
@@ -137,10 +140,13 @@ func (l Layout) Prepare() error {
 }
 
 // SocketPath is where this layout listens for pid. It only builds the string —
-// nothing is created — and falls back to the short /tmp namespace when the
-// derived path is too long for a socket address.
+// nothing is created — and, where an endpoint is a file, falls back to the
+// short /tmp namespace when the derived path is too long for a socket address.
 func (l Layout) SocketPath(pid int) string {
 	name := strconv.Itoa(pid) + ".sock"
+	if !endpointHasDirectory() {
+		return EndpointName(l.SocketDir, name)
+	}
 	path := filepath.Join(l.SocketDir, name)
 	if len(path) <= maxSocketPath {
 		return path
@@ -149,7 +155,7 @@ func (l Layout) SocketPath(pid int) string {
 	if l.ClaudeCode {
 		namespace = "cc-socks"
 	}
-	return filepath.Join("/tmp", namespace+"-"+strconv.Itoa(selfUID()), name)
+	return filepath.Join("/tmp", namespace+"-"+selfIdentity(), name)
 }
 
 // vetSocketDir checks the directory a socket is about to be created in: it
@@ -169,7 +175,10 @@ func vetSocketDir(dir string) error {
 	if !ok {
 		return errors.New("peer: cannot read the owner of socket directory " + dir)
 	}
-	if self := selfUID(); uid != self && uid != 0 {
+	// The identity is the decimal uid on darwin and linux; a directory this
+	// user owns, or one root owns, is the only place to listen (unchanged).
+	self, err := strconv.Atoi(selfIdentity())
+	if err != nil || (uid != self && uid != 0) {
 		return errors.New("peer: socket directory " + dir + " belongs to another user")
 	}
 	if info.Mode().Perm()&0o022 != 0 && info.Mode()&os.ModeSticky == 0 {
@@ -199,7 +208,7 @@ func fbSocketDir() (string, bool) {
 	if base, ok := envValue(runtimeDirEnv); ok {
 		return filepath.Join(base, "fb-socks"), true
 	}
-	return filepath.Join("/tmp", "fb-socks-"+strconv.Itoa(selfUID())), true
+	return filepath.Join("/tmp", "fb-socks-"+selfIdentity()), true
 }
 
 // ccRegistryDir is Claude Code's rendezvous directory. This package writes

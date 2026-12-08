@@ -28,7 +28,7 @@ func TestWriteKeyAndFindToken(t *testing.T) {
 		t.Fatalf("WriteKey: %v", err)
 	}
 
-	canonical, ok := canonicalSocketPath(socket)
+	canonical, ok := canonicalEndpoint(socket)
 	if !ok {
 		t.Fatal("the socket path did not canonicalize")
 	}
@@ -72,7 +72,7 @@ func TestWriteKeyAndFindToken(t *testing.T) {
 func TestFindTokenSkipsDeadAndStaleKeys(t *testing.T) {
 	dir := t.TempDir()
 	socket := filepath.Join(t.TempDir(), "peer.sock")
-	canonical, ok := canonicalSocketPath(socket)
+	canonical, ok := canonicalEndpoint(socket)
 	if !ok {
 		t.Fatal("the socket path did not canonicalize")
 	}

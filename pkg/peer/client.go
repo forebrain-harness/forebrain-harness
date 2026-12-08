@@ -40,17 +40,17 @@ type SendOptions struct {
 	Timeout time.Duration
 }
 
-// Send writes one frame to a peer's socket, authenticating first when the
+// Send writes one frame to a peer's endpoint, authenticating first when the
 // peer's key file is in KeyDir.
 func Send(ctx context.Context, socketPath string, f Frame, opt SendOptions) error {
-	if opt.NoFollowSymlink {
-		info, err := os.Lstat(socketPath)
-		if err != nil {
-			return classifySendError(err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: %s is a symbolic link", ErrRefused, socketPath)
-		}
+	if socketPath == "" {
+		// Nothing is named, so there is nothing to dial and nothing that could
+		// be listening: the peer is gone, on every platform. (A record with no
+		// endpoint is how a process that left the rendezvous directory looks.)
+		return fmt.Errorf("%w: no endpoint named", ErrPeerGone)
+	}
+	if opt.NoFollowSymlink && endpointIsSymlink(socketPath) {
+		return fmt.Errorf("%w: %s is a symbolic link", ErrRefused, socketPath)
 	}
 	timeout := opt.Timeout
 	if timeout <= 0 {
@@ -59,25 +59,20 @@ func Send(ctx context.Context, socketPath string, f Frame, opt SendOptions) erro
 	sendCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(sendCtx, "unix", socketPath)
+	conn, err := dialEndpoint(sendCtx, socketPath)
 	if err != nil {
 		return classifySendError(err)
 	}
 	defer conn.Close()
 
 	if opt.ExpectPID > 0 {
-		unixConn, ok := conn.(*net.UnixConn)
-		if !ok {
-			return fmt.Errorf("%w: not a local socket connection", ErrRefused)
-		}
-		pid, uid, ok := peerCreds(unixConn)
+		pid, identity, ok := conn.peerIdentity()
 		if !ok {
 			return fmt.Errorf("%w: cannot read the peer's credentials", ErrRefused)
 		}
-		if uid != selfUID() || pid != opt.ExpectPID {
-			return fmt.Errorf("%w: expected pid %d of this user, found pid %d of uid %d",
-				ErrRefused, opt.ExpectPID, pid, uid)
+		if identity != selfIdentity() || pid != opt.ExpectPID {
+			return fmt.Errorf("%w: expected pid %d of this user, found pid %d of %s",
+				ErrRefused, opt.ExpectPID, pid, identity)
 		}
 	}
 
@@ -100,18 +95,14 @@ func Send(ctx context.Context, socketPath string, f Frame, opt SendOptions) erro
 // awaitPeerClose half-closes our side and waits for the peer to close the
 // connection.
 //
-// The wait is not politeness: the receiver reads our pid off the socket with
-// LOCAL_PEERPID, and macOS answers ENOTCONN once the peer has closed, so a
+// The wait is not politeness: the receiver reads our pid off the connection
+// with LOCAL_PEERPID, and macOS answers ENOTCONN once the peer has closed, so a
 // sender that hung up the instant its bytes were written could never be
-// identified. Half-closing keeps the socket open; the receiver reads the end of
-// its input, closes its side, and both sides finish promptly. The frame is
+// identified. Half-closing keeps the connection open; the receiver reads the end
+// of its input, closes its side, and both sides finish promptly. The frame is
 // written by then, so nothing here can fail the send.
-func awaitPeerClose(conn net.Conn, deadline time.Time) {
-	unixConn, ok := conn.(*net.UnixConn)
-	if !ok {
-		return
-	}
-	if err := unixConn.CloseWrite(); err != nil {
+func awaitPeerClose(conn endpointConn, deadline time.Time) {
+	if err := conn.CloseWrite(); err != nil {
 		return
 	}
 	conn.SetReadDeadline(deadline)
@@ -119,7 +110,7 @@ func awaitPeerClose(conn net.Conn, deadline time.Time) {
 }
 
 // writeFrame writes one frame as one line.
-func writeFrame(conn net.Conn, f Frame) error {
+func writeFrame(conn io.Writer, f Frame) error {
 	line, err := f.Encode()
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrRefused, err)
@@ -136,17 +127,12 @@ func writeFrame(conn net.Conn, f Frame) error {
 // classifySendError puts a transport failure into one of the three classes.
 func classifySendError(err error) error {
 	switch {
-	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOENT), errors.Is(err, syscall.ECONNREFUSED):
+	case endpointGone(err):
 		return fmt.Errorf("%w: %v", ErrPeerGone, err)
-	case isBusy(err), isTransient(err):
+	case endpointBusy(err), isTransient(err):
 		return fmt.Errorf("%w: %v", ErrTransient, err)
 	}
 	return err
-}
-
-// isBusy reports a socket someone holds but cannot serve right now.
-func isBusy(err error) bool {
-	return errors.Is(err, syscall.EBUSY)
 }
 
 // isTransient reports a deadline or a would-block.

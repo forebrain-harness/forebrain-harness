@@ -2,10 +2,10 @@ package peer
 
 import (
 	"context"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -61,10 +61,10 @@ func startServerWith(t *testing.T, server *Server) *Server {
 	return server
 }
 
-// peerSocketPath is a socket path in the isolated directory.
+// peerSocketPath is an endpoint in the isolated namespace.
 func peerSocketPath(t *testing.T, dirs testDirs, name string) string {
 	t.Helper()
-	return filepath.Join(dirs.sockets, name+".sock")
+	return EndpointName(dirs.sockets, name+".sock")
 }
 
 func TestServerReceivesAnUnauthenticatedFrame(t *testing.T) {
@@ -87,8 +87,8 @@ func TestServerReceivesAnUnauthenticatedFrame(t *testing.T) {
 	if in.PeerPID != os.Getpid() {
 		t.Fatalf("peer pid = %d, want %d", in.PeerPID, os.Getpid())
 	}
-	if in.PeerUID != selfUID() {
-		t.Fatalf("peer uid = %d, want %d", in.PeerUID, selfUID())
+	if in.PeerIdentity != selfIdentity() {
+		t.Fatalf("peer identity = %q, want %q", in.PeerIdentity, selfIdentity())
 	}
 	if in.Local != server.Path {
 		t.Fatalf("local socket = %q, want %q", in.Local, server.Path)
@@ -161,7 +161,7 @@ func TestServerFirstLineDeadline(t *testing.T) {
 		FirstLineDeadline: 200 * time.Millisecond,
 	})
 
-	conn, err := net.Dial("unix", server.Path)
+	conn, err := dialEndpoint(context.Background(), server.Path)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestServerDropsAnOverlongLine(t *testing.T) {
 		MaxLine: 128,
 	})
 
-	conn, err := net.Dial("unix", server.Path)
+	conn, err := dialEndpoint(context.Background(), server.Path)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -286,20 +286,22 @@ func TestListenUsesASidecarForALiveSocket(t *testing.T) {
 	if actual == path {
 		t.Fatal("the live socket was taken over")
 	}
-	if filepath.Dir(actual) != filepath.Dir(path) {
-		t.Fatalf("the sidecar %q left the socket directory", actual)
+	base := strings.TrimSuffix(endpointBaseName(path), ".sock")
+	if !strings.HasPrefix(endpointBaseName(actual), base+"-") {
+		t.Fatalf("the sidecar %q is not beside %q", actual, path)
 	}
-	if !sidecarPattern.MatchString(filepath.Base(actual)) {
-		t.Fatalf("sidecar name %q has the wrong shape", filepath.Base(actual))
+	if !sidecarPattern.MatchString(endpointBaseName(actual)) {
+		t.Fatalf("sidecar name %q has the wrong shape", endpointBaseName(actual))
+	}
+	if endpointContainer(actual) != endpointContainer(path) {
+		t.Fatalf("the sidecar %q left the namespace of %q", actual, path)
 	}
 }
 
 func TestListenRebindsADeadSocket(t *testing.T) {
 	dirs := isolate(t)
 	path := peerSocketPath(t, dirs, "dead")
-	if err := os.WriteFile(path, []byte("stale"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	leaveStaleEndpoint(t, path)
 
 	listener, actual, err := Listen(path)
 	if err != nil {
@@ -309,19 +311,11 @@ func TestListenRebindsADeadSocket(t *testing.T) {
 	if actual != path {
 		t.Fatalf("listen landed on %q, want the requested %q", actual, path)
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode()&os.ModeSocket == 0 {
-		t.Fatalf("%s is not a socket after listening", path)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("socket mode = %v, want 0600", info.Mode().Perm())
-	}
+	assertEndpointListens(t, path)
 }
 
 func TestListenRefusesAnOpenSocketDirectory(t *testing.T) {
+	requireEndpointDirectory(t)
 	dirs := isolate(t)
 	openDir := filepath.Join(dirs.sockets, "open")
 	if err := os.Mkdir(openDir, 0o700); err != nil {

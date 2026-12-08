@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -767,7 +766,7 @@ func (in *peerInbox) sendReceipt(ctx context.Context, a peerArrival, status peer
 	if scheme != "uds" || target == "" {
 		return
 	}
-	if !peer.ReplyTargetAllowed(target, a.Local, os.Getuid(), a.PeerFeatures) {
+	if !peer.ReplyTargetAllowed(target, a.Local, peer.SelfIdentity(), a.PeerFeatures) {
 		slog.Debug("peer receipt has nowhere allowed to go", "from", a.Frame.From)
 		return
 	}
@@ -825,7 +824,7 @@ func (in *peerInbox) handleNotifyWhenIdle(ctx context.Context, a peerArrival) {
 	if scheme != "uds" || replyTo == "" {
 		return
 	}
-	if !peer.ReplyTargetAllowed(replyTo, a.Local, os.Getuid(), a.PeerFeatures) {
+	if !peer.ReplyTargetAllowed(replyTo, a.Local, peer.SelfIdentity(), a.PeerFeatures) {
 		slog.Debug("peer idle subscription has nowhere allowed to answer", "from", a.Frame.From)
 		return
 	}

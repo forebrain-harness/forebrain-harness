@@ -7,13 +7,9 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -42,9 +38,11 @@ const (
 // Inbound is one frame that arrived on a Server, with everything the receiving
 // side needs to decide about it.
 type Inbound struct {
-	Frame         Frame
-	PeerPID       int
-	PeerUID       int
+	Frame   Frame
+	PeerPID int
+	// PeerIdentity is the user the kernel named for the sender: the decimal
+	// uid on darwin and linux, the user SID on Windows.
+	PeerIdentity  string
 	Authenticated bool
 	// Local is the socket this frame arrived on. It is not always
 	// Server.Path: after a registration-mode switch the old socket is closed,
@@ -75,8 +73,8 @@ type Server struct {
 	Handler           Handler
 
 	mu       sync.Mutex
-	listener net.Listener
-	conns    map[*net.UnixConn]struct{}
+	listener endpointListener
+	conns    map[endpointConn]struct{}
 	queue    chan Inbound
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
@@ -92,7 +90,7 @@ func (s *Server) Start(ctx context.Context) error {
 	serverCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
 	s.listener = listener
-	s.conns = map[*net.UnixConn]struct{}{}
+	s.conns = map[endpointConn]struct{}{}
 	s.queue = make(chan Inbound, queueDepth)
 	s.cancel = cancel
 	s.mu.Unlock()
@@ -115,7 +113,7 @@ func (s *Server) Close() error {
 	s.mu.Lock()
 	cancel := s.cancel
 	listener := s.listener
-	conns := make([]*net.UnixConn, 0, len(s.conns))
+	conns := make([]endpointConn, 0, len(s.conns))
 	for conn := range s.conns {
 		conns = append(conns, conn)
 	}
@@ -137,30 +135,25 @@ func (s *Server) Close() error {
 
 // acceptLoop takes connections until the listener closes. The listener is a
 // parameter, not s.listener: Close nils that field to release the socket.
-func (s *Server) acceptLoop(ctx context.Context, listener net.Listener) {
+func (s *Server) acceptLoop(ctx context.Context, listener endpointListener) {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			return
 		}
-		unixConn, ok := conn.(*net.UnixConn)
-		if !ok {
+		if !s.track(conn) {
 			conn.Close()
-			continue
-		}
-		if !s.track(unixConn) {
-			unixConn.Close()
 			return
 		}
 		go func() {
-			defer s.untrack(unixConn)
-			s.serveConn(ctx, unixConn)
+			defer s.untrack(conn)
+			s.serveConn(ctx, conn)
 		}()
 	}
 }
 
 // track registers a connection so Close can tear it down.
-func (s *Server) track(conn *net.UnixConn) bool {
+func (s *Server) track(conn endpointConn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.conns == nil {
@@ -171,7 +164,7 @@ func (s *Server) track(conn *net.UnixConn) bool {
 }
 
 // untrack forgets a closed connection.
-func (s *Server) untrack(conn *net.UnixConn) {
+func (s *Server) untrack(conn endpointConn) {
 	s.mu.Lock()
 	if s.conns != nil {
 		delete(s.conns, conn)
@@ -181,9 +174,9 @@ func (s *Server) untrack(conn *net.UnixConn) {
 }
 
 // serveConn reads one peer's frames.
-func (s *Server) serveConn(ctx context.Context, conn *net.UnixConn) {
-	pid, uid, ok := peerCreds(conn)
-	if !ok || uid != selfUID() {
+func (s *Server) serveConn(ctx context.Context, conn endpointConn) {
+	pid, identity, ok := conn.peerIdentity()
+	if !ok || identity != selfIdentity() {
 		// Another user's process, or no credentials at all: nothing on this
 		// connection can be served.
 		return
@@ -220,7 +213,7 @@ func (s *Server) serveConn(ctx context.Context, conn *net.UnixConn) {
 		in := Inbound{
 			Frame:         frame,
 			PeerPID:       pid,
-			PeerUID:       uid,
+			PeerIdentity:  identity,
 			Authenticated: authenticated,
 			Local:         s.Path,
 		}
@@ -300,96 +293,51 @@ func readLine(reader *bufio.Reader, max int) ([]byte, error) {
 	return bytes.TrimSuffix(line, []byte("\r")), nil
 }
 
-// Listen creates the listening socket at path, or at a sidecar name when a live
-// process already holds path. The socket directory must pass vetSocketDir: a
-// directory another user could write to is not a place to listen.
-func Listen(path string) (net.Listener, string, error) {
-	dir := filepath.Dir(path)
-	if err := vetSocketDir(dir); err != nil {
-		return nil, "", err
+// Listen creates the listening endpoint at path, or at a sidecar name when a
+// live process already holds path. Where endpoints are files, the directory
+// must pass vetSocketDir: a directory another user could write to is not a
+// place to listen.
+func Listen(path string) (endpointListener, string, error) {
+	if endpointHasDirectory() {
+		if err := vetSocketDir(filepath.Dir(path)); err != nil {
+			return nil, "", err
+		}
 	}
-	cleanDeadSidecars(path)
+	for _, dead := range deadSidecars(path) {
+		removeEndpoint(dead)
+	}
 
-	listener, err := listenUnix(path)
+	listener, err := listenEndpoint(path)
 	if err == nil {
 		return listener, path, nil
 	}
-	if !errors.Is(err, syscall.EADDRINUSE) {
+	if !endpointInUse(err) {
 		return nil, "", err
 	}
-	if !socketAlive(path) {
-		// The socket file is a leftover from a process that is gone; only the
-		// file, never a live listener, is removed and replaced.
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if !endpointAlive(path) {
+		// The endpoint is a leftover from a process that is gone; only that,
+		// never a live listener, is removed and replaced.
+		if err := removeEndpoint(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, "", err
 		}
-		listener, err := listenUnix(path)
+		listener, err := listenEndpoint(path)
 		if err != nil {
 			return nil, "", err
 		}
 		return listener, path, nil
 	}
 	for attempt := 0; attempt < maxSidecarAttempts; attempt++ {
-		sidecar, ok := sidecarPath(path)
+		sidecar, ok := sidecarEndpoint(path)
 		if !ok {
 			break
 		}
-		listener, err := listenUnix(sidecar)
+		listener, err := listenEndpoint(sidecar)
 		if err == nil {
 			return listener, sidecar, nil
 		}
-		if !errors.Is(err, syscall.EADDRINUSE) {
+		if !endpointInUse(err) {
 			return nil, "", err
 		}
 	}
 	return nil, "", fmt.Errorf("peer: %s is held by a live peer and no alternate name was free", path)
-}
-
-// listenUnix listens and restricts the socket to this user.
-func listenUnix(path string) (net.Listener, error) {
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(path, socketFileMode); err != nil {
-		listener.Close()
-		return nil, err
-	}
-	return listener, nil
-}
-
-// sidecarPattern is the shape of a sidecar name for the socket path in
-// question: <name>-<8 hex digits>.sock.
-var sidecarPattern = regexp.MustCompile(`^(.+)-[0-9a-f]{8}\.sock$`)
-
-// sidecarPath is an unused-looking alternate name beside path.
-func sidecarPath(path string) (string, bool) {
-	base := strings.TrimSuffix(filepath.Base(path), ".sock")
-	suffix, err := randomHex(4)
-	if err != nil {
-		return "", false
-	}
-	return filepath.Join(filepath.Dir(path), base+"-"+suffix+".sock"), true
-}
-
-// cleanDeadSidecars removes sidecar sockets beside path whose process is gone,
-// so a long-lived directory does not fill with dead names.
-func cleanDeadSidecars(path string) {
-	dir := filepath.Dir(path)
-	base := strings.TrimSuffix(filepath.Base(path), ".sock")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		match := sidecarPattern.FindStringSubmatch(entry.Name())
-		if match == nil || match[1] != base {
-			continue
-		}
-		candidate := filepath.Join(dir, entry.Name())
-		if socketAlive(candidate) {
-			continue
-		}
-		os.Remove(candidate)
-	}
 }
