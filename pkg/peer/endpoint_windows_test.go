@@ -149,13 +149,17 @@ func primitiveFinishAccept(t *testing.T, pipe, event windows.Handle, overlapped 
 	}
 }
 
-// primitiveDial opens the client end, asking for the server's identity and
-// nothing of its authority.
-func primitiveDial(t *testing.T, name string) (windows.Handle, windows.Handle) {
+// primitiveDial opens the client end. withSQOS asks for the server's identity
+// and nothing of its authority, which is what the protocol's client does.
+func primitiveDial(t *testing.T, name string, withSQOS bool) (windows.Handle, windows.Handle) {
 	t.Helper()
 	namePtr, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		t.Fatalf("UTF16PtrFromString: %v", err)
+	}
+	attributes := uint32(windows.FILE_FLAG_OVERLAPPED)
+	if withSQOS {
+		attributes |= windows.SECURITY_SQOS_PRESENT | windows.SECURITY_IDENTIFICATION
 	}
 	for attempt := 0; attempt < 50; attempt++ {
 		pipe, err := windows.CreateFile(
@@ -164,7 +168,7 @@ func primitiveDial(t *testing.T, name string) (windows.Handle, windows.Handle) {
 			0,
 			nil,
 			windows.OPEN_EXISTING,
-			windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION,
+			attributes,
 			0,
 		)
 		if err == nil {
@@ -194,6 +198,9 @@ func primitiveDial(t *testing.T, name string) (windows.Handle, windows.Handle) {
 // and a write of no bytes is a zero-length message.
 func primitiveWrite(t *testing.T, pipe, event windows.Handle, data []byte) {
 	t.Helper()
+	if err := windows.ResetEvent(event); err != nil {
+		t.Fatalf("ResetEvent: %v", err)
+	}
 	overlapped := &windows.Overlapped{HEvent: event}
 	var written uint32
 	err := windows.WriteFile(pipe, data, &written, overlapped)
@@ -221,6 +228,9 @@ func primitiveWrite(t *testing.T, pipe, event windows.Handle, data []byte) {
 // cancellation already landed.
 func primitiveRead(t *testing.T, pipe, event windows.Handle, buf []byte, deadline time.Time) (int, error) {
 	t.Helper()
+	if err := windows.ResetEvent(event); err != nil {
+		t.Fatalf("ResetEvent: %v", err)
+	}
 	overlapped := &windows.Overlapped{HEvent: event}
 	var read uint32
 	err := windows.ReadFile(pipe, buf, &read, overlapped)
@@ -278,50 +288,63 @@ func primitiveRead(t *testing.T, pipe, event windows.Handle, buf []byte, deadlin
 	return int(transferred), nil
 }
 
-// primitivePeerSID is the SID of whoever is on the other end of pipe, read by
-// impersonating them. Impersonation is per OS thread, so the two calls that
+// primitiveTryPeerSID is the SID of whoever is on the other end of pipe, read
+// by impersonating them. Impersonation is per OS thread, so the calls that
 // make it and undo it must not be split across threads.
-func primitivePeerSID(t *testing.T, pipe windows.Handle) *windows.SID {
-	t.Helper()
+func primitiveTryPeerSID(pipe windows.Handle) (*windows.SID, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
 	r1, _, e1 := procPrimitiveImpersonateNamedPipeClient.Call(uintptr(pipe))
 	if r1 == 0 {
-		t.Fatalf("ImpersonateNamedPipeClient: %v", e1)
+		return nil, e1
 	}
 	defer windows.RevertToSelf()
 
 	thread, err := windows.GetCurrentThread()
 	if err != nil {
-		t.Fatalf("GetCurrentThread: %v", err)
+		return nil, err
 	}
 	var token windows.Token
 	if err := windows.OpenThreadToken(thread, windows.TOKEN_QUERY, true, &token); err != nil {
-		t.Fatalf("OpenThreadToken: %v", err)
+		return nil, err
 	}
 	defer token.Close()
 	user, err := token.GetTokenUser()
 	if err != nil {
-		t.Fatalf("GetTokenUser: %v", err)
+		return nil, err
 	}
-	return user.User.Sid
+	return user.User.Sid, nil
+}
+
+// probeIdentity records what one end of a pipe can say about the other.
+func probeIdentity(t *testing.T, what string, pipe windows.Handle, self *windows.SID) {
+	t.Helper()
+	sid, err := primitiveTryPeerSID(pipe)
+	if err != nil {
+		t.Errorf("%s: %v", what, err)
+		return
+	}
+	if !windows.EqualSid(sid, self) {
+		t.Errorf("%s: peer SID %s, want %s", what, sid.String(), self.String())
+	}
 }
 
 // primitiveConnectedPipe is a pipe with a client on it, the starting point of
 // every primitive below.
-func primitiveConnectedPipe(t *testing.T) (server, serverEvent, client, clientEvent windows.Handle) {
+func primitiveConnectedPipe(t *testing.T, withSQOS bool) (server, serverEvent, client, clientEvent windows.Handle) {
 	t.Helper()
 	name := primitivePipeName(t)
 	server, serverEvent = primitiveCreatePipe(t, name, primitiveOwnerOnlySA(t))
 	accept := primitiveBeginAccept(t, server, serverEvent)
-	client, clientEvent = primitiveDial(t, name)
+	client, clientEvent = primitiveDial(t, name, withSQOS)
 	primitiveFinishAccept(t, server, serverEvent, accept)
 	return server, serverEvent, client, clientEvent
 }
 
 func TestWindowsPipeProvesThePeerPIDAndUser(t *testing.T) {
-	server, _, client, _ := primitiveConnectedPipe(t)
+	self := primitiveSelfSID(t)
+	server, serverEvent, client, clientEvent := primitiveConnectedPipe(t, true)
 
 	var clientPID uint32
 	if err := windows.GetNamedPipeClientProcessId(server, &clientPID); err != nil {
@@ -338,20 +361,45 @@ func TestWindowsPipeProvesThePeerPIDAndUser(t *testing.T) {
 		t.Fatalf("the client sees server pid %d, want %d", serverPID, os.Getpid())
 	}
 
-	// No message has been read yet: the identity has to be there the moment the
-	// connection exists, because the server refuses a foreign peer before it
-	// reads anything.
+	// Nothing has been read yet: a server that refuses a foreign peer before it
+	// serves anything needs the identity here.
+	probeIdentity(t, "server, before any read", server, self)
+	probeIdentity(t, "client, before any read", client, self)
+
+	buf := make([]byte, 4096)
+	primitiveWrite(t, client, clientEvent, []byte("from the client\n"))
+	if n, err := primitiveRead(t, server, serverEvent, buf, time.Now().Add(5*time.Second)); err != nil ||
+		string(buf[:n]) != "from the client\n" {
+		t.Fatalf("the server did not read the client's message: %d bytes, %v", n, err)
+	}
+	probeIdentity(t, "server, after a read", server, self)
+
+	primitiveWrite(t, server, serverEvent, []byte("from the server\n"))
+	if n, err := primitiveRead(t, client, clientEvent, buf, time.Now().Add(5*time.Second)); err != nil ||
+		string(buf[:n]) != "from the server\n" {
+		t.Fatalf("the client did not read the server's message: %d bytes, %v", n, err)
+	}
+	probeIdentity(t, "client, after a read", client, self)
+}
+
+// TestWindowsPipeIdentityWithoutSQOS answers the same question for a client
+// that asks for no security quality of service, so the shape the protocol uses
+// can be told apart from the shape Windows prefers.
+func TestWindowsPipeIdentityWithoutSQOS(t *testing.T) {
 	self := primitiveSelfSID(t)
-	if seen := primitivePeerSID(t, server); !windows.EqualSid(seen, self) {
-		t.Fatalf("the server sees peer SID %s, want %s", seen.String(), self.String())
+	server, serverEvent, client, clientEvent := primitiveConnectedPipe(t, false)
+
+	probeIdentity(t, "server, before any read, plain client", server, self)
+	buf := make([]byte, 4096)
+	primitiveWrite(t, client, clientEvent, []byte("from the client\n"))
+	if _, err := primitiveRead(t, server, serverEvent, buf, time.Now().Add(5*time.Second)); err != nil {
+		t.Fatalf("the server did not read the client's message: %v", err)
 	}
-	if seen := primitivePeerSID(t, client); !windows.EqualSid(seen, self) {
-		t.Fatalf("the client sees server SID %s, want %s", seen.String(), self.String())
-	}
+	probeIdentity(t, "server, after a read, plain client", server, self)
 }
 
 func TestWindowsPipeZeroLengthMessageIsEOF(t *testing.T) {
-	server, serverEvent, client, clientEvent := primitiveConnectedPipe(t)
+	server, serverEvent, client, clientEvent := primitiveConnectedPipe(t, true)
 
 	message := []byte("{\"type\":\"user\"}\n")
 	primitiveWrite(t, client, clientEvent, message)
@@ -377,7 +425,7 @@ func TestWindowsPipeZeroLengthMessageIsEOF(t *testing.T) {
 }
 
 func TestWindowsPipeDeadline(t *testing.T) {
-	_, _, client, clientEvent := primitiveConnectedPipe(t)
+	server, serverEvent, client, clientEvent := primitiveConnectedPipe(t, true)
 
 	buf := make([]byte, 4096)
 	start := time.Now()
@@ -388,8 +436,9 @@ func TestWindowsPipeDeadline(t *testing.T) {
 		t.Fatalf("the deadline took %v to land", elapsed)
 	}
 
-	// The cancellation landed: the same handle reads again.
-	primitiveWrite(t, client, clientEvent, []byte("still here\n"))
+	// The cancellation landed: the same handle still reads what the server
+	// sends it.
+	primitiveWrite(t, server, serverEvent, []byte("still here\n"))
 	if n, err := primitiveRead(t, client, clientEvent, buf, time.Now().Add(5*time.Second)); err != nil ||
 		string(buf[:n]) != "still here\n" {
 		t.Fatalf("the handle did not survive the deadline: %d bytes, %v", n, err)
