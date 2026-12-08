@@ -111,6 +111,7 @@
                 :disabled="composerLocked || !sessionModelData"
                 @select="(next: string) => emit('select-effort', next)"
               />
+              <PeerTreeChip />
               <PromptInputSubmit
                 :status="submitStatus"
                 :disabled="composerLocked"
@@ -155,6 +156,7 @@ import ApprovalPresetPicker from '@/components/chat/ApprovalPresetPicker.vue'
 import AutoContinueBanner from '@/components/chat/AutoContinueBanner.vue'
 import ComposerPlusMenu from '@/components/chat/ComposerPlusMenu.vue'
 import PeerHeldBanner from '@/components/chat/PeerHeldBanner.vue'
+import PeerTreeChip from '@/components/chat/PeerTreeChip.vue'
 import type { PeerHeldRow } from '@/lib/api'
 import type { AutoContinueState } from '@/lib/autoContinue'
 import ContextRing from '@/components/chat/ContextRing.vue'
