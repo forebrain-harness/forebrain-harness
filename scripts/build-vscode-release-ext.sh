@@ -35,7 +35,7 @@ dist="$(cd "$dist" && pwd)"
 # on a red baseline.
 bash "$root/scripts/verify-vscode-ext.sh"
 
-version="$(node -p "require('$pkg/package.json').version")"
+version="$(node -p "require('$(cygpath -m "$pkg/package.json" 2>/dev/null || printf %s "$pkg/package.json")').version")"
 mkdir -p "$pkg/out"
 tmp="$(mktemp -d)"
 # The staged vendor directory is a build input, never a committed one: it is

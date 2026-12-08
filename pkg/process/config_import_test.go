@@ -12,6 +12,7 @@ import (
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	homepkg "github.com/forebrain-harness/forebrain-harness/pkg/home"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm/minimax"
 	openaiauth "github.com/forebrain-harness/forebrain-harness/pkg/llm/openai"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/opencode"
 	"github.com/forebrain-harness/forebrain-harness/pkg/mcp"
@@ -60,15 +61,17 @@ func importedModelsForTest(t *testing.T, env *Environment) []state.LLMModel {
 }
 
 // resetProcessWideInstalls clears the process-wide installs Open makes — the
-// section validator and the database-backed credential stores — so a later
-// test in this binary works against its own home rather than the one this
-// test opened (whose temp dir is gone by then).
+// section validator and the database-backed credential stores (ChatGPT,
+// OpenCode and MiniMax) — so a later test in this binary works against its
+// own home rather than the one this test opened (whose temp dir is gone by
+// then).
 func resetProcessWideInstalls(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
 		state.SetSectionValidator(nil)
 		openaiauth.SetCredentialsStore(nil)
 		opencode.SetCredentialsStore(nil)
+		minimax.SetCredentialsStore(nil)
 		mcp.SetOAuthOverlayStore(nil)
 	})
 }
@@ -890,5 +893,86 @@ func TestProcessReadsOnEveryDialect(t *testing.T) {
 	}
 	if string(raw) != `{"access_token":"row"}` {
 		t.Fatalf("a newer row must keep its value, got %q", raw)
+	}
+}
+
+// The MiniMax M plan login is written to a file and read from a row, and the
+// two meet only in the credential sync.
+//
+// The onboarding wizard runs before the environment opens, so the
+// database-backed credential store is not installed yet and the sign-in writes
+// <home>/minimax-<provider>.json. The environment opens with the store
+// installed — the runtime reads the row — so the sync is what carries that
+// login into the row the runtime reads. MiniMax's four sign-ins were missing
+// from that bridge: a login that had just succeeded was a login the runtime
+// could not find, the agent's runtime refused to build ("MiniMax M plan login
+// required for provider minimax-mcode-cn; run /connect"), and the terminal
+// died right after onboarding.
+func TestMiniMaxLoginFileBecomesItsCredentialRow(t *testing.T) {
+	ctx := context.Background()
+	home := importHomeForTest(t)
+	provider := "minimax-mcode-cn"
+	login := `{"access_token":"at","refresh_token":"rt","expires_at":"2026-12-08T00:00:00Z","identity":"mcode","region":"cn"}`
+	if err := os.WriteFile(minimax.DefaultPath(home, provider), []byte(login), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.Open(ctx, filepath.Join(home, "state", "forebrain.state.sqlite"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := &state.ConfigStore{DB: db}
+	if err := syncLegacyCredentialFilesIfNeeded(ctx, db, home); err != nil {
+		t.Fatalf("syncLegacyCredentialFilesIfNeeded: %v", err)
+	}
+	raw, err := store.LoadCredential(ctx, minimaxCredentialSection(provider))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != login {
+		t.Fatalf("auth.%s row = %q, want the login file's bytes", provider, raw)
+	}
+	// The sign-ins that never logged in own no row.
+	for _, other := range minimax.ProviderIDs() {
+		if other == provider {
+			continue
+		}
+		raw, err := store.LoadCredential(ctx, minimaxCredentialSection(other))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw != nil {
+			t.Fatalf("auth.%s row = %q, want no row for a sign-in that never logged in", other, raw)
+		}
+	}
+}
+
+// The same login the way the runtime reads it: the environment opens, which
+// installs the credential store, and the client finds the login the wizard
+// wrote. This is the path the terminal walks right after onboarding, and the
+// one that ended in "process agent load: runner runtime is uncertain".
+func TestOpenFindsTheMiniMaxLoginTheWizardWrote(t *testing.T) {
+	ctx := context.Background()
+	home := importHomeForTest(t)
+	provider := "minimax-mcode-cn"
+	login := `{"access_token":"at","refresh_token":"rt","expires_at":"2026-12-08T00:00:00Z","identity":"mcode","region":"cn"}`
+	if err := os.WriteFile(minimax.DefaultPath(home, provider), []byte(login), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := importOpenForTest(t, home)
+	defer env.Close()
+	client, err := minimax.NewClient(provider, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, err := client.Load(ctx)
+	if err != nil {
+		t.Fatalf("load the MiniMax login the wizard wrote: %v", err)
+	}
+	if creds.AccessToken != "at" || creds.RefreshToken != "rt" {
+		t.Fatalf("credentials = %+v, want the login the wizard wrote", creds)
+	}
+	if _, ok := configRowsForTest(t, env.SQL)[minimaxCredentialSection(provider)]; !ok {
+		t.Fatalf("fb_config holds no %s row", minimaxCredentialSection(provider))
 	}
 }

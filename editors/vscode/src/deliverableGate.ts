@@ -6,13 +6,30 @@
 import path from 'node:path';
 import type { DeliveredFile } from './sessionState';
 
+/**
+ * How a path is compared: by the rules of its own spelling. A Windows path
+ * (drive letter or UNC share) and a POSIX path are both handled — a workspace
+ * folder is whatever the host reports, and the panel hands the host paths it
+ * expects to see — so neither the decision nor the tests depend on which
+ * operating system is running them.
+ */
+function pathRulesOf(p: string): path.PlatformPath {
+  return /^(?:[A-Za-z]:[\\/]|\\\\)/.test(p) ? path.win32 : path.posix;
+}
+
+function isInside(resolved: string, root: string): boolean {
+  if (resolved === root) return true;
+  return resolved.startsWith(root + pathRulesOf(root).sep);
+}
+
 /** Paths a command may open in the editor: absolute, and inside one of the given workspace roots. */
 export function openableDeliverables(files: readonly DeliveredFile[], workspaceRoots: readonly string[]): DeliveredFile[] {
-  const roots = workspaceRoots.map((root) => path.resolve(root));
+  const roots = workspaceRoots.map((root) => pathRulesOf(root).resolve(root));
   return files.filter((file) => {
-    if (!path.isAbsolute(file.path)) return false;
-    const resolved = path.resolve(file.path);
-    return roots.some((root) => resolved === root || resolved.startsWith(root + path.sep));
+    const rules = pathRulesOf(file.path);
+    if (!rules.isAbsolute(file.path)) return false;
+    const resolved = rules.resolve(file.path);
+    return roots.some((root) => isInside(resolved, root));
   });
 }
 
@@ -76,11 +93,11 @@ export function resolveWorkspaceFile(
   exists: (candidate: string) => boolean,
 ): string | null {
   if (!requestPath || requestPath.includes('\0')) return null;
-  const roots = workspaceRoots.map((root) => path.resolve(root));
+  const roots = workspaceRoots.map((root) => pathRulesOf(root).resolve(root));
   for (const root of roots) {
-    const candidate = path.resolve(root, requestPath);
-    const inside = roots.some((r) => candidate === r || candidate.startsWith(r + path.sep));
-    if (inside && exists(candidate)) return candidate;
+    const rootRules = pathRulesOf(root);
+    const candidate = rootRules.resolve(root, requestPath);
+    if (isInside(candidate, root) && exists(candidate)) return candidate;
   }
   return null;
 }
