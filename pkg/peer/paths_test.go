@@ -91,13 +91,26 @@ func TestLayoutUsesTheOverriddenDirectories(t *testing.T) {
 	if layout.SocketDir != dirs.sockets {
 		t.Fatalf("socket dir = %q, want %q", layout.SocketDir, dirs.sockets)
 	}
-	if path := layout.SocketPath(4242); path != filepath.Join(dirs.sockets, "4242.sock") {
-		t.Fatalf("socket path = %q", path)
+	if path, want := layout.SocketPath(4242), EndpointName(dirs.sockets, "4242.sock"); path != want {
+		t.Fatalf("socket path = %q, want %q", path, want)
 	}
 }
 
 func TestClaudeCodeDetected(t *testing.T) {
 	dirs := isolate(t)
+	if !claudeCodeSupported() {
+		// Owner ruling 2026-12-08: interop is off on this platform until a
+		// spike says what transport Claude Code speaks there, so detection
+		// answers false even for a directory that exists.
+		if err := os.MkdirAll(dirs.ccDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(ccRegistryDirEnv, dirs.ccDir)
+		if ClaudeCodeDetected() {
+			t.Fatal("ClaudeCodeDetected is true where interop is unavailable")
+		}
+		return
+	}
 
 	if ClaudeCodeDetected() {
 		t.Fatal("ClaudeCodeDetected is true with no CC directory override")
@@ -146,6 +159,15 @@ func TestNewLayoutNeedsBothCCOverridesForCCMode(t *testing.T) {
 
 	t.Setenv(ccSocketDirEnv, dirs.ccSocket)
 	layout = NewLayout(true)
+	if !claudeCodeSupported() {
+		if layout.ClaudeCode {
+			t.Fatal("NewLayout(true) chose CC mode where interop is unavailable")
+		}
+		if layout.Dir != dirs.registry || layout.SocketDir != dirs.sockets {
+			t.Fatalf("layout fell back to %q / %q", layout.Dir, layout.SocketDir)
+		}
+		return
+	}
 	if !layout.ClaudeCode {
 		t.Fatal("NewLayout(true) did not choose CC mode with both overrides set")
 	}
@@ -258,6 +280,21 @@ func TestPrepareNeverCreatesTheClaudeCodeDirectory(t *testing.T) {
 	t.Setenv(ccSocketDirEnv, dirs.ccSocket)
 	if err := os.RemoveAll(dirs.ccSocket); err != nil {
 		t.Fatal(err)
+	}
+	if !claudeCodeSupported() {
+		// CC mode cannot be chosen here, so there is no CC directory for
+		// Prepare to create or leave alone.
+		cc := NewLayout(true)
+		if cc.ClaudeCode {
+			t.Fatal("NewLayout(true) chose CC mode where interop is unavailable")
+		}
+		if err := cc.Prepare(); err != nil {
+			t.Fatalf("FB Prepare on this platform: %v", err)
+		}
+		if _, err := os.Stat(dirs.ccDir); !os.IsNotExist(err) {
+			t.Fatalf("Prepare created Claude Code's rendezvous directory %s", dirs.ccDir)
+		}
+		return
 	}
 	cc := NewLayout(true)
 	if !cc.ClaudeCode {
