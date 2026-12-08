@@ -2716,7 +2716,13 @@ func (s *streamState) handleMouse(renderer *Renderer, ev inputEvent) {
 		return
 	}
 	before := renderer.ActiveView()
-	renderer.HandleMouse(ev)
+	click := renderer.HandleMouse(ev)
+	if s != nil && click.peerCount {
+		// The footer's ⇄ N is this loop's control, not the renderer's: the
+		// renderer only reports the click, and the panel it opens is state.
+		openPeerTreePanel(renderer, s)
+		return
+	}
 	if s != nil && renderer.ActiveView() != before {
 		renderComposerWithState(renderer, s)
 	}
@@ -6419,8 +6425,12 @@ const uiPanelPageRows = 10
 // notifications keep flowing (so the transcript above keeps streaming), and
 // the panel yields the moment an approval or question needs the composer area.
 type uiPanel struct {
-	kind string // "status" | "mcp" | "lsp"
+	kind string // "status" | "mcp" | "lsp" | "peers"
 	tab  int    // status: 0 = Status, 1 = Usage
+	// peers are the "peers" panel's rows: the roster the last change delivered,
+	// updated in place when another one arrives, so the panel and the footer's
+	// count cannot disagree.
+	peers []tool.WorkTreePeer
 	// mcp navigation: page is "list", "detail", "tools", "tool" or
 	// "resources"; lsp: "list" or "detail"; cursor indexes the page's
 	// selectable rows. server is the open server's id on both panels.
@@ -6566,6 +6576,24 @@ func closeUIPanel(renderer *Renderer, state *streamState) {
 	if renderer != nil {
 		renderer.EndOverlay()
 	}
+}
+
+// openPeerTreePanel opens the panel the footer's ⇄ N names: the other agents
+// working in this conversation's directory tree, one row each. It is composer
+// state like the slash panels — the transcript keeps streaming above it — and
+// reads nothing here: the rows are the ones the last change delivered, so the
+// panel and the count cannot disagree.
+func openPeerTreePanel(renderer *Renderer, state *streamState) {
+	if state == nil || state.panel != nil || interactiveInputPauseDepth.Load() > 0 || len(state.peerTree) == 0 {
+		// A command panel (or a modal) is open: the footer is not on screen,
+		// and a click that was read before the panel opened must not open
+		// this one either. The guard never replaces or closes the open panel
+		// (owner 2026-12-08).
+		return
+	}
+	setUIPanelActive(true)
+	state.panel = &uiPanel{kind: "peers", peers: state.peerTree, top: true}
+	drawUIPanel(renderer, state)
 }
 
 // refreshInventory rebuilds the mcp panel's data from the session. Building it
