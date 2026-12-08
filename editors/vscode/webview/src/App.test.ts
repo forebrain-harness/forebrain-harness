@@ -76,6 +76,21 @@ function lastFrame<T extends AnyFrame>(predicate: (frame: AnyFrame) => boolean):
   return fakeHost.posted.filter(predicate).at(-1) as T | undefined
 }
 
+/** What GET /api/peers answers with: the responder's own snake_case, which the
+ *  api layer camel-cases on the way in. This page draws the same-tree rows. */
+const peersPayload = () => ({
+  files: [],
+  same_tree: [{ name: 'forebrain-harness-tui', kind: 'terminal', status: 'busy', task: '修 4 个红', mark: 't1', tone: 1, self: false }],
+  other: [],
+  other_total: 0,
+})
+
+/** The roster reads this page made — the count that proves a bind or a
+ *  peer_tree_event reached the stream (plan 465 Step 1). */
+const rosterReads = () => fakeHost.posted.filter(
+  (frame) => frame.method === 'http' && String(frame.params?.path ?? '').startsWith('/api/peers'),
+)
+
 beforeEach(() => {
   routes.length = 0
   socketSeq = 0
@@ -292,6 +307,57 @@ describe('the webview chat workbench', () => {
     await wrapper.findComponent({ name: 'TodoPanel' }).vm.$emit('read-all')
     await settle()
     expect(wrapper.findComponent({ name: 'TodoPanel' }).props('unread')).toEqual([])
+  })
+
+  it('reads the same-tree roster on the bind and again when the server says it changed', async () => {
+    routes.push({ prefix: '/api/peers', body: peersPayload() })
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+    // The bind answers the observer's bind_session: the one moment the page
+    // knows it has missed nothing, and so the only read that starts the count.
+    transport.onHostMessage({
+      type: 'wsFrame',
+      socket: 1,
+      frames: [JSON.stringify({ op: 'session_bound', session_id: 's-9', request_id: 'observe-1', data: {} })],
+    })
+    await settle()
+
+    expect(rosterReads()).toHaveLength(1)
+    expect(wrapper.get('[data-testid="peer-tree-chip"]').text()).toBe('⇄ 1')
+
+    // A directory change carries no rows: it asks for the read that has them.
+    transport.onHostMessage({
+      type: 'wsFrame',
+      socket: 1,
+      frames: [JSON.stringify({ op: 'peer_tree_event', session_id: 's-9' })],
+    })
+    await settle()
+    expect(rosterReads(), 'a change to this conversation reads the roster again').toHaveLength(2)
+  })
+
+  it('leaves another conversation\'s peer_tree_event unread', async () => {
+    routes.push({ prefix: '/api/peers', body: peersPayload() })
+    mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+    transport.onHostMessage({
+      type: 'wsFrame',
+      socket: 1,
+      frames: [JSON.stringify({ op: 'session_bound', session_id: 's-9', request_id: 'observe-1', data: {} })],
+    })
+    await settle()
+    expect(rosterReads()).toHaveLength(1)
+
+    transport.onHostMessage({
+      type: 'wsFrame',
+      socket: 1,
+      frames: [JSON.stringify({ op: 'peer_tree_event', session_id: 's-10' })],
+    })
+    await settle()
+    expect(rosterReads(), 'the count is this conversation\'s own').toHaveLength(1)
   })
 })
 

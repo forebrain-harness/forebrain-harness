@@ -422,6 +422,11 @@ const {
   sessionArtifacts,
 } = stream
 
+// This panel draws the footer's ⇄ count, so its same-tree roster is read live
+// — once per bind and again on the server's change event (plan 466). The web
+// leaves the switch off: its conversations draw no count.
+stream.setPeerTreeLive(true)
+
 // The cards' "open the page that owns this" has no router here: another
 // conversation is this panel's own switch, and the one settings page this
 // surface owns is the model drawer — everything else has no entry at all,
