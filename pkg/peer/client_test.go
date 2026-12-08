@@ -111,9 +111,10 @@ func TestSendRefusesAPeerOfAnotherIdentity(t *testing.T) {
 	collector := newCollector()
 	server := startServer(t, peerSocketPath(t, dirs, "foreign"), "", collector)
 
-	previous := peerIdentityOf
-	peerIdentityOf = func(endpointConn) (int, string, bool) { return os.Getpid(), "someone-else", true }
-	t.Cleanup(func() { peerIdentityOf = previous })
+	restore := setPeerIdentity(func(endpointConn) (int, string, bool) {
+		return os.Getpid(), "someone-else", true
+	})
+	t.Cleanup(restore)
 
 	frame := NewUserFrame(UserFrameOptions{From: EncodeUDS(server.Path), Content: "from another user"})
 	if err := Send(context.Background(), server.Path, frame, SendOptions{}); !errors.Is(err, ErrRefused) {

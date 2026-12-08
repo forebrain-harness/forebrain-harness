@@ -34,7 +34,7 @@ var (
 
 	modKernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
-	procWaitNamedPipe = modKernel32.NewProc("WaitNamedPipe")
+	procWaitNamedPipe = modKernel32.NewProc("WaitNamedPipeW")
 )
 
 const (
@@ -637,12 +637,24 @@ func dialEndpoint(ctx context.Context, name string) (endpointConn, error) {
 		if remaining < wait {
 			wait = remaining
 		}
-		namePtr, nameErr := windows.UTF16PtrFromString(name)
-		if nameErr != nil {
-			return nil, nameErr
-		}
-		procWaitNamedPipe.Call(uintptr(unsafe.Pointer(namePtr)), uintptr(wait.Milliseconds()))
+		waitForPipe(name, wait)
 	}
+}
+
+// waitForPipe asks the kernel to wait until an instance of the pipe is free, for
+// at most d. Where the call is not available the wait becomes a sleep, and the
+// dial loop retries until its own deadline either way.
+func waitForPipe(name string, d time.Duration) {
+	if err := procWaitNamedPipe.Find(); err != nil {
+		time.Sleep(d)
+		return
+	}
+	namePtr, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		time.Sleep(d)
+		return
+	}
+	procWaitNamedPipe.Call(uintptr(unsafe.Pointer(namePtr)), uintptr(d.Milliseconds()))
 }
 
 // endpointAlive answers whether something is listening on name. A pipe whose

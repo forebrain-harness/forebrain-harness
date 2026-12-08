@@ -39,7 +39,7 @@ var (
 
 	modkernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
-	procPrimitiveWaitNamedPipe = modkernel32.NewProc("WaitNamedPipe")
+	procPrimitiveWaitNamedPipe = modkernel32.NewProc("WaitNamedPipeW")
 )
 
 // sddlRevision1 is SDDL_REVISION_1.
@@ -703,29 +703,43 @@ func TestWindowsSendRefusesTheWrongPID(t *testing.T) {
 	}
 }
 
-// TestWindowsServerServesOnlyThisUsersPipe proves the server's half of the same
-// rule: a connection whose identity is not this user's is dropped before a frame
-// is read, so a peer that somehow got past the pipe's DACL is still not served.
+// TestWindowsServerServesOnlyThisUsersPipe proves the server's half of the
+// identity rule: a connection whose kernel-named identity is not this user's is
+// dropped before a single frame is read, so a peer that got past the pipe's DACL
+// is still not served. The identity hook stands a foreign peer in the place of
+// one this test cannot really create — a second user needs a second account.
 func TestWindowsServerServesOnlyThisUsersPipe(t *testing.T) {
 	dirs := isolate(t)
 	collector := newCollector()
-	server := startServerWith(t, &Server{
-		Path:    peerSocketPath(t, dirs, "foreign-serving"),
-		Handler: collector,
-		// The identity check is what this case is about, so the connection is
-		// given time to arrive before it is judged.
-		FirstLineDeadline: 2 * time.Second,
-	})
+	server := startServer(t, peerSocketPath(t, dirs, "foreign-serving"), "", collector)
 
+	restore := setPeerIdentity(func(endpointConn) (int, string, bool) {
+		return os.Getpid(), "S-1-5-21-1-2-3-4", true
+	})
+	// A raw connection writes a well-formed frame, as a foreign peer would:
+	// Send refuses such a peer itself, and this case is about the server.
 	conn, err := dialEndpoint(context.Background(), server.Path)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
 	defer conn.Close()
-	if _, _, ok := conn.peerIdentity(); !ok {
-		t.Fatal("this connection cannot name its peer at all")
+	line, err := NewUserFrame(UserFrameOptions{From: EncodeUDS(server.Path), Content: "not this user"}).Encode()
+	if err != nil {
+		t.Fatalf("encoding the frame: %v", err)
 	}
-	// A same-user peer is served, which is the control for the case above.
+	conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write(append(line, '\n')); err != nil {
+		t.Fatalf("writing the frame: %v", err)
+	}
+	select {
+	case in := <-collector.ch:
+		t.Fatalf("the server served a foreign peer: %#v", in)
+	case <-time.After(300 * time.Millisecond):
+	}
+	restore()
+
+	// The control: a same-user peer is served, and the frame carries the
+	// identity the kernel named.
 	if err := Send(context.Background(), server.Path, NewUserFrame(UserFrameOptions{
 		From: EncodeUDS(server.Path), Content: "served",
 	}), SendOptions{}); err != nil {

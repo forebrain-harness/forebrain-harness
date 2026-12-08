@@ -175,7 +175,7 @@ func (s *Server) untrack(conn endpointConn) {
 
 // serveConn reads one peer's frames.
 func (s *Server) serveConn(ctx context.Context, conn endpointConn) {
-	pid, identity, ok := conn.peerIdentity()
+	pid, identity, ok := peerIdentity(conn)
 	if !ok || identity != selfIdentity() {
 		// Another user's process, or no credentials at all: nothing on this
 		// connection can be served.

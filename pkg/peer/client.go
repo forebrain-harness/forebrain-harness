@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -40,9 +41,39 @@ type SendOptions struct {
 	Timeout time.Duration
 }
 
-// peerIdentityOf is how a send learns who the kernel says is on the other end.
-// It is a variable only so a test can stand a different identity in its place.
-var peerIdentityOf = func(conn endpointConn) (int, string, bool) { return conn.peerIdentity() }
+// peerIdentityFunc is how this side learns who the kernel says is on the other
+// end of a connection: a send asks before it writes, and the server asks before
+// it reads.
+type peerIdentityFunc func(conn endpointConn) (pid int, identity string, ok bool)
+
+// peerIdentityOf holds the one in force. It is replaced only by a test that has
+// to stand another identity in the kernel's place, and read atomically because a
+// server's connection goroutines read it while a test swaps it.
+var peerIdentityOf atomic.Pointer[peerIdentityFunc]
+
+// connPeerIdentity is the real answer: the platform's own.
+func connPeerIdentity(conn endpointConn) (int, string, bool) { return conn.peerIdentity() }
+
+// peerIdentity is the identity in force for conn.
+func peerIdentity(conn endpointConn) (int, string, bool) {
+	if f := peerIdentityOf.Load(); f != nil {
+		return (*f)(conn)
+	}
+	return connPeerIdentity(conn)
+}
+
+// setPeerIdentity installs f as the identity in force, and returns the call that
+// puts back what was there.
+func setPeerIdentity(f peerIdentityFunc) (restore func()) {
+	previous := peerIdentityOf.Swap(&f)
+	return func() {
+		if previous == nil {
+			peerIdentityOf.Store(nil)
+			return
+		}
+		peerIdentityOf.Store(previous)
+	}
+}
 
 // verifyPeerIdentity is the one rule every send applies to the peer the
 // kernel names: it must be this user's process, and the pid the caller
@@ -84,7 +115,7 @@ func Send(ctx context.Context, socketPath string, f Frame, opt SendOptions) erro
 	}
 	defer conn.Close()
 
-	pid, identity, ok := peerIdentityOf(conn)
+	pid, identity, ok := peerIdentity(conn)
 	if !ok {
 		return fmt.Errorf("%w: cannot read the peer's credentials", ErrRefused)
 	}
