@@ -111,7 +111,7 @@ func (h *peerRemoteHandler) HandleFrame(_ context.Context, in peer.Inbound) {
 func startPeerRemote(t *testing.T, socketDir, file string) *peerRemote {
 	t.Helper()
 	handler := &peerRemoteHandler{frames: make(chan peer.Frame, 64)}
-	server := &peer.Server{Path: filepath.Join(socketDir, file+".sock"), Token: peer.NewToken(), Handler: handler}
+	server := &peer.Server{Path: peer.EndpointName(socketDir, file+".sock"), Token: peer.NewToken(), Handler: handler}
 	if err := server.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestPeerSendRefusesNamesAndAddressesNobodyHolds(t *testing.T) {
 		t.Fatalf("unknown name = %v", err)
 	}
 
-	orphan := filepath.Join(f.env.dirs.fbSock, "900004.sock")
+	orphan := peer.EndpointName(f.env.dirs.fbSock, "900004.sock")
 	_, err = f.port.Send(context.Background(), f.caller(), peer.EncodeUDS(orphan), "hello")
 	if err == nil || err.Error() != "No agent at "+peer.EncodeUDS(orphan)+". Run peer_list to see who is reachable." {
 		t.Fatalf("unknown address = %v", err)

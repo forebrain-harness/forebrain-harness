@@ -1141,6 +1141,9 @@ func sameWorkTree(a, b string) bool {
 	if left == "" || right == "" {
 		return false
 	}
+	if pathsEqual(left, right) {
+		return true
+	}
 	if len(left) < len(right) {
 		left, right = right, left
 	}
