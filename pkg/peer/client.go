@@ -40,6 +40,25 @@ type SendOptions struct {
 	Timeout time.Duration
 }
 
+// peerIdentityOf is how a send learns who the kernel says is on the other end.
+// It is a variable only so a test can stand a different identity in its place.
+var peerIdentityOf = func(conn endpointConn) (int, string, bool) { return conn.peerIdentity() }
+
+// verifyPeerIdentity is the one rule every send applies to the peer the
+// kernel names: it must be this user's process, and the pid the caller
+// expected when it named one. Windows has no per-user socket directory to
+// stand in for the first half — the pipe namespace is global — so it is
+// checked on every platform, every send.
+func verifyPeerIdentity(pid int, identity string, expectPID int) error {
+	if identity != selfIdentity() {
+		return fmt.Errorf("%w: the peer is not this user's process", ErrRefused)
+	}
+	if expectPID > 0 && pid != expectPID {
+		return fmt.Errorf("%w: expected pid %d of this user, found pid %d", ErrRefused, expectPID, pid)
+	}
+	return nil
+}
+
 // Send writes one frame to a peer's endpoint, authenticating first when the
 // peer's key file is in KeyDir.
 func Send(ctx context.Context, socketPath string, f Frame, opt SendOptions) error {
@@ -65,15 +84,12 @@ func Send(ctx context.Context, socketPath string, f Frame, opt SendOptions) erro
 	}
 	defer conn.Close()
 
-	if opt.ExpectPID > 0 {
-		pid, identity, ok := conn.peerIdentity()
-		if !ok {
-			return fmt.Errorf("%w: cannot read the peer's credentials", ErrRefused)
-		}
-		if identity != selfIdentity() || pid != opt.ExpectPID {
-			return fmt.Errorf("%w: expected pid %d of this user, found pid %d of %s",
-				ErrRefused, opt.ExpectPID, pid, identity)
-		}
+	pid, identity, ok := peerIdentityOf(conn)
+	if !ok {
+		return fmt.Errorf("%w: cannot read the peer's credentials", ErrRefused)
+	}
+	if err := verifyPeerIdentity(pid, identity, opt.ExpectPID); err != nil {
+		return err
 	}
 
 	deadline := time.Now().Add(timeout)
