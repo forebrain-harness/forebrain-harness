@@ -54,12 +54,19 @@ func ClaudeCodeDetected() bool { return peer.ClaudeCodeDetected() }
 
 // PeerSurface is what the peer service needs from the process that runs it.
 type PeerSurface struct {
-	// Kind is "tui" or "gateway"; it names the surface in the record's
-	// extension block and picks the entrypoint string.
+	// Kind is "tui", "vscode" or "gateway"; it names the surface in the
+	// record's extension block and picks the entrypoint string.
 	Kind string
-	// CurrentSession is the conversation on screen, for the TUI; nil for the
-	// gateway, whose fixed process id is generated at start.
+	// CurrentSession is the conversation on screen, for the TUI and the
+	// app-server; nil for the gateway, whose fixed process id is generated at
+	// start.
 	CurrentSession func() string
+	// SessionRoot is where the conversation CurrentSession names works, or ""
+	// when that is the launch directory itself. A process that hosts
+	// conversations in other directories — the app-server, one window per
+	// project — answers here; the record's cwd, its agents' roots, its name
+	// and its view of "same tree" all follow the conversation (plan 464).
+	SessionRoot func(sessionID string) string
 	// Publish is the surface's run-event funnel, the same one the abandoned-run
 	// reaper writes through. It carries the two facts about a peer message that
 	// belong in the conversation's log rather than in the transcript: that one
@@ -231,11 +238,14 @@ type peerService struct {
 	name        string
 	nameSource  string
 	nameSince   int64
-	switchOn    bool
-	detected    bool
-	sinceCheck  int
-	ticks       int
-	branch      map[string]peerBranchEntry
+	// namedRoot is the directory the current name was derived from: a name
+	// follows the conversation's root when that changes under it.
+	namedRoot  string
+	switchOn   bool
+	detected   bool
+	sinceCheck int
+	ticks      int
+	branch     map[string]peerBranchEntry
 	// agentTrees is where this process last watched each of its own agents
 	// write inside a linked worktree, keyed by the ledger's agent address (the
 	// conversation and the agent key). A dispatch that declared its worktree
@@ -318,7 +328,7 @@ func (env *Environment) StartPeers(ctx context.Context, s PeerSurface) (stop fun
 		svc.inbox.onReceipt = port.tracker.receipt
 	}
 	svc.onTeardown = svc.inbox.teardown
-	svc.entrypoint = "forebrain-tui"
+	svc.entrypoint = "forebrain-" + strings.TrimSpace(s.Kind)
 	stop = func() { svc.stop() }
 	if strings.TrimSpace(s.Kind) == "gateway" {
 		return stop
@@ -519,15 +529,13 @@ func (svc *peerService) enterModeLocked(cc bool, keepName bool) error {
 	svc.inbox.remember(server.Path, svc.addr)
 	svc.resetDirCache()
 
+	svc.namedRoot = svc.sessionRootLocked(svc.sessionID())
 	switch {
 	case !keepName || svc.name == "":
-		svc.name = peer.DeriveName(svc.env.LaunchDir, svc.nameTakenLocked)
-		svc.nameSource = "derived"
-		svc.nameSince = time.Now().UnixMilli()
+		svc.renameLocked()
 	case svc.nameTakenLocked(peer.NormalizeName(svc.name)):
-		svc.name = peer.DeriveName(svc.env.LaunchDir, svc.nameTakenLocked)
+		svc.renameLocked()
 		svc.nameSource = "collision"
-		svc.nameSince = time.Now().UnixMilli()
 	}
 
 	if err := svc.writeRegistrationLocked(); err != nil {
@@ -556,6 +564,25 @@ func (svc *peerService) teardownSocketLocked() {
 	svc.addr = ""
 }
 
+// sessionRootLocked is where sid works: the surface's own answer, else the
+// launch directory. Caller holds svc.mu.
+func (svc *peerService) sessionRootLocked(sid string) string {
+	if sid != "" && svc.surface.SessionRoot != nil {
+		if root := strings.TrimSpace(svc.surface.SessionRoot(sid)); root != "" {
+			return filepath.Clean(root)
+		}
+	}
+	return svc.env.LaunchDir
+}
+
+// renameLocked derives a fresh name from the root the record now describes.
+// Caller holds svc.mu.
+func (svc *peerService) renameLocked() {
+	svc.name = peer.DeriveName(svc.namedRoot, svc.nameTakenLocked)
+	svc.nameSource = "derived"
+	svc.nameSince = time.Now().UnixMilli()
+}
+
 // switchModeLocked moves the whole registration to the other mode, in the
 // order plan 195 §3.4 fixes: hook, old registration out, old socket closed,
 // new mode entered, name kept unless taken, new registration written.
@@ -572,7 +599,7 @@ func (svc *peerService) switchModeLocked(target bool) error {
 // writeRegistrationLocked writes the record and the key of the current
 // registration.
 func (svc *peerService) writeRegistrationLocked() error {
-	rec := svc.buildRecordLocked()
+	rec := svc.buildRecordLocked(svc.sessionRootLocked(svc.sessionID()))
 	rec.UpdatedAt = time.Now().UnixMilli()
 	if err := peer.WriteRecord(svc.layout.Dir, rec); err != nil {
 		return fmt.Errorf("write record in %s: %w", svc.layout.Dir, err)
@@ -590,7 +617,18 @@ func (svc *peerService) writeRegistrationLocked() error {
 // content changed: Claude Code's liveness test does not look at updatedAt, so
 // an unchanged registration costs no disk write.
 func (svc *peerService) refreshRecordLocked() {
-	rec := svc.buildRecordLocked()
+	// The window switched to a conversation in another tree: the name is the
+	// tree's, so it is derived again, exactly as a collision derives it. A root
+	// that is unknown (no conversation on screen, or one without a project)
+	// keeps the last name: a record that flips to DeriveName("")'s "forebrain"
+	// fallback and back would leave every peer_send addressed to it
+	// undeliverable (plan 464, review).
+	root := svc.sessionRootLocked(svc.sessionID())
+	if root != "" && root != svc.namedRoot {
+		svc.namedRoot = root
+		svc.renameLocked()
+	}
+	rec := svc.buildRecordLocked(root)
 	sig, err := json.Marshal(rec)
 	if err != nil {
 		return
@@ -860,9 +898,10 @@ func (svc *peerService) nameTakenLocked(normalized string) bool {
 }
 
 // buildRecordLocked assembles the registration record with the extension
-// block, UpdatedAt left zero (the caller stamps it on write).
-func (svc *peerService) buildRecordLocked() peer.Record {
-	status, agents := svc.statusAndAgentsLocked()
+// block, UpdatedAt left zero (the caller stamps it on write). root is where the
+// conversation on screen works, which is what cwd and the agents' roots report.
+func (svc *peerService) buildRecordLocked(root string) peer.Record {
+	status, agents := svc.statusAndAgentsLocked(root)
 	if status != svc.lastStatus {
 		svc.statusAt = time.Now().UnixMilli()
 		svc.lastStatus = status
@@ -870,7 +909,7 @@ func (svc *peerService) buildRecordLocked() peer.Record {
 	return peer.Record{
 		PID:                 os.Getpid(),
 		SessionID:           svc.sessionID(),
-		Cwd:                 svc.env.LaunchDir,
+		Cwd:                 root,
 		StartedAt:           svc.startedAt,
 		ProcStart:           svc.procStart,
 		Version:             "forebrain " + AppVersion(),
@@ -903,8 +942,8 @@ func (svc *peerService) sessionID() string {
 
 // statusAndAgentsLocked computes the process status and the extension
 // block's agent list. The TUI lists the conversation on screen and its live
-// subagents.
-func (svc *peerService) statusAndAgentsLocked() (string, []peer.ExtAgent) {
+// subagents, all of them working in root.
+func (svc *peerService) statusAndAgentsLocked(root string) (string, []peer.ExtAgent) {
 	if svc.env == nil {
 		return peer.StatusIdle, nil
 	}
@@ -913,7 +952,6 @@ func (svc *peerService) statusAndAgentsLocked() (string, []peer.ExtAgent) {
 	if sid == "" {
 		return peer.StatusIdle, nil
 	}
-	root := svc.env.LaunchDir
 	status := svc.sessionStatus(sid)
 	primary := peer.ExtAgent{
 		ID:     sid,

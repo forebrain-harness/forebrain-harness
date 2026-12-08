@@ -28,6 +28,18 @@ type wsNotify struct {
 // with the one model an agent switch needs.
 func buildTestCore(t *testing.T) (*gateway.CoreServer, http.Handler) {
 	t.Helper()
+	seedHome(t)
+	core, handler, err := Build(context.Background(), Options{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	return core, handler
+}
+
+// seedHome writes a scratch home's configuration and model row and points the
+// process at it, for a case that drives Build or Serve on its own.
+func seedHome(t *testing.T) string {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("OPENAI_API_KEY", "test-key")
 	t.Setenv("FOREBRAIN_HOME", home)
@@ -55,11 +67,7 @@ func buildTestCore(t *testing.T) (*gateway.CoreServer, http.Handler) {
 	if err := seedDB.Close(); err != nil {
 		t.Fatal(err)
 	}
-	core, handler, err := Build(context.Background(), Options{})
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	return core, handler
+	return home
 }
 
 // startStdioTestServer wires a real app-server channel between two in-memory

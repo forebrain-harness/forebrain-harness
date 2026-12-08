@@ -135,6 +135,13 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		return err
 	}
 	defer core.Close()
+	// The window registers as a local peer (owner 2026-12-08: the VS Code
+	// extension and the terminal must see each other): its record names the
+	// conversation the page is bound to, so a terminal in the same tree lists
+	// it and peer_send reaches it; before any conversation is bound the record
+	// lists nobody. Close stops the service again, idempotently.
+	stopPeers := core.Env.StartPeers(ctx, core.Server.PeerSurface(opts.peerKind(), turn.SurfaceVSCode))
+	defer stopPeers()
 	return serveChannel(ctx, in, out, handler, core.Server, opts)
 }
 
