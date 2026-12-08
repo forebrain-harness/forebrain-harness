@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -600,10 +601,17 @@ func TestPeerServiceCleansOnlyItsOwnDeadRecords(t *testing.T) {
 
 	deadPath := filepath.Join(env.dirs.fbDir, "424243.json")
 	foreignPath := filepath.Join(env.dirs.fbDir, "424244.json")
+	started := time.Now()
 	waitFor(t, "the dead forebrain record to be cleaned", func() bool {
 		_, err := os.Stat(deadPath)
 		return os.IsNotExist(err)
 	})
+	// The sweep is the fifth beat, not the sixtieth (plan 466): a process killed
+	// outright announces nothing — no exit, no directory event — so this clock
+	// is the only one that notices it, and five beats is the target.
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("the dead record took %s to be cleaned, want the fifth beat", elapsed)
+	}
 	if _, err := os.Stat(foreignPath); err != nil {
 		t.Fatalf("the record without an extension block was cleaned: %v", err)
 	}
@@ -985,5 +993,265 @@ func TestPeerServiceWithNoKnownRootKeepsItsName(t *testing.T) {
 	}
 	if env.peers.namedRoot != project {
 		t.Fatalf("namedRoot = %q, want the last known root %q", env.peers.namedRoot, project)
+	}
+}
+
+// peerTestSession is a conversation that changes under the service, the way the
+// person switching conversations does: the reader is the tick loop's goroutine,
+// so the hand-off needs a lock.
+type peerTestSession struct {
+	mu sync.Mutex
+	id string
+}
+
+func (s *peerTestSession) set(id string) {
+	s.mu.Lock()
+	s.id = id
+	s.mu.Unlock()
+}
+
+func (s *peerTestSession) get() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.id
+}
+
+// serviceNow is this environment's running registration.
+func (env *peerTestEnv) serviceNow(t *testing.T) *peerService {
+	t.Helper()
+	env.reloadMu.Lock()
+	defer env.reloadMu.Unlock()
+	if env.peers == nil {
+		t.Fatal("this environment has no peer service")
+	}
+	return env.peers
+}
+
+// tickCount is how many beats the loop has taken.
+func (svc *peerService) tickCount() int {
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	return svc.ticks
+}
+
+// TestPeerServiceRefreshesAtOnceWhenAsked pins the write side's immediacy: a
+// fact that changes the count other processes read — the conversation on
+// screen, a subagent starting or ending — is written when it happens. The beat
+// is an hour away here, so the heartbeat cannot be what wrote it (plan 466).
+func TestPeerServiceRefreshesAtOnceWhenAsked(t *testing.T) {
+	env := peerTestEnvFor(t, "tui", nil)
+	peerTickInterval = time.Hour
+	session := &peerTestSession{id: "cli-before"}
+	stop := env.StartPeers(context.Background(), PeerSurface{Kind: "tui", CurrentSession: session.get})
+	defer stop()
+	waitFor(t, "the FB record", func() bool { return ownRecord(t, env.dirs.fbDir) != nil })
+	if got := ownRecord(t, env.dirs.fbDir).SessionID; got != "cli-before" {
+		t.Fatalf("session = %q, want cli-before", got)
+	}
+
+	session.set("cli-after")
+	env.RequestPeerRefresh()
+	waitFor(t, "the record written without a beat", func() bool {
+		rec := ownRecord(t, env.dirs.fbDir)
+		return rec != nil && rec.SessionID == "cli-after"
+	})
+
+	// A process with no registration has nothing to write: the request is
+	// dropped rather than kept, and it neither panics nor blocks.
+	other := peerTestEnvFor(t, "tui", nil)
+	requested := make(chan struct{})
+	go func() {
+		other.RequestPeerRefresh()
+		var nilEnv *Environment
+		nilEnv.RequestPeerRefresh()
+		close(requested)
+	}()
+	select {
+	case <-requested:
+	case <-time.After(time.Second):
+		t.Fatal("a request without a registration blocked")
+	}
+}
+
+// TestSubscribePeerTreeSeesANeighbourArrive pins the reader side's signal: a
+// record appearing in the rendezvous directory reaches a subscriber, and a
+// cancelled subscription hears nothing (plan 466).
+func TestSubscribePeerTreeSeesANeighbourArrive(t *testing.T) {
+	f := startPeerOutbound(t, "cli-watch", nil)
+	var calls atomic.Int32
+	cancel := f.env.SubscribePeerTree(func() { calls.Add(1) })
+
+	writePeerRecord(t, f.env, f.env.dirs.fbDir, terminalPeer("/tmp/466-neighbour.sock", t.TempDir(), "fb-neighbour"))
+	waitFor(t, "the neighbour's arrival", func() bool { return calls.Load() > 0 })
+
+	cancel()
+	quiet := calls.Load()
+	writePeerRecord(t, f.env, f.env.dirs.fbDir, terminalPeer("/tmp/466-neighbour-2.sock", t.TempDir(), "fb-neighbour-2"))
+	time.Sleep(500 * time.Millisecond)
+	if got := calls.Load(); got != quiet {
+		t.Fatalf("callback ran %d times after cancel, want %d", got, quiet)
+	}
+}
+
+// TestPeerTreeWatchSurvivesAFailedRegistration pins the lifecycle's first half:
+// the watch starts with StartPeers whether or not the registration could be
+// entered, because the fallback a surface reads while unregistered reads the
+// same directory (plan 466).
+func TestPeerTreeWatchSurvivesAFailedRegistration(t *testing.T) {
+	env := peerTestEnvFor(t, "tui", nil)
+	// A regular file where the socket directory belongs: no attempt can enter a
+	// mode, so nothing is ever registered.
+	blocker := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(blocker, []byte("in the way"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FOREBRAIN_PEER_SOCKET_DIR", filepath.Join(blocker, "sock"))
+
+	var calls atomic.Int32
+	cancel := env.SubscribePeerTree(func() { calls.Add(1) })
+	defer cancel()
+	stop := env.StartPeers(context.Background(), PeerSurface{Kind: "tui", CurrentSession: func() string { return "cli-failed" }})
+	if rec := ownRecord(t, env.dirs.fbDir); rec != nil {
+		t.Fatalf("record = %+v, want nothing registered", rec)
+	}
+
+	if err := os.MkdirAll(env.dirs.fbDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The directory did not exist when StartPeers ran, so the heartbeat that
+	// follows is what arms the watch: the subscriber hears about what appears
+	// in it once the watch holds it.
+	svc := env.serviceNow(t)
+	waitFor(t, "the watch on the unregistered directory", func() bool {
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		return svc.stopWatch != nil
+	})
+	writePeerRecord(t, env, env.dirs.fbDir, terminalPeer("/tmp/466-unregistered.sock", t.TempDir(), "fb-other"))
+	waitFor(t, "the arrival while unregistered", func() bool { return calls.Load() > 0 })
+
+	stop()
+	quiet := calls.Load()
+	writePeerRecord(t, env, env.dirs.fbDir, terminalPeer("/tmp/466-after-stop.sock", t.TempDir(), "fb-after"))
+	time.Sleep(500 * time.Millisecond)
+	if got := calls.Load(); got != quiet {
+		t.Fatalf("callback ran %d times after stop, want %d", got, quiet)
+	}
+}
+
+// TestPeerServiceStopsTheWatchOutsideItsLock pins the lock discipline the stop
+// depends on: the watch's stop waits for the watcher goroutine, and a listener
+// on that goroutine may want the registration's lock. A listener is made to
+// take it — production listeners never do — and the stop still returns, with
+// writes landing throughout and the race detector watching (plan 466).
+func TestPeerServiceStopsTheWatchOutsideItsLock(t *testing.T) {
+	f := startPeerOutbound(t, "cli-stop-watch", nil)
+	svc := f.env.serviceNow(t)
+	cancel := f.env.SubscribePeerTree(func() {
+		svc.mu.Lock()
+		time.Sleep(50 * time.Millisecond)
+		svc.mu.Unlock()
+	})
+	defer cancel()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			svc.stop()
+		}()
+		go func(n int) {
+			defer wg.Done()
+			rec := terminalPeer(fmt.Sprintf("/tmp/466-concurrent-%d.sock", n), t.TempDir(), fmt.Sprintf("fb-concurrent-%d", n))
+			rec.PID = 420000 + n
+			rec.Kind = "interactive"
+			_ = peer.WriteRecord(f.env.dirs.fbDir, rec)
+		}(i)
+	}
+	finished := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("stop and the writes did not finish within a second: the stop held the lock its listener wanted")
+	}
+}
+
+// TestPeerTreeWatchEndsWithTheDirectoryAndReArms pins the lifecycle's second
+// half: a directory that is removed ends the watch and is reported once, the
+// heartbeat re-arms it, and the first record written once the directory is back
+// reaches the subscriber again (plan 466).
+func TestPeerTreeWatchEndsWithTheDirectoryAndReArms(t *testing.T) {
+	var calls atomic.Int32
+	f := startPeerOutbound(t, "cli-rearm", func(*peerTestEnv) { peerTickInterval = 20 * time.Millisecond })
+	t.Cleanup(func() { peerTickInterval = time.Hour })
+	svc := f.env.serviceNow(t)
+	f.env.SubscribePeerTree(func() { calls.Add(1) })
+
+	if err := os.RemoveAll(f.env.dirs.fbDir); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the gone directory's report", func() bool { return calls.Load() > 0 })
+	waitFor(t, "the watch to end", func() bool {
+		svc.mu.Lock()
+		ended := svc.watchEnded
+		svc.mu.Unlock()
+		if ended == nil {
+			return false
+		}
+		select {
+		case <-ended:
+			return true
+		default:
+			return false
+		}
+	})
+	// The re-arm has been tried and has failed: the directory is not back.
+	time.Sleep(300 * time.Millisecond)
+	svc.mu.Lock()
+	held := svc.stopWatch
+	svc.mu.Unlock()
+	if held != nil {
+		t.Fatal("a watch holds a directory that is gone")
+	}
+
+	if err := os.MkdirAll(f.env.dirs.fbDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := calls.Load()
+	writePeerRecord(t, f.env, f.env.dirs.fbDir, terminalPeer("/tmp/466-rearmed.sock", t.TempDir(), "fb-rearmed"))
+	waitFor(t, "the re-armed watch's report", func() bool { return calls.Load() > before })
+}
+
+// TestPeerServiceModeSwitchMovesTheWatch pins the watch following the mode: it
+// watches the directory of the mode the registration is in, and the other one
+// is not watched at all (plan 466).
+func TestPeerServiceModeSwitchMovesTheWatch(t *testing.T) {
+	var calls atomic.Int32
+	f := startPeerOutbound(t, "cli-switch-watch", func(*peerTestEnv) { peerTickInterval = 20 * time.Millisecond })
+	f.env.SubscribePeerTree(func() { calls.Add(1) })
+
+	f.env.setSwitch(true)
+	if err := os.MkdirAll(f.env.dirs.ccDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the CC record", func() bool { return ownRecord(t, f.env.dirs.ccDir) != nil })
+	// The switch's own removals and writes are directory events of the mode it
+	// left; the watch is moved by the same switch, so they are not this case.
+	time.Sleep(300 * time.Millisecond)
+
+	before := calls.Load()
+	writePeerRecord(t, f.env, f.env.dirs.ccDir, terminalPeer("/tmp/466-cc-neighbour.sock", t.TempDir(), "cc-neighbour"))
+	waitFor(t, "the CC directory's neighbour", func() bool { return calls.Load() > before })
+
+	quiet := calls.Load()
+	writePeerRecord(t, f.env, f.env.dirs.fbDir, terminalPeer("/tmp/466-fb-neighbour.sock", t.TempDir(), "fb-neighbour"))
+	time.Sleep(500 * time.Millisecond)
+	if got := calls.Load(); got != quiet {
+		t.Fatalf("the left mode's directory still reported %d changes", got-quiet)
 	}
 }

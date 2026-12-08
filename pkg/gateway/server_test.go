@@ -3,12 +3,14 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/mcp"
+	"github.com/forebrain-harness/forebrain-harness/pkg/peer"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
@@ -1162,4 +1165,197 @@ func TestCurrentBoundSessionFollowsTheLatestBind(t *testing.T) {
 	if got := s.CurrentBoundSession(); got != "" {
 		t.Fatalf("CurrentBoundSession after Close = %q, want empty", got)
 	}
+}
+
+// gatewayPeerDirs points the four rendezvous overrides at fresh temporary
+// directories: a test that starts a registration must never read or write the
+// user's own entries, and a socket directory has to be short enough for a Unix
+// socket path.
+func gatewayPeerDirs(t *testing.T) (fbDir string, ccDir string) {
+	t.Helper()
+	base := t.TempDir()
+	socketBase := ""
+	if runtime.GOOS != "windows" {
+		socketBase = "/tmp"
+	}
+	fbSock, err := os.MkdirTemp(socketBase, "fbg")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(fbSock) })
+	ccSock, err := os.MkdirTemp(socketBase, "fbg")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(ccSock) })
+	fbDir = filepath.Join(base, "fb-sessions")
+	ccDir = filepath.Join(base, "cc-sessions")
+	t.Setenv("FOREBRAIN_PEERS_DIR", fbDir)
+	t.Setenv("FOREBRAIN_PEER_SOCKET_DIR", fbSock)
+	t.Setenv("FOREBRAIN_PEERS_CC_DIR", ccDir)
+	t.Setenv("FOREBRAIN_PEER_CC_SOCKET_DIR", ccSock)
+	return fbDir, ccDir
+}
+
+// writeTreeNeighbour writes another live process's record into the rendezvous
+// directory: one agent rooted at root, hosting a conversation in this tree. The
+// pid is this process's parent, so the record is alive and therefore a
+// candidate; it names no socket, because nothing here is dialled.
+func writeTreeNeighbour(t *testing.T, dir, root, name string) {
+	t.Helper()
+	rec := peer.Record{
+		PID:    os.Getppid(),
+		Kind:   "interactive",
+		Name:   name,
+		Cwd:    root,
+		Status: peer.StatusIdle,
+		Forebrain: &peer.Extension{V: 1, Surface: "tui", Agents: []peer.ExtAgent{{
+			ID: "agent-1", Name: name, Kind: "primary", Root: root, Status: peer.StatusIdle,
+		}}},
+	}
+	require.NoError(t, peer.WriteRecord(dir, rec))
+}
+
+// chatMessages collects what a socket writes, so a case can wait for one op and
+// still be able to say that another never came.
+func chatMessages(conn *websocket.Conn) <-chan wsServerMsg {
+	out := make(chan wsServerMsg, 64)
+	go func() {
+		defer close(out)
+		for {
+			var m wsServerMsg
+			if err := conn.ReadJSON(&m); err != nil {
+				return
+			}
+			select {
+			case out <- m:
+			default:
+			}
+		}
+	}()
+	return out
+}
+
+// waitForChatOp waits for one op of the socket's stream, ignoring the others.
+func waitForChatOp(t *testing.T, msgs <-chan wsServerMsg, op string, within time.Duration) wsServerMsg {
+	t.Helper()
+	deadline := time.After(within)
+	for {
+		select {
+		case m, ok := <-msgs:
+			if !ok {
+				t.Fatalf("the socket closed while waiting for %s", op)
+			}
+			if m.Op == op {
+				return m
+			}
+		case <-deadline:
+			t.Fatalf("no %s within %s", op, within)
+		}
+	}
+}
+
+// expectNoChatOp fails when one op arrives within the window, and passes when
+// only other messages (or nothing) do.
+func expectNoChatOp(t *testing.T, msgs <-chan wsServerMsg, op string, within time.Duration) {
+	t.Helper()
+	deadline := time.After(within)
+	for {
+		select {
+		case m, ok := <-msgs:
+			if !ok {
+				return
+			}
+			if m.Op == op {
+				t.Fatalf("%s arrived, want none: %+v", op, m)
+			}
+		case <-deadline:
+			return
+		}
+	}
+}
+
+// gatewayTreeServer is one server with a running registration, a project per
+// root, and a session bound to each project.
+func gatewayTreeServer(t *testing.T, roots ...string) (*Server, []string) {
+	t.Helper()
+	home := t.TempDir()
+	// A hand-built environment with no configuration: the socket's control-plane
+	// origin check is a gateway deployment's business, not this case's.
+	db, err := state.OpenStateForTest(context.Background(), filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	env := (&process.Environment{Deps: &run.Deps{Home: home}, Root: home, SQL: db})
+	sessions := state.NewSessionStore(env.SQL, "main")
+	projects := state.NewProjectStore(env.SQL, "main")
+	ids := make([]string, 0, len(roots))
+	for i, root := range roots {
+		project, err := projects.Create(context.Background(), state.CreateProjectInput{
+			Name: fmt.Sprintf("tree-%d", i), Root: root, ProjectType: state.ProjectTypeCoding,
+		})
+		require.NoError(t, err)
+		sid := fmt.Sprintf("s%d", i+1)
+		require.NoError(t, sessions.EnsureAt(context.Background(), sid, sid, state.SessionBirth{ProjectID: project.ID}))
+		ids = append(ids, sid)
+	}
+	s := &Server{Home: home, Env: env, Sessions: sessions, Projects: projects}
+	stopPeers := env.StartPeers(context.Background(), s.PeerSurface("vscode", turn.SurfaceVSCode))
+	t.Cleanup(stopPeers)
+	return s, ids
+}
+
+// bindChatSocket opens one chat socket and binds it to sid, returning the
+// connection and its message stream.
+func bindChatSocket(t *testing.T, s *Server, sid string) (*websocket.Conn, <-chan wsServerMsg) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(s.HandleChatWS))
+	t.Cleanup(server.Close)
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	msgs := chatMessages(conn)
+	require.Equal(t, "connected", waitForChatOp(t, msgs, "connected", 3*time.Second).Op)
+	require.NoError(t, conn.WriteJSON(wsClientMsg{Op: "bind_session", RequestID: "bind-" + sid, SessionID: sid}))
+	waitForChatOp(t, msgs, "session_bound", 3*time.Second)
+	return conn, msgs
+}
+
+// TestBoundSocketIsToldWhenTheTreeChanges pins the page's side channel (plan
+// 466): a socket bound to a conversation is told when another process appears in
+// that conversation's tree, a rewrite that changes nothing a page would draw is
+// not a second telling, and the writer does not outlive the socket.
+func TestBoundSocketIsToldWhenTheTreeChanges(t *testing.T) {
+	fbDir, _ := gatewayPeerDirs(t)
+	root := t.TempDir()
+	s, ids := gatewayTreeServer(t, root)
+	conn, msgs := bindChatSocket(t, s, ids[0])
+
+	before := runtime.NumGoroutine()
+	writeTreeNeighbour(t, fbDir, root, "peer-a")
+	event := waitForChatOp(t, msgs, "peer_tree_event", 5*time.Second)
+	require.Equal(t, ids[0], event.SessionID)
+
+	// The same rows written again are not news: no second telling.
+	writeTreeNeighbour(t, fbDir, root, "peer-a")
+	expectNoChatOp(t, msgs, "peer_tree_event", 700*time.Millisecond)
+
+	require.NoError(t, conn.Close())
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && runtime.NumGoroutine() > before+2 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	require.LessOrEqual(t, runtime.NumGoroutine(), before+2, "the socket's writer outlived the socket")
+}
+
+// TestBoundSocketIsNotToldAboutAnotherSessionsTree pins the scoping: two sockets
+// showing two conversations in different trees hear about their own tree only.
+func TestBoundSocketIsNotToldAboutAnotherSessionsTree(t *testing.T) {
+	fbDir, _ := gatewayPeerDirs(t)
+	mine := t.TempDir()
+	theirs := t.TempDir()
+	s, ids := gatewayTreeServer(t, mine, theirs)
+	_, mineMsgs := bindChatSocket(t, s, ids[0])
+	_, theirsMsgs := bindChatSocket(t, s, ids[1])
+
+	writeTreeNeighbour(t, fbDir, mine, "peer-in-mine")
+	event := waitForChatOp(t, mineMsgs, "peer_tree_event", 5*time.Second)
+	require.Equal(t, ids[0], event.SessionID)
+	expectNoChatOp(t, theirsMsgs, "peer_tree_event", 700*time.Millisecond)
 }

@@ -7869,3 +7869,94 @@ describe('held peer messages', () => {
   })
 })
 
+
+// The same-tree roster is live only where a surface asked for it (plan 466): the
+// app-server's webview turns it on, and then every bind reads the directory once
+// and every peer_tree_event reads it again. The web chat leaves it off, so its
+// requests are unchanged.
+describe('useChatStream peer tree live read', () => {
+  async function openBoundStream(live: boolean) {
+    FakeChatWebSocket.instances = []
+    const stream = useChatStream()
+    if (live) stream.setPeerTreeLive(true)
+    stream.switchToSession('s1')
+    await vi.waitFor(() => expect(stream.historyLoading.value).toBe(false))
+    const observer = FakeChatWebSocket.instances[0]!
+    observer.open()
+    return { stream, observer }
+  }
+
+  it('reads the roster on every bind and on every change, and not for another session', async () => {
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    const reads = vi.spyOn(forebrainApi, 'peersDirectory').mockResolvedValue({
+      held: [], files: [], sameTree: [], other: [], otherTotal: 0,
+    })
+    const spies = [
+      vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue([]),
+      vi.spyOn(forebrainApi, 'sessionMode').mockResolvedValue({ mode: 'agent', phase: '' }),
+      vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({
+        sessionId: 's1', nextCursor: 0, highWater: 0, hasMore: false, schemaVersion: 1, events: [],
+      } as never),
+      vi.spyOn(forebrainApi, 'sessionSubagentHistory').mockResolvedValue({ sessionId: 's1', records: [] }),
+    ]
+    try {
+      const { stream, observer } = await openBoundStream(true)
+
+      const beforeBind = reads.mock.calls.length
+      observer.message({ op: 'session_bound', session_id: 's1', data: { cursor: 0, high_water: 0 } })
+      await vi.waitFor(() => expect(reads.mock.calls.length).toBe(beforeBind + 1))
+
+      // A change in the directory this conversation works in: read again.
+      observer.message({ op: 'peer_tree_event', session_id: 's1' })
+      await vi.waitFor(() => expect(reads.mock.calls.length).toBe(beforeBind + 2))
+
+      // A change reported for a conversation this page is not showing is not
+      // its tree: nothing is read.
+      observer.message({ op: 'peer_tree_event', session_id: 's-other' })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(reads.mock.calls.length).toBe(beforeBind + 2)
+
+      // Switched off — the web chat's setting — and nothing is read at all.
+      stream.setPeerTreeLive(false)
+      const beforeOff = reads.mock.calls.length
+      observer.message({ op: 'session_bound', session_id: 's1', data: { cursor: 0, high_water: 0 } })
+      observer.message({ op: 'peer_tree_event', session_id: 's1' })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(reads.mock.calls.length).toBe(beforeOff)
+      stream.dispose()
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+      reads.mockRestore()
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+  })
+
+  it('makes no read at all while the live read is off', async () => {
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    const reads = vi.spyOn(forebrainApi, 'peersDirectory').mockResolvedValue({
+      held: [], files: [], sameTree: [], other: [], otherTotal: 0,
+    })
+    const spies = [
+      vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue([]),
+      vi.spyOn(forebrainApi, 'sessionMode').mockResolvedValue({ mode: 'agent', phase: '' }),
+      vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({
+        sessionId: 's1', nextCursor: 0, highWater: 0, hasMore: false, schemaVersion: 1, events: [],
+      } as never),
+      vi.spyOn(forebrainApi, 'sessionSubagentHistory').mockResolvedValue({ sessionId: 's1', records: [] }),
+    ]
+    try {
+      const { stream, observer } = await openBoundStream(false)
+      observer.message({ op: 'session_bound', session_id: 's1', data: { cursor: 0, high_water: 0 } })
+      observer.message({ op: 'peer_tree_event', session_id: 's1' })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(reads.mock.calls.length).toBe(0)
+      stream.dispose()
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+      reads.mockRestore()
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+  })
+})

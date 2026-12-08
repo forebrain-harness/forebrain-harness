@@ -11,6 +11,15 @@ export type ForebrainGatewayServerHello = {
   protocolVersion?: string
 }
 
+/**
+ * ForebrainPeerTreeEvent is the outbound peer_tree_event: the conversation whose
+ * same-tree roster may have changed. It names the session so a socket that has
+ * since moved on does not read for a tree it no longer shows (plan 466).
+ */
+export type ForebrainPeerTreeEvent = {
+  sessionId: string
+}
+
 export type ForebrainRunEventType =
   | 'turn_started'
   | 'turn_completed'
@@ -548,6 +557,22 @@ export function parseForebrainMcpStatusMessage(raw: unknown): ForebrainMcpStatus
     pending: data.pending === true,
     servers,
   }
+}
+
+/**
+ * parseForebrainPeerTreeMessage reads one outbound peer_tree_event: the server
+ * saying the same-tree roster of the session this socket is bound to may have
+ * changed, so a page that shows it reads the directory again (plan 466). The
+ * event carries no rows — the authoritative list is the peers directory read.
+ */
+export function parseForebrainPeerTreeMessage(raw: unknown): ForebrainPeerTreeEvent | null {
+  const msg = asRecord(raw)
+  if (!msg) return null
+  const op = String(msg.op ?? '').trim().toLowerCase()
+  if (op !== 'peer_tree_event') return null
+  const sessionId = asTrimmedString(msg.session_id ?? msg.sessionId)
+  if (!sessionId) return null
+  return { sessionId }
 }
 
 export function parseForebrainGatewayServerHello(raw: unknown): ForebrainGatewayServerHello | null {
