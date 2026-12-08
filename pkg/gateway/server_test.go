@@ -1130,3 +1130,36 @@ func TestHandleChatWSRelaysToTheOwningReplica(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 }
+
+// TestCurrentBoundSessionFollowsTheLatestBind pins the app-server's answer to
+// "which conversation is on screen" (plan 464): the session a page bound to
+// most recently, falling back to the one still bound, and nothing once every
+// page has let go.
+func TestCurrentBoundSessionFollowsTheLatestBind(t *testing.T) {
+	s := &Server{}
+	bus := s.RunEvents()
+	if bus == nil {
+		t.Fatal("a field-by-field Server has no run-event bus")
+	}
+	if got := s.CurrentBoundSession(); got != "" {
+		t.Fatalf("CurrentBoundSession with no subscription = %q, want empty", got)
+	}
+	a := bus.Subscribe(func(event.RunEvent) {})
+	b := bus.Subscribe(func(event.RunEvent) {})
+	if a == nil || b == nil {
+		t.Fatal("Subscribe returned nil")
+	}
+	a.Bind("s-a")
+	b.BindBuffered("s-b")
+	if got := s.CurrentBoundSession(); got != "s-b" {
+		t.Fatalf("CurrentBoundSession = %q, want the latest bind s-b", got)
+	}
+	b.Unbind()
+	if got := s.CurrentBoundSession(); got != "s-a" {
+		t.Fatalf("CurrentBoundSession after Unbind = %q, want s-a", got)
+	}
+	a.Close()
+	if got := s.CurrentBoundSession(); got != "" {
+		t.Fatalf("CurrentBoundSession after Close = %q, want empty", got)
+	}
+}

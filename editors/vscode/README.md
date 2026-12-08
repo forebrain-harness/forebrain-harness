@@ -164,6 +164,11 @@ before the page sees them. Each proxied call has a 60 s ceiling. Chat frames are
 one `postMessage` per turn of the event loop, in order, and a ping from the app server is answered so
 its read deadline renews.
 
+The app server registers the window as a **local peer**: its record carries `surface: vscode` and lists
+the conversation the page is bound to, so a terminal working in the same folder lists this window, and
+`peer_send` reaches it. A window with no conversation on screen registers too, but lists nobody —
+it is not anyone's same-tree peer until it is showing a conversation.
+
 ## Known limitations
 
 - **Remote windows are not supported**: use a local window.

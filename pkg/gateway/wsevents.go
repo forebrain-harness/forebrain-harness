@@ -636,6 +636,43 @@ func (b *runEventBus) Subscribe(deliver func(event.RunEvent)) *runEventSubscript
 	return sub
 }
 
+// boundSessions lists the sessions live subscriptions are bound to, the most
+// recently bound first. It is how a process that serves one page per window
+// answers "which conversation is on screen" without being told (plan 464).
+// The subscriptions are snapshotted under the bus lock and read outside it,
+// the way deliver does, so no path holds both locks at once.
+func (b *runEventBus) boundSessions() []string {
+	if b == nil {
+		return nil
+	}
+	b.mu.RLock()
+	subs := make([]*runEventSubscription, 0, len(b.subs))
+	for _, sub := range b.subs {
+		subs = append(subs, sub)
+	}
+	b.mu.RUnlock()
+	type bound struct {
+		session string
+		at      time.Time
+	}
+	live := make([]bound, 0, len(subs))
+	for _, sub := range subs {
+		sub.mu.RLock()
+		if sub.sessionID != "" {
+			live = append(live, bound{session: sub.sessionID, at: sub.boundAt})
+		}
+		sub.mu.RUnlock()
+	}
+	sort.SliceStable(live, func(i, j int) bool { return live[i].at.After(live[j].at) })
+	out := make([]string, 0, len(live))
+	for _, entry := range live {
+		if len(out) == 0 || out[len(out)-1] != entry.session {
+			out = append(out, entry.session)
+		}
+	}
+	return out
+}
+
 type runEventSubscription struct {
 	bus  *runEventBus
 	id   int64
@@ -643,9 +680,13 @@ type runEventSubscription struct {
 
 	mu        sync.RWMutex
 	sessionID string
-	paused    bool
-	buffer    []event.RunEvent
-	overflow  bool
+	// boundAt is when sessionID last changed, which is what orders the
+	// bindings: the latest one is the conversation the window is showing
+	// (plan 464).
+	boundAt  time.Time
+	paused   bool
+	buffer   []event.RunEvent
+	overflow bool
 }
 
 const runEventBufferedTailLimit = 4096
@@ -659,6 +700,7 @@ func (sub *runEventSubscription) Bind(sessionID string) {
 	}
 	sub.mu.Lock()
 	sub.sessionID = strings.TrimSpace(sessionID)
+	sub.boundAt = time.Now()
 	sub.mu.Unlock()
 }
 
@@ -671,6 +713,7 @@ func (sub *runEventSubscription) Unbind() {
 	}
 	sub.mu.Lock()
 	sub.sessionID = ""
+	sub.boundAt = time.Time{}
 	sub.paused = false
 	sub.buffer = nil
 	sub.overflow = false
@@ -685,6 +728,7 @@ func (sub *runEventSubscription) BindBuffered(sessionID string) {
 	}
 	sub.mu.Lock()
 	sub.sessionID = strings.TrimSpace(sessionID)
+	sub.boundAt = time.Now()
 	sub.paused = true
 	sub.buffer = nil
 	sub.overflow = false

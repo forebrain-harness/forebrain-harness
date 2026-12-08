@@ -2816,18 +2816,42 @@ func (s *Server) peerFileRows(ctx context.Context, sessionID string) []peerFileR
 }
 
 // peerAgentRows lists the agents other processes host, split by whether they
-// work in this conversation's directory tree. The second half is paged; the
-// first is not, because a directory tree holds few agents and the drawer shows
-// them all.
+// work in this conversation's directory tree. The first half is read the way
+// the terminal's footer reads it — WorkTreePeers under the conversation's own
+// root, which answers with or without a running registration — so the count a
+// surface shows and the rows it lists cannot disagree; it is not paged,
+// because a directory tree holds few agents. The second half is the rest of
+// what a running registration can reach, paged, minus the names already above.
 func (s *Server) peerAgentRows(ctx context.Context, sessionID string, page, pageSize int) (sameTree, other []peerAgentRow, otherTotal int) {
 	if s == nil || s.Env == nil || s.Env.Deps.Peers == nil {
 		return nil, nil, 0
 	}
+	root := s.sessionDisplayRoot(ctx, sessionID)
+	if root != string(filepath.Separator) {
+		for _, peer := range s.Env.Deps.Peers.WorkTreePeers(ctx, root) {
+			mark, tone := process.PeerMark(peer.Name, "")
+			sameTree = append(sameTree, peerAgentRow{
+				Name:   peer.Name,
+				Kind:   peer.Kind,
+				Status: peer.Status,
+				Task:   peer.Task,
+				Mark:   mark,
+				Tone:   tone,
+			})
+		}
+	}
 	listing, err := s.Env.Deps.Peers.List(ctx, run.PeerCaller{SessionID: sessionID})
 	if err != nil {
-		return nil, nil, 0
+		return sameTree, nil, 0
+	}
+	listed := make(map[string]bool, len(sameTree))
+	for _, row := range sameTree {
+		listed[row.Name] = true
 	}
 	for _, peer := range listing.Peers {
+		if peer.SameTree || listed[peer.Name] {
+			continue
+		}
 		mark, tone := process.PeerMark(peer.Name, "")
 		row := peerAgentRow{
 			Name:   peer.Name,
@@ -2837,10 +2861,6 @@ func (s *Server) peerAgentRows(ctx context.Context, sessionID string, page, page
 			Cwd:    peer.Cwd,
 			Mark:   mark,
 			Tone:   tone,
-		}
-		if peer.SameTree {
-			sameTree = append(sameTree, row)
-			continue
 		}
 		otherTotal++
 		if len(other) >= pageSize {

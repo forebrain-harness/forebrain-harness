@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -311,6 +312,45 @@ func (s *Server) RunEvents() *runEventBus {
 		}
 	})
 	return s.runEvents
+}
+
+// CurrentBoundSession is the conversation a page of this process is bound to
+// right now, the most recently bound one — the app-server's "conversation on
+// screen" — or "" when no page is bound.
+func (s *Server) CurrentBoundSession() string {
+	if s == nil {
+		return ""
+	}
+	sessions := s.RunEvents().boundSessions()
+	if len(sessions) == 0 {
+		return ""
+	}
+	return sessions[0]
+}
+
+// PeerSurface is this server's half of a process.PeerSurface for a surface
+// that registers: the conversation a page is bound to, where it works, the
+// run-event funnel a held peer message is published through, and the detached
+// turn a peer prompt wakes (plan 464). The gateway itself never registers —
+// StartPeers returns before using any of it for kind "gateway" — so the one
+// construction serves both callers.
+func (s *Server) PeerSurface(kind string, surface turn.Surface) process.PeerSurface {
+	return process.PeerSurface{
+		Kind:           kind,
+		CurrentSession: s.CurrentBoundSession,
+		SessionRoot: func(sessionID string) string {
+			// sessionDisplayRoot answers "/" for a session whose project it
+			// cannot name; that is "unknown", not a tree that holds everyone.
+			if root := s.sessionDisplayRoot(context.Background(), sessionID); root != string(filepath.Separator) {
+				return root
+			}
+			return ""
+		},
+		Publish: s.publishGatewayRunEvent,
+		Wake: func(ctx context.Context, p process.PeerPrompt) error {
+			return s.wakePeerTurn(ctx, p, surface)
+		},
+	}
 }
 
 func (s *Server) runController() *run.Controller {

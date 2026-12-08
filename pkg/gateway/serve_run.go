@@ -216,13 +216,7 @@ func BuildCoreServer(ctx context.Context, opts CoreOptions) (*CoreServer, error)
 	// through it, but the gateway registers no peer record, so no other
 	// process can address it. Stopped with the reaper, before the environment
 	// goes away.
-	stopPeers := h.StartPeers(ctx, process.PeerSurface{
-		Kind:    opts.PeerKind,
-		Publish: gw.publishGatewayRunEvent,
-		Wake: func(wakeCtx context.Context, p process.PeerPrompt) error {
-			return gw.wakePeerTurn(wakeCtx, p, opts.RunSurface)
-		},
-	})
+	stopPeers := h.StartPeers(ctx, gw.PeerSurface(opts.PeerKind, opts.RunSurface))
 	defer stopPeers()
 	stopApprovalExpiry := state.StartExpireSweeper(ctx, actionSvc, state.ExpireSweeperConfig{
 		TTL:    process.ApprovalTTLFromEnv(),

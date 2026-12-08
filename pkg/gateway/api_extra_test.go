@@ -10488,12 +10488,23 @@ func TestWriteRootSectionsIsAllOrNothing(t *testing.T) {
 }
 
 // peerDirectoryDouble is the least a drawer test needs of run.PeerDirectory: a
-// fixed listing, and the same-tree questions answered empty.
+// fixed listing, a fixed set of same-tree agents, and the roots the same-tree
+// question was asked about.
 type peerDirectoryDouble struct {
-	peers []run.PeerEntry
+	peers    []run.PeerEntry
+	workTree []tool.WorkTreePeer
+	// listErr is what List answers instead of the listing, so a case can show
+	// what the drawer holds when no registration can be read.
+	listErr error
+	// roots records every root WorkTreePeers was asked about, so a case can
+	// say the question was never asked.
+	roots []string
 }
 
 func (d *peerDirectoryDouble) List(context.Context, run.PeerCaller) (run.PeerListing, error) {
+	if d.listErr != nil {
+		return run.PeerListing{}, d.listErr
+	}
 	return run.PeerListing{Peers: d.peers}, nil
 }
 
@@ -10501,8 +10512,21 @@ func (d *peerDirectoryDouble) Send(context.Context, run.PeerCaller, string, stri
 	return run.PeerSendResult{}, errors.New("not implemented")
 }
 
-func (d *peerDirectoryDouble) WorkTreePeers(context.Context, string) []tool.WorkTreePeer {
-	return nil
+func (d *peerDirectoryDouble) WorkTreePeers(_ context.Context, root string) []tool.WorkTreePeer {
+	d.roots = append(d.roots, root)
+	return d.workTree
+}
+
+// bindProject creates a project rooted in a fresh directory and binds the
+// session to it. The drawer's same-tree half is read under the conversation's
+// root, so a case that wants one calls this (plan 464).
+func bindProject(t *testing.T, s *Server, sessionID string) string {
+	t.Helper()
+	root := t.TempDir()
+	project, err := s.Projects.Create(context.Background(), state.CreateProjectInput{Name: "proj", Root: root})
+	require.NoError(t, err)
+	require.NoError(t, s.Projects.BindSession(context.Background(), sessionID, project.ID))
+	return root
 }
 
 func (d *peerDirectoryDouble) NoteWrite(context.Context, string, time.Time) {}
@@ -10643,11 +10667,21 @@ func TestHandlePeersDirectoryPagesOtherDirectories(t *testing.T) {
 	s.Sessions = state.NewSessionStore(s.Env.SQL, "main")
 	require.NoError(t, s.Sessions.Ensure(ctx, "s1", "s1"))
 	s.Projects = state.NewProjectStore(s.Env.SQL, "main")
-	s.Env.Deps.Peers = &peerDirectoryDouble{peers: []run.PeerEntry{
-		{Name: "forebrain-harness-a3", Kind: "terminal", Status: "busy", SameTree: true},
-		{Name: "forebrain-gw-3c1a", Kind: "gateway conversation"},
-		{Name: "docs-site-7f", Kind: "terminal"},
-	}}
+	root := bindProject(t, s, "s1")
+	// The same-tree half is read under the conversation's root, the way the
+	// terminal's footer reads it (plan 464); the rest is the registration's
+	// listing, paged.
+	s.Env.Deps.Peers = &peerDirectoryDouble{
+		workTree: []tool.WorkTreePeer{{Name: "forebrain-harness-a3", Kind: "terminal", Status: "busy"}},
+		peers: []run.PeerEntry{
+			{Name: "forebrain-harness-a3", Kind: "terminal", Status: "busy", SameTree: true},
+			{Name: "forebrain-gw-3c1a", Kind: "gateway conversation"},
+			{Name: "docs-site-7f", Kind: "terminal"},
+		},
+	}
+	if got := s.Env.Deps.Peers.(*peerDirectoryDouble).roots; len(got) != 0 {
+		t.Fatalf("the drawer read the tree before the request: %v", got)
+	}
 
 	rec := cronRequest(t, s, http.MethodGet, "/api/peers?session_id=s1&page=1&page_size=1", nil, s.handlePeersDirectory)
 	if rec.Code != http.StatusOK {
@@ -10662,6 +10696,9 @@ func TestHandlePeersDirectoryPagesOtherDirectories(t *testing.T) {
 	if len(out.SameTree) != 1 || out.SameTree[0].Name != "forebrain-harness-a3" || out.SameTree[0].Mark != "a3" {
 		t.Fatalf("same_tree = %+v", out.SameTree)
 	}
+	if got := s.Env.Deps.Peers.(*peerDirectoryDouble).roots; len(got) != 1 || got[0] != root {
+		t.Fatalf("WorkTreePeers roots = %v, want the conversation's own %q", got, root)
+	}
 	if len(out.Other) != 1 || out.Other[0].Name != "forebrain-gw-3c1a" {
 		t.Fatalf("other = %+v", out.Other)
 	}
@@ -10675,6 +10712,127 @@ func TestHandlePeersDirectoryPagesOtherDirectories(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
 	if len(out.Other) != 1 || out.Other[0].Name != "docs-site-7f" || out.OtherTotal != 2 {
 		t.Fatalf("page 2 = %+v (total %d)", out.Other, out.OtherTotal)
+	}
+}
+
+// TestPeersDirectorySameTreeIsReadUnderTheConversationsRoot pins the drawer's
+// same-tree half (plan 464): it is WorkTreePeers under the conversation's root,
+// so a row the registration also reports appears once, above, with its identity
+// block, and only the remaining rows are paged below.
+func TestPeersDirectorySameTreeIsReadUnderTheConversationsRoot(t *testing.T) {
+	s := cronTestServer(t)
+	s.Sessions = state.NewSessionStore(s.Env.SQL, "main")
+	require.NoError(t, s.Sessions.Ensure(context.Background(), "s1", "s1"))
+	s.Projects = state.NewProjectStore(s.Env.SQL, "main")
+	root := bindProject(t, s, "s1")
+	double := &peerDirectoryDouble{
+		workTree: []tool.WorkTreePeer{
+			{Name: "forebrain-harness-a3", Kind: "terminal", Status: "busy", Task: "Editing open.go"},
+			{Name: "forebrain-gw-3c1a", Kind: "gateway conversation", Status: "idle"},
+		},
+		peers: []run.PeerEntry{
+			{Name: "forebrain-harness-a3", Kind: "terminal", SameTree: true},
+			{Name: "forebrain-gw-3c1a", Kind: "gateway conversation", SameTree: true},
+			{Name: "docs-site-7f", Kind: "terminal", Cwd: "/elsewhere"},
+		},
+	}
+	s.Env.Deps.Peers = double
+
+	rec := cronRequest(t, s, http.MethodGet, "/api/peers?session_id=s1", nil, s.handlePeersDirectory)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var out struct {
+		SameTree   []peerAgentRow `json:"same_tree"`
+		Other      []peerAgentRow `json:"other"`
+		OtherTotal int            `json:"other_total"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	if len(double.roots) != 1 || double.roots[0] != root {
+		t.Fatalf("WorkTreePeers roots = %v, want the conversation's own %q", double.roots, root)
+	}
+	want := []string{"forebrain-harness-a3", "forebrain-gw-3c1a"}
+	if len(out.SameTree) != len(want) {
+		t.Fatalf("same_tree = %+v, want %v", out.SameTree, want)
+	}
+	for i, name := range want {
+		if out.SameTree[i].Name != name || out.SameTree[i].Mark == "" {
+			t.Fatalf("same_tree = %+v, want %v with identity blocks", out.SameTree, want)
+		}
+		if out.SameTree[i].Task != double.workTree[i].Task {
+			t.Fatalf("same_tree[%d].task = %q, want the tree's own", i, out.SameTree[i].Task)
+		}
+	}
+	if len(out.Other) != 1 || out.Other[0].Name != "docs-site-7f" || out.OtherTotal != 1 {
+		t.Fatalf("other = %+v (total %d), want only docs-site-7f", out.Other, out.OtherTotal)
+	}
+}
+
+// TestPeersDirectorySameTreeWithoutARegistration pins what a process that
+// cannot read its registration still answers (plan 464): the tree's agents,
+// read from the rendezvous directory by the same path the terminal's footer
+// uses, and no "other" half at all.
+func TestPeersDirectorySameTreeWithoutARegistration(t *testing.T) {
+	s := cronTestServer(t)
+	s.Sessions = state.NewSessionStore(s.Env.SQL, "main")
+	require.NoError(t, s.Sessions.Ensure(context.Background(), "s1", "s1"))
+	s.Projects = state.NewProjectStore(s.Env.SQL, "main")
+	bindProject(t, s, "s1")
+	s.Env.Deps.Peers = &peerDirectoryDouble{
+		workTree: []tool.WorkTreePeer{
+			{Name: "forebrain-harness-a3", Kind: "terminal", Status: "busy"},
+			{Name: "forebrain-gw-3c1a", Kind: "gateway conversation", Status: "idle"},
+		},
+		listErr: errors.New("peer messaging is not available right now"),
+	}
+
+	rec := cronRequest(t, s, http.MethodGet, "/api/peers?session_id=s1", nil, s.handlePeersDirectory)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var out struct {
+		SameTree   []peerAgentRow `json:"same_tree"`
+		Other      []peerAgentRow `json:"other"`
+		OtherTotal int            `json:"other_total"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	if len(out.SameTree) != 2 || out.SameTree[0].Name != "forebrain-harness-a3" || out.SameTree[1].Name != "forebrain-gw-3c1a" {
+		t.Fatalf("same_tree = %+v, want the two agents in the tree", out.SameTree)
+	}
+	if len(out.Other) != 0 || out.OtherTotal != 0 {
+		t.Fatalf("other = %+v (total %d), want none without a registration", out.Other, out.OtherTotal)
+	}
+}
+
+// TestPeersDirectoryWithNoKnownRootListsNobody pins the other end (plan 464): a
+// conversation whose project cannot be named has no tree to compare against, so
+// nobody is "same tree" — and the question is not even asked of a filesystem
+// root that would hold everyone.
+func TestPeersDirectoryWithNoKnownRootListsNobody(t *testing.T) {
+	s := cronTestServer(t)
+	s.Sessions = state.NewSessionStore(s.Env.SQL, "main")
+	require.NoError(t, s.Sessions.Ensure(context.Background(), "s1", "s1"))
+	s.Projects = state.NewProjectStore(s.Env.SQL, "main")
+	double := &peerDirectoryDouble{
+		// Anything the tree question returns is a row the drawer would show as
+		// "same tree"; there is no root to ask with, so it must not be asked.
+		workTree: []tool.WorkTreePeer{{Name: "forebrain-harness-a3", Kind: "terminal"}},
+		peers:    []run.PeerEntry{{Name: "docs-site-7f", Kind: "terminal"}},
+	}
+	s.Env.Deps.Peers = double
+
+	rec := cronRequest(t, s, http.MethodGet, "/api/peers?session_id=s1", nil, s.handlePeersDirectory)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var out struct {
+		SameTree   []peerAgentRow `json:"same_tree"`
+		Other      []peerAgentRow `json:"other"`
+		OtherTotal int            `json:"other_total"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	if len(double.roots) != 0 {
+		t.Fatalf("WorkTreePeers roots = %v, want the question not asked without a root", double.roots)
+	}
+	if len(out.SameTree) != 0 {
+		t.Fatalf("same_tree = %+v, want nobody in a tree that cannot be named", out.SameTree)
+	}
+	if len(out.Other) != 1 || out.Other[0].Name != "docs-site-7f" {
+		t.Fatalf("other = %+v, want the registration's listing", out.Other)
 	}
 }
 

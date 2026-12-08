@@ -45,6 +45,8 @@ export function peerKindLabel(
       return t('chat.peerKindTerminal')
     case 'gateway conversation':
       return t('chat.peerKindGateway')
+    case 'vscode conversation':
+      return t('chat.peerKindVSCode')
     case 'subagent in another process':
       return t('chat.peerKindSubagent')
     case 'agent session':

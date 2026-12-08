@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -823,5 +824,166 @@ func TestPeerMark(t *testing.T) {
 	_, parentTone := PeerMark("forebrain-harness-a3", "")
 	if subTone != parentTone {
 		t.Fatalf("subagent tone = %d, parent tone = %d; want them equal", subTone, parentTone)
+	}
+}
+
+// peerRoot is a conversation root a test moves while the service reads it from
+// its tick loop: the answer a process that hosts conversations in other
+// directories gives (plan 464).
+type peerRoot struct {
+	mu   sync.Mutex
+	root string
+}
+
+func (r *peerRoot) set(root string) {
+	r.mu.Lock()
+	r.root = root
+	r.mu.Unlock()
+}
+
+// answer is the SessionRoot hook the surface carries.
+func (r *peerRoot) answer(string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.root
+}
+
+// projectDir makes a project directory whose base name is the given one, so a
+// name derived from it has a prefix a case can look for.
+func projectDir(t *testing.T, base string) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), base)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// TestPeerServiceRecordFollowsTheConversationsRoot pins the app-server's
+// registration (plan 464): a window hosting conversations in other directories
+// reports the conversation's own tree — cwd, the agent's root, and the name
+// derived from it — and follows the page when it switches project.
+func TestPeerServiceRecordFollowsTheConversationsRoot(t *testing.T) {
+	env := peerTestEnvFor(t, "vscode", func() string { return "cli-a" })
+	projectA := projectDir(t, "proj-a")
+	projectB := projectDir(t, "proj-b")
+	root := &peerRoot{root: projectA}
+	stop := env.StartPeers(context.Background(), PeerSurface{
+		Kind:           "vscode",
+		CurrentSession: func() string { return "cli-a" },
+		SessionRoot:    root.answer,
+	})
+	defer stop()
+	waitFor(t, "the record in project A", func() bool {
+		rec := ownRecord(t, env.dirs.fbDir)
+		return rec != nil && rec.Cwd == projectA
+	})
+	rec := ownRecord(t, env.dirs.fbDir)
+	if rec.Forebrain == nil || rec.Forebrain.Surface != "vscode" {
+		t.Fatalf("extension block = %+v, want surface vscode", rec.Forebrain)
+	}
+	if rec.Entrypoint != "forebrain-vscode" {
+		t.Fatalf("entrypoint = %q, want forebrain-vscode", rec.Entrypoint)
+	}
+	if len(rec.Forebrain.Agents) != 1 || rec.Forebrain.Agents[0].Root != projectA {
+		t.Fatalf("agents = %+v, want one agent in %s", rec.Forebrain.Agents, projectA)
+	}
+	if !strings.HasPrefix(rec.Name, "proj-a-") {
+		t.Fatalf("name = %q, want one derived from %s", rec.Name, projectA)
+	}
+	if strings.HasPrefix(rec.Name, filepath.Base(env.LaunchDir)+"-") {
+		t.Fatalf("name = %q, want the conversation's tree, not the launch directory", rec.Name)
+	}
+
+	root.set(projectB)
+	env.peers.tick()
+	rec = ownRecord(t, env.dirs.fbDir)
+	if rec == nil || rec.Cwd != projectB {
+		t.Fatalf("record = %+v, want cwd %s", rec, projectB)
+	}
+	if len(rec.Forebrain.Agents) != 1 || rec.Forebrain.Agents[0].Root != projectB {
+		t.Fatalf("agents = %+v, want one agent in %s", rec.Forebrain.Agents, projectB)
+	}
+	if !strings.HasPrefix(rec.Name, "proj-b-") || rec.NameSource != "derived" {
+		t.Fatalf("name/source = %q/%q, want one derived from %s", rec.Name, rec.NameSource, projectB)
+	}
+}
+
+// TestPeerServiceNameHoldsWhileTheRootHolds pins the other half: a process
+// whose root never moves — the terminal, which passes no SessionRoot — derives
+// its name once and every tick after it leaves the name and its timestamp
+// alone.
+func TestPeerServiceNameHoldsWhileTheRootHolds(t *testing.T) {
+	env := peerTestEnvFor(t, "tui", func() string { return "cli-hold" })
+	stop := env.StartPeers(context.Background(), PeerSurface{Kind: "tui", CurrentSession: func() string { return "cli-hold" }})
+	defer stop()
+	waitFor(t, "the FB record", func() bool { return ownRecord(t, env.dirs.fbDir) != nil })
+	first := ownRecord(t, env.dirs.fbDir)
+	for i := 0; i < 3; i++ {
+		env.peers.tick()
+	}
+	after := ownRecord(t, env.dirs.fbDir)
+	if after.Name != first.Name || after.NameSince != first.NameSince {
+		t.Fatalf("name/%d became %q/%d over three ticks, want %q/%d",
+			first.NameSince, after.Name, after.NameSince, first.Name, first.NameSince)
+	}
+	if after.Cwd != env.LaunchDir {
+		t.Fatalf("cwd = %q, want the launch directory %q", after.Cwd, env.LaunchDir)
+	}
+}
+
+// TestPeerServiceWithNoConversationListsNobody pins a window that has opened
+// nothing: it is registered, it works where the process does, and it is
+// nobody's same-tree peer because it lists no agent.
+func TestPeerServiceWithNoConversationListsNobody(t *testing.T) {
+	env := peerTestEnvFor(t, "vscode", func() string { return "" })
+	stop := env.StartPeers(context.Background(), PeerSurface{
+		Kind:           "vscode",
+		CurrentSession: func() string { return "" },
+		SessionRoot:    func(string) string { return projectDir(t, "proj-unbound") },
+	})
+	defer stop()
+	waitFor(t, "the record of a window with no conversation", func() bool { return ownRecord(t, env.dirs.fbDir) != nil })
+	rec := ownRecord(t, env.dirs.fbDir)
+	if rec.Forebrain == nil || len(rec.Forebrain.Agents) != 0 {
+		t.Fatalf("agents = %+v, want none", rec.Forebrain)
+	}
+	if rec.Cwd != env.LaunchDir {
+		t.Fatalf("cwd = %q, want the launch directory %q", rec.Cwd, env.LaunchDir)
+	}
+}
+
+// TestPeerServiceWithNoKnownRootKeepsItsName pins the window whose project
+// cannot be named any more: the record keeps the name peers address it by,
+// because a name that flipped to the empty root's fallback and back would make
+// every message sent to it undeliverable (plan 464).
+func TestPeerServiceWithNoKnownRootKeepsItsName(t *testing.T) {
+	env := peerTestEnvFor(t, "vscode", func() string { return "cli-gone" })
+	// The app-server opens with no launch project, so it has no directory to
+	// fall back to: an unknown root stays unknown (plan 464).
+	env.LaunchDir = ""
+	project := projectDir(t, "proj-gone")
+	root := &peerRoot{root: project}
+	stop := env.StartPeers(context.Background(), PeerSurface{
+		Kind:           "vscode",
+		CurrentSession: func() string { return "cli-gone" },
+		SessionRoot:    root.answer,
+	})
+	defer stop()
+	waitFor(t, "the record in the project", func() bool {
+		rec := ownRecord(t, env.dirs.fbDir)
+		return rec != nil && rec.Cwd == project
+	})
+	before := ownRecord(t, env.dirs.fbDir)
+
+	root.set("")
+	env.peers.tick()
+	after := ownRecord(t, env.dirs.fbDir)
+	if after.Name != before.Name || after.NameSince != before.NameSince {
+		t.Fatalf("name/%d became %q/%d with the root gone, want %q/%d",
+			before.NameSince, after.Name, after.NameSince, before.Name, before.NameSince)
+	}
+	if env.peers.namedRoot != project {
+		t.Fatalf("namedRoot = %q, want the last known root %q", env.peers.namedRoot, project)
 	}
 }

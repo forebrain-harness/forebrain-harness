@@ -54,6 +54,11 @@ async function main(): Promise<void> {
   const triple = hostTriple()
   const staged = triple ? join(root, 'vendor', triple, 'bin') : ''
   const home = await mkdtemp(join(tmpdir(), 'fb-home-'))
+  // The rendezvous directories the window's app-server registers in. They are
+  // scratch too: a run must never leave its records beside the reader's own
+  // terminals (plan 464).
+  const peersDir = await mkdtemp(join(tmpdir(), 'fb-peers-'))
+  const socksDir = await mkdtemp(join(tmpdir(), 'fb-socks-'))
   let stagedBinary = false
   try {
     if (triple && existsSync(join(built, process.platform === 'win32' ? 'forebrain.exe' : 'forebrain'))) {
@@ -69,6 +74,13 @@ async function main(): Promise<void> {
       ...(executable ? { vscodeExecutablePath: executable } : { version: process.env.FOREBRAIN_VSCODE_VERSION ?? 'stable' }),
       extensionDevelopmentPath: root,
       extensionTestsPath: resolve(__dirname, 'suite.js'),
+      // The app-server inherits this environment, so these two are what keep its
+      // peer record — and the socket it registers — inside the run.
+      extensionTestsEnv: {
+        ...process.env,
+        FOREBRAIN_PEERS_DIR: peersDir,
+        FOREBRAIN_PEER_SOCKET_DIR: socksDir,
+      },
       launchArgs: [
         workspace,
         `--user-data-dir=${userData}`,
@@ -85,6 +97,8 @@ async function main(): Promise<void> {
     await rm(workspace, { recursive: true, force: true })
     await rm(userData, { recursive: true, force: true })
     await rm(home, { recursive: true, force: true })
+    await rm(peersDir, { recursive: true, force: true })
+    await rm(socksDir, { recursive: true, force: true })
     if (stagedBinary) await rm(resolve(root, 'vendor'), { recursive: true, force: true })
   }
 }
