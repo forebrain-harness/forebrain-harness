@@ -2987,6 +2987,16 @@ func handlePeerTreeCountNotification(renderer *Renderer, state *streamState, m a
 	renderer.SetPeerCount(len(msg.Peers))
 	if state != nil {
 		state.peerTree = msg.Peers
+		if state.panel != nil && state.panel.kind == "peers" {
+			// The list emptied: the footer's segment is gone with it, and a
+			// panel for a count that no longer exists closes rather than shows
+			// an empty page.
+			if len(msg.Peers) == 0 {
+				closeUIPanel(renderer, state)
+				return true
+			}
+			state.panel.peers = msg.Peers
+		}
 	}
 	if state != nil && state.panel != nil {
 		drawUIPanel(renderer, state)

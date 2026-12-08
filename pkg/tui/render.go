@@ -507,6 +507,10 @@ type Renderer struct {
 	// vpProgressSpan is the screen cell the last paint drew the composer's
 	// ☑N/M plan-progress token on, or a span on no row.
 	vpProgressSpan screenSpan
+	// vpPeerSpan is the screen cells the last paint drew the footer's ⇄ N
+	// token on — the entry that opens the same-tree agents panel — or a span
+	// on no row.
+	vpPeerSpan screenSpan
 	// vpHistoryProgress are the ☑N/M tokens the last paint drew on the
 	// transcript rows that closed a run ("Worked for …") of the view on
 	// screen, in screen cells. They are the drawer's second entry: a run's
@@ -7899,6 +7903,11 @@ type panelLine struct {
 	lead  string
 	text  string
 	style *lipgloss.Style
+	// prelaid says the text is already laid out in columns and cut to the
+	// width: rowsStacks returns lead + text as one row instead of folding it at
+	// spaces, which would collapse the columns' runs of spaces to one. Only the
+	// peers panel's roster sets it, and it cuts its own rows (buildPeersPanel).
+	prelaid bool
 	// chips, when set, takes the place of text: items laid out left to right
 	// panelChipGap cells apart and wrapped whole, so a tab's name and its count
 	// never part across rows (the tab bar).
@@ -7957,6 +7966,13 @@ func (l panelLine) rowsStacks(width int, stack bool) []string {
 			return l.columnRowsStacked(width)
 		}
 		return l.columnRows(width)
+	}
+	if l.prelaid {
+		text := l.text
+		if l.style != nil && text != "" {
+			text = l.style.Render(text)
+		}
+		return []string{l.lead + text}
 	}
 	leadWidth := displayLineWidth(l.lead)
 	chunks := wrapPanelWords(l.text, maxInt(1, width-leadWidth))
@@ -8256,7 +8272,7 @@ func drawUIPanel(renderer *Renderer, state *streamState) {
 	if renderer == nil || state == nil || state.panel == nil {
 		return
 	}
-	renderer.SetOverlayPanel(buildUIPanel(state.panel, panelSpinnerGlyph()), state.panel.top, false)
+	renderer.SetOverlayPanel(buildUIPanel(state.panel, panelSpinnerGlyph(), renderer.layoutTermWidth()), state.panel.top, false)
 	state.panel.top = false
 }
 
@@ -8267,8 +8283,10 @@ func panelSpinnerGlyph() string {
 }
 
 // buildUIPanel renders the /status or /mcp panel's content. It is a pure
-// function of the panel, so tests can lay it out at any width.
-func buildUIPanel(panel *uiPanel, spinner string) slashPanel {
+// function of the panel, so tests can lay it out at any width. width is the
+// terminal width the panel is built for; only the peers panel needs it, because
+// its rows are cut once here rather than folded at layout time.
+func buildUIPanel(panel *uiPanel, spinner string, width int) slashPanel {
 	b := newPanelBuilder()
 	if panel == nil {
 		return b.panel()
@@ -8280,8 +8298,69 @@ func buildUIPanel(panel *uiPanel, spinner string) slashPanel {
 		buildMCPPanel(b, panel, spinner)
 	case "lsp":
 		buildLSPPanel(b, panel, spinner)
+	case "peers":
+		buildPeersPanel(b, panel, width)
 	}
 	return b.panel()
+}
+
+// peerListHeaderWord is the peer_list card's own header word
+// (pkg/tool/header_parts.go, "Listed agents"): the panel's head uses the same
+// two words so the card and the panel read as one thing.
+const peerListHeaderWord = "Listed agents"
+
+// buildPeersPanel is the panel the footer's ⇄ N opens: the same-tree agents,
+// one row each, drawn as the peer_list card draws its roster — minus the
+// idle-age column, which WorkTreePeer does not carry — and nothing else: no
+// columns of explanation, no second section.
+func buildPeersPanel(b *panelBuilder, panel *uiPanel, width int) {
+	b.title(peerListHeaderWord)
+	for _, line := range peerListPanelRows(panel.peers, width) {
+		b.prelaid(panelIndent, line)
+	}
+	b.hint("Esc to close PgUp/PgDn to scroll")
+}
+
+// peerListPanelRows lays the roster out as the card does (peerListCardRows,
+// fitPeerListDetail): a status mark, the name, the state, then what the agent
+// is doing and where — in that order, cut with an ellipsis, never wrapped.
+// Every row is same-tree by construction, so each ends the way the card's
+// same-tree rows do.
+func peerListPanelRows(peers []tool.WorkTreePeer, width int) []string {
+	readable := make([]tool.ReadablePeer, 0, len(peers))
+	for _, peer := range peers {
+		readable = append(readable, tool.ReadablePeer{Name: peer.Name, Kind: peer.Kind, Status: peer.Status, Task: peer.Task, SameTree: true})
+	}
+	rows := peerListCardRows(readable)
+	nameW, stateW := 0, 0
+	for _, row := range rows {
+		nameW = maxInt(nameW, runewidth.StringWidth(row.name))
+		stateW = maxInt(stateW, row.stateW)
+	}
+	nameW = min(nameW, peerListNameMaxWidth)
+	// The overlay lays a row out in termWidth - viewportRightPadding cells and
+	// the row's lead takes panelIndent of them (the paint in reducer.go,
+	// rowsStacks in render.go). What the mark, its space and the two column gaps
+	// take is the row's own.
+	rowWidth := max(1, width-viewportRightPadding-displayLineWidth(panelIndent))
+	// The mark, the name and the state are the row's identity, and they always
+	// fit: the name gives way first, and the detail — which fitPeerListDetail
+	// keeps inside detailW — is dropped when nothing is left for it. Cutting
+	// the finished row instead would have to cut through its styling.
+	nameW = min(nameW, max(1, rowWidth-2-stateW-2*len(peerListColumnGap)))
+	detailW := rowWidth - 2 - nameW - stateW - 2*len(peerListColumnGap)
+	grey := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	lines := make([]string, 0, len(rows))
+	for _, row := range rows {
+		mark := lipgloss.NewStyle().Foreground(lipgloss.Color(row.color))
+		line := mark.Render(row.glyph) + " " + runewidth.FillRight(truncateMiddle(row.name, nameW), nameW) + peerListColumnGap
+		line += mark.Render(row.state) + strings.Repeat(" ", stateW-row.stateW)
+		if detail := fitPeerListDetail(row, detailW); detail != "" {
+			line += peerListColumnGap + grey.Render(detail)
+		}
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 // panelBuilder accumulates a panel's lines.
@@ -8318,6 +8397,13 @@ func (b *panelBuilder) subtitle(text string) {
 // text adds styled body text wrapped under prefix.
 func (b *panelBuilder) text(prefix, text string, style *lipgloss.Style) {
 	b.body = append(b.body, panelLine{lead: prefix, text: text, style: style})
+}
+
+// prelaid adds a body row whose text is already laid out in columns and cut to
+// the panel's width, so the layout must neither fold it nor collapse its runs of
+// spaces (panelLine.prelaid).
+func (b *panelBuilder) prelaid(prefix, text string) {
+	b.body = append(b.body, panelLine{lead: prefix, text: text, prelaid: true})
 }
 
 func (b *panelBuilder) blank() { b.body = append(b.body, panelLine{}) }
