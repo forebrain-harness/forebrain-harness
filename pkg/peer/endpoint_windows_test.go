@@ -291,6 +291,13 @@ func primitiveRead(t *testing.T, pipe, event windows.Handle, buf []byte, deadlin
 // primitiveTryPeerSID is the SID of whoever is on the other end of pipe, read
 // by impersonating them. Impersonation is per OS thread, so the calls that
 // make it and undo it must not be split across threads.
+//
+// Windows refuses this on a client handle ("Incorrect function", before and
+// after a message has crossed), so a client names the server through
+// primitiveServerProcessSID instead. On a server handle it answers at once —
+// but only for a client that asked for identification-level security quality
+// of service; a plain client answers "Unable to impersonate using a named pipe
+// until data has been read from that pipe" until the server has read from it.
 func primitiveTryPeerSID(pipe windows.Handle) (*windows.SID, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -315,6 +322,41 @@ func primitiveTryPeerSID(pipe windows.Handle) (*windows.SID, error) {
 		return nil, err
 	}
 	return user.User.Sid, nil
+}
+
+// primitiveProcessSID is the user of the process pid, read from that process's
+// own token. A process this user may not open answers with an error, which is
+// a refusal and not an identity.
+func primitiveProcessSID(pid uint32) (*windows.SID, error) {
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseHandle(process)
+	var token windows.Token
+	if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token); err != nil {
+		return nil, err
+	}
+	defer token.Close()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	return user.User.Sid, nil
+}
+
+// primitiveServerProcessSID is the user of the process that owns the pipe
+// instance this handle is connected to: the pid the kernel names for it, and
+// that process's own token.
+func primitiveServerProcessSID(pipe windows.Handle) (*windows.SID, error) {
+	var pid uint32
+	if err := windows.GetNamedPipeServerProcessId(pipe, &pid); err != nil {
+		return nil, err
+	}
+	if pid == 0 {
+		return nil, errors.New("the pipe names no server process")
+	}
+	return primitiveProcessSID(pid)
 }
 
 // probeIdentity records what one end of a pipe can say about the other.
@@ -361,11 +403,20 @@ func TestWindowsPipeProvesThePeerPIDAndUser(t *testing.T) {
 		t.Fatalf("the client sees server pid %d, want %d", serverPID, os.Getpid())
 	}
 
-	// Nothing has been read yet: a server that refuses a foreign peer before it
-	// serves anything needs the identity here.
+	// The server names its peer by impersonating it, and can do so before any
+	// message has crossed: that is what lets a server refuse a foreign peer
+	// before it serves anything.
 	probeIdentity(t, "server, before any read", server, self)
-	probeIdentity(t, "client, before any read", client, self)
 
+	// The client names the server through the pid the kernel gives it and that
+	// process's own token.
+	if sid, err := primitiveServerProcessSID(client); err != nil {
+		t.Fatalf("the client could not name the server's process: %v", err)
+	} else if !windows.EqualSid(sid, self) {
+		t.Fatalf("the client sees server SID %s, want %s", sid.String(), self.String())
+	}
+
+	// Both routes still answer once a message has crossed.
 	buf := make([]byte, 4096)
 	primitiveWrite(t, client, clientEvent, []byte("from the client\n"))
 	if n, err := primitiveRead(t, server, serverEvent, buf, time.Now().Add(5*time.Second)); err != nil ||
@@ -373,29 +424,37 @@ func TestWindowsPipeProvesThePeerPIDAndUser(t *testing.T) {
 		t.Fatalf("the server did not read the client's message: %d bytes, %v", n, err)
 	}
 	probeIdentity(t, "server, after a read", server, self)
-
-	primitiveWrite(t, server, serverEvent, []byte("from the server\n"))
-	if n, err := primitiveRead(t, client, clientEvent, buf, time.Now().Add(5*time.Second)); err != nil ||
-		string(buf[:n]) != "from the server\n" {
-		t.Fatalf("the client did not read the server's message: %d bytes, %v", n, err)
+	if sid, err := primitiveServerProcessSID(client); err != nil || !windows.EqualSid(sid, self) {
+		t.Fatalf("the client lost the server's identity after a read: %v", err)
 	}
-	probeIdentity(t, "client, after a read", client, self)
 }
 
-// TestWindowsPipeIdentityWithoutSQOS answers the same question for a client
-// that asks for no security quality of service, so the shape the protocol uses
-// can be told apart from the shape Windows prefers.
-func TestWindowsPipeIdentityWithoutSQOS(t *testing.T) {
+// TestWindowsPipeIdentityNeedsTheClientSQOS pins why the protocol's client
+// asks for identification-level security quality of service: without it the
+// server cannot name its peer until it has read from the pipe, and a server
+// that has to read first has already accepted the connection.
+func TestWindowsPipeIdentityNeedsTheClientSQOS(t *testing.T) {
 	self := primitiveSelfSID(t)
 	server, serverEvent, client, clientEvent := primitiveConnectedPipe(t, false)
 
-	probeIdentity(t, "server, before any read, plain client", server, self)
+	if _, err := primitiveTryPeerSID(server); err == nil {
+		t.Fatal("a plain client could be impersonated before any read; the server no longer needs the client's SQOS")
+	}
 	buf := make([]byte, 4096)
 	primitiveWrite(t, client, clientEvent, []byte("from the client\n"))
 	if _, err := primitiveRead(t, server, serverEvent, buf, time.Now().Add(5*time.Second)); err != nil {
 		t.Fatalf("the server did not read the client's message: %v", err)
 	}
 	probeIdentity(t, "server, after a read, plain client", server, self)
+}
+
+// TestWindowsPipeProcessTokenRefusesAPidThatIsGone is the other half of the
+// client's route: a pid that names no process must produce an error, so a pipe
+// left behind by a dead process cannot be made to yield an identity.
+func TestWindowsPipeProcessTokenRefusesAPidThatIsGone(t *testing.T) {
+	if _, err := primitiveProcessSID(0xffffffff); err == nil {
+		t.Fatal("a pid that names no process produced a token")
+	}
 }
 
 func TestWindowsPipeZeroLengthMessageIsEOF(t *testing.T) {
