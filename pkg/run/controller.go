@@ -337,6 +337,59 @@ func (c *Controller) SessionQueue(sessionID string) *InputQueue {
 	return c.sessionQueueLocked(sessionID)
 }
 
+// forgetSession drops the input queue of a session nothing reaches any more.
+// A queue is created on demand, so the entry is only worth keeping while
+// something holds it: a run of that session, a channel of that session, or a
+// message queued in it.
+func (c *Controller) forgetSession(sessionID string) {
+	if c == nil {
+		return
+	}
+	subagentChannelsMu.Lock()
+	defer subagentChannelsMu.Unlock()
+	c.forgetSessionLocked(sessionID)
+}
+
+// forgetSessionLocked is forgetSession with the channel table's lock held, so
+// no channel can appear for this session while the entry is dropped.
+//
+// The queue object itself belongs to the controller, and the subagent channel
+// of the same worker session holds the same object: while that channel
+// exists, the two must agree on one queue, or the controller would hand a
+// later caller a different one.
+func (c *Controller) forgetSessionLocked(sessionID string) {
+	if c == nil {
+		return
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	q := c.inputs[sessionID]
+	if q == nil {
+		return
+	}
+	if _, held := subagentChannels[sessionID]; held {
+		return
+	}
+	// A run of this session still holds the queue as its input.
+	for _, live := range c.liveRunsLocked() {
+		if live.SessionID == sessionID {
+			return
+		}
+	}
+	if q.Runtime() != nil {
+		return
+	}
+	preview := q.Preview()
+	if len(preview.Steers) > 0 || len(preview.Rejected) > 0 || len(preview.FollowUp) > 0 {
+		return
+	}
+	delete(c.inputs, sessionID)
+}
+
 // Release closes a finishing run's input and decides what follows it: the
 // run's turn runtime is detached, then the boundary b is applied to the
 // conversation's queue. The run stops owning the queue in the same step, so
@@ -578,12 +631,20 @@ func (c *Controller) Finish(runID string) bool {
 	state.input = nil
 	sessionID := state.SessionID
 	locked := state.locked
+	kind := state.kind
 	state.mu.Unlock()
 	c.mu.Lock()
 	lock := c.sessions[sessionID]
 	c.mu.Unlock()
 	if locked && lock != nil {
 		lock <- struct{}{}
+	}
+	// A subagent's worker session keeps its queue only as long as its run
+	// does: the queue is created on demand, so the entry can go once the run
+	// is over and the queue is settled. A conversation's own queue outlives
+	// its turns — that is what a conversation is — so it stays.
+	if kind == RunKindSubagent {
+		c.forgetSession(sessionID)
 	}
 	return true
 }

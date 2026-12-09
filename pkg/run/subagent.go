@@ -756,6 +756,10 @@ type subagentChannel struct {
 	sessionID string
 	store     *state.SessionStore
 	queue     *InputQueue
+	// control is the run controller that owns the queue. The channel reaches
+	// the controller through it, and the eviction reaches the controller's
+	// own map of queues through it too.
+	control *Controller
 
 	// exec is a one-slot semaphore: one execution of this subagent runs at a
 	// time. A second caller — the model's subagent_continue colliding with a
@@ -844,9 +848,17 @@ type subagentTaskKey struct {
 // queue is the run controller's for that session, so the channel and the
 // controller agree on one queue.
 func subagentChannelFor(fac Factory, record agent.HistoryEntry) *subagentChannel {
-	workerSessionID := strings.TrimSpace(record.WorkerSessionID)
 	subagentChannelsMu.Lock()
 	defer subagentChannelsMu.Unlock()
+	return subagentChannelForLocked(fac, record)
+}
+
+// subagentChannelForLocked is subagentChannelFor with the channel table's
+// lock already held. The execution path needs the channel and the lock in
+// the same breath — it takes the channel's execution slot under the lock — so
+// the body lives here.
+func subagentChannelForLocked(fac Factory, record agent.HistoryEntry) *subagentChannel {
+	workerSessionID := strings.TrimSpace(record.WorkerSessionID)
 	ch := subagentChannels[workerSessionID]
 	if ch == nil {
 		ch = &subagentChannel{
@@ -861,6 +873,7 @@ func subagentChannelFor(fac Factory, record agent.HistoryEntry) *subagentChannel
 			ch.store = fac.Owner.SessionStore
 		}
 		if control := fac.ownerControl(); control != nil {
+			ch.control = control
 			ch.queue = control.SessionQueue(workerSessionID)
 			ch.queue.SetChangeHook(ch.queueChanged)
 		}
@@ -879,6 +892,126 @@ func subagentChannelFor(fac Factory, record agent.HistoryEntry) *subagentChannel
 		ch.worktree = dir
 	}
 	return ch
+}
+
+// subagentChannelForExecution returns the channel of one subagent and takes
+// its one execution slot in the same breath, so a concurrent sweep cannot
+// drop the channel between finding it and taking the slot: a dropped channel
+// would let a second execution start on the same worker session, which is the
+// one thing the slot exists to prevent.
+//
+// It reports false when the slot is already held — the caller then waits for
+// it, outside the table lock.
+func subagentChannelForExecution(fac Factory, record agent.HistoryEntry) (*subagentChannel, bool) {
+	subagentChannelsMu.Lock()
+	defer subagentChannelsMu.Unlock()
+	ch := subagentChannelForLocked(fac, record)
+	select {
+	case ch.exec <- struct{}{}:
+		return ch, true
+	default:
+		return ch, false
+	}
+}
+
+// evictable reports whether nothing reaches this channel any more, so it may
+// be dropped. Every condition here is a keep-condition: a channel that fails
+// one of them stays.
+//
+// The slot test is not implied by the running test. An execution takes the
+// slot before it marks itself running, so a channel between the two holds
+// the slot with no execution on it — dropping it then would let a second
+// execution start on the same worker session. len is the test: a
+// non-blocking receive would consume the slot and break the semaphore.
+func (ch *subagentChannel) evictable() bool {
+	if ch == nil {
+		return false
+	}
+	ch.mu.Lock()
+	running, waiters := ch.running, ch.waiters
+	ch.mu.Unlock()
+	if running != nil {
+		return false
+	}
+	if waiters > 0 {
+		return false
+	}
+	if len(ch.exec) != 0 {
+		return false
+	}
+	if ch.queue == nil {
+		return true
+	}
+	preview := ch.queue.Preview()
+	if len(preview.Steers) > 0 || len(preview.Rejected) > 0 || len(preview.FollowUp) > 0 {
+		return false
+	}
+	return ch.queue.Runtime() == nil
+}
+
+// evictIdleSubagentChannel drops one channel from the channel tables when
+// nothing reaches it any more.
+func evictIdleSubagentChannel(ch *subagentChannel) {
+	if ch == nil {
+		return
+	}
+	subagentChannelsMu.Lock()
+	defer subagentChannelsMu.Unlock()
+	if !ch.evictable() {
+		return
+	}
+	evictSubagentChannel(ch)
+}
+
+// evictSubagentChannel removes one channel from the channel tables. The
+// caller holds subagentChannelsMu.
+//
+// The queue's change hook comes off first: the queue belongs to the run
+// controller and outlives the channel, so a hook still holding the channel
+// would keep it reachable and the leak would stand.
+func evictSubagentChannel(ch *subagentChannel) {
+	if ch == nil {
+		return
+	}
+	ch.queue.SetChangeHook(nil)
+	delete(subagentChannels, ch.workerSessionID)
+	// The index is cleaned by value, not by key: a later channel for the same
+	// conversation and task overwrites the index with the new channel, so the
+	// old one is unreachable by key while still in the table by worker
+	// session. A key-only delete would leave that one behind.
+	for key, indexed := range subagentChannelsByTask {
+		if indexed == ch {
+			delete(subagentChannelsByTask, key)
+		}
+	}
+	if ch.control != nil {
+		ch.control.forgetSessionLocked(ch.workerSessionID)
+	}
+}
+
+// SweepIdleSubagentChannels drops the channels this process holds that no
+// execution, waiter or queued message reaches any more. The channel tables
+// are process-wide, so every subagent ever dispatched holds one for the life
+// of the process unless something removes it; this is what removes it.
+//
+// It runs on the peers' own sweep beat, so it costs no timer of its own.
+func SweepIdleSubagentChannels() {
+	subagentChannelsMu.Lock()
+	defer subagentChannelsMu.Unlock()
+	for _, ch := range subagentChannels {
+		if !ch.evictable() {
+			continue
+		}
+		evictSubagentChannel(ch)
+	}
+}
+
+// releaseExecSlot gives the channel's one execution slot back and then lets
+// the channel go when nothing reaches it any more. The eviction comes after
+// the release: the channel is only idle once the slot is free.
+func (ch *subagentChannel) releaseExecSlot() {
+	<-ch.exec
+	evictIdleSubagentChannel(ch)
 }
 
 func (ch *subagentChannel) setSurface(surface SubagentSurface) {
@@ -1289,15 +1422,19 @@ func subagentResumeAttempt(fac Factory, record agent.HistoryEntry, in Input, ski
 func runSubagentExecution(ctx context.Context, fac Factory, record agent.HistoryEntry,
 	run func(execCtx context.Context) (string, error)) (string, error) {
 	awaited := subagentAwaitedFromContext(ctx)
-	ch := subagentChannelFor(fac, record)
-	select {
-	case ch.exec <- struct{}{}:
-		defer func() { <-ch.exec }()
-	case <-ctx.Done():
-		return "", ctx.Err()
+	ch, acquired := subagentChannelForExecution(fac, record)
+	if acquired {
+		defer ch.releaseExecSlot()
+	} else {
+		select {
+		case ch.exec <- struct{}{}:
+			defer ch.releaseExecSlot()
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
 	}
-	// The slot can free up in the same instant the execution is stopped, and
-	// select picks either: a stopped execution does not start.
+	// The slot can free up in the same instant the execution is stopped: a
+	// stopped execution does not start.
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
