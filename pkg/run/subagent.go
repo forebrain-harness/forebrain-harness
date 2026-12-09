@@ -2172,6 +2172,29 @@ func prepareSubagentExecutionResolved(baseCtx context.Context, fac Factory, d su
 		own.Control.TrackChild(childRunID, workerSessionID, tool.ConversationSessionIDFromContext(baseCtx), cancel)
 		detach = func() { own.Control.Finish(childRunID) }
 	}
+	// From here the child run is registered with the controller, and the
+	// registration owns the worker session's queue: the queue carries the
+	// runtime the registration attached, and a queue that carries one is
+	// kept for the life of the process. A path that leaves without handing
+	// the run over has to give both back — a run left registered is a run
+	// LiveRuns lists forever, and a queue left attached is a queue nothing
+	// will ever release. The defer does that for every early return, so a
+	// new one cannot forget; the flag is the hand-over, after which the
+	// caller owns the detach.
+	var handedOver bool
+	defer func() {
+		if handedOver {
+			return
+		}
+		// The dispatch never started the child, so the runtime on the
+		// worker session's queue is still the registration's placeholder:
+		// it goes with the run, or the queue stays for the life of the
+		// process.
+		if q, _, ok := own.Control.Queue(childRunID); ok {
+			q.Detach()
+		}
+		detach()
+	}()
 	// If the parent agent is in plan mode, the child inherits it: its modestore
 	// entry is set to plan mode so sessionctx.AgentContextForProject (called by
 	// the subagent bridge) reads plan mode, wires AllowedPlanPath, and
@@ -2304,6 +2327,10 @@ func prepareSubagentExecutionResolved(baseCtx context.Context, fac Factory, d su
 		cancel()
 		return preparedSubagent{}, fmt.Errorf("persist subagent session: %w", err)
 	}
+	// The child run and its worker session's queue are the caller's from
+	// here on: the deferred release above stands down, and the execution
+	// releases the queue when it ends.
+	handedOver = true
 	return preparedSubagent{
 		ctx:             cctx,
 		cancel:          cancel,

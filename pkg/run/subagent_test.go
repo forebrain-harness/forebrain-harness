@@ -4099,6 +4099,105 @@ func TestSubagentUsageStaysOutOfTheDispatchingRunsAccumulator(t *testing.T) {
 	}
 }
 
+// controllerQueueCount counts the queues the controller holds, so a test can
+// say that a session's queue is gone without naming the session.
+func controllerQueueCount(c *Controller) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.inputs)
+}
+
+// A dispatch that fails after the child run was registered must leave the
+// controller as it found it. The registration puts the child run in the
+// controller and creates the worker session's queue; a path that returns
+// without releasing them leaves a run the controller lists forever and a
+// queue nothing ever releases.
+func TestSubagentDispatchFailureReleasesTheChildRunAndItsQueue(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	runSvc := &state.RunStore{DB: db}
+	workerSession := "main:conv-1:agent-1:exec-1"
+	ensureRunSessions(t, db, "conv-1", workerSession)
+	parent, err := runSvc.CreateRun(ctx, workerSession, "parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The worker session's row cannot be written: the dispatch fails at its
+	// last step, after the child run was registered.
+	sessionsDB, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "sessions.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := state.NewSessionStore(sessionsDB, "main")
+	if err := sessionsDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	owner := &Runner{Deps: &Deps{RunRT: runSvc, SessionStore: sessions}, SubagentExecutor: usageObservingSubagentExecutor{}, Control: NewController()}
+	base := toolpkg.WithConversationSessionID(
+		toolpkg.WithRunID(llm.WithAgentSessionID(ctx, workerSession), parent.ID),
+		"conv-1",
+	)
+	prep, err := prepareSubagentExecution(base, Factory{AgentName: "main", Owner: owner, Home: t.TempDir()}, "task-1", "do work", "general-purpose")
+	if err == nil {
+		t.Fatalf("the dispatch must fail; it returned %#v", prep)
+	}
+	if !strings.Contains(err.Error(), "persist subagent session") {
+		t.Fatalf("error = %v, want the worker session's persistence to be the failure", err)
+	}
+	if live := owner.Control.LiveRuns(); len(live) != 0 {
+		t.Fatalf("the failed dispatch left %d runs registered: %+v", len(live), live)
+	}
+	if queues := controllerQueueCount(owner.Control); queues != 0 {
+		t.Fatalf("the failed dispatch left %d queues behind", queues)
+	}
+}
+
+// The other side of the release: a dispatch that succeeds hands the child run
+// to the caller, so it stays in the controller — and in the enumeration a
+// surface reads — until the caller finishes it.
+func TestSubagentDispatchKeepsTheChildRunRegistered(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	runSvc := &state.RunStore{DB: db}
+	workerSession := "main:conv-1:agent-1:exec-1"
+	ensureRunSessions(t, db, "conv-1", workerSession)
+	parent, err := runSvc.CreateRun(ctx, workerSession, "parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := &Runner{Deps: &Deps{RunRT: runSvc, SessionStore: state.NewSessionStore(db, "main")}, SubagentExecutor: usageObservingSubagentExecutor{}, Control: NewController()}
+	base := toolpkg.WithConversationSessionID(
+		toolpkg.WithRunID(llm.WithAgentSessionID(ctx, workerSession), parent.ID),
+		"conv-1",
+	)
+	prep, err := prepareSubagentExecution(base, Factory{AgentName: "main", Owner: owner, Home: t.TempDir()}, "task-1", "do work", "general-purpose")
+	if err != nil {
+		t.Fatal(err)
+	}
+	childRunID := strings.TrimSpace(prep.entry.RunID)
+	if childRunID == "" {
+		t.Fatal("the dispatch created no child run")
+	}
+	live := owner.Control.LiveRuns()
+	if len(live) != 1 || live[0].RunID != childRunID || live[0].Kind != RunKindSubagent {
+		t.Fatalf("live runs = %+v, want the child run %q", live, childRunID)
+	}
+	if !owner.Control.Finish(childRunID) {
+		t.Fatal("finish")
+	}
+	if got := owner.Control.LiveRuns(); len(got) != 0 {
+		t.Fatalf("a finished child run is still listed: %+v", got)
+	}
+}
+
 // The persistence port is a no-op on every stand-in executor that only needs
 // the dispatch itself; the persistence tests below use recording executors.
 func (noopSubagentExecutor) PersistSubagentTurn(context.Context, SubagentTurn) {}
