@@ -616,3 +616,93 @@ func TestControllerFindNamesOneLiveRunPerSession(t *testing.T) {
 		t.Fatalf("children of s1 = %d, want 2", children)
 	}
 }
+
+// controllerHasQueue reports whether the controller's own map still holds the
+// queue of a session.
+func controllerHasQueue(c *Controller, sessionID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.inputs[sessionID]
+	return ok
+}
+
+// TestControllerForgetSessionDropsTheQueueOfAnIdleSession pins what the
+// controller's map may drop: the queue of a session nothing reaches — no run,
+// no channel, no message — and nothing else.
+func TestControllerForgetSessionDropsTheQueueOfAnIdleSession(t *testing.T) {
+	c := NewController()
+	if q := c.SessionQueue("ws-idle"); q == nil {
+		t.Fatal("SessionQueue must create the queue")
+	}
+	if !controllerHasQueue(c, "ws-idle") {
+		t.Fatal("the queue must be in the controller's map")
+	}
+
+	// A live run of a session keeps its queue, even a settled one.
+	c.Track("run-live", "ws-live", func() {})
+	live := c.SessionQueue("ws-live")
+	live.Detach()
+	c.forgetSession("ws-live")
+	if !controllerHasQueue(c, "ws-live") {
+		t.Fatal("a session with a live run must keep its queue")
+	}
+
+	// The idle session's queue goes.
+	c.forgetSession("ws-idle")
+	if controllerHasQueue(c, "ws-idle") {
+		t.Fatal("an idle session's queue must be gone")
+	}
+
+	// The session table is the foreground slot table, and this plan leaves it
+	// alone.
+	c.mu.Lock()
+	sessions := len(c.sessions)
+	c.mu.Unlock()
+	if sessions != 0 {
+		t.Fatalf("sessions = %d, want the table left alone", sessions)
+	}
+}
+
+// TestControllerForgetSessionKeepsAQueueThatStillHoldsSomething pins the two
+// conditions that keep a queue: a message the user queued in it, and a turn
+// still attached to it.
+func TestControllerForgetSessionKeepsAQueueThatStillHoldsSomething(t *testing.T) {
+	c := NewController()
+	queued := c.SessionQueue("ws-queued")
+	queued.Steer(Input{Text: "still here"})
+	c.forgetSession("ws-queued")
+	if !controllerHasQueue(c, "ws-queued") {
+		t.Fatal("a queue holding a message must be kept")
+	}
+
+	live := c.SessionQueue("ws-runtime")
+	live.Attach(NewTurnInputRuntime())
+	c.forgetSession("ws-runtime")
+	if !controllerHasQueue(c, "ws-runtime") {
+		t.Fatal("a queue with a turn attached must be kept")
+	}
+}
+
+// TestControllerFinishReleasesASubagentWorkerSession: a subagent's worker
+// session keeps its queue only as long as its run does, while a conversation's
+// own queue outlives its turns — that is what a conversation is.
+func TestControllerFinishReleasesASubagentWorkerSession(t *testing.T) {
+	c := NewController()
+	c.TrackChild("child-1", "ws-child", "conv-1", func() {})
+	child := c.SessionQueue("ws-child")
+	child.Detach()
+	if !controllerHasQueue(c, "ws-child") {
+		t.Fatal("the worker session's queue must be there while its run lives")
+	}
+	c.Finish("child-1")
+	if controllerHasQueue(c, "ws-child") {
+		t.Fatal("a finished subagent run must release its worker session's queue")
+	}
+
+	c.Track("run-primary", "session-primary", func() {})
+	c.SessionQueue("session-primary")
+	c.Finish("run-primary")
+	if !controllerHasQueue(c, "session-primary") {
+		t.Fatal("a conversation's own queue must outlive its turns")
+	}
+}

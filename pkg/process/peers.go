@@ -638,6 +638,10 @@ func (svc *peerService) tick() {
 		// Probing a dead record dials its socket with a 250ms budget, and this
 		// now happens twelve times as often: never under the lock (plan 466).
 		svc.sweepDeadRecords(dir)
+		// The same beat drops the subagent channels this process holds that
+		// nothing reaches any more: they are process-wide, so they would
+		// otherwise stay for the life of the process.
+		run.SweepIdleSubagentChannels()
 	}
 	if rearmed {
 		// A watch that was not holding the directory until now cannot vouch
