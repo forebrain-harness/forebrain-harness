@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -492,11 +493,61 @@ func TestControllerDispatchTagsTheChildWithTheConversation(t *testing.T) {
 	if state.parentSessionID != "conv-1" {
 		t.Fatalf("child parent = %q, want the conversation id conv-1", state.parentSessionID)
 	}
-	if state.SessionID != prep.workerSessionID {
-		t.Fatalf("child session = %q, want the worker session %q", state.SessionID, prep.workerSessionID)
+	if session := controllerRunSession(owner.Control, childRunID); session != prep.workerSessionID {
+		t.Fatalf("child session = %q, want the worker session %q", session, prep.workerSessionID)
 	}
 	if prep.workerSessionID == "" || prep.workerSessionID == "conv-1" {
 		t.Fatalf("worker session = %q; the dispatch must run under its own", prep.workerSessionID)
+	}
+}
+
+// TestControllerRegistrationAndEnumerationDoNotDeadlock pins the lock order
+// of the controller. A registration takes the run's own lock and then the
+// controller's; an enumeration takes the controller's and then the run's. In
+// that order the two are a deadlock: one goroutine holds the run's lock and
+// waits for the controller's, the other holds the controller's and waits for
+// the run's. The pair is not exotic — a subagent dispatch registers a child
+// run while a surface lists what is running — so the two locks are never
+// held together, and this test holds them apart under load.
+//
+// The test fails rather than hangs: a deadlock that never releases the test
+// would be a hung CI job rather than a reported failure.
+func TestControllerRegistrationAndEnumerationDoNotDeadlock(t *testing.T) {
+	c := NewController()
+	// The controller's table holds a crowd of runs, so an enumeration walks
+	// it for long enough to overlap a registration.
+	for i := 0; i < 200; i++ {
+		if !c.TrackChild(fmt.Sprintf("held-%d", i), fmt.Sprintf("ws-held-%d", i), "conv-1", func() {}) {
+			t.Fatal("track")
+		}
+	}
+	const workers = 6
+	const rounds = 300
+	var wg sync.WaitGroup
+	for worker := 0; worker < workers; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for round := 0; round < rounds; round++ {
+				runID := fmt.Sprintf("run-%d-%d", worker, round)
+				c.TrackChild(runID, fmt.Sprintf("ws-%d", worker), "conv-1", func() {})
+				c.LiveRuns()
+				c.Find("conv-1")
+				c.Current()
+				c.Get(runID)
+				c.Finish(runID)
+			}
+		}(worker)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(60 * time.Second):
+		t.Fatal("the controller deadlocked: a registration and an enumeration each held one lock and waited for the other")
 	}
 }
 
@@ -624,6 +675,18 @@ func controllerHasQueue(c *Controller, sessionID string) bool {
 	defer c.mu.Unlock()
 	_, ok := c.inputs[sessionID]
 	return ok
+}
+
+// controllerRunSession reads the session a run belongs to under the
+// controller's lock, which is where a run's session is written.
+func controllerRunSession(c *Controller, runID string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	state, ok := c.runs[runID]
+	if !ok {
+		return ""
+	}
+	return state.SessionID
 }
 
 // TestControllerForgetSessionDropsTheQueueOfAnIdleSession pins what the
