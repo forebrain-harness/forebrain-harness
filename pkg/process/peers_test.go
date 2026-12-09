@@ -260,6 +260,88 @@ func TestPeerServiceRegistersInFBModeByDefault(t *testing.T) {
 	}
 }
 
+// TestPeerRecordListsBackgroundConversations pins what the record says about
+// the conversations this process is still working on after the person left
+// them: each one is an addressable agent of its own kind, in its own tree,
+// and the conversation on screen still comes first.
+func TestPeerRecordListsBackgroundConversations(t *testing.T) {
+	env := peerTestEnvFor(t, "tui", func() string { return "sess-a" })
+	launch := env.LaunchDir
+	other := t.TempDir()
+	stop := env.StartPeers(context.Background(), PeerSurface{
+		Kind:           "tui",
+		CurrentSession: func() string { return "sess-a" },
+		SessionRoot: func(sid string) string {
+			if sid == "sess-b" {
+				return other
+			}
+			return launch
+		},
+	})
+	defer stop()
+	waitFor(t, "the FB record", func() bool { return ownRecord(t, env.dirs.fbDir) != nil })
+
+	// Two conversations are running: the one on screen, and one the person
+	// left behind.
+	if _, err := env.Control.Begin(context.Background(), "run-a", "sess-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Control.Begin(context.Background(), "run-b", "sess-b"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the record to list both conversations", func() bool {
+		rec := ownRecord(t, env.dirs.fbDir)
+		return rec != nil && rec.Forebrain != nil && len(rec.Forebrain.Agents) == 2
+	})
+	agents := ownRecord(t, env.dirs.fbDir).Forebrain.Agents
+	if agents[0].Kind != peer.AgentKindPrimary || agents[0].ID != "sess-a" {
+		t.Fatalf("the first agent = %+v, want the conversation on screen", agents[0])
+	}
+	background := agents[1]
+	if background.Kind != peer.AgentKindBackground || background.ID != "sess-b" {
+		t.Fatalf("the second agent = %+v, want the background conversation", background)
+	}
+	if background.Root != other {
+		t.Fatalf("the background conversation's root = %q, want %q", background.Root, other)
+	}
+	if background.Status != peer.StatusBusy {
+		t.Fatalf("the background conversation's status = %q, want busy", background.Status)
+	}
+	if background.Name != peerSlug(filepath.Base(other)) {
+		t.Fatalf("the background conversation's name = %q", background.Name)
+	}
+}
+
+// TestPeerRecordLeavesTheGatewayFaceAlone pins that the gateway's face says
+// what it always said: its runs are tracked by the conversation they serve,
+// and every one of them would read as a conversation this process had left
+// behind.
+//
+// The gateway never registers a record of its own, so the face is exercised
+// directly: what it would publish is the question.
+func TestPeerRecordLeavesTheGatewayFaceAlone(t *testing.T) {
+	env := peerTestEnvFor(t, "gateway", nil)
+	if _, err := env.Control.Begin(context.Background(), "run-gw", "sess-gw"); err != nil {
+		t.Fatal(err)
+	}
+	svc := &peerService{
+		env:        env.Environment,
+		surface:    PeerSurface{Kind: "gateway"},
+		gatewayID:  "gw-1",
+		name:       "gateway-1",
+		startedAt:  time.Now().UnixMilli(),
+		branch:     map[string]peerBranchEntry{},
+		agentTrees: map[string]agentTreeEntry{},
+	}
+	_, agents := svc.statusAndAgentsLocked(env.LaunchDir)
+	if len(agents) != 1 {
+		t.Fatalf("the gateway's agents = %+v, want only the process itself", agents)
+	}
+	if agents[0].Kind != peer.AgentKindPrimary {
+		t.Fatalf("the gateway's only agent = %+v, want the process itself", agents[0])
+	}
+}
+
 // captureHandler collects the control frames a test's sender server receives.
 type captureHandler struct {
 	frames chan peer.Frame

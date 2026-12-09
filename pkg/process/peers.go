@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1162,7 +1163,8 @@ func (svc *peerService) sessionID() string {
 
 // statusAndAgentsLocked computes the process status and the extension
 // block's agent list. The TUI lists the conversation on screen and its live
-// subagents, all of them working in root.
+// subagents, all of them working in root, and the conversations this process
+// is still working on after the person left them.
 func (svc *peerService) statusAndAgentsLocked(root string) (string, []peer.ExtAgent) {
 	if svc.env == nil {
 		return peer.StatusIdle, nil
@@ -1176,7 +1178,7 @@ func (svc *peerService) statusAndAgentsLocked(root string) (string, []peer.ExtAg
 	primary := peer.ExtAgent{
 		ID:     sid,
 		Name:   svc.name,
-		Kind:   "primary",
+		Kind:   peer.AgentKindPrimary,
 		Root:   root,
 		Branch: svc.branchFor(root),
 		Status: status,
@@ -1184,7 +1186,75 @@ func (svc *peerService) statusAndAgentsLocked(root string) (string, []peer.ExtAg
 		Mode:   svc.modeFor(ctx, sid),
 		Since:  svc.startedAt,
 	}
-	return status, append([]peer.ExtAgent{primary}, svc.subagentsFor(ctx, sid, svc.name, root)...)
+	agents := append([]peer.ExtAgent{primary}, svc.subagentsFor(ctx, sid, svc.name, root)...)
+	return status, append(agents, svc.backgroundAgents(ctx, sid)...)
+}
+
+// backgroundAgents lists the conversations this process is still working on
+// after the person left them: each conversation's own agent and the subagents
+// it dispatched. They are addressable like any other agent — another process
+// can see them, and can ask for them to be stopped — so they carry their own
+// kind and their own tree.
+//
+// The gateway's face is left out: its runs are tracked by the conversation
+// they serve, its own session id names the process rather than a conversation,
+// and every run of it would read as a conversation this process had left
+// behind (owner 2026-12-09).
+func (svc *peerService) backgroundAgents(ctx context.Context, current string) []peer.ExtAgent {
+	if svc.env == nil || svc.env.Control == nil {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(svc.surface.Kind), "gateway") {
+		return nil
+	}
+	sessions := svc.backgroundSessions(current)
+	if len(sessions) == 0 {
+		return nil
+	}
+	agents := make([]peer.ExtAgent, 0, len(sessions))
+	for _, sid := range sessions {
+		root := svc.sessionRootLocked(sid)
+		// The name is the tree's own, so a conversation in another work tree
+		// reads as that tree. It is not derived through peer.DeriveName: that
+		// asks the rendezvous directory whether a name is taken, and this
+		// runs on every beat of the heartbeat.
+		name := peerSlug(filepath.Base(strings.TrimSpace(root)))
+		agents = append(agents, peer.ExtAgent{
+			ID:     sid,
+			Name:   name,
+			Kind:   peer.AgentKindBackground,
+			Root:   root,
+			Branch: svc.branchFor(root),
+			Status: svc.sessionStatus(sid),
+			Task:   svc.sessionTask(sid),
+			Mode:   svc.modeFor(ctx, sid),
+			Since:  svc.startedAt,
+		})
+		agents = append(agents, svc.subagentsFor(ctx, sid, name, root)...)
+	}
+	return agents
+}
+
+// backgroundSessions lists the conversations this process is still working on,
+// other than the one on screen, in conversation-id order. A conversation is in
+// the list while its own run is live: a run parked on an approval gate is
+// waiting for the person, not finished.
+func (svc *peerService) backgroundSessions(current string) []string {
+	seen := map[string]bool{}
+	var sessions []string
+	for _, live := range svc.env.Control.LiveRuns() {
+		if live.Kind != run.RunKindPrimary {
+			continue
+		}
+		sid := strings.TrimSpace(live.SessionID)
+		if sid == "" || sid == current || seen[sid] {
+			continue
+		}
+		seen[sid] = true
+		sessions = append(sessions, sid)
+	}
+	sort.Strings(sessions)
+	return sessions
 }
 
 // sessionStatus is one session's status as the record reports it: busy while
@@ -1245,7 +1315,7 @@ func (svc *peerService) subagentsFor(ctx context.Context, sid, primaryName, root
 		agents = append(agents, peer.ExtAgent{
 			ID:     sid + "/" + sub.Key,
 			Name:   name,
-			Kind:   "subagent",
+			Kind:   peer.AgentKindSubagent,
 			Parent: sid,
 			Root:   tree,
 			Branch: svc.branchFor(tree),

@@ -25,6 +25,19 @@ const (
 	StatusWaiting = "waiting"
 )
 
+// The kinds an addressable agent can carry. Claude Code ignores the extension
+// block these live in, so they are forebrain's own vocabulary and a new one
+// costs the interop face nothing.
+const (
+	// AgentKindPrimary is a conversation's own agent.
+	AgentKindPrimary = "primary"
+	// AgentKindSubagent is a subagent a conversation dispatched.
+	AgentKindSubagent = "subagent"
+	// AgentKindBackground is a conversation this process is still working on
+	// after the person left it: it is running, and it is not on screen.
+	AgentKindBackground = "background"
+)
+
 // maxRecordSize is the size past which a record is not ours to interpret (the
 // same cap Claude Code reads with).
 const maxRecordSize = 262144
