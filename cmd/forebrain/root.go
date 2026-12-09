@@ -118,6 +118,13 @@ func prepPersistentHome(cmd *cobra.Command, args []string) error {
 	// first record, so a command that never logs leaves none behind. The
 	// terminal keeps the console format it always had; the log is the second
 	// destination, not a replacement (plan 285).
+	//
+	// The log replaced here is closed: a process runs one command, but a test
+	// process runs many against fresh homes, and an unclosed log keeps its
+	// home's files open — which Windows cannot remove.
+	if prev := telemetry.DefaultEventLog(); prev != nil {
+		_ = prev.Close()
+	}
 	telemetry.SetDefaultEventLog(telemetry.OpenEventLog(root, "cli"))
 	slog.SetDefault(slog.New(telemetry.NewFanoutHandler(
 		stderrLogHandler(defaultSlogLevel(), true),

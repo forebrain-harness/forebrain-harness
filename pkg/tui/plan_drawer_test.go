@@ -1303,7 +1303,9 @@ func TestPlanDrawerWheelScrollsTheList(t *testing.T) {
 		if up {
 			delta = -wheelScrollLines
 		}
-		r.HandleMouse(inputEvent{kind: inputEventMouseWheel, wheelDelta: delta, mouseCol: col, mouseRow: row, at: time.Now()})
+		// The report names the screen on the terminal when it was read: the
+		// last paint's own timestamp, which the clock cannot read behind.
+		r.HandleMouse(inputEvent{kind: inputEventMouseWheel, wheelDelta: delta, mouseCol: col, mouseRow: row, at: latestPaintTime(r)})
 	}
 	notch(false, r.vpDrawerLayout.leftWidth+2, 3)
 	if got, want := r.planDrawer.scroll, wheelScrollLines; got != want {
@@ -1354,7 +1356,11 @@ func TestPlanDrawerHoverHighlightsOnlyTheToken(t *testing.T) {
 	drainCaretRequest()
 
 	move := func(col, row int) {
-		r.HandleMouse(inputEvent{kind: inputEventMouseMove, mouseCol: col, mouseRow: row, at: time.Now()})
+		// The report names the screen on the terminal when it was read: the
+		// last paint's own timestamp, not time.Now() — the clock can read
+		// slightly behind a paint it has already served, which would resolve
+		// the hover against a screen without the token.
+		r.HandleMouse(inputEvent{kind: inputEventMouseMove, mouseCol: col, mouseRow: row, at: latestPaintTime(r)})
 	}
 	move(span.startCol+1, span.row)
 	hovered := r.vpPainted[span.row]

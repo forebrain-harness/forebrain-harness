@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func TestResolveWithinRoots_AllowsDirectChild(t *testing.T) {
@@ -65,9 +67,7 @@ func TestResolveWithinRoots_BlocksSymlinkEscape(t *testing.T) {
 	root := t.TempDir()
 	outsideDir := t.TempDir()
 	link := filepath.Join(root, "link")
-	if err := os.Symlink(outsideDir, link); err != nil {
-		t.Skipf("symlink unsupported on this environment: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, outsideDir, link)
 	target := filepath.Join(link, "secret.txt")
 	_, err := ResolveWithinRoots(target, []string{root})
 	if err == nil {
@@ -85,9 +85,7 @@ func TestResolveWithinRoots_AllowsSymlinkInsideRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, "alias")
-	if err := os.Symlink(targetDir, link); err != nil {
-		t.Skipf("symlink unsupported on this environment: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, targetDir, link)
 	target := filepath.Join(link, "ok.txt")
 	got, err := ResolveWithinRoots(target, []string{root})
 	if err != nil {

@@ -72,6 +72,7 @@ func TestPIDDomain(t *testing.T) {
 }
 
 func TestAlive(t *testing.T) {
+	peerPOSIX(t)
 	self := os.Getpid()
 	start, ok := ProcStart(self)
 	if !ok {
@@ -118,3 +119,4 @@ func deadPID(t *testing.T) int {
 	}
 	return cmd.Process.Pid
 }
+

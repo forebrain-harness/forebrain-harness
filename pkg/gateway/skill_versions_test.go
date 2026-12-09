@@ -16,6 +16,8 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/stretchr/testify/require"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 // newSkillVersionsServer builds a gateway server whose active primary agent
@@ -243,7 +245,7 @@ func TestSkillToggleRefusesDraftOnlySkill(t *testing.T) {
 
 	rr := httptest.NewRecorder()
 	s.handleSkillsToggle(rr, httptest.NewRequest(http.MethodPost, "/api/skills/toggle",
-		strings.NewReader(`{"enabled_paths":["`+draftOnly+`"]}`)))
+		strings.NewReader(`{"enabled_paths":["`+testkit.JSONPath(t, draftOnly)+`"]}`)))
 	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "publish it first")
 }

@@ -81,7 +81,15 @@ func captureStderr(t *testing.T) (restore func(), read func(*testing.T) string) 
 	prev := os.Stderr
 	os.Stderr = f
 	var once sync.Once
-	restore = func() { once.Do(func() { os.Stderr = prev }) }
+	// The capture file is closed with the restore: Windows refuses to remove a
+	// directory that still holds an open file, and the reads below reopen it by
+	// name anyway.
+	restore = func() {
+		once.Do(func() {
+			os.Stderr = prev
+			_ = f.Close()
+		})
+	}
 	t.Cleanup(restore)
 	read = func(t *testing.T) string {
 		t.Helper()

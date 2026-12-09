@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -12,18 +13,22 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/stretchr/testify/require"
 )
 
 func TestSkillRootAndName(t *testing.T) {
+	// The split is filepath-based, so the fixtures use the platform's own
+	// separator: a skill path reaching this helper was built by the process
+	// that found it, not typed in a unix shell.
 	cases := []struct {
 		path      string
 		root      string
 		name      string
 		draftOnly bool
 	}{
-		{"/a/skills/gateway-ops", "/a/skills", "gateway-ops", false},
-		{"/a/skills/.drafts/gateway-5xx", "/a/skills", "gateway-5xx", true},
+		{filepath.FromSlash("/a/skills/gateway-ops"), filepath.FromSlash("/a/skills"), "gateway-ops", false},
+		{filepath.FromSlash("/a/skills/.drafts/gateway-5xx"), filepath.FromSlash("/a/skills"), "gateway-5xx", true},
 		{"", "", "", false},
 	}
 	for _, tc := range cases {
@@ -153,18 +158,39 @@ func TestSkillChangesBodyKeepsDiffMarkers(t *testing.T) {
 }
 
 // tuiFakeGit puts a shell script named git at the front of PATH: the panel's
-// paths must never run the real one.
+// paths must never run the real one. On Windows a .bat shim beside the script
+// is what makes it findable at all — the loader resolves executables through
+// PATHEXT, and a bare "git" file is not one of them.
 func tuiFakeGit(t *testing.T, body string) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 		t.Fatalf("write fake git: %v", err)
 	}
+	if runtime.GOOS == "windows" {
+		sh, ok := testkit.POSIXShellForWindows()
+		if !ok {
+			t.Skip("no POSIX shell (Git for Windows) is installed")
+		}
+		shim := "@\"" + sh + "\" \"%~dp0git\" %*\r\n"
+		if err := os.WriteFile(filepath.Join(dir, "git.bat"), []byte(shim), 0o644); err != nil {
+			t.Fatalf("write fake git shim: %v", err)
+		}
+	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // skillStateWithSource is a published skill whose current version came from
 // repo at revision rev.
+
+// fileSourceRef is a file:// URL git accepts on every platform: the path is
+// slash-spelled and rooted, so a Windows C:\... becomes file:///C:/... The
+// bare "file://"+dir spelling puts backslashes in the URL's host, which does
+// not parse.
+func fileSourceRef(dir string) string {
+	return "file:///" + strings.TrimPrefix(filepath.ToSlash(dir), "/")
+}
+
 func skillStateWithSource(repo, rev string) skill.SkillVersionState {
 	return skill.SkillVersionState{
 		Name:    "demo",
@@ -197,7 +223,7 @@ func TestSkillUpdateMarkerNeverWaitsOnTheNetwork(t *testing.T) {
 // TestSkillUpdateMarkerReadsTheCachedAnswer pins the positive side: once a
 // probe has answered, the marker is drawn from the cache alone.
 func TestSkillUpdateMarkerReadsTheCachedAnswer(t *testing.T) {
-	repo := "file://" + t.TempDir()
+	repo := fileSourceRef(t.TempDir())
 	tuiFakeGit(t, "echo "+strings.Repeat("a", 40))
 	skill.ForgetRemoteHeadCache()
 	t.Cleanup(skill.ForgetRemoteHeadCache)

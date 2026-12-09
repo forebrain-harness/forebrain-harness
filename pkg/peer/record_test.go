@@ -8,6 +8,7 @@ import (
 )
 
 func TestWriteRecordRoundTrip(t *testing.T) {
+	peerPOSIX(t)
 	dir := t.TempDir()
 	record := Record{
 		PID:                 4242,
@@ -160,3 +161,4 @@ func TestReadRecordsOfAMissingDirectory(t *testing.T) {
 		t.Fatalf("ReadRecords of a missing directory = %#v", records)
 	}
 }
+

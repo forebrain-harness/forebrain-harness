@@ -541,7 +541,10 @@ func TestIsTextFileSniffMatrix(t *testing.T) {
 		// prefix), so only the extension can keep a truncated image out of the
 		// text editor.
 		{"truncated.png", []byte("\x89PNG"), false},
-		{"nul.bin", []byte("hello\x00world"), false},
+		// Not "nul.bin": on Windows NUL is a reserved device name in any
+		// extension, so the write would vanish into the device and the file
+		// would sniff as an empty text file.
+		{"with-nul.bin", []byte("hello\x00world"), false},
 		// Invalid UTF-8 is not enough on its own: Go's sniffer answers
 		// text/plain for high bytes that are no control characters, so the
 		// binary verdict comes from a payload it calls octet-stream.

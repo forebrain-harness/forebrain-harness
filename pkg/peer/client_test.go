@@ -6,9 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func TestSendToAMissingSocket(t *testing.T) {
+	peerPOSIX(t)
 	dirs := isolate(t)
 	missing := filepath.Join(dirs.sockets, "nobody.sock")
 	frame := NewUserFrame(UserFrameOptions{From: "uds:/tmp/x.sock", Content: "hi"})
@@ -18,13 +21,12 @@ func TestSendToAMissingSocket(t *testing.T) {
 }
 
 func TestSendRefusesASymlinkWhenAsked(t *testing.T) {
+	peerPOSIX(t)
 	dirs := isolate(t)
 	collector := newCollector()
 	server := startServer(t, peerSocketPath(t, dirs, "real"), "", collector)
 	link := peerSocketPath(t, dirs, "link")
-	if err := os.Symlink(server.Path, link); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, server.Path, link)
 
 	frame := NewUserFrame(UserFrameOptions{From: "uds:/tmp/x.sock", Content: "hi"})
 	err := Send(context.Background(), link, frame, SendOptions{NoFollowSymlink: true})
@@ -39,6 +41,7 @@ func TestSendRefusesASymlinkWhenAsked(t *testing.T) {
 }
 
 func TestSendChecksThePeerPID(t *testing.T) {
+	peerPOSIX(t)
 	dirs := isolate(t)
 	collector := newCollector()
 	server := startServer(t, peerSocketPath(t, dirs, "pid"), "", collector)
@@ -61,6 +64,7 @@ func TestSendChecksThePeerPID(t *testing.T) {
 }
 
 func TestSendRejectsAnUnencodableFrame(t *testing.T) {
+	peerPOSIX(t)
 	dirs := isolate(t)
 	collector := newCollector()
 	server := startServer(t, peerSocketPath(t, dirs, "shape"), "", collector)
@@ -68,3 +72,4 @@ func TestSendRejectsAnUnencodableFrame(t *testing.T) {
 		t.Fatalf("Send of an unknown frame type = %v, want ErrRefused", err)
 	}
 }
+

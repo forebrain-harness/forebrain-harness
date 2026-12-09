@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 // ownPlans records a set of plan files as a session's own and persists it. It
@@ -321,9 +323,7 @@ func TestPlanDirRefusesEscapingSymlink(t *testing.T) {
 	stateRoot := t.TempDir()
 	projectRoot := t.TempDir()
 	escape := t.TempDir() // stands in for the user's home
-	if err := os.Symlink(escape, filepath.Join(projectRoot, "plans")); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, escape, filepath.Join(projectRoot, "plans"))
 	got := PlanDir(projectRoot, stateRoot)
 	if want := filepath.Join(stateRoot, "plans"); got != want {
 		t.Errorf("PlanDir with escaping plans symlink=%q want fallback %q", got, want)
@@ -332,9 +332,7 @@ func TestPlanDirRefusesEscapingSymlink(t *testing.T) {
 	// A plans/ directory that resolves inside the project is still the project's
 	// plans directory (a symlinked checkout spelling must keep working).
 	okProject := t.TempDir()
-	if err := os.Symlink(filepath.Join(okProject, "real-plans"), filepath.Join(okProject, "plans")); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, filepath.Join(okProject, "real-plans"), filepath.Join(okProject, "plans"))
 	if err := os.MkdirAll(filepath.Join(okProject, "real-plans"), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -353,9 +351,7 @@ func TestPlanSetRefusesSymlinkedOwnedFile(t *testing.T) {
 		t.Fatalf("write outside: %v", err)
 	}
 	link := filepath.Join(dir, "001-link.md")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, outside, link)
 	ownPlans(t, stateRoot, "cli-a", link)
 
 	set := PlanSetForSession(projectRoot, stateRoot, "cli-a")

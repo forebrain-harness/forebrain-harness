@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"testing"
@@ -16,7 +17,12 @@ import (
 // lays out itself: the same words DisplayParts produces, with the duration held
 // in its own field instead of folded into the suffix.
 func TestDisplayHeaderPartsKeepTheDurationApart(t *testing.T) {
+	// The root is absolute in the host's spelling: "/work/proj" has no volume
+	// on Windows, so the row's path would not read as inside it there.
 	cwd := "/work/proj"
+	if runtime.GOOS == "windows" {
+		cwd = `C:\work\proj`
+	}
 
 	shellDone := DisplayFrame{
 		Title: "shell", Meta: ToolMeta{
@@ -31,7 +37,7 @@ func TestDisplayHeaderPartsKeepTheDurationApart(t *testing.T) {
 	read := DisplayFrame{
 		Title: "read_file", Meta: ToolMeta{
 			ToolName: "read_file", Status: "completed",
-			Input:       map[string]any{"file_path": "/work/proj/a.go"},
+			Input:       map[string]any{"file_path": filepath.Join(cwd, "a.go")},
 			ResultLines: 96,
 		},
 		Final: true, Duration: 300 * time.Millisecond,

@@ -14,6 +14,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
@@ -809,9 +810,7 @@ func TestSkillWriteGuardSeesThroughSymlinks(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(h.root, "release-flow"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(h.root, "release-flow"), linked); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, filepath.Join(h.root, "release-flow"), linked)
 	err, _ := h.call(t, "write_file", map[string]any{
 		"file_path": filepath.Join(linked, "SKILL.md"),
 		"content":   skillBody("release-flow", false),

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1575,7 +1576,13 @@ func TestHandleIdleHotkeyPasteImageIgnoresTextClipboardSilently(t *testing.T) {
 }
 
 func TestClipboardImageToolExitStatusMeansNoImage(t *testing.T) {
-	err := runClipboardImageTool(exec.Command("false"))
+	// A command that exits non-zero without producing an image. "false" is
+	// the Unix spelling; Windows has no such binary, so cmd exits instead.
+	exitOne := exec.Command("false")
+	if runtime.GOOS == "windows" {
+		exitOne = exec.Command("cmd", "/c", "exit 1")
+	}
+	err := runClipboardImageTool(exitOne)
 	if !errors.Is(err, errClipboardNoImage) {
 		t.Fatalf("expected a non-zero exit to mean no image, got %v", err)
 	}

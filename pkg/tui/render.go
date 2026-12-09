@@ -586,9 +586,14 @@ type Renderer struct {
 	// vpScreens keeps the screens the last paints wrote (a ring; vpScreensNext
 	// is the slot the next paint fills), so a mouse event is resolved against
 	// the screen the user acted on rather than one painted while the event
-	// waited (see shownScreen).
+	// waited (see shownScreen). lastPaintAt is the newest paint's timestamp,
+	// kept strictly increasing: a streaming turn paints many times per clock
+	// tick, and two paints sharing a timestamp — or a clock that reads slightly
+	// backwards — would make screenAtLocked pick either of them, not the one
+	// actually on the terminal.
 	vpScreens     [shownScreensKept]shownScreen
 	vpScreensNext int
+	lastPaintAt   time.Time
 	// vpPress is the gesture the left button is holding, from its press to its
 	// release: a click acts on the press's screen, not the release's. A press
 	// on the floating "Jump to bottom" control is held here too, apart from
@@ -6347,6 +6352,11 @@ func (r *Renderer) renderDeliverables(f Frame) {
 			// cosmetic only, the row is kept either way.
 			label = tool.DisplayPath(filepath.FromSlash(label), r.cwd)
 		}
+		// The row's label is a slash-spelled path on every platform: it is the
+		// same string the web draws and the key deliverableDiffCounts matches
+		// diffs by (a Windows join would otherwise part "out/x" from
+		// "out\x").
+		label = filepath.ToSlash(label)
 		row := tool.ArtifactKindGlyph(d.Kind) + " " + label
 		if added, deleted, ok := r.deliverableDiffCounts(label, f.TurnDiffs); ok {
 			p := diffPaletteFor(r.diffTheme)

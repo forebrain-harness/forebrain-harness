@@ -37,12 +37,12 @@ type peerTestDirs struct {
 func peerTestDirsFor(t *testing.T) peerTestDirs {
 	t.Helper()
 	base := t.TempDir()
-	fbSock, err := os.MkdirTemp("/tmp", "fbp")
+	fbSock, err := os.MkdirTemp("", "fbp")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(fbSock) })
-	ccSock, err := os.MkdirTemp("/tmp", "fbp")
+	ccSock, err := os.MkdirTemp("", "fbp")
 	if err != nil {
 		t.Fatal(err)
 	}

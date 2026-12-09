@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -68,6 +69,7 @@ func TestValidAddress(t *testing.T) {
 }
 
 func TestReplyTargetAllowed(t *testing.T) {
+	peerPOSIX(t)
 	const own = "/tmp/cc-socks/49280.sock"
 	features := []string{replyAcrossDefaultDirs}
 	uid := 501
@@ -98,5 +100,15 @@ func TestReplyTargetAllowed(t *testing.T) {
 		if got != testCase.want {
 			t.Fatalf("%s: ReplyTargetAllowed(%q) = %v, want %v", testCase.name, testCase.target, got, testCase.want)
 		}
+	}
+}
+
+// peerPOSIX skips a test whose subject is the POSIX unix-socket transport:
+// socket paths under /tmp, uid-scoped directories, and process-liveness
+// records have no Windows counterpart.
+func peerPOSIX(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the peer transport is a POSIX unix-socket design")
 	}
 }

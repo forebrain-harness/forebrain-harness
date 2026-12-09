@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
@@ -194,11 +196,24 @@ func overrideRecCatalog(t *testing.T, install []InstallRecipe) {
 }
 
 // putRecBinaryOnPath makes the fake server's command look installed: a
-// script on PATH that answers its version probe successfully.
+// script on PATH that answers its version probe successfully. On Windows the
+// script also gets a .bat shim — the loader there resolves executables
+// through PATHEXT, and a bare file name is none of them — so the probe runs
+// the script through the POSIX shell a Git for Windows install provides.
 func putRecBinaryOnPath(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
 	writeExecutableScript(t, dir, "fakels-rec", "exit 0")
+	if runtime.GOOS == "windows" {
+		sh, ok := testkit.POSIXShellForWindows()
+		if !ok {
+			t.Skip("no POSIX shell (Git for Windows) is installed")
+		}
+		shim := "@\"" + sh + "\" \"%~dp0fakels-rec\" %*\r\n"
+		if err := os.WriteFile(filepath.Join(dir, "fakels-rec.bat"), []byte(shim), 0o644); err != nil {
+			t.Fatalf("write fake server shim: %v", err)
+		}
+	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 

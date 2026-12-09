@@ -16,6 +16,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
 	state "github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/stretchr/testify/require"
 )
 
@@ -123,7 +124,7 @@ func TestSkillListCarriesOriginEditableAndDownloadURL(t *testing.T) {
 	require.Contains(t, body, `"download_url":"/api/skills/agent-skill/download"`)
 	// The global listing belongs to the primary agent: its rows are the
 	// editable ones, everything else is inherited and read-only.
-	require.Contains(t, body, `"name":"agent-skill","description":"agent-skill skill","root_path":"`+filepath.Join(workspace, "skills", "agent-skill")+`","origin":"agent","enabled":true,"editable":true`)
+	require.Contains(t, body, `"name":"agent-skill","description":"agent-skill skill","root_path":"`+testkit.JSONPath(t, filepath.Join(workspace, "skills", "agent-skill"))+`","origin":"agent","enabled":true,"editable":true`)
 	require.NotContains(t, body, `"source":`)
 	require.NotContains(t, body, `"trust":`)
 	require.Contains(t, body, `"origin":"builtin","enabled":true,"editable":false`)

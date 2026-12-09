@@ -16,6 +16,7 @@ import (
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func TestClassifyArtifactTable(t *testing.T) {
@@ -294,9 +295,7 @@ func TestPresentFilesRefusesSymlinkEscape(t *testing.T) {
 	}
 	defer os.Remove(secret)
 	link := filepath.Join(root, "escape.docx")
-	if err := os.Symlink(secret, link); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, secret, link)
 	sess := newStateSessionStoreForTest(t)
 	if err := sess.Ensure(ctx, "sess-art", "conversation"); err != nil {
 		t.Fatal(err)

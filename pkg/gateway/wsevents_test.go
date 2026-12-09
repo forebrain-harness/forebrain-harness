@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1849,6 +1850,17 @@ func TestCanonicalRunEndingsCarryPlanFacts(t *testing.T) {
 	}
 }
 
+// gatewayTestRoot is an absolute project root in the host's spelling: the
+// web's headers shorten a path only when it lies under the conversation root,
+// and "/work/proj" has no volume on Windows. Forward slashes keep the value
+// out of JSON escaping.
+func gatewayTestRoot() string {
+	if runtime.GOOS == "windows" {
+		return "C:/work/proj"
+	}
+	return "/work/proj"
+}
+
 // headerOf runs one tool event payload through the enrichment and reads back
 // the header the page will draw.
 func headerOf(t *testing.T, root, eventType string, payload map[string]any) string {
@@ -1867,7 +1879,16 @@ func headerOf(t *testing.T, root, eventType string, payload map[string]any) stri
 // other tool names what it did in its own words, and a path inside the
 // conversation's directory is relative while one outside it stays absolute.
 func TestToolHeadersSayWhatTheTerminalSays(t *testing.T) {
+	// The root is absolute in the host's spelling — "/work/proj" carries no
+	// volume on Windows — and forward slashes keep it out of JSON escaping.
 	root := "/work/proj"
+	if runtime.GOOS == "windows" {
+		root = "C:/work/proj"
+	}
+	outside := "/etc/hosts"
+	if runtime.GOOS == "windows" {
+		outside = "C:/etc/hosts"
+	}
 	read := func(path string) map[string]any {
 		return map[string]any{
 			"tool_name": "read_file",
@@ -1883,10 +1904,10 @@ func TestToolHeadersSayWhatTheTerminalSays(t *testing.T) {
 	// A file in the project reads relative to it, with the lines it showed.
 	// A call under 100ms carries no time, as the terminal's card does not.
 	require.Equal(t, "Read plans/100.md lines 1-96",
-		headerOf(t, root, event.RunEventToolCompleted, read("/work/proj/plans/100.md")))
+		headerOf(t, root, event.RunEventToolCompleted, read(root+"/plans/100.md")))
 	// One outside the project keeps its absolute path.
-	require.Equal(t, "Read /etc/hosts lines 1-96",
-		headerOf(t, root, event.RunEventToolCompleted, read("/etc/hosts")))
+	require.Equal(t, "Read "+outside+" lines 1-96",
+		headerOf(t, root, event.RunEventToolCompleted, read(outside)))
 
 	// "Ran" belongs to the shell alone.
 	require.Equal(t, "Ran ls plans/ 1.2s", headerOf(t, root, event.RunEventToolCompleted, map[string]any{
@@ -1990,32 +2011,32 @@ func TestToolHeadersCarryTheirParts(t *testing.T) {
 // camel-cases response keys deeply, which would rewrite "call_a_1" used as a
 // map key into "callA1" and strand the header.
 func TestCanceledCallHeaderListKeepsTheCallIDs(t *testing.T) {
-	assistant := `[{"type":"tool_calls","tool_calls":[{"id":"call_a_1","type":"function","function":{"name":"shell","arguments":"{\"command\":\"go test ./...\"}"}},{"id":"toolu_01X","type":"function","function":{"name":"read_file","arguments":"{\"file_path\":\"/work/proj/x.go\"}"}}]}]`
-	got := canceledCallHeaderList(func() string { return "/work/proj" }, assistant)
+	assistant := fmt.Sprintf(`[{"type":"tool_calls","tool_calls":[{"id":"call_a_1","type":"function","function":{"name":"shell","arguments":"{\"command\":\"go test ./...\"}"}},{"id":"toolu_01X","type":"function","function":{"name":"read_file","arguments":"{\"file_path\":\"%s/x.go\"}"}}]}]`, gatewayTestRoot())
+	got := canceledCallHeaderList(func() string { return gatewayTestRoot() }, assistant)
 	require.Len(t, got, 2)
 	require.Equal(t, "call_a_1", got[0].CallID)
 	require.Equal(t, "Canceled go test ./...", got[0].Header)
 	require.Equal(t, tool.HeaderParts{Action: "Canceled", Target: "go test ./..."}, got[0].Parts)
 	require.Equal(t, "toolu_01X", got[1].CallID)
 	require.Equal(t, "Canceled x.go", got[1].Header)
-	require.Nil(t, canceledCallHeaderList(func() string { return "/work/proj" }, `[{"text":"hi","type":"text"}]`))
+	require.Nil(t, canceledCallHeaderList(func() string { return gatewayTestRoot() }, `[{"text":"hi","type":"text"}]`))
 }
 
 // TestStoredToolRowsAndCanceledCallsGetTheSameWording: a reloaded tool row is
 // worded from what it kept, and a call the run never answered reads "Canceled
 // ..." — never "denied", nobody was asked.
 func TestStoredToolRowsAndCanceledCallsGetTheSameWording(t *testing.T) {
-	parts := `[{"text":"{}","type":"text"},{"type":"tool_display","body":"x","summary":"ran read /work/proj/a.md lines 1-9","tool_meta_json":"{\"tool_name\":\"read_file\",\"status\":\"completed\",\"input\":{\"file_path\":\"/work/proj/a.md\"},\"result_lines\":9}"}]`
-	require.Equal(t, "Read a.md lines 1-9 2.0s", storedToolRowHeader("/work/proj", parts, "", 2*time.Second))
-	header, headerParts, body, toolName := storedToolRowHeaderParts("/work/proj", parts, "", 2*time.Second)
+	parts := fmt.Sprintf(`[{"text":"{}","type":"text"},{"type":"tool_display","body":"x","summary":"ran read %s/a.md lines 1-9","tool_meta_json":"{\"tool_name\":\"read_file\",\"status\":\"completed\",\"input\":{\"file_path\":\"%s/a.md\"},\"result_lines\":9}"}]`, gatewayTestRoot(), gatewayTestRoot())
+	require.Equal(t, "Read a.md lines 1-9 2.0s", storedToolRowHeader(gatewayTestRoot(), parts, "", 2*time.Second))
+	header, headerParts, body, toolName := storedToolRowHeaderParts(gatewayTestRoot(), parts, "", 2*time.Second)
 	require.Equal(t, "Read a.md lines 1-9 2.0s", header)
 	require.Equal(t, tool.HeaderParts{Action: "Read", Target: "a.md", Suffix: "lines 1-9", Duration: "2.0s"}, headerParts)
 	require.Equal(t, "x", body)
 	require.Equal(t, "read_file", toolName)
-	require.Equal(t, "", storedToolRowHeader("/work/proj", `[{"text":"x","type":"text"}]`, "", 0), "a row with no tool facts has no header of its own")
+	require.Equal(t, "", storedToolRowHeader(gatewayTestRoot(), `[{"text":"x","type":"text"}]`, "", 0), "a row with no tool facts has no header of its own")
 
 	assistant := `[{"type":"tool_calls","tool_calls":[{"id":"c1","type":"function","function":{"name":"shell","arguments":"{\"command\":\"go test ./...\"}"}},{"id":"c2","type":"function","function":{"name":"read_file","arguments":"{\"file_path\":\"/work/proj/x.go\"}"}}]}]`
-	got := canceledCallHeaderList(func() string { return "/work/proj" }, assistant)
+	got := canceledCallHeaderList(func() string { return gatewayTestRoot() }, assistant)
 	require.Len(t, got, 2)
 	require.Equal(t, "c1", got[0].CallID)
 	require.Equal(t, "Canceled go test ./...", got[0].Header)

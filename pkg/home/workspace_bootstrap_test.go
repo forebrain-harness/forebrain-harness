@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 // TestReadWorkspaceMarkdownCountsRunes pins the owner contract: the per-file
@@ -141,9 +143,7 @@ func TestEnsureWorkspaceRootRejectsExplicitRootSymlink(t *testing.T) {
 		t.Fatalf("mkdir target: %v", err)
 	}
 	root := filepath.Join(base, "workspace-link")
-	if err := os.Symlink(target, root); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, target, root)
 
 	if err := EnsureWorkspaceRoot(root, EnsureOptions{}); err == nil {
 		t.Fatal("EnsureWorkspaceRoot symlink root error = nil")
@@ -210,9 +210,7 @@ func TestLoadWorkspaceBootstrapFilesFromRootRejectsExplicitRootSymlink(t *testin
 		t.Fatalf("mkdir target: %v", err)
 	}
 	root := filepath.Join(base, "workspace-link")
-	if err := os.Symlink(target, root); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, target, root)
 
 	if _, err := LoadWorkspaceBootstrapFilesFromRoot(root, LoadOptions{}); err == nil {
 		t.Fatal("LoadWorkspaceBootstrapFilesFromRoot symlink root error = nil")
@@ -226,9 +224,7 @@ func TestEnsureWorkspaceRootRejectsSymlinkParent(t *testing.T) {
 		t.Fatalf("mkdir real parent: %v", err)
 	}
 	linkParent := filepath.Join(base, "link-parent")
-	if err := os.Symlink(realParent, linkParent); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, realParent, linkParent)
 
 	err := EnsureWorkspaceRoot(filepath.Join(linkParent, "child"), EnsureOptions{})
 	if err == nil {
@@ -247,9 +243,7 @@ func TestLoadWorkspaceBootstrapFilesFromDirsRejectsSymlinkParent(t *testing.T) {
 		t.Fatalf("write agents: %v", err)
 	}
 	linkParent := filepath.Join(base, "link-parent")
-	if err := os.Symlink(realParent, linkParent); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, realParent, linkParent)
 
 	_, err := LoadWorkspaceBootstrapFilesFromDirs(filepath.Join(linkParent, "workspace"), nil, LoadOptions{})
 	if err == nil {
@@ -271,9 +265,7 @@ func TestLoadWorkspaceBootstrapFilesFromDirsRejectsInternalSymlinkDir(t *testing
 		t.Fatalf("write outside agents: %v", err)
 	}
 	link := filepath.Join(ws, "link")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, outside, link)
 
 	files, err := LoadWorkspaceBootstrapFilesFromDirs(ws, []string{link}, LoadOptions{IncludeDiagnostics: true})
 	if err != nil {
@@ -351,9 +343,7 @@ func TestLoadWorkspaceBootstrapFilesRejectsSymlink(t *testing.T) {
 	if err := os.Remove(filepath.Join(ws, "USER.md")); err != nil {
 		t.Fatalf("remove user file: %v", err)
 	}
-	if err := os.Symlink(outside, filepath.Join(ws, "USER.md")); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, outside, filepath.Join(ws, "USER.md"))
 	files, err := LoadWorkspaceBootstrapFilesWithOptions(home, LoadOptions{CWD: ws, IncludeDiagnostics: true})
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -712,9 +702,7 @@ func TestEnsureWorkspaceRefusesASymlinkedSeed(t *testing.T) {
 	if err := os.MkdirAll(ws, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := os.Symlink(outside, filepath.Join(ws, "SOUL.md")); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, outside, filepath.Join(ws, "SOUL.md"))
 	if err := EnsureWorkspaceRoot(ws, EnsureOptions{}); err != nil {
 		t.Fatalf("EnsureWorkspaceRoot: %v", err)
 	}

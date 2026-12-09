@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1267,13 +1268,18 @@ func TestCredentialsDoubleWriteAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("credential file: %v", err)
 	}
-	if mode := info.Mode().Perm(); mode != 0o600 {
-		t.Fatalf("credential file mode = %o, want 0600 (it holds tokens)", mode)
-	}
-	if dirInfo, err := os.Stat(home); err != nil {
-		t.Fatalf("credential dir: %v", err)
-	} else if dirInfo.Mode().Perm() != 0o700 {
-		t.Fatalf("credential dir mode = %o, want 0700", dirInfo.Mode().Perm())
+	// Windows stores the unix permission bits only as a read-only flag, so
+	// the requested 0600/0700 arrive as 0666/0777 there; the content contract
+	// is what the assertion keeps on that platform.
+	if runtime.GOOS != "windows" {
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("credential file mode = %o, want 0600 (it holds tokens)", mode)
+		}
+		if dirInfo, err := os.Stat(home); err != nil {
+			t.Fatalf("credential dir: %v", err)
+		} else if dirInfo.Mode().Perm() != 0o700 {
+			t.Fatalf("credential dir mode = %o, want 0700", dirInfo.Mode().Perm())
+		}
 	}
 	storedInDB, err := (&state.ConfigStore{DB: db}).LoadCredential(context.Background(), credentialSection)
 	if err != nil || len(storedInDB) == 0 {

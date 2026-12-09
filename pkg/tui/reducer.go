@@ -7766,10 +7766,32 @@ func makeScreenSpan(span screenSpan, colOffset int) screenSpan {
 // event can land there. Caller holds r.mu.
 func (r *Renderer) recordScreenLocked() {
 	s := r.liveScreenLocked()
+	// Strictly after the previous paint: consecutive paints can land in one
+	// clock tick (a streamed turn paints many times a millisecond), and a
+	// mouse event read then must still resolve to the LAST of them — the one
+	// on the terminal — not to whichever the ring scan met first.
 	s.at = time.Now()
+	if !s.at.After(r.lastPaintAt) {
+		s.at = r.lastPaintAt.Add(time.Nanosecond)
+	}
+	r.lastPaintAt = s.at
 	s.render = s.render.onScreen()
 	r.vpScreens[r.vpScreensNext] = s
 	r.vpScreensNext = (r.vpScreensNext + 1) % len(r.vpScreens)
+}
+
+// nowForEvent stamps an input event read right now, never earlier than the
+// last paint: the clock can read a hair behind a paint it has already served
+// (coarse ticks, clock adjustments), and an event stamped behind that paint
+// would resolve against an older screen than the one on the terminal.
+func (r *Renderer) nowForEvent() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if now.Before(r.lastPaintAt) {
+		return r.lastPaintAt
+	}
+	return now
 }
 
 // screenAtLocked returns the screen that was on the terminal at `at`: the

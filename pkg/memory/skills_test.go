@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func writeAuthoredSkill(t *testing.T, root Root, dirName, frontmatter, body string) string {
@@ -136,9 +138,7 @@ func TestDirectoryDigestRejectsSymlinks(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("private"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(secret, filepath.Join(dir, "leak.md")); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, secret, filepath.Join(dir, "leak.md"))
 
 	if _, err := DirectoryDigest(dir); err == nil {
 		t.Fatal("expected a symlinked entry to be rejected")

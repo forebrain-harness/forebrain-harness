@@ -10,6 +10,7 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/lsp"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
+	"github.com/forebrain-harness/forebrain-harness/pkg/telemetry"
 )
 
 // runRootCommand executes one forebrain command line against an isolated
@@ -24,6 +25,12 @@ func runRootCommand(t *testing.T, args ...string) (string, error) {
 		rootCmd.SetOut(nil)
 		rootCmd.SetErr(nil)
 		process.ResetResolve()
+		// The command opened its home's event log; close it so the temp home
+		// can be removed (Windows refuses to delete open files).
+		if log := telemetry.DefaultEventLog(); log != nil {
+			_ = log.Close()
+			telemetry.SetDefaultEventLog(nil)
+		}
 	})
 	var buf bytes.Buffer
 	rootCmd.SetOut(&buf)

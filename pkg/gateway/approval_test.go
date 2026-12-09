@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -305,7 +306,7 @@ func TestHTTPRequestPermissionsDecisionControlsScope(t *testing.T) {
 	s, actions := newApprovalHTTPServer(t)
 	action, err := actions.CreatePending(context.Background(), "session-1", "request_permissions", map[string]any{
 		"session_id": "session-1",
-		"cwd":        "/repo",
+		"cwd":        approvalTestCWD(runtime.GOOS),
 		"permissions": map[string]any{
 			"network": map[string]any{"enabled": true},
 		},
@@ -343,7 +344,7 @@ func TestConcurrentHTTPApprovalLoserCannotApplyRememberedRule(t *testing.T) {
 func TestConcurrentHTTPRequestPermissionsDecisionReturnsConflict(t *testing.T) {
 	s, actions := newApprovalHTTPServer(t)
 	action, err := actions.CreatePending(context.Background(), "session-1", "request_permissions", map[string]any{
-		"session_id": "session-1", "cwd": "/repo",
+		"session_id": "session-1", "cwd": approvalTestCWD(runtime.GOOS),
 		"permissions": map[string]any{"network": map[string]any{"enabled": true}},
 	})
 	require.NoError(t, err)
@@ -415,7 +416,7 @@ func TestHTTPExitPlanApprovalAcceptsClearContextWithoutPermissionUpdate(t *testi
 func TestHTTPRequestPermissionsRequiresServerDecision(t *testing.T) {
 	s, actions := newApprovalHTTPServer(t)
 	action, err := actions.CreatePending(context.Background(), "session-1", "request_permissions", map[string]any{
-		"session_id": "session-1", "cwd": "/repo",
+		"session_id": "session-1", "cwd": approvalTestCWD(runtime.GOOS),
 		"permissions": map[string]any{"network": map[string]any{"enabled": true}},
 	})
 	require.NoError(t, err)
@@ -442,6 +443,16 @@ func newApprovalHTTPServer(t *testing.T) (*Server, *state.ActionService) {
 	}
 	actions := &state.ActionService{DB: db}
 	return &Server{Actions: actions, Runner: &run.Runner{Deps: &run.Deps{Home: t.TempDir()}}}, actions
+}
+
+// approvalTestCWD is an absolute working directory in the host's spelling: the
+// request_permissions validator requires one, and "/repo" has no volume on
+// Windows.
+func approvalTestCWD(goos string) string {
+	if goos == "windows" {
+		return `C:\repo`
+	}
+	return "/repo"
 }
 
 func postApprovalDecision(t *testing.T, s *Server, actionID string, body any) *httptest.ResponseRecorder {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func TestPerRunHooksOverrideSharedStateWithoutCrossRouting(t *testing.T) {
@@ -488,9 +489,7 @@ func TestGuardWriteRefusesOutsideTheIsolatedWorktree(t *testing.T) {
 		}
 	}
 	link := filepath.Join(worktree, "escape")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Errorf("symlink: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, outside, link)
 	st := NewState(project)
 	ctx := WithIsolatedWorktree(WithProjectRoot(context.Background(), project), worktree)
 
@@ -538,9 +537,7 @@ func TestGuardWriteConfinesBatchWrites(t *testing.T) {
 		}
 	}
 	link := filepath.Join(workspace, "escape")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Errorf("symlink: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, outside, link)
 	st := NewState(project)
 	batchCtx := WithTaskWorkspace(context.Background(), workspace)
 

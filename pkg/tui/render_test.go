@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -2270,7 +2271,12 @@ func TestDeliverableRowShowsThePathNotTheTitle(t *testing.T) {
 // directory matches the row's relative one, and a binary change or a path the
 // turn never touched shows nothing rather than a guessed zero pair.
 func TestDeliverableRowShowsTurnDiffCounts(t *testing.T) {
-	const cwd = "/w"
+	// An absolute root in the host's spelling: "/w" carries no volume on
+	// Windows, so the absolute diff path below would not be under it there.
+	cwd := filepath.FromSlash("/w")
+	if runtime.GOOS == "windows" {
+		cwd = `C:\w`
+	}
 	rel := filepath.ToSlash(filepath.Join("docs", "result.md"))
 	absDiff := filepath.Join(cwd, "docs", "result.md")
 	f := Frame{Kind: FrameDeliverables, Deliverables: []tool.Deliverable{

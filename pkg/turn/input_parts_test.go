@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1584,7 +1585,10 @@ func TestSurfaceTurnContentPartsKeepsTodaysDegradeText(t *testing.T) {
 	if len(parts) != 2 || parts[1].Type != llm.ContentTypeText {
 		t.Fatalf("parts = %#v, want text + one degraded text part", parts)
 	}
-	want := llm.UnsendableImageNote("demo.pdf", "", `ImageFile: unsupported image type for "`+pdf+`"; convert it to png or jpeg first`)
+	// The reason quotes the path the way the error format does (%q): on
+	// Windows that spelling escapes every backslash, so the expectation is
+	// built with the same verb, not a hand-concatenated path.
+	want := llm.UnsendableImageNote("demo.pdf", "", fmt.Sprintf(`ImageFile: unsupported image type for %q; convert it to png or jpeg first`, pdf))
 	if parts[1].Text != want {
 		t.Fatalf("degraded text = %q, want %q", parts[1].Text, want)
 	}

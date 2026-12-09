@@ -7,6 +7,7 @@ import (
 	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func intPtr(v int) *int { return &v }
@@ -232,9 +233,7 @@ func TestRootMarkerWalkStopsAtProjectRoot(t *testing.T) {
 	root := filepath.Join(base, "proj")
 	writeTree(t, root, map[string]string{"src/a.ts": ""})
 	link := root + "-link"
-	if err := os.Symlink(root, link); err != nil {
-		t.Skipf("symlink: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, root, link)
 	// A stray marker one level above the real project root.
 	stray := filepath.Join(base, "eslint.config.js")
 	if err := writeMarker(stray); err != nil {

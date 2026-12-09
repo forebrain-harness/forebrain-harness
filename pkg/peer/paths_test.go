@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 // testDirs is the pair of overridden directories every test uses: the package
@@ -52,6 +54,7 @@ func isolate(t *testing.T) testDirs {
 }
 
 func TestEnabledNeedsBothFBDirectoriesInATest(t *testing.T) {
+	peerPOSIX(t)
 	isolate(t)
 	if !Enabled() {
 		t.Fatal("Enabled is false with both FB overrides set")
@@ -70,6 +73,7 @@ func TestEnabledNeedsBothFBDirectoriesInATest(t *testing.T) {
 }
 
 func TestLayoutUsesTheOverriddenDirectories(t *testing.T) {
+	peerPOSIX(t)
 	dirs := isolate(t)
 	layout := NewLayout(false)
 	if layout.ClaudeCode {
@@ -87,6 +91,7 @@ func TestLayoutUsesTheOverriddenDirectories(t *testing.T) {
 }
 
 func TestClaudeCodeDetected(t *testing.T) {
+	peerPOSIX(t)
 	dirs := isolate(t)
 
 	if ClaudeCodeDetected() {
@@ -121,6 +126,7 @@ func TestClaudeCodeDetected(t *testing.T) {
 }
 
 func TestNewLayoutNeedsBothCCOverridesForCCMode(t *testing.T) {
+	peerPOSIX(t)
 	dirs := isolate(t)
 
 	// Only one of the two CC overrides: the target mode cannot be honoured, so
@@ -157,6 +163,7 @@ func TestNewLayoutNeedsBothCCOverridesForCCMode(t *testing.T) {
 }
 
 func TestSocketPathFallsBackToTheShortNamespace(t *testing.T) {
+	peerPOSIX(t)
 	dirs := isolate(t)
 	deep := dirs.sockets + strings.Repeat("/deeper", 20)
 
@@ -180,6 +187,7 @@ func TestSocketPathFallsBackToTheShortNamespace(t *testing.T) {
 }
 
 func TestVetSocketDir(t *testing.T) {
+	peerPOSIX(t)
 	root := t.TempDir()
 
 	private := filepath.Join(root, "private")
@@ -213,9 +221,7 @@ func TestVetSocketDir(t *testing.T) {
 	}
 
 	link := filepath.Join(root, "link")
-	if err := os.Symlink(private, link); err != nil {
-		t.Fatal(err)
-	}
+	testkit.SymlinkOrSkip(t, private, link)
 	if err := vetSocketDir(link); err == nil {
 		t.Fatal("a symbolic link was accepted as a socket directory")
 	}
@@ -226,6 +232,7 @@ func TestVetSocketDir(t *testing.T) {
 }
 
 func TestPrepareNeverCreatesTheClaudeCodeDirectory(t *testing.T) {
+	peerPOSIX(t)
 	dirs := isolate(t)
 
 	fb := NewLayout(false)
@@ -261,3 +268,4 @@ func TestPrepareNeverCreatesTheClaudeCodeDirectory(t *testing.T) {
 		t.Fatalf("CC Prepare created Claude Code's rendezvous directory %s", dirs.ccDir)
 	}
 }
+

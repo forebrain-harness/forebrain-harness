@@ -252,8 +252,12 @@ func keepTerminalInputForInputPipeline(b []byte) {
 		return
 	}
 	pendingTerminalInputMu.Lock()
-	defer pendingTerminalInputMu.Unlock()
 	pendingTerminalInput = append(pendingTerminalInput, b...)
+	pendingTerminalInputMu.Unlock()
+	// Wake a waiter that is blocked on the queue. The channel is buffered and
+	// the send never blocks: a waiter that arrives later finds the bytes when
+	// it looks, and one that is already waiting is woken now.
+	signalPendingTerminalInput()
 }
 
 // takePendingTerminalInput removes and returns whatever is waiting, so it is
@@ -277,6 +281,162 @@ func takePendingTerminalInputByte() (byte, bool) {
 	b := pendingTerminalInput[0]
 	pendingTerminalInput = pendingTerminalInput[1:]
 	return b, true
+}
+
+// pendingTerminalInputNotify wakes a waiter when bytes arrive in the queue.
+// It is buffered and the send never blocks, so a waiter that is not there yet
+// still finds the bytes when it looks.
+var pendingTerminalInputNotify = make(chan struct{}, 1)
+
+// signalPendingTerminalInput wakes one waiter, if any is waiting.
+func signalPendingTerminalInput() {
+	select {
+	case pendingTerminalInputNotify <- struct{}{}:
+	default:
+	}
+}
+
+// waitForPendingTerminalInputByte waits for a byte to arrive in the pending
+// queue and returns it. It is how a modal takes the terminal on a platform
+// that cannot gate terminal reads: there the background reader owns the fd
+// and cannot stop reading, so it hands the bytes over through the queue
+// instead. A timeout of zero waits for as long as it takes.
+func waitForPendingTerminalInputByte(timeout time.Duration) (byte, bool) {
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
+	for {
+		if b, ok := takePendingTerminalInputByte(); ok {
+			return b, true
+		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return 0, false
+		}
+		wait := 2 * time.Millisecond
+		if !deadline.IsZero() {
+			if left := time.Until(deadline); left < wait {
+				wait = left
+			}
+		}
+		if wait <= 0 {
+			return 0, false
+		}
+		select {
+		case <-pendingTerminalInputNotify:
+		case <-time.After(wait):
+		}
+	}
+}
+
+const (
+	// drainEscapeTailGraceMs bridges the sub-millisecond gaps inside a single
+	// terminal escape burst. A tty does not deliver ESC [ B atomically, so a
+	// zero-timeout poll can stop mid-sequence and leave the final byte behind
+	// for the modal to read as a plain rune ('B') instead of an arrow key.
+	drainEscapeTailGraceMs = 15
+	// drainBudget bounds the whole drain so a peer that writes without pause
+	// cannot keep a modal from reaching its first paint.
+	drainBudget = 250 * time.Millisecond
+)
+
+// drainImmediatelyAvailableInput discards every byte that is ready on in without
+// waiting for future terminal input. It is called while stdinReadMu is held, so
+// no other input reader can consume a partial escape sequence concurrently.
+//
+// Once anything has been discarded the poll switches to a short grace timeout so
+// the tail of an in-flight escape sequence is consumed with its prefix rather
+// than surviving into the modal's key loop.
+func drainImmediatelyAvailableInput(in *os.File) {
+	if in == nil {
+		return
+	}
+
+	fd := int(in.Fd())
+	buf := make([]byte, 4096)
+	deadline := time.Now().Add(drainBudget)
+	timeoutMs := 0
+	for {
+		readable, err := pollReadableInputFD(fd, timeoutMs)
+		if err != nil || !readable {
+			return
+		}
+		n, err := in.Read(buf)
+		if n == 0 || err != nil {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			return
+		}
+		timeoutMs = drainEscapeTailGraceMs
+	}
+}
+
+// backgroundReaderInput is the terminal file the background input reader
+// owns: while it is set the reader is the only reader of that file.
+//
+// A modal that opens on the same file does not read it itself — it takes the
+// bytes the reader hands over through the pending queue. That is what a
+// platform that cannot gate terminal reads needs: there the reader parks in a
+// blocking read it cannot cancel, so the modal cannot take the file from it.
+//
+// The file, not the descriptor, is the identity: two readers on different
+// pipes are different readers, and a descriptor number freed by one test can
+// be handed to the next.
+var backgroundReaderInput atomic.Pointer[os.File]
+
+// readerOwnsInput reports whether the background reader owns this file.
+func readerOwnsInput(f *os.File) bool {
+	owner := backgroundReaderInput.Load()
+	return owner != nil && owner == f
+}
+
+// modalOwnsTerminalInput reports whether a modal owns the terminal input right
+// now. The pause depth is the ownership signal: a modal holds the terminal for
+// its whole lifetime, not just while a read is in flight, so a nonzero depth
+// means another surface owns the input even in the gaps between key reads.
+func modalOwnsTerminalInput() bool {
+	return interactiveInputPauseDepth.Load() > 0
+}
+
+// modalReadsTerminalDirectly reports whether a modal reads the terminal file
+// itself.
+//
+// Where the background reader can be paused it stops reading and the modal
+// takes the file. Where it cannot (Windows, where a poll cannot tell a ready
+// console from an idle one) the reader keeps the file and hands the bytes over
+// through the pending queue, and the modal reads them from there.
+func (s *rawSelector) modalReadsTerminalDirectly() bool {
+	if canGateTerminalReads {
+		return true
+	}
+	return !readerOwnsInput(s.in)
+}
+
+// pendingByteForComposer takes a queued byte for the composer. While a modal
+// owns the input those bytes are the modal's, and the reader must not take
+// them: it would swallow the keys the modal is waiting for.
+func pendingByteForComposer() (byte, bool) {
+	if modalOwnsTerminalInput() {
+		return 0, false
+	}
+	return takePendingTerminalInputByte()
+}
+
+// handChunkToModal gives a chunk the reader has just read to the modal that
+// owns the input, and reports whether it did.
+//
+// It is the handover a platform that cannot gate terminal reads needs: there
+// the reader owns the fd and parks in a read it cannot cancel, so it keeps
+// reading while a modal is open and the bytes it takes are the modal's.
+// Where reads can be gated the reader stops instead, and the modal reads the
+// fd itself — the chunk belongs to the composer as it always did.
+func handChunkToModal(chunk []byte) bool {
+	if canGateTerminalReads || !modalOwnsTerminalInput() {
+		return false
+	}
+	keepTerminalInputForInputPipeline(chunk)
+	return true
 }
 
 // stdinReadMu serialises reads from the terminal fd so the modal overlay's
@@ -341,6 +501,13 @@ func resumeInteractiveInputRead() {
 // respond to pause requests even while it is blocked on readCh <- or <-ackCh
 // (where it would otherwise never reach the top-of-loop pause check).
 func acknowledgePauseIfRequested(ctx context.Context) bool {
+	if !canGateTerminalReads {
+		// The reader owns the terminal fd here and cannot stop reading: a
+		// modal that owns the input takes its bytes from the pending queue,
+		// and the reader has to keep feeding them. Parking now would leave
+		// the modal waiting for bytes nobody delivers.
+		return true
+	}
 	if !interactiveInputPaused.Load() {
 		return true
 	}
@@ -991,6 +1158,12 @@ func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty raw
 		}
 		readCh := make(chan rawRead)
 		ackCh := make(chan struct{}, 1)
+		// The reader is the only reader of the terminal file while the pipeline
+		// runs: a modal that opens meanwhile takes the bytes the reader hands
+		// over instead of reading the file itself (see
+		// rawSelector.modalReadsTerminalDirectly).
+		backgroundReaderInput.Store(in)
+		defer backgroundReaderInput.Store(nil)
 		// Keep the reader blocked until the current chunk is fully handled.
 		// Slash autocomplete relies on this to avoid pre-reading the next key.
 		go func() {
@@ -1008,22 +1181,24 @@ func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty raw
 					return
 				default:
 				}
-				for interactiveInputPaused.Load() {
-					interactiveInputPausedAck.Store(true)
-					select {
-					case <-ctx.Done():
-						interactiveInputPausedAck.Store(false)
-						return
-					case <-time.After(2 * time.Millisecond):
+				if canGateTerminalReads {
+					for interactiveInputPaused.Load() {
+						interactiveInputPausedAck.Store(true)
+						select {
+						case <-ctx.Done():
+							interactiveInputPausedAck.Store(false)
+							return
+						case <-time.After(2 * time.Millisecond):
+						}
 					}
+					interactiveInputPausedAck.Store(false)
 				}
-				interactiveInputPausedAck.Store(false)
 				var n int
 				var err error
 				if len(carried) > 0 {
 					n = copy(buf, carried)
 					carried = carried[n:]
-				} else if queued, ok := takePendingTerminalInputByte(); ok {
+				} else if queued, ok := pendingByteForComposer(); ok {
 					// A reader that took a byte it turned out not to own (the
 					// modal overlay's readKey, ending a bare Esc) hands it back
 					// here; delivering it keeps the key the user pressed.
@@ -1042,12 +1217,24 @@ func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty raw
 					if !readable {
 						continue
 					}
-					stdinReadMu.Lock()
-					n, err = in.Read(buf)
-					stdinReadMu.Unlock()
+					if canGateTerminalReads {
+						stdinReadMu.Lock()
+						n, err = in.Read(buf)
+						stdinReadMu.Unlock()
+					} else {
+						// The reader owns the fd here: it is the only reader of
+						// it, so the mutex that serialises a modal's own reads
+						// has nothing to guard — and taking it would block,
+						// because the reader holds it across a read it cannot
+						// cancel.
+						n, err = in.Read(buf)
+					}
 				}
 				if n > 0 {
 					chunk := append([]byte(nil), buf[:n]...)
+					if handChunkToModal(chunk) {
+						continue
+					}
 					// Send the chunk to the middle goroutine, but also check the
 					// pause flag periodically. If a modal overlay requests pause
 					// while the middle goroutine is blocked (e.g. on ch <- to a

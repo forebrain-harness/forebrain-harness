@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/home"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/stretchr/testify/require"
 )
 
@@ -597,7 +598,7 @@ func TestOpenBlobRefusesSymlink(t *testing.T) {
 	dir := filepath.Join(root, home.LogsDir, day, blobDirName)
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "secret.txt"), []byte("secret"), 0o600))
-	require.NoError(t, os.Symlink(filepath.Join(root, "secret.txt"), filepath.Join(dir, "link.req.gz")))
+	testkit.SymlinkOrSkip(t, filepath.Join(root, "secret.txt"), filepath.Join(dir, "link.req.gz"))
 
 	_, _, err := OpenBlob(root, day, "link.req.gz")
 	require.ErrorIs(t, err, ErrBadLogRequest)

@@ -3,13 +3,20 @@ package home
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestRoot_WithEnv(t *testing.T) {
+	// An absolute home in the host's spelling: "/tmp/..." has no volume on
+	// Windows, and Root() cleans with the platform's own separator.
+	homeDir := "/tmp/test-forebrain-home"
+	if runtime.GOOS == "windows" {
+		homeDir = `C:\test-forebrain-home`
+	}
 	orig := os.Getenv("FOREBRAIN_HOME")
-	os.Setenv("FOREBRAIN_HOME", "/tmp/test-forebrain-home")
+	os.Setenv("FOREBRAIN_HOME", homeDir)
 	defer func() {
 		if orig != "" {
 			os.Setenv("FOREBRAIN_HOME", orig)
@@ -21,8 +28,8 @@ func TestRoot_WithEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if root != "/tmp/test-forebrain-home" {
-		t.Errorf("expected /tmp/test-forebrain-home, got %q", root)
+	if root != homeDir {
+		t.Errorf("expected %q, got %q", homeDir, root)
 	}
 }
 

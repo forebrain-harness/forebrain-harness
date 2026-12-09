@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -144,10 +146,20 @@ func TestApprovalServiceReplaysDurableEffectAfterRestart(t *testing.T) {
 	require.True(t, update.Rules[0].BypassSandbox)
 }
 
+// requestPermissionsPayloadCWD is an absolute working directory in the
+// platform's own spelling: the payload validator requires one, and on Windows
+// a bare "/repo" is not absolute — it has no volume.
+func requestPermissionsPayloadCWD() string {
+	if runtime.GOOS == "windows" {
+		return `C:\repo`
+	}
+	return "/repo"
+}
+
 func TestApprovalServiceReplaysRequestPermissionsEffectWithRunScope(t *testing.T) {
 	action := &state.Action{
 		ID: "a-permissions", SessionID: "conversation-1", Kind: "request_permissions", Status: state.ActionApproved,
-		PayloadJSON: `{"session_id":"conversation-1","cwd":"/repo","permissions":{"network":{"enabled":true}}}`,
+		PayloadJSON: fmt.Sprintf(`{"session_id":"conversation-1","cwd":%q,"permissions":{"network":{"enabled":true}}}`, requestPermissionsPayloadCWD()),
 		AnswerJSON:  `{"permissions":{"network":{"enabled":true}},"scope":"turn"}`,
 	}
 	policy := &approvalPolicyStub{}
@@ -164,7 +176,7 @@ func TestApprovalServiceReplaysRequestPermissionsEffectWithRunScope(t *testing.T
 func TestApprovalServiceRequestPermissionsExactRetryIsIdempotent(t *testing.T) {
 	store := &approvalStoreStub{action: &state.Action{
 		ID: "a-permissions", SessionID: "conversation-1", Kind: "request_permissions", Status: state.ActionPending,
-		PayloadJSON: `{"session_id":"conversation-1","cwd":"/repo","permissions":{"network":{"enabled":true}}}`,
+		PayloadJSON: fmt.Sprintf(`{"session_id":"conversation-1","cwd":%q,"permissions":{"network":{"enabled":true}}}`, requestPermissionsPayloadCWD()),
 	}}
 	service := ApprovalService{Actions: store}
 

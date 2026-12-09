@@ -1,12 +1,13 @@
 package safety
 
 import (
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 // A remembered "don't ask again for commands that start with ..." approval
@@ -964,9 +965,7 @@ func TestClassifyShellCommandMatchesRootsAcrossSymlinkedNames(t *testing.T) {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
 	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, real, link)
 
 	// The root is resolved and the cwd is not, exactly as the tool state and the
 	// process supply them.

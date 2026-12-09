@@ -153,7 +153,17 @@ func TestBatchPromptsGolden(t *testing.T) {
 	if got := render(nil); got != golden["BatchTaskContextEmpty"] {
 		t.Fatalf("empty inputs render:\n got %q\nwant %q", got, golden["BatchTaskContextEmpty"])
 	}
-	escaped := []string{`a & b<1>.csv`, `quote"s'.txt`, "zebra.csv"}
+	// The names a business system attaches may carry any character; the
+	// paragraph escapes them all. Windows cannot create files named with
+	// < > or ", so the markup-sensitive spellings are asserted on the
+	// escaper itself — the same call the paragraph goes through — while the
+	// golden below pins the paragraph over names every platform can create.
+	var escapedValue strings.Builder
+	writeBatchContextValue(&escapedValue, `a & b<1>.csv quote"s'.txt`)
+	if got, want := escapedValue.String(), `a &amp; b&lt;1&gt;.csv quote&#34;s&#39;.txt`; got != want {
+		t.Fatalf("context value escaping:\n got %q\nwant %q", got, want)
+	}
+	escaped := []string{`a & b(1).csv`, `quote's.txt`, "zebra.csv"}
 	if got := render(escaped); got != golden["BatchTaskContextSortedAndEscaped"] {
 		t.Fatalf("sorted/escaped render:\n got %q\nwant %q", got, golden["BatchTaskContextSortedAndEscaped"])
 	}

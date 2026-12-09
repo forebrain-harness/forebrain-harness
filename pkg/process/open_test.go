@@ -25,6 +25,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
@@ -688,9 +689,7 @@ func TestBatchLaunchFolderSpelledThroughASymlinkTrusts(t *testing.T) {
 		Name: "batch-link", Root: projectDir, ProjectType: state.ProjectTypeBatch,
 	})
 	link := filepath.Join(t.TempDir(), "spelled-differently")
-	if err := os.Symlink(proj.Root, link); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, proj.Root, link)
 
 	env, err := Open(ctx, OpenOptions{
 		Home: home, LaunchDir: link, ExactLaunchRoot: true, Config: &cfg,

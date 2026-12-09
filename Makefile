@@ -102,9 +102,19 @@ build: ui libtokenizers pdfium pdfium-fonts
 	@echo "built $(BIN) ($(VERSION)) with embedded UI, its dictionary and models.json"
 
 ## test: run the Go test suite (CGO on so silk_cgo.go is exercised; fts5 so
-## the memory-search FTS5 tables exist)
+## the memory-search FTS5 tables exist). On Windows go test runs every package
+## binary from a temporary directory, where the loader cannot see
+## third_party/pdfium/windows_amd64/bin: that directory rides PATH for the run,
+## the same way the packaged binary carries the DLL beside itself.
+ifeq ($(OS),Windows_NT)
+TEST_PDFIUM_PATH := $(shell cygpath -u "$(CURDIR)" 2>/dev/null || echo "$(CURDIR)")/third_party/pdfium/windows_amd64/bin
+TEST_ENV := PATH="$(TEST_PDFIUM_PATH):$$PATH"
+else
+TEST_ENV :=
+endif
+
 test: libtokenizers pdfium pdfium-fonts
-	CGO_ENABLED=1 go test -tags fts5 ./... -count=1
+	$(TEST_ENV) CGO_ENABLED=1 go test -tags fts5 ./... -count=1
 
 ## hooks: point git at this repository's hooks (commit title check + DCO
 ## sign-off). A developer choice: installing them equals agreeing to the DCO.

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 )
@@ -140,11 +141,30 @@ func projectSkillRootsForRoot(projectRoot string) []string {
 // and the /skills picker all normalize through this, so a skill reached by two
 // different paths (a symlinked workspace, a relative root) is still one skill
 // with one enabled flag and one load mode.
+//
+// The answer is memoised. Resolving a path costs one file query per component,
+// and a session load asks for the same handful of directories hundreds of times
+// through the discovery, the version lookup, the toggle store and the picker —
+// on Windows, where every query is a file-system round trip, that is seconds of
+// a session's startup. The answer only changes when a symlink on disk changes,
+// and a running session pins its skill paths when it loads them: a version
+// publish copies the files, it does not re-point a symlink under a session that
+// is already running.
 func CanonicalSkillPath(path string) string {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return ""
 	}
+	if cached, ok := canonicalPathCache.load(path); ok {
+		return cached
+	}
+	resolved := resolveCanonicalSkillPath(path)
+	canonicalPathCache.store(path, resolved)
+	return resolved
+}
+
+// resolveCanonicalSkillPath is CanonicalSkillPath without the memo.
+func resolveCanonicalSkillPath(path string) string {
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}
@@ -167,3 +187,37 @@ func CanonicalSkillPath(path string) string {
 		dir = parent
 	}
 }
+
+// canonicalPathTable memoises resolved skill paths. It is bounded: a long
+// lived process that keeps resolving new paths (a test run, a gateway serving
+// many workspaces) drops the whole table rather than growing without end.
+type canonicalPathTable struct {
+	mu      sync.Mutex
+	entries map[string]string
+}
+
+// canonicalPathCacheLimit is how many resolved paths are kept. A session load
+// asks for a few dozen; the limit leaves room for many sessions and keeps the
+// table small.
+const canonicalPathCacheLimit = 4096
+
+func (c *canonicalPathTable) load(path string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return "", false
+	}
+	v, ok := c.entries[path]
+	return v, ok
+}
+
+func (c *canonicalPathTable) store(path, resolved string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil || len(c.entries) >= canonicalPathCacheLimit {
+		c.entries = make(map[string]string, canonicalPathCacheLimit/4)
+	}
+	c.entries[path] = resolved
+}
+
+var canonicalPathCache = &canonicalPathTable{}

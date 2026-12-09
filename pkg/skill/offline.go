@@ -213,6 +213,20 @@ func (b *extractBudget) nextEntry() error {
 	return nil
 }
 
+// checkEntryCount refuses an archive that holds more entries than the budget
+// allows, before anything of it is written.
+//
+// A zip carries its own directory: the number of entries is known before the
+// first one is unpacked, so the file-table budget can be settled up front
+// instead of after the twentieth thousand file exists. A tar streams, so its
+// count is only known while it unpacks and nextEntry keeps the check there.
+func (b *extractBudget) checkEntryCount(n int) error {
+	if n > offlineMaxEntries {
+		return fmt.Errorf("the archive holds more than %d entries", offlineMaxEntries)
+	}
+	return nil
+}
+
 func (b *extractBudget) addBytes(n int64) error {
 	b.total += n
 	if b.total > offlineTotalMaxBytes {
@@ -227,6 +241,11 @@ func extractZip(data []byte, destRoot string) error {
 		return err
 	}
 	budget := &extractBudget{}
+	// The archive's own directory says how many entries it holds, so an
+	// archive over the budget is refused before a single file is written.
+	if err := budget.checkEntryCount(len(zr.File)); err != nil {
+		return err
+	}
 	for _, f := range zr.File {
 		if err := budget.nextEntry(); err != nil {
 			return err

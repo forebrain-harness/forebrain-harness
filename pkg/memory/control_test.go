@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func TestClearRemovesMemoryAndRolloutContents(t *testing.T) {
@@ -65,9 +67,7 @@ func TestClearRejectsSymlinkRootsWithoutTouchingTargets(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(target, link); err != nil {
-				t.Fatal(err)
-			}
+			testkit.SymlinkOrSkip(t, target, link)
 			if err := Clear(root); err == nil {
 				t.Fatal("symlinked clear root accepted")
 			}

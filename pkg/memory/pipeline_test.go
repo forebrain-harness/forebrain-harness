@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -195,7 +196,9 @@ func TestRunStage1FiltersTranscriptAndPersistsStructuredOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	// Windows does not enforce the unix permission bits (the file arrives as
+	// 0666 whatever the write asked for).
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("evidence mode=%v", info.Mode().Perm())
 	}
 }

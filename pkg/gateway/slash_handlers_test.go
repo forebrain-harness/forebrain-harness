@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -349,7 +350,13 @@ func TestHandleSandboxSlashStatus(t *testing.T) {
 	}
 	reply, handled := s.HandleSandboxSlash("s1", "webchat", nil)
 	require.True(t, handled)
-	require.Contains(t, reply, "Files: commands can read files and change them only in the workspace, $TMPDIR, /tmp, /tmp/allowed.")
+	// The implicit writable roots are the platform's own: a Windows sandbox
+	// grants its temp directory but no /tmp, a unix convention it lacks.
+	wantFiles := "Files: commands can read files and change them only in the workspace, $TMPDIR, /tmp, /tmp/allowed."
+	if runtime.GOOS == "windows" {
+		wantFiles = "Files: commands can read files and change them only in the workspace, $TMPDIR, /tmp/allowed."
+	}
+	require.Contains(t, reply, wantFiles)
 	require.Contains(t, reply, "Network: commands can reach the internet.")
 	require.Contains(t, reply, "Enforcement: ")
 	require.NotContains(t, reply, "_")
@@ -401,6 +408,13 @@ func TestHandleSandboxSlashDoesNotChangeMode(t *testing.T) {
 // The diagnostics are part of the single report; there is no `doctor`
 // subcommand to reach them with.
 func TestSandboxReportShowsUnavailableReason(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// This case empties PATH to take a helper-based sandbox (bwrap) away.
+		// The Windows sandbox is a restricted token held by the process, not
+		// a program found on PATH, so the unavailable reason cannot be
+		// produced that way here.
+		t.Skip("the Windows sandbox does not depend on a helper on PATH")
+	}
 	t.Setenv("PATH", "")
 	cfg := &appcfg.Root{}
 	cfg.SandboxMode = appcfg.SandboxModeWorkspaceWrite

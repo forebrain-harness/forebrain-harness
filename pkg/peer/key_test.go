@@ -20,6 +20,7 @@ func TestNewToken(t *testing.T) {
 }
 
 func TestWriteKeyAndFindToken(t *testing.T) {
+	peerPOSIX(t)
 	dir := t.TempDir()
 	socket := filepath.Join(t.TempDir(), "peer.sock")
 	token := NewToken()
@@ -97,3 +98,4 @@ func TestFindTokenSkipsDeadAndStaleKeys(t *testing.T) {
 		t.Fatal("a reused pid's key was used")
 	}
 }
+

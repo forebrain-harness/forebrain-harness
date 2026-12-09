@@ -26,6 +26,25 @@ type primaryAgentsResponse struct {
 	Records  []config.Summary `json:"records"`
 }
 
+// slashedPrimaryAgents is the listing as the web reads it: its paths travel
+// with forward slashes, the spelling the API's clients join and display them
+// by. The resolver's own spelling — the platform's separator — stays internal
+// to the process.
+func slashedPrimaryAgents(records []config.Summary) []config.Summary {
+	out := make([]config.Summary, len(records))
+	for i, rec := range records {
+		rec.WorkspaceRoot = filepath.ToSlash(rec.WorkspaceRoot)
+		rec.PrivateSkillsRoot = filepath.ToSlash(rec.PrivateSkillsRoot)
+		roots := make([]string, len(rec.SharedSkillsRoots))
+		for j, root := range rec.SharedSkillsRoots {
+			roots[j] = filepath.ToSlash(root)
+		}
+		rec.SharedSkillsRoots = roots
+		out[i] = rec
+	}
+	return out
+}
+
 func (s *Server) primaryAgentResolver() (*config.Resolver, error) {
 	cfg, err := s.persistedConfig(context.Background())
 	if err != nil {
@@ -64,7 +83,7 @@ func (s *Server) handlePrimaryAgents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeAgentsJSON(w, primaryAgentsResponse{ActiveID: active.ID, Records: resolver.All()})
+	writeAgentsJSON(w, primaryAgentsResponse{ActiveID: active.ID, Records: slashedPrimaryAgents(resolver.All())})
 }
 
 func (s *Server) handlePrimaryAgentSwitch(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +111,7 @@ func (s *Server) handlePrimaryAgentSwitch(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeAgentsJSON(w, primaryAgentsResponse{ActiveID: active.ID, Records: resolver.All()})
+	writeAgentsJSON(w, primaryAgentsResponse{ActiveID: active.ID, Records: slashedPrimaryAgents(resolver.All())})
 }
 
 // rosterRow is one roster row as the subagents page reads it: the row itself
@@ -749,7 +768,7 @@ func writePrimaryAgentsListing(w http.ResponseWriter, resolver *config.Resolver)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeAgentsJSON(w, primaryAgentsResponse{ActiveID: active.ID, Records: resolver.All()})
+	writeAgentsJSON(w, primaryAgentsResponse{ActiveID: active.ID, Records: slashedPrimaryAgents(resolver.All())})
 }
 
 // validateLoadedRootForAgents applies the loader's own validation to the
@@ -883,5 +902,5 @@ func (s *Server) handlePrimaryAgentDelete(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeAgentsJSON(w, primaryAgentsResponse{ActiveID: active.ID, Records: resolver.All()})
+	writeAgentsJSON(w, primaryAgentsResponse{ActiveID: active.ID, Records: slashedPrimaryAgents(resolver.All())})
 }

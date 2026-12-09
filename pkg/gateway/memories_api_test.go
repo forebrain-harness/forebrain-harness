@@ -16,6 +16,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	state "github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/stretchr/testify/require"
 )
 
@@ -327,7 +328,7 @@ func TestMemoriesFileReadGuards(t *testing.T) {
 	s, global, _, _ := memoriesFilesServer(t)
 	writeMemoryFile(t, global, "MEMORY.md", "# core content", time.Time{})
 	outside := writeMemoryFile(t, memory.Root{MemoryRoot: t.TempDir()}, "secret.md", "x", time.Time{})
-	require.NoError(t, os.Symlink(outside, filepath.Join(global.MemoryRoot, "linked.md")))
+	testkit.SymlinkOrSkip(t, outside, filepath.Join(global.MemoryRoot, "linked.md"))
 
 	rr := memoriesFileGet(t, s, "/api/memories/file?scope=global&path=MEMORY.md")
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())

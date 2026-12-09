@@ -647,6 +647,16 @@ func TestDispatchSurfaceTurnPassesResolvedMentionsThroughVerbatim(t *testing.T) 
 	require.Contains(t, llm.TextContent(msgs[0].Parts...), "[attachment]")
 }
 
+// requireJSONContainsPath asserts a stored parts JSON blob names path. A JSON
+// string spells a Windows path with every backslash escaped, so the raw path
+// is never a substring of it; the JSON spelling of the path is.
+func requireJSONContainsPath(t *testing.T, blob, path string, msgAndArgs ...interface{}) {
+	t.Helper()
+	quoted, err := json.Marshal(path)
+	require.NoError(t, err)
+	require.Contains(t, blob, string(quoted), msgAndArgs...)
+}
+
 // A message whose image the session model cannot take is refused, but it is
 // what the user said: it must stay in the conversation, image included. While
 // the model is still text-only every later turn is refused the same way (the
@@ -696,7 +706,7 @@ func TestDispatchSurfaceTurnKeepsImageMessageRefusedByTextOnlyModel(t *testing.T
 	require.Equal(t, "user", rows[0].Role)
 	require.Equal(t, "what color is this?\n[Image #1]", rows[0].Content)
 	require.Contains(t, rows[0].PartsJSON, state.PartTypeFileReference)
-	require.Contains(t, rows[0].PartsJSON, img)
+	requireJSONContainsPath(t, rows[0].PartsJSON, img)
 	require.Contains(t, rows[0].PartsJSON, `"mime_type":"image/png"`)
 
 	err = s.DispatchSurfaceTurn(ctx, turn.TurnSubmission{SessionID: sid, UserText: "continue"})
@@ -928,8 +938,17 @@ func TestDispatchSurfaceTurnBangShellPersistsUserShellRecord(t *testing.T) {
 	require.Equal(t, toolMessages[0].StepID, toolMessages[1].StepID)
 	require.Equal(t, toolMessages[0].StepID, toolMessages[len(toolMessages)-1].StepID)
 	require.NotEmpty(t, toolMessages[0].StepID)
-	require.True(t, toolMessages[1].ToolOutputDelta)
-	require.Equal(t, "hello", toolMessages[1].Content)
+	// The command's stdout arrives as a streamed delta. Earlier deltas may
+	// exist: a shell's own startup can write to stderr (Git for Windows
+	// initializes MSYS2 on its first run), and that is output too.
+	stdoutDelta := -1
+	for i, msg := range toolMessages {
+		if msg.ToolOutputDelta && strings.Contains(msg.Content, "hello") {
+			stdoutDelta = i
+			break
+		}
+	}
+	require.GreaterOrEqual(t, stdoutDelta, 0, "no streamed delta carried the command's stdout: %+v", toolMessages)
 	completed := toolMessages[len(toolMessages)-1]
 	require.Equal(t, "completed", completed.ToolMeta.Status)
 	require.Greater(t, completed.Duration, time.Duration(0))
@@ -1847,7 +1866,7 @@ func TestDispatchSurfaceTurnSkillCommandKeepsImageAttachment(t *testing.T) {
 	require.Equal(t, "user", rows[0].Role)
 	require.Equal(t, "/init", rows[0].Content, "resume replay still shows the command the user typed")
 	require.Contains(t, rows[0].PartsJSON, state.PartTypeFileReference)
-	require.Contains(t, rows[0].PartsJSON, img)
+	requireJSONContainsPath(t, rows[0].PartsJSON, img)
 	require.NotContains(t, rows[0].PartsJSON, "base64", "the row references the file rather than carrying its bytes")
 }
 
@@ -1877,7 +1896,7 @@ func TestDispatchSurfaceTurnSkillCommandRefusedByTextOnlyModel(t *testing.T) {
 	require.Equal(t, "user", rows[0].Role)
 	require.Equal(t, "/init", rows[0].Content)
 	require.Contains(t, rows[0].PartsJSON, state.PartTypeFileReference)
-	require.Contains(t, rows[0].PartsJSON, img)
+	requireJSONContainsPath(t, rows[0].PartsJSON, img)
 }
 
 // A peer message is meta for the model and a letter for the reader: nobody at

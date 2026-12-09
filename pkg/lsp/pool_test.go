@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -162,13 +163,17 @@ func pidOf(t *testing.T, record string) int {
 // binary detections settle, so t.TempDir cleanup never races their writes.
 func waitForBackgroundWriters(t *testing.T, m *Manager) {
 	t.Helper()
-	waitForPoll(t, "the orphan sweep to settle", func() bool {
-		if m.opts.AgentWorkspace == "" {
-			return true
-		}
-		_, err := os.Stat(filepath.Join(StateDir(m.opts.AgentWorkspace), "pids.json"))
-		return err == nil
-	})
+	// Windows records no pids.json: a Job Object reaps the servers when the
+	// process ends, so there is no orphan sweep to wait for there.
+	if runtime.GOOS != "windows" {
+		waitForPoll(t, "the orphan sweep to settle", func() bool {
+			if m.opts.AgentWorkspace == "" {
+				return true
+			}
+			_, err := os.Stat(filepath.Join(StateDir(m.opts.AgentWorkspace), "pids.json"))
+			return err == nil
+		})
+	}
 	waitForPoll(t, "detections to settle", func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()

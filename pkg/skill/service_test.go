@@ -202,7 +202,7 @@ body
 	svc.ProjectRoot = home
 	svc.OnRefresh = func() error { return turn.RefreshSkills(svc.Home, svc.Workspace(), launch) }
 	installed, err := svc.Install(context.Background(), skill.InstallRequest{
-		SourceRef: "file://" + repo,
+		SourceRef: "file:///" + strings.TrimPrefix(filepath.ToSlash(repo), "/"),
 		Skill:     "pptx",
 		Name:      "pptx-installed",
 		DestScope: skill.ScopeProject,
@@ -283,7 +283,7 @@ body
 
 	svc := testService(home)
 	installed, err := svc.Install(context.Background(), skill.InstallRequest{
-		SourceRef: "file://" + repo,
+		SourceRef: "file:///" + strings.TrimPrefix(filepath.ToSlash(repo), "/"),
 		DestScope: skill.ScopeWorkspace,
 	})
 	if err != nil {

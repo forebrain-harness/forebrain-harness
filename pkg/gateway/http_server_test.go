@@ -218,13 +218,20 @@ func refusedAddr(t *testing.T) string {
 			_ = conn.Close()
 			continue
 		}
-		if errors.Is(err, syscall.ECONNREFUSED) {
+		if refusedDialError(err) {
 			return addr
 		}
 		// Unexpected dial failure (e.g. timeout): try a fresh candidate.
 	}
 	t.Fatalf("no loopback candidate refused a dial in %d attempts", attempts)
 	return ""
+}
+
+
+// refusedDialError reports a dial the peer refused. Windows delivers errno
+// 10061 (WSAECONNREFUSED), which is not syscall.ECONNREFUSED on that platform.
+func refusedDialError(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.Errno(10061))
 }
 
 func TestGatewayHealthTextNotRunning(t *testing.T) {

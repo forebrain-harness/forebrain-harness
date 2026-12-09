@@ -18,6 +18,13 @@ import (
 // namespaces. The probe has to tell the two apart, because "installed" used to
 // mean every command was attempted and failed.
 func TestProbeSandboxTellsInstalledFromUsable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// The fake bwrap is a POSIX shell script, and the bubblewrap probe is
+		// the Linux backend's: a Windows host runs the restricted-token
+		// sandbox instead, whose availability is an API check (see
+		// backendUnavailableReason), not a PATH lookup.
+		t.Skip("the bubblewrap probe is the Linux backend's")
+	}
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func TestNormalizeSeatbeltPathsIncludesPrivateVarVariant(t *testing.T) {
@@ -29,9 +30,7 @@ func TestNormalizeSeatbeltPathsIncludesEvalSymlinkVariant(t *testing.T) {
 	if err := os.Mkdir(target, 0o755); err != nil {
 		t.Fatalf("mkdir target: %v", err)
 	}
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, target, link)
 
 	paths := normalizeSeatbeltPaths([]string{link})
 	resolvedTarget, err := filepath.EvalSymlinks(target)

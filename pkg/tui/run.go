@@ -1334,7 +1334,10 @@ func abbreviateHomePath(path string, home string) string {
 	}
 	sepHome := home + string(os.PathSeparator)
 	if strings.HasPrefix(path, sepHome) {
-		return "~" + string(os.PathSeparator) + strings.TrimPrefix(path, sepHome)
+		// The tilde form is a prompt-style abbreviation, drawn the same way on
+		// every platform: forward slashes, so a Windows path reads
+		// ~/workspace/forebrain rather than ~\workspace\forebrain.
+		return "~/" + filepath.ToSlash(strings.TrimPrefix(path, sepHome))
 	}
 	return path
 }
@@ -1816,7 +1819,8 @@ func handleLSPRecommendation(renderer *Renderer, selector Selector, state *strea
 }
 
 // tildePath shortens the user's own home-directory prefix to ~, the way a
-// prompt shows a path that lives there.
+// prompt shows a path that lives there. The shortened form always reads with
+// forward slashes, on every platform, like a prompt's ~ spelling.
 func tildePath(p string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" || p == "" {
@@ -1826,7 +1830,7 @@ func tildePath(p string) string {
 		return "~"
 	}
 	if strings.HasPrefix(p, home+string(filepath.Separator)) {
-		return "~" + p[len(home):]
+		return "~/" + filepath.ToSlash(p[len(home)+len(string(filepath.Separator)):])
 	}
 	return p
 }
