@@ -1363,6 +1363,52 @@ func batchViewerSlashGate(renderer *Renderer, state *streamState, cmd string) (h
 // draft is the composer submission the command was submitted from: the turn
 // the command expands into is that draft's turn, so its images ride along, and
 // the line's folded pastes are expanded before the command reads its arguments.
+// runBusySource is the optional half of Session that answers whether one
+// conversation is busy: its own run is running or parked on an approval
+// gate, or it has a user shell going. The terminal asks the same question
+// the engine asks for its during-run gate, so the two refuse the same
+// commands for the same reason (plan 469).
+type runBusySource interface {
+	tuiRunBusyFor(sessionID string) bool
+}
+
+// conversationBusy reports whether the conversation on screen is busy.
+func conversationBusy(session Session, sessionID string) bool {
+	if session == nil {
+		return false
+	}
+	src, ok := session.(runBusySource)
+	if !ok {
+		return false
+	}
+	return src.tuiRunBusyFor(sessionID)
+}
+
+// refuseDuringRun answers a command the engine would refuse while a task is
+// running. The sentence and the table behind it are the engine's: turn.Find
+// carries the engine's own judgment of the same command list, so the
+// terminal and the engine refuse the same commands for the same reason
+// (plan 469).
+func refuseDuringRun(renderer *Renderer, cmd string, busy bool) bool {
+	if !busy {
+		return false
+	}
+	known, ok := turn.Find(cmd)
+	if !ok || known.AvailableDuringRun {
+		return false
+	}
+	if renderer != nil {
+		renderer.RenderFrame(Frame{
+			Kind:    FrameSystem,
+			Title:   cmd,
+			Content: fmt.Sprintf("/%s is unavailable while a task is running.", known.Name),
+			Final:   true,
+		})
+	}
+	return true
+}
+
+// dispatchStreamSlashCommand runs one slash line the terminal received.
 func dispatchStreamSlashCommand(ctx context.Context, cmds *commandController, renderer *Renderer, tracker *Tracker, state *streamState, line string, draft ComposerSubmission) (handled bool, continueRun bool, submission ComposerSubmission, exitRequested bool) {
 	if cmds == nil || state == nil {
 		return false, false, ComposerSubmission{}, false
@@ -1391,6 +1437,11 @@ func dispatchStreamSlashCommand(ctx context.Context, cmds *commandController, re
 	if len(toks) > 1 {
 		args = toks[1:]
 	}
+	// The terminal drives some commands itself, before the engine is
+	// consulted. Those commands are held to the engine's during-run gate, so
+	// the terminal and the engine refuse the same commands for the same
+	// reason (plan 469).
+	busy := conversationBusy(cmds.session, state.sessionID)
 	// A command that takes no inline arguments refuses them with the same
 	// sentence on every surface, before any picker or panel opens.
 	if reply, refuse := turn.InlineArgsRefusal(cmd, args); refuse {
@@ -1435,6 +1486,9 @@ func dispatchStreamSlashCommand(ctx context.Context, cmds *commandController, re
 		_ = cmds.handleSandbox(state.sessionID)
 		return true, false, ComposerSubmission{}, false
 	case "memories":
+		if refuseDuringRun(renderer, cmd, busy) {
+			return true, false, ComposerSubmission{}, false
+		}
 		_ = cmds.handleMemories(state.sessionID)
 		return true, false, ComposerSubmission{}, false
 	case "config":
@@ -1455,13 +1509,28 @@ func dispatchStreamSlashCommand(ctx context.Context, cmds *commandController, re
 	case "peers":
 		_ = cmds.handlePeers(ctx, state.sessionID)
 		return true, false, ComposerSubmission{}, false
+	case "exit":
+		// Exiting ends this process and every conversation it runs, the
+		// background ones included, so a background conversation still
+		// working is named before the app closes. The command's own
+		// during-run gate stays the engine's: a run in this conversation
+		// cannot be exited from, and the engine says so (plan 469).
+		if !busy && !cmds.confirmExitWithBackgroundConversations(ctx, state.sessionID) {
+			return true, false, ComposerSubmission{}, false
+		}
 	case "migrate":
+		if refuseDuringRun(renderer, cmd, busy) {
+			return true, false, ComposerSubmission{}, false
+		}
 		_ = cmds.handleMigrate(ctx, state.sessionID)
 		return true, false, ComposerSubmission{}, false
 	case "rewind":
 		// /rewind's picker flow runs here, before the runtime dispatch: the
 		// anchor message it restores goes back into the composer, and the
 		// conversation is replayed from the store without the rewound part.
+		if refuseDuringRun(renderer, cmd, busy) {
+			return true, false, ComposerSubmission{}, false
+		}
 		anchor, applied := cmds.handleRewind(ctx, state.sessionID)
 		if applied && strings.TrimSpace(anchor) != "" {
 			state.composer.HandleDraftUpdate(anchor, cmds.session)

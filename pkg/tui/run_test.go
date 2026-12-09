@@ -704,6 +704,14 @@ type fakeSession struct {
 	applyPresetErr           error
 	cancelActive             bool
 	cancelCalls              int
+	// background is the list of conversations this process is still working
+	// on after the user left them (plan 469).
+	background []BackgroundConversation
+	// busySessions answers tuiRunBusyFor: the conversations a task is
+	// running in.
+	busySessions map[string]bool
+	// cancelSessionCalls records the conversations CancelSessionRun stopped.
+	cancelSessionCalls []string
 	// mcpSkipResult is what SkipOptionalMCPStartup reports: true means the
 	// optional servers were skipped, false means nothing was left to skip. The
 	// count records how often Escape consulted it.
@@ -1272,6 +1280,40 @@ func (f *fakeSession) CancelActiveRun() bool {
 func (f *fakeSession) AgentRosterSnapshot(sessionID string) AgentRosterSnapshot {
 	_ = sessionID
 	return AgentRosterSnapshot{Rows: []AgentRosterRow{}}
+}
+
+// BackgroundConversations is the background-conversation seam the /peers
+// panel reads (plan 469): the conversations still running in this process,
+// other than the one on screen.
+func (f *fakeSession) BackgroundConversations(sessionID string) []BackgroundConversation {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	current := strings.TrimSpace(sessionID)
+	out := make([]BackgroundConversation, 0, len(f.background))
+	for _, bg := range f.background {
+		if current != "" && strings.TrimSpace(bg.SessionID) == current {
+			continue
+		}
+		out = append(out, bg)
+	}
+	return out
+}
+
+// CancelSessionRun stops one conversation's work, and records which
+// conversation it was asked to stop.
+func (f *fakeSession) CancelSessionRun(sessionID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancelSessionCalls = append(f.cancelSessionCalls, strings.TrimSpace(sessionID))
+	return true
+}
+
+// tuiRunBusyFor answers whether one conversation is busy: the same question
+// the engine's during-run gate asks (plan 469).
+func (f *fakeSession) tuiRunBusyFor(sessionID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.busySessions[strings.TrimSpace(sessionID)]
 }
 
 func (f *fakeSession) CancelSubagent(query SubagentControlQuery) bool {
@@ -8749,4 +8791,272 @@ func hasWorkedForBlock(renderer *Renderer) bool {
 		}
 	}
 	return false
+}
+
+// backgroundSelector is the picker /peers opens and the confirmation /exit
+// asks (plan 469): it scripts the rich page's answers and the
+// confirmation's.
+type backgroundSelector struct {
+	stubSelector
+	// actionResults are the rich page's answers, one per open.
+	actionResults []ActionResult
+	actionIdx     int
+	// richItems records what each rich page was shown.
+	richItems [][]SelectItem
+	// actionOpts records the footer actions each rich page was armed with.
+	actionOpts []ActionOptions
+	// confirmLabel, confirmValue and confirmOK are what the confirmation
+	// answers.
+	confirmLabel string
+	confirmValue bool
+	confirmOK    bool
+}
+
+func (s *backgroundSelector) SelectRichActions(_ string, items []SelectItem, _ int, opts ActionOptions) (ActionResult, error) {
+	s.richItems = append(s.richItems, items)
+	s.actionOpts = append(s.actionOpts, opts)
+	if s.actionIdx >= len(s.actionResults) {
+		return ActionResult{Row: -1}, nil
+	}
+	res := s.actionResults[s.actionIdx]
+	s.actionIdx++
+	return res, nil
+}
+
+func (s *backgroundSelector) Confirm(label string, _ bool) (bool, bool, error) {
+	s.confirmLabel = label
+	return s.confirmValue, s.confirmOK, nil
+}
+
+// InputActions completes the action-bearing selector: /peers and /exit ask
+// no editor, so the editor answers nothing.
+func (s *backgroundSelector) InputActions(string, string, ActionOptions) (InputResult, error) {
+	return InputResult{}, nil
+}
+
+// The terminal drives /memories, /migrate and /rewind itself, before the
+// engine is consulted. They act on the conversation's own history and
+// configuration, so they are held to the engine's during-run gate: the same
+// sentence, word for word, and the local handler never runs (plan 469).
+func TestLocalSlashCommandsAreRefusedWhileTheConversationIsBusy(t *testing.T) {
+	for _, cmd := range []string{"memories", "migrate", "rewind"} {
+		t.Run(cmd, func(t *testing.T) {
+			session := &fakeSession{busySessions: map[string]bool{"s1": true}}
+			var out bytes.Buffer
+			renderer := NewRenderer(&out, &out)
+			renderer.EnableViewportMode()
+			t.Cleanup(renderer.DisableViewportMode)
+			cmds := newCommandController(session, renderer, &stubSelector{}, nil, "")
+			state := &streamState{sessionID: "s1", session: session}
+
+			handled, _, _, _ := dispatchStreamSlashCommand(context.Background(), cmds, renderer, NewTracker(), state, "/"+cmd, ComposerSubmission{})
+			if !handled {
+				t.Fatalf("/%s must be answered by the terminal", cmd)
+			}
+			if len(renderer.vm.blocks) != 1 {
+				t.Fatalf("/%s drew %d frames, want only the refusal: %#v", cmd, len(renderer.vm.blocks), renderer.vm.blocks)
+			}
+			frame := renderer.vm.blocks[0].frame
+			want := "/" + cmd + " is unavailable while a task is running."
+			if frame.Content != want {
+				t.Fatalf("/%s answered %q want %q", cmd, frame.Content, want)
+			}
+		})
+	}
+}
+
+// A conversation with no task running keeps these commands: the gate is the
+// engine's, and the terminal does not invent one.
+func TestLocalSlashCommandsRunWhileTheConversationIsIdle(t *testing.T) {
+	session := &fakeSession{}
+	var out bytes.Buffer
+	renderer := NewRenderer(&out, &out)
+	renderer.EnableViewportMode()
+	t.Cleanup(renderer.DisableViewportMode)
+	cmds := newCommandController(session, renderer, &stubSelector{}, nil, "")
+	state := &streamState{sessionID: "s1", session: session}
+
+	handled, _, _, _ := dispatchStreamSlashCommand(context.Background(), cmds, renderer, NewTracker(), state, "/migrate", ComposerSubmission{})
+	if !handled {
+		t.Fatal("/migrate must be answered by the terminal")
+	}
+	if len(renderer.vm.blocks) != 1 {
+		t.Fatalf("/migrate drew %d frames, want its own answer: %#v", len(renderer.vm.blocks), renderer.vm.blocks)
+	}
+	if frame := renderer.vm.blocks[0].frame; strings.Contains(frame.Content, "is unavailable while a task is running") {
+		t.Fatalf("/migrate was refused while idle: %q", frame.Content)
+	}
+}
+
+// /peers lists the conversations this process is still working on after the
+// user left them, and the picker's footer stops the one under the cursor:
+// its own run and every subagent it dispatched (plan 469).
+func TestPeersListsBackgroundConversationsAndStopsTheSelectedOne(t *testing.T) {
+	session := &fakeSession{background: []BackgroundConversation{{
+		SessionID: "bg-1",
+		Title:     "Old chat",
+		Phase:     "running",
+		RunID:     "run-bg",
+		Subagents: []BackgroundSubagent{{TaskID: "task-1", RunID: "sub-run-1"}},
+	}}}
+	selector := &backgroundSelector{actionResults: []ActionResult{
+		{Row: 0, Action: FooterActionRemove, OK: true},
+		{Row: -1},
+	}}
+	var out bytes.Buffer
+	renderer := NewRenderer(&out, &out)
+	renderer.EnableViewportMode()
+	t.Cleanup(renderer.DisableViewportMode)
+	cmds := newCommandController(session, renderer, selector, nil, "")
+
+	if !cmds.handlePeers(context.Background(), "s1") {
+		t.Fatal("/peers must be handled by the TUI")
+	}
+	if len(selector.richItems) == 0 {
+		t.Fatal("/peers opened no picker")
+	}
+	items := selector.richItems[0]
+	if len(items) != 1 {
+		t.Fatalf("rows=%d want the one background conversation: %+v", len(items), items)
+	}
+	if items[0].Label != "Old chat" || !strings.Contains(items[0].Description, "running") {
+		t.Fatalf("background row=%+v want its title and its phase", items[0])
+	}
+	if len(selector.actionOpts) == 0 || len(selector.actionOpts[0].FooterActions) != 1 {
+		t.Fatalf("footer actions=%+v want the stop action", selector.actionOpts)
+	}
+	action := selector.actionOpts[0].FooterActions[0]
+	if !strings.Contains(action.Label, "Stop") {
+		t.Fatalf("footer action label=%q want it to say what it stops", action.Label)
+	}
+	if action.RowActive == nil || !action.RowActive(0) || action.RowActive(1) {
+		t.Fatal("the footer action must serve the background row only")
+	}
+	session.mu.Lock()
+	cancelled := append([]string(nil), session.cancelSessionCalls...)
+	query := session.cancelSubagentQuery
+	calls := session.cancelSubagentCalls
+	session.mu.Unlock()
+	if len(cancelled) != 1 || cancelled[0] != "bg-1" {
+		t.Fatalf("cancelled conversations=%v want the background one", cancelled)
+	}
+	if calls != 1 || query.TaskID != "task-1" || query.RunID != "sub-run-1" {
+		t.Fatalf("cancelled subagent=%+v calls=%d want the dispatched subagent", query, calls)
+	}
+}
+
+// Exiting ends this process and every conversation it runs, the background
+// ones included, so a background conversation still working is named before
+// the app closes — and the exit only happens when the user says so (plan
+// 469).
+func TestExitAsksBeforeClosingWithABackgroundConversation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		confirm bool
+		wantRun bool
+	}{
+		{name: "the user declines", confirm: false, wantRun: false},
+		{name: "the user confirms", confirm: true, wantRun: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var ran []string
+			session := &fakeSession{
+				background: []BackgroundConversation{{SessionID: "bg-1", Title: "Old chat", Phase: "running"}},
+				streamSlashFn: func(_ context.Context, _ string, line string) (SlashOutcome, bool) {
+					ran = append(ran, line)
+					return SlashOutcome{Handled: true, ExitRequested: true}, true
+				},
+			}
+			selector := &backgroundSelector{confirmValue: tc.confirm, confirmOK: true}
+			var out bytes.Buffer
+			renderer := NewRenderer(&out, &out)
+			renderer.EnableViewportMode()
+			t.Cleanup(renderer.DisableViewportMode)
+			cmds := newCommandController(session, renderer, selector, nil, "")
+			state := &streamState{sessionID: "s1", session: session}
+
+			handled, _, _, exitRequested := dispatchStreamSlashCommand(context.Background(), cmds, renderer, NewTracker(), state, "/exit", ComposerSubmission{})
+			if !handled {
+				t.Fatal("/exit must be answered by the terminal")
+			}
+			if !strings.Contains(selector.confirmLabel, "Old chat") || !strings.Contains(selector.confirmLabel, "1 background conversation") {
+				t.Fatalf("confirmation label=%q want the background conversation named", selector.confirmLabel)
+			}
+			if tc.wantRun {
+				if len(ran) != 1 || ran[0] != "/exit" {
+					t.Fatalf("the engine saw %v want /exit", ran)
+				}
+				if !exitRequested {
+					t.Fatal("/exit did not ask to close")
+				}
+				return
+			}
+			if len(ran) != 0 {
+				t.Fatalf("the engine saw %v want nothing: the user declined", ran)
+			}
+			if exitRequested {
+				t.Fatal("/exit asked to close although the user declined")
+			}
+		})
+	}
+}
+
+// With no background conversation working, /exit closes without a question:
+// the confirmation names what would be lost, and nothing is lost here.
+func TestExitAsksNothingWithoutABackgroundConversation(t *testing.T) {
+	var ran []string
+	session := &fakeSession{streamSlashFn: func(_ context.Context, _ string, line string) (SlashOutcome, bool) {
+		ran = append(ran, line)
+		return SlashOutcome{Handled: true, ExitRequested: true}, true
+	}}
+	selector := &backgroundSelector{confirmValue: true, confirmOK: true}
+	var out bytes.Buffer
+	renderer := NewRenderer(&out, &out)
+	renderer.EnableViewportMode()
+	t.Cleanup(renderer.DisableViewportMode)
+	cmds := newCommandController(session, renderer, selector, nil, "")
+	state := &streamState{sessionID: "s1", session: session}
+
+	if handled, _, _, exitRequested := dispatchStreamSlashCommand(context.Background(), cmds, renderer, NewTracker(), state, "/exit", ComposerSubmission{}); !handled || !exitRequested {
+		t.Fatalf("/exit handled=%v exitRequested=%v want both", handled, exitRequested)
+	}
+	if selector.confirmLabel != "" {
+		t.Fatalf("/exit asked %q with nothing to lose", selector.confirmLabel)
+	}
+	if len(ran) != 1 || ran[0] != "/exit" {
+		t.Fatalf("the engine saw %v want /exit", ran)
+	}
+}
+
+// A conversation the user left keeps running in the background. When that
+// turn ends, it must not touch the conversation now on screen: no steer is
+// delivered into it, no automatic submission is triggered in it, and its
+// composer is left alone (plan 469, Approach H).
+func TestTheLeftTurnsEndLeavesTheConversationOnScreenAlone(t *testing.T) {
+	session := &fakeSession{}
+	state := &streamState{sessionID: "s1", session: session}
+	var out bytes.Buffer
+	renderer := NewRenderer(&out, &out)
+	renderer.EnableViewportMode()
+	t.Cleanup(renderer.DisableViewportMode)
+
+	// The user leaves the conversation while its turn is still running.
+	if _, _, err := switchStreamSession(context.Background(), state, renderer, NewTracker(), "s2"); err != nil {
+		t.Fatalf("switchStreamSession: %v", err)
+	}
+	// The old turn delivers a steer to the conversation it belongs to, after
+	// the user is gone.
+	session.enqueueSteer("s1", ComposerSubmission{Text: "old steer", Parts: []llm.ContentPart{llm.Text("old steer")}, DisplayText: "old steer"})
+
+	delivered, _ := state.takeDeliveredSteersForDisplay()
+	if len(delivered) != 0 {
+		t.Fatalf("the old turn delivered %d steers into the conversation on screen", len(delivered))
+	}
+	next, ok := nextAutomaticSubmission(state, runTurnCompleted)
+	if ok {
+		t.Fatalf("the old turn triggered an automatic submission in the conversation on screen: %+v", next)
+	}
+	if state.composer.DraftText != "" || len(state.composer.Attachments) != 0 || len(state.composer.PendingPastes) != 0 {
+		t.Fatalf("the old turn polluted the composer of the conversation on screen: %+v", state.composer)
+	}
 }

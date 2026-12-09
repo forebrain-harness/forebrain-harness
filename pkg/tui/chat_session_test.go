@@ -174,7 +174,9 @@ func TestAttachRunWaitForRequiresActionPersistsWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs.attachRunWaitForRequiresAction(run.ID, "sid", "tui", "review request", rae, time.Now())
-	p := cs.peekPendingApproval()
+	// The slot is per conversation now, so the approval is asked of the
+	// conversation that raised it (plan 469).
+	p := cs.pendingApprovalFor("sid")
 	if p == nil {
 		t.Fatal("expected pending approval")
 	}
@@ -14633,8 +14635,10 @@ func TestPlanReviewFencesItsRunWaitSoNothingElseResumesIt(t *testing.T) {
 	if ferr != nil || strings.TrimSpace(runID) != reviewRun.ID || wait == nil || wait.ResumeOwner != cs.approvalResumeOwner() {
 		t.Fatalf("review run durable fence missing: run=%q wait=%#v err=%v", runID, wait, ferr)
 	}
-	// The plan's own approval is untouched by the reviewer's.
-	if p := cs.peekPendingApproval(); p == nil || p.ActionID != "plan-action" {
+	// The plan's own approval is untouched by the reviewer's. The slot is
+	// per conversation now, so the question is asked of the conversation the
+	// plan approval belongs to (plan 469).
+	if p := cs.pendingApprovalFor("session-1"); p == nil || p.ActionID != "plan-action" {
 		t.Fatalf("pending plan approval = %#v", p)
 	}
 }
@@ -34335,4 +34339,129 @@ func TestCancelActiveRunLeavesOtherConversationsAlone(t *testing.T) {
 		t.Fatalf("a review of this conversation: cancel=%v calls=%d", reviewHere == 1, reviewHere)
 	}
 	cs.forgetPlanReviewCancel()
+}
+
+// A run parked on an approval gate is Waiting, not Running — and the
+// conversation is still busy: the commands that write its own history must
+// wait for the answer. The session-switching commands are not among them:
+// the user may leave while the gate is open, and the run keeps going as a
+// background conversation (plan 469).
+func TestAWaitingRunKeepsTheHistoryCommandsRefused(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest error: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	if err := sessions.Ensure(ctx, "s1", "s1"); err != nil {
+		t.Fatalf("Ensure error: %v", err)
+	}
+	cs := sessionEnv{Home: home, SessStore: sessions}.session()
+	ctl := cs.tuiController()
+	if !ctl.Track("run-1", "s1", func() {}) {
+		t.Fatal("track the run")
+	}
+	if !ctl.WaitApproval("run-1") {
+		t.Fatal("park the run on its approval gate")
+	}
+
+	slashCtx, err := cs.slashContext(ctx, "s1", "tui")
+	if err != nil {
+		t.Fatalf("slashContext: %v", err)
+	}
+	if !slashCtx.DuringRun {
+		t.Fatal("a run waiting on an approval must count as busy")
+	}
+	if cs.tuiRunActiveFor("s1") {
+		t.Fatal("a waiting run is not a running one: tuiRunActiveFor keeps its own meaning")
+	}
+
+	outcome, ok := cs.ExecuteSurfaceSlash(ctx, "s1", "/compact")
+	if !ok {
+		t.Fatal("/compact must be answered")
+	}
+	if outcome.Reply != "/compact is unavailable while a task is running." {
+		t.Fatalf("/compact answered %q want the engine's refusal", outcome.Reply)
+	}
+
+	switched, ok := cs.ExecuteSurfaceSlash(ctx, "s1", "/new")
+	if !ok {
+		t.Fatal("/new must be answered")
+	}
+	if strings.Contains(switched.Reply, "is unavailable while a task is running") {
+		t.Fatalf("/new answered %q want it to stay available while a task is running", switched.Reply)
+	}
+	if !switched.SessionChanged {
+		t.Fatalf("/new did not start a conversation: %+v", switched)
+	}
+}
+
+// The background list is what makes a conversation the user left behind
+// visible and stoppable: every conversation this process is still working on
+// except the one on screen, in conversation-id order, with the phase the run
+// is in and the subagents it dispatched (plan 469).
+func TestBackgroundConversationsListsTheConversationsLeftBehind(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest error: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	for _, id := range []string{"conv-a", "conv-b", "conv-cur"} {
+		if err := sessions.Ensure(ctx, id, id); err != nil {
+			t.Fatalf("Ensure %s error: %v", id, err)
+		}
+	}
+	cs := sessionEnv{Home: home, SessStore: sessions}.session()
+	ctl := cs.tuiController()
+	ctl.Track("run-b", "conv-b", func() {})
+	ctl.Track("run-a", "conv-a", func() {})
+	ctl.Track("run-cur", "conv-cur", func() {})
+	// A subagent the background conversation dispatched.
+	ctl.TrackChild("run-sub", "worker-1", "conv-b", func() {})
+	// A run parked on an approval gate is still working.
+	if !ctl.WaitApproval("run-a") {
+		t.Fatal("park the run on its approval gate")
+	}
+	// A subagent of the background conversation, live in the registry.
+	agent.RegistryFor(cs.stateRoot()).Start(agent.HistoryEntry{
+		SessionID: "conv-b",
+		TaskID:    "task-1",
+		RunID:     "sub-run-1",
+		Title:     "Do the thing",
+	}, func() {})
+
+	background := cs.BackgroundConversations("conv-cur")
+	if len(background) != 2 {
+		t.Fatalf("background conversations=%d want the two the user left: %+v", len(background), background)
+	}
+	if background[0].SessionID != "conv-a" || background[1].SessionID != "conv-b" {
+		t.Fatalf("background order=%+v want conversation id ascending", background)
+	}
+	if background[0].Phase != "waiting" {
+		t.Fatalf("a run parked on an approval gate reads %q want waiting", background[0].Phase)
+	}
+	if background[1].Phase != "running" {
+		t.Fatalf("a running conversation reads %q want running", background[1].Phase)
+	}
+	if background[1].Title != "conv-b" {
+		t.Fatalf("background title=%q want the conversation's own", background[1].Title)
+	}
+	if len(background[1].Subagents) != 1 {
+		t.Fatalf("background subagents=%+v want the dispatched one", background[1].Subagents)
+	}
+	sub := background[1].Subagents[0]
+	if sub.TaskID == "" || sub.RunID != "sub-run-1" {
+		t.Fatalf("background subagent=%+v want the ids stopping it needs", sub)
+	}
+	// The conversation on screen is not a background conversation.
+	for _, bg := range background {
+		if bg.SessionID == "conv-cur" {
+			t.Fatalf("the conversation on screen is listed as background: %+v", bg)
+		}
+	}
 }

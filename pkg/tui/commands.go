@@ -2970,55 +2970,202 @@ func (c *commandController) handleLSP(sessionID string) bool {
 	return true
 }
 
-// peerPanelItem is one row of /peers: the row the picker shows, and the held
-// message behind it — nil for a peer, whose row is only there to be read.
+// peerPanelItem is one row of /peers: the row the picker shows, and what
+// stands behind it — a held message to answer, or a background conversation
+// to stop.
 type peerPanelItem struct {
 	item SelectItem
 	held *process.HeldPeerMessage
+	// background is the conversation this row names, when the row is a
+	// background conversation: the stop action acts on it.
+	background *BackgroundConversation
 }
 
-// handlePeers lists the agents other sessions on this machine host, then the
-// peer messages waiting for this conversation (plan 199 §3.4). It is a
-// read-only list in the picker the other slash commands use: messaging is the
-// agent's job, so the only row that acts is a held message, and what it opens
-// is the same question the idle loop asks.
+// backgroundConversations lists the conversations this process is still
+// working on after the user left them, other than the one on screen.
+func (c *commandController) backgroundConversations(sessionID string) []BackgroundConversation {
+	if c == nil || c.session == nil {
+		return nil
+	}
+	src, ok := c.session.(backgroundConversationSource)
+	if !ok {
+		return nil
+	}
+	return src.BackgroundConversations(sessionID)
+}
+
+// stopBackgroundConversation stops one background conversation: its own run
+// and every subagent it dispatched. The conversation's own run goes first —
+// the subagents hang off it.
+func (c *commandController) stopBackgroundConversation(bg BackgroundConversation) {
+	if c == nil || c.session == nil {
+		return
+	}
+	if canceler, ok := c.session.(sessionRunCanceler); ok {
+		canceler.CancelSessionRun(bg.SessionID)
+	}
+	for _, sub := range bg.Subagents {
+		c.session.CancelSubagent(SubagentControlQuery{
+			TaskID: sub.TaskID,
+			RunID:  sub.RunID,
+		})
+	}
+}
+
+// confirmExitWithBackgroundConversations asks before the app closes with a
+// background conversation still working: exiting ends this process and every
+// conversation it runs, the background ones included. It returns false when
+// the user declines or the question could not be asked.
+func (c *commandController) confirmExitWithBackgroundConversations(ctx context.Context, sessionID string) bool {
+	if c == nil {
+		return true
+	}
+	background := c.backgroundConversations(sessionID)
+	if len(background) == 0 {
+		return true
+	}
+	if c.selector == nil {
+		return true
+	}
+	names := make([]string, 0, len(background))
+	for _, bg := range background {
+		names = append(names, fmt.Sprintf("%s (%s)", backgroundRowLabel(bg), bg.Phase))
+	}
+	label := fmt.Sprintf("%d background conversation%s still working: %s.\nExit anyway?",
+		len(background), pluralSuffix(len(background)), strings.Join(names, ", "))
+	confirmed, ok, err := c.selector.Confirm(label, false)
+	if err != nil {
+		c.renderer.PrintError(err)
+		return false
+	}
+	if !ok {
+		return false
+	}
+	return confirmed
+}
+
+// pluralSuffix is the "s" a count needs.
+func pluralSuffix(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+// handlePeers lists the conversations this process is still working on after
+// the user left them, then the agents other sessions on this machine host,
+// then the peer messages waiting for this conversation (plan 199 §3.4,
+// plan 469). It is a list in the picker the other slash commands use:
+// messaging is the agent's job, so the only row that answers is a held
+// message, and the row that acts on the user's behalf is a background
+// conversation — stopped from the picker's footer.
 func (c *commandController) handlePeers(ctx context.Context, sessionID string) bool {
 	if c == nil || c.session == nil || c.renderer == nil {
 		return false
 	}
-	rows := c.peerPanelItems(ctx, sessionID)
-	if len(rows) == 0 {
-		c.renderer.RenderFrame(Frame{
-			Kind: FrameSystem, Title: "peers",
-			Content: "No agent on this machine can be messaged, and no peer message is waiting.",
-			Final:   true,
-		})
+	for {
+		rows := c.peerPanelItems(ctx, sessionID)
+		if len(rows) == 0 {
+			c.renderer.RenderFrame(Frame{
+				Kind: FrameSystem, Title: "peers",
+				Content: "No background conversation is working, no agent on this machine can be messaged, and no peer message is waiting.",
+				Final:   true,
+			})
+			return true
+		}
+		items := make([]SelectItem, 0, len(rows))
+		for _, row := range rows {
+			items = append(items, row.item)
+		}
+		label := "Peers\nBackground conversations, the agents on this machine you can message, then the messages waiting for you"
+		if actions, ok := c.selector.(ActionRichSelector); ok && hasBackgroundRows(rows) {
+			res, err := actions.SelectRichActions(label, items, -1, ActionOptions{
+				FooterActions: []FooterAction{{
+					Label: "Stop the selected background conversation",
+					// Ctrl+D fires on a picker with a filter box open too, so
+					// the footer names the key that always works.
+					Key:  "Ctrl+D",
+					Kind: FooterActionRemove,
+					// The action serves the background rows only: the footer
+					// draws it and its key fires only while the cursor is on
+					// a row it accepts.
+					RowActive: func(i int) bool {
+						return i >= 0 && i < len(rows) && rows[i].background != nil
+					},
+				}},
+			})
+			if err != nil {
+				c.renderer.PrintError(err)
+				return true
+			}
+			if res.Action == FooterActionRemove {
+				if res.Row < 0 || res.Row >= len(rows) || rows[res.Row].background == nil {
+					continue
+				}
+				c.stopBackgroundConversation(*rows[res.Row].background)
+				// The panel shows a snapshot: the conversation that was
+				// just stopped is gone, so the list is taken again and
+				// opened on what is left.
+				continue
+			}
+			if !res.OK || res.Row < 0 || res.Row >= len(rows) {
+				return true
+			}
+			c.answerHeldPeerRow(rows[res.Row])
+			return true
+		}
+		idx, ok, err := c.selector.SelectRich(label, items, -1)
+		if err != nil {
+			c.renderer.PrintError(err)
+			return true
+		}
+		if !ok || idx < 0 || idx >= len(rows) {
+			return true
+		}
+		c.answerHeldPeerRow(rows[idx])
 		return true
 	}
-	items := make([]SelectItem, 0, len(rows))
-	for _, row := range rows {
-		items = append(items, row.item)
-	}
-	idx, ok, err := c.selector.SelectRich("Peers\nAgents on this machine you can message, then the messages waiting for you", items, -1)
-	if err != nil {
-		c.renderer.PrintError(err)
-		return true
-	}
-	if !ok || idx < 0 || idx >= len(rows) || rows[idx].held == nil {
-		return true
-	}
-	if c.askHeldPeer != nil {
-		c.askHeldPeer(*rows[idx].held)
-	}
-	return true
 }
 
-// peerPanelItems is /peers' content: the agents the peer port lists, then the
+// answerHeldPeerRow puts the held message under the cursor to the person. A
+// peer row and a background conversation row answer nothing here: messaging
+// is the agent's job, and a background conversation is stopped from the
+// picker's footer.
+func (c *commandController) answerHeldPeerRow(row peerPanelItem) {
+	if row.held == nil || c.askHeldPeer == nil {
+		return
+	}
+	c.askHeldPeer(*row.held)
+}
+
+// hasBackgroundRows reports whether the list names a background conversation.
+func hasBackgroundRows(rows []peerPanelItem) bool {
+	for _, row := range rows {
+		if row.background != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// peerPanelItems is /peers' content: the background conversations this
+// process is still working on, then the agents the peer port lists, then the
 // messages the engine is holding for this conversation. A row is added only
 // when its half of the session can answer, so a surface without peers simply
 // has an empty list.
 func (c *commandController) peerPanelItems(ctx context.Context, sessionID string) []peerPanelItem {
 	var rows []peerPanelItem
+	for _, bg := range c.backgroundConversations(sessionID) {
+		background := bg
+		rows = append(rows, peerPanelItem{
+			item: SelectItem{
+				Label:       backgroundRowLabel(background),
+				Description: backgroundRowDescription(background),
+				Category:    "Background conversations",
+			},
+			background: &background,
+		})
+	}
 	if src, ok := c.session.(peerDirectorySource); ok {
 		if listing, err := src.PeerListing(ctx, sessionID); err == nil {
 			for _, peer := range listing.Peers {
@@ -3044,6 +3191,29 @@ func (c *commandController) peerPanelItems(ctx context.Context, sessionID string
 		}
 	}
 	return rows
+}
+
+// backgroundRowLabel is a background conversation's name: its title, or its id
+// when it has none yet.
+func backgroundRowLabel(bg BackgroundConversation) string {
+	title := strings.TrimSpace(bg.Title)
+	if title == "" {
+		title = strings.TrimSpace(bg.SessionID)
+	}
+	return title
+}
+
+// backgroundRowDescription is what a background conversation is doing: the
+// phase, and the subagents it dispatched.
+func backgroundRowDescription(bg BackgroundConversation) string {
+	parts := make([]string, 0, 2)
+	if phase := strings.TrimSpace(bg.Phase); phase != "" {
+		parts = append(parts, phase)
+	}
+	if len(bg.Subagents) > 0 {
+		parts = append(parts, fmt.Sprintf("%d subagent%s", len(bg.Subagents), pluralSuffix(len(bg.Subagents))))
+	}
+	return strings.Join(parts, " ")
 }
 
 // peerRowLabel is one agent's name as peer_send takes it, with its ref when two

@@ -63,6 +63,46 @@ func TestCompactUsesSurfaceCommandContext(t *testing.T) {
 	}
 }
 
+// The session-switching commands move the surface to another conversation:
+// they write that conversation's rows, not the running turn's history, so a
+// running turn must let them through (plan 469). The turn the user leaves
+// behind keeps running as a background conversation, and the /peers panel
+// lists and stops it.
+func TestSessionSwitchingCommandsAreAvailableWhileTurnIsRunning(t *testing.T) {
+	store := &fakeNewSessionStore{}
+	ctx := Context{
+		CommandContext: context.Background(),
+		StateRoot:      t.TempDir(),
+		SessionID:      "s1",
+		Channel:        "tui",
+		Surface:        SurfaceTUI,
+		DuringRun:      true,
+		Sessions:       store,
+	}
+	for _, line := range []string{"/new", "/resume", "/fork"} {
+		res := Execute(ctx, line)
+		require.True(t, res.Handled, line)
+		require.NotContains(t, res.Reply, "is unavailable while a task is running", line)
+	}
+}
+
+// The commands that do act on the running conversation's own history keep the
+// engine's refusal, word for word: the terminal answers the same sentence
+// for the commands it drives itself (plan 469).
+func TestHistoryCommandsStayRefusedWhileTurnIsRunning(t *testing.T) {
+	for _, name := range []string{"compact", "rewind", "migrate", "memories", "exit"} {
+		res := Execute(Context{
+			CommandContext: context.Background(),
+			SessionID:      "s1",
+			Channel:        "tui",
+			Surface:        SurfaceTUI,
+			DuringRun:      true,
+		}, "/"+name)
+		require.True(t, res.Handled, name)
+		require.Equal(t, "/"+name+" is unavailable while a task is running.", res.Reply, name)
+	}
+}
+
 func TestExecGoalWithObjective(t *testing.T) {
 	res := Execute(Context{Surface: SurfaceTUI}, "/goal ship the parser")
 	require.True(t, res.ShouldContinueRun, "ShouldContinueRun=false, want true")

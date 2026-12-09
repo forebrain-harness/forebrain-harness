@@ -55,6 +55,11 @@ type chatApprovalResume struct {
 	// or the user's next attempt — is not stranded behind this owner for the
 	// rest of the lease window.
 	OwnsDurableFence bool
+	// parkedSeq is the order this record was parked in. The slot is per
+	// conversation, and the plan review it answers is process-wide, so the
+	// review's owner is the gate parked last — the same gate the single
+	// process-wide slot used to hold (plan 469).
+	parkedSeq uint64
 }
 
 // pendingApprovalToolCall and pendingApprovalToolStepID moved to
@@ -63,13 +68,101 @@ type chatApprovalResume struct {
 // every surface holding a gate resolves it the same way. No local copy is kept
 // here so the two cannot drift.
 
+// setPendingApproval parks the approval the user still owes an answer to, on
+// the conversation that raised it.
+//
+// The slot is per conversation: a background conversation's gate stays on its
+// own key, so a gate raised while another conversation is on screen never
+// displaces that conversation's own pending approval, and switching back
+// finds it again (plan 469).
 func (s *ChatSession) setPendingApproval(p *chatApprovalResume) {
-	if s == nil {
+	if s == nil || p == nil {
 		return
+	}
+	key := s.pendingApprovalKey(p.SessionID)
+	s.approvalMu.Lock()
+	defer s.approvalMu.Unlock()
+	if s.approvalPending == nil {
+		s.approvalPending = map[string]*chatApprovalResume{}
+	}
+	s.approvalSeq++
+	p.parkedSeq = s.approvalSeq
+	s.approvalPending[key] = p
+}
+
+// newestPendingApproval is the approval parked last, whichever conversation
+// raised it. It answers for the process-wide plan review: the review runs
+// between two approval prompts of one conversation, and that conversation's
+// gate is the one still parked.
+func (s *ChatSession) newestPendingApproval() *chatApprovalResume {
+	if s == nil {
+		return nil
 	}
 	s.approvalMu.Lock()
 	defer s.approvalMu.Unlock()
-	s.approvalPending = p
+	var newest *chatApprovalResume
+	for _, p := range s.approvalPending {
+		if p == nil {
+			continue
+		}
+		if newest == nil || p.parkedSeq > newest.parkedSeq {
+			newest = p
+		}
+	}
+	if newest == nil {
+		return nil
+	}
+	cp := *newest
+	return &cp
+}
+
+// pendingApprovalKey names the slot a conversation's approval lives in. A
+// record with no conversation of its own belongs to the one on screen.
+func (s *ChatSession) pendingApprovalKey(sessionID string) string {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		sid = s.currentSessionID()
+	}
+	return sid
+}
+
+// pendingApprovalFor returns the approval parked on one conversation, or nil
+// when it owes no answer.
+func (s *ChatSession) pendingApprovalFor(sessionID string) *chatApprovalResume {
+	if s == nil {
+		return nil
+	}
+	key := s.pendingApprovalKey(sessionID)
+	s.approvalMu.Lock()
+	defer s.approvalMu.Unlock()
+	p := s.approvalPending[key]
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
+// pendingApprovalForAction returns the approval parked on an action, whichever
+// conversation raised it: an action id names one gate.
+func (s *ChatSession) pendingApprovalForAction(actionID string) *chatApprovalResume {
+	if s == nil {
+		return nil
+	}
+	actionID = strings.TrimSpace(actionID)
+	if actionID == "" {
+		return nil
+	}
+	s.approvalMu.Lock()
+	defer s.approvalMu.Unlock()
+	for _, p := range s.approvalPending {
+		if p == nil || p.ActionID != actionID {
+			continue
+		}
+		cp := *p
+		return &cp
+	}
+	return nil
 }
 
 // markPendingApprovalClearedContext flags the pending approval (matched by
@@ -86,32 +179,67 @@ func (s *ChatSession) markPendingApprovalClearedContext(actionID string) {
 	}
 	s.approvalMu.Lock()
 	defer s.approvalMu.Unlock()
-	if s.approvalPending != nil && s.approvalPending.ActionID == actionID {
-		s.approvalPending.ClearedContext = true
+	for _, p := range s.approvalPending {
+		if p != nil && p.ActionID == actionID {
+			p.ClearedContext = true
+		}
 	}
 }
 
-func (s *ChatSession) clearPendingApproval() {
+// clearPendingApproval drops the approval parked on one conversation. The
+// conversation is named at every call: an approval belongs to the
+// conversation that raised it, and clearing one conversation's gate must not
+// clear another's (plan 469).
+func (s *ChatSession) clearPendingApproval(sessionID string) {
 	if s == nil {
 		return
 	}
+	key := s.pendingApprovalKey(sessionID)
 	s.approvalMu.Lock()
 	defer s.approvalMu.Unlock()
-	s.approvalPending = nil
+	delete(s.approvalPending, key)
 }
 
+// restorePendingApproval puts a taken record back on the slot it came from,
+// so a transient store failure does not turn an otherwise recoverable
+// approval into a lost continuation. A slot that already holds a record keeps
+// it: the newer gate is the one the user owes an answer to.
+func (s *ChatSession) restorePendingApproval(p *chatApprovalResume) {
+	if s == nil || p == nil {
+		return
+	}
+	key := s.pendingApprovalKey(p.SessionID)
+	s.approvalMu.Lock()
+	defer s.approvalMu.Unlock()
+	if s.approvalPending == nil {
+		s.approvalPending = map[string]*chatApprovalResume{}
+	}
+	if _, taken := s.approvalPending[key]; !taken {
+		s.approvalPending[key] = p
+	}
+}
+
+// takePendingApprovalIfMatch takes the approval parked on an action, from
+// the conversation that raised it.
 func (s *ChatSession) takePendingApprovalIfMatch(actionID string) *chatApprovalResume {
 	if s == nil {
 		return nil
 	}
-	s.approvalMu.Lock()
-	defer s.approvalMu.Unlock()
-	if s.approvalPending == nil || s.approvalPending.ActionID != actionID {
+	actionID = strings.TrimSpace(actionID)
+	if actionID == "" {
 		return nil
 	}
-	cp := *s.approvalPending
-	s.approvalPending = nil
-	return &cp
+	s.approvalMu.Lock()
+	defer s.approvalMu.Unlock()
+	for key, p := range s.approvalPending {
+		if p == nil || p.ActionID != actionID {
+			continue
+		}
+		cp := *p
+		delete(s.approvalPending, key)
+		return &cp
+	}
+	return nil
 }
 
 func (s *ChatSession) takePendingApprovalForAction(actionID string) *chatApprovalResume {
@@ -129,11 +257,7 @@ func (s *ChatSession) takePendingApprovalForAction(actionID string) *chatApprova
 			// replacement wait must not make us discard the captured snapshot.
 			wait, waitErr := runs.GetWaitForRun(context.Background(), p.RunID)
 			if waitErr != nil {
-				s.approvalMu.Lock()
-				if s.approvalPending == nil {
-					s.approvalPending = p
-				}
-				s.approvalMu.Unlock()
+				s.restorePendingApproval(p)
 				return nil
 			}
 			if wait != nil && strings.TrimSpace(wait.ActionID) == p.ActionID {
@@ -141,11 +265,7 @@ func (s *ChatSession) takePendingApprovalForAction(actionID string) *chatApprova
 					// The durable fence rejected this process. Put the in-memory
 					// resume record back so a transient store failure does not turn
 					// an otherwise recoverable approval into a lost continuation.
-					s.approvalMu.Lock()
-					if s.approvalPending == nil {
-						s.approvalPending = p
-					}
-					s.approvalMu.Unlock()
+					s.restorePendingApproval(p)
 					return nil
 				}
 				p.OwnsDurableFence = true
@@ -193,26 +313,24 @@ func (s *ChatSession) takePendingApprovalForAction(actionID string) *chatApprova
 	}
 }
 
+// hasPendingToolApproval reports whether the conversation on screen owes an
+// approval answer. It is one conversation's slot, not the process's: another
+// conversation's parked gate is that conversation's business, and this
+// surface must not answer it on the user's behalf (plan 469).
 func (s *ChatSession) hasPendingToolApproval() bool {
 	if s == nil {
 		return false
 	}
+	key := s.pendingApprovalKey(s.currentSessionID())
 	s.approvalMu.Lock()
 	defer s.approvalMu.Unlock()
-	return s.approvalPending != nil
+	return s.approvalPending[key] != nil
 }
 
+// peekPendingApproval is the approval the conversation on screen owes an
+// answer to.
 func (s *ChatSession) peekPendingApproval() *chatApprovalResume {
-	if s == nil {
-		return nil
-	}
-	s.approvalMu.Lock()
-	defer s.approvalMu.Unlock()
-	if s.approvalPending == nil {
-		return nil
-	}
-	cp := *s.approvalPending
-	return &cp
+	return s.pendingApprovalFor("")
 }
 
 func (s *ChatSession) ResetTUIPendingState() {
@@ -220,7 +338,7 @@ func (s *ChatSession) ResetTUIPendingState() {
 		return
 	}
 	s.CancelActiveRun()
-	s.clearPendingApproval()
+	s.clearPendingApproval(s.currentSessionID())
 }
 
 // runAuditStepHook builds the hook that publishes one session's tool steps as
@@ -731,7 +849,7 @@ func (s *ChatSession) resumeAfterApproval(actionID string) bool {
 		bg := context.Background()
 		_ = s.runSvc().SetStatus(bg, p.RunID, state.RunStatusRunning)
 	}
-	s.clearPendingApproval()
+	s.clearPendingApproval(p.SessionID)
 	if s.runner() == nil || s.pipe() == nil {
 		return true
 	}
@@ -1124,7 +1242,7 @@ func (s *ChatSession) resumeAfterDenial(actionID string) bool {
 		bg := context.Background()
 		_ = s.runSvc().SetStatus(bg, p.RunID, state.RunStatusRunning)
 	}
-	s.clearPendingApproval()
+	s.clearPendingApproval(p.SessionID)
 	if s.runner() == nil || s.pipe() == nil {
 		return true
 	}
@@ -1168,7 +1286,7 @@ func (s *ChatSession) resumeAfterRejectedStop(actionID string) bool {
 		bg := context.Background()
 		_ = s.runSvc().SetStatus(bg, p.RunID, state.RunStatusRunning)
 	}
-	s.clearPendingApproval()
+	s.clearPendingApproval(p.SessionID)
 	if s.runner() == nil || s.pipe() == nil {
 		return true
 	}
@@ -1372,7 +1490,7 @@ func (s *ChatSession) abortPendingApproval(sessionID, actionID string) bool {
 	if p != nil && !scopedToSubagent && s.sessStore() != nil {
 		turn.AnswerAbandonedToolCalls(context.Background(), s.sessStore(), p.SessionID, cliResultModel(s, p.SessionID))
 	}
-	s.clearPendingApproval()
+	s.clearPendingApproval(sessionID)
 	if !scopedToSubagent {
 		s.notifyUI(StreamResetMsg{})
 		// The dispatch that parked this run suppressed its own RunEnded so the

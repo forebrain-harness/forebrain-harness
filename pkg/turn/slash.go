@@ -110,10 +110,20 @@ var commands = []Command{
 	{Name: "migrate", Description: "migrate sessions, memories, skills, and MCP servers from another agent", AllowedSurfaces: []Surface{SurfaceTUI}, SupportsInlineArgs: false, Visibility: VisibilityPublic, SubagentView: SubagentViewGlobal},
 }
 
+// runDisallowedCommands are the commands a running turn refuses: they act on
+// the running conversation's own history, configuration or process, and must
+// not race the turn that is still moving them.
+//
+// A session switch is not one of them. Starting, resuming or forking a
+// conversation writes a different conversation's rows, not the running turn's
+// history, so the turn the user leaves behind keeps running as a background
+// conversation (plan 469). What that costs is visibility, and the
+// background-conversation panel pays for it: /peers lists those conversations
+// and stops them. A new session-switching command joins this table only when
+// it writes the running turn's own history.
 var runDisallowedCommands = map[string]bool{
-	"new":      true,
-	"resume":   true,
-	"fork":     true,
+	// Exiting ends the process and every conversation it runs, the
+	// background ones included.
 	"exit":     true,
 	"memories": true,
 	// A rewind moves files and transcript rows aside, and must not race a
