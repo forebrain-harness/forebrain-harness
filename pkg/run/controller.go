@@ -102,9 +102,9 @@ type RunState struct {
 	ID        string
 	SessionID string
 
-	// kind and parentSessionID record what this run is: see RunKind. Both are
-	// written by the registration that creates or refreshes the state, so the
-	// newest registration of a run is what says what it is.
+	// kind and parentSessionID record what this run is: see RunKind. The
+	// registration that creates the state says what it is, and only a child
+	// registration can say so afterwards — see track.
 	kind            RunKind
 	parentSessionID string
 
