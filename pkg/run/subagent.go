@@ -2024,9 +2024,15 @@ func prepareSubagentExecutionResolved(baseCtx context.Context, fac Factory, d su
 	// Register the child's run against its worker session — the session whose
 	// queue is this subagent's input channel — so the controller and the
 	// channel resolve the same queue for it.
+	//
+	// The run is tagged a child of the *conversation*, read off the dispatching
+	// context's conversation session — not off sid: inside a subagent's own
+	// execution sid is the worker session, so a nested dispatch keyed on sid
+	// would name a worker session as the parent conversation and a per-session
+	// cancel or enumeration could never find the conversation that owns it.
 	detach := func() {}
 	if childRunID != "" && own.Control != nil {
-		own.Control.Track(childRunID, workerSessionID, cancel)
+		own.Control.TrackChild(childRunID, workerSessionID, tool.ConversationSessionIDFromContext(baseCtx), cancel)
 		detach = func() { own.Control.Finish(childRunID) }
 	}
 	// If the parent agent is in plan mode, the child inherits it: its modestore

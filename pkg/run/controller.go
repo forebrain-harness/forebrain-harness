@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
@@ -80,10 +81,32 @@ type Preview struct {
 	FollowUp []Input
 }
 
+// RunKind separates the runs one controller holds. A conversation's own turn
+// and a subagent's child execution share c.runs, so without a kind neither an
+// enumeration nor a cancel can tell them apart: Current() could hand a child
+// run to the user's Esc, and a per-session cancel could reach a worker session
+// instead of the conversation it named.
+type RunKind string
+
+const (
+	// RunKindPrimary is a conversation's own turn: its SessionID is the
+	// conversation id.
+	RunKindPrimary RunKind = "primary"
+	// RunKindSubagent is a subagent's child run: its SessionID is the worker
+	// session, and ParentSessionID names the conversation that dispatched it.
+	RunKindSubagent RunKind = "subagent"
+)
+
 // RunState is the concurrency-safe state of one foreground run.
 type RunState struct {
 	ID        string
 	SessionID string
+
+	// kind and parentSessionID record what this run is: see RunKind. Both are
+	// written by the registration that creates or refreshes the state, so the
+	// newest registration of a run is what says what it is.
+	kind            RunKind
+	parentSessionID string
 
 	mu     sync.Mutex
 	ctx    context.Context
@@ -170,7 +193,7 @@ func (c *Controller) Begin(ctx context.Context, runID, sessionID string) (*RunSt
 	case <-lock:
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
-	state := &RunState{ID: runID, SessionID: sessionID, ctx: ctx, phase: Running, cancel: cancel, stop: func(err error) { cancel(err) }, locked: true, input: c.sessionQueue(sessionID)}
+	state := &RunState{ID: runID, SessionID: sessionID, kind: RunKindPrimary, ctx: ctx, phase: Running, cancel: cancel, stop: func(err error) { cancel(err) }, locked: true, input: c.sessionQueue(sessionID)}
 	state.input.Attach(NewTurnInputRuntime())
 	c.mu.Lock()
 	if _, ok := c.runs[runID]; ok {
@@ -186,22 +209,34 @@ func (c *Controller) Begin(ctx context.Context, runID, sessionID string) (*RunSt
 // Track registers an adapter-owned execution for cancellation. It does not
 // acquire a session slot because the adapter already owns that lifecycle.
 func (c *Controller) Track(runID, sessionID string, cancel context.CancelFunc) bool {
-	return c.track(runID, sessionID, cancel, nil)
+	return c.track(runID, sessionID, cancel, nil, RunKindPrimary, "")
 }
 
 // TrackRuntime registers an adapter-owned execution and its input runtime.
 func (c *Controller) TrackRuntime(runID, sessionID string, cancel context.CancelFunc, rt *TurnInputRuntime) bool {
-	return c.track(runID, sessionID, cancel, rt)
+	return c.track(runID, sessionID, cancel, rt, RunKindPrimary, "")
 }
 
-func (c *Controller) track(runID, sessionID string, cancel context.CancelFunc, rt *TurnInputRuntime) bool {
+// TrackChild registers a subagent's child run. It is tracked under the worker
+// session — the session whose queue carries the child's input — and tagged
+// RunKindSubagent with the conversation that dispatched it, so an enumeration
+// can name a conversation's children without mistaking them for its own turns.
+// conversationSessionID is a conversation id, never a worker session id: the
+// caller reads it off the dispatching context's conversation session, which
+// stays the conversation across the subagent bridge.
+func (c *Controller) TrackChild(runID, workerSessionID, conversationSessionID string, cancel context.CancelFunc) bool {
+	return c.track(runID, workerSessionID, cancel, nil, RunKindSubagent, conversationSessionID)
+}
+
+func (c *Controller) track(runID, sessionID string, cancel context.CancelFunc, rt *TurnInputRuntime, kind RunKind, parentSessionID string) bool {
 	if c == nil || runID == "" || cancel == nil {
 		return false
 	}
+	parent := strings.TrimSpace(parentSessionID)
 	c.mu.Lock()
 	state := c.runs[runID]
 	if state == nil {
-		state = &RunState{ID: runID, SessionID: sessionID, ctx: context.Background(), phase: Running}
+		state = &RunState{ID: runID, SessionID: sessionID, kind: kind, parentSessionID: parent, ctx: context.Background(), phase: Running}
 		c.runs[runID] = state
 	}
 	c.mu.Unlock()
@@ -212,6 +247,15 @@ func (c *Controller) track(runID, sessionID string, cancel context.CancelFunc, r
 	}
 	if id := strings.TrimSpace(sessionID); id != "" {
 		state.SessionID = id
+	}
+	// A run's kind says what it is, and only the registration that knows it is
+	// a child can say so: an adapter re-registering the same run for its input
+	// runtime does not turn a subagent's execution into a conversation turn.
+	if kind == RunKindSubagent {
+		state.kind = kind
+		if parent != "" {
+			state.parentSessionID = parent
+		}
 	}
 	state.phase = Running
 	state.stop = func(error) { cancel() }
@@ -324,21 +368,78 @@ func (c *Controller) Active() int {
 	return len(c.runs)
 }
 
-// Current returns one active run. Adapters with more than one foreground run
-// should address runs by ID instead.
+// LiveRun is one run the controller holds right now, as an outside reader
+// sees it. The controller's map is private: what a surface needs is the list,
+// each run's identity, and what kind of run it is.
+type LiveRun struct {
+	RunID     string
+	SessionID string
+	// ParentSessionID is set for a subagent's child run only: the conversation
+	// that dispatched it. It is never a worker session id.
+	ParentSessionID string
+	Phase           Phase
+	Kind            RunKind
+}
+
+// LiveRuns snapshots every run this process holds, so a surface can show what
+// is running beyond the conversation it displays. The list is ordered by run
+// ID and a run leaves it when it is finished or untracked; an empty controller
+// answers nil.
+func (c *Controller) LiveRuns() []LiveRun {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.liveRunsLocked()
+}
+
+// liveRunsLocked snapshots the held runs in run-ID order. Callers hold c.mu.
+// The order is part of the contract: a map iterates randomly, and every
+// consumer of this list names a run to act on, so the same controller has to
+// answer the same way twice.
+func (c *Controller) liveRunsLocked() []LiveRun {
+	if len(c.runs) == 0 {
+		return nil
+	}
+	live := make([]LiveRun, 0, len(c.runs))
+	for id, state := range c.runs {
+		state.mu.Lock()
+		live = append(live, LiveRun{
+			RunID:           id,
+			SessionID:       state.SessionID,
+			ParentSessionID: state.parentSessionID,
+			Phase:           state.phase,
+			Kind:            state.kind,
+		})
+		state.mu.Unlock()
+	}
+	sort.Slice(live, func(i, j int) bool { return live[i].RunID < live[j].RunID })
+	return live
+}
+
+// Current returns the active run to act on when the caller has no run ID of
+// its own. A conversation's own turn wins over a subagent's child run, and
+// runs of the same kind are taken in run-ID order: the controller holds both
+// kinds in one map, and an arbitrary pick here is what could hand the user's
+// Esc to some worker session's execution. Adapters with more than one
+// foreground run should address runs by ID instead.
 func (c *Controller) Current() (runID, sessionID string, phase Phase, ok bool) {
 	if c == nil {
 		return "", "", Finished, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for id, state := range c.runs {
-		state.mu.Lock()
-		sid, p := state.SessionID, state.phase
-		state.mu.Unlock()
-		return id, sid, p, true
+	live := c.liveRunsLocked()
+	for _, r := range live {
+		if r.Kind == RunKindPrimary {
+			return r.RunID, r.SessionID, r.Phase, true
+		}
 	}
-	return "", "", Finished, false
+	if len(live) == 0 {
+		return "", "", Finished, false
+	}
+	return live[0].RunID, live[0].SessionID, live[0].Phase, true
 }
 
 // Find returns the active run for sessionID.
@@ -376,7 +477,7 @@ func (c *Controller) ClaimResume(runID, sessionID string) bool {
 	c.mu.Lock()
 	state := c.runs[runID]
 	if state == nil {
-		state = &RunState{ID: runID, SessionID: sid, ctx: context.Background(), phase: Running, input: c.sessionQueueLocked(sid)}
+		state = &RunState{ID: runID, SessionID: sid, kind: RunKindPrimary, ctx: context.Background(), phase: Running, input: c.sessionQueueLocked(sid)}
 		state.input.Attach(NewTurnInputRuntime())
 		c.runs[runID] = state
 		c.mu.Unlock()
