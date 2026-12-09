@@ -807,7 +807,7 @@ func (s *ChatSession) AgentRosterSnapshot(sessionID string) AgentRosterSnapshot 
 		Status:    "idle",
 		SessionID: sessionID,
 	}}
-	if s.tuiRunActive() {
+	if s.tuiRunActiveFor(sessionID) {
 		rows[0].Status = "running"
 		s.tuiRunMu.Lock()
 		rows[0].RunID = s.tuiRunIDLocked(sessionID)
@@ -873,11 +873,30 @@ func (s *ChatSession) CancelSubagent(query SubagentControlQuery) bool {
 	return false
 }
 
+// CancelAllAgents stops everything this process is running: every
+// conversation's own turn, the interrupt's other faces for the conversation on
+// screen, and every live subagent.
 func (s *ChatSession) CancelAllAgents() AgentCancelSummary {
 	out := AgentCancelSummary{}
-	if s.CancelActiveRun() {
-		out.Main = 1
+	// A run belongs to a conversation now, so stopping all of them walks the
+	// enumeration instead of assuming there is one to stop: the count is the
+	// runs actually cancelled, not the one the viewing conversation holds. A
+	// subagent's child run is not taken here — the registry below is what
+	// stops and detaches its execution.
+	if ctl := s.tuiController(); ctl != nil {
+		for _, live := range ctl.LiveRuns() {
+			if live.Kind != run.RunKindPrimary {
+				continue
+			}
+			if ctl.Cancel(live.RunID, context.Canceled) {
+				out.Main++
+			}
+		}
 	}
+	// What a run id does not cover: the plan review answering the viewing
+	// conversation's approval gate and that conversation's user shells. Its
+	// own run is already winding down, so this adds no count.
+	s.CancelActiveRun()
 	for _, entry := range agent.RegistryFor(s.stateRoot()).List(agent.Query{Limit: 500}) {
 		query := SubagentControlQuery{
 			AgentID: strings.TrimSpace(entry.AgentID),

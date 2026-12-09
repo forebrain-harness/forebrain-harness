@@ -34222,3 +34222,117 @@ func TestFlushUINotificationsReturnsWhenContextEnds(t *testing.T) {
 		t.Fatalf("flush ignored its context: took %s", time.Since(started))
 	}
 }
+
+// TestTuiRunActiveForIsScopedToOneConversation pins the guard that decides
+// whether a slash command runs mid-turn: it reads the conversation it was
+// asked in, not whichever run the controller's map happened to yield.
+func TestTuiRunActiveForIsScopedToOneConversation(t *testing.T) {
+	cs := sessionEnv{}.session()
+	ctl := cs.tuiController()
+	if !ctl.Track("run-s1", "s1", func() {}) || !ctl.Track("run-s2", "s2", func() {}) {
+		t.Fatal("track")
+	}
+	if !cs.tuiRunActiveFor("s1") || !cs.tuiRunActiveFor("s2") {
+		t.Fatal("both conversations are mid-turn")
+	}
+	if !ctl.Finish("run-s1") {
+		t.Fatal("finish")
+	}
+	if cs.tuiRunActiveFor("s1") {
+		t.Fatal("an idle conversation was reported busy by another one's run")
+	}
+	if !cs.tuiRunActiveFor("s2") {
+		t.Fatal("the running conversation was reported idle")
+	}
+	// A run parked on its approval gate is Waiting, and a parked run is not a
+	// busy conversation here: what it needs is the gate, not a guard.
+	if !ctl.Track("run-s3", "s3", func() {}) || !ctl.WaitApproval("run-s3") {
+		t.Fatal("track/wait")
+	}
+	if cs.tuiRunActiveFor("s3") {
+		t.Fatal("a run parked on its approval gate counted as running")
+	}
+	// A user shell makes its own conversation busy and no other one.
+	cs.beginUserShellExecution("s4", func() {}, false)
+	if !cs.tuiRunActiveFor("s4") {
+		t.Fatal("the conversation running a user shell reported idle")
+	}
+	if cs.tuiRunActiveFor("s5") {
+		t.Fatal("another conversation's user shell made this one busy")
+	}
+	// A surface that never recorded a conversation runs one, so the wider
+	// meaning still applies to it.
+	if !cs.tuiRunActiveFor("") {
+		t.Fatal("with a run live, an unnamed conversation reported nothing running")
+	}
+}
+
+// TestCancelSessionRunStopsOnlyThatConversation pins the per-conversation
+// stop: the named conversation's run is cancelled, and nothing else is.
+func TestCancelSessionRunStopsOnlyThatConversation(t *testing.T) {
+	cs := sessionEnv{}.session()
+	ctl := cs.tuiController()
+	here, other := 0, 0
+	if !ctl.Track("run-here", "s1", func() { here++ }) || !ctl.Track("run-other", "s2", func() { other++ }) {
+		t.Fatal("track")
+	}
+	if !cs.CancelSessionRun("s1") {
+		t.Fatal("the named conversation reported nothing stopped")
+	}
+	if here != 1 || other != 0 {
+		t.Fatalf("cancel calls = here %d, other %d; want the named conversation only", here, other)
+	}
+	if _, phase, ok := ctl.Find("s2"); !ok || phase != run.Running {
+		t.Fatalf("the other conversation = %q/%v, want it still running", phase, ok)
+	}
+	if cs.CancelSessionRun("s1") {
+		t.Fatal("a run already winding down reported new work")
+	}
+	if cs.CancelSessionRun("   ") {
+		t.Fatal("a cancel naming no conversation stopped something")
+	}
+	if _, phase, ok := ctl.Find("s2"); !ok || phase != run.Running {
+		t.Fatalf("an unnamed cancel reached the other conversation (%q/%v)", phase, ok)
+	}
+}
+
+// TestCancelActiveRunLeavesOtherConversationsAlone pins the three faces a user
+// interrupt reaches: it stops the conversation on screen — its run, its own
+// user shell, and a plan review answering its approval gate — and nothing
+// belonging to a conversation running in the background.
+func TestCancelActiveRunLeavesOtherConversationsAlone(t *testing.T) {
+	cs := sessionEnv{}.session()
+	cs.SetViewingSession("s1")
+	ctl := cs.tuiController()
+	runHere, runOther, shellHere, shellOther, reviewOther := 0, 0, 0, 0, 0
+	if !ctl.Track("run-here", "s1", func() { runHere++ }) || !ctl.Track("run-other", "other", func() { runOther++ }) {
+		t.Fatal("track")
+	}
+	cs.beginUserShellExecution("s1", func() { shellHere++ }, false)
+	cs.beginUserShellExecution("other", func() { shellOther++ }, false)
+	// The in-flight review answers the background conversation's gate.
+	cs.setPendingApproval(&chatApprovalResume{ActionID: "a-1", SessionID: "other"})
+	cs.trackPlanReviewCancel(func() { reviewOther++ })
+	if !cs.CancelActiveRun() {
+		t.Fatal("the conversation on screen had work to stop")
+	}
+	if runHere != 1 || shellHere != 1 {
+		t.Fatalf("this conversation: run %d, shell %d; want 1 and 1", runHere, shellHere)
+	}
+	if runOther != 0 || shellOther != 0 || reviewOther != 0 {
+		t.Fatalf("background conversation: run %d, shell %d, review %d; want none", runOther, shellOther, reviewOther)
+	}
+	if _, phase, ok := ctl.Find("other"); !ok || phase != run.Running {
+		t.Fatalf("the background run = %q/%v, want it still running", phase, ok)
+	}
+
+	// The same interrupt does reach a review of its own conversation.
+	cs.forgetPlanReviewCancel()
+	cs.setPendingApproval(&chatApprovalResume{ActionID: "a-2", SessionID: "s1"})
+	reviewHere := 0
+	cs.trackPlanReviewCancel(func() { reviewHere++ })
+	if !cs.CancelActiveRun() || reviewHere != 1 {
+		t.Fatalf("a review of this conversation: cancel=%v calls=%d", reviewHere == 1, reviewHere)
+	}
+	cs.forgetPlanReviewCancel()
+}

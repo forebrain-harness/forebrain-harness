@@ -1639,20 +1639,68 @@ func (s *ChatSession) tuiWait(runID string) {
 	s.tuiRunMu.Unlock()
 }
 
+// CancelActiveRun stops the work of the conversation this surface shows: its
+// own run, the plan review answering its approval gate, and its user shells.
+//
+// The conversation is the one SetViewingSession recorded. A surface that never
+// recorded one runs a single conversation, so there is nothing to scope
+// against and every live run of the process is that conversation's.
 func (s *ChatSession) CancelActiveRun() bool {
 	if s == nil {
 		return false
 	}
+	return s.cancelConversation(s.currentSessionID(), s.currentSessionID() != "")
+}
+
+// CancelSessionRun stops one conversation's work — its run, its plan review
+// and its user shells — and leaves every other conversation alone. This is the
+// per-conversation stop a surface with more than one conversation needs;
+// CancelActiveRun is the same thing for the conversation on screen.
+func (s *ChatSession) CancelSessionRun(sessionID string) bool {
+	return s.cancelConversation(strings.TrimSpace(sessionID), true)
+}
+
+// cancelConversation stops one conversation's work. An unscoped cancel (no
+// recorded conversation) reaches the process's current run and every user
+// shell, which is what a single-conversation surface means; a scoped one
+// reaches only what carries that conversation's id.
+func (s *ChatSession) cancelConversation(sessionID string, scoped bool) bool {
+	if s == nil {
+		return false
+	}
+	// A named cancel with no conversation to name stops nothing: falling back
+	// to the process's current run here would cancel a conversation the
+	// caller never asked about.
+	if sessionID = strings.TrimSpace(sessionID); scoped && sessionID == "" {
+		return false
+	}
+	// The plan review's conversation is read before tuiRunMu is taken: the
+	// approval slot has its own lock, and this keeps the two from ever
+	// nesting.
+	reviewOwner := ""
+	if p := s.peekPendingApproval(); p != nil {
+		reviewOwner = strings.TrimSpace(p.SessionID)
+	}
 	s.tuiRunMu.Lock()
 	ctl := s.tuiControlLocked()
-	runID := s.tuiRunIDLocked("")
+	runID := s.tuiRunIDLocked(sessionID)
 	reviewCancel := s.planReviewCancel
+	// The review slot is process-wide, so it is cancelled only when it can be
+	// named: a review answering another conversation's approval gate is that
+	// conversation's business. With no gate parked the slot is already being
+	// torn down by the answer that cleared it, and cancelling it is what the
+	// interrupt has left to do.
+	if reviewCancel != nil && scoped && reviewOwner != "" && reviewOwner != sessionID {
+		reviewCancel = nil
+	}
 	var shellCancels []context.CancelFunc
-	for _, executions := range s.tuiUserShells {
-		for _, exec := range executions {
-			if exec != nil && exec.cancel != nil {
-				shellCancels = append(shellCancels, exec.cancel)
-			}
+	if scoped {
+		shellCancels = userShellCancels(s.tuiUserShells[sessionID])
+	} else {
+		// The registry is keyed per conversation; with no conversation named,
+		// every entry belongs to the one this surface runs.
+		for _, executions := range s.tuiUserShells {
+			shellCancels = append(shellCancels, userShellCancels(executions)...)
 		}
 	}
 	s.tuiRunMu.Unlock()
@@ -1671,23 +1719,62 @@ func (s *ChatSession) CancelActiveRun() bool {
 	return cancelled
 }
 
-func (s *ChatSession) tuiRunActive() bool {
+func userShellCancels(executions []*userShellExecution) []context.CancelFunc {
+	var out []context.CancelFunc
+	for _, exec := range executions {
+		if exec != nil && exec.cancel != nil {
+			out = append(out, exec.cancel)
+		}
+	}
+	return out
+}
+
+// tuiRunActiveFor reports whether one conversation is mid-turn on this
+// surface: its own run is Running, or it has a user shell going. What another
+// conversation is doing never counts here.
+//
+// An empty sessionID keeps the older, wider meaning: a surface that never
+// recorded which conversation it shows runs exactly one, so any live run of
+// the process is its run.
+//
+// Scoping this to the conversation is a deliberate narrowing (plan 468
+// Approach D), and it weakens the /compact, /rewind and /migrate guard: an
+// async subagent detached from its dispatching turn keeps writing to this
+// conversation's session while the conversation itself is idle, and those
+// commands are now accepted while it runs. The guard that replaced was worse —
+// it looked at whichever run Go's map order handed back, so it refused an
+// idle conversation because some unrelated worker was live, and let a busy one
+// through when it did not. A guard with a stated scope can be reasoned about;
+// the compensation for the narrower one is the background-session panel (plan
+// 469), which makes those detached subagents visible and stoppable.
+//
+// A run parked on an approval gate is Waiting, not Running, and does not make
+// the conversation busy here: what a parked run needs is the gate, and that is
+// plan 469's to decide.
+func (s *ChatSession) tuiRunActiveFor(sessionID string) bool {
 	if s == nil {
 		return false
 	}
+	sid := strings.TrimSpace(sessionID)
 	s.tuiRunMu.Lock()
 	defer s.tuiRunMu.Unlock()
-	if _, _, phase, active := s.tuiControlLocked().Current(); active && phase == run.Running {
-		return true
-	}
-	// The shell registry is written under tuiRunMu by the shells themselves,
-	// so it is read under it too.
-	for _, executions := range s.tuiUserShells {
-		if len(executions) > 0 {
+	if sid == "" {
+		if _, _, phase, active := s.tuiControlLocked().Current(); active && phase == run.Running {
 			return true
 		}
+		// The shell registry is written under tuiRunMu by the shells
+		// themselves, so it is read under it too.
+		for _, executions := range s.tuiUserShells {
+			if len(executions) > 0 {
+				return true
+			}
+		}
+		return false
 	}
-	return false
+	if _, phase, ok := s.tuiControlLocked().Find(sid); ok && phase == run.Running {
+		return true
+	}
+	return len(s.tuiUserShells[sid]) > 0
 }
 
 func (s *ChatSession) ensureTUITurnInputRuntime(sessionID string) *run.TurnInputRuntime {
@@ -2162,7 +2249,7 @@ func (s *ChatSession) slashContext(ctx context.Context, sessionID, channel strin
 		Surface:        surface,
 		SessionSource:  memory.SessionSourceTUI,
 		RunID:          runID,
-		DuringRun:      strings.EqualFold(channel, "tui") && s.tuiRunActive(),
+		DuringRun:      strings.EqualFold(channel, "tui") && s.tuiRunActiveFor(sessionID),
 		Sessions:       s.sessStore(),
 		Compact:        s,
 		Clear:          s,
@@ -2919,7 +3006,7 @@ func (s *ChatSession) RunSurfaceShellCommand(ctx context.Context, sessionID stri
 func (s *ChatSession) runSurfaceUserShellCommand(ctx context.Context, sessionID string, channel string, command string, rawInput string) error {
 	auxiliary := false
 	if strings.EqualFold(channel, "tui") {
-		auxiliary = s.tuiRunActive()
+		auxiliary = s.tuiRunActiveFor(sessionID)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	exec := s.beginUserShellExecution(sessionID, cancel, auxiliary)
