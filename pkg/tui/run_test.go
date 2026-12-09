@@ -9060,3 +9060,140 @@ func TestTheLeftTurnsEndLeavesTheConversationOnScreenAlone(t *testing.T) {
 		t.Fatalf("the old turn polluted the composer of the conversation on screen: %+v", state.composer)
 	}
 }
+
+// The roster of the conversation on screen must not carry the subagents of
+// the conversation the reader just left. The reducer only ever hears the
+// events of the conversation it is looking at, so the row of a subagent that
+// is still running in the old conversation would sit on the new roster with
+// no end event ever coming to remove it (plan 472).
+func TestSwitchStreamSessionDropsTheSubagentsOfTheConversationBeingLeft(t *testing.T) {
+	session := &fakeSession{}
+	state := &streamState{sessionID: "s1", session: session}
+	reducer := &Reducer{}
+	reducer.upsertSubagentRoster("agent-a", "explore", "", "", "running", "exec-1")
+	state.reducer = reducer
+
+	var out bytes.Buffer
+	renderer := NewRenderer(&out, &out)
+	if _, _, err := switchStreamSession(context.Background(), state, renderer, NewTracker(), "s2"); err != nil {
+		t.Fatalf("switchStreamSession: %v", err)
+	}
+	// The next lifecycle event of the conversation on screen refreshes the
+	// roster from the reducer.
+	state.refreshAgentRoster(reducer)
+	for _, row := range state.agentRoster.Rows {
+		if row.ID == "agent-a" {
+			t.Fatalf("the roster of the new conversation carries a subagent of the old one: %#v", state.agentRoster.Rows)
+		}
+	}
+}
+
+// A conversation's subagents that ended long ago are not in the reducer — the
+// reducer only tracks what this process dispatched live — so the merge must
+// keep the rows the session snapshot brought. Dropping them loses the
+// subagents a resumed conversation can still be opened into (plan 472).
+func TestMergeAgentRosterKeepsTheSubagentsTheReducerDoesNotHave(t *testing.T) {
+	current := AgentRosterSnapshot{Rows: []AgentRosterRow{
+		{ID: "main", Kind: "primary", Label: "main", Status: "idle"},
+		{ID: "child-1", Kind: "subagent", Label: "explore", Status: "available", SessionID: "child-1"},
+	}}
+	got := mergeAgentRoster(current, AgentRosterSnapshot{Rows: []AgentRosterRow{}})
+	for _, row := range got.Rows {
+		if row.ID == "child-1" {
+			return
+		}
+	}
+	t.Fatalf("the merge dropped the finished subagent the session still lists: %#v", got.Rows)
+}
+
+// The reducer's row is the live truth about an agent, so the session's row
+// for the same agent must not be listed beside it: the roster would show
+// one subagent twice (plan 472).
+func TestMergeAgentRosterListsALiveSubagentOnce(t *testing.T) {
+	// The session's own snapshot: the live subagent as the registry knows it,
+	// with the run it is running in.
+	current := AgentRosterSnapshot{Rows: []AgentRosterRow{
+		{ID: "main", Kind: "primary", Label: "main", Status: "idle"},
+		{ID: "subagent-1", Kind: "subagent", Label: "explore", Status: "running", RunID: "run-1", SessionID: "child-session"},
+	}}
+	// The reducer's row for the same subagent: the agent, and the run it is
+	// running in — the two rows name the same subagent.
+	fromReducer := AgentRosterSnapshot{Rows: []AgentRosterRow{
+		{ID: "task-1", Kind: "subagent", Label: "explore", Status: "running", RunID: "run-1"},
+	}}
+	got := mergeAgentRoster(current, fromReducer)
+	count := 0
+	for _, row := range got.Rows {
+		if row.Kind == "subagent" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("the live subagent is listed %d times, want once: %#v", count, got.Rows)
+	}
+}
+
+// The reducer's row is the live truth about an agent: when the session's row
+// and the reducer's row are the same agent, the reducer's row is the one that
+// survives, with the status the reducer knows (plan 472).
+func TestMergeAgentRosterPrefersTheReducersRowForTheSameAgent(t *testing.T) {
+	current := AgentRosterSnapshot{Rows: []AgentRosterRow{
+		{ID: "main", Kind: "primary", Label: "main", Status: "idle"},
+		{ID: "task-1", Kind: "subagent", Label: "explore", Status: "running"},
+	}}
+	fromReducer := AgentRosterSnapshot{Rows: []AgentRosterRow{
+		{ID: "task-1", Kind: "subagent", Label: "explore", Status: "paused"},
+	}}
+	got := mergeAgentRoster(current, fromReducer)
+	var rows []AgentRosterRow
+	for _, row := range got.Rows {
+		if row.ID == "task-1" {
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected one row for the subagent, got %#v", got.Rows)
+	}
+	if rows[0].Status != "paused" {
+		t.Fatalf("the reducer's row must be the one that survives, got status %q", rows[0].Status)
+	}
+}
+
+// The primary row is the conversation itself, and the roster's own view
+// lookup counts on it being the first row (plan 472).
+func TestMergeAgentRosterKeepsThePrimaryRowFirst(t *testing.T) {
+	current := AgentRosterSnapshot{Rows: []AgentRosterRow{
+		{ID: "main", Kind: "primary", Label: "main", Status: "idle"},
+		{ID: "child-1", Kind: "subagent", Label: "explore", Status: "available", SessionID: "child-1"},
+	}}
+	fromReducer := AgentRosterSnapshot{Rows: []AgentRosterRow{
+		{ID: "task-1", Kind: "subagent", Label: "explore", Status: "running"},
+	}}
+	got := mergeAgentRoster(current, fromReducer)
+	if len(got.Rows) != 3 {
+		t.Fatalf("expected the primary, the history row and the live row, got %#v", got.Rows)
+	}
+	if got.Rows[0].Kind != "primary" {
+		t.Fatalf("the primary row must come first, got %#v", got.Rows)
+	}
+	if idx := agentRosterIndexForView(got, ""); idx != 0 {
+		t.Fatalf("the conversation's own row must resolve to index 0, got %d", idx)
+	}
+}
+
+// A subagent that ended long ago is listed so the reader can open it, but it
+// is not a live conversation: the roster panel must not appear because of it
+// (plan 472).
+func TestHistorySubagentRowsDoNotMakeTheRosterPanelAppear(t *testing.T) {
+	current := AgentRosterSnapshot{Rows: []AgentRosterRow{
+		{ID: "main", Kind: "primary", Label: "main", Status: "idle"},
+		{ID: "child-1", Kind: "subagent", Label: "explore", Status: "available", SessionID: "child-1"},
+	}}
+	got := mergeAgentRoster(current, AgentRosterSnapshot{Rows: []AgentRosterRow{}})
+	if len(got.Rows) != 2 {
+		t.Fatalf("expected the primary and the history row, got %#v", got.Rows)
+	}
+	if agentRosterHasLiveSubagent(got) {
+		t.Fatalf("a finished subagent must not make the roster panel appear: %#v", got.Rows)
+	}
+}

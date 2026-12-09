@@ -253,6 +253,9 @@ func Run(ctx context.Context, opts Options) error {
 
 	var reducer Reducer
 	reducer.WithTracker(tracker)
+	// The surface holds the reducer so a session switch can drop the roster
+	// rows of the conversation being left (plan 472).
+	state.reducer = &reducer
 	// A resumed conversation's cards are rebuilt by the replay's own reducer;
 	// the live reducer takes them over, so a lifecycle event arriving after
 	// the resume — the reaper settling a subagent the killed process left
@@ -1998,7 +2001,16 @@ type streamState struct {
 	// asked for the second press that exits; zero when none is pending.
 	ctrlCExitAt             time.Time
 	agentControlPrefixArmed bool
-	agentRoster             AgentRosterSnapshot
+	// reducer is the live reducer the roster's subagent rows come from. It
+	// is the loop's own reducer, held here so a session switch can drop the
+	// rows of the conversation being left: those rows belong to the
+	// conversation the reader just walked away from, and the event that would
+	// have removed them is filtered out by the conversation now on screen.
+	reducer *Reducer
+	// agentRoster is what the surface paints: the conversation's own rows
+	// (the primary agent, the subagents it can still open) merged with the
+	// reducer's live subagent rows.
+	agentRoster AgentRosterSnapshot
 	// agentWorking is the subagents' own live Working line: started while any
 	// of them runs, stopped with the last one, whatever the conversation's turn
 	// is doing.
@@ -2246,6 +2258,12 @@ func switchStreamSession(ctx context.Context, state *streamState, renderer *Rend
 	// The subagents of the conversation being left no longer exist; their view
 	// drafts are forgotten with it (plan 007 §2).
 	state.clearViewDrafts()
+	// The roster rows the reducer holds are the subagents of the conversation
+	// being left. The reducer only ever hears the events of the conversation
+	// on screen, so the row of a subagent still running in the old one would
+	// never be removed — its end event is filtered out — and the next
+	// refresh would carry it onto the new conversation's roster (plan 472).
+	state.reducer.ResetSession()
 	if state.session != nil {
 		state.agentRoster = state.session.AgentRosterSnapshot(next)
 		// The conversation the surface speaks for has changed, so its own
@@ -2496,22 +2514,28 @@ func (s *streamState) refreshAgentRoster(reducer *Reducer) {
 	s.agentRoster = mergeAgentRoster(s.agentRoster, reducer.AgentRosterSnapshot())
 }
 
-// mergeAgentRoster keeps the primary-agent row from the existing roster and
-// merges in subagent rows from the reducer snapshot. The reducer only tracks
-// subagents, so replacing the full roster loses the primary entry.
+// mergeAgentRoster keeps the conversation's own roster rows and merges in the
+// reducer's subagent rows. The reducer only tracks the subagents this process
+// dispatched live, so replacing the whole roster would lose the primary entry
+// and the conversation's own history (plan 472).
 func mergeAgentRoster(current, fromReducer AgentRosterSnapshot) AgentRosterSnapshot {
-	// Keep the primary row(s) from the current roster (set from session snapshot).
-	primaryRows := make([]AgentRosterRow, 0, 1)
-	for _, row := range current.Rows {
-		if strings.EqualFold(strings.TrimSpace(row.Kind), "primary") {
-			primaryRows = append(primaryRows, row)
-		}
+	// A row the reducer already speaks for is left out: the reducer's row
+	// carries that agent's live status, and keeping the session's copy would
+	// list the same agent twice. The dedupe key names the agent by its run
+	// when it has one, which is what both rows carry for the same subagent.
+	live := make(map[string]bool, len(fromReducer.Rows))
+	for _, row := range fromReducer.Rows {
+		live[streamAgentRosterKey(row)] = true
 	}
-	// Subagent rows come from the reducer (live status).
 	out := AgentRosterSnapshot{
-		Rows: make([]AgentRosterRow, 0, len(primaryRows)+len(fromReducer.Rows)),
+		Rows: make([]AgentRosterRow, 0, len(current.Rows)+len(fromReducer.Rows)),
 	}
-	out.Rows = append(out.Rows, primaryRows...)
+	for _, row := range current.Rows {
+		if live[streamAgentRosterKey(row)] {
+			continue
+		}
+		out.Rows = append(out.Rows, row)
+	}
 	out.Rows = append(out.Rows, fromReducer.Rows...)
 	return out
 }

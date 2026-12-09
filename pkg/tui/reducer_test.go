@@ -3033,7 +3033,7 @@ func TestReducerHoldsAStoppedCardOnlyForToolCards(t *testing.T) {
 	// streamed text instead.
 	t.Run("an approval moves the roster and seals nothing", func(t *testing.T) {
 		var r Reducer
-		r.upsertSubagentRoster("agent-a", "general-purpose", "", "", "waiting_approval")
+		r.upsertSubagentRoster("agent-a", "general-purpose", "", "", "waiting_approval", "exec-1")
 		_ = r.Reduce(NewMessageMsg{Msg: Message{Kind: MsgKindAssistant, Content: "answering the gate"}})
 		frames := r.Reduce(NewMessageMsg{Msg: Message{
 			Kind:     MsgKindTool,
@@ -8531,4 +8531,49 @@ func TestFooterPeerCountClickIsSilentWhileAPanelIsOpen(t *testing.T) {
 		t.Fatalf("after the panel closed the entry opened %+v, want the peers panel", state.panel)
 	}
 	closeUIPanel(r, state)
+}
+
+// The roster belongs to one conversation: leaving it must not leave its
+// subagents behind, and the reducer must still take rows afterwards (plan
+// 472).
+func TestReducerResetSessionClearsTheRoster(t *testing.T) {
+	var r Reducer
+	_ = r.Reduce(SubagentSpawnedMsg{AgentID: "agent-1", AgentType: "review", TaskID: "task-1"})
+	_ = r.Reduce(SubagentSpawnedMsg{AgentID: "agent-2", AgentType: "review", TaskID: "task-2"})
+	if rows := r.AgentRosterSnapshot().Rows; len(rows) != 2 {
+		t.Fatalf("expected two roster rows before the reset, got %#v", rows)
+	}
+
+	r.ResetSession()
+	if rows := r.AgentRosterSnapshot().Rows; len(rows) != 0 {
+		t.Fatalf("expected no roster rows after the reset, got %#v", rows)
+	}
+
+	// The reducer takes rows again afterwards: the reset leaves it ready for
+	// the next conversation's subagents.
+	_ = r.Reduce(SubagentSpawnedMsg{AgentID: "agent-3", AgentType: "review", TaskID: "task-3"})
+	rows := r.AgentRosterSnapshot().Rows
+	if len(rows) != 1 || rows[0].ID != "agent-3" {
+		t.Fatalf("expected one fresh roster row after the reset, got %#v", rows)
+	}
+}
+
+// The roster row names the run its subagent runs in. The session's own roster
+// lists the same subagent by that run, so the two have to name it the same
+// way — otherwise the roster lists one subagent twice (plan 472).
+func TestReducerRosterRowCarriesTheExecutionRun(t *testing.T) {
+	var r Reducer
+	_ = r.Reduce(SubagentSpawnedMsg{
+		AgentID:     "task-1",
+		AgentType:   "explore",
+		TaskID:      "task-1",
+		ExecutionID: "exec-1",
+	})
+	rows := r.AgentRosterSnapshot().Rows
+	if len(rows) != 1 {
+		t.Fatalf("expected one roster row, got %#v", rows)
+	}
+	if rows[0].RunID != "exec-1" {
+		t.Fatalf("the roster row must carry the execution's run, got %#v", rows[0])
+	}
 }
