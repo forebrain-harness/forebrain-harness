@@ -6,12 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func TestSendToAMissingSocket(t *testing.T) {
-	peerPOSIX(t)
 	dirs := isolate(t)
 	missing := filepath.Join(dirs.sockets, "nobody.sock")
 	frame := NewUserFrame(UserFrameOptions{From: "uds:/tmp/x.sock", Content: "hi"})
@@ -21,12 +18,11 @@ func TestSendToAMissingSocket(t *testing.T) {
 }
 
 func TestSendRefusesASymlinkWhenAsked(t *testing.T) {
-	peerPOSIX(t)
 	dirs := isolate(t)
 	collector := newCollector()
 	server := startServer(t, peerSocketPath(t, dirs, "real"), "", collector)
 	link := peerSocketPath(t, dirs, "link")
-	testkit.SymlinkOrSkip(t, server.Path, link)
+	makeSymlink(t, server.Path, link)
 
 	frame := NewUserFrame(UserFrameOptions{From: "uds:/tmp/x.sock", Content: "hi"})
 	err := Send(context.Background(), link, frame, SendOptions{NoFollowSymlink: true})
@@ -41,7 +37,6 @@ func TestSendRefusesASymlinkWhenAsked(t *testing.T) {
 }
 
 func TestSendChecksThePeerPID(t *testing.T) {
-	peerPOSIX(t)
 	dirs := isolate(t)
 	collector := newCollector()
 	server := startServer(t, peerSocketPath(t, dirs, "pid"), "", collector)
@@ -64,7 +59,6 @@ func TestSendChecksThePeerPID(t *testing.T) {
 }
 
 func TestSendRejectsAnUnencodableFrame(t *testing.T) {
-	peerPOSIX(t)
 	dirs := isolate(t)
 	collector := newCollector()
 	server := startServer(t, peerSocketPath(t, dirs, "shape"), "", collector)
@@ -73,3 +67,62 @@ func TestSendRejectsAnUnencodableFrame(t *testing.T) {
 	}
 }
 
+func TestVerifyPeerIdentity(t *testing.T) {
+	self := selfIdentity()
+	cases := []struct {
+		name      string
+		pid       int
+		identity  string
+		expectPID int
+		want      error
+	}{
+		{"this user, no pid expected", 4242, self, 0, nil},
+		{"this user, the pid expected", 4242, self, 4242, nil},
+		{"this user, another pid", 4242, self, 4243, ErrRefused},
+		{"another user, no pid expected", 4242, "someone-else", 0, ErrRefused},
+		{"another user, the pid expected", 4242, "someone-else", 4242, ErrRefused},
+	}
+	for _, testCase := range cases {
+		err := verifyPeerIdentity(testCase.pid, testCase.identity, testCase.expectPID)
+		if !errors.Is(err, testCase.want) {
+			t.Fatalf("%s: verifyPeerIdentity = %v, want %v", testCase.name, err, testCase.want)
+		}
+	}
+}
+
+// Every send checks who the kernel says the peer is, whether or not the caller
+// named a pid: a same-user peer is still reached.
+func TestSendWithoutExpectPIDStillReachesASameUserPeer(t *testing.T) {
+	dirs := isolate(t)
+	collector := newCollector()
+	server := startServer(t, peerSocketPath(t, dirs, "noexpect"), "", collector)
+
+	frame := NewUserFrame(UserFrameOptions{From: EncodeUDS(server.Path), Content: "no pid expected"})
+	if err := Send(context.Background(), server.Path, frame, SendOptions{KeyDir: dirs.registry}); err != nil {
+		t.Fatalf("Send without ExpectPID: %v", err)
+	}
+	if in := collector.next(t); in.Frame.Message.Content != "no pid expected" {
+		t.Fatalf("the frame that arrived = %#v", in.Frame)
+	}
+}
+
+func TestSendRefusesAPeerOfAnotherIdentity(t *testing.T) {
+	dirs := isolate(t)
+	collector := newCollector()
+	server := startServer(t, peerSocketPath(t, dirs, "foreign"), "", collector)
+
+	restore := setPeerIdentity(func(endpointConn) (int, string, bool) {
+		return os.Getpid(), "someone-else", true
+	})
+	t.Cleanup(restore)
+
+	frame := NewUserFrame(UserFrameOptions{From: EncodeUDS(server.Path), Content: "from another user"})
+	if err := Send(context.Background(), server.Path, frame, SendOptions{}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Send to a peer of another identity = %v, want ErrRefused", err)
+	}
+	select {
+	case in := <-collector.ch:
+		t.Fatalf("a refused send was delivered: %#v", in)
+	default:
+	}
+}

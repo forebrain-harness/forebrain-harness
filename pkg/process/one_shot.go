@@ -49,7 +49,14 @@ type SubagentExecutionHooks struct {
 // SubagentExecutionStarting forwards a subagent execution's start to the
 // surface's scheduler, if one is installed.
 func (env *Environment) SubagentExecutionStarting(_ context.Context, workerSessionID string) {
-	if env == nil || env.OnSubagentExecution == nil || env.OnSubagentExecution.Starting == nil {
+	if env == nil {
+		return
+	}
+	// A subagent appearing changes what other processes count in this tree, so
+	// the record is written now rather than on the next heartbeat — whether or
+	// not a surface is listening (plan 466).
+	env.RequestPeerRefresh()
+	if env.OnSubagentExecution == nil || env.OnSubagentExecution.Starting == nil {
 		return
 	}
 	env.OnSubagentExecution.Starting(workerSessionID)
@@ -65,6 +72,9 @@ func (env *Environment) SubagentExecutionEnded(_ context.Context, end run.Subage
 	if env == nil {
 		return
 	}
+	// The execution leaving changes what other processes count in this tree;
+	// the record is written now rather than on the next heartbeat (plan 466).
+	env.RequestPeerRefresh()
 	if env.OnSubagentExecution != nil && env.OnSubagentExecution.Ended != nil {
 		env.OnSubagentExecution.Ended(end)
 	}

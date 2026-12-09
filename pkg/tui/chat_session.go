@@ -197,6 +197,10 @@ type ChatSession struct {
 	// stops it with the reaper, before the environment it reads from goes
 	// away.
 	stopPeers func()
+	// peerEnv is the environment that registration belongs to: a conversation
+	// coming on screen changes what other processes count in this tree, so it
+	// is what SetViewingSession asks to write the record now (plan 466).
+	peerEnv *process.Environment
 
 	// planReviewerFactory overrides how a reviewer is built for a chosen model.
 	// Left nil outside tests, where the shared reviewer in pkg/process is used.
@@ -1339,6 +1343,11 @@ func (s *ChatSession) SetViewingSession(sessionID string) {
 	s.tuiMu.Lock()
 	s.uiSessionID = strings.TrimSpace(sessionID)
 	s.tuiMu.Unlock()
+	// A conversation coming on screen changes what this process offers to its
+	// peers — its record lists the agents of the conversation it shows — so it
+	// is written now rather than on the next heartbeat (plan 466). The call is
+	// a non-blocking hand-off to the peer loop, never work done here.
+	s.peerEnv.RequestPeerRefresh()
 }
 
 // currentSessionID is the conversation this surface is painting: the one its

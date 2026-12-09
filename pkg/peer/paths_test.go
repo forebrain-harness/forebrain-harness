@@ -3,11 +3,9 @@ package peer
 import (
 	"os"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 	"testing"
-
-	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 // testDirs is the pair of overridden directories every test uses: the package
@@ -20,6 +18,14 @@ type testDirs struct {
 	ccSocket string
 }
 
+// socketTempBase is where a test's socket directory is created.
+func socketTempBase() string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	return "/tmp"
+}
+
 // isolate points every directory this package knows at a fresh temporary tree
 // and returns the paths. Nothing a test does can then reach the real FB
 // directory, ~/.claude/sessions or /tmp/*-socks.
@@ -27,8 +33,10 @@ func isolate(t *testing.T) testDirs {
 	t.Helper()
 	root := t.TempDir()
 	// t.TempDir is too deep on macOS for a socket path (sun_path is 104
-	// bytes), so the socket directory is created short under /tmp.
-	sockets, err := os.MkdirTemp("/tmp", "fbp")
+	// bytes), so the socket directory is created short under the platform's own
+	// temporary namespace: /tmp where an endpoint is a file, and the temporary
+	// directory where it is a pipe name (which has no length limit).
+	sockets, err := os.MkdirTemp(socketTempBase(), "fbp")
 	if err != nil {
 		t.Fatalf("mkdtemp: %v", err)
 	}
@@ -54,7 +62,6 @@ func isolate(t *testing.T) testDirs {
 }
 
 func TestEnabledNeedsBothFBDirectoriesInATest(t *testing.T) {
-	peerPOSIX(t)
 	isolate(t)
 	if !Enabled() {
 		t.Fatal("Enabled is false with both FB overrides set")
@@ -73,7 +80,6 @@ func TestEnabledNeedsBothFBDirectoriesInATest(t *testing.T) {
 }
 
 func TestLayoutUsesTheOverriddenDirectories(t *testing.T) {
-	peerPOSIX(t)
 	dirs := isolate(t)
 	layout := NewLayout(false)
 	if layout.ClaudeCode {
@@ -85,14 +91,26 @@ func TestLayoutUsesTheOverriddenDirectories(t *testing.T) {
 	if layout.SocketDir != dirs.sockets {
 		t.Fatalf("socket dir = %q, want %q", layout.SocketDir, dirs.sockets)
 	}
-	if path := layout.SocketPath(4242); path != filepath.Join(dirs.sockets, "4242.sock") {
-		t.Fatalf("socket path = %q", path)
+	if path, want := layout.SocketPath(4242), EndpointName(dirs.sockets, "4242.sock"); path != want {
+		t.Fatalf("socket path = %q, want %q", path, want)
 	}
 }
 
 func TestClaudeCodeDetected(t *testing.T) {
-	peerPOSIX(t)
 	dirs := isolate(t)
+	if !claudeCodeSupported() {
+		// Owner ruling 2026-12-08: interop is off on this platform until a
+		// spike says what transport Claude Code speaks there, so detection
+		// answers false even for a directory that exists.
+		if err := os.MkdirAll(dirs.ccDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(ccRegistryDirEnv, dirs.ccDir)
+		if ClaudeCodeDetected() {
+			t.Fatal("ClaudeCodeDetected is true where interop is unavailable")
+		}
+		return
+	}
 
 	if ClaudeCodeDetected() {
 		t.Fatal("ClaudeCodeDetected is true with no CC directory override")
@@ -126,7 +144,6 @@ func TestClaudeCodeDetected(t *testing.T) {
 }
 
 func TestNewLayoutNeedsBothCCOverridesForCCMode(t *testing.T) {
-	peerPOSIX(t)
 	dirs := isolate(t)
 
 	// Only one of the two CC overrides: the target mode cannot be honoured, so
@@ -142,6 +159,15 @@ func TestNewLayoutNeedsBothCCOverridesForCCMode(t *testing.T) {
 
 	t.Setenv(ccSocketDirEnv, dirs.ccSocket)
 	layout = NewLayout(true)
+	if !claudeCodeSupported() {
+		if layout.ClaudeCode {
+			t.Fatal("NewLayout(true) chose CC mode where interop is unavailable")
+		}
+		if layout.Dir != dirs.registry || layout.SocketDir != dirs.sockets {
+			t.Fatalf("layout fell back to %q / %q", layout.Dir, layout.SocketDir)
+		}
+		return
+	}
 	if !layout.ClaudeCode {
 		t.Fatal("NewLayout(true) did not choose CC mode with both overrides set")
 	}
@@ -163,14 +189,14 @@ func TestNewLayoutNeedsBothCCOverridesForCCMode(t *testing.T) {
 }
 
 func TestSocketPathFallsBackToTheShortNamespace(t *testing.T) {
-	peerPOSIX(t)
+	requireShortNamespaceFallback(t)
 	dirs := isolate(t)
 	deep := dirs.sockets + strings.Repeat("/deeper", 20)
 
 	t.Setenv(socketDirEnv, deep)
 	fb := NewLayout(false)
 	fbPath := fb.SocketPath(4242)
-	if want := "/tmp/fb-socks-" + strconv.Itoa(selfUID()) + "/4242.sock"; fbPath != want {
+	if want := "/tmp/fb-socks-" + selfIdentity() + "/4242.sock"; fbPath != want {
 		t.Fatalf("FB fallback = %q, want %q", fbPath, want)
 	}
 	if _, err := os.Stat(deep); !os.IsNotExist(err) {
@@ -181,13 +207,13 @@ func TestSocketPathFallsBackToTheShortNamespace(t *testing.T) {
 	t.Setenv(ccSocketDirEnv, deep)
 	cc := NewLayout(true)
 	ccPath := cc.SocketPath(4242)
-	if want := "/tmp/cc-socks-" + strconv.Itoa(selfUID()) + "/4242.sock"; ccPath != want {
+	if want := "/tmp/cc-socks-" + selfIdentity() + "/4242.sock"; ccPath != want {
 		t.Fatalf("CC fallback = %q, want %q", ccPath, want)
 	}
 }
 
 func TestVetSocketDir(t *testing.T) {
-	peerPOSIX(t)
+	requireEndpointDirectory(t)
 	root := t.TempDir()
 
 	private := filepath.Join(root, "private")
@@ -221,7 +247,9 @@ func TestVetSocketDir(t *testing.T) {
 	}
 
 	link := filepath.Join(root, "link")
-	testkit.SymlinkOrSkip(t, private, link)
+	if err := os.Symlink(private, link); err != nil {
+		t.Fatal(err)
+	}
 	if err := vetSocketDir(link); err == nil {
 		t.Fatal("a symbolic link was accepted as a socket directory")
 	}
@@ -232,7 +260,6 @@ func TestVetSocketDir(t *testing.T) {
 }
 
 func TestPrepareNeverCreatesTheClaudeCodeDirectory(t *testing.T) {
-	peerPOSIX(t)
 	dirs := isolate(t)
 
 	fb := NewLayout(false)
@@ -254,6 +281,21 @@ func TestPrepareNeverCreatesTheClaudeCodeDirectory(t *testing.T) {
 	if err := os.RemoveAll(dirs.ccSocket); err != nil {
 		t.Fatal(err)
 	}
+	if !claudeCodeSupported() {
+		// CC mode cannot be chosen here, so there is no CC directory for
+		// Prepare to create or leave alone.
+		cc := NewLayout(true)
+		if cc.ClaudeCode {
+			t.Fatal("NewLayout(true) chose CC mode where interop is unavailable")
+		}
+		if err := cc.Prepare(); err != nil {
+			t.Fatalf("FB Prepare on this platform: %v", err)
+		}
+		if _, err := os.Stat(dirs.ccDir); !os.IsNotExist(err) {
+			t.Fatalf("Prepare created Claude Code's rendezvous directory %s", dirs.ccDir)
+		}
+		return
+	}
 	cc := NewLayout(true)
 	if !cc.ClaudeCode {
 		t.Fatal("CC mode was not chosen with both overrides set")
@@ -268,4 +310,3 @@ func TestPrepareNeverCreatesTheClaudeCodeDirectory(t *testing.T) {
 		t.Fatalf("CC Prepare created Claude Code's rendezvous directory %s", dirs.ccDir)
 	}
 }
-

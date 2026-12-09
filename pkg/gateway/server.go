@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -311,6 +312,45 @@ func (s *Server) RunEvents() *runEventBus {
 		}
 	})
 	return s.runEvents
+}
+
+// CurrentBoundSession is the conversation a page of this process is bound to
+// right now, the most recently bound one — the app-server's "conversation on
+// screen" — or "" when no page is bound.
+func (s *Server) CurrentBoundSession() string {
+	if s == nil {
+		return ""
+	}
+	sessions := s.RunEvents().boundSessions()
+	if len(sessions) == 0 {
+		return ""
+	}
+	return sessions[0]
+}
+
+// PeerSurface is this server's half of a process.PeerSurface for a surface
+// that registers: the conversation a page is bound to, where it works, the
+// run-event funnel a held peer message is published through, and the detached
+// turn a peer prompt wakes (plan 464). The gateway itself never registers —
+// StartPeers returns before using any of it for kind "gateway" — so the one
+// construction serves both callers.
+func (s *Server) PeerSurface(kind string, surface turn.Surface) process.PeerSurface {
+	return process.PeerSurface{
+		Kind:           kind,
+		CurrentSession: s.CurrentBoundSession,
+		SessionRoot: func(sessionID string) string {
+			// sessionDisplayRoot answers "/" for a session whose project it
+			// cannot name; that is "unknown", not a tree that holds everyone.
+			if root := s.sessionDisplayRoot(context.Background(), sessionID); root != string(filepath.Separator) {
+				return root
+			}
+			return ""
+		},
+		Publish: s.publishGatewayRunEvent,
+		Wake: func(ctx context.Context, p process.PeerPrompt) error {
+			return s.wakePeerTurn(ctx, p, surface)
+		},
+	}
 }
 
 func (s *Server) runController() *run.Controller {
@@ -1344,6 +1384,39 @@ func (s *Server) handleChatWS(w http.ResponseWriter, r *http.Request, opts wsCon
 	s.serveChatSocket(r.Context(), c, opts)
 }
 
+// requestPeerRefresh writes this process's peer record now instead of on the
+// next heartbeat: the conversation a socket is bound to is what the record
+// lists, so binding or dropping one changes what every other process counts in
+// this tree (plan 466). A gateway that registers nothing has nothing to write,
+// and the request is dropped.
+func (s *Server) requestPeerRefresh() {
+	if s == nil || s.Env == nil {
+		return
+	}
+	s.Env.RequestPeerRefresh()
+}
+
+// peerTreeFingerprint is what a page would draw from a roster: one line per
+// agent with its name, status and task. Two reads that agree here are not news,
+// so the page is not told (plan 466).
+func peerTreeFingerprint(peers []tool.WorkTreePeer) string {
+	if len(peers) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, peer := range peers {
+		b.WriteString(peer.Name)
+		b.WriteByte(0)
+		b.WriteString(peer.Kind)
+		b.WriteByte(0)
+		b.WriteString(peer.Status)
+		b.WriteByte(0)
+		b.WriteString(peer.Task)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // ServeStdioChatSocket serves one chat socket carried on an app-server's stdio
 // channel. The parent/child pipe is local trust: no control-plane origin check,
 // no replica confinement, and no relay (a window's process registers as a
@@ -1443,6 +1516,29 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 			mcpStatusQ.Push(mcpStatusUpdate{sessionID: sid, snapshot: snapshot})
 		})
 	}
+	// The footer's ⇄ N on a page follows the directory the way the terminal's
+	// does. The watcher only signals — it runs on the directory's goroutine and
+	// must not read the roster, which takes the registration's lock — and this
+	// loop reads the roster for the session this socket is bound to and writes
+	// the op when it changed. Like MCP status it is an outbound op, never a
+	// session-log event. The queue dies with the connection, so the writer
+	// goroutine does not outlive the socket (plan 466).
+	peerTreeQ := event.New[struct{}]()
+	peerTreeCh := peerTreeQ.Start(notifCtx)
+	var unsubPeerTree func()
+	if s.Env != nil && s.Env.Deps.Peers != nil {
+		unsubPeerTree = s.Env.SubscribePeerTree(func() { peerTreeQ.Push(struct{}{}) })
+	}
+	defer func() {
+		if unsubPeerTree != nil {
+			unsubPeerTree()
+		}
+	}()
+	// The session this socket shows, readable from the writer goroutine: wsSid
+	// itself is written by this loop.
+	var peerTreeSid atomic.Value
+	peerTreeSid.Store("")
+	peerTreeLast := ""
 	var currentRunID string
 	var currentTraceID atomic.Value
 	currentTraceID.Store("")
@@ -1480,6 +1576,13 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 		boundRunEventSession = sid
 		runEventBinding.Add(1)
 		runEvtSub.Bind(sid)
+		// The conversation a socket shows is what this process's peer record
+		// lists, so binding one is a change other processes count: it is
+		// written now, not on the next heartbeat. The roster writer follows the
+		// same binding — it is the session this socket is fed from, whatever
+		// else it has been told (plan 466).
+		s.requestPeerRefresh()
+		peerTreeSid.Store(sid)
 	}
 	doneCh := make(chan struct{})
 	defer close(doneCh)
@@ -1561,8 +1664,10 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 		defer runEventBindingMu.Unlock()
 		boundRunEventSession = sid
 		runEventBinding.Add(1)
+		peerTreeSid.Store(sid)
 		if s.RunRT == nil {
 			runEvtSub.Bind(sid)
+			s.requestPeerRefresh()
 			bound := wsServerMsg{Op: "session_bound", RequestID: requestID, SessionID: sid, Message: "subscribed"}
 			if plans := s.autoContinuePlans(sid); len(plans) > 0 || len(s.peerHeldRows(sid)) > 0 {
 				bound.Data = s.sessionBoundData(sid, 0, 0, plans)
@@ -1571,9 +1676,11 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 			return true, false
 		}
 		runEvtSub.BindBuffered(sid)
+		s.requestPeerRefresh()
 		highWater, err := s.RunRT.SessionEventHighWater(context.Background(), sid)
 		if err != nil {
 			runEvtSub.Unbind()
+			s.requestPeerRefresh()
 			return false, false
 		}
 		// A continuation waiting on a usage limit is live state, not history:
@@ -1596,6 +1703,7 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 			page, pageErr := s.RunRT.ListSessionEvents(context.Background(), sid, next, highWater, 1000)
 			if pageErr != nil {
 				runEvtSub.Unbind()
+				s.requestPeerRefresh()
 				return false, false
 			}
 			for _, evt := range s.withoutSupersededAbandonedErrors(context.Background(), page.Events) {
@@ -1697,6 +1805,30 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 				SessionID: item.sessionID,
 				Data:      mcpStatusEventData(item.snapshot),
 			})
+		}
+	}()
+
+	// The same-tree roster's writer: a change in the directory is read for the
+	// session this socket shows, and the page is told only when what it would
+	// draw changed — a record rewritten with the same rows is not news. The op
+	// carries no rows: the peers directory read is the authoritative list, and
+	// a page keeps one reader for both the drawer and the footer (plan 466).
+	go func() {
+		for range peerTreeCh {
+			sid, _ := peerTreeSid.Load().(string)
+			if sid == "" {
+				continue
+			}
+			peers := []tool.WorkTreePeer(nil)
+			if root := s.sessionDisplayRoot(context.Background(), sid); root != string(filepath.Separator) {
+				peers = s.Env.Deps.Peers.WorkTreePeers(context.Background(), root)
+			}
+			fingerprint := peerTreeFingerprint(peers)
+			if fingerprint == "" || fingerprint == peerTreeLast {
+				continue
+			}
+			peerTreeLast = fingerprint
+			writeMsg(wsServerMsg{Op: "peer_tree_event", SessionID: sid})
 		}
 	}()
 

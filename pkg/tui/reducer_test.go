@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -6594,7 +6595,7 @@ func TestPeerSendCardKeepsItsMarkerWhenFolded(t *testing.T) {
 	}
 }
 
-// A count read off the loop paints the composer without disturbing anything
+// A roster read off the loop paints the composer without disturbing anything
 // else, and any other message stays with the reducer.
 func TestPeerTreeCountNotificationPaintsTheFooter(t *testing.T) {
 	renderer := NewRenderer(io.Discard, io.Discard)
@@ -6603,14 +6604,110 @@ func TestPeerTreeCountNotificationPaintsTheFooter(t *testing.T) {
 	if handlePeerTreeCountNotification(renderer, state, TokenUsageDeltaMsg{}) {
 		t.Fatal("an unrelated message must fall through to the reducer")
 	}
-	if !handlePeerTreeCountNotification(renderer, state, PeerTreeCountMsg{Count: 3}) {
-		t.Fatal("a tree count is handled here")
+	if !handlePeerTreeCountNotification(renderer, state, PeerTreeCountMsg{Peers: make([]tool.WorkTreePeer, 3)}) {
+		t.Fatal("a tree roster is handled here")
 	}
 	renderer.mu.Lock()
 	count := renderer.peerCount
 	renderer.mu.Unlock()
 	if count != 3 {
 		t.Fatalf("renderer peer count = %d, want 3", count)
+	}
+	if len(state.peerTree) != 3 {
+		t.Fatalf("state roster = %d rows, want 3", len(state.peerTree))
+	}
+}
+
+// peerTreeTestSession is a conversation whose same-tree roster only changes
+// when it says so: what the footer needs is the read after each signal.
+type peerTreeTestSession struct {
+	Session
+	mu   sync.Mutex
+	rows []tool.WorkTreePeer
+	feed chan struct{}
+	done chan struct{}
+	once sync.Once
+}
+
+func (s *peerTreeTestSession) PeerWorkTreePeers(context.Context) []tool.WorkTreePeer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]tool.WorkTreePeer, len(s.rows))
+	copy(out, s.rows)
+	return out
+}
+
+func (s *peerTreeTestSession) SubscribePeerTree(context.Context) (<-chan struct{}, func()) {
+	return s.feed, func() { s.once.Do(func() { close(s.done) }) }
+}
+
+// TestPeerTreeCountFollowsTheDirectory pins the change-driven read: one roster
+// at start, one after each change, and a goroutine that leaves with its
+// context. Nothing here is on a clock.
+func TestPeerTreeCountFollowsTheDirectory(t *testing.T) {
+	session := &peerTreeTestSession{
+		rows: []tool.WorkTreePeer{{Name: "peer-a"}, {Name: "peer-b"}},
+		feed: make(chan struct{}, 1),
+		done: make(chan struct{}),
+	}
+	queue := event.New[any]()
+	ctx, cancel := context.WithCancel(context.Background())
+	out := queue.Start(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		watchPeerTreeCount(ctx, session, queue)
+	}()
+
+	first, ok := nextPeerTreeMsg(t, out)
+	if !ok || len(first.Peers) != 2 {
+		t.Fatalf("first roster = %+v, want the two rows", first.Peers)
+	}
+	session.feed <- struct{}{}
+	if msg, ok := nextPeerTreeMsg(t, out); !ok || len(msg.Peers) != 2 {
+		t.Fatalf("roster after the first change = %+v, want the two rows", msg.Peers)
+	}
+	session.feed <- struct{}{}
+	if msg, ok := nextPeerTreeMsg(t, out); !ok || len(msg.Peers) != 2 {
+		t.Fatalf("roster after the second change = %+v, want the two rows", msg.Peers)
+	}
+
+	cancel()
+	exited := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(exited)
+	}()
+	select {
+	case <-exited:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("the watch did not leave with its context")
+	}
+	select {
+	case <-session.done:
+	default:
+		t.Fatal("the subscription was not cancelled")
+	}
+}
+
+// nextPeerTreeMsg takes the next roster the queue delivered, waiting a moment
+// for the loop to produce it.
+func nextPeerTreeMsg(t *testing.T, out <-chan any) (PeerTreeCountMsg, bool) {
+	t.Helper()
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case raw, ok := <-out:
+			if !ok {
+				return PeerTreeCountMsg{}, false
+			}
+			if msg, ok := raw.(PeerTreeCountMsg); ok {
+				return msg, true
+			}
+		case <-deadline:
+			return PeerTreeCountMsg{}, false
+		}
 	}
 }
 
@@ -7975,4 +8072,476 @@ func TestPeerLetterKeepsArrowWhenFolded(t *testing.T) {
 	if got := statusMarker(Frame{Kind: FrameSystem, Final: true}, 0); got != toolComplete {
 		t.Fatalf("a system card with no mark = %q, want %q", got, toolComplete)
 	}
+}
+
+// --- the footer's ⇄ N and the same-tree agents panel it opens (plan 463) ---
+// repaintPeerPanelScreen draws the current frame again, so a test reads what the
+// last change painted rather than the frame before it.
+func repaintPeerPanelScreen(r *Renderer) {
+	r.mu.Lock()
+	r.paintViewportLocked()
+	r.mu.Unlock()
+}
+
+// peerCountSpanCells reads the cells a footer span covers off the painted row,
+// the way the user sees them: one entry per display column.
+func peerCountSpanCells(row string, span screenSpan) string {
+	var b strings.Builder
+	for col := span.startCol; col < span.endCol; col++ {
+		b.WriteString(drawnCellAt(row, col))
+	}
+	return b.String()
+}
+
+// The footer's ⇄ N is an entry: the hit zone is the token that was drawn —
+// the ⇄, the space and the count — and nothing on either side of it.
+func TestFooterPeerCountIsAnEntry(t *testing.T) {
+	r := newPlanDrawerScreen(t, 120, 40)
+	r.SetComposerFooter(ComposerFooter{Model: "opencode-go/deepseek-v4.1-flash"})
+	r.SetComposerTokenStats("", ComposerTokenStats{Active: true, PercentLeft: 75, ContextWindow: 1_000_000})
+	r.SetPeerCount(3)
+	repaintPeerPanelScreen(r)
+
+	span := r.vpPeerSpan
+	if span.row < r.vpBodyHeight {
+		t.Fatalf("the ⇄ entry is on row %d, inside the %d-row transcript", span.row, r.vpBodyHeight)
+	}
+	if got := drawnCellAt(r.vpPainted[span.row], span.startCol); got != "⇄" {
+		t.Fatalf("the entry starts on %q, not the ⇄ of the drawn token: %q", got, r.vpPainted[span.row])
+	}
+	if got, want := peerCountSpanCells(r.vpPainted[span.row], span), "⇄ 3"; got != want {
+		t.Fatalf("the entry covers %q, want %q: %q", got, want, r.vpPainted[span.row])
+	}
+	// The count is the whole entry; the token budget on the right is not part
+	// of it.
+	if got := drawnCellAt(r.vpPainted[span.row], span.endCol); got != " " {
+		t.Fatalf("the entry runs into %q past the token: %q", got, r.vpPainted[span.row])
+	}
+}
+
+// A token the terminal width cut is not on screen, so it is not an entry: the
+// hit zone is only ever the whole token the user can see.
+func TestFooterPeerCountTruncatedHasNoEntry(t *testing.T) {
+	if _, end, ok := footerPeerToken("… ⇄ 1…"); ok {
+		t.Fatalf("a token the line cut in half (%q) registered an entry ending at %d", "… ⇄ 1…", end)
+	}
+	r := newPlanDrawerScreen(t, 40, 24)
+	r.SetComposerFooter(ComposerFooter{Model: "opencode-go/deepseek-v4.1-flash-extended-preview"})
+	r.SetPeerCount(1)
+	repaintPeerPanelScreen(r)
+	if r.vpPeerSpan.row >= 0 {
+		t.Fatalf("a token the 40-column footer cut off registered an entry at %+v", r.vpPeerSpan)
+	}
+	// The whole token registers where it fits.
+	if start, end, ok := footerPeerToken("m ⇄ 12"); !ok || start != 2 || end != 6 {
+		t.Fatalf("footerPeerToken(m ⇄ 12) = (%d,%d,%v), want (2,6,true)", start, end, ok)
+	}
+}
+
+// Nobody else in the tree draws no segment, and a subagent's view has no
+// segment of its own: neither has an entry.
+func TestFooterPeerCountAbsentHasNoEntry(t *testing.T) {
+	r := newPlanDrawerScreen(t, 120, 40)
+	r.SetComposerFooter(ComposerFooter{Model: "opencode-go/deepseek-v4.1-flash"})
+	r.SetPeerCount(0)
+	repaintPeerPanelScreen(r)
+	if r.vpPeerSpan.row >= 0 {
+		t.Fatalf("nobody else in the tree registered an entry at %+v", r.vpPeerSpan)
+	}
+
+	r.SetPeerCount(3)
+	repaintPeerPanelScreen(r)
+	if r.vpPeerSpan.row < 0 {
+		t.Fatal("the conversation view lost its entry when the count came back")
+	}
+	r.SetActiveView("agent-1")
+	if r.vpPeerSpan.row >= 0 {
+		t.Fatalf("the subagent view registered an entry at %+v", r.vpPeerSpan)
+	}
+}
+
+// peerFooterScreen is a viewport renderer whose footer carries the ⇄ N entry:
+// one other agent in the tree, the conversation's own model and token budget.
+func peerFooterScreen(t *testing.T, width, height int) *Renderer {
+	t.Helper()
+	r := newPlanDrawerScreen(t, width, height)
+	r.SetComposerFooter(ComposerFooter{Model: "opencode-go/deepseek-v4.1-flash"})
+	r.SetComposerTokenStats("", ComposerTokenStats{Active: true, PercentLeft: 75, ContextWindow: 1_000_000})
+	r.SetPeerCount(1)
+	repaintPeerPanelScreen(r)
+	if r.vpPeerSpan.row < 0 {
+		t.Fatalf("the fixture painted no ⇄ entry; rows: %#v", r.vpPainted)
+	}
+	return r
+}
+
+// A press on the entry arms the entry rather than a text selection, and only a
+// release that lands where the press did reports the click — the same gesture
+// the jump control and the drawer's controls take.
+func TestFooterPeerCountPressArmsAndReleaseReports(t *testing.T) {
+	r := peerFooterScreen(t, 120, 40)
+	span := r.vpPeerSpan
+	col, row := span.startCol+1, span.row
+
+	r.ViewportSelectStart(col, row)
+	if r.selectStartRow >= 0 {
+		t.Fatalf("pressing the ⇄ entry started a text selection at row %d", r.selectStartRow)
+	}
+	if !r.vpPress.onPeerCount {
+		t.Fatal("pressing the ⇄ entry did not arm the entry")
+	}
+	click := r.HandleMouse(inputEvent{kind: inputEventMouseRelease, mouseCol: col, mouseRow: row})
+	if !click.peerCount {
+		t.Fatalf("releasing on the entry reported %+v, want the entry's click", click)
+	}
+
+	// A release past the token is not the entry's click.
+	r.ViewportSelectStart(col, row)
+	click = r.HandleMouse(inputEvent{kind: inputEventMouseRelease, mouseCol: span.endCol, mouseRow: row})
+	if click.peerCount {
+		t.Fatalf("a release past the token reported %+v, want no entry click", click)
+	}
+
+	// The footer's other cells still select text: the entry is the token.
+	r.ViewportSelectStart(4, row)
+	if r.selectStartRow < 0 {
+		t.Fatal("pressing the footer beside the entry started no selection")
+	}
+	r.mu.Lock()
+	r.selectClearLocked()
+	r.mu.Unlock()
+}
+
+// A click reported as one event reaches the entry too: the reader the run loop
+// uses never produces one, but a test and a future protocol may.
+func TestFooterPeerCountSingleEventClick(t *testing.T) {
+	r := peerFooterScreen(t, 120, 40)
+	span := r.vpPeerSpan
+	click := r.HandleMouse(inputEvent{kind: inputEventMouseClick, mouseCol: span.startCol + 1, mouseRow: span.row})
+	if !click.peerCount {
+		t.Fatalf("a click on the ⇄ entry reported %+v, want the entry's click", click)
+	}
+	click = r.HandleMouse(inputEvent{kind: inputEventMouseClick, mouseCol: 2, mouseRow: span.row})
+	if click.peerCount {
+		t.Fatalf("a click beside the entry reported %+v, want no entry click", click)
+	}
+}
+
+// Hovering the entry highlights the token and nothing else on the row.
+func TestFooterPeerCountHoverHighlightsTheToken(t *testing.T) {
+	r := peerFooterScreen(t, 120, 40)
+	span := r.vpPeerSpan
+	before := r.vpPainted[span.row]
+	drainCaretRequest()
+
+	r.ViewportHover(span.startCol+1, span.row)
+	if r.vpControlHover != hoverTargetPeerCount {
+		t.Fatalf("hovering the ⇄ entry = target %d, want the entry (%d)", r.vpControlHover, hoverTargetPeerCount)
+	}
+	hoverSeq := "\x1b[48;5;" + hoverBackgroundColor + "m"
+	token := "⇄ 1"
+	confined := "\x1b[22m" + hoverSeq + token + "\x1b[49m\x1b[2m"
+	hovered := r.vpPainted[span.row]
+	if !strings.Contains(hovered, confined) {
+		t.Fatalf("hovering the entry painted no background confined to it: %q", hovered)
+	}
+	if got := strings.Replace(hovered, confined, token, 1); got != before {
+		t.Fatalf("the hover changed cells outside the entry:\n hovered %q\n before  %q", got, before)
+	}
+
+	// Off the entry the highlight goes away with it.
+	r.ViewportHover(2, span.row)
+	if r.vpControlHover == hoverTargetPeerCount {
+		t.Fatal("moving off the entry kept it highlighted")
+	}
+	if got := r.vpPainted[span.row]; got != before {
+		t.Fatalf("moving off the entry left it painted as %q, want %q", got, before)
+	}
+}
+
+// Two clicks on the entry are two openings, never a double-click: the gesture
+// ends the multi-click sequence the transcript's words use.
+func TestFooterPeerCountGestureEndsTheMultiClickSequence(t *testing.T) {
+	r := peerFooterScreen(t, 120, 40)
+	span := r.vpPeerSpan
+	for i := 0; i < 2; i++ {
+		r.ViewportSelectStart(span.startCol+1, span.row)
+		r.ViewportSelectEnd(span.startCol+1, span.row)
+		if r.clickCount != 0 {
+			t.Fatalf("press %d on the ⇄ entry left the click count at %d, want the sequence reset", i+1, r.clickCount)
+		}
+		if !r.lastClickTime.IsZero() || r.lastClickCol != -1 || r.lastClickRow != -1 {
+			t.Fatalf("press %d on the ⇄ entry left the next press looking like a continuation: %v %d %d",
+				i+1, r.lastClickTime, r.lastClickCol, r.lastClickRow)
+		}
+	}
+	var zero time.Time
+	if r.lastClickTime != zero {
+		t.Fatalf("last click time = %v, want the zero time", r.lastClickTime)
+	}
+}
+
+// A panel replaces the composer block, so its frame has no footer at all: the
+// ⇄ N is neither clickable nor highlighted while it is open (owner 2026-12-08).
+// The construction guarantees it; this pins it.
+func TestFooterPeerCountHasNoHitZoneUnderAnOverlay(t *testing.T) {
+	r := peerFooterScreen(t, 120, 40)
+	span := r.vpPeerSpan
+	r.SetOverlayPanel(slashPanel{body: []panelLine{{lead: panelIndent, text: "Listed agents"}}}, true, false)
+	if r.vpPeerSpan.row >= 0 {
+		t.Fatalf("the panel's frame registered the footer's entry at %+v", r.vpPeerSpan)
+	}
+	r.ViewportHover(span.startCol+1, span.row)
+	if r.vpControlHover == hoverTargetPeerCount {
+		t.Fatal("hovering the footer's cell under the panel highlighted the entry")
+	}
+	r.ViewportSelectStart(span.startCol+1, span.row)
+	click := r.HandleMouse(inputEvent{kind: inputEventMouseRelease, mouseCol: span.startCol + 1, mouseRow: span.row})
+	if click.peerCount {
+		t.Fatalf("a click under the panel reported the entry: %+v", click)
+	}
+}
+
+// peerPanelFixture is three agents of one tree: at work, waiting on an
+// approval, and idle.
+func peerPanelFixture() []tool.WorkTreePeer {
+	return []tool.WorkTreePeer{
+		{Name: "terminal-a1b2", Kind: "terminal", Status: "busy", Task: "修改 pkg/tui 的鼠标交互"},
+		{Name: "vscode-c3d4", Kind: "vscode conversation", Status: "waiting", Task: "等待审批"},
+		{Name: "terminal-e5f6", Kind: "terminal", Status: "idle", Task: "归档计划"},
+	}
+}
+
+// peerPanelLines lays the peers panel out whole at a terminal width, the way
+// the overlay does: contentWidth = termWidth - viewportRightPadding.
+func peerPanelLines(peers []tool.WorkTreePeer, termWidth int) []string {
+	lines, _ := panelTestLines(&uiPanel{kind: "peers", peers: peers}, termWidth-viewportRightPadding, "⠋")
+	return lines
+}
+
+// The panel lists the same-tree agents the way the peer_list card's roster does:
+// a status mark, the name, the state, then the task, the kind and where it
+// works — one row each, under the card's own header word.
+func TestPeerTreePanelListsTheAgentsLikeTheCard(t *testing.T) {
+	lines := peerPanelLines(peerPanelFixture(), 112)
+	if got := len(lines); got != 7 {
+		t.Fatalf("the panel laid out %d rows, want the title, three agents and the hint only: %#v", got, stripANSIAll(lines))
+	}
+	if got := stripANSI(lines[0]); !strings.Contains(got, peerListHeaderWord) {
+		t.Fatalf("the panel's head is %q, want the card's own header word %q", got, peerListHeaderWord)
+	}
+	want := []struct{ mark, state string }{
+		{"●", "busy"},
+		{"●", "waiting"},
+		{"○", "idle"},
+	}
+	peers := peerPanelFixture()
+	for i, w := range want {
+		row := stripANSI(lines[2+i])
+		if got := strings.TrimPrefix(row, panelIndent); !strings.HasPrefix(got, w.mark+" ") {
+			t.Fatalf("row %d starts %q, want the %s mark of a %s agent", i, row, w.mark, w.state)
+		}
+		for _, part := range []string{peers[i].Name, w.state, peers[i].Task, peers[i].Kind, "same tree"} {
+			if !strings.Contains(row, part) {
+				t.Fatalf("row %d (%q) does not say %q", i, row, part)
+			}
+		}
+	}
+	hint := stripANSI(lines[6])
+	if !strings.Contains(hint, "esc to close") || !strings.Contains(hint, "pgup/pgdn to scroll") {
+		t.Fatalf("the panel's hint is %q, want the slash panels' lowercase key hint", hint)
+	}
+	if hint != strings.ToLower(hint) {
+		t.Fatalf("the hint is not lowercase: %q", hint)
+	}
+}
+
+// The columns line up across rows: the state word starts at the same display
+// column on every row, one column after the longest name, and the detail keeps
+// the card's two-cell gap. A row folded or squeezed to one space would move it.
+func TestPeerTreePanelColumnsLineUp(t *testing.T) {
+	peers := peerPanelFixture()
+	lines := peerPanelLines(peers, 112)
+	if got := len(lines); got != 7 {
+		t.Fatalf("the panel laid out %d rows, want 7: %#v", got, stripANSIAll(lines))
+	}
+	longest := 0
+	for _, peer := range peers {
+		longest = maxInt(longest, runewidth.StringWidth(peer.Name))
+	}
+	stateCol := func(row, state string) int {
+		plain := stripANSI(row)
+		idx := strings.Index(plain, state)
+		if idx < 0 {
+			t.Fatalf("row %q does not carry the state word %q", plain, state)
+		}
+		return runewidth.StringWidth(plain[:idx])
+	}
+	want := displayLineWidth(panelIndent) + 2 + longest + len(peerListColumnGap)
+	for i, state := range []string{"busy", "waiting", "idle"} {
+		if got := stateCol(lines[2+i], state); got != want {
+			t.Fatalf("row %d puts %q at column %d, want %d (the longest name's column plus the two-cell gap): %q",
+				i, state, got, want, stripANSI(lines[2+i]))
+		}
+		// The task after the state column keeps the card's gap.
+		plain := stripANSI(lines[2+i])
+		tail := plain[strings.Index(plain, state)+len(state):]
+		if got := len(tail) - len(strings.TrimLeft(tail, " ")); got < len(peerListColumnGap) {
+			t.Fatalf("row %d has %d cells between %q and the detail, want at least %d: %q",
+				i, got, state, len(peerListColumnGap), plain)
+		}
+	}
+}
+
+// A long task is cut, never wrapped and never pushed past the overlay's width:
+// one agent stays one row at every terminal width.
+func TestPeerTreePanelRowsNeverWrap(t *testing.T) {
+	peers := []tool.WorkTreePeer{{
+		Name:   "terminal-a1b2",
+		Kind:   "terminal",
+		Status: "busy",
+		Task:   strings.Repeat("很长的任务描述 ", 12),
+	}}
+	for _, termWidth := range []int{60, 30} {
+		lines := stripANSIAll(peerPanelLines(peers, termWidth))
+		agentRows := 0
+		for _, row := range lines {
+			if !strings.Contains(row, "terminal-a1b2") {
+				continue
+			}
+			agentRows++
+			if got, limit := displayLineWidth(row), termWidth-viewportRightPadding; got > limit {
+				t.Fatalf("at %d columns the agent's row is %d cells wide, want at most %d: %q", termWidth, got, limit, row)
+			}
+		}
+		if agentRows != 1 {
+			t.Fatalf("at %d columns the agent's row took %d rows, want 1: %#v", termWidth, agentRows, lines)
+		}
+	}
+	// Wide enough for the task, the cut is the task's own, marked with an
+	// ellipsis exactly as the card cuts it.
+	if row := stripANSI(peerPanelLines(peers, 60)[2]); !strings.Contains(row, "…") {
+		t.Fatalf("a task too long for the row was not cut with an ellipsis: %q", row)
+	}
+}
+
+// The panel's head is the card's own header word, not a second name for the
+// same list.
+func TestPeerTreePanelTitleIsTheCardHeaderWord(t *testing.T) {
+	if !slices.Contains(tool.HeaderActions(), peerListHeaderWord) {
+		t.Fatalf("%q is not the peer_list card's header word: %v", peerListHeaderWord, tool.HeaderActions())
+	}
+}
+
+// The panel shows the roster the last change delivered: a change updates the
+// open panel in place, and the list emptying closes it rather than leaving an
+// empty page for a count the footer no longer shows.
+func TestPeerTreePanelFollowsTheRoster(t *testing.T) {
+	renderer := NewRenderer(io.Discard, io.Discard)
+	state := &streamState{panel: &uiPanel{kind: "peers", peers: peerPanelFixture()[:2]}}
+	setUIPanelActive(true)
+	t.Cleanup(func() { setUIPanelActive(false) })
+
+	if !handlePeerTreeCountNotification(renderer, state, PeerTreeCountMsg{Peers: peerPanelFixture()}) {
+		t.Fatal("a tree roster is handled here")
+	}
+	if got := len(state.panel.peers); got != 3 {
+		t.Fatalf("the open panel shows %d rows, want the 3 the change delivered", got)
+	}
+	if got := len(state.peerTree); got != 3 {
+		t.Fatalf("the state's roster is %d rows, want 3", got)
+	}
+
+	handlePeerTreeCountNotification(renderer, state, PeerTreeCountMsg{})
+	if state.panel != nil {
+		t.Fatalf("the panel outlived the roster: %+v", state.panel)
+	}
+	if uiPanelActive.Load() {
+		t.Fatal("the panel's active flag outlived it")
+	}
+}
+
+// The footer's ⇄ N is the panel's entry: a click on it opens the panel, and Esc
+// closes it.
+func TestFooterPeerCountClickOpensThePanel(t *testing.T) {
+	r := peerFooterScreen(t, 120, 40)
+	t.Cleanup(func() { setUIPanelActive(false) })
+	span := r.vpPeerSpan
+	state := &streamState{session: &fakeSession{}, sessionID: "s1"}
+	state.peerTree = peerPanelFixture()
+
+	state.handleMouse(r, inputEvent{kind: inputEventMousePress, mouseCol: span.startCol + 1, mouseRow: span.row})
+	state.handleMouse(r, inputEvent{kind: inputEventMouseRelease, mouseCol: span.startCol + 1, mouseRow: span.row})
+	if state.panel == nil || state.panel.kind != "peers" {
+		t.Fatalf("clicking the ⇄ entry opened %+v, want the peers panel", state.panel)
+	}
+	if !uiPanelActive.Load() {
+		t.Fatal("the peers panel is open but not marked active")
+	}
+	if got := len(state.panel.peers); got != 3 {
+		t.Fatalf("the panel opened with %d rows, want the roster's 3", got)
+	}
+
+	if handleUIPanelKey(r, state, inputEvent{kind: inputEventHotkey, hotkey: hotkeyEscapeInterrupt}) {
+		t.Fatal("Esc kept the peers panel open")
+	}
+	closeUIPanel(r, state)
+	if state.panel != nil {
+		t.Fatalf("the peers panel outlived Esc: %+v", state.panel)
+	}
+}
+
+// While a modal owns the input the click must not open a panel behind it.
+func TestFooterPeerCountClickOpensNothingWhileAModalOwnsTheInput(t *testing.T) {
+	r := peerFooterScreen(t, 120, 40)
+	t.Cleanup(func() { setUIPanelActive(false) })
+	span := r.vpPeerSpan
+	state := &streamState{session: &fakeSession{}, sessionID: "s1"}
+	state.peerTree = peerPanelFixture()
+
+	interactiveInputPauseDepth.Add(1)
+	defer interactiveInputPauseDepth.Add(-1)
+	state.handleMouse(r, inputEvent{kind: inputEventMousePress, mouseCol: span.startCol + 1, mouseRow: span.row})
+	state.handleMouse(r, inputEvent{kind: inputEventMouseRelease, mouseCol: span.startCol + 1, mouseRow: span.row})
+	if state.panel != nil {
+		t.Fatalf("a click under a modal opened the peers panel: %+v", state.panel)
+	}
+	if uiPanelActive.Load() {
+		t.Fatal("a click under a modal marked a panel active")
+	}
+}
+
+// A command panel that was already open keeps the composer area: the footer's
+// hit zone a click was read against is gone, and the click must neither close
+// nor replace the panel that replaced it (owner 2026-12-08).
+func TestFooterPeerCountClickIsSilentWhileAPanelIsOpen(t *testing.T) {
+	r := peerFooterScreen(t, 120, 40)
+	t.Cleanup(func() { setUIPanelActive(false) })
+	state := &streamState{session: &fakeSession{}, sessionID: "s1"}
+	state.peerTree = peerPanelFixture()
+	cancelled := false
+	state.panel = &uiPanel{kind: "mcp", cancelMCP: func() { cancelled = true }}
+	span := r.vpPeerSpan
+
+	state.handleMouse(r, inputEvent{kind: inputEventMousePress, mouseCol: span.startCol + 1, mouseRow: span.row})
+	state.handleMouse(r, inputEvent{kind: inputEventMouseRelease, mouseCol: span.startCol + 1, mouseRow: span.row})
+	if state.panel == nil || state.panel.kind != "mcp" {
+		t.Fatalf("a click beside the open panel replaced it with %+v", state.panel)
+	}
+	if cancelled {
+		t.Fatal("a click beside the open panel canceled its MCP subscription")
+	}
+
+	// With that panel closed the entry works again.
+	closeUIPanel(r, state)
+	span = r.vpPeerSpan
+	if span.row < 0 {
+		t.Fatal("the footer lost its entry when the panel closed")
+	}
+	state.handleMouse(r, inputEvent{kind: inputEventMousePress, mouseCol: span.startCol + 1, mouseRow: span.row})
+	state.handleMouse(r, inputEvent{kind: inputEventMouseRelease, mouseCol: span.startCol + 1, mouseRow: span.row})
+	if state.panel == nil || state.panel.kind != "peers" {
+		t.Fatalf("after the panel closed the entry opened %+v, want the peers panel", state.panel)
+	}
+	closeUIPanel(r, state)
 }

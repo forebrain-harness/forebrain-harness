@@ -445,6 +445,7 @@ const (
 	hoverTargetNone = iota
 	hoverTargetProgress
 	hoverTargetClose
+	hoverTargetPeerCount
 )
 
 // latestPlanFrameLocked returns the newest plan frame of the view that is on
@@ -928,6 +929,15 @@ func planDrawerHoverTarget(s shownScreen, col, row int) int {
 		return hoverTargetClose
 	}
 	return hoverTargetNone
+}
+
+// controlHoverTarget identifies the local control under a screen cell: the
+// footer's ⇄ N entry first, then the plan drawer's own controls.
+func controlHoverTarget(s shownScreen, col, row int) int {
+	if s.peerCount.contains(col, row) {
+		return hoverTargetPeerCount
+	}
+	return planDrawerHoverTarget(s, col, row)
 }
 
 // historyProgressSpan reports the run-closing ☑N/M token drawn at this cell of

@@ -1807,6 +1807,9 @@ func openProcessChatSession(ctx context.Context, cfg *config.Root, cwd string) (
 		Publish:        s.publishPeerRunEvent,
 		Wake:           s.wakeForPeer,
 	})
+	// SetViewingSession asks this environment for the record to be written now:
+	// the conversation on screen is part of what peers see (plan 466).
+	s.peerEnv = env
 	env.OnConfigReload = func(next *config.Root) {
 		if next == nil {
 			return
@@ -2339,10 +2342,12 @@ type PeerSettledMsg struct {
 	Outcome   string
 }
 
-// PeerTreeCountMsg tells the event loop how many other agents are working in
-// this conversation's directory tree, for the footer's ⇄ count.
+// PeerTreeCountMsg tells the event loop which other agents are working in
+// this conversation's directory tree — the footer's ⇄ count is its length,
+// and the panel the count opens is its rows (plan 463). It arrives once at
+// start and again whenever the rendezvous directory changes (plan 466).
 type PeerTreeCountMsg struct {
-	Count int
+	Peers []tool.WorkTreePeer
 }
 
 // wakeForPeer is the engine's port into this surface for a peer message that
@@ -2972,8 +2977,8 @@ func (s *streamState) idleWake() bool {
 	return s.autoContinueWake() || s.heldPeersHeld() || len(s.peerDue) > 0
 }
 
-// handlePeerTreeCountNotification applies the footer's ⇄ count to the
-// renderer, reporting false for any other message. The count is read off the
+// handlePeerTreeCountNotification applies the footer's ⇄ roster to the
+// renderer, reporting false for any other message. The roster is read off the
 // loop because the directory walk is a directory read, not a render.
 func handlePeerTreeCountNotification(renderer *Renderer, state *streamState, m any) bool {
 	msg, ok := m.(PeerTreeCountMsg)
@@ -2983,7 +2988,20 @@ func handlePeerTreeCountNotification(renderer *Renderer, state *streamState, m a
 	if renderer == nil {
 		return true
 	}
-	renderer.SetPeerCount(msg.Count)
+	renderer.SetPeerCount(len(msg.Peers))
+	if state != nil {
+		state.peerTree = msg.Peers
+		if state.panel != nil && state.panel.kind == "peers" {
+			// The list emptied: the footer's segment is gone with it, and a
+			// panel for a count that no longer exists closes rather than shows
+			// an empty page.
+			if len(msg.Peers) == 0 {
+				closeUIPanel(renderer, state)
+				return true
+			}
+			state.panel.peers = msg.Peers
+		}
+	}
 	if state != nil && state.panel != nil {
 		drawUIPanel(renderer, state)
 		return true
@@ -2992,27 +3010,46 @@ func handlePeerTreeCountNotification(renderer *Renderer, state *streamState, m a
 	return true
 }
 
-// peerTreePollInterval is how often the footer's ⇄ count is re-read: the number
-// changes when another agent starts or stops working in this tree, and nothing
-// in this process is told about that.
-const peerTreePollInterval = 5 * time.Second
+// peerTreeChangeSource is the optional half of Session that says when the
+// set of agents in this conversation's directory tree may have changed: a
+// neighbour arrived, left, or rewrote its record. The read still happens off
+// the main loop; only its result is applied there.
+type peerTreeChangeSource interface {
+	SubscribePeerTree(ctx context.Context) (<-chan struct{}, func())
+}
 
-// watchPeerTreeCount publishes the conversation's same-tree peer count until
-// ctx ends. A surface with no peer port reports zero, which the footer shows by
-// saying nothing.
+// watchPeerTreeCount keeps the footer's ⇄ count and its panel's roster current
+// until ctx ends: the roster is read once, then again whenever the rendezvous
+// directory changes (plan 199 §3.5's poll, made immediate by plan 466). There
+// is no clock here: a process killed outright has its record removed by
+// whichever process notices first, and that removal is itself a change.
 func watchPeerTreeCount(ctx context.Context, session Session, queue *event.Queue[any]) {
 	src, ok := session.(peerWorkTreeSource)
 	if !ok || queue == nil {
 		return
 	}
-	ticker := time.NewTicker(peerTreePollInterval)
-	defer ticker.Stop()
+	push := func() { queue.Push(PeerTreeCountMsg{Peers: src.PeerWorkTreePeers(ctx)}) }
+	// The change source is taken before the first read: a neighbour that
+	// arrives between the read and the subscription would otherwise be missed
+	// until it changed again, which for a record that is only rewritten on
+	// change may be never (plan 466).
+	changes, live := session.(peerTreeChangeSource)
+	var notify <-chan struct{}
+	var cancel func()
+	if live {
+		notify, cancel = changes.SubscribePeerTree(ctx)
+		defer cancel()
+	}
+	push()
+	if !live {
+		return
+	}
 	for {
-		queue.Push(PeerTreeCountMsg{Count: src.PeerWorkTreeCount(ctx)})
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-notify:
+			push()
 		}
 	}
 }

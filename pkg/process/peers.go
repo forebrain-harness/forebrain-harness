@@ -13,6 +13,7 @@ package process
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log/slog"
@@ -38,8 +39,13 @@ var (
 
 // The tick multiples the slower duties run on, and the caches' lifetimes.
 const (
-	peerCheckTicks     = 5  // registration check and Claude Code detection
-	peerCleanTicks     = 60 // dead-record cleanup
+	peerCheckTicks = 5 // registration check and Claude Code detection
+	// peerCleanTicks is the dead-record sweep. A process killed outright
+	// leaves its record behind and announces nothing — no exit, no directory
+	// event — so whoever notices first removes it, and that removal is the
+	// event everybody else follows (plan 466). Five beats, not sixty: nobody
+	// polls the directory any more, so this is the only clock left.
+	peerCleanTicks     = 5
 	peerDirCacheTTL    = time.Second
 	peerBranchCacheTTL = 30 * time.Second
 )
@@ -54,12 +60,19 @@ func ClaudeCodeDetected() bool { return peer.ClaudeCodeDetected() }
 
 // PeerSurface is what the peer service needs from the process that runs it.
 type PeerSurface struct {
-	// Kind is "tui" or "gateway"; it names the surface in the record's
-	// extension block and picks the entrypoint string.
+	// Kind is "tui", "vscode" or "gateway"; it names the surface in the
+	// record's extension block and picks the entrypoint string.
 	Kind string
-	// CurrentSession is the conversation on screen, for the TUI; nil for the
-	// gateway, whose fixed process id is generated at start.
+	// CurrentSession is the conversation on screen, for the TUI and the
+	// app-server; nil for the gateway, whose fixed process id is generated at
+	// start.
 	CurrentSession func() string
+	// SessionRoot is where the conversation CurrentSession names works, or ""
+	// when that is the launch directory itself. A process that hosts
+	// conversations in other directories — the app-server, one window per
+	// project — answers here; the record's cwd, its agents' roots, its name
+	// and its view of "same tree" all follow the conversation (plan 464).
+	SessionRoot func(sessionID string) string
 	// Publish is the surface's run-event funnel, the same one the abandoned-run
 	// reaper writes through. It carries the two facts about a peer message that
 	// belong in the conversation's log rather than in the transcript: that one
@@ -231,11 +244,14 @@ type peerService struct {
 	name        string
 	nameSource  string
 	nameSince   int64
-	switchOn    bool
-	detected    bool
-	sinceCheck  int
-	ticks       int
-	branch      map[string]peerBranchEntry
+	// namedRoot is the directory the current name was derived from: a name
+	// follows the conversation's root when that changes under it.
+	namedRoot  string
+	switchOn   bool
+	detected   bool
+	sinceCheck int
+	ticks      int
+	branch     map[string]peerBranchEntry
 	// agentTrees is where this process last watched each of its own agents
 	// write inside a linked worktree, keyed by the ledger's agent address (the
 	// conversation and the agent key). A dispatch that declared its worktree
@@ -252,6 +268,18 @@ type peerService struct {
 	dirCacheAt time.Time
 
 	stopOnce sync.Once
+	// stopWatch ends the rendezvous directory's watch, and watchEnded is closed
+	// when that watch ended on its own (the directory was removed, or the
+	// kernel dropped it). The surfaces are told when the directory changes,
+	// never polled, so a watch that ended is re-armed by the heartbeat (plan
+	// 466). Both are guarded by mu, and the stop is always called outside it.
+	stopWatch  func()
+	watchEnded <-chan struct{}
+	// refreshNow asks the loop to write this process's record at once — a
+	// conversation appeared on screen, a subagent started or ended — so the
+	// count other processes read follows the change without waiting for a
+	// beat. It holds one request, which is what makes a burst one write.
+	refreshNow chan struct{}
 	// inbox is the receiving half (plan 196): admission, hold, routing,
 	// delivery and receipts. It keeps its own lock, so the frame handler and
 	// the tick loop hand it snapshots instead of sharing this one.
@@ -300,6 +328,7 @@ func (env *Environment) StartPeers(ctx context.Context, s PeerSurface) (stop fun
 		ownAddresses: map[string]bool{},
 		branch:       map[string]peerBranchEntry{},
 		agentTrees:   map[string]agentTreeEntry{},
+		refreshNow:   make(chan struct{}, 1),
 	}
 	svc.procStart, _ = peer.ProcStart(os.Getpid())
 	svc.inbox = newPeerInbox(svc, s)
@@ -318,7 +347,7 @@ func (env *Environment) StartPeers(ctx context.Context, s PeerSurface) (stop fun
 		svc.inbox.onReceipt = port.tracker.receipt
 	}
 	svc.onTeardown = svc.inbox.teardown
-	svc.entrypoint = "forebrain-tui"
+	svc.entrypoint = "forebrain-" + strings.TrimSpace(s.Kind)
 	stop = func() { svc.stop() }
 	if strings.TrimSpace(s.Kind) == "gateway" {
 		return stop
@@ -347,6 +376,84 @@ func (env *Environment) setPeerService(svc *peerService) {
 	env.reloadMu.Lock()
 	env.peers = svc
 	env.reloadMu.Unlock()
+}
+
+// RequestPeerRefresh writes this process's peer record now, without waiting
+// for the heartbeat, coalescing every request that arrives while one is being
+// served. For the facts other processes count — a conversation appearing on
+// screen, a subagent starting or ending (plan 466). A process without a
+// registration, or one whose first attempt is still being retried, has nothing
+// to write yet; the heartbeat picks the change up.
+func (env *Environment) RequestPeerRefresh() {
+	if env == nil {
+		return
+	}
+	env.reloadMu.Lock()
+	svc := env.peers
+	env.reloadMu.Unlock()
+	if svc == nil || svc.refreshNow == nil {
+		return
+	}
+	select {
+	case svc.refreshNow <- struct{}{}:
+	default:
+	}
+}
+
+// peerTreeListener is one subscriber to the rendezvous directory's changes.
+// It is a pointer so cancelling can find its own registration: two closures are
+// never equal.
+type peerTreeListener struct {
+	fn func()
+}
+
+// SubscribePeerTree calls fn whenever the rendezvous directory changes — a
+// process arriving, leaving, or rewriting its record — after the burst has
+// gone quiet. fn runs on the watcher's goroutine: it must not block and must
+// not take the peer registration's lock (a listener that reads the roster
+// would deadlock a mode switch or a stop). cancel removes it. A listener
+// registered before the registration exists is kept: the watch starts with
+// StartPeers whether or not the first attempt succeeds.
+func (env *Environment) SubscribePeerTree(fn func()) (cancel func()) {
+	if env == nil || fn == nil {
+		return func() {}
+	}
+	listener := &peerTreeListener{fn: fn}
+	env.peerTreeMu.Lock()
+	env.peerTreeListeners = append(env.peerTreeListeners, listener)
+	env.peerTreeMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			env.peerTreeMu.Lock()
+			defer env.peerTreeMu.Unlock()
+			kept := env.peerTreeListeners[:0]
+			for _, entry := range env.peerTreeListeners {
+				if entry != listener {
+					kept = append(kept, entry)
+				}
+			}
+			env.peerTreeListeners = kept
+		})
+	}
+}
+
+// notifyPeerTreeChanged is what the directory watch calls: a copy of the
+// listeners under the tree lock, each called outside it. It never reads the
+// directory itself — that takes the registration's lock.
+func (env *Environment) notifyPeerTreeChanged() {
+	if env == nil {
+		return
+	}
+	env.peerTreeMu.Lock()
+	listeners := make([]func(), 0, len(env.peerTreeListeners))
+	for _, entry := range env.peerTreeListeners {
+		listeners = append(listeners, entry.fn)
+	}
+	env.peerTreeMu.Unlock()
+	for _, fn := range listeners {
+		fn()
+	}
 }
 
 // peersConfigSnapshot reads the configuration snapshot in force — the one
@@ -391,6 +498,12 @@ func (svc *peerService) start(ctx context.Context) error {
 	defer svc.mu.Unlock()
 	svc.running = true
 	go svc.tickLoop()
+	// The watch comes before the first attempt, not after it: a first
+	// registration that fails (an unusable socket directory, a socket another
+	// process holds) leaves a reader that still needs to be told when the
+	// directory changes, and the fallback a surface reads in that state is the
+	// directory itself (plan 466).
+	svc.watchPeerTreeDir(peer.NewLayout(target).Dir)
 	if err := svc.enterModeLocked(target, false); err != nil {
 		// StartPeers reports this failure; the retries the loop makes after it
 		// are debug lines (plan 237 §4: one warning per cause).
@@ -402,7 +515,8 @@ func (svc *peerService) start(ctx context.Context) error {
 }
 
 // tickLoop is the service's heartbeat: every peerTickInterval it recomputes
-// the target mode and the record.
+// the target mode and the record, and between beats it answers a surface that
+// asked for the record to be written now.
 func (svc *peerService) tickLoop() {
 	ticker := time.NewTicker(svc.interval)
 	defer ticker.Stop()
@@ -410,10 +524,38 @@ func (svc *peerService) tickLoop() {
 		select {
 		case <-svc.ctx.Done():
 			return
+		case <-svc.refreshNow:
+			// Something that changes what others see — a conversation appeared
+			// on screen, a subagent started or ended — asked for the record to
+			// be written now instead of on the next heartbeat (plan 466).
+			svc.mu.Lock()
+			if svc.running && svc.modeEntered {
+				svc.refreshRecordLocked()
+			}
+			svc.mu.Unlock()
 		case <-ticker.C:
 			svc.tick()
 		}
 	}
+}
+
+// watchPeerTreeDir starts watching a rendezvous directory for this process's
+// surfaces, and reports whether a watch now holds it. A directory that cannot
+// be watched (not created yet, not this platform) is not an error: the surfaces
+// simply are not told.
+func (svc *peerService) watchPeerTreeDir(dir string) bool {
+	if svc.env == nil || dir == "" {
+		return false
+	}
+	stop, ended, err := peer.WatchDir(dir, svc.env.notifyPeerTreeChanged)
+	if err != nil {
+		if !errors.Is(err, peer.ErrWatchUnsupported) {
+			slog.Debug("peer directory watch unavailable", "dir", dir, "err", err)
+		}
+		return false
+	}
+	svc.stopWatch, svc.watchEnded = stop, ended
+	return true
 }
 
 // tick is one beat: mode first, then the record, then the slower duties.
@@ -426,28 +568,82 @@ func (svc *peerService) tick() {
 	svc.inbox.tick(svc.ctx)
 
 	svc.mu.Lock()
-	defer svc.mu.Unlock()
 	if !svc.running {
+		svc.mu.Unlock()
 		return
 	}
 	if !svc.modeEntered {
 		svc.enterPendingModeLocked(target)
+		// A registration that cannot be entered still has readers: the
+		// fallback they read while unregistered is the same directory, so the
+		// watch is armed here too. Without it a process whose socket directory
+		// is unusable would tell nobody about anything for as long as the
+		// failure lasted (plan 466).
+		if svc.stopWatch == nil {
+			svc.watchPeerTreeDir(peer.NewLayout(target).Dir)
+		}
+		svc.mu.Unlock()
 		return
 	}
 	svc.ticks++
 	if target != svc.ccMode {
-		if err := svc.switchModeLocked(target); err != nil {
+		// The watch follows the mode. Its stop waits for the watcher goroutine
+		// to leave, so the handle is taken out under the lock and called after
+		// it: a listener waiting on svc.mu must never be the one this tick is
+		// waiting for (plan 466).
+		watch := svc.stopWatch
+		svc.stopWatch, svc.watchEnded = nil, nil
+		err := svc.switchModeLocked(target)
+		svc.mu.Unlock()
+		if watch != nil {
+			watch()
+		}
+		if err != nil {
 			slog.Warn("peer registration mode switch failed; retrying next tick", "err", err, "target_cc", target)
 		}
-		// The switch is this tick's whole job (plan 195 §3.4).
 		return
+	}
+	// rearmed records that this tick gave the surfaces a watch they did not
+	// have: what changed while nobody held the directory is read once after the
+	// unlock.
+	rearmed := false
+	switch {
+	case svc.watchEnded == nil:
+		// No watch: none was ever started, or the last re-arm failed while
+		// the directory was still missing. The surfaces are told, never
+		// polled, so nothing else would notice — the heartbeat tries again,
+		// once a second, until a watch holds (review: a single attempt would
+		// leave the footer frozen for good).
+		rearmed = svc.watchPeerTreeDir(svc.layout.Dir)
+	default:
+		select {
+		case <-svc.watchEnded:
+			// The watch ended on its own (the directory was removed, or the
+			// kernel dropped it): re-arm now, and again on later ticks if the
+			// directory is not back yet.
+			svc.watchEnded, svc.stopWatch = nil, nil
+			rearmed = svc.watchPeerTreeDir(svc.layout.Dir)
+		default:
+		}
 	}
 	svc.refreshRecordLocked()
 	if svc.ticks%peerCheckTicks == 0 {
 		svc.checkRegistrationLocked()
 	}
-	if svc.ticks%peerCleanTicks == 0 {
-		svc.cleanDeadRecordsLocked()
+	dir := svc.layout.Dir
+	sweep := svc.ticks%peerCleanTicks == 0
+	svc.mu.Unlock()
+	if sweep {
+		// Probing a dead record dials its socket with a 250ms budget, and this
+		// now happens twelve times as often: never under the lock (plan 466).
+		svc.sweepDeadRecords(dir)
+	}
+	if rearmed {
+		// A watch that was not holding the directory until now cannot vouch
+		// for what happened while it was away: whatever arrived in between is
+		// in no event, so the readers are told to read once. Listeners run
+		// outside the lock, like every other notification (plan 466).
+		svc.env.notifyPeerTreeChanged()
 	}
 }
 
@@ -508,6 +704,14 @@ func (svc *peerService) enterModeLocked(cc bool, keepName bool) error {
 		return fmt.Errorf("listen %s: %w", server.Path, err)
 	}
 	svc.layout = layout
+	// The watch follows the directory the registration now uses. A watch that
+	// already holds this directory — the first attempt, or a retry after a
+	// failure that was not about the directory — is left alone; one that ended
+	// with the old directory, or that never started because the directory was
+	// missing, is started here (plan 466).
+	if svc.stopWatch == nil {
+		svc.watchPeerTreeDir(layout.Dir)
+	}
 	svc.server = server
 	svc.token = server.Token
 	svc.socketPath = server.Path
@@ -519,15 +723,13 @@ func (svc *peerService) enterModeLocked(cc bool, keepName bool) error {
 	svc.inbox.remember(server.Path, svc.addr)
 	svc.resetDirCache()
 
+	svc.namedRoot = svc.sessionRootLocked(svc.sessionID())
 	switch {
 	case !keepName || svc.name == "":
-		svc.name = peer.DeriveName(svc.env.LaunchDir, svc.nameTakenLocked)
-		svc.nameSource = "derived"
-		svc.nameSince = time.Now().UnixMilli()
+		svc.renameLocked()
 	case svc.nameTakenLocked(peer.NormalizeName(svc.name)):
-		svc.name = peer.DeriveName(svc.env.LaunchDir, svc.nameTakenLocked)
+		svc.renameLocked()
 		svc.nameSource = "collision"
-		svc.nameSince = time.Now().UnixMilli()
 	}
 
 	if err := svc.writeRegistrationLocked(); err != nil {
@@ -550,10 +752,29 @@ func (svc *peerService) teardownSocketLocked() {
 		svc.server = nil
 	}
 	if svc.socketPath != "" {
-		_ = os.Remove(svc.socketPath)
+		_ = peer.RemoveEndpoint(svc.socketPath)
 	}
 	svc.socketPath = ""
 	svc.addr = ""
+}
+
+// sessionRootLocked is where sid works: the surface's own answer, else the
+// launch directory. Caller holds svc.mu.
+func (svc *peerService) sessionRootLocked(sid string) string {
+	if sid != "" && svc.surface.SessionRoot != nil {
+		if root := strings.TrimSpace(svc.surface.SessionRoot(sid)); root != "" {
+			return filepath.Clean(root)
+		}
+	}
+	return svc.env.LaunchDir
+}
+
+// renameLocked derives a fresh name from the root the record now describes.
+// Caller holds svc.mu.
+func (svc *peerService) renameLocked() {
+	svc.name = peer.DeriveName(svc.namedRoot, svc.nameTakenLocked)
+	svc.nameSource = "derived"
+	svc.nameSince = time.Now().UnixMilli()
 }
 
 // switchModeLocked moves the whole registration to the other mode, in the
@@ -572,7 +793,7 @@ func (svc *peerService) switchModeLocked(target bool) error {
 // writeRegistrationLocked writes the record and the key of the current
 // registration.
 func (svc *peerService) writeRegistrationLocked() error {
-	rec := svc.buildRecordLocked()
+	rec := svc.buildRecordLocked(svc.sessionRootLocked(svc.sessionID()))
 	rec.UpdatedAt = time.Now().UnixMilli()
 	if err := peer.WriteRecord(svc.layout.Dir, rec); err != nil {
 		return fmt.Errorf("write record in %s: %w", svc.layout.Dir, err)
@@ -590,7 +811,18 @@ func (svc *peerService) writeRegistrationLocked() error {
 // content changed: Claude Code's liveness test does not look at updatedAt, so
 // an unchanged registration costs no disk write.
 func (svc *peerService) refreshRecordLocked() {
-	rec := svc.buildRecordLocked()
+	// The window switched to a conversation in another tree: the name is the
+	// tree's, so it is derived again, exactly as a collision derives it. A root
+	// that is unknown (no conversation on screen, or one without a project)
+	// keeps the last name: a record that flips to DeriveName("")'s "forebrain"
+	// fallback and back would leave every peer_send addressed to it
+	// undeliverable (plan 464, review).
+	root := svc.sessionRootLocked(svc.sessionID())
+	if root != "" && root != svc.namedRoot {
+		svc.namedRoot = root
+		svc.renameLocked()
+	}
+	rec := svc.buildRecordLocked(root)
 	sig, err := json.Marshal(rec)
 	if err != nil {
 		return
@@ -680,20 +912,37 @@ func (svc *peerService) removeOwnFiles(dir string) {
 	}
 }
 
-// cleanDeadRecordsLocked removes the dead records this package owns — the
-// ones carrying the forebrain extension block — from the current mode's
-// directory only. Claude Code's own records are Claude Code's to clean.
-func (svc *peerService) cleanDeadRecordsLocked() {
-	dir := svc.layout.Dir
+// sweepDeadRecords removes the dead forebrain records from dir. Probing runs
+// outside svc.mu — it dials every record's socket — and only the removal takes
+// the lock.
+func (svc *peerService) sweepDeadRecords(dir string) {
+	var dead []peer.Record
 	for _, rec := range peer.ReadRecords(dir) {
-		if rec.Forebrain == nil || peer.Alive(rec) {
-			continue
+		if rec.Forebrain != nil && !peer.Alive(rec) {
+			dead = append(dead, rec)
 		}
+	}
+	if len(dead) == 0 {
+		return
+	}
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if !svc.running || svc.layout.Dir != dir {
+		return // the mode moved while the probe ran
+	}
+	svc.removeDeadRecordsLocked(dir, dead)
+}
+
+// removeDeadRecordsLocked deletes the records the forebrain extension block
+// makes this package's own — Claude Code's records are Claude Code's to clean
+// — together with each one's key files. Caller holds svc.mu.
+func (svc *peerService) removeDeadRecordsLocked(dir string, dead []peer.Record) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, rec := range dead {
 		_ = os.Remove(filepath.Join(dir, fmt.Sprintf("%d.json", rec.PID)))
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
 		pid := fmt.Sprintf("%d", rec.PID)
 		for _, entry := range entries {
 			if match := peerKeyPattern.FindStringSubmatch(entry.Name()); match != nil && match[1] == pid {
@@ -705,15 +954,15 @@ func (svc *peerService) cleanDeadRecordsLocked() {
 }
 
 // stop tears the registration down: tick loop first, then the mode-switch
-// hook, the server and socket, and this pid's files in the current
-// directory. Safe to call from the surface and from Close. A process whose
-// first mode attempt failed still has a loop to cancel, because running is set
-// before the attempt (plan 237 §3).
+// hook, the server and socket, this pid's files in the current directory, and
+// the directory watch. Safe to call from the surface and from Close. A process
+// whose first mode attempt failed still has a loop to cancel, because running
+// is set before the attempt (plan 237 §3).
 func (svc *peerService) stop() {
 	svc.stopOnce.Do(func() {
 		svc.mu.Lock()
-		defer svc.mu.Unlock()
 		if !svc.running {
+			svc.mu.Unlock()
 			return
 		}
 		svc.running = false
@@ -724,8 +973,17 @@ func (svc *peerService) stop() {
 			svc.onTeardown(peerTeardownStopped)
 		}
 		dir := svc.layout.Dir
+		// The watch's stop waits for its goroutine to leave, and that goroutine
+		// may be waiting on this lock to hand a change to a listener: it is
+		// taken out here and called after the unlock (plan 466).
+		watch := svc.stopWatch
+		svc.stopWatch, svc.watchEnded = nil, nil
 		svc.teardownSocketLocked()
 		svc.removeOwnFiles(dir)
+		svc.mu.Unlock()
+		if watch != nil {
+			watch()
+		}
 	})
 }
 
@@ -772,7 +1030,7 @@ func (svc *peerService) HandleFrame(ctx context.Context, in peer.Inbound) {
 		features = rec.PeerFeatures
 	}
 	if scheme, target := peer.DecodeAddress(in.Frame.From); scheme == "uds" && target != "" {
-		if !peer.ReplyTargetAllowed(target, local, os.Getuid(), features) {
+		if !peer.ReplyTargetAllowed(target, local, peer.SelfIdentity(), features) {
 			// The frame's sender can never be answered where it asks, so the
 			// message is not taken either: a message whose fate cannot be
 			// reported would leave its sender waiting forever.
@@ -860,9 +1118,10 @@ func (svc *peerService) nameTakenLocked(normalized string) bool {
 }
 
 // buildRecordLocked assembles the registration record with the extension
-// block, UpdatedAt left zero (the caller stamps it on write).
-func (svc *peerService) buildRecordLocked() peer.Record {
-	status, agents := svc.statusAndAgentsLocked()
+// block, UpdatedAt left zero (the caller stamps it on write). root is where the
+// conversation on screen works, which is what cwd and the agents' roots report.
+func (svc *peerService) buildRecordLocked(root string) peer.Record {
+	status, agents := svc.statusAndAgentsLocked(root)
 	if status != svc.lastStatus {
 		svc.statusAt = time.Now().UnixMilli()
 		svc.lastStatus = status
@@ -870,7 +1129,7 @@ func (svc *peerService) buildRecordLocked() peer.Record {
 	return peer.Record{
 		PID:                 os.Getpid(),
 		SessionID:           svc.sessionID(),
-		Cwd:                 svc.env.LaunchDir,
+		Cwd:                 root,
 		StartedAt:           svc.startedAt,
 		ProcStart:           svc.procStart,
 		Version:             "forebrain " + AppVersion(),
@@ -903,8 +1162,8 @@ func (svc *peerService) sessionID() string {
 
 // statusAndAgentsLocked computes the process status and the extension
 // block's agent list. The TUI lists the conversation on screen and its live
-// subagents.
-func (svc *peerService) statusAndAgentsLocked() (string, []peer.ExtAgent) {
+// subagents, all of them working in root.
+func (svc *peerService) statusAndAgentsLocked(root string) (string, []peer.ExtAgent) {
 	if svc.env == nil {
 		return peer.StatusIdle, nil
 	}
@@ -913,7 +1172,6 @@ func (svc *peerService) statusAndAgentsLocked() (string, []peer.ExtAgent) {
 	if sid == "" {
 		return peer.StatusIdle, nil
 	}
-	root := svc.env.LaunchDir
 	status := svc.sessionStatus(sid)
 	primary := peer.ExtAgent{
 		ID:     sid,

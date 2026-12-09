@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -87,14 +88,17 @@ var replyDirPatterns = []*regexp.Regexp{
 // replySocketNamePattern is the file name of a socket a reply may be sent to.
 var replySocketNamePattern = regexp.MustCompile(`^(?:\d+(?:-[0-9a-f]{8})?|[0-9a-f]{1,16})\.sock$`)
 
-// ReplyTargetAllowed reports whether target is a socket this process may send a
-// receipt or idle notice to. ownSocket is the socket the frame arrived on, and
-// ownUID this process's user: replies stay inside our own directory, or reach a
-// default directory of the same user when the peer published
-// reply_across_default_dirs.
-func ReplyTargetAllowed(target, ownSocket string, ownUID int, peerFeatures []string) bool {
+// ReplyTargetAllowed reports whether target is an endpoint this process may
+// send a receipt or idle notice to. ownSocket is the endpoint the frame arrived
+// on, and ownIdentity this process's user identity: replies stay inside our own
+// directory, or reach a default directory of the same user when the peer
+// published reply_across_default_dirs.
+func ReplyTargetAllowed(target, ownSocket, ownIdentity string, peerFeatures []string) bool {
 	if !strings.HasSuffix(target, ".sock") {
 		return false
+	}
+	if !endpointHasDirectory() {
+		return pipeTargetAllowed(target)
 	}
 	targetPath := filepath.Clean(target)
 	ownPath := filepath.Clean(ownSocket)
@@ -102,6 +106,10 @@ func ReplyTargetAllowed(target, ownSocket string, ownUID int, peerFeatures []str
 		return true
 	}
 	if !hasFeature(peerFeatures, replyAcrossDefaultDirs) {
+		return false
+	}
+	ownUID, err := strconv.Atoi(ownIdentity)
+	if err != nil {
 		return false
 	}
 	dirUID, ok := replyDirUID(filepath.Dir(targetPath))
@@ -112,6 +120,19 @@ func ReplyTargetAllowed(target, ownSocket string, ownUID int, peerFeatures []str
 		return false
 	}
 	return replySocketNamePattern.MatchString(filepath.Base(targetPath))
+}
+
+// pipeNamePattern is the shape of a Windows endpoint: a named pipe carrying
+// this machine's namespace hash and the socket name.
+var pipeNamePattern = regexp.MustCompile(`^\\\\\.\\pipe\\forebrain-([0-9a-f]{16})-(\d+(?:-[0-9a-f]{8})?|[0-9a-f]{1,16})\.sock$`)
+
+// pipeTargetAllowed reports whether target is a pipe in this process's own
+// namespace. Windows has no socket directories to keep replies inside: the
+// namespace hash in the name is what does it, so a name from anywhere else is
+// refused whatever the peer published.
+func pipeTargetAllowed(target string) bool {
+	match := pipeNamePattern.FindStringSubmatch(target)
+	return match != nil && match[1] == endpointNamespace()
 }
 
 // replyDirUID reports whether dir is one of the default socket directories, and

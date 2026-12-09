@@ -111,7 +111,7 @@ func (h *peerRemoteHandler) HandleFrame(_ context.Context, in peer.Inbound) {
 func startPeerRemote(t *testing.T, socketDir, file string) *peerRemote {
 	t.Helper()
 	handler := &peerRemoteHandler{frames: make(chan peer.Frame, 64)}
-	server := &peer.Server{Path: filepath.Join(socketDir, file+".sock"), Token: peer.NewToken(), Handler: handler}
+	server := &peer.Server{Path: peer.EndpointName(socketDir, file+".sock"), Token: peer.NewToken(), Handler: handler}
 	if err := server.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestPeerSendRefusesNamesAndAddressesNobodyHolds(t *testing.T) {
 		t.Fatalf("unknown name = %v", err)
 	}
 
-	orphan := filepath.Join(f.env.dirs.fbSock, "900004.sock")
+	orphan := peer.EndpointName(f.env.dirs.fbSock, "900004.sock")
 	_, err = f.port.Send(context.Background(), f.caller(), peer.EncodeUDS(orphan), "hello")
 	if err == nil || err.Error() != "No agent at "+peer.EncodeUDS(orphan)+". Run peer_list to see who is reachable." {
 		t.Fatalf("unknown address = %v", err)
@@ -776,5 +776,74 @@ func TestPeerReceiptDisplayLeavesTypedTextAlone(t *testing.T) {
 		if cardBody, queueLine, ok := PeerReceiptDisplay(content); ok {
 			t.Fatalf("typed text was read as a delivery note: %q -> card %q queue %q", content, cardBody, queueLine)
 		}
+	}
+}
+
+// TestPeerKindOfNamesAVSCodeConversation pins the wire value an app-server's
+// agents report (plan 464): a listing row says the agent belongs to a VS Code
+// window, which is neither a terminal nor a gateway conversation, and the three
+// older kinds keep their values.
+func TestPeerKindOfNamesAVSCodeConversation(t *testing.T) {
+	primary := peer.ExtAgent{Kind: "primary"}
+	if got := peerKindOf("vscode", primary); got != peerKindVSCode {
+		t.Fatalf("peerKindOf(vscode) = %q, want %q", got, peerKindVSCode)
+	}
+	if peerKindVSCode != "vscode conversation" {
+		t.Fatalf("peerKindVSCode = %q, want the wire value peerKindLabel reads", peerKindVSCode)
+	}
+	for _, tc := range []struct {
+		surface string
+		agent   peer.ExtAgent
+		want    string
+	}{
+		{surface: "tui", agent: primary, want: peerKindTerminal},
+		{surface: "gateway", agent: primary, want: peerKindGateway},
+		{surface: "vscode", agent: peer.ExtAgent{Kind: "subagent"}, want: peerKindSubagent},
+		{surface: "", agent: primary, want: peerKindTerminal},
+		{surface: " VSCode ", agent: primary, want: peerKindVSCode},
+	} {
+		if got := peerKindOf(tc.surface, tc.agent); got != tc.want {
+			t.Fatalf("peerKindOf(%q, %q) = %q, want %q", tc.surface, tc.agent.Kind, got, tc.want)
+		}
+	}
+}
+
+// TestPeerListMarksSameTreeAgainstTheConversationsRoot pins the listing's
+// same-tree half for a process that hosts conversations elsewhere (plan 464):
+// the tree is the conversation's, not the directory the process was started in,
+// so a neighbour in the page's project is the same tree and one beside the
+// binary is not.
+func TestPeerListMarksSameTreeAgainstTheConversationsRoot(t *testing.T) {
+	f := startPeerOutbound(t, "cli-root", nil)
+	project := projectDir(t, "proj-conversation")
+	// The service is started by the fixture; the root its conversation works in
+	// is set under its lock, the way a surface answers (the fixture's tick is an
+	// hour away, so nothing else reads it meanwhile).
+	f.env.peers.mu.Lock()
+	f.env.peers.surface.SessionRoot = func(string) string { return project }
+	f.env.peers.mu.Unlock()
+	f.env.peers.tick()
+
+	remote := startPeerRemote(t, f.env.dirs.fbSock, "900420")
+	writePeerRecord(t, f.env, f.dir, terminalPeer(remote.socket, project, "in-project",
+		peer.ExtAgent{ID: "peer-in-project", Name: "in-project", Kind: "primary", Root: project,
+			Status: peer.StatusBusy, Task: "Editing the page"},
+		peer.ExtAgent{ID: "peer-at-launch", Name: "at-launch", Kind: "primary", Root: f.env.LaunchDir,
+			Status: peer.StatusIdle},
+	))
+
+	listing, err := f.port.List(context.Background(), f.caller())
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	rows := map[string]bool{}
+	for _, entry := range listing.Peers {
+		rows[entry.Name] = entry.SameTree
+	}
+	if same, ok := rows["in-project"]; !ok || !same {
+		t.Fatalf("rows = %v, want in-project in the conversation's tree", rows)
+	}
+	if same, ok := rows["at-launch"]; !ok || same {
+		t.Fatalf("rows = %v, want at-launch outside the conversation's tree", rows)
 	}
 }

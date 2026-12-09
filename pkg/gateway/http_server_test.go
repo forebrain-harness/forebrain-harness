@@ -227,7 +227,6 @@ func refusedAddr(t *testing.T) string {
 	return ""
 }
 
-
 // refusedDialError reports a dial the peer refused. Windows delivers errno
 // 10061 (WSAECONNREFUSED), which is not syscall.ECONNREFUSED on that platform.
 func refusedDialError(err error) bool {

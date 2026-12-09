@@ -1,7 +1,6 @@
 package peer
 
 import (
-	"net"
 	"os"
 	"runtime"
 	"strings"
@@ -91,6 +90,8 @@ func PIDDomain() string {
 			pidDomain.value = "darwin"
 		case "linux":
 			pidDomain.value = "darwin:" + machineID() + ":" + pidNamespace()
+		case "windows":
+			pidDomain.value = "windows:" + machineGUID()
 		}
 	})
 	return pidDomain.value
@@ -134,19 +135,7 @@ func Alive(r Record) bool {
 		}
 	}
 	if r.MessagingSocketPath != "" {
-		return socketAlive(r.MessagingSocketPath)
+		return endpointAlive(r.MessagingSocketPath)
 	}
 	return true
-}
-
-// socketAlive dials a peer's socket with the short probe timeout. A busy
-// socket (EBUSY) answers the same question as an accepted connection: someone is
-// listening.
-func socketAlive(path string) bool {
-	conn, err := net.DialTimeout("unix", path, aliveDialTimeout)
-	if err == nil {
-		conn.Close()
-		return true
-	}
-	return isBusy(err)
 }

@@ -32,6 +32,12 @@
 // (admission limits, the per-sender token bucket and the outbound pacer),
 // names.go (agent names and local refs), server.go (listening, peer
 // credentials, framing and the serial queue), client.go (dialling,
-// authentication and error classification), sys_darwin.go, sys_linux.go and
-// sys_other.go (peer credentials and process start times per platform).
+// authentication and error classification), endpoint.go (the transport seam the
+// server and the client are written against), endpoint_unix.go, endpoint_windows.go
+// and endpoint_other.go (the local transport per platform: a Unix socket, a
+// named pipe, or nothing), sys_darwin.go, sys_linux.go, sys_windows.go and
+// sys_other.go (this process's identity and process start times per platform),
+// and watch.go, watch_darwin.go, watch_linux.go, watch_windows.go and
+// watch_other.go (the rendezvous directory's own watch — kqueue, inotify or
+// ReadDirectoryChanges — telling a reader once per quiet burst, plan 466).
 package peer

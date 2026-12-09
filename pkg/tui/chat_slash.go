@@ -1230,27 +1230,46 @@ type peerDirectorySource interface {
 	PeerListing(ctx context.Context, sessionID string) (run.PeerListing, error)
 }
 
-// peerWorkTreeSource is the optional half of Session that counts the other
+// peerWorkTreeSource is the optional half of Session that lists the other
 // agents working in this conversation's directory tree, for the footer's ⇄
-// segment (plan 199 §3.5). Same-tree work is what the guard asks about, so the
-// count comes from the same port.
+// segment and the panel it opens (plan 199 §3.5, plan 463). Same-tree work is
+// what the guard asks about, so the list comes from the same port.
 type peerWorkTreeSource interface {
-	PeerWorkTreeCount(ctx context.Context) int
+	PeerWorkTreePeers(ctx context.Context) []tool.WorkTreePeer
 }
 
-// PeerWorkTreeCount is how many other live agents' directories overlap this
+// PeerWorkTreePeers lists the other live agents whose directory overlaps this
 // conversation's project root. A machine with no peer port has nobody to
-// count, which is zero rather than an error.
-func (s *ChatSession) PeerWorkTreeCount(ctx context.Context) int {
+// list, which is empty rather than an error.
+func (s *ChatSession) PeerWorkTreePeers(ctx context.Context) []tool.WorkTreePeer {
 	deps := s.deps()
 	if deps == nil || deps.Peers == nil || s == nil {
-		return 0
+		return nil
 	}
 	root := strings.TrimSpace(s.WorkingDir)
 	if root == "" {
-		return 0
+		return nil
 	}
-	return len(deps.Peers.WorkTreePeers(ctx, root))
+	return deps.Peers.WorkTreePeers(ctx, root)
+}
+
+// SubscribePeerTree is the change side of the same port: it fires when the
+// rendezvous directory may hold a different set of agents, so the roster is
+// read again instead of on a clock (plan 466). A surface whose environment
+// runs no registration answers a channel nothing sends on.
+func (s *ChatSession) SubscribePeerTree(_ context.Context) (<-chan struct{}, func()) {
+	silent := make(chan struct{})
+	if s == nil || s.peerEnv == nil {
+		return silent, func() {}
+	}
+	notify := make(chan struct{}, 1)
+	cancel := s.peerEnv.SubscribePeerTree(func() {
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	})
+	return notify, cancel
 }
 
 // PeerListing is who /peers can name: the agents in other processes on this

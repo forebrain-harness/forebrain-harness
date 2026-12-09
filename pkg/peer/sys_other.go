@@ -1,4 +1,4 @@
-//go:build !darwin && !linux
+//go:build !darwin && !linux && !windows
 
 package peer
 
@@ -12,12 +12,15 @@ import (
 // implemented. Enabled is false there, so no caller reaches these.
 var errUnsupported = errors.New("peer: the local peer protocol is not supported on this platform")
 
-// selfUID is this process's user id; unsupported platforms have no peer
-// service, so the value only has to be harmless.
-func selfUID() int { return -1 }
+// selfIdentity is this process's user identity; unsupported platforms have no
+// peer service, so the value only has to be harmless.
+func selfIdentity() string { return "" }
 
 // fileOwnerUID is unavailable; vetSocketDir then refuses to listen anywhere.
 func fileOwnerUID(os.FileInfo) (int, bool) { return 0, false }
+
+// machineGUID names the Windows machine; nothing here builds a pid domain.
+func machineGUID() string { return "" }
 
 // processExists cannot be answered without the peer protocol's process
 // facilities.

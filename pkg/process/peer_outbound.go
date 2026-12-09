@@ -59,6 +59,7 @@ var errPeerMessagingUnavailable = errors.New("Peer messaging is not available ri
 const (
 	peerKindTerminal  = "terminal"
 	peerKindGateway   = "gateway conversation"
+	peerKindVSCode    = "vscode conversation"
 	peerKindSubagent  = "subagent in another process"
 	peerKindAgentSess = "agent session"
 	peerRefHashDomain = "peer"
@@ -173,11 +174,14 @@ func (o *peerOutbound) view(sessionID string) (*peerOutboundView, error) {
 		name:   svc.name,
 	}
 	if svc.env != nil {
-		view.launchDir = svc.env.LaunchDir
+		// The root is the conversation's own: an app-server window works where
+		// the page it shows does, not where the process was started (plan
+		// 464), so "same tree" here and WorkTreePeers(root) agree.
+		view.launchDir = svc.sessionRootLocked(sessionID)
 		// The extension block is this process's own agent list — the very one
 		// the other processes read — so the sender names itself with the
 		// identity they know.
-		_, view.agents = svc.statusAndAgentsLocked()
+		_, view.agents = svc.statusAndAgentsLocked(svc.sessionRootLocked(svc.sessionID()))
 	}
 	svc.mu.Unlock()
 	view.mode = svc.modeFor(context.Background(), sessionID)
@@ -283,6 +287,9 @@ func peerKindOf(surface string, agent peer.ExtAgent) string {
 	}
 	if strings.EqualFold(strings.TrimSpace(surface), "gateway") {
 		return peerKindGateway
+	}
+	if strings.EqualFold(strings.TrimSpace(surface), "vscode") {
+		return peerKindVSCode
 	}
 	return peerKindTerminal
 }

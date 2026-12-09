@@ -5517,7 +5517,7 @@ func goldenStatusPanel(t *testing.T, width, tab int) []string {
 // panelTestLines lays the panel out whole at width and returns its rows and
 // the row the ❯ marks (-1 when the page has no selection).
 func panelTestLines(panel *uiPanel, width int, spinner string) ([]string, int) {
-	lines := buildUIPanel(panel, spinner).layout(width, 0, 0, false).lines
+	lines := buildUIPanel(panel, spinner, width+viewportRightPadding).layout(width, 0, 0, false).lines
 	focus := -1
 	for i, line := range lines {
 		if strings.HasPrefix(stripANSI(line), selectorCursorGlyph+" ") {

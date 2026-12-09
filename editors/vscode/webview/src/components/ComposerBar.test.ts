@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { ref } from 'vue'
 import ComposerBar from './ComposerBar.vue'
 import ModeChip from '@/components/chat/ModeChip.vue'
 import ModelChip from '@/components/chat/ModelChip.vue'
 import ProjectPill from '@/components/chat/ProjectPill.vue'
+import { PeerDirectoryKey } from '@/composables/providePeerDirectory'
 import { setForebrainHttpAdapter } from '@/lib/api'
-import { emptyPendingInputPreview, type RuntimeStatus } from '@/composables/useChatStream'
-import type { ProjectRecord, SessionModelResponse } from '@/lib/api'
+import { emptyPendingInputPreview, type PeerDirectoryView, type RuntimeStatus } from '@/composables/useChatStream'
+import type { PeerAgentRow, ProjectRecord, SessionModelResponse } from '@/lib/api'
 import type { ProjectTarget } from '@/lib/projectTarget'
 
 const project = {
@@ -40,8 +42,11 @@ const baseProps = () => ({
   runtimeStatus: { kind: 'idle', elapsedMs: 0 } as RuntimeStatus,
 })
 
-function bar(overrides: Partial<ReturnType<typeof baseProps>> = {}) {
-  return mount(ComposerBar, { props: { ...baseProps(), ...overrides } })
+function bar(
+  overrides: Partial<ReturnType<typeof baseProps>> = {},
+  provide: Record<symbol, unknown> = {},
+) {
+  return mount(ComposerBar, { props: { ...baseProps(), ...overrides }, global: { provide } })
 }
 
 describe('the webview composer', () => {
@@ -162,5 +167,41 @@ describe('the webview composer', () => {
       pendingInputPreview: emptyPendingInputPreview(),
     })
     expect(wrapper.findComponent({ name: 'PendingInputQueuePopover' }).exists()).toBe(true)
+  })
+
+  it('draws no ⇄ count where the page publishes no peer directory', () => {
+    expect(bar().find('[data-testid="peer-tree-chip"]').exists()).toBe(false)
+  })
+
+  it('puts the ⇄ count between the effort chip and the send key, opening the roster in place', async () => {
+    const agent = (name: string): PeerAgentRow => ({
+      name, kind: 'terminal', status: 'busy', task: '修 4 个红', mark: name.slice(-2), tone: 1, self: false,
+    })
+    const directory = ref<PeerDirectoryView>({
+      files: [],
+      sameTree: [agent('forebrain-harness-ab'), agent('forebrain-harness-5f'), agent('forebrain-harness-dd')],
+      other: [],
+      otherTotal: 0,
+    })
+    const wrapper = bar({}, { [PeerDirectoryKey as symbol]: directory })
+
+    const chip = wrapper.get('[data-testid="peer-tree-chip"]')
+    expect(chip.text()).toBe('⇄ 3')
+
+    // The terminal's footer order: the count closes the right cluster, right
+    // after the effort chip and before the key that sends.
+    const buttons = Array.from((wrapper.element as HTMLElement).querySelectorAll('button'))
+    const at = (id: string) => buttons.findIndex(
+      (b) => b.getAttribute('data-testid') === id || b.getAttribute('aria-label') === id,
+    )
+    expect(at('effort-chip')).toBeGreaterThan(-1)
+    expect(at('effort-chip')).toBeLessThan(at('peer-tree-chip'))
+    expect(at('peer-tree-chip')).toBeLessThan(at('发送'))
+
+    // The panel is drawn in the same tree, over the bar it opens from.
+    await chip.trigger('click')
+    const rows = wrapper.findAll('[data-testid="peer-roster-row"]')
+    expect(rows).toHaveLength(3)
+    expect(wrapper.get('[data-testid="peer-tree-panel"]').get('.peer-tree-head').text()).toBe('已列出代理')
   })
 })

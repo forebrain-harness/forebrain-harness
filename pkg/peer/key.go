@@ -37,10 +37,13 @@ type KeyFile struct {
 	PIDDomain string `json:"pidDomain"`
 }
 
+// keyFileMode is the mode of a key file: this user only.
+const keyFileMode os.FileMode = 0o600
+
 // WriteKey writes the key file for (pid, socketPath) into dir: the token for
 // this process's own socket, 0600, atomically.
 func WriteKey(dir string, pid int, socketPath, token string) error {
-	canonical, ok := canonicalSocketPath(socketPath)
+	canonical, ok := canonicalEndpoint(socketPath)
 	if !ok {
 		return os.ErrInvalid
 	}
@@ -50,7 +53,7 @@ func WriteKey(dir string, pid int, socketPath, token string) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(dir, keyFileName(pid, canonical), data, 0o600)
+	return writeFileAtomic(dir, keyFileName(pid, canonical), data, keyFileMode)
 }
 
 // FindToken looks in dir for the key file that belongs to socketPath and
@@ -58,7 +61,7 @@ func WriteKey(dir string, pid int, socketPath, token string) error {
 // recorded start time still matches, so a stale file left by a reused pid
 // cannot hand a sender someone else's token.
 func FindToken(socketPath, dir string) (string, bool) {
-	canonical, ok := canonicalSocketPath(socketPath)
+	canonical, ok := canonicalEndpoint(socketPath)
 	if !ok {
 		return "", false
 	}
@@ -133,19 +136,6 @@ func socketPathHash(canonical string) string {
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
-}
-
-// canonicalSocketPath is the absolute, cleaned form of a socket path — the same
-// path whichever process names it, which is what makes the key file findable.
-func canonicalSocketPath(path string) (string, bool) {
-	if path == "" {
-		return "", false
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", false
-	}
-	return filepath.Clean(absolute), true
 }
 
 // cutByte splits s at its first occurrence of sep.

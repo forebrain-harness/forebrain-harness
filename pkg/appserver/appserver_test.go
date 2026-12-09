@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/lsp"
+	"github.com/forebrain-harness/forebrain-harness/pkg/peer"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 )
 
@@ -376,5 +378,139 @@ func TestBuildServesTheRESTAPIWithoutCron(t *testing.T) {
 	}
 	if kind != "tui" || addr != "" {
 		t.Fatalf("replica kind=%q addr=%q, want tui and empty", kind, addr)
+	}
+}
+
+// peerSocketDir makes a directory for endpoints where the platform wants them:
+// /tmp on darwin and linux, because a socket path may not exceed 103 bytes and
+// t.TempDir is too deep on macOS for that, and the platform default on Windows,
+// where an endpoint is a pipe name with no length limit.
+func peerSocketDir(t *testing.T) string {
+	t.Helper()
+	base := ""
+	if runtime.GOOS != "windows" {
+		base = "/tmp"
+	}
+	dir, err := os.MkdirTemp(base, "fbp")
+	if err != nil {
+		t.Fatalf("socket directory: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// waitForPeerRecord polls this process's record out of dir.
+func waitForPeerRecord(t *testing.T, dir string) *peer.Record {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, rec := range peer.ReadRecords(dir) {
+			if rec.PID == os.Getpid() {
+				return &rec
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("no peer record in %s after 15s", dir)
+	return nil
+}
+
+// TestServeRegistersTheWindowAsAPeer pins the app-server's registration (plan
+// 464): the window is a local peer from the moment it serves, its record says
+// which surface it is, and it lists no agent until a page binds a conversation.
+// Closing the channel takes the registration away with it.
+func TestServeRegistersTheWindowAsAPeer(t *testing.T) {
+	peersDir := t.TempDir()
+	t.Setenv("FOREBRAIN_PEERS_DIR", peersDir)
+	t.Setenv("FOREBRAIN_PEER_SOCKET_DIR", peerSocketDir(t))
+	seedHome(t)
+
+	inRead, inWrite := io.Pipe()
+	out := &bytes.Buffer{}
+	done := make(chan error, 1)
+	go func() { done <- Serve(context.Background(), inRead, out, Options{}) }()
+
+	layout := peer.NewLayout(false)
+	rec := waitForPeerRecord(t, layout.Dir)
+	if rec.Forebrain == nil || rec.Forebrain.Surface != "vscode" {
+		t.Fatalf("extension block = %+v, want surface vscode", rec.Forebrain)
+	}
+	if rec.Entrypoint != "forebrain-vscode" {
+		t.Fatalf("entrypoint = %q, want forebrain-vscode", rec.Entrypoint)
+	}
+	if len(rec.Forebrain.Agents) != 0 {
+		t.Fatalf("agents = %+v, want none before a page binds a conversation", rec.Forebrain.Agents)
+	}
+
+	if err := inWrite.Close(); err != nil {
+		t.Fatalf("close stdin: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve returned %v, want nil on EOF", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Serve did not exit after stdin EOF")
+	}
+	entries, err := os.ReadDir(layout.Dir)
+	if err != nil {
+		t.Fatalf("read the rendezvous directory: %v", err)
+	}
+	pid := strconv.Itoa(os.Getpid())
+	for _, entry := range entries {
+		if entry.Name() == pid+".json" || strings.HasPrefix(entry.Name(), pid+".") {
+			t.Fatalf("%s survived the window's exit", entry.Name())
+		}
+	}
+}
+
+// TestServeStillServesWhenRegistrationFails pins the failure path (plan 464): a
+// rendezvous directory the process cannot use costs a warning and nothing else
+// — the window answers its host exactly as before.
+func TestServeStillServesWhenRegistrationFails(t *testing.T) {
+	t.Setenv("FOREBRAIN_PEERS_DIR", t.TempDir())
+	// A directory that cannot exist: its parent is a regular file, so creating
+	// the endpoint namespace fails and StartPeers only warns.
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FOREBRAIN_PEER_SOCKET_DIR", filepath.Join(blocker, "socks"))
+	seedHome(t)
+
+	serverRead, clientWrite := io.Pipe() // the host's requests
+	clientRead, serverWrite := io.Pipe() // the window's answers
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(context.Background(), serverRead, serverWrite, Options{})
+		_ = serverWrite.Close()
+	}()
+	client := lsp.NewConn(clientRead, clientWrite, lsp.ConnOptions{
+		MaxMessageBytes:   128 << 20,
+		MaxOutboxBytes:    128 << 20,
+		WriteStallTimeout: time.Minute,
+	})
+	t.Cleanup(func() {
+		_ = clientWrite.Close()
+		_ = client.Close()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Error("the window did not exit")
+		}
+	})
+
+	var reply struct {
+		Status int    `json:"status"`
+		Body   string `json:"body"`
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := client.Call(ctx, "http", map[string]any{"method": "GET", "path": "/api/v1/projects"}, &reply); err != nil {
+		t.Fatalf("http rpc: %v", err)
+	}
+	if reply.Status != http.StatusOK {
+		t.Fatalf("GET /api/v1/projects = %d %s, want 200", reply.Status, reply.Body)
 	}
 }
