@@ -27,6 +27,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/peer"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/google/uuid"
 )
 
 // peerReceiptDebounce is how long a batch of receipts waits for its siblings:
@@ -57,12 +58,13 @@ var errPeerMessagingUnavailable = errors.New("Peer messaging is not available ri
 // session the agent belongs to, which is what a sender needs to judge whether
 // the message is worth sending.
 const (
-	peerKindTerminal  = "terminal"
-	peerKindGateway   = "gateway conversation"
-	peerKindVSCode    = "vscode conversation"
-	peerKindSubagent  = "subagent in another process"
-	peerKindAgentSess = "agent session"
-	peerRefHashDomain = "peer"
+	peerKindTerminal   = "terminal"
+	peerKindGateway    = "gateway conversation"
+	peerKindVSCode     = "vscode conversation"
+	peerKindSubagent   = "subagent in another process"
+	peerKindAgentSess  = "agent session"
+	peerKindBackground = "background conversation"
+	peerRefHashDomain  = "peer"
 )
 
 // peerRefPattern is a name with its ref beside it, the way a listing prints an
@@ -282,8 +284,11 @@ func (v *peerOutboundView) candidates() []peerCandidate {
 
 // peerKindOf names the sort of session an agent belongs to.
 func peerKindOf(surface string, agent peer.ExtAgent) string {
-	if strings.EqualFold(strings.TrimSpace(agent.Kind), "subagent") {
+	if strings.EqualFold(strings.TrimSpace(agent.Kind), peer.AgentKindSubagent) {
 		return peerKindSubagent
+	}
+	if strings.EqualFold(strings.TrimSpace(agent.Kind), peer.AgentKindBackground) {
+		return peerKindBackground
 	}
 	if strings.EqualFold(strings.TrimSpace(surface), "gateway") {
 		return peerKindGateway
@@ -404,6 +409,53 @@ func (o *peerOutbound) Send(ctx context.Context, from run.PeerCaller, to, messag
 	}
 	o.tracker.remember(frame.MsgID, from.SessionID, target.printed(), target.socket)
 	return run.PeerSendResult{Name: target.printed(), Status: target.status}, nil
+}
+
+// Stop asks the process that hosts an agent to stop it: the conversation the
+// person left behind, or one of its subagents. The name is resolved the way
+// peer_send resolves it, and the frame names the target by the id the
+// listing carried.
+//
+// The answer comes back as a receipt quoting the frame's own message id, and
+// the frame is remembered so the receipt is claimed rather than dropped.
+func (o *peerOutbound) Stop(ctx context.Context, from run.PeerCaller, to string) error {
+	view, err := o.view(from.SessionID)
+	if err != nil {
+		return err
+	}
+	candidates := view.candidates()
+	self := view.selfID(from)
+	kept := candidates[:0]
+	for _, candidate := range candidates {
+		if candidate.agentID != "" && candidate.agentID == self {
+			continue
+		}
+		kept = append(kept, candidate)
+	}
+	target, resolveErr := resolvePeerCandidate(kept, to)
+	if resolveErr != nil {
+		return resolveErr
+	}
+	if strings.TrimSpace(target.agentID) == "" {
+		// A socket address names a process, not an agent, and a process is
+		// not what a stop is aimed at.
+		return fmt.Errorf("%s is not an agent this protocol can stop. Stop it by the name peer_list printed.", target.printed())
+	}
+	frame := peer.Frame{
+		Type:      peer.FrameTypeControl,
+		Action:    peer.ActionStopAgent,
+		MsgID:     uuid.NewString(),
+		From:      view.addr,
+		Forebrain: &peer.FrameExtension{V: 1, From: self, To: target.agentID},
+	}
+	if err := peer.Send(ctx, target.socket, frame, peer.SendOptions{NoFollowSymlink: true, KeyDir: view.dir}); err != nil {
+		if errors.Is(err, peer.ErrPeerGone) {
+			return fmt.Errorf("%s is no longer running.", target.printed())
+		}
+		return fmt.Errorf("Not stopped: %v", err)
+	}
+	o.tracker.rememberStop(frame.MsgID, from.SessionID, target.printed(), target.socket)
+	return nil
 }
 
 // selfID is the calling agent's id inside this process: the conversation for a
@@ -543,8 +595,15 @@ type peerTracker struct {
 	mu      sync.Mutex
 	sent    map[string]peerSentMessage
 	order   []string
-	pending map[string][]string
+	pending map[string][]peerPendingLine
 	timers  map[string]*time.Timer
+}
+
+// peerPendingLine is one receipt waiting to be summarized, and what kind of
+// answer it is: a message's delivery, or a stop's outcome.
+type peerPendingLine struct {
+	text string
+	stop bool
 }
 
 // peerSentMessage is one message this process sent and may still hear about.
@@ -553,6 +612,9 @@ type peerSentMessage struct {
 	name      string
 	socket    string
 	at        time.Time
+	// stop says the entry is a stop request rather than a message: what
+	// comes back about it is the stop's outcome, not a delivery.
+	stop bool
 }
 
 // newPeerTracker builds an empty table.
@@ -560,19 +622,30 @@ func newPeerTracker(env *Environment) *peerTracker {
 	return &peerTracker{
 		env:     env,
 		sent:    map[string]peerSentMessage{},
-		pending: map[string][]string{},
+		pending: map[string][]peerPendingLine{},
 		timers:  map[string]*time.Timer{},
 	}
 }
 
 // remember records one sent message, evicting the oldest past the table's cap.
 func (t *peerTracker) remember(msgID, sessionID, name, socket string) {
+	t.rememberAs(msgID, sessionID, name, socket, false)
+}
+
+// rememberStop records one stop request, so the receipt that answers it is
+// claimed rather than dropped as a receipt nobody is waiting for.
+func (t *peerTracker) rememberStop(msgID, sessionID, name, socket string) {
+	t.rememberAs(msgID, sessionID, name, socket, true)
+}
+
+// rememberAs records one outbound frame and its answer.
+func (t *peerTracker) rememberAs(msgID, sessionID, name, socket string, stop bool) {
 	if t == nil || strings.TrimSpace(msgID) == "" {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.sent[msgID] = peerSentMessage{sessionID: sessionID, name: name, socket: socket, at: time.Now()}
+	t.sent[msgID] = peerSentMessage{sessionID: sessionID, name: name, socket: socket, at: time.Now(), stop: stop}
 	t.order = append(t.order, msgID)
 	for len(t.order) > peerSentLimit {
 		oldest := t.order[0]
@@ -595,12 +668,16 @@ func (t *peerTracker) receipt(status peer.PeerMessageStatus, _ string) {
 		return
 	}
 	line := peerReceiptLine(sent.name, status)
+	stop := sent.stop
+	if stop {
+		line = peerStopReceiptLine(sent.name, status)
+	}
 	if line == "" {
 		t.mu.Unlock()
 		return
 	}
 	sessionID := sent.sessionID
-	t.pending[sessionID] = append(t.pending[sessionID], line)
+	t.pending[sessionID] = append(t.pending[sessionID], peerPendingLine{text: line, stop: stop})
 	if t.timers[sessionID] == nil {
 		t.timers[sessionID] = time.AfterFunc(peerReceiptDebounce, func() { t.flush(sessionID) })
 	}
@@ -618,7 +695,20 @@ func (t *peerTracker) flush(sessionID string) {
 	if len(lines) == 0 {
 		return
 	}
-	text := peerReceiptSummary(lines)
+	texts := make([]string, 0, len(lines))
+	onlyStops := true
+	for _, line := range lines {
+		texts = append(texts, line.text)
+		if !line.stop {
+			onlyStops = false
+		}
+	}
+	var text string
+	if onlyStops {
+		text = peerStopReceiptSummary(texts)
+	} else {
+		text = peerReceiptSummary(texts)
+	}
 	in := t.env.peerInboxState()
 	if in == nil {
 		return
@@ -632,14 +722,29 @@ func (t *peerTracker) flush(sessionID string) {
 // (design §3.11). Claude Code's own wording is its own; these say the same
 // thing in forebrain's neutral voice.
 const (
-	peerSummaryHeld      = "- to %s: held by the receiving session; it has not seen your message yet. Usually the two sessions run with different permission modes, or the receiving session holds every peer message."
-	peerSummaryDelivered = "- to %s: released after approval and delivered."
-	peerSummaryDenied    = "- to %s: declined by the recipient's user; it was not delivered."
-	peerSummaryExpired   = "- to %s: expired without approval; it was not delivered."
-	peerSummaryRefused   = "- to %s: refused (%s); it was not delivered."
-	peerSummaryDropped   = "- to %s: dropped (%s); it was not delivered."
-	peerSummaryTemplate  = "<system-reminder>\nPeer message delivery update:\n%s\n</system-reminder>"
+	peerSummaryHeld         = "- to %s: held by the receiving session; it has not seen your message yet. Usually the two sessions run with different permission modes, or the receiving session holds every peer message."
+	peerSummaryDelivered    = "- to %s: released after approval and delivered."
+	peerSummaryDenied       = "- to %s: declined by the recipient's user; it was not delivered."
+	peerSummaryExpired      = "- to %s: expired without approval; it was not delivered."
+	peerSummaryRefused      = "- to %s: refused (%s); it was not delivered."
+	peerSummaryDropped      = "- to %s: dropped (%s); it was not delivered."
+	peerSummaryTemplate     = "<system-reminder>\nPeer message delivery update:\n%s\n</system-reminder>"
+	peerSummaryStopped      = "- to %s: stopped."
+	peerSummaryNotStopped   = "- to %s: not stopped (%s)."
+	peerSummaryStopTemplate = "<system-reminder>\nPeer stop update:\n%s\n</system-reminder>"
 )
+
+// peerStopReceiptLine is what a stop's receipt says: the agent was stopped,
+// or it was not and why.
+func peerStopReceiptLine(name string, status peer.PeerMessageStatus) string {
+	switch status.Status {
+	case peer.StatusDelivered:
+		return fmt.Sprintf(peerSummaryStopped, name)
+	case peer.StatusExpired:
+		return fmt.Sprintf(peerSummaryNotStopped, name, peerReceiptReason(status.Reason, "refused"))
+	}
+	return ""
+}
 
 // peerReceiptLine is one receipt as the sending model reads it, or "" for a
 // state this process does not report.
@@ -675,6 +780,12 @@ func peerReceiptReason(reason, fallback string) string {
 // reads.
 func peerReceiptSummary(lines []string) string {
 	return fmt.Sprintf(peerSummaryTemplate, strings.Join(lines, "\n"))
+}
+
+// peerStopReceiptSummary is the same note for a burst about a stop: it says
+// what became of the stop, not that a message was delivered.
+func peerStopReceiptSummary(lines []string) string {
+	return fmt.Sprintf(peerSummaryStopTemplate, strings.Join(lines, "\n"))
 }
 
 // PeerReceiptRow is one recipient's answer to a message this process sent, as

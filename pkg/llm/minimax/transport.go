@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -76,7 +77,87 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return base.RoundTrip(clone)
+	resp, err := base.RoundTrip(clone)
+	if err != nil {
+		return nil, err
+	}
+	if to, ok := foreignRedirect(req.URL, resp); ok {
+		// The HTTP client would follow this and drop the bearer token on the
+		// way, because a login is not carried to another host. Saying so is
+		// the whole answer — the alternative is a 401 from a host that never
+		// saw the credential, which reads as a broken login.
+		resp.Body.Close()
+		return nil, &RedirectError{From: req.URL, To: to}
+	}
+	return resp, nil
+}
+
+// RedirectError reports the vendor answering a request with a redirect to a
+// different host.
+//
+// It is how MiniMax's global agent host behaves towards clients on the Chinese
+// network: agent.minimax.io answers 307 to agent.minimaxi.com, the domestic
+// host, which lives in another account system and refuses a global login. The
+// redirect cannot be followed either way — the HTTP client drops Authorization
+// across hosts, and the target would reject the token even when it arrives — so
+// this error is what the user acts on instead of an unexplained 401.
+type RedirectError struct {
+	From *url.URL
+	To   *url.URL
+}
+
+func (e *RedirectError) Error() string {
+	from, to := "", ""
+	if e.From != nil {
+		from = e.From.Host
+	}
+	if e.To != nil {
+		to = e.To.Host
+	}
+	return fmt.Sprintf("MiniMax redirected this request to %s, which does not accept this login: reach %s through a proxy, or sign in to MiniMax Code (China).", to, from)
+}
+
+// foreignRedirect reports the response as a redirect to another host: the one
+// hop that cannot carry this login. A redirect within the same host keeps its
+// own meaning and is left to the HTTP client.
+func foreignRedirect(from *url.URL, resp *http.Response) (*url.URL, bool) {
+	if from == nil || resp == nil {
+		return nil, false
+	}
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	default:
+		return nil, false
+	}
+	location := strings.TrimSpace(resp.Header.Get("Location"))
+	if location == "" {
+		return nil, false
+	}
+	to, err := from.Parse(location)
+	if err != nil {
+		return nil, false
+	}
+	if sameSite(from.Hostname(), to.Hostname()) {
+		return nil, false
+	}
+	return to, true
+}
+
+// sameSite reports two hostnames as one site: the same name, or one of them a
+// subdomain of the other — the rule the HTTP client itself uses to decide
+// whether a redirected request keeps its Authorization header. Anything else is
+// another site, and this login does not travel there.
+func sameSite(from, to string) bool {
+	from, to = strings.ToLower(from), strings.ToLower(to)
+	if from == "" || to == "" {
+		return true
+	}
+	return isDomainOrSubdomain(to, from) || isDomainOrSubdomain(from, to)
+}
+
+func isDomainOrSubdomain(host, parent string) bool {
+	return host == parent || strings.HasSuffix(host, "."+parent)
 }
 
 // token returns the bearer token to send, refreshing an expired or nearly

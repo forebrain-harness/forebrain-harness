@@ -3,6 +3,7 @@ package minimax
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -177,5 +178,107 @@ func TestTransportReportsAMissingLogin(t *testing.T) {
 	_, err := client.Get(target.URL)
 	if err == nil || !strings.Contains(err.Error(), "/connect") {
 		t.Fatalf("err = %v, want a login hint", err)
+	}
+}
+
+// The vendor's global agent host answers clients on the Chinese network with a
+// redirect to the domestic host. Following it would arrive without the bearer
+// token — an unexplained 401 — so the transport says what happened instead.
+func TestTransportReportsAForeignRedirect(t *testing.T) {
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the credential was carried to another host: %s %v", r.URL, r.Header)
+	}))
+	defer elsewhere.Close()
+	redirectTarget := strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1)
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", redirectTarget+"/mavis/api/v1/llm/v1/messages")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer target.Close()
+
+	home := t.TempDir()
+	provider := ProviderID(IdentityCode, RegionGlobal)
+	if err := SaveProcessCredentials(context.Background(), home, provider, Credentials{
+		AccessToken: "token-1", RefreshToken: "refresh-1",
+		ExpiresAt: time.Now().Add(time.Hour), Identity: IdentityCode, Region: RegionGlobal,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	client := &http.Client{Transport: &Transport{Provider: provider, Home: home}}
+	_, err := client.Post(target.URL, "application/json", strings.NewReader("{}"))
+	if err == nil {
+		t.Fatal("a redirect to another host must not be followed")
+	}
+	var redirect *RedirectError
+	if !errors.As(err, &redirect) {
+		t.Fatalf("err = %v, want a RedirectError", err)
+	}
+	if redirect.From.Hostname() != "127.0.0.1" || redirect.To.Hostname() != "localhost" {
+		t.Fatalf("redirect = %s -> %s", redirect.From, redirect.To)
+	}
+	message := err.Error()
+	for _, want := range []string{"localhost", "127.0.0.1", "proxy"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("err = %q, want it to name %q and what to do", message, want)
+		}
+	}
+}
+
+// A redirect within the host is the provider's own business: it keeps its
+// credential and is followed as usual.
+func TestTransportLeavesASameHostRedirectAlone(t *testing.T) {
+	var seen http.Header
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/moved" {
+			seen = r.Header.Clone()
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Location", "/moved")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer target.Close()
+
+	home := t.TempDir()
+	provider := ProviderID(IdentityCode, RegionGlobal)
+	if err := SaveProcessCredentials(context.Background(), home, provider, Credentials{
+		AccessToken: "token-1", RefreshToken: "refresh-1",
+		ExpiresAt: time.Now().Add(time.Hour), Identity: IdentityCode, Region: RegionGlobal,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	client := &http.Client{Transport: &Transport{Provider: provider, Home: home}}
+	resp, err := client.Get(target.URL)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	resp.Body.Close()
+	if got := seen.Get("Authorization"); got != "Bearer token-1" {
+		t.Fatalf("Authorization = %q after the same-host redirect", got)
+	}
+}
+
+// The site rule is the HTTP client's own: a redirect within the domain or to a
+// subdomain of it keeps the credential; a sibling domain is another account
+// system and does not.
+func TestSameSite(t *testing.T) {
+	for _, test := range []struct {
+		from, to string
+		want     bool
+	}{
+		{"agent.minimax.io", "agent.minimax.io", true},
+		{"agent.minimax.io", "llm.agent.minimax.io", true},
+		{"llm.agent.minimax.io", "agent.minimax.io", true},
+		{"agent.minimax.io", "matrix.minimax.io", false},
+		{"agent.minimax.io", "agent.minimaxi.com", false},
+		{"agent.minimax.io", "agent.minimax.cn", false},
+		{"agent.minimax.io", "example.invalid", false},
+	} {
+		if got := sameSite(test.from, test.to); got != test.want {
+			t.Fatalf("sameSite(%q, %q) = %v, want %v", test.from, test.to, got, test.want)
+		}
 	}
 }

@@ -175,7 +175,9 @@ func TestAttachRunWaitForRequiresActionPersistsWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs.attachRunWaitForRequiresAction(run.ID, "sid", "tui", "review request", rae, time.Now())
-	p := cs.peekPendingApproval()
+	// The slot is per conversation now, so the approval is asked of the
+	// conversation that raised it (plan 469).
+	p := cs.pendingApprovalFor("sid")
 	if p == nil {
 		t.Fatal("expected pending approval")
 	}
@@ -2958,7 +2960,12 @@ body`), 0o600))
 	msg, err := s.ApplySkillEnabledSelection(nil)
 	require.NoError(t, err)
 	require.Contains(t, msg, "skills: updated enabled set (")
-	res := turn.Execute(turn.Context{Home: home, SessionID: "s1", Surface: turn.SurfaceWebChat}, "/demo-opt target")
+	// A disabled skill's command is no command at all, so the terminal
+	// refuses the name and says so: that refusal is how the user finds out
+	// the skill is off. The web chat has no such refusal — there the name
+	// is the user's own text and goes to the model as it is (owner
+	// 2026-12-09) — so this leg asks the terminal.
+	res := turn.Execute(turn.Context{Home: home, SessionID: "s1", Surface: turn.SurfaceTUI}, "/demo-opt target")
 	require.True(t, res.Handled)
 	require.Contains(t, res.Reply, "There is no /demo-opt")
 
@@ -14649,8 +14656,10 @@ func TestPlanReviewFencesItsRunWaitSoNothingElseResumesIt(t *testing.T) {
 	if ferr != nil || strings.TrimSpace(runID) != reviewRun.ID || wait == nil || wait.ResumeOwner != cs.approvalResumeOwner() {
 		t.Fatalf("review run durable fence missing: run=%q wait=%#v err=%v", runID, wait, ferr)
 	}
-	// The plan's own approval is untouched by the reviewer's.
-	if p := cs.peekPendingApproval(); p == nil || p.ActionID != "plan-action" {
+	// The plan's own approval is untouched by the reviewer's. The slot is
+	// per conversation now, so the question is asked of the conversation the
+	// plan approval belongs to (plan 469).
+	if p := cs.pendingApprovalFor("session-1"); p == nil || p.ActionID != "plan-action" {
 		t.Fatalf("pending plan approval = %#v", p)
 	}
 }
@@ -34236,5 +34245,244 @@ func TestFlushUINotificationsReturnsWhenContextEnds(t *testing.T) {
 	s.FlushUINotifications(ctx)
 	if time.Since(started) > 2*time.Second {
 		t.Fatalf("flush ignored its context: took %s", time.Since(started))
+	}
+}
+
+// TestTuiRunActiveForIsScopedToOneConversation pins the guard that decides
+// whether a slash command runs mid-turn: it reads the conversation it was
+// asked in, not whichever run the controller's map happened to yield.
+func TestTuiRunActiveForIsScopedToOneConversation(t *testing.T) {
+	cs := sessionEnv{}.session()
+	ctl := cs.tuiController()
+	if !ctl.Track("run-s1", "s1", func() {}) || !ctl.Track("run-s2", "s2", func() {}) {
+		t.Fatal("track")
+	}
+	if !cs.tuiRunActiveFor("s1") || !cs.tuiRunActiveFor("s2") {
+		t.Fatal("both conversations are mid-turn")
+	}
+	if !ctl.Finish("run-s1") {
+		t.Fatal("finish")
+	}
+	if cs.tuiRunActiveFor("s1") {
+		t.Fatal("an idle conversation was reported busy by another one's run")
+	}
+	if !cs.tuiRunActiveFor("s2") {
+		t.Fatal("the running conversation was reported idle")
+	}
+	// A run parked on its approval gate is Waiting, and a parked run is not a
+	// busy conversation here: what it needs is the gate, not a guard.
+	if !ctl.Track("run-s3", "s3", func() {}) || !ctl.WaitApproval("run-s3") {
+		t.Fatal("track/wait")
+	}
+	if cs.tuiRunActiveFor("s3") {
+		t.Fatal("a run parked on its approval gate counted as running")
+	}
+	// A user shell makes its own conversation busy and no other one.
+	cs.beginUserShellExecution("s4", func() {}, false)
+	if !cs.tuiRunActiveFor("s4") {
+		t.Fatal("the conversation running a user shell reported idle")
+	}
+	if cs.tuiRunActiveFor("s5") {
+		t.Fatal("another conversation's user shell made this one busy")
+	}
+	// A surface that never recorded a conversation runs one, so the wider
+	// meaning still applies to it.
+	if !cs.tuiRunActiveFor("") {
+		t.Fatal("with a run live, an unnamed conversation reported nothing running")
+	}
+}
+
+// TestCancelSessionRunStopsOnlyThatConversation pins the per-conversation
+// stop: the named conversation's run is cancelled, and nothing else is.
+func TestCancelSessionRunStopsOnlyThatConversation(t *testing.T) {
+	cs := sessionEnv{}.session()
+	ctl := cs.tuiController()
+	here, other := 0, 0
+	if !ctl.Track("run-here", "s1", func() { here++ }) || !ctl.Track("run-other", "s2", func() { other++ }) {
+		t.Fatal("track")
+	}
+	if !cs.CancelSessionRun("s1") {
+		t.Fatal("the named conversation reported nothing stopped")
+	}
+	if here != 1 || other != 0 {
+		t.Fatalf("cancel calls = here %d, other %d; want the named conversation only", here, other)
+	}
+	if _, phase, ok := ctl.Find("s2"); !ok || phase != run.Running {
+		t.Fatalf("the other conversation = %q/%v, want it still running", phase, ok)
+	}
+	if cs.CancelSessionRun("s1") {
+		t.Fatal("a run already winding down reported new work")
+	}
+	if cs.CancelSessionRun("   ") {
+		t.Fatal("a cancel naming no conversation stopped something")
+	}
+	if _, phase, ok := ctl.Find("s2"); !ok || phase != run.Running {
+		t.Fatalf("an unnamed cancel reached the other conversation (%q/%v)", phase, ok)
+	}
+}
+
+// TestCancelActiveRunLeavesOtherConversationsAlone pins the three faces a user
+// interrupt reaches: it stops the conversation on screen — its run, its own
+// user shell, and a plan review answering its approval gate — and nothing
+// belonging to a conversation running in the background.
+func TestCancelActiveRunLeavesOtherConversationsAlone(t *testing.T) {
+	cs := sessionEnv{}.session()
+	cs.SetViewingSession("s1")
+	ctl := cs.tuiController()
+	runHere, runOther, shellHere, shellOther, reviewOther := 0, 0, 0, 0, 0
+	if !ctl.Track("run-here", "s1", func() { runHere++ }) || !ctl.Track("run-other", "other", func() { runOther++ }) {
+		t.Fatal("track")
+	}
+	cs.beginUserShellExecution("s1", func() { shellHere++ }, false)
+	cs.beginUserShellExecution("other", func() { shellOther++ }, false)
+	// The in-flight review answers the background conversation's gate.
+	cs.setPendingApproval(&chatApprovalResume{ActionID: "a-1", SessionID: "other"})
+	cs.trackPlanReviewCancel(func() { reviewOther++ })
+	if !cs.CancelActiveRun() {
+		t.Fatal("the conversation on screen had work to stop")
+	}
+	if runHere != 1 || shellHere != 1 {
+		t.Fatalf("this conversation: run %d, shell %d; want 1 and 1", runHere, shellHere)
+	}
+	if runOther != 0 || shellOther != 0 || reviewOther != 0 {
+		t.Fatalf("background conversation: run %d, shell %d, review %d; want none", runOther, shellOther, reviewOther)
+	}
+	if _, phase, ok := ctl.Find("other"); !ok || phase != run.Running {
+		t.Fatalf("the background run = %q/%v, want it still running", phase, ok)
+	}
+
+	// The same interrupt does reach a review of its own conversation.
+	cs.forgetPlanReviewCancel()
+	cs.setPendingApproval(&chatApprovalResume{ActionID: "a-2", SessionID: "s1"})
+	reviewHere := 0
+	cs.trackPlanReviewCancel(func() { reviewHere++ })
+	if !cs.CancelActiveRun() || reviewHere != 1 {
+		t.Fatalf("a review of this conversation: cancel=%v calls=%d", reviewHere == 1, reviewHere)
+	}
+	cs.forgetPlanReviewCancel()
+}
+
+// A run parked on an approval gate is Waiting, not Running — and the
+// conversation is still busy: the commands that write its own history must
+// wait for the answer. The session-switching commands are not among them:
+// the user may leave while the gate is open, and the run keeps going as a
+// background conversation (plan 469).
+func TestAWaitingRunKeepsTheHistoryCommandsRefused(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest error: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	if err := sessions.Ensure(ctx, "s1", "s1"); err != nil {
+		t.Fatalf("Ensure error: %v", err)
+	}
+	cs := sessionEnv{Home: home, SessStore: sessions}.session()
+	ctl := cs.tuiController()
+	if !ctl.Track("run-1", "s1", func() {}) {
+		t.Fatal("track the run")
+	}
+	if !ctl.WaitApproval("run-1") {
+		t.Fatal("park the run on its approval gate")
+	}
+
+	slashCtx, err := cs.slashContext(ctx, "s1", "tui")
+	if err != nil {
+		t.Fatalf("slashContext: %v", err)
+	}
+	if !slashCtx.DuringRun {
+		t.Fatal("a run waiting on an approval must count as busy")
+	}
+	if cs.tuiRunActiveFor("s1") {
+		t.Fatal("a waiting run is not a running one: tuiRunActiveFor keeps its own meaning")
+	}
+
+	outcome, ok := cs.ExecuteSurfaceSlash(ctx, "s1", "/compact")
+	if !ok {
+		t.Fatal("/compact must be answered")
+	}
+	if outcome.Reply != "/compact is unavailable while a task is running." {
+		t.Fatalf("/compact answered %q want the engine's refusal", outcome.Reply)
+	}
+
+	switched, ok := cs.ExecuteSurfaceSlash(ctx, "s1", "/new")
+	if !ok {
+		t.Fatal("/new must be answered")
+	}
+	if strings.Contains(switched.Reply, "is unavailable while a task is running") {
+		t.Fatalf("/new answered %q want it to stay available while a task is running", switched.Reply)
+	}
+	if !switched.SessionChanged {
+		t.Fatalf("/new did not start a conversation: %+v", switched)
+	}
+}
+
+// The background list is what makes a conversation the user left behind
+// visible and stoppable: every conversation this process is still working on
+// except the one on screen, in conversation-id order, with the phase the run
+// is in and the subagents it dispatched (plan 469).
+func TestBackgroundConversationsListsTheConversationsLeftBehind(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest error: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	for _, id := range []string{"conv-a", "conv-b", "conv-cur"} {
+		if err := sessions.Ensure(ctx, id, id); err != nil {
+			t.Fatalf("Ensure %s error: %v", id, err)
+		}
+	}
+	cs := sessionEnv{Home: home, SessStore: sessions}.session()
+	ctl := cs.tuiController()
+	ctl.Track("run-b", "conv-b", func() {})
+	ctl.Track("run-a", "conv-a", func() {})
+	ctl.Track("run-cur", "conv-cur", func() {})
+	// A subagent the background conversation dispatched.
+	ctl.TrackChild("run-sub", "worker-1", "conv-b", func() {})
+	// A run parked on an approval gate is still working.
+	if !ctl.WaitApproval("run-a") {
+		t.Fatal("park the run on its approval gate")
+	}
+	// A subagent of the background conversation, live in the registry.
+	agent.RegistryFor(cs.stateRoot()).Start(agent.HistoryEntry{
+		SessionID: "conv-b",
+		TaskID:    "task-1",
+		RunID:     "sub-run-1",
+		Title:     "Do the thing",
+	}, func() {})
+
+	background := cs.BackgroundConversations("conv-cur")
+	if len(background) != 2 {
+		t.Fatalf("background conversations=%d want the two the user left: %+v", len(background), background)
+	}
+	if background[0].SessionID != "conv-a" || background[1].SessionID != "conv-b" {
+		t.Fatalf("background order=%+v want conversation id ascending", background)
+	}
+	if background[0].Phase != "waiting" {
+		t.Fatalf("a run parked on an approval gate reads %q want waiting", background[0].Phase)
+	}
+	if background[1].Phase != "running" {
+		t.Fatalf("a running conversation reads %q want running", background[1].Phase)
+	}
+	if background[1].Title != "conv-b" {
+		t.Fatalf("background title=%q want the conversation's own", background[1].Title)
+	}
+	if len(background[1].Subagents) != 1 {
+		t.Fatalf("background subagents=%+v want the dispatched one", background[1].Subagents)
+	}
+	sub := background[1].Subagents[0]
+	if sub.TaskID == "" || sub.RunID != "sub-run-1" {
+		t.Fatalf("background subagent=%+v want the ids stopping it needs", sub)
+	}
+	// The conversation on screen is not a background conversation.
+	for _, bg := range background {
+		if bg.SessionID == "conv-cur" {
+			t.Fatalf("the conversation on screen is listed as background: %+v", bg)
+		}
 	}
 }

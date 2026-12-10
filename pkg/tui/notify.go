@@ -2377,6 +2377,26 @@ type peerHoldDecider interface {
 	DenyPeerMessage(msgID string) error
 }
 
+// backgroundConversationSource is the optional half of Session that lists the
+// conversations this process is still working on after the user left them
+// (plan 469). A surface with no engine behind it (tests, replay) simply does
+// not have it, and its /peers shows no background conversation.
+//
+// It is optional rather than part of Session because a test double that
+// embeds a nil Session would answer it with a panic on every /peers open.
+type backgroundConversationSource interface {
+	// BackgroundConversations lists the conversations still running in this
+	// process, other than the one on screen.
+	BackgroundConversations(sessionID string) []BackgroundConversation
+}
+
+// sessionRunCanceler is the optional half of Session that stops one
+// conversation's work — its run, its plan review and its user shells — and
+// leaves every other conversation alone (plan 469).
+type sessionRunCanceler interface {
+	CancelSessionRun(sessionID string) bool
+}
+
 // HeldPeerMessages lists the peer messages waiting for this conversation's
 // person, oldest first: what /peers shows, and the set the engine accepts an
 // answer for.

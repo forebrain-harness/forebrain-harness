@@ -4099,6 +4099,105 @@ func TestSubagentUsageStaysOutOfTheDispatchingRunsAccumulator(t *testing.T) {
 	}
 }
 
+// controllerQueueCount counts the queues the controller holds, so a test can
+// say that a session's queue is gone without naming the session.
+func controllerQueueCount(c *Controller) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.inputs)
+}
+
+// A dispatch that fails after the child run was registered must leave the
+// controller as it found it. The registration puts the child run in the
+// controller and creates the worker session's queue; a path that returns
+// without releasing them leaves a run the controller lists forever and a
+// queue nothing ever releases.
+func TestSubagentDispatchFailureReleasesTheChildRunAndItsQueue(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	runSvc := &state.RunStore{DB: db}
+	workerSession := "main:conv-1:agent-1:exec-1"
+	ensureRunSessions(t, db, "conv-1", workerSession)
+	parent, err := runSvc.CreateRun(ctx, workerSession, "parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The worker session's row cannot be written: the dispatch fails at its
+	// last step, after the child run was registered.
+	sessionsDB, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "sessions.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := state.NewSessionStore(sessionsDB, "main")
+	if err := sessionsDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	owner := &Runner{Deps: &Deps{RunRT: runSvc, SessionStore: sessions}, SubagentExecutor: usageObservingSubagentExecutor{}, Control: NewController()}
+	base := toolpkg.WithConversationSessionID(
+		toolpkg.WithRunID(llm.WithAgentSessionID(ctx, workerSession), parent.ID),
+		"conv-1",
+	)
+	prep, err := prepareSubagentExecution(base, Factory{AgentName: "main", Owner: owner, Home: t.TempDir()}, "task-1", "do work", "general-purpose")
+	if err == nil {
+		t.Fatalf("the dispatch must fail; it returned %#v", prep)
+	}
+	if !strings.Contains(err.Error(), "persist subagent session") {
+		t.Fatalf("error = %v, want the worker session's persistence to be the failure", err)
+	}
+	if live := owner.Control.LiveRuns(); len(live) != 0 {
+		t.Fatalf("the failed dispatch left %d runs registered: %+v", len(live), live)
+	}
+	if queues := controllerQueueCount(owner.Control); queues != 0 {
+		t.Fatalf("the failed dispatch left %d queues behind", queues)
+	}
+}
+
+// The other side of the release: a dispatch that succeeds hands the child run
+// to the caller, so it stays in the controller — and in the enumeration a
+// surface reads — until the caller finishes it.
+func TestSubagentDispatchKeepsTheChildRunRegistered(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	runSvc := &state.RunStore{DB: db}
+	workerSession := "main:conv-1:agent-1:exec-1"
+	ensureRunSessions(t, db, "conv-1", workerSession)
+	parent, err := runSvc.CreateRun(ctx, workerSession, "parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := &Runner{Deps: &Deps{RunRT: runSvc, SessionStore: state.NewSessionStore(db, "main")}, SubagentExecutor: usageObservingSubagentExecutor{}, Control: NewController()}
+	base := toolpkg.WithConversationSessionID(
+		toolpkg.WithRunID(llm.WithAgentSessionID(ctx, workerSession), parent.ID),
+		"conv-1",
+	)
+	prep, err := prepareSubagentExecution(base, Factory{AgentName: "main", Owner: owner, Home: t.TempDir()}, "task-1", "do work", "general-purpose")
+	if err != nil {
+		t.Fatal(err)
+	}
+	childRunID := strings.TrimSpace(prep.entry.RunID)
+	if childRunID == "" {
+		t.Fatal("the dispatch created no child run")
+	}
+	live := owner.Control.LiveRuns()
+	if len(live) != 1 || live[0].RunID != childRunID || live[0].Kind != RunKindSubagent {
+		t.Fatalf("live runs = %+v, want the child run %q", live, childRunID)
+	}
+	if !owner.Control.Finish(childRunID) {
+		t.Fatal("finish")
+	}
+	if got := owner.Control.LiveRuns(); len(got) != 0 {
+		t.Fatalf("a finished child run is still listed: %+v", got)
+	}
+}
+
 // The persistence port is a no-op on every stand-in executor that only needs
 // the dispatch itself; the persistence tests below use recording executors.
 func (noopSubagentExecutor) PersistSubagentTurn(context.Context, SubagentTurn) {}
@@ -10713,5 +10812,401 @@ func TestPlanModeInheritanceFollowsTheTypeInstructions(t *testing.T) {
 		if subagentDispatchBlocksFileWrites(cat, subtype) {
 			t.Errorf("%s stopped inheriting the parent's plan mode", subtype)
 		}
+	}
+}
+
+// The channel tables are process-wide: every subagent this process ever
+// dispatched holds a channel in them, and the eviction that removes it is
+// what keeps them from growing for the life of the process.
+
+// preserveChannelTables keeps a test that sweeps the process-wide channel
+// tables from reaching the channels another test still holds: the tables are
+// snapshotted before the test and put back after it.
+func preserveChannelTables(t *testing.T) {
+	t.Helper()
+	subagentChannelsMu.Lock()
+	byWorker := make(map[string]*subagentChannel, len(subagentChannels))
+	for id, ch := range subagentChannels {
+		byWorker[id] = ch
+	}
+	byTask := make(map[subagentTaskKey]*subagentChannel, len(subagentChannelsByTask))
+	for key, ch := range subagentChannelsByTask {
+		byTask[key] = ch
+	}
+	subagentChannelsMu.Unlock()
+	t.Cleanup(func() {
+		subagentChannelsMu.Lock()
+		for _, ch := range byWorker {
+			if ch.queue != nil {
+				ch.queue.SetChangeHook(ch.queueChanged)
+			}
+		}
+		subagentChannels = byWorker
+		subagentChannelsByTask = byTask
+		subagentChannelsMu.Unlock()
+	})
+}
+
+// channelHeld reports whether the channel table still holds a channel for the
+// worker session.
+func channelHeld(workerSessionID string) bool {
+	subagentChannelsMu.Lock()
+	defer subagentChannelsMu.Unlock()
+	_, ok := subagentChannels[workerSessionID]
+	return ok
+}
+
+// channelIndexed reports whether the task index still names a channel for the
+// conversation and the task.
+func channelIndexed(conversationSessionID, taskID string) bool {
+	subagentChannelsMu.Lock()
+	defer subagentChannelsMu.Unlock()
+	_, ok := subagentChannelsByTask[subagentTaskKey{conversationSessionID: conversationSessionID, taskID: taskID}]
+	return ok
+}
+
+// queueChangeHook reads the hook a queue runs after it changes.
+func queueChangeHook(q *InputQueue) func() {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.hook
+}
+
+// TestSubagentChannelIsEvictedWhenItsExecutionEnds pins the main path of the
+// eviction: a subagent that ran an execution holds a channel for the life of
+// the process unless something removes it, and the execution that ends is that
+// something. Both tables go together, and the queue's change hook comes off —
+// the queue belongs to the controller and outlives the channel, so a hook
+// still holding the channel would keep it reachable.
+func TestSubagentChannelIsEvictedWhenItsExecutionEnds(t *testing.T) {
+	preserveChannelTables(t)
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	entry := f.record(t, "task-evict-after-run", "conv-evict-after-run", agent.StatusRunning)
+
+	ch := subagentChannelFor(f.fac, entry)
+	if !channelHeld(entry.WorkerSessionID) || !channelIndexed(entry.SessionID, entry.TaskID) {
+		t.Fatal("the channel must be in both tables before the execution runs")
+	}
+
+	out, err := runSubagentExecution(context.Background(), f.fac, entry,
+		func(context.Context) (string, error) { return "the answer", nil })
+	if err != nil || out != "the answer" {
+		t.Fatalf("runSubagentExecution = (%q, %v)", out, err)
+	}
+	if channelHeld(entry.WorkerSessionID) {
+		t.Fatal("the channel of a finished execution must be gone from the channel table")
+	}
+	if channelIndexed(entry.SessionID, entry.TaskID) {
+		t.Fatal("the channel of a finished execution must be gone from the task index")
+	}
+	if hook := queueChangeHook(ch.queue); hook != nil {
+		t.Fatal("the evicted channel's queue still carries its change hook: the queue outlives the channel and would keep it reachable")
+	}
+}
+
+// TestSweepDropsAChannelThatNeverRan covers the sweep's own path: a channel
+// that was only created — by a wait, a listing, a conversation lookup — never
+// ran anything and holds nothing, so it goes.
+func TestSweepDropsAChannelThatNeverRan(t *testing.T) {
+	preserveChannelTables(t)
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	entry := f.record(t, "task-sweep-idle", "conv-sweep-idle", agent.StatusRunning)
+
+	subagentChannelFor(f.fac, entry)
+	if !channelHeld(entry.WorkerSessionID) {
+		t.Fatal("the channel must be in the table before the sweep")
+	}
+	SweepIdleSubagentChannels()
+	if channelHeld(entry.WorkerSessionID) {
+		t.Fatal("an idle channel must be gone after the sweep")
+	}
+	if channelIndexed(entry.SessionID, entry.TaskID) {
+		t.Fatal("an idle channel must be gone from the task index too")
+	}
+}
+
+// TestSweepKeepsARunningSubagent: a channel with an execution in flight is the
+// one thing the sweep must never take — the surface reaches the subagent
+// through it.
+func TestSweepKeepsARunningSubagent(t *testing.T) {
+	preserveChannelTables(t)
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	entry := f.record(t, "task-sweep-running", "conv-sweep-running", agent.StatusRunning)
+
+	ch := subagentChannelFor(f.fac, entry)
+	ch.mu.Lock()
+	ch.running = &subagentExecution{executionID: "exec-sweep-running"}
+	ch.mu.Unlock()
+
+	SweepIdleSubagentChannels()
+	if !channelHeld(entry.WorkerSessionID) {
+		t.Fatal("a running subagent's channel must survive the sweep")
+	}
+	if !SubagentRunning(f.owner, entry.SessionID, entry.TaskID) {
+		t.Fatal("a running subagent must still read as running after the sweep")
+	}
+}
+
+// TestSweepKeepsAPausedSubagent: a paused execution still waits on the
+// channel's wake, so the channel must stay and the wake must still reach it.
+func TestSweepKeepsAPausedSubagent(t *testing.T) {
+	preserveChannelTables(t)
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	entry := f.record(t, "task-sweep-paused", "conv-sweep-paused", agent.StatusRunning)
+
+	ch := subagentChannelFor(f.fac, entry)
+	ch.mu.Lock()
+	ch.running = &subagentExecution{executionID: "exec-sweep-paused", paused: true}
+	ch.mu.Unlock()
+
+	SweepIdleSubagentChannels()
+	if !channelHeld(entry.WorkerSessionID) {
+		t.Fatal("a paused subagent's channel must survive the sweep")
+	}
+	ch.signalWake()
+	select {
+	case <-ch.wake:
+	default:
+		t.Fatal("the paused execution's wake must still be reachable")
+	}
+}
+
+// TestSweepKeepsAChannelHoldingTheExecutionSlot pins the window an execution
+// opens before it marks itself running: it holds the channel's one slot
+// already, and a sweep that dropped the channel there would let a second
+// execution start on the same worker session.
+func TestSweepKeepsAChannelHoldingTheExecutionSlot(t *testing.T) {
+	preserveChannelTables(t)
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	entry := f.record(t, "task-sweep-slot", "conv-sweep-slot", agent.StatusRunning)
+
+	ch := subagentChannelFor(f.fac, entry)
+	ch.exec <- struct{}{}
+	if ch.running != nil {
+		t.Fatal("the channel must not be running in this window")
+	}
+
+	SweepIdleSubagentChannels()
+	if !channelHeld(entry.WorkerSessionID) {
+		t.Fatal("a channel holding the execution slot must survive the sweep")
+	}
+	<-ch.exec
+}
+
+// TestSweepKeepsAChannelWithALiveWaiter: a blocked subagent_wait reads the
+// channel's waiter count when the execution ends, so a channel with a waiter
+// stays.
+func TestSweepKeepsAChannelWithALiveWaiter(t *testing.T) {
+	preserveChannelTables(t)
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	entry := f.record(t, "task-sweep-waiter", "conv-sweep-waiter", agent.StatusRunning)
+
+	ch := subagentChannelFor(f.fac, entry)
+	ch.addWaiter()
+
+	SweepIdleSubagentChannels()
+	if !channelHeld(entry.WorkerSessionID) {
+		t.Fatal("a channel with a blocked wait must survive the sweep")
+	}
+	ch.removeWaiter()
+}
+
+// TestSweepKeepsAChannelWithQueuedInput: a message the user sent the subagent
+// and the subagent never took stays in its queue, so the channel stays.
+func TestSweepKeepsAChannelWithQueuedInput(t *testing.T) {
+	preserveChannelTables(t)
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	entry := f.record(t, "task-sweep-queued", "conv-sweep-queued", agent.StatusRunning)
+
+	ch := subagentChannelFor(f.fac, entry)
+	ch.queue.Steer(Input{Text: "still here"})
+
+	SweepIdleSubagentChannels()
+	if !channelHeld(entry.WorkerSessionID) {
+		t.Fatal("a channel with a queued message must survive the sweep")
+	}
+}
+
+// TestEvictionCleansTheTaskIndexByValue: the index is keyed by conversation
+// and task, and a later channel for the same pair takes the key over. The
+// eviction cleans the index by value, so it takes the old channel's own keys
+// and leaves the new one's key alone — a delete by key would have taken it.
+func TestEvictionCleansTheTaskIndexByValue(t *testing.T) {
+	preserveChannelTables(t)
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	first := f.record(t, "task-index-first", "conv-index", agent.StatusRunning)
+	second := f.record(t, "task-index-second", "conv-index", agent.StatusRunning)
+
+	ch := subagentChannelFor(f.fac, first)
+	// The same channel under a second task: two index keys, one channel.
+	subagentChannelFor(f.fac, agent.HistoryEntry{
+		TaskID: "task-index-second-key", AgentType: first.AgentType,
+		SessionID: first.SessionID, WorkerSessionID: first.WorkerSessionID,
+	})
+	// Another channel takes one of those keys over.
+	taken := subagentChannelFor(f.fac, agent.HistoryEntry{
+		TaskID: "task-index-second-key", AgentType: second.AgentType,
+		SessionID: second.SessionID, WorkerSessionID: second.WorkerSessionID,
+	})
+	if taken == ch {
+		t.Fatal("the second worker session must have its own channel")
+	}
+
+	evictIdleSubagentChannel(ch)
+	if channelHeld(first.WorkerSessionID) {
+		t.Fatal("the evicted channel must be gone from the channel table")
+	}
+	if channelIndexed(first.SessionID, first.TaskID) {
+		t.Fatal("the evicted channel's own index key must be gone")
+	}
+	if !channelIndexed(second.SessionID, "task-index-second-key") {
+		t.Fatal("the index key another channel took over must survive the eviction")
+	}
+}
+
+// TestEvictionClearsAChannelWithNoTaskID: a record with no task id is filed in
+// the channel table alone, and the eviction clears it by worker session.
+func TestEvictionClearsAChannelWithNoTaskID(t *testing.T) {
+	preserveChannelTables(t)
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	entry := agent.HistoryEntry{
+		TaskID: "", AgentType: "explore",
+		SessionID: "conv-no-task", WorkerSessionID: "ws-no-task",
+	}
+
+	subagentChannelFor(f.fac, entry)
+	if !channelHeld(entry.WorkerSessionID) {
+		t.Fatal("the channel must be in the table")
+	}
+	if channelIndexed(entry.SessionID, entry.TaskID) {
+		t.Fatal("a record with no task id must not be filed in the task index")
+	}
+
+	SweepIdleSubagentChannels()
+	if channelHeld(entry.WorkerSessionID) {
+		t.Fatal("the idle channel must be gone after the sweep")
+	}
+}
+
+// channelWatchingExecutor reports the channel the tables hold while the
+// subagent runs, so a test can see the channel a continuation rebuilt.
+type channelWatchingExecutor struct {
+	fixedSubagentExecutor
+	held *subagentChannel
+}
+
+func (e *channelWatchingExecutor) RunSubagentExec(ctx context.Context, req SubagentExecRequest) (string, error) {
+	subagentChannelsMu.Lock()
+	held := subagentChannels[req.WorkerSessionID]
+	subagentChannelsMu.Unlock()
+	e.mu.Lock()
+	e.held = held
+	e.mu.Unlock()
+	return e.fixedSubagentExecutor.RunSubagentExec(ctx, req)
+}
+
+func (e *channelWatchingExecutor) heldChannel() *subagentChannel {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.held
+}
+
+// TestSubagentContinueRebuildsAnEvictedChannel pins that a continuation does
+// not depend on the channel: the ledger carries what a continuation needs, so
+// the continuation builds the channel it runs on, and the evicted one stays
+// evicted.
+func TestSubagentContinueRebuildsAnEvictedChannel(t *testing.T) {
+	preserveChannelTables(t)
+	home := t.TempDir()
+	fac := Factory{Home: home, Owner: &Runner{Deps: &Deps{Home: home}, Control: NewController()}}
+	entry := agent.HistoryEntry{
+		TaskID: "task-continue-after-evict", RunID: "child-continue",
+		ParentRunID: "parent-1", SessionID: "session-1", WorkerSessionID: "ws-continue",
+		Task: "research auth", Status: agent.StatusOK, Output: "found auth.go:12",
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		AgentType: "fork", RuntimeKind: "fork_subagent", Continuable: true, DefSource: "parent",
+	}
+	if err := agent.AppendHistory(fac.subagentScopeRoot(), entry); err != nil {
+		t.Fatalf("append history: %v", err)
+	}
+	executor := &channelWatchingExecutor{fixedSubagentExecutor: fixedSubagentExecutor{output: "fixed auth.go"}}
+	fac.Owner.SubagentExecutor = executor
+
+	ch := subagentChannelFor(fac, entry)
+	if _, err := runSubagentExecution(context.Background(), fac, entry,
+		func(context.Context) (string, error) { return "the first answer", nil }); err != nil {
+		t.Fatalf("runSubagentExecution: %v", err)
+	}
+	if channelHeld(entry.WorkerSessionID) {
+		t.Fatal("the finished execution's channel must be gone")
+	}
+
+	ctx := toolpkg.WithRunID(llm.WithAgentSessionID(context.Background(), "session-1"), "parent-1")
+	record, err := continueSubagentExecution(ctx, fac, &SubagentContinueInput{
+		TaskID: entry.TaskID, Message: "apply the fix",
+	})
+	if err != nil {
+		t.Fatalf("continueSubagentExecution: %v", err)
+	}
+	if !strings.Contains(record.Output, "fixed auth.go") {
+		t.Fatalf("continuation output = %q, want the executor's answer", record.Output)
+	}
+	held := executor.heldChannel()
+	if held == nil {
+		t.Fatal("the continuation must have built the channel it ran on")
+	}
+	if held == ch {
+		t.Fatal("the continuation must have built a new channel, not revived the evicted one")
+	}
+}
+
+// TestSweepKeepsUpWithRunningExecutions runs the sweep against executions in
+// flight: the sweep must never take a channel an execution holds, and the two
+// must not race on the tables.
+func TestSweepKeepsUpWithRunningExecutions(t *testing.T) {
+	preserveChannelTables(t)
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			SweepIdleSubagentChannels()
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	for i := 0; i < 10; i++ {
+		entry := f.record(t, fmt.Sprintf("task-race-%d", i), "conv-race", agent.StatusRunning)
+		out, err := runSubagentExecution(context.Background(), f.fac, entry,
+			func(context.Context) (string, error) { return "done", nil })
+		if err != nil || out != "done" {
+			t.Fatalf("runSubagentExecution = (%q, %v)", out, err)
+		}
+	}
+	close(stop)
+	<-done
+}
+
+// TestSweepKeepsAChannelWithALiveTurn: a turn still attached to the queue
+// means the queue is not settled, so the channel stays.
+func TestSweepKeepsAChannelWithALiveTurn(t *testing.T) {
+	preserveChannelTables(t)
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	entry := f.record(t, "task-sweep-turn", "conv-sweep-turn", agent.StatusRunning)
+
+	ch := subagentChannelFor(f.fac, entry)
+	ch.queue.Attach(NewTurnInputRuntime())
+
+	SweepIdleSubagentChannels()
+	if !channelHeld(entry.WorkerSessionID) {
+		t.Fatal("a channel with a turn attached to its queue must survive the sweep")
 	}
 }

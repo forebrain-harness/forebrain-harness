@@ -28,6 +28,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/peer"
@@ -111,6 +112,8 @@ const (
 	peerRefusedInboxNotAttached    = "inbox not attached"
 	peerRefusedAgentNotRunning     = "subagent is no longer running"
 	peerRefusedAgentGone           = "subagent is gone"
+	peerStopNotRunning             = "not running"
+	peerStopStopped                = "stopped"
 	peerIdleNoticeStateIdle        = "idle"
 	peerIdleNoticeStateExited      = "exited"
 	peerIdleNoticeStateUnavailable = "unavailable"
@@ -796,9 +799,123 @@ func (in *peerInbox) handleControlFrame(ctx context.Context, a peerArrival) {
 		slog.Debug("peer idle notice ignored; this process subscribes to nobody", "from", a.Frame.From)
 	case peer.ActionRename:
 		slog.Debug("peer rename ignored", "from", a.Frame.From)
+	case peer.ActionStopAgent:
+		in.handleStopAgent(ctx, a)
 	default:
 		slog.Debug("peer control action ignored", "action", a.Frame.Action)
 	}
+}
+
+// handleStopAgent stops an agent this process hosts, on another process's
+// request. The frame names its target the way a message names its recipient:
+// "<conversation>" for the conversation's own run, "<conversation>/<roster
+// key>" for one of its subagents.
+//
+// The stop is answered either way: the sender asked for a thing to happen,
+// and a request whose fate cannot be reported would leave it waiting forever.
+func (in *peerInbox) handleStopAgent(ctx context.Context, a peerArrival) {
+	to := ""
+	if a.Frame.Forebrain != nil {
+		to = strings.TrimSpace(a.Frame.Forebrain.To)
+	}
+	sessionID, agentKey, isSubagent := strings.Cut(to, "/")
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		in.refuse(ctx, a, peerRefusedUnknownAgent)
+		return
+	}
+	if !in.hostsSession(ctx, sessionID) {
+		in.refuse(ctx, a, peerRefusedUnknownAgent)
+		return
+	}
+	if isSubagent {
+		agentKey = strings.TrimSpace(agentKey)
+		if agentKey == "" {
+			in.refuse(ctx, a, peerRefusedUnknownAgent)
+			return
+		}
+		in.stopSubagent(ctx, a, sessionID, agentKey)
+		return
+	}
+	in.stopPrimary(ctx, a, sessionID)
+}
+
+// stopPrimary stops a conversation's own run: the turn the person left behind
+// is still running, and this is what ends it.
+//
+// A batch conversation is refused the way it is refused input: it runs
+// unattended, so nobody there takes a request from anywhere.
+func (in *peerInbox) stopPrimary(ctx context.Context, a peerArrival, sessionID string) {
+	if in.batchSession(ctx, sessionID) {
+		in.refuse(ctx, a, peerRefusedBatch)
+		return
+	}
+	if in.svc.env == nil || in.svc.env.Control == nil {
+		in.refuse(ctx, a, peerRefusedInboxNotAttached)
+		return
+	}
+	runID, ok := in.primaryRunFor(sessionID)
+	if !ok {
+		in.refuse(ctx, a, peerStopNotRunning)
+		return
+	}
+	if !in.svc.env.Control.Cancel(runID, context.Canceled) {
+		in.refuse(ctx, a, peerStopNotRunning)
+		return
+	}
+	in.answerStop(ctx, a)
+	slog.Debug("peer stopped a conversation", "session_id", sessionID, "run_id", runID, "from", a.Frame.From)
+}
+
+// primaryRunFor is the run a conversation's own turn runs in. A worker
+// session's run belongs to the subagent that owns it, so a stop addressed to
+// one finds no conversation's run here and is refused.
+func (in *peerInbox) primaryRunFor(sessionID string) (string, bool) {
+	if in.svc.env == nil || in.svc.env.Control == nil {
+		return "", false
+	}
+	for _, live := range in.svc.env.Control.LiveRuns() {
+		if live.Kind != run.RunKindPrimary {
+			continue
+		}
+		if strings.TrimSpace(live.SessionID) == sessionID {
+			return live.RunID, true
+		}
+	}
+	return "", false
+}
+
+// stopSubagent stops one of a conversation's subagents. The live index is
+// keyed by the agent's own workspace, which is the workspace of the runner
+// this conversation runs on: a subagent of a conversation in another tree is
+// not in this bucket, and the stop is refused rather than aimed at the wrong
+// one.
+func (in *peerInbox) stopSubagent(ctx context.Context, a peerArrival, sessionID, agentKey string) {
+	if in.svc.env == nil {
+		in.refuse(ctx, a, peerRefusedNoConversation)
+		return
+	}
+	runner, ok := in.svc.env.BoundRunnerForSession(ctx, sessionID)
+	if !ok || runner == nil {
+		in.refuse(ctx, a, peerRefusedNoConversation)
+		return
+	}
+	if !agent.RegistryFor(runner.StateRoot()).Cancel(agent.Query{SessionID: sessionID, TaskID: agentKey}) {
+		in.refuse(ctx, a, peerRefusedAgentGone)
+		return
+	}
+	in.answerStop(ctx, a)
+	slog.Debug("peer stopped a subagent", "session_id", sessionID, "agent", agentKey, "from", a.Frame.From)
+}
+
+// answerStop tells the sender the stop was carried out. The receipt quotes
+// the stop frame's own message id, so the sender can claim it.
+func (in *peerInbox) answerStop(ctx context.Context, a peerArrival) {
+	in.sendReceipt(ctx, a, peer.PeerMessageStatus{
+		Status:    peer.StatusDelivered,
+		Reason:    peerStopStopped,
+		OrigMsgID: a.Frame.MsgID,
+	})
 }
 
 // handleReceipt is a peer's answer about a message this process sent.

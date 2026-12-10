@@ -855,7 +855,7 @@ func (r *Reducer) adoptReplayedRunningAgents(from *Reducer) {
 		r.tracker.agentRuns[id] = &adopted
 		// The row is what the reader navigates to the view by, so it comes with
 		// the window: a running agent the roster does not list cannot be opened.
-		r.upsertSubagentRoster(id, row.Label, row.Title, row.Task, row.Status)
+		r.upsertSubagentRoster(id, row.Label, row.Title, row.Task, row.Status, row.RunID)
 	}
 }
 
@@ -1542,6 +1542,23 @@ func (r *Reducer) openPlanReviewCard(reviewID, provider, model string) *fanoutSt
 	return fs
 }
 
+// ResetSession forgets the roster of the conversation that is being left.
+// A roster row is a subagent of one conversation, and the reducer only ever
+// hears the events of the conversation the surface is looking at: a row that
+// outlives its conversation would sit on the next conversation's roster with
+// no end event ever coming to remove it (plan 472).
+//
+// Only the roster is conversation-scoped here. The cards are keyed by the
+// execution that opened them and are replaced wholesale by the replay path
+// (adoptReplayedCards), and the tracker is the switch's own business.
+func (r *Reducer) ResetSession() {
+	if r == nil {
+		return
+	}
+	r.agentRoster = nil
+	r.agentRosterOrder = nil
+}
+
 func (r *Reducer) AgentRosterSnapshot() AgentRosterSnapshot {
 	if r == nil || len(r.agentRosterOrder) == 0 {
 		return AgentRosterSnapshot{Rows: []AgentRosterRow{}}
@@ -1941,7 +1958,7 @@ func (r *Reducer) Reduce(msg any) EventResult {
 		if r.tracker != nil {
 			r.tracker.ObserveAgent(strings.TrimSpace(m.AgentID), strings.TrimSpace(m.ExecutionID), m.Timestamp)
 		}
-		r.upsertSubagentRoster(m.AgentID, m.AgentType, m.Title, m.Task, "running")
+		r.upsertSubagentRoster(m.AgentID, m.AgentType, m.Title, m.Task, "running", m.ExecutionID)
 		// The dispatching agent's prompt opens the subagent's own view, ahead of
 		// anything the subagent produces, so that view reads as a conversation
 		// from its first line.
@@ -2187,7 +2204,7 @@ func (r *Reducer) subagentPromptFrames(m SubagentSpawnedMsg) []Frame {
 	}}
 }
 
-func (r *Reducer) upsertSubagentRoster(agentID, agentType, title, task, status string) {
+func (r *Reducer) upsertSubagentRoster(agentID, agentType, title, task, status, runID string) {
 	if r == nil {
 		return
 	}
@@ -2214,6 +2231,14 @@ func (r *Reducer) upsertSubagentRoster(agentID, agentType, title, task, status s
 	}
 	if t := strings.TrimSpace(task); t != "" {
 		row.Task = t
+	}
+	// The run the execution runs in is what names it among the conversation's
+	// subagents: the session's own roster lists the same subagent by that run
+	// (the registry row carries it), so the row that says which agent it is
+	// has to carry it too — otherwise the two are two names for one
+	// subagent, and the roster lists it twice (plan 472).
+	if rid := strings.TrimSpace(runID); rid != "" {
+		row.RunID = rid
 	}
 	if nextStatus := strings.TrimSpace(status); nextStatus != "" {
 		row.Status = nextStatus

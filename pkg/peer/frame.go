@@ -17,6 +17,11 @@ const (
 	ActionPeerMessageStatus = "peer_message_status"
 	ActionNotifyWhenIdle    = "notify_when_idle"
 	ActionPeerIdleNotice    = "peer_idle_notice"
+	// The stop action asks the process that hosts an agent to stop it: the
+	// conversation the person left behind, or one of its subagents. The
+	// target is named in the frame's forebrain block, the way a message
+	// names its recipient.
+	ActionStopAgent = "stop_agent"
 
 	// msgProtocolVersion is the only frame version on the wire.
 	msgProtocolVersion = 1
@@ -172,6 +177,18 @@ func (f Frame) Encode() ([]byte, error) {
 		put(body, "action", f.Action)
 		put(body, "msgV", msgVersion(f.MsgV))
 		put(body, "msg_id", f.MsgID)
+		if f.From != "" {
+			// The sender's address, which the source gate reads and the
+			// receipt answers. Every control action carries it in its own
+			// payload; a frame that has none of its own still needs it.
+			put(body, "from", f.From)
+		}
+		if f.Forebrain != nil {
+			// A control frame names its target the way a user frame does:
+			// without this block the receiver could not tell which of the
+			// process's agents the frame is about.
+			put(body, "forebrain", f.Forebrain)
+		}
 		mergeControlPayload(body, f)
 	default:
 		return nil, errors.New("peer: unknown frame type " + f.Type)

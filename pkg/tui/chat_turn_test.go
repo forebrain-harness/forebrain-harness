@@ -657,3 +657,47 @@ func TestAppendAssistantOutcomeGatesOnViewingSession(t *testing.T) {
 		t.Fatalf("the viewed conversation's outcome must paint three messages, got %d", painted.Load())
 	}
 }
+
+// The approval slot is per conversation: a gate raised while another
+// conversation is on screen stays on that conversation's own key, so it
+// never displaces the conversation on screen's approval, and switching back
+// finds it again (plan 469).
+func TestPendingApprovalIsKeptPerConversation(t *testing.T) {
+	s := &ChatSession{
+		Env:        &process.Environment{Root: t.TempDir(), Deps: &run.Deps{}},
+		tuiControl: run.NewController(),
+	}
+	s.SetViewingSession("s2")
+
+	s.setPendingApproval(&chatApprovalResume{ActionID: "act-1", RunID: "run-1", SessionID: "s1"})
+	s.setPendingApproval(&chatApprovalResume{ActionID: "act-2", RunID: "run-2", SessionID: "s2"})
+
+	// The conversation on screen keeps its own approval.
+	pending := s.peekPendingApproval()
+	require.NotNil(t, pending, "the conversation on screen owes an approval answer")
+	require.Equal(t, "act-2", pending.ActionID)
+	require.True(t, s.hasPendingToolApproval())
+
+	// The conversation the user left keeps its own, on its own key.
+	other := s.pendingApprovalFor("s1")
+	require.NotNil(t, other, "the background conversation owes an approval answer")
+	require.Equal(t, "act-1", other.ActionID)
+
+	// Switching back finds it again.
+	s.SetViewingSession("s1")
+	back := s.peekPendingApproval()
+	require.NotNil(t, back)
+	require.Equal(t, "act-1", back.ActionID)
+
+	// Answering one conversation's gate leaves the other's alone.
+	taken := s.takePendingApprovalForAction("act-1")
+	require.NotNil(t, taken)
+	require.Equal(t, "s1", taken.SessionID)
+	require.Nil(t, s.pendingApprovalFor("s1"))
+	require.NotNil(t, s.pendingApprovalFor("s2"))
+
+	// Clearing one conversation's gate leaves the other's alone too.
+	s.clearPendingApproval("s1")
+	require.Nil(t, s.pendingApprovalFor("s1"))
+	require.NotNil(t, s.pendingApprovalFor("s2"))
+}

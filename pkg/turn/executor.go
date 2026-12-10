@@ -53,9 +53,22 @@ func executeSlash(ctx Context, content string) Result {
 	}
 	cmd, ok := Find(cmdName)
 	if !ok {
+		// A name this surface has no command for is not a command there:
+		// the line is the user's own text and goes to the model as it is
+		// (owner 2026-12-09).
+		if passesUnsupportedCommandsThrough(ctx.Surface) {
+			return Result{}
+		}
 		return Result{Handled: true, Reply: UnknownCommandReply(ctx.Surface, cmdName, discoveryOptionsOf(ctx))}
 	}
 	if !cmd.AllowedOn(ctx.Surface) {
+		// A built-in this surface does not offer is not a command there
+		// either: the line is the user's own text and goes to the model as
+		// it is (owner 2026-12-09). A skill command is not that — it works
+		// on every surface, so it keeps its own answer.
+		if passesUnsupportedCommandsThrough(ctx.Surface) && isBuiltinCommand(cmd.Name) {
+			return Result{}
+		}
 		return Result{Handled: true, Reply: fmt.Sprintf("/%s is unavailable in %s.", cmd.Name, surfaceInWords(ctx.Surface))}
 	}
 	if ctx.DuringRun && !availableDuringRun(cmd) {
@@ -164,6 +177,13 @@ func ExecuteDynamicOnly(ctx Context, content string) Result {
 	}
 	dyn, ok := findDynamic(cmdName)
 	if !ok {
+		// A skill command is the only command a channel surface offers. A
+		// name it has no command for is not a command there: the line is the
+		// user's own text and goes to the model as it is, unanswered and
+		// unrefused (owner 2026-12-09).
+		if passesUnsupportedCommandsThrough(ctx.Surface) {
+			return Result{}
+		}
 		return Result{
 			Handled: true,
 			Reply:   "channel slash supports skill commands only",

@@ -253,6 +253,9 @@ func Run(ctx context.Context, opts Options) error {
 
 	var reducer Reducer
 	reducer.WithTracker(tracker)
+	// The surface holds the reducer so a session switch can drop the roster
+	// rows of the conversation being left (plan 472).
+	state.reducer = &reducer
 	// A resumed conversation's cards are rebuilt by the replay's own reducer;
 	// the live reducer takes them over, so a lifecycle event arriving after
 	// the resume — the reaper settling a subagent the killed process left
@@ -1366,6 +1369,52 @@ func batchViewerSlashGate(renderer *Renderer, state *streamState, cmd string) (h
 // draft is the composer submission the command was submitted from: the turn
 // the command expands into is that draft's turn, so its images ride along, and
 // the line's folded pastes are expanded before the command reads its arguments.
+// runBusySource is the optional half of Session that answers whether one
+// conversation is busy: its own run is running or parked on an approval
+// gate, or it has a user shell going. The terminal asks the same question
+// the engine asks for its during-run gate, so the two refuse the same
+// commands for the same reason (plan 469).
+type runBusySource interface {
+	tuiRunBusyFor(sessionID string) bool
+}
+
+// conversationBusy reports whether the conversation on screen is busy.
+func conversationBusy(session Session, sessionID string) bool {
+	if session == nil {
+		return false
+	}
+	src, ok := session.(runBusySource)
+	if !ok {
+		return false
+	}
+	return src.tuiRunBusyFor(sessionID)
+}
+
+// refuseDuringRun answers a command the engine would refuse while a task is
+// running. The sentence and the table behind it are the engine's: turn.Find
+// carries the engine's own judgment of the same command list, so the
+// terminal and the engine refuse the same commands for the same reason
+// (plan 469).
+func refuseDuringRun(renderer *Renderer, cmd string, busy bool) bool {
+	if !busy {
+		return false
+	}
+	known, ok := turn.Find(cmd)
+	if !ok || known.AvailableDuringRun {
+		return false
+	}
+	if renderer != nil {
+		renderer.RenderFrame(Frame{
+			Kind:    FrameSystem,
+			Title:   cmd,
+			Content: fmt.Sprintf("/%s is unavailable while a task is running.", known.Name),
+			Final:   true,
+		})
+	}
+	return true
+}
+
+// dispatchStreamSlashCommand runs one slash line the terminal received.
 func dispatchStreamSlashCommand(ctx context.Context, cmds *commandController, renderer *Renderer, tracker *Tracker, state *streamState, line string, draft ComposerSubmission) (handled bool, continueRun bool, submission ComposerSubmission, exitRequested bool) {
 	if cmds == nil || state == nil {
 		return false, false, ComposerSubmission{}, false
@@ -1394,6 +1443,11 @@ func dispatchStreamSlashCommand(ctx context.Context, cmds *commandController, re
 	if len(toks) > 1 {
 		args = toks[1:]
 	}
+	// The terminal drives some commands itself, before the engine is
+	// consulted. Those commands are held to the engine's during-run gate, so
+	// the terminal and the engine refuse the same commands for the same
+	// reason (plan 469).
+	busy := conversationBusy(cmds.session, state.sessionID)
 	// A command that takes no inline arguments refuses them with the same
 	// sentence on every surface, before any picker or panel opens.
 	if reply, refuse := turn.InlineArgsRefusal(cmd, args); refuse {
@@ -1438,6 +1492,9 @@ func dispatchStreamSlashCommand(ctx context.Context, cmds *commandController, re
 		_ = cmds.handleSandbox(state.sessionID)
 		return true, false, ComposerSubmission{}, false
 	case "memories":
+		if refuseDuringRun(renderer, cmd, busy) {
+			return true, false, ComposerSubmission{}, false
+		}
 		_ = cmds.handleMemories(state.sessionID)
 		return true, false, ComposerSubmission{}, false
 	case "config":
@@ -1458,13 +1515,28 @@ func dispatchStreamSlashCommand(ctx context.Context, cmds *commandController, re
 	case "peers":
 		_ = cmds.handlePeers(ctx, state.sessionID)
 		return true, false, ComposerSubmission{}, false
+	case "exit":
+		// Exiting ends this process and every conversation it runs, the
+		// background ones included, so a background conversation still
+		// working is named before the app closes. The command's own
+		// during-run gate stays the engine's: a run in this conversation
+		// cannot be exited from, and the engine says so (plan 469).
+		if !busy && !cmds.confirmExitWithBackgroundConversations(ctx, state.sessionID) {
+			return true, false, ComposerSubmission{}, false
+		}
 	case "migrate":
+		if refuseDuringRun(renderer, cmd, busy) {
+			return true, false, ComposerSubmission{}, false
+		}
 		_ = cmds.handleMigrate(ctx, state.sessionID)
 		return true, false, ComposerSubmission{}, false
 	case "rewind":
 		// /rewind's picker flow runs here, before the runtime dispatch: the
 		// anchor message it restores goes back into the composer, and the
 		// conversation is replayed from the store without the rewound part.
+		if refuseDuringRun(renderer, cmd, busy) {
+			return true, false, ComposerSubmission{}, false
+		}
 		anchor, applied := cmds.handleRewind(ctx, state.sessionID)
 		if applied && strings.TrimSpace(anchor) != "" {
 			state.composer.HandleDraftUpdate(anchor, cmds.session)
@@ -1933,7 +2005,16 @@ type streamState struct {
 	// asked for the second press that exits; zero when none is pending.
 	ctrlCExitAt             time.Time
 	agentControlPrefixArmed bool
-	agentRoster             AgentRosterSnapshot
+	// reducer is the live reducer the roster's subagent rows come from. It
+	// is the loop's own reducer, held here so a session switch can drop the
+	// rows of the conversation being left: those rows belong to the
+	// conversation the reader just walked away from, and the event that would
+	// have removed them is filtered out by the conversation now on screen.
+	reducer *Reducer
+	// agentRoster is what the surface paints: the conversation's own rows
+	// (the primary agent, the subagents it can still open) merged with the
+	// reducer's live subagent rows.
+	agentRoster AgentRosterSnapshot
 	// agentWorking is the subagents' own live Working line: started while any
 	// of them runs, stopped with the last one, whatever the conversation's turn
 	// is doing.
@@ -2181,6 +2262,12 @@ func switchStreamSession(ctx context.Context, state *streamState, renderer *Rend
 	// The subagents of the conversation being left no longer exist; their view
 	// drafts are forgotten with it (plan 007 §2).
 	state.clearViewDrafts()
+	// The roster rows the reducer holds are the subagents of the conversation
+	// being left. The reducer only ever hears the events of the conversation
+	// on screen, so the row of a subagent still running in the old one would
+	// never be removed — its end event is filtered out — and the next
+	// refresh would carry it onto the new conversation's roster (plan 472).
+	state.reducer.ResetSession()
 	if state.session != nil {
 		state.agentRoster = state.session.AgentRosterSnapshot(next)
 		// The conversation the surface speaks for has changed, so its own
@@ -2431,22 +2518,28 @@ func (s *streamState) refreshAgentRoster(reducer *Reducer) {
 	s.agentRoster = mergeAgentRoster(s.agentRoster, reducer.AgentRosterSnapshot())
 }
 
-// mergeAgentRoster keeps the primary-agent row from the existing roster and
-// merges in subagent rows from the reducer snapshot. The reducer only tracks
-// subagents, so replacing the full roster loses the primary entry.
+// mergeAgentRoster keeps the conversation's own roster rows and merges in the
+// reducer's subagent rows. The reducer only tracks the subagents this process
+// dispatched live, so replacing the whole roster would lose the primary entry
+// and the conversation's own history (plan 472).
 func mergeAgentRoster(current, fromReducer AgentRosterSnapshot) AgentRosterSnapshot {
-	// Keep the primary row(s) from the current roster (set from session snapshot).
-	primaryRows := make([]AgentRosterRow, 0, 1)
-	for _, row := range current.Rows {
-		if strings.EqualFold(strings.TrimSpace(row.Kind), "primary") {
-			primaryRows = append(primaryRows, row)
-		}
+	// A row the reducer already speaks for is left out: the reducer's row
+	// carries that agent's live status, and keeping the session's copy would
+	// list the same agent twice. The dedupe key names the agent by its run
+	// when it has one, which is what both rows carry for the same subagent.
+	live := make(map[string]bool, len(fromReducer.Rows))
+	for _, row := range fromReducer.Rows {
+		live[streamAgentRosterKey(row)] = true
 	}
-	// Subagent rows come from the reducer (live status).
 	out := AgentRosterSnapshot{
-		Rows: make([]AgentRosterRow, 0, len(primaryRows)+len(fromReducer.Rows)),
+		Rows: make([]AgentRosterRow, 0, len(current.Rows)+len(fromReducer.Rows)),
 	}
-	out.Rows = append(out.Rows, primaryRows...)
+	for _, row := range current.Rows {
+		if live[streamAgentRosterKey(row)] {
+			continue
+		}
+		out.Rows = append(out.Rows, row)
+	}
 	out.Rows = append(out.Rows, fromReducer.Rows...)
 	return out
 }

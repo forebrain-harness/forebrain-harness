@@ -3,12 +3,18 @@ package run
 import (
 	"context"
 	"errors"
+	"fmt"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	toolpkg "github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
 func TestControllerSerializesSessionAndAllowsOtherSessions(t *testing.T) {
@@ -401,5 +407,365 @@ func TestControllerTracksAdapterCancelOnce(t *testing.T) {
 	}
 	if !c.Untrack("run-1") || c.Active() != 0 {
 		t.Fatal("untrack")
+	}
+}
+
+// TestControllerTrackChildKindAndParent pins what each registration says
+// about what a run is: Track and TrackRuntime register a conversation's own
+// turn (primary, no parent), TrackChild registers a subagent's execution
+// tagged with the conversation that dispatched it.
+func TestControllerTrackChildKindAndParent(t *testing.T) {
+	c := NewController()
+	if !c.Track("r-primary", "s1", func() {}) {
+		t.Fatal("track")
+	}
+	if !c.TrackRuntime("r-runtime", "s2", func() {}, nil) {
+		t.Fatal("track runtime")
+	}
+	if !c.TrackChild("r-child", "main:s1:agent-1:exec-1", "s1", func() {}) {
+		t.Fatal("track child")
+	}
+	for _, tc := range []struct {
+		runID  string
+		kind   RunKind
+		parent string
+	}{
+		{"r-primary", RunKindPrimary, ""},
+		{"r-runtime", RunKindPrimary, ""},
+		{"r-child", RunKindSubagent, "s1"},
+	} {
+		state, ok := c.Get(tc.runID)
+		if !ok {
+			t.Fatalf("%s is not tracked", tc.runID)
+		}
+		if state.kind != tc.kind || state.parentSessionID != tc.parent {
+			t.Fatalf("%s = %q/%q, want %q/%q", tc.runID, state.kind, state.parentSessionID, tc.kind, tc.parent)
+		}
+	}
+}
+
+// TestControllerDispatchTagsTheChildWithTheConversation runs the live dispatch
+// path with the context shape a subagent's own execution carries — the
+// conversation on the conversation-session key, a worker session on the
+// agent-session key — and pins that the child run is tagged with the
+// conversation. Tagging it with the agent session instead names a worker
+// session as the parent conversation, and a per-conversation cancel or
+// enumeration can then never reach the conversation that dispatched it.
+func TestControllerDispatchTagsTheChildWithTheConversation(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	runSvc := &state.RunStore{DB: db}
+	// The dispatch persists its child run under the agent session, so both
+	// sessions must exist: the conversation, and the worker session the
+	// dispatching execution runs under.
+	workerSession := "main:conv-1:agent-1:exec-1"
+	ensureRunSessions(t, db, "conv-1", workerSession)
+	parent, err := runSvc.CreateRun(ctx, workerSession, "parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := &Runner{Deps: &Deps{RunRT: runSvc}, SubagentExecutor: usageObservingSubagentExecutor{}, Control: NewController()}
+	// sid reads the agent session here, so a dispatch keyed on it would record
+	// this worker session as the parent instead of the conversation.
+	base := toolpkg.WithConversationSessionID(
+		toolpkg.WithRunID(llm.WithAgentSessionID(ctx, workerSession), parent.ID),
+		"conv-1",
+	)
+	prep, err := prepareSubagentExecution(base, Factory{AgentName: "main", Owner: owner, Home: t.TempDir()}, "task-1", "do work", "general-purpose")
+	if err != nil {
+		t.Fatal(err)
+	}
+	childRunID := strings.TrimSpace(prep.entry.RunID)
+	if childRunID == "" {
+		t.Fatal("the dispatch created no child run")
+	}
+	state, ok := owner.Control.Get(childRunID)
+	if !ok {
+		t.Fatal("the child run is not tracked")
+	}
+	if state.kind != RunKindSubagent {
+		t.Fatalf("child kind = %q, want %q", state.kind, RunKindSubagent)
+	}
+	if state.parentSessionID != "conv-1" {
+		t.Fatalf("child parent = %q, want the conversation id conv-1", state.parentSessionID)
+	}
+	if session := controllerRunSession(owner.Control, childRunID); session != prep.workerSessionID {
+		t.Fatalf("child session = %q, want the worker session %q", session, prep.workerSessionID)
+	}
+	if prep.workerSessionID == "" || prep.workerSessionID == "conv-1" {
+		t.Fatalf("worker session = %q; the dispatch must run under its own", prep.workerSessionID)
+	}
+}
+
+// TestControllerRegistrationAndEnumerationDoNotDeadlock pins the lock order
+// of the controller. A registration takes the run's own lock and then the
+// controller's; an enumeration takes the controller's and then the run's. In
+// that order the two are a deadlock: one goroutine holds the run's lock and
+// waits for the controller's, the other holds the controller's and waits for
+// the run's. The pair is not exotic — a subagent dispatch registers a child
+// run while a surface lists what is running — so the two locks are never
+// held together, and this test holds them apart under load.
+//
+// The test fails rather than hangs: a deadlock that never releases the test
+// would be a hung CI job rather than a reported failure.
+func TestControllerRegistrationAndEnumerationDoNotDeadlock(t *testing.T) {
+	c := NewController()
+	// The controller's table holds a crowd of runs, so an enumeration walks
+	// it for long enough to overlap a registration.
+	for i := 0; i < 200; i++ {
+		if !c.TrackChild(fmt.Sprintf("held-%d", i), fmt.Sprintf("ws-held-%d", i), "conv-1", func() {}) {
+			t.Fatal("track")
+		}
+	}
+	const workers = 6
+	const rounds = 300
+	var wg sync.WaitGroup
+	for worker := 0; worker < workers; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for round := 0; round < rounds; round++ {
+				runID := fmt.Sprintf("run-%d-%d", worker, round)
+				c.TrackChild(runID, fmt.Sprintf("ws-%d", worker), "conv-1", func() {})
+				c.LiveRuns()
+				c.Find("conv-1")
+				c.Current()
+				c.Get(runID)
+				c.Finish(runID)
+			}
+		}(worker)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(60 * time.Second):
+		t.Fatal("the controller deadlocked: a registration and an enumeration each held one lock and waited for the other")
+	}
+}
+
+// TestControllerLiveRunsSnapshotsEveryRunInIDOrder pins the enumeration a
+// surface sees: every run this controller holds, the conversation's own turn
+// apart from its children, in run-ID order so the same controller answers the
+// same way twice, and a finished run is no longer listed.
+func TestControllerLiveRunsSnapshotsEveryRunInIDOrder(t *testing.T) {
+	c := NewController()
+	if c.LiveRuns() != nil {
+		t.Fatal("an empty controller lists no runs")
+	}
+	if !c.TrackChild("child-b", "main:s1:b", "s1", func() {}) ||
+		!c.Track("run-1", "s1", func() {}) ||
+		!c.TrackChild("child-a", "main:s1:a", "s1", func() {}) ||
+		!c.Track("run-2", "s2", func() {}) {
+		t.Fatal("track")
+	}
+	want := []LiveRun{
+		{RunID: "child-a", SessionID: "main:s1:a", ParentSessionID: "s1", Phase: Running, Kind: RunKindSubagent},
+		{RunID: "child-b", SessionID: "main:s1:b", ParentSessionID: "s1", Phase: Running, Kind: RunKindSubagent},
+		{RunID: "run-1", SessionID: "s1", Phase: Running, Kind: RunKindPrimary},
+		{RunID: "run-2", SessionID: "s2", Phase: Running, Kind: RunKindPrimary},
+	}
+	// Map iteration is randomly ordered, so one snapshot proves nothing.
+	for attempt := 0; attempt < 20; attempt++ {
+		if got := c.LiveRuns(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("attempt %d: LiveRuns = %+v, want %+v", attempt, got, want)
+		}
+	}
+	if !c.WaitApproval("run-1") {
+		t.Fatal("wait")
+	}
+	want[2].Phase = Waiting
+	if got := c.LiveRuns(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the gate = %+v, want %+v", got, want)
+	}
+	if !c.Finish("run-1") {
+		t.Fatal("finish")
+	}
+	for _, r := range c.LiveRuns() {
+		if r.RunID == "run-1" {
+			t.Fatal("a finished run is still listed")
+		}
+	}
+	if !c.Untrack("child-a") {
+		t.Fatal("untrack")
+	}
+	for _, r := range c.LiveRuns() {
+		if r.RunID == "child-a" {
+			t.Fatal("an untracked run is still listed")
+		}
+	}
+}
+
+// TestControllerCurrentPrefersTheConversationTurn pins the target a caller
+// with no run ID gets: the user's Esc reaches the conversation's own turn even
+// though a child run is live in the same map and sorts ahead of it.
+func TestControllerCurrentPrefersTheConversationTurn(t *testing.T) {
+	c := NewController()
+	if !c.TrackChild("a-child", "main:s1:a", "s1", func() {}) {
+		t.Fatal("track child")
+	}
+	if !c.Track("b-turn", "s1", func() {}) {
+		t.Fatal("track")
+	}
+	for attempt := 0; attempt < 20; attempt++ {
+		id, sessionID, phase, ok := c.Current()
+		if !ok || id != "b-turn" || sessionID != "s1" || phase != Running {
+			t.Fatalf("attempt %d: Current = %q/%q/%v/%v", attempt, id, sessionID, phase, ok)
+		}
+	}
+	if !c.Finish("b-turn") {
+		t.Fatal("finish")
+	}
+	// The turn is gone; the child is all that is left to name.
+	if id, _, _, ok := c.Current(); !ok || id != "a-child" {
+		t.Fatalf("Current with only a child = %q/%v", id, ok)
+	}
+	if !c.Finish("a-child") {
+		t.Fatal("finish child")
+	}
+	if _, _, _, ok := c.Current(); ok {
+		t.Fatal("an empty controller has no current run")
+	}
+}
+
+// TestControllerFindNamesOneLiveRunPerSession pins the invariant the
+// per-conversation cancel and aggregation rest on: a conversation's id names
+// one live run — its own turn — and its children are reachable through the
+// parent tag instead of by mistaking a worker session for a conversation.
+func TestControllerFindNamesOneLiveRunPerSession(t *testing.T) {
+	c := NewController()
+	if !c.Track("run-1", "s1", func() {}) ||
+		!c.TrackChild("child-a", "main:s1:a", "s1", func() {}) ||
+		!c.TrackChild("child-b", "main:s1:b", "s1", func() {}) {
+		t.Fatal("track")
+	}
+	id, phase, ok := c.Find("s1")
+	if !ok || id != "run-1" || phase != Running {
+		t.Fatalf("Find(s1) = %q/%v/%v, want the conversation's own run", id, phase, ok)
+	}
+	own := 0
+	children := 0
+	for _, r := range c.LiveRuns() {
+		if r.SessionID == "s1" {
+			own++
+		}
+		if r.Kind == RunKindSubagent && r.ParentSessionID == "s1" {
+			children++
+		}
+	}
+	if own != 1 {
+		t.Fatalf("live runs named s1 = %d, want exactly 1", own)
+	}
+	if children != 2 {
+		t.Fatalf("children of s1 = %d, want 2", children)
+	}
+}
+
+// controllerHasQueue reports whether the controller's own map still holds the
+// queue of a session.
+func controllerHasQueue(c *Controller, sessionID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.inputs[sessionID]
+	return ok
+}
+
+// controllerRunSession reads the session a run belongs to under the
+// controller's lock, which is where a run's session is written.
+func controllerRunSession(c *Controller, runID string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	state, ok := c.runs[runID]
+	if !ok {
+		return ""
+	}
+	return state.SessionID
+}
+
+// TestControllerForgetSessionDropsTheQueueOfAnIdleSession pins what the
+// controller's map may drop: the queue of a session nothing reaches — no run,
+// no channel, no message — and nothing else.
+func TestControllerForgetSessionDropsTheQueueOfAnIdleSession(t *testing.T) {
+	c := NewController()
+	if q := c.SessionQueue("ws-idle"); q == nil {
+		t.Fatal("SessionQueue must create the queue")
+	}
+	if !controllerHasQueue(c, "ws-idle") {
+		t.Fatal("the queue must be in the controller's map")
+	}
+
+	// A live run of a session keeps its queue, even a settled one.
+	c.Track("run-live", "ws-live", func() {})
+	live := c.SessionQueue("ws-live")
+	live.Detach()
+	c.forgetSession("ws-live")
+	if !controllerHasQueue(c, "ws-live") {
+		t.Fatal("a session with a live run must keep its queue")
+	}
+
+	// The idle session's queue goes.
+	c.forgetSession("ws-idle")
+	if controllerHasQueue(c, "ws-idle") {
+		t.Fatal("an idle session's queue must be gone")
+	}
+
+	// The session table is the foreground slot table, and this plan leaves it
+	// alone.
+	c.mu.Lock()
+	sessions := len(c.sessions)
+	c.mu.Unlock()
+	if sessions != 0 {
+		t.Fatalf("sessions = %d, want the table left alone", sessions)
+	}
+}
+
+// TestControllerForgetSessionKeepsAQueueThatStillHoldsSomething pins the two
+// conditions that keep a queue: a message the user queued in it, and a turn
+// still attached to it.
+func TestControllerForgetSessionKeepsAQueueThatStillHoldsSomething(t *testing.T) {
+	c := NewController()
+	queued := c.SessionQueue("ws-queued")
+	queued.Steer(Input{Text: "still here"})
+	c.forgetSession("ws-queued")
+	if !controllerHasQueue(c, "ws-queued") {
+		t.Fatal("a queue holding a message must be kept")
+	}
+
+	live := c.SessionQueue("ws-runtime")
+	live.Attach(NewTurnInputRuntime())
+	c.forgetSession("ws-runtime")
+	if !controllerHasQueue(c, "ws-runtime") {
+		t.Fatal("a queue with a turn attached must be kept")
+	}
+}
+
+// TestControllerFinishReleasesASubagentWorkerSession: a subagent's worker
+// session keeps its queue only as long as its run does, while a conversation's
+// own queue outlives its turns — that is what a conversation is.
+func TestControllerFinishReleasesASubagentWorkerSession(t *testing.T) {
+	c := NewController()
+	c.TrackChild("child-1", "ws-child", "conv-1", func() {})
+	child := c.SessionQueue("ws-child")
+	child.Detach()
+	if !controllerHasQueue(c, "ws-child") {
+		t.Fatal("the worker session's queue must be there while its run lives")
+	}
+	c.Finish("child-1")
+	if controllerHasQueue(c, "ws-child") {
+		t.Fatal("a finished subagent run must release its worker session's queue")
+	}
+
+	c.Track("run-primary", "session-primary", func() {})
+	c.SessionQueue("session-primary")
+	c.Finish("run-primary")
+	if !controllerHasQueue(c, "session-primary") {
+		t.Fatal("a conversation's own queue must outlive its turns")
 	}
 }

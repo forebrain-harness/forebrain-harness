@@ -57,8 +57,20 @@ func TestExecuteSlashCommandDelegatesToUnifiedExecutor(t *testing.T) {
 		Surface:   SurfaceWebChat,
 	}, "/approvals")
 
-	require.True(t, res.Handled)
-	require.Contains(t, res.Reply, "There is no /approvals")
+	// The web chat has no command by that name, so the line is the user's
+	// own text and goes to the model as it is (owner 2026-12-09).
+	require.False(t, res.Handled)
+	require.Empty(t, res.Reply)
+
+	// The terminal answers the same line with the executor's own discovery
+	// reply, which is what the facade above hands back unchanged.
+	term := ExecuteSlashCommand(Context{
+		Home:      t.TempDir(),
+		SessionID: "s1",
+		Surface:   SurfaceTUI,
+	}, "/approvals")
+	require.True(t, term.Handled)
+	require.Contains(t, term.Reply, "There is no /approvals")
 }
 
 func TestServiceSlashFacadeDelegatesToUnifiedRegistryAndExecutor(t *testing.T) {
@@ -73,15 +85,24 @@ func TestServiceSlashFacadeDelegatesToUnifiedRegistryAndExecutor(t *testing.T) {
 		SessionID: "s1",
 		Surface:   SurfaceWebChat,
 	}, "/approvals")
-	require.True(t, res.Handled)
-	require.Contains(t, res.Reply, "There is no /approvals")
+	// The web chat has no command by that name: the line goes to the model
+	// as it is (owner 2026-12-09).
+	require.False(t, res.Handled)
+	require.Empty(t, res.Reply)
 }
 
 func TestCommandServiceUsesCanonicalExecutor(t *testing.T) {
 	service := CommandService{}
+	// The web chat has no command by that name: the line goes to the model
+	// as it is (owner 2026-12-09).
 	res := service.Execute(Context{Surface: SurfaceWebChat}, "/unknown")
-	require.True(t, res.Handled)
-	require.Contains(t, res.Reply, "There is no /unknown")
+	require.False(t, res.Handled)
+	require.Empty(t, res.Reply)
+
+	// The terminal answers it with the canonical executor's own reply.
+	term := service.Execute(Context{Surface: SurfaceTUI}, "/unknown")
+	require.True(t, term.Handled)
+	require.Contains(t, term.Reply, "There is no /unknown")
 }
 
 // recordingSlashHandlers implements every shared slash handler interface and
@@ -352,11 +373,19 @@ func TestUnknownCommandSuggestionsAndBareSlashCatalog(t *testing.T) {
 		require.True(t, strings.HasPrefix(res.Reply, "Commands\n/"), res.Reply)
 		require.Contains(t, res.Reply, "\n\nSkills\n/context-save — save the session context")
 		require.Less(t, strings.Index(res.Reply, "/compact —"), strings.Index(res.Reply, "Skills"))
-
-		removed := Execute(Context{Home: t.TempDir(), SessionID: "s1", Surface: surface}, "/help")
-		require.True(t, removed.Handled)
-		require.True(t, strings.HasPrefix(removed.Reply, "There is no /help"), removed.Reply)
 	}
+
+	// A removed command is a command the terminal does not have either, and
+	// there it is answered with the closest ones it does.
+	removed := Execute(Context{Home: t.TempDir(), SessionID: "s1", Surface: SurfaceTUI}, "/help")
+	require.True(t, removed.Handled)
+	require.True(t, strings.HasPrefix(removed.Reply, "There is no /help"), removed.Reply)
+
+	// The web chat has no command by that name either, so the line is the
+	// user's own text and goes to the model as it is (owner 2026-12-09).
+	removed = Execute(Context{Home: t.TempDir(), SessionID: "s1", Surface: SurfaceWebChat}, "/help")
+	require.False(t, removed.Handled)
+	require.Empty(t, removed.Reply)
 	// /model is terminal-only: a slip of it is suggested on the terminal but
 	// not on the web chat, where the model picker lives in the composer instead.
 	require.Equal(t, "There is no /modle; did you mean /model?", UnknownCommandReply(SurfaceTUI, "modle", DiscoveryOptions{}))

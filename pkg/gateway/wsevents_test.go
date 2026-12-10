@@ -1694,9 +1694,14 @@ func TestWebMessageAttachesImage(t *testing.T) {
 
 // TestHandleChatWSEstablishesANamedSessionBeforeItsSlashCommand pins that a
 // session the client names is established when its message arrives, before
-// any slash command writes into it: /plan records its mode change in the
-// session's log, which references the session row. A session another primary
-// agent owns is refused before the command runs, so nothing lands in its log.
+// any slash command writes into it: the command runs in the session the client
+// named, and its reply is bound to that session, not to a minted default. A
+// session another primary agent owns is refused before the command runs, so
+// nothing lands in its log.
+//
+// The command is one the web chat does offer (/goal), so a command really
+// runs there: a command it does not offer is a line passed through as text
+// (owner 2026-12-09).
 func TestHandleChatWSEstablishesANamedSessionBeforeItsSlashCommand(t *testing.T) {
 	ctx := context.Background()
 	home := t.TempDir()
@@ -1720,13 +1725,12 @@ func TestHandleChatWSEstablishesANamedSessionBeforeItsSlashCommand(t *testing.T)
 		var msg wsClientMsg
 		msg.RequestID = requestID
 		msg.SessionID = sessionID
-		msg.Message.Content = "/plan"
+		msg.Message.Content = "/goal"
 		require.NoError(t, conn.WriteJSON(msg))
 	}
 	send("req-named", "client-named")
-	// /plan is terminal-only now, so the web chat answers it as unavailable —
-	// but the named session is still established before the slash is processed,
-	// and the reply is bound to that session, not to a minted default.
+	// The named session is established before the slash is processed, and the
+	// reply is bound to that session, not to a minted default.
 	for {
 		var msg wsServerMsg
 		require.NoError(t, conn.ReadJSON(&msg))

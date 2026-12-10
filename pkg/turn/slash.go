@@ -110,10 +110,38 @@ var commands = []Command{
 	{Name: "migrate", Description: "migrate sessions, memories, skills, and MCP servers from another agent", AllowedSurfaces: []Surface{SurfaceTUI}, SupportsInlineArgs: false, Visibility: VisibilityPublic, SubagentView: SubagentViewGlobal},
 }
 
+// passesUnsupportedCommandsThrough reports whether a command this surface does
+// not offer is handed to the model as plain text instead of being refused.
+//
+// Every surface but the terminal passes through: the web chat, the VS Code
+// extension and the channel integrations (telegram, discord, slack) carry
+// none of the terminal-only built-ins, so a command they do not offer is not a
+// command there at all — the line is the user's own text and goes to the
+// model as it is, unanswered and unrefused (owner 2026-12-09).
+//
+// The terminal is deliberately the exception: there a refusal is how the user
+// finds out what the command is called.
+//
+// A surface that was never set is a channel surface: the channel adapters
+// reach the executor without one, and they are channel surfaces.
+func passesUnsupportedCommandsThrough(surface Surface) bool {
+	return surface != SurfaceTUI
+}
+
+// runDisallowedCommands are the commands a running turn refuses: they act on
+// the running conversation's own history, configuration or process, and must
+// not race the turn that is still moving them.
+//
+// A session switch is not one of them. Starting, resuming or forking a
+// conversation writes a different conversation's rows, not the running turn's
+// history, so the turn the user leaves behind keeps running as a background
+// conversation (plan 469). What that costs is visibility, and the
+// background-conversation panel pays for it: /peers lists those conversations
+// and stops them. A new session-switching command joins this table only when
+// it writes the running turn's own history.
 var runDisallowedCommands = map[string]bool{
-	"new":      true,
-	"resume":   true,
-	"fork":     true,
+	// Exiting ends the process and every conversation it runs, the
+	// background ones included.
 	"exit":     true,
 	"memories": true,
 	// A rewind moves files and transcript rows aside, and must not race a

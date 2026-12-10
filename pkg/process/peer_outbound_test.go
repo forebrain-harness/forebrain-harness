@@ -229,6 +229,146 @@ func TestPeerOutboundListsAndMessagesTheAgentsOfAnotherProcess(t *testing.T) {
 	}
 }
 
+// A conversation another process left behind is listed as what it is: a
+// background conversation, addressable like any other agent.
+func TestPeerOutboundListsBackgroundConversations(t *testing.T) {
+	f := startPeerOutbound(t, "cli-out-bg", nil)
+	remote := startPeerRemote(t, f.env.dirs.fbSock, "900003")
+	writePeerRecord(t, f.env, f.dir, terminalPeer(remote.socket, f.env.LaunchDir, "elsewhere-1",
+		peer.ExtAgent{ID: "cli-far-1", Name: "elsewhere-1", Kind: peer.AgentKindPrimary, Root: f.env.LaunchDir,
+			Branch: "dev", Status: peer.StatusBusy, Task: "Refactoring the importer"},
+		peer.ExtAgent{ID: "cli-left-1", Name: "left-behind", Kind: peer.AgentKindBackground, Root: t.TempDir(),
+			Status: peer.StatusBusy, Task: "Running the migration"},
+	))
+
+	listing, err := f.port.List(context.Background(), f.caller())
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if got := peerNames(listing); len(got) != 2 || got[1] != "left-behind background conversation" {
+		t.Fatalf("listing = %v, want the background conversation named as one", got)
+	}
+	if listing.Peers[1].Status != peer.StatusBusy || listing.Peers[1].Task != "Running the migration" {
+		t.Fatalf("row = %#v, want the conversation's own status and task", listing.Peers[1])
+	}
+}
+
+// A stop for a name nobody holds, and a stop aimed at a socket rather than an
+// agent, are both refused: nothing is sent.
+func TestPeerStopRefusesATargetItCannotName(t *testing.T) {
+	f := startPeerOutbound(t, "cli-out-stop", nil)
+	remote := startPeerRemote(t, f.env.dirs.fbSock, "900004")
+	writePeerRecord(t, f.env, f.dir, terminalPeer(remote.socket, f.env.LaunchDir, "elsewhere-1",
+		peer.ExtAgent{ID: "cli-far-1", Name: "elsewhere-1", Kind: peer.AgentKindPrimary, Root: f.env.LaunchDir,
+			Branch: "dev", Status: peer.StatusBusy},
+	))
+
+	if err := f.port.Stop(context.Background(), f.caller(), "nobody"); err == nil {
+		t.Fatal("a stop for a name nobody holds was accepted")
+	}
+	// A socket address names a process, not an agent: a stop cannot be aimed
+	// at one.
+	if err := f.port.Stop(context.Background(), f.caller(), peer.EncodeUDS(remote.socket)); err == nil {
+		t.Fatal("a stop aimed at a socket was accepted")
+	}
+}
+
+// stopForwarder is the other end of the socket a stop travels: it hands the
+// frame to the service that owns the conversation, exactly as the service's
+// own socket would.
+type stopForwarder struct {
+	svc *peerService
+}
+
+func (f *stopForwarder) HandleFrame(ctx context.Context, in peer.Inbound) {
+	f.svc.HandleFrame(ctx, peer.Inbound{
+		Frame:        in.Frame,
+		PeerPID:      os.Getpid(),
+		PeerIdentity: in.PeerIdentity,
+		Local:        f.svc.socketPath,
+	})
+}
+
+// A stop crosses the process boundary: the conversation another process left
+// behind is really ended by the request this process sends.
+//
+// The other process is a service of its own, on its own socket and with its
+// own environment. Two services cannot both listen in one test binary — the
+// socket is named after the pid — so the other one is built by hand and driven
+// through the same entry point a frame from its socket takes.
+func TestPeerStopEndsTheOtherProcessesBackgroundConversation(t *testing.T) {
+	previousTick := peerTickInterval
+	peerTickInterval = time.Hour
+	t.Cleanup(func() { peerTickInterval = previousTick })
+	dirs := peerTestDirsFor(t)
+
+	// This process: the one that sends the stop.
+	envA := &peerTestEnv{
+		Environment: &Environment{Root: t.TempDir(), LaunchDir: t.TempDir(), Control: run.NewController()},
+		dirs:        dirs,
+	}
+	stopA := envA.StartPeers(context.Background(), PeerSurface{
+		Kind:           "tui",
+		CurrentSession: func() string { return "sess-a" },
+	})
+	t.Cleanup(stopA)
+	waitFor(t, "this process's registration", func() bool { return ownRecord(t, dirs.fbDir) != nil })
+
+	// The other process: a conversation the person left behind, still running.
+	envB := &Environment{Root: t.TempDir(), LaunchDir: t.TempDir(), Control: run.NewController()}
+	state, err := envB.Control.Begin(context.Background(), "run-bg", "sess-bg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	surfaceB := PeerSurface{
+		Kind:           "tui",
+		CurrentSession: func() string { return "sess-b-screen" },
+	}
+	svcB := &peerService{
+		env:        envB,
+		surface:    surfaceB,
+		layout:     peer.Layout{Dir: dirs.fbDir, SocketDir: dirs.fbSock},
+		branch:     map[string]peerBranchEntry{},
+		agentTrees: map[string]agentTreeEntry{},
+		ctx:        context.Background(),
+	}
+	svcB.inbox = newPeerInbox(svcB, surfaceB)
+	otherSocket := peer.EndpointName(dirs.fbSock, "900123.sock")
+	svcB.socketPath = otherSocket
+	svcB.addr = peer.EncodeUDS(otherSocket)
+	server := &peer.Server{Path: otherSocket, Token: peer.NewToken(), Handler: &stopForwarder{svc: svcB}}
+	if err := server.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+
+	// The other process's registration, under a pid that is not ours: a real
+	// neighbour is another process, and every process in this binary shares
+	// one pid.
+	writePeerRecord(t, envA, dirs.fbDir, peer.Record{
+		Cwd:                 envB.LaunchDir,
+		Name:                "other",
+		MessagingSocketPath: otherSocket,
+		Forebrain: &peer.Extension{V: 1, Surface: "tui", Agents: []peer.ExtAgent{
+			{ID: "sess-b-screen", Name: "other", Kind: peer.AgentKindPrimary, Root: envB.LaunchDir, Status: peer.StatusIdle},
+			{ID: "sess-bg", Name: "left-behind", Kind: peer.AgentKindBackground, Root: envB.LaunchDir, Status: peer.StatusBusy},
+		}},
+	})
+
+	port := envA.outbound()
+	if port == nil {
+		t.Fatal("this process has no port onto the other processes")
+	}
+	if err := port.Stop(context.Background(), run.PeerCaller{SessionID: "sess-a"}, "left-behind"); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	select {
+	case <-state.Context().Done():
+	case <-time.After(4 * time.Second):
+		t.Fatal("the other process's conversation is still running")
+	}
+}
+
 // A message that answers one this process received carries the chain that
 // brought it, extended with this process's own token.
 func TestPeerSendInheritsTheChainOfTheMessageItAnswers(t *testing.T) {

@@ -181,6 +181,67 @@ func TestEncodeConstructsTheWireShape(t *testing.T) {
 	}
 }
 
+func TestControlFrameCarriesItsTarget(t *testing.T) {
+	// A control frame names the agent it is about the way a user frame does:
+	// the extension block travels with it, or the receiver cannot tell which
+	// of the process's agents the frame means.
+	frame := Frame{
+		Type:   FrameTypeControl,
+		Action: ActionStopAgent,
+		MsgID:  "11111111-2222-4333-8444-555555555555",
+		From:   "uds:/tmp/fb-socks-501/4242.sock",
+		Forebrain: &FrameExtension{
+			V:    1,
+			From: "session-1",
+			To:   "session-2",
+		},
+	}
+	encoded, err := frame.Encode()
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &raw); err != nil {
+		t.Fatalf("encoded frame is not JSON: %v", err)
+	}
+	if _, ok := raw["forebrain"]; !ok {
+		t.Fatalf("the control frame carries no forebrain block: %s", encoded)
+	}
+	decoded, err := DecodeFrame(encoded)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if decoded.Type != FrameTypeControl || decoded.Action != ActionStopAgent {
+		t.Fatalf("frame = %#v", decoded)
+	}
+	if decoded.Forebrain == nil || decoded.Forebrain.To != "session-2" || decoded.Forebrain.From != "session-1" {
+		t.Fatalf("extension = %#v", decoded.Forebrain)
+	}
+	if decoded.From != "uds:/tmp/fb-socks-501/4242.sock" {
+		t.Fatalf("addressing = %#v", decoded)
+	}
+	if !decoded.immediate() {
+		t.Fatal("a stop is handled on arrival, not in the serial queue")
+	}
+
+	// A control frame that names nobody keeps the shape it always had.
+	plain := PeerMessageStatus{Status: StatusDelivered, OrigMsgID: "x"}.Frame()
+	encoded, err = plain.Encode()
+	if err != nil {
+		t.Fatalf("encode receipt: %v", err)
+	}
+	plainRaw := map[string]json.RawMessage{}
+	if err := json.Unmarshal(encoded, &plainRaw); err != nil {
+		t.Fatalf("encoded receipt is not JSON: %v", err)
+	}
+	if _, ok := plainRaw["forebrain"]; ok {
+		t.Fatalf("a receipt carries a forebrain block: %s", encoded)
+	}
+	if _, ok := plainRaw["from"]; ok {
+		t.Fatalf("a receipt without a sender carries an address: %s", encoded)
+	}
+}
+
 func TestFrameImmediacy(t *testing.T) {
 	cases := []struct {
 		name  string

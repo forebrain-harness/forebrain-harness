@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
@@ -1479,6 +1480,203 @@ func TestSubagentEndReportsAFailure(t *testing.T) {
 	}
 	if prompt.FromName != "log-290" || prompt.Origin != state.MessageOriginPeer {
 		t.Fatalf("failure prompt = %+v, want the roster key as a peer message", prompt)
+	}
+}
+
+// stopFrame is the control frame a peer sends to stop an agent: the target is
+// named the way a message names its recipient.
+func stopFrame(to string) peer.Frame {
+	return peer.Frame{
+		Type:      peer.FrameTypeControl,
+		Action:    peer.ActionStopAgent,
+		MsgID:     "22222222-3333-4444-8555-666666666666",
+		Forebrain: &peer.FrameExtension{V: 1, From: "sender-1", To: to},
+	}
+}
+
+// A stop ends the conversation it names, and the sender is told it was
+// carried out.
+func TestPeerStopEndsTheConversationItNames(t *testing.T) {
+	view := &peerTestView{}
+	var state *run.RunState
+	svc := startPeerTestService(t, "tui", "cli-stop-1", view, func(env *peerTestEnv) {
+		run, err := env.Control.Begin(context.Background(), "run-stop-1", "cli-stop-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state = run
+	})
+
+	frame := stopFrame("cli-stop-1")
+	svc.sendControl(t, frame)
+	receipt := svc.receipt(t, "the stop receipt")
+	if receipt.Status != peer.StatusDelivered {
+		t.Fatalf("receipt = %+v, want the stop carried out", receipt)
+	}
+	if receipt.OrigMsgID != frame.MsgID {
+		t.Fatalf("receipt quotes %q, want the stop frame's own id %q", receipt.OrigMsgID, frame.MsgID)
+	}
+	select {
+	case <-state.Context().Done():
+	default:
+		t.Fatal("the conversation's run is still running")
+	}
+}
+
+// The stop reaches a conversation other than the one on screen: the frame
+// names it, and the raw session_id a message is held to does not apply to a
+// control frame.
+func TestPeerStopReachesAConversationOtherThanTheOneOnScreen(t *testing.T) {
+	view := &peerTestView{}
+	var state *run.RunState
+	svc := startPeerTestService(t, "tui", "cli-stop-screen", view, func(env *peerTestEnv) {
+		run, err := env.Control.Begin(context.Background(), "run-stop-2", "cli-stop-other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state = run
+	})
+
+	// The frame carries the session_id a message is held to, and names its
+	// target in the forebrain block.
+	line := `{"type":"control","action":"stop_agent","msgV":1,"msg_id":"22222222-3333-4444-8555-666666666666","session_id":"cli-stop-screen","forebrain":{"v":1,"from":"sender-1","to":"cli-stop-other"}}`
+	frame, err := peer.DecodeFrame([]byte(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.sendControl(t, frame)
+	receipt := svc.receipt(t, "the stop receipt")
+	if receipt.Status != peer.StatusDelivered {
+		t.Fatalf("receipt = %+v, want the stop carried out", receipt)
+	}
+	select {
+	case <-state.Context().Done():
+	default:
+		t.Fatal("the conversation the frame named is still running")
+	}
+}
+
+// A stop for a conversation this process does not host is refused, and so is a
+// stop that names nobody.
+func TestPeerStopRefusesAnAgentThisProcessDoesNotHost(t *testing.T) {
+	view := &peerTestView{}
+	svc := startPeerTestService(t, "tui", "cli-stop-3", view, nil)
+
+	svc.sendControl(t, stopFrame("cli-somewhere-else"))
+	receipt := svc.receipt(t, "the refusal")
+	if receipt.Status != peer.StatusExpired || receipt.StatusDetail != peer.StatusDetailRefused {
+		t.Fatalf("receipt = %+v, want a refusal", receipt)
+	}
+	if receipt.Reason != peerRefusedUnknownAgent {
+		t.Fatalf("reason = %q, want %q", receipt.Reason, peerRefusedUnknownAgent)
+	}
+
+	svc.sendControl(t, stopFrame(""))
+	receipt = svc.receipt(t, "the refusal of a frame that names nobody")
+	if receipt.Status != peer.StatusExpired || receipt.Reason != peerRefusedUnknownAgent {
+		t.Fatalf("receipt = %+v, want a refusal", receipt)
+	}
+}
+
+// A stop for a conversation that is not running says so: there is nothing to
+// stop, and the sender is told rather than left waiting.
+func TestPeerStopRefusesAConversationThatIsNotRunning(t *testing.T) {
+	view := &peerTestView{}
+	svc := startPeerTestService(t, "tui", "cli-stop-4", view, nil)
+
+	svc.sendControl(t, stopFrame("cli-stop-4"))
+	receipt := svc.receipt(t, "the refusal")
+	if receipt.Status != peer.StatusExpired || receipt.StatusDetail != peer.StatusDetailRefused {
+		t.Fatalf("receipt = %+v, want a refusal", receipt)
+	}
+	if receipt.Reason != peerStopNotRunning {
+		t.Fatalf("reason = %q, want %q", receipt.Reason, peerStopNotRunning)
+	}
+}
+
+// A stop addressed to a worker's own session passes the door that decides
+// whether this process hosts the conversation, and fails at the run it looks
+// for: a worker's run belongs to the subagent that owns it, not to a
+// conversation of its own.
+func TestPeerStopRefusesAWorkerSession(t *testing.T) {
+	view := &peerTestView{}
+	svc := startPeerTestService(t, "tui", "cli-stop-5", view, func(env *peerTestEnv) {
+		if !env.Control.TrackChild("run-worker", "cli-worker-1", "cli-stop-5", func() {}) {
+			t.Fatal("the worker's run was not tracked")
+		}
+	})
+
+	svc.sendControl(t, stopFrame("cli-worker-1"))
+	receipt := svc.receipt(t, "the refusal")
+	if receipt.Status != peer.StatusExpired || receipt.Reason != peerStopNotRunning {
+		t.Fatalf("receipt = %+v, want the refusal of a run that is not a conversation's own", receipt)
+	}
+}
+
+// A stop ends one of a conversation's subagents.
+func TestPeerStopEndsASubagent(t *testing.T) {
+	view := &peerTestView{}
+	workspace := t.TempDir()
+	svc := startPeerTestService(t, "tui", "cli-stop-6", view, func(env *peerTestEnv) {
+		env.Runner = &run.Runner{
+			Deps: (&run.Deps{Home: env.Root, WorkspaceRoot: workspace}).WithConfig(&appcfg.Root{}),
+		}
+	})
+	cancelled := make(chan struct{})
+	handle := agent.RegistryFor(workspace).Start(agent.HistoryEntry{
+		TaskID:    "task-1",
+		SessionID: "cli-stop-6",
+	}, func() { close(cancelled) })
+	if handle == nil {
+		t.Fatal("the subagent did not start")
+	}
+
+	svc.sendControl(t, stopFrame("cli-stop-6/task-1"))
+	receipt := svc.receipt(t, "the stop receipt")
+	if receipt.Status != peer.StatusDelivered {
+		t.Fatalf("receipt = %+v, want the stop carried out", receipt)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the subagent is still running")
+	}
+}
+
+// A stop for a subagent that is gone says so.
+func TestPeerStopRefusesASubagentThatIsGone(t *testing.T) {
+	view := &peerTestView{}
+	workspace := t.TempDir()
+	svc := startPeerTestService(t, "tui", "cli-stop-7", view, func(env *peerTestEnv) {
+		env.Runner = &run.Runner{
+			Deps: (&run.Deps{Home: env.Root, WorkspaceRoot: workspace}).WithConfig(&appcfg.Root{}),
+		}
+	})
+
+	svc.sendControl(t, stopFrame("cli-stop-7/task-gone"))
+	receipt := svc.receipt(t, "the refusal")
+	if receipt.Status != peer.StatusExpired || receipt.Reason != peerRefusedAgentGone {
+		t.Fatalf("receipt = %+v, want the refusal of a subagent that is gone", receipt)
+	}
+}
+
+// A batch conversation runs unattended, so it takes no request from anywhere —
+// not a message, and not a stop.
+func TestPeerStopRefusesABatchConversation(t *testing.T) {
+	view := &peerTestView{}
+	svc := startPeerTestService(t, "tui", "cli-stop-8", view, func(env *peerTestEnv) {
+		env.deps().AgentName = "main"
+		store := openPeerSessions(t, env)
+		seedPeerSessionOfType(t, store, "cli-stop-8", env.LaunchDir, state.ProjectTypeBatch)
+		if _, err := env.Control.Begin(context.Background(), "run-stop-8", "cli-stop-8"); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	svc.sendControl(t, stopFrame("cli-stop-8"))
+	receipt := svc.receipt(t, "the refusal")
+	if receipt.Status != peer.StatusExpired || receipt.Reason != peerRefusedBatch {
+		t.Fatalf("receipt = %+v, want the refusal of a batch conversation", receipt)
 	}
 }
 

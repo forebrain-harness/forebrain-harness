@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
@@ -80,10 +81,47 @@ type Preview struct {
 	FollowUp []Input
 }
 
+// RunKind separates the runs one controller holds. A conversation's own turn
+// and a subagent's child execution share c.runs, so without a kind neither an
+// enumeration nor a cancel can tell them apart: Current() could hand a child
+// run to the user's Esc, and a per-session cancel could reach a worker session
+// instead of the conversation it named.
+type RunKind string
+
+const (
+	// RunKindPrimary is a conversation's own turn: its SessionID is the
+	// conversation id.
+	RunKindPrimary RunKind = "primary"
+	// RunKindSubagent is a subagent's child run: its SessionID is the worker
+	// session, and ParentSessionID names the conversation that dispatched it.
+	RunKindSubagent RunKind = "subagent"
+)
+
 // RunState is the concurrency-safe state of one foreground run.
+//
+// Its fields are guarded by two locks, and the split is deliberate. The
+// controller's lock (c.mu) guards what a run IS — the session it belongs to
+// — because that is the key the controller's own tables are built on. The
+// run's own lock (s.mu) guards what a run IS DOING: its phase, its
+// cancellation, its input queue. The two are never held together: a method
+// takes one, lets it go, and takes the other. Two locks taken in opposite
+// orders by two methods is a deadlock waiting for the right pair of
+// goroutines, and a run registered while an enumeration walks the table is
+// exactly that pair.
 type RunState struct {
-	ID        string
+	ID string
+	// SessionID is the session this run belongs to. It is written when the
+	// run is registered and read under the controller's lock, never under
+	// the run's own: it is what the controller's tables are keyed by, and
+	// a reader that held the run's lock while taking the controller's
+	// would be the other half of the deadlock above.
 	SessionID string
+
+	// kind and parentSessionID record what this run is: see RunKind. The
+	// registration that creates the state says what it is, and only a child
+	// registration can say so afterwards — see track.
+	kind            RunKind
+	parentSessionID string
 
 	mu     sync.Mutex
 	ctx    context.Context
@@ -170,7 +208,7 @@ func (c *Controller) Begin(ctx context.Context, runID, sessionID string) (*RunSt
 	case <-lock:
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
-	state := &RunState{ID: runID, SessionID: sessionID, ctx: ctx, phase: Running, cancel: cancel, stop: func(err error) { cancel(err) }, locked: true, input: c.sessionQueue(sessionID)}
+	state := &RunState{ID: runID, SessionID: sessionID, kind: RunKindPrimary, ctx: ctx, phase: Running, cancel: cancel, stop: func(err error) { cancel(err) }, locked: true, input: c.sessionQueue(sessionID)}
 	state.input.Attach(NewTurnInputRuntime())
 	c.mu.Lock()
 	if _, ok := c.runs[runID]; ok {
@@ -186,43 +224,90 @@ func (c *Controller) Begin(ctx context.Context, runID, sessionID string) (*RunSt
 // Track registers an adapter-owned execution for cancellation. It does not
 // acquire a session slot because the adapter already owns that lifecycle.
 func (c *Controller) Track(runID, sessionID string, cancel context.CancelFunc) bool {
-	return c.track(runID, sessionID, cancel, nil)
+	return c.track(runID, sessionID, cancel, nil, RunKindPrimary, "")
 }
 
 // TrackRuntime registers an adapter-owned execution and its input runtime.
 func (c *Controller) TrackRuntime(runID, sessionID string, cancel context.CancelFunc, rt *TurnInputRuntime) bool {
-	return c.track(runID, sessionID, cancel, rt)
+	return c.track(runID, sessionID, cancel, rt, RunKindPrimary, "")
 }
 
-func (c *Controller) track(runID, sessionID string, cancel context.CancelFunc, rt *TurnInputRuntime) bool {
+// TrackChild registers a subagent's child run. It is tracked under the worker
+// session — the session whose queue carries the child's input — and tagged
+// RunKindSubagent with the conversation that dispatched it, so an enumeration
+// can name a conversation's children without mistaking them for its own turns.
+// conversationSessionID is a conversation id, never a worker session id: the
+// caller reads it off the dispatching context's conversation session, which
+// stays the conversation across the subagent bridge.
+func (c *Controller) TrackChild(runID, workerSessionID, conversationSessionID string, cancel context.CancelFunc) bool {
+	return c.track(runID, workerSessionID, cancel, nil, RunKindSubagent, conversationSessionID)
+}
+
+func (c *Controller) track(runID, sessionID string, cancel context.CancelFunc, rt *TurnInputRuntime, kind RunKind, parentSessionID string) bool {
 	if c == nil || runID == "" || cancel == nil {
 		return false
 	}
+	parent := strings.TrimSpace(parentSessionID)
+	sid := strings.TrimSpace(sessionID)
+	// The controller's lock first: the run's identity and the session it
+	// belongs to live under it, and the run's own lock is not held here.
 	c.mu.Lock()
 	state := c.runs[runID]
 	if state == nil {
-		state = &RunState{ID: runID, SessionID: sessionID, ctx: context.Background(), phase: Running}
+		state = &RunState{ID: runID, SessionID: sessionID, kind: kind, parentSessionID: parent, ctx: context.Background(), phase: Running}
 		c.runs[runID] = state
 	}
+	if sid != "" {
+		state.SessionID = sid
+	}
+	trackedSession := state.SessionID
 	c.mu.Unlock()
+	// The run's own lock next, with the controller's released: a run that is
+	// already over is not revived, and the queue it already holds is read
+	// here rather than resolved under a lock the run does not own.
 	state.mu.Lock()
 	if state.phase == Finished {
 		state.mu.Unlock()
 		return false
 	}
-	if id := strings.TrimSpace(sessionID); id != "" {
-		state.SessionID = id
+	existing := state.input
+	state.mu.Unlock()
+	// The queue is resolved with both locks released: the session's queue
+	// belongs to the controller, and the run's lock must not be held while
+	// the controller's is taken.
+	q := existing
+	if q == nil {
+		q = c.sessionQueue(trackedSession)
+	}
+	// The queue is installed with the controller's lock released, and the
+	// run's own lock decides: a session never ends up with two queues,
+	// because a queue another registration already installed wins, and a
+	// run that ended in the meantime is not revived.
+	state.mu.Lock()
+	if state.phase == Finished {
+		state.mu.Unlock()
+		return false
+	}
+	// A run's kind says what it is, and only the registration that knows it is
+	// a child can say so: an adapter re-registering the same run for its input
+	// runtime does not turn a subagent's execution into a conversation turn.
+	if kind == RunKindSubagent {
+		state.kind = kind
+		if parent != "" {
+			state.parentSessionID = parent
+		}
 	}
 	state.phase = Running
 	state.stop = func(error) { cancel() }
 	if state.input == nil {
-		state.input = c.sessionQueue(state.SessionID)
+		state.input = q
 	}
+	q = state.input
+	state.mu.Unlock()
 	if rt == nil {
 		rt = NewTurnInputRuntime()
 	}
-	state.input.Attach(rt)
-	state.mu.Unlock()
+	q.Attach(rt)
 	return true
 }
 
@@ -270,16 +355,25 @@ func (c *Controller) Get(runID string) (*RunState, bool) {
 
 // Queue returns the input queue and session for an active run.
 func (c *Controller) Queue(runID string) (*InputQueue, string, bool) {
-	state, ok := c.Get(runID)
+	if c == nil {
+		return nil, "", false
+	}
+	c.mu.Lock()
+	state, ok := c.runs[runID]
 	if !ok {
+		c.mu.Unlock()
 		return nil, "", false
 	}
+	sessionID := state.SessionID
+	c.mu.Unlock()
 	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.phase == Finished || state.input == nil {
+	q := state.input
+	phase := state.phase
+	state.mu.Unlock()
+	if phase == Finished || q == nil {
 		return nil, "", false
 	}
-	return state.input, state.SessionID, true
+	return q, sessionID, true
 }
 
 // SessionQueue returns the conversation's input queue, creating it on first
@@ -291,6 +385,63 @@ func (c *Controller) SessionQueue(sessionID string) *InputQueue {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.sessionQueueLocked(sessionID)
+}
+
+// forgetSession drops the input queue of a session nothing reaches any more.
+// A queue is created on demand, so the entry is only worth keeping while
+// something holds it: a run of that session, a channel of that session, or a
+// message queued in it.
+func (c *Controller) forgetSession(sessionID string) {
+	if c == nil {
+		return
+	}
+	subagentChannelsMu.Lock()
+	defer subagentChannelsMu.Unlock()
+	c.forgetSessionLocked(sessionID)
+}
+
+// forgetSessionLocked is forgetSession with the channel table's lock held, so
+// no channel can appear for this session while the entry is dropped.
+//
+// The queue object itself belongs to the controller, and the subagent channel
+// of the same worker session holds the same object: while that channel
+// exists, the two must agree on one queue, or the controller would hand a
+// later caller a different one.
+func (c *Controller) forgetSessionLocked(sessionID string) {
+	if c == nil {
+		return
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	q := c.inputs[sessionID]
+	if q == nil {
+		return
+	}
+	if _, held := subagentChannels[sessionID]; held {
+		return
+	}
+	// A run of this session still holds the queue as its input. The run's
+	// session is read under the controller's lock, where it is written, so
+	// this check and the drop below are one decision: a run registered
+	// while the check runs either is in the table the check read, or its
+	// registration waits for this lock and finds the queue gone.
+	for _, state := range c.runs {
+		if state.SessionID == sessionID {
+			return
+		}
+	}
+	if q.Runtime() != nil {
+		return
+	}
+	preview := q.Preview()
+	if len(preview.Steers) > 0 || len(preview.Rejected) > 0 || len(preview.FollowUp) > 0 {
+		return
+	}
+	delete(c.inputs, sessionID)
 }
 
 // Release closes a finishing run's input and decides what follows it: the
@@ -324,21 +475,100 @@ func (c *Controller) Active() int {
 	return len(c.runs)
 }
 
-// Current returns one active run. Adapters with more than one foreground run
-// should address runs by ID instead.
+// LiveRun is one run the controller holds right now, as an outside reader
+// sees it. The controller's map is private: what a surface needs is the list,
+// each run's identity, and what kind of run it is.
+type LiveRun struct {
+	RunID     string
+	SessionID string
+	// ParentSessionID is set for a subagent's child run only: the conversation
+	// that dispatched it. It is never a worker session id.
+	ParentSessionID string
+	Phase           Phase
+	Kind            RunKind
+}
+
+// LiveRuns snapshots every run this process holds, so a surface can show what
+// is running beyond the conversation it displays. The list is ordered by run
+// ID and a run leaves it when it is finished or untracked; an empty controller
+// answers nil.
+func (c *Controller) LiveRuns() []LiveRun {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	held := c.heldRunsLocked()
+	c.mu.Unlock()
+	return liveRunsOf(held)
+}
+
+// heldRun is one run the controller holds, as the controller's tables see it:
+// the run's id and the session it belongs to, both read under the
+// controller's lock. The run's own state is read later, under the run's own
+// lock — the two locks are never held at the same time.
+type heldRun struct {
+	runID     string
+	sessionID string
+	state     *RunState
+}
+
+// heldRunsLocked snapshots the runs the controller holds. The caller holds
+// c.mu.
+func (c *Controller) heldRunsLocked() []heldRun {
+	if len(c.runs) == 0 {
+		return nil
+	}
+	held := make([]heldRun, 0, len(c.runs))
+	for id, state := range c.runs {
+		held = append(held, heldRun{runID: id, sessionID: state.SessionID, state: state})
+	}
+	return held
+}
+
+// liveRunsOf reads the given runs' own state, each under the run's own lock
+// and never with the controller's lock held. The order is part of the
+// contract: a map iterates randomly, and every consumer of this list names a
+// run to act on, so the same controller has to answer the same way twice.
+func liveRunsOf(held []heldRun) []LiveRun {
+	if len(held) == 0 {
+		return nil
+	}
+	live := make([]LiveRun, 0, len(held))
+	for _, r := range held {
+		r.state.mu.Lock()
+		live = append(live, LiveRun{
+			RunID:           r.runID,
+			SessionID:       r.sessionID,
+			ParentSessionID: r.state.parentSessionID,
+			Phase:           r.state.phase,
+			Kind:            r.state.kind,
+		})
+		r.state.mu.Unlock()
+	}
+	sort.Slice(live, func(i, j int) bool { return live[i].RunID < live[j].RunID })
+	return live
+}
+
+// Current returns the active run to act on when the caller has no run ID of
+// its own. A conversation's own turn wins over a subagent's child run, and
+// runs of the same kind are taken in run-ID order: the controller holds both
+// kinds in one map, and an arbitrary pick here is what could hand the user's
+// Esc to some worker session's execution. Adapters with more than one
+// foreground run should address runs by ID instead.
 func (c *Controller) Current() (runID, sessionID string, phase Phase, ok bool) {
 	if c == nil {
 		return "", "", Finished, false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for id, state := range c.runs {
-		state.mu.Lock()
-		sid, p := state.SessionID, state.phase
-		state.mu.Unlock()
-		return id, sid, p, true
+	live := c.LiveRuns()
+	for _, r := range live {
+		if r.Kind == RunKindPrimary {
+			return r.RunID, r.SessionID, r.Phase, true
+		}
 	}
-	return "", "", Finished, false
+	if len(live) == 0 {
+		return "", "", Finished, false
+	}
+	return live[0].RunID, live[0].SessionID, live[0].Phase, true
 }
 
 // Find returns the active run for sessionID.
@@ -348,14 +578,16 @@ func (c *Controller) Find(sessionID string) (runID string, phase Phase, ok bool)
 		return "", Finished, false
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	for id, state := range c.runs {
-		state.mu.Lock()
-		sid, p := state.SessionID, state.phase
-		state.mu.Unlock()
-		if sid == sessionID {
-			return id, p, true
+	held := c.heldRunsLocked()
+	c.mu.Unlock()
+	for _, r := range held {
+		if r.sessionID != sessionID {
+			continue
 		}
+		r.state.mu.Lock()
+		p := r.state.phase
+		r.state.mu.Unlock()
+		return r.runID, p, true
 	}
 	return "", Finished, false
 }
@@ -376,7 +608,7 @@ func (c *Controller) ClaimResume(runID, sessionID string) bool {
 	c.mu.Lock()
 	state := c.runs[runID]
 	if state == nil {
-		state = &RunState{ID: runID, SessionID: sid, ctx: context.Background(), phase: Running, input: c.sessionQueueLocked(sid)}
+		state = &RunState{ID: runID, SessionID: sid, kind: RunKindPrimary, ctx: context.Background(), phase: Running, input: c.sessionQueueLocked(sid)}
 		state.input.Attach(NewTurnInputRuntime())
 		c.runs[runID] = state
 		c.mu.Unlock()
@@ -471,18 +703,26 @@ func (c *Controller) Finish(runID string) bool {
 		return false
 	}
 	delete(c.runs, runID)
+	sessionID := state.SessionID
 	c.mu.Unlock()
 	state.mu.Lock()
 	state.phase = Finished
 	state.input = nil
-	sessionID := state.SessionID
 	locked := state.locked
+	kind := state.kind
 	state.mu.Unlock()
 	c.mu.Lock()
 	lock := c.sessions[sessionID]
 	c.mu.Unlock()
 	if locked && lock != nil {
 		lock <- struct{}{}
+	}
+	// A subagent's worker session keeps its queue only as long as its run
+	// does: the queue is created on demand, so the entry can go once the run
+	// is over and the queue is settled. A conversation's own queue outlives
+	// its turns — that is what a conversation is — so it stays.
+	if kind == RunKindSubagent {
+		c.forgetSession(sessionID)
 	}
 	return true
 }

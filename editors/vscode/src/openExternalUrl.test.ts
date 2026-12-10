@@ -15,8 +15,11 @@ const OWN_IMAGES = new Set<string>(['/Users/me/Library/Application Support/Code/
 
 // A `file:` address is decoded by the path style it names, not by the host
 // running this check: this macOS address names a POSIX path on Windows too, so
-// the expectation is the same on every operating system.
+// the expectation is the same on every operating system. The two host styles
+// are spelled out so one run pins all three operating systems: the default call
+// is this host's rules, and `MAC_POSIX`/`WINDOWS_HOST` are the other two.
 const MAC_POSIX: { windows: false } = { windows: false };
+const WINDOWS_HOST: { windows: true } = { windows: true };
 
 test('an absolute https address opens', () => {
   assert.deepEqual(openableExternalUrl('https://a.b/c', OWN_IMAGES), { url: 'https://a.b/c' });
@@ -72,18 +75,20 @@ test('a file this host did not write is refused', () => {
 
 test('a Windows drive address decodes to the path the host recorded', () => {
   const written = new Set<string>(['C:\\Users\\me\\AppData\\Roaming\\Code\\User\\globalStorage\\forebrain.forebrain\\images\\abcd1234ef567890.png']);
-  // `fileURLToPath` keeps the URL's leading slash where it decodes a drive on a
-  // POSIX host; the guard drops it so one set serves both hosts.
-  assert.deepEqual(openableExternalUrl('file:///C:/Users/me/AppData/Roaming/Code/User/globalStorage/forebrain.forebrain/images/abcd1234ef567890.png', written), {
-    url: 'file:///C:/Users/me/AppData/Roaming/Code/User/globalStorage/forebrain.forebrain/images/abcd1234ef567890.png',
-  });
-  // The encoded spelling of the same file agrees.
-  assert.deepEqual(
-    openableExternalUrl('file:///C:/Users/me/AppData/Roaming/Code/User/globalStorage/forebrain.forebrain/images/abcd%201234.png', new Set(['C:/Users/me/AppData/Roaming/Code/User/globalStorage/forebrain.forebrain/images/abcd 1234.png'])),
-    { url: 'file:///C:/Users/me/AppData/Roaming/Code/User/globalStorage/forebrain.forebrain/images/abcd%201234.png' },
-  );
+  const drive = 'file:///C:/Users/me/AppData/Roaming/Code/User/globalStorage/forebrain.forebrain/images/abcd1234ef567890.png';
+  // A drive-letter URL is Windows on every host, so all three operating systems
+  // decide it the same way: the default call (this host's rules) and a Windows
+  // host's rules both let the recorded file through.
+  assert.deepEqual(openableExternalUrl(drive, written), { url: drive });
+  assert.deepEqual(openableExternalUrl(drive, written, WINDOWS_HOST), { url: drive });
+  // The encoded spelling of the same file agrees, on either host style.
+  const spelled = 'file:///C:/Users/me/AppData/Roaming/Code/User/globalStorage/forebrain.forebrain/images/abcd%201234.png';
+  const spelledPath = new Set(['C:/Users/me/AppData/Roaming/Code/User/globalStorage/forebrain.forebrain/images/abcd 1234.png']);
+  assert.deepEqual(openableExternalUrl(spelled, spelledPath), { url: spelled });
+  assert.deepEqual(openableExternalUrl(spelled, spelledPath, WINDOWS_HOST), { url: spelled });
   // A different drive is a different file.
   assert.deepEqual(openableExternalUrl('file:///D:/Users/me/shot.png', written), { reason: 'scheme' });
+  assert.deepEqual(openableExternalUrl('file:///D:/Users/me/shot.png', written, WINDOWS_HOST), { reason: 'scheme' });
 });
 
 test('a file address no path can be read out of is refused, not thrown on', () => {

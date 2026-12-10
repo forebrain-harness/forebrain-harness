@@ -34,10 +34,12 @@ function pathKey(file: string): string {
 const DRIVE_FILE_URL = /^file:\/\/\/(?=[A-Za-z]:[\\/])/;
 
 /** The filesystem path a `file:` URL names, or null when it names none.
- *  `windows` decides how the authority and the drive are read: a drive-letter
- *  URL is Windows on every host, but a POSIX host's own `file:///Users/…` is
- *  refused by the Windows decoder (its third slash reads as a UNC host); the
- *  caller says which host's rules apply. */
+ *  A drive-letter URL is Windows on every host, so it decodes by Windows rules
+ *  wherever the check runs — otherwise a POSIX host would read `file:///C:/…`
+ *  as the POSIX path `/C:/…` and never match the path the host recorded. Every
+ *  other URL is decoded by the style `windows` names: a POSIX host's own
+ *  `file:///Users/…` is refused by the Windows decoder (its third slash reads
+ *  as a UNC host), so the caller says which host's rules apply to that one. */
 function decodedFilePath(parsed: URL, windows: boolean): string | null {
   try {
     // `fileURLToPath` refuses one spelling on Windows — `file:///C:/…`, whose
@@ -45,8 +47,10 @@ function decodedFilePath(parsed: URL, windows: boolean): string | null {
     // URL is handed over as `file://C:/…`. A remote host decodes to nothing on
     // either side.
     const text = parsed.href;
-    const input = windows && DRIVE_FILE_URL.test(text) ? text.replace(/^file:\/\/\//, 'file://') : text;
-    return fileURLToPath(input, { windows });
+    const drive = DRIVE_FILE_URL.test(text);
+    const asWindows = windows || drive;
+    const input = drive ? text.replace(/^file:\/\/\//, 'file://') : text;
+    return fileURLToPath(input, { windows: asWindows });
   } catch {
     return null;
   }
