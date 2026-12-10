@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/stretchr/testify/require"
 )
 
@@ -160,7 +161,7 @@ func TestUploadRefusesDirOutsideProject(t *testing.T) {
 	s, _, root := projectDirServer(t)
 	outside := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(outside, "escape"), 0o755))
-	require.NoError(t, os.Symlink(filepath.Join(outside, "escape"), filepath.Join(root, "link")))
+	testkit.SymlinkOrSkip(t, filepath.Join(outside, "escape"), filepath.Join(root, "link"))
 
 	for _, dir := range []string{"../x", "/etc", "..", "a/../..", "link"} {
 		rec := uploadFile(t, s, "s-1", dir, "x.png", []byte("x"))
@@ -175,7 +176,7 @@ func TestUploadRefusesDirOutsideProject(t *testing.T) {
 func TestProjectDirsListRefusesOutsideAndSymlink(t *testing.T) {
 	s, projectID, root := projectDirServer(t)
 	outside := t.TempDir()
-	require.NoError(t, os.Symlink(outside, filepath.Join(root, "link")))
+	testkit.SymlinkOrSkip(t, outside, filepath.Join(root, "link"))
 
 	for _, p := range []string{"../x", "/etc", "link"} {
 		rec := projectDirsRequest(t, s, projectID, http.MethodGet,
@@ -189,7 +190,7 @@ func TestProjectDirsListRefusesOutsideAndSymlink(t *testing.T) {
 func TestProjectDirCreateRefusesOutsideAndSymlink(t *testing.T) {
 	s, projectID, root := projectDirServer(t)
 	outside := t.TempDir()
-	require.NoError(t, os.Symlink(outside, filepath.Join(root, "link")))
+	testkit.SymlinkOrSkip(t, outside, filepath.Join(root, "link"))
 
 	for _, parent := range []string{"../x", "/etc", "link"} {
 		rec := projectDirsRequest(t, s, projectID, http.MethodPost, "/api/projects/p/dirs",

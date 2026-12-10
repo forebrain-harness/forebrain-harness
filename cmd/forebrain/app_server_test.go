@@ -24,7 +24,14 @@ func buildAppServer(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exe := filepath.Join(t.TempDir(), "forebrain")
+	// The built file carries the platform's executable suffix: the loader
+	// only runs an extensionless PE when handed one by its exact name, and
+	// go build on Windows writes forebrain.exe.
+	name := "forebrain"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	exe := filepath.Join(t.TempDir(), name)
 	cmd := exec.Command("go", "build", "-tags", "fts5", "-o", exe, "./cmd/forebrain")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=1",

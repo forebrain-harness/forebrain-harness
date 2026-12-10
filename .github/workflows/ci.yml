@@ -129,7 +129,15 @@ jobs:
       - name: go test
         env:
           CGO_ENABLED: "1"
-        run: go test -tags fts5 ./... -count=1 -timeout 30m
+        shell: bash
+        run: |
+          # go test runs every package's binary from a temporary directory,
+          # where the loader cannot see third_party/pdfium/windows_amd64/bin:
+          # that directory rides PATH for the run (the packaged binary ships
+          # pdfium.dll beside itself instead). The export is bash-local so the
+          # POSIX spelling never reaches a cmd/pwsh step.
+          export PATH="$PWD/third_party/pdfium/windows_amd64/bin:$PATH"
+          go test -tags fts5 ./... -count=1 -timeout 30m
 
   windows:
     name: Windows build test (CGO)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -459,6 +460,12 @@ func appendRows(t *testing.T, workspace string, entries ...HistoryEntry) {
 // Compaction keeps the row a reader would return -- the last one appended under
 // each key -- and the rows of every other key, in the order they were written.
 func TestCompactHistoryKeepsTheLastRowOfEveryKey(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Compaction replaces the ledger under a cross-process lock; the
+		// Windows half of that lock is deliberately unimplemented (see
+		// history_lock_windows.go), so there is no compaction to test.
+		t.Skip("the subagent ledger lock is not implemented on Windows")
+	}
 	workspace := t.TempDir()
 	appendRows(t, workspace,
 		HistoryEntry{TaskID: "task-a", RunID: "run-a", SessionID: "session-compact", Task: "first", Status: StatusRunning, Output: "one", UpdatedAt: 10},
@@ -513,6 +520,12 @@ func TestCompactHistoryKeepsTheLastRowOfEveryKey(t *testing.T) {
 // replaced, for every query shape -- including the ones that filter before they
 // deduplicate.
 func TestCompactHistoryIsLosslessForReaders(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Compaction replaces the ledger under a cross-process lock; the
+		// Windows half of that lock is deliberately unimplemented (see
+		// history_lock_windows.go), so there is no compaction to test.
+		t.Skip("the subagent ledger lock is not implemented on Windows")
+	}
 	workspace := t.TempDir()
 	appendRows(t, workspace,
 		HistoryEntry{TaskID: "task-a", RunID: "run-a", ParentRunID: "parent-1", SessionID: "session-lossless", Task: "first", Status: StatusRunning, StartedAt: 10, UpdatedAt: 10},
@@ -575,6 +588,12 @@ func TestCompactHistoryIsLosslessForReaders(t *testing.T) {
 // the reader filters before it deduplicates, so the older one may be the only
 // row a parent-run query matches.
 func TestCompactHistoryKeepsRowsThatDisagreeOnScope(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Compaction replaces the ledger under a cross-process lock; the
+		// Windows half of that lock is deliberately unimplemented (see
+		// history_lock_windows.go), so there is no compaction to test.
+		t.Skip("the subagent ledger lock is not implemented on Windows")
+	}
 	workspace := t.TempDir()
 	appendRows(t, workspace,
 		HistoryEntry{TaskID: "task-x", RunID: "run-x", ParentRunID: "parent-1", SessionID: "session-scope", Task: "shared", Status: StatusRunning, Output: "a", UpdatedAt: 10},
@@ -611,6 +630,12 @@ func TestCompactHistoryKeepsRowsThatDisagreeOnScope(t *testing.T) {
 // is appended after it: a crash leaves a half row at the tail, and without a
 // newline the next append would be glued into it and lost.
 func TestCompactHistoryPreservesUnparseableLines(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Compaction replaces the ledger under a cross-process lock; the
+		// Windows half of that lock is deliberately unimplemented (see
+		// history_lock_windows.go), so there is no compaction to test.
+		t.Skip("the subagent ledger lock is not implemented on Windows")
+	}
 	workspace := t.TempDir()
 	writeLedger(t, workspace, []string{
 		`{"task_id":"task-a","run_id":"run-a","session_id":"session-broken","task":"first","status":"running","updated_at":10}`,
@@ -645,6 +670,12 @@ func TestCompactHistoryPreservesUnparseableLines(t *testing.T) {
 // is: compaction rewrites a file, and a rewrite that saves nothing is a risk
 // for nothing.
 func TestCompactHistorySkipsWhenNothingIsGained(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Compaction replaces the ledger under a cross-process lock; the
+		// Windows half of that lock is deliberately unimplemented (see
+		// history_lock_windows.go), so there is no compaction to test.
+		t.Skip("the subagent ledger lock is not implemented on Windows")
+	}
 	workspace := t.TempDir()
 	appendRows(t, workspace,
 		HistoryEntry{TaskID: "task-1", RunID: "run-1", SessionID: "session-nothing", Task: "one", Status: StatusOK, UpdatedAt: 10},
@@ -709,6 +740,12 @@ func TestCompactHistoryOnAMissingLedgerDoesNothing(t *testing.T) {
 // A lock another process holds must not cost a record: the append waits out
 // the bounded window and then writes anyway, exactly once.
 func TestAppendHistoryAppendsWhileTheLockIsHeld(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Compaction replaces the ledger under a cross-process lock; the
+		// Windows half of that lock is deliberately unimplemented (see
+		// history_lock_windows.go), so there is no compaction to test.
+		t.Skip("the subagent ledger lock is not implemented on Windows")
+	}
 	workspace := t.TempDir()
 	if err := os.MkdirAll(filepath.Dir(historyPath(workspace)), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -746,6 +783,12 @@ func TestAppendHistoryAppendsWhileTheLockIsHeld(t *testing.T) {
 // threshold it collapses, the next append is held off by the size the last
 // compaction saw, and it compacts again only after the ledger doubles.
 func TestMaybeCompactHistoryTriggersOnGrowth(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Compaction replaces the ledger under a cross-process lock; the
+		// Windows half of that lock is deliberately unimplemented (see
+		// history_lock_windows.go), so there is no compaction to test.
+		t.Skip("the subagent ledger lock is not implemented on Windows")
+	}
 	workspace := t.TempDir()
 	restoreMin := historyCompactMinBytes
 	historyCompactMinBytes = 512

@@ -32,6 +32,8 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 // The gateway's slash parsing follows the surface it serves. The terminal
@@ -101,7 +103,7 @@ body`), 0o600))
 
 	// The agent's own skill routes work in no project: a project
 	// destination belongs to that project's space.
-	reqBody := strings.NewReader(`{"source_ref":"file://` + src + `","dest":"project","skill":"pptx","name":"pptx-installed"}`)
+	reqBody := strings.NewReader(`{"source_ref":"file://` + testkit.JSONPath(t, src) + `","dest":"project","skill":"pptx","name":"pptx-installed"}`)
 	req, err := http.NewRequest(http.MethodPost, "/api/skills/install", reqBody)
 	require.NoError(t, err)
 	rr := httptest.NewRecorder()
@@ -109,7 +111,7 @@ body`), 0o600))
 	require.NotEqual(t, http.StatusOK, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "no project root")
 
-	reqBody = strings.NewReader(`{"source_ref":"file://` + src + `","dest":"workspace","skill":"pptx","name":"pptx-installed"}`)
+	reqBody = strings.NewReader(`{"source_ref":"file://` + testkit.JSONPath(t, src) + `","dest":"workspace","skill":"pptx","name":"pptx-installed"}`)
 	req, err = http.NewRequest(http.MethodPost, "/api/skills/install", reqBody)
 	require.NoError(t, err)
 	rr = httptest.NewRecorder()
@@ -216,7 +218,7 @@ body`), 0o600))
 	require.NoError(t, err, string(out))
 
 	s := &Server{Home: home, Env: bindGatewayEnv(t, home)}
-	reqBody := strings.NewReader(`{"source_ref":"file://` + src + `","dest":"workspace"}`)
+	reqBody := strings.NewReader(`{"source_ref":"file://` + testkit.JSONPath(t, src) + `","dest":"workspace"}`)
 	req, err := http.NewRequest(http.MethodPost, "/api/skills/install", reqBody)
 	require.NoError(t, err)
 	rr := httptest.NewRecorder()
@@ -258,7 +260,7 @@ body`), 0o600))
 	defer unsub()
 
 	s := &Server{Home: home, Notifier: notifier, Env: bindGatewayEnv(t, home)}
-	reqBody := strings.NewReader(`{"source_ref":"file://` + src + `","dest":"workspace","skill":"pptx","name":"pptx-installed"}`)
+	reqBody := strings.NewReader(`{"source_ref":"file://` + testkit.JSONPath(t, src) + `","dest":"workspace","skill":"pptx","name":"pptx-installed"}`)
 	req, err := http.NewRequest(http.MethodPost, "/api/skills/install", reqBody)
 	require.NoError(t, err)
 	rr := httptest.NewRecorder()
@@ -315,7 +317,7 @@ body`), 0o600))
 	require.Contains(t, rr.Body.String(), `"status":"ok"`)
 	require.Contains(t, rr.Body.String(), `"enabled":false`)
 
-	req = httptest.NewRequest(http.MethodPost, "/api/skills/toggle", strings.NewReader(`{"enabled_paths":["`+skillDir+`"]}`))
+	req = httptest.NewRequest(http.MethodPost, "/api/skills/toggle", strings.NewReader(`{"enabled_paths":["`+testkit.JSONPath(t, skillDir)+`"]}`))
 	rr = httptest.NewRecorder()
 	s.handleSkillsToggle(rr, req)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())

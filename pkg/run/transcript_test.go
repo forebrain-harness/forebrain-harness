@@ -16,6 +16,7 @@ import (
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/stretchr/testify/require"
@@ -406,7 +407,7 @@ func TestToolImageRowPersistsAsReferenceAndRehydratesIdentically(t *testing.T) {
 	require.NotEmpty(t, stored, "tool row not persisted")
 	require.NotContains(t, stored, "base64")
 	require.Contains(t, stored, "file_reference")
-	require.Contains(t, stored, imgPath)
+	require.Contains(t, stored, testkit.JSONPath(t, imgPath))
 
 	// (b) Reload + rehydrate reproduces the live part field for field,
 	// base64 string and MIME included.

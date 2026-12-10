@@ -1711,8 +1711,12 @@ func openProcessChatSession(ctx context.Context, cfg *config.Root, cwd string) (
 		tuiControl: env.Control,
 		// Core is replaced below, once s exists: the executor's per-surface hooks
 		// close over the session itself.
-		Core:          turn.New(turn.WithSessionStore(env.Deps.SessionStore), turn.WithSessionSource(memory.SessionSourceTUI)),
-		WorkingDir:    strings.TrimSpace(cwd),
+		Core: turn.New(turn.WithSessionStore(env.Deps.SessionStore), turn.WithSessionSource(memory.SessionSourceTUI)),
+		// The launch cwd is captured canonical, the spelling the project
+		// registry stores a root by (EvalSymlinks, 8.3 expanded on Windows):
+		// a later resume compares the two as strings, and a launch directory
+		// that no longer exists cannot be canonicalised then.
+		WorkingDir:    normalizeProjectContextPath(cwd),
 		LaunchProject: env.LaunchProject,
 	}
 	s.Core = turn.New(

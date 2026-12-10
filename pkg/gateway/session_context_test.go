@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -235,11 +236,17 @@ func TestHandleChatSessionContextIncludesToolResultSpills(t *testing.T) {
 		"session_id": "s1",
 		"mode":       "agent",
 	}))
+	// The spill lives in the host's own spelling: the recorded path comes
+	// back cleaned, and a volume-less "/tmp" is not absolute on Windows.
+	spillPath := "/tmp/forebrain/state/tool-outputs/shell-call-1.txt"
+	if runtime.GOOS == "windows" {
+		spillPath = `C:\forebrain\state\tool-outputs\shell-call-1.txt`
+	}
 	tools.RecordToolResultSpill(tool.ToolResultSpill{
 		RunID:         "run-1",
 		ToolName:      "shell",
 		CallID:        "call-1",
-		Path:          "/tmp/forebrain/state/tool-outputs/shell-call-1.txt",
+		Path:          spillPath,
 		OriginalBytes: 240000,
 		OmittedBytes:  210000,
 		TotalLines:    8000,
@@ -266,7 +273,7 @@ func TestHandleChatSessionContextIncludesToolResultSpills(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "shell", spill["tool_name"])
 	require.Equal(t, "call-1", spill["call_id"])
-	require.Equal(t, "/tmp/forebrain/state/tool-outputs/shell-call-1.txt", spill["path"])
+	require.Equal(t, spillPath, spill["path"])
 	require.EqualValues(t, 240000, spill["original_bytes"])
 	timeline, ok := resp["context_timeline"].([]any)
 	require.True(t, ok)

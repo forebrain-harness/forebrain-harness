@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -550,7 +551,12 @@ func TestStoredCredentialsDefaultToFile(t *testing.T) {
 		t.Fatalf("roundtrip = %q", raw)
 	}
 	info, err := os.Stat(filepath.Join(home, CredentialsFile))
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil {
+		t.Fatalf("credentials file: %v", err)
+	}
+	// Windows keeps the unix permission bits only as a read-only flag; the
+	// requested 0600 arrives as 0666 there.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("credentials file mode = %v, want 0600", info.Mode())
 	}
 }

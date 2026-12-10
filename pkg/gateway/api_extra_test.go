@@ -37,6 +37,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	state "github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/stretchr/testify/require"
@@ -939,9 +940,7 @@ func TestProjectsCreateStoresTheCanonicalRoot(t *testing.T) {
 	s, _, _ := newProjectsTestServer(t)
 	target := projectTempRoot(t)
 	link := filepath.Join(t.TempDir(), "by-another-name")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
+	testkit.SymlinkOrSkip(t, target, link)
 	rec := doJSON(t, s, http.MethodPost, "/api/v1/projects", map[string]any{"name": "linked", "root": link})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
@@ -2583,7 +2582,7 @@ func TestChatMessagesToolImageRowCarriesNoBase64(t *testing.T) {
 	require.NotNil(t, user, "user row missing: %s", rec.Body.String())
 
 	require.Contains(t, tool.PartsJSON, `"file_reference"`)
-	require.Contains(t, tool.PartsJSON, imgPath)
+	require.Contains(t, tool.PartsJSON, testkit.JSONPath(t, imgPath))
 	require.Less(t, len(tool.PartsJSON), 2048, "tool row parts_json must stay small")
 	require.Empty(t, tool.Attachments, "a tool row must not surface attachments")
 
@@ -3835,7 +3834,7 @@ func TestProjectRuleDirValidationOnly(t *testing.T) {
 	// anywhere: neither is a layer of the project's chain.
 	require.NoError(t, os.MkdirAll(filepath.Join(root, ".git"), 0o755))
 	outside := t.TempDir()
-	require.NoError(t, os.Symlink(outside, filepath.Join(root, "linked")))
+	testkit.SymlinkOrSkip(t, outside, filepath.Join(root, "linked"))
 	for _, dir := range []string{".git", "linked", "."} {
 		_, ok := projectRulePath(root, dir)
 		require.False(t, ok, "dir=%s should be rejected", dir)
@@ -4267,10 +4266,10 @@ func TestWorkspaceTreeHidesSymlinksLeavingWorkspace(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(ws, "real.txt"), []byte("x"), 0o644))
 	outside := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(outside, "sub"), 0o755))
-	require.NoError(t, os.Symlink(outside, filepath.Join(ws, "out")))
+	testkit.SymlinkOrSkip(t, outside, filepath.Join(ws, "out"))
 	// A link whose target is inside the workspace stays listed, following the
 	// target's type.
-	require.NoError(t, os.Symlink(filepath.Join(ws, "real.txt"), filepath.Join(ws, "in")))
+	testkit.SymlinkOrSkip(t, filepath.Join(ws, "real.txt"), filepath.Join(ws, "in"))
 
 	rr := getWorkspaceTree(t, s, sid, "")
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
@@ -4282,7 +4281,7 @@ func TestWorkspaceTreeHidesSymlinksLeavingWorkspace(t *testing.T) {
 
 	s2, ws2, sid2 := workspaceTreeServer(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(ws2, "target"), 0o755))
-	require.NoError(t, os.Symlink(filepath.Join(ws2, "target"), filepath.Join(ws2, "in")))
+	testkit.SymlinkOrSkip(t, filepath.Join(ws2, "target"), filepath.Join(ws2, "in"))
 	rr = getWorkspaceTree(t, s2, sid2, "")
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), `"name":"in"`)
@@ -4314,7 +4313,7 @@ func TestWorkspaceSnippetRejectsSymlinkEscape(t *testing.T) {
 	s, ws, sid := workspaceTreeServer(t)
 	secret := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(secret, "secret.txt"), []byte("secret"), 0o644))
-	require.NoError(t, os.Symlink(filepath.Join(secret, "secret.txt"), filepath.Join(ws, "leak.txt")))
+	testkit.SymlinkOrSkip(t, filepath.Join(secret, "secret.txt"), filepath.Join(ws, "leak.txt"))
 	require.NoError(t, os.WriteFile(filepath.Join(ws, "..notes.md"), []byte("dots are a legal name"), 0o644))
 
 	rr := httptest.NewRecorder()
@@ -7107,11 +7106,11 @@ func TestRewindRoutes(t *testing.T) {
 	msgID := strconv.FormatInt(rowID, 10)
 	rec := do(http.MethodGet, "/api/chat/sessions/s1/rewind-preview?message_id="+msgID, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), a)
+	require.Contains(t, rec.Body.String(), testkit.JSONPath(t, a))
 
 	rec = do(http.MethodGet, "/api/chat/sessions/s1/file-changes", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), a)
+	require.Contains(t, rec.Body.String(), testkit.JSONPath(t, a))
 
 	rec = do(http.MethodGet, "/api/chat/sessions/s1/file-changes/diff?path="+esc, nil)
 	require.Equal(t, http.StatusOK, rec.Code)

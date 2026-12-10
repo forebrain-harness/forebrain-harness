@@ -1092,10 +1092,12 @@ func posixShellPath() string {
 			}
 		}
 		for _, name := range []string{"sh.exe", "bash.exe", "sh", "bash"} {
-			if p, err := exec.LookPath(name); err == nil {
-				posixShellLoc = p
-				return
+			p, err := exec.LookPath(name)
+			if err != nil || isWSLBashLauncher(p) {
+				continue
 			}
+			posixShellLoc = p
+			return
 		}
 		for _, base := range []string{
 			os.Getenv("ProgramFiles"),
@@ -1119,6 +1121,27 @@ func posixShellPath() string {
 		}
 	})
 	return posixShellLoc
+}
+
+// isWSLBashLauncher reports whether p is the Windows Subsystem for Linux
+// launcher rather than a POSIX shell over the Windows filesystem. System32's
+// bash.exe hands the command to a Linux distribution — a different "machine"
+// for it, whose launch can stall — and the Store alias under WindowsApps does
+// the same. A command typed into the project's terminal means this filesystem,
+// so the launcher is skipped and Git for Windows' shell is preferred.
+func isWSLBashLauncher(p string) bool {
+	if !strings.EqualFold(filepath.Base(p), "bash.exe") {
+		return false
+	}
+	parts := strings.FieldsFunc(strings.ToLower(filepath.Clean(p)), func(r rune) bool {
+		return r == '\\' || r == '/'
+	})
+	for _, part := range parts[:len(parts)-1] {
+		if part == "system32" || part == "windowsapps" {
+			return true
+		}
+	}
+	return false
 }
 
 // powershellPath locates PowerShell (Core "pwsh" preferred, then Windows

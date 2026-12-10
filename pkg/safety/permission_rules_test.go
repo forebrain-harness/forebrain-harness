@@ -16,6 +16,7 @@ import (
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"gopkg.in/yaml.v3"
 )
 
@@ -970,7 +971,9 @@ func TestCommandCaptureBoundsMemoryAndSpoolsFullOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	// Windows does not enforce the unix permission bits: the spool arrives as
+	// 0666 whatever the write asked for.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("spool mode=%o", info.Mode().Perm())
 	}
 }
@@ -1227,9 +1230,7 @@ func TestResolveNonGitAndSymlinkAreCanonical(t *testing.T) {
 	}
 	parent := t.TempDir()
 	link := filepath.Join(parent, "link")
-	if err := os.Symlink(plain, link); err != nil {
-		t.Fatal(err)
-	}
+	testkit.SymlinkOrSkip(t, plain, link)
 	project, err = Resolve(link)
 	if err != nil {
 		t.Fatal(err)

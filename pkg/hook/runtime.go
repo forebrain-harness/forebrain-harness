@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -233,6 +235,59 @@ func inHookExecution(ctx context.Context) bool {
 	return v
 }
 
+// posixShellForHooks locates a POSIX shell for a hook command on Windows:
+// sh or bash from PATH (never the Windows Subsystem for Linux launcher, which
+// runs a different filesystem), then Git for Windows' own locations. Git for
+// Windows puts sh.exe in usr\bin rather than on the system PATH, so a lookup
+// alone would fall through to cmd — whose quoting rules are not the POSIX ones
+// the same hook text uses on every other platform.
+func posixShellForHooks() string {
+	for _, name := range []string{"sh.exe", "bash.exe", "sh", "bash"} {
+		p, err := exec.LookPath(name)
+		if err != nil || isWSLBashLauncher(p) {
+			continue
+		}
+		return p
+	}
+	for _, base := range []string{
+		os.Getenv("ProgramFiles"),
+		os.Getenv("ProgramFiles(x86)"),
+		`C:\Program Files`,
+		`C:\Program Files (x86)`,
+	} {
+		if strings.TrimSpace(base) == "" {
+			continue
+		}
+		for _, rel := range []string{
+			filepath.Join("Git", "bin", "sh.exe"),
+			filepath.Join("Git", "usr", "bin", "sh.exe"),
+		} {
+			candidate := filepath.Join(base, rel)
+			if _, err := os.Stat(candidate); err == nil {
+				return candidate
+			}
+		}
+	}
+	return ""
+}
+
+// isWSLBashLauncher reports whether p is the Windows Subsystem for Linux
+// launcher rather than a shell over the Windows filesystem.
+func isWSLBashLauncher(p string) bool {
+	if !strings.EqualFold(filepath.Base(p), "bash.exe") {
+		return false
+	}
+	parts := strings.FieldsFunc(strings.ToLower(filepath.Clean(p)), func(r rune) bool {
+		return r == '\\' || r == '/'
+	})
+	for _, part := range parts[:len(parts)-1] {
+		if part == "system32" || part == "windowsapps" {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Runtime) executeCommandHook(ctx context.Context, hook appcfg.HookCommand, payload any) (HookResult, error) {
 	var result HookResult
 	b, err := json.Marshal(payload)
@@ -256,8 +311,25 @@ func (r *Runtime) executeCommandHook(ctx context.Context, hook appcfg.HookComman
 	switch shell {
 	case "powershell":
 		c = exec.CommandContext(cmdCtx, "pwsh", "-NoProfile", "-NonInteractive", "-Command", hook.Command)
+	case "cmd":
+		c = exec.CommandContext(cmdCtx, "cmd", "/d", "/c", hook.Command)
 	default:
-		c = exec.CommandContext(cmdCtx, "/bin/sh", "-lc", hook.Command)
+		// A hook command is shell text, and the shell it runs under is part of
+		// the contract with the config that wrote it. Unix has /bin/sh at that
+		// fixed path; Windows has no fixed one, but a Git for Windows install
+		// — which the product's own Windows setup requires — puts sh on the
+		// PATH, so the same POSIX text runs there too. With no POSIX shell at
+		// all the command falls through to cmd, whose spelling is the only
+		// thing that machine can run.
+		if runtime.GOOS == "windows" {
+			if sh := posixShellForHooks(); sh != "" {
+				c = exec.CommandContext(cmdCtx, sh, "-lc", hook.Command)
+			} else {
+				c = exec.CommandContext(cmdCtx, "cmd", "/d", "/c", hook.Command)
+			}
+		} else {
+			c = exec.CommandContext(cmdCtx, "/bin/sh", "-lc", hook.Command)
+		}
 	}
 	c.Stdin = bytes.NewReader(b)
 	c.Dir = r.hookWorkingDir()

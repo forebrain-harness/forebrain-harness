@@ -4504,6 +4504,12 @@ func selectCopiedText(r *Renderer) string {
 // terminal, so a drag over the page /connect printed selects it and the release
 // copies it — and a bare Esc is the person abandoning the sign-in.
 func TestAwaitSignInSelectsAndCopiesThePageWhileTheFlowRuns(t *testing.T) {
+	if !canGateTerminalReads {
+		// The wait only owns the terminal where a read can be gated and the
+		// flow's end observed beside it; elsewhere the sign-in is a plain
+		// wait, with no selection to make.
+		t.Skip("terminal reads cannot be gated on readiness on this platform")
+	}
 	r, row := signInWaitRenderer(t)
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -4596,13 +4602,13 @@ func TestAwaitSignInFallsBackWhenTheInputIsOwned(t *testing.T) {
 	defer pw.Close()
 
 	rs := newRawSelector(pr, r)
-	// readKey holds stdinReadMu for its whole call, so a modal reading the
-	// terminal is exactly this: the mutex taken.
-	stdinReadMu.Lock()
+	// A modal that owns the terminal holds the input pause for its whole
+	// lifetime; that depth is what says the terminal is taken.
+	acquireInteractiveInputPause()
 	taken := true
 	release := func() {
 		if taken {
-			stdinReadMu.Unlock()
+			releaseInteractiveInputPause()
 			taken = false
 		}
 	}
@@ -4661,6 +4667,11 @@ func TestAwaitSignInFallsBackWithoutAViewport(t *testing.T) {
 // TestAwaitSignInReportsAReadError: a terminal that has gone away is reported
 // instead of parking the whole setup on it.
 func TestAwaitSignInReportsAReadError(t *testing.T) {
+	if !canGateTerminalReads {
+		// The wait does not read the terminal here: it blocks on the flow's
+		// own outcome channel, so a dead fd is not its error to report.
+		t.Skip("terminal reads cannot be gated on readiness on this platform")
+	}
 	r, _ := signInWaitRenderer(t)
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -5133,6 +5144,13 @@ type connectPanelBox struct {
 
 func newConnectPanelBox(t *testing.T, width, height int) *connectPanelBox {
 	t.Helper()
+	// The panel owns the terminal while it runs, and a platform whose reads
+	// cannot be gated has no way to take it from the reader: there the
+	// panel is not offered at all. The cases below wait for a page that never
+	// comes, so they skip rather than spend their timeout on it.
+	if !canGateTerminalReads {
+		t.Skip("terminal reads cannot be gated on readiness on this platform")
+	}
 	r := newComposerRenderer(t, width, height)
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -5625,6 +5643,11 @@ func TestConnectPanelWithoutACapableSurfaceIsUnhandled(t *testing.T) {
 // The onboarding's own selector shows the same page: a standalone command owns
 // the whole screen, and its panel is that screen rather than a viewport overlay.
 func TestConnectPanelStandaloneShowsTheSamePage(t *testing.T) {
+	if !canGateTerminalReads {
+		// The panel only runs where the fd can be polled: the caller keeps its
+		// transcript page elsewhere — the plain-text path right above.
+		t.Skip("terminal reads cannot be gated on readiness on this platform")
+	}
 	out := &lockedBuffer{}
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -5696,10 +5719,10 @@ func TestConnectPanelReportsBusyInputInsteadOfPrinting(t *testing.T) {
 	transcriptBefore(t, box.r, "")
 	done := make(chan error, 1)
 	asked := 0
-	// The lock acquireComposerInput TryLocks is held by what stands for another
-	// modal in front of the terminal.
-	stdinReadMu.Lock()
-	t.Cleanup(stdinReadMu.Unlock)
+	// The input pause is held by what stands for another modal in front of
+	// the terminal: the depth is the ownership signal.
+	acquireInteractiveInputPause()
+	t.Cleanup(releaseInteractiveInputPause)
 
 	handled, err := box.sel.TryRunConnectPanel(context.Background(), func() ConnectPanelPage {
 		asked++
@@ -5722,6 +5745,108 @@ func TestConnectPanelReportsBusyInputInsteadOfPrinting(t *testing.T) {
 	}
 	if depth := interactiveInputPauseDepth.Load(); depth != 0 {
 		t.Fatalf("input pause depth = %d, want it untouched", depth)
+	}
+}
+
+// A modal that opens while the background reader is waiting for input takes
+// the terminal: a reader waiting for keys is not a dialog the person has to
+// complete.
+//
+// This is the bug that stopped the TUI from starting on Windows. The reader
+// there parks in a read it cannot cancel, so it holds the terminal for as long
+// as nobody types, and the modal took that for another dialog and refused to
+// open — the trust question at startup, and with it the whole launch. Where
+// reads can be gated the reader stops and the modal reads the terminal itself;
+// where they cannot, the reader keeps the terminal and hands the keys over, and
+// the modal gets them either way.
+func TestModalTakesTheTerminalWhileTheReaderWaits(t *testing.T) {
+	r := newComposerRenderer(t, 100, 40)
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	events := readRawInputEvents(ctx, pr, io.Discard, stubRawInputController{}, nil)
+	t.Cleanup(func() {
+		cancel()
+		pr.Close()
+		pw.Close()
+		for range events {
+		}
+	})
+	// The reader is alive once it has taken a byte off the terminal: it is
+	// back at the top of its loop, waiting for the next one. Only then does
+	// the panel open, so the case is the real one — a modal that opens while
+	// the reader is waiting, not a race between the two.
+	if _, err := pw.WriteString("x"); err != nil {
+		t.Fatalf("write to the reader: %v", err)
+	}
+	waitForReaderDelivery(t, events)
+	time.Sleep(100 * time.Millisecond)
+
+	rs := newRawSelector(pr, r)
+	type panelAnswer struct {
+		idx int
+		ok  bool
+		err error
+	}
+	answered := make(chan panelAnswer, 1)
+	go func() {
+		idx, ok, err := rs.reviewWith("Trust this folder?", nil, []string{"Quit", "Trust and continue"}, 0, "Esc to quit")
+		answered <- panelAnswer{idx: idx, ok: ok, err: err}
+	}()
+	// The panel owns the input before the key is typed: the reader hands the
+	// bytes to the panel that owns the input, and the panel has to own it
+	// before the key arrives.
+	waitForModalOwningInput(t)
+	if _, err := pw.WriteString("\r"); err != nil {
+		t.Fatalf("write the answer: %v", err)
+	}
+	select {
+	case got := <-answered:
+		if got.err != nil {
+			t.Fatalf("the panel failed to open: %v", got.err)
+		}
+		if !got.ok || got.idx != 0 {
+			t.Fatalf("the panel answered idx=%d ok=%t, want the action under the cursor", got.idx, got.ok)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the panel never saw the key")
+	}
+	if depth := interactiveInputPauseDepth.Load(); depth != 0 {
+		t.Fatalf("input pause depth = %d, want the terminal handed back", depth)
+	}
+}
+
+// waitForModalOwningInput waits until a modal holds the terminal input.
+func waitForModalOwningInput(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for interactiveInputPauseDepth.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the modal never took the terminal")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// waitForReaderDelivery waits until the input pipeline's reader has delivered
+// what it read: the reader is alive and back at the top of its loop.
+func waitForReaderDelivery(t *testing.T, events <-chan inputEvent) {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				t.Fatal("the input pipeline closed before it delivered anything")
+			}
+			if ev.kind == inputEventDraft && ev.draft != "" {
+				return
+			}
+		case <-deadline:
+			t.Fatal("the reader never delivered what it read")
+		}
 	}
 }
 

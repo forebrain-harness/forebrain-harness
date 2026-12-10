@@ -300,6 +300,26 @@ it appends the User `PATH` (where winget and rustup record their tools) to the
 process it starts. A tool still reported missing was installed outside those
 paths — reopen the terminal, or add its folder to the User `PATH` yourself.
 
+`scripts/fetch-libtokenizers.sh windows/amd64` writes two things into
+`third_party/libtokenizers/windows_amd64/`: the Rust-built `libtokenizers.a`
+and `libwinfutex.a`, an import stub for the Windows 8 futex APIs
+(`WaitOnAddress`, `WakeByAddressSingle`, `WakeByAddressAll`) that Rust's
+standard library uses. Those live in the `api-ms-win-core-synch-l1-2-0` API
+set, and a mingw-w64 whose `kernel32` import library does not list them
+cannot resolve them — the link dies with `undefined reference to
+`WaitOnAddress'`. The stub names them through the API set, so the link works
+with any mingw-w64.
+
+The test binaries load `pdfium.dll` at run time, and `go test` starts each one
+from a temporary directory — so a bare `go test` needs the fetched library's
+directory on `PATH`:
+
+```bash
+PATH="$PWD/third_party/pdfium/windows_amd64/bin:$PATH" go test -tags fts5 ./...
+```
+
+`make test` does this for you.
+
 On a network where `github.com` is slow or blocked, set
 `FOREBRAIN_GITHUB_MIRROR` (e.g. `https://ghfast.top/`) or a proxy — the pinned
 sha256 still decides what is accepted:

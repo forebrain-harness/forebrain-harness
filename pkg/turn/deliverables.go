@@ -36,8 +36,11 @@ import (
 // turnDeliverableTimeout bounds one top-up: it runs under the session lock
 // at the turn's very end, so it may add at most this much to the wait, and a
 // path that cannot be finished in time is left to the next turn's comparison
-// rather than to an unbounded hold.
-const turnDeliverableTimeout = 10 * time.Second
+// rather than to an unbounded hold. A var only so the tests can widen it —
+// a machine with every other package's suite churning the disk at the same
+// time can stall one SQLite read for seconds, and the top-up's own promise
+// (best effort, never fails the turn) is what the bound protects.
+var turnDeliverableTimeout = 10 * time.Second
 
 // turnDeliverablePathLimit caps how many paths one top-up registers, the same
 // ceiling the batch outputs scan carries: past it the claim the list makes

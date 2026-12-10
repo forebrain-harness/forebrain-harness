@@ -4449,7 +4449,9 @@ func (s *rawSelector) dispatchMouse(mev sgrMouseEvent) {
 	}
 	// Stamped before the renderer's lock is taken: a paint in progress on the
 	// main loop must not decide which screen this report is resolved against.
-	ev.at = time.Now()
+	// The modal runs on the loop, so the newest paint is stable here, and the
+	// stamp never falls behind it.
+	ev.at = s.renderer.nowForEvent()
 	// A release that ended a drag copied a selection, unless the modal's field
 	// takes it (withFieldProbe); only a plain click moves the caret, which is
 	// what the modal's placeCaret does with the overlay-relative position of
@@ -4868,6 +4870,13 @@ func (s *rawSelector) discardPreOpenInput() {
 	if s == nil || s.in == nil || !s.inViewportOverlay() {
 		return
 	}
+	if !s.modalReadsTerminalDirectly() {
+		// The background reader owns the fd here and hands its bytes over
+		// through the pending queue: the pre-open bytes are whatever it has
+		// already queued, and draining the fd instead would race its read.
+		takePendingTerminalInput()
+		return
+	}
 	stdinReadMu.Lock()
 	defer stdinReadMu.Unlock()
 	drainImmediatelyAvailableInput(s.in)
@@ -4924,36 +4933,46 @@ func (s *rawSelector) tryAcquireComposerInput() (func(), bool) {
 // for it to acknowledge, so this caller's reads cannot race it. The returned
 // closure resumes the reader. ok is false when another modal already owns it.
 func (s *rawSelector) pauseSharedInput() (func(), bool) {
-	if !stdinReadMu.TryLock() {
+	// Another modal owns the input: refuse. The pause depth is the ownership
+	// signal — a modal holds the terminal for its whole lifetime, not just
+	// while a read is in flight, so the gaps between key reads are not a
+	// window in which a second modal may take it. The terminal fd itself is
+	// not the signal: the background reader holds it for as long as it waits
+	// for input on a platform that cannot gate reads, and a reader waiting
+	// for input is not a dialog the person has to complete.
+	if modalOwnsTerminalInput() {
 		return func() {}, false
 	}
 	acquireInteractiveInputPause()
-	stdinReadMu.Unlock()
-	// Wait for the inner goroutine to acknowledge the pause, retrying with
-	// a doubling timeout when the viewport-mode input pipeline is active.
-	// The inner goroutine normally responds within 2 ms, but when the
-	// middle-goroutine pipeline is congested it may take longer.  Outside
-	// of viewport mode (tests, non-TTY) there is no background reader, so
-	// we skip the retry and rely on the original 50 ms timeout.
-	pauseInteractiveInputReadAndWait(50 * time.Millisecond)
-	if s.inViewportOverlay() {
-		deadline := time.Now().Add(2 * time.Second)
-		limit := 100 * time.Millisecond
-		for time.Now().Before(deadline) && interactiveInputPaused.Load() && !interactiveInputPausedAck.Load() {
-			pauseInteractiveInputReadAndWait(limit)
-			limit *= 2
-			if limit > 200*time.Millisecond {
-				limit = 200 * time.Millisecond
+	if canGateTerminalReads {
+		// Wait for the inner goroutine to acknowledge the pause, retrying with
+		// a doubling timeout when the viewport-mode input pipeline is active.
+		// The inner goroutine normally responds within 2 ms, but when the
+		// middle-goroutine pipeline is congested it may take longer.  Outside
+		// of viewport mode (tests, non-TTY) there is no background reader, so
+		// we skip the retry and rely on the original 50 ms timeout.
+		pauseInteractiveInputReadAndWait(50 * time.Millisecond)
+		if s.inViewportOverlay() {
+			deadline := time.Now().Add(2 * time.Second)
+			limit := 100 * time.Millisecond
+			for time.Now().Before(deadline) && interactiveInputPaused.Load() && !interactiveInputPausedAck.Load() {
+				pauseInteractiveInputReadAndWait(limit)
+				limit *= 2
+				if limit > 200*time.Millisecond {
+					limit = 200 * time.Millisecond
+				}
 			}
 		}
 	}
-	// Re-acquire stdinReadMu to drain any read that started before the inner
-	// goroutine reached its pause check. By the time we unlock, the inner
-	// goroutine is either in its pause loop (not holding the lock) or it has
-	// just finished a read and is now acknowledging — in either case the next
-	// readKey() call has exclusive access to stdin.
-	stdinReadMu.Lock()
-	stdinReadMu.Unlock()
+	if s.modalReadsTerminalDirectly() {
+		// Re-acquire stdinReadMu to drain any read that started before the inner
+		// goroutine reached its pause check. By the time we unlock, the inner
+		// goroutine is either in its pause loop (not holding the lock) or it has
+		// just finished a read and is now acknowledging — in either case the next
+		// readKey() call has exclusive access to stdin.
+		stdinReadMu.Lock()
+		stdinReadMu.Unlock()
+	}
 	return func() { releaseInteractiveInputPause() }, true
 }
 
@@ -5093,22 +5112,76 @@ func (s *rawSelector) readKey() (parsedKey, error) {
 	return s.readKeyWithMode(false)
 }
 
+// readModalByte reads one byte of the modal's input.
+//
+// Where the modal owns the terminal fd it reads the fd itself: the bytes
+// already queued (a key handed back after a bare Esc, the startup theme
+// probe's byte) come first, then the fd. Where the background reader owns
+// the fd — a platform that cannot gate terminal reads — the modal takes the
+// bytes the reader hands over through the pending queue instead, because the
+// reader is parked in a read it cannot cancel and would otherwise take the
+// keys the modal is waiting for.
+func (s *rawSelector) readModalByte() (byte, error) {
+	if !s.modalReadsTerminalDirectly() {
+		b, ok := waitForPendingTerminalInputByte(0)
+		if !ok {
+			return 0, io.EOF
+		}
+		return b, nil
+	}
+	if queued, ok := takePendingTerminalInputByte(); ok {
+		return queued, nil
+	}
+	buf := make([]byte, 1)
+	if _, err := s.in.Read(buf); err != nil {
+		return 0, err
+	}
+	return buf[0], nil
+}
+
+// readModalByteWithin reads one byte of the modal's input, waiting at most d
+// for it to arrive. It reports false when nothing arrived in time.
+func (s *rawSelector) readModalByteWithin(d time.Duration) (byte, bool, error) {
+	if !s.modalReadsTerminalDirectly() {
+		b, ok := waitForPendingTerminalInputByte(d)
+		if !ok {
+			return 0, false, nil
+		}
+		return b, true, nil
+	}
+	readable, _ := pollReadableInputFD(int(s.in.Fd()), int(d/time.Millisecond))
+	if !readable {
+		return 0, false, nil
+	}
+	buf := make([]byte, 1)
+	n, err := s.in.Read(buf)
+	if err != nil {
+		return 0, false, err
+	}
+	if n == 0 {
+		return 0, false, nil
+	}
+	return buf[0], true, nil
+}
+
 func (s *rawSelector) readKeyWithMode(multiline bool) (parsedKey, error) {
 	// Hold stdinReadMu for the entire call so follow-up reads for escape
 	// sequences and UTF-8 continuation bytes are also serialised against
 	// the background reader goroutine. All callers of readKey run inside
 	// a modal overlay that has already paused the background reader via
-	// acquireComposerInput, so the mutex is uncontended.
-	stdinReadMu.Lock()
-	defer stdinReadMu.Unlock()
+	// acquireComposerInput, so the mutex is uncontended. A modal that does
+	// not read the terminal fd itself takes its bytes from the pending queue
+	// instead, and must not take the mutex: the background reader holds it
+	// for as long as it waits for input there.
+	if s.modalReadsTerminalDirectly() {
+		stdinReadMu.Lock()
+		defer stdinReadMu.Unlock()
+	}
 
-	buf := make([]byte, 1)
-	if queued, ok := takePendingTerminalInputByte(); ok {
-		buf[0] = queued
-	} else if _, err := s.in.Read(buf); err != nil {
+	b, err := s.readModalByte()
+	if err != nil {
 		return parsedKey{}, err
 	}
-	b := buf[0]
 
 	switch b {
 	case 0x03:
@@ -5130,44 +5203,36 @@ func (s *rawSelector) readKeyWithMode(multiline bool) (parsedKey, error) {
 		// Check if more bytes follow within a short window (50ms).
 		// In a real terminal, escape sequences arrive as a burst; bare Esc
 		// has no follow-up. On a pipe, data is immediately available.
-		fd := int(s.in.Fd())
-		readable, _ := pollReadableInputFD(fd, 50)
-		if !readable {
+		next, ok, err := s.readModalByteWithin(50 * time.Millisecond)
+		if err != nil || !ok {
 			return parsedKey{kind: rawKeyEscape}, nil
 		}
-		next := make([]byte, 1)
-		n, err := s.in.Read(next)
-		if err != nil || n == 0 {
-			return parsedKey{kind: rawKeyEscape}, nil
-		}
-		if next[0] != '[' && next[0] != 'O' {
-			if multiline && (next[0] == '\r' || next[0] == '\n') {
+		if next != '[' && next != 'O' {
+			if multiline && (next == '\r' || next == '\n') {
 				return parsedKey{kind: rawKeyNewline}, nil
 			}
 			// Not part of a sequence: it is the next keypress, read one chunk
 			// early. Hand it back to the input pipeline instead of dropping it.
-			keepTerminalInputForInputPipeline(next)
+			keepTerminalInputForInputPipeline([]byte{next})
 			return parsedKey{kind: rawKeyEscape}, nil
 		}
 		// SGR mouse report: ESC [ < Cb ; Cx ; Cy (M|m). Read until the M/m
 		// terminator rather than the A-Z/~ terminator the arrow-key loop below
 		// expects — a release ('m') would otherwise never terminate that loop.
-		if next[0] == '[' {
-			peek := make([]byte, 1)
-			pn, perr := s.in.Read(peek)
-			if perr != nil || pn == 0 {
+		if next == '[' {
+			peek, perr := s.readModalByte()
+			if perr != nil {
 				return parsedKey{kind: rawKeyEscape}, nil
 			}
-			if peek[0] == '<' {
+			if peek == '<' {
 				seq := []byte{'[', '<'}
 				for {
-					tb := make([]byte, 1)
-					tn, terr := s.in.Read(tb)
-					if terr != nil || tn == 0 {
+					tb, terr := s.readModalByte()
+					if terr != nil {
 						return parsedKey{kind: rawKeyNone}, nil
 					}
-					seq = append(seq, tb[0])
-					if tb[0] == 'M' || tb[0] == 'm' {
+					seq = append(seq, tb)
+					if tb == 'M' || tb == 'm' {
 						full := append([]byte{0x1b}, seq...)
 						if mev, ok := parseSGRMouse(full); ok {
 							return parsedKey{kind: rawKeyMouse, mouse: mev}, nil
@@ -5181,11 +5246,11 @@ func (s *rawSelector) readKeyWithMode(multiline bool) (parsedKey, error) {
 			}
 			// Not a mouse report — fall through with the byte we peeked already
 			// part of the sequence.
-			seq := []byte{next[0], peek[0]}
+			seq := []byte{next, peek}
 			return s.readEscapeTail(seq)
 		}
 		// Read until we get a terminator (A-Z or ~)
-		seq := []byte{next[0]}
+		seq := []byte{next}
 		return s.readEscapeTail(seq)
 	case '\r':
 		return parsedKey{kind: rawKeyEnter}, nil
@@ -5209,12 +5274,11 @@ func (s *rawSelector) readKeyWithMode(multiline bool) (parsedKey, error) {
 	// UTF-8: accumulate multi-byte rune
 	pending := []byte{b}
 	for !utf8.FullRune(pending) {
-		extra := make([]byte, 1)
-		n, err := s.in.Read(extra)
-		if err != nil || n == 0 {
+		extra, err := s.readModalByte()
+		if err != nil {
 			return parsedKey{kind: rawKeyNone}, nil
 		}
-		pending = append(pending, extra[0])
+		pending = append(pending, extra)
 		if len(pending) > 4 {
 			return parsedKey{kind: rawKeyNone}, nil
 		}
@@ -5254,12 +5318,11 @@ func (s *rawSelector) readEscapeTail(seq []byte) (parsedKey, error) {
 				return mapEscapeSeq(seq), nil
 			}
 		}
-		tb := make([]byte, 1)
-		tn, terr := s.in.Read(tb)
-		if terr != nil || tn == 0 {
+		tb, terr := s.readModalByte()
+		if terr != nil {
 			return parsedKey{kind: rawKeyEscape}, nil
 		}
-		seq = append(seq, tb[0])
+		seq = append(seq, tb)
 		if len(seq) > 32 {
 			return parsedKey{kind: rawKeyNone}, nil
 		}
@@ -5270,15 +5333,11 @@ func (s *rawSelector) readBracketedPaste() (parsedKey, error) {
 	end := []byte{0x1b, '[', '2', '0', '1', '~'}
 	var content []byte
 	for {
-		b := make([]byte, 1)
-		n, err := s.in.Read(b)
+		b, err := s.readModalByte()
 		if err != nil {
 			return parsedKey{}, err
 		}
-		if n == 0 {
-			continue
-		}
-		content = append(content, b[0])
+		content = append(content, b)
 		if bytes.HasSuffix(content, end) {
 			content = content[:len(content)-len(end)]
 			return parsedKey{kind: rawKeyPaste, text: sanitizeTerminalInputText(string(content))}, nil

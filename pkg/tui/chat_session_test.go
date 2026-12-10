@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -735,7 +736,14 @@ func TestBuildSurfaceToolApprovalRequestIncludesRequestPermissionsSuggestion(t *
 	if err != nil {
 		t.Fatalf("CreateRun error: %v", err)
 	}
-	payload := map[string]any{"request_permissions": true, "permissions": map[string]any{"file_system": map[string]any{"read": []string{"/tmp/external"}}}}
+	// The requested path is absolute in the host's own spelling: the
+	// normalization keeps what it is given and a volume-less "/tmp/external"
+	// is not absolute on Windows.
+	external := "/tmp/external"
+	if runtime.GOOS == "windows" {
+		external = `C:\external`
+	}
+	payload := map[string]any{"request_permissions": true, "permissions": map[string]any{"file_system": map[string]any{"read": []string{external}}}}
 	act, err := actions.CreatePending(ctx, "s1", "request_permissions", payload)
 	if err != nil {
 		t.Fatalf("CreatePending error: %v", err)
@@ -744,7 +752,7 @@ func TestBuildSurfaceToolApprovalRequestIncludesRequestPermissionsSuggestion(t *
 		RunID:         run.ID,
 		ActionID:      act.ID,
 		ToolName:      "request_permissions",
-		ToolInputJSON: `{"request_permissions":true,"permissions":{"file_system":{"read":["/tmp/external"]}}}`,
+		ToolInputJSON: fmt.Sprintf(`{"request_permissions":true,"permissions":{"file_system":{"read":[%q]}}}`, external),
 	}); err != nil {
 		t.Fatalf("SetWaitingAction error: %v", err)
 	}
@@ -763,7 +771,7 @@ func TestBuildSurfaceToolApprovalRequestIncludesRequestPermissionsSuggestion(t *
 	if req.RequestedPermissions == nil || req.RequestedPermissions.Scope != safety.GrantScopeTurn || len(req.RequestedPermissions.Permissions.FileSystem.Entries) != 1 {
 		t.Fatalf("missing normalized request permissions: %+v", req.RequestedPermissions)
 	}
-	if req.RequestedPermissions.Permissions.FileSystem.Entries[0].Path.Path != "/tmp/external" {
+	if req.RequestedPermissions.Permissions.FileSystem.Entries[0].Path.Path != external {
 		t.Fatalf("unexpected requested path: %+v", req.RequestedPermissions)
 	}
 }
@@ -2803,7 +2811,14 @@ func TestHandleSandboxSlashStatus(t *testing.T) {
 	s.cfg().SandboxWorkspaceWrite.NetworkAccess = appcfg.BoolPtr(true)
 	reply, handled := s.HandleSandboxSlash("s1", "tui", nil)
 	require.True(t, handled)
-	require.Contains(t, reply, "Files: commands can read files and change them only in the workspace, $TMPDIR, /tmp, /tmp/allowed.")
+	// The implicit writable roots are the platform's own: a Windows sandbox
+	// grants the temp directory ($TMPDIR) but no /tmp, which is a unix
+	// convention the platform does not have.
+	wantFiles := "Files: commands can read files and change them only in the workspace, $TMPDIR, /tmp, /tmp/allowed."
+	if runtime.GOOS == "windows" {
+		wantFiles = "Files: commands can read files and change them only in the workspace, $TMPDIR, /tmp/allowed."
+	}
+	require.Contains(t, reply, wantFiles)
 	require.Contains(t, reply, "Network: commands can reach the internet.")
 	require.Contains(t, reply, "Enforcement: ")
 	require.NotContains(t, reply, "_")
@@ -2836,6 +2851,13 @@ func TestHandleSandboxSlashDoesNotChangeMode(t *testing.T) {
 // The diagnostics are part of the single report; there is no `doctor`
 // subcommand to reach them with.
 func TestSandboxReportShowsUnavailableReason(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// This case empties PATH to take a helper-based sandbox (bwrap) away.
+		// The Windows sandbox is a restricted token held by the process, not
+		// a program found on PATH, so the unavailable reason cannot be
+		// produced that way here.
+		t.Skip("the Windows sandbox does not depend on a helper on PATH")
+	}
 	t.Setenv("PATH", "")
 	s := sessionEnv{}.session()
 	s.cfg().SandboxMode = appcfg.SandboxModeWorkspaceWrite
@@ -3000,7 +3022,7 @@ body`), 0o600))
 			}
 		}
 	})
-	s.InstallSkillPackageAsync(context.Background(), "file://"+repo, "workspace")
+	s.InstallSkillPackageAsync(context.Background(), fileSourceRef(repo), "workspace")
 	var finished SkillInstallDoneMsg
 	select {
 	case finished = <-done:
@@ -3037,7 +3059,7 @@ func TestInstallSkillPackageAsyncReportsProgressBeforeCompletion(t *testing.T) {
 			}
 		}
 	})
-	s.InstallSkillPackageAsync(context.Background(), "file://"+filepath.Join(home, "missing-repo"), "workspace")
+	s.InstallSkillPackageAsync(context.Background(), fileSourceRef(filepath.Join(home, "missing-repo")), "workspace")
 	select {
 	case first := <-progress:
 		require.NotEmpty(t, first.ID)
@@ -3070,7 +3092,7 @@ func TestInstallSkillPackageAsyncReportsFailure(t *testing.T) {
 			}
 		}
 	})
-	s.InstallSkillPackageAsync(context.Background(), "file://"+filepath.Join(home, "missing-repo"), "workspace")
+	s.InstallSkillPackageAsync(context.Background(), fileSourceRef(filepath.Join(home, "missing-repo")), "workspace")
 	select {
 	case finished := <-done:
 		require.Error(t, finished.Err)
@@ -6668,11 +6690,15 @@ func awaitResumedRun(t *testing.T, s *ChatSession, sessionID string) testutil.Sc
 // resume path for real rather than hitting the Idempotent short-circuit.
 func decideApproval(t *testing.T, s *ChatSession, sessionID, actionID string, decision turn.ToolApprovalDecision) {
 	t.Helper()
-	for attempt := 0; attempt < 6; attempt++ {
+	// The budget is the resumed run's startup, not a latency assertion: on a
+	// loaded machine the run has to be picked up, its tool spawned and its
+	// wait row cleared. A machine whose CPU is already spoken for measured
+	// over ten seconds here, so the bound is generous on purpose.
+	for attempt := 0; attempt < 60; attempt++ {
 		if err := s.completeSurfaceToolApprovalDecision(context.Background(), actionID, decision); err != nil {
 			t.Fatalf("completeSurfaceToolApprovalDecision (attempt %d): %v", attempt, err)
 		}
-		deadline := time.Now().Add(300 * time.Millisecond)
+		deadline := time.Now().Add(500 * time.Millisecond)
 		for time.Now().Before(deadline) {
 			got := captureCharacterization(t, s, sessionID)
 			cleared := true
@@ -11730,20 +11756,14 @@ func TestApprovalConfirmationTextPlanReviewRequest(t *testing.T) {
 
 // stubRawInputController is defined in run_test.go.
 
-// TestNestedAcquireComposerInputInnerReleaseResumesReader reproduces the
-// deadlock/race when a selector (acquireComposerInput #1) is active and a
-// tool-approval overlay (acquireComposerInput #2) is nested inside it.
-//
-// The inner release() calls resumeInteractiveInputRead(), which resumes the
-// background raw reader while the outer selector still believes it owns stdin.
-// The two then race for stdin bytes; a split escape sequence can leave the
-// selector's readKey blocked forever, freezing the TUI (caret blinks, no
-// input, no scroll).
-//
-// Expected (correct) behaviour: the reader must stay PAUSED after the inner
-// release, and only resume when the outermost release runs. With the current
-// non-nested pause flag, the inner release prematurely resumes the reader.
-func TestNestedAcquireComposerInputInnerReleaseResumesReader(t *testing.T) {
+// TestNestedAcquireComposerInputIsRefused pins the ownership contract: a
+// modal owns the terminal for its whole lifetime, not just while a read is in
+// flight, so a second modal that asks for it while the first is open is told
+// it is busy. Letting it in through the gaps between the first modal's reads
+// is what used to put two readers on one fd — the split-escape freeze — and
+// an inner release then resumed the reader under the still-open outer modal.
+// The owner's release is the one that resumes the reader.
+func TestNestedAcquireComposerInputIsRefused(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// Start from a known-clean state: force-resume the reader and reset the
@@ -11785,22 +11805,18 @@ func TestNestedAcquireComposerInputInnerReleaseResumesReader(t *testing.T) {
 		t.Fatal("expected reader paused after outer acquireComposerInput")
 	}
 
-	// Simulate the approval overlay nesting inside the selector.
-	releaseInner, err := rs.acquireComposerInput()
-	if err != nil {
-		t.Fatalf("inner acquireComposerInput: %v", err)
+	// A second modal asking for the terminal while the first owns it is
+	// refused — the caller surfaces "another dialog is active" instead of
+	// interleaving its reads with the owner's.
+	if release, err := rs.acquireComposerInput(); !errors.Is(err, errStdinBusy) {
+		release()
+		t.Fatalf("nested acquireComposerInput = %v, want %v", err, errStdinBusy)
 	}
-	// Inner release runs (approval resolved).
-	releaseInner()
-
-	// After the inner release, the outer selector is still active, so the
-	// background reader MUST still be paused. If it was resumed, the reader
-	// races the selector's readKey for stdin.
 	if !interactiveInputPaused.Load() {
-		t.Fatal("BUG REPRODUCED: inner release resumed the background reader while the outer selector is still active -> stdin race / freeze")
+		t.Fatal("a refused nested acquire must leave the reader paused")
 	}
 
-	// Outer release resumes the reader.
+	// The owner's release resumes the reader.
 	releaseOuter()
 	// Give the reader a moment to observe the resume.
 	deadline := time.Now().Add(time.Second)

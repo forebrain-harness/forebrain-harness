@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func assertNoTempLeftovers(t *testing.T, dir, name string) {
@@ -68,9 +70,7 @@ func TestWriteFileAtomicWritesThroughASymlink(t *testing.T) {
 		t.Fatalf("seed real file: %v", err)
 	}
 	link := filepath.Join(dir, "link.yaml")
-	if err := os.Symlink(real, link); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, real, link)
 
 	if err := writeFileAtomic(link, []byte("new"), 0o600); err != nil {
 		t.Fatalf("write through symlink: %v", err)
@@ -115,6 +115,13 @@ func TestWriteFileAtomicFallsBackInPlace(t *testing.T) {
 // of the two payloads: under the truncate-then-write of os.WriteFile a reader
 // observes empty or half files; under the temp-file rename it never does.
 func TestWriteFileAtomicNeverExposesAPartialFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Windows refuses to replace a file a reader holds without delete
+		// sharing, and the writer falls back to an in-place write (logged) —
+		// which is not atomic. The promise is the platforms that can rename.
+		t.Skip("Windows falls back to an in-place write when the file is open")
+	}
+
 	dir := t.TempDir()
 	path := filepath.Join(dir, "forebrain.yaml")
 	a := bytes.Repeat([]byte("A"), 256*1024)

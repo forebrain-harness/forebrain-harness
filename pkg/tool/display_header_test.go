@@ -1,6 +1,8 @@
 package tool
 
 import (
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -12,24 +14,35 @@ import (
 // path inside the working directory is shown relative to it and one outside it
 // stays absolute, and a call that never ran is "Canceled" — never "Denied".
 func TestDisplayHeaderIsTheTerminalsWording(t *testing.T) {
+	// The root is absolute in the host's spelling: "/work/proj" has no volume
+	// on Windows, so nothing would be read as inside it there. The relative
+	// form of a header is slash-spelled on every platform.
 	cwd := "/work/proj"
+	if runtime.GOOS == "windows" {
+		cwd = `C:\work\proj`
+	}
+	outside := "/etc/hosts"
+	if runtime.GOOS == "windows" {
+		outside = `C:\etc\hosts`
+	}
+	inside := filepath.Join(cwd, "a", "b.go")
 	frame := func(title string, meta ToolMeta) DisplayFrame {
 		meta.ToolName = title
 		return DisplayFrame{Title: title, Meta: meta, Final: true}
 	}
 	header := func(f DisplayFrame) string { return DisplayHeader(f, cwd) }
 
-	read := frame("read_file", ToolMeta{Status: "completed", Input: map[string]any{"file_path": "/work/proj/a/b.go"}, ResultLines: 96})
+	read := frame("read_file", ToolMeta{Status: "completed", Input: map[string]any{"file_path": inside}, ResultLines: 96})
 	require.Equal(t, "Read a/b.go lines 1-96", header(read))
-	read.Meta.Input = map[string]any{"file_path": "/etc/hosts"}
-	require.Equal(t, "Read /etc/hosts lines 1-96", header(read))
+	read.Meta.Input = map[string]any{"file_path": outside}
+	require.Equal(t, "Read "+outside+" lines 1-96", header(read))
 
 	// A call under 100ms has no time worth reading: the header says nothing
 	// about it rather than "<0.1s".
 	read.Duration = 40 * time.Millisecond
-	require.Equal(t, "Read /etc/hosts lines 1-96", header(read))
+	require.Equal(t, "Read "+outside+" lines 1-96", header(read))
 	read.Duration = 1200 * time.Millisecond
-	require.Equal(t, "Read /etc/hosts lines 1-96 1.2s", header(read))
+	require.Equal(t, "Read "+outside+" lines 1-96 1.2s", header(read))
 	// The time itself is still a fact where one is stated for the model.
 	require.Equal(t, "<0.1s", FormatDuration(40*time.Millisecond))
 	require.Equal(t, "", FormatCardDuration(40*time.Millisecond))

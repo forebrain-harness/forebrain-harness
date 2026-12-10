@@ -1745,6 +1745,13 @@ func TestSubmitCodingTopUpSkipsDeletedGitAndOutside(t *testing.T) {
 // 250 candidates register exactly the 200 whose paths sort first, so two runs
 // over one write set deliver the same rows.
 func TestSubmitCodingTopUpTruncatesAtLimitSorted(t *testing.T) {
+	// The top-up's own clock is tuned for a session's turn end, where the disk
+	// is idle. The full suite runs every package's binary at once, and on a
+	// busy machine that can stall one SQLite read for seconds; this case only
+	// pins the cap and the order, so it gives the top-up room to finish.
+	was := turnDeliverableTimeout
+	turnDeliverableTimeout = 60 * time.Second
+	t.Cleanup(func() { turnDeliverableTimeout = was })
 	env := newDeliverableEnv(t, state.ProjectTypeCoding)
 	const candidates = 250
 	var all []string

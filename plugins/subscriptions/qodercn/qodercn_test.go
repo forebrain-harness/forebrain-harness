@@ -258,10 +258,13 @@ func TestCryptoModelCacheRoundTripAndFraming(t *testing.T) {
 
 func TestIdentityMachineOSUsesTheClientSpellings(t *testing.T) {
 	os := MachineOS()
-	arch, platform, ok := strings.Cut(os, "_")
-	if !ok {
+	// The arch itself carries an underscore (x86_64), so the platform is the
+	// token after the LAST underscore, not the first.
+	last := strings.LastIndex(os, "_")
+	if last <= 0 {
 		t.Fatalf("MachineOS = %q, want arch_os", os)
 	}
+	arch, platform := os[:last], os[last+1:]
 	if runtime.GOARCH == "amd64" && arch != "x86_64" {
 		t.Fatalf("amd64 must report x86_64, got %q", arch)
 	}
@@ -320,8 +323,12 @@ func TestIdentityGeneratesItsOwnWhenNoOfficialInstall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("machine file: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("machine file mode = %o, want 0600", perm)
+	// Windows does not enforce the unix permission bits; the file arrives as
+	// 0666 there whatever the write asked for.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("machine file mode = %o, want 0600", perm)
+		}
 	}
 }
 

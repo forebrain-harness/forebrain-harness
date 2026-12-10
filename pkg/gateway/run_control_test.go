@@ -3072,7 +3072,10 @@ func TestWebSteerCarriesItsImagesAndTheirFiles(t *testing.T) {
 	require.Len(t, parts, 3, "%#v", parts)
 	require.Equal(t, "look at this", parts[0].Text)
 	require.Equal(t, llm.ContentTypeImageBase64, parts[1].Type)
-	require.True(t, strings.HasPrefix(parts[2].Text, "[Image: source: /") && strings.HasSuffix(parts[2].Text, filepath.Join("docs", "shot.png")+"]"), parts[2].Text)
+	// The note names the image by an absolute path in the host's spelling
+	// ("/…" on unix, "C:\…" on Windows) and ends with the relative mention.
+	source := strings.TrimSuffix(strings.TrimPrefix(parts[2].Text, "[Image: source: "), "]")
+	require.True(t, filepath.IsAbs(source) && strings.HasSuffix(source, filepath.Join("docs", "shot.png")), parts[2].Text)
 
 	// The queue still shows the message the user wrote.
 	require.Equal(t, []string{"look at this"}, toPendingInputPreview(q.Preview()).PendingSteers)

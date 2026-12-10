@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +77,12 @@ func TestUserShellAlwaysUsesFullAccess(t *testing.T) {
 }
 
 func TestDecideReportsUnavailableReasonWhenSandboxBackendMissing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// The Windows backend is the process's own restricted token: it needs
+		// no program on PATH, so emptying PATH cannot make it unavailable.
+		t.Skip("the Windows sandbox backend needs no PATH program")
+	}
+
 	t.Setenv("PATH", "")
 	m := NewManager()
 	cfg := &appcfg.Root{}
@@ -95,7 +102,9 @@ func TestRunCommandReturnsExecutorTimingOnSuccessAndFailure(t *testing.T) {
 		ToolKind: ToolKindShell,
 		Command:  "printf ok",
 		WorkDir:  t.TempDir(),
-		Timeout:  time.Second,
+		// A login shell has to start first (and on a loaded machine that is
+		// seconds); this case pins the timing facts, not the startup cost.
+		Timeout: 30 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("success RunCommand: %v", err)
@@ -131,7 +140,7 @@ func TestRunCommandStreamsOutputBeforeCompletion(t *testing.T) {
 			ToolKind: ToolKindShell,
 			Command:  "printf first; sleep 0.5; printf second >&2",
 			WorkDir:  t.TempDir(),
-			Timeout:  3 * time.Second,
+			Timeout:  30 * time.Second,
 			OnOutput: func(stream OutputStream, chunk []byte) {
 				select {
 				case firstChunk <- string(stream) + ":" + string(chunk):
@@ -168,6 +177,12 @@ func TestRunCommandStreamsOutputBeforeCompletion(t *testing.T) {
 // What a conversation may do is the permission engine's answer, made before
 // this call.
 func TestRunCommandRunsOnTheHostWhenTheBackendIsUnavailable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// The forced-unavailable seam drives the helper-based backends; the
+		// Windows backend is present by construction.
+		t.Skip("the Windows sandbox backend cannot be made unavailable this way")
+	}
+
 	t.Setenv("PATH", "")
 	restore := SetSandboxAvailableForTest(false)
 	defer restore()
@@ -438,6 +453,12 @@ func TestRunHostCommandTimeout(t *testing.T) {
 // sandbox" — is not repeated as "not enforced". A sandbox that should be
 // running and cannot still names why.
 func TestSandboxStatusLineReadsTheEffectiveStatus(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// An empty PATH does not disable the Windows backend (a restricted
+		// token), so the "not enforced" line is unreachable there.
+		t.Skip("the Windows sandbox backend is not driven by PATH")
+	}
+
 	full := &appcfg.Root{SandboxMode: appcfg.SandboxModeDangerFullAccess}
 	if got := SandboxStatusLine(full); got != "danger-full-access" {
 		t.Fatalf("full access line = %q", got)

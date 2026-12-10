@@ -23,6 +23,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/peer"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 // touchLedger installs the ledger override for one case and returns its
@@ -420,9 +421,7 @@ func TestPeerWorkTreePeersListOnlyTheAgentsInThisTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(tree, "linked-proj")
-	if err := os.Symlink(root, link); err != nil {
-		t.Fatal(err)
-	}
+	testkit.SymlinkOrSkip(t, root, link)
 	remote := startPeerRemote(t, f.env.dirs.fbSock, "900410")
 	writePeerRecord(t, f.env, f.dir, terminalPeer(remote.socket, root, "same-tree",
 		peer.ExtAgent{ID: "peer-same", Name: "same-tree", Kind: "primary", Root: root,

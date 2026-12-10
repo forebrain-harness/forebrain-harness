@@ -16,6 +16,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func TestLoadedSkillCatalogAllowsReadsOutsideAllowedRoots(t *testing.T) {
@@ -139,9 +140,7 @@ func TestShortenedSkillPathCannotLeaveTheSkillRoot(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("top secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(secret, filepath.Join(skillRoot, "leak.txt")); err != nil {
-		t.Fatal(err)
-	}
+	testkit.SymlinkOrSkip(t, secret, filepath.Join(skillRoot, "leak.txt"))
 	st := NewState(t.TempDir())
 	st.ReplaceLoadedSkillCatalog([]LoadedSkill{{Name: "demo", RootDir: skillRoot}})
 
@@ -592,9 +591,7 @@ func TestLoadedSkillWriteTargetCoversSymlinkEntryInsideRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(skillRoot, "external-link")
-	if err := os.Symlink(filepath.Join(outside, "target"), link); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, filepath.Join(outside, "target"), link)
 	st := NewState(t.TempDir())
 	st.ReplaceLoadedSkillCatalog([]LoadedSkill{{Name: "demo", RootDir: skillRoot}})
 	if _, _, ok := st.LoadedSkillWriteTarget(link); !ok {

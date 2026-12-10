@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func writeVersionedSkill(t *testing.T, root, name, body string) string {
@@ -618,9 +620,7 @@ func TestCopySkillTreePreservesPermissionsAndSkipsGitAndLinks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(src, "leak.txt")); err != nil {
-		t.Skip("symlinks unavailable")
-	}
+	testkit.SymlinkOrSkip(t, filepath.Join(outside, "secret.txt"), filepath.Join(src, "leak.txt"))
 
 	dst := filepath.Join(t.TempDir(), "copy")
 	if err := copySkillTree(src, dst); err != nil {
@@ -725,7 +725,7 @@ func TestInstallRecordsV1WithUpstreamRev(t *testing.T) {
 	repo := initGitRepoWithSkill(t, "pptx", "pptx demo", "v1 body")
 
 	if _, err := svc.Install(context.Background(), InstallRequest{
-		SourceRef: "file://" + repo,
+		SourceRef: fileSourceRef(repo),
 		Skill:     "pptx",
 		Name:      "pptx",
 		DestScope: ScopeWorkspace,
@@ -740,13 +740,22 @@ func TestInstallRecordsV1WithUpstreamRev(t *testing.T) {
 		t.Fatalf("installed skill state: %+v", state)
 	}
 	rec := state.Versions[0]
-	if rec.Kind != VersionKindInstalled || rec.Source != "file://"+repo || rec.UpstreamRev == "" {
+	if rec.Kind != VersionKindInstalled || rec.Source != fileSourceRef(repo) || rec.UpstreamRev == "" {
 		t.Fatalf("install v1 record: %+v", rec)
 	}
 }
 
 // initGitRepoWithSkill builds a local git repository holding one skill
 // directory, and returns its path.
+
+// fileSourceRef is a file:// URL git accepts on every platform: the path is
+// slash-spelled and rooted, so a Windows C:\... becomes file:///C:/... The
+// bare "file://"+dir spelling puts backslashes in the URL's host, which does
+// not parse.
+func fileSourceRef(dir string) string {
+	return "file:///" + strings.TrimPrefix(filepath.ToSlash(dir), "/")
+}
+
 func initGitRepoWithSkill(t *testing.T, name, description, body string) string {
 	t.Helper()
 	repo := t.TempDir()
@@ -934,7 +943,7 @@ func TestPullUpdateFetchesUpstreamIntoDraft(t *testing.T) {
 	svc, _, agentRoot := versionTestService(t)
 	repo := initGitRepoWithSkill(t, "upstream-skill", "demo", "v1 body")
 	if _, err := svc.Install(context.Background(), InstallRequest{
-		SourceRef: "file://" + repo,
+		SourceRef: fileSourceRef(repo),
 		Skill:     "upstream-skill",
 		Name:      "upstream-skill",
 		DestScope: ScopeWorkspace,
@@ -1003,7 +1012,7 @@ func TestUpdateMarkerAppearsWhenUpstreamMoves(t *testing.T) {
 	svc, _, _ := versionTestService(t)
 	repo := initGitRepoWithSkill(t, "tracked-skill", "demo", "v1 body")
 	if _, err := svc.Install(context.Background(), InstallRequest{
-		SourceRef: "file://" + repo,
+		SourceRef: fileSourceRef(repo),
 		Skill:     "tracked-skill",
 		Name:      "tracked-skill",
 		DestScope: ScopeWorkspace,

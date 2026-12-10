@@ -370,13 +370,13 @@ func skillStepMetadata(evt StepEvent) (name, path string, ok bool) {
 		if name == "" || path == "" {
 			return "", "", false
 		}
-		return name, filepath.Clean(path), true
+		return name, path, true
 	}
 	if !strings.EqualFold(strings.TrimSpace(evt.ToolName), "read_file") {
 		return "", "", false
 	}
 	if name != "" && path != "" {
-		return name, filepath.Clean(path), true
+		return name, path, true
 	}
 	kind := ""
 	if evt.Output != nil {
@@ -389,7 +389,7 @@ func skillStepMetadata(evt StepEvent) (name, path string, ok bool) {
 	if !strings.EqualFold(strings.TrimSpace(kind), "skill") || name == "" || path == "" {
 		return "", "", false
 	}
-	return name, filepath.Clean(path), true
+	return name, path, true
 }
 
 func EnrichToolMeta(ctx context.Context, meta ToolMeta) ToolMeta {

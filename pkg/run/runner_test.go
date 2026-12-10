@@ -638,7 +638,13 @@ func buildRunMCPFixture(t *testing.T) string {
 	if err := os.WriteFile(mainPath, []byte(runMCPFixtureSource), 0o600); err != nil {
 		t.Fatalf("write fixture: %v", err)
 	}
-	exe := filepath.Join(dir, fixtureRunFixtureMarker)
+	// The fixture carries the platform's executable suffix: Windows runs a PE
+	// only when the file name says so, and go build appends .exe there.
+	fixtureName := fixtureRunFixtureMarker
+	if runtime.GOOS == "windows" {
+		fixtureName += ".exe"
+	}
+	exe := filepath.Join(dir, fixtureName)
 	cmd := exec.Command("go", "build", "-o", exe, mainPath)
 	cmd.Dir = repoRootForRunTest(t)
 	cmd.Env = os.Environ()

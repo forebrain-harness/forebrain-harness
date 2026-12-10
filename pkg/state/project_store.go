@@ -377,7 +377,10 @@ func ValidateProjectRoot(home, candidate string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("root directory could not be resolved")
 	}
-	if abs == string(filepath.Separator) {
+	// A filesystem root is its own parent: "/" on unix, and on Windows the
+	// volume root "C:\" — not the bare separator, which is drive-relative
+	// there and names nothing by itself.
+	if filepath.Dir(abs) == abs {
 		return "", ErrProjectRootFilesystem
 	}
 	if trimmedHome := strings.TrimSpace(home); trimmedHome != "" {

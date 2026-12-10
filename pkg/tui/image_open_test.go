@@ -553,6 +553,18 @@ func TestFoldClickSurvivesRowsStreamedBetweenPressAndRelease(t *testing.T) {
 	}
 }
 
+// latestPaintTime is when the renderer last put a screen on the terminal: the
+// time a mouse event read right now resolves against. Tests do not take that
+// time from time.Now(): the Windows clock hands out the same reading for
+// paints ticks apart (and can read slightly backwards), so an event timed on
+// the wall clock may resolve against a screen older than the one it was read
+// on. The paint's own timestamp is the moment the screen was shown.
+func latestPaintTime(r *Renderer) time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastPaintAt
+}
+
 // TestPressReadAfterAnUnseenPaintActsOnTheScreenShown pins the busy-loop case:
 // the loop finishes painting a streamed delta before it reads a press that was
 // made on the screen before it, so the press reaches the renderer after the
@@ -566,7 +578,7 @@ func TestPressReadAfterAnUnseenPaintActsOnTheScreenShown(t *testing.T) {
 	if row < 1 {
 		t.Fatalf("marker must sit below the top row, got %d", row)
 	}
-	pressed := time.Now()
+	pressed := latestPaintTime(r)
 	time.Sleep(time.Millisecond)
 	stream() // painted after the press, before the loop read it
 	if markerRowOf(r.vpLastRender.lines, "shot.png") == row {

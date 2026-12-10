@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func TestListAndSearchSkipHiddenFilesAndSymlinks(t *testing.T) {
@@ -28,9 +30,7 @@ func TestListAndSearchSkipHiddenFilesAndSymlinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(outside, filepath.Join(root, "linked")); err != nil {
-		t.Fatal(err)
-	}
+	testkit.SymlinkOrSkip(t, outside, filepath.Join(root, "linked"))
 
 	backend := New(root).WithSearchIndex(testSearchIndexDB(t))
 	listed, err := backend.List(ListRequest{MaxResults: 10})

@@ -26,6 +26,16 @@
 # x86_64-pc-windows-gnu target, added automatically with rustup when present).
 # The other targets download the pinned release asset and verify its sha256.
 #
+# The Windows archive also needs an import stub this script writes next to it:
+# Rust's standard library uses the Windows 8 futex APIs (WaitOnAddress,
+# WakeByAddressSingle, WakeByAddressAll) for its once-cells and thread parking,
+# and a mingw-w64 whose kernel32 import library does not list them cannot
+# resolve them — the link dies with "undefined reference to `WaitOnAddress'".
+# The stub names them through the API set they live in
+# (api-ms-win-core-synch-l1-2-0.dll), which every Windows 8 and later
+# resolves, so the link works with any mingw-w64 and the binary carries the
+# same imports the released Windows builds do.
+#
 # `FOREBRAIN_GITHUB_MIRROR` prefixes the release URL, for a network where
 # github.com's asset host is unreachable: e.g.
 #
@@ -158,16 +168,42 @@ fetch_build_windows() { # fetch_build_windows <dest>
   mv -f "$tmp/src/target/$triple/release/libtokenizers_ffi.a" "$dest"
 }
 
+# build_windows_import_stub writes the import library the Windows archive
+# needs for the Windows 8 futex APIs. The stub is an import library, not a
+# copy of the functions: the loader resolves them from the API set at run
+# time, exactly as it does for the released binaries.
+build_windows_import_stub() { # build_windows_import_stub <dir>
+  local dir="$1"
+  local dlltool
+  dlltool="$(command -v dlltool || command -v x86_64-w64-mingw32-dlltool || true)"
+  [ -n "$dlltool" ] || die "dlltool (mingw-w64 binutils) is required to build the Windows import stub"
+  local def="$dir/winfutex.def"
+  cat > "$def" <<'STUB'
+LIBRARY api-ms-win-core-synch-l1-2-0.dll
+EXPORTS
+    WaitOnAddress
+    WakeByAddressAll
+    WakeByAddressSingle
+STUB
+  "$dlltool" -d "$def" -l "$dir/libwinfutex.a" \
+    || die "dlltool could not build the Windows import stub at $dir/libwinfutex.a"
+}
+
 fetch_one() { # fetch_one <goos>/<goarch>
   local target="$1"
   local goos="${target%%/*}" goarch="${target##*/}"
   local dir="$DEST_ROOT/${goos}_${goarch}"
   local dest="$dir/libtokenizers.a" verfile="$dir/.version"
+  mkdir -p "$dir"
+  if [ "$goos" = "windows" ]; then
+    # Every run writes the stub: it is tiny, and an archive cached before the
+    # stub existed must still link.
+    build_windows_import_stub "$dir"
+  fi
   if [ -f "$dest" ] && [ -f "$verfile" ] && [ "$(cat "$verfile")" = "$version" ]; then
     echo "==> $target already at $version" >&2
     return 0
   fi
-  mkdir -p "$dir"
   case "$target" in
     windows/amd64) fetch_build_windows "$dest" ;;
     *) fetch_download "$target" "$dest" ;;

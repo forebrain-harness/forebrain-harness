@@ -206,11 +206,17 @@ func (s *FileStore) CreateFromReader(ctx context.Context, sessionID, originalNam
 		if err != nil {
 			return nil, err
 		}
-		defer f.Close()
 		n, err := io.Copy(io.MultiWriter(f, sum), r)
+		// Closed before the rename below: Windows refuses to rename a file a
+		// handle still holds, and the temporary file must go either way.
+		closeErr := f.Close()
 		if err != nil {
 			_ = os.Remove(tmp)
 			return nil, err
+		}
+		if closeErr != nil {
+			_ = os.Remove(tmp)
+			return nil, closeErr
 		}
 		sizeBytes = n
 		sha := hex.EncodeToString(sum.Sum(nil))

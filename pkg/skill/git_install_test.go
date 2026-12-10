@@ -5,20 +5,39 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 // fakeGit installs a shell script named git at the front of PATH and returns
 // the directory holding it (a test may rewrite the script's body between
 // calls by writing it again).
+//
+// On Windows the script also gets a .bat shim: the loader there resolves
+// executables through PATHEXT, a bare "git" is none of them, and without the
+// shim the fake silently yielded to the real git in PATH — a test pinning
+// git's behaviour would have been pinning the network instead. The shim runs
+// the same script through the POSIX shell a Git for Windows install provides.
 func fakeGit(t *testing.T, body string) string {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "git")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 		t.Fatalf("write fake git: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		sh, ok := testkit.POSIXShellForWindows()
+		if !ok {
+			t.Skip("no POSIX shell (Git for Windows) is installed")
+		}
+		shim := "@\"" + sh + "\" \"%~dp0git\" %*\r\n"
+		if err := os.WriteFile(filepath.Join(dir, "git.bat"), []byte(shim), 0o644); err != nil {
+			t.Fatalf("write fake git shim: %v", err)
+		}
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return dir

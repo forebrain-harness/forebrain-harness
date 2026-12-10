@@ -33,6 +33,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 func TestDefaultAllowedRootsForWorkspaceIncludesWorkspace(t *testing.T) {
@@ -3015,9 +3016,7 @@ func TestPlanWriteGuardJudgesTheDirectoryAFileLandsIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	aliasRoot := filepath.Join(base, "alias")
-	if err := os.Symlink(realRoot, aliasRoot); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, realRoot, aliasRoot)
 	rel := filepath.Join("workspace", "plans", "proj", "sid")
 	planDirReal := filepath.Join(realRoot, rel)
 	planDirAlias := filepath.Join(aliasRoot, rel)
@@ -3071,9 +3070,7 @@ func TestPlanWriteGuardDoesNotAskAboutTheImplementationRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	aliasRoot := filepath.Join(base, "alias")
-	if err := os.Symlink(realRoot, aliasRoot); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, realRoot, aliasRoot)
 	homeAlias := filepath.Join(aliasRoot, "home")
 	homeReal := filepath.Join(realRoot, "home")
 	workspaceAlias := filepath.Join(homeAlias, "workspace")
@@ -3109,9 +3106,7 @@ func TestPlanModeWriteFileReachesThePlanDirectoryThroughAnotherSpelling(t *testi
 		t.Fatal(err)
 	}
 	aliasRoot := filepath.Join(base, "alias")
-	if err := os.Symlink(realRoot, aliasRoot); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, realRoot, aliasRoot)
 	sid := "sid-plan-spelling"
 	stateRootAlias := filepath.Join(aliasRoot, ".forebrain", "workspace")
 	planDirAlias := state.PlanDir("", stateRootAlias)
@@ -3255,9 +3250,7 @@ func TestReadPathDeniedBlocksSymlinkIntoDeniedSubtree(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 	link := filepath.Join(allowedDir, "sneaky_link")
-	if err := os.Symlink(secretFile, link); err != nil {
-		t.Skipf("symlink unsupported on this environment: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, secretFile, link)
 
 	st := NewState(root)
 	st.SetReadPolicy([]string{deniedDir}, nil, nil, root)
@@ -5182,9 +5175,7 @@ func TestPlanModePlansSymlinkCannotEscapeTheProject(t *testing.T) {
 	stateRoot := t.TempDir()
 	sid := "sid-symlink"
 	escape := t.TempDir()
-	if err := os.Symlink(escape, filepath.Join(project, "plans")); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
+	testkit.SymlinkOrSkip(t, escape, filepath.Join(project, "plans"))
 
 	planDir := state.PlanDir(project, stateRoot)
 	if want := filepath.Join(stateRoot, "plans"); planDir != want {

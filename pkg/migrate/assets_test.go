@@ -48,7 +48,7 @@ func TestResolveProjectPathFourLevels(t *testing.T) {
 	if err := os.MkdirAll(dashDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := existingDashCandidate("-" + strings.TrimPrefix(dashDir, "/")); got != memory.ProjectRoot(dashDir) {
+	if got := existingDashCandidate(encodeProjectPath(dashDir)); got != memory.ProjectRoot(dashDir) {
 		t.Fatalf("level 3 = %q want %q", got, memory.ProjectRoot(dashDir))
 	}
 

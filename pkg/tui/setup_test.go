@@ -3185,6 +3185,10 @@ func TestSubagentPageDefaultsToTheStoredSwitch(t *testing.T) {
 	_ = db.Close()
 
 	setup := newLLMSetup(cfg)
+	// pickSubagents opens the setup's state handle; the full install closes it
+	// on the way out, and a direct call must do the same before the temp home
+	// is removed — Windows cannot delete a database a handle still holds.
+	t.Cleanup(setup.closeState)
 	setup.setChoice(customChoice())
 	setup.model = "gpt-4o"
 	setup.baseURL = "https://api.example.com/v1"
@@ -3207,6 +3211,7 @@ func TestSubagentPageDefaultsToTheStoredSwitch(t *testing.T) {
 	// A row the install never authorized opens on No, and so does a row that
 	// does not exist yet.
 	other := newLLMSetup(setupTestConfig(t, &fakeSelector{}))
+	t.Cleanup(other.closeState)
 	other.setChoice(customChoice())
 	other.model = "gpt-4o-mini"
 	other.baseURL = "https://api.example.com/v1"
@@ -3478,6 +3483,13 @@ type connectPanel struct {
 
 func newConnectPanel(t *testing.T, width, height int) *connectPanel {
 	t.Helper()
+	// The panel owns the terminal while it runs, and a platform whose reads
+	// cannot be gated has no way to take it from the reader: there the setup
+	// shows its page as text instead. These cases drive the panel itself, so
+	// they skip rather than wait for a page that never comes.
+	if !canGateTerminalReads {
+		t.Skip("terminal reads cannot be gated on readiness on this platform")
+	}
 	render := newComposerRenderer(t, width, height)
 	pr, pw, err := os.Pipe()
 	if err != nil {

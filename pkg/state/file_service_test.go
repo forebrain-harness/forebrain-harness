@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 // Every directory this service writes to belongs to one primary agent, so none
@@ -196,8 +198,7 @@ func TestParseToTextSymlink(t *testing.T) {
 	target := filepath.Join(tmpDir, "target.txt")
 	os.WriteFile(target, []byte("symlink target"), 0o644)
 	link := filepath.Join(tmpDir, "link.txt")
-	os.Symlink(target, link)
-
+	testkit.SymlinkOrSkip(t, target, link)
 	result, _, err := ParseToText(context.Background(), link)
 	if err != nil {
 		t.Fatalf("ParseToText: %v", err)

@@ -1030,7 +1030,10 @@ func TestReducerReasoningDurationSetOnFinal(t *testing.T) {
 	}
 
 	// Flush via an interleaved assistant message: produces the final thinking
-	// frame carrying Duration > 0, then the assistant frame.
+	// frame carrying Duration > 0, then the assistant frame. The gap outlasts
+	// the clock's tick (Windows can return the same reading twice a few
+	// milliseconds apart), so the elapsed time cannot round to zero here.
+	time.Sleep(10 * time.Millisecond)
 	a := r.Reduce(NewMessageMsg{Msg: Message{Kind: MsgKindAssistant, Content: "answer"}})
 	var finalThinking *Frame
 	for i := range a.Frames {
@@ -1050,6 +1053,9 @@ func TestReducerReasoningDurationSetOnFinal(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	r2 := r.Reduce(NewMessageMsg{Msg: Message{Kind: MsgKindReasoning, Content: "second thought"}})
 	_ = r2
+	// Outlast the clock's tick again: equal readings would round the block's
+	// elapsed time to zero.
+	time.Sleep(10 * time.Millisecond)
 	a2 := r.Reduce(NewMessageMsg{Msg: Message{Kind: MsgKindAssistant, Content: "answer2"}})
 	var secondThinking *Frame
 	for i := range a2.Frames {
@@ -7307,6 +7313,10 @@ func TestDeliverableClickOpensTheClickedFile(t *testing.T) {
 func TestDeliverableGroupDropsOutOfProjectRows(t *testing.T) {
 	cwd := t.TempDir()
 	inside := filepath.Join(cwd, "out", "report.md")
+	// The kept plan lives outside the project, so the fixture path must be
+	// absolute in the host's own spelling: "/outside/plan.md" has no volume on
+	// Windows and would read as project-relative there.
+	outside := filepath.Join(t.TempDir(), "plans", "plan.md")
 	r := NewRenderer(io.Discard, io.Discard).WithWorkingDir(cwd)
 	r.viewportMode = true
 	r.vpHeight, r.vpBodyHeight = 20, 20
@@ -7315,7 +7325,7 @@ func TestDeliverableGroupDropsOutOfProjectRows(t *testing.T) {
 		RunID:      "run-1",
 		ClosesTurn: true, EndedNormally: true,
 		RunArtifacts: event.RunArtifacts{Artifacts: []event.Artifact{
-			{ID: "p1", Path: "/outside/plans/plan.md", Name: "plan.md", Kind: "markdown", Origin: "plan"},
+			{ID: "p1", Path: outside, Name: "plan.md", Kind: "markdown", Origin: "plan"},
 			{ID: "a1", Path: inside, Name: "report.md", Kind: "markdown"},
 		}},
 	})
@@ -8017,7 +8027,10 @@ func TestDeliverableRowsAreTargetsOnlyOnTheirText(t *testing.T) {
 				end := rowTextEnd(before)
 				hoverSeq := "\x1b[48;5;" + hoverBackgroundColor + "m"
 				move := func(col, row int) {
-					r.HandleMouse(inputEvent{kind: inputEventMouseMove, mouseCol: col, mouseRow: row, at: time.Now()})
+					// The report names the screen on the terminal when it was
+					// read: the last paint's own timestamp, which the clock
+					// cannot read behind.
+					r.HandleMouse(inputEvent{kind: inputEventMouseMove, mouseCol: col, mouseRow: row, at: latestPaintTime(r)})
 				}
 				move(end-1, row)
 				cells := rowCellBackgrounds(r.vpPainted[row])

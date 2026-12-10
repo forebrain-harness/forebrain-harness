@@ -227,15 +227,15 @@ func TestReadRawInputEventsBareLFInsertsNewline(t *testing.T) {
 	if _, err := w.Write([]byte("ab")); err != nil {
 		t.Fatalf("write ab: %v", err)
 	}
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(typedPause())
 	if _, err := w.Write([]byte{'\n'}); err != nil { // Ctrl+J / Terminal.app Option+Enter
 		t.Fatalf("write LF: %v", err)
 	}
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(typedPause())
 	if _, err := w.Write([]byte("cd")); err != nil {
 		t.Fatalf("write cd: %v", err)
 	}
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(typedPause())
 	_ = w.Close()
 
 	var lastDraft string
@@ -383,11 +383,19 @@ func TestReadRawInputEventsProcessesPausedHotkeyAfterResume(t *testing.T) {
 // readKey races with the inner goroutine for stdin bytes — causing the TUI to
 // freeze.
 func TestPauseAckSucceedsWhileInnerReaderBlockedOnReadCh(t *testing.T) {
+	if !canGateTerminalReads {
+		// The pause handshake exists only where a blocked read can be gated:
+		// this platform keeps the reader on the terminal and hands its bytes
+		// to the modal instead, so there is nothing to acknowledge.
+		t.Skip("terminal reads cannot be gated on readiness on this platform")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Ensure clean pause state.
+	// Ensure clean pause state, and put it back however the test ends: a
+	// leaked pause flag makes every later reader test drop in-flight escapes.
 	resumeInteractiveInputRead()
+	t.Cleanup(resumeInteractiveInputRead)
 	drainInteractiveInputSeedQueue()
 
 	r, w, err := os.Pipe()
@@ -777,6 +785,14 @@ func TestBrowseRawInputHistoryNavigatesUpAndDown(t *testing.T) {
 	}
 }
 
+// typedPause is how long a test waits for typed input to commit before the
+// next key. It must outlast the burst idle threshold, which is platform-tuned
+// (Windows flushes held typing on a slower clock); a run still in the burst
+// window takes the following Enter as its newline, not as a submit.
+func typedPause() time.Duration {
+	return pasteBurstIdleTimeout + 10*time.Millisecond
+}
+
 func TestReadRawInputEventsUsesArrowEscapeSequenceForHistoryBrowse(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -790,7 +806,7 @@ func TestReadRawInputEventsUsesArrowEscapeSequenceForHistoryBrowse(t *testing.T)
 	if _, err := w.Write([]byte("first")); err != nil {
 		t.Fatalf("write content: %v", err)
 	}
-	time.Sleep(pasteBurstCharInterval + 2*time.Millisecond)
+	time.Sleep(typedPause())
 	if _, err := w.Write([]byte{'\r'}); err != nil {
 		t.Fatalf("write submit: %v", err)
 	}
@@ -801,7 +817,7 @@ func TestReadRawInputEventsUsesArrowEscapeSequenceForHistoryBrowse(t *testing.T)
 	if _, err := w.Write([]byte("second")); err != nil {
 		t.Fatalf("write second content: %v", err)
 	}
-	time.Sleep(pasteBurstCharInterval + 2*time.Millisecond)
+	time.Sleep(typedPause())
 	if _, err := w.Write([]byte{0x1b, '[', 'A', '\r'}); err != nil {
 		t.Fatalf("write history up sequence: %v", err)
 	}
@@ -1153,7 +1169,7 @@ func TestReadRawInputEventsRepeatedShortChineseBurstsStayLinear(t *testing.T) {
 		if _, err := w.Write([]byte(phrase)); err != nil {
 			t.Fatalf("write chinese burst %d: %v", i+1, err)
 		}
-		time.Sleep(30 * time.Millisecond)
+		time.Sleep(typedPause())
 	}
 	_ = w.Close()
 
@@ -2329,7 +2345,7 @@ func TestReadRawInputEventsSubmitsEveryCharacterWhateverTheTiming(t *testing.T) 
 				}
 				// Let the reader settle the last characters, then submit: Enter
 				// pressed while input is still held inserts a newline instead.
-				time.Sleep(60 * time.Millisecond)
+				time.Sleep(typedPause())
 				_, _ = w.Write([]byte("\r"))
 			}()
 
@@ -2638,7 +2654,7 @@ func TestReaderDoesNotEchoEmptyDraftAfterOverlayAccept(t *testing.T) {
 	}
 	// Enter has to arrive as its own key: pressed while the burst is still held
 	// it is the multi-line gesture, not a submit.
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(typedPause())
 	if _, err := w.Write([]byte("\r")); err != nil {
 		t.Fatalf("write mention accept: %v", err)
 	}
@@ -2674,7 +2690,7 @@ func TestReaderEchoesEmptyDraftAfterPlainSubmit(t *testing.T) {
 	if _, err := w.Write([]byte("hello")); err != nil {
 		t.Fatalf("write text: %v", err)
 	}
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(typedPause())
 	if _, err := w.Write([]byte("\r")); err != nil {
 		t.Fatalf("write submit: %v", err)
 	}

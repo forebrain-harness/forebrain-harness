@@ -17,6 +17,7 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/stretchr/testify/require"
 )
 
@@ -296,7 +297,7 @@ func TestWorkspaceWritesRefuseEscapes(t *testing.T) {
 
 	outside := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("s"), 0o644))
-	require.NoError(t, os.Symlink(outside, filepath.Join(root, "link")))
+	testkit.SymlinkOrSkip(t, outside, filepath.Join(root, "link"))
 
 	put := func(path string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
@@ -426,7 +427,7 @@ func userRowWithAttachments(t *testing.T, s *Server, sid string, paths ...string
 	t.Helper()
 	parts := `[{"text":"look","type":"text"}`
 	for _, p := range paths {
-		parts += `,{"file_id":"` + p + `","label":"` + filepath.Base(p) + `","mime_type":"image/png","type":"file_reference"}`
+		parts += `,{"file_id":"` + testkit.JSONPath(t, p) + `","label":"` + testkit.JSONPath(t, filepath.Base(p)) + `","mime_type":"image/png","type":"file_reference"}`
 	}
 	parts += `]`
 	db := s.Sessions.DB()

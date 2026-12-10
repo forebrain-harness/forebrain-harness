@@ -74,11 +74,14 @@ func resolveProjectPath(project claudeProject, claudeJSONPaths []string) string 
 	return ""
 }
 
-// encodeProjectPath mirrors the source's directory naming: every path
-// separator becomes a dash.
+// encodeProjectPath mirrors the source's directory naming: every character
+// the path uses as a separator becomes a dash. A drive colon is one of them on
+// Windows — the source itself cannot keep it, since a directory name may not
+// hold a colon — so "C:\Users\ada" encodes the way the source writes it,
+// "C--Users-ada".
 func encodeProjectPath(path string) string {
 	return strings.Map(func(r rune) rune {
-		if r == '/' || r == '\\' {
+		if r == '/' || r == '\\' || r == ':' {
 			return '-'
 		}
 		return r
@@ -108,6 +111,20 @@ func existingDashCandidate(encoded string) string {
 	if len(parts) < 2 {
 		return ""
 	}
+	// A Windows drive letter is the first candidate component: the source
+	// spells "C:\Users\ada" as "C--Users-ada", and the reconstruction has
+	// to start from "C:/" rather than from the rootless "/".
+	// The double dash marks the drive colon and the separator after it
+	// ("C:" + "\" -> "C--"), so a single-letter first component alone is not
+	// enough: "/a/b" also encodes to "-a-b".
+	prefix := "/"
+	if len(parts) >= 2 && parts[1] == "" && isDriveLetterPart(parts[0]) {
+		prefix = parts[0] + ":/"
+		parts = parts[2:]
+		if len(parts) < 1 {
+			return ""
+		}
+	}
 	var best string
 	var walk func(index int, built string)
 	walk = func(index int, built string) {
@@ -119,7 +136,7 @@ func existingDashCandidate(encoded string) string {
 		}
 		next := parts[index]
 		if built == "" {
-			walk(index+1, "/"+next)
+			walk(index+1, prefix+next)
 			return
 		}
 		walk(index+1, built+"/"+next)
@@ -130,6 +147,12 @@ func existingDashCandidate(encoded string) string {
 		return ""
 	}
 	return memory.ProjectRoot(best)
+}
+
+// isDriveLetterPart reports whether one dash-separated component of an
+// encoded path is a Windows drive letter ("C").
+func isDriveLetterPart(part string) bool {
+	return len(part) == 1 && ((part[0] >= 'A' && part[0] <= 'Z') || (part[0] >= 'a' && part[0] <= 'z'))
 }
 
 func dirExists(path string) bool {

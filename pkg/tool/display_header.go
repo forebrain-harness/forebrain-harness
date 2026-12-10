@@ -336,12 +336,20 @@ func DisplayPath(absPath, cwd string) string {
 	if absPath == cwd {
 		return "."
 	}
-	if strings.HasPrefix(absPath, cwd+string(filepath.Separator)) {
-		rel, err := filepath.Rel(cwd, absPath)
+	// The containment test compares in slash space: a root spelled with
+	// forward slashes (a value an API or a caller may hand in, and the
+	// spelling the surfaces display) still recognizes its own files.
+	slashPath, slashCwd := filepath.ToSlash(absPath), strings.TrimSuffix(filepath.ToSlash(cwd), "/")
+	if strings.HasPrefix(slashPath, slashCwd+"/") {
+		rel, err := filepath.Rel(filepath.FromSlash(slashCwd), filepath.FromSlash(slashPath))
 		if err == nil {
-			return rel
+			// A display path is slash-spelled on every platform: the surfaces'
+			// labels (the web's, the terminal's) are read and compared as
+			// slash paths, and the callers join them with filepath.Join, which
+			// takes either separator.
+			return filepath.ToSlash(rel)
 		}
-		return strings.TrimPrefix(absPath, cwd+string(filepath.Separator))
+		return strings.TrimPrefix(slashPath, slashCwd+"/")
 	}
 	return absPath
 }

@@ -404,7 +404,12 @@ type WorkspaceResolver struct {
 
 func (r WorkspaceResolver) Resolve(path string) (string, string, bool) {
 	p := strings.TrimSpace(path)
-	if p == "" || filepath.IsAbs(p) || p == "~" || strings.HasPrefix(p, "~/") {
+	// IsAbs alone is not enough on Windows: "/etc/x" and "\etc\x" carry no
+	// volume there, and a volume-relative "C:x" names another drive's working
+	// directory. None of those spellings are workspace-relative, so all of
+	// them are rejected: the same mention is refused on every platform.
+	if p == "" || filepath.IsAbs(p) || p == "~" || strings.HasPrefix(p, "~/") ||
+		strings.HasPrefix(filepath.ToSlash(p), "/") || filepath.VolumeName(p) != "" {
 		return "", "", false
 	}
 	abs := filepath.Clean(filepath.Join(r.Root, filepath.FromSlash(p)))

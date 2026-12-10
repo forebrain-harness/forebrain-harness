@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/stretchr/testify/require"
 )
@@ -128,7 +129,7 @@ func TestFilesRootFollowsTheSessionsProject(t *testing.T) {
 	// view: the tree does not list it and a request for it is refused.
 	outside := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("s"), 0o644))
-	require.NoError(t, os.Symlink(outside, filepath.Join(projectRoot, "link")))
+	testkit.SymlinkOrSkip(t, outside, filepath.Join(projectRoot, "link"))
 	rec = tree("?session_id=S1")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.NotContains(t, names(rec), "link")
