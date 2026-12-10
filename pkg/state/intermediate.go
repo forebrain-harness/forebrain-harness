@@ -7,11 +7,7 @@ import (
 )
 
 func intermediatePath(home, sessionID string) string {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		sessionID = "default"
-	}
-	return filepath.Join(home, "state", "intermediate", sessionID+".md")
+	return filepath.Join(home, "state", "intermediate", sessionFileStem(sessionID)+".md")
 }
 
 func Read(home, sessionID string) (string, error) {

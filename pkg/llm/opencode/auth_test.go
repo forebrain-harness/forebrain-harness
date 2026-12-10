@@ -60,8 +60,9 @@ func TestSaveLoadRoundTrips(t *testing.T) {
 		t.Fatalf("stat credentials: %v", err)
 	}
 	// A refresh token is a credential: the file must not be group or world
-	// readable.
-	if mode := info.Mode().Perm(); mode != 0o600 {
+	// readable. A mode means nothing on Windows, where the file's own ACL is
+	// what keeps it private.
+	if mode := info.Mode().Perm(); runtime.GOOS != "windows" && mode != 0o600 {
 		t.Fatalf("credentials mode = %o, want 600", mode)
 	}
 	got, err := Load(path)

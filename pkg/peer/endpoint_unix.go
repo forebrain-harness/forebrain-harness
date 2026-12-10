@@ -168,9 +168,16 @@ func deadSidecars(name string) []string {
 // directory, and the directory is the namespace.
 func endpointNamespace() string { return "" }
 
-// endpointHasDirectory is true: the directory an endpoint lives in is vetted
+// EndpointHasDirectory is true: the directory an endpoint lives in is vetted
 // before listening.
-func endpointHasDirectory() bool { return true }
+//
+// A caller outside this package asks through this name, so a test in another
+// package can tell where an endpoint lives before it arranges for one to
+// fail.
+func EndpointHasDirectory() bool { return true }
+
+// endpointHasDirectory is this package's own spelling of the same question.
+func endpointHasDirectory() bool { return EndpointHasDirectory() }
 
 // restrictToOwner does nothing: the mode a key file is written with already
 // lets this user alone read it.

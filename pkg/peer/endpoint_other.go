@@ -11,9 +11,16 @@ import (
 // no caller reaches these. They exist so the protocol code is the same
 // everywhere.
 
-// endpointHasDirectory is true so a caller that does reach the file-based code
+// EndpointHasDirectory is true so a caller that does reach the file-based code
 // is refused by vetSocketDir rather than handed a name nobody can serve.
-func endpointHasDirectory() bool { return true }
+//
+// A caller outside this package asks through this name, so a test in another
+// package can tell where an endpoint lives before it arranges for one to
+// fail.
+func EndpointHasDirectory() bool { return true }
+
+// endpointHasDirectory is this package's own spelling of the same question.
+func endpointHasDirectory() bool { return EndpointHasDirectory() }
 
 func endpointNamespace() string { return "" }
 

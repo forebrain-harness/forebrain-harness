@@ -3395,7 +3395,7 @@ func TestFileReadStateMigrationFromV24AddsTheTable(t *testing.T) {
 	store := NewSessionStore(migrated, "main")
 	if err := store.SaveFileReadState(ctx, FileReadState{
 		SessionID: "s",
-		Path:      "/repo/app/notes.txt",
+		Path:      testAbsPath("app", "notes.txt"),
 		ModTimeNS: 1700000000000000000,
 		Size:      12,
 		SHA256:    strings.Repeat("a", 64),
@@ -3403,7 +3403,7 @@ func TestFileReadStateMigrationFromV24AddsTheTable(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write a baseline on the migrated database: %v", err)
 	}
-	if got, ok, err := store.FileReadStateForSession(ctx, "s", "/repo/app/notes.txt"); err != nil || !ok || got.Size != 12 {
+	if got, ok, err := store.FileReadStateForSession(ctx, "s", testAbsPath("app", "notes.txt")); err != nil || !ok || got.Size != 12 {
 		t.Fatalf("baseline after writing it = %+v ok=%v err=%v", got, ok, err)
 	}
 }

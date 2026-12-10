@@ -29,11 +29,7 @@ type List struct {
 }
 
 func todoPath(home, sessionID string) string {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		sessionID = "default"
-	}
-	return filepath.Join(home, "state", "todos", sessionID+".json")
+	return filepath.Join(home, "state", "todos", sessionFileStem(sessionID)+".json")
 }
 
 func Load(home, sessionID string) (List, error) {

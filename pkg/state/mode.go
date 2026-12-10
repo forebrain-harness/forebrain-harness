@@ -74,11 +74,7 @@ type PlanHandOff struct {
 }
 
 func modePath(home, sessionID string) string {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		sessionID = "default"
-	}
-	return filepath.Join(home, "state", "modes", sessionID+".json")
+	return filepath.Join(home, "state", "modes", sessionFileStem(sessionID)+".json")
 }
 
 func Get(home, sessionID string) (State, error) {

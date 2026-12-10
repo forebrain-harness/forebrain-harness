@@ -224,7 +224,12 @@ func TestPeerServiceRegistersInFBModeByDefault(t *testing.T) {
 		if strings.HasPrefix(name, pid+".") && strings.HasSuffix(name, ".key") {
 			keys++
 			info, err := os.Stat(filepath.Join(env.dirs.fbDir, name))
-			if err != nil || info.Mode().Perm() != 0o600 {
+			if err != nil {
+				t.Fatalf("stat key %s: %v", name, err)
+			}
+			// A mode means nothing on Windows, where the file's own ACL is what
+			// keeps it private.
+			if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 				t.Fatalf("key %s mode = %v err=%v, want 0600", name, info.Mode().Perm(), err)
 			}
 		}
@@ -233,12 +238,17 @@ func TestPeerServiceRegistersInFBModeByDefault(t *testing.T) {
 		t.Fatalf("found %d key files, want 1", keys)
 	}
 	socket := peer.EndpointName(env.dirs.fbSock, pid+".sock")
-	info, err := os.Stat(socket)
-	if err != nil {
-		t.Fatalf("socket: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("socket mode = %v, want 0600", info.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		// Where an endpoint is a file, only this user may open it. Where it
+		// is a named pipe there is no file to stat: the pipe's own ACL is
+		// what keeps it private.
+		info, err := os.Stat(socket)
+		if err != nil {
+			t.Fatalf("socket: %v", err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("socket mode = %v, want 0600", info.Mode().Perm())
+		}
 	}
 
 	// The two CC directories stay empty and the detector never ran.
@@ -279,7 +289,7 @@ func (h *captureHandler) HandleFrame(ctx context.Context, in peer.Inbound) {
 func startSender(t *testing.T, socketDir string) (string, *captureHandler) {
 	t.Helper()
 	server := &peer.Server{
-		Path:    filepath.Join(socketDir, "424242.sock"),
+		Path:    peer.EndpointName(socketDir, "424242.sock"),
 		Token:   peer.NewToken(),
 		Handler: &captureHandler{frames: make(chan peer.Frame, 8)},
 	}
@@ -365,6 +375,7 @@ func TestPeerServiceFBModeSourceGate(t *testing.T) {
 // registration to CC within a check period, its removal moves it back —
 // without recreating the directory — and the name survives both moves.
 func TestPeerServiceFollowsTheCCDirectory(t *testing.T) {
+	requireClaudeCode(t)
 	env := peerTestEnvFor(t, "tui", func() string { return "cli-cc" })
 	stop := env.StartPeers(context.Background(), PeerSurface{Kind: "tui", CurrentSession: func() string { return "cli-cc" }})
 	defer stop()
@@ -419,6 +430,7 @@ func TestPeerServiceFollowsTheCCDirectory(t *testing.T) {
 // in CC mode the service does not read, write or clean anything in the FB
 // directories, dead record or not.
 func TestPeerServiceCCModeLeavesTheFBSideAlone(t *testing.T) {
+	requireClaudeCode(t)
 	env := peerTestEnvFor(t, "tui", func() string { return "cli-hands-off" })
 	if err := os.MkdirAll(env.dirs.ccDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -474,6 +486,7 @@ func TestPeerServiceCCModeLeavesTheFBSideAlone(t *testing.T) {
 // a sender with no forebrain block — a Claude Code session's shape — is
 // answered from the CC address.
 func TestPeerServiceCCModeReceivesFrames(t *testing.T) {
+	requireClaudeCode(t)
 	env := peerTestEnvFor(t, "tui", func() string { return "cli-cc-inbox" })
 	if err := os.MkdirAll(env.dirs.ccDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -511,6 +524,7 @@ func TestPeerServiceCCModeReceivesFrames(t *testing.T) {
 // returns the registration to FB, the CC side keeps nothing of ours, and the
 // detector stops being consulted.
 func TestPeerServiceSwitchOffLeavesCC(t *testing.T) {
+	requireClaudeCode(t)
 	env := peerTestEnvFor(t, "tui", func() string { return "cli-off" })
 	if err := os.MkdirAll(env.dirs.ccDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -626,11 +640,7 @@ func TestPeerServiceRetriesAFailedStart(t *testing.T) {
 	// A regular file where the socket directory belongs: the first attempt
 	// cannot create the directory under it. Removing the file is the person
 	// clearing whatever it was.
-	blocker := filepath.Join(t.TempDir(), "blocked")
-	if err := os.WriteFile(blocker, []byte("in the way"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("FOREBRAIN_PEER_SOCKET_DIR", filepath.Join(blocker, "sock"))
+	blocker := blockRegistration(t, env)
 
 	stop := env.StartPeers(context.Background(), PeerSurface{Kind: "tui", CurrentSession: func() string { return "cli-retry" }})
 	defer stop()
@@ -680,11 +690,7 @@ func TestPeerServiceWarnsOnceForAFailedFirstRegistration(t *testing.T) {
 	slog.SetDefault(slog.New(capture))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
-	blocker := filepath.Join(t.TempDir(), "blocked")
-	if err := os.WriteFile(blocker, []byte("in the way"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("FOREBRAIN_PEER_SOCKET_DIR", filepath.Join(blocker, "sock"))
+	blockRegistration(t, env)
 
 	stop := env.StartPeers(context.Background(), PeerSurface{Kind: "tui", CurrentSession: func() string { return "cli-warn-once" }})
 	defer stop()
@@ -716,6 +722,15 @@ func TestClaudeCodeDetectedOnlyStats(t *testing.T) {
 	}
 	if err := os.MkdirAll(env.dirs.ccDir, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	if !peer.ClaudeCodeSupported() {
+		// Interop is off on this platform (owner ruling 2026-12-08), so the
+		// directory's presence does not make detection answer true: the
+		// helper must not even look at a directory it may not read.
+		if ClaudeCodeDetected() {
+			t.Fatal("ClaudeCodeDetected true where interop is unavailable")
+		}
+		return
 	}
 	if !ClaudeCodeDetected() {
 		t.Fatal("ClaudeCodeDetected false with the CC directory present")
@@ -1101,11 +1116,7 @@ func TestPeerTreeWatchSurvivesAFailedRegistration(t *testing.T) {
 	env := peerTestEnvFor(t, "tui", nil)
 	// A regular file where the socket directory belongs: no attempt can enter a
 	// mode, so nothing is ever registered.
-	blocker := filepath.Join(t.TempDir(), "blocked")
-	if err := os.WriteFile(blocker, []byte("in the way"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("FOREBRAIN_PEER_SOCKET_DIR", filepath.Join(blocker, "sock"))
+	blockRegistration(t, env)
 
 	var calls atomic.Int32
 	cancel := env.SubscribePeerTree(func() { calls.Add(1) })
@@ -1231,6 +1242,7 @@ func TestPeerTreeWatchEndsWithTheDirectoryAndReArms(t *testing.T) {
 // watches the directory of the mode the registration is in, and the other one
 // is not watched at all (plan 466).
 func TestPeerServiceModeSwitchMovesTheWatch(t *testing.T) {
+	requireClaudeCode(t)
 	var calls atomic.Int32
 	f := startPeerOutbound(t, "cli-switch-watch", func(*peerTestEnv) { peerTickInterval = 20 * time.Millisecond })
 	f.env.SubscribePeerTree(func() { calls.Add(1) })

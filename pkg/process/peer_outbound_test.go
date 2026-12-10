@@ -478,6 +478,7 @@ func TestPeerOutboundIgnoresTheOtherDirectoryWithTheSwitchOff(t *testing.T) {
 // forebrain process still in the other directory is not, and once it moves too
 // the two see each other again.
 func TestPeerOutboundFollowsTheInteropSwitch(t *testing.T) {
+	requireClaudeCode(t)
 	f := startPeerOutbound(t, "cli-out-cc", func(env *peerTestEnv) {
 		if err := os.MkdirAll(env.dirs.ccDir, 0o700); err != nil {
 			t.Fatal(err)
@@ -595,11 +596,7 @@ func TestParsePeerReceiptSummary(t *testing.T) {
 // makes an unlistening service answer like no service).
 func TestPeerToolsAnswerUnavailableWhileTheFirstRegistrationIsRetried(t *testing.T) {
 	env := peerTestEnvFor(t, "tui", func() string { return "cli-tools-retry" })
-	blocker := filepath.Join(t.TempDir(), "blocked")
-	if err := os.WriteFile(blocker, []byte("in the way"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("FOREBRAIN_PEER_SOCKET_DIR", filepath.Join(blocker, "sock"))
+	blockRegistration(t, env)
 
 	stop := env.StartPeers(context.Background(), PeerSurface{Kind: "tui", CurrentSession: func() string { return "cli-tools-retry" }})
 	defer stop()
