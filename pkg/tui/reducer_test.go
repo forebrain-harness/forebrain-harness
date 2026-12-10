@@ -1674,7 +1674,7 @@ func TestReducerFanoutTaskToolLabelMatchesTheToolCardHeader(t *testing.T) {
 	completed := subagentStepMessage("proc-start", tool.StepEvent{
 		Kind: tool.StepKindToolCompleted, ToolName: "process",
 		Input:    map[string]any{"action": "start", "command": command},
-		Output:   map[string]any{"output": `{"id":1,"command":"` + command + `","pid":42,"running":true}`},
+		Output:   map[string]any{"output": `{"id":1,"command":` + quoteJSON(t, command) + `,"pid":42,"running":true}`},
 		Duration: 2 * time.Second,
 	})
 	completed.AgentID = "agent-label"
@@ -1685,7 +1685,7 @@ func TestReducerFanoutTaskToolLabelMatchesTheToolCardHeader(t *testing.T) {
 	waited := subagentStepMessage("proc-wait", tool.StepEvent{
 		Kind: tool.StepKindToolCompleted, ToolName: "process",
 		Input:    map[string]any{"action": "wait", "id": 1, "command": command},
-		Output:   map[string]any{"output": `{"id":1,"command":"` + command + `","ready":true,"elapsed_ms":12}`},
+		Output:   map[string]any{"output": `{"id":1,"command":` + quoteJSON(t, command) + `,"ready":true,"elapsed_ms":12}`},
 		Duration: 12 * time.Millisecond,
 	})
 	waited.AgentID = "agent-label"

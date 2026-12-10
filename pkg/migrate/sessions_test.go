@@ -17,6 +17,23 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
 )
 
+func quoteJSON(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("marshal %q: %v", s, err)
+	}
+	return string(b)
+}
+
+// escapeJSONPath is a path as it appears inside a JSON string value: without
+// the surrounding quotes, with every backslash escaped.
+func escapeJSONPath(t *testing.T, s string) string {
+	t.Helper()
+	quoted := quoteJSON(t, s)
+	return quoted[1 : len(quoted)-1]
+}
+
 // fixtureClaudeHome builds a minimal ~/.claude layout in a temp dir: one
 // project with one main session (the static fixture transcript), one
 // subagent transcript with its meta, one memory note, one plan named after
@@ -62,11 +79,11 @@ func buildFixtureHome(t *testing.T) *fixtureHome {
 	// The fixture transcript's head carries cwd /tmp/source-proj, which does
 	// not exist here; rewrite it to the real fixture project so resolution
 	// level 2 lands there.
-	fixedBody := strings.ReplaceAll(string(body), "/tmp/source-proj", realProject)
+	fixedBody := strings.ReplaceAll(string(body), "/tmp/source-proj", escapeJSONPath(t, realProject))
 	if err := os.WriteFile(filepath.Join(projectDir, "s-fix.jsonl"), []byte(fixedBody), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fixedSub := strings.ReplaceAll(string(sub), "/tmp/source-proj", realProject)
+	fixedSub := strings.ReplaceAll(string(sub), "/tmp/source-proj", escapeJSONPath(t, realProject))
 	if err := os.WriteFile(filepath.Join(projectDir, "s-fix", "subagents", "agent-deadbeef.jsonl"), []byte(fixedSub), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -83,8 +100,8 @@ func buildFixtureHome(t *testing.T) *fixtureHome {
 	if err := os.WriteFile(filepath.Join(home, "plans", "fancy-fix-slug.md"), []byte("# The plan\n\n1. do the thing\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	history := `{"display":"first question","timestamp":100,"project":"` + realProject + `","sessionId":"s-fix"}
-{"display":"second question","timestamp":50,"project":"` + realProject + `","sessionId":"s-fix"}
+	history := `{"display":"first question","timestamp":100,"project":` + quoteJSON(t, realProject) + `,"sessionId":"s-fix"}
+{"display":"second question","timestamp":50,"project":` + quoteJSON(t, realProject) + `,"sessionId":"s-fix"}
 unparsable line
 `
 	if err := os.WriteFile(filepath.Join(home, "history.jsonl"), []byte(history), 0o644); err != nil {
@@ -301,7 +318,7 @@ func TestImportScopedToProjectBindsToItsRoot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, bytes.ReplaceAll(body, []byte(fixture.projectPath), []byte(subdir)), 0o644); err != nil {
+		if err := os.WriteFile(path, bytes.ReplaceAll(body, []byte(escapeJSONPath(t, fixture.projectPath)), []byte(escapeJSONPath(t, subdir))), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -352,7 +369,7 @@ func TestImportBindsChildToParentsProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(sub, bytes.ReplaceAll(body, []byte(fixture.projectPath), []byte(elsewhere)), 0o644); err != nil {
+	if err := os.WriteFile(sub, bytes.ReplaceAll(body, []byte(escapeJSONPath(t, fixture.projectPath)), []byte(escapeJSONPath(t, elsewhere))), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	opts := fixture.options(t, false)
@@ -390,7 +407,7 @@ func TestImportBindsChildToParentsProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(scopedSub, bytes.ReplaceAll(scopedBody, []byte(scoped.projectPath), []byte(scopedElsewhere)), 0o644); err != nil {
+	if err := os.WriteFile(scopedSub, bytes.ReplaceAll(scopedBody, []byte(escapeJSONPath(t, scoped.projectPath)), []byte(escapeJSONPath(t, scopedElsewhere))), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	scopedOpts := scoped.options(t, false)
@@ -435,7 +452,7 @@ func TestImportFallsBackToTheSourceProjectPathAndSkipsOnlyWithoutAny(t *testing.
 			t.Fatal(err)
 		}
 		replaced := bytes.ReplaceAll(body,
-			[]byte(`"cwd":"`+fallback.projectPath+`"`), []byte(`"cwd":""`))
+			[]byte(`"cwd":"`+escapeJSONPath(t, fallback.projectPath)+`"`), []byte(`"cwd":""`))
 		if err := os.WriteFile(path, replaced, 0o644); err != nil {
 			t.Fatal(err)
 		}

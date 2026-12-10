@@ -57,6 +57,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func quoteJSON(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("marshal %q: %v", s, err)
+	}
+	return string(b)
+}
+
 // newTestActions wires the action service with the conversation its test
 // actions belong to (s1 — the session these tests' runs live under).
 func newTestActions(t *testing.T, db *sql.DB) *state.ActionService {
@@ -3692,7 +3701,7 @@ func TestApprovalOverlay_ViewportModeCursorAtOption2HidesCursor(t *testing.T) {
 	cmd := "CGO_ENABLED=1 go test -tags fts5 ./internal/gateway/... -run 'TestPersistCancel' 2>&1 | tail -20"
 	req := turn.ToolApprovalRequest{
 		ToolName:      "Bash",
-		ToolInputJSON: `{"command":"` + cmd + `","description":"Run new gateway cancel persistence tests"}`,
+		ToolInputJSON: `{"command":` + quoteJSON(t, cmd) + `,"description":"Run new gateway cancel persistence tests"}`,
 		Description:   "Run new gateway cancel persistence tests",
 	}
 
@@ -4954,7 +4963,7 @@ func TestApprovalOverlay_OneCommandScopeHasOneWording(t *testing.T) {
 		req := withServiceDecisions(turn.ToolApprovalRequest{
 			ToolName:           "Bash",
 			PermissionToolName: "Bash",
-			ToolInputJSON:      `{"command":"` + command + `"}`,
+			ToolInputJSON:      `{"command":` + quoteJSON(t, command) + `}`,
 			ExactRuleContent:   command,
 			BypassSandbox:      true,
 		})
@@ -4976,7 +4985,7 @@ func TestApprovalOverlay_CompoundCommandPersistsOneRulePerClause(t *testing.T) {
 	req := withServiceDecisions(turn.ToolApprovalRequest{
 		ToolName:           "Bash",
 		PermissionToolName: "Bash",
-		ToolInputJSON:      `{"command":"` + strings.ReplaceAll(command, `"`, `\"`) + `"}`,
+		ToolInputJSON:      `{"command":` + quoteJSON(t, command) + `}`,
 		ExactRuleContent:   command,
 		BypassSandbox:      true,
 	})
@@ -5240,7 +5249,7 @@ func TestApprovalOverlay_GitSuggestionDropsInvocationOperands(t *testing.T) {
 	suggestion := safety.BuildToolApprovalSuggestion("shell", map[string]any{"command": command})
 	req := turn.ToolApprovalRequest{
 		ToolName:             "shell",
-		ToolInputJSON:        `{"command":"` + command + `"}`,
+		ToolInputJSON:        `{"command":` + quoteJSON(t, command) + `}`,
 		PermissionToolName:   suggestion.PermissionToolName,
 		PermissionInput:      suggestion.PermissionInput,
 		ExactRuleContent:     suggestion.ExactRuleContent,
@@ -5630,7 +5639,7 @@ func TestApprovalOverlay_RerenderAccountsForMultilineWrappedCommandRows(t *testi
 	}, "\n")
 	req := turn.ToolApprovalRequest{
 		ToolName:           "Bash",
-		ToolInputJSON:      `{"command":"` + strings.ReplaceAll(cmd, "\n", `\n`) + `"}`,
+		ToolInputJSON:      `{"command":` + quoteJSON(t, cmd) + `}`,
 		PermissionToolName: "Bash",
 		PermissionInput:    cmd,
 		ExactRuleContent:   "Bash",
