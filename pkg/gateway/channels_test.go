@@ -63,7 +63,7 @@ func seedProjectChannel(t *testing.T, db *sql.DB, agentID, root, inboundPath str
 	require.NoError(t, os.MkdirAll(root, 0o755))
 	p, err := state.NewProjectStore(db, agentID).Create(context.Background(), state.CreateProjectInput{Name: agentID + "-p", Root: root})
 	require.NoError(t, err)
-	body := `{"enabled":true,"inbound_path":"` + inboundPath + `"}`
+	body := `{"enabled":true,"inbound_path":` + quoteJSON(inboundPath) + `}`
 	require.NoError(t, state.NewProjectChannelStore(db, agentID).Upsert(context.Background(),
 		state.ProjectChannel{ProjectID: p.ID, Kind: "webhook", Enabled: true, ConfigJSON: body}))
 }

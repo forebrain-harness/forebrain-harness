@@ -206,7 +206,7 @@ func runShellForSandboxReason(t *testing.T, st *State, rt *AgentToolRuntime, com
 		t.Fatalf("NewShellTool: %v", err)
 	}
 	ctx := WithToolCompletionCapture(context.Background())
-	if _, err := tool.Handle(ctx, `{"command":"`+command+`","timeout_ms":20000}`); err != nil {
+	if _, err := tool.Handle(ctx, `{"command":`+mustJSON(t, command)+`,"timeout_ms":20000}`); err != nil {
 		t.Fatalf("shell handle: %v", err)
 	}
 	completion, ok := ToolCompletionFromContext(ctx)

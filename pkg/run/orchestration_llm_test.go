@@ -1519,13 +1519,13 @@ func editOutsideWorkspace(t *testing.T, r *Runner, st *toolpkg.State, ctx contex
 	}
 	// Read first so the edit compares against a baseline this process took;
 	// read-on-edit would take one itself otherwise.
-	if _, err := readTool.Handle(toolpkg.WithPolicyApproved(ctx, true), `{"file_path":"`+target+`"}`); err != nil {
+	if _, err := readTool.Handle(toolpkg.WithPolicyApproved(ctx, true), `{"file_path":`+quoteJSON(target)+`}`); err != nil {
 		t.Fatalf("read before edit: %v", err)
 	}
 	wrapped := r.newToolPermissionMiddleware()(editTool, func(ctx context.Context, arguments string) (any, error) {
 		return editTool.Handle(ctx, arguments)
 	})
-	return wrapped(ctx, `{"file_path":"`+target+`","old_string":"hello","new_string":"bye"}`)
+	return wrapped(ctx, `{"file_path":`+quoteJSON(target)+`,"old_string":"hello","new_string":"bye"}`)
 }
 
 // A file outside the workspace roots is asked about once and then written.
@@ -1627,7 +1627,7 @@ func TestEditInsideAnotherPrimaryWorkspaceStaysRefused(t *testing.T) {
 	wrapped := r.newToolPermissionMiddleware()(editTool, func(ctx context.Context, arguments string) (any, error) {
 		return editTool.Handle(ctx, arguments)
 	})
-	arguments := `{"file_path":"` + target + `","old_string":"hello","new_string":"bye"}`
+	arguments := `{"file_path":` + quoteJSON(target) + `,"old_string":"hello","new_string":"bye"}`
 	_, err = wrapped(ctx, arguments)
 	var req *toolpkg.RequiresActionError
 	if errors.As(err, &req) {
@@ -1671,7 +1671,7 @@ func TestEditInsideForebrainHomeAsksOnceAndLetsItsReadThrough(t *testing.T) {
 	wrapped := r.newToolPermissionMiddleware()(editTool, func(ctx context.Context, arguments string) (any, error) {
 		return editTool.Handle(ctx, arguments)
 	})
-	arguments := `{"file_path":"` + target + `","old_string":"hello","new_string":"bye"}`
+	arguments := `{"file_path":` + quoteJSON(target) + `,"old_string":"hello","new_string":"bye"}`
 	_, err = wrapped(ctx, arguments)
 	var req *toolpkg.RequiresActionError
 	if !errors.As(err, &req) {
@@ -1701,7 +1701,7 @@ func TestEditInsideForebrainHomeAsksOnceAndLetsItsReadThrough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, readErr := readTool.Handle(ctx, `{"file_path":"`+target+`"}`); readErr != nil {
+	if _, readErr := readTool.Handle(ctx, `{"file_path":`+quoteJSON(target)+`}`); readErr != nil {
 		t.Fatalf("read of an already-approved write target asked again or failed: %v", readErr)
 	}
 }
@@ -7099,7 +7099,7 @@ func (m *finalAfterReadFileToolLLM) Execute(context.Context, []llm.Message, []*l
 				Type: llm.ToolTypeFunction,
 				Function: llm.FunctionCall{
 					Name:      "read_file",
-					Arguments: `{"file_path":"` + m.path + `"}`,
+					Arguments: `{"file_path":` + quoteJSON(m.path) + `}`,
 				},
 			},
 		)

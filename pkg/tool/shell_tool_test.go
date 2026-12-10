@@ -2340,7 +2340,7 @@ func TestShellTimeoutReturnsPartialOutputAndTimeoutFacts(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewShellTool: %v", err)
 			}
-			out, err := tool.Handle(context.Background(), `{"command":"`+tc.command+`","timeout_ms":1000}`)
+			out, err := tool.Handle(context.Background(), `{"command":`+mustJSON(t, tc.command)+`,"timeout_ms":1000}`)
 			if err != nil {
 				t.Fatalf("timeout should be a failed result, not a tool error: %v", err)
 			}

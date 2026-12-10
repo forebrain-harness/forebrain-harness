@@ -1381,7 +1381,7 @@ func TestProcessReadonlyActionsRunWithoutApproval(t *testing.T) {
 }
 
 func TestProcessStartFollowsTheShellPolicy(t *testing.T) {
-	start := func(args string) string { return `{"action":"start","command":` + `"` + args + `"}` }
+	start := func(args string) string { return `{"action":"start","command":` + quoteJSON(args) + `}` }
 
 	// An ordinary command runs unasked under on-request: the sandbox contains
 	// it, exactly as it contains the same shell call.

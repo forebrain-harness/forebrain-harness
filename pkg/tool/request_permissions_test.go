@@ -469,7 +469,7 @@ func TestValidateApprovalUpdateForActionRejectsWideningTheExactCommand(t *testin
 // no persistent rule at all, so none can be submitted for it either.
 func TestValidateApprovalUpdateForActionRefusesUnproposedCommandRule(t *testing.T) {
 	command := "cp /tmp/scratch/* /tmp/dest && chmod -R 755 /tmp/dest"
-	if _, err := ValidateApprovalUpdateForAction("shell", `{"command":"`+command+`"}`, "s1", safety.PermissionUpdate{
+	if _, err := ValidateApprovalUpdateForAction("shell", `{"command":`+quoteJSON(command)+`}`, "s1", safety.PermissionUpdate{
 		Type: safety.UpdateAddRules, Destination: safety.DestinationLocalSettings, Behavior: safety.BehaviorAllow,
 		Rules: []safety.PermissionRuleValue{{ToolName: "Bash", RuleContent: command, BypassSandbox: true}},
 	}); err == nil {
@@ -1088,7 +1088,7 @@ func TestAdHocNoteIsReadableAfterWrite(t *testing.T) {
 	home := t.TempDir()
 	handlers := memoryToolHandlers(t, home)
 	filename := "2026-08-16T19-12-00-sandbox-go-build-method.md"
-	result, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":"`+filename+`","note":"sandbox go build"}`)
+	result, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":`+quoteJSON(filename)+`,"note":"sandbox go build"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1105,7 +1105,7 @@ func TestAdHocNoteIsReadableAfterWrite(t *testing.T) {
 	// timestamp does not survive the write, so its bare form is not a path.
 	filename = filepath.Base(added.Path)
 	for _, path := range []string{added.Path, filename} {
-		read, err := handlers["memories_read"](context.Background(), `{"path":"`+path+`"}`)
+		read, err := handlers["memories_read"](context.Background(), `{"path":`+quoteJSON(path)+`}`)
 		if err != nil {
 			t.Fatalf("read %q: %v", path, err)
 		}
@@ -1138,13 +1138,13 @@ func TestAdHocNoteFallbackOnlyRetriesMissingPaths(t *testing.T) {
 	root := testMemoryScopeRoot(t, home)
 	filename := "2026-08-16T19-12-00-shadowed.md"
 	handlers := memoryToolHandlers(t, home)
-	if _, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":"`+filename+`","note":"note body"}`); err != nil {
+	if _, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":`+quoteJSON(filename)+`,"note":"note body"}`); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root.MemoryRoot, filename), []byte{0xff, 0xfe, 0xfd}, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	result, err := handlers["memories_read"](context.Background(), `{"path":"`+filename+`"}`)
+	result, err := handlers["memories_read"](context.Background(), `{"path":`+quoteJSON(filename)+`}`)
 	if err == nil {
 		t.Fatalf("non-UTF-8 root file answered with %#v", result)
 	}
@@ -1162,7 +1162,7 @@ func TestMemoriesAddAdHocNoteStampsServerSideTimestamp(t *testing.T) {
 	root := testMemoryScopeRoot(t, home)
 	handlers := memoryToolHandlers(t, home)
 	supplied := "1999-01-01T00-00-00-fabricated-timestamp.md"
-	result, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":"`+supplied+`","note":"note body"}`)
+	result, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":`+quoteJSON(supplied)+`,"note":"note body"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1209,7 +1209,7 @@ func TestAdHocNoteResolvesForListAndSearch(t *testing.T) {
 	}
 	handlers := memoryToolHandlers(t, home)
 	filename := "2026-08-16T19-12-00-sibling-tools.md"
-	result, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":"`+filename+`","note":"sandbox go build"}`)
+	result, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":`+quoteJSON(filename)+`,"note":"sandbox go build"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1221,7 +1221,7 @@ func TestAdHocNoteResolvesForListAndSearch(t *testing.T) {
 	// resolve the same bare stamped filename the write response reported.
 	filename = filepath.Base(added.Path)
 	stored := memory.AdHocNotePath(filename)
-	listed, err := handlers["memories_list"](context.Background(), `{"path":"`+filename+`"}`)
+	listed, err := handlers["memories_list"](context.Background(), `{"path":`+quoteJSON(filename)+`}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1229,7 +1229,7 @@ func TestAdHocNoteResolvesForListAndSearch(t *testing.T) {
 	if len(entries) != 1 || entries[0].Path != stored {
 		t.Fatalf("entries = %#v", entries)
 	}
-	found, err := handlers["memories_search"](context.Background(), `{"queries":["sandbox"],"path":"`+filename+`"}`)
+	found, err := handlers["memories_search"](context.Background(), `{"queries":["sandbox"],"path":`+quoteJSON(filename)+`}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1253,7 +1253,7 @@ func TestMemoryToolsAcceptAbsolutePathsInsideTheRoot(t *testing.T) {
 	}
 	handlers := memoryToolHandlers(t, home)
 	absolute := filepath.ToSlash(filepath.Join(root.MemoryRoot, "MEMORY.md"))
-	read, err := handlers["memories_read"](context.Background(), `{"path":"`+absolute+`"}`)
+	read, err := handlers["memories_read"](context.Background(), `{"path":`+quoteJSON(absolute)+`}`)
 	if err != nil {
 		t.Fatalf("absolute read: %v", err)
 	}
@@ -1264,7 +1264,7 @@ func TestMemoryToolsAcceptAbsolutePathsInsideTheRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.FromSlash(outside), []byte("secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := handlers["memories_read"](context.Background(), `{"path":"`+outside+`"}`); err == nil {
+	if _, err := handlers["memories_read"](context.Background(), `{"path":`+quoteJSON(outside)+`}`); err == nil {
 		t.Fatal("path outside the memories root accepted")
 	}
 }
@@ -1311,7 +1311,7 @@ func TestMemoryToolsCannotReachAnotherProjectsMemory(t *testing.T) {
 		"../../projects/" + otherKey + "/MEMORY.md",
 		"global/../../" + otherKey + "/MEMORY.md",
 	} {
-		result, err := handlers["memories_read"](context.Background(), `{"path":"`+path+`"}`)
+		result, err := handlers["memories_read"](context.Background(), `{"path":`+quoteJSON(path)+`}`)
 		if err == nil {
 			t.Fatalf("path %q reached another project: %#v", path, result)
 		}
@@ -1357,7 +1357,7 @@ func TestMemoriesSearchAcceptsOwnScopePrefix(t *testing.T) {
 		"memories/projects/" + testMemoryProjectKey,
 		"projects/" + testMemoryProjectKey + "/MEMORY.md",
 	} {
-		result, err := handlers["memories_search"](context.Background(), `{"queries":["deploy"],"path":"`+path+`"}`)
+		result, err := handlers["memories_search"](context.Background(), `{"queries":["deploy"],"path":`+quoteJSON(path)+`}`)
 		if err != nil {
 			t.Fatalf("search %q: first call must succeed: %v", path, err)
 		}
@@ -1385,7 +1385,7 @@ func TestMemoriesReadAcceptsOwnScopePrefix(t *testing.T) {
 		"projects/" + testMemoryProjectKey + "/MEMORY.md",
 		"memories/projects/" + testMemoryProjectKey + "/MEMORY.md",
 	} {
-		result, err := handlers["memories_read"](context.Background(), `{"path":"`+path+`"}`)
+		result, err := handlers["memories_read"](context.Background(), `{"path":`+quoteJSON(path)+`}`)
 		if err != nil {
 			t.Fatalf("read %q: first call must succeed: %v", path, err)
 		}
@@ -1416,7 +1416,7 @@ func TestMemoriesListAcceptsOwnScopePrefix(t *testing.T) {
 		"projects/" + testMemoryProjectKey,
 		"memories/projects/" + testMemoryProjectKey,
 	} {
-		result, err := handlers["memories_list"](context.Background(), `{"path":"`+path+`"}`)
+		result, err := handlers["memories_list"](context.Background(), `{"path":`+quoteJSON(path)+`}`)
 		if err != nil {
 			t.Fatalf("list %q: first call must succeed: %v", path, err)
 		}
@@ -1465,13 +1465,13 @@ func TestMemoriesScopePrefixFallbackRefusesOtherProject(t *testing.T) {
 		"memories/projects/" + otherKey + "/MEMORY.md",
 	}
 	for _, path := range paths {
-		if result, err := handlers["memories_read"](context.Background(), `{"path":"`+path+`"}`); err == nil {
+		if result, err := handlers["memories_read"](context.Background(), `{"path":`+quoteJSON(path)+`}`); err == nil {
 			t.Fatalf("read %q reached another project: %#v", path, result)
 		}
-		if result, err := handlers["memories_list"](context.Background(), `{"path":"`+path+`"}`); err == nil {
+		if result, err := handlers["memories_list"](context.Background(), `{"path":`+quoteJSON(path)+`}`); err == nil {
 			t.Fatalf("list %q reached another project: %#v", path, result)
 		}
-		if result, err := handlers["memories_search"](context.Background(), `{"queries":["SECRET"],"path":"`+path+`"}`); err == nil {
+		if result, err := handlers["memories_search"](context.Background(), `{"queries":["SECRET"],"path":`+quoteJSON(path)+`}`); err == nil {
 			t.Fatalf("search %q reached another project: %#v", path, result)
 		}
 	}
@@ -1506,9 +1506,9 @@ func TestMemoryToolsMissingComponentTraversalCannotReachAnotherProject(t *testin
 			name string
 			args string
 		}{
-			{"memories_read", `{"path":"` + path + `"}`},
-			{"memories_list", `{"path":"` + path + `"}`},
-			{"memories_search", `{"queries":["SECRET"],"path":"` + path + `"}`},
+			{"memories_read", `{"path":` + quoteJSON(path) + `}`},
+			{"memories_list", `{"path":` + quoteJSON(path) + `}`},
+			{"memories_search", `{"queries":["SECRET"],"path":` + quoteJSON(path) + `}`},
 		} {
 			result, err := handlers[call.name](context.Background(), call.args)
 			if err == nil {
@@ -4572,7 +4572,7 @@ func TestDeniedRequestPermissionsCapturesRequestedPathsForUI(t *testing.T) {
 	ctx := WithProjectRoot(context.Background(), cwd)
 	ctx = WithRequestPermissionsDenied(ctx, "matched deny rule `request_permissions`")
 	ctx = WithToolCompletionCapture(WithPolicyApprovalReasonCapture(ctx))
-	args := `{"reason":"inspect","permissions":{"file_system":{"read":["` + requested + `"]}}}`
+	args := `{"reason":"inspect","permissions":{"file_system":{"read":[` + quoteJSON(requested) + `]}}}`
 	if _, err := tool.Handle(ctx, args); err != nil {
 		t.Fatalf("denied request: %v", err)
 	}
