@@ -142,6 +142,14 @@ func LoginDeviceFlow(ctx context.Context, home, provider string, out io.Writer,
 	if err := ctx.Err(); err != nil {
 		return Credentials{}, err
 	}
+	// The Code grant's token names nobody, so the account is read once from
+	// the account API and kept with the login. A read that fails is cosmetic:
+	// the sign-in stands, and the settings page reads the name on demand.
+	if strings.TrimSpace(c.Account) == "" {
+		if name, err := fetchAccountName(ctx, c.Identity, c.Region, c.AccessToken); err == nil {
+			c.Account = name
+		}
+	}
 	if err := SaveProcessCredentials(ctx, home, provider, c); err != nil {
 		return Credentials{}, fmt.Errorf("save MiniMax credentials: %w", err)
 	}
@@ -472,6 +480,13 @@ func refresh(ctx context.Context, c Credentials) (Credentials, error) {
 	}
 	if name := grant.account(); name != "" {
 		updated.Account = name
+	}
+	if strings.TrimSpace(updated.Account) == "" {
+		// A Code login names itself through the account API, never through
+		// the token.
+		if name, err := fetchAccountName(ctx, updated.Identity, updated.Region, updated.AccessToken); err == nil && name != "" {
+			updated.Account = name
+		}
 	}
 	return updated, nil
 }

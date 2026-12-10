@@ -12,15 +12,19 @@
 //
 // What a sign-in unlocks is answered live (GET <base>/v1/models) and falls back
 // to the two models the official agent client ships, marked as a static list, so
-// a listing that fails still shows the plan the account paid for. The windows,
+// a listing that fails still shows the plan the account paid for. A login the
+// vendor refuses — a refused credential, or a request it bounces to another host
+// — is reported instead: that plan could not be called. The windows,
 // input kinds and thinking levels of those models come from the shipped catalog
 // (their rows name it as their data provider), never from a second table here.
 package subscription
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -99,6 +103,9 @@ var (
 		return minimax.NewClient(provider, home)
 	}
 	minimaxRevoke = minimax.Revoke
+	// minimaxAccountName names a stored login, reading the account API when
+	// the login's token carries no name of its own.
+	minimaxAccountName = minimax.AccountName
 )
 
 func (m minimaxSignIn) ID() string { return m.provider }
@@ -174,6 +181,13 @@ func (m minimaxSignIn) Offers(ctx context.Context, env Env) ([]Offer, error) {
 	}
 	base := minimax.InferenceBase(identity, region)
 	models, listErr := api.FetchModels(ctx)
+	if listErr != nil && minimaxLoginRefused(listErr) {
+		// The login is stored but the vendor will not serve it — a credential
+		// it refuses, or a request it bounces to another host. Answering with
+		// the static list would promise a plan whose first message fails, so
+		// the page says what happened instead.
+		return nil, fmt.Errorf("MiniMax refused this login: %w", listErr)
+	}
 	static := listErr != nil
 	if static {
 		models = make([]minimax.ModelInfo, 0, len(minimax.FallbackModelIDs))
@@ -202,6 +216,23 @@ func hasModel(models []minimax.ModelInfo, id string) bool {
 		if model.ID == id {
 			return true
 		}
+	}
+	return false
+}
+
+// minimaxLoginRefused reports an error that is about the credential rather than
+// about the network: the vendor answered, and would not serve this login. Those
+// are the failures a page must say out loud instead of papering over with the
+// static model list — a listing that timed out is worth a fallback, a login the
+// vendor refuses is not.
+func minimaxLoginRefused(err error) bool {
+	var redirect *minimax.RedirectError
+	if errors.As(err, &redirect) {
+		return true
+	}
+	var refused *minimax.ModelsError
+	if errors.As(err, &refused) {
+		return refused.StatusCode == http.StatusUnauthorized || refused.StatusCode == http.StatusForbidden
 	}
 	return false
 }
@@ -246,23 +277,16 @@ func (m minimaxSignIn) RefreshKey(ctx context.Context, env Env, modelID string) 
 	return ErrNoKeyToRefresh
 }
 
-// Account names who the stored login belongs to, read locally from the token's
-// own claims — no vendor call. The email is the identity the person recognizes;
-// the token's subject stands in when the server published no email.
+// Account names who the stored login belongs to. The Code grant's token is
+// opaque, so the name is read from the account API the first time it is asked
+// and remembered with the login; a login that already names somebody — and
+// every CLI-grant login — is answered from the stored credential alone.
 func (m minimaxSignIn) Account(ctx context.Context, env Env) (Account, bool, error) {
-	api, err := minimaxNewAPI(m.provider, env.Home)
-	if err != nil {
-		return Account{}, false, err
+	name, err := minimaxAccountName(ctx, env.Home, m.provider)
+	if err != nil || strings.TrimSpace(name) == "" {
+		return Account{}, false, nil // no login, or one that names nobody
 	}
-	c, err := api.Load(ctx)
-	if err != nil {
-		return Account{}, false, nil // no login, or one that does not parse
-	}
-	name := strings.TrimSpace(c.Account)
-	if name == "" {
-		return Account{}, false, nil
-	}
-	return Account{Name: name}, true, nil
+	return Account{Name: strings.TrimSpace(name)}, true, nil
 }
 
 // Logout removes the stored login, and asks the account server to drop the

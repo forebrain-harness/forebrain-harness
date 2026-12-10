@@ -171,22 +171,57 @@ func TestMiniMaxProvisionRefusesAnEmptyChoice(t *testing.T) {
 	}
 }
 
-// The account is the login's own identity, read locally: the token's claim, no
-// vendor call.
+// The account is the name the login carries: the token's claim, or the name the
+// account API gave once and the login kept.
 func TestMiniMaxAccountNamesTheLogin(t *testing.T) {
 	entry := minimaxEntry(t, "minimax-mcode")
-	env := Env{Home: t.TempDir()}
-	stubMiniMax(t, stubMiniMaxAPI{creds: minimax.Credentials{AccessToken: "a", Account: "someone@example.com"}})
+	env := Env{Home: "/home"}
+	previous := minimaxAccountName
+	stubName := func(name string, err error) {
+		minimaxAccountName = func(context.Context, string, string) (string, error) { return name, err }
+	}
+	t.Cleanup(func() { minimaxAccountName = previous })
 
+	stubName("someone@example.com", nil)
 	account, ok, err := entry.Account(context.Background(), env)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, "someone@example.com", account.Name)
 
-	stubMiniMax(t, stubMiniMaxAPI{creds: minimax.Credentials{AccessToken: "a"}})
+	stubName("", nil)
 	_, ok, err = entry.Account(context.Background(), env)
 	require.NoError(t, err)
 	require.False(t, ok, "a login that names nobody reads as no account")
+
+	stubName("", errors.New("the account API is unreachable"))
+	_, ok, err = entry.Account(context.Background(), env)
+	require.NoError(t, err)
+	require.False(t, ok, "a name that cannot be read is no account, not a failed page")
+}
+
+// A listing the vendor refuses is about the login, not the network: the page
+// says so instead of offering the static list a login could never call.
+func TestMiniMaxOffersRefusesALoginTheVendorRefuses(t *testing.T) {
+	entry := minimaxEntry(t, "minimax-mcode")
+
+	refused := &minimax.ModelsError{StatusCode: 401, Message: "invalid access token"}
+	stubMiniMax(t, stubMiniMaxAPI{creds: minimax.Credentials{AccessToken: "a"}, modelsErr: refused})
+	_, err := entry.Offers(context.Background(), Env{Home: "/home"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "invalid access token")
+
+	stubMiniMax(t, stubMiniMaxAPI{creds: minimax.Credentials{AccessToken: "a"}, modelsErr: &minimax.RedirectError{}})
+	_, err = entry.Offers(context.Background(), Env{Home: "/home"})
+	require.Error(t, err, "a request the vendor bounces to another host must not answer with a static list")
+
+	// A listing that could not be read still answers with the two models the
+	// official client ships, marked as static.
+	stubMiniMax(t, stubMiniMaxAPI{creds: minimax.Credentials{AccessToken: "a"}, modelsErr: errors.New("dial tcp: i/o timeout")})
+	offers, err := entry.Offers(context.Background(), Env{Home: "/home"})
+	require.NoError(t, err)
+	require.NotEmpty(t, offers)
+	require.True(t, offers[0].FromStaticList)
+	require.Equal(t, "MiniMax-M3.1-Flash", offers[0].Model)
 }
 
 func TestMiniMaxLogoutClearsTheLoginAndRevokesBestEffort(t *testing.T) {

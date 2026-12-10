@@ -29,6 +29,9 @@ type authServer struct {
 	polls []string
 	// tokenBody overrides the success answer.
 	tokenBody map[string]any
+	// accountName is who the account API says the login belongs to; empty
+	// answers 404, which is what a server without an identity read does.
+	accountName string
 	// status overrides the HTTP status of the device request.
 	status int
 
@@ -44,7 +47,12 @@ func (s *authServer) handler() http.Handler {
 			form[key] = values[0]
 		}
 		s.mu.Lock()
-		s.requests = append(s.requests, form)
+		// Only the grant's own endpoints are recorded: the account API read a
+		// login makes afterwards carries no form and is not this server's
+		// business.
+		if strings.HasPrefix(r.URL.Path, "/oauth2/") {
+			s.requests = append(s.requests, form)
+		}
 		if s.bodies == nil {
 			s.bodies = map[string]string{}
 		}
@@ -52,6 +60,7 @@ func (s *authServer) handler() http.Handler {
 		shape := s.deviceShape
 		status := s.status
 		tokenBody := s.tokenBody
+		accountName := s.accountName
 		s.mu.Unlock()
 
 		switch r.URL.Path {
@@ -103,6 +112,14 @@ func (s *authServer) handler() http.Handler {
 			}
 			_, _ = w.Write([]byte(`{"access_token":"access-1","refresh_token":"refresh-1","expires_in":3600,` +
 				`"token_type":"bearer","scope":"agent.default"}`))
+		case "/v1/api/user/info":
+			if accountName == "" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"userInfo":{"name":"` + accountName + `","email":""}},` +
+				`"statusInfo":{"code":0,"message":"Success"}}`))
 		case "/oauth2/revoke":
 			w.WriteHeader(http.StatusOK)
 		default:
@@ -112,15 +129,20 @@ func (s *authServer) handler() http.Handler {
 }
 
 // withServer points every account host of one identity at a test server and
-// restores the package tables afterwards.
+// restores the package tables afterwards. The account API answers 404 there, so
+// a login in these tests stores the token and reads no name — the identity read
+// has its own tests.
 func withServer(t *testing.T, ident Identity, srv *httptest.Server) {
 	t.Helper()
 	oldAccount := accountHosts[ident]
 	accountHosts[ident] = map[Region]string{RegionGlobal: srv.URL, RegionCN: srv.URL}
+	oldMatrix := matrixOrigins[ident]
+	matrixOrigins[ident] = map[Region]string{RegionGlobal: srv.URL, RegionCN: srv.URL}
 	oldFloor := devicePollFloor
 	devicePollFloor = 5 * time.Millisecond
 	t.Cleanup(func() {
 		accountHosts[ident] = oldAccount
+		matrixOrigins[ident] = oldMatrix
 		devicePollFloor = oldFloor
 	})
 }
@@ -217,6 +239,29 @@ func TestLoginDeviceFlowReadsTheAccountShape(t *testing.T) {
 		return
 	}
 	t.Fatal("the flow never polled the token endpoint")
+}
+
+// The Code grant's token names nobody, so the login stores the name the account
+// API gives: that is what the settings page shows beside the row.
+func TestLoginDeviceFlowKeepsTheAccountName(t *testing.T) {
+	server := &authServer{t: t, accountName: "Bin Wu"}
+	srv := httptest.NewServer(server.handler())
+	defer srv.Close()
+	withServer(t, IdentityCode, srv)
+
+	home := t.TempDir()
+	credentials, err := LoginDeviceFlow(context.Background(), home, ProviderID(IdentityCode, RegionGlobal), nil,
+		func(string) error { return nil }, nil, nil)
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if credentials.Account != "Bin Wu" {
+		t.Fatalf("account = %q, want the name the account API gave", credentials.Account)
+	}
+	stored, err := LoadProcessCredentials(context.Background(), home, ProviderID(IdentityCode, RegionGlobal))
+	if err != nil || stored.Account != "Bin Wu" {
+		t.Fatalf("stored = %#v, %v", stored, err)
+	}
 }
 
 func TestLoginDeviceFlowReportsADenial(t *testing.T) {

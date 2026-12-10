@@ -85,6 +85,16 @@ var (
 			RegionCN:     "https://api.minimax.cn/anthropic",
 		},
 	}
+	// matrixOrigins is where the Code grant's own account API lives: the
+	// identity read that names a login (see AccountName). The official client
+	// asks the same host in each build, so the domestic row asks the domestic
+	// origin even though its inference root is a different host.
+	matrixOrigins = map[Identity]map[Region]string{
+		IdentityCode: {
+			RegionGlobal: "https://agent.minimax.io",
+			RegionCN:     "https://agent.minimaxi.com",
+		},
+	}
 	// quotaURLs reads the plan's remaining allowance. The two clients read it
 	// on different hosts, and both report the same model_remains body.
 	quotaURLs = map[Identity]map[Region]string{
@@ -112,6 +122,12 @@ func InferenceBase(ident Identity, region Region) string {
 
 // QuotaURL is where the plan's remaining allowance is read.
 func QuotaURL(ident Identity, region Region) string { return lookupHost(quotaURLs, ident, region) }
+
+// MatrixBase is the account API origin of a first-party identity; empty when
+// the grant publishes no such API (the CLI grant lives on the open platform).
+func MatrixBase(ident Identity, region Region) string {
+	return lookupHost(matrixOrigins, ident, region)
+}
 
 func lookupHost(table map[Identity]map[Region]string, ident Identity, region Region) string {
 	if byRegion, ok := table[ident]; ok {
