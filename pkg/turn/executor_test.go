@@ -376,3 +376,111 @@ func TestExecLSPSlash(t *testing.T) {
 	require.True(t, res.Handled)
 	require.Equal(t, "Language servers 1 configured", res.Reply)
 }
+
+// passedThrough reports whether a result is the empty one the executor hands
+// back for a line it gives to the model as it is: nothing answered, nothing
+// continued, nothing run.
+func passedThrough(res Result) bool {
+	return !res.Handled && res.Reply == "" && !res.ShouldContinueRun &&
+		res.ContinueInput == "" && res.SkillName == ""
+}
+
+// The web chat, the VS Code extension and the channel integrations carry
+// none of the terminal-only built-ins, so a command they do not offer is not
+// a command there at all: the line is the user's own text and goes to the
+// model as it is, unanswered and unrefused (owner 2026-12-09).
+func TestUnsupportedBuiltinsPassThroughOnEveryNonTerminalSurface(t *testing.T) {
+	t.Parallel()
+	checked := 0
+	for _, cmd := range commands {
+		if !cmd.AllowedOn(SurfaceTUI) || cmd.AllowedOn(SurfaceWebChat) {
+			continue
+		}
+		checked++
+		for _, surface := range []Surface{SurfaceWebChat, SurfaceVSCode, SurfaceChannel} {
+			res := Execute(Context{Surface: surface, SessionID: "s1"}, "/"+cmd.Name)
+			if !passedThrough(res) {
+				t.Fatalf("/%s on %s = %+v, want it passed through as plain text", cmd.Name, surface, res)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no terminal-only built-in was exercised")
+	}
+}
+
+// A name with no command behind it is not a command on the web chat, the VS
+// Code extension or a channel surface either: it is the user's own text and
+// goes to the model as it is (owner 2026-12-09).
+func TestUnknownCommandPassesThroughOnEveryNonTerminalSurface(t *testing.T) {
+	t.Parallel()
+	for _, surface := range []Surface{SurfaceWebChat, SurfaceVSCode, SurfaceChannel} {
+		res := Execute(Context{Surface: surface, SessionID: "s1"}, "/nosuchcmd")
+		if !passedThrough(res) {
+			t.Fatalf("/nosuchcmd on %s = %+v, want it passed through as plain text", surface, res)
+		}
+	}
+	// The terminal keeps its discovery answer: there a refusal is how the
+	// user finds out what the command is called.
+	res := Execute(Context{Surface: SurfaceTUI, SessionID: "s1"}, "/nosuchcmd")
+	if !res.Handled || !strings.Contains(res.Reply, "There is no /nosuchcmd") {
+		t.Fatalf("/nosuchcmd on the terminal = %+v", res)
+	}
+}
+
+// The built-ins the web chat does offer stay commands there.
+func TestWebChatKeepsItsOwnCommands(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"init", "compact", "goal"} {
+		res := Execute(Context{Surface: SurfaceWebChat, SessionID: "s1"}, "/"+name)
+		if passedThrough(res) {
+			t.Fatalf("/%s on the web chat = %+v, want it still a command", name, res)
+		}
+	}
+}
+
+// A skill command works on every surface: it is never handed to the model as
+// plain text, whatever the surface it is typed in.
+func TestSkillCommandStaysACommandOnWebChat(t *testing.T) {
+	ResetDynamic()
+	t.Cleanup(ResetDynamic)
+	skill := func(name string, surfaces []Surface) DynamicCommand {
+		return DynamicCommand{
+			Command: Command{Name: name, Description: name, Category: SkillCategory, AllowedSurfaces: surfaces, Visibility: VisibilityPublic},
+			Handler: func(ctx Context, line string, toks []string) Result {
+				return Result{Handled: true, ShouldContinueRun: true, SkillName: name}
+			},
+		}
+	}
+	if err := ReplaceDynamicSource("test-home", []DynamicCommand{
+		skill("demo-skill", []Surface{SurfaceWebChat, SurfaceTUI}),
+		skill("tui-only-skill", []Surface{SurfaceTUI}),
+	}); err != nil {
+		t.Fatalf("ReplaceDynamicSource: %v", err)
+	}
+
+	res := Execute(Context{Home: t.TempDir(), SessionID: "s1", Surface: SurfaceWebChat}, "/demo-skill")
+	if !res.Handled || res.SkillName != "demo-skill" {
+		t.Fatalf("/demo-skill on the web chat = %+v, want it still a command", res)
+	}
+	// A skill another surface alone offers keeps its own refusal: it is not
+	// a built-in this surface lacks, and a skill is never passed through.
+	res = Execute(Context{Home: t.TempDir(), SessionID: "s1", Surface: SurfaceWebChat}, "/tui-only-skill")
+	if !res.Handled || !strings.Contains(res.Reply, "unavailable in") {
+		t.Fatalf("/tui-only-skill on the web chat = %+v, want it refused, not passed through", res)
+	}
+}
+
+// A command the surface does offer but that cannot run right now keeps its
+// own answer: "supported but not now" is not "not supported".
+func TestWebChatKeepsItsOwnRefusals(t *testing.T) {
+	t.Parallel()
+	res := Execute(Context{Surface: SurfaceWebChat, SessionID: "s1", DuringRun: true}, "/compact")
+	if !res.Handled || res.Reply != "/compact is unavailable while a task is running." {
+		t.Fatalf("/compact during a run on the web chat = %+v", res)
+	}
+	res = Execute(Context{Surface: SurfaceWebChat, SessionID: "s1", SideConversation: true}, "/compact")
+	if !res.Handled || res.Reply != "/compact is unavailable in side conversations." {
+		t.Fatalf("/compact in a side conversation on the web chat = %+v", res)
+	}
+}

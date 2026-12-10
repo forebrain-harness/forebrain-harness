@@ -123,10 +123,41 @@ func TestHandleSlashCommandsDuringRunFilter(t *testing.T) {
 	for _, rec := range out.Records {
 		names[rec.Name] = true
 	}
-	require.False(t, names["new"])
-	require.False(t, names["resume"])
-	require.False(t, names["fork"])
+	// A session switch writes another conversation's rows, so it stays in the
+	// running menu (plan 469).
+	require.True(t, names["new"])
+	require.True(t, names["resume"])
+	require.True(t, names["fork"])
 	require.True(t, names["status"])
+	// The commands that act on the running conversation's own history stay
+	// out of it.
+	require.False(t, names["compact"])
+	require.False(t, names["exit"])
+
+	// The web chat offers none of them, running or not: a command it does
+	// not have is not a command there at all (owner 2026-12-09).
+	webReq := httptest.NewRequest(http.MethodGet, "/api/slash/commands?surface=webchat&during_run=1", nil)
+	webRR := httptest.NewRecorder()
+
+	s.handleSlashCommands(webRR, webReq)
+	require.Equal(t, http.StatusOK, webRR.Code)
+
+	var webOut struct {
+		Records []struct {
+			Name string `json:"name"`
+		} `json:"records"`
+	}
+	require.NoError(t, json.Unmarshal(webRR.Body.Bytes(), &webOut))
+	webNames := make(map[string]bool, len(webOut.Records))
+	for _, rec := range webOut.Records {
+		webNames[rec.Name] = true
+	}
+	require.False(t, webNames["new"])
+	require.False(t, webNames["resume"])
+	require.False(t, webNames["fork"])
+	// The built-ins the web chat does offer stay in its menu.
+	require.True(t, webNames["init"])
+	require.True(t, webNames["goal"])
 }
 
 func TestHandleSlashCommandsReturnsCanonicalAndOptionFlags(t *testing.T) {

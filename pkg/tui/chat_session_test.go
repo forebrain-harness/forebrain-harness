@@ -2938,7 +2938,12 @@ body`), 0o600))
 	msg, err := s.ApplySkillEnabledSelection(nil)
 	require.NoError(t, err)
 	require.Contains(t, msg, "skills: updated enabled set (")
-	res := turn.Execute(turn.Context{Home: home, SessionID: "s1", Surface: turn.SurfaceWebChat}, "/demo-opt target")
+	// A disabled skill's command is no command at all, so the terminal
+	// refuses the name and says so: that refusal is how the user finds out
+	// the skill is off. The web chat has no such refusal — there the name
+	// is the user's own text and goes to the model as it is (owner
+	// 2026-12-09) — so this leg asks the terminal.
+	res := turn.Execute(turn.Context{Home: home, SessionID: "s1", Surface: turn.SurfaceTUI}, "/demo-opt target")
 	require.True(t, res.Handled)
 	require.Contains(t, res.Reply, "There is no /demo-opt")
 

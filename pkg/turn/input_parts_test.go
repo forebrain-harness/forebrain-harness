@@ -687,13 +687,23 @@ func TestDynamicCommandBareNameAccepted(t *testing.T) {
 	}
 }
 
-func TestExecuteDynamicOnlyRejectsBuiltinButRunsDynamic(t *testing.T) {
+func TestExecuteDynamicOnlyPassesThroughBuiltinButRunsDynamic(t *testing.T) {
 	ResetDynamic()
 	t.Cleanup(ResetDynamic)
 
-	res := ExecuteDynamicOnly(Context{}, "/plan")
+	// A channel surface offers skill commands only, and a name it has no
+	// command for is not a command there: the line is the user's own text
+	// and goes to the model as it is (owner 2026-12-09).
+	res := ExecuteDynamicOnly(Context{Surface: SurfaceChannel}, "/plan")
+	if res.Handled || res.Reply != "" {
+		t.Fatalf("expected builtin to pass through in dynamic-only mode, got %+v", res)
+	}
+
+	// The terminal keeps its own answer: there a refusal is how the user
+	// finds out what the command is called.
+	res = ExecuteDynamicOnly(Context{Surface: SurfaceTUI}, "/plan")
 	if !res.Handled {
-		t.Fatalf("expected builtin to be blocked in dynamic-only mode, got %+v", res)
+		t.Fatalf("expected builtin to be blocked on the terminal, got %+v", res)
 	}
 	if res.Reply != "channel slash supports skill commands only" {
 		t.Fatalf("unexpected builtin reply: %q", res.Reply)
@@ -1125,8 +1135,11 @@ func TestExitIsTheTerminalsAlone(t *testing.T) {
 	if !visible(SurfaceTUI) || visible(SurfaceWebChat) {
 		t.Fatalf("/exit visible: tui=%v web=%v, want the terminal only", visible(SurfaceTUI), visible(SurfaceWebChat))
 	}
+	// The web chat does not offer it, so the line is the user's own text
+	// and goes to the model as it is — it must not exit and must not be
+	// answered (owner 2026-12-09).
 	res := Execute(Context{Surface: SurfaceWebChat, SessionID: "s1"}, "/exit")
-	if res.ExitRequested || res.Reply != "/exit is unavailable in the web chat." {
+	if res.ExitRequested || !passedThrough(res) {
 		t.Fatalf("/exit on the web = %+v", res)
 	}
 }

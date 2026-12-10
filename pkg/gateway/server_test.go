@@ -34,11 +34,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestParseSlashCommandRejectsPlanmodeAlias(t *testing.T) {
+// The gateway's slash parsing follows the surface it serves. The terminal
+// answers a name it has no command for with the closest names it does, which
+// is how the user finds the command. The web chat carries none of the
+// terminal-only built-ins and has no command by that name either, so the line
+// is the user's own text and goes to the model as it is (owner 2026-12-09).
+func TestParseSlashCommandAnswersPlanmodeAliasPerSurface(t *testing.T) {
 	s := &Server{Home: t.TempDir()}
-	res := parseSlashCommand(s, "s1", "webchat", "/planmode off")
-	require.True(t, res.Handled)
-	require.Contains(t, res.Reply, "There is no /planmode")
+
+	term := parseSlashCommand(s, "s1", "tui", "/planmode off")
+	require.True(t, term.Handled)
+	require.Contains(t, term.Reply, "There is no /planmode")
+
+	web := parseSlashCommand(s, "s1", "webchat", "/planmode off")
+	require.False(t, web.Handled)
+	require.Empty(t, web.Reply)
 }
 
 func TestParseSlashCommandRejectsSkillsInlineArgs(t *testing.T) {
@@ -116,22 +126,25 @@ body`), 0o600))
 	require.NotEmpty(t, res.SkillPath)
 }
 
-func TestParseSlashCommandChannelAdapterBuiltInSlashSkillOnly(t *testing.T) {
+// A channel surface offers skill commands only, and a name it has no command
+// for is not a command there: the line is the user's own text and goes to the
+// model as it is, unanswered and unrefused (owner 2026-12-09).
+func TestParseSlashCommandChannelAdapterBuiltInSlashPassesThrough(t *testing.T) {
 	s := &Server{Home: t.TempDir()}
 
 	res := parseSlashCommand(s, "s1", "slack", "/plan")
-	require.True(t, res.Handled)
+	require.False(t, res.Handled)
+	require.Empty(t, res.Reply)
 	require.False(t, res.ShouldContinueRun)
-	require.Equal(t, "channel slash supports skill commands only", res.Reply)
 }
 
 func TestParseSlashCommandExplicitChannelAdapterAllowlistIncludesTelegram(t *testing.T) {
 	s := &Server{Home: t.TempDir()}
 
 	res := parseSlashCommand(s, "s1", "telegram", "/plan")
-	require.True(t, res.Handled)
+	require.False(t, res.Handled)
+	require.Empty(t, res.Reply)
 	require.False(t, res.ShouldContinueRun)
-	require.Equal(t, "channel slash supports skill commands only", res.Reply)
 }
 
 func TestParseSlashCommandUnknownChannelRejectedBeforeSkillOnlyPath(t *testing.T) {
@@ -355,16 +368,35 @@ func TestParseSlashCommandNewDoesNotCopyPriorTranscriptIntoNewSession(t *testing
 	require.Len(t, turns, 0)
 }
 
-func TestHandleChatWSNewIsUnavailableOnWebchat(t *testing.T) {
+// The web chat carries none of the terminal-only built-ins, so /new there is
+// not a command at all: the line is the user's own text and goes to the model
+// as an ordinary message. The socket starts a turn for it and never answers
+// it — and it switches no session, because the web chat manages sessions
+// through its own UI (owner 2026-12-09).
+func TestHandleChatWSPassesTerminalOnlySlashThroughAsAMessage(t *testing.T) {
+	ctx := context.Background()
 	home := t.TempDir()
-	db, err := state.OpenStateForTest(context.Background(), filepath.Join(home, "state.db"))
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.db"))
 	require.NoError(t, err)
 	defer db.Close()
 
+	sessions := state.NewSessionStore(db, "main")
+	require.NoError(t, sessions.Ensure(ctx, "old-session", "old-session"))
+	cfg := &appcfg.Root{LLMModels: modelRowsForTest(appcfg.AgentLLMProviderConfig{
+		Provider: "openai", Model: "gpt-main", APIKey: "test-key", BaseURL: "http://127.0.0.1:9/v1",
+	})}
+	cfg.Agents.Definitions = map[string]appcfg.AgentDefinition{"main": {
+		Primary: true, DefaultModel: "llm-1",
+	}}
+	runner := &run.Runner{Deps: (&run.Deps{Home: home, AgentName: "main", SessionStore: sessions}).WithConfig(cfg)}
+	require.NoError(t, runner.Load())
+	runStore := &state.RunStore{DB: db}
+	executor := &blockingRunExecutor{entered: make(chan struct{}), release: make(chan struct{})}
 	s := &Server{
-		Home:     home,
-		Sessions: state.NewSessionStore(db, "main"),
+		Home: home, Sessions: sessions, Runner: runner, RunRT: runStore,
+		Core: turn.New(turn.WithRunEventStore(runStore), turn.WithSessionStore(sessions), turn.WithRunExecutor(executor)),
 	}
+	runner.Events = s.RunEvents()
 	server := httptest.NewServer(http.HandlerFunc(s.HandleChatWS))
 	defer server.Close()
 
@@ -377,8 +409,6 @@ func TestHandleChatWSNewIsUnavailableOnWebchat(t *testing.T) {
 	require.NoError(t, conn.ReadJSON(&connected))
 	require.Equal(t, "connected", connected.Op)
 
-	// /new is terminal-only: the web chat manages sessions through its own UI,
-	// so the socket refuses it without switching sessions or starting a run.
 	require.NoError(t, conn.WriteJSON(wsClientMsg{
 		Op:        "start_run",
 		RequestID: "req-new",
@@ -386,28 +416,48 @@ func TestHandleChatWSNewIsUnavailableOnWebchat(t *testing.T) {
 		Message:   wsClientMessage{Content: "/new", Role: "user"},
 	}))
 
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(20*time.Second)))
 	var got []wsServerMsg
 	for {
 		var msg wsServerMsg
 		require.NoError(t, conn.ReadJSON(&msg))
 		got = append(got, msg)
-		if msg.Op == "slash_reply" && msg.RequestID == "req-new" {
+		require.NotEqual(t, "slash_reply", msg.Op, "the web chat must not answer a command it does not have: %s", mustJSON(t, got))
+		if msg.Op == "run_started" {
 			break
 		}
 	}
-	require.Len(t, got, 2, "a refused slash must emit only session_bound + slash_reply, got %s", mustJSON(t, got))
 	require.Equal(t, "session_bound", got[0].Op)
 	require.Equal(t, "req-new", got[0].RequestID)
 	require.Equal(t, "old-session", got[0].SessionID, "the web chat must not switch sessions for /new")
-	require.Equal(t, "slash_reply", got[1].Op)
-	require.Equal(t, "req-new", got[1].RequestID)
-	require.Contains(t, got[1].Text, "/new is unavailable in the web chat.")
+
+	// The line is an ordinary user message now: it is stored as one, whole.
+	var sent bool
+	var turns []state.Message
+	for i := 0; i < 50 && !sent; i++ {
+		turns, err = sessions.ListRecentMessages(ctx, "old-session", 20)
+		require.NoError(t, err)
+		for _, msg := range turns {
+			if msg.Role == "user" && strings.Contains(msg.Content, "/new") {
+				sent = true
+			}
+		}
+		if !sent {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	require.True(t, sent, "the line must reach the model as an ordinary message: %s", mustJSON(t, turns))
+	close(executor.release)
 }
 
 // TestHandleChatWSSlashReplyIsUIOnly pins R-model on the web surface: a
 // slash command's reply reaches the client as one dedicated slash_reply
 // message — no synthetic run lifecycle, and nothing appended to the session
 // transcript, so the next turn's assembled request cannot contain it.
+//
+// The command is one the web chat does offer (/goal), so the reply is the
+// engine's answer to a command rather than a line passed through as text
+// (owner 2026-12-09).
 func TestHandleChatWSSlashReplyIsUIOnly(t *testing.T) {
 	home := t.TempDir()
 	db, err := state.OpenStateForTest(context.Background(), filepath.Join(home, "state.db"))
@@ -437,7 +487,7 @@ func TestHandleChatWSSlashReplyIsUIOnly(t *testing.T) {
 		Op:        "start_run",
 		RequestID: "req-slash",
 		SessionID: "s1",
-		Message:   wsClientMessage{Content: "/sandbox", Role: "user"},
+		Message:   wsClientMessage{Content: "/goal", Role: "user"},
 	}))
 
 	var got []wsServerMsg
@@ -494,7 +544,13 @@ func TestGatewayToolMetaPayloadCarriesTheSubagentCall(t *testing.T) {
 	require.Nil(t, gatewayToolMetaPayload(tool.ToolMeta{}))
 }
 
-func TestParseSlashCommandBlocksLifecycleSlashDuringRun(t *testing.T) {
+// The gateway's slash parsing follows the surface it serves. The web chat
+// carries none of the terminal-only built-ins, so /new there is not a command
+// at all: the line is the user's own text and goes to the model as it is,
+// unanswered and unrefused (owner 2026-12-09). The terminal keeps its own
+// answer, and plan 469's: a session switch writes another conversation's
+// rows, so it stays available while a task is running.
+func TestParseSlashCommandPassesThroughUnsupportedSlashDuringRun(t *testing.T) {
 	home := t.TempDir()
 	db, err := state.OpenStateForTest(context.Background(), filepath.Join(home, "state.db"))
 	require.NoError(t, err)
@@ -504,10 +560,15 @@ func TestParseSlashCommandBlocksLifecycleSlashDuringRun(t *testing.T) {
 		Home:     home,
 		Sessions: state.NewSessionStore(db, "main"),
 	}
-	res := parseSlashCommandWithOptions(s, "s1", "tui", "/new", turn.Context{DuringRun: true}, nil)
-	require.True(t, res.Handled)
-	require.Contains(t, res.Reply, "/new is unavailable while a task is running.")
+	res := parseSlashCommandWithOptions(s, "s1", "webchat", "/new", turn.Context{DuringRun: true}, nil)
+	require.False(t, res.Handled)
+	require.Empty(t, res.Reply)
 	require.False(t, res.SessionSwitched)
+
+	term := parseSlashCommandWithOptions(s, "s1", "tui", "/new", turn.Context{DuringRun: true}, nil)
+	require.True(t, term.Handled)
+	require.NotContains(t, term.Reply, "is unavailable while a task is running")
+	require.True(t, term.SessionSwitched)
 }
 
 func TestParseSlashCommandForkSwitchesTuiSession(t *testing.T) {
