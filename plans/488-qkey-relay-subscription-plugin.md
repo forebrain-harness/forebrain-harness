@@ -21,6 +21,7 @@
 
 ## Status
 
+- **Verdict**: **BLOCKED**（2026-12-12 `execute` ＋ 评审 **BLOCK**：执行者在 Step 1 命中 STOP 条件并停下，**零代码改动**；worktree `.worktrees/488-qkey-relay-subscription`／同名分支，BASE `f0c7c160`，无提交、`git status` 空。详见本文末尾「2026-12-12 执行记录」）
 - **Priority**: P1
 - **Effort**: M
 - **Risk**: MED
@@ -138,6 +139,11 @@ body `{"machine_code": …, "codes": [<full codes>]}`, `Content-Type: applicatio
 **no API-key header**; response `{"ok": true, "cards": [{"code_hash", "used", "revision", "total"}], "revoked_code_hashes": […]}`,
 where `code_hash = sha256hex(normalized_code)`. Used by this plan only to verify
 the spike did no damage; the balance meter is plan 489.
+**（2026-12-12 实测修正）** `cards[]` 没有 `total`：实际字段是
+`code_hash, generation, quota, remaining, revision, status, used, valid`，
+总额在**顶层** `quota`（本机 2000）；顶层键是
+`cards, count, ok, quota, remaining, revoked_code_hashes, used, user_id, user_level`。
+该端点**确实不需要任何鉴权头**（无头 200），且 `code_hash == sha256hex(normalized_code)` 为 True。
 
 **Redeem** (`app.backend.redeem`, `pool.recover_client_token`) —
 `POST https://qkey.evtoken.top/api/redeem`, body
@@ -148,6 +154,14 @@ revoked, expired, user_mismatch, key_required, rate_limited, race, device_used,
 device_blocked, device_mismatch, device_required`. QKey itself re-posts this
 endpoint to recover a `client_token` it cannot read back from the OS credential
 store, so a second client on the same machine is an expected caller.
+**（2026-12-12 实测修正）** 响应**没有 `rebound` 字段**：服务端把字符串 `'rebound'`
+放在 `reason` 里（`'rebound'` 也不在上面的 reason 枚举内，要补）。实测另有
+`at, client_auth, code, points_remaining, quota_total, quota_used` 六个未记录的字段。
+**每次调用都会轮换 `client_token`**：连续 3 次 redeem 得到 3 个互不相同的
+43 字符 token（本机 sha256 前缀 `1ed989b7…` / `36ce316e…` / `db36ecd…`），
+响应 `ok=true, reason='rebound', user_id == 本地 user_id == machine_code`、
+`points_total=2000, quota=2000, kind='points', card_remaining=747, card_used=1253`。
+轮换语义未查清（旧的 token 是否仍有效、服务端保留几代），**重试前必须先弄清这一点**。
 
 ### C. Credentials on this machine (locations and types only — never copy a value)
 
@@ -452,19 +466,45 @@ user code (do not invent a fake code — report it).
 
 Filled by the executor after Step 1. `TODO` until then.
 
+**2026-12-12 实测（执行者 `/tmp/qkey-spike/spike.py`，退出码 0；评审者独立复验）。**
+`未判定` 一律指**被 `network_error` 挡在前面、本轮无法观测**，不是「不需要」。
+
 | Unknown | Answer |
 |---|---|
-| `X-QKey-Code` form the relay accepts (full code / masked) | TODO |
-| Identity body accepted? (else: gzip + sign gzipped bytes) | TODO |
-| `User-Agent` the relay requires | TODO |
-| `X-QKey-Platform` required? which value | TODO |
-| `X-Subapi-Reasoning` required? | TODO |
-| `/api/redeem` returns `client_token` for the already-redeemed code? `rebound`? | TODO |
-| `/api/relay/models` row fields beyond `id` | TODO |
-| Chat SSE: frame key sets, `usage`, `reasoning_content`, `[DONE]` | TODO |
-| Is `code_invalid` / `credits_exhausted` per card? | TODO |
-| `/api/card_quota` needs no API key? `cards[]` fields | TODO |
-| Balance delta of the whole spike | TODO |
+| `X-QKey-Code` form the relay accepts (full code / masked) | **完整 code**。QKey 自己发的就是完整 code（`pool.json` 的 `code_masked` 字段里存的是 22 位完整 code）；掩码形式含 `…`，无法作为 HTTP 头发送。判据：伪 code → 403 `code_invalid`（「兑换码已失效，请重新获取」），完整 code → **通过 code 校验**、死在下一阶段 `network_error`。 |
+| Identity body accepted? (else: gzip + sign gzipped bytes) | **未判定**：identity 与 gzip 两种 body 都 403 `network_error`，请求根本没走到 body 解析。旁证：`GET /api/meta` 200 且回 `X-Qkey-Request-Encodings: gzip`；QKey 客户端只在 body ≥32768 B 且服务端声明支持时才 gzip，并**对 gzip 后的字节签名**。 |
+| `User-Agent` the relay requires | **未判定**：4 种 UA（`QKey/2.8.30 (macOS)` / `(Linux)` / `forebrain-harness-spike/1` / Chrome UA）全部同一 403。 |
+| `X-QKey-Platform` required? which value | **未判定**：有（`macos-arm64`，与 QKey 客户端一致，QKey 只在 macOS 带）与无，都 403。 |
+| `X-Subapi-Reasoning` required? | **未判定**：`visible` 有/无，都 403。 |
+| `/api/redeem` returns `client_token` for the already-redeemed code? `rebound`? | **会返回，但会轮换**：200、`ok=true`、`reason='rebound'`、`client_token` 长度 43（非空）。**没有 `rebound` 字段**（`rebound` 是 `reason` 的取值，且不在计划枚举内）。响应 `user_id` == 本地 `user_id` == `machine_code`；`points_total=2000, quota=2000, kind='points', card_remaining=747, card_used=1253`；多出 `at, client_auth, code, points_remaining, quota_total, quota_used`。**连续 3 次 redeem → 3 个互不相同的 token**。 |
+| `/api/relay/models` row fields beyond `id` | **未观测**：从未拿到 200，响应恒为 `{"error":{"code":"network_error","message":"网络异常"}}`（403，`Server: QKey`），`data` 不存在。 |
+| Chat SSE: frame key sets, `usage`, `reasoning_content`, `[DONE]` | **未观测**：所有 chat（含逐字节复刻 QKey 自己那条）都 403，一帧 SSE 都没收到。 |
+| Is `code_invalid` / `credits_exhausted` per card? | **未观测**：只见过 `code_invalid`（code 错）与 `network_error`（其余一切）。 |
+| `/api/card_quota` needs no API key? `cards[]` fields | **不需要鉴权头**（无任何 key 即 200）。`cards[0]` 实际字段：`code_hash, generation, quota, remaining, revision, status, used, valid`（**计划写的 `total` 不存在**，总额在顶层 `quota=2000`）。顶层键：`cards, count, ok, quota, remaining, revoked_code_hashes, used, user_id, user_level`。`code_hash == sha256hex(normalized_code)` → **True**；`revoked_code_hashes` 为空 list。 |
+| Balance delta of the whole spike | **0**。前后 `used 1253 → 1253`、`remaining 747 → 747`、`revision 3511 → 3511`、`cards[0].valid=true status='redeemed'`、`quota.user_id == 本地 user_id`。没有任何 chat 成功，**没消耗任何积分**。 |
+| **（评审者加问）`network_error` 出在 token/签名校验之前吗？** | **是**。真实 code ＋**伪造 client_token** → 403 `network_error`（与用真 token 的结果逐字相同）；伪 code → 403 `code_invalid`。⇒ 校验顺序是 **code →（network_error 阶段）→ token/签名**，client_token 目前**不是**失败的分界量。 |
+| **（评审者加问）中转边缘活着吗？卡绑定变了吗？** | 边缘活着：`GET /api/meta` 200，`Server: QKey`，`X-Qkey-Request-Encodings: gzip`。卡绑定未变：`/api/card_quota` 的 `user_id` == 本地 `user_id` == `machine_code`，`valid=true`。**但 QKey 自己（钥匙串里的真 token）此刻同样打不通**：其日志最后一条 `upstream-response status=200` 是 **15:42:04**，之后只有 `continuity-wait … _UpstreamError`（无任何 upstream-response），持续到 **16:20:50**。 |
+
+## 2026-12-12 执行记录（BLOCK，零代码改动）
+
+- **裁决**：**BLOCK**。计划自身的 STOP 条件成立，不是执行者偷懒，也不是环境问题。
+- **执行者**：唯一一个执行者（general-purpose 子代理）。worktree `.worktrees/488-qkey-relay-subscription`，分支同名，BASE `f0c7c160`——**不是**计划写的 `10a49b81`：评审者核实计划的 "Current state" 摘录在 `f0c7c160` 上**内容一致**（只差行号漂移 ≤11 行；`subscription.Offer` 已是 `Modalities llm.Modalities` + `ReasoningOff *bool`，无 `SupportsImages`），计划自身允许「分支尖」开工。**无提交、无任何文件改动**，`git status --porcelain` 空。
+- **实际做了**：Step 0（读计划全文 + 逐条核对 §D 摘录）；环境准备（从主检出**只读**复制 `third_party/` 与 `frontend/node_modules`，`CGO_ENABLED=1 go build -tags fts5 ./...` 通过）；Step 1（`/tmp/qkey-spike/spike.py`，Python 3 标准库，退出码 0，45 行输出）。
+- **命中两条 STOP**：
+  1. 「relay 对本计划构造的任何请求都拒绝，或需要本计划复现不了的签名变体」——对 §B 构造的**每一种**变体（identity/gzip body、4 种 UA、`X-QKey-Platform` 有无、`X-Subapi-Reasoning` 有无、带/不带 `Authorization`、带/不带 `X-Client-Request-Id`、request_id 前缀 `qk-call-`/`catalog-`）以及**逐字节复刻 QKey 自己的 chat 请求**，一律 `HTTP 403 {"error":{"code":"network_error","message":"网络异常"}}`。
+  2. 「`/api/redeem` 返回 client_token，但重兑会改变绑定」——**每次 redeem 都轮换 client_token**（连续 3 次 → 3 个不同的 43 字符 token）。
+- **评审者独立复验**（2026-12-12 16:2x；**没有再调 `/api/redeem`**，避免继续轮换 token）：
+  - 真实 code ＋**伪造 client_token** → 403 `network_error`（与用真 token 逐字相同）；伪 code → 403 `code_invalid`。⇒ **code 校验在前，`network_error` 落在 token/签名校验之前**，「client_token 是不是分界量」这个推断不成立。
+  - `GET /api/meta` → **200**，`Server: QKey`，`X-Qkey-Request-Encodings: gzip` ⇒ 边缘服务活着。
+  - `POST /api/card_quota` → 200，`used=1253 remaining=747 revision=3511`，`cards[0].valid=true status=redeemed`，`quota.user_id == 本地 user_id == machine_code` ⇒ 卡完好、绑定未变。
+  - QKey 自己的日志：最后一条 `upstream-response status=200` 是 **15:42:04**，之后只有 `continuity-wait … _UpstreamError`（**没有任何 upstream-response**），持续到 **16:20:50** ⇒ **QKey 自己（用钥匙串里的真 token）此刻同样打不通中转**。
+- **结论**：当前是中转**卡路由/上游侧**不通，对 QKey 与第三方客户端一视同仁；不是本计划的签名或凭证方案的问题。但「`/api/redeem` 换来的 token 能用」这一前提**仍未被证实**，且 redeem 会轮换 token、轮换语义未查清 ⇒ 继续写 Steps 2–6 只能得到一个「本地签入成功、每次聊天必 403」的插件，Step 6 也不可能真实验收，故停在 Step 1。
+- **对 owner 现状的诚实评估**：卡片与积分完好（747 分未动，spike 前后 `used`/`revision` 一字未变）；**未写** QKey 状态目录、**未读**钥匙串、**未消耗**任何积分。但 **QKey 自己的中转从 15:42 起就没成功过**（15:47:17 的第一次 redeem 落在「最后成功 15:42:04」与「首次失败 15:50:11」之间，无法证明与本次探测无关——尽管失败形态是传输层 `_UpstreamError` / 边缘 403 `network_error`，且用**伪造 token** 也复现同一错误）。
+- **重试前必须先做的三件事**：
+  1. **先证明中转通路恢复**：等 QKey 自己（钥匙串真 token）能再次拿到 `upstream-response status=200`，再重跑 Step 1；在此之前任何结论都不成立。
+  2. **查清 `/api/redeem` 的 token 轮换语义**：旧 token 是否仍有效、服务端保留几代、QKey 自己的 `recover_client_token` 在 macOS 分支**只读钥匙串、不回落 redeem** 这一事实如何与之共存（后者意味着 QKey 自己从不用 redeem 拿到的 token）。
+  3. **用修正后的契约重写 Step 1 的问题清单**：`reason='rebound'`（无 `rebound` 字段）、`cards[]` 无 `total`（总额在顶层 `quota`）、`/api/redeem` 多六个字段；并把「token 是否被校验」挪到 code 校验之后的第二问。
+- **未做的事**：没读 macOS 钥匙串；没写 `~/Library/Application Support/QKey/state` 下任何文件（`pool.json` 的 mtime 变化是 QKey 自己 5 分钟一次的额度同步）；没动 `pkg/**`；没动任何仓库文件（工作树全程为空）。
 
 ## Test plan
 
