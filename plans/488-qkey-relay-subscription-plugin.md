@@ -21,7 +21,7 @@
 
 ## Status
 
-- **Verdict**: **BLOCKED**（2026-12-12 `execute` ＋ 评审 **BLOCK**：执行者在 Step 1 命中 STOP 条件并停下，**零代码改动**；worktree `.worktrees/488-qkey-relay-subscription`／同名分支，BASE `f0c7c160`，无提交、`git status` 空。详见本文末尾「2026-12-12 执行记录」）
+- **Verdict**: **DONE**（2026-12-12 `execute` ＋ 评审 **APPROVE**；worktree `.worktrees/488-qkey-relay-subscription`／同名分支，BASE `0b403f49`，提交 `92bbb213`（实现）＋`4463de91`（复核修正），**未合并 dev**（合并是 owner 的决定）。详见本文末尾「2026-12-12 实现记录」）
 - **Priority**: P1
 - **Effort**: M
 - **Risk**: MED
@@ -350,6 +350,11 @@ macOS 上由**另一个程序**读取登录钥匙串条目会弹一次系统的�
 - `plugins/subscriptions/qkey/models.go` (create)
 - `plugins/subscriptions/qkey/qkey_test.go` (create)
 - `plugins/subscriptions/qkey/frontend/index.ts` (create)
+- `plugins/subscriptions/qkey/secret_darwin.go` (create — **2026-12-12 实施时补**：§C.1 的三平台实现各一个文件，平台差异只出现在 `//go:build` 文件里)
+- `plugins/subscriptions/qkey/secret_windows.go` (create — 同上)
+- `plugins/subscriptions/qkey/secret_linux.go` (create — 同上)
+- `plugins/subscriptions/qkey/secret_other.go` (create — 同上：QKey 不跑的系统上给 typed 错误，不是静默跳过)
+- `plugins/subscriptions/qkey/dbus.go` (create — **2026-12-12 复核时补**：Secret Service 的 D-Bus 线格式必须是**可在本机编译、可被测**的纯代码，所以从 `//go:build linux` 文件里拆出来)
 - `cmd/forebrain/plugins_local_gen.go` (generated — only via the script)
 - `frontend/src/plugins/local_subscriptions.gen.ts` (generated — only via the script)
 - `plans/README.md` (the status row of this plan, at the very end)
@@ -782,6 +787,49 @@ Stop and report back (do not improvise) if:
   operating systems.
 - The TUI or web cannot render a sign-in with no URL and no user code.
 - A step's verification fails twice after a reasonable fix attempt.
+
+## 2026-12-12 实现记录（方案 B 落地，评审 APPROVE）
+
+- **裁决**：**APPROVE**。worktree `.worktrees/488-qkey-relay-subscription`，分支同名，
+  BASE `0b403f49`，提交 **`92bbb213`（实现）＋ `4463de91`（复核修正）**，均已 `git commit -s`、
+  **未 push、未合并 dev**（合并是 owner 的决定）。**14 个文件**（12 个在
+  `plugins/subscriptions/qkey/` ＋ 2 个生成的桥），**`pkg/**` 一行未动**。
+- **真机验收通过**（owner 在 QKey 界面重新激活兑换码之后）：签入（读登录钥匙串 →
+  导入 → 存进 forebrain 自己的凭证段）→ 目录 **200、55 个模型 id** → 用 harness 自己的
+  客户端栈（`llm.BuildProviderLLM` → 插件工厂 → 插件 transport）对话：
+  `cmodel` 与 `deepseek-v4-pro` 都拿到完整回答与 usage。
+  `fast`/`auto`/`deepseek-flash` 是**中转上游**中途断流（它自己的
+  `{"error":{"code":"network_error"}}` 帧），请求本身被接受、也先流出了
+  `reasoning_content`——属中转侧不稳，不是凭证或签名的问题。
+  卡额度：`used 1267 remaining 733 quota 2000 valid=true`（`revision 3611→3629`），
+  **插件没有 redeem、没有写 QKey 状态目录**。
+- **评审亲自复跑**（在执行者的 worktree 里）：`gofmt -l cmd pkg third_party plugins` 空；
+  插件包测试 `ok`；`pkg/architecture` `ok`（无新增失败）；**全量 `./...` 只有两条既有
+  `pkg/tui` 失败**（`TestConnectPanelReportsBusyInputInsteadOfPrinting`、
+  `TestModalTakesTheTerminalWhileTheReaderWaits`——486/487 复核时就已确认是 dev 上的既有红）；
+  `grep -rn "api/redeem" plugins/subscriptions/qkey/` **零命中**；`git status` 干净。
+- **复核的一轮修正（2 条，执行者改了并补了回归测试）**：
+  1. **目录的重试用的是旧 token**：`models.go` 的 `fetchCatalog` 原本在闭包外取
+     `signingPair()`，刷新出来的新凭证被闭包忽略 ⇒ QKey 重新激活后（正是 owner 要的
+     场景）模型列表这条路**恢复不了**。改成闭包内从传入的凭证取签名对，并与
+     transport 共用 `errNoToken`。**评审亲自验证回归**：把修前的 `models.go` 放回去，
+     `TestFetchCatalogRetrySignsWithTheRefreshedCredential` **红**（"凭证已失效"），
+     换回修好的版本**绿**。
+  2. **660 行 D-Bus 没有单测**：`secret_linux.go` 手写的 Secret Service D-Bus 协议
+     在本机永远跑不到 ⇒ 把**纯线格式**拆到可移植的 `dbus.go`（本机能编译就能测），
+     补 9 条单测。**这些测试当场抓到两个真错**：dict 条目的值少了一个四字节对齐填充；
+     方法调用的头字段值各自单独编码（以前只是碰巧对）。两处都已修。
+- **已接受的偏差**：①新增 5 个文件（4 个平台实现 + 1 个 `dbus.go`）——§C.1 与
+  owner 的三平台规则要求平台差异只出现在 `//go:build` 文件里，且都在插件目录内；
+  ②凭证同时镜像到 `<forebrain home>/qkey.json`（0600）——与 qodercn 样例
+  （`plugins/subscriptions/qodercn/auth.go:120`）**完全同形**，不是新做法；
+  ③`mac-private-v1:` 文件回落未实现（typed 错误）——计划允许「未知前缀 ⇒ typed 错误」。
+- **未验证的**：Windows（DPAPI）与 Linux（Secret Service）两条路**本机没有对应系统**，
+  只做了按 GOOS/GOARCH 的类型检查＋合成引用的分发表＋单测（线格式部分），
+  机制在代码里写明；`mac-private-v1:` 同上。
+- **留给维护者的一条**：`relay.go` 把 `relayVersion = "2.8.31"` **写死**了。QKey 升级后
+  中转可能开始拒绝旧版本号 ⇒ 插件要改成运行时读 QKey 自己的版本（macOS 可读
+  `QKey.app/Contents/Info.plist` 的 `CFBundleShortVersionString`）。**本轮不改**。
 
 ## Maintenance notes
 
