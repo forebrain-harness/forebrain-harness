@@ -21,7 +21,7 @@
 
 ## Status
 
-- **Verdict**: **DONE**（2026-12-12 `execute` ＋ 评审 **APPROVE**；worktree `.worktrees/488-qkey-relay-subscription`／同名分支，BASE `0b403f49`，提交 `92bbb213`（实现）＋`4463de91`（复核修正），**未合并 dev**（合并是 owner 的决定）。详见本文末尾「2026-12-12 实现记录」）
+- **Verdict**: **DONE**（2026-12-12 `execute` ＋ 评审 **APPROVE**；worktree `.worktrees/488-qkey-relay-subscription`／同名分支，提交 `92bbb213`（实现）＋`4463de91`（复核修正）＋`09e79a88`（运行时读版本），**owner 指示后已落 dev `5074341e`（merge commit，未 push）**。详见本文末尾「2026-12-12 实现记录」）
 - **Priority**: P1
 - **Effort**: M
 - **Risk**: MED
@@ -829,7 +829,38 @@ Stop and report back (do not improvise) if:
   机制在代码里写明；`mac-private-v1:` 同上。
 - **留给维护者的一条**：`relay.go` 把 `relayVersion = "2.8.31"` **写死**了。QKey 升级后
   中转可能开始拒绝旧版本号 ⇒ 插件要改成运行时读 QKey 自己的版本（macOS 可读
-  `QKey.app/Contents/Info.plist` 的 `CFBundleShortVersionString`）。**本轮不改**。
+  `QKey.app/Contents/Info.plist` 的 `CFBundleShortVersionString`）。**已改**：见下面
+  「2026-12-12 收尾：运行时读版本 ＋ 落 dev」。
+
+## 2026-12-12 收尾：运行时读版本 ＋ 落 dev
+
+- **owner 指示「改成运行时读版本」** ⇒ 追加提交 **`09e79a88`**
+  （`fix(plugins): read QKey's installed version at runtime (plan 488)`）：
+  - 事实先钉死：QKey 自己**也不是运行时读版本**——`qodr/app_version.py` 的
+    `APP_VERSION='2.8.27'` 与 `mac/version.py` 的 `APP_VERSION='2.8.31'` 都是
+    **编译期常量**；所以唯一的运行时真相是**已安装 app 自己的元数据**。
+  - 实现：可移植的决策层在 `relay.go`（`fallbackRelayVersion` 常量 ＋
+    `resolveRelayVersion` ＋ 每进程只解析一次的互斥缓存 ＋ 平台读可注入），
+    平台读各归各的 `//go:build` 文件：
+    **macOS** 读 bundle 的 `Info.plist` 的 `CFBundleShortVersionString`
+    （候选 `/Applications/QKey.app` → `~/Applications/QKey.app`——**本机的 QKey
+    装在后者**，只找前者会读不到）；**Windows** 读 exe 的版本资源
+    （`x/sys/windows` 的 `GetFileVersionInfo`/`VerQueryValue`，**无新依赖**）；
+    **Linux** 读 XDG desktop entry 的 `X-AppImage-Version`；其余系统 typed 错误
+    ⇒ 回落常量。**三平台行为一致，只差「从哪里读」**。
+  - `User-Agent` **不在签名预像里** ⇒ 两枚黄金向量一字未动（已复跑）。
+  - 新增 7 条测试（三平台表、合成 plist、合成 desktop entry、版本格式化、
+    读不到时回落、UA 带解析到的版本、每进程只解析一次）⇒ 插件包 **46 条全绿**。
+  - **未验证的**：Windows/Linux 的平台 I/O 本机跑不到（只做了按 GOOS 类型检查）；
+    这两平台的安装位置**是猜的候选列表**，找不到就回落常量，**不会报错版本**。
+- **owner 指示「合并回 dev」** ⇒ `dev` 落 **`5074341e`**
+  （`Merge plan 488: the QKey relay subscription plugin`，带 DCO 签名，**未 push**）：
+  14 个文件（12 个 `plugins/subscriptions/qkey/**` ＋ 2 个生成桥），**`pkg/**` 零改动**。
+  **落 dev 后门禁复跑**（评审亲自跑）：`gofmt` 空／插件包 `ok`（46 条）／
+  全量 `./...` **只有那两条既有 `pkg/tui` 红**（与合并前逐名相同）／
+  `pkg/architecture` `ok`。
+- **worktree 与分支留着**：`.worktrees/488-qkey-relay-subscription` 与分支
+  `488-qkey-relay-subscription` 的去留是 owner 的决定（内容已全部进 dev）。
 
 ## Maintenance notes
 
@@ -843,6 +874,13 @@ Stop and report back (do not improvise) if:
 - **A QKey upgrade can change the wire contract.** A sudden 401/403 from the
   relay after a QKey update means `qkey.relay.v1`, the header set or the
   `client_token` handling changed — re-run Step 1's spike before touching code.
+- **The announced version follows the installed QKey** (since `09e79a88`):
+  macOS reads the installed bundle's `Info.plist`, Windows the executable's
+  version resource, Linux the XDG desktop entry; when none of them answers,
+  the plugin announces the version this build was written against
+  (`fallbackRelayVersion`). **A stale announced version is therefore possible
+  on Windows and Linux**, where the install layout is a candidate list, not a
+  known path — the relay may answer a client it no longer knows.
 - **Security posture of the state dir** (not this plan's doing, worth knowing):
   `state/redeems.json` holds a redeem code in plaintext and
   `state/mitm/mitmproxy-ca.pem` is the private key of a CA this machine trusts.
