@@ -484,6 +484,11 @@ Filled by the executor after Step 1. `TODO` until then.
 | Balance delta of the whole spike | **0**。前后 `used 1253 → 1253`、`remaining 747 → 747`、`revision 3511 → 3511`、`cards[0].valid=true status='redeemed'`、`quota.user_id == 本地 user_id`。没有任何 chat 成功，**没消耗任何积分**。 |
 | **（评审者加问）`network_error` 出在 token/签名校验之前吗？** | **是**。真实 code ＋**伪造 client_token** → 403 `network_error`（与用真 token 的结果逐字相同）；伪 code → 403 `code_invalid`。⇒ 校验顺序是 **code →（network_error 阶段）→ token/签名**，client_token 目前**不是**失败的分界量。 |
 | **（评审者加问）中转边缘活着吗？卡绑定变了吗？** | 边缘活着：`GET /api/meta` 200，`Server: QKey`，`X-Qkey-Request-Encodings: gzip`。卡绑定未变：`/api/card_quota` 的 `user_id` == 本地 `user_id` == `machine_code`，`valid=true`。**但 QKey 自己（钥匙串里的真 token）此刻同样打不通**：其日志最后一条 `upstream-response status=200` 是 **15:42:04**，之后只有 `continuity-wait … _UpstreamError`（无任何 upstream-response），持续到 **16:20:50**。 |
+| **（第二轮 2026-12-12 17:02）远端 relay 认不认 `/api/redeem` 换来的 token？** | **不认——这是本计划最关键的证伪**。第二轮跑在 QKey 自己已经恢复的时段（QKey 日志 `selfanswer_20261211_165644.jsonl` 尾部有 17 个 200，最后一条 `upstream-response` 17:00:02）：两次 redeem 得到 T1=`035ae867…`(43)、T2=`2f579bbe…`(43)，**用 T1 签 `/api/relay/models` → 403 `network_error`；T1 在第二次 redeem 之后再签 → 仍 403；T2 → 403**；两种 UA 的 chat 尝试同样 403。而**同一时刻 QKey 自己的客户端在拿 200**。⇒ `network_error` 是 relay 对「不可用凭证」的答复，不是「中转挂了」；两轮共 5 次 redeem、5 个互不相同的 token，**没有一个被远端 relay 接受**。 |
+| **（第二轮）轮换语义** | **仍未判定**：T1 从头到尾没被接受过（redeem 前 403、redeem 后 403），所以「旧 token 是否仍有效」无从测；能确定的只有「每次 redeem 返回一个不同的 token」。 |
+| **（第二轮）卡与余额** | 跑前 `used=1260 remaining=740 revision=3545`（第一轮收尾时是 1253/747/3511，差额是 owner 自己在 Qoder 里的用量）；跑后 `used 1260→1260、remaining 740→740、revision 3545→3545` ⇒ **本轮同样没消耗任何积分**（没有任何 chat 成功）。`device-identity.json`、`redeems.json` 的 mtime 未变。 |
+| **（第二轮 + 评审者）有没有可用的通路？** | **有，而且不需要任何凭证**：`http://127.0.0.1:18994/__qodr_selfanswer__?gm=<slot>`（QKey 自己的本地端点，随 QKey 一起跑）→ **200**，`Content-Type: text/event-stream;charset=UTF-8`，chunked，帧是 OpenAI 的 `chat.completion.chunk`（含 `reasoning_content`），但外层裹着 QKey 自己的信封 `{"headers":{…},"body":"<一段 json 字符串>","statusCodeValue":200}`，客户端要解 `body` 才是真正的 chunk。请求头要带 `X-Qodr-IDE-Model` / `X-Qodr-Relay-Model` / `X-Qodr-Client-Id: qoder_cn`。**它走的是 QKey 自己的钥匙串凭证，所以既不用 redeem、也不用读钥匙串、也不用签名**（无 `X-QKey-*` 头、无 HMAC）。代价：只在 QKey 在本机运行时可用，且照样扣 owner 的积分。 |
+ |
 
 ## 2026-12-12 执行记录（BLOCK，零代码改动）
 
@@ -506,7 +511,17 @@ Filled by the executor after Step 1. `TODO` until then.
   3. **用修正后的契约重写 Step 1 的问题清单**：`reason='rebound'`（无 `rebound` 字段）、`cards[]` 无 `total`（总额在顶层 `quota`）、`/api/redeem` 多六个字段；并把「token 是否被校验」挪到 code 校验之后的第二问。
 - **未做的事**：没读 macOS 钥匙串；没写 `~/Library/Application Support/QKey/state` 下任何文件（`pool.json` 的 mtime 变化是 QKey 自己 5 分钟一次的额度同步）；没动 `pkg/**`；没动任何仓库文件（工作树全程为空）。
 
+## 2026-12-12 第二轮（owner：「中转已恢复，重跑 Step 1」）
+
+- **触发**：owner 在 QKey 界面重新激活了兑换码（QKey 自己的 `logs/client-operations.jsonl` 记着 `redeem_finished ok=true reason_code=QK-REDEEM-READY` 于 **17:22:33**，`reason` 是「该码已兑换：本卡总额度 2000 分，剩余 740 分」），中转随即恢复：QKey 新日志 `selfanswer_20261211_172304.jsonl` 里 17:23:07/17:23:19/17:23:25 三条 `upstream-response status=200`。
+- **第二轮跑在 17:02**（执行者被 owner 中止前已跑完，产物在 `/tmp/qkey-spike/spike-out-round2.txt`），**跑的时候 QKey 自己正在拿 200**（其上一份日志尾部 17 个 200，最后一条 17:00:02）。
+- **结论（推翻本计划的核心前提）**：`/api/redeem` 换来的 `client_token`，**远端 relay 一律不认**——T1（`035ae867…`）在第二次 redeem 前后都 403 `network_error`，T2（`2f579bbe…`）同样 403，两种 UA 的 chat 也 403；而同一时段 QKey 自己的客户端在拿 200。⇒ `network_error` 是 relay 对**不可用凭证**的答复，不是「中转挂了」；**两轮 5 次 redeem、5 个互不相同的 token，没有一个被接受**。计划 Step 2/3 的整个凭证与签名机制（自签 HMAC + `X-QKey-*` 头）建立在「redeem 能换到可用 token」这个前提上，**该前提已被证伪**。
+- **同时找到了可用通路**：QKey 自己的本地端点 `http://127.0.0.1:18994/__qodr_selfanswer__?gm=<slot>` → **200 `text/event-stream`**，帧是 OpenAI `chat.completion.chunk`（带 `reasoning_content`），外层裹 QKey 自己的信封 `{"headers":…,"body":"<json 字符串>","statusCodeValue":200}`（客户端要解 `body`）；请求头带 `X-Qodr-IDE-Model` / `X-Qodr-Relay-Model` / `X-Qodr-Client-Id: qoder_cn`。它走 QKey 自己的钥匙串凭证 ⇒ **不用 redeem、不读钥匙串、不签名**。代价：只在 QKey 跑在本机时可用，且照样扣 owner 的积分。
+- **未做的事**：没有再调 `/api/redeem`（避免继续扰动 owner 的卡）；没有读钥匙串；没有写 QKey 状态目录；没有动任何仓库文件（工作树全程为空）。
+
 ## Test plan
+
+
 
 All new tests go in `plugins/subscriptions/qkey/qkey_test.go` (structural
 pattern: `plugins/subscriptions/qodercn/qodercn_test.go`). No `pkg/**` test
