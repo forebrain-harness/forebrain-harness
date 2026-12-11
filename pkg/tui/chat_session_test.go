@@ -34595,3 +34595,166 @@ func TestBackgroundConversationsListsTheConversationsLeftBehind(t *testing.T) {
 		}
 	}
 }
+
+// A conversation whose own turn has ended while the subagents it dispatched
+// still run is still work this process is doing: it stays in the background
+// list, with the phase its children are in and no run of its own to cancel.
+func TestBackgroundConversationsListsADetachedConversationsSubagents(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest error: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	for _, id := range []string{"conv-b", "conv-cur"} {
+		if err := sessions.Ensure(ctx, id, id); err != nil {
+			t.Fatalf("Ensure %s error: %v", id, err)
+		}
+	}
+	cs := sessionEnv{Home: home, SessStore: sessions}.session()
+	ctl := cs.tuiController()
+	// conv-b has no run of its own left: only the subagent it dispatched runs.
+	ctl.TrackChild("run-sub", "worker-1", "conv-b", func() {})
+	// A subagent of that conversation, live in the registry.
+	agent.RegistryFor(cs.stateRoot()).Start(agent.HistoryEntry{
+		SessionID: "conv-b",
+		TaskID:    "task-1",
+		RunID:     "sub-run-1",
+		Title:     "Do the thing",
+	}, func() {})
+
+	background := cs.BackgroundConversations("conv-cur")
+	if len(background) != 1 {
+		t.Fatalf("background conversations=%d want the detached one: %+v", len(background), background)
+	}
+	bg := background[0]
+	if bg.SessionID != "conv-b" {
+		t.Fatalf("background session=%q want conv-b", bg.SessionID)
+	}
+	if bg.Phase != "running" {
+		t.Fatalf("the detached conversation reads %q want running", bg.Phase)
+	}
+	if bg.RunID != "" {
+		t.Fatalf("the detached conversation carries run %q want none: its own turn is over", bg.RunID)
+	}
+	if len(bg.Subagents) != 1 {
+		t.Fatalf("background subagents=%+v want the dispatched one", bg.Subagents)
+	}
+	if bg.Subagents[0].TaskID != "task-1" || bg.Subagents[0].RunID != "sub-run-1" {
+		t.Fatalf("background subagent=%+v want the ids stopping it needs", bg.Subagents[0])
+	}
+	// A second child parked on its gate does not change the phase: running wins.
+	ctl.TrackChild("run-sub-2", "worker-2", "conv-b", func() {})
+	if !ctl.WaitApproval("run-sub-2") {
+		t.Fatal("park the second child on its approval gate")
+	}
+	background = cs.BackgroundConversations("conv-cur")
+	if len(background) != 1 {
+		t.Fatalf("background conversations=%d want the detached one: %+v", len(background), background)
+	}
+	if background[0].Phase != "running" {
+		t.Fatalf("the detached conversation reads %q want running", background[0].Phase)
+	}
+	// The conversation on screen is not a background conversation.
+	for _, row := range cs.BackgroundConversations("conv-b") {
+		if row.SessionID == "conv-b" {
+			t.Fatalf("the conversation on screen is listed as background: %+v", row)
+		}
+	}
+}
+
+// Stopping a conversation whose own turn has ended stops the subagents it
+// dispatched: they are the work left behind, and no own run is left to cancel.
+func TestCancelSessionRunStopsADetachedConversationsSubagents(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest error: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	for _, id := range []string{"conv-b", "conv-cur"} {
+		if err := sessions.Ensure(ctx, id, id); err != nil {
+			t.Fatalf("Ensure %s error: %v", id, err)
+		}
+	}
+	cs := sessionEnv{Home: home, SessStore: sessions}.session()
+	cs.SetViewingSession("conv-cur")
+	ctl := cs.tuiController()
+	cancelled := make(chan struct{})
+	ctl.TrackChild("run-sub", "worker-1", "conv-b", func() { close(cancelled) })
+
+	if !cs.CancelSessionRun("conv-b") {
+		t.Fatal("the stop reported nothing stopped")
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the subagent is still running")
+	}
+	for _, live := range ctl.LiveRuns() {
+		if live.RunID != "run-sub" {
+			continue
+		}
+		// The cancel only flips the phase: the subagent's own executor is
+		// what finishes it.
+		if live.Phase != run.Finishing {
+			t.Fatalf("the child run is %q want finishing", live.Phase)
+		}
+		return
+	}
+	t.Fatal("the child run is gone from the controller")
+}
+
+// A child run parked on its approval gate has no executor: cancelling the
+// controller entry alone would leave it finishing forever. The parked path
+// settles it for real, durably.
+func TestCancelSessionRunFinalizesAParkedChildRun(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest error: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	for _, id := range []string{"conv-b", "conv-cur"} {
+		if err := sessions.Ensure(ctx, id, id); err != nil {
+			t.Fatalf("Ensure %s error: %v", id, err)
+		}
+	}
+	runs := &state.RunStore{DB: db}
+	parent, err := runs.CreateRun(ctx, "conv-b", "work")
+	if err != nil {
+		t.Fatalf("CreateRun error: %v", err)
+	}
+	child, err := runs.CreateSubagentRun(ctx, parent.ID, "conv-b", "child")
+	if err != nil {
+		t.Fatalf("CreateSubagentRun error: %v", err)
+	}
+
+	cs := sessionEnv{Home: home, SessStore: sessions, RunSvc: runs}.session()
+	cs.SetViewingSession("conv-cur")
+	ctl := cs.tuiController()
+	ctl.TrackChild(child.ID, "worker-1", "conv-b", func() {})
+	if !ctl.WaitApproval(child.ID) {
+		t.Fatal("park the child run on its approval gate")
+	}
+
+	if !cs.CancelSessionRun("conv-b") {
+		t.Fatal("the stop reported nothing stopped")
+	}
+	if _, ok := ctl.Get(child.ID); ok {
+		t.Fatalf("the controller still holds the parked child run %s", child.ID)
+	}
+	got, err := runs.GetRun(ctx, child.ID)
+	if err != nil {
+		t.Fatalf("GetRun error: %v", err)
+	}
+	if got.Status != state.RunStatusCancelled {
+		t.Fatalf("run status = %q, want %q", got.Status, state.RunStatusCancelled)
+	}
+}

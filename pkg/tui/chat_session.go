@@ -1747,6 +1747,26 @@ func (s *ChatSession) cancelConversation(sessionID string, scoped bool) bool {
 		} else {
 			cancelled = ctl.Cancel(runID, context.Canceled)
 		}
+	} else if scoped {
+		// The conversation's own turn is over, but the subagents it dispatched
+		// are still running: those child runs are its remaining work, and there
+		// is no own run left for the branch above to cancel.
+		for _, live := range ctl.LiveRuns() {
+			if live.Kind != run.RunKindSubagent || strings.TrimSpace(live.ParentSessionID) != sessionID {
+				continue
+			}
+			if live.Phase == run.Waiting {
+				// A child parked on its gate has no executor, exactly like a
+				// parked primary: plain Cancel would leave it Finishing forever.
+				if run.AbandonParkedRun(context.Background(), ctl, s.runSvc(), live.RunID) {
+					cancelled = true
+				}
+				continue
+			}
+			if ctl.Cancel(live.RunID, context.Canceled) {
+				cancelled = true
+			}
+		}
 	}
 	if reviewCancel != nil {
 		reviewCancel()
@@ -1914,7 +1934,8 @@ type BackgroundConversation struct {
 	// Phase is what the conversation's run is doing: "running", "waiting"
 	// for an approval answer, or "idle".
 	Phase string
-	// RunID is the conversation's own run.
+	// RunID is the conversation's own run; empty when that turn is over and
+	// only the subagents it dispatched still run.
 	RunID string
 	// Subagents are the subagents the conversation dispatched and still has
 	// running, each with the ids stopping it answers to.
@@ -1949,6 +1970,33 @@ func backgroundPhaseFor(phase run.Phase) string {
 	}
 }
 
+// backgroundPhaseRank orders what a conversation's children are doing when
+// they disagree: running beats waiting, and idle is the floor.
+func backgroundPhaseRank(phase string) int {
+	switch phase {
+	case backgroundPhaseRunning:
+		return 2
+	case backgroundPhaseWaiting:
+		return 1
+	}
+	return 0
+}
+
+// strongestChildPhase is what a conversation's still-running subagents are
+// doing, as one phase: the strongest of their child runs.
+func strongestChildPhase(live []run.LiveRun, conversationSessionID string) string {
+	best := backgroundPhaseIdle
+	for _, r := range live {
+		if r.Kind != run.RunKindSubagent || strings.TrimSpace(r.ParentSessionID) != conversationSessionID {
+			continue
+		}
+		if phase := backgroundPhaseFor(r.Phase); backgroundPhaseRank(phase) > backgroundPhaseRank(best) {
+			best = phase
+		}
+	}
+	return best
+}
+
 // BackgroundConversations lists the conversations this process is still
 // working on, other than the one on screen: each is a conversation whose own
 // run is live, with the subagents it dispatched. The list is ordered by
@@ -1956,6 +2004,11 @@ func backgroundPhaseFor(phase run.Phase) string {
 //
 // A conversation is in the list while its run is live, whatever the phase: a
 // run parked on an approval gate is waiting for the user, not finished.
+//
+// A conversation whose own turn has ended but whose dispatched subagents still
+// run is in the list too: those child runs are the work this process still has
+// for that conversation, and a conversation nobody can see is a conversation
+// nobody can stop.
 //
 // The boundary of the list is what this process holds. A turn the run
 // controller never tracked — a run whose cancel func was not handed over — is
@@ -1970,13 +2023,15 @@ func (s *ChatSession) BackgroundConversations(sessionID string) []BackgroundConv
 		return nil
 	}
 	current := strings.TrimSpace(sessionID)
+	live := ctl.LiveRuns()
 	conversations := map[string]*BackgroundConversation{}
 	var ids []string
-	for _, live := range ctl.LiveRuns() {
-		if live.Kind != run.RunKindPrimary {
+	// Every conversation whose own turn is live.
+	for _, r := range live {
+		if r.Kind != run.RunKindPrimary {
 			continue
 		}
-		sid := strings.TrimSpace(live.SessionID)
+		sid := strings.TrimSpace(r.SessionID)
 		if sid == "" || sid == current {
 			continue
 		}
@@ -1986,8 +2041,32 @@ func (s *ChatSession) BackgroundConversations(sessionID string) []BackgroundConv
 		conversations[sid] = &BackgroundConversation{
 			SessionID: sid,
 			Title:     s.backgroundConversationTitle(sid),
-			Phase:     backgroundPhaseFor(live.Phase),
-			RunID:     live.RunID,
+			Phase:     backgroundPhaseFor(r.Phase),
+			RunID:     r.RunID,
+		}
+		ids = append(ids, sid)
+	}
+	// A conversation whose own turn ended while the subagents it dispatched
+	// still run. A child run is tagged with the conversation it serves
+	// (ParentSessionID), never with the worker session it runs in, so the
+	// conversation is still work this process is doing: it stays visible and
+	// stoppable. RunID is empty - there is no turn of its own left to cancel.
+	for _, r := range live {
+		if r.Kind != run.RunKindSubagent {
+			continue
+		}
+		sid := strings.TrimSpace(r.ParentSessionID)
+		if sid == "" || sid == current {
+			continue
+		}
+		if _, seen := conversations[sid]; seen {
+			continue
+		}
+		conversations[sid] = &BackgroundConversation{
+			SessionID: sid,
+			Title:     s.backgroundConversationTitle(sid),
+			Phase:     strongestChildPhase(live, sid),
+			RunID:     "",
 		}
 		ids = append(ids, sid)
 	}
