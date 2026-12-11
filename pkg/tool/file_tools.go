@@ -64,7 +64,7 @@ const (
 type FileReadInput struct {
 	FilePath string `json:"file_path" jsonschema:"description=Absolute or workspace-relative file path."`
 	Offset   int    `json:"offset,omitempty" jsonschema:"minimum=0" jsonschema_description:"Text: 0-based start line; omit for the first line. Past the end returns no content and names the file's line count."`
-	Limit    int    `json:"limit,omitempty" jsonschema:"minimum=1" jsonschema_description:"Text: max lines, at most 200; a window past the end returns through the last line. Ignored for PDFs - use pages."`
+	Limit    int    `json:"limit,omitempty" jsonschema:"minimum=1" jsonschema_description:"Text: max lines, at most 200; a window past the end returns through the last line; a window over the read budget is shortened to what fits. Ignored for PDFs - use pages."`
 	Pages    string `json:"pages,omitempty" jsonschema_description:"PDF only: 1-based page or range (\"7\", \"9-11\"), at most 5 pages per call; an end past the last page returns through the last page, a start past it returns no pages and names the document's page count. Omit for the first 5 pages."`
 	// Paths reads several images in one call: the shape a search hit list
 	// needs. Images only — a text path here is refused with a line pointing at
@@ -76,7 +76,7 @@ type FileReadInput struct {
 func NewFileReadTool(st *State) (*llm.Tool, error) {
 	return llm.NewTool(
 		"read_file",
-		"Use when you need a file's contents, or before any write/edit (required first). Read a text file with a 0-based offset and limit, or an image (png/jpeg/gif/webp) as an image, or a PDF as page images. Read the smallest useful span.",
+		"Use when you need a file's contents, or before any write/edit (required first). Read a text file with a 0-based offset and limit, or an image (png/jpeg/gif/webp) as an image, or a PDF as page images. Read the smallest useful span; a window over the one-read budget comes back shortened, with the offset the rest starts at.",
 		func(ctx context.Context, in *FileReadInput) (any, error) {
 			if st == nil {
 				return "", fmt.Errorf("nil state")
@@ -239,20 +239,30 @@ func NewFileReadTool(st *State) (*llm.Tool, error) {
 					return "", err
 				}
 			}
-			// The window the model asked for is what it gets, whole. Budget it
-			// here — after the per-line truncation inside the slicer, so one
-			// oversized line cannot make every window unsatisfiable — and
-			// refuse with instructions rather than silently cutting lines the
-			// model deliberately chose. The generic spill path is disabled
-			// for read_file (pkg/run/orchestration_llm.go), so this check is
-			// the only guard on a read's size.
+			// The window the model asked for is what it gets, whole — unless
+			// the window itself does not fit the budget. Budget it here,
+			// after the per-line truncation inside the slicer, so one
+			// oversized line cannot make every window unsatisfiable. A
+			// window over budget is shortened to the part that fits, never
+			// refused: the refusal loses the file, while the head of it plus
+			// the offset the rest starts at keeps the read moving. The
+			// default window is no exception — 200 lines of a dense file are
+			// twice the budget, so a read that names no offset and no limit
+			// would fail on exactly the files it is most needed for. The
+			// generic spill path is disabled for read_file
+			// (pkg/run/orchestration_llm.go), so this check is the only
+			// guard on a read's size.
 			tokens := llm.EstimateText(out)
+			budgetCut := false
 			if tokens > ReadFileMaxResultTokens {
-				return "", fmt.Errorf(
-					"file content (%d tokens) exceeds the maximum of %d tokens for one read: "+
-						"use offset and limit to read a smaller window, or search for the part you need "+
-						"(the file has %d lines)",
-					tokens, ReadFileMaxResultTokens, totalLines)
+				windowTokens := tokens
+				fitted, fittedLines := fitReadToTokenBudget(out, ReadFileMaxResultTokens-readNoteTokenAllowance)
+				if fittedLines < lineCount {
+					out = fitted
+					lineCount = fittedLines
+					budgetCut = true
+					out = readBudgetNote(offset, lineCount, limit, windowTokens, totalLines) + "\n\n" + out
+				}
 			}
 			if note := skillPathRepairNote(resolution); note != "" {
 				out = note + "\n\n" + out
@@ -279,12 +289,15 @@ func NewFileReadTool(st *State) (*llm.Tool, error) {
 			if resolution.RepairedFrom != "" {
 				outMap["repaired_from"] = resolution.RepairedFrom
 			}
-			if autoPaged {
+			if autoPaged || budgetCut {
 				outMap["auto_paged"] = true
 				nextOffset := offset + lineCount
 				if nextOffset < totalLines {
 					outMap["next_offset"] = nextOffset
 				}
+			}
+			if budgetCut {
+				outMap["budget_truncated"] = true
 			}
 			CaptureToolOutput(ctx, outMap)
 			return out, nil
@@ -893,6 +906,76 @@ func resolveReadFileRange(totalLines, inOffset, inLimit int) (offset, limit int,
 		autoPaged = true
 	}
 	return offset, limit, autoPaged
+}
+
+// readNoteTokenAllowance is the room the note about a shortened read keeps for
+// itself, so the note never pushes a window that was fitted to the budget
+// back over it.
+const readNoteTokenAllowance = 128
+
+// fitReadToTokenBudget returns the longest prefix of the lines of out whose
+// token count stays within maxTokens, with that prefix's line count. A read
+// that cannot fit is cut, never refused: the refusal loses the file, while the
+// head of it plus the offset the rest starts at keeps the read moving.
+func fitReadToTokenBudget(out string, maxTokens int) (string, int) {
+	if out == "" {
+		return out, 0
+	}
+	lines := strings.SplitAfter(out, "\n")
+	if n := len(lines); n > 0 && lines[n-1] == "" {
+		lines = lines[:n-1]
+	}
+	// The per-line counts bound the search: they are summed in one pass, so
+	// the exact counts the search measures are only asked of prefixes that
+	// already fit.
+	budget := 0
+	fits := 0
+	for i, line := range lines {
+		budget += llm.EstimateText(line)
+		if budget > maxTokens {
+			break
+		}
+		fits = i + 1
+	}
+	// The token count of the whole prefix is not the sum of its lines (a
+	// tokenizer merges across a line break), so the candidate is measured
+	// against the text itself. The count grows with the prefix, which makes
+	// the search a binary one.
+	lo, hi := 0, fits
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if llm.EstimateText(strings.Join(lines[:mid], "")) <= maxTokens {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	if lo == 0 {
+		// One line alone is over the budget. The per-line cap keeps that out
+		// of reach, but a read still has to answer with something.
+		lo = 1
+	}
+	fitted := strings.Join(lines[:lo], "")
+	return fitted, lo
+}
+
+// readBudgetNote states that a read was shortened to the one-read budget: what
+// it shows, and the offset the rest of the window starts at. The model asked
+// for a file's contents; a note that says what it got and where the rest
+// begins keeps the read usable, where a bare refusal does not.
+func readBudgetNote(offset, shown, requested, windowTokens, totalLines int) string {
+	next := offset + shown
+	if next < totalLines {
+		return fmt.Sprintf(
+			"note: this read was shortened to the %d-token budget for one read "+
+				"(the window asked for is %d tokens): lines %d-%d are shown, %d of the %d lines asked for; "+
+				"the rest starts at offset %d.",
+			ReadFileMaxResultTokens, windowTokens, offset+1, next, shown, requested, next)
+	}
+	return fmt.Sprintf(
+		"note: this read was shortened to the %d-token budget for one read "+
+			"(the window asked for is %d tokens): lines %d-%d are shown, %d of the %d lines asked for.",
+		ReadFileMaxResultTokens, windowTokens, offset+1, next, shown, requested)
 }
 
 func sliceWithLineNumbersFromReader(ctx context.Context, r io.Reader, offset, limit int) (out string, totalLines int, err error) {

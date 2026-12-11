@@ -4084,7 +4084,13 @@ func writeOverBudgetFile(t *testing.T, tmp string) string {
 	return p
 }
 
-func TestReadFileWindowOverBudgetErrors(t *testing.T) {
+// TestReadFileOverBudgetWindowIsShortenedNotRefused pins the read contract for
+// a window the one-read budget cannot hold: the read is cut to what fits and
+// says so, never refused. A refusal loses the whole file, and the default
+// window (200 lines) is already over the budget on a dense file, so a read
+// that names no offset and no limit would fail on exactly the files it is
+// needed for.
+func TestReadFileOverBudgetWindowIsShortenedNotRefused(t *testing.T) {
 	tmp := t.TempDir()
 	p := writeOverBudgetFile(t, tmp)
 	st := NewState(tmp)
@@ -4092,18 +4098,57 @@ func TestReadFileWindowOverBudgetErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFileReadTool: %v", err)
 	}
-	result, err := readTool.Handle(context.Background(), `{"file_path":"`+escapeJSONPath(p)+`","offset":0,"limit":200}`)
-	if err == nil {
-		t.Fatalf("expected over-budget window to error, got result %.80q", result)
-	}
-	msg := err.Error()
-	for _, want := range []string{"tokens", "25000", "offset", "limit"} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("error %q missing %q", msg, want)
-		}
-	}
-	if strings.Contains(msg, "xxxx") {
-		t.Fatalf("error must not carry file content: %q", msg)
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{"explicit window over budget", `{"file_path":"` + escapeJSONPath(p) + `","offset":0,"limit":200}`},
+		{"default window over budget", `{"file_path":"` + escapeJSONPath(p) + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithToolCompletionCapture(context.Background())
+			result, err := readTool.Handle(ctx, tc.args)
+			if err != nil {
+				t.Fatalf("an over-budget window must be shortened, not refused: %v", err)
+			}
+			out, ok := result.(string)
+			if !ok {
+				t.Fatalf("result type %T, want string", result)
+			}
+			if tokens := llm.EstimateText(out); tokens > ReadFileMaxResultTokens {
+				t.Fatalf("returned %d tokens, want at most %d", tokens, ReadFileMaxResultTokens)
+			}
+			if !strings.Contains(out, "note: this read was shortened") {
+				t.Fatalf("a shortened read must say so: %.160q", out)
+			}
+			if !strings.Contains(out, fmt.Sprintf("%d", ReadFileMaxResultTokens)) {
+				t.Fatalf("the note must name the budget: %.160q", out)
+			}
+			if !strings.Contains(out, "1|line 0000 ") {
+				t.Fatalf("the head of the file must still be there: %.160q", out)
+			}
+			completion, ok := ToolCompletionFromContext(ctx)
+			if !ok {
+				t.Fatal("expected tool completion capture")
+			}
+			shown, _ := completion.Output["result_lines"].(int)
+			if shown <= 0 || shown >= DefaultPageLimit {
+				t.Fatalf("result_lines=%d, want a window shorter than the %d asked for", shown, DefaultPageLimit)
+			}
+			if completion.Output["budget_truncated"] != true {
+				t.Fatalf("expected budget_truncated output, got %#v", completion.Output)
+			}
+			if completion.Output["auto_paged"] != true {
+				t.Fatalf("expected auto_paged output, got %#v", completion.Output)
+			}
+			nextOffset, _ := completion.Output["next_offset"].(int)
+			if nextOffset != shown {
+				t.Fatalf("next_offset=%d, want %d (the first line not shown)", nextOffset, shown)
+			}
+			if !strings.Contains(out, fmt.Sprintf("offset %d", nextOffset)) {
+				t.Fatalf("the note must name the offset the rest starts at: %.240q", out)
+			}
+		})
 	}
 }
 
