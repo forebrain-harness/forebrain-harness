@@ -28,12 +28,11 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
+	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
-
-	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
 )
 
 // The gateway's slash parsing follows the surface it serves. The terminal

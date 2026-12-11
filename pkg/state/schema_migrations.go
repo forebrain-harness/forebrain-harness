@@ -20,7 +20,7 @@ import (
 // stateSchemaVersion is the shape schema.sql declares. A database at a lower
 // version is carried forward by the migrations below; one at a higher version
 // was written by a newer binary.
-const stateSchemaVersion = 37
+const stateSchemaVersion = 38
 
 var (
 	// ErrStateSchemaNewer is returned when the file was written by a newer
@@ -125,6 +125,12 @@ var stateSchemaMigrations = []schemaMigration{
 		apply:         migrateStateV36ToV37,
 		applyMySQL:    migrateStateV36ToV37MySQL,
 		applyPostgres: migrateStateV36ToV37Postgres,
+	},
+	{
+		version:       38,
+		apply:         migrateStateV37ToV38,
+		applyMySQL:    migrateStateV37ToV38MySQL,
+		applyPostgres: migrateStateV37ToV38Postgres,
 	},
 }
 
@@ -2055,6 +2061,77 @@ func migrateStateV36ToV37Postgres(ctx context.Context, conn *sql.Conn) error {
 	if _, err := conn.ExecContext(ctx,
 		`ALTER TABLE fb_llm_models ADD COLUMN catalog_provider TEXT NOT NULL DEFAULT ''`); err != nil {
 		return fmt.Errorf("add fb_llm_models.catalog_provider: %w", err)
+	}
+	return nil
+}
+
+// migrateStateV37ToV38 clears the image switches older builds fabricated for
+// the MiniMax sign-in rows (owner report 2026-12-11). The plan listing carries
+// model ids and display names only, so the offer it built characterized no
+// input modality — and an offer that says nothing is read as "the listing says
+// no images" unless it is marked undeclared. Provisioning therefore stored
+// cap_images = 0, which the image gate reads as the vendor refusing pictures:
+// a multimodal model was turned away on every turn, and no models.json could
+// help because a row's own answer outranks the catalog.
+//
+// The fabrication has a signature: the buggy writer stored no other
+// capability, so cap_images = 0 beside every other capability column empty is
+// the whole of what it wrote. Rows keep their answer in every other case:
+//   - only 0 is cleared. 1 is an answer some listing really gave.
+//   - only the four MiniMax sign-in providers are touched, and only rows a
+//     provisioning path wrote (a non-empty source).
+//   - a row that carries any other capability — a window, a PDF switch, request
+//     parameters — was written or edited by something else, so its columns are
+//     somebody speaking.
+//
+// Clearing is not losing the answer: every MiniMax row names the catalog
+// provider its official data lives under, so the shipped catalog answers for
+// the model — true for the multimodal ones, false for the text-only ones.
+func migrateStateV37ToV38(ctx context.Context, conn *sql.Conn) error {
+	if _, err := conn.ExecContext(ctx, `
+UPDATE fb_llm_models SET cap_images = NULL
+ WHERE lower(provider) IN ('minimax-mcode', 'minimax-mcode-cn', 'minimax-mplan', 'minimax-mplan-cn')
+   AND trim(source) <> ''
+   AND cap_images = 0
+   AND cap_pdf IS NULL AND cap_video IS NULL AND cap_audio IS NULL
+   AND cap_reasoning IS NULL AND cap_reasoning_off IS NULL
+   AND cap_efforts_json = '' AND cap_context_window IS NULL AND cap_max_output IS NULL
+   AND params_json = ''`); err != nil {
+		return fmt.Errorf("clear fabricated minimax image caps: %w", err)
+	}
+	return nil
+}
+
+// migrateStateV37ToV38MySQL is the same statement in MySQL's dialect. It is a
+// plain UPDATE, so it needs no existence test and re-running it changes nothing.
+func migrateStateV37ToV38MySQL(ctx context.Context, conn *sql.Conn) error {
+	if _, err := conn.ExecContext(ctx, `
+UPDATE fb_llm_models SET cap_images = NULL
+ WHERE LOWER(provider) IN ('minimax-mcode', 'minimax-mcode-cn', 'minimax-mplan', 'minimax-mplan-cn')
+   AND TRIM(source) <> ''
+   AND cap_images = 0
+   AND cap_pdf IS NULL AND cap_video IS NULL AND cap_audio IS NULL
+   AND cap_reasoning IS NULL AND cap_reasoning_off IS NULL
+   AND cap_efforts_json = '' AND cap_context_window IS NULL AND cap_max_output IS NULL
+   AND params_json = ''`); err != nil {
+		return fmt.Errorf("clear fabricated minimax image caps: %w", err)
+	}
+	return nil
+}
+
+// migrateStateV37ToV38Postgres is the same statement in PostgreSQL's dialect,
+// with the same reason for needing no existence test.
+func migrateStateV37ToV38Postgres(ctx context.Context, conn *sql.Conn) error {
+	if _, err := conn.ExecContext(ctx, `
+UPDATE fb_llm_models SET cap_images = NULL
+ WHERE lower(provider) IN ('minimax-mcode', 'minimax-mcode-cn', 'minimax-mplan', 'minimax-mplan-cn')
+   AND btrim(source) <> ''
+   AND cap_images = 0
+   AND cap_pdf IS NULL AND cap_video IS NULL AND cap_audio IS NULL
+   AND cap_reasoning IS NULL AND cap_reasoning_off IS NULL
+   AND cap_efforts_json = '' AND cap_context_window IS NULL AND cap_max_output IS NULL
+   AND params_json = ''`); err != nil {
+		return fmt.Errorf("clear fabricated minimax image caps: %w", err)
 	}
 	return nil
 }

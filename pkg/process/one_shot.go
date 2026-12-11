@@ -100,9 +100,11 @@ func (env *Environment) deliverSubagentReport(end run.SubagentExecutionEnd) {
 	case end.AwaitedByDispatcher, sessionID == "":
 		return
 	case end.DispatcherWaiting:
-		// A dispatcher blocked on subagent_wait receives the final record from
-		// that call itself, so a peer message here would be the same report a
-		// second time (plan 338).
+		// A dispatcher already owed this report through its own blocking call
+		// receives it there — a subagent_wait blocked on the subagent, or an
+		// awaited continuation queued behind it that carries the report
+		// forward. A peer message here would be the same report a second time,
+		// late and out of order (plan 338).
 		return
 	case errors.Is(end.Err, context.Canceled):
 		return

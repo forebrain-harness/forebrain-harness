@@ -15,9 +15,8 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
-	"github.com/stretchr/testify/require"
-
 	"github.com/forebrain-harness/forebrain-harness/pkg/testkit"
+	"github.com/stretchr/testify/require"
 )
 
 // newSkillVersionsServer builds a gateway server whose active primary agent

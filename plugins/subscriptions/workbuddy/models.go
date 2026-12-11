@@ -53,7 +53,7 @@ type workBuddyModel struct {
 	// imagesUndeclared marks a model no source characterized for image input:
 	// its offer must then not answer for images at all, so the catalog answers
 	// and the image gate fails open on a model nobody characterized
-	// (subscription.Offer.ImagesUndeclared).
+	// (subscription.Offer.Images).
 	imagesUndeclared bool
 }
 

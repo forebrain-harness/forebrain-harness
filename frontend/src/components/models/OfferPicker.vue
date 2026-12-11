@@ -89,6 +89,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 
 import ModelSignature from '@/components/models/ModelSignature.vue'
 import type { SubscriptionOffer } from '@/lib/api'
+import { modalityLabel, supportedModalities } from '@/lib/modelCaps'
 import { useI18n } from '@/locales'
 
 const props = withDefaults(
@@ -141,11 +142,15 @@ const groups = computed(() => {
   return [...byPlan.values()]
 })
 
-/** What the vendor says about one model, in the two facts a picker shows. */
+/** What the vendor says about one model, in the facts a picker shows: the
+ *  window it serves and the kinds of input the listing declared. */
 function facts(offer: SubscriptionOffer): string {
   const parts: string[] = []
   if (offer.contextWindow) parts.push(window(offer.contextWindow))
-  if (offer.supportsImages) parts.push(t('models.capsImage'))
+  for (const kind of supportedModalities(offer.modalities)) {
+    const label = modalityLabel(kind)
+    if (label) parts.push(t(label))
+  }
   return parts.join(' ')
 }
 

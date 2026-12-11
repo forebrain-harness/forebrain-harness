@@ -1917,7 +1917,7 @@ func sessionModelSupportsImages(records []turn.ModelRecord, choice turn.ModelCho
 	model := strings.TrimSpace(choice.Model)
 	for _, rec := range records {
 		if strings.EqualFold(strings.TrimSpace(rec.Provider), strings.TrimSpace(choice.Provider)) && strings.TrimSpace(rec.APIModel) == model {
-			return rec.SupportsAttachments
+			return rec.Modalities.Supports(llm.ModalityImage)
 		}
 	}
 	return choice.SupportsImages

@@ -781,6 +781,18 @@ type subagentChannel struct {
 	// record from its own call, so the automatic peer report would be the same
 	// words twice (plan 338).
 	waiters int
+	// executions counts the executions attached to this channel — the one
+	// holding the slot and every one waiting for it (mu-guarded). It keeps an
+	// execution blocked on the semaphore from losing its channel to the idle
+	// sweep, which would let another execution start on the same worker
+	// session beside it.
+	executions int
+	// awaitedExecutions counts the attached executions a blocking call of the
+	// dispatching agent is waiting for (mu-guarded). A background execution
+	// that ends while one of these is queued or running is not reported to its
+	// dispatcher: that call's own result carries the earlier report, so the
+	// automatic peer message would arrive late, out of order, and duplicate it.
+	awaitedExecutions int
 	// title is the task title the record the channel was built from carried,
 	// so a listing of live subagents (LiveSubagents) can show it without
 	// re-reading the ledger. Written under subagentChannelsMu, the lock the
@@ -900,18 +912,61 @@ func subagentChannelForLocked(fac Factory, record agent.HistoryEntry) *subagentC
 // would let a second execution start on the same worker session, which is the
 // one thing the slot exists to prevent.
 //
+// The caller is attached to the channel before it waits for the slot, so the
+// execution's presence — including an awaited one waiting behind another — is
+// visible to the execution ending now, and the channel cannot be swept while
+// the caller blocks on the semaphore.
+//
 // It reports false when the slot is already held — the caller then waits for
 // it, outside the table lock.
-func subagentChannelForExecution(fac Factory, record agent.HistoryEntry) (*subagentChannel, bool) {
+func subagentChannelForExecution(fac Factory, record agent.HistoryEntry, awaited bool) (*subagentChannel, bool) {
 	subagentChannelsMu.Lock()
 	defer subagentChannelsMu.Unlock()
 	ch := subagentChannelForLocked(fac, record)
+	ch.attachExecution(awaited)
 	select {
 	case ch.exec <- struct{}{}:
 		return ch, true
 	default:
 		return ch, false
 	}
+}
+
+// attachExecution records one execution reaching this channel, before it
+// takes the slot. awaited says a blocking call of the dispatching agent waits
+// for it.
+func (ch *subagentChannel) attachExecution(awaited bool) {
+	ch.mu.Lock()
+	ch.executions++
+	if awaited {
+		ch.awaitedExecutions++
+	}
+	ch.mu.Unlock()
+}
+
+// detachExecution drops one execution's attachment and lets the channel go
+// when nothing reaches it any more. It is deferred after the slot is released,
+// so it is the last thing the execution does to the channel.
+func (ch *subagentChannel) detachExecution(awaited bool) {
+	ch.mu.Lock()
+	if ch.executions > 0 {
+		ch.executions--
+	}
+	if awaited && ch.awaitedExecutions > 0 {
+		ch.awaitedExecutions--
+	}
+	ch.mu.Unlock()
+	evictIdleSubagentChannel(ch)
+}
+
+// hasAwaitedExecution reports whether a blocking call of the dispatching agent
+// is waiting on an execution of this subagent right now — running, or queued
+// behind the one ending. It is the execution-end report's other reason to stay
+// silent: the awaited call's result is the report.
+func (ch *subagentChannel) hasAwaitedExecution() bool {
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
+	return ch.awaitedExecutions > 0
 }
 
 // evictable reports whether nothing reaches this channel any more, so it may
@@ -928,12 +983,12 @@ func (ch *subagentChannel) evictable() bool {
 		return false
 	}
 	ch.mu.Lock()
-	running, waiters := ch.running, ch.waiters
+	running, waiters, executions := ch.running, ch.waiters, ch.executions
 	ch.mu.Unlock()
 	if running != nil {
 		return false
 	}
-	if waiters > 0 {
+	if waiters > 0 || executions > 0 {
 		return false
 	}
 	if len(ch.exec) != 0 {
@@ -1409,6 +1464,11 @@ func subagentResumeAttempt(fac Factory, record agent.HistoryEntry, in Input, ski
 // agent's would otherwise be inherited — and the model and the user never write
 // the same worker session at once.
 //
+// The execution is announced here, not where it was dispatched: this call is
+// what the spawn notification starts, and a continuation waiting for the
+// channel is not running yet. Announcing it at dispatch reset the subagent's
+// clock and opened its view ahead of the execution it was queued behind.
+//
 // An execution is one or more attempts. The user's interrupt-to-send stops the
 // running attempt, and the steers queued behind it start the next one on the
 // subagent's own conversation inside this same execution, so whoever awaits it —
@@ -1419,10 +1479,17 @@ func subagentResumeAttempt(fac Factory, record agent.HistoryEntry, in Input, ski
 // (owner, 2026-11-05). When the execution ends, every message the user sent that the
 // subagent never took goes back to the user: the subagent is idle then, and an
 // idle subagent takes no messages.
-func runSubagentExecution(ctx context.Context, fac Factory, record agent.HistoryEntry,
+//
+// origin is who started the execution: "user" for a message the user sent the
+// subagent, empty for a dispatch the agent made.
+func runSubagentExecution(ctx context.Context, fac Factory, record agent.HistoryEntry, origin string,
 	run func(execCtx context.Context) (string, error)) (string, error) {
 	awaited := subagentAwaitedFromContext(ctx)
-	ch, acquired := subagentChannelForExecution(fac, record)
+	ch, acquired := subagentChannelForExecution(fac, record, awaited)
+	// Attached before the slot is waited for: an execution ending while this
+	// one is queued reads the attachment, and the channel stays put until the
+	// attachment is gone.
+	defer ch.detachExecution(awaited)
 	if acquired {
 		defer ch.releaseExecSlot()
 	} else {
@@ -1438,6 +1505,7 @@ func runSubagentExecution(ctx context.Context, fac Factory, record agent.History
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	notifySubagentSpawnedDirect(fac, record, origin)
 	executionID := strings.TrimSpace(record.ExecutionID)
 	if executionID == "" {
 		executionID = uuid.NewString()
@@ -1508,7 +1576,12 @@ func runSubagentExecution(ctx context.Context, fac Factory, record agent.History
 		if _, returned := ch.queue.Next(BoundaryInterrupted); len(returned) > 0 && surface.OnReturned != nil {
 			surface.OnReturned(ch.agentKey, returned)
 		}
-		reportSubagentExecutionEnded(fac, record, err, awaited, ch.hasLiveWait(), out)
+		// A dispatcher is already owed this execution's report when its own
+		// blocking call returned it, or when an awaited call is still queued
+		// behind this one and will carry it — a peer message now would be the
+		// same words late and out of order.
+		dispatcherWaiting := ch.hasLiveWait() || (!awaited && ch.hasAwaitedExecution())
+		reportSubagentExecutionEnded(fac, record, err, awaited, dispatcherWaiting, out)
 		return out, err
 	}
 }
@@ -1530,8 +1603,10 @@ func reportSubagentExecutionStarting(fac Factory, record agent.HistoryEntry) {
 // usage-limit failure is recognized by the scheduler the same way a primary
 // turn's is. awaited says the execution was run for a blocking call of the
 // dispatching agent, which receives the failure and continues the subagent
-// itself. dispatcherWaiting says a subagent_wait was still blocked on the
-// subagent when it ended, so the report source emits no peer message (plan 338).
+// itself. dispatcherWaiting says a blocking call of the dispatcher still covers
+// this subagent when the execution ends — a subagent_wait blocked on it, or an
+// awaited execution queued behind it — so the report source emits no peer
+// message (plan 338).
 // output is the report the execution ended with, budgeted here — the
 // one cut every report goes through — so the composition root hands its
 // dispatcher the head plus the path to the whole of an over-budget one instead
@@ -2462,7 +2537,7 @@ func execGeneralSubagent(ctx context.Context, fac Factory, taskID, title, task, 
 			// model it was announced with; the wrapper below installs it in
 			// place of the parent's.
 			execCtx := subagentExecContext(prep)
-			return runSubagentExecution(withSubagentAwaited(execCtx), fac, prep.entry, func(execCtx context.Context) (string, error) {
+			return runSubagentExecution(withSubagentAwaited(execCtx), fac, prep.entry, "", func(execCtx context.Context) (string, error) {
 				if prep.agentKind == "fork" {
 					return runAcrossApprovals(execCtx, approve, prep.superviseRunID, label,
 						func(attemptCtx context.Context, _ string) (string, error) {
@@ -2609,7 +2684,7 @@ func spawnAsyncSubagent(ctx context.Context, fac Factory, taskID, title, task, s
 		hostCtx := subagentExecContext(prep)
 		approve := tool.SubagentApprovalHookFromContext(hostCtx, factoryToolsState(fac))
 		label := "subagent " + strings.TrimSpace(prep.entry.AgentType)
-		outText, runErr := runSubagentExecution(hostCtx, fac, prep.entry, func(execCtx context.Context) (string, error) {
+		outText, runErr := runSubagentExecution(hostCtx, fac, prep.entry, "", func(execCtx context.Context) (string, error) {
 			return runAcrossApprovals(execCtx, approve, prep.superviseRunID, label,
 				func(attemptCtx context.Context, superviseRunID string) (string, error) {
 					if prep.agentKind == "fork" {
@@ -3283,21 +3358,24 @@ func startSubagentContinuation(ctx context.Context, fac Factory, ch *subagentCha
 	runCtx, cancelRun := context.WithCancelCause(hostCtx)
 	defer cancelRun(nil)
 	handle := agent.RegistryFor(scopeRoot).Start(lifecycle, func() { cancelRun(errSubagentStopped) })
-	notifySubagentSpawnedDirect(fac, lifecycle, "user")
 	if own.RunRT != nil && strings.TrimSpace(record.RunID) != "" {
 		_ = own.RunRT.SetStatus(ctx, record.RunID, state.RunStatusRunning)
 	}
 	// A recorded worktree that is gone fails this execution instead of running
-	// it in the conversation's directory: the spawn above already announced it,
-	// so the ended event below settles its row as failed with the reason.
+	// it in the conversation's directory. It never reaches the channel, so the
+	// spawn runSubagentExecution would publish is announced here — the ended
+	// event below still pairs with a start.
 	var outText string
 	runErr := subagentWorktreeMissing(record)
 	if runErr == nil && pinErr != nil {
 		runErr = pinErr
 	}
 	if runErr == nil {
-		outText, runErr = runSubagentExecution(runCtx, fac, lifecycle, subagentResumeAttempt(fac, record, in, skills))
+		outText, runErr = runSubagentExecution(runCtx, fac, lifecycle, "user", subagentResumeAttempt(fac, record, in, skills))
+	} else {
+		notifySubagentSpawnedDirect(fac, lifecycle, "user")
 	}
+	previous := subagentPriorOutput(fac, record, executionID)
 	now = time.Now().Unix()
 	// The ended event must carry the identity the spawn announced, not the
 	// original record's: this execution has no dispatching tool call, so its
@@ -3312,7 +3390,6 @@ func startSubagentContinuation(ctx context.Context, fac Factory, ch *subagentCha
 	switch {
 	case runErr == nil:
 		final.Status = agent.StatusOK
-		final.Output = mergeContinuationOutput(record.Output, outText)
 		final.Error = ""
 	case errors.Is(runErr, context.Canceled) || errors.Is(context.Cause(runCtx), context.Canceled):
 		final.Status = agent.StatusCancelled
@@ -3321,6 +3398,7 @@ func startSubagentContinuation(ctx context.Context, fac Factory, ch *subagentCha
 		final.Status = agent.StatusFailed
 		final.Error = llm.ExplainError(runErr)
 	}
+	final.Output = mergeContinuationOutput(previous, outText)
 	finishSubagentExecution(fac, handle, final)
 	syncGeneralSubagentRunState(fac, hostCtx, final)
 	notifySubagentEndedDirect(fac, final)
@@ -3566,6 +3644,34 @@ func continueSubagentExecution(ctx context.Context, fac Factory, in *SubagentCon
 	return final, err
 }
 
+// subagentPriorOutput returns the report the subagent's ledger holds when this
+// execution finishes. The record a continuation was dispatched with is only a
+// snapshot: when it waited behind an execution that was still running then —
+// subagent_continue on a background subagent — its Output is what that
+// execution had written when the call was made, which is usually nothing.
+// Reading the merged record now keeps that report in this round's result
+// instead of losing it to a stale snapshot. The current execution has not been
+// appended yet, so the merged record is the latest other one; the id check
+// guards a re-read that races the append.
+func subagentPriorOutput(fac Factory, record agent.HistoryEntry, executionID string) string {
+	taskID := strings.TrimSpace(record.TaskID)
+	root := fac.subagentScopeRoot()
+	if root == "" || taskID == "" {
+		return record.Output
+	}
+	latest, ok, err := agent.GetMerged(root, agent.Query{SessionID: strings.TrimSpace(record.SessionID), TaskID: taskID})
+	if err != nil || !ok {
+		return record.Output
+	}
+	if strings.TrimSpace(latest.ExecutionID) == strings.TrimSpace(executionID) {
+		return record.Output
+	}
+	if out := strings.TrimSpace(latest.Output); out != "" {
+		return out
+	}
+	return record.Output
+}
+
 // continueSubagentRecord runs one more round of an existing subagent's
 // conversation: the follow-up lands in its worker session as a user message,
 // the model, roster key and sessions come from the record, and a fresh
@@ -3648,10 +3754,11 @@ func continueSubagentRecord(
 	runCtx, cancelRun := context.WithCancelCause(hostCtx)
 	defer cancelRun(nil)
 	handle := agent.RegistryFor(fac.subagentScopeRoot()).Start(lifecycle, func() { cancelRun(errSubagentStopped) })
-	// The continuation's clock starts where its card row's does: at the
-	// spawned notification below.
+	// ran_for counts from the call, including time the continuation spent
+	// queued behind another execution: that wait is time the dispatcher spent
+	// on this call. The subagent's own view counts from the spawn, which the
+	// execution publishes when it actually starts.
 	started := time.Now()
-	notifySubagentSpawnedDirect(fac, lifecycle, "")
 	if fac.Owner != nil && fac.Owner.RunRT != nil && strings.TrimSpace(record.RunID) != "" {
 		_ = fac.Owner.RunRT.SetStatus(ctx, record.RunID, state.RunStatusRunning)
 	}
@@ -3673,7 +3780,7 @@ func continueSubagentRecord(
 			return continueForkSubagent(attemptCtx, fac, record, input)
 		}
 	}
-	outText, runErr := runSubagentExecution(withSubagentAwaited(runCtx), fac, lifecycle, func(execCtx context.Context) (string, error) {
+	outText, runErr := runSubagentExecution(withSubagentAwaited(runCtx), fac, lifecycle, "", func(execCtx context.Context) (string, error) {
 		return runAcrossApprovals(execCtx, approve, record.RunID, "subagent continuation",
 			func(attemptCtx context.Context, superviseRunID string) (string, error) {
 				if runFork != nil {
@@ -3682,6 +3789,7 @@ func continueSubagentRecord(
 				return executeSubagent(attemptCtx, fac, record, input, parts, superviseRunID, record.ParentRunID, record.SessionID, record.WorkerSessionID, subagentType)
 			})
 	})
+	previous := subagentPriorOutput(fac, record, executionID)
 	now := time.Now().Unix()
 	final = record
 	final.ExecutionID = executionID
@@ -3692,7 +3800,6 @@ func continueSubagentRecord(
 	switch {
 	case runErr == nil:
 		final.Status = agent.StatusOK
-		final.Output = mergeContinuationOutput(record.Output, outText)
 		final.Error = ""
 	case errors.Is(runErr, context.Canceled) || errors.Is(context.Cause(runCtx), context.Canceled):
 		// Stopped on purpose, as finishSubagent records it — not a failure
@@ -3705,6 +3812,10 @@ func continueSubagentRecord(
 		// explains its own failure text.
 		final.Error = llm.ExplainError(runErr)
 	}
+	// The record keeps everything the subagent has produced, whatever this
+	// round did: the earlier report is as much its output as this round's
+	// reply, and the dispatcher's next continuation reads it from here.
+	final.Output = mergeContinuationOutput(previous, outText)
 	finishSubagentExecution(fac, handle, final)
 	syncGeneralSubagentRunState(fac, hostCtx, final)
 	ended := final
@@ -4417,9 +4528,11 @@ type subagentDispatch struct {
 	run func(ctx context.Context, fac Factory, prep preparedSubagent) (string, error)
 }
 
-// startSubagent prepares a subagent and announces it: history entry, live
-// registry handle (what makes the roster's stop work), and the spawn
-// notification the roster row and the agent's own view are built from.
+// startSubagent prepares a subagent: its history entry and live registry
+// handle (what makes the roster's stop work). The spawn notification is not
+// published here — runSubagentExecution publishes it when the execution
+// actually takes the channel, so a dispatch that has to wait is not announced
+// as running.
 //
 // The caller owns prep.cancel and prep.detach from here on.
 func startSubagent(ctx context.Context, fac Factory, d subagentDispatch) (preparedSubagent, *agent.Handle, error) {
@@ -4431,7 +4544,6 @@ func startSubagent(ctx context.Context, fac Factory, d subagentDispatch) (prepar
 		_ = agent.AppendHistory(root, prep.entry)
 	}
 	handle := agent.RegistryFor(fac.subagentScopeRoot()).Start(prep.entry, prep.stop)
-	notifySubagentSpawnedDirect(fac, prep.entry, "")
 	return prep, handle, nil
 }
 
@@ -4657,8 +4769,8 @@ func dispatchSubagent(
 	if err != nil {
 		return preparedSubagent{}, "", err
 	}
-	// The execution's clock starts where its card row's does: at the spawned
-	// notification startSubagent has just published.
+	// The failure's ran_for counts from here; the spawn that opens the card is
+	// published when the execution takes the channel inside d.run.
 	started := time.Now()
 	defer prep.cancel()
 	defer prep.detach()
@@ -5518,11 +5630,14 @@ type SubagentExecutionEnd struct {
 	// that arrives after a delivery reads it back and omits the body instead of
 	// repeating it (plan 338).
 	ExecutionID string
-	// DispatcherWaiting is true when a subagent_wait was still blocked on this
-	// subagent at the moment the execution ended: that call receives the final
-	// record itself, so the automatic peer report would be the same words twice.
-	// Unlike AwaitedByDispatcher it carries no continuation ownership — a
-	// usage-limit failure must still arm the subagent's own continuation.
+	// DispatcherWaiting is true when a blocking call of the dispatcher already
+	// covers this subagent at the moment the execution ended — a subagent_wait
+	// blocked on it, or an awaited execution (subagent_continue) queued behind
+	// it. That call receives the final record itself, and the queued one
+	// carries this execution's report forward, so the automatic peer report
+	// would be the same words twice, late and out of order. Unlike
+	// AwaitedByDispatcher it carries no continuation ownership — a usage-limit
+	// failure must still arm the subagent's own continuation.
 	DispatcherWaiting bool
 }
 
@@ -5747,7 +5862,7 @@ func (r *Runner) runGoalEvaluator(ctx context.Context, task string) (output, age
 			approve := tool.SubagentApprovalHookFromContext(runCtx, factoryToolsState(fac))
 			// Blocking dispatch: the goal loop reads the verdict from this call
 			// and owns what follows it (same as execGeneralSubagent).
-			return runSubagentExecution(withSubagentAwaited(subagentExecContext(prep)), fac, prep.entry, func(execCtx context.Context) (string, error) {
+			return runSubagentExecution(withSubagentAwaited(subagentExecContext(prep)), fac, prep.entry, "", func(execCtx context.Context) (string, error) {
 				return runAcrossApprovals(execCtx, approve, prep.superviseRunID, "Goal Evaluator",
 					func(attemptCtx context.Context, superviseRunID string) (string, error) {
 						return executeSubagent(
@@ -5772,7 +5887,7 @@ func (r *Runner) runPlanReviewAcrossApprovals(
 	// Blocking dispatch: the approval that asked for the review reads it from
 	// this call, so it receives the report and owns what follows (same as
 	// execGeneralSubagent).
-	return runSubagentExecution(withSubagentAwaited(ctx), fac, prep.entry, func(execCtx context.Context) (string, error) {
+	return runSubagentExecution(withSubagentAwaited(ctx), fac, prep.entry, "", func(execCtx context.Context) (string, error) {
 		return runAcrossApprovals(execCtx, approve, prep.superviseRunID, "plan review",
 			func(runCtx context.Context, superviseRunID string) (string, error) {
 				return executeSubagent(

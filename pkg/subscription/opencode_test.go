@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/opencode"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
@@ -88,7 +89,7 @@ func TestOpenCodeOffersLiveUnderTheGoInferenceRoot(t *testing.T) {
 	previous := openCodeList
 	openCodeList = func(ctx context.Context, home string) ([]turn.ModelRecord, error) {
 		return []turn.ModelRecord{
-			{Provider: openCodeGoID, APIModel: "gpt-5.6-luna", ContextWindow: 400000, SupportsAttachments: true, AttachmentsKnown: true, IsDefault: true},
+			{Provider: openCodeGoID, APIModel: "gpt-5.6-luna", ContextWindow: 400000, Modalities: llm.Modalities{llm.ModalityImage: true}, IsDefault: true},
 			{Provider: openCodeGoID, APIModel: "qwen3.8-max"},
 		}, nil
 	}
@@ -101,12 +102,12 @@ func TestOpenCodeOffersLiveUnderTheGoInferenceRoot(t *testing.T) {
 	require.Equal(t, []Offer{
 		{
 			Subscription: openCodeGoID, Provider: openCodeGoID, Model: "gpt-5.6-luna", BaseURL: root,
-			ContextWindow: 400000, SupportsImages: true, Default: true,
+			ContextWindow: 400000, Modalities: llm.Modalities{llm.ModalityImage: true}, Default: true,
 		},
 		// A record whose listing characterized no input modalities declares
 		// nothing about images, so the row it writes leaves the catalog to
 		// answer instead of claiming the model rejects pictures.
-		{Subscription: openCodeGoID, Provider: openCodeGoID, Model: "qwen3.8-max", BaseURL: root, ImagesUndeclared: true},
+		{Subscription: openCodeGoID, Provider: openCodeGoID, Model: "qwen3.8-max", BaseURL: root},
 	}, offers)
 }
 

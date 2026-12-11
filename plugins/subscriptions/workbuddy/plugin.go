@@ -334,21 +334,20 @@ func (workBuddySubscription) Offers(ctx context.Context, env subscription.Env) (
 			continue
 		}
 		offer := subscription.Offer{
-			Subscription:   "workbuddy",
-			Provider:       "workbuddy",
-			Model:          record.ID,
-			Name:           record.Name,
-			BaseURL:        workBuddyBaseURL + "/v2",
-			ContextWindow:  record.MaxInputTokens,
-			SupportsImages: record.SupportsImages,
+			Subscription:  "workbuddy",
+			Provider:      "workbuddy",
+			Model:         record.ID,
+			Name:          record.Name,
+			BaseURL:       workBuddyBaseURL + "/v2",
+			ContextWindow: record.MaxInputTokens,
 			// What no source characterized stays unanswered, so the row does not
 			// answer "no images" on a model nobody assessed.
-			ImagesUndeclared: record.imagesUndeclared,
-			Default:          record.IsDefault,
-			Efforts:          effortLevels(record),
-			DefaultEffort:    record.DefaultEffort,
-			ReasoningOff:     record.CanDisableThinking,
-			FromStaticList:   resolved.fromStatic,
+			Modalities:     workBuddyModalities(record),
+			Default:        record.IsDefault,
+			Efforts:        effortLevels(record),
+			DefaultEffort:  record.DefaultEffort,
+			ReasoningOff:   record.CanDisableThinking,
+			FromStaticList: resolved.fromStatic,
 		}
 		if pair, ok := pairs[record.ID]; ok && listed[pair.PaidID] {
 			offer.PaidModel = pair.PaidID
@@ -357,6 +356,16 @@ func (workBuddySubscription) Offers(ctx context.Context, env subscription.Env) (
 		offers = append(offers, offer)
 	}
 	return offers, nil
+}
+
+// workBuddyModalities is the listing's answer about the kinds of input the
+// model takes, left empty for a model no source characterized: the row must not
+// answer for any kind then.
+func workBuddyModalities(record workBuddyModel) llm.Modalities {
+	if record.imagesUndeclared {
+		return nil
+	}
+	return llm.Modalities{llm.ModalityImage: record.SupportsImages}
 }
 
 // pairedPaidRow reports whether id is the paid twin of a pair whose free row the

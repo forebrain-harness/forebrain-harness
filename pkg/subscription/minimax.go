@@ -198,14 +198,23 @@ func (m minimaxSignIn) Offers(ctx context.Context, env Env) ([]Offer, error) {
 	offers := make([]Offer, 0, len(models))
 	for i, model := range models {
 		offers = append(offers, Offer{
-			Subscription:   m.provider,
-			Provider:       m.provider,
-			Model:          model.ID,
-			Name:           model.Name,
-			BaseURL:        base,
-			APIPath:        appcfg.APIPathAnthropicMessages,
-			Default:        model.ID == minimaxDefaultModel || (i == 0 && !hasModel(models, minimaxDefaultModel)),
-			FromStaticList: static,
+			Subscription: m.provider,
+			Provider:     m.provider,
+			Model:        model.ID,
+			Name:         model.Name,
+			BaseURL:      base,
+			APIPath:      appcfg.APIPathAnthropicMessages,
+			// The listing carries ids and display names only, so it
+			// characterizes no input modality and every kind stays
+			// undeclared: the row answers for none of them, and the catalog
+			// entry the row names answers for the model.
+			//
+			// The rows this sign-in writes are filed under the API-key
+			// provider's catalog entries, so a surface that asks the catalog
+			// about the model before the row exists asks that entry.
+			CatalogProvider: minimaxCatalogProvider,
+			Default:         model.ID == minimaxDefaultModel || (i == 0 && !hasModel(models, minimaxDefaultModel)),
+			FromStaticList:  static,
 		})
 	}
 	return offers, nil
@@ -251,18 +260,18 @@ func (m minimaxSignIn) Provision(ctx context.Context, env Env, offers []Offer, o
 		return nil, fmt.Errorf("unknown MiniMax provider %q", m.provider)
 	}
 	base := minimax.InferenceBase(identity, region)
-	catalog := minimaxCatalogProvider
 	ids := make([]string, 0, len(offers))
 	for _, offer := range offers {
-		// The sign-in owns the endpoint and the provider: a request body that
-		// names another host is not this subscription's row to write.
+		// The sign-in owns the endpoint, the provider and the catalog entry
+		// the model is filed under: a request body that names another host is
+		// not this subscription's row to write.
 		offer.Provider = m.provider
 		offer.Subscription = m.provider
 		offer.BaseURL = base
 		offer.APIPath = appcfg.APIPathAnthropicMessages
+		offer.CatalogProvider = minimaxCatalogProvider
 		key := ""
 		input := offerRowInput(offer, m.provider, &key)
-		input.CatalogProvider = &catalog
 		id, err := process.UpsertLLMModel(ctx, env.DB, input)
 		if err != nil {
 			return nil, fmt.Errorf("store %s/%s: %w", offer.Provider, offer.Model, err)

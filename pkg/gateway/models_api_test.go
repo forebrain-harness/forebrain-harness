@@ -814,6 +814,35 @@ func TestModelsAPIClearsTheCatalogProviderWhenTheProviderChanges(t *testing.T) {
 	require.NotContains(t, row, "catalog_provider")
 }
 
+// A sign-in row that names the catalog provider its data lives under — the
+// MiniMax rows do — keeps it when the page saves its advanced settings. The
+// page sends no value for a row that is not custom, and blanking the stored
+// one made that save look like an identity change and get refused.
+func TestLLMModelsAPISubscriptionRowKeepsItsCatalogProvider(t *testing.T) {
+	s, do := modelsPageServer(t)
+	db := s.Env.SQL
+	empty := ""
+	catalog := "minimax"
+	id, err := process.UpsertLLMModel(context.Background(), db, process.LLMModelInput{
+		Provider: "minimax-mcode", Model: "MiniMax-M3.1-Flash",
+		BaseURL: "https://agent.minimax.io/mavis/api/v1/llm", APIPath: "/v1/messages",
+		APIKey: &empty, Source: "minimax-mcode", CatalogProvider: &catalog,
+	})
+	require.NoError(t, err)
+
+	// The body the form sends for a sign-in row: capabilities, request
+	// parameters and the authorization switch, and no identity at all.
+	rec := do(http.MethodPut, "/api/llm-models/"+id, `{"caps":{"images":true},"params":"","subagent_allowed":true}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	row, err := (&state.LLMModelStore{DB: db}).Get(context.Background(), id)
+	require.NoError(t, err)
+	require.Equal(t, "minimax", row.CatalogProvider)
+	require.NotNil(t, row.CapImages)
+	require.True(t, *row.CapImages)
+	require.True(t, row.SubagentAllowed)
+}
+
 // The capability endpoint answers from the entry the request names, and from
 // the model name alone when it names none: the two answers a drawer shows while
 // the person types.

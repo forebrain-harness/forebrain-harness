@@ -299,10 +299,10 @@ func buildCatalog(raw map[string]rawEntry) *Catalog {
 			DefaultMaxTokens:    int64(e.Limit.Output),
 			CanReason:           e.Reasoning,
 			SupportsAttachments: e.Attachment,
-			SupportsImage:       inputModalities[mediaKindImage],
-			SupportsPDF:         inputModalities[mediaKindPDF],
-			SupportsVideo:       inputModalities[mediaKindVideo],
-			SupportsAudio:       inputModalities[mediaKindAudio],
+			SupportsImage:       inputModalities[string(ModalityImage)],
+			SupportsPDF:         inputModalities[string(ModalityPDF)],
+			SupportsVideo:       inputModalities[string(ModalityVideo)],
+			SupportsAudio:       inputModalities[string(ModalityAudio)],
 			Kind:                strings.TrimSpace(e.Type),
 			Status:              strings.TrimSpace(e.Status),
 		}
@@ -1219,18 +1219,6 @@ func LeadingTokenLooksLikeFilesystemPath(tok string) bool {
 	return false
 }
 
-// mediaKindImage, mediaKindPDF, mediaKindVideo and mediaKindAudio are the
-// modalities.input spellings of the image and the three non-image kinds. They
-// are restated rather than reused from native_media.go's MediaKind so a catalog
-// value that happens to differ in case still reads: the catalog is third-party
-// data.
-const (
-	mediaKindImage = "image"
-	mediaKindPDF   = "pdf"
-	mediaKindVideo = "video"
-	mediaKindAudio = "audio"
-)
-
 // modalitySet is a modalities list as a lookup table, lowercased and trimmed.
 func modalitySet(list []string) map[string]bool {
 	if len(list) == 0 {
@@ -1242,5 +1230,19 @@ func modalitySet(list []string) map[string]bool {
 			out[key] = true
 		}
 	}
+	return out
+}
+
+// Modalities is the input modalities a catalog entry states, as the kinds this
+// build tracks: every kind the entry named, and — for the kinds it did not
+// name — the answer "no", because a catalog row's modalities list is complete.
+// The kinds a vendor listing names are the same set, so one shape carries a
+// catalog row and a listing alike.
+func (m Model) Modalities() Modalities {
+	out := make(Modalities, 4)
+	out[ModalityImage] = m.SupportsImage
+	out[ModalityPDF] = m.SupportsPDF
+	out[ModalityVideo] = m.SupportsVideo
+	out[ModalityAudio] = m.SupportsAudio
 	return out
 }

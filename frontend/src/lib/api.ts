@@ -344,7 +344,10 @@ export interface ModelRecord {
   costPer1mIn?: number
   costPer1mOut?: number
   canReason?: boolean
-  supportsAttachments?: boolean
+  /** The kinds of input this listing characterized, each with its answer. A
+   *  kind the listing said nothing about is absent from the list — "no" is an
+   *  answer only a listing can give. */
+  modalities?: { kind: string; supported: boolean }[]
   supportedReasoningEfforts?: string[]
   defaultReasoningEffort?: string
   isDefault?: boolean
@@ -1630,7 +1633,10 @@ export interface SubscriptionOffer {
   apiPath: string
   endpoint: string
   contextWindow?: number
-  supportsImages: boolean
+  /** The listing's own answers about the kinds of input the model takes: every
+   *  kind it characterized, each with its answer. A kind it said nothing about
+   *  is absent — "no" is an answer only a listing can give. */
+  modalities?: { kind: string; supported: boolean }[]
   default: boolean
   /** This install already holds a row for this model: the picker opens on it,
    *  the way the terminal's models page does, instead of on the vendor's own

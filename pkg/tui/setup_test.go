@@ -2307,6 +2307,37 @@ func TestEffortLevelsForBuiltinTableModelReadsTheRow(t *testing.T) {
 	}
 }
 
+// A sign-in whose rows read another provider's catalog entry — the MiniMax
+// rows name minimax — asks the catalog about that entry. Its listing carries
+// no thinking levels, so the row's own provider pair would answer from
+// whatever that key happens to be (a home models.json row for it, or the first
+// id in sorted order sharing the model name), which is not the entry the row
+// reads at runtime.
+func TestSubscriptionEffortReadsTheCatalogProviderTheSignInNames(t *testing.T) {
+	useSetupCatalogWith(t, `{
+		"minimax/MiniMax-M3.1-Flash": {"id":"minimax/MiniMax-M3.1-Flash","reasoning":true,
+			"reasoning_options":[{"type":"effort","values":["low","medium","high"]}],
+			"limit":{"context":1000000,"output":512000}},
+		"minimax-mcode/MiniMax-M3.1-Flash": {"id":"minimax-mcode/MiniMax-M3.1-Flash","reasoning":true,
+			"limit":{"context":1000000,"output":512000}}
+	}`)
+	cfg := setupTestConfig(t, &fakeSelector{})
+	setup := subscriptionEffortSetup(t, cfg, subscription.Offer{
+		Subscription: "minimax-mcode", Provider: "minimax-mcode", Model: "MiniMax-M3.1-Flash",
+		BaseURL: "https://agent.minimax.io/mavis/api/v1/llm", APIPath: "/v1/messages",
+		CatalogProvider: "minimax",
+	})
+	defer setup.closeState()
+
+	levels := setup.effortLevelsFor(setup.effortTargetFor(), state.LLMModel{}, false)
+	if !reflect.DeepEqual(levels.Levels, []string{"low", "medium", "high"}) {
+		t.Fatalf("levels = %#v, want the entry the sign-in names", levels.Levels)
+	}
+	if !setup.offersEffortPage() {
+		t.Fatal("a model with levels to pick must get the level page")
+	}
+}
+
 // A model the catalog knows saves the catalog's own capability, over whatever
 // an older row declared by hand: no levels of its own, and the off switch only
 // when the catalog lists none (owner 2026-12-05).

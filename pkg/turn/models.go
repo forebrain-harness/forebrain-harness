@@ -40,20 +40,20 @@ const (
 )
 
 type ModelRecord struct {
-	ModelID             string `json:"model_id"`
-	Provider            string `json:"provider"`
-	APIModel            string `json:"api_model"`
-	ContextWindow       int64  `json:"context_window"`
-	DefaultMaxTokens    int64  `json:"default_max_tokens"`
-	CanReason           bool   `json:"can_reason"`
-	SupportsAttachments bool   `json:"supports_attachments"`
-	// AttachmentsKnown reports that SupportsAttachments is an answer some
-	// listing gave. false means nobody characterized this model's input
-	// modalities — an id neither models.json nor OpenCode's table knows, a
-	// ChatGPT listing without input_modalities — and a subscription row must
-	// then claim nothing about images, so the catalog answers and the image
-	// gate fails open. Zero value is the safe direction on purpose.
-	AttachmentsKnown bool `json:"attachments_known,omitempty"`
+	ModelID          string `json:"model_id"`
+	Provider         string `json:"provider"`
+	APIModel         string `json:"api_model"`
+	ContextWindow    int64  `json:"context_window"`
+	DefaultMaxTokens int64  `json:"default_max_tokens"`
+	CanReason        bool   `json:"can_reason"`
+	// Modalities is what the listing said about the kinds of input this model
+	// takes: the key is the kind, and a kind that is absent was never
+	// characterized — an id neither models.json nor a vendor listing knows, a
+	// listing without input modalities. A subscription row written from such a
+	// record must then claim nothing about any kind, so the catalog answers and
+	// the gates fail open. One map carries every kind, so a modality this
+	// build has no field for still travels.
+	Modalities llm.Modalities `json:"modalities,omitempty"`
 	// ReasoningEfforts lists the reasoning levels the backend reported for the
 	// model. Empty means the model is not known to reason.
 	ReasoningEfforts []string `json:"supported_reasoning_efforts,omitempty"`
@@ -151,20 +151,23 @@ func DiscoverOpenCodeModels(ctx context.Context, src OpenCodeModelsSource, goSub
 // openCodeModelRecord projects one catalog id onto this package's record shape.
 //
 // Capabilities come from models.json first — it carries every id these surfaces
-// serve, with the upstream window, image support and reasoning flag — and from
+// serve, with the upstream window, input modalities and reasoning flag — and from
 // opencode's own table only for an id the catalog has no row for. known says the
 // table itself names this id: an id it fills in from DefaultModelMeta is a model
 // nothing has characterized, so the record carries a window but no answer about
-// its input modalities (AttachmentsKnown stays false).
+// its input modalities (the map stays empty).
 func openCodeModelRecord(provider, id string, meta opencode.ModelMeta, known bool) ModelRecord {
 	record := ModelRecord{
-		ModelID:             provider + "/" + id,
-		Provider:            provider,
-		APIModel:            id,
-		ContextWindow:       meta.ContextWindow,
-		CanReason:           meta.Reasoning,
-		SupportsAttachments: meta.Attachments,
-		AttachmentsKnown:    known,
+		ModelID:       provider + "/" + id,
+		Provider:      provider,
+		APIModel:      id,
+		ContextWindow: meta.ContextWindow,
+		CanReason:     meta.Reasoning,
+	}
+	if known {
+		// The table characterizes images and says nothing about the other
+		// kinds, so only that one is an answer here.
+		record.Modalities = llm.Modalities{llm.ModalityImage: meta.Attachments}
 	}
 	if hit, ok := llm.Lookup(provider, id); ok && strings.EqualFold(hit.CatalogID, provider+"/"+id) {
 		// Only this surface's own row counts: llm.Lookup falls back to an
@@ -174,8 +177,9 @@ func openCodeModelRecord(provider, id string, meta opencode.ModelMeta, known boo
 			record.ContextWindow = hit.ContextWindow
 		}
 		record.CanReason = hit.CanReason
-		record.SupportsAttachments = hit.SupportsImage
-		record.AttachmentsKnown = true
+		// The catalog entry characterizes every kind of input, so the whole
+		// map is its answer.
+		record.Modalities = hit.Modalities()
 	}
 	record.ReasoningEfforts = ModelReasoningEfforts(provider, id)
 	return record
@@ -419,8 +423,7 @@ func chatGPTModelRecord(info openai.ModelInfo, fetched time.Time) ModelRecord {
 		APIModel:               apiModel,
 		ContextWindow:          contextWindow,
 		CanReason:              len(efforts) > 0,
-		SupportsAttachments:    info.SupportsAttachments(),
-		AttachmentsKnown:       len(info.InputModalities) > 0,
+		Modalities:             llm.ModalitiesOfList(info.InputModalities),
 		ReasoningEfforts:       efforts,
 		DefaultReasoningEffort: strings.TrimSpace(info.DefaultReasoningEffort),
 		Source:                 ModelSourceChatGPTAccount,
@@ -713,16 +716,16 @@ func modelRecordFromCatalog(m llm.Model) ModelRecord {
 		apiModel = m.ID
 	}
 	return ModelRecord{
-		ModelID:             m.ID,
-		Provider:            m.Provider,
-		APIModel:            apiModel,
-		ContextWindow:       m.ContextWindow,
-		DefaultMaxTokens:    m.DefaultMaxTokens,
-		CanReason:           m.CanReason,
-		SupportsAttachments: m.SupportsImage,
+		ModelID:          m.ID,
+		Provider:         m.Provider,
+		APIModel:         apiModel,
+		ContextWindow:    m.ContextWindow,
+		DefaultMaxTokens: m.DefaultMaxTokens,
+		CanReason:        m.CanReason,
 		// A catalog row is this build's answer about the model: it is what a
-		// row left with no image switch falls back to, so it knows.
-		AttachmentsKnown: true,
+		// row left with no capability switch falls back to, so it knows every
+		// kind.
+		Modalities: m.Modalities(),
 	}
 }
 

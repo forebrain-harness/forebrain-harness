@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/subscription"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
@@ -28,7 +29,7 @@ func TestSubscriptionsAPIProvision(t *testing.T) {
 	reasoningOff := true
 	chatGPT.offers = []subscription.Offer{{
 		Provider: "chatgpt", Model: "gpt-5-codex", Name: "GPT-5 Codex", BaseURL: "https://chatgpt.com/backend-api/codex", Default: true,
-		ContextWindow: 400000, SupportsImages: true, KeyRequired: true, FromStaticList: true,
+		ContextWindow: 400000, Modalities: llm.Modalities{llm.ModalityImage: true}, KeyRequired: true, FromStaticList: true,
 		Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium", ReasoningOff: &reasoningOff,
 	}}
 	previous := gatewaySubscriptions
@@ -173,6 +174,47 @@ func TestSubscriptionsAPIProvision(t *testing.T) {
 	require.Equal(t, "ark-pasted-placeholder", sent.Key)
 
 	require.Equal(t, http.StatusNotFound, do(http.MethodGet, "/api/subscriptions/zhipuai/offers").Code)
+}
+
+// An offer's modalities are the listing's own answers: every kind it
+// characterized, each with its answer. A kind the listing said nothing about is
+// absent from the list — "no" is an answer only a listing can give, which is
+// why the row such an offer writes leaves that kind undeclared too. One list
+// carries every kind, so a modality this build has no field for still travels.
+func TestSubscriptionsAPIOffersCarryTheListingsModalities(t *testing.T) {
+	_, do := modelsPageServer(t)
+	chatGPT, _ := loginStubs(t)
+	chatGPT.state = turn.SignInCheck{State: turn.SignInUsable}
+	chatGPT.offers = []subscription.Offer{
+		{Provider: "chatgpt", Model: "declared", BaseURL: "https://chatgpt.com/backend-api/codex",
+			Modalities: llm.Modalities{llm.ModalityImage: true, llm.ModalityPDF: false}},
+		{Provider: "chatgpt", Model: "undeclared", BaseURL: "https://chatgpt.com/backend-api/codex"},
+	}
+	previous := gatewaySubscriptions
+	gatewaySubscriptions = func() []subscription.Subscription { return []subscription.Subscription{chatGPT} }
+	t.Cleanup(func() { gatewaySubscriptions = previous })
+
+	rec := do(http.MethodGet, "/api/subscriptions/chatgpt/offers")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var offers []struct {
+		Model      string `json:"model"`
+		Modalities []struct {
+			Kind      string `json:"kind"`
+			Supported bool   `json:"supported"`
+		} `json:"modalities"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &offers))
+	require.Len(t, offers, 2)
+	require.Equal(t, "declared", offers[0].Model)
+	require.Equal(t, []struct {
+		Kind      string `json:"kind"`
+		Supported bool   `json:"supported"`
+	}{
+		{Kind: "image", Supported: true},
+		{Kind: "pdf", Supported: false},
+	}, offers[0].Modalities)
+	require.Equal(t, "undeclared", offers[1].Model)
+	require.Empty(t, offers[1].Modalities, "a listing that said nothing must not answer at all")
 }
 
 // The account a stored sign-in names rides the registry's list, and the logout

@@ -26,7 +26,7 @@ function offer(overrides: Partial<SubscriptionOffer> = {}): SubscriptionOffer {
     apiPath: '/algo/api/v2/service/pro/sse/agent_chat_generation',
     endpoint: 'gateway.qoder.com.cn',
     contextWindow: 1_000_000,
-    supportsImages: true,
+    modalities: [{ kind: 'image', supported: true }],
     default: true,
     held: false,
     fromStaticList: false,

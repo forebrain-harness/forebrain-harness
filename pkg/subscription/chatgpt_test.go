@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/openai"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
@@ -125,7 +126,7 @@ func TestChatGPTOffersCarryTheEndpointTheLoginFixes(t *testing.T) {
 	previous := chatGPTList
 	chatGPTList = func(ctx context.Context, home string) ([]turn.ModelRecord, error) {
 		return []turn.ModelRecord{
-			{Provider: chatGPTID, APIModel: "gpt-6", ContextWindow: 400000, SupportsAttachments: true, AttachmentsKnown: true, IsDefault: true},
+			{Provider: chatGPTID, APIModel: "gpt-6", ContextWindow: 400000, Modalities: llm.Modalities{llm.ModalityImage: true}, IsDefault: true},
 			{Provider: chatGPTID, APIModel: "gpt-5-mini"},
 		}, nil
 	}
@@ -136,11 +137,11 @@ func TestChatGPTOffersCarryTheEndpointTheLoginFixes(t *testing.T) {
 	require.Equal(t, []Offer{
 		{
 			Subscription: chatGPTID, Provider: chatGPTID, Model: "gpt-6", BaseURL: openai.CodexBaseURL,
-			ContextWindow: 400000, SupportsImages: true, Default: true,
+			ContextWindow: 400000, Modalities: llm.Modalities{llm.ModalityImage: true}, Default: true,
 		},
 		// A listing that carried no input_modalities said nothing about the
 		// model's modalities, so its offer declares no image answer at all.
-		{Subscription: chatGPTID, Provider: chatGPTID, Model: "gpt-5-mini", BaseURL: openai.CodexBaseURL, ImagesUndeclared: true},
+		{Subscription: chatGPTID, Provider: chatGPTID, Model: "gpt-5-mini", BaseURL: openai.CodexBaseURL},
 	}, offers)
 }
 

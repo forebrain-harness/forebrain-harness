@@ -108,6 +108,8 @@ func TestMiniMaxOffersNameTheirOwnEndpoint(t *testing.T) {
 	require.True(t, offers[0].Default, "the agent client's first-run model is the default")
 	require.Equal(t, "minimax-mcode", offers[0].Provider)
 	require.Equal(t, minimax.InferenceBase(minimax.IdentityCode, minimax.RegionGlobal), offers[0].BaseURL)
+	require.Equal(t, minimaxCatalogProvider, offers[0].CatalogProvider,
+		"a surface asks the catalog about the entry the row will read")
 	require.False(t, offers[0].FromStaticList)
 }
 
@@ -161,6 +163,38 @@ func TestMiniMaxProvisionWritesKeylessRowsUnderThePlan(t *testing.T) {
 		require.Equal(t, "minimax-mplan-cn", row.Source)
 		require.Equal(t, minimaxCatalogProvider, row.CatalogProvider,
 			"the row reads its capabilities from the provider the catalog files them under")
+	}
+}
+
+// The listing carries ids and display names only, so it characterizes no input
+// modality: every offer declares no kind, and the row it writes says nothing
+// about images. A row that answers "no images" is read by the image gate as the
+// vendor refusing pictures, which turned away a multimodal model for a fact
+// nobody had stated (owner report 2026-12-11).
+func TestMiniMaxOffersDeclareNoInputModality(t *testing.T) {
+	ctx := context.Background()
+	entry := minimaxEntry(t, "minimax-mcode")
+	stubMiniMax(t, stubMiniMaxAPI{
+		creds:  minimax.Credentials{AccessToken: "a"},
+		models: []minimax.ModelInfo{{ID: "MiniMax-M3.1-Flash"}, {ID: "MiniMax-M3"}},
+	})
+
+	offers, err := entry.Offers(ctx, Env{Home: "/home"})
+	require.NoError(t, err)
+	require.Len(t, offers, 2)
+	for _, offer := range offers {
+		require.Empty(t, offer.Modalities, "%s: the listing says nothing about input modalities", offer.Model)
+	}
+
+	env := testEnv(t)
+	ids, err := entry.Provision(ctx, env, offers, ProvisionOptions{})
+	require.NoError(t, err)
+	require.Len(t, ids, 2)
+	store := &state.LLMModelStore{DB: env.DB}
+	for _, id := range ids {
+		row, err := store.Get(ctx, id)
+		require.NoError(t, err)
+		require.Nil(t, row.CapImages, "%s: the row must leave the image switch to the catalog", row.Model)
 	}
 }
 

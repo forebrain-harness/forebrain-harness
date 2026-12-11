@@ -19,6 +19,7 @@ import (
 	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
@@ -484,19 +485,17 @@ func volcengineModelOffers(plan, label string, models []string, keyRequired bool
 	baseURL, apiPath := volcenginePlanEndpoint(plan)
 	offers := make([]Offer, 0, len(models))
 	for _, model := range models {
-		images, declared := volcengineModelImages(model)
 		offers = append(offers, Offer{
-			Subscription:     volcengineID,
-			Plan:             plan,
-			PlanLabel:        label,
-			Provider:         volcengineID,
-			Model:            model,
-			BaseURL:          baseURL,
-			APIPath:          apiPath,
-			ContextWindow:    volcengineModelWindow(model),
-			SupportsImages:   images,
-			ImagesUndeclared: !declared,
-			KeyRequired:      keyRequired,
+			Subscription:  volcengineID,
+			Plan:          plan,
+			PlanLabel:     label,
+			Provider:      volcengineID,
+			Model:         model,
+			BaseURL:       baseURL,
+			APIPath:       apiPath,
+			ContextWindow: volcengineModelWindow(model),
+			Modalities:    volcengineModalities(model),
+			KeyRequired:   keyRequired,
 		})
 	}
 	return offers
@@ -529,9 +528,9 @@ func volcenginePlanEndpoint(plan string) (baseURL, apiPath string) {
 	return volcengineCodingBaseURL, appcfg.APIPathAnthropicMessages
 }
 
-// volcengineModelWindow and volcengineModelImages read the capability data the
+// volcengineModelWindow and volcengineModalities read the capability data the
 // shipped table holds for one model. A model it does not name is offered with no
-// window — the picker simply does not show one — and with its image switch
+// window — the picker simply does not show one — and with every input kind
 // undeclared: the table not naming a model says nothing about its input
 // modalities, and guessing "no images" for it is what refused valid pictures.
 func volcengineModelWindow(model string) int64 {
@@ -547,17 +546,21 @@ func volcengineModelWindow(model string) int64 {
 	return 0
 }
 
-func volcengineModelImages(model string) (images, declared bool) {
+// volcengineModalities is the shipped table's answer about the kinds of input a
+// model takes. The table names images and nothing else, so a model it names
+// gets that one answer and a model it does not name gets none — the catalog
+// answers then, and the gates fail open on a model nobody assessed.
+func volcengineModalities(model string) llm.Modalities {
 	provider, ok := appcfg.BuiltinProviderByID(volcengineID)
 	if !ok {
-		return false, false
+		return nil
 	}
 	for _, entry := range provider.Models {
 		if entry.ID == model {
-			return entry.Images, true
+			return llm.Modalities{llm.ModalityImage: entry.Images}
 		}
 	}
-	return false, false
+	return nil
 }
 
 // volcengineIsNotFound reports the console's answer for a plan the account does

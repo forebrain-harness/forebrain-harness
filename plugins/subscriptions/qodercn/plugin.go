@@ -234,23 +234,30 @@ func (qoderCNSubscription) Offers(ctx context.Context, env subscription.Env) ([]
 	for _, record := range records {
 		levels, defaultEffort, off := record.thinkingLevels()
 		offers = append(offers, subscription.Offer{
-			Subscription:   "qodercn",
-			Provider:       "qodercn",
-			Model:          record.Key,
-			Name:           record.DisplayName,
-			BaseURL:        "https://gateway.qoder.com.cn",
-			APIPath:        "/algo/api/v2/service/pro/sse/agent_chat_generation",
-			ContextWindow:  record.contextWindow(),
-			SupportsImages: record.IsVL,
-			Default:        defaultCheckedModels[record.Key] || record.IsDefault,
-			Efforts:        levels,
-			DefaultEffort:  defaultEffort,
+			Subscription:  "qodercn",
+			Provider:      "qodercn",
+			Model:         record.Key,
+			Name:          record.DisplayName,
+			BaseURL:       "https://gateway.qoder.com.cn",
+			APIPath:       "/algo/api/v2/service/pro/sse/agent_chat_generation",
+			ContextWindow: record.contextWindow(),
+			Modalities:    qoderModalities(record),
+			Default:       defaultCheckedModels[record.Key] || record.IsDefault,
+			Efforts:       levels,
+			DefaultEffort: defaultEffort,
 			// The listing is the closed answer to "can thinking be turned off":
 			// a model without the switch states no.
 			ReasoningOff: &off,
 		})
 	}
 	return offers, nil
+}
+
+// qoderModalities is the listing's answer about the kinds of input the model
+// takes. The listing names images and nothing else, so only that kind is
+// characterized — the others stay undeclared, and the catalog answers for them.
+func qoderModalities(record qoderModelRecord) llm.Modalities {
+	return llm.Modalities{llm.ModalityImage: record.IsVL}
 }
 
 // Provision writes the chosen models as login-backed rows.

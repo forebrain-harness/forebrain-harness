@@ -402,9 +402,6 @@ func Run(ctx context.Context, opts Options) error {
 			shouldRefreshWorking = true
 		case RunEndedMsg:
 			state.refreshAgentRoster(&reducer)
-			if !agentRosterHasLiveSubagent(state.agentRoster) {
-				state.agentRosterFocused = false
-			}
 			rosterChanged = true
 		case SubagentSpawnedMsg:
 			state.refreshAgentRoster(&reducer)
@@ -2516,6 +2513,12 @@ func (s *streamState) refreshAgentRoster(reducer *Reducer) {
 		return
 	}
 	s.agentRoster = mergeAgentRoster(s.agentRoster, reducer.AgentRosterSnapshot())
+	// The roster is not painted once its last live subagent ends. Focus must
+	// leave with it, or the reader's next empty line and "x" — which the roster
+	// claims while focused — would be answered by a panel no longer on screen.
+	if s.agentRosterFocused && !agentRosterHasLiveSubagent(s.agentRoster) {
+		s.agentRosterFocused = false
+	}
 }
 
 // mergeAgentRoster keeps the conversation's own roster rows and merges in the
@@ -2536,6 +2539,13 @@ func mergeAgentRoster(current, fromReducer AgentRosterSnapshot) AgentRosterSnaps
 	}
 	for _, row := range current.Rows {
 		if live[streamAgentRosterKey(row)] {
+			continue
+		}
+		// A row the reducer supplied and no longer lists has ended: the surface
+		// carries the previous merge forward, so this mark is the only evidence
+		// that the row was not the conversation's own to keep. Leaving it would
+		// carry a finished subagent — still reading "running" — forever.
+		if row.fromReducer {
 			continue
 		}
 		out.Rows = append(out.Rows, row)

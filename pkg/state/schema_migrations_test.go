@@ -4499,6 +4499,86 @@ VALUES (?, 'volcengine', ?, 'https://ark.test', '/api/plan', ?, ?, ?, 10, 10)`),
 	}
 }
 
+// The MiniMax sign-in rows older builds wrote carry an image switch nobody
+// declared: the plan listing names model ids and display names only, and an
+// offer that says nothing about input modalities is read as "the listing says
+// no images", so provisioning stored cap_images = 0. The image gate then
+// turned away a multimodal model for a fact nobody had stated (owner report
+// 2026-12-11). The migration clears exactly the fabrication's signature and
+// leaves every real answer alone: a 1 some listing gave, a row that carries
+// any other capability (somebody's own editing), a hand-added row whose source
+// is empty, and every other provider.
+func TestStateSchemaV37UpgradesToV38ClearsFabricatedMiniMaxImages(t *testing.T) {
+	ctx := context.Background()
+	db := openStateDB(t)
+	dialect := dbx.DialectOf(db)
+
+	// id, provider, model, source, cap_images, cap_context_window, cap_pdf, params_json
+	rows := []struct {
+		id, provider, model, source string
+		images                      int
+		window, pdf                 any
+		params                      string
+	}{
+		{"llm_v38_fabricated", "minimax-mcode", "MiniMax-M3.1-Flash", "minimax-mcode", 0, nil, nil, ""},
+		{"llm_v38_fabricated_plan", "minimax-mplan-cn", "MiniMax-M3", "minimax-mplan-cn", 0, nil, nil, ""},
+		{"llm_v38_true_value", "minimax-mcode", "MiniMax-M3", "minimax-mcode", 1, nil, nil, ""},
+		{"llm_v38_user_window", "minimax-mcode", "MiniMax-M3.1-Flash-Preview", "minimax-mcode", 0, 1024000, nil, ""},
+		{"llm_v38_user_pdf", "minimax-mcode", "MiniMax-M4", "minimax-mcode", 0, nil, 1, ""},
+		{"llm_v38_user_params", "minimax-mcode", "MiniMax-M2.7", "minimax-mcode", 0, nil, nil, `{"temperature":0.5}`},
+		{"llm_v38_by_hand", "minimax-mcode", "MiniMax-M2.5", "", 0, nil, nil, ""},
+		{"llm_v38_other_provider", "opencode-go", "minimax-m3.1-flash", "opencode-go", 0, nil, nil, ""},
+	}
+	for _, row := range rows {
+		if _, err := db.ExecContext(ctx, dbx.Rebind(dialect, `
+INSERT INTO fb_llm_models (id, provider, model, base_url, api_path, source, cap_images, cap_context_window, cap_pdf, params_json, catalog_provider, cap_default_effort, subagent_allowed, created_at, updated_at)
+VALUES (?, ?, ?, 'https://agent.minimax.io/mavis/api/v1/llm', '/v1/messages', ?, ?, ?, ?, ?, 'minimax', 'max', 1, 10, 10)`),
+			row.id, row.provider, row.model, row.source, row.images, row.window, row.pdf, row.params); err != nil {
+			t.Fatalf("seed %s: %v", row.id, err)
+		}
+	}
+	if dialect == dbx.SQLite {
+		if _, err := db.ExecContext(ctx, `PRAGMA user_version = 37`); err != nil {
+			t.Fatalf("lower user_version: %v", err)
+		}
+	} else if err := writeDialectSchemaVersion(ctx, db, dialect, 37); err != nil {
+		t.Fatalf("lower the version row: %v", err)
+	}
+
+	if err := migrateStateSchema(ctx, db, ""); err != nil {
+		t.Fatalf("%s migrate to v%d: %v", dialect, stateSchemaVersion, err)
+	}
+	if dialect == dbx.SQLite {
+		requireSchemaVersion(ctx, t, db, stateSchemaVersion)
+		requireForeignKeysClean(ctx, t, db)
+	} else if version, err := readDialectSchemaVersion(ctx, db, dialect); err != nil || version != stateSchemaVersion {
+		t.Fatalf("%s schema version = %d (%v), want %d", dialect, version, err, stateSchemaVersion)
+	}
+
+	for _, want := range []struct {
+		id     string
+		images sql.NullInt64
+	}{
+		{"llm_v38_fabricated", sql.NullInt64{}},
+		{"llm_v38_fabricated_plan", sql.NullInt64{}},
+		{"llm_v38_true_value", sql.NullInt64{Int64: 1, Valid: true}},
+		{"llm_v38_user_window", sql.NullInt64{Int64: 0, Valid: true}},
+		{"llm_v38_user_pdf", sql.NullInt64{Int64: 0, Valid: true}},
+		{"llm_v38_user_params", sql.NullInt64{Int64: 0, Valid: true}},
+		{"llm_v38_by_hand", sql.NullInt64{Int64: 0, Valid: true}},
+		{"llm_v38_other_provider", sql.NullInt64{Int64: 0, Valid: true}},
+	} {
+		var got sql.NullInt64
+		if err := db.QueryRowContext(ctx,
+			dbx.Rebind(dialect, `SELECT cap_images FROM fb_llm_models WHERE id = ?`), want.id).Scan(&got); err != nil {
+			t.Fatalf("read %s: %v", want.id, err)
+		}
+		if got != want.images {
+			t.Fatalf("%s cap_images = %+v, want %+v", want.id, got, want.images)
+		}
+	}
+}
+
 // stringSlicesEqual compares two ordered name lists.
 func stringSlicesEqual(got, want []string) bool {
 	if len(got) != len(want) {

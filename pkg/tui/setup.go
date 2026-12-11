@@ -2678,7 +2678,8 @@ type effortTarget struct {
 	BaseURL  string
 	APIPath  string
 	// CatalogProvider is the provider the shipped catalog is asked about: the
-	// custom form's own answer, or the row's own provider.
+	// custom form's own answer, the entry a sign-in's offer says the model is
+	// filed under (the MiniMax rows name minimax), or the row's own provider.
 	CatalogProvider string
 	// Offer is the listing that unlocked this model, subscriptions only. Its
 	// zero value means no listing answered for it.
@@ -2696,7 +2697,11 @@ func (t effortTarget) key() string {
 func (s *llmSetup) effortTargetFor() effortTarget {
 	if offer, ok := s.selectedOffer(); ok {
 		provider, model, baseURL, apiPath := appcfg.NormalizeLLMModelIdentity(offer.Provider, offer.Model, offer.BaseURL, offer.APIPath)
-		return effortTarget{Provider: provider, Model: model, BaseURL: baseURL, APIPath: apiPath, CatalogProvider: provider, Offer: offer}
+		catalogProvider := strings.TrimSpace(offer.CatalogProvider)
+		if catalogProvider == "" {
+			catalogProvider = provider
+		}
+		return effortTarget{Provider: provider, Model: model, BaseURL: baseURL, APIPath: apiPath, CatalogProvider: catalogProvider, Offer: offer}
 	}
 	if s.choice.Custom {
 		_, model, baseURL, apiPath := appcfg.NormalizeLLMModelIdentity(appcfg.CustomProvider, s.model, s.baseURL, s.apiPath)

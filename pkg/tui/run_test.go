@@ -9204,3 +9204,78 @@ func TestHistorySubagentRowsDoNotMakeTheRosterPanelAppear(t *testing.T) {
 		t.Fatalf("a finished subagent must not make the roster panel appear: %#v", got.Rows)
 	}
 }
+
+// A subagent that ends must leave the roster. The merge carries the previous
+// snapshot's rows forward, and a row the reducer supplied stays in that
+// snapshot; when the reducer stops listing it — the execution ended, finished
+// or failed — nothing told the surface to drop it, so it read "running" forever
+// and the roster panel never went away after the plan subagent failed.
+func TestAgentRosterDropsTheSubagentTheReducerStoppedListing(t *testing.T) {
+	state := &streamState{agentRoster: AgentRosterSnapshot{Rows: []AgentRosterRow{
+		{ID: "main", Kind: "primary", Label: "main", Status: "idle"},
+	}}}
+	reducer := &Reducer{}
+	reducer.Reduce(SubagentSpawnedMsg{
+		AgentID: "subagent-1", AgentType: "plan", TaskID: "subagent-1",
+		Task: "review plan 041", ExecutionID: "exec-1", Timestamp: time.Now(),
+	})
+	state.refreshAgentRoster(reducer)
+	if !agentRosterHasLiveSubagent(state.agentRoster) {
+		t.Fatalf("a spawned subagent is not on the roster: %#v", state.agentRoster.Rows)
+	}
+	state.agentRosterFocused = true
+
+	reducer.Reduce(SubagentEndedMsg{
+		AgentID: "subagent-1", AgentType: "plan", TaskID: "subagent-1",
+		Status: "failed", Error: "the provider rejected this request's credentials", Timestamp: time.Now(),
+	})
+	state.refreshAgentRoster(reducer)
+	if agentRosterHasLiveSubagent(state.agentRoster) {
+		t.Fatalf("the roster still shows a live subagent after it ended: %#v", state.agentRoster.Rows)
+	}
+	for _, row := range state.agentRoster.Rows {
+		if row.ID == "subagent-1" {
+			t.Fatalf("the ended subagent is still on the roster: %#v", state.agentRoster.Rows)
+		}
+	}
+	if state.agentRosterFocused {
+		t.Fatal("the keyboard stayed on a roster that is no longer on screen")
+	}
+}
+
+// A reviewer continued across rounds is one subagent: every round is a new
+// execution — a new run id — of the same agent, so the roster must list it
+// once. The row of the execution that ended stayed in the carried-forward
+// snapshot, and each round appended another beside it.
+func TestAgentRosterListsAContinuedReviewerOnce(t *testing.T) {
+	state := &streamState{agentRoster: AgentRosterSnapshot{Rows: []AgentRosterRow{
+		{ID: "main", Kind: "primary", Label: "main", Status: "idle"},
+	}}}
+	reducer := &Reducer{}
+	const reviewer = "subagent-02c2"
+	round := func(execution string) {
+		reducer.Reduce(SubagentSpawnedMsg{
+			AgentID: reviewer, AgentType: "plan-reviewer", TaskID: reviewer,
+			Title: "Plan review", Task: "review plan 041", ExecutionID: execution, Timestamp: time.Now(),
+		})
+		state.refreshAgentRoster(reducer)
+	}
+	round("exec-1")
+	reducer.Reduce(SubagentEndedMsg{
+		AgentID: reviewer, AgentType: "plan-reviewer", TaskID: reviewer,
+		Status: "ok", Timestamp: time.Now(),
+	})
+	state.refreshAgentRoster(reducer)
+	round("exec-2")
+	round("exec-3")
+
+	subagents := 0
+	for _, row := range state.agentRoster.Rows {
+		if row.Kind == "subagent" {
+			subagents++
+		}
+	}
+	if subagents != 1 {
+		t.Fatalf("the continued reviewer is listed %d times, want once: %#v", subagents, state.agentRoster.Rows)
+	}
+}

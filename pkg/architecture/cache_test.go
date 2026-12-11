@@ -461,12 +461,13 @@ func TestLayerCeiling(t *testing.T) {
 	}
 }
 
-// nonDomainPackages are the two packages packageLayer's own comment keeps out
-// of the layer diagram: architecture is the guard package itself and testutil
-// exists only to serve tests. Every other package under pkg/ must declare its
-// layer in packageLayer — TestLayerCeiling and TestSameLayerEdgesAreEnumerated
-// only walk the table, so an unregistered package is never checked at all.
-var nonDomainPackages = map[string]bool{"architecture": true, "testutil": true}
+// nonDomainPackages are the packages packageLayer's own comment keeps out of
+// the layer diagram: architecture is the guard package itself, and testutil and
+// testkit exist only to serve tests. Every other package under pkg/ must
+// declare its layer in packageLayer — TestLayerCeiling and
+// TestSameLayerEdgesAreEnumerated only walk the table, so an unregistered
+// package is never checked at all.
+var nonDomainPackages = map[string]bool{"architecture": true, "testutil": true, "testkit": true}
 
 func TestEveryPackageIsInTheLayerTable(t *testing.T) {
 	root := findRepoRoot(t)

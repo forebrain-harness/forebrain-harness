@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/subscription"
@@ -88,12 +89,18 @@ type subscriptionOffer struct {
 	Model    string `json:"model"`
 	// Name is the vendor's own name for Model; "" when the listing named none,
 	// in which case the page shows Model.
-	Name           string `json:"name,omitempty"`
-	BaseURL        string `json:"base_url"`
-	APIPath        string `json:"api_path"`
-	Endpoint       string `json:"endpoint"`
-	ContextWindow  int64  `json:"context_window,omitempty"`
-	SupportsImages bool   `json:"supports_images"`
+	Name          string `json:"name,omitempty"`
+	BaseURL       string `json:"base_url"`
+	APIPath       string `json:"api_path"`
+	Endpoint      string `json:"endpoint"`
+	ContextWindow int64  `json:"context_window,omitempty"`
+	// Modalities is the listing's own answers about the kinds of input the
+	// model takes: every kind it characterized, each with its answer. A kind
+	// the listing said nothing about is absent from the list — "no" is an
+	// answer only a listing can give, which is why the row such an offer
+	// writes leaves that kind undeclared too. One list carries every kind, so
+	// a modality this build has no field for still travels.
+	Modalities llm.Modalities `json:"modalities,omitempty"`
 	// PaidModel is the paid twin of a model the product sells at two rates
 	// (workbuddy's Hy4/Hy3): the page shows the pair as one row, so this is
 	// what tells it the row has a second rate behind the same name.
@@ -321,7 +328,7 @@ func (s *Server) handleSubscriptionOffers(w http.ResponseWriter, r *http.Request
 			APIPath:         offer.APIPath,
 			Endpoint:        turn.ModelEndpointLabel(offer.BaseURL, offer.APIPath, false),
 			ContextWindow:   offer.ContextWindow,
-			SupportsImages:  offer.SupportsImages,
+			Modalities:      offer.Modalities.Copy(),
 			PaidModel:       offer.PaidModel,
 			AllowPaidSwitch: offer.AllowPaidSwitch,
 			Default:         offer.Default,

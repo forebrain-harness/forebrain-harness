@@ -2098,6 +2098,12 @@ type AgentRosterRow struct {
 	ElapsedSeconds int
 	ToolCount      int
 	FileCount      int
+	// fromReducer marks a row the live reducer supplied for a subagent this
+	// process dispatched. The merged roster is carried from one refresh to the
+	// next, so without the mark a row the reducer stopped listing (its
+	// execution ended or failed) cannot be told apart from a conversation row
+	// and would sit on the roster reading "running" forever.
+	fromReducer bool
 }
 
 type AgentRosterSnapshot struct {

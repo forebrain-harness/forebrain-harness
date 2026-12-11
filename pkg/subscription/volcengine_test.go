@@ -14,6 +14,7 @@ import (
 	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/stretchr/testify/require"
@@ -139,7 +140,7 @@ func TestVolcengineOffersListThePersonalPlans(t *testing.T) {
 	require.Equal(t, volcengineCodingBaseURL, coding.BaseURL)
 	require.Equal(t, "/v1/messages", coding.APIPath)
 	require.Equal(t, int64(256000), coding.ContextWindow)
-	require.True(t, coding.SupportsImages)
+	require.True(t, coding.Modalities.Supports(llm.ModalityImage))
 	require.True(t, coding.KeyRequired)
 	require.True(t, coding.Default, "a first sign-in ticks one model")
 	require.False(t, coding.FromStaticList)
@@ -225,19 +226,17 @@ func TestVolcengineOffersDeclareOnlyWhatTheTableNames(t *testing.T) {
 	}
 
 	unknown := byModel["kimi-k3.1-pro"]
-	require.True(t, unknown.ImagesUndeclared, "a model the table does not name declares nothing about images")
-	require.False(t, unknown.SupportsImages)
+	require.Empty(t, unknown.Modalities, "a model the table does not name declares nothing about images")
 	require.Zero(t, unknown.ContextWindow, "nor a window")
 
 	named := byModel["kimi-k3"]
-	require.False(t, named.ImagesUndeclared, "the table names kimi-k3")
-	require.True(t, named.SupportsImages, "and says it takes images")
+	require.True(t, named.Modalities.Supports(llm.ModalityImage), "the table names kimi-k3 and says it takes images")
 
 	// The other answer the table can give: a model it names without image
 	// support stays declared, so its row still refuses pictures.
 	text := byModel["glm-5.3"]
-	require.False(t, text.ImagesUndeclared, "the table names glm-5.3")
-	require.False(t, text.SupportsImages)
+	require.True(t, text.Modalities.Declared(llm.ModalityImage), "the table names glm-5.3")
+	require.False(t, text.Modalities.Supports(llm.ModalityImage))
 }
 
 // A running team seat is offered from the enterprise catalog, and its rows take

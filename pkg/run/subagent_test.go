@@ -6300,7 +6300,7 @@ func TestSubagentExecutionEndSkipsReportWhenAWaitIsLive(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	out, err := runSubagentExecution(context.Background(), f.fac, entry,
+	out, err := runSubagentExecution(context.Background(), f.fac, entry, "",
 		func(context.Context) (string, error) { return "the report", nil })
 	if err != nil || out != "the report" {
 		t.Fatalf("runSubagentExecution = (%q, %v)", out, err)
@@ -10891,7 +10891,7 @@ func TestSubagentChannelIsEvictedWhenItsExecutionEnds(t *testing.T) {
 		t.Fatal("the channel must be in both tables before the execution runs")
 	}
 
-	out, err := runSubagentExecution(context.Background(), f.fac, entry,
+	out, err := runSubagentExecution(context.Background(), f.fac, entry, "",
 		func(context.Context) (string, error) { return "the answer", nil })
 	if err != nil || out != "the answer" {
 		t.Fatalf("runSubagentExecution = (%q, %v)", out, err)
@@ -11136,7 +11136,7 @@ func TestSubagentContinueRebuildsAnEvictedChannel(t *testing.T) {
 	fac.Owner.SubagentExecutor = executor
 
 	ch := subagentChannelFor(fac, entry)
-	if _, err := runSubagentExecution(context.Background(), fac, entry,
+	if _, err := runSubagentExecution(context.Background(), fac, entry, "",
 		func(context.Context) (string, error) { return "the first answer", nil }); err != nil {
 		t.Fatalf("runSubagentExecution: %v", err)
 	}
@@ -11185,7 +11185,7 @@ func TestSweepKeepsUpWithRunningExecutions(t *testing.T) {
 	}()
 	for i := 0; i < 10; i++ {
 		entry := f.record(t, fmt.Sprintf("task-race-%d", i), "conv-race", agent.StatusRunning)
-		out, err := runSubagentExecution(context.Background(), f.fac, entry,
+		out, err := runSubagentExecution(context.Background(), f.fac, entry, "",
 			func(context.Context) (string, error) { return "done", nil })
 		if err != nil || out != "done" {
 			t.Fatalf("runSubagentExecution = (%q, %v)", out, err)

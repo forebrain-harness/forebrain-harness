@@ -48,7 +48,7 @@ function offer(overrides: Partial<SubscriptionOffer> = {}): SubscriptionOffer {
     apiPath: '/chat/completions',
     endpoint: 'https://opencode.ai/zen/go/v1/chat/completions',
     contextWindow: 1_000_000,
-    supportsImages: false,
+    modalities: [],
     default: false,
     held: false,
     fromStaticList: false,

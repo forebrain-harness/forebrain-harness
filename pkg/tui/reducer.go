@@ -1566,6 +1566,7 @@ func (r *Reducer) AgentRosterSnapshot() AgentRosterSnapshot {
 	rows := make([]AgentRosterRow, 0, len(r.agentRosterOrder))
 	for _, id := range r.agentRosterOrder {
 		if row, ok := r.agentRoster[id]; ok {
+			row.fromReducer = true
 			rows = append(rows, row)
 		}
 	}

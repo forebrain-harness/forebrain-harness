@@ -1245,7 +1245,11 @@ func (s *Server) llmModelFromWrite(r *http.Request, write llmModelWrite, stored 
 	}
 	// 5. The provider a custom model's official data lives under (owner
 	// 2026-11-16). Only a custom row may name one — a built-in row's data is
-	// its own pair — and a row that is not custom carries none.
+	// its own pair — and a row that is not custom carries none, except the one
+	// a sign-in wrote: the MiniMax rows name the catalog provider their data
+	// lives under, the page edits only their advanced settings and sends no
+	// value, and blanking the stored one here made that save look like an
+	// identity change.
 	catalogProvider := row.CatalogProvider
 	if write.CatalogProvider != nil {
 		catalogProvider = llmModelCatalogProvider(*write.CatalogProvider)
@@ -1254,7 +1258,8 @@ func (s *Server) llmModelFromWrite(r *http.Request, write llmModelWrite, stored 
 				"只有自定义模型可以指定数据服务商", "only a custom model names the provider its official data lives under")
 		}
 	}
-	if !custom {
+	signInRow := stored != nil && strings.TrimSpace(stored.Source) != ""
+	if !custom && !signInRow {
 		catalogProvider = ""
 	}
 
@@ -1290,7 +1295,7 @@ func (s *Server) llmModelFromWrite(r *http.Request, write llmModelWrite, stored 
 	// A row a subscription wrote is recognised by its sign-in: its model, its
 	// endpoint and its key come from that plan, so only the advanced settings
 	// are editable here. Changing them means signing in and choosing again.
-	if stored != nil && strings.TrimSpace(stored.Source) != "" {
+	if signInRow {
 		if row.Provider != stored.Provider || row.Model != stored.Model ||
 			row.BaseURL != stored.BaseURL || row.APIPath != stored.APIPath ||
 			row.APIKey != stored.APIKey || row.URLVerbatim != stored.URLVerbatim ||

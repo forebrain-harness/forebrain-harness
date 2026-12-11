@@ -11,6 +11,7 @@ import (
 	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/openai"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/opencode"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
@@ -204,10 +205,9 @@ func TestProvisionRowsWritesTheListingsCapabilities(t *testing.T) {
 	env := testEnv(t)
 	_, err := ProvisionRows(context.Background(), env, []Offer{
 		{Provider: "capsub", Model: "with-caps", BaseURL: "https://capsub.example.test", APIPath: "/chat",
-			ContextWindow: 1_000_000, SupportsImages: true},
+			ContextWindow: 1_000_000, Modalities: llm.Modalities{llm.ModalityImage: true}},
 		{Provider: "capsub", Model: "no-window", BaseURL: "https://capsub.example.test", APIPath: "/chat"},
-		{Provider: "capsub", Model: "undeclared", BaseURL: "https://capsub.example.test", APIPath: "/chat",
-			ImagesUndeclared: true},
+		{Provider: "capsub", Model: "undeclared", BaseURL: "https://capsub.example.test", APIPath: "/chat"},
 	}, "capsub")
 	require.NoError(t, err)
 
@@ -230,8 +230,7 @@ func TestProvisionRowsWritesTheListingsCapabilities(t *testing.T) {
 	require.Len(t, caps, 3)
 	require.Equal(t, "no-window", caps[0].model)
 	require.Nil(t, caps[0].window, "a window nobody named stays the catalog's")
-	require.NotNil(t, caps[0].images)
-	require.EqualValues(t, 0, *caps[0].images)
+	require.Nil(t, caps[0].images, "and a listing that said nothing about images leaves that switch to the catalog")
 	require.Equal(t, "undeclared", caps[1].model)
 	require.Nil(t, caps[1].window, "a list carrying ids alone names no window")
 	require.Nil(t, caps[1].images, "and must not answer for the image switch")
@@ -257,14 +256,12 @@ func TestProvisionRowsWritesTheListingsCapabilities(t *testing.T) {
 // which is what keeps a locally unknown model from writing "no images".
 func TestOffersFromRecordsDeclareOnlyWhatTheRecordKnows(t *testing.T) {
 	offers := offersFromRecords("recordsub", []turn.ModelRecord{
-		{Provider: "recordsub", APIModel: "declared", SupportsAttachments: true, AttachmentsKnown: true},
+		{Provider: "recordsub", APIModel: "declared", Modalities: llm.Modalities{llm.ModalityImage: true}},
 		{Provider: "recordsub", APIModel: "unknown"},
 	}, "https://x.test")
 	require.Len(t, offers, 2)
-	require.False(t, offers[0].ImagesUndeclared, "a characterized model keeps its answer")
-	require.True(t, offers[0].SupportsImages)
-	require.True(t, offers[1].ImagesUndeclared, "an uncharacterized model declares nothing")
-	require.False(t, offers[1].SupportsImages)
+	require.True(t, offers[0].Modalities.Supports(llm.ModalityImage), "a characterized model keeps its answer")
+	require.Empty(t, offers[1].Modalities, "an uncharacterized model declares nothing")
 }
 
 // The listing's thinking capabilities land on the row too: the levels it

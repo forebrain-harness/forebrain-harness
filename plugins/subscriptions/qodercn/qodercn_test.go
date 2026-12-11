@@ -1624,9 +1624,9 @@ func TestSubscriptionOffersAndProvision(t *testing.T) {
 		t.Fatalf("offer = %+v", first)
 	}
 	// The offer carries what the listing said about the model — the window it
-	// serves, its name and its image switch — so the row it becomes is the
-	// model the vendor described.
-	if first.Name != "Auto" || first.ContextWindow != 1_000_000 || !first.SupportsImages {
+	// serves, its name and the kinds of input it takes — so the row it becomes
+	// is the model the vendor described.
+	if first.Name != "Auto" || first.ContextWindow != 1_000_000 || !first.Modalities.Supports(llm.ModalityImage) {
 		t.Fatalf("offer capabilities = %+v", first)
 	}
 	if !first.Default {

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/openai"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
@@ -103,14 +104,24 @@ type Offer struct {
 	AllowPaidSwitch bool
 	BaseURL         string
 	APIPath         string
+	// CatalogProvider is the provider whose catalog entry describes this
+	// model's official data, when the row the offer writes reads another
+	// provider's entry: the MiniMax rows name "minimax", the provider their
+	// models are filed under. It lands on the row as its catalog provider, and
+	// a surface that asks the catalog about the model before the row exists
+	// asks that entry. "" asks the row's own pair.
+	CatalogProvider string
 	ContextWindow   int64
-	SupportsImages  bool
-	// ImagesUndeclared marks an offer whose listing said nothing about image
-	// input: the row must not answer for it — the catalog answers, and the
-	// image gate fails open on a model nobody characterized. Zero value keeps
-	// every producer that does declare images writing its answer.
-	ImagesUndeclared bool
-	Default          bool
+	// Modalities is what the listing declared about the kinds of input the
+	// model takes: the key is the kind, and a kind the listing said nothing
+	// about stays absent from the map — so the row it writes claims nothing
+	// about that kind, the catalog answers, and the gates fail open on a model
+	// nobody characterized.
+	//
+	// One map carries every kind, so a modality this build has no field for
+	// still travels.
+	Modalities llm.Modalities
+	Default    bool
 	// Efforts are the thinking levels the listing offers, in wire order and
 	// WITHOUT "none": turning thinking off is ReasoningOff, not a level (the
 	// models page accepts only the numeric levels). nil means the listing named
@@ -412,23 +423,22 @@ func (l *login) Cancel() { l.cancel() }
 // offersFromRecords is the one projection of a subscription's model listing
 // into offers: the row a surface writes names the API model, the endpoint comes
 // from the subscription (its login decides it, never the user), and the
-// capability data comes from the listing. A record whose listing characterized
-// no input modalities — see turn.ModelRecord.AttachmentsKnown — leaves the image
-// switch undeclared rather than answering "no images" for it.
+// capability data comes from the listing. Each kind of input travels with its
+// own "known" flag — see turn.ModelRecord — so a listing that characterized
+// none leaves every kind undeclared rather than answering "no" for it.
 func offersFromRecords(subscription string, records []turn.ModelRecord, baseURL string) []Offer {
 	offers := make([]Offer, 0, len(records))
 	for _, record := range records {
 		offers = append(offers, Offer{
-			Subscription:     subscription,
-			Provider:         record.Provider,
-			Model:            record.APIModel,
-			BaseURL:          baseURL,
-			ContextWindow:    record.ContextWindow,
-			SupportsImages:   record.SupportsAttachments,
-			ImagesUndeclared: !record.AttachmentsKnown,
-			Default:          record.IsDefault,
-			Efforts:          append([]string(nil), record.ReasoningEfforts...),
-			DefaultEffort:    strings.TrimSpace(record.DefaultReasoningEffort),
+			Subscription:  subscription,
+			Provider:      record.Provider,
+			Model:         record.APIModel,
+			BaseURL:       baseURL,
+			ContextWindow: record.ContextWindow,
+			Modalities:    record.Modalities.Copy(),
+			Default:       record.IsDefault,
+			Efforts:       append([]string(nil), record.ReasoningEfforts...),
+			DefaultEffort: strings.TrimSpace(record.DefaultReasoningEffort),
 		})
 	}
 	return offers
@@ -458,14 +468,15 @@ func ProvisionRows(ctx context.Context, env Env, offers []Offer, source string) 
 }
 
 // offerRowInput is the model-row write one offer means: its identity, the source
-// that wrote it, the key this writer holds (a sign-in's is empty), and the
-// capabilities its listing declared. Both capability columns follow one rule: a
-// listing that said nothing writes nothing — a window left nil lets the catalog
-// answer, and so does an image switch left nil, because "no images" is an answer
-// only a listing can give. A vendor list carrying ids alone, or a model id
-// nothing local knows, therefore lands as unknown rather than as "no images",
-// and the image gate fails open on it. Every provisioning path builds its write
-// here, so an offer's capabilities never depend on which subscription wrote it.
+// that wrote it, the key this writer holds (a sign-in's is empty), the catalog
+// provider its official data lives under, and the capabilities its listing
+// declared. Every capability column follows one rule: a listing that said
+// nothing writes nothing — a window left nil lets the catalog answer, and so
+// does an input kind left undeclared, because "no" is an answer only a listing
+// can give. A vendor list carrying ids alone, or a model id nothing local
+// knows, therefore lands as unknown rather than as "no images", and the gates
+// fail open on it. Every provisioning path builds its write here, so an
+// offer's capabilities never depend on which subscription wrote it.
 func offerRowInput(offer Offer, source string, key *string) process.LLMModelInput {
 	input := process.LLMModelInput{
 		Provider:   offer.Provider,
@@ -476,14 +487,22 @@ func offerRowInput(offer Offer, source string, key *string) process.LLMModelInpu
 		Source:     source,
 		SourcePlan: offer.Plan,
 	}
+	if named := strings.TrimSpace(offer.CatalogProvider); named != "" {
+		input.CatalogProvider = &named
+	}
 	if offer.ContextWindow > 0 {
 		window := offer.ContextWindow
 		input.CapContextWindow = &window
 	}
-	if !offer.ImagesUndeclared {
-		images := offer.SupportsImages
-		input.CapImages = &images
-	}
+	// The offer's modality answers land on the row's own capability columns.
+	// The store keeps one column per kind it knows (the schema fixes those
+	// four), so this is where the map meets them: a kind the listing
+	// characterized writes its answer, a kind it said nothing about leaves its
+	// column empty for the catalog to answer.
+	input.CapImages = offer.Modalities.Answer(llm.ModalityImage)
+	input.CapPDF = offer.Modalities.Answer(llm.ModalityPDF)
+	input.CapVideo = offer.Modalities.Answer(llm.ModalityVideo)
+	input.CapAudio = offer.Modalities.Answer(llm.ModalityAudio)
 	// The levels a listing names never include "none": that is the off switch,
 	// which the host keeps in its own column (cap_reasoning_off) and renders as
 	// "none" at the head of the levels. Splitting here means every producer — a
