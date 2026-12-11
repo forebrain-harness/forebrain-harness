@@ -100,21 +100,39 @@ vendor model behind a slot is decided server-side and can change without notice.
 
 **Headers** (`card_relay.headers` + `self_answer._stream_once_impl`):
 
+**（2026-12-12 二次核对修正，本表原有一处致命错误）** 逐行核对 QKey 自己的
+`qodr/card_relay.py::headers`（反编译 `card_relay.dis.txt:1100-1250`）：函数签名是
+`headers(body: bytes, model: str = '', request_id: str = '', account_id: str = '',
+action: str = 'chat/completions') -> dict`，它产出的头字典是
+`{'X-QKey-Device': device, 'X-QKey-Code': code, 'X-QKey-Model': model,
+'X-QKey-Call': request_id, 'X-QKey-Ts': stamp, 'X-QKey-Nonce': nonce,
+'X-QKey-Signature': signature}`，再按 `plat.MAC` 追加 `X-QKey-Platform`，最后
+`config.tenant_headers(result)` 追加 `User-Agent`。
+⇒ **`X-QKey-Call` 装的是 `request_id`（`qk-call-<32hex>` / `catalog-<32hex>`），
+不是 action**（action 只出现在签名预像的第 2 段）。**本表原写「`X-QKey-Call` |
+the action」——那正是两轮 spike 全部 403 `network_error` 的原因**：服务端按头里的
+值重算预像的 `request_id` 槽，签名对不上。
+
 | Header | Value |
 |---|---|
-| `Authorization` | `Bearer qkey-device-auth` (literal placeholder, not a secret) |
-| `X-QKey-Device` | the device id (`machine_code`) |
-| `X-QKey-Code` | the card's redeem code, exactly as QKey stores it |
-| `X-QKey-Model` | the model id sent in the body |
-| `X-QKey-Call` | the action (`chat/completions`, `models`) |
+| `Authorization` | `Bearer qkey-device-auth`（托管模式下是**字面量**，与卡、与 token 无关；只有非托管模式才用用户自配的 `relay.key`） |
+| `X-QKey-Device` | the device id (`machine_code`，`pool._machine()`) |
+| `X-QKey-Code` | the card's redeem code，**完整卡号**（QKey 号池里那个叫 `code_masked` 的字段存的就是完整码；掩码只出现在 UI 文案里），签名时取「大写＋仅保留字母数字」的规范化形式 |
+| `X-QKey-Model` | **relay 侧的真实模型**（`meter.model`，例如 `qwen4-max`），**不是** IDE 的槽位 id；只有 `/models` 目录请求用 `''` |
+| `X-QKey-Call` | **`request_id`**：`qk-call-<32hex>`（对话/路由）或 `catalog-<32hex>`（目录），与 `X-Client-Request-Id` 同值，也正是签名预像第 6 段的值 |
 | `X-QKey-Ts` | unix seconds |
 | `X-QKey-Nonce` | 32 hex chars (`secrets.token_hex(16)`) |
 | `X-QKey-Signature` | hex HMAC-SHA256, see below |
-| `X-QKey-Platform` | `macos-arm64` / `macos-x64` / `linux-arm64` / `linux-x64` / `windows-x64` (`delivery_protocol.PLATFORM`; QKey sends it only on macOS) |
-| `X-Client-Request-Id` | `qk-call-<32 hex>` (same value that is signed) |
+| `X-QKey-Platform` | `macos-arm64` / `macos-x64` / `linux-arm64` / `linux-x64` / `windows-x64` (`delivery_protocol.PLATFORM`)；**只在 macOS 发送**（`plat.MAC` 分支），Linux/Windows 必须不发 |
+| `X-Client-Request-Id` | 与 `X-QKey-Call` 同值 |
 | `Content-Type` / `Accept` / `Accept-Encoding` | `application/json` / `text/event-stream` / `identity` |
 | `X-Subapi-Reasoning` | `visible` (QKey sends it when `upstream_reasoning_visible`) |
-| `User-Agent` | QKey sends `QKey/<version> (macOS)` / `(Linux)` via `config.tenant_headers`, and a Chrome UA from `self_answer`; **which one the relay requires is unknown** |
+| `User-Agent` | QKey 走 `config.tenant_headers`：`QKey/<version> (macOS)` / `(Linux)`；`self_answer` 另有一处 Chrome UA。**relay 认哪一个仍未判定** |
+
+**请求形态的两个具体样例**（QKey 自己就是这么发的）：
+- 目录：`headers(b'{}', model='', request_id='catalog-'+uuid4().hex, action='models')`
+  → `POST {base}/models`，body `b'{}'`，`Content-Type: application/json`。
+- 对话：`headers(body, model=<relay 模型>, request_id='qk-call-'+uuid4().hex, action='chat/completions')`。
 
 **Signature** (`card_relay.headers`):
 
@@ -162,6 +180,28 @@ store, so a second client on the same machine is an expected caller.
 响应 `ok=true, reason='rebound', user_id == 本地 user_id == machine_code`、
 `points_total=2000, quota=2000, kind='points', card_remaining=747, card_used=1253`。
 轮换语义未查清（旧的 token 是否仍有效、服务端保留几代），**重试前必须先弄清这一点**。
+**（2026-12-12 二次核对修正）** 逐行核对 `app/backend.py::redeem`
+（`app_backend.dis.txt:17838-17860`）与 `qodr/pool.py::recover_client_token`
+（`pool.dis.txt:3381-3560`）：
+- **请求**：`POST {card_server}/api/redeem`，无 query；头只有
+  `Accept: application/json`、`Content-Type: application/json`、
+  `User-Agent: QKey/<ver> (macOS)`（`tenant_headers`，Linux 同形、Windows 不带），
+  以及 `web_api_key()` 非空时的 `X-Api-Key` / `X-API-Key`（两个拼写都发）。
+  **没有** `X-QKey-*`、没有 `Authorization`、没有 `X-Client-Request-Id`、**没有签名**
+  （`hmac` 在整个代码库里只被 `card_relay` 导入）。
+- **body**：恰好 4 个键、顺序 `code, user_id, machine_code, ts`；
+  `uid = (user_id 参数 or machine_code()).strip()`，而 `user_id` 与 `machine_code`
+  **两处都填同一个 `uid`**（本机上二者都等于设备号）；`code` 只 `strip` 不改写；
+  `ts = int(time.time())`。
+- **`client_auth` 不是凭证**：全代码库里它只出现一次，是 `/api/consume` 请求体里
+  与 `signature` 并列的**方案标记字面量 `'hmac-sha256-v1'`**。redeem 响应里真正的
+  凭证字段是 `client_token`，它唯一的去向是当 HMAC key 签 relay 预像，
+  **绝不以 bearer 形式出现在任何头里**。
+- **`recover_client_token` 的真实分支**：darwin 先从钥匙串取；**取不到才回落
+  `/api/redeem`** 重兑同一张卡（回落 body 与上面同形，超时 5s）；非 darwin 分支
+  只返回本地存储值、**永不**回落（Windows 用 DPAPI、Linux 用本地加密文件）。
+  ⇒ 计划原本假设的「redeem 是取 token 的正常途径」在 QKey 自己身上成立，
+  但它只在自己**读不到钥匙串**时才走这条路。
 
 ### C. Credentials on this machine (locations and types only — never copy a value)
 
@@ -488,6 +528,10 @@ Filled by the executor after Step 1. `TODO` until then.
 | **（第二轮）轮换语义** | **仍未判定**：T1 从头到尾没被接受过（redeem 前 403、redeem 后 403），所以「旧 token 是否仍有效」无从测；能确定的只有「每次 redeem 返回一个不同的 token」。 |
 | **（第二轮）卡与余额** | 跑前 `used=1260 remaining=740 revision=3545`（第一轮收尾时是 1253/747/3511，差额是 owner 自己在 Qoder 里的用量）；跑后 `used 1260→1260、remaining 740→740、revision 3545→3545` ⇒ **本轮同样没消耗任何积分**（没有任何 chat 成功）。`device-identity.json`、`redeems.json` 的 mtime 未变。 |
 | **（第二轮 + 评审者）有没有可用的通路？** | **有，而且不需要任何凭证**：`http://127.0.0.1:18994/__qodr_selfanswer__?gm=<slot>`（QKey 自己的本地端点，随 QKey 一起跑）→ **200**，`Content-Type: text/event-stream;charset=UTF-8`，chunked，帧是 OpenAI 的 `chat.completion.chunk`（含 `reasoning_content`），但外层裹着 QKey 自己的信封 `{"headers":{…},"body":"<一段 json 字符串>","statusCodeValue":200}`，客户端要解 `body` 才是真正的 chunk。请求头要带 `X-Qodr-IDE-Model` / `X-Qodr-Relay-Model` / `X-Qodr-Client-Id: qoder_cn`。**它走的是 QKey 自己的钥匙串凭证，所以既不用 redeem、也不用读钥匙串、也不用签名**（无 `X-QKey-*` 头、无 HMAC）。代价：只在 QKey 在本机运行时可用，且照样扣 owner 的积分。 |
+| **（第三轮 2026-12-12，静态核对 QKey 源码）403 `network_error` 的真正原因** | **`X-QKey-Call` 这个头填错了。** QKey 自己的 `card_relay.headers()` 把它设成 **`request_id`**（`qk-call-<32hex>` / `catalog-<32hex>`），而签名预像第 6 段签的也正是这个 `request_id`；**本计划 §B 的头表原来写成「the action」**（`chat/completions` / `models`）——两轮 spike 全部照着填，于是服务端按头里的值重算预像的 `request_id` 槽、签名对不上、403 `network_error`。已逐行核对 `card_relay.dis.txt:1216-1243`（头字典）与 `:1140-1180`（预像）。**这是请求侧的错，不是中转挂了、也不是 token 的错。** |
+| **（第三轮）我们与 QKey 自己的 redeem 请求差在哪** | **body 相同**（4 个键 `code, user_id, machine_code, ts`，且 `user_id` 与 `machine_code` 同值），**只差头**：我们缺 `Accept: application/json`、缺 `User-Agent: QKey/<ver> (macOS)`（urllib 默认会带 `Python-urllib/3.x`），若服务端关闭公开兑换还会缺 `X-Api-Key`/`X-API-Key`。**redeem 不带签名**（`hmac` 全库只有 `card_relay` 导入）。 |
+| **（第三轮）还有哪些必须跟着改的** | ①`X-QKey-Model` 要填**relay 侧真实模型**（如 `qwen4-max`）而非槽位 id（QKey 从自己的 `config.json` `model_map.<槽位>.relay_model` 取——**运行时读 QKey 自己的配置，不硬编码**，与计划 §E 的禁令不冲突）；②`X-QKey-Platform` 只在 macOS 发；③`X-QKey-Call` 与 `X-Client-Request-Id` 同值；④目录请求用 `model=''` + `request_id='catalog-'+uuid4().hex` + `action='models'`，对话用 `model=<relay 模型>` + `request_id='qk-call-'+uuid4().hex` + `action='chat/completions'`。 |
+| **（第三轮）token 从哪来的新认识** | QKey 自己的 redeem **确实**会铸一枚 token 并封存（`seal()` → 号池的 `client_token` 字段）；但 `recover_client_token` 在 macOS 上**优先读钥匙串**、读不到才回落 redeem。⇒ 计划 Step 2 的「redeem 换 token」这条路在技术上成立，**但每次 redeem 都换发新 token**，而 QKey 用的是钥匙串里那枚 ⇒ **插件每次登录 redeem 都很可能让 QKey 那边作废**，这是待 owner 裁决的运营风险（见计划末尾「运营风险」）。 |
  |
 
 ## 2026-12-12 执行记录（BLOCK，零代码改动）
@@ -519,9 +563,46 @@ Filled by the executor after Step 1. `TODO` until then.
 - **同时找到了可用通路**：QKey 自己的本地端点 `http://127.0.0.1:18994/__qodr_selfanswer__?gm=<slot>` → **200 `text/event-stream`**，帧是 OpenAI `chat.completion.chunk`（带 `reasoning_content`），外层裹 QKey 自己的信封 `{"headers":…,"body":"<json 字符串>","statusCodeValue":200}`（客户端要解 `body`）；请求头带 `X-Qodr-IDE-Model` / `X-Qodr-Relay-Model` / `X-Qodr-Client-Id: qoder_cn`。它走 QKey 自己的钥匙串凭证 ⇒ **不用 redeem、不读钥匙串、不签名**。代价：只在 QKey 跑在本机时可用，且照样扣 owner 的积分。
 - **未做的事**：没有再调 `/api/redeem`（避免继续扰动 owner 的卡）；没有读钥匙串；没有写 QKey 状态目录；没有动任何仓库文件（工作树全程为空）。
 
+## 2026-12-12 第三轮（owner 裁决：保留远端 relay 路线，查清 redeem 的完整请求形态，不碰卡）
+
+- **本轮全程只读**：没有发起任何到 `qkey.evtoken.top` 的请求、没有再调 `/api/redeem`
+  （不碰 owner 的卡）、没有读钥匙串、没有写仓库任何文件。材料是 QKey 自己的字节码
+  （`/tmp/qkey-spike/pyz/*.dis.txt`，缺的模块用已有的 `dump.py` 现场转）与
+  `QKey.app/Contents/Resources/_engine/addon.py` 源码；一个只读 explore 子代理做挖掘，
+  **关键结论由评审者逐行复核**（`card_relay.dis.txt:1100-1250`、`:1276-1340`）。
+- **结论一（决定性）**：**两轮全部 403 `network_error` 是我们自己把一个头填错了**——
+  `X-QKey-Call` 必须装 **`request_id`**（`qk-call-<32hex>` / `catalog-<32hex>`），
+  **不是 action**；签名预像第 6 段签的也是 `request_id`，服务端按头里的值重算预像，
+  签名对不上就 403。本计划 §B 的头表原来写的是「the action」，两轮 spike 都照着填。
+  ⇒ **不是中转挂了，也不是 token 不被接受**；是请求构造错。
+- **结论二**：**redeem 的请求形态我们几乎是对的**——body 与 QKey 完全相同
+  （4 键 `code, user_id, machine_code, ts`，且 `user_id` 与 `machine_code` 同值），
+  差别只在头：QKey 还带 `Accept: application/json` 与
+  `User-Agent: QKey/<ver> (macOS)`（以及可能的 `X-Api-Key`/`X-API-Key`）。
+  **redeem 本身不签名**（`hmac` 全库只有 `card_relay` 导入）。
+- **结论三**：**`client_auth` 不是凭证**，它只是 `/api/consume` 请求体里
+  `'hmac-sha256-v1'` 这个方案标记；redeem 响应里真正的凭证字段是 `client_token`，
+  它唯一的去向是当 HMAC key 签 relay 预像，**绝不以 bearer 形式出现在任何头里**。
+- **结论四**：QKey 自己的 `recover_client_token` 在 macOS 上**优先读钥匙串**、
+  读不到才回落 `/api/redeem`；非 macOS 只读本地加密存储、**永不**回落。
+  ⇒ 计划 Step 2「redeem 换 token」在技术上成立，但**每次 redeem 都换发新 token**，
+  而 QKey 用的是钥匙串里那枚 ⇒ **插件每登录一次 redeem，就可能让 owner 的 QKey 作废**
+  （17:22:33 owner 重新激活后 QKey 立刻恢复，是这条推断的最强旁证）。
+
+### 运营风险（待 owner 裁决，Step 2 写码前必须有结论）
+
+插件拿凭证有三条路，各有代价：
+
+| 路线 | 凭证来源 | 对 owner 的 QKey 的影响 | 其他代价 |
+|---|---|---|---|
+| A. redeem（计划原样） | `POST /api/redeem` 换新 `client_token` | **可能作废 QKey 钥匙串里那枚**（每次 redeem 换发）→ QKey 需要重新激活 | 每次登录换一次 token；token 得存下来 |
+| B. 读 QKey 的钥匙串 | 钥匙串服务 `QKey device credential` 的那枚 | **无影响**（只读） | 需要 owner 明确解除本计划「不读钥匙串」的红线；forebrain 会持有第三方 App 的密钥 |
+| C. 走 QKey 本地端点 | 不用凭证（QKey 自己签） | **无影响** | 只在 QKey 跑在本机时可用；且不是「远端 relay」路线（owner 已否决） |
+
+**测试下一次远端 relay 需要一枚有效 token ⇒ 任何验证都要先 redeem（A）**，
+而 A 可能再次打断 owner 的 QKey。**在 owner 给出结论前，不再调 `/api/redeem`。**
+
 ## Test plan
-
-
 
 All new tests go in `plugins/subscriptions/qkey/qkey_test.go` (structural
 pattern: `plugins/subscriptions/qodercn/qodercn_test.go`). No `pkg/**` test
