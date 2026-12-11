@@ -1523,6 +1523,66 @@ func TestPeerStopEndsTheConversationItNames(t *testing.T) {
 	}
 }
 
+// A stop of a conversation parked on an approval gate ends it for real: the
+// durable wait is cleared, the run is cancelled and the controller entry is
+// gone. The parked run has no executor of its own, so nothing else would.
+func TestPeerStopFinalizesAParkedConversation(t *testing.T) {
+	view := &peerTestView{}
+	var parkedID string
+	var runs *state.RunStore
+	svc := startPeerTestService(t, "tui", "cli-park-1", view, func(env *peerTestEnv) {
+		store := openPeerSessions(t, env)
+		runs = &state.RunStore{DB: store.DB()}
+		env.deps().RunRT = runs
+		if err := store.Ensure(context.Background(), "cli-park-1", "cli-park-1"); err != nil {
+			t.Fatalf("seed the conversation: %v", err)
+		}
+		parked, err := runs.CreateRun(context.Background(), "cli-park-1", "hi")
+		if err != nil {
+			t.Fatalf("create the run: %v", err)
+		}
+		if _, err := env.Control.Begin(context.Background(), parked.ID, "cli-park-1"); err != nil {
+			t.Fatalf("begin the run: %v", err)
+		}
+		if !env.Control.WaitApproval(parked.ID) {
+			t.Fatal("park the run on its approval gate")
+		}
+		// The wait row references the action row it waits on.
+		act, err := (&state.ActionService{DB: store.DB()}).CreatePending(context.Background(), "cli-park-1", "tool_approval", map[string]any{})
+		if err != nil {
+			t.Fatalf("create the action: %v", err)
+		}
+		if err := runs.SetWaitingAction(context.Background(), parked.ID, state.Wait{RunID: parked.ID, ActionID: act.ID}); err != nil {
+			t.Fatalf("park the run durably: %v", err)
+		}
+		parkedID = parked.ID
+	})
+
+	frame := stopFrame("cli-park-1")
+	svc.sendControl(t, frame)
+	receipt := svc.receipt(t, "the stop receipt")
+	if receipt.Status != peer.StatusDelivered {
+		t.Fatalf("receipt = %+v, want the stop carried out", receipt)
+	}
+	if _, ok := svc.env.Control.Get(parkedID); ok {
+		t.Fatalf("the controller still holds the parked run %s", parkedID)
+	}
+	wait, err := runs.GetWaitForRun(context.Background(), parkedID)
+	if err != nil {
+		t.Fatalf("read the wait row: %v", err)
+	}
+	if wait != nil {
+		t.Fatalf("the durable wait survived the stop: %+v", wait)
+	}
+	got, err := runs.GetRun(context.Background(), parkedID)
+	if err != nil {
+		t.Fatalf("read the run: %v", err)
+	}
+	if got.Status != state.RunStatusCancelled {
+		t.Fatalf("run status = %q, want %q", got.Status, state.RunStatusCancelled)
+	}
+}
+
 // The stop reaches a conversation other than the one on screen: the frame
 // names it, and the raw session_id a message is held to does not apply to a
 // control frame.

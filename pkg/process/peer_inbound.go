@@ -859,12 +859,47 @@ func (in *peerInbox) stopPrimary(ctx context.Context, a peerArrival, sessionID s
 		in.refuse(ctx, a, peerStopNotRunning)
 		return
 	}
+	var runs *state.RunStore
+	if d := in.svc.env.deps(); d != nil {
+		runs = d.RunRT
+	}
+	if run.AbandonParkedRun(ctx, in.svc.env.Control, runs, runID) {
+		// A parked run has no executor of its own to record its end, so this
+		// surface writes the fact the TUI would have written.
+		in.publishStopped(ctx, sessionID, runID)
+		in.answerStop(ctx, a)
+		slog.Debug("peer stopped a parked conversation", "session_id", sessionID, "run_id", runID, "from", a.Frame.From)
+		return
+	}
 	if !in.svc.env.Control.Cancel(runID, context.Canceled) {
 		in.refuse(ctx, a, peerStopNotRunning)
 		return
 	}
 	in.answerStop(ctx, a)
 	slog.Debug("peer stopped a conversation", "session_id", sessionID, "run_id", runID, "from", a.Frame.From)
+}
+
+// publishStopped records a parked run's cancellation in its conversation's log.
+// The surface's run-event funnel is the writer the TUI itself uses; a process
+// with no funnel falls back to the run store so the fact is not lost.
+func (in *peerInbox) publishStopped(ctx context.Context, sessionID, runID string) {
+	payload := event.TurnCancelledPayload{Message: "stopped by a peer"}
+	if in.svc.surface.Publish != nil {
+		_ = in.svc.surface.Publish(ctx, sessionID, runID, event.RunEventTurnCancelled, payload)
+		return
+	}
+	var runs *state.RunStore
+	if d := in.svc.env.deps(); d != nil {
+		runs = d.RunRT
+	}
+	if runs == nil {
+		return
+	}
+	evt := event.NewRunEvent("", runID, sessionID, event.RunEventTurnCancelled, payload, time.Now())
+	_, _, _ = runs.AppendSessionEventOnce(ctx, state.SessionEvent{
+		ID: evt.ID, RunID: evt.RunID, SessionID: evt.SessionID,
+		Type: evt.Type, Payload: append(json.RawMessage(nil), evt.Payload...), CreatedAt: evt.CreatedAt,
+	})
 }
 
 // primaryRunFor is the run a conversation's own turn runs in. A worker
