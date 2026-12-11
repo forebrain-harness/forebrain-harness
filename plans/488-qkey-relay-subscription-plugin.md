@@ -212,14 +212,35 @@ QKey state dir: `$QODR_STATE` → `$QKEY_STATE` → per-OS default
 
 | File | Field | Type | Used by this plan |
 |---|---|---|---|
-| `state/device-identity.json` | `machine_code` | device id, `XXXX-XXXX-XXXX-XXXX` | yes (`X-QKey-Device`, `/api/redeem`) |
+| `state/device-identity.json` | `machine_code` | device id, `XXXX-XXXX-XXXX-XXXX` | yes (`X-QKey-Device`) |
 | `state/redeems.json` | `user_id`, `codes[].code` | user id (= the device id here), **full redeem code in plaintext** | yes |
-| `state/redeems.json` | `codes[].client_token` | **sealed reference** (`mac-keychain-v2:<sha256>`), not the token | no — must be ignored |
-| `state/pool.json` | `accounts[].code_masked`, `accounts[].client_token` | on this install `code_masked` holds the full code; `client_token` is sealed | no |
-| macOS Keychain, service `QKey device credential` | — | the raw per-card `client_token` | **no — never read it** |
+| `state/redeems.json` | `codes[].client_token` | **sealed reference**（本机是 `mac-keychain-v2:<64 hex>`），不是 token 本身 | **是**（方案 B 的入口：按平台把它解成明文 token） |
+| `state/pool.json` | `accounts[].code_masked`, `accounts[].client_token` | `code_masked` 里其实是**完整卡号**；`client_token` 同样是封好的引用 | 是（卡号与引用的备份来源） |
+| 平台凭证库（见下） | — | **明文的 per-card `client_token`** | **是**（owner 2026-12-12 裁决方案 B：读 QKey 自己的凭证库） |
 | `state/mitm/mitmproxy-ca.pem` | — | private key of a CA trusted by this machine | no |
 
 Nothing under the state dir may be written by this plan.
+
+#### C.1 三个平台各自的凭证库（QKey 自己的格式，方案 B 要照着读）
+
+已从 QKey 的字节码逐行核对（`mac.credentials` / `mac.private_credentials` /
+`linux.credentials` / `qodr.secret_store`，均在嵌入 PYZ 内）：
+
+| 平台 | QKey 怎么存 | 引用长什么样 | 插件怎么读（等价实现，不得降级） |
+|---|---|---|---|
+| macOS | **登录钥匙串**，service = `top.evtoken.qkey`（`mac.credentials.SERVICE`），account = `sha256(state_dir + '\|' + name + '\|' + sha256(value))`，data = 明文 | `mac-keychain-v2:<account>`（旧的 `mac-keychain:` 前缀已不支持，`reveal` 直接返回空） | 取 `redeems.json` 里的 `mac-keychain-v2:<account>` → 读**登录钥匙串**里 service `top.evtoken.qkey`、account `<account>` 的 data。Go 侧可用 `/usr/bin/security find-generic-password -s top.evtoken.qkey -a <account> -w`（本项目 CGO 必需，也可以直接 cgo 调 Security.framework） |
+| Windows | **DPAPI**（`CryptProtectData`，description = `QKey device credential`，**无 entropy**），明文经 base64 urlsafe 前缀 `dpapi:` | `dpapi:<base64>` | `CryptUnprotectData`（crypt32.dll，无 entropy）解出明文 |
+| Linux | **Secret Service**（GNOME Keyring，`PREFIX = 'secret-service:'`，schema 属性 `id = 'QKey device credential'`），系统密钥服务不可用时回落 `mac.private_credentials` 那样的用户私有文件 | `secret-service:<ident>` | 读 Secret Service 条目（属性 `id='QKey device credential'`） |
+
+> **三平台一致性（owner 规则 2026-12-08）**：三套实现都要有，**不许**「Windows/Linux
+> 上不支持就跳过」；只有「读哪个系统钥匙串」这层平台差异。
+
+#### C.2 读取的副作用（owner 已知并接受）
+
+macOS 上由**另一个程序**读取登录钥匙串条目会弹一次系统的钥匙串授权对话框
+（QKey 自己写的条目，forebrain 读会问一次）。因此**读取只发生在签入时**
+（导入到 forebrain 自己的凭证存储），不在每次请求时读；QKey 重新激活导致 token 变化时，
+插件在收到 403 后重新读一次并重试一次。
 
 ### D. The repo's extension points (all verified at `10a49b81`)
 
@@ -284,10 +305,18 @@ Nothing under the state dir may be written by this plan.
   the lint set.
 - **No `pkg/**` change.** If the plugin cannot be built on the existing registry
   / factory / subscription APIs, that is a STOP, not a licence to edit `pkg/`.
-- Never log, print or embed the redeem code or the `client_token`; never read
-  the Keychain; never write under QKey's state dir.
-- Model ids are QKey's private slots: **never** hardcode a slot → vendor-model
-  mapping, and never hardcode a credit price.
+- Never log, print or embed the redeem code or the `client_token`; **never write
+  under QKey's state dir**.
+- **Never call `POST /api/redeem`**（owner 2026-12-12 裁决：方案 B）。理由有实证：
+  redeem 每次都会换发新 token，而 QKey 用的是它自己钥匙串里那枚 ⇒ **插件每 redeem
+  一次就可能让 owner 的 QKey 失效**（2026-12-12 17:5x 我们 redeem 之后，QKey 在
+  18:01:37 的那次中转调用就是 `continuity-wait _UpstreamError`，无 HTTP 响应）。
+  **只读** QKey 的状态文件与平台凭证库。
+- Model ids 是 QKey 的**私有槽位**：**绝不**硬编码「槽位 → 厂商模型」映射，也**绝不**
+  硬编码积分价格。模型清单直接取中转自己的目录（`/api/relay/models` 返回 55 个 id，
+  既有厂商模型也有槽位 id），**不本地维护映射表**。
+- **读 QKey 的凭证库是 owner 明令的**（2026-12-12：「选择方案B read the Keychain」），
+  取代本计划原「绝不读钥匙串」的红线；除此之外只读不写。
 
 ## Commands you will need
 
@@ -412,24 +441,49 @@ or requires a header this plan cannot reproduce; or the relay answers 403
   function, one table; the three platforms differ only in the path.
 - `importLocal(ctx)`: read `device-identity.json` (validate `machine_code`
   against `[A-Za-z0-9][A-Za-z0-9._:-]{3,127}`) and `redeems.json` (`user_id`,
-  every `codes[].code`). **Ignore `codes[].client_token` — it is a sealed
-  reference, not a token.** A missing file is a typed "no QKey install here",
-  not an error.
-- `redeem(ctx, server, code, userID, device)`: `POST {server}/api/redeem` with
-  the four fields; require `ok` and a non-empty `client_token`; map every
-  documented `reason` to a typed error with user-safe text. Redeem each imported
-  code; a code that fails is recorded and skipped; the import fails only when no
-  code yields a token.
+  every `codes[].code`, **以及 `codes[].client_token` 这个封好的引用**）。
+  A missing file is a typed "no QKey install here", not an error.
+- `revealToken(reference string) (string, error)`: **按平台把封好的引用解成明文**
+  （格式见 §C.1）：
+  - macOS：引用形如 `mac-keychain-v2:<account>` → 读**登录钥匙串**里
+    service `top.evtoken.qkey`、account `<account>` 的 data；
+    `mac-keychain:`（旧前缀）⇒ typed 错误（QKey 自己也不支持）；缺前缀 ⇒
+    可能是 `mac-private-v1:` 的文件回落。
+  - Windows：引用形如 `dpapi:<base64>` → `CryptUnprotectData`（crypt32.dll，
+    无 entropy）解出明文。
+  - Linux：引用形如 `secret-service:<ident>` → 读 Secret Service 条目
+    （属性 `id='QKey device credential'`）。
+  三套实现**都要有**（§C.1 的三平台规则）；解不开 ⇒ typed 错误
+  「QKey 的凭证读不出来（钥匙串锁着 / 系统密钥服务不可用）」，**不回退去 redeem**。
+- **签入过程零网络**：不调 `/api/redeem`、不调中转。签入＝读 QKey 的状态文件 +
+  平台凭证库 → 把 `{device, user_id, codes, tokens{code→明文 token}}` 存进
+  forebrain 自己的凭证段。**明文 token 只存在 forebrain 自己的库里，不写回 QKey**。
 - Redact the code and the token in every error and log line.
 
-**Verify**: `CGO_ENABLED=1 go test -tags fts5 ./plugins/subscriptions/qkey/... -run 'TestStateDir|TestImport|TestRedeem' -count=1` → `ok`.
+**Verify**: `CGO_ENABLED=1 go test -tags fts5 ./plugins/subscriptions/qkey/... -run 'TestStateDir|TestImport|TestReveal' -count=1` → `ok`。
 
 ### Step 3: 中转签名与传输（`relay.go`, `transport.go`）
 
 - `relay.go`: one function that builds the header set from
   `(device, code, model, action, requestID, body []byte, ts, nonce, clientToken)`
-  exactly as specified in §B, plus `requestID = "qk-call-" + 32 hex`.
-  `normalizeCode` keeps only `isalnum` of the upper-cased code.
+  exactly as specified in §B, plus `requestID = "qk-call-" + 32 hex`
+  （目录请求用 `"catalog-" + 32 hex`）。
+  **头与预像必须一致**（这是两轮 403 的唯一原因）：
+  | 头 | 值 |
+  |---|---|
+  | `X-QKey-Device` | device |
+  | `X-QKey-Code` | **完整卡号** |
+  | `X-QKey-Model` | `model`（目录请求为 `''`） |
+  | `X-QKey-Call` | **`requestID`**（不是 action！） |
+  | `X-QKey-Ts` | unix seconds |
+  | `X-QKey-Nonce` | 32 hex |
+  | `X-QKey-Signature` | HMAC-SHA256，key = `sha256(clientToken)`，预像见 §B |
+  | `X-QKey-Platform` | **只在 macOS 发**（`macos-arm64`） |
+  | `Authorization` | `Bearer qkey-device-auth`（字面量） |
+  | `User-Agent` | `QKey/<ver> (macOS)` / `(Linux)`（Windows 不带） |
+  | `X-Client-Request-Id` | 与 `X-QKey-Call` 同值 |
+  | `Content-Type` / `Accept` / `Accept-Encoding` | `application/json` / `text/event-stream` / `identity` |
+  `normalizeCode` keeps only `isalnum` of the upper-cased code。
 - `transport.go`: `type Transport struct { Home string; base http.RoundTripper }`
   with `SetBase`, `OwnsUserAgent() bool { return true }` and `RoundTrip` that
   reads the body, parses `model` from it, signs, sets the headers, restores the
@@ -440,10 +494,10 @@ or requires a header this plan cannot reproduce; or the relay answers 403
 - Map relay 403 `error.code` ∈ `code_invalid` / `credits_exhausted` /
   `free_model_wait` to typed errors carrying QKey's own wording; never surface a
   raw upstream body.
-- If the spike showed the failure is **per card**, rotate through the imported
-  codes on `code_invalid` / `credits_exhausted` (bounded, in-process, no
-  persisted state) and fail only when every code is refused. If the spike showed
-  otherwise, sign with the first code and surface the error.
+- **凭证失效的处理**：403 `code_invalid`（或中转对当前 token 报 `network_error`）⇒
+  重新从 QKey 的平台凭证库读一次 token（QKey 重新激活过就会换发），重试**一次**；
+  仍失败 ⇒ typed 错误提示「QKey 的凭证已失效，请在 QKey 里重新激活后重新登录」。
+  **任何情况下都不 redeem**。
 
 **Verify**: `CGO_ENABLED=1 go test -tags fts5 ./plugins/subscriptions/qkey/... -run 'TestSign|TestTransport' -count=1` → `ok`, including a golden vector (fixed inputs → pinned hex, computed once and cross-checked against the spike's Python implementation), a test that changing one body byte changes the signature, and a test that no header carries the token.
 
@@ -468,12 +522,20 @@ or requires a header this plan cannot reproduce; or the relay answers 403
 - `Logout`: `SaveCredential(ctx, credentialSection, nil)`, then return
   `subscription.ErrExternalLogin` wrapped when a local QKey install will
   re-import on the next sign-in (mirror `plugin.go:133-151`).
-- `Offers`: `POST {relay}/models` (`action = "models"`) → one
+- `Offers`: `POST {relay}/models` —— 这次请求的签名是
+  `headers(b'{}', model='', requestID='catalog-'+32hex, action='models')`
+  （**`X-QKey-Call` 装 requestID，`X-QKey-Model` 装 `''`**）→ 响应
+  `{"object":"list","data":[{"id":…,"object":"model"},…]}`（本机实测 **55 个 id**，
+  既有厂商模型如 `deepseek-v4-pro`，也有槽位 id 如 `fast`、`cmodel`）。
+  每个 `data[].id` 生成一条
   `subscription.Offer{Subscription: "qkey", Provider: "qkey", Model: id, Name: id,
-  BaseURL: "https://qkey.evtoken.top/api/relay", APIPath: "/chat/completions"}`
-  per `data[].id`. Leave `ContextWindow`, `Modalities`, `Efforts`,
+  BaseURL: "https://qkey.evtoken.top/api/relay", APIPath: "/chat/completions"}`。
+  Leave `ContextWindow`, `Modalities`, `Efforts`,
   `DefaultEffort` and `ReasoningOff` unset — the listing states none of them,
   and an undeclared capability is answered by the catalog.
+  **不做本地映射**：对话时 `X-QKey-Model` 与 body 的 `model` **都填用户选中的那个
+  id**（中转服务端自己认它），插件不维护「槽位 → 厂商模型」表。
+  （哪个 id 能直接对话，Step 1 之外的收尾探针要各试一个：槽位 id 一个、厂商 id 一个。）
 - `Provision`: `subscription.ProvisionRows(ctx, env, offers, "qkey")`.
   `RefreshKey`: `subscription.ErrNoKeyToRefresh`.
 - `frontend/index.ts`: `{ id: 'qkey', describe, waitingHint, hideEmptyUserCode: true }`.
@@ -517,8 +579,8 @@ Filled by the executor after Step 1. `TODO` until then.
 | `X-QKey-Platform` required? which value | **未判定**：有（`macos-arm64`，与 QKey 客户端一致，QKey 只在 macOS 带）与无，都 403。 |
 | `X-Subapi-Reasoning` required? | **未判定**：`visible` 有/无，都 403。 |
 | `/api/redeem` returns `client_token` for the already-redeemed code? `rebound`? | **会返回，但会轮换**：200、`ok=true`、`reason='rebound'`、`client_token` 长度 43（非空）。**没有 `rebound` 字段**（`rebound` 是 `reason` 的取值，且不在计划枚举内）。响应 `user_id` == 本地 `user_id` == `machine_code`；`points_total=2000, quota=2000, kind='points', card_remaining=747, card_used=1253`；多出 `at, client_auth, code, points_remaining, quota_total, quota_used`。**连续 3 次 redeem → 3 个互不相同的 token**。 |
-| `/api/relay/models` row fields beyond `id` | **未观测**：从未拿到 200，响应恒为 `{"error":{"code":"network_error","message":"网络异常"}}`（403，`Server: QKey`），`data` 不存在。 |
-| Chat SSE: frame key sets, `usage`, `reasoning_content`, `[DONE]` | **未观测**：所有 chat（含逐字节复刻 QKey 自己那条）都 403，一帧 SSE 都没收到。 |
+| `/api/relay/models` row fields beyond `id` | **已拿到（第四轮，修正头之后）**：**200**，`{"object":"list","data":[{"id":…,"object":"model"},…]}`，**55 个 id**（厂商模型与槽位 id 混在一起，如 `deepseek-v4-pro` 与 `fast`/`cmodel`）。 |
+| Chat SSE: frame key sets, `usage`, `reasoning_content`, `[DONE]` | **仍未验证**：远端 chat 尚未用修正后的头发过一次（第四轮只打了目录）。本地端点那份是 QKey 自己的信封格式，不是远端中转的格式。 |
 | Is `code_invalid` / `credits_exhausted` per card? | **未观测**：只见过 `code_invalid`（code 错）与 `network_error`（其余一切）。 |
 | `/api/card_quota` needs no API key? `cards[]` fields | **不需要鉴权头**（无任何 key 即 200）。`cards[0]` 实际字段：`code_hash, generation, quota, remaining, revision, status, used, valid`（**计划写的 `total` 不存在**，总额在顶层 `quota=2000`）。顶层键：`cards, count, ok, quota, remaining, revoked_code_hashes, used, user_id, user_level`。`code_hash == sha256hex(normalized_code)` → **True**；`revoked_code_hashes` 为空 list。 |
 | Balance delta of the whole spike | **0**。前后 `used 1253 → 1253`、`remaining 747 → 747`、`revision 3511 → 3511`、`cards[0].valid=true status='redeemed'`、`quota.user_id == 本地 user_id`。没有任何 chat 成功，**没消耗任何积分**。 |
@@ -602,6 +664,38 @@ Filled by the executor after Step 1. `TODO` until then.
 **测试下一次远端 relay 需要一枚有效 token ⇒ 任何验证都要先 redeem（A）**，
 而 A 可能再次打断 owner 的 QKey。**在 owner 给出结论前，不再调 `/api/redeem`。**
 
+## 2026-12-12 第四轮（owner 裁决：方案 B —— 读 Keychain）
+
+- **owner 裁决**：2026-12-12「选择方案B read the Keychain」⇒ 本计划改为
+  **只读** QKey 的状态文件与**平台凭证库**，**永不**调 `/api/redeem`。
+  原「绝不读钥匙串」的红线由 owner 本人解除；其余红线（不写 QKey 状态目录、
+  不打印凭据、不硬编码槽位映射）不变。
+- **方案 A 的代价第一次有了实证**：17:5x 我们做了一次 redeem（换到 token
+  `63da02fa…`），**18:01:37 QKey 用它钥匙串里那枚去打中转 → `continuity-wait
+  _UpstreamError`（没有任何 HTTP 响应）**；而同一分钟我们自己用新 token 的请求
+  **200**。⇒ redeem 确实会作废 QKey 手上那枚。**owner 需要在 QKey 界面重新激活一次
+  兑换码**才能让 QKey 恢复（我们不动他的钥匙串，也不替他激活）。
+- **远端中转被跑通了**：用**修正后的头**（`X-QKey-Call` = `catalog-<32hex>`，
+  `X-QKey-Model` = `''`，`action='models'`，`X-QKey-Platform=macos-arm64`，
+  `Authorization: Bearer qkey-device-auth`，UA `QKey/2.8.31 (macOS)`）
+  签 `POST /api/relay/models`，body `b'{}'` → **200**，
+  `{"object":"list","data":[{"id":…,"object":"model"},…]}`，**共 55 个 id**
+  （`advanced, auto, cmodel, deepseek-flash, deepseek-v4-pro, deepseek-v4.1-flash,
+  dfmodel, dmodel, efficient, experts-auto, experts-ultimate, fast, …`——
+  **厂商模型与槽位 id 混在一起**）。余额前后不变（`used 1267 / remaining 733 /
+  revision 3611`）。
+- **凭证库格式已逐平台核实**（从嵌入 PYZ 里挖出 `mac.credentials`、
+  `mac.private_credentials`、`linux.credentials`、`qodr.secret_store`）：
+  macOS＝**登录钥匙串** service `top.evtoken.qkey`、account = `sha256(state_dir|名称|内容)`，
+  引用形如 `mac-keychain-v2:<account>`；Windows＝**DPAPI**（`CryptProtectData`，
+  description `QKey device credential`，无 entropy），引用 `dpapi:<b64>`；
+  Linux＝**Secret Service**（属性 `id='QKey device credential'`），引用
+  `secret-service:<ident>`。⇒ 插件要按 §C.1 做三套 reveal。
+- **仍未验证**：55 个 id 里**哪些能直接对话**（槽位 id 能不能原样发给中转）。
+  收尾探针要做：槽位 id 一个、厂商 id 一个，各一条 16 max_tokens 的最小 chat。
+- **owner 的 QKey 当前状态**：被我们 17:5x 那次 redeem 作废，18:01:37 的调用已失败；
+  需要在 QKey 界面重新激活一次。
+
 ## Test plan
 
 All new tests go in `plugins/subscriptions/qkey/qkey_test.go` (structural
@@ -611,28 +705,33 @@ changes.
 - **Signature golden vector**: fixed device / code / token / model / request id /
   body / ts / nonce → pinned hex; plus "one flipped body byte changes the
   signature" and "the header set carries no token".
+  **再加一条**：`X-QKey-Call` 的值等于 request id（**不是 action**），
+  `X-QKey-Model` 等于 model，`X-Client-Request-Id` 与 `X-QKey-Call` 相同。
 - **`normalizeCode`**: lower case, dashes, spaces, non-ASCII dropped; empty
   result is an error.
 - **Transport**: body is read, signed and restored (`ContentLength` correct);
   `model` is taken from the body; `SetBase` is honoured; a 403 with
   `error.code = credits_exhausted` becomes the typed error with QKey's wording
-  and no raw body.
+  and no raw body; **`X-QKey-Platform` 只在 macOS 出现**（windows/linux 的请求里没有它）。
 - **State dir**: a table over `darwin` / `windows` / `linux` with the env
   overrides, asserting identical behaviour and only the path differing.
 - **Import**: both files present → credentials; `redeems.json` present but
-  `device-identity.json` missing → typed not-found; a `client_token` field in
-  `redeems.json` is **never** used as a token.
-- **Redeem**: `ok` + token → stored; every documented `reason` → its typed
-  error; `ok` without a token → error; one failing code among several → the
-  others still import.
+  `device-identity.json` missing → typed not-found; `codes[].client_token`
+  被当作**封好的引用**（不是 token 明文）。
+- **Reveal（三平台）**: 一张表覆盖 darwin / windows / linux——
+  `mac-keychain-v2:<account>` → 读登录钥匙串（service `top.evtoken.qkey`、
+  account `<account>`）；`dpapi:<b64>` → DPAPI 解密；`secret-service:<ident>` →
+  Secret Service 读取；未知前缀 / 解不开 ⇒ typed 错误。**三平台都要有实现**
+  （不许在某个平台上直接返回"不支持"）。
+- **绝不 redeem**: 一条静态断言——插件代码里**没有** `/api/redeem` 的请求
+  （`grep -rn "api/redeem" plugins/subscriptions/qkey/` 必须零命中）。
 - **Models**: `{"data":[{"id":…}]}` parsed; empty `data` is an error; offers
-  carry no capability fields.
+  carry no capability fields; **offer 的 Model 与中转返回的 id 逐字相同**
+  （没有本地映射）。
 - **Subscription surface**: `Probe` performs no HTTP (assert with a transport
   that fails the test if called); `Start`'s `Wait` returns the import result;
   `Logout` clears the section and reports `ErrExternalLogin` when a local
   install exists; `Provision` delegates to `ProvisionRows`.
-- **Card rotation** (only if the spike showed per-card failures): first code
-  refused → second code used; all refused → one error.
 
 Verification: `CGO_ENABLED=1 go test -tags fts5 ./plugins/subscriptions/qkey/... -count=1`
 → all pass; then the full suite.
@@ -645,13 +744,14 @@ ALL must hold:
 - [ ] `scripts/gen-subscription-plugins.sh` regenerated both bridges; each gained exactly one import
 - [ ] `gofmt -l cmd pkg third_party plugins` prints nothing
 - [ ] `CGO_ENABLED=1 go vet -tags fts5 ./...` exits 0
-- [ ] `CGO_ENABLED=1 go test -tags fts5 ./plugins/subscriptions/qkey/... -count=1` passes, including the signature golden vector
+- [ ] `CGO_ENABLED=1 go test -tags fts5 ./plugins/subscriptions/qkey/... -count=1` passes, including the signature golden vector and the three-platform reveal table
+- [ ] `grep -rn "api/redeem" plugins/subscriptions/qkey/` is **empty**（插件不碰发卡台的 redeem）
 - [ ] `CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture/... -count=1` shows no new failure
 - [ ] `cd frontend && pnpm typecheck && pnpm test` exits 0
 - [ ] the full suite passes
 - [ ] `git status --porcelain` lists only in-scope files
-- [ ] a real sign-in plus one chat turn through the plugin succeeded, and `/api/card_quota` shows that one call's debit
-- [ ] no file under QKey's state dir was written, and the Keychain was never read
+- [ ] a real sign-in plus one chat turn through the plugin succeeded（走远端中转）
+- [ ] no file under QKey's state dir was written
 - [ ] the Spike results table is filled in
 - [ ] `plans/README.md` row 488 updated
 
