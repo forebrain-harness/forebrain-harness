@@ -1243,14 +1243,39 @@ func (svc *peerService) backgroundAgents(ctx context.Context, current string) []
 // other than the one on screen, in conversation-id order. A conversation is in
 // the list while its own run is live: a run parked on an approval gate is
 // waiting for the person, not finished.
+//
+// A conversation whose own turn has ended but whose dispatched subagents still
+// run is in the list too: those child runs are the work left behind, so
+// another process must see the conversation and must be able to stop it.
 func (svc *peerService) backgroundSessions(current string) []string {
+	if svc.env == nil || svc.env.Control == nil {
+		return nil
+	}
+	current = strings.TrimSpace(current)
+	live := svc.env.Control.LiveRuns()
 	seen := map[string]bool{}
 	var sessions []string
-	for _, live := range svc.env.Control.LiveRuns() {
-		if live.Kind != run.RunKindPrimary {
+	// Every conversation whose own turn is live.
+	for _, r := range live {
+		if r.Kind != run.RunKindPrimary {
 			continue
 		}
-		sid := strings.TrimSpace(live.SessionID)
+		sid := strings.TrimSpace(r.SessionID)
+		if sid == "" || sid == current || seen[sid] {
+			continue
+		}
+		seen[sid] = true
+		sessions = append(sessions, sid)
+	}
+	// A conversation whose own turn ended while the subagents it dispatched
+	// still run. A child run is tagged with the conversation it serves
+	// (ParentSessionID), never with the worker session it runs in, so the
+	// conversation is still work this process is doing.
+	for _, r := range live {
+		if r.Kind != run.RunKindSubagent {
+			continue
+		}
+		sid := strings.TrimSpace(r.ParentSessionID)
 		if sid == "" || sid == current || seen[sid] {
 			continue
 		}
@@ -1264,19 +1289,67 @@ func (svc *peerService) backgroundSessions(current string) []string {
 // sessionStatus is one session's status as the record reports it: busy while
 // its run is live, waiting while it is parked on an approval, idle
 // otherwise.
+//
+// A conversation whose own turn has ended but whose dispatched subagents still
+// run is not idle: the child runs are the work left behind, and the record
+// has to say what they are doing.
 func (svc *peerService) sessionStatus(sid string) string {
-	if svc.env.Control == nil {
+	if svc.env == nil || svc.env.Control == nil {
 		return peer.StatusIdle
 	}
 	if _, phase, ok := svc.env.Control.Find(sid); ok {
-		switch phase {
-		case run.Running:
-			return peer.StatusBusy
-		case run.Waiting:
-			return peer.StatusWaiting
+		if status := statusForPhase(phase); status != peer.StatusIdle {
+			return status
 		}
 	}
+	if phase, ok := svc.childPhase(sid); ok {
+		return statusForPhase(phase)
+	}
 	return peer.StatusIdle
+}
+
+// statusForPhase is what a run's phase reads as in the record.
+func statusForPhase(phase run.Phase) string {
+	switch phase {
+	case run.Running:
+		return peer.StatusBusy
+	case run.Waiting:
+		return peer.StatusWaiting
+	}
+	return peer.StatusIdle
+}
+
+// childPhase is what a conversation's still-running subagents are doing, as
+// one phase: the strongest of their child runs. It reports false when the
+// conversation has no live child run.
+func (svc *peerService) childPhase(conversationSessionID string) (run.Phase, bool) {
+	conv := strings.TrimSpace(conversationSessionID)
+	if conv == "" || svc.env == nil || svc.env.Control == nil {
+		return run.Finished, false
+	}
+	phase := run.Finished
+	found := false
+	for _, r := range svc.env.Control.LiveRuns() {
+		if r.Kind != run.RunKindSubagent || strings.TrimSpace(r.ParentSessionID) != conv {
+			continue
+		}
+		if !found || childPhaseRank(r.Phase) > childPhaseRank(phase) {
+			phase = r.Phase
+		}
+		found = true
+	}
+	return phase, found
+}
+
+// childPhaseRank orders a conversation's children by what they are doing.
+func childPhaseRank(phase run.Phase) int {
+	switch phase {
+	case run.Running:
+		return 2
+	case run.Waiting:
+		return 1
+	}
+	return 0
 }
 
 // sessionTask is the session's live primary input — the one line that says

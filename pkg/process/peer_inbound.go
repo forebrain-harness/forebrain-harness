@@ -422,6 +422,28 @@ func (in *peerInbox) hostsSession(ctx context.Context, sessionID string) bool {
 	return false
 }
 
+// hostsStopTarget reports whether this process can carry out a stop for the
+// name. It is hostsSession plus the conversations whose own turn has ended
+// while the subagents they dispatched still run: those have no run of their own
+// for Find to answer with, but their child runs are still work this process is
+// doing. It is the stop path only - a message to a conversation with no turn to
+// deliver to stays refused (resolveAddressed keeps using hostsSession).
+func (in *peerInbox) hostsStopTarget(ctx context.Context, sessionID string) bool {
+	if in.hostsSession(ctx, sessionID) {
+		return true
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || in.svc.env == nil || in.svc.env.Control == nil {
+		return false
+	}
+	for _, r := range in.svc.env.Control.LiveRuns() {
+		if r.Kind == run.RunKindSubagent && strings.TrimSpace(r.ParentSessionID) == sid {
+			return true
+		}
+	}
+	return false
+}
+
 // primaryTarget is a conversation's own agent, refused when the conversation is
 // a batch task: a batch task runs unattended, so nobody there takes input from
 // anywhere (design §5.1, owner 2026-10-31).
@@ -824,7 +846,7 @@ func (in *peerInbox) handleStopAgent(ctx context.Context, a peerArrival) {
 		in.refuse(ctx, a, peerRefusedUnknownAgent)
 		return
 	}
-	if !in.hostsSession(ctx, sessionID) {
+	if !in.hostsStopTarget(ctx, sessionID) {
 		in.refuse(ctx, a, peerRefusedUnknownAgent)
 		return
 	}
@@ -843,6 +865,9 @@ func (in *peerInbox) handleStopAgent(ctx context.Context, a peerArrival) {
 // stopPrimary stops a conversation's own run: the turn the person left behind
 // is still running, and this is what ends it.
 //
+// A conversation whose own turn has ended but whose dispatched subagents still
+// run is stopped through those child runs: they are the work left behind.
+//
 // A batch conversation is refused the way it is refused input: it runs
 // unattended, so nobody there takes a request from anywhere.
 func (in *peerInbox) stopPrimary(ctx context.Context, a peerArrival, sessionID string) {
@@ -855,28 +880,72 @@ func (in *peerInbox) stopPrimary(ctx context.Context, a peerArrival, sessionID s
 		return
 	}
 	runID, ok := in.primaryRunFor(sessionID)
-	if !ok {
-		in.refuse(ctx, a, peerStopNotRunning)
+	if ok {
+		var runs *state.RunStore
+		if d := in.svc.env.deps(); d != nil {
+			runs = d.RunRT
+		}
+		if run.AbandonParkedRun(ctx, in.svc.env.Control, runs, runID) {
+			// A parked run has no executor of its own to record its end, so this
+			// surface writes the fact the TUI would have written.
+			in.publishStopped(ctx, sessionID, runID)
+			in.answerStop(ctx, a)
+			slog.Debug("peer stopped a parked conversation", "session_id", sessionID, "run_id", runID, "from", a.Frame.From)
+			return
+		}
+		if !in.svc.env.Control.Cancel(runID, context.Canceled) {
+			in.refuse(ctx, a, peerStopNotRunning)
+			return
+		}
+		in.answerStop(ctx, a)
+		slog.Debug("peer stopped a conversation", "session_id", sessionID, "run_id", runID, "from", a.Frame.From)
 		return
+	}
+	// The conversation's own turn is over, but the subagents it dispatched are
+	// still running: they are the work left behind, and this is what stops it.
+	if in.stopChildRuns(sessionID) {
+		in.answerStop(ctx, a)
+		slog.Debug("peer stopped a detached conversation's subagents", "session_id", sessionID, "from", a.Frame.From)
+		return
+	}
+	in.refuse(ctx, a, peerStopNotRunning)
+}
+
+// stopChildRuns cancels every live child run tagged with the conversation and
+// reports whether any was left to cancel. The runs are keyed off the child's
+// ParentSessionID, never its worker SessionID: a stop addressed to a worker
+// session must still find nothing.
+func (in *peerInbox) stopChildRuns(conversationSessionID string) bool {
+	if in.svc.env == nil || in.svc.env.Control == nil {
+		return false
+	}
+	conv := strings.TrimSpace(conversationSessionID)
+	if conv == "" {
+		return false
 	}
 	var runs *state.RunStore
 	if d := in.svc.env.deps(); d != nil {
 		runs = d.RunRT
 	}
-	if run.AbandonParkedRun(ctx, in.svc.env.Control, runs, runID) {
-		// A parked run has no executor of its own to record its end, so this
-		// surface writes the fact the TUI would have written.
-		in.publishStopped(ctx, sessionID, runID)
-		in.answerStop(ctx, a)
-		slog.Debug("peer stopped a parked conversation", "session_id", sessionID, "run_id", runID, "from", a.Frame.From)
-		return
+	cancelled := false
+	for _, r := range in.svc.env.Control.LiveRuns() {
+		if r.Kind != run.RunKindSubagent || strings.TrimSpace(r.ParentSessionID) != conv {
+			continue
+		}
+		if r.Phase == run.Waiting {
+			// A child parked on its gate has no executor: Cancel alone would
+			// leave it Finishing forever, exactly the bug 486 fixes for a
+			// park-primary. AbandonParkedRun also settles its durable wait.
+			if run.AbandonParkedRun(context.Background(), in.svc.env.Control, runs, r.RunID) {
+				cancelled = true
+			}
+			continue
+		}
+		if in.svc.env.Control.Cancel(r.RunID, context.Canceled) {
+			cancelled = true
+		}
 	}
-	if !in.svc.env.Control.Cancel(runID, context.Canceled) {
-		in.refuse(ctx, a, peerStopNotRunning)
-		return
-	}
-	in.answerStop(ctx, a)
-	slog.Debug("peer stopped a conversation", "session_id", sessionID, "run_id", runID, "from", a.Frame.From)
+	return cancelled
 }
 
 // publishStopped records a parked run's cancellation in its conversation's log.

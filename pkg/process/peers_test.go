@@ -312,6 +312,57 @@ func TestPeerRecordListsBackgroundConversations(t *testing.T) {
 	}
 }
 
+// TestPeerRecordListsAConversationWhoseOwnTurnEnded pins that a conversation
+// whose own turn is over but whose dispatched subagents still run is still
+// listed: those child runs are the work left behind, and the record has to
+// say the conversation is busy.
+func TestPeerRecordListsAConversationWhoseOwnTurnEnded(t *testing.T) {
+	env := peerTestEnvFor(t, "tui", func() string { return "sess-a" })
+	launch := env.LaunchDir
+	other := t.TempDir()
+	stop := env.StartPeers(context.Background(), PeerSurface{
+		Kind:           "tui",
+		CurrentSession: func() string { return "sess-a" },
+		SessionRoot: func(sid string) string {
+			if sid == "sess-b" {
+				return other
+			}
+			return launch
+		},
+	})
+	defer stop()
+	waitFor(t, "the FB record", func() bool { return ownRecord(t, env.dirs.fbDir) != nil })
+
+	// The conversation on screen is running.
+	if _, err := env.Control.Begin(context.Background(), "run-a", "sess-a"); err != nil {
+		t.Fatal(err)
+	}
+	// sess-b's own turn is over: only the subagent it dispatched still runs.
+	env.Control.TrackChild("run-sub", "worker-9", "sess-b", func() {})
+	waitFor(t, "the record to list the detached conversation", func() bool {
+		rec := ownRecord(t, env.dirs.fbDir)
+		return rec != nil && rec.Forebrain != nil && len(rec.Forebrain.Agents) == 2
+	})
+	agents := ownRecord(t, env.dirs.fbDir).Forebrain.Agents
+	if agents[0].Kind != peer.AgentKindPrimary || agents[0].ID != "sess-a" {
+		t.Fatalf("the first agent = %+v, want the conversation on screen", agents[0])
+	}
+	detached := agents[1]
+	if detached.Kind != peer.AgentKindBackground || detached.ID != "sess-b" {
+		t.Fatalf("the second agent = %+v, want the detached conversation", detached)
+	}
+	if detached.Status != peer.StatusBusy {
+		t.Fatalf("the detached conversation's status = %q, want busy", detached.Status)
+	}
+	// The worker session is not a conversation: the child run never speaks for
+	// one.
+	for _, agent := range agents {
+		if agent.ID == "worker-9" {
+			t.Fatalf("the worker session is listed as an agent: %+v", agent)
+		}
+	}
+}
+
 // TestPeerRecordLeavesTheGatewayFaceAlone pins that the gateway's face says
 // what it always said: its runs are tracked by the conversation they serve,
 // and every one of them would read as a conversation this process had left

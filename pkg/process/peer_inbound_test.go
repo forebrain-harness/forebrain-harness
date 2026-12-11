@@ -1673,6 +1673,80 @@ func TestPeerStopRefusesAWorkerSession(t *testing.T) {
 	}
 }
 
+// A stop reaches a conversation whose own turn has ended: the subagents it
+// dispatched are the work left behind, and stopping them is what the stop
+// means.
+func TestPeerStopEndsADetachedConversationsSubagents(t *testing.T) {
+	view := &peerTestView{}
+	cancelled := make(chan struct{})
+	svc := startPeerTestService(t, "tui", "cli-stop-9", view, func(env *peerTestEnv) {
+		// The conversation's own turn is over: only its subagent still runs.
+		if !env.Control.TrackChild("run-detached", "worker-9", "cli-detached", func() { close(cancelled) }) {
+			t.Fatal("the child's run was not tracked")
+		}
+	})
+
+	svc.sendControl(t, stopFrame("cli-detached"))
+	receipt := svc.receipt(t, "the stop receipt")
+	if receipt.Status != peer.StatusDelivered {
+		t.Fatalf("receipt = %+v, want the stop carried out", receipt)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the subagent is still running")
+	}
+}
+
+// A stop of a detached conversation whose child run is parked on an approval
+// gate ends it for real: the durable run is cancelled and the controller
+// entry is gone. A parked child run has no executor of its own, so nothing
+// else would.
+func TestPeerStopFinalizesADetachedConversationsParkedChild(t *testing.T) {
+	view := &peerTestView{}
+	var runs *state.RunStore
+	var childID string
+	svc := startPeerTestService(t, "tui", "cli-stop-10", view, func(env *peerTestEnv) {
+		store := openPeerSessions(t, env)
+		runs = &state.RunStore{DB: store.DB()}
+		env.deps().RunRT = runs
+		if err := store.Ensure(context.Background(), "cli-detached", "cli-detached"); err != nil {
+			t.Fatalf("seed the conversation: %v", err)
+		}
+		parent, err := runs.CreateRun(context.Background(), "cli-detached", "work")
+		if err != nil {
+			t.Fatalf("create the parent run: %v", err)
+		}
+		child, err := runs.CreateSubagentRun(context.Background(), parent.ID, "cli-detached", "child")
+		if err != nil {
+			t.Fatalf("create the child run: %v", err)
+		}
+		if !env.Control.TrackChild(child.ID, "worker-10", "cli-detached", func() {}) {
+			t.Fatal("the child's run was not tracked")
+		}
+		if !env.Control.WaitApproval(child.ID) {
+			t.Fatal("park the child run on its approval gate")
+		}
+		childID = child.ID
+	})
+
+	svc.sendControl(t, stopFrame("cli-detached"))
+	receipt := svc.receipt(t, "the stop receipt")
+	if receipt.Status != peer.StatusDelivered {
+		t.Fatalf("receipt = %+v, want the stop carried out", receipt)
+	}
+	if _, ok := svc.env.Control.Get(childID); ok {
+		t.Fatalf("the controller still holds the parked child run %s", childID)
+	}
+	got, err := runs.GetRun(context.Background(), childID)
+	if err != nil {
+		t.Fatalf("read the child run: %v", err)
+	}
+	if got.Status != state.RunStatusCancelled {
+		t.Fatalf("the child run's status = %q, want cancelled", got.Status)
+	}
+}
+
 // A stop ends one of a conversation's subagents.
 func TestPeerStopEndsASubagent(t *testing.T) {
 	view := &peerTestView{}
