@@ -35,13 +35,17 @@ type relayCatalog struct {
 // in the order the relay lists them. The refresh reads the credential out of
 // QKey's own store again when the relay refuses the one it holds.
 func fetchCatalog(ctx context.Context, credential Credential, refresh func(context.Context) (Credential, error)) ([]string, error) {
-	code, token, ok := credential.signingPair()
-	if !ok {
-		return nil, errors.New("qkey: the stored credential holds no token; run /connect to sign in")
-	}
 	body := []byte("{}")
 	client := &http.Client{Timeout: catalogTimeout}
 	resp, err := relaySend(ctx, credential, refresh, func(credential Credential) (*http.Response, error) {
+		// The signing pair comes from the credential this call is handed:
+		// the retry after a refusal carries the credential that was read out
+		// of QKey's store again, and it must be signed with that credential's
+		// token, not the one the first attempt used.
+		code, token, ok := credential.signingPair()
+		if !ok {
+			return nil, errNoToken
+		}
 		call := newRelayCall(credential.Device, code, "", relayActionModels,
 			newRequestID(relayCatalogPrefix), body, token, time.Now())
 		header, err := call.headers()

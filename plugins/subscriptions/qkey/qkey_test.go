@@ -9,11 +9,13 @@
 package qkey
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -539,7 +541,9 @@ func TestTransportRetriesOnceAfterACredentialRefusal(t *testing.T) {
 	var calls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if calls == 1 {
+		body, _ := io.ReadAll(r.Body)
+		// The relay accepts only a request signed with the rotated token.
+		if !signedWithToken(r, body, "rotated-token", relayActionChat, "fast") {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":{"code":"code_invalid","message":"兑换码已失效"}}`))
 			return
@@ -643,6 +647,66 @@ func TestFetchCatalogAsksTheRelay(t *testing.T) {
 	}
 }
 
+// TestFetchCatalogRetrySignsWithTheRefreshedCredential proves the retry
+// after a refusal carries the credential that was read out of QKey's store
+// again: the relay here accepts a request only when its signature matches
+// the refreshed token, so a retry signed with the stale one is refused.
+func TestFetchCatalogRetrySignsWithTheRefreshedCredential(t *testing.T) {
+	home := t.TempDir()
+	credential := testCredential(t, home)
+	dir := t.TempDir()
+	writeQKeyInstall(t, dir)
+	t.Setenv("QODR_STATE", dir)
+	previous := readSecret
+	t.Cleanup(func() { readSecret = previous })
+	const rotated = "rotated-client-token"
+	readSecret = func(ctx context.Context, ref sealedRef) (string, error) {
+		return rotated, nil
+	}
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		body, _ := io.ReadAll(r.Body)
+		if !signedWithToken(r, body, rotated, relayActionModels, "") {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"network_error"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"fast","object":"model"}]}`))
+	}))
+	defer server.Close()
+	previousBase := relayBase
+	t.Cleanup(func() { relayBase = previousBase })
+	relayBase = server.URL
+
+	ids, err := fetchCatalog(context.Background(), credential, func(ctx context.Context) (Credential, error) {
+		return refreshCredential(ctx, subscription.Env{Home: home})
+	})
+	if err != nil {
+		t.Fatalf("fetchCatalog: %v", err)
+	}
+	if len(ids) != 1 || ids[0] != "fast" {
+		t.Fatalf("ids = %v", ids)
+	}
+	if calls != 2 {
+		t.Fatalf("the relay was asked %d times, want 2", calls)
+	}
+}
+
+// signedWithToken reports whether the request carries the signature the
+// relay computes for the given token.
+func signedWithToken(r *http.Request, body []byte, token, action, model string) bool {
+	normalized, err := normalizeCode(r.Header.Get("X-QKey-Code"))
+	if err != nil {
+		return false
+	}
+	preimage := relayPreimage(action, r.Header.Get("X-QKey-Device"), normalized,
+		model, r.Header.Get("X-QKey-Call"), body,
+		r.Header.Get("X-QKey-Ts"), r.Header.Get("X-QKey-Nonce"))
+	return r.Header.Get("X-QKey-Signature") == relaySignature(token, preimage)
+}
+
 func TestFetchCatalogReportsARefusedCredential(t *testing.T) {
 	home := t.TempDir()
 	credential := testCredential(t, home)
@@ -711,6 +775,226 @@ func TestOffersCarryTheRelayIdsVerbatim(t *testing.T) {
 			offer.DefaultEffort != "" || offer.ReasoningOff != nil {
 			t.Fatalf("offer %d claims capabilities the listing never stated: %+v", i, offer)
 		}
+	}
+}
+
+// --- the Secret Service's wire format --------------------------------------
+
+func TestDBusAlignment(t *testing.T) {
+	cases := []struct {
+		signature string
+		want      int
+	}{
+		{"y", 1}, {"b", 1}, {"g", 1}, {"v", 1}, {"h", 1},
+		{"n", 2}, {"q", 2},
+		{"i", 4}, {"u", 4}, {"s", 4}, {"o", 4},
+		{"x", 8}, {"t", 8}, {"d", 8},
+		{"(yv)", 8}, {"{sv}", 8},
+		{"a{ss}", 4}, {"ay", 4}, {"a{sv}", 4},
+	}
+	for _, tc := range cases {
+		if got := dbusAlignment(tc.signature); got != tc.want {
+			t.Fatalf("dbusAlignment(%q) = %d, want %d", tc.signature, got, tc.want)
+		}
+	}
+}
+
+func TestSplitDbusTypes(t *testing.T) {
+	cases := []struct {
+		signature string
+		want      []string
+	}{
+		{"oayays", []string{"o", "ay", "ay", "s"}},
+		{"sv", []string{"s", "v"}},
+		{"a{sv}", []string{"a{sv}"}},
+		{"a{ss}", []string{"a{ss}"}},
+		{"(yv)", []string{"(yv)"}},
+		{"aay", []string{"aay"}},
+		{"", nil},
+	}
+	for _, tc := range cases {
+		got := splitDbusTypes(tc.signature)
+		if len(got) != len(tc.want) {
+			t.Fatalf("splitDbusTypes(%q) = %v, want %v", tc.signature, got, tc.want)
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Fatalf("splitDbusTypes(%q) = %v, want %v", tc.signature, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestEndOfBracketed(t *testing.T) {
+	cases := []struct {
+		signature string
+		index     int
+		want      int
+	}{
+		{"(yv)", 0, 4},
+		{"{sv}", 0, 4},
+		{"a{sv}", 1, 5},
+		{"(a{sv})", 0, 7},
+		{"(unclosed", 0, 9},
+	}
+	for _, tc := range cases {
+		if got := endOfBracketed(tc.signature, tc.index); got != tc.want {
+			t.Fatalf("endOfBracketed(%q, %d) = %d, want %d", tc.signature, tc.index, got, tc.want)
+		}
+	}
+}
+
+func TestParseObjectPaths(t *testing.T) {
+	// A hand-written "ao" reply: two object paths, the second one padded to
+	// its own four-byte alignment.
+	raw := []byte{
+		0x0F, 0x00, 0x00, 0x00, // the array's byte length: 15
+		0x02, 0x00, 0x00, 0x00, '/', 'a', 0x00, // "/a"
+		0x00,                                   // padding to the next path's alignment
+		0x02, 0x00, 0x00, 0x00, '/', 'b', 0x00, // "/b"
+	}
+	paths, err := parseObjectPaths(raw)
+	if err != nil {
+		t.Fatalf("parseObjectPaths: %v", err)
+	}
+	if len(paths) != 2 || paths[0] != "/a" || paths[1] != "/b" {
+		t.Fatalf("paths = %v", paths)
+	}
+	if _, err := parseObjectPaths([]byte{0x08, 0x00, 0x00, 0x00, 0x01}); err == nil {
+		t.Fatal("a truncated answer must fail")
+	}
+}
+
+func TestParseGetSecret(t *testing.T) {
+	// A hand-written "(oayays)" reply: the session path, an empty parameter
+	// array, the credential and the content type.
+	raw := []byte{
+		0x02, 0x00, 0x00, 0x00, '/', 's', 0x00, // the session path "/s"
+		0x00,                   // padding to the array's alignment
+		0x00, 0x00, 0x00, 0x00, // the parameters array, empty
+		0x03, 0x00, 0x00, 0x00, 'a', 'b', 'c', // the credential "abc"
+		0x0A, 0x00, 0x00, 0x00, 't', 'e', 'x', 't', '/', 'p', 'l', 'a', 'i', 'n', 0x00, // "text/plain"
+	}
+	secret, err := parseGetSecret(raw)
+	if err != nil {
+		t.Fatalf("parseGetSecret: %v", err)
+	}
+	if string(secret) != "abc" {
+		t.Fatalf("secret = %q, want %q", secret, "abc")
+	}
+}
+
+func TestParseOpenSession(t *testing.T) {
+	// A hand-written "ov" reply: the unlock path, then the result variant
+	// that holds the session.
+	raw := []byte{
+		0x01, 0x00, 0x00, 0x00, '/', 0x00, // the unlock path "/"
+		0x01, 'o', 0x00, // the result variant's type
+		0x00, 0x00, 0x00, // padding to the path's alignment
+		0x04, 0x00, 0x00, 0x00, '/', 'a', 'b', 'c', 0x00, // the session path "/abc"
+	}
+	session, err := parseOpenSession(raw)
+	if err != nil {
+		t.Fatalf("parseOpenSession: %v", err)
+	}
+	if session != "/abc" {
+		t.Fatalf("session = %q", session)
+	}
+	if _, err := parseOpenSession([]byte{0x01, 0x00, 0x00, 0x00, '/', 0x00, 0x01, 's', 0x00}); err == nil {
+		t.Fatal("a reply that holds no session path must fail")
+	}
+}
+
+func TestMarshalDBusString(t *testing.T) {
+	got := marshalDBusString(nil, "/s")
+	want := []byte{0x02, 0x00, 0x00, 0x00, '/', 's', 0x00}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("marshalDBusString = % x, want % x", got, want)
+	}
+	// A string starts on a four-byte boundary: the buffer's own offset
+	// decides the padding.
+	got = marshalDBusString([]byte{0xAA}, "x")
+	want = []byte{0xAA, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 'x', 0x00}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("marshalDBusString = % x, want % x", got, want)
+	}
+}
+
+func TestMarshalDBusStringArray(t *testing.T) {
+	got := marshalDBusStringArray(nil, [][2]string{{"id", "x"}})
+	want := []byte{
+		0x0E, 0x00, 0x00, 0x00, // the elements' byte length: 14
+		0x00, 0x00, 0x00, 0x00, // padding to the entry's eight-byte alignment
+		0x02, 0x00, 0x00, 0x00, 'i', 'd', 0x00, // the key "id"
+		0x00,                              // padding to the value's four-byte alignment
+		0x01, 0x00, 0x00, 0x00, 'x', 0x00, // the value "x"
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("marshalDBusStringArray = % x, want % x", got, want)
+	}
+}
+
+func TestMarshalMethodCall(t *testing.T) {
+	// One method call, byte for byte: the fixed header, the five header
+	// fields (each a struct of a byte and a variant) and the body.
+	body := []byte{0x01, 0x00, 0x00, 0x00, 'x', 0x00}
+	want := []byte{
+		'l', 0x01, 0x00, 0x01, // the endianness, the type, the flags, the version
+		0x06, 0x00, 0x00, 0x00, // the body length: 6
+		0x07, 0x00, 0x00, 0x00, // the serial: 7
+		0x47, 0x00, 0x00, 0x00, // the header fields' byte length: 71
+		0x01, 0x01, 'o', 0x00, 0x02, 0x00, 0x00, 0x00, '/', 'p', 0x00, // PATH (eleven bytes)
+		0x00, 0x00, 0x00, 0x00, 0x00, // padding to the next field's alignment
+		0x02, 0x01, 's', 0x00, 0x01, 0x00, 0x00, 0x00, 'i', 0x00, // INTERFACE (ten bytes)
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // padding
+		0x03, 0x01, 's', 0x00, 0x01, 0x00, 0x00, 0x00, 'm', 0x00, // MEMBER (ten bytes)
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // padding
+		0x06, 0x01, 's', 0x00, 0x01, 0x00, 0x00, 0x00, 'd', 0x00, // DESTINATION (ten bytes)
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // padding
+		0x08, 0x01, 'g', 0x00, 0x01, 's', 0x00, // SIGNATURE (seven bytes)
+		0x00,                              // padding to the body's eight-byte boundary
+		0x01, 0x00, 0x00, 0x00, 'x', 0x00, // the body
+	}
+	got := marshalMethodCall(7, "d", "/p", "i", "m", "s", body)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("marshalMethodCall =\n% x\nwant\n% x", got, want)
+	}
+}
+
+func TestReadReply(t *testing.T) {
+	// A hand-written METHOD_RETURN: the serial it answers and the body's
+	// signature.
+	message := []byte{
+		'l', 0x02, 0x00, 0x01, // the endianness, the type, the flags, the version
+		0x0A, 0x00, 0x00, 0x00, // the body length: 10
+		0x09, 0x00, 0x00, 0x00, // the message's own serial: 9
+		0x0F, 0x00, 0x00, 0x00, // the header fields' byte length: 15
+		0x05, 0x01, 'u', 0x00, 0x04, 0x00, 0x00, 0x00, // REPLY_SERIAL: 4
+		0x08, 0x01, 'g', 0x00, 0x01, 's', 0x00, // SIGNATURE: "s"
+		0x00,                                                  // padding to the body's boundary
+		0x05, 0x00, 0x00, 0x00, 'h', 'e', 'l', 'l', 'o', 0x00, // the body
+	}
+	writer, reader := net.Pipe()
+	go func() {
+		_, _ = writer.Write(message)
+		_ = writer.Close()
+	}()
+	bus := &dbusConn{conn: reader, rd: bufio.NewReader(reader)}
+	reply, err := bus.readReply()
+	if err != nil {
+		t.Fatalf("readReply: %v", err)
+	}
+	if reply.typ != 2 {
+		t.Fatalf("the reply type = %d", reply.typ)
+	}
+	if reply.replySerial != 4 {
+		t.Fatalf("the serial it answers = %d, want 4", reply.replySerial)
+	}
+	if reply.signature != "s" {
+		t.Fatalf("the body's signature = %q", reply.signature)
+	}
+	if want := "\x05\x00\x00\x00hello\x00"; string(reply.body) != want {
+		t.Fatalf("the body = %q, want %q", reply.body, want)
 	}
 }
 

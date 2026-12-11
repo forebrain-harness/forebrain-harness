@@ -26,6 +26,10 @@ import (
 // credential it carries is no longer the one the relay accepts.
 var ErrCredentialExpired = errors.New("qkey: QKey's credential is no longer accepted")
 
+// errNoToken answers a credential that holds no token to sign a request
+// with.
+var errNoToken = errors.New("qkey: the stored credential holds no token; run /connect to sign in")
+
 // Transport signs every request the Chat Completions client builds and sends
 // it to QKey's relay.
 type Transport struct {
@@ -116,7 +120,7 @@ func relaySend(ctx context.Context, credential Credential, refresh func(context.
 func (t *Transport) send(req *http.Request, action, model string, body []byte, credential Credential) (*http.Response, error) {
 	code, token, ok := credential.signingPair()
 	if !ok {
-		return nil, errors.New("qkey: the stored credential holds no token; run /connect to sign in")
+		return nil, errNoToken
 	}
 	call := newRelayCall(credential.Device, code, model, action,
 		newRequestID(requestPrefixFor(action)), body, token, time.Now())
