@@ -260,6 +260,16 @@ func (s *ChatSession) takePendingApprovalForAction(actionID string) *chatApprova
 				s.restorePendingApproval(p)
 				return nil
 			}
+			if wait == nil {
+				// The wait row is gone. If the run itself already reached a
+				// terminal status, the gate was closed elsewhere (a peer stop, a
+				// cancel) and this in-memory record is stale: resuming it would
+				// restore a controller entry for a cancelled run and execute the
+				// parked call after the fact.
+				if run, runErr := runs.GetRun(context.Background(), p.RunID); runErr == nil && run != nil && terminalRunStatus(run.Status) {
+					return nil
+				}
+			}
 			if wait != nil && strings.TrimSpace(wait.ActionID) == p.ActionID {
 				if err := runs.MarkWaitResumeOwner(context.Background(), p.RunID, p.ActionID, s.approvalResumeOwner()); err != nil {
 					// The durable fence rejected this process. Put the in-memory
@@ -311,6 +321,22 @@ func (s *ChatSession) takePendingApprovalForAction(actionID string) *chatApprova
 		ClearedContext:   cleared,
 		OwnsDurableFence: true,
 	}
+}
+
+// terminalRunStatus reports whether a run has reached a state it never leaves.
+// A wait row and a run row disagreeing about the run's fate means the gate was
+// closed elsewhere, so an approval record left over from before that closing
+// must not be resumed.
+//
+// waiting_action and running are not terminal: they are the two alive states,
+// and the legitimate race where the in-memory record predates the durable wait
+// row leaves the run in one of them.
+func terminalRunStatus(status state.RunStatus) bool {
+	switch status {
+	case state.RunStatusDone, state.RunStatusFailed, state.RunStatusCancelled:
+		return true
+	}
+	return false
 }
 
 // hasPendingToolApproval reports whether the conversation on screen owes an
@@ -1537,6 +1563,39 @@ func (s *ChatSession) abortPendingApproval(sessionID, actionID string) bool {
 		slog.String("action_id", actionID), slog.String("run", runID),
 		slog.Bool("cancel_active", cancelledActive))
 	return p != nil || runID != "" || cancelledActive
+}
+
+// abandonParkedConversation finalizes a parked run when the gate's own abort
+// path is not the one to use: a background conversation (the surface's single
+// turn runtime and the view it paints belong to the conversation on screen,
+// not to it) or a gate rebuilt without an in-memory record. It settles the
+// durable run the same way, but draws no stream reset or run-end into whatever
+// conversation the surface shows.
+func (s *ChatSession) abandonParkedConversation(sessionID, runID string, p *chatApprovalResume, viewed bool) bool {
+	ctl := s.tuiController()
+	if !run.AbandonParkedRun(context.Background(), ctl, s.runSvc(), runID) {
+		return false
+	}
+	ctx := context.Background()
+	if s.Core != nil {
+		s.Core.CollectRunDeliverables(ctx, sessionID, runID)
+	}
+	if store := s.sessStore(); store != nil {
+		turn.AnswerAbandonedToolCalls(ctx, store, sessionID, cliResultModel(s, sessionID))
+		if p != nil && !p.TurnStartedAt.IsZero() {
+			end := completeTurn(p.TurnStartedAt)
+			_ = store.StampRunTiming(ctx, runID, state.RunTiming{StartedAt: end.StartedAt, FinishedAt: end.FinishedAt, Worked: end.Duration})
+		}
+	}
+	_ = s.publishTUIRunEvent(ctx, sessionID, runID, event.RunEventTurnCancelled, event.TurnCancelledPayload{Message: "cancelled"})
+	s.clearPendingApproval(sessionID)
+	if viewed {
+		// Nothing else ends this turn: the parked dispatch suppressed its own
+		// run-end so the resume could close it, and the resume never comes.
+		s.notifyUI(StreamResetMsg{})
+		s.notifyUI(RunEndedMsg{RunID: runID, ClosesTurn: true})
+	}
+	return true
 }
 
 // maybeAutoCompactBeforeAppend compacts the conversation before a turn when it

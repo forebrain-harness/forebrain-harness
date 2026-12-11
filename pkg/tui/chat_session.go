@@ -1719,7 +1719,34 @@ func (s *ChatSession) cancelConversation(sessionID string, scoped bool) bool {
 	s.tuiRunMu.Unlock()
 	cancelled := false
 	if runID != "" {
-		cancelled = ctl.Cancel(runID, context.Canceled)
+		// The durable close-out, transcript repair and event all need the
+		// conversation the run belongs to. An unscoped cancel names none.
+		conv := sessionID
+		p := s.parkedApprovalForRun(sessionID, runID)
+		if p != nil && strings.TrimSpace(p.SessionID) != "" {
+			conv = strings.TrimSpace(p.SessionID)
+		} else if conv == "" {
+			conv = runSessionFor(ctl, runID)
+		}
+		viewed := !scoped || sessionID == s.currentSessionID()
+		if parkedPhase(ctl, runID) == run.Waiting {
+			// A parked run has no executor: cancelling only the controller entry
+			// would leave it Finishing forever while its durable wait re-parks the
+			// conversation's next turn. Settle it through the parked path.
+			if viewed && p != nil {
+				cancelled = s.abortPendingApproval(conv, p.ActionID)
+			} else {
+				cancelled = s.abandonParkedConversation(conv, runID, p, viewed)
+			}
+			if !cancelled {
+				// The gate was answered between the phase check and the settle,
+				// so the run is no longer parked and its executor is back: the
+				// ordinary cancel is what is left.
+				cancelled = ctl.Cancel(runID, context.Canceled)
+			}
+		} else {
+			cancelled = ctl.Cancel(runID, context.Canceled)
+		}
 	}
 	if reviewCancel != nil {
 		reviewCancel()
@@ -1740,6 +1767,51 @@ func userShellCancels(executions []*userShellExecution) []context.CancelFunc {
 		}
 	}
 	return out
+}
+
+// parkedPhase is runID's live phase, or Finished when the controller no longer
+// holds it.
+func parkedPhase(ctl *run.Controller, runID string) run.Phase {
+	if ctl == nil {
+		return run.Finished
+	}
+	for _, live := range ctl.LiveRuns() {
+		if live.RunID == runID {
+			return live.Phase
+		}
+	}
+	return run.Finished
+}
+
+// runSessionFor is the conversation a live run belongs to, or "" when the
+// controller no longer holds it. An unscoped cancel has no conversation to
+// name; the run's durable close-out and transcript repair still need one.
+func runSessionFor(ctl *run.Controller, runID string) string {
+	if ctl == nil {
+		return ""
+	}
+	for _, live := range ctl.LiveRuns() {
+		if live.RunID == runID {
+			return strings.TrimSpace(live.SessionID)
+		}
+	}
+	return ""
+}
+
+// parkedApprovalForRun is the in-memory approval record for a run. The slot is
+// per conversation; with no conversation named the surface runs one, so the
+// last parked gate is that conversation's.
+func (s *ChatSession) parkedApprovalForRun(sessionID, runID string) *chatApprovalResume {
+	var p *chatApprovalResume
+	if strings.TrimSpace(sessionID) != "" {
+		p = s.pendingApprovalFor(sessionID)
+	} else {
+		p = s.newestPendingApproval()
+	}
+	if p == nil || strings.TrimSpace(p.RunID) != strings.TrimSpace(runID) {
+		return nil
+	}
+	return p
 }
 
 // tuiRunActiveFor reports whether one conversation is mid-turn on this

@@ -701,3 +701,30 @@ func TestPendingApprovalIsKeptPerConversation(t *testing.T) {
 	require.Nil(t, s.pendingApprovalFor("s1"))
 	require.NotNil(t, s.pendingApprovalFor("s2"))
 }
+
+// A gate whose run already reached a terminal state cannot be resumed. The
+// wait row and the run row disagree about the run's fate, which means the
+// gate was closed elsewhere — a peer stop, a cancel — and the record left in
+// memory is stale. Resuming it would rebuild a controller entry for a
+// cancelled run and execute the parked call after the fact.
+func TestAStaleGateCannotResumeATerminalRun(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err, "open state")
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	require.NoError(t, sessions.Ensure(ctx, "s1", "s1"), "ensure the session")
+	runs := &state.RunStore{DB: db}
+	stopped, err := runs.CreateRun(ctx, "s1", "do it")
+	require.NoError(t, err, "create the run")
+	require.NoError(t, runs.SetStatus(ctx, stopped.ID, state.RunStatusCancelled), "cancel the run")
+
+	cs := sessionEnv{Home: home, SessStore: sessions, RunSvc: runs}.session()
+	cs.setPendingApproval(&chatApprovalResume{ActionID: "act-1", RunID: stopped.ID, SessionID: "s1"})
+
+	require.Nil(t, cs.takePendingApprovalForAction("act-1"),
+		"a stale gate must not resume a run that already ended")
+	_, ok := cs.tuiController().Get(stopped.ID)
+	require.False(t, ok, "the controller must not rebuild an entry for the cancelled run")
+}

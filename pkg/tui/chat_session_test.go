@@ -34362,6 +34362,115 @@ func TestCancelActiveRunLeavesOtherConversationsAlone(t *testing.T) {
 	cs.forgetPlanReviewCancel()
 }
 
+// A background conversation parked on an approval gate is stopped for real:
+// the durable wait is cleared, the run is cancelled and the controller entry
+// is gone. The parked run has no executor of its own — the turn that raised
+// the gate returned at it — so a cancel that only flipped the entry to
+// Finishing would leave the conversation listed as busy forever, and its next
+// turn would park on the wait row that was never cleared.
+func TestCancelSessionRunFinalizesAParkedBackgroundConversation(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest error: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	for _, id := range []string{"conv-a", "conv-cur"} {
+		if err := sessions.Ensure(ctx, id, id); err != nil {
+			t.Fatalf("Ensure %s error: %v", id, err)
+		}
+	}
+	runs := &state.RunStore{DB: db}
+	parked, err := runs.CreateRun(ctx, "conv-a", "do it")
+	if err != nil {
+		t.Fatalf("CreateRun error: %v", err)
+	}
+	// The wait row references the action row it waits on.
+	act, err := (&state.ActionService{DB: db}).CreatePending(ctx, "conv-a", "tool_approval", map[string]any{})
+	if err != nil {
+		t.Fatalf("CreatePending error: %v", err)
+	}
+	if err := runs.SetWaitingAction(ctx, parked.ID, state.Wait{RunID: parked.ID, ActionID: act.ID}); err != nil {
+		t.Fatalf("SetWaitingAction error: %v", err)
+	}
+
+	cs := sessionEnv{Home: home, SessStore: sessions, RunSvc: runs}.session()
+	cs.SetViewingSession("conv-cur")
+	ctl := cs.tuiController()
+	if !ctl.Track(parked.ID, "conv-a", func() {}) {
+		t.Fatal("track the parked run")
+	}
+	if !ctl.WaitApproval(parked.ID) {
+		t.Fatal("park the run on its approval gate")
+	}
+
+	if !cs.CancelSessionRun("conv-a") {
+		t.Fatal("the stop reported nothing stopped")
+	}
+	if _, ok := ctl.Get(parked.ID); ok {
+		t.Fatalf("the controller still holds the parked run %s", parked.ID)
+	}
+	wait, err := runs.GetWaitForRun(ctx, parked.ID)
+	if err != nil {
+		t.Fatalf("GetWaitForRun error: %v", err)
+	}
+	if wait != nil {
+		t.Fatalf("the durable wait survived the stop: %+v", wait)
+	}
+	got, err := runs.GetRun(ctx, parked.ID)
+	if err != nil {
+		t.Fatalf("GetRun error: %v", err)
+	}
+	if got.Status != state.RunStatusCancelled {
+		t.Fatalf("run status = %q, want %q", got.Status, state.RunStatusCancelled)
+	}
+}
+
+// The conversation on screen still cancels its gate through the approval
+// card's own path: the in-memory record is cleared and the run is retired.
+// The parked path above is for the conversations the surface is not showing.
+func TestCancelActiveRunAbortsTheGateOnScreen(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest error: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	if err := sessions.Ensure(ctx, "conv-a", "conv-a"); err != nil {
+		t.Fatalf("Ensure error: %v", err)
+	}
+	runs := &state.RunStore{DB: db}
+	parked, err := runs.CreateRun(ctx, "conv-a", "do it")
+	if err != nil {
+		t.Fatalf("CreateRun error: %v", err)
+	}
+
+	cs := sessionEnv{Home: home, SessStore: sessions, RunSvc: runs}.session()
+	cs.SetViewingSession("conv-a")
+	ctl := cs.tuiController()
+	if !ctl.Track(parked.ID, "conv-a", func() {}) {
+		t.Fatal("track the parked run")
+	}
+	if !ctl.WaitApproval(parked.ID) {
+		t.Fatal("park the run on its approval gate")
+	}
+	cs.setPendingApproval(&chatApprovalResume{ActionID: "act-1", RunID: parked.ID, SessionID: "conv-a"})
+
+	if !cs.CancelActiveRun() {
+		t.Fatal("the stop reported nothing stopped")
+	}
+	if p := cs.pendingApprovalFor("conv-a"); p != nil {
+		t.Fatalf("the gate's record survived the stop: %+v", p)
+	}
+	if _, ok := ctl.Get(parked.ID); ok {
+		t.Fatalf("the controller still holds the stopped run %s", parked.ID)
+	}
+}
+
 // A run parked on an approval gate is Waiting, not Running — and the
 // conversation is still busy: the commands that write its own history must
 // wait for the answer. The session-switching commands are not among them:
