@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -244,4 +245,42 @@ func (c *dbusConn) getSecret(ctx context.Context, item, session string) (string,
 func relayPlatform() string { return "" }
 
 // relayUserAgent is the agent the relay admits.
-func relayUserAgent() string { return "QKey/" + relayVersion + " (Linux)" }
+func relayUserAgent() string { return "QKey/" + relayVersion().Version + " (Linux)" }
+
+// qkeyDesktopEntryPaths are the places a Linux install of QKey registers
+// itself: the XDG application directories, where the desktop entry names
+// the program and, for an AppImage, carries its version.
+func qkeyDesktopEntryPaths() []string {
+	var dirs []string
+	if dir := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); dir != "" {
+		dirs = append(dirs, filepath.Join(dir, "applications"))
+	} else if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(home, ".local", "share", "applications"))
+	}
+	dirs = append(dirs, "/usr/share/applications")
+	names := []string{"qkey.desktop", "QKey.desktop", "top.evtoken.qkey.desktop"}
+	var paths []string
+	for _, dir := range dirs {
+		for _, name := range names {
+			paths = append(paths, filepath.Join(dir, name))
+		}
+	}
+	return paths
+}
+
+// readInstalledVersion reads the version of the installed QKey from the
+// desktop entry the install registered itself with.
+func readInstalledVersion() (string, error) {
+	var lastErr error
+	for _, entry := range qkeyDesktopEntryPaths() {
+		version, err := readDesktopEntryVersion(entry)
+		if err == nil {
+			return version, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("qkey: no QKey desktop entry was found")
+	}
+	return "", lastErr
+}

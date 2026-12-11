@@ -13,8 +13,11 @@ package qkey
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -58,4 +61,32 @@ func relayPlatform() string {
 }
 
 // relayUserAgent is the agent the relay admits.
-func relayUserAgent() string { return "QKey/" + relayVersion + " (macOS)" }
+func relayUserAgent() string { return "QKey/" + relayVersion().Version + " (macOS)" }
+
+// qkeyBundlePaths are the places a macOS install of QKey puts its bundle:
+// the system-wide one, then the per-user one.
+func qkeyBundlePaths() []string {
+	paths := []string{"/Applications/QKey.app"}
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, filepath.Join(home, "Applications", "QKey.app"))
+	}
+	return paths
+}
+
+// readInstalledVersion reads the version of the installed QKey bundle from
+// its own metadata: the short version string the bundle keeps in its
+// property list.
+func readInstalledVersion() (string, error) {
+	var lastErr error
+	for _, bundle := range qkeyBundlePaths() {
+		version, err := readBundleVersion(bundle)
+		if err == nil {
+			return version, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("qkey: no QKey bundle was found")
+	}
+	return "", lastErr
+}

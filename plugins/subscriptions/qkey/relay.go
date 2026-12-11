@@ -13,11 +13,16 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -30,10 +35,6 @@ const (
 	// relayServer is the host the relay lives on; the card server is the
 	// same host.
 	relayServer = "https://qkey.evtoken.top"
-	// relayVersion is the client version the relay admits. The relay reads
-	// the User-Agent to know which client is calling, so it carries the
-	// version QKey itself announces.
-	relayVersion = "2.8.31"
 	// relayAuthorization is the literal bearer the hosted relay expects. It
 	// is not the credential: the credential is the HMAC key, and it never
 	// leaves this process.
@@ -185,6 +186,158 @@ func (c relayCall) headers() (http.Header, error) {
 // characters.
 func newRequestID(prefix string) string {
 	return prefix + newNonce()
+}
+
+// --- the installed QKey's version -------------------------------------------
+
+// fallbackRelayVersion is the version the plugin announces when the
+// installed QKey cannot be read: the version this build was written against
+// (2026-12-12). It applies only while no installed QKey answers, so a QKey
+// the plugin cannot find never leaves the relay with a wrong version.
+const fallbackRelayVersion = "2.8.31"
+
+// The sources a version can come from.
+const (
+	// versionSourceInstall means the installed QKey's own metadata
+	// answered.
+	versionSourceInstall = "install"
+	// versionSourceFallback means nothing readable was found and the
+	// built-in fallback answered.
+	versionSourceFallback = "fallback"
+)
+
+// installedVersion is the version of the installed QKey and where it came
+// from.
+type installedVersion struct {
+	Version string
+	Source  string
+}
+
+// versionReader reads the installed QKey's version, or explains why it
+// could not.
+type versionReader func() (string, error)
+
+// resolveRelayVersion is the shared decision every platform makes: the
+// platform's own read first, the built-in fallback when it cannot answer.
+// The platforms differ only in where they read.
+func resolveRelayVersion(read versionReader) installedVersion {
+	version, err := read()
+	if err != nil {
+		return installedVersion{Version: fallbackRelayVersion, Source: versionSourceFallback}
+	}
+	version = strings.TrimSpace(version)
+	if version == "" {
+		return installedVersion{Version: fallbackRelayVersion, Source: versionSourceFallback}
+	}
+	return installedVersion{Version: version, Source: versionSourceInstall}
+}
+
+var (
+	versionMu       sync.Mutex
+	versionResolved bool
+	resolvedVersion installedVersion
+	// platformVersion reads the installed QKey's version on this platform.
+	// It is a variable so a test can drive the resolver; the build-tagged
+	// files supply the real one.
+	platformVersion versionReader = readInstalledVersion
+)
+
+// relayVersion answers the version of the installed QKey. It resolves once
+// per process: the User-Agent is built per request, and reading a plist or a
+// version resource per request would be wasteful.
+func relayVersion() installedVersion {
+	versionMu.Lock()
+	defer versionMu.Unlock()
+	if !versionResolved {
+		resolvedVersion = resolveRelayVersion(platformVersion)
+		versionResolved = true
+	}
+	return resolvedVersion
+}
+
+// resetRelayVersion drops the cached answer, so a test can drive the
+// resolver once more.
+func resetRelayVersion() {
+	versionMu.Lock()
+	defer versionMu.Unlock()
+	resolvedVersion = installedVersion{}
+	versionResolved = false
+}
+
+// readPlistShortVersion reads the CFBundleShortVersionString out of a
+// property list: the dict of keys and values a bundle keeps its metadata
+// in, where the version is one key and one string.
+func readPlistShortVersion(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	decoder := xml.NewDecoder(file)
+	key := ""
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch start.Name.Local {
+		case "key":
+			var name string
+			if err := decoder.DecodeElement(&name, &start); err != nil {
+				return "", err
+			}
+			key = name
+		case "string":
+			var value string
+			if err := decoder.DecodeElement(&value, &start); err != nil {
+				return "", err
+			}
+			if key == "CFBundleShortVersionString" {
+				return strings.TrimSpace(value), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("qkey: %s holds no CFBundleShortVersionString", path)
+}
+
+// readBundleVersion reads the short version of an application bundle.
+func readBundleVersion(bundle string) (string, error) {
+	return readPlistShortVersion(filepath.Join(bundle, "Contents", "Info.plist"))
+}
+
+// readDesktopEntryVersion reads the X-AppImage-Version key out of a
+// desktop entry: the file an install registers itself with, which names the
+// program and, for an AppImage, carries its version.
+func readDesktopEntryVersion(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "X-AppImage-Version=") {
+			continue
+		}
+		version := strings.TrimSpace(strings.TrimPrefix(line, "X-AppImage-Version="))
+		if version != "" {
+			return version, nil
+		}
+	}
+	return "", fmt.Errorf("qkey: %s holds no X-AppImage-Version", path)
+}
+
+// formatFileVersion renders a Windows file version as the dotted version
+// the User-Agent carries: the major and the minor from the high word, the
+// build from the low word, and the revision dropped.
+func formatFileVersion(mostSignificant, leastSignificant uint32) string {
+	return fmt.Sprintf("%d.%d.%d", mostSignificant>>16, mostSignificant&0xFFFF, leastSignificant>>16)
 }
 
 // relayActionFor is the action a request path means: the path under the

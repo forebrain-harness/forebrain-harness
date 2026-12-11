@@ -8,6 +8,7 @@ package qkey
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -21,4 +22,11 @@ func platformSecret(ctx context.Context, ref sealedRef) (string, error) {
 func relayPlatform() string { return "" }
 
 // relayUserAgent is the agent the relay admits.
-func relayUserAgent() string { return "QKey/" + relayVersion + " (Linux)" }
+func relayUserAgent() string { return "QKey/" + relayVersion().Version + " (Linux)" }
+
+// readInstalledVersion answers that this build has no place to read an
+// installed QKey's version from: the platforms QKey runs on are the three
+// the other files answer for, and the fallback covers the rest.
+func readInstalledVersion() (string, error) {
+	return "", errors.New("qkey: this build has no place to read an installed QKey's version from")
+}

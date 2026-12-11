@@ -12,7 +12,10 @@ package qkey
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"unsafe"
 
@@ -79,3 +82,63 @@ func relayPlatform() string { return "" }
 // relayUserAgent is the agent the relay admits. A Windows client sends
 // none.
 func relayUserAgent() string { return "" }
+
+// qkeyExecutablePaths are the places a Windows install of QKey puts its
+// program: the directory its state lives in (QKey's own state layout), the
+// per-user install, and the per-machine one.
+func qkeyExecutablePaths() []string {
+	var paths []string
+	if dir := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); dir != "" {
+		paths = append(paths,
+			filepath.Join(dir, "QKey", "QKey.exe"),
+			filepath.Join(dir, "Programs", "QKey", "QKey.exe"),
+		)
+	}
+	if dir := strings.TrimSpace(os.Getenv("ProgramFiles")); dir != "" {
+		paths = append(paths, filepath.Join(dir, "QKey", "QKey.exe"))
+	}
+	return paths
+}
+
+// readInstalledVersion reads the version of the installed QKey program from
+// its own version resource.
+func readInstalledVersion() (string, error) {
+	var lastErr error
+	for _, executable := range qkeyExecutablePaths() {
+		version, err := readExecutableVersion(executable)
+		if err == nil {
+			return version, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("qkey: no QKey program was found")
+	}
+	return "", lastErr
+}
+
+// readExecutableVersion reads the file version a Windows program carries in
+// its version resource.
+func readExecutableVersion(path string) (string, error) {
+	var handle uint32
+	size, err := windows.GetFileVersionInfoSize(path, (*windows.Handle)(unsafe.Pointer(&handle)))
+	if err != nil {
+		return "", err
+	}
+	if size == 0 {
+		return "", fmt.Errorf("qkey: %s carries no version resource", path)
+	}
+	buffer := make([]byte, size)
+	if err := windows.GetFileVersionInfo(path, 0, size, unsafe.Pointer(&buffer[0])); err != nil {
+		return "", err
+	}
+	var fixed *windows.VS_FIXEDFILEINFO
+	var length uint32
+	if err := windows.VerQueryValue(unsafe.Pointer(&buffer[0]), `\`, unsafe.Pointer(&fixed), &length); err != nil {
+		return "", err
+	}
+	if fixed == nil {
+		return "", fmt.Errorf("qkey: %s carries no fixed version information", path)
+	}
+	return formatFileVersion(fixed.FileVersionMS, fixed.FileVersionLS), nil
+}

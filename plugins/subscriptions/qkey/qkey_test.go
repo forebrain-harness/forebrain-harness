@@ -998,6 +998,187 @@ func TestReadReply(t *testing.T) {
 	}
 }
 
+// --- the installed QKey's version -------------------------------------------
+
+// withRelayVersion drives the resolver with a fake platform read for one
+// test, and puts the cached answer back afterwards.
+func withRelayVersion(t *testing.T, read versionReader) {
+	t.Helper()
+	previous := platformVersion
+	platformVersion = read
+	resetRelayVersion()
+	t.Cleanup(func() {
+		platformVersion = previous
+		resetRelayVersion()
+	})
+}
+
+func TestResolveRelayVersionAcrossPlatforms(t *testing.T) {
+	// The same decision on every platform: the platform's own read answers,
+	// and what cannot be read falls back.
+	cases := []struct {
+		platform string
+		version  string
+	}{
+		{"darwin", "9.1.1"},
+		{"windows", "9.1.2"},
+		{"linux", "9.1.3"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.platform, func(t *testing.T) {
+			installed := resolveRelayVersion(func() (string, error) { return tc.version, nil })
+			if installed.Source != versionSourceInstall {
+				t.Fatalf("source = %q, want %q", installed.Source, versionSourceInstall)
+			}
+			if installed.Version != tc.version {
+				t.Fatalf("version = %q, want %q", installed.Version, tc.version)
+			}
+			for _, read := range []versionReader{
+				func() (string, error) { return "", errors.New("no install here") },
+				func() (string, error) { return "   ", nil },
+			} {
+				missing := resolveRelayVersion(read)
+				if missing.Source != versionSourceFallback {
+					t.Fatalf("source = %q, want %q", missing.Source, versionSourceFallback)
+				}
+				if missing.Version != fallbackRelayVersion {
+					t.Fatalf("version = %q, want the fallback %q", missing.Version, fallbackRelayVersion)
+				}
+			}
+		})
+	}
+}
+
+// writeBundle writes a bundle whose property list carries a version.
+func writeBundle(t *testing.T, dir, version string) string {
+	t.Helper()
+	bundle := filepath.Join(dir, "QKey.app")
+	if err := os.MkdirAll(filepath.Join(bundle, "Contents"), 0o755); err != nil {
+		t.Fatalf("write the bundle: %v", err)
+	}
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>top.evtoken.qkey</string>
+	<key>CFBundleShortVersionString</key>
+	<string>` + version + `</string>
+</dict>
+</plist>
+`
+	path := filepath.Join(bundle, "Contents", "Info.plist")
+	if err := os.WriteFile(path, []byte(plist), 0o600); err != nil {
+		t.Fatalf("write the property list: %v", err)
+	}
+	return bundle
+}
+
+func TestReadBundleVersion(t *testing.T) {
+	bundle := writeBundle(t, t.TempDir(), "3.2.1")
+	version, err := readBundleVersion(bundle)
+	if err != nil {
+		t.Fatalf("readBundleVersion: %v", err)
+	}
+	if version != "3.2.1" {
+		t.Fatalf("version = %q, want %q", version, "3.2.1")
+	}
+	// The resolver, pointed at that bundle.
+	withRelayVersion(t, func() (string, error) { return readBundleVersion(bundle) })
+	resolved := relayVersion()
+	if resolved.Source != versionSourceInstall {
+		t.Fatalf("source = %q, want %q", resolved.Source, versionSourceInstall)
+	}
+	if resolved.Version != "3.2.1" {
+		t.Fatalf("version = %q", resolved.Version)
+	}
+}
+
+func TestReadDesktopEntryVersion(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "qkey.desktop")
+	entry := "[Desktop Entry]\nName=QKey\nX-AppImage-Version=7.8.9\nExec=/opt/QKey.AppDir/QKey\n"
+	if err := os.WriteFile(path, []byte(entry), 0o600); err != nil {
+		t.Fatalf("write the desktop entry: %v", err)
+	}
+	version, err := readDesktopEntryVersion(path)
+	if err != nil {
+		t.Fatalf("readDesktopEntryVersion: %v", err)
+	}
+	if version != "7.8.9" {
+		t.Fatalf("version = %q, want %q", version, "7.8.9")
+	}
+	if _, err := readDesktopEntryVersion(filepath.Join(dir, "missing.desktop")); err == nil {
+		t.Fatal("a missing desktop entry must fail")
+	}
+}
+
+func TestFormatFileVersion(t *testing.T) {
+	// 2.8.31.0: the major and the minor in the high word, the build in the
+	// low word's high half.
+	if got := formatFileVersion(2<<16|8, 31<<16); got != "2.8.31" {
+		t.Fatalf("formatFileVersion = %q, want %q", got, "2.8.31")
+	}
+}
+
+func TestRelayVersionFallsBackWhenNothingIsReadable(t *testing.T) {
+	// No bundle at all, a bundle without a property list, and a property
+	// list that holds no version: all of them fall back, on every platform.
+	empty := t.TempDir()
+	broken := filepath.Join(empty, "QKey.app", "Contents", "Info.plist")
+	if err := os.MkdirAll(filepath.Dir(broken), 0o755); err != nil {
+		t.Fatalf("write the bundle: %v", err)
+	}
+	if err := os.WriteFile(broken, []byte("not a plist"), 0o600); err != nil {
+		t.Fatalf("write the property list: %v", err)
+	}
+	for _, bundle := range []string{
+		filepath.Join(empty, "missing.app"),
+		filepath.Join(empty, "QKey.app"),
+	} {
+		withRelayVersion(t, func() (string, error) { return readBundleVersion(bundle) })
+		resolved := relayVersion()
+		if resolved.Source != versionSourceFallback {
+			t.Fatalf("source = %q, want %q", resolved.Source, versionSourceFallback)
+		}
+		if resolved.Version != fallbackRelayVersion {
+			t.Fatalf("version = %q, want the fallback %q", resolved.Version, fallbackRelayVersion)
+		}
+	}
+}
+
+func TestRelayUserAgentCarriesTheResolvedVersion(t *testing.T) {
+	withRelayVersion(t, func() (string, error) { return "4.5.6", nil })
+	agent := relayUserAgent()
+	if runtime.GOOS == "windows" {
+		if agent != "" {
+			t.Fatalf("a Windows client sends no User-Agent, got %q", agent)
+		}
+		return
+	}
+	if !strings.Contains(agent, "4.5.6") {
+		t.Fatalf("the User-Agent = %q, want the resolved version in it", agent)
+	}
+	if runtime.GOOS == "darwin" && agent != "QKey/4.5.6 (macOS)" {
+		t.Fatalf("the User-Agent = %q", agent)
+	}
+}
+
+func TestRelayVersionResolvesOncePerProcess(t *testing.T) {
+	var reads int
+	withRelayVersion(t, func() (string, error) {
+		reads++
+		return "5.6.7", nil
+	})
+	for i := 0; i < 3; i++ {
+		if version := relayVersion(); version.Version != "5.6.7" {
+			t.Fatalf("version = %q", version.Version)
+		}
+	}
+	if reads != 1 {
+		t.Fatalf("the version was read %d times, want 1", reads)
+	}
+}
+
 // --- the sign-in surface ---------------------------------------------------
 
 // testState opens a throwaway state database the credential can live in.
