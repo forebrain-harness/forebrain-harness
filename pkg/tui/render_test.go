@@ -2054,6 +2054,53 @@ func TestInlineCodeSpanKeepsItsOwnColour(t *testing.T) {
 	}
 }
 
+// CommonMark's punctuation flanking rule rejects **（重点）** when Chinese text
+// sits directly outside the delimiters. Chinese does not use spaces as word
+// boundaries, so assistant prose must still render that emphasis without
+// inventing a space between the emphasis and the following character.
+func TestAssistantMarkdownEmphasisAtCJKPunctuationBoundaries(t *testing.T) {
+	useANSI256ColorProfile(t)
+	for _, tc := range []struct {
+		name, raw, styled, plain string
+	}{
+		{
+			name:   "reported reply",
+			raw:    "你好！我是 **Kimi**，由 **Moonshot AI（月之暗面）**开发。",
+			styled: "\x1b[1mMoonshot AI（月之暗面）\x1b[0m开发",
+			plain:  "你好！我是 Kimi，由 Moonshot AI（月之暗面）开发。",
+		},
+		{name: "opening fullwidth parenthesis", raw: "中文**（重点）**中文", styled: "\x1b[1m（重点）\x1b[0m中", plain: "中文（重点）中文"},
+		{name: "ASCII parentheses beside CJK", raw: "中文**(重点)**中文", styled: "\x1b[1m(重点)\x1b[0m中", plain: "中文(重点)中文"},
+		{name: "curly quotes", raw: "中文**“重点”**中文", styled: "\x1b[1m“重点”\x1b[0m中", plain: "中文“重点”中文"},
+		{name: "strong underscores", raw: "中文__（重点）__中文", styled: "\x1b[1m（重点）\x1b[0m中", plain: "中文（重点）中文"},
+		{name: "single emphasis", raw: "中文*（重点）*中文", styled: "\x1b[3m（重点）\x1b[0m中", plain: "中文（重点）中文"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rendered := renderAssistantMarkdownWithWidth(tc.raw, 200, DiffThemeDark)
+			if !strings.Contains(rendered, tc.styled) {
+				t.Errorf("emphasis was not styled: want %q in %q", tc.styled, rendered)
+			}
+			if plain := stripANSI(rendered); plain != tc.plain {
+				t.Errorf("plain text changed: got %q, want %q", plain, tc.plain)
+			}
+		})
+	}
+}
+
+func TestAssistantMarkdownCJKEmphasisDoesNotRelaxLiteralContexts(t *testing.T) {
+	useANSI256ColorProfile(t)
+	for _, raw := range []string{
+		`foo**"bar"**baz`,
+		"`中文**（重点）**中文`",
+		`中文\*\*（重点）\*\*中文`,
+	} {
+		rendered := renderAssistantMarkdownWithWidth(raw, 200, DiffThemeDark)
+		if strings.Contains(rendered, "\x1b[1m") {
+			t.Errorf("literal Markdown %q unexpectedly became bold: %q", raw, rendered)
+		}
+	}
+}
+
 // TestMemorySearchCardBodyPathDoesNotWearTheHeaderAccent pins the card this
 // collision was reported on: a memory search whose first body row is the
 // matched path as a code span. Body row and header used to be the same amber,

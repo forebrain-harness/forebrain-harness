@@ -34,6 +34,7 @@ import (
 	mdast "github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	extast "github.com/yuin/goldmark/extension/ast"
+	mdparser "github.com/yuin/goldmark/parser"
 	mdtext "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 	"golang.org/x/term"
@@ -216,7 +217,50 @@ const spinnerAnimationTick = 100 * time.Millisecond
 
 var assistantMarkdown = goldmark.New(
 	goldmark.WithExtensions(extension.Table),
+	goldmark.WithParserOptions(mdparser.WithInlineParsers(
+		util.Prioritized(&cjkEmphasisParser{base: mdparser.NewEmphasisParser()}, 499),
+	)),
 )
+
+// cjkEmphasisParser keeps Goldmark's emphasis parser and relaxes only the
+// CommonMark punctuation-flanking cases that Chinese prose without spaces
+// cannot express: 中文**（重点）**中文 and its single-marker/underscore forms.
+// At the opening delimiter the inner punctuation is "after"; at the closing
+// delimiter it is "before". A CJK character outside that punctuation must not
+// make the delimiter literal. Everything else retains Goldmark's behaviour.
+type cjkEmphasisParser struct {
+	base mdparser.InlineParser
+}
+
+func (p *cjkEmphasisParser) Trigger() []byte {
+	return p.base.Trigger()
+}
+
+func (p *cjkEmphasisParser) Parse(parent mdast.Node, block mdtext.Reader, pc mdparser.Context) mdast.Node {
+	before := block.PrecendingCharacter()
+	line, _ := block.PeekLine()
+	node := p.base.Parse(parent, block, pc)
+	delimiter, ok := node.(*mdparser.Delimiter)
+	if !ok {
+		return node
+	}
+	after := rune(' ')
+	if delimiter.OriginalLength < len(line) {
+		after = util.ToRune(line, delimiter.OriginalLength)
+	}
+	if !delimiter.CanOpen && isCJKTextRune(before) && util.IsPunctRune(after) {
+		delimiter.CanOpen = true
+	}
+	if !delimiter.CanClose && isCJKTextRune(after) && util.IsPunctRune(before) {
+		delimiter.CanClose = true
+	}
+	return node
+}
+
+func isCJKTextRune(r rune) bool {
+	return unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) ||
+		unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r)
+}
 
 // softWrapCaret names the cell of a soft-wrapped overlay's editable field being
 // typed at: the line it sits on in the table the overlay installed, and its
