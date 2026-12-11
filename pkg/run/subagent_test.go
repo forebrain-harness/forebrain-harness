@@ -97,12 +97,14 @@ func TestDispatchSubagentAnnouncesAndFinishes(t *testing.T) {
 		task:    "investigate",
 		subtype: "explore",
 		resolve: agent.ResolvePublicSubtype,
-		run: func(_ context.Context, _ Factory, prep preparedSubagent) (string, error) {
+		run: func(runCtx context.Context, _ Factory, prep preparedSubagent) (string, error) {
 			// The run is tagged for its own view before the executor is called.
 			if got := toolpkg.HookAgentIDFromContext(subagentExecContext(prep)); got != prep.entry.TaskID {
 				t.Errorf("roster key = %q, want %q", got, prep.entry.TaskID)
 			}
-			return "findings", nil
+			return runSubagentExecution(runCtx, fac, prep.entry, "", func(context.Context) (string, error) {
+				return "findings", nil
+			})
 		},
 	})
 	if err != nil {
@@ -218,8 +220,10 @@ func TestSubagentDispatchBirthsItsWorkerSession(t *testing.T) {
 		task:    "investigate",
 		subtype: "explore",
 		resolve: agent.ResolvePublicSubtype,
-		run: func(context.Context, Factory, preparedSubagent) (string, error) {
-			return "findings", nil
+		run: func(runCtx context.Context, _ Factory, prep preparedSubagent) (string, error) {
+			return runSubagentExecution(runCtx, fac, prep.entry, "", func(context.Context) (string, error) {
+				return "findings", nil
+			})
 		},
 	})
 	if err != nil {
@@ -312,8 +316,9 @@ func TestDispatchSubagentResolverGatesReservedDefinitions(t *testing.T) {
 	}
 }
 
-// The background path announces the run before it returns and closes the row
-// when the run finishes, long after its caller is gone.
+// The background path announces the run when the execution takes the channel,
+// not when the dispatch is prepared — a prepared execution that still has to
+// wait is not running yet — and closes the row when the run finishes.
 func TestStartSubagentThenFinishClosesTheRowLater(t *testing.T) {
 	fac, probe := newDispatchFactory(t)
 	d := subagentDispatch{
@@ -327,20 +332,184 @@ func TestStartSubagentThenFinishClosesTheRowLater(t *testing.T) {
 		t.Fatalf("startSubagent: %v", err)
 	}
 	defer prep.cancel()
-	if len(probe.spawned) != 1 {
-		t.Fatalf("spawn must be announced before the caller returns: %#v", probe.spawned)
+	if len(probe.spawned) != 0 {
+		t.Fatalf("preparing a dispatch must not announce it: %#v", probe.spawned)
 	}
 	if len(probe.ended) != 0 {
 		t.Fatalf("nothing has ended yet: %#v", probe.ended)
 	}
 
-	time.Sleep(10 * time.Millisecond)
+	if _, err := runSubagentExecution(dispatchTestCtx(), fac, prep.entry, "", func(context.Context) (string, error) {
+		return "findings", nil
+	}); err != nil {
+		t.Fatalf("runSubagentExecution: %v", err)
+	}
+	if len(probe.spawned) != 1 || probe.spawned[0].AgentID != "task-async" {
+		t.Fatalf("spawn notifications = %#v", probe.spawned)
+	}
+
 	final := finishSubagent(fac, d, prep, handle, "findings", nil)
 	if final.Status != agent.StatusOK || final.Output != "findings" {
 		t.Fatalf("final entry = %#v", final)
 	}
 	if len(probe.ended) != 1 || probe.ended[0].AgentID != "task-async" {
 		t.Fatalf("end notifications = %#v", probe.ended)
+	}
+}
+
+// A continuation queued behind a running execution is not announced when it is
+// dispatched: that announcement reset the subagent's clock and opened its view
+// ahead of the execution it was waiting for. It is announced when it takes the
+// channel.
+func TestQueuedExecutionAnnouncesSpawnOnlyWhenItTakesTheChannel(t *testing.T) {
+	fac, probe := newDispatchFactory(t)
+	entry := agent.HistoryEntry{
+		TaskID: "task-queued-spawn", AgentID: "task-queued-spawn", AgentType: "explore",
+		Title: "queued", Task: "wait for the running execution",
+		SessionID: "session-queued-spawn", WorkerSessionID: "worker-queued-spawn",
+		RunID: "run-queued-spawn", ExecutionID: "exec-queued-spawn",
+	}
+	ch := subagentChannelFor(fac, entry)
+	t.Cleanup(func() { evictIdleSubagentChannel(ch) })
+	ch.exec <- struct{}{} // another execution of this subagent holds the slot
+	ran := make(chan error, 1)
+	go func() {
+		_, err := runSubagentExecution(dispatchTestCtx(), fac, entry, "", func(context.Context) (string, error) {
+			return "the continuation", nil
+		})
+		ran <- err
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ch.mu.Lock()
+		attached := ch.executions
+		ch.mu.Unlock()
+		if attached > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the execution never reached the channel")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if got := probe.spawned; len(got) != 0 {
+		t.Fatalf("a queued execution must not be announced: %#v", got)
+	}
+
+	<-ch.exec // the running execution ends; the queued one takes the slot
+	select {
+	case err := <-ran:
+		if err != nil {
+			t.Fatalf("runSubagentExecution: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the queued execution did not run after the slot freed")
+	}
+	if len(probe.spawned) != 1 || probe.spawned[0].AgentID != entry.TaskID {
+		t.Fatalf("spawn notifications = %#v", probe.spawned)
+	}
+}
+
+// The report of an execution a continuation waited behind is not lost: the
+// record the continuation was dispatched with predates that execution's finish,
+// so its output is read again from the ledger when the continuation finishes.
+func TestSubagentPriorOutputReadsTheExecutionThatFinishedWhileItWaited(t *testing.T) {
+	fac, _ := newDispatchFactory(t)
+	root := fac.subagentScopeRoot()
+	if root == "" {
+		t.Fatal("test factory has no scope root")
+	}
+	record := agent.HistoryEntry{
+		TaskID: "task-prior-output", SessionID: "session-prior-output",
+		WorkerSessionID: "worker-prior-output", ExecutionID: "exec-background",
+		Status: agent.StatusRunning, UpdatedAt: time.Now().Add(-time.Minute).Unix(),
+	}
+	if err := agent.AppendHistory(root, record); err != nil {
+		t.Fatalf("append the dispatch-time record: %v", err)
+	}
+	if got := subagentPriorOutput(fac, record, "exec-continuation"); got != "" {
+		t.Fatalf("prior output before the earlier execution finished = %q, want empty", got)
+	}
+
+	finished := record
+	finished.Status = agent.StatusOK
+	finished.Output = "the first report"
+	finished.UpdatedAt = time.Now().Unix()
+	if err := agent.AppendHistory(root, finished); err != nil {
+		t.Fatalf("append the finished record: %v", err)
+	}
+	if got := subagentPriorOutput(fac, record, "exec-continuation"); got != "the first report" {
+		t.Fatalf("prior output = %q, want the finished execution's report", got)
+	}
+	merged := mergeContinuationOutput(subagentPriorOutput(fac, record, "exec-continuation"), "the follow-up")
+	for _, want := range []string{"the first report", "Continuation result:", "the follow-up"} {
+		if !strings.Contains(merged, want) {
+			t.Fatalf("merged continuation = %q, want it to contain %q", merged, want)
+		}
+	}
+	// A re-read that races this execution's own append falls back to the
+	// dispatch snapshot instead of reporting the row it just wrote.
+	own := finished
+	own.ExecutionID = "exec-continuation"
+	own.Output = merged
+	own.UpdatedAt = time.Now().Unix() + 1
+	if err := agent.AppendHistory(root, own); err != nil {
+		t.Fatalf("append the continuation's own record: %v", err)
+	}
+	if got := subagentPriorOutput(fac, record, "exec-continuation"); got != record.Output {
+		t.Fatalf("prior output with this execution already appended = %q, want the dispatch snapshot %q", got, record.Output)
+	}
+}
+
+// A blocking continuation queued behind a background execution owns that
+// execution's report: the end event says the dispatcher is already covered, so
+// no peer message is sent and the continuation's own result carries the earlier
+// report forward.
+func TestSubagentExecutionEndSkipsReportWhenAnAwaitedExecutionIsQueued(t *testing.T) {
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	entry := f.record(t, "task-report-await-queued", "conv-report-await-queued", agent.StatusRunning)
+	rec := &recordingSchedulerExecutor{persistingSubagentExecutor: &persistingSubagentExecutor{}}
+	f.fac.Owner.SubagentExecutor = rec
+
+	ch := subagentChannelFor(f.fac, entry)
+	ch.attachExecution(true) // the continuation is waiting for this execution's slot
+	defer ch.detachExecution(true)
+
+	out, err := runSubagentExecution(context.Background(), f.fac, entry, "",
+		func(context.Context) (string, error) { return "the first report", nil })
+	if err != nil || out != "the first report" {
+		t.Fatalf("runSubagentExecution = (%q, %v)", out, err)
+	}
+	_, ends := rec.reports()
+	if len(ends) != 1 {
+		t.Fatalf("ends = %d, want 1", len(ends))
+	}
+	if !ends[0].DispatcherWaiting {
+		t.Fatalf("end = %+v, want DispatcherWaiting while an awaited execution is queued", ends[0])
+	}
+	if ends[0].AwaitedByDispatcher {
+		t.Fatalf("end = %+v, the background execution was not awaited", ends[0])
+	}
+}
+
+// A channel with an execution waiting for its slot survives the sweep: dropping
+// it would let a second execution start on the same worker session beside the
+// one already queued.
+func TestSweepKeepsAChannelWithAnExecutionWaitingForItsSlot(t *testing.T) {
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	entry := f.record(t, "task-sweep-waiting", "conv-sweep-waiting", agent.StatusRunning)
+	ch := subagentChannelFor(f.fac, entry)
+	ch.attachExecution(false)
+	SweepIdleSubagentChannels()
+	if !channelHeld(entry.WorkerSessionID) {
+		t.Fatal("the sweep dropped a channel an execution is waiting on")
+	}
+	ch.detachExecution(false)
+	SweepIdleSubagentChannels()
+	if channelHeld(entry.WorkerSessionID) {
+		t.Fatal("the channel must go once nothing reaches it")
 	}
 }
 
@@ -969,6 +1138,16 @@ func TestSubagentSendLifecycleNamesItsDispatchingCall(t *testing.T) {
 		t.Fatalf("tool.Handle: %v", err)
 	}
 
+	// The dispatch runs in the background, so the spawn is published when its
+	// execution takes the channel: wait for that moment rather than assume it
+	// happened inside Handle.
+	deadline := time.Now().Add(5 * time.Second)
+	for len(notifier.spawnMsgs()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the dispatch never announced its spawn")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	spawns := notifier.spawnMsgs()
 	if len(spawns) != 1 {
 		t.Fatalf("expected 1 SubagentSpawnedMsg, got %d", len(spawns))
@@ -7372,9 +7551,11 @@ func TestCustomSubagentModelAndEffortReachTheEntry(t *testing.T) {
 		task:    "scout the repo",
 		subtype: "repo-scout",
 		resolve: SubagentCatalogFor(cfg, "main").ResolvePublic,
-		run: func(_ context.Context, _ Factory, prep preparedSubagent) (string, error) {
+		run: func(runCtx context.Context, _ Factory, prep preparedSubagent) (string, error) {
 			pinned, pinnedSet = SubagentModelOverrideFromContext(prep.ctx)
-			return "done", nil
+			return runSubagentExecution(runCtx, fac, prep.entry, "", func(context.Context) (string, error) {
+				return "done", nil
+			})
 		},
 	})
 	if err != nil {
@@ -7512,8 +7693,10 @@ func TestDispatchOverrideOutranksAgentSubagentModel(t *testing.T) {
 		task:    "scout the repo",
 		subtype: "repo-scout",
 		resolve: SubagentCatalogFor(cfg, "main").ResolvePublic,
-		run: func(context.Context, Factory, preparedSubagent) (string, error) {
-			return "done", nil
+		run: func(runCtx context.Context, _ Factory, prep preparedSubagent) (string, error) {
+			return runSubagentExecution(runCtx, fac, prep.entry, "", func(context.Context) (string, error) {
+				return "done", nil
+			})
 		},
 	})
 	if err != nil {
@@ -7546,10 +7729,12 @@ func TestDispatchPinsTheSameModelItRecords(t *testing.T) {
 		task:    "scout the repo",
 		subtype: "repo-scout",
 		resolve: SubagentCatalogFor(cfg, "main").ResolvePublic,
-		run: func(_ context.Context, _ Factory, prep preparedSubagent) (string, error) {
+		run: func(runCtx context.Context, _ Factory, prep preparedSubagent) (string, error) {
 			pinned, _ = SubagentModelOverrideFromContext(prep.ctx)
 			execCtx = subagentExecContext(prep)
-			return "done", nil
+			return runSubagentExecution(runCtx, fac, prep.entry, "", func(context.Context) (string, error) {
+				return "done", nil
+			})
 		},
 	})
 	if err != nil {
