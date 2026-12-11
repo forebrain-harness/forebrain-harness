@@ -859,8 +859,9 @@ Stop and report back (do not improvise) if:
   **落 dev 后门禁复跑**（评审亲自跑）：`gofmt` 空／插件包 `ok`（46 条）／
   全量 `./...` **只有那两条既有 `pkg/tui` 红**（与合并前逐名相同）／
   `pkg/architecture` `ok`。
-- **worktree 与分支留着**：`.worktrees/488-qkey-relay-subscription` 与分支
-  `488-qkey-relay-subscription` 的去留是 owner 的决定（内容已全部进 dev）。
+- **worktree 与分支已按 owner 指示删除**（2026-12-12）：`.worktrees/488-qkey-relay-subscription`
+  与分支 `488-qkey-relay-subscription`（删除前核实：分支无 dev 未含的提交、工作树干净，
+  内容已全部进 dev `5074341e`）。
 
 ## Maintenance notes
 
