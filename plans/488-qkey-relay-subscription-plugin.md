@@ -484,6 +484,18 @@ or requires a header this plan cannot reproduce; or the relay answers 403
   | `X-Client-Request-Id` | 与 `X-QKey-Call` 同值 |
   | `Content-Type` / `Accept` / `Accept-Encoding` | `application/json` / `text/event-stream` / `identity` |
   `normalizeCode` keeps only `isalnum` of the upper-cased code。
+- **钉死的黄金向量（评审者 2026-12-12 用 QKey 的同一算法算好，直接写进测试）**：
+  公共输入：`device = "TESTDEVICE-0001"`、`code = "QD-TEST-CODE-000001"`
+  （规范化后 `QDTESTCODE000001`）、`token = "test-client-token-0123456789"`
+  （`sha256(token) = 541389a6a0c78c9a5b829696fef328bf1b9d3a31ab7959eecaccff8a15c9c06c`）、
+  `ts = "1700000000"`、`nonce = "0123456789abcdef0123456789abcdef"`。
+  - 目录：`action="models"`、`model=""`、`request_id="catalog-0123456789abcdef0123456789abcdef"`、
+    `body=b"{}"` ⇒ **`X-QKey-Signature = 00b3194fbe1eba10b06a0cf1e28a59240ed6b17255e2a2d142d6bea00debd3de`**
+  - 对话：`action="chat/completions"`、`model="deepseek-v4-pro"`、
+    `request_id="qk-call-0123456789abcdef0123456789abcdef"`、
+    `body=b'{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"hi"}],"stream":true,"max_tokens":16}'`
+    （`sha256(body) = a5e08ff661f8d21d3712e999ea7bf7f0144216266b8ca4c7b3b84288ec13a6d6`）
+    ⇒ **`X-QKey-Signature = 7c98107407a8eb487684e6d5d64490fc0b0ecd617948047d748ee280233825c7`**
 - `transport.go`: `type Transport struct { Home string; base http.RoundTripper }`
   with `SetBase`, `OwnsUserAgent() bool { return true }` and `RoundTrip` that
   reads the body, parses `model` from it, signs, sets the headers, restores the
