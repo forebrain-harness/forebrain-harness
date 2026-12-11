@@ -681,7 +681,7 @@ func hangingSecondRoundLLMServer(t *testing.T, target string) (*httptest.Server,
 						"id": "call-1", "type": "function",
 						"function": map[string]any{
 							"name":      "read_file",
-							"arguments": `{"file_path":"` + target + `"}`,
+							"arguments": `{"file_path":` + quoteJSON(t, target) + `}`,
 						},
 					}},
 				},
@@ -699,6 +699,15 @@ func hangingSecondRoundLLMServer(t *testing.T, target string) (*httptest.Server,
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(release) })
 	return srv, secondRound
+}
+
+func quoteJSON(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("marshal %q: %v", s, err)
+	}
+	return string(b)
 }
 
 func budgetEventsOf(events []event.RunEvent) []event.RunEvent {

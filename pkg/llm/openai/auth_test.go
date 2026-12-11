@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -172,7 +173,9 @@ func TestSaveRoundTripsInTheCodexShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	// A mode means nothing on Windows, where the file's own ACL is what
+	// keeps it private.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("credential mode = %o, want 600: this file holds OAuth tokens", info.Mode().Perm())
 	}
 
@@ -967,7 +970,12 @@ func TestStoredCredentialsDefaultToFile(t *testing.T) {
 		t.Fatalf("the default backend did not write the file: %v", err)
 	}
 	info, err := os.Stat(filepath.Join(home, CredentialsFile))
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil {
+		t.Fatalf("stat credentials: %v", err)
+	}
+	// A mode means nothing on Windows, where the file's own ACL is what
+	// keeps it private.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("credentials file mode = %v, want 0600", info.Mode())
 	}
 }

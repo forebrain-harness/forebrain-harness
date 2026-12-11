@@ -34,7 +34,11 @@ func copyWorkBuddyFixture(t *testing.T) (root, project, other string) {
 		}
 	}
 	copyTree(t, filepath.Join("testdata", "workbuddy"), root)
-	replacements := []string{"__ROOT__", root, "__PROJECT__", project, "__OTHER__", other}
+	replacements := []string{
+		"__ROOT__", escapeJSONPath(t, root),
+		"__PROJECT__", escapeJSONPath(t, project),
+		"__OTHER__", escapeJSONPath(t, other),
+	}
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".jsonl") {
 			return err

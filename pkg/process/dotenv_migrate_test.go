@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -124,7 +125,9 @@ func TestDotEnvMigrateMovesGatewayTokenIntoTheConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stat config: %v", err)
 		}
-		if info.Mode().Perm() != 0o600 {
+		// A mode means nothing on Windows, where the file's own ACL is what
+		// keeps it private.
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 			t.Fatalf("config mode = %v, want 0600", info.Mode().Perm())
 		}
 		if _, ok := storedVariableForTest(t, db, "FOREBRAIN_GATEWAY_TOKEN"); ok {

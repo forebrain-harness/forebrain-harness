@@ -219,11 +219,7 @@ func TestPeerWorkTreeAnswersWhenTheServiceNeverStarted(t *testing.T) {
 // from the rendezvous directory (plan 237 §2), never from an empty listing.
 func TestPeerWorkTreeAnswersWhileTheFirstRegistrationIsRetried(t *testing.T) {
 	env := peerTestEnvFor(t, "tui", func() string { return "cli-guard-retry" })
-	blocker := filepath.Join(t.TempDir(), "blocked")
-	if err := os.WriteFile(blocker, []byte("in the way"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("FOREBRAIN_PEER_SOCKET_DIR", filepath.Join(blocker, "sock"))
+	blockRegistration(t, env)
 
 	dir := peer.NewLayout(false).Dir
 	if err := os.MkdirAll(dir, 0o700); err != nil {

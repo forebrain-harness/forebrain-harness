@@ -51,7 +51,7 @@ func buildFixtureCodexHome(t *testing.T) *fixtureCodexHome {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixed = strings.ReplaceAll(string(body), "/tmp/codex-proj", project)
+	fixed = strings.ReplaceAll(string(body), "/tmp/codex-proj", escapeJSONPath(t, project))
 	if err := os.WriteFile(rollout, []byte(fixed), 0o644); err != nil {
 		t.Fatal(err)
 	}

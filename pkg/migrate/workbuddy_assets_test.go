@@ -642,7 +642,7 @@ func TestRunWorkBuddyImportsEverythingAndIsIdempotent(t *testing.T) {
 	}
 
 	// A grown transcript appends only what is new.
-	growth := `{"id":"u9","timestamp":1700000100000,"type":"message","role":"user","content":[{"type":"input_text","text":"<user_query>后来又说了一句</user_query>"}],"sessionId":"sid-0001","cwd":"` + fixture.projectPath + `","providerData":{"agent":"cli"}}`
+	growth := `{"id":"u9","timestamp":1700000100000,"type":"message","role":"user","content":[{"type":"input_text","text":"<user_query>后来又说了一句</user_query>"}],"sessionId":"sid-0001","cwd":` + quoteJSON(t, fixture.projectPath) + `,"providerData":{"agent":"cli"}}`
 	appendSessionRecords(t, filepath.Join(fixture.root, "projects", "Users-tmp-proj", "sid-0001.jsonl"), fixture.projectPath, []string{growth})
 	third, err := RunWorkBuddy(ctx, opts, nil)
 	if err != nil {

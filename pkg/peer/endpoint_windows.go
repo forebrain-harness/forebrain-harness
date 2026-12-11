@@ -722,10 +722,17 @@ func endpointNamespace() string {
 	return namespaceHash(selfIdentity())
 }
 
-// endpointHasDirectory is false: an endpoint here is a name in the machine's
+// EndpointHasDirectory is false: an endpoint here is a name in the machine's
 // pipe namespace, and what protects it is the pipe's own DACL plus the
 // identity check, not a directory this user owns.
-func endpointHasDirectory() bool { return false }
+//
+// A caller outside this package asks through this name, so a test in another
+// package can tell where an endpoint lives before it arranges for one to
+// fail.
+func EndpointHasDirectory() bool { return false }
+
+// endpointHasDirectory is this package's own spelling of the same question.
+func endpointHasDirectory() bool { return EndpointHasDirectory() }
 
 // restrictToOwner replaces a file's DACL with one that lets this user alone
 // reach it, so a key file is as private on Windows as 0600 makes it elsewhere.

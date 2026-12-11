@@ -92,14 +92,21 @@ func ClaudeCodeDetected() bool {
 	return err == nil && info.IsDir()
 }
 
-// claudeCodeSupported reports whether CC mode can exist on this platform at
-// all.
+// ClaudeCodeSupported reports whether CC mode can exist on this platform
+// at all.
 //
 // Owner ruling 2026-12-08: interop with Claude Code is unavailable on Windows
 // until a spike has established what local transport Claude Code's Windows
 // build speaks. Until then the switch must not appear and no process may enter
 // CC mode, so nothing here reads or writes Claude Code's directories.
-func claudeCodeSupported() bool { return runtime.GOOS != "windows" }
+//
+// A caller outside this package asks through this name, so a test in another
+// package can tell that CC mode is unavailable before it waits for a CC
+// record that will never come.
+func ClaudeCodeSupported() bool { return runtime.GOOS != "windows" }
+
+// claudeCodeSupported is this package's own spelling of the same question.
+func claudeCodeSupported() bool { return ClaudeCodeSupported() }
 
 // Layout is the one directory pair a process registers, advertises and listens
 // in. ClaudeCode says which of the two modes it is: true is CC mode (Claude

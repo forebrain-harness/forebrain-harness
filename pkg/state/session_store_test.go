@@ -2767,11 +2767,11 @@ func fileReadStateFor(path, sha string) FileReadState {
 func TestFileReadStateRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	store := newFileReadStateStore(t, "main", "s")
-	in := fileReadStateFor("/repo/app/notes.txt", strings.Repeat("a", 64))
+	in := fileReadStateFor(testAbsPath("app", "notes.txt"), strings.Repeat("a", 64))
 	if err := store.SaveFileReadState(ctx, in); err != nil {
 		t.Fatalf("save: %v", err)
 	}
-	got, ok, err := store.FileReadStateForSession(ctx, "s", "/repo/app/notes.txt")
+	got, ok, err := store.FileReadStateForSession(ctx, "s", testAbsPath("app", "notes.txt"))
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
@@ -2796,17 +2796,17 @@ func TestFileReadStateRoundTrip(t *testing.T) {
 func TestFileReadStateRepeatedReadOverwrites(t *testing.T) {
 	ctx := context.Background()
 	store := newFileReadStateStore(t, "main", "s")
-	if err := store.SaveFileReadState(ctx, fileReadStateFor("/repo/app/notes.txt", strings.Repeat("a", 64))); err != nil {
+	if err := store.SaveFileReadState(ctx, fileReadStateFor(testAbsPath("app", "notes.txt"), strings.Repeat("a", 64))); err != nil {
 		t.Fatal(err)
 	}
-	second := fileReadStateFor("/repo/app/notes.txt", strings.Repeat("b", 64))
+	second := fileReadStateFor(testAbsPath("app", "notes.txt"), strings.Repeat("b", 64))
 	second.Size = 40
 	second.ModTimeNS = 1700000000000000009
 	second.ReadAtNS = 1700000000000000010
 	if err := store.SaveFileReadState(ctx, second); err != nil {
 		t.Fatal(err)
 	}
-	got, ok, err := store.FileReadStateForSession(ctx, "s", "/repo/app/notes.txt")
+	got, ok, err := store.FileReadStateForSession(ctx, "s", testAbsPath("app", "notes.txt"))
 	if err != nil || !ok {
 		t.Fatalf("query after the second read: ok=%v err=%v", ok, err)
 	}
@@ -2831,12 +2831,12 @@ func TestFileReadStateIsSessionScoped(t *testing.T) {
 	if err := store.Ensure(ctx, "bystander", "bystander"); err != nil {
 		t.Fatal(err)
 	}
-	read := fileReadStateFor("/repo/app/notes.txt", strings.Repeat("a", 64))
+	read := fileReadStateFor(testAbsPath("app", "notes.txt"), strings.Repeat("a", 64))
 	read.SessionID = "reader"
 	if err := store.SaveFileReadState(ctx, read); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := store.FileReadStateForSession(ctx, "bystander", "/repo/app/notes.txt"); err != nil || ok {
+	if _, ok, err := store.FileReadStateForSession(ctx, "bystander", testAbsPath("app", "notes.txt")); err != nil || ok {
 		t.Fatalf("another conversation saw a baseline: ok=%v err=%v", ok, err)
 	}
 }
@@ -2848,17 +2848,17 @@ func TestFileReadStateIsTenantData(t *testing.T) {
 	ctx := context.Background()
 	ours := newFileReadStateStore(t, "owner", "s")
 	theirs := NewSessionStore(ours.db, "other")
-	if err := ours.SaveFileReadState(ctx, fileReadStateFor("/repo/app/notes.txt", strings.Repeat("a", 64))); err != nil {
+	if err := ours.SaveFileReadState(ctx, fileReadStateFor(testAbsPath("app", "notes.txt"), strings.Repeat("a", 64))); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := theirs.FileReadStateForSession(ctx, "s", "/repo/app/notes.txt"); err != nil || ok {
+	if _, ok, err := theirs.FileReadStateForSession(ctx, "s", testAbsPath("app", "notes.txt")); err != nil || ok {
 		t.Fatalf("another tenant saw a baseline: ok=%v err=%v", ok, err)
 	}
-	err := theirs.SaveFileReadState(ctx, fileReadStateFor("/repo/app/notes.txt", strings.Repeat("c", 64)))
+	err := theirs.SaveFileReadState(ctx, fileReadStateFor(testAbsPath("app", "notes.txt"), strings.Repeat("c", 64)))
 	if !errors.Is(err, ErrSessionNotOwned) {
 		t.Fatalf("write under another tenant err=%v, want ErrSessionNotOwned", err)
 	}
-	got, ok, qerr := ours.FileReadStateForSession(ctx, "s", "/repo/app/notes.txt")
+	got, ok, qerr := ours.FileReadStateForSession(ctx, "s", testAbsPath("app", "notes.txt"))
 	if qerr != nil || !ok || got.SHA256 != strings.Repeat("a", 64) {
 		t.Fatalf("the refused write changed the baseline: %+v ok=%v err=%v", got, ok, qerr)
 	}
@@ -2870,7 +2870,7 @@ func TestFileReadStateIsTenantData(t *testing.T) {
 func TestFileReadStateCascadesWithSession(t *testing.T) {
 	ctx := context.Background()
 	store := newFileReadStateStore(t, "main", "s")
-	if err := store.SaveFileReadState(ctx, fileReadStateFor("/repo/app/notes.txt", strings.Repeat("a", 64))); err != nil {
+	if err := store.SaveFileReadState(ctx, fileReadStateFor(testAbsPath("app", "notes.txt"), strings.Repeat("a", 64))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.db.ExecContext(ctx, `DELETE FROM fb_sessions WHERE id='s'`); err != nil {
@@ -2892,13 +2892,13 @@ func TestFileReadStateRejectsInvalidInput(t *testing.T) {
 	ctx := context.Background()
 	store := newFileReadStateStore(t, "main", "s")
 	cases := map[string]FileReadState{
-		"no session":     {Path: "/repo/app/notes.txt", SHA256: strings.Repeat("a", 64)},
+		"no session":     {Path: testAbsPath("app", "notes.txt"), SHA256: strings.Repeat("a", 64)},
 		"no path":        {SessionID: "s", SHA256: strings.Repeat("a", 64)},
 		"relative path":  {SessionID: "s", Path: "notes.txt", SHA256: strings.Repeat("a", 64)},
-		"short sha":      {SessionID: "s", Path: "/repo/app/notes.txt", SHA256: strings.Repeat("a", 63)},
-		"upper-case sha": {SessionID: "s", Path: "/repo/app/notes.txt", SHA256: strings.Repeat("A", 64)},
-		"not a hex sha":  {SessionID: "s", Path: "/repo/app/notes.txt", SHA256: strings.Repeat("z", 64)},
-		"a write touch":  {SessionID: "s", Path: "/repo/app/notes.txt", SHA256: strings.Repeat("a", 64), TouchKind: "write"},
+		"short sha":      {SessionID: "s", Path: testAbsPath("app", "notes.txt"), SHA256: strings.Repeat("a", 63)},
+		"upper-case sha": {SessionID: "s", Path: testAbsPath("app", "notes.txt"), SHA256: strings.Repeat("A", 64)},
+		"not a hex sha":  {SessionID: "s", Path: testAbsPath("app", "notes.txt"), SHA256: strings.Repeat("z", 64)},
+		"a write touch":  {SessionID: "s", Path: testAbsPath("app", "notes.txt"), SHA256: strings.Repeat("a", 64), TouchKind: "write"},
 	}
 	for name, in := range cases {
 		if err := store.SaveFileReadState(ctx, in); err == nil {
