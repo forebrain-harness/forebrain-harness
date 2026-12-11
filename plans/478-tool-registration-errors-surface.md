@@ -21,7 +21,8 @@
 
 - **Priority**: P1（失败后果是「会话照常开始，但模型手里没有 `read_file`/`write_file`/`shell`」——
   用户看到的是一个不会用工具的 agent，而不是一条错误）
-- **Effort**: S（全部是把 `_ =` 换成 `if err != nil { return err }`，照抄同一批函数里已有的 12 处写法）
+- **Effort**: S（全部是把 `_ =` 换成 `if err != nil { return err }`，照抄同一批函数里已有的写法：
+  `RegisterDefaultTools` 内部 11 处、`registerProductTools` 1 处、`session_tools.go` 6 处）
 - **Risk**: LOW（不改任何签名、不改注册顺序、不新增工具；`add()` 的失败条件在生产里今天不发生，
   所以所有现有测试的行为不变——见「为什么不会让今天能跑的 load 开始失败」）
 - **Depends on**: 无。与 plan 480（`pkg/turn` 的 cron fire）、plan 482（`pkg/run` 的工具循环上限）
@@ -159,7 +160,7 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 
 ### 第二层：`pkg/tool/registry.go` 与 `pkg/tool/session_tools.go`
 
-`RegisterDefaultTools`（`:97-218`）里 12 处 `if err != nil { return err }`（构造函数）
+`RegisterDefaultTools`（`:97-218`）里 11 处 `if err != nil { return err }`（构造函数）
 夹着 9 处 `_ = st.Register(a, …)`。收尾是：
 
 ```go
@@ -229,8 +230,8 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 - 任何 `Register*` 函数的签名、注册顺序、`registerToolMeta` 的调用位置。
   **注册顺序是提示缓存的字节可见部分**：工具数组的形状/顺序变了就会重新计费整段前缀。
   本计划只把 `_ =` 换成错误检查，一行位置都不动。
-- 不新增 helper 函数。这两个文件里已经有 12 处一模一样的
-  `if err != nil { return err }`，照抄它就是本仓库的风格；
+- 不新增 helper 函数。这两个文件里已经有 18 处一模一样的
+  `if err != nil { return err }`（registry.go 12 + session_tools.go 6），照抄它就是本仓库的风格；
   引入 `registerAll(a, st, tools...)` 反而会让「顺序不变」这件事变得需要额外论证。
 
 ## Approach
@@ -280,25 +281,32 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tool -count
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run -count=1
 
 # 收工前
-FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tool ./pkg/run ./pkg/tui ./pkg/architecture -count=1
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tool ./pkg/run ./pkg/tui ./pkg/gateway -count=1
 ```
 
-`pkg/architecture` 在本提交已有 4 个既存 FAIL 名字，判定标准是**没有新增失败**：
+`pkg/architecture` **永远不可能全绿**（基线 `10a49b81` 实跑就有两条既存 FAIL：
+`TestImportsAreGroupedStdlibFirst`、`TestSQLiteStatementsUnchanged`），所以它不进「全绿」那一行，
+判定标准是**没有新增失败**：
 
 ```bash
-FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort
+# 改动前先跑一次，把 FAIL 名单存下来
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort > /tmp/arch-before.txt
+# 改动后再跑一次并 diff，必须无输出
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -
 ```
 
-改动前后各跑一次并 diff，必须完全一致。本计划不改任何 import，
-所以**不需要**跑 `scripts/package-graph.sh`；如果跑完发现 `graph.json` 有 diff，说明你改了 import，停下报告。
+本计划**只在 `pkg/tool/registry_test.go` 的 import 块里加 stdlib `errors`**（Step 1），
+生产文件一个 import 都不动；`scripts/package-graph.sh` 只读 `go list` 的 `.Imports` 并只数非测试文件，
+包图不会变，所以**不需要**跑它（真要核，看的是 `pkg/architecture/testdata/graph.json`，
+不是 `scripts/graph.json`——那个路径不存在）。
 
 ## Steps
 
 ### Step 1 — 写红测试（Part B）
 
-在 `pkg/tool/registry_test.go` 末尾追加。先看文件顶部 import 块，
-按需补 `errors`（`appcfg`、`llm` 在该文件里已被 `TestLSPToolRegisteredOnlyWhenFrozenOn`
-一带用到；若缺则补）。
+在 `pkg/tool/registry_test.go` 末尾追加。基线的 import 块是
+`context` / `strings` / `testing` / `agent` / `appcfg` / `llm` / `state`——**没有 `errors`**，
+必须补上（加在 stdlib 那一组，按字母序放在 `"context"` 之后）。
 
 ```go
 // refusingToolAdder 是一个 AddTool 永远失败的 ToolAdder。它存在的唯一理由是
@@ -562,10 +570,11 @@ export PKG_CONFIG_PATH="$PWD/third_party/pdfium/$(go env GOOS)_$(go env GOARCH)"
 gofmt -l cmd pkg third_party plugins
 CGO_ENABLED=1 go vet -tags fts5 ./...
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tool ./pkg/run ./pkg/tui ./pkg/gateway -count=1
-FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -
 ```
 
-最后一条的输出必须与改动前**逐行相同**（4 个既存 FAIL）。
+最后一条必须**无输出**（FAIL 名单与改动前逐行相同；基线上是
+`TestImportsAreGroupedStdlibFirst` 与 `TestSQLiteStatementsUnchanged` 两条）。
 
 `pkg/tui` 在范围内，因为 `pkg/tui/overlays_test.go:6198` 直接调用
 `tool.RegisterDefaultTools`，是本改动的下游消费者。
@@ -613,7 +622,7 @@ git diff 10a49b81 -- pkg/tool/registry.go pkg/tool/session_tools.go \
   | grep -E '^[+-].*registerToolMeta'                                # 期望：无输出
 
 # 5. 新测试存在且是红的→绿的
-grep -c 'TestRegisterDefaultToolsReportsAnAgentThatRefusesATool' pkg/tool/registry_test.go   # 1
+grep -c '^func TestRegisterDefaultToolsReportsAnAgentThatRefusesATool' pkg/tool/registry_test.go   # 1（不带 `^func` 会数到 doc 注释里的那一行 = 2）
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tool \
   -run TestRegisterDefaultToolsReportsAnAgentThatRefusesATool -count=1                        # PASS
 
@@ -637,7 +646,8 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tool ./pkg/
 4. **发现 MCP 工具名不是 `mcp__` 前缀命名空间**（与 `pkg/safety/engine.go:363-373` 矛盾）。
    那样 `:1395` 的 `skill_publish` 就可能与一个 MCP 工具重名，
    本改动会把今天静默降级的场景变成 load 失败——需要重新评估。
-5. **`pkg/architecture` 的 FAIL 名单变长**，或 `scripts/graph.json` 出现 diff（说明 import 变了）。
+5. **`pkg/architecture` 的 FAIL 名单变长**（与 `/tmp/arch-before.txt` diff 非空），
+   或 `pkg/architecture/testdata/graph.json` 出现 diff（说明你动了生产文件的 import——本计划不该动）。
 6. **想把 `runner.go:1348`/`:1389` 的 `slog.Warn` 一并改成 `return err`**——不要。
    技能目录不完整和技能刷新失败是刻意的 best-effort，让会话起不来的代价远大于少一个技能。
 7. **想顺手修 `pkg/gateway/run_control.go:250-256` 的 `_ = s.RunRT.SetStatus`**——不要，

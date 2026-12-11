@@ -10,7 +10,11 @@
 > **Drift check (run first)**: `git ls-files --error-unmatch pkg/run/subagent.go
 > pkg/run/subagent_report.go pkg/run/subagent_test.go` 成功后，跑
 > `git diff --stat 10a49b81 -- <这三个文件>` 与 `git status --porcelain -- <这三个文件>`。
-> 再确认两条内容锚（**行号漂移不算，内容不一致才算 STOP**）：
+> **已知漂移（预期，不是 STOP）**：`10a49b81` 之后 dev 上已有 11 个提交，`pkg/run/subagent.go`（+148/−33）
+> 与 `pkg/run/subagent_test.go`（+204/−19）被改过，所以第一条命令**非空是正常的**；第二条必须为空。
+> 计划里所有行号都指 `10a49b81`，一律按符号重新定位（`taskStart := time.Now()`、
+> `func fanoutSummaryLine`、`newSubagentToolsFor`、`fixedSubagentExecutor`、`aToolByName`）。
+> 再确认三条内容锚（**行号漂移不算，内容不一致才算 STOP**）：
 >
 > ```bash
 > grep -c 'taskStart := time.Now()' pkg/run/subagent.go            # 期望 1
@@ -23,7 +27,7 @@
 - **Priority**: P2（用户/模型可见的错误事实，不影响功能正确性，也不烧 token）
 - **Effort**: S
 - **Risk**: LOW（改动是把一行计时点上移；唯一需要小心的是不要顺手改失败路径的既有语义）
-- **Depends on**: 无。与 plan 479（同样碰 `pkg/run`）**不同文件**，可并行；若 479 已先落地，行号会漂，按符号定位。
+- **Depends on**: 与 plan 479 **同改** `pkg/run/subagent.go` 与 `pkg/run/subagent_test.go`，**必须串行**（`plans/README.md` 的推荐顺序是 476 → 479）；若 479 已先落地，行号会漂，按符号定位。与 478/480/481/482/483/484/485 不同文件。
 - **Category**: bugfix（run）
 - **Planned at**: commit `10a49b81`（dev），2026-12-10，源码零改动。下文行号均指该提交。
 
@@ -49,7 +53,8 @@
 所以 `time.Since(taskStart)` 量的只是「相邻两条语句之间」的间隔：>0 但远小于 100ms。
 
 对照失败分支（`:4002-4012`），它用的是子代理自己带出来的 `failed.elapsed`
-（在 `:3719`/`:4681` 由任务真正的 `started` 算出），所以**失败任务报的是真时长，成功任务报的是假的**。
+（在 `:4681` 由 `dispatchSubagent` 在 `:4662` 取下的任务真正起点算出；`:3719` 是续跑路径
+`continueSubagentRecord` 的那一处，fanout 到不了），所以**失败任务报的是真时长，成功任务报的是假的**。
 
 后果有两层，都不只是「数字难看」：
 
@@ -74,20 +79,24 @@
 **`tool.FormatDuration` 的分档**（`pkg/tool/display_header.go:299-316`，逐字）：
 
 ```go
+func FormatDuration(d time.Duration) string {
 	if d <= 0 {
 		return ""
 	}
-	sec := d.Seconds()
-	if sec < 0.1 {
+	if d < 100*time.Millisecond {
 		return "<0.1s"
 	}
+	sec := d.Seconds()
 	if sec >= 60 {
-		return fmt.Sprintf("%dm%ds", int(sec)/60, int(sec)%60)
+		m := int(sec) / 60
+		s := int(sec) % 60
+		return fmt.Sprintf("%dm%ds", m, s)
 	}
 	if sec >= 10 {
 		return fmt.Sprintf("%ds", int(sec))
 	}
 	return fmt.Sprintf("%.1fs", sec)
+}
 ```
 
 即：`<=0` → 空串（节头整个不带 `ran_for=`）；`<100ms` → `"<0.1s"`（**`ParseDuration` 解不开**）；
@@ -187,22 +196,35 @@ grep -n 'ran_for' pkg/run/subagent_test.go                 # 期望只有失败�
 
 1. `TestFanoutReportsHowLongASuccessfulTaskRan`：
    - 给 `fixedSubagentExecutor` 加一个 `delay time.Duration` 字段，并在 `RunSubagentExec`
-     **取 `h.mu` 之前**（或直接在 `newSubagentToolsFor` 之外包一层执行器）`time.Sleep(exec.delay)`。
+     **取 `h.mu` 之前** `time.Sleep(exec.delay)`。
      **不要在持锁期间 sleep**：`RunSubagentExec` 整段持 `h.mu`，
      持锁睡会把并发读 `h.task`/`h.sessionID` 的断言一起阻塞（fanout 是多 goroutine 的）。
+     **不要**改成「在 `newSubagentToolsFor` 之外再包一层执行器」：`SubagentExecutor` 有四个方法
+     （`RunSubagentExec` / `PersistSubagentTurn` / `SubagentExecutionStarting` /
+     `SubagentExecutionEnded`，`subagent.go:5468-5486`），包一层就得实现全部四个。
    - `delay = 150 * time.Millisecond`，用 `newSubagentToolsFor(t, exec)` 起一个
      `subagent_fanout`，两个任务、`max_parallel: 2`，参数形如
      `` `{"tasks":[{"title":"Probe","prompt":"answer briefly","subagent_type":"general-purpose"},{"title":"Second","prompt":"answer briefly","subagent_type":"general-purpose"}],"max_parallel":2}` ``。
-   - 断言：报告里 `## [1/2] Probe ok` 与 `## [2/2] Second ok` 两节都带 `ran_for=`；
-     用正则 `ran_for=(\S+)` 抓出每个值，`time.ParseDuration` **必须成功**（这就是「不是 `<0.1s`」），
-     且 `d >= 150*time.Millisecond`。
-   - 断言首行：`strings.SplitN(report, "\n", 2)[0]` 形如 `2 tasks 2 ok 0 failed <时长>`，
-     末尾那个时长同样能 `ParseDuration` 且 `>= 150ms`。
+     调用方式照 `TestFanoutTellsTheDispatcherHowEachSubagentFailed`（`:2107`）：
+     `fanTool, ok := aToolByName(a, "subagent_fanout")` → `out, err := fanTool.Handle(callCtx, args)` →
+     `report := out.(string)`；`newSubagentToolsFor` 的第二个返回值（`Factory`）本例用不到，用 `_` 接。
+   - 断言：报告里 `## [1/2] Probe ok` 与 `## [2/2] Second ok` 两节都带 `ran_for=`
+     （节头形状见 `subagent_report.go:114-122`）；用正则 `ran_for=(\S+)` 抓出每个值，
+     `time.ParseDuration` **必须成功**（这就是「不是 `<0.1s`」），且 `d >= 100*time.Millisecond`。
+     **不要写 `d >= 150*time.Millisecond`**：`RanFor` 是 `tool.FormatDuration` 的展示串，
+     100ms–10s 之间只保留一位小数，150ms 的睡眠可能落成 `"0.1s"`（解析回来是 100ms），
+     断言会被四舍五入卡住；`>= 100ms` 已经排除了 `<0.1s`。
+   - 断言首行：`strings.SplitN(report, "\n", 2)[0]` 形如 `2 tasks 2 ok 0 failed <时长>`
+     （`fanoutSummaryLine`，`subagent_report.go:184-208`），末尾那个时长同样能 `ParseDuration`
+     且 `>= 100ms`。
 2. `TestFanoutSummaryLineTakesTheLongestTask`（纯函数，钉住既有渲染语义）：
    `fanoutSummaryLine([]FanoutResult{{OK: true, RanFor: "1m30s"}, {OK: true, RanFor: "12s"}, {OK: false, RanFor: "<0.1s"}})`
-   必须包含 `1m30s`；再断言全 `<0.1s` 的一批**不带**时长（`tool.FormatDuration(0) == ""`）。
+   必须包含 `1m30s`；再断言全 `<0.1s` 的一批**不带**时长
+   （`!strings.Contains(fanoutSummaryLine([]FanoutResult{{OK: true, RanFor: "<0.1s"}}), "0.1s")`，
+   并顺带断言 `toolpkg.FormatDuration(0) == ""`——`subagent_test.go` 里 `pkg/tool` 的 import 别名是
+   `toolpkg`，写 `tool.FormatDuration` 编译不过）。
 
-跑 `-run 'TestFanoutReportsHowLongASuccessfulTaskRan'`，**必须红**，
+跑 `FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run -count=1 -v -run 'TestFanoutReportsHowLongASuccessfulTaskRan'`，**必须红**，
 失败信息是 `ran_for=<0.1s`（把实际输出贴进报告）。第 2 例应当已经绿（它是特征化测试，不是回归测试）。
 
 **Step 2 — 修。** 按 Approach 第 1 条把 `taskStart` 上移。
@@ -242,14 +264,20 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run -count=
 - `gofmt -l cmd pkg third_party plugins` 空；`go vet -tags fts5 ./...` 静默。
 - `go test -tags fts5 ./pkg/run -count=1` 全绿；`-race -run TestFanout` 全绿。
 - `grep -c 'taskStart := time.Now()' pkg/run/subagent.go` 输出 `1`，且
-  `grep -n -B2 'taskStart := time.Now()' pkg/run/subagent.go` 显示它**在** `execGeneralSubagent(` 那一行**之前**。
-- `grep -c 'ran_for=' pkg/run/subagent_test.go` ≥ 1（新增用例真的断言了它）。
-- 只改「Files to change」列出的两个文件；`git diff --stat -- pkg/run/subagent_report.go pkg/tool/` 为空。
+  `grep -n -A2 'taskStart := time.Now()' pkg/run/subagent.go` 的输出里，`taskStart` 那一行的
+  **后两行内**出现 `execGeneralSubagent(`（`grep -B2` 只打印匹配行**之前**的两行，证明不了
+  「在 `execGeneralSubagent(` 之前」）。
+- `sed -n '/^func TestFanoutReportsHowLongASuccessfulTaskRan/,/^}/p' pkg/run/subagent_test.go | grep -c 'ran_for='` ≥ 1
+  （新增用例真的断言了它；全文件计数在改动前就已经是 1，不能当判据）。
+- 只改「Files to change」列出的两个文件：`git diff --stat 10a49b81 -- pkg/run/subagent_report.go pkg/tool/display_header.go` 为空，
+  且 `git status --porcelain -- pkg/run/subagent.go pkg/run/subagent_test.go` 只列出这两个文件。
+  （不要用 `git diff -- pkg/tool/`：478 与 482 也改 `pkg/tool`，同批并行时那条会误红；
+  不带提交参数的 `git diff` 在你提交之后恒空。）
 - 报告里贴出：Step 1 的红（含 `ran_for=<0.1s` 实际输出）与 Step 4 的绿。
 
 ## STOP conditions
 
-- Drift check 的两条内容锚不成立（有人已经动过这段）。
+- Drift check 的三条内容锚任一不成立（有人已经动过这段）。
 - Step 1 的第 1 例在**修复前就是绿的**——说明本机跑不出 150ms 的差，或 `FormatDuration` 的分档已变；
   停下报告实测输出，不要放宽断言。
 - 发现取消路径（`subagentStopped`）也需要时长：**不要**在本计划里给 `subagentStopped.record`
@@ -270,5 +298,5 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run -count=
 - 新增 fanout 分支（例如新的终止状态）时，若它要带 `ran_for`，
   计时点必须是 goroutine 开头这一个 `taskStart`，不要在分支里再取一次 `time.Now()`——
   那正是本计划修的 bug 的形状。
-- `fixedSubagentExecutor` 若因本计划新增了 `delay` 字段：sleep 必须在 `h.mu` 之外。
+- `fixedSubagentExecutor` 因本计划新增了 `delay` 字段：sleep 必须在 `h.mu` 之外。
   这个执行器被多个 fanout goroutine 共用，持锁睡会让并发断言互相阻塞（表现为测试超时而非失败）。

@@ -19,12 +19,18 @@
 
 ## Status
 
-- **Priority**: P3（发生概率低——SQLite 驱动的 `RowsAffected` 实际不报错；但一旦报错，
-  用户看到的是**错的结论**而不是错误）
+- **状态：本期不做（owner 裁决 2026-12-11）**。三个驱动的 `RowsAffected()` 恒返回 nil 错误，
+  这条今天构造不出来；计划保留在 `plans/` 里，等换一个会报错的驱动（或 `dbx.Exec` 改成返回
+  延迟求值的 result）时再派发。**不要**因为它还在 `plans/` 里就派发。
+- **Priority**: P3（防御性一致性：`go.mod` 里的三个驱动——mattn/go-sqlite3、go-sql-driver/mysql、
+  jackc/pgx——`RowsAffected()` 都**恒返回 nil 错误**，所以这条今天不可复现；改它是为了与同文件
+  `AnswerAsk`/`ExpireIfPending` 的既有写法对齐，避免将来换一个会报错的驱动时把 DB 故障翻译成
+  「这个审批已经不在了」这种**错的业务结论**）
 - **Effort**: S
 - **Risk**: LOW（照抄同文件已有的正确写法；不改任何 SQL、签名或状态机）
-- **Depends on**: 无。与 plan 483（同样碰 `pkg/state`，但改的是 `file_service.go`/`session_store.go` 的转录读取）
-  **不同函数、不同文件区域**，可并行；若两者同时落地，按符号定位而非行号。
+- **Depends on**: 无。与 plan 483 不同文件（483 只改 `pkg/run/image_input.go` 与 `pkg/run/image_input_test.go`，
+  `pkg/state/*` 明确在它的范围外）；与 plan 485 同包不同文件（485 改 `pkg/state/session_store.go`），
+  两者可并行，但**各自的 done 判据只核自己的文件**（见 Done criteria）。若同时落地，按符号定位而非行号。
 - **Category**: correctness / 可观测性（state）
 - **Planned at**: commit `10a49b81`（dev），2026-12-10，源码零改动。下文行号均指该提交。
 
@@ -62,20 +68,26 @@
 	return n > 0, err
 ```
 
-**后果**：`RowsAffected` 报错时 `n` 是 0，于是这五个方法把一次**数据库故障**
+**后果**：`RowsAffected` 一旦报错，`n` 就是 0，于是这五个方法把一次**数据库故障**
 报成 `ErrNotPending`（`DenyIfPending` 报成 `(false, nil)`）。
 `ErrNotPending` 在调用方眼里是一个**明确的业务结论**——「你要批的这个审批已经不在了」
 （它已被别人批过、已过期、或已取消），界面上据此说话。
-也就是说，一次连接层/驱动层的失败会被翻译成一个错误的、可读的事实告诉用户和模型，
+也就是说，一次驱动层的失败会被翻译成一个错误的、可读的事实告诉用户和模型，
 而真正的错误连日志都没有。
 
-这五处都是**审批生命周期**的写入端点：`Approve`/`Deny`/`Cancel`/`DenyWithAnswer`（plan review 的
-「引擎已关闭」判别就写在 `DenyWithAnswer` 的 answer 列里）与 `DenyIfPending`
-（`syncGeneralSubagentRunState` 一类收尾路径用它撤销子代理结束后没人来批的 gate）。
-在 MySQL/PostgreSQL 上 `dbx.Exec`（`pkg/state/dbx/tx.go:144-163`）会把语句包进一个事务并提交，
-提交后拿行数是会失败的（连接被回收、`sql.ErrTxDone` 一类）；
-SQLite（测试跑的方言）的驱动实现实际上不返回错误——所以这条在 SQLite 上不可复现，
-在另外两个方言上是真路径。
+**诚实边界（复核时逐个驱动读过，务必不要把这条当成可复现缺陷）**：`go.mod` 里的三个驱动
+——`mattn/go-sqlite3`（`SQLiteResult.RowsAffected` 直接 `return r.changes, nil`）、
+`go-sql-driver/mysql`（`mysqlResult.RowsAffected` 只读 `affectedRows`，不返回错误）、
+`jackc/pgx/v5` 的 `stdlib`（`driver.RowsAffected(commandTag.RowsAffected())`）——
+**`RowsAffected()` 都恒返回 nil 错误**，而 `dbx.Exec`（`pkg/state/dbx/tx.go:144-163`）
+返回的是一个已经物化的 `sql.Result`，`sql.ErrTxDone` 不会由它冒出。
+所以今天无论哪个方言都构造不出这个失败：这是**防御性一致性**（与同文件
+`AnswerAsk`/`ExpireIfPending` 对齐），不是能演示的 bug。它的价值在于：换一个会报错的驱动、
+或将来 `dbx.Exec` 改成返回延迟求值的 result 时，这五处不会把故障翻译成错的业务结论。
+
+`Approve`/`Deny`/`Cancel`/`DenyWithAnswer` 是审批生命周期的写入端点（plan review 的
+「引擎已关闭」判别就写在 `DenyWithAnswer` 的 answer 列里）。`DenyIfPending` 目前**没有生产调用方**
+（全仓只有定义 `action_service.go:566` 与测试），改它是为了与 `ExpireIfPending` 同形。
 
 ## Current state
 
@@ -117,7 +129,8 @@ func (s *ActionService) Deny(ctx context.Context, id string, reason string) (*Ac
 
 - `TestServiceLifecycle`（`pkg/state/action_service_test.go:163`）已经钉住
   「对已转换的 action 再调一次 → `ErrNotPending`」：`:202` `Approve`、`:217` `Deny`、`:232` `Cancel`、
-  `:191` `AnswerAsk`。**`DenyWithAnswer` 与 `DenyIfPending` 没有这一条。**
+  `:191` `AnswerAsk`。**`DenyWithAnswer` 没有这一条**；`DenyIfPending` 已经有
+  （`:236-247`：第一次 `(true, nil)`、第二次 `(false, nil)`），只有「不存在的 id」那一格没人钉。
 - `TestServiceDatabaseErrors`（`:352-387`）用「关掉 DB」制造错误，
   但那是 `dbx.Exec` 自己失败（走 `if err != nil { return … }` 那一支），
   **碰不到 `RowsAffected`**。
@@ -147,8 +160,9 @@ func (s *ActionService) Deny(ctx context.Context, id string, reason string) (*Ac
 4. **不改 SQL、不改签名、不改 `ErrNotPending` 的语义**：`n == 0`（且无错误）仍然且只表示
    「这条 action 不是 pending 状态」，`WHERE … AND status='pending'` 没匹配到行。
 
-> **诚实的验收边界**：`RowsAffected` 的错误在本仓库测试跑的 SQLite 方言上**无法构造**
-> （mattn/go-sqlite3 的 result 实现恒返回 nil 错误），所以这条修复没有「先红后绿」的端到端用例。
+> **诚实的验收边界**：`RowsAffected` 的错误在本仓库的**三个方言上都构造不出来**
+> （三个驱动的 `RowsAffected()` 都恒返回 nil 错误，见 Why 的诚实边界），所以这条修复没有
+> 「先红后绿」的端到端用例。
 > 承重验证是：①`_ = err` 在本文件归零（grep 判据）；
 > ②**语义没被改坏**——`n == 0` 仍然报 `ErrNotPending`，由既有 `TestServiceLifecycle`
 > 与新增的 `DenyWithAnswer`/`DenyIfPending` 两例钉住。
@@ -183,7 +197,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/state -coun
 
 ```bash
 grep -n '_ = err' pkg/state/action_service.go      # 期望 5 行：379/401/427/453/581
-grep -n 'ErrNotPending' pkg/state/action_service_test.go   # 记下既有四处断言的行
+grep -n 'ErrNotPending' pkg/state/action_service_test.go   # 记下既有断言的行（实跑 8 行 = 4 条断言 × `if` + `t.Fatalf` 两行）
 ```
 
 **Step 1 — 先补两例语义测试（此时应当绿，是特征化不是回归）。**
@@ -196,10 +210,9 @@ grep -n 'ErrNotPending' pkg/state/action_service_test.go   # 记下既有四处�
    必须 `errors.Is(err, ErrNotPending)`，且 `svc.Get` 回来的 `Status` 仍是 `ActionDenied`、
    `Error` 仍是 `"first"`（第二次调用一个字都没写进去）。
 2. `TestDenyIfPendingReportsWhetherItChangedAnything`：
-   同一个 `CreatePending` 的 action，第一次 `DenyIfPending(ctx, act.ID, "sweep")`
-   必须返回 `(true, nil)` 且 `Get` 回来是 `ActionDenied`；
-   第二次必须返回 `(false, nil)`。
-   再对**不存在的 id**（`"nope"`）调一次，必须返回 `(false, nil)`（`WHERE` 匹配 0 行，不是错误）。
+   前两格（pending → `(true, nil)`、已 denied → `(false, nil)`）**已被既有 `TestServiceLifecycle:236-247`
+   钉住**，本例只为补上缺的那一格：对**不存在的 id**（`"nope"`）调一次，必须返回 `(false, nil)`
+   （`WHERE` 匹配 0 行，不是错误）。前两格可以照抄进同一个用例当回归，但不要声称它们是新增覆盖。
 
 跑 `-run 'TestDeny'`，两例应绿（它们钉的是 `n == 0` 的既有语义，Step 2 不能把它改坏）。
 
@@ -231,7 +244,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run ./pkg/g
 ## Test plan
 
 1. `DenyWithAnswer` 对非 pending 的 action → `ErrNotPending`，且原状态与原 reason 不被覆盖（新增）。
-2. `DenyIfPending` 对 pending → `(true, nil)`；对已 denied → `(false, nil)`；对不存在的 id → `(false, nil)`（新增）。
+2. `DenyIfPending` 对不存在的 id → `(false, nil)`（新增）；对 pending / 已 denied 两格由既有 `TestServiceLifecycle:236-247` 覆盖（回归）。
 3. `Approve`/`Deny`/`Cancel`/`AnswerAsk` 对已转换的 action → `ErrNotPending`（既有 `TestServiceLifecycle:191/202/217/232`，回归）。
 4. DB 已关闭时五个方法仍报错（既有 `TestServiceDatabaseErrors:378-386` 覆盖 Approve/Deny/DenyIfPending，回归）。
 5. 全仓 `_ = err` 在 `pkg/state/action_service.go` 归零（grep 判据，不是测试）。
@@ -244,7 +257,9 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run ./pkg/g
 - `grep -c '_ = err' pkg/state/action_service.go` 输出 `0`。
 - `grep -c 'RowsAffected' pkg/state/action_service.go` 仍是 `7`（没有把某处调用删掉）。
 - 新增两例的名字出现在 `go test -run 'TestDeny' -v` 的输出里且 PASS。
-- 只改「Files to change」列出的两个文件；`git diff --stat -- pkg/state/` 只显示这两个文件。
+- 只改「Files to change」列出的两个文件：`git status --porcelain -- pkg/state/action_service.go pkg/state/action_service_test.go`
+  只列出这两个文件，且 `git diff --stat 10a49b81 -- pkg/state/session_store.go pkg/state/session_store_test.go` 为空。
+  （不要用 `git diff -- pkg/state/`：485 与本计划同批、也改 `pkg/state`；不带提交参数的 `git diff` 在你提交之后恒空。）
 
 ## STOP conditions
 
@@ -263,8 +278,9 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run ./pkg/g
   新增同类转换方法时照 `AnswerAsk` 的四行写，不要再写 `_ = err`。
 - `DenyIfPending` / `ExpireIfPending` 的契约是 `(bool, error)`：
   `bool` 只表示「有没有改到一行」，错误单独走第二个返回值。
-  调用方（例如子代理收尾时撤销无人来批的 gate）应当**先看 error 再看 bool**——
+  `DenyIfPending` 今天**没有生产调用方**（全仓只有定义与测试）；将来把它接进收尾路径
+  （例如撤销子代理结束后没人来批的 gate）时，调用方必须**先看 error 再看 bool**——
   本次修复之后 `false` 不再可能是「其实出错了」。
 - `dbx.Exec`（`pkg/state/dbx/tx.go:144-163`）在 MySQL/PostgreSQL 上把单条写包进事务并提交，
-  在 SQLite 上是裸 `ExecContext`。所以「提交成功但取行数失败」这个窗口只存在于前两个方言；
-  本仓库的 CI 是否覆盖它们由 owner 定，本计划不新增方言测试。
+  在 SQLite 上是裸 `ExecContext`；三个方言返回的 `sql.Result` 都是已物化的，
+  `RowsAffected()` 恒不报错（见 Why 的诚实边界）。本计划不新增方言测试。

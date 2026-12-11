@@ -10,7 +10,10 @@
 > **Drift check (run first)**: `git ls-files --error-unmatch pkg/run/image_input.go
 > pkg/run/image_input_test.go pkg/run/transcript.go pkg/tui/chat_surface.go
 > pkg/tui/chat_session.go` 成功后，跑 `git diff --stat 10a49b81 -- <这五个文件>`
-> 与 `git status --porcelain -- <这五个文件>`。再确认内容锚
+> 与 `git status --porcelain -- <这五个文件>`。**已知漂移（预期，不是 STOP）**：
+> `pkg/tui/chat_session.go` 自基线起已有他人改动（+158/−7），所以第一条命令**非空是正常的**；
+> 第二条必须为空。计划里的行号都指 `10a49b81`，`chat_session.go` 一律按符号找
+> （`func (s *ChatSession) dispatchUserTurnContent`）。再确认内容锚
 > （**行号漂移不算，内容不一致才算 STOP**）：
 >
 > ```bash
@@ -34,9 +37,14 @@
   并诚实地把不一致的那一类写进计划）
 - **Risk**: HIGH（改的是「一个回合该不该被拒绝」的门禁。判错的两个方向都有代价：
   假阴性 ⇒ 把图片发给一个纯文本模型，吃一个 provider 400；
-  假阳性 ⇒ 拒绝一个本可以跑的回合。本计划的设计是**只可能假阳性，不可能假阴性**，
-  且假阳性只出现在一类极窄的输入上——见 Approach 的「可证明的偏差方向」）
-- **Depends on**: 无。与 plan 476–482 全部不同文件。
+  假阳性 ⇒ 拒绝一个本可以跑的回合。本计划的设计是**只可能假阳性，不可能假阴性**——
+  但这条成立的前提是**新循环除了 `entry.FileRefs` 之外还要扫一遍 `entry.Message.Parts`
+  里的内联图片 part**（`parts_json` 里的 `{"type":"image"}` 块：`/migrate` 导入的会话
+  就是这种形状，它们没有 `file_reference`，只看引用会漏掉 ⇒ 假阴性）。
+  假阳性只出现在一类极窄的输入上——见 Approach 的「可证明的偏差方向」）
+- **Depends on**: 无。与 plan 476–482 全部不同文件；与 plan 490（把迁移图片收敛成 `file_reference`）
+  也不同文件——490 落地并回填之后，本计划 Step 3 里那段扫 `entry.Message.Parts` 的循环可以删
+  （那是另一个小改动，见 Maintenance）。
 - **Category**: performance / correctness（run 的图片门禁）
 - **Planned at**: commit `10a49b81`（dev），2026-12-10，源码零改动。下文行号均指该提交。
 
@@ -500,7 +508,8 @@ import (
    // whether a request would carry one, and rehydrating to answer it decoded,
    // downscaled and base64-encoded every image in the conversation on every
    // turn that asked. transcriptCarriesFileReference is the same rule for the
-   // non-image half.
+   // non-image half. An image stored inline in parts_json is answered from the
+   // parsed parts, not from a reference — there is no reference.
    func sessionHistoryCarriesImage(ctx context.Context, r *Runner, sessionID string) bool {
    	sid := strings.TrimSpace(sessionID)
    	if r == nil || r.Deps == nil || r.SessionStore == nil || sid == "" {
@@ -517,6 +526,20 @@ import (
    		// never becomes a part.
    		if entry.Message.Role != llm.RoleUser && entry.Message.Role != llm.RoleTool {
    			continue
+   		}
+   		// An image stored inline in parts_json replays as-is: ParseMessageParts
+   		// rebuilds it as llm.ContentTypeImageBase64 / ImageURL
+   		// (message_parts.go:553-566) and it has no file_reference for the loop
+   		// below to see. /migrate writes exactly this shape (parse.go:378-390,
+   		// codex_parse.go:373-397 and :679-693, workbuddy_parse.go:250-274), and
+   		// so does any part whose SourcePath is empty (usage.go:178-196). The
+   		// old gate saw them because it scanned the rebuilt parts; skipping this
+   		// scan would under-refuse and send pixels to a model that cannot take
+   		// them.
+   		for _, part := range entry.Message.Parts {
+   			if part.Type == llm.ContentTypeImageBase64 || part.Type == llm.ContentTypeImageURL {
+   				return true
+   			}
    		}
    		for _, ref := range entry.FileRefs {
    			if historyRefCarriesAnImage(ctx, r.FileResolver, ref, media) {
@@ -546,18 +569,22 @@ import (
 | 文件不存在 / 打不开 | false | false | 一致 |
 | 引用无法解析（`ResolveFilePath` 返回 !ok） | false | false | 一致 |
 | 存的 mime 是 `application/pdf` / `audio/*` / `video/*` | false | false | 一致 |
-| 存的 mime 是 `image/tiff`、`image/bmp` 等非四种 | false（`ImagePartWithin` :101 拒） | false（嗅探返回 ""） | 一致 |
+| 存的 mime 是 `image/tiff`、`image/bmp` 等非四种，**字节也是非四种** | false（user 行 `ImageFile` 嗅探为空；tool 行 `ImagePartWithin` :101 拒） | false（嗅探返回 ""） | 一致 |
+| 存的 mime 是非四种，但**字节其实是 PNG** | user 行 true（`ImageFile` 只看字节）；tool 行 false（存的 mime 非空时不嗅探，直接喂 `ImagePartWithin`） | true | user 行一致；tool 行**假阳性**（多计，安全方向） |
 | 存的 mime 说是 `image/png`，字节其实是文本 | false（`ImageFile` :229 拒） | false（嗅探返回 ""） | 一致 |
 | mime 为空 + 字节是 PDF + `media.PDF` | false | false | 一致 |
 | mime 为空 + 字节是 PNG | true | true | 一致 |
 | assistant / system 行上的引用 | false（:412 早返回） | false（role 过滤） | 一致 |
+| `parts_json` 内联 `image` 块（`/migrate` 写入，或 `SourcePath` 为空的图片 part；**没有 `file_reference`**） | true（重建后的 `msg.Parts` 里就是图片 part） | true（**必须显式扫 `entry.Message.Parts`**） | 一致（漏扫就是假阴性） |
+| 引用解析成功、文件可读，但该行的占位文本不在（`rehydrateMessageFileMedia:492-503` 找不到 placeholder 就 `continue`） | false | true | 假阳性（多计，安全方向） |
 | **头部有效但编码阶梯拒绝**（>48 MiB、过大 webp、超像素天花板、头之后损坏） | **false**（`UnsendableImageNote` 文本） | **true** | **唯一偏差：假阳性** |
 
 **为什么这个偏差可以接受**：假阳性只发生在「会话里有一张**损坏或超大**的图片」
 且「模型是纯文本的或已记录过一次 provider 拒绝」时——而这个组合下**这个会话本来
 每一个回合都在被拒**。多拒一次的代价是用户再看一遍那句已经在看的话
 （含 `/model` 的恢复指引）；反方向的代价是把像素发给一个收不了的模型，
-吃一个 provider 400 并重发整个会话。门禁自己的设计原则也是这个方向
+吃一个 provider 400 并重发整个会话。**假阴性一侧靠两件事堵住**：引用级谓词与判定树
+逐分支对齐（Step 4 的表格），以及新循环显式扫 `entry.Message.Parts` 里的内联图片（Step 3、Step 5b）。门禁自己的设计原则也是这个方向
 （`image_input.go:71-75`：「refusing an endpoint that actually accepts images is
 worse than sending one request it rejects」——注意那句话说的是**endpoint 未知**
 时宁可放行；这里 endpoint 是**已知不收图片**的，所以放行才是错的那一侧）。
@@ -577,8 +604,10 @@ worse than sending one request it rejects」——注意那句话说的是**endp
    这不是性能优化，是丢消息。
 
 Part A 之后剩下的重复成本是：每回合**一次** `ListTranscriptMessagesWithRefs`
-（最多 5000 行的 SQL + 逐行 `ParseMessage` + `ExtractFileRefInfos`）。
-图片解码、降采样、base64 全部消失，`rehydrateImageReferences` 不再被调用。
+（最多 5000 行的 SQL + 逐行 `ParseMessage` + `ExtractFileRefInfos`），外加 `NativeMediaKinds(ctx, r, sid)`
+自己的一次 store 读（`native_media.go:45-70`；旧实现也调它，不是新增）。
+图片解码、降采样、base64 全部消失，`rehydrateImageReferences` 不再被**门禁**调用
+（`transcriptSession.history` 每回合仍然调它一次——那是请求组装路径，必须保留）。
 
 **不要**顺手做这两件事（都是 owner 的决定，不是本计划的范围）：
 
@@ -610,8 +639,8 @@ Part A 之后剩下的重复成本是：每回合**一次** `ListTranscriptMessa
 
 | 文件 | 改动 | 规模 |
 |---|---|---|
-| `pkg/run/image_input.go` | import 加 `os`、`pkg/state`；新增 `imageSniffBytes`、`readFileHead`、`historyRefCarriesAnImage`；重写 `sessionHistoryCarriesImage` 的循环体与文档注释 | +60 / −9 行 |
-| `pkg/run/image_input_test.go` | 新增 `TestHistoryRefCarriesAnImageJudgesAReferenceWithoutDecodingIt`（表格）、`TestSessionHistoryCarriesImageCountsAnOversizedPictureItCannotDecode`（偏差钉住） | +120 行 |
+| `pkg/run/image_input.go` | import 加 `os`、`pkg/state`；新增 `imageSniffBytes`、`readFileHead`、`historyRefCarriesAnImage`；重写 `sessionHistoryCarriesImage` 的循环体（引用循环 + 一段扫 `entry.Message.Parts` 内联图片的循环）与文档注释 | +75 / −9 行 |
+| `pkg/run/image_input_test.go` | 新增 `TestHistoryRefCarriesAnImageJudgesAReferenceWithoutDecodingIt`（表格）、`TestSessionHistoryCarriesImageCountsAnOversizedPictureItCannotDecode`（偏差钉住）、`TestSessionHistoryCarriesImageCountsAnInlineImagePart`（内联图片） | +170 行 |
 
 **不在范围内**（不要碰）：`pkg/run/transcript.go`、`pkg/llm/*`、
 `pkg/tui/*`、`pkg/gateway/*`、`pkg/state/*`。
@@ -619,7 +648,7 @@ Part A 之后剩下的重复成本是：每回合**一次** `ListTranscriptMessa
 ## Verification
 
 ```bash
-cd /Users/doudou/workspace/unionj-cloud/forebrain-harness
+# 在你自己工作区的根目录执行（不要 `cd` 到别的 checkout——被派发到 worktree 时那会跑错树）
 export PKG_CONFIG_PATH="$PWD/third_party/pdfium/$(go env GOOS)_$(go env GOARCH)"
 
 gofmt -l cmd pkg third_party plugins
@@ -634,8 +663,11 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run -count=
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/llm ./pkg/state ./pkg/tui ./pkg/gateway -count=1
 # 期望：四个都 ok（本计划不改它们，但它们覆盖门禁的调用方与嗅探函数）
 
-CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1
-# 期望：仍然只有那 4 个既有 FAIL 名字，没有新增
+CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -
+# 期望：无输出（FAIL 名单与改动前逐行相同；基线 `10a49b81` 上是
+# `TestImportsAreGroupedStdlibFirst` 与 `TestSQLiteStatementsUnchanged` 两条）。
+# 改动前先跑一次存基线：
+#   FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort > /tmp/arch-before.txt
 ```
 
 不新增包间 import 边（`os` 是标准库，`pkg/state` 已是 `pkg/run` 的依赖），
@@ -647,7 +679,7 @@ CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1
 
 在 `pkg/run/image_input.go` 的 import 块里加 `"os"`（`"log/slog"` 之后）和
 `"github.com/forebrain-harness/forebrain-harness/pkg/state"`（`pkg/llm` 之后）。
-在文件末尾（`sessionHistoryCarriesImage` 之后）加 Approach 第 1 步的
+在文件末尾（`imageInputRefusedModel` 之后——`sessionHistoryCarriesImage` 在它前面）加 Approach 第 1 步的
 `imageSniffBytes` 与 `readFileHead`，注释照抄。
 
 **Verify**:
@@ -689,6 +721,7 @@ grep -c 'rehydrateImageReferences' pkg/run/image_input.go             # 期望 0
 grep -c 'rehydrateImageReferences' pkg/run/transcript.go              # 期望：与改动前一致（定义与其他调用方未被触碰）
 grep -c 'func sessionHistoryCarriesImage' pkg/run/image_input.go      # 期望 1
 grep -c 'ListTranscriptMessagesWithRefs(ctx, sid, 5000)' pkg/run/image_input.go   # 期望 1
+grep -c 'entry.Message.Parts' pkg/run/image_input.go                # 期望 1（内联图片那段扫描）
 ```
 
 **先跑既有测试，这是本步的主要回归网**：
@@ -861,7 +894,7 @@ func TestSessionHistoryCarriesImageCountsAnOversizedPictureItCannotDecode(t *tes
 	textOnly := withSessionModel("deepseek", "deepseek-v4-pro")
 
 	// A real png header, then nothing but zeroes past the decode ceiling. The
-	// file is sparse, so this costs an inode and not 49 MiB of disk.
+	// file is sparse, so this costs an inode and not 48 MiB of disk.
 	huge := filepath.Join(t.TempDir(), "huge.png")
 	head, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=")
 	if err != nil {
@@ -903,19 +936,71 @@ func TestSessionHistoryCarriesImageCountsAnOversizedPictureItCannotDecode(t *tes
 gofmt -l pkg/run/image_input_test.go
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run \
   -run 'TestSessionHistoryCarriesImageCountsAnOversizedPictureItCannotDecode' -count=1 -v
-# 期望：PASS，且耗时在秒级以下（稀疏文件，不真写 49 MiB）
+# 期望：PASS，且耗时在秒级以下（稀疏文件，不真写 48 MiB）
 ```
 
-**这一步也要做红→绿方向的反向确认**：`git stash` 掉 `pkg/run/image_input.go`
-的改动（**只 stash 那一个文件**：`git stash push -- pkg/run/image_input.go`），
-再跑这个测试。期望 **FAIL**（旧实现读整个文件，`ImagePartWithin` 在
-`image_scale.go:94-96` 拒绝，返回 false）。跑完立刻
-`git stash pop` 并 `git diff --stat` 确认改动回来了。
+**这一步也要做红→绿方向的反向确认**，用**手工回退**而不是 stash：
+把 `sessionHistoryCarriesImage` 的循环体临时换回 `rehydrateImageReferences` 版本
+（**保留** `historyRefCarriesAnImage` / `readFileHead` / `imageSniffBytes` 的定义——Step 4 的表格测试
+引用它们，stash 掉整个文件会让 `pkg/run` 编译失败，拿到的是 build failed 而不是红），
+再跑这个测试。期望 **FAIL**，失败信息是 `an oversized picture is counted: the gate reads the header,
+not the ladder's verdict`（旧实现读整个文件，`ImagePartWithin` 在 `image_scale.go:94-96` 拒绝，返回 false）。
+跑完立刻把循环体换回去。
 
-> 若你的工作区里 `pkg/run/image_input.go` 还有其他人的未提交改动，
-> **不要用 stash**——改为手工把 `sessionHistoryCarriesImage` 的循环体临时换回
-> `rehydrateImageReferences` 版本，跑测试，再换回来。任何情况下都不要
+> **不要用 `git stash`**（这个树里可能还有别人的未提交改动）；任何情况下都不要
 > `git checkout --` 或 `git reset --hard`。
+
+### Step 5b — 内联图片（`parts_json` 里的 `image` 块）必须被数到
+
+这一步钉住 Approach 第 3 步新加的那段扫描：一张**内联**存进 `parts_json` 的图片
+（`/migrate` 导入的会话就是这种形状）没有 `file_reference`，只看 `entry.FileRefs` 会漏掉它，
+门禁就会把像素发给一个纯文本模型。在 `pkg/run/image_input_test.go` 末尾追加：
+
+```go
+// TestSessionHistoryCarriesImageCountsAnInlineImagePart pins the half of the
+// gate that has no reference to read: an image stored inline in parts_json
+// (what /migrate writes, and what any part with no source path writes) is
+// replayed as-is, so the gate must count it without opening any file.
+func TestSessionHistoryCarriesImageCountsAnInlineImagePart(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sess := state.NewSessionStore(db, "main")
+	if err := sess.Ensure(ctx, "s1", "s1"); err != nil {
+		t.Fatalf("ensure session: %v", err)
+	}
+	r := &Runner{Deps: &Deps{SessionStore: sess}, FileResolver: PathResolver{}}
+	textOnly := withSessionModel("deepseek", "deepseek-v4-pro")
+
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	// SourcePath is empty, so MessagePartsJSON writes an inline image block and
+	// no file_reference: entry.FileRefs comes back empty for this row.
+	text := "look at this"
+	parts := state.MessagePartsJSON(llm.UserMessage(
+		llm.Text(text),
+		llm.ImageBase64("image/png", base64.StdEncoding.EncodeToString(png)),
+	), text)
+	if _, err := sess.AppendStructuredMessage(ctx, "s1", "user", text, "", parts, "", "", "", "", state.MessageExecTiming{}); err != nil {
+		t.Fatalf("append user row: %v", err)
+	}
+
+	if !sessionHistoryCarriesImage(textOnly, r, "s1") {
+		t.Fatal("an inline image part is not counted: the gate only looked at file references")
+	}
+	if err := ImageTurnRefusal(textOnly, r, "s1", false); err == nil {
+		t.Fatal("a turn replaying an inline image must be refused on a text-only model")
+	}
+}
+```
+
+**Verify**：`FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run -run 'TestSessionHistoryCarriesImageCountsAnInlineImagePart' -count=1 -v` → PASS。
+（`image_input_test.go` 已 import `context` / `encoding/base64` / `os` / `path/filepath` / `testing` / `llm` / `state`，不需要新增。）
 
 ### Step 6 — 全套门禁
 
@@ -931,17 +1016,18 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run \
 | `TestImageTurnRefusalRemembersWithoutBeingATextOnlyModel` | `pkg/run/image_input_test.go`（既有，:523） | 回归网 | `recorded` 分支（:125）仍按记录拒绝 |
 | `TestHistoryRefCarriesAnImageJudgesAReferenceWithoutDecodingIt` | `pkg/run/image_input_test.go` | 单元（新，9 行表格） | 判定树里所有「两边必须一致」的分支 |
 | `TestSessionHistoryCarriesImageCountsAnOversizedPictureItCannotDecode` | `pkg/run/image_input_test.go` | 红→绿（新） | 唯一的偏差方向被钉住：超解码上限的图 ⇒ 计入 ⇒ 拒绝 |
+| `TestSessionHistoryCarriesImageCountsAnInlineImagePart` | `pkg/run/image_input_test.go` | 回归（新，Step 5b） | `parts_json` 内联 `image` 块（无 `file_reference`）必须被数到——漏了就是假阴性 |
 | `pkg/run` / `pkg/llm` / `pkg/state` / `pkg/tui` / `pkg/gateway` 全套 | — | 既有回归 | 全 ok |
 
 **没有基准测试（benchmark），这是刻意的**：本计划的收益是「不再读整张图片」，
 而基准测试要显示它就得在测试里造大图片，那会让 `pkg/run` 的测试套件变慢且占磁盘。
-Step 5 的稀疏文件已经从另一个方向证明了同一件事（旧实现会去读 49 MiB，
+Step 5 的稀疏文件已经从另一个方向证明了同一件事（旧实现会去读 48 MiB + 1 字节，
 新实现只读 512 字节）。若 owner 想要一个数字，见 Maintenance。
 
 ## Done criteria
 
 ```bash
-cd /Users/doudou/workspace/unionj-cloud/forebrain-harness
+# 在你自己工作区的根目录执行（不要 `cd` 到别的 checkout）
 
 # 新代码
 grep -c 'const imageSniffBytes = 512' pkg/run/image_input.go                        # 1
@@ -952,17 +1038,21 @@ grep -c 'func historyRefCarriesAnImage' pkg/run/image_input.go                  
 grep -c 'rehydrateImageReferences' pkg/run/image_input.go                           # 0
 grep -c 'r.pageCount()' pkg/run/image_input.go                                      # 0
 
-# 请求组装路径一行未动
-git diff --stat 10a49b81 -- pkg/run/transcript.go pkg/llm pkg/tui pkg/gateway pkg/state
-# 期望：空输出
+# 请求组装路径一行未动（不能拿 10a49b81 当基线：pkg/llm / pkg/tui / pkg/gateway / pkg/state
+# 自基线起已有 21 个文件的无关改动，基线 diff 永远非空）
+git diff --stat $BASE -- pkg/run/transcript.go pkg/llm pkg/tui pkg/gateway pkg/state
+# 期望：空输出（$BASE = 你开工时的 `git rev-parse HEAD`）
 
 # 只改了这两个文件
-git diff --stat 10a49b81 -- . ':!plans'
-# 期望：只有 pkg/run/image_input.go 与 pkg/run/image_input_test.go（外加 plans/README.md 的状态行）
+git diff --stat $BASE -- . ':!plans'
+# 期望：只有 pkg/run/image_input.go 与 pkg/run/image_input_test.go
+git status --porcelain
+# 期望：这两个文件 + plans/README.md 的状态行（若你被要求维护索引）
 
 # 新测试
 grep -c 'func TestHistoryRefCarriesAnImageJudgesAReferenceWithoutDecodingIt' pkg/run/image_input_test.go   # 1
 grep -c 'func TestSessionHistoryCarriesImageCountsAnOversizedPictureItCannotDecode' pkg/run/image_input_test.go   # 1
+grep -c 'func TestSessionHistoryCarriesImageCountsAnInlineImagePart' pkg/run/image_input_test.go   # 1
 
 # 守卫与 fail-open 方向都还在
 grep -c 'if r == nil || r.Deps == nil || r.SessionStore == nil || sid == ""' pkg/run/image_input.go   # ≥1
@@ -998,8 +1088,16 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/llm ./pkg/s
    （`os` 是标准库，`pkg/state` 已是 `pkg/run` 的依赖）。新增失败说明动了别的。STOP。
 8. 有人（或你自己）提议把新谓词的假阳性也消掉，方法是「读整个文件但不 base64」：
    那仍然要读整张图，收益的大头（I/O 与内存）就没了。STOP，把提议交给 owner。
+9. 你发现 `entry.Message.Parts` 里的内联图片在重建后**不会**变成图片 part
+   （`ParseMessageParts` 的 `image` 分支变了，或 `MessagePartsJSON` 不再写内联块）：
+   Step 5b 的前提不成立，STOP 并汇报——**不要**因此删掉那段扫描。
 
 ## Maintenance
+
+- **plan 490 落地后可以删掉 Step 3 的内联扫描**：`plans/490-migrated-images-become-file-references.md`
+  把 `/migrate` 写入的内联块换成 `file_reference` 并回填已导入的行；回填完成后
+  （那个计划的 `TestBackfillLeavesNoInlineImageBlocks` 绿）本计划 Step 3 的那段循环只剩 URL 型内联图片
+  还靠它——删不删由 owner 决定，删之前先跑那个测试。
 
 - **判定树会变**：`rehydrateMessageFileMedia`（`transcript.go:411-507`）和
   `rehydrateNativeMediaReference`（:554-587）是 `historyRefCarriesAnImage` 的
@@ -1009,8 +1107,8 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/llm ./pkg/s
 - **想要一个性能数字**：给 `pkg/run` 加一个 `BenchmarkSessionHistoryCarriesImage`，
   夹具用 `t.TempDir()` 下一张真实的大图（≥3 MiB，触发 `ImagePartWithin` 的
   降采样阶梯），会话里放 20 行各带一张。跑
-  `go test -tags fts5 ./pkg/run -run '^$' -bench BenchmarkSessionHistoryCarriesImage -benchtime 10x`
-  对比改动前后。**不要**把这个基准提交进仓库（它需要几 MB 的测试资产），
+  `FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run -run '^$' -bench BenchmarkSessionHistoryCarriesImage -benchtime 10x`
+  （先 `export PKG_CONFIG_PATH=…`）对比改动前后。**不要**把这个基准提交进仓库（它需要几 MB 的测试资产），
   只在需要向 owner 报数时临时跑。
 - **若 owner 决定做 Part B 里的 SQL 快路径**：正确的形状是给
   `fb_transcript` 加一个 `has_file_ref` 之类的生成列或索引，

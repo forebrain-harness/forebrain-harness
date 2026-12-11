@@ -8,8 +8,12 @@
 > maintain the index.
 >
 > **Drift check (run first)**: `git ls-files --error-unmatch pkg/run/supervisor.go
-> pkg/run/subagent.go pkg/gateway/run_control.go pkg/run/supervisor_test.go` 成功后，跑
-> `git diff --stat 10a49b81 -- <这四个文件>` 与 `git status --porcelain -- <这四个文件>`。
+> pkg/run/subagent.go pkg/run/subagent_test.go pkg/gateway/run_control.go pkg/run/supervisor_test.go`
+> 成功后，跑 `git diff --stat 10a49b81 -- <这五个文件>` 与 `git status --porcelain -- <这五个文件>`。
+> **已知漂移（预期，不是 STOP）**：`10a49b81` 之后 dev 上已有 11 个提交，`pkg/run/subagent.go`（+148/−33）
+> 与 `pkg/run/subagent_test.go`（+204/−19）被改过，所以第一条命令**非空是正常的**；第二条必须为空。
+> 计划里所有行号都指 `10a49b81`，`subagent.go` 一律按符号重新定位
+> （`func syncGeneralSubagentRunState`、`func continueSubagentRecord`）。
 > 再确认内容锚（**行号漂移不算，内容不一致才算 STOP**）：
 >
 > ```bash
@@ -24,7 +28,8 @@
   而运维手上没有任何一条线索）
 - **Effort**: S
 - **Risk**: LOW（纯增量：只加日志，不改控制流、不改返回值、不加重试、不加定时器）
-- **Depends on**: 无。与 plan 478 同样碰 `pkg/run`，但**不同文件**（478 改 `runner.go` 与 `pkg/tool`），可并行。
+- **Depends on**: **plan 476**（两者都改 `pkg/run/subagent.go` 与 `pkg/run/subagent_test.go`，必须 476 先落地）。
+  与 plan 478 同包不同文件（478 改 `runner.go` 与 `pkg/tool`），可并行。
   与 plan 480（被遗弃 run 的回收）语义相关但独立：480 修的是「谁来收拾」，本计划修的是「收拾失败要留痕」。
 - **Category**: correctness / 可观测性（run + gateway）
 - **Planned at**: commit `10a49b81`（dev），2026-12-10，源码零改动。下文行号均指该提交。
@@ -109,8 +114,12 @@ UPDATE fb_runs SET status=?, updated_at=? WHERE id=? AND status IN (?, ?)`,
 ### 后果
 
 `SetStatus(…, RunStatusDone)` 失败 = `fb_runs` 里这一行仍然是 `running` 或 `waiting_action`。
-而 `SessionHasLiveRun`（`pkg/state/runrt.go:1604+`）正是 `CreateRun` 用来拒绝
-「一个会话同时只能有一个活 run」的判据。于是：
+`CreateRun`（`pkg/state/runrt.go:740-790`）用同一条谓词 `livePrimaryRunConditionFor`（`:228-239`）
+在 `INSERT … WHERE NOT EXISTS` 里拒绝第二个活 run；`SessionHasLiveRun`（`:1604`）是同一谓词的读侧
+（`pkg/process/cron_service.go:144`、`pkg/tui/commands.go:3390`、`pkg/turn/rewind.go:137` 用它）。
+注意谓词本身（`:237-238` 与 `:760-761` 的注释）：**`waiting_action` 无条件挡人，停在 `running` 的行
+只在 owner lease 仍新鲜时挡人**——所以下面第 2 条是有限成立的：lease 过期后先动它的是回收器，
+不是下一条消息。于是：
 
 1. 用户看到 turn 正常结束了（UI 走的是 `Controller.Release`/`Finish`，不读这一行）；
 2. 下一条消息被拒——会话「卡在忙」；
@@ -181,8 +190,11 @@ UPDATE fb_runs SET status=?, updated_at=? WHERE id=? AND status IN (?, ?)`,
 		slog.Error("pinned primary model is no longer configured; the runner keeps serving it",
 ```
 
-约定：**`slog.Error`**（不是 Warn——这是需要人看一眼的故障）、
+约定：**`slog.Error` / `slog.ErrorContext`**（不是 Warn——这是需要人看一眼的故障）、
 **消息是一个动词短语**、**`run_id` 用下划线**、**`err` 放最后**。
+在 `pkg/run` 里，凡形参带 `context.Context` 的函数必须用 `slog.ErrorContext(ctx, …)`
+（`pkg/architecture` 的 `TestEngineLogsCarryContext` 钉住；`pkg/run/subagent.go` 既有的两处
+日志就是 `slog.WarnContext`，`:3778`、`:5697`）。
 
 ### import 现状
 
@@ -190,7 +202,7 @@ UPDATE fb_runs SET status=?, updated_at=? WHERE id=? AND status IN (?, ?)`,
 - `pkg/gateway/run_control.go` 已有 `slog`（`:269` 在用）。
 - `pkg/run/supervisor.go` 的 import 块（`:4-19`）**没有** `log/slog`，需要加。
   `pkg/run` 包内 `runner.go`/`config.go` 都在用 `slog`，所以这不是新的包依赖，
-  `scripts/graph.json` 不会变。
+  `pkg/architecture/testdata/graph.json` 不会变（`scripts/graph.json` 不存在）。
 
 ## Approach
 
@@ -198,9 +210,18 @@ UPDATE fb_runs SET status=?, updated_at=? WHERE id=? AND status IN (?, ?)`,
 
 ```go
 	if <op>Err := X(...); <op>Err != nil {
-		slog.Error("<动词短语>", "run_id", <id>, …, "err", <op>Err)
+		slog.ErrorContext(<ctx>, "<动词短语>", "run_id", <id>, …, "err", <op>Err)
 	}
 ```
+
+**`pkg/run` 的 10 处必须用 `slog.ErrorContext`，不能写裸 `slog.Error`**：`pkg/architecture` 的
+`TestEngineLogsCarryContext`（`cache_test.go:2039`）对 `engineLogPackages = {run, turn, assembly, llm, tool}`
+里的每个函数检查一条规则——**形参里有 `context.Context` 的函数必须走 `slog.<Level>Context`**。
+这 10 处全在这样的函数里（`settleRunError(runCtx …)`、`finishSupervisedRun(runCtx …)`、
+`syncGeneralSubagentRunState(fac, ctx, …)`、`continueSubagentRecord(ctx, …)`），
+写成裸 `slog.Error` 会让 `pkg/architecture` **多一条 FAIL**，本计划自己的门禁立刻红。
+`<ctx>` 用该函数自己的形参（`runCtx` / `ctx`）；写入仍然用 `bg`，日志不需要。
+`pkg/gateway/run_control.go` 的那一处不在 `engineLogPackages` 里，`slog.Error` 保持不变。
 
 三条硬约束：
 
@@ -264,15 +285,19 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway -co
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/turn ./pkg/state -count=1
 ```
 
-`pkg/architecture` 的既存 FAIL 名单必须不变：
+`pkg/architecture` 的既存 FAIL 名单必须不变（基线 `10a49b81` 实跑是
+`TestImportsAreGroupedStdlibFirst` 与 `TestSQLiteStatementsUnchanged` 两条；判据是**名单不变**，不看个数）：
 
 ```bash
-FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort
+# 改动前
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort > /tmp/arch-before.txt
+# 改动后（必须无输出）
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -
 ```
 
-改动前后各跑一次，输出逐行相同（本提交已有 4 个既存 FAIL）。
 `supervisor.go` 新增的是 stdlib `log/slog`，不产生新的内部包边，
-所以 `scripts/graph.json` 不应有 diff；若有，**STOP**。
+所以**不需要**重跑 `scripts/package-graph.sh`（它写的是 `pkg/architecture/testdata/graph.json`，
+不是 `scripts/graph.json`——那个路径不存在）。
 
 ## Steps
 
@@ -338,25 +363,25 @@ func (o Options) settleRunError(runCtx context.Context, runID string, err error)
 		return err
 	}
 	if clearErr := o.RunRT.ClearWait(bg, runID); clearErr != nil {
-		slog.Error("clear run wait", "run_id", runID, "err", clearErr)
+		slog.ErrorContext(runCtx, "clear run wait", "run_id", runID, "err", clearErr)
 	}
 	// A refusal without words ends the turn the way a user cancel does: the
 	// refusal is already recorded on the parked call, and the run says
 	// cancelled rather than failed (plan 129).
 	if errors.Is(err, context.Canceled) || errors.Is(err, ErrTurnStoppedByRejection) {
 		if statusErr := o.RunRT.SetStatus(bg, runID, state.RunStatusCancelled); statusErr != nil {
-			slog.Error("set run status", "run_id", runID, "status", string(state.RunStatusCancelled), "err", statusErr)
+			slog.ErrorContext(runCtx, "set run status", "run_id", runID, "status", string(state.RunStatusCancelled), "err", statusErr)
 		}
 		if descErr := o.RunRT.CancelRunningDescendants(bg, runID); descErr != nil {
-			slog.Error("cancel running descendants", "run_id", runID, "err", descErr)
+			slog.ErrorContext(runCtx, "cancel running descendants", "run_id", runID, "err", descErr)
 		}
 		return err
 	}
 	if statusErr := o.RunRT.SetStatus(bg, runID, state.RunStatusFailed); statusErr != nil {
-		slog.Error("set run status", "run_id", runID, "status", string(state.RunStatusFailed), "err", statusErr)
+		slog.ErrorContext(runCtx, "set run status", "run_id", runID, "status", string(state.RunStatusFailed), "err", statusErr)
 	}
 	if descErr := o.RunRT.FailRunningDescendants(bg, runID); descErr != nil {
-		slog.Error("fail running descendants", "run_id", runID, "err", descErr)
+		slog.ErrorContext(runCtx, "fail running descendants", "run_id", runID, "err", descErr)
 	}
 	return err
 }
@@ -366,16 +391,17 @@ func (o Options) settleRunError(runCtx context.Context, runID string, err error)
 
 ```go
 	if clearErr := o.RunRT.ClearWait(bg, runID); clearErr != nil {
-		slog.Error("clear run wait", "run_id", runID, "err", clearErr)
+		slog.ErrorContext(runCtx, "clear run wait", "run_id", runID, "err", clearErr)
 	}
 	if statusErr := o.RunRT.SetStatus(bg, runID, state.RunStatusDone); statusErr != nil {
-		slog.Error("set run status", "run_id", runID, "status", string(state.RunStatusDone), "err", statusErr)
+		slog.ErrorContext(runCtx, "set run status", "run_id", runID, "status", string(state.RunStatusDone), "err", statusErr)
 	}
 	return res, pre, nil
 ```
 
-`runCtx` 形参在这两处仍然未被使用（现状如此），**不要**因为「反正加了日志」就把它换成写入的 ctx——
-`bg` 是刻意的，run 的 ctx 此刻可能已取消。
+`runCtx` 形参现在**只用于日志**（`slog.ErrorContext(runCtx, …)`），写入仍然用 `bg`——
+`bg` 是刻意的，run 的 ctx 此刻可能已取消；日志用 `runCtx` 只是为了满足
+`pkg/architecture` 的 `TestEngineLogsCarryContext`，不需要它还活着。
 
 **Verify**：
 
@@ -387,44 +413,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run \
   -run TestSettleRunErrorReportsAStatusWriteItCouldNotMake -count=1     # 期望 PASS
 ```
 
-### Step 3 — `pkg/run/subagent.go`
-
-`:2663-2665`（`syncGeneralSubagentRunState` 尾部）改为：
-
-```go
-		if clearErr := fac.Owner.RunRT.ClearWait(bg, entry.RunID); clearErr != nil {
-			slog.Error("clear subagent run wait", "run_id", entry.RunID, "err", clearErr)
-		}
-	}
-	if statusErr := fac.Owner.RunRT.SetStatus(bg, entry.RunID, status); statusErr != nil {
-		slog.Error("set subagent run status", "run_id", entry.RunID, "status", string(status), "err", statusErr)
-	}
-}
-```
-
-（注意第一处的缩进：它在 `if wait != nil { … }` 块内。）
-
-`:3655-3657` 改为：
-
-```go
-	if fac.Owner != nil && fac.Owner.RunRT != nil && strings.TrimSpace(record.RunID) != "" {
-		if statusErr := fac.Owner.RunRT.SetStatus(ctx, record.RunID, state.RunStatusRunning); statusErr != nil {
-			slog.Error("set subagent run status", "run_id", record.RunID, "status", string(state.RunStatusRunning), "err", statusErr)
-		}
-	}
-```
-
-这一处用的是 `ctx`（原样保留），不是 `bg`：它在 run 开头，ctx 还活着。
-
-**Verify**：
-
-```bash
-grep -c '_ = fac.Owner.RunRT\.' pkg/run/subagent.go    # 期望 0
-gofmt -l pkg/run                                        # 无输出
-CGO_ENABLED=1 go vet -tags fts5 ./pkg/run               # 无输出
-```
-
-### Step 4 — 第二个红→绿测试（`pkg/run/subagent_test.go`）
+### Step 3 — 第二个红→绿测试（`pkg/run/subagent_test.go`）
 
 在 `pkg/run/subagent_test.go` 末尾追加（`log/slog` 已在 `subagent.go:9` 使用，
 测试文件按需补 `bytes`、`log/slog`、`strings`）：
@@ -466,9 +455,49 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run \
   -run TestSyncGeneralSubagentRunStateReportsAStatusWriteItCouldNotMake -count=1
 ```
 
-先确认它在 Step 3 之前是**红的**（如果你已经做完 Step 3，
-`git stash` 一下再跑，然后 `git stash pop`；或者接受它是绿的并核对 Step 3 的 diff）。
-Step 3 之后必须 PASS。
+**必须先红**：本步排在 Step 4 的改动之前，所以现在跑这个测试必须是**红的**（报 `left no trace`）。
+如果它已经绿了，说明内容锚漂移（`subagent.go` 那三处已被别人改成会记日志），**STOP**。
+**不要**用 `git stash` 去制造红态——这个树里可能还有别人的未提交改动。
+
+### Step 4 — `pkg/run/subagent.go`
+
+`:2663-2665`（`syncGeneralSubagentRunState` 尾部）改为：
+
+```go
+			if clearErr := fac.Owner.RunRT.ClearWait(bg, entry.RunID); clearErr != nil {
+				slog.ErrorContext(ctx, "clear subagent run wait", "run_id", entry.RunID, "err", clearErr)
+			}
+		}
+		if statusErr := fac.Owner.RunRT.SetStatus(bg, entry.RunID, status); statusErr != nil {
+			slog.ErrorContext(ctx, "set subagent run status", "run_id", entry.RunID, "status", string(status), "err", statusErr)
+		}
+	}
+```
+
+（注意第一处的缩进：它在 `if wait != nil { … }` 块内。日志用本函数自己的 `ctx` 形参，
+写入仍用 `bg`；写成裸 `slog.Error` 会让 `pkg/architecture` 多一条 FAIL，见 Approach。）
+
+`:3655-3657` 改为：
+
+```go
+		if fac.Owner != nil && fac.Owner.RunRT != nil && strings.TrimSpace(record.RunID) != "" {
+			if statusErr := fac.Owner.RunRT.SetStatus(ctx, record.RunID, state.RunStatusRunning); statusErr != nil {
+				slog.ErrorContext(ctx, "set subagent run status", "run_id", record.RunID, "status", string(state.RunStatusRunning), "err", statusErr)
+			}
+		}
+```
+
+这一处用的本来就是 `ctx`（它在 run 开头，ctx 还活着）。
+
+**Verify**：
+
+```bash
+grep -c '_ = fac.Owner.RunRT\.' pkg/run/subagent.go    # 期望 0
+gofmt -l pkg/run                                        # 无输出
+CGO_ENABLED=1 go vet -tags fts5 ./pkg/run               # 无输出
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run \
+  -run TestSyncGeneralSubagentRunStateReportsAStatusWriteItCouldNotMake -count=1   # 期望 PASS
+```
 
 ### Step 5 — `pkg/gateway/run_control.go`
 
@@ -494,10 +523,13 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway -co
 export PKG_CONFIG_PATH="$PWD/third_party/pdfium/$(go env GOOS)_$(go env GOARCH)"
 gofmt -l cmd pkg third_party plugins
 CGO_ENABLED=1 go vet -tags fts5 ./...
-FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run ./pkg/gateway ./pkg/turn ./pkg/state ./pkg/tui -count=1
-FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort
-git diff --stat -- scripts/graph.json     # 期望：无输出
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run ./pkg/gateway ./pkg/turn ./pkg/state -count=1
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -   # 期望：无输出
 ```
+
+（`pkg/tui` 不在收工门里：它与本计划零文件交集，而 dev 上 `pkg/tui` 有两条与本计划无关的既存红
+——`TestConnectPanelReportsBusyInputInsteadOfPrinting`、`TestModalTakesTheTerminalWhileTheReaderWaits`，
+见 `plans/README.md` 的 486 执行记录。`scripts/graph.json` 不存在，不要去 diff 它。）
 
 ## Test plan
 
@@ -522,23 +554,27 @@ git diff --stat -- scripts/graph.json     # 期望：无输出
 grep -c '_ = o.RunRT\.' pkg/run/supervisor.go                 # 0
 grep -c '_ = fac.Owner.RunRT\.' pkg/run/subagent.go           # 0
 grep -c '_ = s.RunRT.SetStatus' pkg/gateway/run_control.go    # 0
-[ "$(grep -c 'slog.Error(' pkg/run/supervisor.go)" -ge 7 ]
-[ "$(grep -c 'slog.Error("set subagent run status"\|slog.Error("clear subagent run wait"' pkg/run/subagent.go)" = "3" ]
+[ "$(grep -c 'slog.ErrorContext(' pkg/run/supervisor.go)" -ge 7 ]
+[ "$(grep -c 'slog.ErrorContext("set subagent run status"\|slog.ErrorContext("clear subagent run wait"' pkg/run/subagent.go)" = "3" ]
+# （`pkg/run` 的 10 处必须带 Context：裸 `slog.Error` 会让 pkg/architecture 的
+#   TestEngineLogsCarryContext 多一条 FAIL，本计划自己的门禁立刻红。）
 
 # 2. 控制流没变：返回值一行都没动
-git diff 10a49b81 -- pkg/run/supervisor.go pkg/run/subagent.go pkg/gateway/run_control.go \
-  | grep -E '^[+-]\s*return ' | sort | uniq -c       # 期望：没有任何一行 return 被删或改
+#    （不能拿 10a49b81 当基线：subagent.go 自基线起已有他人改动，diff 里会带上别人的 return 行。）
+#    用你开工时的 HEAD（先 `git rev-parse HEAD` 记下来，下面写作 $BASE）：
+git diff $BASE -- pkg/run/supervisor.go pkg/run/subagent.go pkg/gateway/run_control.go \
+  | grep -E '^[+-]\s*return ' | sort | uniq -c       # 期望：无输出
 
 # 3. 没有新增 helper、没有新增定时器、没有重试
-git diff 10a49b81 -- pkg/run pkg/gateway | grep -E '^\+' \
+git diff $BASE -- pkg/run/supervisor.go pkg/run/subagent.go pkg/gateway/run_control.go | grep -E '^\+' \
   | grep -E 'func |time\.(After|NewTimer|NewTicker|Sleep)|for .*retry'    # 期望：无输出
 
 # 4. 注释里那条 owner 判断还在
 grep -c 'that refusal is the mechanism working' pkg/gateway/run_control.go   # 1
 
 # 5. 两个新测试存在且通过
-grep -c 'TestSettleRunErrorReportsAStatusWriteItCouldNotMake' pkg/run/supervisor_test.go             # 1
-grep -c 'TestSyncGeneralSubagentRunStateReportsAStatusWriteItCouldNotMake' pkg/run/subagent_test.go  # 1
+grep -c '^func TestSettleRunErrorReportsAStatusWriteItCouldNotMake' pkg/run/supervisor_test.go             # 1
+grep -c '^func TestSyncGeneralSubagentRunStateReportsAStatusWriteItCouldNotMake' pkg/run/subagent_test.go  # 1（不带 `^func` 会数到 doc 注释里的那一行 = 2）
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run \
   -run 'TestSettleRunErrorReportsAStatusWriteItCouldNotMake|TestSyncGeneralSubagentRunStateReportsAStatusWriteItCouldNotMake' \
   -count=1 -v                                                                                         # 两个 PASS
@@ -559,18 +595,22 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run ./pkg/g
 3. **发现某处 `_ = …RunRT.` 的错误其实是预期的 no-op**（即返回的不是 nil 而是一个
    「已被终结」的哨兵错误）。这与本计划的前提矛盾（`runrt.go:1589-1592` 显示 no-op 返回 nil），
    停下报告，不要给日志加分级判断。
-4. **`pkg/architecture` FAIL 名单变长**，或 `scripts/graph.json` 出现 diff。
+4. **`pkg/architecture` FAIL 名单变长**（与 `/tmp/arch-before.txt` diff 非空）。
 5. **`pkg/gateway` 出现与 `finishRun` 顺序有关的新失败**（队列释放、对等 turn、run 锁）。
    那说明你动了不该动的行。
 6. **想顺手把 `subagent.go:2647` 的 `wait, _ :=` 或 `:2650`/`:2652` 的 Action 错误也加上日志**。
    不要——它们是读和有意的降级链，不是终态写入。见 Maintenance。
 7. **`slog.SetDefault` 的测试互相干扰**（同包并行测试抢全局默认 logger）。
-   本仓库既有 17 处同样写法，都没有用 `t.Parallel()`；**不要给新测试加 `t.Parallel()`**。
+   本仓库测试里 `slog.SetDefault` 有 23 处（12 个文件；`pkg/run` 内是 `orchestration_llm_test.go`
+   与 `streaming_tools_test.go` 各 2 处），没有一处与 `t.Parallel()` 同函数；
+   **不要给新测试加 `t.Parallel()`**。
    如果仍然观察到串扰，停下报告，不要改成注入 logger 的方案（那要给 `Options` 加字段）。
 
 ## Maintenance
 
-- **新增 run 状态写入点时**：照本计划的形状写——`if <op>Err := …; <op>Err != nil { slog.Error(…) }`，
+- **新增 run 状态写入点时**：照本计划的形状写——`if <op>Err := …; <op>Err != nil { slog.ErrorContext(<ctx>, …) }`
+  （`pkg/run` 里形参带 `context.Context` 的函数必须用 Context 形式，否则 `pkg/architecture` 会红；
+  `pkg/gateway` 不在 `engineLogPackages` 里，用 `slog.Error`），
   消息带动词短语，键带 `run_id`，`err` 放最后。不要用 `_ =`。
   判据很简单：**写入失败会让 `fb_runs` 停留在一个与事实不符的状态吗？**
   会 → 记日志；不会（纯读、或已有降级链）→ 按现状处理。

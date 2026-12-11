@@ -10,10 +10,11 @@
 > **Drift check (run first)**: `git ls-files --error-unmatch pkg/turn/scheduler.go
 > pkg/turn/events.go pkg/turn/scheduler_test.go pkg/turn/events_test.go` 成功后，跑
 > `git diff --stat 10a49b81 -- <这四个文件>` 与 `git status --porcelain -- <这四个文件>`。
-> 再确认内容锚（**行号漂移不算，内容不一致才算 STOP**）：
+> **期望：两条命令都无输出**（这四个文件自基线起没人动过，实测为空）。若第一条有输出而内容锚仍吻合，
+> 继续（行号漂移不算）。再确认内容锚（**行号漂移不算，内容不一致才算 STOP**）：
 >
 > ```bash
-> grep -c 'defer s.release(' pkg/turn/scheduler.go        # 期望 5（其中 3 处是 fire goroutine）
+> grep -c 'defer s.release(' pkg/turn/scheduler.go        # 期望 3（三个 fire goroutine 各一处：:235 / :278 / :524）
 > grep -c 'recover()' pkg/turn/scheduler.go               # 期望 0
 > grep -n 'r.ReapOnce(ctx)' pkg/turn/events.go            # 期望 1 处命中，在 Start 里
 > ```
@@ -73,11 +74,11 @@
 1. **进程没了**。goroutine 的 panic 冒不到任何 `recover`，Go 运行时打印栈然后 `exit(2)`。
    一个后台定时任务的 bug 变成了整个 harness 的崩溃——所有正在跑的会话、
    所有未落盘的 UI 状态，一起消失。
-2. **就算进程活着，claim 也会泄漏**。`s.claim(job.ID)`（`:205`）与 `s.release(job.ID)`
+2. **claim 会不会泄漏，取决于 defer 的注册顺序**。`s.claim(job.ID)`（`:205`）与 `s.release(job.ID)`
    是「同一个 job 不能并发 fire」的进程内互斥。`defer s.release` 在 panic 展开时**是会执行的**
-   （defer 在 panic 传播期间照常运行），所以这一条今天其实没问题——
-   但一旦有人把 recover 加在 release **之外**（顺序写反），release 就不会执行，
-   那个 job 永远不能再 fire。Step 2 的测试同时钉住这两点。
+   （defer 在 panic 传播期间照常运行），所以这一条今天其实没问题。
+   加了 recover 之后也一样：Go 的 defer 是 LIFO，**无论 recover 注册在 release 之前还是之后，
+   `s.release` 都会执行**（顺序只决定「先恢复还是先释放」）。Step 2 的测试钉住「claim 已释放」。
 
 ### 仓库既有的 recover 写法（照抄这两个）
 
@@ -213,8 +214,9 @@ func (r AbandonedRunReaper) Start(ctx context.Context) (stop func()) {
 一个被取消的 turn 已经写下的文件仍然是用户该收到的。
 
 换 ctx 真正买到的是：`ReapOnce` 里**其余**尊重 ctx 的部分（`ReapAbandonedRuns` 的 DB 读、
-`r.Publish` 的事件写、`subagentSpawnFacts` 的事件读、以及 `for` 循环里下一个 run 的 Settle 调用）
-能被 `stop()` 打断，而且首轮的行为与后续轮次一致。
+`r.Publish` 的事件写、`subagentSpawnFacts` 的事件读）能被 `stop()` 打断，而且首轮的行为与后续轮次一致。
+（**Settle 调用不在其中**：两个生产实现都转发给 `CollectRunDeliverables`，它用
+`context.WithoutCancel` 脱离取消，见上一段。）
 **不要**为了让 `stop()` 更快而去动 `deliverables.go:259` 的 `WithoutCancel`。
 
 ## Files to change
@@ -247,14 +249,20 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway ./p
 Part B 之后首轮的 `ReapOnce` 跑在 loop goroutine 上而 `stop()` 在调用方 goroutine 上，
 两条都需要竞态检查过一遍。
 
-`pkg/architecture` 既存 FAIL 名单必须不变（本提交 4 个）：
+`pkg/architecture` 既存 FAIL 名单必须不变（基线 `10a49b81` 实跑是
+`TestImportsAreGroupedStdlibFirst` 与 `TestSQLiteStatementsUnchanged` 两条；判据是**名单不变**，不看个数）：
 
 ```bash
-FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort
+# 改动前
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort > /tmp/arch-before.txt
+# 改动后（必须无输出）
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -
 ```
 
-本计划不新增 import（`log/slog` 在 `scheduler.go` 已用于 `Log *slog.Logger` 字段，
-`events.go` 已在 `:490`/`:531` 用 `slog.ErrorContext`），所以 `scripts/graph.json` 不应有 diff。
+本计划不新增生产文件的 import（`log/slog` 在 `scheduler.go` 已用于 `Log *slog.Logger` 字段，
+`events.go` 已在 `:490`/`:531` 用 `slog.ErrorContext`；测试文件要补 `bytes`/`log/slog` 不影响包图），
+所以**不需要**重跑 `scripts/package-graph.sh`（它写 `pkg/architecture/testdata/graph.json`，
+不是 `scripts/graph.json`——那个路径不存在）。
 
 ## Steps
 
@@ -273,6 +281,7 @@ func TestSchedulerAFireThatPanicsKeepsTheProcessAndReleasesItsClaim(t *testing.T
 	store := testStore(t)
 	var logs bytes.Buffer
 	now := time.Date(2026, 3, 15, 8, 0, 0, 0, time.UTC)
+	clock := now // 可变：第二轮 fire 之前要把它推过 next_run_at（见下面第二段注释）
 	job := state.CronJob{ID: "job-panic", Ag: "main", ProjectID: "prj-1", Sched: "every 1h", Prompt: "x", Enabled: true}
 	if err := ApplySchedule(&job, now.Add(-2*time.Hour)); err != nil {
 		t.Fatalf("ApplySchedule: %v", err)
@@ -289,7 +298,7 @@ func TestSchedulerAFireThatPanicsKeepsTheProcessAndReleasesItsClaim(t *testing.T
 			// 路径；它 panic 就是本测试要模拟的事故。
 			StartFire:    func(context.Context, CronFire) error { panic("the fire's runtime panicked") },
 			FireRunState: func(context.Context, string) (FireRun, error) { return FireRun{}, nil },
-			Now:          func() time.Time { return now },
+			Now:          func() time.Time { return clock },
 		},
 	}
 
@@ -309,6 +318,10 @@ func TestSchedulerAFireThatPanicsKeepsTheProcessAndReleasesItsClaim(t *testing.T
 	}
 
 	// claim 已经还回去了，所以同一个 job 下一轮还能被 fire 一次。
+	// 第一次 fire 已经把 next_run_at 推到 now+1h（`nextFire` → `ParseSchedule("every 1h", now)`），
+	// 而 `DueJobs` 只返回 `next_run_at <= now` 的行——**时钟停在 now，第二轮一条都不会 fire**。
+	// 照既有 `TestSchedulerHoldsAJobWhileItsFireRuns`（`scheduler_test.go:753`）的写法把时钟推过下一轮。
+	clock = now.Add(2 * time.Hour)
 	s.RunDue(ctx)
 	waitIdle(t, s)
 	if got := strings.Count(logs.String(), "cron: fire panicked"); got != 2 {
@@ -510,9 +523,11 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/turn \
   -run 'TestAbandonedRunReaper' -count=1 -v
 ```
 
-最后一条必须**三个都 PASS**：新测试，加上既有的
-`TestAbandonedRunReaperStartDoesNotWaitForItsFirstPass`（owner 裁决守卫）。
-如果既有那个测试挂了，说明你动了首轮的位置（把它挪出 loop goroutine 了），改回去。
+最后一条必须**四个都 PASS**：新测试，加上既有的三个
+`TestAbandonedRunReaperReportsEachEndingOnce`（`:190`）、
+`TestAbandonedRunReaperSettlesDeliverablesBeforeTheEnding`（`:541`）、
+`TestAbandonedRunReaperStartDoesNotWaitForItsFirstPass`（`:649`，owner 裁决守卫）。
+如果最后一个挂了，说明你动了首轮的位置（把它挪出 loop goroutine 了），改回去。
 
 ### Step 5 — 全套门禁
 
@@ -523,8 +538,7 @@ CGO_ENABLED=1 go vet -tags fts5 ./...
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/turn -count=1
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 -race ./pkg/turn -count=1
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway ./pkg/tui ./pkg/state -count=1
-FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort
-git diff --stat -- scripts/graph.json     # 期望：无输出
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -   # 期望：无输出
 ```
 
 `pkg/gateway` 与 `pkg/tui` 在范围内，因为它们是 `AbandonedRunReaper.Start` 的两个生产调用点
@@ -566,7 +580,7 @@ grep -c 'r.ReapOnce(loopCtx)' pkg/turn/events.go                             # 2
 
 # 3. owner 裁决的记录与守卫都还在
 grep -c 'owner, 2026-11-21' pkg/turn/events.go                               # 1
-grep -c 'TestAbandonedRunReaperStartDoesNotWaitForItsFirstPass' pkg/turn/events_test.go   # 1
+grep -c '^func TestAbandonedRunReaperStartDoesNotWaitForItsFirstPass' pkg/turn/events_test.go   # 1（不带 `^func` 会数到 doc 注释里的那一行 = 2）
 
 # 4. 没有顺手改到刻意脱离取消的那一行
 grep -c 'context.WithoutCancel(ctx), turnDeliverableTimeout' pkg/turn/deliverables.go     # 1
@@ -575,7 +589,9 @@ git diff --stat 10a49b81 -- pkg/turn/deliverables.go                         # �
 # 5. 没有新增 helper、没有新增定时器、没有改签名
 git diff 10a49b81 -- pkg/turn/scheduler.go pkg/turn/events.go \
   | grep -E '^\+func |^\+.*time\.(After|NewTimer|Sleep)'                     # 期望：无输出
-git diff 10a49b81 -- pkg/gateway/serve_run.go pkg/tui/notify.go              # 期望：无输出
+git status --porcelain -- pkg/gateway/serve_run.go pkg/tui/notify.go          # 期望：无输出
+# （不能拿 10a49b81 当基线：pkg/tui/notify.go 自基线起已有无关漂移（f0c7c160 的 roster 改动，+6 行），
+#   基线 diff 永远非空。判据是「本计划没有动这两个文件」。）
 
 # 6. 两个新测试通过
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/turn -count=1 -timeout 300s \
@@ -602,9 +618,11 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway ./p
 5. **想让 `stop()` 立刻返回**，因而去动 `deliverables.go:259` 的 `context.WithoutCancel`
    或 `turnDeliverableTimeout`。不要——那一行的注释写明了理由：
    一个被取消的 turn 已经写下的文件仍然是用户该收到的。
-6. **`-race` 报出新的竞态**。先确认它不是既存的（`git stash` 后重跑对比）；
+6. **`-race` 报出新的竞态**。先确认它不是既存的（在**改动前**跑一次
+   `FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 -race ./pkg/turn -count=1` 把结果存下来对比；
+   **不要用 `git stash`**——这个树里可能还有别人的未提交改动）；
    如果是本计划引入的，停下报告，不要用 `sync.Mutex` 随手盖掉。
-7. **`pkg/architecture` FAIL 名单变长**，或 `scripts/graph.json` 出现 diff。
+7. **`pkg/architecture` FAIL 名单变长**（与 `/tmp/arch-before.txt` diff 非空）。
 8. **Step 1 的红测试没有崩溃而是 PASS 了**——内容锚漂移，停下报告。
 
 ## Maintenance

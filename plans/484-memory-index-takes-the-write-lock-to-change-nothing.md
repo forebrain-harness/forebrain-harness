@@ -133,7 +133,8 @@ func (b Backend) indexSignals(files []indexedFile, queries []string) (map[string
 - 排在它后面的是**所有**写方：落 transcript、写 run 状态、写 output_records。
   它们等满 5 秒后拿到的是 `SQLITE_BUSY` 错误，不是「稍后重试」。
 
-这不是「索引重建慢」——那是 `plans/README.md:2894` 已经登记、本期不立计划的
+这不是「索引重建慢」——那是 `plans/README.md` 里「memory FTS 重建整库持写锁」那条
+（基线在 `:2894`，行号会漂，按标题找）已经登记、本期不立计划的
 另一件事（`TermsRevision` 变更时全库重索引，分批提交需要先落一个持久化的
 next-rowid 计数器，M 级设计改动）。**本计划要修的是：明明一行都不用改，
 却仍然把写锁拿了一遍。** 这个修法和那个 deferral 完全正交，也不需要
@@ -203,7 +204,8 @@ gofmt -l cmd pkg third_party plugins                                   # 期望�
 CGO_ENABLED=1 go vet -tags fts5 ./pkg/memory/...                       # 期望：静默
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/memory -count=1   # 期望：ok
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/memory -count=1 -run 'TestSync|TestConcurrent|TestSearch|TestReindex' -v 2>&1 | tail -30
-CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | tail -20   # 期望：只有既有的 4 个 FAIL，无新增
+CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -   # 期望：无输出（名单不变；基线上是 TestImportsAreGroupedStdlibFirst 与 TestSQLiteStatementsUnchanged 两条）
+# 改动前先存基线：FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort > /tmp/arch-before.txt
 ```
 
 `pkg/memory` 的测试有 `TestMain`（`ftsindex_test.go:26-49`）会把 `FOREBRAIN_HOME`
@@ -253,7 +255,7 @@ CGO_ENABLED=1 go build -tags fts5 ./pkg/memory 2>&1 | head
 ```
 
 期望看到类似 `cannot use tx (variable of type *dbx.Tx) as queryer value in argument to storedFiles`
-或 `not enough arguments in call to storedFiles`。看到别的错误 → STOP。
+或 `not enough arguments in call to storedFiles`。看到别的错误 → STOP（STOP 9）。
 
 ### Step 2 — 补上 `sync` 里的调用点
 
@@ -278,7 +280,9 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/memory -cou
 
 ### Step 3 — 加 `indexAlreadyCovers`
 
-在 `sync`（:158）**之前**插入：
+在 `sync` 的 **doc 注释块之前**（即 `:141` 之前）插入——不要插在 `:158`（`func` 那一行）之前：
+那样会把 `sync` 的 doc 注释并进新函数的注释块，`sync` 自己就没有文档了，而 `:153-157` 那段
+「为什么必须在写事务里读」的论证是本计划设计约束 2 的依据，不能丢。
 
 ```go
 // indexAlreadyCovers reports whether the index already holds exactly these
@@ -484,7 +488,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/memory -cou
 	}
 ```
 
-同时在 `sync` 的 doc 注释（:141-157）末尾追加一段：
+同时在 `sync` 的 doc 注释（:141-157，Step 3 之后它仍然紧贴在 `func (s *searchIndex) sync` 上面）末尾追加一段：
 
 ```go
 //
@@ -504,7 +508,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/memory -cou
 
 期望三个全 PASS，且第一个测试**不再耗 5 秒**（毫秒级：预检在只读连接上就答完了，
 改过的那次同步也已经在显式 `held.Rollback()` 之后，不再排队）。整条 `-run`
-应当在 1–2 秒内跑完；若它仍然耗掉 5 秒，说明预检没有生效，STOP。
+应当在 1–2 秒内跑完；若它仍然耗掉 5 秒，说明预检没有生效，STOP（STOP 10）。
 
 ### Step 6 — 全套验证
 
@@ -514,14 +518,14 @@ gofmt -l cmd pkg third_party plugins
 CGO_ENABLED=1 go vet -tags fts5 ./...
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/memory -count=1
 CGO_ENABLED=1 go build -tags fts5 ./...                                    # 本计划只动 pkg/memory 的包内标识符，这一条证明没有别处引用它们
-CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | tail -20
+CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -   # 期望：无输出
 git status --porcelain -- pkg/
 ```
 
 期望：`gofmt` 空；`go vet` 静默；`pkg/memory` 全 `ok`；`go build ./...` 成功
 （`storedFiles` / `queryer` / `indexAlreadyCovers` 都是包内标识符，包外不该有
-任何引用）；`pkg/architecture` 只有既有的 4 个 FAIL 名（**判据是「无新增
-FAIL」**，不是「全绿」）；`git status --porcelain -- pkg/` 只列出
+任何引用）；`pkg/architecture` 的 FAIL 名单与 `/tmp/arch-before.txt` 逐行相同
+（**判据是「无新增 FAIL」**，不是「全绿」）；`git status --porcelain -- pkg/` 只列出
 `pkg/memory/ftsindex.go` 与 `pkg/memory/ftsindex_test.go` 两个文件。
 
 > `-- pkg/` 这个限定是必须的：此时仓库里还有 `plans/` 下的改动（本计划文件与
@@ -574,6 +578,7 @@ grep -c 'func storedFiles(ctx context.Context, q queryer, dialect dbx.Dialect, r
 
 # 6. 没有新增 import、没有动别的文件
 git diff --stat 10a49b81 -- pkg/memory/ftsindex.go
+git diff 10a49b81 -- pkg/memory/ftsindex.go pkg/memory/ftsindex_test.go | grep -c '^+import\|^\+	"'   # 期望 0
 git status --porcelain -- pkg/    # 只应有 ftsindex.go 与 ftsindex_test.go
 
 # 7. 两个新测试都在
@@ -601,7 +606,9 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/memory -cou
    它们要写，必须继续拿 `*dbx.Tx`。若发现非改不可，说明本计划的切分不对，STOP。
 7. **有人（或某个测试）依赖 `sync` 每次调用都提交一个事务**——例如靠它来
    推进 WAL checkpoint。若在调查中发现这种依赖，STOP 并汇报，不要绕过。
-8. **`pkg/architecture` 出现新的 FAIL 名**（既有 4 个之外）。
+8. **`pkg/architecture` 出现新的 FAIL 名**（与 `/tmp/arch-before.txt` diff 非空）。
+9. **Step 1 的编译失败不是「参数不匹配」**（看到别的错误）。
+10. **Step 5 之后那条 `-run` 仍然耗掉约 5 秒**——预检没有生效。
 
 ## Maintenance
 
@@ -613,13 +620,15 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/memory -cou
 - **`termsRevisionInForce()` 是动态的。** 若将来把「无词典降级」改成别的形式
   （比如按 root 分别降级、或者把 revision 存进 bookkeeping 的另一列），
   预检的 `revision` 局部变量必须跟着变成同样的粒度。
-- **`files` 是整个 root，每次都是**（`sync` 的 doc :150-151）。这是
+- **`files` 是整个 root、且路径互不相同，每次都是**（`sync` 的 doc :150-151；路径互异由
+  `backend.go:552` 的一次 `filepath.WalkDir` 保证）。两个条件缺一不可，这是
   `len(stored) != len(files)` 能当作「有文件被删了」的判据的前提。若将来改成
   增量传入（只传变更的文件），这个长度比较立刻变成**永远不等**，预检永远
-  不命中——不会出错，但会静默失去全部收益。那时要改成「只对传入的路径做
-  子集判断 + 单独处理删除」。
-- **这个 deferral 还在**：`plans/README.md:2894` 记录的「全库重索引时长 /
-  分批提交需要持久化 next-rowid 计数器」没有被本计划解决，也没有被它妨碍。
+  不命中——不会出错，但会静默失去全部收益；若允许重复路径，计数会骗人
+  （`files=[a,a]`、`stored={a,b}` 时长度相等却漏了删除）。那时要改成「先建 `present` 集合，
+  再比 `len(stored) != len(present)`，并对传入路径做子集判断 + 单独处理删除」。
+- **这个 deferral 还在**：`plans/README.md` 里「memory FTS 重建整库持写锁」那条记录的
+  「全库重索引时长 / 分批提交需要持久化 next-rowid 计数器」没有被本计划解决，也没有被它妨碍。
   若将来做那件事，`replaceFileRows` 的 rowid 区间预留（`ftsindex.go:242-245`
   的注释）会改成从一个持久化计数器取号，那时事务内的 `storedFiles` 读取
   是否还必要需要重新论证——**预检不受影响**，它只读不写。

@@ -11,8 +11,8 @@
 > pkg/run/orchestration_llm_test.go pkg/agent/agent.go pkg/agent/errors.go
 > pkg/agent/agent_test.go pkg/tool/orchestration.go pkg/tool/orchestration_test.go`
 > 成功后，跑 `git diff --stat 10a49b81 -- <这七个文件>` 与
-> `git status --porcelain -- <这七个文件>`。再确认内容锚
-> （**行号漂移不算，内容不一致才算 STOP**）：
+> `git status --porcelain -- <这七个文件>`。**期望：两条都无输出**（这七个文件自基线起没人动过）。
+> 再确认内容锚（**行号漂移不算，内容不一致才算 STOP**）：
 >
 > ```bash
 > grep -c 'res, err := w.inner.Execute(callCtx, session, tools)' pkg/run/orchestration_llm.go   # 期望 1
@@ -36,7 +36,11 @@
 - **Risk**: MED（改动点在主回合循环的最热路径上。上界设得比任何真实回合都高，
   所以正常路径不可能被触发；风险在于**返回错误的时机**——见 Approach 里对
   steer 投递的讨论，那一段必须照做，不能简化）
-- **Depends on**: 无。与 plan 476–481 全部不同文件。
+- **Depends on**: 无。与 plan 476–481 全部不同文件（476/479 改 `pkg/run/subagent*.go`，
+  478 改 `pkg/run/runner.go` 与 `pkg/tool/registry*.go`/`session_tools.go`；本计划改
+  `pkg/run/orchestration_llm*.go`、`pkg/tool/orchestration*.go`、`pkg/agent/*`）。
+  476 的 done 判据已收窄为「`pkg/run/subagent_report.go` 与 `pkg/tool/display_header.go` 零 diff」，
+  与本计划的 `pkg/tool/orchestration*.go` 不相交。
   Part A（`pkg/run`）与 Part B（`pkg/agent`）互相独立，可分别提交。
 - **Category**: correctness / 失控循环（run + agent）
 - **Planned at**: commit `10a49b81`（dev），2026-12-10，源码零改动。下文行号均指该提交。
@@ -275,7 +279,7 @@ var ErrTurnStoppedByRejection = errors.New("the user refused a tool call and sto
 
 ### `pkg/agent` 的哨兵错误块
 
-`pkg/agent/errors.go`（全 64 行）:22-31：
+`pkg/agent/errors.go`（全 63 行）:22-31：
 
 ```go
 var (
@@ -533,14 +537,15 @@ func TestOrchestrationReportsTheSettledRequestAndBillsEveryCall(t *testing.T) {
    ```
 
    放在 `iteration++` 之后 ⇒ 实际最多执行 `maxIterations` 次迭代，
-   第 `maxIterations+1` 次进入时返回。放在 `Trace` 之前 ⇒ 不发一个
+   第 `maxIterations+1` 次进入时返回（**所以测试断言的是 `stub.callIdx == 1000`，不是 1001**：
+   第 1001 次进入时在 `handleAgentIteration` 之前就 return 了，不会再调 LLM）。放在 `Trace` 之前 ⇒ 不发一个
    `AgentIterationEvent` 却什么也不做。
 
    **不需要 flush / partialCapture 之类的收尾**：`pkg/agent` 没有 transcript
-   写入器，持久化全在 `Run` 的 defer（:228-262）里。`return nil, ErrMaxIterations`
-   会走那个 defer：`saveSession` 把已经积累的 `session` 存下来，
-   `AgentEndEvent{Err: err, Iterations: iteration}` 和 `stats.summary(iteration, …, err)`
-   都会带上这个错误和迭代数。**这正是想要的**——失控在 telemetry 里可见。
+   写入器，`Run` 的 defer（:228-262）只发 `AgentEndEvent` 与 `AgentRunSummaryEvent`
+   （`saveSession` 在 `agent.go:317-319` 是 `return nil` 空实现，不落库）。
+   `return nil, ErrMaxIterations` 会走那个 defer：两个事件都带上这个错误和迭代数。
+   **这正是想要的**——失控在 telemetry 里可见。
 
    **不要**把 `maxIterations` 做成可配置的字段（`Agent` 结构体加字段 +
    `SetMaxIterations`）。没有调用方需要它，而 `pkg/agent` 现有的可调项
@@ -554,8 +559,9 @@ func TestOrchestrationReportsTheSettledRequestAndBillsEveryCall(t *testing.T) {
   撞上界是失控，合成一个「done」会把它伪装成正常收尾：运行状态 completed、
   没有错误卡、用户看到一句凭空出现的 "done"。返回错误，让两端按失败处理。
   这不丢内容——循环每轮都 flush（:1153、:1204），撞上界时又 flush 一次。
-- **不加定时器 / 墙钟上界**。仓库的规矩是不新增计时器（见 plans/README.md
-  的既有约束）。次数上界已经够用，而且它是确定性的、可测的。
+- **不加定时器 / 墙钟上界**。`pkg/run/supervisor.go:40-41` 已经有 `WallPollInterval` /
+  `OnWallExceeded` 这对墙钟钩子，但全仓没有任何生产调用方接线它们（`grep -rn` 只命中
+  `supervisor.go` 自身）；本计划不接线——次数上界是确定性的、可测的，墙钟不是。
 - **不改三平台判断**。本计划不引入任何平台分支。
 
 ## Files to change
@@ -588,7 +594,7 @@ func TestOrchestrationReportsTheSettledRequestAndBillsEveryCall(t *testing.T) {
 每个 Step 后面都有自己的 Verify。全部做完后跑这套（仓库的标准门禁）：
 
 ```bash
-cd /Users/doudou/workspace/unionj-cloud/forebrain-harness
+# 在你自己工作区的根目录执行（不要 `cd` 到别的 checkout——被派发到 worktree 时那会跑错树）
 export PKG_CONFIG_PATH="$PWD/third_party/pdfium/$(go env GOOS)_$(go env GOARCH)"
 
 gofmt -l cmd pkg third_party plugins
@@ -602,9 +608,11 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/agent -coun
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run -count=1
 # 期望：三个都 ok
 
-CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1
-# 期望：仍然只有那 4 个既有 FAIL 名字，没有新增（本计划不改任何 import 边，
-# 所以理论上不可能新增；若新增，说明你动了不该动的地方）
+CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -
+# 期望：无输出（FAIL 名单与改动前逐行相同；基线 `10a49b81` 上是
+# `TestImportsAreGroupedStdlibFirst` 与 `TestSQLiteStatementsUnchanged` 两条）。
+# 改动前先跑一次存基线：
+#   FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort > /tmp/arch-before.txt
 ```
 
 本计划不新增也不删除任何包间 import（`pkg/run` 已经导入 `pkg/tool`），
@@ -780,8 +788,10 @@ func TestExecuteLeavesABoundedTurnAlone(t *testing.T) {
 **红→绿验证（这一步是本计划唯一能证明「修好了」的地方，不要跳过）**：
 
 ```bash
-# 先确认新测试在改动前会挂：把 Step 3 的检查块临时注释掉
-# （只注释 `if modelCalls >= modelCallLimit { … }` 这一段，保留 modelCalls++）
+# 先确认新测试在改动前会挂：把 Step 3 的检查块整段注释掉，
+# **同时把 `modelCallLimit := tool.MaxModelCallsPerTurnFromEnv()` 那一行也注释掉**
+# （只留 `modelCalls := 0` 与 `modelCalls++`；留着 modelCallLimit 会因「声明未使用」编译失败，
+#  那样得到的是 build failed，不是本步要的超时红）
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run \
   -run 'TestExecuteStopsATurnThatKeepsAskingTheModel' -count=1 -timeout 30s
 # 期望：FAIL（超时或 err = <nil>）。这就证明了改动前循环确实不终止。
@@ -845,8 +855,8 @@ func TestRun_ToolCall_NeverAnswers_StopsAtMaxIterations(t *testing.T) {
 	if result != nil {
 		t.Fatalf("result = %+v, want nil when the loop hit the bound", result)
 	}
-	if got := stub.callIdx; got != 1001 {
-		t.Fatalf("llm calls = %d, want maxIterations+1 (1001): the check fires on the iteration that would have been the 1001st", got)
+	if got := stub.callIdx; got != 1000 {
+		t.Fatalf("llm calls = %d, want exactly maxIterations (1000): the check fires before the call that would have been the 1001st", got)
 	}
 }
 ```
@@ -880,7 +890,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/agent -coun
 
 跑 Verification 一节的完整命令序列。
 
-**Verify**: 全部符合期望输出，`pkg/architecture` 的 FAIL 名字数量与改动前一致。
+**Verify**: 全部符合期望输出，`pkg/architecture` 的 FAIL 名单与 `/tmp/arch-before.txt` 逐行相同。
 
 ## Test plan
 
@@ -889,7 +899,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/agent -coun
 | `TestMaxModelCallsPerTurnFromEnv` | `pkg/tool/orchestration_test.go` | 单元（新） | `"3"`→3；`"bad"`→1000；`"0"`→1000 |
 | `TestExecuteStopsATurnThatKeepsAskingTheModel` | `pkg/run/orchestration_llm_test.go` | 红→绿（新） | `errors.Is(err, ErrModelCallLimit)`；`res == nil`；`inner.count() == 3`（正好等于上界，不是上界+1） |
 | `TestExecuteLeavesABoundedTurnAlone` | `pkg/run/orchestration_llm_test.go` | 回归网（新） | 一个「一批工具 + 一个答案」的正常回合在上界=3 时照常返回答案 |
-| `TestRun_ToolCall_NeverAnswers_StopsAtMaxIterations` | `pkg/agent/agent_test.go` | 红→绿（新） | `errors.Is(err, agent.ErrMaxIterations)`；`result == nil`；`stub.callIdx == 1001` |
+| `TestRun_ToolCall_NeverAnswers_StopsAtMaxIterations` | `pkg/agent/agent_test.go` | 红→绿（新） | `errors.Is(err, agent.ErrMaxIterations)`；`result == nil`；`stub.callIdx == 1000` |
 | `TestOrchestrationReportsTheSettledRequestAndBillsEveryCall` | `pkg/run/orchestration_llm_test.go` | 既有回归 | 不变（2 次调用的回合，远低于默认上界） |
 | `TestRun_ToolCall_ToolErrors_AgentContinues` | `pkg/agent/agent_test.go` | 既有回归 | 不变（2 次迭代） |
 | `pkg/run` / `pkg/agent` / `pkg/tool` / `pkg/gateway` / `pkg/tui` / `pkg/turn` 全套 | — | 既有回归 | 全 ok |
@@ -907,7 +917,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/agent -coun
 ## Done criteria
 
 ```bash
-cd /Users/doudou/workspace/unionj-cloud/forebrain-harness
+# 在你自己工作区的根目录执行（不要 `cd` 到别的 checkout）
 
 # Part A
 grep -c 'const defaultMaxModelCallsPerTurn = 1000' pkg/tool/orchestration.go          # 1
@@ -928,9 +938,12 @@ grep -c 'func TestRun_ToolCall_NeverAnswers_StopsAtMaxIterations' pkg/agent/agen
 # 哨兵没被误当成「用户取消」
 grep -rn 'ErrModelCallLimit' pkg/run/supervisor.go pkg/run/goal.go pkg/tui/ pkg/gateway/   # 期望：空
 
-# 没有顺手改别的东西
-git diff --stat 10a49b81 -- . ':!plans'
-# 期望：只有上表 7 个文件（外加 plans/README.md 的状态行）
+# 没有顺手改别的东西（相对你开工时的 HEAD，先 `git rev-parse HEAD` 记作 $BASE；
+# 不能用 10a49b81——基线之后 dev 上已有 51 个文件的无关改动）
+git diff --stat $BASE -- . ':!plans'
+# 期望：只有上表 7 个文件
+git status --porcelain
+# 期望：只有上表 7 个文件 + plans/README.md 的状态行（若你被要求维护索引）
 
 # 循环本身没被重写：模型调用点仍是一处、仍在原位
 grep -c 'res, err := w.inner.Execute(callCtx, session, tools)' pkg/run/orchestration_llm.go   # 1
@@ -946,8 +959,11 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tool ./pkg/
 
 1. Drift check 的最后一条 grep（`MaxIterations|maxIterations|iterationLimit|ErrMaxIter`）
    **不为空**：已经有人加上界了。STOP，汇报现有实现，别叠加第二套。
-2. `for {`（:625）到闭合 `}`（:1233）之间出现了本计划 Current state 没列出的
-   新 `return` 或新 `continue`：循环形状变了，检查点的位置需要重新论证。STOP。
+2. `pkg/run/orchestration_llm.go` 的 diff 里出现了**基线没有的** `return` / `continue`
+   （`git diff $BASE -- pkg/run/orchestration_llm.go | grep -E '^[+-].*(return|continue)'` 非空）：
+   循环形状变了，检查点的位置需要重新论证。STOP。
+   （不要拿「Current state 列出的清单」当判据：`:1052`/`:1054`/`:1085`/`:1093` 这几条错误返回
+   本来就不在那份清单里，干净树上 grep 就会命中。）
 3. 插入位置无法落在 `callCtx, abandonCall := context.WithCancelCause(ctx)`（:634）
    **之前**：会漏掉 `abandonCall(nil)` / `rt.endCall()`。STOP。
 4. Step 4 或 Step 6 的红→绿验证里，注释掉检查后测试**没有**挂：
@@ -958,8 +974,8 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tool ./pkg/
    `pkg/agent` 的每次迭代里有本计划没看到的昂贵操作，1000 这个常量会拖慢
    整个测试包。STOP，汇报实测耗时，等 owner 决定是降常量还是给 `pkg/agent`
    开一个可注入的上界。
-6. `pkg/architecture` 出现新的 FAIL 名字：本计划不改任何 import 边，
-   新增失败说明动了别的东西。STOP。
+6. `pkg/architecture` 出现新的 FAIL 名字（与 `/tmp/arch-before.txt` diff 非空）：
+   本计划不改任何 import 边，新增失败说明动了别的东西。STOP。
 7. 你发现自己在给 `errors.Is(err, context.Canceled) || errors.Is(err, ErrTurnStoppedByRejection)`
    的分支加 `ErrModelCallLimit`：**不要加**。那会把一次失控记成用户取消
    （运行状态 cancelled、不出错误卡）。若你认为应该加，STOP 并说明理由，
@@ -978,7 +994,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tool ./pkg/
   和 `maxIterations`（`pkg/agent/agent.go`）是两个独立常量，故意不共享。
   改任一个都要同步改对应测试里硬编码的期望值（`1000` 出现在
   `TestMaxModelCallsPerTurnFromEnv` 和 `TestRun_ToolCall_NeverAnswers_StopsAtMaxIterations`
-  的 `1001` 里）。
+  的 `1000` 里）。
 - **未来若给 subagent 单独设上界**：subagent 走的也是
   `toolOrchestrationLLM.Execute`，所以在 Part A 的计数器上分叉（按
   `tool.AgentIDFromContext(ctx)` 之类区分）就够了，不需要第二套机制。

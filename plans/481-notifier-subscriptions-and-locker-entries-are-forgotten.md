@@ -24,7 +24,7 @@
 - **Priority**: P2（不是崩溃，是**慢漏**：一个跑几天的 gateway 进程，
   内存与每次 `Publish` 的开销随「历史上连过的 ws 次数」线性增长）
 - **Effort**: M（两个包各改一个几十行的文件；`Notifier` 要换内部表示，
-  所以既有 11 个测试是主要的回归网）
+  所以既有 13 个测试是主要的回归网）
 - **Risk**: MED（`Notifier` 是 gateway/tui 事件推送的唯一通道；改错了症状是「页面收不到通知」，
   而这在单测里不容易被发现。靠 `pkg/gateway` 全套 + 手工核对投递顺序来兜）
 - **Depends on**: 无。与 plan 479（`pkg/run`/`pkg/gateway` 的 run 状态日志）不同文件，可并行。
@@ -176,6 +176,7 @@ func (l *Locker) Lock(ctx context.Context, id string) (func(), error) {
 | `TestSubscribeEmptySessionID` | `:80-86` | 空 sessionID 返回 no-op 闭包 |
 | `TestPublishToNonExistentSession` | `:88-95` | 向无订阅者的会话 Publish 不 panic（进 pending） |
 | `TestDrainPendingEvents` | `:97-127` | pending 保序；Drain 后再 Drain 为空 |
+| `TestDrainNonExistentSession` | `:129-135` | Drain 一个不存在的会话返回空 |
 | `TestPublishDeliversToAllSubscribers` | `:137-168` | 同会话多订阅者都收到 |
 | `TestPublishAll` | `:170-196` | 跨会话广播都收到 |
 | `TestNilNotifierPublish` | `:198-204` | `(*Notifier)(nil)` 上三个方法都不 panic |
@@ -196,7 +197,8 @@ func (l *Locker) Lock(ctx context.Context, id string) (func(), error) {
 `pkg/gateway/agents_api.go:246`（PublishAll）、
 `pkg/gateway/api_extra.go:5969`/`:6000`/`:6028`（Publish）、
 `pkg/gateway/serve_run.go:99`（NewNotifier 接线）、
-`pkg/gateway/server_test.go:257-262`（Subscribe + defer unsub）。
+`pkg/gateway/server_test.go` 的 `notifier.Subscribe("default", …)` + `defer unsub()`（基线 `:257-262`；
+该文件自基线起已漂移，按符号找）。
 全部只用公开方法，**签名一个都不改**。
 
 ### `pkg/session/lock.go` 的既有契约
@@ -227,7 +229,8 @@ type notifySub struct {
 - `Subscribe` 追加 `*notifySub`，返回的闭包**按指针身份**查找并 `append(list[:i], list[i+1:]...)` 删除；
   删空了就 `delete(n.subs, sessionID)`；闭包用 `sync.Once` 包住（幂等）。
 - `Publish` / `PublishAll` 里的 nil 判断可以去掉（切片里不再有 nil），
-  `delivered` 变成 `len(handlers) > 0`。
+  「有没有订阅者」的判据变成 `len(handlers) == 0`（Step 2 给出的代码就是这样；
+  旧代码是「拷贝出来的 handlers 里有非 nil 的」，两者是同一个事实）。
 - **`pending` 的行为一行都不动**——包括「无订阅者时进 pending」这个判断，
   改完之后 `len(handlers) == 0` 与今天的「全是 nil」是同一个事实。
 
@@ -298,14 +301,19 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway ./p
 `Locker.drop` 与 `Lock` 也是。`pkg/event` 已有 `TestConcurrentSubscribePublish`，
 `-race` 下跑它才有意义。
 
-`pkg/architecture` 既存 FAIL 名单必须不变（本提交 4 个）：
+`pkg/architecture` 既存 FAIL 名单必须不变（基线 `10a49b81` 实跑是
+`TestImportsAreGroupedStdlibFirst` 与 `TestSQLiteStatementsUnchanged` 两条；判据是**名单不变**，不看个数）：
 
 ```bash
-FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort
+# 改动前
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort > /tmp/arch-before.txt
+# 改动后（必须无输出）
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -
 ```
 
 两个包都不新增 import（`pkg/event` 已 import `sync`；`pkg/session` 已 import `context`/`errors`/`strings`/`sync`），
-所以 `scripts/graph.json` 不应有 diff。
+所以**不需要**重跑 `scripts/package-graph.sh`（它写 `pkg/architecture/testdata/graph.json`，
+不是 `scripts/graph.json`——那个路径不存在）。
 
 ## Steps
 
@@ -404,12 +412,10 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/event \
   -run 'TestUnsubscribe' -count=1 -v
 ```
 
-期望：`TestUnsubscribeForgetsTheSubscription` **失败**
-（报 `left 100 slot(s) behind`）；
-`TestUnsubscribeKeepsTheOrderOfTheSurvivors` **也失败**
-（旧实现里退订 middle 之后，`first`/`last` 的下标没变，所以顺序其实是对的——
-但 `len(order)` 会是 2 且顺序正确，即它今天**通过**；这是预期的，它是守卫不是红测试）。
-`TestUnsubscribeIsIdempotent` 今天通过（守卫）。
+期望：`TestUnsubscribeForgetsTheSubscription` **失败**（报 `left 100 slot(s) behind`）；
+`TestUnsubscribeIsIdempotent` 与 `TestUnsubscribeKeepsTheOrderOfTheSurvivors` 今天**通过**
+（守卫，不是红测试：旧实现把 `list[idx]` 置 nil、`Publish` 跳过 nil handler，
+所以退订 middle 之后投递的仍是 `[first last]`、长度 2）。
 
 如果 `TestUnsubscribeForgetsTheSubscription` 今天就通过了，内容锚已漂移，**STOP**。
 
@@ -554,12 +560,14 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/event -coun
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 -race ./pkg/event -count=1
 ```
 
-`pkg/event` **全部**测试（既有 11 个 + 新 3 个 + 2 个 benchmark 不参与）必须 PASS，
+`pkg/event` **全部**测试（既有 13 个 + 新 3 个 + 2 个 benchmark 不参与）必须 PASS，
 包括 `TestMultipleSubscribeSameSession`（顺序）与 `TestConcurrentSubscribePublish`（100 次同 handler 订阅）。
 
 ### Step 3 — Part B 的红测试（`pkg/session/lock_test.go`）
 
 在文件末尾追加（`context`、`sync`、`testing`、`time` 已 import，`:3-8`）。
+**本步只写前两个测试**；第三个 `TestLockerKeepsASessionSomebodyIsStillWaitingFor`（下面代码块里的最后一个）
+读 `lockEntry.refs`——那是 Step 4 才引入的字段，**留到 Step 5 再写**，否则本步编译不过、拿不到红。
 
 ```go
 // TestLockerForgetsASessionNobodyIsUsing 钉住：一个释放干净的会话不再占着
@@ -633,13 +641,29 @@ func TestLockerKeepsASessionSomebodyIsStillWaitingFor(t *testing.T) {
 		close(acquired)
 		second()
 	}()
-	time.Sleep(20 * time.Millisecond)
+	// 等到等待者真的把引用计到 2（而不是 sleep 一个固定时间）：只看 `len(l.locks)`
+	// 在第一个 Lock 返回时就已经是 1，等待者还没被调度时这条断言会**因为错误的原因通过**，
+	// 随后的 `first()` 会把条目删掉、迟到的等待者新建一个槽直接拿到锁——互斥根本没被验到。
+	for i := 0; i < 400; i++ {
+		l.mu.Lock()
+		e := l.locks["shared"]
+		l.mu.Unlock()
+		if e != nil && e.refs == 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 
 	l.mu.Lock()
+	e := l.locks["shared"]
 	n := len(l.locks)
+	refs := -1
+	if e != nil {
+		refs = e.refs
+	}
 	l.mu.Unlock()
-	if n != 1 {
-		t.Fatalf("the locker holds %d entry/entries while a waiter is parked, want 1", n)
+	if n != 1 || refs != 2 {
+		t.Fatalf("the locker holds %d entry/entries (refs=%d) while a waiter is parked, want 1 entry with refs=2", n, refs)
 	}
 
 	first()
@@ -658,10 +682,9 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/session -ru
 ```
 
 期望：`TestLockerForgetsASessionNobodyIsUsing` 与
-`TestLockerForgetsASessionWhoseOnlyWaiterGaveUp` **失败**（`n == 1`）；
-`TestLockerKeepsASessionSomebodyIsStillWaitingFor` 今天**通过**（守卫）；
-既有两个测试通过。
+`TestLockerForgetsASessionWhoseOnlyWaiterGaveUp` **失败**（`n == 1`）；既有两个测试通过。
 如果前两个今天就通过，内容锚漂移，**STOP**。
+（第三个测试在 Step 5 写，见那一节。）
 
 ### Step 4 — Part B：改 `pkg/session/lock.go`
 
@@ -762,12 +785,30 @@ grep -c 'func (l \*Locker) drop(' pkg/session/lock.go     # 期望 1
 gofmt -l pkg/session                                       # 无输出
 CGO_ENABLED=1 go vet -tags fts5 ./pkg/session              # 无输出
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/session -count=1 -v
-FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 -race ./pkg/session -count=1 -race
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 -race ./pkg/session -count=1
 ```
 
-`pkg/session` 全套（既有 2 个 + 新 3 个）必须 PASS，`-race` 下同样。
+`pkg/session` 全套（既有 2 个 + 本步之前写下的 2 个新测试）必须 PASS，`-race` 下同样。
+第三个新测试在 Step 5 写。
 
-### Step 5 — 消费者与全套门禁
+### Step 5 — 第三个测试（`pkg/session/lock_test.go`）
+
+把 Step 3 代码块里的最后一个函数 `TestLockerKeepsASessionSomebodyIsStillWaitingFor`
+（原样，含那段「等到 `refs == 2`」的轮询）追加到 `lock_test.go` 末尾。它是引用计数的反向守卫：
+有人还在等的时候槽不能被回收——否则等待者会在一个已经从 map 上摘掉的 channel 上等，
+而新来的 `Lock` 会拿到另一个槽，互斥就没了。它现在必须**绿**。
+
+**Verify**：
+
+```bash
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/session -run TestLocker -count=1 -v
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 -race ./pkg/session -count=1
+```
+
+期望五个全 PASS（既有 2 个 + 新 3 个）。若 `refs == 2` 那条轮询超时（等了 2 秒还没到 2），
+说明 `Lock` 没有在 `l.mu` 下 `refs++`，回到 Step 4 核对。
+
+### Step 6 — 消费者与全套门禁
 
 ```bash
 export PKG_CONFIG_PATH="$PWD/third_party/pdfium/$(go env GOOS)_$(go env GOARCH)"
@@ -776,13 +817,16 @@ CGO_ENABLED=1 go vet -tags fts5 ./...
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/event ./pkg/session -count=1
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 -race ./pkg/event ./pkg/session -count=1
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway ./pkg/tui ./pkg/turn ./pkg/process -count=1
-FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort
-git diff --stat -- scripts/graph.json      # 期望：无输出
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -   # 期望：无输出
 ```
 
-`pkg/gateway` 里 `server_test.go:257-262` 用的是 `Subscribe` + `defer unsub()`，
-是 Part A 的直接下游；`pkg/tui/chat_surface_test.go:49`、
-`pkg/process/run_executor_test.go:293` 用的是 `Foreground.Lock`，是 Part B 的直接下游。
+消费者那一条的期望：`pkg/gateway` / `pkg/turn` / `pkg/process` 全 ok；`pkg/tui` **允许两条与本计划
+无关的既存红**（`TestConnectPanelReportsBusyInputInsteadOfPrinting`、
+`TestModalTakesTheTerminalWhileTheReaderWaits`，见 `plans/README.md` 的 486 执行记录）。
+
+`pkg/gateway` 里 `server_test.go` 的 `Subscribe` + `defer unsub()` 是 Part A 的直接下游；
+`pkg/process/run_executor_test.go:293` 调 `Foreground.Lock`，是 Part B 的直接下游；
+`pkg/tui/chat_surface_test.go:49` 只是把 `env.Foreground` 装成 `session.NewLocker()`，并不调 `Lock`。
 
 ## Test plan
 
@@ -791,7 +835,7 @@ git diff --stat -- scripts/graph.json      # 期望：无输出
 | `TestUnsubscribeForgetsTheSubscription`（新） | `pkg/event/notify_test.go` | 红→绿 | 100 次订阅+退订后 `len(n.subs["churn"]) == 0` 且 key 已删 |
 | `TestUnsubscribeIsIdempotent`（新） | 同上 | 守卫 | 退订闭包调三次只删一个订阅，幸存者仍收到恰好 1 次 |
 | `TestUnsubscribeKeepsTheOrderOfTheSurvivors`（新） | 同上 | 守卫 | 删掉中间订阅后投递顺序仍是 `[first last]` |
-| `pkg/event` 既有 11 个（`notify_test.go:8-320`） | 同上 | 回归网 | 顺序、pending、nil receiver、并发 100×50 投递 |
+| `pkg/event` 既有 13 个（`notify_test.go:8-320`） | 同上 | 回归网 | 顺序、pending、nil receiver、并发 100×50 投递 |
 | `TestLockerForgetsASessionNobodyIsUsing`（新） | `pkg/session/lock_test.go` | 红→绿 | 释放（两次）后 `len(l.locks) == 0` |
 | `TestLockerForgetsASessionWhoseOnlyWaiterGaveUp`（新） | 同上 | 红→绿 | 取消的等待者也减引用，持有者释放后 map 为空 |
 | `TestLockerKeepsASessionSomebodyIsStillWaitingFor`（新） | 同上 | 守卫（今天即通过） | 有人等待时条目仍在，且等待者最终拿到锁 |
@@ -815,7 +859,9 @@ grep -c 'type lockEntry struct' pkg/session/lock.go                    # 1
 
 # 2. 旧的「置 nil」写法没了
 grep -c 'list\[idx\] = nil' pkg/event/notify.go                        # 0
-grep -c '\[\]NotifyHandler$' pkg/event/notify.go                       # 0（subs 字段）
+grep -c 'subs    map\[string\]\[\]NotifyHandler' pkg/event/notify.go         # 0（subs 字段已换成 []*notifySub）
+#   （不能用 `\[\]NotifyHandler$`：Step 2 的新代码里 `var handlers []NotifyHandler` 与
+#     `var all []NotifyHandler` 两行也以它结尾，正确实现下计数是 2，判据恒假。）
 
 # 3. 退订闭包幂等
 grep -c 'once.Do' pkg/event/notify.go                                  # 1
@@ -833,12 +879,15 @@ git diff 10a49b81 -- pkg/event/notify.go pkg/session/lock.go \
 #   （Subscribe/Publish/Drain/PublishAll/Lock/NewNotifier/NewLocker 的签名必须逐字相同）
 
 # 6. 五个新测试都在，且全绿
-grep -c 'TestUnsubscribeForgetsTheSubscription\|TestUnsubscribeIsIdempotent\|TestUnsubscribeKeepsTheOrderOfTheSurvivors' pkg/event/notify_test.go   # 3
-grep -c 'TestLockerForgetsASessionNobodyIsUsing\|TestLockerForgetsASessionWhoseOnlyWaiterGaveUp\|TestLockerKeepsASessionSomebodyIsStillWaitingFor' pkg/session/lock_test.go   # 3
+grep -c '^func TestUnsubscribeForgetsTheSubscription\|^func TestUnsubscribeIsIdempotent\|^func TestUnsubscribeKeepsTheOrderOfTheSurvivors' pkg/event/notify_test.go   # 3（不带 `^func` 会把 doc 注释里的那一行也数进去 = 6）
+grep -c '^func TestLockerForgetsASessionNobodyIsUsing\|^func TestLockerForgetsASessionWhoseOnlyWaiterGaveUp\|^func TestLockerKeepsASessionSomebodyIsStillWaitingFor' pkg/session/lock_test.go   # 3（同上）
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 -race ./pkg/event ./pkg/session -count=1   # ok
 
 # 7. 消费者与全套门禁
-FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway ./pkg/tui ./pkg/turn ./pkg/process -count=1   # ok
+FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway ./pkg/tui ./pkg/turn ./pkg/process -count=1
+#   期望：`pkg/gateway` / `pkg/turn` / `pkg/process` 全 ok；`pkg/tui` **允许两条与本计划无关的既存红**
+#   （`TestConnectPanelReportsBusyInputInsteadOfPrinting`、`TestModalTakesTheTerminalWhileTheReaderWaits`，
+#    见 `plans/README.md` 的 486 执行记录；评审在 `10a49b81` 干净树上复跑同样是这两条）。除此之外零 FAIL。
 gofmt -l cmd pkg third_party plugins                                              # 空
 CGO_ENABLED=1 go vet -tags fts5 ./...                                             # 静默
 ```
@@ -855,7 +904,9 @@ CGO_ENABLED=1 go vet -tags fts5 ./...                                           
 3. **想改任何公开方法的签名**（比如让 `Subscribe` 返回一个 ID、让 `Lock` 返回一个对象）。不要，
    那会牵动 `pkg/gateway`/`pkg/tui`/`pkg/turn`/`pkg/process` 的所有调用点。
 4. **`pkg/gateway` 出现与 ws 通知有关的新失败**（`server_test.go` 的 `Subscribe`+`Drain` 路径、
-   `agents_api` 的 `PublishAll`）。先确认不是既存失败（`git stash` 后重跑对比）；
+   `agents_api` 的 `PublishAll`）。先确认不是既存失败（在**改动前**跑一次
+   `FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway -count=1` 把结果存下来对比；
+   **不要用 `git stash`**——这个树里可能还有别人的未提交改动）；
    如果是本计划引入的，停下报告——症状「页面收不到通知」在生产里很难被发现，不要赌。
 5. **`-race` 报出竞态**。`Publish` 必须在 `n.mu` 释放**之后**才调 handler；
    `drop` 必须整个在 `l.mu` 之内。如果按给出的代码写仍有竞态，停下报告，不要加锁盖掉。
@@ -863,7 +914,7 @@ CGO_ENABLED=1 go vet -tags fts5 ./...                                           
    说明 `refs` 的增减点漏了一个（最可能是 `<-ctx.Done()` 分支忘了 `drop`，
    或者 release 里 `once` 的位置不对）。这会导致槽被提前回收、**互斥失效**，
    是本计划最严重的失败模式。停下报告。
-7. **`pkg/architecture` FAIL 名单变长**，或 `scripts/graph.json` 出现 diff。
+7. **`pkg/architecture` FAIL 名单变长**（与 `/tmp/arch-before.txt` diff 非空）。
 8. **想顺手把 `notifyq.go` 的 `Queue` 也改成有界**。不要，那是另一个组件、另一套契约。
 
 ## Maintenance

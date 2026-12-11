@@ -40,7 +40,8 @@
   `LastActiveByIDs`；gateway 侧是把一个循环换成一次调用）
 - **Risk**: LOW（新增方法，不改任何既有方法的语义。gateway 侧只改一个
   私有函数的函数体，签名和两个调用点都不动）
-- **Depends on**: 无。与 plan 476–484 全部不同文件。
+- **Depends on**: 无。与 plan 476–484 全部不同文件（477 与本计划同在 `pkg/state` 但改不同文件，
+  各自的 done 判据只核自己的文件）。
 - **Category**: performance / N+1（gateway + state）
 - **Planned at**: commit `10a49b81`（dev），2026-12-10，源码零改动。下文行号均指该提交。
 
@@ -150,10 +151,13 @@ func (s *SessionStore) LastActiveByIDs(ctx context.Context, ids []string) (map[s
    逐字照 `LastActiveByIDs` 的结构写（分块常量、`dbx.Placeholders` /
    `dbx.Placeholder` 的方言处理、agent 边界、`rows.Close()` 的三处写法），
    再叠上 `SessionTitle` 的两条语义：trim 后为空、或 title 等于 id 的，
-   当作没有标题。**`SessionTitle` 一个字不改**——改完之后它还有 5 个单条
-   调用点（`gateway/slash_handlers.go:91`、`gateway/agents_api.go:161`、
-   `gateway/api_extra.go:1821`、`gateway/api_extra.go:7102`、
-   `turn/executor.go:1118`），那些地方一次只问一个会话，批量版对它们没有意义。
+   当作没有标题。**`SessionTitle` 一个字不改**——改完之后它还有 10 个单条
+   调用点：`gateway/slash_handlers.go:91`、`gateway/agents_api.go:161`、
+   `gateway/api_extra.go:1821`、`gateway/api_extra.go:7102`、`turn/executor.go:1118`，
+   以及 `pkg/tui` 的五处（`chat_session.go:747`、`chat_session.go:1939`、`chat_slash.go:110`、
+   `chat_surface.go:467`、`tty_session.go:424`）。其中 `api_extra.go:7102`（`handleHeartbeats`）与
+   `agents_api.go:161`（`handleAgentRoster`）其实是**每行一次**的同形 N+1，本计划**故意不动**：
+   它们出错会 500，而日志页的 `logSessionTitles` 是吞错的，批量化会改 HTTP 状态码，超出本 finding 范围。
 2. **`pkg/gateway`**：把 `logSessionTitles` 的循环换成一次
    `s.Sessions.SessionTitles(ctx, ids)`。签名不变，两个调用点不变。
 
@@ -208,11 +212,12 @@ gofmt -l cmd pkg third_party plugins                                   # 期望�
 CGO_ENABLED=1 go vet -tags fts5 ./pkg/state/... ./pkg/gateway/...      # 期望：静默
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/state -count=1     # 期望：ok
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway -count=1   # 期望：ok
-CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | tail -20            # 期望：只有既有的 4 个 FAIL，无新增
+CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -   # 期望：无输出（名单不变；基线上是 TestImportsAreGroupedStdlibFirst 与 TestSQLiteStatementsUnchanged 两条）
+# 改动前先存基线：FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort > /tmp/arch-before.txt
 ```
 
-`pkg/architecture` 的判据是**「无新增 FAIL 名」**，不是「全绿」——它有 4 个
-既有 FAIL。
+`pkg/architecture` 的判据是**「FAIL 名单与改动前逐行相同」**，不是「全绿」——基线 `10a49b81` 上
+它有两条既有 FAIL（`TestImportsAreGroupedStdlibFirst`、`TestSQLiteStatementsUnchanged`）。
 
 ## Steps
 
@@ -324,7 +329,8 @@ CGO_ENABLED=1 go vet -tags fts5 ./pkg/state
 
 在 `pkg/state/session_store_test.go` 的 `TestLastActiveByIDs`
 （:1302-1358）**之后**插入。`openStateDB(t)` 是同包既有夹具
-（`action_service_test.go:1304`），`context` / `fmt` / `testing` 都已 import。
+（定义在 `action_service_test.go`；plan 477 也改那个文件，别按行号找），
+`context` / `fmt` / `testing` 都已 import。
 
 ```go
 // TestSessionTitles pins the batch read the log page names its rows with: exact
@@ -342,7 +348,7 @@ func TestSessionTitles(t *testing.T) {
 	if err := ours.Ensure(ctx, "unnamed", "unnamed"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ours.Ensure(ctx, "blank", "   "); err != nil {
+	if err := ours.Ensure(ctx, "blank", "\t"); err != nil {
 		t.Fatal(err)
 	}
 	if err := theirs.Ensure(ctx, "foreign", "别人的名字"); err != nil {
@@ -431,10 +437,13 @@ func TestSessionTitlesAgreesWithSessionTitle(t *testing.T) {
 > `"padded"` 那一行钉的是 `SessionTitle` :1472 的 `strings.TrimSpace(title)`：
 > 两边都必须返回 trim 之后的 `"前后有空格"`。批量版若忘了 trim，这个测试会红。
 >
-> **写入侧的两条事实，免得执行时被绕进去**：`Ensure`（:955-963 → `ensureSession`
-> :1076-1082）把 title 经 `dbx.ValidText` **原样**存下，不 trim、不做 id 回退，
-> 所以 `"   "` 会以三个空格入库，两个读法各自 trim 后都得到 `""`；而
-> `SetTitle`（:1433-1451）会先 trim，**trim 完为空就把 title 设成 id**
+> **写入侧的三条事实，免得执行时被绕进去**：①`Ensure`（:955-963 → `ensureSession`
+> :1076-1082）把 title 经 `dbx.ValidText` **原样**存下，不 trim、不做 id 回退；
+> ②但 `fb_sessions.title` 在三个方言上都带 `CHECK (TRIM(title) <> '')`
+> （`schema.sql:75`、`schema_mysql.sql:95`、`schema_postgres.sql:110`），而 SQL 的单参
+> `TRIM` **只剥 0x20**——所以 `"   "`（三个空格）根本入不了库，`Ensure` 会直接报错；
+> 要造「trim 后为空」的标题必须用 SQL 不剥、Go `strings.TrimSpace` 剥的空白，测试里用 `"\t"`；
+> ③`SetTitle`（:1433-1451）会先 trim，**trim 完为空就把 title 设成 id**
 > （:1441-1444）——这正是「从未被命名的会话把 id 存成标题」那个约定的写侧。
 > 两条路径殊途同归：`SessionTitle` 与 `SessionTitles` 都把「trim 后为空」和
 > 「等于 id」读成没有标题。测试用 `Ensure` 是为了直接控制入库的字节。
@@ -509,7 +518,9 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway -co
 ### Step 4 — 给 gateway 加一个多会话的页面测试
 
 既有测试只造了一个会话（`newLogFixture` :128-131），所以它证明不了「一页里
-多个不同会话都被正确命名」。在 `pkg/gateway/list_page_test.go` 的
+多个不同会话都被正确命名」；它**已经**钉住了「store 里没有这一行 ⇒ 空标题」
+（`list_page_test.go:240-247` 的 `cli-gone`），所以下面新用例的价值是**多会话**与
+**未命名（title == id）**两条腿。在 `pkg/gateway/list_page_test.go` 的
 `TestLogsListsRecordsWithNames` **之后**插入：
 
 ```go
@@ -578,19 +589,22 @@ gofmt -l cmd pkg third_party plugins
 CGO_ENABLED=1 go vet -tags fts5 ./...
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/state ./pkg/gateway -count=1
 CGO_ENABLED=1 go build -tags fts5 ./...
-CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | tail -20
+CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 2>&1 | grep -E '^\s*--- FAIL' | sort | diff /tmp/arch-before.txt -   # 期望：无输出
 git status --porcelain -- pkg/
 ```
 
 期望：`gofmt` 空；`go vet` 静默；两个包全 `ok`；`go build ./...` 成功；
-`pkg/architecture` 无新增 FAIL（它有 4 个既有 FAIL，判据是「无新增 FAIL 名」
-而不是「全绿」）；`git status --porcelain -- pkg/` 只列出「Files to change」表里
+`pkg/architecture` 的 FAIL 名单与 `/tmp/arch-before.txt` 逐行相同（基线上是两条既有 FAIL，
+判据是「名单不变」而不是「全绿」）；`git status --porcelain -- pkg/` 只列出「Files to change」表里
 那四个文件。
 
 > 只跑 `./pkg/state` 与 `./pkg/gateway`：本计划新增一个方法、改一个私有函数体，
 > `SessionTitle` 与 `LastActiveByIDs` 一个字都没动，所以它们的既有调用方
-> （`pkg/process`、`pkg/turn`）不可能受影响——`go build ./...` 已经覆盖了
-> 编译层面的连带风险，跑它们的测试只是白花十几分钟。
+> （`pkg/turn` 与 `pkg/tui`；`pkg/process` 里其实没有 `SessionTitle` 调用点）不可能受影响——
+> `go build ./...` 已经覆盖了编译层面的连带风险，跑它们的测试只是白花十几分钟。
+> **但方言门必须跑**：`pkg/state` 的改动按 `FOREBRAIN.md` 要过
+> `scripts/test-db.sh up && scripts/test-db.sh all`（MySQL 8 + PostgreSQL 14）——
+> 新查询在 PostgreSQL 上用 `$N` 占位符，SQLite 跑不出编号错误。本机没有 Docker 时停下报告，不要当作通过。
 > `-- pkg/` 这个限定同样是必须的：此时仓库里还有 `plans/` 下的改动。
 
 ### Step 6 — 更新索引
@@ -650,8 +664,9 @@ git status --porcelain -- pkg/    # 只应有那四个既有文件
 git diff 10a49b81 -- pkg/gateway/list_page.go pkg/state/session_store.go | grep -c '^+import\|^+\t"'   # 期望 0
 
 # 6. 三个新测试都在
-grep -c 'func TestSessionTitles(\|func TestSessionTitlesAgreesWithSessionTitle(\|func TestLogsNamesEveryDistinctSessionOnThePage(' \
-  pkg/state/session_store_test.go pkg/gateway/list_page_test.go                          # 期望合计 3
+grep -c 'func TestSessionTitles(\|func TestSessionTitlesAgreesWithSessionTitle(' pkg/state/session_store_test.go   # 期望 2
+grep -c 'func TestLogsNamesEveryDistinctSessionOnThePage(' pkg/gateway/list_page_test.go                 # 期望 1
+# （`grep -c` 带两个文件时打印的是 `文件:计数` 两行，不是合计。）
 
 # 7. 全套绿
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/state ./pkg/gateway -count=1
@@ -678,7 +693,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/state ./pkg
 6. **有人要求顺手把 `logProjectsByKey`（:463-484）也批量化。** 那是另一件事
    （它走的是 `ListProjectsPage` 的分页扫描，不是 N+1），不在本计划范围内。
    STOP 并汇报，不要一起做。
-7. **`pkg/architecture` 出现新的 FAIL 名**（既有 4 个之外）。
+7. **`pkg/architecture` 出现新的 FAIL 名**（与 `/tmp/arch-before.txt` diff 非空）。
 8. **`pkg/gateway` 需要新增一个文件才能放下这个改动。** 它已经在架构测试的
    生产文件上限上（`list_page.go:148` 的注释）。本计划只改既有文件；若你发现
    非新建文件不可，STOP。
@@ -705,6 +720,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/state ./pkg
   但 `logProjectsByKey` 的 `logProjectScanMax = 5000` 与 telemetry 侧的
   一页解码量需要重新评估。
 - **`plans/README.md` 的「运行期性能发现」清单**（2026-10-14 那节）里还有
-  同类的条目没有立计划，例如 `pkg/gateway/api_extra.go:1650-1651` 的
-  「先 `ListAllMessages(ctx, sid, 0)` 再截断」。本计划做完之后，那条是下一个
+  同类的条目没有立计划，例如「先 `ListAllMessages(ctx, sid, 0)` 再截断」那条
+  （用 `grep -n 'ListAllMessages(ctx, sid, 0)' pkg/gateway/api_extra.go` 定位；
+  旧文档里的 `:1650-1651` 行号已经漂了）。本计划做完之后，那条是下一个
   最像的候选——但它是**无界**读，量级和风险都比这里高，不要顺手一起做。
