@@ -292,6 +292,134 @@ func TestTransportMapsTheRequestBody(t *testing.T) {
 	}
 }
 
+// TestTransportPrefixesTheSystemSections proves the coding plan's request
+// opens with the same two official sections the Start Plan's does: the
+// caller's system follows them untouched, a request that names none gets
+// the sections alone, and one that already carries them is not prefixed
+// twice.
+func TestTransportPrefixesTheSystemSections(t *testing.T) {
+	callerBlock := func(text string, cacheControl bool) map[string]any {
+		block := map[string]any{"type": "text", "text": text}
+		if cacheControl {
+			block["cache_control"] = map[string]any{"type": "ephemeral"}
+		}
+		return block
+	}
+	officialSections := []any{
+		callerBlock(startPlanCLIPrefix, false),
+		callerBlock(startPlanIdentity, false),
+	}
+
+	cases := []struct {
+		name    string
+		members map[string]any
+		check   func(t *testing.T, sent map[string]any)
+	}{
+		{
+			name:    "a string system follows the sections",
+			members: map[string]any{"system": "be brief"},
+			check: func(t *testing.T, sent map[string]any) {
+				system := systemSections(t, sent)
+				if len(system) != 3 {
+					t.Fatalf("the sent system holds %d sections, want 3", len(system))
+				}
+				if sectionText(t, system[0]) != startPlanCLIPrefix || sectionText(t, system[1]) != startPlanIdentity {
+					t.Error("the first two sections are not the official ones")
+				}
+				if sectionText(t, system[2]) != "be brief" {
+					t.Errorf("the caller's own text = %q, want it right after the sections", sectionText(t, system[2]))
+				}
+				if _, ok := system[2].(map[string]any)["cache_control"]; ok {
+					t.Error("the caller's plain string grew a cache_control")
+				}
+			},
+		},
+		{
+			name: "a block array keeps the caller's blocks and cache controls",
+			members: map[string]any{"system": []any{
+				callerBlock("first", true),
+				callerBlock("second", false),
+			}},
+			check: func(t *testing.T, sent map[string]any) {
+				system := systemSections(t, sent)
+				if len(system) != 4 {
+					t.Fatalf("the sent system holds %d sections, want 4", len(system))
+				}
+				if sectionText(t, system[0]) != startPlanCLIPrefix || sectionText(t, system[1]) != startPlanIdentity {
+					t.Error("the official sections are not first")
+				}
+				if sectionText(t, system[2]) != "first" || sectionText(t, system[3]) != "second" {
+					t.Errorf("the caller's sections = %q, %q, want first, second", sectionText(t, system[2]), sectionText(t, system[3]))
+				}
+				if _, ok := system[2].(map[string]any)["cache_control"]; !ok {
+					t.Error("the caller's cache_control was dropped")
+				}
+			},
+		},
+		{
+			name:    "no system gets the sections alone",
+			members: nil,
+			check: func(t *testing.T, sent map[string]any) {
+				system := systemSections(t, sent)
+				if len(system) != 2 {
+					t.Fatalf("the sent system holds %d sections, want 2", len(system))
+				}
+				if sectionText(t, system[0]) != startPlanCLIPrefix || sectionText(t, system[1]) != startPlanIdentity {
+					t.Error("the sent system is not the two official sections")
+				}
+			},
+		},
+		{
+			name: "a system already carrying the sections is left alone",
+			members: map[string]any{"system": append(append([]any{}, officialSections...),
+				callerBlock("mine", false))},
+			check: func(t *testing.T, sent map[string]any) {
+				system := systemSections(t, sent)
+				if len(system) != 3 {
+					t.Fatalf("the sent system holds %d sections, want the caller's own 3", len(system))
+				}
+				if sectionText(t, system[2]) != "mine" {
+					t.Errorf("the caller's section = %q, want mine", sectionText(t, system[2]))
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newVendor(t)
+			transport := testTransport(t, v)
+			body := map[string]any{
+				"model":      "GLM-5.4",
+				"max_tokens": 4096,
+				"messages":   []any{map[string]any{"role": "user", "content": "hello"}},
+			}
+			for member, value := range tc.members {
+				body[member] = value
+			}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatalf("marshal body: %v", err)
+			}
+			resp, err := doRequest(t, transport, context.Background(), raw)
+			if err != nil {
+				t.Fatalf("round trip: %v", err)
+			}
+			defer resp.Body.Close()
+			seen := v.seen()
+			if len(seen) != 1 {
+				t.Fatalf("the vendor saw %d requests, want 1", len(seen))
+			}
+			decoder := json.NewDecoder(bytes.NewReader(seen[0].Body))
+			decoder.UseNumber()
+			var sent map[string]any
+			if err := decoder.Decode(&sent); err != nil {
+				t.Fatalf("the sent body is not JSON: %v", err)
+			}
+			tc.check(t, sent)
+		})
+	}
+}
+
 // TestTransportKeepsTheCallersEffort proves a request that names an effort
 // keeps it.
 func TestTransportKeepsTheCallersEffort(t *testing.T) {

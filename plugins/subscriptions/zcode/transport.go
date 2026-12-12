@@ -532,7 +532,8 @@ func readRequestBody(req *http.Request) ([]byte, error) {
 // mapRequestBody is the request body as the protocol wants it.
 //
 // Every member of the caller's body is kept: the protocol adds fields, it
-// never removes one. The three it insists on are the thinking switch, the
+// never removes one. The four it insists on are the two official system
+// sections the endpoint's client gate reads, the thinking switch, the
 // effort and the output budget.
 func mapRequestBody(body []byte, maxOutputTokens int64, effort, defaultEffort string) ([]byte, error) {
 	if len(bytes.TrimSpace(body)) == 0 {
@@ -583,6 +584,10 @@ func mapRequestBody(body []byte, maxOutputTokens int64, effort, defaultEffort st
 	if _, ok := payload["max_tokens"]; !ok && maxOutputTokens > 0 {
 		payload["max_tokens"] = maxOutputTokens
 	}
+
+	// The system opens with the vendor's two official sections on both
+	// paths: the endpoint's client gate matches them byte for byte.
+	payload["system"] = startPlanSystem(payload["system"])
 
 	encoded, err := json.Marshal(payload)
 	if err != nil {

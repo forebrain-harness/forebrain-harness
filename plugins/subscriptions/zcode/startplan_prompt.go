@@ -1,14 +1,16 @@
-// startplan_prompt.go is the Start Plan's request shape: the two official
-// prompt sections the vendor's client gate matches on, the metadata the
-// official client sends beside them, and the mapping that puts all of it on
-// the request body.
+// startplan_prompt.go is the request shape the vendor's client gate reads:
+// the two official prompt sections it matches on, the metadata the official
+// client sends beside them, and the mapping that puts the metadata on the
+// Start Plan's request body.
 //
-// The Start Plan endpoint runs an official-client gate: a request goes
+// Both plans' endpoints run the official-client gate: a request goes
 // through only when its system opens with ZCode 4.2.0's own two sections,
 // byte for byte and in order, whatever follows them, and when the user
-// agent names the ZCode client. The constants here are therefore not prose
-// but the gate's key — one byte off and the vendor answers "unsupported
-// client" (405, code 3012) — which is why
+// agent names the ZCode client. mapRequestBody puts the sections in front
+// of the system on both paths — the Coding Plan's and the Start Plan's
+// alike. The constants here are therefore not prose but the gate's key —
+// one byte off and the vendor answers "unsupported client" (405, code
+// 3012) — which is why
 // TestStartPlanPromptSectionsMatchZCode420 pins them with golden hashes
 // instead of trusting a reader's eye.
 //
@@ -103,14 +105,15 @@ func startPlanMetadataUserID(deviceMid, sessionID string) string {
 	return string(encoded)
 }
 
-// mapStartPlanBody is the request body as the official client sends it.
+// mapStartPlanBody is the Start Plan's own additions to the request body
+// the official client sends.
 //
 // Every member of the caller's body is kept, as mapRequestBody kept it: the
-// two official system sections are put in front of whatever system the
-// caller brought (or in place of the one it did not), the metadata gains
-// the user_id when it lacks one, and a request that named no tool_choice
-// gets the official client's automatic one. The thinking switch, the effort
-// and the output budget stay mapRequestBody's.
+// metadata gains the user_id when it lacks one, and a request that named no
+// tool_choice gets the official client's automatic one. The two official
+// system sections are not added here — mapRequestBody already put them in
+// front of the system on both paths — and the thinking switch, the effort
+// and the output budget stay mapRequestBody's too.
 func mapStartPlanBody(body []byte, deviceMid, sessionID string) ([]byte, error) {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return body, nil
@@ -124,7 +127,6 @@ func mapStartPlanBody(body []byte, deviceMid, sessionID string) ([]byte, error) 
 	if payload == nil {
 		return nil, fmt.Errorf("%w: the request body is not a JSON object", ErrMalformedResponse)
 	}
-	payload["system"] = startPlanSystem(payload["system"])
 	if metadata, ok := payload["metadata"].(map[string]any); ok {
 		if _, ok := metadata["user_id"]; !ok {
 			metadata["user_id"] = startPlanMetadataUserID(deviceMid, sessionID)
@@ -146,7 +148,7 @@ func mapStartPlanBody(body []byte, deviceMid, sessionID string) ([]byte, error) 
 // sections first, the caller's own after them, in the caller's order and
 // with the caller's cache controls. A system that already opens with the
 // two sections — a retry or a replay sends one — is left exactly as it
-// came.
+// came. Both plans' transports go through here, from mapRequestBody.
 func startPlanSystem(value any) any {
 	switch typed := value.(type) {
 	case nil:
