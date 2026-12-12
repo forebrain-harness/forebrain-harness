@@ -53,6 +53,11 @@ func AccessLogMiddleware(next http.Handler) http.Handler {
 				"path", requestTarget(r),
 				"status", status,
 				"duration", formatAccessDuration(time.Since(start)),
+				// The same time as a number, so a surface that draws durations
+				// the way the product draws them (the web's log table) reads
+				// this row like every other row instead of parsing the string
+				// above.
+				"dur_ms", time.Since(start).Milliseconds(),
 				"bytes", rec.written,
 				"remote", ClientIP(r),
 			}

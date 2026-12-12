@@ -3818,7 +3818,7 @@ const en: Record<keyof typeof zh, string> = {
   'chat.transportRetry.apiError': 'API error',
   'chat.transportRetry.retryIn': 'Retrying in {countdown} attempt {n}/{total}',
   'chat.transportRetry.seconds': '{n}s',
-  'chat.transportRetry.minutesSeconds': '{m}m {s}s',
+  'chat.transportRetry.minutesSeconds': '{m}m {ss}s',
   'chat.transportRetry.minutes': '{n}m',
   'chat.transportRetry.hours': '{n}h',
   'chat.transportRetry.days': '{n}d',

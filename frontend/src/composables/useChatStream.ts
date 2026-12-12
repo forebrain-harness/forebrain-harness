@@ -2538,12 +2538,13 @@ export interface WorkedLine {
 
 /**
  * formatFirstTokenDuration renders how long a run waited for the model's first
- * output, to a tenth of a second below a minute ("1.2s") and the canonical
- * elapsed reading above it. Zero or negative reads as unknown.
+ * output, in the bands every surface reads a time in — a tenth of a second
+ * below ten ("1.2s"), whole seconds below a minute ("12s"), and the canonical
+ * reading above it ("1m 05s"). Zero or negative reads as unknown.
  */
 export function formatFirstTokenDuration(durationMs?: number): string {
   if (durationMs == null || !Number.isFinite(durationMs) || durationMs <= 0) return ''
-  if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(1)}s`
+  if (durationMs < 60_000) return formatToolDurationMs(durationMs)
   return formatElapsedSeconds(Math.floor(durationMs / 1000))
 }
 
@@ -2985,7 +2986,13 @@ export function formatRetryCountdown(ms: number, tr: TranslateFn = translate): s
   const secs = Math.max(0, Math.ceil(ms / 1000))
   if (secs < 60) return tr('chat.transportRetry.seconds', { n: secs })
   if (secs < 300) {
-    return tr('chat.transportRetry.minutesSeconds', { m: Math.floor(secs / 60), s: secs % 60 })
+    // The minute band spells its seconds the way every other duration does
+    // ("1m 05s"); the Chinese form keeps its own words and its own digits.
+    return tr('chat.transportRetry.minutesSeconds', {
+      m: Math.floor(secs / 60),
+      s: secs % 60,
+      ss: String(secs % 60).padStart(2, '0'),
+    })
   }
   if (secs >= 86_400) return tr('chat.transportRetry.days', { n: Math.floor(secs / 86_400) })
   if (secs >= 3_600) return tr('chat.transportRetry.hours', { n: Math.floor(secs / 3_600) })

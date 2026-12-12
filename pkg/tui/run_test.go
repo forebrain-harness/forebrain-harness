@@ -8195,8 +8195,8 @@ func TestFormatRetryCountdownTiers(t *testing.T) {
 	}{
 		{500 * time.Millisecond, "1s"},
 		{8 * time.Second, "8s"},
-		{59200 * time.Millisecond, "1m 0s"},
-		{65 * time.Second, "1m 5s"},
+		{59200 * time.Millisecond, "1m 00s"},
+		{65 * time.Second, "1m 05s"},
 		{6 * time.Minute, "6m"},
 		{150 * time.Minute, "2h"},
 		{26 * time.Hour, "1d"},

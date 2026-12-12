@@ -129,12 +129,12 @@ describe('rowKind', () => {
 })
 
 describe('formatDuration', () => {
-  it('reads milliseconds and seconds as the design writes them, and a minute on the way every surface reads it', () => {
+  it('reads milliseconds as the design writes them, and a time the way every surface reads it', () => {
     expect(formatDuration(0)).toBe('0ms')
     expect(formatDuration(858)).toBe('858ms')
-    expect(formatDuration(31_900)).toBe('31.9s')
+    expect(formatDuration(31_900)).toBe('31s')
     expect(formatDuration(999)).toBe('999ms')
-    expect(formatDuration(59_999)).toBe('1m 00s')
+    expect(formatDuration(59_999)).toBe('59s')
     expect(formatDuration(814_000)).toBe('13m 34s')
     expect(formatDuration(60_000)).toBe('1m 00s')
     expect(formatDuration((8 * 3600 + 32 * 60 + 48) * 1000)).toBe('8h 32m 48s')

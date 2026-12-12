@@ -380,8 +380,8 @@ describe('useChatStream helpers', () => {
     // Ceiled to whole seconds, so the wait never reads shorter than it is.
     expect(formatRetryCountdown(500)).toBe('1s')
     expect(formatRetryCountdown(8000)).toBe('8s')
-    expect(formatRetryCountdown(59200)).toBe('1m 0s')
-    expect(formatRetryCountdown(65000)).toBe('1m 5s')
+    expect(formatRetryCountdown(59200)).toBe('1m 00s')
+    expect(formatRetryCountdown(65000)).toBe('1m 05s')
     // Five minutes and beyond: only the highest unit, floored.
     expect(formatRetryCountdown(360000)).toBe('6m')
     expect(formatRetryCountdown(9000000)).toBe('2h')

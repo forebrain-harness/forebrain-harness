@@ -1856,7 +1856,10 @@ func (r *Reducer) Reduce(msg any) EventResult {
 		p := m.Payload
 		delete(r.compactions, p.CompactionID)
 		agentID := strings.TrimSpace(p.AgentID)
-		duration, _ := time.ParseDuration(strings.TrimSpace(p.Duration))
+		// The payload's duration is the engine's reading ("1m 32s"), which
+		// carries spaces Go's own parser does not know; the engine reads it
+		// back the one way it wrote it.
+		duration, _ := tool.ParseDuration(p.Duration)
 		banner := Frame{
 			Kind:    FrameMemoryCompact,
 			StepID:  compactionStepID(p.CompactionID),

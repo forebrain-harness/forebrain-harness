@@ -287,7 +287,7 @@
             <span class="m">{{ attrText(row, 'method') }}</span>
             <span class="st" :class="statusTone(attrNumber(row, 'status'))">{{ attrNumber(row, 'status') }}</span>
             <span class="kv">{{ attrText(row, 'path') }}</span>
-            <span class="kv">{{ attrText(row, 'duration') }}</span>
+            <span class="dur">{{ formatDuration(attrNumber(row, 'durMs')) }}</span>
             <span class="kv">{{ formatBytes(attrNumber(row, 'bytes')) }}</span>
           </template>
           <template v-else>

@@ -1,4 +1,5 @@
 import type { TaskStatus } from '@/lib/api'
+import { formatElapsedSeconds } from '@/lib/duration'
 import { t, type I18nKey } from '@/locales'
 
 /**
@@ -131,17 +132,11 @@ export function runOutcomeLabel(status: string): string {
   }
 }
 
-/** What one execution took: compact and readable at a glance (26m 53s), or an
- *  em dash while it has no end yet. */
+/** What one execution took: the reading every surface reads a time in
+ *  ("26m 53s", "8h 32m 48s"), or an em dash while it has no end yet. */
 export function formatRunDuration(startedAt?: number, finishedAt?: number): string {
   if (!startedAt || !finishedAt || finishedAt < startedAt) return '—'
-  const seconds = Math.max(0, Math.round(finishedAt - startedAt))
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.floor(seconds / 60)
-  const rest = seconds % 60
-  if (minutes < 60) return rest ? `${minutes}m ${String(rest).padStart(2, '0')}s` : `${minutes}m`
-  const hours = Math.floor(minutes / 60)
-  return `${hours}h ${String(minutes % 60).padStart(2, '0')}m`
+  return formatElapsedSeconds(Math.max(0, Math.round(finishedAt - startedAt)))
 }
 
 /**

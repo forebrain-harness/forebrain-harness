@@ -76,7 +76,16 @@ func (c *compaction) finish(res Result) Result {
 	payload.CompactionID = c.id
 	payload.AgentID = c.agentID
 	payload.CreatedAtUTC = time.Now().UTC().Format(time.RFC3339)
-	payload.Duration = res.Duration.Round(100 * time.Millisecond).String()
+	// The event's duration is read by the surfaces, not parsed by them, so it
+	// carries the engine's own reading — "1m 32s", "8h 32m 48s" — rather
+	// than Go's "1m32s", which folds the hours away and reads as a count of
+	// minutes. It is the reading the banner draws, so the web's compaction
+	// card and the terminal's banner say the same thing. A compaction that
+	// measured as nothing still states that it was quick.
+	payload.Duration = formatCompactDuration(res.Duration)
+	if payload.Duration == "" {
+		payload.Duration = tool.FormatDurationShortest
+	}
 	c.publish(event.RunEventContextCompacted, payload.Canonicalized())
 	return res
 }

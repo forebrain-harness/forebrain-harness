@@ -179,8 +179,8 @@ describe('forebrain gateway runtime', () => {
     expect(progress?.agentId).toBe('explorer')
     // A running compaction never claims to be complete.
     expect(progress?.patch).toEqual({ status: 'running', percent: 99, phase: 'summarizing' })
-    const done = parseCompactionEvent('context_compacted', { compactionId: 'c1', tokensBefore: 182400, tokensAfter: 12300, duration: '14.2s', summary: 'checkpoint', strategy: 'local' })
-    expect(done?.patch).toMatchObject({ status: 'done', percent: 100, tokensAfter: 12300, duration: '14.2s', summary: 'checkpoint' })
+    const done = parseCompactionEvent('context_compacted', { compactionId: 'c1', tokensBefore: 182400, tokensAfter: 12300, duration: '1m 32s', summary: 'checkpoint', strategy: 'local' })
+    expect(done?.patch).toMatchObject({ status: 'done', percent: 100, tokensAfter: 12300, duration: '1m 32s', summary: 'checkpoint' })
     expect(parseCompactionEvent('context_compact_failed', { compactionId: 'c2', cancelled: true })?.patch.status).toBe('cancelled')
     expect(parseCompactionEvent('context_compact_failed', { compactionId: 'c3', error: 'provider down' })?.patch).toMatchObject({ status: 'failed', error: 'provider down' })
     expect(parseCompactionEvent('context_compacted', { trigger: 'auto' })).toBeUndefined()

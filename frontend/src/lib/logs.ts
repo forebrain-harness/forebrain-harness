@@ -206,18 +206,19 @@ export function rowKind(record: Pick<LogRecord, 'kind' | 'msg'>): LogRowKind {
 }
 
 /**
- * A duration as the prototype writes it: `858ms`, `31.9s`, and from a minute
- * on the one reading every surface uses — `13m 34s`, `8h 32m 48s`. The seconds
- * a minute holds keep their two digits, so a row's numbers line up, and the
+ * A duration as the log page writes it: `858ms` below a second, a tenth of a
+ * second below ten (`4.2s`), whole seconds below a minute (`12s`), and from a
+ * minute on the one reading every surface uses — `9m 03s`, `8h 32m 48s`. The
  * minutes an hour holds are in the reading too (a two-hour call reads
  * "2h 00m 00s", not "120m00s").
  */
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms)) return '—'
   if (ms < 1000) return `${Math.round(ms)}ms`
-  const totalSeconds = Math.round(ms / 1000)
-  if (totalSeconds < 60) return `${(ms / 1000).toFixed(1)}s`
-  return formatElapsedSeconds(totalSeconds)
+  const totalSeconds = Math.floor(ms / 1000)
+  if (totalSeconds >= 60) return formatElapsedSeconds(totalSeconds)
+  if (totalSeconds >= 10) return `${totalSeconds}s`
+  return `${(ms / 1000).toFixed(1)}s`
 }
 
 /** A byte count as the prototype writes it: `156B`, `93.0KB`, `1.12MB`. */

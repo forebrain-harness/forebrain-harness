@@ -50,8 +50,8 @@ describe('the batch task vocabulary', () => {
   it('writes a run\'s duration the way a history row reads it', () => {
     expect(formatRunDuration(100, 100 + 12 * 60 + 8)).toBe('12m 08s')
     expect(formatRunDuration(100, 100 + 42)).toBe('42s')
-    expect(formatRunDuration(100, 100 + 120)).toBe('2m')
-    expect(formatRunDuration(100, 100 + 3 * 3600 + 5 * 60)).toBe('3h 05m')
+    expect(formatRunDuration(100, 100 + 120)).toBe('2m 00s')
+    expect(formatRunDuration(100, 100 + 3 * 3600 + 5 * 60)).toBe('3h 05m 00s')
     // A run with no end yet has nothing to measure.
     expect(formatRunDuration(100, 0)).toBe('—')
   })

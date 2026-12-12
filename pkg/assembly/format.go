@@ -7,11 +7,12 @@ import (
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
 // FormatCompactBanner is the one line a finished compaction is read by: how
 // much history there was, how much is left, and how long it took —
-// "182.4k → 12.3k tokens (−93%) 14.2s". The rest of the record (trigger,
+// "182.4k → 12.3k tokens (−93%) 14s". The rest of the record (trigger,
 // strategy, boundary) is bookkeeping and stays out of the line.
 func FormatCompactBanner(payload event.ContextCompactedPayload, duration time.Duration) string {
 	parts := make([]string, 0, 2)
@@ -60,9 +61,10 @@ func trimTrailingZero(s string) string {
 	return strings.TrimSuffix(s, ".0")
 }
 
+// formatCompactDuration reads the compaction's own time the way every
+// surface reads a time: the engine's FormatDuration, so a minute reads
+// "1m 32s" and an hour reads "8h 32m 48s" — not the compact "1m32s" this
+// used to spell, and not the hour folded into minutes.
 func formatCompactDuration(d time.Duration) string {
-	if d < time.Minute {
-		return trimTrailingZero(fmt.Sprintf("%.1f", d.Seconds())) + "s"
-	}
-	return d.Round(time.Second).String()
+	return tool.FormatDuration(d)
 }

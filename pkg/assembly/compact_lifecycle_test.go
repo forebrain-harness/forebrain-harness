@@ -283,11 +283,19 @@ func TestReactiveCompactionCarriesTheReactiveTrigger(t *testing.T) {
 // without a unit glued to them, the saving as a percentage, and the time.
 func TestFormatCompactBannerReadsAsOneLine(t *testing.T) {
 	got := FormatCompactBanner(event.ContextCompactedPayload{TokensBefore: 182_400, TokensAfter: 12_300, ReplacedItems: 1}, 14_200_000_000)
-	if got != "182.4k → 12.3k tokens (−93%) 14.2s" {
+	if got != "182.4k → 12.3k tokens (−93%) 14s" {
 		t.Fatalf("banner = %q", got)
 	}
 	if got := FormatCompactBanner(event.ContextCompactedPayload{TokensBefore: 355, TokensAfter: 355}, 0); got != "355 → 355 tokens" {
 		t.Fatalf("small banner = %q", got)
+	}
+	// A minute or more reads the way every surface reads a time: the minutes
+	// keep their two digits, the hours are in the reading.
+	if got := FormatCompactBanner(event.ContextCompactedPayload{TokensBefore: 355, TokensAfter: 355}, 92*time.Second); got != "355 → 355 tokens 1m 32s" {
+		t.Fatalf("minute banner = %q, want the 1m 32s reading", got)
+	}
+	if got := FormatCompactBanner(event.ContextCompactedPayload{TokensBefore: 355, TokensAfter: 355}, 8*time.Hour+32*time.Minute+48*time.Second); got != "355 → 355 tokens 8h 32m 48s" {
+		t.Fatalf("hour banner = %q, want the 8h 32m 48s reading", got)
 	}
 	if FormatTokenCount(40_000) != "40k" || FormatTokenCount(1_250_000) != "1.3M" || FormatTokenCount(12_250) != "12.3k" {
 		t.Fatalf("token counts = %q %q %q", FormatTokenCount(40_000), FormatTokenCount(1_250_000), FormatTokenCount(12_250))

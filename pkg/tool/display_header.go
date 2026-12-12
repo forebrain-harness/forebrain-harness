@@ -291,6 +291,12 @@ func FailedActionPhrase(toolName string) string {
 	}
 }
 
+// FormatDurationShortest is the reading for a duration too short to spell in
+// seconds: "<0.1s". FormatDuration says it for a duration under a tenth of a
+// second; a surface that must always state a time says it for a duration that
+// measured as nothing at all.
+const FormatDurationShortest = "<0.1s"
+
 // FormatDuration formats a time.Duration for reading: under 100ms as "<0.1s",
 // >= 60s as "9m 09s" or "8h 32m 48s", >= 10s as "12s", else "1.2s". It states
 // the fact — a subagent's ran_for tells its dispatcher the agent did run,
@@ -307,7 +313,7 @@ func FormatDuration(d time.Duration) string {
 		return ""
 	}
 	if d < 100*time.Millisecond {
-		return "<0.1s"
+		return FormatDurationShortest
 	}
 	sec := d.Seconds()
 	if sec >= 60 {
@@ -460,6 +466,25 @@ func DisplayLine(s string) string {
 // which would silently skew the budget it is asked to enforce.
 func TruncateForDisplay(s string, maxLen int) string {
 	return runewidth.Truncate(DisplayLine(s), maxLen, "…")
+}
+
+// ParseDuration reads a duration the product wrote — "42s", "9m 09s",
+// "8h 32m 48s" — back into the time it names. The spaces are taken out
+// first: Go's own parser knows "8h32m48s" but not "8h 32m 48s". A string
+// that is empty or that names no time reads as no duration.
+//
+// It is the other half of FormatDuration: the event payloads carry a reading
+// a reader can see, and this is how a surface reads it back.
+func ParseDuration(s string) (time.Duration, bool) {
+	s = strings.ReplaceAll(strings.TrimSpace(s), " ", "")
+	if s == "" {
+		return 0, false
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, false
+	}
+	return d, true
 }
 
 // FormatCardDuration is the time a settled card's header shows: none for a

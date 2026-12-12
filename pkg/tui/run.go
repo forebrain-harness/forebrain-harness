@@ -5404,7 +5404,10 @@ func transportRetryStatusLine(tick int, s TransportRetryStatus, now time.Time) s
 }
 
 // formatRetryCountdown renders a remaining wait rounded up to the second:
-// "8s" under a minute, "1m 5s" under five minutes, then only the largest unit.
+// "8s" under a minute, "1m 05s" under five minutes, then only the largest
+// unit. The minute band spells its seconds the way every other duration
+// does; the larger bands stay coarse on purpose — the line ticks, and a
+// countdown that counts its own seconds down to zero is noise.
 func formatRetryCountdown(remaining time.Duration) string {
 	if remaining < 0 {
 		remaining = 0
@@ -5414,7 +5417,7 @@ func formatRetryCountdown(remaining time.Duration) string {
 	case secs < 60:
 		return strconv.Itoa(secs) + "s"
 	case secs < 300:
-		return strconv.Itoa(secs/60) + "m " + strconv.Itoa(secs%60) + "s"
+		return strconv.Itoa(secs/60) + "m " + fmt.Sprintf("%02ds", secs%60)
 	case secs >= 86400:
 		return strconv.Itoa(secs/86400) + "d"
 	case secs >= 3600:

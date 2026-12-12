@@ -478,7 +478,7 @@ func TestReducerContextCompactedEmitsBanner(t *testing.T) {
 	if f.Kind != FrameMemoryCompact || !f.Final || f.StepID != "compact-c1" || f.Title != compactTitleDone {
 		t.Fatalf("frame = %#v", f)
 	}
-	if f.Summary != "182.4k → 64k tokens (−64%) 14.2s" {
+	if f.Summary != "182.4k → 64k tokens (−64%) 14s" {
 		t.Errorf("Summary = %q", f.Summary)
 	}
 	// The body is the checkpoint alone; debug fields stay out of the transcript.

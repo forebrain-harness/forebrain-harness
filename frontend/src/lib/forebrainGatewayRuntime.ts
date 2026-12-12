@@ -212,7 +212,7 @@ export type ForebrainCompaction = {
   trigger?: string
   tokensBefore?: number
   tokensAfter?: number
-  /** The compaction's own duration, e.g. "14.2s". */
+  /** The compaction's own duration, e.g. "14s" or "1m 32s". */
   duration?: string
   /** The checkpoint summary the history was replaced with. */
   summary?: string
