@@ -488,6 +488,16 @@ type LiveRun struct {
 	Kind            RunKind
 }
 
+// IsLivePhase reports whether a run in this phase is still doing work. A run
+// that is stopping (Finishing) or over (Finished) is not, even while the
+// controller still holds it: the cancel that asked for the stop is what the
+// run's own executor settles, and the work it was doing is already given up.
+// A list of what this process is still working on must not name it (owner
+// 2026-12-12).
+func IsLivePhase(phase Phase) bool {
+	return phase != Finishing && phase != Finished
+}
+
 // LiveRuns snapshots every run this process holds, so a surface can show what
 // is running beyond the conversation it displays. The list is ordered by run
 // ID and a run leaves it when it is finished or untracked; an empty controller

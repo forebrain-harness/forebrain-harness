@@ -46,6 +46,12 @@ func TestDisplayHeaderIsTheTerminalsWording(t *testing.T) {
 	// The time itself is still a fact where one is stated for the model.
 	require.Equal(t, "<0.1s", FormatDuration(40*time.Millisecond))
 	require.Equal(t, "", FormatCardDuration(40*time.Millisecond))
+	// A minute or more reads the way the whole product reads an elapsed time:
+	// the hours are in it ("8h 32m 48s"), never folded into minutes
+	// ("512m48s"), and the minutes keep their two digits.
+	require.Equal(t, "1m 30s", FormatDuration(90*time.Second))
+	require.Equal(t, "8h 32m 48s", FormatDuration(8*time.Hour+32*time.Minute+48*time.Second))
+	require.Equal(t, "8h 32m 48s", FormatCardDuration(8*time.Hour+32*time.Minute+48*time.Second))
 
 	shell := frame("shell", ToolMeta{Status: "completed", Input: map[string]any{"command": "ls plans/"}})
 	require.Equal(t, "Ran ls plans/", header(shell))

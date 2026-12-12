@@ -35,8 +35,13 @@ type WorkTreePeer struct {
 	Kind   string
 	Status string
 	Task   string
+	// ActiveAgo is how long since this agent last said anything about
+	// itself, in the same words the peer roster uses ("just now", "45m").
+	// Empty when the record says nothing yet.
+	ActiveAgo string
 	// RecentFiles are the paths it wrote in the last half hour, root-relative,
-	// newest first, at most eight; MoreFiles is how many that list leaves out.
+	// newest first; MoreFiles is how many that list leaves out. How much of
+	// the list a surface shows is that surface's own business.
 	RecentFiles []string
 	MoreFiles   int
 }

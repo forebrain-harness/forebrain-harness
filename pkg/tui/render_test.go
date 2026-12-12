@@ -1200,29 +1200,36 @@ func peerListCardLines(t *testing.T, output string, width int) (live, replayed [
 	return live, replayed
 }
 
-// TestPeerListCardDrawsAnAlignedRoster pins the peer_list card a reader sees:
-// one row per agent — mark, name, state, then what it does and where — with
-// the columns aligned, this conversation's subagents named the way the agent
-// roster names them, and never the answer's JSON.
-func TestPeerListCardDrawsAnAlignedRoster(t *testing.T) {
+// TestPeerListCardDrawsOneCardPerAgent pins the peer_list card a reader sees:
+// one card per agent — the identity line (mark, name, state), then one
+// labelled line per fact, and a blank line between the cards — with the
+// state in one column, an idle agent's age riding with its state word rather
+// than naming the state twice, this conversation's subagents named the way
+// the agent roster names them, and never the answer's JSON.
+func TestPeerListCardDrawsOneCardPerAgent(t *testing.T) {
 	live, replayed := peerListCardLines(t, peerListRosterAnswer, 140)
 	if strings.Join(live, "\n") != strings.Join(replayed, "\n") {
 		t.Fatalf("live and replayed cards differ:\nlive:\n%s\nreplayed:\n%s", strings.Join(live, "\n"), strings.Join(replayed, "\n"))
 	}
 	want := []string{
-		"  └ ✓ explore da6b          finished  Extract plans 259-269 UI semantics",
-		"    ✓ explore 7fe9          finished  Extract confirmed web prototype structure",
-		"    ○ forebrain-harness-c9  idle 45m  terminal same tree",
-		"    ● proj-99               busy      Fix the login form terminal …/T/fb-proto-run/proj",
+		"● Listed agents",
+		"  └ ✓  explore da6b          finished",
+		"       task     Extract plans 259-269 UI semantics",
+		"",
+		"    ✓  explore 7fe9          finished",
+		"       task     Extract confirmed web prototype structure",
+		"",
+		"    ○  forebrain-harness-c9  idle 45m",
+		"       session  terminal",
+		"       place    same tree",
+		"",
+		"    ●  proj-99               busy just now",
+		"       task     Fix the login form",
+		"       session  terminal",
+		"       place    …/T/fb-proto-run/proj",
 	}
-	var rows []string
-	for _, line := range live {
-		if strings.HasPrefix(line, "  └ ") || strings.HasPrefix(line, "    ") {
-			rows = append(rows, strings.TrimRight(line, " "))
-		}
-	}
-	if strings.Join(rows, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("roster rows:\n%s\nwant:\n%s", strings.Join(rows, "\n"), strings.Join(want, "\n"))
+	if strings.Join(live, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("card:\n%s\nwant:\n%s", strings.Join(live, "\n"), strings.Join(want, "\n"))
 	}
 	joined := strings.Join(live, "\n")
 	for _, leak := range []string{`"agents"`, `"output"`, "{", "subagent-da6bdfef", "```"} {
@@ -1236,10 +1243,10 @@ func TestPeerListCardDrawsAnAlignedRoster(t *testing.T) {
 // task is cut first, a path loses its head and never its end, and no row is
 // wider than the terminal's content width.
 func TestPeerListCardFitsANarrowTerminal(t *testing.T) {
-	const width = 70
+	const width = 52
 	live, _ := peerListCardLines(t, peerListRosterAnswer, width)
 	joined := strings.Join(live, "\n")
-	for _, want := range []string{"Extract plans 259-269…", "terminal same tree", "…/proj"} {
+	for _, want := range []string{"Extract plans 259-269 UI …", "same tree", "…/T/fb-proto-run/proj"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("narrow card missing %q:\n%s", want, joined)
 		}
@@ -1253,10 +1260,9 @@ func TestPeerListCardFitsANarrowTerminal(t *testing.T) {
 
 // TestPeerListCardKeepsWhatTellsAgentsApart pins the roster as a real machine
 // answers it: a subagent of another process is named after its parent, so a
-// name too wide for its column is cut in the middle, keeping the parent and
-// the part that tells the subagent from its siblings; and a detail too wide
-// for its column drops the kind, which that name already says, before the
-// task.
+// name too wide for its column is cut in the middle, keeping the parent
+// and the part that tells the subagent from its siblings; and a place that
+// is a path loses its head, never the end that names the project.
 func TestPeerListCardKeepsWhatTellsAgentsApart(t *testing.T) {
 	answer := `{"self":"parent","agents":[` +
 		`{"name":"forebrain-harness-b4","kind":"terminal","status":"idle","cwd":"/Users/doudou/workspace/unionj-cloud/forebrain-harness","active_ago":"31m"},` +
@@ -1264,8 +1270,9 @@ func TestPeerListCardKeepsWhatTellsAgentsApart(t *testing.T) {
 	live, _ := peerListCardLines(t, answer, 120)
 	joined := strings.Join(live, "\n")
 	for _, want := range []string{
-		"○ forebrain-harness-b4",
-		"● forebrain-harn…Plan-263-executor  busy      Plan 263 executor …/unionj-cloud/forebrain-harness",
+		"○  forebrain-harness-b4",
+		"●  forebrain-harn…Plan-263-executor  busy",
+		"place    …/unionj-cloud/forebrain-harness",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("roster missing %q:\n%s", want, joined)

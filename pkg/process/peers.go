@@ -1247,6 +1247,10 @@ func (svc *peerService) backgroundAgents(ctx context.Context, current string) []
 // A conversation whose own turn has ended but whose dispatched subagents still
 // run is in the list too: those child runs are the work left behind, so
 // another process must see the conversation and must be able to stop it.
+//
+// A run that is stopping is not live work: the stop was asked for, and the
+// run's own executor is what releases it, so a conversation that was stopped
+// leaves the record at once (owner 2026-12-12).
 func (svc *peerService) backgroundSessions(current string) []string {
 	if svc.env == nil || svc.env.Control == nil {
 		return nil
@@ -1258,6 +1262,9 @@ func (svc *peerService) backgroundSessions(current string) []string {
 	// Every conversation whose own turn is live.
 	for _, r := range live {
 		if r.Kind != run.RunKindPrimary {
+			continue
+		}
+		if !run.IsLivePhase(r.Phase) {
 			continue
 		}
 		sid := strings.TrimSpace(r.SessionID)
@@ -1273,6 +1280,9 @@ func (svc *peerService) backgroundSessions(current string) []string {
 	// conversation is still work this process is doing.
 	for _, r := range live {
 		if r.Kind != run.RunKindSubagent {
+			continue
+		}
+		if !run.IsLivePhase(r.Phase) {
 			continue
 		}
 		sid := strings.TrimSpace(r.ParentSessionID)

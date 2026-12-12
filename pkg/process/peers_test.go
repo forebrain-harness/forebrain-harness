@@ -403,6 +403,35 @@ func TestPeerRecordLeavesTheGatewayFaceAlone(t *testing.T) {
 	}
 }
 
+// A conversation that was stopped leaves the record's background list at once.
+// The cancel asks the run's own executor to unwind, and the run stays in the
+// controller's table until that executor finishes it, so a list built from the
+// table alone would keep naming a conversation the user just stopped (owner
+// 2026-12-12).
+func TestPeerRecordDropsAStoppedBackgroundConversation(t *testing.T) {
+	env := peerTestEnvFor(t, "tui", nil)
+	if _, err := env.Control.Begin(context.Background(), "run-a", "conv-a"); err != nil {
+		t.Fatal(err)
+	}
+	svc := &peerService{
+		env:        env.Environment,
+		surface:    PeerSurface{Kind: "tui"},
+		name:       "stopper",
+		startedAt:  time.Now().UnixMilli(),
+		branch:     map[string]peerBranchEntry{},
+		agentTrees: map[string]agentTreeEntry{},
+	}
+	if got := svc.backgroundSessions("conv-cur"); len(got) != 1 || got[0] != "conv-a" {
+		t.Fatalf("the background list = %+v, want the conversation whose run is live", got)
+	}
+	if !env.Control.Cancel("run-a", context.Canceled) {
+		t.Fatal("the run was not cancelled")
+	}
+	if got := svc.backgroundSessions("conv-cur"); len(got) != 0 {
+		t.Fatalf("the background list = %+v, want the stopped conversation gone", got)
+	}
+}
+
 // captureHandler collects the control frames a test's sender server receives.
 type captureHandler struct {
 	frames chan peer.Frame

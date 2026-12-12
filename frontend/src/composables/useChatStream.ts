@@ -1,5 +1,6 @@
 import { computed, getCurrentScope, onScopeDispose, reactive, ref, shallowRef } from 'vue'
 import { toCamelCase } from '@/lib/case'
+import { formatElapsedMs, formatElapsedSeconds, formatToolDurationMs } from '@/lib/duration'
 import { cleanReasoningText } from '@/lib/reasoningText'
 import type { ArtifactView } from '@/lib/artifacts'
 import { runFrameArtifacts, artifactView } from '@/lib/artifacts'
@@ -2537,32 +2538,20 @@ export interface WorkedLine {
 
 /**
  * formatFirstTokenDuration renders how long a run waited for the model's first
- * output, to a tenth of a second below a minute ("1.2s") and the worked line's
- * own minute:second shape above it. Zero or negative reads as unknown.
+ * output, to a tenth of a second below a minute ("1.2s") and the canonical
+ * elapsed reading above it. Zero or negative reads as unknown.
  */
 export function formatFirstTokenDuration(durationMs?: number): string {
   if (durationMs == null || !Number.isFinite(durationMs) || durationMs <= 0) return ''
   if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(1)}s`
-  const totalSeconds = Math.floor(durationMs / 1000)
-  const hours = Math.floor(totalSeconds / 3600)
-  const minutes = Math.floor((totalSeconds % 3600) / 60)
-  const seconds = totalSeconds % 60
-  if (hours > 0) return `${hours}h ${String(minutes).padStart(2, '0')}m ${String(seconds).padStart(2, '0')}s`
-  return `${minutes}m ${String(seconds).padStart(2, '0')}s`
+  return formatElapsedSeconds(Math.floor(durationMs / 1000))
 }
 
 export function formatWorkedDurationLabel(durationMs?: number, tr: TranslateFn = translate, finishedAt?: string, plan?: WorkedPlanProgress, firstTokenMs?: number): WorkedLine {
   if (durationMs == null || !Number.isFinite(durationMs) || durationMs < 0) return { label: '' }
   let totalSeconds = Math.floor(durationMs / 1000)
   if (totalSeconds === 0 && durationMs > 0) totalSeconds = 1
-  const hours = Math.floor(totalSeconds / 3600)
-  const minutes = Math.floor((totalSeconds % 3600) / 60)
-  const seconds = totalSeconds % 60
-  const duration = hours > 0
-    ? `${hours}h ${String(minutes).padStart(2, '0')}m ${String(seconds).padStart(2, '0')}s`
-    : minutes > 0
-      ? `${minutes}m ${String(seconds).padStart(2, '0')}s`
-      : `${seconds}s`
+  const duration = formatElapsedSeconds(totalSeconds)
   const finished = finishedAt ? new Date(finishedAt) : null
   const time = finished && !Number.isNaN(finished.getTime()) ? workedStamp(finished) : undefined
   const firstTokenDuration = formatFirstTokenDuration(firstTokenMs)
@@ -2604,7 +2593,7 @@ export function thinkingBlockLabel(
   tr: TranslateFn = translate,
 ): string {
   if (block.durationMs && block.durationMs >= 1000) {
-    return tr('chat.thoughtFor', { seconds: Math.round(block.durationMs / 1000) })
+    return tr('chat.thoughtFor', { duration: formatElapsedMs(block.durationMs) })
   }
   return tr('chat.thinkingBlock')
 }
@@ -2676,30 +2665,6 @@ function planProgressOfPayload(payload: Record<string, unknown>): WorkedPlanProg
   const total = Number(payload.planTotal)
   if (!Number.isFinite(total) || total <= 0) return undefined
   return { done: Number.isFinite(done) ? done : 0, total }
-}
-
-export function formatRuntimeDuration(durationMs: number): string {
-  const totalSeconds = Math.max(0, Math.floor(durationMs / 1000))
-  const hours = Math.floor(totalSeconds / 3600)
-  const minutes = Math.floor((totalSeconds % 3600) / 60)
-  const seconds = totalSeconds % 60
-  if (hours > 0) return `${hours}h ${String(minutes).padStart(2, '0')}m ${String(seconds).padStart(2, '0')}s`
-  if (minutes > 0) return `${minutes}m ${String(seconds).padStart(2, '0')}s`
-  return `${seconds}s`
-}
-
-/**
- * The final elapsed of an ended task — the engine's FormatCardDuration
- * (pkg/tool/display_header.go), spelled the same so both surfaces say "4.2s"
- * and "14m3s" about the same work. Under 100ms renders nothing, like zero: a
- * call that fast has no time worth reading.
- */
-export function formatToolDuration(durationMs: number): string {
-  if (!(durationMs >= 100)) return ''
-  const seconds = durationMs / 1000
-  if (seconds >= 60) return `${Math.floor(seconds / 60)}m${Math.floor(seconds) % 60}s`
-  if (seconds >= 10) return `${Math.floor(seconds)}s`
-  return `${seconds.toFixed(1)}s`
 }
 
 /** One task of a subagent_* call's facts, mirroring the engine's event.SubagentCallTask. */
@@ -2834,9 +2799,9 @@ export function subagentCallView(
     if (startedAtMs != null && finishedAtMs == null && status === 'running') {
       // The walking clock every surface reads at `now`, in the terminal's
       // working-elapsed form.
-      clock = { kind: 'running', startedAtMs, label: formatRuntimeDuration(Math.max(0, now - startedAtMs)) }
+      clock = { kind: 'running', startedAtMs, label: formatElapsedMs(Math.max(0, now - startedAtMs)) }
     } else if (startedAtMs != null && finishedAtMs != null && finishedAtMs > startedAtMs && subagentTaskTerminal(status)) {
-      clock = { kind: 'final', label: formatToolDuration(finishedAtMs - startedAtMs) }
+      clock = { kind: 'final', label: formatToolDurationMs(finishedAtMs - startedAtMs) }
     }
     rows.push({
       status: status as SubagentCallRowView['status'],
@@ -2906,7 +2871,7 @@ export function subagentCallView(
     // The header names a duration only where its rows do not already: a
     // query's own call, and a multi-task batch's wall clock.
     if (Number.isFinite(durationMs) && durationMs > 0 && (query || (call.tasks?.length ?? 0) > 1)) {
-      headerDuration = formatToolDuration(durationMs)
+      headerDuration = formatToolDurationMs(durationMs)
     }
   }
 
@@ -2956,7 +2921,7 @@ export interface RuntimeStatusLabel {
 }
 
 export function formatRuntimeStatusLabel(status: RuntimeStatus, tr: TranslateFn = translate): RuntimeStatusLabel {
-  const duration = formatRuntimeDuration(status.elapsedMs)
+  const duration = formatElapsedMs(status.elapsedMs)
   const plan = (status.planTotal ?? 0) > 0
     ? { done: status.planCompleted ?? 0, total: status.planTotal ?? 0 }
     : undefined

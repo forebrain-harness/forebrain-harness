@@ -73,6 +73,7 @@
 import { computed } from 'vue'
 import { Button } from '@repo/shadcn-vue/components/ui/button'
 import type { AgentRosterRow } from '@/lib/api'
+import { formatElapsedMs } from '@/lib/duration'
 import { useI18n } from '@/locales'
 
 const props = withDefaults(defineProps<{
@@ -127,7 +128,7 @@ function kindLabel(kind: AgentRosterRow['kind']): string {
 
 function metricsLabel(row: AgentRosterRow): string {
   return t('agents.metrics', {
-    seconds: Math.max(0, Math.round(row.elapsedSeconds ?? 0)),
+    duration: formatElapsedMs(Math.max(0, Math.round(row.elapsedSeconds ?? 0)) * 1000),
     tools: Math.max(0, row.toolCount ?? 0),
     files: Math.max(0, row.fileCount ?? 0),
   })

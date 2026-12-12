@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Forebrain Harness 代理名册 TUI 原型（待确认）</title>
+<style>
+:root{--page:#0c1015;--card:#11161d;--line:#222b37;--ink:#d6dee8;--mut:#8794a5;--acc:#87afd7;--acc-dim:#7d9cbd;--amber:#d7af00;--green:#5faf00;--grey:#808080;--tbg:#101318;--lh:20px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:14px/1.65 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif}
+button{font:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
+code{color:var(--acc);background:#161d27;padding:1px 5px;border-radius:4px;font-size:.95em}
+.wrap{max-width:1520px;margin:auto;padding:30px 30px 60px}
+header{margin-bottom:22px}
+.eyebrow{font-size:11px;letter-spacing:.14em;color:var(--acc-dim);margin-bottom:8px}
+h1{font-size:23px;line-height:1.3;margin:0 0 9px;letter-spacing:.2px}
+.badge{display:inline-block;border:1px solid #624a27;color:#d9ae70;background:#292116;border-radius:4px;font-size:11px;padding:2px 7px;margin-left:10px;vertical-align:3px}
+.sub{color:var(--mut);max-width:1080px}
+.layout{display:grid;grid-template-columns:262px minmax(0,1fr);gap:22px;align-items:start}
+nav{position:sticky;top:20px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 10px;max-height:calc(100vh - 40px);overflow:auto}
+.group{color:var(--acc-dim);font-size:11px;letter-spacing:.12em;margin:15px 8px 6px}
+.group:first-child{margin-top:2px}
+nav button{display:block;width:100%;text-align:left;background:none;border:0;color:var(--ink);font-size:13px;padding:8px 9px;border-radius:7px;line-height:1.45}
+nav button:hover{background:#18202b}
+nav button.on{background:#1b2634;color:#fff;box-shadow:inset 2px 0 0 var(--acc)}
+nav .num{color:var(--acc-dim);font-size:12px;margin-right:8px;font-variant-numeric:tabular-nums}
+.nav-foot{border-top:1px solid var(--line);margin:15px 8px 0;padding-top:12px;font-size:12px;color:var(--mut)}
+.stage{min-width:0}
+.bar{display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.bar h2{font-size:15px;margin:0;font-weight:600}
+.spacer{margin-left:auto;display:flex;gap:6px;align-items:center;color:var(--mut);font-size:12px;flex-wrap:wrap}
+.toggle{background:#161d27;border:1px solid var(--line);color:var(--ink);border-radius:6px;padding:4px 10px;font-size:12px}
+.toggle[aria-pressed="true"]{background:#1b2634;border-color:#35506e;color:#fff}
+.term{background:var(--tbg);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.thead{display:flex;align-items:center;gap:7px;padding:9px 13px;border-bottom:1px solid var(--line);background:#0d1218}
+.thead .dot{width:9px;height:9px;border-radius:50%;background:#2a323d}
+.thead .tt{font-size:11.5px;color:var(--mut);margin-left:4px}
+.thead .surface{margin-left:auto;font-size:11.5px;color:var(--acc-dim)}
+.screen{padding:12px 0;overflow-x:auto;font:13px/var(--lh) ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace}
+.row{white-space:pre;min-height:var(--lh)}
+.row .c-default{color:var(--ink)}
+.row .c-head{color:var(--amber);font-weight:700}
+.row .c-title{color:var(--acc);font-weight:700}
+.row .c-green{color:var(--green)}
+.row .c-amber{color:var(--amber)}
+.row .c-grey{color:var(--grey)}
+.row .c-dim{color:#7f8496}
+.row .c-rule{color:#39424f}
+.cap{color:var(--mut);font-size:13px;margin:12px 2px 0;max-width:1040px}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin-top:22px}
+.note{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.note h3{margin:0 0 8px;font-size:13.5px;color:var(--acc)}
+.note p{margin:0 0 8px;font-size:13px;color:#b3bcc8}
+.note p:last-child{margin:0}
+.note code{font-size:12.5px}
+.rule{color:var(--mut);font-size:12.5px;margin-top:14px}
+@media (max-width:900px){.layout{grid-template-columns:minmax(0,1fr)}nav{position:static;max-height:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="eyebrow">FOREBRAIN HARNESS / DESIGN REVIEW</div>
+  <h1>代理名册：一个 agent 一张卡片<span class="badge">待确认原型，未实施</span></h1>
+  <div class="sub">
+    改的是 TUI 两处同名册：<code>peer_list</code> 工具卡（对话里那行 "Listed agents"）与 footer <code>⇄ N</code> 打开的面板。旧版把一个 agent 的全部信息挤在一行；新版每个 agent 一张卡片，身份行一条，每条信息各占一行并带字段名（版式 B，已定），卡片之间空一行。圆点只留作状态标记（● 忙 / ○ 闲 / ✓ 完），信息之间不用圆点分隔。
+    配色、字号与行距沿用真实 TUI（amber 工具头、blue 面板标题、green 70 / amber 214 / grey 244）。演示数据只在本页内存。
+  </div>
+</header>
+<div class="layout">
+<nav id="nav" aria-label="原型场景"></nav>
+<main class="stage">
+  <div class="bar">
+    <h2 id="scene-title"></h2>
+    <div class="spacer">
+      <span>版式</span>
+      <button class="toggle" id="variant-a" aria-pressed="false">A 事实分行</button>
+      <button class="toggle" id="variant-b" aria-pressed="true">B 带字段名</button>
+      <span>宽度</span>
+      <button class="toggle" data-width="120" aria-pressed="true">120 列</button>
+      <button class="toggle" data-width="88" aria-pressed="false">88 列</button>
+      <button class="toggle" data-width="68" aria-pressed="false">68 列</button>
+    </div>
+  </div>
+  <div class="term">
+    <div class="thead"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="tt" id="term-title">forebrain</span><span class="surface" id="surface"></span></div>
+    <div class="screen" id="screen" aria-label="终端原型画面"></div>
+  </div>
+  <div class="cap" id="caption"></div>
+  <div class="notes">
+    <section class="note">
+      <h3>卡片结构</h3>
+      <p>身份行：<code>● 名字</code>，状态词右对齐到卡片右边缘，所有卡片对齐成一列，扫一眼就知道谁在忙。</p>
+      <p>事实行：任务、会话类型、工作位置各占一行，左对齐到名字下面；空行的 agent 不画空事实行。</p>
+      <p>每个状态都带时长，跟在状态词后面（<code>busy just now</code>、<code>idle 45m</code>）：时长是它上次动手到现在多久，忙的也在列。</p>
+      <p>卡片之间空一行。空行属于版式，不属于任何一张卡。</p>
+    </section>
+    <section class="note">
+      <h3>版式：已选 B</h3>
+      <p>版式 B（已选）：事实行带字段名（<code>task</code>、<code>session</code>、<code>place</code>、<code>idle</code>），不会读错，多一列字。</p>
+      <p>版式 A（备选，留着对照）：事实行不带字段名，靠上下文读（<code>terminal</code>、<code>same tree</code> 各自一行）。</p>
+      <p>两版的信息条数一样，字段名只是把事实行里的第一个词提到行首。右上角可切。</p>
+    </section>
+    <section class="note">
+      <h3>截断规则</h3>
+      <p>名字过长从中间截（头尾都留），保持 <code>forebrain-h…Review-ZCode-protoco</code> 这样可辨认。</p>
+      <p>事实行过长从尾部截，末尾一个省略号。名册行不折行，一张卡的高度就是它的行数。</p>
+      <p>窄到 68 列时先让事实行让位，名字与状态永远保留。</p>
+    </section>
+    <section class="note">
+      <h3>两处共用一套画法</h3>
+      <p>消息卡与 footer 面板用同一套卡片画法，只是可用宽度不同（卡片留 10 列右边距，面板留 2 列）。</p>
+      <p>面板比消息卡多一行事实：最近改过的文件（引擎本来就有这份数据，面板今天没画）。折叠时只列前两个文件，蓝色 <code>(+N more)</code> 是可点的，点开就逐行列出全部，再点 <code>edited</code> 收回去。</p>
+    </section>
+  </div>
+  <p class="rule">原型只做版式，不改引擎文案与数据结构。版式 B 已在 <code>pkg/tui/render.go</code> 的 <code>renderPeerListCard</code> 与 <code>buildPeersPanel</code> 两处画法落地；面板的「最近改过的文件」一行（场景 07）未加。</p>
+</main>
+</div>
+</div>
+<script>
+'use strict';
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const charWidth=c=>/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/.test(c)?2:1;
+const w=s=>[...String(s)].reduce((n,c)=>n+charWidth(c),0);
+const rep=(s,n)=>s.repeat(Math.max(0,n));
+
+// The TUI's own colors: tool head 214, panel title 110, green 70, grey 244.
+const TXT='c-default',HEAD='c-head',TITLE='c-title',GREEN='c-green',AMBER='c-amber',GREY='c-grey',DIM='c-dim',RULE='c-rule',ACC='c-title';
+
+class Row{constructor(){this.parts=[]}add(text,cls){this.parts.push({text:String(text),cls});return this}get width(){return this.parts.reduce((n,p)=>n+w(p.text),0)}}
+const row=()=>new Row();
+function blank(){return row()}
+
+// cutTail keeps the head of a string and marks the cut with an ellipsis.
+function cutTail(text,limit){
+  if(limit<=0)return '';
+  const s=String(text);
+  if(w(s)<=limit)return s;
+  let out='',used=0;
+  for(const c of s){const cw=charWidth(c);if(used+cw>limit-1)break;out+=c;used+=cw}
+  return out+'…';
+}
+// cutMiddle keeps the head and the tail of a string: a long name stays readable.
+function cutMiddle(text,limit){
+  const s=String(text);
+  if(w(s)<=limit)return s;
+  if(limit<5)return cutTail(s,limit);
+  const tailChars=Math.floor((limit-1)/2), headChars=limit-1-tailChars;
+  const chars=[...s];
+  let head='',used=0;
+  for(const c of chars){const cw=charWidth(c);if(used+cw>headChars)break;head+=c;used+=cw}
+  let tail='',tu=0;
+  for(let i=chars.length-1;i>=0;i--){const cw=charWidth(chars[i]);if(tu+cw>tailChars)break;tail=chars[i]+tail;tu+=cw}
+  return head+'…'+tail;
+}
+
+function statusMark(status){
+  switch(String(status||'').trim().toLowerCase()){
+    case 'running': case 'busy': case 'shell': return {glyph:'●',cls:GREEN};
+    case 'waiting': return {glyph:'●',cls:AMBER};
+    case 'idle': return {glyph:'○',cls:GREY};
+    case 'finished': return {glyph:'✓',cls:GREY};
+    default: return {glyph:'·',cls:GREY};
+  }
+}
+
+// CLOSED_FILES is how many of an agent's recent writes a closed card names
+// before it says how many are left.
+const CLOSED_FILES=2;
+
+// The facts an agent card carries, in the order they are drawn. A fact that
+// lists files is drawn on one line with the count of what is left, or on a
+// line each when the list is open.
+function factsOf(agent,open){
+  const out=[];
+  if(agent.task)out.push({label:'task',text:agent.task});
+  if(agent.kind)out.push({label:'session',text:agent.kind});
+  if(agent.place)out.push({label:'place',text:agent.place});
+  if(agent.files&&agent.files.length){
+    const shown=open?agent.files:agent.files.slice(0,CLOSED_FILES);
+    const hidden=agent.files.length+(agent.more||0)-shown.length;
+    out.push({label:'edited',text:shown.join(', '),count:hidden>0?' (+'+hidden+' more)':'',files:agent.files});
+  }
+  return out;
+}
+
+const NAME_MAX=32;
+const FACT_INDENT=3;      // the facts hang under the name, not under the mark
+const LABEL_W=8;          // the label column of variant B
+
+// agentCards draws one agent per card. The state word sits in one column, one
+// gap after the longest name, so a roster is scanned down that column; every
+// card's facts hang under its own name.
+function agentCards(agents,variant,width,lead){
+  const rows=[];
+  const cut=Math.min(NAME_MAX,Math.max(8,width-24));
+  const names=agents.map(a=>cutMiddle(a.name,cut));
+  const nameCol=names.reduce((n,s)=>Math.max(n,w(s)),0);
+  const stateCol=lead.length+3+nameCol+2;
+  agents.forEach((agent,index)=>{
+    if(index>0)rows.push(blank());
+    const mark=statusMark(agent.status);
+    const head=row();
+    head.add(lead);
+    head.add(mark.glyph+'  ',mark.cls);
+    head.add(names[index],TXT);
+    head.add(rep(' ',Math.max(1,stateCol-head.width)));
+    head.add(agent.status,mark.cls);
+    // The idle age rides with the state word: "idle 45m", not the state twice.
+    if(agent.ago)head.add(' '+agent.ago,GREY);
+    rows.push(head);
+    const facts=factsOf(agent,!!agent.open);
+    const labelW=variant==='b'?LABEL_W+1:0;
+    for(const fact of facts){
+      const avail=width-lead.length-FACT_INDENT-labelW;
+      if(fact.files){
+        // An open list: every file on a line of its own, the first under the
+        // label and the rest hanging under it.
+        fact.files.forEach((file,index)=>{
+          const line=row();
+          line.add(lead);
+          line.add(rep(' ',FACT_INDENT));
+          if(variant==='b')line.add(index===0?fact.label.padEnd(LABEL_W)+' ':rep(' ',LABEL_W+1),DIM);
+          line.add(cutTail(file,avail),GREY);
+          rows.push(line);
+        });
+        continue;
+      }
+      const line=row();
+      line.add(lead);
+      line.add(rep(' ',FACT_INDENT));
+      if(variant==='b')line.add(fact.label.padEnd(LABEL_W)+' ',DIM);
+      line.add(cutTail(fact.text,avail-(fact.count?fact.count.length:0)),GREY);
+      if(fact.count)line.add(fact.count,ACC);
+      rows.push(line);
+    }
+  });
+  return rows;
+}
+
+// The old layout, kept for the side-by-side: one row per agent, everything on it.
+function agentRowsOld(agents,width,lead){
+  let nameW=0,stateW=0;
+  for(const a of agents){nameW=Math.max(nameW,w(a.name));stateW=Math.max(stateW,w(a.status))}
+  nameW=Math.min(nameW,NAME_MAX);
+  const gap='  ';
+  const detailW=width-lead.length-2-nameW-stateW-2*gap.length;
+  const rows=[];
+  agents.forEach((agent,index)=>{
+    const mark=statusMark(agent.status);
+    const head=row();
+    head.add(lead);
+    head.add(mark.glyph+' ',mark.cls);
+    head.add(cutMiddle(agent.name,nameW),TXT);
+    head.add(gap);
+    head.add(agent.status,mark.cls);
+    head.add(rep(' ',Math.max(0,stateW-w(agent.status))));
+    const detail=factsOf(agent).map(f=>f.text).join(' ');
+    if(detail)head.add(gap+cutTail(detail,detailW),GREY);
+    rows.push(head);
+  });
+  return rows;
+}
+
+// The transcript the card sits in, so the card is seen in its own place.
+function transcriptTail(){
+  const rows=[];
+  rows.push(row().add('› 谁在同一个目录里？',TXT));
+  rows.push(blank());
+  return rows;
+}
+function composer(){
+  const rows=[];
+  rows.push(row().add(rep('─',COLS-1),RULE));
+  rows.push(row().add('› ',DIM));
+  rows.push(row().add('deepseek-v4.1-flash-1017',DIM));
+  return rows;
+}
+
+const CARD_MARGIN=10;     // the transcript's right margin
+const PANEL_MARGIN=2;     // the overlay's right padding
+
+function cardScene(agents,variant,note){
+  const rows=[...transcriptTail()];
+  rows.push(row().add('● ',HEAD).add('Listed agents',HEAD));
+  const bodyWidth=Math.max(40,COLS-CARD_MARGIN);
+  if(note){
+    rows.push(row().add('  └ ',TXT).add(note,DIM));
+  }else{
+    const cards=agentCards(agents,variant,bodyWidth-4,'');
+    cards.forEach((r,index)=>{
+      const lead=index===0?'  └ ':'    ';
+      const copy=row();
+      copy.add(lead);
+      r.parts.forEach(p=>copy.add(p.text,p.cls));
+      rows.push(copy);
+    });
+  }
+  rows.push(blank());
+  rows.push(...composer());
+  return rows;
+}
+
+function panelScene(agents,variant,{scrollNote}={}){
+  const rows=[...transcriptTail()];
+  rows.push(row().add('另外两个 agent 也在这个目录里。',TXT));
+  rows.push(blank());
+  rows.push(row().add(rep('─',COLS-1),RULE));
+  rows.push(row().add('  Listed agents',TITLE));
+  rows.push(blank());
+  const width=Math.max(30,COLS-PANEL_MARGIN);
+  const cards=agentCards(agents,variant,width,'  ');
+  const limit=scrollNote?cards.length-2:cards.length;
+  cards.slice(0,limit).forEach(r=>rows.push(r));
+  if(scrollNote)rows.push(row().add('  '+scrollNote,DIM));
+  rows.push(blank());
+  rows.push(row().add('  esc to close pgup/pgdn to scroll',DIM));
+  rows.push(row().add(rep('─',COLS-1),RULE));
+  rows.push(...composer().slice(1));
+  return rows;
+}
+
+// The mock rosters. The card's roster is every agent this conversation can
+// address; the panel's is the agents in this tree.
+const CARD_ROSTER=[
+  {name:'forebrain-harness-f2',kind:'terminal',status:'busy',task:'额度和网络都已恢复，继续',place:'same tree',ago:'just now'},
+  {name:'forebrain-harness.Review-ZCode-protocol',kind:'subagent in another process',status:'busy',task:'Review ZCode protocol plans',place:'same tree',ago:'2m'},
+  {name:'forebrain-harness.Review-ZCode-UI-handoff',kind:'subagent in another process',status:'waiting',task:'Review ZCode UI handoff',place:'same tree',ago:'45m'}
+];
+const CARD_MIXED=[
+  {name:'explore',kind:'',status:'running',task:'Locate the peer list renderer',place:''},
+  {name:'forebrain-harness-ba',kind:'terminal',status:'waiting',task:'等待审批',place:'same tree'},
+  {name:'forebrain-harness.Review-ZCode-UI-handoff',kind:'subagent in another process',status:'idle',task:'Review ZCode UI handoff',place:'same tree',ago:'45m'}
+];
+const PANEL_ROSTER=[
+  {name:'forebrain-harness-f2',kind:'terminal',status:'busy',task:'额度和网络都已恢复，继续',place:'same tree',ago:'just now'},
+  {name:'forebrain-harness-ba',kind:'terminal',status:'waiting',task:'等待审批',place:'same tree',ago:'2m'},
+  {name:'forebrain-harness.Review-ZCode-UI-handoff',kind:'subagent in another process',status:'idle',task:'Review ZCode UI handoff',place:'same tree',ago:'45m'}
+];
+const PANEL_ROSTER_OPEN=[
+  {name:'forebrain-harness-f2',kind:'terminal',status:'busy',task:'额度和网络都已恢复，继续',place:'same tree',files:['pkg/tui/render.go','pkg/tui/reducer.go','pkg/tui/overlays.go'],more:3,open:true},
+  {name:'forebrain-harness-ba',kind:'terminal',status:'waiting',task:'等待审批',place:'same tree'}
+];
+const PANEL_ROSTER_FILES=[
+  {name:'forebrain-harness-f2',kind:'terminal',status:'busy',task:'额度和网络都已恢复，继续',place:'same tree',files:['pkg/tui/render.go','pkg/tui/reducer.go'],more:3},
+  {name:'forebrain-harness-ba',kind:'terminal',status:'waiting',task:'等待审批',place:'same tree'},
+  {name:'forebrain-harness.Review-ZCode-UI-handoff',kind:'subagent in another process',status:'idle',task:'Review ZCode UI handoff',place:'same tree',ago:'45m'}
+];
+const PANEL_MANY=[
+  {name:'forebrain-harness-f2',kind:'terminal',status:'busy',task:'额度和网络都已恢复，继续',place:'same tree'},
+  {name:'forebrain-harness-ba',kind:'terminal',status:'waiting',task:'等待审批',place:'same tree'},
+  {name:'forebrain-harness.Review-ZCode-protocol',kind:'subagent in another process',status:'busy',task:'Review ZCode protocol plans',place:'same tree'},
+  {name:'forebrain-harness.Review-ZCode-UI-handoff',kind:'subagent in another process',status:'idle',task:'Review ZCode UI handoff',place:'same tree',ago:'45m'},
+  {name:'forebrain-harness-gateway',kind:'gateway conversation',status:'busy',task:'跑批任务 41 号',place:'same tree'}
+];
+
+const SCENES=[
+  {id:'card',group:'A 消息卡',title:'名册（3 个 agent）',desc:'peer_list 的工具卡。身份行是名字与状态，其余每条信息各占一行，卡片之间空一行。',surface:'消息卡',build:()=>cardScene(CARD_ROSTER,state.variant)},
+  {id:'card-old',group:'A 消息卡',title:'旧版对照',desc:'今天的样子：每个 agent 一行，名字、状态、任务、会话类型、工作位置全挤在一行，任务一长就被截掉。',surface:'消息卡（旧版）',build:()=>{
+    const rows=[...transcriptTail()];
+    rows.push(row().add('● ',HEAD).add('Listed agents',HEAD));
+    const bodyWidth=Math.max(40,COLS-CARD_MARGIN);
+    agentRowsOld(CARD_ROSTER,bodyWidth-4,'').forEach((r,index)=>{
+      const copy=row();
+      copy.add(index===0?'  └ ':'    ');
+      r.parts.forEach(p=>copy.add(p.text,p.cls));
+      rows.push(copy);
+    });
+    rows.push(blank());
+    rows.push(...composer());
+    return rows;
+  }},
+  {id:'card-mixed',group:'A 消息卡',title:'自己的子代理与别的进程混排',desc:'自己的子代理没有会话类型与工作位置，事实行自然少两条；空闲的 agent 状态后面跟着时长（idle 45m），状态只出现一次。',surface:'消息卡',build:()=>cardScene(CARD_MIXED,state.variant)},
+  {id:'card-empty',group:'A 消息卡',title:'没有别的 agent',desc:'名册为空时只有引擎给的那一句，不画卡片。',surface:'消息卡',build:()=>cardScene([],state.variant,'No other agents are reachable right now.')},
+  {id:'panel',group:'B footer 面板',title:'⇄ N 打开的面板',desc:'footer 右下角的 ⇄ N 打开的面板，用同一套卡片画法。宽度只差右边距，版式与消息卡一致。',surface:'footer 面板',build:()=>panelScene(PANEL_ROSTER,state.variant)},
+  {id:'panel-many',group:'B footer 面板',title:'名册超过一屏',desc:'卡片比一屏高时，面板照旧滚动，底部一行说明还剩多少。',surface:'footer 面板',build:()=>panelScene(PANEL_MANY,state.variant,{scrollNote:'↓ 6 more'})},
+  {id:'panel-files',group:'B footer 面板',title:'最近改过的文件',desc:'引擎本来就把每个 agent 最近改过的文件交给面板，今天没画。卡片多一行就多一行；蓝色的 (+N more) 是可点的，点开就看到全部。',surface:'footer 面板',build:()=>panelScene(PANEL_ROSTER_FILES,state.variant)},
+  {id:'panel-files-open',group:'B footer 面板',title:'点开之后',desc:'点开 (+N more)：文件逐行列出，字段名 edited 只在第一行；再点 edited 收回去。',surface:'footer 面板',build:()=>panelScene(PANEL_ROSTER_OPEN,state.variant)}
+];
+
+const state={scene:'card',variant:'b',cols:120};
+let COLS=120;
+
+// A view can be linked to: ?scene=panel&variant=b&cols=88 opens that frame.
+(function readQuery(){
+  const q=new URLSearchParams(location.search);
+  const scene=q.get('scene');
+  if(scene&&SCENES.some(s=>s.id===scene))state.scene=scene;
+  const variant=q.get('variant');
+  if(variant==='a'||variant==='b')state.variant=variant;
+  const cols=Number(q.get('cols'));
+  if([120,88,68].includes(cols))state.cols=cols;
+})();
+
+function renderRows(rows){
+  $('#screen').innerHTML=rows.map(r=>{
+    let used=0,html='';
+    for(const p of r.parts){
+      let value='';
+      for(const c of p.text){if(used+charWidth(c)>COLS)break;used+=charWidth(c);value+=c}
+      if(value)html+='<span class="'+p.cls+'">'+esc(value)+'</span>';
+    }
+    html+=rep(' ',COLS-used);
+    return '<div class="row">'+html+'</div>';
+  }).join('');
+}
+function render(){
+  COLS=state.cols;
+  const scene=SCENES.find(s=>s.id===state.scene)||SCENES[0];
+  $('#scene-title').textContent=scene.title;
+  $('#caption').textContent=scene.desc;
+  $('#surface').textContent=scene.surface;
+  $('#term-title').textContent='forebrain '+COLS+'x40';
+  renderRows(scene.build());
+  document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.scene===state.scene));
+  $('#variant-a').setAttribute('aria-pressed',String(state.variant==='a'));
+  $('#variant-b').setAttribute('aria-pressed',String(state.variant==='b'));
+  document.querySelectorAll('[data-width]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.width)===state.cols)));
+}
+function go(id){state.scene=id;render()}
+
+$('#nav').innerHTML=SCENES.map((s,i)=>{
+  const head=i===0||SCENES[i-1].group!==s.group;
+  return (head?'<div class="group">'+esc(s.group)+'</div>':'')+'<button data-scene="'+s.id+'"><span class="num">'+String(i+1).padStart(2,'0')+'</span>'+esc(s.title)+'</button>';
+}).join('')+'<div class="nav-foot">演示数据只在本页内存。<br>切换场景会重置画面，不做任何写入。</div>';
+$('#nav').addEventListener('click',e=>{const b=e.target.closest('[data-scene]');if(b)go(b.dataset.scene)});
+$('#variant-a').addEventListener('click',()=>{state.variant='a';render()});
+$('#variant-b').addEventListener('click',()=>{state.variant='b';render()});
+document.querySelectorAll('[data-width]').forEach(b=>b.addEventListener('click',()=>{state.cols=Number(b.dataset.width);render()}));
+render();
+</script>
+</body>
+</html>

@@ -172,13 +172,13 @@ import AutoContinueBanner from '@/components/chat/AutoContinueBanner.vue'
 import PendingInputQueuePopover from '@/components/PendingInputQueuePopover.vue'
 import {
   formatFirstTokenDuration,
-  formatRuntimeDuration,
   formatTransportRetryLine,
   type PendingInputPreview,
   type SubagentCallTaskLive,
   type SubagentTranscript,
 } from '@/composables/useChatStream'
 import type { AutoContinueState } from '@/lib/autoContinue'
+import { formatElapsedMs } from '@/lib/duration'
 import type { SessionContextDebug, WorkspaceScope } from '@/lib/api'
 import type { PickedFile, ComposerSubmission, SubmittedAttachment } from '@/lib/composerSubmission'
 import { subagentPhase } from '@/lib/subagentStatus'
@@ -277,7 +277,7 @@ onBeforeUnmount(() => {
 const duration = computed(() => {
   const start = props.record.startedAt ? Date.parse(props.record.startedAt) : NaN
   if (!Number.isFinite(start)) return ''
-  return formatRuntimeDuration(Math.max(0, nowMs.value - start))
+  return formatElapsedMs(Math.max(0, nowMs.value - start))
 })
 
 // The retry line, when this subagent's own stream is waiting on the network:

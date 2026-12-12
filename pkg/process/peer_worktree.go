@@ -46,8 +46,12 @@ const (
 	// agentTouchDirEnv overrides agentTouchLedgerDir. Tests install it so a run
 	// neither writes to nor reads from the machine-wide directory.
 	agentTouchDirEnv = "FOREBRAIN_AGENT_TOUCHES_DIR"
-	// peerWorkTreeRecentFiles is how many paths one peer's summary lists.
-	peerWorkTreeRecentFiles = 8
+	// peerWorkTreeRecentFiles is how many paths one peer's summary lists. The
+	// port answers the truth about the tree; how much of it a surface shows is
+	// that surface's own business: the model's reminder takes eight, the
+	// terminal's panel takes what fits and can open the rest (owner
+	// 2026-12-12).
+	peerWorkTreeRecentFiles = 32
 )
 
 // agentTouchLedgerDir is the directory every forebrain of this user shares,
@@ -532,6 +536,7 @@ func (o *peerOutbound) peersUnder(ctx context.Context, root string) []tool.WorkT
 			Kind:        candidate.kind,
 			Status:      candidate.status,
 			Task:        candidate.task,
+			ActiveAgo:   run.ActiveAgoWord(candidate.activeAgo),
 			RecentFiles: files.paths,
 			MoreFiles:   files.more,
 		})
@@ -592,6 +597,7 @@ func (o *peerOutbound) workTreePeersFromDirectory(resolvedRoot string) []tool.Wo
 				Kind:        peerKindOf(surface, agent),
 				Status:      strings.TrimSpace(agent.Status),
 				Task:        strings.TrimSpace(agent.Task),
+				ActiveAgo:   run.ActiveAgoWord(peerActiveAgo(time.Now(), rec.StatusUpdatedAt, rec.StartedAt)),
 				RecentFiles: files.paths,
 				MoreFiles:   files.more,
 			})

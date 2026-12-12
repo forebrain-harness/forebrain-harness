@@ -292,10 +292,16 @@ func FailedActionPhrase(toolName string) string {
 }
 
 // FormatDuration formats a time.Duration for reading: under 100ms as "<0.1s",
-// >= 60s as "1m23s", >= 10s as "12s", else "1.2s". It states the fact — a
-// subagent's ran_for tells its dispatcher the agent did run, however briefly —
-// so a card's header, which has no use for a time that short, reads
-// FormatCardDuration instead.
+// >= 60s as "9m 09s" or "8h 32m 48s", >= 10s as "12s", else "1.2s". It states
+// the fact — a subagent's ran_for tells its dispatcher the agent did run,
+// however briefly — so a card's header, which has no use for a time that
+// short, reads FormatCardDuration instead.
+//
+// A minute or more reads the way FormatWorkingElapsed reads it: the whole
+// product spells an elapsed time one way, so a card's clock, the terminal's
+// "Worked for" line and the web's own clock say the same thing about the
+// same run. The compact "512m48s" this used to spell an eight-and-a-half hour
+// run as said nothing about the hours in it.
 func FormatDuration(d time.Duration) string {
 	if d <= 0 {
 		return ""
@@ -305,9 +311,7 @@ func FormatDuration(d time.Duration) string {
 	}
 	sec := d.Seconds()
 	if sec >= 60 {
-		m := int(sec) / 60
-		s := int(sec) % 60
-		return fmt.Sprintf("%dm%ds", m, s)
+		return FormatWorkingElapsed(d)
 	}
 	if sec >= 10 {
 		return fmt.Sprintf("%ds", int(sec))
@@ -468,6 +472,10 @@ func FormatCardDuration(d time.Duration) string {
 	return FormatDuration(d)
 }
 
+// FormatWorkingElapsed reads an elapsed time the way the whole product reads
+// one: "42s", "9m 09s", "8h 32m 48s". Every clock — a card's header, the
+// terminal's "Worked for" line, the web's own clock — spells it this way, so
+// the same run reads the same wherever it is shown.
 func FormatWorkingElapsed(elapsed time.Duration) string {
 	totalSeconds := int(elapsed / time.Second)
 	if totalSeconds < 60 {

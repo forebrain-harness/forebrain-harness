@@ -205,7 +205,8 @@
 import { computed, onUnmounted, ref, watch, type Component } from 'vue'
 import { Ban, CheckCircle2, CirclePause, Download, FileText, Loader2, Map as MapIcon, PanelRightClose, Plus, ScrollText, Terminal, Text as TextIcon, X, XCircle } from 'lucide-vue-next'
 import { usePanelWidth } from '@/composables/usePanelWidth'
-import { formatRuntimeDuration, type SubagentTranscript } from '@/composables/useChatStream'
+import { type SubagentTranscript } from '@/composables/useChatStream'
+import { formatElapsedMs } from '@/lib/duration'
 import type { DocTab } from '@/composables/useDocTabs'
 import type { PlanTab } from '@/composables/useSessionPlans'
 import { subagentPhase, subagentStatusLabel, subagentTabLabel } from '@/lib/subagentStatus'
@@ -332,7 +333,7 @@ function sideOf(record: SubagentTranscript): string {
   // and its tab use, rather than a clock that reads as work in progress.
   if (phase === 'active' && record.status !== 'waiting_input') {
     const started = record.startedAt ? Date.parse(record.startedAt) : NaN
-    if (Number.isFinite(started)) return formatRuntimeDuration(Math.max(0, (props.now ?? Date.now()) - started))
+    if (Number.isFinite(started)) return formatElapsedMs(Math.max(0, (props.now ?? Date.now()) - started))
     return ''
   }
   return subagentStatusLabel(record.status)

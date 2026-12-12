@@ -27,6 +27,7 @@
 import { computed, type Component } from 'vue'
 import { Check, CircleSlash, CircleStop, RefreshCw, Target, X } from 'lucide-vue-next'
 import { useI18n } from '@/locales'
+import { formatElapsedMs } from '@/lib/duration'
 import type { ForebrainGoalLine } from '@/lib/forebrainGatewayRuntime'
 
 const props = defineProps<{ goal: ForebrainGoalLine }>()
@@ -83,21 +84,12 @@ const detail = computed(() => {
   if (tone.value === 'failed') {
     return props.goal.why ? t('chat.goal.failedDetail', { round: rounds }) : t('chat.goal.roundFailedDetail', { round: rounds })
   }
-  const duration = formatGoalDuration(props.goal.durationMs ?? 0)
+  const duration = formatElapsedMs(props.goal.durationMs ?? 0)
   return rounds === 1 ? t('chat.goal.endedDetailOne', { duration }) : t('chat.goal.endedDetail', { rounds, duration })
 })
 
 const body = computed(() => (props.goal.phase === 'started' ? props.goal.objective : props.goal.why)?.trim() ?? '')
 
-/** A goal's duration the way the working line counts it: 7s, 1m 12s, 1h 02m 05s. */
-function formatGoalDuration(ms: number): string {
-  const total = Math.max(Math.floor(ms / 1000), 0)
-  if (total < 60) return `${total}s`
-  const seconds = String(total % 60).padStart(2, '0')
-  const minutes = Math.floor(total / 60)
-  if (minutes < 60) return `${minutes}m ${seconds}s`
-  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m ${seconds}s`
-}
 </script>
 
 <style scoped>

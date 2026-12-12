@@ -460,6 +460,7 @@ import ForebrainDrawer from '@/components/common/ForebrainDrawer.vue'
 import ScopeBadge from '@/components/common/ScopeBadge.vue'
 import SwitchComponent from '@/components/common/SwitchComponent.vue'
 import { forebrainApi, getErrorMessage, type McpLayer, type McpServerRow, type McpTestResult } from '@/lib/api'
+import { formatToolDurationMs } from '@/lib/duration'
 import { EMPTY_CHOICE, fromChoice, toChoice } from '@/lib/selectValue'
 import { useI18n } from '@/locales'
 
@@ -619,7 +620,7 @@ const testTools = computed(() => (testResult.value?.tools ?? []).map((tool) => t
 const testSummary = computed(() =>
   t('mcp.testSummary', {
     count: testResult.value?.toolCount ?? 0,
-    seconds: ((testResult.value?.elapsedMs ?? 0) / 1000).toFixed(1),
+    duration: formatToolDurationMs(testResult.value?.elapsedMs ?? 0),
   }),
 )
 

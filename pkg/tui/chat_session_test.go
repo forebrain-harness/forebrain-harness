@@ -34371,6 +34371,53 @@ func TestCancelActiveRunLeavesOtherConversationsAlone(t *testing.T) {
 	cs.forgetPlanReviewCancel()
 }
 
+// A background conversation that was stopped leaves the list at once. The
+// cancel asks the run's own executor to unwind, and the run stays in the
+// controller's table until that executor finishes it, so a list built from
+// the table alone would keep naming a conversation the user just stopped
+// (owner 2026-12-12).
+func TestBackgroundConversationsDropsAStoppedConversation(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest error: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	for _, id := range []string{"conv-a", "conv-cur"} {
+		if err := sessions.Ensure(ctx, id, id); err != nil {
+			t.Fatalf("Ensure %s error: %v", id, err)
+		}
+	}
+	cs := sessionEnv{Home: home, SessStore: sessions}.session()
+	cs.SetViewingSession("conv-cur")
+	ctl := cs.tuiController()
+	stopped := make(chan struct{})
+	if !ctl.Track("run-a", "conv-a", func() { close(stopped) }) {
+		t.Fatal("track the background run")
+	}
+	if got := cs.BackgroundConversations("conv-cur"); len(got) != 1 {
+		t.Fatalf("the background list = %+v, want the conversation whose run is live", got)
+	}
+	if !cs.CancelSessionRun("conv-a") {
+		t.Fatal("the stop reported nothing stopped")
+	}
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the run was not cancelled")
+	}
+	// The run is still in the controller's table — its own executor is what
+	// releases it — but it is no longer work this process is doing.
+	if _, ok := ctl.Get("run-a"); !ok {
+		t.Fatal("the controller released the run itself")
+	}
+	if got := cs.BackgroundConversations("conv-cur"); len(got) != 0 {
+		t.Fatalf("the background list = %+v, want the stopped conversation gone", got)
+	}
+}
+
 // A background conversation parked on an approval gate is stopped for real:
 // the durable wait is cleared, the run is cancelled and the controller entry
 // is gone. The parked run has no executor of its own — the turn that raised

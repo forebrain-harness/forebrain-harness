@@ -5026,18 +5026,23 @@ func TestReplayFailedToolRowReadsTheBareReason(t *testing.T) {
 
 // --- /peers (plan 199 §3.4) ---
 
-// peersTestSession is the slice of Session /peers reads: the agents another
-// session hosts, and the messages waiting for this conversation.
+// peersTestSession is the slice of Session /peers reads: the background
+// conversations this process is still working on, and the messages waiting for
+// this conversation. It also answers the peer directory, so a test can see that
+// /peers does not ask it for a roster any more.
 type peersTestSession struct {
 	Session
 	listing run.PeerListing
 	err     error
 	held    []process.HeldPeerMessage
+	bg      []BackgroundConversation
 }
 
 func (s *peersTestSession) PeerListing(context.Context, string) (run.PeerListing, error) {
 	return s.listing, s.err
 }
+
+func (s *peersTestSession) BackgroundConversations(string) []BackgroundConversation { return s.bg }
 
 func (s *peersTestSession) HeldPeerMessages(string) []process.HeldPeerMessage { return s.held }
 
@@ -5045,22 +5050,24 @@ func (s *peersTestSession) ReleasePeerMessage(string) error { return nil }
 
 func (s *peersTestSession) DenyPeerMessage(string) error { return nil }
 
-// /peers lists the agents this machine's other sessions host, then the messages
-// waiting for this conversation, and only a waiting message has something to
-// answer: the row that answers opens the held prompt.
-func TestPeersListsAgentsThenHeldMessagesAndAnswersOne(t *testing.T) {
+// /peers lists the background conversations this process is still working on,
+// then the messages waiting for this conversation, and only a waiting message
+// has something to answer: the row that answers opens the held prompt.
+func TestPeersListsBackgroundConversationsThenHeldMessagesAndAnswersOne(t *testing.T) {
 	session := &peersTestSession{
-		listing: run.PeerListing{Peers: []run.PeerEntry{
-			{Name: "builder", Status: "idle", Task: "waiting for review", Kind: "terminal", SameTree: true},
-			{Name: "reviewer", Ref: "abc123", Status: "running", Kind: "terminal"},
+		bg: []BackgroundConversation{{
+			SessionID: "conv-bg",
+			Title:     "batch run 41",
+			Phase:     "running",
+			Subagents: []BackgroundSubagent{{TaskID: "sub-1"}},
 		}},
 		held: []process.HeldPeerMessage{{
 			MsgID: "held-1", FromName: "planner", Preview: "please look at line 12\nand the rest",
 			Cause: event.PeerHoldCauseModeMismatch,
 		}},
 	}
-	// The held message is the third row: after the two agents.
-	selector := &stubSelector{selectRichIdx: 2, selectRichOK: true}
+	// The held message is the second row: after the background conversation.
+	selector := &stubSelector{selectRichIdx: 1, selectRichOK: true}
 	renderer := NewRenderer(nil, nil)
 	renderer.EnableViewportMode()
 	t.Cleanup(renderer.DisableViewportMode)
@@ -5072,31 +5079,34 @@ func TestPeersListsAgentsThenHeldMessagesAndAnswersOne(t *testing.T) {
 		t.Fatal("/peers must be handled by the TUI")
 	}
 	items := selector.selectRichItems
-	if len(items) != 3 {
-		t.Fatalf("rows=%d want 3: %+v", len(items), items)
+	if len(items) != 2 {
+		t.Fatalf("rows=%d want 2: %+v", len(items), items)
 	}
-	if items[0].Label != "builder" || !strings.Contains(items[0].Description, "idle") ||
-		!strings.Contains(items[0].Description, "waiting for review") || !strings.Contains(items[0].Description, "same tree") {
-		t.Fatalf("agent row=%+v want its status, task and tree", items[0])
+	if items[0].Label != "batch run 41" || !strings.Contains(items[0].Description, "running") ||
+		!strings.Contains(items[0].Description, "1 subagent") {
+		t.Fatalf("background row=%+v want its title, phase and subagents", items[0])
 	}
-	if items[1].Label != "reviewer [abc123]" {
-		t.Fatalf("ambiguous agent row=%q want the name with its ref", items[1].Label)
+	if items[0].Category == items[1].Category {
+		t.Fatalf("background conversations and held messages share the heading %q: the list is two halves", items[0].Category)
 	}
-	if items[0].Category == items[2].Category {
-		t.Fatalf("agents and held messages share the heading %q: the list is two halves", items[0].Category)
-	}
-	if items[2].Label != "Message from planner" || !strings.Contains(items[2].Description, "permission modes differ") {
-		t.Fatalf("held row=%+v want the sender and why it waits", items[2])
+	if items[1].Label != "Message from planner" || !strings.Contains(items[1].Description, "permission modes differ") {
+		t.Fatalf("held row=%+v want the sender and why it waits", items[1])
 	}
 	if len(asked) != 1 || asked[0].MsgID != "held-1" {
 		t.Fatalf("chosen held message=%+v want held-1 put to the person", asked)
 	}
 }
 
-// A peer row is read-only: choosing one opens nothing, because messaging is the
-// agent's job and this list is not a compose box.
-func TestPeersPeerRowAnswersNothing(t *testing.T) {
-	session := &peersTestSession{listing: run.PeerListing{Peers: []run.PeerEntry{{Name: "builder"}}}}
+// /peers names no agent: the roster of agents is the footer's ⇄ panel, and an
+// agent row here was a row whose Enter only closed the panel (owner
+// 2026-12-12).
+func TestPeersNamesNoAgent(t *testing.T) {
+	session := &peersTestSession{
+		listing: run.PeerListing{Peers: []run.PeerEntry{
+			{Name: "builder", Status: "idle", Task: "waiting for review", Kind: "terminal", SameTree: true},
+		}},
+		held: []process.HeldPeerMessage{{MsgID: "held-1", FromName: "planner"}},
+	}
 	selector := &stubSelector{selectRichIdx: 0, selectRichOK: true}
 	renderer := NewRenderer(nil, nil)
 	renderer.EnableViewportMode()
@@ -5108,13 +5118,91 @@ func TestPeersPeerRowAnswersNothing(t *testing.T) {
 	if !cmds.handlePeers(context.Background(), "conv-1") {
 		t.Fatal("/peers must be handled by the TUI")
 	}
-	if asked != 0 {
-		t.Fatalf("choosing a peer opened %d questions: the list is read-only", asked)
+	for _, item := range selector.selectRichItems {
+		if strings.Contains(item.Label, "builder") || strings.Contains(item.Description, "same tree") {
+			t.Fatalf("the panel names an agent: %+v", item)
+		}
+	}
+	if len(selector.selectRichItems) != 1 {
+		t.Fatalf("rows=%d want the one waiting message: %+v", len(selector.selectRichItems), selector.selectRichItems)
 	}
 }
 
-// With nobody to message and nothing waiting, /peers says so instead of opening
-// an empty picker.
+// The /peers footer names the keys the panel has: Enter for the message
+// waiting for the person, and no Enter key at all when the list holds none —
+// a background conversation is stopped from the picker's own action, and a
+// footer that promised Enter there promised a key that only closed the panel.
+func TestPeersFooterNamesOnlyTheKeysItHas(t *testing.T) {
+	held := []peerPanelItem{{
+		item: SelectItem{Label: "Message from planner"},
+		held: &process.HeldPeerMessage{MsgID: "held-1"},
+	}}
+	background := []peerPanelItem{{
+		item:       SelectItem{Label: "batch run 41"},
+		background: &BackgroundConversation{SessionID: "conv-bg"},
+	}}
+
+	waiting := &richPickerState{
+		items: []SelectItem{{Label: "Message from planner"}}, selectable: []int{0},
+		noFilter: true, keys: peersPickerKeys(held),
+	}
+	hint := stripANSIAll(waiting.panel("").layout(120, 0, 0, false).lines)
+	want := "enter to answer the waiting message"
+	if !strings.Contains(hint[len(hint)-1], want) {
+		t.Fatalf("the footer = %q, want %q", hint[len(hint)-1], want)
+	}
+
+	stopping := &richPickerState{
+		items: []SelectItem{{Label: "batch run 41"}}, selectable: []int{0},
+		noFilter: true, keys: peersPickerKeys(background),
+		actions: []FooterAction{{
+			Label: "Stop the selected background conversation",
+			Key:   "Ctrl+D",
+			Kind:  FooterActionRemove,
+		}},
+	}
+	lines := stripANSIAll(stopping.panel("").layout(120, 0, 0, false).lines)
+	footer := lines[len(lines)-1]
+	if strings.Contains(footer, "enter to") {
+		t.Fatalf("the footer names an Enter key the panel does not have: %q", footer)
+	}
+	if !strings.Contains(footer, "ctrl+d to stop the selected background conversation") {
+		t.Fatalf("the footer = %q, want the stop action named", footer)
+	}
+}
+
+// Every row of /peers says how long it has been waiting: the background
+// conversation's own last write, and how long the held message has waited, in
+// the same words the agent roster uses (owner 2026-12-12).
+func TestPeersNamesHowLongEveryRowHasWaited(t *testing.T) {
+	session := &peersTestSession{
+		bg: []BackgroundConversation{{SessionID: "conv-bg", Title: "batch run 41", Phase: "running", ActiveAgo: "3m"}},
+		held: []process.HeldPeerMessage{{
+			MsgID: "held-1", FromName: "planner", HeldAtMs: time.Now().Add(-5 * time.Minute).UnixMilli(),
+		}},
+	}
+	selector := &stubSelector{selectRichIdx: 0, selectRichOK: true}
+	renderer := NewRenderer(nil, nil)
+	renderer.EnableViewportMode()
+	t.Cleanup(renderer.DisableViewportMode)
+	cmds := newCommandController(session, renderer, selector, nil, "")
+	if !cmds.handlePeers(context.Background(), "conv-1") {
+		t.Fatal("/peers must be handled by the TUI")
+	}
+	items := selector.selectRichItems
+	if len(items) != 2 {
+		t.Fatalf("rows=%d want 2: %+v", len(items), items)
+	}
+	if !strings.Contains(items[0].Description, "3m") {
+		t.Fatalf("the background row does not say how long it wrote nothing: %+v", items[0])
+	}
+	if !strings.Contains(items[1].Description, "5m") {
+		t.Fatalf("the held row does not say how long it has waited: %+v", items[1])
+	}
+}
+
+// With no background conversation working and nothing waiting, /peers says so
+// instead of opening an empty picker.
 func TestPeersSaysWhenThereIsNothingToList(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.EnableViewportMode()
@@ -5127,8 +5215,12 @@ func TestPeersSaysWhenThereIsNothingToList(t *testing.T) {
 	if len(renderer.vm.blocks) != 1 {
 		t.Fatalf("blocks=%d want one line saying there is nothing to list", len(renderer.vm.blocks))
 	}
-	if card := renderer.vm.blocks[0].frame; card.Title != "peers" || !strings.Contains(card.Content, "no peer message is waiting") {
+	card := renderer.vm.blocks[0].frame
+	if card.Title != "peers" || !strings.Contains(card.Content, "no peer message is waiting") {
 		t.Fatalf("empty /peers card=%+v want the honest empty answer", card)
+	}
+	if strings.Contains(card.Content, "agent on this machine") {
+		t.Fatalf("the empty answer still speaks of agents: %q", card.Content)
 	}
 }
 

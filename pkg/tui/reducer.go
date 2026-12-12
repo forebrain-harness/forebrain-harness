@@ -2311,23 +2311,18 @@ func formatThoughtDurationLabel(elapsed time.Duration) string {
 }
 
 // formatElapsedDuration renders a duration as "42s", "9m 09s", or "1h 02m 03s".
-// Sub-second durations round up to 1s so the label never reads "0s".
+// Sub-second durations round up to 1s so the label never reads "0s"; a
+// duration that is not positive reads nothing — a negative elapsed used to
+// spell itself "-5s". The shape is the engine's (tool.FormatWorkingElapsed),
+// so this line and a card's clock cannot drift apart.
 func formatElapsedDuration(elapsed time.Duration) string {
-	totalSeconds := int(elapsed / time.Second)
-	if totalSeconds == 0 && elapsed > 0 {
-		totalSeconds = 1
+	if elapsed <= 0 {
+		return ""
 	}
-	seconds := totalSeconds % 60
-	totalMinutes := totalSeconds / 60
-	if totalMinutes == 0 {
-		return strconv.Itoa(seconds) + "s"
+	if elapsed < time.Second {
+		elapsed = time.Second
 	}
-	minutes := totalMinutes % 60
-	hours := totalMinutes / 60
-	if hours == 0 {
-		return strconv.Itoa(totalMinutes) + "m " + fmt.Sprintf("%02ds", seconds)
-	}
-	return strconv.Itoa(hours) + "h " + fmt.Sprintf("%02dm %02ds", minutes, seconds)
+	return tool.FormatWorkingElapsed(elapsed)
 }
 
 func suppressStatusFrame(title, content string) bool {
@@ -3451,11 +3446,17 @@ func toolSpecificMaxLines(title string) int {
 		strings.EqualFold(title, "edit_file") {
 		return 30
 	}
-	// A roster is one short row per agent: the usual handful of agents reads
-	// at a glance instead of behind a click, the same budget a memory listing
-	// gets.
-	if isMemoryQueryTool(title) || strings.EqualFold(title, "peer_list") {
+	// A memory listing is a handful of short rows: it reads at a glance
+	// instead of behind a click, the same budget a memory listing gets.
+	if isMemoryQueryTool(title) {
 		return 10
+	}
+	// A roster is one card per agent — the identity line and a line per fact
+	// (owner 2026-12-12) — so the handful of agents that read at a glance takes
+	// a card each. The budget covers that handful; a longer roster folds
+	// behind a click.
+	if strings.EqualFold(title, "peer_list") {
+		return 30
 	}
 	return toolOutputMaxLines
 }
@@ -5473,6 +5474,7 @@ func (r *Renderer) paintViewportLocked() {
 		layout := r.overlayPanel.layout(contentWidth, slashPanelHeight(height)-1, r.overlayScrollOffset, r.overlayFocusPending)
 		r.overlayScrollOffset = layout.top
 		r.overlayFocusPending = false
+		r.vpOverlayHits = layout.hits
 		lines := append([]string{overlaySeparatorLine(contentWidth)}, selfContainedRows(layout.lines)...)
 		r.vpOverlayRefs = make([]overlayRowRef, len(layout.lines))
 		for i := range r.vpOverlayRefs {
@@ -7704,6 +7706,10 @@ type shownScreen struct {
 	// rows of the view it showed, in the same screen cells; a click, a press
 	// and a hover resolve against them exactly like the composer's token.
 	historyProgress []screenSpan
+	// overlayHits are the clickable regions the paint drew in the overlay, in
+	// the overlay's own lines and columns; a click resolves against them the
+	// way it resolves against the composer's token (owner 2026-12-12).
+	overlayHits []panelHit
 }
 
 // shownScreensKept is how many past paints the renderer keeps for resolving
@@ -7784,6 +7790,21 @@ func (s shownScreen) overlayPosition(col, row int) (line, column int, ok bool) {
 		column = ref.logicalCol
 	}
 	return ref.line, column, true
+}
+
+// overlayHitAt is the action of the clickable region the click landed on, or
+// an empty string when it landed on none. The regions are the ones the paint
+// drew, in the overlay's own lines and columns.
+func (s shownScreen) overlayHitAt(line, col int) string {
+	for _, hit := range s.overlayHits {
+		if hit.line != line {
+			continue
+		}
+		if col >= hit.col && col < hit.col+hit.width {
+			return hit.action
+		}
+	}
+	return ""
 }
 
 // OverlaySelection returns the text selection as two cells of the modal overlay
@@ -7871,6 +7892,7 @@ func (r *Renderer) liveScreenLocked() shownScreen {
 		peerCount:       r.vpPeerSpan,
 		historyProgress: r.vpHistoryProgress,
 		drawerOpen:      r.vpDrawerOpen,
+		overlayHits:     r.vpOverlayHits,
 	}
 	if r.vpDrawerOpen {
 		s.termWidth = r.vpDrawerLayout.width + r.vpDrawerLayout.leftWidth
@@ -7991,6 +8013,9 @@ type viewportClick struct {
 	// peerCount marks a click on the footer's ⇄ N entry: the run loop opens the
 	// same-tree agents panel for it.
 	peerCount bool
+	// panelAction names what a click on the overlay's own clickable region
+	// does. Empty when the click landed anywhere else.
+	panelAction string
 }
 
 // composerRowBase encodes composer-block rows in a sentinel space above any
@@ -8472,6 +8497,20 @@ func (r *Renderer) viewportRelease(col, row int, at time.Time) viewportClick {
 		caret, placeCaret := s.composerCaret(clickCol, clickRow)
 		placeCaret = placeCaret && !r.composerSuppressed
 		click.overlayLine, click.overlayCol, click.overlay = s.overlayPosition(clickCol, clickRow)
+		if click.overlay {
+			// A click on a panel's own clickable region is the panel's: nothing
+			// under it moves, and the run loop acts on what it names.
+			click.panelAction = s.overlayHitAt(click.overlayLine, click.overlayCol)
+			if click.panelAction != "" {
+				r.lastClickTime = time.Time{}
+				r.lastClickCol, r.lastClickRow = -1, -1
+				r.clickCount = 0
+				r.selectClearLocked()
+				r.paintViewportLocked()
+				r.mu.Unlock()
+				return click
+			}
+		}
 		_, imagePath, imageLabel := r.transcriptClickLocked(s, clickCol, clickRow)
 		r.mu.Unlock()
 		if placeCaret {

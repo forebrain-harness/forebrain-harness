@@ -1934,6 +1934,10 @@ type BackgroundConversation struct {
 	// Phase is what the conversation's run is doing: "running", "waiting"
 	// for an approval answer, or "idle".
 	Phase string
+	// ActiveAgo is how long since this conversation's run last wrote
+	// anything, in the same words the peer roster uses ("just now", "45m").
+	// Empty when the run has left nothing behind yet.
+	ActiveAgo string
 	// RunID is the conversation's own run; empty when that turn is over and
 	// only the subagents it dispatched still run.
 	RunID string
@@ -2003,8 +2007,12 @@ func strongestChildPhase(live []run.LiveRun, conversationSessionID string) strin
 // conversation id, so the same process answers the same way twice.
 //
 // A conversation is in the list while its run is live, whatever the phase: a
-// run parked on an approval gate is waiting for the user, not finished.
-//
+// run parked on an approval gate is waiting for the user, not finished. A run
+// that is stopping is not live work: the stop was asked for, and the run's own
+// executor is what releases it, so a conversation the user just stopped leaves
+// the list at once instead of lingering until that executor unwinds (owner
+// 2026-12-12).
+
 // A conversation whose own turn has ended but whose dispatched subagents still
 // run is in the list too: those child runs are the work this process still has
 // for that conversation, and a conversation nobody can see is a conversation
@@ -2031,6 +2039,9 @@ func (s *ChatSession) BackgroundConversations(sessionID string) []BackgroundConv
 		if r.Kind != run.RunKindPrimary {
 			continue
 		}
+		if !run.IsLivePhase(r.Phase) {
+			continue
+		}
 		sid := strings.TrimSpace(r.SessionID)
 		if sid == "" || sid == current {
 			continue
@@ -2043,6 +2054,7 @@ func (s *ChatSession) BackgroundConversations(sessionID string) []BackgroundConv
 			Title:     s.backgroundConversationTitle(sid),
 			Phase:     backgroundPhaseFor(r.Phase),
 			RunID:     r.RunID,
+			ActiveAgo: s.backgroundConversationAge(r.RunID, nil),
 		}
 		ids = append(ids, sid)
 	}
@@ -2053,6 +2065,9 @@ func (s *ChatSession) BackgroundConversations(sessionID string) []BackgroundConv
 	// stoppable. RunID is empty - there is no turn of its own left to cancel.
 	for _, r := range live {
 		if r.Kind != run.RunKindSubagent {
+			continue
+		}
+		if !run.IsLivePhase(r.Phase) {
 			continue
 		}
 		sid := strings.TrimSpace(r.ParentSessionID)
@@ -2067,6 +2082,7 @@ func (s *ChatSession) BackgroundConversations(sessionID string) []BackgroundConv
 			Title:     s.backgroundConversationTitle(sid),
 			Phase:     strongestChildPhase(live, sid),
 			RunID:     "",
+			ActiveAgo: s.backgroundConversationAge("", childRunIDs(live, sid)),
 		}
 		ids = append(ids, sid)
 	}
@@ -2081,6 +2097,47 @@ func (s *ChatSession) BackgroundConversations(sessionID string) []BackgroundConv
 		out = append(out, *bg)
 	}
 	return out
+}
+
+// backgroundConversationAge is how long since the conversation's run last
+// wrote anything: the run row's own last update, in the words the peer roster
+// uses (owner 2026-12-12).
+func (s *ChatSession) backgroundConversationAge(runID string, childIDs []string) string {
+	runs := s.runSvc()
+	if runs == nil {
+		return ""
+	}
+	ids := make([]string, 0, len(childIDs)+1)
+	if runID != "" {
+		ids = append(ids, runID)
+	}
+	ids = append(ids, childIDs...)
+	newest := int64(0)
+	for _, id := range ids {
+		row, err := runs.GetRun(context.Background(), id)
+		if err != nil || row == nil {
+			continue
+		}
+		if row.UpdatedAt > newest {
+			newest = row.UpdatedAt
+		}
+	}
+	if newest == 0 {
+		return ""
+	}
+	return run.ActiveAgoWord(time.Since(time.UnixMilli(newest)))
+}
+
+// childRunIDs are the run ids of the child runs a conversation still has.
+func childRunIDs(live []run.LiveRun, conversationSessionID string) []string {
+	var ids []string
+	for _, r := range live {
+		if r.Kind != run.RunKindSubagent || strings.TrimSpace(r.ParentSessionID) != conversationSessionID {
+			continue
+		}
+		ids = append(ids, r.RunID)
+	}
+	return ids
 }
 
 // backgroundConversationTitle is the conversation's own title, its id when it

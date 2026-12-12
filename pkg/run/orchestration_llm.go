@@ -710,6 +710,10 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 			wrapped := *sink
 			downstream := sink.OnToolCallReady
 			wrapped.OnToolCallReady = func(call llm.ToolCall) {
+				// The name is settled where the call enters the engine: the
+				// queue, the provisional message and every reader behind this
+				// wrapper see the tool that runs.
+				call = canonicalToolCall(toolMap, call)
 				exec.add(call)
 				if downstream != nil {
 					downstream(call)
@@ -750,6 +754,12 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 			if incomplete.Complete {
 				incomplete = nil // a response that fully arrived is an ordinary one
 			}
+		}
+		// A response's own calls enter the engine here when no stream readied
+		// them, and every later reader of this message — the session, the
+		// transcript, the next request — takes the name from it.
+		if res != nil && res.Message != nil {
+			canonicalToolCalls(toolMap, res.Message.ToolCalls)
 		}
 		// Esc stopped this call to send what was waiting behind it. What the
 		// model already said stays in the turn, the steers the abandoned call

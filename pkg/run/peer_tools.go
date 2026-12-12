@@ -256,7 +256,7 @@ func peerListOtherProcesses(ctx context.Context, fac Factory) ([]peerAgent, erro
 			Ref:       peer.Ref,
 			Cwd:       peer.Cwd,
 			SameTree:  peer.SameTree,
-			ActiveAgo: peerActiveAgo(peer.ActiveAgo),
+			ActiveAgo: ActiveAgoWord(peer.ActiveAgo),
 		})
 	}
 	return out, nil
@@ -274,7 +274,10 @@ func peerCallerFromContext(ctx context.Context) PeerCaller {
 
 // peerActiveAgo is how long ago another process's agent last did anything, in
 // the coarse unit a listing row prints. Zero means the peer did not say.
-func peerActiveAgo(ago time.Duration) string {
+// ActiveAgoWord is how long ago something happened, in the words a roster
+// shows it: "just now", "45m", "2h". Every surface that shows an age shows
+// it in these words.
+func ActiveAgoWord(ago time.Duration) string {
 	if ago <= 0 {
 		return ""
 	}
@@ -286,6 +289,39 @@ func peerActiveAgo(ago time.Duration) string {
 	default:
 		return fmt.Sprintf("%dh", int(ago.Hours()))
 	}
+}
+
+// peerActiveWindow bounds the age a registration's heartbeat may report: past
+// it the peer is simply quiet, and the number stops meaning anything.
+const peerActiveWindow = 7 * 24 * time.Hour
+
+// RecordActiveAgo is how long ago a registration last said anything about
+// itself: the record's own status stamp, or the moment it started when it has
+// not said anything yet.
+//
+// This is the one caliber every age in the product is measured against, and
+// the same number must not be measured twice: an agent's row in the peer
+// roster, the panel that opens from the footer, and the /peers panel's rows
+// are one agent's age, and a second computation would let them disagree
+// (owner 2026-12-12). Zero means the record says nothing yet, which no
+// surface shows as an age.
+//
+// A record written by another process carries its own stamps, so the age is
+// computed here and nowhere else: a surface that needs it asks for this
+// function's answer, never for its own arithmetic.
+func RecordActiveAgo(now time.Time, statusUpdatedAtMs, startedAtMs int64) time.Duration {
+	stamp := statusUpdatedAtMs
+	if stamp == 0 {
+		stamp = startedAtMs
+	}
+	if stamp == 0 {
+		return 0
+	}
+	ago := now.Sub(time.UnixMilli(stamp))
+	if ago < 0 || ago > peerActiveWindow {
+		return 0
+	}
+	return ago
 }
 
 // peerSend delivers one message: to a running subagent when the dispatching

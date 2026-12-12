@@ -2824,6 +2824,12 @@ func (s *streamState) handleMouse(renderer *Renderer, ev inputEvent) {
 	}
 	before := renderer.ActiveView()
 	click := renderer.HandleMouse(ev)
+	if s != nil && click.panelAction != "" {
+		// A click on the panel's own clickable region is the panel's: it opens
+		// or closes what it names and nothing under it moves.
+		s.applyPanelAction(renderer, click.panelAction)
+		return
+	}
 	if s != nil && click.peerCount {
 		// The footer's ⇄ N is this loop's control, not the renderer's: the
 		// renderer only reports the click, and the panel it opens is state.
@@ -2833,6 +2839,24 @@ func (s *streamState) handleMouse(renderer *Renderer, ev inputEvent) {
 	if s != nil && renderer.ActiveView() != before {
 		renderComposerWithState(renderer, s)
 	}
+}
+
+// applyPanelAction acts on what a click on the panel's own clickable region
+// names: the peers panel opens or closes the recent-write list of the agent
+// the hit carried (owner 2026-12-12).
+func (s *streamState) applyPanelAction(renderer *Renderer, action string) {
+	if s == nil || s.panel == nil || s.panel.kind != "peers" {
+		return
+	}
+	action = strings.TrimSpace(action)
+	if action == "" {
+		return
+	}
+	if s.panel.expanded == nil {
+		s.panel.expanded = map[string]bool{}
+	}
+	s.panel.expanded[action] = !s.panel.expanded[action]
+	drawUIPanel(renderer, s)
 }
 
 // clearViewDrafts forgets every other view's composer. A session switch changes
@@ -6538,6 +6562,10 @@ type uiPanel struct {
 	// updated in place when another one arrives, so the panel and the footer's
 	// count cannot disagree.
 	peers []tool.WorkTreePeer
+	// expanded are the agents whose recent-write list the peers panel shows
+	// open, by name. A click on the count opens one, a click on the label
+	// closes it again.
+	expanded map[string]bool
 	// mcp navigation: page is "list", "detail", "tools", "tool" or
 	// "resources"; lsp: "list" or "detail"; cursor indexes the page's
 	// selectable rows. server is the open server's id on both panels.

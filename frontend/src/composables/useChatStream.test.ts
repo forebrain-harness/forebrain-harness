@@ -4,6 +4,7 @@ import { effectScope } from 'vue'
 import { setLocale, t } from '@/locales'
 import { headerLine } from '@/locales/toolHeader'
 import { toCamelCase } from '@/lib/case'
+import { formatToolDurationMs } from '@/lib/duration'
 import { artifactsOfPresentFiles, planArtifactOf } from '@/lib/artifacts'
 import { forebrainApi, GatewayHttpError } from '@/lib/api'
 import { lastSessionIdValue, persistLastSessionId } from '@/composables/useLastSession'
@@ -23,7 +24,6 @@ import {
   computeWorkedDurationMs,
   formatRetryCountdown,
   formatRuntimeStatusLabel,
-  formatToolDuration,
   formatTransportRetryLine,
   formatWorkedDurationLabel,
   hasVisibleBlocks,
@@ -5419,17 +5419,20 @@ describe('subagent_* call cards', () => {
 
   it('formats a task clock exactly as the terminal does', () => {
     // The branches of the engine's FormatCardDuration, one value each: under
-    // 100ms there is no time worth reading, so nothing is said.
-    expect(formatToolDuration(0)).toBe('')
-    expect(formatToolDuration(50)).toBe('')
-    expect(formatToolDuration(99)).toBe('')
-    expect(formatToolDuration(4200)).toBe('4.2s')
-    expect(formatToolDuration(59_000)).toBe('59s')
-    expect(formatToolDuration(84_3000)).toBe('14m3s')
-    expect(formatToolDuration(100)).toBe('0.1s')
-    expect(formatToolDuration(12_000)).toBe('12s')
-    expect(formatToolDuration(60_000)).toBe('1m0s')
-    expect(formatToolDuration(401_000)).toBe('6m41s')
+    // 100ms there is no time worth reading, so nothing is said. A minute or
+    // more reads the way every surface reads an elapsed time — the hours are
+    // in the reading, never folded into minutes.
+    expect(formatToolDurationMs(0)).toBe('')
+    expect(formatToolDurationMs(50)).toBe('')
+    expect(formatToolDurationMs(99)).toBe('')
+    expect(formatToolDurationMs(4200)).toBe('4.2s')
+    expect(formatToolDurationMs(59_000)).toBe('59s')
+    expect(formatToolDurationMs(84_3000)).toBe('14m 03s')
+    expect(formatToolDurationMs(100)).toBe('0.1s')
+    expect(formatToolDurationMs(12_000)).toBe('12s')
+    expect(formatToolDurationMs(60_000)).toBe('1m 00s')
+    expect(formatToolDurationMs(401_000)).toBe('6m 41s')
+    expect(formatToolDurationMs((8 * 3600 + 32 * 60 + 48) * 1000)).toBe('8h 32m 48s')
   })
 
   it('binds a background send to its dispatching call and clocks it from its own spawn', async () => {
@@ -5492,7 +5495,7 @@ describe('subagent_* call cards', () => {
     expect(row.title).toBe('计划001 Go车道实施')
     // The row ends with the subagent's own final elapsed, from its spawn to
     // the finished_at_ms its end carried — not the call's 20ms.
-    expect(row.clock).toEqual({ kind: 'final', label: formatToolDuration(10_000) })
+    expect(row.clock).toEqual({ kind: 'final', label: formatToolDurationMs(10_000) })
     expect(row.agentId).toBe('subagent-6e5c042d')
     expect(row.latestTool).toBe('shell gofmt -l pkg cmd')
     // No standalone tool-use tally anywhere on the card.
@@ -5631,7 +5634,7 @@ describe('subagent_* call cards', () => {
       tasks: [{ index: 0, key: 'subagent-6e5c', title: '计划001 Go车道实施', agentType: 'general-purpose', status: 'done', executionId: 'exec-2', startedAt: 1_799_223_010, finishedAt: 1_799_223_170 }],
     }))
     expect(continueView.headerKey).toBe('subagentCard.continue.done')
-    expect(continueView.rows[0].clock).toEqual({ kind: 'final', label: formatToolDuration(160_000) })
+    expect(continueView.rows[0].clock).toEqual({ kind: 'final', label: formatToolDurationMs(160_000) })
 
     // An empty list is a card that says it listed nothing and shows the
     // shared empty line.
@@ -5670,7 +5673,7 @@ describe('subagent_* call cards', () => {
     expect(view.headerKey).toBe('subagentCard.run.done')
     expect(view.headerCount).toMatchObject({ count: 2, type: 'general-purpose', one: false })
     // A multi-task batch carries the wall clock on its header.
-    expect(view.headerDuration).toBe('6m41s')
+    expect(view.headerDuration).toBe('6m 41s')
     expect(view.breakdown).toEqual({ done: 1, failed: 0, cancelled: 0, interrupted: 0, skipped: 1 })
     expect(view.rows[1]).toMatchObject({ status: 'skipped', error: 'skipped: empty prompt' })
     // The skipped row never started, so it carries no clock.
@@ -6848,7 +6851,7 @@ describe('thinkingBlockLabel', () => {
 
   it('names a block by its thinking time when it is at least a second', () => {
     setLocale('zh')
-    expect(thinkingBlockLabel(block(12000))).toBe('思考了 12 秒')
+    expect(thinkingBlockLabel(block(12000))).toBe('思考了 12s')
     setLocale('en')
     expect(thinkingBlockLabel(block(12000))).toBe('Thought for 12s')
   })

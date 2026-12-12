@@ -11594,3 +11594,17 @@ func TestSweepKeepsAChannelWithALiveTurn(t *testing.T) {
 		t.Fatal("a channel with a turn attached to its queue must survive the sweep")
 	}
 }
+
+// TestFanoutSummaryLineKeepsAnHourLongRanFor: the report's first line names
+// the longest task's elapsed, and the engine spells an hour with spaces
+// ("8h 32m 48s"). The line must read that back rather than drop it as an
+// unparsable duration and report no time at all.
+func TestFanoutSummaryLineKeepsAnHourLongRanFor(t *testing.T) {
+	line := fanoutSummaryLine([]FanoutResult{
+		{OK: true, RanFor: "12s"},
+		{OK: true, RanFor: "8h 32m 48s"},
+	})
+	if !strings.Contains(line, "8h 32m 48s") {
+		t.Fatalf("summary = %q, want the longest task's 8h 32m 48s", line)
+	}
+}

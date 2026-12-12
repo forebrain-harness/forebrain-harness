@@ -1724,6 +1724,10 @@ func (w peerAwarenessReminderLLM) Execute(ctx context.Context, msgs []llm.Messag
 // gone: the model was told they were here, so it is told when they are not.
 const peerReminderLeftText = "No other agents are working in this directory tree any more."
 
+// peerReminderRecentFiles is how many of an agent's recent writes the model
+// reads. The port lists them all; the model reads the newest few.
+const peerReminderRecentFiles = 8
+
 // reminder renders this request's reminder and the fingerprint it stands for.
 // A run is told about the tree on its first request and again only when the
 // tree changed since the last thing it was told — including when it emptied.
@@ -1778,9 +1782,16 @@ func peerReminderText(peers []tool.WorkTreePeer) string {
 					files = append(files, file)
 				}
 			}
+			// The list is the port's truth; what the model reads of it is the
+			// model's own business, and eight paths are what it reads.
+			more := peer.MoreFiles
+			if len(files) > peerReminderRecentFiles {
+				more += len(files) - peerReminderRecentFiles
+				files = files[:peerReminderRecentFiles]
+			}
 			b.WriteString(strings.Join(files, ", "))
-			if peer.MoreFiles > 0 {
-				b.WriteString(" (+" + fmt.Sprint(peer.MoreFiles) + " more)")
+			if more > 0 {
+				b.WriteString(" (+" + fmt.Sprint(more) + " more)")
 			}
 		}
 	}

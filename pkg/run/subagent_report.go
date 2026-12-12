@@ -193,7 +193,10 @@ func fanoutSummaryLine(results []FanoutResult) string {
 		default:
 			failed++
 		}
-		if d, err := time.ParseDuration(strings.TrimSpace(r.RanFor)); err == nil && d > longest {
+		// ran_for is the engine's own reading of a task's elapsed, which
+		// spells an hour as "8h 32m 48s" — ParseDuration knows no spaces,
+		// so they are taken out before the string is read back.
+		if d, err := time.ParseDuration(strings.ReplaceAll(strings.TrimSpace(r.RanFor), " ", "")); err == nil && d > longest {
 			longest = d
 		}
 	}

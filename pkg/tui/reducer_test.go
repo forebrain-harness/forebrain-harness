@@ -1001,6 +1001,25 @@ func TestWorkedForLabel(t *testing.T) {
 	}
 }
 
+// The terminal reads an elapsed time the way the engine does, so a card's
+// clock, the "Worked for" line and the web's clock cannot drift apart: the
+// hours are in the reading, and a duration that is not positive says nothing
+// rather than spelling itself "-5s".
+func TestFormatElapsedDurationReadsOneWay(t *testing.T) {
+	if got := formatElapsedDuration(90 * time.Second); got != "1m 30s" {
+		t.Fatalf("minutes label = %q, want 1m 30s", got)
+	}
+	if got := formatElapsedDuration(8*time.Hour + 32*time.Minute + 48*time.Second); got != "8h 32m 48s" {
+		t.Fatalf("hours label = %q, want 8h 32m 48s", got)
+	}
+	if got := formatElapsedDuration(0); got != "" {
+		t.Fatalf("zero label = %q, want nothing", got)
+	}
+	if got := formatElapsedDuration(-5 * time.Second); got != "" {
+		t.Fatalf("negative label = %q, want nothing", got)
+	}
+}
+
 func TestFormatThoughtDurationLabel(t *testing.T) {
 	if got := formatThoughtDurationLabel(0); got != "" {
 		t.Fatalf("expected empty thought label for zero duration, got %q", got)
@@ -1961,9 +1980,9 @@ func TestQueryCardsShowTaskRowsNotJSON(t *testing.T) {
 				record("failed", 1790000000, 1790000128) + `]}`,
 			running: "Listing tasks…", done: "Listed 3 tasks",
 			rows: []string{
-				"✓ 计划001 Go车道实施 14m3s", "general-purpose",
+				"✓ 计划001 Go车道实施 14m 03s", "general-purpose",
 				"计划001 Go车道实施", "general-purpose",
-				"✗ 计划001 Go车道实施 2m8s", "general-purpose",
+				"✗ 计划001 Go车道实施 2m 08s", "general-purpose",
 			},
 		},
 		{
@@ -2700,8 +2719,8 @@ func TestTaskRowsShowLiveAndFinalElapsed(t *testing.T) {
 	for _, line := range painted {
 		switch {
 		case strings.Contains(line, "任务17 扩展目录"):
-			if !strings.HasSuffix(strings.TrimSpace(line), "1m14s") {
-				t.Fatalf("ended row = %q, want the 1m14s final elapsed", line)
+			if !strings.HasSuffix(strings.TrimSpace(line), "1m 14s") {
+				t.Fatalf("ended row = %q, want the 1m 14s final elapsed", line)
 			}
 			sawFinal = true
 		case strings.Contains(line, "任务16 migrate 导入"):
@@ -8319,35 +8338,53 @@ func peerPanelLines(peers []tool.WorkTreePeer, termWidth int) []string {
 	return lines
 }
 
-// The panel lists the same-tree agents the way the peer_list card's roster does:
-// a status mark, the name, the state, then the task, the kind and where it
-// works — one row each, under the card's own header word.
-func TestPeerTreePanelListsTheAgentsLikeTheCard(t *testing.T) {
+// The panel draws each same-tree agent as the peer_list card draws it: the
+// identity line — the mark, the name, the state — then one labelled line per
+// fact, and a blank line between the cards.
+func TestPeerTreePanelListsEachAgentAsACard(t *testing.T) {
 	lines := peerPanelLines(peerPanelFixture(), 112)
-	if got := len(lines); got != 7 {
-		t.Fatalf("the panel laid out %d rows, want the title, three agents and the hint only: %#v", got, stripANSIAll(lines))
+	plain := stripANSIAll(lines)
+	if got := len(plain); got != 18 {
+		t.Fatalf("the panel laid out %d rows, want the head, three cards and the hint: %#v", got, plain)
 	}
 	if got := stripANSI(lines[0]); !strings.Contains(got, peerListHeaderWord) {
 		t.Fatalf("the panel's head is %q, want the card's own header word %q", got, peerListHeaderWord)
 	}
-	want := []struct{ mark, state string }{
-		{"●", "busy"},
-		{"●", "waiting"},
-		{"○", "idle"},
-	}
 	peers := peerPanelFixture()
-	for i, w := range want {
-		row := stripANSI(lines[2+i])
-		if got := strings.TrimPrefix(row, panelIndent); !strings.HasPrefix(got, w.mark+" ") {
-			t.Fatalf("row %d starts %q, want the %s mark of a %s agent", i, row, w.mark, w.state)
+	states := []string{"busy", "waiting", "idle"}
+	marks := []string{"●", "●", "○"}
+	row := 2
+	for i, peer := range peers {
+		head := plain[row]
+		if got := strings.TrimPrefix(head, panelIndent); !strings.HasPrefix(got, marks[i]+" ") {
+			t.Fatalf("card %d starts %q, want the %s mark of a %s agent", i, head, marks[i], states[i])
 		}
-		for _, part := range []string{peers[i].Name, w.state, peers[i].Task, peers[i].Kind, "same tree"} {
-			if !strings.Contains(row, part) {
-				t.Fatalf("row %d (%q) does not say %q", i, row, part)
+		if !strings.Contains(head, peer.Name) || !strings.Contains(head, states[i]) {
+			t.Fatalf("card %d head = %q, want its name and its state", i, head)
+		}
+		// One line per fact, each labelled, hanging under the name.
+		for j, label := range []string{"task", "session", "place"} {
+			fact := plain[row+1+j]
+			want := strings.Repeat(" ", peerListFactIndent) + label
+			if got := strings.TrimPrefix(fact, panelIndent); !strings.HasPrefix(got, want) {
+				t.Fatalf("card %d line %d = %q, want it to open with %q", i, j, fact, want)
 			}
 		}
+		if !strings.Contains(plain[row+1], peer.Task) {
+			t.Fatalf("card %d does not carry its task: %q", i, plain[row+1])
+		}
+		if !strings.Contains(plain[row+3], "same tree") {
+			t.Fatalf("card %d does not carry where it works: %q", i, plain[row+3])
+		}
+		row += 4
+		if i < len(peers)-1 {
+			if plain[row] != "" {
+				t.Fatalf("card %d is not followed by a blank line: %q", i, plain[row])
+			}
+			row++
+		}
 	}
-	hint := stripANSI(lines[6])
+	hint := plain[len(plain)-1]
 	if !strings.Contains(hint, "esc to close") || !strings.Contains(hint, "pgup/pgdn to scroll") {
 		t.Fatalf("the panel's hint is %q, want the slash panels' lowercase key hint", hint)
 	}
@@ -8356,45 +8393,33 @@ func TestPeerTreePanelListsTheAgentsLikeTheCard(t *testing.T) {
 	}
 }
 
-// The columns line up across rows: the state word starts at the same display
-// column on every row, one column after the longest name, and the detail keeps
-// the card's two-cell gap. A row folded or squeezed to one space would move it.
-func TestPeerTreePanelColumnsLineUp(t *testing.T) {
+// The state word sits in one column across the cards, one gap after the
+// longest name: a roster is scanned down that column, and a card folded or
+// squeezed to one space would move it.
+func TestPeerTreePanelStateColumnLinesUp(t *testing.T) {
 	peers := peerPanelFixture()
 	lines := peerPanelLines(peers, 112)
-	if got := len(lines); got != 7 {
-		t.Fatalf("the panel laid out %d rows, want 7: %#v", got, stripANSIAll(lines))
-	}
 	longest := 0
 	for _, peer := range peers {
 		longest = maxInt(longest, runewidth.StringWidth(peer.Name))
 	}
-	stateCol := func(row, state string) int {
-		plain := stripANSI(row)
-		idx := strings.Index(plain, state)
-		if idx < 0 {
-			t.Fatalf("row %q does not carry the state word %q", plain, state)
-		}
-		return runewidth.StringWidth(plain[:idx])
-	}
-	want := displayLineWidth(panelIndent) + 2 + longest + len(peerListColumnGap)
+	want := displayLineWidth(panelIndent) + peerListFactIndent + longest + peerListStateGap
 	for i, state := range []string{"busy", "waiting", "idle"} {
-		if got := stateCol(lines[2+i], state); got != want {
-			t.Fatalf("row %d puts %q at column %d, want %d (the longest name's column plus the two-cell gap): %q",
-				i, state, got, want, stripANSI(lines[2+i]))
+		row := stripANSI(lines[2+i*5])
+		idx := strings.Index(row, state)
+		if idx < 0 {
+			t.Fatalf("card %d does not carry the state word %q: %q", i, state, row)
 		}
-		// The task after the state column keeps the card's gap.
-		plain := stripANSI(lines[2+i])
-		tail := plain[strings.Index(plain, state)+len(state):]
-		if got := len(tail) - len(strings.TrimLeft(tail, " ")); got < len(peerListColumnGap) {
-			t.Fatalf("row %d has %d cells between %q and the detail, want at least %d: %q",
-				i, got, state, len(peerListColumnGap), plain)
+		if got := runewidth.StringWidth(row[:idx]); got != want {
+			t.Fatalf("card %d puts %q at column %d, want %d (the longest name's column plus the gap): %q",
+				i, state, got, want, row)
 		}
 	}
 }
 
-// A long task is cut, never wrapped and never pushed past the overlay's width:
-// one agent stays one row at every terminal width.
+// A long task is cut, never wrapped and never pushed past the overlay's
+// width: a card is as tall as its facts, and no line of it grows past the
+// width.
 func TestPeerTreePanelRowsNeverWrap(t *testing.T) {
 	peers := []tool.WorkTreePeer{{
 		Name:   "terminal-a1b2",
@@ -8403,25 +8428,164 @@ func TestPeerTreePanelRowsNeverWrap(t *testing.T) {
 		Task:   strings.Repeat("很长的任务描述 ", 12),
 	}}
 	for _, termWidth := range []int{60, 30} {
-		lines := stripANSIAll(peerPanelLines(peers, termWidth))
-		agentRows := 0
-		for _, row := range lines {
-			if !strings.Contains(row, "terminal-a1b2") {
-				continue
-			}
-			agentRows++
+		for _, row := range stripANSIAll(peerPanelLines(peers, termWidth)) {
 			if got, limit := displayLineWidth(row), termWidth-viewportRightPadding; got > limit {
-				t.Fatalf("at %d columns the agent's row is %d cells wide, want at most %d: %q", termWidth, got, limit, row)
+				t.Fatalf("at %d columns a row is %d cells wide, want at most %d: %q", termWidth, got, limit, row)
 			}
-		}
-		if agentRows != 1 {
-			t.Fatalf("at %d columns the agent's row took %d rows, want 1: %#v", termWidth, agentRows, lines)
 		}
 	}
-	// Wide enough for the task, the cut is the task's own, marked with an
+	// Wide enough for the name, the cut is the task's own, marked with an
 	// ellipsis exactly as the card cuts it.
-	if row := stripANSI(peerPanelLines(peers, 60)[2]); !strings.Contains(row, "…") {
-		t.Fatalf("a task too long for the row was not cut with an ellipsis: %q", row)
+	cut := false
+	for _, row := range stripANSIAll(peerPanelLines(peers, 60)) {
+		if strings.Contains(row, "很长的任务描述") && strings.Contains(row, "…") {
+			cut = true
+		}
+	}
+	if !cut {
+		t.Fatalf("a task too long for the card was not cut with an ellipsis: %#v", stripANSIAll(peerPanelLines(peers, 60)))
+	}
+}
+
+// An agent's card names the files it wrote lately and how many are left, and
+// the count is the click that opens the whole list (owner 2026-12-12).
+func TestPeerTreePanelNamesTheFilesAndOffersTheRest(t *testing.T) {
+	peers := []tool.WorkTreePeer{{
+		Name:   "terminal-a1b2",
+		Kind:   "terminal",
+		Status: "busy",
+		Task:   "改鼠标交互",
+		RecentFiles: []string{
+			"pkg/tui/render.go", "pkg/tui/reducer.go", "pkg/tui/overlays.go",
+			"pkg/tui/run.go", "pkg/tui/setup.go",
+		},
+		MoreFiles: 3,
+	}}
+	plain := strings.Join(stripANSIAll(peerPanelLines(peers, 112)), "\n")
+	if !strings.Contains(plain, "edited") {
+		t.Fatalf("the card does not carry the files it wrote:\n%s", plain)
+	}
+	if !strings.Contains(plain, "pkg/tui/render.go, pkg/tui/reducer.go") {
+		t.Fatalf("the card does not name the files it shows:\n%s", plain)
+	}
+	// Five files and three more the port left out, two of them shown: six
+	// are left.
+	if !strings.Contains(plain, "(+6 more)") {
+		t.Fatalf("the card does not say how many files are left:\n%s", plain)
+	}
+}
+
+// The count is a click: the panel hands the click the agent whose list it
+// opens, on the columns the count is drawn in.
+func TestPeerTreePanelOffersTheRestAsAClick(t *testing.T) {
+	peers := []tool.WorkTreePeer{{
+		Name:        "terminal-a1b2",
+		Kind:        "terminal",
+		Status:      "busy",
+		RecentFiles: []string{"pkg/tui/render.go", "pkg/tui/reducer.go", "pkg/tui/overlays.go"},
+		MoreFiles:   3,
+	}}
+	panel := buildUIPanel(&uiPanel{kind: "peers", peers: peers}, "⠋", 112)
+	layout := panel.layout(110, 0, 0, false)
+	if len(layout.hits) != 1 {
+		t.Fatalf("the panel declares %d clickable regions, want the one count: %+v", len(layout.hits), layout.hits)
+	}
+	hit := layout.hits[0]
+	if hit.action != "terminal-a1b2" {
+		t.Fatalf("the click names %q, want the agent whose list it opens", hit.action)
+	}
+	row := stripANSIAll(layout.lines)[hit.line]
+	if hit.col+hit.width > len(row) {
+		t.Fatalf("the hit is at columns %d..%d of a row of %d cells: %q", hit.col, hit.col+hit.width, len(row), row)
+	}
+	if got := row[hit.col : hit.col+hit.width]; got != "(+4 more)" {
+		t.Fatalf("the hit covers %q, want the count of what is left", got)
+	}
+}
+
+// An opened list shows every file on a line of its own, and the label is the
+// way back to the closed one.
+func TestPeerTreePanelOpensTheFilesItOffered(t *testing.T) {
+	peers := []tool.WorkTreePeer{{
+		Name:   "terminal-a1b2",
+		Kind:   "terminal",
+		Status: "busy",
+		RecentFiles: []string{
+			"pkg/tui/render.go", "pkg/tui/reducer.go", "pkg/tui/overlays.go",
+		},
+		MoreFiles: 3,
+	}}
+	panel := buildUIPanel(&uiPanel{kind: "peers", peers: peers, expanded: map[string]bool{"terminal-a1b2": true}}, "⠋", 112)
+	layout := panel.layout(110, 0, 0, false)
+	plain := strings.Join(stripANSIAll(layout.lines), "\n")
+	for _, file := range peers[0].RecentFiles {
+		if !strings.Contains(plain, file) {
+			t.Fatalf("the opened list does not name %q:\n%s", file, plain)
+		}
+	}
+	if strings.Contains(plain, "more)") {
+		t.Fatalf("the opened list still counts what is left:\n%s", plain)
+	}
+	if len(layout.hits) != 1 || layout.hits[0].action != "terminal-a1b2" {
+		t.Fatalf("the opened list has %d clickable regions, want the one that closes it: %+v", len(layout.hits), layout.hits)
+	}
+	row := stripANSIAll(layout.lines)[layout.hits[0].line]
+	if got := row[layout.hits[0].col : layout.hits[0].col+layout.hits[0].width]; got != "edited" {
+		t.Fatalf("the click covers %q, want the label that closes the list", got)
+	}
+}
+
+// A click on the panel's own clickable region is the panel's: the release
+// reports what the region names, and nothing under it moves (owner
+// 2026-12-12).
+func TestOverlayHitClickReportsThePanelAction(t *testing.T) {
+	r := newPlanDrawerScreen(t, 120, 40)
+	panel := buildUIPanel(&uiPanel{kind: "peers", peers: []tool.WorkTreePeer{{
+		Name:   "terminal-a1b2",
+		Status: "busy",
+		RecentFiles: []string{
+			"pkg/tui/render.go", "pkg/tui/reducer.go", "pkg/tui/overlays.go",
+		},
+	}}}, "⠋", 120)
+	r.SetOverlayPanel(panel, true, false)
+	repaintPeerPanelScreen(r)
+	layout := panel.layout(120, 0, 0, false)
+	if len(layout.hits) != 1 {
+		t.Fatalf("the panel declares %d clickable regions, want the one count: %+v", len(layout.hits), layout.hits)
+	}
+	hit := layout.hits[0]
+	row := r.vpBodyHeight + 1 + hit.line
+	col := hit.col + 1
+	r.ViewportSelectStart(col, row)
+	click := r.HandleMouse(inputEvent{kind: inputEventMouseRelease, mouseCol: col, mouseRow: row})
+	if click.panelAction != "terminal-a1b2" {
+		t.Fatalf("the release reported %+v, want the action the region names", click)
+	}
+	// The count is drawn where the hit says it is.
+	if got := drawnCellAt(r.vpPainted[row], hit.col); got != "(" {
+		t.Fatalf("the cell the hit names is %q, want the count's opening bracket; row=%q", got, r.vpPainted[row])
+	}
+	// A cell beside the region is the panel's text, not its region.
+	r.ViewportSelectStart(hit.col-1, row)
+	click = r.HandleMouse(inputEvent{kind: inputEventMouseRelease, mouseCol: hit.col - 1, mouseRow: row})
+	if click.panelAction != "" {
+		t.Fatalf("a click beside the region reported %+v, want no action", click)
+	}
+}
+
+// Every agent's card carries how long since it last said anything, whatever
+// its state: the roster shows the same thing for a busy agent as for an idle
+// one (owner 2026-12-12).
+func TestPeerTreePanelNamesEveryAgentsAge(t *testing.T) {
+	peers := []tool.WorkTreePeer{
+		{Name: "terminal-a1b2", Kind: "terminal", Status: "busy", Task: "改鼠标交互", ActiveAgo: "just now"},
+		{Name: "vscode-c3d4", Kind: "vscode conversation", Status: "waiting", Task: "等待审批", ActiveAgo: "45m"},
+	}
+	plain := strings.Join(stripANSIAll(peerPanelLines(peers, 112)), "\n")
+	for _, want := range []string{"busy just now", "waiting 45m"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("the panel does not say %q:\n%s", want, plain)
+		}
 	}
 }
 

@@ -10,6 +10,7 @@
  * `GET /api/logs/blob`.
  */
 import type { I18nKey } from '@/locales'
+import { formatElapsedSeconds } from '@/lib/duration'
 
 /** The four levels the event log stores, in `slog.Level`'s own spelling. */
 export type LogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR'
@@ -205,14 +206,18 @@ export function rowKind(record: Pick<LogRecord, 'kind' | 'msg'>): LogRowKind {
 }
 
 /**
- * A duration as the prototype writes it: `858ms`, `31.9s`, `13m34s`. The
- * minute form keeps the seconds' two digits, so a row's numbers line up.
+ * A duration as the prototype writes it: `858ms`, `31.9s`, and from a minute
+ * on the one reading every surface uses — `13m 34s`, `8h 32m 48s`. The seconds
+ * a minute holds keep their two digits, so a row's numbers line up, and the
+ * minutes an hour holds are in the reading too (a two-hour call reads
+ * "2h 00m 00s", not "120m00s").
  */
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms)) return '—'
   if (ms < 1000) return `${Math.round(ms)}ms`
-  if (ms < MINUTE) return `${(ms / 1000).toFixed(1)}s`
-  return `${Math.floor(ms / MINUTE)}m${String(Math.round((ms % MINUTE) / 1000)).padStart(2, '0')}s`
+  const totalSeconds = Math.round(ms / 1000)
+  if (totalSeconds < 60) return `${(ms / 1000).toFixed(1)}s`
+  return formatElapsedSeconds(totalSeconds)
 }
 
 /** A byte count as the prototype writes it: `156B`, `93.0KB`, `1.12MB`. */

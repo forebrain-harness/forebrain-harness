@@ -562,6 +562,9 @@ type Renderer struct {
 	// is gone. Only the token of such a row is an entry; the rest of the row
 	// still folds, selects and opens a subagent view exactly as before.
 	vpHistoryProgress []screenSpan
+	// vpOverlayHits are the clickable regions the last paint drew in the
+	// overlay, in the overlay's own lines and columns (owner 2026-12-12).
+	vpOverlayHits []panelHit
 	// vpHoverProgress names the transcript token the pointer is on, as the
 	// paint that showed it named it. A repaint resolves the highlight against
 	// this name, not the screen index, so a streamed delta that scrolls the
@@ -3618,42 +3621,85 @@ func peerSendFootnote(send *tool.ReadablePeerSend) string {
 	return ""
 }
 
-// The peer_list card's columns: two cells between columns, a name never
-// wider than peerListNameMaxWidth, a work tree path never wider than
-// peerListPlaceMaxWidth, and a task never squeezed below peerListTaskMinWidth —
-// past that the task gives way to where the agent works — nor a path below
-// peerListPathMinWidth beside its kind.
+// The peer roster's card: a name never wider than peerListNameMaxWidth, a work
+// tree path never wider than peerListPlaceMaxWidth, the facts of one agent
+// each on a line of its own, and the state word in a column of its own — one
+// gap after the longest name, so a roster is scanned down that column.
 const (
-	peerListColumnGap     = "  "
 	peerListNameMaxWidth  = 32
 	peerListPlaceMaxWidth = 32
-	peerListTaskMinWidth  = 12
-	peerListPathMinWidth  = 8
+	// peerListFactIndent is how far a fact line hangs under the name.
+	peerListFactIndent = 3
+	// peerListLabelWidth is the width of the label a fact line opens with.
+	peerListLabelWidth = 8
+	// peerListStateGap is the cells between the longest name and the state.
+	peerListStateGap = 2
+	// peerListClosedFiles is how many of an agent's recent writes a closed
+	// card names before it says how many are left.
+	peerListClosedFiles = 2
 	// peerListNameHeadMinWidth is the least of a parent's name a cut keeps.
 	peerListNameHeadMinWidth = 8
 )
 
-// peerListCardRow is one agent as the card draws it.
-type peerListCardRow struct {
-	glyph  string
-	color  string
-	name   string
-	state  string
-	ago    string
-	task   string
-	kind   string
-	place  string
-	path   bool
-	stateW int
+// cutTail shortens text wider than width cells by cutting its end, with an
+// ellipsis marking the cut.
+func cutTail(text string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	return runewidth.Truncate(text, width, "…")
 }
 
-// renderPeerListCard draws a peer_list card's body as an aligned roster: per
-// agent one row — a status mark, the agent's name, its state, then what it is
-// doing and where. The mark is coloured by what the state says (at work,
-// waiting on someone, idle or done) in the slash panels' palette; the name
-// keeps the terminal's own foreground, the rest is the grey of tool output.
-// Rows never wrap: the columns hold their alignment, and what does not fit is
-// cut with an ellipsis. ok is false when the content is not peer_list's
+// peerListFact is one fact of an agent's card: what it is doing, what kind
+// of session it is, where it works, how long it has been idle, which files it
+// wrote lately. A fact the agent has not said is not drawn at all.
+type peerListFact struct {
+	label string
+	text  string
+	// path marks a fact that is a directory: its head gives way first, so the
+	// end that names the project survives.
+	path bool
+	// files is a fact that lists paths: the card draws the first of them
+	// with how many are left, or every one of them on a line of its own when
+	// the list is open.
+	files []string
+	// more is how many paths the list leaves out.
+	more int
+	// open draws the whole list, one path per line.
+	open bool
+}
+
+// fit is the fact's text in width cells.
+func (f peerListFact) fit(width int) string {
+	if width < 1 {
+		return ""
+	}
+	if f.path {
+		return elidePathHead(f.text, width)
+	}
+	return runewidth.Truncate(f.text, width, "…")
+}
+
+// peerListCardRow is one agent as the card draws it.
+type peerListCardRow struct {
+	glyph string
+	color string
+	name  string
+	state string
+	// ago is how long an idle agent has been idle. It rides with the state
+	// word, so the card says "idle 45m" in one place rather than naming the
+	// state twice.
+	ago   string
+	facts []peerListFact
+}
+
+// renderPeerListCard draws a peer_list card's body as one card per agent: the
+// identity line — a status mark, the agent's name, its state — then one line
+// per fact, each labelled, and a blank line between the cards. The mark is
+// coloured by what the state says (at work, waiting on someone, idle or done)
+// in the slash panels' palette; the name keeps the terminal's own foreground,
+// the facts are the grey of tool output. Lines never wrap: what does not fit
+// is cut with an ellipsis. ok is false when the content is not peer_list's
 // answer, and the card falls back to the ordinary rendering.
 func renderPeerListCard(content string, termWidth int) (string, bool) {
 	answer, ok := tool.ReadableToolAnswer("peer_list", content, nil)
@@ -3669,35 +3715,141 @@ func renderPeerListCard(content string, termWidth int) (string, bool) {
 		}
 		return prefix(0) + lipgloss.NewStyle().Faint(true).Render(note), true
 	}
-	rows := peerListCardRows(answer.Peers)
-	nameW, stateW := 0, 0
-	for _, row := range rows {
-		nameW = maxInt(nameW, runewidth.StringWidth(row.name))
-		stateW = maxInt(stateW, row.stateW)
-	}
-	nameW = min(nameW, peerListNameMaxWidth)
 	width := termWidth - contentRightMargin
 	if width < 40 {
 		width = 40
 	}
-	// Prefix, mark and its space, the name and state columns, two gaps.
-	detailW := width - 4 - 2 - nameW - stateW - 2*len(peerListColumnGap)
-	lines := make([]string, 0, len(rows))
-	for i, row := range rows {
-		mark := lipgloss.NewStyle().Foreground(lipgloss.Color(row.color))
-		name := truncateMiddle(row.name, nameW)
-		line := mark.Render(row.glyph) + " " + runewidth.FillRight(name, nameW) + peerListColumnGap
-		state := mark.Render(row.state)
-		if row.ago != "" {
-			state += " " + grey.Render(row.ago)
+	// The prefix takes four cells of every line; the cards are what is left.
+	cards, _ := peerListCards(peerListCardRows(answer.Peers), width-4)
+	lines := make([]string, 0, len(cards))
+	for i, card := range cards {
+		if card == "" {
+			// The blank line between two cards is the layout's, not a card's.
+			lines = append(lines, "")
+			continue
 		}
-		line += state + strings.Repeat(" ", stateW-row.stateW)
-		if detail := fitPeerListDetail(row, detailW); detail != "" {
-			line += peerListColumnGap + grey.Render(detail)
-		}
-		lines = append(lines, prefix(i)+strings.TrimRight(line, " "))
+		lines = append(lines, prefix(i)+card)
 	}
 	return strings.Join(lines, "\n"), true
+}
+
+// peerListCards lays a roster out as one card per agent: the identity line —
+// the mark, the name, the state — then one line per fact, each labelled, and
+// a blank line between the cards.
+//
+// width is the card's own width: the lead the caller draws is not counted, so
+// the tool card and the footer panel draw the same cards with their own
+// indentation.
+func peerListCards(rows []peerListCardRow, width int) ([]string, []peerListCardHit) {
+	nameW, stateW := 0, 0
+	for _, row := range rows {
+		nameW = maxInt(nameW, displayLineWidth(row.name))
+		stateW = maxInt(stateW, peerListStateWidth(row))
+	}
+	// The name gives way to the state: the state column is one gap after the
+	// longest name that still leaves room for the widest state.
+	nameRoom := width - peerListFactIndent - peerListStateGap - stateW
+	if nameRoom < 8 {
+		nameRoom = 8
+	}
+	nameW = min(min(nameW, peerListNameMaxWidth), nameRoom)
+	// The state column: one gap after the longest name.
+	stateCol := peerListFactIndent + nameW + peerListStateGap
+	grey := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	accent := lipgloss.NewStyle().Foreground(lipgloss.Color("110"))
+	labelW := peerListLabelWidth + 1
+	factRoom := width - peerListFactIndent - labelW
+	lines := make([]string, 0, len(rows)*4)
+	var hits []peerListCardHit
+	for i, row := range rows {
+		if i > 0 {
+			lines = append(lines, "")
+		}
+		mark := lipgloss.NewStyle().Foreground(lipgloss.Color(row.color))
+		head := mark.Render(row.glyph) + "  " + truncateMiddle(row.name, nameW)
+		// The state starts at the state column; the name gives way to it.
+		pad := maxInt(1, stateCol-displayLineWidth(head))
+		state := mark.Render(row.state)
+		if row.ago != "" {
+			// The idle age rides with the state word: the card says "idle 45m"
+			// in one place, not the state twice.
+			state += " " + grey.Render(row.ago)
+		}
+		lines = append(lines, head+strings.Repeat(" ", pad)+state)
+		for _, fact := range row.facts {
+			label := fact.label + strings.Repeat(" ", maxInt(1, peerListLabelWidth-displayLineWidth(fact.label)))
+			lead := strings.Repeat(" ", peerListFactIndent)
+			if len(fact.files) == 0 {
+				lines = append(lines, lead+label+" "+grey.Render(fact.fit(factRoom)))
+				continue
+			}
+			if fact.open {
+				// Every path on a line of its own, hanging under the label.
+				for j, file := range fact.files {
+					if j == 0 {
+						lines = append(lines, lead+label+" "+grey.Render(cutTail(file, factRoom)))
+						continue
+					}
+					lines = append(lines, lead+strings.Repeat(" ", peerListLabelWidth+1)+grey.Render(cutTail(file, factRoom)))
+				}
+				// The label is the way back: a click on it closes the list.
+				hits = append(hits, peerListCardHit{
+					line:   len(lines) - len(fact.files),
+					col:    peerListFactIndent,
+					width:  displayLineWidth(fact.label),
+					action: row.name,
+				})
+				continue
+			}
+			// Closed: the first paths of the list and how many are left. The
+			// count is never cut away — it is what says there is more.
+			shown := fact.files
+			if len(shown) > peerListClosedFiles {
+				shown = shown[:peerListClosedFiles]
+			}
+			hidden := len(fact.files) + fact.more - len(shown)
+			count := ""
+			if hidden > 0 {
+				count = " (+" + strconv.Itoa(hidden) + " more)"
+			}
+			text := cutTail(strings.Join(shown, ", "), factRoom-displayLineWidth(count))
+			// The count is the one control of the card: it opens the rest of
+			// the list, so it is drawn in the accent colour, not the grey of
+			// the facts around it.
+			lines = append(lines, lead+label+" "+grey.Render(text)+accent.Render(count))
+			if hidden > 0 {
+				// The count is drawn after a space; the click covers the count
+				// itself, not the space before it.
+				hits = append(hits, peerListCardHit{
+					line:   len(lines) - 1,
+					col:    peerListFactIndent + peerListLabelWidth + 2 + displayLineWidth(text),
+					width:  displayLineWidth(count) - 1,
+					action: row.name,
+				})
+			}
+		}
+	}
+	return lines, hits
+}
+
+// peerListStateWidth is the width of one agent's state cell: the state word
+// and, for an idle agent, how long it has been idle.
+func peerListStateWidth(row peerListCardRow) int {
+	width := displayLineWidth(row.state)
+	if row.ago != "" {
+		width += 1 + displayLineWidth(row.ago)
+	}
+	return width
+}
+
+// peerListCardHit is a clickable region of a card: the card line it is on,
+// the columns it covers, and the agent whose list a click on it opens or
+// closes.
+type peerListCardHit struct {
+	line   int
+	col    int
+	width  int
+	action string
 }
 
 // peerListCardRows turns the engine's roster into the card's rows. The names
@@ -3717,23 +3869,28 @@ func peerListCardRows(peers []tool.ReadablePeer) []peerListCardRow {
 		if row.state == "" {
 			row.state = "unknown"
 		}
-		// How long an idle agent has been idle; for an agent at work the last
-		// activity is now, and saying so is noise.
-		if ago := strings.TrimSpace(peer.ActiveAgo); strings.EqualFold(row.state, "idle") && ago != "" && ago != "just now" {
-			row.ago = ago
-		}
-		row.stateW = runewidth.StringWidth(row.state)
-		if row.ago != "" {
-			row.stateW += 1 + runewidth.StringWidth(row.ago)
-		}
-		row.task = tool.DisplayLine(peer.Task)
 		row.name = peerRowDisplay(peer)
 		if sameLabel[row.name] > 1 && peer.Short != "" {
 			row.name += " " + peer.Short
 		}
+		// How long since the agent last did something. Every state carries
+		// it, so a busy agent that has not touched a file for an hour says
+		// so, exactly as an idle one does (owner 2026-12-12).
+		if ago := strings.TrimSpace(peer.ActiveAgo); ago != "" {
+			row.ago = ago
+		}
+		// Each fact is a line of its own: what the agent is doing, what kind
+		// of session it is, where it works.
+		if task := tool.DisplayLine(peer.Task); task != "" {
+			row.facts = append(row.facts, peerListFact{label: "task", text: task})
+		}
 		if !peer.Own {
-			row.kind = peer.Kind
-			row.place, row.path = peerListPlace(peer)
+			if kind := strings.TrimSpace(peer.Kind); kind != "" {
+				row.facts = append(row.facts, peerListFact{label: "session", text: kind})
+			}
+			if place, path := peerListPlace(peer); place != "" {
+				row.facts = append(row.facts, peerListFact{label: "place", text: place, path: path})
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -3781,69 +3938,6 @@ func peerListStatusMark(status string) (glyph, color string) {
 	default:
 		return "·", "245"
 	}
-}
-
-// fitPeerListDetail fits a row's detail — what the agent is doing, what kind
-// of session it is, where it works — into width cells, giving up the least
-// telling part first. The kind goes first: the name already says most of it.
-// Then the path loses its head, never the end that names the project; then
-// the task is cut, down to peerListTaskMinWidth; and only then does the place
-// stand alone.
-func fitPeerListDetail(row peerListCardRow, width int) string {
-	if width < peerListTaskMinWidth {
-		return ""
-	}
-	const sep = " "
-	sepW := runewidth.StringWidth(sep)
-	fits := func(text string) bool { return runewidth.StringWidth(text) <= width }
-	if full := joinNonEmpty(sep, row.task, row.kind, row.place); fits(full) {
-		return full
-	}
-	if row.place == "" {
-		// Nothing but a task and a kind: the task is what the reader wants.
-		if row.task != "" {
-			return runewidth.Truncate(row.task, width, "…")
-		}
-		return runewidth.Truncate(row.kind, width, "…")
-	}
-	if short := joinNonEmpty(sep, row.task, row.place); fits(short) {
-		return short
-	}
-	if row.task == "" {
-		return fitPeerListPlace(row, width)
-	}
-	taskW := runewidth.StringWidth(row.task)
-	if room := width - taskW - sepW; row.path && room >= peerListPathMinWidth {
-		return row.task + sep + elidePathHead(row.place, room)
-	}
-	place := row.place
-	if row.path {
-		place = elidePathHead(place, peerListPathMinWidth+len("…/"))
-	}
-	if room := width - runewidth.StringWidth(place) - sepW; room >= peerListTaskMinWidth {
-		return runewidth.Truncate(row.task, room, "…") + sep + place
-	}
-	return fitPeerListPlace(row, width)
-}
-
-// fitPeerListPlace is the place alone in width cells: a path elided at its
-// head, anything else cut at its end.
-func fitPeerListPlace(row peerListCardRow, width int) string {
-	if row.path {
-		return elidePathHead(row.place, width)
-	}
-	return runewidth.Truncate(row.place, width, "…")
-}
-
-// joinNonEmpty joins the parts that hold text with sep.
-func joinNonEmpty(sep string, parts ...string) string {
-	kept := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part = strings.TrimSpace(part); part != "" {
-			kept = append(kept, part)
-		}
-	}
-	return strings.Join(kept, sep)
 }
 
 // truncateMiddle shortens text wider than width cells by cutting its middle,
@@ -8175,6 +8269,18 @@ type slashPanel struct {
 	// group it opens. Equal when the body has no selection.
 	focusStart, focusEnd int
 	hint                 string
+	// hits are the clickable regions of the body: the body row each is on,
+	// the columns it covers and what a click on it does (owner 2026-12-12).
+	hits []panelHit
+}
+
+// panelHit is a clickable region inside a panel: the body row it is on, the
+// columns it covers, and what a click on it does.
+type panelHit struct {
+	line   int
+	col    int
+	width  int
+	action string
 }
 
 // panelLayout is a panel laid out in a given number of rows.
@@ -8185,6 +8291,9 @@ type panelLayout struct {
 	caretRow, caretCol int
 	// top is the first body row shown, maxTop the furthest it can go.
 	top, maxTop int
+	// hits are the panel's clickable regions in the laid-out panel's own
+	// lines: a hit the scroll took out of view is not among them.
+	hits []panelHit
 }
 
 // headRows is how many screen rows the panel's head takes at width.
@@ -8264,10 +8373,15 @@ func (p slashPanel) layout(width, rows, top int, follow bool) panelLayout {
 
 	var body []string
 	focusStart, focusEnd := 0, 0
+	// rowStart is where each body row's first line lands in the body: a hit
+	// is on a row, and a row that folded into several lines is reached by
+	// its first one.
+	rowStart := make([]int, len(p.body))
 	for i, l := range p.body {
 		if i == p.focusStart {
 			focusStart = len(body)
 		}
+		rowStart[i] = len(body)
 		body = append(body, l.rowsStacks(width, stackColumns)...)
 		if i == p.focusEnd-1 {
 			focusEnd = len(body)
@@ -8277,10 +8391,12 @@ func (p slashPanel) layout(width, rows, top int, follow bool) panelLayout {
 	if p.hint != "" {
 		hint = panelLine{lead: panelIndent, text: p.hint, style: &panelHintStyle}.rows(width)
 	}
+	headLines := len(out.lines)
 	if rows <= 0 {
 		out.lines = append(out.lines, body...)
 		out.lines = append(out.lines, "")
 		out.lines = append(out.lines, hint...)
+		out.hits = panelHitsAt(p.hits, rowStart, headLines, 0)
 		return out
 	}
 
@@ -8297,11 +8413,38 @@ func (p slashPanel) layout(width, rows, top int, follow bool) panelLayout {
 	out.top = clampInt(top, 0, out.maxTop)
 	shown := body[out.top:min(out.top+room, len(body))]
 	out.lines = append(out.lines, shown...)
+	out.hits = panelHitsAt(p.hits, rowStart, headLines, out.top)
 	for i := len(shown); i < room; i++ {
 		out.lines = append(out.lines, "")
 	}
 	out.lines = append(out.lines, panelScrollNote(out.top, len(body)-out.top-len(shown)))
 	out.lines = append(out.lines, hint...)
+	return out
+}
+
+// panelHitsAt places the panel's hits in the laid-out panel's own lines: the
+// body row a hit is on becomes the line that row starts at, and a hit the
+// scroll took out of view is dropped.
+func panelHitsAt(hits []panelHit, rowStart []int, headLines, top int) []panelHit {
+	if len(hits) == 0 {
+		return nil
+	}
+	out := make([]panelHit, 0, len(hits))
+	for _, hit := range hits {
+		if hit.line < 0 || hit.line >= len(rowStart) {
+			continue
+		}
+		start := rowStart[hit.line]
+		if start < top {
+			continue
+		}
+		placed := hit
+		placed.line = headLines + start - top
+		out = append(out, placed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
 	return out
 }
 
@@ -8364,57 +8507,59 @@ func buildUIPanel(panel *uiPanel, spinner string, width int) slashPanel {
 const peerListHeaderWord = "Listed agents"
 
 // buildPeersPanel is the panel the footer's ⇄ N opens: the same-tree agents,
-// one row each, drawn as the peer_list card draws its roster — minus the
-// idle-age column, which WorkTreePeer does not carry — and nothing else: no
-// columns of explanation, no second section.
+// one card each, drawn as the peer_list card draws its roster — minus the
+// idle age, which WorkTreePeer does not carry — and nothing else: no columns
+// of explanation, no second section.
 func buildPeersPanel(b *panelBuilder, panel *uiPanel, width int) {
 	b.title(peerListHeaderWord)
-	for _, line := range peerListPanelRows(panel.peers, width) {
+	// The overlay lays a row out in termWidth - viewportRightPadding cells and
+	// the row's lead takes panelIndent of them (the paint in reducer.go,
+	// rowsStacks in render.go). What is left is the card's own width.
+	rowWidth := max(1, width-viewportRightPadding-displayLineWidth(panelIndent))
+	lines, hits := peerListCards(peerListPanelRows(panel.peers, panel.expanded), rowWidth)
+	for i, line := range lines {
+		if line == "" {
+			// The blank line between two cards is the layout's, not a card's.
+			b.blank()
+			continue
+		}
 		b.prelaid(panelIndent, line)
+		// The card's hits move with the lead the panel draws over them.
+		for _, hit := range hits {
+			if hit.line != i {
+				continue
+			}
+			b.hit(displayLineWidth(panelIndent)+hit.col, hit.width, hit.action)
+		}
 	}
 	b.hint("Esc to close PgUp/PgDn to scroll")
 }
 
-// peerListPanelRows lays the roster out as the card does (peerListCardRows,
-// fitPeerListDetail): a status mark, the name, the state, then what the agent
-// is doing and where — in that order, cut with an ellipsis, never wrapped.
-// Every row is same-tree by construction, so each ends the way the card's
-// same-tree rows do.
-func peerListPanelRows(peers []tool.WorkTreePeer, width int) []string {
+// peerListPanelRows turns the same-tree roster into the card's rows: the
+// card's own row for each agent, plus the files it wrote lately — the fact
+// the card closes on and opens when the count is clicked.
+func peerListPanelRows(peers []tool.WorkTreePeer, expanded map[string]bool) []peerListCardRow {
 	readable := make([]tool.ReadablePeer, 0, len(peers))
 	for _, peer := range peers {
-		readable = append(readable, tool.ReadablePeer{Name: peer.Name, Kind: peer.Kind, Status: peer.Status, Task: peer.Task, SameTree: true})
+		readable = append(readable, tool.ReadablePeer{Name: peer.Name, Kind: peer.Kind, Status: peer.Status, Task: peer.Task, SameTree: true, ActiveAgo: peer.ActiveAgo})
 	}
 	rows := peerListCardRows(readable)
-	nameW, stateW := 0, 0
-	for _, row := range rows {
-		nameW = maxInt(nameW, runewidth.StringWidth(row.name))
-		stateW = maxInt(stateW, row.stateW)
-	}
-	nameW = min(nameW, peerListNameMaxWidth)
-	// The overlay lays a row out in termWidth - viewportRightPadding cells and
-	// the row's lead takes panelIndent of them (the paint in reducer.go,
-	// rowsStacks in render.go). What the mark, its space and the two column gaps
-	// take is the row's own.
-	rowWidth := max(1, width-viewportRightPadding-displayLineWidth(panelIndent))
-	// The mark, the name and the state are the row's identity, and they always
-	// fit: the name gives way first, and the detail — which fitPeerListDetail
-	// keeps inside detailW — is dropped when nothing is left for it. Cutting
-	// the finished row instead would have to cut through its styling.
-	nameW = min(nameW, max(1, rowWidth-2-stateW-2*len(peerListColumnGap)))
-	detailW := rowWidth - 2 - nameW - stateW - 2*len(peerListColumnGap)
-	grey := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
-	lines := make([]string, 0, len(rows))
-	for _, row := range rows {
-		mark := lipgloss.NewStyle().Foreground(lipgloss.Color(row.color))
-		line := mark.Render(row.glyph) + " " + runewidth.FillRight(truncateMiddle(row.name, nameW), nameW) + peerListColumnGap
-		line += mark.Render(row.state) + strings.Repeat(" ", stateW-row.stateW)
-		if detail := fitPeerListDetail(row, detailW); detail != "" {
-			line += peerListColumnGap + grey.Render(detail)
+	for i := range rows {
+		if i >= len(peers) {
+			break
 		}
-		lines = append(lines, line)
+		peer := peers[i]
+		if len(peer.RecentFiles) == 0 {
+			continue
+		}
+		rows[i].facts = append(rows[i].facts, peerListFact{
+			label: "edited",
+			files: peer.RecentFiles,
+			more:  peer.MoreFiles,
+			open:  expanded[peer.Name],
+		})
 	}
-	return lines
+	return rows
 }
 
 // panelBuilder accumulates a panel's lines.
@@ -8423,6 +8568,9 @@ type panelBuilder struct {
 	body                 []panelLine
 	focusStart, focusEnd int
 	hintText             string
+	// hits are the clickable regions of the body, each on the row it was
+	// marked on.
+	hits []panelHit
 	// heading is the body line of the open group's heading, -1 before the
 	// first group; grouped counts the selectable rows added under it.
 	heading, grouped int
@@ -8435,7 +8583,17 @@ type panelBuilder struct {
 func newPanelBuilder() *panelBuilder { return &panelBuilder{heading: -1} }
 
 func (b *panelBuilder) panel() slashPanel {
-	return slashPanel{head: b.head, body: b.body, focusStart: b.focusStart, focusEnd: b.focusEnd, hint: b.hintText}
+	return slashPanel{head: b.head, body: b.body, focusStart: b.focusStart, focusEnd: b.focusEnd, hint: b.hintText, hits: b.hits}
+}
+
+// hit marks a clickable region on the body row just added: the columns
+// [col, col+width) of that row fire the action. A hit with no width or no
+// action is nothing, and is dropped.
+func (b *panelBuilder) hit(col, width int, action string) {
+	if width <= 0 || strings.TrimSpace(action) == "" || len(b.body) == 0 {
+		return
+	}
+	b.hits = append(b.hits, panelHit{line: len(b.body) - 1, col: col, width: width, action: action})
 }
 
 // title adds a row to the pinned head.

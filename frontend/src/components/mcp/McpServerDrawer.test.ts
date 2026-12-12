@@ -288,7 +288,7 @@ describe('McpServerDrawer', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="mcp-test-ok"]').text()).toBe('✓ 已连接')
-    expect(wrapper.find('[data-testid="mcp-test-summary"]').text()).toBe('12 个工具 1.3 s')
+    expect(wrapper.find('[data-testid="mcp-test-summary"]').text()).toBe('12 个工具 1.3s')
     expect(wrapper.find('[data-testid="mcp-test-tools"]').exists()).toBe(false)
     await wrapper.find('[data-testid="mcp-test-tools-toggle"]').trigger('click')
     expect(wrapper.find('[data-testid="mcp-test-tools"]').text()).toContain('search_code')

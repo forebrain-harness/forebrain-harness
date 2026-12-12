@@ -9279,3 +9279,56 @@ func TestAgentRosterListsAContinuedReviewerOnce(t *testing.T) {
 		t.Fatalf("the continued reviewer is listed %d times, want once: %#v", subagents, state.agentRoster.Rows)
 	}
 }
+
+// A click on the panel's own clickable region opens and closes what it names:
+// the peers panel's recent-write list (owner 2026-12-12).
+func TestPanelActionTogglesTheAgentsFileList(t *testing.T) {
+	state := &streamState{panel: &uiPanel{
+		kind:  "peers",
+		peers: []tool.WorkTreePeer{{Name: "terminal-a1b2", RecentFiles: []string{"pkg/tui/render.go"}}},
+	}}
+	state.applyPanelAction(nil, "terminal-a1b2")
+	if !state.panel.expanded["terminal-a1b2"] {
+		t.Fatalf("the click did not open the list: %+v", state.panel.expanded)
+	}
+	state.applyPanelAction(nil, "terminal-a1b2")
+	if state.panel.expanded["terminal-a1b2"] {
+		t.Fatalf("the second click did not close the list: %+v", state.panel.expanded)
+	}
+	// Another panel's action is not this panel's business.
+	state.panel.kind = "mcp"
+	state.applyPanelAction(nil, "terminal-a1b2")
+	if state.panel.expanded["terminal-a1b2"] {
+		t.Fatalf("a click acted on a panel that is not the peers panel: %+v", state.panel.expanded)
+	}
+}
+
+// A click on the panel's own clickable region reaches the panel: the run loop
+// acts on what the region names (owner 2026-12-12).
+func TestHandleMouseAppliesThePanelAction(t *testing.T) {
+	r := newPlanDrawerScreen(t, 120, 40)
+	state := &streamState{panel: &uiPanel{
+		kind: "peers",
+		peers: []tool.WorkTreePeer{{
+			Name:   "terminal-a1b2",
+			Status: "busy",
+			RecentFiles: []string{
+				"pkg/tui/render.go", "pkg/tui/reducer.go", "pkg/tui/overlays.go",
+			},
+		}},
+	}}
+	panel := buildUIPanel(state.panel, "⠋", 120)
+	r.SetOverlayPanel(panel, true, false)
+	repaintPeerPanelScreen(r)
+	layout := panel.layout(120, 0, 0, false)
+	if len(layout.hits) != 1 {
+		t.Fatalf("the panel declares %d clickable regions, want the one count: %+v", len(layout.hits), layout.hits)
+	}
+	hit := layout.hits[0]
+	row := r.vpBodyHeight + 1 + hit.line
+	r.ViewportSelectStart(hit.col+1, row)
+	state.handleMouse(r, inputEvent{kind: inputEventMouseRelease, mouseCol: hit.col + 1, mouseRow: row})
+	if !state.panel.expanded["terminal-a1b2"] {
+		t.Fatalf("the click did not open the list: %+v", state.panel.expanded)
+	}
+}

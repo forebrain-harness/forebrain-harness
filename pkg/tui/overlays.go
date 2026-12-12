@@ -7017,13 +7017,19 @@ func (p *richPickerState) panel(label string) slashPanel {
 func (p *richPickerState) footerHint() string {
 	hint := selectFooterHint(false, p.esc)
 	if p.keys != nil {
-		hint = "↑/↓ to navigate Enter to " + p.keys.Enter + " Esc to " + p.keys.Esc
-		if p.multi {
+		switch {
+		case p.multi:
 			// A multi-select page names the toggle it adds, in the lower-case
 			// words every slash footer is moving to (owner 2026-11-24, plan
 			// 377): the check box is the one key this page has that no other
 			// page of the panel does.
 			hint = "↑/↓ to navigate space to toggle enter to " + p.keys.Enter + " esc to " + p.keys.Esc
+		case p.keys.Enter == "":
+			// A page whose rows answer nothing has no Enter key to name: the
+			// footer says what the page has, not a key it does not have.
+			hint = "↑/↓ to navigate esc to " + p.keys.Esc
+		default:
+			hint = "↑/↓ to navigate Enter to " + p.keys.Enter + " Esc to " + p.keys.Esc
 		}
 	}
 	for i := range p.actions {

@@ -11,6 +11,7 @@ package process
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -404,6 +405,46 @@ func (c *peerWarnCapture) warnings() []string {
 	return append([]string(nil), c.lines...)
 }
 
+// One agent, one age: the same-tree roster the footer's panel shows and the
+// machine-wide listing the peer_list card reads are two views of one record,
+// so the same agent cannot wear two different ages (owner 2026-12-12).
+func TestTheSameAgentHasOneAgeInBothRosters(t *testing.T) {
+	touchLedger(t)
+	f := startPeerOutbound(t, "cli-one-age", nil)
+	ctx := touchContext("cli-one-age")
+	tree := t.TempDir()
+	root := filepath.Join(tree, "proj")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	remote := startPeerRemote(t, f.env.dirs.fbSock, "900411")
+	writePeerRecord(t, f.env, f.dir, terminalPeer(remote.socket, root, "same-tree",
+		peer.ExtAgent{ID: "peer-same", Name: "same-tree", Kind: "primary", Root: root,
+			Status: peer.StatusBusy, Task: "Refactoring the importer"},
+	))
+	// The roster the footer's panel draws.
+	roster := f.port.WorkTreePeers(ctx, root)
+	if len(roster) != 1 {
+		t.Fatalf("the same-tree roster = %+v, want one agent", roster)
+	}
+	// The listing the peer_list card reads.
+	listing, err := f.port.List(ctx, run.PeerCaller{})
+	if err != nil {
+		t.Fatalf("the peer listing: %v", err)
+	}
+	if len(listing.Peers) != 1 {
+		t.Fatalf("the machine-wide listing = %+v, want one agent", peerNames(listing))
+	}
+	want := run.ActiveAgoWord(listing.Peers[0].ActiveAgo)
+	if roster[0].ActiveAgo != want {
+		t.Fatalf("the same agent wears two ages: %q in the roster, %q in the listing",
+			roster[0].ActiveAgo, want)
+	}
+	if roster[0].ActiveAgo == "" {
+		t.Fatal("the roster does not say when the agent last said anything")
+	}
+}
+
 // Being in the same directory tree is what makes a peer somebody to coordinate
 // with: the same directory, one inside the other, or one reached through a link.
 // A peer in an unrelated tree is not.
@@ -430,9 +471,11 @@ func TestPeerWorkTreePeersListOnlyTheAgentsInThisTree(t *testing.T) {
 	))
 	now := time.Now()
 	address := peer.EncodeUDS(remote.socket)
-	for i := 0; i < 10; i++ {
+	// One write more than the port's cap, so the cap and the count of what
+	// it leaves out are both exercised.
+	for i := 0; i <= peerWorkTreeRecentFiles; i++ {
 		appendAgentTouch(ledger, agentTouch{
-			path:    resolveTouchPath(filepath.Join(root, "pkg", "f"+string(rune('0'+i))+".go")),
+			path:    resolveTouchPath(filepath.Join(root, "pkg", fmt.Sprintf("f%d.go", i))),
 			addr:    address,
 			agentID: "peer-same",
 			name:    "same-tree",
@@ -457,8 +500,8 @@ func TestPeerWorkTreePeersListOnlyTheAgentsInThisTree(t *testing.T) {
 	if primary.Kind != peerKindTerminal || primary.Status != peer.StatusBusy || primary.Task != "Refactoring the importer" {
 		t.Fatalf("primary = %#v, want its kind, status and task", primary)
 	}
-	if len(primary.RecentFiles) != peerWorkTreeRecentFiles || primary.MoreFiles != 2 {
-		t.Fatalf("recent = %d files, %d more; want %d and 2",
+	if len(primary.RecentFiles) != peerWorkTreeRecentFiles || primary.MoreFiles != 1 {
+		t.Fatalf("recent = %d files, %d more; want %d and 1",
 			len(primary.RecentFiles), primary.MoreFiles, peerWorkTreeRecentFiles)
 	}
 	// Newest first: the first write above is the most recent.

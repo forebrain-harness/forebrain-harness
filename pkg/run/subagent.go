@@ -329,6 +329,7 @@ type FanoutResult struct {
 	// TaskID, RanFor, ResetsAt and Next are set when the task's subagent
 	// started and then failed: the account subagent_run gives, so the
 	// dispatching agent continues that subagent instead of starting over.
+	// RanFor is the elapsed the engine's own reading spells ("8h 32m 48s").
 	TaskID   string `json:"task_id,omitempty"`
 	RanFor   string `json:"ran_for,omitempty"`
 	ResetsAt string `json:"resets_at,omitempty"`

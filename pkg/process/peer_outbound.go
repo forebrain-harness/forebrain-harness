@@ -40,9 +40,6 @@ const (
 	// peerSentLimit is how many outbound messages this process remembers for
 	// its receipts (design §3.11).
 	peerSentLimit = 200
-	// peerActiveWindow bounds the "active N ago" a listing row prints: past it
-	// the peer is simply quiet, and the number stops meaning anything.
-	peerActiveWindow = 7 * 24 * time.Hour
 	// peerRecentRowScan is how many recent rows of a conversation the hop
 	// chain's inheritance looks back through.
 	peerRecentRowScan = 20
@@ -322,20 +319,11 @@ func peerAssignRefs(candidates []peerCandidate) {
 	}
 }
 
-// peerActiveAgo is how long ago a record said anything about itself.
+// peerActiveAgo is how long ago a record said anything about itself. The
+// caliber itself lives in run.RecordActiveAgo, so every surface that shows an
+// age measures it the same way (owner 2026-12-12).
 func peerActiveAgo(now time.Time, stampMs, startedMs int64) time.Duration {
-	stamp := stampMs
-	if stamp == 0 {
-		stamp = startedMs
-	}
-	if stamp == 0 {
-		return 0
-	}
-	ago := now.Sub(time.UnixMilli(stamp))
-	if ago < 0 || ago > peerActiveWindow {
-		return 0
-	}
-	return ago
+	return run.RecordActiveAgo(now, stampMs, startedMs)
 }
 
 // List is peer_list's cross-process half: the agents other processes host, as
