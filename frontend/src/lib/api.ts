@@ -1580,6 +1580,9 @@ export interface SubscriptionAccount {
   detail?: string
   envKey?: boolean
   sharedPath?: string
+  /** When the plan the account holds ends, when the vendor published one
+   *  (Start Plan's plan end); absent when it published none. */
+  planExpiresAt?: string
 }
 
 /** One subscription the page can sign in to. */
@@ -1609,6 +1612,23 @@ export interface SubscriptionUsageWindow {
   resets_at?: string
 }
 
+/** One model's balance in a plan that meters each model on its own (the
+ *  Start Plan's daily token buckets). The share is the remaining one. */
+export interface SubscriptionUsageModel {
+  /** The wire id the vendor meters the model under. */
+  model: string
+  /** The vendor's own display name for it; absent when it published none. */
+  name?: string
+  /** The share of the allowance the model still has; absent when the vendor
+   *  published no total to take the share of. */
+  remaining_percent?: number
+  remaining_units?: number
+  total_units?: number
+  /** When the model's allowance refills (an RFC 3339 moment, absent when the
+   *  vendor published none). */
+  resets_at?: string
+}
+
 /** A plan's remaining allowance. supported=false for a sign-in that meters
  *  nothing — the page then shows the account alone. */
 export interface SubscriptionUsage {
@@ -1618,6 +1638,9 @@ export interface SubscriptionUsage {
   /** The model family the numbers belong to, when the vendor names one. */
   model?: string
   windows: SubscriptionUsageWindow[]
+  /** The per-model balances of a plan that meters each model on its own; empty
+   *  for a plan that meters windows instead. */
+  models?: SubscriptionUsageModel[]
 }
 
 /** One model a finished sign-in unlocked. */
@@ -4961,12 +4984,14 @@ export const forebrainApi = {
       signed_in?: boolean
       model?: string
       windows?: SubscriptionUsageWindow[]
+      models?: SubscriptionUsageModel[]
     }>(`/subscriptions/${encodeURIComponent(id)}/usage`, new URLSearchParams())
     return {
       supported: wire.supported === true,
       signedIn: wire.signed_in === true,
       model: String(wire.model ?? ''),
       windows: Array.isArray(wire.windows) ? wire.windows : [],
+      models: Array.isArray(wire.models) ? wire.models : [],
     }
   },
 

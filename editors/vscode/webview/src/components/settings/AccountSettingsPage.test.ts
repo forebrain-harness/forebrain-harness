@@ -122,6 +122,28 @@ describe('AccountSettingsPage', () => {
     expect(meter).toContain('周 0% 2026-12-20')
   })
 
+  // A plan that meters each model on its own shows one share per model and the
+  // shared reset date on its row, through the same formatter the web uses.
+  it('shows the per-model balances on the row', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
+      subscription({ id: 'zcode-start-plan', name: '智谱 Start Plan', state: 'usable', account: { name: 'me@example.test' } }),
+    ])
+    vi.spyOn(forebrainApi, 'subscriptionUsage').mockResolvedValue({
+      supported: true,
+      signedIn: true,
+      windows: [],
+      models: [
+        { model: 'GLM-5.4', name: 'GLM-5.4', remaining_percent: 100 },
+        { model: 'GLM-5.2', name: 'GLM-5.2', remaining_percent: 60 },
+      ],
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="acct-usage-zcode-start-plan"]').text()).toBe('GLM-5.4 100% · GLM-5.2 60%')
+  })
+
   // The meter decorates the account line above it: once that line says the
   // login is gone, the numbers that belonged to it go with it (plan 459).
   it('drops the plan meter once its row is signed out', async () => {

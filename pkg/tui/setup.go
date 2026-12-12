@@ -980,10 +980,7 @@ func (s *llmSetup) providerRows() []providerRow {
 func signInRowDescription(state turn.SignInState, acct subscription.Account, hasAccount bool) string {
 	name := ""
 	if state != turn.SignInMissing && hasAccount {
-		name = acct.Name
-		if acct.Detail != "" {
-			name += " (" + acct.Detail + ")"
-		}
+		name = accountNameDetail(acct)
 	}
 	switch state {
 	case turn.SignInMissing:
@@ -1106,7 +1103,14 @@ func usageMeterLine(usage subscription.Usage) string {
 // window that refills today shows the time of day, one that refills later shows
 // its date and time, and the weekly window shows its date. The figures are the
 // same ones usageMeterLine has always drawn.
+//
+// A plan that meters each model on its own has no windows: its line is one
+// share per model and the shared reset date, and the window labels do not
+// apply to it.
 func usageMeterLineAt(usage subscription.Usage, now time.Time) string {
+	if len(usage.Models) > 0 {
+		return usageModelLineAt(usage.Models, now)
+	}
 	parts := make([]string, 0, len(usage.Windows))
 	for _, window := range usage.Windows {
 		// Two meters, a figure each and nothing else: the account line above
@@ -1160,6 +1164,58 @@ func usageResetSuffix(window subscription.UsageWindow, now time.Time) string {
 		return clock
 	}
 	return date + " " + clock
+}
+
+// usageModelLineAt is the meter of a plan that meters each model on its own:
+// one share per model, then the shared reset date.
+//
+// The model names are the data — there is no window label for them — and the
+// reset is the earliest moment any of them refills.
+func usageModelLineAt(models []subscription.ModelUsage, now time.Time) string {
+	parts := make([]string, 0, len(models)+1)
+	var earliest time.Time
+	for _, model := range models {
+		if !model.ResetsAt.IsZero() && (earliest.IsZero() || model.ResetsAt.Before(earliest)) {
+			earliest = model.ResetsAt
+		}
+		label := strings.TrimSpace(model.Name)
+		if label == "" {
+			label = strings.TrimSpace(model.Model)
+		}
+		if label == "" || model.RemainingPercent == nil {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s %d%%", label, *model.RemainingPercent))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	if reset := usageModelResetSuffix(earliest, now); reset != "" {
+		parts = append(parts, reset)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// usageModelResetSuffix is when the per-model buckets refill, in the reader's
+// own calendar: the time of day when they refill today, their date when they
+// refill later.
+//
+// A moment nobody published, or one this build cannot read, shows nothing at
+// all — never a zero time, never a year nobody lived in.
+func usageModelResetSuffix(at time.Time, now time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	local := at.Local()
+	if local.Year() < 2000 {
+		return ""
+	}
+	date := fmt.Sprintf("%04d-%02d-%02d", local.Year(), int(local.Month()), local.Day())
+	clock := fmt.Sprintf("%02d:%02d", local.Hour(), local.Minute())
+	if local.Year() == now.Year() && local.YearDay() == now.YearDay() {
+		return clock
+	}
+	return date
 }
 
 // usageLine is the plan meter this setup already read, "" until it lands. A
@@ -1976,12 +2032,26 @@ func (s *llmSetup) pickAccount() (bool, error) {
 }
 
 // accountNameDetail is the account as a person reads it: the name, with the
-// plan or organization beside it when the credential carries one.
+// plan or organization beside it when the credential carries one, and the
+// moment the plan ends when the vendor published one.
+//
+// The end rides beside the plan rather than inside it, so every surface can
+// format the date in its own calendar.
 func accountNameDetail(acct subscription.Account) string {
-	if acct.Detail == "" {
+	detail := strings.TrimSpace(acct.Detail)
+	if !acct.PlanExpiresAt.IsZero() {
+		end := acct.PlanExpiresAt.Local()
+		stamp := fmt.Sprintf("%04d-%02d-%02d %02d:%02d", end.Year(), int(end.Month()), end.Day(), end.Hour(), end.Minute())
+		if detail == "" {
+			detail = stamp
+		} else {
+			detail += " · " + stamp
+		}
+	}
+	if detail == "" {
 		return acct.Name
 	}
-	return acct.Name + " (" + acct.Detail + ")"
+	return acct.Name + " (" + detail + ")"
 }
 
 // signInPanel is one running sign-in as the /connect panel shows it. It reads the

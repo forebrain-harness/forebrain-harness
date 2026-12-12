@@ -1256,6 +1256,86 @@ func TestUsageMeterLineKeepsTheUnlimitedFigure(t *testing.T) {
 	}
 }
 
+// A plan that meters each model on its own draws one share per model and the
+// shared reset date: the model names are the data, and the window labels do
+// not apply to them.
+func TestUsageMeterLineShowsOneSharePerModel(t *testing.T) {
+	percent, half := 100, 50
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
+	line := usageMeterLineAt(subscription.Usage{Models: []subscription.ModelUsage{
+		{Model: "GLM-5.4", Name: "GLM-5.4", RemainingPercent: &percent,
+			ResetsAt: time.Date(2026, 12, 14, 8, 0, 0, 0, time.Local)},
+		{Model: "GLM-5.3-Flash", RemainingPercent: &half,
+			ResetsAt: time.Date(2026, 12, 14, 8, 0, 0, 0, time.Local)},
+	}}, now)
+	if line != "GLM-5.4 100% · GLM-5.3-Flash 50% · 2026-12-14" {
+		t.Fatalf("the meter = %q, want one share per model and the reset date", line)
+	}
+}
+
+// The per-model reset shows the time of day when the buckets refill today.
+func TestUsageMeterLineShowsTheTimeOfTodaysModelReset(t *testing.T) {
+	percent := 100
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
+	line := usageMeterLineAt(subscription.Usage{Models: []subscription.ModelUsage{
+		{Model: "GLM-5.4", RemainingPercent: &percent,
+			ResetsAt: time.Date(2026, 12, 12, 15, 4, 0, 0, time.Local)},
+	}}, now)
+	if line != "GLM-5.4 100% · 15:04" {
+		t.Fatalf("the meter = %q, want today's time of day", line)
+	}
+}
+
+// A model that published no share, and a row that names no model at all, are
+// left out rather than drawn as an empty figure.
+func TestUsageMeterLineSkipsAModelWithoutAShare(t *testing.T) {
+	percent := 100
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
+	line := usageMeterLineAt(subscription.Usage{Models: []subscription.ModelUsage{
+		{Model: "GLM-5.4"},
+		{Name: "no id"},
+		{Model: "GLM-5.2", RemainingPercent: &percent},
+	}}, now)
+	if line != "GLM-5.2 100%" {
+		t.Fatalf("the meter = %q, want the one model that has a share", line)
+	}
+}
+
+// A plan with no models leaves the window meter exactly as it was.
+func TestUsageMeterLineWithoutModelsKeepsTheWindowMeter(t *testing.T) {
+	percent := 58
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
+	line := usageMeterLineAt(subscription.Usage{Windows: []subscription.UsageWindow{
+		{Kind: subscription.UsageInterval, RemainingPercent: &percent},
+	}}, now)
+	if line != "5h 58%" {
+		t.Fatalf("the meter = %q, want the window figures alone", line)
+	}
+}
+
+// The account line names the plan and the moment it ends.
+func TestAccountNameDetailCarriesThePlanEnd(t *testing.T) {
+	acct := subscription.Account{
+		Name:          "dev@example.test",
+		Detail:        "ZCODE WEEKEND BUILD",
+		PlanExpiresAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.Local),
+	}
+	line := accountNameDetail(acct)
+	if line != "dev@example.test (ZCODE WEEKEND BUILD · 2026-12-14 09:00)" {
+		t.Fatalf("the account line = %q, want the plan and its end", line)
+	}
+	// An account with no plan end says nothing about one.
+	acct.PlanExpiresAt = time.Time{}
+	if line := accountNameDetail(acct); line != "dev@example.test (ZCODE WEEKEND BUILD)" {
+		t.Fatalf("the account line = %q, want the plan alone", line)
+	}
+	// An account with no plan at all names itself alone.
+	acct.Detail = ""
+	if line := accountNameDetail(acct); line != "dev@example.test" {
+		t.Fatalf("the account line = %q, want the name alone", line)
+	}
+}
+
 // A late answer must not bring the meter back: a sign-out forgets the id
 // while the read is still in flight, and the answer that arrives afterwards
 // belongs to a login that is gone.

@@ -37,6 +37,14 @@ const configTimeout = 20 * time.Second
 // Coding Plan is published under.
 const bigModelAccountProvider = "account:bigmodel-individual-coding-plan"
 
+// startPlanAccountProvider is the provider rule the BigModel Start Plan is
+// published under.
+//
+// It is a second plan on the same account with its own models and its own
+// endpoint, so it is a second provider rule in the same document — not a
+// second plan inside the coding plan's rule.
+const startPlanAccountProvider = "account:bigmodel-start-plan"
+
 // errUnreadableRule says a rule's expression is not one this build reads.
 //
 // The rule is rejected: it applies to no model, and it is never read as
@@ -211,6 +219,15 @@ type zcodeMaxOutputTokens struct {
 // resolveModels applies the document's rules to the models the account's
 // provider offers.
 //
+// It is the BigModel personal GLM Coding Plan's own resolution; the Start
+// Plan is the same document read for another provider rule.
+func resolveModels(document zcodeProviderDocument) (zcodeResolution, error) {
+	return resolveModelsFor(document, bigModelAccountProvider)
+}
+
+// resolveModelsFor applies the document's rules to the models one account
+// provider offers.
+//
 // The families are applied in a fixed order, and each rule overlays only what
 // it states:
 //
@@ -224,9 +241,9 @@ type zcodeMaxOutputTokens struct {
 // whole document: reading it as "matches everything" would change what the
 // model is, and a document this build cannot read is one this build does not
 // answer from.
-func resolveModels(document zcodeProviderDocument) (zcodeResolution, error) {
+func resolveModelsFor(document zcodeProviderDocument, providerID string) (zcodeResolution, error) {
 	resolution := zcodeResolution{}
-	provider, ok := accountProviderRule(document)
+	provider, ok := providerRule(document, providerID)
 	if !ok {
 		return resolution, fmt.Errorf("%w: the document names no account provider", ErrMalformedResponse)
 	}
@@ -348,14 +365,25 @@ func (r *zcodeResolution) reject(err error, rule zcodeModelRule) (string, bool) 
 // another prefix is still read, because the models are the ones the account
 // holds either way.
 func accountProviderRule(document zcodeProviderDocument) (zcodeProviderRule, bool) {
+	return providerRule(document, bigModelAccountProvider)
+}
+
+// providerRule answers one named provider's own rule.
+//
+// The document publishes several account providers — the individual coding
+// plan, the team coding plan, the Start Plan and the rest — and each is read
+// by its own id. A provider named exactly wins; one the document publishes
+// under another prefix is still read, because the models are the ones the
+// account holds either way.
+func providerRule(document zcodeProviderDocument, providerID string) (zcodeProviderRule, bool) {
 	rules := document.Config.ProviderConfigRules.ProviderRules
 	for _, rule := range rules {
-		if strings.EqualFold(rule.ProviderID, bigModelAccountProvider) {
+		if strings.EqualFold(rule.ProviderID, providerID) {
 			return rule, true
 		}
 	}
 	for _, rule := range rules {
-		if strings.HasSuffix(strings.ToLower(rule.ProviderID), strings.ToLower(bigModelAccountProvider)) {
+		if strings.HasSuffix(strings.ToLower(rule.ProviderID), strings.ToLower(providerID)) {
 			return rule, true
 		}
 	}
@@ -643,6 +671,14 @@ func fetchReleaseDocument(ctx context.Context, releaseURL string) (zcodeProvider
 // It never mints a project access token: the client configuration is read
 // with the ZCode token the sign-in already holds.
 func fetchModels(ctx context.Context, env subscription.Env) (zcodeResolution, error) {
+	return fetchModelsFor(ctx, env, bigModelAccountProvider)
+}
+
+// fetchModelsFor answers one account provider's effective model list.
+//
+// The document is the same one for every plan on the account; only the
+// provider rule it is resolved for differs.
+func fetchModelsFor(ctx context.Context, env subscription.Env, providerID string) (zcodeResolution, error) {
 	creds, ok, err := loadCredentials(ctx, env.DB, env.Home)
 	if err != nil {
 		return zcodeResolution{}, err
@@ -661,7 +697,7 @@ func fetchModels(ctx context.Context, env subscription.Env) (zcodeResolution, er
 	if err != nil {
 		return zcodeResolution{}, err
 	}
-	return resolveModels(document)
+	return resolveModelsFor(document, providerID)
 }
 
 // EffectiveModels answers the effective model list.
@@ -673,6 +709,19 @@ func EffectiveModels(ctx context.Context, env subscription.Env) []zcodeModel {
 	resolution, err := fetchModels(ctx, env)
 	if err != nil {
 		return staticZcodeModels()
+	}
+	return resolution.Models
+}
+
+// EffectiveStartPlanModels answers the Start Plan's effective model list.
+//
+// It is the same document read for the Start Plan's own provider rule, with
+// the same fallback: a machine that cannot reach the vendor still sees the
+// models the plan holds, marked as coming from the shipped table.
+func EffectiveStartPlanModels(ctx context.Context, env subscription.Env) []zcodeModel {
+	resolution, err := fetchModelsFor(ctx, env, startPlanAccountProvider)
+	if err != nil {
+		return staticStartPlanModels()
 	}
 	return resolution.Models
 }

@@ -167,7 +167,10 @@ async function loadUsage(row: SubscriptionRow): Promise<void> {
   if (row.state !== 'usable') return
   try {
     const read = await forebrainApi.subscriptionUsage(row.id)
-    if (!read.supported || !read.signedIn || !read.windows.length) return
+    if (!read.supported || !read.signedIn) return
+    // A plan that meters each model on its own reports no window: its meter
+    // is the per-model balances.
+    if (!read.windows.length && !read.models?.length) return
     // The list may have been reread while this read was in flight (a sign-out
     // on this page): only a row that is still signed in keeps its meter.
     if (subscriptions.value.find((entry) => entry.id === row.id)?.state !== 'usable') return

@@ -3,6 +3,7 @@ package subscription
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // Account names who a stored sign-in belongs to, read locally from the
@@ -19,6 +20,9 @@ type Account struct {
 	// in its confirmation, so deleting another program's login is never silent.
 	// "" means the file is this install's own.
 	SharedPath string
+	// PlanExpiresAt is when the plan the account holds ends, when the
+	// vendor publishes one (Start Plan's plan end). Zero when unknown.
+	PlanExpiresAt time.Time
 }
 
 // AccountReader is the optional capability of naming the stored account.

@@ -39,6 +39,33 @@ type UsageWindow struct {
 type Usage struct {
 	Model   string
 	Windows []UsageWindow
+	// Models are the per-model balances of a plan that meters each model on
+	// its own (Start Plan's daily token buckets). A plan that meters windows
+	// instead leaves it empty.
+	Models []ModelUsage
+}
+
+// ModelUsage is one model's balance.
+//
+// The share left is the remaining one: a vendor that publishes a total and
+// what is left of it states the share a model still has. A vendor that
+// publishes no total leaves RemainingPercent nil rather than inventing one.
+type ModelUsage struct {
+	// Model is the wire id the vendor meters the model under.
+	Model string
+	// Name is the vendor's own display name for the model; "" when it
+	// published none.
+	Name string
+	// RemainingPercent is the share of the allowance the model still has,
+	// 0..100. nil when the vendor published no total to take the share of.
+	RemainingPercent *int
+	// RemainingUnits and TotalUnits are the numbers the share came from.
+	// nil when the vendor published none.
+	RemainingUnits *int64
+	TotalUnits     *int64
+	// ResetsAt is when the model's allowance refills; zero when the vendor
+	// published no moment.
+	ResetsAt time.Time
 }
 
 // UsageReader is the optional capability of reporting the stored sign-in's
