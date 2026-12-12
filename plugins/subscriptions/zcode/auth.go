@@ -1,0 +1,1249 @@
+// auth.go implements the CLI sign-in, the credential store it writes to, and
+// the project access token it derives from that sign-in.
+//
+// The flow is the one ZCode 4.2.0's own CLI speaks: a polling OAuth against
+// zcode.z.ai, then a project access token derived from the BigModel business
+// token the poll hands back. Nothing here reads ZCode's own credential store,
+// its certificate authority or its local proxy — Forebrain performs its own
+// sign-in and keeps its own record.
+package zcode
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/subscription"
+)
+
+// The knobs a test moves: the timeouts, the poll interval, the pause between
+// a failed refresh and its second try, and the margin a project access token
+// is refreshed early by.
+var (
+	// oauthTimeout bounds one OAuth call.
+	oauthTimeout = 30 * time.Second
+	// oauthPollInterval is the wait between two polls when the server names
+	// no interval of its own.
+	oauthPollInterval = 2 * time.Second
+	// bigModelTimeout bounds one BigModel call.
+	bigModelTimeout = 20 * time.Second
+	// patRetryDelay is the pause before the second try after a transient
+	// failure. It is a separate layer from the two immediate attempts the
+	// issuance itself makes.
+	patRetryDelay = 5 * time.Second
+	// patRefreshMargin is how early a project access token is refreshed:
+	// two minutes before it expires.
+	patRefreshMargin = 120 * time.Second
+	// patRefreshJitter is the extra random margin (0..60 seconds) on top of
+	// patRefreshMargin, so two callers do not refresh at the same instant.
+	patRefreshJitter = 60 * time.Second
+)
+
+// zcodeUser is the account's public display fields. No secret lives here:
+// this is what a surface may show.
+type zcodeUser struct {
+	UserID string `json:"user_id,omitempty"`
+	Name   string `json:"name,omitempty"`
+}
+
+// zcodeCredential is the stored sign-in.
+//
+// The secrets live here and nowhere else: a surface reads the public fields,
+// and no error text ever carries a token.
+type zcodeCredential struct {
+	// Version is the record's format version.
+	Version int `json:"version"`
+	// JWT is the ZCode token the CLI configuration and the client
+	// configuration endpoint answer for.
+	JWT string `json:"jwt,omitempty"`
+	// BusinessToken is the BigModel business token the project access token
+	// is derived from.
+	BusinessToken string `json:"business_token,omitempty"`
+	// BusinessRefreshToken is the refresh token the vendor handed back. It
+	// is stored, not spent: this ZCode version carries no exchange
+	// implementation, so a rejected business token means a new sign-in.
+	BusinessRefreshToken string `json:"business_refresh_token,omitempty"`
+	// User is the account's public display fields.
+	User zcodeUser `json:"user,omitempty"`
+	// Org and Project name the organization and project the access token
+	// was derived from.
+	Org     string `json:"org,omitempty"`
+	Project string `json:"project,omitempty"`
+	// APIKeyID is the project API key the access token was minted for.
+	APIKeyID string `json:"api_key_id,omitempty"`
+	// PAT is the project access token itself.
+	PAT string `json:"pat,omitempty"`
+	// PATExpiresAt is when the project access token expires, computed from
+	// the issuance's own start plus the lifetime the vendor stated.
+	PATExpiresAt time.Time `json:"pat_expires_at,omitempty"`
+	// PATFingerprint is the token's SHA256: enough to recognize a token
+	// without carrying it, and enough to tell a rejected one from a
+	// replacement.
+	PATFingerprint string `json:"pat_fingerprint,omitempty"`
+	// UpdatedAt is when this record was written. The newer record wins.
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// credentialVersion is the format version this build writes.
+const credentialVersion = 1
+
+// credentialPath is the file the credential also lives in (the run-time
+// transport has no state handle), and the path the shared credential lock is
+// keyed on.
+func credentialPath(home string) string {
+	return filepath.Join(home, "zcode.json")
+}
+
+// loadCredentials reads the stored sign-in.
+//
+// Both homes it can live in — the state store and the credential file — may
+// hold one, and the fresher wins. A side that is there but unreadable is a
+// typed failure, not a reason to write over it: silently dropping the other
+// side would destroy a sign-in nobody asked to lose.
+func loadCredentials(ctx context.Context, db *sql.DB, home string) (zcodeCredential, bool, error) {
+	var stored, filed zcodeCredential
+	var haveStored, haveFiled bool
+	if db != nil {
+		raw, err := (&state.ConfigStore{DB: db}).LoadCredential(ctx, credentialSection)
+		if err != nil {
+			return zcodeCredential{}, false, err
+		}
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &stored); err != nil {
+				return zcodeCredential{}, false, fmt.Errorf("%w: the stored sign-in is not readable", ErrMalformedResponse)
+			}
+			haveStored = true
+		}
+	}
+	if raw, err := os.ReadFile(credentialPath(home)); err == nil {
+		if err := json.Unmarshal(raw, &filed); err != nil {
+			return zcodeCredential{}, false, fmt.Errorf("%w: the sign-in file is not readable", ErrMalformedResponse)
+		}
+		haveFiled = true
+	} else if !os.IsNotExist(err) {
+		return zcodeCredential{}, false, err
+	}
+	switch {
+	case haveStored && haveFiled:
+		if filed.UpdatedAt.After(stored.UpdatedAt) {
+			return filed, true, nil
+		}
+		return stored, true, nil
+	case haveStored:
+		return stored, true, nil
+	case haveFiled:
+		return filed, true, nil
+	}
+	return zcodeCredential{}, false, nil
+}
+
+// saveCredentials writes the sign-in to both places loadCredentials reads — a
+// nil DB leaves only the credential file, which holds secrets and is
+// therefore 0600.
+//
+// The file is replaced through a unique temporary sibling and a rename, so a
+// reader never sees half a sign-in and two processes never share one
+// temporary name.
+func saveCredentials(ctx context.Context, db *sql.DB, home string, creds zcodeCredential) error {
+	creds.Version = credentialVersion
+	if creds.UpdatedAt.IsZero() {
+		creds.UpdatedAt = time.Now().UTC()
+	}
+	raw, err := json.Marshal(creds)
+	if err != nil {
+		return err
+	}
+	if db != nil {
+		if err := (&state.ConfigStore{DB: db}).SaveCredential(ctx, credentialSection, raw); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return err
+	}
+	path := credentialPath(home)
+	temporary, err := os.CreateTemp(home, ".zcode-*.json")
+	if err != nil {
+		return err
+	}
+	name := temporary.Name()
+	defer func() {
+		// A rename that never happened must not leave the temporary behind.
+		_ = os.Remove(name)
+	}()
+	if _, err := temporary.Write(raw); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(name, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
+}
+
+// clearCredentials removes the stored sign-in from both places. It removes
+// Forebrain's own record and nothing else: ZCode's own credential store is
+// never read and never written.
+func clearCredentials(ctx context.Context, db *sql.DB, home string) error {
+	if db != nil {
+		if err := (&state.ConfigStore{DB: db}).SaveCredential(ctx, credentialSection, nil); err != nil {
+			return err
+		}
+	}
+	if err := os.Remove(credentialPath(home)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// storeCredentials writes the sign-in only while the stored one is not newer.
+//
+// Another process may have signed in while this one was talking to the
+// vendor: that newer sign-in wins, and a late result is dropped rather than
+// written over it. A newer sign-in for a different account is dropped the
+// same way — the late result belongs to the account that just went away.
+//
+// It answers whether the record was written.
+func storeCredentials(ctx context.Context, db *sql.DB, home string, creds zcodeCredential) (bool, error) {
+	current, ok, err := loadCredentials(ctx, db, home)
+	if err != nil {
+		return false, err
+	}
+	if ok {
+		if current.UpdatedAt.After(creds.UpdatedAt) {
+			return false, nil
+		}
+		if !sameAccount(current, creds) {
+			return false, nil
+		}
+	}
+	if err := saveCredentials(ctx, db, home, creds); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// sameAccount reports whether two records belong to the same account. A
+// record that names no account matches any other: an account the vendor did
+// not name is no reason to refuse a write.
+func sameAccount(a, b zcodeCredential) bool {
+	if a.User.UserID == "" || b.User.UserID == "" {
+		return true
+	}
+	return a.User.UserID == b.User.UserID
+}
+
+// fingerprint is the SHA256 of a secret, hex-encoded. It recognizes a token
+// without carrying it.
+func fingerprint(secret string) string {
+	if secret == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(sum[:])
+}
+
+// --- the CLI sign-in --------------------------------------------------------
+
+// zcodeLogin is one running CLI sign-in.
+//
+// The surface shows the authorize URL while it runs, waits for the sign-in to
+// finish, and may cancel it. Nothing here starts a goroutine: Wait polls in
+// the caller's own goroutine, so no timer and no request outlives it.
+type zcodeLogin struct {
+	mu sync.Mutex
+	// url is the address the person has to open.
+	url string
+	// err is the outcome of the wait, kept so a second Wait answers the
+	// same thing instead of starting a second sign-in.
+	err error
+	// waited says the flow already ran.
+	waited bool
+	// cancel ends the flow and every request it makes.
+	cancel context.CancelFunc
+	// flowCtx is the flow's own context: it ends when the flow is
+	// cancelled, whether or not anybody is waiting for it.
+	flowCtx context.Context
+
+	flowID   string
+	secret   string
+	interval time.Duration
+	// lifetime is how long the vendor says the flow lives, measured on the
+	// vendor's own clock.
+	lifetime time.Duration
+}
+
+// NewLogin starts one CLI sign-in and answers the handle the surface shows.
+//
+// The authorize URL is known as soon as this returns: the flow hands it over
+// rather than opening a browser itself, because only a surface sitting in
+// front of the person can open one.
+func NewLogin(ctx context.Context, env subscription.Env) (*zcodeLogin, error) {
+	secret, err := newPollSecret()
+	if err != nil {
+		return nil, err
+	}
+	// The flow outlives the request that started it — the person signs in in
+	// another window — and ends when the surface cancels it or waits for it.
+	flowCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	login := &zcodeLogin{cancel: cancel, flowCtx: flowCtx}
+	init, err := requestOAuthInit(flowCtx, secret)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	login.url = init.authorizeURL
+	login.flowID = init.flowID
+	login.secret = secret
+	login.interval = init.pollInterval
+	login.lifetime = init.lifetime
+	return login, nil
+}
+
+// AuthorizeURL is the address the person has to open.
+func (l *zcodeLogin) AuthorizeURL() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.url
+}
+
+// Cancel ends the flow and every request it makes. It is safe to call after
+// the flow ended, and safe to call twice.
+func (l *zcodeLogin) Cancel() {
+	l.mu.Lock()
+	cancel := l.cancel
+	l.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// Wait polls until the sign-in finished, failed or ran out of time, and stores
+// the result.
+//
+// The flow is bounded by the earlier of the caller's deadline and the
+// vendor's own expiry, and every wait between two polls is cancellable.
+func (l *zcodeLogin) Wait(ctx context.Context, env subscription.Env) error {
+	l.mu.Lock()
+	if l.waited {
+		err := l.err
+		l.mu.Unlock()
+		return err
+	}
+	l.waited = true
+	l.mu.Unlock()
+
+	err := l.wait(ctx, env)
+	l.mu.Lock()
+	l.err = err
+	l.mu.Unlock()
+	// The flow's context holds a timer and a cancel: releasing it here is
+	// what keeps neither alive past the wait.
+	l.cancel()
+	return err
+}
+
+// wait is the poll loop.
+func (l *zcodeLogin) wait(ctx context.Context, env subscription.Env) error {
+	// The wait ends when the caller's context ends or when the flow is
+	// cancelled. The two are merged here, so a cancelled flow stops the
+	// request in flight as well as the wait between two polls.
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(l.flowCtx, cancel)
+	defer stop()
+
+	deadline := time.Now().Add(l.lifetime)
+	if caller, ok := ctx.Deadline(); ok && caller.Before(deadline) {
+		deadline = caller
+	}
+	for {
+		if err := waitCtx.Err(); err != nil {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%w: the sign-in ran out of time", ErrLoginRejected)
+		}
+		result, status, err := oauthPoll(waitCtx, l.secret, l.flowID)
+		switch {
+		case err != nil && errors.Is(err, ErrVendorTransient), err != nil && retryableStatus(status):
+			// The vendor is unreachable or busy: try again until the
+			// deadline says otherwise.
+			if !l.sleep(waitCtx, l.interval) {
+				return waitCtx.Err()
+			}
+			continue
+		case err != nil:
+			return err
+		}
+		switch result.status {
+		case "ready":
+			creds, err := result.credentials(time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			if _, err := storeCredentials(ctx, env.DB, env.Home, creds); err != nil {
+				return err
+			}
+			return nil
+		case "failed":
+			return fmt.Errorf("%w: the sign-in was declined", ErrLoginRejected)
+		default:
+			// Still pending: wait the interval the vendor asked for.
+			if !l.sleep(waitCtx, l.interval) {
+				return waitCtx.Err()
+			}
+		}
+	}
+}
+
+// sleep waits for the given duration or until the flow is cancelled or the
+// caller's context ends. It answers whether the wait completed.
+func (l *zcodeLogin) sleep(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		d = oauthPollInterval
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// oauthInit is what one sign-in flow begins with.
+type oauthInit struct {
+	flowID       string
+	authorizeURL string
+	lifetime     time.Duration
+	pollInterval time.Duration
+}
+
+// requestOAuthInit asks the vendor for one sign-in flow.
+//
+// The polling secret is a random value this machine generated: it is not a
+// user credential, and the vendor needs it only to let this machine ask
+// whether the sign-in finished.
+func requestOAuthInit(ctx context.Context, secret string) (oauthInit, error) {
+	endpoint := zcodeBaseURL + "/api/v1/oauth/cli/init"
+	body := []byte(`{"provider":"bigmodel"}`)
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+secret)
+	header.Set("Content-Type", "application/json")
+	status, payload, err := doZCode(ctx, oauthTimeout, zcodeRequest{
+		method:         http.MethodPost,
+		url:            endpoint,
+		header:         header,
+		body:           body,
+		credentialHost: hostOf(zcodeBaseURL),
+		limit:          oauthBodyLimit,
+	})
+	if err != nil {
+		return oauthInit{}, err
+	}
+	if status != http.StatusOK {
+		if retryableStatus(status) {
+			return oauthInit{}, fmt.Errorf("%w: the sign-in could not start", ErrVendorTransient)
+		}
+		return oauthInit{}, fmt.Errorf("%w: the sign-in could not start", ErrLoginRejected)
+	}
+	envelope, code, err := readEnvelope(payload, true)
+	if err != nil {
+		return oauthInit{}, err
+	}
+	if !code.present {
+		return oauthInit{}, fmt.Errorf("%w: the sign-in answer carried no business code", ErrMalformedResponse)
+	}
+	if !code.acceptable || code.value != 0 {
+		return oauthInit{}, fmt.Errorf("%w: the sign-in was refused (code %d)", ErrLoginRejected, code.value)
+	}
+	fields, err := decodeFields(envelope.Data)
+	if err != nil {
+		return oauthInit{}, fmt.Errorf("%w: the sign-in answer carried no data", ErrMalformedResponse)
+	}
+	flowID, _ := stringField(fields, "flow_id", "flowId")
+	if flowID == "" {
+		return oauthInit{}, fmt.Errorf("%w: the sign-in answer carried no flow id", ErrMalformedResponse)
+	}
+	authorizeURL, _ := stringField(fields, "authorize_url", "authorizeUrl")
+	if !isHTTPSURL(authorizeURL) {
+		return oauthInit{}, fmt.Errorf("%w: the sign-in answer carried no HTTPS address", ErrMalformedResponse)
+	}
+	expiresAt, hasExpiry := timeField(fields, "expires_at", "expiresAt")
+	serverTime, hasServerTime := timeField(fields, "server_time", "serverTime")
+	if !hasExpiry {
+		return oauthInit{}, fmt.Errorf("%w: the sign-in answer carried no expiry", ErrMalformedResponse)
+	}
+	pollSeconds := 0
+	if raw, ok := firstField(fields, "poll_interval_sec", "pollIntervalSec"); ok {
+		if err := json.Unmarshal(raw, &pollSeconds); err != nil || pollSeconds < 1 {
+			return oauthInit{}, fmt.Errorf("%w: the sign-in answer carried no usable poll interval", ErrMalformedResponse)
+		}
+	}
+	interval := time.Duration(pollSeconds) * time.Second
+	if pollSeconds == 0 {
+		interval = oauthPollInterval
+	}
+	// The lifetime is measured on the vendor's own clock: the vendor states
+	// when it expires and what time it thinks it is, and the difference is
+	// the truth even when this machine's clock is off.
+	lifetime := expiresAt.Sub(time.Now().UTC())
+	if hasServerTime {
+		lifetime = expiresAt.Sub(serverTime)
+	}
+	if lifetime <= 0 {
+		return oauthInit{}, fmt.Errorf("%w: the sign-in had already expired", ErrLoginRejected)
+	}
+	return oauthInit{
+		flowID:       flowID,
+		authorizeURL: authorizeURL,
+		lifetime:     lifetime,
+		pollInterval: interval,
+	}, nil
+}
+
+// oauthPollResult is one poll's answer.
+type oauthPollResult struct {
+	status          string
+	token           string
+	user            zcodeUser
+	businessToken   string
+	businessRefresh string
+}
+
+// credentials turns a ready poll into the record to store.
+func (r oauthPollResult) credentials(now time.Time) (zcodeCredential, error) {
+	if r.token == "" {
+		return zcodeCredential{}, fmt.Errorf("%w: the sign-in answer carried no token", ErrMalformedResponse)
+	}
+	if r.user.UserID == "" {
+		return zcodeCredential{}, fmt.Errorf("%w: the sign-in answer carried no account", ErrMalformedResponse)
+	}
+	if r.businessToken == "" {
+		return zcodeCredential{}, fmt.Errorf("%w: the sign-in answer carried no business token", ErrMalformedResponse)
+	}
+	return zcodeCredential{
+		Version:              credentialVersion,
+		JWT:                  r.token,
+		BusinessToken:        r.businessToken,
+		BusinessRefreshToken: r.businessRefresh,
+		User:                 r.user,
+		UpdatedAt:            now,
+	}, nil
+}
+
+// oauthPoll asks the vendor whether the sign-in finished.
+//
+// A transport failure or a busy vendor answers a transient error the caller
+// retries; every other answer is definitive and fails at once.
+func oauthPoll(ctx context.Context, secret, flowID string) (oauthPollResult, int, error) {
+	endpoint := zcodeBaseURL + "/api/v1/oauth/cli/poll/" + flowID
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+secret)
+	status, payload, err := doZCode(ctx, oauthTimeout, zcodeRequest{
+		method:         http.MethodGet,
+		url:            endpoint,
+		header:         header,
+		credentialHost: hostOf(zcodeBaseURL),
+		limit:          oauthBodyLimit,
+	})
+	if err != nil {
+		return oauthPollResult{}, status, err
+	}
+	if status != http.StatusOK {
+		if retryableStatus(status) {
+			return oauthPollResult{}, status, fmt.Errorf("%w: the sign-in poll was busy", ErrVendorTransient)
+		}
+		return oauthPollResult{}, status, fmt.Errorf("%w: the sign-in poll was refused", ErrLoginRejected)
+	}
+	envelope, code, err := readEnvelope(payload, true)
+	if err != nil {
+		return oauthPollResult{}, status, err
+	}
+	if !code.present {
+		return oauthPollResult{}, status, fmt.Errorf("%w: the sign-in answer carried no business code", ErrMalformedResponse)
+	}
+	if !code.acceptable || code.value != 0 {
+		// 3004 is the vendor's authentication timeout: the flow is over.
+		return oauthPollResult{}, status, fmt.Errorf("%w: the sign-in was refused (code %d)", ErrLoginRejected, code.value)
+	}
+	fields, err := decodeFields(envelope.Data)
+	if err != nil {
+		return oauthPollResult{}, status, fmt.Errorf("%w: the sign-in answer carried no data", ErrMalformedResponse)
+	}
+	rawStatus, _ := stringField(fields, "status")
+	result := oauthPollResult{status: rawStatus}
+	token, _ := stringField(fields, "token")
+	result.token = token
+	if raw, ok := firstField(fields, "user"); ok {
+		userFields, err := decodeFields(raw)
+		if err != nil {
+			return oauthPollResult{}, status, fmt.Errorf("%w: the sign-in answer carried no account", ErrMalformedResponse)
+		}
+		userID, _ := stringField(userFields, "user_id", "userId")
+		name, _ := stringField(userFields, "name", "nickname")
+		result.user = zcodeUser{UserID: userID, Name: name}
+	}
+	if raw, ok := firstField(fields, "bigmodel"); ok {
+		tokenFields, err := decodeFields(raw)
+		if err != nil {
+			return oauthPollResult{}, status, fmt.Errorf("%w: the sign-in answer carried no business token", ErrMalformedResponse)
+		}
+		access, _ := stringField(tokenFields, "access_token", "accessToken")
+		refresh, _ := stringField(tokenFields, "refresh_token", "refreshToken")
+		result.businessToken = access
+		result.businessRefresh = refresh
+	}
+	return result, status, nil
+}
+
+// --- the project access token ------------------------------------------------
+
+// CredentialOptions are the choices a caller makes about the credential it
+// wants.
+type CredentialOptions struct {
+	// Force asks for a new project access token even when the stored one
+	// is still good.
+	Force bool
+	// RejectedFingerprint is the fingerprint of the token the caller had
+	// refused. A refresh that finds the stored token already replaced
+	// adopts the replacement instead of minting another one.
+	RejectedFingerprint string
+}
+
+// EnsureFreshCredentials answers the stored sign-in with a project access
+// token that is good for at least one more call.
+//
+// The token is minted under the shared per-path credential lock and the
+// record is re-read inside it, so two concurrent turns mint one token
+// between them: a token the vendor spends on use cannot be spent twice.
+func EnsureFreshCredentials(ctx context.Context, env subscription.Env, opts CredentialOptions) (zcodeCredential, error) {
+	creds, ok, err := loadCredentials(ctx, env.DB, env.Home)
+	if err != nil {
+		return zcodeCredential{}, err
+	}
+	if !ok {
+		return zcodeCredential{}, ErrNoLogin
+	}
+	if opts.Force {
+		return forcePAT(ctx, env, creds, opts.RejectedFingerprint)
+	}
+	if patFresh(creds, time.Now()) {
+		return creds, nil
+	}
+	fresh, err := refreshPAT(ctx, env, creds)
+	if err != nil {
+		return zcodeCredential{}, err
+	}
+	return fresh, nil
+}
+
+// forcePAT mints a new project access token because the one the caller holds
+// was refused.
+//
+// It waits for the credential lock and re-reads the record inside it: another
+// request may already have replaced the refused token, and adopting that
+// replacement is the answer — minting a second one would spend the account's
+// allowance twice.
+func forcePAT(ctx context.Context, env subscription.Env, creds zcodeCredential, rejected string) (zcodeCredential, error) {
+	mutex := llm.CredentialMutex(credentialPath(env.Home))
+	mutex.Lock()
+	defer mutex.Unlock()
+
+	current, ok, err := loadCredentials(ctx, env.DB, env.Home)
+	if err != nil {
+		return zcodeCredential{}, err
+	}
+	if !ok {
+		return zcodeCredential{}, ErrNoLogin
+	}
+	if rejected != "" && current.PATFingerprint != rejected {
+		// The refused token is gone: somebody replaced it while this call
+		// waited for the lock.
+		if patUsable(current, time.Now()) {
+			return current, nil
+		}
+	}
+	fresh, err := mintPAT(ctx, env, current)
+	if err != nil {
+		return zcodeCredential{}, err
+	}
+	return fresh, nil
+}
+
+// refreshPAT mints a project access token for a record whose token is stale.
+//
+// Two layers sit here. The minting itself makes two immediate attempts on a
+// transient failure. A transient failure of the whole refresh may still
+// leave the stored token good, so the second layer waits and tries again
+// before giving up on a sign-in that still works.
+func refreshPAT(ctx context.Context, env subscription.Env, creds zcodeCredential) (zcodeCredential, error) {
+	mutex := llm.CredentialMutex(credentialPath(env.Home))
+	mutex.Lock()
+	defer mutex.Unlock()
+
+	current, ok, err := loadCredentials(ctx, env.DB, env.Home)
+	if err != nil {
+		return zcodeCredential{}, err
+	}
+	if !ok {
+		return zcodeCredential{}, ErrNoLogin
+	}
+	if patFresh(current, time.Now()) {
+		return current, nil
+	}
+	fresh, err := mintPAT(ctx, env, current)
+	if err == nil {
+		return fresh, nil
+	}
+	if !errors.Is(err, ErrVendorTransient) || !patUsable(current, time.Now()) {
+		return zcodeCredential{}, err
+	}
+	// The stored token has not expired yet: the vendor is having a bad
+	// minute, not the sign-in being wrong. Wait, then try once more.
+	if err := sleepContext(ctx, patRetryDelay); err != nil {
+		return zcodeCredential{}, err
+	}
+	fresh, err = mintPAT(ctx, env, current)
+	if err != nil {
+		if errors.Is(err, ErrVendorTransient) && patUsable(current, time.Now()) {
+			// Still good: the caller can go on with the token it has.
+			return current, nil
+		}
+		return zcodeCredential{}, err
+	}
+	return fresh, nil
+}
+
+// mintPAT derives a new project access token and stores it.
+//
+// The lock is already held by the caller.
+func mintPAT(ctx context.Context, env subscription.Env, creds zcodeCredential) (zcodeCredential, error) {
+	// The expiry is measured from the moment the issuance starts, not from
+	// the moment the answer arrives.
+	started := time.Now().UTC()
+	org, project, err := resolveAccount(ctx, creds)
+	if err != nil {
+		return zcodeCredential{}, err
+	}
+	keyID, err := ensureAPIKey(ctx, creds, org, project)
+	if err != nil {
+		return zcodeCredential{}, err
+	}
+	token, lifetime, err := requestAccessToken(ctx, creds, org, project, keyID)
+	if err != nil {
+		return zcodeCredential{}, err
+	}
+	fresh := creds
+	fresh.Org = org
+	fresh.Project = project
+	fresh.APIKeyID = keyID
+	fresh.PAT = token
+	fresh.PATExpiresAt = started.Add(lifetime)
+	fresh.PATFingerprint = fingerprint(token)
+	fresh.UpdatedAt = time.Now().UTC()
+	stored, err := storeCredentials(ctx, env.DB, env.Home, fresh)
+	if err != nil {
+		return zcodeCredential{}, err
+	}
+	if !stored {
+		// A newer sign-in landed while this one was talking to the vendor:
+		// that one wins, and this result is dropped.
+		current, ok, err := loadCredentials(ctx, env.DB, env.Home)
+		if err != nil {
+			return zcodeCredential{}, err
+		}
+		if ok {
+			return current, nil
+		}
+	}
+	return fresh, nil
+}
+
+// patFresh reports whether a project access token is good for another call.
+//
+// The token is refreshed early: the vendor's own rule is "expiresAt minus two
+// minutes, minus a random 0..60 seconds", so two callers that refresh at the
+// same moment do not race for the last call.
+func patFresh(creds zcodeCredential, now time.Time) bool {
+	if creds.PAT == "" || creds.PATExpiresAt.IsZero() {
+		return false
+	}
+	jitter := time.Duration(rand.Int63n(int64(patRefreshJitter)))
+	return now.Before(creds.PATExpiresAt.Add(-patRefreshMargin).Add(-jitter))
+}
+
+// patUsable reports whether a project access token has not expired yet.
+func patUsable(creds zcodeCredential, now time.Time) bool {
+	if creds.PAT == "" || creds.PATExpiresAt.IsZero() {
+		return false
+	}
+	return now.Before(creds.PATExpiresAt)
+}
+
+// resolveAccount answers the organization and project the account's own
+// default ones.
+//
+// The personal path is the one ZCode takes: a project whose projectType is
+// "2" belongs to a team and is not the personal default, and the names the
+// account gives its own default organization and project win over the first
+// one that turns up.
+func resolveAccount(ctx context.Context, creds zcodeCredential) (string, string, error) {
+	endpoint := bigModelBaseURL + "/api/biz/customer/getCustomerInfo"
+	header := http.Header{}
+	// This call is a personal-account call: the business token goes in raw,
+	// without a Bearer prefix.
+	header.Set("Authorization", creds.BusinessToken)
+	status, payload, err := doZCode(ctx, bigModelTimeout, zcodeRequest{
+		method:         http.MethodGet,
+		url:            endpoint,
+		header:         header,
+		credentialHost: hostOf(bigModelBaseURL),
+		limit:          patBodyLimit,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return "", "", fmt.Errorf("%w: the business token was refused", ErrNoLogin)
+	}
+	if status != http.StatusOK {
+		if retryableStatus(status) {
+			return "", "", fmt.Errorf("%w: the account lookup failed", ErrVendorTransient)
+		}
+		return "", "", fmt.Errorf("%w: the account lookup failed", ErrLoginRejected)
+	}
+	envelope, code, err := readEnvelope(payload, true)
+	if err != nil {
+		return "", "", err
+	}
+	if !code.present || !code.acceptable || !bigModelSuccess(code.value) {
+		return "", "", fmt.Errorf("%w: the account lookup was refused", ErrLoginRejected)
+	}
+	fields, err := decodeFields(envelope.Data)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: the account answer carried no data", ErrMalformedResponse)
+	}
+	rawOrgs, ok := firstField(fields, "organizations", "orgs")
+	if !ok {
+		return "", "", fmt.Errorf("%w: the account answer listed no organization", ErrMalformedResponse)
+	}
+	var orgs []bigModelOrganization
+	if err := json.Unmarshal(rawOrgs, &orgs); err != nil || len(orgs) == 0 {
+		return "", "", fmt.Errorf("%w: the account answer listed no organization", ErrMalformedResponse)
+	}
+	org := pickOrganization(orgs)
+	if org.ID == "" {
+		return "", "", fmt.Errorf("%w: the account answer listed no organization", ErrMalformedResponse)
+	}
+	project := pickProject(org.Projects)
+	if project == "" {
+		return "", "", fmt.Errorf("%w: the account answer listed no project", ErrMalformedResponse)
+	}
+	return org.ID, project, nil
+}
+
+// bigModelOrganization is one organization of the account.
+type bigModelOrganization struct {
+	ID       string            `json:"id"`
+	Name     string            `json:"name"`
+	Projects []bigModelProject `json:"projects"`
+}
+
+// bigModelProject is one project of an organization.
+type bigModelProject struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	ProjectType string `json:"projectType"`
+}
+
+// pickOrganization answers the account's default organization: the one whose
+// name says so, otherwise the first one.
+func pickOrganization(orgs []bigModelOrganization) bigModelOrganization {
+	for _, org := range orgs {
+		if strings.Contains(org.Name, "默认机构") {
+			return org
+		}
+	}
+	return orgs[0]
+}
+
+// pickProject answers the account's default project: the one whose name says
+// so, otherwise the first one that is not a team project.
+func pickProject(projects []bigModelProject) string {
+	var first string
+	for _, project := range projects {
+		if project.ProjectType == "2" {
+			continue
+		}
+		if first == "" {
+			first = project.ID
+		}
+		if strings.Contains(project.Name, "默认项目") {
+			return project.ID
+		}
+	}
+	return first
+}
+
+// bigModelKey is one project API key.
+type bigModelKey struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ensureAPIKey answers the project API key the sign-in uses, and creates it
+// when the project holds none.
+//
+// Creating it is part of what the user approved by signing in, so it happens
+// without a second question — but the key is created under the name the
+// vendor's own client uses, never under one this build invents.
+func ensureAPIKey(ctx context.Context, creds zcodeCredential, org, project string) (string, error) {
+	listEndpoint := fmt.Sprintf("%s/api/biz/v1/organization/%s/projects/%s/api_keys", bigModelBaseURL, org, project)
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+creds.BusinessToken)
+	status, payload, err := doZCode(ctx, bigModelTimeout, zcodeRequest{
+		method:         http.MethodGet,
+		url:            listEndpoint,
+		header:         header,
+		credentialHost: hostOf(bigModelBaseURL),
+		limit:          patBodyLimit,
+	})
+	if err != nil {
+		return "", err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return "", fmt.Errorf("%w: the business token was refused", ErrNoLogin)
+	}
+	if status != http.StatusOK {
+		if retryableStatus(status) {
+			return "", fmt.Errorf("%w: the key lookup failed", ErrVendorTransient)
+		}
+		return "", fmt.Errorf("%w: the key lookup failed", ErrLoginRejected)
+	}
+	envelope, code, err := readEnvelope(payload, true)
+	if err != nil {
+		return "", err
+	}
+	if !code.present || !code.acceptable || !bigModelSuccess(code.value) {
+		return "", fmt.Errorf("%w: the key lookup was refused", ErrLoginRejected)
+	}
+	fields, err := decodeFields(envelope.Data)
+	if err != nil {
+		return "", fmt.Errorf("%w: the key answer carried no data", ErrMalformedResponse)
+	}
+	rawKeys, ok := firstField(fields, "api_keys", "apiKeys", "keys")
+	if ok {
+		var keys []bigModelKey
+		if err := json.Unmarshal(rawKeys, &keys); err == nil {
+			for _, key := range keys {
+				if key.Name == apiKeyName && key.ID != "" {
+					return key.ID, nil
+				}
+			}
+		}
+	}
+	return createAPIKey(ctx, creds, org, project)
+}
+
+// createAPIKey mints the project API key the sign-in uses.
+func createAPIKey(ctx context.Context, creds zcodeCredential, org, project string) (string, error) {
+	endpoint := fmt.Sprintf("%s/api/biz/v1/organization/%s/projects/%s/api_keys", bigModelBaseURL, org, project)
+	body, err := json.Marshal(map[string]any{"name": apiKeyName, "usageScene": 1})
+	if err != nil {
+		return "", err
+	}
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+creds.BusinessToken)
+	header.Set("Content-Type", "application/json")
+	status, payload, err := doZCode(ctx, bigModelTimeout, zcodeRequest{
+		method:         http.MethodPost,
+		url:            endpoint,
+		header:         header,
+		body:           body,
+		credentialHost: hostOf(bigModelBaseURL),
+		limit:          patBodyLimit,
+	})
+	if err != nil {
+		return "", err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return "", fmt.Errorf("%w: the business token was refused", ErrNoLogin)
+	}
+	if status != http.StatusOK {
+		if retryableStatus(status) {
+			return "", fmt.Errorf("%w: the key could not be created", ErrVendorTransient)
+		}
+		return "", fmt.Errorf("%w: the key could not be created", ErrLoginRejected)
+	}
+	envelope, code, err := readEnvelope(payload, true)
+	if err != nil {
+		return "", err
+	}
+	if !code.present || !code.acceptable || !bigModelSuccess(code.value) {
+		return "", fmt.Errorf("%w: the key could not be created", ErrLoginRejected)
+	}
+	fields, err := decodeFields(envelope.Data)
+	if err != nil {
+		return "", fmt.Errorf("%w: the created key carried no data", ErrMalformedResponse)
+	}
+	keyID, _ := stringField(fields, "id", "api_key_id", "apiKeyId")
+	if keyID == "" {
+		return "", fmt.Errorf("%w: the created key carried no id", ErrMalformedResponse)
+	}
+	return keyID, nil
+}
+
+// requestAccessToken mints a project access token.
+//
+// The endpoint is the only one that takes the business token as a Bearer
+// credential; the customer and key endpoints above take it raw.
+func requestAccessToken(ctx context.Context, creds zcodeCredential, org, project, keyID string) (string, time.Duration, error) {
+	endpoint := fmt.Sprintf("%s/api/biz/v1/organization/%s/projects/%s/api_keys/%s/access_tokens",
+		bigModelBaseURL, org, project, keyID)
+	body, err := json.Marshal(map[string]any{"clientType": clientType, "clientVersion": protocolVersion})
+	if err != nil {
+		return "", 0, err
+	}
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+creds.BusinessToken)
+	header.Set("Content-Type", "application/json")
+
+	// Two immediate attempts: the token is minted on the account's behalf,
+	// and a busy vendor should not cost the user their sign-in.
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		status, payload, err := doZCode(ctx, bigModelTimeout, zcodeRequest{
+			method:         http.MethodPost,
+			url:            endpoint,
+			header:         header,
+			body:           body,
+			credentialHost: hostOf(bigModelBaseURL),
+			limit:          patBodyLimit,
+		})
+		if err != nil {
+			lastErr = err
+			if attempt == 0 && sleepContext(ctx, patRetryBackoff(attempt)) == nil {
+				continue
+			}
+			return "", 0, lastErr
+		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			// The business token is refused: this ZCode version carries no
+			// exchange implementation, so the answer is a new sign-in.
+			return "", 0, fmt.Errorf("%w: the business token was refused", ErrNoLogin)
+		}
+		if status != http.StatusOK {
+			if retryableStatus(status) {
+				lastErr = fmt.Errorf("%w: the access token could not be minted", ErrVendorTransient)
+				if attempt == 0 {
+					if err := sleepContext(ctx, patRetryBackoff(attempt)); err != nil {
+						return "", 0, err
+					}
+					continue
+				}
+				return "", 0, lastErr
+			}
+			return "", 0, fmt.Errorf("%w: the access token could not be minted", ErrLoginRejected)
+		}
+		token, lifetime, err := parseAccessToken(payload)
+		if err != nil {
+			return "", 0, err
+		}
+		return token, lifetime, nil
+	}
+	return "", 0, lastErr
+}
+
+// patRetryBackoff is the pause before the second issuance attempt: 250 to
+// 1000 milliseconds, so two attempts do not arrive together.
+func patRetryBackoff(attempt int) time.Duration {
+	base := 250 * time.Millisecond
+	if attempt > 0 {
+		base = 500 * time.Millisecond
+	}
+	jitter := time.Duration(rand.Int63n(int64(750 * time.Millisecond)))
+	return base + jitter
+}
+
+// parseAccessToken reads the access token answer.
+//
+// A missing enable means enabled; an explicit enable of false is refused —
+// the vendor minted nothing worth using. The lifetime is what the vendor
+// states; the cache expiry is computed from it by the caller.
+func parseAccessToken(payload []byte) (string, time.Duration, error) {
+	envelope, code, err := readEnvelope(payload, true)
+	if err != nil {
+		return "", 0, err
+	}
+	if !code.present || !code.acceptable || !bigModelSuccess(code.value) {
+		return "", 0, fmt.Errorf("%w: the access token was refused", ErrLoginRejected)
+	}
+	fields, err := decodeFields(envelope.Data)
+	if err != nil {
+		return "", 0, fmt.Errorf("%w: the access token answer carried no data", ErrMalformedResponse)
+	}
+	enabled := true
+	if raw, ok := firstField(fields, "enable"); ok {
+		var value bool
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return "", 0, fmt.Errorf("%w: the access token answer carried no usable enable flag", ErrMalformedResponse)
+		}
+		enabled = value
+	}
+	if !enabled {
+		return "", 0, fmt.Errorf("%w: the access token is disabled", ErrLoginRejected)
+	}
+	token, _ := stringField(fields, "access_token", "accessToken")
+	if token == "" {
+		return "", 0, fmt.Errorf("%w: the access token answer carried no token", ErrMalformedResponse)
+	}
+	var expiresIn int64
+	if raw, ok := firstField(fields, "expires_in", "expiresIn"); ok {
+		if err := json.Unmarshal(raw, &expiresIn); err != nil {
+			return "", 0, fmt.Errorf("%w: the access token answer carried no usable lifetime", ErrMalformedResponse)
+		}
+	}
+	if expiresIn <= 0 {
+		return "", 0, fmt.Errorf("%w: the access token answer carried no usable lifetime", ErrMalformedResponse)
+	}
+	expiresAt, hasExpiry := timeField(fields, "expires_at", "expiresAt")
+	if !hasExpiry || expiresAt.IsZero() {
+		return "", 0, fmt.Errorf("%w: the access token answer carried no expiry", ErrMalformedResponse)
+	}
+	return token, time.Duration(expiresIn) * time.Second, nil
+}
+
+// bigModelSuccess reports whether a BigModel business code is a success. The
+// biz endpoints spell success as 0 or as 200, in numbers or in strings.
+func bigModelSuccess(code int) bool {
+	return code == 0 || code == 200
+}
+
+// sleepContext waits for the given duration, or until the context ends. It
+// answers the context's error when it ended early.
+func sleepContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// --- small readers -----------------------------------------------------------
+
+// decodeFields reads a JSON object into its raw fields.
+func decodeFields(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("%w: the answer carried nothing", ErrMalformedResponse)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, fmt.Errorf("%w: the answer is not an object", ErrMalformedResponse)
+	}
+	return fields, nil
+}
+
+// firstField answers the first of the named fields that is there.
+func firstField(fields map[string]json.RawMessage, names ...string) (json.RawMessage, bool) {
+	for _, name := range names {
+		if raw, ok := fields[name]; ok {
+			return raw, true
+		}
+	}
+	return nil, false
+}
+
+// stringField reads a string field, accepting the spellings the vendor uses.
+func stringField(fields map[string]json.RawMessage, names ...string) (string, bool) {
+	raw, ok := firstField(fields, names...)
+	if !ok {
+		return "", false
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(value), true
+}
+
+// timeField reads a timestamp field.
+//
+// The vendor writes seconds and milliseconds in the same field; a value past
+// the year 5138 read as seconds is a millisecond value, and there is no other
+// way to tell them apart.
+func timeField(fields map[string]json.RawMessage, names ...string) (time.Time, bool) {
+	raw, ok := firstField(fields, names...)
+	if !ok {
+		return time.Time{}, false
+	}
+	var number json.Number
+	if err := json.Unmarshal(raw, &number); err != nil {
+		return time.Time{}, false
+	}
+	value, err := number.Int64()
+	if err != nil {
+		return time.Time{}, false
+	}
+	return unixTime(value), true
+}
+
+// unixTime reads a Unix timestamp in seconds or milliseconds.
+func unixTime(value int64) time.Time {
+	const millisecondThreshold = 100_000_000_000
+	if value >= millisecondThreshold {
+		return time.UnixMilli(value).UTC()
+	}
+	return time.Unix(value, 0).UTC()
+}
+
+// hostOf answers the host of a base URL, which is the host a credential of
+// that origin may be sent to.
+func hostOf(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return parsed.Host
+}
+
+// isHTTPSURL reports whether an address is one this build may open: HTTPS,
+// and no userinfo in it.
+func isHTTPSURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return false
+	}
+	if parsed.User != nil {
+		return false
+	}
+	return parsed.Host != ""
+}
