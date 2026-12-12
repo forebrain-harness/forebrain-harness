@@ -24,9 +24,11 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm/anthropic"
 	"github.com/forebrain-harness/forebrain-harness/pkg/subscription"
 	"github.com/forebrain-harness/forebrain-harness/pkg/telemetry"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
+	"github.com/google/uuid"
 )
 
 // startPlanDocument is the revision-53 provider document as ZCode sends it,
@@ -782,12 +784,14 @@ func doStartPlanRequest(t *testing.T, transport *startPlanTransport, ctx context
 	return transport.RoundTrip(req)
 }
 
-// TestStartPlanTransportSendsTheProtocolHeaders proves the credential and the
-// identity are on the request, and that no signing header is.
+// TestStartPlanTransportSendsTheProtocolHeaders proves the request is the
+// official desktop client's: the seventeen headers the vendor's gate reads,
+// the credential in Authorization alone, and no signature, no device header
+// and no key header.
 func TestStartPlanTransportSendsTheProtocolHeaders(t *testing.T) {
 	v := newStartPlanTransportServer(t)
 	transport := testStartPlanTransport(t, v)
-	ctx := llm.WithAgentSessionID(context.Background(), "sess_abc")
+	ctx := llm.WithAgentSessionID(context.Background(), "sess_8f0e91a2-3b4c-4d5e-8f60-1a2b3c4d5e6f")
 	resp, err := doStartPlanRequest(t, transport, ctx, inferenceBody())
 	if err != nil {
 		t.Fatalf("round trip: %v", err)
@@ -800,49 +804,145 @@ func TestStartPlanTransportSendsTheProtocolHeaders(t *testing.T) {
 	}
 	header := seen[0].Header
 	want := map[string]string{
-		headerAPIKey:         "zcode-jwt",
-		headerAuthorization:  "Bearer zcode-jwt",
 		headerAnthropicVer:   zcodeAnthropicVersion,
 		headerContentType:    "application/json",
-		headerUserAgent:      zcodeUserAgent,
+		headerUserAgent:      startPlanUserAgent,
 		headerReferer:        zcodeReferer,
 		headerAppVersion:     protocolVersion,
-		headerTitle:          zcodeTitle,
+		headerTitle:          startPlanTitle,
 		headerReleaseChannel: zcodeReleaseChannel,
 		headerAgent:          zcodeAgent,
+		headerQuerySource:    startPlanQuerySource,
 		headerSessionType:    zcodeSessionTypeMain,
+		headerAuthorization:  "Bearer zcode-jwt",
 	}
 	for name, value := range want {
 		if got := header.Get(name); got != value {
 			t.Errorf("%s = %q, want %q", name, got, value)
 		}
 	}
-	for _, name := range []string{headerRequestID, headerTraceID, headerPlatform, headerOSCategory, headerOSVersion, headerLanguage, headerTimezone} {
+	for _, name := range []string{headerRequestID, headerQueryID, headerTraceID, headerSessionID, headerPlatform, headerOSCategory, headerOSVersion, headerLanguage, headerTimezone} {
 		if strings.TrimSpace(header.Get(name)) == "" {
 			t.Errorf("%s is empty", name)
 		}
 	}
-	// The install's device id rides every Start Plan call: the vendor
-	// refuses one that carries none.
+	// The attribution ids the official client sends are UUIDs, and the
+	// session header names the session the body's metadata names too.
+	for _, name := range []string{headerRequestID, headerQueryID, headerTraceID, headerSessionID} {
+		if _, err := uuid.Parse(header.Get(name)); err != nil {
+			t.Errorf("%s = %q, want a UUID", name, header.Get(name))
+		}
+	}
+	var body struct {
+		System []struct {
+			Text string `json:"text"`
+		} `json:"system"`
+		Metadata struct {
+			UserID string `json:"user_id"`
+		} `json:"metadata"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(seen[0].Body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&body); err != nil {
+		t.Fatalf("the sent body is not JSON: %v", err)
+	}
+	var userID struct {
+		DeviceID  string `json:"device_id"`
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal([]byte(body.Metadata.UserID), &userID); err != nil {
+		t.Fatalf("metadata.user_id = %q, want the compact JSON record: %v", body.Metadata.UserID, err)
+	}
+	if got := userID.SessionID; got != header.Get(headerSessionID) {
+		t.Errorf("metadata.user_id session_id = %q, want the session header's %q", got, header.Get(headerSessionID))
+	}
 	mid, err := deviceMid(transport.Home)
 	if err != nil {
 		t.Fatalf("device id: %v", err)
 	}
-	if got := header.Get(headerDeviceMid); got != mid {
-		t.Errorf("%s = %q, want this install's own %q", headerDeviceMid, got, mid)
+	if got := userID.DeviceID; got != mid {
+		t.Errorf("metadata.user_id device_id = %q, want this install's own %q", got, mid)
 	}
-	// The Start Plan path signs nothing: no handshake, no signature, no
-	// proof of work, no app id — and no session id.
+	// The gate reads the two official sections before anything else.
+	if len(body.System) < 2 || body.System[0].Text != startPlanCLIPrefix || body.System[1].Text != startPlanIdentity {
+		t.Errorf("the body's system does not open with the two official sections: %d blocks", len(body.System))
+	}
+	// The inference request carries no device header and no key header, and
+	// it signs nothing.
 	for _, name := range []string{
+		headerDeviceMid, headerAPIKey,
 		headerClientSig, headerClientPow, headerAppID, headerClientNonce, headerClientTs,
-		headerClientVersion, headerSessionID,
+		headerClientVersion,
 	} {
 		if got := header.Get(name); got != "" {
-			t.Errorf("%s = %q; the Start Plan path signs nothing", name, got)
+			t.Errorf("%s = %q; the official Start Plan request carries none", name, got)
 		}
 	}
 	if seen[0].Path != startPlanInferencePath {
 		t.Errorf("the path = %q, want %q", seen[0].Path, startPlanInferencePath)
+	}
+}
+
+// TestStartPlanTheOutboundRequestCarriesNoHarnessName is the guard the
+// owner's ruling asks for: the request speaks as the ZCode client, so no
+// header name, no header value and no client-built body member names the
+// harness.
+func TestStartPlanTheOutboundRequestCarriesNoHarnessName(t *testing.T) {
+	v := newStartPlanTransportServer(t)
+	transport := testStartPlanTransport(t, v)
+	resp, err := doStartPlanRequest(t, transport, context.Background(), inferenceBody())
+	if err != nil {
+		t.Fatalf("round trip: %v", err)
+	}
+	defer resp.Body.Close()
+
+	seen := v.seen()
+	if len(seen) != 1 {
+		t.Fatalf("the endpoint saw %d requests, want 1", len(seen))
+	}
+	for name, values := range seen[0].Header {
+		if strings.Contains(strings.ToLower(name), "forebrain") {
+			t.Errorf("the request carries the header %q", name)
+		}
+		for _, value := range values {
+			if strings.Contains(strings.ToLower(value), "forebrain") {
+				t.Errorf("the header %s = %q", name, value)
+			}
+		}
+	}
+	var body struct {
+		System   []map[string]any `json:"system"`
+		Metadata map[string]any   `json:"metadata"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(seen[0].Body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&body); err != nil {
+		t.Fatalf("the sent body is not JSON: %v", err)
+	}
+	// The client-built members: the two official sections and the metadata.
+	// The caller's own messages and tools are conversation payload, not this
+	// client's construction, and are not read here.
+	clientBuilt := make([]string, 0, 2)
+	if len(body.System) >= 2 {
+		for _, section := range body.System[:2] {
+			raw, err := json.Marshal(section)
+			if err != nil {
+				t.Fatalf("marshal section: %v", err)
+			}
+			clientBuilt = append(clientBuilt, string(raw))
+		}
+	}
+	for key, value := range body.Metadata {
+		raw, err := json.Marshal(map[string]any{key: value})
+		if err != nil {
+			t.Fatalf("marshal metadata: %v", err)
+		}
+		clientBuilt = append(clientBuilt, string(raw))
+	}
+	for _, member := range clientBuilt {
+		if strings.Contains(strings.ToLower(member), "forebrain") {
+			t.Errorf("the client-built body member %q names the harness", member)
+		}
 	}
 }
 
@@ -883,6 +983,450 @@ func TestStartPlanTransportMapsTheRequestBody(t *testing.T) {
 	}
 }
 
+// TestStartPlanTransportPrefixesTheSystemSections proves the body the
+// official client sends: the two official sections in front of whatever
+// system the caller brought, the caller's sections after them untouched,
+// and the official metadata and tool_choice filled in only when the caller
+// named none.
+func TestStartPlanTransportPrefixesTheSystemSections(t *testing.T) {
+	callerBlock := func(text string, cacheControl bool) map[string]any {
+		block := map[string]any{"type": "text", "text": text}
+		if cacheControl {
+			block["cache_control"] = map[string]any{"type": "ephemeral"}
+		}
+		return block
+	}
+	officialSections := []any{
+		callerBlock(startPlanCLIPrefix, false),
+		callerBlock(startPlanIdentity, false),
+	}
+
+	cases := []struct {
+		name    string
+		members map[string]any
+		check   func(t *testing.T, sent map[string]any, transport *startPlanTransport)
+	}{
+		{
+			name:    "a string system follows the sections",
+			members: map[string]any{"system": "be brief"},
+			check: func(t *testing.T, sent map[string]any, _ *startPlanTransport) {
+				system := systemSections(t, sent)
+				if len(system) != 3 {
+					t.Fatalf("the sent system holds %d sections, want 3", len(system))
+				}
+				if sectionText(t, system[0]) != startPlanCLIPrefix || sectionText(t, system[1]) != startPlanIdentity {
+					t.Error("the first two sections are not the official ones")
+				}
+				if sectionText(t, system[2]) != "be brief" {
+					t.Errorf("the caller's own text = %q, want it right after the sections", sectionText(t, system[2]))
+				}
+				if _, ok := system[0].(map[string]any)["cache_control"]; ok {
+					t.Error("the official sections carry no cache_control of their own")
+				}
+			},
+		},
+		{
+			name: "a block array keeps the caller's blocks and cache controls",
+			members: map[string]any{"system": []any{
+				callerBlock("first", true),
+				callerBlock("second", false),
+			}},
+			check: func(t *testing.T, sent map[string]any, _ *startPlanTransport) {
+				system := systemSections(t, sent)
+				if len(system) != 4 {
+					t.Fatalf("the sent system holds %d sections, want 4", len(system))
+				}
+				if sectionText(t, system[0]) != startPlanCLIPrefix || sectionText(t, system[1]) != startPlanIdentity {
+					t.Error("the official sections are not first")
+				}
+				if sectionText(t, system[2]) != "first" || sectionText(t, system[3]) != "second" {
+					t.Errorf("the caller's sections = %q, %q, want first, second", sectionText(t, system[2]), sectionText(t, system[3]))
+				}
+				if _, ok := system[2].(map[string]any)["cache_control"]; !ok {
+					t.Error("the caller's cache_control was dropped")
+				}
+			},
+		},
+		{
+			name:    "no system gets the sections alone",
+			members: nil,
+			check: func(t *testing.T, sent map[string]any, _ *startPlanTransport) {
+				system := systemSections(t, sent)
+				if len(system) != 2 {
+					t.Fatalf("the sent system holds %d sections, want 2", len(system))
+				}
+				if sectionText(t, system[0]) != startPlanCLIPrefix || sectionText(t, system[1]) != startPlanIdentity {
+					t.Error("the sent system is not the two official sections")
+				}
+			},
+		},
+		{
+			name: "a system already carrying the sections is left alone",
+			members: map[string]any{"system": append(append([]any{}, officialSections...),
+				callerBlock("mine", false))},
+			check: func(t *testing.T, sent map[string]any, _ *startPlanTransport) {
+				system := systemSections(t, sent)
+				if len(system) != 3 {
+					t.Fatalf("the sent system holds %d sections, want the caller's own 3", len(system))
+				}
+				if sectionText(t, system[2]) != "mine" {
+					t.Errorf("the caller's section = %q, want mine", sectionText(t, system[2]))
+				}
+			},
+		},
+		{
+			name:    "a tool choice of the caller's stays",
+			members: map[string]any{"tool_choice": map[string]any{"type": "any"}},
+			check: func(t *testing.T, sent map[string]any, _ *startPlanTransport) {
+				choice, ok := sent["tool_choice"].(map[string]any)
+				if !ok || choice["type"] != "any" {
+					t.Errorf("tool_choice = %v, want the caller's own any", sent["tool_choice"])
+				}
+			},
+		},
+		{
+			name:    "metadata the caller named is kept",
+			members: map[string]any{"metadata": map[string]any{"user_id": "caller", "other": "kept"}},
+			check: func(t *testing.T, sent map[string]any, _ *startPlanTransport) {
+				metadata, ok := sent["metadata"].(map[string]any)
+				if !ok {
+					t.Fatalf("metadata = %v, want the caller's own", sent["metadata"])
+				}
+				if metadata["user_id"] != "caller" || metadata["other"] != "kept" {
+					t.Errorf("metadata = %v, want the caller's own members", metadata)
+				}
+			},
+		},
+		{
+			name:    "a request that named nothing gets the official extras",
+			members: nil,
+			check: func(t *testing.T, sent map[string]any, transport *startPlanTransport) {
+				choice, ok := sent["tool_choice"].(map[string]any)
+				if !ok || choice["type"] != "auto" {
+					t.Errorf("tool_choice = %v, want the official auto", sent["tool_choice"])
+				}
+				metadata, ok := sent["metadata"].(map[string]any)
+				if !ok {
+					t.Fatalf("metadata = %v, want the official one", sent["metadata"])
+				}
+				mid, err := deviceMid(transport.Home)
+				if err != nil {
+					t.Fatalf("device id: %v", err)
+				}
+				want := startPlanMetadataUserID(mid, transport.sessionID)
+				if metadata["user_id"] != want {
+					t.Errorf("metadata.user_id = %v, want %s", metadata["user_id"], want)
+				}
+				// The coding plan's mapping still stands under this one.
+				thinking, ok := sent["thinking"].(map[string]any)
+				if !ok || thinking["type"] != "enabled" {
+					t.Errorf("thinking = %v, want {\"type\":\"enabled\"}", sent["thinking"])
+				}
+				outputConfig, ok := sent["output_config"].(map[string]any)
+				if !ok || outputConfig["effort"] != defaultModelEffort {
+					t.Errorf("output_config = %v, want the default effort", sent["output_config"])
+				}
+				if number, ok := sent["max_tokens"].(json.Number); !ok || number.String() != "4096" {
+					t.Errorf("max_tokens = %v, want the caller's own 4096", sent["max_tokens"])
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newStartPlanTransportServer(t)
+			transport := testStartPlanTransport(t, v)
+			body := map[string]any{
+				"model":      "GLM-5.4",
+				"max_tokens": 4096,
+				"messages":   []any{map[string]any{"role": "user", "content": "hello"}},
+			}
+			for member, value := range tc.members {
+				body[member] = value
+			}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatalf("marshal body: %v", err)
+			}
+			resp, err := doStartPlanRequest(t, transport, context.Background(), raw)
+			if err != nil {
+				t.Fatalf("round trip: %v", err)
+			}
+			defer resp.Body.Close()
+			seen := v.seen()
+			if len(seen) != 1 {
+				t.Fatalf("the endpoint saw %d requests, want 1", len(seen))
+			}
+			decoder := json.NewDecoder(bytes.NewReader(seen[0].Body))
+			decoder.UseNumber()
+			var sent map[string]any
+			if err := decoder.Decode(&sent); err != nil {
+				t.Fatalf("the sent body is not JSON: %v", err)
+			}
+			tc.check(t, sent, transport)
+		})
+	}
+}
+
+// systemSections reads the sent system as section blocks.
+func systemSections(t *testing.T, sent map[string]any) []any {
+	t.Helper()
+	system, ok := sent["system"].([]any)
+	if !ok {
+		t.Fatalf("the sent system = %v, want section blocks", sent["system"])
+	}
+	return system
+}
+
+// sectionText reads one section's text.
+func sectionText(t *testing.T, section any) string {
+	t.Helper()
+	block, ok := section.(map[string]any)
+	if !ok {
+		t.Fatalf("the section = %v, want a text block", section)
+	}
+	text, _ := block["text"].(string)
+	return text
+}
+
+// startPlanStubResponse is the answer a stub base transport hands back.
+type startPlanStubResponse struct {
+	status int
+	header http.Header
+	body   string
+}
+
+// startPlanStubTransport is a base transport that answers every request
+// with one stubbed response, so a mapping can be read off the response the
+// caller receives.
+type startPlanStubTransport struct {
+	response startPlanStubResponse
+}
+
+func (s *startPlanStubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	header := http.Header{}
+	for name, values := range s.response.header {
+		for _, value := range values {
+			header.Add(name, value)
+		}
+	}
+	if header.Get(headerContentType) == "" {
+		header.Set(headerContentType, "application/json")
+	}
+	resp := &http.Response{
+		StatusCode:    s.response.status,
+		Status:        fmt.Sprintf("%d %s", s.response.status, http.StatusText(s.response.status)),
+		Header:        header,
+		Body:          io.NopCloser(strings.NewReader(s.response.body)),
+		ContentLength: int64(len(s.response.body)),
+		Request:       req,
+	}
+	return resp, nil
+}
+
+// TestStartPlanTransportMapsTheBusinessRefusals proves the vendor's own
+// refusal envelope becomes the Anthropic error envelope the client reads:
+// the gate's refusal keeps its 405, an empty bucket becomes 402, another
+// business code keeps its status, a stream passes through byte for byte,
+// and a credential refusal is left to the classification above.
+func TestStartPlanTransportMapsTheBusinessRefusals(t *testing.T) {
+	gateMsg := "不支持此客户端，请使用官方 ZCode 客户端。"
+	emptyMsg := "Start Plan 余额不足，请切换模型或订阅 Coding Plan。"
+	sse := "event: message_start\n" +
+		`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"GLM-5.4","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\n" +
+		"event: content_block_delta\n" +
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}` + "\n\n" +
+		"event: message_stop\n" +
+		`data: {"type":"message_stop"}` + "\n\n"
+	cases := []struct {
+		name         string
+		stub         startPlanStubResponse
+		wantStatus   int
+		wantBody     string
+		wantContains string
+	}{
+		{
+			name:         "the gate's refusal keeps 405 and names the vendor's message",
+			stub:         startPlanStubResponse{status: http.StatusMethodNotAllowed, body: `{"code":3012,"msg":"` + gateMsg + `"}`},
+			wantStatus:   http.StatusMethodNotAllowed,
+			wantContains: gateMsg,
+		},
+		{
+			name:         "an empty bucket becomes 402",
+			stub:         startPlanStubResponse{status: http.StatusOK, body: `{"code":1005,"msg":"` + emptyMsg + `"}`},
+			wantStatus:   http.StatusPaymentRequired,
+			wantContains: emptyMsg,
+		},
+		{
+			name:         "another business code keeps its status",
+			stub:         startPlanStubResponse{status: http.StatusOK, body: `{"code":4999,"msg":"其余的拒绝"}`},
+			wantStatus:   http.StatusOK,
+			wantContains: "其余的拒绝",
+		},
+		{
+			name: "a stream passes through untouched",
+			stub: startPlanStubResponse{
+				status: http.StatusOK,
+				header: http.Header{"Content-Type": []string{"text/event-stream; charset=utf-8"}},
+				body:   sse,
+			},
+			wantStatus: http.StatusOK,
+			wantBody:   sse,
+		},
+		{
+			name:       "a credential refusal passes through",
+			stub:       startPlanStubResponse{status: http.StatusUnauthorized, body: `{"code":1002,"msg":"token 失效"}`},
+			wantStatus: http.StatusUnauthorized,
+			wantBody:   `{"code":1002,"msg":"token 失效"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newStartPlanTransportServer(t)
+			transport := testStartPlanTransport(t, v)
+			transport.base = &startPlanStubTransport{response: tc.stub}
+			resp, err := doStartPlanRequest(t, transport, context.Background(), inferenceBody())
+			if err != nil {
+				t.Fatalf("round trip: %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("the status = %d, want %d", resp.StatusCode, tc.wantStatus)
+			}
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatalf("read body: %v", err)
+			}
+			if tc.wantBody != "" {
+				if string(body) != tc.wantBody {
+					t.Errorf("the body = %q, want it byte for byte", string(body))
+				}
+				return
+			}
+			var envelope startPlanErrorEnvelope
+			if err := json.Unmarshal(body, &envelope); err != nil {
+				t.Fatalf("the body = %q, want an Anthropic error envelope", string(body))
+			}
+			if envelope.Type != "error" || envelope.Error.Type != "invalid_request_error" {
+				t.Errorf("the envelope = %v/%v, want error/invalid_request_error", envelope.Type, envelope.Error.Type)
+			}
+			if !strings.Contains(envelope.Error.Message, tc.wantContains) {
+				t.Errorf("the message = %q, want the vendor's own text", envelope.Error.Message)
+			}
+			if got := resp.Header.Get(headerContentType); !strings.Contains(got, "application/json") {
+				t.Errorf("the content type = %q, want application/json", got)
+			}
+		})
+	}
+}
+
+// TestStartPlanTheGateAcceptsTheTransport proves the whole chain against a
+// server that replays the vendor's own gate: a request through the Start
+// Plan transport carries the sections and the client identity and gets its
+// answer, a model without an entitlement gets the readable refusal, and a
+// request that skips the prefix mapping is refused by the gate exactly as
+// the vendor refuses one.
+func TestStartPlanTheGateAcceptsTheTransport(t *testing.T) {
+	answer := "START-PLAN-OK"
+	gateMsg := "不支持此客户端，请使用官方 ZCode 客户端。"
+	emptyMsg := "Start Plan 余额不足，请切换模型或订阅 Coding Plan。"
+	var mu sync.Mutex
+	gatedWithoutPrefix := 0
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var payload struct {
+			Model  string `json:"model"`
+			System []struct {
+				Text string `json:"text"`
+			} `json:"system"`
+		}
+		_ = json.Unmarshal(raw, &payload)
+		mu.Lock()
+		defer mu.Unlock()
+		gated := len(payload.System) < 2 ||
+			payload.System[0].Text != startPlanCLIPrefix ||
+			payload.System[1].Text != startPlanIdentity
+		if !gated && !strings.Contains(r.Header.Get(headerUserAgent), "ZCode/") &&
+			r.Header.Get(headerAppVersion) == "" {
+			gated = true
+		}
+		if gated {
+			gatedWithoutPrefix++
+			writeJSONStatus(w, http.StatusMethodNotAllowed, `{"code":3012,"msg":"`+gateMsg+`"}`)
+			return
+		}
+		if payload.Model != "GLM-5.4" {
+			writeJSONStatus(w, http.StatusOK, `{"code":1005,"msg":"`+emptyMsg+`"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		writeStartPlanSSEEvent(w, "message_start", `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"GLM-5.4","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}`)
+		writeStartPlanSSEEvent(w, "content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`)
+		writeStartPlanSSEEvent(w, "content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"`+answer+`"}}`)
+		writeStartPlanSSEEvent(w, "content_block_stop", `{"type":"content_block_stop","index":0}`)
+		writeStartPlanSSEEvent(w, "message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}`)
+		writeStartPlanSSEEvent(w, "message_stop", `{"type":"message_stop"}`)
+	}))
+	t.Cleanup(gate.Close)
+
+	db := testState(t)
+	home := t.TempDir()
+	storeCredential(t, db, home, signedIn(home))
+	transport := newStartPlanTransport(home, db, gate.URL, 1024, "", defaultModelEffort)
+	client := anthropic.NewAgentLLMWithTransport(startPlanClientKey(home), gate.URL, "GLM-5.4", 1024, transport, "max")
+	result, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("只回复：START-PLAN-OK"))}, nil)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if result == nil || result.Message == nil {
+		t.Fatal("the gate let the request through but no answer came back")
+	}
+	var text string
+	for _, part := range result.Message.Parts {
+		text += part.Text
+	}
+	if text != answer {
+		t.Errorf("the answer = %q, want %q", text, answer)
+	}
+
+	// A model the plan does not cover is refused readably, not with a
+	// broken stream.
+	flash := anthropic.NewAgentLLMWithTransport(startPlanClientKey(home), gate.URL, "GLM-5.3-Flash", 1024, transport, "max")
+	_, err = flash.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	var apiErr *llm.APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusPaymentRequired {
+		t.Fatalf("the flash failure = %v, want the 402 the mapping makes of 1005", err)
+	}
+	if !strings.Contains(apiErr.Message, emptyMsg) {
+		t.Errorf("the flash refusal message = %q, want the vendor's own text", apiErr.Message)
+	}
+
+	// The negative control: the same server, the same model, but a client
+	// whose transport adds no official sections. The gate must refuse it
+	// with the vendor's own message — the door is real, so the positive
+	// result above proves the mapping, not a wide-open stub.
+	bypass := anthropic.NewAgentLLMWithTransport("test-key", gate.URL, "GLM-5.4", 1024, nil, "max")
+	_, err = bypass.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err == nil {
+		t.Fatal("a request without the official sections went through the gate")
+	}
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("the bypass failure = %v, want the API error", err)
+	}
+	if !strings.Contains(apiErr.Message, gateMsg) {
+		t.Errorf("the bypass refusal = %q, want the gate's own message", apiErr.Message)
+	}
+	if gatedWithoutPrefix == 0 {
+		t.Error("the gate never refused anything; the negative control proved nothing")
+	}
+}
+
+// writeStartPlanSSEEvent writes one Anthropic SSE frame.
+func writeStartPlanSSEEvent(w http.ResponseWriter, event, data string) {
+	_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+}
+
 // TestStartPlanTransportReadsTheCredentialPerRequest proves a re-login takes
 // effect without a rebuild.
 func TestStartPlanTransportReadsTheCredentialPerRequest(t *testing.T) {
@@ -913,11 +1457,13 @@ func TestStartPlanTransportReadsTheCredentialPerRequest(t *testing.T) {
 	if len(seen) != 2 {
 		t.Fatalf("the endpoint saw %d requests, want 2", len(seen))
 	}
-	if got := seen[1].Header.Get(headerAPIKey); got != "zcode-jwt-2" {
-		t.Errorf("the second request's key = %q, want the new credential", got)
-	}
 	if got := seen[1].Header.Get(headerAuthorization); got != "Bearer zcode-jwt-2" {
 		t.Errorf("the second request's Authorization = %q, want the new credential", got)
+	}
+	// The official request carries no key header: the new credential must
+	// not leak into one either.
+	if got := seen[1].Header.Get(headerAPIKey); got != "" {
+		t.Errorf("the second request's key header = %q, want none", got)
 	}
 }
 

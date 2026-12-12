@@ -1,12 +1,20 @@
 // startplan_transport.go is the Start Plan's transport: the Anthropic client
-// sends through it, and it puts the credential and the identity on the
-// request.
+// sends through it, and it puts the credential, the official client's own
+// identity and the official request shape on the request.
 //
 // The Start Plan is not signed. ZCode's own rule returns "no client request
 // signing" for the Start Plan's access mode, so this transport has no
 // handshake, no signature, no proof of work and no app id — it carries the
-// ZCode session JWT in the two headers ZCode's own Anthropic client sends it
-// in, and the identity beside it.
+// ZCode session JWT in Authorization alone, and the identity beside it.
+//
+// The vendor's endpoint runs an official-client gate: the desktop client's
+// user agent and its two official system sections must be on the request,
+// or the vendor answers "unsupported client" (405, code 3012). The mapping
+// that puts them there lives in startplan_prompt.go, and the business
+// refusals the endpoint answers with — its own {"code":…,"msg":…} envelope —
+// are rewritten into the Anthropic error envelope on the way out, so the
+// client reads a refusal as an error instead of a broken stream. A streamed
+// success passes through here unbuffered.
 //
 // The credential is read per request, so a re-login takes effect without a
 // rebuild, and it never leaves this file's round trip: the telemetry wrapper
@@ -17,6 +25,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -115,9 +124,14 @@ func (t *startPlanTransport) roundTrip(req *http.Request) (*http.Response, error
 	if jwt == "" {
 		return nil, ErrNoLogin
 	}
-	// The vendor refuses a Start Plan call that carries no device id, so
-	// the id is read here, beside the credential.
+	// The device id names this install inside metadata.user_id, the place
+	// the official client puts it: the inference request itself carries no
+	// device header — only the plan's balance read does.
 	mid, err := deviceMid(t.Home)
+	if err != nil {
+		return nil, err
+	}
+	mapped, err = mapStartPlanBody(mapped, mid, t.sessionIDFor(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -129,30 +143,44 @@ func (t *startPlanTransport) roundTrip(req *http.Request) (*http.Response, error
 	// nothing, and the coding plan's signature headers must not leak into
 	// it.
 	sanitizeSignatureHeaders(out.Header)
-	t.applyClientHeaders(out.Header, ctx, mid)
-	out.Header.Set(headerAPIKey, jwt)
+	t.applyClientHeaders(out.Header, ctx)
+	// The account credential travels in Authorization alone: the official
+	// request sends no key header, so the SDK's own is removed here.
 	out.Header.Set(headerAuthorization, "Bearer "+jwt)
-	return t.baseTransport().RoundTrip(out)
+	out.Header.Del(headerAPIKey)
+	resp, err := t.baseTransport().RoundTrip(out)
+	if err != nil {
+		return nil, err
+	}
+	return mapStartPlanResponse(resp), nil
 }
 
-// applyClientHeaders puts the client's own headers on the request.
+// applyClientHeaders puts the official desktop client's headers on the
+// request.
 //
-// It is the coding plan's identity set minus the signing headers and minus
-// the session id, plus the install's device id: the Start Plan path sends no
-// session id, and it sends no signature.
-func (t *startPlanTransport) applyClientHeaders(header http.Header, ctx context.Context, deviceMid string) {
+// The vendor's gate reads the user agent, so the Start Plan speaks with the
+// desktop client's form of them (the coding plan's CLI form stays in
+// transport.go's constants), and it names the session, the query and the
+// trace the way the desktop client does. It sends no signature and no
+// device header.
+func (t *startPlanTransport) applyClientHeaders(header http.Header, ctx context.Context) {
 	header.Set(headerAnthropicVer, zcodeAnthropicVersion)
 	header.Set(headerContentType, "application/json")
-	header.Set(headerUserAgent, zcodeUserAgent)
+	header.Set(headerUserAgent, startPlanUserAgent)
 	header.Set(headerReferer, zcodeReferer)
 	header.Set(headerAppVersion, protocolVersion)
-	header.Set(headerTitle, zcodeTitle)
+	header.Set(headerTitle, startPlanTitle)
 	header.Set(headerReleaseChannel, zcodeReleaseChannel)
 	header.Set(headerAgent, zcodeAgent)
 	header.Set(headerRequestID, uuid.NewString())
 	header.Set(headerTraceID, t.traceIDFor(ctx))
-	header.Set(headerSessionType, sessionTypeFor(t.sessionIDFor(ctx)))
-	header.Set(headerDeviceMid, deviceMid)
+	sessionID := t.sessionIDFor(ctx)
+	header.Set(headerSessionType, sessionTypeFor(sessionID))
+	if sessionID != "" {
+		header.Set(headerSessionID, sessionID)
+	}
+	header.Set(headerQueryID, uuid.NewString())
+	header.Set(headerQuerySource, startPlanQuerySource)
 	t.Identity.apply(header)
 }
 
@@ -199,6 +227,111 @@ func (t *startPlanTransport) checkOrigin(req *http.Request) error {
 	// cleared, so nothing of ours travels with it.
 	clearCredentialHeaders(req.Header)
 	return fmt.Errorf("%w: %s", errForeignOrigin, got)
+}
+
+// startPlanBodyEnvelope is the body the Start Plan endpoint answers its
+// business refusals with. The client gate's refusal and an empty plan
+// bucket arrive in it; the Anthropic client cannot read it, so the round
+// trip rewrites it before handing the response on.
+type startPlanBodyEnvelope struct {
+	Code json.Number `json:"code"`
+	Msg  string      `json:"msg"`
+}
+
+// startPlanErrorEnvelope is the Anthropic error envelope the rewritten
+// refusals travel in.
+type startPlanErrorEnvelope struct {
+	Type  string               `json:"type"`
+	Error startPlanErrorDetail `json:"error"`
+}
+
+// startPlanErrorDetail is the envelope's error body.
+type startPlanErrorDetail struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+// mapStartPlanResponse is the response as the Anthropic client reads it.
+//
+// The endpoint answers a business refusal in its own {"code":…,"msg":…}
+// envelope, a body the stream parser cannot read. The gate's refusal keeps
+// its 405; an empty plan bucket (code 1005) becomes 402 Payment Required,
+// the status an exhausted balance is; every other business code a success
+// carried keeps its status. All three travel in the Anthropic error
+// envelope, with the vendor's own message. Every other answer — the
+// credential refusals 401 and 403 among them — passes through untouched
+// for the classification above this transport, and a streamed success is
+// never buffered here: it is the stream the client reads as it arrives.
+func mapStartPlanResponse(resp *http.Response) *http.Response {
+	if resp == nil {
+		return nil
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 &&
+		strings.Contains(resp.Header.Get(headerContentType), "text/event-stream") {
+		return resp
+	}
+	envelope, ok := readStartPlanBodyEnvelope(resp)
+	if !ok {
+		return resp
+	}
+	code, err := envelope.Code.Int64()
+	if err != nil || code == 0 {
+		return resp
+	}
+	switch {
+	case resp.StatusCode == http.StatusMethodNotAllowed && code == startPlanClientGateCode:
+		// The gate refused the request: the status is the vendor's own
+		// verdict and stays it.
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		if code == startPlanInsufficientCode {
+			resp.StatusCode = http.StatusPaymentRequired
+		}
+	default:
+		return resp
+	}
+	rewriteStartPlanBody(resp, envelope.Msg)
+	return resp
+}
+
+// readStartPlanBodyEnvelope reads the refusal body and puts it back.
+//
+// The body is capped and restored, so the client that gets the response
+// reads the same bytes this transport read. A body that is not the
+// envelope leaves the response as it came.
+func readStartPlanBodyEnvelope(resp *http.Response) (startPlanBodyEnvelope, bool) {
+	var envelope startPlanBodyEnvelope
+	if resp.Body == nil {
+		return envelope, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, refusalBodyLimit+1))
+	_ = resp.Body.Close()
+	if err != nil {
+		return envelope, false
+	}
+	if int64(len(body)) > refusalBodyLimit {
+		body = body[:refusalBodyLimit]
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return envelope, false
+	}
+	return envelope, true
+}
+
+// rewriteStartPlanBody replaces the response body with one Anthropic error
+// envelope carrying the vendor's own message.
+func rewriteStartPlanBody(resp *http.Response, message string) {
+	body, err := json.Marshal(startPlanErrorEnvelope{
+		Type:  "error",
+		Error: startPlanErrorDetail{Type: "invalid_request_error", Message: message},
+	})
+	if err != nil {
+		// Strings marshal; the body read above stays in place.
+		return
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.ContentLength = int64(len(body))
+	resp.Header.Set(headerContentType, "application/json")
 }
 
 var _ http.RoundTripper = (*startPlanTransport)(nil)

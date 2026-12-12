@@ -587,8 +587,8 @@ func cacheStartPlanSnapshot(ctx context.Context, env subscription.Env, creds zco
 // The device id ZCode's own source headers carry, and the file it lives in.
 const (
 	// headerDeviceMid is the header the vendor reads the install's device
-	// id from. ZCode sends it on every Start Plan call, and the vendor
-	// refuses one that carries none.
+	// id from. Only the plan's balance read carries it; the inference
+	// request names the device inside metadata.user_id instead.
 	headerDeviceMid = "X-Device-Mid"
 	// deviceFileName is the file the id lives in, beside the credential.
 	//
