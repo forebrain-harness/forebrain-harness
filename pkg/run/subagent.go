@@ -3912,6 +3912,16 @@ func continueForkSubagent(ctx context.Context, fac Factory, record agent.History
 	if runID := strings.TrimSpace(record.RunID); runID != "" {
 		agentCtx = tool.WithRunID(agentCtx, runID)
 	}
+	// The fork's own voice, the same one its first run had: its own usage
+	// scope and its own stream sink. The continuation runs on the dispatching
+	// turn's context, so without this it inherits that turn's sink — a sink
+	// that carries no AgentID and therefore paints every delta the fork
+	// streams as the conversation's own: the child's thinking and its closing
+	// answer would be shown in the main view instead of the fork's, and the
+	// child's tokens would roll up into the dispatching run's accumulator.
+	// The replacement republishes the fork's stream as roster-key-tagged run
+	// events, the only form the surfaces route per agent.
+	agentCtx = subagentRunContext(agentCtx, own, own.Events, record.RunID, record.SessionID, record)
 	capture := NewPartialSessionCapture()
 	agentCtx = WithPartialSessionCapture(agentCtx, capture)
 	prompt := []llm.Message{llm.UserMessage(llm.Text(input))}

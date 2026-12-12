@@ -3635,6 +3635,205 @@ func TestFrontForkChildCarriesItsOwnIdentity(t *testing.T) {
 	}
 }
 
+// forkStreamingLLMForTest is a fork's model: it says something — a thought
+// and an answer — the way a provider does, through the stream sink the
+// request went out on.
+type forkStreamingLLMForTest struct {
+	mu       sync.Mutex
+	reasoned int
+}
+
+func (f *forkStreamingLLMForTest) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	sink := llm.StreamSinkFrom(ctx)
+	if sink != nil {
+		if sink.OnReasoningDelta != nil {
+			sink.OnReasoningDelta("the fork is thinking")
+		}
+		if sink.OnDelta != nil {
+			sink.OnDelta("the fork's answer")
+		}
+	}
+	f.mu.Lock()
+	f.reasoned++
+	f.mu.Unlock()
+	return &llm.Result{
+		Message: &llm.Message{Role: llm.RoleAssistant, Parts: []llm.ContentPart{llm.Text("the fork's answer")}},
+		Usage:   &llm.Usage{InputTokens: 3, OutputTokens: 2},
+	}, nil
+}
+
+// dispatchingTurnSinkProbe records what the dispatching turn's own stream sink
+// received: the conversation's own answer and thinking, and nothing else.
+type dispatchingTurnSinkProbe struct {
+	mu        sync.Mutex
+	reasoning []string
+	deltas    []string
+}
+
+func (p *dispatchingTurnSinkProbe) sink() *llm.StreamSink {
+	return &llm.StreamSink{
+		OnReasoningDelta: func(text string) {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.reasoning = append(p.reasoning, text)
+		},
+		OnDelta: func(text string) {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.deltas = append(p.deltas, text)
+		},
+	}
+}
+
+func (p *dispatchingTurnSinkProbe) seen() (reasoning, deltas []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.reasoning...), append([]string(nil), p.deltas...)
+}
+
+// forkEventProbe records the run events a runner published.
+type forkEventProbe struct {
+	mu     sync.Mutex
+	events []event.RunEvent
+}
+
+func (p *forkEventProbe) Publish(_ context.Context, evt event.RunEvent) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.events = append(p.events, evt)
+	return nil
+}
+
+func (p *forkEventProbe) payloadsOfType(typ string) []event.RunEvent {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []event.RunEvent
+	for _, evt := range p.events {
+		if evt.Type == typ {
+			out = append(out, evt)
+		}
+	}
+	return out
+}
+
+// A fork that continues speaks in its own voice. The continuation runs on the
+// dispatching turn's context, so without the fork's own stream sink it
+// inherits that turn's sink — one that carries no AgentID and whose deltas the
+// conversation paints as its own: the child's thinking and its closing answer
+// land in the main view instead of the fork's, and the child's tokens roll up
+// into the dispatching run's accumulator. The fork's stream must be published
+// as roster-key-tagged run events instead, the only form the surfaces route
+// per agent.
+func TestForkContinuationStreamsIntoItsOwnViewNotTheDispatchingTurn(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	runSvc := &state.RunStore{DB: db}
+	ensureRunSessions(t, db, "session-1")
+	parent, err := runSvc.CreateRun(ctx, "session-1", "parent")
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	home := t.TempDir()
+	store := state.NewSessionStore(db, "main")
+
+	// The fork's own conversation: a worker session that already holds its
+	// history, so the continuation runs on that conversation rather than on
+	// the stitched prompt of a record born before persistence.
+	const workerSessionID = "ws-fork-cont"
+	if err := store.EnsureAt(ctx, workerSessionID, "fork worker", state.SessionBirth{
+		Source: state.SessionSourceSubagent, ParentSessionID: "session-1",
+	}); err != nil {
+		t.Fatalf("EnsureAt worker session: %v", err)
+	}
+	if err := store.AppendMessageSequenceForRun(ctx, workerSessionID, "", []llm.Message{
+		llm.UserMessage(llm.Text("inspect auth flow")),
+	}, "model", ""); err != nil {
+		t.Fatalf("append worker transcript: %v", err)
+	}
+	// The system the fork was born with, frozen at its birth.
+	if _, _, err := store.FreezeSessionPromptState(ctx, workerSessionID, forkSystemPromptKey, "frozen system"); err != nil {
+		t.Fatalf("freeze fork system: %v", err)
+	}
+
+	forkLLM := &forkStreamingLLMForTest{}
+	events := &forkEventProbe{}
+	owner := &Runner{
+		Deps:             &Deps{Home: home, WorkspaceRoot: home, AgentName: "main", SessionStore: store, RunRT: runSvc},
+		forkLLM:          forkLLM,
+		mainCfg:          AgentConfigYAML{Description: "main system"},
+		Control:          NewController(),
+		SubagentExecutor: &fixedSubagentExecutor{},
+		Events:           events,
+	}
+	fac := Factory{AgentName: "main", Home: home, Owner: owner}
+
+	record := agent.HistoryEntry{
+		TaskID: "task-fork-cont", AgentID: "agent-fork-cont",
+		AgentKind: "fork", AgentType: "fork", RuntimeKind: "fork_subagent",
+		RunID: "child-fork-cont", ParentRunID: parent.ID,
+		SessionID: "session-1", WorkerSessionID: workerSessionID,
+		Task: "inspect auth flow", Status: agent.StatusOK, Output: "earlier report",
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		Continuable: true, DefSource: "parent",
+	}
+	if err := agent.AppendHistory(fac.subagentScopeRoot(), record); err != nil {
+		t.Fatalf("append history: %v", err)
+	}
+
+	// The dispatching turn's own sink, the one the conversation paints from.
+	turn := &dispatchingTurnSinkProbe{}
+	turnCtx := llm.WithStreamSink(
+		toolpkg.WithRunID(llm.WithAgentSessionID(ctx, "session-1"), parent.ID),
+		turn.sink(),
+	)
+
+	if _, err := continueSubagentExecution(turnCtx, fac, &SubagentContinueInput{
+		TaskID:  "task-fork-cont",
+		Message: "continue the auth investigation",
+	}); err != nil {
+		t.Fatalf("continueSubagentExecution: %v", err)
+	}
+
+	if forkLLM.reasoned == 0 {
+		t.Fatal("the fork's model was never called: the continuation did not run")
+	}
+	reasoning, deltas := turn.seen()
+	if len(reasoning) != 0 || len(deltas) != 0 {
+		t.Fatalf("the fork's stream reached the dispatching turn's sink: reasoning=%v deltas=%v, want none", reasoning, deltas)
+	}
+
+	rosterKey := subagentRosterKey(record)
+	for _, evt := range events.payloadsOfType(event.RunEventReasoningDelta) {
+		var payload event.ReasoningDeltaPayload
+		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal reasoning delta: %v", err)
+		}
+		if payload.AgentID != rosterKey {
+			t.Fatalf("reasoning delta agent id = %q, want the roster key %q", payload.AgentID, rosterKey)
+		}
+	}
+	for _, evt := range events.payloadsOfType(event.RunEventAssistantDelta) {
+		var payload event.AssistantDeltaPayload
+		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal assistant delta: %v", err)
+		}
+		if payload.AgentID != rosterKey {
+			t.Fatalf("assistant delta agent id = %q, want the roster key %q", payload.AgentID, rosterKey)
+		}
+	}
+	if len(events.payloadsOfType(event.RunEventReasoningDelta)) == 0 {
+		t.Fatal("the fork's thinking was published nowhere")
+	}
+	if len(events.payloadsOfType(event.RunEventAssistantDelta)) == 0 {
+		t.Fatal("the fork's answer was published nowhere")
+	}
+}
+
 func TestPrepareSubagentExecutionTypedSubtype(t *testing.T) {
 	owner := &Runner{Deps: &Deps{}, SubagentExecutor: noopSubagentExecutor{}}
 	ctx := toolpkg.WithRunID(llm.WithAgentSessionID(context.Background(), "session-1"), "parent-1")
