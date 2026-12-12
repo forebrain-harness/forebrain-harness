@@ -105,10 +105,11 @@ func newStartPlanLLM(req llm.ProviderLLMRequest) (llm.LLM, error) {
 		maxTokens = int64(llm.OutputTokenCap(req.Provider, req.Model, 0))
 	}
 	transport := newStartPlanTransport(root, nil, baseURL, maxTokens, effort, defaultModelEffort)
-	// The SDK sets the key header from the key the client was built with, so
-	// the client is built with the credential itself. The transport replaces
-	// both credential headers with the stored JWT on every request, so a
-	// re-login takes effect without a rebuild.
+	// The SDK insists on a key, so the client is still built with a key:
+	// the stored credential itself. The transport replaces that credential
+	// with the stored JWT in Authorization on every request and removes the
+	// SDK's key header — the official request sends none — so a re-login
+	// takes effect without a rebuild.
 	inner := anthropic.NewAgentLLMWithTransport(startPlanClientKey(root), baseURL, req.Model, maxTokens, transport, effort)
 	return zcodeLLM{inner: inner}, nil
 }

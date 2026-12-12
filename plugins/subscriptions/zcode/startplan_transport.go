@@ -255,13 +255,16 @@ type startPlanErrorDetail struct {
 //
 // The endpoint answers a business refusal in its own {"code":…,"msg":…}
 // envelope, a body the stream parser cannot read. The gate's refusal keeps
-// its 405; an empty plan bucket (code 1005) becomes 402 Payment Required,
-// the status an exhausted balance is; every other business code a success
-// carried keeps its status. All three travel in the Anthropic error
-// envelope, with the vendor's own message. Every other answer — the
-// credential refusals 401 and 403 among them — passes through untouched
-// for the classification above this transport, and a streamed success is
-// never buffered here: it is the stream the client reads as it arrives.
+// its 405; a business refusal a success carried — an empty plan bucket
+// (code 1005) becomes 402 Payment Required, the status an exhausted balance
+// is, and any other non-zero code becomes 400 Bad Request — never keeps its
+// 2xx: a success status over an error envelope is a body the client reads
+// as a broken stream, exactly what this mapping exists to prevent. All of
+// them travel in the Anthropic error envelope, with the vendor's own
+// message. Every other answer — the credential refusals 401 and 403 among
+// them — passes through untouched for the classification above this
+// transport, and a streamed success is never buffered here: it is the
+// stream the client reads as it arrives.
 func mapStartPlanResponse(resp *http.Response) *http.Response {
 	if resp == nil {
 		return nil
@@ -285,6 +288,8 @@ func mapStartPlanResponse(resp *http.Response) *http.Response {
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
 		if code == startPlanInsufficientCode {
 			resp.StatusCode = http.StatusPaymentRequired
+		} else {
+			resp.StatusCode = http.StatusBadRequest
 		}
 	default:
 		return resp

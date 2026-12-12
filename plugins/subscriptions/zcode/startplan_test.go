@@ -1226,9 +1226,10 @@ func (s *startPlanStubTransport) RoundTrip(req *http.Request) (*http.Response, e
 
 // TestStartPlanTransportMapsTheBusinessRefusals proves the vendor's own
 // refusal envelope becomes the Anthropic error envelope the client reads:
-// the gate's refusal keeps its 405, an empty bucket becomes 402, another
-// business code keeps its status, a stream passes through byte for byte,
-// and a credential refusal is left to the classification above.
+// the gate's refusal keeps its 405, a business refusal a success carried is
+// never left a success — an empty bucket becomes 402, any other code
+// becomes 400 — a stream passes through byte for byte, and a credential
+// refusal is left to the classification above.
 func TestStartPlanTransportMapsTheBusinessRefusals(t *testing.T) {
 	gateMsg := "不支持此客户端，请使用官方 ZCode 客户端。"
 	emptyMsg := "Start Plan 余额不足，请切换模型或订阅 Coding Plan。"
@@ -1258,10 +1259,16 @@ func TestStartPlanTransportMapsTheBusinessRefusals(t *testing.T) {
 			wantContains: emptyMsg,
 		},
 		{
-			name:         "another business code keeps its status",
+			name:         "another business code becomes 400",
 			stub:         startPlanStubResponse{status: http.StatusOK, body: `{"code":4999,"msg":"其余的拒绝"}`},
-			wantStatus:   http.StatusOK,
+			wantStatus:   http.StatusBadRequest,
 			wantContains: "其余的拒绝",
+		},
+		{
+			name:         "a 200 business refusal is never left a success",
+			stub:         startPlanStubResponse{status: http.StatusOK, body: `{"code":1001,"msg":"计划已过期，请重新订阅。"}`},
+			wantStatus:   http.StatusBadRequest,
+			wantContains: "计划已过期，请重新订阅。",
 		},
 		{
 			name: "a stream passes through untouched",
