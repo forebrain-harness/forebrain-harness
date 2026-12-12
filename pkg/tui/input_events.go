@@ -426,13 +426,19 @@ func pendingByteForComposer() (byte, bool) {
 // handChunkToModal gives a chunk the reader has just read to the modal that
 // owns the input, and reports whether it did.
 //
-// It is the handover a platform that cannot gate terminal reads needs: there
-// the reader owns the fd and parks in a read it cannot cancel, so it keeps
-// reading while a modal is open and the bytes it takes are the modal's.
-// Where reads can be gated the reader stops instead, and the modal reads the
-// fd itself — the chunk belongs to the composer as it always did.
+// The modal owns the input for its whole lifetime, so a byte the reader takes
+// while it does is the modal's. Where reads cannot be gated (Windows, where a
+// poll cannot tell a ready console from an idle one) the reader keeps the
+// file and parks in a read it cannot cancel, and every byte it takes is the
+// modal's. Where reads can be gated the reader stops instead and the modal
+// reads the file itself — but the reader stops only once it has reached its
+// pause check, and a key typed in the window between the modal taking the
+// input and the reader reaching that check would otherwise go to the
+// composer: the person pressed Enter on the panel that just opened and the
+// panel never saw it. The bytes go to whoever owns the input, on every
+// platform.
 func handChunkToModal(chunk []byte) bool {
-	if canGateTerminalReads || !modalOwnsTerminalInput() {
+	if !modalOwnsTerminalInput() {
 		return false
 	}
 	keepTerminalInputForInputPipeline(chunk)

@@ -2899,3 +2899,58 @@ func TestReadRawInputEventsCtrlPEmitsThePaidTierSwitch(t *testing.T) {
 	}
 	_ = w.Close()
 }
+
+// A key typed while a modal owns the input belongs to the modal, on every
+// platform.
+//
+// The reader stops only once it has reached its pause check, and a modal
+// takes the input before that: a key typed in the window between the two
+// would otherwise go to the composer, and the person pressed a key on the
+// panel that just opened and the panel never saw it.
+func TestReaderHandsAKeyToTheModalThatOwnsTheInput(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe error: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	events := readRawInputEvents(ctx, r, io.Discard, stubRawInputController{}, testRawInputHistoryStore{})
+	t.Cleanup(func() {
+		cancel()
+		r.Close()
+		w.Close()
+		for range events {
+		}
+	})
+	// A modal owns the input and the reader has not stopped yet: the window
+	// the handover covers. The depth is the ownership signal, so the reader
+	// reads and the key is the modal's.
+	interactiveInputPauseDepth.Store(1)
+	t.Cleanup(func() { interactiveInputPauseDepth.Store(0) })
+
+	if _, err := w.WriteString("x"); err != nil {
+		t.Fatalf("write to the reader: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if b, ok := takePendingTerminalInputByte(); ok {
+			if b != 'x' {
+				t.Fatalf("the modal got %q, want the key that was typed", b)
+			}
+			return
+		}
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				t.Fatal("the input pipeline closed before the key reached the modal")
+			}
+			if ev.kind == inputEventDraft && ev.draft != "" {
+				t.Fatalf("the composer took the key a modal owns: %q", ev.draft)
+			}
+		case <-time.After(5 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the key never reached the modal that owns the input")
+		}
+	}
+}

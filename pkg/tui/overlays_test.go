@@ -5743,8 +5743,10 @@ func TestConnectPanelReportsBusyInputInsteadOfPrinting(t *testing.T) {
 	if text := transcriptText(box.r); strings.Contains(text, "QK7M-2PLX") || strings.Contains(text, "Sign in with") {
 		t.Fatalf("transcript = %q, want the page kept out of it", text)
 	}
-	if depth := interactiveInputPauseDepth.Load(); depth != 0 {
-		t.Fatalf("input pause depth = %d, want it untouched", depth)
+	// The panel found the terminal held by another modal and never took it,
+	// so the depth is the hold this case put there, untouched.
+	if depth := interactiveInputPauseDepth.Load(); depth != 1 {
+		t.Fatalf("input pause depth = %d, want the holder's own depth untouched", depth)
 	}
 }
 
