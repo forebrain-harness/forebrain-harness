@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/hook"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 )
 
@@ -52,5 +53,41 @@ func TestRunReturnsTheSessionBusyRefusalAsItIs(t *testing.T) {
 	const sentence = "This conversation is running on another surface (the terminal or the web); send again when it finishes there."
 	if err.Error() != sentence {
 		t.Fatalf("error text = %q, want the store's own sentence %q", err.Error(), sentence)
+	}
+}
+
+// A hook's agent is a nested call, not a turn of this conversation: what it
+// says is the hook's result, and the conversation never shows it. The hook
+// runs on the dispatching turn's context, so without a muted stream the
+// foreground sink would paint the hook's thinking and its answer as the
+// conversation's own — the same cross-talk a subagent causes when it inherits
+// that sink.
+func TestRunAgentHookDoesNotStreamIntoTheDispatchingTurn(t *testing.T) {
+	home := t.TempDir()
+	forkLLM := &speakingLLMForTest{}
+	owner := &Runner{
+		Deps:    &Deps{Home: home, WorkspaceRoot: home, AgentName: "main"},
+		forkLLM: forkLLM,
+		mainCfg: AgentConfigYAML{Description: "main system"},
+	}
+
+	// The dispatching turn's own sink, the one the conversation paints from.
+	turn := &dispatchingTurnSinkProbe{}
+	turnCtx := llm.WithStreamSink(context.Background(), turn.sink())
+
+	out, err := owner.RunAgentHook(turnCtx, "summarize the change")
+	if err != nil {
+		t.Fatalf("RunAgentHook: %v", err)
+	}
+	if out != "the fork's answer" {
+		t.Fatalf("hook result = %q, want the hook agent's own answer", out)
+	}
+	if forkLLM.reasoned == 0 {
+		t.Fatal("the hook's agent was never called")
+	}
+
+	reasoning, deltas := turn.seen()
+	if len(reasoning) != 0 || len(deltas) != 0 {
+		t.Fatalf("the hook's stream reached the dispatching turn's sink: reasoning=%v deltas=%v, want none", reasoning, deltas)
 	}
 }

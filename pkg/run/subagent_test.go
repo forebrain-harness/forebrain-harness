@@ -3635,15 +3635,15 @@ func TestFrontForkChildCarriesItsOwnIdentity(t *testing.T) {
 	}
 }
 
-// forkStreamingLLMForTest is a fork's model: it says something — a thought
-// and an answer — the way a provider does, through the stream sink the
-// request went out on.
-type forkStreamingLLMForTest struct {
+// speakingLLMForTest is a model that says something — a thought and an
+// answer — the way a provider does, through the stream sink the request went
+// out on. A subagent's fork and a hook's agent are both driven through it.
+type speakingLLMForTest struct {
 	mu       sync.Mutex
 	reasoned int
 }
 
-func (f *forkStreamingLLMForTest) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+func (f *speakingLLMForTest) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
 	sink := llm.StreamSinkFrom(ctx)
 	if sink != nil {
 		if sink.OnReasoningDelta != nil {
@@ -3760,7 +3760,7 @@ func TestForkContinuationStreamsIntoItsOwnViewNotTheDispatchingTurn(t *testing.T
 		t.Fatalf("freeze fork system: %v", err)
 	}
 
-	forkLLM := &forkStreamingLLMForTest{}
+	forkLLM := &speakingLLMForTest{}
 	events := &forkEventProbe{}
 	owner := &Runner{
 		Deps:             &Deps{Home: home, WorkspaceRoot: home, AgentName: "main", SessionStore: store, RunRT: runSvc},

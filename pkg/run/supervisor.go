@@ -438,7 +438,14 @@ func (r *Runner) RunAgentHook(ctx context.Context, task string) (string, error) 
 	if r == nil {
 		return "", fmt.Errorf("nil runner")
 	}
-	out, err := RunFork(ctx, RunParams{
+	// A hook's agent is a nested call, not a turn of this conversation: its
+	// answer is the hook's result, and none of it belongs on screen. The
+	// dispatching turn's foreground sink would paint the hook's thinking and
+	// its text as the conversation's own — the same cross-talk a subagent
+	// would cause if it inherited that sink — so the nested run goes out on a
+	// muted stream, the treatment a compaction or a suggestion gets. What the
+	// hook says is the hook's return value; the conversation never sees it.
+	out, err := RunFork(llm.WithMutedForegroundStream(ctx), RunParams{
 		LLM:           r.ForkLLM(),
 		CacheSafe:     &CacheSafeParams{SystemPrompt: r.MainAgentDescription()},
 		UserPrompt:    task,
