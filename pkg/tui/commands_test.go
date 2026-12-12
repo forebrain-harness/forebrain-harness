@@ -3863,7 +3863,7 @@ func TestReplayTimelineRebuildsCompactionCards(t *testing.T) {
 	require.Equal([]string{
 		"user:first question", "assistant:first answer",
 		"user:second question",
-		compactTitleDone + ":182.4k → 12.3k tokens (−93%) 14.2s",
+		compactTitleDone + ":182.4k → 12.3k tokens (−93%) 14s",
 		"assistant:second answer",
 		compactTitleCancelled + ":",
 	}, order)
@@ -5171,14 +5171,15 @@ func TestPeersFooterNamesOnlyTheKeysItHas(t *testing.T) {
 	}
 }
 
-// Every row of /peers says how long it has been waiting: the background
-// conversation's own last write, and how long the held message has waited, in
-// the same words the agent roster uses (owner 2026-12-12).
+// Every row of /peers says how long ago the agent it names last said
+// anything: the background conversation's own registration, and the held
+// message's sender, in the same words the agent roster uses
+// (owner 2026-12-12).
 func TestPeersNamesHowLongEveryRowHasWaited(t *testing.T) {
 	session := &peersTestSession{
 		bg: []BackgroundConversation{{SessionID: "conv-bg", Title: "batch run 41", Phase: "running", ActiveAgo: "3m"}},
 		held: []process.HeldPeerMessage{{
-			MsgID: "held-1", FromName: "planner", HeldAtMs: time.Now().Add(-5 * time.Minute).UnixMilli(),
+			MsgID: "held-1", FromName: "planner", SenderActiveAgo: "5m",
 		}},
 	}
 	selector := &stubSelector{selectRichIdx: 0, selectRichOK: true}
@@ -5197,7 +5198,7 @@ func TestPeersNamesHowLongEveryRowHasWaited(t *testing.T) {
 		t.Fatalf("the background row does not say how long it wrote nothing: %+v", items[0])
 	}
 	if !strings.Contains(items[1].Description, "5m") {
-		t.Fatalf("the held row does not say how long it has waited: %+v", items[1])
+		t.Fatalf("the held row does not say how long its sender said nothing: %+v", items[1])
 	}
 }
 

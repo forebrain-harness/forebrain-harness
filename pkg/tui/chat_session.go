@@ -2054,7 +2054,7 @@ func (s *ChatSession) BackgroundConversations(sessionID string) []BackgroundConv
 			Title:     s.backgroundConversationTitle(sid),
 			Phase:     backgroundPhaseFor(r.Phase),
 			RunID:     r.RunID,
-			ActiveAgo: s.backgroundConversationAge(r.RunID, nil),
+			ActiveAgo: s.backgroundConversationAge(),
 		}
 		ids = append(ids, sid)
 	}
@@ -2082,7 +2082,7 @@ func (s *ChatSession) BackgroundConversations(sessionID string) []BackgroundConv
 			Title:     s.backgroundConversationTitle(sid),
 			Phase:     strongestChildPhase(live, sid),
 			RunID:     "",
-			ActiveAgo: s.backgroundConversationAge("", childRunIDs(live, sid)),
+			ActiveAgo: s.backgroundConversationAge(),
 		}
 		ids = append(ids, sid)
 	}
@@ -2099,45 +2099,22 @@ func (s *ChatSession) BackgroundConversations(sessionID string) []BackgroundConv
 	return out
 }
 
-// backgroundConversationAge is how long since the conversation's run last
-// wrote anything: the run row's own last update, in the words the peer roster
-// uses (owner 2026-12-12).
-func (s *ChatSession) backgroundConversationAge(runID string, childIDs []string) string {
-	runs := s.runSvc()
-	if runs == nil {
+// backgroundConversationAge is how long since this process's own registration
+// last said anything about itself, in the words the peer roster uses.
+//
+// The age of an agent is the age of the record that speaks for it, and a
+// background conversation of this process is spoken for by this process's own
+// registration — the same record another machine's peer roster reads when it
+// lists this process's agents. So the number here is the number that roster
+// shows, not a second measurement of the same thing (owner 2026-12-12).
+//
+// Empty when this process is not registered: a surface with no registration
+// has no age to show.
+func (s *ChatSession) backgroundConversationAge() string {
+	if s == nil || s.Env == nil {
 		return ""
 	}
-	ids := make([]string, 0, len(childIDs)+1)
-	if runID != "" {
-		ids = append(ids, runID)
-	}
-	ids = append(ids, childIDs...)
-	newest := int64(0)
-	for _, id := range ids {
-		row, err := runs.GetRun(context.Background(), id)
-		if err != nil || row == nil {
-			continue
-		}
-		if row.UpdatedAt > newest {
-			newest = row.UpdatedAt
-		}
-	}
-	if newest == 0 {
-		return ""
-	}
-	return run.ActiveAgoWord(time.Since(time.UnixMilli(newest)))
-}
-
-// childRunIDs are the run ids of the child runs a conversation still has.
-func childRunIDs(live []run.LiveRun, conversationSessionID string) []string {
-	var ids []string
-	for _, r := range live {
-		if r.Kind != run.RunKindSubagent || strings.TrimSpace(r.ParentSessionID) != conversationSessionID {
-			continue
-		}
-		ids = append(ids, r.RunID)
-	}
-	return ids
+	return s.Env.SelfActiveAgo()
 }
 
 // backgroundConversationTitle is the conversation's own title, its id when it

@@ -16,7 +16,6 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/migrate"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
-	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
@@ -3259,10 +3258,11 @@ func heldPeerRowDescription(held process.HeldPeerMessage) string {
 			parts = append(parts, preview)
 		}
 	}
-	// How long the message has been waiting, in the same words the agent
-	// roster uses (owner 2026-12-12).
-	if held.HeldAtMs > 0 {
-		parts = append(parts, run.ActiveAgoWord(time.Since(time.UnixMilli(held.HeldAtMs))))
+	// The sender's own age, in the same words the agent roster uses: the
+	// number its row carries there, so one agent wears one age everywhere
+	// (owner 2026-12-12).
+	if age := strings.TrimSpace(held.SenderActiveAgo); age != "" {
+		parts = append(parts, age)
 	}
 	return strings.Join(parts, " ")
 }

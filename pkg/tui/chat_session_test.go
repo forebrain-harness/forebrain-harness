@@ -17712,7 +17712,7 @@ func TestCompactFrameStartsAndStopsAnimationTicker(t *testing.T) {
 		t.Fatalf("header %q / bar %q", header, bar)
 	}
 
-	r.RenderFrame(Frame{Kind: FrameMemoryCompact, Title: compactTitleDone, StepID: "compact-1", Summary: "182.4k → 12.3k tokens (−93%) 14.2s", Final: true})
+	r.RenderFrame(Frame{Kind: FrameMemoryCompact, Title: compactTitleDone, StepID: "compact-1", Summary: "182.4k → 12.3k tokens (−93%) 14s", Final: true})
 	r.mu.Lock()
 	stoppedTicker := r.compactAnimationTicker
 	r.mu.Unlock()
@@ -34649,6 +34649,64 @@ func TestBackgroundConversationsListsTheConversationsLeftBehind(t *testing.T) {
 		if bg.SessionID == "conv-cur" {
 			t.Fatalf("the conversation on screen is listed as background: %+v", bg)
 		}
+	}
+}
+
+// A background conversation wears this process's own age: the age of the
+// registration that speaks for it, which is the same number the peer roster
+// shows for this process's agents (owner 2026-12-12).
+func TestBackgroundConversationsWearThisProcessesOwnAge(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest error: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	for _, id := range []string{"conv-a", "conv-cur"} {
+		if err := sessions.Ensure(ctx, id, id); err != nil {
+			t.Fatalf("Ensure %s error: %v", id, err)
+		}
+	}
+	cs := sessionEnv{Home: home, SessStore: sessions}.session()
+	cs.SetViewingSession("conv-cur")
+	ctl := cs.tuiController()
+	stopped := make(chan struct{})
+	if !ctl.Track("run-a", "conv-a", func() { close(stopped) }) {
+		t.Fatal("track the background run")
+	}
+	t.Cleanup(func() { _ = cs.CancelSessionRun("conv-a") })
+
+	// With no registration this process has no age to show, and says nothing.
+	background := cs.BackgroundConversations("conv-cur")
+	if len(background) != 1 {
+		t.Fatalf("the background list = %+v, want the conversation whose run is live", background)
+	}
+	if background[0].ActiveAgo != "" {
+		t.Fatalf("an unregistered process wears an age: %q", background[0].ActiveAgo)
+	}
+
+	// Registered, the row carries this process's own age — the one the peer
+	// roster shows for this process's agents.
+	// The peer service registers only where its directories are set, so the
+	// test gives it its own.
+	base := t.TempDir()
+	t.Setenv("FOREBRAIN_PEERS_DIR", filepath.Join(base, "peers"))
+	t.Setenv("FOREBRAIN_PEER_SOCKET_DIR", filepath.Join(base, "sockets"))
+	stop := cs.Env.StartPeers(ctx, process.PeerSurface{Kind: "tui"})
+	t.Cleanup(stop)
+	want := cs.Env.SelfActiveAgo()
+	if want == "" {
+		t.Fatal("a registered process has no age of its own")
+	}
+	background = cs.BackgroundConversations("conv-cur")
+	if len(background) != 1 {
+		t.Fatalf("the background list = %+v, want the conversation whose run is live", background)
+	}
+	if background[0].ActiveAgo != want {
+		t.Fatalf("the background row wears %q, want this process's own age %q",
+			background[0].ActiveAgo, want)
 	}
 }
 

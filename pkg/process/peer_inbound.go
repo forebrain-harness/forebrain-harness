@@ -147,6 +147,13 @@ type HeldPeerMessage struct {
 	// Cause is why it was held: event.PeerHoldCause*.
 	Cause    string
 	HeldAtMs int64
+	// SenderActiveAgo is how long ago the sender's own registration last
+	// said anything about itself, in the words the peer roster uses
+	// ("just now", "45m"). It is the sender's age, not the message's wait:
+	// the same number the sender's row carries in the peer roster, so one
+	// agent wears one age everywhere (owner 2026-12-12). Empty when the
+	// sender's registration cannot be read.
+	SenderActiveAgo string
 }
 
 // peerArrival is one frame that reached the pipeline, with everything the
@@ -181,6 +188,9 @@ type heldPeerMessage struct {
 	target   peerTarget
 	cause    string
 	heldAt   time.Time
+	// senderActiveAgo is how long ago the sender's registration last said
+	// anything about itself, in the words the peer roster uses.
+	senderActiveAgo string
 }
 
 // peerIdleSubscription is one peer waiting to be told when a conversation goes
@@ -511,6 +521,10 @@ func (in *peerInbox) hold(ctx context.Context, a peerArrival, envelope string, p
 		target:   target,
 		cause:    cause,
 		heldAt:   time.Now(),
+		// The sender's own age, read from the registration that speaks for
+		// it: the same number its row carries in the peer roster, so one
+		// agent wears one age everywhere (owner 2026-12-12).
+		senderActiveAgo: in.senderActiveAgo(a.Frame.From),
 	}
 	in.mu.Lock()
 	in.held = append(in.held, held)
@@ -1334,6 +1348,9 @@ func (in *peerInbox) heldMessages(sessionID string) []HeldPeerMessage {
 			Body:     peerEnvelopeBody(held.envelope),
 			Cause:    held.cause,
 			HeldAtMs: held.heldAt.UnixMilli(),
+			// The sender's age, read when the message was held: the same
+			// number its row carries in the peer roster (owner 2026-12-12).
+			SenderActiveAgo: held.senderActiveAgo,
 		})
 	}
 	return out
