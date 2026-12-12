@@ -446,6 +446,31 @@ describe('SubscriptionLoginModal', () => {
     expect(meter.text()).toContain('周 0% 2026-12-20')
   })
 
+  // A plan that meters each model on its own shows one share per model and
+  // the shared reset date: the model names are the data.
+  it('shows the per-model balances under the account', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue(subscriptions())
+    vi.spyOn(forebrainApi, 'subscriptionOffers').mockResolvedValue([offer({ provider: 'volcengine' })])
+    vi.spyOn(forebrainApi, 'subscriptionUsage').mockResolvedValue({
+      supported: true,
+      signedIn: true,
+      windows: [],
+      models: [
+        { model: 'GLM-5.4', name: 'GLM-5.4', remaining_percent: 100 },
+        { model: 'GLM-5.2', name: 'GLM-5.2', remaining_percent: 60 },
+      ],
+    })
+
+    const wrapper = mountModal()
+    await flushPromises()
+    await wrapper.find('[data-subscription="volcengine"]').trigger('click')
+    await flushPromises()
+
+    const meter = wrapper.find('[data-testid="models-plan-usage"]')
+    expect(meter.exists()).toBe(true)
+    expect(meter.text()).toBe('GLM-5.4 100% · GLM-5.2 60%')
+  })
+
   // A sign-in that meters nothing (and one whose meter the vendor refuses)
   // leaves the bar as it was: the account line is what the page promises.
   it('draws no meter when the plan does not report one', async () => {

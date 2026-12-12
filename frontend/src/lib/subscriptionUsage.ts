@@ -11,7 +11,7 @@
  */
 import type { Locale } from '@/locales'
 import { tIn } from '@/locales'
-import type { SubscriptionUsage, SubscriptionUsageWindow } from './api'
+import type { SubscriptionUsage, SubscriptionUsageModel, SubscriptionUsageWindow } from './api'
 
 /**
  * The plan meter as one line of figures, or '' when there is nothing to show:
@@ -26,6 +26,10 @@ export function formatSubscriptionUsage(
   locale: Locale,
   now: Date = new Date(),
 ): string {
+  const models = usage?.models ?? []
+  if (models.length) {
+    return formatModelUsage(models, now)
+  }
   const windows = usage?.windows ?? []
   const parts: string[] = []
   for (const window of windows) {
@@ -33,6 +37,54 @@ export function formatSubscriptionUsage(
     if (part) parts.push(part)
   }
   return parts.join(' · ')
+}
+
+/**
+ * A plan that meters each model on its own reads as one share per model,
+ * followed by the shared reset date — 「GLM-5.4 100% · GLM-5.2 100% · 2026-12-14」.
+ *
+ * The model names are the data: the window labels (5h, week) belong to the
+ * window meter and would be a wrong answer here.
+ *
+ * The reset is the earliest moment any of the buckets refills, shown as the
+ * time of day when that is today and as its date when it is later.
+ */
+function formatModelUsage(models: SubscriptionUsageModel[], now: Date): string {
+  const parts: string[] = []
+  let earliest: Date | null = null
+  for (const model of models) {
+    const reset = readMoment(model.resets_at)
+    if (reset && (!earliest || reset.getTime() < earliest.getTime())) earliest = reset
+    const label = (model.name ?? '').trim() || (model.model ?? '').trim()
+    if (!label) continue
+    if (typeof model.remaining_percent !== 'number') continue
+    parts.push(`${label} ${model.remaining_percent}%`)
+  }
+  if (!parts.length) return ''
+  if (earliest) parts.push(modelResetSuffix(earliest, now))
+  return parts.join(' · ')
+}
+
+/**
+ * When the per-model buckets refill, in the reader's own calendar: the time of
+ * day when they refill today, their date when they refill later.
+ */
+function modelResetSuffix(at: Date, now: Date): string {
+  if (sameLocalDay(at, now)) return localClock(at)
+  return localDate(at)
+}
+
+/**
+ * A moment the vendor published, or null when it published none this build can
+ * read: never an invalid date, never a year nobody lived in.
+ */
+function readMoment(raw: string | undefined): Date | null {
+  const text = typeof raw === 'string' ? raw.trim() : ''
+  if (!text) return null
+  const at = new Date(text)
+  if (!Number.isFinite(at.getTime())) return null
+  if (at.getFullYear() < 2000) return null
+  return at
 }
 
 /**

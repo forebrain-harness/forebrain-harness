@@ -68,4 +68,36 @@ describe('subscriptionState', () => {
     )
     expect(accountDetail(t, account({ envKey: true }))).toBe('环境变量提供')
   })
+
+  it('writes the plan end beside the plan, in the reader\'s own calendar', () => {
+    setLocale('zh')
+    const withEnd = account({
+      detail: 'ZCODE WEEKEND BUILD',
+      planExpiresAt: new Date(2026, 11, 14, 9, 0).toISOString(),
+    })
+    expect(accountLine(t, withEnd)).toBe('wubinwill@gmail.com（ZCODE WEEKEND BUILD · 12月14日 09:00）')
+    // A plan with no published end says nothing about one.
+    expect(accountLine(t, account({ detail: 'ZCODE WEEKEND BUILD' }))).toBe(
+      'wubinwill@gmail.com（ZCODE WEEKEND BUILD）',
+    )
+    // An end this build cannot read shows nothing at all.
+    expect(
+      accountLine(t, account({ detail: 'Pro', planExpiresAt: 'not a moment' })),
+    ).toBe('wubinwill@gmail.com（Pro）')
+    expect(accountLine(t, account({ detail: 'Pro', planExpiresAt: '1970-01-01T00:00:00Z' }))).toBe(
+      'wubinwill@gmail.com（Pro）',
+    )
+  })
+
+  it('speaks the plan end in English when the reader reads English', () => {
+    setLocale('en')
+    const withEnd = account({
+      detail: 'ZCODE WEEKEND BUILD',
+      planExpiresAt: new Date(2026, 11, 14, 9, 0).toISOString(),
+    })
+    const line = accountLine(t, withEnd)
+    expect(line.startsWith('wubinwill@gmail.com（ZCODE WEEKEND BUILD · ')).toBe(true)
+    expect(line).not.toContain('12月')
+    expect(line.endsWith('）')).toBe(true)
+  })
 })

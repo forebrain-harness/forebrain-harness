@@ -501,6 +501,42 @@ func TestOfferCarriesTheListingCapabilities(t *testing.T) {
 	require.Nil(t, legacy.SupportsJSONSchemaOutput)
 }
 
+// TestTheNewUsageAndAccountFieldsAreAdditive proves the two new fields
+// change nothing that was there before: a usage that carries no models and an
+// account that carries no expiry mean exactly what they mean today, and the
+// fields that are set survive where they are set.
+func TestTheNewUsageAndAccountFieldsAreAdditive(t *testing.T) {
+	// The zero values are the old answers, unchanged.
+	usage := Usage{}
+	require.Nil(t, usage.Models)
+	require.Empty(t, usage.Windows)
+	account := Account{Name: "wubinwill@gmail.com", Detail: "Pro"}
+	require.True(t, account.PlanExpiresAt.IsZero())
+
+	// The fields that are set survive where they are set.
+	percent := 100
+	remaining, total := int64(100_000_000), int64(100_000_000)
+	usage.Models = []ModelUsage{{
+		Model:            "GLM-5.4",
+		Name:             "GLM-5.4",
+		RemainingPercent: &percent,
+		RemainingUnits:   &remaining,
+		TotalUnits:       &total,
+		ResetsAt:         time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
+	}}
+	require.Len(t, usage.Models, 1)
+	require.Equal(t, "GLM-5.4", usage.Models[0].Model)
+	require.Equal(t, 100, *usage.Models[0].RemainingPercent)
+	require.Equal(t, int64(100_000_000), *usage.Models[0].RemainingUnits)
+	require.Equal(t, int64(100_000_000), *usage.Models[0].TotalUnits)
+	require.Equal(t, time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC), usage.Models[0].ResetsAt)
+
+	account.PlanExpiresAt = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	require.Equal(t, time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC), account.PlanExpiresAt)
+	require.Equal(t, "wubinwill@gmail.com", account.Name)
+	require.Equal(t, "Pro", account.Detail)
+}
+
 // TestProvisionRowsAcceptsTheNewOfferFields proves an offer that carries the
 // new fields provisions exactly like one that does not.
 //

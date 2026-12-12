@@ -70,14 +70,18 @@ type subscriptionRow struct {
 
 // subscriptionAccount is who a stored sign-in belongs to, as the page shows
 // it: the identity the person recognizes, the plan or organization beside it,
-// and the two honesty flags — EnvKey (the environment provides this sign-in,
-// so it cannot be removed here) and SharedPath (the login file belongs to
-// another program, which the same sign-in also logs in).
+// the two honesty flags — EnvKey (the environment provides this sign-in, so
+// it cannot be removed here) and SharedPath (the login file belongs to
+// another program, which the same sign-in also logs in) — and the moment the
+// plan the account holds ends, when the vendor publishes one.
 type subscriptionAccount struct {
 	Name       string `json:"name"`
 	Detail     string `json:"detail,omitempty"`
 	EnvKey     bool   `json:"env_key,omitempty"`
 	SharedPath string `json:"shared_path,omitempty"`
+	// PlanExpiresAt is an RFC 3339 moment, or absent when the vendor
+	// published no plan end.
+	PlanExpiresAt string `json:"plan_expires_at,omitempty"`
 }
 
 // subscriptionOffer is one model a finished sign-in unlocked, as the picker
@@ -255,7 +259,11 @@ func readSubscriptionAccount(ctx context.Context, sub subscription.Subscription,
 	if !ok || acct.Name == "" {
 		return nil
 	}
-	return &subscriptionAccount{Name: acct.Name, Detail: acct.Detail, EnvKey: acct.EnvKey, SharedPath: acct.SharedPath}
+	row := &subscriptionAccount{Name: acct.Name, Detail: acct.Detail, EnvKey: acct.EnvKey, SharedPath: acct.SharedPath}
+	if !acct.PlanExpiresAt.IsZero() {
+		row.PlanExpiresAt = acct.PlanExpiresAt.UTC().Format(time.RFC3339)
+	}
+	return row
 }
 
 // subscriptionCanLogout says whether a surface may offer the sign-out: the
@@ -633,6 +641,25 @@ type subscriptionUsageWindow struct {
 	ResetsAt string `json:"resets_at,omitempty"`
 }
 
+// subscriptionUsageModel is one model's balance in a plan that meters each
+// model on its own.
+type subscriptionUsageModel struct {
+	// Model is the wire id the vendor meters the model under.
+	Model string `json:"model"`
+	// Name is the vendor's own display name for it; absent when it published
+	// none.
+	Name string `json:"name,omitempty"`
+	// RemainingPercent is the share of the allowance the model still has.
+	// Absent when the vendor published no total to take the share of.
+	RemainingPercent *int `json:"remaining_percent,omitempty"`
+	// RemainingUnits and TotalUnits are the numbers the share came from.
+	RemainingUnits *int64 `json:"remaining_units,omitempty"`
+	TotalUnits     *int64 `json:"total_units,omitempty"`
+	// ResetsAt is an RFC 3339 moment, or absent when the vendor published
+	// none.
+	ResetsAt string `json:"resets_at,omitempty"`
+}
+
 // handleSubscriptionUsage serves a plan's remaining allowance for one
 // subscription. A subscription with no meter answers supported=false rather
 // than an error: the page asks every sign-in, and "this plan does not meter
@@ -666,7 +693,7 @@ func (s *Server) handleSubscriptionUsage(w http.ResponseWriter, r *http.Request)
 	// A machine with no stored login has no meter to paint, whatever the
 	// subscription answered: the page shows the sign-in state alone.
 	if !found {
-		writeJSON(w, map[string]any{"supported": true, "signed_in": false, "windows": []subscriptionUsageWindow{}})
+		writeJSON(w, map[string]any{"supported": true, "signed_in": false, "windows": []subscriptionUsageWindow{}, "models": []subscriptionUsageModel{}})
 		return
 	}
 	windows := make([]subscriptionUsageWindow, 0, len(usage.Windows))
@@ -681,10 +708,25 @@ func (s *Server) handleSubscriptionUsage(w http.ResponseWriter, r *http.Request)
 		}
 		windows = append(windows, row)
 	}
+	models := make([]subscriptionUsageModel, 0, len(usage.Models))
+	for _, model := range usage.Models {
+		row := subscriptionUsageModel{
+			Model:            model.Model,
+			Name:             model.Name,
+			RemainingPercent: model.RemainingPercent,
+			RemainingUnits:   model.RemainingUnits,
+			TotalUnits:       model.TotalUnits,
+		}
+		if !model.ResetsAt.IsZero() {
+			row.ResetsAt = model.ResetsAt.UTC().Format(time.RFC3339)
+		}
+		models = append(models, row)
+	}
 	writeJSON(w, map[string]any{
 		"supported": true,
 		"signed_in": found,
 		"model":     usage.Model,
 		"windows":   windows,
+		"models":    models,
 	})
 }

@@ -94,8 +94,27 @@ type zcodeCredential struct {
 	// without carrying it, and enough to tell a rejected one from a
 	// replacement.
 	PATFingerprint string `json:"pat_fingerprint,omitempty"`
+	// StartPlan is the Start Plan the account holds, as the last balance
+	// read saw it. It is display-only — the account line names the plan and
+	// its end, and the numbers a surface shows always come from a live
+	// read.
+	StartPlan *zcodeStartPlanSnapshot `json:"start_plan,omitempty"`
 	// UpdatedAt is when this record was written. The newer record wins.
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// zcodeStartPlanSnapshot is the Start Plan, as one balance read saw it.
+//
+// The plan's name and its end are known only after a live read, while an
+// account is read locally, so the snapshot is what lets the account line name
+// the plan without asking the vendor.
+type zcodeStartPlanSnapshot struct {
+	// Name is the plan's own name, as the vendor spells it.
+	Name string `json:"name,omitempty"`
+	// ExpiresAt is when the plan ends.
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
+	// SeenAt is when this build read the plan.
+	SeenAt time.Time `json:"seen_at"`
 }
 
 // credentialVersion is the format version this build writes.

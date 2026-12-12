@@ -492,3 +492,98 @@ func TestSubscriptionsAPIUsage(t *testing.T) {
 	rec = do(http.MethodGet, "/api/subscriptions/chatgpt/usage")
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
 }
+
+// The per-model balances and the plan end ride the DTO: a plan that meters
+// each model on its own answers one row per model, and the account row says
+// when the plan ends.
+func TestSubscriptionsAPIUsageCarriesThePerModelBalances(t *testing.T) {
+	_, do := modelsPageServer(t)
+	chatGPT, _ := loginStubs(t)
+	previous := gatewaySubscriptions
+	gatewaySubscriptions = func() []subscription.Subscription { return []subscription.Subscription{chatGPT} }
+	t.Cleanup(func() { gatewaySubscriptions = previous })
+
+	percent := 100
+	remaining, total := int64(100_000_000), int64(100_000_000)
+	chatGPT.mu.Lock()
+	chatGPT.usage = subscription.Usage{Models: []subscription.ModelUsage{{
+		Model:            "GLM-5.4",
+		Name:             "GLM-5.4",
+		RemainingPercent: &percent,
+		RemainingUnits:   &remaining,
+		TotalUnits:       &total,
+		ResetsAt:         time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
+	}}}
+	chatGPT.usageFound = true
+	chatGPT.mu.Unlock()
+
+	rec := do(http.MethodGet, "/api/subscriptions/chatgpt/usage")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var body struct {
+		Supported bool `json:"supported"`
+		Models    []struct {
+			Model            string `json:"model"`
+			Name             string `json:"name"`
+			RemainingPercent *int   `json:"remaining_percent"`
+			RemainingUnits   *int64 `json:"remaining_units"`
+			TotalUnits       *int64 `json:"total_units"`
+			ResetsAt         string `json:"resets_at"`
+		} `json:"models"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.True(t, body.Supported)
+	require.Len(t, body.Models, 1)
+	require.Equal(t, "GLM-5.4", body.Models[0].Model)
+	require.Equal(t, "GLM-5.4", body.Models[0].Name)
+	require.Equal(t, 100, *body.Models[0].RemainingPercent)
+	require.Equal(t, int64(100_000_000), *body.Models[0].RemainingUnits)
+	require.Equal(t, int64(100_000_000), *body.Models[0].TotalUnits)
+	require.Equal(t, "2026-12-14T09:00:00Z", body.Models[0].ResetsAt)
+}
+
+// The account row says when the plan the account holds ends, and says
+// nothing when the vendor published no end.
+func TestSubscriptionsAPIAccountCarriesThePlanEnd(t *testing.T) {
+	_, do := modelsPageServer(t)
+	chatGPT, _ := loginStubs(t)
+	chatGPT.state = turn.SignInCheck{State: turn.SignInUsable}
+	chatGPT.hasAccount = true
+	chatGPT.account = subscription.Account{
+		Name:          "dev@example.test",
+		Detail:        "ZCODE WEEKEND BUILD",
+		PlanExpiresAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
+	}
+	previous := gatewaySubscriptions
+	gatewaySubscriptions = func() []subscription.Subscription { return []subscription.Subscription{chatGPT} }
+	t.Cleanup(func() { gatewaySubscriptions = previous })
+
+	rec := do(http.MethodGet, "/api/subscriptions")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var list []struct {
+		Account *struct {
+			Name          string `json:"name"`
+			Detail        string `json:"detail"`
+			PlanExpiresAt string `json:"plan_expires_at"`
+		} `json:"account"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
+	require.Len(t, list, 1)
+	require.NotNil(t, list[0].Account)
+	require.Equal(t, "ZCODE WEEKEND BUILD", list[0].Account.Detail)
+	require.Equal(t, "2026-12-14T09:00:00Z", list[0].Account.PlanExpiresAt)
+
+	// An account whose plan has no published end says nothing about one.
+	chatGPT.account = subscription.Account{Name: "dev@example.test"}
+	rec = do(http.MethodGet, "/api/subscriptions")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var plain []struct {
+		Account *struct {
+			Name          string `json:"name"`
+			PlanExpiresAt string `json:"plan_expires_at"`
+		} `json:"account"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &plain))
+	require.Len(t, plain, 1)
+	require.NotNil(t, plain[0].Account)
+	require.Empty(t, plain[0].Account.PlanExpiresAt)
+}
