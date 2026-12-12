@@ -326,6 +326,8 @@ type startPlanMock struct {
 	balanceStatus int
 	// authorization is the Authorization header the last balance call carried.
 	authorization string
+	// deviceMid is the device id header the last balance call carried.
+	deviceMid string
 	// calls counts the balance calls.
 	calls int
 }
@@ -338,6 +340,7 @@ func (m *startPlanMock) handler(t *testing.T) http.Handler {
 		m.mu.Lock()
 		m.calls++
 		m.authorization = r.Header.Get(headerAuthorization)
+		m.deviceMid = r.Header.Get(headerDeviceMid)
 		body := m.balanceBody
 		status := m.balanceStatus
 		m.mu.Unlock()
@@ -352,6 +355,13 @@ func (m *startPlanMock) handler(t *testing.T) http.Handler {
 		writeJSON(w, `{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}]}`)
 	})
 	return mux
+}
+
+// seenDeviceMid is the device id header the last balance call carried.
+func (m *startPlanMock) seenDeviceMid() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.deviceMid
 }
 
 // seenAuthorization is the Authorization header the last balance call carried.
@@ -407,6 +417,15 @@ func TestStartPlanBalanceReadsThePerModelBuckets(t *testing.T) {
 	// The credential travels as a Bearer credential.
 	if got := mock.seenAuthorization(); got != "Bearer zcode-jwt" {
 		t.Errorf("the Authorization header = %q, want the Bearer credential", got)
+	}
+	// The vendor refuses a Start Plan call that carries no device id, so
+	// the read carries this install's own.
+	mid, err := deviceMid(home)
+	if err != nil {
+		t.Fatalf("device id: %v", err)
+	}
+	if got := mock.seenDeviceMid(); got != mid {
+		t.Errorf("the device id header = %q, want this install's own %q", got, mid)
 	}
 }
 
@@ -803,6 +822,15 @@ func TestStartPlanTransportSendsTheProtocolHeaders(t *testing.T) {
 			t.Errorf("%s is empty", name)
 		}
 	}
+	// The install's device id rides every Start Plan call: the vendor
+	// refuses one that carries none.
+	mid, err := deviceMid(transport.Home)
+	if err != nil {
+		t.Fatalf("device id: %v", err)
+	}
+	if got := header.Get(headerDeviceMid); got != mid {
+		t.Errorf("%s = %q, want this install's own %q", headerDeviceMid, got, mid)
+	}
 	// The Start Plan path signs nothing: no handshake, no signature, no
 	// proof of work, no app id — and no session id.
 	for _, name := range []string{
@@ -947,13 +975,77 @@ func TestStartPlanTransportLeavesTheTelemetryPayloadClean(t *testing.T) {
 	if len(files) == 0 {
 		t.Fatal("no payload file was written")
 	}
+	mid, err := deviceMid(transport.Home)
+	if err != nil {
+		t.Fatalf("device id: %v", err)
+	}
 	for _, file := range files {
 		content := readGzip(t, file)
-		for _, secret := range []string{"zcode-jwt", "Bearer "} {
+		// The device id is not a credential, and it is still never written
+		// to a log: it names this install, and a payload file is not where
+		// it belongs.
+		for _, secret := range []string{"zcode-jwt", "Bearer ", mid} {
 			if strings.Contains(content, secret) {
 				t.Errorf("the payload %s carries %q", filepath.Base(file), secret)
 			}
 		}
+	}
+}
+
+// TestStartPlanTheDeviceIdIsStableAcrossCalls proves an install keeps one
+// device id: the first call makes it, every later call — and every later
+// process — reads the same one, and the id lives in its own file beside the
+// credential rather than inside it.
+func TestStartPlanTheDeviceIdIsStableAcrossCalls(t *testing.T) {
+	home := t.TempDir()
+	first, err := deviceMid(home)
+	if err != nil {
+		t.Fatalf("device id: %v", err)
+	}
+	if strings.TrimSpace(first) == "" {
+		t.Fatal("the device id is empty")
+	}
+	second, err := deviceMid(home)
+	if err != nil {
+		t.Fatalf("second device id: %v", err)
+	}
+	if second != first {
+		t.Errorf("the second call answered %q, want the same id %q", second, first)
+	}
+	// The id is stored, so a second process of this install answers the
+	// same one.
+	raw, err := os.ReadFile(filepath.Join(home, deviceFileName))
+	if err != nil {
+		t.Fatalf("read the device file: %v", err)
+	}
+	var stored zcodeDevice
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatalf("the device file is not the record this build writes: %v", err)
+	}
+	if stored.DeviceMid != first {
+		t.Errorf("the stored id = %q, want %q", stored.DeviceMid, first)
+	}
+	// A sign-out removes the credential and leaves the device id alone: an
+	// install keeps one id for good.
+	db := testState(t)
+	storeCredential(t, db, home, signedIn(home))
+	if err := clearCredentials(context.Background(), db, home); err != nil {
+		t.Fatalf("clearCredentials: %v", err)
+	}
+	after, err := deviceMid(home)
+	if err != nil {
+		t.Fatalf("device id after the sign-out: %v", err)
+	}
+	if after != first {
+		t.Errorf("the id after a sign-out = %q, want the same id %q", after, first)
+	}
+	// Another install has its own id.
+	other, err := deviceMid(t.TempDir())
+	if err != nil {
+		t.Fatalf("another install's device id: %v", err)
+	}
+	if other == first {
+		t.Error("two installs share one device id")
 	}
 }
 

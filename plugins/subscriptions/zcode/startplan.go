@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -29,6 +31,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/anthropic"
 	"github.com/forebrain-harness/forebrain-harness/pkg/subscription"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
+	"github.com/google/uuid"
 )
 
 // The Start Plan's own facts.
@@ -161,7 +164,7 @@ func (startPlanSubscription) Probe(ctx context.Context, env subscription.Env) tu
 	if !ok || strings.TrimSpace(creds.JWT) == "" {
 		return turn.SignInCheck{State: turn.SignInMissing}
 	}
-	_, err = fetchStartPlanBalance(ctx, creds.JWT)
+	_, err = fetchStartPlanBalance(ctx, env.Home, creds.JWT)
 	switch {
 	case err == nil:
 		return turn.SignInCheck{State: turn.SignInUsable}
@@ -182,7 +185,7 @@ func (startPlanSubscription) Probe(ctx context.Context, env subscription.Env) tu
 // sign-in that ended could never be made once more.
 func (startPlanSubscription) Start(ctx context.Context, env subscription.Env, flow string) (subscription.Login, error) {
 	if creds, ok, err := loadCredentials(ctx, env.DB, env.Home); err == nil && ok && strings.TrimSpace(creds.JWT) != "" {
-		if _, err := fetchStartPlanBalance(ctx, creds.JWT); err == nil || !errors.Is(err, ErrLoginRejected) {
+		if _, err := fetchStartPlanBalance(ctx, env.Home, creds.JWT); err == nil || !errors.Is(err, ErrLoginRejected) {
 			// The stored credential is the one both plans spend: there is
 			// nothing to ask the browser for.
 			return &startPlanStoredLogin{}, nil
@@ -326,7 +329,7 @@ func (startPlanSubscription) Usage(ctx context.Context, env subscription.Env) (s
 	if !ok || strings.TrimSpace(creds.JWT) == "" {
 		return subscription.Usage{}, false, nil
 	}
-	balance, err := fetchStartPlanBalance(ctx, creds.JWT)
+	balance, err := fetchStartPlanBalance(ctx, env.Home, creds.JWT)
 	if err != nil {
 		return subscription.Usage{}, true, err
 	}
@@ -413,11 +416,17 @@ type startPlanBalance struct {
 //
 // The credential is the ZCode session JWT, sent as a Bearer credential; the
 // call has no body, is bounded by its own timeout, follows no redirect and
-// reads a bounded answer.
-func fetchStartPlanBalance(ctx context.Context, jwt string) (startPlanBalance, error) {
+// reads a bounded answer. It carries this install's device id beside the
+// credential, because the vendor refuses a Start Plan call without one.
+func fetchStartPlanBalance(ctx context.Context, home, jwt string) (startPlanBalance, error) {
+	mid, err := deviceMid(home)
+	if err != nil {
+		return startPlanBalance{}, err
+	}
 	endpoint := zcodeBaseURL + startPlanBalancePath + "?app_version=" + protocolVersion
 	header := http.Header{}
 	header.Set(headerAuthorization, "Bearer "+jwt)
+	header.Set(headerDeviceMid, mid)
 	status, payload, err := doZCode(ctx, startPlanBalanceTimeout, zcodeRequest{
 		method:         http.MethodGet,
 		url:            endpoint,
@@ -571,4 +580,96 @@ func cacheStartPlanSnapshot(ctx context.Context, env subscription.Env, creds zco
 	}
 	creds.StartPlan = snapshot
 	_, _ = storeCredentials(ctx, env.DB, env.Home, creds)
+}
+
+// --- the install's device id ------------------------------------------------
+
+// The device id ZCode's own source headers carry, and the file it lives in.
+const (
+	// headerDeviceMid is the header the vendor reads the install's device
+	// id from. ZCode sends it on every Start Plan call, and the vendor
+	// refuses one that carries none.
+	headerDeviceMid = "X-Device-Mid"
+	// deviceFileName is the file the id lives in, beside the credential.
+	//
+	// It is a file of its own on purpose: the credential record is removed
+	// by a sign-out, and an install keeps one device id for good.
+	deviceFileName = "zcode-device.json"
+)
+
+// zcodeDevice is this install's own device id.
+type zcodeDevice struct {
+	// DeviceMid is the id the vendor reads. It names this install, not the
+	// account: it is not a credential, and it never appears in a log or in
+	// an error.
+	DeviceMid string `json:"device_mid"`
+}
+
+// deviceMid answers this install's device id, making one the first time it is
+// asked.
+//
+// The id is read on every call rather than kept in memory: an install that
+// had none when a transport was built answers with the one it made, and two
+// processes of one install answer with the same id. A file another process
+// wrote wins over the one this process just made, so an install keeps one id.
+func deviceMid(home string) (string, error) {
+	path := filepath.Join(home, deviceFileName)
+	if id, ok := readDeviceMid(path); ok {
+		return id, nil
+	}
+	made := uuid.NewString()
+	if err := writeDeviceMid(path, made); err != nil {
+		// The error carries no id: the id is never printed anywhere.
+		return "", err
+	}
+	if stored, ok := readDeviceMid(path); ok {
+		return stored, nil
+	}
+	return made, nil
+}
+
+// readDeviceMid reads the stored id. A file that is not there, or not one this
+// build reads, answers no id: the caller makes a new one.
+func readDeviceMid(path string) (string, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	var stored zcodeDevice
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return "", false
+	}
+	id := strings.TrimSpace(stored.DeviceMid)
+	return id, id != ""
+}
+
+// writeDeviceMid stores the id through a unique temporary sibling and a
+// rename, so a reader never sees half an id and two processes never share one
+// temporary name.
+func writeDeviceMid(path, id string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(zcodeDevice{DeviceMid: id})
+	if err != nil {
+		return err
+	}
+	temporary, err := os.CreateTemp(dir, ".zcode-device-*.json")
+	if err != nil {
+		return err
+	}
+	name := temporary.Name()
+	defer func() {
+		// A rename that never happened must not leave the temporary behind.
+		_ = os.Remove(name)
+	}()
+	if _, err := temporary.Write(raw); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
 }

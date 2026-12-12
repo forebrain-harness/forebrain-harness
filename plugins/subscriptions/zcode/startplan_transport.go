@@ -115,6 +115,12 @@ func (t *startPlanTransport) roundTrip(req *http.Request) (*http.Response, error
 	if jwt == "" {
 		return nil, ErrNoLogin
 	}
+	// The vendor refuses a Start Plan call that carries no device id, so
+	// the id is read here, beside the credential.
+	mid, err := deviceMid(t.Home)
+	if err != nil {
+		return nil, err
+	}
 	out := req.Clone(ctx)
 	out.Header = req.Header.Clone()
 	out.Body = io.NopCloser(bytes.NewReader(mapped))
@@ -123,7 +129,7 @@ func (t *startPlanTransport) roundTrip(req *http.Request) (*http.Response, error
 	// nothing, and the coding plan's signature headers must not leak into
 	// it.
 	sanitizeSignatureHeaders(out.Header)
-	t.applyClientHeaders(out.Header, ctx)
+	t.applyClientHeaders(out.Header, ctx, mid)
 	out.Header.Set(headerAPIKey, jwt)
 	out.Header.Set(headerAuthorization, "Bearer "+jwt)
 	return t.baseTransport().RoundTrip(out)
@@ -132,9 +138,9 @@ func (t *startPlanTransport) roundTrip(req *http.Request) (*http.Response, error
 // applyClientHeaders puts the client's own headers on the request.
 //
 // It is the coding plan's identity set minus the signing headers and minus
-// the session id: the Start Plan path sends no session id, and it sends no
-// signature.
-func (t *startPlanTransport) applyClientHeaders(header http.Header, ctx context.Context) {
+// the session id, plus the install's device id: the Start Plan path sends no
+// session id, and it sends no signature.
+func (t *startPlanTransport) applyClientHeaders(header http.Header, ctx context.Context, deviceMid string) {
 	header.Set(headerAnthropicVer, zcodeAnthropicVersion)
 	header.Set(headerContentType, "application/json")
 	header.Set(headerUserAgent, zcodeUserAgent)
@@ -146,6 +152,7 @@ func (t *startPlanTransport) applyClientHeaders(header http.Header, ctx context.
 	header.Set(headerRequestID, uuid.NewString())
 	header.Set(headerTraceID, t.traceIDFor(ctx))
 	header.Set(headerSessionType, sessionTypeFor(t.sessionIDFor(ctx)))
+	header.Set(headerDeviceMid, deviceMid)
 	t.Identity.apply(header)
 }
 
