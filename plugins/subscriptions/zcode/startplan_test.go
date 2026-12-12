@@ -725,6 +725,326 @@ func TestStartPlanWithoutASignInReportsNothing(t *testing.T) {
 	}
 }
 
+// --- the model snapshot ------------------------------------------------------
+
+// startPlanQuotaBalance is a balance answer with three buckets: GLM-5.4 with
+// quota, GLM-5.3-Flash with none left, and GLM-5.2 with neither unit count
+// the vendor could have stated.
+func startPlanQuotaBalance(glm54Remaining int64) string {
+	flash := startPlanBalanceBucket("GLM-5.3-Flash", []string{"model:GLM-5.3-Flash"}, 100000000, 0, 1790003600)
+	// A bucket that states neither an available nor a remaining count.
+	glm52 := `{"entitlement_id":"ent-3","show_name":"GLM-5.2","meter":"model_usage","unit_type":"token","capabilities":["model:GLM-5.2"],"total_units":1000,"used_units":0,"expires_at":1790003600}`
+	return balanceAnswer(1790000000,
+		startPlanBalancePlan("zcode-v3-start-plan-1211-1", "ZCODE WEEKEND BUILD", "active", 1790100000),
+		startPlanBalanceBucket("GLM-5.4", []string{"model:glm-5.4"}, 100000000, glm54Remaining, 1790003600)+
+			","+flash+","+glm52)
+}
+
+// TestStartPlanTheSnapshotKeepsTheBuckets proves one balance read fills the
+// credential's model snapshot with one entry per bucket, in the vendor's own
+// order: what the bucket meters, as the vendor spells it, and what may still
+// be spent of it.
+func TestStartPlanTheSnapshotKeepsTheBuckets(t *testing.T) {
+	mock := &startPlanMock{balanceBody: startPlanQuotaBalance(8261526)}
+	withServer(t, mock.handler(t))
+	db := testState(t)
+	home := t.TempDir()
+	storeCredential(t, db, home, signedIn(home))
+
+	if _, _, err := (startPlanSubscription{}).Usage(context.Background(), subscription.Env{DB: db, Home: home}); err != nil {
+		t.Fatalf("usage: %v", err)
+	}
+	creds, _, err := loadCredentials(context.Background(), db, home)
+	if err != nil {
+		t.Fatalf("loadCredentials: %v", err)
+	}
+	if creds.StartPlan == nil {
+		t.Fatal("the snapshot was not cached")
+	}
+	models := creds.StartPlan.Models
+	if len(models) != 3 {
+		t.Fatalf("the snapshot holds %d models, want 3", len(models))
+	}
+	want := []zcodeStartPlanModel{
+		{Model: "GLM-5.4", Capability: "model:glm-5.4", Available: 8261526},
+		{Model: "GLM-5.3-Flash", Capability: "model:GLM-5.3-Flash", Available: 0},
+		{Model: "GLM-5.2", Capability: "model:GLM-5.2", Available: 0},
+	}
+	for index, wantModel := range want {
+		if models[index] != wantModel {
+			t.Errorf("model %d = %+v, want %+v", index, models[index], wantModel)
+		}
+	}
+}
+
+// TestStartPlanTheSnapshotRewritesOnlyOnAQuotaChange proves the numbers
+// moving inside the buckets cost no credential write, while a model gaining
+// or losing its quota — and a plan renaming or ending — each rewrite it.
+func TestStartPlanTheSnapshotRewritesOnlyOnAQuotaChange(t *testing.T) {
+	cases := []struct {
+		name        string
+		nextBalance string
+		wantRewrite bool
+	}{
+		{name: "numbers alone are not a change", nextBalance: startPlanQuotaBalance(5000000), wantRewrite: false},
+		{name: "a model losing its quota is a change", nextBalance: startPlanQuotaBalance(0), wantRewrite: true},
+		{name: "the plan renaming is a change", nextBalance: balanceAnswer(1790000000,
+			startPlanBalancePlan("zcode-v3-start-plan-1211-2", "ZCODE WEEKEND BUILD 2", "active", 1790100000),
+			startPlanBalanceBucket("GLM-5.4", []string{"model:glm-5.4"}, 100000000, 8261526, 1790003600)), wantRewrite: true},
+		{name: "the plan ending is a change", nextBalance: balanceAnswer(1790000000,
+			startPlanBalancePlan("zcode-v3-start-plan-1211-1", "ZCODE WEEKEND BUILD", "active", 1790100500),
+			startPlanBalanceBucket("GLM-5.4", []string{"model:glm-5.4"}, 100000000, 8261526, 1790003600)), wantRewrite: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mock := &startPlanMock{balanceBody: startPlanQuotaBalance(8261526)}
+			withServer(t, mock.handler(t))
+			db := testState(t)
+			home := t.TempDir()
+			storeCredential(t, db, home, signedIn(home))
+			env := subscription.Env{DB: db, Home: home}
+
+			if _, _, err := (startPlanSubscription{}).Usage(context.Background(), env); err != nil {
+				t.Fatalf("first usage: %v", err)
+			}
+			cached, _, err := loadCredentials(context.Background(), db, home)
+			if err != nil {
+				t.Fatalf("loadCredentials: %v", err)
+			}
+
+			mock.mu.Lock()
+			mock.balanceBody = c.nextBalance
+			mock.mu.Unlock()
+			if _, _, err := (startPlanSubscription{}).Usage(context.Background(), env); err != nil {
+				t.Fatalf("second usage: %v", err)
+			}
+			rewritten, _, err := loadCredentials(context.Background(), db, home)
+			if err != nil {
+				t.Fatalf("loadCredentials: %v", err)
+			}
+			// SeenAt is rebuilt on every snapshot the cache writes, so
+			// it is the mark of a rewrite; UpdatedAt is not (the record
+			// the sign-in wrote keeps its own).
+			changed := !rewritten.StartPlan.SeenAt.Equal(cached.StartPlan.SeenAt)
+			if changed != c.wantRewrite {
+				t.Errorf("the record was rewritten = %v, want %v", changed, c.wantRewrite)
+			}
+		})
+	}
+}
+
+// startPlanSnapshotCredential is a sign-in whose snapshot holds one plan and
+// the buckets named, ready for the Offers tests.
+func startPlanSnapshotCredential(home string, models ...zcodeStartPlanModel) zcodeCredential {
+	creds := signedIn(home)
+	creds.StartPlan = &zcodeStartPlanSnapshot{
+		Name:      "ZCODE WEEKEND BUILD",
+		ExpiresAt: time.Unix(1790100000, 0).UTC(),
+		SeenAt:    time.Now().UTC(),
+		Models:    models,
+	}
+	return creds
+}
+
+// TestStartPlanTheOffersKeepTheQuotedModels proves the model list a surface
+// chooses from holds exactly the models the plan still meters with quota:
+// a machine with no snapshot sees the full list, a bucket with an empty
+// quota hides its model, a bucket name matches its model case-insensitively
+// and an all-spent plan offers nothing — as an answer, not an error.
+func TestStartPlanTheOffersKeepTheQuotedModels(t *testing.T) {
+	quota := func(available int64) []zcodeStartPlanModel {
+		return []zcodeStartPlanModel{{Model: "GLM-5.4", Capability: "model:glm-5.4", Available: available}}
+	}
+	cases := []struct {
+		name       string
+		snapshot   []zcodeStartPlanModel
+		wantModels []string
+	}{
+		{
+			name:       "no snapshot keeps the full list",
+			snapshot:   nil,
+			wantModels: []string{"GLM-5.4", "GLM-5.3-Flash", "GLM-5.2", "GLM-5-Turbo"},
+		},
+		{
+			name:       "only the quoted model is offered",
+			snapshot:   quota(8261526),
+			wantModels: []string{"GLM-5.4"},
+		},
+		{
+			name:       "a case-different bucket name is the same model",
+			snapshot:   []zcodeStartPlanModel{{Model: "glm-5.4", Capability: "model:GLM-5.4", Available: 1}},
+			wantModels: []string{"GLM-5.4"},
+		},
+		{
+			name:       "a capability alone names the model",
+			snapshot:   []zcodeStartPlanModel{{Model: "GLM-5.4 旗舰", Capability: "model:glm-5.4", Available: 7}},
+			wantModels: []string{"GLM-5.4"},
+		},
+		{
+			name:       "an all-spent plan offers nothing, without an error",
+			snapshot:   quota(0),
+			wantModels: []string{},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// The vendor refuses the document read, so the listing comes
+			// from the shipped table: four rows, hermetically.
+			mock := &startPlanMock{balanceStatus: http.StatusInternalServerError}
+			withServer(t, mock.handler(t))
+			db := testState(t)
+			home := t.TempDir()
+			creds := signedIn(home)
+			if c.snapshot != nil {
+				creds = startPlanSnapshotCredential(home, c.snapshot...)
+			}
+			storeCredential(t, db, home, creds)
+
+			offers, err := (startPlanSubscription{}).Offers(context.Background(), subscription.Env{DB: db, Home: home})
+			if err != nil {
+				t.Fatalf("Offers: %v", err)
+			}
+			got := make([]string, 0, len(offers))
+			for _, offer := range offers {
+				got = append(got, offer.Model)
+			}
+			if strings.Join(got, ",") != strings.Join(c.wantModels, ",") {
+				t.Errorf("the offers = %v, want %v", got, c.wantModels)
+			}
+		})
+	}
+}
+
+// TestStartPlanAnOldSnapshotReadsAsTheFullList proves a credential record
+// written before the snapshot kept models reads back and offers everything:
+// the field's absence is the documented fallback, not an empty list.
+func TestStartPlanAnOldSnapshotReadsAsTheFullList(t *testing.T) {
+	mock := &startPlanMock{balanceStatus: http.StatusInternalServerError}
+	withServer(t, mock.handler(t))
+	db := testState(t)
+	home := t.TempDir()
+	creds := signedIn(home)
+	creds.StartPlan = &zcodeStartPlanSnapshot{
+		Name:      "ZCODE WEEKEND BUILD",
+		ExpiresAt: time.Unix(1790100000, 0).UTC(),
+		SeenAt:    time.Now().UTC(),
+	}
+	raw, err := json.Marshal(creds)
+	if err != nil {
+		t.Fatalf("marshal credential: %v", err)
+	}
+	if strings.Contains(string(raw), `"models"`) {
+		t.Fatalf("the old record must not carry models: %s", raw)
+	}
+	if err := json.Unmarshal(raw, &creds); err != nil {
+		t.Fatalf("unmarshal credential: %v", err)
+	}
+	storeCredential(t, db, home, creds)
+
+	offers, err := (startPlanSubscription{}).Offers(context.Background(), subscription.Env{DB: db, Home: home})
+	if err != nil {
+		t.Fatalf("Offers: %v", err)
+	}
+	if len(offers) != 4 {
+		t.Errorf("the offers hold %d models, want the full 4", len(offers))
+	}
+}
+
+// TestStartPlanTheProbeAndTheSignInCacheTheModels proves both flows that
+// read the balance with a stored credential — the probe and the sign-in's
+// reuse branch — leave the snapshot behind them, so the offers that follow
+// are already filtered.
+func TestStartPlanTheProbeAndTheSignInCacheTheModels(t *testing.T) {
+	for _, flow := range []struct {
+		name  string
+		match func(t *testing.T, env subscription.Env)
+	}{
+		{
+			name: "the probe",
+			match: func(t *testing.T, env subscription.Env) {
+				check := (startPlanSubscription{}).Probe(context.Background(), env)
+				if check.State != turn.SignInUsable {
+					t.Fatalf("the probe = %v, want usable", check.State)
+				}
+			},
+		},
+		{
+			name: "the stored credential's sign-in",
+			match: func(t *testing.T, env subscription.Env) {
+				login, err := (startPlanSubscription{}).Start(context.Background(), env, subscription.FlowDeviceCode)
+				if err != nil {
+					t.Fatalf("Start = %v, want no error", err)
+				}
+				defer login.Cancel()
+			},
+		},
+	} {
+		t.Run(flow.name, func(t *testing.T) {
+			mock := &startPlanMock{balanceBody: startPlanQuotaBalance(8261526)}
+			withServer(t, mock.handler(t))
+			db := testState(t)
+			home := t.TempDir()
+			storeCredential(t, db, home, signedIn(home))
+			env := subscription.Env{DB: db, Home: home}
+
+			flow.match(t, env)
+
+			creds, _, err := loadCredentials(context.Background(), db, home)
+			if err != nil {
+				t.Fatalf("loadCredentials: %v", err)
+			}
+			if creds.StartPlan == nil || len(creds.StartPlan.Models) != 3 {
+				t.Fatalf("the snapshot after %s holds %v, want 3 buckets", flow.name, creds.StartPlan)
+			}
+
+			offers, err := (startPlanSubscription{}).Offers(context.Background(), env)
+			if err != nil {
+				t.Fatalf("Offers: %v", err)
+			}
+			if len(offers) != 1 || offers[0].Model != "GLM-5.4" {
+				t.Errorf("the offers after %s = %v, want GLM-5.4 alone", flow.name, offers)
+			}
+		})
+	}
+}
+
+// TestStartPlanTheCredentialFileCarriesThePlanSnapshot proves the cached
+// plan survives in the credential file, and that the file holds no secret but
+// the ones the sign-in already held.
+func TestStartPlanTheCredentialFileCarriesThePlanSnapshot(t *testing.T) {
+	db := testState(t)
+	home := t.TempDir()
+	storeCredential(t, db, home, signedIn(home))
+	creds := signedIn(home)
+	creds.StartPlan = &zcodeStartPlanSnapshot{
+		Name:      "ZCODE WEEKEND BUILD",
+		ExpiresAt: time.Unix(1790100000, 0).UTC(),
+		SeenAt:    time.Now().UTC(),
+		Models: []zcodeStartPlanModel{
+			{Model: "GLM-5.4", Capability: "model:glm-5.4", Available: 8261526},
+		},
+	}
+	storeCredential(t, db, home, creds)
+
+	raw, err := os.ReadFile(credentialPath(home))
+	if err != nil {
+		t.Fatalf("read the credential file: %v", err)
+	}
+	if !strings.Contains(string(raw), "ZCODE WEEKEND BUILD") {
+		t.Errorf("the credential file does not carry the plan: %s", string(raw))
+	}
+	// The model snapshot rides in the same record, so a fresh process
+	// filters the offers without asking the vendor first.
+	var filed zcodeCredential
+	if err := json.Unmarshal(raw, &filed); err != nil {
+		t.Fatalf("the credential file is not readable: %v", err)
+	}
+	if filed.StartPlan == nil || len(filed.StartPlan.Models) != 1 ||
+		filed.StartPlan.Models[0].Model != "GLM-5.4" || filed.StartPlan.Models[0].Available != 8261526 {
+		t.Errorf("the credential file does not carry the model snapshot: %s", string(raw))
+	}
+}
+
 // --- the transport ----------------------------------------------------------
 
 // startPlanTransportServer is the synthetic endpoint the Start Plan transport
@@ -1765,29 +2085,5 @@ func TestStartPlanRefreshKeyHasNoKeyToRefresh(t *testing.T) {
 	err := (startPlanSubscription{}).RefreshKey(context.Background(), subscription.Env{}, "GLM-5.4")
 	if !errors.Is(err, subscription.ErrNoKeyToRefresh) {
 		t.Errorf("RefreshKey = %v, want the no-key answer", err)
-	}
-}
-
-// TestStartPlanTheCredentialFileCarriesThePlanSnapshot proves the cached
-// plan survives in the credential file, and that the file holds no secret but
-// the ones the sign-in already held.
-func TestStartPlanTheCredentialFileCarriesThePlanSnapshot(t *testing.T) {
-	db := testState(t)
-	home := t.TempDir()
-	storeCredential(t, db, home, signedIn(home))
-	creds := signedIn(home)
-	creds.StartPlan = &zcodeStartPlanSnapshot{
-		Name:      "ZCODE WEEKEND BUILD",
-		ExpiresAt: time.Unix(1790100000, 0).UTC(),
-		SeenAt:    time.Now().UTC(),
-	}
-	storeCredential(t, db, home, creds)
-
-	raw, err := os.ReadFile(credentialPath(home))
-	if err != nil {
-		t.Fatalf("read the credential file: %v", err)
-	}
-	if !strings.Contains(string(raw), "ZCODE WEEKEND BUILD") {
-		t.Errorf("the credential file does not carry the plan: %s", string(raw))
 	}
 }

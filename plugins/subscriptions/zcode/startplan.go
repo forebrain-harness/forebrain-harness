@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -165,9 +166,13 @@ func (startPlanSubscription) Probe(ctx context.Context, env subscription.Env) tu
 	if !ok || strings.TrimSpace(creds.JWT) == "" {
 		return turn.SignInCheck{State: turn.SignInMissing}
 	}
-	_, err = fetchStartPlanBalance(ctx, env.Home, creds.JWT)
+	balance, err := fetchStartPlanBalance(ctx, env.Home, creds.JWT)
 	switch {
 	case err == nil:
+		// The probe is the login wizard's first vendor read, so it is also
+		// the moment the model snapshot is taken: the offers the wizard
+		// shows after it are filtered by what this read saw.
+		cacheStartPlanSnapshot(ctx, env, creds, balance)
 		return turn.SignInCheck{State: turn.SignInUsable}
 	case errors.Is(err, ErrLoginRejected):
 		return turn.SignInCheck{State: turn.SignInDead, Err: err}
@@ -186,7 +191,13 @@ func (startPlanSubscription) Probe(ctx context.Context, env subscription.Env) tu
 // sign-in that ended could never be made once more.
 func (startPlanSubscription) Start(ctx context.Context, env subscription.Env, flow string) (subscription.Login, error) {
 	if creds, ok, err := loadCredentials(ctx, env.DB, env.Home); err == nil && ok && strings.TrimSpace(creds.JWT) != "" {
-		if _, err := fetchStartPlanBalance(ctx, env.Home, creds.JWT); err == nil || !errors.Is(err, ErrLoginRejected) {
+		if balance, err := fetchStartPlanBalance(ctx, env.Home, creds.JWT); err == nil || !errors.Is(err, ErrLoginRejected) {
+			if err == nil {
+				// The stored credential answers: the balance read it took
+				// is the model snapshot the offers after this sign-in
+				// filter by.
+				cacheStartPlanSnapshot(ctx, env, creds, balance)
+			}
 			// The stored credential is the one both plans spend: there is
 			// nothing to ask the browser for.
 			return &startPlanStoredLogin{}, nil
@@ -262,17 +273,55 @@ func (startPlanSubscription) Logout(ctx context.Context, env subscription.Env) e
 // The listing is the vendor's own provider document resolved for the Start
 // Plan's provider rule, and the shipped table is the fallback: a machine that
 // cannot reach the vendor still sees the models the plan holds, marked as
-// coming from the table.
+// coming from the table. A model the plan meters but the account has no
+// quota left for is not offered: the last balance read's snapshot is what
+// tells them apart.
 func (startPlanSubscription) Offers(ctx context.Context, env subscription.Env) ([]subscription.Offer, error) {
 	models := EffectiveStartPlanModels(ctx, env)
 	if len(models) == 0 {
 		return nil, errors.New("zcode: the Start Plan's models could not be read; sign in again")
 	}
+	models = startPlanQuotedModels(ctx, env, models)
 	offers := make([]subscription.Offer, 0, len(models))
 	for _, model := range models {
 		offers = append(offers, startPlanOfferFor(model))
 	}
 	return offers, nil
+}
+
+// startPlanQuotedModels keeps the models the plan still meters with quota.
+//
+// The snapshot is the last balance read's answer. A machine with no snapshot
+// — none written yet, or a record from before the snapshot kept models —
+// keeps the full list: nothing is known, so nothing is hidden. An empty
+// result is an answer, not a failure: every quota the plan meters is spent.
+func startPlanQuotedModels(ctx context.Context, env subscription.Env, models []zcodeModel) []zcodeModel {
+	creds, ok, err := loadCredentials(ctx, env.DB, env.Home)
+	if err != nil || !ok || creds.StartPlan == nil || len(creds.StartPlan.Models) == 0 {
+		return models
+	}
+	quoted := make([]zcodeModel, 0, len(models))
+	for _, model := range models {
+		if startPlanSnapshotCovers(creds.StartPlan, model.ID) {
+			quoted = append(quoted, model)
+		}
+	}
+	return quoted
+}
+
+// startPlanSnapshotCovers reports whether a snapshot holds a bucket with
+// quota for one model: the bucket's display name or its capability names the
+// model.
+func startPlanSnapshotCovers(snapshot *zcodeStartPlanSnapshot, modelID string) bool {
+	for _, model := range snapshot.Models {
+		if model.Available <= 0 {
+			continue
+		}
+		if strings.EqualFold(model.Model, modelID) || model.Capability == "model:"+strings.ToLower(modelID) {
+			return true
+		}
+	}
+	return false
 }
 
 // startPlanOfferFor is one model's offer.
@@ -565,6 +614,9 @@ func remainingShare(remaining, total *int64) *int {
 //
 // The snapshot is display-only, so a write that loses to a newer sign-in is
 // not a failure: the numbers a surface shows always come from a live read.
+// The models it keeps are not display-only — Offers filters by them — but a
+// record that loses to a newer sign-in only leaves the full list behind,
+// which is the documented fallback.
 func cacheStartPlanSnapshot(ctx context.Context, env subscription.Env, creds zcodeCredential, balance startPlanBalance) {
 	if !balance.HasPlan {
 		return
@@ -573,14 +625,68 @@ func cacheStartPlanSnapshot(ctx context.Context, env subscription.Env, creds zco
 		Name:      strings.TrimSpace(balance.Plan.Name),
 		ExpiresAt: unixTime(balance.Plan.EndsAt),
 		SeenAt:    time.Now().UTC(),
+		Models:    startPlanSnapshotModels(balance.Buckets),
 	}
 	if current := creds.StartPlan; current != nil &&
-		current.Name == snapshot.Name && current.ExpiresAt.Equal(snapshot.ExpiresAt) {
-		// Nothing changed: the record already says this.
+		current.Name == snapshot.Name && current.ExpiresAt.Equal(snapshot.ExpiresAt) &&
+		maps.Equal(startPlanQuotaSet(current.Models), startPlanQuotaSet(snapshot.Models)) {
+		// Nothing changed: the record already says this. Numbers moving
+		// inside the buckets are not a change — only a model gaining or
+		// losing its quota is one worth a credential write.
 		return
 	}
 	creds.StartPlan = snapshot
 	_, _ = storeCredentials(ctx, env.DB, env.Home, creds)
+}
+
+// startPlanSnapshotModels is one bucket per model the plan meters, in the
+// order the vendor sent them: no filtering, no sorting.
+func startPlanSnapshotModels(buckets []startPlanBucket) []zcodeStartPlanModel {
+	models := make([]zcodeStartPlanModel, 0, len(buckets))
+	for _, bucket := range buckets {
+		models = append(models, zcodeStartPlanModel{
+			Model:      strings.TrimSpace(bucket.ShowName),
+			Capability: startPlanBucketCapability(bucket),
+			Available:  bucketAvailableUnits(bucket),
+		})
+	}
+	return models
+}
+
+// startPlanBucketCapability is what the bucket meters, as the vendor spells
+// it ("model:glm-5.4"); empty when it names no model.
+func startPlanBucketCapability(bucket startPlanBucket) string {
+	for _, capability := range bucket.Capabilities {
+		trimmed := strings.TrimSpace(capability)
+		if strings.HasPrefix(strings.ToLower(trimmed), "model:") {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// bucketAvailableUnits is what the account may still spend of one bucket:
+// available_units, or remaining_units when the vendor stated no available
+// one; 0 when it stated neither.
+func bucketAvailableUnits(bucket startPlanBucket) int64 {
+	if bucket.AvailableUnits != nil {
+		return *bucket.AvailableUnits
+	}
+	if bucket.RemainingUnits != nil {
+		return *bucket.RemainingUnits
+	}
+	return 0
+}
+
+// startPlanQuotaSet is the names of the models a snapshot keeps with quota.
+func startPlanQuotaSet(models []zcodeStartPlanModel) map[string]bool {
+	set := make(map[string]bool, len(models))
+	for _, model := range models {
+		if model.Available > 0 {
+			set[model.Model] = true
+		}
+	}
+	return set
 }
 
 // --- the install's device id ------------------------------------------------

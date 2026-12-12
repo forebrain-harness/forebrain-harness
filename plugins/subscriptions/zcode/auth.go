@@ -107,7 +107,9 @@ type zcodeCredential struct {
 //
 // The plan's name and its end are known only after a live read, while an
 // account is read locally, so the snapshot is what lets the account line name
-// the plan without asking the vendor.
+// the plan without asking the vendor. The models it keeps are the same
+// read's answer: which of the plan's models the account still has quota for,
+// the list a surface filters its model offers by.
 type zcodeStartPlanSnapshot struct {
 	// Name is the plan's own name, as the vendor spells it.
 	Name string `json:"name,omitempty"`
@@ -115,6 +117,22 @@ type zcodeStartPlanSnapshot struct {
 	ExpiresAt time.Time `json:"expires_at,omitempty"`
 	// SeenAt is when this build read the plan.
 	SeenAt time.Time `json:"seen_at"`
+	// Models are the plan's buckets, one per model the plan meters, as
+	// the last balance read saw them.
+	Models []zcodeStartPlanModel `json:"models,omitempty"`
+}
+
+// zcodeStartPlanModel is one model's bucket as the snapshot keeps it.
+type zcodeStartPlanModel struct {
+	// Model is the vendor's own display name of the bucket.
+	Model string `json:"model"`
+	// Capability is what the bucket meters, as the vendor spells it
+	// ("model:glm-5.4").
+	Capability string `json:"capability,omitempty"`
+	// Available is what the account may still spend: available_units,
+	// or remaining_units when the vendor stated no available one; 0 when
+	// it stated neither.
+	Available int64 `json:"available"`
 }
 
 // credentialVersion is the format version this build writes.
