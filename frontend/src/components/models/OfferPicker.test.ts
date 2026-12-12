@@ -5,6 +5,9 @@ import type { SubscriptionOffer } from '@/lib/api'
 import { setLocale } from '@/locales'
 
 import OfferPicker from './OfferPicker.vue'
+// The component's own stylesheet, read as text: jsdom does not lay out, so the
+// rule that lets a narrow pane wrap the facts is what a test can read.
+import pickerSource from './OfferPicker.vue?raw'
 
 /**
  * The models a finished sign-in unlocked (plan 266): each row is the model's
@@ -59,5 +62,86 @@ describe('OfferPicker', () => {
     const wrapper = mountPicker([offer({ name: 'Qwen3.8-Max' }), offer({ model: 'dmodel', name: 'DeepSeek-V4-Pro' })])
     const names = wrapper.findAll('.modelsig__model').map((node) => node.text())
     expect(names).toEqual(['Qwen3.8-Max', 'DeepSeek-V4-Pro'])
+  })
+
+  // The facts a listing declared: the window, the output budget, the thinking
+  // levels and the input kinds. A capability the listing stated as false is not
+  // one of them, and the picker is not a feature matrix.
+  it('shows the facts every row declared', () => {
+    const wrapper = mountPicker([
+      offer({
+        model: 'GLM-5.4',
+        name: 'GLM-5.4',
+        contextWindow: 500000,
+        maxOutputTokens: 128000,
+        efforts: ['low', 'high', 'max'],
+        defaultEffort: 'max',
+        modalities: [
+          { kind: 'image', supported: true },
+          { kind: 'pdf', supported: true },
+          { kind: 'video', supported: true },
+          { kind: 'audio', supported: false },
+        ],
+        supportsToolCall: true,
+        supportsNativeWebSearch: true,
+        supportsMidConversationSystem: true,
+        supportsJsonSchemaOutput: false,
+      }),
+      offer({
+        model: 'GLM-5.3',
+        name: 'GLM-5.3',
+        contextWindow: 500000,
+        maxOutputTokens: 128000,
+        efforts: ['low', 'high', 'max'],
+        defaultEffort: 'max',
+        modalities: [{ kind: 'image', supported: true }],
+      }),
+      offer({
+        model: 'GLM-5.3-Flash',
+        name: 'GLM-5.3-Flash',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 128000,
+        efforts: ['low', 'high', 'max'],
+        defaultEffort: 'max',
+        modalities: [
+          { kind: 'image', supported: true },
+          { kind: 'pdf', supported: true },
+          { kind: 'video', supported: true },
+          { kind: 'audio', supported: false },
+        ],
+      }),
+    ])
+
+    expect(wrapper.findAll('.orow small').map((node) => node.text())).toEqual([
+      '500K out 128K low/high/max 图片 PDF 视频',
+      '500K out 128K low/high/max 图片',
+      '1M out 128K low/high/max 图片 PDF 视频',
+    ])
+  })
+
+  // A listing that declares nothing new adds nothing to the row.
+  it('leaves the facts of a sparse listing empty', () => {
+    const wrapper = mountPicker([
+      offer({
+        model: 'old-model',
+        name: 'old-model',
+        contextWindow: undefined,
+        maxOutputTokens: undefined,
+        efforts: undefined,
+        modalities: undefined,
+      }),
+    ])
+
+    expect(wrapper.get('.orow small').text()).toBe('')
+  })
+
+  // The facts are a line of labels, and a narrow pane must wrap them rather
+  // than push the row's controls off the edge. jsdom does not lay out, so the
+  // rule the sheet hangs on the facts line is what this test reads.
+  it('lets the facts wrap in a narrow pane', () => {
+    const rule = pickerSource.match(/\.orow small \{([^}]*)\}/)?.[1] ?? ''
+    expect(rule).toContain('overflow-wrap: anywhere')
+    expect(rule).toContain('min-width: 0')
+    expect(rule).not.toContain('nowrap')
   })
 })

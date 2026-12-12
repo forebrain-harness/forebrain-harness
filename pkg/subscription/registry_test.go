@@ -205,40 +205,49 @@ func TestProvisionRowsWritesTheListingsCapabilities(t *testing.T) {
 	env := testEnv(t)
 	_, err := ProvisionRows(context.Background(), env, []Offer{
 		{Provider: "capsub", Model: "with-caps", BaseURL: "https://capsub.example.test", APIPath: "/chat",
-			ContextWindow: 1_000_000, Modalities: llm.Modalities{llm.ModalityImage: true}},
+			ContextWindow: 1_000_000, MaxOutputTokens: 128_000, Modalities: llm.Modalities{llm.ModalityImage: true}},
 		{Provider: "capsub", Model: "no-window", BaseURL: "https://capsub.example.test", APIPath: "/chat"},
 		{Provider: "capsub", Model: "undeclared", BaseURL: "https://capsub.example.test", APIPath: "/chat"},
+		{Provider: "capsub", Model: "zero-output", BaseURL: "https://capsub.example.test", APIPath: "/chat",
+			MaxOutputTokens: 0},
 	}, "capsub")
 	require.NoError(t, err)
 
 	rows, err := env.DB.QueryContext(context.Background(),
-		`SELECT model, cap_context_window, cap_images FROM fb_llm_models ORDER BY model`)
+		`SELECT model, cap_context_window, cap_images, cap_max_output FROM fb_llm_models ORDER BY model`)
 	require.NoError(t, err)
 	defer rows.Close()
 	type capRow struct {
-		model  string
-		window *int64
-		images *int64
+		model     string
+		window    *int64
+		images    *int64
+		maxOutput *int64
 	}
 	var caps []capRow
 	for rows.Next() {
 		var row capRow
-		require.NoError(t, rows.Scan(&row.model, &row.window, &row.images))
+		require.NoError(t, rows.Scan(&row.model, &row.window, &row.images, &row.maxOutput))
 		caps = append(caps, row)
 	}
 	require.NoError(t, rows.Err())
-	require.Len(t, caps, 3)
+	require.Len(t, caps, 4)
 	require.Equal(t, "no-window", caps[0].model)
 	require.Nil(t, caps[0].window, "a window nobody named stays the catalog's")
 	require.Nil(t, caps[0].images, "and a listing that said nothing about images leaves that switch to the catalog")
+	require.Nil(t, caps[0].maxOutput, "and a listing that named no output budget leaves the catalog's")
 	require.Equal(t, "undeclared", caps[1].model)
 	require.Nil(t, caps[1].window, "a list carrying ids alone names no window")
 	require.Nil(t, caps[1].images, "and must not answer for the image switch")
+	require.Nil(t, caps[1].maxOutput, "and names no output budget either")
 	require.Equal(t, "with-caps", caps[2].model)
 	require.NotNil(t, caps[2].window)
 	require.EqualValues(t, 1_000_000, *caps[2].window)
 	require.NotNil(t, caps[2].images)
 	require.EqualValues(t, 1, *caps[2].images)
+	require.NotNil(t, caps[2].maxOutput, "the listing's output budget lands on the row")
+	require.EqualValues(t, 128_000, *caps[2].maxOutput)
+	require.Equal(t, "zero-output", caps[3].model)
+	require.Nil(t, caps[3].maxOutput, "a zero budget is no budget: it must not override the catalog")
 
 	// The row is what every reader asks: the window the model serves is the
 	// listing's, not a catalog guess.
@@ -248,6 +257,21 @@ func TestProvisionRowsWritesTheListingsCapabilities(t *testing.T) {
 	require.True(t, found)
 	require.NotNil(t, row.CapContextWindow)
 	require.EqualValues(t, 1_000_000, *row.CapContextWindow)
+	require.NotNil(t, row.CapMaxOutput)
+	require.EqualValues(t, 128_000, *row.CapMaxOutput)
+
+	// A later listing that names no budget keeps the budget the row holds: the
+	// zero a listing says is "I know nothing", not "there is no budget".
+	_, err = ProvisionRows(context.Background(), env, []Offer{
+		{Provider: "capsub", Model: "with-caps", BaseURL: "https://capsub.example.test", APIPath: "/chat",
+			ContextWindow: 1_000_000},
+	}, "capsub")
+	require.NoError(t, err)
+	row, found, err = store.FindByIdentity(context.Background(), "capsub", "with-caps", "https://capsub.example.test", "/chat")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NotNil(t, row.CapMaxOutput, "a re-provision that names no budget keeps the stored one")
+	require.EqualValues(t, 128_000, *row.CapMaxOutput)
 }
 
 // A record knows its input modalities only when the listing answered the

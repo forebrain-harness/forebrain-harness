@@ -1049,6 +1049,14 @@ func runAccountPageSetup(t *testing.T, cfg PromptConfig, sub *fakeSubscription) 
 // still thinking starts the read and leaves it in flight.
 func runAccountPageSetupAwaiting(t *testing.T, cfg PromptConfig, sub *fakeSubscription, await bool) (process.Options, bool, error) {
 	t.Helper()
+	_, opts, ok, err := accountPageSetup(t, cfg, sub, await)
+	return opts, ok, err
+}
+
+// accountPageSetup is runAccountPageSetupAwaiting with the setup itself, so a
+// case can read what the setup cached after the flow ended.
+func accountPageSetup(t *testing.T, cfg PromptConfig, sub *fakeSubscription, await bool) (*llmSetup, process.Options, bool, error) {
+	t.Helper()
 	withSubscriptions(t, sub)
 	setup := newLLMSetup(cfg)
 	setup.setChoice(subscriptionChoice(sub))
@@ -1057,7 +1065,16 @@ func runAccountPageSetupAwaiting(t *testing.T, cfg PromptConfig, sub *fakeSubscr
 		setup.waitUsagePrefetch()
 	}
 	setup.page = setupPageAccount
-	return setup.run()
+	opts, ok, err := setup.run()
+	return setup, opts, ok, err
+}
+
+// cachedUsage is what a setup holds for one sign-in's meter, without asking
+// the vendor again: the answer a late read would have written.
+func cachedUsage(setup *llmSetup, id string) string {
+	setup.usageMu.Lock()
+	defer setup.usageMu.Unlock()
+	return setup.usage[id]
 }
 
 // The account page names who is signed in, and Continue takes the wizard to
@@ -1162,6 +1179,255 @@ func TestAccountPageWithoutAPlanMeterShowsTheAccountAlone(t *testing.T) {
 	}
 	if !strings.Contains(title, "Signed in as dev@example.test") {
 		t.Fatalf("account page title = %q, want the account line", title)
+	}
+}
+
+// The plan meter shows what is left and when each window refills: the rolling
+// window the time of day when it refills today, its date and time when it
+// refills later; the weekly window its date. The figures are the ones the
+// meter has always drawn.
+func TestUsageMeterLineShowsTheResets(t *testing.T) {
+	percent := 100
+	zero := 0
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
+	line := usageMeterLineAt(subscription.Usage{Windows: []subscription.UsageWindow{
+		{Kind: subscription.UsageInterval, RemainingPercent: &percent,
+			ResetsAt: time.Date(2026, 12, 12, 15, 4, 0, 0, time.Local)},
+		{Kind: subscription.UsageWeekly, RemainingPercent: &zero,
+			ResetsAt: time.Date(2026, 12, 20, 8, 0, 0, 0, time.Local)},
+	}}, now)
+	if line != "5h 100% 15:04 · wk 0% 2026-12-20" {
+		t.Fatalf("the meter = %q, want the figures and both resets", line)
+	}
+}
+
+// A rolling window that refills later shows its date and the time, not the
+// time alone: the time alone would name a day it does not belong to.
+func TestUsageMeterLineShowsTheDateOfALaterReset(t *testing.T) {
+	percent := 100
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
+	line := usageMeterLineAt(subscription.Usage{Windows: []subscription.UsageWindow{
+		{Kind: subscription.UsageInterval, RemainingPercent: &percent,
+			ResetsAt: time.Date(2026, 12, 20, 15, 4, 0, 0, time.Local)},
+	}}, now)
+	if line != "5h 100% 2026-12-20 15:04" {
+		t.Fatalf("the meter = %q, want the date and the time", line)
+	}
+}
+
+// A vendor that published no moment shows nothing after the figures: no zero
+// time, no year nobody lived in.
+func TestUsageMeterLineOmitsAMissingReset(t *testing.T) {
+	percent := 58
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
+	line := usageMeterLineAt(subscription.Usage{Windows: []subscription.UsageWindow{
+		{Kind: subscription.UsageInterval, RemainingPercent: &percent},
+		{Kind: subscription.UsageWeekly, RemainingPercent: &percent,
+			ResetsAt: time.Date(1970, 1, 1, 0, 0, 0, 0, time.Local)},
+	}}, now)
+	if line != "5h 58% · wk 58%" {
+		t.Fatalf("the meter = %q, want the figures alone", line)
+	}
+}
+
+// A window kind this build cannot word is left out rather than labelled as
+// the rolling one.
+func TestUsageMeterLineSkipsAnUnknownWindowKind(t *testing.T) {
+	percent := 58
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
+	line := usageMeterLineAt(subscription.Usage{Windows: []subscription.UsageWindow{
+		{Kind: subscription.UsageWindowKind("monthly"), RemainingPercent: &percent},
+		{Kind: subscription.UsageInterval, RemainingPercent: &percent},
+	}}, now)
+	if line != "5h 58%" {
+		t.Fatalf("the meter = %q, want the known window alone", line)
+	}
+}
+
+// An unlimited window still reads as one: the reset rides on the figure.
+func TestUsageMeterLineKeepsTheUnlimitedFigure(t *testing.T) {
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
+	line := usageMeterLineAt(subscription.Usage{Windows: []subscription.UsageWindow{
+		{Kind: subscription.UsageInterval, Unlimited: true},
+		{Kind: subscription.UsageWeekly, Unlimited: true},
+	}}, now)
+	if line != "5h ∞ · wk ∞" {
+		t.Fatalf("the meter = %q, want the unlimited figures", line)
+	}
+}
+
+// A late answer must not bring the meter back: a sign-out forgets the id
+// while the read is still in flight, and the answer that arrives afterwards
+// belongs to a login that is gone.
+func TestUsageGateDropsALateAnswerAfterTheSignInWasForgotten(t *testing.T) {
+	sub := chatGPTLike()
+	sub.check = turn.SignInCheck{State: turn.SignInUsable}
+	sub.hasAccount = true
+	sub.account = subscription.Account{Name: "dev@example.test"}
+	percent := 58
+	sub.usageFound = true
+	sub.usage = subscription.Usage{Windows: []subscription.UsageWindow{
+		{Kind: subscription.UsageInterval, RemainingPercent: &percent},
+	}}
+	sub.usageGate = make(chan struct{})
+
+	withSubscriptions(t, sub)
+	setup := newLLMSetup(setupTestConfig(t, &fakeSelector{}))
+	setup.askUsage(context.Background(), sub)
+	// The sign-out forgets the id while the vendor is still thinking.
+	setup.forgetSubscription(sub.ID())
+	close(sub.usageGate)
+	setup.waitUsagePrefetch()
+
+	if line := cachedUsage(setup, sub.ID()); line != "" {
+		t.Fatalf("the meter = %q, want none: the late answer belongs to a login that is gone", line)
+	}
+}
+
+// An account switch forgets the old sign-in's answers, and the read that was
+// still in flight belongs to the login that was replaced: its late answer
+// must not bring the old meter back.
+func TestAccountPageSwitchDropsTheLateUsageAnswer(t *testing.T) {
+	sub := chatGPTLike()
+	sub.check = turn.SignInCheck{State: turn.SignInUsable}
+	sub.hasAccount = true
+	sub.account = subscription.Account{Name: "old@example.test"}
+	percent := 58
+	sub.usageFound = true
+	sub.usage = subscription.Usage{Windows: []subscription.UsageWindow{
+		{Kind: subscription.UsageInterval, RemainingPercent: &percent},
+	}}
+	sub.usageGate = make(chan struct{})
+	sub.offersFn = func(int) ([]subscription.Offer, error) {
+		// The switch has forgotten the old sign-in by now, so the read that
+		// was in flight answers for a login that is gone.
+		close(sub.usageGate)
+		return []subscription.Offer{{
+			Subscription: "chatgpt", Provider: "chatgpt", Model: "gpt-switched",
+			BaseURL: openai.CodexBaseURL, APIPath: "/responses", PlanLabel: "ChatGPT plan", Default: true,
+		}}, nil
+	}
+	browserMachine(t)
+	selector := &fakeSelector{confirms: []bool{true}, selects: []string{accountSwitch, "gpt-switched", subagentsNo}}
+	setup, _, ok, err := accountPageSetup(t, setupTestConfig(t, selector), sub, false)
+	if err != nil || !ok {
+		t.Fatalf("configure err=%v ok=%t", err, ok)
+	}
+	if line := cachedUsage(setup, sub.ID()); line != "" {
+		t.Fatalf("the meter = %q, want none: the old sign-in's answer must not come back", line)
+	}
+}
+
+// The three GLM models carry the facts their listing declares, and the picker
+// shows them under the endpoint. A listing that declares nothing new adds
+// nothing to the row.
+func TestOfferFactsCarryTheListingsFacts(t *testing.T) {
+	yes, no := true, false
+	offers := []subscription.Offer{
+		{Provider: "zcode", Model: "GLM-5.4", BaseURL: "https://api.z.ai/api/coding/paas/v4", APIPath: "/messages",
+			ContextWindow: 500000, MaxOutputTokens: 128000,
+			Efforts: []string{"low", "high", "max"}, DefaultEffort: "max",
+			Modalities: llm.Modalities{
+				llm.ModalityImage: true, llm.ModalityVideo: true,
+				llm.ModalityPDF: true, llm.ModalityAudio: false,
+			},
+			SupportsToolCall: &yes, SupportsNativeWebSearch: &yes,
+			SupportsMidConversationSystem: &yes, SupportsJSONSchemaOutput: &no},
+		{Provider: "zcode", Model: "GLM-5.3", BaseURL: "https://api.z.ai/api/coding/paas/v4", APIPath: "/messages",
+			ContextWindow: 500000, MaxOutputTokens: 128000,
+			Efforts: []string{"low", "high", "max"}, DefaultEffort: "max",
+			Modalities: llm.Modalities{llm.ModalityImage: true}},
+		{Provider: "zcode", Model: "GLM-5.3-Flash", BaseURL: "https://api.z.ai/api/coding/paas/v4", APIPath: "/messages",
+			ContextWindow: 1000000, MaxOutputTokens: 128000,
+			Efforts: []string{"low", "high", "max"}, DefaultEffort: "max",
+			Modalities: llm.Modalities{
+				llm.ModalityImage: true, llm.ModalityVideo: true,
+				llm.ModalityPDF: true, llm.ModalityAudio: false,
+			}},
+		{Provider: "legacy", Model: "old-model", BaseURL: "https://legacy.example.test", APIPath: "/chat"},
+	}
+	want := []string{
+		"https://api.z.ai/api/coding/paas/v4/messages · 500k window out 128k low/high/max Images, PDF, Video",
+		"https://api.z.ai/api/coding/paas/v4/messages · 500k window out 128k low/high/max Images",
+		"https://api.z.ai/api/coding/paas/v4/messages · 1M window out 128k low/high/max Images, PDF, Video",
+		"https://legacy.example.test/chat",
+	}
+	for i, offer := range offers {
+		if got := offerDescription(offer); got != want[i] {
+			t.Fatalf("the row for %s = %q, want %q", offer.Model, got, want[i])
+		}
+	}
+}
+
+// The review lists what the listing declared about the model: its window and
+// output budget, the levels it offers, the inputs it takes and the extra
+// capabilities it stated as true. A false or unknown answer is not a feature.
+func TestReviewFactsListTheListingsFacts(t *testing.T) {
+	yes, no := true, false
+	setup := newLLMSetup(setupTestConfig(t, &fakeSelector{}))
+	setup.offers = []subscription.Offer{{
+		Provider: "zcode", Model: "GLM-5.4", BaseURL: "https://api.z.ai/api/coding/paas/v4", APIPath: "/messages",
+		ContextWindow: 500000, MaxOutputTokens: 128000,
+		Efforts: []string{"low", "high", "max"}, DefaultEffort: "max",
+		Modalities: llm.Modalities{
+			llm.ModalityImage: true, llm.ModalityVideo: true,
+			llm.ModalityPDF: true, llm.ModalityAudio: false,
+		},
+		SupportsToolCall: &yes, SupportsNativeWebSearch: &yes,
+		SupportsMidConversationSystem: &yes, SupportsJSONSchemaOutput: &no,
+	}}
+	setup.selectedOfferIdx = 0
+	// The listing's own default is what the level page opens on, and what the
+	// review then names.
+	setup.defaultEffort = "max"
+	setup.effortAnswered = true
+	setup.effortIdentity = setup.effortTargetFor().key()
+
+	facts := map[string]string{}
+	for _, fact := range setup.reviewFacts() {
+		facts[fact.Label] = fact.Value
+	}
+	want := map[string]string{
+		"Model data":                "500k window, out 128k",
+		"Supported thinking levels": "low, high, max",
+		"Supported inputs":          "Images, PDF, Video",
+		"Model features":            "Tool calls, Native web search, Mid-conversation system",
+		"Default reasoning effort":  "max",
+	}
+	for label, value := range want {
+		if facts[label] != value {
+			t.Fatalf("review %s = %q, want %q (all: %+v)", label, facts[label], value, facts)
+		}
+	}
+	if strings.Contains(facts["Model features"], "JSON") {
+		t.Fatalf("review features = %q, want the false answer left out", facts["Model features"])
+	}
+}
+
+// A listing that declares nothing new leaves the review's own lines empty
+// rather than filling them with a guess.
+func TestReviewFactsOfASparseOfferCarryNoGuesses(t *testing.T) {
+	setup := newLLMSetup(setupTestConfig(t, &fakeSelector{}))
+	setup.offers = []subscription.Offer{{
+		Provider: "legacy", Model: "old-model", BaseURL: "https://legacy.example.test", APIPath: "/chat",
+	}}
+	setup.selectedOfferIdx = 0
+
+	facts := map[string]string{}
+	for _, fact := range setup.reviewFacts() {
+		facts[fact.Label] = fact.Value
+	}
+	if facts["Model data"] != "Not stated" {
+		t.Fatalf("review Model data = %q, want Not stated", facts["Model data"])
+	}
+	if facts["Supported thinking levels"] != "Not set" {
+		t.Fatalf("review levels = %q, want Not set", facts["Supported thinking levels"])
+	}
+	if facts["Supported inputs"] != "None" {
+		t.Fatalf("review inputs = %q, want None", facts["Supported inputs"])
+	}
+	if _, listed := facts["Model features"]; listed {
+		t.Fatalf("review features = %q, want no line at all", facts["Model features"])
 	}
 }
 

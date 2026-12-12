@@ -217,6 +217,111 @@ func TestSubscriptionsAPIOffersCarryTheListingsModalities(t *testing.T) {
 	require.Empty(t, offers[1].Modalities, "a listing that said nothing must not answer at all")
 }
 
+// The picker's facts are the listing's own: the output budget, the thinking
+// levels and their default, and the extra capabilities. An unknown boolean is
+// absent from the wire — "no" is an answer only a listing can give, so a
+// listing that said nothing must not travel as a false.
+func TestSubscriptionsAPIOffersCarryTheListingsModelFacts(t *testing.T) {
+	_, do := modelsPageServer(t)
+	chatGPT, _ := loginStubs(t)
+	chatGPT.state = turn.SignInCheck{State: turn.SignInUsable}
+	yes, no := true, false
+	chatGPT.offers = []subscription.Offer{
+		{Provider: "zcode", Model: "GLM-5.4", BaseURL: "https://api.z.ai/api/coding/paas/v4", APIPath: "/messages",
+			ContextWindow: 500000, MaxOutputTokens: 128000,
+			Efforts: []string{"low", "high", "max"}, DefaultEffort: "max",
+			ReasoningOff: &no,
+			Modalities: llm.Modalities{
+				llm.ModalityImage: true, llm.ModalityPDF: true,
+				llm.ModalityVideo: true, llm.ModalityAudio: false,
+			},
+			SupportsToolCall:              &yes,
+			SupportsNativeWebSearch:       &yes,
+			SupportsMidConversationSystem: &yes,
+			SupportsJSONSchemaOutput:      &no},
+		{Provider: "zcode", Model: "sparse", BaseURL: "https://api.z.ai/api/coding/paas/v4", APIPath: "/messages"},
+	}
+	previous := gatewaySubscriptions
+	gatewaySubscriptions = func() []subscription.Subscription { return []subscription.Subscription{chatGPT} }
+	t.Cleanup(func() { gatewaySubscriptions = previous })
+
+	rec := do(http.MethodGet, "/api/subscriptions/chatgpt/offers")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var offers []struct {
+		Model                    string   `json:"model"`
+		ContextWindow            int64    `json:"context_window"`
+		MaxOutputTokens          int64    `json:"max_output_tokens"`
+		Efforts                  []string `json:"efforts"`
+		DefaultEffort            string   `json:"default_effort"`
+		ReasoningOff             *bool    `json:"reasoning_off"`
+		SupportsToolCall         *bool    `json:"supports_tool_call"`
+		SupportsNativeWebSearch  *bool    `json:"supports_native_web_search"`
+		SupportsMidConvSystem    *bool    `json:"supports_mid_conversation_system"`
+		SupportsJSONSchemaOutput *bool    `json:"supports_json_schema_output"`
+		Modalities               []struct {
+			Kind      string `json:"kind"`
+			Supported bool   `json:"supported"`
+		} `json:"modalities"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &offers))
+	require.Len(t, offers, 2)
+
+	full := offers[0]
+	require.Equal(t, "GLM-5.4", full.Model)
+	require.EqualValues(t, 500000, full.ContextWindow)
+	require.EqualValues(t, 128000, full.MaxOutputTokens)
+	require.Equal(t, []string{"low", "high", "max"}, full.Efforts)
+	require.Equal(t, "max", full.DefaultEffort)
+	require.NotNil(t, full.ReasoningOff, "a stated false travels; it is not the same as no answer")
+	require.False(t, *full.ReasoningOff)
+	require.NotNil(t, full.SupportsToolCall)
+	require.True(t, *full.SupportsToolCall)
+	require.NotNil(t, full.SupportsNativeWebSearch)
+	require.True(t, *full.SupportsNativeWebSearch)
+	require.NotNil(t, full.SupportsMidConvSystem)
+	require.True(t, *full.SupportsMidConvSystem)
+	require.NotNil(t, full.SupportsJSONSchemaOutput, "a false answer travels; it is not the same as no answer")
+	require.False(t, *full.SupportsJSONSchemaOutput)
+	require.Equal(t, []struct {
+		Kind      string `json:"kind"`
+		Supported bool   `json:"supported"`
+	}{
+		{Kind: "audio", Supported: false},
+		{Kind: "image", Supported: true},
+		{Kind: "pdf", Supported: true},
+		{Kind: "video", Supported: true},
+	}, full.Modalities)
+
+	sparse := offers[1]
+	require.Equal(t, "sparse", sparse.Model)
+	require.Zero(t, sparse.ContextWindow)
+	require.Zero(t, sparse.MaxOutputTokens)
+	require.Empty(t, sparse.Efforts)
+	require.Empty(t, sparse.DefaultEffort)
+	require.Nil(t, sparse.SupportsToolCall)
+	require.Nil(t, sparse.SupportsNativeWebSearch)
+	require.Nil(t, sparse.SupportsMidConvSystem)
+	require.Nil(t, sparse.SupportsJSONSchemaOutput)
+
+	// On the wire the unknown answers are absent, not false: a page cannot
+	// tell "the listing said no" from "the listing said nothing" if both
+	// arrive as false.
+	var raw []map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	require.Len(t, raw, 2)
+	for _, key := range []string{
+		"supports_tool_call", "supports_native_web_search",
+		"supports_mid_conversation_system", "supports_json_schema_output",
+		"reasoning_off",
+	} {
+		require.NotContains(t, raw[1], key, "a listing that said nothing must not answer at all")
+		require.Contains(t, raw[0], key)
+	}
+	require.NotContains(t, raw[1], "max_output_tokens")
+	require.NotContains(t, raw[1], "efforts")
+	require.NotContains(t, raw[1], "default_effort")
+}
+
 // The account a stored sign-in names rides the registry's list, and the logout
 // route answers every way its contract reads: 204 with the stub asked, 409
 // with the external source named, 404 for a subscription that cannot remove a

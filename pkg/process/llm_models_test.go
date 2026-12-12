@@ -312,13 +312,14 @@ func TestUpsertLLMModelWritesAndKeepsTheListingsCapabilities(t *testing.T) {
 	store, ctx := upsertEnvForTest(t)
 	key := "sk-1"
 	window := int64(1_000_000)
+	maxOutput := int64(128_000)
 	images := true
 	efforts := []string{"low", "medium", "xhigh"}
 	off := true
 	defaultEffort := "medium"
 	id, err := UpsertLLMModel(ctx, store.DB, LLMModelInput{
 		Provider: "openai", Model: "gpt-5.5", BaseURL: "https://api.openai.com/v1", APIKey: &key,
-		CapContextWindow: &window, CapImages: &images,
+		CapContextWindow: &window, CapMaxOutput: &maxOutput, CapImages: &images,
 		CapEfforts: &efforts, CapReasoningOff: &off, CapDefaultEffort: &defaultEffort,
 	})
 	if err != nil {
@@ -331,6 +332,9 @@ func TestUpsertLLMModelWritesAndKeepsTheListingsCapabilities(t *testing.T) {
 	if len(rows) != 1 || rows[0].CapContextWindow == nil || *rows[0].CapContextWindow != 1_000_000 ||
 		rows[0].CapImages == nil || !*rows[0].CapImages {
 		t.Fatalf("rows = %+v, want the listing's caps on the row", rows)
+	}
+	if rows[0].CapMaxOutput == nil || *rows[0].CapMaxOutput != 128_000 {
+		t.Fatalf("row output budget = %v, want the listing's", rows[0].CapMaxOutput)
 	}
 	if got := rows[0].CapEfforts; len(got) != 3 || got[2] != "xhigh" {
 		t.Fatalf("row levels = %v, want the listing's", got)
@@ -357,6 +361,32 @@ func TestUpsertLLMModelWritesAndKeepsTheListingsCapabilities(t *testing.T) {
 	if len(rows[0].CapEfforts) != 3 || rows[0].CapReasoningOff == nil || !*rows[0].CapReasoningOff ||
 		rows[0].CapDefaultEffort != "medium" {
 		t.Fatalf("row = %+v, want the stored thinking caps kept", rows[0])
+	}
+	if rows[0].CapMaxOutput == nil || *rows[0].CapMaxOutput != 128_000 {
+		t.Fatalf("row output budget = %v, want the stored one kept", rows[0].CapMaxOutput)
+	}
+}
+
+// A row nobody named an output budget for carries none: the budget is the
+// listing's own answer, and a caller that does not know it names nil rather
+// than 0, because 0 is not a budget.
+func TestUpsertLLMModelLeavesTheOutputBudgetUnsetWhenNobodyNamesOne(t *testing.T) {
+	store, ctx := upsertEnvForTest(t)
+	key := "sk-1"
+	if _, err := UpsertLLMModel(ctx, store.DB, LLMModelInput{
+		Provider: "openai", Model: "gpt-5.5", BaseURL: "https://api.openai.com/v1", APIKey: &key,
+	}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	rows, err := store.List(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1: %+v", len(rows), rows)
+	}
+	if rows[0].CapMaxOutput != nil {
+		t.Fatalf("row output budget = %v, want none", *rows[0].CapMaxOutput)
 	}
 }
 

@@ -408,6 +408,44 @@ describe('SubscriptionLoginModal', () => {
     expect(meter.text()).toBe('5h 58% · 周 ∞')
   })
 
+  // The meter carries when each window refills: the rolling one shows the time
+  // of day when it refills today, the weekly one its date.
+  it('shows when each window refills', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue(subscriptions())
+    vi.spyOn(forebrainApi, 'subscriptionOffers').mockResolvedValue([offer({ provider: 'volcengine' })])
+    vi.spyOn(forebrainApi, 'subscriptionUsage').mockResolvedValue({
+      supported: true,
+      signedIn: true,
+      windows: [
+        {
+          kind: 'interval',
+          remaining_percent: 100,
+          unlimited: false,
+          resets_at: new Date(2026, 11, 12, 15, 4).toISOString(),
+        },
+        {
+          kind: 'weekly',
+          remaining_percent: 0,
+          unlimited: false,
+          resets_at: new Date(2026, 11, 20, 8, 0).toISOString(),
+        },
+      ],
+    })
+
+    const wrapper = mountModal()
+    await flushPromises()
+    await wrapper.find('[data-subscription="volcengine"]').trigger('click')
+    await flushPromises()
+
+    const meter = wrapper.find('[data-testid="models-plan-usage"]')
+    expect(meter.exists()).toBe(true)
+    // The rolling window's reset is later today only if it is later than now;
+    // the figures themselves are what this test pins, and the reset travels
+    // with them.
+    expect(meter.text()).toContain('5h 100%')
+    expect(meter.text()).toContain('周 0% 2026-12-20')
+  })
+
   // A sign-in that meters nothing (and one whose meter the vendor refuses)
   // leaves the bar as it was: the account line is what the page promises.
   it('draws no meter when the plan does not report one', async () => {

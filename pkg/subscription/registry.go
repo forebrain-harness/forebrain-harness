@@ -513,6 +513,14 @@ func offerRowInput(offer Offer, source string, key *string) process.LLMModelInpu
 		window := offer.ContextWindow
 		input.CapContextWindow = &window
 	}
+	// The output budget the listing declares is the model's own ceiling: it
+	// wins over the catalog's, exactly as the window does. A listing that names
+	// no budget writes nothing, so the catalog keeps answering — and an update
+	// that names no budget keeps the budget the row already holds.
+	if offer.MaxOutputTokens > 0 {
+		maxOutput := offer.MaxOutputTokens
+		input.CapMaxOutput = &maxOutput
+	}
 	// The offer's modality answers land on the row's own capability columns.
 	// The store keeps one column per kind it knows (the schema fixes those
 	// four), so this is where the map meets them: a kind the listing

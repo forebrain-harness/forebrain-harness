@@ -521,6 +521,12 @@ type LLMModelInput struct {
 	// rather than 0, because 0 is not a window.
 	CapContextWindow *int64
 	CapImages        *bool
+	// CapMaxOutput is the output budget the subscription's own listing
+	// declared for this model: the row's value, which wins over the catalog's.
+	// nil keeps the stored value on an update and leaves the row without one
+	// on a create; a caller that does not know the budget names nil rather
+	// than 0, because 0 is not a budget.
+	CapMaxOutput *int64
 	// CapPDF, CapVideo and CapAudio are CapImages for the three other kinds of
 	// input: the row's own values, which win over the catalog's. nil keeps the
 	// stored value on an update and leaves the row without one on a create.
@@ -635,6 +641,10 @@ func UpsertLLMModel(ctx context.Context, db *sql.DB, in LLMModelInput) (string, 
 			window := *in.CapContextWindow
 			row.CapContextWindow = &window
 		}
+		if in.CapMaxOutput != nil {
+			maxOutput := *in.CapMaxOutput
+			row.CapMaxOutput = &maxOutput
+		}
 		if in.CapImages != nil {
 			images := *in.CapImages
 			row.CapImages = &images
@@ -692,6 +702,11 @@ func UpsertLLMModel(ctx context.Context, db *sql.DB, in LLMModelInput) (string, 
 		named := *in.CapContextWindow
 		window = &named
 	}
+	var maxOutput *int64
+	if in.CapMaxOutput != nil {
+		named := *in.CapMaxOutput
+		maxOutput = &named
+	}
 	var images *bool
 	if in.CapImages != nil {
 		named := *in.CapImages
@@ -740,6 +755,7 @@ func UpsertLLMModel(ctx context.Context, db *sql.DB, in LLMModelInput) (string, 
 		ParamsJSON:       params,
 		CapEfforts:       efforts,
 		CapContextWindow: window,
+		CapMaxOutput:     maxOutput,
 		CapImages:        images,
 		CapPDF:           pdf,
 		CapVideo:         video,

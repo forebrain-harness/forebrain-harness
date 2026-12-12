@@ -101,6 +101,30 @@ type subscriptionOffer struct {
 	// writes leaves that kind undeclared too. One list carries every kind, so
 	// a modality this build has no field for still travels.
 	Modalities llm.Modalities `json:"modalities,omitempty"`
+	// MaxOutputTokens is the output budget the listing declares for the model:
+	// how many tokens it answers with at most. 0 means the listing named no
+	// budget, and the page shows none.
+	MaxOutputTokens int64 `json:"max_output_tokens,omitempty"`
+	// Efforts are the thinking levels the listing offers, in wire order and
+	// without "none" — turning thinking off is reasoning_off, not a level. nil
+	// means the listing named none.
+	Efforts []string `json:"efforts,omitempty"`
+	// DefaultEffort is the level the listing marks as its default; "" when it
+	// names none.
+	DefaultEffort string `json:"default_effort,omitempty"`
+	// ReasoningOff is whether the listing offers a mode that turns thinking off
+	// entirely. A nil pointer means the listing said nothing either way, and
+	// the page shows no answer rather than a false one.
+	ReasoningOff *bool `json:"reasoning_off,omitempty"`
+	// SupportsToolCall, SupportsNativeWebSearch, SupportsMidConversationSystem
+	// and SupportsJSONSchemaOutput are the listing's own answers about what the
+	// model can do. A nil pointer means the listing said nothing about it,
+	// which is not the same answer as a false one: a model nobody
+	// characterized must not be shown as one that cannot do it.
+	SupportsToolCall              *bool `json:"supports_tool_call,omitempty"`
+	SupportsNativeWebSearch       *bool `json:"supports_native_web_search,omitempty"`
+	SupportsMidConversationSystem *bool `json:"supports_mid_conversation_system,omitempty"`
+	SupportsJSONSchemaOutput      *bool `json:"supports_json_schema_output,omitempty"`
 	// PaidModel is the paid twin of a model the product sells at two rates
 	// (workbuddy's Hy4/Hy3): the page shows the pair as one row, so this is
 	// what tells it the row has a second rate behind the same name.
@@ -319,22 +343,30 @@ func (s *Server) handleSubscriptionOffers(w http.ResponseWriter, r *http.Request
 			}
 		}
 		out = append(out, subscriptionOffer{
-			Plan:            offer.Plan,
-			PlanName:        offer.PlanLabel,
-			Provider:        offer.Provider,
-			Model:           offer.Model,
-			Name:            offer.Name,
-			BaseURL:         offer.BaseURL,
-			APIPath:         offer.APIPath,
-			Endpoint:        turn.ModelEndpointLabel(offer.BaseURL, offer.APIPath, false),
-			ContextWindow:   offer.ContextWindow,
-			Modalities:      offer.Modalities.Copy(),
-			PaidModel:       offer.PaidModel,
-			AllowPaidSwitch: offer.AllowPaidSwitch,
-			Default:         offer.Default,
-			Held:            held,
-			NeedsKey:        offer.KeyRequired,
-			FromStaticList:  offer.FromStaticList,
+			Plan:                          offer.Plan,
+			PlanName:                      offer.PlanLabel,
+			Provider:                      offer.Provider,
+			Model:                         offer.Model,
+			Name:                          offer.Name,
+			BaseURL:                       offer.BaseURL,
+			APIPath:                       offer.APIPath,
+			Endpoint:                      turn.ModelEndpointLabel(offer.BaseURL, offer.APIPath, false),
+			ContextWindow:                 offer.ContextWindow,
+			Modalities:                    offer.Modalities.Copy(),
+			MaxOutputTokens:               offer.MaxOutputTokens,
+			Efforts:                       offer.Efforts,
+			DefaultEffort:                 offer.DefaultEffort,
+			ReasoningOff:                  offer.ReasoningOff,
+			SupportsToolCall:              offer.SupportsToolCall,
+			SupportsNativeWebSearch:       offer.SupportsNativeWebSearch,
+			SupportsMidConversationSystem: offer.SupportsMidConversationSystem,
+			SupportsJSONSchemaOutput:      offer.SupportsJSONSchemaOutput,
+			PaidModel:                     offer.PaidModel,
+			AllowPaidSwitch:               offer.AllowPaidSwitch,
+			Default:                       offer.Default,
+			Held:                          held,
+			NeedsKey:                      offer.KeyRequired,
+			FromStaticList:                offer.FromStaticList,
 		})
 	}
 	writeJSON(w, out)

@@ -134,7 +134,7 @@ describe('the chat socket seam', () => {
   })
 
   it('restores the browser dial on null', () => {
-    setForebrainChatSocketTransport(() => ({}) as WebSocket)
+    setForebrainChatSocketTransport(() => ({}) as unknown as WebSocket)
     setForebrainChatSocketTransport(null)
 
     const ws = openForebrainChatSocket()
@@ -144,5 +144,46 @@ describe('the chat socket seam', () => {
     } catch {
       // jsdom may refuse a close before its dial settles; the socket dies with the test anyway.
     }
+  })
+})
+
+/**
+ * The plan meter's read: the gateway answers it in its own snake_case wire
+ * shape, and the page reads that shape. The shared axios interceptor
+ * camelCases every response, which would rename `signed_in` to `signedIn` and
+ * every window's `remaining_percent` to `remainingPercent` — so this read
+ * answers raw.
+ *
+ * Both seams are installed here on purpose: a read that went back to axios
+ * would find the camelCased body and fail these assertions, which is exactly
+ * what this test is for.
+ */
+describe('the usage read seam', () => {
+  it('keeps the wire spelling of a plan meter', async () => {
+    const wire = {
+      supported: true,
+      signed_in: true,
+      model: 'GLM',
+      windows: [
+        { kind: 'interval', remaining_percent: 58, unlimited: false, resets_at: '2026-12-12T07:04:00Z' },
+      ],
+    }
+    const adapter = vi.fn((config: InternalAxiosRequestConfig) =>
+      Promise.resolve(adapterAnswer(config, 200, wire)),
+    )
+    setForebrainHttpAdapter(adapter)
+    const fetchImpl = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) =>
+      Promise.resolve(new Response(JSON.stringify(wire), { status: 200 })),
+    )
+    setForebrainFetchTransport(fetchImpl as unknown as typeof fetch)
+
+    const usage = await forebrainApi.subscriptionUsage('zcode')
+
+    expect(usage.supported).toBe(true)
+    expect(usage.signedIn).toBe(true)
+    expect(usage.model).toBe('GLM')
+    expect(usage.windows).toHaveLength(1)
+    expect(usage.windows[0].remaining_percent).toBe(58)
+    expect(usage.windows[0].resets_at).toBe('2026-12-12T07:04:00Z')
   })
 })

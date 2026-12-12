@@ -1099,22 +1099,67 @@ const usageReadTimeout = 5 * time.Second
 // besides the two window labels: it sits under the account line as data, not as
 // a sentence. A plan that meters nothing prints nothing.
 func usageMeterLine(usage subscription.Usage) string {
+	return usageMeterLineAt(usage, time.Now())
+}
+
+// usageMeterLineAt is usageMeterLine drawn against a given moment: a rolling
+// window that refills today shows the time of day, one that refills later shows
+// its date and time, and the weekly window shows its date. The figures are the
+// same ones usageMeterLine has always drawn.
+func usageMeterLineAt(usage subscription.Usage, now time.Time) string {
 	parts := make([]string, 0, len(usage.Windows))
 	for _, window := range usage.Windows {
 		// Two meters, a figure each and nothing else: the account line above
 		// already says who this is, and the page is a form, not a dashboard.
-		label := "5h"
-		if window.Kind == subscription.UsageWeekly {
+		// A window kind this build cannot word is left out rather than
+		// labelled as the rolling one.
+		label := ""
+		switch window.Kind {
+		case subscription.UsageInterval:
+			label = "5h"
+		case subscription.UsageWeekly:
 			label = "wk"
+		default:
+			continue
 		}
 		switch {
 		case window.Unlimited:
 			parts = append(parts, label+" ∞")
 		case window.RemainingPercent != nil:
 			parts = append(parts, fmt.Sprintf("%s %d%%", label, *window.RemainingPercent))
+		default:
+			continue
+		}
+		if reset := usageResetSuffix(window, now); reset != "" {
+			parts[len(parts)-1] += " " + reset
 		}
 	}
 	return strings.Join(parts, " · ")
+}
+
+// usageResetSuffix is when a window refills, in the reader's own calendar: the
+// rolling window shows the time of day when it refills today and its date and
+// time when it refills later; the weekly window shows its date.
+//
+// A vendor that published no moment, or published one this build cannot read,
+// shows nothing at all — never a zero time, never a year nobody lived in.
+func usageResetSuffix(window subscription.UsageWindow, now time.Time) string {
+	if window.ResetsAt.IsZero() {
+		return ""
+	}
+	at := window.ResetsAt.Local()
+	if at.Year() < 2000 {
+		return ""
+	}
+	date := fmt.Sprintf("%04d-%02d-%02d", at.Year(), int(at.Month()), at.Day())
+	clock := fmt.Sprintf("%02d:%02d", at.Hour(), at.Minute())
+	if window.Kind == subscription.UsageWeekly {
+		return date
+	}
+	if at.Year() == now.Year() && at.YearDay() == now.YearDay() {
+		return clock
+	}
+	return date + " " + clock
 }
 
 // usageLine is the plan meter this setup already read, "" until it lands. A
@@ -2285,7 +2330,7 @@ func (s *llmSetup) pickOffers() (bool, error) {
 	for i, offer := range s.offers {
 		items[i] = SelectItem{
 			Label:       offerDisplayName(offer),
-			Description: turn.ModelEndpointLabel(offer.BaseURL, offer.APIPath, false),
+			Description: offerDescription(offer),
 			Category:    offer.PlanLabel,
 		}
 	}
@@ -2409,6 +2454,125 @@ func offerDisplayName(offer subscription.Offer) string {
 		return name
 	}
 	return offer.Model
+}
+
+// offerModelFacts is one offer's own facts: what the listing declared about
+// the model it unlocked. One computation, two surfaces — the picker draws the
+// compact line under the endpoint, the review lists the parts under their own
+// labels. A fact the listing said nothing about is left out rather than
+// guessed: "no" is an answer only a listing can give.
+type offerModelFacts struct {
+	// Window is the context window as "500k window"; "" when the listing
+	// named none.
+	Window string
+	// Output is the output budget as "out 128k"; "" when the listing named
+	// none.
+	Output string
+	// Levels are the thinking levels the listing offers, and Off whether it
+	// also offers a mode that turns thinking off entirely.
+	Levels []string
+	Off    bool
+	// Inputs are the kinds of input the listing declared as supported.
+	Inputs []string
+	// Features are the extra capabilities the listing stated as true. A false
+	// or unknown answer is not among them.
+	Features []string
+}
+
+// offerFacts reads one offer's listing into the facts both surfaces show.
+func offerFacts(offer subscription.Offer) offerModelFacts {
+	facts := offerModelFacts{}
+	if offer.ContextWindow > 0 {
+		facts.Window = formatTokensCompact(int(offer.ContextWindow)) + " window"
+	}
+	if offer.MaxOutputTokens > 0 {
+		facts.Output = "out " + formatTokensCompact(int(offer.MaxOutputTokens))
+	}
+	facts.Levels = append([]string(nil), offer.Efforts...)
+	facts.Off = offer.ReasoningOff != nil && *offer.ReasoningOff
+	for _, kind := range inputKinds {
+		if offer.Modalities.Supports(offerModality(kind.ID)) {
+			facts.Inputs = append(facts.Inputs, kind.Label)
+		}
+	}
+	for _, feature := range []struct {
+		stated *bool
+		label  string
+	}{
+		{offer.SupportsToolCall, "Tool calls"},
+		{offer.SupportsNativeWebSearch, "Native web search"},
+		{offer.SupportsMidConversationSystem, "Mid-conversation system"},
+		{offer.SupportsJSONSchemaOutput, "JSON schema output"},
+	} {
+		if feature.stated != nil && *feature.stated {
+			facts.Features = append(facts.Features, feature.label)
+		}
+	}
+	return facts
+}
+
+// offerModality maps the page's own input kind to the listing's modality
+// answer it reads: the same four kinds, named the same way.
+func offerModality(kind string) llm.Modality {
+	if kind == inputKindImages {
+		return llm.ModalityImage
+	}
+	return llm.Modality(kind)
+}
+
+// compact is the facts as one line: the picker's row shows them under the
+// endpoint.
+func (f offerModelFacts) compact() string {
+	parts := make([]string, 0, 4)
+	if f.Window != "" {
+		parts = append(parts, f.Window)
+	}
+	if f.Output != "" {
+		parts = append(parts, f.Output)
+	}
+	if len(f.Levels) > 0 {
+		parts = append(parts, strings.Join(f.Levels, "/"))
+	}
+	if len(f.Inputs) > 0 {
+		parts = append(parts, strings.Join(f.Inputs, ", "))
+	}
+	return strings.Join(parts, " ")
+}
+
+// data is the model's own data as the review lists it: the window it serves
+// and the output budget it answers with.
+func (f offerModelFacts) data() string {
+	parts := make([]string, 0, 2)
+	if f.Window != "" {
+		parts = append(parts, f.Window)
+	}
+	if f.Output != "" {
+		parts = append(parts, f.Output)
+	}
+	if len(parts) == 0 {
+		return "Not stated"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// inputList are the kinds of input the listing declared, as the review lists
+// them.
+func (f offerModelFacts) inputList() string {
+	if len(f.Inputs) == 0 {
+		return "None"
+	}
+	return strings.Join(f.Inputs, ", ")
+}
+
+// offerDescription is the picker's row description: where the requests go,
+// then the facts the listing declared.
+func offerDescription(offer subscription.Offer) string {
+	endpoint := turn.ModelEndpointLabel(offer.BaseURL, offer.APIPath, false)
+	facts := offerFacts(offer).compact()
+	if facts == "" {
+		return endpoint
+	}
+	return endpoint + " · " + facts
 }
 
 // fetchOffers lists what the sign-in unlocked, and is where a failed listing is
@@ -3342,13 +3506,22 @@ func (s *llmSetup) reviewFacts() []turn.StatusFact {
 		}
 	}
 	if offer, ok := s.selectedOffer(); ok {
-		return []turn.StatusFact{
+		facts := offerFacts(offer)
+		rows := []turn.StatusFact{
 			{Label: "Provider", Value: offer.Provider},
 			{Label: "Model", Value: offerDisplayName(offer)},
 			{Label: "Endpoint", Value: turn.ModelEndpointLabel(offer.BaseURL, offer.APIPath, false)},
-			effort,
-			{Label: "Subagents", Value: subagentAllowedLabel(s.subagentAllowed)},
+			{Label: "Model data", Value: facts.data()},
+			{Label: "Supported thinking levels", Value: thinkingLabel(facts.Levels, facts.Off)},
+			{Label: "Supported inputs", Value: facts.inputList()},
 		}
+		if len(facts.Features) > 0 {
+			rows = append(rows, turn.StatusFact{Label: "Model features", Value: strings.Join(facts.Features, ", ")})
+		}
+		return append(rows,
+			effort,
+			turn.StatusFact{Label: "Subagents", Value: subagentAllowedLabel(s.subagentAllowed)},
+		)
 	}
 	provider := s.choice.Group
 	if s.choice.Group != "" && !strings.HasPrefix(s.choice.Label, s.choice.Group) {

@@ -1637,6 +1637,29 @@ export interface SubscriptionOffer {
    *  kind it characterized, each with its answer. A kind it said nothing about
    *  is absent — "no" is an answer only a listing can give. */
   modalities?: { kind: string; supported: boolean }[]
+  /** The output budget the listing declares: how many tokens the model answers
+   *  with at most. Absent when the listing named no budget. */
+  maxOutputTokens?: number
+  /** The thinking levels the listing offers, in wire order and without "none":
+   *  turning thinking off is `reasoningOff`, not a level. Absent when the
+   *  listing named none. */
+  efforts?: string[]
+  /** The level the listing marks as its default; absent when it names none. */
+  defaultEffort?: string
+  /** Whether the listing offers a mode that turns thinking off entirely.
+   *  Absent when the listing said nothing either way — "no" is an answer only a
+   *  listing can give. */
+  reasoningOff?: boolean
+  /** Whether the model calls tools. Absent when the listing said nothing about
+   *  it, which is not the same answer as a false one. */
+  supportsToolCall?: boolean
+  /** Whether the model searches the web itself. */
+  supportsNativeWebSearch?: boolean
+  /** Whether the model takes a system message in the middle of a
+   *  conversation. */
+  supportsMidConversationSystem?: boolean
+  /** Whether the model answers in a JSON schema. */
+  supportsJsonSchemaOutput?: boolean
   default: boolean
   /** This install already holds a row for this model: the picker opens on it,
    *  the way the terminal's models page does, instead of on the vendor's own
@@ -4928,22 +4951,23 @@ export const forebrainApi = {
   /** A plan's remaining allowance for one subscription. A sign-in without a
    *  meter answers supported=false; a vendor refusal is an error the page
    *  swallows, because the meter is optional. */
-  subscriptionUsage(id: string): Promise<SubscriptionUsage> {
-    // The gateway answers in its own snake_case wire shape; the page reads the
-    // camelCase interface.
-    return api
-      .get<{
-        supported?: boolean
-        signed_in?: boolean
-        model?: string
-        windows?: SubscriptionUsageWindow[]
-      }>(`/subscriptions/${encodeURIComponent(id)}/usage`)
-      .then((res): SubscriptionUsage => ({
-        supported: res.data?.supported === true,
-        signedIn: res.data?.signed_in === true,
-        model: String(res.data?.model ?? ''),
-        windows: Array.isArray(res.data?.windows) ? res.data.windows : [],
-      }))
+  async subscriptionUsage(id: string): Promise<SubscriptionUsage> {
+    // The gateway answers in its own snake_case wire shape, and this read
+    // keeps it: the shared interceptor camelCases every response, which would
+    // rename `signed_in` to `signedIn` and every window's `remaining_percent`
+    // to `remainingPercent` — and the page reads the wire's own spelling.
+    const wire = await getRawJSON<{
+      supported?: boolean
+      signed_in?: boolean
+      model?: string
+      windows?: SubscriptionUsageWindow[]
+    }>(`/subscriptions/${encodeURIComponent(id)}/usage`, new URLSearchParams())
+    return {
+      supported: wire.supported === true,
+      signedIn: wire.signed_in === true,
+      model: String(wire.model ?? ''),
+      windows: Array.isArray(wire.windows) ? wire.windows : [],
+    }
   },
 
   /** Writes the chosen offers as model rows. A plan holding several keys asks

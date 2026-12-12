@@ -318,6 +318,7 @@ import {
 } from '@/lib/api'
 import { useI18n } from '@/locales'
 import { accountDetail, accountLine, canLogout, holdsLogin, isEnvKey, stateVariant, stateWord } from '@/lib/subscriptionState'
+import { formatSubscriptionUsage } from '@/lib/subscriptionUsage'
 import { useSurfaceNavigation } from '@/composables/provideSurfaceNavigation'
 import { getSubscriptionFrontendPlugin } from '@/plugins/subscriptionPlugin'
 
@@ -423,21 +424,8 @@ const keyPasteNeeded = computed(
 )
 
 /** The plan meter as one line of figures — "5h 58% · 周 12%" — or '' when the
- *  sign-in meters nothing, the read failed, or no window published a share. */
-const usageLine = computed(() => {
-  const windows = usage.value?.windows ?? []
-  const parts = windows
-    .map((window) => {
-      // Two figures and two window labels; the account bar above says who this
-      // is, so the meter adds nothing but what is left.
-      const label = window.kind === 'weekly' ? t('models.usageWeek') : t('models.usageInterval')
-      if (window.unlimited) return `${label} ∞`
-      if (typeof window.remaining_percent !== 'number') return ''
-      return `${label} ${window.remaining_percent}%`
-    })
-    .filter(Boolean)
-  return parts.join(' · ')
-})
+ * sign-in meters nothing, the read failed, or no window published a share. */
+const usageLine = computed(() => formatSubscriptionUsage(usage.value, locale.value))
 
 /** The add button stays closed until the key a plan asks for is there. */
 const keyPasteMissing = computed(() => keyPasteNeeded.value && !pastedKey.value.trim())

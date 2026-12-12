@@ -89,6 +89,39 @@ describe('AccountSettingsPage', () => {
     expect(wrapper.get('[data-testid="acct-usage-minimax-mplan"]').text()).toBe('5h 58% · 周 ∞')
   })
 
+  // The row carries when each window refills: the rolling one shows the time of
+  // day when it refills today, the weekly one its date.
+  it('shows when each window refills on the row', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
+      subscription({ id: 'minimax-mplan', name: 'MiniMax M Plan', state: 'usable', account: { name: 'me@example.test' } }),
+    ])
+    vi.spyOn(forebrainApi, 'subscriptionUsage').mockResolvedValue({
+      supported: true,
+      signedIn: true,
+      windows: [
+        {
+          kind: 'interval',
+          remaining_percent: 100,
+          unlimited: false,
+          resets_at: new Date(2026, 11, 12, 15, 4).toISOString(),
+        },
+        {
+          kind: 'weekly',
+          remaining_percent: 0,
+          unlimited: false,
+          resets_at: new Date(2026, 11, 20, 8, 0).toISOString(),
+        },
+      ],
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const meter = wrapper.get('[data-testid="acct-usage-minimax-mplan"]').text()
+    expect(meter).toContain('5h 100%')
+    expect(meter).toContain('周 0% 2026-12-20')
+  })
+
   // The meter decorates the account line above it: once that line says the
   // login is gone, the numbers that belonged to it go with it (plan 459).
   it('drops the plan meter once its row is signed out', async () => {

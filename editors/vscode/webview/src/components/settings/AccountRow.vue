@@ -104,7 +104,8 @@ import { ArrowLeftRight, LogIn, LogOut, RefreshCw } from 'lucide-vue-next'
 
 import type { SubscriptionRow, SubscriptionUsage } from '@/lib/api'
 import { accountLine, holdsLogin, isEnvKey, stateVariant, stateWord } from '@/lib/subscriptionState'
-import { t } from '@/locales'
+import { formatSubscriptionUsage } from '@/lib/subscriptionUsage'
+import { t, useI18n } from '@/locales'
 
 const props = defineProps<{
   subscription: SubscriptionRow
@@ -120,6 +121,9 @@ const emit = defineEmits<{
   /** 「继续用这个账号」: that service's models, for the login it already holds. */
   pickModels: [id: string]
 }>()
+
+/** The language the meter reads in: the page's own, not an ambient guess. */
+const { locale } = useI18n()
 
 const state = computed(() => props.subscription.state)
 const isEnv = computed(() => isEnvKey(props.subscription.account))
@@ -155,19 +159,8 @@ const accountText = computed(() => {
 })
 
 /** The plan meter as one line of figures — 「5h 58% · 周 12%」 — or '' when the
- *  service meters nothing, the read failed, or no window published a share. */
-const usageText = computed(() => {
-  const windows = props.usage?.windows ?? []
-  const parts = windows
-    .map((window) => {
-      const label = window.kind === 'weekly' ? t('models.usageWeek') : t('models.usageInterval')
-      if (window.unlimited) return `${label} ∞`
-      if (typeof window.remaining_percent !== 'number') return ''
-      return `${label} ${window.remaining_percent}%`
-    })
-    .filter(Boolean)
-  return parts.join(' · ')
-})
+ * service meters nothing, the read failed, or no window published a share. */
+const usageText = computed(() => formatSubscriptionUsage(props.usage, locale.value))
 
 /** The one sentence a row gets, and only when it explains something the row
  *  itself cannot show: a login that ended will come back, and an environment's

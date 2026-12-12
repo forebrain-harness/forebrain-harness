@@ -143,10 +143,14 @@ const groups = computed(() => {
 })
 
 /** What the vendor says about one model, in the facts a picker shows: the
- *  window it serves and the kinds of input the listing declared. */
+ *  window it serves, the output budget it answers with, the thinking levels it
+ *  offers and the kinds of input the listing declared. A fact the listing said
+ *  nothing about is left out rather than guessed. */
 function facts(offer: SubscriptionOffer): string {
   const parts: string[] = []
   if (offer.contextWindow) parts.push(window(offer.contextWindow))
+  if (offer.maxOutputTokens && offer.maxOutputTokens > 0) parts.push(`out ${window(offer.maxOutputTokens)}`)
+  if (offer.efforts && offer.efforts.length) parts.push(offer.efforts.join('/'))
   for (const kind of supportedModalities(offer.modalities)) {
     const label = modalityLabel(kind)
     if (label) parts.push(t(label))
@@ -259,7 +263,11 @@ function toggleSubagent(index: number, checked: boolean): void {
 .orow small {
   font-size: 11.5px;
   color: var(--forebrain-muted-text);
-  white-space: nowrap;
+  /* The facts are a line of compact labels, and a narrow pane must wrap them
+     rather than push the row's controls off the edge. */
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .okey {
   display: flex;
