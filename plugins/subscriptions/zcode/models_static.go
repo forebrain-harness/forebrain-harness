@@ -6,6 +6,10 @@
 // machine that has never seen ZCode, and it must not depend on an installed
 // application. Every row here says FromStaticList, so a surface can tell the
 // user that the console is the authority.
+//
+// The rows are the document's effective rows, model ids included: a model
+// the fallback names and a model the live listing names are the same model,
+// and a surface must not show two of them.
 package zcode
 
 import (
@@ -26,8 +30,7 @@ var (
 func staticZcodeModels() []zcodeModel {
 	return []zcodeModel{
 		{
-			ID:              "glm-5.4",
-			Name:            "GLM-5.4",
+			ID:              "GLM-5.4",
 			ContextWindow:   500000,
 			MaxOutputTokens: 128000,
 			Efforts:         []string{"low", "high", "max"},
@@ -45,8 +48,7 @@ func staticZcodeModels() []zcodeModel {
 			FromStaticList:                true,
 		},
 		{
-			ID:              "glm-5.3",
-			Name:            "GLM-5.3",
+			ID:              "GLM-5.3",
 			ContextWindow:   500000,
 			MaxOutputTokens: 128000,
 			Efforts:         []string{"low", "high", "max"},
@@ -64,8 +66,7 @@ func staticZcodeModels() []zcodeModel {
 			FromStaticList:                true,
 		},
 		{
-			ID:              "glm-5.3-flash",
-			Name:            "GLM-5.3-Flash",
+			ID:              "GLM-5.3-Flash",
 			ContextWindow:   1000000,
 			MaxOutputTokens: 128000,
 			Efforts:         []string{"low", "high", "max"},

@@ -6,11 +6,16 @@
 // document, and applies its rules in a fixed order. The order is the whole
 // point — a rule that comes later overlays the one before it, so the same
 // document answers differently depending on where a rule sits.
+//
+// The document is two rule families under one config. The provider's own rule
+// names the account, the models it offers and the endpoint they answer on;
+// the model's rules state what each model is.
 package zcode
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -28,6 +33,27 @@ import (
 // document download.
 const configTimeout = 20 * time.Second
 
+// bigModelAccountProvider is the provider rule the BigModel personal GLM
+// Coding Plan is published under.
+const bigModelAccountProvider = "account:bigmodel-individual-coding-plan"
+
+// errUnreadableRule says a rule's expression is not one this build reads.
+//
+// The rule is rejected: it applies to no model, and it is never read as
+// "matches everything". A document that carries one such rule is otherwise
+// resolved — one rule this build cannot read is not a reason to throw away
+// a document it can.
+var errUnreadableRule = errors.New("zcode: the rule expression is not one this build reads")
+
+// zcodeResolution is what one provider document resolved to.
+type zcodeResolution struct {
+	// Models are the effective rows, in the order the provider lists them.
+	Models []zcodeModel
+	// RejectedRules name the rules this build could not read, so the
+	// rejection is not silent.
+	RejectedRules []string
+}
+
 // zcodeModel is one model's effective metadata.
 //
 // The optional booleans are pointers: a model the vendor said nothing about
@@ -36,8 +62,6 @@ const configTimeout = 20 * time.Second
 type zcodeModel struct {
 	// ID is the wire id the vendor answers for.
 	ID string
-	// Name is the display name, when the listing carries one.
-	Name string
 	// ContextWindow is how many tokens the model takes.
 	ContextWindow int64
 	// MaxOutputTokens is how many tokens it answers with.
@@ -45,10 +69,13 @@ type zcodeModel struct {
 	// Efforts are the thinking levels it offers, in wire order and without
 	// "none": turning thinking off is not a level.
 	Efforts []string
-	// DefaultEffort is the level it marks as its default.
+	// DefaultEffort is the level the vendor marks as its default: the last
+	// of the levels it lists.
 	DefaultEffort string
 	// Modalities are the kinds of input it takes, each with an explicit
-	// answer.
+	// answer. Text is not among them: every model the account offers takes
+	// text, and the shared set tracks only the kinds a model may or may not
+	// take.
 	Modalities llm.Modalities
 	// SupportsToolCall says whether it calls tools.
 	SupportsToolCall *bool
@@ -64,80 +91,59 @@ type zcodeModel struct {
 	FromStaticList bool
 }
 
-// zcodeModelFields is what a model entry or a rule states about a model.
+// zcodeProviderDocument is the provider document ZCode publishes.
 //
-// Every field is optional: a rule overlays only what it states, and a rule
-// that states nothing changes nothing.
-type zcodeModelFields struct {
-	ContextWindow   *int64 `json:"contextWindow,omitempty"`
-	MaxOutputTokens *int64 `json:"maxOutputTokens,omitempty"`
-	// Efforts replaces the model's levels outright: an array is replaced,
-	// not merged.
-	Efforts       []string `json:"efforts,omitempty"`
-	DefaultEffort *string  `json:"defaultEffort,omitempty"`
-	// InputModalities is the nested object that is merged: a kind the rule
-	// states is answered, a kind it says nothing about keeps its answer.
-	InputModalities               map[string]*bool `json:"inputModalities,omitempty"`
-	SupportsToolCall              *bool            `json:"supportsToolCall,omitempty"`
-	SupportsNativeWebSearch       *bool            `json:"supportsNativeWebSearch,omitempty"`
-	SupportsMidConversationSystem *bool            `json:"supportsMidConversationSystem,omitempty"`
-	SupportsJSONSchemaOutput      *bool            `json:"supportsJSONSchemaOutput,omitempty"`
+// Every rule states what it applies to beside the facts it states: a
+// provider rule names its provider and carries the provider's models, and a
+// model rule names the models it applies to and carries what it says about
+// them.
+type zcodeProviderDocument struct {
+	// SchemaVersion and Revision are the document's own version.
+	SchemaVersion int `json:"schemaVersion"`
+	Revision      int `json:"revision"`
+	Config        struct {
+		ProviderConfigRules struct {
+			// TemplateRules are the templates a provider may borrow.
+			TemplateRules []zcodeProviderRule `json:"templateRules"`
+			// ProviderRules are the providers themselves.
+			ProviderRules []zcodeProviderRule `json:"providerRules"`
+		} `json:"providerConfigRules"`
+		ModelConfigRules struct {
+			ModelRules                []zcodeModelRule `json:"modelRules"`
+			ModelAPIRules             []zcodeModelRule `json:"modelApiRules"`
+			ProviderSiteRules         []zcodeModelRule `json:"providerSiteRules"`
+			TemplateModelRules        []zcodeModelRule `json:"templateModelRules"`
+			BuiltinProviderModelRules []zcodeModelRule `json:"builtinProviderModelRules"`
+		} `json:"modelConfigRules"`
+	} `json:"config"`
 }
 
-// apply overlays the fields onto a model.
-//
-// A scalar is replaced, an array is replaced, and the nested modality object
-// is merged one kind at a time.
-func (f zcodeModelFields) apply(model *zcodeModel) {
-	if f.ContextWindow != nil {
-		model.ContextWindow = *f.ContextWindow
-	}
-	if f.MaxOutputTokens != nil {
-		model.MaxOutputTokens = *f.MaxOutputTokens
-	}
-	if f.Efforts != nil {
-		model.Efforts = append([]string(nil), f.Efforts...)
-	}
-	if f.DefaultEffort != nil {
-		model.DefaultEffort = *f.DefaultEffort
-	}
-	for kind, answer := range f.InputModalities {
-		if answer == nil {
-			continue
-		}
-		if model.Modalities == nil {
-			model.Modalities = llm.Modalities{}
-		}
-		model.Modalities[llm.Modality(strings.ToLower(strings.TrimSpace(kind)))] = *answer
-	}
-	if f.SupportsToolCall != nil {
-		model.SupportsToolCall = f.SupportsToolCall
-	}
-	if f.SupportsNativeWebSearch != nil {
-		model.SupportsNativeWebSearch = f.SupportsNativeWebSearch
-	}
-	if f.SupportsMidConversationSystem != nil {
-		model.SupportsMidConversationSystem = f.SupportsMidConversationSystem
-	}
-	if f.SupportsJSONSchemaOutput != nil {
-		model.SupportsJSONSchemaOutput = f.SupportsJSONSchemaOutput
-	}
+// zcodeProviderRule is one provider's own rule.
+type zcodeProviderRule struct {
+	ProviderID   string `json:"providerId"`
+	ProviderName string `json:"providerName"`
+	// TemplateID is the template the provider borrows its models from. The
+	// account provider has none: it names its own models.
+	TemplateID string `json:"templateId,omitempty"`
+	Config     struct {
+		Group string `json:"group"`
+		// BuiltinModelIDs are the models the provider offers.
+		BuiltinModelIDs []string `json:"builtinModelIds"`
+		Access          struct {
+			Type        string `json:"type"`
+			Mode        string `json:"mode"`
+			AccountType string `json:"accountType"`
+		} `json:"access"`
+		// API is the endpoint the provider's models answer on.
+		API struct {
+			Type    string `json:"type"`
+			BaseURL string `json:"baseUrl"`
+		} `json:"api"`
+	} `json:"config"`
 }
 
-// zcodeModelEntry is one model in the provider document.
-type zcodeModelEntry struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	// Enabled absent means enabled; an explicit false removes the model.
-	Enabled *bool `json:"enabled,omitempty"`
-	zcodeModelFields
-}
-
-// zcodeRule is one overlay rule.
-//
-// The matchers are named after what they match: a model id, an api type, a
-// site address, a provider, a template.
-type zcodeRule struct {
+// zcodeModelRule is one overlay rule.
+type zcodeModelRule struct {
 	// ModelMatch is a full, case-insensitive expression over the model id.
 	ModelMatch string `json:"modelMatch,omitempty"`
 	// APITypeMatch is the api type the rule applies to.
@@ -151,33 +157,59 @@ type zcodeRule struct {
 	ModelID string `json:"modelId,omitempty"`
 	// TemplateID is the template the rule applies to.
 	TemplateID string `json:"templateId,omitempty"`
-	// Fields is what the rule states.
-	Fields zcodeModelFields `json:"fields"`
+	// Config is what the rule states.
+	Config zcodeRuleConfig `json:"config"`
 }
 
-// zcodeProviderDocument is the provider document the client configuration
-// points at.
-type zcodeProviderDocument struct {
-	// Provider is the account provider the document describes.
-	Provider string `json:"provider"`
-	// APIType is the api type the provider's models answer for.
-	APIType string `json:"apiType"`
-	// BaseURL is the address the provider's models answer on.
-	BaseURL string `json:"baseUrl"`
-	// TemplateID is the template the provider's models come from, when it
-	// has one. The account provider has none.
-	TemplateID string `json:"templateId,omitempty"`
-	// Models are the models the document lists.
-	Models []zcodeModelEntry `json:"models"`
-	// The rule families, in the order they are applied.
-	ModelRules                []zcodeRule `json:"modelRules"`
-	ModelAPIRules             []zcodeRule `json:"modelApiRules"`
-	ProviderSiteRules         []zcodeRule `json:"providerSiteRules"`
-	TemplateModelRules        []zcodeRule `json:"templateModelRules"`
-	BuiltinProviderModelRules []zcodeRule `json:"builtinProviderModelRules"`
+// zcodeRuleConfig is what a rule states about a model.
+type zcodeRuleConfig struct {
+	// Enabled absent means enabled; an explicit false removes the model.
+	Enabled     *bool            `json:"enabled,omitempty"`
+	Properties  zcodeProperties  `json:"properties"`
+	OptionSpecs zcodeOptionSpecs `json:"optionSpecs"`
 }
 
-// resolveModels applies the document's rules to its model entries.
+// zcodeProperties are the facts a rule states about a model.
+type zcodeProperties struct {
+	ContextWindow *int64            `json:"contextWindow,omitempty"`
+	InputFormat   *zcodeInputFormat `json:"inputFormat,omitempty"`
+	// OutputFormat is not read: the record holds no output modality, and a
+	// model that answers text is what every model of this plan does.
+	SupportsToolCall              *bool `json:"supportsToolCall,omitempty"`
+	SupportsJsonSchemaOutput      *bool `json:"supportsJsonSchemaOutput,omitempty"`
+	SupportsNativeWebSearch       *bool `json:"supportsNativeWebSearch,omitempty"`
+	SupportsMidConversationSystem *bool `json:"supportsMidConversationSystem,omitempty"`
+}
+
+// zcodeInputFormat is the kinds of input a rule states.
+type zcodeInputFormat struct {
+	SupportsImage *bool `json:"supportsImage,omitempty"`
+	SupportsVideo *bool `json:"supportsVideo,omitempty"`
+	SupportsAudio *bool `json:"supportsAudio,omitempty"`
+	SupportsPdf   *bool `json:"supportsPdf,omitempty"`
+}
+
+// zcodeOptionSpecs are the options a rule states.
+//
+// The map strings are ZCode's own request-body templates — how the option
+// reaches the wire — and not metadata: they are not read.
+type zcodeOptionSpecs struct {
+	ReasoningLevel  *zcodeReasoningLevel  `json:"reasoningLevel,omitempty"`
+	MaxOutputTokens *zcodeMaxOutputTokens `json:"maxOutputTokens,omitempty"`
+}
+
+// zcodeReasoningLevel is the thinking levels a rule states, in order.
+type zcodeReasoningLevel struct {
+	Values []string `json:"values,omitempty"`
+}
+
+// zcodeMaxOutputTokens is the output cap a rule states.
+type zcodeMaxOutputTokens struct {
+	Max *int64 `json:"max,omitempty"`
+}
+
+// resolveModels applies the document's rules to the models the account's
+// provider offers.
 //
 // The families are applied in a fixed order, and each rule overlays only what
 // it states:
@@ -185,83 +217,201 @@ type zcodeProviderDocument struct {
 //  1. the model's own rules,
 //  2. the model's api-type rules,
 //  3. the provider site's rules,
-//  4. the template's rules, and only when a template exists,
+//  4. the template's rules, and only when the provider borrows a template,
 //  5. the built-in provider's rules for an exact model.
 //
 // A rule whose expression the Go regexp engine does not accept rejects the
 // whole document: reading it as "matches everything" would change what the
 // model is, and a document this build cannot read is one this build does not
 // answer from.
-func resolveModels(document zcodeProviderDocument) ([]zcodeModel, error) {
-	endpoint := zcodeEndpoint{
-		providerID: document.Provider,
-		apiType:    document.APIType,
-		baseURL:    document.BaseURL,
+func resolveModels(document zcodeProviderDocument) (zcodeResolution, error) {
+	resolution := zcodeResolution{}
+	provider, ok := accountProviderRule(document)
+	if !ok {
+		return resolution, fmt.Errorf("%w: the document names no account provider", ErrMalformedResponse)
 	}
-	models := make([]zcodeModel, 0, len(document.Models))
-	for _, entry := range document.Models {
-		id := strings.TrimSpace(entry.ID)
+	endpoint := zcodeEndpoint{
+		providerID: provider.ProviderID,
+		apiType:    provider.Config.API.Type,
+		baseURL:    provider.Config.API.BaseURL,
+	}
+	resolution.Models = make([]zcodeModel, 0, len(provider.Config.BuiltinModelIDs))
+	for _, raw := range provider.Config.BuiltinModelIDs {
+		id := strings.TrimSpace(raw)
 		if id == "" {
 			continue
 		}
-		if entry.Enabled != nil && !*entry.Enabled {
+		model := zcodeModel{ID: id}
+		enabled := true
+		for _, rule := range document.Config.ModelConfigRules.ModelRules {
+			matched, err := rule.matchesModel(id, endpoint)
+			if err != nil {
+				if _, fatal := resolution.reject(err, rule); fatal {
+					return resolution, err
+				}
+				continue
+			}
+			if matched {
+				rule.apply(&model, &enabled)
+			}
+		}
+		for _, rule := range document.Config.ModelConfigRules.ModelAPIRules {
+			matched, err := rule.matchesModelAPI(id, endpoint)
+			if err != nil {
+				if _, fatal := resolution.reject(err, rule); fatal {
+					return resolution, err
+				}
+				continue
+			}
+			if matched {
+				rule.apply(&model, &enabled)
+			}
+		}
+		for _, rule := range document.Config.ModelConfigRules.ProviderSiteRules {
+			matched, err := rule.matchesSite(id, endpoint)
+			if err != nil {
+				if _, fatal := resolution.reject(err, rule); fatal {
+					return resolution, err
+				}
+				continue
+			}
+			if matched {
+				rule.apply(&model, &enabled)
+			}
+		}
+		// The template's rules only apply to a template the provider
+		// borrows: the account provider names its own models, and a rule
+		// must not invent a template for it.
+		if provider.TemplateID != "" {
+			for _, rule := range document.Config.ModelConfigRules.TemplateModelRules {
+				matched, err := rule.matchesTemplate(provider.TemplateID, id)
+				if err != nil {
+					if _, fatal := resolution.reject(err, rule); fatal {
+						return resolution, err
+					}
+					continue
+				}
+				if matched {
+					rule.apply(&model, &enabled)
+				}
+			}
+		}
+		for _, rule := range document.Config.ModelConfigRules.BuiltinProviderModelRules {
+			matched, err := rule.matchesBuiltin(endpoint, id)
+			if err != nil {
+				if _, fatal := resolution.reject(err, rule); fatal {
+					return resolution, err
+				}
+				continue
+			}
+			if matched {
+				rule.apply(&model, &enabled)
+			}
+		}
+		if !enabled {
 			// A model the document disables is not a model.
 			continue
 		}
-		model := zcodeModel{ID: id, Name: strings.TrimSpace(entry.Name)}
-		entry.zcodeModelFields.apply(&model)
-		for _, rule := range document.ModelRules {
-			matched, err := rule.matchesModel(id, endpoint)
-			if err != nil {
-				return nil, err
-			}
-			if matched {
-				rule.Fields.apply(&model)
-			}
-		}
-		for _, rule := range document.ModelAPIRules {
-			matched, err := rule.matchesModelAPI(id, endpoint)
-			if err != nil {
-				return nil, err
-			}
-			if matched {
-				rule.Fields.apply(&model)
-			}
-		}
-		for _, rule := range document.ProviderSiteRules {
-			matched, err := rule.matchesSite(id, endpoint)
-			if err != nil {
-				return nil, err
-			}
-			if matched {
-				rule.Fields.apply(&model)
-			}
-		}
-		// The template's rules only apply to a template that exists: the
-		// account provider has none, and a rule must not invent one.
-		if document.TemplateID != "" {
-			for _, rule := range document.TemplateModelRules {
-				matched, err := rule.matchesModel(id, endpoint)
-				if err != nil {
-					return nil, err
-				}
-				if matched {
-					rule.Fields.apply(&model)
-				}
-			}
-		}
-		for _, rule := range document.BuiltinProviderModelRules {
-			matched, err := rule.matchesBuiltin(endpoint, id)
-			if err != nil {
-				return nil, err
-			}
-			if matched {
-				rule.Fields.apply(&model)
-			}
-		}
-		models = append(models, model)
+		resolution.Models = append(resolution.Models, model)
 	}
-	return models, nil
+	return resolution, nil
+}
+
+// reject records a rule this build could not read.
+//
+// The rule does not apply to any model: it is never read as "matches
+// everything". The rejection is recorded so it is not silent, and it does
+// not stop the rest of the document from resolving.
+func (r *zcodeResolution) reject(err error, rule zcodeModelRule) (string, bool) {
+	if !errors.Is(err, errUnreadableRule) {
+		return "", true
+	}
+	name := rule.ModelMatch
+	if name == "" {
+		name = rule.APITypeMatch
+	}
+	if name == "" {
+		name = rule.BaseURLMatch
+	}
+	for _, rejected := range r.RejectedRules {
+		if rejected == name {
+			return name, false
+		}
+	}
+	r.RejectedRules = append(r.RejectedRules, name)
+	return name, false
+}
+
+// accountProviderRule answers the account provider's own rule.
+//
+// The account provider is named exactly; a document that publishes it under
+// another prefix is still read, because the models are the ones the account
+// holds either way.
+func accountProviderRule(document zcodeProviderDocument) (zcodeProviderRule, bool) {
+	rules := document.Config.ProviderConfigRules.ProviderRules
+	for _, rule := range rules {
+		if strings.EqualFold(rule.ProviderID, bigModelAccountProvider) {
+			return rule, true
+		}
+	}
+	for _, rule := range rules {
+		if strings.HasSuffix(strings.ToLower(rule.ProviderID), strings.ToLower(bigModelAccountProvider)) {
+			return rule, true
+		}
+	}
+	return zcodeProviderRule{}, false
+}
+
+// apply overlays the rule's facts onto a model.
+//
+// A scalar is replaced, an array is replaced, and the nested modality object
+// is merged one kind at a time: a kind the rule says nothing about keeps
+// the answer it had.
+func (r zcodeModelRule) apply(model *zcodeModel, enabled *bool) {
+	if r.Config.Enabled != nil {
+		*enabled = *r.Config.Enabled
+	}
+	properties := r.Config.Properties
+	if properties.ContextWindow != nil {
+		model.ContextWindow = *properties.ContextWindow
+	}
+	if properties.InputFormat != nil {
+		for kind, answer := range map[llm.Modality]*bool{
+			llm.ModalityImage: properties.InputFormat.SupportsImage,
+			llm.ModalityVideo: properties.InputFormat.SupportsVideo,
+			llm.ModalityAudio: properties.InputFormat.SupportsAudio,
+			llm.ModalityPDF:   properties.InputFormat.SupportsPdf,
+		} {
+			if answer == nil {
+				continue
+			}
+			if model.Modalities == nil {
+				model.Modalities = llm.Modalities{}
+			}
+			model.Modalities[kind] = *answer
+		}
+	}
+	if properties.SupportsToolCall != nil {
+		model.SupportsToolCall = properties.SupportsToolCall
+	}
+	if properties.SupportsJsonSchemaOutput != nil {
+		model.SupportsJSONSchemaOutput = properties.SupportsJsonSchemaOutput
+	}
+	if properties.SupportsNativeWebSearch != nil {
+		model.SupportsNativeWebSearch = properties.SupportsNativeWebSearch
+	}
+	if properties.SupportsMidConversationSystem != nil {
+		model.SupportsMidConversationSystem = properties.SupportsMidConversationSystem
+	}
+	specs := r.Config.OptionSpecs
+	if specs.ReasoningLevel != nil && len(specs.ReasoningLevel.Values) > 0 {
+		model.Efforts = append([]string(nil), specs.ReasoningLevel.Values...)
+		// The vendor marks the last of the levels it lists as the default.
+		model.DefaultEffort = specs.ReasoningLevel.Values[len(specs.ReasoningLevel.Values)-1]
+	}
+	if specs.MaxOutputTokens != nil && specs.MaxOutputTokens.Max != nil {
+		model.MaxOutputTokens = *specs.MaxOutputTokens.Max
+	}
 }
 
 // zcodeEndpoint is the endpoint a provider's models answer on.
@@ -274,7 +424,7 @@ type zcodeEndpoint struct {
 // matchesModel answers whether a model rule applies to the model.
 //
 // A rule that names no model applies to every model.
-func (r zcodeRule) matchesModel(id string, endpoint zcodeEndpoint) (bool, error) {
+func (r zcodeModelRule) matchesModel(id string, endpoint zcodeEndpoint) (bool, error) {
 	if r.ModelMatch == "" {
 		return true, nil
 	}
@@ -284,7 +434,7 @@ func (r zcodeRule) matchesModel(id string, endpoint zcodeEndpoint) (bool, error)
 // matchesModelAPI answers whether an api-type rule applies to the model.
 //
 // Both matchers must hold: the rule names a model and an api type.
-func (r zcodeRule) matchesModelAPI(id string, endpoint zcodeEndpoint) (bool, error) {
+func (r zcodeModelRule) matchesModelAPI(id string, endpoint zcodeEndpoint) (bool, error) {
 	if r.APITypeMatch != "" && !strings.EqualFold(r.APITypeMatch, endpoint.apiType) {
 		return false, nil
 	}
@@ -295,7 +445,7 @@ func (r zcodeRule) matchesModelAPI(id string, endpoint zcodeEndpoint) (bool, err
 //
 // The site is matched against the normalized address, so a rule's expression
 // and the endpoint's address compare the same way.
-func (r zcodeRule) matchesSite(id string, endpoint zcodeEndpoint) (bool, error) {
+func (r zcodeModelRule) matchesSite(id string, endpoint zcodeEndpoint) (bool, error) {
 	if r.APITypeMatch != "" && !strings.EqualFold(r.APITypeMatch, endpoint.apiType) {
 		return false, nil
 	}
@@ -314,11 +464,25 @@ func (r zcodeRule) matchesSite(id string, endpoint zcodeEndpoint) (bool, error) 
 	return fullMatch(r.ModelMatch, id)
 }
 
+// matchesTemplate answers whether a template rule applies to the model.
+//
+// The template is named exactly and the model is named exactly, or not at
+// all.
+func (r zcodeModelRule) matchesTemplate(template, id string) (bool, error) {
+	if r.TemplateID == "" || !strings.EqualFold(r.TemplateID, template) {
+		return false, nil
+	}
+	if r.ModelID != "" && !strings.EqualFold(r.ModelID, id) {
+		return false, nil
+	}
+	return true, nil
+}
+
 // matchesBuiltin answers whether a built-in provider rule applies.
 //
 // The provider and the model are named exactly: this family is the last
 // word about one provider's one model.
-func (r zcodeRule) matchesBuiltin(endpoint zcodeEndpoint, id string) (bool, error) {
+func (r zcodeModelRule) matchesBuiltin(endpoint zcodeEndpoint, id string) (bool, error) {
 	if r.ProviderID != "" && !strings.EqualFold(r.ProviderID, endpoint.providerID) {
 		return false, nil
 	}
@@ -335,24 +499,23 @@ func (r zcodeRule) matchesBuiltin(endpoint zcodeEndpoint, id string) (bool, erro
 func fullMatch(expression, value string) (bool, error) {
 	compiled, err := regexp.Compile("(?i)^" + expression + "$")
 	if err != nil {
-		return false, fmt.Errorf("%w: the rule expression is not one this build reads", ErrMalformedResponse)
+		return false, fmt.Errorf("%w: %q", errUnreadableRule, expression)
 	}
 	return compiled.MatchString(value), nil
 }
 
-// normalizeBaseURL lowercases the scheme and the host and drops a trailing
-// slash, so a rule's expression and the endpoint's address compare the same
-// way.
+// normalizeBaseURL is the address a rule's expression compares against.
+//
+// ZCode strips the trailing slashes and keeps the query and the fragment:
+// the address a rule was written about is the one the endpoint answers on.
 func normalizeBaseURL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
-		return strings.TrimSuffix(strings.ToLower(trimmed), "/")
+		return strings.TrimRight(trimmed, "/")
 	}
-	parsed.Scheme = strings.ToLower(parsed.Scheme)
-	parsed.Host = strings.ToLower(parsed.Host)
-	parsed.Path = strings.TrimSuffix(parsed.Path, "/")
-	return strings.TrimSuffix(parsed.String(), "/")
+	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	return parsed.String()
 }
 
 // clientPlatform is the platform the client configuration names.
@@ -479,24 +642,24 @@ func fetchReleaseDocument(ctx context.Context, releaseURL string) (zcodeProvider
 //
 // It never mints a project access token: the client configuration is read
 // with the ZCode token the sign-in already holds.
-func fetchModels(ctx context.Context, env subscription.Env) ([]zcodeModel, error) {
+func fetchModels(ctx context.Context, env subscription.Env) (zcodeResolution, error) {
 	creds, ok, err := loadCredentials(ctx, env.DB, env.Home)
 	if err != nil {
-		return nil, err
+		return zcodeResolution{}, err
 	}
 	if !ok {
-		return nil, ErrNoLogin
+		return zcodeResolution{}, ErrNoLogin
 	}
 	if creds.JWT == "" {
-		return nil, ErrNoLogin
+		return zcodeResolution{}, ErrNoLogin
 	}
 	releaseURL, err := fetchReleaseURL(ctx, creds.JWT)
 	if err != nil {
-		return nil, err
+		return zcodeResolution{}, err
 	}
 	document, err := fetchReleaseDocument(ctx, releaseURL)
 	if err != nil {
-		return nil, err
+		return zcodeResolution{}, err
 	}
 	return resolveModels(document)
 }
@@ -507,9 +670,9 @@ func fetchModels(ctx context.Context, env subscription.Env) ([]zcodeModel, error
 // the shipped table. A live refresh that fails falls back to the same table,
 // whose rows say they came from it: the console stays the authority.
 func EffectiveModels(ctx context.Context, env subscription.Env) []zcodeModel {
-	models, err := fetchModels(ctx, env)
+	resolution, err := fetchModels(ctx, env)
 	if err != nil {
 		return staticZcodeModels()
 	}
-	return models
+	return resolution.Models
 }
