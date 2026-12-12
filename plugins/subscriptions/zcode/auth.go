@@ -863,17 +863,88 @@ func resolveAccount(ctx context.Context, creds zcodeCredential) (string, string,
 }
 
 // bigModelOrganization is one organization of the account.
+//
+// The vendor names the fields organizationId and organizationName; the short
+// spellings are accepted as well, so an answer in either shape is read the
+// same way. The live BigModel account answers with the long ones — an answer
+// read as "id" and "name" only would leave every organization nameless, and
+// the account read would refuse a login that stands (plan 493, the live
+// acceptance).
 type bigModelOrganization struct {
-	ID       string            `json:"id"`
-	Name     string            `json:"name"`
-	Projects []bigModelProject `json:"projects"`
+	ID       string
+	Name     string
+	Projects []bigModelProject
+}
+
+// UnmarshalJSON reads one organization, whichever spelling the answer used.
+func (o *bigModelOrganization) UnmarshalJSON(raw []byte) error {
+	var wire struct {
+		OrganizationID   string            `json:"organizationId"`
+		ID               string            `json:"id"`
+		OrganizationName string            `json:"organizationName"`
+		Name             string            `json:"name"`
+		Projects         []bigModelProject `json:"projects"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return err
+	}
+	o.ID = wire.OrganizationID
+	if o.ID == "" {
+		o.ID = wire.ID
+	}
+	o.Name = wire.OrganizationName
+	if o.Name == "" {
+		o.Name = wire.Name
+	}
+	o.Projects = wire.Projects
+	return nil
 }
 
 // bigModelProject is one project of an organization.
+//
+// As with the organization, the vendor names the fields projectId and
+// projectName, and the short spellings are accepted as well. The type is
+// stated as a number by the live answer and as a string by some listings, so
+// it is read as either: "2" is a team project either way.
 type bigModelProject struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	ProjectType string `json:"projectType"`
+	ID          string
+	Name        string
+	ProjectType string
+}
+
+// UnmarshalJSON reads one project, whichever spelling the answer used.
+func (p *bigModelProject) UnmarshalJSON(raw []byte) error {
+	var wire struct {
+		ProjectID   string          `json:"projectId"`
+		ID          string          `json:"id"`
+		ProjectName string          `json:"projectName"`
+		Name        string          `json:"name"`
+		ProjectType json.RawMessage `json:"projectType"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return err
+	}
+	p.ID = wire.ProjectID
+	if p.ID == "" {
+		p.ID = wire.ID
+	}
+	p.Name = wire.ProjectName
+	if p.Name == "" {
+		p.Name = wire.Name
+	}
+	p.ProjectType = projectTypeText(wire.ProjectType)
+	return nil
+}
+
+// projectTypeText reads a project type the vendor wrote as a number or as a
+// string: the live BigModel account states a number, and a listing that writes
+// it as a string means the same thing.
+func projectTypeText(raw json.RawMessage) string {
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "null" {
+		return ""
+	}
+	return strings.Trim(text, `"`)
 }
 
 // pickOrganization answers the account's default organization: the one whose
@@ -906,9 +977,30 @@ func pickProject(projects []bigModelProject) string {
 }
 
 // bigModelKey is one project API key.
+//
+// The vendor names the key's own id apiKey; the short spelling is accepted as
+// well.
 type bigModelKey struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID   string
+	Name string
+}
+
+// UnmarshalJSON reads one key, whichever spelling the answer used.
+func (k *bigModelKey) UnmarshalJSON(raw []byte) error {
+	var wire struct {
+		APIKey string `json:"apiKey"`
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return err
+	}
+	k.ID = wire.APIKey
+	if k.ID == "" {
+		k.ID = wire.ID
+	}
+	k.Name = wire.Name
+	return nil
 }
 
 // ensureAPIKey answers the project API key the sign-in uses, and creates it
@@ -947,22 +1039,47 @@ func ensureAPIKey(ctx context.Context, creds zcodeCredential, org, project strin
 	if !code.present || !code.acceptable || !bigModelSuccess(code.value) {
 		return "", fmt.Errorf("%w: the key lookup was refused", ErrLoginRejected)
 	}
-	fields, err := decodeFields(envelope.Data)
-	if err != nil {
-		return "", fmt.Errorf("%w: the key answer carried no data", ErrMalformedResponse)
-	}
-	rawKeys, ok := firstField(fields, "api_keys", "apiKeys", "keys")
-	if ok {
-		var keys []bigModelKey
-		if err := json.Unmarshal(rawKeys, &keys); err == nil {
-			for _, key := range keys {
-				if key.Name == apiKeyName && key.ID != "" {
-					return key.ID, nil
-				}
+	keys, err := readKeyRows(envelope.Data)
+	if err == nil {
+		for _, key := range keys {
+			if key.Name == apiKeyName && key.ID != "" {
+				return key.ID, nil
 			}
 		}
 	}
 	return createAPIKey(ctx, creds, org, project)
+}
+
+// readKeyRows reads the key list a project holds.
+//
+// The live answer carries the rows as the envelope's own data — an array of
+// rows — and a listing that carries them under api_keys is read as that too.
+// The row's id is the apiKey field, which is what the vendor calls the key.
+func readKeyRows(raw json.RawMessage) ([]bigModelKey, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return nil, fmt.Errorf("%w: the key answer carried no data", ErrMalformedResponse)
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var rows []bigModelKey
+		if err := json.Unmarshal(raw, &rows); err != nil {
+			return nil, err
+		}
+		return rows, nil
+	}
+	fields, err := decodeFields(raw)
+	if err != nil {
+		return nil, err
+	}
+	rawKeys, ok := firstField(fields, "api_keys", "apiKeys", "keys")
+	if !ok {
+		return nil, fmt.Errorf("%w: the key answer listed no key", ErrMalformedResponse)
+	}
+	var rows []bigModelKey
+	if err := json.Unmarshal(rawKeys, &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // createAPIKey mints the project API key the sign-in uses.

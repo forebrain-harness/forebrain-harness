@@ -572,6 +572,9 @@ type bigModelMock struct {
 	customerBody string
 	// keys are the project API keys the project holds.
 	keys []bigModelKey
+	// keyListBody is what the key list answers with, verbatim, when set: the
+	// live answer carries the rows as the envelope's own data.
+	keyListBody string
 	// accessTokenBody is what the access token endpoint answers.
 	accessTokenBody string
 	// accessTokenStatus is the status the access token endpoint answers
@@ -639,6 +642,12 @@ func (m *bigModelMock) handler(t *testing.T) http.Handler {
 				return
 			}
 			m.keyListCalls++
+			if m.keyListBody != "" {
+				body := m.keyListBody
+				m.mu.Unlock()
+				writeJSON(w, body)
+				return
+			}
 			keys := make([]map[string]any, 0, len(m.keys))
 			for _, key := range m.keys {
 				keys = append(keys, map[string]any{"id": key.ID, "name": key.Name})
@@ -706,6 +715,65 @@ func TestProjectTheDefaultOrganizationAndProjectAreChosen(t *testing.T) {
 	}
 	if fresh.PAT != "pat-1" {
 		t.Fatalf("access token = %q", fresh.PAT)
+	}
+}
+
+// The live BigModel account names its fields organizationId/organizationName
+// and projectId/projectName, not id/name, and states the project type as a
+// number. An answer in that shape is read the same way, so the default
+// organization and project are still chosen and a login that stands is not
+// refused (plan 493, the live acceptance).
+func TestTheLiveAccountFieldNamesAreRead(t *testing.T) {
+	mock := &bigModelMock{
+		customerBody: `{"code":0,"data":{"organizations":[{"organizationId":"org-live","organizationName":"默认机构",` +
+			`"isDefault":true,"role":"owner","projects":[{"projectId":"proj-live","projectName":"默认项目",` +
+			`"projectType":1,"isDefault":true,"status":"active"}]}]}}`,
+		keys:            []bigModelKey{{ID: "key-1", Name: apiKeyName}},
+		accessTokenBody: accessTokenAnswer("pat-1", 3600, 1799999999000),
+	}
+	withServer(t, mock.handler(t))
+	db := testState(t)
+	home := t.TempDir()
+	storeCredential(t, db, home, signedIn(home))
+
+	fresh, err := EnsureFreshCredentials(context.Background(), subscription.Env{DB: db, Home: home}, CredentialOptions{})
+	if err != nil {
+		t.Fatalf("fresh credentials: %v", err)
+	}
+	if fresh.Org != "org-live" || fresh.Project != "proj-live" {
+		t.Fatalf("org/project = %q/%q, want org-live/proj-live", fresh.Org, fresh.Project)
+	}
+	if fresh.PAT != "pat-1" {
+		t.Fatalf("access token = %q", fresh.PAT)
+	}
+}
+
+// The live key list carries the rows as the envelope's own data — an array —
+// and names each row's id apiKey. The key this build uses is found in that
+// answer, so the sign-in reuses the account's own key instead of minting
+// another one (plan 493, the live acceptance).
+func TestTheLiveKeyListShapeIsRead(t *testing.T) {
+	mock := &bigModelMock{
+		customerBody: customerAnswer(),
+		keyListBody: `{"total":2,"code":0,"data":[` +
+			`{"apiKey":"key-other","name":"chat-zai-personal","keyType":1,"usageScene":-1},` +
+			`{"apiKey":"key-live","name":"zcode-api-key","keyType":1,"usageScene":1}]}`,
+		accessTokenBody: accessTokenAnswer("pat-1", 3600, 1799999999000),
+	}
+	withServer(t, mock.handler(t))
+	db := testState(t)
+	home := t.TempDir()
+	storeCredential(t, db, home, signedIn(home))
+
+	fresh, err := EnsureFreshCredentials(context.Background(), subscription.Env{DB: db, Home: home}, CredentialOptions{})
+	if err != nil {
+		t.Fatalf("fresh credentials: %v", err)
+	}
+	if fresh.APIKeyID != "key-live" {
+		t.Fatalf("key = %q, want key-live: the account's own key is reused", fresh.APIKeyID)
+	}
+	if mock.keyCreateCalls != 0 {
+		t.Fatalf("key creations = %d, want none: the account already holds the key", mock.keyCreateCalls)
 	}
 }
 
