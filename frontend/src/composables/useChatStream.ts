@@ -1,5 +1,6 @@
 import { computed, getCurrentScope, onScopeDispose, reactive, ref, shallowRef } from 'vue'
 import { toCamelCase } from '@/lib/case'
+import { cleanReasoningText } from '@/lib/reasoningText'
 import type { ArtifactView } from '@/lib/artifacts'
 import { runFrameArtifacts, artifactView } from '@/lib/artifacts'
 import {
@@ -1364,11 +1365,16 @@ export function conversationFromTranscript(
     const current = openTurn(row, index)
     const text = String(row.content ?? '')
     if (role === 'reasoning') {
-      if (text.trim()) {
+      // A row written before the provider's zero-width characters were
+      // cleaned holds a thinking block with nothing a reader can see: the
+      // card it draws would be empty. It is not a thought, so the row draws
+      // nothing.
+      const thought = cleanReasoningText(text)
+      if (thought.trim()) {
         // The row carries how long the model spent on the block, so a reload
         // draws the same "Thought for Ns" the live view showed.
         const durationMs = parseReasoningTimingMs(row.partsJson)
-        const thinking: TimelineBlock = { kind: 'thinking', text, open: false, startedAt: 0, durationMs }
+        const thinking: TimelineBlock = { kind: 'thinking', text: thought, open: false, startedAt: 0, durationMs }
         const blocks = [...(current.blocks ?? [])]
         if (callResponse && callResponse.row === index - 1 && callResponse.turn === current) {
           // The thinking of the response whose row came just before: ahead of
@@ -4582,7 +4588,7 @@ export function useChatStream() {
         return true
       }
       case 'reasoning_delta': {
-        const text = String(payload.text ?? '')
+        const text = cleanReasoningText(String(payload.text ?? ''))
         if (!text) return true
         updateSubagent(agentId, (entry) => ({
           ...entry,
@@ -4898,7 +4904,7 @@ export function useChatStream() {
     const runId = String(payload.runId ?? '').trim()
     const agentId = String(data.agentId ?? payload.agentId ?? '').trim()
     const content = String(data.content ?? '')
-    const reasoning = String(data.reasoning ?? '')
+    const reasoning = cleanReasoningText(String(data.reasoning ?? ''))
     const toolOutputs = Array.isArray(data.toolOutputs) ? data.toolOutputs as Record<string, unknown>[] : []
     if (!content && !reasoning && !toolOutputs.length) return
     const paint = (blocks: TimelineBlock[]): TimelineBlock[] => {
@@ -6047,7 +6053,7 @@ export function useChatStream() {
         return
       }
       case 'reasoning_delta': {
-        const txt = String(payload.text ?? '')
+        const txt = cleanReasoningText(String(payload.text ?? ''))
         if (!txt) return
         updateMessageById(assistantMessageId, (message) => ({
           ...message,

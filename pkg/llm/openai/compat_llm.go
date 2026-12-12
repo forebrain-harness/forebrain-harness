@@ -1170,10 +1170,13 @@ func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req o
 			if strings.TrimSpace(d.Role) != "" {
 				role = d.Role
 			}
-			if d.ReasoningContent != "" {
-				reasoningAcc.WriteString(d.ReasoningContent)
+			// The characters a reader never sees are not part of the
+			// thinking: a block of nothing but them is a thought with
+			// nothing to show, and it would draw an empty card.
+			if reasoning := llm.CleanReasoningText(d.ReasoningContent); reasoning != "" {
+				reasoningAcc.WriteString(reasoning)
 				if sink != nil && sink.OnReasoningDelta != nil {
-					sink.OnReasoningDelta(d.ReasoningContent)
+					sink.OnReasoningDelta(reasoning)
 				}
 			}
 			if d.Content != "" {
@@ -1603,7 +1606,7 @@ func (c *openAICompatLLM) executeChatCompletionUnaryParts(ctx context.Context, r
 		if strings.TrimSpace(m.Role) != "" {
 			role = m.Role
 		}
-		reasoningAcc.WriteString(m.ReasoningContent)
+		reasoningAcc.WriteString(llm.CleanReasoningText(m.ReasoningContent))
 		contentAcc.WriteString(m.Content)
 		if len(m.ToolCalls) > 0 {
 			toolBuf = append([]openaiclient.ToolCall(nil), m.ToolCalls...)
@@ -1698,7 +1701,7 @@ func compatMessageToOpenAI(m llm.Message, model string) (openaiclient.ChatComple
 		// field it does not read.
 		if name, text, ok := llm.DecodeCompatReasoning(m.Name); ok &&
 			llm.ReplaysReasoningTo(m, model) && !llm.ThinkingFenceOnly(m) {
-			msg.ReasoningContent = text
+			msg.ReasoningContent = llm.CleanReasoningText(text)
 			if name != llm.CompatReasoningField {
 				field = name
 			}

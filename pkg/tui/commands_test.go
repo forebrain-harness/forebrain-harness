@@ -5844,3 +5844,28 @@ func TestReplayWithholdsTheGroupOfAFailedOrCancelledTurn(t *testing.T) {
 		}
 	}
 }
+
+// A reasoning row written before the provider's zero-width characters were
+// cleaned holds a thinking block with nothing a reader can see: Kimi K3.1
+// behind the QKey relay streams a whole block as word joiners. The card such
+// a row drew was empty, so the row draws nothing at all.
+func TestReplayReasoningRowWithNothingVisibleDrawsNoCard(t *testing.T) {
+	joiner := string(rune(0x2060))
+	parts := state.ReasoningPartsJSON(joiner, 5*time.Second)
+	renderer := NewRenderer(nil, nil)
+	renderer.EnableViewportMode()
+	t.Cleanup(renderer.DisableViewportMode)
+
+	replayTurnsToRenderer(renderer, []state.Message{
+		{Role: "reasoning", Content: joiner, PartsJSON: parts, CreatedAt: 1780308000},
+		{Role: "assistant", Content: "here is the answer", CreatedAt: 1780308000},
+	})
+
+	painted := stripANSI(strings.Join(renderViewport(&renderer.vm, 120, 24, 0, DiffThemeDark).lines, "\n"))
+	if strings.Contains(painted, "Thought for") {
+		t.Fatalf("replay drew a thinking card with nothing to show:\n%s", painted)
+	}
+	if !strings.Contains(painted, "here is the answer") {
+		t.Fatalf("replay did not draw the answer:\n%s", painted)
+	}
+}

@@ -470,8 +470,12 @@ func (c *anthropicAgentLLM) executeStream(ctx context.Context, params anthropica
 				if event.ContentBlock.Thinking != "" {
 					llm.NotifyResponseStarted(sink, &responseStarted)
 				}
-				if event.ContentBlock.Thinking != "" && sink != nil && sink.OnReasoningDelta != nil {
-					sink.OnReasoningDelta(event.ContentBlock.Thinking)
+				// The characters a reader never sees are not part of the
+				// thinking: a block of nothing but them is a thought with
+				// nothing to show, and it would draw an empty card. The signed
+				// block itself keeps them: its signature covers those bytes.
+				if thinking := llm.CleanReasoningText(event.ContentBlock.Thinking); thinking != "" && sink != nil && sink.OnReasoningDelta != nil {
+					sink.OnReasoningDelta(thinking)
 				}
 			case "tool_use":
 				// A call is model output like a word is: a response that
@@ -491,8 +495,8 @@ func (c *anthropicAgentLLM) executeStream(ctx context.Context, params anthropica
 				if event.Delta.Thinking != "" {
 					llm.NotifyResponseStarted(sink, &responseStarted)
 				}
-				if event.Delta.Thinking != "" && sink != nil && sink.OnReasoningDelta != nil {
-					sink.OnReasoningDelta(event.Delta.Thinking)
+				if thinking := llm.CleanReasoningText(event.Delta.Thinking); thinking != "" && sink != nil && sink.OnReasoningDelta != nil {
+					sink.OnReasoningDelta(thinking)
 				}
 			}
 		case "content_block_stop":

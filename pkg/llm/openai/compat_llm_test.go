@@ -2722,3 +2722,47 @@ func TestCompatStreamRecordsTheReasoningField(t *testing.T) {
 		t.Fatalf("carry decoded to (%q, %q, %v), want the streamed field and text", field, text, ok)
 	}
 }
+
+// Kimi K3.1 behind the QKey relay streams a whole thinking block as word
+// joiners: characters no reader sees. A block of nothing but them is a
+// thought with nothing to show, and it drew a card the reader saw as empty.
+func TestOpenAICompatLLMStreamDropsTheReasoningNoReaderSees(t *testing.T) {
+	t.Parallel()
+
+	joiner := string(rune(0x2060))
+	client := newTestOpenAICompatLLMWithParams(t, "/v1", "", []byte(`{"stream":true}`), func(r *http.Request) (*http.Response, error) {
+		rec := httptestResponseRecorder{header: http.Header{}}
+		rec.Header().Set("Content-Type", "text/event-stream")
+		var body bytes.Buffer
+		for _, chunk := range []string{
+			`{"id":"1","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"` + joiner + `"},"finish_reason":null}]}`,
+			`{"id":"2","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{"content":"391"},"finish_reason":null}]}`,
+			`{"id":"3","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+		} {
+			body.WriteString("data: ")
+			body.WriteString(chunk)
+			body.WriteString("\n\n")
+		}
+		body.WriteString("data: [DONE]\n\n")
+		_, _ = rec.Write(body.Bytes())
+		return rec.response(), nil
+	})
+
+	trace := newReplayTraceSink()
+	ctx := llm.WithStreamSink(context.Background(), trace.sink())
+	res, err := client.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("17*23=? number only"))}, nil)
+	if err != nil {
+		t.Fatalf("Execute returned error: %v", err)
+	}
+	for _, line := range trace.trace {
+		if strings.HasPrefix(line, "reasoning:") {
+			t.Fatalf("sink saw %q, want no reasoning a reader cannot see", line)
+		}
+	}
+	if strings.HasPrefix(res.Message.Name, openAIReasoningCarryPrefix) {
+		t.Fatalf("reply carries reasoning %q, want none a reader can see", res.Message.Name)
+	}
+	if got := res.Message.TextContent(); got != "391" {
+		t.Fatalf("answer = %q, want 391", got)
+	}
+}

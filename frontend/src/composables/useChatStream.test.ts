@@ -156,6 +156,23 @@ describe('useChatStream helpers', () => {
     ])
   })
 
+  // A reasoning row written before the provider's zero-width characters were
+  // cleaned holds a thinking block with nothing a reader can see: Kimi K3.1
+  // behind the QKey relay streams a whole block as word joiners. The card it
+  // drew was empty, so the row draws nothing at all.
+  it('draws no thinking block for a row with nothing a reader can see', () => {
+    const wordJoiner = String.fromCharCode(0x2060)
+    const rows = [
+      { role: 'user', content: 'look' },
+      { role: 'reasoning', content: wordJoiner },
+      { role: 'assistant', content: 'all good' },
+    ]
+    const blocks = conversationFromTranscript(rows)[1].blocks ?? []
+    expect(blocks.map((block) => (block.kind === 'tool' ? `tool:${block.step.stepId}` : `${block.kind}:${'text' in block ? block.text : ''}`))).toEqual([
+      'assistant:all good',
+    ])
+  })
+
   it('closes each run with its worked row, a run that said nothing included', () => {
     const rows = [
       { role: 'user', content: 'first', runId: 'r1' },

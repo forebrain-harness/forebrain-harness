@@ -226,8 +226,13 @@ func consumeSSEEvent(sink *llm.StreamSink, st *streamState, eventBytes []byte, m
 			if p.Text != "" {
 				llm.NotifyResponseStarted(sink, &st.started)
 				st.thought.WriteString(p.Text)
-				if sink != nil && sink.OnReasoningDelta != nil {
-					sink.OnReasoningDelta(p.Text)
+				// The characters a reader never sees are not part of the
+				// thinking: a thought of nothing but them is a thought with
+				// nothing to show, and it would draw an empty card. The
+				// thought the carry replays keeps them: its signature
+				// covers those bytes.
+				if thought := llm.CleanReasoningText(p.Text); thought != "" && sink != nil && sink.OnReasoningDelta != nil {
+					sink.OnReasoningDelta(thought)
 				}
 			}
 			if p.ThoughtSignature != "" {

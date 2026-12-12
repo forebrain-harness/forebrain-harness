@@ -71,7 +71,11 @@ func ReplayToSink(sink *StreamSink, r ReplayedResponse) {
 	if sink == nil {
 		return
 	}
-	hasContent := strings.TrimSpace(r.Reasoning) != "" || len(r.ToolCalls) > 0
+	// The characters a reader never sees are not part of the thinking: a
+	// thought of nothing but them is a thought with nothing to show, and it
+	// would draw an empty card.
+	reasoning := CleanReasoningText(r.Reasoning)
+	hasContent := strings.TrimSpace(reasoning) != "" || len(r.ToolCalls) > 0
 	for _, text := range r.Text {
 		if strings.TrimSpace(text) != "" {
 			hasContent = true
@@ -85,9 +89,9 @@ func ReplayToSink(sink *StreamSink, r ReplayedResponse) {
 			*sink.Streamed = true
 		}
 	}
-	if strings.TrimSpace(r.Reasoning) != "" {
+	if strings.TrimSpace(reasoning) != "" {
 		if sink.OnReasoningDelta != nil {
-			sink.OnReasoningDelta(r.Reasoning)
+			sink.OnReasoningDelta(reasoning)
 		}
 		if sink.OnReasoningDone != nil {
 			sink.OnReasoningDone()

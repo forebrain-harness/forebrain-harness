@@ -1599,8 +1599,13 @@ func (c *openAIResponsesLLM) executeStreaming(ctx context.Context, params respon
 				llm.NotifyResponseStarted(sink, &responseStarted)
 			}
 			appendReasoningSummaryDelta(streamedReasoningByItem, deltaEvt.ItemID, int(deltaEvt.SummaryIndex), delta)
-			if sink != nil && sink.OnReasoningDelta != nil && delta != "" {
-				sink.OnReasoningDelta(delta)
+			// The characters a reader never sees are not part of the
+			// thinking: a summary of nothing but them is a thought with
+			// nothing to show, and it would draw an empty card. The
+			// summary the carry replays keeps them: the service resolves
+			// the reasoning item against what it stored.
+			if visible := llm.CleanReasoningText(delta); visible != "" && sink != nil && sink.OnReasoningDelta != nil {
+				sink.OnReasoningDelta(visible)
 			}
 		case "response.reasoning_summary_text.done":
 			done := evt.AsResponseReasoningSummaryTextDone()
@@ -1614,8 +1619,10 @@ func (c *openAIResponsesLLM) executeStreaming(ctx context.Context, params respon
 					llm.NotifyResponseStarted(sink, &responseStarted)
 				}
 				state.Summary[summaryIdx] = done.Text
-				if wasEmpty && sink != nil && sink.OnReasoningDelta != nil {
-					sink.OnReasoningDelta(done.Text)
+				if wasEmpty {
+					if visible := llm.CleanReasoningText(done.Text); visible != "" && sink != nil && sink.OnReasoningDelta != nil {
+						sink.OnReasoningDelta(visible)
+					}
 				}
 			}
 			if !wasDone {

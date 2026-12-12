@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/migrate"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
@@ -281,6 +282,13 @@ func replayTurnWithReducer(renderer *Renderer, reducer *Reducer, turn state.Mess
 		return
 	}
 	kind := msgKindFromRole(turn.Role)
+	if kind == MsgKindReasoning {
+		// A row written before the provider's zero-width characters were
+		// cleaned holds a thinking block with nothing a reader can see:
+		// the card it draws would be empty. It is not a thought, so the
+		// row draws nothing.
+		content = strings.TrimSpace(llm.CleanReasoningText(content))
+	}
 	if kind == MsgKindTool {
 		msg, toolName, ok := replayToolMessage(turn, meta, callIndex, subagentCalls)
 		if !ok {
