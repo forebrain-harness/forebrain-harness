@@ -6,4 +6,5 @@ import (
 	_ "github.com/forebrain-harness/forebrain-harness/plugins/subscriptions/qkey"
 	_ "github.com/forebrain-harness/forebrain-harness/plugins/subscriptions/qodercn"
 	_ "github.com/forebrain-harness/forebrain-harness/plugins/subscriptions/workbuddy"
+	_ "github.com/forebrain-harness/forebrain-harness/plugins/subscriptions/zcode"
 )

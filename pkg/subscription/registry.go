@@ -141,6 +141,25 @@ type Offer struct {
 	// FromStaticList marks an offer a shipped table names instead of the
 	// vendor's own listing, so the page can say the console is the authority.
 	FromStaticList bool
+	// MaxOutputTokens is the output budget the listing declares: how many
+	// tokens the model answers with at most. 0 means the listing named no
+	// budget, and the row asks for the one the catalog knows.
+	MaxOutputTokens int64
+	// SupportsToolCall says whether the model calls tools. A nil pointer
+	// means the listing said nothing about it, which is not the same answer
+	// as a false one: a model nobody characterized must not be shown as one
+	// that cannot call tools.
+	SupportsToolCall *bool
+	// SupportsNativeWebSearch says whether the model searches the web
+	// itself. A nil pointer means the listing said nothing.
+	SupportsNativeWebSearch *bool
+	// SupportsMidConversationSystem says whether the model takes a system
+	// message in the middle of a conversation. A nil pointer means the
+	// listing said nothing.
+	SupportsMidConversationSystem *bool
+	// SupportsJSONSchemaOutput says whether the model answers in a JSON
+	// schema. A nil pointer means the listing said nothing.
+	SupportsJSONSchemaOutput *bool
 }
 
 // ProvisionOptions carries the choices a key-backed plan needs. ChatGPT and

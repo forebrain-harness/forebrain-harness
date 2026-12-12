@@ -440,3 +440,90 @@ func TestDeviceCodeInfoOpenCodePublishesOneSnapshot(t *testing.T) {
 	require.True(t, info.ExpiresAt.IsZero(), "the Console publishes no expiry for this code")
 	require.NoError(t, login.Wait(context.Background()))
 }
+
+// TestOfferCarriesTheListingCapabilities proves the offer's own capability
+// fields keep what a listing stated.
+//
+// The four optional booleans are pointers: a listing that said nothing must
+// stay distinguishable from a listing that said "no", because a model nobody
+// characterized must not be shown as one that cannot call tools.
+func TestOfferCarriesTheListingCapabilities(t *testing.T) {
+	yes, no := true, false
+	offer := Offer{
+		Subscription: "capsub", Provider: "capsub", Model: "capable",
+		MaxOutputTokens:               128000,
+		SupportsToolCall:              &yes,
+		SupportsNativeWebSearch:       &no,
+		SupportsMidConversationSystem: &yes,
+		SupportsJSONSchemaOutput:      &no,
+	}
+	require.Equal(t, int64(128000), offer.MaxOutputTokens)
+	require.NotNil(t, offer.SupportsToolCall)
+	require.True(t, *offer.SupportsToolCall)
+	require.NotNil(t, offer.SupportsNativeWebSearch)
+	require.False(t, *offer.SupportsNativeWebSearch)
+	require.NotNil(t, offer.SupportsMidConversationSystem)
+	require.True(t, *offer.SupportsMidConversationSystem)
+	require.NotNil(t, offer.SupportsJSONSchemaOutput)
+	require.False(t, *offer.SupportsJSONSchemaOutput)
+
+	// An offer that says nothing about them says nothing: the zero value of
+	// the new fields is "unknown", not "no".
+	legacy := Offer{Subscription: "capsub", Provider: "capsub", Model: "legacy"}
+	require.Equal(t, int64(0), legacy.MaxOutputTokens)
+	require.Nil(t, legacy.SupportsToolCall)
+	require.Nil(t, legacy.SupportsNativeWebSearch)
+	require.Nil(t, legacy.SupportsMidConversationSystem)
+	require.Nil(t, legacy.SupportsJSONSchemaOutput)
+}
+
+// TestProvisionRowsAcceptsTheNewOfferFields proves an offer that carries the
+// new fields provisions exactly like one that does not.
+//
+// The fields are additive: a row's own columns are unchanged, so the offers a
+// listing that says nothing about them produces are the rows it always
+// produced.
+func TestProvisionRowsAcceptsTheNewOfferFields(t *testing.T) {
+	yes, no := true, false
+	appcfg.RegisterProviderPlugin(appcfg.BuiltinProvider{
+		ID: "newcapsub", Label: "New Cap Sub", LabelZH: "New Cap Sub", LoginBacked: true,
+		Endpoints: []appcfg.ProviderEndpoint{{BaseURL: "https://newcapsub.example.test"}},
+	})
+	env := testEnv(t)
+	_, err := ProvisionRows(context.Background(), env, []Offer{
+		{Provider: "newcapsub", Model: "with-caps", BaseURL: "https://newcapsub.example.test", APIPath: "/chat",
+			MaxOutputTokens:               128000,
+			SupportsToolCall:              &yes,
+			SupportsNativeWebSearch:       &no,
+			SupportsMidConversationSystem: &yes,
+			SupportsJSONSchemaOutput:      &no},
+		{Provider: "newcapsub", Model: "without-caps", BaseURL: "https://newcapsub.example.test", APIPath: "/chat"},
+	}, "newcapsub")
+	require.NoError(t, err)
+
+	rows, err := env.DB.QueryContext(context.Background(),
+		`SELECT model, cap_context_window, cap_images, cap_reasoning_off FROM fb_llm_models ORDER BY model`)
+	require.NoError(t, err)
+	defer rows.Close()
+	type capRow struct {
+		model  string
+		window *int64
+		images *int64
+		off    *int64
+	}
+	var caps []capRow
+	for rows.Next() {
+		var row capRow
+		require.NoError(t, rows.Scan(&row.model, &row.window, &row.images, &row.off))
+		caps = append(caps, row)
+	}
+	require.NoError(t, rows.Err())
+	require.Len(t, caps, 2)
+	// Neither row claims a capability neither listing stated: the new
+	// fields do not change what a row carries.
+	for _, row := range caps {
+		require.Nil(t, row.window, "a listing that stated no window writes none")
+		require.Nil(t, row.images, "a listing that stated no image answer writes none")
+		require.Nil(t, row.off, "a listing that stated no thinking switch writes none")
+	}
+}

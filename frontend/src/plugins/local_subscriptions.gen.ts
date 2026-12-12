@@ -4,9 +4,11 @@ import type { SubscriptionFrontendPlugin } from './subscriptionPlugin'
 import plugin_0 from '../../../plugins/subscriptions/qkey/frontend/index'
 import plugin_1 from '../../../plugins/subscriptions/qodercn/frontend/index'
 import plugin_2 from '../../../plugins/subscriptions/workbuddy/frontend/index'
+import plugin_3 from '../../../plugins/subscriptions/zcode/frontend/index'
 
 export const localSubscriptionPlugins: SubscriptionFrontendPlugin[] = [
   plugin_0,
   plugin_1,
   plugin_2,
+  plugin_3,
 ]
