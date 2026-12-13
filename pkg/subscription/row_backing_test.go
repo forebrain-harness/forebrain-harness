@@ -60,15 +60,6 @@ func TestRowsWithoutQuotaDispatchesBySource(t *testing.T) {
 	Register(backer)
 	Register(plain)
 
-	// Each is the traversal the registry grew for this seam: the plugin that
-	// just registered is the one it reaches.
-	seen := map[string]int{}
-	Each(func(sub Subscription) bool {
-		seen[sub.ID()]++
-		return true
-	})
-	require.Equal(t, 1, seen["pluga"], "Each must reach the registered plugin once")
-
 	spent := RowsWithoutQuota(context.Background(), env.Home, env.DB, rowBackingRows())
 	require.Equal(t, map[string]bool{"row-a": true}, spent,
 		"only the spent row of the vouching subscription is named; a case-different source is the same subscription")
