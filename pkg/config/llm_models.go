@@ -126,10 +126,22 @@ func ResolveModelRef(root *Root, agentName, ref string) (AgentLLMProviderConfig,
 // EffectiveDefaultLLMFor resolves the model an empty selection runs on for an
 // agent. In order: the key's own choice (a built-in subagent type's
 // agents.subagent_models row + effort, or a definition's default_model
-// reference); main's choice; the first row of the view. A reference that is a
-// row id no longer present is skipped (logged once per process at Warn), the
-// way a legacy label that matches nothing is: a deleted row must not stop the
-// install, and a label is an unset choice (plan 315).
+// reference); main's choice; the first row of the view, first one with quota
+// when the mark says otherwise. A reference that is a row id no longer
+// present is skipped (logged once per process at Warn), the way a legacy
+// label that matches nothing is: a deleted row must not stop the install, and
+// a label is an unset choice (plan 315).
+//
+// A row the subscription marks NoQuota (plan 500) leaves the answer to the
+// next choice in the chain, and a spent reference is not a dangling one — the
+// row is still configured, so nothing is logged; the mark is recomputed at
+// every composition, so the answer walks back to the stored reference on its
+// own when the quota returns (plan 504). The fallback still never returns nil
+// while any row exists — nil would send an install that has models back to
+// the setup wizard (pkg/process/setup.go) and empty the main agent's
+// validation (MainAgentLLMValidation) — so a view whose every row is spent
+// keeps its first row and lets the round's request answer with the quota
+// sentence, which is the honest answer.
 func EffectiveDefaultLLMFor(root *Root, agentName string) *AgentLLMProviderConfig {
 	if root == nil {
 		return nil
@@ -147,6 +159,15 @@ func EffectiveDefaultLLMFor(root *Root, agentName string) *AgentLLMProviderConfi
 		}
 	}
 	if len(view) > 0 {
+		// The first-row fallback reads the mark too (plan 504): the first
+		// row that can still run, else — every row spent — the first row,
+		// because nil has a meaning here and it is not "no quota".
+		for _, row := range view {
+			if !row.NoQuota {
+				entry := CloneAgentLLMProviderConfig(row)
+				return &entry
+			}
+		}
 		entry := CloneAgentLLMProviderConfig(view[0])
 		return &entry
 	}
@@ -299,19 +320,27 @@ func agentDefinitionKey(agentName string) string {
 // and for a definition its default_model reference. decided reports that the
 // answer is final; a reference nothing resolves leaves the question open, so
 // the caller falls back to main's choice (never a quiet answer of "no model").
+// A reference that resolves to a row the subscription marks NoQuota leaves
+// the question open too (plan 504) — quietly, without the dangling warning:
+// the row is still configured, only spent, and the answer follows it back
+// when the quota returns.
 func ownModelChoice(root *Root, view []AgentLLMProviderConfig, name string) (*AgentLLMProviderConfig, bool) {
 	if row, ok := root.Agents.SubagentModels[name]; ok {
 		ref := strings.TrimSpace(row.Model)
 		if ref != "" {
-			if entry, found := resolveModelRef(root, view, name, ref); found {
-				entry = CloneAgentLLMProviderConfig(entry)
+			entry, usable, resolved := resolveUsableModelRef(root, view, name, ref)
+			if usable {
 				if effort := strings.TrimSpace(row.ReasoningEffort); effort != "" {
 					entry.Params = WithReasoningEffort(entry.Params, effort)
 				}
 				return &entry, true
 			}
-			warnDanglingModelRefOnce(name, ref)
-			return nil, false
+			if !resolved {
+				warnDanglingModelRefOnce(name, ref)
+				return nil, false
+			}
+			// Resolved but spent: the reference keeps standing, the choice
+			// just waits for the quota (plan 504).
 		}
 	}
 	def, ok := root.Agents.Definitions[name]
@@ -319,14 +348,16 @@ func ownModelChoice(root *Root, view []AgentLLMProviderConfig, name string) (*Ag
 		return nil, false
 	}
 	if ref := strings.TrimSpace(def.DefaultModel); ref != "" {
-		if entry, found := resolveModelRef(root, view, name, ref); found {
-			entry = CloneAgentLLMProviderConfig(entry)
+		entry, usable, resolved := resolveUsableModelRef(root, view, name, ref)
+		if usable {
 			return &entry, true
 		}
-		// A row the model page deleted, or a label nothing carries any more:
-		// the install keeps running on the next choice rather than refusing to
-		// start.
-		warnDanglingModelRefOnce(name, ref)
+		if !resolved {
+			// A row the model page deleted, or a label nothing carries any
+			// more: the install keeps running on the next choice rather
+			// than refusing to start.
+			warnDanglingModelRefOnce(name, ref)
+		}
 	}
 	return nil, false
 }
@@ -356,6 +387,44 @@ func resolveModelRef(root *Root, view []AgentLLMProviderConfig, agentName, ref s
 		}
 	}
 	return AgentLLMProviderConfig{}, false
+}
+
+// resolveUsableModelRef is the reading of one reference the default
+// resolution makes: resolveModelRef still answers what the reference names —
+// its semantics are untouched, a spent row must stay resolvable (plan 504) —
+// and this adds the picker's mark on top. usable reports that the row may run
+// today; resolved reports that the reference names a row at all, spent or
+// not, which is what keeps a spent reference silent instead of
+// dangling-warning. A row id stays exact — the one row it names, spent or
+// not; a label that names several rows picks the first one with quota.
+func resolveUsableModelRef(root *Root, view []AgentLLMProviderConfig, agentName, ref string) (entry AgentLLMProviderConfig, usable, resolved bool) {
+	entry, resolved = resolveModelRef(root, view, agentName, ref)
+	if !resolved {
+		return AgentLLMProviderConfig{}, false, false
+	}
+	if !entry.NoQuota {
+		return entry, true, true
+	}
+	// The reference resolved to a spent row. An id names exactly one row —
+	// nothing to prefer; a label names a pair, and the first row of that
+	// pair that still has quota takes the choice (plan 504).
+	for _, row := range view {
+		if row.ID == ref {
+			return entry, false, true
+		}
+	}
+	if strings.Contains(ref, "/") {
+		provider, model, _ := strings.Cut(ref, "/")
+		for _, row := range view {
+			if row.NoQuota {
+				continue
+			}
+			if equalFoldPair(row.Provider, row.Model, provider, model) {
+				return CloneAgentLLMProviderConfig(row), true, true
+			}
+		}
+	}
+	return entry, false, true
 }
 
 func equalFoldPair(provider, model, wantProvider, wantModel string) bool {

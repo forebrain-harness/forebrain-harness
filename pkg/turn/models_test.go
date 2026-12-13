@@ -1274,8 +1274,9 @@ func TestExecModelHidesTheNoQuotaRow(t *testing.T) {
 	require.Nil(t, res.Picker)
 	require.Equal(t, "This agent has no models configured.", res.Reply)
 
-	// The mark is a picker rule, not a resolution rule: the effective default
-	// still names the spent row, so a pinned default stays resolvable (§1).
+	// The default resolution reads the mark now too (plan 504): with no
+	// reference stored, the empty pick runs on the first row that can still
+	// run — llm-1 here, the spent Flash row skipped.
 	cfg, err := loadPersistedDocumentForTest(f.cfgPath)
 	require.NoError(t, err)
 	cfg.LLMModels = noQuotaModelRows()
@@ -1298,4 +1299,36 @@ func TestChooseReasoningEffortRefusesTheNoQuotaRow(t *testing.T) {
 	picked := Choose(f.ctx, SlashChoice{Command: "model-effort", Value: value})
 	require.True(t, picked.Handled)
 	require.Equal(t, "That reasoning effort is no longer offered for this model.", picked.Reply)
+}
+
+// TestDefaultModelIndexFollowsTheQuota pins what the mark (plan 504) does to
+// the ❯ the /model list draws: the effective default is what an empty
+// selection would run on now, so a spent stored reference moves it to the row
+// that can still run — its index in the picker's list — and a view with
+// nothing left to run has neither list nor index.
+func TestDefaultModelIndexFollowsTheQuota(t *testing.T) {
+	cfg := &appcfg.Root{
+		LLMModels: noQuotaModelRows(),
+		Agents: appcfg.AgentsSection{Definitions: map[string]appcfg.AgentDefinition{
+			"main": {DefaultModel: "llm-2"}, // the spent row
+		}},
+	}
+	// The stored reference (llm-2) is spent, so the effective default is the
+	// first row with quota — and the ❯ sits on its index in the picker's
+	// list, not where the stored reference would have drawn it.
+	choices := ModelChoices(cfg, "main")
+	require.Len(t, choices, 2) // llm-3 (deepseek) and llm-1 (GLM-5.4); the spent row is off the list
+	idx := defaultModelIndex(cfg, "main", choices)
+	require.GreaterOrEqual(t, idx, 0)
+	require.Equal(t, "llm-1", choices[idx].ID)
+
+	// Every row spent: no choices at all, and the fallback's first row —
+	// non-nil by design (plan 504) — finds nothing to point at.
+	allSpent := noQuotaModelRows()
+	for i := range allSpent {
+		allSpent[i].NoQuota = true
+	}
+	spent := &appcfg.Root{LLMModels: allSpent, Agents: cfg.Agents}
+	require.Empty(t, ModelChoices(spent, "main"))
+	require.Equal(t, -1, defaultModelIndex(spent, "main", nil))
 }

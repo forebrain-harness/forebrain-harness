@@ -633,3 +633,173 @@ func TestConfiguredLLMsCarriesNoQuota(t *testing.T) {
 		t.Fatalf("the mark leaked into json: %s", jsonBody)
 	}
 }
+
+// noQuotaDefaultFixture is the fixture the plan-504 default-resolution cases
+// share: three rows in creation order and no references, so every case adds
+// exactly the reference it studies.
+func noQuotaDefaultFixture() Root {
+	return Root{
+		LLMModels: []LLMModelConfig{
+			{ID: "llm-1", Provider: "openai", Model: "gpt-4o", BaseURL: "https://table.test"},
+			{ID: "llm-2", Provider: "anthropic", Model: "claude-a", BaseURL: "https://table.test"},
+			{ID: "llm-3", Provider: "deepseek", Model: "deepseek-chat", BaseURL: "https://deepseek.test"},
+		},
+		Agents: AgentsSection{
+			Definitions:    map[string]AgentDefinition{"main": {}, "worker": {}},
+			SubagentModels: map[string]SubagentConfig{"explore": {}},
+		},
+	}
+}
+
+// markSpent flags the named rows with the NoQuota mark, the way the
+// composition's backer does before every read.
+func markSpent(cfg Root, ids ...string) Root {
+	for i := range cfg.LLMModels {
+		for _, id := range ids {
+			if cfg.LLMModels[i].ID == id {
+				cfg.LLMModels[i].NoQuota = true
+			}
+		}
+	}
+	return cfg
+}
+
+// TestEffectiveDefaultLLMForSkipsNoQuotaRows pins what the plan-500 mark does
+// to the default resolution (plan 504): a row without quota leaves the answer
+// to the next choice — a reference to it is undecided, not dangling — a label
+// that names several rows takes the first one with quota, and the first-row
+// fallback takes the first row that can still run, or the first row at all
+// when every row is spent (nil would send the install to the setup wizard).
+func TestEffectiveDefaultLLMForSkipsNoQuotaRows(t *testing.T) {
+	t.Parallel()
+
+	withMainRef := func(cfg Root, ref string) Root {
+		cfg.Agents.Definitions["main"] = AgentDefinition{DefaultModel: ref}
+		return cfg
+	}
+	withExploreRef := func(cfg Root, ref string) Root {
+		cfg.Agents.SubagentModels["explore"] = SubagentConfig{Model: ref}
+		return cfg
+	}
+	labelTwin := func(spentFirst bool) Root {
+		cfg := noQuotaDefaultFixture()
+		// Two rows one label names: the same provider/model on two
+		// endpoints — one shared identity would collapse to a single row
+		// before the view ever forms (ConfiguredLLMs de-duplicates), and
+		// only rows that differ somewhere can both carry the label.
+		cfg.LLMModels = []LLMModelConfig{
+			{ID: "twin-1", Provider: "zcode-start-plan", Model: "GLM-x", BaseURL: "https://zcode-one.test", NoQuota: spentFirst},
+			{ID: "twin-2", Provider: "zcode-start-plan", Model: "GLM-x", BaseURL: "https://zcode-two.test", NoQuota: !spentFirst},
+		}
+		return withMainRef(cfg, "zcode-start-plan/glm-x")
+	}
+
+	cases := []struct {
+		name   string
+		agent  string
+		root   Root
+		wantID string
+	}{
+		// (a) main's own reference names the spent row: undecided, so the
+		// next choice — here the fallback — takes the row that can run.
+		{"main's reference to a spent row", "main", withMainRef(markSpent(noQuotaDefaultFixture(), "llm-2"), "llm-2"), "llm-1"},
+		{"another agent inherits past main's spent reference", "worker", withMainRef(markSpent(noQuotaDefaultFixture(), "llm-2"), "llm-2"), "llm-1"},
+		// (b) the built-in type's own row is spent; main's choice stands.
+		{"explore's spent row falls to main's choice", "explore",
+			withExploreRef(withMainRef(markSpent(noQuotaDefaultFixture(), "llm-2"), "llm-1"), "llm-2"), "llm-1"},
+		// (c) both references spent: the fallback takes the first usable row.
+		{"explore's and main's references both spent", "explore",
+			withExploreRef(withMainRef(markSpent(noQuotaDefaultFixture(), "llm-2", "llm-3"), "llm-2"), "llm-3"), "llm-1"},
+		// (d) a label naming two rows takes the first with quota, whichever
+		// order creation put them in.
+		{"label: the first twin is spent", "main", labelTwin(true), "twin-2"},
+		{"label: the second twin is spent", "main", labelTwin(false), "twin-1"},
+		// (e) a label only a spent row carries: undecided, the fallback runs.
+		{"label naming only a spent row", "main", withMainRef(markSpent(noQuotaDefaultFixture(), "llm-2"), "anthropic/claude-a"), "llm-1"},
+		// (f) every row spent: the view's first row, never nil.
+		{"every row spent", "main", withMainRef(markSpent(noQuotaDefaultFixture(), "llm-1", "llm-2", "llm-3"), "llm-2"), "llm-1"},
+		// (g) no mark anywhere: the stored reference answers, as before.
+		{"no spent rows keep the reference", "main", withMainRef(noQuotaDefaultFixture(), "llm-2"), "llm-2"},
+	}
+	for _, c := range cases {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got := EffectiveDefaultLLMFor(&c.root, c.agent)
+			if got == nil {
+				t.Fatalf("EffectiveDefaultLLMFor(%s) = nil, want row %s", c.agent, c.wantID)
+			}
+			if got.ID != c.wantID {
+				t.Fatalf("EffectiveDefaultLLMFor(%s) = %s (%+v), want %s", c.agent, got.ID, got, c.wantID)
+			}
+		})
+	}
+
+	// The all-spent fallback is the first row's entry as it stands — mark
+	// carried — so the round's request reaches the row and the 402 answer
+	// it gets names the quota, not a missing model.
+	allSpent := markSpent(noQuotaDefaultFixture(), "llm-1", "llm-2", "llm-3")
+	got := EffectiveDefaultLLMFor(&allSpent, "main")
+	if got == nil || got.ID != "llm-1" || !got.NoQuota {
+		t.Fatalf("all-spent fallback = %+v, want the first row with its mark", got)
+	}
+}
+
+// TestResolveModelRefStillResolvesSpentRows pins the half of plan 504 that
+// must not move: ResolveModelRef is the explicit reference's check-and-pin,
+// and the mark does not answer it — by id or by label, a stored reference
+// still names its row while the row waits for quota.
+func TestResolveModelRefStillResolvesSpentRows(t *testing.T) {
+	t.Parallel()
+	cfg := markSpent(noQuotaDefaultFixture(), "llm-2")
+
+	// By id: the one row the reference names.
+	entry, ok := ResolveModelRef(&cfg, "worker", "llm-2")
+	if !ok || entry.ID != "llm-2" {
+		t.Fatalf("ResolveModelRef(id of a spent row) = (%+v, %v), want llm-2, true", entry, ok)
+	}
+	if !entry.NoQuota {
+		t.Fatalf("ResolveModelRef(id of a spent row) lost the mark: %+v", entry)
+	}
+	// By label: the first match, spent or not.
+	if entry, ok = ResolveModelRef(&cfg, "worker", "Anthropic/Claude-A"); !ok || entry.ID != "llm-2" {
+		t.Fatalf("ResolveModelRef(label of a spent row) = (%+v, %v), want llm-2, true", entry, ok)
+	}
+}
+
+// TestSpentDefaultRefWarnsNothing pins the silence plan 504 asks for: a
+// reference a spent row satisfies is not a dangling one — the warn-once
+// registry must stay empty for it on both paths — while a reference nothing
+// resolves still registers, in the same call shape.
+func TestSpentDefaultRefWarnsNothing(t *testing.T) {
+	t.Parallel()
+	cfg := markSpent(noQuotaDefaultFixture(), "llm-2")
+
+	// The definition path: spent reference, no registration.
+	cfg.Agents.Definitions["warn-def"] = AgentDefinition{DefaultModel: "llm-2"}
+	if got := EffectiveDefaultLLMFor(&cfg, "warn-def"); got == nil || got.ID != "llm-1" {
+		t.Fatalf("spent reference = %+v, want the fallback llm-1", got)
+	}
+	if _, loaded := danglingModelRefWarned.Load("warn-def\x00llm-2"); loaded {
+		t.Fatal("a reference to a spent row registered the dangling warning")
+	}
+
+	// The subagent-type path: same rule, and with main's own reference
+	// spent too the answer is the fallback.
+	cfg.Agents.SubagentModels["warn-sub"] = SubagentConfig{Model: "llm-2"}
+	if got := EffectiveDefaultLLMFor(&cfg, "warn-sub"); got == nil || got.ID != "llm-1" {
+		t.Fatalf("spent subagent row = %+v, want the fallback llm-1", got)
+	}
+	if _, loaded := danglingModelRefWarned.Load("warn-sub\x00llm-2"); loaded {
+		t.Fatal("a spent subagent row registered the dangling warning")
+	}
+
+	// Contrast, the definition path again: a reference nothing resolves.
+	cfg.Agents.Definitions["warn-def"] = AgentDefinition{DefaultModel: "llm-gone-warn-check"}
+	if got := EffectiveDefaultLLMFor(&cfg, "warn-def"); got == nil || got.ID != "llm-1" {
+		t.Fatalf("dangling reference = %+v, want the fallback llm-1", got)
+	}
+	if _, loaded := danglingModelRefWarned.Load("warn-def\x00llm-gone-warn-check"); !loaded {
+		t.Fatal("a dangling reference did not register the warning")
+	}
+}
