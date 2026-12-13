@@ -5,7 +5,10 @@
 // zcode.z.ai, then a project access token derived from the BigModel business
 // token the poll hands back. Nothing here reads ZCode's own credential store,
 // its certificate authority or its local proxy — Forebrain performs its own
-// sign-in and keeps its own record.
+// sign-in and keeps its own record. The Global account family (Z.ai) walks
+// the same polling OAuth for the vendor's other provider name, and its
+// record lives in its own store: each family's record answers for itself
+// alone.
 package zcode
 
 import (
@@ -144,24 +147,39 @@ type zcodeStartPlanModel struct {
 // credentialVersion is the format version this build writes.
 const credentialVersion = 1
 
-// credentialPath is the file the credential also lives in (the run-time
-// transport has no state handle), and the path the shared credential lock is
-// keyed on.
-func credentialPath(home string) string {
-	return filepath.Join(home, "zcode.json")
+// credentialStore is where one sign-in's record lives: its section in the
+// state store and its file under the Forebrain home.
+//
+// The BigModel sign-in and the Z.ai one are two stores, so one account
+// family's sign-in never answers for the other's.
+type credentialStore struct {
+	section string
+	file    string
 }
 
-// loadCredentials reads the stored sign-in.
+// path is the file the record also lives in under the Forebrain home.
+func (s credentialStore) path(home string) string { return filepath.Join(home, s.file) }
+
+// bigModelStore is the BigModel sign-in's store: one browser authorization
+// serves the GLM Coding Plan and its Start Plan, and both read it here.
+var bigModelStore = credentialStore{section: "auth.zcode", file: "zcode.json"}
+
+// path is the file the BigModel sign-in also lives in (the run-time
+// transport has no state handle), and the path the shared credential lock is
+// keyed on.
+func credentialPath(home string) string { return bigModelStore.path(home) }
+
+// load reads the stored sign-in.
 //
 // Both homes it can live in — the state store and the credential file — may
 // hold one, and the fresher wins. A side that is there but unreadable is a
 // typed failure, not a reason to write over it: silently dropping the other
 // side would destroy a sign-in nobody asked to lose.
-func loadCredentials(ctx context.Context, db *sql.DB, home string) (zcodeCredential, bool, error) {
+func (s credentialStore) load(ctx context.Context, db *sql.DB, home string) (zcodeCredential, bool, error) {
 	var stored, filed zcodeCredential
 	var haveStored, haveFiled bool
 	if db != nil {
-		raw, err := (&state.ConfigStore{DB: db}).LoadCredential(ctx, credentialSection)
+		raw, err := (&state.ConfigStore{DB: db}).LoadCredential(ctx, s.section)
 		if err != nil {
 			return zcodeCredential{}, false, err
 		}
@@ -172,7 +190,7 @@ func loadCredentials(ctx context.Context, db *sql.DB, home string) (zcodeCredent
 			haveStored = true
 		}
 	}
-	if raw, err := os.ReadFile(credentialPath(home)); err == nil {
+	if raw, err := os.ReadFile(s.path(home)); err == nil {
 		if err := json.Unmarshal(raw, &filed); err != nil {
 			return zcodeCredential{}, false, fmt.Errorf("%w: the sign-in file is not readable", ErrMalformedResponse)
 		}
@@ -194,14 +212,13 @@ func loadCredentials(ctx context.Context, db *sql.DB, home string) (zcodeCredent
 	return zcodeCredential{}, false, nil
 }
 
-// saveCredentials writes the sign-in to both places loadCredentials reads — a
-// nil DB leaves only the credential file, which holds secrets and is
-// therefore 0600.
+// save writes the sign-in to both places load reads — a nil DB leaves only
+// the credential file, which holds secrets and is therefore 0600.
 //
 // The file is replaced through a unique temporary sibling and a rename, so a
 // reader never sees half a sign-in and two processes never share one
 // temporary name.
-func saveCredentials(ctx context.Context, db *sql.DB, home string, creds zcodeCredential) error {
+func (s credentialStore) save(ctx context.Context, db *sql.DB, home string, creds zcodeCredential) error {
 	creds.Version = credentialVersion
 	if creds.UpdatedAt.IsZero() {
 		creds.UpdatedAt = time.Now().UTC()
@@ -211,14 +228,14 @@ func saveCredentials(ctx context.Context, db *sql.DB, home string, creds zcodeCr
 		return err
 	}
 	if db != nil {
-		if err := (&state.ConfigStore{DB: db}).SaveCredential(ctx, credentialSection, raw); err != nil {
+		if err := (&state.ConfigStore{DB: db}).SaveCredential(ctx, s.section, raw); err != nil {
 			return err
 		}
 	}
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
-	path := credentialPath(home)
+	path := s.path(home)
 	temporary, err := os.CreateTemp(home, ".zcode-*.json")
 	if err != nil {
 		return err
@@ -241,22 +258,22 @@ func saveCredentials(ctx context.Context, db *sql.DB, home string, creds zcodeCr
 	return os.Rename(name, path)
 }
 
-// clearCredentials removes the stored sign-in from both places. It removes
-// Forebrain's own record and nothing else: ZCode's own credential store is
-// never read and never written.
-func clearCredentials(ctx context.Context, db *sql.DB, home string) error {
+// clear removes the stored sign-in from both places. It removes Forebrain's
+// own record and nothing else: ZCode's own credential store is never read
+// and never written.
+func (s credentialStore) clear(ctx context.Context, db *sql.DB, home string) error {
 	if db != nil {
-		if err := (&state.ConfigStore{DB: db}).SaveCredential(ctx, credentialSection, nil); err != nil {
+		if err := (&state.ConfigStore{DB: db}).SaveCredential(ctx, s.section, nil); err != nil {
 			return err
 		}
 	}
-	if err := os.Remove(credentialPath(home)); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(s.path(home)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil
 }
 
-// storeCredentials writes the sign-in only while the stored one is not newer.
+// store writes the sign-in only while the stored one is not newer.
 //
 // Another process may have signed in while this one was talking to the
 // vendor: that newer sign-in wins, and a late result is dropped rather than
@@ -264,8 +281,8 @@ func clearCredentials(ctx context.Context, db *sql.DB, home string) error {
 // same way — the late result belongs to the account that just went away.
 //
 // It answers whether the record was written.
-func storeCredentials(ctx context.Context, db *sql.DB, home string, creds zcodeCredential) (bool, error) {
-	current, ok, err := loadCredentials(ctx, db, home)
+func (s credentialStore) store(ctx context.Context, db *sql.DB, home string, creds zcodeCredential) (bool, error) {
+	current, ok, err := s.load(ctx, db, home)
 	if err != nil {
 		return false, err
 	}
@@ -277,11 +294,61 @@ func storeCredentials(ctx context.Context, db *sql.DB, home string, creds zcodeC
 			return false, nil
 		}
 	}
-	if err := saveCredentials(ctx, db, home, creds); err != nil {
+	if err := s.save(ctx, db, home, creds); err != nil {
 		return false, err
 	}
 	return true, nil
 }
+
+// The BigModel sign-in's names. Every Coding Plan path reads that store and
+// no other, so they answer it directly.
+func loadCredentials(ctx context.Context, db *sql.DB, home string) (zcodeCredential, bool, error) {
+	return bigModelStore.load(ctx, db, home)
+}
+
+// clearCredentials removes the BigModel sign-in's stored record.
+func clearCredentials(ctx context.Context, db *sql.DB, home string) error {
+	return bigModelStore.clear(ctx, db, home)
+}
+
+// storeCredentials writes the BigModel sign-in's record.
+func storeCredentials(ctx context.Context, db *sql.DB, home string, creds zcodeCredential) (bool, error) {
+	return bigModelStore.store(ctx, db, home, creds)
+}
+
+// The package-level save is not kept: after this step nothing in production
+// calls it (only the test helper storeCredential did, and that helper now
+// calls bigModelStore.save directly).
+
+// --- the account families ---------------------------------------------------
+
+// zcodeAccount is one account family: the name the vendor's sign-in takes
+// for it, and the store its sign-in is kept in.
+type zcodeAccount struct {
+	// oauthProvider is the vendor's own name of the login, the value the
+	// sign-in flow is started for ("bigmodel", "zai").
+	oauthProvider string
+	// store is where the sign-in lives.
+	store credentialStore
+}
+
+// keepsBusinessToken says whether the family's ready answer carries a token
+// this build spends and therefore stores. Only the BigModel one does: its
+// project access token is derived from it. The Z.ai answer carries an OAuth
+// access token the official desktop client swaps for an api.z.ai business
+// token; the Start Plan spends neither, so none is read and none is kept.
+func (a zcodeAccount) keepsBusinessToken() bool {
+	return a.oauthProvider == bigModelAccount.oauthProvider
+}
+
+var (
+	// bigModelAccount is the BigModel (China) account family.
+	bigModelAccount = zcodeAccount{oauthProvider: "bigmodel", store: bigModelStore}
+	// zaiAccount is the Z.ai (Global) account family: the one ZCode's login
+	// screen reaches through "Switch to Global", whose authorize page is
+	// chat.z.ai's.
+	zaiAccount = zcodeAccount{oauthProvider: "zai", store: credentialStore{section: "auth.zcode-global", file: "zcode-global.json"}}
+)
 
 // sameAccount reports whether two records belong to the same account. A
 // record that names no account matches any other: an account the vendor did
@@ -324,6 +391,9 @@ type zcodeLogin struct {
 	// flowCtx is the flow's own context: it ends when the flow is
 	// cancelled, whether or not anybody is waiting for it.
 	flowCtx context.Context
+	// account is the family this sign-in belongs to: the provider name the
+	// flow was started for, and the store its record lands in.
+	account zcodeAccount
 
 	flowID   string
 	secret   string
@@ -337,8 +407,14 @@ type zcodeLogin struct {
 //
 // The authorize URL is known as soon as this returns: the flow hands it over
 // rather than opening a browser itself, because only a surface sitting in
-// front of the person can open one.
+// front of the person can open one. The BigModel family is the sign-in the
+// Coding Plan and its Start Plan speak.
 func NewLogin(ctx context.Context, env subscription.Env) (*zcodeLogin, error) {
+	return newLogin(ctx, env, bigModelAccount)
+}
+
+// newLogin starts one sign-in for the given account family.
+func newLogin(ctx context.Context, env subscription.Env, account zcodeAccount) (*zcodeLogin, error) {
 	secret, err := newPollSecret()
 	if err != nil {
 		return nil, err
@@ -346,8 +422,8 @@ func NewLogin(ctx context.Context, env subscription.Env) (*zcodeLogin, error) {
 	// The flow outlives the request that started it — the person signs in in
 	// another window — and ends when the surface cancels it or waits for it.
 	flowCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	login := &zcodeLogin{cancel: cancel, flowCtx: flowCtx}
-	init, err := requestOAuthInit(flowCtx, secret)
+	login := &zcodeLogin{cancel: cancel, flowCtx: flowCtx, account: account}
+	init, err := requestOAuthInit(flowCtx, secret, account.oauthProvider)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -424,7 +500,7 @@ func (l *zcodeLogin) wait(ctx context.Context, env subscription.Env) error {
 		if !time.Now().Before(deadline) {
 			return fmt.Errorf("%w: the sign-in ran out of time", ErrLoginRejected)
 		}
-		result, status, err := oauthPoll(waitCtx, l.secret, l.flowID)
+		result, status, err := oauthPoll(waitCtx, l.secret, l.flowID, l.account)
 		switch {
 		case err != nil && errors.Is(err, ErrVendorTransient), err != nil && retryableStatus(status):
 			// The vendor is unreachable or busy: try again until the
@@ -438,11 +514,11 @@ func (l *zcodeLogin) wait(ctx context.Context, env subscription.Env) error {
 		}
 		switch result.status {
 		case "ready":
-			creds, err := result.credentials(time.Now().UTC())
+			creds, err := result.credentials(time.Now().UTC(), l.account)
 			if err != nil {
 				return err
 			}
-			if _, err := storeCredentials(ctx, env.DB, env.Home, creds); err != nil {
+			if _, err := l.account.store.store(ctx, env.DB, env.Home, creds); err != nil {
 				return err
 			}
 			return nil
@@ -486,9 +562,15 @@ type oauthInit struct {
 // The polling secret is a random value this machine generated: it is not a
 // user credential, and the vendor needs it only to let this machine ask
 // whether the sign-in finished.
-func requestOAuthInit(ctx context.Context, secret string) (oauthInit, error) {
+func requestOAuthInit(ctx context.Context, secret, provider string) (oauthInit, error) {
 	endpoint := zcodeBaseURL + "/api/v1/oauth/cli/init"
-	body := []byte(`{"provider":"bigmodel"}`)
+	// The provider is the vendor's own name of the account family.
+	body, err := json.Marshal(struct {
+		Provider string `json:"provider"`
+	}{Provider: provider})
+	if err != nil {
+		return oauthInit{}, err
+	}
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+secret)
 	header.Set("Content-Type", "application/json")
@@ -574,31 +656,40 @@ type oauthPollResult struct {
 }
 
 // credentials turns a ready poll into the record to store.
-func (r oauthPollResult) credentials(now time.Time) (zcodeCredential, error) {
+//
+// The token and the account are checked before anything else: a family that
+// spends no business token stores the session token alone, and one that does
+// must have been handed it.
+func (r oauthPollResult) credentials(now time.Time, account zcodeAccount) (zcodeCredential, error) {
 	if r.token == "" {
 		return zcodeCredential{}, fmt.Errorf("%w: the sign-in answer carried no token", ErrMalformedResponse)
 	}
 	if r.user.UserID == "" {
 		return zcodeCredential{}, fmt.Errorf("%w: the sign-in answer carried no account", ErrMalformedResponse)
 	}
+	creds := zcodeCredential{
+		Version:   credentialVersion,
+		JWT:       r.token,
+		User:      r.user,
+		UpdatedAt: now,
+	}
+	if !account.keepsBusinessToken() {
+		// The Start Plan spends the session token alone.
+		return creds, nil
+	}
 	if r.businessToken == "" {
 		return zcodeCredential{}, fmt.Errorf("%w: the sign-in answer carried no business token", ErrMalformedResponse)
 	}
-	return zcodeCredential{
-		Version:              credentialVersion,
-		JWT:                  r.token,
-		BusinessToken:        r.businessToken,
-		BusinessRefreshToken: r.businessRefresh,
-		User:                 r.user,
-		UpdatedAt:            now,
-	}, nil
+	creds.BusinessToken = r.businessToken
+	creds.BusinessRefreshToken = r.businessRefresh
+	return creds, nil
 }
 
 // oauthPoll asks the vendor whether the sign-in finished.
 //
 // A transport failure or a busy vendor answers a transient error the caller
 // retries; every other answer is definitive and fails at once.
-func oauthPoll(ctx context.Context, secret, flowID string) (oauthPollResult, int, error) {
+func oauthPoll(ctx context.Context, secret, flowID string, account zcodeAccount) (oauthPollResult, int, error) {
 	endpoint := zcodeBaseURL + "/api/v1/oauth/cli/poll/" + flowID
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+secret)
@@ -646,15 +737,17 @@ func oauthPoll(ctx context.Context, secret, flowID string) (oauthPollResult, int
 		name, _ := stringField(userFields, "name", "nickname")
 		result.user = zcodeUser{UserID: userID, Name: name}
 	}
-	if raw, ok := firstField(fields, "bigmodel"); ok {
-		tokenFields, err := decodeFields(raw)
-		if err != nil {
-			return oauthPollResult{}, status, fmt.Errorf("%w: the sign-in answer carried no business token", ErrMalformedResponse)
+	if account.keepsBusinessToken() {
+		if raw, ok := firstField(fields, account.oauthProvider); ok {
+			tokenFields, err := decodeFields(raw)
+			if err != nil {
+				return oauthPollResult{}, status, fmt.Errorf("%w: the sign-in answer carried no business token", ErrMalformedResponse)
+			}
+			access, _ := stringField(tokenFields, "access_token", "accessToken")
+			refresh, _ := stringField(tokenFields, "refresh_token", "refreshToken")
+			result.businessToken = access
+			result.businessRefresh = refresh
 		}
-		access, _ := stringField(tokenFields, "access_token", "accessToken")
-		refresh, _ := stringField(tokenFields, "refresh_token", "refreshToken")
-		result.businessToken = access
-		result.businessRefresh = refresh
 	}
 	return result, status, nil
 }

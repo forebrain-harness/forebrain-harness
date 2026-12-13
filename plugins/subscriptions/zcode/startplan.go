@@ -5,8 +5,10 @@
 // inside the GLM Coding Plan: the inference endpoint, the credential, the
 // model set and the quota semantics all differ. One browser authorization
 // serves both — the credential the Start Plan spends is the ZCode session JWT
-// plan 491 already stores — so there is no second sign-in and no second
-// credential store.
+// plan 491 already stores — so the BigModel Start Plan shares the sign-in
+// and the record with the Coding Plan. The Global Start Plan (Z.ai, plan 509)
+// is a second subscription in this file's terms: the same machinery, serving
+// its own account family, whose record lives in its own store.
 //
 // The requests are not signed: ZCode's own rule returns "no client request
 // signing" for the Start Plan's access mode, so the transport carries the
@@ -69,6 +71,21 @@ const (
 	startPlanClientKeyPlaceholder = "zcode-start-plan-client"
 )
 
+// startPlanFamily is one account family's Start Plan: what the surfaces
+// call it, the sign-in it spends and the vendor rule that lists its models.
+type startPlanFamily struct {
+	providerID     string
+	label, labelZH string
+	account        zcodeAccount
+	ruleID         string
+}
+
+// startPlanBigModel is the Start Plan on the BigModel account.
+var startPlanBigModel = &startPlanFamily{
+	providerID: startPlanProviderID, label: startPlanLabel, labelZH: startPlanLabelZH,
+	account: bigModelAccount, ruleID: startPlanAccountProvider,
+}
+
 func init() {
 	config.RegisterProviderPlugin(config.BuiltinProvider{
 		ID: startPlanProviderID, Label: startPlanLabel, LabelZH: startPlanLabelZH,
@@ -85,14 +102,20 @@ func init() {
 	subscription.Register(startPlanSubscription{})
 }
 
-// newStartPlanLLM is the factory the run configuration calls for a Start Plan
-// model row.
+// newStartPlanLLM is the factory the run configuration calls for the
+// BigModel Start Plan's model rows.
 //
 // The client is the Anthropic one, unchanged: the body mapping, the replayed
 // thinking, the prompt caching, the tool calls and the stream parsing stay the
 // ones this repository already has. Only the transport underneath it differs:
 // it carries the JWT and no signature.
 func newStartPlanLLM(req llm.ProviderLLMRequest) (llm.LLM, error) {
+	return newStartPlanLLMFor(req, startPlanBigModel)
+}
+
+// newStartPlanLLMFor is the factory for one family's Start Plan model row:
+// the same Start Plan client, reading the family's own sign-in's record.
+func newStartPlanLLMFor(req llm.ProviderLLMRequest, family *startPlanFamily) (llm.LLM, error) {
 	root, err := home.Root()
 	if err != nil {
 		return nil, err
@@ -106,13 +129,13 @@ func newStartPlanLLM(req llm.ProviderLLMRequest) (llm.LLM, error) {
 	if maxTokens <= 0 {
 		maxTokens = int64(llm.OutputTokenCap(req.Provider, req.Model, 0))
 	}
-	transport := newStartPlanTransport(root, nil, baseURL, maxTokens, effort, defaultModelEffort)
+	transport := newStartPlanTransport(root, nil, baseURL, maxTokens, effort, defaultModelEffort, family.account.store)
 	// The SDK insists on a key, so the client is still built with a key:
 	// the stored credential itself. The transport replaces that credential
 	// with the stored JWT in Authorization on every request and removes the
 	// SDK's key header — the official request sends none — so a re-login
 	// takes effect without a rebuild.
-	inner := anthropic.NewAgentLLMWithTransport(startPlanClientKey(root), baseURL, req.Model, maxTokens, transport, effort)
+	inner := anthropic.NewAgentLLMWithTransport(startPlanClientKey(root, family.account.store), baseURL, req.Model, maxTokens, transport, effort)
 	return zcodeLLM{inner: inner}, nil
 }
 
@@ -121,8 +144,8 @@ func newStartPlanLLM(req llm.ProviderLLMRequest) (llm.LLM, error) {
 // It is the stored JWT when this machine holds one, and a placeholder when it
 // does not: the transport reads the credential again on every request, so the
 // client's own key is only the shape the SDK insists on.
-func startPlanClientKey(root string) string {
-	creds, ok, err := loadCredentials(context.Background(), nil, root)
+func startPlanClientKey(root string, store credentialStore) string {
+	creds, ok, err := store.load(context.Background(), nil, root)
 	if err != nil || !ok || strings.TrimSpace(creds.JWT) == "" {
 		return startPlanClientKeyPlaceholder
 	}
@@ -135,22 +158,32 @@ func startPlanClientKey(root string) string {
 // models are the ones the Start Plan's own provider rule names.
 var _ subscription.Subscription = startPlanSubscription{}
 
-// startPlanSubscription is the Start Plan's sign-in.
-type startPlanSubscription struct{}
+// startPlanSubscription is one Start Plan's sign-in. The zero value is the
+// BigModel one; the Global one names its family.
+type startPlanSubscription struct{ family *startPlanFamily }
+
+// plan answers the family this subscription serves.
+func (s startPlanSubscription) plan() *startPlanFamily {
+	if s.family == nil {
+		return startPlanBigModel
+	}
+	return s.family
+}
 
 // ID is the provider id a surface persists.
-func (startPlanSubscription) ID() string { return startPlanProviderID }
+func (s startPlanSubscription) ID() string { return s.plan().providerID }
 
 // Label is the name the sign-in list shows.
-func (startPlanSubscription) Label() (en, zh string) {
-	return startPlanLabel, startPlanLabelZH
+func (s startPlanSubscription) Label() (en, zh string) {
+	plan := s.plan()
+	return plan.label, plan.labelZH
 }
 
 // Flows lists the flow kinds this sign-in supports.
 //
 // The CLI flow shows an address the user confirms in the vendor's own page,
 // so every surface drives it the one way it can.
-func (startPlanSubscription) Flows() []string {
+func (s startPlanSubscription) Flows() []string {
 	return []string{subscription.FlowDeviceCode}
 }
 
@@ -159,8 +192,9 @@ func (startPlanSubscription) Flows() []string {
 // The probe asks the vendor once, with the JWT the sign-in already holds: a
 // credential the vendor still accepts is usable, one it refuses is dead, and
 // one it did not answer is unreachable.
-func (startPlanSubscription) Probe(ctx context.Context, env subscription.Env) turn.SignInCheck {
-	creds, ok, err := loadCredentials(ctx, env.DB, env.Home)
+func (s startPlanSubscription) Probe(ctx context.Context, env subscription.Env) turn.SignInCheck {
+	plan := s.plan()
+	creds, ok, err := plan.account.store.load(ctx, env.DB, env.Home)
 	if err != nil {
 		return turn.SignInCheck{State: turn.SignInUnreachable, Err: err}
 	}
@@ -173,7 +207,7 @@ func (startPlanSubscription) Probe(ctx context.Context, env subscription.Env) tu
 		// The probe is the login wizard's first vendor read, so it is also
 		// the moment the model snapshot is taken: the offers the wizard
 		// shows after it are filtered by what this read saw.
-		cacheStartPlanSnapshot(ctx, env, creds, balance)
+		cacheStartPlanSnapshot(ctx, env, plan.account.store, creds, balance)
 		return turn.SignInCheck{State: turn.SignInUsable}
 	case errors.Is(err, ErrLoginRejected):
 		return turn.SignInCheck{State: turn.SignInDead, Err: err}
@@ -184,27 +218,30 @@ func (startPlanSubscription) Probe(ctx context.Context, env subscription.Env) tu
 
 // Start begins the CLI sign-in.
 //
-// One browser authorization serves both plans: a credential this machine
-// already holds is reused instead of a second sign-in being started, and a
-// machine with none runs the same flow the coding plan runs.
+// The BigModel family's Start Plan shares one browser authorization with the
+// Coding Plan: a credential this machine already holds is reused instead of
+// a second sign-in being started, and a machine with none runs the same flow
+// the coding plan runs. The Global family reuses the record it stores under
+// its own name — the vendor still accepting it is what makes it reusable.
 //
 // A credential the vendor refuses is not reused — the flow runs again, or a
 // sign-in that ended could never be made once more.
-func (startPlanSubscription) Start(ctx context.Context, env subscription.Env, flow string) (subscription.Login, error) {
-	if creds, ok, err := loadCredentials(ctx, env.DB, env.Home); err == nil && ok && strings.TrimSpace(creds.JWT) != "" {
+func (s startPlanSubscription) Start(ctx context.Context, env subscription.Env, flow string) (subscription.Login, error) {
+	plan := s.plan()
+	if creds, ok, err := plan.account.store.load(ctx, env.DB, env.Home); err == nil && ok && strings.TrimSpace(creds.JWT) != "" {
 		if balance, err := fetchStartPlanBalance(ctx, env.Home, creds.JWT); err == nil || !errors.Is(err, ErrLoginRejected) {
 			if err == nil {
 				// The stored credential answers: the balance read it took
 				// is the model snapshot the offers after this sign-in
 				// filter by.
-				cacheStartPlanSnapshot(ctx, env, creds, balance)
+				cacheStartPlanSnapshot(ctx, env, plan.account.store, creds, balance)
 			}
-			// The stored credential is the one both plans spend: there is
-			// nothing to ask the browser for.
+			// The stored credential is the one this family's plan spends:
+			// there is nothing to ask the browser for.
 			return &startPlanStoredLogin{}, nil
 		}
 	}
-	login, err := NewLogin(ctx, env)
+	login, err := newLogin(ctx, env, plan.account)
 	if err != nil {
 		return nil, err
 	}
@@ -239,8 +276,8 @@ func (startPlanStoredLogin) Cancel() {}
 // The plan's own name and its end come from the last balance read, which the
 // credential record caches; a machine that never read the balance names the
 // account alone.
-func (startPlanSubscription) Account(ctx context.Context, env subscription.Env) (subscription.Account, bool, error) {
-	creds, ok, err := loadCredentials(ctx, env.DB, env.Home)
+func (s startPlanSubscription) Account(ctx context.Context, env subscription.Env) (subscription.Account, bool, error) {
+	creds, ok, err := s.plan().account.store.load(ctx, env.DB, env.Home)
 	if err != nil || !ok {
 		return subscription.Account{}, false, err
 	}
@@ -261,14 +298,15 @@ func (startPlanSubscription) Account(ctx context.Context, env subscription.Env) 
 	return account, true, nil
 }
 
-// Logout removes Forebrain's own sign-in.
+// Logout removes this family's own record.
 //
-// It removes the shared credential — the same record the GLM Coding Plan
-// spends — because one browser authorization serves both plans: signing out
-// of the Start Plan signs out of the coding plan too, and there is no second
-// credential store to remove.
-func (startPlanSubscription) Logout(ctx context.Context, env subscription.Env) error {
-	return clearCredentials(ctx, env.DB, env.Home)
+// For the BigModel family it removes the shared credential — the same record
+// the GLM Coding Plan spends — because one browser authorization serves both
+// plans: signing out of that Start Plan signs out of the coding plan too.
+// The Global family's record is its own, and its sign-out removes that one
+// alone.
+func (s startPlanSubscription) Logout(ctx context.Context, env subscription.Env) error {
+	return s.plan().account.store.clear(ctx, env.DB, env.Home)
 }
 
 // Offers lists the models the Start Plan offers.
@@ -279,29 +317,31 @@ func (startPlanSubscription) Logout(ctx context.Context, env subscription.Env) e
 // coming from the table. A model the plan meters but the account has no
 // quota left for is not offered: the last balance read's snapshot is what
 // tells them apart.
-func (startPlanSubscription) Offers(ctx context.Context, env subscription.Env) ([]subscription.Offer, error) {
-	models := EffectiveStartPlanModels(ctx, env)
+func (s startPlanSubscription) Offers(ctx context.Context, env subscription.Env) ([]subscription.Offer, error) {
+	plan := s.plan()
+	models := EffectiveStartPlanModels(ctx, env, plan)
 	if len(models) == 0 {
 		return nil, errors.New("zcode: the Start Plan's models could not be read; sign in again")
 	}
-	models = startPlanQuotedModels(ctx, env, models)
+	models = startPlanQuotedModels(ctx, env, plan.account.store, models)
 	offers := make([]subscription.Offer, 0, len(models))
 	for _, model := range models {
-		offers = append(offers, startPlanOfferFor(model))
+		offers = append(offers, startPlanOfferFor(plan, model))
 	}
 	return offers, nil
 }
 
 // startPlanQuotedModels keeps the models the plan still meters with quota.
 //
-// The snapshot is the last balance read's answer. A machine with no snapshot
+// The snapshot is the last balance read's answer, read from the store the
+// name asks for. A machine with no snapshot
 // — none written yet, or a record from before the snapshot kept models —
 // keeps the full list: nothing is known, so nothing is hidden. A NoPlan
 // snapshot is an answer of its own (plan 500): the account holds no Start
 // Plan, so there is nothing to offer. An empty result is an answer, not a
 // failure: every quota the plan meters is spent.
-func startPlanQuotedModels(ctx context.Context, env subscription.Env, models []zcodeModel) []zcodeModel {
-	creds, ok, err := loadCredentials(ctx, env.DB, env.Home)
+func startPlanQuotedModels(ctx context.Context, env subscription.Env, store credentialStore, models []zcodeModel) []zcodeModel {
+	creds, ok, err := store.load(ctx, env.DB, env.Home)
 	if err != nil || !ok || creds.StartPlan == nil {
 		return models
 	}
@@ -342,8 +382,8 @@ func startPlanSnapshotCovers(snapshot *zcodeStartPlanSnapshot, modelID string) b
 // snapshot kept models cannot say — nothing it wrote is hidden. A NoPlan
 // snapshot vouches for nothing: the account holds no Start Plan, so every
 // row it wrote is out of quota until a new plan appears.
-func (startPlanSubscription) RowsBacked(ctx context.Context, env subscription.Env, rows []state.LLMModel) (map[string]bool, bool) {
-	creds, ok, err := loadCredentials(ctx, env.DB, env.Home)
+func (s startPlanSubscription) RowsBacked(ctx context.Context, env subscription.Env, rows []state.LLMModel) (map[string]bool, bool) {
+	creds, ok, err := s.plan().account.store.load(ctx, env.DB, env.Home)
 	if err != nil || !ok || creds.StartPlan == nil {
 		return nil, false
 	}
@@ -368,12 +408,12 @@ func (startPlanSubscription) RowsBacked(ctx context.Context, env subscription.En
 //
 // The row is keyless: the sign-in is the credential, and the endpoint is the
 // Start Plan's own Anthropic-compatible one.
-func startPlanOfferFor(model zcodeModel) subscription.Offer {
+func startPlanOfferFor(plan *startPlanFamily, model zcodeModel) subscription.Offer {
 	return subscription.Offer{
-		Subscription:                  startPlanProviderID,
+		Subscription:                  plan.providerID,
 		Plan:                          "start-plan",
-		PlanLabel:                     startPlanLabel,
-		Provider:                      startPlanProviderID,
+		PlanLabel:                     plan.label,
+		Provider:                      plan.providerID,
 		Model:                         model.ID,
 		BaseURL:                       startPlanInferenceEndpoint,
 		APIPath:                       startPlanInferencePath,
@@ -395,8 +435,8 @@ func startPlanOfferFor(model zcodeModel) subscription.Offer {
 // Provision writes the chosen offers as model rows.
 //
 // The rows carry no key: the sign-in is the credential.
-func (startPlanSubscription) Provision(ctx context.Context, env subscription.Env, offers []subscription.Offer, opts subscription.ProvisionOptions) ([]string, error) {
-	return subscription.ProvisionRows(ctx, env, offers, startPlanProviderID)
+func (s startPlanSubscription) Provision(ctx context.Context, env subscription.Env, offers []subscription.Offer, opts subscription.ProvisionOptions) ([]string, error) {
+	return subscription.ProvisionRows(ctx, env, offers, s.plan().providerID)
 }
 
 // RefreshKey answers that there is no key to fetch again.
@@ -411,8 +451,9 @@ func (startPlanSubscription) RefreshKey(ctx context.Context, env subscription.En
 //
 // The sense of the share is the remaining one — the coding plan's percentage
 // is the share used, and this one is not.
-func (startPlanSubscription) Usage(ctx context.Context, env subscription.Env) (subscription.Usage, bool, error) {
-	creds, ok, err := loadCredentials(ctx, env.DB, env.Home)
+func (s startPlanSubscription) Usage(ctx context.Context, env subscription.Env) (subscription.Usage, bool, error) {
+	store := s.plan().account.store
+	creds, ok, err := store.load(ctx, env.DB, env.Home)
 	if err != nil {
 		return subscription.Usage{}, false, err
 	}
@@ -425,7 +466,7 @@ func (startPlanSubscription) Usage(ctx context.Context, env subscription.Env) (s
 	}
 	// The plan's name and its end are read locally from here on, so the
 	// account line can name the plan without asking the vendor again.
-	cacheStartPlanSnapshot(ctx, env, creds, balance)
+	cacheStartPlanSnapshot(ctx, env, store, creds, balance)
 	if !balance.HasPlan {
 		// The account holds no current Start Plan: there is no meter to
 		// paint, and that is not an error.
@@ -654,14 +695,14 @@ func remainingShare(remaining, total *int64) *int {
 }
 
 // cacheStartPlanSnapshot writes the plan the balance read found into the
-// shared credential record.
+// family's own credential record.
 //
 // The snapshot is display-only, so a write that loses to a newer sign-in is
 // not a failure: the numbers a surface shows always come from a live read.
 // The models it keeps are not display-only — Offers filters by them — but a
 // record that loses to a newer sign-in only leaves the full list behind,
 // which is the documented fallback.
-func cacheStartPlanSnapshot(ctx context.Context, env subscription.Env, creds zcodeCredential, balance startPlanBalance) {
+func cacheStartPlanSnapshot(ctx context.Context, env subscription.Env, store credentialStore, creds zcodeCredential, balance startPlanBalance) {
 	if !balance.HasPlan {
 		// The read succeeded and found no Start Plan: the account's plan is
 		// gone (expired, removed), and that is a fact worth recording — it
@@ -674,7 +715,7 @@ func cacheStartPlanSnapshot(ctx context.Context, env subscription.Env, creds zco
 			return
 		}
 		creds.StartPlan = &zcodeStartPlanSnapshot{NoPlan: true, SeenAt: time.Now().UTC()}
-		_, _ = storeCredentials(ctx, env.DB, env.Home, creds)
+		_, _ = store.store(ctx, env.DB, env.Home, creds)
 		return
 	}
 	snapshot := &zcodeStartPlanSnapshot{
@@ -692,7 +733,7 @@ func cacheStartPlanSnapshot(ctx context.Context, env subscription.Env, creds zco
 		return
 	}
 	creds.StartPlan = snapshot
-	_, _ = storeCredentials(ctx, env.DB, env.Home, creds)
+	_, _ = store.store(ctx, env.DB, env.Home, creds)
 }
 
 // startPlanSnapshotModels is one bucket per model the plan meters, in the

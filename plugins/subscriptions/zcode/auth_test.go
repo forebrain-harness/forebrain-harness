@@ -78,7 +78,7 @@ func writeJSON(w http.ResponseWriter, body string) {
 // storeCredential writes one sign-in the way the plugin does.
 func storeCredential(t *testing.T, db *sql.DB, home string, creds zcodeCredential) {
 	t.Helper()
-	if err := saveCredentials(context.Background(), db, home, creds); err != nil {
+	if err := bigModelStore.save(context.Background(), db, home, creds); err != nil {
 		t.Fatalf("save credential: %v", err)
 	}
 }

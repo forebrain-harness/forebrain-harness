@@ -1094,7 +1094,7 @@ func testStartPlanTransport(t *testing.T, v *startPlanTransportServer) *startPla
 	db := testState(t)
 	home := t.TempDir()
 	storeCredential(t, db, home, signedIn(home))
-	transport := newStartPlanTransport(home, db, v.server.URL, 32000, "", defaultModelEffort)
+	transport := newStartPlanTransport(home, db, v.server.URL, 32000, "", defaultModelEffort, bigModelStore)
 	return transport
 }
 
@@ -1704,8 +1704,8 @@ func TestStartPlanTheGateAcceptsTheTransport(t *testing.T) {
 	db := testState(t)
 	home := t.TempDir()
 	storeCredential(t, db, home, signedIn(home))
-	transport := newStartPlanTransport(home, db, gate.URL, 1024, "", defaultModelEffort)
-	client := anthropic.NewAgentLLMWithTransport(startPlanClientKey(home), gate.URL, "GLM-5.4", 1024, transport, "max")
+	transport := newStartPlanTransport(home, db, gate.URL, 1024, "", defaultModelEffort, bigModelStore)
+	client := anthropic.NewAgentLLMWithTransport(startPlanClientKey(home, bigModelStore), gate.URL, "GLM-5.4", 1024, transport, "max")
 	result, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("只回复：START-PLAN-OK"))}, nil)
 	if err != nil {
 		t.Fatalf("execute: %v", err)
@@ -1723,7 +1723,7 @@ func TestStartPlanTheGateAcceptsTheTransport(t *testing.T) {
 
 	// A model the plan does not cover is refused readably, not with a
 	// broken stream.
-	flash := anthropic.NewAgentLLMWithTransport(startPlanClientKey(home), gate.URL, "GLM-5.3-Flash", 1024, transport, "max")
+	flash := anthropic.NewAgentLLMWithTransport(startPlanClientKey(home, bigModelStore), gate.URL, "GLM-5.3-Flash", 1024, transport, "max")
 	_, err = flash.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
 	var apiErr *llm.APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusPaymentRequired {
@@ -1765,7 +1765,7 @@ func TestStartPlanTransportReadsTheCredentialPerRequest(t *testing.T) {
 	db := testState(t)
 	home := t.TempDir()
 	storeCredential(t, db, home, signedIn(home))
-	transport := newStartPlanTransport(home, db, v.server.URL, 32000, "", defaultModelEffort)
+	transport := newStartPlanTransport(home, db, v.server.URL, 32000, "", defaultModelEffort, bigModelStore)
 
 	resp, err := doStartPlanRequest(t, transport, context.Background(), inferenceBody())
 	if err != nil {

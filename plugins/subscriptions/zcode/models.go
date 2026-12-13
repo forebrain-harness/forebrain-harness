@@ -671,15 +671,16 @@ func fetchReleaseDocument(ctx context.Context, releaseURL string) (zcodeProvider
 // It never mints a project access token: the client configuration is read
 // with the ZCode token the sign-in already holds.
 func fetchModels(ctx context.Context, env subscription.Env) (zcodeResolution, error) {
-	return fetchModelsFor(ctx, env, bigModelAccountProvider)
+	return fetchModelsFor(ctx, env, bigModelStore, bigModelAccountProvider)
 }
 
-// fetchModelsFor answers one account provider's effective model list.
+// fetchModelsFor answers one account provider's effective model list, read
+// with the sign-in the named store keeps.
 //
 // The document is the same one for every plan on the account; only the
 // provider rule it is resolved for differs.
-func fetchModelsFor(ctx context.Context, env subscription.Env, providerID string) (zcodeResolution, error) {
-	creds, ok, err := loadCredentials(ctx, env.DB, env.Home)
+func fetchModelsFor(ctx context.Context, env subscription.Env, store credentialStore, providerID string) (zcodeResolution, error) {
+	creds, ok, err := store.load(ctx, env.DB, env.Home)
 	if err != nil {
 		return zcodeResolution{}, err
 	}
@@ -715,11 +716,11 @@ func EffectiveModels(ctx context.Context, env subscription.Env) []zcodeModel {
 
 // EffectiveStartPlanModels answers the Start Plan's effective model list.
 //
-// It is the same document read for the Start Plan's own provider rule, with
+// It is the same document read for the family's own provider rule, with
 // the same fallback: a machine that cannot reach the vendor still sees the
 // models the plan holds, marked as coming from the shipped table.
-func EffectiveStartPlanModels(ctx context.Context, env subscription.Env) []zcodeModel {
-	resolution, err := fetchModelsFor(ctx, env, startPlanAccountProvider)
+func EffectiveStartPlanModels(ctx context.Context, env subscription.Env, family *startPlanFamily) []zcodeModel {
+	resolution, err := fetchModelsFor(ctx, env, family.account.store, family.ruleID)
 	if err != nil {
 		return staticStartPlanModels()
 	}

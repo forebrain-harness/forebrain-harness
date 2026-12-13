@@ -48,9 +48,6 @@ const (
 	// key is created under this name when the project holds none, and the
 	// name is part of the sign-in the user approved.
 	apiKeyName = "zcode-api-key"
-
-	// credentialSection is the fb_config section the sign-in lands in.
-	credentialSection = "auth.zcode"
 )
 
 // The two origins this package talks to. They are variables so a test can

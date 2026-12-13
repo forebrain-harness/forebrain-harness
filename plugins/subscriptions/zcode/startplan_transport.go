@@ -45,6 +45,9 @@ type startPlanTransport struct {
 	// DB is the state database the credential also lives in; nil when the
 	// transport has no state handle.
 	DB *sql.DB
+	// Store is the record the session token is read from: the BigModel
+	// sign-in's, or the Global one's own.
+	Store credentialStore
 	// BaseURL is the endpoint the requests go to. Its origin is the only
 	// origin a credential may travel to.
 	BaseURL string
@@ -65,10 +68,11 @@ type startPlanTransport struct {
 }
 
 // newStartPlanTransport builds the transport of one Start Plan model row.
-func newStartPlanTransport(home string, db *sql.DB, baseURL string, maxOutputTokens int64, effort, defaultEffort string) *startPlanTransport {
+func newStartPlanTransport(home string, db *sql.DB, baseURL string, maxOutputTokens int64, effort, defaultEffort string, store credentialStore) *startPlanTransport {
 	return &startPlanTransport{
 		Home:            home,
 		DB:              db,
+		Store:           store,
 		BaseURL:         baseURL,
 		MaxOutputTokens: maxOutputTokens,
 		Effort:          effort,
@@ -111,9 +115,10 @@ func (t *startPlanTransport) roundTrip(req *http.Request) (*http.Response, error
 	if err != nil {
 		return nil, err
 	}
-	// The credential is the ZCode session JWT, read on every request: a
-	// re-login takes effect without a rebuild.
-	creds, ok, err := loadCredentials(ctx, t.DB, t.Home)
+	// The credential is the ZCode session JWT, read on every request from
+	// this transport's own store: a re-login takes effect without a
+	// rebuild.
+	creds, ok, err := t.Store.load(ctx, t.DB, t.Home)
 	if err != nil {
 		return nil, err
 	}
