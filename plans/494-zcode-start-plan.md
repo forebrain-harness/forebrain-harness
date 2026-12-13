@@ -358,3 +358,11 @@ Evidence: the screens and the debug log under the isolated home. If the owner ca
 - The Start Plan path is deliberately unsigned. A future ZCode version that requires signing for `mode: "start-plan"` must add it in the Start Plan transport only, never by reusing the coding plan's signer implicitly.
 - The plan snapshot cached in the credential record is display-only; the authoritative numbers are always the live balance read.
 - A reviewer must check: no signing on this path, the remaining-share sense of the percentage, one percentage per model, and that the coding plan's own answers did not move.
+
+## Implementation Status
+
+**DONE（2026-12-12）**——worktree 分支 `494-zcode-start-plan` 的两个 DCO 提交（`4a33b444`、`8a627d6a`）以 `--no-ff` 合入 dev：`4f3cee6c`。登录、余额（带本安装自有设备 id 的 `X-Device-Mid`）、四个模型与三端额度行完成，余额端点真机 200。
+
+- **订正**：执行期间把推理端的 `405 / 3012` 归因为「零信任客户端按进程注入」，该结论**错误**，已在 [496](496-zcode-start-plan-inference.md) 用实验推翻：Clash 代理、直连、零信任、TLS 栈、JWT 实例都不是判别点；真因是服务端的**官方客户端门**（鉴权 JWT ＋ UA 含 `ZCode/` 或 `X-ZCode-App-Version` ＋ `system` 前两块逐字等于官方两段）。推理由 496 打通。
+- Done 判据里两条在 496 之后的最终形态：「a real GLM-5.4 turn answers from the Start Plan allowance」成立（496 真机 `START-PLAN-OK`，Start Plan 桶扣费）；「carry the JWT in `Authorization` and `x-api-key`」修正为只带 `Authorization`——官方请求不发 `x-api-key`。
+- 本机计划的桶是一次性的（`period: one_time`），不是每日重置；行里的「重置日」实际是计划到期时间。
