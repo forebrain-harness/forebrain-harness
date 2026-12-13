@@ -30,6 +30,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/home"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/anthropic"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/subscription"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/google/uuid"
@@ -251,7 +252,9 @@ func (startPlanSubscription) Account(ctx context.Context, env subscription.Env) 
 		return subscription.Account{}, false, nil
 	}
 	account := subscription.Account{Name: name}
-	if snapshot := creds.StartPlan; snapshot != nil {
+	// A NoPlan snapshot names no plan: the account no longer holds one, and
+	// an expired plan must not be shown as the current one (plan 500).
+	if snapshot := creds.StartPlan; snapshot != nil && !snapshot.NoPlan {
 		account.Detail = strings.TrimSpace(snapshot.Name)
 		account.PlanExpiresAt = snapshot.ExpiresAt
 	}
@@ -293,16 +296,25 @@ func (startPlanSubscription) Offers(ctx context.Context, env subscription.Env) (
 //
 // The snapshot is the last balance read's answer. A machine with no snapshot
 // — none written yet, or a record from before the snapshot kept models —
-// keeps the full list: nothing is known, so nothing is hidden. An empty
-// result is an answer, not a failure: every quota the plan meters is spent.
+// keeps the full list: nothing is known, so nothing is hidden. A NoPlan
+// snapshot is an answer of its own (plan 500): the account holds no Start
+// Plan, so there is nothing to offer. An empty result is an answer, not a
+// failure: every quota the plan meters is spent.
 func startPlanQuotedModels(ctx context.Context, env subscription.Env, models []zcodeModel) []zcodeModel {
 	creds, ok, err := loadCredentials(ctx, env.DB, env.Home)
-	if err != nil || !ok || creds.StartPlan == nil || len(creds.StartPlan.Models) == 0 {
+	if err != nil || !ok || creds.StartPlan == nil {
+		return models
+	}
+	snapshot := creds.StartPlan
+	if snapshot.NoPlan {
+		return nil
+	}
+	if len(snapshot.Models) == 0 {
 		return models
 	}
 	quoted := make([]zcodeModel, 0, len(models))
 	for _, model := range models {
-		if startPlanSnapshotCovers(creds.StartPlan, model.ID) {
+		if startPlanSnapshotCovers(snapshot, model.ID) {
 			quoted = append(quoted, model)
 		}
 	}
@@ -322,6 +334,34 @@ func startPlanSnapshotCovers(snapshot *zcodeStartPlanSnapshot, modelID string) b
 		}
 	}
 	return false
+}
+
+// RowsBacked vouches for the model rows this subscription wrote (plan 500):
+// whether the account may still spend on each, as the last balance read saw
+// it. A machine with no sign-in, no snapshot, or a record from before the
+// snapshot kept models cannot say — nothing it wrote is hidden. A NoPlan
+// snapshot vouches for nothing: the account holds no Start Plan, so every
+// row it wrote is out of quota until a new plan appears.
+func (startPlanSubscription) RowsBacked(ctx context.Context, env subscription.Env, rows []state.LLMModel) (map[string]bool, bool) {
+	creds, ok, err := loadCredentials(ctx, env.DB, env.Home)
+	if err != nil || !ok || creds.StartPlan == nil {
+		return nil, false
+	}
+	snapshot := creds.StartPlan
+	if !snapshot.NoPlan && len(snapshot.Models) == 0 {
+		// A record written before the snapshot kept models: what the
+		// account holds is unknown, so nothing is hidden.
+		return nil, false
+	}
+	backed := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if snapshot.NoPlan {
+			backed[strings.TrimSpace(row.ID)] = false
+			continue
+		}
+		backed[strings.TrimSpace(row.ID)] = startPlanSnapshotCovers(snapshot, row.Model)
+	}
+	return backed, true
 }
 
 // startPlanOfferFor is one model's offer.
@@ -397,6 +437,10 @@ func (startPlanSubscription) Usage(ctx context.Context, env subscription.Env) (s
 // The shell is a usage reader already, so the contract cannot drift from the
 // one this phase ships.
 var _ subscription.UsageReader = startPlanSubscription{}
+
+// The shell vouches for the rows it wrote, so the pickers' quota rule reads
+// the snapshot this subscription already keeps.
+var _ subscription.RowBacker = startPlanSubscription{}
 
 // --- the balance ------------------------------------------------------------
 
@@ -619,6 +663,18 @@ func remainingShare(remaining, total *int64) *int {
 // which is the documented fallback.
 func cacheStartPlanSnapshot(ctx context.Context, env subscription.Env, creds zcodeCredential, balance startPlanBalance) {
 	if !balance.HasPlan {
+		// The read succeeded and found no Start Plan: the account's plan is
+		// gone (expired, removed), and that is a fact worth recording — it
+		// takes the rows this subscription wrote off the pickers (plan 500)
+		// and stops the account line naming an expired plan as the current
+		// one. The record carries no plan fields, because there is no plan;
+		// one that already says so costs no write. The models it replaced
+		// are gone with it: an account without a plan has no buckets.
+		if current := creds.StartPlan; current != nil && current.NoPlan {
+			return
+		}
+		creds.StartPlan = &zcodeStartPlanSnapshot{NoPlan: true, SeenAt: time.Now().UTC()}
+		_, _ = storeCredentials(ctx, env.DB, env.Home, creds)
 		return
 	}
 	snapshot := &zcodeStartPlanSnapshot{

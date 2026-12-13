@@ -117,6 +117,12 @@ type zcodeStartPlanSnapshot struct {
 	ExpiresAt time.Time `json:"expires_at,omitempty"`
 	// SeenAt is when this build read the plan.
 	SeenAt time.Time `json:"seen_at"`
+	// NoPlan says the last successful read found the account holding no
+	// Start Plan at all (plan 500): the plan expired or is gone. The record
+	// then names no plan and keeps no models — there is no plan to describe
+	// — and the rows this subscription wrote leave the pickers until a new
+	// plan appears.
+	NoPlan bool `json:"no_plan,omitempty"`
 	// Models are the plan's buckets, one per model the plan meters, as
 	// the last balance read saw them.
 	Models []zcodeStartPlanModel `json:"models,omitempty"`

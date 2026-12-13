@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm/anthropic"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/subscription"
 	"github.com/forebrain-harness/forebrain-harness/pkg/telemetry"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
@@ -562,7 +564,9 @@ func TestStartPlanThePlanSelection(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadCredentials: %v", err)
 			}
-			hasPlan := creds.StartPlan != nil
+			// A NoPlan snapshot (plan 500) is not a cached plan: the account
+			// holds none, which is what wantPlan answers.
+			hasPlan := creds.StartPlan != nil && !creds.StartPlan.NoPlan
 			if hasPlan != c.wantPlan {
 				t.Errorf("the cached plan = %v, want %v", hasPlan, c.wantPlan)
 			}
@@ -2085,5 +2089,196 @@ func TestStartPlanRefreshKeyHasNoKeyToRefresh(t *testing.T) {
 	err := (startPlanSubscription{}).RefreshKey(context.Background(), subscription.Env{}, "GLM-5.4")
 	if !errors.Is(err, subscription.ErrNoKeyToRefresh) {
 		t.Errorf("RefreshKey = %v, want the no-key answer", err)
+	}
+}
+
+// --- the pickers' quota rule (plan 500) --------------------------------------
+
+// startPlanBackingRows is the pair of rows this subscription wrote, the shape
+// the dispatcher hands it: GLM-5.4 with quota and GLM-5.3-Flash spent.
+func startPlanBackingRows() []state.LLMModel {
+	return []state.LLMModel{
+		{ID: "row-54", Provider: startPlanProviderID, Model: "GLM-5.4", Source: startPlanProviderID, SourcePlan: "start-plan"},
+		{ID: "row-53", Provider: startPlanProviderID, Model: "GLM-5.3-Flash", Source: startPlanProviderID, SourcePlan: "start-plan"},
+	}
+}
+
+// TestStartPlanRowsBackedAnswersWhatTheLastReadSaw drives the vouching table:
+// no sign-in, a sign-in without a snapshot and an old snapshot (one that
+// keeps neither no_plan nor models) cannot say — nothing is hidden; a NoPlan
+// snapshot spends every row; and a snapshot with buckets vouches model by
+// model, spent rows included.
+func TestStartPlanRowsBackedAnswersWhatTheLastReadSaw(t *testing.T) {
+	oldSnapshot := func(home string) zcodeCredential {
+		// The record is round-tripped through the wire form, so the test
+		// proves the old shape reads back as unknown rather than leaning on
+		// a Go zero value.
+		creds := signedIn(home)
+		creds.StartPlan = &zcodeStartPlanSnapshot{
+			Name:      "ZCODE WEEKEND BUILD",
+			ExpiresAt: time.Unix(1790100000, 0).UTC(),
+			SeenAt:    time.Now().UTC(),
+		}
+		raw, err := json.Marshal(creds)
+		if err != nil {
+			t.Fatalf("marshal credential: %v", err)
+		}
+		if strings.Contains(string(raw), `"models"`) || strings.Contains(string(raw), `"no_plan"`) {
+			t.Fatalf("the old record must carry neither models nor no_plan: %s", raw)
+		}
+		var back zcodeCredential
+		if err := json.Unmarshal(raw, &back); err != nil {
+			t.Fatalf("unmarshal credential: %v", err)
+		}
+		return back
+	}
+	noPlan := func(home string) zcodeCredential {
+		creds := signedIn(home)
+		creds.StartPlan = &zcodeStartPlanSnapshot{NoPlan: true, SeenAt: time.Now().UTC()}
+		return creds
+	}
+	quota := func(home string) zcodeCredential {
+		creds := signedIn(home)
+		creds.StartPlan = &zcodeStartPlanSnapshot{
+			Name:      "ZCODE WEEKEND BUILD",
+			ExpiresAt: time.Unix(1790100000, 0).UTC(),
+			SeenAt:    time.Now().UTC(),
+			Models: []zcodeStartPlanModel{
+				{Model: "GLM-5.4", Capability: "model:glm-5.4", Available: 100},
+				{Model: "GLM-5.3-Flash", Capability: "model:GLM-5.3-Flash", Available: 0},
+			},
+		}
+		return creds
+	}
+	cases := []struct {
+		name       string
+		creds      func(home string) zcodeCredential
+		store      bool
+		wantKnown  bool
+		wantBacked map[string]bool
+	}{
+		{name: "no sign-in cannot say", creds: nil, store: false, wantKnown: false},
+		{name: "a sign-in without a snapshot cannot say", creds: signedIn, store: true, wantKnown: false},
+		{name: "an old snapshot cannot say", creds: oldSnapshot, store: true, wantKnown: false},
+		{name: "no plan spends every row", creds: noPlan, store: true, wantKnown: true,
+			wantBacked: map[string]bool{"row-54": false, "row-53": false}},
+		{name: "the buckets vouch model by model", creds: quota, store: true, wantKnown: true,
+			wantBacked: map[string]bool{"row-54": true, "row-53": false}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			db := testState(t)
+			home := t.TempDir()
+			if c.store {
+				storeCredential(t, db, home, c.creds(home))
+			}
+			backed, known := (startPlanSubscription{}).RowsBacked(context.Background(), subscription.Env{DB: db, Home: home}, startPlanBackingRows())
+			if known != c.wantKnown {
+				t.Fatalf("known = %v, want %v", known, c.wantKnown)
+			}
+			if c.wantKnown && !maps.Equal(backed, c.wantBacked) {
+				t.Errorf("backed = %v, want %v", backed, c.wantBacked)
+			}
+			if !c.wantKnown && backed != nil {
+				t.Errorf("backed = %v, want none", backed)
+			}
+		})
+	}
+}
+
+// TestStartPlanTheNoPlanSnapshotIsWrittenAndIdempotent proves the write side:
+// a successful read that finds no plan replaces whatever the record held with
+// the bare NoPlan snapshot, a second read costs no write, and the plan's
+// return replaces it again.
+func TestStartPlanTheNoPlanSnapshotIsWrittenAndIdempotent(t *testing.T) {
+	mock := &startPlanMock{balanceBody: balanceAnswer(1790000000, "", "")}
+	withServer(t, mock.handler(t))
+	db := testState(t)
+	home := t.TempDir()
+	stored := signedIn(home)
+	stored.StartPlan = &zcodeStartPlanSnapshot{
+		Name:      "ZCODE WEEKEND BUILD",
+		ExpiresAt: time.Unix(1790100000, 0).UTC(),
+		SeenAt:    time.Now().UTC(),
+		Models:    []zcodeStartPlanModel{{Model: "GLM-5.4", Capability: "model:glm-5.4", Available: 8261526}},
+	}
+	storeCredential(t, db, home, stored)
+	env := subscription.Env{DB: db, Home: home}
+
+	if _, _, err := (startPlanSubscription{}).Usage(context.Background(), env); err != nil {
+		t.Fatalf("usage: %v", err)
+	}
+	creds, _, err := loadCredentials(context.Background(), db, home)
+	if err != nil {
+		t.Fatalf("loadCredentials: %v", err)
+	}
+	if creds.StartPlan == nil || !creds.StartPlan.NoPlan {
+		t.Fatalf("the snapshot = %+v, want the bare NoPlan record", creds.StartPlan)
+	}
+	if creds.StartPlan.Name != "" || !creds.StartPlan.ExpiresAt.IsZero() || len(creds.StartPlan.Models) != 0 {
+		t.Errorf("the NoPlan record carries plan fields: %+v", creds.StartPlan)
+	}
+	if creds.StartPlan.SeenAt.IsZero() {
+		t.Error("the NoPlan record does not say when it was seen")
+	}
+	firstSeen := creds.StartPlan.SeenAt
+
+	// The same answer again: the record already says it, so no rewrite.
+	if _, _, err := (startPlanSubscription{}).Usage(context.Background(), env); err != nil {
+		t.Fatalf("second usage: %v", err)
+	}
+	creds, _, err = loadCredentials(context.Background(), db, home)
+	if err != nil {
+		t.Fatalf("loadCredentials again: %v", err)
+	}
+	if !creds.StartPlan.SeenAt.Equal(firstSeen) {
+		t.Errorf("the NoPlan record was rewritten: %s, want %s", creds.StartPlan.SeenAt, firstSeen)
+	}
+
+	// The plan is back: the live read's buckets replace the NoPlan record.
+	mock.mu.Lock()
+	mock.balanceBody = startPlanQuotaBalance(8261526)
+	mock.mu.Unlock()
+	if _, _, err := (startPlanSubscription{}).Usage(context.Background(), env); err != nil {
+		t.Fatalf("usage after the plan returned: %v", err)
+	}
+	creds, _, err = loadCredentials(context.Background(), db, home)
+	if err != nil {
+		t.Fatalf("loadCredentials after the plan returned: %v", err)
+	}
+	if creds.StartPlan == nil || creds.StartPlan.NoPlan || len(creds.StartPlan.Models) != 3 {
+		t.Fatalf("the snapshot after the plan returned = %+v, want the plan's buckets", creds.StartPlan)
+	}
+}
+
+// TestStartPlanTheAccountAndTheOffersUnderNoPlan proves the two surfaces that
+// read the snapshot directly: the account line names no plan, and the offers
+// are an empty answer rather than an error.
+func TestStartPlanTheAccountAndTheOffersUnderNoPlan(t *testing.T) {
+	// The vendor refuses the document read, so the listing comes from the
+	// shipped table: four rows, hermetically.
+	mock := &startPlanMock{balanceStatus: http.StatusInternalServerError}
+	withServer(t, mock.handler(t))
+	db := testState(t)
+	home := t.TempDir()
+	creds := signedIn(home)
+	creds.StartPlan = &zcodeStartPlanSnapshot{NoPlan: true, SeenAt: time.Now().UTC()}
+	storeCredential(t, db, home, creds)
+	env := subscription.Env{DB: db, Home: home}
+
+	account, ok, err := (startPlanSubscription{}).Account(context.Background(), env)
+	if err != nil || !ok {
+		t.Fatalf("Account = %v, %v; want the account named", account, err)
+	}
+	if account.Detail != "" || !account.PlanExpiresAt.IsZero() {
+		t.Errorf("the account carries a plan (%q, %s); the account holds none", account.Detail, account.PlanExpiresAt)
+	}
+
+	offers, err := (startPlanSubscription{}).Offers(context.Background(), env)
+	if err != nil {
+		t.Fatalf("Offers = %v, want an empty answer", err)
+	}
+	if len(offers) != 0 {
+		t.Errorf("the offers = %v, want none", offers)
 	}
 }
