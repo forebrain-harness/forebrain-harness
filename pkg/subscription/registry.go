@@ -301,6 +301,18 @@ func ByID(id string) (Subscription, bool) {
 	return nil, false
 }
 
+// Each walks every subscription the registry serves, in Registry()'s own
+// order, and stops when fn returns false — the traversal for a caller that
+// answers for the whole registry without wanting the list (plan 500's row
+// backing walks it to find who vouches for which rows).
+func Each(fn func(Subscription) bool) {
+	for _, sub := range Registry() {
+		if !fn(sub) {
+			return
+		}
+	}
+}
+
 // login is the Login handle every flow returns. A flow runs in its own
 // goroutine — it is waiting for a person — and reports what it learns here
 // while the surface reads it.

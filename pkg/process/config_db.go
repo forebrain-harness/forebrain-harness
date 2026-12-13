@@ -192,6 +192,20 @@ func composeSectionsFrom(ctx context.Context, cfgPath string, db *sql.DB, overri
 	if err != nil {
 		return appcfg.Root{}, fmt.Errorf("compose config: read model table: %w", err)
 	}
+	// The rows the install's subscriptions no longer stand behind carry the
+	// runtime-only NoQuota mark (plan 500): the pickers take them off their
+	// lists until the quota is back. The answer rides on the rows already
+	// read above — no second query — and a subscription that cannot say (no
+	// backer installed, or one that answered nothing) hides nothing.
+	if backer := currentModelRowBacker(); backer != nil {
+		if spent := backer(ctx, filepath.Dir(cfgPath), db, models); len(spent) > 0 {
+			for i := range out.LLMModels {
+				if spent[strings.TrimSpace(out.LLMModels[i].ID)] {
+					out.LLMModels[i].NoQuota = true
+				}
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -773,6 +787,7 @@ type llmModelsFingerprintWire struct {
 	Caps            llmModelCapsFingerprintWire `json:"caps"`
 	URLVerbatim     bool                        `json:"url_verbatim"`
 	SubagentAllowed bool                        `json:"subagent_allowed"`
+	NoQuota         bool                        `json:"no_quota"`
 }
 
 // llmModelCapsFingerprintWire is the fingerprint's view of a row's overrides:
@@ -807,6 +822,7 @@ func llmModelsFingerprintWireFrom(models []appcfg.LLMModelConfig) []llmModelsFin
 			Params:          append(appcfg.LLMRequestParams(nil), m.Params...),
 			URLVerbatim:     m.URLVerbatim,
 			SubagentAllowed: m.SubagentAllowed,
+			NoQuota:         m.NoQuota,
 			Caps: llmModelCapsFingerprintWire{
 				Images:        m.Caps.Images,
 				PDF:           m.Caps.PDF,

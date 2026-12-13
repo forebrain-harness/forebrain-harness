@@ -3,6 +3,7 @@ package process
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/mcp"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
+	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 )
 
 // composeEnvForTest builds the minimum Environment composeConfig needs: a
@@ -928,5 +930,133 @@ func TestInstallBuiltinModelTablesAnswersImages(t *testing.T) {
 	}
 	if !hit.SupportsAttachments || !hit.SupportsImage {
 		t.Fatalf("hit = %+v, want SupportsAttachments and SupportsImage both true", hit)
+	}
+}
+
+// --- the model row backer (plan 500) ---
+// model_row_backer.go drives the seam plan 500 adds: the composition
+// marks the model rows the install's subscriptions no longer stand behind,
+// the fingerprint moves with the mark so a sync adopts it, and an install
+// without a backer composes exactly as before.
+
+// noQuotaEnvForTest is syncEnvForTest with the model row named for these
+// tests: one configured row, the shape an install whose only model is a
+// spent Start Plan row has.
+func noQuotaEnvForTest(t *testing.T) *Environment {
+	t.Helper()
+	t.Setenv("FOREBRAIN_IMPORT_TEST_KEY", "sk-sync")
+	home := importHomeForTest(t)
+	cfgPath := filepath.Join(home, "forebrain.yaml")
+	if err := os.WriteFile(cfgPath, []byte(legacyImportYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seedModelTableForTest(t, Context{Home: home, ConfigPath: cfgPath}, state.LLMModel{
+		ID: "llm-fixture", Provider: "openai", Model: "gpt-test",
+		APIKey: "test-key", BaseURL: "http://localhost:0/v1", APIPath: "/chat/completions",
+		ParamsJSON: `{"stream":false}`,
+	})
+	storeAgentsSectionForTest(t, home, cfgPath, "agents", `{"definitions":{"main":{"primary":true,"default_model":"llm-fixture"}}}`)
+	return importOpenForTest(t, home)
+}
+
+// installTestBacker swaps the process-wide backer for the test's own and puts
+// the previous install back when the test ends — the slot is process state,
+// and the real install (pkg/subscription's init) must outlive the test.
+func installTestBacker(t *testing.T, backer ModelRowBacker) {
+	t.Helper()
+	previous := currentModelRowBacker()
+	InstallModelRowBacker(backer)
+	t.Cleanup(func() { InstallModelRowBacker(previous) })
+}
+
+// TestComposeMarksTheRowsTheBackerNames proves the composition's half: rows
+// the installed backer names carry the mark in the view the pickers read,
+// rows it does not name stay clean, and a subscription that cannot say — a
+// nil answer — hides nothing. Without an install at all the composition is
+// exactly the plan-499 one: no mark, nothing else moved.
+func TestComposeMarksTheRowsTheBackerNames(t *testing.T) {
+	installTestBacker(t, func(ctx context.Context, home string, db *sql.DB, rows []state.LLMModel) map[string]bool {
+		return map[string]bool{"llm-fixture": true}
+	})
+	env := noQuotaEnvForTest(t)
+	defer env.Close()
+
+	composed, err := composeConfigFrom(context.Background(), env.ConfigPath, env.SQL)
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+	view := appcfg.ConfiguredLLMs(&composed)
+	if len(view) != 1 {
+		t.Fatalf("view = %d entries, want the one row", len(view))
+	}
+	if !view[0].NoQuota {
+		t.Fatalf("the named row lost the mark: %+v", view[0])
+	}
+
+	// A subscription that cannot say names nothing: the row stays a choice.
+	installTestBacker(t, func(ctx context.Context, home string, db *sql.DB, rows []state.LLMModel) map[string]bool {
+		return nil
+	})
+	composed, err = composeConfigFrom(context.Background(), env.ConfigPath, env.SQL)
+	if err != nil {
+		t.Fatalf("compose without an answer: %v", err)
+	}
+	if view = appcfg.ConfiguredLLMs(&composed); len(view) != 1 || view[0].NoQuota {
+		t.Fatalf("a nil answer must hide nothing: %+v", view)
+	}
+
+	// No install at all: the pre-500 composition, byte for byte.
+	installTestBacker(t, nil)
+	composed, err = composeConfigFrom(context.Background(), env.ConfigPath, env.SQL)
+	if err != nil {
+		t.Fatalf("compose without a backer: %v", err)
+	}
+	if view = appcfg.ConfiguredLLMs(&composed); len(view) != 1 || view[0].NoQuota {
+		t.Fatalf("no backer must leave the row alone: %+v", view)
+	}
+}
+
+// TestSyncConfigFromDBAdoptsAFlippedMark proves the freshness chain end to
+// end (plan 500 §6): the subscription's answer flips — the quota read spent
+// the row — and the next turn boundary's sync adopts it, because the mark is
+// part of the fingerprint. ModelChoices, the one list every picker reads,
+// drops the row; flipped back, it returns.
+func TestSyncConfigFromDBAdoptsAFlippedMark(t *testing.T) {
+	spent := false
+	installTestBacker(t, func(ctx context.Context, home string, db *sql.DB, rows []state.LLMModel) map[string]bool {
+		if !spent {
+			return nil
+		}
+		return map[string]bool{"llm-fixture": true}
+	})
+	env := noQuotaEnvForTest(t)
+	defer env.Close()
+
+	ctx := context.Background()
+	if err := env.SyncConfigFromDB(ctx); err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+	choices := turn.ModelChoices(env.Deps.Config(), "main")
+	if len(choices) != 1 {
+		t.Fatalf("choices with quota = %d, want the one row", len(choices))
+	}
+
+	// The subscription spent the row. The fingerprint moves, the sync
+	// applies, and the picker's list loses the row.
+	spent = true
+	if err := env.SyncConfigFromDB(ctx); err != nil {
+		t.Fatalf("sync after the flip: %v", err)
+	}
+	if choices = turn.ModelChoices(env.Deps.Config(), "main"); len(choices) != 0 {
+		t.Fatalf("choices after the flip = %+v, want none", choices)
+	}
+
+	// And the quota came back: the row is offered again, with no restart.
+	spent = false
+	if err := env.SyncConfigFromDB(ctx); err != nil {
+		t.Fatalf("sync after the quota returned: %v", err)
+	}
+	if choices = turn.ModelChoices(env.Deps.Config(), "main"); len(choices) != 1 {
+		t.Fatalf("choices after the quota returned = %+v, want the one row", choices)
 	}
 }
