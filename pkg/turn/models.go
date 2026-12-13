@@ -859,6 +859,14 @@ func ModelEndpointLabel(baseURL, apiPath string, urlVerbatim bool) string {
 func ModelChoices(cfg *appcfg.Root, agentName string) []ModelChoice {
 	var out []ModelChoice
 	for _, configured := range appcfg.ConfiguredLLMs(cfg) {
+		// A row whose subscription reports the account out of quota is not a
+		// choice (plan 500): every picker reads this one list, so taking it
+		// off here takes it off all three surfaces at once. The row itself
+		// stays configured — a session already on it keeps running, and the
+		// list is what comes back when the quota does.
+		if configured.NoQuota {
+			continue
+		}
 		provider, model := strings.TrimSpace(configured.Provider), strings.TrimSpace(configured.Model)
 		if provider == "" && model == "" {
 			continue

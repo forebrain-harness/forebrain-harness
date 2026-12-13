@@ -1,11 +1,13 @@
 package config
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	yamlv3 "gopkg.in/yaml.v3"
 )
 
 // TestNormalizeLLMModelIdentity pins the one identity form the table's unique
@@ -576,5 +578,58 @@ func TestProviderFromModelRowDropsADefaultTheCatalogDoesNotOffer(t *testing.T) {
 				t.Fatalf("request effort = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestConfiguredLLMsCarriesNoQuota pins the runtime-only mark plan 500 adds:
+// a row whose subscription reported the account out of quota keeps its entry
+// in the view (resolution and execution read the same view), carrying the
+// mark the pickers filter by — and the mark never reaches the file, because
+// it is a judgment recomputed at every composition, not configuration.
+func TestConfiguredLLMsCarriesNoQuota(t *testing.T) {
+	t.Parallel()
+	cfg := Root{LLMModels: []LLMModelConfig{
+		{ID: "llm-1", Provider: "zcode-start-plan", Model: "GLM-5.4", BaseURL: "https://zcode.test"},
+		{ID: "llm-2", Provider: "zcode-start-plan", Model: "GLM-5.3-Flash", BaseURL: "https://zcode.test", NoQuota: true},
+	}}
+	view := ConfiguredLLMs(&cfg)
+	if len(view) != 2 {
+		t.Fatalf("ConfiguredLLMs = %d entries (%+v), want 2 — the mark hides nothing here", len(view), view)
+	}
+	if view[0].NoQuota {
+		t.Fatalf("entry %s carries the mark unearned: %+v", view[0].ID, view[0])
+	}
+	if !view[1].NoQuota {
+		t.Fatalf("the out-of-quota row's entry lost the mark: %+v", view[1])
+	}
+
+	// The projection every reader of a live row shares carries it too.
+	if row := ProviderFromModelRow(cfg.LLMModels[1]); !row.NoQuota {
+		t.Fatalf("ProviderFromModelRow = %+v, want the mark carried", row)
+	}
+
+	// yaml and json round trips: the mark is runtime-only, so a file the
+	// operator wrote never grows a no_quota key from it.
+	entry := AgentLLMProviderConfig{Provider: "zcode-start-plan", Model: "GLM-5.4", NoQuota: true}
+	body, err := yamlv3.Marshal(entry)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(body), "no_quota") || strings.Contains(string(body), "NoQuota") {
+		t.Fatalf("the mark leaked into yaml:\n%s", body)
+	}
+	var back AgentLLMProviderConfig
+	if err := yamlv3.Unmarshal(body, &back); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if back.NoQuota {
+		t.Fatal("yaml carried the mark back in")
+	}
+	jsonBody, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatalf("json marshal: %v", err)
+	}
+	if strings.Contains(string(jsonBody), "no_quota") {
+		t.Fatalf("the mark leaked into json: %s", jsonBody)
 	}
 }

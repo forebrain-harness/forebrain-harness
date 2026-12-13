@@ -246,6 +246,13 @@ type AgentLLMProviderConfig struct {
 	// never carries it. Runtime-only, from the table row — authorization checks
 	// read the table live, this copy only feeds surfaces and snapshots.
 	SubagentAllowed bool `yaml:"-" json:"-"`
+	// NoQuota says the subscription that wrote the row reported the account
+	// as having no quota left for the model (plan 500): the pickers take the
+	// row off their lists until the quota is back. The mark is a runtime
+	// judgment recomputed at every composition — never configuration — so it
+	// is projected from the table row like the fields above and a legacy
+	// entry never carries it.
+	NoQuota bool `yaml:"-" json:"-"`
 
 	// MaxOutputTokens is the row's own output limit (fb_llm_models
 	// cap_max_output), 0 when the row names none. It is the exact value the

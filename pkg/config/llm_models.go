@@ -40,6 +40,14 @@ type LLMModelConfig struct {
 	// write names the key-based provider of the same vendor (the MiniMax M
 	// plan rows name "minimax", plan 457), and it is never sent.
 	CatalogProvider string
+	// NoQuota says the subscription that wrote this row reported the account
+	// as having no quota left for the model (plan 500). The mark lives only
+	// in the runtime view — it is recomputed at every composition and never
+	// persisted — and it only takes the row off the pickers' lists
+	// (turn.ModelChoices): resolution, execution and the management list all
+	// keep the row, so a pinned default stays resolvable and the row comes
+	// back on its own when the quota does.
+	NoQuota bool
 }
 
 // LLMModelCaps overrides the model catalog for one row; a nil pointer, a nil
@@ -385,6 +393,7 @@ func ProviderFromModelRow(row LLMModelConfig) AgentLLMProviderConfig {
 		APIKey:          row.APIKey,
 		URLVerbatim:     row.URLVerbatim,
 		SubagentAllowed: row.SubagentAllowed,
+		NoQuota:         row.NoQuota,
 	}
 	if row.Caps.MaxOutput != nil && *row.Caps.MaxOutput > 0 {
 		out.MaxOutputTokens = *row.Caps.MaxOutput

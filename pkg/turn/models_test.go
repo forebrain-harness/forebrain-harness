@@ -1201,3 +1201,101 @@ func TestSendableEfforts(t *testing.T) {
 		SendableEfforts("minimax", "MiniMax-M3", ""))
 	require.Nil(t, SendableEfforts("opencode-go", "gemini-4-argon-contributor", ""))
 }
+
+// noQuotaModelRows is the three-row table the NoQuota tests share: one Start
+// Plan row the subscription reported as spent (plan 500) between two rows the
+// account can still reach.
+func noQuotaModelRows() []appcfg.LLMModelConfig {
+	return []appcfg.LLMModelConfig{
+		{ID: "llm-1", Provider: "zcode-start-plan", Model: "GLM-5.4", BaseURL: "https://zcode.test", APIPath: "/v1/messages"},
+		{ID: "llm-2", Provider: "zcode-start-plan", Model: "GLM-5.3-Flash", BaseURL: "https://zcode.test", APIPath: "/v1/messages", NoQuota: true},
+		{ID: "llm-3", Provider: "deepseek", Model: "deepseek-chat", BaseURL: "https://deepseek.test", APIPath: "/chat/completions"},
+	}
+}
+
+// TestModelChoicesDropNoQuotaRows pins the one filter plan 500 adds: the row
+// whose subscription reports the account out of quota is off the list every
+// picker reads, and the rest come out exactly as they would without it —
+// same rows, same order.
+func TestModelChoicesDropNoQuotaRows(t *testing.T) {
+	withQuota := ModelChoices(&appcfg.Root{LLMModels: noQuotaModelRows()}, "main")
+	var kept []appcfg.LLMModelConfig
+	for _, row := range noQuotaModelRows() {
+		if !row.NoQuota {
+			kept = append(kept, row)
+		}
+	}
+	without := ModelChoices(&appcfg.Root{LLMModels: kept}, "main")
+	require.Len(t, without, 2)
+	require.Equal(t, without, withQuota, "the spent row's absence must not disturb the others")
+
+	// Every row spent: no list at all — and no panic on the sort of nothing.
+	allSpent := noQuotaModelRows()
+	for i := range allSpent {
+		allSpent[i].NoQuota = true
+	}
+	require.Empty(t, ModelChoices(&appcfg.Root{LLMModels: allSpent}, "main"))
+}
+
+// The plan reviewer's picker reads the same list, so a spent row offers no
+// review there either.
+func TestPlanReviewModelOptionsDropNoQuotaRows(t *testing.T) {
+	cfg := &appcfg.Root{LLMModels: noQuotaModelRows()}
+	options := PlanReviewModelOptions(cfg, "main", "", "", "")
+	ids := make([]string, 0, len(options))
+	for _, option := range options {
+		ids = append(ids, option.ID)
+	}
+	// The display order every picker shares: provider, then the model's
+	// readable name — deepseek sorts ahead of zcode-start-plan.
+	require.Equal(t, []string{"llm-3", "llm-1"}, ids)
+}
+
+// TestExecModelHidesTheNoQuotaRow drives /model itself: the spent row is not
+// in the picker while its neighbours are; alone it leaves /model with nothing
+// to offer; and picking its id — a stale picker, a bookmarked choice — is
+// refused with the line a model that is no longer configured already gets.
+// The default resolution the empty pick would run on does not read the mark.
+func TestExecModelHidesTheNoQuotaRow(t *testing.T) {
+	f := newModelSelectionFixtureWith(t, modelSelectionFixtureConfig, ModelSelectionState{}, noQuotaModelRows()...)
+	res := execModel(f.ctx)
+	require.True(t, res.Handled)
+	require.NotNil(t, res.Picker, res.Reply)
+	require.Len(t, res.Picker.Items, 2)
+	for _, item := range res.Picker.Items {
+		require.NotEqual(t, "llm-2", item.Value, "the spent row must not be offered")
+	}
+
+	// Only the spent row: the answer an agent with nothing configured gets.
+	spentOnly := []appcfg.LLMModelConfig{noQuotaModelRows()[1]}
+	alone := newModelSelectionFixtureWith(t, modelSelectionFixtureConfig, ModelSelectionState{}, spentOnly...)
+	res = execModel(alone.ctx)
+	require.True(t, res.Handled)
+	require.Nil(t, res.Picker)
+	require.Equal(t, "This agent has no models configured.", res.Reply)
+
+	// The mark is a picker rule, not a resolution rule: the effective default
+	// still names the spent row, so a pinned default stays resolvable (§1).
+	cfg, err := loadPersistedDocumentForTest(f.cfgPath)
+	require.NoError(t, err)
+	cfg.LLMModels = noQuotaModelRows()
+	defaulted := appcfg.EffectiveDefaultLLMFor(&cfg, "main")
+	require.NotNil(t, defaulted)
+	require.Equal(t, "llm-1", defaulted.ID)
+
+	// A pick of the spent row's id is a model no longer on offer.
+	picked := Choose(f.ctx, SlashChoice{Command: "model", Value: "llm-2"})
+	require.True(t, picked.Handled)
+	require.Equal(t, "That model is no longer configured for this agent.", picked.Reply)
+}
+
+// The effort picker reads the same list: a spent row's id — arriving on a
+// value an older picker rendered — names no choice any more, so the effort
+// answer is the one it already gives for a model that has gone.
+func TestChooseReasoningEffortRefusesTheNoQuotaRow(t *testing.T) {
+	f := newModelSelectionFixtureWith(t, modelSelectionFixtureConfig, ModelSelectionState{}, noQuotaModelRows()...)
+	value := encodeEffortChoice("llm-2", "zcode-start-plan/GLM-5.3-Flash", "high", false)
+	picked := Choose(f.ctx, SlashChoice{Command: "model-effort", Value: value})
+	require.True(t, picked.Handled)
+	require.Equal(t, "That reasoning effort is no longer offered for this model.", picked.Reply)
+}
