@@ -1350,6 +1350,7 @@ func (c *openAICompatLLM) execute(ctx context.Context, messages []llm.Message, t
 	// that comes back can be attributed: fork (our prefix changed) vs
 	// anomaly (provider-side miss). See pkg/llm/prefix_fingerprint.go.
 	prefix := llm.BeginPrefixObservation(ctx, c.model, tools, messages)
+	llm.NotifyUnreadableReasoning(ctx, messages, c.model)
 	msgs := compatMessagesToOpenAI(messages, c.model, ex)
 	replayed := false
 	for _, msg := range msgs {
@@ -1493,6 +1494,7 @@ func (c *openAICompatLLM) executeStructured(ctx context.Context, messages []llm.
 	ctx = withCompatReasoningExchange(ctx, &compatReasoningExchange{})
 	ctx, finish := llm.WithRawCacheUsage(ctx)
 	prefix := llm.BeginPrefixObservation(ctx, c.model, nil, messages)
+	llm.NotifyUnreadableReasoning(ctx, messages, c.model)
 	msgs := compatMessagesToOpenAI(messages, c.model, compatReasoningExchangeFrom(ctx))
 	replayed := false
 	for _, msg := range msgs {
@@ -1660,6 +1662,7 @@ func (c *openAICompatLLM) executeChatCompletionUnaryParts(ctx context.Context, r
 // silently rewrites the previous holder. The request's model is the one other
 // input, and it is the same for every message of a request.
 func compatMessagesToOpenAI(messages []llm.Message, model string, ex *compatReasoningExchange) []openaiclient.ChatCompletionMessage {
+	ownField := compatOwnReasoningField(messages, model)
 	out := make([]openaiclient.ChatCompletionMessage, 0, len(messages))
 	for _, m := range messages {
 		// A reply that was only reasoning goes back to the model that produced
@@ -1669,6 +1672,11 @@ func compatMessagesToOpenAI(messages []llm.Message, model string, ex *compatReas
 			continue
 		}
 		msg, field := compatMessageToOpenAI(m, model)
+		if field == "" && ownField != "" && msg.ReasoningContent != "" && !llm.ReplaysReasoningTo(m, model) {
+			// Another model's thinking reaches a model behind a provider that
+			// names its field only under that name, like the provider's own.
+			field = ownField
+		}
 		if field != "" {
 			// The index is the message's place in the array actually sent: the
 			// loop skips messages, so it is not the message's place in the
@@ -1678,6 +1686,23 @@ func compatMessagesToOpenAI(messages []llm.Message, model string, ex *compatReas
 		out = append(out, msg)
 	}
 	return out
+}
+
+// compatOwnReasoningField is the name the provider reads reasoning under,
+// read from the request model's own carries in messages: each was recorded
+// under the field its reply came in on. It is "" when the conversation holds
+// no carry of that model or they came in under reasoning_content — the
+// default name, the one a provider that names no field reads.
+func compatOwnReasoningField(messages []llm.Message, model string) string {
+	for _, m := range messages {
+		if !llm.ReplaysReasoningTo(m, model) {
+			continue
+		}
+		if name, _, ok := llm.DecodeCompatReasoning(m.Name); ok && name != "" {
+			return name
+		}
+	}
+	return ""
 }
 
 // compatMessageToOpenAI projects one message. Its second result is the request
@@ -1690,20 +1715,32 @@ func compatMessageToOpenAI(m llm.Message, model string) (openaiclient.ChatComple
 	}
 	field := ""
 	if strings.HasPrefix(m.Name, openAIReasoningCarryPrefix) {
-		// The carry is reasoning, never a participant name. It goes back as
-		// reasoning_content only to the model that wrote it, and only when the
-		// carry is this protocol's own: a Responses payload or an Anthropic
-		// thinking payload is another protocol's blocks, not something this
-		// model ever said. A fence reply does not take it either — its content
-		// already is that reasoning, and repeating it as reasoning_content
-		// would send it twice. A provider that named its reasoning field gets
-		// the text under that name instead, because reasoning_content is a
-		// field it does not read.
-		if name, text, ok := llm.DecodeCompatReasoning(m.Name); ok &&
-			llm.ReplaysReasoningTo(m, model) && !llm.ThinkingFenceOnly(m) {
-			msg.ReasoningContent = llm.CleanReasoningText(text)
-			if name != llm.CompatReasoningField {
-				field = name
+		// The carry is reasoning, never a participant name. What goes back is
+		// the text a reader can see, and it goes back to every
+		// OpenAI-compatible model (owner 2026-12-14): a model switched to
+		// mid-conversation otherwise finds no reasoning on any earlier turn,
+		// and GLM-5.4 on bigmodel reads that as a conversation that does not
+		// think and reasons no more for the rest of the session. The text is
+		// read from whichever protocol wrote the carry — this one's
+		// reasoning_content, an Anthropic thinking block, a Gemini thought, a
+		// Responses summary — and nothing else of that carry leaves: a
+		// signature, an encrypted item and a redacted block's data are
+		// ciphertext another model cannot read. A fence reply does not take
+		// its carry either — its content already is that reasoning, and
+		// repeating it as reasoning_content would send it twice. The field
+		// name a carry records belongs to the provider its reply came from,
+		// so only the model's own carry goes back under it.
+		if !llm.ThinkingFenceOnly(m) {
+			if name, text, ok := llm.DecodeCompatReasoning(m.Name); ok {
+				msg.ReasoningContent = llm.CleanReasoningText(text)
+				if llm.ReplaysReasoningTo(m, model) && name != llm.CompatReasoningField {
+					field = name
+				}
+			} else if text := llm.ExtractSummary(m.Name); text != "" {
+				// Not this protocol's carry: one of the payloads the other
+				// protocols write, whose text ExtractSummary reads and whose
+				// envelope it leaves out.
+				msg.ReasoningContent = llm.CleanReasoningText(text)
 			}
 		}
 		msg.Name = ""

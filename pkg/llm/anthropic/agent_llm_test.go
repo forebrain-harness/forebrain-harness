@@ -962,12 +962,15 @@ func anthropicThinkingRoundScript(thinking, signature, text, reason string, inpu
 	return b.String()
 }
 
-// Thinking goes back to the model that produced it and to nobody else: the
-// signature is bound to that model, a request that replays none is the only
-// shape a conversation can put on the wire for anyone else, and a carry
-// recorded without a producer is not replayed either — this format never
-// existed without one.
-func TestAnthropicThinkingReplaysOnlyToItsOwnModel(t *testing.T) {
+// Signed thinking goes back to the model that produced it and to nobody else:
+// the signature is bound to that model, and a redacted block is ciphertext
+// only its writer can read. What every model gets is the text a reader can
+// see (owner 2026-12-14), as a thinking block with no signature — a model
+// switched to mid-conversation otherwise finds no thinking on any earlier
+// turn, and GLM-5.4 behind an Anthropic-protocol endpoint reads that as a
+// conversation that does not think, and reasons no more. A request that
+// replays nothing at all sends neither.
+func TestAnthropicSignedThinkingReplaysOnlyToItsOwnModel(t *testing.T) {
 	t.Setenv("FOREBRAIN_LLM_HTTP_DEBUG", "0")
 
 	const responseBody = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-4-6","content":[` +
@@ -997,7 +1000,7 @@ func TestAnthropicThinkingReplaysOnlyToItsOwnModel(t *testing.T) {
 	}
 
 	// The producing model sees its thinking first, then what it said and called.
-	_, messages, err := agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), *answer}, model)
+	_, messages, err := agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), *answer}, model, true)
 	if err != nil {
 		t.Fatalf("agentAnthropicMessagesToAPI: %v", err)
 	}
@@ -1025,16 +1028,18 @@ func TestAnthropicThinkingReplaysOnlyToItsOwnModel(t *testing.T) {
 		name       string
 		replayTo   string
 		clearModel bool
+		wantBlocks int
+		wantThink  string
 	}{
-		{name: "another model", replayTo: "glm-5.3"},
-		{name: "no replay", replayTo: ""},
-		{name: "carry without a producer", replayTo: model, clearModel: true},
+		{name: "another model", replayTo: "glm-5.3", wantBlocks: 3, wantThink: "  weigh the options\n"},
+		{name: "carry without a producer", replayTo: model, clearModel: true, wantBlocks: 3, wantThink: "  weigh the options\n"},
+		{name: "no replay", replayTo: "", wantBlocks: 2},
 	} {
 		history := *answer
 		if tc.clearModel {
 			history.ReasoningModel = ""
 		}
-		_, messages, err := agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), history}, tc.replayTo)
+		_, messages, err := agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), history}, tc.replayTo, true)
 		if err != nil {
 			t.Fatalf("%s: agentAnthropicMessagesToAPI: %v", tc.name, err)
 		}
@@ -1042,33 +1047,284 @@ func TestAnthropicThinkingReplaysOnlyToItsOwnModel(t *testing.T) {
 			t.Fatalf("%s: messages = %d, want the user turn and the answer", tc.name, len(messages))
 		}
 		blocks := messages[1].Content
-		if len(blocks) != 2 || blocks[0].OfText == nil || blocks[1].OfToolUse == nil {
-			t.Fatalf("%s: answer blocks = %#v, want text and the call only", tc.name, blocks)
+		if len(blocks) != tc.wantBlocks {
+			t.Fatalf("%s: answer blocks = %#v, want %d", tc.name, blocks, tc.wantBlocks)
+		}
+		rest := blocks
+		if tc.wantThink != "" {
+			if got := blocks[0].OfThinking; got == nil || got.Thinking != tc.wantThink || got.Signature != "" {
+				t.Fatalf("%s: first block = %#v, want the thinking text with no signature", tc.name, blocks[0])
+			}
+			rest = blocks[1:]
+		}
+		if rest[0].OfText == nil || rest[1].OfToolUse == nil {
+			t.Fatalf("%s: answer blocks = %#v, want text and the call after the thinking", tc.name, blocks)
+		}
+		for _, block := range blocks {
+			if block.OfRedactedThinking != nil {
+				t.Fatalf("%s: a redacted block reached a model that cannot read it: %#v", tc.name, blocks)
+			}
 		}
 	}
 }
 
-// The other protocols' carries ride the same Name field: a Responses payload
-// and plain reasoning text are never Anthropic thinking blocks.
-func TestAnthropicForeignCarriesAreNeverThinking(t *testing.T) {
-	foreign := map[string]string{
-		"Responses payload": llm.Encode([]llm.Item{{ID: "rs_1", EncryptedContent: "opaque"}}),
-		"plain reasoning":   llm.Prefix + "plain reasoning",
+// Every carry's readable text is a thinking block for every model, with no
+// signature: reasoning another protocol recorded, and another model's
+// thinking blocks. Ciphertext never is — a redacted block, an encrypted item,
+// a signature — and a carry this build cannot read holds nothing to send.
+func TestAnthropicReplaysReadableReasoningAsUnsignedThinking(t *testing.T) {
+	compat := llm.Message{
+		Role:           llm.RoleAssistant,
+		Parts:          []llm.ContentPart{llm.Text("answer")},
+		ToolCalls:      []llm.ToolCall{{ID: "toolu_1", Type: "function", Function: llm.FunctionCall{Name: "shell", Arguments: "{}"}}},
+		Name:           llm.Prefix + "the earlier model's thinking",
+		ReasoningModel: "glm-5.4",
 	}
-	for name, carry := range foreign {
-		msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("answer")})
-		msg.Name = carry
-		msg.ReasoningModel = "claude-opus-4-6"
-		_, messages, err := agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), msg}, "claude-opus-4-6")
-		if err != nil {
-			t.Fatalf("%s: agentAnthropicMessagesToAPI: %v", name, err)
+	thinking := compat
+	thinking.ReasoningModel = "kimi-k3.1-pro"
+	thinking.Name = llm.EncodeThinking([]llm.ThinkingBlock{
+		{Thinking: "first", Signature: "sig=="},
+		{Redacted: true, Data: "ciphertext"},
+		{Thinking: "second", Signature: "sig2=="},
+	})
+	gemini := compat
+	gemini.Name = llm.EncodeGeminiParts([]llm.GeminiPart{{Kind: "thought", Text: "a thought summary", Signature: "opaque"}, {Kind: "text", Text: "answer"}})
+	summary := compat
+	summary.Name = llm.Encode([]llm.Item{{ID: "rs_1", Summary: []string{"a reasoning summary"}, EncryptedContent: "opaque"}})
+	redacted := compat
+	redacted.ReasoningModel = "kimi-k3.1-pro"
+	redacted.Name = llm.EncodeThinking([]llm.ThinkingBlock{{Redacted: true, Data: "ciphertext"}})
+	encrypted := compat
+	encrypted.Name = llm.Encode([]llm.Item{{ID: "rs_1", EncryptedContent: "opaque"}})
+	unreadable := compat
+	unreadable.Name = llm.Prefix + `{"version":"a_newer_build_v1","blocks":[]}`
+
+	for _, tc := range []struct {
+		name   string
+		msg    llm.Message
+		want   string
+		secret []string
+	}{
+		{name: "compatible reasoning text", msg: compat, want: "the earlier model's thinking"},
+		{name: "another model's thinking blocks", msg: thinking, want: "first\nsecond", secret: []string{"sig==", "sig2==", "ciphertext"}},
+		{name: "Gemini thought", msg: gemini, want: "a thought summary", secret: []string{"opaque"}},
+		{name: "Responses summary", msg: summary, want: "a reasoning summary", secret: []string{"opaque"}},
+		{name: "another model's redacted blocks only", msg: redacted, secret: []string{"ciphertext"}},
+		{name: "encrypted item only", msg: encrypted, secret: []string{"opaque"}},
+		{name: "a carry this build cannot read", msg: unreadable, secret: []string{"a_newer_build_v1"}},
+	} {
+		for _, model := range []string{"glm-5.4", "deepseek-v4.1-flash"} {
+			_, messages, err := agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), tc.msg}, model, true)
+			if err != nil {
+				t.Fatalf("%s for %s: agentAnthropicMessagesToAPI: %v", tc.name, model, err)
+			}
+			if len(messages) != 2 {
+				t.Fatalf("%s for %s: messages = %d, want the user turn and the answer", tc.name, model, len(messages))
+			}
+			blocks := messages[1].Content
+			if tc.want == "" {
+				if anthropicParamsCarryThinking(messages) {
+					t.Fatalf("%s for %s: the request replayed thinking: %#v", tc.name, model, blocks)
+				}
+			} else if len(blocks) != 3 || blocks[0].OfThinking == nil || blocks[0].OfThinking.Thinking != tc.want || blocks[0].OfThinking.Signature != "" {
+				t.Fatalf("%s for %s: blocks = %#v, want the text as an unsigned thinking block first", tc.name, model, blocks)
+			}
+			raw, err := json.Marshal(messages)
+			if err != nil {
+				t.Fatalf("%s: marshal messages: %v", tc.name, err)
+			}
+			for _, leak := range append([]string{llm.Prefix}, tc.secret...) {
+				if strings.Contains(string(raw), leak) {
+					t.Fatalf("%s for %s: %q went out: %s", tc.name, model, leak, raw)
+				}
+			}
 		}
-		if anthropicParamsCarryThinking(messages) {
-			t.Fatalf("%s: the request replayed it as thinking", name)
+	}
+}
+
+// With an effort set, thinking is asked for, and a conversation whose earlier
+// reasoning is ciphertext only gets the line that says none of it can be
+// handed over — before the request, which then carries nothing of it.
+func TestAnthropicTellsWhenEarlierReasoningIsUnreadable(t *testing.T) {
+	t.Setenv("FOREBRAIN_LLM_HTTP_DEBUG", "0")
+
+	var mu sync.Mutex
+	var bodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
-		if blocks := messages[1].Content; len(blocks) != 1 || blocks[0].OfText == nil || blocks[0].OfText.Text != "answer" {
-			t.Fatalf("%s: answer blocks = %#v, want the text alone", name, blocks)
+		mu.Lock()
+		bodies = append(bodies, body)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		writeAnthropicSSEEvent(t, w, "message_start", anthropicMessageStartData)
+		writeAnthropicSSEEvent(t, w, "content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"ok"}}`)
+		writeAnthropicSSEEvent(t, w, "content_block_stop", `{"type":"content_block_stop","index":0}`)
+		writeAnthropicSSEEvent(t, w, "message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":2}}`)
+		writeAnthropicSSEEvent(t, w, "message_stop", `{"type":"message_stop"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	var notices []llm.ResponseNotice
+	ctx := llm.WithStreamSink(context.Background(), &llm.StreamSink{OnResponseNotice: func(n llm.ResponseNotice) {
+		notices = append(notices, n)
+	}})
+	earlier := llm.AssistantMessage([]llm.ContentPart{llm.Text("an earlier answer")})
+	earlier.Name = llm.Encode([]llm.Item{{ID: "rs_1", EncryptedContent: "opaque"}})
+	earlier.ReasoningModel = "gpt-6-astra"
+	history := []llm.Message{
+		llm.UserMessage(llm.Text("another conversation nobody has told about, for the Anthropic unreadable-reasoning notice")),
+		earlier,
+		llm.UserMessage(llm.Text("and now?")),
+	}
+	const model = "unreadable-reasoning-notice-probe"
+	if _, err := NewAgentLLM("test-key", server.URL, model, 64_000, "max").Execute(ctx, history, nil); err != nil {
+		t.Fatalf("Execute error = %v", err)
+	}
+	if len(notices) != 1 || notices[0].Kind != llm.ResponseNoticeReasoningUnreadable || !strings.Contains(notices[0].Text, model) {
+		t.Fatalf("notices = %#v, want one that the earlier reasoning is unreadable, naming %s", notices, model)
+	}
+	raw, err := json.Marshal(bodies)
+	if err != nil {
+		t.Fatalf("marshal requests: %v", err)
+	}
+	if strings.Contains(string(raw), "opaque") || strings.Contains(string(raw), llm.Prefix) {
+		t.Fatalf("the ciphertext went out with the request: %s", raw)
+	}
+
+	// No effort, no thinking asked for: there is no thinking to explain. A
+	// conversation not told before, so the rule is what keeps it untold.
+	notices = nil
+	quiet := append([]llm.Message{}, history...)
+	quiet[0] = llm.UserMessage(llm.Text("a third conversation nobody has told about, asked without an effort"))
+	if _, err := NewAgentLLM("test-key", server.URL, model, 64_000).Execute(ctx, quiet, nil); err != nil {
+		t.Fatalf("Execute without an effort error = %v", err)
+	}
+	if len(notices) != 0 {
+		t.Fatalf("a request that asks for no thinking was told about reasoning: %#v", notices)
+	}
+}
+
+// An endpoint that refuses a request carrying unsigned thinking and then
+// accepts the same conversation without any is remembered: it refuses on
+// every later request, so one failed request is all it costs. Another
+// endpoint is not tarred with it, and a refusal whose resend fails too is
+// not a verdict on the unsigned blocks.
+func TestAnthropicUnsignedThinkingRefusalIsRemembered(t *testing.T) {
+	t.Setenv("FOREBRAIN_LLM_HTTP_DEBUG", "0")
+
+	const rejection = `{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid ` + "`signature`" + ` in ` + "`thinking`" + ` block"}}`
+	newEndpoint := func(t *testing.T, alwaysRefuse bool) (string, func() int) {
+		t.Helper()
+		var mu sync.Mutex
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			requests++
+			mu.Unlock()
+			if anthropicRequestCarriesThinking(body) || alwaysRefuse {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(rejection))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			writeAnthropicSSEEvent(t, w, "message_start", anthropicMessageStartData)
+			writeAnthropicSSEEvent(t, w, "content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"ok"}}`)
+			writeAnthropicSSEEvent(t, w, "content_block_stop", `{"type":"content_block_stop","index":0}`)
+			writeAnthropicSSEEvent(t, w, "message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":2}}`)
+			writeAnthropicSSEEvent(t, w, "message_stop", `{"type":"message_stop"}`)
+		}))
+		t.Cleanup(server.Close)
+		return server.URL, func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return requests
 		}
+	}
+	earlier := llm.AssistantMessage([]llm.ContentPart{llm.Text("an earlier answer")})
+	earlier.Name = llm.Prefix + "the earlier model's thinking"
+	earlier.ReasoningModel = "glm-5.4"
+	history := func() []llm.Message {
+		return []llm.Message{llm.UserMessage(llm.Text("a first question")), earlier, llm.UserMessage(llm.Text("and now?"))}
+	}
+	execute := func(endpoint, model string) error {
+		_, err := NewAgentLLM("test-key", endpoint, model, 64_000).Execute(context.Background(), history(), nil)
+		return err
+	}
+	const model = "unsigned-refusal-probe"
+
+	first, firstRequests := newEndpoint(t, false)
+	if err := execute(first, model); err != nil {
+		t.Fatalf("first Execute error = %v, want the request resent without the thinking", err)
+	}
+	if got := firstRequests(); got != 2 {
+		t.Fatalf("first Execute sent %d requests, want the refused one and the resend", got)
+	}
+	if err := execute(first, model); err != nil {
+		t.Fatalf("second Execute error = %v", err)
+	}
+	if got := firstRequests(); got != 3 {
+		t.Fatalf("after the refusal the endpoint saw %d requests in total, want the later Execute to ask once", got)
+	}
+
+	other, otherRequests := newEndpoint(t, false)
+	if err := execute(other, model); err != nil {
+		t.Fatalf("other endpoint Execute error = %v", err)
+	}
+	if got := otherRequests(); got != 2 {
+		t.Fatalf("another endpoint got %d requests, want its own refused one and resend", got)
+	}
+
+	stubborn, stubbornRequests := newEndpoint(t, true)
+	if err := execute(stubborn, model); err == nil {
+		t.Fatal("an endpoint that refuses everything returned no error")
+	}
+	if err := execute(stubborn, model); err == nil {
+		t.Fatal("an endpoint that refuses everything returned no error the second time")
+	}
+	if got := stubbornRequests(); got != 4 {
+		t.Fatalf("an endpoint whose resend failed too saw %d requests, want the unsigned blocks tried again on the second Execute", got)
+	}
+}
+
+// The other protocols' carries ride the same Name field. Their readable text
+// is a thinking block like any other reasoning (owner 2026-12-14); what they
+// hold that is not text — an encrypted item — never is one.
+func TestAnthropicForeignCarriesAreThinkingOnlyAsText(t *testing.T) {
+	encrypted := llm.AssistantMessage([]llm.ContentPart{llm.Text("answer")})
+	encrypted.Name = llm.Encode([]llm.Item{{ID: "rs_1", EncryptedContent: "opaque"}})
+	encrypted.ReasoningModel = "claude-opus-4-6"
+	_, messages, err := agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), encrypted}, "claude-opus-4-6", true)
+	if err != nil {
+		t.Fatalf("encrypted item: agentAnthropicMessagesToAPI: %v", err)
+	}
+	if anthropicParamsCarryThinking(messages) {
+		t.Fatalf("an encrypted item was replayed as thinking: %#v", messages[1].Content)
+	}
+	if blocks := messages[1].Content; len(blocks) != 1 || blocks[0].OfText == nil || blocks[0].OfText.Text != "answer" {
+		t.Fatalf("encrypted item: answer blocks = %#v, want the text alone", blocks)
+	}
+
+	plain := llm.AssistantMessage([]llm.ContentPart{llm.Text("answer")})
+	plain.Name = llm.Prefix + "plain reasoning"
+	plain.ReasoningModel = "claude-opus-4-6"
+	_, messages, err = agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), plain}, "claude-opus-4-6", true)
+	if err != nil {
+		t.Fatalf("plain reasoning: agentAnthropicMessagesToAPI: %v", err)
+	}
+	if blocks := messages[1].Content; len(blocks) != 2 || blocks[0].OfThinking == nil || blocks[0].OfThinking.Thinking != "plain reasoning" || blocks[0].OfThinking.Signature != "" || blocks[1].OfText == nil {
+		t.Fatalf("plain reasoning: answer blocks = %#v, want the reasoning as an unsigned thinking block, then the text", blocks)
 	}
 }
 
@@ -1081,7 +1337,7 @@ func TestAnthropicThinkingAloneIsNotSent(t *testing.T) {
 		Name:           llm.EncodeThinking([]llm.ThinkingBlock{{Thinking: "only a thought", Signature: "sig=="}}),
 		ReasoningModel: "claude-opus-4-6",
 	}
-	_, messages, err := agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), msg}, "claude-opus-4-6")
+	_, messages, err := agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), msg}, "claude-opus-4-6", true)
 	if err != nil {
 		t.Fatalf("agentAnthropicMessagesToAPI: %v", err)
 	}
@@ -1101,7 +1357,7 @@ func TestAnthropicSendsThinkingFenceOnlyToItsProducer(t *testing.T) {
 		Parts:          []llm.ContentPart{llm.Text(fenceText)},
 		ReasoningModel: "claude-opus-4-6",
 	}
-	_, messages, err := agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), fence}, "claude-opus-4-6")
+	_, messages, err := agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), fence}, "claude-opus-4-6", true)
 	if err != nil {
 		t.Fatalf("agentAnthropicMessagesToAPI: %v", err)
 	}
@@ -1123,7 +1379,7 @@ func TestAnthropicSendsThinkingFenceOnlyToItsProducer(t *testing.T) {
 	} {
 		history := fence
 		history.ReasoningModel = tc.producer
-		_, messages, err := agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), history}, tc.replayTo)
+		_, messages, err := agentAnthropicMessagesToAPI([]llm.Message{llm.UserMessage(llm.Text("hi")), history}, tc.replayTo, true)
 		if err != nil {
 			t.Fatalf("%s: agentAnthropicMessagesToAPI: %v", tc.name, err)
 		}
@@ -1135,7 +1391,7 @@ func TestAnthropicSendsThinkingFenceOnlyToItsProducer(t *testing.T) {
 
 // Thinking that arrived as a stream goes back byte for byte: the deltas the
 // provider sent are what the next request carries, and the same history sent
-// to another model carries none of it.
+// to another model carries the text with no signature.
 func TestAnthropicStreamedThinkingGoesBackVerbatim(t *testing.T) {
 	t.Setenv("FOREBRAIN_LLM_HTTP_DEBUG", "0")
 
@@ -1215,8 +1471,16 @@ func TestAnthropicStreamedThinkingGoesBackVerbatim(t *testing.T) {
 	if len(bodies) != 3 {
 		t.Fatalf("requests = %d, want 3", len(bodies))
 	}
-	if anthropicRequestCarriesThinking(bodies[2]) {
-		t.Fatalf("another model was sent thinking: %#v", bodies[2]["messages"])
+	// Another model gets the thinking text with no signature (owner
+	// 2026-12-14) — never the signed block, whose signature is bound to the
+	// model that wrote it — and the call after it.
+	content = anthropicMessageBlocks(t, anthropicNthMessage(t, bodies[2], 1))
+	wantUnsigned := map[string]any{"type": "thinking", "thinking": thinkingText, "signature": ""}
+	if !reflect.DeepEqual(content[0], wantUnsigned) {
+		t.Fatalf("another model's block = %#v\nwant %#v", content[0], wantUnsigned)
+	}
+	if content[1]["type"] != "tool_use" || content[1]["id"] != "toolu_1" {
+		t.Fatalf("another model's second block = %#v, want the tool call", content[1])
 	}
 }
 

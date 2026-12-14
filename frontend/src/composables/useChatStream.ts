@@ -6100,7 +6100,10 @@ export function useChatStream() {
           }))
           return
         }
-        if (kind === 'streaming_fallback') {
+        if (kind === 'streaming_fallback' || kind === 'reasoning_unreadable') {
+          // A line about the response that stands on its own: a stream
+          // retried without streaming, or a conversation whose earlier
+          // reasoning cannot be handed to the model just switched to.
           insertResponseNoticeMessage('response-notice:' + (evt.id ?? ''), text, assistantMessageId)
         }
         return

@@ -128,7 +128,14 @@ type ResponseNoticeKind string
 const (
 	ResponseNoticeIncomplete        ResponseNoticeKind = "incomplete"
 	ResponseNoticeStreamingFallback ResponseNoticeKind = "streaming_fallback"
+	// ResponseNoticeReasoningUnreadable explains why a model switched to
+	// mid-conversation may show no thinking: the earlier turns' reasoning is
+	// ciphertext only, and none of it can be handed to the model asked.
+	ResponseNoticeReasoningUnreadable ResponseNoticeKind = "reasoning_unreadable"
 )
+
+// UnreadableReasoningNotice is that explanation; %s is the model being asked.
+const UnreadableReasoningNotice = "The earlier turns of this conversation hold the previous model's thinking in encrypted form only, so there is none that %s can be given. Some models decide from the conversation's history whether to think — GLM-5.4 does — and may then show no thinking in this conversation. Start a new session or run /compact to restore it."
 
 const StreamingFallbackWarning = "Streaming response ended before any complete data was received. Retrying without streaming. If this keeps happening, check any proxy or gateway between forebrain and your model provider."
 

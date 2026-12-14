@@ -7343,6 +7343,41 @@ describe('useChatStream stream_partial', () => {
     }
   })
 
+  it('a reasoning_unreadable response_notice inserts one explanatory line before the answer', async () => {
+    FakeChatWebSocket.instances = []
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    try {
+      const stream = useChatStream()
+      const pendingSend = stream.send('explain the catalog rules again')
+      const socket = FakeChatWebSocket.instances[0]
+      expect(socket).toBeTruthy()
+      socket.open()
+      const sent = JSON.parse(socket.sent[0] ?? '{}') as Record<string, unknown>
+      const runEvent = (type: string, payload: Record<string, unknown>, id?: string) => socket.message({
+        op: 'run_event',
+        request_id: sent.request_id,
+        data: { type, run_id: 'run-1', session_id: 's1', created_at: '2026-06-14T00:00:00.000Z', payload, ...(id ? { id } : {}) },
+      })
+      const text = "The earlier turns of this conversation hold the previous model's thinking in encrypted form only, so there is none that glm-5.4 can be given. Some models decide from the conversation's history whether to think — GLM-5.4 does — and may then show no thinking in this conversation. Start a new session or run /compact to restore it."
+
+      runEvent('turn_started', {})
+      runEvent('assistant_delta', { text: 'the answer' })
+      runEvent('response_notice', { kind: 'reasoning_unreadable', text }, 'evt-unreadable-1')
+
+      const messages = stream.messages.value
+      const noticeIndex = messages.findIndex((m) => m.id === 'response-notice:evt-unreadable-1')
+      expect(noticeIndex).toBeGreaterThanOrEqual(0)
+      expect(messages[noticeIndex]).toMatchObject({ role: 'notice', content: text })
+      const assistantIndex = messages.findIndex((m) => (m.blocks ?? []).some((b) => b.kind === 'assistant'))
+      expect(noticeIndex).toBeLessThan(assistantIndex)
+      runEvent('turn_completed', { text: 'done' })
+      await pendingSend
+    } finally {
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+  })
+
   it('a subagent incomplete notice lands in its transcript and a fallback warning stays out of it', async () => {
     FakeChatWebSocket.instances = []
     const originalWebSocket = globalThis.WebSocket

@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/rand"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -507,11 +509,32 @@ func StructuredCarry(name string) bool {
 	return ok
 }
 
+// payloadVersionOpener opens every payload this product writes: each encoder
+// marshals a struct whose first member is its version.
+// TestEveryPayloadOpensWithItsVersion keeps the encoders to it.
+const payloadVersionOpener = `{"version":"`
+
+// carryOpensLikeAPayload reports whether the text behind the carry prefix
+// opens the way every payload opens. The callers ask only after the decoders
+// have had their say, so a carry that opens this way and still got here is a
+// payload this build cannot read: a version a newer build wrote, or one
+// damaged on the way. It is not reasoning text, and its JSON must not be
+// replayed, shown or counted as one.
+func carryOpensLikeAPayload(name string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(name, Prefix), payloadVersionOpener)
+}
+
 // ReplaysReasoningTo reports whether the reasoning m carries may be sent back
 // to model: m carries some, and either the model that produced it is the one
 // being asked or it was recorded without a model. The rule depends on the
 // message and the request's model alone, so a conversation renders the same
 // bytes on every request to one model and its cached prefix holds.
+//
+// It is the rule for a protocol's structured reasoning — Anthropic's signed
+// thinking blocks, Responses' encrypted items, Gemini's signed parts — which
+// only the model that produced them can take back. The text a reader can see
+// in a carry goes to every OpenAI-compatible model instead (owner 2026-12-14,
+// pkg/llm/openai's compatMessageToOpenAI).
 func ReplaysReasoningTo(m Message, model string) bool {
 	if !strings.HasPrefix(m.Name, Prefix) {
 		return false
@@ -567,8 +590,9 @@ func EncodeCompatReasoning(field, text string) string {
 
 // DecodeCompatReasoning reads an OpenAI-compatible reasoning carry: the payload
 // above, or a plain carry, which is reasoning_content. It reports false for
-// every other carry — another protocol's blocks are not reasoning this model
-// ever said, and a participant name is not a carry at all.
+// every other carry — another protocol's payload, whose readable text
+// ExtractSummary reads; a payload this build cannot read, which has none —
+// and for anything that is not a carry at all.
 func DecodeCompatReasoning(name string) (field, text string, ok bool) {
 	if !strings.HasPrefix(name, Prefix) {
 		return "", "", false
@@ -578,7 +602,9 @@ func DecodeCompatReasoning(name string) (field, text string, ok bool) {
 	}
 	// Plain text is the one shape no protocol claims: each of the others writes
 	// a payload and checks its own version, so a carry none of them reads as
-	// its own is reasoning text written without a field name.
+	// its own is reasoning text written without a field name — unless it opens
+	// like a payload. Then it is a version this build does not know, and its
+	// JSON is not text.
 	if _, ok := Decode(name); ok {
 		return "", "", false
 	}
@@ -586,6 +612,9 @@ func DecodeCompatReasoning(name string) (field, text string, ok bool) {
 		return "", "", false
 	}
 	if _, ok := DecodeGeminiParts(name); ok {
+		return "", "", false
+	}
+	if carryOpensLikeAPayload(name) {
 		return "", "", false
 	}
 	return CompatReasoningField, strings.TrimPrefix(name, Prefix), true
@@ -666,9 +695,24 @@ func CarryEstimateText(name string) string {
 	if payload, ok := decodeCompatReasoningPayload(name); ok {
 		return payload.Text
 	}
+	if carryOpensLikeAPayload(name) {
+		return ""
+	}
 	return strings.TrimPrefix(name, Prefix)
 }
 
+// ExtractSummary returns the reasoning text a reader can see in carry name:
+// the summary of a Responses payload, the thinking text of the Anthropic
+// blocks that are not redacted, the thought text of Gemini parts, the text a
+// compatible provider's carry holds — and for a plain carry, the carry
+// itself. Every payload this build can read keeps its ciphertext out: a
+// redacted block's data, an encrypted item and a signature belong to the
+// model that wrote them, and no other model can read them. A carry of a
+// version this build cannot read has nothing a reader can see.
+//
+// It is what the transcript and the agent show as a reply's reasoning, and
+// what the OpenAI-compatible projection sends back to a model that did not
+// write it.
 func ExtractSummary(name string) string {
 	if !strings.HasPrefix(name, Prefix) {
 		return ""
@@ -708,6 +752,9 @@ func ExtractSummary(name string) string {
 		// reasoning text beside it is what a surface shows.
 		return payload.Text
 	}
+	if carryOpensLikeAPayload(name) {
+		return ""
+	}
 	return strings.TrimPrefix(name, Prefix)
 }
 
@@ -722,6 +769,52 @@ const (
 // reply's text when the model returned reasoning and nothing else, so the
 // person sees the thinking instead of an empty answer. The block is a display
 // form of the reasoning, never an answer the model wrote.
+// unreadableReasoningNotices holds the conversations already told that their
+// earlier reasoning is ciphertext only, keyed by the model asked and the
+// conversation's first user turn, so the line is drawn once per conversation
+// in this process and not on every request.
+var unreadableReasoningNotices sync.Map
+
+// NotifyUnreadableReasoning tells the person, once per conversation, when the
+// earlier turns carry reasoning that is ciphertext only — a redacted thinking
+// block, an encrypted item with no summary — so the model being asked receives
+// none of it (owner 2026-12-14). The adapters call it before a request: that
+// is the moment the fact is certain, and the line belongs in the conversation,
+// where the missing thinking will be noticed. A conversation that also holds
+// readable reasoning is not told: that text goes back, and the model sees
+// thinking on its earlier turns.
+func NotifyUnreadableReasoning(ctx context.Context, messages []Message, model string) {
+	sink := StreamSinkFrom(ctx)
+	if sink == nil || sink.OnResponseNotice == nil {
+		return
+	}
+	readable, unreadable := 0, 0
+	first := ""
+	for _, m := range messages {
+		if m.Role == RoleUser && first == "" {
+			first = m.TextContent()
+			if len(first) > 512 {
+				first = first[:512]
+			}
+		}
+		if m.Role != RoleAssistant || !strings.HasPrefix(m.Name, Prefix) || ThinkingFenceOnly(m) {
+			continue
+		}
+		if ExtractSummary(m.Name) != "" {
+			readable++
+		} else {
+			unreadable++
+		}
+	}
+	if unreadable == 0 || readable > 0 {
+		return
+	}
+	if _, told := unreadableReasoningNotices.LoadOrStore(model+"\x00"+first, struct{}{}); told {
+		return
+	}
+	sink.OnResponseNotice(ResponseNotice{Kind: ResponseNoticeReasoningUnreadable, Text: fmt.Sprintf(UnreadableReasoningNotice, model)})
+}
+
 func ThinkingFence(reasoning string) string {
 	return thinkingFenceOpen + reasoning + thinkingFenceClose
 }

@@ -64,12 +64,16 @@ func TestCompatMessageToOpenAIExcludesInternalToolTiming(t *testing.T) {
 	}
 }
 
-// Reasoning goes back as reasoning_content to the model that wrote it — the
-// answer it produced carries that model — and to nobody else: another model
-// never thought it, and a provider that does not accept the field refuses the
-// request. A carry recorded without a model replays as it always did; a
-// Responses payload is never compat reasoning.
-func TestCompatReasoningReplaysOnlyToItsOwnModel(t *testing.T) {
+// Reasoning goes back as reasoning_content to every OpenAI-compatible model,
+// as the text a reader can see (owner 2026-12-14). It used to go only to the
+// model that wrote it, so a model switched to mid-conversation found no
+// reasoning on any earlier turn: GLM-5.4 on bigmodel reads that as a
+// conversation that does not think, and reasons no more for the rest of the
+// session — the terminal then never drew another "Thought for" card. A carry
+// recorded without a model replays as it always did. What is not text is not
+// replayed: a Responses item that holds nothing but its encrypted content has
+// nothing another model could read.
+func TestCompatReasoningReplaysItsTextToEveryModel(t *testing.T) {
 	answer := compatMessageFromOpenAI(openaiclient.ChatCompletionMessage{
 		Role:             openaiclient.ChatMessageRoleAssistant,
 		ReasoningContent: "check the list first",
@@ -82,8 +86,8 @@ func TestCompatReasoningReplaysOnlyToItsOwnModel(t *testing.T) {
 		t.Fatalf("own model got reasoning %q", got.ReasoningContent)
 	}
 	other, _ := compatMessageToOpenAI(answer, "deepseek-v4.1-flash")
-	if other.ReasoningContent != "" || other.Name != "" {
-		t.Fatalf("another model got reasoning %q name %q", other.ReasoningContent, other.Name)
+	if other.ReasoningContent != "check the list first" || other.Name != "" {
+		t.Fatalf("another model got reasoning %q name %q, want the text and no participant name", other.ReasoningContent, other.Name)
 	}
 
 	legacy := answer
@@ -92,26 +96,285 @@ func TestCompatReasoningReplaysOnlyToItsOwnModel(t *testing.T) {
 		t.Fatalf("unstamped carry got reasoning %q, want it replayed as before", got.ReasoningContent)
 	}
 
-	payload := llm.AssistantMessage([]llm.ContentPart{llm.Text("hi")})
-	payload.Name = llm.Encode([]llm.Item{{ID: "rs_1", EncryptedContent: "opaque"}})
-	if got, _ := compatMessageToOpenAI(payload, "test"); got.ReasoningContent != "" || got.Name != "" {
-		t.Fatalf("a Responses payload was projected: reasoning %q name %q", got.ReasoningContent, got.Name)
+	encrypted := llm.AssistantMessage([]llm.ContentPart{llm.Text("hi")})
+	encrypted.Name = llm.Encode([]llm.Item{{ID: "rs_1", EncryptedContent: "opaque"}})
+	if got, _ := compatMessageToOpenAI(encrypted, "test"); got.ReasoningContent != "" || got.Name != "" {
+		t.Fatalf("a Responses payload without a readable summary was projected: reasoning %q name %q", got.ReasoningContent, got.Name)
 	}
 }
 
-// An Anthropic thinking payload is another protocol's blocks, not reasoning
-// this model ever said: it never becomes reasoning_content, and it never leaks
-// into the wire message as a participant name either.
-func TestCompatNeverProjectsAnthropicThinking(t *testing.T) {
-	msg := llm.Message{
+// The thinking another protocol recorded is a model's reasoning inside that
+// protocol's envelope. The text is readable and goes back to every
+// OpenAI-compatible model; the envelope — an Anthropic signature, a Gemini
+// thoughtSignature, the payload's own JSON — is ciphertext or wire detail
+// another provider cannot use, and stays out of the request. A carry that
+// holds nothing but ciphertext has nothing another model can read, and
+// replays nothing.
+func TestCompatProjectsReadableThinkingOfEveryProtocol(t *testing.T) {
+	thinking := llm.Message{
 		Role:           llm.RoleAssistant,
 		Parts:          []llm.ContentPart{llm.Text("answer")},
-		Name:           llm.EncodeThinking([]llm.ThinkingBlock{{Thinking: "thought", Signature: "sig=="}}),
-		ReasoningModel: "glm-5.3-flash",
+		Name:           llm.EncodeThinking([]llm.ThinkingBlock{{Thinking: "first", Signature: "sig=="}, {Thinking: "second", Signature: "sig2=="}}),
+		ReasoningModel: "GLM-5.4",
 	}
-	projected, _ := compatMessageToOpenAI(msg, "glm-5.3-flash")
-	if projected.ReasoningContent != "" || projected.Name != "" {
-		t.Fatalf("thinking payload was projected: reasoning %q name %q", projected.ReasoningContent, projected.Name)
+	assertProjected := func(name string, msg llm.Message, want string, ciphertext ...string) {
+		t.Helper()
+		for _, model := range []string{"glm-5.4", "deepseek-v4.1-flash"} {
+			projected, _ := compatMessageToOpenAI(msg, model)
+			if projected.ReasoningContent != want || projected.Name != "" {
+				t.Fatalf("%s for %s: reasoning %q name %q, want %q and no participant name", name, model, projected.ReasoningContent, projected.Name, want)
+			}
+			raw, err := json.Marshal(projected)
+			if err != nil {
+				t.Fatalf("%s: marshal projected message: %v", name, err)
+			}
+			for _, leak := range append([]string{llm.Prefix, "anthropic_thinking_v1"}, ciphertext...) {
+				if strings.Contains(string(raw), leak) {
+					t.Fatalf("%s for %s: the carry's envelope leaked %q into %s", name, model, leak, raw)
+				}
+			}
+		}
+	}
+	assertNothing := func(name string, msg llm.Message) {
+		t.Helper()
+		projected, _ := compatMessageToOpenAI(msg, "glm-5.4")
+		if projected.ReasoningContent != "" || projected.Name != "" {
+			t.Fatalf("%s was projected: reasoning %q name %q", name, projected.ReasoningContent, projected.Name)
+		}
+	}
+
+	assertProjected("Anthropic thinking", thinking, "first\nsecond", "sig==", "sig2==")
+
+	redacted := thinking
+	redacted.Name = llm.EncodeThinking([]llm.ThinkingBlock{{Redacted: true, Data: "ciphertext"}})
+	assertNothing("a redacted thinking block", redacted)
+
+	gemini := thinking
+	gemini.Name = llm.EncodeGeminiParts([]llm.GeminiPart{{Kind: "thought", Text: "a thought summary", Signature: "opaque"}, {Kind: "text", Text: "answer"}})
+	assertProjected("Gemini thought", gemini, "a thought summary", "opaque")
+
+	summary := thinking
+	summary.Name = llm.Encode([]llm.Item{{ID: "rs_1", Summary: []string{"a reasoning summary"}, EncryptedContent: "opaque"}})
+	assertProjected("Responses summary", summary, "a reasoning summary", "opaque")
+}
+
+// The conversation this rule exists for: a session switches models and keeps
+// its earlier turns, and the request to the new model carries their thinking.
+// The regression is a session that switched from an Anthropic-protocol GLM to
+// bigmodel's OpenAI-compatible one and sent 127 assistant turns with no
+// reasoning among them; GLM-5.4 reasoned in none of the 124 calls that
+// followed.
+func TestCompatReplaysEarlierModelsThinkingOnTheWire(t *testing.T) {
+	t.Parallel()
+
+	var body map[string]any
+	client := newTestOpenAICompatLLMWithParams(t, "/v1", "", []byte(`{"stream":false}`), func(r *http.Request) (*http.Response, error) {
+		payload, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(payload, &body); err != nil {
+			return nil, err
+		}
+		rec := httptestResponseRecorder{header: http.Header{}}
+		writeOpenAICompatTestResponse(t, &rec)
+		return rec.response(), nil
+	})
+	earlier := llm.Message{
+		Role:           llm.RoleAssistant,
+		Parts:          []llm.ContentPart{llm.Text("an earlier answer")},
+		Name:           llm.EncodeThinking([]llm.ThinkingBlock{{Thinking: "the earlier model's thinking", Signature: "sig=="}}),
+		ReasoningModel: "GLM-5.4",
+	}
+	history := []llm.Message{
+		llm.UserMessage(llm.Text("a first question")),
+		earlier,
+		llm.UserMessage(llm.Text("and now?")),
+	}
+	if _, err := client.Execute(context.Background(), history, nil); err != nil {
+		t.Fatalf("Execute returned error: %v", err)
+	}
+	messages, _ := body["messages"].([]any)
+	if len(messages) != len(history) {
+		t.Fatalf("request sent %d messages, want %d", len(messages), len(history))
+	}
+	turn, _ := messages[1].(map[string]any)
+	if turn[llm.CompatReasoningField] != "the earlier model's thinking" || turn["content"] != "an earlier answer" {
+		t.Fatalf("the earlier turn went out as %#v, want its thinking under reasoning_content beside its answer", turn)
+	}
+	raw, err := json.Marshal(turn)
+	if err != nil {
+		t.Fatalf("marshal earlier turn: %v", err)
+	}
+	if strings.Contains(string(raw), "sig==") || strings.Contains(string(raw), llm.Prefix) {
+		t.Fatalf("the other protocol's envelope went out with the thinking: %s", raw)
+	}
+}
+
+// A provider that names its reasoning field does not read reasoning_content,
+// so another model's thinking reaches a model behind it only under that name.
+// The name is the one the provider's own earlier replies in this conversation
+// were recorded under; until there is one, the text goes out under the default
+// name, exactly as the provider's own first reply does.
+func TestCompatReplaysAnotherModelsThinkingUnderTheTargetsField(t *testing.T) {
+	t.Parallel()
+
+	earlier := llm.Message{
+		Role:           llm.RoleAssistant,
+		Parts:          []llm.ContentPart{llm.Text("an earlier answer")},
+		Name:           llm.EncodeThinking([]llm.ThinkingBlock{{Thinking: "the earlier model's thinking", Signature: "sig=="}}),
+		ReasoningModel: "GLM-5.4",
+	}
+	own := compatMessageFromOpenAI(openaiclient.ChatCompletionMessage{
+		Role:             openaiclient.ChatMessageRoleAssistant,
+		ReasoningContent: "this provider's own reply",
+		Content:          "a later answer",
+	}, "gpt-test", "reasoning")
+	for _, tc := range []struct {
+		name    string
+		history []llm.Message
+		wantKey string
+	}{
+		{"no reply of the target model yet", []llm.Message{llm.UserMessage(llm.Text("a first question")), earlier, llm.UserMessage(llm.Text("and now?"))}, llm.CompatReasoningField},
+		{"beside the target model's own reply", []llm.Message{llm.UserMessage(llm.Text("a first question")), earlier, llm.UserMessage(llm.Text("again?")), own, llm.UserMessage(llm.Text("and now?"))}, "reasoning"},
+	} {
+		var body map[string]any
+		client := newTestOpenAICompatLLMWithParams(t, "/v1", "", []byte(`{"stream":false}`), func(r *http.Request) (*http.Response, error) {
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(payload, &body); err != nil {
+				return nil, err
+			}
+			rec := httptestResponseRecorder{header: http.Header{}}
+			rec.Header().Set("Content-Type", "application/json")
+			_, _ = rec.Write([]byte(`{"id":"chatcmpl-test","object":"chat.completion","created":1,"model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","reasoning":"thinking","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`))
+			return rec.response(), nil
+		})
+		if _, err := client.Execute(context.Background(), tc.history, nil); err != nil {
+			t.Fatalf("%s: Execute returned error: %v", tc.name, err)
+		}
+		messages, _ := body["messages"].([]any)
+		if len(messages) != len(tc.history) {
+			t.Fatalf("%s: request sent %d messages, want %d", tc.name, len(messages), len(tc.history))
+		}
+		turn, _ := messages[1].(map[string]any)
+		if turn[tc.wantKey] != "the earlier model's thinking" {
+			t.Fatalf("%s: the earlier turn went out as %#v, want its thinking under %s", tc.name, turn, tc.wantKey)
+		}
+		if tc.wantKey != llm.CompatReasoningField {
+			if _, present := turn[llm.CompatReasoningField]; present {
+				t.Fatalf("%s: the earlier turn carried both names: %#v", tc.name, turn)
+			}
+		}
+	}
+}
+
+// A conversation whose earlier reasoning is ciphertext only cannot hand any
+// of it to the model asked, and the person is told so, in the conversation,
+// before the request goes out (owner 2026-12-14). The request itself is the
+// one the projection makes: nothing of the ciphertext on the wire.
+func TestCompatTellsWhenEarlierReasoningIsUnreadable(t *testing.T) {
+	t.Parallel()
+
+	var notices []llm.ResponseNotice
+	ctx := llm.WithStreamSink(context.Background(), &llm.StreamSink{OnResponseNotice: func(n llm.ResponseNotice) {
+		notices = append(notices, n)
+	}})
+	var body map[string]any
+	client := newTestOpenAICompatLLMWithParams(t, "/v1", "", []byte(`{"stream":false}`), func(r *http.Request) (*http.Response, error) {
+		payload, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(payload, &body); err != nil {
+			return nil, err
+		}
+		rec := httptestResponseRecorder{header: http.Header{}}
+		writeOpenAICompatTestResponse(t, &rec)
+		return rec.response(), nil
+	})
+	earlier := llm.Message{
+		Role:           llm.RoleAssistant,
+		Parts:          []llm.ContentPart{llm.Text("an earlier answer")},
+		Name:           llm.EncodeThinking([]llm.ThinkingBlock{{Redacted: true, Data: "ciphertext"}}),
+		ReasoningModel: "kimi-k3.1-pro",
+	}
+	history := []llm.Message{
+		llm.UserMessage(llm.Text("a conversation nobody has told about, for the unreadable-reasoning notice")),
+		earlier,
+		llm.UserMessage(llm.Text("and now?")),
+	}
+	if _, err := client.Execute(ctx, history, nil); err != nil {
+		t.Fatalf("Execute returned error: %v", err)
+	}
+	if len(notices) != 1 || notices[0].Kind != llm.ResponseNoticeReasoningUnreadable {
+		t.Fatalf("notices = %#v, want one that the earlier reasoning is unreadable", notices)
+	}
+	if !strings.Contains(notices[0].Text, "gpt-test") {
+		t.Fatalf("notice does not name the model asked: %q", notices[0].Text)
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+	if strings.Contains(string(raw), "ciphertext") || strings.Contains(string(raw), llm.Prefix) {
+		t.Fatalf("the ciphertext went out with the request: %s", raw)
+	}
+}
+
+// A carry this build cannot read — a version a newer build wrote, or one
+// damaged on the way — is not text. To any model, the request carries neither
+// its JSON as reasoning nor a participant name.
+func TestCompatSendsNothingOfAnUnreadableCarry(t *testing.T) {
+	t.Parallel()
+
+	var body map[string]any
+	client := newTestOpenAICompatLLMWithParams(t, "/v1", "", []byte(`{"stream":false}`), func(r *http.Request) (*http.Response, error) {
+		payload, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(payload, &body); err != nil {
+			return nil, err
+		}
+		rec := httptestResponseRecorder{header: http.Header{}}
+		writeOpenAICompatTestResponse(t, &rec)
+		return rec.response(), nil
+	})
+	unreadable := llm.Prefix + `{"version":"a_newer_build_v1","blocks":[{"thinking":"thought"}]}`
+	for _, model := range []string{"glm-5.4", "GLM-5.4"} {
+		earlier := llm.Message{
+			Role:           llm.RoleAssistant,
+			Parts:          []llm.ContentPart{llm.Text("an earlier answer")},
+			Name:           unreadable,
+			ReasoningModel: model,
+		}
+		body = nil
+		history := []llm.Message{
+			llm.UserMessage(llm.Text("a first question")),
+			earlier,
+			llm.UserMessage(llm.Text("and now?")),
+		}
+		if _, err := client.Execute(context.Background(), history, nil); err != nil {
+			t.Fatalf("reasoning model %s: Execute returned error: %v", model, err)
+		}
+		messages, _ := body["messages"].([]any)
+		if len(messages) != len(history) {
+			t.Fatalf("reasoning model %s: request sent %d messages, want %d", model, len(messages), len(history))
+		}
+		turn, _ := messages[1].(map[string]any)
+		if turn["content"] != "an earlier answer" || len(turn) != 2 {
+			t.Fatalf("reasoning model %s: the earlier turn went out as %#v, want its role and answer alone", model, turn)
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+		if strings.Contains(string(raw), "a_newer_build_v1") || strings.Contains(string(raw), llm.Prefix) {
+			t.Fatalf("reasoning model %s: the unreadable carry's JSON went out: %s", model, raw)
+		}
 	}
 }
 

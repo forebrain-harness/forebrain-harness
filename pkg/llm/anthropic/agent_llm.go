@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 
 	anthropicapi "github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -49,6 +50,7 @@ func (e *anthropicNilResponseError) Error() string {
 type anthropicAgentLLM struct {
 	client    anthropicapi.Client
 	model     string
+	baseURL   string
 	maxTokens int64
 	effort    anthropicapi.OutputConfigEffort
 }
@@ -77,6 +79,7 @@ func NewAgentLLMWithTransport(apiKey, baseURL, model string, maxTokens int64, tr
 func newAgentLLM(apiKey, baseURL, model string, maxTokens int64, transport http.RoundTripper, effort ...string) llm.LLM {
 	c := &anthropicAgentLLM{
 		model:     strings.TrimSpace(model),
+		baseURL:   strings.TrimSpace(baseURL),
 		maxTokens: anthropicDefaultMaxTokens,
 	}
 	if c.model == "" {
@@ -167,6 +170,11 @@ func (c *anthropicAgentLLM) Execute(ctx context.Context, messages []llm.Message,
 		defer endSink.OnEnd()
 	}
 	nonStreaming := llm.NonStreamingRequestFrom(ctx)
+	if c.effort != "" {
+		// Thinking is asked for on this protocol only with an effort, and the
+		// line about reasoning nobody can read is about thinking.
+		llm.NotifyUnreadableReasoning(ctx, messages, c.model)
+	}
 	// conversation is what the next round sends: the caller's messages plus,
 	// from the second round on, the recovery's resume pair. It is rebuilt from
 	// the original slice each round — the accumulated answer replaces, never
@@ -186,9 +194,12 @@ func (c *anthropicAgentLLM) Execute(ctx context.Context, messages []llm.Message,
 	// rest of this Execute: the continuation rounds would carry the same blocks
 	// and collect the same rejection, one extra request each.
 	replayTo := c.model
+	// unsigned is whether this call offers thinking blocks that carry text and
+	// no signature. An endpoint known to refuse them is not asked again.
+	unsigned := !unsignedThinkingRefused(c.endpointKey())
 	var lastRound *llm.Message
 	for {
-		params, err := c.messageParams(ctx, conversation, tools, replayTo)
+		params, err := c.messageParams(ctx, conversation, tools, replayTo, unsigned)
 		if err != nil {
 			return nil, err
 		}
@@ -198,11 +209,18 @@ func (c *anthropicAgentLLM) Execute(ctx context.Context, messages []llm.Message,
 			// thinking gets the request again without it, rather than a
 			// conversation that fails on every request from here on.
 			slog.Warn("anthropic: provider refused the replayed thinking; resending without it", "model", c.model, "err", err)
+			offeredUnsigned := unsigned && anthropicParamsCarryUnsignedThinking(params.Messages)
 			replayTo = ""
-			if params, err = c.messageParams(ctx, conversation, tools, replayTo); err != nil {
+			if params, err = c.messageParams(ctx, conversation, tools, replayTo, unsigned); err != nil {
 				return nil, err
 			}
 			res, err = c.send(ctx, params, nonStreaming)
+			if err == nil && offeredUnsigned {
+				// The endpoint took the conversation without any thinking and
+				// not with the unsigned blocks: it refuses those, on every
+				// request, and is not asked again in this process.
+				rememberUnsignedThinkingRefusal(c.endpointKey())
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -271,8 +289,10 @@ func (c *anthropicAgentLLM) Execute(ctx context.Context, messages []llm.Message,
 
 // messageParams builds one Messages request for conversation. replayTo is the
 // model the conversation's thinking is replayed to; "" replays none.
-func (c *anthropicAgentLLM) messageParams(ctx context.Context, conversation []llm.Message, tools []*llm.Tool, replayTo string) (anthropicapi.MessageNewParams, error) {
-	system, anthropicMessages, err := agentAnthropicMessagesToAPI(conversation, replayTo)
+// unsignedThinking is whether reasoning that is text and no signature may go
+// back as a thinking block.
+func (c *anthropicAgentLLM) messageParams(ctx context.Context, conversation []llm.Message, tools []*llm.Tool, replayTo string, unsignedThinking bool) (anthropicapi.MessageNewParams, error) {
+	system, anthropicMessages, err := agentAnthropicMessagesToAPI(conversation, replayTo, unsignedThinking)
 	if err != nil {
 		return anthropicapi.MessageNewParams{}, err
 	}
@@ -314,6 +334,40 @@ func anthropicParamsCarryThinking(messages []anthropicapi.MessageParam) bool {
 		}
 	}
 	return false
+}
+
+// anthropicParamsCarryUnsignedThinking reports whether a request replays a
+// thinking block that is text with no signature.
+func anthropicParamsCarryUnsignedThinking(messages []anthropicapi.MessageParam) bool {
+	for _, m := range messages {
+		for _, b := range m.Content {
+			if b.OfThinking != nil && b.OfThinking.Signature == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// unsignedThinkingRefusals holds every endpoint that refused a request
+// carrying a thinking block with no signature and then took the same
+// conversation without any thinking. Such an endpoint refuses those blocks on
+// every request, so it is not offered them again while the process lives;
+// signed blocks are a different question and keep being asked.
+var unsignedThinkingRefusals sync.Map
+
+// endpointKey names the endpoint and model a refusal was learned on.
+func (c *anthropicAgentLLM) endpointKey() string {
+	return c.baseURL + "\x00" + c.model
+}
+
+func unsignedThinkingRefused(endpoint string) bool {
+	_, refused := unsignedThinkingRefusals.Load(endpoint)
+	return refused
+}
+
+func rememberUnsignedThinkingRefusal(endpoint string) {
+	unsignedThinkingRefusals.Store(endpoint, struct{}{})
 }
 
 // isThinkingRejection reports a 400 that names the thinking or its signature —
@@ -634,7 +688,11 @@ func (c *anthropicAgentLLM) executeUnary(ctx context.Context, params anthropicap
 	return result, nil
 }
 
-func agentAnthropicMessagesToAPI(messages []llm.Message, replayTo string) ([]anthropicapi.TextBlockParam, []anthropicapi.MessageParam, error) {
+// agentAnthropicMessagesToAPI projects the conversation onto the Messages
+// shape. replayTo is the model the thinking is replayed to, "" none;
+// unsignedThinking is whether reasoning that is text and no signature may go
+// back as a thinking block (anthropicThinkingParams).
+func agentAnthropicMessagesToAPI(messages []llm.Message, replayTo string, unsignedThinking bool) ([]anthropicapi.TextBlockParam, []anthropicapi.MessageParam, error) {
 	var systemParts []string
 	out := make([]anthropicapi.MessageParam, 0, len(messages))
 	// appendUser adds blocks to the conversation as user content, merging them
@@ -679,7 +737,7 @@ func agentAnthropicMessagesToAPI(messages []llm.Message, replayTo string) ([]ant
 			// Thinking comes first because the model thought before it wrote,
 			// and because the provider checks the blocks in the order they
 			// were returned.
-			thinking := anthropicThinkingParams(m, replayTo)
+			thinking := anthropicThinkingParams(m, replayTo, unsignedThinking)
 			blocks := thinking
 			for _, p := range m.Parts {
 				if p.Type == llm.ContentTypeText && strings.TrimSpace(p.Text) != "" {
@@ -741,27 +799,42 @@ func agentAnthropicMessagesToAPI(messages []llm.Message, replayTo string) ([]ant
 }
 
 // anthropicThinkingParams renders the thinking m carries for replayTo, in the
-// order the model wrote it, or nothing. Only the model that produced the
-// blocks gets them back: their signatures are bound to it. A carry recorded
-// without a producer is not replayed either — this format never existed
-// without one.
-func anthropicThinkingParams(m llm.Message, replayTo string) []anthropicapi.ContentBlockParamUnion {
-	if strings.TrimSpace(replayTo) == "" || strings.TrimSpace(m.ReasoningModel) == "" || !llm.ReplaysReasoningTo(m, replayTo) {
+// order the model wrote it, or nothing.
+//
+// Signed blocks go only to the model that produced them — their signatures
+// are bound to it — and a redacted block is ciphertext only its writer can
+// read. Every model gets the text a reader can see (owner 2026-12-14): a
+// model switched to mid-conversation otherwise finds no thinking on any
+// earlier turn, and GLM-5.4 behind an Anthropic-protocol endpoint reads that
+// as a conversation that does not think, and reasons no more for the rest of
+// the session. The text goes as a thinking block with no signature, from
+// whichever protocol wrote the carry; it is offered only while unsignedThinking
+// is set, which an endpoint known to refuse such blocks turns off.
+func anthropicThinkingParams(m llm.Message, replayTo string, unsignedThinking bool) []anthropicapi.ContentBlockParamUnion {
+	if strings.TrimSpace(replayTo) == "" {
 		return nil
 	}
-	blocks, ok := llm.DecodeThinking(m.Name)
-	if !ok {
-		return nil
-	}
-	out := make([]anthropicapi.ContentBlockParamUnion, 0, len(blocks))
-	for _, b := range blocks {
-		if b.Redacted {
-			out = append(out, anthropicapi.NewRedactedThinkingBlock(b.Data))
-			continue
+	if strings.TrimSpace(m.ReasoningModel) != "" && llm.ReplaysReasoningTo(m, replayTo) {
+		if blocks, ok := llm.DecodeThinking(m.Name); ok {
+			out := make([]anthropicapi.ContentBlockParamUnion, 0, len(blocks))
+			for _, b := range blocks {
+				if b.Redacted {
+					out = append(out, anthropicapi.NewRedactedThinkingBlock(b.Data))
+					continue
+				}
+				out = append(out, anthropicapi.NewThinkingBlock(b.Signature, b.Thinking))
+			}
+			return out
 		}
-		out = append(out, anthropicapi.NewThinkingBlock(b.Signature, b.Thinking))
 	}
-	return out
+	if !unsignedThinking {
+		return nil
+	}
+	text := llm.ExtractSummary(m.Name)
+	if text == "" {
+		return nil
+	}
+	return []anthropicapi.ContentBlockParamUnion{anthropicapi.NewThinkingBlock("", text)}
 }
 
 // agentAnthropicContentBlocks projects one user turn. A PDF a model takes

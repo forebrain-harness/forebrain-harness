@@ -910,6 +910,106 @@ func TestCompatReasoningPayloadIsItsOwn(t *testing.T) {
 	}
 }
 
+// A carry this build cannot read is a payload, not prose: a version a newer
+// build wrote, or a payload damaged on the way. Its JSON is not a model's
+// thinking, so nothing is replayed from it as text, shown of it or counted
+// as bytes a request sends. Reasoning that merely opens with a brace is
+// prose and stays text.
+func TestUnreadableCarryIsNeverReadAsText(t *testing.T) {
+	newer := Prefix + `{"version":"a_newer_build_v1","blocks":[{"thinking":"thought"}]}`
+	damaged := EncodeThinking([]ThinkingBlock{{Thinking: "thought", Signature: "sig=="}})
+	damaged = damaged[:len(damaged)-len(`"sig=="}]}`)]
+	for _, carry := range []string{newer, damaged} {
+		if _, text, ok := DecodeCompatReasoning(carry); ok || text != "" {
+			t.Fatalf("DecodeCompatReasoning(%q) = (%q, true), want an unreadable carry", carry, text)
+		}
+		if got := ExtractSummary(carry); got != "" {
+			t.Fatalf("ExtractSummary(%q) = %q, want nothing a reader can see", carry, got)
+		}
+		if got := CarryEstimateText(carry); got != "" {
+			t.Fatalf("CarryEstimateText(%q) = %q, want nothing a request sends", carry, got)
+		}
+	}
+	prose := Prefix + "{a brace, then thinking"
+	if _, text, ok := DecodeCompatReasoning(prose); !ok || text != "{a brace, then thinking" {
+		t.Fatalf("DecodeCompatReasoning(%q) = (%q, %v), want prose replayed as text", prose, text, ok)
+	}
+	if got := ExtractSummary(prose); got != "{a brace, then thinking" {
+		t.Fatalf("ExtractSummary(%q) = %q, want the prose", prose, got)
+	}
+}
+
+// A conversation whose earlier reasoning is ciphertext only cannot hand any
+// of it to the model asked, so the person is told once — not on every
+// request — and in the conversation. Readable reasoning anywhere in the
+// history means the model will see thinking, and there is nothing to tell.
+func TestNotifyUnreadableReasoningTellsAConversationOnce(t *testing.T) {
+	notice := func(t *testing.T, model string, history ...Message) []ResponseNotice {
+		t.Helper()
+		var got []ResponseNotice
+		sink := &StreamSink{OnResponseNotice: func(n ResponseNotice) { got = append(got, n) }}
+		ctx := WithStreamSink(context.Background(), sink)
+		NotifyUnreadableReasoning(ctx, history, model)
+		return got
+	}
+	redacted := AssistantMessage([]ContentPart{Text("an answer")})
+	redacted.Name = EncodeThinking([]ThinkingBlock{{Redacted: true, Data: "ciphertext"}})
+	redacted.ReasoningModel = "kimi-k3.1-pro"
+	encrypted := AssistantMessage([]ContentPart{Text("another answer")})
+	encrypted.Name = Encode([]Item{{ID: "rs_1", EncryptedContent: "opaque"}})
+	encrypted.ReasoningModel = "gpt-6-astra"
+	question := UserMessage(Text("a first question, unique to this conversation"))
+
+	const model = "notice-once-probe-model"
+	first := notice(t, model, question, redacted, encrypted, UserMessage(Text("and now?")))
+	if len(first) != 1 || first[0].Kind != ResponseNoticeReasoningUnreadable {
+		t.Fatalf("notices = %#v, want one that the reasoning is unreadable", first)
+	}
+	if want := fmt.Sprintf(UnreadableReasoningNotice, model); first[0].Text != want {
+		t.Fatalf("text = %q, want %q", first[0].Text, want)
+	}
+	for _, unwanted := range []string{"ciphertext", "opaque", Prefix} {
+		if strings.Contains(first[0].Text, unwanted) {
+			t.Fatalf("the notice leaked %q: %q", unwanted, first[0].Text)
+		}
+	}
+	if again := notice(t, model, question, redacted, encrypted, UserMessage(Text("a later question"))); len(again) != 0 {
+		t.Fatalf("the same conversation was told again: %#v", again)
+	}
+	if other := notice(t, model, UserMessage(Text("a different conversation")), redacted); len(other) != 1 {
+		t.Fatalf("another conversation was not told: %#v", other)
+	}
+
+	readable := AssistantMessage([]ContentPart{Text("an answer")})
+	readable.Name = Prefix + "thinking in the clear"
+	readable.ReasoningModel = "glm-5.4"
+	for name, history := range map[string][]Message{
+		"a readable turn beside the ciphertext": {question, redacted, readable},
+		"no reasoning carried at all":           {question, AssistantMessage([]ContentPart{Text("plain")})},
+	} {
+		if got := notice(t, model+"-"+name, history...); len(got) != 0 {
+			t.Fatalf("%s: told = %#v, want nothing", name, got)
+		}
+	}
+}
+
+// A payload is told from reasoning text by the way it opens: every encoder
+// writes its version first. The fallbacks that read a carry as text depend
+// on it, so an encoder that put another member first would have its payload
+// replayed as a model's thinking.
+func TestEveryPayloadOpensWithItsVersion(t *testing.T) {
+	for _, carry := range []string{
+		Encode([]Item{{ID: "rs_1", Summary: []string{"a summary"}}}),
+		EncodeThinking([]ThinkingBlock{{Thinking: "a thought"}}),
+		EncodeGeminiParts([]GeminiPart{{Kind: "thought", Text: "a thought"}}),
+		EncodeCompatReasoning("reasoning", "a thought"),
+	} {
+		if !strings.HasPrefix(carry, Prefix+payloadVersionOpener) {
+			t.Fatalf("payload does not open with its version: %q", carry)
+		}
+	}
+}
+
 // The estimate may only count what a request sends: a carry's JSON envelope
 // never reaches the wire, and a Gemini layout repeats answer text that Parts
 // already holds.
