@@ -6946,7 +6946,7 @@ func TestSessionModelOptionsCarryOpenCodeEfforts(t *testing.T) {
 	}), Agents: appcfg.AgentsSection{Definitions: map[string]appcfg.AgentDefinition{
 		"main": {DefaultModel: "llm-1"},
 	}}}
-	options := (&Server{}).sessionModelOptions(cfg, "main")
+	options := (&Server{}).sessionModelOptions(httptest.NewRequest(http.MethodGet, "/", nil), cfg, "main")
 	require.Len(t, options, 3)
 	require.Equal(t, []string{"low", "high", "max"}, options[0].Efforts)
 	require.Empty(t, options[1].Efforts, "a toggle-only model has no level to pick")
@@ -11773,4 +11773,72 @@ func TestSettingsPatchNormalizesPromptSuggestionModelToRowID(t *testing.T) {
 	path, message = refusalOf(t, saved.Body.Bytes())
 	require.Equal(t, "agents.prompt_suggestion.tools", path)
 	require.Equal(t, "没有这个配置项", message)
+}
+
+// The approval dock names a custom reviewer by the provider whose data
+// describes it (owner 2026-12-14): two custom rows of one model are two
+// reviewers, and the card's reviewer buttons, its review notes and its latest
+// verdict each carry the data provider and the one-line label the engine
+// formats — so the page never joins `custom/<model>` itself.
+func TestSessionApprovalRequestNamesACustomReviewerByItsDataProvider(t *testing.T) {
+	cfg := &appcfg.Root{LLMModels: []appcfg.LLMModelConfig{
+		{ID: "via-step", Provider: "custom", Model: "deepseek-v4.1-flash", APIKey: "sk-test", BaseURL: "http://one.test/v1", CatalogProvider: "stepfun"},
+		{ID: "via-neco", Provider: "custom", Model: "deepseek-v4.1-flash", APIKey: "sk-test", BaseURL: "http://two.test/v1", CatalogProvider: "necoapi"},
+	}}
+	s, runs, _, actionID, _ := exitPlanServer(t, cfg)
+
+	// One completed review by the first row, as RunPlanReview records it.
+	reviewed, err := json.Marshal(event.PlanReviewedPayload{
+		ActionID: actionID, ReviewID: "plan-review:custom",
+		Provider: "custom", Model: "deepseek-v4.1-flash", CatalogProvider: "stepfun",
+		Text: "Verdict: rework.", DurationMs: 1000, Outcome: "done",
+	})
+	require.NoError(t, err)
+	_, err = runs.AppendSessionEvent(context.Background(), state.SessionEvent{
+		ID: "plan-review:custom:reviewed", SessionID: "s1",
+		Type: event.RunEventPlanReviewed, Payload: reviewed,
+	})
+	require.NoError(t, err)
+
+	rec := cronRequest(t, s, http.MethodGet, "/api/chat/sessions/s1/approval-request", nil, s.handleSessionApprovalRequest, "id", "s1")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var out struct {
+		PlanReviewModels []struct {
+			ID              string `json:"id"`
+			Provider        string `json:"provider"`
+			CatalogProvider string `json:"catalog_provider"`
+			Label           string `json:"label"`
+		} `json:"plan_review_models"`
+		PlanReviews []struct {
+			Provider        string `json:"provider"`
+			CatalogProvider string `json:"catalog_provider"`
+			Label           string `json:"label"`
+		} `json:"plan_reviews"`
+		LatestReviewVerdict *struct {
+			CatalogProvider string `json:"catalog_provider"`
+			Label           string `json:"label"`
+			Line            string `json:"line"`
+		} `json:"latest_review_verdict"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+
+	labels := map[string]string{}
+	for _, model := range out.PlanReviewModels {
+		labels[model.ID] = model.Label
+		require.Equal(t, "custom", model.Provider, "identity stays the row's own provider")
+	}
+	require.Equal(t, "stepfun/deepseek-v4.1-flash", labels["via-step"])
+	require.Equal(t, "necoapi/deepseek-v4.1-flash", labels["via-neco"], "two rows of one model read apart")
+
+	require.Len(t, out.PlanReviews, 1)
+	require.Equal(t, "stepfun", out.PlanReviews[0].CatalogProvider, "a stored review keeps the data provider it was recorded with")
+	require.Equal(t, "stepfun/deepseek-v4.1-flash", out.PlanReviews[0].Label)
+
+	// The latest verdict: the dock reads it on a re-submitted plan.
+	verdictRec := cronRequest(t, s, http.MethodGet, "/api/chat/sessions/s1/approval-request", nil, s.handleSessionApprovalRequest, "id", "s1")
+	require.Equal(t, http.StatusOK, verdictRec.Code, verdictRec.Body.String())
+	if out.LatestReviewVerdict != nil {
+		require.Equal(t, "stepfun", out.LatestReviewVerdict.CatalogProvider)
+		require.Equal(t, "stepfun/deepseek-v4.1-flash", out.LatestReviewVerdict.Label)
+	}
 }

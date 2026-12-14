@@ -470,7 +470,9 @@ func offersFromRecords(subscription string, records []turn.ModelRecord, baseURL 
 // OpenCode, it outranks the login. The capabilities the offer carries — the
 // window and the image switch its listing declared — land on the row as its own
 // caps, so a surface that reads the row (footer gauge, compaction budget, the
-// model page) sees what the vendor said rather than a catalog guess. Local
+// model page) sees what the vendor said rather than a catalog guess — unless
+// the home models.json names the model: its row is the layer over these caps
+// (owner 2026-12-13). Local
 // subscription plugins provision their chosen offers through it, so a plugin row
 // lands in the table exactly like a built-in one.
 func ProvisionRows(ctx context.Context, env Env, offers []Offer, source string) ([]string, error) {

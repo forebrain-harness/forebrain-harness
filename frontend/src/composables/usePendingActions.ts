@@ -1,5 +1,5 @@
 import { computed, ref, watch, type Ref } from 'vue'
-import { GatewayHttpError, getErrorMessage, forebrainApi, type PlanReviewModelOption, type SessionApprovalRequest } from '@/lib/api'
+import { GatewayHttpError, getErrorMessage, forebrainApi, planReviewLabel, type PlanReviewModelOption, type SessionApprovalRequest } from '@/lib/api'
 import { approvalGateOf, parseApprovalPayload, type ApprovalFacts } from '@/lib/approvalGates'
 import { EFFORT_LEVELS, effortLevelLabel, preselectedEffort } from '@/lib/effortLabel'
 import { useI18n } from '@/locales'
@@ -133,12 +133,11 @@ export function usePendingActions(options: {
   }
 
   function modelLabel(model: PlanReviewModelOption): string {
-    return [model.provider, model.modelName || model.model].filter(Boolean).join('/')
+    return planReviewLabel(model)
   }
 
   function activeReviewLabel(a: ActionRow): string {
-    const active = exitPlanRequest(a)?.planReviewActive
-    return [active?.provider, active?.modelName || (active?.model ?? '')].filter(Boolean).join('/')
+    return planReviewLabel(exitPlanRequest(a)?.planReviewActive)
   }
 
   /** The clear-context choice names what it frees when the number is known,

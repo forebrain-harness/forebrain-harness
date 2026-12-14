@@ -259,16 +259,17 @@ func writeShippedCatalog(t *testing.T, content []byte) string {
 	return filepath.Join(dir, "models.json")
 }
 
-// The shipped catalog answers every key it names, and a home file of the same
-// name only adds the keys the shipped file lacks (owner 2026-11-16): a row the
-// build carries keeps the build's values, a model only the home knows joins the
-// lookup, and the home file is left byte for byte alone.
-func TestCatalogSupplementAddsOnlyWhatTheShippedFileLacks(t *testing.T) {
+// A key only the home file names joins the catalog whole, a key both files
+// name takes the home row's values (owner 2026-12-13: <home>/models.json is the
+// file a person hand-edits to override default values; the shipped file used to
+// win every value it stated, owner 2026-11-16), and the home file is left byte
+// for byte alone.
+func TestHomeFileOverridesShippedValuesAndAddsItsOwnKeys(t *testing.T) {
 	writeShippedCatalog(t, []byte(`{"openai/gpt-5":{"id":"openai/gpt-5","attachment":false,"limit":{"context":400000}}}`))
 	restoreGlobalCatalog(t)
 
 	home := t.TempDir()
-	homeCopy := []byte(`{"openai/gpt-5":{"attachment":true,"limit":{"context":1000}},"local/private-model":{"id":"local/private-model","limit":{"context":8192}}}`)
+	homeCopy := []byte(`{"openai/gpt-5":{"attachment":true,"limit":{"context":1000}},"local/private-model":{"id":"local/private-model","attachment":true,"limit":{"context":8192,"output":100}}}`)
 	homePath := filepath.Join(home, "models.json")
 	if err := os.WriteFile(homePath, homeCopy, 0o644); err != nil {
 		t.Fatal(err)
@@ -281,12 +282,12 @@ func TestCatalogSupplementAddsOnlyWhatTheShippedFileLacks(t *testing.T) {
 	if !ok {
 		t.Fatal("openai/gpt-5 missing from the shipped catalog")
 	}
-	if hit.SupportsAttachments || hit.ContextWindow != 400000 {
-		t.Fatalf("hit = %+v; a key both files name must answer from the shipped file", hit)
+	if !hit.SupportsAttachments || hit.ContextWindow != 1000 {
+		t.Fatalf("hit = %+v; a key both files name must take the home row's values", hit)
 	}
 	joined, ok := Lookup("local", "private-model")
-	if !ok || joined.ContextWindow != 8192 {
-		t.Fatalf("hit = %+v ok=%v; a key only the home file names must join the lookup", joined, ok)
+	if !ok || joined.CatalogID != "local/private-model" || joined.ContextWindow != 8192 || joined.DefaultMaxTokens != 100 || !joined.SupportsAttachments {
+		t.Fatalf("hit = %+v ok=%v; a key only the home file names must join the lookup whole", joined, ok)
 	}
 	got, err := os.ReadFile(homePath)
 	if err != nil {
@@ -300,8 +301,8 @@ func TestCatalogSupplementAddsOnlyWhatTheShippedFileLacks(t *testing.T) {
 // A shipped row that names a model but says nothing about its reasoning levels
 // (no reasoning_options field) takes the levels the home file states for that
 // same key — the home file's documented job is to give a model its thinking
-// levels without a rebuild. Every other value the shipped row states stays the
-// shipped row's: the home file's conflicting window here must not leak across.
+// levels without a rebuild. Its window is the home row's as well (owner
+// 2026-12-13); the output limit it leaves out stays the shipped row's.
 func TestCatalogSupplementFillsAbsentReasoningOptions(t *testing.T) {
 	writeShippedCatalog(t, []byte(`{"deepseek/deepseek-v4.1-flash":{"id":"deepseek/deepseek-v4.1-flash","reasoning":true,"limit":{"context":1000000,"output":384000}}}`))
 	restoreGlobalCatalog(t)
@@ -326,15 +327,18 @@ func TestCatalogSupplementFillsAbsentReasoningOptions(t *testing.T) {
 	if !ok {
 		t.Fatal("deepseek/deepseek-v4.1-flash missing from the catalog")
 	}
-	if hit.ContextWindow != 1000000 {
-		t.Fatalf("ContextWindow = %d, want the shipped 1000000; gap-fill must not copy the home file's other fields", hit.ContextWindow)
+	if hit.ContextWindow != 1000 || hit.DefaultMaxTokens != 384000 {
+		t.Fatalf("window/output = %d/%d, want the home row's 1000 and the shipped 384000 it leaves out", hit.ContextWindow, hit.DefaultMaxTokens)
 	}
 }
 
-// The gap-fill is narrow: a shipped row that already names reasoning_options
-// keeps them (even an empty list), a row neither file states levels for stays
-// unknown, and filling absent levels never copies the home row's other fields.
-func TestCatalogSupplementKeepsShippedReasoningOptions(t *testing.T) {
+// The levels follow the same rule as every other value (owner 2026-12-13): a
+// home row that states reasoning_options replaces the shipped row's — [max]
+// over [low high], one level over an empty list — a shipped row that states
+// none takes the home row's, and a row neither file states levels for stays
+// unknown. The window beside them is the home row's wherever the home row
+// states one.
+func TestHomeRowLevelsReplaceTheShippedRows(t *testing.T) {
 	cases := []struct {
 		name           string
 		shipped        string
@@ -342,32 +346,46 @@ func TestCatalogSupplementKeepsShippedReasoningOptions(t *testing.T) {
 		wantKnown      bool
 		wantLevels     []string
 		wantAttachment bool
+		wantContext    int64
 	}{
 		{
-			name:       "shipped states options, home conflicts",
-			shipped:    `{"openai/gpt-5":{"id":"openai/gpt-5","reasoning_options":[{"type":"effort","values":["low","high"]}],"limit":{"context":400000}}}`,
-			home:       `{"openai/gpt-5":{"reasoning_options":[{"type":"effort","values":["max"]}]}}`,
-			wantKnown:  true,
-			wantLevels: []string{"low", "high"},
+			name:        "home levels replace the shipped row's",
+			shipped:     `{"openai/gpt-5":{"id":"openai/gpt-5","reasoning_options":[{"type":"effort","values":["low","high"]}],"limit":{"context":400000}}}`,
+			home:        `{"openai/gpt-5":{"reasoning_options":[{"type":"effort","values":["max"]}]}}`,
+			wantKnown:   true,
+			wantLevels:  []string{"max"},
+			wantContext: 400000,
 		},
 		{
-			name:      "shipped states an empty list",
-			shipped:   `{"openai/gpt-5":{"id":"openai/gpt-5","reasoning_options":[],"limit":{"context":400000}}}`,
-			home:      `{"openai/gpt-5":{"reasoning_options":[{"type":"effort","values":["low"]}]}}`,
-			wantKnown: true,
+			name:        "home levels replace an empty list",
+			shipped:     `{"openai/gpt-5":{"id":"openai/gpt-5","reasoning_options":[],"limit":{"context":400000}}}`,
+			home:        `{"openai/gpt-5":{"reasoning_options":[{"type":"effort","values":["low"]}]}}`,
+			wantKnown:   true,
+			wantLevels:  []string{"low"},
+			wantContext: 400000,
 		},
 		{
-			name:      "neither file states levels",
-			shipped:   `{"openai/gpt-5":{"id":"openai/gpt-5","limit":{"context":400000}}}`,
-			home:      `{"openai/gpt-5":{"limit":{"context":1000}}}`,
-			wantKnown: false,
+			name:        "a stated empty list is a model with no levels",
+			shipped:     `{"openai/gpt-5":{"id":"openai/gpt-5","reasoning_options":[{"type":"effort","values":["low","high"]}],"limit":{"context":400000}}}`,
+			home:        `{"openai/gpt-5":{"reasoning_options":[]}}`,
+			wantKnown:   true,
+			wantContext: 400000,
 		},
 		{
-			name:       "gap-fill copies no other field",
-			shipped:    `{"openai/gpt-5":{"id":"openai/gpt-5","attachment":false,"limit":{"context":400000}}}`,
-			home:       `{"openai/gpt-5":{"attachment":true,"reasoning_options":[{"type":"effort","values":["low","high","max"]}],"limit":{"context":1000}}}`,
-			wantKnown:  true,
-			wantLevels: []string{"low", "high", "max"},
+			name:        "neither file states levels",
+			shipped:     `{"openai/gpt-5":{"id":"openai/gpt-5","limit":{"context":400000}}}`,
+			home:        `{"openai/gpt-5":{"limit":{"context":1000}}}`,
+			wantKnown:   false,
+			wantContext: 1000,
+		},
+		{
+			name:           "a shipped row that states none takes the home row's",
+			shipped:        `{"openai/gpt-5":{"id":"openai/gpt-5","attachment":false,"limit":{"context":400000}}}`,
+			home:           `{"openai/gpt-5":{"attachment":true,"reasoning_options":[{"type":"effort","values":["low","high","max"]}],"limit":{"context":1000}}}`,
+			wantKnown:      true,
+			wantLevels:     []string{"low", "high", "max"},
+			wantAttachment: true,
+			wantContext:    1000,
 		},
 	}
 	for _, tc := range cases {
@@ -392,13 +410,124 @@ func TestCatalogSupplementKeepsShippedReasoningOptions(t *testing.T) {
 			if !ok {
 				t.Fatal("openai/gpt-5 missing from the catalog")
 			}
-			if hit.ContextWindow != 400000 {
-				t.Fatalf("ContextWindow = %d, want the shipped 400000", hit.ContextWindow)
+			if hit.ContextWindow != tc.wantContext {
+				t.Fatalf("ContextWindow = %d, want %d", hit.ContextWindow, tc.wantContext)
 			}
 			if hit.SupportsAttachments != tc.wantAttachment {
-				t.Fatalf("SupportsAttachments = %v, want %v; gap-fill must not copy the home row's other fields", hit.SupportsAttachments, tc.wantAttachment)
+				t.Fatalf("SupportsAttachments = %v, want %v; a switch the home row states is the answer", hit.SupportsAttachments, tc.wantAttachment)
 			}
 		})
+	}
+}
+
+// The bug this pins (owner 2026-12-13): a Start Plan sign-in stored its
+// listing's window (500000) on the model row, and the row's catalog provider
+// pointed the lookup at zhipuai/glm-5.4 — so the row the person added to the
+// home file under the model's own name, zcode-start-plan-global/GLM-5.4 at
+// 1000000, was loaded and never consulted, and the footer read 500K.
+//
+// <home>/models.json is the file a person hand-edits to override default
+// values, so its row is the top layer: over the shipped catalog and over what
+// a sign-in's listing stored on the model row. The footer (LookupRow), a
+// caller that knows only the pair (Lookup) and the defaults the models page
+// shows (LookupCatalogFor) read the same answer.
+func TestHomeRowOutranksTheListingCapsOnTheModelRow(t *testing.T) {
+	writeShippedCatalog(t, []byte(`{"zhipuai/glm-5.4":{"id":"zhipuai/glm-5.4","limit":{"context":1000000,"output":131072}}}`))
+	restoreGlobalCatalog(t)
+
+	home := t.TempDir()
+	homeCopy := []byte(`{"zcode-start-plan-global/GLM-5.4":{"id":"zcode-start-plan-global/GLM-5.4","attachment":true,"reasoning":true,
+		"reasoning_options":[{"type":"effort","values":["low","high","max"]}],
+		"modalities":{"input":["text","image","video","pdf"]},"limit":{"context":1000000,"output":131072}}}`)
+	if err := os.WriteFile(filepath.Join(home, "models.json"), homeCopy, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitGlobalCatalog(home); err != nil {
+		t.Fatalf("InitGlobalCatalog: %v", err)
+	}
+
+	// The row as the Start Plan login stored it: the listing's window and
+	// output cap as its own, and zhipuai as the provider its data lives under.
+	window, output := int64(500000), int64(128000)
+	yes, no := true, false
+	SetModelOverrides(
+		map[string]ModelOverride{"row": {
+			SupportsImages: &yes, SupportsPDF: &yes, SupportsVideo: &yes, SupportsAudio: &no,
+			Efforts: []string{"low", "high", "max"}, ContextWindow: &window, MaxOutput: &output,
+			CatalogKey: "zhipuai/glm-5.4",
+		}},
+		map[string]string{"row": "zcode-start-plan-global/GLM-5.4"},
+	)
+	t.Cleanup(func() { SetModelOverrides(nil, nil) })
+
+	const provider, model = "zcode-start-plan-global", "GLM-5.4"
+	want := Hit{ContextWindow: 1000000, DefaultMaxTokens: 131072, CanReason: true,
+		SupportsAttachments: true, SupportsImage: true, SupportsPDF: true, SupportsVideo: true,
+		ReasoningKnown: true, ReasoningOptions: []ReasoningOption{{Type: "effort", Values: []string{"low", "high", "max"}}}}
+	for name, lookup := range map[string]func() (Hit, bool){
+		"LookupRow":        func() (Hit, bool) { return LookupRow("row", provider, model) },
+		"Lookup":           func() (Hit, bool) { return Lookup(provider, model) },
+		"LookupCatalogFor": func() (Hit, bool) { return LookupCatalogFor(provider, model, "zhipuai/glm-5.4") },
+	} {
+		hit, ok := lookup()
+		if !ok {
+			t.Fatalf("%s: %s/%s did not resolve", name, provider, model)
+		}
+		hit.CatalogID = ""
+		if !reflect.DeepEqual(hit, want) {
+			t.Fatalf("%s = %+v; want the home row's values %+v", name, hit, want)
+		}
+	}
+}
+
+// HomeOverride is what a surface reads to show what is in force: the home
+// rows' stated values as the override a lookup layers — the row keyed by the
+// model's own pair over the one keyed by its catalog entry — and nil for
+// everything the home file says nothing about (owner 2026-12-13).
+func TestHomeOverrideStatesWhatTheHomeFileSays(t *testing.T) {
+	writeShippedCatalog(t, []byte(`{"zhipuai/glm-5.4":{"id":"zhipuai/glm-5.4","attachment":true,"limit":{"context":1000000,"output":131072}}}`))
+	restoreGlobalCatalog(t)
+	home := t.TempDir()
+	homeCopy := []byte(`{
+		"zhipuai/glm-5.4": {"attachment": false, "reasoning_options": [{"type": "toggle"}, {"type": "effort", "values": ["low", "max"]}]},
+		"zcode-start-plan-global/GLM-5.4": {"id": "zcode-start-plan-global/GLM-5.4", "attachment": true, "reasoning": true,
+			"modalities": {"input": ["text", "image", "pdf"]},
+			"reasoning_options": [{"type": "effort", "values": ["low", "high"]}],
+			"limit": {"context": 1000000, "output": 131072}}
+	}`)
+	if err := os.WriteFile(filepath.Join(home, "models.json"), homeCopy, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitGlobalCatalog(home); err != nil {
+		t.Fatalf("InitGlobalCatalog: %v", err)
+	}
+	yes, no := true, false
+	window, output := int64(1000000), int64(131072)
+
+	// The row's own pair over its catalog entry: everything the own-pair row
+	// states, and the levels it names without the off switch the other row
+	// named.
+	got := HomeOverride("zcode-start-plan-global", "GLM-5.4", "zhipuai/glm-5.4")
+	want := ModelOverride{
+		SupportsImages: &yes, SupportsPDF: &yes, SupportsVideo: &no, SupportsAudio: &no,
+		CanReason: &yes, Efforts: []string{"low", "high"},
+		ContextWindow: &window, MaxOutput: &output,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("HomeOverride = %+v, want %+v", got, want)
+	}
+
+	// Only the catalog entry's row: its switch and its levels, the off switch
+	// apart, and nothing about a window it does not state.
+	if got := HomeOverride("some-plan", "glm-5.4", "zhipuai/glm-5.4"); got.SupportsImages == nil || *got.SupportsImages ||
+		got.CanReason != nil || !reflect.DeepEqual(got.Efforts, []string{"low", "max"}) || got.ReasoningOff == nil || !*got.ReasoningOff ||
+		got.ContextWindow != nil || got.MaxOutput != nil {
+		t.Fatalf("HomeOverride through the catalog key = %+v; want the entry's home row alone", got)
+	}
+
+	// A model the home file does not name: nothing is overridden.
+	if got := HomeOverride("openai", "gpt-5", ""); !reflect.DeepEqual(got, ModelOverride{}) {
+		t.Fatalf("HomeOverride for a model the home file does not name = %+v", got)
 	}
 }
 
@@ -1181,11 +1310,11 @@ func TestCatalogModalitiesFeedTheMediaCapabilities(t *testing.T) {
 
 	// A row's own switches win over the catalog, both ways.
 	off, on := false, true
-	overlaid := OverlayModelOverride("acme", hit, ModelOverride{SupportsPDF: &off})
+	overlaid := OverlayModelOverride("acme", "reader", hit, ModelOverride{SupportsPDF: &off})
 	if overlaid.SupportsPDF || !overlaid.SupportsVideo {
 		t.Fatalf("overlaid = %+v, want the row to switch PDF off and leave video alone", overlaid)
 	}
-	overlaid = OverlayModelOverride("acme", quiet, ModelOverride{SupportsAudio: &on})
+	overlaid = OverlayModelOverride("acme", "textual", quiet, ModelOverride{SupportsAudio: &on})
 	if !overlaid.SupportsAudio || overlaid.SupportsPDF {
 		t.Fatalf("overlaid = %+v, want the row to switch audio on", overlaid)
 	}
@@ -1327,6 +1456,30 @@ func TestListingDisplayName(t *testing.T) {
 	} {
 		if got := ListingDisplayName(tc.provider, tc.model); got != tc.want {
 			t.Fatalf("ListingDisplayName(%q, %q) = %q, want %q", tc.provider, tc.model, got, tc.want)
+		}
+	}
+}
+
+// A custom row that names the provider whose data describes its model is
+// named by that provider instead of the custom placeholder (owner 2026-12-14):
+// two custom rows of one model read apart in a list. Any other row, and a
+// custom row naming none, keeps its own provider — and the switch is display
+// only, nothing here touches what a request sends.
+func TestRowDisplayProviderNamesACustomRowByItsDataProvider(t *testing.T) {
+	installCatalogForOverrideTest(t, overrideTestCatalog)
+	SetBuiltinModels("stepfun", []Model{{ID: "step-5", Name: "Step 5"}})
+	t.Cleanup(func() { SetBuiltinModels("stepfun", nil) })
+	for _, tc := range []struct {
+		provider, model, catalogProvider, want string
+	}{
+		{"custom", "deepseek-v4.1-flash", "stepfun", "stepfun/deepseek-v4.1-flash"},
+		{"custom", "deepseek-v4.1-flash", "  stepfun/ ", "stepfun/deepseek-v4.1-flash"}, // trimmed the way it is stored
+		{"custom", "step-5", "stepfun", "stepfun/Step 5"},                               // that provider's listing name, as for any row
+		{"custom", "deepseek-v4.1-flash", "", "custom/deepseek-v4.1-flash"},             // no data provider named: the placeholder stays
+		{"openai", "gpt-4o", "stepfun", "openai/gpt-4o"},                                // a non-custom row ignores the data provider
+	} {
+		if got := FormatRowModelDisplay(tc.provider, tc.model, tc.catalogProvider); got != tc.want {
+			t.Fatalf("FormatRowModelDisplay(%q, %q, %q) = %q, want %q", tc.provider, tc.model, tc.catalogProvider, got, tc.want)
 		}
 	}
 }

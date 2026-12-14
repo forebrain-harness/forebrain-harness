@@ -196,7 +196,7 @@ const visibleOptions = computed(() => {
   const needle = filter.value.trim().toLowerCase()
   if (!needle) return props.options
   return props.options.filter((option) =>
-    [option.model, option.modelName ?? '', option.label, option.provider, option.baseUrl ?? '', option.apiPath ?? ''].some((value) =>
+    [option.model, option.modelName ?? '', option.label, option.provider, option.providerName ?? '', option.baseUrl ?? '', option.apiPath ?? ''].some((value) =>
       String(value).toLowerCase().includes(needle),
     ),
   )
@@ -223,11 +223,14 @@ const effortPreviewOptions = computed(() => {
 })
 
 /**
- * The provider's display name, when the gateway's registry knows one. The
- * session's own model list carries the id only, and a menu that says
- * 「deepseek」 where every other surface says 「深度求索」 would look like another
- * service. One request serves every chip on the page; without it the id stands
- * in, which is the provider's own short name.
+ * The provider's display name, when the gateway's registry knows one. A menu
+ * that says 「deepseek」 where every other surface says 「深度求索」 would look like
+ * another service. The option carries the name the gateway resolved for its
+ * row — which for a custom row is the provider whose data describes the model,
+ * not 「自定义」, so two custom rows of one model read apart (owner 2026-12-14) —
+ * and the registry lookup below covers a list that carries none. One request
+ * serves every chip on the page; without it the id stands in, which is the
+ * provider's own short name.
  */
 const providerNames = ref<Record<string, string>>({})
 let providerNamesRequest: Promise<Record<string, string>> | null = null
@@ -247,6 +250,8 @@ function ensureProviderNames(): void {
 }
 
 function providerNameOf(option: SessionModelOption): string {
+  const own = String(option.providerName ?? '').trim()
+  if (own) return own
   return providerNames.value[option.provider] ?? option.provider
 }
 

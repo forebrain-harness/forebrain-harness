@@ -553,7 +553,13 @@ type SubagentSpawnedPayload struct {
 	// ModelName is the vendor listing's readable name for Model (model_name),
 	// empty when the listing named none. Display only: a surface shows
 	// ModelName when set, Model otherwise; identity keeps Model.
-	ModelName       string `json:"model_name,omitempty"`
+	ModelName string `json:"model_name,omitempty"`
+	// CatalogProvider is the provider whose data describes the row the model
+	// is, for a custom row: a surface names the row by it instead of the
+	// custom placeholder (owner 2026-12-14). Empty for any other row and for
+	// an event recorded before it was carried; display only, identity keeps
+	// ModelProvider/Model.
+	CatalogProvider string `json:"catalog_provider,omitempty"`
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 	// Origin is who started this execution: "user" when a message the user
 	// sent the subagent began it, empty when the dispatching agent did.
@@ -680,6 +686,9 @@ type PlanReviewStartedPayload struct {
 	// ModelName is the vendor listing's readable name for Model (model_name),
 	// empty when the listing named none; display only, identity keeps Model.
 	ModelName string `json:"model_name,omitempty"`
+	// CatalogProvider is the provider whose data describes the reviewer's row
+	// (see SubagentSpawnedPayload); display only.
+	CatalogProvider string `json:"catalog_provider,omitempty"`
 	// ContinuesReviewID names the review whose subagent conversation this one
 	// continues: the user asked the same reviewer to look again, so the review
 	// runs on in that reviewer's own session. Empty = a fresh review.
@@ -689,16 +698,19 @@ type PlanReviewStartedPayload struct {
 // PlanReviewedPayload closes the review PlanReviewStartedPayload opened: its
 // outcome, and the review itself when there is one.
 type PlanReviewedPayload struct {
-	ActionID   string `json:"action_id"`
-	ReviewID   string `json:"review_id"`
-	ModelID    string `json:"model_id,omitempty"`
-	Provider   string `json:"provider,omitempty"`
-	Model      string `json:"model"`
-	ModelName  string `json:"model_name,omitempty"`
-	Text       string `json:"text,omitempty"`
-	DurationMs int64  `json:"duration_ms,omitempty"`
-	Outcome    string `json:"outcome"`
-	Error      string `json:"error,omitempty"`
+	ActionID  string `json:"action_id"`
+	ReviewID  string `json:"review_id"`
+	ModelID   string `json:"model_id,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	Model     string `json:"model"`
+	ModelName string `json:"model_name,omitempty"`
+	// CatalogProvider is the provider whose data describes the reviewer's row
+	// (see SubagentSpawnedPayload); display only.
+	CatalogProvider string `json:"catalog_provider,omitempty"`
+	Text            string `json:"text,omitempty"`
+	DurationMs      int64  `json:"duration_ms,omitempty"`
+	Outcome         string `json:"outcome"`
+	Error           string `json:"error,omitempty"`
 	// Code classifies a failure a surface says in the viewer's own language
 	// (run.ImageInputRefusedCode, run.ImageRejectedCode); Error stays the
 	// engine's sentence for everything else.
@@ -854,7 +866,10 @@ type ImageRejectedPayload struct {
 	// ModelName is the vendor listing's readable name for Model (model_name),
 	// empty when the listing named none; display only, identity keeps Model.
 	ModelName string `json:"model_name,omitempty"`
-	Reason    string `json:"reason,omitempty"`
+	// CatalogProvider is the provider whose data describes the row the model
+	// is (see SubagentSpawnedPayload); display only.
+	CatalogProvider string `json:"catalog_provider,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 }
 
 // TransportRetryPayload mirrors llm.TransportRetry on the wire. Retry/Total

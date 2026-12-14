@@ -215,14 +215,23 @@ type Catalog struct {
 	byID     map[string]Limits
 	bySuffix map[string]Limits // segment after the last '/', lowercased; unambiguous only
 	models   map[string]Model  // full model info by id
+	// home is what <home>/models.json states, by lowercased key, exactly as
+	// written. The tables above hold the two files already layered, which
+	// cannot say which value came from the home file — and that is the layer a
+	// lookup lays on last, over a configured row's own caps (owner 2026-12-13).
+	// nil when no home file was read.
+	home map[string]rawEntry
 }
 
 type rawEntry struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	CompHash   string `json:"comp_hash"`
-	Reasoning  bool   `json:"reasoning"`
-	Attachment bool   `json:"attachment"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	CompHash string `json:"comp_hash"`
+	// Attachment and Reasoning are pointers so a home row that states false
+	// and one that says nothing stay distinguishable: a stated value is the
+	// row's override, an absent one leaves the shipped row's in place.
+	Attachment *bool `json:"attachment"`
+	Reasoning  *bool `json:"reasoning"`
 	// Type is the catalog's non-chat model type; absent for chat models.
 	Type string `json:"type"`
 	// Status is the upstream lifecycle marker ("deprecated" for a retired
@@ -252,7 +261,7 @@ func Parse(data []byte) (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return buildCatalog(raw), nil
+	return buildCatalog(raw, nil), nil
 }
 
 // parseRaw unmarshals one models.json document into the entry map the catalog
@@ -266,12 +275,15 @@ func parseRaw(data []byte) (map[string]rawEntry, error) {
 	return raw, nil
 }
 
-// buildCatalog turns merged raw entries into the lookup tables.
-func buildCatalog(raw map[string]rawEntry) *Catalog {
+// buildCatalog turns merged raw entries into the lookup tables. home is what
+// the home file states per key (see mergeSupplement), kept beside the merged
+// entries so a lookup can still lay it over a configured row's own caps.
+func buildCatalog(raw, home map[string]rawEntry) *Catalog {
 	c := &Catalog{
 		byID:     make(map[string]Limits, len(raw)),
 		bySuffix: make(map[string]Limits, len(raw)),
 		models:   make(map[string]Model, len(raw)),
+		home:     home,
 	}
 	suffixSeen := make(map[string]int, len(raw))
 	for id, e := range raw {
@@ -288,6 +300,13 @@ func buildCatalog(raw map[string]rawEntry) *Catalog {
 			provider, apiModel = id[:slash], id[slash+1:]
 		}
 		inputModalities := modalitySet(e.Modalities.Input)
+		attachment, reasoning := false, false
+		if e.Attachment != nil {
+			attachment = *e.Attachment
+		}
+		if e.Reasoning != nil {
+			reasoning = *e.Reasoning
+		}
 		model := Model{
 			ID:                  e.ID,
 			Name:                e.Name,
@@ -297,8 +316,8 @@ func buildCatalog(raw map[string]rawEntry) *Catalog {
 			ContextWindow:       int64(e.Limit.Context),
 			InputTokenLimit:     int64(e.Limit.Input),
 			DefaultMaxTokens:    int64(e.Limit.Output),
-			CanReason:           e.Reasoning,
-			SupportsAttachments: e.Attachment,
+			CanReason:           reasoning,
+			SupportsAttachments: attachment,
 			SupportsImage:       inputModalities[string(ModalityImage)],
 			SupportsPDF:         inputModalities[string(ModalityPDF)],
 			SupportsVideo:       inputModalities[string(ModalityVideo)],
@@ -346,10 +365,13 @@ func Load(basePath string) (*Catalog, error) {
 }
 
 // LoadWithSupplement reads the shipped catalog from basePath and layers the
-// rows of supplementPath onto it. The shipped file wins every value it states
-// for a key both files name (owner 2026-11-16): the supplement adds the models
-// a build does not know and fills reasoning_options for a shipped row that
-// states no levels, but never redefines a value the shipped row states.
+// rows of supplementPath — <home>/models.json — onto it. The home file is the
+// one a person hand-edits to override default values, so it is the top layer
+// (owner 2026-12-13): a key only it names joins the catalog whole, and a key
+// both files name takes every value the home row states, the shipped row's
+// filling in what the home row leaves out. It used to rank below the shipped
+// file (owner 2026-11-16), so a window a person corrected there never took
+// effect.
 //
 // The two files fail differently on purpose. A missing or broken base is the
 // build's problem: errNoCatalog for a missing file, the parse error naming the
@@ -374,54 +396,90 @@ func LoadWithSupplement(basePath, supplementPath string) (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
+	var home map[string]rawEntry
 	if supplementData != nil {
 		supplement, err := parseRaw(supplementData)
 		if err != nil {
 			slog.Warn("home model data ignored", "path", supplementPath, "err", err)
 		} else {
-			mergeSupplement(base, supplement)
+			home = mergeSupplement(base, supplement)
 		}
 	}
-	return buildCatalog(base), nil
+	return buildCatalog(base, home), nil
 }
 
-// mergeSupplement layers the home supplement onto the shipped base. A key only
-// the supplement names joins the base whole. A key both name keeps every value
-// the shipped row states (owner 2026-11-16); the one exception is
-// reasoning_options, whose absence is distinguishable from a stated empty list,
-// so a shipped row that says nothing about levels takes the supplement's. Keys
-// are compared the way lookups compare them (lowercased, trimmed), so a
-// supplement row only recolored in case is still the base's row and the result
-// does not depend on map iteration order.
-func mergeSupplement(base, supplement map[string]rawEntry) {
+// mergeSupplement layers the home rows over the shipped base and returns what
+// the home file states, keyed the way lookups key an id. A key only the home
+// file names joins the base whole. A key both name takes every value the home
+// row states (owner 2026-12-13: the home file is what a person hand-edits to
+// override a default); the returned copy stays the row as written, so a lookup
+// can lay it over a configured row's own caps as well. Keys are compared the
+// way lookups compare them (lowercased, trimmed), and the first row that names
+// a key is the one that counts, so the result does not depend on map iteration
+// order.
+func mergeSupplement(base, supplement map[string]rawEntry) map[string]rawEntry {
+	home := make(map[string]rawEntry, len(supplement))
 	baseByKey := make(map[string]string, len(base))
 	for id := range base {
 		baseByKey[strings.ToLower(strings.TrimSpace(id))] = id
 	}
-	done := make(map[string]bool, len(supplement))
 	for id, entry := range supplement {
 		key := strings.ToLower(strings.TrimSpace(id))
-		if key == "" || done[key] {
+		if key == "" {
 			continue
 		}
-		done[key] = true
+		if _, seen := home[key]; seen {
+			continue
+		}
+		home[key] = entry
 		if baseID, exists := baseByKey[key]; exists {
-			// The shipped file wins every value it states (owner 2026-11-16).
-			// reasoning_options is the one field whose absence is distinguishable
-			// from a stated empty list, so a shipped row that says nothing about
-			// levels takes the supplement's — the home file's documented job is to
-			// give a model its thinking levels without a rebuild. A shipped row
-			// that names options (even []) keeps them.
-			baseEntry := base[baseID]
-			if baseEntry.ReasoningOptions == nil && entry.ReasoningOptions != nil {
-				baseEntry.ReasoningOptions = entry.ReasoningOptions
-				base[baseID] = baseEntry
-			}
+			base[baseID] = overlayEntry(base[baseID], entry)
 			continue
 		}
-		baseByKey[key] = id
 		base[id] = entry
 	}
+	return home
+}
+
+// overlayEntry lays a home row over a shipped row for a key both files name:
+// every value the home row states replaces the shipped row's, and a value it
+// leaves out keeps it. A person correcting one window does not lose the rest
+// of what the build knows about the model.
+func overlayEntry(base, home rawEntry) rawEntry {
+	if strings.TrimSpace(home.Name) != "" {
+		base.Name = home.Name
+	}
+	if strings.TrimSpace(home.CompHash) != "" {
+		base.CompHash = home.CompHash
+	}
+	if home.Attachment != nil {
+		base.Attachment = home.Attachment
+	}
+	if home.Reasoning != nil {
+		base.Reasoning = home.Reasoning
+	}
+	if strings.TrimSpace(home.Type) != "" {
+		base.Type = home.Type
+	}
+	if strings.TrimSpace(home.Status) != "" {
+		base.Status = home.Status
+	}
+	if len(home.Modalities.Input) > 0 {
+		base.Modalities = home.Modalities
+	}
+	if home.ReasoningOptions != nil {
+		base.ReasoningOptions = home.ReasoningOptions
+	}
+	if home.Limit.Context > 0 {
+		base.Limit.Context = home.Limit.Context
+	}
+	if home.Limit.Input > 0 {
+		base.Limit.Input = home.Limit.Input
+	}
+	if home.Limit.Output > 0 {
+		base.Limit.Output = home.Limit.Output
+	}
+	return base
 }
 
 // readOptionalFile reads path, reporting nil bytes when it does not exist.
@@ -590,13 +648,12 @@ func Resolve() (*Catalog, error) {
 
 // ResolveFor loads the catalog the runtime answers from: the shipped
 // models.json beside the binary (see shippedCatalogPath), layered with
-// <home>/models.json (owner 2026-11-16). The home file adds data for models a
-// build does not know and fills reasoning_options for a shipped row that states
-// no levels; it never redefines a value the shipped row states, so a catalog the
-// user's configuration changes is still expressed as that row's overrides rather
-// than as a second document. An empty home reads the shipped file alone. The
-// result is cached per pair of paths and file contents, so replacing either file
-// takes effect on the next resolve.
+// <home>/models.json — the file a person hand-edits to override default
+// values, which therefore outranks the shipped file and every configured row's
+// own caps (owner 2026-12-13; LoadWithSupplement holds the merge and Lookup
+// the layers). An empty home reads the shipped file alone. The result is cached
+// per pair of paths and file contents, so replacing either file takes effect on
+// the next resolve.
 func ResolveFor(home string) (*Catalog, error) {
 	basePath := shippedCatalogPath()
 	supplementPath := ""
@@ -678,12 +735,12 @@ func fileDigest(path string) string {
 }
 
 // InitGlobalCatalog initializes the global catalog from the models.json beside
-// the binary, layered with <home>/models.json (owner 2026-11-16). The shipped
-// file is the source every value it states answers from, so every process on
-// this build shares those bytes; the home file contributes models the build does
-// not know and fills reasoning_options a shipped row leaves unstated, and a build
-// with no catalog is a warning its caller logs — not a catalog this process can
-// download or invent.
+// the binary, layered with <home>/models.json (owner 2026-12-13). Every process
+// on this build shares the shipped bytes; the home file is what a person
+// hand-edits to override them, and a build with no catalog is a warning its
+// caller logs — not a catalog this process can download or invent. It runs
+// once per process: a home file edited while forebrain runs is read by the
+// next start.
 func InitGlobalCatalog(home string) error {
 	cat, err := ResolveFor(home)
 	if err != nil {
@@ -695,13 +752,22 @@ func InitGlobalCatalog(home string) error {
 	return nil
 }
 
+// currentCatalog is the global catalog, read under its lock.
+func currentCatalog() *Catalog {
+	globalCatMu.RLock()
+	defer globalCatMu.RUnlock()
+	return globalCat
+}
+
 // Lookup returns the model entry for a (provider, apiModel) pair using the global catalog.
 // The global catalog is initialized by InitGlobalCatalog at startup.
 //
-// Three layers answer, in order. The catalog (models.json) is the base; the
+// Four layers answer, in order. The catalog (models.json) is the base; the
 // built-in model table covers providers it has no rows for (volcengine,
 // byteplus) and ranks below it; a configured row's own overrides win over
-// both.
+// both; and the home file's row for the model wins over all three (owner
+// 2026-12-13: <home>/models.json is the file a person hand-edits to override
+// default values).
 //
 // A caller that knows only the pair gets a row's overrides only when exactly
 // one configured row names that pair: with several rows naming it, none of
@@ -711,25 +777,35 @@ func InitGlobalCatalog(home string) error {
 // gets gpt-4o's context window), and a custom model that matches nothing has
 // no entry at all.
 func Lookup(provider, apiModel string) (Hit, bool) {
-	hit, ok := LookupCatalog(provider, apiModel)
-	if override, found := modelOverrideForPair(provider, apiModel); found {
-		return applyModelOverride(provider, hit, override), true
+	override, found := modelOverrideForPair(provider, apiModel)
+	// The pair's row lays its capabilities over the pair's own catalog entry:
+	// which entry a catalog key names is the row's to say, so a caller that
+	// knows only the pair keeps the name rule's pick.
+	override.CatalogKey = ""
+	return answerFor(provider, apiModel, override, found)
+}
+
+// answerFor is the one lookup every reader gets a model's answer from, in the
+// order the layers rank: the catalog entry for the pair — or for the catalog
+// key the row names — with the row's own capabilities laid over it, and the
+// home file's rows over both. found says override is a configured row's, which
+// by itself makes the model a hit.
+func answerFor(provider, apiModel string, override ModelOverride, found bool) (Hit, bool) {
+	hit, ok := LookupCatalogFor(provider, apiModel, override.CatalogKey)
+	if found {
+		hit, ok = applyModelOverride(provider, hit, override), true
 	}
-	return hit, ok
+	return currentCatalog().overlayHome(provider, apiModel, hit, ok)
 }
 
 // LookupRow is Lookup for a caller that knows which configured row it asks
 // about (owner 2026-11-10). Two rows may name the same provider/model and carry
 // different capabilities, so the row — not the pair — is the identity: the
-// catalog's entry for the pair, with that row's own overrides laid over it.
-// rowID "" behaves like Lookup.
+// catalog's entry for the pair, with that row's own overrides laid over it,
+// and the home file's row over both. rowID "" behaves like Lookup.
 func LookupRow(rowID, provider, apiModel string) (Hit, bool) {
 	override, found := modelOverrideForRow(strings.TrimSpace(rowID), provider, apiModel)
-	hit, ok := LookupCatalogFor(provider, apiModel, override.CatalogKey)
-	if found {
-		return applyModelOverride(provider, hit, override), true
-	}
-	return hit, ok
+	return answerFor(provider, apiModel, override, found)
 }
 
 // LookupCatalogFor is LookupCatalog for a row that names the catalog entry its
@@ -737,25 +813,27 @@ func LookupRow(rowID, provider, apiModel string) (Hit, bool) {
 // a "provider/model" key: when it names one, that key answers instead of the
 // row's own pair, so "qwen4-max-preview" under catalogKey
 // "alibaba/qwen4-max-preview" reads that entry exactly rather than through the
-// name-matching fallbacks. An empty or unusable key asks the row's own pair.
+// name-matching fallbacks. The home file's row for the row's own pair still
+// lays over that answer. An empty or unusable key asks the row's own pair.
 func LookupCatalogFor(provider, apiModel, catalogKey string) (Hit, bool) {
 	if key := strings.TrimSpace(catalogKey); key != "" {
 		if i := strings.Index(key, "/"); i > 0 && i+1 < len(key) {
-			return LookupCatalog(key[:i], key[i+1:])
+			hit, ok := LookupCatalog(key[:i], key[i+1:])
+			return currentCatalog().overlayHome(provider, apiModel, hit, ok)
 		}
 	}
 	return LookupCatalog(provider, apiModel)
 }
 
 // LookupCatalog is Lookup without the configured-row override layer: the
-// catalog, the built-in model table, and the entry a custom model's name
-// borrows. A surface asking what a model can do *by default* reads this — the
-// models page compares a row's overrides against these values, so an override
-// of the row being edited must not become part of the answer (plan 265).
+// catalog, the built-in model table, the entry a custom model's name borrows,
+// and the home file's rows over them. A surface asking what a model can do
+// *by default* reads this — the models page compares a row's overrides against
+// these values, so an override of the row being edited must not become part of
+// the answer (plan 265). Wherever the home file states a value, that value is
+// the default (owner 2026-12-13).
 func LookupCatalog(provider, apiModel string) (Hit, bool) {
-	globalCatMu.RLock()
-	cat := globalCat
-	globalCatMu.RUnlock()
+	cat := currentCatalog()
 	key := JoinProviderModel(provider, apiModel)
 	var hit Hit
 	ok := false
@@ -781,7 +859,146 @@ func LookupCatalog(provider, apiModel string) (Hit, bool) {
 			hit, ok = hitFromModel(m), true
 		}
 	}
+	return cat.overlayHome(provider, apiModel, hit, ok)
+}
+
+// overlayHome lays the home file's rows over a lookup's answer (owner
+// 2026-12-13). Two home rows can name the model asked about, and the more
+// specific one is laid on last: the home row of the entry the lookup resolved
+// to, then the home row keyed by the row's own provider/model — the name a
+// person reads and writes, which a row whose catalog provider points elsewhere
+// (a Start Plan row filed under zhipuai) never asks the catalog for. The home
+// row alone is enough to answer for a model nothing else describes.
+func (c *Catalog) overlayHome(provider, apiModel string, hit Hit, ok bool) (Hit, bool) {
+	if hit.CatalogID != "" && !hit.BuiltinTable {
+		if e, found := c.homeRow(hit.CatalogID); found {
+			hit = hit.withHome(e)
+		}
+	}
+	own := JoinProviderModel(provider, apiModel)
+	if e, found := c.homeRow(own); found && !strings.EqualFold(strings.TrimSpace(own), strings.TrimSpace(hit.CatalogID)) {
+		hit = hit.withHome(e)
+		if hit.CatalogID == "" {
+			hit.CatalogID = strings.TrimSpace(e.ID)
+		}
+		ok = true
+	}
 	return hit, ok
+}
+
+// homeRow is the home row keyed exactly like key — an entry's id, or a
+// provider/model — compared the way lookups compare ids.
+func (c *Catalog) homeRow(key string) (rawEntry, bool) {
+	if c == nil || len(c.home) == 0 {
+		return rawEntry{}, false
+	}
+	e, found := c.home[strings.ToLower(strings.TrimSpace(key))]
+	return e, found
+}
+
+// HomeOverride is what <home>/models.json states for a model, in the shape a
+// lookup layers (owner 2026-12-13): the home row keyed by catalogKey — the
+// entry a row's data lives under — and, more specific, the one keyed by the
+// model's own provider/model. A nil field is one the home file says nothing
+// about, so whatever another source answers for it stands: a sign-in's
+// listing, a configured row, the shipped catalog. A surface reads it to show
+// what is in force without saying that a file replaced anything. Efforts
+// carries the levels the home row names, without 「none」, which is
+// ReasoningOff.
+func HomeOverride(provider, apiModel, catalogKey string) ModelOverride {
+	cat := currentCatalog()
+	var out ModelOverride
+	if e, found := cat.homeRow(catalogKey); found {
+		out.withHomeRow(e)
+	}
+	own := JoinProviderModel(provider, apiModel)
+	if !strings.EqualFold(strings.TrimSpace(own), strings.TrimSpace(catalogKey)) {
+		if e, found := cat.homeRow(own); found {
+			out.withHomeRow(e)
+		}
+	}
+	return out
+}
+
+// withHomeRow adds what one home row states to the override: a field the row
+// states is set, one it leaves out stays nil.
+func (o *ModelOverride) withHomeRow(e rawEntry) {
+	if e.Limit.Context > 0 {
+		window := int64(e.Limit.Context)
+		o.ContextWindow = &window
+	}
+	if e.Limit.Output > 0 {
+		output := int64(e.Limit.Output)
+		o.MaxOutput = &output
+	}
+	if e.Attachment != nil {
+		o.SupportsImages = e.Attachment
+	}
+	if e.Reasoning != nil {
+		o.CanReason = e.Reasoning
+	}
+	if input := modalitySet(e.Modalities.Input); len(input) > 0 {
+		image, pdf := input[string(ModalityImage)], input[string(ModalityPDF)]
+		video, audio := input[string(ModalityVideo)], input[string(ModalityAudio)]
+		o.SupportsImages, o.SupportsPDF, o.SupportsVideo, o.SupportsAudio = &image, &pdf, &video, &audio
+	}
+	if e.ReasoningOptions != nil {
+		levels, _ := effortsFromOptions(*e.ReasoningOptions, true)
+		// The row's options are the whole answer about levels, the way
+		// Hit.withHome replaces them: an off switch an earlier row named is
+		// not this row's.
+		o.Efforts, o.ReasoningOff = make([]string, 0, len(levels)), nil
+		for _, level := range levels {
+			if level == "none" {
+				off := true
+				o.ReasoningOff = &off
+				continue
+			}
+			o.Efforts = append(o.Efforts, level)
+		}
+	}
+}
+
+// withHome lays what one home row states over a lookup hit: a value the row
+// states replaces the hit's, a value it leaves out keeps it — the field-by-
+// field rule overlayEntry applies to a shipped row, read onto the answer a
+// lookup has already assembled.
+func (h Hit) withHome(e rawEntry) Hit {
+	if e.Limit.Context > 0 {
+		h.ContextWindow = int64(e.Limit.Context)
+	}
+	if e.Limit.Input > 0 {
+		h.InputTokenLimit = int64(e.Limit.Input)
+	}
+	if e.Limit.Output > 0 {
+		h.DefaultMaxTokens = int64(e.Limit.Output)
+	}
+	if e.Attachment != nil {
+		h.SupportsAttachments = *e.Attachment
+	}
+	if e.Reasoning != nil {
+		h.CanReason = *e.Reasoning
+	}
+	if input := modalitySet(e.Modalities.Input); len(input) > 0 {
+		h.SupportsImage = input[string(ModalityImage)]
+		h.SupportsPDF = input[string(ModalityPDF)]
+		h.SupportsVideo = input[string(ModalityVideo)]
+		h.SupportsAudio = input[string(ModalityAudio)]
+	}
+	if e.ReasoningOptions != nil {
+		h.ReasoningOptions = append([]ReasoningOption(nil), (*e.ReasoningOptions)...)
+		h.ReasoningKnown = true
+	}
+	if hash := strings.TrimSpace(e.CompHash); hash != "" {
+		h.CompHash = hash
+	}
+	if kind := strings.TrimSpace(e.Type); kind != "" {
+		h.Kind = kind
+	}
+	if status := strings.TrimSpace(e.Status); status != "" {
+		h.Status = status
+	}
+	return h
 }
 
 func hitFromModel(m Model) Hit {
@@ -910,10 +1127,14 @@ func overrideForPairLocked(provider, apiModel string) (ModelOverride, bool) {
 // OverlayModelOverride lays one row's capabilities over a hit — the same
 // projection applyModelOverride makes, exported for a caller that read the row
 // live (a dispatch on a model the turn's configuration does not know yet, owner
-// 2026-11-10). A field the row says nothing about keeps the catalog's value.
-// provider is the row's own, not the catalog entry's it may borrow.
-func OverlayModelOverride(provider string, hit Hit, override ModelOverride) Hit {
-	return applyModelOverride(provider, hit, override)
+// 2026-11-10). A field the row says nothing about keeps the hit's value. The
+// home file's rows for (provider, apiModel) go over both, the way LookupRow
+// lays them (owner 2026-12-13). provider is the row's own, not the catalog
+// entry's it may borrow.
+func OverlayModelOverride(provider, apiModel string, hit Hit, override ModelOverride) Hit {
+	hit = applyModelOverride(provider, hit, override)
+	hit, _ = currentCatalog().overlayHome(provider, apiModel, hit, true)
+	return hit
 }
 
 // applyModelOverride lays one configured row's capabilities over a hit. A row
@@ -1054,10 +1275,11 @@ func ReasoningEffortsRow(rowID, provider, apiModel string) (levels []string, kno
 // picker reads: the catalog's vendor levels are the single source when it
 // describes the model and the provider is not login-backed, and the row's
 // own levels are read only where the catalog misses or for a login-backed
-// provider (owner 2026-12-05).
+// provider (owner 2026-12-05) — and the home file's row is over both (owner
+// 2026-12-13).
 func ReasoningEffortsWithOverride(provider, apiModel string, override ModelOverride) (levels []string, known bool) {
-	hit, _ := LookupCatalogFor(provider, apiModel, override.CatalogKey)
-	return applyModelOverride(provider, hit, override).ReasoningEfforts()
+	hit, _ := answerFor(provider, apiModel, override, true)
+	return hit.ReasoningEfforts()
 }
 
 // LoginBackedProvider reports whether provider's catalog belongs to an account
@@ -1185,6 +1407,28 @@ func FormatProviderModelDisplay(provider, model string) string {
 		return FormatProviderModel(provider, name)
 	}
 	return FormatProviderModel(provider, model)
+}
+
+// RowDisplayProvider is the provider a person reads a configured row by: the
+// row's own, except for a custom row that names the provider whose data
+// describes its model (catalog_provider) — that one is named by it (owner
+// 2026-12-14). Two custom rows of one model against two gateways read the
+// same otherwise, and only the endpoint told them apart. Identity is not this
+// function's: requests, keys and picks keep the row's own provider.
+func RowDisplayProvider(provider, catalogProvider string) string {
+	catalogProvider = strings.Trim(strings.TrimSpace(catalogProvider), "/")
+	if catalogProvider != "" && strings.EqualFold(strings.TrimSpace(provider), customModelProvider) {
+		return catalogProvider
+	}
+	return strings.TrimSpace(provider)
+}
+
+// FormatRowModelDisplay is FormatProviderModelDisplay for a configured row
+// that may name a catalog provider: the label reads by the provider the row
+// is displayed as (RowDisplayProvider). The display name is asked of that
+// provider's listing, the way it is for every other row.
+func FormatRowModelDisplay(provider, model, catalogProvider string) string {
+	return FormatProviderModelDisplay(RowDisplayProvider(provider, catalogProvider), model)
 }
 
 func ParseProviderModelLabel(label string) (string, string) {

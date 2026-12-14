@@ -1519,7 +1519,7 @@ func (r *Reducer) cancelInFlightQueryCards(runID, ownerAgentID string) []Frame {
 // openPlanReviewCard opens the plan review's card: one task, waiting, named
 // for what the review is of. The review request is the dispatch — the
 // reviewer's spawned event names the ReviewID as its parent tool call.
-func (r *Reducer) openPlanReviewCard(reviewID, provider, model string) *fanoutState {
+func (r *Reducer) openPlanReviewCard(reviewID, provider, model, catalogProvider string) *fanoutState {
 	stepID := strings.TrimSpace(reviewID)
 	if fs := r.findFanoutByStepID(stepID); fs != nil {
 		return fs
@@ -1528,7 +1528,7 @@ func (r *Reducer) openPlanReviewCard(reviewID, provider, model string) *fanoutSt
 		StepID:       stepID,
 		Verb:         "review",
 		RunID:        r.activeRunID,
-		ReviewTarget: llm.FormatProviderModelDisplay(provider, model),
+		ReviewTarget: llm.FormatRowModelDisplay(provider, model, catalogProvider),
 		Tasks: []FanoutTaskState{{
 			Title:        "Plan review",
 			SubagentType: run.PlanReviewSubagentType,
@@ -2110,10 +2110,10 @@ func (r *Reducer) Reduce(msg any) EventResult {
 		r.dropCardTaskOfAgent(agentID)
 		return EventResult{Frames: append(append(append(flushed, closing...), card), extra...)}
 	case PlanReviewStartedMsg:
-		fs := r.openPlanReviewCard(m.ReviewID, m.Provider, m.Model)
+		fs := r.openPlanReviewCard(m.ReviewID, m.Provider, m.Model, m.CatalogProvider)
 		return EventResult{Frames: []Frame{r.emitFanoutFrame(fs)}}
 	case PlanReviewReviewedMsg:
-		fs := r.openPlanReviewCard(m.ReviewID, m.Provider, m.Model)
+		fs := r.openPlanReviewCard(m.ReviewID, m.Provider, m.Model, m.CatalogProvider)
 		task := &fs.Tasks[0]
 		outcome := strings.TrimSpace(m.Outcome)
 		switch outcome {

@@ -1332,3 +1332,26 @@ func TestDefaultModelIndexFollowsTheQuota(t *testing.T) {
 	require.Empty(t, ModelChoices(spent, "main"))
 	require.Equal(t, -1, defaultModelIndex(spent, "main", nil))
 }
+
+// Two custom rows of one model that differ only in the provider whose data
+// describes them (catalog_provider) used to read the same in every picker —
+// 「custom/deepseek-v4.1-flash」 twice — so a person could tell them apart only
+// by the endpoint (owner 2026-12-14). The label names the data provider
+// instead of the custom placeholder, and the choice carries it so a surface
+// that draws provider and model separately can do the same. Identity is
+// untouched: a pick still stores the row's id and the wire provider/model.
+func TestModelChoicesNameACustomRowByItsDataProvider(t *testing.T) {
+	installRepoCatalog(t)
+	cfg := &appcfg.Root{LLMModels: []appcfg.LLMModelConfig{
+		{ID: "via-step", Provider: "custom", Model: "deepseek-v4.1-flash", BaseURL: "https://relay-a.test/v1", APIPath: "/chat/completions", CatalogProvider: "stepfun"},
+		{ID: "via-neco", Provider: "custom", Model: "deepseek-v4.1-flash", BaseURL: "https://relay-b.test/v1", APIPath: "/chat/completions", CatalogProvider: "necoapi"},
+		{ID: "bare", Provider: "custom", Model: "deepseek-v4.1-flash", BaseURL: "https://relay-c.test/v1", APIPath: "/chat/completions"},
+	}}
+	labels := map[string]string{}
+	for _, choice := range ModelChoices(cfg, "main") {
+		labels[choice.ID] = choice.Label
+	}
+	require.Equal(t, "stepfun/deepseek-v4.1-flash", labels["via-step"], "a custom row is named by the provider whose data describes it")
+	require.Equal(t, "necoapi/deepseek-v4.1-flash", labels["via-neco"])
+	require.Equal(t, "custom/deepseek-v4.1-flash", labels["bare"], "a custom row that names no data provider keeps the placeholder")
+}

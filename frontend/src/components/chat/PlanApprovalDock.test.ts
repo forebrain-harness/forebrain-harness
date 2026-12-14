@@ -160,6 +160,34 @@ describe('PlanApprovalDock', () => {
     withModels.wrapper.unmount()
   })
 
+  // Two custom rows of one model are two reviewers, and the card names each by
+  // the provider whose data describes it — the label the engine sends — never
+  // as 「custom/<model>」 twice (owner 2026-12-14). An offer recorded before the
+  // label was carried still reads by its own halves, as it always did.
+  it('names a custom reviewer by the provider whose data describes it', async () => {
+    const reviewers = [
+      { id: 'via-minimax', provider: 'custom', model: 'minimax-m4', label: 'minimax/minimax-m4', current: true },
+      { id: 'via-autocode', provider: 'custom', model: 'minimax-m4', label: 'autocode/minimax-m4' },
+      { id: 'bare', provider: 'custom', model: 'bare-model', modelName: 'bare-model' },
+    ]
+    // The review in flight names its reviewer.
+    const running = mountDock(exitPlanAction('act-exit'), {
+      planReviewActive: { reviewId: 'r1', provider: 'custom', model: 'minimax-m4', label: 'autocode/minimax-m4', agentId: 'agent-r1' },
+    })
+    await flushPromises()
+    expect(running.wrapper.get('[data-testid="exit-plan-approval"]').text()).toContain('autocode/minimax-m4')
+    running.wrapper.unmount()
+
+    // The list the ask-review verdict opens.
+    const dock = mountDock(exitPlanAction('act-exit'), { planReviewModels: reviewers })
+    await flushPromises()
+    await dock.wrapper.get('[data-testid="exit-plan-ask-review"]').trigger('click')
+    await nextTick()
+    const models = dock.wrapper.findAll('[data-testid="plan-review-model"]')
+    expect(models.map((m) => m.text())).toEqual(['minimax/minimax-m4当前', 'autocode/minimax-m4', 'custom/bare-model'])
+    dock.wrapper.unmount()
+  })
+
   // plan 283: handing the plan to another model is a verdict of its own, and
   // "review it again" continues the reviewer the user already asked. Both rows
   // appear only when the engine says they can, and the picker's caption says

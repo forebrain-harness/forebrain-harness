@@ -309,7 +309,7 @@ func systemSubagentRow(cfg *config.Root, name string) subagentRow {
 			// A reference that resolves to no row is not claimed: the engine
 			// would not run on it either.
 			if resolved, ok := config.ResolveModelRef(cfg, "main", ref); ok {
-				row.GlobalModelLabel = llm.FormatProviderModelDisplay(resolved.Provider, resolved.Model)
+				row.GlobalModelLabel = llm.FormatRowModelDisplay(resolved.Provider, resolved.Model, resolved.CatalogProvider)
 				row.GlobalReasoningEffort = strings.TrimSpace(entry.ReasoningEffort)
 			}
 		}
@@ -408,7 +408,7 @@ func subagentRowModelFields(row *subagentRow, entry config.AgentLLMProviderConfi
 	row.ModelID = strings.TrimSpace(entry.ID)
 	row.ModelProvider = strings.TrimSpace(entry.Provider)
 	row.Model = strings.TrimSpace(entry.Model)
-	row.ModelLabel = llm.FormatProviderModelDisplay(entry.Provider, entry.Model)
+	row.ModelLabel = llm.FormatRowModelDisplay(entry.Provider, entry.Model, entry.CatalogProvider)
 	row.ModelEndpoint = turn.ModelEndpointLabel(entry.BaseURL, entry.APIPath, entry.URLVerbatim)
 }
 
@@ -873,7 +873,7 @@ func (s *Server) handleAgentModelOptions(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "no configuration is bound", http.StatusServiceUnavailable)
 		return
 	}
-	writeAgentsJSON(w, map[string]any{"options": s.sessionModelOptions(cfg, id)})
+	writeAgentsJSON(w, map[string]any{"options": s.sessionModelOptions(r, cfg, id)})
 }
 
 // --- write endpoints --------------------------------------------------------

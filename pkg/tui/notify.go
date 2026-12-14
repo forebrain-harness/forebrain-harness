@@ -334,7 +334,7 @@ func imageRejectedLine(p event.ImageRejectedPayload) string {
 	model := strings.TrimSpace(p.Model)
 	label := ""
 	if model != "" {
-		label = llm.FormatProviderModelDisplay(strings.TrimSpace(p.Provider), model)
+		label = llm.FormatRowModelDisplay(strings.TrimSpace(p.Provider), model, p.CatalogProvider)
 	}
 	sentence := "an image in this turn was rejected by the provider; it was sent as a text note instead"
 	if label != "" {
@@ -475,8 +475,11 @@ type SubagentSpawnedMsg struct {
 	// dispatch: an override the user picked, a type's own chain, or nothing —
 	// which means the conversation's model, and is left for the footer to
 	// name only when the spawn actually said one.
-	ModelProvider   string
-	Model           string
+	ModelProvider string
+	Model         string
+	// CatalogProvider is the provider whose data describes the model's row,
+	// for a custom row: the footer names the row by it (owner 2026-12-14).
+	CatalogProvider string
 	ReasoningEffort string
 	Timestamp       time.Time
 }
@@ -561,6 +564,9 @@ type PlanReviewStartedMsg struct {
 	ReviewID string
 	Provider string
 	Model    string
+	// CatalogProvider is the provider whose data describes the reviewer's
+	// row: the review card names a custom reviewer by it (owner 2026-12-14).
+	CatalogProvider string
 }
 
 // PlanReviewReviewedMsg closes the card PlanReviewStartedMsg opened, with the
@@ -571,8 +577,10 @@ type PlanReviewReviewedMsg struct {
 	ReviewID string
 	Provider string
 	Model    string
-	Outcome  string
-	Error    string
+	// CatalogProvider, as on PlanReviewStartedMsg.
+	CatalogProvider string
+	Outcome         string
+	Error           string
 }
 
 type ApproveFn func(ApprovalSubmit)
@@ -1024,7 +1032,7 @@ func (s *ChatSession) publishRunEvent(ctx context.Context, evt event.RunEvent) e
 	case event.RunEventSubagentSpawned:
 		var p event.SubagentSpawnedPayload
 		if json.Unmarshal(evt.Payload, &p) == nil {
-			s.notifyUIForSession(evt.SessionID, SubagentSpawnedMsg{AgentID: p.AgentID, AgentType: p.AgentType, TaskID: p.TaskID, Title: p.Title, Task: p.Task, ParentToolCallID: p.ParentToolCallID, TaskIndex: p.TaskIndex, ExecutionID: p.ExecutionID, ModelProvider: p.ModelProvider, Model: p.Model, ReasoningEffort: p.ReasoningEffort, Timestamp: evt.CreatedAt})
+			s.notifyUIForSession(evt.SessionID, SubagentSpawnedMsg{AgentID: p.AgentID, AgentType: p.AgentType, TaskID: p.TaskID, Title: p.Title, Task: p.Task, ParentToolCallID: p.ParentToolCallID, TaskIndex: p.TaskIndex, ExecutionID: p.ExecutionID, ModelProvider: p.ModelProvider, Model: p.Model, CatalogProvider: p.CatalogProvider, ReasoningEffort: p.ReasoningEffort, Timestamp: evt.CreatedAt})
 		}
 	case event.RunEventSubagentEnded:
 		var p event.SubagentEndedPayload
@@ -1098,12 +1106,12 @@ func (s *ChatSession) publishRunEvent(ctx context.Context, evt event.RunEvent) e
 	case event.RunEventPlanReviewStarted:
 		var p event.PlanReviewStartedPayload
 		if json.Unmarshal(evt.Payload, &p) == nil {
-			s.notifyUIForSession(evt.SessionID, PlanReviewStartedMsg{ReviewID: p.ReviewID, Provider: p.Provider, Model: p.Model})
+			s.notifyUIForSession(evt.SessionID, PlanReviewStartedMsg{ReviewID: p.ReviewID, Provider: p.Provider, Model: p.Model, CatalogProvider: p.CatalogProvider})
 		}
 	case event.RunEventPlanReviewed:
 		var p event.PlanReviewedPayload
 		if json.Unmarshal(evt.Payload, &p) == nil {
-			s.notifyUIForSession(evt.SessionID, PlanReviewReviewedMsg{ReviewID: p.ReviewID, Provider: p.Provider, Model: p.Model, Outcome: p.Outcome, Error: p.Error})
+			s.notifyUIForSession(evt.SessionID, PlanReviewReviewedMsg{ReviewID: p.ReviewID, Provider: p.Provider, Model: p.Model, CatalogProvider: p.CatalogProvider, Outcome: p.Outcome, Error: p.Error})
 		}
 	case event.RunEventContextCompacting:
 		var p event.ContextCompactingPayload

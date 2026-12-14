@@ -221,6 +221,28 @@ describe('ModelChip', () => {
     expect(options[0].text()).toContain('eu-7.test')
   })
 
+  // Two custom rows of one model against two gateways used to read as
+  // 「自定义 deepseek-v4.1-flash」 twice, tellable only by the address. A custom
+  // row that names the provider whose data describes it is named by that
+  // provider (owner 2026-12-14); the row's own provider stays `custom`.
+  it('names a custom row by the provider whose data describes it', async () => {
+    const twins: SessionModelOption[] = [
+      { id: 'via-step', provider: 'custom', providerName: '阶跃星辰', model: 'deepseek-v4.1-flash', modelName: 'deepseek-v4.1-flash', label: 'stepfun/deepseek-v4.1-flash', baseUrl: 'https://relay-0.test/v1', apiPath: '/chat/completions', efforts: [] },
+      { id: 'via-neco', provider: 'custom', providerName: 'necoapi', model: 'deepseek-v4.1-flash', modelName: 'deepseek-v4.1-flash', label: 'necoapi/deepseek-v4.1-flash', baseUrl: 'https://relay-1.test/v1', apiPath: '/chat/completions', efforts: [] },
+      { id: 'bare', provider: 'custom', providerName: '自定义', model: 'deepseek-v4.1-flash', modelName: 'deepseek-v4.1-flash', label: 'custom/deepseek-v4.1-flash', baseUrl: 'https://relay-2.test/v1', apiPath: '/chat/completions', efforts: [] },
+    ]
+    const wrapper = mountChip({ options: twins, selection: { modelId: 'via-step', provider: 'custom', model: 'deepseek-v4.1-flash', effort: '' } })
+    await wrapper.find('[data-testid="model-chip"]').trigger('click')
+
+    const options = wrapper.findAll('[role="option"]')
+    expect(options).toHaveLength(3)
+    expect(options[0].text()).toContain('阶跃星辰')
+    expect(options[0].text()).not.toContain('自定义')
+    expect(options[1].text()).toContain('necoapi')
+    expect(options[1].text()).not.toContain('阶跃')
+    expect(options[2].text()).toContain('自定义')
+  })
+
   it('has no filter for a short list', async () => {
     const wrapper = mountChip()
     await wrapper.find('[data-testid="model-chip"]').trigger('click')

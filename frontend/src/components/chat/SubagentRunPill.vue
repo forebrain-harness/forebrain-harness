@@ -113,6 +113,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { ScrollText, TriangleAlert } from 'lucide-vue-next'
 import type { SubagentTranscript } from '@/composables/useChatStream'
+import { modelEventLabel } from '@/lib/api'
 import { formatTokenCount } from '@/lib/forebrainGatewayRuntime'
 import { effortLevelLabel } from '@/lib/effortLabel'
 import { useI18n } from '@/locales'
@@ -145,7 +146,14 @@ const effort = computed(() => {
   const value = String(props.record.reasoningEffort ?? '').trim()
   return value ? effortLevelLabel(value) : ''
 })
-const modelLine = computed(() => (provider.value ? `${provider.value}/${modelDisplay.value}` : modelDisplay.value))
+const modelLine = computed(() =>
+  modelEventLabel({
+    provider: provider.value,
+    model: model.value,
+    modelName: modelName.value,
+    catalogProvider: props.record.catalogProvider,
+  }),
+)
 const usage = computed(() => {
   const input = formatTokenCount(props.record.inputTokens)
   const output = formatTokenCount(props.record.outputTokens)

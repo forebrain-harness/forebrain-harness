@@ -29,7 +29,7 @@ func (o *approvalOverlay) applyPlanReviewFilter() {
 	o.planReviewFiltered = o.planReviewFiltered[:0]
 	ranks := make(map[int]int, len(o.req.PlanReviewModels))
 	for i, model := range o.req.PlanReviewModels {
-		name := planReviewModelDisplay(model.Provider, model.Model)
+		name := planReviewModelDisplay(model.Provider, model.Model, model.CatalogProvider)
 		if rank := pickerMatchRank(name, model.Endpoint, query); rank >= 0 {
 			o.planReviewFiltered = append(o.planReviewFiltered, i)
 			ranks[i] = rank

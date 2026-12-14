@@ -311,14 +311,14 @@ func approvalConfirmationText(req turn.ToolApprovalRequest, decision turn.ToolAp
 	// confirmation says what was set in motion rather than what was allowed.
 	if decision.RequestPlanReview != nil {
 		return "You asked " + planReviewModelDisplay(
-			decision.RequestPlanReview.Provider, decision.RequestPlanReview.Model,
+			decision.RequestPlanReview.Provider, decision.RequestPlanReview.Model, decision.RequestPlanReview.CatalogProvider,
 		) + " to review the plan" + approvalEffortSuffix(decision.Effort), true
 	}
 	// Continuing the previous review decides nothing either; the line says
 	// who is looking again, from the gate's own record of that review.
 	if decision.RequestPlanReviewAgain && req.PreviousPlanReview != nil {
 		return "You asked " + planReviewModelDisplay(
-			req.PreviousPlanReview.Model.Provider, req.PreviousPlanReview.Model.Model,
+			req.PreviousPlanReview.Model.Provider, req.PreviousPlanReview.Model.Model, req.PreviousPlanReview.Model.CatalogProvider,
 		) + " to review the plan again", true
 	}
 
@@ -344,7 +344,7 @@ func approvalConfirmationText(req turn.ToolApprovalRequest, decision turn.ToolAp
 		switch {
 		case decision.Approved && decision.HandOffModel != nil:
 			return "You approved forebrain to exit plan mode and hand off to " + planReviewModelDisplay(
-				decision.HandOffModel.Provider, decision.HandOffModel.Model,
+				decision.HandOffModel.Provider, decision.HandOffModel.Model, decision.HandOffModel.CatalogProvider,
 			) + approvalEffortSuffix(decision.Effort), true
 		case decision.Approved:
 			return "You approved forebrain to exit plan mode", true

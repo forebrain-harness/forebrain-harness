@@ -1029,6 +1029,11 @@ type Model struct {
 	ID       string
 	Provider string
 	Model    string
+	// CatalogProvider is the provider whose data describes the row this
+	// reviewer is, for a custom row: the reviewer is named by it on every
+	// surface (owner 2026-12-14). Set from the offer the user picked; empty
+	// when the row names none, and the reviewer is named as before.
+	CatalogProvider string
 	// Effort is the reasoning level the user picked for this dispatch, empty
 	// when they picked none and the row's own configuration decides.
 	Effort string
@@ -1037,7 +1042,7 @@ type Model struct {
 // Display renders the model for a UI row or a confirmation line, in the same
 // "provider/model" form the rest of the UI uses.
 func (m Model) Display() string {
-	return llm.FormatProviderModelDisplay(m.Provider, m.Model)
+	return llm.FormatRowModelDisplay(m.Provider, m.Model, m.CatalogProvider)
 }
 
 // Request is the bounded material for one review: the plan, and nothing else.
@@ -1372,14 +1377,15 @@ func PlanReviewModelOptions(cfg *appcfg.Root, agentName, currentID, currentProvi
 			effort = preferredEffort
 		}
 		out = append(out, PlanReviewModelOption{
-			ID:           strings.TrimSpace(entry.ID),
-			Provider:     provider,
-			Model:        model,
-			ModelName:    llm.ListingDisplayName(provider, model),
-			Current:      current,
-			Preferred:    preferredRow,
-			Endpoint:     ModelEndpointLabel(entry.BaseURL, entry.APIPath, entry.URLVerbatim),
-			EndpointTail: endpointTail(entry),
+			ID:              strings.TrimSpace(entry.ID),
+			Provider:        provider,
+			Model:           model,
+			CatalogProvider: strings.TrimSpace(entry.CatalogProvider),
+			ModelName:       llm.ListingDisplayName(llm.RowDisplayProvider(provider, entry.CatalogProvider), model),
+			Current:         current,
+			Preferred:       preferredRow,
+			Endpoint:        ModelEndpointLabel(entry.BaseURL, entry.APIPath, entry.URLVerbatim),
+			EndpointTail:    endpointTail(entry),
 			// The offer carries the row's thinking levels so picking a model
 			// can open a second screen on them: the levels the row offers, in
 			// the one order every picker draws, and the one the row is
@@ -1480,6 +1486,9 @@ func PlanReviewsForAction(ctx context.Context, log PlanReviewLog, sessionID, act
 				ID:       strings.TrimSpace(payload.ModelID),
 				Provider: strings.TrimSpace(payload.Provider),
 				Model:    strings.TrimSpace(payload.Model),
+				// Read back off the event, so a review recorded by a custom
+				// row is still named by its data provider when it is shown.
+				CatalogProvider: strings.TrimSpace(payload.CatalogProvider),
 			},
 			Text:     payload.Text,
 			Duration: time.Duration(payload.DurationMs) * time.Millisecond,
@@ -1500,11 +1509,12 @@ func planReviewNotesFrom(results []PlanReviewResult) []PlanReviewNote {
 	notes := make([]PlanReviewNote, 0, len(results))
 	for _, result := range results {
 		notes = append(notes, PlanReviewNote{
-			Provider:  result.Model.Provider,
-			Model:     result.Model.Model,
-			ModelName: llm.ListingDisplayName(result.Model.Provider, result.Model.Model),
-			Text:      result.Text,
-			Duration:  result.Duration,
+			Provider:        result.Model.Provider,
+			Model:           result.Model.Model,
+			CatalogProvider: result.Model.CatalogProvider,
+			ModelName:       llm.ListingDisplayName(llm.RowDisplayProvider(result.Model.Provider, result.Model.CatalogProvider), result.Model.Model),
+			Text:            result.Text,
+			Duration:        result.Duration,
 		})
 	}
 	return notes
@@ -1520,6 +1530,9 @@ type PlanReviewInFlight struct {
 	Provider  string
 	Model     string
 	ModelName string
+	// CatalogProvider is the provider whose data describes the reviewer's
+	// row; a surface names a custom reviewer by it (owner 2026-12-14).
+	CatalogProvider string
 	// AgentID is the reviewer's roster key, from the subagent_spawned event
 	// whose parent tool call is the review. It is what a surface cancels to
 	// stop the review, the same way it stops any other subagent.
@@ -1563,11 +1576,12 @@ func ActivePlanReview(ctx context.Context, log PlanReviewLog, sessionID, actionI
 			continue
 		}
 		open := PlanReviewInFlight{
-			ReviewID:  payload.ReviewID,
-			Provider:  strings.TrimSpace(payload.Provider),
-			Model:     strings.TrimSpace(payload.Model),
-			ModelName: llm.ListingDisplayName(strings.TrimSpace(payload.Provider), strings.TrimSpace(payload.Model)),
-			AgentID:   planReviewerAgentID(ctx, log, sessionID, payload.ReviewID),
+			ReviewID:        payload.ReviewID,
+			Provider:        strings.TrimSpace(payload.Provider),
+			Model:           strings.TrimSpace(payload.Model),
+			CatalogProvider: strings.TrimSpace(payload.CatalogProvider),
+			ModelName:       llm.ListingDisplayName(llm.RowDisplayProvider(payload.Provider, payload.CatalogProvider), strings.TrimSpace(payload.Model)),
+			AgentID:         planReviewerAgentID(ctx, log, sessionID, payload.ReviewID),
 		}
 		return open, true
 	}
@@ -1689,11 +1703,13 @@ func LatestPlanReviewVerdict(ctx context.Context, log PlanReviewLog, sessionID s
 			continue
 		}
 		provider, model := strings.TrimSpace(payload.Provider), strings.TrimSpace(payload.Model)
+		catalogProvider := strings.TrimSpace(payload.CatalogProvider)
 		return PlanReviewVerdict{
-			Provider:  provider,
-			Model:     model,
-			ModelName: llm.ListingDisplayName(provider, model),
-			Line:      line,
+			Provider:        provider,
+			Model:           model,
+			CatalogProvider: catalogProvider,
+			ModelName:       llm.ListingDisplayName(llm.RowDisplayProvider(provider, catalogProvider), model),
+			Line:            line,
 		}, true
 	}
 	return PlanReviewVerdict{}, false
@@ -1807,9 +1823,10 @@ func continuesReviewID(again *PlanReviewAgain) string {
 // reported through the closing event.
 func RunPlanReview(ctx context.Context, in PlanReviewRun) error {
 	model := Model{
-		ID:       strings.TrimSpace(in.Model.ID),
-		Provider: strings.TrimSpace(in.Model.Provider),
-		Model:    strings.TrimSpace(in.Model.Model),
+		ID:              strings.TrimSpace(in.Model.ID),
+		Provider:        strings.TrimSpace(in.Model.Provider),
+		Model:           strings.TrimSpace(in.Model.Model),
+		CatalogProvider: strings.TrimSpace(in.Model.CatalogProvider),
 		// The level the user picked rides through to the dispatch: dropping it
 		// here would be a silent "you chose, nothing happened".
 		Effort: strings.TrimSpace(in.Model.Effort),
@@ -1835,14 +1852,16 @@ func RunPlanReview(ctx context.Context, in PlanReviewRun) error {
 			ActionID: actionID, ReviewID: reviewID,
 			ModelID: model.ID, Provider: model.Provider, Model: model.Model,
 			ModelName:         llm.ListingDisplayName(model.Provider, model.Model),
+			CatalogProvider:   model.CatalogProvider,
 			ContinuesReviewID: continuesReviewID(in.Again),
 		}, time.Now()))
 	finish := func(outcome string, err error, text string, duration time.Duration) {
 		reviewed := event.PlanReviewedPayload{
 			ActionID: actionID, ReviewID: reviewID,
 			ModelID: model.ID, Provider: model.Provider, Model: model.Model,
-			ModelName: llm.ListingDisplayName(model.Provider, model.Model),
-			Text:      text, DurationMs: duration.Milliseconds(), Outcome: outcome,
+			ModelName:       llm.ListingDisplayName(model.Provider, model.Model),
+			CatalogProvider: model.CatalogProvider,
+			Text:            text, DurationMs: duration.Milliseconds(), Outcome: outcome,
 		}
 		if err != nil && outcome == planReviewOutcomeFailed {
 			reviewed.Error = strings.TrimSpace(err.Error())

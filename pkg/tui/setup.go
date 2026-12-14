@@ -2549,19 +2549,45 @@ type offerModelFacts struct {
 	Features []string
 }
 
-// offerFacts reads one offer's listing into the facts both surfaces show.
+// offerFacts reads one offer's listing into the facts both surfaces show: the
+// listing's own, with the home models.json's row for the model over them
+// (owner 2026-12-13) — that row is the top layer once the model is stored, so
+// the picker shows the window that will be in force, not one a file overrides.
 func offerFacts(offer subscription.Offer) offerModelFacts {
 	facts := offerModelFacts{}
-	if offer.ContextWindow > 0 {
-		facts.Window = formatTokensCompact(int(offer.ContextWindow)) + " window"
+	window, output := offer.ContextWindow, offer.MaxOutputTokens
+	levels, off := offer.Efforts, offer.ReasoningOff != nil && *offer.ReasoningOff
+	home := llm.HomeOverride(offer.Provider, offer.Model, llm.JoinProviderModel(offer.CatalogProvider, offer.Model))
+	if home.ContextWindow != nil {
+		window = *home.ContextWindow
 	}
-	if offer.MaxOutputTokens > 0 {
-		facts.Output = "out " + formatTokensCompact(int(offer.MaxOutputTokens))
+	if home.MaxOutput != nil {
+		output = *home.MaxOutput
 	}
-	facts.Levels = append([]string(nil), offer.Efforts...)
-	facts.Off = offer.ReasoningOff != nil && *offer.ReasoningOff
+	if home.Efforts != nil || home.ReasoningOff != nil {
+		levels, off = home.Efforts, home.ReasoningOff != nil && *home.ReasoningOff
+	}
+	if window > 0 {
+		facts.Window = formatTokensCompact(int(window)) + " window"
+	}
+	if output > 0 {
+		facts.Output = "out " + formatTokensCompact(int(output))
+	}
+	facts.Levels = append([]string(nil), levels...)
+	facts.Off = off
+	homeInputs := map[llm.Modality]*bool{
+		llm.ModalityImage: home.SupportsImages,
+		llm.ModalityPDF:   home.SupportsPDF,
+		llm.ModalityVideo: home.SupportsVideo,
+		llm.ModalityAudio: home.SupportsAudio,
+	}
 	for _, kind := range inputKinds {
-		if offer.Modalities.Supports(offerModality(kind.ID)) {
+		modality := offerModality(kind.ID)
+		supported := offer.Modalities.Supports(modality)
+		if stated := homeInputs[modality]; stated != nil {
+			supported = *stated
+		}
+		if supported {
 			facts.Inputs = append(facts.Inputs, kind.Label)
 		}
 	}

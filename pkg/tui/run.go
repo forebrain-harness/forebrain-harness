@@ -1278,7 +1278,7 @@ func noteSubagentSpawnedFacts(renderer *Renderer, msg SubagentSpawnedMsg) {
 		return
 	}
 	renderer.NoteSubagentSpawned(msg.AgentID, msg.AgentType, ComposerFooter{
-		Model:           subagentModelFooterLabel(msg.ModelProvider, msg.Model),
+		Model:           subagentModelFooterLabel(msg.ModelProvider, msg.Model, msg.CatalogProvider),
 		ReasoningEffort: strings.TrimSpace(msg.ReasoningEffort),
 	})
 }
@@ -1289,13 +1289,13 @@ func noteSubagentSpawnedFacts(renderer *Renderer, msg SubagentSpawnedMsg) {
 // with the spacing a display string may carry normalized away. Empty when the
 // spawn named no model — a view the spawn said nothing about names nothing
 // rather than borrowing the conversation's.
-func subagentModelFooterLabel(provider, model string) string {
+func subagentModelFooterLabel(provider, model, catalogProvider string) string {
 	provider = strings.TrimSpace(provider)
 	model = strings.ReplaceAll(strings.TrimSpace(model), " / ", "/")
 	if model == "" {
 		return ""
 	}
-	return llm.FormatProviderModelDisplay(provider, model)
+	return llm.FormatRowModelDisplay(provider, model, catalogProvider)
 }
 
 func summarizeComposerReasoningEffort(session Session) string {

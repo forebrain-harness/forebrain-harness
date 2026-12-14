@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -523,6 +524,57 @@ func TestLLMModelsAPICatalogCaps(t *testing.T) {
 		require.False(t, *body.Images, rec.Body.String())
 		require.Equal(t, "mistralish/mistral-large", body.CatalogID)
 	})
+}
+
+// The drawer shows what is in force: a stored value the home models.json
+// replaces is not reported as the row's, so the form opens on the default —
+// the window the footer reads — and nothing says a file overrode it (owner
+// 2026-12-13). A value the home file says nothing about stays the row's.
+func TestLLMModelsAPIReportsOnlyTheCapsInForce(t *testing.T) {
+	s, do := modelsPageServer(t)
+	dir := t.TempDir()
+	shipped, home := filepath.Join(dir, "shipped", "models.json"), filepath.Join(dir, "home", "models.json")
+	for path, body := range map[string]string{
+		shipped: `{"minimax/MiniMax-M3.1-Flash":{"id":"minimax/MiniMax-M3.1-Flash","attachment":true,"limit":{"context":1000000,"output":524288}}}`,
+		home:    `{"minimax-mcode/MiniMax-M3.1-Flash":{"id":"minimax-mcode/MiniMax-M3.1-Flash","limit":{"context":1000000,"output":512000}}}`,
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o644))
+	}
+	cat, err := llm.LoadWithSupplement(shipped, home)
+	require.NoError(t, err)
+	llm.SetGlobalCatalogForTest(cat)
+	t.Cleanup(func() {
+		if data, err := llm.RepoModelsJSONForTest(); err == nil {
+			if embedded, err := llm.Parse(data); err == nil {
+				llm.SetGlobalCatalogForTest(embedded)
+			}
+		}
+	})
+
+	// The row as its sign-in stored it: the listing's window and output cap
+	// as its own, and minimax as the provider its data lives under.
+	empty, yes, catalog := "", true, "minimax"
+	window, output := int64(500000), int64(128000)
+	id, err := process.UpsertLLMModel(context.Background(), s.Env.SQL, process.LLMModelInput{
+		Provider: "minimax-mcode", Model: "MiniMax-M3.1-Flash",
+		BaseURL: "https://agent.minimax.io/mavis/api/v1/llm", APIPath: "/v1/messages",
+		APIKey: &empty, Source: "minimax-mcode", CatalogProvider: &catalog,
+		CapContextWindow: &window, CapMaxOutput: &output, CapImages: &yes,
+	})
+	require.NoError(t, err)
+
+	rows, _ := llmModelRows(t, do)
+	row := llmModelByID(t, rows, id)
+	caps, defaults := llmModelCapsOf(t, row["caps"]), llmModelCapsOf(t, row["catalog_caps"])
+	require.Nil(t, caps.ContextWindow, "a window the home file replaces is not the row's to show")
+	require.Nil(t, caps.MaxOutput, "an output limit the home file replaces is not the row's to show")
+	require.NotNil(t, caps.Images, "a value the home file says nothing about stays the row's")
+	require.True(t, *caps.Images)
+	require.NotNil(t, defaults.ContextWindow)
+	require.EqualValues(t, 1000000, *defaults.ContextWindow)
+	require.NotNil(t, defaults.MaxOutput)
+	require.EqualValues(t, 512000, *defaults.MaxOutput)
 }
 
 // The form's boxes may offer only what the client that sends this row's
@@ -1590,5 +1642,91 @@ func TestLLMModelsAPIListNamesThePromptSuggestionPin(t *testing.T) {
 		require.Equal(t, "prompt_suggestion", pin["kind"])
 		require.NotContains(t, pin, "name")
 		require.NotContains(t, llmModelByID(t, body.Models, unpinned), "pinned_by")
+	}
+}
+
+// Every list the web shows a model in names a custom row by the provider
+// whose data describes it — the model table's provider line, the pickers'
+// provider name and the session chip's option — so two custom rows of one
+// model against two gateways read apart (owner 2026-12-14). The row's own
+// provider stays `custom`: a pick, a search and a write still use it, and a
+// custom row naming no data provider is named as before.
+func TestModelsAPINamesACustomRowByItsDataProvider(t *testing.T) {
+	_, do := modelsPageServer(t)
+	key := "sk-custom"
+	var ids []string
+	// Three gateways, one model: only the data provider (and the endpoint)
+	// tells the rows apart.
+	for i, catalogProvider := range []string{"stepfun", "necoapi", ""} {
+		body := `{"provider":"custom","model":"deepseek-v4.1-flash","base_url":"https://relay-` + strconv.Itoa(i) + `.example.com/v1","api_path":"/chat/completions","api_key":"` + key + `"`
+		if catalogProvider != "" {
+			body += `,"catalog_provider":"` + catalogProvider + `"`
+		}
+		ids = append(ids, createModel(t, do, body+`}`))
+	}
+
+	// The models table: provider_name is what its provider line shows.
+	rows, _ := llmModelRows(t, do)
+	providerNames := map[string]string{}
+	for _, row := range rows {
+		providerNames[row["id"].(string)] = row["provider_name"].(string)
+		require.Equal(t, "custom", row["provider"], "identity is the row's own provider")
+	}
+	// The page's helper sends no Accept-Language, so the labels are the
+	// registry's Chinese ones; an English read is pinned at the end.
+	require.Equal(t, "阶跃星辰", providerNames[ids[0]], "a registry provider is named by its label, like every other provider")
+	require.Equal(t, "necoapi", providerNames[ids[1]], "a provider the registry does not carry is named by its id")
+	require.Equal(t, "自定义", providerNames[ids[2]], "a custom row naming no data provider keeps the placeholder")
+
+	// The pickers' list (the subagent, reviewer and goal-evaluator settings).
+	rec := do(http.MethodGet, "/api/llm-models/choices")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var choices []struct {
+		ID           string `json:"id"`
+		ProviderName string `json:"provider_name"`
+		Label        string `json:"label"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &choices))
+	type name struct{ provider, label string }
+	byID := map[string]name{}
+	for _, choice := range choices {
+		byID[choice.ID] = name{choice.ProviderName, choice.Label}
+	}
+	require.Equal(t, name{"阶跃星辰", "stepfun/deepseek-v4.1-flash"}, byID[ids[0]])
+	require.Equal(t, name{"necoapi", "necoapi/deepseek-v4.1-flash"}, byID[ids[1]])
+	require.Equal(t, name{"自定义", "custom/deepseek-v4.1-flash"}, byID[ids[2]])
+
+	// The session chip's options, read from the rows as the runtime projects
+	// them — the same projection every surface reads.
+	// Three endpoints, as above: the runtime view de-duplicates rows that
+	// share provider, model and endpoint.
+	cfg := &appcfg.Root{LLMModels: []appcfg.LLMModelConfig{
+		{ID: "via-step", Provider: "custom", Model: "deepseek-v4.1-flash", BaseURL: "https://relay-0.example.com/v1", CatalogProvider: "stepfun"},
+		{ID: "via-neco", Provider: "custom", Model: "deepseek-v4.1-flash", BaseURL: "https://relay-1.example.com/v1", CatalogProvider: "necoapi"},
+		{ID: "bare", Provider: "custom", Model: "deepseek-v4.1-flash", BaseURL: "https://relay-2.example.com/v1"},
+	}, Agents: appcfg.AgentsSection{Definitions: map[string]appcfg.AgentDefinition{"main": {Primary: true}}}}
+	options := (&Server{}).sessionModelOptions(httptest.NewRequest(http.MethodGet, "/api/chat/model", nil), cfg, "main")
+	names := map[string]string{}
+	for _, option := range options {
+		names[option.ID] = option.ProviderName
+		require.Equal(t, "custom", option.Provider, "identity is the row's own provider")
+	}
+	require.Equal(t, "阶跃星辰", names["via-step"])
+	require.Equal(t, "necoapi", names["via-neco"])
+	require.Equal(t, "自定义", names["bare"])
+
+	// An English reader sees the English labels: the data provider's label
+	// and the placeholder follow the same rule every provider's name does.
+	english := httptest.NewRequest(http.MethodGet, "/api/chat/model", nil)
+	english.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	for _, option := range (&Server{}).sessionModelOptions(english, cfg, "main") {
+		switch option.ID {
+		case "via-step":
+			require.Equal(t, "StepFun", option.ProviderName)
+		case "via-neco":
+			require.Equal(t, "necoapi", option.ProviderName)
+		case "bare":
+			require.Equal(t, "Custom", option.ProviderName)
+		}
 	}
 }

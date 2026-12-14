@@ -115,25 +115,26 @@ func (s *ChatSession) statusSource(cfg *appcfg.Root, sessionID string, side bool
 		instructions = hook.InstructionSources()
 	}
 	src := turn.StatusSource{
-		ModelID:      sessionModel.ModelID,
-		Version:      home.Version,
-		SessionName:  sessionName,
-		SessionID:    sid,
-		Side:         side,
-		Directory:    strings.TrimSpace(r.ProjectRoot),
-		AgentID:      strings.TrimSpace(r.AgentName),
-		StateRoot:    s.stateRoot(),
-		ProjectKey:   runnerProjectKey(r),
-		ProjectRoot:  runnerProjectRoot(r),
-		RunStore:     s.runSvc(),
-		Provider:     provider,
-		Model:        model,
-		Endpoint:     run.PrimaryEndpoint(r),
-		Permissions:  perm,
-		Sandbox:      safety.SandboxStatusLine(cfg),
-		MCP:          s.mcpInventorySource(),
-		Instructions: instructions,
-		ConfigFiles:  turn.StatusConfigFiles(cfg, cr.MCPProjectStatus().ProjectRoot),
+		ModelID:         sessionModel.ModelID,
+		CatalogProvider: sessionModel.CatalogProvider,
+		Version:         home.Version,
+		SessionName:     sessionName,
+		SessionID:       sid,
+		Side:            side,
+		Directory:       strings.TrimSpace(r.ProjectRoot),
+		AgentID:         strings.TrimSpace(r.AgentName),
+		StateRoot:       s.stateRoot(),
+		ProjectKey:      runnerProjectKey(r),
+		ProjectRoot:     runnerProjectRoot(r),
+		RunStore:        s.runSvc(),
+		Provider:        provider,
+		Model:           model,
+		Endpoint:        run.PrimaryEndpoint(r),
+		Permissions:     perm,
+		Sandbox:         safety.SandboxStatusLine(cfg),
+		MCP:             s.mcpInventorySource(),
+		Instructions:    instructions,
+		ConfigFiles:     turn.StatusConfigFiles(cfg, cr.MCPProjectStatus().ProjectRoot),
 		ContextUsage: func() (int, state.TokenBudgetOptions) {
 			used, _ := run.ContextOccupancy(context.Background(), s.sessStore(), sid, llm.EstimatorFor(provider, model))
 			return used, s.compactBudgetOptions()
@@ -240,7 +241,10 @@ func (s *ChatSession) SkillListString() string {
 }
 
 func (s *ChatSession) CurrentModelOption() string {
-	return llm.FormatProviderModelDisplay(s.currentModelNames())
+	// The footer names the row the way every picker does: a custom row by the
+	// provider whose data describes it (owner 2026-12-14).
+	st := s.sessionModelState(s.currentSessionID())
+	return llm.FormatRowModelDisplay(st.Provider, st.Model, st.CatalogProvider)
 }
 
 func (s *ChatSession) CurrentModelReasoningEffort() string {
@@ -766,7 +770,7 @@ func (s *ChatSession) DeleteConfiguredModel(ctx context.Context, modelID string)
 	}
 	label := strings.TrimSpace(modelID)
 	if entry, ok := appcfg.ResolveModelRef(&cfg, "main", label); ok {
-		label = llm.FormatProviderModelDisplay(entry.Provider, entry.Model)
+		label = llm.FormatRowModelDisplay(entry.Provider, entry.Model, entry.CatalogProvider)
 	}
 	err = process.DeleteLLMModel(ctx, s.Env.SQL, &cfg, modelID)
 	var refusal *process.LLMModelRefusal

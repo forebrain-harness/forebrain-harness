@@ -1553,7 +1553,7 @@ func replaySubagentRunEventMessage(evt event.RunEvent) (any, bool) {
 		if json.Unmarshal(evt.Payload, &p) != nil || strings.TrimSpace(p.AgentID) == "" {
 			return nil, false
 		}
-		return SubagentSpawnedMsg{AgentID: p.AgentID, AgentType: p.AgentType, TaskID: p.TaskID, Title: p.Title, Task: p.Task, ParentToolCallID: p.ParentToolCallID, TaskIndex: p.TaskIndex, ExecutionID: p.ExecutionID, ModelProvider: p.ModelProvider, Model: p.Model, ReasoningEffort: p.ReasoningEffort, Timestamp: evt.CreatedAt}, true
+		return SubagentSpawnedMsg{AgentID: p.AgentID, AgentType: p.AgentType, TaskID: p.TaskID, Title: p.Title, Task: p.Task, ParentToolCallID: p.ParentToolCallID, TaskIndex: p.TaskIndex, ExecutionID: p.ExecutionID, ModelProvider: p.ModelProvider, Model: p.Model, CatalogProvider: p.CatalogProvider, ReasoningEffort: p.ReasoningEffort, Timestamp: evt.CreatedAt}, true
 	case event.RunEventSubagentEnded:
 		var p event.SubagentEndedPayload
 		if json.Unmarshal(evt.Payload, &p) != nil || strings.TrimSpace(p.AgentID) == "" {
@@ -1628,13 +1628,13 @@ func replaySubagentRunEventMessage(evt event.RunEvent) (any, bool) {
 		if json.Unmarshal(evt.Payload, &p) != nil {
 			return nil, false
 		}
-		return PlanReviewStartedMsg{ReviewID: p.ReviewID, Provider: p.Provider, Model: p.Model}, true
+		return PlanReviewStartedMsg{ReviewID: p.ReviewID, Provider: p.Provider, Model: p.Model, CatalogProvider: p.CatalogProvider}, true
 	case event.RunEventPlanReviewed:
 		var p event.PlanReviewedPayload
 		if json.Unmarshal(evt.Payload, &p) != nil {
 			return nil, false
 		}
-		return PlanReviewReviewedMsg{ReviewID: p.ReviewID, Provider: p.Provider, Model: p.Model, Outcome: p.Outcome, Error: p.Error}, true
+		return PlanReviewReviewedMsg{ReviewID: p.ReviewID, Provider: p.Provider, Model: p.Model, CatalogProvider: p.CatalogProvider, Outcome: p.Outcome, Error: p.Error}, true
 	case event.RunEventApprovalReq:
 		var p event.ApprovalRequestedPayload
 		if json.Unmarshal(evt.Payload, &p) != nil || strings.TrimSpace(p.AgentID) == "" {

@@ -2416,8 +2416,28 @@ func TestSubagentModelFooterLabelUsesDisplayName(t *testing.T) {
 		{"qodercn", "", ""},
 		{"", "", ""},
 	} {
-		if got := subagentModelFooterLabel(tc.provider, tc.model); got != tc.want {
+		if got := subagentModelFooterLabel(tc.provider, tc.model, ""); got != tc.want {
 			t.Fatalf("subagentModelFooterLabel(%q, %q) = %q, want %q", tc.provider, tc.model, got, tc.want)
+		}
+	}
+}
+
+// A subagent spawned on a custom row is named by the provider whose data
+// describes that row, the way the composer footer names it (owner 2026-12-14):
+// two custom rows of one model are two spawns, and the footer that read
+// 「custom/minimax-m4」 for both could not tell them apart.
+func TestSubagentModelFooterLabelNamesACustomRowByItsDataProvider(t *testing.T) {
+	for _, tc := range []struct {
+		provider, model, catalogProvider, want string
+	}{
+		{"custom", "minimax-m4", "minimax", "minimax/minimax-m4"},
+		{"custom", "minimax-m4", "autocode", "autocode/minimax-m4"},
+		{"custom", "minimax-m4", "", "custom/minimax-m4"},    // no data provider named: as before
+		{"qodercn", "gfmodel", "minimax", "qodercn/gfmodel"}, // only a custom row is renamed
+		{"custom", "", "minimax", ""},                        // a spawn that named no model names nothing
+	} {
+		if got := subagentModelFooterLabel(tc.provider, tc.model, tc.catalogProvider); got != tc.want {
+			t.Fatalf("subagentModelFooterLabel(%q, %q, %q) = %q, want %q", tc.provider, tc.model, tc.catalogProvider, got, tc.want)
 		}
 	}
 }

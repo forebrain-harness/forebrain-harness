@@ -651,11 +651,15 @@ type PlanReviewModelOption struct {
 	// picker also uses. Two rows of one provider/model differ by it alone,
 	// so it is the reviewer's identity; empty only for an offer built from a
 	// config that carries no ids.
-	ID        string
-	Provider  string
-	Model     string
-	ModelName string
-	Current   bool
+	ID       string
+	Provider string
+	Model    string
+	// CatalogProvider is the provider whose data describes the row this
+	// offer is, for a custom row: the reviewer is named by it on every
+	// surface (owner 2026-12-14). Empty when the row names none.
+	CatalogProvider string
+	ModelName       string
+	Current         bool
 	// Preferred marks the reviewer the install configured for plan review
 	// (agents.plan_reviewer) once that reference resolves to this very row:
 	// the approval picker opens on it. At most one offer carries it, and none
@@ -706,8 +710,11 @@ type PlanReviewNote struct {
 	Provider  string
 	Model     string
 	ModelName string
-	Text      string
-	Duration  time.Duration
+	// CatalogProvider is the provider whose data describes the reviewer's
+	// row; a surface names a custom reviewer by it (owner 2026-12-14).
+	CatalogProvider string
+	Text            string
+	Duration        time.Duration
 }
 
 // PlanReviewVerdict is the conclusion line of a completed plan review, as a
@@ -719,7 +726,10 @@ type PlanReviewVerdict struct {
 	Provider  string
 	Model     string
 	ModelName string
-	Line      string
+	// CatalogProvider is the provider whose data describes the reviewer's
+	// row; a surface names a custom reviewer by it (owner 2026-12-14).
+	CatalogProvider string
+	Line            string
 }
 
 type ToolApprovalDecision struct {
@@ -885,6 +895,9 @@ type StatusSource struct {
 	Provider string
 	Model    string
 	Endpoint string
+	// CatalogProvider is the provider whose data describes the row the model
+	// is; /status names a custom row by it (owner 2026-12-14).
+	CatalogProvider string
 	// Permissions is the resolved line (preset match already attempted).
 	Permissions StatusPermissions
 	// Sandbox is the one-line summary from the same source as /sandbox.
@@ -922,7 +935,7 @@ func BuildStatusReport(ctx context.Context, src StatusSource) StatusReport {
 		Directory:    strings.TrimSpace(src.Directory),
 		AgentID:      strings.TrimSpace(src.AgentID),
 		Proxy:        StatusProxy(),
-		ModelLine:    statusModelLine(src.Provider, src.Model),
+		ModelLine:    statusModelLine(src.Provider, src.Model, src.CatalogProvider),
 		Endpoint:     SanitizeEndpoint(src.Endpoint),
 		Permissions:  src.Permissions,
 		Sandbox:      strings.TrimSpace(src.Sandbox),
@@ -1070,10 +1083,11 @@ func SanitizeEndpoint(raw string) string {
 	return u.String()
 }
 
-// statusModelLine names the model. Nothing follows it: the name is the whole
+// statusModelLine names the model the way the pickers do: a custom row by the
+// provider whose data describes it. Nothing follows it: the name is the whole
 // answer, so no switch of any kind can be read off this line.
-func statusModelLine(provider, model string) string {
-	line := llm.FormatProviderModelDisplay(provider, model)
+func statusModelLine(provider, model, catalogProvider string) string {
+	line := llm.FormatRowModelDisplay(provider, model, catalogProvider)
 	if line == "" {
 		line = "unknown"
 	}

@@ -463,6 +463,7 @@ func ProviderFromModelRow(row LLMModelConfig) AgentLLMProviderConfig {
 		URLVerbatim:     row.URLVerbatim,
 		SubagentAllowed: row.SubagentAllowed,
 		NoQuota:         row.NoQuota,
+		CatalogProvider: strings.Trim(strings.TrimSpace(row.CatalogProvider), "/"),
 	}
 	if row.Caps.MaxOutput != nil && *row.Caps.MaxOutput > 0 {
 		out.MaxOutputTokens = *row.Caps.MaxOutput

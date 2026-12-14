@@ -2754,8 +2754,12 @@ func notifySubagentSpawnedDirect(fac Factory, entry agent.HistoryEntry, origin s
 		TaskID: strings.TrimSpace(entry.TaskID), Title: strings.TrimSpace(entry.Title), Task: strings.TrimSpace(entry.Task),
 		WorkerSessionID: entry.WorkerSessionID, ParentRunID: entry.ParentRunID,
 		ParentToolCallID: entry.ParentToolCallID, TaskIndex: entry.TaskIndex, ExecutionID: entry.ExecutionID,
-		ModelProvider: provider, Model: model, ModelName: llm.ListingDisplayName(provider, model), ReasoningEffort: effort,
-		Origin: origin,
+		ModelProvider: provider, Model: model, ModelName: llm.ListingDisplayName(provider, model),
+		// The row this execution's model is, read beside the pair the way the
+		// subagent footer reads it: a custom row is named by its data provider.
+		CatalogProvider: fac.Owner.catalogProviderForRow(AgentModelRow(fac.Owner, entry.SessionID, &entry)),
+		ReasoningEffort: effort,
+		Origin:          origin,
 	})
 }
 

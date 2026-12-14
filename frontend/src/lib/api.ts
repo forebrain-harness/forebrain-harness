@@ -1815,13 +1815,48 @@ export interface PlanReviewModelOption {
    *  by hand at every approval (plan 320). Absent for every other row, and for
    *  all of them when the setting names no configured model. */
   preferred?: boolean
+  /** The reviewer as one line; see planReviewLabel. */
+  label?: string
 }
 
 /** One completed review a pending exit-plan approval already collected. */
+/** How a reviewer is named on a card: the one-line label the engine formats
+ *  (`<provider>/<model>`, and for a custom row `<data provider>/<model>`, so
+ *  two custom rows of one model read apart — owner 2026-12-14), and — for an
+ *  event recorded before the label was carried — `provider/modelName` joined
+ *  here, as the card always did. */
+export function planReviewLabel(reviewer: { label?: string; provider?: string; model?: string; modelName?: string } | null | undefined): string {
+  const own = String(reviewer?.label ?? '').trim()
+  if (own) return own
+  return [reviewer?.provider, reviewer?.modelName || reviewer?.model].filter(Boolean).join('/')
+}
+
+/** The provider a person reads a model's row by, from the three facts an
+ *  event carries: a custom row that names the provider whose data describes
+ *  its model (`catalog_provider`) is named by that provider, so two custom
+ *  rows of one model read apart (owner 2026-12-14); every other row — and an
+ *  event recorded before the field was carried — keeps its own provider. */
+export function modelDisplayProvider(provider: string | undefined, catalogProvider: string | undefined): string {
+  const own = String(provider ?? '').trim()
+  const data = String(catalogProvider ?? '').trim().replace(/^\/+|\/+$/g, '')
+  if (own.toLowerCase() === 'custom' && data) return data
+  return own
+}
+
+/** A model's row as one line, `<provider>/<model>`, for an event's payload:
+ *  the model's readable name when the listing gave one, the wire id
+ *  otherwise, and the data provider in the custom row's place. */
+export function modelEventLabel(row: { provider?: string; model?: string; modelName?: string; catalogProvider?: string } | null | undefined): string {
+  const shown = String(row?.modelName ?? '').trim() || String(row?.model ?? '')
+  return [modelDisplayProvider(row?.provider, row?.catalogProvider), shown].filter(Boolean).join('/')
+}
+
 export interface PlanReviewNote {
   provider: string
   model: string
   modelName?: string
+  /** The reviewer as one line; see planReviewLabel. */
+  label?: string
   text: string
   durationMs?: number
 }
@@ -1832,6 +1867,8 @@ export interface PlanReviewVerdict {
   provider?: string
   model: string
   modelName?: string
+  /** The reviewer as one line; see planReviewLabel. */
+  label?: string
   line: string
 }
 
@@ -1841,6 +1878,8 @@ export interface PlanReviewInFlight {
   provider?: string
   model: string
   modelName?: string
+  /** The reviewer as one line; see planReviewLabel. */
+  label?: string
   /** The reviewer subagent's roster key; cancelling it stops the review. */
   agentId?: string
 }
@@ -1933,13 +1972,19 @@ export interface SessionModelOption {
   id?: string
   provider: string
   /** The provider's display name, when the list carries one: a picker shows
-   *  「火山方舟」 where the id says `volcengine`. */
+   *  「火山方舟」 where the id says `volcengine`. For a custom row that names
+   *  the provider whose data describes its model (`catalog_provider`) this is
+   *  that provider, not 「自定义」, so two custom rows of one model read apart;
+   *  `provider` and `label` keep the same split. A pick still stores
+   *  `model`/`id`. */
   providerName?: string
   model: string
   /** The vendor listing's readable name for the model (`model_name`), the
    *  wire id when the listing named none. A picker shows this in place of
    *  `model`; a pick still stores `model`/`id`. */
   modelName?: string
+  /** The row as one line, `<provider>/<model>`; for a custom row the provider
+   *  half is the one whose data describes the model. */
   label: string
   /** The endpoint this row's requests go to: a picker shows the two to tell
    *  twin rows apart. Absent for a login-backed provider. */

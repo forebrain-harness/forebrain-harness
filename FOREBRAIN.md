@@ -88,19 +88,24 @@ Layer assignment from `docs/plan/TUI_FIRST_RUNTIME_REFACTOR.md` §3.1/§11.1; a 
 
 ## Model data
 
-`assets/models.json` beside the binary is the catalog, and it is the first one:
-nothing is downloaded at runtime, and every key it names answers from it. A
-models.json in the forebrain home (`<FOREBRAIN_HOME>/models.json`) is a
-supplement, not a second document: it adds the keys the shipped file does not
-carry, and for a key both files name the shipped row keeps every value it states
-— except reasoning_options, which a shipped row that states no levels takes from
-the home row — and a home file that is not JSON is logged and ignored (owner
-2026-11-16). The home file is how a model the build does not know — a preview id,
-a provider's new release — gets its window, output limit and thinking levels
-without a rebuild, and how a model the build knows but whose row states no
-thinking levels gets them. A build that
-ships no catalog reports that and runs with no catalog data instead of
-fetching one.
+`assets/models.json` beside the binary is the catalog, and nothing is
+downloaded at runtime. A models.json in the forebrain home
+(`<FOREBRAIN_HOME>/models.json`) is the file a person hand-edits to override
+default values, and it has the highest priority (owner 2026-12-13): a key only
+it names joins the catalog whole, and for a key both files name every value the
+home row states replaces the shipped row's — window, output limit, attachment
+and reasoning switches, input modalities, thinking levels — while the values it
+leaves out keep the shipped row's. Its row also outranks what a sign-in's model
+listing stored on a configured row, which is otherwise the top layer; it is
+asked under the model's own provider/model and under the catalog provider a row
+names, and nothing a person sees marks the override: the models page reports a
+row's stored capability only where the home file says nothing about it, and the
+sign-in picker's offer facts take the home row's values (`llm.HomeOverride`).
+A home file that is not JSON is logged and ignored (owner 2026-11-16),
+and it is read once per process, so an edit takes effect at the next start. A
+row in it is authoritative even when it is only an old copy of a shipped row:
+delete the rows you do not mean to override. A build that ships no catalog
+reports that and runs with no catalog data instead of fetching one.
 
 A custom model reads that data by name. The row's own provider/model are what
 requests use; a row may also name the provider its official data lives under
@@ -128,7 +133,8 @@ Reasoning-effort levels have exactly one source: the catalog's
 `reasoning_options`, trimmed to what the build can send on that model's protocol.
 A model with no level there is not offered a picker. Capabilities a configured
 model overrides — and the levels a user picks by hand — are that row's data in
-the database (web `设置 › 模型`), applied over the catalog at lookup; they are
+the database (web `设置 › 模型`), applied over the catalog at lookup and under
+the home file's row wherever it states the value; they are
 not written back into `models.json`. The two OpenCode surfaces and ChatGPT are
 exceptions only in where their models come from — an account login — so their
 rows are reference data and a model listing skips them.

@@ -808,6 +808,14 @@ type ModelChoice struct {
 	Label    string
 	Provider string
 	Model    string
+	// DisplayProvider is the provider half of Label as a surface that draws
+	// provider and model separately shows it: the row's own provider, or for
+	// a custom row the provider whose data describes its model. Provider
+	// stays what requests use.
+	DisplayProvider string
+	// CatalogProvider is the row's own answer about where its data lives, for
+	// a caller that formats the label itself.
+	CatalogProvider string
 	// ModelName is the name-only half of Label: the vendor listing's readable
 	// name, the wire id when the listing named none. Surfaces that render
 	// provider and model separately (the web model chip) show this instead of
@@ -876,14 +884,20 @@ func ModelChoices(cfg *appcfg.Root, agentName string) []ModelChoice {
 			name = model
 		}
 		choice := ModelChoice{
-			ID:          strings.TrimSpace(configured.ID),
-			Label:       llm.FormatProviderModelDisplay(provider, model),
-			Provider:    provider,
-			Model:       model,
-			ModelName:   name,
-			BaseURL:     strings.TrimSpace(configured.BaseURL),
-			APIPath:     strings.TrimSpace(configured.APIPath),
-			URLVerbatim: configured.URLVerbatim,
+			ID:        strings.TrimSpace(configured.ID),
+			Label:     llm.FormatRowModelDisplay(provider, model, configured.CatalogProvider),
+			Provider:  provider,
+			Model:     model,
+			ModelName: name,
+			// DisplayProvider is the provider the label names (the row's own,
+			// or the one whose data describes a custom row): a surface that
+			// draws provider and model apart reads it, so its two halves agree
+			// with Label (owner 2026-12-14).
+			DisplayProvider: llm.RowDisplayProvider(provider, configured.CatalogProvider),
+			CatalogProvider: configured.CatalogProvider,
+			BaseURL:         strings.TrimSpace(configured.BaseURL),
+			APIPath:         strings.TrimSpace(configured.APIPath),
+			URLVerbatim:     configured.URLVerbatim,
 		}
 		if hit, ok := llm.LookupRow(choice.ID, provider, model); ok {
 			choice.SupportsImages = hit.SupportsImage

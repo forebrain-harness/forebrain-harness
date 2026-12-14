@@ -456,9 +456,11 @@ const followLabel = computed(() => {
   return first ? t('subagents.modelFollowPrimary', { model: labelOf(first) }) : t('subagents.followPrimary')
 })
 
-/** A model as a sentence names it: 服务商/模型. */
+/** A model as a sentence names it: 服务商/模型 — the label the engine
+ *  formats, which for a custom row names the provider whose data describes
+ *  it (owner 2026-12-14). */
 function labelOf(option: SessionModelOption): string {
-  return `${option.provider}/${option.modelName || option.model}`
+  return option.label || `${option.provider}/${option.modelName || option.model}`
 }
 
 const toolTiers = computed(() => [

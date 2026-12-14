@@ -6777,3 +6777,72 @@ func TestInputsAnswerIsSavedOnTheRow(t *testing.T) {
 			row.CapImages, row.CapPDF, row.CapVideo, row.CapAudio)
 	}
 }
+
+// The sign-in picker's facts are the listing's with the home models.json's row
+// over them (owner 2026-12-13): the Start Plan's listing says 500k for
+// GLM-5.4, the home row says 1M, and the line under the offer shows the window
+// that will be in force. An offer the home file does not name keeps the
+// listing's facts.
+func TestOfferFactsReadTheHomeRowOverTheListing(t *testing.T) {
+	dir := t.TempDir()
+	shipped, home := filepath.Join(dir, "shipped", "models.json"), filepath.Join(dir, "home", "models.json")
+	for path, body := range map[string]string{
+		shipped: `{"zhipuai/glm-5.4":{"id":"zhipuai/glm-5.4","limit":{"context":1000000,"output":131072}}}`,
+		home: `{"zcode-start-plan-global/GLM-5.4":{"id":"zcode-start-plan-global/GLM-5.4","attachment":true,
+			"modalities":{"input":["text","image","pdf"]},"reasoning_options":[{"type":"effort","values":["low","high","max"]}],
+			"limit":{"context":1000000,"output":131072}}}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	cat, err := llm.LoadWithSupplement(shipped, home)
+	if err != nil {
+		t.Fatalf("load model data: %v", err)
+	}
+	llm.SetGlobalCatalogForTest(cat)
+	t.Cleanup(func() {
+		if data, err := llm.RepoModelsJSONForTest(); err == nil {
+			if embedded, err := llm.Parse(data); err == nil {
+				llm.SetGlobalCatalogForTest(embedded)
+			}
+		}
+	})
+
+	// The offer as the Start Plan login lists it.
+	listing := subscription.Offer{
+		Provider: "zcode-start-plan-global", Model: "GLM-5.4", CatalogProvider: "zhipuai",
+		ContextWindow: 500000, MaxOutputTokens: 128000,
+		Modalities: llm.Modalities{llm.ModalityImage: true, llm.ModalityVideo: true},
+		Efforts:    []string{"low", "high"},
+	}
+	facts := offerFacts(listing)
+	if want := formatTokensCompact(1000000) + " window"; facts.Window != want || facts.Window == formatTokensCompact(500000)+" window" {
+		t.Fatalf("window = %q, want the home row's %q", facts.Window, want)
+	}
+	if want := "out " + formatTokensCompact(131072); facts.Output != want {
+		t.Fatalf("output = %q, want the home row's %q", facts.Output, want)
+	}
+	if !reflect.DeepEqual(facts.Levels, []string{"low", "high", "max"}) || facts.Off {
+		t.Fatalf("levels = %v off=%v, want the home row's [low high max] with no off switch", facts.Levels, facts.Off)
+	}
+	// The home row's input kinds are the whole answer: the video the listing
+	// named is not among them.
+	if !reflect.DeepEqual(facts.Inputs, []string{"Images", "PDF"}) {
+		t.Fatalf("inputs = %v, want the home row's [Images PDF]", facts.Inputs)
+	}
+
+	// Another plan's offer of the same model is not the one the home row names.
+	untouched := offerFacts(subscription.Offer{
+		Provider: "another-plan", Model: "GLM-5.4", ContextWindow: 500000,
+		Modalities: llm.Modalities{llm.ModalityImage: true, llm.ModalityVideo: true},
+		Efforts:    []string{"low", "high"},
+	})
+	if untouched.Window != formatTokensCompact(500000)+" window" || untouched.Output != "" ||
+		!reflect.DeepEqual(untouched.Inputs, []string{"Images", "Video"}) || !reflect.DeepEqual(untouched.Levels, []string{"low", "high"}) {
+		t.Fatalf("facts = %+v; want the listing's own", untouched)
+	}
+}

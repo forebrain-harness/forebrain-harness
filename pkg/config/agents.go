@@ -254,6 +254,14 @@ type AgentLLMProviderConfig struct {
 	// entry never carries it.
 	NoQuota bool `yaml:"-" json:"-"`
 
+	// CatalogProvider is the provider whose model data describes Model (owner
+	// 2026-11-16), projected from the table row the way URLVerbatim is: a
+	// custom row names one on its form, a sign-in's write names the key-based
+	// provider of the same vendor. Requests never carry it; it says where the
+	// row's capabilities come from, and — for a custom row — what a surface
+	// names the row by instead of the custom placeholder (owner 2026-12-14).
+	CatalogProvider string `yaml:"-" json:"-"`
+
 	// MaxOutputTokens is the row's own output limit (fb_llm_models
 	// cap_max_output), 0 when the row names none. It is the exact value the
 	// client builds with, rather than the window the catalog lookup would

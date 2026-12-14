@@ -3954,3 +3954,61 @@ func TestMiniMaxRowWithoutALoginPointsAtConnect(t *testing.T) {
 		t.Fatalf("err = %q, want no claim about a stored file: nothing is stored", msg)
 	}
 }
+
+// A surface names a custom row by the provider whose data describes it (owner
+// 2026-12-14), so the subagent event and the subagent footer need that
+// provider for the row each kind of agent runs on — the same row AgentModel
+// names the model of: the conversation's selection for the primary agent and
+// a row-less subagent, a typed subagent's own row, the dispatch-time override.
+// A row that names no data provider answers "" and is named as before.
+func TestAgentModelCatalogProviderNamesTheRowEachAgentRunsOn(t *testing.T) {
+	cfg := &appcfg.Root{LLMModels: []appcfg.LLMModelConfig{
+		{ID: "conv", Provider: "custom", Model: "minimax-m4", BaseURL: "https://relay-0.test/v1", APIKey: "key", CatalogProvider: "minimax"},
+		{ID: "own-row", Provider: "custom", Model: "minimax-m4", BaseURL: "https://relay-1.test/v1", APIKey: "key", CatalogProvider: "autocode"},
+		{ID: "override", Provider: "custom", Model: "step-5", BaseURL: "https://relay-2.test/v1", APIKey: "key", CatalogProvider: "stepfun"},
+		{ID: "bare", Provider: "custom", Model: "bare-model", BaseURL: "https://relay-3.test/v1", APIKey: "key"},
+	}, Agents: appcfg.AgentsSection{SubagentModels: map[string]appcfg.SubagentConfig{"explore": {Model: "own-row"}},
+		Definitions: map[string]appcfg.AgentDefinition{
+			"main":            {DefaultModel: "conv"},
+			"explore":         {},
+			"general-purpose": {},
+		},
+	}}
+	r := &Runner{Deps: (&Deps{}).WithConfig(cfg)}
+
+	cases := []struct {
+		name    string
+		sub     *agent.HistoryEntry
+		wantRow string
+		want    string
+	}{
+		{"the primary agent", nil, "conv", "minimax"},
+		{"a fork of the conversation", &agent.HistoryEntry{AgentKind: "fork"}, "conv", "minimax"},
+		{"a typed subagent with no row of its own", &agent.HistoryEntry{AgentKind: "typed", AgentType: "general-purpose"}, "conv", "minimax"},
+		{"a typed subagent with its own row", &agent.HistoryEntry{AgentKind: "typed", AgentType: "explore"}, "own-row", "autocode"},
+		// The dispatch records the row it picked on the entry, beside the pair.
+		{"a dispatch-time override", &agent.HistoryEntry{AgentKind: "typed", AgentType: "plan-reviewer", ModelID: "override", ModelProvider: "custom", Model: "step-5"}, "override", "stepfun"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if row := AgentModelRow(r, "session-1", tc.sub); row != tc.wantRow {
+				t.Fatalf("row = %q, want %q", row, tc.wantRow)
+			}
+			if got := AgentModelCatalogProvider(r, "session-1", tc.sub); got != tc.want {
+				t.Fatalf("catalog provider = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// A custom row naming no data provider answers nothing, and a runner with
+	// no configuration answers nothing: the surface keeps the row's provider.
+	if got := AgentModelCatalogProvider(&Runner{}, "session-1", nil); got != "" {
+		t.Fatalf("a runner with no configuration answered %q", got)
+	}
+	bare := &appcfg.Root{LLMModels: cfg.LLMModels, Agents: appcfg.AgentsSection{Definitions: map[string]appcfg.AgentDefinition{
+		"main": {DefaultModel: "bare"},
+	}}}
+	if got := AgentModelCatalogProvider(&Runner{Deps: (&Deps{}).WithConfig(bare)}, "session-1", nil); got != "" {
+		t.Fatalf("a row naming no data provider answered %q", got)
+	}
+}

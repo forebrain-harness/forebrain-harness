@@ -2108,6 +2108,11 @@ type PrimaryModelState struct {
 	Model    string
 	Effort   string
 	Set      bool
+	// CatalogProvider is the provider whose model data describes the row the
+	// model is (a custom row's, or the one a sign-in's write named): a surface
+	// names the row by it instead of the custom placeholder (owner 2026-12-14).
+	// Requests never carry it.
+	CatalogProvider string
 }
 
 // runtimeUncertainError reports that building the candidate runtime failed
@@ -2464,11 +2469,12 @@ func PrimaryModelSelection(r *Runner) PrimaryModelState {
 	}
 	if snap := r.primaryState.snapshot.Load(); snap != nil {
 		return PrimaryModelState{
-			ModelID:  strings.TrimSpace(snap.provider.ID),
-			Provider: strings.TrimSpace(snap.provider.Provider),
-			Model:    strings.TrimSpace(snap.provider.Model),
-			Effort:   appcfg.ReasoningEffort(snap.provider.Params),
-			Set:      true,
+			ModelID:         strings.TrimSpace(snap.provider.ID),
+			Provider:        strings.TrimSpace(snap.provider.Provider),
+			Model:           strings.TrimSpace(snap.provider.Model),
+			Effort:          appcfg.ReasoningEffort(snap.provider.Params),
+			Set:             true,
+			CatalogProvider: snap.provider.CatalogProvider,
 		}
 	}
 	provider, model := PrimaryModel(r)
@@ -2476,6 +2482,7 @@ func PrimaryModelSelection(r *Runner) PrimaryModelState {
 	if entry, err := resolveAgentProvider(r.Config(), r.activeAgentNameForModel(), modelSelector{}); err == nil {
 		state.ModelID = strings.TrimSpace(entry.ID)
 		state.Effort = appcfg.ReasoningEffort(entry.Params)
+		state.CatalogProvider = entry.CatalogProvider
 	}
 	return state
 }
@@ -2610,11 +2617,12 @@ func ResolveSessionModelChoiceRef(r *Runner, modelID, provider, model string, ef
 		entry.Params = appcfg.WithReasoningEffort(entry.Params, *effort)
 	}
 	return PrimaryModelState{
-		ModelID:  strings.TrimSpace(entry.ID),
-		Provider: strings.TrimSpace(entry.Provider),
-		Model:    strings.TrimSpace(entry.Model),
-		Effort:   appcfg.ReasoningEffort(entry.Params),
-		Set:      true,
+		ModelID:         strings.TrimSpace(entry.ID),
+		Provider:        strings.TrimSpace(entry.Provider),
+		Model:           strings.TrimSpace(entry.Model),
+		Effort:          appcfg.ReasoningEffort(entry.Params),
+		Set:             true,
+		CatalogProvider: entry.CatalogProvider,
 	}, nil
 }
 
@@ -2878,7 +2886,7 @@ func (r *Runner) modelHitFor(ctx context.Context) (llm.Hit, bool) {
 		// lives under another provider reads that entry exactly (owner
 		// 2026-11-16).
 		hit, _ := llm.LookupCatalogFor(provider, model, override.Caps.CatalogKey)
-		return llm.OverlayModelOverride(provider, hit, *override.Caps), true
+		return llm.OverlayModelOverride(provider, model, hit, *override.Caps), true
 	}
 	return llm.LookupRow(r.agentModelRowFor(ctx), provider, model)
 }
@@ -2961,11 +2969,12 @@ func ConfiguredDefaultSelection(r *Runner) (PrimaryModelState, error) {
 		return PrimaryModelState{}, err
 	}
 	return PrimaryModelState{
-		ModelID:  strings.TrimSpace(entry.ID),
-		Provider: strings.TrimSpace(entry.Provider),
-		Model:    strings.TrimSpace(entry.Model),
-		Effort:   appcfg.ReasoningEffort(entry.Params),
-		Set:      true,
+		ModelID:         strings.TrimSpace(entry.ID),
+		Provider:        strings.TrimSpace(entry.Provider),
+		Model:           strings.TrimSpace(entry.Model),
+		Effort:          appcfg.ReasoningEffort(entry.Params),
+		Set:             true,
+		CatalogProvider: entry.CatalogProvider,
 	}, nil
 }
 
@@ -3075,6 +3084,37 @@ func AgentModelRow(r *Runner, conversationSessionID string, subagent *agent.Hist
 		store = r.Deps.SessionStore
 	}
 	return strings.TrimSpace(PrimaryModelStateForSession(r, store, conversationSessionID).ModelID)
+}
+
+// AgentModelCatalogProvider is the provider whose data describes the row
+// AgentModelRow names — what a surface names a custom row by instead of the
+// custom placeholder (owner 2026-12-14). "" when no row is known or the row
+// names none: the row is then named by its own provider, as before. It is read
+// off the configured row by its id, so it answers for a subagent the same way
+// it does for the primary agent.
+func AgentModelCatalogProvider(r *Runner, conversationSessionID string, subagent *agent.HistoryEntry) string {
+	// Checked before AgentModelRow: that reading resolves the session's row
+	// through the runner, which a caller without one must not be sent through.
+	if r == nil || r.Config() == nil {
+		return ""
+	}
+	return r.catalogProviderForRow(AgentModelRow(r, conversationSessionID, subagent))
+}
+
+// catalogProviderForRow is the provider whose data describes the configured
+// row rowID, "" when no row is known or the row names none. Every surface that
+// knows a row id and not the row itself (an event payload, a footer) reads the
+// display provider through here, so they cannot each invent the lookup.
+func (r *Runner) catalogProviderForRow(rowID string) string {
+	rowID = strings.TrimSpace(rowID)
+	if rowID == "" || r == nil || r.Config() == nil {
+		return ""
+	}
+	entry, ok := appcfg.ResolveModelRef(r.Config(), r.activeAgentNameForModel(), rowID)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(entry.CatalogProvider)
 }
 
 // occupancyCacheCap bounds the readings one process remembers. It is the same

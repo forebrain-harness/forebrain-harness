@@ -150,7 +150,7 @@ export interface ChatMessage {
    * one this turn and the request went on without it (`rejected`), or this
    * conversation already paid for that refusal on this model and the turn was
    * withheld (`remembered`). All three end at /model. */
-  imageRefusal?: { provider: string; model: string; modelName?: string; kind?: 'unsupported' | 'rejected' | 'remembered' }
+  imageRefusal?: { provider: string; model: string; modelName?: string; catalogProvider?: string; kind?: 'unsupported' | 'rejected' | 'remembered' }
 }
 
 /**
@@ -1914,6 +1914,9 @@ export interface SubagentTranscript {
   /** The vendor listing's readable name for `model` (`model_name`); display
    *  only, absent when the listing named none. Identity keeps `model`. */
   modelName?: string
+  /** The provider whose data describes the model's row, for a custom row:
+   *  the row is named by it instead of `custom` (owner 2026-12-14). */
+  catalogProvider?: string
   reasoningEffort?: string
   /**
    * The agent's own checklist state, the facts its working line shows and its
@@ -2164,7 +2167,7 @@ export function emptyContextRuntimeSignals(): ContextRuntimeSignals {
   return { compactVersion: 0, budgetVersion: 0, activeRunId: undefined }
 }
 
-import { getErrorMessage, forebrainApi, GatewayHttpError, openForebrainChatSocket, type ChatAttachmentRecord, type ChatMessageRecord, type ModelCatalogListing, type RunInputResponse, type SessionContextDebug, type PeerAgentRow, type PeerFileRow, type PeerHeldRow } from '@/lib/api'
+import { getErrorMessage, forebrainApi, GatewayHttpError, modelEventLabel, openForebrainChatSocket, type ChatAttachmentRecord, type ChatMessageRecord, type ModelCatalogListing, type RunInputResponse, type SessionContextDebug, type PeerAgentRow, type PeerFileRow, type PeerHeldRow } from '@/lib/api'
 
 /**
  * The drawer's own view of the machine (plan 200 §3): the files being edited
@@ -5305,6 +5308,7 @@ export function useChatStream() {
         provider: String(payload.provider ?? '').trim(),
         model: String(payload.model ?? '').trim(),
         modelName: String(payload.modelName ?? '').trim() || undefined,
+        catalogProvider: String(payload.catalogProvider ?? '').trim() || undefined,
         kind: 'rejected',
       },
     }
@@ -5538,6 +5542,7 @@ export function useChatStream() {
         modelProvider: String(payload.modelProvider ?? '').trim() || undefined,
         model: String(payload.model ?? '').trim() || undefined,
         modelName: String(payload.modelName ?? '').trim() || undefined,
+        catalogProvider: String(payload.catalogProvider ?? '').trim() || undefined,
         reasoningEffort: String(payload.reasoningEffort ?? '').trim() || undefined,
         executionStarts: executionId
           ? { ...(entry.executionStarts ?? {}), [executionId]: evt.createdAt ?? entry.startedAt ?? '' }
@@ -5672,10 +5677,13 @@ export function useChatStream() {
     if (evt.type === 'plan_review_started') {
       const reviewId = String(payload.reviewId ?? '').trim()
       if (!reviewId) return
-      const provider = String(payload.provider ?? '').trim()
       const model = String(payload.model ?? '').trim()
-      const modelName = String(payload.modelName ?? '').trim()
-      const label = [provider, modelName || model].filter(Boolean).join('/')
+      const label = modelEventLabel({
+        provider: String(payload.provider ?? '').trim(),
+        model,
+        modelName: String(payload.modelName ?? '').trim(),
+        catalogProvider: String(payload.catalogProvider ?? '').trim(),
+      })
       const step = {
         stepId: reviewId,
         toolName: '',

@@ -198,7 +198,11 @@ func withImageRefusalRecorder(ctx context.Context, r *Runner, sessionID string) 
 				Provider:  provider,
 				Model:     model,
 				ModelName: llm.ListingDisplayName(provider, model),
-				Reason:    reason,
+				// The row this request goes to is read the same way the
+				// pair above is (agentModelFor / agentModelRowFor agree), so
+				// the surface names a custom row by its data provider.
+				CatalogProvider: r.catalogProviderForRow(r.agentModelRowFor(ctx)),
+				Reason:          reason,
 			},
 			time.Now(),
 		))

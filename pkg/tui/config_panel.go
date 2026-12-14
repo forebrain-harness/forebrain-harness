@@ -2297,7 +2297,7 @@ func (p *configPanel) configModelLabel(ref string) string {
 	ref = strings.TrimSpace(ref)
 	root := appcfg.Root{LLMModels: p.models}
 	if entry, ok := appcfg.ResolveModelRef(&root, "main", ref); ok {
-		return llm.FormatProviderModelDisplay(entry.Provider, entry.Model)
+		return llm.FormatRowModelDisplay(entry.Provider, entry.Model, entry.CatalogProvider)
 	}
 	return ref
 }
@@ -2319,7 +2319,7 @@ func (p *configPanel) configModelRowLabel(ref string) string {
 	if !ok {
 		return ref
 	}
-	return llm.FormatProviderModelDisplay(entry.Provider, entry.Model)
+	return llm.FormatRowModelDisplay(entry.Provider, entry.Model, entry.CatalogProvider)
 }
 
 // configStringField reads one string field of a stored row.

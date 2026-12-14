@@ -2310,3 +2310,67 @@ func TestActionSubagentNeedsTheStampedID(t *testing.T) {
 		t.Fatalf("a stamped call reports %q/%q", agentID, subagentType)
 	}
 }
+
+// A review by a custom row carries the provider whose data describes that row
+// on both of its events, and — read back off the stored event — on the result
+// the approval shows as a note (owner 2026-12-14). The note's label used to
+// lose it: the result was rebuilt from the event without the field, so the
+// approval read 「custom/<model>」 for a reviewer the card had just named by its
+// data provider.
+func TestRunPlanReviewCarriesTheDataProvidersOfACustomReviewer(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	_, runs, sessionID := planReviewEventDB(t)
+	stateRoot := t.TempDir()
+	seedTurnPlan(t, stateRoot, sessionID, "001-plan.md", "# Plan")
+
+	var events []event.RunEvent
+	require.NoError(t, RunPlanReview(ctx, PlanReviewRun{
+		ActionID: "act-custom", Model: Model{ID: "via-autocode", Provider: "custom", Model: "minimax-m4", CatalogProvider: "autocode"},
+		SessionID: sessionID, StateRoot: stateRoot,
+		Reviewer: &recordingReviewer{},
+		Publish: func(ctx context.Context, evt event.RunEvent) error {
+			events = append(events, evt)
+			_, err := runs.AppendSessionEvent(ctx, state.SessionEvent{
+				ID: evt.ID, SessionID: sessionID, Type: evt.Type, Payload: evt.Payload,
+			})
+			return err
+		},
+	}))
+
+	var started event.PlanReviewStartedPayload
+	var reviewed event.PlanReviewedPayload
+	for _, evt := range events {
+		switch evt.Type {
+		case event.RunEventPlanReviewStarted:
+			require.NoError(t, json.Unmarshal(evt.Payload, &started))
+		case event.RunEventPlanReviewed:
+			require.NoError(t, json.Unmarshal(evt.Payload, &reviewed))
+		}
+	}
+	require.Equal(t, "autocode", started.CatalogProvider, "the opening event names the reviewer's data provider")
+	require.Equal(t, "custom", started.Provider, "identity keeps the row's own provider")
+	require.Equal(t, "autocode", reviewed.CatalogProvider)
+
+	// Read back off the stored events, the way the approval's card reads it.
+	results, err := PlanReviewsForAction(ctx, runs, sessionID, "act-custom")
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Equal(t, "autocode", results[0].Model.CatalogProvider, "a stored review keeps the data provider it was recorded with")
+	require.Equal(t, "custom", results[0].Model.Provider)
+	require.Equal(t, "autocode/minimax-m4", results[0].Model.Display())
+
+	// And a recorded event that predates the field still reads as before.
+	legacy, err := json.Marshal(map[string]any{
+		"action_id": "act-legacy", "review_id": "plan-review:legacy", "provider": "custom", "model": "minimax-m4",
+		"text": "Verdict: ship.", "outcome": "done",
+	})
+	require.NoError(t, err)
+	_, err = runs.AppendSessionEvent(ctx, state.SessionEvent{ID: "plan-review:legacy:reviewed", SessionID: sessionID, Type: event.RunEventPlanReviewed, Payload: legacy})
+	require.NoError(t, err)
+	legacyResults, err := PlanReviewsForAction(ctx, runs, sessionID, "act-legacy")
+	require.NoError(t, err)
+	require.Len(t, legacyResults, 1)
+	require.Equal(t, "custom/minimax-m4", legacyResults[0].Model.Display(), "an event recorded before the field names the row as it always did")
+}

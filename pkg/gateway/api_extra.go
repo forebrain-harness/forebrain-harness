@@ -1861,7 +1861,12 @@ func (s *Server) handleChatSession(w http.ResponseWriter, r *http.Request) {
 type sessionModelOption struct {
 	ID       string `json:"id"`
 	Provider string `json:"provider"`
-	Model    string `json:"model"`
+	// ProviderName is the provider a person reads this row by: the service's
+	// name, or — for a custom row that names the provider whose data
+	// describes its model — that provider's. Provider stays the wire id a
+	// pick stores (owner 2026-12-14).
+	ProviderName string `json:"provider_name,omitempty"`
+	Model        string `json:"model"`
 	// ModelName is the vendor listing's readable name for Model, the wire id
 	// when the listing named none — the name-only half of Label, mirroring
 	// provider/provider_name. Identity and writes keep Model.
@@ -1925,7 +1930,7 @@ func sessionModelSupportsImages(records []turn.ModelRecord, choice turn.ModelCho
 
 // sessionModelOptions lists the models this conversation's agent is configured
 // with — the same list /model offers — each carrying its reasoning levels.
-func (s *Server) sessionModelOptions(cfg *config.Root, agentName string) []sessionModelOption {
+func (s *Server) sessionModelOptions(r *http.Request, cfg *config.Root, agentName string) []sessionModelOption {
 	var records []turn.ModelRecord
 	if s != nil && s.Core != nil {
 		records = s.Core.ListModelCatalog(turn.ModelCatalogQuery{})
@@ -1933,9 +1938,11 @@ func (s *Server) sessionModelOptions(cfg *config.Root, agentName string) []sessi
 	choices := turn.ModelChoices(cfg, agentName)
 	options := make([]sessionModelOption, 0, len(choices))
 	for _, choice := range choices {
+		providerName, _ := llmRowProviderName(r, choice.Provider, choice.CatalogProvider)
 		options = append(options, sessionModelOption{
 			ID:             choice.ID,
 			Provider:       choice.Provider,
+			ProviderName:   providerName,
 			Model:          choice.Model,
 			ModelName:      choice.ModelName,
 			Label:          choice.Label,
@@ -1987,7 +1994,7 @@ func (s *Server) handleChatSessionModelGet(w http.ResponseWriter, r *http.Reques
 		"provider": sel.Provider,
 		"model":    sel.Model,
 		"effort":   sel.Effort,
-		"options":  s.sessionModelOptions(cfg, agentName),
+		"options":  s.sessionModelOptions(r, cfg, agentName),
 	})
 }
 
@@ -2028,7 +2035,7 @@ func (s *Server) handleChatModelDefault(w http.ResponseWriter, r *http.Request) 
 		"provider": sel.Provider,
 		"model":    sel.Model,
 		"effort":   sel.Effort,
-		"options":  s.sessionModelOptions(cfg, agentName),
+		"options":  s.sessionModelOptions(r, cfg, agentName),
 	})
 }
 
@@ -2085,7 +2092,7 @@ func (s *Server) handleChatSessionModelPut(w http.ResponseWriter, r *http.Reques
 	}
 	provider := strings.TrimSpace(body.Provider)
 	model := strings.TrimSpace(body.Model)
-	options := s.sessionModelOptions(cfg, agentName)
+	options := s.sessionModelOptions(r, cfg, agentName)
 	var chosen turn.ModelChoice
 	// chosenEfforts is the level list of the row this request addresses, never of
 	// a twin that happens to name the same provider and model: two rows of one
@@ -4702,15 +4709,19 @@ func (s *Server) handleSessionApprovalRequest(w http.ResponseWriter, r *http.Req
 		models = append(models, planReviewModelWire{
 			ID:       option.ID,
 			Provider: option.Provider, Model: option.Model, ModelName: option.ModelName, Current: option.Current,
-			Preferred: option.Preferred,
-			Endpoint:  option.Endpoint,
-			Efforts:   option.Efforts, DefaultEffort: option.DefaultEffort,
+			CatalogProvider: option.CatalogProvider,
+			Label:           llm.FormatRowModelDisplay(option.Provider, option.Model, option.CatalogProvider),
+			Preferred:       option.Preferred,
+			Endpoint:        option.Endpoint,
+			Efforts:         option.Efforts, DefaultEffort: option.DefaultEffort,
 		})
 	}
 	reviews := make([]planReviewNoteWire, 0, len(req.PlanReviews))
 	for _, note := range req.PlanReviews {
 		reviews = append(reviews, planReviewNoteWire{
 			Provider: note.Provider, Model: note.Model, ModelName: note.ModelName, Text: note.Text, DurationMs: note.Duration.Milliseconds(),
+			CatalogProvider: note.CatalogProvider,
+			Label:           llm.FormatRowModelDisplay(note.Provider, note.Model, note.CatalogProvider),
 		})
 	}
 	out := sessionApprovalRequestWire{
@@ -4721,6 +4732,8 @@ func (s *Server) handleSessionApprovalRequest(w http.ResponseWriter, r *http.Req
 	if v := req.LatestReviewVerdict; v != nil {
 		out.LatestReviewVerdict = &planReviewVerdictWire{
 			Provider: v.Provider, Model: v.Model, ModelName: v.ModelName, Line: v.Line,
+			CatalogProvider: v.CatalogProvider,
+			Label:           llm.FormatRowModelDisplay(v.Provider, v.Model, v.CatalogProvider),
 		}
 	}
 	if prev := req.PreviousPlanReview; prev != nil {
@@ -4728,7 +4741,9 @@ func (s *Server) handleSessionApprovalRequest(w http.ResponseWriter, r *http.Req
 			ReviewID: prev.ReviewID, AgentID: prev.AgentID,
 			Model: planReviewModelWire{
 				ID: prev.Model.ID, Provider: prev.Model.Provider, Model: prev.Model.Model, ModelName: prev.Model.ModelName,
-				Current: prev.Model.Current, Endpoint: prev.Model.Endpoint,
+				CatalogProvider: prev.Model.CatalogProvider,
+				Label:           llm.FormatRowModelDisplay(prev.Model.Provider, prev.Model.Model, prev.Model.CatalogProvider),
+				Current:         prev.Model.Current, Endpoint: prev.Model.Endpoint,
 				Efforts: prev.Model.Efforts, DefaultEffort: prev.Model.DefaultEffort,
 			},
 		}
@@ -4739,7 +4754,9 @@ func (s *Server) handleSessionApprovalRequest(w http.ResponseWriter, r *http.Req
 	if active, open := turn.ActivePlanReview(r.Context(), s.RunRT, sid, req.ActionID); open {
 		out.PlanReviewActive = &planReviewInFlightWire{
 			ReviewID: active.ReviewID, Provider: active.Provider, Model: active.Model, ModelName: active.ModelName,
-			AgentID: active.AgentID,
+			CatalogProvider: active.CatalogProvider,
+			Label:           llm.FormatRowModelDisplay(active.Provider, active.Model, active.CatalogProvider),
+			AgentID:         active.AgentID,
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -4780,8 +4797,14 @@ type planReviewModelWire struct {
 	Provider  string `json:"provider"`
 	Model     string `json:"model"`
 	ModelName string `json:"model_name,omitempty"`
-	Current   bool   `json:"current,omitempty"`
-	Endpoint  string `json:"endpoint,omitempty"`
+	// CatalogProvider is the provider whose data describes the row, for a
+	// custom row, and Label the reviewer as one line, named by it: a page
+	// shows Label, and joins provider and model itself only without one
+	// (owner 2026-12-14).
+	CatalogProvider string `json:"catalog_provider,omitempty"`
+	Label           string `json:"label,omitempty"`
+	Current         bool   `json:"current,omitempty"`
+	Endpoint        string `json:"endpoint,omitempty"`
 	// Efforts and DefaultEffort are the row's thinking levels and the one it
 	// is configured with: the card's second screen offers them, and the one
 	// matching DefaultEffort opens with the setting gear. Absent for a row
@@ -4801,6 +4824,10 @@ type planReviewNoteWire struct {
 	ModelName  string `json:"model_name,omitempty"`
 	Text       string `json:"text"`
 	DurationMs int64  `json:"duration_ms,omitempty"`
+	// CatalogProvider is the provider whose data describes the reviewer's
+	// row; Label names the reviewer as one line (owner 2026-12-14).
+	CatalogProvider string `json:"catalog_provider,omitempty"`
+	Label           string `json:"label,omitempty"`
 }
 
 // planReviewVerdictWire is the latest completed review's conclusion line,
@@ -4810,6 +4837,10 @@ type planReviewVerdictWire struct {
 	Model     string `json:"model"`
 	ModelName string `json:"model_name,omitempty"`
 	Line      string `json:"line"`
+	// CatalogProvider is the provider whose data describes the reviewer's
+	// row; Label names the reviewer as one line (owner 2026-12-14).
+	CatalogProvider string `json:"catalog_provider,omitempty"`
+	Label           string `json:"label,omitempty"`
 }
 
 type planReviewInFlightWire struct {
@@ -4818,6 +4849,10 @@ type planReviewInFlightWire struct {
 	Model     string `json:"model"`
 	ModelName string `json:"model_name,omitempty"`
 	AgentID   string `json:"agent_id,omitempty"`
+	// CatalogProvider is the provider whose data describes the reviewer's
+	// row; Label names the reviewer as one line (owner 2026-12-14).
+	CatalogProvider string `json:"catalog_provider,omitempty"`
+	Label           string `json:"label,omitempty"`
 }
 
 // effortOffered reports whether a row offers one thinking level. Both sides are
@@ -4940,6 +4975,10 @@ func (s *Server) handleActionPlanReview(w http.ResponseWriter, r *http.Request) 
 				http.Error(w, "reasoning effort is not offered for this model", http.StatusBadRequest)
 				return
 			}
+			// The data provider comes from the offer that matched, never from
+			// the request: it is what the review's cards and events name the
+			// reviewer by (owner 2026-12-14).
+			model.CatalogProvider = strings.TrimSpace(option.CatalogProvider)
 			allowed = true
 			break
 		}

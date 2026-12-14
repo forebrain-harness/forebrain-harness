@@ -113,8 +113,10 @@ type llmModelRow struct {
 	// the provider's request fields, and an object would have them re-cased by
 	// a client that normalizes response keys.
 	Params string `json:"params,omitempty"`
-	// Caps is this row's own overrides, CatalogCaps what the catalog says
-	// without them.
+	// Caps is this row's own overrides that are in force, CatalogCaps the
+	// defaults under them: a stored value the home models.json replaces is not
+	// reported, so the drawer shows the default that is in force (owner
+	// 2026-12-13).
 	Caps llmModelCaps `json:"caps"`
 	// EffortsKnown reports that a source listed this model's thinking levels.
 	// A row's own caps are stored as asked (owner 2026-11-19); on a model
@@ -309,6 +311,27 @@ func llmProviderName(r *http.Request, provider string) (name string, custom bool
 	return provider, false
 }
 
+// llmRowProviderName is llmProviderName for a configured row that may name the
+// provider whose data describes its model: a custom row is then named by that
+// provider — its registry label when it has one, its id otherwise — instead of
+// the custom placeholder, so two custom rows of one model read apart in a list
+// (owner 2026-12-14). Any other row, and a custom row naming none, is named as
+// before. custom reports the row's own provider.
+func llmRowProviderName(r *http.Request, provider, catalogProvider string) (name string, custom bool) {
+	display := llm.RowDisplayProvider(provider, catalogProvider)
+	custom = strings.EqualFold(strings.TrimSpace(provider), config.CustomProvider)
+	// Only a custom row whose display provider differs from its own is named
+	// by the data provider; everything else takes the ordinary path, which is
+	// inlined here rather than called back (the two used to call each other).
+	if !custom || display == strings.TrimSpace(provider) {
+		return llmProviderName(r, provider)
+	}
+	if builtin, ok := config.BuiltinProviderByID(display); ok {
+		return llmText(r, builtin.LabelZH, builtin.Label), true
+	}
+	return display, true
+}
+
 // llmModelProtocol names the wire protocol a row speaks, which is what the
 // page's protocol line shows: the three protocol paths by name, any other path
 // as "path", and a subscription row as its sign-in.
@@ -342,6 +365,42 @@ func llmModelCapsOfRow(row state.LLMModel) llmModelCaps {
 		ContextWindow: row.CapContextWindow,
 		MaxOutput:     row.CapMaxOutput,
 	}
+}
+
+// llmModelCapsInEffect is a row's own overrides as the page shows them: a value
+// the home models.json states for the model is not the row's to answer, so it
+// is left out and the form shows the default that is in force — the same
+// window the footer reads — exactly as it does for a row that never stored
+// one. Nothing marks the difference (owner 2026-12-13: the override is
+// transparent).
+func llmModelCapsInEffect(row state.LLMModel) llmModelCaps {
+	caps := llmModelCapsOfRow(row)
+	home := llm.HomeOverride(row.Provider, row.Model, llm.JoinProviderModel(row.CatalogProvider, row.Model))
+	if home.ContextWindow != nil {
+		caps.ContextWindow = nil
+	}
+	if home.MaxOutput != nil {
+		caps.MaxOutput = nil
+	}
+	if home.SupportsImages != nil {
+		caps.Images = nil
+	}
+	if home.SupportsPDF != nil {
+		caps.PDF = nil
+	}
+	if home.SupportsVideo != nil {
+		caps.Video = nil
+	}
+	if home.SupportsAudio != nil {
+		caps.Audio = nil
+	}
+	if home.CanReason != nil {
+		caps.Reasoning = nil
+	}
+	if home.Efforts != nil || home.ReasoningOff != nil {
+		caps.Efforts, caps.ReasoningOff = nil, nil
+	}
+	return caps
 }
 
 // llmModelCatalogCaps is what the catalog says a model can do, without any
@@ -511,7 +570,7 @@ func (s *Server) llmModelScope(w http.ResponseWriter, r *http.Request) (llmModel
 // llmModelRowOf projects one stored row into the page's shape.
 func (s *Server) llmModelRowOf(r *http.Request, scope llmModelScope, row state.LLMModel,
 	states *subscriptionStates) llmModelRow {
-	name, custom := llmProviderName(r, row.Provider)
+	name, custom := llmRowProviderName(r, row.Provider, row.CatalogProvider)
 	out := llmModelRow{
 		ID:           row.ID,
 		Provider:     row.Provider,
@@ -534,7 +593,7 @@ func (s *Server) llmModelRowOf(r *http.Request, scope llmModelScope, row state.L
 		Source:          row.Source,
 		SourcePlan:      row.SourcePlan,
 		Params:          row.ParamsJSON,
-		Caps:            llmModelCapsOfRow(row),
+		Caps:            llmModelCapsInEffect(row),
 		CatalogProvider: row.CatalogProvider,
 		IsDefault:       row.ID == scope.defaultID,
 		DefaultFor:      config.ModelDefaultAgents(scope.cfg, row.ID),
@@ -831,7 +890,7 @@ func (s *Server) handleLLMModelChoices(w http.ResponseWriter, r *http.Request) {
 	choices := turn.ModelChoices(scope.cfg, scope.agentID)
 	out := make([]llmModelChoice, 0, len(choices))
 	for _, choice := range choices {
-		name, _ := llmProviderName(r, choice.Provider)
+		name, _ := llmRowProviderName(r, choice.Provider, choice.CatalogProvider)
 		out = append(out, llmModelChoice{
 			ID:             choice.ID,
 			Provider:       choice.Provider,

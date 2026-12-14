@@ -333,7 +333,7 @@ func buildExitPlanChoices(req turn.ToolApprovalRequest, percentUsed int) []overl
 	if req.PreviousPlanReview != nil {
 		again = overlayChoice{
 			label: "Ask " + planReviewModelDisplay(
-				req.PreviousPlanReview.Model.Provider, req.PreviousPlanReview.Model.Model,
+				req.PreviousPlanReview.Model.Provider, req.PreviousPlanReview.Model.Model, req.PreviousPlanReview.Model.CatalogProvider,
 			) + " to review it again",
 			isReviewAgain: true,
 		}
@@ -605,7 +605,7 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 		}
 		for _, review := range o.req.PlanReviews {
 			writeLine("")
-			writeLine("\x1b[1mReview by %s\x1b[0m", planReviewModelDisplay(review.Provider, review.Model))
+			writeLine("\x1b[1mReview by %s\x1b[0m", planReviewModelDisplay(review.Provider, review.Model, review.CatalogProvider))
 			writeLine("%s", approvalSeparatorLine(width))
 			bodyWidth := width - 4
 			if bodyWidth < 20 {
@@ -626,7 +626,7 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 		// needs to decide.
 		if v := o.req.LatestReviewVerdict; v != nil {
 			writeLine("")
-			writeLine("\x1b[1mReview by %s\x1b[0m", planReviewModelDisplay(v.Provider, v.Model))
+			writeLine("\x1b[1mReview by %s\x1b[0m", planReviewModelDisplay(v.Provider, v.Model, v.CatalogProvider))
 			bodyWidth := width - 4
 			if bodyWidth < 20 {
 				bodyWidth = 20
@@ -650,7 +650,7 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 			// row it is about is on screen rather than remembered.
 			o.planReviewTopRow = lineCount
 			writeLine("Which reasoning effort should %s use? (Esc to go back)",
-				planReviewModelDisplay(o.planEffortModel.Provider, o.planEffortModel.Model))
+				planReviewModelDisplay(o.planEffortModel.Provider, o.planEffortModel.Model, o.planEffortModel.CatalogProvider))
 		case o.planReviewPicking && o.planPickerPurpose == pickHandOff:
 			o.planReviewTopRow = lineCount
 			writeLine("Which model should carry out this plan? (Esc to go back)")
@@ -1790,7 +1790,7 @@ func newPlanReviewList(models []turn.PlanReviewModelOption, width int) planRevie
 	list := planReviewList{names: make([]string, len(models))}
 	widest := 0
 	for i, model := range models {
-		list.names[i] = planReviewModelDisplay(model.Provider, model.Model)
+		list.names[i] = planReviewModelDisplay(model.Provider, model.Model, model.CatalogProvider)
 		widest = maxInt(widest, displayLineWidth(list.names[i]))
 	}
 	room := (width - displayLineWidth(selectorCursorGlyph+" ")) * 2 / 5
@@ -1849,8 +1849,8 @@ func (l planReviewList) rows(lead string, i int, model turn.PlanReviewModelOptio
 	return []string{row}
 }
 
-func planReviewModelDisplay(provider, model string) string {
-	if label := llm.FormatProviderModelDisplay(provider, model); label != "" {
+func planReviewModelDisplay(provider, model, catalogProvider string) string {
+	if label := llm.FormatRowModelDisplay(provider, model, catalogProvider); label != "" {
 		return label
 	}
 	return "the selected model"

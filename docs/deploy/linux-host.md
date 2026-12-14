@@ -31,9 +31,10 @@ forebrain_v<版本>_linux_amd64.tar.gz     # 或 linux_arm64
 └── fonts/             # CJK 兜底字体
 ```
 
-`models.json` 是随包出厂的模型目录，优先作答；`/var/lib/forebrain/models.json`
-（即 `<FOREBRAIN_HOME>/models.json`）只补出厂目录里没有的 key——同名一律用出厂值，
-写坏了只记日志、不影响出厂目录（owner 2026-11-16）。
+`models.json` 是随包出厂的模型目录；`/var/lib/forebrain/models.json`
+（即 `<FOREBRAIN_HOME>/models.json`）是供人手动修改、覆盖默认值的，优先级最高（owner 2026-12-13）：
+出厂目录没有的 key 整行并入，同名的 key 以 home 行写出的值为准、home 行没写的仍用出厂值，
+它还压过登录清单写在模型行上的值；写坏了只记日志、不影响出厂目录。改动在下次启动时读取。
 
 有外网的机器上下载并校验（Release 页同时发布 sha256），拷进内网：
 

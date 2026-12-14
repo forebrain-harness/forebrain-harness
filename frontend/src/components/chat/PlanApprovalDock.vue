@@ -276,7 +276,7 @@ import { computed, nextTick, onMounted, ref, watch, withDefaults } from 'vue'
 import { Check, ChevronLeft, Eye, LoaderCircle, Map } from 'lucide-vue-next'
 import { Kbd } from '@repo/shadcn-vue/components/ui/kbd'
 import { MessageResponse } from '@repo/elements/message'
-import { forebrainApi, type PlanReviewModelOption } from '@/lib/api'
+import { forebrainApi, planReviewLabel, type PlanReviewModelOption } from '@/lib/api'
 import type { ActionRow } from '@/composables/usePendingActions'
 import { injectPendingActions } from '@/composables/providePendingActions'
 import type { SessionPlan } from '@/composables/useSessionPlans'
@@ -323,10 +323,7 @@ const reviewModels = computed(() => request.value?.planReviewModels ?? [])
 /** The conclusion line of the review this re-submitted plan answers (plan 382):
  *  the review delivered itself, so this approval collected none of its own. */
 const latestVerdict = computed(() => request.value?.latestReviewVerdict ?? null)
-const verdictModelLabel = computed(() => {
-  const v = latestVerdict.value
-  return v ? [v.provider, v.modelName || v.model].filter(Boolean).join('/') : ''
-})
+const verdictModelLabel = computed(() => planReviewLabel(latestVerdict.value))
 const feedbackOpen = computed(() => Boolean(store.planFeedbackOpen.value[props.action.id]))
 const picking = computed(() => Boolean(store.modelPicking.value[props.action.id]))
 /** What the open picker is for: a reviewer, or the model the plan is handed to

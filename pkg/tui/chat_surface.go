@@ -1188,6 +1188,9 @@ func (s *ChatSession) runPlanReview(ctx context.Context, actionID string, select
 		Provider: strings.TrimSpace(selection.Provider),
 		Model:    strings.TrimSpace(selection.Model),
 		Effort:   strings.TrimSpace(effort),
+		// From the offer the user picked, so the reviewer is named by its
+		// data provider on every card and event it raises.
+		CatalogProvider: strings.TrimSpace(selection.CatalogProvider),
 	}
 	reviewer, err := s.planReviewerFor(model)
 	if err != nil {
