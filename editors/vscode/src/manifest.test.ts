@@ -54,7 +54,7 @@ test('the extension activates on startup and declares the untrusted-workspace ca
   assert.equal(cap.supported, false, 'the extension stays off until the folder is trusted');
 });
 
-test('no gateway command, setting or menu entry survives; the binary path stays', () => {
+test('no gateway or binary-path command, setting or menu entry survives', () => {
   const commands = (manifest.contributes.commands ?? []).map((c: { command: string }) => c.command);
   for (const gone of ['forebrain.enterGatewayToken', 'forebrain.openWebUiInBrowser', 'forebrain.reconnect']) {
     assert.ok(!commands.includes(gone), `${gone} is removed`);
@@ -62,10 +62,11 @@ test('no gateway command, setting or menu entry survives; the binary path stays'
   assert.ok(commands.includes('forebrain.openPanel'), 'openPanel stays');
 
   const properties = manifest.contributes.configuration.properties as Record<string, unknown>;
-  for (const gone of ['forebrain.gatewayUrl', 'forebrain.autoStartGateway']) {
+  // The binary path is gone for good: the window runs the vendor copy, and a
+  // leftover user value once started a stale binary against a newer database.
+  for (const gone of ['forebrain.gatewayUrl', 'forebrain.autoStartGateway', 'forebrain.binaryPath']) {
     assert.ok(!(gone in properties), `${gone} is removed`);
   }
-  assert.ok('forebrain.binaryPath' in properties, 'the app-server binary path stays');
   for (const key of Object.keys(properties)) {
     assert.match(key, /^forebrain\./);
   }
@@ -79,7 +80,6 @@ test('no gateway command, setting or menu entry survives; the binary path stays'
 test('the plugin settings, new-chat keybinding and add-to-thread menus are declared', () => {
   const properties = manifest.contributes.configuration.properties as Record<string, unknown>;
   for (const key of [
-    'forebrain.binaryPath',
     'forebrain.home',
     'forebrain.selectionTarget',
     'forebrain.includeDiagnostics',

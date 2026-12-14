@@ -35,9 +35,8 @@ VSIX carries its own `forebrain` binary with the assets it reads (`tokenizers/`,
 for an installation on the machine.
 
 It keeps its data in `~/.forebrain` — the same home, with the same sessions, config, models and
-credentials, that a locally installed `forebrain` uses. Set `forebrain.home` to work somewhere else,
-and `forebrain.binaryPath` only to override the binary the extension ships (a development build, or a
-replacement on an internal network).
+credentials, that a locally installed `forebrain` uses. Set `forebrain.home` to work somewhere else;
+the binary itself is the one the extension ships, and no setting replaces it.
 
 To build the VSIXs yourself, see [Development](#development).
 
@@ -70,7 +69,6 @@ mechanism.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `forebrain.binaryPath` | empty | Override the binary this window runs. Empty: the binary the extension ships. |
 | `forebrain.home` | empty | Where Forebrain keeps its data (sessions, config, models, credentials). Empty: `~/.forebrain`, shared with a locally installed forebrain. |
 | `forebrain.selectionTarget` | `current` | Where `Ask About Selection`/`Ask About File` sends: the session the panel is showing, or always a new one (`always-new`). |
 | `forebrain.includeDiagnostics` | `true` | Append the file's current diagnostics to the prompt of `Ask About Selection`/`Ask About File`. |

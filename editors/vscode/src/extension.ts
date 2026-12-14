@@ -628,7 +628,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
     let server: AppServerLink | undefined;
     try {
       const config = readAppServerConfig(vscode.workspace.getConfiguration('forebrain'));
-      const candidates = binaryCandidates(config.binaryPath, context.extension.extensionPath, process.platform, process.arch, process.env);
+      const candidates = binaryCandidates(context.extension.extensionPath, process.platform, process.arch, process.env);
       server = new AppServerLink(candidates, log, childEnv(config.home));
       link = server;
       runningHome = config.home;
@@ -686,11 +686,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Forebr
       sessionsPanel.post(frame);
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      // A different binary or a different home needs a fresh child: the core
-      // reads its home once, when it starts, exactly as `forebrain --home` does.
-      if (!e.affectsConfiguration('forebrain.binaryPath') && !e.affectsConfiguration('forebrain.home')) return;
-      // A different binary needs a fresh child; the old one may still be
-      // running, so it is disposed, not dropped.
+      // A different home needs a fresh child: the core reads its home once,
+      // when it starts, exactly as `forebrain --home` does. There is no binary
+      // setting to watch — the window runs the vendor copy, full stop.
+      if (!e.affectsConfiguration('forebrain.home')) return;
+      // The old child may still be running, so it is disposed, not dropped.
       const previous = link;
       const previousSocket = socket;
       link = undefined;

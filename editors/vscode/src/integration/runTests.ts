@@ -7,7 +7,7 @@
 // uses; FOREBRAIN_VSCODE_PATH overrides it, and with neither the harness
 // downloads the version in FOREBRAIN_VSCODE_VERSION (default: stable).
 import { runTests } from '@vscode/test-electron'
-import { chmodSync, cpSync, existsSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -32,6 +32,66 @@ function hostTriple(): string | undefined {
   return triples[`${process.platform}-${process.arch}`]
 }
 
+/** The name the core gives its state database, under `<home>/state`. */
+const STATE_DATABASE = join('state', 'forebrain.state.sqlite')
+
+/**
+ * The state schema this source's core writes — kept in step with
+ * `pkg/state/schema_migrations.go`'s `stateSchemaVersion`. The launcher seeds
+ * exactly this version and checks it again after the run, so the binary under
+ * test is pinned: an older one refuses the home and fails the whole run (the
+ * failure readers hit when a stale binary was configured), a newer one would
+ * migrate it past this version and fail the same way (plan 513).
+ */
+const STATE_SCHEMA_VERSION = 38
+
+/**
+ * Opens node:sqlite, or fails naming the node it needs instead of a bare
+ * module-not-found (it is built into node 22.5 and newer).
+ */
+async function openStateDatabase(path: string): Promise<import('node:sqlite').DatabaseSync> {
+  try {
+    const { DatabaseSync } = await import('node:sqlite')
+    return new DatabaseSync(path)
+  } catch (err) {
+    throw new Error(`reading the state database needs node >= 22.5 (node:sqlite): ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
+/**
+ * Seeds the scratch home with a real state database at this source's schema:
+ * the statements of `pkg/state/schema.sql`, then the version pragma. Without
+ * it the suite runs on an empty home, where a stale staged binary passes
+ * quietly — the false positive this seed makes impossible.
+ */
+async function seedStateDatabase(root: string, home: string): Promise<void> {
+  const schema = readFileSync(resolve(root, '..', '..', 'pkg', 'state', 'schema.sql'), 'utf8')
+  await mkdir(join(home, 'state'), { recursive: true })
+  const db = await openStateDatabase(join(home, STATE_DATABASE))
+  try {
+    db.exec(schema)
+    db.exec(`PRAGMA user_version = ${STATE_SCHEMA_VERSION}`)
+  } finally {
+    db.close()
+  }
+}
+
+/** The home must come out of the run still at the seeded schema. */
+async function assertHomeSchemaStillSeeded(home: string): Promise<void> {
+  const db = await openStateDatabase(join(home, STATE_DATABASE))
+  try {
+    const row = db.prepare('PRAGMA user_version').get() as { user_version?: unknown }
+    const version = Number(row.user_version)
+    assert(version === STATE_SCHEMA_VERSION, `the seeded home left the run at schema v${version}, want v${STATE_SCHEMA_VERSION}`)
+  } finally {
+    db.close()
+  }
+}
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message)
+}
+
 async function main(): Promise<void> {
   // editors/vscode: the extension's own root, whose package.json is the manifest.
   const root = resolve(__dirname, '..', '..')
@@ -44,16 +104,20 @@ async function main(): Promise<void> {
   // tree's path is longer than that on its own.
   const userData = await mkdtemp(join(tmpdir(), 'fb-vsc-'))
   // The backend the extension spawns for itself — `forebrain app-server`, never
-  // a gateway — and the home it works in. The binary is this checkout's own
-  // build, staged where a released VSIX keeps it (vendor/<triple>/bin, with its
-  // assets beside it) so the run takes the product's path, not a setting only a
-  // test writes. The home is scratch, and reaches the core through the
-  // `forebrain.home` setting, so a run never touches the reader's conversations
-  // and the setting itself is under test.
+  // a gateway — and the home it works in. The binary is staged where a released
+  // VSIX keeps it (vendor/<triple>/bin, with its assets beside it) so the run
+  // takes the product's path, never the leftover `forebrain.binaryPath` these
+  // settings deliberately carry. Sources, first that exists wins: this
+  // checkout's own build, else the release platform package under npm/dist —
+  // the same vendor directory a VSIX ships. Whichever is staged faces the
+  // seeded schema-38 home, so a stale binary fails the run loudly instead of
+  // passing quietly on an empty home (plan 513).
   const built = resolve(root, '..', '..', 'build', 'bin')
+  const platformPackage = resolve(root, '..', '..', 'npm', 'dist', '@forebrain-harness', `forebrain-${process.platform}-${process.arch}`)
   const triple = hostTriple()
   const staged = triple ? join(root, 'vendor', triple, 'bin') : ''
   const home = await mkdtemp(join(tmpdir(), 'fb-home-'))
+  await seedStateDatabase(root, home)
   // The rendezvous directories the window's app-server registers in. They are
   // scratch too: a run must never leave its records beside the reader's own
   // terminals (plan 464).
@@ -61,15 +125,27 @@ async function main(): Promise<void> {
   const socksDir = await mkdtemp(join(tmpdir(), 'fb-socks-'))
   let stagedBinary = false
   try {
-    if (triple && existsSync(join(built, process.platform === 'win32' ? 'forebrain.exe' : 'forebrain'))) {
+    const binaryName = process.platform === 'win32' ? 'forebrain.exe' : 'forebrain'
+    if (triple && existsSync(join(built, binaryName))) {
       await rm(join(root, 'vendor'), { recursive: true, force: true })
       await mkdir(staged, { recursive: true })
       cpSync(built, staged, { recursive: true })
-      chmodSync(join(staged, process.platform === 'win32' ? 'forebrain.exe' : 'forebrain'), 0o755)
+      chmodSync(join(staged, binaryName), 0o755)
+      stagedBinary = true
+    } else if (triple && existsSync(join(platformPackage, 'vendor', triple, 'bin', binaryName))) {
+      await rm(join(root, 'vendor'), { recursive: true, force: true })
+      await mkdir(join(root, 'vendor', triple), { recursive: true })
+      cpSync(join(platformPackage, 'vendor', triple), join(root, 'vendor', triple), { recursive: true })
+      chmodSync(join(staged, binaryName), 0o755)
       stagedBinary = true
     }
     await mkdir(join(userData, 'User'), { recursive: true })
-    await writeFile(join(userData, 'User', 'settings.json'), JSON.stringify({ 'forebrain.home': home }, null, 2))
+    // Two settings. The scratch home, and — on purpose — the leftover
+    // `forebrain.binaryPath` a reader still carries after the setting was
+    // deleted: process.execPath (this node) is a real file no implementation
+    // may run as the app server, so a host that reads the deleted key fails
+    // this whole run and the deletion stays pinned (plan 513).
+    await writeFile(join(userData, 'User', 'settings.json'), JSON.stringify({ 'forebrain.home': home, 'forebrain.binaryPath': process.execPath }, null, 2))
     await runTests({
       ...(executable ? { vscodeExecutablePath: executable } : { version: process.env.FOREBRAIN_VSCODE_VERSION ?? 'stable' }),
       extensionDevelopmentPath: root,
@@ -93,6 +169,9 @@ async function main(): Promise<void> {
         '--skip-release-notes',
       ],
     })
+    // Only on a green suite: the seeded home came through a whole window of
+    // app-server work still at the schema it was seeded with.
+    await assertHomeSchemaStillSeeded(home)
   } finally {
     await rm(workspace, { recursive: true, force: true })
     await rm(userData, { recursive: true, force: true })

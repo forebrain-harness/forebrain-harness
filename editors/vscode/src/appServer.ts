@@ -69,8 +69,7 @@ type Queued = {
 
 /**
  * Finds the binary: the first candidate that is a plain file, in the order
- * `binaryCandidates` handed over (the setting, the extension's own vendor copy,
- * then PATH).
+ * `binaryCandidates` handed over (the extension's own vendor copy, then PATH).
  */
 export async function findForebrainBinary(candidates: readonly string[]): Promise<string | undefined> {
   for (const candidate of candidates) {
@@ -129,7 +128,7 @@ export class AppServerLink {
   async start(): Promise<void> {
     const binary = await findForebrainBinary(this.candidates);
     if (!binary) {
-      const detail = "No forebrain binary: the extension's vendor copy is missing (reinstall the extension) and forebrain is not on PATH. Or set forebrain.binaryPath.";
+      const detail = "No forebrain binary: the extension's vendor copy is missing (reinstall the extension) and forebrain is not on PATH.";
       this.setState({ kind: 'unavailable', reason: 'no-binary', detail });
       throw new AppServerError(detail);
     }

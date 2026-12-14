@@ -169,25 +169,24 @@ test('findForebrainBinary returns undefined when no candidate is a file', async 
   assert.equal(await findForebrainBinary([]), undefined);
 });
 
-test('findForebrainBinary keeps the order it was handed: setting, vendor, PATH', async () => {
+test('findForebrainBinary keeps the order it was handed: vendor, PATH', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'forebrain-bin-'));
   try {
-    // All three exist; the first one is the setting's, as `binaryCandidates`
-    // orders them.
-    const setting = join(dir, 'setting-forebrain');
+    // Both exist; the first one is the extension's vendor copy, as
+    // `binaryCandidates` orders them.
     const vendor = join(dir, 'vendor-forebrain');
     const onPath = join(dir, 'path-forebrain');
-    for (const file of [setting, vendor, onPath]) await writeFile(file, '#!/bin/sh\n');
-    assert.equal(await findForebrainBinary([setting, vendor, onPath]), setting);
-    // The setting is gone: the extension's own vendor copy is next.
-    await rm(setting);
-    assert.equal(await findForebrainBinary([setting, vendor, onPath]), vendor);
+    for (const file of [vendor, onPath]) await writeFile(file, '#!/bin/sh\n');
+    assert.equal(await findForebrainBinary([vendor, onPath]), vendor);
+    // The vendor copy is gone: the PATH candidate is next.
+    await rm(vendor);
+    assert.equal(await findForebrainBinary([vendor, onPath]), onPath);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test('a missing binary names the vendor copy and the setting in its detail', async () => {
+test('a missing binary names the vendor copy and reinstalling, never a setting', async () => {
   const logs: string[] = [];
   const server = new AppServerLink(
     [join(tmpdir(), 'definitely-missing', 'forebrain')],
@@ -201,7 +200,9 @@ test('a missing binary names the vendor copy and the setting in its detail', asy
   assert.ok(state.kind === 'unavailable', `kind ${state.kind}`);
   assert.equal(state.reason, 'no-binary');
   assert.match(state.detail, /vendor copy is missing/);
-  assert.match(state.detail, /forebrain\.binaryPath/);
+  // The deleted setting must not come back as advice: a leftover value there
+  // once started a stale binary against a newer database.
+  assert.doesNotMatch(state.detail, /forebrain\.binaryPath/);
 });
 
 test('childEnv leaves the environment alone when the home setting is empty', () => {
