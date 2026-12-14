@@ -2381,6 +2381,8 @@ owner `execute` 指令：从 dev（`bb8d116`）建 worktree `exec/110-120`，按
 | [511-agent-switch](511-agent-switch.md) | 切换主代理：`forebrain_manage_write`（`op: agent_switch`）。切换会重建一个正在运行的进程的运行时，不能在一轮中间做，所以**这一轮只记下请求**（`Environment.RequestAgentSwitch`），**界面在下一轮开始之前执行切换**——三个界面每轮开始前都有的同一个时刻（`configSync`），走的就是 `/agent` 的入口。卡片上写的是“下一轮开始之前生效”。没人看着的一轮（定时任务、心跳、自动续跑）在出卡片之前就被拒绝，靠的是 508 的运行器在运行上下文上留的记号；终端里还在跑的定时任务会挡住切换，等下一个轮次边界；切换失败如实报告、不重试。依赖 508、507。干跑抓到两处测试问题（一处是 507 拿 `agent_switch` 当“不存在的操作”的例子，已在计划里明说换成永远不存在的名字） | Feature | TODO | **P1** | M | MED |
 | [512-scheduled-task-execution-access](512-scheduled-task-execution-access.md) | 每个定时任务一个**“执行授权”开关**（owner 2026-12-13 裁定：新建时默认开；开 = 完全访问，无人值守直接执行；关 = workspace write 预设）。开关存在任务行上（`fb_cron_jobs.unattended`，schema v39）：web 的表单、网关的接口、代理用的 `task_add` / `task_update` 读写同一个字段。落实的方式是在 508 的 `OpenFire` 里、第一轮开始之前，给这一场对话写它自己的预设记录——终端、web、`/permissions` 共用的那一行，之后关卡和设置写入读的都是现成的同一个答案，三个宿主一处覆盖。升级前就有的任务保持关（不回填）；批处理项目的任务不写；批准卡上**永远**写明是哪一种，默认的也写；web 表单里一个开关加两句大白话，开着的一边带“推荐”。web 的任务列表不加一列，运行时的提示词不碰（都记在 Maintenance notes）。依赖 510、508、505。干跑抓到的都在计划自身：两处结构体对齐、一处具名字符串类型要显式转换、两处锚点抄错 | Feature | TODO | **P1** | M | MED |
 
+| [513-vscode-bundled-binary](513-vscode-bundled-binary.md) | 删除 VS Code 的自定义二进制配置及读取链。已复现旧覆盖程序只支持 schema37 而共享库为38，内置程序可正常应答。遗留配置不再生效，增加真实窗口回归。无依赖 | Bug / UX | **DONE（2026-12-14 execute：评审 APPROVE，一轮修订；`zhipuai/glm-5.3-flash` 完成，按 owner 指令快进合入 `dev` `269f691a`，未 push；修复后的 VSIX 已装进本机 VS Code；详见计划 Implementation Status）** | **P1** | S | MED |
+
 ## web 实现与设计稿的偏差（owner 2026-10-11：必须修，实施须 1:1 还原设计稿）
 
 基准设计稿：`plans/WEB_REDESIGN_AND_GATEWAY_ACCESS/app-preview.html`（2026-10-11 已按项目模型迭代，原型 https://claude.ai/artifact/KKfPW8dXWScuRdTzonsk2F ，待 owner 确认）。web 端任何改动先在该稿上迭代、owner 确认后再写计划。已知偏差（owner 截图指出），待全量对照后单独立项：
