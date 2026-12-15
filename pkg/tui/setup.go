@@ -1695,7 +1695,7 @@ func (s *llmSetup) testConnection() (bool, error) {
 		return false, s.note("Connection failed\n"+probeErr.Error(), "Nothing was saved.")
 	}
 	logPromptChoice(s.cfg, "llmsetup.connection_ok", s.choice, map[string]any{"model": s.model})
-	return true, s.note("Connection OK", s.model+" answered in "+probeElapsed(start)+".")
+	return true, s.note("Connection OK", s.modelDisplayName()+" answered in "+probeElapsed(start)+".")
 }
 
 // probeParams is what the connection test sends: the request parameters the row
@@ -2951,6 +2951,31 @@ func (s *llmSetup) effortTargetFor() effortTarget {
 	return effortTarget{Provider: provider, Model: model, BaseURL: baseURL, APIPath: apiPath, CatalogProvider: provider}
 }
 
+// modelDisplayLabel names the model this flow configures the way every other
+// surface reads it: the installed listing's display name under the display
+// provider, never the raw wire id when the listing names it.
+func (s *llmSetup) modelDisplayLabel() string {
+	target := s.effortTargetFor()
+	if label := llm.FormatRowModelDisplay(target.Provider, target.Model, target.CatalogProvider); label != "" {
+		return label
+	}
+	return strings.TrimSpace(s.model)
+}
+
+// modelDisplayName is the bare readable name for a line that speaks about the
+// model itself: the listing's display name when it carries one, the wire id
+// otherwise.
+func (s *llmSetup) modelDisplayName() string {
+	target := s.effortTargetFor()
+	if name := llm.ListingDisplayName(llm.RowDisplayProvider(target.Provider, target.CatalogProvider), target.Model); name != "" {
+		return name
+	}
+	if model := strings.TrimSpace(target.Model); model != "" {
+		return model
+	}
+	return strings.TrimSpace(s.model)
+}
+
 // effortLevels is one model's thinking levels as the default-effort page offers
 // them: the discrete levels a request can carry, and whether a mode that turns
 // thinking off belongs at their head. The two are different things — turning
@@ -3190,7 +3215,7 @@ func (s *llmSetup) promptDefaultEffort() (bool, error) {
 	offered := s.effortLevelsFor(target, row, found)
 	labels, values := effortPageChoices(offered)
 	defaultLabel, note := s.effortDefault(target, row, found, offered)
-	title := "Default reasoning effort\nChoose the default for " + target.Provider + "/" + target.Model + "."
+	title := "Default reasoning effort\nChoose the default for " + s.modelDisplayLabel() + "."
 	if note != "" {
 		title += "\n" + note
 	}
@@ -3568,7 +3593,7 @@ func (s *llmSetup) reviewFacts() []turn.StatusFact {
 	if s.choice.Custom {
 		return []turn.StatusFact{
 			{Label: "Provider", Value: appcfg.CustomProvider},
-			{Label: "Model", Value: s.model},
+			{Label: "Model", Value: s.modelDisplayName()},
 			{Label: "Protocol", Value: s.protocolLabel()},
 			{Label: "Endpoint", Value: s.endpoint()},
 			{Label: "Model data", Value: s.modelDataFact()},
@@ -3606,7 +3631,7 @@ func (s *llmSetup) reviewFacts() []turn.StatusFact {
 	}
 	return []turn.StatusFact{
 		{Label: "Provider", Value: provider},
-		{Label: "Model", Value: s.model},
+		{Label: "Model", Value: s.modelDisplayName()},
 		{Label: "Endpoint", Value: endpoint},
 		effort,
 		inputs,
@@ -3899,15 +3924,9 @@ func (c *commandController) runConnect(ctx context.Context, sessionID string, as
 	}
 	// Report the model the wizard configured, the one this session now runs
 	// on — not the file's effective default, which the append-only write
-	// leaves on the first entry.
-	summary := strings.TrimSpace(opts.Provider)
-	if m := strings.TrimSpace(opts.Model); m != "" {
-		if summary != "" {
-			summary += " " + m
-		} else {
-			summary = m
-		}
-	}
+	// leaves on the first entry — with the readable label every other surface
+	// shows rather than the wire id.
+	summary := llm.FormatRowModelDisplay(opts.Provider, opts.Model, opts.CatalogProvider)
 	msg := "Provider configured"
 	if summary != "" {
 		msg = "Provider configured: " + summary

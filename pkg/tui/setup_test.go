@@ -2873,6 +2873,67 @@ func TestCustomModelTestConnectionSuccess(t *testing.T) {
 	}
 }
 
+// The connection report names the model readably too: a custom row whose
+// catalog provider's listing names it says that name, not the wire id.
+func TestConnectionNoteShowsTheReadableModelName(t *testing.T) {
+	stubLLMProbe(t)
+	llm.SetBuiltinModels("alibaba", []llm.Model{{ID: "qwen4-max-preview", Name: "Qwen4-Max"}})
+	t.Cleanup(func() { llm.SetBuiltinModels("alibaba", nil) })
+	out := &bytes.Buffer{}
+	cfg := setupTestConfig(t, &fakeSelector{multiSelects: [][]int{{}}})
+	cfg.Output = out
+	if _, ok, err := PromptMainLLMSetup(withCustomAnswers(cfg, customAnswers{
+		baseURL:         "https://api.example.com/v1",
+		protocol:        "OpenAI Chat Completions",
+		key:             "sk-good",
+		model:           "qwen4-max-preview",
+		catalogProvider: "alibaba",
+	})); err != nil || !ok {
+		t.Fatalf("configure err=%v ok=%t", err, ok)
+	}
+	if !strings.Contains(out.String(), "Qwen4-Max answered in") {
+		t.Fatalf("report = %q, want the readable model label", out.String())
+	}
+	if strings.Contains(out.String(), "qwen4-max-preview answered in") {
+		t.Fatalf("report = %q, must not name the raw wire id", out.String())
+	}
+	facts := map[string]string{}
+	for _, fact := range cfg.Selector.(*fakeSelector).reviewFacts[0] {
+		facts[fact.Label] = fact.Value
+	}
+	if facts["Model"] != "Qwen4-Max" {
+		t.Fatalf("review Model = %q, want the readable model name (all: %+v)", facts["Model"], facts)
+	}
+}
+
+// The default effort page every /connect flow passes names the model the way
+// the footer does, never the raw wire id a subscription stores.
+func TestConnectEffortPageShowsTheReadableModelName(t *testing.T) {
+	installEffortTestCatalog(t)
+	llm.SetBuiltinModels("qoqo", []llm.Model{{ID: "qmodel_latest", Name: "Qwen4-Max"}})
+	t.Cleanup(func() { llm.SetBuiltinModels("qoqo", nil) })
+	selector := &fakeSelector{selects: []string{"high"}}
+	cfg := setupTestConfig(t, selector)
+	setup := newLLMSetup(cfg)
+	defer setup.closeState()
+	setup.offers = []subscription.Offer{{
+		Subscription: "qoqo", Provider: "qoqo", Model: "qmodel_latest",
+		BaseURL: "https://openapi.qoder.sh",
+		APIPath: "/algo/api/v2/service/pro/sse/agent_chat_generation",
+		Efforts: []string{"low", "high"}, DefaultEffort: "high",
+	}}
+	setup.selectedOfferIdx = 0
+	if ok, err := setup.promptDefaultEffort(); err != nil || !ok {
+		t.Fatalf("promptDefaultEffort ok=%t err=%v", ok, err)
+	}
+	if len(selector.selectLabels) == 0 || !strings.Contains(selector.selectLabels[0], "Choose the default for qoqo/Qwen4-Max.") {
+		t.Fatalf("title = %q, want the readable model label", selector.selectLabels)
+	}
+	if strings.Contains(selector.selectLabels[0], "qmodel_latest") {
+		t.Fatalf("title = %q, must not name the raw wire id", selector.selectLabels[0])
+	}
+}
+
 // Saving an identity this install already holds asks before replacing its key —
 // and answering no writes nothing and comes back to the review.
 func TestSaveAsksBeforeReplacingAKey(t *testing.T) {
@@ -6233,6 +6294,46 @@ func TestConnectDefaultEffortProbeAndSession(t *testing.T) {
 			})
 		}
 	})
+}
+
+// The connect completion card names the model the way every other surface
+// does: the installed listing's display name, never the raw wire id.
+func TestConnectMessageShowsTheReadableModelName(t *testing.T) {
+	installEffortTestCatalog(t)
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "forebrain.yaml"), []byte("agents: {}\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	t.Setenv("FOREBRAIN_HOME", home)
+	process.ResetResolve()
+	t.Cleanup(process.ResetResolve)
+	llm.SetBuiltinModels("openai", []llm.Model{{ID: "levels-model", Name: "Levels Model"}})
+	t.Cleanup(func() { llm.SetBuiltinModels("openai", nil) })
+
+	session := &recordingSession{}
+	setForcedTermSize(100, 30)
+	t.Cleanup(func() { setForcedTermSize(0, 0) })
+	var out bytes.Buffer
+	r := NewRenderer(&out, &out)
+	r.EnableViewportMode()
+	t.Cleanup(r.DisableViewportMode)
+	c := &commandController{session: session, renderer: r, selector: &fakeSelector{}, home: home}
+	ask := func(PromptConfig) (process.Options, bool, error) {
+		return process.Options{
+			Provider: "openai", Model: "levels-model",
+			BaseURL: "https://api.openai.com/v1", APIKey: "sk-live",
+		}, true, nil
+	}
+	if !c.runConnect(context.Background(), "session-1", ask) {
+		t.Fatalf("runConnect printed an error: %q", out.String())
+	}
+	text := paintedScreen(r)
+	if !strings.Contains(text, "Provider configured: openai/Levels Model") {
+		t.Fatalf("connect message = %q, want the readable model label", text)
+	}
+	if strings.Contains(text, "levels-model") {
+		t.Fatalf("connect message = %q, must not name the raw wire id", text)
+	}
 }
 
 // recordingSession is the slice of the session surface /connect drives: the
