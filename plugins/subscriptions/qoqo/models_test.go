@@ -97,6 +97,62 @@ func TestDecodeModelListContextTiersAndEfforts(t *testing.T) {
 	}
 }
 
+// The static table is the only capability table a fresh process installs
+// before Offers runs: every model the live listing carries must keep its
+// readable name there, or the footer and /model fall back to the wire id.
+func TestStaticListingCarriesTheLiveDisplayNames(t *testing.T) {
+	t.Cleanup(func() { installBuiltinModels(staticQoQoModels()) })
+	installBuiltinModels(staticQoQoModels())
+	live := map[string]string{
+		"auto":          "Auto",
+		"ultimate":      "Ultimate",
+		"fast":          "Fast",
+		"efficient":     "Efficient",
+		"smodel":        "Sonus",
+		"cmodel":        "Cantus",
+		"qmodel_latest": "Qwen4-Max",
+		"qmodel_38max":  "Qwen3.8-Max",
+		"qfmodel":       "Qwen3.8-Flash",
+		"mmodel_latest": "MiniMax-M4",
+		"jmodel":        "Step-5",
+		"gmodel_latest": "GLM-5.4",
+		"gmodel":        "GLM-5.3",
+		"gfmodel":       "GLM-5.3-Flash",
+		"kmodel_latest": "Kimi-K3.1-Pro",
+		"dmodel":        "DeepSeek-V4-Pro",
+		"dfmodel":       "DeepSeek-Flash",
+		"mmodel":        "MiniMax-M3.1-Flash",
+		"xmodel":        "MiMo-V2.6-Pro",
+	}
+	for key, name := range live {
+		if got := llm.ListingDisplayName("qoqo", key); got != name {
+			t.Errorf("ListingDisplayName(qoqo, %s) = %q, want %q", key, got, name)
+		}
+		if got := llm.FormatRowModelDisplay("qoqo", key, ""); got != "qoqo/"+name {
+			t.Errorf("FormatRowModelDisplay(qoqo, %s) = %q, want %q", key, got, "qoqo/"+name)
+		}
+	}
+	for _, record := range staticQoQoModels() {
+		if strings.TrimSpace(record.DisplayName) == "" {
+			t.Errorf("static record %s carries no display name", record.Key)
+		}
+	}
+}
+
+// The request's ModelConfig.DisplayName reads the installed listing — a live
+// Offers call publishes names the static table has never seen, and a model no
+// listing names keeps its wire id.
+func TestModelDisplayNameReadsTheInstalledListing(t *testing.T) {
+	t.Cleanup(func() { installBuiltinModels(staticQoQoModels()) })
+	installBuiltinModels([]qoderModelRecord{{Key: "live-only", DisplayName: "Live Only"}})
+	if got := modelDisplayName("live-only"); got != "Live Only" {
+		t.Fatalf("modelDisplayName(live-only) = %q, want the installed listing's name", got)
+	}
+	if got := modelDisplayName("unlisted"); got != "unlisted" {
+		t.Fatalf("modelDisplayName(unlisted) = %q, want the wire id", got)
+	}
+}
+
 func TestThinkingLevelsOfTheStaticListing(t *testing.T) {
 	byKey := make(map[string]qoderModelRecord)
 	for _, record := range staticQoQoModels() {
@@ -111,10 +167,15 @@ func TestThinkingLevelsOfTheStaticListing(t *testing.T) {
 		{key: "auto"},
 		{key: "fast"},
 		{key: "efficient"},
-		{key: "smodel"},
-		{key: "ultimate", want: "low,medium,high,xhigh,max", def: "high", off: true},
-		{key: "qmodel_latest", want: "low,high,xhigh", def: "xhigh", off: true},
+		{key: "ultimate", want: "low,medium,high,xhigh,max", def: "high"},
+		{key: "smodel", want: "low,medium,high,xhigh,max", def: "high"},
+		{key: "cmodel", want: "low,medium,high,xhigh,max", def: "high"},
+		{key: "qmodel_latest", want: "low,high,xhigh", def: "high", off: true},
 		{key: "qmodel_38max", want: "low,medium,xhigh", def: "medium", off: true},
+		{key: "mmodel_latest", want: "low,medium,high,xhigh,max", def: "xhigh"},
+		{key: "jmodel", want: "low,medium,high,xhigh,max", def: "xhigh", off: true},
+		{key: "dfmodel", want: "low,high,max", def: "high", off: true},
+		{key: "xmodel", want: "low,medium,high", def: "medium", off: true},
 	}
 	for _, tc := range cases {
 		record, ok := byKey[tc.key]
@@ -272,7 +333,7 @@ func TestInstallBuiltinModelsPublishesTheCapabilityRows(t *testing.T) {
 		t.Fatalf("auto input budget = %d, want 200000", got)
 	}
 	levels, known := llm.ReasoningEfforts("qoqo", "ultimate")
-	if !known || strings.Join(levels, ",") != "none,low,medium,high,xhigh,max" {
+	if !known || strings.Join(levels, ",") != "low,medium,high,xhigh,max" {
 		t.Fatalf("ultimate efforts = %v known=%t", levels, known)
 	}
 	if _, known := llm.ReasoningEfforts("qoqo", "auto"); known {

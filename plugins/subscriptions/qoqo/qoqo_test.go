@@ -437,7 +437,7 @@ func TestOffersCarryThePoolEndpoint(t *testing.T) {
 		if got := strings.Join(ultimate.Efforts, ","); got != "low,medium,high,xhigh,max" {
 			t.Fatalf("ultimate efforts = %q", got)
 		}
-		if ultimate.DefaultEffort != "high" || ultimate.ReasoningOff == nil || !*ultimate.ReasoningOff {
+		if ultimate.DefaultEffort != "high" || ultimate.ReasoningOff == nil || *ultimate.ReasoningOff {
 			t.Fatalf("ultimate thinking = %+v", ultimate)
 		}
 		if !ultimate.Default || ultimate.Modalities[llm.ModalityImage] != true {
@@ -447,7 +447,7 @@ func TestOffersCarryThePoolEndpoint(t *testing.T) {
 		if !ok {
 			t.Fatal("qmodel_latest is not offered")
 		}
-		if latest.Name != "Qwen4-Max-Preview" || !latest.Default || latest.DefaultEffort != "xhigh" {
+		if latest.Name != "Qwen4-Max" || !latest.Default || latest.DefaultEffort != "high" {
 			t.Fatalf("qmodel_latest offer = %+v", latest)
 		}
 		if got := strings.Join(latest.Efforts, ","); got != "low,high,xhigh" {

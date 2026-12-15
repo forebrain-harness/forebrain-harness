@@ -307,7 +307,7 @@ func buildRemoteChatAsk(ctx context.Context, chat *openAIChatRequest, model stri
 	}
 	hit, known := llm.Lookup("qodercn", model)
 	if known {
-		config.DisplayName = modelDisplayName(model, hit)
+		config.DisplayName = modelDisplayName(model)
 		config.IsVL = hit.SupportsAttachments
 		config.IsReasoning = hit.CanReason
 	}
@@ -418,14 +418,12 @@ func ensureToolCallContents(raw json.RawMessage) json.RawMessage {
 	return fixed
 }
 
-// modelDisplayName keeps the display name the listing carried, when the
-// capability table still knows it.
-func modelDisplayName(model string, hit llm.Hit) string {
-	records := staticQoderModels()
-	for _, record := range records {
-		if record.Key == model && record.DisplayName != "" {
-			return record.DisplayName
-		}
+// modelDisplayName answers the readable name the installed listing carries for
+// model — what a live Offers call published or the static fallback installed at
+// init — and the wire id when it names none.
+func modelDisplayName(model string) string {
+	if name := llm.ListingDisplayName("qodercn", model); name != "" {
+		return name
 	}
 	return model
 }

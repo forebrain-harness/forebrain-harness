@@ -113,34 +113,44 @@ var productionContextTiers = map[string]qoderContextTier{
 }
 
 // staticQoderModels is the production listing (captured 2026-11-13 from the app
-// scene): the fallback that keeps offers and their capabilities — windows,
-// thinking levels — available when the account cannot be listed live.
+// scene, refreshed 2026-12-15): the fallback that keeps offers, capabilities —
+// windows, thinking levels — and readable display names available when the
+// account cannot be listed live. Every model the live listing carries must
+// stay here: a fresh process installs this table at init, and a configured row
+// whose display name is missing falls back to its wire id in the footer and
+// /model. The retired kmodel stays for rows configured from the older listing.
 func staticQoderModels() []qoderModelRecord {
 	return []qoderModelRecord{
 		{Key: "auto", DisplayName: "Auto", MaxInputTokens: 200000, IsVL: true, IsReasoning: true, IsDefault: true, Contexts: productionContextTiers},
 		{Key: "fast", DisplayName: "Fast", MaxInputTokens: 200000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers},
-		{Key: "qmodel_latest", DisplayName: "Qwen4-Max-Preview", MaxInputTokens: 1000000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
-			Thinking: thinking(true, "xhigh", "xhigh", "high", "low")},
+		{Key: "qmodel_latest", DisplayName: "Qwen4-Max", MaxInputTokens: 1000000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
+			Thinking: thinking(true, "high", "low", "high", "xhigh")},
 		{Key: "qmodel_38max", DisplayName: "Qwen3.8-Max", MaxInputTokens: 180000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
-			Thinking: thinking(true, "medium", "xhigh", "low", "medium")},
+			Thinking: thinking(true, "medium", "low", "medium", "xhigh")},
 		{Key: "qfmodel", DisplayName: "Qwen3.8-Flash", MaxInputTokens: 180000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
-			Thinking: thinking(true, "medium", "xhigh", "low", "medium")},
+			Thinking: thinking(true, "medium", "low", "medium", "xhigh")},
+		{Key: "mmodel_latest", DisplayName: "MiniMax-M4", MaxInputTokens: 180000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
+			Thinking: thinking(false, "xhigh", "low", "medium", "high", "xhigh", "max")},
+		{Key: "jmodel", DisplayName: "Step-5", MaxInputTokens: 1000000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
+			Thinking: thinking(true, "xhigh", "low", "medium", "high", "xhigh", "max")},
 		{Key: "dmodel", DisplayName: "DeepSeek-V4-Pro", MaxInputTokens: 96000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
 			Thinking: thinking(true, "max", "high", "max")},
 		{Key: "dfmodel", DisplayName: "DeepSeek-Flash", MaxInputTokens: 180000, IsVL: true, Contexts: productionContextTiers,
-			Thinking: thinking(true, "high", "high", "max", "low")},
+			Thinking: thinking(true, "high", "low", "high", "max")},
+		{Key: "gmodel_latest", DisplayName: "GLM-5.4", MaxInputTokens: 180000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
+			Thinking: thinking(false, "high", "low", "high", "max")},
 		{Key: "gmodel", DisplayName: "GLM-5.3", MaxInputTokens: 180000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
-			Thinking: thinking(false, "high", "high", "low", "max")},
+			Thinking: thinking(false, "high", "low", "high", "max")},
 		{Key: "gfmodel", DisplayName: "GLM-5.3-Flash", MaxInputTokens: 1000000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
 			Thinking: thinking(false, "max", "high", "max")},
 		{Key: "kmodel_latest", DisplayName: "Kimi-K3.1-Pro", MaxInputTokens: 180000, IsVL: true, Contexts: productionContextTiers,
-			Thinking: thinking(false, "high", "high", "low", "max")},
+			Thinking: thinking(false, "high", "low", "high", "max")},
 		{Key: "kmodel", DisplayName: "Kimi-K2.8-Preview", MaxInputTokens: 180000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
 			Thinking: thinking(false, "high", "high", "low", "max")},
-		{Key: "jmodel", DisplayName: "Step-5-Preview", MaxInputTokens: 1000000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
-			Thinking: thinking(true, "high", "high", "low", "medium")},
 		{Key: "mmodel", DisplayName: "MiniMax-M3.1-Flash", MaxInputTokens: 180000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
-			Thinking: thinking(false, "xhigh", "xhigh", "high", "low", "max", "medium")},
+			Thinking: thinking(false, "xhigh", "low", "medium", "high", "xhigh", "max")},
+		{Key: "xmodel", DisplayName: "MiMo-V2.6-Pro", MaxInputTokens: 1000000, IsVL: true, IsReasoning: true, Contexts: productionContextTiers,
+			Thinking: thinking(true, "medium", "low", "medium", "high")},
 	}
 }
 
