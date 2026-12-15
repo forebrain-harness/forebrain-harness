@@ -428,3 +428,23 @@ Stop and report back (do not improvise) if:
 - 评审重点：① fail-fast 插入点确实在 reserve 之前；② address 保留原始大小写；③ 冲突分支不静默覆盖显式 address；④ 轮询循环与探针零改动。
 - **架构裁决（owner 2026-12-15）：维持工具内归一，不在通用 argrepair 层做。** 已评估并否决的替代方案：在 `pkg/llm/argrepair.go` 加 enum 感知钩子 + 按工具注册 coercer。否决理由：通用「跨字段猜意图」自愈可能把调用修成「成功但语义错」，比清晰报错更糟；wait 拆分的安全前提是语法无歧义（URL 必然是 http 目标），这层领域知识属于工具。现有 `repairToolArguments`（tool.go:133 每次调用前跑）只管 JSON **类型**强制（string→array/number/bool/object），不看 enum、不碰跨字段语义——保持现状，本计划不改 pkg/llm。除非将来 enum 形状错误跨多个工具反复出现，再考虑共享钩子（YAGNI）。
 - 明确延期：不做「wait 缺省推断」（如 wait 为空时按 address 猜 mode）——空 wait 的 start 是合法的立即返回，语义不能动。
+
+## Implementation Status
+
+- **Verdict**：**APPROVE**（2026-12-15；评审方在 worktree 复跑全部 done 判据、读完整个 diff 与 8 条新测试、并独立做红/绿对照；零修订轮）。
+- **Worktree**：`.worktrees/exec-516-process-wait-shape`，分支 `exec-516-process-wait-shape`，基线 `9cb554c3`（in-scope 文件相对 planned-at `b4c02be3` 零漂移），提交 `996c31b5`（2 文件 +253/−18，DCO `Signed-off-by`，`Refs: plans/516-process-wait-shape.md`），**未 push**。
+- **合并（2026-12-15，owner 令「合并回主树dev分支，删除worktree和同名分支」）**：主检出 `git merge --ff-only exec-516-process-wait-shape` 进 `dev`（`9cb554c3..996c31b5`，2 文件 +253/−18）；删 worktree 后按 known landmine 执行 `go clean -cache` 并复跑主检出门禁全绿：`go test -tags fts5 ./pkg/tool -count=1` ok（20.4s）／`pkg/llm` 描述守卫 ok／`go vet -tags fts5 ./pkg/tool` exit 0／`gofmt -l` 空；worktree 与分支 `exec-516-process-wait-shape` 已删，**未 push**。
+- **范围**：`pkg/tool/process_tool.go`（+73/−18）与 `pkg/tool/process_tool_test.go`（+180），无其他文件（worktree 内的 `third_party/` 依赖接线在 gitignored 路径，`git status` 空）。
+- **偏差（已判合理）**：`normalizeReadiness` 的合法 mode 分支改为仅当 `in.Wait != mode` 时写回（计划原样为无条件 `in.Wait = mode`）。原因：Step 5 的 `-race` 门禁跑出真实数据竞争——`processStart` 的 live-tail 回调（process_tool.go:407 每次 delta 读 `in.Wait`）与 `processReadiness` 里幂等重跑的 `normalizeReadiness` 写 `in.Wait` 并发。守卫不改变语义（复合形状的写回仍发生在启动进程之前），`-race` 套件复跑通过。
+
+### 评审方复跑的 done 判据（worktree 内，HEAD `996c31b5`）
+
+- 红/绿对照：把 `process_tool.go` 换回基线 `9cb554c3` 版本（保留新测试）→ 8 条新测试 7 条 FAIL（仅 `TestProcessWaitLogStillRequiresPattern` 守卫测试两边都过，符合预期），恢复后全绿——bug 复现成立。
+- `CGO_ENABLED=1 go test -tags fts5 ./pkg/tool -run 'TestProcess' -count=1 -v` → exit 0，`--- PASS` 29 条（既有 21 + 新 8）。
+- `CGO_ENABLED=1 go test -tags fts5 ./pkg/tool -count=1` → ok（19.4s）。
+- `CGO_ENABLED=1 go test -tags fts5 ./pkg/llm -run TestJSONSchemaDescriptionTagsSurviveReflection -count=1` → ok。
+- `go vet -tags fts5 ./pkg/tool` → exit 0。
+- `CGO_ENABLED=1 go test -tags fts5 ./pkg/tool -run 'TestProcess' -race -count=1` → ok（8.3s）。
+- `grep -n 'is not tcp, http or log' pkg/tool/process_tool.go` → 0 命中；`grep -n 'normalizeReadiness' pkg/tool/process_tool.go` → 4 处（注释、定义、`processStart`、`processReadiness`）；`gofmt -l` 空；`git status --porcelain` 空；`git diff --stat 9cb554c3..HEAD` 仅两个 in-scope 文件。
+- 测试审计：8 条新测试均为承重断言（非法 wait 的 start 报错含 address + list count 0 + 状态目录无 `*.log`、`tcp://`/`tcp:`/裸 `host:port`/http URL 四种形状 `ready==true` 且 cleanup kill、wait action 同样接受复合形状、复合形状 + 显式 address 报冲突、`wait log` 无 pattern 仍报错）；`StateRoot()` 经 `NewProcessTool` 写入 `processStateRoot`，日志目录断言指向真实目录。
+- 评审重点核对：fail-fast 在 `registry.reserve` 之前；`address` 在 http 与裸 host:port 分支保留 `raw` 原始大小写；冲突分支不覆盖显式 address；轮询循环与探针零改动（diff 仅 4 个 hunk）。
