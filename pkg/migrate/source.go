@@ -24,6 +24,8 @@ const (
 	KindQoderCN Kind = "qodercn"
 	// KindQoder is the international Qoder desktop app (~/.qoder).
 	KindQoder Kind = "qoder"
+	// KindZCode is the ZCode desktop app (~/.zcode).
+	KindZCode Kind = "zcode"
 )
 
 // SourceInfo is one row of the picker's source list: whether the application
@@ -45,9 +47,9 @@ type SourceInfo struct {
 // yields an empty list and the caller shows the no-sources message instead of
 // an empty picker. The arguments override the default roots (~/.claude,
 // $CODEX_HOME or ~/.codex, $WORKBUDDY_CONFIG_DIR or ~/.workbuddy,
-// $QODERCN_CONFIG_DIR or ~/.qoder-cn, $QODER_CONFIG_DIR or ~/.qoder); empty
-// means "use the default".
-func DetectSources(claudeHome, codexHome, workbuddyHome, qoderCNHome, qoderHome string) []SourceInfo {
+// $QODERCN_CONFIG_DIR or ~/.qoder-cn, $QODER_CONFIG_DIR or ~/.qoder,
+// $ZCODE_STORAGE_DIR or ~/.zcode); empty means "use the default".
+func DetectSources(claudeHome, codexHome, workbuddyHome, qoderCNHome, qoderHome, zcodeHome string) []SourceInfo {
 	out := []SourceInfo{}
 	if root := claudeRootAt(claudeHome); root != "" {
 		out = append(out, SourceInfo{
@@ -77,6 +79,12 @@ func DetectSources(claudeHome, codexHome, workbuddyHome, qoderCNHome, qoderHome 
 		out = append(out, SourceInfo{
 			Kind: KindQoder, Title: "Qoder", Detected: true, Available: true,
 			Description: sourceSummary(root, qoderSourceCounts),
+		})
+	}
+	if root := zcodeRootAt(zcodeHome); root != "" {
+		out = append(out, SourceInfo{
+			Kind: KindZCode, Title: "ZCode", Detected: true, Available: true,
+			Description: sourceSummary(root, zcodeSourceCounts),
 		})
 	}
 	return out
@@ -130,6 +138,8 @@ func SourceRootPrompt(kind Kind) (label, def string) {
 	case KindQoderCN, KindQoder:
 		brand, _ := qoderBrandFor(kind)
 		return brand.display + " home (" + brand.configDirEnv + ") — leave empty for the default directory", DefaultSourceRoot(kind)
+	case KindZCode:
+		return "ZCode home (ZCODE_STORAGE_DIR) — leave empty for the default directory", DefaultSourceRoot(KindZCode)
 	default:
 		return "Claude Code home — leave empty for the default directory", DefaultSourceRoot(KindClaude)
 	}
@@ -138,7 +148,8 @@ func SourceRootPrompt(kind Kind) (label, def string) {
 // DefaultSourceRoot resolves a source's default root: $CODEX_HOME or ~/.codex
 // for Codex, $WORKBUDDY_CONFIG_DIR or ~/.workbuddy for WorkBuddy,
 // $QODERCN_CONFIG_DIR or ~/.qoder-cn and $QODER_CONFIG_DIR or ~/.qoder for the
-// two Qoder editions, and $CLAUDE_HOME or ~/.claude for Claude Code.
+// two Qoder editions, $ZCODE_STORAGE_DIR or ~/.zcode for ZCode, and
+// $CLAUDE_HOME or ~/.claude for Claude Code.
 func DefaultSourceRoot(kind Kind) string {
 	switch kind {
 	case KindCodex:
@@ -164,6 +175,14 @@ func DefaultSourceRoot(kind Kind) string {
 		}
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			return filepath.Join(home, brand.configDir)
+		}
+		return ""
+	case KindZCode:
+		if root := expandSourceRoot(os.Getenv("ZCODE_STORAGE_DIR")); root != "" {
+			return root
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, ".zcode")
 		}
 		return ""
 	default:
@@ -208,6 +227,8 @@ func sourceRootMarkers(kind Kind) []string {
 		return []string{"projects", "workbuddy.db", "settings.json"}
 	case KindQoderCN, KindQoder:
 		return []string{"projects", "settings.json", "plugins"}
+	case KindZCode:
+		return []string{"cli/db/db.sqlite", "cli/memories", "cli/config.json", "v2/setting.json"}
 	default:
 		return []string{"projects", "history.jsonl", "settings.json"}
 	}
@@ -251,6 +272,8 @@ func sourceDisplayName(kind Kind) string {
 		if brand, ok := qoderBrandFor(kind); ok {
 			return brand.display
 		}
+	case KindZCode:
+		return "ZCode"
 	}
 	return "Claude Code"
 }
@@ -269,6 +292,9 @@ var workbuddyRootOverride string
 // fixture directory: the two editions resolve their roots the same way, so one
 // table serves both.
 var qoderRootOverrides = map[Kind]string{}
+
+// zcodeRootOverride lets tests point ZCode discovery at a fixture directory.
+var zcodeRootOverride string
 
 // claudeRoot resolves the Claude Code home under default resolution, or ""
 // when it is absent.
@@ -379,6 +405,37 @@ func qoderRootAt(kind Kind, explicit string) string {
 		return ""
 	}
 	root := filepath.Join(home, brand.configDir)
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+	return root
+}
+
+// zcodeRootAt resolves the ZCode home with the same precedence
+// claudeRootAt applies: an explicit directory (already validated by the
+// picker) wins, then the test override, then $ZCODE_STORAGE_DIR or ~/.zcode.
+func zcodeRootAt(explicit string) string {
+	if root := expandSourceRoot(explicit); root != "" {
+		if info, err := os.Stat(root); err == nil && info.IsDir() {
+			return root
+		}
+		return ""
+	}
+	if zcodeRootOverride != "" {
+		return zcodeRootOverride
+	}
+	if root := expandSourceRoot(os.Getenv("ZCODE_STORAGE_DIR")); root != "" {
+		if info, err := os.Stat(root); err == nil && info.IsDir() {
+			return root
+		}
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	root := filepath.Join(home, ".zcode")
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
 		return ""

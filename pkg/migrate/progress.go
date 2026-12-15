@@ -157,6 +157,14 @@ func qoderStageOrder(opts *Options) []string {
 	return enabledStages(opts, order)
 }
 
+// zcodeStageOrder lists the categories a ZCode import runs through, in
+// execution order, for the percent slicing. The source has no language
+// servers, so none is a stage.
+func zcodeStageOrder(opts *Options) []string {
+	order := []string{"sessions", "memories", "consolidating", "skills", "plans", "mcp", "history"}
+	return enabledStages(opts, order)
+}
+
 // enabledStages keeps only the categories this run executes.
 func enabledStages(opts *Options, order []string) []string {
 	out := make([]string, 0, len(order))

@@ -55,8 +55,8 @@ team's chat apps talk to.
   documents, code review, frontend design, image editing and writing new
   skills), MCP servers, and hooks.
 - **Come as you are.** `/migrate` imports your Claude Code, Codex, WorkBuddy,
-  Qoder CN or Qoder history — sessions you can keep chatting in, memories,
-  skills, plans, MCP servers and input history.
+  Qoder CN, Qoder or ZCode history — sessions you can keep chatting in,
+  memories, skills, plans, MCP servers and input history.
 - **One binary, Apache-2.0 licensed.** A single Go binary with the web UI embedded,
   installed through npm on macOS, Linux and Windows.
 
@@ -112,7 +112,7 @@ forebrain gateway stop
 ```
 
 Pick up where you left off with `/resume`, or `forebrain resume <session id>`.
-Coming from Claude Code, Codex, WorkBuddy or Qoder? Run `/migrate`.
+Coming from Claude Code, Codex, WorkBuddy, Qoder or ZCode? Run `/migrate`.
 
 ## Features
 

@@ -167,6 +167,8 @@ func RunSource(ctx context.Context, source string, opts *Options, progress func(
 		return RunWorkBuddy(ctx, opts, progress)
 	case KindQoderCN, KindQoder:
 		return RunQoder(ctx, Kind(strings.TrimSpace(strings.ToLower(source))), opts, progress)
+	case KindZCode:
+		return RunZCode(ctx, opts, progress)
 	default:
 		return nil, fmt.Errorf("unknown migration source %q", source)
 	}
@@ -183,6 +185,8 @@ func PlanSource(ctx context.Context, source string, opts *Options, progress func
 		return PlanWorkBuddy(ctx, opts, progress)
 	case KindQoderCN, KindQoder:
 		return PlanQoder(ctx, Kind(strings.TrimSpace(strings.ToLower(source))), opts, progress)
+	case KindZCode:
+		return PlanZCode(ctx, opts, progress)
 	default:
 		return nil, nil, fmt.Errorf("unknown migration source %q", source)
 	}
@@ -221,6 +225,19 @@ func PlanQoder(ctx context.Context, kind Kind, opts *Options, progress func(Prog
 	runOpts := *opts
 	runOpts.DryRun = true
 	report, err := RunQoder(ctx, kind, &runOpts, progress)
+	if err != nil {
+		return nil, nil, err
+	}
+	return reportToPlan(report), report, nil
+}
+
+// PlanZCode previews a ZCode import without writing anything. It runs the
+// same discovery and parsing the real run uses, so the numbers it shows are
+// the numbers a run would produce on the same data.
+func PlanZCode(ctx context.Context, opts *Options, progress func(Progress)) (*Plan, *Report, error) {
+	runOpts := *opts
+	runOpts.DryRun = true
+	report, err := RunZCode(ctx, &runOpts, progress)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -341,7 +358,7 @@ func writeImportNotes(b *strings.Builder, source Kind, dryRun bool, projects []P
 		// counterpart, so the sentence must not promise permission rules.
 		what := "MCP servers and permission rules"
 		switch source {
-		case KindWorkBuddy, KindQoderCN, KindQoder:
+		case KindWorkBuddy, KindQoderCN, KindQoder, KindZCode:
 			// These sources' project configuration carries MCP servers
 			// only: a sentence about permission rules would promise
 			// something no file holds.
@@ -624,6 +641,120 @@ func RunCodex(ctx context.Context, opts *Options, progress func(Progress)) (*Rep
 	if len(data.PluginSkills) > 0 {
 		report.Notices = append(report.Notices,
 			"imported skills take effect in new sessions only — the current session's tool table is frozen")
+	}
+	reportOrphanedMigratedSessions(ctx, opts, report)
+	return report, nil
+}
+
+// RunZCode imports a ZCode home's history under these options. It never fails
+// wholesale: category errors land in the report and the run moves on, and
+// every session writes in its own transaction (§6).
+//
+// A conversation that is running right now is left out: the product writes
+// its parts in place while the turn runs, so a half-written part would be
+// imported once and never corrected. The report says how many were left out
+// and asks for a rerun.
+func RunZCode(ctx context.Context, opts *Options, progress func(Progress)) (*Report, error) {
+	if err := opts.validate(); err != nil {
+		return nil, err
+	}
+	root := zcodeRootAt(opts.SourceRoot)
+	if root == "" {
+		return nil, fmt.Errorf("ZCode's data directory (~/.zcode or $ZCODE_STORAGE_DIR) was not found")
+	}
+	progress = withPercentProgress(progress, zcodeStageOrder(opts))
+	if progress != nil {
+		progress(Progress{Stage: "discovering", Detail: root})
+	}
+	data, err := discoverZCode(root)
+	if err != nil {
+		return nil, err
+	}
+	defer data.close()
+	report := &Report{Source: KindZCode, SourceRoot: root, DryRun: opts.DryRun}
+	for _, category := range []string{"sessions", "memories", "skills", "plans", "mcp", "history"} {
+		if !opts.wants(category) {
+			report.SkippedCategories = append(report.SkippedCategories, category)
+		}
+	}
+	report.Notices = append(report.Notices, data.Degraded...)
+	if len(data.SkippedRunning) > 0 {
+		titles := make([]string, 0, len(data.SkippedRunning))
+		for _, session := range data.SkippedRunning {
+			title := strings.TrimSpace(session.Title)
+			if title == "" {
+				title = session.ID
+			}
+			titles = append(titles, title)
+		}
+		report.Notices = append(report.Notices, fmt.Sprintf(
+			"%d conversations are running in ZCode right now and were left out — quit ZCode and run /migrate again: %s",
+			len(data.SkippedRunning), strings.Join(titles, ", ")))
+	}
+
+	if opts.wants("sessions") {
+		ledger := newUnitLedger(ctx, opts, string(KindZCode))
+		parsed := map[string]*parsedSession{}
+		sessions, rows, bytes, captured := importUnitsCapture(ctx, zcodeUnits(data, opts), zcodeParser(data), opts, progress, parsed, ledger)
+		report.Sessions = sessions
+		report.MessageRows = rows
+		report.SourceBytes = bytes
+		var cancelled int
+		for _, session := range captured {
+			cancelled += session.cancelledResults
+		}
+		if cancelled > 0 {
+			report.Notices = append(report.Notices,
+				fmt.Sprintf("%d interrupted tool calls were answered with a cancelled result so the sessions stay continuable", cancelled))
+		}
+	}
+	if opts.wants("memories") {
+		memories, err := importZCodeMemories(ctx, data, opts, progress)
+		report.Memories = memories
+		if err != nil {
+			report.Notices = append(report.Notices, "memory import stopped early: "+err.Error())
+		}
+		// The user instruction file is a memory-category asset, like Claude's
+		// CLAUDE.md and Codex's AGENTS.md.
+		if data.GlobalInstructionsPath != "" {
+			report.Memories = append(report.Memories, importZCodeGlobalInstructions(data, opts))
+		}
+		if !opts.DryRun {
+			// Same gate as the other sources, and for the same reason: only
+			// notes this run actually wrote owe a consolidation pass.
+			if report.writtenMemoryCount() > 0 {
+				report.Consolidation = consolidateNow(ctx, opts, progress)
+			} else {
+				report.Consolidation = "not run — no new notes"
+			}
+		}
+	}
+	if opts.wants("skills") {
+		report.Skills = importZCodeSkills(data, opts, progress)
+	}
+	if opts.wants("plans") {
+		report.Plans = importZCodePlans(data, opts, progress)
+	}
+	if opts.wants("mcp") {
+		userOutcomes, userNotices, err := importZCodeUserMCP(data, opts)
+		report.MCP = append(report.MCP, userOutcomes...)
+		report.Notices = append(report.Notices, userNotices...)
+		if err != nil {
+			report.Notices = append(report.Notices, "user-level MCP import stopped early: "+err.Error())
+		}
+		projectOutcomes, projects := importZCodeProjectMCP(data, opts, progress)
+		report.MCP = append(report.MCP, projectOutcomes...)
+		report.Projects = projects
+	}
+	if opts.wants("history") {
+		history, err := importZCodeHistory(data, opts, progress)
+		report.History = history
+		if err != nil {
+			report.Notices = append(report.Notices, "input-history merge failed: "+err.Error())
+		}
+		if history.SourceLines == 0 {
+			report.History.SourceLines = data.HistoryLines
+		}
 	}
 	reportOrphanedMigratedSessions(ctx, opts, report)
 	return report, nil

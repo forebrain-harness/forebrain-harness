@@ -125,6 +125,8 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	// Likewise the machine's two Qoder homes, one row each.
 	t.Setenv("QODERCN_CONFIG_DIR", filepath.Join(dir, "missing-cn"))
 	t.Setenv("QODER_CONFIG_DIR", filepath.Join(dir, "missing-intl"))
+	// And the machine's own ZCode home.
+	t.Setenv("ZCODE_STORAGE_DIR", filepath.Join(dir, "missing-zcode"))
 
 	fakeClaude := filepath.Join(dir, "c")
 	if err := os.MkdirAll(filepath.Join(fakeClaude, "projects"), 0o755); err != nil {
@@ -146,8 +148,12 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(fakeQoder, "projects"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	fakeZCode := filepath.Join(dir, "z")
+	if err := os.MkdirAll(filepath.Join(fakeZCode, "cli", "memories"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
-	sources := DetectSources(fakeClaude, "", "", "", "")
+	sources := DetectSources(fakeClaude, "", "", "", "", "")
 	// The machine's own ~/.codex may or may not exist; only the Claude row
 	// this test pins down is asserted.
 	var claudeRow *SourceInfo
@@ -159,7 +165,7 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	if claudeRow == nil || !claudeRow.Available {
 		t.Fatalf("claude override = %+v", sources)
 	}
-	sources = DetectSources("", fakeCodex, "", "", "")
+	sources = DetectSources("", fakeCodex, "", "", "", "")
 	var codexRow *SourceInfo
 	for i := range sources {
 		if sources[i].Kind == KindCodex {
@@ -169,7 +175,7 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	if codexRow == nil || !codexRow.Available {
 		t.Fatalf("codex override = %+v", sources)
 	}
-	sources = DetectSources("", "", fakeWorkBuddy, "", "")
+	sources = DetectSources("", "", fakeWorkBuddy, "", "", "")
 	var workbuddyRow *SourceInfo
 	for i := range sources {
 		if sources[i].Kind == KindWorkBuddy {
@@ -179,7 +185,7 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	if workbuddyRow == nil || !workbuddyRow.Available {
 		t.Fatalf("workbuddy override = %+v", sources)
 	}
-	sources = DetectSources("", "", "", fakeQoderCN, "")
+	sources = DetectSources("", "", "", fakeQoderCN, "", "")
 	var qoderCNRow *SourceInfo
 	for i := range sources {
 		if sources[i].Kind == KindQoderCN {
@@ -189,7 +195,7 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	if qoderCNRow == nil || !qoderCNRow.Available {
 		t.Fatalf("qoder cn override = %+v", sources)
 	}
-	sources = DetectSources("", "", "", "", fakeQoder)
+	sources = DetectSources("", "", "", "", fakeQoder, "")
 	var qoderRow *SourceInfo
 	for i := range sources {
 		if sources[i].Kind == KindQoder {
@@ -199,12 +205,23 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	if qoderRow == nil || !qoderRow.Available {
 		t.Fatalf("qoder override = %+v", sources)
 	}
-	sources = DetectSources(fakeClaude, fakeCodex, fakeWorkBuddy, fakeQoderCN, fakeQoder)
-	if len(sources) != 5 || sources[0].Kind != KindClaude || sources[1].Kind != KindCodex ||
-		sources[2].Kind != KindWorkBuddy || sources[3].Kind != KindQoderCN || sources[4].Kind != KindQoder {
+	sources = DetectSources("", "", "", "", "", fakeZCode)
+	var zcodeRow *SourceInfo
+	for i := range sources {
+		if sources[i].Kind == KindZCode {
+			zcodeRow = &sources[i]
+		}
+	}
+	if zcodeRow == nil || !zcodeRow.Available {
+		t.Fatalf("zcode override = %+v", sources)
+	}
+	sources = DetectSources(fakeClaude, fakeCodex, fakeWorkBuddy, fakeQoderCN, fakeQoder, fakeZCode)
+	if len(sources) != 6 || sources[0].Kind != KindClaude || sources[1].Kind != KindCodex ||
+		sources[2].Kind != KindWorkBuddy || sources[3].Kind != KindQoderCN || sources[4].Kind != KindQoder ||
+		sources[5].Kind != KindZCode {
 		t.Fatalf("all overrides = %+v", sources)
 	}
-	if sources[3].Title != "Qoder CN" || sources[4].Title != "Qoder" {
+	if sources[3].Title != "Qoder CN" || sources[4].Title != "Qoder" || sources[5].Title != "ZCode" {
 		t.Fatalf("qoder titles = %q / %q", sources[3].Title, sources[4].Title)
 	}
 }
@@ -218,11 +235,12 @@ func TestDetectSourcesCountsEveryHomeAlike(t *testing.T) {
 	workbuddy := buildFixtureWorkBuddyHome(t)
 	qoderCN := buildFixtureQoderHome(t, qoderBrands[0])
 	qoderIntl := buildFixtureQoderHome(t, qoderBrands[1])
+	zcode := buildFixtureZCodeHome(t)
 	var rows []SourceInfo
-	for _, row := range DetectSources(claude.root, codex.root, workbuddy.root, qoderCN.root, qoderIntl.root) {
+	for _, row := range DetectSources(claude.root, codex.root, workbuddy.root, qoderCN.root, qoderIntl.root, zcode.root) {
 		rows = append(rows, row)
 	}
-	if len(rows) != 5 {
+	if len(rows) != 6 {
 		t.Fatalf("rows = %+v", rows)
 	}
 	for _, row := range rows {
@@ -273,7 +291,8 @@ func TestDetectSourcesCountsEveryHomeAlike(t *testing.T) {
 	t.Setenv("WORKBUDDY_CONFIG_DIR", filepath.Join(empty, "missing"))
 	t.Setenv("QODERCN_CONFIG_DIR", filepath.Join(empty, "missing-cn"))
 	t.Setenv("QODER_CONFIG_DIR", filepath.Join(empty, "missing-intl"))
-	for _, row := range DetectSources(empty, "", "", "", "") {
+	t.Setenv("ZCODE_STORAGE_DIR", filepath.Join(empty, "missing-zcode"))
+	for _, row := range DetectSources(empty, "", "", "", "", "") {
 		if row.Kind == KindClaude && row.Description != empty+" holds nothing to import" {
 			t.Fatalf("empty home row = %q", row.Description)
 		}

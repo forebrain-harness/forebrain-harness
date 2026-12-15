@@ -487,7 +487,7 @@ func TestQoderEditionsAppearInPickerOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sources := DetectSources(roots["CLAUDE_HOME"], roots["CODEX_HOME"], roots["WORKBUDDY_CONFIG_DIR"], fixture.root, roots["QODER_CONFIG_DIR"])
+	sources := DetectSources(roots["CLAUDE_HOME"], roots["CODEX_HOME"], roots["WORKBUDDY_CONFIG_DIR"], fixture.root, roots["QODER_CONFIG_DIR"], filepath.Join(t.TempDir(), "no-zcode"))
 	if len(sources) != 5 {
 		t.Fatalf("sources = %+v", sources)
 	}

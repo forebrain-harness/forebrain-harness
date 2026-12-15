@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -755,5 +756,44 @@ func TestImportedPlanBecomesTheConversationsOwnPlan(t *testing.T) {
 	}
 	if got := state.PlanSetForSession(projectRoot, workspace, "cli-s-1"); !strings.HasPrefix(got.Document(), "# Onboarding") {
 		t.Fatalf("the second import lost the ownership: %q", got.Document())
+	}
+}
+
+// TestNativeSkillNotesListsOnlyTheAskedRoot pins the note that explains why
+// a skill directory was not copied: it lists the directories under the root
+// the source uses, and nothing else. The shared agents root is a different
+// source's root, so it is not listed here.
+func TestNativeSkillNotesListsOnlyTheAskedRoot(t *testing.T) {
+	home := t.TempDir()
+	project := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, dir := range []string{
+		filepath.Join(home, ".claude", "skills", "x"),
+		filepath.Join(project, ".claude", "skills", "y"),
+		filepath.Join(home, ".agents", "skills", "z"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: s\n---\n\nText.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := &Options{CurrentProjectRoot: project}
+	notes := nativeSkillNotes(opts)
+	var names []string
+	for _, note := range notes {
+		if note.Status != "native" {
+			t.Fatalf("note = %+v", note)
+		}
+		names = append(names, note.Name)
+	}
+	sort.Strings(names)
+	if strings.Join(names, ",") != "x,y" {
+		t.Fatalf("native notes = %v, want the two .claude skills", names)
+	}
+	agents := nativeSkillNotesIn(opts, ".agents")
+	if len(agents) != 1 || agents[0].Name != "z" {
+		t.Fatalf("agents notes = %+v", agents)
 	}
 }

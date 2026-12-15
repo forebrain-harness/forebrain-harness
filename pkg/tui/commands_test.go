@@ -5821,6 +5821,7 @@ func TestMigrateNoSourcesMessageNamesEverySource(t *testing.T) {
 	// explicit empties are the second lock on the same door.
 	t.Setenv("QODERCN_CONFIG_DIR", "")
 	t.Setenv("QODER_CONFIG_DIR", "")
+	t.Setenv("ZCODE_STORAGE_DIR", "")
 
 	var out bytes.Buffer
 	renderer := NewRenderer(&out, &out)
@@ -5829,7 +5830,7 @@ func TestMigrateNoSourcesMessageNamesEverySource(t *testing.T) {
 		t.Fatal("handleMigrate did not handle the command")
 	}
 	text := frameText(renderer)
-	for _, want := range []string{"none of Claude Code (~/.claude)", "Codex (~/.codex)", "WorkBuddy (~/.workbuddy)", "Qoder CN (~/.qoder-cn)", "Qoder (~/.qoder)"} {
+	for _, want := range []string{"none of Claude Code (~/.claude)", "Codex (~/.codex)", "WorkBuddy (~/.workbuddy)", "Qoder CN (~/.qoder-cn)", "Qoder (~/.qoder)", "ZCode (~/.zcode)"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("no-sources message missing %q:\n%s", want, text)
 		}

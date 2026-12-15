@@ -467,13 +467,20 @@ func importSkillsFrom(candidates []claudePluginSkill, opts *Options, progress fu
 // nativeSkillNotes lists source skill directories forebrain already discovers
 // on its own, so the report explains why nothing was copied for them.
 func nativeSkillNotes(opts *Options) []SkillOutcome {
+	return nativeSkillNotesIn(opts, ".claude")
+}
+
+// nativeSkillNotesIn lists the skill directories under the named root that
+// forebrain already discovers on its own: the project directory and the home
+// directory, each with the source's own skills folder.
+func nativeSkillNotesIn(opts *Options, dirName string) []SkillOutcome {
 	out := []SkillOutcome{}
 	roots := [][]string{}
 	if root := strings.TrimSpace(opts.CurrentProjectRoot); root != "" {
-		roots = append(roots, []string{root, ".claude", "skills"})
+		roots = append(roots, []string{root, dirName, "skills"})
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		roots = append(roots, []string{home, ".claude", "skills"})
+		roots = append(roots, []string{home, dirName, "skills"})
 	}
 	for _, parts := range roots {
 		dir := filepath.Join(parts...)

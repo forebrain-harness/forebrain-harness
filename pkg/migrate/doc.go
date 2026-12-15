@@ -10,9 +10,9 @@
 // failure loses that session's work only.
 //
 // Every source — Claude Code (~/.claude), Codex (~/.codex), WorkBuddy
-// (~/.workbuddy) and the two Qoder editions (~/.qoder-cn and ~/.qoder) — shares
-// one contract. The resume invariants (§1.2 of the Codex plan) apply to all of
-// them:
+// (~/.workbuddy), the two Qoder editions (~/.qoder-cn and ~/.qoder) and ZCode
+// (~/.zcode) — shares one contract. The resume invariants (§1.2 of the Codex
+// plan) apply to all of them:
 // every tool call is answered (an interrupted call gets a cancelled result;
 // the call row itself is never deleted), no row carries a role the
 // model-context rebuild would drop mid-context, each segment opens on a user
@@ -61,6 +61,12 @@
 //     notes.
 //   - qoder_assets.go  — Qoder units, the parse dialect, memories, skills,
 //     plans and MCP writes.
+//   - zcode.go         — ZCode discovery (the session database, memories,
+//     skills, plugins, MCP entries, plans, input history) and the format
+//     notes a later version of the product must be checked against.
+//   - zcode_parse.go   — ZCode messages and parts → mapped rows, the
+//     visibility model and the compaction boundary.
+//   - zcode_assets.go  — ZCode units, memories, skills, plans and MCP writes.
 //   - plan.go          — dry-run plan, the run orchestration for every source,
 //     and the report.
 package migrate
