@@ -1,0 +1,281 @@
+// models_test.go pins the pool model listing: the three body shapes the
+// gateway answers, the scene precedence, the context tier and thinking rules,
+// the static fallback, and the capability rows installed into the host.
+package qoqo
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+)
+
+// liveModelList is the account's own listing as the gateway answers it
+// (2026-11-13, decoded from Encode=1): scenes at the top level, and every model
+// carrying the context tiers it may serve and the thinking levels it offers.
+const liveModelList = `{
+  "chat": [{"key": "auto", "display_name": "Auto", "is_vl": true, "is_reasoning": true,
+            "is_default": true, "max_input_tokens": 200000,
+            "context_config": {"1M": {"token_count": 1000000}, "200K": {"token_count": 200000, "is_default": true}, "400K": {"token_count": 400000}}}],
+  "app": [{"key": "qmodel_38max", "display_name": "Qwen3.8-Max", "is_vl": true, "is_reasoning": true,
+           "max_input_tokens": 180000,
+           "context_config": {"1M": {"token_count": 1000000}, "200K": {"token_count": 200000, "is_default": true}, "400K": {"token_count": 400000}},
+           "thinking_config": {"disabled": {}, "enabled": {"efforts": {"xhigh": {}, "low": {}, "medium": {"is_default": true}}, "is_default": true}}}]
+}`
+
+// The scenes live at the top level of the body, and the app scene wins over the
+// older chat spelling. A top-level JSON array is not a supported shape: the
+// decoder says so instead of guessing.
+func TestDecodeModelListTopLevelScenes(t *testing.T) {
+	records, err := decodeModelList([]byte(EncodePayload([]byte(liveModelList))))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(records) != 1 || records[0].Key != "qmodel_38max" {
+		t.Fatalf("records = %+v, want the app scene's one model", records)
+	}
+	if records[0].DisplayName != "Qwen3.8-Max" {
+		t.Fatalf("display name = %q", records[0].DisplayName)
+	}
+
+	records, err = decodeModelList([]byte(`[{"key":"array-model"}]`))
+	if err == nil {
+		t.Fatalf("a top-level JSON array decoded to %+v, want an error", records)
+	}
+	if len(records) != 0 {
+		t.Fatalf("records = %+v, want none", records)
+	}
+}
+
+// The envelope an older gateway build answers, and the bare models array, both
+// still decode; the app scene wins inside the envelope too.
+func TestDecodeModelListLegacyEnvelope(t *testing.T) {
+	envelope := `{"data":{"scenes":{"chat":[{"key":"envelope-chat"}],"app":[{"key":"envelope-model","display_name":"Envelope"}]}}}`
+	records, err := decodeModelList([]byte(envelope))
+	if err != nil {
+		t.Fatalf("decode envelope: %v", err)
+	}
+	if len(records) != 1 || records[0].Key != "envelope-model" {
+		t.Fatalf("envelope records = %+v", records)
+	}
+	bare := `{"models":[{"key":"models-model","display_name":"Models","max_input_tokens":123000,"efforts":["low","high"]}]}`
+	records, err = decodeModelList([]byte(bare))
+	if err != nil {
+		t.Fatalf("decode models array: %v", err)
+	}
+	if len(records) != 1 || records[0].Key != "models-model" {
+		t.Fatalf("models records = %+v", records)
+	}
+}
+
+// context_config is the model's tiers and thinking_config its levels: the window
+// the model serves is the top tier, and the levels are the ones the listing
+// advertises — "none" stays the off switch, never a level.
+func TestDecodeModelListContextTiersAndEfforts(t *testing.T) {
+	records, err := decodeModelList([]byte(liveModelList))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(records) == 0 {
+		t.Fatal("no records")
+	}
+	record := records[0]
+	if got := record.contextWindow(); got != 1_000_000 {
+		t.Fatalf("context window = %d, want the top tier", got)
+	}
+	levels, def, off := record.thinkingLevels()
+	if got := strings.Join(levels, ","); got != "low,medium,xhigh" {
+		t.Fatalf("levels = %q, want the closed reasoning order", got)
+	}
+	if def != "medium" || !off {
+		t.Fatalf("default = %q off=%v, want medium and the off switch", def, off)
+	}
+	if got := strings.Join(record.effortLevels(), ","); got != "none,low,medium,xhigh" {
+		t.Fatalf("effort levels = %q", got)
+	}
+}
+
+func TestThinkingLevelsOfTheStaticListing(t *testing.T) {
+	byKey := make(map[string]qoderModelRecord)
+	for _, record := range staticQoQoModels() {
+		byKey[record.Key] = record
+	}
+	cases := []struct {
+		key  string
+		want string // "" = the listing names no levels
+		def  string
+		off  bool
+	}{
+		{key: "auto"},
+		{key: "fast"},
+		{key: "efficient"},
+		{key: "smodel"},
+		{key: "ultimate", want: "low,medium,high,xhigh,max", def: "high", off: true},
+		{key: "qmodel_latest", want: "low,high,xhigh", def: "xhigh", off: true},
+		{key: "qmodel_38max", want: "low,medium,xhigh", def: "medium", off: true},
+	}
+	for _, tc := range cases {
+		record, ok := byKey[tc.key]
+		if !ok {
+			t.Fatalf("%s is not in the static listing", tc.key)
+		}
+		gotLevels, gotDefault, gotOff := record.thinkingLevels()
+		if got := strings.Join(gotLevels, ","); got != tc.want {
+			t.Fatalf("%s levels = %q, want %q", tc.key, got, tc.want)
+		}
+		if gotDefault != tc.def {
+			t.Fatalf("%s default = %q, want %q", tc.key, gotDefault, tc.def)
+		}
+		if gotOff != tc.off {
+			t.Fatalf("%s off = %v, want %v", tc.key, gotOff, tc.off)
+		}
+		want := tc.want
+		if tc.off {
+			if want == "" {
+				want = "none"
+			} else {
+				want = "none," + want
+			}
+		}
+		if got := strings.Join(record.effortLevels(), ","); got != want {
+			t.Fatalf("%s effortLevels = %q, want %q", tc.key, got, want)
+		}
+	}
+}
+
+// A model whose listing names no tiers serves its own max_input_tokens, and one
+// with no thinking_config offers no levels at all. A listing that answers JSON
+// null for the switch is a listing with no switch.
+func TestModelRecordWithoutTiersOrThinking(t *testing.T) {
+	record := qoderModelRecord{Key: "models-model", MaxInputTokens: 123000, Efforts: []string{"low", "high"}}
+	if got := record.contextWindow(); got != 123000 {
+		t.Fatalf("context window = %d, want max_input_tokens", got)
+	}
+	if got := strings.Join(record.effortLevels(), ","); got != "low,high" {
+		t.Fatalf("flat efforts = %q", got)
+	}
+	if levels := (qoderModelRecord{Key: "auto", IsReasoning: true}).effortLevels(); len(levels) != 0 {
+		t.Fatalf("auto offers no levels, got %v", levels)
+	}
+	nullSwitch := `{"app":[{"key":"gmodel","is_reasoning":true,"thinking_config":{"disabled":null,"enabled":{"efforts":{"high":{}}}}}]}`
+	records, err := decodeModelList([]byte(nullSwitch))
+	if err != nil || len(records) != 1 {
+		t.Fatalf("decode = %+v err=%v", records, err)
+	}
+	if got := strings.Join(records[0].effortLevels(), ","); got != "high" {
+		t.Fatalf("levels with a null switch = %q, want just the offered level", got)
+	}
+}
+
+// FetchModels without a stored sign-in answers the static table and never
+// touches the network.
+func TestFetchModelsNoSignInIsStaticWithoutNetwork(t *testing.T) {
+	t.Setenv("QOQO_STATE", t.TempDir())
+	home := t.TempDir()
+	previous := proxyTransport
+	t.Cleanup(func() { proxyTransport = previous })
+	proxyTransport = func(string) http.RoundTripper {
+		t.Fatal("FetchModels without a sign-in must not touch the network")
+		return nil
+	}
+	records, err := FetchModels(context.Background(), nil, home)
+	if err != nil {
+		t.Fatalf("FetchModels: %v", err)
+	}
+	if len(records) != len(staticQoQoModels()) || len(records) == 0 || records[0].Key != "auto" {
+		t.Fatalf("records = %+v, want the static fallback", records)
+	}
+}
+
+func TestFetchModelsDecodesPayloadAndRegistersCaps(t *testing.T) {
+	t.Setenv("QOQO_STATE", t.TempDir())
+	t.Cleanup(func() { installBuiltinModels(staticQoQoModels()) })
+	home := t.TempDir()
+	db := testState(t)
+	storedSignIn(t, db, home)
+	identity := LoadOrCreateMachineIdentity(home)
+	withGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/algo/api/v2/model/list" {
+			t.Errorf("unexpected %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.URL.Query().Get("Encode") != "1" {
+			t.Error("the listing must ask Encode=1")
+		}
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer COSY.") {
+			t.Error("the listing must carry the COSY bearer")
+		}
+		if r.Header.Get("Cosy-User") != identity.MachineID {
+			t.Errorf("Cosy-User = %q, want %q", r.Header.Get("Cosy-User"), identity.MachineID)
+		}
+		_, _ = w.Write([]byte(EncodePayload([]byte(liveModelList))))
+	}))
+
+	records, err := FetchModels(context.Background(), db, home)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if len(records) != 1 || records[0].Key != "qmodel_38max" {
+		t.Fatalf("records = %+v, want the app scene's one model", records)
+	}
+	installBuiltinModels(records)
+	levels, known := llm.ReasoningEfforts("qoqo", "qmodel_38max")
+	if !known || strings.Join(levels, ",") != "none,low,medium,xhigh" {
+		t.Fatalf("qmodel_38max efforts = %v known=%t", levels, known)
+	}
+	hit, ok := llm.Lookup("qoqo", "qmodel_38max")
+	if !ok || hit.ContextWindow != 1_000_000 || hit.InputTokenLimit != 0 {
+		t.Fatalf("qmodel_38max caps = %+v ok=%t, want window 1000000 and no input limit", hit, ok)
+	}
+	if got := inputLimitOf("qmodel_38max"); got != 180000 {
+		t.Fatalf("qmodel_38max input budget = %d, want the listing's max_input_tokens", got)
+	}
+	if !llm.KnownProvider("qoqo") {
+		t.Fatal("the installed caps must make qoqo known")
+	}
+}
+
+func TestFetchModelsFallsBackToStaticWhenGatewayFails(t *testing.T) {
+	t.Setenv("QOQO_STATE", t.TempDir())
+	t.Cleanup(func() { installBuiltinModels(staticQoQoModels()) })
+	installBuiltinModels(staticQoQoModels())
+	home := t.TempDir()
+	storedSignIn(t, nil, home)
+	withGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"listing down"}`))
+	}))
+	records, err := FetchModels(context.Background(), nil, home)
+	if err != nil {
+		t.Fatalf("FetchModels must not return an error: %v", err)
+	}
+	if len(records) != len(staticQoQoModels()) {
+		t.Fatalf("records = %d, want the static fallback", len(records))
+	}
+}
+
+func TestInstallBuiltinModelsPublishesTheCapabilityRows(t *testing.T) {
+	t.Cleanup(func() { installBuiltinModels(staticQoQoModels()) })
+	installBuiltinModels(staticQoQoModels())
+
+	hit, ok := llm.Lookup("qoqo", "auto")
+	if !ok {
+		t.Fatal("auto is not published")
+	}
+	if hit.ContextWindow != 1_000_000 || hit.InputTokenLimit != 0 {
+		t.Fatalf("auto caps = %+v, want the top context tier and no input limit", hit)
+	}
+	if got := inputLimitOf("auto"); got != 200000 {
+		t.Fatalf("auto input budget = %d, want 200000", got)
+	}
+	levels, known := llm.ReasoningEfforts("qoqo", "ultimate")
+	if !known || strings.Join(levels, ",") != "none,low,medium,high,xhigh,max" {
+		t.Fatalf("ultimate efforts = %v known=%t", levels, known)
+	}
+	if _, known := llm.ReasoningEfforts("qoqo", "auto"); known {
+		t.Fatal("auto has no effort levels")
+	}
+}
