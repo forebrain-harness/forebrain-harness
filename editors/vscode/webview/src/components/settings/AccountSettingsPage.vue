@@ -154,7 +154,7 @@ const logoutName = computed(() => {
   const row = logoutRow.value
   if (!row) return ''
   const account = row.account
-  return account ? `${row.name}（${accountLine(t, account)}）` : row.name
+  return account ? `${row.name}（${accountLine(account)}）` : row.name
 })
 
 const logoutMessage = computed(() => {

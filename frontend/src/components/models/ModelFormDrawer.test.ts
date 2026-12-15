@@ -943,10 +943,9 @@ describe('ModelFormDrawer account and sign-out', () => {
     })
     await flushPromises()
 
-    // The account line is the name with the plan in parentheses: no 「当前账号」
-    // label and no dot separator (owner 2026-12-01).
+    // The account line shows the name alone.
     const account = wrapper.get('[data-testid="models-source-account"]').text()
-    expect(account).toBe('dev@example.test（plus）')
+    expect(account).toBe('dev@example.test')
     expect(wrapper.find('[data-testid="models-source-logout"]').exists()).toBe(true)
     // The actions are icons, not text buttons: each names itself.
     const actions = wrapper.findAll('[data-testid="models-source-card"] .forebrain-row-action')

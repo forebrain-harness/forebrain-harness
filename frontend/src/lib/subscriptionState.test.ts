@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 
 import { setLocale, t } from '@/locales'
 import type { SubscriptionAccount } from './api'
-import { accountDetail, accountLine, canLogout, holdsLogin, isEnvKey, stateVariant, stateWord } from './subscriptionState'
+import { accountLine, canLogout, holdsLogin, isEnvKey, stateVariant, stateWord } from './subscriptionState'
 
 /**
  * One judgement, four surfaces (plan 422): the web's models page, its sign-in
@@ -59,45 +59,18 @@ describe('subscriptionState', () => {
     expect(isEnvKey(undefined)).toBe(false)
   })
 
-  it('writes the account line with the plan in parentheses, or the variable name', () => {
-    setLocale('zh')
-    expect(accountLine(t, account())).toBe('wubinwill@gmail.com（Pro）')
-    expect(accountLine(t, account({ detail: '' }))).toBe('wubinwill@gmail.com')
-    expect(accountLine(t, account({ name: 'OPENCODE_API_KEY', detail: '', envKey: true }))).toBe(
-      'OPENCODE_API_KEY（环境变量提供）',
-    )
-    expect(accountDetail(t, account({ envKey: true }))).toBe('环境变量提供')
-  })
-
-  it('writes the plan end beside the plan, in the reader\'s own calendar', () => {
-    setLocale('zh')
-    const withEnd = account({
-      detail: 'ZCODE WEEKEND BUILD',
-      planExpiresAt: new Date(2026, 11, 14, 9, 0).toISOString(),
-    })
-    expect(accountLine(t, withEnd)).toBe('wubinwill@gmail.com（ZCODE WEEKEND BUILD · 12月14日 09:00）')
-    // A plan with no published end says nothing about one.
-    expect(accountLine(t, account({ detail: 'ZCODE WEEKEND BUILD' }))).toBe(
-      'wubinwill@gmail.com（ZCODE WEEKEND BUILD）',
-    )
-    // An end this build cannot read shows nothing at all.
-    expect(
-      accountLine(t, account({ detail: 'Pro', planExpiresAt: 'not a moment' })),
-    ).toBe('wubinwill@gmail.com（Pro）')
-    expect(accountLine(t, account({ detail: 'Pro', planExpiresAt: '1970-01-01T00:00:00Z' }))).toBe(
-      'wubinwill@gmail.com（Pro）',
-    )
-  })
-
-  it('speaks the plan end in English when the reader reads English', () => {
-    setLocale('en')
-    const withEnd = account({
-      detail: 'ZCODE WEEKEND BUILD',
-      planExpiresAt: new Date(2026, 11, 14, 9, 0).toISOString(),
-    })
-    const line = accountLine(t, withEnd)
-    expect(line.startsWith('wubinwill@gmail.com（ZCODE WEEKEND BUILD · ')).toBe(true)
-    expect(line).not.toContain('12月')
-    expect(line.endsWith('）')).toBe(true)
+  it.each(['zh', 'en'] as const)('shows only the account name in %s', (locale) => {
+    setLocale(locale)
+    for (const value of [
+      account(),
+      account({ detail: '' }),
+      account({ detail: 'ZCODE WEEKEND BUILD', planExpiresAt: '2026-12-14T09:00:00Z' }),
+      account({ detail: '', planExpiresAt: '2026-12-14T09:00:00Z' }),
+      account({ planExpiresAt: 'not a moment' }),
+      account({ name: 'OPENCODE_API_KEY', envKey: true }),
+      account({ name: 'Dev (work)（测试）', detail: 'personal' }),
+    ]) {
+      expect(accountLine(value)).toBe(value.name)
+    }
   })
 })

@@ -25,15 +25,13 @@
     </template>
 
     <template #cell-key="{ row }">
-      <!-- A sign-in row's key cell is the account's own name and nothing else
-           (owner 2026-12-01: no 「账号登录」 prefix, no dot separator): the
-           person reading the table sees who the machine is signed in as. -->
+      <!-- A sign-in row's key cell shows only the account's name. -->
       <span
         v-if="row.loginBacked && row.sourceAccount"
         class="key-none keyacct"
         data-testid="models-cell-account-name"
       >
-        {{ row.sourceAccount.name }}<template v-if="row.sourceAccount.detail">（{{ row.sourceAccount.detail }}）</template>
+        {{ row.sourceAccount.name }}
       </span>
       <span v-else-if="row.loginBacked" class="key-none" data-testid="models-cell-account">{{ t('models.stateMissing') }}</span>
       <span v-else-if="row.apiKeySet" class="forebrain-keymask" data-testid="models-cell-key">

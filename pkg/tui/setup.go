@@ -980,7 +980,7 @@ func (s *llmSetup) providerRows() []providerRow {
 func signInRowDescription(state turn.SignInState, acct subscription.Account, hasAccount bool) string {
 	name := ""
 	if state != turn.SignInMissing && hasAccount {
-		name = accountNameDetail(acct)
+		name = acct.Name
 	}
 	switch state {
 	case turn.SignInMissing:
@@ -1936,7 +1936,7 @@ func (s *llmSetup) pickAccount() (bool, error) {
 		case envKey:
 			line = "Signed in with " + acct.Name + " from the environment."
 		case hasAccount:
-			line = "Signed in as " + accountNameDetail(acct) + "."
+			line = "Signed in as " + acct.Name + "."
 		case dead:
 			line = ""
 		}
@@ -2029,29 +2029,6 @@ func (s *llmSetup) pickAccount() (bool, error) {
 			return false, fmt.Errorf("%s named no account action", label)
 		}
 	}
-}
-
-// accountNameDetail is the account as a person reads it: the name, with the
-// plan or organization beside it when the credential carries one, and the
-// moment the plan ends when the vendor published one.
-//
-// The end rides beside the plan rather than inside it, so every surface can
-// format the date in its own calendar.
-func accountNameDetail(acct subscription.Account) string {
-	detail := strings.TrimSpace(acct.Detail)
-	if !acct.PlanExpiresAt.IsZero() {
-		end := acct.PlanExpiresAt.Local()
-		stamp := fmt.Sprintf("%04d-%02d-%02d %02d:%02d", end.Year(), int(end.Month()), end.Day(), end.Hour(), end.Minute())
-		if detail == "" {
-			detail = stamp
-		} else {
-			detail += " · " + stamp
-		}
-	}
-	if detail == "" {
-		return acct.Name
-	}
-	return acct.Name + " (" + detail + ")"
 }
 
 // signInPanel is one running sign-in as the /connect panel shows it. It reads the

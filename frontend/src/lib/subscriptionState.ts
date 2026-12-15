@@ -9,7 +9,6 @@
  * could drift (owner 2026-12-01: the three surfaces must read alike).
  */
 import type { I18nKey } from '@/locales'
-import { currentLocale } from '@/locales'
 import type { SubscriptionAccount } from './api'
 
 /** The app's own translator (src/locales/index.ts), so `t` from useI18n passes. */
@@ -54,42 +53,7 @@ export function canLogout(can: boolean | undefined, account?: SubscriptionAccoun
   return can === true && !isEnvKey(account)
 }
 
-/** The detail beside a name, in one place: the environment's key reads as
- *  "provided by the environment", everything else as the vendor's own word. */
-export function accountDetail(t: Translate, account: SubscriptionAccount): string {
-  return isEnvKey(account) ? t('models.accountEnvKey') : (account.detail ?? '')
-}
-
-/** What the account's own line says: the name, with the plan or organization
- *  in parentheses beside it (no dot separator, owner 2026-12-01), and the
- *  moment the plan ends beside the plan when the vendor published one. */
-export function accountLine(t: Translate, account: SubscriptionAccount): string {
-  const parts = [accountDetail(t, account), planEndSuffix(account)].filter(Boolean)
-  const detail = parts.join(' · ')
-  return detail ? `${account.name}（${detail}）` : account.name
-}
-
-/**
- * The moment the plan the account holds ends, in the reader's own calendar —
- * 「12月14日 09:00」.
- *
- * The end is the vendor's own fact, so it is formatted here rather than
- * carried as text: every surface reads it in the viewer's language. A vendor
- * that published no end, or published one this build cannot read, shows
- * nothing at all.
- */
-function planEndSuffix(account: SubscriptionAccount): string {
-  const raw = typeof account.planExpiresAt === 'string' ? account.planExpiresAt.trim() : ''
-  if (!raw) return ''
-  const at = new Date(raw)
-  if (!Number.isFinite(at.getTime())) return ''
-  // The epoch is what a zero timestamp parses to, and no plan ends in 1970.
-  if (at.getFullYear() < 2000) return ''
-  const tag = currentLocale.value === 'zh' ? 'zh-CN' : 'en-US'
-  return new Intl.DateTimeFormat(tag, {
-    month: 'long',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(at)
+/** The account's identity line shows only its stored name. */
+export function accountLine(account: SubscriptionAccount): string {
+  return account.name
 }

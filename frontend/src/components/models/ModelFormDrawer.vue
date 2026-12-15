@@ -58,11 +58,9 @@
             />
           </div>
         </div>
-        <!-- Who the row's sign-in is signed in as: the account's name alone,
-             the plan in parentheses (no 「账号登录」, no dot). -->
+        <!-- Who the row's sign-in is signed in as. -->
         <div v-if="sourceRow.sourceAccount" class="src__acct" data-testid="models-source-account">
           <b>{{ sourceRow.sourceAccount.name }}</b>
-          <span v-if="sourceAccountDetail">（{{ sourceAccountDetail }}）</span>
         </div>
       </div>
 
@@ -546,7 +544,6 @@ import {
 } from '@/lib/api'
 import { useI18n } from '@/locales'
 import {
-  accountDetail,
   stateWord as stateWordOf,
   stateVariant as subscriptionStateVariant,
 } from '@/lib/subscriptionState'
@@ -1061,10 +1058,6 @@ function onPageModelName(): void {
 const stateVariant = computed(() => subscriptionStateVariant(sourceRow.value?.sourceState ?? ''))
 
 const stateLabel = computed(() => stateWordOf(t, sourceRow.value?.sourceState ?? ''))
-
-const sourceAccountDetail = computed(() =>
-  sourceRow.value?.sourceAccount ? accountDetail(t, sourceRow.value.sourceAccount) : '',
-)
 
 /** The sign-out's confirmation is open. */
 const logoutOpen = ref(false)

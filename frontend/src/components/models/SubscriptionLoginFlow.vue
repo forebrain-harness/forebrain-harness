@@ -44,7 +44,7 @@
                 v-if="subscription.account"
                 :data-testid="`models-sub-account-${subscription.id}`"
               >
-                {{ accountLine(t, subscription.account) }}
+                {{ accountLine(subscription.account) }}
               </span>
               <span v-else>{{ describe(subscription) }}</span>
             </span>
@@ -151,7 +151,6 @@
       <div v-if="current" class="acct" data-testid="models-login-account">
         <div class="acct__t">
           <b>{{ current.account?.name ?? t('models.accountUnknown') }}</b>
-          <span v-if="current.account && accountDetail(t, current.account)">（{{ accountDetail(t, current.account) }}）</span>
         </div>
         <!-- The plan's remaining allowance, when it meters one. -->
         <p v-if="usageLine" class="acct__use" data-testid="models-plan-usage">{{ usageLine }}</p>
@@ -317,7 +316,7 @@ import {
   type SubscriptionUsage,
 } from '@/lib/api'
 import { useI18n } from '@/locales'
-import { accountDetail, accountLine, canLogout, holdsLogin, isEnvKey, stateVariant, stateWord } from '@/lib/subscriptionState'
+import { accountLine, canLogout, holdsLogin, isEnvKey, stateVariant, stateWord } from '@/lib/subscriptionState'
 import { formatSubscriptionUsage } from '@/lib/subscriptionUsage'
 import { useSurfaceNavigation } from '@/composables/provideSurfaceNavigation'
 import { getSubscriptionFrontendPlugin } from '@/plugins/subscriptionPlugin'

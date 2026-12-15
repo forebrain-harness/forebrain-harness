@@ -361,7 +361,7 @@ describe('SubscriptionLoginModal', () => {
     const wrapper = mountModal()
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="models-sub-account-volcengine"]').text()).toBe('AKLT…f3a9（STS）')
+    expect(wrapper.find('[data-testid="models-sub-account-volcengine"]').text()).toBe('AKLT…f3a9')
     expect(wrapper.find('[data-testid="models-sub-account-chatgpt"]').exists()).toBe(false)
   })
 
@@ -379,7 +379,7 @@ describe('SubscriptionLoginModal', () => {
     const bar = wrapper.find('[data-testid="models-login-account"]')
     expect(bar.exists()).toBe(true)
     expect(bar.text()).toContain('AKLT…f3a9')
-    expect(bar.text()).toContain('STS')
+    expect(bar.find('.acct__t').text()).toBe('AKLT…f3a9')
     expect(wrapper.find('[data-testid="models-logout"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="models-switch-account"]').exists()).toBe(true)
   })
@@ -581,7 +581,7 @@ describe('SubscriptionLoginModal', () => {
 
     const wrapper = mountModal()
     await flushPromises()
-    expect(wrapper.find('[data-testid="models-sub-account-opencode-go"]').text()).toContain('环境变量提供')
+    expect(wrapper.find('[data-testid="models-sub-account-opencode-go"]').text()).toBe('OPENCODE_API_KEY')
     await wrapper.find('[data-subscription="opencode-go"]').trigger('click')
     await flushPromises()
 

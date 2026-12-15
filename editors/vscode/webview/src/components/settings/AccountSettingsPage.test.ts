@@ -65,6 +65,7 @@ describe('AccountSettingsPage', () => {
     const rows = wrapper.findAll('[data-testid^="acct-row-"]').map((row) => row.attributes('data-testid'))
     expect(rows).toEqual(['acct-row-qodercn', 'acct-row-volcengine', 'acct-row-opencode'])
     expect(wrapper.get('[data-testid="accounts-settings"]').text()).toContain('账号（3）')
+    expect(wrapper.get('[data-testid="acct-row-opencode"] .mrow-sub').text()).toBe('wubinwill@gmail.com')
   })
 
   // A plan that meters requests shows what is left on its row; a service that
@@ -291,7 +292,7 @@ describe('AccountSettingsPage', () => {
 
     // The confirmation names the service, its account, and the file that signs
     // out with it — nothing is removed before it is confirmed.
-    expect(wrapper.get('[data-testid="logout-account"]').text()).toBe('ChatGPT（wubinwill@gmail.com（Plus））')
+    expect(wrapper.get('[data-testid="logout-account"]').text()).toBe('ChatGPT（wubinwill@gmail.com）')
     expect(document.body.textContent).toContain('~/.codex/auth.json')
     expect(logout).not.toHaveBeenCalled()
 

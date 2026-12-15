@@ -149,13 +149,11 @@ const tagClass = computed(() => {
   return variant === 'success' ? 'tag-ok' : variant === 'warning' ? 'tag-warn' : 'tag-plain'
 })
 
-/** Who this row is signed in as: the name with the plan in parentheses, the
- *  variable's own name for a login the environment provides, or nothing at
- *  all when there is nothing stored. */
+/** Who this row is signed in as, using the stored account or variable name. */
 const accountText = computed(() => {
   const account = props.subscription.account
   if (!account) return t('models.accountMissing')
-  return accountLine(t, account)
+  return accountLine(account)
 })
 
 /** The plan meter as one line of figures — 「5h 58% · 周 12%」 — or '' when the

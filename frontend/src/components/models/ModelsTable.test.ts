@@ -74,14 +74,14 @@ describe('ModelsTable', () => {
   })
 })
 // The key cell of a sign-in row is the account's own name and nothing else
-// (owner 2026-12-01): no 「账号登录」 prefix, the plan in parentheses, no dot.
+// without a prefix or appended plan details.
 describe('ModelsTable account name', () => {
-  it('shows the source account alone, its detail in parentheses', () => {
+  it('shows only the source account name', () => {
     const wrapper = mountTable([
       row({ source: 'chatgpt', sourceAccount: { name: 'dev@example.test', detail: 'plus' } }),
     ])
     const cell = wrapper.get('[data-testid="models-cell-account-name"]').text()
-    expect(cell).toBe('dev@example.test（plus）')
+    expect(cell).toBe('dev@example.test')
     expect(wrapper.find('[data-testid="models-cell-account"]').exists()).toBe(false)
   })
 

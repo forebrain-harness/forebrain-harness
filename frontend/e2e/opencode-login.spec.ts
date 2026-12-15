@@ -35,7 +35,14 @@ function complete(baseUrl: string, flow: string): LoginBody {
 }
 
 /** One subscription as the registry lists it. */
-type Sub = { id: string; name: string; flows: string[]; state: string }
+type Sub = {
+  id: string
+  name: string
+  flows: string[]
+  state: string
+  account?: { name: string; detail?: string; plan_expires_at?: string; env_key?: boolean }
+  can_logout?: boolean
+}
 
 async function stubSubscriptions(page: Page, subs: Sub[]): Promise<void> {
   await page.route('**/api/subscriptions', async (route) => {
@@ -141,6 +148,44 @@ async function openSignIn(page: Page): Promise<void> {
   await page.goto('/settings?tab=models', { waitUntil: 'networkidle' })
   await page.click('[data-testid="models-subscribe"]')
 }
+
+test('subscription account lines show only the login name', async ({ page }) => {
+  await stubSubscriptions(page, [
+    {
+      id: 'opencode-go', name: 'OpenCode Go', flows: ['device_code'], state: 'usable',
+      account: { name: 'dev@example.test', detail: 'Pro', plan_expires_at: '2026-12-14T09:00:00Z' },
+      can_logout: true,
+    },
+    {
+      id: 'workbuddy', name: 'WorkBuddy', flows: ['device_code'], state: 'dead',
+      account: { name: 'Dev (work)（测试）', detail: 'personal' },
+    },
+    { id: 'minimax-code-cn', name: 'MiniMax Code (China)', flows: ['device_code'], state: 'missing' },
+    {
+      id: 'opencode', name: 'OpenCode', flows: ['device_code'], state: 'usable',
+      account: { name: 'OPENCODE_API_KEY', env_key: true },
+    },
+  ])
+  await stubOffers(page, 'opencode-go', [offer('Go 订阅', 'glm-5.3')])
+  await page.route('**/api/subscriptions/opencode-go/usage', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ supported: false }) }),
+  )
+
+  await openSignIn(page)
+  await expect(page.getByTestId('models-sub-account-opencode-go')).toHaveText('dev@example.test')
+  await expect(page.getByTestId('models-sub-account-workbuddy')).toHaveText('Dev (work)（测试）')
+  await expect(page.getByTestId('models-sub-state-workbuddy')).toHaveText('登录已失效')
+  await expect(page.getByTestId('models-sub-account-opencode')).toHaveText('OPENCODE_API_KEY')
+  await expect(page.locator('[data-subscription="minimax-code-cn"] b')).toHaveText('MiniMax Code (China)')
+  await expect(page.getByTestId('models-sub-state-minimax-code-cn')).toHaveText('未登录')
+  await shot(page, 'models-subscription-account-names')
+
+  await page.click('[data-subscription="opencode-go"]')
+  await expect(page.locator('[data-testid="models-login-account"] .acct__t')).toHaveText('dev@example.test')
+  await expect(page.getByTestId('models-logout')).toBeVisible()
+  await expect(page.getByTestId('models-switch-account')).toBeVisible()
+  await shot(page, 'models-subscription-account-bar-name')
+})
 
 test('a device-code sign-in shows its code, then the models it unlocked', async ({ page }) => {
   await recordWindowOpen(page)

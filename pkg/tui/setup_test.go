@@ -795,7 +795,7 @@ func TestProviderPageShowsTheAccountBesideTheSignIn(t *testing.T) {
 	withSubscriptions(t, sub)
 	setup := newLLMSetup(PromptConfig{Selector: &fakeSelector{}, Output: io.Discard, Home: t.TempDir()})
 	rows := setup.providerRows()
-	if rows[0].item.Description != "dev@example.test (plus)" {
+	if rows[0].item.Description != "dev@example.test" {
 		t.Fatalf("signed-in row = %+v, want the account beside the label", rows[0].item)
 	}
 	if rows[0].item.Status != "" {
@@ -842,15 +842,15 @@ func TestProviderPageStatesTheSignInsThatNeedWork(t *testing.T) {
 		return setup.providerRows()[0].item.Description
 	}
 
-	if got := description(turn.SignInCheck{State: turn.SignInDead}); got != "dev@example.test (plus), sign-in no longer works" {
+	if got := description(turn.SignInCheck{State: turn.SignInDead}); got != "dev@example.test, sign-in no longer works" {
 		t.Fatalf("dead row = %q, want the account and the word", got)
 	}
 	// The credential was never refused, only its catalogue could not be read:
 	// every surface carries on with this login instead of calling it broken.
-	if got := description(turn.SignInCheck{State: turn.SignInUnreachable}); got != "dev@example.test (plus)" {
+	if got := description(turn.SignInCheck{State: turn.SignInUnreachable}); got != "dev@example.test" {
 		t.Fatalf("unreachable row = %q, want the account alone", got)
 	}
-	if got := description(turn.SignInCheck{State: turn.SignInUsable}); got != "dev@example.test (plus)" {
+	if got := description(turn.SignInCheck{State: turn.SignInUsable}); got != "dev@example.test" {
 		t.Fatalf("signed-in row = %q, want the account alone", got)
 	}
 	sub.hasAccount = false
@@ -1095,7 +1095,7 @@ func TestAccountPageContinueReachesTheOffers(t *testing.T) {
 	if opts.Model != "gpt-future" {
 		t.Fatalf("model = %q, want the offers page's row", opts.Model)
 	}
-	if !strings.HasPrefix(selector.selectLabels[0], "ChatGPT\nSigned in as dev@example.test (plus).") {
+	if !strings.HasPrefix(selector.selectLabels[0], "ChatGPT\nSigned in as dev@example.test.") {
 		t.Fatalf("account page title = %#v", selector.selectLabels[0])
 	}
 	if got := selector.selectOptions[0]; !reflect.DeepEqual(got, []string{accountContinue, accountSwitch, accountSignOut}) {
@@ -1313,26 +1313,18 @@ func TestUsageMeterLineWithoutModelsKeepsTheWindowMeter(t *testing.T) {
 	}
 }
 
-// The account line names the plan and the moment it ends.
-func TestAccountNameDetailCarriesThePlanEnd(t *testing.T) {
-	acct := subscription.Account{
-		Name:          "dev@example.test",
-		Detail:        "ZCODE WEEKEND BUILD",
-		PlanExpiresAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.Local),
-	}
-	line := accountNameDetail(acct)
-	if line != "dev@example.test (ZCODE WEEKEND BUILD · 2026-12-14 09:00)" {
-		t.Fatalf("the account line = %q, want the plan and its end", line)
-	}
-	// An account with no plan end says nothing about one.
-	acct.PlanExpiresAt = time.Time{}
-	if line := accountNameDetail(acct); line != "dev@example.test (ZCODE WEEKEND BUILD)" {
-		t.Fatalf("the account line = %q, want the plan alone", line)
-	}
-	// An account with no plan at all names itself alone.
-	acct.Detail = ""
-	if line := accountNameDetail(acct); line != "dev@example.test" {
-		t.Fatalf("the account line = %q, want the name alone", line)
+func TestSignInRowShowsOnlyTheAccountName(t *testing.T) {
+	for _, acct := range []subscription.Account{
+		{Name: "dev@example.test"},
+		{Name: "dev@example.test", Detail: "plus"},
+		{Name: "dev@example.test", PlanExpiresAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.Local)},
+		{Name: "dev@example.test", Detail: "ZCODE WEEKEND BUILD", PlanExpiresAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.Local)},
+		{Name: "OPENCODE_API_KEY", EnvKey: true, Detail: "environment"},
+		{Name: "Dev (work)", Detail: "personal"},
+	} {
+		if line := signInRowDescription(turn.SignInUsable, acct, true); line != acct.Name {
+			t.Errorf("the account line = %q, want only %q", line, acct.Name)
+		}
 	}
 }
 
