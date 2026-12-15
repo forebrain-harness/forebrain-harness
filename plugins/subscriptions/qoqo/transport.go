@@ -507,13 +507,15 @@ func unwrapQoderSSEStream(upstream io.ReadCloser) io.ReadCloser {
 	pr, pw := io.Pipe()
 	go func() {
 		defer upstream.Close()
-		sawDone, err := scanQoderFrames(upstream, func(chunk string) error {
+		_, err := scanQoderFrames(upstream, func(chunk string) error {
 			_, writeErr := pw.Write([]byte("data: " + chunk + "\n"))
 			return writeErr
 		})
-		if err == nil && !sawDone {
-			// The gateway ended the body without its terminator: end the
-			// stream the way it would have.
+		if err == nil {
+			// scanQoderFrames consumes the gateway's [DONE] terminator instead
+			// of handing it to onChunk, so write it out here: the stream the
+			// client above reads always ends with it, whether or not the
+			// gateway sent its own.
 			_, err = pw.Write([]byte("data: [DONE]\n"))
 		}
 		if err != nil {
