@@ -26,6 +26,7 @@ import (
 	homepkg "github.com/forebrain-harness/forebrain-harness/pkg/home"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/telemetry"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
@@ -320,6 +321,11 @@ type Renderer struct {
 	// execution, which the terminal shows read-only (plan 152): the footer
 	// says so, and Plan mode never applies there.
 	batchReadOnly bool
+	// projectType is the type the conversation on screen was born with
+	// (normalized): a coding conversation's deliverables group keeps files
+	// outside the project workspace, an office or batch one drops them
+	// (owner 2026-11-19, revised for coding 2026-12-15).
+	projectType string
 	// peerCount is how many other live agents share this conversation's
 	// directory tree. The footer says so with a ⇄ segment, and says nothing at
 	// all when it is zero: nobody else working here is the ordinary case, not
@@ -774,7 +780,7 @@ func newRendererAt(out io.Writer, err io.Writer, cwd string) *Renderer {
 	if err == nil {
 		err = out
 	}
-	return &Renderer{out: out, err: err, cwd: cwd, vpHoverRow: -1, selectStartRow: -1, selectEndRow: -1, selectStartCol: -1, selectEndCol: -1, publishedComposerSelection: [2]int{-1, -1}, overlayFocusRow: -1, copyOnSelect: true}
+	return &Renderer{out: out, err: err, cwd: cwd, projectType: state.ProjectTypeCoding, vpHoverRow: -1, selectStartRow: -1, selectEndRow: -1, selectStartCol: -1, selectEndCol: -1, publishedComposerSelection: [2]int{-1, -1}, overlayFocusRow: -1, copyOnSelect: true}
 }
 
 // OutputWriter returns a writer that puts status text on screen through the
@@ -4603,6 +4609,17 @@ func (r *Renderer) SetBatchReadOnly(on bool) {
 	r.batchReadOnly = on
 }
 
+// SetProjectType records the type the conversation on screen was born with;
+// the deliverables group reads it to keep or drop rows outside the project.
+func (r *Renderer) SetProjectType(projectType string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.projectType = state.NormalizeProjectType(projectType)
+}
+
 // SetComposerTokenStats updates the live token figures shown on the right side
 // of the composer footer for one view ("" for the conversation's own, a roster
 // key for a subagent's) and re-renders the composer if it is active.
@@ -6463,10 +6480,11 @@ func migrationMarker(f Frame, spinnerPhase int) (string, string) {
 // between facts a row does not need to state. The label is the path the file
 // is located by — the workspace-relative path the row carries, or the
 // absolute path an in-project row arrived with, drawn relative to the
-// project root so the row locates its file inside the project (a row outside
-// it is not a deliverable and never gets here; owner 2026-11-19). Only a
-// legacy row with neither falls back to its name. The model's semantic title
-// never labels a row.
+// project root so the row locates its file (a coding conversation's row
+// outside the project stays absolute; owner 2026-12-15; an office or batch
+// row outside it is not a deliverable and never gets here; owner 2026-11-19).
+// Only a legacy row with neither falls back to its name. The model's semantic
+// title never labels a row.
 //
 // A row whose path the turn changed ends in its net counts, styled the way
 // the diff body marks additions and removals; a file the turn did not count

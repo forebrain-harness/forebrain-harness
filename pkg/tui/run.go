@@ -2101,6 +2101,7 @@ func syncPlanModeIndicator(renderer *Renderer, state *streamState) {
 	st, _ := statepkg.Get(state.stateRoot(), state.sessionID)
 	renderer.SetPlanMode(st.Mode == statepkg.ModePlan)
 	renderer.SetBatchReadOnly(state.batchReadOnlySession())
+	renderer.SetProjectType(state.sessionProjectType())
 	// Full access is the preset in force, not a mode: it shows whether a person
 	// picked it (/permissions, the shift+tab cycle), the environment forced it,
 	// or the machine has no sandbox to run anything else in (plan 215 §3.6).
@@ -2119,11 +2120,21 @@ func syncPlanModeIndicator(renderer *Renderer, state *streamState) {
 // gateway build sessions that have no project registry, and those are never
 // batch executions.
 func (s *streamState) batchReadOnlySession() bool {
+	return s.sessionProjectType() == statepkg.ProjectTypeBatch
+}
+
+// sessionProjectType reports the type the conversation on screen was born
+// with. A session that cannot say — the tests and the gateway build sessions
+// with no project registry — reads as coding, the engine's own default.
+func (s *streamState) sessionProjectType() string {
 	if s == nil {
-		return false
+		return statepkg.ProjectTypeCoding
 	}
 	types, ok := s.session.(interface{ SessionProjectType(string) string })
-	return ok && types.SessionProjectType(s.sessionID) == statepkg.ProjectTypeBatch
+	if !ok {
+		return statepkg.ProjectTypeCoding
+	}
+	return statepkg.NormalizeProjectType(types.SessionProjectType(s.sessionID))
 }
 
 // recordModeChange files a mode switch in the conversation's log when the

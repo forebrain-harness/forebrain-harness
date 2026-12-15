@@ -1,6 +1,7 @@
 // The turn-end deliverable top-up: the engine's guarantee that every tracked
-// change a coding turn made in its project is registered as that turn's
-// deliverable, whatever the model did or forgot to present.
+// change a coding turn made — inside the project directory or outside it
+// (owner 2026-12-15) — is registered as that turn's deliverable, whatever
+// the model did or forgot to present.
 //
 // The prompt-driven mandate (the office/batch pattern, extended to coding by
 // CodingDeliveryPrompt) is the model's half; this file is the engine's. At
@@ -112,14 +113,16 @@ func canonicalDeliverablePath(path string) string {
 	return filepath.Clean(path)
 }
 
-// deliverablePathExcluded reports whether a canonical path inside the project
-// root is not the conversation's to deliver: the engine's own plumbing stays
-// out of the deliverables, so nothing under git metadata is one.
-func deliverablePathExcluded(rel string) bool {
-	if rel == "" {
+// deliverablePathExcluded reports whether a path is not the conversation's to
+// deliver: the engine's own plumbing stays out of the deliverables, so nothing
+// under git metadata is one. A path inside the project is judged by its
+// project-relative spelling, one outside by its absolute spelling — in both,
+// a ".git" component excludes it.
+func deliverablePathExcluded(path string) bool {
+	if path == "" {
 		return true
 	}
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
 		if part == ".git" {
 			return true
 		}
@@ -340,33 +343,44 @@ func (s *Service) collectTurnDeliverables(ctx context.Context, sessionID, runID,
 		if !filepath.IsAbs(path) {
 			return true
 		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return true
+		// The path the row is compared and stored by is the physical one: a
+		// spelling through a symlinked directory (the macOS temp root) would
+		// otherwise read as outside the project and be delivered twice.
+		canonical := canonicalDeliverablePath(path)
+		rel, err := filepath.Rel(root, canonical)
+		inside := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+		label := canonical
+		if inside {
+			label = rel
 		}
-		if deliverablePathExcluded(rel) {
+		if deliverablePathExcluded(label) {
 			return true
 		}
 		if home != "" {
-			if homeRel, err := filepath.Rel(home, path); err == nil && (homeRel == "." || (homeRel != ".." && !strings.HasPrefix(homeRel, ".."+string(filepath.Separator)) && !filepath.IsAbs(homeRel))) {
+			if homeRel, err := filepath.Rel(home, canonical); err == nil && (homeRel == "." || (homeRel != ".." && !strings.HasPrefix(homeRel, ".."+string(filepath.Separator)) && !filepath.IsAbs(homeRel))) {
 				return true
 			}
 		}
-		if _, err := os.Stat(path); err != nil {
+		if _, err := os.Stat(canonical); err != nil {
 			// Gone again — deleted since it was written, or a path the
 			// command only touched. Nothing to deliver.
 			return true
 		}
-		sum, kind, mimeType, preview, size, mtimeNS, err := hashArtifactFile(path)
+		sum, kind, mimeType, preview, size, mtimeNS, err := hashArtifactFile(canonical)
 		if err != nil {
-			slog.WarnContext(ctx, "turn deliverable not hashed", "session", sid, "path", path, "err", err)
+			slog.WarnContext(ctx, "turn deliverable not hashed", "session", sid, "path", canonical, "err", err)
 			return true
 		}
 		// The version comparison recognizes a delivered row under either
 		// spelling the file was recorded as: the model presented one, the
-		// ledger wrote another.
+		// ledger wrote another, the canonical path is a third.
 		delivered := false
-		for _, candidate := range append([]string{path}, spellings...) {
+		seen := map[string]bool{}
+		for _, candidate := range append([]string{canonical, path}, spellings...) {
+			if seen[candidate] {
+				continue
+			}
+			seen[candidate] = true
 			shown, err := artifacts.HasDeliveredVersion(ctx, sid, candidate, sum, runID)
 			if err != nil {
 				slog.WarnContext(ctx, "turn deliverable version not read", "session", sid, "path", candidate, "err", err)
@@ -382,12 +396,12 @@ func (s *Service) collectTurnDeliverables(ctx context.Context, sessionID, runID,
 		if delivered {
 			return true
 		}
-		name := filepath.Base(path)
+		name := filepath.Base(canonical)
 		if _, err := artifacts.AddArtifact(ctx, state.Artifact{
 			SessionID: sid,
 			RunID:     runID,
-			Path:      path,
-			RelPath:   filepath.ToSlash(rel),
+			Path:      canonical,
+			RelPath:   filepath.ToSlash(label),
 			Name:      name,
 			Title:     name,
 			MIME:      mimeType,

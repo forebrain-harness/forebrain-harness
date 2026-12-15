@@ -22,6 +22,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/mattn/go-runewidth"
@@ -494,11 +495,12 @@ func deliverablePathKey(d tool.Deliverable) string {
 // and a presented row for the same file are one entry, the way the web merges
 // them; the id travels with the row as the version it holds. The label rule is
 // the path (owner 2026-11-19): a row the frame gave a relative path keeps it,
-// and a row that only carries its absolute path keeps that. The renderer drops
-// rows outside the project at the group's one entry
-// (filterDeliverablesWithinProject) and relativizes an in-project absolute path
-// at draw time, so every painted row locates its file inside the project —
-// being inside it is a deliverable's necessary condition.
+// and a row that only carries its absolute path keeps that. For an office or
+// batch conversation the renderer drops rows outside the project at the
+// group's one entry (filterDeliverablesWithinProject) and relativizes an
+// in-project absolute path at draw time; a coding conversation keeps rows
+// outside the project too (owner 2026-12-15) and draws them by their absolute
+// path.
 func frameDeliverable(row event.Artifact) tool.Deliverable {
 	return tool.Deliverable{
 		ID:      row.ID,
@@ -510,19 +512,19 @@ func frameDeliverable(row event.Artifact) tool.Deliverable {
 	}
 }
 
-// filterDeliverablesWithinProject keeps the rows a deliverables group may
-// draw. The owner ruled (2026-11-19) that a file created or modified this
-// turn but outside the project workspace is not a deliverable — being inside
-// the project is a necessary condition. Registration already refuses
-// present_files paths outside the project; the one row that lands outside is
-// a kept plan (plans live in the workspace root), and it used to reach the
-// group on every surface as an absolute path. A row that names no path is
-// dropped: an invisible row would still count toward the fold threshold and
-// would misalign the click index against the rows painted behind it. A
-// relative one is in the project by construction; an absolute one is kept
-// only when it lands inside cwd, the project root the renderer was launched
-// with. A root the renderer does not know keeps every row — the same keep
-// the web applies when it has no root.
+// filterDeliverablesWithinProject keeps the rows an office or batch
+// deliverables group may draw: owner 2026-11-19 ruled that a row outside the
+// project workspace is not a deliverable there; a coding conversation keeps
+// every changed file, inside or outside (owner 2026-12-15), and its group
+// goes through the gate in appendFrameViewportLocked. The one row that lands
+// outside an office project is a kept plan (plans live in the workspace root),
+// and it used to reach the group on every surface as an absolute path. A row
+// that names no path is dropped: an invisible row would still count toward
+// the fold threshold and would misalign the click index against the rows
+// painted behind it. A relative one is in the project by construction; an
+// absolute one is kept only when it lands inside cwd, the project root the
+// renderer was launched with. A root the renderer does not know keeps every
+// row — the same keep the web applies when it has no root.
 //
 // It returns a new slice: rows can share a backing array with the replay
 // mapper's per-run accumulations, and filtering in place would silently drop
@@ -6534,11 +6536,15 @@ func (r *Renderer) WithdrawDeadStreamBlocks(agentID string, finishedThinking boo
 func (r *Renderer) appendFrameViewportLocked(f Frame) {
 	if f.Kind == FrameDeliverables {
 		// The group's one entry, live and replay alike (both close through
-		// RenderFrame): rows outside the project are not deliverables (owner
-		// 2026-11-19) and are dropped before anything counts or paints them,
-		// so the fold sees the kept rows and a group left with none is not
-		// built at all.
-		f.Deliverables = filterDeliverablesWithinProject(f.Deliverables, r.cwd)
+		// RenderFrame): a coding conversation delivers every file the turn
+		// changed, inside or outside the project workspace (owner 2026-12-15),
+		// while an office or batch one keeps only in-project rows (owner
+		// 2026-11-19). The gate runs before anything counts or paints them, so
+		// the fold sees the kept rows and a group left with none is not built
+		// at all.
+		if state.NormalizeProjectType(r.projectType) != state.ProjectTypeCoding {
+			f.Deliverables = filterDeliverablesWithinProject(f.Deliverables, r.cwd)
+		}
 		if len(f.Deliverables) == 0 {
 			return
 		}

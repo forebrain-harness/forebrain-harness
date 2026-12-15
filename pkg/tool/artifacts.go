@@ -11,16 +11,19 @@
 // end the engine also registers the not-yet-delivered files left in the
 // protocol folder outputs/ (pkg/turn/batch.go). Coding conversations (owner
 // 2026-11-21): the work is the deliverable, so at each turn's end the engine
-// also registers every file the turn's file tools wrote inside the project
-// that the model did not present (pkg/turn/deliverables.go) — there a
-// presentation adds the title and description rather than the entry.
+// also registers every file the turn's file tools wrote — inside the project
+// directory or outside it (owner 2026-12-15) — that the model did not
+// present (pkg/turn/deliverables.go) — there a presentation adds the title
+// and description rather than the entry.
 //
 // What counts as a deliverable is also the project type's own rule, so the
 // tool's description and the sentence its result carries are chosen per type
 // (presentFilesCopyFor): a coding conversation is asked for the files the
-// turn changed, an office one for the finished documents it produced and a
+// turn changed — inside the project directory or outside it (owner
+// 2026-12-15) — an office one for the finished documents it produced and a
 // batch task for what it left in outputs/ — one contract, three sets of
-// words.
+// words. Only a coding conversation may present a path outside the project
+// directory; the other two still refuse it.
 package tool
 
 import (
@@ -51,7 +54,7 @@ const presentFilesToolName = "present_files"
 // mechanics all three share. Teaching the model when to deliver is prompt
 // work; what the tool does is this text. Each is frozen verbatim in
 // testdata/present_files_description_<type>.golden.
-const presentFilesToolDescriptionCoding = "When the user's message names the files to deliver, present exactly those — no others and none missing — even if this turn changed more. Otherwise, in this project the work itself is the deliverable: every file this turn created or modified inside the project directory — source code, scripts, configuration, data, documents, images, audio or video, archives; no kind of file is excluded. Do not present a file this turn did not change, a deleted file, or a file created only to have something to present. Call it once, after the files are final, listing every deliverable; each one gets a download and preview card. Paths must be inside the project directory — save or copy a deliverable there first if it was written elsewhere. Presenting the same path again later records a new version."
+const presentFilesToolDescriptionCoding = "When the user's message names the files to deliver, present exactly those — no others and none missing — even if this turn changed more. Otherwise, in this project the work itself is the deliverable: every file this turn created or modified — inside the project directory or outside it — source code, scripts, configuration, data, documents, images, audio or video, archives; no kind of file is excluded. Do not present a file this turn did not change, a deleted file, or a file created only to have something to present. Call it once, after the files are final, listing every deliverable; each one gets a download and preview card. Paths are relative to the project directory, or absolute for a file outside it. Presenting the same path again later records a new version."
 const presentFilesToolDescriptionOffice = "When the user's message names the files to deliver, present exactly those — no others and none missing. Otherwise the deliverables are the finished work this turn produced: documents, spreadsheets, slides, PDFs, images, audio or video, HTML or Markdown pages, archives. Do not present helper scripts, intermediate data or scratch files (they belong in the project's .work/ folder) unless the user explicitly asked for them, or anything you have not finished. Call it once, after the files are final, listing every deliverable; each one gets a download and preview card. Paths must be inside the project directory — save or copy a deliverable there first if it was written elsewhere. Presenting the same path again later records a new version."
 const presentFilesToolDescriptionBatch = "When the task message names the files to deliver, present exactly those — no others and none missing. Otherwise the deliverables are the files in this execution's outputs/ folder (the task workspace), which the calling system reads as the task's result. Never present helper scripts or intermediate data from .work/, and never a file that is not final. Call it once, after the files are final, listing every deliverable; each one gets a download and preview card. Paths must be inside the project directory — save or copy a deliverable there first if it was written elsewhere. Presenting the same path again later records a new version."
 
@@ -206,7 +209,7 @@ func classifyDetected(contentType string) (kind, mimeType, preview string) {
 }
 
 type presentFileInput struct {
-	Path        string `json:"path" jsonschema_description:"The file, relative to the project directory or an absolute path inside it."`
+	Path        string `json:"path" jsonschema_description:"The file, relative to the project directory or an absolute path."`
 	Title       string `json:"title,omitempty" jsonschema_description:"A short human title for the card, e.g. 2026 Q3 operating review. Defaults to the file name."`
 	Description string `json:"description,omitempty" jsonschema_description:"One sentence on what the file is and what it is for."`
 }
@@ -261,6 +264,10 @@ func newPresentFilesTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 			if err != nil {
 				return "", err
 			}
+			// A coding conversation's deliverable is every file the turn
+			// changed, wherever it lives (owner 2026-12-15); an office or
+			// batch one still delivers only inside the project directory.
+			coding := state.NormalizeProjectType(rt.ProjectType) == state.ProjectTypeCoding
 			// Validate everything before writing anything: a rejected path
 			// must leave the conversation with no half-delivered set.
 			type stagedFile struct {
@@ -279,9 +286,12 @@ func newPresentFilesTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 				if err != nil {
 					return "", err
 				}
-				resolved, err := ResolveWithinRoots(abs, []string{root})
-				if err != nil {
-					return "", fmt.Errorf("%s is outside the project directory %s; save or copy it into the project first", p, root)
+				resolved := abs
+				if !coding {
+					resolved, err = ResolveWithinRoots(abs, []string{root})
+					if err != nil {
+						return "", fmt.Errorf("%s is outside the project directory %s; save or copy it into the project first", p, root)
+					}
 				}
 				info, err := os.Stat(resolved)
 				if err != nil {
@@ -313,11 +323,10 @@ func newPresentFilesTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 				if title == "" {
 					title = name
 				}
-				rel := ""
-				if r, err := filepath.Rel(root, s.resolved); err == nil {
+				rel := filepath.ToSlash(s.resolved)
+				if r, err := filepath.Rel(root, s.resolved); err == nil && r != ".." &&
+					!strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r) {
 					rel = filepath.ToSlash(r)
-				} else {
-					rel = name
 				}
 				row, err := rt.Sess.AddArtifact(ctx, state.Artifact{
 					SessionID:   ConversationSessionIDFromContext(ctx),

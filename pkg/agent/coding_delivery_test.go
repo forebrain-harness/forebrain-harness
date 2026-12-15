@@ -24,6 +24,7 @@ func TestCodingDeliveryPromptNamesTheDeliveryTool(t *testing.T) {
 func TestCodingDeliveryPromptCoversTheCompletenessRule(t *testing.T) {
 	for _, want := range []string{
 		"every file this turn created or modified",
+		"inside the project directory or outside it",
 		"No kind of file is excluded",
 		"A turn that changed no files answers directly",
 		"agents you did not dispatch",
@@ -33,9 +34,10 @@ func TestCodingDeliveryPromptCoversTheCompletenessRule(t *testing.T) {
 		"A deleted file cannot be presented",
 		"present exactly those",
 		"When you judge the turn's work complete",
+		"absolute for a file outside it",
 		// The engine's half: the model's presentation is the title and the
 		// description, not the completeness of the list (owner 2026-11-21).
-		"The engine also registers, at the turn's end, every file this turn's file tools wrote inside the project that you did not present",
+		"The engine also registers, at the turn's end, every file this turn's file tools wrote that you did not present",
 		"presenting a file yourself is what gives it a title and description, not what makes the list complete",
 	} {
 		if !strings.Contains(CodingDeliveryPrompt, want) {

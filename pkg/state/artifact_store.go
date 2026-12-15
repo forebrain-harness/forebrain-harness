@@ -426,8 +426,9 @@ func (s *SessionStore) UndeliveredTrackedPaths(ctx context.Context, sessionID st
 // SessionProjectScope resolves the delivery scope one conversation froze at
 // birth: the project type it belongs to and the root of that project (empty
 // for a conversation with no project). It is what the turn-end deliverable
-// top-up anchors containment to, so a write outside the project is never
-// registered as that conversation's deliverable.
+// top-up anchors its project-relative paths to; a coding conversation's
+// top-up also registers changes outside that root, under their absolute
+// paths (owner 2026-12-15), while office and batch stay inside it.
 func (s *SessionStore) SessionProjectScope(ctx context.Context, sessionID string) (projectType, projectRoot string, err error) {
 	if s == nil || s.db == nil {
 		return ProjectTypeCoding, "", nil

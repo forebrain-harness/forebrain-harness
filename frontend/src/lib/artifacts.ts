@@ -432,17 +432,20 @@ export function dedupeArtifacts(rows: ArtifactView[], root?: string): ArtifactVi
 }
 
 /**
- * withinProjectRoot says whether a delivered row may sit in the group: the
- * owner ruled (2026-11-19) that a file created or modified this turn but
- * outside the project workspace is not a deliverable — being inside the
- * project is a necessary condition. The one row that lives outside is a kept
- * plan (plans are stored under the workspace root), which used to reach the
- * group by its absolute path. A row the surface cannot judge keeps: a root
- * that is missing or blank must not silently drop rows (displayPathOf with a
- * blank base would read every absolute row as outside), and a row that names
- * no absolute path is in the project by construction. An absolute row is
- * judged by the same rule the label is drawn by — outside, displayPathOf
- * hands the path back unchanged.
+ * withinProjectRoot says whether a delivered row may sit in the group of an
+ * office or batch conversation: the owner ruled (2026-11-19) that a file
+ * created or modified this turn but outside the project workspace is not a
+ * deliverable there — being inside the project is a necessary condition. A
+ * coding conversation keeps every changed file, inside or outside the project
+ * directory (owner 2026-12-15), so turnDeliverables skips this gate for it.
+ * The one row that lives outside an office project is a kept plan (plans are
+ * stored under the workspace root), which used to reach the group by its
+ * absolute path. A row the surface cannot judge keeps: a root that is missing
+ * or blank must not silently drop rows (displayPathOf with a blank base would
+ * read every absolute row as outside), and a row that names no absolute path
+ * is in the project by construction. An absolute row is judged by the same
+ * rule the label is drawn by — outside, displayPathOf hands the path back
+ * unchanged.
  */
 export function withinProjectRoot(row: { path?: unknown; relPath?: unknown; name?: unknown }, root?: string): boolean {
   if ((root ?? '').trim() === '') return true
@@ -467,8 +470,10 @@ export function withinProjectRoot(row: { path?: unknown; relPath?: unknown; name
  * position while a later row for the same file supplies the content, so a file
  * that is both presented and listed keeps its presented place, and a reloaded
  * turn — its card rebuilt from the same structured rows — shows exactly what
- * the live one did. Rows outside the session's project root are not
- * deliverables (owner 2026-11-19) and are dropped once, over the merged group;
+ * the live one did. In an office or batch conversation rows outside the
+ * session's project root are not deliverables (owner 2026-11-19) and are
+ * dropped once, over the merged group; a coding conversation keeps them
+ * (owner 2026-12-15: every changed file is delivered, wherever it lives), and
  * a root the surface does not know drops nothing.
  */
 export function turnDeliverables(input: {
@@ -480,7 +485,11 @@ export function turnDeliverables(input: {
   frame: ArtifactView[]
   /** The artifact list's rows for this run (a reload's fallback). */
   fallback: ArtifactView[]
-}, root?: string): ArtifactView[] {
-  return dedupeArtifacts([...input.plan, ...input.presented, ...input.frame, ...input.fallback], root)
-    .filter((row) => withinProjectRoot(row, root))
+}, root?: string, projectType?: string): ArtifactView[] {
+  const merged = dedupeArtifacts([...input.plan, ...input.presented, ...input.frame, ...input.fallback], root)
+  const type = String(projectType ?? '').trim().toLowerCase()
+  if (type === 'office' || type === 'batch') {
+    return merged.filter((row) => withinProjectRoot(row, root))
+  }
+  return merged
 }

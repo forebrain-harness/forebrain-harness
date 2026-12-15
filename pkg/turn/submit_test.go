@@ -1720,24 +1720,48 @@ func TestSubmitCodingTurnPresentThenEditRegistersNewVersion(t *testing.T) {
 	}
 }
 
-// TestSubmitCodingTopUpSkipsDeletedGitAndOutside pins what a deliverable is
-// not: a deleted write, git metadata, and anything outside the project.
-func TestSubmitCodingTopUpSkipsDeletedGitAndOutside(t *testing.T) {
+// TestSubmitCodingTopUpDeliversOutsideAndSkipsDeletedGit pins what a coding
+// turn's deliverable set is and is not (owner 2026-12-15): every tracked
+// change, inside the project directory or outside it, is topped up — the
+// outside file under its absolute path as its rel_path — while a deleted
+// write and git metadata stay out.
+func TestSubmitCodingTopUpDeliversOutsideAndSkipsDeletedGit(t *testing.T) {
 	env := newDeliverableEnv(t, state.ProjectTypeCoding)
 	deleted := env.write(t, "src/gone.go", "package gone\n")
 	gitMeta := env.write(t, ".git/x", "ref\n")
-	outside := filepath.Join(t.TempDir(), "outside.txt")
-	if err := os.WriteFile(outside, []byte("elsewhere"), 0o644); err != nil {
+	inside := env.write(t, "src/a.go", "package a\n")
+	outside := filepath.Join(t.TempDir(), "application-local.yml")
+	if err := os.WriteFile(outside, []byte("profile: local\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	rows, _ := env.submitCodingTurn(t, nil, func(parent *state.Run) error {
-		for _, path := range []string{deleted, gitMeta, outside} {
+		for _, path := range []string{deleted, gitMeta, inside, outside} {
 			env.recordChange(t, parent.ID, path, path == deleted)
 		}
 		return nil
 	})
-	if len(rows) != 0 {
-		t.Fatalf("artifacts = %+v, want none of the deleted, git or outside paths", rows)
+	if len(rows) != 2 {
+		t.Fatalf("artifacts = %+v, want the inside and outside writes", rows)
+	}
+	got := map[string]state.Artifact{}
+	for _, row := range rows {
+		got[row.Path] = row
+	}
+	canon := func(p string) string {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			return resolved
+		}
+		return p
+	}
+	if _, ok := got[canon(inside)]; !ok || got[canon(inside)].RelPath != "src/a.go" {
+		t.Fatalf("inside row = %+v, want the project-relative path", got[canon(inside)])
+	}
+	outRow, ok := got[canon(outside)]
+	if !ok {
+		t.Fatalf("artifacts = %+v, want the outside write registered", rows)
+	}
+	if outRow.RelPath != filepath.ToSlash(canon(outside)) || outRow.Origin != state.ArtifactOriginFallback {
+		t.Fatalf("outside row = %+v, want the absolute rel_path and fallback origin", outRow)
 	}
 }
 

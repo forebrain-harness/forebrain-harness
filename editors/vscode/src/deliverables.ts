@@ -1,8 +1,9 @@
 // What a finished turn delivered, and the one thing worth doing with it:
 // opening it in the editor.
 //
-// A delivery is refused unless it is inside a workspace folder — the paths come
-// from the agent, and the editor is not a file manager. The decision itself is
+// A delivery is refused unless it is inside a workspace folder — except in a
+// coding conversation, where every changed file, inside or outside the project
+// directory, is a deliverable (owner 2026-12-15). The decision itself is
 // deliverableGate.ts, which is pure and tested; this is the thin part that
 // draws it.
 import * as vscode from 'vscode';
@@ -24,6 +25,12 @@ interface Artifact {
   readonly name?: string;
 }
 
+/** The slice of `GET /api/chat/sessions/<id>` this module reads. */
+interface SessionInfo {
+  readonly project_type?: string;
+  readonly projectType?: string;
+}
+
 export interface HttpBackendLike {
   getJson<T>(path: string): Promise<T>;
 }
@@ -38,6 +45,8 @@ export interface DeliverableDeps {
 export class Deliverables {
   /** The last run whose delivery was announced: a replay after a reconnect must not announce it twice. */
   private announced = '';
+  /** Whether each session already read is a coding conversation (frozen at birth). */
+  private readonly codingSessions = new Map<string, boolean>();
 
   constructor(private readonly deps: DeliverableDeps) {}
 
@@ -102,18 +111,45 @@ export class Deliverables {
       return;
     }
     if (choice === reveal) {
-      const [openable] = this.openable(files);
+      const [openable] = this.openable(files, await this.codingSession());
       if (openable) await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(openable.path));
     }
   }
 
-  private openable(files: readonly DeliveredFile[]): readonly DeliveredFile[] {
+  private openable(files: readonly DeliveredFile[], allowOutside: boolean): readonly DeliveredFile[] {
     const roots = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
-    return openableDeliverables(files, roots);
+    return openableDeliverables(files, roots, allowOutside);
+  }
+
+  /**
+   * Whether the bound conversation is a coding one: its deliveries may live
+   * outside the workspace folders (owner 2026-12-15). A session that names no
+   * type reads as coding — the engine's own default — while a type that
+   * cannot be read keeps the workspace gate.
+   */
+  private async codingSession(): Promise<boolean> {
+    const session = this.deps.boundSession();
+    if (!session) return false;
+    const known = this.codingSessions.get(session);
+    if (known !== undefined) return known;
+    try {
+      const info = await this.deps
+        .http()
+        .getJson<SessionInfo>(`/api/chat/sessions/${encodeURIComponent(session)}`);
+      const type = String(info.project_type ?? info.projectType ?? '').trim().toLowerCase();
+      const coding = type === '' || type === 'coding';
+      this.codingSessions.set(session, coding);
+      return coding;
+    } catch (err) {
+      this.deps.log(
+        `deliverables: session type not read for ${session}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
   }
 
   private async open(path: string): Promise<void> {
-    if (this.openable([{ path, title: '' }]).length === 0) {
+    if (this.openable([{ path, title: '' }], await this.codingSession()).length === 0) {
       void vscode.window.showInformationMessage(vscode.l10n.t('Forebrain: this delivery is outside the workspace: {0}', path));
       return;
     }

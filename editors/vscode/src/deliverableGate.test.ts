@@ -43,6 +43,15 @@ test('with no workspace folder nothing may be opened', () => {
   assert.deepEqual(openableDeliverables([], [ROOT]), []);
 });
 
+test('a coding conversation opens a delivered file outside the workspace; a relative path still never opens', () => {
+  for (const root of [ROOT, WROOT]) {
+    const outside = root === ROOT ? '/Users/me/config/application-local.yml' : 'D:/config/application-local.yml';
+    assert.deepEqual(openableDeliverables(delivered(outside), [root], true), delivered(outside), root);
+    assert.deepEqual(openableDeliverables(delivered(outside), [], true), delivered(outside), `${root}: no folder at all`);
+    assert.deepEqual(openableDeliverables(delivered('out/report.md', './out/a.png'), [root], true), [], root);
+  }
+});
+
 test('code and text read in the editor', () => {
   for (const p of ['a.ts', 'src/extension.ts', 'package.json', 'notes.txt', 'Makefile', 'LICENSE', 'data.csv', 'script.go']) {
     assert.equal(deliverableOpenKind(`${ROOT}/${p}`), 'editor', p);

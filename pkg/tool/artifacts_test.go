@@ -244,45 +244,93 @@ func TestPresentFilesRecordsEveryFile(t *testing.T) {
 	}
 }
 
-func TestPresentFilesRefusesOutsideTheProject(t *testing.T) {
+func TestPresentFilesAcceptsOutsideTheProjectForCoding(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	inside := filepath.Join(root, "a.docx")
-	if err := os.WriteFile(inside, []byte("inside"), 0o644); err != nil {
+	outside := filepath.Join(t.TempDir(), "application-local.yml")
+	if err := os.WriteFile(outside, []byte("spring:\n  profiles: local\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	outside := filepath.Join(os.TempDir(), fmt.Sprintf("plan146-outside-%d.docx", os.Getpid()))
-	if err := os.WriteFile(outside, []byte("outside"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Remove(outside)
 	sess := newStateSessionStoreForTest(t)
 	if err := sess.Ensure(ctx, "sess-art", "conversation"); err != nil {
 		t.Fatal(err)
 	}
 	st := NewState(t.TempDir())
-	tool, err := newPresentFilesTool(st, &AgentToolRuntime{Sess: sess})
+	tool, err := newPresentFilesTool(st, &AgentToolRuntime{Sess: sess, ProjectType: state.ProjectTypeCoding})
 	if err != nil {
 		t.Fatalf("newPresentFilesTool: %v", err)
 	}
 	args, err := json.Marshal(presentFilesInput{Files: []presentFileInput{
-		{Path: "a.docx"},
-		{Path: outside},
+		{Path: outside, Title: "application-local.yml"},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tool.Handle(presentFilesTestCtx(t, root), string(args)); err == nil {
-		t.Fatal("a file outside the project was presented")
-	} else if !strings.Contains(err.Error(), "outside the project directory") {
-		t.Fatalf("error = %v, want the outside-the-project message", err)
+	out, err := tool.Handle(presentFilesTestCtx(t, root), string(args))
+	if err != nil {
+		t.Fatalf("present_files refused an outside-project file in a coding conversation: %v", err)
+	}
+	if text, _ := out.(string); !strings.Contains(text, `"rel_path":"`+filepath.ToSlash(outside)+`"`) {
+		t.Fatalf("response = %s, want the absolute rel_path of the outside file", text)
 	}
 	rows, err := sess.ListArtifactsForRun(ctx, "run-art")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 0 {
-		t.Fatalf("a refused call still wrote %d rows", len(rows))
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v, want one", rows)
+	}
+	if rows[0].Path != outside || rows[0].RelPath != filepath.ToSlash(outside) || rows[0].Name != "application-local.yml" {
+		t.Fatalf("row = %+v, want the outside file under its absolute path", rows[0])
+	}
+	if rows[0].Origin != state.ArtifactOriginModel || rows[0].Kind != "text" {
+		t.Fatalf("row origin/kind = %q/%q, want model/text", rows[0].Origin, rows[0].Kind)
+	}
+}
+
+func TestPresentFilesRefusesOutsideTheProjectForOfficeAndBatch(t *testing.T) {
+	for _, projectType := range []string{state.ProjectTypeOffice, state.ProjectTypeBatch} {
+		t.Run(projectType, func(t *testing.T) {
+			ctx := context.Background()
+			root := t.TempDir()
+			inside := filepath.Join(root, "a.docx")
+			if err := os.WriteFile(inside, []byte("inside"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			outside := filepath.Join(os.TempDir(), fmt.Sprintf("plan146-outside-%s-%d.docx", projectType, os.Getpid()))
+			if err := os.WriteFile(outside, []byte("outside"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			defer os.Remove(outside)
+			sess := newStateSessionStoreForTest(t)
+			if err := sess.Ensure(ctx, "sess-art", "conversation"); err != nil {
+				t.Fatal(err)
+			}
+			st := NewState(t.TempDir())
+			tool, err := newPresentFilesTool(st, &AgentToolRuntime{Sess: sess, ProjectType: projectType})
+			if err != nil {
+				t.Fatalf("newPresentFilesTool: %v", err)
+			}
+			args, err := json.Marshal(presentFilesInput{Files: []presentFileInput{
+				{Path: "a.docx"},
+				{Path: outside},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tool.Handle(presentFilesTestCtx(t, root), string(args)); err == nil {
+				t.Fatal("a file outside the project was presented")
+			} else if !strings.Contains(err.Error(), "outside the project directory") {
+				t.Fatalf("error = %v, want the outside-the-project message", err)
+			}
+			rows, err := sess.ListArtifactsForRun(ctx, "run-art")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 0 {
+				t.Fatalf("a refused call still wrote %d rows", len(rows))
+			}
+		})
 	}
 }
 
@@ -301,7 +349,7 @@ func TestPresentFilesRefusesSymlinkEscape(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := NewState(t.TempDir())
-	tool, err := newPresentFilesTool(st, &AgentToolRuntime{Sess: sess})
+	tool, err := newPresentFilesTool(st, &AgentToolRuntime{Sess: sess, ProjectType: state.ProjectTypeOffice})
 	if err != nil {
 		t.Fatalf("newPresentFilesTool: %v", err)
 	}
@@ -665,30 +713,47 @@ func TestFormatPresentFilesStepNeverShowsJSON(t *testing.T) {
 	}
 }
 
-// presentFilesMechanicsSentence is the closing sentence all three
-// descriptions share verbatim: the tool's mechanics have one wording, only
-// what counts as a deliverable changes with the project type.
-const presentFilesMechanicsSentence = "Call it once, after the files are final, listing every deliverable; each one gets a download and preview card. Paths must be inside the project directory — save or copy a deliverable there first if it was written elsewhere. Presenting the same path again later records a new version."
+// The shared mechanics sentence all three descriptions carry verbatim: the
+// tool's mechanics have one wording, only what counts as a deliverable and
+// where a path may live change with the project type (owner 2026-12-15: a
+// coding conversation presents files outside the project directory too).
+const (
+	presentFilesMechanicsOpen  = "Call it once, after the files are final, listing every deliverable; each one gets a download and preview card. "
+	presentFilesMechanicsClose = " Presenting the same path again later records a new version."
+	presentFilesPathsInside    = "Paths must be inside the project directory — save or copy a deliverable there first if it was written elsewhere."
+	presentFilesPathsAnywhere  = "Paths are relative to the project directory, or absolute for a file outside it."
+)
 
 // TestPresentFilesDescriptionNamesEachTypesRule pins that each project type
 // is taught its own delivery rule — and not another type's.
 func TestPresentFilesDescriptionNamesEachTypesRule(t *testing.T) {
 	coding, office, batch := presentFilesToolDescriptionCoding, presentFilesToolDescriptionOffice, presentFilesToolDescriptionBatch
 
-	for name, desc := range map[string]string{"coding": coding, "office": office, "batch": batch} {
+	for name, tc := range map[string]struct {
+		desc  string
+		paths string
+	}{
+		"coding": {coding, presentFilesPathsAnywhere},
+		"office": {office, presentFilesPathsInside},
+		"batch":  {batch, presentFilesPathsInside},
+	} {
+		desc := tc.desc
 		// The first rule of all three is the user's named set.
 		if !strings.Contains(desc, "present exactly those") {
 			t.Errorf("%s: description lost the named-set rule:\n%s", name, desc)
 		}
-		if !strings.HasSuffix(desc, presentFilesMechanicsSentence) {
-			t.Errorf("%s: description does not end with the shared mechanics sentence:\n%s", name, desc)
+		if !strings.HasSuffix(desc, presentFilesMechanicsOpen+tc.paths+presentFilesMechanicsClose) {
+			t.Errorf("%s: description does not end with the shared mechanics sentence and its own path rule:\n%s", name, desc)
 		}
 	}
 
-	for _, want := range []string{"source code, scripts", "no kind of file is excluded"} {
+	for _, want := range []string{"source code, scripts", "no kind of file is excluded", "inside the project directory or outside it"} {
 		if !strings.Contains(coding, want) {
 			t.Errorf("coding: description lost %q:\n%s", want, coding)
 		}
+	}
+	if strings.Contains(coding, "Paths must be inside the project directory") {
+		t.Errorf("coding: description still forbids paths outside the project:\n%s", coding)
 	}
 	// The office exclusion is exactly what a coding turn must not be told.
 	if strings.Contains(coding, "intermediate scripts") {

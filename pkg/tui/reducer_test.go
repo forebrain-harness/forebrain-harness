@@ -7321,45 +7321,60 @@ func TestDeliverableClickOpensTheClickedFile(t *testing.T) {
 	})
 }
 
-// TestDeliverableGroupDropsOutOfProjectRows pins the owner ruling of
-// 2026-11-19: a file created or modified this turn but outside the project
-// workspace is not a deliverable — being inside is a necessary condition. A
-// kept plan is the one artifact registered outside the project (plans live in
-// the workspace root), and its row reached the painted group on every surface
-// as an absolute path. The painted group must not carry it, and an in-project
-// row that only named its absolute path must still paint — by the relative
-// path, the way the web labels it.
-func TestDeliverableGroupDropsOutOfProjectRows(t *testing.T) {
+// TestDeliverableGroupScopeFollowsProjectType pins the owner rulings of
+// 2026-11-19 and 2026-12-15 together: an office conversation's group drops a
+// row outside the project workspace (a kept plan is the one artifact that
+// lands there), while a coding conversation's group keeps every changed file
+// — inside and outside the project directory alike — the outside one drawn
+// by its absolute path and the in-project absolute one relativized.
+func TestDeliverableGroupScopeFollowsProjectType(t *testing.T) {
 	cwd := t.TempDir()
 	inside := filepath.Join(cwd, "out", "report.md")
-	// The kept plan lives outside the project, so the fixture path must be
-	// absolute in the host's own spelling: "/outside/plan.md" has no volume on
-	// Windows and would read as project-relative there.
-	outside := filepath.Join(t.TempDir(), "plans", "plan.md")
-	r := NewRenderer(io.Discard, io.Discard).WithWorkingDir(cwd)
-	r.viewportMode = true
-	r.vpHeight, r.vpBodyHeight = 20, 20
+	// The paths are absolute in the host's own spelling: "/outside/plan.md"
+	// has no volume on Windows and would read as project-relative there.
+	outsideDir := t.TempDir()
+	planOutside := filepath.Join(outsideDir, "plans", "plan.md")
+	changedOutside := filepath.Join(outsideDir, "application-local.yml")
+	renderGroup := func(projectType string) string {
+		r := NewRenderer(io.Discard, io.Discard).WithWorkingDir(cwd)
+		r.SetProjectType(projectType)
+		r.viewportMode = true
+		r.vpHeight, r.vpBodyHeight = 20, 20
+		ev := (&Reducer{}).Reduce(RunEndedMsg{
+			RunID:      "run-1",
+			ClosesTurn: true, EndedNormally: true,
+			RunArtifacts: event.RunArtifacts{Artifacts: []event.Artifact{
+				{ID: "p1", Path: planOutside, Name: "plan.md", Kind: "markdown", Origin: "plan"},
+				{ID: "a1", Path: inside, Name: "report.md", Kind: "markdown"},
+				{ID: "a2", Path: changedOutside, RelPath: filepath.ToSlash(changedOutside), Name: "application-local.yml", Kind: "text"},
+			}},
+		})
+		if len(ev.Frames) != 1 || ev.Frames[0].Kind != FrameDeliverables {
+			t.Fatalf("%s: closing frames = %#v, want one deliverables group", projectType, ev.Frames)
+		}
+		for _, f := range ev.Frames {
+			r.RenderFrame(f)
+		}
+		return stripANSI(strings.Join(r.vpLastRender.lines, "\n"))
+	}
 
-	ev := (&Reducer{}).Reduce(RunEndedMsg{
-		RunID:      "run-1",
-		ClosesTurn: true, EndedNormally: true,
-		RunArtifacts: event.RunArtifacts{Artifacts: []event.Artifact{
-			{ID: "p1", Path: outside, Name: "plan.md", Kind: "markdown", Origin: "plan"},
-			{ID: "a1", Path: inside, Name: "report.md", Kind: "markdown"},
-		}},
-	})
-	if len(ev.Frames) != 1 || ev.Frames[0].Kind != FrameDeliverables {
-		t.Fatalf("closing frames = %#v, want one deliverables group", ev.Frames)
+	office := renderGroup(state.ProjectTypeOffice)
+	if strings.Contains(office, "plan.md") || strings.Contains(office, "application-local.yml") {
+		t.Fatalf("an office group must not paint out-of-project rows:\n%s", office)
 	}
-	for _, f := range ev.Frames {
-		r.RenderFrame(f)
+	if !strings.Contains(office, "out/report.md") || strings.Contains(office, inside) {
+		t.Fatalf("the in-project row must paint once, by its relative path:\n%s", office)
 	}
-	painted := stripANSI(strings.Join(r.vpLastRender.lines, "\n"))
-	if strings.Contains(painted, "plan.md") {
-		t.Fatalf("the out-of-project plan row must not paint:\n%s", painted)
+
+	coding := renderGroup(state.ProjectTypeCoding)
+	if !strings.Contains(coding, "out/report.md") || strings.Contains(coding, inside) {
+		t.Fatalf("the in-project row must paint once, by its relative path:\n%s", coding)
 	}
-	if !strings.Contains(painted, "out/report.md") || strings.Contains(painted, inside) {
-		t.Fatalf("the in-project row must paint once, by its relative path:\n%s", painted)
+	// The long temp path may wrap across painted lines; dropping the padding
+	// and newlines rebuilds the label the row drew.
+	compact := strings.Join(strings.Fields(coding), "")
+	if !strings.Contains(compact, filepath.ToSlash(changedOutside)) {
+		t.Fatalf("a coding group must paint the out-of-project file by its absolute path:\n%s", coding)
 	}
 }
 

@@ -1,8 +1,11 @@
 // Which delivered files a command may open in the editor.
 //
-// A delivery is named by the agent, so its path is not trusted: only an
-// absolute path inside one of the window's workspace folders is openable, and
-// everything else is listed but never opened.
+// A delivery is named by the agent, so its path is not trusted: a relative
+// path never opens. For an office or batch conversation only an absolute path
+// inside one of the window's workspace folders is openable; a coding
+// conversation delivers every changed file, inside or outside the project
+// directory (owner 2026-12-15), so an absolute path outside the folders opens
+// there too.
 import path from 'node:path';
 import type { DeliveredFile } from './sessionState';
 
@@ -22,12 +25,18 @@ function isInside(resolved: string, root: string): boolean {
   return resolved.startsWith(root + pathRulesOf(root).sep);
 }
 
-/** Paths a command may open in the editor: absolute, and inside one of the given workspace roots. */
-export function openableDeliverables(files: readonly DeliveredFile[], workspaceRoots: readonly string[]): DeliveredFile[] {
+/** Paths a command may open in the editor: absolute, and inside one of the given
+ *  workspace roots — or any absolute path when the conversation is coding. */
+export function openableDeliverables(
+  files: readonly DeliveredFile[],
+  workspaceRoots: readonly string[],
+  allowOutside = false,
+): DeliveredFile[] {
   const roots = workspaceRoots.map((root) => pathRulesOf(root).resolve(root));
   return files.filter((file) => {
     const rules = pathRulesOf(file.path);
     if (!rules.isAbsolute(file.path)) return false;
+    if (allowOutside) return true;
     const resolved = rules.resolve(file.path);
     return roots.some((root) => isInside(resolved, root));
   });

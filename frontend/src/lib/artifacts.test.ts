@@ -109,29 +109,45 @@ describe('the delivery group of one turn', () => {
     expect(group[0].name).toBe('Q3 报告.docx')
   })
 
-  it('drops out-of-project rows: a kept plan outside the project is not a deliverable', () => {
-    // The one row that lives outside the project is a kept plan (plans are
-    // stored under the workspace root); owner 2026-11-19: being inside the
-    // project is a necessary condition for a deliverable.
+  it('drops out-of-project rows for office and batch, and keeps them for coding', () => {
+    // The one row that lives outside an office project is a kept plan (plans
+    // are stored under the workspace root); owner 2026-11-19: being inside
+    // the project is a necessary condition for an office or batch deliverable.
+    // Owner 2026-12-15: a coding conversation delivers every changed file,
+    // inside or outside the project directory, so its group keeps them.
     const outside = planArtifactOf({
       planOnly: true,
       planFile: '/Users/me/.forebrain/workspace/plans/年度审计计划.md',
       artifact: { id: 'p1', name: '年度审计计划.md', kind: 'markdown', preview: 'markdown', size: 9216 },
     }, 'session-1')
+    const outsideChanged = artifactView('session-1', {
+      id: 'a2', runId: 'run-1', path: '/Users/me/config/application-local.yml',
+      name: 'application-local.yml', kind: 'text', preview: 'text', size: 64, origin: 'model',
+    })
     const inProject = runFrameArtifacts({
       artifacts: [{ id: 'a1', sessionId: 'session-1', path: '/Users/me/projects/audit/out/report.md', name: 'report.md', kind: 'text', preview: 'text', size: 10 }],
     })
 
-    const group = turnDeliverables(
-      { presented: [], plan: outside ? [outside] : [], frame: inProject, fallback: [] },
+    for (const type of ['office', 'batch']) {
+      const group = turnDeliverables(
+        { presented: outsideChanged ? [outsideChanged] : [], plan: outside ? [outside] : [], frame: inProject, fallback: [] },
+        '/Users/me/projects/audit',
+        type,
+      )
+      expect(group.map((row) => row.id)).toEqual(['a1'])
+    }
+
+    const coding = turnDeliverables(
+      { presented: outsideChanged ? [outsideChanged] : [], plan: outside ? [outside] : [], frame: inProject, fallback: [] },
       '/Users/me/projects/audit',
+      'coding',
     )
-    expect(group.map((row) => row.id)).toEqual(['a1'])
+    expect(coding.map((row) => row.id)).toEqual(['p1', 'a2', 'a1'])
 
     // A root the surface does not know must not silently drop rows.
-    const noRoot = turnDeliverables({ presented: [], plan: outside ? [outside] : [], frame: [], fallback: [] }, '')
+    const noRoot = turnDeliverables({ presented: [], plan: outside ? [outside] : [], frame: [], fallback: [] }, '', 'office')
     expect(noRoot.map((row) => row.id)).toEqual(['p1'])
-    const blankRoot = turnDeliverables({ presented: [], plan: outside ? [outside] : [], frame: [], fallback: [] }, '   ')
+    const blankRoot = turnDeliverables({ presented: [], plan: outside ? [outside] : [], frame: [], fallback: [] }, '   ', 'office')
     expect(blankRoot.map((row) => row.id)).toEqual(['p1'])
     // An undefined root keeps the rows too (the parameter is optional).
     const undefinedRoot = turnDeliverables({ presented: [], plan: outside ? [outside] : [], frame: [], fallback: [] })
