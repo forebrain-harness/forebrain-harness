@@ -35,14 +35,14 @@ type ProcessInput struct {
 	Command      string `json:"command,omitempty" jsonschema:"description=start: the command to run."`
 	WorkDir      string `json:"work_dir,omitempty" jsonschema:"description=start: the directory to run it in. Defaults to the session's project directory."`
 	TimeoutMs    int    `json:"timeout_ms,omitempty" jsonschema:"description=start with wait: give up on readiness after this long. wait: give up after this long. Default 120000."`
-	Wait         string `json:"wait,omitempty" jsonschema:"enum=tcp,enum=http,enum=log,description=start: optionally wait for readiness before returning. wait: how readiness is probed."`
-	Address      string `json:"address,omitempty" jsonschema:"description=wait tcp: host:port. wait http: a URL."`
+	Wait         string `json:"wait,omitempty" jsonschema:"enum=tcp,enum=http,enum=log" jsonschema_description:"Readiness probe mode: tcp, http or log. The target goes in address, not here: {\"wait\":\"tcp\",\"address\":\"localhost:8081\"} or {\"wait\":\"http\",\"address\":\"http://localhost:8081/health\"}. start: optionally wait for readiness before returning."`
+	Address      string `json:"address,omitempty" jsonschema_description:"The readiness target. wait tcp: host:port (localhost:8081). wait http: a URL (http://localhost:8081/health). Unused by wait log."`
 	ExpectStatus int    `json:"expect_status,omitempty" jsonschema:"description=wait http: the status that means ready. Default 200."`
-	Pattern      string `json:"pattern,omitempty" jsonschema:"description=wait log: a regex in the output that means ready."`
+	Pattern      string `json:"pattern,omitempty" jsonschema_description:"wait log: a regex in the process output that means ready (e.g. \"Started Server\")."`
 	Tail         int    `json:"tail,omitempty" jsonschema:"description=log: last N lines. Default 200."`
 }
 
-const processToolDescription = "Run a command that outlives this call, so a server or watcher can be started and driven: `start` returns immediately with an id and pid, `wait` blocks until a port, an HTTP status or a log line says it is ready, `log` reads what it printed, `kill` ends it and takes a one-line `reason` saying why (the card shows it), `list` shows what is still running. A process lives until it is killed, the runner that started it is closed, or the harness exits - NOT until the session ends, and several conversations share one runner, so a process you started is visible to (and killable from) another one. Its output goes to <state root>/state/process/<id>.log. Prefer this over `shell` for anything that does not finish: `shell` kills a command at its timeout (default 120s), which is a build or a test but never a dev server. A failed `wait` returns the log tail - read it first, it is the only evidence of why the server did not come up; a taken port shows up there as `address already in use`."
+const processToolDescription = "Run a command that outlives this call, so a server or watcher can be started and driven: `start` returns immediately with an id and pid, `wait` blocks until a port, an HTTP status or a log line says it is ready, `log` reads what it printed, `kill` ends it and takes a one-line `reason` saying why (the card shows it), `list` shows what is still running. A process lives until it is killed, the runner that started it is closed, or the harness exits - NOT until the session ends, and several conversations share one runner, so a process you started is visible to (and killable from) another one. Its output goes to <state root>/state/process/<id>.log. Prefer this over `shell` for anything that does not finish: `shell` kills a command at its timeout (default 120s), which is a build or a test but never a dev server. Readiness takes the probe mode in `wait` (tcp/http/log) and the target in `address`: {\"action\":\"wait\",\"id\":1,\"wait\":\"http\",\"address\":\"http://localhost:8081/health\"}; `wait log` takes a `pattern` instead. A failed `wait` returns the log tail - read it first, it is the only evidence of why the server did not come up; a taken port shows up there as `address already in use`."
 
 // defaultProcessWaitTimeout bounds a readiness wait when the caller names none,
 // and defaultProcessTail bounds the log lines a failed wait carries.
@@ -352,6 +352,14 @@ func processStart(ctx context.Context, st *State, rt *AgentToolRuntime, in *Proc
 	command := strings.TrimSpace(in.Command)
 	if command == "" {
 		return "", fmt.Errorf("command is required for action start")
+	}
+	// A malformed wait must fail before a process exists: the old order started
+	// the command, then dropped the id/pid payload on a validation error, leaving
+	// an orphan the model could not name and a port the retry would collide with.
+	if strings.TrimSpace(in.Wait) != "" {
+		if err := normalizeReadiness(in); err != nil {
+			return "", err
+		}
 	}
 	workDir := strings.TrimSpace(in.WorkDir)
 	if workDir == "" {
@@ -730,30 +738,77 @@ func processWait(ctx context.Context, st *State, in *ProcessInput) (string, erro
 	return marshalProcessResult(readiness)
 }
 
+// normalizeReadiness resolves the probe a wait carries into mode + target.
+// Models routinely put the target itself in wait ("http://host/health",
+// "tcp://host:port", "host:port") instead of the mode; those shapes are split
+// here so the call is not lost to a validation error. It rewrites in.Wait and
+// in.Address in place and is idempotent.
+func normalizeReadiness(in *ProcessInput) error {
+	raw := strings.TrimSpace(in.Wait)
+	mode := strings.ToLower(raw)
+	switch mode {
+	case "tcp", "http", "log":
+		// Only write when the value changes: a second call runs while a start's
+		// live-tail callback reads in.Wait, and a no-op write is still a race.
+		if in.Wait != mode {
+			in.Wait = mode
+		}
+		return validateReadinessTarget(in, mode)
+	case "":
+		return nil
+	}
+	if strings.TrimSpace(in.Address) != "" {
+		return fmt.Errorf("wait %q carries a target but address is already set; pass the mode alone in wait (tcp, http or log) and the target in address", in.Wait)
+	}
+	switch {
+	case strings.HasPrefix(mode, "http://"), strings.HasPrefix(mode, "https://"):
+		in.Wait, in.Address = "http", raw
+	case strings.HasPrefix(mode, "tcp://"):
+		in.Wait, in.Address = "tcp", strings.TrimSpace(raw[len("tcp://"):])
+	case strings.HasPrefix(mode, "tcp:"):
+		in.Wait, in.Address = "tcp", strings.TrimSpace(raw[len("tcp:"):])
+	case processHostPort.MatchString(raw):
+		in.Wait, in.Address = "tcp", raw
+	default:
+		return fmt.Errorf("wait %q is not a probe mode (tcp, http or log); pass the mode in wait and the target in address, e.g. {\"wait\":\"http\",\"address\":\"http://localhost:8081/health\"} or {\"wait\":\"tcp\",\"address\":\"localhost:8081\"}", in.Wait)
+	}
+	return validateReadinessTarget(in, in.Wait)
+}
+
+// processHostPort matches a bare host:port (localhost:8081, 127.0.0.1:8081,
+// [::1]:8081): no scheme, no path, numeric port.
+var processHostPort = regexp.MustCompile(`^[^/\s]+:\d{1,5}$`)
+
+func validateReadinessTarget(in *ProcessInput, mode string) error {
+	switch mode {
+	case "tcp", "http":
+		if strings.TrimSpace(in.Address) == "" {
+			return fmt.Errorf("address is required for wait %s (tcp: host:port, http: a URL)", mode)
+		}
+	case "log":
+		pattern := strings.TrimSpace(in.Pattern)
+		if pattern == "" {
+			return fmt.Errorf("pattern is required for wait log")
+		}
+		if _, err := regexp.Compile(pattern); err != nil {
+			return fmt.Errorf("pattern: %w", err)
+		}
+	}
+	return nil
+}
+
 // processReadiness runs the readiness poll for one process and reports what it
 // found. Every branch that ends not-ready carries the log tail.
 func processReadiness(ctx context.Context, rec *processRecord, in *ProcessInput) (map[string]any, error) {
+	if err := normalizeReadiness(in); err != nil {
+		return nil, err
+	}
 	mode := strings.ToLower(strings.TrimSpace(in.Wait))
-	switch mode {
-	case "tcp", "http", "log":
-	case "":
+	if mode == "" {
 		return nil, fmt.Errorf("wait is required for a readiness poll: tcp, http or log")
-	default:
-		return nil, fmt.Errorf("wait %q is not tcp, http or log", in.Wait)
 	}
 	address := strings.TrimSpace(in.Address)
 	pattern := strings.TrimSpace(in.Pattern)
-	if mode != "log" && address == "" {
-		return nil, fmt.Errorf("address is required for wait %s", mode)
-	}
-	if mode == "log" {
-		if pattern == "" {
-			return nil, fmt.Errorf("pattern is required for wait log")
-		}
-		if _, err := regexp.Compile(pattern); err != nil {
-			return nil, fmt.Errorf("pattern: %w", err)
-		}
-	}
 	expected := in.ExpectStatus
 	if expected <= 0 {
 		expected = 200

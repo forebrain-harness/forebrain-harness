@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1299,4 +1301,182 @@ func TestProcessStartInPlanModeRunsUngated(t *testing.T) {
 		t.Fatalf("plan-mode process start asked the operator %d times, want 0", asked)
 	}
 	waitForFileWithin(t, probe, 10*time.Second)
+}
+
+// A start whose wait is not a probe mode is rejected before any process exists:
+// the old order started the command first and then dropped the id on the
+// validation error, leaving an orphan and a port the retry would collide with.
+func TestProcessStartRejectsInvalidWaitBeforeStarting(t *testing.T) {
+	_, tl, rt, projectDir := newProcessToolForTest(t)
+	ctx := processTestContext(projectDir)
+	_, err := callProcess(t, tl, ctx, ProcessInput{
+		Action: "start", Command: "sleep 30", WorkDir: projectDir, Wait: "bogus",
+	})
+	if err == nil {
+		t.Fatal("a start with a bogus wait was accepted")
+	}
+	if !strings.Contains(err.Error(), "address") {
+		t.Fatalf("the error does not point at address: %v", err)
+	}
+	listed, err := callProcess(t, tl, ctx, ProcessInput{Action: "list"})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if count, _ := listed["count"].(float64); count != 0 {
+		t.Fatalf("a rejected start left %v processes: %+v", count, listed)
+	}
+	entries, err := os.ReadDir(filepath.Join(rt.StateRoot(), "state", "process"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return
+		}
+		t.Fatalf("read the process state dir: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".log") {
+			t.Fatalf("a rejected start reserved the log %s", entry.Name())
+		}
+	}
+}
+
+// startProcessWithWaitForTest starts `sleep 30` with the given wait and asserts
+// it came back ready, killing the process when the test ends.
+func startProcessWithWaitForTest(t *testing.T, tl *llm.Tool, ctx context.Context, projectDir, wait string) map[string]any {
+	t.Helper()
+	started, err := callProcess(t, tl, ctx, ProcessInput{
+		Action: "start", Command: "sleep 30", WorkDir: projectDir, Wait: wait, TimeoutMs: 5000,
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	id := processTestID(t, started)
+	t.Cleanup(func() {
+		_, _ = callProcess(t, tl, ctx, ProcessInput{Action: "kill", ID: id, Reason: "test cleanup"})
+	})
+	if ready, _ := started["ready"].(bool); !ready {
+		t.Fatalf("wait %q was not split into mode and address: %+v", wait, started)
+	}
+	return started
+}
+
+// A wait written as tcp://host:port is split into the mode and the address
+// instead of being lost to a validation error.
+func TestProcessStartSplitsTCPURLWait(t *testing.T) {
+	_, tl, _, projectDir := newProcessToolForTest(t)
+	ctx := processTestContext(projectDir)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	startProcessWithWaitForTest(t, tl, ctx, projectDir, "tcp://"+listener.Addr().String())
+}
+
+// The tcp:host:port shape is split the same way.
+func TestProcessStartSplitsTCPColonWait(t *testing.T) {
+	_, tl, _, projectDir := newProcessToolForTest(t)
+	ctx := processTestContext(projectDir)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	startProcessWithWaitForTest(t, tl, ctx, projectDir, "tcp:"+listener.Addr().String())
+}
+
+// A bare host:port in wait is a tcp probe of that address.
+func TestProcessStartSplitsBareHostPortWait(t *testing.T) {
+	_, tl, _, projectDir := newProcessToolForTest(t)
+	ctx := processTestContext(projectDir)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	startProcessWithWaitForTest(t, tl, ctx, projectDir, listener.Addr().String())
+}
+
+// A full URL in wait is an http probe of that URL.
+func TestProcessStartSplitsHTTPURLWait(t *testing.T) {
+	_, tl, _, projectDir := newProcessToolForTest(t)
+	ctx := processTestContext(projectDir)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+	}))
+	defer server.Close()
+	startProcessWithWaitForTest(t, tl, ctx, projectDir, server.URL)
+}
+
+// The wait action accepts the same compound shapes as a start with wait.
+func TestProcessWaitActionSplitsCompoundWait(t *testing.T) {
+	_, tl, _, projectDir := newProcessToolForTest(t)
+	ctx := processTestContext(projectDir)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	started, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "sleep 30", WorkDir: projectDir})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	id := processTestID(t, started)
+	defer func() {
+		_, _ = callProcess(t, tl, ctx, ProcessInput{Action: "kill", ID: id, Reason: "test cleanup"})
+	}()
+	waited, err := callProcess(t, tl, ctx, ProcessInput{
+		Action: "wait", ID: id, Wait: "tcp://" + listener.Addr().String(), TimeoutMs: 5000,
+	})
+	if err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+	if ready, _ := waited["ready"].(bool); !ready {
+		t.Fatalf("a tcp:// target in wait was not split: %+v", waited)
+	}
+}
+
+// A compound wait alongside an explicit address is a conflict, not a silent
+// overwrite of the address the caller gave.
+func TestProcessWaitRejectsTargetAndAddressTogether(t *testing.T) {
+	_, tl, _, projectDir := newProcessToolForTest(t)
+	ctx := processTestContext(projectDir)
+	started, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "sleep 30", WorkDir: projectDir})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	id := processTestID(t, started)
+	defer func() {
+		_, _ = callProcess(t, tl, ctx, ProcessInput{Action: "kill", ID: id, Reason: "test cleanup"})
+	}()
+	_, err = callProcess(t, tl, ctx, ProcessInput{
+		Action: "wait", ID: id, Wait: "tcp://127.0.0.1:1", Address: "127.0.0.1:1", TimeoutMs: 5000,
+	})
+	if err == nil {
+		t.Fatal("a compound wait with an explicit address was accepted")
+	}
+	if !strings.Contains(err.Error(), "address is already set") {
+		t.Fatalf("the conflict error does not explain the address: %v", err)
+	}
+}
+
+// The log probe still requires its pattern: normalising the wait shapes must
+// not break the log branch.
+func TestProcessWaitLogStillRequiresPattern(t *testing.T) {
+	_, tl, _, projectDir := newProcessToolForTest(t)
+	ctx := processTestContext(projectDir)
+	started, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "sleep 30", WorkDir: projectDir})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	id := processTestID(t, started)
+	defer func() {
+		_, _ = callProcess(t, tl, ctx, ProcessInput{Action: "kill", ID: id, Reason: "test cleanup"})
+	}()
+	_, err = callProcess(t, tl, ctx, ProcessInput{Action: "wait", ID: id, Wait: "log", TimeoutMs: 5000})
+	if err == nil {
+		t.Fatal("a log wait with no pattern was accepted")
+	}
+	if !strings.Contains(err.Error(), "pattern is required") {
+		t.Fatalf("the error does not ask for a pattern: %v", err)
+	}
 }
