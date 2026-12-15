@@ -2,8 +2,10 @@ package migrate
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -125,6 +127,25 @@ type claudeToolUseResult struct {
 	NoOutputExpected    bool   `json:"noOutputExpected"`
 	PersistedOutputPath string `json:"persistedOutputPath"`
 	PersistedOutputSize int64  `json:"persistedOutputSize"`
+	// PersistedOutput is the other spelling of a spilled output (Qoder writes
+	// it; Claude Code writes persistedOutputPath above).
+	PersistedOutput *struct {
+		Path string `json:"path"`
+	} `json:"persistedOutput"`
+}
+
+// UnmarshalJSON accepts the object Claude Code and Qoder write, and any other
+// shape as an empty result: some rows carry a list of content blocks or a
+// plain string there (mcp_call results, error text), and the block body beside
+// it is the display either way. Dropping the whole row used to turn such a
+// tool result into a cancelled answer.
+func (r *claudeToolUseResult) UnmarshalJSON(body []byte) error {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil
+	}
+	type plain claudeToolUseResult
+	return json.Unmarshal(body, (*plain)(r))
 }
 
 type claudeCompactMetadata struct {
@@ -161,6 +182,24 @@ type contentBlock struct {
 // follow file line order, which is the order forebrain replays by row id.
 // Bad lines are counted and skipped rather than failing the session.
 func parseSessionFile(ctx context.Context, path, sessionID string, onBadLine func()) (*parsedSession, error) {
+	return parseTranscript(ctx, path, sessionID, onBadLine, sourceDialect{})
+}
+
+// imageResolver maps a user row's image blocks to files the source kept
+// beside the transcript, for a source whose blocks carry a URL that expires
+// instead of bytes (Qoder). total is the row's image-block count.
+type imageResolver func(messageUUID string, index, total int) (path, mime string)
+
+// sourceDialect is what one Claude-format source does differently from
+// Claude Code itself. The zero value is Claude Code.
+type sourceDialect struct {
+	images    imageResolver
+	spillRoot string // toolUseResult.persistedOutput.path is inlined only under this directory
+}
+
+// parseTranscript is parseSessionFile with the source's dialect: the same
+// line format, with the places another source spells things differently.
+func parseTranscript(ctx context.Context, path, sessionID string, onBadLine func(), dialect sourceDialect) (*parsedSession, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -168,7 +207,7 @@ func parseSessionFile(ctx context.Context, path, sessionID string, onBadLine fun
 	defer file.Close()
 
 	parsed := &parsedSession{SessionID: sessionID, byUUID: map[string]int{}}
-	parser := &transcriptParser{session: parsed, sidecarRoot: sidecarRootFor(path)}
+	parser := &transcriptParser{session: parsed, sidecarRoot: sidecarRootFor(path), dialect: dialect}
 	reader := bufio.NewReaderSize(file, 1<<20)
 	lastTs := int64(0)
 	for {
@@ -244,6 +283,23 @@ func sidecarRootFor(path string) string {
 	return filepath.Dir(strings.TrimSpace(path))
 }
 
+// spilledUnder reports a spilled-output path when it names a file inside root,
+// and "" otherwise: a transcript is data, so it must not point the importer at
+// a file outside the source's own tree. The check is lexical — a symbolic link
+// inside root is not resolved.
+func spilledUnder(path, root string) string {
+	path = strings.TrimSpace(path)
+	root = strings.TrimSpace(root)
+	if path == "" || root == "" || !filepath.IsAbs(path) || !filepath.IsAbs(root) {
+		return ""
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return path
+}
+
 func decodeRecord(line []byte) (*claudeRecord, error) {
 	var rec claudeRecord
 	if err := json.Unmarshal(line, &rec); err != nil {
@@ -278,6 +334,8 @@ func parseTimestamp(value string) int64 {
 type transcriptParser struct {
 	session     *parsedSession
 	sidecarRoot string
+	// dialect is what this source does differently from Claude Code.
+	dialect sourceDialect
 	// pendingBoundary holds the boundary row whose summary user row has not
 	// arrived yet; source files always place it immediately after.
 	pendingBoundary *pendingBoundary
@@ -365,6 +423,12 @@ func (p *transcriptParser) userRecord(rec *claudeRecord, ts int64) {
 	msg := llm.UserMessage()
 	msg.IsMeta = rec.IsMeta
 	blocks := decodeBlocks(rec.Message.Content)
+	imageTotal, imageIndex := 0, 0
+	for _, block := range blocks {
+		if block.Type == "image" {
+			imageTotal++
+		}
+	}
 	if len(blocks) == 0 {
 		// String-shaped content is the common user row.
 		if text := plainContent(rec.Message.Content); strings.TrimSpace(text) != "" {
@@ -376,9 +440,17 @@ func (p *transcriptParser) userRecord(rec *claudeRecord, ts int64) {
 		case "text":
 			msg.Parts = append(msg.Parts, llm.Text(block.Text))
 		case "image":
-			if block.Source != nil && strings.EqualFold(block.Source.Type, "base64") {
+			switch {
+			case block.Source != nil && strings.EqualFold(block.Source.Type, "base64"):
 				msg.Parts = append(msg.Parts, llm.ImageBase64(block.Source.MediaType, block.Source.Data))
+			case p.dialect.images != nil:
+				if path, mime := p.dialect.images(rec.UUID, imageIndex, imageTotal); path != "" && strings.HasPrefix(mime, "image/") {
+					if body, err := os.ReadFile(path); err == nil {
+						msg.Parts = append(msg.Parts, llm.ImageBase64(mime, base64.StdEncoding.EncodeToString(body)))
+					}
+				}
 			}
+			imageIndex++
 		}
 	}
 	content := msg.TextContent()
@@ -399,6 +471,16 @@ func (p *transcriptParser) toolResultRow(rec *claudeRecord, ts int64) {
 			continue
 		}
 		body := blockText(block, p.sidecarRoot)
+		if result := rec.ToolUseResult; result != nil && result.PersistedOutput != nil && p.dialect.spillRoot != "" {
+			// Qoder spills a large output into its own tmp tree and keeps
+			// only a preview in the block; the file is read only from inside
+			// the source.
+			if path := spilledUnder(result.PersistedOutput.Path, p.dialect.spillRoot); path != "" {
+				if full, err := os.ReadFile(path); err == nil {
+					body = string(full)
+				}
+			}
+		}
 		display := body
 		if result := rec.ToolUseResult; result != nil {
 			if combined := toolUseResultBody(result, body); combined != "" {

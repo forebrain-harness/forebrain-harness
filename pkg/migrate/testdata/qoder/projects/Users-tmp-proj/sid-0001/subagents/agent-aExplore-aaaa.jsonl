@@ -1,0 +1,2 @@
+{"type":"user","uuid":"s-1","parentUuid":null,"timestamp":"2026-12-14T09:00:03Z","cwd":"__PROJ__","sessionId":"sid-0001","userType":"external","isSidechain":true,"isDelegatedTask":true,"message":{"role":"user","content":"Map the repository layout."}}
+{"type":"assistant","uuid":"s-2","parentUuid":"s-1","timestamp":"2026-12-14T09:00:04Z","cwd":"__PROJ__","sessionId":"sid-0001","isSidechain":true,"message":{"role":"assistant","model":"mmodel_latest","content":[{"type":"text","text":"pkg/ holds the Go packages."}],"usage":{"input_tokens":10,"output_tokens":4}}}

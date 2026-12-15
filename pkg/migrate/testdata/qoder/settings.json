@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "qoder_echo": {"type": "stdio", "command": "/bin/echo", "args": ["hi"]},
+    "qoder_remote": {"type": "sse", "url": "https://mcp.example.test/sse"},
+    "qoder_off": {"type": "stdio", "command": "/bin/false", "disabled": true}
+  },
+  "enabledPlugins": {"p1@ext-mk": true}
+}

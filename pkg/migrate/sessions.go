@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
@@ -27,6 +28,16 @@ var (
 		SQLite:   `SELECT DISTINCT message_id FROM fb_messages WHERE session_id=? AND message_id<>''`,
 		MySQL:    `SELECT DISTINCT message_id FROM fb_messages WHERE session_id=? AND message_id<>''`,
 		Postgres: `SELECT DISTINCT message_id FROM fb_messages WHERE session_id=$1 AND message_id<>''`,
+	}
+	// A tool result the earlier import could not read was answered with a
+	// placeholder. When the real result is among the rows a delta appends,
+	// the placeholder yields to it — left visible, the conversation would
+	// carry two results for one call and the next model request would be
+	// refused.
+	migratedPlaceholderWithdrawSQL = dbx.SQL{
+		SQLite:   `UPDATE fb_messages SET visibility='withdrawn' WHERE session_id=? AND role='tool' AND tool_step_id=? AND visibility='visible' AND content=?`,
+		MySQL:    `UPDATE fb_messages SET visibility='withdrawn' WHERE session_id=? AND role='tool' AND tool_step_id=? AND visibility='visible' AND content=?`,
+		Postgres: `UPDATE fb_messages SET visibility='withdrawn' WHERE session_id=$1 AND role='tool' AND tool_step_id=$2 AND visibility='visible' AND content=$3`,
 	}
 	migratedSessionTouchSQL = dbx.SQL{
 		SQLite: `
@@ -677,6 +688,28 @@ func countSessionDelta(ctx context.Context, opts *Options, targetID string, pars
 	return delta
 }
 
+// withdrawPlaceholders hides the cancelled answer an earlier import wrote for a
+// tool call, when the rows this delta appends carry that call's real result.
+// The placeholder is hidden rather than deleted: the state store's
+// 'withdrawn' visibility is what "no longer shown, still on record" means, and
+// a visible placeholder beside a real result is a conversation the next model
+// request refuses.
+func withdrawPlaceholders(ctx context.Context, tx *dbx.Tx, targetID string, rows []parsedRow) error {
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		stepID := strings.TrimSpace(row.ToolStepID)
+		if row.Role != llm.RoleTool || stepID == "" || seen[stepID] {
+			continue
+		}
+		seen[stepID] = true
+		if _, err := tx.ExecContext(ctx, migratedPlaceholderWithdrawSQL.For(tx.Dialect()),
+			targetID, stepID, migratedCancelledNote); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // appendSessionDelta extends an already-migrated conversation with the rows
 // its transcript gained since the import (owner decision 2026-10-16: the
 // incremental semantics include a migrated session being appended to). Rows
@@ -732,6 +765,11 @@ func appendSessionDelta(ctx context.Context, opts *Options, ledger *unitLedger, 
 		return outcome, 0
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := withdrawPlaceholders(ctx, tx, unit.TargetID, newRows); err != nil {
+		outcome.Status = StatusFailed
+		outcome.Reason = err.Error()
+		return outcome, 0
+	}
 	inserted, err := insertRowsFiltered(ctx, tx, unit.TargetID, newRows)
 	if err == nil {
 		_, err = tx.ExecContext(ctx, migratedSessionTouchSQL.For(tx.Dialect()),

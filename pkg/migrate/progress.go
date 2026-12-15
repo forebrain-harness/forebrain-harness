@@ -149,6 +149,14 @@ func workbuddyStageOrder(opts *Options) []string {
 	return enabledStages(opts, order)
 }
 
+// qoderStageOrder lists the categories a Qoder import runs through, in
+// execution order, for the percent slicing. Neither edition has an input
+// history or a language server, so neither is a stage.
+func qoderStageOrder(opts *Options) []string {
+	order := []string{"sessions", "memories", "consolidating", "skills", "plans", "mcp"}
+	return enabledStages(opts, order)
+}
+
 // enabledStages keeps only the categories this run executes.
 func enabledStages(opts *Options, order []string) []string {
 	out := make([]string, 0, len(order))

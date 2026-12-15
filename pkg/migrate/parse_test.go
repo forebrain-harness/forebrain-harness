@@ -251,6 +251,44 @@ func TestParseSessionBadLinesSkipped(t *testing.T) {
 	}
 }
 
+// TestParseSessionKeepsToolResultsWithNonObjectToolUseResult pins the decoder's
+// tolerance for a toolUseResult that is not an object: some sources write the
+// result as a list of content blocks or as a plain string there, and the block
+// body beside it is the display either way. Dropping the whole row used to turn
+// such a tool result into a synthetic cancelled answer.
+func TestParseSessionKeepsToolResultsWithNonObjectToolUseResult(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s.jsonl")
+	body := `{"type":"user","uuid":"u1","timestamp":"2026-12-14T10:00:00Z","message":{"role":"user","content":"read it"}}
+{"type":"assistant","uuid":"a1","timestamp":"2026-12-14T10:00:01Z","message":{"role":"assistant","model":"m","content":[{"type":"tool_use","id":"call_a","name":"Read","input":{"file_path":"/tmp/a"}}]}}
+{"type":"user","uuid":"u2","timestamp":"2026-12-14T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_a","content":"file body A"}]},"toolUseResult":[{"type":"text","text":"list shaped"}]}
+{"type":"assistant","uuid":"a2","timestamp":"2026-12-14T10:00:03Z","message":{"role":"assistant","model":"m","content":[{"type":"tool_use","id":"call_b","name":"Bash","input":{"command":"false"}}]}}
+{"type":"user","uuid":"u3","timestamp":"2026-12-14T10:00:04Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_b","content":"file body B"}]},"toolUseResult":"Error: boom"}
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parseSessionFile(context.Background(), path, "s", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"call_a": "file body A", "call_b": "file body B"}
+	got := map[string]string{}
+	for _, row := range parsed.Rows {
+		if row.Content == migratedCancelledNote {
+			t.Fatalf("a tool result was replaced by the cancelled placeholder: %+v", row)
+		}
+		if row.Role == llm.RoleTool {
+			got[strings.TrimSpace(row.ToolStepID)] = row.Content
+		}
+	}
+	for step, content := range want {
+		if got[step] != content {
+			t.Fatalf("tool row %q content = %q, want %q (rows: %v)", step, got[step], content, got)
+		}
+	}
+}
+
 // --- Shared resume invariants (§1.2), tested over both sources' parsers ---
 
 // claudeOrphanFixture is a Claude transcript whose tail leaves an assistant

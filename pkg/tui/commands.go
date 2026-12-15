@@ -3291,10 +3291,10 @@ func (c *commandController) handleMigrate(ctx context.Context, sessionID string)
 		return true
 	}
 
-	sources := migrate.DetectSources("", "", "")
+	sources := migrate.DetectSources("", "", "", "", "")
 	if len(sources) == 0 {
 		c.renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "migrate",
-			Content: "No migratable agent found: none of Claude Code (~/.claude), Codex (~/.codex) or WorkBuddy (~/.workbuddy) is installed on this machine.",
+			Content: "No migratable agent found: none of Claude Code (~/.claude), Codex (~/.codex), WorkBuddy (~/.workbuddy), Qoder CN (~/.qoder-cn) or Qoder (~/.qoder) is installed on this machine.",
 			Final:   true})
 		return true
 	}

@@ -1,0 +1,2 @@
+{"type":"user","uuid":"v-1","parentUuid":null,"timestamp":"2026-12-14T10:00:00Z","cwd":"__PROJ__","sessionId":"sid-0002","userType":"external","entrypoint":"cli","gitBranch":"main","isSidechain":false,"message":{"role":"user","content":"fix the subagent view"}}
+{"type":"assistant","uuid":"v-2","parentUuid":"v-1","timestamp":"2026-12-14T10:00:01Z","cwd":"__PROJ__","sessionId":"sid-0002","isSidechain":false,"message":{"role":"assistant","model":"mmodel_latest","content":[{"type":"text","text":"Looking at the subagent view now."}],"usage":{"input_tokens":30,"output_tokens":9}}}

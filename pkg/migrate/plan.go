@@ -165,6 +165,8 @@ func RunSource(ctx context.Context, source string, opts *Options, progress func(
 		return RunCodex(ctx, opts, progress)
 	case KindWorkBuddy:
 		return RunWorkBuddy(ctx, opts, progress)
+	case KindQoderCN, KindQoder:
+		return RunQoder(ctx, Kind(strings.TrimSpace(strings.ToLower(source))), opts, progress)
 	default:
 		return nil, fmt.Errorf("unknown migration source %q", source)
 	}
@@ -179,6 +181,8 @@ func PlanSource(ctx context.Context, source string, opts *Options, progress func
 		return PlanCodex(ctx, opts, progress)
 	case KindWorkBuddy:
 		return PlanWorkBuddy(ctx, opts, progress)
+	case KindQoderCN, KindQoder:
+		return PlanQoder(ctx, Kind(strings.TrimSpace(strings.ToLower(source))), opts, progress)
 	default:
 		return nil, nil, fmt.Errorf("unknown migration source %q", source)
 	}
@@ -204,6 +208,19 @@ func PlanWorkBuddy(ctx context.Context, opts *Options, progress func(Progress)) 
 	runOpts := *opts
 	runOpts.DryRun = true
 	report, err := RunWorkBuddy(ctx, &runOpts, progress)
+	if err != nil {
+		return nil, nil, err
+	}
+	return reportToPlan(report), report, nil
+}
+
+// PlanQoder previews a Qoder import without writing anything. It runs the same
+// discovery and parsing the real run uses, so the numbers it shows are the
+// numbers a run would produce on the same data.
+func PlanQoder(ctx context.Context, kind Kind, opts *Options, progress func(Progress)) (*Plan, *Report, error) {
+	runOpts := *opts
+	runOpts.DryRun = true
+	report, err := RunQoder(ctx, kind, &runOpts, progress)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -323,7 +340,11 @@ func writeImportNotes(b *strings.Builder, source Kind, dryRun bool, projects []P
 		// permission model is per-path sandbox rules with no forebrain
 		// counterpart, so the sentence must not promise permission rules.
 		what := "MCP servers and permission rules"
-		if source == KindWorkBuddy {
+		switch source {
+		case KindWorkBuddy, KindQoderCN, KindQoder:
+			// These sources' project configuration carries MCP servers
+			// only: a sentence about permission rules would promise
+			// something no file holds.
 			what = "MCP servers"
 		}
 		b.WriteString("\nProject files\n")
@@ -680,6 +701,93 @@ func RunWorkBuddy(ctx context.Context, opts *Options, progress func(Progress)) (
 			report.Notices = append(report.Notices, "user-level MCP import stopped early: "+err.Error())
 		}
 		projectOutcomes, projects := importWorkBuddyProjectMCP(data, opts, progress)
+		report.MCP = append(report.MCP, projectOutcomes...)
+		report.Projects = projects
+	}
+	reportOrphanedMigratedSessions(ctx, opts, report)
+	return report, nil
+}
+
+// RunQoder imports one Qoder edition's history under these options. It never
+// fails wholesale: category errors land in the report and the run moves on, and
+// every session writes in its own transaction (§6).
+//
+// The edition comes from the kind the dispatcher normalised, never from
+// opts.Source, so a caller that leaves Source empty still gets the edition it
+// asked for.
+//
+// Sessions do not use importUnitsCapture: Qoder's plans are file copies
+// attributed by a transcript mention, so nothing downstream needs the parse
+// result, and a unit the ledger settles must not be parsed again.
+func RunQoder(ctx context.Context, kind Kind, opts *Options, progress func(Progress)) (*Report, error) {
+	if err := opts.validate(); err != nil {
+		return nil, err
+	}
+	brand, ok := qoderBrandFor(kind)
+	if !ok {
+		return nil, fmt.Errorf("unknown migration source %q", kind)
+	}
+	root := qoderRootAt(kind, opts.SourceRoot)
+	if root == "" {
+		return nil, fmt.Errorf("%s's data directory (~/%s or $%s) was not found", brand.display, brand.configDir, brand.configDirEnv)
+	}
+	progress = withPercentProgress(progress, qoderStageOrder(opts))
+	if progress != nil {
+		progress(Progress{Stage: "discovering", Detail: root})
+	}
+	data, err := discoverQoder(brand, root)
+	if err != nil {
+		return nil, err
+	}
+	report := &Report{Source: kind, SourceRoot: root, DryRun: opts.DryRun}
+	for _, category := range []string{"sessions", "memories", "skills", "plans", "mcp"} {
+		if !opts.wants(category) {
+			report.SkippedCategories = append(report.SkippedCategories, category)
+		}
+	}
+
+	if opts.wants("sessions") {
+		ledger := newUnitLedger(ctx, opts, string(kind))
+		sessions, rows, bytes := importUnits(ctx, qoderUnits(data, opts), qoderParser(data), opts, progress, ledger)
+		report.Sessions = sessions
+		report.MessageRows = rows
+		report.SourceBytes = bytes
+	}
+	if opts.wants("memories") {
+		memories, err := importQoderMemories(ctx, data, opts, progress)
+		report.Memories = memories
+		if err != nil {
+			report.Notices = append(report.Notices, "memory import stopped early: "+err.Error())
+		}
+		// The user instruction file is a memory-category asset, like Claude's
+		// CLAUDE.md and Codex's AGENTS.md.
+		if data.GlobalInstructionsPath != "" {
+			report.Memories = append(report.Memories, importQoderGlobalInstructions(data, opts))
+		}
+		if !opts.DryRun {
+			// Same gate as the other sources, and for the same reason: only
+			// notes this run actually wrote owe a consolidation pass.
+			if report.writtenMemoryCount() > 0 {
+				report.Consolidation = consolidateNow(ctx, opts, progress)
+			} else {
+				report.Consolidation = "not run — no new notes"
+			}
+		}
+	}
+	if opts.wants("skills") {
+		report.Skills = importQoderSkills(data, opts, progress)
+	}
+	if opts.wants("plans") {
+		report.Plans = importQoderPlans(data, opts, progress)
+	}
+	if opts.wants("mcp") {
+		userOutcomes, userNotices, err := importQoderUserMCP(data, opts)
+		report.MCP = append(report.MCP, userOutcomes...)
+		report.Notices = append(report.Notices, userNotices...)
+		if err != nil {
+			report.Notices = append(report.Notices, "user-level MCP import stopped early: "+err.Error())
+		}
+		projectOutcomes, projects := importQoderProjectMCP(data, opts, progress)
 		report.MCP = append(report.MCP, projectOutcomes...)
 		report.Projects = projects
 	}

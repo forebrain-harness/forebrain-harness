@@ -20,6 +20,10 @@ const (
 	KindCodex Kind = "codex"
 	// KindWorkBuddy is WorkBuddy (~/.workbuddy).
 	KindWorkBuddy Kind = "workbuddy"
+	// KindQoderCN is the Qoder CN desktop app (~/.qoder-cn).
+	KindQoderCN Kind = "qodercn"
+	// KindQoder is the international Qoder desktop app (~/.qoder).
+	KindQoder Kind = "qoder"
 )
 
 // SourceInfo is one row of the picker's source list: whether the application
@@ -39,10 +43,11 @@ type SourceInfo struct {
 // DetectSources lists the known sources in picker order. A source is listed
 // only when its data directory exists, so a machine with nothing installed
 // yields an empty list and the caller shows the no-sources message instead of
-// an empty picker. claudeHome/codexHome/workbuddyHome override the default
-// roots (~/.claude, $CODEX_HOME or ~/.codex, $WORKBUDDY_CONFIG_DIR or
-// ~/.workbuddy); empty means "use the default".
-func DetectSources(claudeHome, codexHome, workbuddyHome string) []SourceInfo {
+// an empty picker. The arguments override the default roots (~/.claude,
+// $CODEX_HOME or ~/.codex, $WORKBUDDY_CONFIG_DIR or ~/.workbuddy,
+// $QODERCN_CONFIG_DIR or ~/.qoder-cn, $QODER_CONFIG_DIR or ~/.qoder); empty
+// means "use the default".
+func DetectSources(claudeHome, codexHome, workbuddyHome, qoderCNHome, qoderHome string) []SourceInfo {
 	out := []SourceInfo{}
 	if root := claudeRootAt(claudeHome); root != "" {
 		out = append(out, SourceInfo{
@@ -60,6 +65,18 @@ func DetectSources(claudeHome, codexHome, workbuddyHome string) []SourceInfo {
 		out = append(out, SourceInfo{
 			Kind: KindWorkBuddy, Title: "WorkBuddy", Detected: true, Available: true,
 			Description: sourceSummary(root, workbuddySourceCounts),
+		})
+	}
+	if root := qoderRootAt(KindQoderCN, qoderCNHome); root != "" {
+		out = append(out, SourceInfo{
+			Kind: KindQoderCN, Title: "Qoder CN", Detected: true, Available: true,
+			Description: sourceSummary(root, qoderCNSourceCounts),
+		})
+	}
+	if root := qoderRootAt(KindQoder, qoderHome); root != "" {
+		out = append(out, SourceInfo{
+			Kind: KindQoder, Title: "Qoder", Detected: true, Available: true,
+			Description: sourceSummary(root, qoderSourceCounts),
 		})
 	}
 	return out
@@ -110,14 +127,18 @@ func SourceRootPrompt(kind Kind) (label, def string) {
 		return "Codex home (CODEX_HOME) — leave empty for the default directory", DefaultSourceRoot(KindCodex)
 	case KindWorkBuddy:
 		return "WorkBuddy home (WORKBUDDY_CONFIG_DIR) — leave empty for the default directory", DefaultSourceRoot(KindWorkBuddy)
+	case KindQoderCN, KindQoder:
+		brand, _ := qoderBrandFor(kind)
+		return brand.display + " home (" + brand.configDirEnv + ") — leave empty for the default directory", DefaultSourceRoot(kind)
 	default:
 		return "Claude Code home — leave empty for the default directory", DefaultSourceRoot(KindClaude)
 	}
 }
 
 // DefaultSourceRoot resolves a source's default root: $CODEX_HOME or ~/.codex
-// for Codex, $WORKBUDDY_CONFIG_DIR or ~/.workbuddy for WorkBuddy, and
-// $CLAUDE_HOME or ~/.claude for Claude Code.
+// for Codex, $WORKBUDDY_CONFIG_DIR or ~/.workbuddy for WorkBuddy,
+// $QODERCN_CONFIG_DIR or ~/.qoder-cn and $QODER_CONFIG_DIR or ~/.qoder for the
+// two Qoder editions, and $CLAUDE_HOME or ~/.claude for Claude Code.
 func DefaultSourceRoot(kind Kind) string {
 	switch kind {
 	case KindCodex:
@@ -134,6 +155,15 @@ func DefaultSourceRoot(kind Kind) string {
 		}
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			return filepath.Join(home, ".workbuddy")
+		}
+		return ""
+	case KindQoderCN, KindQoder:
+		brand, _ := qoderBrandFor(kind)
+		if root := expandSourceRoot(os.Getenv(brand.configDirEnv)); root != "" {
+			return root
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, brand.configDir)
 		}
 		return ""
 	default:
@@ -176,6 +206,8 @@ func sourceRootMarkers(kind Kind) []string {
 		return []string{"sessions", "history.jsonl", "config.toml"}
 	case KindWorkBuddy:
 		return []string{"projects", "workbuddy.db", "settings.json"}
+	case KindQoderCN, KindQoder:
+		return []string{"projects", "settings.json", "plugins"}
 	default:
 		return []string{"projects", "history.jsonl", "settings.json"}
 	}
@@ -215,6 +247,10 @@ func sourceDisplayName(kind Kind) string {
 		return "Codex"
 	case KindWorkBuddy:
 		return "WorkBuddy"
+	case KindQoderCN, KindQoder:
+		if brand, ok := qoderBrandFor(kind); ok {
+			return brand.display
+		}
 	}
 	return "Claude Code"
 }
@@ -228,6 +264,11 @@ var codexRootOverride string
 // workbuddyRootOverride lets tests point WorkBuddy discovery at a fixture
 // directory.
 var workbuddyRootOverride string
+
+// qoderRootOverrides lets tests point each Qoder edition's discovery at a
+// fixture directory: the two editions resolve their roots the same way, so one
+// table serves both.
+var qoderRootOverrides = map[Kind]string{}
 
 // claudeRoot resolves the Claude Code home under default resolution, or ""
 // when it is absent.
@@ -302,6 +343,42 @@ func workbuddyRootAt(explicit string) string {
 		return ""
 	}
 	root := filepath.Join(home, ".workbuddy")
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+	return root
+}
+
+// qoderRootAt resolves one Qoder edition's home with the same precedence
+// claudeRootAt applies: an explicit directory (already validated by the picker)
+// wins, then the test override, then $QODERCN_CONFIG_DIR / $QODER_CONFIG_DIR or
+// ~/.qoder-cn / ~/.qoder.
+func qoderRootAt(kind Kind, explicit string) string {
+	brand, ok := qoderBrandFor(kind)
+	if !ok {
+		return ""
+	}
+	if root := expandSourceRoot(explicit); root != "" {
+		if info, err := os.Stat(root); err == nil && info.IsDir() {
+			return root
+		}
+		return ""
+	}
+	if override := qoderRootOverrides[kind]; override != "" {
+		return override
+	}
+	if root := expandSourceRoot(os.Getenv(brand.configDirEnv)); root != "" {
+		if info, err := os.Stat(root); err == nil && info.IsDir() {
+			return root
+		}
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	root := filepath.Join(home, brand.configDir)
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
 		return ""

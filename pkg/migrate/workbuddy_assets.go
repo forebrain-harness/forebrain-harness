@@ -68,6 +68,13 @@ func workbuddyUnits(data *workbuddyData, opts *Options) []sessionUnit {
 			}
 		}
 	}
+	return scopeUnitsToProject(units, opts)
+}
+
+// scopeUnitsToProject narrows units to the project the import was launched
+// from, and heals the parent links the filter can cut: a dangling
+// parent_session_id would point at a row that never lands.
+func scopeUnitsToProject(units []sessionUnit, opts *Options) []sessionUnit {
 	if opts.OnlyProject && strings.TrimSpace(opts.CurrentProjectRoot) != "" {
 		filtered := units[:0]
 		for _, unit := range units {
@@ -77,8 +84,6 @@ func workbuddyUnits(data *workbuddyData, opts *Options) []sessionUnit {
 			filtered = append(filtered, unit)
 		}
 		units = filtered
-		// A filter can drop a child's parent; a dangling parent_session_id
-		// would point at a row that never lands.
 		present := make(map[string]bool, len(units))
 		for _, unit := range units {
 			present[unit.TargetID] = true
@@ -147,14 +152,50 @@ func agentDescriptions(path string) map[string]string {
 // note store: the user profile, the global memory directory, the per-project
 // work logs, and the Claude-shaped project memory files. A note the store
 // already holds is reported as skipped, never overwritten.
+//
+// The user profile is a file with no front matter of its own, so its note body
+// is assembled here: the product's machine block is the authoritative text.
 func importWorkBuddyMemories(ctx context.Context, data *workbuddyData, opts *Options, progress func(Progress)) ([]MemoryOutcome, error) {
+	entries := make([]memoryEntry, 0, len(data.Memories))
+	profileDir := filepath.Join(data.Root, "memory")
+	for _, memory := range data.Memories {
+		entry := memoryEntry{
+			Path: memory.Path, ProjectRoot: memory.ProjectRoot, Scope: memory.Scope,
+			Label: filepath.Base(memory.Path),
+		}
+		if filepath.Dir(memory.Path) == profileDir {
+			entry.NoteName = "workbuddy user memory"
+			entry.NoteTime = opts.now()
+			if info, err := os.Stat(memory.Path); err == nil {
+				entry.NoteTime = info.ModTime()
+			}
+			body, err := os.ReadFile(memory.Path)
+			if err != nil {
+				entry.Unreadable = true
+			} else {
+				entry.Body = "# WorkBuddy user memory\n\n" + strings.TrimSpace(workbuddyMemoryBlock(string(body))) +
+					"\n\n---\norigin: workbuddy memory " + filepath.Base(memory.Path) + "\n"
+			}
+		}
+		entries = append(entries, entry)
+	}
+	return importMemoryEntries(ctx, data.Root, entries, "workbuddy", opts, progress)
+}
+
+// importMemoryEntries writes memory entries through the scoped note store, the
+// one path every source's memories share: an entry is placed in the global or
+// the project scope, a note the store already holds is reported skipped and
+// never overwritten, and a dry run counts exactly what a real run would write.
+// root is the source home the entries came from (their labels are relative to
+// it); origin names the source in each note's trailing attribution line.
+func importMemoryEntries(ctx context.Context, root string, entries []memoryEntry, origin string, opts *Options, progress func(Progress)) ([]MemoryOutcome, error) {
 	out := []MemoryOutcome{}
 	roots, rootsErr := memory.ResolveRootsForAgent(opts.AgentWorkspace)
 	globalRoot := memory.Root{}
 	if rootsErr == nil {
 		globalRoot = roots.Scope(memory.GlobalScope())
 	}
-	for _, entry := range data.Memories {
+	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
@@ -162,14 +203,29 @@ func importWorkBuddyMemories(ctx context.Context, data *workbuddyData, opts *Opt
 			!strings.EqualFold(memory.ProjectRoot(entry.ProjectRoot), memory.ProjectRoot(opts.CurrentProjectRoot)) {
 			continue
 		}
-		label := workbuddyMemoryLabel(data, entry)
+		label := memoryEntryLabel(root, entry)
 		if progress != nil {
-			progress(Progress{Stage: "memories", Detail: filepath.Base(entry.Path)})
+			progress(Progress{Stage: "memories", Detail: entry.Label})
 		}
 		outcome := MemoryOutcome{ProjectDir: label, Scope: entry.Scope}
+		// A note assembled from the source's store has no file to name; its
+		// note-store filename is the closest thing it has.
+		sourceName := func() string {
+			if entry.NoteName != "" {
+				return memoryNoteName(entry.NoteTime, entry.NoteName)
+			}
+			return filepath.Base(entry.Path)
+		}
 		if rootsErr != nil {
 			outcome.Reason = "agent workspace unavailable; notes not written"
-			outcome.Skipped = append(outcome.Skipped, filepath.Base(entry.Path))
+			// A file-backed entry is named by its source file, as it always
+			// was; only a note assembled from the source's store has no file
+			// and falls back to its note-store name.
+			name := filepath.Base(entry.Path)
+			if entry.Path == "" {
+				name = sourceName()
+			}
+			outcome.Skipped = append(outcome.Skipped, name)
 			out = append(out, outcome)
 			continue
 		}
@@ -191,12 +247,17 @@ func importWorkBuddyMemories(ctx context.Context, data *workbuddyData, opts *Opt
 				outcome.ResolvedPath = resolved
 			}
 		}
-		profile := filepath.Dir(entry.Path) == filepath.Join(data.Root, "memory")
+		fromStore := entry.NoteName != ""
 		var filename string
-		if profile {
-			filename = workbuddyMemoryNoteName(entry.Path, "workbuddy user memory", opts.now())
+		if fromStore {
+			filename = memoryNoteName(entry.NoteTime, entry.NoteName)
 		} else {
 			filename, _ = planMemoryNote(roots, globalRoot, resolved, entry.Path, opts.now())
+		}
+		if entry.Unreadable {
+			outcome.Skipped = append(outcome.Skipped, filename)
+			out = append(out, outcome)
+			continue
 		}
 		if _, err := os.Stat(filepath.Join(targetDir, "extensions", "ad_hoc", "notes", filename)); err == nil {
 			outcome.Skipped = append(outcome.Skipped, filename)
@@ -208,16 +269,8 @@ func importWorkBuddyMemories(ctx context.Context, data *workbuddyData, opts *Opt
 			out = append(out, outcome)
 			continue
 		}
-		if profile {
-			body, err := os.ReadFile(entry.Path)
-			if err != nil {
-				outcome.Skipped = append(outcome.Skipped, filename)
-				out = append(out, outcome)
-				continue
-			}
-			note := "# WorkBuddy user memory\n\n" + strings.TrimSpace(workbuddyMemoryBlock(string(body))) +
-				"\n\n---\norigin: workbuddy memory " + filepath.Base(entry.Path) + "\n"
-			if _, err := backend.AddAdHocNote(scope, filename, note); err != nil {
+		if fromStore {
+			if _, err := backend.AddAdHocNote(scope, filename, entry.Body); err != nil {
 				outcome.Skipped = append(outcome.Skipped, filename)
 				out = append(out, outcome)
 				continue
@@ -226,7 +279,7 @@ func importWorkBuddyMemories(ctx context.Context, data *workbuddyData, opts *Opt
 			out = append(out, outcome)
 			continue
 		}
-		name, err := importMemoryNote(backend, scope, entry.Path, "workbuddy", opts.now())
+		name, err := importMemoryNote(backend, scope, entry.Path, origin, opts.now())
 		if err != nil {
 			outcome.Skipped = append(outcome.Skipped, name)
 			out = append(out, outcome)
@@ -269,24 +322,26 @@ func importWorkBuddyGlobalInstructions(data *workbuddyData, opts *Options) Memor
 	return outcome
 }
 
-// workbuddyMemoryLabel names one source memory file in the report: its path
-// under the home when it has one, else its path in the project.
-func workbuddyMemoryLabel(data *workbuddyData, entry workbuddyMemory) string {
-	if rel, err := filepath.Rel(data.Root, entry.Path); err == nil && !strings.HasPrefix(rel, "..") {
+// memoryEntryLabel names one source memory in the report: its path under the
+// source home when it has one, else its path in the project.
+func memoryEntryLabel(root string, entry memoryEntry) string {
+	if entry.Path == "" {
+		if entry.Label != "" {
+			return entry.Label
+		}
+		return entry.NoteName
+	}
+	if rel, err := filepath.Rel(root, entry.Path); err == nil && !strings.HasPrefix(rel, "..") {
 		return rel
 	}
 	return entry.Path
 }
 
-// workbuddyMemoryNoteName is the note-store filename for a memory file that
-// carries no front matter of its own (the user profile): named after the
-// file's own modification time and the note's title, the way every other
+// memoryNoteName is the note-store filename for a note that carries no front
+// matter of its own (a source's user profile, one of its store's rows): named
+// after the source's clock for it and the note's title, the way every other
 // imported note is.
-func workbuddyMemoryNoteName(path, name string, now time.Time) string {
-	at := now
-	if info, err := os.Stat(path); err == nil {
-		at = info.ModTime()
-	}
+func memoryNoteName(at time.Time, name string) string {
 	return at.UTC().Format("2006-01-02T15-04-05") + "-" + slugForNote(name) + ".md"
 }
 
@@ -299,8 +354,9 @@ func importWorkBuddySkills(data *workbuddyData, opts *Options, progress func(Pro
 	return importSkillsFrom(candidates, opts, progress, nil)
 }
 
-// workbuddyPlan is one plan file and the conversation that mentioned it.
-type workbuddyPlanOwner struct {
+// planOwner is the conversation a plan file belongs to: the import unit that
+// mentioned it and the working directory its project hangs off.
+type planOwner struct {
 	TargetID string
 	// Cwd is the conversation's working directory, the project the plan
 	// belongs to.
@@ -308,25 +364,29 @@ type workbuddyPlanOwner struct {
 }
 
 // importWorkBuddyPlans copies the source's plan files into forebrain's plan
-// store. A plan file's name is random, so attribution reads the transcripts:
-// the first conversation (in project, then session order) that names the file
-// owns it. Nothing here depends on a parse result, so an incremental run that
-// fast-path-skips every conversation still attributes plans exactly as the
-// first run did.
+// store, attributed by the transcripts that mention them.
 func importWorkBuddyPlans(data *workbuddyData, opts *Options, progress func(Progress)) []PlanOutcome {
+	return copyPlanFiles(data.Plans, workbuddyPlanOwners(data), opts, progress)
+}
+
+// copyPlanFiles copies plan files into forebrain's plan store. A plan file's
+// name is random, so attribution reads the transcripts: the first conversation
+// (in project, then session order) that names the file owns it. Nothing here
+// depends on a parse result, so an incremental run that fast-path-skips every
+// conversation still attributes plans exactly as the first run did.
+func copyPlanFiles(plans []claudePlan, owners map[string]planOwner, opts *Options, progress func(Progress)) []PlanOutcome {
 	out := []PlanOutcome{}
-	if len(data.Plans) == 0 {
+	if len(plans) == 0 {
 		return out
 	}
 	workspace := strings.TrimSpace(opts.AgentWorkspace)
 	if workspace == "" {
-		for _, plan := range data.Plans {
+		for _, plan := range plans {
 			out = append(out, PlanOutcome{Name: plan.Name, Status: "skipped", Detail: "agent workspace unavailable"})
 		}
 		return out
 	}
-	owners := workbuddyPlanOwners(data)
-	for _, plan := range data.Plans {
+	for _, plan := range plans {
 		if progress != nil {
 			progress(Progress{Stage: "plans", Detail: plan.Name})
 		}
@@ -353,8 +413,8 @@ func importWorkBuddyPlans(data *workbuddyData, opts *Options, progress func(Prog
 
 // workbuddyPlanOwners maps each plan's name to the conversation whose
 // transcript mentions its file, scanning each transcript once.
-func workbuddyPlanOwners(data *workbuddyData) map[string]workbuddyPlanOwner {
-	owners := map[string]workbuddyPlanOwner{}
+func workbuddyPlanOwners(data *workbuddyData) map[string]planOwner {
+	owners := map[string]planOwner{}
 	names := make([]string, 0, len(data.Plans))
 	for _, plan := range data.Plans {
 		names = append(names, plan.Name)
@@ -372,22 +432,22 @@ func workbuddyPlanOwners(data *workbuddyData) map[string]workbuddyPlanOwner {
 				continue
 			}
 			cwd := firstNonEmptyStr(row.Cwd, session.Cwd, project.RealPath)
-			for _, name := range workbuddyPlanMentions(session.Path, names) {
+			for _, name := range transcriptPlanMentions(session.Path, names) {
 				if _, taken := owners[name]; taken {
 					continue
 				}
-				owners[name] = workbuddyPlanOwner{TargetID: claudeSessionTarget(session.SessionID), Cwd: cwd}
+				owners[name] = planOwner{TargetID: claudeSessionTarget(session.SessionID), Cwd: cwd}
 			}
 		}
 	}
 	return owners
 }
 
-// workbuddyPlanMentions reports which of the named plan files a transcript
+// transcriptPlanMentions reports which of the named plan files a transcript
 // names, in the order they first appear. The name is what the product records
 // (a plan-mode call's path, or a command that reads the file), so a byte
 // search over the transcript lines is the honest test.
-func workbuddyPlanMentions(path string, names []string) []string {
+func transcriptPlanMentions(path string, names []string) []string {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -418,28 +478,26 @@ func workbuddyPlanMentions(path string, names []string) []string {
 	return hits
 }
 
+// mcpCandidate is one user-level MCP entry an import offers to forebrain.yaml:
+// its name, its source shape, and whether the source disabled it.
+type mcpCandidate struct {
+	name     string
+	server   rawMCPServer
+	disabled bool
+}
+
 // importWorkBuddyUserMCP appends the user-level MCP entries — mcp.json,
 // .codebuddy.json and the enabled non-built-in plugins' own files — to
-// forebrain.yaml's global list: append-only, same-name entries skipped, an
-// entry the source disabled written disabled, and ${CODEBUDDY_PLUGIN_ROOT}
-// expanded to the plugin's install path (owner decision 2026-12-01).
+// forebrain.yaml's global list.
 func importWorkBuddyUserMCP(data *workbuddyData, opts *Options) ([]MCPOutcome, []string, error) {
-	out := []MCPOutcome{}
-	notices := []string{}
-	type candidate struct {
-		name        string
-		server      rawMCPServer
-		disabled    bool
-		installPath string
-	}
-	var candidates []candidate
+	var candidates []mcpCandidate
 	names := make([]string, 0, len(data.UserMCP))
 	for name := range data.UserMCP {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		candidates = append(candidates, candidate{name: name, server: data.UserMCP[name], disabled: data.UserMCPDisabled[name]})
+		candidates = append(candidates, mcpCandidate{name: name, server: data.UserMCP[name], disabled: data.UserMCPDisabled[name]})
 	}
 	for _, plugin := range data.PluginMCP {
 		names := make([]string, 0, len(plugin.Servers))
@@ -448,9 +506,28 @@ func importWorkBuddyUserMCP(data *workbuddyData, opts *Options) ([]MCPOutcome, [
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			candidates = append(candidates, candidate{name: name, server: plugin.Servers[name], installPath: plugin.InstallPath})
+			// A plugin's entry is written with its own install root in place
+			// of ${CODEBUDDY_PLUGIN_ROOT} (owner decision 2026-12-01). A
+			// plugin the source recorded without an install path keeps the
+			// marker: replacing it with "" would rewrite the command.
+			server := plugin.Servers[name]
+			if plugin.InstallPath != "" {
+				server = expandWorkbuddyPluginRoot(server, plugin.InstallPath)
+			}
+			candidates = append(candidates, mcpCandidate{name: name, server: server})
 		}
 	}
+	return appendUserMCP(candidates, opts)
+}
+
+// appendUserMCP appends the candidates to forebrain.yaml's global MCP list:
+// append-only, same-name entries skipped, an entry the source disabled written
+// disabled. The user-level servers are the agents section's shared list,
+// stored in the state database like every configuration write (plan 188 W11);
+// the file is not touched.
+func appendUserMCP(candidates []mcpCandidate, opts *Options) ([]MCPOutcome, []string, error) {
+	out := []MCPOutcome{}
+	notices := []string{}
 	if len(candidates) == 0 {
 		return out, notices, nil
 	}
@@ -476,12 +553,8 @@ func importWorkBuddyUserMCP(data *workbuddyData, opts *Options) ([]MCPOutcome, [
 				out = append(out, MCPOutcome{Name: entry.name, Scope: "global", Status: "skipped", Detail: "an entry with this name is already configured; not overwritten"})
 				continue
 			}
-			server := entry.server
-			if entry.installPath != "" {
-				server = expandWorkbuddyPluginRoot(server, entry.installPath)
-			}
-			cfg := convertMCPServer(entry.name, server)
-			detail := describeMCPServer(server)
+			cfg := convertMCPServer(entry.name, entry.server)
+			detail := describeMCPServer(entry.server)
 			if entry.disabled {
 				off := false
 				cfg.Enabled = &off
@@ -492,9 +565,6 @@ func importWorkBuddyUserMCP(data *workbuddyData, opts *Options) ([]MCPOutcome, [
 			out = append(out, MCPOutcome{Name: entry.name, Scope: "global", Status: "written", Detail: detail})
 		}
 	}
-	// The user-level servers are the agents section's shared list, stored in
-	// the state database like every configuration write (plan 188 W11); the
-	// file is not touched.
 	if opts.DryRun {
 		if err := sectionDryRun(ctx, opts, "agents", func(cur *appcfg.AgentsSection) error {
 			appendServers(&cur.Defaults.MCPServers)
@@ -543,18 +613,24 @@ func expandWorkbuddyPluginRoot(server rawMCPServer, installPath string) rawMCPSe
 }
 
 // importWorkBuddyProjectMCP migrates each project's own MCP entries into that
+// project's .forebrain/mcp_servers.yaml.
+func importWorkBuddyProjectMCP(data *workbuddyData, opts *Options, progress func(Progress)) ([]MCPOutcome, []ProjectWrite) {
+	return importProjectMCPServers(data.ProjectMCP, data.ProjectMCPDisabled, opts, progress)
+}
+
+// importProjectMCPServers writes each project's own MCP entries into that
 // project's .forebrain/mcp_servers.yaml. A project is reported only when it
 // holds entries this import wrote or found already there.
-func importWorkBuddyProjectMCP(data *workbuddyData, opts *Options, progress func(Progress)) ([]MCPOutcome, []ProjectWrite) {
+func importProjectMCPServers(serversByPath map[string]map[string]rawMCPServer, disabledByPath map[string]map[string]bool, opts *Options, progress func(Progress)) ([]MCPOutcome, []ProjectWrite) {
 	out := []MCPOutcome{}
 	var projects []ProjectWrite
-	paths := make([]string, 0, len(data.ProjectMCP))
-	for path := range data.ProjectMCP {
+	paths := make([]string, 0, len(serversByPath))
+	for path := range serversByPath {
 		paths = append(paths, path)
 	}
 	sort.Strings(paths)
 	for _, projectPath := range paths {
-		servers := data.ProjectMCP[projectPath]
+		servers := serversByPath[projectPath]
 		if len(servers) == 0 || !dirExists(projectPath) {
 			continue
 		}
@@ -569,7 +645,7 @@ func importWorkBuddyProjectMCP(data *workbuddyData, opts *Options, progress func
 		var outcomes []MCPOutcome
 		for _, name := range names {
 			entry := convertMCPServer(name, servers[name])
-			disabled := data.ProjectMCPDisabled[projectPath][name]
+			disabled := disabledByPath[projectPath][name]
 			if disabled {
 				off := false
 				entry.Enabled = &off
@@ -581,7 +657,7 @@ func importWorkBuddyProjectMCP(data *workbuddyData, opts *Options, progress func
 			outcomes = append(outcomes, outcome)
 		}
 		out = append(out, outcomes...)
-		if workbuddyProjectEntriesPresent(outcomes) {
+		if projectEntriesPresent(outcomes) {
 			projects = append(projects, ProjectWrite{
 				Path:     projectPath,
 				Unloaded: projectUnloaded(strings.TrimSpace(opts.Home), projectPath),
@@ -591,9 +667,9 @@ func importWorkBuddyProjectMCP(data *workbuddyData, opts *Options, progress func
 	return out, projects
 }
 
-// workbuddyProjectEntriesPresent reports whether a project's outcomes include
+// projectEntriesPresent reports whether a project's outcomes include
 // an entry that was written (in a dry run, would be) or found already there.
-func workbuddyProjectEntriesPresent(outcomes []MCPOutcome) bool {
+func projectEntriesPresent(outcomes []MCPOutcome) bool {
 	for _, outcome := range outcomes {
 		switch outcome.Status {
 		case "written", "up-to-date":

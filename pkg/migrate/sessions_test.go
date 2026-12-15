@@ -1713,3 +1713,77 @@ func TestCodexGrownRolloutAppendsOnlyNewRows(t *testing.T) {
 		t.Fatalf("rows %d → %d, want %d (stable ids, no duplicates)", base, after, base+2)
 	}
 }
+
+// TestAppendSessionDeltaWithdrawsThePlaceholderForARealResult pins the
+// consequence of the decoder's tolerance: a tool result an earlier import
+// could not read was answered with the cancelled placeholder, and when the
+// source later grows with that call's real result the placeholder must yield
+// — left visible, one call would carry two results and the next model request
+// would be refused.
+func TestAppendSessionDeltaWithdrawsThePlaceholderForARealResult(t *testing.T) {
+	ctx := context.Background()
+	fixture := buildFixtureHome(t)
+	stubClaudeRoot(t, fixture)
+	cwd := escapeJSONPath(t, fixture.projectPath)
+	path := filepath.Join(fixture.projectDir, "s-orphan.jsonl")
+	body := fmt.Sprintf(`{"type":"user","uuid":"u-orphan1","timestamp":"2026-09-03T10:00:00Z","cwd":"%s","gitBranch":"main","sessionId":"s-orphan","message":{"role":"user","content":"run it"}}
+{"type":"assistant","uuid":"a-orphan1","timestamp":"2026-09-03T10:00:01Z","cwd":"%s","gitBranch":"main","sessionId":"s-orphan","message":{"role":"assistant","model":"claude-sonnet-5","content":[{"type":"tool_use","id":"call_orph","name":"Bash","input":{"command":"sleep 1"}}]}}
+`, cwd, cwd)
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opts := fixture.options(t, false)
+	opts.Consolidate = func(context.Context, string) error { return nil }
+	if _, err := RunClaude(ctx, opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	const target = "cli-s-orphan"
+	stepRows := func(where string) int {
+		t.Helper()
+		var n int
+		query := `SELECT COUNT(*) FROM fb_messages WHERE session_id=? AND role='tool' AND tool_step_id='call_orph' AND ` + where
+		if err := opts.DB.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(opts.DB), query), target).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if got := stepRows("visibility='visible' AND content=" + quoteSQL(t, migratedCancelledNote)); got != 1 {
+		t.Fatalf("placeholder rows after the first import = %d, want 1", got)
+	}
+
+	appendSessionRecords(t, path, fixture.projectPath, []string{fmt.Sprintf(
+		`{"type":"user","uuid":"u-orphan2","timestamp":"2026-09-03T10:00:09Z","cwd":"%s","gitBranch":"main","sessionId":"s-orphan","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_orph","content":"the real result"}]}}`, cwd)})
+
+	second, err := RunClaude(ctx, opts, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updated *SessionOutcome
+	for i := range second.Sessions {
+		if second.Sessions[i].TargetID == target {
+			updated = &second.Sessions[i]
+		}
+	}
+	if updated == nil || updated.Status != StatusUpdated || updated.Messages != 1 {
+		t.Fatalf("grown transcript not appended: %+v", second.Sessions)
+	}
+	if got := stepRows("1=1"); got != 2 {
+		t.Fatalf("rows for the call = %d, want the placeholder plus the real result", got)
+	}
+	if got := stepRows("visibility='visible'"); got != 1 {
+		t.Fatalf("visible rows for the call = %d, want exactly the real result", got)
+	}
+	if got := stepRows("visibility='withdrawn' AND content=" + quoteSQL(t, migratedCancelledNote)); got != 1 {
+		t.Fatalf("withdrawn placeholder rows = %d, want 1", got)
+	}
+	if got := stepRows("visibility='visible' AND content='the real result'"); got != 1 {
+		t.Fatalf("visible real-result rows = %d, want 1", got)
+	}
+}
+
+// quoteSQL spells a string literal for the statements the tests run beside the
+// importer's own.
+func quoteSQL(t *testing.T, s string) string {
+	t.Helper()
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}

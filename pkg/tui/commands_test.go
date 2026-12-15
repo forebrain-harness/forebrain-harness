@@ -5803,10 +5803,10 @@ func (s *migrateFakeSession) PreviewMigrationAsync(context.Context, *migrate.Opt
 
 func (s *migrateFakeSession) RunMigrationAsync(context.Context, *migrate.Options) {}
 
-// TestMigrateNoSourcesMessageNamesAllThree pins the refusal a machine with no
-// agent installed gets: all three sources by name and by default directory, so
-// the message keeps telling the truth as sources are added.
-func TestMigrateNoSourcesMessageNamesAllThree(t *testing.T) {
+// TestMigrateNoSourcesMessageNamesEverySource pins the refusal a machine with no
+// agent installed gets: every source by name and by default directory, so the
+// message keeps telling the truth as sources are added.
+func TestMigrateNoSourcesMessageNamesEverySource(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("os.UserHomeDir reads USERPROFILE on Windows; the empty-HOME trick does not apply")
 	}
@@ -5817,6 +5817,10 @@ func TestMigrateNoSourcesMessageNamesAllThree(t *testing.T) {
 	t.Setenv("CLAUDE_HOME", "")
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("WORKBUDDY_CONFIG_DIR", "")
+	// An empty HOME already makes the default directories unresolvable; the
+	// explicit empties are the second lock on the same door.
+	t.Setenv("QODERCN_CONFIG_DIR", "")
+	t.Setenv("QODER_CONFIG_DIR", "")
 
 	var out bytes.Buffer
 	renderer := NewRenderer(&out, &out)
@@ -5825,7 +5829,7 @@ func TestMigrateNoSourcesMessageNamesAllThree(t *testing.T) {
 		t.Fatal("handleMigrate did not handle the command")
 	}
 	text := frameText(renderer)
-	for _, want := range []string{"none of Claude Code (~/.claude)", "Codex (~/.codex)", "WorkBuddy (~/.workbuddy)"} {
+	for _, want := range []string{"none of Claude Code (~/.claude)", "Codex (~/.codex)", "WorkBuddy (~/.workbuddy)", "Qoder CN (~/.qoder-cn)", "Qoder (~/.qoder)"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("no-sources message missing %q:\n%s", want, text)
 		}

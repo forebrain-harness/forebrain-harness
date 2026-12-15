@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // workbuddy.go discovers a WorkBuddy home (~/.workbuddy, or
@@ -104,7 +105,7 @@ type workbuddyData struct {
 	ProjectMCP         map[string]map[string]rawMCPServer
 	ProjectMCPDisabled map[string]map[string]bool
 
-	Memories []workbuddyMemory
+	Memories []memoryEntry
 	Plans    []claudePlan
 	// GlobalInstructionsPath is <root>/AGENTS.md when it exists and holds
 	// text; WorkBuddy's engine hot-loads that file as user instructions.
@@ -134,12 +135,28 @@ type workbuddySessionRow struct {
 	Deleted     bool
 }
 
-// workbuddyMemory is one source memory file. Scope is "global" or "project";
-// ProjectRoot names the project a project-scoped note belongs to.
-type workbuddyMemory struct {
+// memoryEntry is one source memory to import, whatever its shape: a file under
+// the source's home (Path), or a note whose text comes from the source's own
+// store (Body, with Path empty). Scope is "global" or "project"; ProjectRoot
+// names the project a project-scoped note belongs to.
+//
+// Two providers feed it — WorkBuddy's memory files and Qoder's memory files,
+// mirror directories and memory.db rows — so the note-store write path, its
+// skip rules and its report lines are one implementation.
+type memoryEntry struct {
 	Path        string
 	ProjectRoot string
 	Scope       string
+	// Label names the entry in the progress line the import reports.
+	Label string
+	// Body, NoteName and NoteTime describe a note whose text was assembled
+	// from the source's store instead of read from a file.
+	Body     string
+	NoteName string
+	NoteTime time.Time
+	// Unreadable marks an entry whose text was readable at discovery and is
+	// not any more: it is reported skipped, never silently dropped.
+	Unreadable bool
 }
 
 // workbuddyPluginMCP is one enabled, non-built-in plugin's MCP entries.
@@ -242,7 +259,7 @@ func discoverWorkbuddy(root string) (*workbuddyData, error) {
 			for _, mem := range project.Memories {
 				// The auto-memory file beside a session belongs to that
 				// session's project.
-				data.Memories = append(data.Memories, workbuddyMemory{Path: mem, ProjectRoot: project.RealPath, Scope: "project"})
+				data.Memories = append(data.Memories, memoryEntry{Path: mem, ProjectRoot: project.RealPath, Scope: "project"})
 			}
 		}
 	}
@@ -319,7 +336,7 @@ func readWorkBuddyIndex(root string) map[string]workbuddySessionRow {
 // engine's, JSONC — an unparsable file is treated as absent rather than
 // aborting the import).
 func readWorkBuddyUserConfig(root string, data *workbuddyData) {
-	workbuddyMCPServersInto(filepath.Join(root, "mcp.json"), data.UserMCP, data.UserMCPDisabled)
+	mcpServersFromFile(filepath.Join(root, "mcp.json"), data.UserMCP, data.UserMCPDisabled)
 	readWorkBuddyEngineConfig(filepath.Join(root, ".codebuddy.json"), data)
 	// A project's own file: .mcp.json, else mcp.json, at the project root,
 	// for every working directory the index knows.
@@ -427,7 +444,7 @@ func workbuddyProjectMCPFile(projectPath string) (map[string]rawMCPServer, map[s
 		path := filepath.Join(projectPath, name)
 		read := map[string]rawMCPServer{}
 		off := map[string]bool{}
-		if !workbuddyMCPServersInto(path, read, off) {
+		if !mcpServersFromFile(path, read, off) {
 			continue
 		}
 		for key, server := range read {
@@ -441,12 +458,12 @@ func workbuddyProjectMCPFile(projectPath string) (map[string]rawMCPServer, map[s
 	return servers, disabled
 }
 
-// workbuddyMCPServersInto decodes one {"mcpServers":{…}} file into servers and
+// mcpServersFromFile decodes one {"mcpServers":{…}} file into servers and
 // the names it marks disabled:true. It reports whether the file existed and
 // parsed. rawMCPServer has no disabled/timeout/cwd fields, so those keys are
 // dropped by decoding (owner decision 2026-12-01: timeout is not carried, the
 // disabled state is).
-func workbuddyMCPServersInto(path string, servers map[string]rawMCPServer, disabled map[string]bool) bool {
+func mcpServersFromFile(path string, servers map[string]rawMCPServer, disabled map[string]bool) bool {
 	body, err := os.ReadFile(path)
 	if err != nil {
 		return false
@@ -499,20 +516,7 @@ func workbuddyBuiltinMarketplaces(root string) map[string]bool {
 // and MCP entries of the plugins the user enabled from a marketplace WorkBuddy
 // does not ship: a built-in plugin is excluded whole.
 func discoverWorkBuddySkillsAndPlugins(root string) ([]claudePluginSkill, []claudePluginSkill, []workbuddyPluginMCP) {
-	var user []claudePluginSkill
-	skillsDir := filepath.Join(root, "skills")
-	if entries, err := os.ReadDir(skillsDir); err == nil {
-		for _, entry := range entries {
-			if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
-				continue
-			}
-			dir := filepath.Join(skillsDir, entry.Name())
-			if info, err := os.Stat(filepath.Join(dir, "SKILL.md")); err != nil || info.IsDir() {
-				continue
-			}
-			user = append(user, claudePluginSkill{Name: entry.Name(), Dir: dir})
-		}
-	}
+	user := userSkillsIn(root)
 	enabled := enabledClaudePlugins(root)
 	builtin := workbuddyBuiltinMarketplaces(root)
 	cacheDir := filepath.Join(root, "plugins", "cache")
@@ -537,7 +541,7 @@ func discoverWorkBuddySkillsAndPlugins(root string) ([]claudePluginSkill, []clau
 		servers := map[string]rawMCPServer{}
 		disabled := map[string]bool{}
 		for _, file := range []string{".mcp.json", "mcp.json"} {
-			if workbuddyMCPServersInto(filepath.Join(dir, file), servers, disabled) {
+			if mcpServersFromFile(filepath.Join(dir, file), servers, disabled) {
 				break
 			}
 		}
@@ -553,11 +557,33 @@ func discoverWorkBuddySkillsAndPlugins(root string) ([]claudePluginSkill, []clau
 	return user, skills, pluginMCP
 }
 
+// userSkillsIn lists a source's own skills: <root>/skills/<name>/SKILL.md.
+// Plugin skills are a separate question every source answers for itself — a
+// plugin the user enabled is not the user's own to move on Qoder (it is on
+// WorkBuddy, where the marketplace decides).
+func userSkillsIn(root string) []claudePluginSkill {
+	var user []claudePluginSkill
+	skillsDir := filepath.Join(root, "skills")
+	if entries, err := os.ReadDir(skillsDir); err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+				continue
+			}
+			dir := filepath.Join(skillsDir, entry.Name())
+			if info, err := os.Stat(filepath.Join(dir, "SKILL.md")); err != nil || info.IsDir() {
+				continue
+			}
+			user = append(user, claudePluginSkill{Name: entry.Name(), Dir: dir})
+		}
+	}
+	return user
+}
+
 // readWorkBuddyMemories collects the three memory places: the user profile
 // (only when its machine block holds text — an empty profile is not a note),
 // the global memory directory, and each project's work-log directory.
-func readWorkBuddyMemories(root string, index map[string]workbuddySessionRow) []workbuddyMemory {
-	var out []workbuddyMemory
+func readWorkBuddyMemories(root string, index map[string]workbuddySessionRow) []memoryEntry {
+	var out []memoryEntry
 	profiles, err := os.ReadDir(filepath.Join(root, "memory"))
 	if err == nil {
 		names := make([]string, 0, len(profiles))
@@ -578,7 +604,7 @@ func readWorkBuddyMemories(root string, index map[string]workbuddySessionRow) []
 			if strings.TrimSpace(workbuddyMemoryBlock(string(body))) == "" {
 				continue
 			}
-			out = append(out, workbuddyMemory{Path: path, Scope: "global"})
+			out = append(out, memoryEntry{Path: path, Scope: "global"})
 		}
 	}
 	globalDir := filepath.Join(root, "memories", "global")
@@ -596,7 +622,7 @@ func readWorkBuddyMemories(root string, index map[string]workbuddySessionRow) []
 			if body, err := os.ReadFile(path); err != nil || strings.TrimSpace(string(body)) == "" {
 				continue
 			}
-			out = append(out, workbuddyMemory{Path: path, Scope: "global"})
+			out = append(out, memoryEntry{Path: path, Scope: "global"})
 		}
 	}
 	// Each project's work logs, once per working directory.
@@ -630,7 +656,7 @@ func readWorkBuddyMemories(root string, index map[string]workbuddySessionRow) []
 			if body, err := os.ReadFile(path); err != nil || strings.TrimSpace(string(body)) == "" {
 				continue
 			}
-			out = append(out, workbuddyMemory{Path: path, ProjectRoot: cwd, Scope: "project"})
+			out = append(out, memoryEntry{Path: path, ProjectRoot: cwd, Scope: "project"})
 		}
 	}
 	return out

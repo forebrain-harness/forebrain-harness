@@ -122,6 +122,9 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	// The machine's own ~/.workbuddy must not add a row to the assertions
 	// below; point the environment at a directory that is not there.
 	t.Setenv("WORKBUDDY_CONFIG_DIR", filepath.Join(dir, "missing"))
+	// Likewise the machine's two Qoder homes, one row each.
+	t.Setenv("QODERCN_CONFIG_DIR", filepath.Join(dir, "missing-cn"))
+	t.Setenv("QODER_CONFIG_DIR", filepath.Join(dir, "missing-intl"))
 
 	fakeClaude := filepath.Join(dir, "c")
 	if err := os.MkdirAll(filepath.Join(fakeClaude, "projects"), 0o755); err != nil {
@@ -135,8 +138,16 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(fakeWorkBuddy, "projects"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	fakeQoderCN := filepath.Join(dir, "qcn")
+	if err := os.MkdirAll(filepath.Join(fakeQoderCN, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeQoder := filepath.Join(dir, "q")
+	if err := os.MkdirAll(filepath.Join(fakeQoder, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
-	sources := DetectSources(fakeClaude, "", "")
+	sources := DetectSources(fakeClaude, "", "", "", "")
 	// The machine's own ~/.codex may or may not exist; only the Claude row
 	// this test pins down is asserted.
 	var claudeRow *SourceInfo
@@ -148,7 +159,7 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	if claudeRow == nil || !claudeRow.Available {
 		t.Fatalf("claude override = %+v", sources)
 	}
-	sources = DetectSources("", fakeCodex, "")
+	sources = DetectSources("", fakeCodex, "", "", "")
 	var codexRow *SourceInfo
 	for i := range sources {
 		if sources[i].Kind == KindCodex {
@@ -158,7 +169,7 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	if codexRow == nil || !codexRow.Available {
 		t.Fatalf("codex override = %+v", sources)
 	}
-	sources = DetectSources("", "", fakeWorkBuddy)
+	sources = DetectSources("", "", fakeWorkBuddy, "", "")
 	var workbuddyRow *SourceInfo
 	for i := range sources {
 		if sources[i].Kind == KindWorkBuddy {
@@ -168,9 +179,33 @@ func TestDetectSourcesWithOverrides(t *testing.T) {
 	if workbuddyRow == nil || !workbuddyRow.Available {
 		t.Fatalf("workbuddy override = %+v", sources)
 	}
-	sources = DetectSources(fakeClaude, fakeCodex, fakeWorkBuddy)
-	if len(sources) != 3 || sources[0].Kind != KindClaude || sources[1].Kind != KindCodex || sources[2].Kind != KindWorkBuddy {
+	sources = DetectSources("", "", "", fakeQoderCN, "")
+	var qoderCNRow *SourceInfo
+	for i := range sources {
+		if sources[i].Kind == KindQoderCN {
+			qoderCNRow = &sources[i]
+		}
+	}
+	if qoderCNRow == nil || !qoderCNRow.Available {
+		t.Fatalf("qoder cn override = %+v", sources)
+	}
+	sources = DetectSources("", "", "", "", fakeQoder)
+	var qoderRow *SourceInfo
+	for i := range sources {
+		if sources[i].Kind == KindQoder {
+			qoderRow = &sources[i]
+		}
+	}
+	if qoderRow == nil || !qoderRow.Available {
+		t.Fatalf("qoder override = %+v", sources)
+	}
+	sources = DetectSources(fakeClaude, fakeCodex, fakeWorkBuddy, fakeQoderCN, fakeQoder)
+	if len(sources) != 5 || sources[0].Kind != KindClaude || sources[1].Kind != KindCodex ||
+		sources[2].Kind != KindWorkBuddy || sources[3].Kind != KindQoderCN || sources[4].Kind != KindQoder {
 		t.Fatalf("all overrides = %+v", sources)
+	}
+	if sources[3].Title != "Qoder CN" || sources[4].Title != "Qoder" {
+		t.Fatalf("qoder titles = %q / %q", sources[3].Title, sources[4].Title)
 	}
 }
 
@@ -181,11 +216,13 @@ func TestDetectSourcesCountsEveryHomeAlike(t *testing.T) {
 	claude := buildFixtureHome(t)
 	codex := buildFixtureCodexHome(t)
 	workbuddy := buildFixtureWorkBuddyHome(t)
+	qoderCN := buildFixtureQoderHome(t, qoderBrands[0])
+	qoderIntl := buildFixtureQoderHome(t, qoderBrands[1])
 	var rows []SourceInfo
-	for _, row := range DetectSources(claude.root, codex.root, workbuddy.root) {
+	for _, row := range DetectSources(claude.root, codex.root, workbuddy.root, qoderCN.root, qoderIntl.root) {
 		rows = append(rows, row)
 	}
-	if len(rows) != 3 {
+	if len(rows) != 5 {
 		t.Fatalf("rows = %+v", rows)
 	}
 	for _, row := range rows {
@@ -209,6 +246,13 @@ func TestDetectSourcesCountsEveryHomeAlike(t *testing.T) {
 			}
 			continue
 		}
+		if row.Kind == KindQoderCN || row.Kind == KindQoder {
+			// Neither edition has an input history to count.
+			if strings.Contains(row.Description, "input-history line") {
+				t.Fatalf("%s row = %q", row.Title, row.Description)
+			}
+			continue
+		}
 		if !strings.Contains(row.Description, "input-history line") {
 			t.Fatalf("%s row = %q", row.Title, row.Description)
 		}
@@ -227,7 +271,9 @@ func TestDetectSourcesCountsEveryHomeAlike(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("WORKBUDDY_CONFIG_DIR", filepath.Join(empty, "missing"))
-	for _, row := range DetectSources(empty, "", "") {
+	t.Setenv("QODERCN_CONFIG_DIR", filepath.Join(empty, "missing-cn"))
+	t.Setenv("QODER_CONFIG_DIR", filepath.Join(empty, "missing-intl"))
+	for _, row := range DetectSources(empty, "", "", "", "") {
 		if row.Kind == KindClaude && row.Description != empty+" holds nothing to import" {
 			t.Fatalf("empty home row = %q", row.Description)
 		}

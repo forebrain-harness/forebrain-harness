@@ -9,9 +9,10 @@
 // reversible, and each session is written in a single transaction so a
 // failure loses that session's work only.
 //
-// All three sources — Claude Code (~/.claude), Codex (~/.codex) and WorkBuddy
-// (~/.workbuddy) — share one contract. The resume invariants (§1.2 of the
-// Codex plan) apply to all three:
+// Every source — Claude Code (~/.claude), Codex (~/.codex), WorkBuddy
+// (~/.workbuddy) and the two Qoder editions (~/.qoder-cn and ~/.qoder) — shares
+// one contract. The resume invariants (§1.2 of the Codex plan) apply to all of
+// them:
 // every tool call is answered (an interrupted call gets a cancelled result;
 // the call row itself is never deleted), no row carries a role the
 // model-context rebuild would drop mid-context, each segment opens on a user
@@ -55,6 +56,11 @@
 //   - workbuddy_parse.go — WorkBuddy transcript jsonl → mapped rows.
 //   - workbuddy_assets.go — WorkBuddy units, memories, skills, plans and MCP
 //     writes.
-//   - plan.go          — dry-run plan, the run orchestration for the three
-//     sources, and the report.
+//   - qoder.go         — Qoder discovery for both editions (the Electron index,
+//     chat images, projects, memories, user skills, MCP, plans) and its format
+//     notes.
+//   - qoder_assets.go  — Qoder units, the parse dialect, memories, skills,
+//     plans and MCP writes.
+//   - plan.go          — dry-run plan, the run orchestration for every source,
+//     and the report.
 package migrate
