@@ -10,6 +10,7 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -669,5 +670,47 @@ func TestPersistCancelledTurnGivesThePartialAnswerItsCarry(t *testing.T) {
 				t.Fatalf("ReasoningModel = %q, want %q", half.ReasoningModel, tc.wantModel)
 			}
 		})
+	}
+}
+
+// TestCancelledToolAnswerCarriesFacts pins the cancelled answer's facts: built
+// from the same meta its display half carries — status canceled, header facts
+// that say "Canceled", no result facts (the call never ran) — while the
+// model-facing sentence and the legacy summary stay exactly what they were.
+func TestCancelledToolAnswerCarriesFacts(t *testing.T) {
+	call := llm.ToolCall{ID: "call-1", Type: llm.ToolTypeFunction,
+		Function: llm.FunctionCall{Name: "shell", Arguments: `{"command":"sleep 30"}`}}
+	msg := cancelledToolAnswer(call)
+	if msg.ToolDisplay == nil {
+		t.Fatal("cancelled answer must carry a display half")
+	}
+	if msg.ToolDisplay.Body != "" {
+		t.Fatalf("cancelled answer body = %q, want none", msg.ToolDisplay.Body)
+	}
+	if msg.ToolDisplay.FactsJSON == "" {
+		t.Fatal("cancelled answer must carry facts")
+	}
+	facts, ok := tool.ParseCardFacts([]byte(msg.ToolDisplay.FactsJSON))
+	if !ok {
+		t.Fatalf("facts do not parse: %s", msg.ToolDisplay.FactsJSON)
+	}
+	if facts.Tool != "shell" || facts.Status != cancelledToolCallStatus {
+		t.Fatalf("facts = %+v, want a canceled shell call", facts)
+	}
+	if facts.Action != "Canceled" || facts.Target != "sleep 30" {
+		t.Fatalf("header facts = %q %q, want the canceled call and its command", facts.Action, facts.Target)
+	}
+	// The cancelled call's facts are its meta alone: no family branch, because
+	// the call never ran.
+	if facts.Result == nil || facts.Result.Meta == nil {
+		t.Fatalf("cancelled facts carry no meta: %+v", facts.Result)
+	}
+	res := facts.Result
+	if res.File != nil || res.Shell != nil || res.Process != nil || res.Web != nil ||
+		res.LSP != nil || res.Retrieve != nil || res.Memory != nil || res.Todo != nil ||
+		res.Plan != nil || res.Ask != nil || res.Permissions != nil || res.Notes != nil ||
+		res.Skill != nil || res.Capture != nil || res.Budget != nil || res.Peers != nil ||
+		res.Generic != nil {
+		t.Fatalf("cancelled facts carry a family branch: %+v", res)
 	}
 }

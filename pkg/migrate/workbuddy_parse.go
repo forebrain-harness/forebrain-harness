@@ -12,6 +12,7 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
 // workbuddy_parse.go maps a WorkBuddy transcript onto forebrain rows. The
@@ -369,6 +370,7 @@ func (p *workbuddyParser) functionResultRecord(record *workbuddyRecord, ts int64
 	msg := llm.ToolResultMessage(stepID, llm.Text(body))
 	msg.ToolDisplay = &llm.ToolDisplayState{
 		Body: display, Summary: firstLine(display), ToolMetaJSON: marshalToolMeta(meta),
+		FactsJSON: string(tool.CardFactsJSONFromMeta(meta, true)),
 	}
 	p.session.Rows = append(p.session.Rows, parsedRow{
 		Role: llm.RoleTool, Content: body, MessageID: record.ID, SourceUUID: record.ID,

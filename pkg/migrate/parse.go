@@ -496,6 +496,9 @@ func (p *transcriptParser) toolResultRow(rec *claudeRecord, ts int64) {
 		msg := llm.ToolResultMessage(stepID, llm.Text(body))
 		msg.ToolDisplay = &llm.ToolDisplayState{
 			Body: display, Summary: firstLine(display), ToolMetaJSON: marshalToolMeta(meta),
+			// The identity facts a migrated row can vouch for: the tool, its
+			// input and its status. The imported body stays the legacy display.
+			FactsJSON: string(tool.CardFactsJSONFromMeta(meta, true)),
 		}
 		row := parsedRow{
 			Role: llm.RoleTool, Content: body, MessageID: rec.UUID, SourceUUID: rec.UUID,
@@ -859,6 +862,7 @@ func cancelledResultRow(stepID string, ident toolCallIdent, ts int64) parsedRow 
 	msg.ToolDisplay = &llm.ToolDisplayState{
 		Summary:      firstLine(body),
 		ToolMetaJSON: marshalToolMeta(meta),
+		FactsJSON:    string(tool.CardFactsJSONFromMeta(meta, true)),
 	}
 	return parsedRow{
 		Role: llm.RoleTool, Content: body, MessageID: "cancelled-" + stepID, SourceUUID: "cancelled-" + stepID,
@@ -940,6 +944,7 @@ func cancelledResultMessage(call llm.ToolCall) llm.Message {
 	msg.ToolDisplay = &llm.ToolDisplayState{
 		Summary:      firstLine(migratedCancelledNote),
 		ToolMetaJSON: marshalToolMeta(meta),
+		FactsJSON:    string(tool.CardFactsJSONFromMeta(meta, true)),
 	}
 	return msg
 }

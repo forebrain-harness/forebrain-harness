@@ -10,6 +10,7 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
 func fixtureSession(t *testing.T) *parsedSession {
@@ -524,5 +525,85 @@ func TestCodexStoredSessionContinuable(t *testing.T) {
 	}
 	if !sawCompaction {
 		t.Fatal("encrypted compaction item missing from the rebuilt context")
+	}
+}
+
+// TestParseSessionToolResultCarriesFactsJSON pins the migrated rows' facts:
+// the identity facts a transcript can vouch for — tool, input, status — are
+// marshaled into the display part beside the legacy body, decodable, and never
+// part of what the model is sent.
+func TestParseSessionToolResultCarriesFactsJSON(t *testing.T) {
+	parsed := fixtureSession(t)
+	var result *parsedRow
+	for i := range parsed.Rows {
+		if parsed.Rows[i].Role == llm.RoleTool && parsed.Rows[i].ToolStepID == "toolu_1" {
+			result = &parsed.Rows[i]
+		}
+	}
+	if result == nil {
+		t.Fatalf("no tool result for toolu_1: %+v", parsed.Rows)
+	}
+	msg, ok := state.ParseMessage(result.Role, result.Content, result.PartsJSON)
+	if !ok || msg.ToolDisplay == nil {
+		t.Fatalf("tool display = %+v", msg.ToolDisplay)
+	}
+	if msg.ToolDisplay.FactsJSON == "" {
+		t.Fatal("migrated tool row must carry facts")
+	}
+	facts, ok := tool.ParseCardFacts([]byte(msg.ToolDisplay.FactsJSON))
+	if !ok {
+		t.Fatalf("facts do not parse: %s", msg.ToolDisplay.FactsJSON)
+	}
+	if facts.Tool != "shell" || facts.Status != "completed" {
+		t.Fatalf("facts = %+v, want the completed shell call", facts)
+	}
+	if facts.Target != "ls -la" {
+		t.Fatalf("target = %q, want the command the transcript ran", facts.Target)
+	}
+	// The facts stay out of the model face, as every display part does.
+	content, _, _, _ := state.ParseMessageParts(result.PartsJSON, result.Content)
+	for _, part := range content {
+		if strings.Contains(part.Text, "facts_json") {
+			t.Fatalf("facts leaked into model content: %+v", part)
+		}
+	}
+}
+
+// TestCodexToolResultCarriesFactsJSON is the Codex twin: an output item's row
+// carries the tool's identity facts beside the legacy body.
+func TestCodexToolResultCarriesFactsJSON(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "facts-rollout.jsonl")
+	body := `{"timestamp":"2026-09-17T10:00:00.000Z","type":"session_meta","payload":{"session_id":"t-facts","cwd":"/tmp/x"}}
+{"timestamp":"2026-09-17T10:00:01.000Z","type":"response_item","payload":{"type":"message","id":"msg_u","role":"user","content":[{"type":"input_text","text":"run it"}]}}
+{"timestamp":"2026-09-17T10:00:02.000Z","type":"response_item","payload":{"type":"function_call","id":"fc_1","call_id":"call_facts","name":"shell","arguments":"{\"command\":\"make\"}"}}
+{"timestamp":"2026-09-17T10:00:03.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_facts","output":"done"}}
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parseCodexRollout(context.Background(), path, "t-facts", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result *parsedRow
+	for i := range parsed.Rows {
+		if parsed.Rows[i].Role == llm.RoleTool && parsed.Rows[i].ToolStepID == "call_facts" {
+			result = &parsed.Rows[i]
+		}
+	}
+	if result == nil {
+		t.Fatalf("no tool result for call_facts: %+v", parsed.Rows)
+	}
+	msg, ok := state.ParseMessage(result.Role, result.Content, result.PartsJSON)
+	if !ok || msg.ToolDisplay == nil || msg.ToolDisplay.FactsJSON == "" {
+		t.Fatalf("tool display = %+v, want facts on a migrated codex row", msg.ToolDisplay)
+	}
+	facts, ok := tool.ParseCardFacts([]byte(msg.ToolDisplay.FactsJSON))
+	if !ok {
+		t.Fatalf("facts do not parse: %s", msg.ToolDisplay.FactsJSON)
+	}
+	if facts.Tool != "shell" || facts.Target != "make" {
+		t.Fatalf("facts = %+v, want the shell call and its command", facts)
 	}
 }

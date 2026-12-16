@@ -10,6 +10,7 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
 // workbuddyFixturePNG is the 1×1 PNG the fixture's image_blob_ref points at.
@@ -386,5 +387,37 @@ func TestParseWorkBuddyTitleFromAiTitle(t *testing.T) {
 	}
 	if parsed.Title != "AI 起的标题" {
 		t.Fatalf("title = %q", parsed.Title)
+	}
+}
+
+// TestParseWorkBuddyToolResultCarriesFactsJSON pins the WorkBuddy twin of the
+// migrated-row facts: the identity facts ride the display part beside the
+// legacy body, decodable, about the call the transcript recorded.
+func TestParseWorkBuddyToolResultCarriesFactsJSON(t *testing.T) {
+	root, _, _ := copyWorkBuddyFixture(t)
+	path := filepath.Join(root, "projects", "Users-tmp-proj", "sid-0001.jsonl")
+	parsed, err := parseWorkBuddyTranscript(context.Background(), path, "sid-0001", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result *parsedRow
+	for i := range parsed.Rows {
+		if parsed.Rows[i].Role == llm.RoleTool && parsed.Rows[i].ToolStepID == "call_b" {
+			result = &parsed.Rows[i]
+		}
+	}
+	if result == nil {
+		t.Fatalf("no tool result for call_b: %+v", parsed.Rows)
+	}
+	msg, ok := state.ParseMessage(result.Role, result.Content, result.PartsJSON)
+	if !ok || msg.ToolDisplay == nil || msg.ToolDisplay.FactsJSON == "" {
+		t.Fatalf("tool display = %+v, want facts on a migrated WorkBuddy row", msg.ToolDisplay)
+	}
+	facts, ok := tool.ParseCardFacts([]byte(msg.ToolDisplay.FactsJSON))
+	if !ok {
+		t.Fatalf("facts do not parse: %s", msg.ToolDisplay.FactsJSON)
+	}
+	if strings.TrimSpace(facts.Tool) == "" {
+		t.Fatalf("facts = %+v, want the tool the transcript named", facts)
 	}
 }

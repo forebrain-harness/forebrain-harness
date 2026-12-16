@@ -12,6 +12,7 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
 // codex_parse.go maps one Codex rollout jsonl onto forebrain rows (§4.2).
@@ -505,6 +506,7 @@ func (p *codexParser) toolOutputRow(item codexToolOutputItem, ts int64) {
 	msg := llm.ToolResultMessage(stepID, llm.Text(body))
 	msg.ToolDisplay = &llm.ToolDisplayState{
 		Body: body, Summary: firstLine(body), ToolMetaJSON: marshalToolMeta(meta),
+		FactsJSON: string(tool.CardFactsJSONFromMeta(meta, true)),
 	}
 	p.append(parsedRow{
 		Role: llm.RoleTool, Content: body, MessageID: item.ID, SourceUUID: item.ID,

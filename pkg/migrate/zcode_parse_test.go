@@ -12,6 +12,7 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
 // parseFixtureZCodeSession parses one conversation of the fixture and reports
@@ -405,5 +406,33 @@ func TestParseZCodeSessionKeepsASummaryWithoutPreservedSegment(t *testing.T) {
 	}
 	if !strings.Contains(history[0].TextContent(), "只有摘要的压缩") {
 		t.Fatalf("the summary body is missing: %q", history[0].TextContent())
+	}
+}
+
+// TestParseZCodeToolResultCarriesFactsJSON pins the ZCode twin of the
+// migrated-row facts: the identity facts ride the display part beside the
+// legacy preview body, decodable, about the call the transcript recorded.
+func TestParseZCodeToolResultCarriesFactsJSON(t *testing.T) {
+	fixture := buildFixtureZCodeHome(t)
+	parsed, _ := parseFixtureZCodeSession(t, fixture, "sess-a")
+	var result *parsedRow
+	for i := range parsed.Rows {
+		if parsed.Rows[i].Role == llm.RoleTool && parsed.Rows[i].ToolStepID == "call_1" {
+			result = &parsed.Rows[i]
+		}
+	}
+	if result == nil {
+		t.Fatalf("no tool result for call_1: %+v", parsed.Rows)
+	}
+	msg, ok := state.ParseMessage(result.Role, result.Content, result.PartsJSON)
+	if !ok || msg.ToolDisplay == nil || msg.ToolDisplay.FactsJSON == "" {
+		t.Fatalf("tool display = %+v, want facts on a migrated ZCode row", msg.ToolDisplay)
+	}
+	facts, ok := tool.ParseCardFacts([]byte(msg.ToolDisplay.FactsJSON))
+	if !ok {
+		t.Fatalf("facts do not parse: %s", msg.ToolDisplay.FactsJSON)
+	}
+	if strings.TrimSpace(facts.Tool) == "" {
+		t.Fatalf("facts = %+v, want the tool the transcript named", facts)
 	}
 }
