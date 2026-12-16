@@ -216,6 +216,22 @@ func (r *processRegistry) add(rec *processRecord) {
 	r.mu.Unlock()
 }
 
+// addStarted installs a freshly started process record. A start that carries a
+// readiness wait claims the exit decision in the same locked step the record
+// becomes visible (plan 518): the exit watcher goroutine is started after this
+// call, so it can never observe a fast exit with waitClaimed still false —
+// which would hand the note to the exit port while the start's own wait is
+// about to report exited:true and suppress it, waking a conversation the model
+// was already told had exited.
+func (r *processRegistry) addStarted(rec *processRecord, withWait bool) {
+	r.mu.Lock()
+	if withWait {
+		rec.waitClaimed = true
+	}
+	r.records[rec.id] = rec
+	r.mu.Unlock()
+}
+
 func (r *processRegistry) get(id int) (*processRecord, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -671,13 +687,18 @@ func processStart(ctx context.Context, st *State, rt *AgentToolRuntime, in *Proc
 		return "", err
 	}
 	sessionID := ConversationSessionIDFromContext(ctx)
+	withWait := strings.TrimSpace(in.Wait) != ""
 	rec := &processRecord{
 		id: id, handle: handle, command: command, workDir: workDir, sessionID: sessionID,
 		agentKey: strings.TrimSpace(HookAgentIDFromContext(ctx)),
 		logPath:  logPath, startedAt: time.Now(), settled: make(chan struct{}),
 		notifyExit: exitPort(rt),
 	}
-	registry.add(rec)
+	// A start-with-wait owns the exit decision from before the watcher exists:
+	// the claim is set in the same locked step the record is installed, so a
+	// fast-exiting command can never be queued before this call's own wait
+	// reports or suppresses it (plan 518).
+	registry.addStarted(rec, withWait)
 	if err := writeProcessLedgerRecord(dir, processLedgerRecord{
 		ID: id, PID: handle.PID(), Command: command, SessionID: sessionID,
 		HarnessPID: os.Getpid(), StartToken: processStartToken(handle.PID()),
@@ -703,12 +724,12 @@ func processStart(ctx context.Context, st *State, rt *AgentToolRuntime, in *Proc
 	}()
 
 	payload := map[string]any{"id": id, "pid": handle.PID(), "log": logPath, "command": command, "running": !handle.Exited()}
-	if strings.TrimSpace(in.Wait) == "" {
+	if !withWait {
 		return marshalProcessResult(payload)
 	}
-	// The wait owns the exit decision until it returns: while it is claimed
-	// the watcher keeps an observed exit for this call to hand over instead.
-	registry.beginWait(rec)
+	// The wait already claimed the exit decision before the watcher started:
+	// while it holds the claim, the watcher keeps an observed exit for this
+	// call to hand over — or suppresses it when the wait reports it — instead.
 	reportedExited := false
 	defer func() {
 		if info, ok := registry.finishWait(rec, reportedExited); ok {

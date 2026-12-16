@@ -1903,3 +1903,76 @@ func TestRunningProcessSessionsTracksLiveProcessesOnly(t *testing.T) {
 		t.Fatalf("an exited process still counts as running: %v", got)
 	}
 }
+
+// A start that carries a readiness wait claims the exit decision in the same
+// locked step that installs the record — before the watcher goroutine exists
+// (plan 518 revision). A fast-exiting command's watcher therefore never sees
+// waitClaimed false and never queues a note the start's own wait is about to
+// suppress by reporting exited:true. A plain start keeps the old path.
+func TestProcessStartWithWaitClaimsTheExitAtomicallyWithTheRecord(t *testing.T) {
+	st := NewState(t.TempDir())
+	reg := st.processRegistryFor()
+	res := safety.CommandResult{ExitCode: 0}
+
+	waitRec := &processRecord{id: 1, startedAt: time.Now(), settled: make(chan struct{})}
+	reg.addStarted(waitRec, true)
+	reg.mu.Lock()
+	claimed := waitRec.waitClaimed
+	reg.mu.Unlock()
+	if !claimed {
+		t.Fatal("addStarted with a wait did not claim the exit in the step that installed the record")
+	}
+	// A watcher observing the exit while the wait is still running keeps it
+	// for the wait, never handing it to the port.
+	if _, ok := reg.observeExit(waitRec, res, time.Now()); ok {
+		t.Fatal("the watcher handed out a note for a start-with-wait record before its wait returned")
+	}
+	// When that wait reports exited:true the wake is suppressed and the
+	// dispatcher's claim is refused.
+	if _, ok := reg.finishWait(waitRec, true); ok {
+		t.Fatal("a start-with-wait that reported exited:true also produced a wake note")
+	}
+	if st.ClaimProcessExitDelivery(1) {
+		t.Fatal("a wait-reported exit was still claimable for delivery")
+	}
+
+	plainRec := &processRecord{id: 2, startedAt: time.Now(), settled: make(chan struct{})}
+	reg.addStarted(plainRec, false)
+	reg.mu.Lock()
+	plainClaimed := plainRec.waitClaimed
+	reg.mu.Unlock()
+	if plainClaimed {
+		t.Fatal("a plain start claimed the exit decision")
+	}
+	if _, ok := reg.observeExit(plainRec, res, time.Now()); !ok {
+		t.Fatal("a plain start's exit was not queued")
+	}
+}
+
+// A start with a readiness wait on a process that has already exited reports
+// exited:true in its own result and wakes nobody — repeated, because the
+// process may already be reaped before the watcher goroutine is even scheduled.
+func TestProcessStartWithWaitReportingExitNeverWakes(t *testing.T) {
+	st, tl, _, notes, projectDir := newProcessExitHarness(t)
+	ctx := processTestContext(projectDir)
+	for i := 0; i < 20; i++ {
+		started, err := callProcess(t, tl, ctx, ProcessInput{
+			Action: "start", Command: "sh -c 'exit 0'", WorkDir: projectDir,
+			Wait: "log", Pattern: "never-matches",
+		})
+		if err != nil {
+			t.Fatalf("iteration %d: start-with-wait: %v", i, err)
+		}
+		if exited, _ := started["exited"].(bool); !exited {
+			t.Fatalf("iteration %d: wait result = %+v, want exited:true", i, started)
+		}
+		id := processTestID(t, started)
+		waitForProcessSettled(t, processRecordForTest(t, st, id))
+		if got := len(notes.all()); got != 0 {
+			t.Fatalf("iteration %d: a wait that reported exited:true woke the conversation (%d note(s))", i, got)
+		}
+		if st.ClaimProcessExitDelivery(id) {
+			t.Fatalf("iteration %d: a wait-reported exit remained claimable for delivery", i)
+		}
+	}
+}
