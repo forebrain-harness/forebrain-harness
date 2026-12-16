@@ -15,7 +15,6 @@ function stepOf(overrides: Partial<SubagentToolStep> = {}): SubagentToolStep {
   return {
     stepId: 'call-fanout-1',
     toolName: 'subagent_fanout',
-    summary: 'run 2 tasks',
     status: 'completed',
     ...overrides,
   }

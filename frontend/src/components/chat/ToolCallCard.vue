@@ -98,12 +98,12 @@
       <!-- An answered question is the conversation's own record: the question
            in the agent's words, then each answer under it — never the raw
            result as one paragraph of text. -->
-      <AskDoneCard v-else-if="isAnsweredAsk" :text="String(step.output ?? '')" :entries="askEntries" />
+      <AskDoneCard v-else-if="isAnsweredAsk" :entries="askEntries" />
       <!-- A declined question keeps its body: what was asked, one line each, the
            way the terminal's card lists it (never the engine's clarify text). -->
       <ToolOutput
         v-else-if="isDeclinedAsk"
-        :output="String(step.output ?? '') || t('chat.toolNoOutput')"
+        :output="declinedAskText || t('chat.toolNoOutput')"
         :error-text="''"
       />
       <!-- A shell call's body is its result only (plan 137): the streams, the
@@ -128,7 +128,7 @@
           v-if="fileDiff.unifiedDiff"
           :rows="parseUnifiedDiff(fileDiff.unifiedDiff)"
         />
-        <ToolOutput :output="fileDiff.rest ?? ''" :error-text="''" />
+        <ToolOutput :output="fileDiffOutput" :error-text="''" />
       </template>
       <!-- A plan kept as the deliverable (plan 148): the call did what the
            reader asked — nothing was executed — and the plan file itself is
@@ -162,13 +162,13 @@
         v-else-if="readableAnswer && !step.error"
         :answer="readableAnswer"
       />
-      <!-- A skill card's display_body is the whole user-facing text ("Loaded
+      <!-- A skill card's facts carry the whole user-facing text ("Loaded
            from …" / "Failed to load from …" plus the raw error), so the
            separate error line would repeat what the body already says. -->
       <ToolOutput
         v-else
-        :output="step.output ?? ''"
-        :error-text="isSkill ? '' : step.error"
+        :output="factsBodyText"
+        :error-text="isSkill ? '' : (step.error || facts?.errorText || '')"
       />
     </ToolContent>
     <!-- A call waiting on the reader (plan 138): what the decision turns on is
@@ -228,13 +228,12 @@ import { Button } from '@repo/shadcn-vue/components/ui/button'
 import { Tool, ToolHeader, ToolContent, ToolOutput } from '@repo/elements/tool'
 import { t, useI18n } from '@/locales'
 import { forebrainApi, type WorkspaceScope } from '@/lib/api'
-import { formatElapsedMs, formatToolDurationMs } from '@/lib/duration'
 import {
   skillCardTitle,
   imageBytesLabel,
-  answeredAskEntries,
   answeredAskEntriesFromFacts,
   cardFactsFrom,
+  factsHeaderParts,
   fileDiffFromRaw,
   previewFieldsFromMeta,
   readableAnswerFrom,
@@ -366,7 +365,7 @@ const skillName = computed(() => String(factsResult.value?.skill?.name ?? props.
 const skillPath = computed(() => String(factsResult.value?.skill?.path ?? props.step.skillPath ?? '').trim())
 
 /**
- * isSkill marks a skill load: its display_body is the whole user-facing text
+ * isSkill marks a skill load: its facts carry the whole user-facing text
  * ("Loaded from …" / "Failed to load from …" plus the raw error), so the
  * separate error line would repeat what the body already says.
  */
@@ -502,14 +501,21 @@ const refusalSentence = computed(() => {
 })
 
 /**
- * A settled question's entries: the facts' questions and answers when they
- * carry them (plan 521B), else the runtime's settled body read the way the
- * card has always read it.
+ * A settled question's entries: the facts' questions and answers (plan 521B).
+ * Empty when the facts carry no ask branch.
  */
-const askEntries = computed<AnsweredAskEntry[]>(() => {
-  const fromFacts = answeredAskEntriesFromFacts(facts.value, t('chat.askNoAnswer'))
-  if (fromFacts.length) return fromFacts
-  return answeredAskEntries(String(props.step.output ?? ''))
+const askEntries = computed<AnsweredAskEntry[]>(() => (
+  answeredAskEntriesFromFacts(facts.value, t('chat.askNoAnswer'))
+))
+
+/** A declined question's body: the questions and the options each offered. */
+const declinedAskText = computed(() => {
+  const questions = factsResult.value?.ask?.questions ?? []
+  return questions.map((q) => {
+    const text = String(q?.question ?? '').trim() || String(q?.header ?? '').trim()
+    const options = (q?.options ?? []).map((opt) => String(opt ?? '').trim()).filter(Boolean)
+    return options.length ? `${text} (${options.join(' / ')})` : text
+  }).filter(Boolean).join('\n')
 })
 
 /**
@@ -548,38 +554,10 @@ const toolStatusLabel = computed(() => {
 })
 
 /**
- * The facts' duration word for the card head, read the way the engine words
- * it (pkg/tool DisplayHeaderParts): a settled call only where it ran or
- * failed, and a running one from a second on.
+ * The facts' card head: action, target, suffix and duration, from the facts
+ * alone (plan 521E).
  */
-function factsDuration(f: CardFacts): string {
-  const ms = Number(f.durationMs ?? 0) || 0
-  const status = String(f.status ?? '').trim().toLowerCase()
-  if (status === 'running') return ms >= 1000 ? formatElapsedMs(ms) : ''
-  if (status === 'completed' || status === 'failed') return formatToolDurationMs(ms)
-  return ''
-}
-
-/**
- * The head's parts: the facts' action, target, suffix and duration when the
- * facts are there (plan 521B), else the gateway's header_parts. A duration
- * the facts do not state (a row whose facts came from meta alone) still reads
- * from the legacy parts.
- */
-const headerParts = computed<HeaderParts | undefined>(() => {
-  const f = facts.value
-  const action = String(f?.action ?? '').trim()
-  if (!f || !action) return props.step.headerParts
-  const target = String(f.target ?? '').trim()
-  const suffix = String(f.suffix ?? '').trim()
-  const duration = factsDuration(f) || String(props.step.headerParts?.duration ?? '').trim()
-  return {
-    action,
-    ...(target ? { target } : {}),
-    ...(suffix ? { suffix } : {}),
-    ...(duration ? { duration } : {}),
-  }
-})
+const headerParts = computed<HeaderParts | undefined>(() => factsHeaderParts(facts.value))
 
 /** The facts head joined the way the engine joins DisplayHeader. */
 const factsHead = computed(() => {
@@ -609,10 +587,6 @@ const title = computed(() => {
   // The facts' three parts are the same wording the engine header carries,
   // joined the way DisplayHeader reads it (plan 521B).
   if (factsHead.value) return factsHead.value
-  // The engine's own header — the terminal's words for the call ("Read
-  // plans/100.md lines 1-96", "Ran ls", "Saved notes") — is the head whenever the
-  // gateway sent it. Everything below is the fallback for an older payload.
-  if (props.step.header) return props.step.header
   // A question call's head says the one thing it did — that the agent asked —
   // and leaves the questions to the card's own tab row (prototype :3299).
   if (toolName.value === 'user_interaction') {
@@ -623,57 +597,104 @@ const title = computed(() => {
   const skill = skillCardTitle(skillStep.value)
   if (skill !== undefined) return skill
   if (statusWord.value.toLowerCase().startsWith('cancel')) {
-    // A canceled call never ran: its state word says so, and the head names
-    // what it would have done (or, with nothing to name, that it was canceled).
-    return props.step.summary || t('chat.toolCanceled')
+    return t('chat.toolCanceled')
   }
-  return props.step.summary || toolName.value
+  return toolName.value
 })
 
 /** The full shell command, when the engine recorded the call's input. */
 const command = computed(() => String(input.value?.command ?? '').trim())
 
 /**
- * A shell call's card facts (plan 521B): the facts' shell branch when they
- * carry one, else the gateway's shell_card read from the body. An empty
- * shell branch is a call that got no shell result at all (denied, canceled),
- * so the legacy field stands in for it.
+ * A shell call's card facts (plan 521B): the facts' shell branch only
+ * (plan 521E). An empty shell branch is a call that got no shell result at
+ * all (denied, canceled).
  */
 const shellCard = computed<ShellCard | undefined>(() => {
   const raw = factsResult.value?.shell as unknown
   if (raw && typeof raw === 'object' && !Array.isArray(raw) && Object.keys(raw as Record<string, unknown>).length > 0) {
-    const fromFacts = shellCardFromRaw(raw)
-    if (fromFacts) return fromFacts
+    return shellCardFromRaw(raw)
   }
-  return props.step.shellCard ?? undefined
+  return undefined
 })
 
-/**
- * A file tool's turn diff (plan 521B): the facts' diff when they carry one —
- * the diff rows only — else the gateway's file_diff. The text after the diff
- * section (diagnostics and the like) only ever came from the legacy field
- * and rides beside the facts' diff when both are present.
- */
-const fileDiff = computed<FileDiffFacts | undefined>(() => {
-  const fromFacts = fileDiffFromRaw(factsResult.value?.file?.diff)
-  if (fromFacts) {
-    const rest = String(props.step.fileDiff?.rest ?? '').trim()
-    return rest ? { ...fromFacts, rest } : fromFacts
+/** A file tool's turn diff: the facts' file.diff only (plan 521E). */
+const fileDiff = computed<FileDiffFacts | undefined>(() => (
+  fileDiffFromRaw(factsResult.value?.file?.diff)
+))
+
+/** The lsp diagnostics facts a file card prints under its diff. */
+const fileDiagnosticsText = computed(() => {
+  const d = factsResult.value?.diagnostics
+  if (!d || (!Number(d.new) && !(d.pendingFiles?.length ?? 0))) return ''
+  const lines: string[] = []
+  const count = Number(d.new ?? 0) || 0
+  if (count === 0) {
+    lines.push('lsp diagnostics: pending')
+  } else {
+    const files = Number(d.files ?? 0) || 0
+    lines.push(`lsp diagnostics: ${count} new in ${files} ${files === 1 ? 'file' : 'files'}`)
   }
-  return props.step.fileDiff ?? undefined
+  for (const item of d.items ?? []) {
+    if (!item) continue
+    let text = `  ${String(item.severity ?? '').trim()} ${item.line ?? 0}:${item.column ?? 0} ${String(item.message ?? '').replace(/\r?\n/g, ' / ')}`
+    if (item.source && item.code) text += ` [${item.source} ${item.code}]`
+    else if (item.source) text += ` [${item.source}]`
+    else if (item.code) text += ` [${item.code}]`
+    lines.push(text)
+  }
+  for (const path of d.pendingFiles ?? []) {
+    lines.push(`diagnostics for ${path} are still being computed and will follow`)
+  }
+  return lines.join('\n')
 })
 
+const fileDiffOutput = computed(() => (
+  [String(fileDiff.value?.rest ?? '').trim(), fileDiagnosticsText.value].filter(Boolean).join('\n')
+))
+
 /**
- * The call's answer for a reader: the facts' answer branch when they carry
- * one (process, memory, peers or generic), else the gateway's readable_answer
- * read from the body.
+ * The call's answer for a reader: the facts' answer branch (process, memory,
+ * peers or generic).
  */
 const readableAnswer = computed<ReadableAnswer | undefined>(() => {
   const r = factsResult.value
-  const fromFacts = r
-    ? readableAnswerFrom(r.process) ?? readableAnswerFrom(r.memory) ?? readableAnswerFrom(r.peers) ?? readableAnswerFrom(r.generic)
-    : undefined
-  return fromFacts ?? props.step.readableAnswer
+  if (!r) return undefined
+  return readableAnswerFrom(r.process) ?? readableAnswerFrom(r.memory) ?? readableAnswerFrom(r.peers) ?? readableAnswerFrom(r.generic)
+})
+
+/**
+ * The plain text body a facts-only card prints for the families with no
+ * richer component (skill source line, web results, lsp/retrieve/notes text,
+ * memory content, generic previews).
+ */
+const factsBodyText = computed(() => {
+  const f = facts.value
+  const r = f?.result
+  if (!f || !r) return ''
+  if (isSkill.value) {
+    const path = String(r.skill?.path ?? '').trim()
+    if (path) {
+      if (String(f.status ?? '').trim().toLowerCase() === 'failed' && String(f.errorText ?? '').trim()) {
+        return `Failed to load from ${path}\n${String(f.errorText).trim()}`
+      }
+      return `Loaded from ${path}`
+    }
+  }
+  if (r.generic?.text) return r.generic.text
+  if (r.web?.text) return r.web.text
+  if (r.lsp?.text) return r.lsp.text
+  if (r.retrieve?.text) return r.retrieve.text
+  if (r.notes?.text) return r.notes.text
+  const memory = r.memoryDetail
+  if (memory?.content) return memory.content
+  if (memory?.matches?.length) {
+    return memory.matches.map((match) => String(match?.content ?? '').trim()).filter(Boolean).join('\n\n')
+  }
+  const generic = r.genericCard
+  if (generic?.previewText) return generic.previewText
+  if (generic?.stdoutPreview) return generic.stdoutPreview
+  return ''
 })
 
 /**
@@ -745,7 +766,7 @@ function resolveTitleArea() {
 }
 // The room the head has depends on the fold and on whether the state sits on
 // the node; the words themselves decide how much of it the title needs.
-const headInputs = computed(() => [headerParts.value, props.step.header, title.value, props.onLine, lang.value])
+const headInputs = computed(() => [headerParts.value, title.value, props.onLine, lang.value])
 
 onMounted(() => nextTick(() => {
   resolveTitleArea()

@@ -206,36 +206,9 @@ export interface ChatMessageRecord {
    */
   subagentCall?: import('@/composables/useChatStream').SubagentCall | null
   /**
-   * A tool row's card header, and — on an assistant row — the header each call
-   * it issued would carry if it never ran. Worded by the engine exactly as the
-   * terminal words them, paths relative to the conversation's directory.
-   */
-  header?: string
-  /** The tool row's header in the engine's four parts, for a surface that lays the head out itself. */
-  headerParts?: import('@/composables/useChatStream').HeaderParts | null
-  /**
-   * The header each call an assistant row issued would carry if it never ran,
-   * as a list. The web camel-cases response keys deeply, which rewrites a call
-   * id used as a map key ("call_a_1" → "callA1"), so the ids ride as entries.
-   */
-  callHeaderList?: { callId: string; header: string; parts: import('@/composables/useChatStream').HeaderParts }[] | null
-  /**
-   * A tool row's shell card facts and file-tool diff (plan 135), read back by
-   * the engine from the same body the card rendered — the reloaded card says
-   * what the live one said.
-   */
-  shellCard?: import('@/composables/useChatStream').ShellCard | null
-  fileDiff?: import('@/composables/useChatStream').FileDiffFacts | null
-  /**
-   * A tool row whose stored body is the tool's answer itself, read by the
-   * engine as its fields or its text (pkg/tool ReadableAnswer).
-   */
-  readableAnswer?: import('@/composables/useChatStream').ReadableAnswer | null
-  /**
-   * A tool row's versioned card facts (plan 521B): the gateway reads them off
-   * the row's own display part and sends the document as one JSON object.
-   * Absent on rows written before facts existed — the card then reads the
-   * legacy fields above.
+   * A tool row's versioned card facts (tool.CardFacts): the gateway reads
+   * them off the row's own display part and sends the document as one JSON
+   * object. It is the only card data the page reads (plan 521E).
    */
   cardFacts?: import('@/composables/useChatStream').CardFacts | null
   /**

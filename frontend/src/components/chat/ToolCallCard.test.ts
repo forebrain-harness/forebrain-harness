@@ -9,7 +9,7 @@ import { usePendingActions } from '@/composables/usePendingActions'
 import { PendingActionsKey } from '@/composables/providePendingActions'
 import { SurfaceNavigationKey, type SurfaceNavigation } from '@/composables/provideSurfaceNavigation'
 import type { ActionRow } from '@/composables/usePendingActions'
-import type { SubagentToolStep } from '@/composables/useChatStream'
+import type { CardFacts, SubagentToolStep } from '@/composables/useChatStream'
 
 // The app registers `tip` once (main.ts); mounting here does the same, so an
 // element that names itself with it resolves instead of warning.
@@ -19,10 +19,14 @@ function stepOf(overrides: Partial<SubagentToolStep> = {}): SubagentToolStep {
   return {
     stepId: 'call-1',
     toolName: 'read_file',
-    summary: 'Read shot.png image 1.4 MB',
     status: 'completed',
     ...overrides,
   }
+}
+
+/** A facts document for a test step, with the safe defaults the card reads. */
+function facts(tool: string, extra: Partial<CardFacts> = {}): CardFacts {
+  return { v: 1, tool, status: 'completed', ...extra }
 }
 
 /**
@@ -67,17 +71,19 @@ describe('ToolCallCard', () => {
         open: true,
         step: stepOf({
           toolName: 'SendMessage',
-          summary: 'SendMessage',
-          output: '{"success":true,"message":"Resuming agent aacb0c9","pin":{"id":"aacb","ref":"13d70d"}}',
-          readableAnswer: {
-            rows: [
-              { depth: 0, label: 'Success', value: 'true' },
-              { depth: 0, label: 'Message', value: 'Resuming agent aacb0c9' },
-              { depth: 0, label: 'Pin' },
-              { depth: 1, label: 'Id', value: 'aacb' },
-              { depth: 1, label: 'Ref', value: '13d70d' },
-            ],
-          },
+          cardFacts: facts('SendMessage', {
+            result: {
+              generic: {
+                rows: [
+                  { depth: 0, label: 'Success', value: 'true' },
+                  { depth: 0, label: 'Message', value: 'Resuming agent aacb0c9' },
+                  { depth: 0, label: 'Pin' },
+                  { depth: 1, label: 'Id', value: 'aacb' },
+                  { depth: 1, label: 'Ref', value: '13d70d' },
+                ],
+              },
+            },
+          }),
         }),
       },
     })
@@ -104,12 +110,9 @@ describe('ToolCallCard', () => {
         open: true,
         step: stepOf({
           toolName: 'peer_list',
-          summary: 'peer_list',
-          output: 'output:',
-          readableAnswer: {
-            rows: [],
-            peers: [{ name: 'proj-99', kind: 'terminal', status: 'idle', display: 'proj-99', mark: '99', tone: 1 }],
-          },
+          cardFacts: facts('peer_list', {
+            result: { peers: { rows: [], peers: [{ name: 'proj-99', kind: 'terminal', status: 'idle', display: 'proj-99', mark: '99', tone: 1 }] } },
+          }),
         }),
       },
     })
@@ -122,9 +125,9 @@ describe('ToolCallCard', () => {
         open: true,
         step: stepOf({
           toolName: 'peer_send',
-          summary: 'peer_send',
-          output: 'output:',
-          readableAnswer: { rows: [], send: { message: 'hello', status: 'delivered', to: 'proj-ff', peerStatus: 'busy' } },
+          cardFacts: facts('peer_send', {
+            result: { peers: { rows: [], send: { message: 'hello', status: 'delivered', to: 'proj-ff', peerStatus: 'busy' } } },
+          }),
         }),
       },
     })
@@ -138,10 +141,9 @@ describe('ToolCallCard', () => {
         open: true,
         step: stepOf({
           toolName: 'peer_send',
-          summary: 'peer_send',
           status: 'failed',
           error: 'no agent named "x"',
-          readableAnswer: { rows: [], send: { message: 'hello' } },
+          cardFacts: facts('peer_send', { status: 'failed', result: { peers: { rows: [], send: { message: 'hello' } } } }),
         }),
       },
     })
@@ -160,12 +162,9 @@ describe('ToolCallCard', () => {
         open: true,
         step: stepOf({
           toolName: 'list_usable_models',
-          summary: 'list_usable_models',
-          output: 'output:',
-          readableAnswer: {
-            rows: [],
-            models: [{ provider: 'zhipuai', model: 'glm-5.3', efforts: ['low', 'medium'], defaultEffort: 'medium' }],
-          },
+          cardFacts: facts('list_usable_models', {
+            result: { peers: { rows: [], models: [{ provider: 'zhipuai', model: 'glm-5.3', efforts: ['low', 'medium'], defaultEffort: 'medium' }] } },
+          }),
         }),
       },
     })
@@ -179,9 +178,9 @@ describe('ToolCallCard', () => {
         open: true,
         step: stepOf({
           toolName: 'list_usable_models',
-          summary: 'list_usable_models',
-          output: 'output:',
-          readableAnswer: { rows: [], text: 'glm-5.3 (zhipuai) — thinking: low, medium' },
+          cardFacts: facts('list_usable_models', {
+            result: { peers: { rows: [], text: 'glm-5.3 (zhipuai) — thinking: low, medium' } },
+          }),
         }),
       },
     })
@@ -198,9 +197,9 @@ describe('ToolCallCard', () => {
         open: true,
         step: stepOf({
           toolName: 'list_usable_models',
-          summary: 'list_usable_models',
-          output: 'output:',
-          readableAnswer: { rows: [], note: "No model is allowed for subagents you pick. Omit model to run on the conversation's model." },
+          cardFacts: facts('list_usable_models', {
+            result: { peers: { rows: [], note: "No model is allowed for subagents you pick. Omit model to run on the conversation's model." } },
+          }),
         }),
       },
     })
@@ -216,9 +215,9 @@ describe('ToolCallCard', () => {
         open: true,
         step: stepOf({
           toolName: 'peer_list',
-          summary: 'peer_list',
-          output: 'output:',
-          readableAnswer: { rows: [], peers: [], note: 'No agents can be messaged.' },
+          cardFacts: facts('peer_list', {
+            result: { peers: { rows: [], peers: [], note: 'No agents can be messaged.' } },
+          }),
         }),
       },
     })
@@ -228,14 +227,28 @@ describe('ToolCallCard', () => {
 
   it('reads an answer that is text as Markdown, and a failed call keeps its error', async () => {
     const text = mount(ToolCallCard, {
-      props: { open: true, step: stepOf({ toolName: 'TaskCreate', summary: 'TaskCreate', output: 'output:', readableAnswer: { rows: [], text: 'Task **#6** created' } }) },
+      props: {
+        open: true,
+        step: stepOf({
+          toolName: 'TaskCreate',
+          cardFacts: facts('TaskCreate', { result: { generic: { rows: [], text: 'Task **#6** created' } } }),
+        }),
+      },
     })
     await vi.waitFor(() => expect(text.find('[data-testid="tool-answer"] strong').exists()).toBe(true), { timeout: 2000 })
     expect(text.find('[data-testid="tool-answer"] strong').text()).toBe('#6')
     expect(text.text()).not.toContain('output:')
 
     const failed = mount(ToolCallCard, {
-      props: { open: true, step: stepOf({ toolName: 'TaskStop', summary: 'TaskStop', status: 'failed', error: 'no such task', readableAnswer: { rows: [{ depth: 0, label: 'Task id', value: 'b1' }] } }) },
+      props: {
+        open: true,
+        step: stepOf({
+          toolName: 'TaskStop',
+          status: 'failed',
+          error: 'no such task',
+          cardFacts: facts('TaskStop', { status: 'failed' }),
+        }),
+      },
     })
     expect(failed.find('[data-testid="tool-answer"]').exists()).toBe(false)
     expect(failed.text()).toContain('no such task')
@@ -286,7 +299,6 @@ describe('ToolCallCard', () => {
         // The summary says no size either, so a stray byte count can only come
         // from the caption.
         step: stepOf({
-          summary: 'Read shot.png (saved, not sent)',
           previewKind: 'image',
           previewPath: '/proj/shot.png',
           previewWidth: 1200,
@@ -313,15 +325,26 @@ describe('ToolCallCard', () => {
   })
 
   it('draws an answered question as its question and its answers, opened', () => {
-    // The runtime's settled body: one line per question, each answer on its
-    // own line behind an arrow (pkg/tool/format.go FormatUserInteractionResult).
     const wrapper = mount(ToolCallCard, {
       props: {
         step: stepOf({
           toolName: 'user_interaction',
-          summary: 'asked user',
           status: 'completed',
-          output: '这次改动怎么交付？\n  → 设计方案并开发实施\n要动哪些范围？\n  → TUI\n  → 网关',
+          cardFacts: facts('user_interaction', {
+            action: 'Asked user',
+            result: {
+              ask: {
+                questions: [
+                  { header: 'Mode', question: '这次改动怎么交付？' },
+                  { header: 'Scope', question: '要动哪些范围？' },
+                ],
+                answers: [
+                  { header: 'Mode', selections: ['设计方案并开发实施'] },
+                  { header: 'Scope', selections: ['TUI', '网关'] },
+                ],
+              },
+            },
+          }),
         }),
       },
     })
@@ -339,7 +362,7 @@ describe('ToolCallCard', () => {
   it('keeps a question that is still waiting as an ordinary call', () => {
     const wrapper = mount(ToolCallCard, {
       props: {
-        step: stepOf({ toolName: 'user_interaction', summary: 'asked user', status: 'awaiting approval', output: '这次改动怎么交付？\n  → 设计方案并开发实施' }),
+        step: stepOf({ toolName: 'user_interaction', status: 'awaiting approval' }),
       },
     })
     expect(wrapper.find('[data-testid="ask-done"]').exists()).toBe(false)
@@ -350,7 +373,6 @@ describe('ToolCallCard', () => {
       props: { open: true, scope: { sessionId: 's1' }, step: stepOf() },
     })
     expect(wrapper.find('.cmd-full').exists()).toBe(false)
-    expect(wrapper.find('.tool-card-body').text()).not.toContain(stepOf().summary)
   })
 
   it('holds a long command to one head line: the body is the result only', () => {
@@ -359,7 +381,10 @@ describe('ToolCallCard', () => {
       props: {
         open: true,
         scope: { sessionId: 's1' },
-        step: stepOf({ toolName: 'shell', summary }),
+        step: stepOf({
+          toolName: 'shell',
+          cardFacts: facts('shell', { action: 'Ran', target: summary }),
+        }),
       },
     })
     // The command is the head; the body holds the result, not the command.
@@ -381,9 +406,7 @@ describe('ToolCallCard', () => {
         scope: { sessionId: 's1' },
         step: stepOf({
           toolName: 'shell',
-          summary: 'ran cat',
-          header: `Ran ${command.replace(/\n/g, ' ')}`,
-          headerParts: { action: 'Ran', target: command.replace(/\n/g, ' ') },
+          cardFacts: facts('shell', { action: 'Ran', target: command.replace(/\n/g, ' ') }),
           input: { command },
         }),
       },
@@ -398,7 +421,11 @@ describe('ToolCallCard', () => {
 
   it('offers the eye only when the head line actually had to cut its text', async () => {
     const wrapper = mount(ToolCallCard, {
-      props: { open: true, scope: { sessionId: 's1' }, step: stepOf({ toolName: 'shell', summary: 'ran ls' }) },
+      props: {
+        open: true,
+        scope: { sessionId: 's1' },
+        step: stepOf({ toolName: 'shell', cardFacts: facts('shell', { action: 'Ran', target: 'ls' }) }),
+      },
     })
     // jsdom lays nothing out, so nothing is cut: no eye for a line that fits.
     expect(wrapper.find('[data-testid="tool-show-all"]').exists()).toBe(false)
@@ -407,11 +434,11 @@ describe('ToolCallCard', () => {
     // pinned the way a ResizeObserver would report them, and the card
     // re-measures when its head's words change.
     const long = `ran echo ${'x'.repeat(200)}`
-    await wrapper.setProps({ step: stepOf({ toolName: 'shell', summary: long }) })
+    await wrapper.setProps({ step: stepOf({ toolName: 'shell', cardFacts: facts('shell', { action: 'Ran', target: long }) }) })
     const ttl = wrapper.element.querySelector('.ttl') as HTMLElement
     Object.defineProperty(ttl, 'scrollWidth', { configurable: true, value: 800 })
     Object.defineProperty(ttl, 'clientWidth', { configurable: true, value: 120 })
-    await wrapper.setProps({ step: stepOf({ toolName: 'shell', summary: `${long} more` }) })
+    await wrapper.setProps({ step: stepOf({ toolName: 'shell', cardFacts: facts('shell', { action: 'Ran', target: `${long} more` }) }) })
     expect(wrapper.find('[data-testid="tool-show-all"]').exists()).toBe(true)
   })
 
@@ -420,7 +447,7 @@ describe('ToolCallCard', () => {
   // (Drawn off the line, where the state sits in the head as a badge.)
   it('says a call that never ran was canceled, and a refused one was denied', () => {
     const state = (status: string) => mount(ToolCallCard, {
-      props: { onLine: false, step: stepOf({ status, summary: 'go test ./...', toolName: 'shell' }) },
+      props: { onLine: false, step: stepOf({ status,  toolName: 'shell' }) },
     }).get('.tool-status')
 
     const canceled = state('canceled')
@@ -436,9 +463,17 @@ describe('ToolCallCard', () => {
   // call says "Ran"; every other tool names what it did.
   it('heads the card with the engine header and draws the state as an icon', () => {
     const wrapper = mount(ToolCallCard, {
-      props: { onLine: false, step: stepOf({ header: 'Read plans/100.md lines 1-96 <0.1s', summary: 'ran read /abs/plans/100.md lines 1-96' }) },
+      props: {
+        onLine: false,
+        step: stepOf({
+          toolName: 'read_file',
+          cardFacts: facts('read_file', { action: 'Read', target: 'plans/100.md', suffix: 'lines 1-96' }),
+        }),
+      },
     })
-    expect(wrapper.get('.ttl .solo').text()).toBe('Read plans/100.md lines 1-96 <0.1s')
+    expect(wrapper.get('.ttl .verb').text()).toBe('Read')
+    expect(wrapper.get('.ttl .tgt').text()).toBe('plans/100.md')
+    expect(wrapper.get('.ttl .sfx').text()).toBe('lines 1-96')
     expect(wrapper.text()).not.toContain('ran read')
     // The state is an icon with its word as the label, not a word in the header.
     const state = wrapper.get('.tool-status')
@@ -447,13 +482,8 @@ describe('ToolCallCard', () => {
     expect(state.find('svg').exists()).toBe(true)
   })
 
-  it('falls back to the summary for a step that arrived without a header', () => {
-    const wrapper = mount(ToolCallCard, { props: { step: stepOf({ summary: 'ran read a.go' }) } })
-    expect(wrapper.get('.ttl .solo').text()).toBe('ran read a.go')
-  })
-
   // The notes tool says which operation ran (pkg/tool/header_parts.go), so the
-  // head is never the bare noun — and the parts path words it in the reader's
+  // head is never the bare noun — and the facts word it in the reader's
   // language, not just the engine's English.
   it('heads a notes card with the operation it ran, in the reader’s language', () => {
     const read = mount(ToolCallCard, {
@@ -461,9 +491,7 @@ describe('ToolCallCard', () => {
         open: true,
         step: stepOf({
           toolName: 'intermediate_tool',
-          summary: 'saved intermediate notes',
-          header: 'Read notes',
-          headerParts: { action: 'Read notes' },
+          cardFacts: facts('intermediate_tool', { action: 'Read notes' }),
         }),
       },
     })
@@ -476,9 +504,7 @@ describe('ToolCallCard', () => {
         open: true,
         step: stepOf({
           toolName: 'intermediate_tool',
-          summary: 'saved intermediate notes',
-          header: 'Read notes',
-          headerParts: { action: 'Read notes' },
+          cardFacts: facts('intermediate_tool', { action: 'Read notes' }),
         }),
       },
     })
@@ -486,12 +512,13 @@ describe('ToolCallCard', () => {
     readZh.unmount()
     setLocale('en')
 
-    // An older payload carries the joined header and no parts: the engine's
-    // own words stand as they are.
     const saved = mount(ToolCallCard, {
       props: {
         open: true,
-        step: stepOf({ toolName: 'intermediate_tool', summary: 'saved intermediate notes', header: 'Saved notes' }),
+        step: stepOf({
+          toolName: 'intermediate_tool',
+          cardFacts: facts('intermediate_tool', { action: 'Saved notes' }),
+        }),
       },
     })
     expect(saved.get('.ttl .solo').text()).toBe('Saved notes')
@@ -500,17 +527,13 @@ describe('ToolCallCard', () => {
 
   // The capture card (pkg/tool/header_parts.go): the head says what was
   // captured and names a page's URL — never the tool's own name — and the
-  // same engine parts word it in Chinese.
+  // same facts word it in Chinese.
   it('heads a capture card by what it captured, in the reader’s language', () => {
+    const captureFacts = facts('capture', { action: 'Captured page', target: 'http://localhost:3000', durationMs: 600 })
     const wrapper = mount(ToolCallCard, {
       props: {
         open: true,
-        step: stepOf({
-          toolName: 'capture',
-          summary: 'screenshot',
-          header: 'Captured page http://localhost:3000 0.6s',
-          headerParts: { action: 'Captured page', target: 'http://localhost:3000', duration: '0.6s' },
-        }),
+        step: stepOf({ toolName: 'capture', cardFacts: captureFacts }),
       },
     })
     expect(wrapper.get('.ttl').text()).toContain('Captured page')
@@ -522,12 +545,7 @@ describe('ToolCallCard', () => {
     const zh = mount(ToolCallCard, {
       props: {
         open: true,
-        step: stepOf({
-          toolName: 'capture',
-          summary: 'screenshot',
-          header: 'Captured page http://localhost:3000 0.6s',
-          headerParts: { action: 'Captured page', target: 'http://localhost:3000', duration: '0.6s' },
-        }),
+        step: stepOf({ toolName: 'capture', cardFacts: captureFacts }),
       },
     })
     expect(zh.get('.ttl').text()).toContain('已截取页面')
@@ -544,15 +562,19 @@ describe('ToolCallCard', () => {
         scope: { sessionId: 's1' },
         step: stepOf({
           toolName: 'shell',
-          header: 'Ran go vet ./pkg/gateway/...',
           input: { command: 'go vet ./pkg/gateway/...' },
-          shellCard: {
-            stdout: 'no issues', stderr: 'pkg/gateway/ws.go:81: too many arguments',
-            exitCode: 1,
-            stdoutOmittedBytes: 0, stderrOmittedBytes: 0, omittedBytes: 0,
-            retrieveId: 0, spoolOmittedBytes: 0,
-            files: [], notes: [],
-          },
+          cardFacts: facts('shell', {
+            action: 'Ran',
+            target: 'go vet ./pkg/gateway/...',
+            result: {
+              shell: {
+                stdout: 'no issues', stderr: 'pkg/gateway/ws.go:81: too many arguments', exitCode: 1,
+                stdoutOmittedBytes: 0, stderrOmittedBytes: 0, omittedBytes: 0,
+                retrieveId: 0, spoolOmittedBytes: 0,
+                files: [], notes: [],
+              },
+            },
+          }),
         }),
       },
     })
@@ -577,12 +599,13 @@ describe('ToolCallCard', () => {
         scope: { sessionId: 's1' },
         step: stepOf({
           toolName: 'edit_file',
-          headerParts: { action: 'Edited', target: 'a.go' },
-          fileDiff: {
-            path: 'a.go', added: 1, deleted: 1,
-            unifiedDiff: '@@ -1 +1 @@\n-old\n+new',
-            rest: 'lsp diagnostics: 1 new in 1 file',
-          },
+          cardFacts: facts('edit_file', {
+            action: 'Edited', target: 'a.go',
+            result: {
+              file: { path: 'a.go', diff: { path: 'a.go', added: 1, deleted: 1, unifiedDiff: '@@ -1 +1 @@\n-old\n+new' } },
+              diagnostics: { new: 1, files: 1, items: [{ path: 'a.go', severity: 'error', line: 1, column: 1, message: 'broken' }] },
+            },
+          }),
         }),
       },
     })
@@ -591,9 +614,7 @@ describe('ToolCallCard', () => {
     expect(diffBlock.findAll('.dr.add')).toHaveLength(1)
     expect(diffBlock.findAll('.dr.del')).toHaveLength(1)
     expect(wrapper.text()).not.toContain('output:')
-    // The rest of the body after the diff section renders as it always has
-    // (the Markdown renderer types itself out, so the text arrives late).
-    await vi.waitFor(() => expect(wrapper.text()).toContain('lsp diagnostics: 1 new in 1 file'))
+    expect(wrapper.text()).toContain('lsp diagnostics: 1 new in 1 file')
 
     // A write_file that replaces an existing file is the same coloured diff
     // block with line numbers, never a trailing output: JSON block.
@@ -603,11 +624,10 @@ describe('ToolCallCard', () => {
         scope: { sessionId: 's1' },
         step: stepOf({
           toolName: 'write_file',
-          headerParts: { action: 'Wrote', target: 'a.go' },
-          fileDiff: {
-            path: 'a.go', added: 1, deleted: 1,
-            unifiedDiff: '@@ -1 +1 @@\n-old\n+new',
-          },
+          cardFacts: facts('write_file', {
+            action: 'Wrote', target: 'a.go',
+            result: { file: { path: 'a.go', diff: { path: 'a.go', added: 1, deleted: 1, unifiedDiff: '@@ -1 +1 @@\n-old\n+new' } } },
+          }),
         }),
       },
     })
@@ -623,8 +643,10 @@ describe('ToolCallCard', () => {
         scope: { sessionId: 's1' },
         step: stepOf({
           toolName: 'write_file',
-          headerParts: { action: 'Created', target: 'new.go' },
-          fileDiff: { path: 'new.go', added: 2, deleted: 0, unifiedDiff: '@@ -0,0 +1,2 @@\n+one\n+two' },
+          cardFacts: facts('write_file', {
+            action: 'Created', target: 'new.go',
+            result: { file: { path: 'new.go', diff: { path: 'new.go', added: 2, deleted: 0, unifiedDiff: '@@ -0,0 +1,2 @@\n+one\n+two' } } },
+          }),
         }),
       },
     })
@@ -668,7 +690,7 @@ describe('ToolCallCard gates', () => {
     const wrapper = mount(ToolCallCard, {
       props: {
         open: false,
-        step: stepOf({ toolName: 'shell', summary: 'ran rm -rf build/', status: 'awaiting approval', ...step }),
+        step: stepOf({ toolName: 'shell',  status: 'awaiting approval', ...step }),
         pendingAction: gateAction(),
       },
       global: { provide: { [PendingActionsKey]: store } },
@@ -707,7 +729,7 @@ describe('ToolCallCard gates', () => {
     const command = mount(ToolCallCard, {
       props: {
         open: true,
-        step: stepOf({ toolName: 'shell', summary: 'ran rm -rf build/', status: 'denied', denyFeedback: '改成移到 trash/' }),
+        step: stepOf({ toolName: 'shell',  status: 'denied', denyFeedback: '改成移到 trash/' }),
       },
     })
     const refused = command.get('[data-testid="tool-refused"]')
@@ -717,7 +739,7 @@ describe('ToolCallCard gates', () => {
     const file = mount(ToolCallCard, {
       props: {
         open: true,
-        step: stepOf({ toolName: 'write_file', summary: 'write api.ts', status: 'denied', denyFeedback: '先别新建' }),
+        step: stepOf({ toolName: 'write_file',  status: 'denied', denyFeedback: '先别新建' }),
       },
     })
     expect(file.get('[data-testid="tool-refused"] .say').text()).toBe('你拒绝了，文件没有写入。')
@@ -725,7 +747,7 @@ describe('ToolCallCard gates', () => {
     const other = mount(ToolCallCard, {
       props: {
         open: true,
-        step: stepOf({ toolName: 'web_search', summary: 'search', status: 'denied' }),
+        step: stepOf({ toolName: 'web_search',  status: 'denied' }),
       },
     })
     expect(other.get('[data-testid="tool-refused"] .say').text()).toBe('你拒绝了这次调用，它没有执行。')
@@ -738,11 +760,12 @@ describe('ToolCallCard gates', () => {
       props: {
         step: stepOf({
           toolName: 'user_interaction',
-          summary: 'asked user',
           status: 'denied',
-          // The gateway's header parts for a refused ask (pkg/tool/header_parts.go).
-          headerParts: { action: 'User declined to answer questions' },
-          output: '最多等待多久？ (60 秒 / 15 秒)',
+          cardFacts: facts('user_interaction', {
+            status: 'denied',
+            action: 'User declined to answer questions',
+            result: { ask: { questions: [{ header: 'Wait', question: '最多等待多久？', options: ['60 秒', '15 秒'] }] } },
+          }),
           // The engine's clarify instruction for the model: never on the card.
           denyFeedback: 'The user wants to clarify these questions.',
         }),
@@ -771,29 +794,19 @@ describe('ToolCallCard deliverables', () => {
   afterEach(() => setLocale('zh'))
 
   it('draws a delivery as its head alone: no fold, no chevron, no body', () => {
-    for (const step of [
-      // A live step: the gateway sent no display body for a delivery.
-      stepOf({
-        toolName: 'present_files', summary: 'presented files', status: 'completed',
-        headerParts: { action: 'Delivered', target: 'report.pdf +1', duration: '0.1s' },
-      }),
-      // A row stored before the rule: its display body is on the step, and it
-      // stays off the page.
-      stepOf({
-        toolName: 'present_files', summary: 'ran present_files', status: 'completed',
-        headerParts: { action: 'Delivered', target: 'report.pdf +1' },
-        output: '- **report.pdf** pdf 1.2 MB `out/report.pdf`',
-      }),
-      // A failure is its head too: the error is not drawn under it.
-      stepOf({
-        toolName: 'present_files', summary: 'ran present_files', status: 'failed', error: 'out/charts.xlsx is a directory',
-        headerParts: { action: 'Failed to deliver', target: 'report.pdf +1' },
-        output: '**error** (present_files)\n\n```\nout/charts.xlsx is a directory\n```',
-      }),
+    for (const tc of [
+      { status: 'completed', action: 'Delivered', expected: '已交付' },
+      { status: 'failed', action: 'Failed to deliver', error: 'out/charts.xlsx is a directory', expected: '未能交付' },
     ]) {
+      const step = stepOf({
+        toolName: 'present_files',
+        status: tc.status,
+        ...(tc.error ? { error: tc.error } : {}),
+        cardFacts: facts('present_files', { status: tc.status, action: tc.action, target: 'report.pdf +1' }),
+      })
       // Even with `open: true` forced, there is nothing to open.
       const wrapper = mount(ToolCallCard, { props: { step, open: true } })
-      expect(wrapper.get('.tool-head').text()).toContain(step.headerParts!.action === 'Delivered' ? '已交付' : '未能交付')
+      expect(wrapper.get('.tool-head').text()).toContain(tc.expected)
       expect(wrapper.get('.tool-head').text()).toContain('report.pdf +1')
       expect(wrapper.find('[data-slot="collapsible-trigger"]').exists()).toBe(false)
       expect(wrapper.find('.tool-head-chev').exists()).toBe(false)
@@ -811,11 +824,8 @@ describe('ToolCallCard deliverables', () => {
       props: {
         step: stepOf({
           toolName: 'exit_plan_mode',
-          summary: 'kept the plan',
-          header: 'Kept the plan',
           status: 'completed',
-          planOnly: true,
-          output: 'Kept the plan as the deliverable: plans/年度审计计划.md',
+          cardFacts: facts('exit_plan_mode', { action: 'Kept the plan', result: { plan: { mode: 'agent', planOnly: true } } }),
         }),
       },
     })
@@ -832,10 +842,8 @@ describe('ToolCallCard deliverables', () => {
       props: {
         step: stepOf({
           toolName: 'exit_plan_mode',
-          summary: 'exited plan mode',
-          header: 'Exited plan mode',
           status: 'completed',
-          output: 'Left plan mode.',
+          cardFacts: facts('exit_plan_mode', { action: 'Exited plan mode' }),
         }),
       },
     })
@@ -1003,7 +1011,7 @@ describe('ToolCallCard card facts', () => {
       props: {
         onLine: false,
         step: stepOf({
-          toolName: 'shell', summary: 'running make', status: 'running',
+          toolName: 'shell',  status: 'running',
           cardFacts: { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'make' },
         }),
       },
@@ -1017,7 +1025,7 @@ describe('ToolCallCard card facts', () => {
       props: {
         onLine: false,
         step: stepOf({
-          toolName: 'shell', summary: 'ran make', status: 'completed',
+          toolName: 'shell',  status: 'completed',
           cardFacts: { v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'make', suffix: 'line 1', durationMs: 1500 },
         }),
       },
@@ -1034,7 +1042,7 @@ describe('ToolCallCard card facts', () => {
       props: {
         onLine: false,
         step: stepOf({
-          toolName: 'shell', summary: 'ran make', status: 'completed',
+          toolName: 'shell',  status: 'completed',
           cardFacts: { v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'make' },
         }),
       },
@@ -1051,7 +1059,6 @@ describe('ToolCallCard card facts', () => {
         scope: { sessionId: 's1' },
         step: stepOf({
           toolName: 'shell',
-          summary: 'ran go vet',
           output: '**shell**\n\nstdout:\n```\nlegacy body\n```',
           cardFacts: {
             v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'go vet',
@@ -1081,7 +1088,7 @@ describe('ToolCallCard card facts', () => {
         onLine: false,
         open: true,
         step: stepOf({
-          toolName: 'shell', summary: 'running go test', status: 'completed', output: '=== RUN TestA\n',
+          toolName: 'shell',  status: 'completed', output: '=== RUN TestA\n',
           cardFacts: { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'go test' },
         }),
       },
@@ -1103,7 +1110,6 @@ describe('ToolCallCard card facts', () => {
           scope: { sessionId: 's1' },
           step: stepOf({
             toolName: c.toolName,
-            headerParts: { action: c.action, target: 'a.go' },
             // No legacy file_diff: the diff rows are the facts' alone.
             cardFacts: {
               v: 1, tool: c.toolName, status: 'completed', action: c.action, target: '/repo/a.go', durationMs: 1500,
@@ -1120,26 +1126,26 @@ describe('ToolCallCard card facts', () => {
       card.unmount()
     }
 
-    // The facts' diff is preferred over the legacy file_diff when both ride;
-    // the text after the diff section still comes from the legacy field.
-    const both = mount(ToolCallCard, {
+    // Diagnostics facts print under the diff, with no legacy body anywhere.
+    const withDiag = mount(ToolCallCard, {
       props: {
         open: true,
         scope: { sessionId: 's1' },
         step: stepOf({
           toolName: 'edit_file',
-          headerParts: { action: 'Edited', target: 'a.go' },
-          fileDiff: { path: 'a.go', added: 1, deleted: 1, unifiedDiff: '@@ -1 +1 @@\n-legacy\n+legacy', rest: 'lsp diagnostics: 1 new in 1 file' },
-          cardFacts: {
-            v: 1, tool: 'edit_file', status: 'completed', action: 'Edited', target: '/repo/a.go',
-            result: { file: { path: '/repo/a.go', diff: { path: 'a.go', added: 1, deleted: 1, unifiedDiff: '@@ -1 +1 @@\n-old\n+facts' } } },
-          },
+          cardFacts: facts('edit_file', {
+            action: 'Edited', target: '/repo/a.go',
+            result: {
+              file: { path: '/repo/a.go', diff: { path: 'a.go', added: 1, deleted: 1, unifiedDiff: '@@ -1 +1 @@\n-old\n+facts' } },
+              diagnostics: { new: 1, files: 1, items: [{ path: 'a.go', severity: 'error', line: 2, column: 1, message: 'wrong' }] },
+            },
+          }),
         }),
       },
     })
-    expect(both.get('[data-testid="diff-block"]').findAll('.dr .t')[1]?.text()).toContain('facts')
-    expect(both.get('[data-testid="diff-block"]').text()).not.toContain('legacy')
-    return vi.waitFor(() => expect(both.text()).toContain('lsp diagnostics: 1 new in 1 file'))
+    expect(withDiag.get('[data-testid="diff-block"]').findAll('.dr .t')[1]?.text()).toContain('facts')
+    expect(withDiag.text()).toContain('lsp diagnostics: 1 new in 1 file')
+    expect(withDiag.text()).not.toContain('legacy')
   })
 
   it('settles a refusal, a failure and a canceled call from their facts', () => {
@@ -1148,7 +1154,7 @@ describe('ToolCallCard card facts', () => {
         onLine: false,
         open: true,
         step: stepOf({
-          toolName: 'shell', summary: 'ran rm -rf vendor', status: 'completed',
+          toolName: 'shell',  status: 'completed',
           cardFacts: { v: 1, tool: 'shell', status: 'denied', action: 'Denied', target: 'rm -rf vendor', denyFeedback: 'use git clean instead' },
         }),
       },
@@ -1162,7 +1168,7 @@ describe('ToolCallCard card facts', () => {
         onLine: false,
         open: true,
         step: stepOf({
-          toolName: 'read_file', summary: 'reading a.go', status: 'completed', error: 'no such file',
+          toolName: 'read_file',  status: 'completed', error: 'no such file',
           cardFacts: { v: 1, tool: 'read_file', status: 'failed', action: 'Failed to read', target: '/repo/gone.go', errorReason: 'execution' },
         }),
       },
@@ -1175,7 +1181,7 @@ describe('ToolCallCard card facts', () => {
       props: {
         onLine: false,
         step: stepOf({
-          toolName: 'shell', summary: 'sleep 30', status: 'running',
+          toolName: 'shell',  status: 'running',
           cardFacts: { v: 1, tool: 'shell', status: 'canceled', action: 'Canceled', target: 'sleep 30' },
         }),
       },
@@ -1190,7 +1196,7 @@ describe('ToolCallCard card facts', () => {
       props: {
         open: true,
         step: stepOf({
-          toolName: 'peer_list', summary: 'peer_list',
+          toolName: 'peer_list', 
           cardFacts: {
             v: 1, tool: 'peer_list', status: 'completed', action: 'Listed agents',
             result: { peers: { rows: [], peers: [{ name: 'proj-99', kind: 'terminal', status: 'idle', display: 'proj-99', mark: '99', tone: 1 }] } },
@@ -1206,7 +1212,7 @@ describe('ToolCallCard card facts', () => {
       props: {
         open: true,
         step: stepOf({
-          toolName: 'peer_send', summary: 'peer_send',
+          toolName: 'peer_send', 
           cardFacts: {
             v: 1, tool: 'peer_send', status: 'completed',
             result: { peers: { rows: [], send: { message: 'hello', status: 'delivered', to: 'proj-ff', peerStatus: 'busy' } } },
@@ -1222,7 +1228,7 @@ describe('ToolCallCard card facts', () => {
       props: {
         open: true,
         step: stepOf({
-          toolName: 'list_usable_models', summary: 'list_usable_models',
+          toolName: 'list_usable_models', 
           cardFacts: {
             v: 1, tool: 'list_usable_models', status: 'completed',
             result: { peers: { rows: [], models: [{ provider: 'zhipuai', model: 'glm-5.3', efforts: ['low', 'high'], defaultEffort: 'low' }] } },
@@ -1238,7 +1244,7 @@ describe('ToolCallCard card facts', () => {
       props: {
         open: true,
         step: stepOf({
-          toolName: 'process', summary: 'waited for sleep 30',
+          toolName: 'process', 
           cardFacts: {
             v: 1, tool: 'process', status: 'completed', action: 'Waited for', target: 'sleep 30',
             result: { process: { rows: [{ depth: 0, label: 'Exit code', value: '0 — exited cleanly' }] } },
@@ -1254,7 +1260,7 @@ describe('ToolCallCard card facts', () => {
     const ask = mount(ToolCallCard, {
       props: {
         step: stepOf({
-          toolName: 'user_interaction', summary: 'asked user', status: 'completed',
+          toolName: 'user_interaction',  status: 'completed',
           cardFacts: {
             v: 1, tool: 'user_interaction', status: 'completed', action: 'Asked user',
             result: { ask: {
@@ -1273,7 +1279,7 @@ describe('ToolCallCard card facts', () => {
     const plan = mount(ToolCallCard, {
       props: {
         step: stepOf({
-          toolName: 'exit_plan_mode', summary: 'exit plan mode', status: 'completed',
+          toolName: 'exit_plan_mode',  status: 'completed',
           cardFacts: {
             v: 1, tool: 'exit_plan_mode', status: 'completed', action: 'Kept the plan',
             result: { plan: { mode: 'agent', planOnly: true } },
@@ -1284,29 +1290,5 @@ describe('ToolCallCard card facts', () => {
     expect(plan.find('[data-testid="tool-kept-plan"]').exists()).toBe(true)
     expect(plan.get('[data-slot="collapsible-trigger"]').attributes('aria-expanded')).toBe('true')
     plan.unmount()
-  })
-
-  it('keeps reading the legacy fields when the facts are unusable', () => {
-    const legacyShell = {
-      stdout: 'legacy output', stderr: '', stdoutOmittedBytes: 0, stderrOmittedBytes: 0, omittedBytes: 0,
-      retrieveId: 0, spoolOmittedBytes: 0, files: [], notes: [],
-    }
-    const card = mount(ToolCallCard, {
-      props: {
-        onLine: false,
-        open: true,
-        step: stepOf({
-          toolName: 'shell', header: 'Ran ls', summary: 'ran ls', status: 'completed',
-          headerParts: { action: 'Ran', target: 'ls' },
-          shellCard: legacyShell,
-          // A document this build does not read: the card stays on the legacy fields.
-          cardFacts: { v: 2, tool: 'shell', status: 'denied', action: 'Denied', target: 'nope' },
-        }),
-      },
-    })
-    expect(card.get('.ttl').text()).toContain('Ran')
-    expect(card.get('.ttl').text()).toContain('ls')
-    expect(card.get('.tool-status').attributes('aria-label')).toBe('Done')
-    expect(card.get('.tool-card-body').text()).toContain('legacy output')
   })
 })

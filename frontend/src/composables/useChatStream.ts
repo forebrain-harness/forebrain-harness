@@ -291,6 +291,8 @@ export interface CardFacts {
   durationMs?: number
   startedAtMs?: number
   errorReason?: string
+  /** The raw failure text bounded to the content budget (the failure card's fence). */
+  errorText?: string
   denyFeedback?: string
   truncated?: boolean
   omittedBytes?: number
@@ -319,6 +321,73 @@ export interface CardFactsResult {
   budget?: CardFactsBudget
   peers?: ReadableAnswer
   generic?: ReadableAnswer
+  /** The lsp_diagnostics summary an edit, shell or generic result reported. */
+  diagnostics?: CardFactsDiagnostics
+  /** The generic card layout's structured input. */
+  genericCard?: CardFactsGeneric
+  /** A memories_* call's structured result. */
+  memoryDetail?: CardFactsMemory
+}
+
+export interface CardFactsDiagnostics {
+  new?: number
+  files?: number
+  items?: CardFactsDiagnostic[]
+  pendingFiles?: string[]
+}
+
+export interface CardFactsDiagnostic {
+  path?: string
+  severity?: string
+  line?: number
+  column?: number
+  message?: string
+  source?: string
+  code?: string
+}
+
+export interface CardFactsTurnDiff {
+  path?: string
+  added?: number
+  deleted?: number
+  unifiedDiff?: string
+}
+
+export interface CardFactsGeneric {
+  stdoutPreview?: string
+  previewText?: string
+  omittedBytes?: number
+  stdoutOmittedBytes?: number
+  stderrOmittedBytes?: number
+  fullPath?: string
+  turnDiff?: CardFactsTurnDiff
+  output?: Record<string, unknown>
+}
+
+export interface CardFactsMemoryDetailItem {
+  path?: string
+  entryType?: string
+}
+
+export interface CardFactsMemoryMatch {
+  path?: string
+  line?: number
+  content?: string
+  matchedQueries?: string[]
+  matchedTerms?: string[]
+}
+
+export interface CardFactsMemory {
+  unreadable?: boolean
+  missingNote?: boolean
+  path?: string
+  nextCursor?: string
+  truncated?: boolean
+  entries?: CardFactsMemoryDetailItem[]
+  startLine?: number
+  content?: string
+  queries?: string[]
+  matches?: CardFactsMemoryMatch[]
 }
 
 /** A read/write/edit call's file facts: previewed content, or the turn diff. */
@@ -454,19 +523,6 @@ export interface CardFactsBudget {
 export interface SubagentToolStep {
   stepId: string
   toolName: string
-  summary: string
-  /**
-   * The card's header as the terminal words it ("Read plans/100.md lines 1-96",
-   * "Ran ls", "Saved notes"), from the engine — the gateway sends it with the step and
-   * with every stored row. The summary stands in only for an older payload that
-   * lacks it.
-   */
-  header?: string
-  /**
-   * The header in parts (plan 135): the page lays them out and words the
-   * action in the reader's language. Absent on a payload older than that.
-   */
-  headerParts?: HeaderParts
   /**
    * The call's input as the engine recorded it (the full shell command is
    * input.command); read from the started step or the stored tool meta.
@@ -475,6 +531,10 @@ export interface SubagentToolStep {
   /** The user's words when they refused this call (tool_meta.deny_feedback). */
   denyFeedback?: string
   status: string
+  /**
+   * The streamed tail a still-running call reported through tool_output_delta.
+   * Never persisted: a settled card renders its body from cardFacts.
+   */
   output?: string
   error?: string
   retainAsHistory?: boolean
@@ -503,30 +563,16 @@ export interface SubagentToolStep {
    * its stored display body stay out of the conversation.
    */
   subagentCall?: SubagentCall
-  /** A shell call's card facts (plan 135), from the gateway. */
-  shellCard?: ShellCard
-  /** A file tool's diff (plan 135): edit_file / write_file. */
-  fileDiff?: FileDiffFacts
-  /**
-   * The call's answer for a reader, when its body is the answer itself rather
-   * than text a renderer shaped: the answer's fields, or its text, read by the
-   * engine (pkg/tool ReadToolAnswer) — the card lists them where it would
-   * otherwise print the JSON the answer arrived in.
-   */
-  readableAnswer?: ReadableAnswer
   /**
    * The call's versioned card facts (plan 521B): what the call is about, from
-   * the gateway's card_facts. Every card branch prefers them; a payload
-   * written before facts — or whose document is missing, malformed or of an
-   * unknown version — leaves this undefined and the card reads the legacy
-   * fields exactly as before.
+   * the gateway's card_facts. Every card branch renders from them (plan
+   * 521E): without usable facts the card draws its head alone.
    */
   cardFacts?: CardFacts
   /**
    * The call's structured result, when the socket carried one (plan 153): a
    * `present_files` completion's `presented[]`, the `exit_plan_mode` envelope
-   * with its `artifact`. A reloaded row carries only its display body, so a
-   * card that needs more than words keeps that body as its account.
+   * with its `artifact`.
    */
   result?: Record<string, unknown>
   /**
@@ -587,71 +633,32 @@ export function parseStoredToolCalls(partsJson?: string | null): StoredToolCall[
 }
 
 /**
- * parseToolDisplayPart reads the formatted completion card the runtime stores
- * beside a tool result. Its body is what the terminal showed the user; the
- * model-facing JSON in the row's own content is not, and must never be rendered
- * as prose.
- */
-/**
  * The body a plan-review gate's persisted denial carries when a delivered
  * review — never the user — closed it. It is the runtime's internal handoff
- * key: no surface renders it, and every replay projection that meets it drops
- * the row whole. Must stay byte-identical with the runtime's
- * tool.PlanReviewDeliveredDisplayKey.
+ * key used on approval records: no surface renders it as a card body. Must
+ * stay byte-identical with the runtime's tool.PlanReviewDeliveredDisplayKey.
  */
 export const PLAN_REVIEW_DELIVERED_KEY = 'Plan review delivered — the planner is revising the plan.'
 
 /**
- * The body a tool row carries when the run never started that call because a
- * queued user message took the turn first. The call never ran, so no surface
- * draws it: every replay projection that meets the key drops the row whole.
- * Must stay byte-identical with the runtime's
- * tool.SteerPreemptedDisplayKey.
- */
-export const STEER_PREEMPTED_KEY = 'Not run — a queued user message took the turn first.'
-
-/**
  * isPlanReviewDeliveredRow reports whether a stored tool row is the delivery
  * drop key: such a row is internal handoff plumbing, so the timeline draws
- * nothing for it. The row's card facts name the same verdict by its reason
- * key (plan 521B); the legacy body stays the fallback.
+ * nothing for it. The row's card facts name the verdict by its reason key.
  */
-function isPlanReviewDeliveredRow(row: { partsJson?: string | null; cardFacts?: CardFacts | null }): boolean {
-  if (String(cardFactsFrom(row.cardFacts)?.reason ?? '').trim() === 'plan_review_delivered') return true
-  return String(parseToolDisplayPart(row.partsJson).body ?? '').trim() === PLAN_REVIEW_DELIVERED_KEY
+function isPlanReviewDeliveredRow(row: { cardFacts?: CardFacts | null }): boolean {
+  return String(cardFactsFrom(row.cardFacts)?.reason ?? '').trim() === 'plan_review_delivered'
 }
-
-/**
- * The body a tool row carries when the run never started that call because a
- * refusal without words stopped the turn (plan 129). Like a preempted call,
- * it never ran: every replay projection that meets the key drops the row
- * whole. Must stay byte-identical with the runtime's
- * tool.RejectionStoppedDisplayKey.
- */
-export const REJECTION_STOPPED_KEY = 'Not run — the user refused a call in this response and stopped the turn.'
-
-/**
- * The body a tool row carries when the run never started that call because
- * the turn was cancelled first — Esc while an earlier call of the same reply
- * was running. Like a preempted call, it never ran: every replay projection
- * that meets the key drops the row whole. Must stay byte-identical with the
- * runtime's tool.CancelledBeforeStartDisplayKey.
- */
-export const CANCELLED_BEFORE_START_KEY = 'Not run — the turn was cancelled before this call started.'
 
 /**
  * isHiddenRunRow reports whether a stored tool row is the drop key of a call
  * the run never started — a queued user message took the turn from it, a
  * refusal without words stopped the turn before it, or the turn was cancelled
  * first. The call never ran, so the timeline draws nothing for it. The row's
- * card facts carry the same verdict as a reason key (plan 521B); the legacy
- * body stays the fallback.
+ * card facts carry the verdict as a reason key.
  */
-export function isHiddenRunRow(row: { partsJson?: string | null; cardFacts?: CardFacts | null }): boolean {
+export function isHiddenRunRow(row: { cardFacts?: CardFacts | null }): boolean {
   const reason = String(cardFactsFrom(row.cardFacts)?.reason ?? '').trim()
-  if (reason === 'steer_preempted' || reason === 'rejection_stopped' || reason === 'cancelled_before_start') return true
-  const body = String(parseToolDisplayPart(row.partsJson).body ?? '').trim()
-  return body === STEER_PREEMPTED_KEY || body === REJECTION_STOPPED_KEY || body === CANCELLED_BEFORE_START_KEY
+  return reason === 'steer_preempted' || reason === 'rejection_stopped' || reason === 'cancelled_before_start'
 }
 
 /**
@@ -660,31 +667,24 @@ export function isHiddenRunRow(row: { partsJson?: string | null; cardFacts?: Car
  * surface, and neither does an answer the surface already stated in its own
  * line: a walk-away's only record is the approval confirmation line, and a
  * refusal without words has none either — so like a delivered review's row,
- * these draw nothing whole. The row's card facts state the same call; the
- * stored tool meta stays the fallback.
+ * these draw nothing whole. The row's card facts state the same call.
  */
-function isCardlessExitRow(row: { partsJson?: string | null; cardFacts?: CardFacts | null }): boolean {
+function isCardlessExitRow(row: { cardFacts?: CardFacts | null }): boolean {
   const facts = cardFactsFrom(row.cardFacts)
-  if (facts && stepHoldsNoCard({
+  if (!facts) return false
+  return stepHoldsNoCard({
     toolName: String(facts.tool ?? '').trim(),
     status: String(facts.status ?? '').trim(),
     denyFeedback: String(facts.denyFeedback ?? '').trim(),
-  })) return true
-  const meta = toolMetaRecord(parseToolDisplayPart(row.partsJson).toolMetaJson)
-  return stepHoldsNoCard({
-    toolName: metaString(meta, 'tool_name'),
-    status: metaString(meta, 'status'),
-    denyFeedback: metaString(meta, 'deny_feedback'),
   })
 }
 
 /**
- * parseToolDisplayPart reads the formatted completion card the runtime stores
- * beside a tool result. Its body is what the terminal showed the user; the
- * model-facing JSON in the row's own content is not, and must never be rendered
- * as prose.
+ * parseToolDisplayPart reads the tool meta a stored display part carries.
+ * New rows store facts beside it; the model-facing JSON in the row's own
+ * content is never rendered as prose.
  */
-export function parseToolDisplayPart(partsJson?: string | null): { body?: string; summary?: string; toolMetaJson?: string } {
+export function parseToolDisplayPart(partsJson?: string | null): { toolMetaJson?: string } {
   const raw = String(partsJson ?? '').trim()
   if (!raw) return {}
   let parts: unknown
@@ -699,8 +699,6 @@ export function parseToolDisplayPart(partsJson?: string | null): { body?: string
     const record = part as Record<string, unknown>
     if (String(record.type ?? '') !== 'tool_display') continue
     return {
-      body: String(record.body ?? '').trim() || undefined,
-      summary: String(record.summary ?? '').trim() || undefined,
       toolMetaJson: String(record.tool_meta_json ?? '').trim() || undefined,
     }
   }
@@ -844,43 +842,6 @@ export function toolCallTarget(toolName: string, argsJSON: string): string {
 export type AnsweredAskEntry = { question: string; answers: string[] }
 
 /**
- * answeredAskEntries reads a question call's settled display body back into the
- * shape the card draws.
- *
- * The body is the runtime's own formatting of the same structured answer the
- * actions table keeps (pkg/tool/format.go FormatUserInteractionResult): one
- * line per question, each answer on its own line prefixed with an arrow, and a
- * continuation of a long answer indented under it. Reading it here keeps the
- * thread and the terminal saying the same thing — the alternative is a second
- * formatting of the same answer, which is the drift this card exists to stop.
- */
-export function answeredAskEntries(content: string): AnsweredAskEntry[] {
-  const entries: AnsweredAskEntry[] = []
-  let current: AnsweredAskEntry | null = null
-  for (const raw of String(content ?? '').replace(/\r/g, '').split('\n')) {
-    if (!raw.trim()) continue
-    const indented = raw.startsWith('    ')
-    const answer = raw.match(/^\s*→\s?(.*)$/)
-    if (answer) {
-      if (!current) {
-        current = { question: '', answers: [] }
-        entries.push(current)
-      }
-      current.answers.push(answer[1] ?? '')
-      continue
-    }
-    // A deeper line under an answer is that answer still being written.
-    if (indented && current && current.answers.length) {
-      current.answers[current.answers.length - 1] += `\n${raw.trim()}`
-      continue
-    }
-    current = { question: raw.trim(), answers: [] }
-    entries.push(current)
-  }
-  return entries.filter((entry) => entry.question || entry.answers.length)
-}
-
-/**
  * answeredAskEntriesFromFacts reads a settled question's entries out of the
  * card facts (plan 521B): each question in its own words — the header when a
  * question names none — then the answer's selections and, last, whatever the
@@ -954,19 +915,23 @@ export function isSubagentDispatchTool(name: string): boolean {
  * canceledToolStep is the card for a call the transcript shows as issued but
  * never as run: a gate the user canceled, or a call an interruption stopped.
  * Its status is the same "canceled" the terminal stamps on a pending card when a
- * run aborts, so both surfaces agree the call never ran. The head names what the
- * call was aimed at; the state word says it was canceled — never "denied",
- * because nobody was asked (a YOLO conversation asks for nothing).
+ * run aborts, so both surfaces agree the call never ran, and its card is
+ * synthesized as canceled facts.
  */
-export function canceledToolStep(call: StoredToolCall, header?: string, parts?: HeaderParts): SubagentToolStep {
+export function canceledToolStep(call: StoredToolCall): SubagentToolStep {
   const target = toolCallTarget(call.name, call.arguments)
+  const cardFacts: CardFacts = {
+    v: 1,
+    tool: String(call.name ?? '').trim(),
+    status: 'canceled',
+    action: 'Canceled',
+    ...(target ? { target } : {}),
+  }
   return {
     stepId: call.id,
     toolName: call.name,
-    summary: target || String(call.name ?? '').trim(),
-    ...(header ? { header } : {}),
-    ...(parts ? { headerParts: parts } : {}),
     status: 'canceled',
+    cardFacts,
   }
 }
 
@@ -1025,29 +990,34 @@ function firstLine(text: string): string {
 }
 
 /**
- * headerPartsFromPayload reads the gateway's header_parts off a live step
- * payload. An object with a non-empty action is the shape the engine sends; a
- * payload older than plan 135 carries none, and the card then words itself
- * from the joined header alone.
+ * factsHeaderParts is the card head a facts document describes, in the
+ * localisable parts ToolHeader lays out: the engine's action, target and
+ * suffix, plus the duration word the facts' durationMs derives the way the
+ * engine words it (pkg/tool DisplayHeaderParts).
  */
-function headerPartsFromPayload(payload: Record<string, unknown>): HeaderParts | undefined {
-  const raw = payload.headerParts
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const parts = raw as Record<string, unknown>
-  const action = String(parts.action ?? '').trim()
+export function factsHeaderParts(facts: CardFacts | undefined): HeaderParts | undefined {
+  if (!facts) return undefined
+  const action = String(facts.action ?? '').trim()
   if (!action) return undefined
+  const target = String(facts.target ?? '').trim()
+  const suffix = String(facts.suffix ?? '').trim()
+  const ms = Number(facts.durationMs ?? 0) || 0
+  const status = String(facts.status ?? '').trim().toLowerCase()
+  let duration = ''
+  if (status === 'running') duration = ms >= 1000 ? formatElapsedMs(ms) : ''
+  else if (status === 'completed' || status === 'failed') duration = formatToolDurationMs(ms)
   return {
     action,
-    ...(String(parts.target ?? '').trim() ? { target: String(parts.target).trim() } : {}),
-    ...(String(parts.suffix ?? '').trim() ? { suffix: String(parts.suffix).trim() } : {}),
-    ...(String(parts.duration ?? '').trim() ? { duration: String(parts.duration).trim() } : {}),
+    ...(target ? { target } : {}),
+    ...(suffix ? { suffix } : {}),
+    ...(duration ? { duration } : {}),
   }
 }
 
 /**
- * shellCardFromRaw shapes a shell card's facts as the engine sends them — the
- * gateway's shell_card or a CardFacts result's shell branch, camel-cased on
- * both paths. An object that is not the engine's shape is not a shell card.
+ * shellCardFromRaw shapes a shell card's facts as the engine sends them —
+ * a CardFacts result's shell branch, camel-cased. An object that is not the
+ * engine's shape is not a shell card.
  */
 export function shellCardFromRaw(raw: unknown): ShellCard | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
@@ -1253,8 +1223,7 @@ export function readableAnswerFrom(raw: unknown): ReadableAnswer | undefined {
  * (plan 521B): the one JSON object the gateway sends under card_facts, whose
  * version this build reads and whose tool it names. Anything else — missing,
  * a stringified document, a malformed object, an unknown version — is no
- * facts at all, and the card falls back to the legacy fields exactly as it
- * did before facts existed.
+ * facts at all.
  */
 export function cardFactsFrom(raw: unknown): CardFacts | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
@@ -1265,10 +1234,9 @@ export function cardFactsFrom(raw: unknown): CardFacts | undefined {
 }
 
 /**
- * fileDiffFromRaw reads the turn diff facts as the engine sends them — the
- * gateway's file_diff or a CardFacts result's file.diff, camel-cased on both
- * paths: the diff the card opens with, and (legacy only) the rest of the body
- * after it.
+ * fileDiffFromRaw reads a CardFacts result's file.diff as the page's file
+ * diff facts: the diff the card opens with, and the rest of the body after it
+ * when the facts carried one.
  */
 export function fileDiffFromRaw(raw: unknown): FileDiffFacts | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
@@ -1282,16 +1250,6 @@ export function fileDiffFromRaw(raw: unknown): FileDiffFacts | undefined {
     ...(stringOrUndefined(diff.unifiedDiff) ? { unifiedDiff: String(diff.unifiedDiff) } : {}),
     ...(stringOrUndefined(diff.rest) ? { rest: String(diff.rest) } : {}),
   }
-}
-
-/**
- * fileDiffFromPayload reads the file_diff an edit_file / write_file row or
- * completion carries: the turn diff the card opens with, and the rest of the
- * body after it (diagnostics and the like) for the surface to render as it
- * always has.
- */
-function fileDiffFromPayload(payload: Record<string, unknown>): FileDiffFacts | undefined {
-  return fileDiffFromRaw(payload.fileDiff)
 }
 
 /**
@@ -1339,34 +1297,21 @@ export function toolStepFromPayload(
   const input = payload.input && typeof payload.input === 'object' && !Array.isArray(payload.input)
     ? payload.input as Record<string, unknown>
     : undefined
-  const headerParts = headerPartsFromPayload(payload)
   // The facts ride the live payload the gateway builds for a call (plan
   // 521B): the running identity while it runs, the whole document once it
-  // settles. Absent on a payload written before facts, and omitted rather
-  // than set to undefined so a completion merge never wipes them.
+  // settles. Every card branch renders from them (plan 521E).
   const cardFacts = cardFactsFrom(payload.cardFacts)
-  // The shell card, the turn diff and the readable answer ride the completion
-  // only (plan 135): the gateway reads them from the finished body, so a
-  // started step carries none and must not have them set — a present-but-
-  // undefined key would wipe nothing here, but the merge in upsert spreads
-  // this object over the started card.
-  const shellCard = completed ? shellCardFromRaw(payload.shellCard) : undefined
-  const fileDiff = completed ? fileDiffFromPayload(payload) : undefined
-  const readableAnswer = completed ? readableAnswerFrom(payload.readableAnswer) : undefined
   // The structured result rides the completion only, and only when the engine
-  // sent a map (plan 153): the card draws its files from it, and everything
-  // else about the call comes from the body.
+  // sent a map (plan 153): the card draws its files from it.
   const result = completed ? toolResultFromPayload(payload.output) : undefined
   return {
     stepId: String(payload.stepId ?? '').trim() || fallbackStepId,
     toolName: String(payload.toolName ?? '').trim(),
-    summary: subagentStepSummary(payload),
-    ...(String(payload.header ?? '').trim() ? { header: String(payload.header).trim() } : {}),
-    ...(headerParts ? { headerParts } : {}),
     ...(input ? { input } : {}),
     ...(denyFeedback ? { denyFeedback } : {}),
     status: subagentStepStatus(payload, completed),
-    output: completed ? String(payload.displayBody ?? '').trim() || undefined : undefined,
+    // A completion clears the streamed tail the running card collected.
+    output: undefined,
     error: String(payload.error ?? '').trim() || undefined,
     retainAsHistory: payload.retainAsHistory === true,
     category: metaString(meta, 'category') || undefined,
@@ -1375,9 +1320,6 @@ export function toolStepFromPayload(
     ...previewFieldsFromMeta(meta),
     subagentCall: subagentCallFromMeta(meta),
     ...(cardFacts ? { cardFacts } : {}),
-    ...(shellCard ? { shellCard } : {}),
-    ...(fileDiff ? { fileDiff } : {}),
-    ...(readableAnswer ? { readableAnswer } : {}),
     ...(result ? { result } : {}),
     ...(metaBool(meta, 'plan_only') || result?.plan_only === true || result?.planOnly === true ? { planOnly: true } : {}),
     durationSeconds: Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : undefined,
@@ -1424,74 +1366,41 @@ export function stepShowsHeadOnly(step: { toolName: string }): boolean {
 }
 
 /**
- * STOPPED_CALL_BODY is what a call the user stopped says as its card body.
- * Bound to the runtime's tool.StoppedCallDisplayBody: the sentence is the
- * engine's, so changing it in one place means changing it in both.
- */
-export const STOPPED_CALL_BODY = 'You stopped this call before it finished.'
-
-/**
  * stoppedCardSaysNothing reports whether a call a stop settled as canceled
- * would draw a card with nothing in it: a head that names no subject and a body
- * with no output. The page already says the run was stopped - the
- * conversation's own stop line, a subagent's own one - so such a card only
- * repeats it (owner 2026-11-23). Bound to the runtime's
- * tool.StoppedCardSaysNothing.
- *
- * A payload with no headerParts keeps its card: an older row carries nothing to
- * judge by, and dropping a record we cannot read loses information. The parts
- * the page holds are the started phase's - the runtime recomputes them from the
- * canceled step - so an edge-case tool can keep its card here while the
- * terminal drops it.
+ * would draw a card with nothing in it: a head that names no subject. The
+ * page already says the run was stopped - the conversation's own stop line, a
+ * subagent's own one — so such a card only repeats it (owner 2026-11-23).
+ * Bound to the runtime's tool.StoppedCardSaysNothingFacts: the facts carry
+ * the canceled head's target and suffix.
  */
 export function stoppedCardSaysNothing(step: SubagentToolStep): boolean {
-  if (String(step.status ?? '').trim().toLowerCase() !== 'canceled') return false
-  // The generic stop sentence is about the stop, not about this call, so it is
-  // not content: a card that names no subject and holds only it still says
-  // nothing.
-  const body = String(step.output ?? '').trim()
-  if (body && body !== STOPPED_CALL_BODY) return false
-  const parts = step.headerParts
-  if (!parts) return false
-  return !String(parts.target ?? '').trim() && !String(parts.suffix ?? '').trim()
+  const facts = cardFactsFrom(step.cardFacts)
+  if (!facts) return false
+  if (String(facts.status ?? '').trim().toLowerCase() !== 'canceled') return false
+  return !String(facts.target ?? '').trim() && !String(facts.suffix ?? '').trim()
 }
 
 /**
- * toolStepFromRow rebuilds one card from a persisted tool row. A subagent_*
- * row carries its card facts as the gateway's own field — the stored display
- * part is what the surface once showed, and the subagent card never reads it.
- * When a row carries none, the card is left without a body rather than
- * falling back to the model-facing result, which was never meant to be read.
+ * toolStepFromRow rebuilds one card from a persisted tool row. The row's card
+ * facts are its display data (plan 521E); the stored tool meta names the tool
+ * and status the facts carry as well.
  */
-export function toolStepFromRow(row: { toolStepId?: string | null; toolMetaJson?: string | null; partsJson?: string | null; subagentCall?: SubagentCall | null; header?: string; headerParts?: HeaderParts | null; shellCard?: ShellCard | null; fileDiff?: FileDiffFacts | null; readableAnswer?: unknown; cardFacts?: CardFacts | null; error?: string }, call?: StoredToolCall): SubagentToolStep {
+export function toolStepFromRow(row: { toolStepId?: string | null; toolMetaJson?: string | null; partsJson?: string | null; subagentCall?: SubagentCall | null; cardFacts?: CardFacts | null; error?: string }, call?: StoredToolCall): SubagentToolStep {
   const display = parseToolDisplayPart(row.partsJson)
   const meta = { ...toolMetaRecord(row.toolMetaJson), ...toolMetaRecord(display.toolMetaJson) }
   const toolName = metaString(meta, 'tool_name') || String(call?.name ?? '').trim()
-  const summary = String(display.summary ?? '').trim() || metaString(meta, 'invocation') || toolName
   const status = metaString(meta, 'status') || 'completed'
-  const header = String(row.header ?? '').trim()
-  const headerParts = row.headerParts && String(row.headerParts.action ?? '').trim()
-    ? row.headerParts
-    : undefined
   const input = meta.input && typeof meta.input === 'object' && !Array.isArray(meta.input)
     ? meta.input as Record<string, unknown>
     : undefined
-  const readableAnswer = readableAnswerFrom(row.readableAnswer)
   const denyFeedback = metaString(meta, 'deny_feedback')
-  // A row written since plan 521A carries its card facts beside the legacy
-  // fields; a row written before carries none, and the card reads the legacy
-  // fields exactly as it did.
   const cardFacts = cardFactsFrom(row.cardFacts)
   return {
     stepId: String(row.toolStepId ?? '').trim() || String(call?.id ?? '').trim(),
     toolName,
-    summary,
-    ...(header ? { header } : {}),
-    ...(headerParts ? { headerParts } : {}),
     ...(input ? { input } : {}),
     ...(denyFeedback ? { denyFeedback } : {}),
     status,
-    output: display.body,
     // A failed row's reason, read back by the gateway out of the stored body
     // (plan 425 D2): the reloaded card shows the sentence the live one showed
     // instead of re-rendering the failure envelope as Markdown.
@@ -1502,9 +1411,6 @@ export function toolStepFromRow(row: { toolStepId?: string | null; toolMetaJson?
     ...previewFieldsFromMeta(meta),
     subagentCall: row.subagentCall ?? undefined,
     ...(cardFacts ? { cardFacts } : {}),
-    ...(row.shellCard ? { shellCard: row.shellCard } : {}),
-    ...(row.fileDiff ? { fileDiff: row.fileDiff } : {}),
-    ...(readableAnswer ? { readableAnswer } : {}),
     // A kept-plan exit says so on the row's own meta (plans 148/153), so a
     // reloaded card keeps the fact the live one showed.
     ...(metaBool(meta, 'plan_only') ? { planOnly: true } : {}),
@@ -1719,16 +1625,12 @@ export function conversationFromTranscript(
       // (from its execution's events): a second, canceled card for the same
       // call would be a card the terminal does not show.
       if (!answer && isSubagentDispatchTool(String(call.name ?? ''))) continue
-      // The header a never-run call reads comes from the assistant row's
-      // call_header_list — a list, not a map, because the camel-casing the
-      // responses pass through rewrites a call id used as a map key.
-      const canceledHeader = row.callHeaderList?.find((entry) => entry.callId === call.id)
+      // A call with no tool row never ran: the gate the user canceled, or a
+      // call an interruption stopped. It is a card all the same, and a
+      // canceled one - the same thing the terminal shows for it.
       current.blocks = [...(current.blocks ?? []), {
         kind: 'tool',
-        // A call with no tool row never ran: the gate the user canceled, or a
-        // call an interruption stopped. It is a card all the same, and a
-        // canceled one - the same thing the terminal shows for it.
-        step: answer ? toolStepFromRow(answer, call) : canceledToolStep(call, canceledHeader?.header, canceledHeader?.parts),
+        step: answer ? toolStepFromRow(answer, call) : canceledToolStep(call),
       }]
     }
     applyTranscriptRowMetadata(current, row, renderPlan)
@@ -1882,14 +1784,21 @@ function toolStepPending(step: SubagentToolStep): boolean {
  */
 export function cancelPendingToolBlocks(blocks: TimelineBlock[]): TimelineBlock[] {
   return blocks
-    .map((block) => (
-      block.kind === 'tool' && toolStepPending(block.step)
-        ? { ...block, step: { ...block.step, status: 'canceled' } }
-        : block
-    ))
+    .map((block) => {
+      if (block.kind !== 'tool' || !toolStepPending(block.step)) return block
+      const facts = block.step.cardFacts
+      return {
+        ...block,
+        step: {
+          ...block.step,
+          status: 'canceled',
+          ...(facts ? { cardFacts: { ...facts, status: 'canceled', action: 'Canceled', suffix: '' } } : {}),
+        },
+      }
+    })
     // A card the stop left with nothing to say is dropped rather than re-badged
     // as "Canceled / (no output)": the turn's own stop line is the one account
-    // of it (tool.StoppedCardSaysNothing).
+    // of it (tool.StoppedCardSaysNothingFacts).
     .filter((block) => !(block.kind === 'tool' && stoppedCardSaysNothing(block.step)))
 }
 
@@ -2390,23 +2299,6 @@ export function normalizeApprovalDecision(raw: string): string {
   return String(raw ?? '').trim().toLowerCase() || 'resolved'
 }
 
-/**
- * subagentStepSummary is the one line the terminal puts on a tool card
- * ("running git diff", "ran read_file · 42 bytes"). The runtime computes it and
- * sends it with the step, so both surfaces label the same call the same way;
- * the invocation and the tool name stand in when an older payload lacks it.
- */
-function subagentStepSummary(payload: Record<string, unknown>): string {
-  const meta = subagentStepMeta(payload)
-  const summary = String(payload.summary ?? '').trim()
-  if (summary) return summary
-  const invocation = String(meta.invocation ?? '').trim()
-  if (invocation) return invocation
-  const description = String(payload.description ?? '').trim()
-  if (description) return description
-  return String(payload.toolName ?? '').trim()
-}
-
 export type SessionMode = 'agent' | 'plan'
 export type RuntimeStatusKind = 'idle' | 'working' | 'reconnecting'
 
@@ -2468,7 +2360,7 @@ export function emptyContextRuntimeSignals(): ContextRuntimeSignals {
   return { compactVersion: 0, budgetVersion: 0, activeRunId: undefined }
 }
 
-import { getErrorMessage, forebrainApi, GatewayHttpError, modelEventLabel, openForebrainChatSocket, type ChatAttachmentRecord, type ChatMessageRecord, type ModelCatalogListing, type RunInputResponse, type SessionContextDebug, type PeerAgentRow, type PeerFileRow, type PeerHeldRow } from '@/lib/api'
+import { getErrorMessage, forebrainApi, GatewayHttpError, openForebrainChatSocket, type ChatAttachmentRecord, type ChatMessageRecord, type ModelCatalogListing, type RunInputResponse, type SessionContextDebug, type PeerAgentRow, type PeerFileRow, type PeerHeldRow } from '@/lib/api'
 
 /**
  * The drawer's own view of the machine (plan 200 §3): the files being edited
@@ -3205,7 +3097,7 @@ export function subagentCallView(
     headerKey: phase === 'canceled' ? 'subagentCard.canceled' : `subagentCard.${verb}.${phase}`,
     headerCount,
     headerDuration,
-    ...(phase === 'canceled' ? { canceledLabel: String(step.summary ?? '').trim() || step.toolName } : {}),
+    ...(phase === 'canceled' ? { canceledLabel: String(step.cardFacts?.target ?? '').trim() || step.toolName } : {}),
     ...(drawnCallError ? { callError: drawnCallError } : {}),
     ...(breakdown ? { breakdown } : {}),
     rows,
@@ -3624,7 +3516,6 @@ export function useChatStream() {
       upsertSubagentExecutionBlock(evt, stepId, {
         stepId,
         toolName: '',
-        summary: title || task || agentType,
         status: 'running',
         subagentCall: {
           verb: 'run',
@@ -3690,7 +3581,6 @@ export function useChatStream() {
       upsertSubagentExecutionBlock(evt, stepId, {
         stepId,
         toolName: '',
-        summary: String(payload.agentType ?? '').trim() || agentId,
         status: 'completed',
         subagentCall: {
           verb: 'run',
@@ -3720,13 +3610,11 @@ export function useChatStream() {
     const completed = evt.type === 'tool_call_completed'
     const step = toolStepFromPayload(payload, completed, `${payload.toolName ?? 'tool'}-${evt.id ?? ''}`)
     // The row names the call with the very words its own card head draws
-    // (headerLine over the engine's parts) — the terminal's fanoutToolLabel
-    // rule. The invocation label is raw argument JSON for a process call, which
-    // read "process {…}" beside a head saying "Started background process <cmd>"
-    // (owner 2026-11-27); it stands in only for a payload that carries no
-    // header, the way the card's own title falls back.
-    const label = (step.headerParts ? headerLine(step.headerParts, currentLocale.value === 'zh' ? 'zh' : 'en') : '')
-      || step.header
+    // (headerLine over the facts' parts) — the terminal's fanoutToolLabel
+    // rule. The invocation label stands in only for a payload that carries
+    // no facts head, the way the card's own title falls back.
+    const parts = factsHeaderParts(step.cardFacts)
+    const label = (parts ? headerLine(parts, currentLocale.value === 'zh' ? 'zh' : 'en') : '')
       || String(subagentStepMeta(payload).invocation ?? '').trim()
       || step.toolName
     countSubagentTool(agentId, step.stepId, label)
@@ -6046,17 +5934,9 @@ export function useChatStream() {
     if (evt.type === 'plan_review_started') {
       const reviewId = String(payload.reviewId ?? '').trim()
       if (!reviewId) return
-      const model = String(payload.model ?? '').trim()
-      const label = modelEventLabel({
-        provider: String(payload.provider ?? '').trim(),
-        model,
-        modelName: String(payload.modelName ?? '').trim(),
-        catalogProvider: String(payload.catalogProvider ?? '').trim(),
-      })
       const step = {
         stepId: reviewId,
         toolName: '',
-        summary: label ? `review the plan with ${label}` : 'review the plan',
         status: 'running',
         subagentCall: {
           verb: 'review',
@@ -7630,7 +7510,6 @@ export function useChatStream() {
 					step: {
 					  stepId,
 					  toolName: '',
-					  summary: firstLine(String(record.task ?? '')) || agentId,
 					  status: status === 'running' ? 'running' : 'completed',
 					  subagentCall: {
 						verb: 'run',

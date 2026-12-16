@@ -25,21 +25,20 @@
  * No component in ai-elements-vue draws a settled question record — the nearest
  * are `confirmation` (an accept/reject gate, which this is not) and `task`
  * (whose row this uses) — so the card is composed from the library's task row.
- * The entries come from the runtime's own settled body, so the web and the
- * terminal print the same question and the same answer; see answeredAskEntries.
+ * The entries come from the card's facts, so the web and the
+ * terminal print the same question and the same answer; see
+ * answeredAskEntriesFromFacts.
  */
 import { computed } from 'vue'
 import { TaskItem } from '@repo/elements/task'
-import { answeredAskEntries, type AnsweredAskEntry } from '@/composables/useChatStream'
+import type { AnsweredAskEntry } from '@/composables/useChatStream'
 
 const props = defineProps<{
-  /** The runtime's settled body, parsed for entries when the caller passes none. */
-  text: string
   /** The settled entries themselves (the card facts' questions and answers, plan 521B). */
-  entries?: AnsweredAskEntry[]
+  entries: AnsweredAskEntry[]
 }>()
 
-const entries = computed(() => props.entries ?? answeredAskEntries(props.text))
+const entries = computed(() => props.entries)
 </script>
 
 <style scoped>

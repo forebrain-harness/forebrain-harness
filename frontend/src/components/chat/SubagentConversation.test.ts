@@ -210,7 +210,7 @@ describe('SubagentConversation', () => {
         record: record({
           blocks: [
             { kind: 'prompt', text: 'probe the network' },
-            { kind: 'tool', step: { stepId: 'c1', toolName: 'shell', summary: 'ran ls', header: 'Ran ls', status: 'completed' } },
+            { kind: 'tool', step: { stepId: 'c1', toolName: 'shell',   status: 'completed' } },
             {
               kind: 'letter', id: 'l1', fromName: 'forebrain-harness-28', mark: '28', tone: 1,
               body: 'do not touch liveness.go',
@@ -277,7 +277,7 @@ describe('SubagentConversation', () => {
         record: record({
           blocks: [
             { kind: 'prompt', text: 'probe the network' },
-            { kind: 'tool', step: { stepId: 'c1', toolName: 'shell', summary: 'ran ls', header: 'Ran ls', status: 'completed' } },
+            { kind: 'tool', step: { stepId: 'c1', toolName: 'shell',   status: 'completed' } },
             {
               kind: 'process-exit', id: 'p1',
               body: '`job`\nterminated by signal 9\n\nboom\n\nlog: /tmp/job.log',
@@ -332,7 +332,6 @@ describe('SubagentConversation', () => {
               step: {
                 stepId: 'call-1',
                 toolName: 'subagent_run',
-                summary: 'run 1 task',
                 status: 'running',
                 subagentCall: { verb: 'run', tasks: [{ index: 0, key: 'subagent-9a1f', title: 'look at the middleware', agentType: 'explore', status: 'running' }] },
               },
@@ -362,7 +361,7 @@ describe('SubagentConversation', () => {
             { kind: 'prompt', text: 'answer briefly' },
             { kind: 'thinking', text: 'weighing it', open: false, startedAt: 0, durationMs: 1000 },
             { kind: 'assistant', text: 'here is the answer', open: false },
-            { kind: 'tool', step: { stepId: 'c1', toolName: 'shell', summary: 'ran ls', header: 'Ran ls', status: 'completed' } },
+            { kind: 'tool', step: { stepId: 'c1', toolName: 'shell',   status: 'completed' } },
             { kind: 'worked', id: 'worked:exec-1', durationMs: 60_000, finishedAt: new Date().toISOString() },
           ],
         }),

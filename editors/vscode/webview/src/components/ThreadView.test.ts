@@ -54,7 +54,17 @@ describe('the webview thread', () => {
   it('draws the turn as the activity line: thinking, the call, the answer', async () => {
     const wrapper = threadOf(messageWith([
       { kind: 'thinking', id: 't1', text: '想一想', open: false, startedAt: 1 },
-      { kind: 'tool', id: 'to1', step: { stepId: 's1', toolName: 'shell', summary: 'ls', header: 'Ran ls', status: 'success', output: 'ok' } },
+      { kind: 'tool', id: 'to1', step: {
+        stepId: 's1', toolName: 'shell', status: 'success',
+        cardFacts: {
+          v: 1, tool: 'shell', status: 'success', action: 'Ran', target: 'ls',
+          result: { shell: {
+            stdout: 'ok', stderr: '', exitCode: 0,
+            stdoutOmittedBytes: 0, stderrOmittedBytes: 0, omittedBytes: 0,
+            retrieveId: 0, spoolOmittedBytes: 0, files: [], notes: [],
+          } },
+        },
+      } },
       { kind: 'assistant', id: 'as1', text: '中间回答', open: false },
     ]))
     expect(wrapper.findComponent(ThinkingCard).exists()).toBe(true)
@@ -67,7 +77,10 @@ describe('the webview thread', () => {
 
   it('draws a failed call through the same card, whose danger colouring is the card\'s own', () => {
     const wrapper = threadOf(messageWith([
-      { kind: 'tool', id: 'to2', step: { stepId: 's2', toolName: 'shell', summary: 'ls', header: 'Ran ls', status: 'failed', error: 'boom' } },
+      { kind: 'tool', id: 'to2', step: {
+        stepId: 's2', toolName: 'shell', status: 'failed', error: 'boom',
+        cardFacts: { v: 1, tool: 'shell', status: 'failed', action: 'Failed to run', target: 'ls', errorText: 'boom' },
+      } },
     ]))
     const card = wrapper.findComponent(ToolCallCard)
     expect(card.exists()).toBe(true)
@@ -78,7 +91,10 @@ describe('the webview thread', () => {
     const card = mount(ToolCallCard, {
       props: {
         open: true,
-        step: { stepId: 's3', toolName: 'peer_send', summary: 'Could not send a message to x', status: 'failed', error: 'no agent named "x"' },
+        step: {
+          stepId: 's3', toolName: 'peer_send', status: 'failed', error: 'no agent named "x"',
+          cardFacts: { v: 1, tool: 'peer_send', status: 'failed', action: 'Failed to send' },
+        },
       },
     })
     expect(card.find('.tool-body-error').text()).toBe('no agent named "x"')
@@ -94,10 +110,8 @@ describe('the webview thread', () => {
         step: {
           stepId: 'cap-1',
           toolName: 'capture',
-          summary: 'screenshot',
-          header: 'Captured screen 0.6s',
-          headerParts: { action: 'Captured screen', duration: '0.6s' },
           status: 'completed',
+          cardFacts: { v: 1, tool: 'capture', status: 'completed', action: 'Captured screen', durationMs: 600 },
         },
       },
     ]))
@@ -121,12 +135,12 @@ describe('the webview thread', () => {
           step: {
             stepId: `${c.toolName}-${c.action}`,
             toolName: c.toolName,
-            summary: `${c.action.toLowerCase()} a.go`,
-            headerParts: { action: c.action, target: 'a.go' },
             status: 'completed',
-            fileDiff: {
-              path: 'a.go', added: c.added, deleted: c.deleted,
-              unifiedDiff: c.diff,
+            cardFacts: {
+              v: 1, tool: c.toolName, status: 'completed', action: c.action, target: 'a.go',
+              result: {
+                file: { path: 'a.go', diff: { path: 'a.go', added: c.added, deleted: c.deleted, unifiedDiff: c.diff } },
+              },
             },
           },
         },
@@ -150,7 +164,7 @@ describe('the webview thread', () => {
         open: true,
         scope: { sessionId: 's-1' },
         step: {
-          stepId: 'edit-facts', toolName: 'edit_file', summary: 'edited a.go', status: 'completed',
+          stepId: 'edit-facts', toolName: 'edit_file', status: 'completed',
           cardFacts: {
             v: 1, tool: 'edit_file', status: 'completed', action: 'Edited', target: '/repo/a.go', durationMs: 1500,
             result: { file: { path: '/repo/a.go', diff: { path: 'a.go', added: 1, deleted: 1, unifiedDiff: '@@ -1 +1 @@\n-old\n+new' } } },
@@ -170,7 +184,7 @@ describe('the webview thread', () => {
         open: true,
         scope: { sessionId: 's-1' },
         step: {
-          stepId: 'shell-facts', toolName: 'shell', summary: 'ran go vet', status: 'completed',
+          stepId: 'shell-facts', toolName: 'shell', status: 'completed',
           cardFacts: {
             v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'go vet',
             result: {
@@ -193,7 +207,10 @@ describe('the webview thread', () => {
 
   it('renders a subagent dispatch as its own card', () => {
     const wrapper = threadOf(messageWith([
-      { kind: 'subagent', id: 'sb1', stepId: 'sb-step', step: { stepId: 'sb-step', toolName: 'subagent', summary: 'plan-reviewer', header: 'plan-reviewer', status: 'running' } },
+      { kind: 'subagent', id: 'sb1', stepId: 'sb-step', step: {
+        stepId: 'sb-step', toolName: 'subagent', status: 'running',
+        cardFacts: { v: 1, tool: 'subagent', status: 'running' },
+      } },
     ]))
     const card = wrapper.findComponent(SubagentCallCard)
     expect(card.exists()).toBe(true)
@@ -330,7 +347,10 @@ describe('the webview thread', () => {
         ...base,
         messages: [messageWith([
           { kind: 'thinking', text: '\u60f3\u4e00\u60f3', open: false, startedAt: 0, durationMs: 4000 },
-          { kind: 'tool', step: { stepId: 'c1', toolName: 'shell', summary: 'ran ls', header: 'Ran ls', status: 'completed' } },
+          { kind: 'tool', step: {
+            stepId: 'c1', toolName: 'shell', status: 'completed',
+            cardFacts: { v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'ls' },
+          } },
           { kind: 'assistant', text: '\u5df2\u7ecf\u5220\u5b8c\u4e86', open: false },
         ] as TimelineBlock[], { workedDurationMs: 12_000 })],
       },
@@ -379,7 +399,10 @@ describe('the webview thread', () => {
     const wrapper = mount(ThreadView, {
       props: { ...base, messages: [messageWith([
         { kind: 'approval', id: 'ap0', actionId: 'act-1', toolStepId: 's1', actionKind: 'approve_action', status: 'pending' },
-        { kind: 'tool', id: 'to1', step: { stepId: 's1', toolName: 'shell', summary: 'rm -rf /tmp/x', header: 'Ran rm', status: 'awaiting_approval' } },
+        { kind: 'tool', id: 'to1', step: {
+          stepId: 's1', toolName: 'shell', status: 'awaiting_approval',
+          cardFacts: { v: 1, tool: 'shell', status: 'awaiting approval', action: 'Running', target: 'rm -rf /tmp/x' },
+        } },
       ])] },
       global: { provide: { [PendingActionsKey as symbol]: store } },
     })

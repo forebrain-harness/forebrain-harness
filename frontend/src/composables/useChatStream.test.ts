@@ -10,9 +10,6 @@ import { forebrainApi, GatewayHttpError } from '@/lib/api'
 import { lastSessionIdValue, persistLastSessionId } from '@/composables/useLastSession'
 import { liveBatchExecution, sessionBindCount } from '@/lib/batchExecution'
 import {
-  REJECTION_STOPPED_KEY,
-  STEER_PREEMPTED_KEY,
-  CANCELLED_BEFORE_START_KEY,
   applyAssistantRunEventMetadata,
   applyCompactionUpdate,
   appendGoalLine,
@@ -22,6 +19,7 @@ import {
   applyPlanUpdateToMessage,
   answeredAskEntriesFromFacts,
   cardFactsFrom,
+  factsHeaderParts,
   cancelPendingToolBlocks,
   computeWorkedDurationMs,
   formatRetryCountdown,
@@ -43,7 +41,6 @@ import {
   stepHoldsNoCard,
   stepShowsHeadOnly,
   stoppedCardSaysNothing,
-  STOPPED_CALL_BODY,
   timelineBlockKey,
   toolStepFromPayload,
   toolStepFromRow,
@@ -1937,14 +1934,20 @@ describe('useChatStream helpers', () => {
       runEvent('tool_call_started', {
         step_id: 'call-1',
         tool_name: 'shell',
-        summary: 'running rg caller',
+        card_facts: { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'rg caller' },
         tool_meta: { tool_name: 'shell', status: 'running', agent_id: 'task-explore-1' },
       })
       runEvent('tool_call_completed', {
         step_id: 'call-1',
         tool_name: 'shell',
-        summary: 'ran rg caller 3 matches',
-        display_body: 'pkg/run/subagent.go:1',
+        card_facts: {
+          v: 1,
+          tool: 'shell',
+          status: 'completed',
+          action: 'Ran',
+          target: 'rg caller 3 matches',
+          result: { shell: { stdout: 'pkg/run/subagent.go:1', stderr: '', exitCode: 0 } },
+        },
         tool_meta: { tool_name: 'shell', status: 'completed', agent_id: 'task-explore-1' },
       })
       runEvent('assistant_delta', { agent_id: 'task-explore-1', text: 'Three callers, all in pkg/run.' })
@@ -1996,7 +1999,18 @@ describe('useChatStream helpers', () => {
       expect(preamble).toMatchObject({ kind: 'assistant', text: 'Let me grep first.' })
       expect(toolBlock).toMatchObject({
         kind: 'tool',
-        step: { toolName: 'shell', summary: 'ran rg caller 3 matches', status: 'completed', output: 'pkg/run/subagent.go:1' },
+        step: {
+          toolName: 'shell',
+          status: 'completed',
+          cardFacts: {
+            v: 1,
+            tool: 'shell',
+            status: 'completed',
+            action: 'Ran',
+            target: 'rg caller 3 matches',
+            result: { shell: { stdout: 'pkg/run/subagent.go:1' } },
+          },
+        },
       })
       expect(answer).toMatchObject({ kind: 'assistant', text: 'Three callers, all in pkg/run.' })
 
@@ -3005,16 +3019,17 @@ describe('skill message cards', () => {
   }
 
   it('carries a peer roster and a sent message as their own facts', () => {
-    const readableAnswer = {
+    const peers = {
       rows: [],
       peers: [{ name: 'proj-99', kind: 'terminal', status: 'idle', display: 'proj-99', short: '99', own: true, sameTree: true, mark: '99', tone: 2 }],
       note: 'No other agents are reachable right now.',
       send: { message: 'hello', status: 'delivered', to: 'proj-ff', peerStatus: 'busy', mark: 'ff', tone: 3 },
     }
-    const live = toolStepFromPayload({ stepId: 'c1', toolName: 'peer_list', displayBody: 'output:', readableAnswer }, true, 'fallback')
-    expect(live.readableAnswer).toEqual(readableAnswer)
-    const row = toolStepFromRow({ toolStepId: 'c2', toolMetaJson: JSON.stringify({ tool_name: 'peer_send', status: 'completed' }), readableAnswer })
-    expect(row.readableAnswer).toEqual(readableAnswer)
+    const cardFacts = { v: 1, tool: 'peer_list', status: 'completed', action: 'Listed agents', result: { peers } }
+    const live = toolStepFromPayload({ stepId: 'c1', toolName: 'peer_list', cardFacts }, true, 'fallback')
+    expect(live.cardFacts?.result?.peers).toEqual(peers)
+    const row = toolStepFromRow({ toolStepId: 'c2', toolMetaJson: JSON.stringify({ tool_name: 'peer_send', status: 'completed' }), cardFacts })
+    expect(row.cardFacts?.result?.peers).toEqual(peers)
     // A roster row without a name is not a row; a send with nothing in it is
     // not a send.
     expect(readableAnswerFrom({ rows: [], peers: [{ kind: 'terminal' }] })).toBeUndefined()
@@ -3023,13 +3038,14 @@ describe('skill message cards', () => {
   })
 
   it('carries the answer the engine read on a live completion and on a reloaded row', () => {
-    const readableAnswer = { rows: [{ depth: 0, label: 'Success', value: 'true' }, { depth: 1, bullet: true, value: 'x' }], text: 'report' }
-    const live = toolStepFromPayload({ stepId: 'c1', toolName: 'SendMessage', displayBody: 'output:', readableAnswer }, true, 'fallback')
-    expect(live.readableAnswer).toEqual(readableAnswer)
+    const generic = { rows: [{ depth: 0, label: 'Success', value: 'true' }, { depth: 1, bullet: true, value: 'x' }], text: 'report' }
+    const cardFacts = { v: 1, tool: 'SendMessage', status: 'completed', action: 'Called', target: 'SendMessage', result: { generic } }
+    const live = toolStepFromPayload({ stepId: 'c1', toolName: 'SendMessage', cardFacts }, true, 'fallback')
+    expect(live.cardFacts?.result?.generic).toEqual(generic)
     // A step still running has no answer yet.
-    expect(toolStepFromPayload({ stepId: 'c1', toolName: 'SendMessage', readableAnswer }, false, 'fallback').readableAnswer).toBeUndefined()
-    const row = toolStepFromRow({ toolStepId: 'c2', toolMetaJson: JSON.stringify({ tool_name: 'TaskStop', status: 'completed' }), readableAnswer })
-    expect(row.readableAnswer).toEqual(readableAnswer)
+    expect(toolStepFromPayload({ stepId: 'c1', toolName: 'SendMessage', cardFacts: { v: 1, tool: 'SendMessage', status: 'running' } }, false, 'fallback').cardFacts?.result?.generic).toBeUndefined()
+    const row = toolStepFromRow({ toolStepId: 'c2', toolMetaJson: JSON.stringify({ tool_name: 'TaskStop', status: 'completed' }), cardFacts })
+    expect(row.cardFacts?.result?.generic).toEqual(generic)
     // Junk is no answer: nothing in it, or not the engine's shape.
     expect(readableAnswerFrom({ rows: [{ depth: 0 }] })).toBeUndefined()
     expect(readableAnswerFrom('rows')).toBeUndefined()
@@ -3059,50 +3075,69 @@ describe('skill message cards', () => {
   })
 
   it('parses the skill identity from persisted tool meta on reload', () => {
+    const path = '/Users/u/.codex/skills/.system/review-agent/SKILL.md'
     const step = toolStepFromRow({
       toolStepId: 'read-skill-9',
       toolMetaJson: JSON.stringify(skillMeta),
-      partsJson: JSON.stringify([
-        {
-          type: 'tool_display',
-          body: 'Loaded from /Users/u/.codex/skills/.system/review-agent/SKILL.md',
-          summary: 'review-agent',
-          tool_meta_json: JSON.stringify(skillMeta),
-        },
-      ]),
+      cardFacts: {
+        v: 1,
+        tool: 'skill',
+        status: 'completed',
+        action: 'Loaded skill',
+        target: 'review-agent',
+        result: { skill: { name: 'review-agent', path } },
+      },
     })
     expect(step.category).toBe('skill')
     expect(step.skillName).toBe('review-agent')
-    expect(step.skillPath).toBe('/Users/u/.codex/skills/.system/review-agent/SKILL.md')
-    expect(step.output).toBe('Loaded from /Users/u/.codex/skills/.system/review-agent/SKILL.md')
+    expect(step.skillPath).toBe(path)
+    expect(step.cardFacts?.result?.skill).toEqual({ name: 'review-agent', path })
   })
 
-  it('carries the shared display body verbatim, including the raw error', () => {
+  it('carries the raw error on the facts of a failed skill load', () => {
     const rawError = 'open /skills/review-agent/SKILL.md: permission denied'
     const step = toolStepFromPayload(
       {
         stepId: 'skill-explicit-2',
         toolName: 'skill',
-        displayBody: `Failed to load from /skills/review-agent/SKILL.md\n${rawError}`,
         error: rawError,
+        cardFacts: {
+          v: 1,
+          tool: 'skill',
+          status: 'failed',
+          action: 'Failed to load skill',
+          target: 'review-agent',
+          errorText: rawError,
+          result: { skill: { name: 'review-agent', path: '/skills/review-agent/SKILL.md' } },
+        },
         toolMeta: { ...skillMeta, status: 'failed' },
       },
       true,
       'fallback-id',
     )
     expect(step.status).toBe('failed')
-    expect(step.output).toBe(`Failed to load from /skills/review-agent/SKILL.md\n${rawError}`)
-    expect(step.output).toContain('permission denied')
+    expect(step.error).toBe(rawError)
+    expect(step.cardFacts?.errorText).toBe(rawError)
+    expect(step.cardFacts?.errorText).toContain('permission denied')
+    expect(step.cardFacts?.result?.skill?.path).toBe('/skills/review-agent/SKILL.md')
   })
 
   it('reloads a failed card with the reason the live one showed, never the envelope', () => {
     const reason = 'run-forebrain has no draft to publish'
+    const cardFacts = {
+      v: 1,
+      tool: 'skill_publish',
+      status: 'failed',
+      action: 'Failed to publish skill',
+      target: 'run-forebrain',
+      errorText: reason,
+    }
     const live = toolStepFromPayload(
       {
         stepId: 'call-failed-publish',
         toolName: 'skill_publish',
-        displayBody: `**error** (skill_publish)\n\n\`\`\`\n${reason}\n\`\`\``,
         error: reason,
+        cardFacts,
         toolMeta: { tool_name: 'skill_publish', status: 'failed', input: { name: 'run-forebrain', note: 'fix driver' } },
       },
       true,
@@ -3114,12 +3149,13 @@ describe('skill message cards', () => {
     const reloaded = toolStepFromRow({
       toolStepId: 'call-failed-publish',
       toolMetaJson: JSON.stringify(rowMeta),
-      partsJson: JSON.stringify([{ type: 'tool_display', body: live.output, summary: 'failed: ran skill_publish', tool_meta_json: JSON.stringify(rowMeta) }]),
+      cardFacts,
       error: reason,
     })
     expect(reloaded.error).toBe(live.error)
     expect(reloaded.error).toBe(reason)
-    expect(reloaded.output).not.toContain('tool skill_publish:')
+    expect(reloaded.cardFacts?.errorText).toBe(reason)
+    expect(reloaded.cardFacts?.errorText).not.toContain('tool skill_publish:')
   })
 
   it('titles the terminal card from the identity, never from arguments or bodies', () => {
@@ -3155,7 +3191,7 @@ describe('skill message cards', () => {
   })
 
   it('leaves ordinary tool cards unnamed by the skill title', () => {
-    expect(skillCardTitle({ stepId: 't1', toolName: 'shell', summary: 'ran ls', status: 'completed' })).toBeUndefined()
+    expect(skillCardTitle({ stepId: 't1', toolName: 'shell',  status: 'completed' })).toBeUndefined()
   })
 })
 
@@ -3293,16 +3329,29 @@ describe('conversation tool and approval timeline', () => {
   it('shows a tool card from live step events even with no plan running', withFakeWebSocket(async () => {
     const { stream, socket, pendingSend } = await startLiveStream('live-tools', 'run-tools')
 
-    runEvent(socket, 'evt-1', 1, 'run-tools', 'live-tools', 'tool_call_started', { toolName: 'shell', stepId: 'call-1', summary: 'running ls' })
+    runEvent(socket, 'evt-1', 1, 'run-tools', 'live-tools', 'tool_call_started', {
+      toolName: 'shell', stepId: 'call-1',
+      card_facts: { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'ls' },
+    })
     runEvent(socket, 'evt-2', 2, 'run-tools', 'live-tools', 'tool_call_completed', {
-      toolName: 'shell', stepId: 'call-1', summary: 'ran ls', displayBody: 'a.go\nb.go',
+      toolName: 'shell', stepId: 'call-1',
+      card_facts: {
+        v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'ls',
+        result: { shell: { stdout: 'a.go\nb.go', stderr: '', exitCode: 0 } },
+      },
     })
 
     const host = stream.messages.value.find((message) => message.runId === 'run-tools')
     expect(host?.blocks).toHaveLength(1)
     expect(host?.blocks?.[0]).toMatchObject({
       kind: 'tool',
-      step: { stepId: 'call-1', toolName: 'shell', status: 'completed', output: 'a.go\nb.go' },
+      step: {
+        stepId: 'call-1', toolName: 'shell', status: 'completed',
+        cardFacts: {
+          v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'ls',
+          result: { shell: { stdout: 'a.go\nb.go' } },
+        },
+      },
     })
     endTurn(socket, 'evt-3', 3, 'run-tools', 'live-tools')
     await pendingSend
@@ -3318,7 +3367,8 @@ describe('conversation tool and approval timeline', () => {
     const { stream, socket, pendingSend } = await startLiveStream('live-cross-run', 'run-1')
 
     const presentedOf = (stepId: string, id: string, name: string, relPath: string, kind: string, preview: string, size: number) => ({
-      toolName: 'present_files', stepId, summary: 'presented files',
+      toolName: 'present_files', stepId,
+      card_facts: { v: 1, tool: 'present_files', status: 'completed', action: 'Delivered', target: name },
       output: { output: JSON.stringify({ presented: [{ id, name, rel_path: relPath, kind, preview, size }] }) },
     })
     runEvent(socket, 'evt-1', 1, 'run-1', 'live-cross-run', 'tool_call_completed', presentedOf('call-p1', 'a1', 'report.md', 'deliverables/report.md', 'markdown', 'markdown', 10))
@@ -3326,7 +3376,10 @@ describe('conversation tool and approval timeline', () => {
     runEvent(socket, 'evt-2', 2, 'run-2', 'live-cross-run', 'turn_started', {})
     runEvent(socket, 'evt-3', 3, 'run-2', 'live-cross-run', 'tool_call_completed', presentedOf('call-p2', 'a2', 'chart.png', 'deliverables/chart.png', 'image', 'image', 20))
     // An ordinary tool of the resumed run still draws its card.
-    runEvent(socket, 'evt-4', 4, 'run-2', 'live-cross-run', 'tool_call_completed', { toolName: 'shell', stepId: 'call-s', summary: 'ran ls' })
+    runEvent(socket, 'evt-4', 4, 'run-2', 'live-cross-run', 'tool_call_completed', {
+      toolName: 'shell', stepId: 'call-s',
+      card_facts: { v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'ls' },
+    })
     runEvent(socket, 'evt-5', 5, 'run-2', 'live-cross-run', 'turn_completed', {
       text: 'done',
       artifacts: [{ id: 'a2', sessionId: 'live-cross-run', name: 'chart.png', kind: 'image', preview: 'image', size: 20 }],
@@ -3378,7 +3431,10 @@ describe('conversation tool and approval timeline', () => {
   it('accumulates a running call’s output deltas until its completion lands', withFakeWebSocket(async () => {
     const { stream, socket, pendingSend } = await startLiveStream('live-delta', 'run-delta')
 
-    runEvent(socket, 'evt-1', 1, 'run-delta', 'live-delta', 'tool_call_started', { toolName: 'shell', stepId: 'call-d', summary: 'running go test' })
+    runEvent(socket, 'evt-1', 1, 'run-delta', 'live-delta', 'tool_call_started', {
+      toolName: 'shell', stepId: 'call-d',
+      card_facts: { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'go test' },
+    })
     runEvent(socket, 'evt-2', 2, 'run-delta', 'live-delta', 'tool_output_delta', { stepId: 'call-d', text: '=== RUN TestA\n' })
     runEvent(socket, 'evt-3', 3, 'run-delta', 'live-delta', 'tool_output_delta', { stepId: 'call-d', text: '--- PASS: TestA\n' })
 
@@ -3390,12 +3446,23 @@ describe('conversation tool and approval timeline', () => {
 
     // The completion carries the whole body; the fragments are not kept twice.
     runEvent(socket, 'evt-4', 4, 'run-delta', 'live-delta', 'tool_call_completed', {
-      toolName: 'shell', stepId: 'call-d', summary: 'ran go test', displayBody: '**shell**\n\nok',
-      shellCard: { stdout: 'ok', stderr: '', files: [], notes: [] },
+      toolName: 'shell', stepId: 'call-d',
+      card_facts: {
+        v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'go test',
+        result: { shell: { stdout: 'ok', stderr: '', files: [], notes: [] } },
+      },
     })
-    expect(stream.messages.value.find((message) => message.runId === 'run-delta')?.blocks?.[0]).toMatchObject({
+    const settled = stream.messages.value.find((message) => message.runId === 'run-delta')?.blocks?.[0]
+    expect(settled).toMatchObject({
       kind: 'tool',
-      step: { status: 'completed', output: '**shell**\n\nok', shellCard: { stdout: 'ok' } },
+      step: {
+        status: 'completed',
+        output: undefined,
+        cardFacts: {
+          v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'go test',
+          result: { shell: { stdout: 'ok' } },
+        },
+      },
     })
     endTurn(socket, 'evt-5', 5, 'run-delta', 'live-delta')
     await pendingSend
@@ -3540,10 +3607,15 @@ describe('conversation tool and approval timeline', () => {
       items: [{ id: 'a', content: 'Look around', status: 'in_progress' }],
     })
     runEvent(socket, 'evt-2', 2, 'run-plan-tools', 'live-plan-tools', 'tool_call_started', {
-      toolName: 'shell', stepId: 'call-1', summary: 'running ls',
+      toolName: 'shell', stepId: 'call-1',
+      card_facts: { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'ls' },
     })
     runEvent(socket, 'evt-3', 3, 'run-plan-tools', 'live-plan-tools', 'tool_call_completed', {
-      toolName: 'shell', stepId: 'call-1', summary: 'ran ls', displayBody: 'a.go\nb.go',
+      toolName: 'shell', stepId: 'call-1',
+      card_facts: {
+        v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'ls',
+        result: { shell: { stdout: 'a.go\nb.go', stderr: '', exitCode: 0 } },
+      },
     })
 
     // A call is a call: whether a plan happens to be running when it completes
@@ -3553,7 +3625,13 @@ describe('conversation tool and approval timeline', () => {
     expect(toolBlocks).toHaveLength(1)
     expect(toolBlocks[0]).toMatchObject({
       kind: 'tool',
-      step: { stepId: 'call-1', toolName: 'shell', status: 'completed', output: 'a.go\nb.go' },
+      step: {
+        stepId: 'call-1', toolName: 'shell', status: 'completed',
+        cardFacts: {
+          v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'ls',
+          result: { shell: { stdout: 'a.go\nb.go' } },
+        },
+      },
     })
     endTurn(socket, 'evt-4', 4, 'run-plan-tools', 'live-plan-tools')
     await pendingSend
@@ -3635,38 +3713,35 @@ describe('conversation tool and approval timeline', () => {
   }))
 
   it('draws nothing for a delivered gate and its card for a user denial', () => {
-    const denialParts = (body: string, denyFeedback?: string) => JSON.stringify([
-      { type: 'tool_result_meta', tool_call_id: 'call-exit' },
-      { type: 'tool_display', body, summary: 'kept planning', tool_meta_json: JSON.stringify({ tool_name: 'exit_plan_mode', status: 'denied', ...(denyFeedback ? { deny_feedback: denyFeedback } : {}) }) },
-    ])
+    const gateRow = (cardFacts: Record<string, unknown>) => ({
+      id: 't1', rowId: 2, role: 'tool', content: '{}', toolStepId: 'call-exit',
+      cardFacts: { v: 1, tool: 'exit_plan_mode', ...cardFacts },
+    })
     const assistantParts = JSON.stringify([
       { type: 'text', text: '' },
       { type: 'tool_calls', tool_calls: [{ id: 'call-exit', type: 'function', function: { name: 'exit_plan_mode', arguments: '{}' } }] },
     ])
 
-    // A delivered review closed the gate: the row's body is the internal
-    // handoff key, so the history draws no card at all.
+    // A delivered review closed the gate: the row's facts name the handoff
+    // reason, so the history draws no card at all.
     const delivered = conversationFromTranscript([
       { id: 'a1', rowId: 1, role: 'assistant', content: '', partsJson: assistantParts },
-      { id: 't1', rowId: 2, role: 'tool', content: '{}', toolStepId: 'call-exit', partsJson: denialParts('Plan review delivered — the planner is revising the plan.') },
+      gateRow({ status: 'denied', reason: 'plan_review_delivered' }),
     ] as unknown as Parameters<typeof conversationFromTranscript>[0])
     expect(delivered.flatMap((message) => (message.blocks ?? []).filter((block) => block.kind === 'tool'))).toEqual([])
 
     // The user's own denial keeps its card — their words are history.
     const denied = conversationFromTranscript([
       { id: 'a1', rowId: 1, role: 'assistant', content: '', partsJson: assistantParts },
-      { id: 't1', rowId: 2, role: 'tool', content: '{}', toolStepId: 'call-exit', partsJson: denialParts('Please split the plan into milestones.', 'Please split the plan into milestones.') },
+      gateRow({ status: 'denied', action: 'Kept planning', denyFeedback: 'Please split the plan into milestones.' }),
     ] as unknown as Parameters<typeof conversationFromTranscript>[0])
     expect(denied.flatMap((message) => (message.blocks ?? []).filter((block) => block.kind === 'tool'))).toHaveLength(1)
   })
 
   it('draws nothing for a call a queued message took the turn from', () => {
-    const toolRow = (callId: string, toolName: string, body: string) => ({
+    const toolRow = (callId: string, toolName: string, extra: Record<string, unknown> = {}) => ({
       id: `t-${callId}`, rowId: 2, role: 'tool', content: '{}', toolStepId: callId,
-      partsJson: JSON.stringify([
-        { type: 'tool_result_meta', tool_call_id: callId },
-        { type: 'tool_display', body, summary: '', tool_meta_json: JSON.stringify({ tool_name: toolName, status: 'completed' }) },
-      ]),
+      cardFacts: { v: 1, tool: toolName, status: 'completed', ...extra },
     })
     const assistantParts = JSON.stringify([
       { type: 'text', text: 'running them' },
@@ -3680,8 +3755,8 @@ describe('conversation tool and approval timeline', () => {
     ])
     const history = conversationFromTranscript([
       { id: 'a1', rowId: 1, role: 'assistant', content: 'running them', partsJson: assistantParts },
-      toolRow('call-1', 'shell', 'one'),
-      toolRow('call-2', 'read_file', 'Not run — a queued user message took the turn first.'),
+      toolRow('call-1', 'shell'),
+      toolRow('call-2', 'read_file', { status: 'not_run', reason: 'steer_preempted' }),
     ] as unknown as Parameters<typeof conversationFromTranscript>[0])
 
     // The call that ran keeps its card; the one a queued message took the turn
@@ -3694,15 +3769,7 @@ describe('conversation tool and approval timeline', () => {
   it('draws nothing for a skipped exit_plan_mode call, not even its gate anchor', () => {
     const toolRow = (callId: string, toolName: string) => ({
       id: `t-${callId}`, rowId: 2, role: 'tool', content: '{}', toolStepId: callId,
-      partsJson: JSON.stringify([
-        { type: 'tool_result_meta', tool_call_id: callId },
-        {
-          type: 'tool_display',
-          body: 'Not run — a queued user message took the turn first.',
-          summary: '',
-          tool_meta_json: JSON.stringify({ tool_name: toolName, status: 'not_run' }),
-        },
-      ]),
+      cardFacts: { v: 1, tool: toolName, status: 'not_run', reason: 'steer_preempted' },
     })
     const assistantParts = JSON.stringify([
       { type: 'text', text: 'running them' },
@@ -3777,12 +3844,9 @@ describe('conversation tool and approval timeline', () => {
   })
 
   it('anchors every exit gate call on reload, drawing only its settled answers', () => {
-    const gateRow = (status: string, body: string, denyFeedback?: string) => ({
+    const gateRow = (cardFacts: Record<string, unknown>) => ({
       id: 't1', rowId: 3, role: 'tool', content: '{}', toolStepId: 'call-exit',
-      partsJson: JSON.stringify([
-        { type: 'tool_result_meta', tool_call_id: 'call-exit' },
-        { type: 'tool_display', body, summary: '', tool_meta_json: JSON.stringify({ tool_name: 'exit_plan_mode', status, ...(denyFeedback ? { deny_feedback: denyFeedback } : {}) }) },
-      ]),
+      cardFacts: { v: 1, tool: 'exit_plan_mode', ...cardFacts },
     })
     const issuedCall = (name: string) => JSON.stringify([
       { type: 'text', text: 'here is the plan' },
@@ -3796,19 +3860,19 @@ describe('conversation tool and approval timeline', () => {
     expect(kinds([assistantRow(issuedCall('exit_plan_mode'))])).toEqual(['assistant', 'gate'])
     // A canceled wait: only the anchor; the line the decision printed comes
     // from its event.
-    expect(kinds([assistantRow(issuedCall('exit_plan_mode')), gateRow('canceled', 'plan review closed the gate')]))
+    expect(kinds([assistantRow(issuedCall('exit_plan_mode')), gateRow({ status: 'canceled' })]))
       .toEqual(['assistant', 'gate'])
     // A delivered review closed the gate: the handoff row draws nothing.
-    expect(kinds([assistantRow(issuedCall('exit_plan_mode')), gateRow('denied', 'Plan review delivered — the planner is revising the plan.')]))
+    expect(kinds([assistantRow(issuedCall('exit_plan_mode')), gateRow({ status: 'denied', reason: 'plan_review_delivered' })]))
       .toEqual(['assistant', 'gate'])
     // A settled answer draws, right after the anchor — but only when it carries
     // the user's own words: a refusal without them is the answer the page
     // already stated in its line, so it holds no card.
-    expect(kinds([assistantRow(issuedCall('exit_plan_mode')), gateRow('denied', 'Please split the plan into milestones.', 'Please split the plan into milestones.')]))
+    expect(kinds([assistantRow(issuedCall('exit_plan_mode')), gateRow({ status: 'denied', action: 'Kept planning', denyFeedback: 'Please split the plan into milestones.' })]))
       .toEqual(['assistant', 'gate', 'tool'])
-    expect(kinds([assistantRow(issuedCall('exit_plan_mode')), gateRow('denied', '(no output)')]))
+    expect(kinds([assistantRow(issuedCall('exit_plan_mode')), gateRow({ status: 'denied' })]))
       .toEqual(['assistant', 'gate'])
-    expect(kinds([assistantRow(issuedCall('exit_plan_mode')), gateRow('completed', 'Exited plan mode.')]))
+    expect(kinds([assistantRow(issuedCall('exit_plan_mode')), gateRow({ status: 'completed' })]))
       .toEqual(['assistant', 'gate', 'tool'])
     // A call that draws its own card is untouched.
     expect(kinds([assistantRow(issuedCall('shell'))])).toEqual(['assistant', 'tool'])
@@ -3817,10 +3881,7 @@ describe('conversation tool and approval timeline', () => {
   it('drops a canceled gate row whole and still shows the confirmation line', async () => {
     const gateRow = (status: string) => ({
       id: 't1', rowId: 3, role: 'tool', content: '{}', toolStepId: 'call-exit',
-      partsJson: JSON.stringify([
-        { type: 'tool_result_meta', tool_call_id: 'call-exit' },
-        { type: 'tool_display', body: 'plan review closed the gate', summary: '', tool_meta_json: JSON.stringify({ tool_name: 'exit_plan_mode', status }) },
-      ]),
+      cardFacts: { v: 1, tool: 'exit_plan_mode', status },
     })
     const assistantParts = JSON.stringify([
       { type: 'text', text: 'here is the plan' },
@@ -3899,31 +3960,27 @@ describe('conversation tool and approval timeline', () => {
   })
 
   it('words a stopped call once: its card draws only when it has something to say', () => {
+    const facts = (extra: Record<string, unknown> = {}) => ({
+      v: 1, tool: 'user_interaction', status: 'canceled', action: 'Canceled', ...extra,
+    })
     const step = (over: Partial<SubagentToolStep>): SubagentToolStep => ({
       stepId: 'call-1',
       toolName: 'user_interaction',
-      summary: 'user interaction',
       status: 'canceled',
-      headerParts: { action: 'Canceled' },
+      cardFacts: facts(),
       ...over,
     })
 
-    // Bound to the runtime's tool.StoppedCallDisplayBody: the sentence is the
-    // engine's, so this literal and that constant change together.
-    expect(STOPPED_CALL_BODY).toBe('You stopped this call before it finished.')
-
-    // A canceled ask names no subject and carries no output: the page's own
-    // stop line is the one account of it.
+    // A canceled ask names no subject: the page's own stop line is the one
+    // account of it.
     expect(stoppedCardSaysNothing(step({}))).toBe(true)
-    expect(stoppedCardSaysNothing(step({ output: STOPPED_CALL_BODY }))).toBe(true)
-    // A card that names its call, or carries real output, stays.
-    expect(stoppedCardSaysNothing(step({ toolName: 'shell', headerParts: { action: 'Canceled', target: 'sleep 30' }, output: STOPPED_CALL_BODY }))).toBe(false)
-    expect(stoppedCardSaysNothing(step({ output: 'Which database?' }))).toBe(false)
+    // A card that names its call stays.
+    expect(stoppedCardSaysNothing(step({ toolName: 'shell', cardFacts: facts({ tool: 'shell', target: 'sleep 30' }) }))).toBe(false)
     // Only a canceled call is this rule's business.
-    expect(stoppedCardSaysNothing(step({ status: 'completed' }))).toBe(false)
-    expect(stoppedCardSaysNothing(step({ status: 'failed' }))).toBe(false)
-    // An older payload carries no parts to judge by: keep its card.
-    expect(stoppedCardSaysNothing(step({ headerParts: undefined }))).toBe(false)
+    expect(stoppedCardSaysNothing(step({ status: 'completed', cardFacts: facts({ status: 'completed' }) }))).toBe(false)
+    expect(stoppedCardSaysNothing(step({ status: 'failed', cardFacts: facts({ status: 'failed' }) }))).toBe(false)
+    // A payload with no facts to judge by keeps its card.
+    expect(stoppedCardSaysNothing(step({ cardFacts: undefined }))).toBe(false)
   })
 
   it('withholds a wordless exit-gate refusal and keeps one carrying the user words', () => {
@@ -3951,8 +4008,8 @@ describe('conversation tool and approval timeline', () => {
   it('drops the card a stop left with nothing to say, and settles the one that names its call', () => {
     const blocks: TimelineBlock[] = [
       { kind: 'assistant', text: 'asking before continuing', open: false },
-      { kind: 'tool', step: { stepId: 'ask-1', toolName: 'user_interaction', summary: 'ask', status: 'awaiting approval', headerParts: { action: 'Asking user' } } },
-      { kind: 'tool', step: { stepId: 'shell-1', toolName: 'shell', summary: 'sleep 30', status: 'running', headerParts: { action: 'Running', target: 'sleep 30' } } },
+      { kind: 'tool', step: { stepId: 'ask-1', toolName: 'user_interaction', status: 'awaiting approval', cardFacts: { v: 1, tool: 'user_interaction', status: 'awaiting approval', action: 'Asking user' } } },
+      { kind: 'tool', step: { stepId: 'shell-1', toolName: 'shell', status: 'running', cardFacts: { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'ls' } } },
     ]
     const after = cancelPendingToolBlocks(blocks)
     expect(after.map((block) => block.kind === 'tool' ? block.step.stepId : block.kind)).toEqual(['assistant', 'shell-1'])
@@ -4115,14 +4172,18 @@ describe('conversation tool and approval timeline', () => {
         { id: 'call-2', type: 'function', function: { name: 'shell', arguments: '{"command":"go test ./..."}' } },
       ] },
     ])
-    const toolParts = JSON.stringify([
-      { type: 'tool_result_meta', tool_call_id: 'call-1' },
-      { type: 'tool_display', body: 'a.go\nb.go', summary: 'ran ls', tool_meta_json: JSON.stringify({ toolName: 'shell', status: 'completed', invocation: 'ls' }) },
-    ])
+    const toolCardFacts = {
+      v: 1,
+      tool: 'shell',
+      status: 'completed',
+      action: 'Ran',
+      target: 'ls',
+      result: { shell: { stdout: 'a.go\nb.go', stderr: '', exitCode: 0 } },
+    }
     const chatMessagesSpy = vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue([
       { id: 'u1', rowId: 1, role: 'user', content: 'plan the work' },
       { id: 'a1', rowId: 2, role: 'assistant', content: 'let me check', runId: 'run-1', partsJson: assistantParts },
-      { id: 't1', rowId: 3, role: 'tool', content: '{"stdout":"a.go"}', toolStepId: 'call-1', partsJson: toolParts },
+      { id: 't1', rowId: 3, role: 'tool', content: '{"stdout":"a.go"}', toolStepId: 'call-1', cardFacts: toolCardFacts },
       { id: 'a2', rowId: 4, role: 'assistant', content: '', partsJson: JSON.stringify([
         { type: 'tool_calls', tool_calls: [{ id: 'call-grep', type: 'function', function: { name: 'read_file', arguments: '{"file_path":"docs/plan/do-the-thing.md"}' } }] },
       ]) },
@@ -4144,9 +4205,29 @@ describe('conversation tool and approval timeline', () => {
       const turn = stream.messages.value[1]
       expect(turn?.blocks?.map((block) => block.kind)).toEqual(['assistant', 'tool', 'tool', 'tool'])
       expect(turn?.blocks?.[0]).toMatchObject({ kind: 'assistant', text: 'let me check' })
-      expect(turn?.blocks?.[1]).toMatchObject({ kind: 'tool', step: { stepId: 'call-1', status: 'completed', output: 'a.go\nb.go' } })
-      expect(turn?.blocks?.[2]).toMatchObject({ kind: 'tool', step: { stepId: 'call-2', status: 'canceled', summary: 'go test ./...' } })
-      expect(turn?.blocks?.[3]).toMatchObject({ kind: 'tool', step: { stepId: 'call-grep', status: 'canceled' } })
+      expect(turn?.blocks?.[1]).toMatchObject({
+        kind: 'tool',
+        step: {
+          stepId: 'call-1',
+          status: 'completed',
+          cardFacts: {
+            v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'ls',
+            result: { shell: { stdout: 'a.go\nb.go' } },
+          },
+        },
+      })
+      expect(turn?.blocks?.[2]).toMatchObject({
+        kind: 'tool',
+        step: {
+          stepId: 'call-2',
+          status: 'canceled',
+          cardFacts: { v: 1, tool: 'shell', status: 'canceled', action: 'Canceled', target: 'go test ./...' },
+        },
+      })
+      expect(turn?.blocks?.[3]).toMatchObject({
+        kind: 'tool',
+        step: { stepId: 'call-grep', status: 'canceled', cardFacts: { v: 1, tool: 'read_file', status: 'canceled' } },
+      })
       // The row that only issued a call contributes its card and no prose.
       expect(turn?.content).toBe('let me check')
     } finally {
@@ -4724,7 +4805,14 @@ describe('a dispatch call the run never answered', () => {
       const turn = stream.messages.value.find((message) => message.role === 'assistant')
       const tools = (turn?.blocks ?? []).filter((block) => block.kind === 'tool')
       expect(tools).toHaveLength(1)
-      expect(tools[0]).toMatchObject({ kind: 'tool', step: { stepId: 'call-shell', status: 'canceled', summary: 'go test ./...' } })
+      expect(tools[0]).toMatchObject({
+        kind: 'tool',
+        step: {
+          stepId: 'call-shell',
+          status: 'canceled',
+          cardFacts: { v: 1, tool: 'shell', status: 'canceled', action: 'Canceled', target: 'go test ./...' },
+        },
+      })
     } finally {
       chatMessagesSpy.mockRestore()
       sessionEventsSpy.mockRestore()
@@ -4747,69 +4835,60 @@ describe('the engine header of a tool card', () => {
     { type: 'tool_calls', tool_calls: [{ id, type: 'function', function: { name, arguments: args } }] },
   ])
 
-  it('rides a stored tool row, a live payload and an unanswered call', () => {
-    expect(toolStepFromRow({ toolStepId: 'c1', partsJson: '[]', header: 'Read a.go lines 1-9' }).header).toBe('Read a.go lines 1-9')
-    expect(toolStepFromRow({ toolStepId: 'c1', partsJson: '[]' }).header).toBeUndefined()
-    expect(toolStepFromPayload({ stepId: 's1', toolName: 'shell', header: 'Ran ls', summary: 'ran ls' }, true, 'x').header).toBe('Ran ls')
-    expect(toolStepFromPayload({ stepId: 's1', toolName: 'shell', summary: 'ran ls' }, true, 'x').header).toBeUndefined()
+  it('rides a stored tool row and a live payload as facts head parts', () => {
+    const row = toolStepFromRow({
+      toolStepId: 'c1', partsJson: '[]',
+      cardFacts: { v: 1, tool: 'read_file', status: 'completed', action: 'Read', target: 'a.go', suffix: 'lines 1-9', durationMs: 900 },
+    })
+    expect(factsHeaderParts(row.cardFacts)).toEqual({ action: 'Read', target: 'a.go', suffix: 'lines 1-9', duration: '0.9s' })
+    const live = toolStepFromPayload({
+      stepId: 's1', toolName: 'shell',
+      cardFacts: { v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'ls' },
+    }, true, 'x')
+    expect(factsHeaderParts(live.cardFacts)).toEqual({ action: 'Ran', target: 'ls' })
+    expect(factsHeaderParts(undefined)).toBeUndefined()
   })
 
-  it('heads a call the run never answered with the header the gateway worded for it', () => {
+  it('heads a call the run never answered with canceled facts', () => {
     const messages = conversationFromTranscript([
       { id: 'u1', rowId: 1, role: 'user', content: 'go' },
       {
         id: 'a1', rowId: 2, role: 'assistant', content: '', partsJson: issued('c1', 'shell', '{"command":"go test ./..."}'),
-        callHeaderList: [{ callId: 'c1', header: 'Canceled go test ./...', parts: { action: 'Canceled', target: 'go test ./...' } }],
       },
     ] as never)
     const tool = messages.flatMap((m) => m.blocks ?? []).find((b) => b.kind === 'tool')
-    expect(tool).toMatchObject({ kind: 'tool', step: { stepId: 'c1', status: 'canceled', header: 'Canceled go test ./...', headerParts: { action: 'Canceled', target: 'go test ./...' } } })
-  })
-
-  it('matches a never-run call by its id in the call_header_list — the id a camel-cased map would have lost', () => {
-    // The responses pass through toCamelCase, which camel-cases keys deeply:
-    // a map keyed by a call id has its key rewritten ("call_a_1" → "callA1"),
-    // so the header never reaches the call it belongs to. This is exactly why
-    // the gateway sends a list and the page reads one.
-    const camelized = toCamelCase({ call_headers: { call_a_1: 'Canceled ls' } } as Record<string, unknown>)
-    expect(Object.keys((camelized as { callHeaders: Record<string, string> }).callHeaders)).not.toContain('call_a_1')
-
-    const messages = conversationFromTranscript([
-      { id: 'u1', rowId: 1, role: 'user', content: 'go' },
-      {
-        id: 'a1', rowId: 2, role: 'assistant', content: '', partsJson: issued('call_a_1', 'shell', '{"command":"ls"}'),
-        callHeaderList: [{ callId: 'call_a_1', header: 'Canceled ls', parts: { action: 'Canceled', target: 'ls' } }],
+    expect(tool).toMatchObject({
+      kind: 'tool',
+      step: {
+        stepId: 'c1', status: 'canceled',
+        cardFacts: { v: 1, tool: 'shell', status: 'canceled', action: 'Canceled', target: 'go test ./...' },
       },
-    ] as never)
-    const tool = messages.flatMap((m) => m.blocks ?? []).find((b) => b.kind === 'tool')
-    expect(tool).toMatchObject({ kind: 'tool', step: { stepId: 'call_a_1', header: 'Canceled ls' } })
+    })
   })
 
-  it('carries the header parts, the input and the refusal words a step or a row records', () => {
-    // A live started step: the parts ride with it, and the input the engine
-    // recorded does too — a completed step carries none, and must not wipe it.
+  it('carries the input and the refusal words a step or a row records', () => {
+    // A live started step: the input the engine recorded rides with it — a
+    // completed step carries none, and must not wipe it.
     const started = toolStepFromPayload({
-      stepId: 's1', toolName: 'shell', summary: 'ran ls',
-      headerParts: { action: 'Ran', target: 'ls', suffix: 'lines 1-2', duration: '0.3s' },
+      stepId: 's1', toolName: 'shell',
+      cardFacts: { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'ls' },
       input: { command: 'ls -la' },
     }, false, 'x')
-    expect(started.headerParts).toEqual({ action: 'Ran', target: 'ls', suffix: 'lines 1-2', duration: '0.3s' })
+    expect(started.cardFacts?.target).toBe('ls')
     expect(started.input).toEqual({ command: 'ls -la' })
-    const completed = toolStepFromPayload({ stepId: 's1', toolName: 'shell', summary: 'ran ls', displayBody: 'ok' }, true, 'x')
+    const completed = toolStepFromPayload({ stepId: 's1', toolName: 'shell' }, true, 'x')
     expect({ ...started, ...completed }.input).toEqual({ command: 'ls -la' })
-    expect(toolStepFromPayload({ stepId: 's2', toolName: 'shell', summary: 'ran ls', headerParts: { target: 'ls' } }, false, 'x').headerParts).toBeUndefined()
 
-    // A stored row: the parts from the row, the input and the refusal words
-    // from the tool meta the row kept.
+    // A stored row: the input and the refusal words from the tool meta the
+    // row kept.
     const meta = JSON.stringify({ tool_name: 'shell', status: 'denied', input: { command: 'rm -rf /' }, deny_feedback: '别删' })
-    const row = toolStepFromRow({ toolStepId: 'c9', toolMetaJson: meta, header: 'Denied rm -rf /', headerParts: { action: 'Denied', target: 'rm -rf /' } })
-    expect(row.headerParts).toEqual({ action: 'Denied', target: 'rm -rf /' })
+    const row = toolStepFromRow({ toolStepId: 'c9', toolMetaJson: meta })
     expect(row.input).toEqual({ command: 'rm -rf /' })
     expect(row.denyFeedback).toBe('别删')
 
     // A live refused step reads its refusal words from the tool meta the same way.
     const refused = toolStepFromPayload({
-      stepId: 's3', toolName: 'shell', summary: 'ran rm', status: 'denied',
+      stepId: 's3', toolName: 'shell', status: 'denied',
       toolMeta: { tool_name: 'shell', status: 'denied', deny_feedback: '别删' },
     }, true, 'x')
     expect(refused.denyFeedback).toBe('别删')
@@ -4821,50 +4900,47 @@ describe('shell card and file diff facts', () => {
   afterAll(() => setLocale('en'))
 
   it('rides a live completion payload, whole and untouched', () => {
-    const step = toolStepFromPayload({
-      stepId: 'sh-1', toolName: 'shell', summary: 'ran go test', displayBody: '**shell**',
-      shellCard: {
-        stdout: 'ok  pkg/tool\t0.5s', stderr: 'fail pkg/gateway', exitCode: 1,
-        stdoutOmittedBytes: 421888, stderrOmittedBytes: 0, omittedBytes: 0,
-        retrieveId: 7, spoolOmittedBytes: 0,
-        files: [{ verb: 'Updated', path: 'a.go', added: 2, deleted: 1, unifiedDiff: '@@ -1 +1 @@\n-x\n+y' }],
-        notes: ['… 7 more files changed'],
-      },
-    }, true, 'x')
-    expect(step.shellCard).toEqual({
+    const shell = {
       stdout: 'ok  pkg/tool\t0.5s', stderr: 'fail pkg/gateway', exitCode: 1,
       stdoutOmittedBytes: 421888, stderrOmittedBytes: 0, omittedBytes: 0,
       retrieveId: 7, spoolOmittedBytes: 0,
       files: [{ verb: 'Updated', path: 'a.go', added: 2, deleted: 1, unifiedDiff: '@@ -1 +1 @@\n-x\n+y' }],
       notes: ['… 7 more files changed'],
-    })
-    // The facts ride the completion only: a started step carries none, and a
-    // merge over it must not see a present-but-empty key.
-    expect(toolStepFromPayload({ stepId: 'sh-1', toolName: 'shell', summary: 'ran go test' }, false, 'x').shellCard).toBeUndefined()
+    }
+    const cardFacts = { v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'go test', result: { shell } }
+    const step = toolStepFromPayload({ stepId: 'sh-1', toolName: 'shell', cardFacts }, true, 'x')
+    expect(step.cardFacts?.result?.shell).toEqual(shell)
+    // The result branch rides the completion only: a started step carries none.
+    const running = toolStepFromPayload({
+      stepId: 'sh-1', toolName: 'shell',
+      cardFacts: { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'go test' },
+    }, false, 'x')
+    expect(running.cardFacts?.result).toBeUndefined()
   })
 
   it('rides a stored row a reload reads, shell and file tool alike', () => {
-    const shellCard = {
+    const shell = {
       stdout: 'M a.go', stderr: '', stdoutOmittedBytes: 0, stderrOmittedBytes: 0,
       omittedBytes: 0, retrieveId: 0, spoolOmittedBytes: 0,
       files: [{ verb: 'Created', path: 'b.go', added: 3, deleted: 0 }], notes: [],
     }
-    const shell = toolStepFromRow({
+    const shellFacts = { v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'ls', result: { shell } }
+    const shellRow = toolStepFromRow({
       toolStepId: 'c-sh', partsJson: '[]',
       toolMetaJson: JSON.stringify({ tool_name: 'shell', status: 'completed' }),
-      shellCard,
+      cardFacts: shellFacts,
     })
-    expect(shell.shellCard).toEqual(shellCard)
+    expect(shellRow.cardFacts?.result?.shell).toEqual(shell)
 
+    const diff = { path: 'a.go', added: 1, deleted: 2, unifiedDiff: '@@ -1,2 +1 @@\n-a\n-b\n+c' }
     const edit = toolStepFromRow({
       toolStepId: 'c-edit', partsJson: '[]',
       toolMetaJson: JSON.stringify({ tool_name: 'edit_file', status: 'completed' }),
-      fileDiff: { path: 'a.go', added: 1, deleted: 2, unifiedDiff: '@@ -1,2 +1 @@\n-a\n-b\n+c', rest: '' },
+      cardFacts: { v: 1, tool: 'edit_file', status: 'completed', action: 'Edited', target: 'a.go', result: { file: { path: 'a.go', diff } } },
     })
-    expect(edit.fileDiff).toEqual({ path: 'a.go', added: 1, deleted: 2, unifiedDiff: '@@ -1,2 +1 @@\n-a\n-b\n+c', rest: '' })
-    // A row that carries neither keeps neither — an old row stays on its body.
-    expect(toolStepFromRow({ toolStepId: 'c-old', partsJson: '[]' }).shellCard).toBeUndefined()
-    expect(toolStepFromRow({ toolStepId: 'c-old', partsJson: '[]' }).fileDiff).toBeUndefined()
+    expect(edit.cardFacts?.result?.file?.diff).toEqual(diff)
+    // A row that carries no facts carries no card data.
+    expect(toolStepFromRow({ toolStepId: 'c-old', partsJson: '[]' }).cardFacts).toBeUndefined()
   })
 })
 
@@ -4886,17 +4962,17 @@ describe('card facts on every projection (plan 521B)', () => {
   it('rides a live payload into the step, running and settled alike', () => {
     const running = { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'make' }
     const started = toolStepFromPayload({
-      stepId: 's1', toolName: 'shell', summary: 'running make', cardFacts: running,
+      stepId: 's1', toolName: 'shell', cardFacts: running,
     }, false, 'x')
     expect(started.cardFacts).toEqual(running)
     expect(started.cardFacts?.result).toBeUndefined()
 
-    const completed = toolStepFromPayload({ stepId: 's1', toolName: 'shell', summary: 'ran make', cardFacts: shellFacts }, true, 'x')
+    const completed = toolStepFromPayload({ stepId: 's1', toolName: 'shell', cardFacts: shellFacts }, true, 'x')
     expect(completed.cardFacts).toEqual(shellFacts)
 
-    // A payload written before facts — or carrying a document this build does
-    // not read — carries none, and the card reads the legacy fields.
-    expect(toolStepFromPayload({ stepId: 's2', toolName: 'shell', shellCard: { stdout: 'ok', stderr: '', files: [], notes: [] } }, true, 'x').cardFacts).toBeUndefined()
+    // A payload without facts — or carrying a document this build does not
+    // read — carries none.
+    expect(toolStepFromPayload({ stepId: 's2', toolName: 'shell' }, true, 'x').cardFacts).toBeUndefined()
     expect(toolStepFromPayload({ stepId: 's3', toolName: 'shell', cardFacts: { v: 2, tool: 'shell' } }, true, 'x').cardFacts).toBeUndefined()
     expect(toolStepFromPayload({ stepId: 's4', toolName: 'shell', cardFacts: '{"v":1,"tool":"shell"}' }, true, 'x').cardFacts).toBeUndefined()
     expect(toolStepFromPayload({ stepId: 's5', toolName: 'shell', cardFacts: { v: 1 } }, true, 'x').cardFacts).toBeUndefined()
@@ -4910,27 +4986,27 @@ describe('card facts on every projection (plan 521B)', () => {
     const worker = [
       { id: 'w-user', rowId: 1, role: 'user', content: 'run it' },
       { id: 'w-call', rowId: 2, role: 'assistant', content: '', partsJson: JSON.stringify([{ type: 'tool_calls', tool_calls: [{ id: 'c-1', type: 'function', function: { name: 'shell', arguments: '{}' } }] }]) },
-      { id: 'w-tool', rowId: 3, role: 'tool', content: '{}', toolStepId: 'c-1', cardFacts: shellFacts, partsJson: JSON.stringify([{ type: 'tool_display', body: '**shell**', summary: 'ran make', tool_meta_json: JSON.stringify({ tool_name: 'shell', status: 'completed' }) }]) },
+      { id: 'w-tool', rowId: 3, role: 'tool', content: '{}', toolStepId: 'c-1', cardFacts: shellFacts },
     ] as unknown as Parameters<typeof subagentBlocksFromTranscript>[0]
     const tool = subagentBlocksFromTranscript(worker).find((block) => block.kind === 'tool')
     expect(tool && tool.kind === 'tool' ? tool.step.cardFacts : undefined).toEqual(shellFacts)
   })
 
   it('drops the not-run sentinel rows by their facts reason alone', () => {
-    // A row whose legacy body is gone still drops: the facts name the same
-    // verdict the sentinel body named (plan 521B).
+    // A row drops when its facts reason names the verdict the sentinel once
+    // did (plan 521B).
     for (const reason of ['steer_preempted', 'rejection_stopped', 'cancelled_before_start']) {
-      expect(isHiddenRunRow({ partsJson: '[]', cardFacts: { v: 1, tool: 'shell', status: 'not_run', reason } })).toBe(true)
+      expect(isHiddenRunRow({ cardFacts: { v: 1, tool: 'shell', status: 'not_run', reason } })).toBe(true)
     }
-    expect(isHiddenRunRow({ partsJson: '[]', cardFacts: { v: 1, tool: 'shell', status: 'not_run', reason: 'other' } })).toBe(false)
-    // The legacy body still drops a row that predates facts.
-    expect(isHiddenRunRow({ partsJson: JSON.stringify([{ type: 'tool_display', body: STEER_PREEMPTED_KEY }]) })).toBe(true)
+    expect(isHiddenRunRow({ cardFacts: { v: 1, tool: 'shell', status: 'not_run', reason: 'other' } })).toBe(false)
+    // A row that carries no facts is not dropped: there is no body to read.
+    expect(isHiddenRunRow({})).toBe(false)
 
     const issued = (id: string, toolName: string) => JSON.stringify([{ type: 'tool_calls', tool_calls: [{ id, type: 'function', function: { name: toolName, arguments: '{}' } }] }])
     const historyRows = (cardFacts: CardFacts, toolName = 'shell') => [
       { id: 'u1', rowId: 1, role: 'user', content: 'go' },
       { id: 'a1', rowId: 2, role: 'assistant', content: '', partsJson: issued('call-s', toolName) },
-      { id: 't1', rowId: 3, role: 'tool', content: '{}', toolStepId: 'call-s', cardFacts, partsJson: JSON.stringify([{ type: 'tool_display', body: 'any body', tool_meta_json: JSON.stringify({ tool_name: toolName, status: 'completed' }) }]) },
+      { id: 't1', rowId: 3, role: 'tool', content: '{}', toolStepId: 'call-s', cardFacts },
     ] as never
     const toolBlocks = (rows: Parameters<typeof conversationFromTranscript>[0]) =>
       conversationFromTranscript(rows).flatMap((message) => message.blocks ?? []).filter((block) => block.kind === 'tool')
@@ -5097,7 +5173,7 @@ describe('timeline block key', () => {
   it('follows the block, not its position', () => {
     const tool = (stepId: string): TimelineBlock => ({
       kind: 'tool',
-      step: { stepId, toolName: 'read_file', summary: stepId, status: 'done' },
+      step: { stepId, toolName: 'read_file',  status: 'done' },
     })
     const a = tool('step-a')
     const b = tool('step-b')
@@ -5932,8 +6008,7 @@ describe('subagent_* call cards', () => {
 
     runEvent('tool_call_started', {
       step_id: 'proc-1', tool_name: 'process',
-      header: `Starting background process ${command}`,
-      header_parts: { action: 'Starting background process', target: command },
+      card_facts: { v: 1, tool: 'process', status: 'running', action: 'Starting background process', target: command },
       input: { action: 'start', command },
       tool_meta: { tool_name: 'process', status: 'running', agent_id: 'subagent-label', invocation },
     }, '2026-10-07T08:00:03.000Z')
@@ -5942,11 +6017,10 @@ describe('subagent_* call cards', () => {
     expect(task()?.toolCount).toBe(1)
 
     // The completion refines the same row to the settled head, duration and
-    // all — the words the call's own card draws from the same parts.
+    // all — the words the call's own card draws from the same facts.
     const completedPayload = {
       step_id: 'proc-1', tool_name: 'process', duration_seconds: 6,
-      header: `Started background process ${command} 6.0s`,
-      header_parts: { action: 'Started background process', target: command, duration: '6.0s' },
+      card_facts: { v: 1, tool: 'process', status: 'completed', action: 'Started background process', target: command, duration_ms: 6000 },
       tool_meta: { tool_name: 'process', status: 'completed', agent_id: 'subagent-label', invocation },
     }
     runEvent('tool_call_completed', completedPayload, '2026-10-07T08:00:09.000Z')
@@ -5955,7 +6029,7 @@ describe('subagent_* call cards', () => {
     // The invariant itself: the row is the head of the card the same payload
     // builds, word for word — one wording source, never two.
     const cardStep = toolStepFromPayload(toCamelCase(completedPayload) as Record<string, unknown>, true, 'proc-1')
-    expect(task()?.latestTool).toBe(headerLine(cardStep.headerParts!, 'en'))
+    expect(task()?.latestTool).toBe(headerLine(factsHeaderParts(cardStep.cardFacts)!, 'en'))
     await finish()
   })
 
@@ -5980,7 +6054,7 @@ describe('subagent_* call cards', () => {
       }, '2026-10-07T08:00:02.000Z')
       runEvent('tool_call_started', {
         step_id: 'proc-1', tool_name: 'process',
-        header_parts: { action: 'Starting background process', target: command },
+        card_facts: { v: 1, tool: 'process', status: 'running', action: 'Starting background process', target: command },
         input: { action: 'start', command },
         tool_meta: { tool_name: 'process', status: 'running', agent_id: 'subagent-zh', invocation: `process {"action":"start","command":"${command}"}` },
       }, '2026-10-07T08:00:03.000Z')
@@ -5993,7 +6067,7 @@ describe('subagent_* call cards', () => {
 
   it('draws each query card as the snapshot its call took', () => {
     const stepOf = (call: SubagentCall, status = 'completed'): SubagentToolStep => ({
-      stepId: `call-${call.verb}`, toolName: `subagent_${call.verb}`, summary: call.verb, status, subagentCall: call,
+      stepId: `call-${call.verb}`, toolName: `subagent_${call.verb}`,  status, subagentCall: call,
     })
 
     // A status that found its task running, its call already done.
@@ -6058,7 +6132,7 @@ describe('subagent_* call cards', () => {
 
   it('counts every outcome of a settled fanout, a skipped task included', () => {
     const view = subagentCallView({
-      stepId: 'call-fanout-1', toolName: 'subagent_fanout', summary: 'run 3 tasks', status: 'completed',
+      stepId: 'call-fanout-1', toolName: 'subagent_fanout',  status: 'completed',
       durationSeconds: 401,
       subagentCall: {
         verb: 'run',
@@ -6080,7 +6154,7 @@ describe('subagent_* call cards', () => {
 
   it('counts an interrupted task as its own outcome', () => {
     const view = subagentCallView({
-      stepId: 'call-fanout-2', toolName: 'subagent_fanout', summary: 'run 2 tasks', status: 'completed',
+      stepId: 'call-fanout-2', toolName: 'subagent_fanout',  status: 'completed',
       durationSeconds: 300,
       subagentCall: {
         verb: 'run',
@@ -6136,7 +6210,7 @@ describe('subagent_* call cards', () => {
     const raw = 'tool subagent_run: error, status code: 429, status: 429 Too Many Requests, message: {"error":{}}'
     const described = 'The usage limit has been reached (HTTP 429 Too Many Requests)'
     const view = subagentCallView({
-      stepId: 'call-run-137', toolName: 'subagent_run', summary: 'run 执行计划 137', status: 'failed', error: raw,
+      stepId: 'call-run-137', toolName: 'subagent_run',  status: 'failed', error: raw,
       subagentCall: {
         verb: 'run',
         tasks: [
@@ -6152,7 +6226,7 @@ describe('subagent_* call cards', () => {
 
     // With no reason on any row, the call's own failure is the only account.
     const bare = subagentCallView({
-      stepId: 'call-run-x', toolName: 'subagent_run', summary: 'run x', status: 'failed', error: 'unknown tool "subagent_run"',
+      stepId: 'call-run-x', toolName: 'subagent_run',  status: 'failed', error: 'unknown tool "subagent_run"',
       subagentCall: { verb: 'run', tasks: [{ index: 0, title: 'x', agentType: 'general-purpose', status: 'waiting' }] },
     })
     expect(bare.headerKey).toBe('subagentCard.run.failed')
@@ -6182,7 +6256,6 @@ describe('subagent_* call cards', () => {
     const blocks = (host?.blocks ?? []).filter((b) => b.kind === 'subagent')
     expect(blocks).toHaveLength(1)
     const block = blocks[0] as Extract<TimelineBlock, { kind: 'subagent' }>
-    expect(block.step.summary).toBe('review the plan with zhipuai/glm-5.3-flash')
     const live = stream.subagentCallTasks.get(block.stepId)
     expect(live).toBeTruthy()
     const view = subagentCallView(block.step, live, Date.parse('2026-10-07T08:00:06.000Z'))
@@ -6195,7 +6268,8 @@ describe('subagent_* call cards', () => {
     const { stream, runEvent, finish } = liveStream()
     runEvent('assistant_delta', { text: 'here is the plan' })
     runEvent('tool_call_started', {
-      toolName: 'exit_plan_mode', stepId: 'call-a', summary: 'running exit_plan_mode',
+      toolName: 'exit_plan_mode', stepId: 'call-a',
+      card_facts: { v: 1, tool: 'exit_plan_mode', status: 'running', action: 'Running', target: 'exit_plan_mode' },
       toolMeta: { tool_name: 'exit_plan_mode', status: 'running' },
     })
     runEvent('approval_requested', { actionId: 'act-a', actionKind: 'exit_plan_mode', toolStepId: 'call-a' })
@@ -6213,7 +6287,8 @@ describe('subagent_* call cards', () => {
     })
     runEvent('assistant_delta', { text: 'revised plan' })
     runEvent('tool_call_started', {
-      toolName: 'exit_plan_mode', stepId: 'call-b', summary: 'running exit_plan_mode',
+      toolName: 'exit_plan_mode', stepId: 'call-b',
+      card_facts: { v: 1, tool: 'exit_plan_mode', status: 'running', action: 'Running', target: 'exit_plan_mode' },
       toolMeta: { tool_name: 'exit_plan_mode', status: 'running' },
     })
     runEvent('approval_requested', { actionId: 'act-b', actionKind: 'exit_plan_mode', toolStepId: 'call-b' })
@@ -6222,7 +6297,8 @@ describe('subagent_* call cards', () => {
       confirmation: '✔ You approved forebrain to exit plan mode',
     })
     runEvent('tool_call_completed', {
-      toolName: 'exit_plan_mode', stepId: 'call-b', summary: 'ran exit_plan_mode', displayBody: 'Exited plan mode.',
+      toolName: 'exit_plan_mode', stepId: 'call-b',
+      card_facts: { v: 1, tool: 'exit_plan_mode', status: 'completed', action: 'Kept the plan' },
       toolMeta: { tool_name: 'exit_plan_mode', status: 'completed' },
     })
 
@@ -6241,19 +6317,16 @@ describe('subagent_* call cards', () => {
       { type: 'text', text },
       { type: 'tool_calls', tool_calls: [{ id: callId, type: 'function', function: { name: 'exit_plan_mode', arguments: '{}' } }] },
     ])
-    const gateRow = (callId: string, status: string, body: string) => ({
+    const gateRow = (callId: string, cardFacts: Record<string, unknown>) => ({
       id: `t-${callId}`, rowId: callId === 'call-a' ? 4 : 6, role: 'tool', content: '{}', toolStepId: callId,
-      partsJson: JSON.stringify([
-        { type: 'tool_result_meta', tool_call_id: callId },
-        { type: 'tool_display', body, summary: '', tool_meta_json: JSON.stringify({ tool_name: 'exit_plan_mode', status }) },
-      ]),
+      cardFacts: { v: 1, tool: 'exit_plan_mode', ...cardFacts },
     })
     const chatMessagesSpy = vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue([
       { id: 'u1', rowId: 1, role: 'user', content: 'dispatch the work' },
       { id: 'a1', rowId: 3, role: 'assistant', content: 'here is the plan', runId: 'run-1', partsJson: assistantParts('here is the plan', 'call-a') },
-      gateRow('call-a', 'denied', 'Plan review delivered — the planner is revising the plan.'),
+      gateRow('call-a', { status: 'denied', reason: 'plan_review_delivered' }),
       { id: 'a2', rowId: 5, role: 'assistant', content: 'revised plan', runId: 'run-1', partsJson: assistantParts('revised plan', 'call-b') },
-      gateRow('call-b', 'completed', 'Exited plan mode.'),
+      gateRow('call-b', { status: 'completed', action: 'Kept the plan' }),
     ] as never)
     const sessionEventsSpy = vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({
       sessionId: 's1', nextCursor: 7, highWater: 7, hasMore: false, schemaVersion: 1,
@@ -6306,7 +6379,8 @@ describe('subagent_* call cards', () => {
       confirmation: '✔ You approved forebrain to exit plan mode',
     })
     runEvent('tool_call_completed', {
-      toolName: 'exit_plan_mode', stepId: 'call-exit', summary: 'ran exit_plan_mode', displayBody: 'Exited plan mode.',
+      toolName: 'exit_plan_mode', stepId: 'call-exit',
+      card_facts: { v: 1, tool: 'exit_plan_mode', status: 'completed', action: 'Kept the plan' },
       toolMeta: { tool_name: 'exit_plan_mode', status: 'completed' },
     })
 
@@ -6328,10 +6402,8 @@ describe('subagent_* call cards', () => {
       { id: 'a1', rowId: 2, role: 'assistant', content: 'here is the plan', runId: 'run-1', partsJson: assistantParts },
       {
         id: 't1', rowId: 3, role: 'tool', content: '{}', toolStepId: 'call-exit',
-        partsJson: JSON.stringify([
-          { type: 'tool_result_meta', tool_call_id: 'call-exit' },
-          { type: 'tool_display', body: 'Exited plan mode.', summary: '', tool_meta_json: JSON.stringify({ tool_name: 'exit_plan_mode', status: 'completed' }) },
-        ]),
+        toolMetaJson: JSON.stringify({ tool_name: 'exit_plan_mode', status: 'completed' }),
+        cardFacts: { v: 1, tool: 'exit_plan_mode', status: 'completed', action: 'Kept the plan' },
       },
     ] as never)
     const sessionEventsSpy = vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({
@@ -6377,17 +6449,34 @@ describe('subagent_* call cards', () => {
 
     const { stream, runEvent, finish } = liveStream()
     runEvent('assistant_delta', { text: 'here is the plan' })
-    runEvent('tool_call_started', { tool_name: 'exit_plan_mode', step_id: 'call-a', tool_meta: { tool_name: 'exit_plan_mode', status: 'running' } })
-    runEvent('tool_call_completed', { tool_name: 'exit_plan_mode', step_id: 'tool:exit_plan_mode', action_id: 'act-a', action_kind: 'exit_plan_mode', output: { requires_action: true }, tool_meta: { tool_name: 'exit_plan_mode', status: 'awaiting approval' } })
+    runEvent('tool_call_started', {
+      tool_name: 'exit_plan_mode', step_id: 'call-a',
+      card_facts: { v: 1, tool: 'exit_plan_mode', status: 'running', action: 'Running', target: 'exit_plan_mode' },
+      tool_meta: { tool_name: 'exit_plan_mode', status: 'running' },
+    })
+    runEvent('tool_call_completed', {
+      tool_name: 'exit_plan_mode', step_id: 'tool:exit_plan_mode', action_id: 'act-a', action_kind: 'exit_plan_mode',
+      output: { requires_action: true },
+      card_facts: { v: 1, tool: 'exit_plan_mode', status: 'awaiting approval', action: 'Awaiting approval', target: 'exit_plan_mode' },
+      tool_meta: { tool_name: 'exit_plan_mode', status: 'awaiting approval' },
+    })
     runEvent('approval_requested', { action_id: 'act-a', action_kind: 'exit_plan_mode', tool_step_id: 'call-a' })
     runEvent('plan_review_started', { action_id: 'act-a', review_id: 'rev-1', provider: 'zhipuai', model: 'glm-5.3' })
     runEvent('plan_reviewed', { action_id: 'act-a', review_id: 'rev-1', outcome: 'done', text: 'tighten' })
     runEvent('approval_resolved', { action_id: 'act-a', action_kind: 'exit_plan_mode', decision: 'denied', reason: 'plan-review:delivered' })
     runEvent('assistant_delta', { text: 'revised plan' })
-    runEvent('tool_call_started', { tool_name: 'exit_plan_mode', step_id: 'call-b', tool_meta: { tool_name: 'exit_plan_mode', status: 'running' } })
+    runEvent('tool_call_started', {
+      tool_name: 'exit_plan_mode', step_id: 'call-b',
+      card_facts: { v: 1, tool: 'exit_plan_mode', status: 'running', action: 'Running', target: 'exit_plan_mode' },
+      tool_meta: { tool_name: 'exit_plan_mode', status: 'running' },
+    })
     runEvent('approval_requested', { action_id: 'act-b', action_kind: 'exit_plan_mode', tool_step_id: 'call-b' })
     runEvent('approval_resolved', { action_id: 'act-b', action_kind: 'exit_plan_mode', decision: 'approved' })
-    runEvent('tool_call_completed', { tool_name: 'exit_plan_mode', step_id: 'call-b', display_body: 'Exited plan mode.', tool_meta: { tool_name: 'exit_plan_mode', status: 'completed' } })
+    runEvent('tool_call_completed', {
+      tool_name: 'exit_plan_mode', step_id: 'call-b',
+      card_facts: { v: 1, tool: 'exit_plan_mode', status: 'completed', action: 'Kept the plan' },
+      tool_meta: { tool_name: 'exit_plan_mode', status: 'completed' },
+    })
 
     const live = stream.messages.value[stream.messages.value.length - 1]
     expect(visible(live?.blocks)).toEqual(['assistant', 'subagent:plan-review:rev-1', 'assistant', 'tool'])
@@ -6397,19 +6486,16 @@ describe('subagent_* call cards', () => {
       { type: 'text', text },
       { type: 'tool_calls', tool_calls: [{ id: callId, type: 'function', function: { name: 'exit_plan_mode', arguments: '{}' } }] },
     ])
-    const gateRow = (callId: string, status: string, body: string) => ({
+    const gateRow = (callId: string, cardFacts: Record<string, unknown>) => ({
       id: `t-${callId}`, rowId: callId === 'call-a' ? 4 : 6, role: 'tool', content: '{}', toolStepId: callId,
-      partsJson: JSON.stringify([
-        { type: 'tool_result_meta', tool_call_id: callId },
-        { type: 'tool_display', body, summary: '', tool_meta_json: JSON.stringify({ tool_name: 'exit_plan_mode', status }) },
-      ]),
+      cardFacts: { v: 1, tool: 'exit_plan_mode', ...cardFacts },
     })
     const chatMessagesSpy = vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue([
       { id: 'u1', rowId: 1, role: 'user', content: 'dispatch the work' },
       { id: 'a1', rowId: 3, role: 'assistant', content: 'here is the plan', runId: 'run-1', partsJson: assistantParts('here is the plan', 'call-a') },
-      gateRow('call-a', 'denied', 'Plan review delivered — the planner is revising the plan.'),
+      gateRow('call-a', { status: 'denied', reason: 'plan_review_delivered' }),
       { id: 'a2', rowId: 5, role: 'assistant', content: 'revised plan', runId: 'run-1', partsJson: assistantParts('revised plan', 'call-b') },
-      gateRow('call-b', 'completed', 'Exited plan mode.'),
+      gateRow('call-b', { status: 'completed', action: 'Kept the plan' }),
     ] as never)
     const sessionEventsSpy = vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({
       sessionId: 's1', nextCursor: 7, highWater: 7, hasMore: false, schemaVersion: 1,
@@ -6447,7 +6533,8 @@ describe('subagent_* call cards', () => {
     const { stream, runEvent, finish } = liveStream()
     runEvent('assistant_delta', { text: 'here is the plan' })
     runEvent('tool_call_started', {
-      tool_name: 'exit_plan_mode', step_id: 'call-a', summary: 'running exit_plan_mode',
+      tool_name: 'exit_plan_mode', step_id: 'call-a',
+      card_facts: { v: 1, tool: 'exit_plan_mode', status: 'running', action: 'Running', target: 'exit_plan_mode' },
       tool_meta: { tool_name: 'exit_plan_mode', status: 'running', invocation: 'exit_plan_mode' },
     })
     runEvent('approval_requested', { action_id: 'act-a', action_kind: 'exit_plan_mode', tool_step_id: 'call-a' })
@@ -6456,11 +6543,13 @@ describe('subagent_* call cards', () => {
       tool_step_id: 'call-a', confirmation: '✗ You did not approve forebrain to exit plan mode',
     })
     // The runtime's own account of the refusal (plan 012): a completed step,
-    // status denied, no summary.
+    // status denied, whose facts carry the user's own words.
     runEvent('tool_call_completed', {
-      tool_name: 'exit_plan_mode', step_id: 'call-a', display_body: 'split milestones',
-      // A modern refusal row: the user's own words ride the meta, which is
-      // what makes the card draw at all.
+      tool_name: 'exit_plan_mode', step_id: 'call-a',
+      card_facts: {
+        v: 1, tool: 'exit_plan_mode', status: 'denied', action: 'Kept planning',
+        deny_feedback: 'split milestones',
+      },
       tool_meta: { tool_name: 'exit_plan_mode', status: 'denied', invocation: 'exit_plan_mode', deny_feedback: 'split milestones' },
     })
     runEvent('assistant_delta', { text: 'ok, splitting' })
@@ -6472,18 +6561,16 @@ describe('subagent_* call cards', () => {
       { type: 'text', text },
       { type: 'tool_calls', tool_calls: [{ id: callId, type: 'function', function: { name: 'exit_plan_mode', arguments: '{}' } }] },
     ])
+    const refusedFacts = {
+      v: 1, tool: 'exit_plan_mode', status: 'denied', action: 'Kept planning', denyFeedback: 'split milestones',
+    }
     const chatMessagesSpy = vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue([
       { id: 'u1', rowId: 1, role: 'user', content: 'dispatch the work' },
       { id: 'a1', rowId: 2, role: 'assistant', content: 'here is the plan', runId: 'run-1', partsJson: assistantParts('here is the plan', 'call-a') },
       {
         id: 't-call-a', rowId: 3, role: 'tool', content: '{}', toolStepId: 'call-a',
-        partsJson: JSON.stringify([
-          { type: 'tool_result_meta', tool_call_id: 'call-a' },
-          {
-            type: 'tool_display', body: 'split milestones', summary: '',
-            tool_meta_json: JSON.stringify({ tool_name: 'exit_plan_mode', status: 'denied', invocation: 'exit_plan_mode', deny_feedback: 'split milestones' }),
-          },
-        ]),
+        toolMetaJson: JSON.stringify({ tool_name: 'exit_plan_mode', status: 'denied', invocation: 'exit_plan_mode', deny_feedback: 'split milestones' }),
+        cardFacts: refusedFacts,
       },
       { id: 'a2', rowId: 4, role: 'assistant', content: 'ok, splitting', runId: 'run-1' },
     ] as never)
@@ -6504,7 +6591,8 @@ describe('subagent_* call cards', () => {
         {
           id: 'evt-4', sequence: 4, schemaVersion: 1, runId: 'run-1', sessionId: 's1', type: 'tool_call_completed',
           payload: {
-            toolName: 'exit_plan_mode', stepId: 'call-a', displayBody: 'split milestones',
+            toolName: 'exit_plan_mode', stepId: 'call-a',
+            cardFacts: refusedFacts,
             toolMeta: { toolName: 'exit_plan_mode', status: 'denied', invocation: 'exit_plan_mode', deny_feedback: 'split milestones' },
           },
         },
@@ -6522,14 +6610,17 @@ describe('subagent_* call cards', () => {
       expect(reloaded?.blocks?.map((block) => block.kind)).toEqual(wantKinds)
 
       const pick = (step: SubagentToolStep) => ({
-        stepId: step.stepId, status: step.status, output: step.output, summary: step.summary, toolName: step.toolName,
+        stepId: step.stepId, status: step.status, toolName: step.toolName, cardFacts: step.cardFacts,
       })
       const liveTool = live?.blocks?.find((block) => block.kind === 'tool')
       const reloadedTool = reloaded?.blocks?.find((block) => block.kind === 'tool')
       if (liveTool?.kind !== 'tool' || reloadedTool?.kind !== 'tool') {
         throw new Error('expected a tool block on both sides')
       }
-      const want = { stepId: 'call-a', status: 'denied', output: 'split milestones', summary: 'exit_plan_mode', toolName: 'exit_plan_mode' }
+      const want = {
+        stepId: 'call-a', status: 'denied', toolName: 'exit_plan_mode',
+        cardFacts: refusedFacts,
+      }
       expect(pick(liveTool.step)).toEqual(want)
       expect(pick(reloadedTool.step)).toEqual(want)
     } finally {
@@ -6654,6 +6745,8 @@ describe('subagent_* call cards', () => {
       },
       {
         role: 'tool', content: '{"results":[{"index":0,"ok":true},{"index":1,"ok":true}]}', toolStepId: 'call-fanout-9',
+        toolMetaJson: '{"tool_name":"subagent_fanout","status":"completed"}',
+        cardFacts: { v: 1, tool: 'subagent_fanout', status: 'completed', action: 'Ran', target: '2 tasks' },
         // The stored display body is the old JSON the card used to print.
         partsJson: JSON.stringify([
           { text: '{"results":[{"index":0,"ok":true},{"index":1,"ok":true}]}', type: 'text' },
@@ -6677,8 +6770,11 @@ describe('subagent_* call cards', () => {
       ['任务16 migrate 导入', 'done'],
       ['任务17 扩展目录', 'done'],
     ])
-    // The old display body survives on the step, but the card never reads it.
-    expect(toolBlock?.step.output).toContain('output:')
+    // The card reads the row's facts; the old display body never reaches it.
+    expect(toolBlock?.step.output).toBeUndefined()
+    expect(toolBlock?.step.cardFacts).toEqual({
+      v: 1, tool: 'subagent_fanout', status: 'completed', action: 'Ran', target: '2 tasks',
+    })
     const view = subagentCallView(toolBlock!.step, undefined, 0)
     expect(view.headerKey).toBe('subagentCard.run.done')
     expect(view.rows.map((r) => r.title)).toEqual(['任务16 migrate 导入', '任务17 扩展目录'])
@@ -7085,7 +7181,6 @@ describe('a subagent talked to from its own view', () => {
     const stepOf = (ending: string): SubagentToolStep => ({
       stepId: 'call-1',
       toolName: 'subagent_fanout',
-      summary: 'run 1 task',
       status: 'completed',
       subagentCall: {
         verb: 'run',
@@ -7926,36 +8021,28 @@ describe('the stream releases what it holds', () => {
   })
 })
 
-// A stored tool row whose display body is a not-run drop key draws nothing on
-// any timeline: the steer-preempted key always did, and the refusal-stopped
-// key a wordless rejection leaves behind it (plan 129) does too. Any other
-// body stays a visible row.
+// A stored tool row whose facts name a not-run drop reason draws nothing on
+// any timeline; every other reason stays a visible row.
 describe('isHiddenRunRow', () => {
-  const rowWithBody = (body: string) => ({
-    partsJson: JSON.stringify([{ type: 'tool_display', body }]),
+  const rowWithReason = (reason: string) => ({
+    cardFacts: { v: 1, tool: 'shell', status: 'not_run', reason },
   })
 
   it('drops the steer-preempted row', () => {
-    expect(isHiddenRunRow(rowWithBody(STEER_PREEMPTED_KEY))).toBe(true)
+    expect(isHiddenRunRow(rowWithReason('steer_preempted'))).toBe(true)
   })
 
   it('drops the rejection-stopped row', () => {
-    expect(isHiddenRunRow(rowWithBody(REJECTION_STOPPED_KEY))).toBe(true)
+    expect(isHiddenRunRow(rowWithReason('rejection_stopped'))).toBe(true)
   })
 
   it('drops the row of a call a cancelled turn never started', () => {
-    expect(isHiddenRunRow(rowWithBody(CANCELLED_BEFORE_START_KEY))).toBe(true)
+    expect(isHiddenRunRow(rowWithReason('cancelled_before_start'))).toBe(true)
   })
 
   it('keeps every other row visible', () => {
-    expect(isHiddenRunRow(rowWithBody('Denied'))).toBe(false)
+    expect(isHiddenRunRow(rowWithReason('other'))).toBe(false)
     expect(isHiddenRunRow({})).toBe(false)
-  })
-
-  it('keeps the runtime keys byte-identical', () => {
-    expect(STEER_PREEMPTED_KEY).toBe('Not run — a queued user message took the turn first.')
-    expect(REJECTION_STOPPED_KEY).toBe('Not run — the user refused a call in this response and stopped the turn.')
-    expect(CANCELLED_BEFORE_START_KEY).toBe('Not run — the turn was cancelled before this call started.')
   })
 })
 
