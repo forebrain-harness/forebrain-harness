@@ -10,6 +10,17 @@
 - **Depends on**: 518 先落；执行前当前工具卡 WIP 必须已经提交或由 owner 明确裁决。与 522 串行，522 等待 521E。
 - **Worktrees**: `.worktrees/exec-521a-card-facts`、`exec-521b-web-facts`、`exec-521c-tui-notify`、`exec-521d-card-backfill`、`exec-521e-remove-body`，均位于主 worktree 下。
 
+## Owner ruling 2026-12-16（终态零 legacy，按新库落地；覆盖下文 R3 / Legacy / 521D / 521E 的兼容表述）
+
+- **终态零 legacy**：不保留任何 display body/summary 的 legacy 写入、解码字段、fallback 渲染或旧 formatter（`FormatToolStepResult`/`format*Step`/英文哨兵生产、`legacy_card_facts.go`、521D backfill 机制与 `fb_state_backfills` 表一并删除）。保留的只有：模型面（provider payload、`state.ParseMessage` 的 content/tool calls、`subagent_list/status/wait` progress JSON 逐字不变，`subagent_progress` 只做读取适配）、外部 wire 字段（keyed notification JSON、hook/channel 通知字段形状）。
+- **按新库落地 + 清历史**：历史会话与会话相关数据全部清空，只保留配置性数据；不迁移、不保留旧行、读不懂的行直接丢弃（画不出卡就不画）。升级迁移 v39→v40：清空会话相关表、DROP `fb_state_backfills`；fresh schema 移除 `fb_state_backfills`。保留配置性表：`fb_projects`、`fb_project_channels`、`fb_config`、`fb_llm_models`、`fb_env_vars`、`fb_mcp_oauth`、`fb_cron_jobs`；其余会话/运行/历史/派生表全部清空（`fb_sessions`、`fb_messages`、`fb_file_changes`、`fb_rewinds`、`fb_session_ui_state`、`fb_session_model_state`、`fb_session_permission_state`、`fb_session_image_refusals`、`fb_session_prompt_state`、`fb_actions`、`fb_runs`、`fb_run_owners`、`fb_leases`、`fb_session_events`、`fb_run_waits`、`fb_llm_attempts`、`fb_files`、`fb_memory_stage1_outputs`、`fb_memory_jobs`、`fb_cron_runs`、`fb_heartbeats`、`fb_memory_index_files`、`fb_migration_units`、`fb_artifacts`、`fb_tasks`、`fb_task_executions`、`fb_file_read_states`、`output_records`）。
+- **新写入 facts-only**：`llm.ToolDisplayState`、`state.toolDisplayPart`、`event` 三类 tool payload、gateway 历史 DTO 与前端消息类型中的 legacy display 字段（Body/Summary/DisplayBody/display_body/summary/header/header_parts 等仅由旧 body 派生的字段）删除；新事件/parts 只带 facts（`facts_json` / `display_facts` / `card_facts`）+ tool meta。旧 payload 无需 decode。
+- **521D backfill 撤销**：已合入的 521D backfill worker/state 访问/`legacy_card_facts.go`/`fb_state_backfills` 与对应测试在 521E 中删除；`pkg/run/capture_test.go` 文件数 cap 随删除同步下调。
+- **验证**：本期只要求 SQLite 验证（`scripts/test-db.sh` 的 PG/MySQL 不跑；三方言 schema/migration SQL 仍按仓库规则写齐并通过 DBX arm 架构测试，待有 Docker 环境再补跑）。`make build`/`make test`、Go focused/surfaces、frontend、VS Code、`go vet`、`gofmt` 必须全跑。
+- **521E 修订后的范围**：A–D 已触达的全部文件族 + `pkg/state` schema/migration（v40 清历史 + drop marker 表 + 新表形状）+ `pkg/gateway`（DTO/历史回放/事件页只读 facts）+ `pkg/tui`（replay/live/notify 只读 facts，删 legacy replay/派生 helper）+ `pkg/cardview`（按族 facts 正文渲染全部工具族，删对 `FormatToolStepResult` 的依赖）+ `pkg/run/subagent_progress.go`（仅 facts-only 读取适配，输出逐字不变）+ frontend/VS Code（ToolCallCard/useChatStream/api 等只读 facts，删 legacy fallback 与旧字段）+ `pkg/migrate`（导入写入 facts-only）+ 删除 `format*Step`/英文哨兵/`legacy_card_facts.go`/521D backfill 代码。开工先列精确文件清单并做 drift，超出该族 STOP。
+- **521E 验收**：新写入的任何 event/parts/DTO/前端消息不带 legacy display 字段（grep 验证，排除 external wire 与模型面文件）；`FormatToolStepResult`/`format*Step`/`legacy_card_facts.go`/backfill 代码与 `fb_state_backfills` 消失；cardview/TUI/gateway/frontend/VS Code 全部工具族正文与卡头只从 facts 渲染（旧 body 字段不再存在）；v40 迁移清空会话表并保留配置表（SQLite fresh+upgrade 测试）；模型 payload、`state.ParseMessage` 模型输入/tool calls、`subagent_list/status/wait` progress JSON 与 `subagent_progress` 文案逐字不变（旧双写 fixture 不再使用：新增 facts-only 行驱动 progress 基线）；全部门禁 + SQLite 测试 + 三端真机 smoke。
+- **Note**：521A–521D 的既有 Implementation Status 仅作历史记录；终态以本裁决 + 修订后的 521E 为准。
+
 ## Why / owner rulings
 
 当前引擎用 `FormatToolStepResult` 生成 Markdown/英文 display body，state/event 再持久化它；gateway/TUI 各自解析，live/history 易漂移。目标是：
@@ -211,6 +222,8 @@ export PKG_CONFIG_PATH="$PWD/third_party/pdfium/$(go env GOOS)_$(go env GOARCH)"
 ---
 
 # 521E — 停止新 body 写入并删除新路径 formatter（保留 legacy 解码）
+
+> **2026-12-16 修订（owner 裁决，覆盖本节旧文字）**：按顶部「Owner ruling 2026-12-16（终态零 legacy，按新库落地）」执行。旧文字中的「保留 legacy 解码 / decode-only 字段永久保留 / 旧数据 fallback / legacy_card_facts.go 永久保留 / 521D backfill 保留」全部作废：历史会话数据由 v40 迁移清空（只留配置表）、新写入 facts-only、旧 decode 字段/fallback/formatter/backfill/legacy_card_facts.go 全部删除，外部 wire 字段（keyed notification JSON、hook/channel 通知字段）保留。
 
 **Effort L · Risk HIGH · Depends: 521D 已合并并验收。**
 
