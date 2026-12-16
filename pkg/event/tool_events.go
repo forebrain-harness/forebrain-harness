@@ -40,8 +40,15 @@ type ToolCallStartedPayload struct {
 	// Summary is the single line a surface labels the call with ("running git
 	// diff"). The runtime computes it so every surface says the same thing
 	// about the same call.
-	Summary  string       `json:"summary,omitempty"`
-	ToolMeta ToolCallMeta `json:"tool_meta,omitempty"`
+	Summary string `json:"summary,omitempty"`
+	// DisplayFacts is the versioned structured card facts (pkg/tool's
+	// CardFacts), marshaled once by the engine and carried verbatim. A reader
+	// that does not know the version — or finds the field missing or
+	// malformed — reads no facts and renders from the legacy fields as before.
+	// Raw JSON, not a re-encoded copy, so the object a surface sends on stays
+	// the object the engine built.
+	DisplayFacts json.RawMessage `json:"display_facts,omitempty"`
+	ToolMeta     ToolCallMeta    `json:"tool_meta,omitempty"`
 }
 
 // ToolCallOutputDeltaPayload carries an incremental tool result.
@@ -51,12 +58,15 @@ type ToolCallStartedPayload struct {
 // — or repaints its card from this event — must be able to say what is running
 // and that it is still running, without inferring either.
 type ToolCallOutputDeltaPayload struct {
-	StepID   string       `json:"step_id,omitempty"`
-	ToolName string       `json:"tool_name,omitempty"`
-	Text     string       `json:"text,omitempty"`
-	AgentID  string       `json:"agent_id,omitempty"`
-	Summary  string       `json:"summary,omitempty"`
-	ToolMeta ToolCallMeta `json:"tool_meta,omitempty"`
+	StepID   string `json:"step_id,omitempty"`
+	ToolName string `json:"tool_name,omitempty"`
+	Text     string `json:"text,omitempty"`
+	AgentID  string `json:"agent_id,omitempty"`
+	Summary  string `json:"summary,omitempty"`
+	// DisplayFacts is the running call's facts: its identity and header, never
+	// a result — the chunk itself rides Text.
+	DisplayFacts json.RawMessage `json:"display_facts,omitempty"`
+	ToolMeta     ToolCallMeta    `json:"tool_meta,omitempty"`
 }
 
 type ToolCallMeta struct {
@@ -191,8 +201,13 @@ type ToolCallCompletedPayload struct {
 	RetainAsHistory bool           `json:"retain_as_history,omitempty"`
 	// Summary is the single line a surface labels the call with ("ran read_file
 	// 42 bytes"), computed by the runtime so every surface agrees.
-	Summary  string       `json:"summary,omitempty"`
-	ToolMeta ToolCallMeta `json:"tool_meta,omitempty"`
+	Summary string `json:"summary,omitempty"`
+	// DisplayFacts is the versioned structured card facts (pkg/tool's
+	// CardFacts), marshaled once by the engine and carried verbatim. A reader
+	// that does not know the version — or finds the field missing or
+	// malformed — reads no facts and renders from the legacy fields as before.
+	DisplayFacts json.RawMessage `json:"display_facts,omitempty"`
+	ToolMeta     ToolCallMeta    `json:"tool_meta,omitempty"`
 }
 
 func ClassifyToolError(msg string) string {
