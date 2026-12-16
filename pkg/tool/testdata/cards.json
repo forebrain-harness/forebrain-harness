@@ -21,7 +21,7 @@
     "tool_name": "shell"
   },
   "file_edit": {
-    "display_body": "turn diff: `a.go` (+2/-1)\n\n```diff\n@@ -1 +1 @@\n-a\n+b\n```\n\n",
+    "display_body": "turn diff: `a.go` (+2/-1)\n\n```diff\n@@ -1 +1 @@\n-a\n+b\n```",
     "duration_seconds": 0.4,
     "file_diff": {
       "path": "a.go",

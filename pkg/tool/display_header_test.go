@@ -237,19 +237,20 @@ func TestDisplayPartsNamesTheProcessCommandAndID(t *testing.T) {
 	require.Equal(t, "Read log of", action)
 	require.Equal(t, "process #7", target)
 
-	// An action this build does not name keeps the generic verb, and still names
-	// the command the call carries; without one it keeps the id.
+	// An action this build does not name keeps a process word rather than
+	// the generic "Called process", and still names the command the call
+	// carries; without one it keeps the id.
 	unknown := DisplayFrame{Title: "process", Final: true, Meta: ToolMeta{Status: "completed", Input: map[string]any{
 		"action": "teleport", "id": float64(7), "command": "go test ./pkg/tool",
 	}}}
 	action, target, _ = DisplayParts(unknown, t.TempDir())
-	require.Equal(t, "Called", action)
+	require.Equal(t, "Managed background process", action)
 	require.Equal(t, "go test ./pkg/tool", target)
 
 	unknownUnresolved := DisplayFrame{Title: "process", Final: true, Meta: ToolMeta{Status: "completed", Input: map[string]any{
 		"action": "teleport", "id": float64(7),
 	}}}
 	action, target, _ = DisplayParts(unknownUnresolved, t.TempDir())
-	require.Equal(t, "Called", action)
-	require.Equal(t, "process #7", target)
+	require.Equal(t, "Managed background process", action)
+	require.Equal(t, "#7", target)
 }

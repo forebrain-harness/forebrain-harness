@@ -85,6 +85,60 @@ describe('the webview thread', () => {
     expect(card.text()).not.toContain('error (peer_send)')
   })
 
+  it('draws a capture call with the engine’s semantic head, not the tool name', () => {
+    const wrapper = threadOf(messageWith([
+      {
+        kind: 'tool',
+        id: 'cap1',
+        step: {
+          stepId: 'cap-1',
+          toolName: 'capture',
+          summary: 'screenshot',
+          header: 'Captured screen 0.6s',
+          headerParts: { action: 'Captured screen', duration: '0.6s' },
+          status: 'completed',
+        },
+      },
+    ]))
+    const card = wrapper.findComponent(ToolCallCard)
+    expect(card.exists()).toBe(true)
+    expect(card.text()).toContain('已截取屏幕')
+    expect(card.text()).not.toContain('Called capture')
+  })
+
+  it('draws write_file and edit_file bodies as line-numbered coloured diff blocks', () => {
+    const cases = [
+      { toolName: 'edit_file', action: 'Edited', diff: '@@ -1 +1 @@\n-old\n+new', lineNumbers: ['1', '1'], added: 1, deleted: 1 },
+      { toolName: 'write_file', action: 'Wrote', diff: '@@ -1 +1 @@\n-old\n+new', lineNumbers: ['1', '1'], added: 1, deleted: 1 },
+      { toolName: 'write_file', action: 'Created', diff: '@@ -0,0 +1,2 @@\n+one\n+two', lineNumbers: ['1', '2'], added: 2, deleted: 0 },
+    ] as const
+    for (const c of cases) {
+      const card = mount(ToolCallCard, {
+        props: {
+          open: true,
+          scope: { sessionId: 's-1' },
+          step: {
+            stepId: `${c.toolName}-${c.action}`,
+            toolName: c.toolName,
+            summary: `${c.action.toLowerCase()} a.go`,
+            headerParts: { action: c.action, target: 'a.go' },
+            status: 'completed',
+            fileDiff: {
+              path: 'a.go', added: c.added, deleted: c.deleted,
+              unifiedDiff: c.diff,
+            },
+          },
+        },
+      })
+      const block = card.get('[data-testid="diff-block"]')
+      expect(block.findAll('.dr .g').map((n) => n.text()), `${c.toolName}/${c.action}`).toEqual(c.lineNumbers)
+      expect(block.findAll('.dr.add'), `${c.toolName}/${c.action}`).toHaveLength(c.added)
+      expect(block.findAll('.dr.del'), `${c.toolName}/${c.action}`).toHaveLength(c.deleted)
+      expect(card.text(), `${c.toolName}/${c.action}`).not.toContain('output:')
+      card.unmount()
+    }
+  })
+
   it('renders a subagent dispatch as its own card', () => {
     const wrapper = threadOf(messageWith([
       { kind: 'subagent', id: 'sb1', stepId: 'sb-step', step: { stepId: 'sb-step', toolName: 'subagent', summary: 'plan-reviewer', header: 'plan-reviewer', status: 'running' } },

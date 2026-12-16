@@ -166,6 +166,71 @@ func TestIntermediateNotesHeaderPartsByActionAndState(t *testing.T) {
 	require.Equal(t, HeaderParts{Action: "Saved notes", Duration: "1.5s"}, DisplayHeaderParts(done, cwd))
 }
 
+// TestDisplayHeaderPartsCapture pins the capture card's head: the tool name
+// never reaches the header, the mode says what was captured in a reader's
+// words, and a page capture names the URL it loaded.
+func TestDisplayHeaderPartsCapture(t *testing.T) {
+	cwd := "/work/proj"
+	capture := func(mode, status string, extra map[string]any) DisplayFrame {
+		input := map[string]any{"mode": mode}
+		for k, v := range extra {
+			input[k] = v
+		}
+		return DisplayFrame{
+			Title: "capture", Final: true,
+			Meta: ToolMeta{ToolName: "capture", Status: status, Input: input},
+		}
+	}
+
+	require.Equal(t, HeaderParts{Action: "Captured screen"},
+		DisplayHeaderParts(capture("screen", "completed", nil), cwd))
+	require.Equal(t, HeaderParts{Action: "Capturing screen"},
+		DisplayHeaderParts(capture("screen", "running", nil), cwd))
+	require.Equal(t, HeaderParts{Action: "Capturing screen"},
+		DisplayHeaderParts(capture("screen", "awaiting approval", nil), cwd))
+	require.Equal(t, HeaderParts{Action: "Failed to capture screen"},
+		DisplayHeaderParts(capture("screen", "failed", nil), cwd))
+	// The mode is read lowercased and trimmed, like every other input enum.
+	require.Equal(t, HeaderParts{Action: "Captured screen"},
+		DisplayHeaderParts(capture(" SCREEN ", "completed", nil), cwd))
+
+	require.Equal(t, HeaderParts{Action: "Captured part of the screen"},
+		DisplayHeaderParts(capture("region", "completed", nil), cwd))
+	require.Equal(t, HeaderParts{Action: "Capturing part of the screen"},
+		DisplayHeaderParts(capture("region", "running", nil), cwd))
+	require.Equal(t, HeaderParts{Action: "Failed to capture part of the screen"},
+		DisplayHeaderParts(capture("region", "failed", nil), cwd))
+
+	require.Equal(t, HeaderParts{Action: "Captured page", Target: "https://example.com"},
+		DisplayHeaderParts(capture("browser", "completed", map[string]any{"url": "https://example.com"}), cwd))
+	require.Equal(t, HeaderParts{Action: "Capturing page", Target: "https://example.com"},
+		DisplayHeaderParts(capture("browser", "running", map[string]any{"url": "https://example.com"}), cwd))
+	require.Equal(t, HeaderParts{Action: "Failed to capture page", Target: "https://example.com"},
+		DisplayHeaderParts(capture("browser", "failed", map[string]any{"url": "https://example.com"}), cwd))
+
+	// A missing or unknown mode keeps the generic screenshot words rather
+	// than the tool's own name.
+	for _, mode := range []string{"", "unknown"} {
+		require.Equal(t, HeaderParts{Action: "Took a screenshot"},
+			DisplayHeaderParts(capture(mode, "completed", nil), cwd))
+		require.Equal(t, HeaderParts{Action: "Taking a screenshot"},
+			DisplayHeaderParts(capture(mode, "running", nil), cwd))
+		require.Equal(t, HeaderParts{Action: "Failed to take a screenshot"},
+			DisplayHeaderParts(capture(mode, "failed", nil), cwd))
+	}
+
+	// A call the reader refused or dismissed wears the shared labels.
+	require.Equal(t, HeaderParts{Action: "Canceled"},
+		DisplayHeaderParts(capture("screen", "canceled", nil), cwd))
+	require.Equal(t, HeaderParts{Action: "Denied"},
+		DisplayHeaderParts(capture("screen", "denied", nil), cwd))
+
+	// The time the shot took rides apart from the words, as on every card.
+	done := capture("screen", "completed", nil)
+	done.Duration = 600 * time.Millisecond
+	require.Equal(t, HeaderParts{Action: "Captured screen", Duration: "0.6s"}, DisplayHeaderParts(done, cwd))
+}
+
 // TestDisplayHeaderPartsPeerTools pins the two peer cards' heads (plan 199
 // §3.2): a send names its recipient in a sentence, a listing has nobody to
 // name, and each state says its own verb — including the call that named no
@@ -242,6 +307,56 @@ func TestDisplayHeaderPartsPresentFiles(t *testing.T) {
 	require.Equal(t, HeaderParts{Action: "Failed to deliver"}, DisplayHeaderParts(none, cwd))
 }
 
+// TestDisplayHeaderPartsBuiltInFallbacksAreSemantic pins the states that used
+// to read as "Called <tool>" / "Calling <tool>" / "Failed to call <tool>":
+// every built-in tool words its own subject and never lands in the generic
+// tool-fallback branch. Only a tool this build has no words for keeps it.
+func TestDisplayHeaderPartsBuiltInFallbacksAreSemantic(t *testing.T) {
+	cwd := "/work/proj"
+	frame := func(name, status string, input map[string]any) DisplayFrame {
+		return DisplayFrame{Title: name, Final: true,
+			Meta: ToolMeta{ToolName: name, Status: status, Input: input}}
+	}
+	// A process action this build does not name still reads as a process.
+	require.Equal(t, HeaderParts{Action: "Managed background process"},
+		DisplayHeaderParts(frame("process", "completed", map[string]any{"action": "attach"}), cwd))
+	require.Equal(t, HeaderParts{Action: "Managing background process"},
+		DisplayHeaderParts(frame("process", "running", map[string]any{"action": "attach"}), cwd))
+	require.Equal(t, HeaderParts{Action: "Failed to manage background process"},
+		DisplayHeaderParts(frame("process", "failed", map[string]any{"action": "attach"}), cwd))
+
+	// A skill call whose card metadata never arrived still names the load.
+	require.Equal(t, HeaderParts{Action: "Loaded skill", Target: "review"},
+		DisplayHeaderParts(frame("skill", "completed", map[string]any{"name": "review"}), cwd))
+	require.Equal(t, HeaderParts{Action: "Loading skill", Target: "review"},
+		DisplayHeaderParts(frame("skill", "running", map[string]any{"name": "review"}), cwd))
+	require.Equal(t, HeaderParts{Action: "Failed to load skill", Target: "review"},
+		DisplayHeaderParts(frame("skill", "failed", map[string]any{"name": "review"}), cwd))
+
+	// The subagent tools' shared headers read as sentences too.
+	require.Equal(t, HeaderParts{Action: "Ran subagents"},
+		DisplayHeaderParts(frame("subagent_run", "completed", nil), cwd))
+	require.Equal(t, HeaderParts{Action: "Starting background subagent"},
+		DisplayHeaderParts(frame("subagent_send", "running", nil), cwd))
+	require.Equal(t, HeaderParts{Action: "Failed to continue subagent"},
+		DisplayHeaderParts(frame("subagent_continue", "failed", nil), cwd))
+	require.Equal(t, HeaderParts{Action: "Checked subagent"},
+		DisplayHeaderParts(frame("subagent_status", "completed", nil), cwd))
+	require.Equal(t, HeaderParts{Action: "Waiting for subagent"},
+		DisplayHeaderParts(frame("subagent_wait", "running", nil), cwd))
+	require.Equal(t, HeaderParts{Action: "Stopped subagent"},
+		DisplayHeaderParts(frame("subagent_close", "completed", nil), cwd))
+	require.Equal(t, HeaderParts{Action: "Listed subagents"},
+		DisplayHeaderParts(frame("subagent_list", "completed", nil), cwd))
+	require.Equal(t, HeaderParts{Action: "Applied patch"},
+		DisplayHeaderParts(frame("apply_patch", "completed", nil), cwd))
+
+	// A tool this build has no words for — a migrated row — keeps the
+	// sentence built from its own name.
+	require.Equal(t, HeaderParts{Action: "Called", Target: "legacy_tool"},
+		DisplayHeaderParts(frame("legacy_tool", "completed", nil), cwd))
+}
+
 // TestHeaderActionsCoverEveryKnownTool walks every known tool through every
 // status a card can carry and asserts the action is one the web's wording
 // table knows: a tool that starts wording itself outside the list leaves the
@@ -272,6 +387,16 @@ func TestHeaderActionsCoverEveryKnownTool(t *testing.T) {
 		"context_budget":            {},
 		"present_files":             {"files": []any{map[string]any{"path": "out/report.md"}}},
 		"skill_publish":             {"name": "publish-me", "note": "first release"},
+		"skill":                     {"name": "review"},
+		"apply_patch":               {"file_path": "/work/proj/a.go"},
+		"subagent_run":              {"task": "check"},
+		"subagent_fanout":           {"tasks": []any{}},
+		"subagent_send":             {"task": "check"},
+		"subagent_continue":         {"task_id": "task-1"},
+		"subagent_status":           {"task_id": "task-1"},
+		"subagent_wait":             {"task_id": "task-1"},
+		"subagent_close":            {"task_id": "task-1"},
+		"subagent_list":             {},
 		"mcp__github__create_issue": {"owner": "octocat", "repo": "hello", "title": "bug"},
 	}
 	retrieveWithQuery := map[string]any{"id": 7, "query": "go test"}
@@ -314,6 +439,17 @@ func TestHeaderActionsCoverEveryKnownTool(t *testing.T) {
 		for _, status := range statuses {
 			check(t, DisplayFrame{Title: "intermediate_tool", Final: true, Meta: ToolMeta{
 				ToolName: "intermediate_tool", Status: status, Input: map[string]any{"action": operation},
+			}})
+		}
+	}
+	// The capture tool words each mode; every verb it can produce belongs to
+	// the table, including a call whose mode is missing or unknown.
+	for _, mode := range []string{"screen", "region", "browser", "", "unknown"} {
+		for _, status := range statuses {
+			check(t, DisplayFrame{Title: "capture", Final: true, Meta: ToolMeta{
+				ToolName: "capture", Status: status, Input: map[string]any{
+					"mode": mode, "url": "https://example.com",
+				},
 			}})
 		}
 	}

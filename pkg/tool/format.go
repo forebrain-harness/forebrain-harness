@@ -192,6 +192,8 @@ func FormatToolStepResult(evt StepEvent, maxBytes int) (formatted string, trunca
 	switch toolName {
 	case "read_file":
 		body, truncated = formatReadFileStep(evt, maxBytes)
+	case "write_file", "edit_file":
+		body, truncated = formatFileChangeStep(evt, maxBytes)
 	case "shell":
 		body, truncated = formatShellStep(evt, maxBytes)
 	case "web_fetch":
@@ -288,6 +290,36 @@ func formatSkillPublishStep(evt StepEvent, maxBytes int) (string, bool) {
 		return clampBody("Published. It takes effect in the next session.", maxBytes)
 	}
 	return clampBody(fmt.Sprintf("v%d published. It takes effect in the next session.", version), maxBytes)
+}
+
+// formatFileChangeStep renders write_file/edit_file's body: its turn diff and
+// any diagnostics. The metadata fields status/abs_path/replaced stay out of
+// the card — the head names the file and the diff shows the change — so the
+// Web and VS Code cards draw the diff block alone, with no trailing output:
+// JSON block. A payload with neither a diff nor diagnostics (for example a
+// malformed turn_diff) still reads as field rows.
+func formatFileChangeStep(evt StepEvent, maxBytes int) (string, bool) {
+	var sb strings.Builder
+	if section := turnDiffSection(evt.Output); section != "" {
+		sb.WriteString(section)
+		sb.WriteString("\n\n")
+	}
+	if section := lspDiagnosticsSection(evt.Output); section != "" {
+		sb.WriteString(section)
+		sb.WriteString("\n\n")
+	}
+	if sb.Len() == 0 {
+		rest := compactExplainableOutput(outputWithout(evt.Output, "turn_diff", "lsp_diagnostics"))
+		if len(rest) > 0 {
+			if b, err := json.Marshal(rest); err == nil {
+				if answer, ok := ReadToolAnswer(string(b)); ok {
+					sb.WriteString(answer.String())
+					sb.WriteString("\n\n")
+				}
+			}
+		}
+	}
+	return clampBody(strings.TrimRight(sb.String(), "\n"), maxBytes)
 }
 
 func BuildToolMeta(evt StepEvent) ToolMeta {

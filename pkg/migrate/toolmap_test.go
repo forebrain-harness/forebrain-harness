@@ -22,9 +22,10 @@ func TestMapToolNameTaskAndAgentAreSubagents(t *testing.T) {
 		meta, _ := buildToolMeta(source,
 			json.RawMessage(`{"description":"probe","prompt":"count the cards"}`), "")
 		require.Equal(t, "subagent_run", meta.ToolName, source)
-		// The generic card the engine draws for a tool it has no words for
-		// names what happened and the tool: the dispatch reads as a call.
-		require.Equal(t, "Called subagent_run",
+		// A migrated dispatch is a built-in subagent call, so the engine
+		// words it as one instead of leaving it to the generic "Called
+		// subagent_run" fallback.
+		require.Equal(t, "Ran subagents",
 			tool.DisplayHeader(tool.DisplayFrame{Title: meta.ToolName, Meta: meta, Final: true}, ""), source)
 	}
 }

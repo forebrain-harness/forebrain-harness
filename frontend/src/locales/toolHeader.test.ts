@@ -56,6 +56,28 @@ describe('the card head vocabulary', () => {
     expect(headerLine({ action: 'Failed to deliver', target: 'report.pdf +2' }, 'en')).toBe('Failed to deliver report.pdf +2')
   })
 
+  // The capture card (pkg/tool/header_parts.go): the head says what was
+  // captured in a reader's words and names the URL a page capture loaded —
+  // never the tool's own name.
+  it('words the capture card by what it captured', () => {
+    expect(HEADER_ACTION_ZH['Called capture']).toBeUndefined()
+    expect(headerActionWord('Captured screen', 'zh')).toBe('已截取屏幕')
+    expect(headerActionWord('Capturing screen', 'zh')).toBe('正在截取屏幕')
+    expect(headerActionWord('Failed to capture screen', 'zh')).toBe('截取屏幕失败')
+    expect(headerActionWord('Captured part of the screen', 'zh')).toBe('已截取部分屏幕')
+    expect(headerActionWord('Capturing part of the screen', 'zh')).toBe('正在截取部分屏幕')
+    expect(headerActionWord('Failed to capture part of the screen', 'zh')).toBe('截取部分屏幕失败')
+    expect(headerActionWord('Captured page', 'zh')).toBe('已截取页面')
+    expect(headerActionWord('Capturing page', 'zh')).toBe('正在截取页面')
+    expect(headerActionWord('Failed to capture page', 'zh')).toBe('截取页面失败')
+    expect(headerActionWord('Took a screenshot', 'zh')).toBe('已截屏')
+    expect(headerActionWord('Taking a screenshot', 'zh')).toBe('正在截屏')
+    expect(headerActionWord('Failed to take a screenshot', 'zh')).toBe('截屏失败')
+    expect(headerLine({ action: 'Captured page', target: 'http://localhost:3000', duration: '0.6s' }, 'zh')).toBe(
+      '已截取页面 http://localhost:3000 0.6s',
+    )
+  })
+
   it('words each process action and its wait suffix', () => {
     expect(headerActionWord('Started background process', 'zh')).toBe('已在后台启动')
     expect(headerActionWord('Starting background process', 'zh')).toBe('正在后台启动')

@@ -256,21 +256,65 @@ func DisplayHeaderParts(f DisplayFrame, cwd string) HeaderParts {
 				action = "Listed processes"
 			}
 		default:
-			// An action this build does not name keeps the generic wording
-			// rather than guessing a verb.
+			// An action this build does not name keeps a process word rather
+			// than the tool-fallback "Called process": the card still says
+			// what kind of call it was.
 			if isFailed {
-				action = "Failed to call"
+				action = "Failed to manage background process"
 			} else if isRunning || isPending {
-				action = "Calling"
+				action = "Managing background process"
 			} else {
-				action = "Called"
+				action = "Managed background process"
 			}
-			target = proc
+			// The verb names the family, so a command still names what the
+			// reader is watching without repeating "process"; an unresolved
+			// call keeps the id it named.
 			if cmd := InputString(meta, "command"); cmd != "" {
-				// The verb stays generic — this build has no word for the
-				// action — but the command is still what the reader is
-				// watching (owner 2026-11-24).
 				target = cmd
+			} else if id > 0 {
+				target = fmt.Sprintf("#%d", id)
+			}
+		}
+
+	// --- Capture ---
+	// "capture" is the tool's name, not what happened: the head names the
+	// mode in a reader's words — the screen, part of it, or a page — and a
+	// page capture names the URL it loaded.
+	case lower == "capture":
+		mode := strings.ToLower(strings.TrimSpace(InputString(meta, "mode")))
+		switch mode {
+		case "screen":
+			if isFailed {
+				action = "Failed to capture screen"
+			} else if isRunning || isPending {
+				action = "Capturing screen"
+			} else {
+				action = "Captured screen"
+			}
+		case "region":
+			if isFailed {
+				action = "Failed to capture part of the screen"
+			} else if isRunning || isPending {
+				action = "Capturing part of the screen"
+			} else {
+				action = "Captured part of the screen"
+			}
+		case "browser":
+			if isFailed {
+				action = "Failed to capture page"
+			} else if isRunning || isPending {
+				action = "Capturing page"
+			} else {
+				action = "Captured page"
+			}
+			target = InputString(meta, "url")
+		default:
+			if isFailed {
+				action = "Failed to take a screenshot"
+			} else if isRunning || isPending {
+				action = "Taking a screenshot"
+			} else {
+				action = "Took a screenshot"
 			}
 		}
 
@@ -554,6 +598,47 @@ func DisplayHeaderParts(f DisplayFrame, cwd string) HeaderParts {
 			action = "Checked context budget"
 		}
 
+	// --- Subagents ---
+	// A subagent_* call draws its own card (the subagent card); these words
+	// are the shared header's own so a row that reaches it still reads as a
+	// sentence instead of the generic "Called subagent_run".
+	case lower == "subagent_run" || lower == "subagent_fanout":
+		action = headerStateAction(isFailed, isRunning || isPending,
+			"Ran subagents", "Running subagents", "Failed to run subagents")
+	case lower == "subagent_send":
+		action = headerStateAction(isFailed, isRunning || isPending,
+			"Started background subagent", "Starting background subagent", "Failed to start background subagent")
+	case lower == "subagent_continue":
+		action = headerStateAction(isFailed, isRunning || isPending,
+			"Continued subagent", "Continuing subagent", "Failed to continue subagent")
+	case lower == "subagent_status":
+		action = headerStateAction(isFailed, isRunning || isPending,
+			"Checked subagent", "Checking subagent", "Failed to check subagent")
+	case lower == "subagent_wait":
+		action = headerStateAction(isFailed, isRunning || isPending,
+			"Waited for subagent", "Waiting for subagent", "Failed to wait for subagent")
+	case lower == "subagent_close":
+		action = headerStateAction(isFailed, isRunning || isPending,
+			"Stopped subagent", "Stopping subagent", "Failed to stop subagent")
+	case lower == "subagent_list":
+		action = headerStateAction(isFailed, isRunning || isPending,
+			"Listed subagents", "Listing subagents", "Failed to list subagents")
+
+	case lower == "skill":
+		// SkillCardStatus owns a skill card that carries its name and source.
+		// A call that never got that far (a validation refusal, a legacy row)
+		// still says what happened rather than falling to "Called skill".
+		action = headerStateAction(isFailed, isRunning || isPending,
+			"Loaded skill", "Loading skill", "Failed to load skill")
+		target = strings.TrimSpace(meta.SkillName)
+		if target == "" {
+			target = InputString(meta, "name")
+		}
+
+	case lower == "apply_patch":
+		action = headerStateAction(isFailed, isRunning || isPending,
+			"Applied patch", "Applying patch", "Failed to apply patch")
+
 	// --- MCP ---
 	case strings.HasPrefix(lower, "mcp__"):
 		action = "MCP"
@@ -657,6 +742,20 @@ func intermediateNotesAction(meta ToolMeta, isFailed, isProgressive bool) string
 	}
 }
 
+// headerStateAction picks the action word for a tool whose three states share
+// one subject: settled, in flight (including a call parked at approval), and
+// failed.
+func headerStateAction(isFailed, isPending bool, done, progressive, failed string) string {
+	switch {
+	case isFailed:
+		return failed
+	case isPending:
+		return progressive
+	default:
+		return done
+	}
+}
+
 // DisplayParts maps a card's tool title and summary to three user-facing
 // parts: action (past/progressive verb), target (the thing acted on), and
 // suffix (extra metadata like duration or exit status).
@@ -695,6 +794,25 @@ func HeaderActions() []string {
 		"Waited for", "Waiting for", "Failed to wait for",
 		"Killed", "Killing", "Failed to kill",
 		"Listed processes", "Listing processes", "Failed to list processes",
+		// Capture
+		"Captured screen", "Capturing screen", "Failed to capture screen",
+		"Captured part of the screen", "Capturing part of the screen", "Failed to capture part of the screen",
+		"Captured page", "Capturing page", "Failed to capture page",
+		"Took a screenshot", "Taking a screenshot", "Failed to take a screenshot",
+		// Process fallback for an action this build does not name
+		"Managed background process", "Managing background process", "Failed to manage background process",
+		// Subagents
+		"Ran subagents", "Running subagents", "Failed to run subagents",
+		"Started background subagent", "Starting background subagent", "Failed to start background subagent",
+		"Continued subagent", "Continuing subagent", "Failed to continue subagent",
+		"Checked subagent", "Checking subagent", "Failed to check subagent",
+		"Waited for subagent", "Waiting for subagent", "Failed to wait for subagent",
+		"Stopped subagent", "Stopping subagent", "Failed to stop subagent",
+		"Listed subagents", "Listing subagents", "Failed to list subagents",
+		// Skill fallback states (the skill card owns its named states)
+		"Loaded skill", "Failed to load skill",
+		// apply_patch approval/shell kind
+		"Applied patch", "Applying patch", "Failed to apply patch",
 		// Web
 		"Fetched", "Fetching", "Failed to fetch",
 		"Searched", "Searching", "Failed to search",

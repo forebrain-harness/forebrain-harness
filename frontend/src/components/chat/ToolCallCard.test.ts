@@ -498,6 +498,45 @@ describe('ToolCallCard', () => {
     saved.unmount()
   })
 
+  // The capture card (pkg/tool/header_parts.go): the head says what was
+  // captured and names a page's URL — never the tool's own name — and the
+  // same engine parts word it in Chinese.
+  it('heads a capture card by what it captured, in the reader’s language', () => {
+    const wrapper = mount(ToolCallCard, {
+      props: {
+        open: true,
+        step: stepOf({
+          toolName: 'capture',
+          summary: 'screenshot',
+          header: 'Captured page http://localhost:3000 0.6s',
+          headerParts: { action: 'Captured page', target: 'http://localhost:3000', duration: '0.6s' },
+        }),
+      },
+    })
+    expect(wrapper.get('.ttl').text()).toContain('Captured page')
+    expect(wrapper.get('.ttl').text()).toContain('http://localhost:3000')
+    expect(wrapper.text()).not.toContain('Called capture')
+    wrapper.unmount()
+
+    setLocale('zh')
+    const zh = mount(ToolCallCard, {
+      props: {
+        open: true,
+        step: stepOf({
+          toolName: 'capture',
+          summary: 'screenshot',
+          header: 'Captured page http://localhost:3000 0.6s',
+          headerParts: { action: 'Captured page', target: 'http://localhost:3000', duration: '0.6s' },
+        }),
+      },
+    })
+    expect(zh.get('.ttl').text()).toContain('已截取页面')
+    expect(zh.get('.ttl').text()).toContain('http://localhost:3000')
+    expect(zh.text()).not.toContain('Called capture')
+    zh.unmount()
+    setLocale('en')
+  })
+
   it('draws a shell call’s body from its card facts — no Markdown body anywhere', () => {
     const wrapper = mount(ToolCallCard, {
       props: {
@@ -531,7 +570,7 @@ describe('ToolCallCard', () => {
     expect(wrapper.get('[data-slot="collapsible-trigger"]').text()).toContain('Exit 1')
   })
 
-  it('opens a file tool’s card with the unified diff, plain for a created file', async () => {
+  it('opens a file tool’s card with the unified diff block and line numbers', async () => {
     const wrapper = mount(ToolCallCard, {
       props: {
         open: true,
@@ -547,12 +586,36 @@ describe('ToolCallCard', () => {
         }),
       },
     })
-    expect(wrapper.find('[data-testid="diff-block"]').exists()).toBe(true)
-    expect(wrapper.findAll('.dr.add')).toHaveLength(1)
-    expect(wrapper.findAll('.dr.del')).toHaveLength(1)
+    const diffBlock = wrapper.get('[data-testid="diff-block"]')
+    expect(diffBlock.findAll('.dr .g').map((n) => n.text())).toEqual(['1', '1'])
+    expect(diffBlock.findAll('.dr.add')).toHaveLength(1)
+    expect(diffBlock.findAll('.dr.del')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('output:')
     // The rest of the body after the diff section renders as it always has
     // (the Markdown renderer types itself out, so the text arrives late).
     await vi.waitFor(() => expect(wrapper.text()).toContain('lsp diagnostics: 1 new in 1 file'))
+
+    // A write_file that replaces an existing file is the same coloured diff
+    // block with line numbers, never a trailing output: JSON block.
+    const overwritten = mount(ToolCallCard, {
+      props: {
+        open: true,
+        scope: { sessionId: 's1' },
+        step: stepOf({
+          toolName: 'write_file',
+          headerParts: { action: 'Wrote', target: 'a.go' },
+          fileDiff: {
+            path: 'a.go', added: 1, deleted: 1,
+            unifiedDiff: '@@ -1 +1 @@\n-old\n+new',
+          },
+        }),
+      },
+    })
+    const writtenBlock = overwritten.get('[data-testid="diff-block"]')
+    expect(writtenBlock.findAll('.dr .g').map((n) => n.text())).toEqual(['1', '1'])
+    expect(writtenBlock.findAll('.dr.add')).toHaveLength(1)
+    expect(writtenBlock.findAll('.dr.del')).toHaveLength(1)
+    expect(overwritten.text()).not.toContain('output:')
 
     const created = mount(ToolCallCard, {
       props: {
@@ -565,8 +628,11 @@ describe('ToolCallCard', () => {
         }),
       },
     })
-    expect(created.findAll('.dr.add')).toHaveLength(0)
+    expect(created.get('[data-testid="diff-block"]').findAll('.dr .g').map((n) => n.text())).toEqual(['1', '2'])
+    expect(created.findAll('.dr.add')).toHaveLength(2)
+    expect(created.findAll('.dr.del')).toHaveLength(0)
     expect(created.text()).toContain('one')
+    expect(created.text()).not.toContain('output:')
   })
 })
 

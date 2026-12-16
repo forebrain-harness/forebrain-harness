@@ -1642,6 +1642,41 @@ func TestFormatToolStepResult_exitPlanModeFallsBackOnBadPayload(t *testing.T) {
 	}
 }
 
+func TestFormatToolStepResult_fileChangeBodiesCarryTheDiffOnly(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		evt  StepEvent
+	}{
+		{
+			name: "edit_file",
+			evt: StepEvent{Kind: StepKindToolCompleted, ToolName: "edit_file", Output: map[string]any{
+				"status": "ok", "abs_path": "/w/a.go", "replaced": 1,
+				"turn_diff": map[string]any{"path": "a.go", "added": 1, "deleted": 1, "unified_diff": "@@ -1 +1 @@\n-a\n+b"},
+			}},
+		},
+		{
+			name: "write_file",
+			evt: StepEvent{Kind: StepKindToolCompleted, ToolName: "write_file", Output: map[string]any{
+				"status": "ok", "abs_path": "/w/a.go",
+				"turn_diff": map[string]any{"path": "a.go", "added": 1, "deleted": 0, "unified_diff": "@@ -0,0 +1 @@\n+a"},
+			}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body, _ := FormatToolStepResult(tc.evt, DefaultMaxFormattedBody)
+			if !strings.Contains(body, "```diff") {
+				t.Fatalf("body = %q, want a diff block", body)
+			}
+			if strings.Contains(body, "output:") {
+				t.Fatalf("body = %q, must not carry the metadata output: block", body)
+			}
+		})
+	}
+}
+
 func TestFormatToolStepResult_userInteractionRendersAnswersInQuestionOrder(t *testing.T) {
 	t.Parallel()
 	payload := `{"answers":{"补充说明":{"other":"保留旧会话展示能力\n并维持缩进"},"修改范围":{"selections":["TUI","回放兼容"]},"交付方式":{"selections":["设计方案并开发实施"]}}}`

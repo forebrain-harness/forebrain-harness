@@ -29733,18 +29733,18 @@ func TestViewportToolFallbackOmitsSummaryForUnknownTool(t *testing.T) {
 	vm := viewModel{}
 	vm.append(Frame{
 		Kind:    FrameTool,
-		Title:   "subagent_fanout",
+		Title:   "unknown_tool",
 		Content: strings.Join([]string{"row 01", "row 02", "row 03", "row 04", "row 05"}, "\n"),
-		Summary: "running subagent_fanout",
+		Summary: "running unknown_tool",
 		Final:   true,
 	})
 
 	vr := renderViewport(&vm, 80, 20, 0, DiffThemeDark)
 	plain := stripANSI(strings.Join(vr.lines, "\n"))
-	if !strings.Contains(plain, "subagent_fanout") {
+	if !strings.Contains(plain, "unknown_tool") {
 		t.Fatalf("expected tool title fallback, got:\n%s", plain)
 	}
-	if strings.Contains(plain, "running subagent_fanout") {
+	if strings.Contains(plain, "running unknown_tool") {
 		t.Fatalf("tool fallback must not leak full summary into header:\n%s", plain)
 	}
 	if !strings.Contains(plain, "row 01") {

@@ -120,14 +120,13 @@
         @open-doc="emit('open-doc', $event)"
       />
       <!-- A file tool's card opens with its turn diff (plan 137): the same
-           unified rows every diff draws, a new file as plain code; what
-           follows the diff section (diagnostics and the like) renders as it
-           always has. -->
+           unified rows every diff draws, with line numbers and added/removed
+           backgrounds for every write and edit; what follows the diff section
+           (diagnostics and the like) renders as it always has. -->
       <template v-else-if="step.fileDiff">
         <DiffBlock
           v-if="step.fileDiff.unifiedDiff"
           :rows="parseUnifiedDiff(step.fileDiff.unifiedDiff)"
-          :plain="fileDiffIsNew"
         />
         <ToolOutput :output="step.fileDiff.rest ?? ''" :error-text="''" />
       </template>
@@ -543,16 +542,6 @@ const docSource = computed(() => {
   const agentId = String(props.agentId ?? '').trim()
   return { sessionId, ...(agentId ? { agentId } : {}) }
 })
-
-/**
- * A write_file whose head says Created opened a file that did not exist: its
- * diff is the file's whole body, drawn as plain code rather than a wall of
- * green (the same rule the shell card's changed files follow).
- */
-const fileDiffIsNew = computed(() => (
-  String(props.step.toolName ?? '').trim().toLowerCase() === 'write_file'
-  && String(props.step.headerParts?.action ?? '').trim().toLowerCase() === 'created'
-))
 
 /**
  * The eye appears when the head's one line could not hold its text, or when
