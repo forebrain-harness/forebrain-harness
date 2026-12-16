@@ -1238,14 +1238,27 @@ func (ch *subagentChannel) publishInputDelivered(fac Factory, ex *subagentExecut
 		// identity block and the words inside the envelope, not just the
 		// envelope itself. The derivation is the composition root's, through
 		// the display port, the same read the conversation's own delivered
-		// events carry; a nil port leaves the origin and text alone.
-		if state.IsPeerOrigin(origin) {
+		// events carry; a nil port leaves the origin and text alone. A process
+		// exit note is read through the same port's exit reading (plan 518).
+		switch strings.TrimSpace(origin) {
+		case state.MessageOriginProcess:
 			if display := fac.peerDisplay(); display != nil {
-				if fromName, body, mark, tone, ok := display.Describe(text); ok {
-					payload.FromName = fromName
-					payload.PeerMark = mark
-					payload.PeerTone = tone
-					payload.PeerBody = body
+				if note, ok := display.DescribeProcessExit(text); ok {
+					payload.ProcessExitBody = note.Body
+					payload.ProcessExitFailed = note.Failed
+					payload.ProcessExitCode = note.ExitCode
+					payload.ProcessExitSignal = note.ExitSignal
+				}
+			}
+		default:
+			if state.IsPeerOrigin(origin) {
+				if display := fac.peerDisplay(); display != nil {
+					if fromName, body, mark, tone, ok := display.Describe(text); ok {
+						payload.FromName = fromName
+						payload.PeerMark = mark
+						payload.PeerTone = tone
+						payload.PeerBody = body
+					}
 				}
 			}
 		}
@@ -3129,6 +3142,29 @@ func SteerLiveSubagent(r *Runner, conversationSessionID, agentKey string, in Inp
 		return "", err
 	}
 	return steerRunningSubagent(ch, in)
+}
+
+// TrySteerLiveSubagent delivers a message to a subagent whose execution has a
+// turn attached right now, and reports whether it was taken (plan 518). It is
+// the atomic form of SteerLiveSubagent for a sender that falls back to the
+// conversation instead of queueing: true only when the steer reached the
+// attached turn's runtime, and false — with nothing queued and no rejected
+// entry left behind — when the subagent is unknown, not running, or between
+// two attempts of its execution. An execution that ends after the lookup
+// answers false for the same reason: the queue's own lock is where the look
+// and the enqueue are settled together.
+func TrySteerLiveSubagent(r *Runner, conversationSessionID, agentKey string, in Input) bool {
+	ch := liveSubagentChannel(r, conversationSessionID, agentKey)
+	if ch == nil {
+		return false
+	}
+	ch.mu.Lock()
+	running := ch.running != nil
+	ch.mu.Unlock()
+	if !running {
+		return false
+	}
+	return ch.queue.SteerIfAttached(in)
 }
 
 // StartSubagentAutoContinue starts an execution of one subagent for its

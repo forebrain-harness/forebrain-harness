@@ -995,3 +995,44 @@ func TestSteerFromAgentKeepsPeerLetterNewlines(t *testing.T) {
 		}
 	})
 }
+
+// SteerIfAttached is the atomic check-and-enqueue the process-exit dispatcher
+// relies on (plan 518): it steers only into an attached turn runtime, and a
+// detached queue keeps nothing — no rejected steer, no composer text.
+func TestInputQueueSteerIfAttachedLeavesNothingWhenDetached(t *testing.T) {
+	q := NewInputQueue()
+	if q.SteerIfAttached(Input{Text: "no turn yet"}) {
+		t.Fatal("a detached queue accepted SteerIfAttached")
+	}
+	if got := q.Preview(); got.Visible() || len(q.TakeAll()) != 0 {
+		t.Fatalf("a detached SteerIfAttached left input behind: %#v", got)
+	}
+	rt := NewTurnInputRuntime()
+	q.Attach(rt)
+	if !q.SteerIfAttached(Input{Text: "the process exited", Origin: state.MessageOriginProcess}) {
+		t.Fatal("an attached queue refused SteerIfAttached")
+	}
+	entries := rt.Snapshot()
+	if len(entries) != 1 || entries[0].Mode != TurnInputModeSteer || entries[0].Origin != state.MessageOriginProcess {
+		t.Fatalf("attached steer = %#v, want the process-origin steer", entries)
+	}
+	// The Detach window: after the turn detached, the same call refuses and
+	// still leaves no rejected steer and no queued lane behind.
+	q.Detach()
+	if q.SteerIfAttached(Input{Text: "arrived in the detach window"}) {
+		t.Fatal("SteerIfAttached was accepted after Detach")
+	}
+	if got := q.Preview(); len(got.Rejected) != 0 || len(got.FollowUp) != 0 || len(got.Steers) != 1 {
+		t.Fatalf("the detach window changed the queue: %#v", got)
+	}
+
+	closed := NewInputQueue()
+	closed.Attach(NewTurnInputRuntime())
+	closed.Close()
+	if closed.SteerIfAttached(Input{Text: "closed"}) {
+		t.Fatal("a closed queue accepted SteerIfAttached")
+	}
+	if got := closed.Preview(); got.Visible() {
+		t.Fatalf("a closed queue kept SteerIfAttached input: %#v", got)
+	}
+}

@@ -362,6 +362,13 @@ type AgentToolRuntime struct {
 	// instead of estimating how full its context feels. Nil means this runtime
 	// has no gauge to read, and the tool says so.
 	ContextGauge func(ctx context.Context) (event.TokenBudgetUpdatedPayload, bool)
+	// ProcessExitNote is the port a background process's natural exit is
+	// handed to (plan 518): the composition root installs a dispatcher that
+	// keeps the note until a conversation accepts it, so a process exiting on
+	// its own wakes the agent that started it. Metadata only — the note's
+	// bounded log tail is read when the delivery is made, not here. Nil means
+	// the runtime has no exit notifications, and the watcher only cleans up.
+	ProcessExitNote func(ProcessExitInfo)
 }
 
 // StateRoot returns the per-agent state root onto which the mode/plan/todo/

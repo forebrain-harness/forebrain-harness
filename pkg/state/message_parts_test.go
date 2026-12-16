@@ -414,3 +414,35 @@ func TestMessageDrawnOnSurface(t *testing.T) {
 		}
 	}
 }
+
+// A background process's exit note is meta for the model and drawn for the
+// person (plan 518): IsPeerOrigin covers the process origin, so every surface
+// and model-facing reader treats it like the peer family while peer and
+// peer_status keep their own behaviour.
+func TestProcessExitOriginIsMetaAndDrawn(t *testing.T) {
+	runtimeRow := llm.UserMessage(llm.Text("<system-reminder>\nBackground process 1 exited: job\n</system-reminder>"))
+	runtimeRow.IsMeta = true
+	parts := WithMessageOrigin(MessagePartsJSON(runtimeRow, runtimeRow.TextContent()), MessageOriginProcess)
+	if MessageOrigin(parts) != MessageOriginProcess {
+		t.Fatalf("origin = %q, want %q", MessageOrigin(parts), MessageOriginProcess)
+	}
+	if !IsPeerOrigin(MessageOriginProcess) {
+		t.Fatal("IsPeerOrigin(process) = false, want true: the process note is marked meta and drawn like the peer family")
+	}
+	if _, _, _, isMeta := ParseMessageParts(parts, ""); !isMeta {
+		t.Fatal("a process exit note must stay meta for the model")
+	}
+	if !MessageDrawnOnSurface(parts) {
+		t.Fatal("a process exit note must be drawn for the person")
+	}
+	for _, origin := range []string{MessageOriginPeer, MessageOriginPeerStatus} {
+		if !IsPeerOrigin(origin) {
+			t.Fatalf("IsPeerOrigin(%q) = false", origin)
+		}
+	}
+	for _, origin := range []string{"", MessageOriginHeartbeat, MessageOriginCron} {
+		if IsPeerOrigin(origin) {
+			t.Fatalf("IsPeerOrigin(%q) = true", origin)
+		}
+	}
+}

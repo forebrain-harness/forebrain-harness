@@ -14,4 +14,20 @@ type PeerDisplay interface {
 	// is not one element, and the other answers are zero then; a nameless
 	// envelope still reports true, with an empty fromName.
 	Describe(content string) (fromName, body, mark string, tone int, ok bool)
+	// DescribeProcessExit reads content as one background process's exit note
+	// (plan 518): the body a person reads, whether the process failed, and the
+	// raw exit code and signal. ok is false for any other text. The note is
+	// this process's own format, so its one reader lives beside the one that
+	// writes it, never in the surface.
+	DescribeProcessExit(content string) (ProcessExitDisplay, bool)
+}
+
+// ProcessExitDisplay is a background process's exit note read for a person:
+// the body a card shows, whether the exit was a failure, and the raw exit code
+// and signal the note recorded.
+type ProcessExitDisplay struct {
+	Body       string
+	Failed     bool
+	ExitCode   int
+	ExitSignal int
 }

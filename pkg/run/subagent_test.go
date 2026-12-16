@@ -10930,6 +10930,19 @@ func (p *subagentDisplayPortStub) Describe(content string) (fromName, body, mark
 	return "builder", "please review a.go\nsecond line", "bu", 2, true
 }
 
+// DescribeProcessExit recognises the process-exit note shape the same way the
+// real port does (the note is the process package's format): a note carries
+// the process exit's own markers, anything else is refused.
+func (p *subagentDisplayPortStub) DescribeProcessExit(content string) (ProcessExitDisplay, bool) {
+	p.mu.Lock()
+	p.calls = append(p.calls, content)
+	p.mu.Unlock()
+	if !strings.Contains(content, "Background process ") || !strings.Contains(content, "exit_code: ") {
+		return ProcessExitDisplay{}, false
+	}
+	return ProcessExitDisplay{Body: "`job` exited with code 3", Failed: true, ExitCode: 3, ExitSignal: 0}, true
+}
+
 func (p *subagentDisplayPortStub) asked() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -11606,5 +11619,188 @@ func TestFanoutSummaryLineKeepsAnHourLongRanFor(t *testing.T) {
 	})
 	if !strings.Contains(line, "8h 32m 48s") {
 		t.Fatalf("summary = %q, want the longest task's 8h 32m 48s", line)
+	}
+}
+
+// TrySteerLiveSubagent is the atomic subagent half of the process-exit
+// delivery (plan 518): true only when a running execution's turn runtime is
+// attached right now, and false leaves the subagent's queue exactly as it was
+// — no rejected steer, nothing a composer would show.
+func TestTrySteerLiveSubagentSteersOnlyAnAttachedRunningExecution(t *testing.T) {
+	const (
+		conv = "conv-try-steer"
+		key  = "task-try-steer"
+	)
+	worker := "main:conv-try-steer:worker:00000000-0000-0000-0000-0000000005a1"
+	ch := &subagentChannel{workerSessionID: worker, agentKey: key, sessionID: conv, control: NewController(), queue: NewInputQueue()}
+	taskKey := subagentTaskKey{conversationSessionID: conv, taskID: key}
+	subagentChannelsMu.Lock()
+	subagentChannelsByTask[taskKey] = ch
+	subagentChannelsMu.Unlock()
+	t.Cleanup(func() {
+		subagentChannelsMu.Lock()
+		delete(subagentChannelsByTask, taskKey)
+		subagentChannelsMu.Unlock()
+	})
+	owner := &Runner{Deps: (&Deps{Home: t.TempDir()}).WithConfig(&appcfg.Root{})}
+	in := Input{Parts: []llm.ContentPart{llm.Text("process 7 exited")}, Origin: state.MessageOriginProcess}
+	leftBehind := func() bool {
+		p := ch.queue.Preview()
+		return len(p.Steers)+len(p.Rejected)+len(p.FollowUp) > 0
+	}
+
+	if TrySteerLiveSubagent(owner, conv, key, in) {
+		t.Fatal("TrySteerLiveSubagent steered an idle subagent with no execution")
+	}
+	if leftBehind() {
+		t.Fatalf("an idle subagent kept input: %#v", ch.queue.Preview())
+	}
+
+	ch.mu.Lock()
+	ch.running = &subagentExecution{}
+	ch.mu.Unlock()
+	// The execution exists but no turn runtime is attached (the Detach
+	// window): nothing may be queued, and no rejected steer may appear.
+	if TrySteerLiveSubagent(owner, conv, key, in) {
+		t.Fatal("TrySteerLiveSubagent steered an execution with no attached turn runtime")
+	}
+	if leftBehind() {
+		t.Fatalf("the detach window left input behind: %#v", ch.queue.Preview())
+	}
+
+	rt := NewTurnInputRuntime()
+	ch.queue.Attach(rt)
+	if !TrySteerLiveSubagent(owner, conv, key, in) {
+		t.Fatal("TrySteerLiveSubagent refused a running execution with an attached runtime")
+	}
+	entries := rt.Snapshot()
+	if len(entries) != 1 || entries[0].Mode != TurnInputModeSteer || entries[0].Origin != state.MessageOriginProcess ||
+		llm.TextContent(entries[0].Parts...) != "process 7 exited" {
+		t.Fatalf("steer entries = %#v, want the process-origin steer", entries)
+	}
+	if got := ch.queue.Preview().Rejected; len(got) != 0 {
+		t.Fatalf("a delivered steer left rejected entries: %#v", got)
+	}
+
+	// The execution ends between the lookup and the enqueue: with its runtime
+	// detached the same call refuses and leaves the queue untouched.
+	ch.queue.Detach()
+	ch.mu.Lock()
+	ch.running = nil
+	ch.mu.Unlock()
+	before := ch.queue.Preview()
+	if TrySteerLiveSubagent(owner, conv, key, in) {
+		t.Fatal("TrySteerLiveSubagent steered an ended execution")
+	}
+	after := ch.queue.Preview()
+	if len(after.Rejected) != len(before.Rejected) || len(after.Steers) != len(before.Steers) || len(after.FollowUp) != len(before.FollowUp) {
+		t.Fatalf("an ended execution changed its queue: before %#v after %#v", before, after)
+	}
+
+	if TrySteerLiveSubagent(owner, conv, "task-ghost", in) {
+		t.Fatal("TrySteerLiveSubagent steered an unknown subagent key")
+	}
+}
+
+// A Detach racing a TrySteerLiveSubagent can never write a rejected steer:
+// whichever side wins, the message is either in the runtime that was attached
+// or nowhere at all.
+func TestTrySteerLiveSubagentDetachRaceLeavesNoRejectedSteer(t *testing.T) {
+	const (
+		conv = "conv-try-steer-race"
+		key  = "task-try-steer-race"
+	)
+	worker := "main:conv-try-steer-race:worker:00000000-0000-0000-0000-0000000005a2"
+	ch := &subagentChannel{workerSessionID: worker, agentKey: key, sessionID: conv, control: NewController(), queue: NewInputQueue()}
+	taskKey := subagentTaskKey{conversationSessionID: conv, taskID: key}
+	subagentChannelsMu.Lock()
+	subagentChannelsByTask[taskKey] = ch
+	subagentChannelsMu.Unlock()
+	t.Cleanup(func() {
+		subagentChannelsMu.Lock()
+		delete(subagentChannelsByTask, taskKey)
+		subagentChannelsMu.Unlock()
+	})
+	ch.mu.Lock()
+	ch.running = &subagentExecution{}
+	ch.mu.Unlock()
+	owner := &Runner{Deps: (&Deps{Home: t.TempDir()}).WithConfig(&appcfg.Root{})}
+	in := Input{Parts: []llm.ContentPart{llm.Text("process 8 exited")}, Origin: state.MessageOriginProcess}
+	for i := 0; i < 200; i++ {
+		rt := NewTurnInputRuntime()
+		ch.queue.Attach(rt)
+		detached := make(chan struct{})
+		go func() {
+			ch.queue.Detach()
+			close(detached)
+		}()
+		TrySteerLiveSubagent(owner, conv, key, in)
+		<-detached
+		if got := len(ch.queue.Preview().Rejected); got != 0 {
+			t.Fatalf("iteration %d left %d rejected steer(s): the detach race wrote one", i, got)
+		}
+		ch.queue.TakeAll()
+	}
+}
+
+// A background process's exit note steered into a running subagent reaches
+// that subagent's view as its own card (plan 518): the one display port reads
+// the note through DescribeProcessExit, and the delivered event carries the
+// body and exit facts the view draws.
+func TestSubagentDeliveredPayloadDerivesProcessExitFieldsThroughThePort(t *testing.T) {
+	fix := newPersistenceFixture(t, "worker system")
+	owner := fix.fac.Owner
+	owner.Control = NewController()
+	probe := &channelEventProbe{}
+	owner.Events = probe
+	display := &subagentDisplayPortStub{}
+	owner.Deps.PeerDisplay = display
+	release := make(chan struct{})
+	ex := &channelTestExecutor{store: fix.store, hold: true, release: release, answer: "continued"}
+	owner.SubagentExecutor = ex
+	conv := "conv-process-exit"
+	worker := "main:conv-process-exit:worker:00000000-0000-0000-0000-0000000004f4"
+	fix.seedWorker(t, conv, worker, []llm.Message{llm.UserMessage(llm.Text("seed"))})
+	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
+		TaskID: "task-process-exit", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
+		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
+		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+	})
+	if err := StartSubagentAutoContinue(context.Background(), owner, SubagentSurface{}, conv, "task-process-exit", Input{Text: "start"}); err != nil {
+		t.Fatalf("StartSubagentAutoContinue: %v", err)
+	}
+	waitSubagentBusy(t, owner, conv, "task-process-exit")
+	if !PauseSubagent(owner, conv, "task-process-exit") {
+		t.Fatal("PauseSubagent = false on a running subagent")
+	}
+	waitProbeEvent(t, probe, event.RunEventSubagentPaused, 1)
+	note := "<system-reminder>\nBackground process 7 exited: job\nexit_code: 3\nexit_signal: 0\nlog: /tmp/7.log\nrecent_output:\nboom\n\nContinue the task this process was doing: read the log if you need more output, then take the next step.\n</system-reminder>"
+	close(release)
+	if _, err := SteerLiveSubagent(owner, conv, "task-process-exit", Input{
+		Parts:  []llm.ContentPart{llm.Text(note)},
+		Origin: state.MessageOriginProcess,
+	}); err != nil {
+		t.Fatalf("process exit note to the paused subagent: %v", err)
+	}
+	waitProbeEvent(t, probe, event.RunEventSubagentEnded, 1)
+	waitSubagentIdle(t, owner, conv, "task-process-exit")
+
+	delivered := probe.inputDelivered()
+	if len(delivered) != 1 {
+		t.Fatalf("subagent_input_delivered published %d times, want 1: %#v", len(delivered), delivered)
+	}
+	if delivered[0].Origin != state.MessageOriginProcess {
+		t.Fatalf("delivered payload origin = %q, want %q", delivered[0].Origin, state.MessageOriginProcess)
+	}
+	if delivered[0].ProcessExitBody != "`job` exited with code 3" || !delivered[0].ProcessExitFailed ||
+		delivered[0].ProcessExitCode != 3 || delivered[0].ProcessExitSignal != 0 {
+		t.Fatalf("delivered payload process fields = (%q, %v, %d, %d), want what the port derived",
+			delivered[0].ProcessExitBody, delivered[0].ProcessExitFailed, delivered[0].ProcessExitCode, delivered[0].ProcessExitSignal)
+	}
+	if delivered[0].FromName != "" || delivered[0].PeerBody != "" || delivered[0].PeerMark != "" || delivered[0].PeerTone != 0 {
+		t.Fatalf("a process note travelled as a peer letter: %#v", delivered[0])
+	}
+	if calls := display.asked(); len(calls) != 1 || calls[0] != note {
+		t.Fatalf("display port asked %q, want the note read once", calls)
 	}
 }

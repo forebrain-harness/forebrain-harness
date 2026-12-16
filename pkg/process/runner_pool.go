@@ -1113,6 +1113,10 @@ func (p *RunnerPool) buildEntryLocked(ctx context.Context, project state.Project
 		// gateway's launch directory and, there, nothing at all).
 		SessionStore: baseDeps.SessionStore,
 		RunRT:        baseDeps.RunRT,
+		// The exit-notification port is a property of this process, like the
+		// peer directory: a project runner copies it from the base Deps so a
+		// background process it starts wakes its conversation too (plan 518).
+		ProcessExitNote: baseDeps.ProcessExitNote,
 		// The frozen lsp-tool decision; the manager itself is attached below
 		// only when one exists, so a nil *lsp.Manager never lands in the
 		// interface fields as a non-nil interface.

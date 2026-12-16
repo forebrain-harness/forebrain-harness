@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -5965,5 +5966,66 @@ func TestReplayReasoningRowWithNothingVisibleDrawsNoCard(t *testing.T) {
 	}
 	if !strings.Contains(painted, "here is the answer") {
 		t.Fatalf("replay did not draw the answer:\n%s", painted)
+	}
+}
+
+// A background process's exit note replays as its own card (plan 518): the one
+// human reader in pkg/process unwraps the model-facing note, and the card says
+// what ran and how it ended rather than painting the system-reminder wrapper.
+func TestReplayDrawsAProcessExitAsItsCard(t *testing.T) {
+	renderer := NewRenderer(nil, nil)
+	renderer.EnableViewportMode()
+	t.Cleanup(renderer.DisableViewportMode)
+	logPath := filepath.Join(t.TempDir(), "7.log")
+	if err := os.WriteFile(logPath, []byte("all tests passed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	note := process.ProcessExitNoteText(tool.ProcessExitInfo{
+		ID: 7, PID: 99, Command: "make test", SessionID: "s1",
+		LogPath: logPath, ExitCode: 2,
+	})
+	row := state.WithMessageOrigin(state.MessagePartsJSON(llm.UserMessage(llm.Text(note)), note), state.MessageOriginProcess)
+	replayTurnsToRenderer(renderer, []state.Message{{Role: "user", Content: note, PartsJSON: row}})
+
+	if len(renderer.vm.blocks) != 1 {
+		t.Fatalf("blocks=%d want 1", len(renderer.vm.blocks))
+	}
+	card := renderer.vm.blocks[0].frame
+	if card.Kind != FrameSystem || card.Title != "Background process failed" {
+		t.Fatalf("process card kind=%s title=%q, want a system card for a failed process", card.Kind, card.Title)
+	}
+	if !strings.Contains(card.Content, "`make test`") || !strings.Contains(card.Content, "all tests passed") {
+		t.Fatalf("process card content=%q, want the command and the bounded tail", card.Content)
+	}
+	if strings.Contains(card.Content, "system-reminder") || strings.Contains(card.Content, "Continue the task") {
+		t.Fatalf("process card kept the model-facing note: %q", card.Content)
+	}
+	if !card.MarkdownBody {
+		t.Fatalf("process card = %+v, want a Markdown body", card)
+	}
+}
+
+// The live half of the same card: a process exit note delivered into the
+// running turn draws through the same reader and title as the replay.
+func TestDeliveredProcessExitInputDrawsItsCard(t *testing.T) {
+	note := process.ProcessExitNoteText(tool.ProcessExitInfo{
+		ID: 8, PID: 100, Command: "sleep 1; echo done", SessionID: "s1",
+		LogPath: filepath.Join(t.TempDir(), "8.log"), ExitCode: 0,
+	})
+	var out bytes.Buffer
+	renderer := NewRenderer(&out, &out)
+	renderDeliveredInputCards(renderer, []run.Input{{Text: note, Origin: state.MessageOriginProcess}})
+	if len(renderer.vm.blocks) != 1 {
+		t.Fatalf("blocks=%d want 1", len(renderer.vm.blocks))
+	}
+	card := renderer.vm.blocks[0].frame
+	if card.Kind != FrameSystem || card.Title != "Background process exited" {
+		t.Fatalf("live process card kind=%s title=%q, want a system card for a clean exit", card.Kind, card.Title)
+	}
+	if !strings.Contains(card.Content, "`sleep 1; echo done`") || !strings.Contains(card.Content, "0 — exited cleanly") {
+		t.Fatalf("live process card content=%q, want the command and the clean exit sentence", card.Content)
+	}
+	if strings.Contains(card.Content, "system-reminder") {
+		t.Fatalf("live process card kept the model-facing wrapper: %q", card.Content)
 	}
 }

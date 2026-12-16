@@ -127,3 +127,30 @@ func TestToolStepRendersAsPlan(t *testing.T) {
 		}
 	}
 }
+
+// The process-exit card's fields travel on all three events that carry them
+// (plan 518): the idle wake announcement and both input-delivered payloads.
+// They are durable event names, not push-only stream fragments.
+func TestProcessExitPayloadsCarryTheProcessFields(t *testing.T) {
+	payloads := []struct {
+		name    string
+		payload any
+	}{
+		{"process_exit_fired", ProcessExitFiredPayload{ProcessExitBody: "`job` exited with code 137", ProcessExitFailed: true, ProcessExitCode: 137, ProcessExitSignal: 9}},
+		{"input_delivered", InputDeliveredPayload{Origin: "process", ProcessExitBody: "body", ProcessExitFailed: true, ProcessExitCode: 137, ProcessExitSignal: 9}},
+		{"subagent_input_delivered", SubagentInputDeliveredPayload{Origin: "process", ProcessExitBody: "body", ProcessExitFailed: true, ProcessExitCode: 137, ProcessExitSignal: 9}},
+	}
+	for _, tc := range payloads {
+		var fields map[string]any
+		if err := json.Unmarshal(EncodePayload(tc.payload), &fields); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if fields["process_exit_failed"] != true || fields["process_exit_code"] != float64(137) ||
+			fields["process_exit_signal"] != float64(9) || fields["process_exit_body"] == "" || fields["process_exit_body"] == nil {
+			t.Fatalf("%s marshalled %v, want the process-exit fields", tc.name, fields)
+		}
+	}
+	if IsPushOnlyStreamEvent(RunEventProcessExitFired) {
+		t.Fatal("process_exit_fired must be a durable event, not push-only")
+	}
+}

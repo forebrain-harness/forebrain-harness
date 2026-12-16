@@ -856,12 +856,46 @@ func (q *InputQueue) SteerFromAgent(in Input) bool {
 	return q.steer(in, false)
 }
 
-// steer is Steer and SteerFromAgent: the sanitizing and the enqueue, with
-// respectClosed deciding whose message the closed gate refuses.
-func (q *InputQueue) steer(in Input, respectClosed bool) bool {
+// SteerIfAttached queues in as a steer only when this conversation's turn has
+// a runtime attached right now (plan 518). True means the model will receive
+// it at that turn's next tool boundary; false means nothing was queued at all
+// — no rejected steer, no composer text — so a work signal that finds no turn
+// to join falls back to the caller's own route instead of leaving an entry
+// behind. The check and the enqueue happen under the queue's one lock, so a
+// steer can never slip into the window between a turn's Detach and its end.
+func (q *InputQueue) SteerIfAttached(in Input) bool {
 	if q == nil {
 		return false
 	}
+	in, ok := sanitizeSteerInput(in)
+	if !ok {
+		return false
+	}
+	q.mu.Lock()
+	if q.closed || q.rt == nil {
+		q.mu.Unlock()
+		return false
+	}
+	q.seq++
+	in.Seq = q.seq
+	parts := steerParts(in)
+	q.steers = append(q.steers, in)
+	q.rt.enqueueEntry(TurnInputEntry{
+		Mode: TurnInputModeSteer, Parts: parts, Seq: in.Seq, Display: strings.TrimSpace(in.Display),
+		SkillName: strings.TrimSpace(in.SkillName), SkillPath: strings.TrimSpace(in.SkillPath),
+		Origin: strings.TrimSpace(in.Origin),
+	})
+	hook := q.hook
+	q.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return true
+}
+
+// sanitizeSteerInput prepares in the way every steer lane stores it; false
+// when there is nothing to deliver.
+func sanitizeSteerInput(in Input) (Input, bool) {
 	in = cloneInput(in)
 	in.Text = queuedInputText(in)
 	if in.Text == "" {
@@ -870,6 +904,19 @@ func (q *InputQueue) steer(in Input, respectClosed bool) bool {
 	in.Attachments = cleanAttachments(in.Attachments)
 	in.MentionImages = cleanAttachments(in.MentionImages)
 	if in.Text == "" && len(in.Parts) == 0 && len(in.Attachments) == 0 && len(in.MentionImages) == 0 {
+		return in, false
+	}
+	return in, true
+}
+
+// steer is Steer and SteerFromAgent: the sanitizing and the enqueue, with
+// respectClosed deciding whose message the closed gate refuses.
+func (q *InputQueue) steer(in Input, respectClosed bool) bool {
+	if q == nil {
+		return false
+	}
+	in, ok := sanitizeSteerInput(in)
+	if !ok {
 		return false
 	}
 	q.mu.Lock()

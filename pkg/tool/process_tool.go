@@ -3,6 +3,7 @@
 package tool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,18 +64,66 @@ func processStateDir(stateRoot string) string {
 	return filepath.Join(root, "state", "process")
 }
 
+// ProcessExitInfo is the fact a background process's natural exit hands the
+// engine (plan 518): who started it, what ran, where its log is, and how it
+// ended. Metadata only — the bounded log tail is read when the note is built,
+// so a note held for a busy conversation costs no log bytes.
+type ProcessExitInfo struct {
+	ID          int
+	PID         int
+	Command     string
+	WorkDir     string
+	SessionID   string
+	AgentKey    string
+	LogPath     string
+	ExitCode    int
+	ExitSignal  int
+	StartedAtMS int64
+	ExitedAtMS  int64
+}
+
 // processRecord is one process this State started and has not forgotten.
 // settled closes once the exit watcher has run: the process is completely over,
 // its log closed and its ledger entry gone.
+//
+// The exit-notification fields below are guarded by processRegistry.mu: the
+// watcher goroutine, a wait call, a kill and the exit dispatcher's claim all
+// compete on them, and that mutex is where the competition is settled.
 type processRecord struct {
 	id        int
 	handle    *safety.ProcessHandle
 	command   string
 	workDir   string
 	sessionID string
+	// agentKey is the subagent roster key the start was issued from, empty for
+	// the conversation's own agent: the exit note goes to the agent that
+	// started the process first, and falls back to the conversation.
+	agentKey  string
 	logPath   string
 	startedAt time.Time
 	settled   chan struct{}
+	// notifyExit is the exit port captured from the runtime that owns this
+	// process tool; nil when that runtime carries none.
+	notifyExit func(ProcessExitInfo)
+	// exitObserved: the watcher has seen and recorded the exit.
+	exitObserved bool
+	// waitClaimed: a wait call is watching the exit and decides on return
+	// whether it reports the exit itself or the note is still owed.
+	waitClaimed bool
+	// exitSuppressed: the exit must wake nobody — an explicit kill, a runner's
+	// teardown, or a wait that already told the model exited:true.
+	exitSuppressed bool
+	// exitQueued: the exit note was handed to the port (or is owed by the
+	// wait releasing its claim) exactly once.
+	exitQueued bool
+	// exitInFlight and exitDelivered are the exit dispatcher's claim over the
+	// one note: in flight while a delivery is being attempted, delivered once
+	// a conversation accepted it.
+	exitInFlight  bool
+	exitDelivered bool
+	// exitResult and exitedAt are the exit the watcher recorded.
+	exitResult safety.CommandResult
+	exitedAt   time.Time
 }
 
 // processRegistry is the per-State list of processes, so the tool can name them
@@ -213,6 +262,158 @@ func (r *processRegistry) all() []*processRecord {
 	return out
 }
 
+// exitPort is the exit-notification port a process started from rt carries:
+// the runtime's port captured at start, nil when it has none.
+func exitPort(rt *AgentToolRuntime) func(ProcessExitInfo) {
+	if rt == nil {
+		return nil
+	}
+	return rt.ProcessExitNote
+}
+
+// handExit gives the recorded exit to the runtime's port. Called outside the
+// registry mutex: the port only queues metadata and wakes a worker, but no
+// lock is held across it anyway.
+func (rec *processRecord) handExit(info ProcessExitInfo) {
+	if rec == nil || rec.notifyExit == nil {
+		return
+	}
+	rec.notifyExit(info)
+}
+
+// exitInfoLocked builds the note metadata for rec. Caller holds r.mu.
+func (r *processRegistry) exitInfoLocked(rec *processRecord) ProcessExitInfo {
+	res := rec.exitResult
+	exitedAt := rec.exitedAt
+	if exitedAt.IsZero() {
+		exitedAt = time.Now()
+	}
+	return ProcessExitInfo{
+		ID: rec.id, PID: rec.handle.PID(), Command: rec.command, WorkDir: rec.workDir,
+		SessionID: rec.sessionID, AgentKey: rec.agentKey, LogPath: rec.logPath,
+		ExitCode: res.ExitCode, ExitSignal: res.ExitSignal,
+		StartedAtMS: rec.startedAt.UnixMilli(), ExitedAtMS: exitedAt.UnixMilli(),
+	}
+}
+
+// observeExit records a process's exit after the watcher has finished its
+// cleanup. It answers a note to hand to the port when no wait is watching the
+// exit, nobody suppressed it and it was not queued yet — so an exit that lands
+// while a wait is claimed is kept, not forgotten: the wait's own release
+// (finishWait) hands it over when the wait did not report it.
+func (r *processRegistry) observeExit(rec *processRecord, res safety.CommandResult, exitedAt time.Time) (ProcessExitInfo, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec.exitResult = res
+	rec.exitedAt = exitedAt
+	rec.exitObserved = true
+	if rec.waitClaimed || rec.exitSuppressed || rec.exitQueued {
+		return ProcessExitInfo{}, false
+	}
+	rec.exitQueued = true
+	return r.exitInfoLocked(rec), true
+}
+
+// beginWait claims the exit decision for one wait call: while claimed, the
+// watcher records the exit and leaves the notification to the wait's outcome.
+func (r *processRegistry) beginWait(rec *processRecord) {
+	r.mu.Lock()
+	rec.waitClaimed = true
+	r.mu.Unlock()
+}
+
+// finishWait releases a wait's claim. reportedExited means this wait already
+// told the model the process exited, which suppresses any wake. Otherwise an
+// exit that was observed while the wait was claimed is handed to the port
+// here, exactly once.
+func (r *processRegistry) finishWait(rec *processRecord, reportedExited bool) (ProcessExitInfo, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec.waitClaimed = false
+	if reportedExited {
+		rec.exitSuppressed = true
+		return ProcessExitInfo{}, false
+	}
+	if !rec.exitObserved || rec.exitSuppressed || rec.exitQueued {
+		return ProcessExitInfo{}, false
+	}
+	rec.exitQueued = true
+	return r.exitInfoLocked(rec), true
+}
+
+// suppressExit marks the exit as one that must wake nobody: an explicit kill,
+// a runner's teardown, or a wait reporting exited itself. It is the competing
+// half of the dispatcher's claim: whichever lands first decides, and a kill
+// after a claim cannot produce a second notification.
+func (r *processRegistry) suppressExit(rec *processRecord) {
+	r.mu.Lock()
+	rec.exitSuppressed = true
+	r.mu.Unlock()
+}
+
+// ClaimProcessExitDelivery atomically claims the one exit notification for a
+// process this State started: false when the exit was suppressed (kill,
+// teardown, a wait that reported it), already delivered, or already in flight;
+// true sets the in-flight claim the caller must settle with
+// FinishProcessExitDelivery.
+func (s *State) ClaimProcessExitDelivery(id int) bool {
+	if s == nil || id <= 0 {
+		return false
+	}
+	registry := s.processRegistryFor()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	rec, ok := registry.records[id]
+	if !ok {
+		return false
+	}
+	if rec.exitSuppressed || rec.exitDelivered || rec.exitInFlight {
+		return false
+	}
+	rec.exitInFlight = true
+	return true
+}
+
+// FinishProcessExitDelivery settles a claim: delivered marks the exit note
+// handed over for good; false releases the claim so the next attempt retries.
+func (s *State) FinishProcessExitDelivery(id int, delivered bool) {
+	if s == nil || id <= 0 {
+		return
+	}
+	registry := s.processRegistryFor()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	rec, ok := registry.records[id]
+	if !ok {
+		return
+	}
+	rec.exitInFlight = false
+	if delivered {
+		rec.exitDelivered = true
+	}
+}
+
+// RunningProcessSessions reports the conversations with at least one process
+// still running right now: read from the live registry only (no store read),
+// and an exited process never counts (plan 518 — the background-session
+// predicate in plan 522 reads this).
+func (s *State) RunningProcessSessions() map[string]bool {
+	out := map[string]bool{}
+	if s == nil {
+		return out
+	}
+	registry := s.processRegistryFor()
+	if registry == nil {
+		return out
+	}
+	for _, rec := range registry.running() {
+		if sid := strings.TrimSpace(rec.sessionID); sid != "" {
+			out[sid] = true
+		}
+	}
+	return out
+}
+
 // processRegistryFor returns this State's registry, creating it on first use.
 func (s *State) processRegistryFor() *processRegistry {
 	if s == nil {
@@ -274,6 +475,9 @@ func (s *State) KillProcesses() {
 	}
 	registry := s.processRegistryFor()
 	for _, rec := range registry.running() {
+		// Teardown ends these processes itself: the exit is the teardown's
+		// doing and wakes nobody (plan 518).
+		registry.suppressExit(rec)
 		if err := rec.handle.Kill(); err != nil {
 			slog.Warn("background process kill failed", "id", rec.id, "pid", rec.handle.PID(), "err", err)
 			continue
@@ -467,7 +671,12 @@ func processStart(ctx context.Context, st *State, rt *AgentToolRuntime, in *Proc
 		return "", err
 	}
 	sessionID := ConversationSessionIDFromContext(ctx)
-	rec := &processRecord{id: id, handle: handle, command: command, workDir: workDir, sessionID: sessionID, logPath: logPath, startedAt: time.Now(), settled: make(chan struct{})}
+	rec := &processRecord{
+		id: id, handle: handle, command: command, workDir: workDir, sessionID: sessionID,
+		agentKey: strings.TrimSpace(HookAgentIDFromContext(ctx)),
+		logPath:  logPath, startedAt: time.Now(), settled: make(chan struct{}),
+		notifyExit: exitPort(rt),
+	}
 	registry.add(rec)
 	if err := writeProcessLedgerRecord(dir, processLedgerRecord{
 		ID: id, PID: handle.PID(), Command: command, SessionID: sessionID,
@@ -477,24 +686,53 @@ func processStart(ctx context.Context, st *State, rt *AgentToolRuntime, in *Proc
 		slog.WarnContext(ctx, "process ledger record not written", "id", id, "err", err)
 	}
 	// The log closes and the ledger entry goes when the process exits, whether
-	// or not anybody is still watching it.
+	// or not anybody is still watching it. The order is fixed (plan 518):
+	// done → reap result → release log and ledger → close(settled) → record the
+	// exit state → hand the exit note to the port. settled is closed before any
+	// engine work, so a caller waiting on it never waits for a wake.
 	go func() {
 		<-handle.Done()
+		res, _ := handle.Result()
+		exitedAt := time.Now()
 		registry.release(id)
 		removeProcessLedgerRecord(dir, id)
 		close(rec.settled)
+		if info, ok := registry.observeExit(rec, res, exitedAt); ok {
+			rec.handExit(info)
+		}
 	}()
 
 	payload := map[string]any{"id": id, "pid": handle.PID(), "log": logPath, "command": command, "running": !handle.Exited()}
 	if strings.TrimSpace(in.Wait) == "" {
 		return marshalProcessResult(payload)
 	}
+	// The wait owns the exit decision until it returns: while it is claimed
+	// the watcher keeps an observed exit for this call to hand over instead.
+	registry.beginWait(rec)
+	reportedExited := false
+	defer func() {
+		if info, ok := registry.finishWait(rec, reportedExited); ok {
+			rec.handExit(info)
+		}
+	}()
 	readiness, err := processReadiness(ctx, rec, in)
 	if err != nil {
-		return "", err
+		if !errors.Is(err, context.Canceled) {
+			return "", err
+		}
+		// The turn was cancelled while the wait blocked. The process may still
+		// be running, and the model never saw it exit: answer with the handle
+		// it needs (id, pid, log, running) rather than swallowing it in an
+		// error, and let the natural exit wake the conversation later.
+		payload["running"] = !handle.Exited()
+		payload["cancelled"] = true
+		return marshalProcessResult(payload)
 	}
 	for key, value := range readiness {
 		payload[key] = value
+	}
+	if exited, _ := readiness["exited"].(bool); exited {
+		reportedExited = true
 	}
 	// The wait can end on the process's exit; running was snapshotted before it.
 	payload["running"] = !handle.Exited()
@@ -544,6 +782,11 @@ func processKill(st *State, in *ProcessInput) (string, error) {
 	// Idempotent by design: killing a process that has already exited is the
 	// state the caller asked for, not an error.
 	alreadyExited := rec.handle.Exited()
+	// An explicit kill is the model's own decision and its card reports the
+	// outcome: the exit must not also wake the conversation (plan 518). The
+	// suppression lands before the kill so the watcher's note — if one is
+	// still unclaimed — is cancelled at the dispatcher's claim, never after.
+	st.processRegistryFor().suppressExit(rec)
 	if err := rec.handle.Kill(); err != nil {
 		return "", err
 	}
@@ -716,7 +959,20 @@ func processWait(ctx context.Context, st *State, in *ProcessInput) (string, erro
 	if err != nil {
 		return "", err
 	}
+	// This wait owns the exit decision until it returns: an exit that lands
+	// while it polls is either reported here (exited:true, which suppresses a
+	// wake) or handed to the exit port when the wait ends without reporting it
+	// (plan 518).
+	registry := st.processRegistryFor()
+	registry.beginWait(rec)
+	reportedExited := false
+	defer func() {
+		if info, ok := registry.finishWait(rec, reportedExited); ok {
+			rec.handExit(info)
+		}
+	}()
 	if rec.handle.Exited() {
+		reportedExited = true
 		res, _ := rec.handle.Result()
 		payload := map[string]any{
 			"id": rec.id, "command": rec.command, "ready": false, "exited": true,
@@ -732,6 +988,9 @@ func processWait(ctx context.Context, st *State, in *ProcessInput) (string, erro
 	readiness, err := processReadiness(ctx, rec, in)
 	if err != nil {
 		return "", err
+	}
+	if exited, _ := readiness["exited"].(bool); exited {
+		reportedExited = true
 	}
 	readiness["id"] = rec.id
 	readiness["command"] = rec.command
@@ -913,6 +1172,46 @@ func logTail(path string, n int) string {
 		return ""
 	}
 	tail, _ := tailLines(string(data), n)
+	return tail
+}
+
+// ReadProcessLogTail returns the end of a process log without reading the
+// whole file: it seeks to the last maxBytes of the file and then keeps at most
+// maxLines lines of that window (plan 518). Both bounds hold together, so the
+// exit note built from a huge log stays small — no os.ReadFile of the whole log.
+func ReadProcessLogTail(path string, maxBytes, maxLines int) string {
+	if strings.TrimSpace(path) == "" || maxBytes <= 0 || maxLines <= 0 {
+		return ""
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.Size() <= 0 {
+		return ""
+	}
+	start := info.Size() - int64(maxBytes)
+	if start < 0 {
+		start = 0
+	}
+	if _, err := file.Seek(start, io.SeekStart); err != nil {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(file, int64(maxBytes)))
+	if err != nil || len(data) == 0 {
+		return ""
+	}
+	if start > 0 {
+		// The window opens mid-file: drop the first (partial) line so the
+		// tail starts on a line boundary. A single line longer than the window
+		// has no boundary to find and keeps what was read.
+		if idx := bytes.IndexByte(data, '\n'); idx >= 0 && idx+1 < len(data) {
+			data = data[idx+1:]
+		}
+	}
+	tail, _ := tailLines(string(data), maxLines)
 	return tail
 }
 

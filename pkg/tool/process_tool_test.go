@@ -1480,3 +1480,426 @@ func TestProcessWaitLogStillRequiresPattern(t *testing.T) {
 		t.Fatalf("the error does not ask for a pattern: %v", err)
 	}
 }
+
+// --- plan 518: process exit notification -------------------------------------
+
+// exitNoteRecorder is the exit port a test runtime installs: it records the
+// facts the dispatcher would keep and, when asked, whether the process was
+// already settled when the note was handed over.
+type exitNoteRecorder struct {
+	mu            sync.Mutex
+	notes         []ProcessExitInfo
+	settledAtHand []bool
+	ledgerAtHand  []bool
+	onNote        func(ProcessExitInfo)
+}
+
+func (r *exitNoteRecorder) record(info ProcessExitInfo) {
+	if r.onNote != nil {
+		r.onNote(info)
+	}
+	r.mu.Lock()
+	r.notes = append(r.notes, info)
+	r.mu.Unlock()
+}
+
+func (r *exitNoteRecorder) mark(settled, ledgerGone bool) {
+	r.mu.Lock()
+	r.settledAtHand = append(r.settledAtHand, settled)
+	r.ledgerAtHand = append(r.ledgerAtHand, ledgerGone)
+	r.mu.Unlock()
+}
+
+func (r *exitNoteRecorder) all() []ProcessExitInfo {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]ProcessExitInfo(nil), r.notes...)
+}
+
+func newProcessExitHarness(t *testing.T) (*State, *llm.Tool, *AgentToolRuntime, *exitNoteRecorder, string) {
+	t.Helper()
+	st, tl, rt, projectDir := newProcessToolForTest(t)
+	notes := &exitNoteRecorder{}
+	rt.ProcessExitNote = notes.record
+	return st, tl, rt, notes, projectDir
+}
+
+func waitForExitNotes(t *testing.T, notes *exitNoteRecorder, n int) []ProcessExitInfo {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := notes.all(); len(got) >= n {
+			return got
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %d process exit note(s), got %d", n, len(notes.all()))
+	return nil
+}
+
+// A natural exit hands the runtime's port one note with the facts the
+// dispatcher needs: the process identity, the conversation and agent that
+// started it, its log path and how it ended.
+func TestProcessExitDeliversOneNoteWithTheFacts(t *testing.T) {
+	st, tl, rt, notes, projectDir := newProcessExitHarness(t)
+	ctx := WithConversationSessionID(WithProjectRoot(context.Background(), projectDir), "sess-exit")
+	started, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "sh -c 'sleep 0.05; echo done'", WorkDir: projectDir})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	id := processTestID(t, started)
+	rec := processRecordForTest(t, st, id)
+	waitForProcessSettled(t, rec)
+	got := waitForExitNotes(t, notes, 1)
+	if len(got) != 1 {
+		t.Fatalf("got %d notes for one exit, want 1", len(got))
+	}
+	note := got[0]
+	if note.ID != id || note.PID <= 0 {
+		t.Fatalf("note identity = id %d pid %d, want the started process", note.ID, note.PID)
+	}
+	if note.SessionID != "sess-exit" {
+		t.Fatalf("note session = %q, want the starting conversation", note.SessionID)
+	}
+	if note.AgentKey != "" {
+		t.Fatalf("note agent key = %q, want empty for the conversation's own agent", note.AgentKey)
+	}
+	if !strings.Contains(note.Command, "echo done") || note.LogPath == "" {
+		t.Fatalf("note command/log = %q / %q", note.Command, note.LogPath)
+	}
+	if note.ExitCode != 0 || note.ExitSignal != 0 {
+		t.Fatalf("note exit = code %d signal %d, want a clean exit", note.ExitCode, note.ExitSignal)
+	}
+	if note.StartedAtMS <= 0 || note.ExitedAtMS < note.StartedAtMS {
+		t.Fatalf("note times = started %d exited %d", note.StartedAtMS, note.ExitedAtMS)
+	}
+	_ = rt
+}
+
+// The exit note is handed over only after the process is completely over: the
+// watcher closes settled and drops the ledger record before the port runs, so
+// a caller waiting on settled never waits on any wake work.
+func TestProcessExitNoteComesAfterSettledAndLedgerCleanup(t *testing.T) {
+	st, tl, rt, notes, projectDir := newProcessExitHarness(t)
+	ledgerPath := func(id int) string {
+		return filepath.Join(processStateDir(rt.StateRoot()), "ledger", fmt.Sprintf("%d.json", id))
+	}
+	notes.onNote = func(info ProcessExitInfo) {
+		closed := false
+		if rec, ok := st.processRegistryFor().get(info.ID); ok {
+			select {
+			case <-rec.settled:
+				closed = true
+			default:
+			}
+		}
+		_, statErr := os.Stat(ledgerPath(info.ID))
+		notes.mark(closed, os.IsNotExist(statErr))
+	}
+	ctx := processTestContext(projectDir)
+	started, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "sh -c 'sleep 0.05; echo done'", WorkDir: projectDir})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	id := processTestID(t, started)
+	waitForProcessSettled(t, processRecordForTest(t, st, id))
+	waitForExitNotes(t, notes, 1)
+	notes.mu.Lock()
+	settledClosed, ledgerGone := notes.settledAtHand[0], notes.ledgerAtHand[0]
+	notes.mu.Unlock()
+	if !settledClosed {
+		t.Fatal("the exit note was handed over before settled was closed")
+	}
+	if !ledgerGone {
+		t.Fatal("the exit note was handed over before the ledger record was removed")
+	}
+}
+
+// The ready→release race, both orders, driven deterministically through the
+// registry's own state machine: an exit that lands while a wait is claimed is
+// kept for the wait's release, and an exit that lands after the wait released
+// its claim with nothing observed is still queued. Neither order may lose the
+// note or queue it twice.
+func TestProcessExitStateMachineKeepsTheExitAcrossWaitOrders(t *testing.T) {
+	res := safety.CommandResult{ExitCode: 3}
+	newRec := func(st *State, id int) *processRecord {
+		rec := &processRecord{id: id, startedAt: time.Now(), settled: make(chan struct{})}
+		st.processRegistryFor().add(rec)
+		return rec
+	}
+
+	t.Run("wait ends before the exit", func(t *testing.T) {
+		st := NewState(t.TempDir())
+		reg := st.processRegistryFor()
+		rec := newRec(st, 1)
+		reg.beginWait(rec)
+		if _, ok := reg.finishWait(rec, false); ok {
+			t.Fatal("a wait that ended with nothing observed produced a note")
+		}
+		info, ok := reg.observeExit(rec, res, time.Now())
+		if !ok {
+			t.Fatal("the exit after the wait ended was dropped")
+		}
+		if info.ID != 1 || info.ExitCode != 3 {
+			t.Fatalf("note = %+v, want the exit facts", info)
+		}
+		if _, again := reg.observeExit(rec, res, time.Now()); again {
+			t.Fatal("the same exit produced a second note")
+		}
+	})
+
+	t.Run("exit lands while the wait is claimed", func(t *testing.T) {
+		st := NewState(t.TempDir())
+		reg := st.processRegistryFor()
+		rec := newRec(st, 2)
+		reg.beginWait(rec)
+		if _, ok := reg.observeExit(rec, res, time.Now()); ok {
+			t.Fatal("the watcher handed out a note while a wait owned the exit")
+		}
+		info, ok := reg.finishWait(rec, false)
+		if !ok {
+			t.Fatal("the exit observed during the wait was lost when the wait ended without reporting it")
+		}
+		if info.ID != 2 || info.ExitCode != 3 {
+			t.Fatalf("note = %+v, want the exit facts", info)
+		}
+	})
+
+	t.Run("wait reports the exit itself", func(t *testing.T) {
+		st := NewState(t.TempDir())
+		reg := st.processRegistryFor()
+		rec := newRec(st, 3)
+		reg.beginWait(rec)
+		reg.observeExit(rec, res, time.Now())
+		if _, ok := reg.finishWait(rec, true); ok {
+			t.Fatal("a wait that reported exited:true also produced a wake note")
+		}
+		if st.ClaimProcessExitDelivery(3) {
+			t.Fatal("a suppressed exit could still be claimed for delivery")
+		}
+	})
+
+	t.Run("kill while claimed suppresses the exit", func(t *testing.T) {
+		st := NewState(t.TempDir())
+		reg := st.processRegistryFor()
+		rec := newRec(st, 4)
+		reg.beginWait(rec)
+		reg.suppressExit(rec)
+		reg.observeExit(rec, res, time.Now())
+		if _, ok := reg.finishWait(rec, false); ok {
+			t.Fatal("a killed process produced a wake note")
+		}
+	})
+}
+
+// The dispatcher's claim is the point kill and wait-exited compete on: a
+// claimed exit stops being claimable, a failed delivery releases the claim for
+// a retry, and a suppression or kill landing after the claim cannot produce a
+// second notification.
+func TestProcessExitDeliveryClaimLinearizesSuppression(t *testing.T) {
+	st := NewState(t.TempDir())
+	reg := st.processRegistryFor()
+	rec := &processRecord{id: 7, startedAt: time.Now(), settled: make(chan struct{})}
+	reg.add(rec)
+	if _, ok := reg.observeExit(rec, safety.CommandResult{ExitCode: 0}, time.Now()); !ok {
+		t.Fatal("no note for a plain exit")
+	}
+	if !st.ClaimProcessExitDelivery(7) {
+		t.Fatal("the first claim of an owed exit was refused")
+	}
+	if st.ClaimProcessExitDelivery(7) {
+		t.Fatal("a second claim was granted while the first was in flight")
+	}
+	// A failed attempt releases the claim so the retry can take it again.
+	st.FinishProcessExitDelivery(7, false)
+	if !st.ClaimProcessExitDelivery(7) {
+		t.Fatal("the retry claim after a failed delivery was refused")
+	}
+	// A kill landing after the claim is too late: the delivery in flight is
+	// the only notification, and no second one can be claimed afterwards.
+	reg.suppressExit(rec)
+	st.FinishProcessExitDelivery(7, true)
+	if st.ClaimProcessExitDelivery(7) {
+		t.Fatal("a delivered exit could be claimed again")
+	}
+	if _, ok := reg.observeExit(rec, safety.CommandResult{ExitCode: 0}, time.Now()); ok {
+		t.Fatal("the same exit was queued a second time")
+	}
+}
+
+// A wait that sees the process exit reports it in its own answer: the exit is
+// suppressed and no wake note is queued.
+func TestProcessExitReportedByWaitSuppressesWake(t *testing.T) {
+	st, tl, _, notes, projectDir := newProcessExitHarness(t)
+	ctx := processTestContext(projectDir)
+	started, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "sh -c 'sleep 0.15'", WorkDir: projectDir})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	id := processTestID(t, started)
+	waited, err := callProcess(t, tl, ctx, ProcessInput{Action: "wait", ID: id, Wait: "tcp", Address: "127.0.0.1:1", TimeoutMs: 5000})
+	if err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+	if exited, _ := waited["exited"].(bool); !exited {
+		t.Fatalf("wait did not report the exit: %+v", waited)
+	}
+	waitForProcessSettled(t, processRecordForTest(t, st, id))
+	if got := len(notes.all()); got != 0 {
+		t.Fatalf("a wait that reported exited:true also produced %d wake note(s)", got)
+	}
+	if st.ClaimProcessExitDelivery(id) {
+		t.Fatal("a wait-reported exit could still be claimed for delivery")
+	}
+}
+
+// An explicit kill is the model's own decision: the kill card reports it, so
+// no wake note is queued for the exit it caused.
+func TestProcessKillSuppressesExitNote(t *testing.T) {
+	st, tl, _, notes, projectDir := newProcessExitHarness(t)
+	ctx := processTestContext(projectDir)
+	started, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "sleep 30", WorkDir: projectDir})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	id := processTestID(t, started)
+	if _, err := callProcess(t, tl, ctx, ProcessInput{Action: "kill", ID: id, Reason: "test cleanup"}); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	waitForProcessSettled(t, processRecordForTest(t, st, id))
+	if got := len(notes.all()); got != 0 {
+		t.Fatalf("a killed process produced %d wake note(s)", got)
+	}
+	if st.ClaimProcessExitDelivery(id) {
+		t.Fatal("a killed process could still be claimed for delivery")
+	}
+}
+
+// A runner's teardown ends its background processes itself: those exits wake
+// nobody.
+func TestKillProcessesSuppressesExitNote(t *testing.T) {
+	st, tl, _, notes, projectDir := newProcessExitHarness(t)
+	ctx := processTestContext(projectDir)
+	started, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "sleep 30", WorkDir: projectDir})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	id := processTestID(t, started)
+	st.KillProcesses()
+	waitForProcessSettled(t, processRecordForTest(t, st, id))
+	if got := len(notes.all()); got != 0 {
+		t.Fatalf("a teardown-killed process produced %d wake note(s)", got)
+	}
+	if st.ClaimProcessExitDelivery(id) {
+		t.Fatal("a teardown-killed process could still be claimed for delivery")
+	}
+}
+
+// A cancelled start-with-wait answers with the live process's handle instead
+// of an error — id, pid, log, running, cancelled — releases its wait claim,
+// and the natural exit afterwards still wakes the conversation.
+func TestProcessStartWithWaitCancelKeepsHandleAndStillWakes(t *testing.T) {
+	st, tl, _, notes, projectDir := newProcessExitHarness(t)
+	marker := filepath.Join(projectDir, "release")
+	command := fmt.Sprintf("sh -c 'while [ ! -f %q ]; do sleep 0.02; done; echo finished'", marker)
+	ctx, cancel := context.WithCancel(processTestContext(projectDir))
+	cancel()
+	started, err := callProcess(t, tl, ctx, ProcessInput{
+		Action: "start", Command: command, WorkDir: projectDir, Wait: "log", Pattern: "never-matches",
+	})
+	if err != nil {
+		t.Fatalf("cancelled start-with-wait returned an error instead of the handle: %v", err)
+	}
+	id := processTestID(t, started)
+	if cancelled, _ := started["cancelled"].(bool); !cancelled {
+		t.Fatalf("cancelled start-with-wait carries no cancelled flag: %+v", started)
+	}
+	if running, _ := started["running"].(bool); !running {
+		t.Fatalf("cancelled start-with-wait swallowed the running process: %+v", started)
+	}
+	if started["log"] == "" || started["command"] == "" {
+		t.Fatalf("cancelled start-with-wait lost the handle fields: %+v", started)
+	}
+	if pid, _ := started["pid"].(float64); pid <= 0 {
+		t.Fatalf("cancelled start-with-wait lost the pid: %+v", started)
+	}
+	if err := os.WriteFile(marker, []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForProcessSettled(t, processRecordForTest(t, st, id))
+	got := waitForExitNotes(t, notes, 1)
+	if got[0].ID != id || got[0].ExitCode != 0 {
+		t.Fatalf("note = %+v, want the released process's clean exit", got[0])
+	}
+}
+
+// ReadProcessLogTail keeps both bounds at once: at most maxBytes read by seek
+// and at most maxLines returned, even on a log far larger than either.
+func TestReadProcessLogTailBoundsBytesAndLines(t *testing.T) {
+	dir := t.TempDir()
+	if got := ReadProcessLogTail(filepath.Join(dir, "missing.log"), 64*1024, 40); got != "" {
+		t.Fatalf("missing log tail = %q, want empty", got)
+	}
+	empty := filepath.Join(dir, "empty.log")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadProcessLogTail(empty, 64*1024, 40); got != "" {
+		t.Fatalf("empty log tail = %q, want empty", got)
+	}
+
+	var big strings.Builder
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&big, "line-%04d %s\n", i, strings.Repeat("x", 80))
+	}
+	logPath := filepath.Join(dir, "big.log")
+	if err := os.WriteFile(logPath, []byte(big.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tail := ReadProcessLogTail(logPath, 64*1024, 40)
+	if len(tail) > 64*1024 {
+		t.Fatalf("tail is %d bytes, want at most 64 KiB", len(tail))
+	}
+	if lines := strings.Count(tail, "\n") + 1; lines > 40 {
+		t.Fatalf("tail carries %d lines, want at most 40", lines)
+	}
+	if !strings.HasSuffix(tail, "line-1999 "+strings.Repeat("x", 80)) {
+		t.Fatalf("tail does not end at the last line: %q", tail[len(tail)-60:])
+	}
+
+	single := filepath.Join(dir, "single.log")
+	if err := os.WriteFile(single, []byte(strings.Repeat("y", 100*1024)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	longTail := ReadProcessLogTail(single, 64*1024, 40)
+	if len(longTail) > 64*1024 {
+		t.Fatalf("single-line tail is %d bytes, want at most 64 KiB", len(longTail))
+	}
+	if len(longTail) == 0 {
+		t.Fatal("a single line longer than the window was dropped entirely")
+	}
+}
+
+// RunningProcessSessions answers only conversations with a live process: an
+// exited one leaves the set.
+func TestRunningProcessSessionsTracksLiveProcessesOnly(t *testing.T) {
+	st, tl, _, _, projectDir := newProcessExitHarness(t)
+	ctx := WithConversationSessionID(WithProjectRoot(context.Background(), projectDir), "sess-live")
+	if got := st.RunningProcessSessions(); len(got) != 0 {
+		t.Fatalf("empty state reports running sessions: %v", got)
+	}
+	started, err := callProcess(t, tl, ctx, ProcessInput{Action: "start", Command: "sleep 30", WorkDir: projectDir})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	id := processTestID(t, started)
+	if got := st.RunningProcessSessions(); !got["sess-live"] {
+		t.Fatalf("running sessions = %v, want sess-live", got)
+	}
+	if _, err := callProcess(t, tl, ctx, ProcessInput{Action: "kill", ID: id, Reason: "test cleanup"}); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	if got := st.RunningProcessSessions(); got["sess-live"] {
+		t.Fatalf("an exited process still counts as running: %v", got)
+	}
+}

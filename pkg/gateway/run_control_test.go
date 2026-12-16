@@ -27,6 +27,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
@@ -3706,4 +3707,91 @@ func TestSubagentInputPreviewUnwrapsPeerLetter(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return !run.SubagentRunning(s.Runner, "sid", "agent-1")
 	}, 5*time.Second, 20*time.Millisecond, "the held execution never ended")
+}
+
+// A background process's exit note waking an idle conversation runs as a turn
+// of its own and announces the exit it woke for (plan 518): the row's origin is
+// the process's, and the page watching the run it did not start draws the same
+// card a reload reads from the transcript.
+func TestProcessExitWakeStoresTheOriginAndAnnouncesTheExit(t *testing.T) {
+	s := detachedPeerServer(t)
+	const sid = "process-exit-wake"
+	require.NoError(t, s.Sessions.Ensure(context.Background(), sid, sid))
+	note := process.ProcessExitNoteText(tool.ProcessExitInfo{
+		ID: 7, PID: 42, Command: "sh -c 'sleep 1; echo done'", SessionID: sid,
+		LogPath: filepath.Join(t.TempDir(), "7.log"), ExitCode: 0,
+	})
+	require.NoError(t, s.wakePeerTurn(context.Background(), process.PeerPrompt{
+		SessionID: sid, Text: note, Origin: state.MessageOriginProcess, MsgID: "process-exit:7",
+	}, turn.SurfaceWebChat))
+	require.Equal(t, state.MessageOriginProcess, awaitStoredUserOrigin(t, s.Sessions, sid))
+
+	ctx := context.Background()
+	deadline := time.Now().Add(10 * time.Second)
+	var fired event.ProcessExitFiredPayload
+	found := false
+	for !found {
+		runs, err := s.RunRT.ListRunsBySession(ctx, sid, 10)
+		require.NoError(t, err)
+		for _, rr := range runs {
+			events, err := s.RunRT.ListRunEvents(ctx, rr.ID, 100)
+			require.NoError(t, err)
+			for _, evt := range events {
+				if evt.Type != event.RunEventProcessExitFired {
+					continue
+				}
+				require.NoError(t, json.Unmarshal(evt.Payload, &fired))
+				found = true
+			}
+		}
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the process exit wake published no process_exit_fired event")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	require.Contains(t, fired.ProcessExitBody, "`sh -c 'sleep 1; echo done'`")
+	require.Contains(t, fired.ProcessExitBody, "0 — exited cleanly")
+	require.False(t, fired.ProcessExitFailed)
+	require.Equal(t, 0, fired.ProcessExitCode)
+	require.NotContains(t, fired.ProcessExitBody, "system-reminder")
+}
+
+// A process exit note steered into a running turn carries the card's fields on
+// input_delivered, so the live page draws the card a reloaded one draws from
+// the transcript (plan 518).
+func TestWatchRunQueuePublishesProcessExitCard(t *testing.T) {
+	s := newRunInputTestServer(t)
+	runID := "run-delivered-process-exit"
+	q := trackedQueue(t, s, runID)
+	note := process.ProcessExitNoteText(tool.ProcessExitInfo{
+		ID: 9, PID: 43, Command: "make test", SessionID: "sid",
+		LogPath: filepath.Join(t.TempDir(), "9.log"), ExitCode: 2,
+	})
+	require.True(t, q.Steer(run.Input{Text: note, Origin: state.MessageOriginProcess}))
+
+	delivery := q.Runtime().BeginSteerDelivery(context.Background())
+	require.NotNil(t, delivery)
+	require.True(t, delivery.Commit())
+
+	events, err := s.RunRT.ListRunEvents(context.Background(), runID, 100)
+	require.NoError(t, err)
+	var delivered []event.InputDeliveredPayload
+	for _, evt := range events {
+		if evt.Type != event.RunEventInputDelivered {
+			continue
+		}
+		var p event.InputDeliveredPayload
+		require.NoError(t, json.Unmarshal(evt.Payload, &p))
+		delivered = append(delivered, p)
+	}
+	require.Len(t, delivered, 1)
+	require.Equal(t, state.MessageOriginProcess, delivered[0].Origin)
+	require.True(t, delivered[0].ProcessExitFailed)
+	require.Equal(t, 2, delivered[0].ProcessExitCode)
+	require.Contains(t, delivered[0].ProcessExitBody, "`make test`")
+	require.NotContains(t, delivered[0].ProcessExitBody, "system-reminder")
+	require.Contains(t, delivered[0].Text, "Background process 9 exited", "the model's own copy is the note it read")
 }

@@ -160,7 +160,14 @@ type Deps struct {
 	// delivered event then carries the origin and text alone. Subagents
 	// inherit it through the factory that built them.
 	PeerDisplay PeerDisplay
-	MemoryStore *memory.Store
+	// ProcessExitNote is the port a background process's natural exit is
+	// handed to (plan 518): the composition root installs the dispatcher that
+	// keeps the note until a conversation accepts it. Nil when this runtime
+	// has none; the exit watcher then only cleans up. Subagents inherit it
+	// through the owner's Deps, and the runner pool copies it into every
+	// project runner.
+	ProcessExitNote func(tool.ProcessExitInfo)
+	MemoryStore     *memory.Store
 	// appCfg holds the live configuration root. It is published by config
 	// applications (Runner.LoadConfig under mu.load, Environment.AdoptConfig
 	// under the environment's reloadMu) while surfaces on other goroutines
@@ -1309,6 +1316,10 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 		// The same-tree guards' port (plan 198). Nil on a platform without
 		// peer coordination, and every guard then stays quiet.
 		Peers: r.Deps.Peers,
+		// The exit-notification port (plan 518): a background process exiting
+		// on its own is handed here, and the composition root's dispatcher
+		// keeps it until the conversation accepts it.
+		ProcessExitNote: r.Deps.ProcessExitNote,
 	}
 	// The tools' context gauge: context_budget reports the calling agent's own
 	// window and headroom, measured by the footer's and the compaction's own

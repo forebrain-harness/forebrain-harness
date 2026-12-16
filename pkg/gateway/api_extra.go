@@ -2327,6 +2327,14 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 		PeerMark     string           `json:"peer_mark,omitempty"`
 		PeerTone     int              `json:"peer_tone,omitempty"`
 		PeerReceipts []peerReceiptRow `json:"peer_receipts,omitempty"`
+		// The process-exit half of a message row (plan 518): a background
+		// process's exit note carries the card body and exit facts the engine
+		// read out of the note, so the page never parses the wrapper itself.
+		// Absent for every other origin.
+		ProcessExitBody   string `json:"process_exit_body,omitempty"`
+		ProcessExitFailed bool   `json:"process_exit_failed,omitempty"`
+		ProcessExitCode   int    `json:"process_exit_code,omitempty"`
+		ProcessExitSignal int    `json:"process_exit_signal,omitempty"`
 	}
 	// The card facts of every subagent_* call the transcript answered, keyed
 	// by tool call id, from the same derivation the live path applied.
@@ -2543,6 +2551,15 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 							Tone:   tone,
 						})
 					}
+				}
+			case state.MessageOriginProcess:
+				// A background process's exit note: read once, here, through
+				// the note's one human reader (plan 518).
+				if note, ok := process.ProcessExitNoteDisplay(m.Content); ok {
+					m.ProcessExitBody = note.Body
+					m.ProcessExitFailed = note.Failed
+					m.ProcessExitCode = note.ExitCode
+					m.ProcessExitSignal = note.ExitSignal
 				}
 			}
 			if citation, found := state.ParseMemoryCitationPart(t.PartsJSON); found {

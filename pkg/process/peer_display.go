@@ -29,6 +29,22 @@ func (peerDisplayPort) Describe(content string) (fromName, body, mark string, to
 	return fromName, body, mark, tone, true
 }
 
+// DescribeProcessExit reads a background process's exit note for a surface to
+// draw (plan 518): the one human reading of the note lives in this package
+// beside the one that writes it.
+func (peerDisplayPort) DescribeProcessExit(content string) (run.ProcessExitDisplay, bool) {
+	note, ok := ProcessExitNoteDisplay(content)
+	if !ok {
+		return run.ProcessExitDisplay{}, false
+	}
+	return run.ProcessExitDisplay{
+		Body:       note.Body,
+		Failed:     note.Failed,
+		ExitCode:   note.ExitCode,
+		ExitSignal: note.ExitSignal,
+	}, true
+}
+
 // peerDisplay builds this process's display port. Unlike the tools' directory
 // it needs no service: reading an envelope and hashing a name work wherever
 // this package runs, so a letter is drawn with its sender even on a platform

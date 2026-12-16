@@ -4553,6 +4553,13 @@ func explainProcessExitCode(value string, signal int) string {
 	return value
 }
 
+// ExplainProcessExitCode is explainProcessExitCode for readers outside this
+// package: the process-exit note's human display says the same sentence a
+// process tool card gives an exit code (plan 518).
+func ExplainProcessExitCode(code, signal int) string {
+	return explainProcessExitCode(strconv.Itoa(code), signal)
+}
+
 // toolBodyHasOwnReading reports whether a tool's card body is read by a
 // renderer of its own rather than as the tool's answer.
 func toolBodyHasOwnReading(name string) bool {

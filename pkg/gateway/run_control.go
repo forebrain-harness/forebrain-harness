@@ -363,14 +363,31 @@ func (gw *Server) wakePeerTurn(_ context.Context, p process.PeerPrompt, surface 
 	if gw == nil || gw.Core == nil {
 		return process.ErrPeerWakeUnavailable
 	}
-	_, err := gw.startDetachedTurn(detachedTurn{
+	t := detachedTurn{
 		SessionID:    p.SessionID,
 		Prompt:       p.Text,
 		Trigger:      "peer",
 		Origin:       turn.Origin{Surface: surface, ChannelID: "peer"},
 		Unattended:   true,
 		PromptOrigin: p.Origin,
-	})
+	}
+	// A background process's exit note announces the exit that woke the
+	// conversation (plan 518): a page watching the run it did not start draws
+	// the same card a reload reads from the transcript.
+	if p.Origin == state.MessageOriginProcess {
+		if note, ok := process.ProcessExitNoteDisplay(p.Text); ok {
+			sessionID := p.SessionID
+			t.Announce = func(ctx context.Context, runID string) {
+				_ = gw.publishGatewayRunEvent(ctx, sessionID, runID, event.RunEventProcessExitFired, event.ProcessExitFiredPayload{
+					ProcessExitBody:   note.Body,
+					ProcessExitFailed: note.Failed,
+					ProcessExitCode:   note.ExitCode,
+					ProcessExitSignal: note.ExitSignal,
+				})
+			}
+		}
+	}
+	_, err := gw.startDetachedTurn(t)
 	return err
 }
 
@@ -494,6 +511,15 @@ func (s *Server) watchRunQueue(q *run.InputQueue, runID, sessionID string) {
 							Mark:   mark,
 							Tone:   tone,
 						})
+					}
+				case in.Origin == state.MessageOriginProcess:
+					// A background process's exit note: the page draws the card
+					// the engine read out of the note (plan 518).
+					if note, ok := process.ProcessExitNoteDisplay(in.Text); ok {
+						payload.ProcessExitBody = note.Body
+						payload.ProcessExitFailed = note.Failed
+						payload.ProcessExitCode = note.ExitCode
+						payload.ProcessExitSignal = note.ExitSignal
 					}
 				default:
 					if fromName, body, ok := process.PeerEnvelopeDisplay(in.Text); ok {

@@ -394,6 +394,19 @@ func peerOriginCard(origin, content string) (Message, bool) {
 			body = peerDeliveryBody(content)
 		}
 		return Message{Kind: MsgKindSystem, Title: "Delivery", Content: body, MarkdownBody: true}, true
+	case state.MessageOriginProcess:
+		// A background process's exit note (plan 518): the note is the
+		// process package's own format, read once through its one human
+		// reader, so a live delivery and a replay draw the same card.
+		note, ok := process.ProcessExitNoteDisplay(content)
+		if !ok {
+			note = process.ProcessExitNote{Body: content}
+		}
+		title := "Background process exited"
+		if note.Failed {
+			title = "Background process failed"
+		}
+		return Message{Kind: MsgKindSystem, Title: title, Content: note.Body, MarkdownBody: true, Marker: "●"}, true
 	}
 	return Message{}, false
 }

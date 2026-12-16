@@ -139,15 +139,22 @@ const (
 	// MessageOriginPeerStatus is a peer message's receipt summary, delivered to
 	// the sending conversation as a meta message (plan 197).
 	MessageOriginPeerStatus = "peer_status"
+	// MessageOriginProcess is the exit note of a background process the
+	// conversation (or one of its subagents) started (plan 518). It is meta
+	// for the model — context the conversation was given, not the person
+	// typing — and drawn for the person as its own process-exit card.
+	MessageOriginProcess = "process"
 )
 
 // IsPeerOrigin reports whether an origin marks a message another session wrote
-// over the peer protocol. Those rows are meta: nobody at this terminal typed
-// them, so a model reading the conversation reads them as context the way it
-// reads every other injected note.
+// over the peer protocol, or a background process's exit note (plan 518).
+// Those rows are meta: nobody at this terminal typed them, so a model reading
+// the conversation reads them as context the way it reads every other injected
+// note, and a surface draws them as the card the delivering turn drew instead
+// of a message the person sent.
 func IsPeerOrigin(origin string) bool {
 	switch strings.TrimSpace(origin) {
-	case MessageOriginPeer, MessageOriginPeerStatus:
+	case MessageOriginPeer, MessageOriginPeerStatus, MessageOriginProcess:
 		return true
 	}
 	return false

@@ -337,9 +337,15 @@ func (env *Environment) StartPeers(ctx context.Context, s PeerSurface) (stop fun
 	// agent (deliverPrimary), and a subagent reporting to the dispatcher that
 	// started it is in-process work: it is wired here, before the peer.Enabled
 	// gate below, so the report reaches an idle dispatcher on a platform where
-	// the cross-process protocol cannot run (plan 306).
+	// the cross-process protocol cannot run (plan 306). reloadMu guards the
+	// pointer: the exit dispatcher reads it from its own goroutines (plan 518).
 	if env != nil {
+		env.reloadMu.Lock()
 		env.peerDelivery = svc.inbox
+		env.reloadMu.Unlock()
+		// An exit note that queued before the table existed retries now
+		// instead of waiting out its backoff.
+		env.KickProcessExits()
 	}
 	// The receipts a peer sends about a message this process sent are what the
 	// sending conversation hears back (plan 197 §3.6): they go to this

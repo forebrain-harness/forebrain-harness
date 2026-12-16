@@ -11842,3 +11842,48 @@ func TestSessionApprovalRequestNamesACustomReviewerByItsDataProvider(t *testing.
 		require.Equal(t, "stepfun/deepseek-v4.1-flash", out.LatestReviewVerdict.Label)
 	}
 }
+
+// The history half of a background process's exit note (plan 518): the engine
+// reads the note once through its one human reader and hands the page the
+// card body and exit facts, so the page never parses the model-facing wrapper.
+func TestChatMessagesProcessExitRowCarriesTheCard(t *testing.T) {
+	ctx := context.Background()
+	s := cronTestServer(t)
+	s.Sessions = state.NewSessionStore(s.Env.SQL, "main")
+	note := process.ProcessExitNoteText(tool.ProcessExitInfo{
+		ID: 7, PID: 99, Command: "sh -c 'exit 137'", SessionID: "s1",
+		LogPath: filepath.Join(t.TempDir(), "7.log"), ExitCode: 137, ExitSignal: 9,
+	})
+	turn.PersistUserTurn(ctx, s.Sessions, turn.UserTurn{
+		SessionID: "s1", ModelInput: note, Origin: state.MessageOriginProcess, EnsureSession: true,
+	})
+
+	rec := cronRequest(t, s, http.MethodGet, "/api/chat/sessions/s1/messages", nil, s.handleChatMessages, "id", "s1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("messages = %d %s", rec.Code, rec.Body.String())
+	}
+	var raw []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 1 {
+		t.Fatalf("rows = %s", rec.Body.String())
+	}
+	row := raw[0]
+	if row["origin"] != "process" {
+		t.Fatalf("origin = %#v, want process", row["origin"])
+	}
+	if row["process_exit_failed"] != true {
+		t.Fatalf("process_exit_failed = %#v, want true", row["process_exit_failed"])
+	}
+	if row["process_exit_code"] != float64(137) || row["process_exit_signal"] != float64(9) {
+		t.Fatalf("process exit facts = code %#v signal %#v, want 137/9", row["process_exit_code"], row["process_exit_signal"])
+	}
+	body, _ := row["process_exit_body"].(string)
+	if !strings.Contains(body, "`sh -c 'exit 137'`") || !strings.Contains(body, "terminated by signal 9") {
+		t.Fatalf("process_exit_body = %q, want the command and the exit sentence", body)
+	}
+	if strings.Contains(body, "system-reminder") {
+		t.Fatalf("process_exit_body kept the model-facing wrapper: %q", body)
+	}
+}

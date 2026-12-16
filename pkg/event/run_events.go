@@ -89,6 +89,11 @@ const (
 	// RunEventHeartbeatFired announces a heartbeat starting a turn in its
 	// own conversation, so a page watching the run can draw its prompt.
 	RunEventHeartbeatFired = "heartbeat_fired"
+	// RunEventProcessExitFired announces a background process's exit note
+	// starting a turn of its own in a conversation (plan 518): a page watching
+	// the run it did not start draws the process-exit card from the fields the
+	// engine read out of the note.
+	RunEventProcessExitFired = "process_exit_fired"
 	// RunEventImageRejected reports that the provider refused an image this run
 	// carried: the request was retried with the image degraded to a text note
 	// and the turn continued. It is a run event and not a transcript row because
@@ -406,6 +411,17 @@ type HeartbeatFiredPayload struct {
 	Prompt string `json:"prompt,omitempty"`
 }
 
+// ProcessExitFiredPayload marks a background process's exit note starting a
+// turn of its own in a conversation (plan 518). The body and the exit facts
+// are the note read once by the engine, so a page watching the run draws the
+// same card a reload reads from the transcript.
+type ProcessExitFiredPayload struct {
+	ProcessExitBody   string `json:"process_exit_body,omitempty"`
+	ProcessExitFailed bool   `json:"process_exit_failed,omitempty"`
+	ProcessExitCode   int    `json:"process_exit_code,omitempty"`
+	ProcessExitSignal int    `json:"process_exit_signal,omitempty"`
+}
+
 // TurnFailedPayload distinguishes a terminal failure from a streamed error.
 type TurnFailedPayload struct {
 	Error   string `json:"error,omitempty"`
@@ -591,6 +607,14 @@ type SubagentInputDeliveredPayload struct {
 	// paint the transport's own markup at the reader. It is empty when the
 	// content was not one envelope, and the page then shows Text.
 	PeerBody string `json:"peer_body,omitempty"`
+	// ProcessExitBody, ProcessExitFailed, ProcessExitCode and
+	// ProcessExitSignal are a background process's exit note read for the
+	// subagent's view (plan 518): derived once by the engine, they travel
+	// only for a process origin.
+	ProcessExitBody   string `json:"process_exit_body,omitempty"`
+	ProcessExitFailed bool   `json:"process_exit_failed,omitempty"`
+	ProcessExitCode   int    `json:"process_exit_code,omitempty"`
+	ProcessExitSignal int    `json:"process_exit_signal,omitempty"`
 }
 
 // SubagentPausedPayload names the subagent whose execution the user
@@ -628,6 +652,14 @@ type InputDeliveredPayload struct {
 	// running page draws the note as the card a reloaded one draws from the
 	// transcript, instead of leaving the card empty until the page reloads.
 	PeerReceipts []InputDeliveredReceipt `json:"peer_receipts,omitempty"`
+	// ProcessExitBody, ProcessExitFailed, ProcessExitCode and
+	// ProcessExitSignal are a background process's exit note read for the
+	// card (plan 518): derived once by the engine from the note the model
+	// read, they travel only for a process origin.
+	ProcessExitBody   string `json:"process_exit_body,omitempty"`
+	ProcessExitFailed bool   `json:"process_exit_failed,omitempty"`
+	ProcessExitCode   int    `json:"process_exit_code,omitempty"`
+	ProcessExitSignal int    `json:"process_exit_signal,omitempty"`
 }
 
 // InputDeliveredReceipt is one recipient's answer to a message this

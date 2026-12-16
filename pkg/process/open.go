@@ -174,8 +174,16 @@ type Environment struct {
 	// peerDelivery is the in-process delivery table (deliverPrimary). It is
 	// wired even where the cross-process registration cannot run: a subagent
 	// reporting to its own dispatcher is in-process work and must not depend
-	// on the peer protocol being available (plan 306).
+	// on the peer protocol being available (plan 306). Guarded by reloadMu: the
+	// service is installed and read from several goroutines (plan 518).
 	peerDelivery *peerInbox
+	// exits is the process-exit dispatcher (plan 518): background processes'
+	// natural exits queue here until a conversation accepts them. Built on
+	// first use under exitsMu; Close cancels and waits for it before the peers
+	// and stores it delivers through go away.
+	exitsMu     sync.Mutex
+	exits       *processExitDispatcher
+	exitsClosed bool
 	// peerOut is this process's port onto the other processes' agents (plan
 	// 197): the peer tools reach it through Deps.Peers. It is built once and
 	// outlives the registration, because the tool table sits in the prompt
@@ -255,6 +263,10 @@ func (env *Environment) Close() {
 	if env.approvalSweepStop != nil {
 		env.approvalSweepStop()
 	}
+	// The exit dispatcher delivers through the peer delivery table and the
+	// run store below: stop it first, cancelling any wait it is in, so no
+	// worker is left delivering into a torn-down environment (plan 518).
+	env.closeProcessExits()
 	// The peer registration reads the controller and the stores below; stop
 	// it before they go. Its own stop is once-guarded, so the surface's
 	// separate stop function stays safe to call.
@@ -736,6 +748,15 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 	// The display port beside it: a delivered peer message is read for the
 	// surface here, once, so the run package never derives a mark itself.
 	env.deps().PeerDisplay = env.peerDisplay()
+	// The exit-notification port (plan 518): the closure reads this
+	// environment's dispatcher at call time, so the dispatcher — and the
+	// delivery table StartPeers installs later — is looked up when a process
+	// exits rather than frozen here.
+	env.deps().ProcessExitNote = func(info tool.ProcessExitInfo) {
+		if d := env.processExits(); d != nil {
+			d.Enqueue(info)
+		}
+	}
 	runner := &run.Runner{Deps: env.Deps, Control: env.Control, SkillCommands: run.SkillCommandHooks{
 		Refresh:   turn.RefreshSkills,
 		IsBuiltin: turn.IsBuiltinName,

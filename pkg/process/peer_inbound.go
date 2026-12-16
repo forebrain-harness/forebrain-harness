@@ -736,15 +736,53 @@ func (in *peerInbox) deliverNote(ctx context.Context, sessionID, text string) st
 // reached through, whatever the message is: a peer's envelope or a note this
 // process wrote about one.
 func (in *peerInbox) deliverPrimary(ctx context.Context, sessionID string, prompt PeerPrompt) string {
-	if in.svc.env == nil || in.svc.env.Control == nil {
-		return peerRefusedInboxNotAttached
+	_, refusal := in.deliverPrimaryOutcome(ctx, sessionID, prompt, false)
+	return refusal
+}
+
+// peerDeliveryOutcome classifies one delivery attempt beyond the refusal
+// string, for the caller that keeps a note queued and retries: the peer path
+// only needs the string, the process-exit dispatcher also needs to know
+// whether waiting can change the answer.
+type peerDeliveryOutcome int
+
+const (
+	// peerDelivered: the conversation's agent has it — steered into its live
+	// turn, or woken as a turn of its own.
+	peerDelivered peerDeliveryOutcome = iota
+	// peerBusyFinishing: this process's own run is winding down and takes no
+	// steer; the wake path must not race it, a short wait succeeds.
+	peerBusyFinishing
+	// peerBusyElsewhere: a live run holds the conversation — usually another
+	// process — so no turn can be started now.
+	peerBusyElsewhere
+	// peerUnavailable: no delivery table, no surface wake, or the wake could
+	// not start a turn right now.
+	peerUnavailable
+)
+
+// deliverPrimaryOutcome routes prompt to a conversation's own agent: into the
+// turn that is running, behind the gate it is parked on, or as a turn of its
+// own when the conversation is idle. The refusal string is the peer
+// protocol's own contract. waitFinishing makes a run that is winding down
+// answer peerBusyFinishing instead of falling through to the wake path — the
+// peer path keeps its historical fall-through, the process-exit dispatcher
+// waits for the finish rather than racing it with a second turn.
+func (in *peerInbox) deliverPrimaryOutcome(ctx context.Context, sessionID string, prompt PeerPrompt, waitFinishing bool) (peerDeliveryOutcome, string) {
+	if in == nil || in.svc == nil || in.svc.env == nil || in.svc.env.Control == nil {
+		return peerUnavailable, peerRefusedInboxNotAttached
 	}
 	if runID, phase, ok := in.svc.env.Control.Find(sessionID); ok {
 		switch phase {
 		case run.Running, run.Waiting:
 			if in.svc.env.Control.Steer(runID, peerInput(prompt)) {
-				in.noteHanded(sessionID)
-				return ""
+				in.noteHandedFor(sessionID, prompt.Origin)
+				return peerDelivered, ""
+			}
+		}
+		if waitFinishing {
+			if _, after, still := in.svc.env.Control.Find(sessionID); still && after == run.Finishing {
+				return peerBusyFinishing, peerRefusedBusyElsewhere
 			}
 		}
 		// The run ended between the lookup and the delivery: the message is a
@@ -752,20 +790,20 @@ func (in *peerInbox) deliverPrimary(ctx context.Context, sessionID string, promp
 	}
 	if in.svc.env.deps().RunRT != nil {
 		if err := in.svc.env.deps().RunRT.SessionBusy(ctx, sessionID); err != nil {
-			return peerRefusedBusyElsewhere
+			return peerBusyElsewhere, peerRefusedBusyElsewhere
 		}
 	}
 	if in.surface.Wake == nil {
-		return peerRefusedInboxNotAttached
+		return peerUnavailable, peerRefusedInboxNotAttached
 	}
 	if err := in.surface.Wake(ctx, prompt); err != nil {
 		if !errors.Is(err, ErrPeerWakeUnavailable) {
 			slog.Debug("peer wake failed", "session_id", sessionID, "err", err)
 		}
-		return peerRefusedInboxNotAttached
+		return peerUnavailable, peerRefusedInboxNotAttached
 	}
-	in.noteHanded(sessionID)
-	return ""
+	in.noteHandedFor(sessionID, prompt.Origin)
+	return peerDelivered, ""
 }
 
 // peerInput is a peer message as the engine's input: the envelope as the text,
@@ -788,6 +826,17 @@ func (in *peerInbox) noteHanded(sessionID string) {
 	in.mu.Lock()
 	in.handed[sessionID]++
 	in.mu.Unlock()
+}
+
+// noteHandedFor counts a delivered message toward the peer queue depth only
+// for the peer protocol's own messages: a process exit note is the
+// conversation's own work signal, not a peer message, and must not inflate
+// the queue count other processes read (plan 518).
+func (in *peerInbox) noteHandedFor(sessionID, origin string) {
+	switch strings.TrimSpace(origin) {
+	case state.MessageOriginPeer, state.MessageOriginPeerStatus:
+		in.noteHanded(sessionID)
+	}
 }
 
 // refuse answers a message this process will not take. The wire value is
