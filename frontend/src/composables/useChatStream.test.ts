@@ -5401,8 +5401,8 @@ describe('a background process exit is drawn as its own card', () => {
       ],
     } as never)
     const legacySpy = vi.spyOn(forebrainApi, 'sessionSubagentHistory').mockResolvedValue({ sessionId: 'session-1', records: [] })
+    const stream = useChatStream()
     try {
-      const stream = useChatStream()
       stream.sessionId.value = 'session-1'
       await stream.loadMessages('session-1')
 
@@ -5416,6 +5416,7 @@ describe('a background process exit is drawn as its own card', () => {
         exitSignal: 9,
       })
     } finally {
+      stream.dispose()
       chatMessagesSpy.mockRestore()
       sessionEventsSpy.mockRestore()
       legacySpy.mockRestore()
@@ -5451,6 +5452,9 @@ describe('a background process exit is drawn as its own card', () => {
     observer.open()
     observer.message({ op: 'session_bound', session_id: 's1', data: { cursor: events.length, high_water: highWater } })
     const restore = () => {
+      // The stream's observer and clocks go with the test: a left-behind
+      // observer re-opens on its own clock and lands in a later test's list.
+      stream.dispose()
       for (const spy of spies) spy.mockRestore()
       Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
     }
