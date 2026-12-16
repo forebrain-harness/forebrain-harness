@@ -1,9 +1,9 @@
 // Structured card facts: the versioned record of what a tool call did, built
-// once from its step event and carried beside the legacy display body (plan
-// 521A). Facts are what a card is *about* — the tool, the status, the header's
-// parts, the result's per-family facts — never the engine-joined Markdown the
-// surfaces render. Each surface words and lays the card out; these facts make
-// every surface say the same thing about the same call.
+// once from its step event and carried on the call's events and stored row
+// (plans 521A/521E). Facts are what a card is *about* — the tool, the status,
+// the header's parts, the result's per-family facts — never the engine-joined
+// Markdown the surfaces render. Each surface words and lays the card out;
+// these facts make every surface say the same thing about the same call.
 package tool
 
 import (
@@ -19,8 +19,8 @@ import (
 
 // CardFactsVersion is the schema version of a CardFacts document. A reader
 // that sees any other version — a future one it does not know, or the zero of
-// a malformed document — treats the facts as absent and falls back to the
-// legacy display body.
+// a malformed document — treats the facts as absent: a card without facts
+// draws no body (plan 521E).
 const CardFactsVersion = 1
 
 // The budgets one CardFacts document lives under. MaxCardFactsJSONBytes caps
@@ -36,8 +36,8 @@ const (
 	MaxCardFactsJSONBytes = 1 << 20
 	// MaxCardFactsContentBytes caps a card's largest single payload — a read's
 	// content, a fetched page, notes, notes of a diff. It is the same budget
-	// the legacy display body already lived under (DefaultMaxFormattedBody),
-	// so a card's facts never grow past what its body could hold.
+	// the card's display body lived under (DefaultMaxFormattedBody), so a
+	// card's facts never grow past what its body could hold.
 	MaxCardFactsContentBytes = DefaultMaxFormattedBody
 	// MaxCardFactsFieldBytes caps one scalar field: a path, a command, a
 	// query, a question, a row value. Headers fold, not truncate; facts stay
@@ -420,7 +420,7 @@ type CardFactsBudget struct {
 
 // BuildCardFacts builds a step's card facts. Facts describe the call — the
 // header's parts, the family's result facts — and nothing the surfaces word
-// themselves; the legacy display body stays untouched beside them.
+// themselves.
 func BuildCardFacts(evt StepEvent) CardFacts {
 	evt = NormalizeToolStepForDisplay(evt)
 	meta := BuildToolMeta(evt)
@@ -522,8 +522,8 @@ func NotRunCardFactsJSON(toolName, status, reason string) json.RawMessage {
 }
 
 // ParseCardFacts reads a facts document back. Missing, malformed and
-// unknown-version documents all read as no facts: the reader falls back to the
-// legacy display body, exactly as it does for a row that predates facts.
+// unknown-version documents all read as no facts: a card without facts draws
+// no body (plan 521E).
 func ParseCardFacts(raw []byte) (CardFacts, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {

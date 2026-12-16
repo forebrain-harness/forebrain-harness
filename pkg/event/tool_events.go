@@ -38,11 +38,10 @@ type ToolCallStartedPayload struct {
 	CurrentQuery string         `json:"current_query,omitempty"`
 	Input        map[string]any `json:"input,omitempty"`
 	// DisplayFacts is the versioned structured card facts (pkg/tool's
-	// CardFacts), marshaled once by the engine and carried verbatim. A reader
-	// that does not know the version — or finds the field missing or
-	// malformed — reads no facts and renders from the legacy fields as before.
-	// Raw JSON, not a re-encoded copy, so the object a surface sends on stays
-	// the object the engine built.
+	// CardFacts), marshaled once by the engine and carried verbatim: the only
+	// display data a tool event carries (plan 521E). Raw JSON, not a
+	// re-encoded copy, so the object a surface sends on stays the object the
+	// engine built.
 	DisplayFacts json.RawMessage `json:"display_facts,omitempty"`
 	ToolMeta     ToolCallMeta    `json:"tool_meta,omitempty"`
 }
@@ -193,13 +192,11 @@ type ToolCallCompletedPayload struct {
 	ActionID        string         `json:"action_id,omitempty"`
 	ActionKind      string         `json:"action_kind,omitempty"`
 	RetainAsHistory bool           `json:"retain_as_history,omitempty"`
-	// Summary is the single line a surface labels the call with ("ran read_file
-	// 42 bytes"), computed by the runtime so every surface agrees.
-	Summary string `json:"summary,omitempty"`
 	// DisplayFacts is the versioned structured card facts (pkg/tool's
-	// CardFacts), marshaled once by the engine and carried verbatim. A reader
-	// that does not know the version — or finds the field missing or
-	// malformed — reads no facts and renders from the legacy fields as before.
+	// CardFacts), marshaled once by the engine and carried verbatim: the only
+	// display data a tool event carries (plan 521E). Raw JSON, not a
+	// re-encoded copy, so the object a surface sends on stays the object the
+	// engine built.
 	DisplayFacts json.RawMessage `json:"display_facts,omitempty"`
 	ToolMeta     ToolCallMeta    `json:"tool_meta,omitempty"`
 }

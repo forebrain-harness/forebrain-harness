@@ -36,8 +36,8 @@ func (StepCards) StepBody(factsJSON json.RawMessage, evt tool.StepEvent, maxByte
 
 // ToolStepNotification renders one tool step's user notification. The
 // visibility gates, the title, the type and the transcript role are the
-// engine's own policy — tool.BuildToolStepNotification — so a facts-first
-// notification and a legacy one are delivered or dropped by the same rules.
+// engine's own policy — tool.BuildToolStepNotification — so a notification
+// with facts and one without are delivered or dropped by the same rules.
 // The body renders from the step's facts (StepBody), and the facts ride beside
 // the prose on both the input and the result.
 func (StepCards) ToolStepNotification(sessionID, runID, channel string, evt tool.StepEvent) (tool.RenderedNotification, bool) {

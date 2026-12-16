@@ -30,15 +30,13 @@ func TestClassifyToolError(t *testing.T) {
 }
 
 // TestToolCallPayloadsCarryOptionalDisplayFacts pins the wire half of the
-// card-facts double write: display_facts is raw JSON on every boundary's
-// payload when the engine built facts, absent from the bytes when it did not,
-// and a payload stored before facts existed still decodes — with no facts, the
-// same way every legacy reader has always read it.
+// card-facts contract: display_facts is raw JSON on every boundary's payload
+// when the engine built facts, and absent from the bytes when it did not.
 func TestToolCallPayloadsCarryOptionalDisplayFacts(t *testing.T) {
 	facts := json.RawMessage(`{"v":1,"tool":"shell","status":"completed"}`)
 	withFacts, err := json.Marshal(ToolCallCompletedPayload{
 		Kind: RunEventToolCompleted, StepID: "s1", ToolName: "shell",
-		Summary: "ran make", DisplayFacts: facts,
+		DisplayFacts: facts,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +53,7 @@ func TestToolCallPayloadsCarryOptionalDisplayFacts(t *testing.T) {
 	}
 
 	withoutFacts, err := json.Marshal(ToolCallCompletedPayload{
-		Kind: RunEventToolCompleted, StepID: "s1", ToolName: "shell", Summary: "ran make",
+		Kind: RunEventToolCompleted, StepID: "s1", ToolName: "shell",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -63,12 +61,12 @@ func TestToolCallPayloadsCarryOptionalDisplayFacts(t *testing.T) {
 	if strings.Contains(string(withoutFacts), "display_facts") {
 		t.Fatalf("payload without facts must not carry the key: %s", withoutFacts)
 	}
-	var legacy ToolCallCompletedPayload
-	if err := json.Unmarshal(withoutFacts, &legacy); err != nil {
+	var bare ToolCallCompletedPayload
+	if err := json.Unmarshal(withoutFacts, &bare); err != nil {
 		t.Fatal(err)
 	}
-	if len(legacy.DisplayFacts) != 0 {
-		t.Fatalf("legacy payload must decode with no facts, got %s", legacy.DisplayFacts)
+	if len(bare.DisplayFacts) != 0 {
+		t.Fatalf("a payload without facts must decode with none, got %s", bare.DisplayFacts)
 	}
 
 	for _, payload := range []any{

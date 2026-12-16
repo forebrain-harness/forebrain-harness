@@ -723,7 +723,7 @@ func TestSubagentViewDrawsTheConversationImageCard(t *testing.T) {
 
 	// What the surface consumes off the event stream and paints on that
 	// agent's own view.
-	msg := subagentToolStepMsg(canonical, payload.StepID, payload.ToolName, payload.Summary, payload.ToolMeta, canonical.Type)
+	msg := subagentToolStepMsg(canonical, payload.StepID, payload.ToolName, firstNonEmpty(factsSummaryFromJSON(payload.DisplayFacts), payload.Description), payload.ToolMeta, canonical.Type)
 	msg.Msg.Content = renderStepBodyWithCards(testStepCards, payload.DisplayFacts, tool.StepEvent{Kind: tool.StepKindToolCompleted, ToolName: payload.ToolName})
 
 	// The mirror must rebuild, field for field, the meta the conversation's

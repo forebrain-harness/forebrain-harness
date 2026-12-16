@@ -18630,8 +18630,8 @@ func TestRendererFailedSkillReadUsesErrorMarkerColorAndBody(t *testing.T) {
 
 // renderExplicitSkillStepCard drives the exact projection seam the live TUI and
 // the resume replay share: a tool StepEvent goes through tool.BuildToolMeta and
-// tool.FormatToolStepResult before a Frame is ever drawn. Building the frame
-// here keeps the explicit-path assertions honest about what the producer sent.
+// its card facts before a Frame is ever drawn. Building the frame here keeps
+// the explicit-path assertions honest about what the producer sent.
 func renderExplicitSkillStepCard(t *testing.T, evt tool.StepEvent) (string, string) {
 	t.Helper()
 	meta := tool.BuildToolMeta(evt)

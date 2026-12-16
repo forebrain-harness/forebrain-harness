@@ -921,21 +921,9 @@ func (s *Server) sessionDisplayRoot(ctx context.Context, sessionID string) strin
 	return strings.TrimSpace(project.Root)
 }
 
-// toolHeaderFor is one card's header: the tool, what it is doing or did, and
-// how long it took when that is known.
-// toolHeaderPartsFor is the same header in its four parts, for a surface that
-// lays the header out itself (the web draws the duration in its own column and
-// words the action in the reader's language).
-// withStepHeader adds the card's header to a live step's data, in one piece
-// and in the four parts a surface that lays the header out itself reads.
-// storedToolRowHeaderParts is the header of one stored tool row, rebuilt from
-// what the row kept — its display part and tool meta — so a reloaded card
-// reads exactly as the live one did, however old the row is: the joined
-// header, its four parts, and the facts the row kept that a card's structured
-// data is read back from (the display body and the tool name).
 // storedToolRowMeta is a stored tool row's own meta: the display part's copy
 // when it carries one, the row's tool_meta_json otherwise. Its input is what a
-// card needs besides its body — the message a peer_send call carried, say.
+// card needs besides its facts — the message a peer_send call carried, say.
 func storedToolRowMeta(partsJSON, toolMetaJSON string) tool.ToolMeta {
 	display, _ := state.ParseToolDisplayPart(partsJSON)
 	var meta tool.ToolMeta
@@ -950,25 +938,6 @@ func storedToolRowMeta(partsJSON, toolMetaJSON string) tool.ToolMeta {
 	return meta
 }
 
-// storedToolRowHeader is storedToolRowHeaderParts' joined header alone.
-
-// canceledCallHeaderList is, for an assistant row that issued tool calls, the
-// header each call would carry if it never ran ("Canceled go test ./...") —
-// what the card of a call with no result of its own reads — as that list,
-// keeping the calls in the order the parts name them. The page uses one only
-// for a call the transcript never answered.
-// shellCardFor is a shell card's facts, read back from the very body the card
-// shows (the rendered display body, never a re-derivation from the step's
-// output — live and reloaded must come from the same text). nil for anything
-// that is not a shell card.
-// readableAnswerFor is a card's answer for a reader, read back from the body
-// the card shows when that body is the tool's answer rather than text a
-// renderer shaped (tool.ReadableToolAnswer) — so the page lists the answer's
-// fields, or its text, where it would otherwise print the JSON or the
-// generic formatter's envelope it arrived in. nil when there is nothing to
-// read.
-// fileDiffFor is a file tool card's turn diff, read back from the body the
-// card shows — nil for anything that is not an edit_file or write_file card.
 // toolEventPayloadWithHeader hands a tool event's card facts to the payload
 // under the gateway's card_facts name (the surfaces read one JSON object),
 // leaving every other field as the engine wrote it. Events without facts are
@@ -998,8 +967,8 @@ func toolEventPayloadWithHeader(root, eventType string, payload json.RawMessage)
 
 // storedToolCardFacts reads a stored tool row's card facts off its display
 // part: the same document the live step carried under card_facts (plan 521B).
-// A row written before facts existed — or whose document is malformed or of
-// an unknown version — carries none, and the page reads the legacy fields.
+// A row with no facts — or whose document is malformed or of an unknown
+// version — carries none, and the page draws no card body for it (plan 521E).
 func storedToolCardFacts(partsJSON string) json.RawMessage {
 	display, _ := state.ParseToolDisplayPart(partsJSON)
 	raw := strings.TrimSpace(display.FactsJSON)

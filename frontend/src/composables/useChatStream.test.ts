@@ -3696,13 +3696,12 @@ describe('conversation tool and approval timeline', () => {
     runEvent(socket, 'evt-1', 1, 'run-delivery', 'live-delivery', 'approval_requested', {
       actionId: 'act-1', actionKind: 'exit_plan_mode', toolStepId: 'call-exit',
     })
-    // A persisted delivery event replays to a new connection with the
-    // internal handoff key as its line: the delivery was never something to
-    // read, so it draws no record at all — the gate keeps only its anchor.
+    // A delivered review printed no line for the user: its record carries no
+    // confirmation, so it draws no record at all — the gate keeps only its
+    // anchor.
     runEvent(socket, 'evt-2', 2, 'run-delivery', 'live-delivery', 'approval_resolved', {
       actionId: 'act-1', actionKind: 'exit_plan_mode', decision: 'denied', toolStepId: 'call-exit',
       reason: 'plan-review:delivered',
-      confirmation: 'Plan review delivered — the planner is revising the plan.',
     })
 
     const host = stream.messages.value.find((message) => message.runId === 'run-delivery')

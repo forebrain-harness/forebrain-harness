@@ -633,14 +633,6 @@ export function parseStoredToolCalls(partsJson?: string | null): StoredToolCall[
 }
 
 /**
- * The body a plan-review gate's persisted denial carries when a delivered
- * review — never the user — closed it. It is the runtime's internal handoff
- * key used on approval records: no surface renders it as a card body. Must
- * stay byte-identical with the runtime's tool.PlanReviewDeliveredDisplayKey.
- */
-export const PLAN_REVIEW_DELIVERED_KEY = 'Plan review delivered — the planner is revising the plan.'
-
-/**
  * isPlanReviewDeliveredRow reports whether a stored tool row is the delivery
  * drop key: such a row is internal handoff plumbing, so the timeline draws
  * nothing for it. The row's card facts name the verdict by its reason key.
@@ -4951,11 +4943,11 @@ export function useChatStream() {
       case 'approval_resolved': {
         const actionId = String(payload.actionId ?? '').trim()
 	const decision = normalizeApprovalDecision(String(payload.decision ?? payload.status ?? 'resolved'))
-        // A delivered review's record carries the internal handoff key, not
-        // user-facing words: the line is dropped, the decision still lands.
+        // A delivered review printed no line for the user: the decision still
+        // lands, and a record that carried no line draws none.
         const confirmation = (() => {
           const raw = String(payload.confirmation ?? '').trim()
-          return raw && raw !== PLAN_REVIEW_DELIVERED_KEY ? raw : undefined
+          return raw || undefined
         })()
         updateSubagent(agentId, (entry) => ({
           ...entry,
@@ -6427,9 +6419,9 @@ export function useChatStream() {
         // The decision, with the one line the surface printed for it. Rendering
         // that line rather than rebuilding it keeps the web and the terminal
         // word-for-word identical, including wording only the surface knows.
-        // A delivered review's record carries the internal handoff key instead
-        // of user-facing words, so its line is dropped and the card closes
-        // silently - the delivery was never something to read.
+        // A delivered review printed nothing for the user, so its record
+        // carries no line and the card closes silently - the delivery was
+        // never something to read.
         const actionId = String(payload.actionId ?? '').trim()
         if (!actionId) return
         const confirmationRaw = String(payload.confirmation ?? '').trim()
@@ -6441,7 +6433,7 @@ export function useChatStream() {
           const toolStepId = String(payload.toolStepId ?? '').trim()
           ensureGateAnchor(assistantMessageId, toolStepId, actionId)
           const decision = normalizeApprovalDecision(String(payload.decision ?? payload.status ?? 'resolved').trim())
-          if (confirmationRaw && confirmationRaw !== PLAN_REVIEW_DELIVERED_KEY) {
+          if (confirmationRaw) {
             placeBeforeGate(toolStepId, actionId, {
               kind: 'approval',
               id: String(evt.id ?? '').trim() || `approval-${actionId}-${decision}`,
@@ -6461,7 +6453,7 @@ export function useChatStream() {
           actionId,
           actionKind: String(payload.actionKind ?? '').trim(),
           status: normalizeApprovalDecision(String(payload.decision ?? payload.status ?? 'resolved').trim()),
-          confirmation: confirmationRaw && confirmationRaw !== PLAN_REVIEW_DELIVERED_KEY ? confirmationRaw : undefined,
+          confirmation: confirmationRaw || undefined,
           message: String(payload.reason ?? '').trim() || undefined,
           toolStepId: String(payload.toolStepId ?? '').trim() || undefined,
         })

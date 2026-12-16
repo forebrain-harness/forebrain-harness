@@ -1180,7 +1180,7 @@ func TestSubagentToolStepMsgKeepsPlanOnly(t *testing.T) {
 	if err := json.Unmarshal(canonical.Payload, &completed); err != nil {
 		t.Fatalf("decode payload: %v", err)
 	}
-	msg := subagentToolStepMsg(canonical, completed.StepID, completed.ToolName, completed.Summary, completed.ToolMeta, canonical.Type)
+	msg := subagentToolStepMsg(canonical, completed.StepID, completed.ToolName, firstNonEmpty(factsSummaryFromJSON(completed.DisplayFacts), completed.Description), completed.ToolMeta, canonical.Type)
 	if !msg.Msg.ToolMeta.PlanOnly {
 		t.Fatalf("the mirror dropped plan_only: %+v", msg.Msg.ToolMeta)
 	}
@@ -1641,7 +1641,7 @@ func TestSubagentToolStepMsgKeepsTheSkillVersion(t *testing.T) {
 	if err := json.Unmarshal(canonical.Payload, &completed); err != nil {
 		t.Fatalf("decode payload: %v", err)
 	}
-	msg := subagentToolStepMsg(canonical, completed.StepID, completed.ToolName, completed.Summary, completed.ToolMeta, canonical.Type)
+	msg := subagentToolStepMsg(canonical, completed.StepID, completed.ToolName, firstNonEmpty(factsSummaryFromJSON(completed.DisplayFacts), completed.Description), completed.ToolMeta, canonical.Type)
 	if msg.Msg.ToolMeta.SkillVersion != 3 {
 		t.Fatalf("the mirror dropped the published version: %+v", msg.Msg.ToolMeta)
 	}

@@ -86,28 +86,6 @@ func NormalizeToolStepForDisplay(evt StepEvent) StepEvent {
 	return evt
 }
 
-// FailedToolDisplayReason reads the reason back out of a failed tool's shared
-// body — the inverse of the envelope FormatToolStepResult writes — so a surface
-// that kept only the body (a replayed row) shows the reader the same sentence
-// the live card showed, tool name and all absent. ok is false when the content
-// is not that envelope, which is every body that was not written by the failure
-// path.
-// skillLoadDisplayBody is the semantic text a completed or failed skill step
-// carries as its user-visible body. It names where the skill was loaded from
-// and, on failure, the raw error as-is: error text is what diagnosis needs, and
-// any rewriting risks hiding exactly the detail that mattered. The absolute
-// path is intentional — this layer has no cwd — and each surface shortens it
-// for display.
-// formatSkillPublishStep is a completed publish's body: the one sentence a
-// person needs — what version was written and when it takes effect — instead of
-// the output map behind it. The version is the fact the head also names; a
-// publish that reported none still says what happened.
-// formatFileChangeStep renders write_file/edit_file's body: its turn diff and
-// any diagnostics. The metadata fields status/abs_path/replaced stay out of
-// the card — the head names the file and the diff shows the change — so the
-// Web and VS Code cards draw the diff block alone, with no trailing output:
-// JSON block. A payload with neither a diff nor diagnostics (for example a
-// malformed turn_diff) still reads as field rows.
 func BuildToolMeta(evt StepEvent) ToolMeta {
 	evt = NormalizeToolStepForDisplay(evt)
 	meta := ToolMeta{
