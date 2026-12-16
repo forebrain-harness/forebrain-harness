@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -332,6 +333,82 @@ func boolField(v map[string]any, key string) bool {
 	}
 }
 
+// cardFactsField reads a card facts document off a wire payload (plan 521A's
+// CardFacts) and returns the JSON object the gateway sends under card_facts —
+// the parsed object, never the string a double-encoded field would carry. A
+// document that is missing, malformed or of an unknown version is no facts at
+// all (nil): every caller keeps the legacy fields exactly as they were, which
+// is how a surface renders a row written before facts existed.
+func cardFactsField(v any) any {
+	raw := cardFactsRaw(v)
+	if raw == nil {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var out map[string]any
+	if dec.Decode(&out) != nil || out == nil {
+		return nil
+	}
+	return out
+}
+
+// cardFactsRaw is cardFactsField's validated JSON text, for the places that
+// carry the document verbatim (the event payload's display_facts field): a
+// value that is already raw JSON, or an in-memory object re-marshaled. A
+// string is a double-encoded document and never facts.
+func cardFactsRaw(v any) json.RawMessage {
+	var raw []byte
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case json.RawMessage:
+		raw = x
+	case []byte:
+		raw = x
+	case string:
+		return nil
+	default:
+		b, err := json.Marshal(x)
+		if err != nil {
+			return nil
+		}
+		raw = b
+	}
+	raw = bytes.TrimSpace(raw)
+	if _, ok := tool.ParseCardFacts(raw); !ok {
+		return nil
+	}
+	return json.RawMessage(raw)
+}
+
+// cardFactsFromStepPayload reads the facts a live step's own data map carries
+// under card_facts, one level nested too, as the raw JSON the canonical event
+// payload carries under display_facts.
+func cardFactsFromStepPayload(top, nested map[string]any) json.RawMessage {
+	if facts := cardFactsRaw(top["card_facts"]); facts != nil {
+		return facts
+	}
+	if nested != nil {
+		return cardFactsRaw(nested["card_facts"])
+	}
+	return nil
+}
+
+// withCardFacts attaches a call's card facts to a live step payload — the JSON
+// object a surface reads under card_facts (plan 521B). A payload the engine
+// built no usable facts for is returned as it came, so its legacy fields
+// remain the whole card.
+func withCardFacts(data map[string]any, facts json.RawMessage) map[string]any {
+	if data == nil {
+		return nil
+	}
+	if object := cardFactsField(facts); object != nil {
+		data["card_facts"] = object
+	}
+	return data
+}
+
 func stepRunEventPayload(v any) (string, any, bool) {
 	asMap, ok := v.(map[string]any)
 	if !ok {
@@ -349,6 +426,7 @@ func stepRunEventPayload(v any) (string, any, bool) {
 			CurrentQuery: stringOr(asMap["current_query"]),
 			Input:        mapFieldWS(asMap, "input"),
 			Summary:      strings.TrimSpace(stringOr(asMap["summary"])),
+			DisplayFacts: cardFactsFromStepPayload(asMap, nested),
 			ToolMeta:     toolCallMetaFromWS(asMap, nested),
 		}, true
 	case event.RunEventToolOutputDelta:
@@ -359,12 +437,13 @@ func stepRunEventPayload(v any) (string, any, bool) {
 		}
 		meta := toolCallMetaFromWS(asMap, nested)
 		return event.RunEventToolOutputDelta, event.ToolCallOutputDeltaPayload{
-			StepID:   strings.TrimSpace(stringOr(asMap["step_id"])),
-			ToolName: strings.TrimSpace(stringOr(asMap["tool_name"])),
-			Text:     text,
-			AgentID:  meta.AgentID,
-			Summary:  strings.TrimSpace(stringOr(asMap["summary"])),
-			ToolMeta: meta,
+			StepID:       strings.TrimSpace(stringOr(asMap["step_id"])),
+			ToolName:     strings.TrimSpace(stringOr(asMap["tool_name"])),
+			Text:         text,
+			AgentID:      meta.AgentID,
+			Summary:      strings.TrimSpace(stringOr(asMap["summary"])),
+			DisplayFacts: cardFactsFromStepPayload(asMap, nested),
+			ToolMeta:     meta,
 		}, true
 	case event.RunEventToolCompleted:
 		nested := parseNestedStepData(stringOr(asMap["data"]))
@@ -406,6 +485,7 @@ func stepRunEventPayload(v any) (string, any, bool) {
 			ActionID:        actionID,
 			ActionKind:      actionKind,
 			Summary:         strings.TrimSpace(stringOr(asMap["summary"])),
+			DisplayFacts:    cardFactsFromStepPayload(asMap, nested),
 			ToolMeta:        toolCallMetaFromWS(asMap, nested),
 		}, true
 	default:
@@ -1059,17 +1139,42 @@ func fileDiffFor(toolName, body string) *tool.FileDiff {
 
 // toolEventPayloadWithHeader adds the card header to a tool call's event
 // payload, so a subagent's cards — read from the event log, live or replayed —
-// say what the terminal says. Anything that is not a tool_call_started or
-// tool_call_completed event, or whose payload does not parse, is returned as it
-// came.
+// say what the terminal says, and hands the payload's card facts on as the
+// JSON object the surfaces read under card_facts (plan 521B). An event whose
+// payload carries no facts — one written before 521A — keeps its legacy
+// fields alone. Anything that is not a tool event, or whose payload does not
+// parse, is returned as it came.
 func toolEventPayloadWithHeader(root, eventType string, payload json.RawMessage) json.RawMessage {
 	final := eventType == event.RunEventToolCompleted
-	if (!final && eventType != event.RunEventToolStarted) || len(payload) == 0 {
+	delta := eventType == event.RunEventToolOutputDelta
+	if (!final && eventType != event.RunEventToolStarted && !delta) || len(payload) == 0 {
 		return payload
 	}
 	var fields map[string]any
 	if json.Unmarshal(payload, &fields) != nil {
 		return payload
+	}
+	// The facts ride the event as display_facts; the gateway's payloads name
+	// the same document card_facts, as the one JSON object the engine built.
+	// Moved rather than copied: a card's facts can be as large as its whole
+	// budget, and two copies on one payload would pay for it twice.
+	movedFacts := false
+	if facts := cardFactsField(fields["display_facts"]); facts != nil {
+		delete(fields, "display_facts")
+		fields["card_facts"] = facts
+		movedFacts = true
+	}
+	if delta {
+		// A delta draws no header of its own: its text still rides Text and
+		// its facts are the running call's identity alone.
+		if !movedFacts {
+			return payload
+		}
+		out, err := json.Marshal(fields)
+		if err != nil {
+			return payload
+		}
+		return out
 	}
 	var meta tool.ToolMeta
 	if raw, err := json.Marshal(fields["tool_meta"]); err == nil {
@@ -1083,11 +1188,13 @@ func toolEventPayloadWithHeader(root, eventType string, payload json.RawMessage)
 		took = time.Duration(seconds * float64(time.Second))
 	}
 	header := toolHeaderFor(root, name, summary, body, meta, final, took)
-	if strings.TrimSpace(header) == "" {
+	if strings.TrimSpace(header) == "" && !movedFacts {
 		return payload
 	}
-	fields["header"] = header
-	fields["header_parts"] = toolHeaderPartsFor(root, name, summary, body, meta, final, took)
+	if strings.TrimSpace(header) != "" {
+		fields["header"] = header
+		fields["header_parts"] = toolHeaderPartsFor(root, name, summary, body, meta, final, took)
+	}
 	if final {
 		if card := shellCardFor(name, body); card != nil {
 			fields["shell_card"] = card
@@ -1104,4 +1211,20 @@ func toolEventPayloadWithHeader(root, eventType string, payload json.RawMessage)
 		return payload
 	}
 	return out
+}
+
+// storedToolCardFacts reads a stored tool row's card facts off its display
+// part: the same document the live step carried under card_facts (plan 521B).
+// A row written before facts existed — or whose document is malformed or of
+// an unknown version — carries none, and the page reads the legacy fields.
+func storedToolCardFacts(partsJSON string) json.RawMessage {
+	display, _ := state.ParseToolDisplayPart(partsJSON)
+	raw := strings.TrimSpace(display.FactsJSON)
+	if raw == "" {
+		return nil
+	}
+	if _, ok := tool.ParseCardFacts([]byte(raw)); !ok {
+		return nil
+	}
+	return json.RawMessage(raw)
 }

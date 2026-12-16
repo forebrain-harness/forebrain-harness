@@ -2468,3 +2468,382 @@ func TestStoredToolRowKeepsThePublishedSkillVersion(t *testing.T) {
 	require.EqualValues(t, 3, payload["skill_version"])
 	require.NotContains(t, gatewayToolMetaPayload(tool.ToolMeta{ToolName: "skill_publish", Status: "completed"}), "skill_version")
 }
+
+// A card facts document is a JSON object on every road the gateway sends it
+// down (plan 521B): the event payload's display_facts becomes card_facts, the
+// live step's card_facts goes onto the canonical event, and a stored row's
+// facts_json comes back as card_facts. Never the string that carried it, and
+// always beside the legacy fields a row written before facts reads today.
+
+// TestToolEventPayloadCarriesCardFactsObject: what the engine wrote on a tool
+// event as display_facts reaches the page as card_facts — one JSON object —
+// while the header and the legacy card facts stay what they were.
+func TestToolEventPayloadCarriesCardFactsObject(t *testing.T) {
+	t.Parallel()
+	evt := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, StepID: "step-1", ToolName: "shell",
+		Input:    map[string]any{"command": "go test ./..."},
+		Output:   map[string]any{"stdout": "ok  pkg/tool", "exit_code": 0},
+		Duration: 1500 * time.Millisecond,
+	}
+	canonical, ok := tool.RunEventFromStep(context.Background(), "s1", "r1", "webchat", evt)
+	require.True(t, ok)
+	var recorded map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(canonical.Payload, &recorded))
+	require.NotEmpty(t, recorded["display_facts"], "the recorded event must carry the engine's facts")
+
+	out := toolEventPayloadWithHeader("/w", event.RunEventToolCompleted, canonical.Payload)
+	var payload struct {
+		DisplayFacts json.RawMessage `json:"display_facts"`
+		CardFacts    json.RawMessage `json:"card_facts"`
+		Header       string          `json:"header"`
+		ShellCard    json.RawMessage `json:"shell_card"`
+	}
+	require.NoError(t, json.Unmarshal(out, &payload))
+	require.Empty(t, payload.DisplayFacts, "the event's own spelling is not repeated beside card_facts")
+	require.True(t, bytes.HasPrefix(bytes.TrimSpace(payload.CardFacts), []byte("{")),
+		"card_facts must be a JSON object, not a string: %s", payload.CardFacts)
+	facts, ok := tool.ParseCardFacts(payload.CardFacts)
+	require.True(t, ok, "card_facts must parse: %s", payload.CardFacts)
+	require.Equal(t, tool.CardFactsVersion, facts.V)
+	require.Equal(t, "shell", facts.Tool)
+	require.Equal(t, "completed", facts.Status)
+	require.Equal(t, "Ran", facts.Action)
+	require.Equal(t, "go test ./...", facts.Target)
+	require.NotNil(t, facts.Result)
+	require.NotNil(t, facts.Result.Shell)
+	require.Equal(t, "ok  pkg/tool", facts.Result.Shell.Stdout)
+	// The legacy card the page read before facts still rides unchanged.
+	require.Equal(t, "Ran go test ./... 1.5s", payload.Header)
+	require.NotEmpty(t, payload.ShellCard)
+
+	// A payload written before facts — no display_facts at all — carries no
+	// card_facts and its legacy fields read exactly as before.
+	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	oldRaw, err := json.Marshal(map[string]any{
+		"tool_name": "shell", "summary": "ran go test ./...", "display_body": body,
+		"duration_seconds": 1.5,
+		"tool_meta": map[string]any{"tool_name": "shell", "status": "completed",
+			"input": map[string]any{"command": "go test ./..."}},
+	})
+	require.NoError(t, err)
+	var oldOut struct {
+		CardFacts json.RawMessage `json:"card_facts"`
+		Header    string          `json:"header"`
+		ShellCard json.RawMessage `json:"shell_card"`
+	}
+	require.NoError(t, json.Unmarshal(toolEventPayloadWithHeader("/w", event.RunEventToolCompleted, oldRaw), &oldOut))
+	require.Empty(t, oldOut.CardFacts, "an old payload has no facts to send")
+	require.NotEmpty(t, oldOut.Header)
+	require.NotEmpty(t, oldOut.ShellCard)
+}
+
+// TestToolEventPayloadIgnoresUnusableFacts: a facts document the reader cannot
+// trust — a future version, a malformed one, a stringified one, one naming no
+// tool — is no facts at all, and the payload keeps only its legacy fields.
+func TestToolEventPayloadIgnoresUnusableFacts(t *testing.T) {
+	t.Parallel()
+	body := "**shell**\n\nstdout:\n```\nok\n```\n"
+	for name, rawFacts := range map[string]string{
+		"unknown version": `{"v":9,"tool":"shell","status":"completed"}`,
+		"wrong type":      `{"v":1,"tool":42,"status":"completed"}`,
+		"not an object":   `["v",1]`,
+		"stringified":     `"{\"v\":1,\"tool\":\"shell\",\"status\":\"completed\"}"`,
+		"no tool":         `{"v":1,"status":"completed"}`,
+	} {
+		raw, err := json.Marshal(map[string]any{
+			"tool_name": "shell", "summary": "ran ls", "display_body": body,
+			"tool_meta":     map[string]any{"tool_name": "shell", "status": "completed"},
+			"display_facts": json.RawMessage(rawFacts),
+		})
+		require.NoError(t, err, name)
+		var out struct {
+			CardFacts json.RawMessage `json:"card_facts"`
+			Header    string          `json:"header"`
+		}
+		require.NoError(t, json.Unmarshal(toolEventPayloadWithHeader("/w", event.RunEventToolCompleted, raw), &out), name)
+		require.Empty(t, out.CardFacts, "%s: unusable facts must read as no facts", name)
+		require.NotEmpty(t, out.Header, "%s: the legacy header stays", name)
+	}
+}
+
+// TestToolEventPayloadMovesFactsOnEveryBoundary: a running call and an output
+// delta carry their facts on card_facts too — the delta's text still rides
+// its own field — so a card that joins mid-stream reads the same identity.
+func TestToolEventPayloadMovesFactsOnEveryBoundary(t *testing.T) {
+	t.Parallel()
+	started := tool.StepEvent{
+		Kind: event.RunEventToolStarted, StepID: "step-1", ToolName: "shell",
+		Input: map[string]any{"command": "make"},
+	}
+	canonicalStarted, ok := tool.RunEventFromStep(context.Background(), "s1", "r1", "webchat", started)
+	require.True(t, ok)
+	var startedOut struct {
+		DisplayFacts json.RawMessage `json:"display_facts"`
+		CardFacts    json.RawMessage `json:"card_facts"`
+		Header       string          `json:"header"`
+	}
+	require.NoError(t, json.Unmarshal(toolEventPayloadWithHeader("/w", event.RunEventToolStarted, canonicalStarted.Payload), &startedOut))
+	require.Empty(t, startedOut.DisplayFacts)
+	require.NotEmpty(t, startedOut.CardFacts)
+	facts, ok := tool.ParseCardFacts(startedOut.CardFacts)
+	require.True(t, ok)
+	require.Equal(t, "running", facts.Status)
+	require.Equal(t, "Running", facts.Action)
+	require.Equal(t, "make", facts.Target)
+	require.Nil(t, facts.Result, "a running call carries no result facts yet")
+	require.Equal(t, "Running make", startedOut.Header)
+
+	delta := started
+	delta.Kind = event.RunEventToolOutputDelta
+	delta.Output = map[string]any{"chunk": "compiling…"}
+	canonicalDelta, ok := tool.RunEventFromStep(context.Background(), "s1", "r1", "webchat", delta)
+	require.True(t, ok)
+	var deltaOut struct {
+		DisplayFacts json.RawMessage `json:"display_facts"`
+		CardFacts    json.RawMessage `json:"card_facts"`
+		Text         string          `json:"text"`
+	}
+	require.NoError(t, json.Unmarshal(toolEventPayloadWithHeader("/w", event.RunEventToolOutputDelta, canonicalDelta.Payload), &deltaOut))
+	require.Empty(t, deltaOut.DisplayFacts)
+	require.Equal(t, "compiling…", deltaOut.Text, "a delta's text still rides its own field")
+	require.NotEmpty(t, deltaOut.CardFacts)
+	deltaFacts, ok := tool.ParseCardFacts(deltaOut.CardFacts)
+	require.True(t, ok)
+	require.Equal(t, "shell", deltaFacts.Tool)
+	require.Equal(t, "running", deltaFacts.Status)
+}
+
+// TestLiveStepPayloadCarriesCardFacts: the step frame the gateway builds for a
+// live call carries card_facts, and the canonical event it becomes carries the
+// same document on as display_facts, which the web then reads as card_facts.
+// A step the gateway built no facts for carries none at all.
+func TestLiveStepPayloadCarriesCardFacts(t *testing.T) {
+	t.Parallel()
+	completed := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, StepID: "call-1", ToolName: "shell",
+		Input:    map[string]any{"command": "make"},
+		Output:   map[string]any{"stdout": "hello", "exit_code": 0},
+		Duration: 1500 * time.Millisecond,
+	}
+	body, _ := tool.FormatToolStepResult(completed, tool.DefaultMaxFormattedBody)
+	meta := tool.BuildToolMeta(completed)
+	data := withCardFacts(
+		gatewayToolCompletedStepData("call-1", "tool shell", "shell", completed.Output, "", body, "", "", meta),
+		tool.CardFactsJSON(completed),
+	)
+	require.Contains(t, data, "card_facts", "the live step frame must carry card_facts")
+
+	events := canonicalRunEventsFromWS(wsServerMsg{Op: "step", RunID: "run-1", SessionID: "s1", Data: data})
+	require.Len(t, events, 1)
+	require.Equal(t, event.RunEventToolCompleted, events[0].Type)
+	var recorded map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(events[0].Payload, &recorded))
+	require.NotEmpty(t, recorded["display_facts"], "the canonical event must carry the step's facts on")
+	facts, ok := tool.ParseCardFacts(recorded["display_facts"])
+	require.True(t, ok)
+	require.Equal(t, "completed", facts.Status)
+	require.Equal(t, "Ran", facts.Action)
+	require.Equal(t, "make", facts.Target)
+	require.NotNil(t, facts.Result)
+	require.NotNil(t, facts.Result.Shell)
+	require.Equal(t, "hello", facts.Result.Shell.Stdout)
+
+	var payload struct {
+		CardFacts json.RawMessage `json:"card_facts"`
+	}
+	require.NoError(t, json.Unmarshal(toolEventPayloadWithHeader("/w", events[0].Type, events[0].Payload), &payload))
+	require.True(t, bytes.HasPrefix(bytes.TrimSpace(payload.CardFacts), []byte("{")))
+
+	// A running call's step carries the identity facts and no result.
+	started := tool.StepEvent{
+		Kind: event.RunEventToolStarted, StepID: "call-2", ToolName: "shell",
+		Input: map[string]any{"command": "make"},
+	}
+	startedData := withCardFacts(
+		gatewayToolStartedStepData("call-2", "tool shell", "shell", started.Input, tool.BuildToolMeta(started)),
+		tool.CardFactsJSON(started),
+	)
+	startedEvents := canonicalRunEventsFromWS(wsServerMsg{Op: "step", RunID: "run-1", SessionID: "s1", Data: startedData})
+	require.Len(t, startedEvents, 1)
+	var startedRecorded map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(startedEvents[0].Payload, &startedRecorded))
+	startedFacts, ok := tool.ParseCardFacts(startedRecorded["display_facts"])
+	require.True(t, ok)
+	require.Equal(t, "running", startedFacts.Status)
+	require.Equal(t, "Running", startedFacts.Action)
+	require.Equal(t, "make", startedFacts.Target)
+	require.Nil(t, startedFacts.Result)
+
+	// An old step — built without facts — leaves the canonical event without
+	// display_facts and the page without card_facts.
+	oldData := gatewayToolCompletedStepData("call-3", "tool shell", "shell", completed.Output, "", body, "", "", meta)
+	oldEvents := canonicalRunEventsFromWS(wsServerMsg{Op: "step", RunID: "run-1", SessionID: "s1", Data: oldData})
+	require.Len(t, oldEvents, 1)
+	var oldRecorded map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(oldEvents[0].Payload, &oldRecorded))
+	require.Empty(t, oldRecorded["display_facts"])
+	var oldPayload struct {
+		CardFacts json.RawMessage `json:"card_facts"`
+		ShellCard json.RawMessage `json:"shell_card"`
+	}
+	require.NoError(t, json.Unmarshal(toolEventPayloadWithHeader("/w", oldEvents[0].Type, oldEvents[0].Payload), &oldPayload))
+	require.Empty(t, oldPayload.CardFacts)
+	require.NotEmpty(t, oldPayload.ShellCard)
+}
+
+// seedToolRowWithFacts writes one stored tool row whose display part carries
+// the versioned card facts beside the legacy body and meta — the shape the
+// runtime persists since plan 521A.
+func seedToolRowWithFacts(ctx context.Context, sessions *state.SessionStore, sessionID, body string, meta tool.ToolMeta, factsJSON string) error {
+	metaJSON, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	type part struct {
+		Type         string `json:"type"`
+		Body         string `json:"body"`
+		Summary      string `json:"summary"`
+		ToolMetaJSON string `json:"tool_meta_json"`
+		FactsJSON    string `json:"facts_json,omitempty"`
+	}
+	partsJSON, err := json.Marshal([]part{{
+		Type: "tool_display", Body: body, Summary: "ran " + meta.ToolName,
+		ToolMetaJSON: string(metaJSON), FactsJSON: factsJSON,
+	}})
+	if err != nil {
+		return err
+	}
+	_, err = sessions.AppendStructuredMessageForRun(ctx, sessionID, "", "tool", "", "",
+		string(partsJSON), "", "", "", string(metaJSON), state.MessageExecTiming{DurationMs: 1000})
+	return err
+}
+
+// TestStoredToolRowCarriesCardFacts: a reloaded tool row hands the page the
+// facts its display part kept, as one JSON object, beside the legacy fields
+// the row has always carried. An old row carries no card_facts at all, and a
+// row whose document is unusable reads as no facts.
+func TestStoredToolRowCarriesCardFacts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	require.NoError(t, sessions.Ensure(ctx, "s1", "s1"))
+
+	evt := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, ToolName: "edit_file",
+		Input: map[string]any{"file_path": "/w/a.go"},
+		Output: map[string]any{
+			"turn_diff": event.Summary{Path: "a.go", Added: 2, Deleted: 1, UnifiedDiff: "@@ -1 +1 @@\n-a\n+b"},
+		},
+	}
+	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	meta := tool.BuildToolMeta(evt)
+	require.NoError(t, seedToolRowWithFacts(ctx, sessions, "s1", body, meta, string(tool.CardFactsJSON(evt))))
+
+	shellEvt := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, ToolName: "shell",
+		Input:  map[string]any{"command": "ls"},
+		Output: map[string]any{"stdout": "x", "exit_code": 0},
+	}
+	shellBody, _ := tool.FormatToolStepResult(shellEvt, tool.DefaultMaxFormattedBody)
+	require.NoError(t, seedToolRow(ctx, sessions, "s1", "shell", shellBody, tool.BuildToolMeta(shellEvt)))
+	// A document from a future schema: unusable, so no facts.
+	require.NoError(t, seedToolRowWithFacts(ctx, sessions, "s1", body, meta, `{"v":7,"tool":"edit_file"}`))
+
+	s := &Server{Sessions: sessions}
+	rec := cronRequest(t, s, http.MethodGet, "/api/chat/sessions/s1/messages", nil, s.handleChatMessages, "id", "s1")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var rows []struct {
+		Role      string          `json:"role"`
+		CardFacts json.RawMessage `json:"card_facts"`
+		FileDiff  json.RawMessage `json:"file_diff"`
+		ShellCard json.RawMessage `json:"shell_card"`
+		Header    string          `json:"header"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rows))
+	require.Len(t, rows, 3)
+
+	// The row written with facts: one JSON object, the same document the live
+	// step carries, beside the legacy read-back.
+	require.True(t, bytes.HasPrefix(bytes.TrimSpace(rows[0].CardFacts), []byte("{")),
+		"card_facts must be a JSON object, not a string: %s", rows[0].CardFacts)
+	facts, ok := tool.ParseCardFacts(rows[0].CardFacts)
+	require.True(t, ok)
+	require.Equal(t, "edit_file", facts.Tool)
+	require.Equal(t, "completed", facts.Status)
+	require.Equal(t, "Edited", facts.Action)
+	require.NotNil(t, facts.Result)
+	require.NotNil(t, facts.Result.File)
+	require.NotNil(t, facts.Result.File.Diff)
+	require.Equal(t, "a.go", facts.Result.File.Diff.Path)
+	require.Equal(t, 2, facts.Result.File.Diff.Added)
+	require.Equal(t, "@@ -1 +1 @@\n-a\n+b", facts.Result.File.Diff.UnifiedDiff)
+	require.NotEmpty(t, rows[0].Header)
+	require.NotEmpty(t, rows[0].FileDiff)
+
+	// The old row: no card_facts, its legacy shell card still read from the
+	// body exactly as before.
+	require.Empty(t, rows[1].CardFacts)
+	require.NotEmpty(t, rows[1].ShellCard)
+	require.NotEmpty(t, rows[1].Header)
+
+	// The unusable document reads as no facts.
+	require.Empty(t, rows[2].CardFacts)
+}
+
+// TestSessionEventPageCarriesCardFacts: the event page the web replays a
+// session from hands a recorded tool event the same card_facts object a live
+// frame does.
+func TestSessionEventPageCarriesCardFacts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	sessions := state.NewSessionStore(db, "main")
+	require.NoError(t, sessions.Ensure(ctx, "s1", "s1"))
+	runs := &state.RunStore{DB: db}
+	run, err := runs.CreateRun(ctx, "s1", "make")
+	require.NoError(t, err)
+
+	evt := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, StepID: "call-1", ToolName: "shell",
+		Input:  map[string]any{"command": "make"},
+		Output: map[string]any{"stdout": "hello", "exit_code": 0},
+	}
+	canonical, ok := tool.RunEventFromStep(ctx, "s1", run.ID, "webchat", evt)
+	require.True(t, ok)
+	_, err = runs.AppendSessionEvent(ctx, state.SessionEvent{
+		ID: "evt-tool-done", SessionID: "s1", RunID: run.ID,
+		Type: event.RunEventToolCompleted, Payload: canonical.Payload, CreatedAt: time.Now(),
+	})
+	require.NoError(t, err)
+
+	s := &Server{Sessions: sessions, RunRT: runs}
+	rec := cronRequest(t, s, http.MethodGet, "/api/chat/sessions/s1/events", nil, s.handleChatSessionEvents, "id", "s1")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var page struct {
+		Events []struct {
+			Type    string          `json:"type"`
+			Payload json.RawMessage `json:"payload"`
+		} `json:"events"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &page))
+	require.Len(t, page.Events, 1)
+	var payload struct {
+		DisplayFacts json.RawMessage `json:"display_facts"`
+		CardFacts    json.RawMessage `json:"card_facts"`
+		ShellCard    json.RawMessage `json:"shell_card"`
+	}
+	require.NoError(t, json.Unmarshal(page.Events[0].Payload, &payload))
+	require.Empty(t, payload.DisplayFacts)
+	require.NotEmpty(t, payload.CardFacts)
+	facts, ok := tool.ParseCardFacts(payload.CardFacts)
+	require.True(t, ok)
+	require.Equal(t, "shell", facts.Tool)
+	require.Equal(t, "completed", facts.Status)
+	require.NotEmpty(t, payload.ShellCard)
+}

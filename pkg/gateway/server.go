@@ -2873,7 +2873,7 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 								RunID:     rid,
 								SessionID: sid,
 								Data: withStepHeader(withStepSummary(
-									gatewayToolStartedStepData(stepID, fmt.Sprintf("tool %s", evt.ToolName), evt.ToolName, evt.Input, meta),
+									withCardFacts(gatewayToolStartedStepData(stepID, fmt.Sprintf("tool %s", evt.ToolName), evt.ToolName, evt.Input, meta), tool.CardFactsJSON(evt)),
 									tool.SummarizeToolStep(evt),
 								), toolHeaderFor(s.sessionDisplayRoot(stepCtx, sid), evt.ToolName, tool.SummarizeToolStep(evt), "", meta, false, 0),
 									toolHeaderPartsFor(s.sessionDisplayRoot(stepCtx, sid), evt.ToolName, tool.SummarizeToolStep(evt), "", meta, false, 0)),
@@ -2897,7 +2897,7 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 								RunID:     rid,
 								SessionID: sid,
 								Data: withStepHeader(withStepSummary(
-									gatewayToolCompletedStepData(
+									withCardFacts(gatewayToolCompletedStepData(
 										stepID,
 										fmt.Sprintf("tool %s", evt.ToolName),
 										evt.ToolName,
@@ -2907,7 +2907,7 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 										evt.ActionID,
 										evt.ActionKind,
 										rendered.ToolMeta,
-									),
+									), tool.CardFactsJSON(evt)),
 									tool.SummarizeToolStep(evt),
 								), toolHeaderFor(s.sessionDisplayRoot(stepCtx, sid), evt.ToolName, tool.SummarizeToolStep(evt), rendered.DisplayBody, rendered.ToolMeta, true, evt.Duration),
 									toolHeaderPartsFor(s.sessionDisplayRoot(stepCtx, sid), evt.ToolName, tool.SummarizeToolStep(evt), rendered.DisplayBody, rendered.ToolMeta, true, evt.Duration)),
@@ -2979,14 +2979,15 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 			if errors.As(agentErr, &rae) {
 				stepID := fmt.Sprintf("tool:%s", rae.ToolName)
 				desc := fmt.Sprintf("tool %s requires approval", rae.ToolName)
-				meta := tool.BuildToolMeta(tool.StepEvent{
+				gateStep := tool.StepEvent{
 					Kind:       tool.StepKindToolCompleted,
 					ToolName:   rae.ToolName,
 					Input:      anyMap(rae.ToolInput),
 					Output:     map[string]any{"requires_action": true},
 					ActionID:   rae.ActionID,
 					ActionKind: rae.ActionKind,
-				})
+				}
+				meta := tool.BuildToolMeta(gateStep)
 				approvalData := approvalWSData(s.sessionPermissions(r.Context(), sid), sid, rae.ActionID, rae.ActionKind, rae.ToolName, rae.ToolInput)
 				approvalData = withApprovalToolStepID(approvalData, rae)
 				writeMsg(wsServerMsg{
@@ -2994,7 +2995,7 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 					RequestID: m.RequestID,
 					RunID:     runID,
 					SessionID: sid,
-					Data: gatewayToolCompletedStepData(
+					Data: withCardFacts(gatewayToolCompletedStepData(
 						stepID,
 						desc,
 						rae.ToolName,
@@ -3009,7 +3010,7 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 						rae.ActionID,
 						rae.ActionKind,
 						meta,
-					),
+					), tool.CardFactsJSON(gateStep)),
 				})
 				if s.RunRT != nil {
 					if s.Sessions != nil && len(rae.SessionSnapshot) > 0 {
@@ -3184,7 +3185,7 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 					RequestID: m.RequestID,
 					RunID:     runID,
 					SessionID: sid,
-					Data: gatewayToolCompletedStepData(
+					Data: withCardFacts(gatewayToolCompletedStepData(
 						"lint_feedback",
 						"post-edit lint feedback",
 						"lint_feedback",
@@ -3197,7 +3198,7 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 						"",
 						"",
 						meta,
-					),
+					), tool.CardFactsJSONFromMeta(meta, true)),
 				})
 			}
 		}

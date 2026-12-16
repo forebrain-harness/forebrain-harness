@@ -2311,6 +2311,12 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 		// itself — the generic formatter's envelope, or what a migrated
 		// session recorded — read as its fields or its text.
 		ReadableAnswer *tool.ReadableAnswer `json:"readable_answer,omitempty"`
+		// CardFacts is a tool row's versioned card facts (plan 521A's
+		// CardFacts), read back from the row's own display part and carried as
+		// the JSON object the engine built (plan 521B) — the same document
+		// the live step carries under card_facts. A row written before facts
+		// existed carries none, and the page reads the legacy fields above.
+		CardFacts json.RawMessage `json:"card_facts,omitempty"`
 		// Error is a failed tool row's reason, read back out of the body the
 		// engine stored (the failure envelope) exactly as the live card's
 		// error line read it, with the "tool <name>: " prefix the model's
@@ -2494,6 +2500,7 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 				if parts.Action != "" {
 					m.HeaderParts = &parts
 				}
+				m.CardFacts = storedToolCardFacts(t.PartsJSON)
 				if card := shellCardFor(toolName, body); card != nil {
 					m.ShellCard = card
 				}
@@ -3005,7 +3012,7 @@ func (s *Server) handleChatSessionEvents(w http.ResponseWriter, r *http.Request)
 	// relative to the conversation's directory.
 	root := sync.OnceValue(func() string { return s.sessionDisplayRoot(r.Context(), sid) })
 	for i := range page.Events {
-		if t := page.Events[i].Type; t == event.RunEventToolStarted || t == event.RunEventToolCompleted {
+		if t := page.Events[i].Type; t == event.RunEventToolStarted || t == event.RunEventToolCompleted || t == event.RunEventToolOutputDelta {
 			page.Events[i].Payload = toolEventPayloadWithHeader(root(), t, page.Events[i].Payload)
 		}
 	}
