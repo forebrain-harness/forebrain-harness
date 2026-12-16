@@ -245,3 +245,15 @@ export PKG_CONFIG_PATH="$PWD/third_party/pdfium/$(go env GOOS)_$(go env GOARCH)"
 - 模型面与 subagent progress 是否逐字不变。
 - 是否偷偷增加 state→tool、run→cardview、gateway→tui、新 depth-2 包或 fan-out 上限。
 - 完成后只更新 521 对应阶段状态和审核日志，不把整个 521 提前标 DONE；521E 验收后整项才 DONE。
+
+---
+
+## Implementation Status — 521A（2026-12-16）
+
+- **Verdict**：**APPROVE**（零修订轮；评审方在 worktree 复跑 focused+surfaces+vet+gofmt 全绿并读 production diff 与核心测试）。
+- **Worktree**：`.worktrees/exec-521a-card-facts`，分支 `exec-521a-card-facts`，基线 dev `e741068c`，提交 `c478ce80` → `e8e55b16`（5 笔：event / tool / state / run / turn+migrate）、27 文件 +4319/−35，**未 push**。
+- **评审方复跑门禁（HEAD `e8e55b16`）**：focused `./pkg/tool ./pkg/event ./pkg/llm ./pkg/state` 全 ok（tool 23.8s、llm 162.8s、event 1.8s、state 4.2s）；surfaces `./pkg/run ./pkg/turn ./pkg/migrate ./pkg/process ./pkg/gateway ./pkg/tui ./pkg/architecture` 全 ok（run 53.4s、process 240.5s、tui 233.1s）；`go vet -tags fts5 ./...` exit 0；`gofmt -l cmd pkg third_party plugins` 空。frontend/VS Code/dialect/make 未跑（本阶段零 frontend/DB 改动，不在本阶段门禁）。
+- **实现要点**：`pkg/tool/card_facts.go`（`CardFacts` V=1、`CardFactsResult` optional-pointer 17 族分支复用 `ShellCard`/`FileDiff`/`ReadableAnswer`/`ToolMeta`；`BuildCardFacts`/`CardFactsFromMeta`/`NotRunCardFacts`/`ParseCardFacts`；预算 `MaxCardFactsJSONBytes=1MiB`、`MaxCardFactsContentBytes=DefaultMaxFormattedBody`、`MaxCardFactsFieldBytes=4KiB`、`MaxCardFactsInputBytes=8KiB`、`MaxCardFactsItems=100`，超限按 rune 安全截断/重建（halve→drop payload→drop meta→drop result）并记 `Truncated`/`OmittedBytes`/`retrieve_id`，不切 JSON 字节）；`card_actions.go`（头部三段复用 `DisplayHeaderParts`，`CardReason*` 四键 + `CardFactsLabels` 闭集）；`pkg/event` 三类 payload 增 `DisplayFacts json.RawMessage`（`display_facts,omitempty`，不 import tool）；`llm.ToolDisplayState.FactsJSON` + state `facts_json` 存同一文本（`ParseToolDisplayPart` legacy 兼容）；`RunEventFromStep` 与 `pkg/run/subagent.go` `OnWebSearch` direct constructors 写 facts；`orchestration_llm.go`/`turn/session.go`/migrate 四解析器写 facts；`notification.go` 三类事件双写 facts 且旧 Summary/DisplayBody 原样保留。
+- **测试审计**：corpus 48 条 golden（`testdata/card_facts_corpus.json`，覆盖 finished/failed/denied/canceled/running/not_run/started/delta、哨兵、context_budget、PDF/image、subagent/present_files、MCP/unknown）；`TestCardFactsLabelsGolden`（`card_labels.json` 174 labels）；parity 测试对照 legacy body 回读（shell/file/header/ask/web_search/process/rosters/memory）；`TestCardFactsLifecycleEventsCarryFacts` 断言三类事件同时带旧字段与 `display_facts`；`TestToolDisplayStateNeverReachesTheProvider` + `TestToolDisplayPartCarriesFactsJSON` 断言模型面不含 facts；`TestCardFactsBudgets` 大输出/大 Input/12MB apply_patch shed/CJK rune 安全；`TestParseCardFactsRejectsUnusableDocuments` 缺失/畸形/未知版本 fallback；migrate/turn/subagent 新测试。
+- **已接受偏差**：`pkg/run/capture_test.go` 的 `TestCaptureToolAddsNoToolPackageFile` 文件数 34→37——基线 dev `e741068c` 上该测试已红（520 的 `process_access.go` 使 pkg/tool 变 35，未提 cap；520 Commands 不含 pkg/run 故当时未检出），521A 新增 `card_facts.go`/`card_actions.go` 后为 37，随本阶段一并修正并注明。
+- **合并**：`git merge --ff-only exec-521a-card-facts` 落 dev `e8e55b16`（27 文件 +4319/−35）；worktree 与同名分支删除，未 push。
