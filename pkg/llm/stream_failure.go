@@ -300,7 +300,12 @@ func requestLevelDecision(err error, snap StreamProgressSnapshot, c streamRetryC
 	case status == 529:
 		// Overload keeps its own recovery layer.
 		return streamDecision{}, true, true
-	case status == 408 || status == 409 || status >= 500:
+	// 405 is a gateway/WAF refusal in front of a provider that has nothing to
+	// do with the request (Aliyun WAF answered a POST to the QoQo chat path
+	// with its block page; the identical body succeeded seconds later), so it
+	// retries on the shared network budget like 408/409/5xx rather than
+	// failing the turn on the first hit.
+	case status == 405 || status == 408 || status == 409 || status >= 500:
 		return retryOr(c, p, failWith(c)), false, true
 	case status == 404 && !c.triedWithoutStreaming:
 		return withoutStreaming(c, p), false, true

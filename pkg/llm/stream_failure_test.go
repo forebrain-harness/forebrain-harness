@@ -209,6 +209,8 @@ func TestRequestLevelDecision(t *testing.T) {
 		{name: "blank-output exhaustion passes to the blank layer", err: &MaxAttemptsExceededError{Attempts: 4, Err: WithUsageError(ErrBlankModelOutput, &Usage{OutputTokens: 688})}, snap: nothing, pass: true, ok: true},
 		{name: "unknown error without a status still falls to the stream table", err: errors.New("something else entirely"), snap: nothing, ok: false},
 		{name: "408 retries", err: &APIError{StatusCode: http.StatusRequestTimeout}, snap: nothing, ok: true, want: streamDecision{DecideRetry, streamRetryCounts{retries: 1}}},
+		{name: "405 retries like a network error", err: &APIError{StatusCode: http.StatusMethodNotAllowed}, snap: nothing, ok: true, want: streamDecision{DecideRetry, streamRetryCounts{retries: 1}}},
+		{name: "405 with the budget spent fails", err: &APIError{StatusCode: http.StatusMethodNotAllowed}, snap: nothing, counts: streamRetryCounts{retries: 10}, ok: true, want: failWith(streamRetryCounts{retries: 10})},
 		{name: "409 retries", err: &APIError{StatusCode: http.StatusConflict}, snap: nothing, ok: true, want: streamDecision{DecideRetry, streamRetryCounts{retries: 1}}},
 		{name: "503 retries", err: &APIError{StatusCode: http.StatusServiceUnavailable}, snap: nothing, ok: true, want: streamDecision{DecideRetry, streamRetryCounts{retries: 1}}},
 		{name: "502 after three announced retries keeps the shared budget", err: &APIError{StatusCode: http.StatusBadGateway}, snap: nothing, counts: streamRetryCounts{retries: 3}, ok: true, want: streamDecision{DecideRetry, streamRetryCounts{retries: 4}}},
