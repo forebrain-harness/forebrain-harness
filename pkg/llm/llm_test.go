@@ -16,9 +16,11 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -486,5 +488,28 @@ func TestImageFileNamedInText(t *testing.T) {
 				t.Fatalf("ImageFileNamedInText(%q, %q) = %v, want %v", tc.text, tc.source, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestToolDisplayStateNeverReachesTheProvider pins the provider-invisible rule
+// the card facts live under: ToolDisplay (and its FactsJSON with them) is a
+// Go-side field excluded from the message's wire shape, so no adapter can
+// serialize it into a request no matter what a display carries.
+func TestToolDisplayStateNeverReachesTheProvider(t *testing.T) {
+	msg := ToolResultMessage("call-1", Text("ok"))
+	msg.ToolDisplay = &ToolDisplayState{
+		Body:         "card body",
+		Summary:      "ran make",
+		ToolMetaJSON: `{"tool_name":"shell"}`,
+		FactsJSON:    `{"v":1,"tool":"shell","status":"completed"}`,
+	}
+	b, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"card body", "tool_meta_json", "facts_json", "display_facts", "ran make"} {
+		if strings.Contains(string(b), key) {
+			t.Fatalf("marshaled message carries %q: %s", key, b)
+		}
 	}
 }

@@ -68,6 +68,12 @@ type toolDisplayPart struct {
 	Body         string `json:"body,omitempty"`
 	Summary      string `json:"summary,omitempty"`
 	ToolMetaJSON string `json:"tool_meta_json,omitempty"`
+	// FactsJSON is the versioned structured card facts (tool.CardFacts), the
+	// same text llm.ToolDisplayState.FactsJSON held when the row was written.
+	// Provider-invisible: this part never becomes model content. Absent on
+	// rows written before facts existed; a reader that finds it missing,
+	// malformed or of an unknown version renders from the legacy body.
+	FactsJSON string `json:"facts_json,omitempty"`
 }
 
 // ExtractReasoningText scans a message list for reasoning/thinking content.
@@ -357,12 +363,16 @@ func MessagePartsJSON(msg llm.Message, fallbackText string) string {
 			})
 		}
 		if display := msg.ToolDisplay; display != nil {
-			parts = append(parts, map[string]any{
+			part := map[string]any{
 				"type":           PartTypeToolDisplay,
 				"body":           display.Body,
 				"summary":        strings.TrimSpace(display.Summary),
 				"tool_meta_json": strings.TrimSpace(display.ToolMetaJSON),
-			})
+			}
+			if facts := strings.TrimSpace(display.FactsJSON); facts != "" {
+				part["facts_json"] = facts
+			}
+			parts = append(parts, part)
 		}
 	}
 	b, err := json.Marshal(parts)
@@ -498,6 +508,7 @@ func ParseToolDisplayPart(partsJSON string) (llm.ToolDisplayState, bool) {
 			Body:         stored.Body,
 			Summary:      strings.TrimSpace(stored.Summary),
 			ToolMetaJSON: strings.TrimSpace(stored.ToolMetaJSON),
+			FactsJSON:    strings.TrimSpace(stored.FactsJSON),
 		}, true
 	}
 	return llm.ToolDisplayState{}, false

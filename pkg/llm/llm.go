@@ -402,6 +402,13 @@ type ToolDisplayState struct {
 	Body         string
 	Summary      string
 	ToolMetaJSON string
+	// FactsJSON is the versioned structured card facts (tool.CardFacts),
+	// marshaled once by the engine and stored verbatim, so a surface can
+	// render the card without the legacy Body. Empty on every row written
+	// before facts existed; a reader that finds it missing, malformed or of an
+	// unknown version falls back to Body. Provider-invisible like the rest of
+	// this state: adapters never serialize it.
+	FactsJSON string
 }
 
 type AgentMessageState struct {

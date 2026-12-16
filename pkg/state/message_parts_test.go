@@ -446,3 +446,52 @@ func TestProcessExitOriginIsMetaAndDrawn(t *testing.T) {
 		}
 	}
 }
+
+// TestToolDisplayPartCarriesFactsJSON pins the persisted half of the card
+// facts double write: the facts text is stored once inside the tool_display
+// part, read back verbatim, absent on rows written before facts existed, and —
+// like the rest of the display state — never part of what the model is sent.
+func TestToolDisplayPartCarriesFactsJSON(t *testing.T) {
+	facts := `{"v":1,"tool":"shell","status":"completed","action":"Ran","target":"make"}`
+	msg := llm.ToolResultMessage("call-1", llm.Text("ok"))
+	msg.ToolDisplay = &llm.ToolDisplayState{
+		Body:         "card body",
+		Summary:      "ran make",
+		ToolMetaJSON: `{"tool_name":"shell","status":"completed"}`,
+		FactsJSON:    facts,
+	}
+	parts := MessagePartsJSON(msg, "ok")
+	if !strings.Contains(parts, `"facts_json"`) {
+		t.Fatalf("display part lost facts_json: %s", parts)
+	}
+	stored, ok := ParseToolDisplayPart(parts)
+	if !ok {
+		t.Fatal("display part must parse back")
+	}
+	if stored.FactsJSON != facts {
+		t.Fatalf("facts_json = %s, want the stored text %s", stored.FactsJSON, facts)
+	}
+	// The legacy fields ride beside the facts untouched.
+	if stored.Body != "card body" || stored.Summary != "ran make" {
+		t.Fatalf("legacy display fields = %+v", stored)
+	}
+
+	// The model face is unchanged: the tool_display part never becomes model
+	// content, facts or otherwise.
+	contentParts, _, _, _ := ParseMessageParts(parts, "ok")
+	for _, part := range contentParts {
+		if strings.Contains(part.Text, "facts_json") || strings.Contains(part.Text, "card body") {
+			t.Fatalf("display state leaked into model content: %+v", part)
+		}
+	}
+
+	// A row stored before facts existed decodes with none.
+	legacy := `[{"type":"tool_display","body":"old body","summary":"old","tool_meta_json":"{}"}]`
+	stored, ok = ParseToolDisplayPart(legacy)
+	if !ok {
+		t.Fatal("legacy display part must parse back")
+	}
+	if stored.FactsJSON != "" {
+		t.Fatalf("legacy row must read with no facts, got %s", stored.FactsJSON)
+	}
+}
