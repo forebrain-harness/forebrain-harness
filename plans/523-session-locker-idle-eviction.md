@@ -123,3 +123,17 @@ gofmt -l pkg/session
 - 本计划只回收 Locker entry，不负责 522 的 turnStates、input runtime、planReviewCancel 或 tuiTurnRunID；这些必须由各自生命周期清理。
 - 不为“真机看 l.locks”新增导出字段；包内回收测试 + gateway/TUI 集成回归就是验收证据。
 - 将来若改用其它锁实现，保留 H/W/N、取消与 N-session 测试作为兼容合同。
+
+## Implementation Status
+
+- **Verdict**：**APPROVE**（2026-12-16；零修订轮；评审方在 worktree 复跑全部 done 判据并读完整个 diff 与新增测试）。
+- **Worktree**：`.worktrees/exec-523-locker-eviction`，分支 `exec-523-locker-eviction`，基线 `421b1c5e`（`git diff 669681ee -- pkg/session/lock.go pkg/session/lock_test.go` 为空，in-scope 内容相对 planned-at 零漂移），提交 `4e29c499`（failing-first 红测）与 `f73c232a`（`lockEntry{ch,refs}` + `releaseRef` 实现与测试），**未 push**。
+- **范围**：仅 `pkg/session/lock.go`（+56/−9）与 `pkg/session/lock_test.go`（+445），`git status --porcelain` 空（worktree 的 `third_party/` 软链与 `pkg/gateway/dist` 产物是 gitignored 接线）。
+- **评审方复跑的 done 判据（worktree 内，HEAD `f73c232a`）**：
+  - `go test -tags fts5 ./pkg/session -run 'TestLocker' -count=1` → ok（0.544s）。
+  - `go test -tags fts5 -race ./pkg/session -run 'TestLocker' -count=1` → ok（1.585s）。
+  - `go test -tags fts5 ./pkg/session ./pkg/gateway ./pkg/tui ./pkg/process ./pkg/architecture -count=1` → 五包全 ok（gateway 12s、tui 233s、process 239s、architecture 3s）。
+  - `go vet -tags fts5 ./pkg/session ./pkg/gateway ./pkg/tui ./pkg/process` → exit 0；`gofmt -l pkg/session` 空。
+  - 红/绿独立复核：把 `lock.go` 换回基线 `421b1c5e`（保留新测试）→ 因新测试引用包内 `lockEntry`/`refs`/`releaseRef` 编译失败（FAIL）；恢复后全绿。执行器记录的红测断言输出（`released session lock retained: present=true entries=1`、`entries=64`/`32` 等 5 条）与实现后绿一致。
+- **测试审计**：新增覆盖单会话释放即删、64 个 transient 会话、32 并发 transient、A 持有 B 等待（释放前不删/临界区不重叠）、holder 占 token 时 ctx 取消（refs 回退到 1、不取 token、最终删除）、`beforeWait` 确定性 H/W/N 交错（H release 不删 E、N 复用同一 E、W 排队不与 N 重叠、全释放后 map 空）、release 幂等、`map[id]==entry` 指针守卫、16×8 并发压力 `-race`。`refs` 读写全部在 `l.mu` 内；公共 `Lock` 签名未变；无 sweeper/DB 谓词/生产观测 API。
+- **合并**：`git merge --ff-only exec-523-locker-eviction` 落 dev `f73c232a`（`421b1c5e..f73c232a`，2 文件 +492/−9）；worktree 与同名分支删除，未 push。
