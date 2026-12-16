@@ -987,3 +987,326 @@ describe('ToolCallCard images on a surface with its own portal', () => {
     expect(card.find('[data-testid="tool-image-notice"]').exists()).toBe(false)
   })
 })
+
+/**
+ * The card reads the versioned card facts first (plan 521B): every branch
+ * draws from `cardFacts` when the payload carries them, and a payload written
+ * before facts — or one whose document is unusable — keeps reading the legacy
+ * fields exactly as it did.
+ */
+describe('ToolCallCard card facts', () => {
+  beforeAll(() => setLocale('en'))
+  afterEach(() => setLocale('en'))
+
+  it('heads the card and names its state from the facts, in the reader’s language', () => {
+    const running = mount(ToolCallCard, {
+      props: {
+        onLine: false,
+        step: stepOf({
+          toolName: 'shell', summary: 'running make', status: 'running',
+          cardFacts: { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'make' },
+        }),
+      },
+    })
+    expect(running.get('.ttl .verb').text()).toBe('Running')
+    expect(running.get('.ttl .tgt').text()).toBe('make')
+    expect(running.get('.tool-status').attributes('aria-label')).toBe('Running')
+    running.unmount()
+
+    const done = mount(ToolCallCard, {
+      props: {
+        onLine: false,
+        step: stepOf({
+          toolName: 'shell', summary: 'ran make', status: 'completed',
+          cardFacts: { v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'make', suffix: 'line 1', durationMs: 1500 },
+        }),
+      },
+    })
+    expect(done.get('.ttl .verb').text()).toBe('Ran')
+    expect(done.get('.ttl .tgt').text()).toBe('make')
+    expect(done.get('.ttl .sfx').text()).toBe('line 1')
+    expect(done.get('.dur').text()).toBe('1.5s')
+    expect(done.get('.tool-status').attributes('aria-label')).toBe('Done')
+    done.unmount()
+
+    setLocale('zh')
+    const zh = mount(ToolCallCard, {
+      props: {
+        onLine: false,
+        step: stepOf({
+          toolName: 'shell', summary: 'ran make', status: 'completed',
+          cardFacts: { v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'make' },
+        }),
+      },
+    })
+    expect(zh.get('.ttl .verb').text()).toBe('已运行')
+    expect(zh.get('.ttl .tgt').text()).toBe('make')
+    zh.unmount()
+  })
+
+  it('draws a shell call’s body from the facts without the legacy shell card', () => {
+    const wrapper = mount(ToolCallCard, {
+      props: {
+        open: true,
+        scope: { sessionId: 's1' },
+        step: stepOf({
+          toolName: 'shell',
+          summary: 'ran go vet',
+          output: '**shell**\n\nstdout:\n```\nlegacy body\n```',
+          cardFacts: {
+            v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'go vet',
+            result: {
+              shell: {
+                stdout: 'no issues', stderr: 'pkg/gateway/ws.go:81: too many arguments', exitCode: 1,
+                stdoutOmittedBytes: 0, stderrOmittedBytes: 0, omittedBytes: 0,
+                retrieveId: 0, spoolOmittedBytes: 0, files: [], notes: [],
+              },
+            },
+          },
+        }),
+      },
+    })
+    const body = wrapper.get('.tool-card-body')
+    expect(body.text()).toContain('no issues')
+    expect(body.text()).toContain('too many arguments')
+    expect(body.text()).not.toContain('legacy body')
+    expect(body.text()).not.toContain('**shell**')
+    expect(body.text()).not.toContain('output:')
+    expect(wrapper.get('[data-slot="collapsible-trigger"]').text()).toContain('Exit 1')
+  })
+
+  it('draws a running shell call’s tail while its facts say it runs', () => {
+    const wrapper = mount(ToolCallCard, {
+      props: {
+        onLine: false,
+        open: true,
+        step: stepOf({
+          toolName: 'shell', summary: 'running go test', status: 'completed', output: '=== RUN TestA\n',
+          cardFacts: { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'go test' },
+        }),
+      },
+    })
+    expect(wrapper.get('[data-testid="shell-output"]').text()).toContain('=== RUN TestA')
+    expect(wrapper.get('.tool-status').attributes('aria-label')).toBe('Running')
+  })
+
+  it('draws a write or edit call’s turn diff from the facts, with line numbers and added/removed rows', () => {
+    const cases = [
+      { toolName: 'edit_file', action: 'Edited', diff: '@@ -1 +1 @@\n-old\n+new', lines: ['1', '1'], added: 1, deleted: 1 },
+      { toolName: 'write_file', action: 'Wrote', diff: '@@ -1 +1 @@\n-old\n+new', lines: ['1', '1'], added: 1, deleted: 1 },
+      { toolName: 'write_file', action: 'Created', diff: '@@ -0,0 +1,2 @@\n+one\n+two', lines: ['1', '2'], added: 2, deleted: 0 },
+    ] as const
+    for (const c of cases) {
+      const card = mount(ToolCallCard, {
+        props: {
+          open: true,
+          scope: { sessionId: 's1' },
+          step: stepOf({
+            toolName: c.toolName,
+            headerParts: { action: c.action, target: 'a.go' },
+            // No legacy file_diff: the diff rows are the facts' alone.
+            cardFacts: {
+              v: 1, tool: c.toolName, status: 'completed', action: c.action, target: '/repo/a.go', durationMs: 1500,
+              result: { file: { path: '/repo/a.go', diff: { path: 'a.go', added: c.added, deleted: c.deleted, unifiedDiff: c.diff } } },
+            },
+          }),
+        },
+      })
+      const block = card.get('[data-testid="diff-block"]')
+      expect(block.findAll('.dr .g').map((n) => n.text()), c.action).toEqual(c.lines)
+      expect(block.findAll('.dr.add'), c.action).toHaveLength(c.added)
+      expect(block.findAll('.dr.del'), c.action).toHaveLength(c.deleted)
+      expect(card.text(), c.action).not.toContain('output:')
+      card.unmount()
+    }
+
+    // The facts' diff is preferred over the legacy file_diff when both ride;
+    // the text after the diff section still comes from the legacy field.
+    const both = mount(ToolCallCard, {
+      props: {
+        open: true,
+        scope: { sessionId: 's1' },
+        step: stepOf({
+          toolName: 'edit_file',
+          headerParts: { action: 'Edited', target: 'a.go' },
+          fileDiff: { path: 'a.go', added: 1, deleted: 1, unifiedDiff: '@@ -1 +1 @@\n-legacy\n+legacy', rest: 'lsp diagnostics: 1 new in 1 file' },
+          cardFacts: {
+            v: 1, tool: 'edit_file', status: 'completed', action: 'Edited', target: '/repo/a.go',
+            result: { file: { path: '/repo/a.go', diff: { path: 'a.go', added: 1, deleted: 1, unifiedDiff: '@@ -1 +1 @@\n-old\n+facts' } } },
+          },
+        }),
+      },
+    })
+    expect(both.get('[data-testid="diff-block"]').findAll('.dr .t')[1]?.text()).toContain('facts')
+    expect(both.get('[data-testid="diff-block"]').text()).not.toContain('legacy')
+    return vi.waitFor(() => expect(both.text()).toContain('lsp diagnostics: 1 new in 1 file'))
+  })
+
+  it('settles a refusal, a failure and a canceled call from their facts', () => {
+    const refused = mount(ToolCallCard, {
+      props: {
+        onLine: false,
+        open: true,
+        step: stepOf({
+          toolName: 'shell', summary: 'ran rm -rf vendor', status: 'completed',
+          cardFacts: { v: 1, tool: 'shell', status: 'denied', action: 'Denied', target: 'rm -rf vendor', denyFeedback: 'use git clean instead' },
+        }),
+      },
+    })
+    expect(refused.get('[data-testid="tool-refused"]').text()).toContain('use git clean instead')
+    expect(refused.get('.tool-status').attributes('aria-label')).toBe('Denied')
+    refused.unmount()
+
+    const failed = mount(ToolCallCard, {
+      props: {
+        onLine: false,
+        open: true,
+        step: stepOf({
+          toolName: 'read_file', summary: 'reading a.go', status: 'completed', error: 'no such file',
+          cardFacts: { v: 1, tool: 'read_file', status: 'failed', action: 'Failed to read', target: '/repo/gone.go', errorReason: 'execution' },
+        }),
+      },
+    })
+    expect(failed.get('.tool-status').attributes('aria-label')).toBe('Failed')
+    expect(failed.text()).toContain('no such file')
+    failed.unmount()
+
+    const canceled = mount(ToolCallCard, {
+      props: {
+        onLine: false,
+        step: stepOf({
+          toolName: 'shell', summary: 'sleep 30', status: 'running',
+          cardFacts: { v: 1, tool: 'shell', status: 'canceled', action: 'Canceled', target: 'sleep 30' },
+        }),
+      },
+    })
+    expect(canceled.get('.tool-status').attributes('aria-label')).toBe('Canceled')
+    expect(canceled.get('.ttl .verb').text()).toBe('Canceled')
+    expect(canceled.get('.ttl .tgt').text()).toBe('sleep 30')
+  })
+
+  it('draws the peer cards and a readable answer from the facts', () => {
+    const roster = mount(ToolCallCard, {
+      props: {
+        open: true,
+        step: stepOf({
+          toolName: 'peer_list', summary: 'peer_list',
+          cardFacts: {
+            v: 1, tool: 'peer_list', status: 'completed', action: 'Listed agents',
+            result: { peers: { rows: [], peers: [{ name: 'proj-99', kind: 'terminal', status: 'idle', display: 'proj-99', mark: '99', tone: 1 }] } },
+          },
+        }),
+      },
+    })
+    expect(roster.find('[data-testid="peer-roster"]').exists()).toBe(true)
+    expect(roster.text()).toContain('proj-99')
+    roster.unmount()
+
+    const sent = mount(ToolCallCard, {
+      props: {
+        open: true,
+        step: stepOf({
+          toolName: 'peer_send', summary: 'peer_send',
+          cardFacts: {
+            v: 1, tool: 'peer_send', status: 'completed',
+            result: { peers: { rows: [], send: { message: 'hello', status: 'delivered', to: 'proj-ff', peerStatus: 'busy' } } },
+          },
+        }),
+      },
+    })
+    expect(sent.find('[data-testid="peer-send"]').exists()).toBe(true)
+    expect(sent.find('.message').text()).toBe('hello')
+    sent.unmount()
+
+    const models = mount(ToolCallCard, {
+      props: {
+        open: true,
+        step: stepOf({
+          toolName: 'list_usable_models', summary: 'list_usable_models',
+          cardFacts: {
+            v: 1, tool: 'list_usable_models', status: 'completed',
+            result: { peers: { rows: [], models: [{ provider: 'zhipuai', model: 'glm-5.3', efforts: ['low', 'high'], defaultEffort: 'low' }] } },
+          },
+        }),
+      },
+    })
+    expect(models.find('[data-testid="usable-models"]').exists()).toBe(true)
+    expect(models.text()).toContain('glm-5.3')
+    models.unmount()
+
+    const answer = mount(ToolCallCard, {
+      props: {
+        open: true,
+        step: stepOf({
+          toolName: 'process', summary: 'waited for sleep 30',
+          cardFacts: {
+            v: 1, tool: 'process', status: 'completed', action: 'Waited for', target: 'sleep 30',
+            result: { process: { rows: [{ depth: 0, label: 'Exit code', value: '0 — exited cleanly' }] } },
+          },
+        }),
+      },
+    })
+    expect(answer.get('[data-testid="tool-answer-row"]').text()).toContain('Exit code')
+    answer.unmount()
+  })
+
+  it('draws a settled question and a kept plan from the facts', () => {
+    const ask = mount(ToolCallCard, {
+      props: {
+        step: stepOf({
+          toolName: 'user_interaction', summary: 'asked user', status: 'completed',
+          cardFacts: {
+            v: 1, tool: 'user_interaction', status: 'completed', action: 'Asked user',
+            result: { ask: {
+              questions: [{ header: 'Mode', question: 'Which mode?' }, { header: 'Scope', question: 'Which part?' }],
+              answers: [{ header: 'Mode', selections: ['Thorough'] }, { header: 'Scope', selections: ['TUI', 'gateway'] }],
+            } },
+          },
+        }),
+      },
+    })
+    const done = ask.get('[data-testid="ask-done"]')
+    expect(done.findAll('.q').map((q) => q.text())).toEqual(['Which mode?', 'Which part?'])
+    expect(done.findAll('.ans').map((a) => a.text())).toEqual(['→ Thorough', '→ TUI', '→ gateway'])
+    ask.unmount()
+
+    const plan = mount(ToolCallCard, {
+      props: {
+        step: stepOf({
+          toolName: 'exit_plan_mode', summary: 'exit plan mode', status: 'completed',
+          cardFacts: {
+            v: 1, tool: 'exit_plan_mode', status: 'completed', action: 'Kept the plan',
+            result: { plan: { mode: 'agent', planOnly: true } },
+          },
+        }),
+      },
+    })
+    expect(plan.find('[data-testid="tool-kept-plan"]').exists()).toBe(true)
+    expect(plan.get('[data-slot="collapsible-trigger"]').attributes('aria-expanded')).toBe('true')
+    plan.unmount()
+  })
+
+  it('keeps reading the legacy fields when the facts are unusable', () => {
+    const legacyShell = {
+      stdout: 'legacy output', stderr: '', stdoutOmittedBytes: 0, stderrOmittedBytes: 0, omittedBytes: 0,
+      retrieveId: 0, spoolOmittedBytes: 0, files: [], notes: [],
+    }
+    const card = mount(ToolCallCard, {
+      props: {
+        onLine: false,
+        open: true,
+        step: stepOf({
+          toolName: 'shell', header: 'Ran ls', summary: 'ran ls', status: 'completed',
+          headerParts: { action: 'Ran', target: 'ls' },
+          shellCard: legacyShell,
+          // A document this build does not read: the card stays on the legacy fields.
+          cardFacts: { v: 2, tool: 'shell', status: 'denied', action: 'Denied', target: 'nope' },
+        }),
+      },
+    })
+    expect(card.get('.ttl').text()).toContain('Ran')
+    expect(card.get('.ttl').text()).toContain('ls')
+    expect(card.get('.tool-status').attributes('aria-label')).toBe('Done')
+    expect(card.get('.tool-card-body').text()).toContain('legacy output')
+  })
+})

@@ -140,6 +140,57 @@ describe('the webview thread', () => {
     }
   })
 
+  // The card reads the versioned card facts first (plan 521B): the webview
+  // mounts the same shared ToolCallCard, so a payload that carries facts and
+  // no legacy file_diff/shell_card still draws the line-numbered diff and the
+  // shell body.
+  it('draws a facts-only write and edit payload as the same diff block and shell body', () => {
+    const edit = mount(ToolCallCard, {
+      props: {
+        open: true,
+        scope: { sessionId: 's-1' },
+        step: {
+          stepId: 'edit-facts', toolName: 'edit_file', summary: 'edited a.go', status: 'completed',
+          cardFacts: {
+            v: 1, tool: 'edit_file', status: 'completed', action: 'Edited', target: '/repo/a.go', durationMs: 1500,
+            result: { file: { path: '/repo/a.go', diff: { path: 'a.go', added: 1, deleted: 1, unifiedDiff: '@@ -1 +1 @@\n-old\n+new' } } },
+          },
+        },
+      },
+    })
+    const block = edit.get('[data-testid="diff-block"]')
+    expect(block.findAll('.dr .g').map((n) => n.text())).toEqual(['1', '1'])
+    expect(block.findAll('.dr.add')).toHaveLength(1)
+    expect(block.findAll('.dr.del')).toHaveLength(1)
+    expect(edit.text()).not.toContain('output:')
+    edit.unmount()
+
+    const shell = mount(ToolCallCard, {
+      props: {
+        open: true,
+        scope: { sessionId: 's-1' },
+        step: {
+          stepId: 'shell-facts', toolName: 'shell', summary: 'ran go vet', status: 'completed',
+          cardFacts: {
+            v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'go vet',
+            result: {
+              shell: {
+                stdout: 'no issues', stderr: '', exitCode: 0,
+                stdoutOmittedBytes: 0, stderrOmittedBytes: 0, omittedBytes: 0,
+                retrieveId: 0, spoolOmittedBytes: 0, files: [], notes: [],
+              },
+            },
+          },
+        },
+      },
+    })
+    expect(shell.get('.tool-card-body').text()).toContain('no issues')
+    // The webview reads Chinese, so the facts' action is worded in it.
+    expect(shell.get('.ttl .verb').text()).toBe('已运行')
+    expect(shell.get('.ttl .tgt').text()).toBe('go vet')
+    shell.unmount()
+  })
+
   it('renders a subagent dispatch as its own card', () => {
     const wrapper = threadOf(messageWith([
       { kind: 'subagent', id: 'sb1', stepId: 'sb-step', step: { stepId: 'sb-step', toolName: 'subagent', summary: 'plan-reviewer', header: 'plan-reviewer', status: 'running' } },

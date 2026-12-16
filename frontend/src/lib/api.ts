@@ -232,6 +232,13 @@ export interface ChatMessageRecord {
    */
   readableAnswer?: import('@/composables/useChatStream').ReadableAnswer | null
   /**
+   * A tool row's versioned card facts (plan 521B): the gateway reads them off
+   * the row's own display part and sends the document as one JSON object.
+   * Absent on rows written before facts existed — the card then reads the
+   * legacy fields above.
+   */
+  cardFacts?: import('@/composables/useChatStream').CardFacts | null
+  /**
    * A failed tool row's reason, read back by the engine out of the stored body
    * (plan 425 D2): the same sentence the live card's error line showed, so a
    * reload does not render the failure envelope as Markdown.

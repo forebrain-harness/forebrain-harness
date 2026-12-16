@@ -266,6 +266,186 @@ export interface FileDiffFacts {
 }
 
 /**
+ * A tool call's versioned card facts (pkg/tool CardFacts, plan 521A): the
+ * structured record of what the call is about — its tool, state and header
+ * parts, and one branch of per-family result facts. The page reads them first
+ * in every card branch (plan 521B); a payload written before facts, or one
+ * whose document is missing, malformed or of an unknown version, leaves them
+ * out and the card reads the legacy fields exactly as it did.
+ *
+ * Every key is the wire's camel-cased spelling: the gateway sends the
+ * engine's document as one JSON object (never a string) and the page
+ * camel-cases payloads deeply — live event and stored row alike.
+ */
+export interface CardFacts {
+  /** CardFactsVersion the document was built with; 1 is the only one read. */
+  v: number
+  tool?: string
+  status?: string
+  /** Why a call never ran or was dropped: the runtime's CardReason* keys. */
+  reason?: string
+  /** The card head's three parts in the shared header vocabulary. */
+  action?: string
+  target?: string
+  suffix?: string
+  durationMs?: number
+  startedAtMs?: number
+  errorReason?: string
+  denyFeedback?: string
+  truncated?: boolean
+  omittedBytes?: number
+  retrieveId?: number
+  result?: CardFactsResult
+}
+
+/** One tool family's facts; at most one branch is set. */
+export interface CardFactsResult {
+  /** The shared tool meta the call already carried. */
+  meta?: Record<string, unknown>
+  file?: CardFactsFile
+  shell?: ShellCard
+  process?: ReadableAnswer
+  web?: CardFactsWeb
+  lsp?: CardFactsLSP
+  retrieve?: CardFactsRetrieve
+  memory?: ReadableAnswer
+  todo?: CardFactsTodo
+  plan?: CardFactsPlan
+  ask?: CardFactsAsk
+  permissions?: CardFactsPermissions
+  notes?: CardFactsNotes
+  skill?: CardFactsSkill
+  capture?: CardFactsCapture
+  budget?: CardFactsBudget
+  peers?: ReadableAnswer
+  generic?: ReadableAnswer
+}
+
+/** A read/write/edit call's file facts: previewed content, or the turn diff. */
+export interface CardFactsFile {
+  path?: string
+  content?: string
+  diff?: FileDiffFacts
+  pdfPageCount?: number
+  pdfRendered?: number
+  pdfPages?: number[]
+  truncated?: boolean
+  omittedBytes?: number
+  retrieveId?: number
+}
+
+/** A web_fetch or web_search call's facts. */
+export interface CardFactsWeb {
+  url?: string
+  finalUrl?: string
+  query?: string
+  status?: number
+  contentType?: string
+  error?: string
+  results?: CardFactsWebResult[]
+  text?: string
+  truncated?: boolean
+  omittedBytes?: number
+}
+
+export interface CardFactsWebResult {
+  title?: string
+  url?: string
+  snippet?: string
+  published?: string
+}
+
+/** An lsp lookup's facts. */
+export interface CardFactsLSP {
+  operation?: string
+  resultCount?: number
+  text?: string
+  truncated?: boolean
+}
+
+/** A retrieve_output call's facts. */
+export interface CardFactsRetrieve {
+  id?: number
+  query?: string
+  text?: string
+  truncated?: boolean
+}
+
+/** A session_todo call's list. */
+export interface CardFactsTodo {
+  title?: string
+  items?: CardFactsTodoItem[]
+}
+
+export interface CardFactsTodoItem {
+  id?: string
+  content?: string
+  status?: string
+}
+
+/** An enter/exit plan-mode call's facts. */
+export interface CardFactsPlan {
+  mode?: string
+  planFile?: string
+  planOnly?: boolean
+  message?: string
+  handOffProvider?: string
+  handOffModel?: string
+}
+
+/** A user_interaction call's questions and answers. */
+export interface CardFactsAsk {
+  questions?: CardFactsAskQuestion[]
+  answers?: CardFactsAskAnswer[]
+}
+
+export interface CardFactsAskQuestion {
+  header?: string
+  question?: string
+  options?: string[]
+}
+
+export interface CardFactsAskAnswer {
+  header?: string
+  selections?: string[]
+  other?: string
+}
+
+/** A request_permissions call's facts. */
+export interface CardFactsPermissions {
+  status?: string
+  reason?: string
+  scope?: string
+  permissions?: Record<string, unknown>
+}
+
+/** An intermediate_tool call's notes. */
+export interface CardFactsNotes {
+  action?: string
+  text?: string
+  truncated?: boolean
+}
+
+/** A skill load or publish's identity. */
+export interface CardFactsSkill {
+  name?: string
+  path?: string
+  version?: number
+}
+
+/** A screenshot call's target. */
+export interface CardFactsCapture {
+  mode?: string
+  url?: string
+}
+
+/** A context_budget call's reading. */
+export interface CardFactsBudget {
+  percentLeft?: number
+  autoCompactAtTokens?: number
+}
+
+/**
  * One tool call a subagent made, including the provider-executed web search
  * that has no client-side call of its own. A skill step (`category: 'skill'`)
  * carries the same shape plus the structured skill identity, so the card can
@@ -334,6 +514,14 @@ export interface SubagentToolStep {
    * otherwise print the JSON the answer arrived in.
    */
   readableAnswer?: ReadableAnswer
+  /**
+   * The call's versioned card facts (plan 521B): what the call is about, from
+   * the gateway's card_facts. Every card branch prefers them; a payload
+   * written before facts — or whose document is missing, malformed or of an
+   * unknown version — leaves this undefined and the card reads the legacy
+   * fields exactly as before.
+   */
+  cardFacts?: CardFacts
   /**
    * The call's structured result, when the socket carried one (plan 153): a
    * `present_files` completion's `presented[]`, the `exit_plan_mode` envelope
@@ -425,9 +613,11 @@ export const STEER_PREEMPTED_KEY = 'Not run — a queued user message took the t
 /**
  * isPlanReviewDeliveredRow reports whether a stored tool row is the delivery
  * drop key: such a row is internal handoff plumbing, so the timeline draws
- * nothing for it.
+ * nothing for it. The row's card facts name the same verdict by its reason
+ * key (plan 521B); the legacy body stays the fallback.
  */
-function isPlanReviewDeliveredRow(row: { partsJson?: string | null }): boolean {
+function isPlanReviewDeliveredRow(row: { partsJson?: string | null; cardFacts?: CardFacts | null }): boolean {
+  if (String(cardFactsFrom(row.cardFacts)?.reason ?? '').trim() === 'plan_review_delivered') return true
   return String(parseToolDisplayPart(row.partsJson).body ?? '').trim() === PLAN_REVIEW_DELIVERED_KEY
 }
 
@@ -453,9 +643,13 @@ export const CANCELLED_BEFORE_START_KEY = 'Not run — the turn was cancelled be
  * isHiddenRunRow reports whether a stored tool row is the drop key of a call
  * the run never started — a queued user message took the turn from it, a
  * refusal without words stopped the turn before it, or the turn was cancelled
- * first. The call never ran, so the timeline draws nothing for it.
+ * first. The call never ran, so the timeline draws nothing for it. The row's
+ * card facts carry the same verdict as a reason key (plan 521B); the legacy
+ * body stays the fallback.
  */
-export function isHiddenRunRow(row: { partsJson?: string | null }): boolean {
+export function isHiddenRunRow(row: { partsJson?: string | null; cardFacts?: CardFacts | null }): boolean {
+  const reason = String(cardFactsFrom(row.cardFacts)?.reason ?? '').trim()
+  if (reason === 'steer_preempted' || reason === 'rejection_stopped' || reason === 'cancelled_before_start') return true
   const body = String(parseToolDisplayPart(row.partsJson).body ?? '').trim()
   return body === STEER_PREEMPTED_KEY || body === REJECTION_STOPPED_KEY || body === CANCELLED_BEFORE_START_KEY
 }
@@ -466,9 +660,16 @@ export function isHiddenRunRow(row: { partsJson?: string | null }): boolean {
  * surface, and neither does an answer the surface already stated in its own
  * line: a walk-away's only record is the approval confirmation line, and a
  * refusal without words has none either — so like a delivered review's row,
- * these draw nothing whole.
+ * these draw nothing whole. The row's card facts state the same call; the
+ * stored tool meta stays the fallback.
  */
-function isCardlessExitRow(row: { partsJson?: string | null }): boolean {
+function isCardlessExitRow(row: { partsJson?: string | null; cardFacts?: CardFacts | null }): boolean {
+  const facts = cardFactsFrom(row.cardFacts)
+  if (facts && stepHoldsNoCard({
+    toolName: String(facts.tool ?? '').trim(),
+    status: String(facts.status ?? '').trim(),
+    denyFeedback: String(facts.denyFeedback ?? '').trim(),
+  })) return true
   const meta = toolMetaRecord(parseToolDisplayPart(row.partsJson).toolMetaJson)
   return stepHoldsNoCard({
     toolName: metaString(meta, 'tool_name'),
@@ -680,6 +881,39 @@ export function answeredAskEntries(content: string): AnsweredAskEntry[] {
 }
 
 /**
+ * answeredAskEntriesFromFacts reads a settled question's entries out of the
+ * card facts (plan 521B): each question in its own words — the header when a
+ * question names none — then the answer's selections and, last, whatever the
+ * person typed as other. An answer with nothing in it reads as the card's
+ * no-answer line when the caller supplies one. Empty when the facts carry no
+ * ask branch.
+ */
+export function answeredAskEntriesFromFacts(facts: CardFacts | undefined, noAnswer = ''): AnsweredAskEntry[] {
+  const ask = facts?.result?.ask
+  if (!ask) return []
+  const answers = new Map<string, CardFactsAskAnswer>()
+  for (const answer of ask.answers ?? []) {
+    const key = String(answer?.header ?? '').trim().toLowerCase()
+    if (key && !answers.has(key)) answers.set(key, answer)
+  }
+  const entries: AnsweredAskEntry[] = []
+  for (const q of ask.questions ?? []) {
+    const question = String(q?.question ?? '').trim() || String(q?.header ?? '').trim()
+    const answer = answers.get(String(q?.header ?? '').trim().toLowerCase())
+    const replies = [
+      ...(answer?.selections ?? []).map((selection) => String(selection ?? '').trim()),
+      String(answer?.other ?? '').trim(),
+    ].filter(Boolean)
+    if (!question && replies.length === 0) continue
+    entries.push({
+      question,
+      answers: replies.length ? replies : (noAnswer ? [noAnswer] : []),
+    })
+  }
+  return entries
+}
+
+/**
  * skillCardTitle names a skill step's card from its structured identity alone:
  * what is loading while in flight, what loaded once it settled. It never reads
  * arguments or output bodies — an explicit invocation carries no arguments worth
@@ -811,13 +1045,11 @@ function headerPartsFromPayload(payload: Record<string, unknown>): HeaderParts |
 }
 
 /**
- * shellCardFromPayload reads the shell_card a live completion or a stored row
- * carries (camel-cased on both paths). The gateway derives it from the same
- * body the card shows, so this only shapes what arrived — an object that is
- * not the engine's shape is not a shell card.
+ * shellCardFromRaw shapes a shell card's facts as the engine sends them — the
+ * gateway's shell_card or a CardFacts result's shell branch, camel-cased on
+ * both paths. An object that is not the engine's shape is not a shell card.
  */
-function shellCardFromPayload(payload: Record<string, unknown>): ShellCard | undefined {
-  const raw = payload.shellCard
+export function shellCardFromRaw(raw: unknown): ShellCard | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const card = raw as Record<string, unknown>
   const exitCode = Number(card.exitCode)
@@ -1017,13 +1249,28 @@ export function readableAnswerFrom(raw: unknown): ReadableAnswer | undefined {
 }
 
 /**
- * fileDiffFromPayload reads the file_diff an edit_file / write_file row or
- * completion carries: the turn diff the card opens with, and the rest of the
- * body after it (diagnostics and the like) for the surface to render as it
- * always has.
+ * cardFactsFrom reads a card facts document off a payload or a stored row
+ * (plan 521B): the one JSON object the gateway sends under card_facts, whose
+ * version this build reads and whose tool it names. Anything else — missing,
+ * a stringified document, a malformed object, an unknown version — is no
+ * facts at all, and the card falls back to the legacy fields exactly as it
+ * did before facts existed.
  */
-function fileDiffFromPayload(payload: Record<string, unknown>): FileDiffFacts | undefined {
-  const raw = payload.fileDiff
+export function cardFactsFrom(raw: unknown): CardFacts | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const record = raw as Record<string, unknown>
+  if (Number(record.v) !== 1) return undefined
+  if (!String(record.tool ?? '').trim()) return undefined
+  return record as unknown as CardFacts
+}
+
+/**
+ * fileDiffFromRaw reads the turn diff facts as the engine sends them — the
+ * gateway's file_diff or a CardFacts result's file.diff, camel-cased on both
+ * paths: the diff the card opens with, and (legacy only) the rest of the body
+ * after it.
+ */
+export function fileDiffFromRaw(raw: unknown): FileDiffFacts | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const diff = raw as Record<string, unknown>
   const path = String(diff.path ?? '').trim()
@@ -1035,6 +1282,16 @@ function fileDiffFromPayload(payload: Record<string, unknown>): FileDiffFacts | 
     ...(stringOrUndefined(diff.unifiedDiff) ? { unifiedDiff: String(diff.unifiedDiff) } : {}),
     ...(stringOrUndefined(diff.rest) ? { rest: String(diff.rest) } : {}),
   }
+}
+
+/**
+ * fileDiffFromPayload reads the file_diff an edit_file / write_file row or
+ * completion carries: the turn diff the card opens with, and the rest of the
+ * body after it (diagnostics and the like) for the surface to render as it
+ * always has.
+ */
+function fileDiffFromPayload(payload: Record<string, unknown>): FileDiffFacts | undefined {
+  return fileDiffFromRaw(payload.fileDiff)
 }
 
 /**
@@ -1083,11 +1340,17 @@ export function toolStepFromPayload(
     ? payload.input as Record<string, unknown>
     : undefined
   const headerParts = headerPartsFromPayload(payload)
-  // The card facts ride the completion only (plan 135): the gateway reads
-  // them from the finished body, so a started step carries none and must not
-  // have them set — a present-but-undefined key would wipe nothing here, but
-  // the merge in upsert spreads this object over the started card.
-  const shellCard = completed ? shellCardFromPayload(payload) : undefined
+  // The facts ride the live payload the gateway builds for a call (plan
+  // 521B): the running identity while it runs, the whole document once it
+  // settles. Absent on a payload written before facts, and omitted rather
+  // than set to undefined so a completion merge never wipes them.
+  const cardFacts = cardFactsFrom(payload.cardFacts)
+  // The shell card, the turn diff and the readable answer ride the completion
+  // only (plan 135): the gateway reads them from the finished body, so a
+  // started step carries none and must not have them set — a present-but-
+  // undefined key would wipe nothing here, but the merge in upsert spreads
+  // this object over the started card.
+  const shellCard = completed ? shellCardFromRaw(payload.shellCard) : undefined
   const fileDiff = completed ? fileDiffFromPayload(payload) : undefined
   const readableAnswer = completed ? readableAnswerFrom(payload.readableAnswer) : undefined
   // The structured result rides the completion only, and only when the engine
@@ -1111,6 +1374,7 @@ export function toolStepFromPayload(
     skillPath: metaString(meta, 'skill_path') || undefined,
     ...previewFieldsFromMeta(meta),
     subagentCall: subagentCallFromMeta(meta),
+    ...(cardFacts ? { cardFacts } : {}),
     ...(shellCard ? { shellCard } : {}),
     ...(fileDiff ? { fileDiff } : {}),
     ...(readableAnswer ? { readableAnswer } : {}),
@@ -1199,7 +1463,7 @@ export function stoppedCardSaysNothing(step: SubagentToolStep): boolean {
  * When a row carries none, the card is left without a body rather than
  * falling back to the model-facing result, which was never meant to be read.
  */
-export function toolStepFromRow(row: { toolStepId?: string | null; toolMetaJson?: string | null; partsJson?: string | null; subagentCall?: SubagentCall | null; header?: string; headerParts?: HeaderParts | null; shellCard?: ShellCard | null; fileDiff?: FileDiffFacts | null; readableAnswer?: unknown; error?: string }, call?: StoredToolCall): SubagentToolStep {
+export function toolStepFromRow(row: { toolStepId?: string | null; toolMetaJson?: string | null; partsJson?: string | null; subagentCall?: SubagentCall | null; header?: string; headerParts?: HeaderParts | null; shellCard?: ShellCard | null; fileDiff?: FileDiffFacts | null; readableAnswer?: unknown; cardFacts?: CardFacts | null; error?: string }, call?: StoredToolCall): SubagentToolStep {
   const display = parseToolDisplayPart(row.partsJson)
   const meta = { ...toolMetaRecord(row.toolMetaJson), ...toolMetaRecord(display.toolMetaJson) }
   const toolName = metaString(meta, 'tool_name') || String(call?.name ?? '').trim()
@@ -1214,6 +1478,10 @@ export function toolStepFromRow(row: { toolStepId?: string | null; toolMetaJson?
     : undefined
   const readableAnswer = readableAnswerFrom(row.readableAnswer)
   const denyFeedback = metaString(meta, 'deny_feedback')
+  // A row written since plan 521A carries its card facts beside the legacy
+  // fields; a row written before carries none, and the card reads the legacy
+  // fields exactly as it did.
+  const cardFacts = cardFactsFrom(row.cardFacts)
   return {
     stepId: String(row.toolStepId ?? '').trim() || String(call?.id ?? '').trim(),
     toolName,
@@ -1233,6 +1501,7 @@ export function toolStepFromRow(row: { toolStepId?: string | null; toolMetaJson?
     skillPath: metaString(meta, 'skill_path') || undefined,
     ...previewFieldsFromMeta(meta),
     subagentCall: row.subagentCall ?? undefined,
+    ...(cardFacts ? { cardFacts } : {}),
     ...(row.shellCard ? { shellCard: row.shellCard } : {}),
     ...(row.fileDiff ? { fileDiff: row.fileDiff } : {}),
     ...(readableAnswer ? { readableAnswer } : {}),

@@ -9,7 +9,7 @@
   >
     <ToolHeader
       :title="title"
-      :parts="step.headerParts"
+      :parts="headerParts"
       :lang="lang"
       :exit-code="exitCode"
       :status="toolStatus"
@@ -98,7 +98,7 @@
       <!-- An answered question is the conversation's own record: the question
            in the agent's words, then each answer under it — never the raw
            result as one paragraph of text. -->
-      <AskDoneCard v-else-if="isAnsweredAsk" :text="String(step.output ?? '')" />
+      <AskDoneCard v-else-if="isAnsweredAsk" :text="String(step.output ?? '')" :entries="askEntries" />
       <!-- A declined question keeps its body: what was asked, one line each, the
            way the terminal's card lists it (never the engine's clarify text). -->
       <ToolOutput
@@ -112,7 +112,7 @@
            it runs the same panel carries the tail of what it has printed. -->
       <ShellCardBody
         v-else-if="isShellBody"
-        :card="step.shellCard"
+        :card="shellCard"
         :status="toolStatus"
         :live-output="step.output ?? ''"
         :command="command"
@@ -123,12 +123,12 @@
            unified rows every diff draws, with line numbers and added/removed
            backgrounds for every write and edit; what follows the diff section
            (diagnostics and the like) renders as it always has. -->
-      <template v-else-if="step.fileDiff">
+      <template v-else-if="fileDiff">
         <DiffBlock
-          v-if="step.fileDiff.unifiedDiff"
-          :rows="parseUnifiedDiff(step.fileDiff.unifiedDiff)"
+          v-if="fileDiff.unifiedDiff"
+          :rows="parseUnifiedDiff(fileDiff.unifiedDiff)"
         />
-        <ToolOutput :output="step.fileDiff.rest ?? ''" :error-text="''" />
+        <ToolOutput :output="fileDiff.rest ?? ''" :error-text="''" />
       </template>
       <!-- A plan kept as the deliverable (plan 148): the call did what the
            reader asked — nothing was executed — and the plan file itself is
@@ -141,26 +141,26 @@
            agent is doing and where. -->
       <PeerRosterCard
         v-else-if="peerRoster && !step.error"
-        :answer="step.readableAnswer!"
+        :answer="readableAnswer!"
       />
       <!-- A peer_send answer is the message that left and where it went. -->
       <PeerSendCard
         v-else-if="peerSend && !step.error"
-        :send="step.readableAnswer!.send!"
+        :send="readableAnswer!.send!"
       />
       <!-- A list_usable_models answer is the model roster, drawn as provider
            groups with the thinking levels as chips (plan 337); an empty roster
            still draws its own localized state. -->
       <UsableModelsCard
         v-else-if="usableModels && !step.error"
-        :answer="step.readableAnswer!"
+        :answer="readableAnswer!"
       />
       <!-- A call whose body is its answer itself — a tool with no card of its
            own, a row a migrated session recorded — lists the answer's fields
            and its text, read by the engine; never the JSON it arrived in. -->
       <ToolAnswerBody
-        v-else-if="step.readableAnswer && !step.error"
-        :answer="step.readableAnswer"
+        v-else-if="readableAnswer && !step.error"
+        :answer="readableAnswer"
       />
       <!-- A skill card's display_body is the whole user-facing text ("Loaded
            from …" / "Failed to load from …" plus the raw error), so the
@@ -228,7 +228,26 @@ import { Button } from '@repo/shadcn-vue/components/ui/button'
 import { Tool, ToolHeader, ToolContent, ToolOutput } from '@repo/elements/tool'
 import { t, useI18n } from '@/locales'
 import { forebrainApi, type WorkspaceScope } from '@/lib/api'
-import { skillCardTitle, imageBytesLabel, answeredAskEntries, stepShowsHeadOnly, type SubagentToolStep } from '@/composables/useChatStream'
+import { formatElapsedMs, formatToolDurationMs } from '@/lib/duration'
+import {
+  skillCardTitle,
+  imageBytesLabel,
+  answeredAskEntries,
+  answeredAskEntriesFromFacts,
+  cardFactsFrom,
+  fileDiffFromRaw,
+  previewFieldsFromMeta,
+  readableAnswerFrom,
+  shellCardFromRaw,
+  stepShowsHeadOnly,
+  type AnsweredAskEntry,
+  type CardFacts,
+  type FileDiffFacts,
+  type HeaderParts,
+  type ReadableAnswer,
+  type ShellCard,
+  type SubagentToolStep,
+} from '@/composables/useChatStream'
 import { injectPendingActions } from '@/composables/providePendingActions'
 import { useSurfaceNavigation } from '@/composables/provideSurfaceNavigation'
 import type { ActionRow } from '@/composables/usePendingActions'
@@ -296,11 +315,62 @@ const { locale } = useI18n()
 const lang = computed(() => (locale.value === 'zh' ? 'zh' : 'en') as 'zh' | 'en')
 
 /**
+ * The call's versioned card facts (plan 521B), when the payload carried a
+ * document this build reads. Every branch below prefers them; a payload
+ * written before facts — or one whose facts are missing, malformed or of an
+ * unknown version — leaves this undefined and each branch reads the legacy
+ * fields exactly as it always has.
+ */
+const facts = computed<CardFacts | undefined>(() => cardFactsFrom(props.step.cardFacts))
+
+/** The facts result, when the facts are there. */
+const factsResult = computed(() => facts.value?.result)
+
+/** The tool's own name: the facts' when they are there, else the step's. */
+const toolName = computed(() => String(facts.value?.tool ?? props.step.toolName ?? '').trim())
+
+/** The call's status word: the facts' when they are there, else the step's. */
+const statusWord = computed(() => String(facts.value?.status ?? '').trim() || String(props.step.status ?? '').trim())
+
+/** The shared tool meta the facts carry, camel-cased, as a record. */
+const factsMeta = computed<Record<string, unknown>>(() => {
+  const meta = factsResult.value?.meta
+  return meta && typeof meta === 'object' && !Array.isArray(meta) ? meta as Record<string, unknown> : {}
+})
+
+/** The call's input: the facts' copy when it names one, else the step's. */
+const input = computed<Record<string, unknown> | undefined>(() => {
+  const fromFacts = factsMeta.value.input
+  if (fromFacts && typeof fromFacts === 'object' && !Array.isArray(fromFacts)) return fromFacts as Record<string, unknown>
+  return props.step.input
+})
+
+/** The preview facts a thumbnail is drawn from: the facts' meta first. */
+const previewFields = computed(() => {
+  const fromFacts = previewFieldsFromMeta(factsMeta.value)
+  if (fromFacts.previewKind) return fromFacts
+  return {
+    previewKind: props.step.previewKind,
+    previewPath: props.step.previewPath,
+    previewMIME: props.step.previewMIME,
+    previewWidth: props.step.previewWidth,
+    previewHeight: props.step.previewHeight,
+    previewBytes: props.step.previewBytes,
+    previewScaled: props.step.previewScaled,
+  }
+})
+
+/** The skill identity the card's head names: the facts' first. */
+const category = computed(() => String(factsMeta.value.category ?? props.step.category ?? '').trim().toLowerCase())
+const skillName = computed(() => String(factsResult.value?.skill?.name ?? props.step.skillName ?? '').trim())
+const skillPath = computed(() => String(factsResult.value?.skill?.path ?? props.step.skillPath ?? '').trim())
+
+/**
  * isSkill marks a skill load: its display_body is the whole user-facing text
  * ("Loaded from …" / "Failed to load from …" plus the raw error), so the
  * separate error line would repeat what the body already says.
  */
-const isSkill = computed(() => String(props.step.category ?? '').trim().toLowerCase() === 'skill')
+const isSkill = computed(() => category.value === 'skill')
 
 /**
  * previewUrl is the image step's pixel URL, built from the same file view every
@@ -308,8 +378,8 @@ const isSkill = computed(() => String(props.step.category ?? '').trim().toLowerC
  * or a caller that passed no scope — the card then shows the text body alone.
  */
 const previewUrl = computed(() => {
-  if (String(props.step.previewKind ?? '').trim() !== 'image') return ''
-  const path = String(props.step.previewPath ?? '').trim()
+  if (String(previewFields.value.previewKind ?? '').trim() !== 'image') return ''
+  const path = String(previewFields.value.previewPath ?? '').trim()
   if (!path) return ''
   const scope = props.scope ?? {}
   if (!scope.sessionId && !scope.projectId) return ''
@@ -323,9 +393,9 @@ const previewUrl = computed(() => {
  * falls back to the size-free variant rather than announcing 0×0.
  */
 const previewAlt = computed(() => {
-  const name = String(props.step.previewPath ?? '').trim().split('/').pop() || 'image'
-  const width = props.step.previewWidth ?? 0
-  const height = props.step.previewHeight ?? 0
+  const name = String(previewFields.value.previewPath ?? '').trim().split('/').pop() || 'image'
+  const width = previewFields.value.previewWidth ?? 0
+  const height = previewFields.value.previewHeight ?? 0
   if (!width || !height) return t('chat.toolImageAltNoDims', { name })
   return t('chat.toolImageAlt', { name, width, height })
 })
@@ -337,15 +407,15 @@ const previewAlt = computed(() => {
  * engine actually ran.
  */
 const imageMetaLine = computed(() => {
-  if (String(props.step.previewKind ?? '').trim() !== 'image') return ''
+  if (String(previewFields.value.previewKind ?? '').trim() !== 'image') return ''
   const segments: string[] = []
-  const width = props.step.previewWidth ?? 0
-  const height = props.step.previewHeight ?? 0
+  const width = previewFields.value.previewWidth ?? 0
+  const height = previewFields.value.previewHeight ?? 0
   if (width > 0 && height > 0) segments.push(`${width}×${height}`)
-  if ((props.step.previewBytes ?? 0) > 0) {
-    segments.push(imageBytesLabel(props.step.previewBytes ?? 0))
+  if ((previewFields.value.previewBytes ?? 0) > 0) {
+    segments.push(imageBytesLabel(previewFields.value.previewBytes ?? 0))
   }
-  if (props.step.previewScaled) segments.push('scaled')
+  if (previewFields.value.previewScaled) segments.push('scaled')
   return segments.join(' ')
 })
 
@@ -357,9 +427,13 @@ const imageMetaLine = computed(() => {
  * under it, a prompt that was dismissed — is canceled. Neither produced output
  * and neither is an error (the alternative painted them red), but a canceled
  * call must never read as a refusal: a conversation that asks for no approvals
- * refused nothing.
+ * refused nothing. The facts' status is the call's own word; the step's
+ * status stands in for a payload written before facts.
  */
-const toolStatus = computed(() => statusOf(props.step))
+const toolStatus = computed(() => statusOf({
+  status: statusWord.value,
+  error: props.step.error,
+}))
 
 /**
  * A call waiting on the reader keeps its card open — the facts and the
@@ -407,9 +481,7 @@ const gateFooter = computed(() => {
  * A question the reader declined: the card lists what was asked (Claude Code's
  * declined ask), so it is not the ordinary refusal sentence.
  */
-const isDeclinedAsk = computed(() =>
-  String(props.step.toolName ?? '').trim() === 'user_interaction' && toolStatus.value === 'denied',
-)
+const isDeclinedAsk = computed(() => toolName.value === 'user_interaction' && toolStatus.value === 'denied')
 
 /**
  * A settled refusal draws two lines: the one sentence that says what happened
@@ -419,13 +491,25 @@ const isDeclinedAsk = computed(() =>
  */
 const isRefused = computed(() => toolStatus.value === 'denied' && !isDeclinedAsk.value)
 
-const refusalWords = computed(() => String(props.step.denyFeedback ?? '').trim())
+/** The user's own words from refusing the call: the facts' first, else the step's. */
+const refusalWords = computed(() => String(facts.value?.denyFeedback ?? props.step.denyFeedback ?? '').trim())
 
 const refusalSentence = computed(() => {
-  const name = String(props.step.toolName ?? '').trim().toLowerCase()
+  const name = toolName.value.toLowerCase()
   if (name === 'shell') return t('chat.refusedShell')
   if (name === 'write_file' || name === 'edit_file' || name === 'apply_patch') return t('chat.refusedFile')
   return t('chat.refusedCall')
+})
+
+/**
+ * A settled question's entries: the facts' questions and answers when they
+ * carry them (plan 521B), else the runtime's settled body read the way the
+ * card has always read it.
+ */
+const askEntries = computed<AnsweredAskEntry[]>(() => {
+  const fromFacts = answeredAskEntriesFromFacts(facts.value, t('chat.askNoAnswer'))
+  if (fromFacts.length) return fromFacts
+  return answeredAskEntries(String(props.step.output ?? ''))
 })
 
 /**
@@ -435,9 +519,9 @@ const refusalSentence = computed(() => {
  * waiting, keeps the ordinary body — there is no answer to show.
  */
 const isAnsweredAsk = computed(() => (
-  String(props.step.toolName ?? '') === 'user_interaction'
+  toolName.value === 'user_interaction'
   && toolStatus.value === 'done'
-  && answeredAskEntries(String(props.step.output ?? '')).length > 0
+  && askEntries.value.length > 0
 ))
 
 /**
@@ -464,44 +548,142 @@ const toolStatusLabel = computed(() => {
 })
 
 /**
+ * The facts' duration word for the card head, read the way the engine words
+ * it (pkg/tool DisplayHeaderParts): a settled call only where it ran or
+ * failed, and a running one from a second on.
+ */
+function factsDuration(f: CardFacts): string {
+  const ms = Number(f.durationMs ?? 0) || 0
+  const status = String(f.status ?? '').trim().toLowerCase()
+  if (status === 'running') return ms >= 1000 ? formatElapsedMs(ms) : ''
+  if (status === 'completed' || status === 'failed') return formatToolDurationMs(ms)
+  return ''
+}
+
+/**
+ * The head's parts: the facts' action, target, suffix and duration when the
+ * facts are there (plan 521B), else the gateway's header_parts. A duration
+ * the facts do not state (a row whose facts came from meta alone) still reads
+ * from the legacy parts.
+ */
+const headerParts = computed<HeaderParts | undefined>(() => {
+  const f = facts.value
+  const action = String(f?.action ?? '').trim()
+  if (!f || !action) return props.step.headerParts
+  const target = String(f.target ?? '').trim()
+  const suffix = String(f.suffix ?? '').trim()
+  const duration = factsDuration(f) || String(props.step.headerParts?.duration ?? '').trim()
+  return {
+    action,
+    ...(target ? { target } : {}),
+    ...(suffix ? { suffix } : {}),
+    ...(duration ? { duration } : {}),
+  }
+})
+
+/** The facts head joined the way the engine joins DisplayHeader. */
+const factsHead = computed(() => {
+  const head = headerParts.value
+  if (!facts.value || !String(facts.value.action ?? '').trim() || !head) return ''
+  return [head.action, head.target ?? '', [head.suffix, head.duration].filter(Boolean).join(' ')]
+    .filter(Boolean).join(' ')
+})
+
+/** The skill identity the card's head names, as skillCardTitle reads it. */
+const skillStep = computed<SubagentToolStep>(() => ({
+  ...props.step,
+  toolName: toolName.value,
+  status: statusWord.value || props.step.status,
+  category: category.value || undefined,
+  skillName: skillName.value || undefined,
+  skillPath: skillPath.value || undefined,
+}))
+
+/**
  * The title of a skill load comes from the structured identity via
  * skillCardTitle, never from the argument summary: the invocation carried no
  * arguments worth printing, and "review-agent {"explicit":true}" is exactly
  * the noise this card exists to prevent.
  */
 const title = computed(() => {
+  // The facts' three parts are the same wording the engine header carries,
+  // joined the way DisplayHeader reads it (plan 521B).
+  if (factsHead.value) return factsHead.value
   // The engine's own header — the terminal's words for the call ("Read
   // plans/100.md lines 1-96", "Ran ls", "Saved notes") — is the head whenever the
   // gateway sent it. Everything below is the fallback for an older payload.
   if (props.step.header) return props.step.header
   // A question call's head says the one thing it did — that the agent asked —
   // and leaves the questions to the card's own tab row (prototype :3299).
-  if (String(props.step.toolName ?? '') === 'user_interaction') {
+  if (toolName.value === 'user_interaction') {
     return toolStatus.value === 'running' || toolStatus.value === 'awaiting'
       ? t('chat.askRunning')
       : t('chat.askAsked')
   }
-  const skill = skillCardTitle(props.step)
+  const skill = skillCardTitle(skillStep.value)
   if (skill !== undefined) return skill
-  if (String(props.step.status ?? '').trim().toLowerCase().startsWith('cancel')) {
+  if (statusWord.value.toLowerCase().startsWith('cancel')) {
     // A canceled call never ran: its state word says so, and the head names
     // what it would have done (or, with nothing to name, that it was canceled).
     return props.step.summary || t('chat.toolCanceled')
   }
-  return props.step.summary || props.step.toolName
+  return props.step.summary || toolName.value
 })
 
 /** The full shell command, when the engine recorded the call's input. */
-const command = computed(() => String(props.step.input?.command ?? '').trim())
+const command = computed(() => String(input.value?.command ?? '').trim())
 
 /**
- * A shell call draws the shell body when it carries the gateway's card facts
- * or is still running (its tail streams in place of them). A settled call
- * with no facts is pre-135 data: the ordinary Markdown body stands in.
+ * A shell call's card facts (plan 521B): the facts' shell branch when they
+ * carry one, else the gateway's shell_card read from the body. An empty
+ * shell branch is a call that got no shell result at all (denied, canceled),
+ * so the legacy field stands in for it.
+ */
+const shellCard = computed<ShellCard | undefined>(() => {
+  const raw = factsResult.value?.shell as unknown
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && Object.keys(raw as Record<string, unknown>).length > 0) {
+    const fromFacts = shellCardFromRaw(raw)
+    if (fromFacts) return fromFacts
+  }
+  return props.step.shellCard ?? undefined
+})
+
+/**
+ * A file tool's turn diff (plan 521B): the facts' diff when they carry one —
+ * the diff rows only — else the gateway's file_diff. The text after the diff
+ * section (diagnostics and the like) only ever came from the legacy field
+ * and rides beside the facts' diff when both are present.
+ */
+const fileDiff = computed<FileDiffFacts | undefined>(() => {
+  const fromFacts = fileDiffFromRaw(factsResult.value?.file?.diff)
+  if (fromFacts) {
+    const rest = String(props.step.fileDiff?.rest ?? '').trim()
+    return rest ? { ...fromFacts, rest } : fromFacts
+  }
+  return props.step.fileDiff ?? undefined
+})
+
+/**
+ * The call's answer for a reader: the facts' answer branch when they carry
+ * one (process, memory, peers or generic), else the gateway's readable_answer
+ * read from the body.
+ */
+const readableAnswer = computed<ReadableAnswer | undefined>(() => {
+  const r = factsResult.value
+  const fromFacts = r
+    ? readableAnswerFrom(r.process) ?? readableAnswerFrom(r.memory) ?? readableAnswerFrom(r.peers) ?? readableAnswerFrom(r.generic)
+    : undefined
+  return fromFacts ?? props.step.readableAnswer
+})
+
+/**
+ * A shell call draws the shell body when it carries card facts or is still
+ * running (its tail streams in place of them). A settled call with no facts
+ * is pre-135 data: the ordinary Markdown body stands in.
  */
 const isShellBody = computed(() => (
-  String(props.step.toolName ?? '').trim().toLowerCase() === 'shell'
-  && (Boolean(props.step.shellCard) || toolStatus.value === 'running')
+  toolName.value.toLowerCase() === 'shell'
+  && (Boolean(shellCard.value) || toolStatus.value === 'running')
 ))
 
 /**
@@ -510,7 +692,7 @@ const isShellBody = computed(() => (
  * it has to say, and the turn's delivery group lists the files. Nothing is
  * folded under the head — not the body the step recorded, not an older row's.
  */
-const headOnly = computed(() => stepShowsHeadOnly({ toolName: String(props.step.toolName ?? '') }))
+const headOnly = computed(() => stepShowsHeadOnly({ toolName: toolName.value }))
 
 /** A non-zero exit rides the head left of the duration; 0 and absent are the same. */
 /** A peer_list answer draws the roster; an empty roster still draws its own
@@ -518,22 +700,22 @@ const headOnly = computed(() => stepShowsHeadOnly({ toolName: String(props.step.
  * the model roster's own card even when empty (plan 337 Q4): its note must
  * not route it here. */
 const peerRoster = computed(() => {
-  const answer = props.step.readableAnswer
-  const isModelRoster = String(props.step.toolName ?? '').trim().toLowerCase() === 'list_usable_models'
+  const answer = readableAnswer.value
+  const isModelRoster = toolName.value.toLowerCase() === 'list_usable_models'
   return Boolean(answer && !isModelRoster && ((answer.peers?.length ?? 0) > 0 || answer.note))
 })
 
 /** A peer_send answer draws the message and its delivery. */
-const peerSend = computed(() => Boolean(props.step.readableAnswer?.send))
+const peerSend = computed(() => Boolean(readableAnswer.value?.send))
 
 /** A list_usable_models answer draws the model roster; an empty roster still
  * draws its own localized state, which is why the note counts. */
 const usableModels = computed(() => {
-  const answer = props.step.readableAnswer
+  const answer = readableAnswer.value
   return Boolean(answer && ((answer.models?.length ?? 0) > 0 || answer.note))
 })
 
-const exitCode = computed(() => props.step.shellCard?.exitCode ?? null)
+const exitCode = computed(() => shellCard.value?.exitCode ?? null)
 
 /** Where the drawer's output page reads a truncated call's whole output from. */
 const docSource = computed(() => {
@@ -563,7 +745,7 @@ function resolveTitleArea() {
 }
 // The room the head has depends on the fold and on whether the state sits on
 // the node; the words themselves decide how much of it the title needs.
-const headInputs = computed(() => [props.step.headerParts, props.step.header, title.value, props.onLine, lang.value])
+const headInputs = computed(() => [headerParts.value, props.step.header, title.value, props.onLine, lang.value])
 
 onMounted(() => nextTick(() => {
   resolveTitleArea()
@@ -576,11 +758,18 @@ watch(headInputs, () => nextTick(() => {
 
 const showEye = computed(() => truncated.value || multiLineCommand.value)
 
+/** Whether the exit kept the plan as the deliverable (plan 148): the facts' fact first. */
+const planOnly = computed(() => {
+  const r = factsResult.value
+  if (r?.plan?.planOnly === true || r?.meta?.planOnly === true) return true
+  return props.step.planOnly === true
+})
+
 /** A kept-plan exit (plan 148): the plan is the deliverable, nothing ran. */
 const isKeptPlan = computed(() => (
-  String(props.step.toolName ?? '').trim() === 'exit_plan_mode'
+  toolName.value === 'exit_plan_mode'
   && toolStatus.value === 'done'
-  && props.step.planOnly === true
+  && planOnly.value
 ))
 
 /** Opens the whole text — the command as it ran, else the title — as a document tab. */
@@ -635,7 +824,7 @@ let imageRequest = 0
 async function loadImage() {
   const loader = navigation.loadWorkspaceImage
   if (!loader || !expanded.value) return
-  const path = String(props.step.previewPath ?? '').trim()
+  const path = String(previewFields.value.previewPath ?? '').trim()
   if (!path || !previewUrl.value) return
   if (imageStatus.value === 'ready' && loadedPath === path) return
   const request = ++imageRequest
@@ -663,7 +852,7 @@ async function loadImage() {
   imageStatus.value = 'ready'
 }
 
-watch([() => props.step.previewPath, expanded], () => void loadImage(), { immediate: true })
+watch([() => previewFields.value.previewPath, expanded], () => void loadImage(), { immediate: true })
 
 /** Whether the picture is drawn at all: `idle` and `ready` are the two that are. */
 const showsThumbnail = computed(() => imageStatus.value === 'idle' || imageStatus.value === 'ready')

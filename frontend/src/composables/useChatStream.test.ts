@@ -20,6 +20,8 @@ import {
   emptyContextRuntimeSignals,
   emptyPendingInputPreview,
   applyPlanUpdateToMessage,
+  answeredAskEntriesFromFacts,
+  cardFactsFrom,
   cancelPendingToolBlocks,
   computeWorkedDurationMs,
   formatRetryCountdown,
@@ -32,6 +34,7 @@ import {
   isSubagentDispatchTool,
   placeBeforeGateAnchor,
   previewFieldsFromMeta,
+  subagentBlocksFromTranscript,
   subagentCallView,
   workedLineOf,
   workedLineText,
@@ -45,6 +48,7 @@ import {
   toolStepFromPayload,
   toolStepFromRow,
   readableAnswerFrom,
+  type CardFacts,
   type ChatMessage,
   type SubagentCall,
   type SubagentToolStep,
@@ -4861,6 +4865,145 @@ describe('shell card and file diff facts', () => {
     // A row that carries neither keeps neither — an old row stays on its body.
     expect(toolStepFromRow({ toolStepId: 'c-old', partsJson: '[]' }).shellCard).toBeUndefined()
     expect(toolStepFromRow({ toolStepId: 'c-old', partsJson: '[]' }).fileDiff).toBeUndefined()
+  })
+})
+
+describe('card facts on every projection (plan 521B)', () => {
+  beforeAll(() => setLocale('en'))
+  afterAll(() => setLocale('en'))
+
+  const shellFacts: CardFacts = {
+    v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'make', durationMs: 1500,
+    result: {
+      shell: {
+        stdout: 'hello', stderr: '', exitCode: 0,
+        stdoutOmittedBytes: 0, stderrOmittedBytes: 0, omittedBytes: 0,
+        retrieveId: 0, spoolOmittedBytes: 0, files: [], notes: [],
+      },
+    },
+  }
+
+  it('rides a live payload into the step, running and settled alike', () => {
+    const running = { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'make' }
+    const started = toolStepFromPayload({
+      stepId: 's1', toolName: 'shell', summary: 'running make', cardFacts: running,
+    }, false, 'x')
+    expect(started.cardFacts).toEqual(running)
+    expect(started.cardFacts?.result).toBeUndefined()
+
+    const completed = toolStepFromPayload({ stepId: 's1', toolName: 'shell', summary: 'ran make', cardFacts: shellFacts }, true, 'x')
+    expect(completed.cardFacts).toEqual(shellFacts)
+
+    // A payload written before facts — or carrying a document this build does
+    // not read — carries none, and the card reads the legacy fields.
+    expect(toolStepFromPayload({ stepId: 's2', toolName: 'shell', shellCard: { stdout: 'ok', stderr: '', files: [], notes: [] } }, true, 'x').cardFacts).toBeUndefined()
+    expect(toolStepFromPayload({ stepId: 's3', toolName: 'shell', cardFacts: { v: 2, tool: 'shell' } }, true, 'x').cardFacts).toBeUndefined()
+    expect(toolStepFromPayload({ stepId: 's4', toolName: 'shell', cardFacts: '{"v":1,"tool":"shell"}' }, true, 'x').cardFacts).toBeUndefined()
+    expect(toolStepFromPayload({ stepId: 's5', toolName: 'shell', cardFacts: { v: 1 } }, true, 'x').cardFacts).toBeUndefined()
+  })
+
+  it('rides a stored row into the step, and closes the subagent worker projection', () => {
+    const row = toolStepFromRow({ toolStepId: 'c-1', partsJson: '[]', cardFacts: shellFacts })
+    expect(row.cardFacts).toEqual(shellFacts)
+    expect(toolStepFromRow({ toolStepId: 'c-1', partsJson: '[]' }).cardFacts).toBeUndefined()
+
+    const worker = [
+      { id: 'w-user', rowId: 1, role: 'user', content: 'run it' },
+      { id: 'w-call', rowId: 2, role: 'assistant', content: '', partsJson: JSON.stringify([{ type: 'tool_calls', tool_calls: [{ id: 'c-1', type: 'function', function: { name: 'shell', arguments: '{}' } }] }]) },
+      { id: 'w-tool', rowId: 3, role: 'tool', content: '{}', toolStepId: 'c-1', cardFacts: shellFacts, partsJson: JSON.stringify([{ type: 'tool_display', body: '**shell**', summary: 'ran make', tool_meta_json: JSON.stringify({ tool_name: 'shell', status: 'completed' }) }]) },
+    ] as unknown as Parameters<typeof subagentBlocksFromTranscript>[0]
+    const tool = subagentBlocksFromTranscript(worker).find((block) => block.kind === 'tool')
+    expect(tool && tool.kind === 'tool' ? tool.step.cardFacts : undefined).toEqual(shellFacts)
+  })
+
+  it('drops the not-run sentinel rows by their facts reason alone', () => {
+    // A row whose legacy body is gone still drops: the facts name the same
+    // verdict the sentinel body named (plan 521B).
+    for (const reason of ['steer_preempted', 'rejection_stopped', 'cancelled_before_start']) {
+      expect(isHiddenRunRow({ partsJson: '[]', cardFacts: { v: 1, tool: 'shell', status: 'not_run', reason } })).toBe(true)
+    }
+    expect(isHiddenRunRow({ partsJson: '[]', cardFacts: { v: 1, tool: 'shell', status: 'not_run', reason: 'other' } })).toBe(false)
+    // The legacy body still drops a row that predates facts.
+    expect(isHiddenRunRow({ partsJson: JSON.stringify([{ type: 'tool_display', body: STEER_PREEMPTED_KEY }]) })).toBe(true)
+
+    const issued = (id: string, toolName: string) => JSON.stringify([{ type: 'tool_calls', tool_calls: [{ id, type: 'function', function: { name: toolName, arguments: '{}' } }] }])
+    const historyRows = (cardFacts: CardFacts, toolName = 'shell') => [
+      { id: 'u1', rowId: 1, role: 'user', content: 'go' },
+      { id: 'a1', rowId: 2, role: 'assistant', content: '', partsJson: issued('call-s', toolName) },
+      { id: 't1', rowId: 3, role: 'tool', content: '{}', toolStepId: 'call-s', cardFacts, partsJson: JSON.stringify([{ type: 'tool_display', body: 'any body', tool_meta_json: JSON.stringify({ tool_name: toolName, status: 'completed' }) }]) },
+    ] as never
+    const toolBlocks = (rows: Parameters<typeof conversationFromTranscript>[0]) =>
+      conversationFromTranscript(rows).flatMap((message) => message.blocks ?? []).filter((block) => block.kind === 'tool')
+    // A delivered plan review closed its gate: the row draws nothing.
+    expect(toolBlocks(historyRows({ v: 1, tool: 'exit_plan_mode', status: 'denied', reason: 'plan_review_delivered' }, 'exit_plan_mode'))).toHaveLength(0)
+    // A cardless exit-plan answer with no feedback draws nothing either.
+    expect(toolBlocks(historyRows({ v: 1, tool: 'exit_plan_mode', status: 'denied' }, 'exit_plan_mode'))).toHaveLength(0)
+    // An ordinary settled call still draws its card, facts and all.
+    const drawn = toolBlocks(historyRows(shellFacts))
+    expect(drawn).toHaveLength(1)
+    expect(drawn[0].kind === 'tool' ? drawn[0].step.cardFacts : undefined).toEqual(shellFacts)
+  })
+
+  it('reads a settled question’s entries from the facts', () => {
+    const entries = answeredAskEntriesFromFacts({
+      v: 1, tool: 'user_interaction', status: 'completed',
+      result: { ask: {
+        questions: [
+          { header: 'Mode', question: 'Which mode?' },
+          { header: 'Scope', question: 'Which part?' },
+        ],
+        answers: [
+          { header: 'Mode', selections: ['Thorough'] },
+          { header: 'Scope', other: 'just the gateway' },
+        ],
+      } },
+    }, '(no answer)')
+    expect(entries).toEqual([
+      { question: 'Which mode?', answers: ['Thorough'] },
+      { question: 'Which part?', answers: ['just the gateway'] },
+    ])
+    expect(answeredAskEntriesFromFacts({ v: 1, tool: 'shell' })).toEqual([])
+  })
+
+  it('is not read from a document the page cannot trust', () => {
+    expect(cardFactsFrom({ v: 1, tool: 'shell' })?.tool).toBe('shell')
+    expect(cardFactsFrom({ v: 0, tool: 'shell' })).toBeUndefined()
+    expect(cardFactsFrom({ v: 1, tool: '   ' })).toBeUndefined()
+    expect(cardFactsFrom([{ v: 1, tool: 'shell' }])).toBeUndefined()
+  })
+
+  it('rides a live tool call’s facts from its start to its completion', async () => {
+    FakeChatWebSocket.instances = []
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    const stream = useChatStream()
+    try {
+      stream.sessionId.value = 'live-facts'
+      const pendingSend = stream.send('run it')
+      const socket = FakeChatWebSocket.instances[0]!
+      socket.open()
+      const runEvent = (id: string, sequence: number, type: string, payload: Record<string, unknown>) => socket.message({
+        op: 'run_event',
+        data: { id, sequence, type, run_id: 'run-facts', session_id: 'live-facts', created_at: `2026-06-14T00:00:0${sequence}.000Z`, payload },
+      })
+      runEvent('evt-0', 0, 'turn_started', {})
+      const running = { v: 1, tool: 'shell', status: 'running', action: 'Running', target: 'make' }
+      runEvent('evt-1', 1, 'tool_call_started', { toolName: 'shell', stepId: 'call-f', summary: 'running make', cardFacts: running })
+      runEvent('evt-2', 2, 'tool_output_delta', { stepId: 'call-f', text: 'compiling\n' })
+      const live = stream.messages.value.find((message) => message.runId === 'run-facts')?.blocks?.find((block) => block.kind === 'tool')
+      expect(live && live.kind === 'tool' ? live.step.cardFacts : undefined).toEqual(running)
+      expect(live && live.kind === 'tool' ? live.step.output : undefined).toBe('compiling\n')
+
+      runEvent('evt-3', 3, 'tool_call_completed', { toolName: 'shell', stepId: 'call-f', summary: 'ran make', displayBody: '**shell**\n\nhello', cardFacts: shellFacts })
+      const done = stream.messages.value.find((message) => message.runId === 'run-facts')?.blocks?.find((block) => block.kind === 'tool')
+      expect(done && done.kind === 'tool' ? done.step.cardFacts : undefined).toEqual(shellFacts)
+      runEvent('evt-4', 4, 'turn_completed', { text: 'done' })
+      socket.message({ op: 'run_completed', request_id: 'req-probe', run_id: 'run-facts', data: { text: 'done' } })
+      await pendingSend
+    } finally {
+      stream.dispose()
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
   })
 })
 

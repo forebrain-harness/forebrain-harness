@@ -30,11 +30,16 @@
  */
 import { computed } from 'vue'
 import { TaskItem } from '@repo/elements/task'
-import { answeredAskEntries } from '@/composables/useChatStream'
+import { answeredAskEntries, type AnsweredAskEntry } from '@/composables/useChatStream'
 
-const props = defineProps<{ text: string }>()
+const props = defineProps<{
+  /** The runtime's settled body, parsed for entries when the caller passes none. */
+  text: string
+  /** The settled entries themselves (the card facts' questions and answers, plan 521B). */
+  entries?: AnsweredAskEntry[]
+}>()
 
-const entries = computed(() => answeredAskEntries(props.text))
+const entries = computed(() => props.entries ?? answeredAskEntries(props.text))
 </script>
 
 <style scoped>
