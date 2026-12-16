@@ -1,0 +1,1154 @@
+{
+  "apply_patch_files": {
+    "v": 1,
+    "tool": "apply_patch",
+    "status": "completed",
+    "action": "Applied patch",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "apply_patch",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "apply_patch {\"patch\":\"*** Begin Patch\\n*** Update File: a.go\\n\"}",
+        "input": {
+          "patch": "*** Begin Patch\n*** Update File: a.go\n"
+        }
+      },
+      "shell": {
+        "exit_code": 0,
+        "files": [
+          {
+            "verb": "Updated",
+            "path": "a.go",
+            "added": 1,
+            "deleted": 0,
+            "unified_diff": "@@ -1 +1 @@\n+a\n"
+          }
+        ]
+      }
+    }
+  },
+  "canceled_call": {
+    "v": 1,
+    "tool": "shell",
+    "status": "canceled",
+    "action": "Canceled",
+    "target": "sleep 30",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "shell",
+        "status": "canceled",
+        "purpose": "Run a shell command requested by the agent.",
+        "invocation": "sleep 30",
+        "input": {
+          "command": "sleep 30"
+        }
+      },
+      "shell": {}
+    }
+  },
+  "capture_browser": {
+    "v": 1,
+    "tool": "capture",
+    "status": "completed",
+    "action": "Captured page",
+    "target": "https://example.com",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "capture",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "capture {\"mode\":\"browser\",\"url\":\"https://example.com\"}",
+        "input": {
+          "mode": "browser",
+          "url": "https://example.com"
+        }
+      },
+      "capture": {
+        "mode": "browser",
+        "url": "https://example.com"
+      }
+    }
+  },
+  "context_budget_done": {
+    "v": 1,
+    "tool": "context_budget",
+    "status": "completed",
+    "action": "Checked context budget",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "context_budget",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "context_budget"
+      }
+    }
+  },
+  "delta_running": {
+    "v": 1,
+    "tool": "shell",
+    "status": "running",
+    "action": "Running",
+    "target": "make"
+  },
+  "denied_with_words": {
+    "v": 1,
+    "tool": "shell",
+    "status": "denied",
+    "action": "Denied",
+    "target": "rm -rf vendor",
+    "deny_feedback": "use git clean instead",
+    "result": {
+      "meta": {
+        "tool_name": "shell",
+        "status": "denied",
+        "purpose": "Run a shell command requested by the agent.",
+        "invocation": "rm -rf vendor",
+        "input": {
+          "command": "rm -rf vendor"
+        },
+        "deny_feedback": "use git clean instead"
+      },
+      "shell": {}
+    }
+  },
+  "edit_file_edited": {
+    "v": 1,
+    "tool": "edit_file",
+    "status": "completed",
+    "action": "Edited",
+    "target": "/repo/a.go",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "edit_file",
+        "status": "completed",
+        "purpose": "Apply an exact text replacement to a file.",
+        "invocation": "edit /repo/a.go",
+        "input": {
+          "file_path": "/repo/a.go"
+        }
+      },
+      "file": {
+        "path": "/repo/a.go",
+        "diff": {
+          "path": "a.go",
+          "added": 2,
+          "deleted": 1,
+          "unified_diff": "@@ -1 +1 @@\n-a\n+b"
+        }
+      }
+    }
+  },
+  "enter_plan_mode_done": {
+    "v": 1,
+    "tool": "enter_plan_mode",
+    "status": "completed",
+    "action": "Entered plan mode",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "enter_plan_mode",
+        "status": "completed",
+        "purpose": "Inspect or update session planning context.",
+        "invocation": "enter_plan_mode reason=design the facts",
+        "input": {
+          "reason": "design the facts"
+        }
+      },
+      "plan": {
+        "mode": "plan"
+      }
+    }
+  },
+  "exit_plan_mode_done": {
+    "v": 1,
+    "tool": "exit_plan_mode",
+    "status": "completed",
+    "action": "Exited plan mode",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "exit_plan_mode",
+        "status": "completed",
+        "purpose": "Inspect or update session planning context.",
+        "invocation": "exit_plan_mode"
+      },
+      "plan": {
+        "mode": "agent",
+        "plan_file": "/tmp/plans/p/plan.md",
+        "message": "Exited plan mode. You can now make edits."
+      }
+    }
+  },
+  "exit_plan_mode_plan_only": {
+    "v": 1,
+    "tool": "exit_plan_mode",
+    "status": "completed",
+    "action": "Kept the plan",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "exit_plan_mode",
+        "status": "completed",
+        "purpose": "Inspect or update session planning context.",
+        "invocation": "exit_plan_mode",
+        "plan_only": true
+      },
+      "plan": {
+        "mode": "agent",
+        "plan_file": "/tmp/plans/p/q3.md",
+        "plan_only": true,
+        "message": "The user kept this plan as the deliverable."
+      }
+    }
+  },
+  "failed_call.Error": {
+    "v": 1,
+    "tool": "read_file",
+    "status": "failed",
+    "action": "Failed to read",
+    "target": "/repo/gone.go",
+    "duration_ms": 1500,
+    "error_reason": "execution",
+    "result": {
+      "meta": {
+        "tool_name": "read_file",
+        "status": "failed",
+        "purpose": "Read file content before reasoning or editing.",
+        "invocation": "read /repo/gone.go",
+        "input": {
+          "file_path": "/repo/gone.go"
+        }
+      },
+      "file": {
+        "path": "/repo/gone.go"
+      }
+    }
+  },
+  "intermediate_notes_read": {
+    "v": 1,
+    "tool": "intermediate_tool",
+    "status": "completed",
+    "action": "Read notes",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "intermediate_tool",
+        "status": "completed",
+        "purpose": "Record or review session-scoped intermediate notes during investigation and final synthesis.",
+        "invocation": "review intermediate notes",
+        "input": {
+          "action": "read"
+        }
+      },
+      "notes": {
+        "action": "read",
+        "text": "# findings\n- the card facts are bounded"
+      }
+    }
+  },
+  "list_usable_models_done": {
+    "v": 1,
+    "tool": "list_usable_models",
+    "status": "completed",
+    "action": "Listed usable models",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "list_usable_models",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "list_usable_models"
+      },
+      "peers": {
+        "text": "glm-5.3 (zhipuai) — thinking: low, high (default high) (current)",
+        "models": [
+          {
+            "provider": "zhipuai",
+            "model": "glm-5.3",
+            "efforts": [
+              "low",
+              "high"
+            ],
+            "default_effort": "high",
+            "current": true
+          }
+        ]
+      }
+    }
+  },
+  "lsp_definition": {
+    "v": 1,
+    "tool": "lsp",
+    "status": "completed",
+    "action": "Looked up",
+    "target": "definition Query",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "lsp",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "lsp {\"operation\":\"definition\",\"symbol\":\"Query\"}",
+        "input": {
+          "operation": "definition",
+          "symbol": "Query"
+        }
+      },
+      "lsp": {
+        "operation": "definition",
+        "result_count": 1,
+        "text": "/repo/q.go:10:5"
+      }
+    }
+  },
+  "mcp_tool_done": {
+    "v": 1,
+    "tool": "mcp__fs__list",
+    "status": "completed",
+    "action": "MCP",
+    "target": "fs.list",
+    "suffix": "path: /repo",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "mcp__fs__list",
+        "status": "completed",
+        "purpose": "Call an MCP server tool with the shown arguments.",
+        "invocation": "fs.list path: /repo",
+        "input": {
+          "path": "/repo"
+        }
+      },
+      "generic": {
+        "text": "a.go\nb.go\n"
+      }
+    }
+  },
+  "memories_note_saved": {
+    "v": 1,
+    "tool": "memories_add_ad_hoc_note",
+    "status": "completed",
+    "action": "Saved memory note",
+    "target": "extensions/ad_hoc/notes/memory.md",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "memories_add_ad_hoc_note",
+        "status": "completed",
+        "purpose": "Save a user-requested durable memory note.",
+        "invocation": "save memory note memory.md",
+        "input": {
+          "filename": "memory.md",
+          "note": "remember the card facts"
+        }
+      },
+      "memory": {
+        "text": "remember the card facts"
+      }
+    }
+  },
+  "memories_search_done": {
+    "v": 1,
+    "tool": "memories_search",
+    "status": "completed",
+    "action": "Searched memories",
+    "target": "\"card facts\"",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "memories_search",
+        "status": "completed",
+        "purpose": "Inspect durable memory notes.",
+        "invocation": "search memories \"card facts\"",
+        "input": {
+          "queries": [
+            "card facts"
+          ]
+        }
+      },
+      "memory": {
+        "rows": [
+          {
+            "label": "Notes"
+          },
+          {
+            "depth": 1,
+            "bullet": true,
+            "label": "Path",
+            "value": "extensions/ad_hoc/notes/a.md"
+          },
+          {
+            "depth": 2,
+            "label": "Line start",
+            "value": "1"
+          },
+          {
+            "depth": 2,
+            "label": "Line end",
+            "value": "2"
+          },
+          {
+            "depth": 2,
+            "label": "Note",
+            "value": "facts"
+          },
+          {
+            "label": "Truncated",
+            "value": "false"
+          }
+        ]
+      }
+    }
+  },
+  "migrated_unknown_tool": {
+    "v": 1,
+    "tool": "SendMessage",
+    "status": "completed",
+    "action": "Called",
+    "target": "SendMessage",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "SendMessage",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "SendMessage"
+      },
+      "generic": {
+        "text": "Message sent."
+      }
+    }
+  },
+  "not_run_cancelled": {
+    "v": 1,
+    "tool": "shell",
+    "status": "not_run",
+    "reason": "cancelled_before_start"
+  },
+  "not_run_plan_review": {
+    "v": 1,
+    "tool": "exit_plan_mode",
+    "status": "denied",
+    "reason": "plan_review_delivered"
+  },
+  "not_run_rejection_stopped": {
+    "v": 1,
+    "tool": "shell",
+    "status": "not_run",
+    "reason": "rejection_stopped"
+  },
+  "not_run_steer_preempted": {
+    "v": 1,
+    "tool": "shell",
+    "status": "not_run",
+    "reason": "steer_preempted"
+  },
+  "peer_list_done": {
+    "v": 1,
+    "tool": "peer_list",
+    "status": "completed",
+    "action": "Listed agents",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "peer_list",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "peer_list"
+      },
+      "peers": {
+        "peers": [
+          {
+            "name": "main",
+            "ref": "run-1",
+            "kind": "primary",
+            "status": "running",
+            "task": "review",
+            "display": "main [run-1]"
+          }
+        ]
+      }
+    }
+  },
+  "peer_send_done": {
+    "v": 1,
+    "tool": "peer_send",
+    "status": "completed",
+    "action": "Sent a message to",
+    "target": "main",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "peer_send",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "peer_send {\"message\":\"please review the plan\",\"to\":\"main\"}",
+        "input": {
+          "message": "please review the plan",
+          "to": "main"
+        }
+      },
+      "peers": {
+        "send": {
+          "message": "please review the plan",
+          "status": "sent",
+          "to": "main",
+          "peer_status": "running"
+        }
+      }
+    }
+  },
+  "present_files_done": {
+    "v": 1,
+    "tool": "present_files",
+    "status": "completed",
+    "action": "Delivered",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "present_files",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "present_files",
+        "deliverables": [
+          {
+            "id": "1",
+            "title": "report",
+            "name": "report.md",
+            "kind": "document",
+            "rel_path": "report.md",
+            "size": 1200
+          }
+        ]
+      }
+    }
+  },
+  "process_wait": {
+    "v": 1,
+    "tool": "process",
+    "status": "completed",
+    "action": "Waited for",
+    "target": "sleep 30",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "process",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "process {\"action\":\"wait\",\"command\":\"sleep 30\",\"id\":3}",
+        "input": {
+          "action": "wait",
+          "command": "sleep 30",
+          "id": 3
+        }
+      },
+      "process": {
+        "rows": [
+          {
+            "label": "Exit code",
+            "value": "0 — exited cleanly"
+          },
+          {
+            "label": "Running",
+            "value": "false"
+          }
+        ]
+      }
+    }
+  },
+  "provider_search_done": {
+    "v": 1,
+    "tool": "web_search",
+    "status": "completed",
+    "action": "Searched",
+    "target": "card facts budgets",
+    "result": {
+      "meta": {
+        "tool_name": "web_search",
+        "status": "completed",
+        "purpose": "Search the web through the model provider's own search tool.",
+        "invocation": "web_search card facts budgets",
+        "input": {
+          "query": "card facts budgets"
+        }
+      },
+      "web": {
+        "query": "card facts budgets"
+      }
+    }
+  },
+  "provider_search_running": {
+    "v": 1,
+    "tool": "web_search",
+    "status": "running",
+    "action": "Searching",
+    "result": {
+      "meta": {
+        "tool_name": "web_search",
+        "status": "running",
+        "purpose": "Search the web through the model provider's own search tool.",
+        "invocation": "web_search",
+        "agent_id": "agent-1"
+      }
+    }
+  },
+  "read_file_completed": {
+    "v": 1,
+    "tool": "read_file",
+    "status": "completed",
+    "action": "Read",
+    "target": "/repo/main.go",
+    "suffix": "lines 1-2",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "read_file",
+        "status": "completed",
+        "purpose": "Read file content before reasoning or editing.",
+        "invocation": "read /repo/main.go",
+        "input": {
+          "file_path": "/repo/main.go"
+        },
+        "result_lines": 2
+      },
+      "file": {
+        "path": "/repo/main.go",
+        "content": "1|package main\n2|\n"
+      }
+    }
+  },
+  "read_file_image": {
+    "v": 1,
+    "tool": "read_file",
+    "status": "completed",
+    "action": "Read",
+    "target": "/repo/pic.png",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "read_file",
+        "status": "completed",
+        "purpose": "Read file content before reasoning or editing.",
+        "invocation": "read /repo/pic.png",
+        "input": {
+          "file_path": "/repo/pic.png"
+        },
+        "preview_kind": "image",
+        "preview_path": "/repo/pic.png",
+        "preview_mime": "image/png",
+        "preview_width": 640,
+        "preview_height": 480,
+        "preview_bytes": 2048,
+        "preview_scaled": true
+      },
+      "file": {
+        "path": "/repo/pic.png"
+      }
+    }
+  },
+  "read_file_pdf": {
+    "v": 1,
+    "tool": "read_file",
+    "status": "completed",
+    "action": "Read",
+    "target": "/repo/doc.pdf",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "read_file",
+        "status": "completed",
+        "purpose": "Read file content before reasoning or editing.",
+        "invocation": "read /repo/doc.pdf",
+        "input": {
+          "file_path": "/repo/doc.pdf"
+        },
+        "preview_kind": "image",
+        "preview_path": "/repo/doc.pdf"
+      },
+      "file": {
+        "path": "/repo/doc.pdf",
+        "pdf_page_count": 3,
+        "pdf_rendered": 2,
+        "pdf_pages": [
+          1,
+          2
+        ]
+      }
+    }
+  },
+  "request_permissions_approved": {
+    "v": 1,
+    "tool": "request_permissions",
+    "status": "completed",
+    "action": "Requested permissions",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "request_permissions",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "request permissions",
+        "input": {
+          "reason": "write the plan"
+        }
+      },
+      "permissions": {
+        "status": "approved",
+        "scope": "turn",
+        "permissions": {
+          "file_system": {
+            "write": [
+              "/repo/plans"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "request_permissions_denied": {
+    "v": 1,
+    "tool": "request_permissions",
+    "status": "denied",
+    "action": "Permission request denied",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "request_permissions",
+        "status": "denied",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "request permissions"
+      },
+      "permissions": {
+        "status": "denied",
+        "reason": "denied by the permission policy",
+        "permissions": {
+          "network": {
+            "enabled": true
+          }
+        }
+      }
+    }
+  },
+  "retrieve_output_done": {
+    "v": 1,
+    "tool": "retrieve_output",
+    "status": "completed",
+    "action": "Retrieved saved output",
+    "target": "#7",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "retrieve_output",
+        "status": "completed",
+        "purpose": "Recover previously compressed tool output.",
+        "invocation": "retrieve saved output #7",
+        "input": {
+          "id": 7
+        }
+      },
+      "retrieve": {
+        "id": 7,
+        "text": "the recovered output"
+      }
+    }
+  },
+  "session_todo_set": {
+    "v": 1,
+    "tool": "session_todo",
+    "status": "completed",
+    "action": "Todo",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "session_todo",
+        "status": "completed",
+        "purpose": "Inspect or update session planning context.",
+        "invocation": "session_todo action=set",
+        "input": {
+          "action": "set"
+        }
+      },
+      "todo": {
+        "title": "Updated Plan",
+        "items": [
+          {
+            "id": "1",
+            "content": "build the facts",
+            "status": "completed"
+          },
+          {
+            "id": "2",
+            "content": "double-write them",
+            "status": "pending"
+          }
+        ]
+      }
+    }
+  },
+  "shell_failed_exit": {
+    "v": 1,
+    "tool": "shell",
+    "status": "completed",
+    "action": "Ran",
+    "target": "make",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "shell",
+        "status": "completed",
+        "purpose": "Run a shell command requested by the agent.",
+        "invocation": "make",
+        "input": {
+          "command": "make"
+        }
+      },
+      "shell": {
+        "stdout": "partial",
+        "stderr": "no rule to make target 'x'",
+        "exit_code": 2
+      }
+    }
+  },
+  "shell_ok": {
+    "v": 1,
+    "tool": "shell",
+    "status": "completed",
+    "action": "Ran",
+    "target": "make",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "shell",
+        "status": "completed",
+        "purpose": "Run a shell command requested by the agent.",
+        "invocation": "make",
+        "input": {
+          "command": "make"
+        }
+      },
+      "shell": {
+        "stdout": "hello",
+        "exit_code": 0
+      }
+    }
+  },
+  "shell_truncated_spooled": {
+    "v": 1,
+    "tool": "shell",
+    "status": "completed",
+    "action": "Ran",
+    "target": "make",
+    "duration_ms": 1500,
+    "retrieve_id": 7,
+    "result": {
+      "meta": {
+        "tool_name": "shell",
+        "status": "completed",
+        "purpose": "Run a shell command requested by the agent.",
+        "invocation": "make",
+        "input": {
+          "command": "make"
+        }
+      },
+      "shell": {
+        "stdout": "x",
+        "exit_code": 0,
+        "stdout_omitted_bytes": 412000,
+        "retrieve_id": 7
+      }
+    }
+  },
+  "skill_loaded_via_read": {
+    "v": 1,
+    "tool": "read_file",
+    "status": "completed",
+    "action": "Skill",
+    "target": "review",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "read_file",
+        "status": "completed",
+        "purpose": "Read file content before reasoning or editing.",
+        "invocation": "read /repo/.forebrain/skills/review/SKILL.md",
+        "input": {
+          "file_path": "/repo/.forebrain/skills/review/SKILL.md"
+        },
+        "category": "skill",
+        "skill_name": "review",
+        "skill_path": "/repo/.forebrain/skills/review/SKILL.md"
+      },
+      "skill": {
+        "name": "review",
+        "path": "/repo/.forebrain/skills/review/SKILL.md"
+      }
+    }
+  },
+  "skill_published": {
+    "v": 1,
+    "tool": "skill_publish",
+    "status": "completed",
+    "action": "Published skill",
+    "target": "deploy",
+    "suffix": "v3",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "skill_publish",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "publish skill deploy",
+        "input": {
+          "name": "deploy"
+        },
+        "skill_version": 3
+      },
+      "skill": {
+        "name": "deploy",
+        "version": 3
+      }
+    }
+  },
+  "started_running": {
+    "v": 1,
+    "tool": "shell",
+    "status": "running",
+    "action": "Running",
+    "target": "make",
+    "started_at_ms": 1000000
+  },
+  "subagent_run_done": {
+    "v": 1,
+    "tool": "subagent_run",
+    "status": "completed",
+    "action": "Ran subagents",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "subagent_run",
+        "status": "completed",
+        "purpose": "Execute this tool with the shown input.",
+        "invocation": "run look into the flaky test",
+        "input": {
+          "subagent_type": "explore",
+          "task": "look into the flaky test"
+        },
+        "subagent_call": {
+          "verb": "run",
+          "tasks": [
+            {
+              "index": 0,
+              "title": "look into the flaky test",
+              "agent_type": "explore"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "user_interaction_answered": {
+    "v": 1,
+    "tool": "user_interaction",
+    "status": "completed",
+    "action": "Asked user",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "user_interaction",
+        "status": "completed",
+        "purpose": "Ask the human for a structured decision.",
+        "invocation": "ask user",
+        "input": {
+          "questions": [
+            {
+              "header": "Mode",
+              "options": [
+                {
+                  "label": "Fast"
+                },
+                {
+                  "label": "Thorough"
+                }
+              ],
+              "question": "Which mode?"
+            }
+          ]
+        }
+      },
+      "ask": {
+        "questions": [
+          {
+            "header": "Mode",
+            "question": "Which mode?",
+            "options": [
+              "Fast",
+              "Thorough"
+            ]
+          }
+        ],
+        "answers": [
+          {
+            "header": "Mode",
+            "selections": [
+              "Thorough"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "user_interaction_declined": {
+    "v": 1,
+    "tool": "user_interaction",
+    "status": "denied",
+    "action": "User declined to answer questions",
+    "result": {
+      "meta": {
+        "tool_name": "user_interaction",
+        "status": "denied",
+        "purpose": "Ask the human for a structured decision.",
+        "invocation": "ask user",
+        "input": {
+          "questions": [
+            {
+              "header": "Mode",
+              "options": [
+                {
+                  "label": "Fast"
+                }
+              ],
+              "question": "Which mode?"
+            }
+          ]
+        }
+      },
+      "ask": {
+        "questions": [
+          {
+            "header": "Mode",
+            "question": "Which mode?",
+            "options": [
+              "Fast"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "web_fetch_done": {
+    "v": 1,
+    "tool": "web_fetch",
+    "status": "completed",
+    "action": "Fetched",
+    "target": "https://example.com/a",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "web_fetch",
+        "status": "completed",
+        "purpose": "Retrieve external information for the current task.",
+        "invocation": "fetch https://example.com/a",
+        "input": {
+          "url": "https://example.com/a"
+        }
+      },
+      "web": {
+        "url": "https://example.com/a",
+        "final_url": "https://example.com/a",
+        "status": 200,
+        "content_type": "text/markdown",
+        "text": "hello"
+      }
+    }
+  },
+  "web_fetch_no_body": {
+    "v": 1,
+    "tool": "web_fetch",
+    "status": "completed",
+    "action": "Fetched",
+    "target": "https://example.com/a",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "web_fetch",
+        "status": "completed",
+        "purpose": "Retrieve external information for the current task.",
+        "invocation": "fetch https://example.com/a",
+        "input": {
+          "url": "https://example.com/a"
+        }
+      },
+      "web": {
+        "url": "https://example.com/a"
+      }
+    }
+  },
+  "web_search_done": {
+    "v": 1,
+    "tool": "web_search",
+    "status": "completed",
+    "action": "Searched",
+    "target": "go test flags",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "web_search",
+        "status": "completed",
+        "purpose": "Retrieve external information for the current task.",
+        "invocation": "search \"go test flags\"",
+        "input": {
+          "query": "go test flags"
+        }
+      },
+      "web": {
+        "query": "go test flags",
+        "results": [
+          {
+            "title": "A",
+            "url": "https://a.example",
+            "snippet": "first"
+          },
+          {
+            "title": "B",
+            "url": "https://b.example",
+            "snippet": "second"
+          }
+        ]
+      }
+    }
+  },
+  "write_file_created": {
+    "v": 1,
+    "tool": "write_file",
+    "status": "completed",
+    "action": "Created",
+    "target": "/repo/a.go",
+    "duration_ms": 1500,
+    "result": {
+      "meta": {
+        "tool_name": "write_file",
+        "status": "completed",
+        "purpose": "Write complete file content.",
+        "invocation": "write /repo/a.go",
+        "input": {
+          "file_path": "/repo/a.go"
+        }
+      },
+      "file": {
+        "path": "/repo/a.go",
+        "diff": {
+          "path": "a.go",
+          "added": 5,
+          "deleted": 0,
+          "unified_diff": "@@ -0,0 +1,5 @@\n+package a\n"
+        }
+      }
+    }
+  }
+}

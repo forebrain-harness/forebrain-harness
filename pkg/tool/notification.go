@@ -64,6 +64,10 @@ func RunEventFromStep(ctx context.Context, sessionID, runID, channel string, evt
 		return event.RunEvent{}, false
 	}
 	meta := EnrichToolMeta(ctx, BuildToolMeta(evt))
+	// The facts are built once per event and carried verbatim on every
+	// boundary: the live payload, the replayed row and (through the persisted
+	// display part) a reloaded session all marshal the same document.
+	facts := CardFactsJSON(evt)
 	eventMeta := event.ToolCallMeta{
 		ToolName: meta.ToolName, Status: meta.Status,
 		DenyFeedback: meta.DenyFeedback,
@@ -108,7 +112,7 @@ func RunEventFromStep(ctx context.Context, sessionID, runID, channel string, evt
 		payload = event.ToolCallStartedPayload{
 			Kind: evt.Kind, StepID: stepID, Description: "tool " + evt.ToolName,
 			ToolName: evt.ToolName, Input: evt.Input,
-			Summary: strings.TrimSpace(SummarizeToolStep(evt)), ToolMeta: eventMeta,
+			Summary: strings.TrimSpace(SummarizeToolStep(evt)), DisplayFacts: facts, ToolMeta: eventMeta,
 		}
 	case event.RunEventToolOutputDelta:
 		chunk, _ := evt.Output["chunk"].(string)
@@ -117,7 +121,7 @@ func RunEventFromStep(ctx context.Context, sessionID, runID, channel string, evt
 		}
 		payload = event.ToolCallOutputDeltaPayload{
 			StepID: stepID, ToolName: evt.ToolName, Text: chunk, AgentID: meta.AgentID,
-			Summary: strings.TrimSpace(SummarizeToolStep(evt)), ToolMeta: eventMeta,
+			Summary: strings.TrimSpace(SummarizeToolStep(evt)), DisplayFacts: facts, ToolMeta: eventMeta,
 		}
 	case event.RunEventToolCompleted:
 		rendered, _ := BuildRenderedToolStepNotification(sessionID, runID, channel, evt)
@@ -137,7 +141,7 @@ func RunEventFromStep(ctx context.Context, sessionID, runID, channel string, evt
 			Output: evt.Output, Error: evt.Error, ErrorType: event.ClassifyToolError(evt.Error),
 			DisplayBody: body, ActionID: evt.ActionID, ActionKind: evt.ActionKind,
 			RetainAsHistory: evt.RetainAsHistory,
-			Summary:         strings.TrimSpace(SummarizeToolStep(evt)), ToolMeta: eventMeta,
+			Summary:         strings.TrimSpace(SummarizeToolStep(evt)), DisplayFacts: facts, ToolMeta: eventMeta,
 		}
 	default:
 		return event.RunEvent{}, false
