@@ -217,6 +217,16 @@
                         v-else-if="msg.role === 'user' && msg.origin === 'peer_status'"
                         :receipts="msg.peerReceipts ?? []"
                       />
+                      <!-- A background process's exit note (plans 518/519):
+                           the card the engine read out of the reminder, never
+                           the reader's bubble and never the reminder itself. -->
+                      <ProcessExitCard
+                        v-else-if="msg.role === 'user' && msg.origin === 'process'"
+                        :body="msg.processExitBody ?? ''"
+                        :failed="msg.processExitFailed === true"
+                        :exit-code="msg.processExitCode"
+                        :exit-signal="msg.processExitSignal"
+                      />
                       <!-- What the turn said and did (owner 2026-11-28): the
                            work behind one fold at the head of the turn, the
                            answer it ends on in the reader's own column. The
@@ -872,6 +882,7 @@ import ActivityFold, { type FoldState } from '@/components/chat/ActivityFold.vue
 import ActivityStep from '@/components/chat/ActivityStep.vue'
 import PeerMessageCard from '@/components/chat/PeerMessageCard.vue'
 import PeerDeliveryCard from '@/components/chat/PeerDeliveryCard.vue'
+import ProcessExitCard from '@/components/chat/ProcessExitCard.vue'
 import PeerHeldBanner from '@/components/chat/PeerHeldBanner.vue'
 import PeerDrawer from '@/components/chat/PeerDrawer.vue'
 import PeerMark from '@/components/chat/PeerMark.vue'
@@ -2862,6 +2873,9 @@ function messageBubbleRole(role: string): 'user' | 'assistant' {
  * nothing.
  */
 function messageHasBubble(msg: ChatMessage): boolean {
+  // A background process's exit note is drawn by its own card (plan 519),
+  // whatever its content carries.
+  if (msg.origin === 'process') return true
   if (String(msg.content ?? '').trim()) return true
   if (msg.attachments?.length) return true
   if (msg.role !== 'assistant') return false

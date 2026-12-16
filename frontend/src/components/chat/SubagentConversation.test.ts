@@ -268,6 +268,57 @@ describe('SubagentConversation', () => {
     expect(wrapper.find('[data-testid="subagent-user-message"]').exists()).toBe(false)
   })
 
+  // A background process's exit note a subagent was handed is a step on the
+  // activity line, like a letter: the conversation's own ProcessExitCard,
+  // never a bubble of the reader's words and never the model-facing reminder.
+  it('draws a process exit note on the activity line and never as the user’s bubble', () => {
+    const wrapper = mount(SubagentConversation, {
+      props: {
+        record: record({
+          blocks: [
+            { kind: 'prompt', text: 'probe the network' },
+            { kind: 'tool', step: { stepId: 'c1', toolName: 'shell', summary: 'ran ls', header: 'Ran ls', status: 'completed' } },
+            {
+              kind: 'process-exit', id: 'p1',
+              body: '`job`\nterminated by signal 9\n\nboom\n\nlog: /tmp/job.log',
+              failed: true, exitCode: 137, exitSignal: 9,
+            },
+            { kind: 'assistant', text: 'saw it exit', open: false },
+          ],
+        }),
+      },
+    })
+    // The call, the exit note and the answer hang on one line together.
+    expect(wrapper.findAllComponents(ActivityLine)).toHaveLength(1)
+    const card = wrapper.get('[data-testid="process-exit-card"]')
+    expect(card.attributes('data-state')).toBe('danger')
+    expect(card.text()).toContain('Background process exited')
+    expect(card.text()).toContain('`job`')
+    expect(card.text()).toContain('Exit code 137')
+    expect(card.text()).toContain('Signal 9')
+    const step = wrapper.find('.process-exit-step')
+    expect(step.exists()).toBe(true)
+    expect(step.find('[data-testid="process-exit-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="subagent-user-message"]').exists()).toBe(false)
+  })
+
+  it('draws a clean process exit note in its quiet state, reading no words in the body', () => {
+    const wrapper = mount(SubagentConversation, {
+      props: {
+        record: record({
+          blocks: [
+            { kind: 'prompt', text: 'probe the network' },
+            { kind: 'process-exit', id: 'p2', body: '`build`\nok', failed: false, exitCode: 0, exitSignal: 0 },
+          ],
+        }),
+      },
+    })
+    const card = wrapper.get('[data-testid="process-exit-card"]')
+    expect(card.attributes('data-state')).toBe('ok')
+    expect(card.text()).toContain('Exited')
+    expect(card.text()).toContain('Exit code 0')
+  })
+
   it('marks the nested dispatch the drawer has open', () => {
     const wrapper = mount(SubagentConversation, {
       props: {

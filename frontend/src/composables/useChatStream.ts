@@ -117,6 +117,15 @@ export interface ChatMessage {
   peerMark?: string
   peerTone?: number
   peerReceipts?: PeerReceipt[]
+  /**
+   * A background process's exit note (plan 518), read once by the engine: the
+   * card body and its exit facts. The surface never parses the notice or
+   * guesses the outcome from the body; absent for every other origin.
+   */
+  processExitBody?: string
+  processExitFailed?: boolean
+  processExitCode?: number
+  processExitSignal?: number
   /** The row's own creation time, in milliseconds, for a letter's header. */
   createdAt?: number
   turnDiffs?: TurnDiffData[]
@@ -766,6 +775,16 @@ function positiveNumberOrUndefined(raw: unknown): number | undefined {
   return Number.isFinite(value) && value > 0 ? value : undefined
 }
 
+/**
+ * optionalNumber keeps a finite number as it arrived, zero included: an exit
+ * code of 0 is a fact, not an absence. Empty or unreadable is absent.
+ */
+function optionalNumber(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : undefined
+}
+
 /** The first line of a prompt, as a ledger record's task name. */
 function firstLine(text: string): string {
   return String(text ?? '').split('\n').map((line) => line.trim()).find(Boolean) ?? ''
@@ -1307,6 +1326,12 @@ export function conversationFromTranscript(
         ...(row.peerMark ? { peerMark: row.peerMark } : {}),
         ...(row.peerTone !== undefined ? { peerTone: row.peerTone } : {}),
         ...(row.peerReceipts?.length ? { peerReceipts: row.peerReceipts } : {}),
+        // A background process's exit note (plan 518): the card reads these
+        // four facts the gateway read out of the reminder, never the reminder.
+        ...(row.processExitBody !== undefined ? { processExitBody: row.processExitBody } : {}),
+        ...(row.processExitFailed !== undefined ? { processExitFailed: row.processExitFailed } : {}),
+        ...(row.processExitCode !== undefined ? { processExitCode: row.processExitCode } : {}),
+        ...(row.processExitSignal !== undefined ? { processExitSignal: row.processExitSignal } : {}),
       })
       return
     }
@@ -1807,6 +1832,13 @@ export type TimelineBlock =
    * read no envelope. A surface never parses an envelope itself.
    */
   | { kind: 'letter'; id?: string; fromName?: string; mark?: string; tone?: number; body?: string; content: string; createdAt?: number }
+  /**
+   * A background process's exit note a subagent was handed (plan 518): the
+   * same card the conversation draws, on the activity line the way a letter
+   * is. The engine read the body and the exit facts from the note; a surface
+   * never parses it.
+   */
+  | { kind: 'process-exit'; id?: string; body: string; failed: boolean; exitCode?: number; exitSignal?: number }
   | { kind: 'assistant'; id?: string; text: string; open: boolean }
   | { kind: 'thinking'; id?: string; text: string; open: boolean; startedAt: number; durationMs?: number }
   | { kind: 'tool'; id?: string; step: SubagentToolStep }
@@ -3842,6 +3874,50 @@ export function useChatStream() {
   }
 
   /**
+   * applyProcessExitFiredEvent draws the card a background process's exit
+   * note opens its conversation with as the first row of the turn it started,
+   * the way a reload shows it once the history rows hold it (plans 518/519).
+   * The event is filed under the run the exit began, so projecting it there
+   * would draw a user turn inside the timeline of a run that has not answered
+   * yet.
+   *
+   * Only events after the observer bound say anything: the replay overlaps
+   * the history rows, which already carry the note as the user row the
+   * runtime wrote, so it is drawn only when it is new.
+   */
+  function applyProcessExitFiredEvent(evt: ForebrainRunEvent, historical: boolean) {
+    const sequence = Number(evt.sequence ?? 0)
+    if (historical || (sequence > 0 && sequence <= observerHighWater)) return
+    const payload = (evt.payload ?? {}) as Record<string, unknown>
+    const body = String(payload.processExitBody ?? payload.process_exit_body ?? '').trim()
+    if (!body) return
+    const rawFailed = payload.processExitFailed ?? payload.process_exit_failed
+    const failed = rawFailed === true
+    const exitCode = optionalNumber(payload.processExitCode ?? payload.process_exit_code)
+    const exitSignal = optionalNumber(payload.processExitSignal ?? payload.process_exit_signal)
+    const card: ChatMessage = {
+      id: `process-exit-${String(evt.id ?? '').trim() || Date.now()}`,
+      role: 'user',
+      content: body,
+      origin: 'process',
+      processExitBody: body,
+      processExitFailed: failed,
+      ...(exitCode !== undefined ? { processExitCode: exitCode } : {}),
+      ...(exitSignal !== undefined ? { processExitSignal: exitSignal } : {}),
+    }
+    // The turn it started may already have its answer row (the announcement
+    // arriving after turn_started, an out-of-order replay): the note is the
+    // turn's first line either way, so it goes ahead of that row.
+    const runId = String(evt.runId ?? '').trim()
+    const hostIndex = runId
+      ? messages.value.findIndex((message) => message.role === 'assistant' && String(message.runId ?? '').trim() === runId)
+      : -1
+    messages.value = hostIndex >= 0
+      ? [...messages.value.slice(0, hostIndex), card, ...messages.value.slice(hostIndex)]
+      : [...messages.value, card]
+  }
+
+  /**
    * applyBoundPeerHeld restores what a freshly bound page should be showing
    * above its composer: the peer messages waiting for the person. They are not
    * in the transcript — a held message only becomes a row once the person
@@ -4011,6 +4087,13 @@ export function useChatStream() {
     }
     if (String(evt.type) === 'heartbeat_fired') {
       if (rememberObservedEvent(evt)) applyHeartbeatFiredEvent(evt, historical)
+      return
+    }
+    // A background process's exit note that woke the conversation is the
+    // conversation's own live fact, filed under the run it started (plans
+    // 518/519): read here, the way the heartbeat's prompt is.
+    if (String(evt.type) === 'process_exit_fired') {
+      if (rememberObservedEvent(evt)) applyProcessExitFiredEvent(evt, historical)
       return
     }
     // A peer message's hold and settlement are the conversation's own facts,
@@ -4771,6 +4854,14 @@ export function useChatStream() {
           const peerMark = String(payload.peerMark ?? payload.peer_mark ?? '').trim()
           const peerTone = Number(payload.peerTone ?? payload.peer_tone ?? 0) || 0
           const peerBody = String(payload.peerBody ?? payload.peer_body ?? '').trim()
+          // A background process's exit note handed to this subagent (plan
+          // 518): the process card the conversation draws, never the user's
+          // block and never the model-facing reminder.
+          const processExitBody = String(payload.processExitBody ?? payload.process_exit_body ?? '').trim()
+          const rawProcessFailed = payload.processExitFailed ?? payload.process_exit_failed
+          const processExitFailed = rawProcessFailed === true
+          const processExitCode = optionalNumber(payload.processExitCode ?? payload.process_exit_code)
+          const processExitSignal = optionalNumber(payload.processExitSignal ?? payload.process_exit_signal)
           const delivered: TimelineBlock = origin === 'peer'
             ? {
                 kind: 'letter' as const,
@@ -4782,7 +4873,16 @@ export function useChatStream() {
                 ...(peerFromName ? { tone: peerTone } : {}),
                 ...(peerBody ? { body: peerBody } : {}),
               }
-            : { kind: 'user' as const, id: evt.id, text }
+            : origin === 'process'
+              ? {
+                  kind: 'process-exit' as const,
+                  id: evt.id,
+                  body: processExitBody,
+                  failed: processExitFailed,
+                  ...(processExitCode !== undefined ? { exitCode: processExitCode } : {}),
+                  ...(processExitSignal !== undefined ? { exitSignal: processExitSignal } : {}),
+                }
+              : { kind: 'user' as const, id: evt.id, text }
           updateSubagent(agentId, (entry) => ({
             ...entry,
             status: entry.status === 'waiting_input' ? 'running' : entry.status,
@@ -5901,6 +6001,15 @@ export function useChatStream() {
         // draws the card a reloaded page reads from the transcript instead of
         // an empty one (plan 420).
         const peerReceipts = peerReceiptList(payload.peerReceipts ?? payload.peer_receipts)
+        // A background process's exit note handed to the running turn (plans
+        // 518/519): the engine read the body and exit facts out of the note,
+        // so the card the page inserts reads like a reloaded one and never
+        // shows the model-facing reminder.
+        const processExitBody = String(payload.processExitBody ?? payload.process_exit_body ?? '').trim()
+        const rawProcessFailed = payload.processExitFailed ?? payload.process_exit_failed
+        const processExitFailed = rawProcessFailed === undefined ? undefined : rawProcessFailed === true
+        const processExitCode = optionalNumber(payload.processExitCode ?? payload.process_exit_code)
+        const processExitSignal = optionalNumber(payload.processExitSignal ?? payload.process_exit_signal)
         const inserted: ChatMessage[] = [
           {
             id: userId,
@@ -5913,6 +6022,10 @@ export function useChatStream() {
             ...(peerMark ? { peerMark } : {}),
             ...(peerFromName ? { peerTone } : {}),
             ...(peerReceipts.length ? { peerReceipts } : {}),
+            ...(processExitBody ? { processExitBody } : {}),
+            ...(processExitFailed !== undefined ? { processExitFailed } : {}),
+            ...(processExitCode !== undefined ? { processExitCode } : {}),
+            ...(processExitSignal !== undefined ? { processExitSignal } : {}),
           },
           { id: nextAnswerId, role: 'assistant', content: NOTHING_SAID_YET, runId },
         ]
@@ -6795,6 +6908,10 @@ export function useChatStream() {
               }
               if (String(runEvent.type) === 'heartbeat_fired') {
                 if (rememberObservedEvent(runEvent)) applyHeartbeatFiredEvent(runEvent, false)
+                return
+              }
+              if (String(runEvent.type) === 'process_exit_fired') {
+                if (rememberObservedEvent(runEvent)) applyProcessExitFiredEvent(runEvent, false)
                 return
               }
               if (PEER_EVENT_TYPES.has(String(runEvent.type))) {

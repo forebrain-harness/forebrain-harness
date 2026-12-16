@@ -953,6 +953,68 @@ describe('ChatView conversation bubbles', () => {
       }
     })
   }
+
+  // A background process's exit note is a card of its own (plan 519): the
+  // row's content is the model-facing reminder the runtime wrote, never the
+  // reader's words, so the thread draws the card the engine read out of it
+  // and never the reminder.
+  it('draws a background process exit note as its own card, never the model-facing reminder', async () => {
+    setLocale('en')
+    ;(fake as { messages: { value: unknown[] } }).messages.value = [
+      {
+        id: 'p1',
+        role: 'user',
+        origin: 'process',
+        content: '<system-reminder>\nBackground process 1 exited: job\nexit_code: 137\nexit_signal: 9\nlog: /tmp/job.log\nrecent_output:\nboom\n</system-reminder>',
+        processExitBody: '`job`\nterminated by signal 9\n\nboom\n\nlog: /tmp/job.log',
+        processExitFailed: true,
+        processExitCode: 137,
+        processExitSignal: 9,
+      },
+      { id: 'a1', role: 'assistant', content: 'checked the log' },
+    ]
+    const wrapper = await mountView()
+    await flushPromises()
+
+    const card = wrapper.find('[data-testid="process-exit-card"]')
+    expect(card.exists()).toBe(true)
+    expect(card.attributes('data-state')).toBe('danger')
+    expect(card.text()).toContain('Background process exited')
+    expect(card.text()).toContain('`job`')
+    expect(card.text()).toContain('Exit code 137')
+    expect(card.text()).toContain('Signal 9')
+    // Never the reader's bubble, and never the raw reminder.
+    expect(wrapper.find('.u-wrap').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('<system-reminder>')
+    wrapper.unmount()
+  })
+
+  // The card's colour reads the structured exit facts alone: a clean exit
+  // whose body happens to mention a failure stays the quiet card.
+  it('colours a clean process exit by its facts, not by the words in its body', async () => {
+    setLocale('en')
+    ;(fake as { messages: { value: unknown[] } }).messages.value = [
+      {
+        id: 'p2',
+        role: 'user',
+        origin: 'process',
+        content: '<system-reminder>\nBackground process 2 exited: build\n</system-reminder>',
+        processExitBody: '`build`\nexited with code 3 — failed tests',
+        processExitFailed: false,
+        processExitCode: 0,
+        processExitSignal: 0,
+      },
+    ]
+    const wrapper = await mountView()
+    await flushPromises()
+
+    const card = wrapper.find('[data-testid="process-exit-card"]')
+    expect(card.exists()).toBe(true)
+    expect(card.attributes('data-state')).toBe('ok')
+    expect(card.text()).toContain('Exited')
+    expect(card.text()).toContain('Exit code 0')
+    wrapper.unmount()
+  })
 })
 
 /**

@@ -1822,6 +1822,13 @@ const zh = {
   // 心跳、定时任务等替用户发出的消息：气泡上的一行标签，说明这句话不是用户刚打的。
   'chat.originHeartbeat': '由心跳发送',
   'chat.originCron': '由定时任务发送',
+  // 后台进程退出的专属卡（plans 518/519）：标题、状态与退出事实都来自网关
+  // 读出的结构化字段，界面不解析 system-reminder，也不从正文猜结果。
+  'chat.processExitTitle': '后台进程退出',
+  'chat.processExitFailed': '失败',
+  'chat.processExitFinished': '已退出',
+  'chat.processExitCode': '退出码 {code}',
+  'chat.processExitSignal': '信号 {signal}',
   // 跨进程协同（plan 200）：别的代理发来的消息、自己发出去的消息的结果、
   // 以及等你放行的那一条。身份块的两个字符与色调都由网关算好，界面只负责摆。
   'chat.peerSameTree': '同目录',
@@ -4556,6 +4563,14 @@ const en: Record<keyof typeof zh, string> = {
   'chat.retry': 'Retry',
   'chat.originHeartbeat': 'Sent by the heartbeat',
   'chat.originCron': 'Sent by a scheduled task',
+  // The background process exit card (plans 518/519): every word and the
+  // state come from the structured facts the gateway read; nothing here
+  // parses the reminder or guesses the outcome from the body.
+  'chat.processExitTitle': 'Background process exited',
+  'chat.processExitFailed': 'Failed',
+  'chat.processExitFinished': 'Exited',
+  'chat.processExitCode': 'Exit code {code}',
+  'chat.processExitSignal': 'Signal {signal}',
   // Cross-process coordination (plan 200). The identity block's characters and
   // tone are derived by the gateway; these are the interface's own words.
   'chat.peerSameTree': 'Same directory',

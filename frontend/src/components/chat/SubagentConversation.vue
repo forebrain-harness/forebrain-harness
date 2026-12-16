@@ -95,6 +95,21 @@
                 :created-at="block.createdAt"
               />
             </ChainOfThoughtStep>
+            <!-- A background process's exit note this subagent was handed
+                 (plans 518/519): the conversation's own card on the activity
+                 line, never a bubble of the reader's words and never the
+                 model-facing reminder. -->
+            <ChainOfThoughtStep v-else-if="block.kind === 'process-exit'" class="activity-step process-exit-step">
+              <template #icon>
+                <span class="process-exit-node" aria-hidden="true"><Terminal /></span>
+              </template>
+              <ProcessExitCard
+                :body="block.body"
+                :failed="block.failed"
+                :exit-code="block.exitCode"
+                :exit-signal="block.exitSignal"
+              />
+            </ChainOfThoughtStep>
             </template>
           </template>
         </ActivityLine>
@@ -207,7 +222,7 @@
  * holds it (SubagentTab).
  */
 import { computed } from 'vue'
-import { ChevronDown, ChevronUp, User } from 'lucide-vue-next'
+import { ChevronDown, ChevronUp, Terminal, User } from 'lucide-vue-next'
 import { Message, MessageContent, MessageResponse } from '@repo/elements/message'
 import { ChainOfThoughtStep } from '@repo/elements/chain-of-thought'
 import { Avatar, AvatarFallback } from '@repo/shadcn-vue/components/ui/avatar'
@@ -216,6 +231,7 @@ import ActivityFold from '@/components/chat/ActivityFold.vue'
 import ActivityStep from '@/components/chat/ActivityStep.vue'
 import PeerMark from '@/components/chat/PeerMark.vue'
 import PeerMessageCard from '@/components/chat/PeerMessageCard.vue'
+import ProcessExitCard from '@/components/chat/ProcessExitCard.vue'
 import RunWorkedLine from '@/components/chat/RunWorkedLine.vue'
 import RunPausedLine from '@/components/chat/RunPausedLine.vue'
 import RunStoppedLine from '@/components/chat/RunStoppedLine.vue'
@@ -273,12 +289,13 @@ const drawnBlocks = computed(() => props.record.blocks.filter((block) =>
 
 /** The turn's cards folded into activity-line runs, each run carrying where
  *  it starts in the drawn list so a block's fold id stays the one its
- *  persisted state was written under. A letter hangs on the line too — a step
- *  whose node is its sender — and only a subagent's transcript produces one,
- *  so the shared line table does not know it. */
+ *  persisted state was written under. A letter and a background process's
+ *  exit note hang on the line too — steps whose nodes are their own — and
+ *  only a subagent's transcript produces them, so the shared line table does
+ *  not know them. */
 const runs = computed(() => {
   let offset = 0
-  return groupActivityRuns(drawnBlocks.value, (block) => block.kind === 'letter' || blockOnActivityLine(block)).map((run) => {
+  return groupActivityRuns(drawnBlocks.value, (block) => block.kind === 'letter' || block.kind === 'process-exit' || blockOnActivityLine(block)).map((run) => {
     const start = offset
     offset += run.line ? run.items.length : 1
     return { ...run, start }
@@ -445,6 +462,42 @@ function toggleTask(block: TimelineBlock, index: number) {
   margin-left: 0;
   padding-left: 14px;
   font-size: 14px;
+}
+
+/* A process exit note's step: the same library step under the activity-step
+   class, with the quiet terminal mark as its node (the note is the engine's
+   report, not a step of the subagent's own work), and the card's own margins
+   given back to the line. */
+.process-exit-step {
+  gap: 12px;
+  animation: none;
+  min-width: 0;
+}
+
+.process-exit-step :deep(.flex-1) {
+  min-width: 0;
+}
+
+.process-exit-node {
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #f2f4f7;
+  box-shadow: inset 0 0 0 1.5px var(--forebrain-divider);
+  color: var(--forebrain-text-2);
+}
+
+.process-exit-node :deep(svg) {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.2;
+}
+
+.process-exit-step :deep(.process-exit) {
+  margin: 0;
 }
 </style>
 

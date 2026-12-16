@@ -62,6 +62,16 @@
           :created-at="msg.createdAt"
         />
         <PeerDeliveryCard v-else-if="msg.role === 'user' && msg.origin === 'peer_status'" :receipts="msg.peerReceipts ?? []" />
+        <!-- A background process's exit note (plans 518/519): the same card
+             the web thread draws, never the reader's bubble and never the
+             model-facing reminder. -->
+        <ProcessExitCard
+          v-else-if="msg.role === 'user' && msg.origin === 'process'"
+          :body="msg.processExitBody ?? ''"
+          :failed="msg.processExitFailed === true"
+          :exit-code="msg.processExitCode"
+          :exit-signal="msg.processExitSignal"
+        />
         <Message
           v-else-if="messageHasBubble(msg)"
           :from="messageBubbleRole(msg.role)"
@@ -262,6 +272,7 @@ import DiffView from '@/components/DiffView.vue'
 import GoalLine from '@/components/chat/GoalLine.vue'
 import PeerDeliveryCard from '@/components/chat/PeerDeliveryCard.vue'
 import PeerMessageCard from '@/components/chat/PeerMessageCard.vue'
+import ProcessExitCard from '@/components/chat/ProcessExitCard.vue'
 import RunErrorBlock from '@/components/chat/RunErrorBlock.vue'
 import ArtifactList from '@/components/chat/ArtifactList.vue'
 import type { ArtifactView } from '@/lib/artifacts'

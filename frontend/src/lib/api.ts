@@ -174,6 +174,13 @@ export interface ChatMessageRecord {
   peerMark?: string
   peerTone?: number
   peerReceipts?: import('@/composables/useChatStream').PeerReceipt[]
+  /** A background process's exit note (plan 518): the card body and the exit
+   *  facts the gateway read out of the note, so the page never parses the
+   *  reminder. Absent for every other origin. */
+  processExitBody?: string
+  processExitFailed?: boolean
+  processExitCode?: number
+  processExitSignal?: number
   /**
    * A tool row's or a `!cmd` row's own execution window; on a "worked" row —
    * the line that closes a run, after the last row it wrote — the run's clock.

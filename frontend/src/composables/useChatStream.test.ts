@@ -3461,6 +3461,36 @@ describe('conversation tool and approval timeline', () => {
     await pendingSend
   }))
 
+  // A background process's exit note handed to a running turn (plan 518): the
+  // engine read the body and the exit facts out of the note and sent them
+  // with the delivery, so a running page draws the same process card a reload
+  // draws instead of the model-facing reminder (plan 519).
+  it('draws a process exit note delivered to the running turn with its exit facts', withFakeWebSocket(async () => {
+    const { stream, socket, pendingSend } = await startLiveStream('live-process', 'run-process')
+
+    runEvent(socket, 'evt-1', 1, 'run-process', 'live-process', 'input_delivered', {
+      text: '<system-reminder>\nBackground process 1 exited: job\nexit_code: 137\nexit_signal: 9\nlog: /tmp/job.log\nrecent_output:\nboom\n</system-reminder>',
+      origin: 'process',
+      process_exit_body: '`job`\nterminated by signal 9\n\nboom\n\nlog: /tmp/job.log',
+      process_exit_failed: true,
+      process_exit_code: 137,
+      process_exit_signal: 9,
+    })
+
+    const note = stream.messages.value.find((message) => message.origin === 'process')
+    expect(note).toMatchObject({
+      role: 'user',
+      origin: 'process',
+      processExitBody: '`job`\nterminated by signal 9\n\nboom\n\nlog: /tmp/job.log',
+      processExitFailed: true,
+      processExitCode: 137,
+      processExitSignal: 9,
+    })
+
+    endTurn(socket, 'evt-done', 2, 'run-process', 'live-process')
+    await pendingSend
+  }))
+
   it('draws a goal as it runs: its lines, its rounds apart, and its check off the conversation', withFakeWebSocket(async () => {
     const { stream, socket, pendingSend } = await startLiveStream('live-goal', 'run-goal')
     const host = () => stream.messages.value.find((message) => message.runId === 'run-goal')
@@ -5304,6 +5334,227 @@ describe('a heartbeat turn in its conversation', () => {
     ])
     expect(conversation[0]).toMatchObject({ role: 'user', content: 'anything new?', origin: 'heartbeat' })
     expect(conversation[2].origin).toBeUndefined()
+  })
+})
+
+/**
+ * A background process's exit note (plans 518/519) reaches the conversation on
+ * four paths: the reloaded row, a steer delivered to a running turn, a
+ * subagent's delivery, and the announcement that wakes an idle conversation.
+ * Every path must land on the same card facts, and the announcement must not
+ * draw what the history rows (or a replay up to the bind's high water) already
+ * hold.
+ */
+describe('a background process exit is drawn as its own card', () => {
+  beforeAll(() => setLocale('en'))
+  afterAll(() => setLocale('en'))
+
+  const noteText = '<system-reminder>\nBackground process 1 exited: job\nexit_code: 137\nexit_signal: 9\nlog: /tmp/job.log\nrecent_output:\nboom\n</system-reminder>'
+  const exitBody = '`job`\nterminated by signal 9\n\nboom\n\nlog: /tmp/job.log'
+  const exitPayload = {
+    process_exit_body: exitBody,
+    process_exit_failed: true,
+    process_exit_code: 137,
+    process_exit_signal: 9,
+  }
+
+  it('copies the four process-exit facts off a stored user row', () => {
+    const conversation = conversationFromTranscript([
+      {
+        id: 'p1', rowId: 1, role: 'user', content: noteText, origin: 'process',
+        processExitBody: exitBody, processExitFailed: true, processExitCode: 137, processExitSignal: 9,
+      },
+      { id: 'a1', rowId: 2, role: 'assistant', content: 'checked the log' },
+      {
+        id: 'p2', rowId: 3, role: 'user', content: '<system-reminder>\nBackground process 2 exited: ok\n</system-reminder>',
+        origin: 'process', processExitBody: '`ok`\nexited with code 0', processExitFailed: false, processExitCode: 0, processExitSignal: 0,
+      },
+      { id: 'u1', rowId: 4, role: 'user', content: 'hello' },
+    ] as unknown as Parameters<typeof conversationFromTranscript>[0])
+
+    expect(conversation[0]).toMatchObject({
+      id: 'p1', role: 'user', origin: 'process', content: noteText,
+      processExitBody: exitBody, processExitFailed: true, processExitCode: 137, processExitSignal: 9,
+    })
+    // A clean exit's zeros are facts too: `0` and `false` are copied, not
+    // dropped as absent.
+    expect(conversation[2]).toMatchObject({
+      id: 'p2', origin: 'process', processExitBody: '`ok`\nexited with code 0',
+      processExitFailed: false, processExitCode: 0, processExitSignal: 0,
+    })
+    // A row of another origin carries none of them.
+    expect(conversation[3].processExitBody).toBeUndefined()
+    expect(conversation[3].processExitFailed).toBeUndefined()
+  })
+
+  it('replays a subagent process exit note as a process-exit block, not the user’s block', async () => {
+    const chatMessagesSpy = vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue([
+      { id: 'user-1', role: 'user', content: 'first', runId: '' },
+      { id: 'assistant-1', role: 'assistant', content: 'first answer', runId: 'parent-1' },
+    ])
+    const sessionEventsSpy = vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({
+      sessionId: 'session-1', nextCursor: 4, highWater: 4, hasMore: false, schemaVersion: 1,
+      events: [
+        { id: 'spawn-1', sequence: 1, schemaVersion: 1, sessionId: 'session-1', runId: 'child-1', type: 'subagent_spawned', createdAt: '2026-09-06T00:00:01Z', payload: { agentId: 'agent-1', agentType: 'explore', taskId: 'task-1', task: 'watch the job', parentRunId: 'parent-1', executionId: 'exec-1' } },
+        { id: 'note-1', sequence: 2, schemaVersion: 1, sessionId: 'session-1', runId: 'child-1', type: 'subagent_input_delivered', createdAt: '2026-09-06T00:00:02Z', payload: { agentId: 'agent-1', executionId: 'exec-1', text: noteText, origin: 'process', ...exitPayload } },
+        { id: 'ended-1', sequence: 3, schemaVersion: 1, sessionId: 'session-1', runId: 'child-1', type: 'subagent_ended', createdAt: '2026-09-06T00:00:03Z', payload: { agentId: 'agent-1', agentType: 'explore', taskId: 'task-1', parentRunId: 'parent-1', executionId: 'exec-1', status: 'ok' } },
+      ],
+    } as never)
+    const legacySpy = vi.spyOn(forebrainApi, 'sessionSubagentHistory').mockResolvedValue({ sessionId: 'session-1', records: [] })
+    try {
+      const stream = useChatStream()
+      stream.sessionId.value = 'session-1'
+      await stream.loadMessages('session-1')
+
+      const agent = stream.subagents.value.find((record) => record.agentId === 'agent-1')
+      expect(agent?.blocks.map((block) => block.kind)).toEqual(['prompt', 'process-exit', 'worked'])
+      expect(agent?.blocks.find((block) => block.kind === 'process-exit')).toMatchObject({
+        id: 'note-1',
+        body: exitBody,
+        failed: true,
+        exitCode: 137,
+        exitSignal: 9,
+      })
+    } finally {
+      chatMessagesSpy.mockRestore()
+      sessionEventsSpy.mockRestore()
+      legacySpy.mockRestore()
+    }
+  })
+
+  function observerEvent(socket: FakeChatWebSocket, id: string, sequence: number, runId: string, type: string, payload: Record<string, unknown>) {
+    socket.message({
+      op: 'run_event',
+      data: { id, sequence, type, run_id: runId, session_id: 's1', created_at: '2026-12-16T08:00:00Z', payload },
+    })
+  }
+
+  async function bindStream(opts: { rows?: unknown[]; events?: unknown[]; highWater?: number } = {}) {
+    const rows = opts.rows ?? []
+    const events = opts.events ?? []
+    const highWater = opts.highWater ?? events.length
+    FakeChatWebSocket.instances = []
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    const spies = [
+      vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue(rows as never),
+      vi.spyOn(forebrainApi, 'sessionMode').mockResolvedValue({ mode: 'agent', phase: '' }),
+      vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({
+        sessionId: 's1', nextCursor: events.length, highWater: events.length, hasMore: false, schemaVersion: 1, events,
+      } as never),
+      vi.spyOn(forebrainApi, 'sessionSubagentHistory').mockResolvedValue({ sessionId: 's1', records: [] }),
+    ]
+    const stream = useChatStream()
+    stream.switchToSession('s1')
+    await vi.waitFor(() => expect(stream.historyLoading.value).toBe(false))
+    const observer = FakeChatWebSocket.instances[0]!
+    observer.open()
+    observer.message({ op: 'session_bound', session_id: 's1', data: { cursor: events.length, high_water: highWater } })
+    const restore = () => {
+      for (const spy of spies) spy.mockRestore()
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+    return { stream, observer, restore }
+  }
+
+  // The idle conversation is woken by the exit, not reloaded: the card has to
+  // appear from the announcement alone, as the first row of the turn it
+  // started, and a duplicate delivery must not draw it twice.
+  it('draws the card a process exit wakes an idle conversation with, without a reload, once', async () => {
+    const { stream, observer, restore } = await bindStream({ highWater: 5 })
+    try {
+      expect(stream.messages.value).toEqual([])
+      observerEvent(observer, 'evt-fired', 6, 'run-wake', 'process_exit_fired', exitPayload)
+      expect(stream.messages.value).toHaveLength(1)
+      expect(stream.messages.value[0]).toMatchObject({
+        id: 'process-exit-evt-fired',
+        role: 'user',
+        origin: 'process',
+        content: exitBody,
+        processExitBody: exitBody,
+        processExitFailed: true,
+        processExitCode: 137,
+        processExitSignal: 9,
+      })
+      // The reconnect's duplicate of the same event draws nothing more.
+      observerEvent(observer, 'evt-fired', 6, 'run-wake', 'process_exit_fired', exitPayload)
+      expect(stream.messages.value).toHaveLength(1)
+    } finally {
+      restore()
+    }
+  })
+
+  // Whichever order the announcement and the turn's start reach the page, the
+  // card is the turn's first line and appears exactly once.
+  it('draws the same single card whether the announcement arrives before or after turn_started', async () => {
+    const before = await bindStream({ highWater: 5 })
+    try {
+      observerEvent(before.observer, 'evt-fired', 6, 'run-wake', 'process_exit_fired', exitPayload)
+      observerEvent(before.observer, 'evt-turn', 7, 'run-wake', 'turn_started', {})
+      expect(before.stream.messages.value.map((message) => message.role)).toEqual(['user', 'assistant'])
+      expect(before.stream.messages.value[0]).toMatchObject({ origin: 'process', processExitBody: exitBody })
+      expect(before.stream.messages.value[1]).toMatchObject({ role: 'assistant', runId: 'run-wake' })
+    } finally {
+      before.restore()
+    }
+
+    const after = await bindStream({ highWater: 5 })
+    try {
+      observerEvent(after.observer, 'evt-turn', 6, 'run-wake', 'turn_started', {})
+      observerEvent(after.observer, 'evt-fired', 7, 'run-wake', 'process_exit_fired', exitPayload)
+      expect(after.stream.messages.value.map((message) => message.role)).toEqual(['user', 'assistant'])
+      expect(after.stream.messages.value[0]).toMatchObject({ origin: 'process', processExitBody: exitBody })
+      expect(after.stream.messages.value[1]).toMatchObject({ role: 'assistant', runId: 'run-wake' })
+      expect(after.stream.messages.value.filter((message) => message.origin === 'process')).toHaveLength(1)
+    } finally {
+      after.restore()
+    }
+  })
+
+  // The wake turn persists the note as a user row right after its start, and
+  // the announcement is durable too: a page that loads those rows and then
+  // replays the announcement across its bind draws the card once.
+  it('draws a process exit already in the history once, when the announcement replays across the bind', async () => {
+    const rows = [
+      { id: 'row-p1', rowId: 1, role: 'user', content: noteText, origin: 'process', processExitBody: exitBody, processExitFailed: true, processExitCode: 137, processExitSignal: 9 },
+      { id: 'row-a1', rowId: 2, role: 'assistant', content: 'checked the log' },
+    ]
+    const events = [
+      { id: 'evt-fired', sequence: 2, schemaVersion: 1, sessionId: 's1', runId: 'run-wake', type: 'process_exit_fired', createdAt: '2026-12-16T08:00:00Z', payload: exitPayload },
+    ]
+    const { stream, observer, restore } = await bindStream({ rows, events, highWater: 2 })
+    try {
+      expect(stream.messages.value.filter((message) => message.origin === 'process')).toHaveLength(1)
+      expect(stream.messages.value[0]).toMatchObject({ id: 'row-p1', origin: 'process', processExitBody: exitBody })
+      // A replay up to the bind's high water describes a turn the rows hold.
+      observerEvent(observer, 'evt-replayed', 2, 'run-wake', 'process_exit_fired', exitPayload)
+      expect(stream.messages.value.filter((message) => message.origin === 'process')).toHaveLength(1)
+      // Nor does a late duplicate of the same event after the bind.
+      observerEvent(observer, 'evt-replayed', 2, 'run-wake', 'process_exit_fired', exitPayload)
+      expect(stream.messages.value).toHaveLength(2)
+    } finally {
+      restore()
+    }
+  })
+
+  it('draws a subagent’s process exit note as a process-exit block on the live path too', async () => {
+    const { stream, observer, restore } = await bindStream({ highWater: 1 })
+    try {
+      observerEvent(observer, 'evt-spawn', 2, 'child-1', 'subagent_spawned', {
+        agent_id: 'agent-1', agent_type: 'explore', task_id: 'task-1', task: 'watch the job', parent_run_id: 'parent-1', execution_id: 'exec-1',
+      })
+      observerEvent(observer, 'evt-note', 3, 'child-1', 'subagent_input_delivered', {
+        agent_id: 'agent-1', execution_id: 'exec-1', text: noteText, origin: 'process', ...exitPayload,
+      })
+      const agent = stream.subagents.value.find((record) => record.agentId === 'agent-1')
+      expect(agent?.blocks.map((block) => block.kind)).toEqual(['prompt', 'process-exit'])
+      expect(agent?.blocks.find((block) => block.kind === 'process-exit')).toMatchObject({
+        id: 'evt-note', body: exitBody, failed: true, exitCode: 137, exitSignal: 9,
+      })
+      expect(agent?.blocks.some((block) => block.kind === 'user')).toBe(false)
+    } finally {
+      restore()
+    }
   })
 })
 

@@ -6,6 +6,7 @@ import ApprovalCard from '@/components/chat/ApprovalCard.vue'
 import DiffView from '@/components/DiffView.vue'
 import PeerDeliveryCard from '@/components/chat/PeerDeliveryCard.vue'
 import PeerMessageCard from '@/components/chat/PeerMessageCard.vue'
+import ProcessExitCard from '@/components/chat/ProcessExitCard.vue'
 import SlashPickerCard from '@/components/chat/SlashPickerCard.vue'
 import SubagentCallCard from '@/components/chat/SubagentCallCard.vue'
 import ThinkingCard from '@/components/chat/ThinkingCard.vue'
@@ -163,6 +164,53 @@ describe('the webview thread', () => {
     expect(wrapper.findComponent(PeerMessageCard).exists()).toBe(true)
     expect(wrapper.findComponent(PeerDeliveryCard).exists()).toBe(true)
     await expectSoon(wrapper, '评审意见')
+  })
+
+  // A background process's exit note (plans 518/519): the web thread's own
+  // card, reading the structured facts the engine derived — never a bubble of
+  // the reader's words and never the model-facing reminder.
+  it('renders a background process exit note as the shared card, not the reminder', () => {
+    const wrapper = threadOf(
+      {
+        id: 'px1',
+        role: 'user',
+        origin: 'process',
+        content: '<system-reminder>\nBackground process 1 exited: job\nexit_code: 137\nexit_signal: 9\nlog: /tmp/job.log\nrecent_output:\nboom\n</system-reminder>',
+        processExitBody: '`job`\nterminated by signal 9\n\nboom\n\nlog: /tmp/job.log',
+        processExitFailed: true,
+        processExitCode: 137,
+        processExitSignal: 9,
+      },
+      {
+        id: 'px2',
+        role: 'user',
+        origin: 'process',
+        content: '<system-reminder>\nBackground process 2 exited: build\n</system-reminder>',
+        processExitBody: '`build`\n0 — exited cleanly',
+        processExitFailed: false,
+        processExitCode: 0,
+        processExitSignal: 0,
+      },
+    )
+    const cards = wrapper.findAllComponents(ProcessExitCard)
+    expect(cards).toHaveLength(2)
+    expect(cards[0].props()).toMatchObject({
+      body: '`job`\nterminated by signal 9\n\nboom\n\nlog: /tmp/job.log',
+      failed: true, exitCode: 137, exitSignal: 9,
+    })
+    expect(cards[1].props()).toMatchObject({
+      body: '`build`\n0 — exited cleanly',
+      failed: false, exitCode: 0, exitSignal: 0,
+    })
+    const elements = wrapper.findAll('[data-testid="process-exit-card"]')
+    expect(elements).toHaveLength(2)
+    expect(elements[0].attributes('data-state')).toBe('danger')
+    expect(elements[0].text()).toContain('`job`')
+    expect(elements[1].attributes('data-state')).toBe('ok')
+    expect(elements[1].text()).toContain('`build`')
+    // Never the reader's bubble, and never the raw reminder.
+    expect(wrapper.find('.wv-user-bubble').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('<system-reminder>')
   })
 
   it('hands the turn diff to the shared diff view', () => {
