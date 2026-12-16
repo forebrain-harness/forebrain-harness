@@ -64,6 +64,12 @@ type OpenOptions struct {
 	EnableChannels    bool
 	EnableTelemetry   bool
 	EnableApprovalTTL bool
+	// StepCards is the facts-first card renderer (tool.StepCardViews) the
+	// composition edge injects (plan 521C): the surfaces read it back through
+	// Environment.StepCards. Nil composes a process whose surfaces render
+	// through the legacy producers — a test's process, or a wiring that
+	// predates the injection.
+	StepCards tool.StepCardViews
 	// ReplicaKind is what this process records about itself in fb_run_owners
 	// (plan 213 §3.1): state.RunOwnerKindGateway or
 	// state.RunOwnerKindTerminal. Empty derives it from SessionSource.
@@ -117,6 +123,11 @@ type Environment struct {
 	Foreground    *session.Locker
 	Control       *run.Controller
 	sessionSource string
+	// stepCards is the facts-first card renderer the composition edge
+	// injected (OpenOptions.StepCards); read through StepCards. It rides as
+	// an interface value typed in pkg/tool, so no surface gains an import and
+	// this package's own dependency set does not grow.
+	stepCards tool.StepCardViews
 	// ChannelMigrationNotes are the channels that were enabled when the retired
 	// primary-agent-level configuration was removed at startup, so the startup
 	// banner can say so once.
@@ -646,6 +657,7 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 		source = memory.SessionSourceWebchat
 	}
 	env := &Environment{Root: root, LaunchDir: launchDir, LaunchProject: launchProject, noLaunchProject: opts.NoLaunchProject, SQL: sqlDB, Sandbox: safety.NewManager(), Foreground: session.NewLocker(), Control: run.NewController(), sessionSource: source, telShutdown: shutdownTel, ChannelMigrationNotes: channelMigrationBannerNotes(channelMigrationNotes), configFingerprint: configFingerprint, runtimeConfigFromDB: opts.Config == nil}
+	env.setStepCards(opts.StepCards)
 	env.SetRawConfig(loaded)
 	// The environment's own runner is the primary agent's: it serves no
 	// conversation — every conversation runs on its project's runner (see

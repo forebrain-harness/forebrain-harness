@@ -231,6 +231,10 @@ func BuildRenderedToolStepNotification(sessionID, runID, channel string, evt Ste
 		NotificationType: typ,
 		ToolName:         strings.TrimSpace(evt.ToolName),
 		ToolUseID:        strings.TrimSpace(evt.StepID),
+		// The step's own facts ride every tool-step notification from 521A's
+		// double write on: a hook reads the card as data beside the prose, and
+		// a facts-first renderer (StepCardViews) rebuilds the body from them.
+		Facts: CardFactsJSON(evt),
 	}
 	// typ only ever carries tool_result/tool_error/tool_started, so this
 	// notification is always transcript-role "tool".
@@ -239,6 +243,7 @@ func BuildRenderedToolStepNotification(sessionID, runID, channel string, evt Ste
 		DisplayBody:    displayBody,
 		ToolMeta:       EnrichToolMeta(nil, BuildToolMeta(evt)),
 		TranscriptRole: "tool",
+		Facts:          input.Facts,
 	}, true
 }
 
@@ -418,6 +423,12 @@ type NotificationHookInput struct {
 	NotificationType string `json:"notification_type"`
 	ToolName         string `json:"tool_name,omitempty"`
 	ToolUseID        string `json:"tool_use_id,omitempty"`
+	// Facts is the call's versioned structured card facts (CardFacts JSON),
+	// riding beside the prose Message (plan 521C). A hook that wants the card
+	// as data reads this; every older consumer keeps reading the message. The
+	// keyed notifications (BuildNotificationHookInput) never set it, so their
+	// JSON — an external contract — stays byte-for-byte what it was.
+	Facts json.RawMessage `json:"facts,omitempty"`
 }
 
 type RenderedNotification struct {
@@ -425,6 +436,30 @@ type RenderedNotification struct {
 	DisplayBody    string
 	ToolMeta       ToolMeta
 	TranscriptRole string
+	// Facts is the same facts document the input carries, for a surface that
+	// renders the card body itself from the rendered notification.
+	Facts json.RawMessage
+}
+
+// StepCardViews is the facts-first card renderer a surface consumes through
+// its process environment (plan 521C, R7): the interface the surfaces here
+// define, an implementation the cardview package provides, and the
+// composition root injects. A surface without one — a test, or a wiring that
+// predates the injection — renders through the legacy producers below and
+// reads no facts.
+type StepCardViews interface {
+	// ToolStepNotification renders one tool step's user notification: the
+	// same visibility gates, title, type and transcript role
+	// BuildRenderedToolStepNotification applies, with the call's facts carried
+	// on the result and its input.
+	ToolStepNotification(sessionID, runID, channel string, evt StepEvent) (RenderedNotification, bool)
+	// StepBody renders a settled step's display body from the facts document
+	// it names. It is the facts-first form of FormatToolStepResult: what the
+	// facts vouch for renders from the facts, and what their bounded contract
+	// cannot carry renders from the step event's own formatter, so a step
+	// whose display part was never stored still draws its card instead of its
+	// raw model-facing output.
+	StepBody(factsJSON json.RawMessage, evt StepEvent, maxBytes int) string
 }
 
 type NotificationHook interface {

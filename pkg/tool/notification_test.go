@@ -42,6 +42,73 @@ func TestBuildNotificationHookInputDropsUnknownOrEmptyNotifications(t *testing.T
 	}
 }
 
+// The keyed notifications are an external contract (plan 521C): their JSON
+// must stay byte-for-byte what it was when the facts field joined the input —
+// the keyed builder never sets facts, and omitempty keeps it out of the wire
+// form.
+func TestKeyedNotificationJSONStaysVerbatim(t *testing.T) {
+	in, ok := BuildNotificationHookInput(NotificationRequest{
+		Key:       "rate-limit-warning",
+		Message:   "approaching the usage limit",
+		SessionID: "sess-1",
+		RunID:     "run-1",
+		Channel:   "webchat",
+	})
+	if !ok {
+		t.Fatalf("expected notification")
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	want := `{"hook_event_name":"Notification","session_id":"sess-1","run_id":"run-1","channel":"webchat",` +
+		`"message":"approaching the usage limit","title":"Rate Limit","notification_type":"rate_limit_warning"}`
+	if string(raw) != want {
+		t.Fatalf("keyed notification JSON changed:\n got %s\nwant %s", raw, want)
+	}
+	if in.Facts != nil {
+		t.Fatalf("keyed notification must carry no facts, got %s", in.Facts)
+	}
+}
+
+// A tool step's notification carries its facts beside the prose message, from
+// 521A's double write on; a keyed notification carries none.
+func TestToolStepNotificationCarriesFacts(t *testing.T) {
+	in, ok := BuildToolStepHookInput("s1", "r1", "webchat", StepEvent{
+		Kind:     StepKindToolCompleted,
+		StepID:   "tool-9",
+		ToolName: "read_file",
+		Input:    map[string]any{"file_path": "/tmp/a.go"},
+		Output:   map[string]any{"preview_text": "package main", "preview_kind": "file"},
+	})
+	if !ok {
+		t.Fatalf("expected tool step input")
+	}
+	if len(in.Facts) == 0 {
+		t.Fatalf("tool step input must carry facts")
+	}
+	facts, ok := ParseCardFacts(in.Facts)
+	if !ok {
+		t.Fatalf("facts do not parse: %s", in.Facts)
+	}
+	if facts.Tool != "read_file" || facts.Status != "completed" {
+		t.Fatalf("unexpected facts identity: %+v", facts)
+	}
+	rendered, ok := BuildRenderedToolStepNotification("s1", "r1", "webchat", StepEvent{
+		Kind:     StepKindToolCompleted,
+		StepID:   "tool-9",
+		ToolName: "read_file",
+		Input:    map[string]any{"file_path": "/tmp/a.go"},
+		Output:   map[string]any{"preview_text": "package main", "preview_kind": "file"},
+	})
+	if !ok {
+		t.Fatalf("expected rendered notification")
+	}
+	if string(rendered.Facts) != string(rendered.Input.Facts) {
+		t.Fatalf("rendered facts and input facts must be the same document")
+	}
+}
+
 func TestNotifyToolStepHookBuildsNotificationPayload(t *testing.T) {
 	var got NotificationHookInput
 	hook := FuncNotificationHook(func(ctx context.Context, in NotificationHookInput) error {

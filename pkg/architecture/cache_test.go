@@ -218,6 +218,12 @@ var fanOutBudgets = map[string]fanOutBudget{
 	"session": {current: 6, target: 6},
 	"turn":    {current: 12, target: 12},
 	"run":     {current: 14, target: 12}, // over by two
+	// The card layer (plan 521C) reaches exactly its one Layer-2 input: the
+	// facts and the display vocabulary pkg/tool owns (its payload types ride
+	// inside tool's own event types). Its consumers hold it behind
+	// tool.StepCardViews, so neither surface's fan-out grows; this ceiling
+	// keeps the layer itself from becoming a second engine.
+	"cardview": {current: 1, target: 1},
 
 	// The composition root gained pkg/mcp as a deliberate direct dependency:
 	// resolving the session's effective MCP list (project files, consents,
@@ -396,7 +402,14 @@ var packageLayer = map[string]int{
 	// imports it directly (see fanOutBudgets["tool"] and
 	// sameLayerEdges["tool"]).
 	"tool": 2, "pdf": 2, "hook": 2, "mcp": 2, "event": 2, "assembly": 2, "safety": 2, "skill": 2, "memory": 2, "migrate": 2, "lsp": 2,
-	"session": 3, "turn": 3, "run": 3,
+	// Layer 3. cardview is the shared Go UI layer for a tool card (plan 521
+	// R7): it renders the display pieces a card is drawn from out of the
+	// facts pkg/tool derives, and imports only the layers below it. Like
+	// session/turn/run it connects upward only through an injected interface
+	// — the StepCardViews port its consumers define in pkg/tool, which the
+	// composition root wires from the cardview implementation.
+	"cardview": 3,
+	"session":  3, "turn": 3, "run": 3,
 	"process": 4,
 	"tui":     5, "gateway": 5,
 	// pkg/subscription is the sign-in registry every surface drives, and it
