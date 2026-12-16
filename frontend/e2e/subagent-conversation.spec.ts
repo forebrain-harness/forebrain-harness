@@ -296,11 +296,13 @@ test('a subagent run hangs on the activity line, and its cut head opens in the d
     ${event(session, 'run-e2e-sub-line', 'e2e-sub-line-tool-start', 'tool_call_started', {
       step_id: 'call-sub-line', tool_name: 'shell', summary: `ran ${command}`,
       input: { command },
+      display_facts: { v: 1, tool: 'shell', status: 'running', action: 'Running', target: command },
       tool_meta: { tool_name: 'shell', status: 'running', agent_id: 'subagent-e2e-line' },
     }, (now - 25) * 1000)}
     ${event(session, 'run-e2e-sub-line', 'e2e-sub-line-tool-done', 'tool_call_completed', {
-      step_id: 'call-sub-line', tool_name: 'shell', summary: `ran ${command}`, display_body: 'ok',
+      step_id: 'call-sub-line', tool_name: 'shell', summary: `ran ${command}`,
       duration_seconds: 4.2,
+      display_facts: { v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: command, duration_ms: 4200 },
       tool_meta: { tool_name: 'shell', status: 'completed', agent_id: 'subagent-e2e-line' },
     }, (now - 20) * 1000)}
     ${event(session, 'run-e2e-sub-line', 'e2e-sub-line-end', 'subagent_ended', {

@@ -111,6 +111,7 @@ test('a fanout card carries its tasks, their clocks, and nothing raw', async ({ 
     }, (now - 5) * 1000)}
     ${event(session, 'run-e2e-fanout', 'e2e-tool-b', 'tool_call_started', {
       step_id: 'call-e2e-tool-b', tool_name: 'read', summary: 'reading the catalog',
+      display_facts: { v: 1, tool: 'read', status: 'running', action: 'Reading', target: 'the catalog' },
       tool_meta: { tool_name: 'read', status: 'running', agent_id: 'subagent-e2e-b', invocation: 'read pkg/catalog/dir.go' },
     }, (now - 4) * 1000)}
   `)

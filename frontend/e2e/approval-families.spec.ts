@@ -185,21 +185,21 @@ function gateAssistantRow(session: string, runId: string, calls: { id: string; n
 
 /** A stored tool row holding a call open on the reader (the engine's own
  *  awaiting record), so the reload draws the waiting card the live page had.
- *  Its meta carries the call's input, as the engine's rows do — the card head
- *  reads the object of the sentence from there (pkg/tool DisplayHeaderParts). */
+ *  Its meta carries the call's input, as the engine's rows do, and its card
+ *  facts carry the head the card draws (plan 521E). */
 function gateAwaitingRow(
   session: string,
   runId: string,
   callId: string,
   toolName: string,
-  summary: string,
+  facts: Record<string, unknown>,
   input: Record<string, unknown> | undefined,
   atSec: number,
 ): string {
   const meta = { tool_name: toolName, status: 'awaiting approval', ...(input ? { input } : {}) }
   const parts = [
     { tool_call_id: callId, type: 'tool_result_meta' },
-    { type: 'tool_display', summary, body: '', tool_meta_json: JSON.stringify(meta) },
+    { type: 'tool_display', facts_json: JSON.stringify(facts), tool_meta_json: JSON.stringify(meta) },
   ]
   return `INSERT INTO fb_messages(session_id, run_id, role, content, parts, tool_step_id, tool_meta_json, created_at)
     VALUES('${session}', '${runId}', 'tool', '${sqlJson({})}', '${sqlJson(parts)}', '${callId}', '${sqlJson(meta)}', ${atSec});`
@@ -238,16 +238,20 @@ test('a waiting gate hangs on its own call, and the refusal follows the family',
       { id: 'call-rm', name: 'shell', args: { command: 'rm -rf build/ && go build ./...' } },
       { id: 'call-perms', name: 'request_permissions', args: { request_permissions: true } },
     ], now - 55)}
-    ${gateAwaitingRow(session, runId, 'call-rm', 'shell', 'running rm -rf build/ && go build ./...', { command: 'rm -rf build/ && go build ./...' }, now - 50)}
-    ${gateAwaitingRow(session, runId, 'call-perms', 'request_permissions', 'requesting permissions', { request_permissions: true }, now - 49)}
+    ${gateAwaitingRow(session, runId, 'call-rm', 'shell', {
+      v: 1, tool: 'shell', status: 'awaiting approval', action: 'Running', target: 'rm -rf build/ && go build ./...',
+    }, { command: 'rm -rf build/ && go build ./...' }, now - 50)}
+    ${gateAwaitingRow(session, runId, 'call-perms', 'request_permissions', {
+      v: 1, tool: 'request_permissions', status: 'awaiting approval', action: 'Requesting permissions',
+    }, { request_permissions: true }, now - 49)}
     ${gateEvent(session, runId, 'e2e-rm-start', 'tool_call_started', {
       step_id: 'call-rm', tool_name: 'shell',
-      header_parts: { action: 'Running', target: 'rm -rf build/ && go build ./...' },
+      display_facts: { v: 1, tool: 'shell', status: 'awaiting approval', action: 'Running', target: 'rm -rf build/ && go build ./...' },
       tool_meta: { tool_name: 'shell', status: 'awaiting approval', input: { command: 'rm -rf build/ && go build ./...' } },
     }, (now - 50) * 1000)}
     ${gateEvent(session, runId, 'e2e-perms-start', 'tool_call_started', {
       step_id: 'call-perms', tool_name: 'request_permissions',
-      header_parts: { action: 'Requesting permissions' },
+      display_facts: { v: 1, tool: 'request_permissions', status: 'awaiting approval', action: 'Requesting permissions' },
       tool_meta: { tool_name: 'request_permissions', status: 'awaiting approval', input: { request_permissions: true } },
     }, (now - 49) * 1000)}
     ${gateEvent(session, runId, 'e2e-rm-gate', 'approval_requested', {
@@ -312,20 +316,24 @@ test('a waiting gate hangs on its own call, and the refusal follows the family',
   // the gate hung on. A reload draws a finished call from its transcript row
   // (a historical tool_call_completed replays nothing: useChatStream treats it
   // as transcript-backed), so the seeded run records the denial the way the
-  // engine's own completion row carries it: the row's meta turns denied and
-  // keeps the user's words (pkg/run toolDisplayState → BuildToolMeta).
+  // engine's own completion row carries it: the row's facts and meta turn
+  // denied and keep the user's words (pkg/run toolDisplayState → BuildToolMeta).
   const deniedMeta = {
     tool_name: 'shell',
     status: 'denied',
     deny_feedback: '改成移到 trash/',
     input: { command: 'rm -rf build/ && go build ./...' },
   }
+  const deniedFacts = {
+    v: 1, tool: 'shell', status: 'denied', action: 'Denied', target: 'rm -rf build/ && go build ./...',
+    deny_feedback: '改成移到 trash/',
+  }
   sqlite(`
     UPDATE fb_messages
        SET tool_meta_json = '${sqlJson(deniedMeta)}',
            parts = '${sqlJson([
              { tool_call_id: 'call-rm', type: 'tool_result_meta' },
-             { type: 'tool_display', summary: 'running rm -rf build/ && go build ./...', body: '', tool_meta_json: JSON.stringify(deniedMeta) },
+             { type: 'tool_display', facts_json: JSON.stringify(deniedFacts), tool_meta_json: JSON.stringify(deniedMeta) },
            ])}'
      WHERE session_id = '${session}' AND tool_step_id = 'call-rm';
   `)

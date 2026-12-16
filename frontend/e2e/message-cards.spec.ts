@@ -56,23 +56,23 @@ function saidRow(session: string, runId: string, text: string, atSec: number): s
 }
 
 /**
- * A stored tool row answering one call: the completion card's own summary and
- * body (what the surface showed), and the facts the card reads.
+ * A stored tool row answering one call: the call's card facts — the same
+ * `facts_json` document a live step persists (plan 521E) — and the row meta
+ * the engine records beside them.
  */
 function toolRow(
   session: string,
   runId: string,
   callId: string,
   toolName: string,
-  summary: string,
-  body: string,
+  facts: Record<string, unknown>,
   atSec: number,
   input?: Record<string, unknown>,
 ): string {
   const meta = { tool_name: toolName, status: 'completed', ...(input ? { input } : {}) }
   const parts = [
     { tool_call_id: callId, type: 'tool_result_meta' },
-    { type: 'tool_display', summary, body, tool_meta_json: JSON.stringify(meta) },
+    { type: 'tool_display', facts_json: JSON.stringify(facts), tool_meta_json: JSON.stringify(meta) },
   ]
   return `INSERT INTO fb_messages(session_id, run_id, role, content, parts, tool_step_id, tool_meta_json, created_at)
     VALUES('${session}', '${runId}', 'tool', '${sqlJson({ ok: true })}', '${sqlJson(parts)}', '${callId}',
@@ -107,11 +107,11 @@ test('a long call keeps a one-line header; the whole command opens from the eye'
 
   const session = await seedProjectSession(page, 'message-cards-head')
   const now = Math.floor(Date.now() / 1000)
-  // The engine's summary for a shell call is `ran <the whole command>`, which
-  // is exactly what used to stretch the header into a paragraph.
   const command = 'go vet -tags fts5 $(go list ./pkg/... | grep -v third_party) && go test -tags fts5 -count=1 -race ./pkg/tool ./pkg/tui ./pkg/safety ./pkg/gateway'
-  const longSummary = `ran ${command}`
-  const shortSummary = 'ran ls'
+  const shellFacts = (target: string, stdout: string) => ({
+    v: 1, tool: 'shell', status: 'completed', action: 'Ran', target, duration_ms: 1500,
+    result: { shell: { stdout, stderr: '', exit_code: 0, stdout_omitted_bytes: 0, stderr_omitted_bytes: 0, omitted_bytes: 0, retrieve_id: 0, spool_omitted_bytes: 0, files: [], notes: [] } },
+  })
   sqlite(`
     INSERT INTO fb_runs (id, session_id, input_text, status, created_at, updated_at)
       VALUES ('run-e2e-cards-head', '${session}', 'check the tree', 'done', ${now - 60}, ${now - 60});
@@ -122,8 +122,8 @@ test('a long call keeps a one-line header; the whole command opens from the eye'
       { id: 'call-long', name: 'shell', args: { command } },
       { id: 'call-short', name: 'shell', args: { command: 'ls' } },
     ], now - 45)}
-    ${toolRow(session, 'run-e2e-cards-head', 'call-long', 'shell', longSummary, 'ok', now - 40, { command })}
-    ${toolRow(session, 'run-e2e-cards-head', 'call-short', 'shell', shortSummary, 'README.md', now - 39, { command: 'ls' })}
+    ${toolRow(session, 'run-e2e-cards-head', 'call-long', 'shell', shellFacts(command, 'ok\n'), now - 40, { command })}
+    ${toolRow(session, 'run-e2e-cards-head', 'call-short', 'shell', shellFacts('ls', 'README.md\n'), now - 39, { command: 'ls' })}
   `)
 
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
@@ -194,7 +194,7 @@ test('the todo card says 更新待办 in a Chinese interface', async ({ page }) 
     ${assistantRow(session, 'run-e2e-cards-todo', [
       { id: 'call-todo', name: 'session_todo', args: { action: 'update' } },
     ], now - 50)}
-    ${toolRow(session, 'run-e2e-cards-todo', 'call-todo', 'session_todo', 'updated 1 todo', 'Updated Plan', now - 45)}
+    ${toolRow(session, 'run-e2e-cards-todo', 'call-todo', 'session_todo', { v: 1, tool: 'session_todo', status: 'completed', action: 'Updating todo' }, now - 45)}
     ${event(session, 'run-e2e-cards-todo', 'e2e-cards-plan-updated', 'plan_updated', {
       title: 'Updated Plan',
       completed: 0,
@@ -411,10 +411,24 @@ test('an answered question card keeps the question and the answer, and its head 
 
   const session = await seedProjectSession(page, 'message-cards-ask-done')
   const now = Math.floor(Date.now() / 1000)
-  // What the engine prints for a finished question card: the question in its
-  // own words, then the answer — never the question's header, which is only a
-  // lookup key.
-  const body = '这次改动怎么交付？\n  → 设计方案并开发实施\n要动哪些范围？\n  → TUI'
+  // What the engine's ask facts carry for a finished question card: the
+  // question in its own words, then the answer — never the question's header,
+  // which is only a lookup key.
+  const askFacts = {
+    v: 1, tool: 'user_interaction', status: 'completed', action: 'Asked user',
+    result: {
+      ask: {
+        questions: [
+          { header: '交付方式', question: '这次改动怎么交付？' },
+          { header: '修改范围', question: '要动哪些范围？' },
+        ],
+        answers: [
+          { header: '交付方式', selections: ['设计方案并开发实施'] },
+          { header: '修改范围', selections: ['TUI'] },
+        ],
+      },
+    },
+  }
   sqlite(`
     INSERT INTO fb_runs (id, session_id, input_text, status, created_at, updated_at)
       VALUES ('run-e2e-cards-ask-done', '${session}', 'ask me', 'done', ${now - 60}, ${now - 60});
@@ -423,7 +437,7 @@ test('an answered question card keeps the question and the answer, and its head 
     ${assistantRow(session, 'run-e2e-cards-ask-done', [
       { id: 'call-ask', name: 'user_interaction', args: { questions: [] } },
     ], now - 50)}
-    ${toolRow(session, 'run-e2e-cards-ask-done', 'call-ask', 'user_interaction', 'asked user', body, now - 45)}
+    ${toolRow(session, 'run-e2e-cards-ask-done', 'call-ask', 'user_interaction', askFacts, now - 45)}
   `)
 
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
@@ -460,15 +474,60 @@ test('a tool with no card of its own lists its answer, never the JSON it arrived
   await page.addInitScript(() => localStorage.setItem('forebrain-locale', 'zh'))
   await signIn(page)
 
-  // Replay: what a live generic card stored (the formatter's "output:" block),
-  // and what a session migrated from Claude Code keeps — a bare JSON answer
-  // and a WebSearch answer with its links in JSON arrays.
+  // Replay: the card facts each call leaves behind (plan 521E) — a roster, a
+  // sent message, a tool this build has no card for, and a web search's
+  // results — and never the JSON the model saw.
   const session = await seedProjectSession(page, 'message-cards-answers')
   const now = Math.floor(Date.now() / 1000)
-  const roster = '{"self":"parent","agents":[{"name":"proj-99","kind":"terminal","status":"idle","cwd":"/work/proj","same_tree":true,"active_ago":"20m"}]}'
-  const envelope = ['output:', '', '```json', JSON.stringify({ output: roster }, null, 2), '```'].join('\n')
-  const sent = '{"success":true,"message":"Resuming agent aacb0c9","resumedAgentId":"aacb0c98b12b26520","pin":{"id":"aacb0c98b12b26520","ref":"13d70d"}}'
-  const links = 'Web search results for query: "kimi caching"\n\nLinks: [{"title":"Context Caching 正式公测","url":"https://platform.kimi.com/blog/posts/context-caching"}]\n\nKimi caches a prefix.'
+  const rosterFacts = {
+    v: 1, tool: 'peer_list', status: 'completed', action: 'Listed agents',
+    result: {
+      peers: {
+        rows: [],
+        peers: [{
+          name: 'proj-99', kind: 'terminal', status: 'idle', cwd: '/work/proj',
+          same_tree: true, active_ago: '20m', display: 'proj-99', mark: '99', tone: 1,
+        }],
+      },
+    },
+  }
+  const peerSendFacts = {
+    v: 1, tool: 'peer_send', status: 'completed', action: 'Sent a message to', target: 'proj-ff',
+    result: {
+      peers: {
+        rows: [],
+        send: {
+          message: '还在改 open.go 第 146 行附近的 Close()\n大约 10 分钟',
+          status: 'delivered', to: 'proj-ff', peer_status: 'busy', mark: 'ff', tone: 2,
+        },
+      },
+    },
+  }
+  const sendFacts = {
+    v: 1, tool: 'SendMessage', status: 'completed', action: 'Called', target: 'SendMessage',
+    result: {
+      generic: {
+        rows: [
+          { depth: 0, label: 'Success', value: 'true' },
+          { depth: 0, label: 'Message', value: 'Resuming agent aacb0c9' },
+        ],
+      },
+    },
+  }
+  const searchFacts = {
+    v: 1, tool: 'web_search', status: 'completed', action: 'Searched', target: 'kimi caching',
+    result: {
+      web: {
+        query: 'kimi caching',
+        parsed: true,
+        results: [{
+          title: 'Context Caching 正式公测',
+          url: 'https://platform.kimi.com/blog/posts/context-caching',
+          snippet: 'Kimi caches a prefix.',
+        }],
+      },
+    },
+  }
   sqlite(`
     INSERT INTO fb_runs (id, session_id, input_text, status, created_at, updated_at)
       VALUES ('run-e2e-answers', '${session}', 'who is around', 'done', ${now - 60}, ${now - 60});
@@ -480,10 +539,10 @@ test('a tool with no card of its own lists its answer, never the JSON it arrived
       { id: 'call-send', name: 'SendMessage', args: { to: 'aacb0c9' } },
       { id: 'call-search', name: 'web_search', args: { query: 'kimi caching' } },
     ], now - 50)}
-    ${toolRow(session, 'run-e2e-answers', 'call-roster', 'peer_list', 'ran peer_list', envelope, now - 45)}
-    ${toolRow(session, 'run-e2e-answers', 'call-peer-send', 'peer_send', 'ran peer_send', '{"status":"delivered","to":"proj-ff","peer_status":"busy"}', now - 44, { to: 'proj-ff', message: '还在改 open.go 第 146 行附近的 Close()\n大约 10 分钟' })}
-    ${toolRow(session, 'run-e2e-answers', 'call-send', 'SendMessage', 'SendMessage', sent, now - 43)}
-    ${toolRow(session, 'run-e2e-answers', 'call-search', 'web_search', 'searched kimi caching', links, now - 42)}
+    ${toolRow(session, 'run-e2e-answers', 'call-roster', 'peer_list', rosterFacts, now - 45)}
+    ${toolRow(session, 'run-e2e-answers', 'call-peer-send', 'peer_send', peerSendFacts, now - 44, { to: 'proj-ff', message: '还在改 open.go 第 146 行附近的 Close()\n大约 10 分钟' })}
+    ${toolRow(session, 'run-e2e-answers', 'call-send', 'SendMessage', sendFacts, now - 43)}
+    ${toolRow(session, 'run-e2e-answers', 'call-search', 'web_search', searchFacts, now - 42)}
   `)
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
   await openTurnFold(page)
@@ -567,54 +626,47 @@ test('a shell card shows only its output, and a truncated one opens the whole of
   const session = await seedProjectSession(page, 'message-cards-shell')
   const now = Math.floor(Date.now() / 1000)
   const command = 'go vet -tags fts5 ./pkg/gateway/... && go test -tags fts5 ./pkg/gateway/... -run Session'
-  // What formatShellStep writes for a failed, truncated run: the two streams
-  // in fences, the truncation note, then the output JSON carrying the exit
-  // and the retrieval id.
-  const shellBody = [
-    '**shell**',
-    '',
-    'input:',
-    '',
-    '```json',
-    `{"command": ${JSON.stringify(command)}}`,
-    '```',
-    '',
-    'stdout:',
-    '',
-    '```text',
-    'ok  github.com/forebrain-harness/forebrain-harness/pkg/gateway	1.204s',
-    '```',
-    '',
-    'stderr:',
-    '',
-    '```text',
-    'pkg/gateway/ws.go:81:15: too many arguments in call to ControlPlaneTokenFromRequest',
-    '```',
-    '',
-    'preview truncated: stdout omitted 421888 bytes',
-    '',
-    'output:',
-    '',
-    '```json',
-    '{',
-    '  "exit_code": 1,',
-    '  "stdout_omitted_bytes": 421888,',
-    '  "retrieve_id": 31',
-    '}',
-    '```',
-  ].join('\n')
-  const editBody = [
-    'turn diff: `frontend/src/lib/api.ts` (+1/-1)',
-    '',
-    '```diff',
-    '--- frontend/src/lib/api.ts:before',
-    '+++ frontend/src/lib/api.ts:after',
-    '@@ -39,2 +39,2 @@',
-    ' export async function request(path: string, init: RequestInit = {}) {',
-    '-  const headers: Record<string, string> = {}',
-    '+  const headers: Record<string, string> = {}',
-    '```',
-  ].join('\n')
+  // What the engine's card facts carry for a failed, truncated shell run: the
+  // two streams, what the middle omitted, the exit and the retrieval id.
+  const shellFacts = {
+    v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: command, duration_ms: 1204,
+    result: {
+      shell: {
+        stdout: 'ok  github.com/forebrain-harness/forebrain-harness/pkg/gateway\t1.204s\n',
+        stderr: 'pkg/gateway/ws.go:81:15: too many arguments in call to ControlPlaneTokenFromRequest\n',
+        exit_code: 1,
+        stdout_omitted_bytes: 421888,
+        stderr_omitted_bytes: 0,
+        omitted_bytes: 0,
+        retrieve_id: 31,
+        spool_omitted_bytes: 0,
+        files: [],
+        notes: [],
+      },
+    },
+  }
+  const editFacts = {
+    v: 1, tool: 'edit_file', status: 'completed', action: 'Edited', target: 'frontend/src/lib/api.ts', duration_ms: 40,
+    result: {
+      file: {
+        path: 'frontend/src/lib/api.ts',
+        diff: {
+          path: 'frontend/src/lib/api.ts',
+          added: 1,
+          deleted: 1,
+          unified_diff: [
+            '--- frontend/src/lib/api.ts:before',
+            '+++ frontend/src/lib/api.ts:after',
+            '@@ -39,2 +39,2 @@',
+            ' export async function request(path: string, init: RequestInit = {}) {',
+            '-  const headers: Record<string, string> = {}',
+            '+  const headers: Record<string, string> = {}',
+            '',
+          ].join('\n'),
+        },
+      },
+    },
+  }
   sqlite(`
     INSERT INTO fb_runs (id, session_id, input_text, status, created_at, updated_at)
       VALUES ('run-e2e-cards-shell', '${session}', 'check the gateway', 'done', ${now - 60}, ${now - 60});
@@ -624,8 +676,8 @@ test('a shell card shows only its output, and a truncated one opens the whole of
       { id: 'call-shell', name: 'shell', args: { command } },
       { id: 'call-edit', name: 'edit_file', args: { path: 'frontend/src/lib/api.ts' } },
     ], now - 50)}
-    ${toolRow(session, 'run-e2e-cards-shell', 'call-shell', 'shell', `ran ${command}`, shellBody, now - 45, { command })}
-    ${toolRow(session, 'run-e2e-cards-shell', 'call-edit', 'edit_file', 'edited frontend/src/lib/api.ts', editBody, now - 44)}
+    ${toolRow(session, 'run-e2e-cards-shell', 'call-shell', 'shell', shellFacts, now - 45, { command })}
+    ${toolRow(session, 'run-e2e-cards-shell', 'call-edit', 'edit_file', editFacts, now - 44)}
   `)
 
   // The whole output lives behind the spool: the drawer's page reads it from

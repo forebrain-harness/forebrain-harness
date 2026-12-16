@@ -68,9 +68,13 @@ function parkGatedCall(
       function: { name: toolName, arguments: JSON.stringify(_args) },
     }],
   }]
-  // The engine's rows carry the call's input in its meta; the head reads the
-  // object of its sentence (the page's URL) from there.
+  // The engine's rows carry the call's input in its meta and its card facts in
+  // the display part; the head reads both from there (plan 521E).
   const meta = { tool_name: toolName, status: 'awaiting approval', input: _args }
+  const facts = {
+    v: 1, tool: toolName, status: 'awaiting approval', action: header.action,
+    ...(header.target ? { target: header.target } : {}),
+  }
   sqlite(`
     INSERT INTO fb_runs (id, session_id, input_text, status, created_at, updated_at)
       VALUES ('${runId}', '${session}', 'read the pricing page', 'waiting_action', ${now - 60}, ${now - 60});
@@ -81,13 +85,13 @@ function parkGatedCall(
     INSERT INTO fb_messages(session_id, run_id, role, content, parts, tool_step_id, tool_meta_json, created_at)
       VALUES('${session}', '${runId}', 'tool', '${sqlJson({})}', '${sqlJson([
         { tool_call_id: callId, type: 'tool_result_meta' },
-        { type: 'tool_display', summary: 'fetching', body: '', tool_meta_json: JSON.stringify(meta) },
+        { type: 'tool_display', facts_json: JSON.stringify(facts), tool_meta_json: JSON.stringify(meta) },
       ])}', '${callId}', '${sqlJson(meta)}', ${now - 50});
     INSERT INTO fb_session_events(session_id, run_id, event_id, event_type, payload_json, occurred_at_ms)
       VALUES('${session}', '${runId}', 'e2e-${callId}-start', 'tool_call_started', '${sqlJson({
         step_id: callId,
         tool_name: toolName,
-        header_parts: header,
+        display_facts: facts,
         tool_meta: { tool_name: toolName, status: 'awaiting approval' },
       })}', ${now - 50} * 1000);
     INSERT INTO fb_session_events(session_id, run_id, event_id, event_type, payload_json, occurred_at_ms)

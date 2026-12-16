@@ -179,6 +179,7 @@ test('a review in flight is an event away: the card says so and the reviewer has
     }, (now - 19) * 1000)}
     ${event(session, runId, 'e2e-exitplan-tool', 'tool_call_started', {
       step_id: 'call-e2e-review-read', tool_name: 'read', summary: 'reading the README',
+      display_facts: { v: 1, tool: 'read', status: 'running', action: 'Reading', target: 'the README' },
       tool_meta: { tool_name: 'read', status: 'running', agent_id: 'plan-review-e2e-1', invocation: 'read README.md' },
     }, (now - 15) * 1000)}
   `)
