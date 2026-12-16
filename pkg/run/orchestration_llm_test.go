@@ -14207,3 +14207,63 @@ func TestTakeGuardDoesNotDropTheReplacement(t *testing.T) {
 		t.Fatalf("the capture holds %v, want the replacement the failed call published", roles(captured))
 	}
 }
+
+// TestToolDisplayStateCarriesFactsJSON pins the persisted display half of the
+// double write: the same facts the canonical event carries are marshaled once
+// more beside the legacy body, decodable, and about the same call — while the
+// legacy fields keep their old shape exactly.
+func TestToolDisplayStateCarriesFactsJSON(t *testing.T) {
+	evt := toolpkg.StepEvent{
+		Kind:     toolpkg.StepKindToolCompleted,
+		StepID:   "step-1",
+		ToolName: "shell",
+		Input:    map[string]any{"command": "make"},
+		Output:   map[string]any{"stdout": "hello\n", "exit_code": 0},
+	}
+	display := toolDisplayState(evt)
+	if display.Body == "" || display.Summary == "" || display.ToolMetaJSON == "" {
+		t.Fatalf("legacy display fields = %+v, want them all still written", display)
+	}
+	facts, ok := toolpkg.ParseCardFacts([]byte(display.FactsJSON))
+	if !ok {
+		t.Fatalf("facts do not parse: %s", display.FactsJSON)
+	}
+	if facts.Tool != "shell" || facts.Status != "completed" {
+		t.Fatalf("facts = %+v, want the completed shell call", facts)
+	}
+	if facts.Result == nil || facts.Result.Meta == nil {
+		t.Fatalf("facts carry no meta: %+v", facts)
+	}
+}
+
+// TestNotRunResultsCarryNotRunFacts pins the three never-ran writers: their
+// facts say not_run and why, and carry no header facts — no surface draws
+// these rows, so none may word them as a call that ran.
+func TestNotRunResultsCarryNotRunFacts(t *testing.T) {
+	call := llm.ToolCall{ID: "call-1", Function: llm.FunctionCall{Name: "shell", Arguments: `{}`}}
+	for _, tc := range []struct {
+		name   string
+		body   string
+		reason string
+		result orchestratedToolResult
+	}{
+		{"steer_preempted", toolpkg.SteerPreemptedDisplayKey, toolpkg.CardReasonSteerPreempted, steerPreemptedResult(0, call)},
+		{"cancelled_before_start", toolpkg.CancelledBeforeStartDisplayKey, toolpkg.CardReasonCancelledBeforeStart, notStartedResult(0, call)},
+		{"rejection_stopped", toolpkg.RejectionStoppedDisplayKey, toolpkg.CardReasonRejectionStopped, rejectionStoppedResult(0, call)},
+	} {
+		display := tc.result.display
+		if display == nil || display.Body != tc.body {
+			t.Fatalf("%s: display = %+v, want the drop key body", tc.name, display)
+		}
+		facts, ok := toolpkg.ParseCardFacts([]byte(display.FactsJSON))
+		if !ok {
+			t.Fatalf("%s: facts do not parse: %s", tc.name, display.FactsJSON)
+		}
+		if facts.Status != "not_run" || facts.Reason != tc.reason {
+			t.Fatalf("%s: facts = %+v, want not_run for %s", tc.name, facts, tc.reason)
+		}
+		if facts.Action != "" || facts.Result != nil {
+			t.Fatalf("%s: a never-ran row carries no header or result facts: %+v", tc.name, facts)
+		}
+	}
+}

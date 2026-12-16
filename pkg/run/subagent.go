@@ -1807,29 +1807,33 @@ func EventStreamSink(ctx context.Context, sink event.Sink, runID, sessionID, age
 		},
 		// Provider-executed web search reaches a surface only through this
 		// callback, so it is published as the tool step every surface already
-		// renders.
+		// renders. Its facts are built here beside the meta, once per boundary,
+		// because this direct constructor bypasses RunEventFromStep.
 		OnWebSearch: func(id, detail string, completed bool) {
 			stepID := tool.ProviderWebSearchStepID(id)
 			summary := tool.ProviderWebSearchSummary(detail, completed)
-			meta := webSearchEventMeta(tool.ProviderWebSearchMeta(detail, completed, agentID))
+			meta := tool.ProviderWebSearchMeta(detail, completed, agentID)
+			facts := tool.CardFactsJSONFromMeta(meta, completed)
 			if !completed {
 				publishEvent(ctx, sink, runID, sessionID, event.RunEventToolStarted, event.ToolCallStartedPayload{
-					Kind:        event.RunEventToolStarted,
-					StepID:      stepID,
-					Description: summary,
-					Summary:     summary,
-					ToolName:    tool.ProviderWebSearchToolName,
-					ToolMeta:    meta,
+					Kind:         event.RunEventToolStarted,
+					StepID:       stepID,
+					Description:  summary,
+					Summary:      summary,
+					ToolName:     tool.ProviderWebSearchToolName,
+					DisplayFacts: facts,
+					ToolMeta:     webSearchEventMeta(meta),
 				})
 				return
 			}
 			publishEvent(ctx, sink, runID, sessionID, event.RunEventToolCompleted, event.ToolCallCompletedPayload{
-				Kind:        event.RunEventToolCompleted,
-				StepID:      stepID,
-				Description: summary,
-				Summary:     summary,
-				ToolName:    tool.ProviderWebSearchToolName,
-				ToolMeta:    meta,
+				Kind:         event.RunEventToolCompleted,
+				StepID:       stepID,
+				Description:  summary,
+				Summary:      summary,
+				ToolName:     tool.ProviderWebSearchToolName,
+				DisplayFacts: facts,
+				ToolMeta:     webSearchEventMeta(meta),
 			})
 		},
 	}

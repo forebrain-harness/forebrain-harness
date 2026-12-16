@@ -2875,6 +2875,30 @@ func TestSubagentProviderWebSearchIsPublishedAsATaggedToolStep(t *testing.T) {
 	if done.ToolMeta.AgentID != "task-search-1" || done.Description != "Searched the web for forebrain subagent routing" {
 		t.Fatalf("completed = %#v, want the tagged, query-bearing summary", done)
 	}
+
+	// The direct constructor writes the facts too: the running search carries
+	// its identity, the finished one its query — no family facts, since the
+	// provider's answer never reaches this boundary as a result.
+	facts, ok := toolpkg.ParseCardFacts(started.DisplayFacts)
+	if !ok {
+		t.Fatalf("started display_facts do not parse: %s", started.DisplayFacts)
+	}
+	if facts.Tool != toolpkg.ProviderWebSearchToolName || facts.Status != "running" {
+		t.Fatalf("started facts = %+v, want a running web_search", facts)
+	}
+	if facts.Result == nil || facts.Result.Meta == nil || facts.Result.Web != nil {
+		t.Fatalf("started facts = %+v, want the meta alone while the search runs", facts.Result)
+	}
+	facts, ok = toolpkg.ParseCardFacts(done.DisplayFacts)
+	if !ok {
+		t.Fatalf("completed display_facts do not parse: %s", done.DisplayFacts)
+	}
+	if facts.Status != "completed" || facts.Target != "forebrain subagent routing" {
+		t.Fatalf("completed facts = %+v, want the completed search naming its query", facts)
+	}
+	if facts.Result == nil || facts.Result.Web == nil || facts.Result.Web.Query != "forebrain subagent routing" {
+		t.Fatalf("completed facts = %+v, want the query on the web branch", facts.Result)
+	}
 }
 
 // TestSubagentFirstTokenIsMeasuredOnce pins the wait a subagent view shows: the
