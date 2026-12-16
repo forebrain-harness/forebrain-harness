@@ -102,3 +102,17 @@ focused 测试可用 `pnpm test -- ProcessExitCard ChatView SubagentConversation
 - 新 block 未进入目标 activity run → 修分组，不得只放宽组件测试。
 - 与现有前端 WIP 同文件冲突 → 先协调/rebase，不覆盖他人改动。
 - 未来改 process 卡只改共享组件；新增字段必须同时跑四条路径和双端门禁。
+
+## Implementation Status
+
+- **Verdict**：**APPROVE**（2026-12-16；首轮真机因 518 侧缺陷 STOP，518 follow-up `39b23c49` 合入后 rebase 复验通过；零代码修订轮，另有一笔测试隔离修复 `60b7e960`）。
+- **Worktree**：`.worktrees/exec-519-process-exit-card`，分支 `exec-519-process-exit-card`，最终提交 `74744aa6`（12 文件 +905/−6，含 rebase 到 dev `e07e7755` 后的 519 全部实现）与 `60b7e960`（新测试 `stream.dispose()` 隔离修复），**未 push**。
+- **范围**：仅 12 个计划 scope 文件：`ProcessExitCard.vue`（新）+ 测试、`lib/api.ts`（四字段）、`useChatStream.ts`/测试、`ChatView.vue`/测试、`SubagentConversation.vue`/测试、`locales/index.ts`（zh/en chat.processExit*）、`ThreadView.vue`/测试；`git status --porcelain` 空（node_modules/构建产物 gitignored）。
+- **首轮 STOP 与解决**：真实 gateway 验收发现子 agent 的 `subagent_input_delivered` 事件只有 `origin:"process"` + `text`、缺 `process_exit_body/failed/code/signal`，根因是 `RunnerPool.buildEntryLocked` 漏拷 `PeerDisplay`（518 侧，`pkg/run/factory.go:220` `Factory.peerDisplay()` 对 pooled project runner 为 nil）。按 STOP 归 518 → 独立 worktree 修复并合入 dev `39b23c49`（见 518 Implementation Status Follow-up），519 分支 rebase 后复验通过（与 520 在 `api.ts`/`locales/index.ts` 的改动无冲突，双方内容核对都在）。
+- **评审方复跑的 done 判据（worktree 内，HEAD `60b7e960`）**：
+  - `corepack pnpm typecheck` exit 0；`corepack pnpm test` 213 files / 1852 tests passed。
+  - `corepack pnpm --filter @forebrain/vscode-webview typecheck` exit 0；`... test` 13 files / 190 tests passed。
+  - 新增四组用例审计：history 四字段完整拷贝（含 `exitCode:0`/`failed:false` 保留、非 process 行不带字段）；primary `input_delivered` live 拷贝四字段进 origin=process 消息；subagent `subagent_input_delivered` 的 replay 与 live 都生成 `TimelineBlock{kind:'process-exit', body, failed, exitCode, exitSignal}`（不落 user block）；idle `process_exit_fired` 仿 heartbeat high-water/rememberObservedEvent 去重，覆盖 announcement 早/晚于 `turn_started` 两种顺序及 history+announcement 重叠只画一次；`ProcessExitCard` 状态色只读 failed/exitCode/exitSignal（不解析 body，0 码显式退出码）；`SubagentConversation` on-line predicate 为 `letter || process-exit || blockOnActivityLine`（无 off-line 分支）；`ThreadView` 复用同一 `ProcessExitCard`。
+  - 反证（executor 记录）：去掉 history 拷贝 / on-line predicate / idle 分支，对应用例分别变红，恢复后全绿；首轮完整 `pnpm test` 出现既有 fake-timer flake，定位为新增测试未 dispose stream 互相影响，`60b7e960` 在新测试 finally 补 `stream.dispose()` 后连续 3 次全绿。
+- **真机证据（fake provider，不连真实模型；`$TMPDIR/forebrain-519-evidence/`）**：web（真实 gateway + 构建 UI + Playwright）——idle wake 无刷新即出卡（danger）+回答（`web-idle-wake-live.png`、`web-idle-wake-answered.png`）、刷新后单卡 history（`web-history-after-reload.png`）、running-steer 在 Working turn 内出卡并刷新单卡（`web-running-steer-live.png`）、subagent 视图活动行完整卡（`web-subagent-process-card.png`、修复后含 body/exit code 7/Failed/danger，无 user 气泡无 system-reminder；`web-subagent-process-card-reload.png` 为 durable event 重建同卡）；`fb_session_events` 的 `subagent_input_delivered` 行已带 `process_exit_body/failed/code`。VS Code——仓库自带 `editors/vscode` `test:integration` harness 真 extension host，临时 seed（已还原）打开含 process 行的会话，`screencapture -R` 得 `vscode-process-exit-card.png`（zh「后台进程退出 · 退出码 7 · 失败」+ 完整 body + log 路径）；VS Code webview 无 subagent drawer，其 519 scope 仅 `ThreadView.vue`。
+- **合并**：rebase 到 dev `e07e7755` 后 `git merge --ff-only exec-519-process-exit-card` 落 dev `60b7e960`（12 文件 +905/−6）；worktree 与同名分支删除，未 push。
