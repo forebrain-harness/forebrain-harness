@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -76,6 +77,65 @@ func TestNormalizeErrorMapsResponsesError(t *testing.T) {
 	}
 	if !llm.IsExceeded(normalizeError(in)) {
 		t.Fatal("a normalized context-length error must still classify as exceeded")
+	}
+}
+
+func TestNormalizeErrorMapsCompatRequestError(t *testing.T) {
+	t.Parallel()
+
+	// go-openai builds a RequestError when a failure body is not its JSON
+	// error envelope. An empty 502 body is the shape a gateway proxy sends;
+	// the decoder's complaint is all the SDK keeps of it, and the HTTP status
+	// is the one fact the classifiers above need.
+	var decoded any
+	emptyBodyErr := json.Unmarshal(nil, &decoded)
+	if emptyBodyErr == nil {
+		t.Fatal("decoding an empty body must fail, to mirror go-openai's RequestError")
+	}
+	in := &openaiclient.RequestError{
+		HTTPStatusCode: http.StatusBadGateway,
+		HTTPStatus:     "502 Bad Gateway",
+		Err:            emptyBodyErr,
+	}
+	got := normalizeError(in)
+	var apiErr *llm.APIError
+	if !errors.As(got, &apiErr) || apiErr == nil {
+		t.Fatalf("a go-openai RequestError must normalize to *llm.APIError, got %T", got)
+	}
+	if apiErr.StatusCode != http.StatusBadGateway {
+		t.Fatalf("StatusCode = %d, want 502", apiErr.StatusCode)
+	}
+	if apiErr.Message != "" {
+		t.Fatalf("Message = %q, want empty: the provider wrote no sentence", apiErr.Message)
+	}
+	if !llm.IsRetryableNetworkError(got) {
+		t.Fatal("a 502 that arrived without its JSON envelope must still be retried as server trouble")
+	}
+	if cause := llm.ClassifyStreamFailure(got, llm.StreamProgressSnapshot{}); cause != llm.CauseServerError {
+		t.Fatalf("ClassifyStreamFailure = %q, want %q: the status must outrank the decoder error", cause, llm.CauseServerError)
+	}
+	if explained := llm.ExplainError(got); !strings.Contains(explained, "having trouble on its side (HTTP 502 Bad Gateway)") {
+		t.Fatalf("ExplainError = %q, want the provider-down sentence", explained)
+	}
+
+	// A body the SDK could not decode is the provider's own text, not the
+	// decoder's message.
+	htmlErr := json.Unmarshal([]byte("<html>bad gateway</html>"), &decoded)
+	if htmlErr == nil {
+		t.Fatal("decoding a markup body must fail, to mirror go-openai's RequestError")
+	}
+	withBody := &openaiclient.RequestError{
+		HTTPStatusCode: http.StatusBadGateway,
+		HTTPStatus:     "502 Bad Gateway",
+		Err:            htmlErr,
+		Body:           []byte("upstream JSON decoder failed"),
+	}
+	var bodyErr *llm.APIError
+	if !errors.As(normalizeError(withBody), &bodyErr) || bodyErr == nil {
+		t.Fatal("a RequestError carrying a body must normalize too")
+	}
+	if bodyErr.Message != "upstream JSON decoder failed" {
+		t.Fatalf("Message = %q, want the raw provider body", bodyErr.Message)
 	}
 }
 

@@ -211,6 +211,7 @@ func TestRequestLevelDecision(t *testing.T) {
 		{name: "408 retries", err: &APIError{StatusCode: http.StatusRequestTimeout}, snap: nothing, ok: true, want: streamDecision{DecideRetry, streamRetryCounts{retries: 1}}},
 		{name: "409 retries", err: &APIError{StatusCode: http.StatusConflict}, snap: nothing, ok: true, want: streamDecision{DecideRetry, streamRetryCounts{retries: 1}}},
 		{name: "503 retries", err: &APIError{StatusCode: http.StatusServiceUnavailable}, snap: nothing, ok: true, want: streamDecision{DecideRetry, streamRetryCounts{retries: 1}}},
+		{name: "502 after three announced retries keeps the shared budget", err: &APIError{StatusCode: http.StatusBadGateway}, snap: nothing, counts: streamRetryCounts{retries: 3}, ok: true, want: streamDecision{DecideRetry, streamRetryCounts{retries: 4}}},
 		{name: "503 with the budget spent fails", err: &APIError{StatusCode: http.StatusServiceUnavailable}, snap: nothing, counts: streamRetryCounts{retries: 10}, ok: true, want: failWith(streamRetryCounts{retries: 10})},
 		{name: "404 falls back without streaming", err: &APIError{StatusCode: http.StatusNotFound}, snap: nothing, ok: true, want: streamDecision{DecideRetryWithoutStreaming, streamRetryCounts{retries: 1, triedWithoutStreaming: true}}},
 		{name: "404 after the non-streaming attempt passes", err: &APIError{StatusCode: http.StatusNotFound}, snap: nothing, counts: streamRetryCounts{triedWithoutStreaming: true}, pass: true, ok: true},

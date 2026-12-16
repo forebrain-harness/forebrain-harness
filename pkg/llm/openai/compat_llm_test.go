@@ -534,6 +534,36 @@ func TestOpenAICompatLLMPreservesRawProviderErrorBody(t *testing.T) {
 	}
 }
 
+// A caller-supplied transport without SetBase (QoQo's, by design) drops this
+// client's own wrappers, so the SDK reads the gateway's response itself. An
+// empty 502 body then becomes go-openai's RequestError, whose text is only the
+// JSON decoder's complaint; the HTTP status must survive that shape or the
+// network retry has nothing to act on.
+func TestOpenAICompatLLMRequestErrorKeepsTheHTTPStatus(t *testing.T) {
+	t.Parallel()
+
+	transport := roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusBadGateway,
+			Status:     "502 Bad Gateway",
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	})
+	client := NewCompatLLMWithTransport("", "http://example.invalid/v1", "gpt-test", 0, 16, "", []byte(`{"stream":true}`), transport)
+
+	_, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if got := llm.HTTPStatusOf(err); got != http.StatusBadGateway {
+		t.Fatalf("HTTPStatusOf(err) = %d, want 502 (err = %v)", got, err)
+	}
+	if !llm.IsRetryableNetworkError(err) {
+		t.Fatalf("IsRetryableNetworkError(%v) = false, want true", err)
+	}
+}
+
 func TestOpenAICompatLLMParsesReasoningAliasToolCallUnary(t *testing.T) {
 	t.Parallel()
 

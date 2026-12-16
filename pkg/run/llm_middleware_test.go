@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm/openai"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
@@ -347,6 +349,59 @@ func TestNetworkRetryRetriesServerErrors(t *testing.T) {
 		t.Fatalf("notification status = %d, want 503", notes[0].Status)
 	}
 }
+
+// A provider failure that arrived without its JSON envelope — an empty 502
+// from a gateway, which go-openai reports as a RequestError whose text is the
+// JSON decoder's complaint — must still take the network-retry path: every
+// retry is announced and the give-up sentence counts them. Before the status
+// was kept, the stream table read a malformed body and gave up on the first
+// failure with no retry line at all.
+func TestNetworkRetryRetriesAProviderFailureWithoutAJSONBody(t *testing.T) {
+	transport := rawStatusTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusBadGateway,
+			Status:     "502 Bad Gateway",
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	})
+	client := openai.NewCompatLLMWithTransport("", "http://example.invalid/v1", "gpt-test", 0, 16, "", []byte(`{"stream":true}`), transport)
+	wrapped := wrapNetworkRetryLLM(client, 2, 0)
+
+	var notes []llm.TransportRetry
+	ctx := llm.WithStreamSink(context.Background(), &llm.StreamSink{
+		OnTransportRetry: func(tr llm.TransportRetry) { notes = append(notes, tr) },
+	})
+
+	_, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "network error, gave up after 2 retries: ") {
+		t.Fatalf("error = %v, want the gave-up sentence after 2 announced retries", err)
+	}
+	if got := llm.HTTPStatusOf(err); got != http.StatusBadGateway {
+		t.Fatalf("HTTPStatusOf(err) = %d, want 502", got)
+	}
+	var live []llm.TransportRetry
+	for _, note := range notes {
+		if !note.Cleared {
+			live = append(live, note)
+		}
+	}
+	if len(live) != 2 || live[0].Retry != 1 || live[1].Retry != 2 || live[0].Total != 2 {
+		t.Fatalf("retry lines = %+v, want 1/2 then 2/2", live)
+	}
+	for _, note := range live {
+		if note.Status != http.StatusBadGateway {
+			t.Fatalf("retry line status = %d, want 502 on every line", note.Status)
+		}
+	}
+}
+
+// rawStatusTransport is a transport a client cannot chain itself through (no
+// SetBase), the shape QoQo installs: the SDK reads the provider's response as
+// it arrived.
+type rawStatusTransport func(*http.Request) (*http.Response, error)
+
+func (f rawStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // A stream the watchdog aborted for going silent reads as a dropped
 // connection: the network retry layer re-sends the whole request immediately,
