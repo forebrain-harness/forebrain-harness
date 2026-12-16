@@ -27,8 +27,14 @@ import (
 
 // inferPath is the algo endpoint inference streams through; signPath is what
 // the COSY signature covers (the query string is not part of the preimage).
+//
+// The path carries no query: the client this plugin speaks for posts the
+// RemoteChatAsk as plain JSON to InferBaseURL. The older
+// "?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1" form with an
+// Encode=1 body belongs to the openapi.qoder.sh protocol, whose chat endpoint
+// now answers the gateway's canned 504 (2026-12-16).
 const (
-	inferPath     = "/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1"
+	inferPath     = "/api/v2/service/pro/sse/agent_chat_generation"
 	inferSignPath = "/api/v2/service/pro/sse/agent_chat_generation"
 )
 
@@ -128,13 +134,16 @@ func (t *Transport) send(ctx context.Context, chat *openAIChatRequest, model str
 	if err != nil {
 		return nil, err
 	}
-	encoded := EncodePayload(ask)
+	// Plain JSON: the api.qoder.sh chat endpoint reads the RemoteChatAsk
+	// itself. The Encode=1 envelope belongs to the retired openapi protocol.
 	url, headers, body, err := PrepareRequestHeaders(creds, identity, PrepareSpec{
 		Path:        inferPath,
-		EncodedBody: encoded,
+		EncodedBody: string(ask),
 		SignPath:    inferSignPath,
 		ModelKey:    model,
 		ModelSource: "system",
+		BaseURL:     InferBaseURL,
+		Region:      RegionGlobal,
 	})
 	if err != nil {
 		return nil, err

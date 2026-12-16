@@ -37,8 +37,8 @@ import (
 func withGateway(t *testing.T, handler http.Handler) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(handler)
-	previousGateway, previousTransport := GatewayBaseURL, proxyTransport
-	GatewayBaseURL = server.URL
+	previousGateway, previousInfer, previousTransport := GatewayBaseURL, InferBaseURL, proxyTransport
+	GatewayBaseURL, InferBaseURL = server.URL, server.URL
 	proxyTransport = func(string) http.RoundTripper {
 		if transport := server.Client().Transport; transport != nil {
 			return transport
@@ -46,7 +46,7 @@ func withGateway(t *testing.T, handler http.Handler) *httptest.Server {
 		return http.DefaultTransport
 	}
 	t.Cleanup(func() {
-		GatewayBaseURL, proxyTransport = previousGateway, previousTransport
+		GatewayBaseURL, InferBaseURL, proxyTransport = previousGateway, previousInfer, previousTransport
 		server.Close()
 	})
 	return server
@@ -406,8 +406,8 @@ func TestOffersCarryThePoolEndpoint(t *testing.T) {
 			if offer.Subscription != "qoqo" || offer.Provider != "qoqo" {
 				t.Fatalf("offer identity = %+v", offer)
 			}
-			if offer.BaseURL != GatewayBaseURL {
-				t.Fatalf("%s base = %q, want %q", offer.Model, offer.BaseURL, GatewayBaseURL)
+			if offer.BaseURL != InferBaseURL {
+				t.Fatalf("%s base = %q, want %q", offer.Model, offer.BaseURL, InferBaseURL)
 			}
 			if offer.APIPath != "/algo/api/v2/service/pro/sse/agent_chat_generation" {
 				t.Fatalf("%s path = %q", offer.Model, offer.APIPath)

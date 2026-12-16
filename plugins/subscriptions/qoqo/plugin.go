@@ -52,8 +52,8 @@ func newQoQoLLM(req llm.ProviderLLMRequest) (llm.LLM, error) {
 	}
 	transport := &Transport{Home: root}
 	return openai.NewCompatLLMWithTransport(
-		"",             // the credential is fabricated; QoQo signs the request
-		GatewayBaseURL, // rewritten by the transport anyway
+		"",           // the credential is fabricated; QoQo signs the request
+		InferBaseURL, // rewritten by the transport anyway
 		req.Model,
 		0,
 		req.MaxOutputTokens,
@@ -186,8 +186,8 @@ func (qoqoSubscription) Offers(ctx context.Context, env subscription.Env) ([]sub
 			Provider:      "qoqo",
 			Model:         record.Key,
 			Name:          record.DisplayName,
-			BaseURL:       GatewayBaseURL,
-			APIPath:       "/algo/api/v2/service/pro/sse/agent_chat_generation",
+			BaseURL:       InferBaseURL,
+			APIPath:       "/algo" + inferPath,
 			ContextWindow: record.contextWindow(),
 			Modalities:    qoqoModalities(record),
 			Default:       defaultCheckedModels[record.Key] || record.IsDefault,

@@ -60,13 +60,10 @@ func TestTransportRewritesToRemoteChatAskAndUnwrapsSSE(t *testing.T) {
 		gotQuery = r.URL.RawQuery
 		gotHeaders = r.Header.Clone()
 		gotBodyRaw, _ = io.ReadAll(r.Body)
-		plain, err := DecodePayload(string(gotBodyRaw))
-		if err != nil {
-			t.Errorf("the request body is not an Encode=1 payload: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if err := json.Unmarshal(plain, &gotAsk); err != nil {
+		// The chat body is the RemoteChatAsk itself: the api.qoder.sh endpoint
+		// reads plain JSON, and an Encode=1 envelope is what the retired
+		// openapi endpoint answered with a canned 504.
+		if err := json.Unmarshal(gotBodyRaw, &gotAsk); err != nil {
 			t.Errorf("the RemoteChatAsk does not parse: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -149,10 +146,11 @@ func TestTransportRewritesToRemoteChatAskAndUnwrapsSSE(t *testing.T) {
 	if gotHeaders.Get("Cosy-Key") == "" || gotHeaders.Get("Cosy-Date") == "" {
 		t.Fatalf("COSY key/date headers are missing: key=%q date=%q", gotHeaders.Get("Cosy-Key"), gotHeaders.Get("Cosy-Date"))
 	}
-	for _, want := range []string{"Encode=1", "FetchKeys=llm_model_result", "AgentId=agent_common"} {
-		if !strings.Contains(gotQuery, want) {
-			t.Fatalf("query = %q, missing %s", gotQuery, want)
-		}
+	if gotQuery != "" {
+		t.Fatalf("query = %q, want none: the chat call carries no query string", gotQuery)
+	}
+	if got := gotHeaders.Get("X-Qoder-Region"); got != RegionGlobal {
+		t.Fatalf("X-Qoder-Region = %q, want %q: api.qoder.sh answers 404 Region Not Found without it", got, RegionGlobal)
 	}
 	if !gotAsk.Stream || gotAsk.SessionType != "qoderclicn" || gotAsk.ChatTask != "FREE_INPUT" {
 		t.Fatalf("ask = stream:%v session_type:%q chat_task:%q", gotAsk.Stream, gotAsk.SessionType, gotAsk.ChatTask)

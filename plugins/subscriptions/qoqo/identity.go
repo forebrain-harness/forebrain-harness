@@ -41,7 +41,19 @@ var (
 	// GatewayBaseURL is the API gateway host that serves the international
 	// pool: the listing, chat and usage paths all live here.
 	GatewayBaseURL = "https://openapi.qoder.sh"
+	// InferBaseURL is the host the chat call alone lives on. The official
+	// client posts its RemoteChatAsk to api.qoder.sh and sends everything else
+	// to openapi.qoder.sh; the two hosts speak different bodies for the same
+	// path (see inferPath). Posting an Encode=1 body to the openapi host now
+	// answers the gateway's canned 504 "First Token Timeout or Upstream
+	// Timeout" after ~200ms, which is what every qoqo turn saw (2026-12-16).
+	InferBaseURL = "https://api.qoder.sh"
 )
+
+// RegionGlobal is the X-Qoder-Region value the official client sends to the
+// global region gateway. api.qoder.sh answers 404 "Region Not Found" without
+// it; openapi.qoder.sh neither needs nor reads it.
+const RegionGlobal = "2"
 
 // openapiURL prefixes one of the gateway's non-/algo paths (usage, import
 // probe) with GatewayBaseURL.
@@ -123,6 +135,11 @@ type PrepareSpec struct {
 	SignPath    string // e.g. /api/v2/model/list
 	ModelKey    string // X-Model-Key for inference calls ("" otherwise)
 	ModelSource string
+	// BaseURL is the host this request goes to; "" means GatewayBaseURL. The
+	// chat call names InferBaseURL, everything else leaves it empty.
+	BaseURL string
+	// Region is the X-Qoder-Region value to send; "" sends no such header.
+	Region string
 }
 
 // Credentials is the fabricated client identity QoQo re-signs. The token is a
@@ -158,7 +175,11 @@ func PrepareRequestHeaders(creds Credentials, id MachineIdentity, spec PrepareSp
 	if strings.TrimSpace(creds.UID) == "" || creds.EncryptUserInfo == "" || creds.CosyKey == "" {
 		return "", nil, "", fmt.Errorf("qoqo: credentials carry no runtime auth fields; sign in again")
 	}
-	url = strings.TrimRight(GatewayBaseURL, "/") + "/algo" + spec.Path
+	base := spec.BaseURL
+	if strings.TrimSpace(base) == "" {
+		base = GatewayBaseURL
+	}
+	url = strings.TrimRight(base, "/") + "/algo" + spec.Path
 	headers = http.Header{}
 	headers.Set("Accept", "application/json, text/plain, */*")
 	headers.Set("User-Agent", UserAgent)
@@ -190,6 +211,9 @@ func PrepareRequestHeaders(creds Credentials, id MachineIdentity, spec PrepareSp
 			source = "system"
 		}
 		headers.Set("X-Model-Source", source)
+	}
+	if spec.Region != "" {
+		headers.Set("X-Qoder-Region", spec.Region)
 	}
 	requestID, err := newUUIDv4()
 	if err != nil {
