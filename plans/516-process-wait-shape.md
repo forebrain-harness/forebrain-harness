@@ -448,3 +448,8 @@ Stop and report back (do not improvise) if:
 - `grep -n 'is not tcp, http or log' pkg/tool/process_tool.go` → 0 命中；`grep -n 'normalizeReadiness' pkg/tool/process_tool.go` → 4 处（注释、定义、`processStart`、`processReadiness`）；`gofmt -l` 空；`git status --porcelain` 空；`git diff --stat 9cb554c3..HEAD` 仅两个 in-scope 文件。
 - 测试审计：8 条新测试均为承重断言（非法 wait 的 start 报错含 address + list count 0 + 状态目录无 `*.log`、`tcp://`/`tcp:`/裸 `host:port`/http URL 四种形状 `ready==true` 且 cleanup kill、wait action 同样接受复合形状、复合形状 + 显式 address 报冲突、`wait log` 无 pattern 仍报错）；`StateRoot()` 经 `NewProcessTool` 写入 `processStateRoot`，日志目录断言指向真实目录。
 - 评审重点核对：fail-fast 在 `registry.reserve` 之前；`address` 在 http 与裸 host:port 分支保留 `raw` 原始大小写；冲突分支不覆盖显式 address；轮询循环与探针零改动（diff 仅 4 个 hunk）。
+
+### 2026-12-16 计划集复核
+
+- 保持 **APPROVE / DONE**，方案与已合并实现均不重开。本轮复跑 `CGO_ENABLED=1 go test -tags fts5 ./pkg/tool -run 'TestProcess' -count=1` → `ok ... 9.102s`。
+- 本轮仅追加复核记录；未修改产品代码，既有红/绿、`-race` 与合并证据仍以以上 Implementation Status 为准。

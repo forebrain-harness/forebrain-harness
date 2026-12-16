@@ -1,0 +1,247 @@
+# 521 — 工具卡结构化 facts 迁移程序（A–E 五阶段，禁止一次性执行）
+
+> **Executor instructions**：这是五个独立执行阶段的程序，不是一个可一次性派发的 XL diff。operator 必须点名 521A/521B/521C/521D/521E 中的一阶段；每阶段使用独立 worktree、独立提交和独立 review，通过并合入 dev 后才能进入下一阶段。不得把后续阶段的删除/迁移顺手提前。遇到本阶段 STOP 条件立即报告。
+
+## Status
+
+- **Priority**: P1 · **Risk**: HIGH
+- **Planned at**: dev `669681ee`，2026-12-16
+- **Category**: tech-debt / migration
+- **Depends on**: 518 先落；执行前当前工具卡 WIP 必须已经提交或由 owner 明确裁决。与 522 串行，522 等待 521E。
+- **Worktrees**: `.worktrees/exec-521a-card-facts`、`exec-521b-web-facts`、`exec-521c-tui-notify`、`exec-521d-card-backfill`、`exec-521e-remove-body`，均位于主 worktree 下。
+
+## Why / owner rulings
+
+当前引擎用 `FormatToolStepResult` 生成 Markdown/英文 display body，state/event 再持久化它；gateway/TUI 各自解析，live/history 易漂移。目标是：
+
+- **R1**：新 display 数据使用版本化结构化 facts；新渲染文案/布局归 surface。
+- **R2**：卡头动作/状态也从 facts 渲染。
+- **R3**：新写入最终只含 facts；旧 state/event 必须可读；state DB 一次性 backfill，append-only event log 不重写。
+- **R4**：通知/channel 保持可用，但只能在本阶段消费者已切 facts 后删除旧来源。
+- **R5**：保留 TUI 可见效果；web/VS Code 的 write/edit 仍是带行号和增删背景的 diff。
+- **R6（不可突破）**：模型面 provider payload 与工具结果逐字不变，尤其 `subagent_list/status/wait` 的 progress JSON。
+- **R7**：TUI/gateway 可共享 Go UI renderer；web/VS Code 共享 TS 组件/方法。不得让 run import 同级 UI 包。
+
+## Current state / 必须知道的事实
+
+- `pkg/tool/format.go`：`FormatToolStepResult`、`SummarizeToolStep`、英文哨兵与各 format*Step。
+- `pkg/tool/notification.go` `RunEventFromStep`：started、output-delta、completed 三类事件都写 Summary；completed 还写 DisplayBody。
+- `pkg/llm/llm.go` `ToolDisplayState{Body,Summary,ToolMetaJSON}`；`pkg/state/message_parts.go` 有对应 `toolDisplayPart`。
+- `pkg/event/tool_events.go`：started/delta/completed 三种 payload；旧 event 由这些 typed 字段解码。**删除字段会让 JSON 在 legacy reader 之前静默丢失旧 body。**
+- `pkg/run/subagent_progress.go` 的 Header/Current/Recent 会进入模型工具结果，不是纯 UI；本程序不得改变它的文字。
+- `pkg/state/schema_migrations.go` 当前版本 38；fresh SQLite/MySQL/PostgreSQL 直接执行 schema SQL 并 stamp 当前版本，不跑历史 migration。
+- 架构：state(L1) 不得 import tool(L2)；session/turn/run 同为 L3 且互不 import；新增 depth-2 包默认被 `TestPackageShape` 拒绝；TUI/gateway fan-out 已到 ratchet 上限。
+- 跨语言先例：`pkg/tool/testdata/cards.json` 与 Go/TS 测试共读。**第一版不新增 JSON Schema、代码生成器或根目录 shared 树。**
+
+## 全局固定契约
+
+### CardFacts
+
+`pkg/tool/card_facts.go` 定义 `V=1`、Tool、Status、Reason、Action、Target、Suffix、Duration/StartedAt、ErrorReason、DenyFeedback、Result。Result 用 optional-pointer struct，每工具族一个分支，不用接口 union，不含引擎拼接的 Markdown display body、颜色或 UI 句子；`ReadableAnswer.Text` 等工具原始答案可原样携带，是否按 Markdown 渲染由 surface 决定。
+
+覆盖 read/write/edit、shell/apply_patch、process、web、lsp、retrieve、memory、todo、plan mode、user_interaction、permissions、notes、skill/capture、context_budget、peers/models、subagent、present_files、MCP/migrated/unknown。复用现有 `ToolMeta`、`ShellCard`、`FileDiff`、`ReadableAnswer`、`SubagentCall`、`Deliverable`，不造平行概念。
+
+- started/delta/completed 三类事件都必须能构造 facts；delta 的正文 chunk 仍走原字段。
+- 每份 facts 与每分支有明确截断/omitted/retrieve_id；不得携带无界原始输出。具名总上限 `MaxCardFactsJSONBytes = 1 << 20`；实现前为每分支的字符串、slice/map（含 `ToolMeta.Input`）列出具体字段上限并做成 corpus 测试。超限必须重建为合法、更小的 facts，不得直接截断 JSON 字节。
+- `facts_json` 只作为 provider-invisible display part，不进入模型 content/tool calls。
+
+### Legacy 与模型面
+
+- `Body/Summary/DisplayBody` 等 Go 字段可标记 deprecated、decode-only、`omitempty`；**永不因为“旧兼容”而删除解码字段**。
+- 新写入是否停止由 521E 决定，A–D 一律保留旧写入/旧 fallback。
+- legacy body→facts 只放 `pkg/tool/legacy_card_facts.go` 同包文件，不创建被架构禁止的 `pkg/tool/legacydisplay`。
+- `pkg/run/subagent_progress.go` 与 subagent 工具结果不在任何阶段的 UI 文案迁移 scope；用逐字 golden 保护。
+
+### Go UI 公共层（仅 521C）
+
+- 新 `pkg/cardview`（layer3，至少 `labels.go`、`render.go` 两个生产文件），只 import 低层 tool/event 等。
+- TUI/gateway **不直接新增 cardview import**。在已共享的 `pkg/process.Environment` 上定义/注入所需 interface，由 process(L4) 实例化 cardview；surface 经已有 process 依赖调用，避免 fan-out 增长。
+- 不创建 `pkg/tui/cardview`；薄适配留在现有 pkg/tui 文件。
+- web/VS Code 共享 `ai-elements-vue/packages/elements/src/tool/` 与 frontend 组件。
+- Go/TS 文案用 `pkg/tool/testdata/card_labels.json` + 两侧 golden/corpus 对齐，不生成代码。
+
+## 通用命令
+
+每阶段都从自己的 worktree 运行相应 focused 命令；Go 前置：
+
+```bash
+export PATH=/usr/local/go/bin:$PATH
+export PKG_CONFIG_PATH="$PWD/third_party/pdfium/$(go env GOOS)_$(go env GOARCH)"
+```
+
+| 范围 | 命令 | 成功结果 |
+|---|---|---|
+| Go focused | `FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tool ./pkg/event ./pkg/llm ./pkg/state -count=1` | exit 0 |
+| Go surfaces | 同环境 `go test -tags fts5 ./pkg/run ./pkg/turn ./pkg/migrate ./pkg/process ./pkg/gateway ./pkg/tui ./pkg/architecture -count=1` | exit 0 |
+| Frontend | `cd frontend && corepack pnpm install --frozen-lockfile && pnpm typecheck && pnpm test` | exit 0 |
+| VS Code | `cd frontend && corepack pnpm --filter @forebrain/vscode-webview typecheck && corepack pnpm --filter @forebrain/vscode-webview test` | exit 0 |
+| 方言 | `scripts/test-db.sh up && scripts/test-db.sh all`；结束 `scripts/test-db.sh down` | exit 0 |
+| 最终 | `make build`；`make test`；`CGO_ENABLED=1 go vet -tags fts5 ./...`；`gofmt -l cmd pkg third_party plugins` | exit 0 / gofmt 空 |
+
+---
+
+# 521A — 附加 CardFacts 与双写（不迁移、不切 surface、不删旧实现）
+
+**Effort L · Risk MED · Depends: 518 + WIP 裁决。**
+
+### Scope
+
+- `pkg/tool/card_facts.go`、`card_actions.go`、对应测试、`testdata/card_facts_corpus.json`、`testdata/card_labels.json`。
+- `pkg/tool/notification.go` 及测试。
+- `pkg/event/tool_events.go` 及测试。
+- `pkg/llm/llm.go`、`pkg/state/message_parts.go` 及测试。
+- 新 facts 写入点：`pkg/run/orchestration_llm.go`、`pkg/turn/session.go`、`pkg/migrate/parse.go`、`workbuddy_parse.go`、`zcode_parse.go`、`codex_parse.go` 及对应测试。
+- `pkg/run/subagent.go`：仅限 `EventStreamSink.OnWebSearch` 及对应测试；provider web-search 绕过 `RunEventFromStep` 的 started/completed direct constructors 也写 DisplayFacts。不得改变模型流、工具结果或 subagent progress。
+- 模型面 parity 测试所需的现有测试文件；不改 provider 产品代码。
+
+明确不改 gateway/frontend/TUI/cardview/schema SQL/legacy backfill。
+
+### Steps
+
+1. **冻结与基线**：跑 Go focused/surfaces；冻结当前 display corpus、subagent 工具结果、`state.ParseMessage` 的 model-facing parts/tool calls/call id。
+2. **BuildCardFacts**：实现全局契约和所有工具族；先写每族 completed/failed/denied/canceled/running/not_run、哨兵、context_budget、截断红测。
+3. **三事件双写**：三类 payload 都增加 `DisplayFacts json.RawMessage`，JSON key 为 `display_facts` 且带 `omitempty`；`pkg/event` 不 import `pkg/tool`。`RunEventFromStep` 与 provider web-search direct constructors 将 BuildCardFacts 的结果 marshal 一次后写入。`ToolDisplayState` 增 `FactsJSON`，state part 增 `facts_json`，保存同一 JSON 文本；gateway 后续输出的 `card_facts` 必须是 JSON 对象而非二次字符串化。缺失、畸形或未知版本均视为无 facts并走 legacy fallback。旧 Body/Summary 和现有消费方不动。
+4. **parity/不变性**：对 corpus 比较旧 display 与 facts 可推导事实；断言旧 surface 测试不变通过；OpenAI-compatible 与 Anthropic 投影不含 facts；subagent 工具结果逐字相同。
+5. **资源预算**：按 `DefaultMaxFormattedBody=120_000` bytes 的既有正文预算及全局 MaxCardFactsJSONBytes，覆盖大输出、大 notes/diff/search、image/PDF 和 ToolMeta.Input；逐分支字段上限与总上限均有测试。记录 event/parts 双写大小；超限必须设置 omitted/retrieve_id 并重建成合法 facts，不得截断 JSON 或静默无限增长。
+
+### Done / STOP
+
+- [ ] 所有内置工具族与三类事件都有 facts，包括 provider web-search 等 direct payload constructors；旧 surface 完全未切、旧字段仍写。
+- [ ] 模型 payload、state.ParseMessage 模型输入、subagent progress 逐字不变。
+- [ ] Go focused/surfaces、architecture、gofmt/vet 全绿；facts 大小有界。
+- 需要任何 surface 改动才能证明 facts 完整 → 补 facts/测试，不进入 B；需要改变模型结果 → STOP 报 owner。
+
+---
+
+# 521B — Gateway + Web/VS Code 优先读 facts（旧路径原样 fallback）
+
+**Effort L · Risk MED · Depends: 521A 已合并。**
+
+### Scope
+
+- `pkg/gateway/server.go`、`wsevents.go`、`api_extra.go` 及测试。
+- `frontend/src/lib/api.ts`、`composables/useChatStream.ts` 及测试、`lib/cardCorpus.test.ts`。
+- `frontend/src/components/chat/ToolCallCard.vue`、`DiffBlock.vue`（仅必要）、`ToolCallCard.test.ts`、共享 tool UI 文件与 locales。
+- `editors/vscode/webview/src/components/ThreadView.test.ts` 及确有必要的共享组件接入文件。
+
+不改 TUI、通知、state migration、模型面、旧 display_body fallback。
+
+### Steps
+
+1. Gateway live/stored/history 增加 `card_facts`；新数据优先 facts，旧数据继续原 `display_body/shell_card/file_diff/readable_answer`。
+2. 前端 `cardFacts` 类型与 history/live/subagent 投影闭合；ToolCallCard 各分支优先 facts，缺 facts 原样走旧路径。
+3. 红测覆盖新 facts 与旧 body 两种 payload、running/delta/completed、write/edit 行号及 `.dr.add/.dr.del`、失败/拒绝/哨兵；旧事件测试不得重写。
+4. 跑 Gateway、Frontend、VS Code 全门禁；真机截图证明新/旧会话都可读。
+
+### Done / STOP
+
+- [ ] 新旧数据 live/history 都能渲染；无 `output:` JSON 替代 diff 的回归。
+- [ ] TUI/通知完全未变；旧字段 fallback 未删；模型面不变。
+- 为兼容旧事件而删除旧字段或引入全局 backfill → STOP，归 D/E。
+
+---
+
+# 521C — TUI 与通知优先读 facts（单 Go UI 层，模型 progress 冻结）
+
+**Effort L · Risk HIGH · Depends: 521B 已合并。**
+
+### Scope
+
+- 新增 `pkg/cardview/labels.go`、`render.go` 与测试；`pkg/architecture/cache_test.go` 注册 layer/fan-out。
+- `pkg/process` 仅 composition/injection 与生命周期测试。
+- `pkg/tui/reducer.go`、`render.go`、`notify.go`、`commands.go`、`chat_turn.go`、`tool_header.go` 及测试；不新建子包。
+- `pkg/tool/notification.go` 及通知测试；`pkg/gateway` 通知调用点与测试。
+- `ai-elements-vue` 仅在需要共享 frozen labels 时改测试，不重做 B。
+
+明确排除 `pkg/run/subagent_progress.go` 产品逻辑和模型工具结果。
+
+### Steps
+
+1. **先证明 architecture 设计**：注册 cardview L3；process 注入 interface；TUI/gateway fan-out 不增长。若必须 run→cardview、gateway→tui 或提高 ratchet，STOP。
+2. **通知契约**：`NotificationHookInput` 增加 `Facts json.RawMessage`，JSON tag 为 `facts,omitempty`；keyed notification JSON 逐字不变。tool-step Message 在 gateway 调 `Notify` 之前由注入 cardview 渲染，内容 parity 与旧 Message 一致；不修改 `pkg/hook.NotificationInput`。
+3. **TUI**：Frame/reducer 携带 facts；live/replay/notify 优先 facts，旧 body 继续旧 renderer；无 part 的模型面结果用 BuildCardFacts 重建，不把 raw JSON 误当 display body。
+4. **全生命周期红测**：started/running、output-delta、completed、awaiting、denied/canceled、subagent replay、通知和 keyed hook；TUI snapshot 逐字保持。
+5. **门禁 + 真机**：Go surfaces/architecture/race；三端 smoke，重点 shell、write/edit、process、peer、subagent、skill、context_budget。
+
+### Done / STOP
+
+- [ ] 新数据 TUI/通知从 facts 渲染；旧数据仍走旧路径；外部 notification Message 与 keyed JSON 兼容。
+- [ ] subagent 模型结果逐字不变；architecture 与 fan-out 全绿；无新 depth-2 包。
+- 需要删除 legacy 字段或修改模型 progress 才能过 → STOP，不得扩大本阶段。
+
+---
+
+# 521D — 一次性 state backfill（独立迁移，旧 event log 不重写）
+
+**Effort L · Risk HIGH · Depends: 521C 已合并。若当前 schema 已不是 38，重钉版本并调整所有引用，禁止硬写 v39 冲突。**
+
+### Scope
+
+- `pkg/state/schema.sql`、`schema_mysql.sql`、`schema_postgres.sql`、`schema_migrations.go`、对应 dialect/schema 测试。
+- `pkg/state/tool_display_backfill.go`（原始 rows/keyset/CAS/marker 数据访问）及测试；state 不 import tool。
+- `pkg/process/tool_display_backfill.go`（调用 `tool.LegacyCardFactsFromBody`/重建 facts、批次调度、Close 生命周期）及测试。
+- `pkg/process/open.go`：Environment 持有专属 cancel/done；仅在 Open 的最后一条失败路径之后、`return env` 前启动 backfill，Open 失败不得留下后台工作。
+- `pkg/tool/legacy_card_facts.go` 与测试。
+- `pkg/event`/surface 仅限旧事件 decode-only fixture 测试，不重写 event log。
+
+### 设计硬性条款
+
+- 三份 fresh schema 都含 marker 表；migration 有 SQLite/MySQL/Postgres 三 arm。
+- process 在 state open 后**异步** backfill，不阻塞 Open；固定 keyset 批次（100 行），每批 DB 调用有 timeout。Close 先 cancel，再有界等待 done；超时记录错误且不写完成 marker。不得无限等待，也不得提前释放仍在使用的事务资源或留下 goroutine。
+- state 层读取并返回 `fb_messages.parts` 原文（Go 字段 `PartsJSON`）；只改其中的 `tool_display` raw part，不 map-reencode 整份消息。CAS 用 `dbx.SQL` 分方言：SQLite/MySQL 为 `UPDATE fb_messages SET parts=? WHERE id=? AND parts=?`，PostgreSQL 使用 `$1/$2/$3`。`RowsAffected==1` 才是更新成功；0 表示并发冲突，必须重读并重新分类，不得记作已更新。
+- marker 只在完整扫描且没有 transient/store error 后写完成；崩溃/错误不写 done，重启幂等重试。未知/畸形/截断 body 保留原文、不伪造 facts，记录 unsupported 计数并继续由 legacy fallback 读取。
+- **不得在整轮扫描期间持有 schema migration lock**（MySQL/PostgreSQL 会阻塞其它 Open）。每批短事务+CAS；每个 Environment 至多一个 worker，每批前重查版本化 marker key `tool_display_facts_v1`，发现其它进程已完成即退出。双进程测试证明第二个 Open 不等待在飞 backfill、不会提前写 marker、CAS 不覆盖并发写入。
+- 无 display part 的重建必须按 assistant tool_call_id 关联 args/status；关联不确定就保留原文并计 unsupported，不猜。
+
+### Steps / 验收
+
+1. 先写 fresh/upgrade 三方言红测、旧 body→facts、无 part 关联、哨兵、未知/截断保留、CAS 并发、崩溃在 marker 前、幂等测试。
+2. 实现 schema/store/process/tool 边界；`scripts/test-db.sh up && scripts/test-db.sh all` 全绿。
+3. 用阻塞 fake backfill 证明 Open 可先返回；Close 能取消并等待；批次运行中内存不随总行数增长。
+4. 用至少 10k synthetic rows 的 SQLite fixture 记录耗时/峰值内存；断言批次数为 `ceil(eligible/100)`、任意时刻仅当前批 rows 驻留、Close 后 worker 退出。出现全表常驻、worker 不退出或启动被 backfill 阻塞即 STOP。
+5. 旧 event log fixture 不重写且仍由 decode-only 字段/fallback 播放；模型面 ParseMessage/provider golden 不变。
+
+### Done / STOP
+
+- [ ] fresh+upgrade 三方言、崩溃恢复、并发 CAS、幂等、unsupported 保留、marker 最后写全部通过。
+- [ ] Open 不被 backfill 阻塞；Close 无泄漏；100 行 keyset 批次与 10k fixture 有实测。
+- [ ] 任何无法确认的行都没有丢原 body；append-only event log 字节未改。
+- 需要 state→tool、重写 event log、删除原 body 或接受静默转换失败 → STOP。
+
+---
+
+# 521E — 停止新 body 写入并删除新路径 formatter（保留 legacy 解码）
+
+**Effort L · Risk HIGH · Depends: 521D 已合并并验收。**
+
+### Scope
+
+- A–C 已触达的 tool/llm/state/event/run/turn/migrate/process/gateway/tui/frontend/shared UI 文件及测试；executor 开工时必须把实际要写文件列成精确清单并做 drift，超出该族即 STOP。
+- `pkg/tool/legacy_card_facts.go` 永久保留；deprecated decode-only DTO 字段永久保留。
+- `pkg/run/subagent_progress.go` 及测试仅在“无 body/summary 的新 facts-only 行”读取适配确有需要时加入；其对外 JSON 与 Header/Current/Recent 文案逐字不变。
+- 不重写 event log，不改 provider/model/subagent progress 合同。
+
+### Steps
+
+1. 所有新写入改为 facts-only：Body/Summary/DisplayBody 留零值并因 omitempty 不序列化；旧输入仍由 decode-only 字段读取。
+2. 删除新路径 `FormatToolStepResult`/format*Step 与 display-only 英文哨兵生产；把历史所需解析保留在 legacy_card_facts.go。**不得误删 subagent progress 需要的模型面 helper。**若 facts-only 新行仍需 ToolMetaJSON/facts 读取适配，只改读取来源，不改模型输出文字。
+3. Gateway/TUI/frontend 旧数据继续 legacy fallback；新 DTO 的 body 派生字段可为空，但字段形状不破坏旧客户端。新增 `body=""`、`summary=""`、携带 `facts_json + tool_meta_json` 的新行，分别驱动 `subagent_list/status/wait`，完整 progress JSON 与冻结基线逐字一致；不得只用旧双写 fixture。
+4. 验收 grep 必须排除明确列出的 legacy decode 与模型 progress 文件；不能用全库“字段名零命中”作为目标。
+5. 跑通用命令全部（含方言、make build/test、vet/gofmt、frontend/VS Code）与三端真机 smoke；保存新旧 fixture 和截图。
+
+### Done criteria / STOP
+
+- [ ] 新 event/parts/DTO 不产生非空 display body/summary UI 文本；旧 fixture 仍能完整回放。
+- [ ] 新生产路径不再生成 Markdown/英文卡头；UI 文案只存在 cardview/surface/shared TS。
+- [ ] provider payload、state.ParseMessage 模型输入、subagent 工具结果逐字不变。
+- [ ] 全部门禁、三方言、三端 smoke 通过；diff 仅本阶段登记文件。
+- 旧 JSON 在 typed decode 后丢失 body、必须重写 event log、或必须改变模型面才能结束 → STOP。
+
+## Reviewer checklist（每一阶段都要）
+
+- 实际 diff 是否符合该阶段 scope，没有提前做后续阶段。
+- 红/绿测试是否承重，旧 fixture 是否真经过生产 decode 路径。
+- facts 是否有界，双写/backfill 是否有启动、内存、并发和关闭证据。
+- 模型面与 subagent progress 是否逐字不变。
+- 是否偷偷增加 state→tool、run→cardview、gateway→tui、新 depth-2 包或 fan-out 上限。
+- 完成后只更新 521 对应阶段状态和审核日志，不把整个 521 提前标 DONE；521E 验收后整项才 DONE。
