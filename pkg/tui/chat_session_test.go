@@ -26866,21 +26866,9 @@ func TestSurfaceTurnBoundaryDiscardsSuspendedTurnInput(t *testing.T) {
 	require.Nil(t, rt, "a completed surface turn must not leave queued input behind for the next turn")
 }
 
-const sampleTurnDiff = "turn diff: `/repo/internal/foo/bar.go` (+2/-1)\n\n" +
-	"```diff\n" +
-	"--- /repo/internal/foo/bar.go:before\n" +
-	"+++ /repo/internal/foo/bar.go:after\n" +
-	"@@ -10,3 +10,4 @@\n" +
-	" func main() {\n" +
-	"-\tx := oldValue\n" +
-	"+\tx := newValue\n" +
-	"+\ty := 42\n" +
-	" }\n" +
-	"```"
-
 func TestRenderTurnDiffCard_Structure(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
-	block, ok := renderTurnDiffCard(sampleTurnDiff, DiffThemeDark, termWidthOrDefault())
+	block, ok := renderTurnDiffCard(sampleTurnDiffFacts(t, nil), DiffThemeDark, termWidthOrDefault())
 	if !ok {
 		t.Fatal("expected render to succeed")
 	}
@@ -26911,7 +26899,7 @@ func TestRenderTurnDiffCard_Structure(t *testing.T) {
 
 func TestRenderTurnDiffCard_BandsAndHighlight(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
-	block, ok := renderTurnDiffCard(sampleTurnDiff, DiffThemeDark, termWidthOrDefault())
+	block, ok := renderTurnDiffCard(sampleTurnDiffFacts(t, nil), DiffThemeDark, termWidthOrDefault())
 	if !ok {
 		t.Fatal("render failed")
 	}
@@ -26936,7 +26924,7 @@ func TestRenderTurnDiffCard_BandsAndHighlight(t *testing.T) {
 
 func TestRenderTurnDiffCard_NoColor(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
-	block, ok := renderTurnDiffCard(sampleTurnDiff, DiffThemeDark, termWidthOrDefault())
+	block, ok := renderTurnDiffCard(sampleTurnDiffFacts(t, nil), DiffThemeDark, termWidthOrDefault())
 	if !ok {
 		t.Fatal("render failed")
 	}
@@ -28500,13 +28488,17 @@ func TestViewportCollapsedWriteFilePreservesDiffCardRendering(t *testing.T) {
 
 func assertCollapsedDiffToolPreservesDiffCard(t *testing.T, title string) {
 	t.Helper()
+	evt := longViewportTurnDiffEvent(title)
+	body, _ := cardBodyForTest(evt)
 	vm := viewModel{}
 	vm.append(Frame{
-		Kind:    FrameTool,
-		Title:   title,
-		Content: longViewportTurnDiff(title),
-		Summary: "ran " + title,
-		Final:   true,
+		Kind:     FrameTool,
+		Title:    title,
+		Content:  body,
+		Facts:    factsOfEvent(t, evt),
+		ToolMeta: tool.BuildToolMeta(evt),
+		Summary:  "ran " + title,
+		Final:    true,
 	})
 
 	vr := renderViewport(&vm, 100, 50, 0, DiffThemeDark)
@@ -28525,25 +28517,24 @@ func assertCollapsedDiffToolPreservesDiffCard(t *testing.T, title string) {
 	}
 }
 
-func longViewportTurnDiff(name string) string {
+func longViewportTurnDiffEvent(title string) tool.StepEvent {
 	var b strings.Builder
-	b.WriteString("turn diff: `/repo/")
-	b.WriteString(name)
-	b.WriteString(".go` (+35/-1)\n\n```diff\n")
-	b.WriteString("--- /repo/")
-	b.WriteString(name)
-	b.WriteString(".go:before\n")
-	b.WriteString("+++ /repo/")
-	b.WriteString(name)
-	b.WriteString(".go:after\n")
+	path := "/repo/" + title + ".go"
+	b.WriteString("--- " + path + ":before\n")
+	b.WriteString("+++ " + path + ":after\n")
 	b.WriteString("@@ -1,2 +1,36 @@\n")
 	b.WriteString(" package demo\n")
 	b.WriteString("-var oldValue = 1\n")
 	for i := 0; i < 35; i++ {
 		b.WriteString(fmt.Sprintf("+var line %02d = %d\n", i, i))
 	}
-	b.WriteString("```")
-	return b.String()
+	return tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, ToolName: title,
+		Input: map[string]any{"file_path": path},
+		Output: map[string]any{"turn_diff": event.Summary{
+			Path: path, Added: 35, Deleted: 1, UnifiedDiff: b.String(),
+		}},
+	}
 }
 
 func TestViewportToolHeaderColorMatchesShortAndFoldedPaths(t *testing.T) {

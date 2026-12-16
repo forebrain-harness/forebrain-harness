@@ -2473,14 +2473,14 @@ func (r *Renderer) renderCompactFrame(f Frame, fallbackTitle string, color strin
 			return
 		}
 		if isDiffTool(title) {
-			if block, ok := renderTurnDiffCard(f.Content, r.diffTheme, r.layoutTermWidth()); ok {
+			if block, ok := renderTurnDiffCard(f.Facts, r.diffTheme, r.layoutTermWidth()); ok {
 				_, _ = fmt.Fprintln(r.out, block)
 				_, _ = fmt.Fprintln(r.out)
 				return
 			}
 		}
 		if strings.EqualFold(title, "shell") && !toolStatusFailed(f) {
-			if block, ok := renderShellDiffCard(f.Content, r.diffTheme, r.layoutTermWidth()); ok {
+			if block, ok := renderShellDiffCard(f.Facts, r.diffTheme, r.layoutTermWidth()); ok {
 				_, _ = fmt.Fprintln(r.out, block)
 				_, _ = fmt.Fprintln(r.out)
 				return
@@ -4303,15 +4303,47 @@ func toolOutputSections(content string) []string {
 // lines[*idx] and leaves *idx on its closing line, so the caller's loop resumes
 // after the section. The fence opens with any run of three or more backticks
 // (fenceFor escalates the run when the body quotes a fence of its own) and only
-// a fence of that same length closes it — tool.FencedBodyAt owns that rule so
-// this surface cannot drift from the writer again.
+// a fence of that same length closes it.
 func extractFencedSection(lines []string, idx *int) string {
-	body, _, last, ok := tool.FencedBodyAt(lines, *idx+1)
+	body, _, last, ok := fencedBodyAt(lines, *idx+1)
 	if !ok {
 		return ""
 	}
 	*idx = last
 	return trimBlankFenceEdges(strings.Split(body, "\n"))
+}
+
+// fencedBodyAt reads the fence that follows line i (blank lines allowed
+// between): its info string, its body without the opening and closing lines,
+// and the index of its closing line (the last line of the body when a clamp
+// cut the card before the fence closed).
+func fencedBodyAt(lines []string, i int) (body, info string, last int, ok bool) {
+	for ; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) != "" {
+			break
+		}
+	}
+	if i >= len(lines) {
+		return "", "", i, false
+	}
+	trimmed := strings.TrimSpace(lines[i])
+	n := 0
+	for n < len(trimmed) && trimmed[n] == '`' {
+		n++
+	}
+	if n < 3 {
+		return "", "", i, false
+	}
+	info = strings.TrimSpace(trimmed[n:])
+	close := strings.Repeat("`", n)
+	var out []string
+	for i++; i < len(lines); i++ {
+		if strings.TrimRight(lines[i], " \t\r") == close {
+			return strings.Join(out, "\n"), info, i, true
+		}
+		out = append(out, lines[i])
+	}
+	return strings.Join(out, "\n"), info, len(lines) - 1, true
 }
 
 func stripToolMetadataSections(content string) string {
@@ -7445,16 +7477,16 @@ func diffGutterWidthFor(hunks []event.Hunk) int {
 	return w
 }
 
-// renderTurnDiffCard renders a turn-diff tool body with the tool-card prefixes
-// ("  └ " / "    ") baked in so the caller can print it directly. Returns
-// false when the body cannot be parsed as a turn diff, so the caller can fall
-// back to the generic renderer. The body is read with tool.ParseFileDiff — the
-// reader half of the writer that built it, so the fence's backtick run length
-// (fenceFor escalates it past three when the diff quotes a code fence) needs no
-// guesswork here.
-func renderTurnDiffCard(content string, theme DiffTheme, termWidth int) (string, bool) {
-	diff, ok := tool.ParseFileDiff(strings.TrimSpace(content))
-	if !ok || strings.TrimSpace(diff.UnifiedDiff) == "" {
+// renderTurnDiffCard renders a turn-diff tool card from its facts with the
+// tool-card prefixes ("  └ " / "    ") baked in so the caller can print it
+// directly. Returns false when the facts carry no diff, so the caller can fall
+// back to the generic renderer.
+func renderTurnDiffCard(facts *tool.CardFacts, theme DiffTheme, termWidth int) (string, bool) {
+	if facts == nil || facts.Result == nil || facts.Result.File == nil || facts.Result.File.Diff == nil {
+		return "", false
+	}
+	diff := facts.Result.File.Diff
+	if strings.TrimSpace(diff.UnifiedDiff) == "" {
 		return "", false
 	}
 	rows, f, ok := diffHunkRowsFor(diff.Path, diff.UnifiedDiff, theme, termWidth)
@@ -7466,7 +7498,7 @@ func renderTurnDiffCard(content string, theme DiffTheme, termWidth int) (string,
 	for _, row := range rows {
 		out = append(out, "    "+row)
 	}
-	out = append(out, lspDiagnosticsCardRows(diff.Rest, termWidth)...)
+	out = append(out, lspDiagnosticsCardRows(facts.Result.Diagnostics, termWidth)...)
 	return strings.Join(out, "\n"), true
 }
 
@@ -7512,33 +7544,42 @@ func diffHunkRowsFor(path, unifiedDiff string, theme DiffTheme, termWidth int) (
 	return rows, f, true
 }
 
-// shellDiffCardOutputText is the stdout/stderr text of a shell body — the
-// same extraction formatShellOutput performs for a normal shell card, minus
-// its raw-body fallback: a diff-blocks body without stdout (apply_patch) must
-// start at its first file header, not replay the diff markdown as text.
-func shellDiffCardOutputText(content string) string {
-	sections := toolOutputSections(content)
+// shellDiffCardOutputText is the stdout/stderr text of a shell card's facts:
+// a diff-blocks card without stdout (apply_patch) starts at its first file
+// header, not with empty text.
+func shellDiffCardOutputText(card *tool.ShellCard) string {
+	sections := make([]string, 0, 2)
+	for _, stream := range []string{card.Stdout, card.Stderr} {
+		if body := trimBlankFenceEdges(strings.Split(stream, "\n")); body != "" {
+			sections = append(sections, body)
+		}
+	}
 	if len(sections) == 0 {
 		return ""
 	}
-	return strings.TrimRight(stripToolOutputInlineNotes(strings.Join(sections, "\n")), "\n\t\r ")
+	out := strings.Join(sections, "\n")
+	out = stripToolOutputInlineNotes(out)
+	return strings.TrimRight(out, "\n\t\r ")
 }
 
-// renderShellDiffCard renders a shell card body that carries diff blocks:
-// its stdout/stderr text first, then one header plus hunk rows per file, then
-// the notes — all under the tool-card prefix. Returns false for ordinary
-// shell bodies so the generic shell renderer stays in charge.
-func renderShellDiffCard(content string, theme DiffTheme, termWidth int) (string, bool) {
-	blocks, ok := tool.ParseDiffBlocks(content)
-	if !ok {
+// renderShellDiffCard renders a shell card from its facts when the shell
+// changed files: its stdout/stderr text first, then one header plus hunk rows
+// per file, then the notes — all under the tool-card prefix. Returns false for
+// ordinary shell cards so the generic shell renderer stays in charge.
+func renderShellDiffCard(facts *tool.CardFacts, theme DiffTheme, termWidth int) (string, bool) {
+	if facts == nil || facts.Result == nil || facts.Result.Shell == nil {
 		return "", false
 	}
-	text := shellDiffCardOutputText(content)
+	card := facts.Result.Shell
+	if len(card.Files) == 0 && len(card.Notes) == 0 {
+		return "", false
+	}
+	text := shellDiffCardOutputText(card)
 	var rows []string
 	if text != "" {
 		rows = append(rows, strings.Split(formatToolOutputBlock(text, termWidth), "\n")...)
 	}
-	for _, f := range blocks.Files {
+	for _, f := range card.Files {
 		header := f.Verb + " " + f.Path + " " + lipgloss.NewStyle().Faint(true).Render(fmt.Sprintf("(+%d -%d)", f.Added, f.Deleted))
 		rows = append(rows, "    "+header)
 		if f.UnifiedDiff == "" {
@@ -7555,7 +7596,7 @@ func renderShellDiffCard(content string, theme DiffTheme, termWidth int) (string
 			}
 		}
 	}
-	for _, note := range blocks.Notes {
+	for _, note := range card.Notes {
 		rows = append(rows, "    "+lipgloss.NewStyle().Faint(true).Render(note))
 	}
 	if len(rows) == 0 {
@@ -7567,64 +7608,55 @@ func renderShellDiffCard(content string, theme DiffTheme, termWidth int) (string
 	return strings.Join(rows, "\n"), true
 }
 
-// lspDiagnosticsCardRows parses the "lsp diagnostics:" section a tool body
-// carries after its turn diff (tool.lspDiagnosticsSection) into the card rows
-// that follow the diff: one summary line, then the section's problem lines.
-// Long cards are folded by the existing foldBlock, so no folding happens here.
-//
-// rest is tool.FileDiff.Rest — the body after the turn diff — rather than the
-// whole card body. The writer puts the section right after the diff, so the
-// diff's own lines are never a candidate: a unified diff's context lines are
-// " " + the file's text, and reading them here turned a file that merely
-// quotes this header (and a ```text block) into an invented diagnostics count.
-//
-// Every row is wrapped at the content width here: the painter cuts a row at
-// the terminal edge (fitPaintRow), so a long compiler message emitted as one
-// row lost its tail.
-func lspDiagnosticsCardRows(rest string, termWidth int) []string {
-	lines := strings.Split(rest, "\n")
-	headerIdx := -1
-	for i, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "lsp diagnostics:") {
-			headerIdx = i
-			break
-		}
-	}
-	if headerIdx < 0 {
+// lspDiagnosticsCardRows renders the diagnostics facts a tool card carries
+// after its turn diff: one summary line, then the problem rows, then any
+// pending-file line. Every row is wrapped at the content width here: the
+// painter cuts a row at the terminal edge (fitPaintRow), so a long compiler
+// message emitted as one row lost its tail.
+func lspDiagnosticsCardRows(d *tool.CardFactsDiagnostics, termWidth int) []string {
+	if d == nil || (d.New == 0 && len(d.PendingFiles) == 0) {
 		return nil
 	}
-	// "lsp diagnostics: 2 new in 1 file" → fields are
-	// [lsp diagnostics: <new> new in <files> file]; anything else (the
-	// pending-only header) keeps the pending summary.
 	summary := "Diagnostics pending"
-	if fields := strings.Fields(strings.TrimSpace(lines[headerIdx])); len(fields) >= 6 && fields[3] == "new" && fields[4] == "in" {
-		if n, errN := strconv.Atoi(fields[2]); errN == nil {
-			if m, errM := strconv.Atoi(fields[5]); errM == nil {
-				summary = lspDiagnosticsSummaryLine(n, m)
-			}
-		}
+	if d.New > 0 {
+		summary = lspDiagnosticsSummaryLine(d.New, d.Files)
 	}
 	width := termWidth - contentRightMargin
 	rows := lspDiagnosticsWrappedRows("  └ ", summary, width)
-	// The section's body is the fence that follows the header, read by the rule
-	// the writer used: three or more backticks open, only a run of that same
-	// length closes (tool.FencedBodyAt). Scanning for a "```text" prefix
-	// instead read the diff's own context lines as a diagnostics section.
-	body, info, _, ok := tool.FencedBodyAt(lines, headerIdx+1)
-	if !ok || info != "text" {
-		return rows
-	}
-	for _, line := range strings.Split(body, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
+	lastPath := ""
+	for _, item := range d.Items {
+		if item.Path != "" && item.Path != lastPath {
+			rows = append(rows, lspDiagnosticsWrappedRows("    ", item.Path, width)...)
+			lastPath = item.Path
 		}
+		line := lspDiagnosticItemLine(item)
 		// A problem line's own indent belongs to its lead, so the rows its
 		// message spills onto stay under the problem, not the file.
 		text := strings.TrimLeft(line, " ")
 		indent := line[:len(line)-len(text)]
 		rows = append(rows, lspDiagnosticsWrappedRows("    "+indent, text, width)...)
 	}
+	for _, path := range d.PendingFiles {
+		line := fmt.Sprintf("diagnostics for %s are still being computed and will follow", path)
+		rows = append(rows, lspDiagnosticsWrappedRows("    ", line, width)...)
+	}
 	return rows
+}
+
+// lspDiagnosticItemLine words one diagnostics fact the way the shared card
+// writes it: severity, line:column, message and the source/code bracket.
+func lspDiagnosticItemLine(item tool.CardFactsDiagnostic) string {
+	message := strings.ReplaceAll(strings.ReplaceAll(item.Message, "\r\n", " / "), "\n", " / ")
+	text := fmt.Sprintf("  %s %d:%d %s", strings.TrimSpace(item.Severity), item.Line, item.Column, message)
+	switch {
+	case item.Source != "" && item.Code != "":
+		text += fmt.Sprintf(" [%s %s]", item.Source, item.Code)
+	case item.Source != "":
+		text += fmt.Sprintf(" [%s]", item.Source)
+	case item.Code != "":
+		text += fmt.Sprintf(" [%s]", item.Code)
+	}
+	return text
 }
 
 // lspDiagnosticsWrappedRows wraps text after lead to width columns, each

@@ -621,6 +621,19 @@ func trimBlankEdgeLines(s string) string {
 	return strings.Join(out, "\n")
 }
 
+// diffFenceLen returns the number of backticks a fence-opening line starts
+// with; 0 when the line does not open a fence.
+func diffFenceLen(trimmed string) int {
+	n := 0
+	for n < len(trimmed) && trimmed[n] == '`' {
+		n++
+	}
+	if n < 3 {
+		return 0
+	}
+	return n
+}
+
 // fenceFor is the shortest backtick fence longer than any backtick run at the
 // start of a line in text, never shorter than three — so a fence it opens
 // cannot be closed early by the very text it wraps.

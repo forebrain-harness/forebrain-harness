@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/cardview"
+	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
@@ -108,4 +109,46 @@ func factsPtr(raw json.RawMessage) *tool.CardFacts {
 		return nil
 	}
 	return &facts
+}
+
+// factsOfEvent builds and parses one step event's card facts.
+func factsOfEvent(t *testing.T, evt tool.StepEvent) *tool.CardFacts {
+	t.Helper()
+	facts, ok := tool.ParseCardFacts(tool.CardFactsJSON(evt))
+	if !ok {
+		t.Fatalf("step event produced no usable facts: %+v", evt)
+	}
+	return &facts
+}
+
+// sampleTurnDiffSummary is the turn-diff fixture the diff-card tests share.
+func sampleTurnDiffSummary() event.Summary {
+	return event.Summary{
+		Path:    "/repo/internal/foo/bar.go",
+		Added:   2,
+		Deleted: 1,
+		UnifiedDiff: "--- /repo/internal/foo/bar.go:before\n" +
+			"+++ /repo/internal/foo/bar.go:after\n" +
+			"@@ -10,3 +10,4 @@\n" +
+			" func main() {\n" +
+			"-\tx := oldValue\n" +
+			"+\tx := newValue\n" +
+			"+\ty := 42\n" +
+			" }\n",
+	}
+}
+
+// sampleTurnDiffFacts is a completed edit_file card's facts for the shared
+// turn-diff fixture, optionally carrying an lsp_diagnostics summary.
+func sampleTurnDiffFacts(t *testing.T, diagnostics any) *tool.CardFacts {
+	t.Helper()
+	out := map[string]any{"turn_diff": sampleTurnDiffSummary()}
+	if diagnostics != nil {
+		out["lsp_diagnostics"] = diagnostics
+	}
+	return factsOfEvent(t, tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, ToolName: "edit_file",
+		Input:  map[string]any{"file_path": "/repo/internal/foo/bar.go"},
+		Output: out,
+	})
 }

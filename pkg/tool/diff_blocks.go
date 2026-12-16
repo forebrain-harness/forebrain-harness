@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 )
 
@@ -26,14 +24,6 @@ type DiffBlocks struct {
 	Notes []string
 }
 
-// The per-file hunk budget a card enforces on the write side. shell_diff.go
-// keeps its own (identical) copy as a var so tests can shrink the selection
-// limits without changing what a card renders.
-const (
-	diffBlockMaxHunkLines = 400
-	diffBlockMaxHunkChars = 64000
-)
-
 // The note texts, copied verbatim from Claude Code's bashEditDiff.
 const (
 	diffNoteSkipped   = "(file diff skipped for this git command)"
@@ -45,10 +35,6 @@ const (
 // diff machinery could not compute a diff. The engine no longer writes it
 // (owner 2026-11-18); readers drop it so old bodies read like new ones.
 const DiffUnavailableNotePrefix = "(file diff unavailable"
-
-// diffPartUnavailableSuffix is the marker historical cards carry on a
-// more-files note when part of the diff was unavailable.
-const diffPartUnavailableSuffix = " (part of the diff is unavailable)"
 
 // diffHunkUsage reports how many hunk body lines a unified diff carries and
 // how many bytes they span: every line after the first "@@" line that is not
@@ -67,186 +53,6 @@ func diffHunkUsage(diff string) (lines, chars int) {
 		chars += len(line)
 	}
 	return lines, chars
-}
-
-// diffBlocksMarkdown renders blocks as the Markdown a shell card carries:
-// one section per file (a header line, then the unified diff in a fence when
-// it fits), then one line per note. Sections are separated by one blank line.
-// An empty blocks value renders as "". budget <= 0 means unlimited; a positive
-// budget that cannot fit a file's hunks still leaves the header line.
-func diffBlocksMarkdown(blocks DiffBlocks, budget int) string {
-	var sections []string
-	total := 0
-	for _, f := range blocks.Files {
-		header := fmt.Sprintf("%s `%s` (+%d -%d)", f.Verb, f.Path, f.Added, f.Deleted)
-		section := header
-		if diff := strings.TrimRight(f.UnifiedDiff, "\n"); diff != "" {
-			hunkLines, hunkChars := diffHunkUsage(diff)
-			if hunkLines <= diffBlockMaxHunkLines && hunkChars <= diffBlockMaxHunkChars {
-				fence := "```"
-				for strings.Contains(diff, fence) {
-					fence += "`"
-				}
-				candidate := header + "\n\n" + fence + "diff\n" + diff + "\n" + fence
-				sep := 0
-				if len(sections) > 0 {
-					sep = 2
-				}
-				if budget <= 0 || total+sep+len(candidate) <= budget {
-					section = candidate
-				}
-			}
-		}
-		if len(sections) > 0 {
-			total += 2
-		}
-		sections = append(sections, section)
-		total += len(section)
-	}
-	for _, note := range blocks.Notes {
-		if len(sections) > 0 {
-			total += 2
-		}
-		sections = append(sections, note)
-		total += len(note)
-	}
-	if len(sections) == 0 {
-		return ""
-	}
-	return strings.Join(sections, "\n\n")
-}
-
-// diffBlockHeaderRe matches a file header line outside any fence:
-// Updated `path` (+1 -2).
-var diffBlockHeaderRe = regexp.MustCompile("^(Updated|Created|Deleted) `(.+)` \\(\\+(\\d+) -(\\d+)\\)$")
-
-// diffBlockMoreFilesRe matches the no-files-shown variant of the more-files
-// note: "3 files changed (binary, mode only or too large to show)".
-var diffBlockMoreFilesRe = regexp.MustCompile(`^\d+ files? changed \(binary, mode only or too large to show\)`)
-
-// diffBlockNote reports whether a fence-outside line is one of the notes
-// diffBlocksMarkdown writes.
-func diffBlockNote(line string) bool {
-	return strings.HasPrefix(line, "(file diff ") ||
-		strings.HasPrefix(line, "(another command ran in this repository") ||
-		strings.HasPrefix(line, "(a git step in this command") ||
-		strings.HasPrefix(line, "… ") ||
-		diffBlockMoreFilesRe.MatchString(line)
-}
-
-// diffFenceLen returns the number of backticks a fence-opening line starts
-// with; 0 when the line does not open a fence.
-func diffFenceLen(trimmed string) int {
-	n := 0
-	for n < len(trimmed) && trimmed[n] == '`' {
-		n++
-	}
-	if n < 3 {
-		return 0
-	}
-	return n
-}
-
-// ParseDiffBlocks reads the diff blocks a shell card body carries: one
-// DiffBlock per header line, its unified diff taken from the ```diff fence
-// that follows the header, plus the notes after the files. Headers and notes
-// are only recognized outside fences, so stdout/stderr bodies never parse as
-// blocks. ok is false when the body carries neither a header nor a note.
-func ParseDiffBlocks(body string) (DiffBlocks, bool) {
-	return scanDiffBlocks(body, false)
-}
-
-// HasDiffBlocks reports whether a shell card body carries any diff block
-// (file header or note) outside its fences.
-func HasDiffBlocks(body string) bool {
-	_, ok := scanDiffBlocks(body, true)
-	return ok
-}
-
-// scanDiffBlocks walks body line by line, tracking fences the same
-// Markdown does: a line that trims to ``` opens a fence of that many
-// backticks, and only a line that right-trims to exactly those backticks
-// closes it. stopEarly returns as soon as a header or note is seen.
-func scanDiffBlocks(body string, stopEarly bool) (DiffBlocks, bool) {
-	lines := strings.Split(body, "\n")
-	blocks := DiffBlocks{}
-	pending := false
-	var pendingFile DiffBlock
-	flush := func() {
-		if pending {
-			blocks.Files = append(blocks.Files, pendingFile)
-			pending = false
-		}
-	}
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		trimmed := strings.TrimSpace(line)
-		if n := diffFenceLen(trimmed); n > 0 {
-			// A fence may hold the pending header's unified diff; any other
-			// fence leaves the header without hunks.
-			if pending && strings.TrimSpace(trimmed[n:]) == "diff" {
-				body := make([]string, 0, 8)
-				i++
-				for ; i < len(lines); i++ {
-					if strings.TrimRight(lines[i], " \t\r") == strings.Repeat("`", n) {
-						break
-					}
-					body = append(body, lines[i])
-				}
-				pendingFile.UnifiedDiff = strings.Join(body, "\n")
-				flush()
-				continue
-			}
-			flush()
-			i = skipDiffFence(lines, i, n)
-			continue
-		}
-		if m := diffBlockHeaderRe.FindStringSubmatch(trimmed); m != nil {
-			flush()
-			added, _ := strconv.Atoi(m[3])
-			deleted, _ := strconv.Atoi(m[4])
-			pendingFile = DiffBlock{Verb: m[1], Path: m[2], Added: added, Deleted: deleted}
-			pending = true
-			if stopEarly {
-				return blocks, true
-			}
-			continue
-		}
-		if diffBlockNote(trimmed) {
-			flush()
-			// Historical bodies may carry the unavailable note the engine no
-			// longer writes: drop it, and strip the marker from the notes that
-			// survive it. A dropped note is not a block.
-			if strings.HasPrefix(trimmed, DiffUnavailableNotePrefix) {
-				continue
-			}
-			blocks.Notes = append(blocks.Notes, strings.TrimSuffix(trimmed, diffPartUnavailableSuffix))
-			if stopEarly {
-				return blocks, true
-			}
-			continue
-		}
-		if trimmed != "" {
-			// Something that is neither header, note nor fence ends the
-			// pending header's chance of carrying a diff.
-			flush()
-		}
-	}
-	flush()
-	return blocks, len(blocks.Files) > 0 || len(blocks.Notes) > 0
-}
-
-// skipDiffFence advances past a fence opened at lines[i] with n backticks
-// (the opening line itself); the return value is the index of the closing
-// line, ready for the caller's i++.
-func skipDiffFence(lines []string, i, n int) int {
-	close := strings.Repeat("`", n)
-	for ; i < len(lines); i++ {
-		if strings.TrimRight(lines[i], " \t\r") == close {
-			return i
-		}
-	}
-	return len(lines) - 1
 }
 
 // diffFilesWord pluralizes a count for the more-files note.

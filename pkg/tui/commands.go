@@ -1312,12 +1312,8 @@ func isSubagentDispatchTool(name string) bool {
 // record is the assistant row that issued it. It is the same MsgKindTool
 // message a stored tool row produces, with the one difference the missing row
 // implies: the call was stopped before it ran, so its status is the same
-// "canceled" Renderer.FinalizePendingTools stamps on a live pending card.
-//
-// Its wording comes from the started phase for the same reason: live built this
-// card when the call was dispatched and only overwrote its status, so the card
-// says "running ls" under a canceled badge. Describing it as completed would
-// have it claim it ran.
+// "canceled" Renderer.FinalizePendingTools stamps on a live pending card, and
+// its card is synthesized from those canceled facts.
 func replayOrphanToolCallMessage(callID string, call replayToolCall) (Message, string, bool) {
 	toolName := strings.TrimSpace(call.name)
 	if strings.TrimSpace(callID) == "" || toolName == "" {
@@ -1326,12 +1322,14 @@ func replayOrphanToolCallMessage(callID string, call replayToolCall) (Message, s
 	toolName = displayToolName(toolName)
 	meta := replayToolStepMeta(toolName, call.args, tool.ToolMeta{Status: "canceled"}, tool.StepKindToolStarted)
 	meta.Status = "canceled"
+	factsJSON := tool.CardFactsJSONFromMeta(meta, true)
 	msg := Message{
 		Kind:      MsgKindTool,
 		StepID:    strings.TrimSpace(callID),
 		ToolName:  toolName,
 		ToolMeta:  meta,
-		Summary:   replayToolStepSummary(toolName, call.args, tool.StepKindToolStarted),
+		Facts:     factsJSON,
+		Summary:   factsSummaryFromJSON(factsJSON),
 		ToolPhase: tool.StepKindToolCompleted,
 	}
 	return msg, toolName, true
@@ -2238,25 +2236,6 @@ func replayToolStepMeta(toolName string, argsJSON string, meta tool.ToolMeta, ki
 	// would hide a card the live surface drew (plan 154).
 	base.DenyFeedback = meta.DenyFeedback
 	return base
-}
-
-// replayToolStepSummary is the one line the live step hook put on a card at
-// the given phase ("running ls" when it was dispatched, "ran ls 3 files" once
-// it answered).
-func replayToolStepSummary(toolName, argsJSON, kind string) string {
-	toolName = displayToolName(toolName)
-	if toolName == "" {
-		return ""
-	}
-	var input map[string]any
-	if raw := strings.TrimSpace(argsJSON); raw != "" {
-		_ = json.Unmarshal([]byte(raw), &input)
-	}
-	evt := tool.StepEvent{Kind: kind, ToolName: toolName, Input: input}
-	if summary := strings.TrimSpace(tool.SummarizeToolStep(evt)); summary != "" {
-		return summary
-	}
-	return toolName
 }
 
 func transcriptLooksLikeUserShellRecord(turn state.Message, meta tool.ToolMeta) bool {

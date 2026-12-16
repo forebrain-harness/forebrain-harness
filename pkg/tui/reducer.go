@@ -3479,14 +3479,17 @@ func toolSpecificMaxLines(title string) int {
 	return toolOutputMaxLines
 }
 
-// shellFrameHasDiffBlocks reports whether a shell frame's body carries the
+// shellFrameHasDiffBlocks reports whether a shell frame's facts carry the
 // file-change diff blocks a mutating command produced. Those frames render as
 // diff cards, so they fold like one.
 func shellFrameHasDiffBlocks(f Frame) bool {
-	return f.Kind == FrameTool &&
-		strings.EqualFold(strings.TrimSpace(f.Title), "shell") &&
-		!toolStatusFailed(f) &&
-		tool.HasDiffBlocks(f.Content)
+	if f.Kind != FrameTool || !strings.EqualFold(strings.TrimSpace(f.Title), "shell") || toolStatusFailed(f) {
+		return false
+	}
+	if f.Facts == nil || f.Facts.Result == nil || f.Facts.Result.Shell == nil {
+		return false
+	}
+	return len(f.Facts.Result.Shell.Files) > 0 || len(f.Facts.Result.Shell.Notes) > 0
 }
 
 // toolFrameMaxLines is toolSpecificMaxLines with the frames that need it: a

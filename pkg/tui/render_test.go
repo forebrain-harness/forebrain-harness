@@ -565,13 +565,13 @@ func TestToolDisplayPartsLSP(t *testing.T) {
 // nothing here is cut to a row budget on purpose.
 func TestTurnDiffCardShowsDiagnostics(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
-	withDiag := sampleTurnDiff + "\n\n" +
-		"lsp diagnostics: 2 new in 1 file\n\n" +
-		"```text\n" +
-		"internal/foo/bar.go\n" +
-		"  error 12:6 missing return [gopls syntax]\n" +
-		"  warning 30:1 unused variable\n" +
-		"```"
+	withDiag := sampleTurnDiffFacts(t, event.LSPDiagnosticsSummary{
+		New: 2, Files: 1,
+		Items: []event.LSPDiagnostic{
+			{Path: "internal/foo/bar.go", Severity: "error", Line: 12, Column: 6, Message: "missing return", Source: "gopls", Code: "syntax"},
+			{Path: "internal/foo/bar.go", Severity: "warning", Line: 30, Column: 1, Message: "unused variable"},
+		},
+	})
 	block, ok := renderTurnDiffCard(withDiag, DiffThemeDark, termWidthOrDefault())
 	if !ok {
 		t.Fatal("expected render to succeed")
@@ -595,12 +595,12 @@ func TestTurnDiffCardShowsDiagnostics(t *testing.T) {
 	}
 
 	// Singular counts keep their singular nouns.
-	singular := sampleTurnDiff + "\n\n" +
-		"lsp diagnostics: 1 new in 1 file\n\n" +
-		"```text\n" +
-		"internal/foo/bar.go\n" +
-		"  error 12:6 missing return [gopls syntax]\n" +
-		"```"
+	singular := sampleTurnDiffFacts(t, event.LSPDiagnosticsSummary{
+		New: 1, Files: 1,
+		Items: []event.LSPDiagnostic{
+			{Path: "internal/foo/bar.go", Severity: "error", Line: 12, Column: 6, Message: "missing return", Source: "gopls", Code: "syntax"},
+		},
+	})
 	block, ok = renderTurnDiffCard(singular, DiffThemeDark, termWidthOrDefault())
 	if !ok {
 		t.Fatal("expected singular render to succeed")
@@ -609,12 +609,10 @@ func TestTurnDiffCardShowsDiagnostics(t *testing.T) {
 		t.Fatalf("singular summary line missing:\n%s", plain)
 	}
 
-	// A pending-only section names itself instead of a count.
-	pending := sampleTurnDiff + "\n\n" +
-		"lsp diagnostics: pending\n\n" +
-		"```text\n" +
-		"diagnostics for internal/foo/bar.go are still being computed and will follow\n" +
-		"```"
+	// A pending-only summary names itself instead of a count.
+	pending := sampleTurnDiffFacts(t, event.LSPDiagnosticsSummary{
+		PendingFiles: []string{"internal/foo/bar.go"},
+	})
 	block, ok = renderTurnDiffCard(pending, DiffThemeDark, termWidthOrDefault())
 	if !ok {
 		t.Fatal("expected pending render to succeed")
@@ -623,22 +621,19 @@ func TestTurnDiffCardShowsDiagnostics(t *testing.T) {
 		t.Fatalf("pending summary line missing:\n%s", plain)
 	}
 
-	// Without a section the card keeps its diff-only shape.
-	block, ok = renderTurnDiffCard(sampleTurnDiff, DiffThemeDark, termWidthOrDefault())
+	// Without diagnostics facts the card keeps its diff-only shape.
+	block, ok = renderTurnDiffCard(sampleTurnDiffFacts(t, nil), DiffThemeDark, termWidthOrDefault())
 	if !ok {
 		t.Fatal("expected diff-only render to succeed")
 	}
 	if plain := stripANSI(block); strings.Contains(plain, "diagnostic") {
-		t.Fatalf("no diagnostics section, no diagnostics rows:\n%s", plain)
+		t.Fatalf("no diagnostics facts, no diagnostics rows:\n%s", plain)
 	}
 }
 
 // An edit whose diff quotes a code fence within the three context lines around
-// the change made the writer escalate the turn-diff fence past three backticks
-// (fenceFor). The card must still be a card: the body is read back with the
-// writer's own parser, so the fence's length needs no guesswork — matching a
-// hardcoded ``` opened nothing and dropped the whole body into the generic
-// renderer as "turn diff: …" followed by a bare diff.
+// the change escalates the turn-diff fence past three backticks; the card
+// renders from the facts and keeps the quoted block readable.
 func TestRenderTurnDiffCard_RendersAnEscalatedFence(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	evt := tool.StepEvent{
@@ -654,7 +649,7 @@ func TestRenderTurnDiffCard_RendersAnEscalatedFence(t *testing.T) {
 	if !strings.Contains(body, "````diff") {
 		t.Fatalf("the formatter did not escalate the fence:\n%s", body)
 	}
-	block, ok := renderTurnDiffCard(body, DiffThemeDark, termWidthOrDefault())
+	block, ok := renderTurnDiffCard(factsOfEvent(t, evt), DiffThemeDark, termWidthOrDefault())
 	if !ok {
 		t.Fatalf("an escalated-fence turn diff must render as a diff card:\n%s", body)
 	}
@@ -692,15 +687,15 @@ func TestRenderTurnDiffCardIgnoresDiagnosticsTextInsideTheDiff(t *testing.T) {
 			"+new note\n" +
 			" ```\n",
 	}
-	body, _ := cardBodyForTest(tool.StepEvent{
+	evt := tool.StepEvent{
 		Kind:     event.RunEventToolCompleted,
 		ToolName: "edit_file",
 		Input:    map[string]any{"file_path": "/w/notes.md"},
 		Output:   map[string]any{"turn_diff": turnDiff},
-	}, tool.DefaultMaxFormattedBody)
-	block, ok := renderTurnDiffCard(body, DiffThemeDark, termWidthOrDefault())
+	}
+	block, ok := renderTurnDiffCard(factsOfEvent(t, evt), DiffThemeDark, termWidthOrDefault())
 	if !ok {
-		t.Fatalf("an escalated-fence turn diff must render as a diff card:\n%s", body)
+		t.Fatalf("an escalated-fence turn diff must render as a diff card:\n%+v", evt)
 	}
 	plain := stripANSI(block)
 	if strings.Contains(plain, "Found 2 new diagnostic issues") {
@@ -711,27 +706,22 @@ func TestRenderTurnDiffCardIgnoresDiagnosticsTextInsideTheDiff(t *testing.T) {
 		t.Fatalf("card has %d └ rows, want just the turn-diff summary:\n%s", got, plain)
 	}
 
-	// A real diagnostics section still renders, and the quoted text cannot
-	// outrank it: the reader stops at the turn diff's own end.
-	body, _ = cardBodyForTest(tool.StepEvent{
-		Kind:     event.RunEventToolCompleted,
-		ToolName: "edit_file",
-		Input:    map[string]any{"file_path": "/w/notes.md"},
-		Output: map[string]any{
-			"turn_diff": turnDiff,
-			"lsp_diagnostics": event.LSPDiagnosticsSummary{
-				New:   1,
-				Files: 1,
-				Items: []event.LSPDiagnostic{{
-					Path: "/w/notes.md", Line: 3, Column: 1,
-					Severity: "error", Message: "missing return",
-				}},
-			},
+	// A real diagnostics summary still renders, and the quoted text cannot
+	// outrank the tool's own report.
+	evt.Output = map[string]any{
+		"turn_diff": turnDiff,
+		"lsp_diagnostics": event.LSPDiagnosticsSummary{
+			New:   1,
+			Files: 1,
+			Items: []event.LSPDiagnostic{{
+				Path: "/w/notes.md", Line: 3, Column: 1,
+				Severity: "error", Message: "missing return",
+			}},
 		},
-	}, tool.DefaultMaxFormattedBody)
-	block, ok = renderTurnDiffCard(body, DiffThemeDark, termWidthOrDefault())
+	}
+	block, ok = renderTurnDiffCard(factsOfEvent(t, evt), DiffThemeDark, termWidthOrDefault())
 	if !ok {
-		t.Fatalf("an escalated-fence turn diff must render as a diff card:\n%s", body)
+		t.Fatalf("an escalated-fence turn diff must render as a diff card:\n%+v", evt)
 	}
 	plain = stripANSI(block)
 	for _, want := range []string{
@@ -808,17 +798,25 @@ func TestNormalizeAssistantTextIgnoresFencesInsideABlock(t *testing.T) {
 	}
 }
 
-// Bodies that are not a turn diff stay out of the card: a shell card's stdout,
-// a header whose diff did not fit, and a body that opens with a fence hold no
-// turn diff for the card to read.
+// A card whose facts carry no turn diff stays out of the diff renderer: a
+// shell card, a file card with no hunk body, and no facts at all hold no turn
+// diff for the card to read.
 func TestRenderTurnDiffCard_RejectsNonTurnDiffBody(t *testing.T) {
-	for _, content := range []string{
-		"stdout:\n\n```text\nhello\n```",
-		"turn diff: `/x` (+1/-0)\nno fence here",
-		"````diff\n+a\n````",
-	} {
-		if block, ok := renderTurnDiffCard(content, DiffThemeDark, termWidthOrDefault()); ok {
-			t.Fatalf("%q rendered as a turn-diff card:\n%s", content, block)
+	cases := map[string]*tool.CardFacts{
+		"shell facts": factsOfEvent(t, tool.StepEvent{
+			Kind: event.RunEventToolCompleted, ToolName: "shell",
+			Output: map[string]any{"stdout": "hello", "exit_code": 0},
+		}),
+		"file without a hunk body": factsOfEvent(t, tool.StepEvent{
+			Kind: event.RunEventToolCompleted, ToolName: "edit_file",
+			Input:  map[string]any{"file_path": "/x"},
+			Output: map[string]any{"turn_diff": event.Summary{Path: "/x", Added: 1, Deleted: 0}},
+		}),
+		"no facts": nil,
+	}
+	for name, facts := range cases {
+		if block, ok := renderTurnDiffCard(facts, DiffThemeDark, termWidthOrDefault()); ok {
+			t.Fatalf("%s rendered as a turn-diff card:\n%s", name, block)
 		}
 	}
 }
@@ -861,13 +859,26 @@ func TestTurnDiffCardWrapsLongDiagnostics(t *testing.T) {
 	message := "Type '{ 'nav.chat': string; 'nav.tasks': string; 'nav.agents': string; " +
 		"'nav.memories': string; 'nav.settings': string; 'nav.aria': string; 'nav.toggle': string; } " +
 		"is missing the following properties from type 'Messages': 'chat.compaction.running', 'chat.compaction.done'"
-	content := sampleTurnDiff + "\n\n" +
-		"lsp diagnostics: 1 new in 1 file\n\n" +
-		"```text\n" +
-		"frontend/src/locales/index.ts\n" +
-		"  error 980:7 " + message + " [ts 2739]\n" +
-		"```"
-	lines, _ := renderFrameLinesWithAgents(Frame{Kind: FrameTool, Title: "edit_file", Final: true, Content: content}, width, DiffThemeDark, 0)
+	evt := tool.StepEvent{
+		Kind:     event.RunEventToolCompleted,
+		ToolName: "edit_file",
+		Input:    map[string]any{"file_path": "/repo/internal/foo/bar.go"},
+		Output: map[string]any{
+			"turn_diff": sampleTurnDiffSummary(),
+			"lsp_diagnostics": event.LSPDiagnosticsSummary{
+				New: 1, Files: 1,
+				Items: []event.LSPDiagnostic{{
+					Path: "frontend/src/locales/index.ts", Line: 980, Column: 7,
+					Severity: "error", Message: message, Source: "ts", Code: "2739",
+				}},
+			},
+		},
+	}
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
+	lines, _ := renderFrameLinesWithAgents(Frame{
+		Kind: FrameTool, Title: "edit_file", Final: true,
+		Content: body, Facts: factsOfEvent(t, evt), ToolMeta: tool.BuildToolMeta(evt),
+	}, width, DiffThemeDark, 0)
 
 	problem := -1
 	for i, line := range lines {
@@ -1619,7 +1630,7 @@ func TestShellDiffCardShowsOutputThenFiles(t *testing.T) {
 	if trunc {
 		t.Fatal("unexpected truncation")
 	}
-	block, ok := renderShellDiffCard(body, DiffThemeDark, termWidthOrDefault())
+	block, ok := renderShellDiffCard(factsOfEvent(t, evt), DiffThemeDark, termWidthOrDefault())
 	if !ok {
 		t.Fatalf("renderShellDiffCard rejected a body with diff blocks:\n%s", body)
 	}
@@ -1673,7 +1684,7 @@ func TestShellDiffCardWithoutStdoutStartsWithTheFirstFile(t *testing.T) {
 		},
 	}
 	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
-	block, ok := renderShellDiffCard(body, DiffThemeDark, termWidthOrDefault())
+	block, ok := renderShellDiffCard(factsOfEvent(t, evt), DiffThemeDark, termWidthOrDefault())
 	if !ok {
 		t.Fatalf("renderShellDiffCard rejected an apply_patch body:\n%s", body)
 	}
@@ -1690,7 +1701,7 @@ func TestShellCardWithoutDiffBlocksIsUnchanged(t *testing.T) {
 		Output:   map[string]any{"stdout": "plain output\n", "exit_code": 0},
 	}
 	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
-	if _, ok := renderShellDiffCard(body, DiffThemeDark, termWidthOrDefault()); ok {
+	if _, ok := renderShellDiffCard(factsOfEvent(t, evt), DiffThemeDark, termWidthOrDefault()); ok {
 		t.Fatalf("renderShellDiffCard accepted an ordinary shell body:\n%s", body)
 	}
 }
@@ -1718,14 +1729,14 @@ func TestShellDiffFrameFoldsLikeAnEditCard(t *testing.T) {
 	}
 	withoutBlocks, _ := cardBodyForTest(plainEvt, tool.DefaultMaxFormattedBody)
 
-	diffFrame := Frame{Kind: FrameTool, Title: "shell", Content: withBlocks}
+	diffFrame := Frame{Kind: FrameTool, Title: "shell", Content: withBlocks, Facts: factsOfEvent(t, evt)}
 	if got := toolFrameMaxLines(diffFrame); got != 30 {
 		t.Fatalf("toolFrameMaxLines(shell with diff blocks) = %d, want 30", got)
 	}
 	if !toolPreviewUsesRenderedBody(diffFrame) {
 		t.Fatal("toolPreviewUsesRenderedBody(shell with diff blocks) = false, want true")
 	}
-	plainFrame := Frame{Kind: FrameTool, Title: "shell", Content: withoutBlocks}
+	plainFrame := Frame{Kind: FrameTool, Title: "shell", Content: withoutBlocks, Facts: factsOfEvent(t, plainEvt)}
 	if got := toolFrameMaxLines(plainFrame); got != toolOutputMaxLines {
 		t.Fatalf("toolFrameMaxLines(shell without diff blocks) = %d, want %d", got, toolOutputMaxLines)
 	}
@@ -1912,12 +1923,13 @@ func TestBlockLayoutWidthIsTheRenderersOwn(t *testing.T) {
 	t.Cleanup(func() { setForcedTermSize(0, 0) })
 
 	long := strings.Repeat("宽度来自参数而不是终端 the width comes from the argument ", 6)
-	shellBody, _ := cardBodyForTest(tool.StepEvent{
+	shellEvt := tool.StepEvent{
 		Kind: event.RunEventToolCompleted, ToolName: "shell",
 		Input:  map[string]any{"command": "echo long"},
 		Output: map[string]any{"stdout": long + "\n" + long, "exit_code": 0},
-	}, tool.DefaultMaxFormattedBody)
-	shellDiffBody, _ := cardBodyForTest(tool.StepEvent{
+	}
+	shellBody, _ := cardBodyForTest(shellEvt, tool.DefaultMaxFormattedBody)
+	shellDiffEvt := tool.StepEvent{
 		Kind: event.RunEventToolCompleted, ToolName: "shell",
 		Output: map[string]any{
 			"stdout": long, "exit_code": 0,
@@ -1926,17 +1938,24 @@ func TestBlockLayoutWidthIsTheRenderersOwn(t *testing.T) {
 				UnifiedDiff: "--- a:before\n+++ a:after\n@@ -1,2 +1,2 @@\n ctx\n-old " + long + "\n+new " + long + "\n",
 			}}},
 		},
-	}, tool.DefaultMaxFormattedBody)
+	}
+	shellDiffBody, _ := cardBodyForTest(shellDiffEvt, tool.DefaultMaxFormattedBody)
+	editEvt := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, ToolName: "edit_file",
+		Input:  map[string]any{"file_path": "/repo/internal/foo/bar.go"},
+		Output: map[string]any{"turn_diff": sampleTurnDiffSummary()},
+	}
+	editBody, _ := cardBodyForTest(editEvt, tool.DefaultMaxFormattedBody)
 	completed := func(name string) tool.ToolMeta {
 		return tool.ToolMeta{ToolName: name, Status: "completed", Input: map[string]any{"command": "echo " + long, "path": "/repo/main.go"}}
 	}
 	frames := []Frame{
 		{Kind: FrameAssistant, Final: true, Content: "## 标题\n\n" + long + "\n\n- " + long + "\n\n```go\nfunc main() { _ = \"" + long + "\" }\n```"},
 		{Kind: FrameUser, Final: true, Content: long},
-		{Kind: FrameTool, Title: "shell", Final: true, Content: shellBody, ToolMeta: completed("shell")},
-		{Kind: FrameTool, Title: "shell", Final: true, Content: shellDiffBody, ToolMeta: completed("shell")},
+		{Kind: FrameTool, Title: "shell", Final: true, Content: shellBody, Facts: factsOfEvent(t, shellEvt), ToolMeta: completed("shell")},
+		{Kind: FrameTool, Title: "shell", Final: true, Content: shellDiffBody, Facts: factsOfEvent(t, shellDiffEvt), ToolMeta: completed("shell")},
 		{Kind: FrameTool, Title: "read_file", Final: true, Content: "1|" + long + "\n2|" + long, FilePath: "/repo/main.go", ToolMeta: completed("read_file")},
-		{Kind: FrameTool, Title: "edit_file", Final: true, Content: sampleTurnDiff, ToolMeta: completed("edit_file")},
+		{Kind: FrameTool, Title: "edit_file", Final: true, Content: editBody, Facts: factsOfEvent(t, editEvt), ToolMeta: completed("edit_file")},
 		{Kind: FrameTool, Title: "web_fetch", Final: true, Content: "# page\n\n" + long, ToolMeta: completed("web_fetch")},
 		{Kind: FrameStatus, Final: true, Content: long},
 		{Kind: FrameError, Final: true, Content: long},
@@ -2639,8 +2658,13 @@ func TestShellRawBodyDropsHistoricalUnavailableNote(t *testing.T) {
 	// raw-body fallback, whose only content was the note.
 	silent := "**shell**\n\ninput:\n\n```json\n{\n  \"command\": \"touch marker.txt\"\n}\n```\n\n" +
 		"(file diff unavailable for this command)\n\n"
-	if _, ok := renderShellDiffCard(silent, DiffThemeDark, termWidthOrDefault()); ok {
-		t.Fatalf("renderShellDiffCard accepted a dropped-note-only body:\n%s", silent)
+	silentFacts := factsOfEvent(t, tool.StepEvent{
+		Kind: event.RunEventToolCompleted, ToolName: "shell",
+		Input:  map[string]any{"command": "touch marker.txt"},
+		Output: map[string]any{"exit_code": 0},
+	})
+	if _, ok := renderShellDiffCard(silentFacts, DiffThemeDark, termWidthOrDefault()); ok {
+		t.Fatalf("renderShellDiffCard accepted facts with no diff blocks:\n%s", silent)
 	}
 	if got := formatShellOutput(silent); got != "" {
 		t.Fatalf("formatShellOutput = %q, want the empty state (the note is not output)", got)
