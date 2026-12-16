@@ -43,7 +43,7 @@ const STATE_DATABASE = join('state', 'forebrain.state.sqlite')
  * failure readers hit when a stale binary was configured), a newer one would
  * migrate it past this version and fail the same way (plan 513).
  */
-const STATE_SCHEMA_VERSION = 38
+const STATE_SCHEMA_VERSION = 40
 
 /**
  * Opens node:sqlite, or fails naming the node it needs instead of a bare
@@ -110,7 +110,7 @@ async function main(): Promise<void> {
   // settings deliberately carry. Sources, first that exists wins: this
   // checkout's own build, else the release platform package under npm/dist —
   // the same vendor directory a VSIX ships. Whichever is staged faces the
-  // seeded schema-38 home, so a stale binary fails the run loudly instead of
+  // seeded schema-40 home, so a stale binary fails the run loudly instead of
   // passing quietly on an empty home (plan 513).
   const built = resolve(root, '..', '..', 'build', 'bin')
   const platformPackage = resolve(root, '..', '..', 'npm', 'dist', '@forebrain-harness', `forebrain-${process.platform}-${process.arch}`)
