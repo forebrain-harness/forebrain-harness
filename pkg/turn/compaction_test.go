@@ -298,7 +298,7 @@ func toolAnswerRow(callID, content, metaStatus string) state.Message {
 	msg := llm.ToolResultMessage(callID, llm.Text(content))
 	if metaStatus != "" {
 		meta, _ := json.Marshal(map[string]any{"tool_name": "subagent_call_test", "status": metaStatus})
-		msg.ToolDisplay = &llm.ToolDisplayState{Body: "card body", Summary: "summary", ToolMetaJSON: string(meta)}
+		msg.ToolDisplay = &llm.ToolDisplayState{ToolMetaJSON: string(meta), FactsJSON: `{"v":1,"tool":"subagent_call_test","status":"completed"}`}
 	}
 	return state.Message{RowID: 2, Role: "tool", Content: content, PartsJSON: state.MessagePartsJSON(msg, content)}
 }

@@ -1014,12 +1014,15 @@ func TestWebSearchOverflowDropsTrailingResultsAndKeepsValidJSON(t *testing.T) {
 		Input:    map[string]any{"query": "go release", "limit": results},
 		Output:   map[string]any{"output": marshalWebToolValue(decoded)},
 	}
-	card, _ := FormatToolStepResult(evt, DefaultMaxFormattedBody)
-	if want := fmt.Sprintf("**%d search results**", len(kept)); !strings.Contains(card, want) {
-		t.Fatalf("card does not match the delivered results (%q):\n%.400s", want, card)
+	facts, ok := ParseCardFacts(CardFactsJSON(evt))
+	if !ok || facts.Result == nil || facts.Result.Web == nil {
+		t.Fatalf("web_search facts missing: %s", CardFactsJSON(evt))
 	}
-	if !strings.Contains(card, "Some provider response data was omitted because it was too large.") {
-		t.Fatalf("card must say data was omitted:\n%.400s", card)
+	if len(facts.Result.Web.Results) != len(kept) {
+		t.Fatalf("facts carry %d results, want the delivered %d", len(facts.Result.Web.Results), len(kept))
+	}
+	if !facts.Result.Web.Truncated {
+		t.Fatalf("facts must record the omitted provider data: %+v", facts.Result.Web)
 	}
 }
 

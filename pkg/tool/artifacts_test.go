@@ -490,10 +490,12 @@ func TestPresentFilesCompletionCarriesStructuredRows(t *testing.T) {
 	if strings.Contains(outText, root) {
 		t.Fatalf("the payload leaks the absolute project path: %s", outText)
 	}
-	body, _ := FormatToolStepResult(StepEvent{Kind: StepKindToolCompleted, ToolName: "present_files",
-		Output: payload.Output}, DefaultMaxFormattedBody)
-	if want := "- **PostgreSQL DDL** text 7 B `ddl.sql`"; !strings.Contains(body, want) {
-		t.Fatalf("body %q lost %q", body, want)
+	facts := BuildCardFacts(StepEvent{Kind: StepKindToolCompleted, ToolName: "present_files", Output: payload.Output})
+	if facts.Result == nil || facts.Result.Meta == nil || len(facts.Result.Meta.Deliverables) != 1 {
+		t.Fatalf("present_files facts lost the delivered row: %+v", facts.Result)
+	}
+	if d := facts.Result.Meta.Deliverables[0]; d.Title != "PostgreSQL DDL" || d.Kind != "text" || d.RelPath != "ddl.sql" || d.Size != 7 {
+		t.Fatalf("delivered row = %+v", d)
 	}
 }
 
@@ -575,9 +577,9 @@ func TestPresentFilesMissingPathCapturesNothing(t *testing.T) {
 func TestPresentFilesLegacyShapeStaysProse(t *testing.T) {
 	legacy := `{"presented":[{"id":"art-1","name":"a.md","rel_path":"a.md","title":"a.md","kind":"markdown","preview":"markdown","size":288994}],"note":"…"}`
 	evt := StepEvent{Kind: StepKindToolCompleted, ToolName: "present_files", Output: map[string]any{"output": legacy}}
-	body, _ := FormatToolStepResult(evt, DefaultMaxFormattedBody)
-	if body != "Presented files." {
-		t.Fatalf("legacy body = %q, want the fallback line", body)
+	facts := BuildCardFacts(evt)
+	if facts.Result != nil && facts.Result.Meta != nil && len(facts.Result.Meta.Deliverables) != 0 {
+		t.Fatalf("a legacy envelope minted deliverables: %+v", facts.Result.Meta.Deliverables)
 	}
 }
 
@@ -683,32 +685,35 @@ func TestFormatPresentFilesStepNeverShowsJSON(t *testing.T) {
 	// Both size types a step output can carry: the live capture keeps the Go
 	// value AddArtifact returned (int64), while a row read back from JSON is a
 	// float64. The card must read either as the same size.
-	normal := StepEvent{ToolName: "present_files", Output: map[string]any{
+	normal := StepEvent{Kind: StepKindToolCompleted, ToolName: "present_files", Output: map[string]any{
 		"presented": []any{
 			map[string]any{"id": "art-1", "name": "a.docx", "title": "Q3 report", "kind": "document", "rel_path": "outputs/a.docx", "preview": "docx", "size": float64(1259520)},
 			map[string]any{"id": "art-2", "name": "b.pptx", "title": "b.pptx", "kind": "presentation", "rel_path": "b.pptx", "preview": "office_pdf", "size": float64(512)},
 			map[string]any{"id": "art-3", "name": "c.pdf", "title": "c.pdf", "kind": "pdf", "rel_path": "c.pdf", "preview": "pdf", "size": int64(1259520)},
 		},
 	}}
-	body, _ := FormatToolStepResult(normal, DefaultMaxFormattedBody)
-	wantLines := []string{
-		"- **Q3 report** document 1.2 MB `outputs/a.docx`",
-		"- **b.pptx** presentation 512 B `b.pptx`",
-		"- **c.pdf** pdf 1.2 MB `c.pdf`",
+	facts := BuildCardFacts(normal)
+	if facts.Result == nil || facts.Result.Meta == nil || len(facts.Result.Meta.Deliverables) != 3 {
+		t.Fatalf("present_files facts = %+v, want three deliverables", facts.Result)
 	}
-	for _, want := range wantLines {
-		if !strings.Contains(body, want) {
-			t.Fatalf("body %q lost line %q", body, want)
-		}
+	rows := facts.Result.Meta.Deliverables
+	if rows[0].Title != "Q3 report" || rows[0].Kind != "document" || rows[0].RelPath != "outputs/a.docx" || rows[0].Size != 1259520 {
+		t.Fatalf("first delivered row = %+v", rows[0])
+	}
+	if rows[1].Name != "b.pptx" || rows[1].Size != 512 {
+		t.Fatalf("second delivered row = %+v", rows[1])
+	}
+	if rows[2].RelPath != "c.pdf" || rows[2].Size != 1259520 {
+		t.Fatalf("third delivered row = %+v", rows[2])
 	}
 	for _, bad := range []StepEvent{
-		{ToolName: "present_files", Output: map[string]any{"presented": "not-a-list"}},
-		{ToolName: "present_files", Output: map[string]any{"other": "shape"}},
-		{ToolName: "present_files", Output: nil},
+		{Kind: StepKindToolCompleted, ToolName: "present_files", Output: map[string]any{"presented": "not-a-list"}},
+		{Kind: StepKindToolCompleted, ToolName: "present_files", Output: map[string]any{"other": "shape"}},
+		{Kind: StepKindToolCompleted, ToolName: "present_files", Output: nil},
 	} {
-		body, _ = FormatToolStepResult(bad, DefaultMaxFormattedBody)
-		if body != "Presented files." {
-			t.Fatalf("malformed output body = %q, want the fallback line", body)
+		facts := BuildCardFacts(bad)
+		if facts.Result != nil && facts.Result.Meta != nil && len(facts.Result.Meta.Deliverables) != 0 {
+			t.Fatalf("malformed output minted deliverables: %+v", facts.Result.Meta.Deliverables)
 		}
 	}
 }

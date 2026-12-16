@@ -815,7 +815,7 @@ func buildFileFacts(evt StepEvent, name string) *CardFactsFile {
 	if len(f.PDFPages) > MaxCardFactsItems {
 		f.PDFPages = f.PDFPages[:MaxCardFactsItems]
 	}
-	if f.Diff == nil && buildDiagnosticsFacts(evt.Output) == nil {
+	if (name == "write_file" || name == "edit_file") && f.Diff == nil && buildDiagnosticsFacts(evt.Output) == nil {
 		rest := compactExplainableOutput(outputWithout(evt.Output, "turn_diff", "lsp_diagnostics"))
 		if len(rest) > 0 {
 			if b, err := json.Marshal(rest); err == nil {

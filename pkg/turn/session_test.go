@@ -554,11 +554,11 @@ func TestCancelledTurnAnswersItsInterruptedCallBeforeItsPartialText(t *testing.T
 	if answers[0].ToolCallID != "call-1" || answers[0].TextContent() != CancelledToolCallNote {
 		t.Fatalf("answer = %+v", answers[0])
 	}
-	if answers[0].ToolDisplay == nil || strings.TrimSpace(answers[0].ToolDisplay.Body) != "" {
-		t.Fatalf("a canceled card claims output it never produced: %+v", answers[0].ToolDisplay)
+	if answers[0].ToolDisplay == nil {
+		t.Fatal("a canceled answer must carry its facts")
 	}
-	if strings.HasPrefix(answers[0].ToolDisplay.Summary, "ran ") {
-		t.Fatalf("a canceled card claims the call ran: %q", answers[0].ToolDisplay.Summary)
+	if facts, ok := tool.ParseCardFacts([]byte(answers[0].ToolDisplay.FactsJSON)); !ok || facts.Status != "canceled" || facts.Action != "Canceled" {
+		t.Fatalf("a canceled card carries the wrong facts: %+v", answers[0].ToolDisplay)
 	}
 }
 
@@ -683,9 +683,6 @@ func TestCancelledToolAnswerCarriesFacts(t *testing.T) {
 	msg := cancelledToolAnswer(call)
 	if msg.ToolDisplay == nil {
 		t.Fatal("cancelled answer must carry a display half")
-	}
-	if msg.ToolDisplay.Body != "" {
-		t.Fatalf("cancelled answer body = %q, want none", msg.ToolDisplay.Body)
 	}
 	if msg.ToolDisplay.FactsJSON == "" {
 		t.Fatal("cancelled answer must carry facts")

@@ -268,8 +268,11 @@ func TestParseZCodeSessionInlinesSpilledOutputOnlyUnderRoot(t *testing.T) {
 	if !ok || msg.ToolDisplay == nil {
 		t.Fatalf("tool display = %+v", msg.ToolDisplay)
 	}
-	if !strings.Contains(msg.ToolDisplay.Body, "Full output saved to:") {
-		t.Fatalf("display body = %q, want the preview", msg.ToolDisplay.Body)
+	if strings.TrimSpace(msg.ToolDisplay.FactsJSON) == "" {
+		t.Fatal("migrated tool row must carry facts")
+	}
+	if _, ok := tool.ParseCardFacts([]byte(msg.ToolDisplay.FactsJSON)); !ok {
+		t.Fatalf("migrated facts do not parse: %s", msg.ToolDisplay.FactsJSON)
 	}
 
 	// The same output spilled outside the data root keeps its preview.

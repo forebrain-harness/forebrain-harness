@@ -87,9 +87,8 @@ func TestPeerMessagePartsCarryTheOriginAndNothingElse(t *testing.T) {
 func TestMessagePartsRoundTripPreservesToolDisplay(t *testing.T) {
 	original := llm.ToolResultMessage("call-edit", llm.Text("ok"))
 	original.ToolDisplay = &llm.ToolDisplayState{
-		Body:         "turn diff: `internal/demo.go` (+1/-1)\n\n```diff\n-old\n+new\n```",
-		Summary:      "edited internal/demo.go",
 		ToolMetaJSON: `{"tool_name":"edit_file","status":"completed"}`,
+		FactsJSON:    `{"v":1,"tool":"edit_file","status":"completed"}`,
 	}
 	partsJSON := MessagePartsJSON(original, original.TextContent())
 	if !strings.Contains(partsJSON, PartTypeToolDisplay) {
@@ -455,8 +454,6 @@ func TestToolDisplayPartCarriesFactsJSON(t *testing.T) {
 	facts := `{"v":1,"tool":"shell","status":"completed","action":"Ran","target":"make"}`
 	msg := llm.ToolResultMessage("call-1", llm.Text("ok"))
 	msg.ToolDisplay = &llm.ToolDisplayState{
-		Body:         "card body",
-		Summary:      "ran make",
 		ToolMetaJSON: `{"tool_name":"shell","status":"completed"}`,
 		FactsJSON:    facts,
 	}
@@ -471,9 +468,8 @@ func TestToolDisplayPartCarriesFactsJSON(t *testing.T) {
 	if stored.FactsJSON != facts {
 		t.Fatalf("facts_json = %s, want the stored text %s", stored.FactsJSON, facts)
 	}
-	// The legacy fields ride beside the facts untouched.
-	if stored.Body != "card body" || stored.Summary != "ran make" {
-		t.Fatalf("legacy display fields = %+v", stored)
+	if strings.Contains(parts, `"body"`) || strings.Contains(parts, `"summary"`) {
+		t.Fatalf("display part carries legacy display fields: %s", parts)
 	}
 
 	// The model face is unchanged: the tool_display part never becomes model
@@ -485,13 +481,13 @@ func TestToolDisplayPartCarriesFactsJSON(t *testing.T) {
 		}
 	}
 
-	// A row stored before facts existed decodes with none.
-	legacy := `[{"type":"tool_display","body":"old body","summary":"old","tool_meta_json":"{}"}]`
+	// A row stored without facts decodes with none.
+	legacy := `[{"type":"tool_display","tool_meta_json":"{}"}]`
 	stored, ok = ParseToolDisplayPart(legacy)
 	if !ok {
-		t.Fatal("legacy display part must parse back")
+		t.Fatal("display part must parse back")
 	}
 	if stored.FactsJSON != "" {
-		t.Fatalf("legacy row must read with no facts, got %s", stored.FactsJSON)
+		t.Fatalf("row without facts must read with none, got %s", stored.FactsJSON)
 	}
 }

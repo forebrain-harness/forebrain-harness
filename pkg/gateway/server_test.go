@@ -535,7 +535,7 @@ func TestGatewayToolMetaPayloadCarriesTheSubagentCall(t *testing.T) {
 	require.Equal(t, "run", carried.SubagentCall.Verb)
 	require.Equal(t, "failed", carried.SubagentCall.Tasks[0].Status)
 
-	completed := gatewayToolCompletedStepData("call-1", "tool subagent_run", "subagent_run", nil, "unexpected EOF", "", "", "", meta)
+	completed := gatewayToolCompletedStepData("call-1", "tool subagent_run", "subagent_run", nil, "unexpected EOF", "", "", meta)
 	raw, err = json.Marshal(completed["tool_meta"])
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(raw, &carried))

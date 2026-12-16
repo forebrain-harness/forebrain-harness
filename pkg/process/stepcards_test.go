@@ -50,10 +50,8 @@ func TestOpenInstallsTheInjectedStepCards(t *testing.T) {
 	}
 	got, ok := env.StepCards().ToolStepNotification("s1", "r1", "webchat", evt)
 	require.True(t, ok)
-	legacy, ok := tool.BuildRenderedToolStepNotification("s1", "r1", "webchat", evt)
-	require.True(t, ok)
-	require.Equal(t, legacy.DisplayBody, got.DisplayBody)
-	require.Equal(t, legacy.Input.Title, got.Input.Title)
+	require.Equal(t, "path: `/tmp/cards/a.go`\n\n```go\n1|package main\n```", got.DisplayBody)
+	require.Equal(t, "Tool read_file", got.Input.Title)
 	require.NotEmpty(t, got.Input.Facts)
 
 	// A call the user refused words its own body — and the injected renderer
@@ -69,9 +67,7 @@ func TestOpenInstallsTheInjectedStepCards(t *testing.T) {
 	denied.DenyFeedback = "later, please"
 	refused, ok := env.StepCards().ToolStepNotification("s1", "r1", "webchat", denied)
 	require.True(t, ok)
-	legacyDenied, ok := tool.BuildRenderedToolStepNotification("s1", "r1", "webchat", denied)
-	require.True(t, ok)
-	require.Equal(t, legacyDenied.DisplayBody, refused.DisplayBody)
+	require.Equal(t, "How thorough? (Thorough)", refused.DisplayBody)
 }
 
 func TestOpenWithoutStepCardsReadsNil(t *testing.T) {

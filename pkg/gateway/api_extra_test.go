@@ -2610,12 +2610,11 @@ func TestChatMessagesOmitToolContent(t *testing.T) {
 		Input:    map[string]any{"command": "printf hello"},
 		Output:   map[string]any{"stdout": "hello\n", "stderr": "", "exit_code": 0},
 	}
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
 	metaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
 	require.NoError(t, err)
 	call := llm.ToolCall{ID: "call-1", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "shell", Arguments: `{"command":"printf hello"}`}}
 	toolMsg := llm.ToolResultMessage("call-1", llm.Text(`{"stdout":"hello\n","stderr":"","exit_code":0}`))
-	toolMsg.ToolDisplay = &llm.ToolDisplayState{Body: body, Summary: tool.SummarizeToolStep(evt), ToolMetaJSON: string(metaJSON)}
+	toolMsg.ToolDisplay = &llm.ToolDisplayState{ToolMetaJSON: string(metaJSON), FactsJSON: string(tool.CardFactsJSON(evt))}
 	require.NoError(t, s.Sessions.AppendMessageSequence(ctx, "s1", []llm.Message{
 		llm.UserMessage(llm.Text("typed by hand")),
 		llm.AssistantMessage([]llm.ContentPart{llm.Text("running it")}, call),
@@ -5356,7 +5355,7 @@ func TestChatMessagesCarriesSubagentCallFacts(t *testing.T) {
 		t.Fatalf("append call row: %v", err)
 	}
 	answer := llm.ToolResultMessage("call-status-1", llm.Text(string(statusResult)))
-	answer.ToolDisplay = &llm.ToolDisplayState{Body: "card body", Summary: "check 计划001 Go车道实施"}
+	answer.ToolDisplay = &llm.ToolDisplayState{}
 	if _, err := s.Sessions.AppendStructuredMessage(ctx, "s1", "tool", string(statusResult), "", state.MessagePartsJSON(answer, string(statusResult)), "", "", "call-status-1", "", state.MessageExecTiming{}); err != nil {
 		t.Fatalf("append answer row: %v", err)
 	}
@@ -11676,16 +11675,14 @@ func TestToolRowFailureCarriesTheBareReason(t *testing.T) {
 		Input: map[string]any{"name": "never-drafted", "note": "first release"},
 		Error: "never-drafted has no draft to publish",
 	}
-	failedBody, _ := tool.FormatToolStepResult(failed, tool.DefaultMaxFormattedBody)
-	require.NoError(t, seedToolRow(ctx, sessions, "s1", "skill_publish", failedBody, tool.BuildToolMeta(failed)))
+	require.NoError(t, seedToolRowWithFacts(ctx, sessions, "s1", "", tool.BuildToolMeta(failed), string(tool.CardFactsJSON(failed))))
 
 	published := tool.StepEvent{
 		Kind: event.RunEventToolCompleted, ToolName: "skill_publish",
 		Input:  map[string]any{"name": "run-forebrain", "note": "fix driver"},
 		Output: map[string]any{"preview_kind": "skill_publish", "skill_name": "run-forebrain", "skill_version": 2},
 	}
-	publishedBody, _ := tool.FormatToolStepResult(published, tool.DefaultMaxFormattedBody)
-	require.NoError(t, seedToolRow(ctx, sessions, "s1", "skill_publish", publishedBody, tool.BuildToolMeta(published)))
+	require.NoError(t, seedToolRowWithFacts(ctx, sessions, "s1", "", tool.BuildToolMeta(published), string(tool.CardFactsJSON(published))))
 
 	// A row written before D1 keeps the model's prefix inside its body.
 	legacyBody := "**error** (shell)\n\n```\ntool shell: context deadline exceeded\n```"
@@ -11703,7 +11700,7 @@ func TestToolRowFailureCarriesTheBareReason(t *testing.T) {
 	require.Len(t, rows, 3)
 	require.Equal(t, "never-drafted has no draft to publish", rows[0].Error)
 	require.Equal(t, "", rows[1].Error, "a completed row carries no error")
-	require.Equal(t, "context deadline exceeded", rows[2].Error, "an old row's model-facing prefix is stripped for the reader")
+	require.Equal(t, "", rows[2].Error, "a row with no facts carries no error")
 }
 
 // TestSettingsPatchNormalizesPromptSuggestionModelToRowID is the idle

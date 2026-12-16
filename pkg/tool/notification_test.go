@@ -94,7 +94,7 @@ func TestToolStepNotificationCarriesFacts(t *testing.T) {
 	if facts.Tool != "read_file" || facts.Status != "completed" {
 		t.Fatalf("unexpected facts identity: %+v", facts)
 	}
-	rendered, ok := BuildRenderedToolStepNotification("s1", "r1", "webchat", StepEvent{
+	rendered, ok := BuildToolStepNotification("s1", "r1", "webchat", StepEvent{
 		Kind:     StepKindToolCompleted,
 		StepID:   "tool-9",
 		ToolName: "read_file",
@@ -133,7 +133,7 @@ func TestNotifyToolStepHookBuildsNotificationPayload(t *testing.T) {
 	if got.SessionID != "s1" || got.RunID != "r1" || got.Channel != "webchat" {
 		t.Fatalf("missing runtime identity: %+v", got)
 	}
-	if got.ToolName != "read_file" || got.ToolUseID != "tool-1" || got.Message == "" {
+	if got.ToolName != "read_file" || got.ToolUseID != "tool-1" || len(got.Facts) == 0 {
 		t.Fatalf("missing tool payload: %+v", got)
 	}
 }
@@ -181,18 +181,16 @@ func TestBuildToolStepHookInputSurfacesRequestPermissions(t *testing.T) {
 	if !ok {
 		t.Fatal("request_permissions must reach notification hooks")
 	}
-	if !strings.Contains(in.Message, "auto-approved") {
-		t.Fatalf("hook message must explain the auto-approval: %q", in.Message)
+	facts, ok := ParseCardFacts(in.Facts)
+	if !ok || facts.Result == nil || facts.Result.Permissions == nil {
+		t.Fatalf("hook facts must carry the permission facts: %s", in.Facts)
 	}
-	if !strings.Contains(in.Message, "matched allow rule") {
-		t.Fatalf("hook message must name the exemption condition: %q", in.Message)
-	}
-	if !strings.Contains(in.Message, "/tmp/external") {
-		t.Fatalf("hook message must list the requested paths: %q", in.Message)
+	if facts.Result.Permissions.Status != "auto_approved" || !strings.Contains(facts.Result.Permissions.Reason, "matched allow rule") {
+		t.Fatalf("hook facts lost the approval outcome: %+v", facts.Result.Permissions)
 	}
 }
 
-func TestBuildRenderedToolStepNotificationRequestPermissionsSuppressUIStillVisible(t *testing.T) {
+func TestBuildToolStepNotificationRequestPermissionsSuppressUIStillVisible(t *testing.T) {
 	evt := StepEvent{
 		Kind:       StepKindToolCompleted,
 		ToolName:   "request_permissions",
@@ -204,8 +202,8 @@ func TestBuildRenderedToolStepNotificationRequestPermissionsSuppressUIStillVisib
 	}
 }
 
-func TestBuildRenderedToolStepNotificationCarriesDisplayAndRole(t *testing.T) {
-	rendered, ok := BuildRenderedToolStepNotification("s1", "r1", "webchat", StepEvent{
+func TestBuildToolStepNotificationCarriesFactsAndRole(t *testing.T) {
+	rendered, ok := BuildToolStepNotification("s1", "r1", "webchat", StepEvent{
 		Kind:     event.RunEventToolCompleted,
 		StepID:   "tool-1",
 		ToolName: "read_file",
@@ -213,34 +211,29 @@ func TestBuildRenderedToolStepNotificationCarriesDisplayAndRole(t *testing.T) {
 		Output:   map[string]any{"preview_text": "1|package main", "preview_kind": "file"},
 	})
 	if !ok {
-		t.Fatal("expected rendered notification")
+		t.Fatal("expected notification")
 	}
 	if rendered.TranscriptRole != "tool" {
 		t.Fatalf("transcript role=%q want tool", rendered.TranscriptRole)
 	}
-	if strings.TrimSpace(rendered.DisplayBody) == "" {
-		t.Fatal("expected display body")
+	if len(rendered.Facts) == 0 || rendered.Input.Facts == nil {
+		t.Fatal("expected facts on the notification and its input")
 	}
-	if rendered.Input.Message != rendered.DisplayBody {
-		t.Fatalf("hook message should match display body: %#v", rendered)
-	}
-	if strings.Contains(rendered.DisplayBody, "tool use id:") {
-		t.Fatalf("display body must not expose tool use id: %q", rendered.DisplayBody)
-	}
-	if strings.Contains(rendered.Input.Message, "tool use id: `tool-1`") {
-		t.Fatalf("display/hook body must not expose tool use id: %q", rendered.Input.Message)
+	// The prose body is the card renderer's; the policy builder leaves it empty.
+	if rendered.DisplayBody != "" || rendered.Input.Message != "" {
+		t.Fatalf("the policy builder must not write a body: %#v", rendered)
 	}
 }
 
-func TestBuildRenderedToolStepNotificationSuppressesStartedAndAwaitingApprovalBodies(t *testing.T) {
-	if _, ok := BuildRenderedToolStepNotification("s1", "r1", "tui", StepEvent{
+func TestBuildToolStepNotificationSuppressesStartedAndAwaitingApprovalBodies(t *testing.T) {
+	if _, ok := BuildToolStepNotification("s1", "r1", "tui", StepEvent{
 		Kind:     StepKindToolStarted,
 		ToolName: "shell",
 		Input:    map[string]any{"command": "git status --porcelain=v1 -b"},
 	}); ok {
 		t.Fatal("expected started notification body to be suppressed")
 	}
-	if _, ok := BuildRenderedToolStepNotification("s1", "r1", "tui", StepEvent{
+	if _, ok := BuildToolStepNotification("s1", "r1", "tui", StepEvent{
 		Kind:       StepKindToolCompleted,
 		ToolName:   "shell",
 		ActionID:   "act-1",
@@ -250,7 +243,7 @@ func TestBuildRenderedToolStepNotificationSuppressesStartedAndAwaitingApprovalBo
 	}); ok {
 		t.Fatal("expected awaiting-approval notification body to be suppressed")
 	}
-	if _, ok := BuildRenderedToolStepNotification("s1", "r1", "tui", StepEvent{
+	if _, ok := BuildToolStepNotification("s1", "r1", "tui", StepEvent{
 		Kind:     StepKindToolCompleted,
 		ToolName: "review",
 		Input:    map[string]any{},
@@ -295,7 +288,7 @@ func TestShellNotificationUsesShellIdentity(t *testing.T) {
 		Input:  map[string]any{"command": "git status --short"},
 		Output: map[string]any{"stdout": "ok\n", "exit_code": 0},
 	}
-	rendered, ok := BuildRenderedToolStepNotification("s", "r", "tui", evt)
+	rendered, ok := BuildToolStepNotification("s", "r", "tui", evt)
 	if !ok {
 		t.Fatal("expected rendered notification")
 	}
@@ -330,9 +323,6 @@ func TestOutputDeltaEventReportsTheCallStillRunning(t *testing.T) {
 	}
 	if payload.ToolMeta.AgentID != "subagent-1" || payload.AgentID != "subagent-1" {
 		t.Fatalf("delta lost its agent: %+v", payload)
-	}
-	if payload.Summary != "running node scripts/build-all.mjs" {
-		t.Fatalf("delta summary = %q", payload.Summary)
 	}
 }
 

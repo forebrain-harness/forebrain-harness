@@ -180,8 +180,8 @@ func TestGatewayHookSurfacesRequestPermissions(t *testing.T) {
 	if !ok {
 		t.Fatal("request_permissions must reach the Gateway notification hook")
 	}
-	if in.Message == "" {
-		t.Fatal("request_permissions notification must carry an explanatory message")
+	if len(in.Facts) == 0 {
+		t.Fatal("request_permissions notification must carry its facts")
 	}
 }
 
@@ -408,40 +408,6 @@ func newActiveReviewGatewayServer(t *testing.T, home string) *Server {
 	env := (&process.Environment{Deps: &run.Deps{}, Root: home, SQL: db}).WithDepsConfig(&cfg)
 	env.ConfigPath = cfgPath
 	return &Server{Home: home, Env: env}
-}
-
-func TestWebchatStepDisplayBodyMatchesAgentnotifyFormatter(t *testing.T) {
-	t.Parallel()
-	evt := tool.StepEvent{
-		Kind:     event.RunEventToolCompleted,
-		ToolName: "read_file",
-		Input:    map[string]any{"file_path": "a.go"},
-		Output:   map[string]any{"preview_text": "1|x\n", "preview_kind": "file"},
-	}
-	got, trunc := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
-	if trunc {
-		t.Fatal("unexpected trunc")
-	}
-	if !strings.Contains(got, "```go") {
-		t.Fatalf("expected fenced go: %q", got)
-	}
-}
-
-func TestWebchatIntermediateToolDisplayBodyMatchesAgentnotifyFormatter(t *testing.T) {
-	t.Parallel()
-	evt := tool.StepEvent{
-		Kind:     event.RunEventToolCompleted,
-		ToolName: "intermediate_tool",
-		Input:    map[string]any{"action": "read"},
-		Output:   map[string]any{"action": "read", "content": "Conclusion A\nConclusion B"},
-	}
-	got, trunc := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
-	if trunc {
-		t.Fatal("unexpected trunc")
-	}
-	if !strings.Contains(got, "Conclusion A") {
-		t.Fatalf("expected intermediate tool display body, got %q", got)
-	}
 }
 
 func TestGatewayControlPlaneAuthTokenUsesGatewayToken(t *testing.T) {
@@ -1680,10 +1646,8 @@ func TestToolStepHookInputReadsTheEnvironment(t *testing.T) {
 	}
 	in, ok := s.toolStepHookInput("s1", "r1", evt)
 	require.True(t, ok)
-	legacy, ok := tool.BuildToolStepHookInput("s1", "r1", "webchat", evt)
-	require.True(t, ok)
-	require.Equal(t, legacy.Message, in.Message, "facts-first renderer keeps the legacy message")
-	require.Equal(t, legacy.Title, in.Title)
-	require.Equal(t, legacy.NotificationType, in.NotificationType)
-	require.Equal(t, legacy.Facts, in.Facts)
+	require.Equal(t, "Tool read_file", in.Title)
+	require.Equal(t, "tool_result", in.NotificationType)
+	require.NotEmpty(t, in.Facts)
+	require.Equal(t, "path: `/tmp/gw/a.go`\n\n```go\n1|package main\n```", in.Message)
 }

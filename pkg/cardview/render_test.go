@@ -14,8 +14,7 @@ import (
 )
 
 // TestLabelsGolden pins this package's label vocabulary to the same golden
-// copy the web's locale tables read, so the Go surfaces and the TS surfaces
-// cannot drift apart on a card head's words.
+// copy the web's locale tables read.
 func TestLabelsGolden(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "tool", "testdata", "card_labels.json"))
@@ -25,143 +24,181 @@ func TestLabelsGolden(t *testing.T) {
 	require.Equal(t, want, Labels())
 }
 
-// corpusFacts reads the corpus documents of one status, so the facts branch
-// renders from the very documents the golden file froze.
-func corpusFacts(t *testing.T, status string) map[string]json.RawMessage {
+func completed(toolName string, input, output map[string]any) tool.StepEvent {
+	return tool.StepEvent{
+		Kind:     event.RunEventToolCompleted,
+		StepID:   "step-" + toolName,
+		ToolName: toolName,
+		Input:    input,
+		Output:   output,
+		Duration: 1500 * time.Millisecond,
+	}
+}
+
+func bodyOf(t *testing.T, evt tool.StepEvent) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "tool", "testdata", "card_facts_corpus.json"))
-	require.NoError(t, err)
-	var docs map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(raw, &docs))
-	out := map[string]json.RawMessage{}
-	for name, doc := range docs {
-		var probe struct {
-			Status string `json:"status"`
-			Tool   string `json:"tool"`
-		}
-		require.NoError(t, json.Unmarshal(doc, &probe), "%s must decode", name)
-		if probe.Status == status {
-			out[name] = doc
-		}
-	}
-	require.NotEmpty(t, out, "corpus must carry %s cases", status)
-	return out
+	facts := tool.CardFactsJSON(evt)
+	require.NotNil(t, facts)
+	return StepBody(facts, evt, tool.DefaultMaxFormattedBody)
 }
 
-// The facts branch is load-bearing: a refusal's and a stopped call's bodies
-// render from the facts document alone — the same bytes the engine's
-// formatter writes for the event the facts were built from — and they render
-// those bytes even when the event carries no output at all, which is exactly
-// the shape of a replayed row that kept facts but no display part (plan 521C,
-// "不把 raw JSON 误当 display body").
-func TestStepBodyRendersDeniedAndCanceledFromFacts(t *testing.T) {
+// Every tool family renders its body from the facts document alone: the event
+// carries the same output only as the facts' source, and a stripped event
+// renders the same bytes.
+func TestStepBodyRendersEveryFamilyFromFacts(t *testing.T) {
 	t.Parallel()
-	completed := func(toolName string, input, output map[string]any) tool.StepEvent {
-		return tool.StepEvent{
-			Kind: event.RunEventToolCompleted, ToolName: toolName,
-			Input: input, Output: output, Duration: 1500 * time.Millisecond,
-		}
+	cases := []struct {
+		name string
+		evt  tool.StepEvent
+		want string
+	}{
+		{
+			name: "read_file",
+			evt:  completed("read_file", map[string]any{"file_path": "/repo/main.go"}, map[string]any{"preview_text": "1|package main\n2|\n", "result_lines": 2, "offset": 0}),
+			want: "path: `/repo/main.go`\n\n```go\n1|package main\n2|\n\n```",
+		},
+		{
+			name: "write_file",
+			evt: completed("write_file", map[string]any{"file_path": "/repo/a.go"}, map[string]any{"turn_diff": map[string]any{
+				"path": "a.go", "added": 1, "deleted": 0, "unified_diff": "@@ -0,0 +1 @@\n+a", "status": "ok",
+			}}),
+			want: "turn diff: `a.go` (+1/-0)\n\n```diff\n@@ -0,0 +1 @@\n+a\n```",
+		},
+		{
+			name: "edit_file no-op",
+			evt: completed("edit_file", map[string]any{"file_path": "/tmp/demo.txt"}, map[string]any{
+				"status": "ok", "turn_diff": map[string]any{"path": "/tmp/demo.txt", "added": 0, "deleted": 0, "unified_diff": ""},
+			}),
+			want: "",
+		},
+		{
+			name: "shell",
+			evt:  completed("shell", map[string]any{"command": "make"}, map[string]any{"stdout": "hello\n", "exit_code": 0}),
+			want: "**shell**\n\ninput:\n\n```json\n{\n  \"command\": \"make\"\n}\n```\n\nstdout:\n\n```text\nhello\n```\n\noutput:\n\n```json\n{\n  \"exit_code\": 0\n}\n```",
+		},
+		{
+			name: "web_search",
+			evt:  completed("web_search", map[string]any{"query": "go"}, map[string]any{"output": `{"results":[{"title":"A","url":"https://a.example","content":"first"}]}`}),
+			want: "**1 search result**\n\n1. [A](https://a.example)\n   first",
+		},
+		{
+			name: "user_interaction",
+			evt: completed("user_interaction", map[string]any{"questions": []any{
+				map[string]any{"header": "Mode", "question": "Which mode?", "options": []any{map[string]any{"label": "Fast"}, map[string]any{"label": "Thorough"}}},
+			}}, map[string]any{"answers": map[string]any{"Mode": map[string]any{"selections": []string{"Thorough"}}}}),
+			want: "Which mode?\n  → Thorough",
+		},
+		{
+			name: "request_permissions",
+			evt: completed("request_permissions", map[string]any{"reason": "write the plan"}, map[string]any{
+				"approval_status": "approved", "scope": "turn",
+				"permissions": map[string]any{"file_system": map[string]any{"write": []string{"/repo/plans"}}},
+			}),
+			want: "**request_permissions**\n\nreason: write the plan\n\nrequested:\n\n- write `/repo/plans`\n\n✔ approved\n\nscope: turn",
+		},
+		{
+			name: "exit_plan_mode",
+			evt: completed("exit_plan_mode", nil, map[string]any{
+				"output": `{"ok":true,"mode":"agent","plan_file":"/tmp/p.md","message":"Exited plan mode. You can now make edits."}`,
+			}),
+			want: "Exited plan mode. You can now make edits.",
+		},
+		{
+			name: "intermediate_tool read",
+			evt:  completed("intermediate_tool", map[string]any{"action": "read"}, map[string]any{"content": "# findings\n- bounded"}),
+			want: "# findings\n- bounded",
+		},
+		{
+			name: "lsp",
+			evt:  completed("lsp", map[string]any{"operation": "definition"}, map[string]any{"output": "/repo/q.go:10:5", "result_count": 1}),
+			want: "```text\n/repo/q.go:10:5\n```",
+		},
+		{
+			name: "retrieve_output",
+			evt:  completed("retrieve_output", map[string]any{"id": 7}, map[string]any{"output": "the recovered output"}),
+			want: "the recovered output",
+		},
+		{
+			name: "memories_search",
+			evt: completed("memories_search", map[string]any{"queries": []string{"deploy"}}, map[string]any{
+				"matches": []any{map[string]any{"path": "MEMORY.md", "match_line_number": 8, "content": "deploy with staging first", "matched_terms": []string{"deploy"}}},
+				"queries": []string{"deploy"},
+			}),
+			want: "`MEMORY.md` line 8\n\n> **deploy** with staging first",
+		},
+		{
+			name: "skill_publish",
+			evt:  completed("skill_publish", map[string]any{"name": "deploy"}, map[string]any{"skill_version": 3}),
+			want: "v3 published. It takes effect in the next session.",
+		},
+		{
+			name: "present_files",
+			evt: completed("present_files", nil, map[string]any{"presented": []any{
+				map[string]any{"title": "Q3 report", "name": "a.docx", "kind": "document", "rel_path": "outputs/a.docx", "size": 1259520},
+			}}),
+			want: "- **Q3 report** document 1.2 MB `outputs/a.docx`",
+		},
+		{
+			name: "generic",
+			evt:  completed("example_tool", map[string]any{"pattern": "TODO"}, map[string]any{"stdout_preview": "a.go:10: TODO\n", "omitted_bytes": 2281, "full_path": "/tmp/out.txt", "matches": 1}),
+			want: "stdout preview:\n\n```text\na.go:10: TODO\n```\n\npreview truncated: output omitted 2281 bytes (full output: `/tmp/out.txt`)\n\noutput:\n\n```json\n{\n  \"matches\": 1\n}\n```",
+		},
+		{
+			name: "error",
+			evt:  tool.StepEvent{Kind: tool.StepKindToolCompleted, ToolName: "shell", Error: "permission denied"},
+			want: "**error** (shell)\n\n```\npermission denied\n```",
+		},
+		{
+			name: "denied ask",
+			evt: tool.StepEvent{
+				Kind: tool.StepKindToolCompleted, ToolName: "user_interaction", Denied: true,
+				Input: map[string]any{"questions": []any{
+					map[string]any{"header": "Mode", "question": "How thorough?", "options": []any{map[string]any{"label": "Thorough"}}},
+				}},
+			},
+			want: "How thorough? (Thorough)",
+		},
 	}
-	// A refusal a tool words its own way carries a real sentence: a declined
-	// ask plays its questions back. That sentence renders from the facts
-	// document alone — the same bytes the engine's formatter writes for the
-	// event the facts were built from — and it renders them even when the
-	// event carries no output at all, which is exactly the shape of a
-	// replayed row that kept facts but no display part (plan 521C, "不把 raw
-	// JSON 误当 display body").
-	denied := completed("user_interaction",
-		map[string]any{"questions": []map[string]any{
-			{"header": "Mode", "question": "How thorough?", "options": []map[string]any{{"label": "Thorough"}}},
-		}}, map[string]any{})
-	denied.Denied = true
-	denied.DenyFeedback = "use git clean instead"
-	factsJSON := tool.CardFactsJSON(denied)
-	require.NotNil(t, factsJSON)
-
-	legacy, _ := tool.FormatToolStepResult(denied, tool.DefaultMaxFormattedBody)
-	require.NotEmpty(t, strings.TrimSpace(legacy), "a declined ask words its own body")
-	require.Equal(t, strings.TrimSpace(legacy), StepBody(factsJSON, denied, 0),
-		"facts body must equal the legacy body for the same step")
-	// The load-bearing half: the sentence survives an event that has lost its
-	// payload and its arguments — the shape of a rebuild that has only the
-	// facts. A legacy body for that event would say nothing.
-	stripped := denied
-	stripped.Output = nil
-	stripped.Input = nil
-	require.Equal(t, strings.TrimSpace(legacy), StepBody(factsJSON, stripped, 0))
-	require.NotEqual(t, StepBody(factsJSON, stripped, 0), StepBody(nil, stripped, 0),
-		"without facts the stripped step renders the legacy way — the branch must be facts-driven")
-
-	canceled := completed("shell",
-		map[string]any{"command": "make"}, map[string]any{"stdout": "half-written output"})
-	canceled.Canceled = true
-	canceledJSON := tool.CardFactsJSON(canceled)
-	require.Equal(t, tool.StoppedCallDisplayBody, StepBody(canceledJSON, canceled, 0))
-	stoppedStrip := canceled
-	stoppedStrip.Output = nil
-	require.Equal(t, tool.StoppedCallDisplayBody, StepBody(canceledJSON, stoppedStrip, 0))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			facts := tool.CardFactsJSON(tc.evt)
+			require.Equal(t, tc.want, strings.TrimSpace(StepBody(facts, tc.evt, 0)))
+			// The body is facts-only: an event stripped of its payload renders
+			// the same bytes.
+			stripped := tool.StepEvent{Kind: tc.evt.Kind, ToolName: tc.evt.ToolName}
+			require.Equal(t, tc.want, strings.TrimSpace(StepBody(facts, stripped, 0)))
+		})
+	}
 }
 
-// Every corpus document with a facts-covered status renders the same body the
-// engine's formatter writes for the equivalent event: parity holds over the
-// golden documents themselves, not only over this file's synthetic events.
-func TestStepBodyMatchesLegacyOverCorpusDocuments(t *testing.T) {
+func TestStepBodyDrawsNothingWithoutFacts(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"denied", "canceled"} {
-		for name, doc := range corpusFacts(t, status) {
-			var probe struct {
-				Tool   string `json:"tool"`
-				Status string `json:"status"`
-				Result struct {
-					Meta *struct {
-						Input map[string]any `json:"input"`
-					} `json:"meta"`
-				} `json:"result"`
-			}
-			require.NoError(t, json.Unmarshal(doc, &probe), "%s must decode", name)
-			evt := tool.StepEvent{Kind: event.RunEventToolCompleted, ToolName: probe.Tool}
-			if probe.Result.Meta != nil {
-				evt.Input = probe.Result.Meta.Input
-			}
-			switch status {
-			case "denied":
-				evt.Denied = true
-			case "canceled":
-				evt.Canceled = true
-			}
-			legacy, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
-			require.Equal(t, strings.TrimSpace(legacy), StepBody(doc, evt, 0),
-				"%s: facts body must equal the legacy body", name)
-		}
-	}
+	evt := completed("read_file", map[string]any{"file_path": "/a.go"}, map[string]any{"preview_text": "1|x"})
+	require.Equal(t, "", StepBody(nil, evt, 0))
+	require.Equal(t, "", StepBody(json.RawMessage(`{"v":99,"tool":"shell"}`), evt, 0))
 }
 
-// The rendered notification keeps the engine's delivery policy and wording:
-// for a step whose facts carry no covered body, the rendered notification is
-// the legacy one byte for byte, with the facts added; for a covered step the
-// body is the same sentence from the facts.
-func TestToolStepNotificationKeepsLegacyContract(t *testing.T) {
+func TestStoppedCallBody(t *testing.T) {
+	t.Parallel()
+	evt := completed("shell", map[string]any{"command": "make"}, map[string]any{"stdout": "half"})
+	evt.Canceled = true
+	require.Equal(t, stoppedCallDisplayBody, StepBody(tool.CardFactsJSON(evt), evt, 0))
+}
+
+func TestToolStepNotificationRendersBodyFromFacts(t *testing.T) {
 	t.Parallel()
 	cards := StepCards{}
-	read := tool.StepEvent{
-		Kind: event.RunEventToolCompleted, StepID: "step-read", ToolName: "read_file",
-		Input:  map[string]any{"file_path": "/repo/main.go"},
-		Output: map[string]any{"preview_text": "1|package main", "preview_kind": "file"},
-	}
+	read := completed("read_file", map[string]any{"file_path": "/repo/main.go"}, map[string]any{"preview_text": "1|package main", "preview_kind": "file"})
 	got, ok := cards.ToolStepNotification("s1", "r1", "webchat", read)
 	require.True(t, ok)
-	legacy, ok := tool.BuildRenderedToolStepNotification("s1", "r1", "webchat", read)
-	require.True(t, ok)
-	require.Equal(t, legacy.DisplayBody, got.DisplayBody, "uncovered family keeps the legacy body")
-	require.Equal(t, legacy.Input.Message, got.Input.Message)
-	require.Equal(t, legacy.Input.Title, got.Input.Title)
-	require.Equal(t, legacy.Input.NotificationType, got.Input.NotificationType)
-	require.Equal(t, legacy.TranscriptRole, got.TranscriptRole)
-	require.NotEmpty(t, got.Facts, "facts ride the rendered notification")
-	require.NotEmpty(t, got.Input.Facts, "facts ride the hook input")
-
-	started := tool.StepEvent{Kind: event.RunEventToolStarted, StepID: "step-sh", ToolName: "shell"}
-	if _, ok := cards.ToolStepNotification("s1", "r1", "tui", started); ok {
-		t.Fatalf("a started step draws no notification, facts or not")
-	}
+	require.Equal(t, "path: `/repo/main.go`\n\n```go\n1|package main\n```", got.DisplayBody)
+	require.Equal(t, got.DisplayBody, got.Input.Message)
+	require.NotEmpty(t, got.Facts)
+	require.Equal(t, string(got.Facts), string(got.Input.Facts))
+	// A started step draws no notification, facts or not.
+	started := read
+	started.Kind = tool.StepKindToolStarted
+	_, ok = cards.ToolStepNotification("s1", "r1", "tui", started)
+	require.False(t, ok)
 }

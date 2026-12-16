@@ -498,8 +498,6 @@ func TestImageFileNamedInText(t *testing.T) {
 func TestToolDisplayStateNeverReachesTheProvider(t *testing.T) {
 	msg := ToolResultMessage("call-1", Text("ok"))
 	msg.ToolDisplay = &ToolDisplayState{
-		Body:         "card body",
-		Summary:      "ran make",
 		ToolMetaJSON: `{"tool_name":"shell"}`,
 		FactsJSON:    `{"v":1,"tool":"shell","status":"completed"}`,
 	}

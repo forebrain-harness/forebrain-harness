@@ -428,125 +428,6 @@ func TestCardFactsCorpus(t *testing.T) {
 		"card facts drifted from testdata/card_facts_corpus.json — 更新语料（UPDATE_CARD_FACTS_CORPUS=1）并确认下游 golden 同步变红")
 }
 
-// TestCardFactsParityWithLegacyDisplay compares, per corpus family, the facts
-// a reader can derive from the facts with the facts read back from the legacy
-// display body — the invariant that makes the double write one card, not two.
-func TestCardFactsParityWithLegacyDisplay(t *testing.T) {
-	t.Parallel()
-	cases := cardFactsCases()
-
-	// Shell: the card facts read back from the body are the facts the step
-	// carries, streams and omissions alike.
-	for _, name := range []string{"shell_ok", "shell_failed_exit", "shell_truncated_spooled"} {
-		evt := cases[name].evt
-		facts, ok := ParseCardFacts(CardFactsJSON(evt))
-		require.True(t, ok)
-		body, _ := FormatToolStepResult(evt, DefaultMaxFormattedBody)
-		parsed, ok := ParseShellCard(body)
-		require.True(t, ok, "%s: legacy body must stay a shell card", name)
-		require.Equal(t, parsed.Stdout, facts.Result.Shell.Stdout, name)
-		require.Equal(t, parsed.Stderr, facts.Result.Shell.Stderr, name)
-		require.Equal(t, parsed.ExitCode, facts.Result.Shell.ExitCode, name)
-		require.Equal(t, parsed.StdoutOmittedBytes, facts.Result.Shell.StdoutOmittedBytes, name)
-		require.Equal(t, parsed.RetrieveID, facts.Result.Shell.RetrieveID, name)
-	}
-
-	// File: the turn diff read back from the body is the diff the facts carry.
-	for _, name := range []string{"write_file_created", "edit_file_edited"} {
-		evt := cases[name].evt
-		facts, ok := ParseCardFacts(CardFactsJSON(evt))
-		require.True(t, ok)
-		body, _ := FormatToolStepResult(evt, DefaultMaxFormattedBody)
-		parsed, ok := ParseFileDiff(body)
-		require.True(t, ok, "%s: legacy body must keep the turn diff", name)
-		require.Equal(t, parsed.Path, facts.Result.File.Diff.Path, name)
-		require.Equal(t, parsed.Added, facts.Result.File.Diff.Added, name)
-		require.Equal(t, parsed.Deleted, facts.Result.File.Diff.Deleted, name)
-		require.Equal(t, strings.TrimSpace(parsed.UnifiedDiff), strings.TrimSpace(facts.Result.File.Diff.UnifiedDiff), name)
-	}
-
-	// Header: the facts' three parts are the parts the shared derivation
-	// produces for the same call — DisplayHeaderParts, whose suffix carries no
-	// duration: that rides DurationMs, the fact, not a wording of it.
-	for _, name := range []string{"read_file_completed", "write_file_created", "edit_file_edited", "shell_ok", "web_search_done", "lsp_definition", "denied_with_words", "canceled_call", "exit_plan_mode_plan_only"} {
-		evt := cases[name].evt
-		facts, ok := ParseCardFacts(CardFactsJSON(evt))
-		require.True(t, ok)
-		meta := BuildToolMeta(evt)
-		body, _ := FormatToolStepResult(evt, DefaultMaxFormattedBody)
-		frame := DisplayFrame{
-			Title:    meta.ToolName,
-			Summary:  SummarizeToolStep(evt),
-			Meta:     meta,
-			Final:    true,
-			Content:  body,
-			Duration: evt.Duration,
-		}
-		parts := DisplayHeaderParts(frame, "")
-		require.Equal(t, parts.Action, facts.Action, "%s: action parity", name)
-		require.Equal(t, parts.Target, facts.Target, "%s: target parity", name)
-		require.Equal(t, parts.Suffix, facts.Suffix, "%s: suffix parity", name)
-		require.Equal(t, evt.Duration.Milliseconds(), facts.DurationMs, "%s: duration fact parity", name)
-	}
-
-	// Process and the rosters: the rows the facts carry are the rows the
-	// surface's answer reader produces from the same card.
-	for _, name := range []string{"process_wait", "peer_list_done", "peer_send_done", "list_usable_models_done"} {
-		evt := cases[name].evt
-		facts, ok := ParseCardFacts(CardFactsJSON(evt))
-		require.True(t, ok)
-		body, _ := FormatToolStepResult(evt, DefaultMaxFormattedBody)
-		legacy, ok := ReadableToolAnswer(strings.ToLower(evt.ToolName), body, evt.Input)
-		require.True(t, ok, "%s: legacy body must stay a readable answer", name)
-		var fromFacts ReadableAnswer
-		switch {
-		case facts.Result.Process != nil:
-			fromFacts = *facts.Result.Process
-		case facts.Result.Peers != nil:
-			fromFacts = *facts.Result.Peers
-		default:
-			t.Fatalf("%s: no readable branch", name)
-		}
-		require.Equal(t, legacy.String(), fromFacts.String(), name)
-	}
-
-	// Memory: the facts' rows are what the shared answer reader derives from
-	// the same raw payload the Markdown renderer draws its body from.
-	evt := cases["memories_search_done"].evt
-	facts, ok := ParseCardFacts(CardFactsJSON(evt))
-	require.True(t, ok)
-	rows, ok := ReadToolAnswer(rawAnswerText(evt.Output))
-	require.True(t, ok)
-	require.NotNil(t, facts.Result.Memory)
-	require.Equal(t, rows.String(), facts.Result.Memory.String())
-
-	// Web search: the facts' rows are the search display's rows.
-	evt = cases["web_search_done"].evt
-	var pfacts CardFacts
-	pfacts, ok = ParseCardFacts(CardFactsJSON(evt))
-	require.True(t, ok)
-	facts = pfacts
-	payload, _ := decodeWebSearchPayload(rawAnswerText(evt.Output))
-	display, ok := webSearchDisplayFromValue(payload, 0)
-	require.True(t, ok)
-	require.Len(t, facts.Result.Web.Results, len(display.Results))
-	for i, row := range display.Results {
-		require.Equal(t, row.Title, facts.Result.Web.Results[i].Title)
-		require.Equal(t, row.URL, facts.Result.Web.Results[i].URL)
-	}
-
-	// Ask: the facts' questions and answers are the card's entries.
-	evt = cases["user_interaction_answered"].evt
-	facts, ok = ParseCardFacts(CardFactsJSON(evt))
-	require.True(t, ok)
-	body, _ := FormatToolStepResult(evt, DefaultMaxFormattedBody)
-	require.Contains(t, body, "Thorough")
-	require.Len(t, facts.Result.Ask.Questions, 1)
-	require.Equal(t, "Mode", facts.Result.Ask.Questions[0].Header)
-	require.Len(t, facts.Result.Ask.Answers, 1)
-	require.Equal(t, []string{"Thorough"}, facts.Result.Ask.Answers[0].Selections)
-}
-
 // TestCardFactsLifecycleEventsCarryFacts proves the double write: all three
 // canonical boundaries carry the same facts document, and the legacy fields
 // they sit beside are untouched.
@@ -585,8 +466,6 @@ func TestCardFactsLifecycleEventsCarryFacts(t *testing.T) {
 		raw, err := json.Marshal(ev.Payload)
 		require.NoError(t, err, tc.name)
 		var probe struct {
-			Summary      string          `json:"summary"`
-			DisplayBody  string          `json:"display_body"`
 			Text         string          `json:"text"`
 			DisplayFacts json.RawMessage `json:"display_facts"`
 			ToolMeta     struct {
@@ -594,12 +473,9 @@ func TestCardFactsLifecycleEventsCarryFacts(t *testing.T) {
 			} `json:"tool_meta"`
 		}
 		require.NoError(t, json.Unmarshal(raw, &probe), tc.name)
-		// The legacy fields are still written.
-		require.NotEmpty(t, probe.Summary, tc.name)
+		require.NotContains(t, string(raw), `"summary"`, tc.name)
+		require.NotContains(t, string(raw), `"display_body"`, tc.name)
 		require.Equal(t, tc.chunk, probe.Text, tc.name)
-		if tc.name == "completed" {
-			require.NotEmpty(t, probe.DisplayBody, tc.name)
-		}
 		// The facts ride beside them, decode to the same call, and say the
 		// same status the meta says.
 		facts, ok := ParseCardFacts(probe.DisplayFacts)
@@ -722,7 +598,7 @@ func TestCardFactsBudgets(t *testing.T) {
 		require.True(t, ok, "the shed document must still be legal facts")
 		require.True(t, facts.Truncated, "a shed document marks itself truncated")
 		require.Greater(t, facts.OmittedBytes, 0, "a shed document accounts for what it left out")
-		withoutFacts, err := json.Marshal(event.ToolCallCompletedPayload{Summary: "ran"})
+		withoutFacts, err := json.Marshal(event.ToolCallCompletedPayload{Description: "tool shell"})
 		require.NoError(t, err)
 		t.Logf("event/parts double write sizes: completed payload without facts %d bytes, facts alone %d bytes",
 			len(withoutFacts), len(raw))

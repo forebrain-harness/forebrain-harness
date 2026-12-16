@@ -25,7 +25,30 @@
             "deleted": 0,
             "unified_diff": "@@ -1 +1 @@\n+a\n"
           }
-        ]
+        ],
+        "apply_patch": true,
+        "output_meta": {
+          "apply_patch": true,
+          "exit_code": 0
+        }
+      },
+      "generic_card": {
+        "output": {
+          "apply_patch": true,
+          "exit_code": 0,
+          "files": [
+            {
+              "display_path": "a.go",
+              "operation": "update",
+              "turn_diff": {
+                "added": 1,
+                "deleted": 0,
+                "path": "a.go",
+                "unified_diff": "@@ -1 +1 @@\n+a\n"
+              }
+            }
+          ]
+        }
       }
     }
   },
@@ -70,6 +93,11 @@
       "capture": {
         "mode": "browser",
         "url": "https://example.com"
+      },
+      "generic_card": {
+        "output": {
+          "output": "{\"mode\":\"browser\",\"url\":\"https://example.com\"}"
+        }
       }
     }
   },
@@ -85,6 +113,11 @@
         "status": "completed",
         "purpose": "Execute this tool with the shown input.",
         "invocation": "context_budget"
+      },
+      "generic_card": {
+        "output": {
+          "output": "{\"percent_left_before_auto_compact\":42,\"auto_compact_at_tokens\":200000}"
+        }
       }
     }
   },
@@ -162,6 +195,11 @@
       },
       "plan": {
         "mode": "plan"
+      },
+      "generic_card": {
+        "output": {
+          "output": "{\"mode\":\"plan\"}"
+        }
       }
     }
   },
@@ -215,6 +253,7 @@
     "target": "/repo/gone.go",
     "duration_ms": 1500,
     "error_reason": "execution",
+    "error_text": "stat /repo/gone.go: no such file or directory",
     "result": {
       "meta": {
         "tool_name": "read_file",
@@ -279,6 +318,11 @@
             "current": true
           }
         ]
+      },
+      "generic_card": {
+        "output": {
+          "output": "{\"models\":[{\"id\":\"llm_a\",\"provider\":\"zhipuai\",\"model\":\"glm-5.3\",\"current\":true,\"efforts\":[\"low\",\"high\"],\"default_effort\":\"high\"}],\"note\":\"\"}"
+        }
       }
     }
   },
@@ -327,6 +371,11 @@
       },
       "generic": {
         "text": "a.go\nb.go\n"
+      },
+      "generic_card": {
+        "output": {
+          "output": "a.go\nb.go\n"
+        }
       }
     }
   },
@@ -350,7 +399,8 @@
       },
       "memory": {
         "text": "remember the card facts"
-      }
+      },
+      "memory_detail": {}
     }
   },
   "memories_search_done": {
@@ -403,6 +453,9 @@
             "value": "false"
           }
         ]
+      },
+      "memory_detail": {
+        "unreadable": true
       }
     }
   },
@@ -422,6 +475,11 @@
       },
       "generic": {
         "text": "Message sent."
+      },
+      "generic_card": {
+        "output": {
+          "output": "Message sent."
+        }
       }
     }
   },
@@ -473,6 +531,11 @@
             "display": "main [run-1]"
           }
         ]
+      },
+      "generic_card": {
+        "output": {
+          "output": "{\"agents\":[{\"name\":\"main\",\"ref\":\"run-1\",\"kind\":\"primary\",\"status\":\"running\",\"task\":\"review\"}],\"note\":\"\"}"
+        }
       }
     }
   },
@@ -500,6 +563,11 @@
           "status": "sent",
           "to": "main",
           "peer_status": "running"
+        }
+      },
+      "generic_card": {
+        "output": {
+          "output": "{\"status\":\"sent\",\"to\":\"main\",\"peer_status\":\"running\"}"
         }
       }
     }
@@ -559,6 +627,11 @@
             "value": "false"
           }
         ]
+      },
+      "generic_card": {
+        "output": {
+          "output": "{\"id\":3,\"command\":\"sleep 30\",\"exit_code\":0,\"running\":false}"
+        }
       }
     }
   },
@@ -788,6 +861,23 @@
             "status": "pending"
           }
         ]
+      },
+      "generic_card": {
+        "output": {
+          "items": [
+            {
+              "content": "build the facts",
+              "id": "1",
+              "status": "completed"
+            },
+            {
+              "content": "double-write them",
+              "id": "2",
+              "status": "pending"
+            }
+          ],
+          "title": "Updated Plan"
+        }
       }
     }
   },
@@ -811,7 +901,10 @@
       "shell": {
         "stdout": "partial",
         "stderr": "no rule to make target 'x'",
-        "exit_code": 2
+        "exit_code": 2,
+        "output_meta": {
+          "exit_code": 2
+        }
       }
     }
   },
@@ -834,7 +927,10 @@
       },
       "shell": {
         "stdout": "hello",
-        "exit_code": 0
+        "exit_code": 0,
+        "output_meta": {
+          "exit_code": 0
+        }
       }
     }
   },
@@ -860,7 +956,12 @@
         "stdout": "x",
         "exit_code": 0,
         "stdout_omitted_bytes": 412000,
-        "retrieve_id": 7
+        "retrieve_id": 7,
+        "output_meta": {
+          "exit_code": 0,
+          "retrieve_id": 7,
+          "stdout_omitted_bytes": 412000
+        }
       }
     }
   },
@@ -982,6 +1083,7 @@
         }
       },
       "ask": {
+        "received": true,
         "questions": [
           {
             "header": "Mode",
@@ -1063,7 +1165,8 @@
         "final_url": "https://example.com/a",
         "status": 200,
         "content_type": "text/markdown",
-        "text": "hello"
+        "text": "hello",
+        "parsed": true
       }
     }
   },
@@ -1119,7 +1222,8 @@
             "url": "https://b.example",
             "snippet": "second"
           }
-        ]
+        ],
+        "parsed": true
       }
     }
   },

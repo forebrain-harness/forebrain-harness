@@ -1442,17 +1442,17 @@ func TestShellToolShowsTheFilesACommandChanged(t *testing.T) {
 	if f := diff.Files[0]; f.Status != "created" || filepath.Base(f.Path) != "note.txt" || f.DisplayPath != "note.txt" {
 		t.Fatalf("note.txt entry = %+v", f)
 	}
-	body, trunc := FormatToolStepResult(StepEvent{
-		Kind: StepKindToolCompleted, ToolName: "shell", Output: completion.Output,
-	}, DefaultMaxFormattedBody)
-	if trunc {
-		t.Fatal("unexpected truncation")
+	facts := BuildCardFacts(StepEvent{Kind: StepKindToolCompleted, ToolName: "shell", Output: completion.Output})
+	if facts.Result == nil || facts.Result.Shell == nil || len(facts.Result.Shell.Files) != 1 {
+		t.Fatalf("shell facts lost the changed file: %+v", facts.Result)
 	}
-	if !strings.Contains(body, "Created `note.txt` (+1 -0)") || !strings.Contains(body, "```diff") {
-		t.Fatalf("card body missing the diff block:\n%s", body)
+	if f := facts.Result.Shell.Files[0]; f.Verb != "Created" || f.Path != "note.txt" || f.Added != 1 || f.Deleted != 0 {
+		t.Fatalf("shell facts file = %+v", f)
 	}
-	if idx := strings.Index(body, "output:"); idx >= 0 && strings.Contains(body[idx:], "shell_edit_diff") {
-		t.Fatalf("output JSON must not replay the snapshot diff:\n%s", body)
+	if meta := facts.Result.Shell.OutputMeta; meta != nil {
+		if _, leaked := meta["shell_edit_diff"]; leaked {
+			t.Fatalf("output metadata must not replay the snapshot diff: %+v", meta)
+		}
 	}
 
 	writeCmd := `python3 -c "open('a.txt','w').write('a\nB\n')"`
@@ -1555,17 +1555,14 @@ func TestShellToolCardKeepsTheOriginalOutputWhenTheModelGetsItCompressed(t *test
 
 	// The card body the surfaces draw comes from the completion output, so it
 	// shows the original lines too.
-	body, truncated := FormatToolStepResult(StepEvent{
+	facts := BuildCardFacts(StepEvent{
 		Kind:     StepKindToolCompleted,
 		ToolName: "shell",
 		Input:    map[string]any{"command": "make"},
 		Output:   completion.Output,
-	}, DefaultMaxFormattedBody)
-	if truncated {
-		t.Fatal("unexpected truncation of the card body")
-	}
-	if !strings.Contains(body, "progress step") {
-		t.Fatalf("card body must show the original output:\n%s", body)
+	})
+	if facts.Result == nil || facts.Result.Shell == nil || !strings.Contains(facts.Result.Shell.Stdout, "progress step") {
+		t.Fatalf("shell facts must show the original output: %+v", facts.Result)
 	}
 }
 

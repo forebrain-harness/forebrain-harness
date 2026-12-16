@@ -46,8 +46,6 @@ func TestEstimateMessageIgnoresDisplayOnlyParts(t *testing.T) {
 	output := stringsOfLen(4000)
 	msg := llm.ToolResultMessage("call-1", llm.Text(output))
 	msg.ToolDisplay = &llm.ToolDisplayState{
-		Body:         stringsOfLen(12000),
-		Summary:      "ran a command",
 		ToolMetaJSON: `{"name":"run_shell_command"}`,
 	}
 	row := Message{Role: "tool", Content: output, PartsJSON: MessagePartsJSON(msg, output)}
