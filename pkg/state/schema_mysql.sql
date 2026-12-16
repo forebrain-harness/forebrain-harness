@@ -707,20 +707,6 @@ CREATE TABLE output_records (
   created_at_ms BIGINT NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
--- The one-shot state backfills a build has finished (plan 521D): one row per
--- completed backfill, keyed by its versioned name (tool_display_facts_v1).
--- The row is the completion marker and nothing else — a present row says the
--- whole scan finished without a store error and wrote what it could; a
--- missing row says a start still has to walk the state. It is deliberately
--- not the schema version: the backfill runs after the database opens, one
--- short keyset batch at a time, and a crash part way through leaves no row so
--- the next start retries it idempotently. `key` is backticked because MySQL
--- reserves the word.
-CREATE TABLE fb_state_backfills (
-  `key` VARCHAR(191) NOT NULL PRIMARY KEY,
-  completed_at_ms BIGINT NOT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
 -- Every foreign key: the same references schema.sql declares, each named after
 -- the column that carries it. The first two close the fb_sessions /
 -- fb_messages cycle — each table points at the other, and both exist by now.

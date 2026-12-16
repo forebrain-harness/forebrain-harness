@@ -123,12 +123,14 @@ INSERT INTO fb_messages(session_id,role,content,created_at) VALUES('legacy','ass
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var legacyRunID sql.NullString
-	if err := db.QueryRowContext(ctx, `SELECT run_id FROM fb_messages WHERE session_id='legacy'`).Scan(&legacyRunID); err != nil {
+	// The v40 upgrade empties the session and message tables (owner ruling
+	// 2026-12-16): the legacy row is gone, not carried forward.
+	var legacyRows int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_messages WHERE session_id='legacy'`).Scan(&legacyRows); err != nil {
 		t.Fatal(err)
 	}
-	if legacyRunID.Valid {
-		t.Fatalf("legacy run id = %q, want NULL for a row no run was ever bound to", legacyRunID.String)
+	if legacyRows != 0 {
+		t.Fatalf("legacy rows after the v40 wipe = %d, want 0", legacyRows)
 	}
 
 	store := NewSessionStore(db, "main")

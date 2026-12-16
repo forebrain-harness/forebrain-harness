@@ -74,10 +74,6 @@ type OpenOptions struct {
 	// (plan 213 §3.1): state.RunOwnerKindGateway or
 	// state.RunOwnerKindTerminal. Empty derives it from SessionSource.
 	ReplicaKind string
-	// displayBackfillHook is the test seam of the one-shot tool-display facts
-	// backfill (plan 521D): the Open tests install a blocking hook to hold the
-	// worker mid-walk. Never set outside a test.
-	displayBackfillHook func(ctx context.Context) error
 }
 
 // Environment owns process-wide runtime dependencies.
@@ -209,11 +205,6 @@ type Environment struct {
 	// runner lives it may still settle runs under this owner, and the DELETE
 	// needs the database.
 	ownerLeaseStop func()
-	// displayBackfill is this environment's at-most-one worker for the
-	// one-shot tool-display facts backfill (plan 521D). Open starts it after
-	// every failure path; Close cancels it and waits a bounded moment for it
-	// to return before the SQL handle it reads and writes goes away.
-	displayBackfill *toolDisplayBackfill
 }
 
 // SetRawConfig replaces the raw on-disk configuration. The stored Root is
@@ -280,10 +271,6 @@ func (env *Environment) Close() {
 	if env == nil {
 		return
 	}
-	// The display backfill reads and writes fb_messages through the SQL
-	// handle below: cancel it first and wait a bounded moment for its worker
-	// to return before anything it uses is torn down (plan 521D).
-	env.stopToolDisplayBackfill()
 	if env.approvalSweepStop != nil {
 		env.approvalSweepStop()
 	}
@@ -933,10 +920,6 @@ func Open(ctx context.Context, options ...OpenOptions) (*Environment, error) {
 		_ = env.Runner.Close()
 		return nil, fmt.Errorf("register replica: %w", err)
 	}
-	// The one-shot tool-display facts backfill (plan 521D) starts here — after
-	// the last failure path, so an Open that returns an error leaves no worker
-	// behind, and in the background, so Open never waits on the walk.
-	env.startToolDisplayBackfill(opts.displayBackfillHook)
 	return env, nil
 }
 

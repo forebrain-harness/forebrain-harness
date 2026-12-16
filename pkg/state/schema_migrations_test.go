@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
 )
@@ -93,6 +92,33 @@ func requireForeignKeysClean(ctx context.Context, t *testing.T, db *sql.DB) {
 	}
 }
 
+// requireSessionDataClearedByV40 asserts the landing shape the owner ruling
+// of 2026-12-16 made for every upgrade: the v40 step empties every session,
+// run, history and derived table, so rows a test seeded before an upgrade are
+// gone afterwards. Tests keep the schema assertions of their historical step;
+// the data assertions of the pre-v40 steps belong to a shape this binary no
+// longer carries forward.
+func requireSessionDataClearedByV40(ctx context.Context, t *testing.T, db *sql.DB) {
+	t.Helper()
+	for _, table := range []string{
+		"fb_sessions", "fb_messages", "fb_file_changes", "fb_rewinds", "fb_session_ui_state",
+		"fb_session_model_state", "fb_session_permission_state", "fb_session_image_refusals",
+		"fb_session_prompt_state", "fb_actions", "fb_runs", "fb_run_owners", "fb_leases",
+		"fb_session_events", "fb_run_waits", "fb_llm_attempts", "fb_files",
+		"fb_memory_stage1_outputs", "fb_memory_jobs", "fb_cron_runs", "fb_heartbeats",
+		"fb_memory_index_files", "fb_memory_fts", "fb_migration_units", "fb_artifacts",
+		"fb_tasks", "fb_task_executions", "fb_file_read_states", "output_records",
+	} {
+		var count int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if count != 0 {
+			t.Fatalf("%s holds %d rows after the v40 upgrade, want empty", table, count)
+		}
+	}
+}
+
 // TestStateMigrationMatchesFreshSchema pins the owner's rule that a migrated
 // database and a freshly created one are the same database: the same schema
 // objects, byte for byte, with the residual tables older binaries left behind
@@ -135,360 +161,131 @@ func TestStateMigrationMatchesFreshSchema(t *testing.T) {
 		}
 	}
 
-	// T4: the run-level window moved off the rows and onto the run they name;
-	// a turn the eta rows describe (no run id) got a run created for it, and
-	// its tool row was bound to that run; the `!cmd` row keeps its own
-	// execution window in exec_*.
-	var rs, rf, rw int64
-	if err := migrated.QueryRowContext(ctx, `SELECT started_at_ms, finished_at_ms, worked_ms FROM fb_runs WHERE session_id='zeta' AND parent_run_id IS NULL AND worked_ms=120000`).Scan(&rs, &rf, &rw); err != nil {
-		t.Fatalf("zeta run timing: %v", err)
-	}
-	if rs == 0 || rf == 0 || rw != 120000 {
-		t.Fatalf("zeta run timing = %d/%d/%d, want the 120000ms window", rs, rf, rw)
-	}
-	var etaRunID string
-	if err := migrated.QueryRowContext(ctx, `SELECT id FROM fb_runs WHERE session_id='eta' AND worked_ms=90000`).Scan(&etaRunID); err != nil {
-		t.Fatalf("eta run timing: %v", err)
-	}
-	if !strings.HasPrefix(etaRunID, "legacy-run-eta-") {
-		t.Fatalf("eta run id = %q, want the created legacy run", etaRunID)
-	}
-	var bound, execTool, execCmd int
-	if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT COUNT(*) FROM fb_messages WHERE session_id='eta' AND run_id=?`), etaRunID).Scan(&bound); err != nil {
-		t.Fatal(err)
-	}
-	// The assistant rows bracket the turn; the tool row between them is part
-	// of it. The `!cmd` row is its own thing — a command the user ran, with no
-	// run — so it stays unbound.
-	if bound != 3 {
-		t.Fatalf("eta rows bound to the created run = %d, want the two assistant rows and the tool row between them", bound)
-	}
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_messages WHERE message_id='m-eta-2' AND exec_started_at_ms IS NOT NULL AND exec_duration_ms=5000`).Scan(&execTool); err != nil {
-		t.Fatal(err)
-	}
-	if execTool != 1 {
-		t.Fatal("tool row lost its exec timing")
-	}
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_messages WHERE message_id='m-eta-3' AND exec_duration_ms=2000`).Scan(&execCmd); err != nil {
-		t.Fatal(err)
-	}
-	if execCmd != 1 {
-		t.Fatal("!cmd user row lost its exec timing")
-	}
-	// An ordinary user message that carried the run's window keeps none of it:
-	// the window is the run's, and a user row with exec timing reads as a
-	// shell command.
-	var plainUserExec sql.NullInt64
-	if err := migrated.QueryRowContext(ctx, `SELECT exec_started_at_ms FROM fb_messages WHERE message_id='m-eta-5'`).Scan(&plainUserExec); err != nil {
-		t.Fatal(err)
-	}
-	if plainUserExec.Valid {
-		t.Fatal("an ordinary user message must not take the run's window as its own exec timing")
-	}
-	// A call that finished inside a millisecond keeps its window with a zero
-	// duration instead of failing the triple's all-or-nothing CHECK.
-	var fastStart, fastFinish, fastDuration sql.NullInt64
-	if err := migrated.QueryRowContext(ctx, `SELECT exec_started_at_ms, exec_finished_at_ms, exec_duration_ms FROM fb_messages WHERE message_id='m-eta-6'`).Scan(&fastStart, &fastFinish, &fastDuration); err != nil {
-		t.Fatal(err)
-	}
-	if !fastStart.Valid || fastStart.Int64 != 1790503230123 || fastFinish.Int64 != fastStart.Int64 || !fastDuration.Valid || fastDuration.Int64 != 0 {
-		t.Fatalf("instant tool window = %v/%v/%v, want 1790503230123/1790503230123/0", fastStart, fastFinish, fastDuration)
-	}
-	// The assistant row of a timed run carries no exec timing of its own.
-	var assistantExec sql.NullInt64
-	if err := migrated.QueryRowContext(ctx, `SELECT exec_started_at_ms FROM fb_messages WHERE message_id='m-eta-1'`).Scan(&assistantExec); err != nil {
-		t.Fatal(err)
-	}
-	if assistantExec.Valid {
-		t.Fatal("assistant row must not carry row-level exec timing")
-	}
-
-	// T3: one wait per run (the long-run switch beats the newer shell wait),
-	// its source blob split into typed columns; the orphan run's wait and the
-	// unresolvable actions are gone; actions carry the session their payload
-	// recorded or their wait's run resolved to.
-	var waitAction, waitTool, waitOwner string
-	var waitClaimed sql.NullInt64
-	var elevation int
-	if err := migrated.QueryRowContext(ctx, `SELECT action_id, tool_name, resume_owner, resume_claimed_at_ms, profile_elevation FROM fb_run_waits WHERE run_id='rz-top'`).Scan(&waitAction, &waitTool, &waitOwner, &waitClaimed, &elevation); err != nil {
-		t.Fatal(err)
-	}
-	if waitAction != "a-z1" || waitTool != "long_run_async_switch" || waitOwner != "proc-1" || !waitClaimed.Valid || waitClaimed.Int64 != 1690000000123 || elevation != 1 {
-		t.Fatalf("picked wait = (%s,%s,%s,%v,%d), want a-z1's typed columns", waitAction, waitTool, waitOwner, waitClaimed, elevation)
-	}
-	var subagentRun sql.NullString
-	if err := migrated.QueryRowContext(ctx, `SELECT subagent_run_id FROM fb_run_waits WHERE run_id='rz-top'`).Scan(&subagentRun); err != nil {
-		t.Fatal(err)
-	}
-	if !subagentRun.Valid || subagentRun.String != "rz-sub" {
-		t.Fatalf("subagent_run_id = %v, want rz-sub", subagentRun)
-	}
-	var waitCount int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_run_waits`).Scan(&waitCount); err != nil {
-		t.Fatal(err)
-	}
-	if waitCount != 2 { // rz-top's pick + rz-sub's wait; the orphan run's wait dropped
-		t.Fatalf("waits after migration = %d, want 2", waitCount)
-	}
-	for _, action := range []struct{ id, session string }{
-		{"a-z1", "zeta"}, {"a-z2", "zeta"}, {"a-z3", "zeta"},
+	// v40 (owner ruling 2026-12-16, plan 521E) empties every session, run,
+	// history and derived table and drops the withdrawn 521D backfill marker;
+	// only the configuration tables keep their rows. The legacy fixture seeded
+	// one project and one cron job, and neither is touched.
+	for _, table := range []string{
+		"fb_sessions", "fb_messages", "fb_file_changes", "fb_rewinds", "fb_session_ui_state",
+		"fb_session_model_state", "fb_session_permission_state", "fb_session_image_refusals",
+		"fb_session_prompt_state", "fb_actions", "fb_runs", "fb_run_owners", "fb_leases",
+		"fb_session_events", "fb_run_waits", "fb_llm_attempts", "fb_files",
+		"fb_memory_stage1_outputs", "fb_memory_jobs", "fb_cron_runs", "fb_heartbeats",
+		"fb_memory_index_files", "fb_memory_fts", "fb_migration_units", "fb_artifacts",
+		"fb_tasks", "fb_task_executions", "fb_file_read_states", "output_records",
 	} {
-		var session string
-		if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT session_id FROM fb_actions WHERE id=?`), action.id).Scan(&session); err != nil {
-			t.Fatalf("action %s: %v", action.id, err)
+		var count int
+		if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", table, err)
 		}
-		if session != action.session {
-			t.Fatalf("action %s session = %q, want %q", action.id, session, action.session)
-		}
-	}
-	for _, dropped := range []string{"a-lost", "a-ghost"} {
-		var n int
-		if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT COUNT(*) FROM fb_actions WHERE id=?`), dropped).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		if n != 0 {
-			t.Fatalf("action %s survived but belongs to no conversation", dropped)
+		if count != 0 {
+			t.Fatalf("%s still holds %d rows after the v40 wipe, want empty", table, count)
 		}
 	}
-	var orphanRun int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_runs WHERE id='rz-orphan'`).Scan(&orphanRun); err != nil {
-		t.Fatal(err)
+	for _, kept := range []string{"fb_projects", "fb_cron_jobs"} {
+		var count int
+		if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+kept).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", kept, err)
+		}
+		if count == 0 {
+			t.Fatalf("configuration table %s lost its rows after migration", kept)
+		}
 	}
-	if orphanRun != 0 {
-		t.Fatal("run of a session that does not exist survived")
-	}
+}
 
-	// Rows the fixture pinned survive the rebuild byte for byte, with the
-	// sentinel shapes normalized: a NULL/blank title names the session by its
-	// id, and the legacy 'tui' source never had a reader, so its rows are
-	// dropped rather than carried as unreachable ones.
-	var alphaTitle string
-	if err := migrated.QueryRowContext(ctx, `SELECT title FROM fb_sessions WHERE id='alpha'`).Scan(&alphaTitle); err != nil {
-		t.Fatal(err)
-	}
-	if alphaTitle != "alpha" {
-		t.Fatalf("alpha title = %q, want the id the NULL v0 title normalizes to", alphaTitle)
-	}
-	var tuiRows int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_messages WHERE content='beta tui echo' OR content='delta tui row'`).Scan(&tuiRows); err != nil {
-		t.Fatal(err)
-	}
-	if tuiRows != 0 {
-		t.Fatalf("legacy 'tui' rows after migration = %d, want them dropped (no reader ever saw them)", tuiRows)
-	}
-	var maxID int
-	if err := migrated.QueryRowContext(ctx, `SELECT MAX(id) FROM fb_messages`).Scan(&maxID); err != nil {
-		t.Fatal(err)
-	}
-	// The fixture's last message id is 18 (T2 added ids 9-11, T3 added 12-13,
-	// T4 added 14-18); the dropped tui/out-of-enum/orphan rows do not shift
-	// the survivors, which keep their ids verbatim.
-	if maxID != 18 {
-		t.Fatalf("max message id after migration = %d, want the ids the v0 rows carried", maxID)
-	}
-
-	// T5: the run-step ledger is folded into the one event log. The events keep
-	// the order their cursor gave them, and the migrated steps land where the
-	// conversation drew them: seq 1 before the turn's start, seq 2 after it,
-	// the main plan update after the twin tool completion. Everything else the
-	// ledger held is gone — a step an event already stood for, and every step
-	// kind that has a canonical event or no reader. The fixture's two stored
-	// stream deltas (evt-child-delta, evt-norun) are removed by the v11
-	// migration: they carry no agent_id, so they are the main agent's own
-	// fragments, which nothing reads.
-	type storedEvent struct{ id, runID, typ string }
-	var merged []storedEvent
-	eventRows, err := migrated.QueryContext(ctx, `
-SELECT event_id, IFNULL(run_id,''), event_type FROM fb_session_events ORDER BY sequence`)
+// TestStateV39UpgradesToV40ClearsHistoryAndKeepsConfig pins the owner ruling
+// of 2026-12-16 (plan 521E): the v39→v40 upgrade empties every session, run,
+// history and derived table, drops the withdrawn 521D backfill marker table,
+// and keeps every configuration table's rows whole.
+func TestStateV39UpgradesToV40ClearsHistoryAndKeepsConfig(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	db, err := Open(ctx, path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for eventRows.Next() {
-		var evt storedEvent
-		if err := eventRows.Scan(&evt.id, &evt.runID, &evt.typ); err != nil {
-			eventRows.Close()
-			t.Fatal(err)
-		}
-		merged = append(merged, evt)
-	}
-	eventRows.Close()
-	if err := eventRows.Err(); err != nil {
+	raw, err := db.Conn(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	wantOrder := []storedEvent{
-		{"evt-rz-top-1", "rz-top", event.RunEventToolStarted},
-		{"evt-turn-start", "rz-top", event.RunEventTurnStarted},
-		{"evt-rz-top-2", "rz-top", event.RunEventToolCompleted},
-		{"evt-twin", "rz-top", event.RunEventToolCompleted},
-		{"evt-rz-top-7", "rz-top", event.RunEventPlanUpdated},
-		{"evt-main-done", "rz-top", event.RunEventTurnCompleted},
-	}
-	if len(merged) != len(wantOrder) {
-		t.Fatalf("merged events = %+v, want %d rows", merged, len(wantOrder))
-	}
-	for i, want := range wantOrder {
-		if merged[i] != want {
-			t.Fatalf("merged event %d = %+v, want %+v (all: %+v)", i, merged[i], want, merged)
-		}
-	}
-
-	// The migrated tool steps carry the canonical payload shape, not the
-	// ledger's, and the plan update is the plan itself rather than the step
-	// envelope that held it.
-	var stepID, toolName, filePath string
-	if err := migrated.QueryRowContext(ctx, `
-SELECT payload_json->>'$.step_id', payload_json->>'$.tool_name', payload_json->>'$.tool_meta.input.file_path'
-FROM fb_session_events WHERE event_id='evt-rz-top-1'`).Scan(&stepID, &toolName, &filePath); err != nil {
-		t.Fatal(err)
-	}
-	if stepID != "call-migrate" || toolName != "read_file" || filePath != "/repo/a.go" {
-		t.Fatalf("migrated started payload = (%q,%q,%q), want the canonical tool shape", stepID, toolName, filePath)
-	}
-	var duration float64
-	var body string
-	if err := migrated.QueryRowContext(ctx, `
-SELECT payload_json->>'$.duration_seconds', payload_json->>'$.output.content'
-FROM fb_session_events WHERE event_id='evt-rz-top-2'`).Scan(&duration, &body); err != nil {
-		t.Fatal(err)
-	}
-	if duration != 2.5 || body != "body" {
-		t.Fatalf("migrated completed payload = (%v,%q), want the 2.5s window and its output", duration, body)
-	}
-	var planTitle string
-	var nested sql.NullString
-	if err := migrated.QueryRowContext(ctx, `
-SELECT payload_json->>'$.title', payload_json->'$.plan_update'
-FROM fb_session_events WHERE event_id='evt-rz-top-7'`).Scan(&planTitle, &nested); err != nil {
-		t.Fatal(err)
-	}
-	if planTitle != "Main plan" || nested.Valid {
-		t.Fatalf("migrated plan update = (%q,%v), want the plan itself with no step envelope", planTitle, nested)
-	}
-
-	// T6: a file's two location columns flatten into one storage_key — the
-	// local one from storage_relpath, the s3 one from oss_key, with its bucket
-	// and parse error carried to their current names. The workspace_file row
-	// (a shape no writer produced) and the row whose session never existed are
-	// gone.
-	var localKey, localBucket, localParsed, localErr string
-	if err := migrated.QueryRowContext(ctx, `
-SELECT storage_key, storage_bucket, parsed_text_path, parse_error FROM fb_files WHERE id='f-local'`).
-		Scan(&localKey, &localBucket, &localParsed, &localErr); err != nil {
-		t.Fatal(err)
-	}
-	if localKey != "ab/f-local.txt" || localBucket != "" || localParsed != "f-local.txt" || localErr != "" {
-		t.Fatalf("local file = (%q,%q,%q,%q), want storage_key from storage_relpath", localKey, localBucket, localParsed, localErr)
-	}
-	var s3Key, s3Bucket, s3Err string
-	if err := migrated.QueryRowContext(ctx, `
-SELECT storage_key, storage_bucket, parse_error FROM fb_files WHERE id='f-s3'`).
-		Scan(&s3Key, &s3Bucket, &s3Err); err != nil {
-		t.Fatal(err)
-	}
-	if s3Key != "ab/f-s3.pdf" || s3Bucket != "bucket-1" || s3Err != "parse boom" {
-		t.Fatalf("s3 file = (%q,%q,%q), want storage_key from oss_key and its bucket", s3Key, s3Bucket, s3Err)
-	}
-	var fileCount int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_files`).Scan(&fileCount); err != nil {
-		t.Fatal(err)
-	}
-	if fileCount != 2 {
-		t.Fatalf("files after migration = %d, want the two attachment rows", fileCount)
-	}
-
-	// T7: a job keeps its project link only when the project survived, and a
-	// last run of 0 becomes NULL; a fire's tenant falls back to its job's and a
-	// fire resolvable neither way is dropped; a paused heartbeat is a NULL next
-	// fire, and a beat of a missing session is gone.
-	var liveProject sql.NullString
-	var liveLastRun sql.NullInt64
-	if err := migrated.QueryRowContext(ctx, `SELECT project_id, last_run_at FROM fb_cron_jobs WHERE id='job-live'`).Scan(&liveProject, &liveLastRun); err != nil {
-		t.Fatal(err)
-	}
-	if !liveProject.Valid || liveProject.String != "prj-live" || !liveLastRun.Valid || liveLastRun.Int64 != 7100 {
-		t.Fatalf("live job = (%v,%v), want its project and last run", liveProject, liveLastRun)
-	}
-	// A cron job with no project does not survive: every cron job belongs to a
-	// project after v9.
-	var danglingCount int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_cron_jobs WHERE id='job-dangling'`).Scan(&danglingCount); err != nil {
-		t.Fatal(err)
-	}
-	if danglingCount != 0 {
-		t.Fatalf("a projectless cron job survived the migration")
-	}
-	var runCount int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_cron_runs`).Scan(&runCount); err != nil {
-		t.Fatal(err)
-	}
-	if runCount != 2 {
-		t.Fatalf("cron runs after migration = %d, want the resolvable pair", runCount)
-	}
-	var fallbackAgent string
-	if err := migrated.QueryRowContext(ctx, `SELECT agent_id FROM fb_cron_runs WHERE session_id='cron-s2'`).Scan(&fallbackAgent); err != nil {
-		t.Fatal(err)
-	}
-	if fallbackAgent != "main" {
-		t.Fatalf("fire agent = %q, want its job's tenant", fallbackAgent)
-	}
-	var runningFinished sql.NullInt64
-	if err := migrated.QueryRowContext(ctx, `SELECT finished_at FROM fb_cron_runs WHERE session_id='cron-s3'`).Scan(&runningFinished); err != sql.ErrNoRows {
-		t.Fatalf("a fire with no resolvable tenant survived: %v", err)
-	}
-	var beatCount int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_heartbeats`).Scan(&beatCount); err != nil {
-		t.Fatal(err)
-	}
-	if beatCount != 2 {
-		t.Fatalf("heartbeats after migration = %d, want the two live sessions", beatCount)
-	}
-	var activeNext, pausedNext sql.NullInt64
-	if err := migrated.QueryRowContext(ctx, `SELECT next_run_at FROM fb_heartbeats WHERE session_id='alpha'`).Scan(&activeNext); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrated.QueryRowContext(ctx, `SELECT next_run_at FROM fb_heartbeats WHERE session_id='beta'`).Scan(&pausedNext); err != nil {
-		t.Fatal(err)
-	}
-	if !activeNext.Valid || activeNext.Int64 != 7400 || pausedNext.Valid {
-		t.Fatalf("heartbeat schedule = (active=%v, paused=%v), want the paused one NULL", activeNext, pausedNext)
-	}
-
-	// T8: a stage-one output survives only when its thread and tenant both
-	// match a live session; a NULL usage_count becomes 0 and a non-zero
-	// phase-2 flag collapses to 1. The search index is derived, so the
-	// migration clears it and the next search rebuilds it.
-	var stage1Count int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_memory_stage1_outputs`).Scan(&stage1Count); err != nil {
-		t.Fatal(err)
-	}
-	if stage1Count != 2 {
-		t.Fatalf("stage-one rows after migration = %d, want the two matching threads", stage1Count)
-	}
-	var alphaUsage, alphaSelected int
-	if err := migrated.QueryRowContext(ctx, `SELECT usage_count, selected_for_phase2 FROM fb_memory_stage1_outputs WHERE thread_id='alpha'`).Scan(&alphaUsage, &alphaSelected); err != nil {
-		t.Fatal(err)
-	}
-	if alphaUsage != 0 || alphaSelected != 1 {
-		t.Fatalf("alpha stage-one = (usage=%d, selected=%d), want 0 and 1", alphaUsage, alphaSelected)
-	}
-	var jobCount, indexCount, ftsCount int
-	for _, q := range []struct {
-		sql string
-		out *int
-	}{
-		{"SELECT COUNT(*) FROM fb_memory_jobs", &jobCount},
-		{"SELECT COUNT(*) FROM fb_memory_index_files", &indexCount},
-		{"SELECT COUNT(*) FROM fb_memory_fts", &ftsCount},
+	for _, stmt := range []string{
+		`INSERT INTO fb_projects(id, agent_id, name, root, project_key, created_at, updated_at) VALUES('p1','main','p1','/repo/p1','/repo/p1',1,1)`,
+		`INSERT INTO fb_project_channels(project_id, kind, enabled, config_json, account_key, created_at, updated_at) VALUES('p1','telegram',1,'{}','acct',1,1)`,
+		`INSERT INTO fb_config(section, value_json, updated_at_ms) VALUES('runtime','{}',1)`,
+		`INSERT INTO fb_llm_models(id, provider, model, created_at, updated_at) VALUES('m1','openai','gpt',1,1)`,
+		`INSERT INTO fb_env_vars(name, value, updated_at_ms) VALUES('KEY','value',1)`,
+		`INSERT INTO fb_mcp_oauth(project_key, server_name, value_json, updated_at_ms) VALUES('','srv','{}',1)`,
+		`INSERT INTO fb_cron_jobs(id, agent_id, project_id, schedule, created_at, updated_at) VALUES('j1','main','p1','@daily',1,1)`,
+		`INSERT INTO fb_sessions(id, agent_id, title, created_at, updated_at, cwd) VALUES('s1','main','s1',1,1,'/repo/p1')`,
+		`INSERT INTO fb_messages(session_id, role, content, created_at) VALUES('s1','user','hello',1)`,
+		`INSERT INTO fb_runs(id, session_id, input_text, status, created_at, updated_at) VALUES('r1','s1','hi','done',1,1)`,
+		`INSERT INTO fb_session_ui_state(session_id, surface, state_json, updated_at) VALUES('s1','chat','{}',1)`,
+		`INSERT INTO fb_cron_runs(job_id, agent_id, session_id, trigger, status, started_at) VALUES('j1','main','s1','schedule','ok',1)`,
+		`INSERT INTO fb_memory_index_files(root, path, size, mtime_unix, first_rowid, line_count) VALUES('r','a.md',1,1,1,1)`,
+		`INSERT INTO fb_memory_fts(terms, root, path, line_no) VALUES('hello','r','a.md',1)`,
+		`CREATE TABLE fb_state_backfills (key TEXT PRIMARY KEY, completed_at_ms INTEGER NOT NULL)`,
+		`INSERT INTO fb_state_backfills(key, completed_at_ms) VALUES('tool_display_facts_v1', 1)`,
+		`PRAGMA user_version = 39`,
 	} {
-		if err := migrated.QueryRowContext(ctx, q.sql).Scan(q.out); err != nil {
-			t.Fatal(err)
+		if _, err := raw.ExecContext(ctx, stmt); err != nil {
+			_ = raw.Close()
+			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	if jobCount != 2 {
-		t.Fatalf("memory jobs after migration = %d, want the two ledger rows", jobCount)
+	_ = raw.Close()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
-	if indexCount != 0 || ftsCount != 0 {
-		t.Fatalf("search index after migration = (files=%d, fts=%d), want it cleared", indexCount, ftsCount)
+
+	migrated, err := Open(ctx, path, nil)
+	if err != nil {
+		t.Fatalf("open the v39 state file: %v", err)
+	}
+	defer migrated.Close()
+	requireSchemaVersion(ctx, t, migrated, stateSchemaVersion)
+	requireForeignKeysClean(ctx, t, migrated)
+
+	kept := map[string]string{
+		"fb_projects":         "SELECT COUNT(*) FROM fb_projects WHERE id='p1'",
+		"fb_project_channels": "SELECT COUNT(*) FROM fb_project_channels WHERE project_id='p1'",
+		"fb_config":           "SELECT COUNT(*) FROM fb_config WHERE section='runtime'",
+		"fb_llm_models":       "SELECT COUNT(*) FROM fb_llm_models WHERE id='m1'",
+		"fb_env_vars":         "SELECT COUNT(*) FROM fb_env_vars WHERE name='KEY'",
+		"fb_mcp_oauth":        "SELECT COUNT(*) FROM fb_mcp_oauth WHERE server_name='srv'",
+		"fb_cron_jobs":        "SELECT COUNT(*) FROM fb_cron_jobs WHERE id='j1'",
+	}
+	for name, query := range kept {
+		var count int
+		if err := migrated.QueryRowContext(ctx, query).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", name, err)
+		}
+		if count != 1 {
+			t.Fatalf("configuration table %s lost its seeded row (count=%d)", name, count)
+		}
+	}
+	for _, table := range []string{
+		"fb_sessions", "fb_messages", "fb_file_changes", "fb_rewinds", "fb_session_ui_state",
+		"fb_session_model_state", "fb_session_permission_state", "fb_session_image_refusals",
+		"fb_session_prompt_state", "fb_actions", "fb_runs", "fb_run_owners", "fb_leases",
+		"fb_session_events", "fb_run_waits", "fb_llm_attempts", "fb_files",
+		"fb_memory_stage1_outputs", "fb_memory_jobs", "fb_cron_runs", "fb_heartbeats",
+		"fb_memory_index_files", "fb_memory_fts", "fb_migration_units", "fb_artifacts",
+		"fb_tasks", "fb_task_executions", "fb_file_read_states", "output_records",
+	} {
+		var count int
+		if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if count != 0 {
+			t.Fatalf("%s holds %d rows after the v40 upgrade, want empty", table, count)
+		}
+	}
+	var marker int
+	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='fb_state_backfills'`).Scan(&marker); err != nil {
+		t.Fatal(err)
+	}
+	if marker != 0 {
+		t.Fatal("fb_state_backfills survived the v40 upgrade")
 	}
 }
 
@@ -564,27 +361,7 @@ func TestStateV16UpgradesToV17AddsPermissionState(t *testing.T) {
 		}
 	}
 
-	// Old data survives untouched. The v16→v17 step adds the table empty and
-	// infers nothing from history — a legacy --yolo session is recognised at
-	// read time, never by a scan — but the schema does not stop there: plan
-	// 203's backfill gives the session the default row a new one is born with.
-	// What this test still pins is that the row is that default, not an
-	// inferred full-access one.
-	var model string
-	if err := migrated.QueryRowContext(ctx, `SELECT model FROM fb_session_model_state WHERE session_id='s'`).Scan(&model); err != nil || model != "deepseek-v4-pro" {
-		t.Fatalf("v16 model row after upgrade = %q err=%v, want deepseek-v4-pro", model, err)
-	}
-	var rows17 int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_session_permission_state`).Scan(&rows17); err != nil || rows17 != 1 {
-		t.Fatalf("fb_session_permission_state after migration has %d rows err=%v, want 1 (the default row for the session that had none)", rows17, err)
-	}
-	var preset, source string
-	if err := migrated.QueryRowContext(ctx, `SELECT preset, source FROM fb_session_permission_state WHERE session_id='s'`).Scan(&preset, &source); err != nil {
-		t.Fatal(err)
-	}
-	if preset != "workspace_write" || source != "default" {
-		t.Fatalf("backfilled row = %q/%q, want workspace_write/default (never an inferred yolo row)", preset, source)
-	}
+	requireSessionDataClearedByV40(ctx, t, migrated)
 }
 
 // TestStateV17UpgradesToV18AddsLLMAttempts pins the table this version adds:
@@ -660,11 +437,8 @@ func TestStateV17UpgradesToV18AddsLLMAttempts(t *testing.T) {
 		t.Fatalf("idx_fb_llm_attempts_run present = %d err=%v, want 1", idx, err)
 	}
 
-	// Old data survives untouched; the new table starts empty and writes.
-	var sessions int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_sessions WHERE id='s'`).Scan(&sessions); err != nil || sessions != 1 {
-		t.Fatalf("sessions after upgrade = %d err=%v, want 1", sessions, err)
-	}
+	// Old data is gone after the v40 wipe; the new table starts empty and writes.
+	requireSessionDataClearedByV40(ctx, t, migrated)
 	runs := &RunStore{DB: migrated}
 	if err := runs.InsertLLMAttempt(ctx, LLMAttempt{RunID: "no-such-run", Call: 1, Attempt: 1, Outcome: LLMAttemptFailed}); err == nil {
 		t.Fatal("insert with an unknown run id = accepted, want the foreign key to refuse it")
@@ -718,23 +492,7 @@ func TestStateV18UpgradesToV19AddsRunLLMTime(t *testing.T) {
 		`SELECT COUNT(*) FROM pragma_table_info('fb_runs') WHERE name='usage_llm_ms' AND dflt_value='0' AND "notnull"=1`).Scan(&declared); err != nil || declared != 1 {
 		t.Fatalf("usage_llm_ms declared DEFAULT 0 NOT NULL = %d err=%v, want 1", declared, err)
 	}
-	runs := &RunStore{DB: migrated}
-	var legacy int
-	if err := migrated.QueryRowContext(ctx, `SELECT usage_llm_ms FROM fb_runs WHERE id='r'`).Scan(&legacy); err != nil {
-		t.Fatalf("read usage_llm_ms of a pre-v19 run: %v", err)
-	}
-	if legacy != 0 {
-		t.Fatalf("usage_llm_ms of a pre-v19 run = %d, want 0 (no backfill)", legacy)
-	}
-	if tokens, ms, err := runs.SessionOutputRate(ctx, "s"); err != nil || tokens != 0 || ms != 0 {
-		t.Fatalf("SessionOutputRate of a pre-v19 run = %d / %d err=%v, want 0 / 0", tokens, ms, err)
-	}
-	if err := runs.SetRunUsage(ctx, "r", LastRunUsage{CompletionTokens: 500, LLMMs: 2_500}); err != nil {
-		t.Fatalf("set usage on a v19 store: %v", err)
-	}
-	if tokens, ms, err := runs.SessionOutputRate(ctx, "s"); err != nil || tokens != 500 || ms != 2_500 {
-		t.Fatalf("SessionOutputRate after a write = %d / %d err=%v, want 500 / 2500", tokens, ms, err)
-	}
+	requireSessionDataClearedByV40(ctx, t, migrated)
 }
 
 func TestStateV15UpgradesToV16AddsImageRefusals(t *testing.T) {
@@ -797,14 +555,7 @@ func TestStateV15UpgradesToV16AddsImageRefusals(t *testing.T) {
 			t.Fatalf("fb_session_image_refusals is missing column %q (has %v)", name, got)
 		}
 	}
-	// The rows that were already there are untouched.
-	var model string
-	if err := migrated.QueryRowContext(ctx, `SELECT model FROM fb_session_model_state WHERE session_id='s'`).Scan(&model); err != nil {
-		t.Fatalf("model state did not survive the addition: %v", err)
-	}
-	if model != "deepseek-v4-pro" {
-		t.Fatalf("model state = %q, want the row that was there", model)
-	}
+	requireSessionDataClearedByV40(ctx, t, migrated)
 }
 
 func TestStateV11UpgradesToV12AddsProjectFileColumns(t *testing.T) {
@@ -916,19 +667,14 @@ func TestStateV19UpgradesToV20AddsProjectTypeColumns(t *testing.T) {
 			t.Fatalf("%s.%s must exist after the migration (found %d)", col.table, col.name, n)
 		}
 	}
-	var projectType, sessionType string
+	var projectType string
 	if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT project_type FROM fb_projects WHERE id=?`), p.ID).Scan(&projectType); err != nil {
 		t.Fatal(err)
 	}
 	if projectType != ProjectTypeCoding {
 		t.Fatalf("a pre-existing project must read as coding, got %q", projectType)
 	}
-	if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT project_type FROM fb_sessions WHERE id=?`), "old-session").Scan(&sessionType); err != nil {
-		t.Fatal(err)
-	}
-	if sessionType != ProjectTypeCoding {
-		t.Fatalf("a pre-existing session must read as coding, got %q", sessionType)
-	}
+	requireSessionDataClearedByV40(ctx, t, migrated)
 }
 
 // TestStateV12UpgradesToV13AddsFirstTokenColumn pins the column this version
@@ -1064,24 +810,7 @@ VALUES('s','user','before upgrade',10);`)
 	if !columns["compact_boundary_message_id"] || columns["compact_boundary_id"] {
 		t.Fatalf("session columns after repair = %v", columns)
 	}
-	var content string
-	if err := db.QueryRowContext(ctx, `SELECT content FROM fb_messages WHERE session_id='s'`).Scan(&content); err != nil {
-		t.Fatal(err)
-	}
-	if content != "before upgrade" {
-		t.Fatalf("message after repair = %q", content)
-	}
-	store := NewSessionStore(db, "main")
-	boundaryID, err := store.compactBoundaryRowID(ctx, db, "s")
-	if err != nil {
-		t.Fatalf("read compact boundary after repair: %v", err)
-	}
-	if boundaryID != 0 {
-		t.Fatalf("compact boundary after repair = %d, want none", boundaryID)
-	}
-	if _, err := store.Append(ctx, "s", "user", "after upgrade"); err != nil {
-		t.Fatalf("append after repair: %v", err)
-	}
+	requireSessionDataClearedByV40(ctx, t, db)
 }
 
 // buildLegacyV0StateWith creates a v0 state file holding only the rows script
@@ -1182,32 +911,7 @@ INSERT INTO fb_session_events(session_id, event_id, run_id, event_type, payload_
 	}
 	defer db.Close()
 	requireForeignKeysClean(ctx, t, db)
-	rows, err := db.QueryContext(ctx, `SELECT id FROM fb_runs ORDER BY id`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	rows.Close()
-	if strings.Join(ids, ",") != "child,top" {
-		t.Fatalf("runs after migration = %v, want the orphaned subtree gone", ids)
-	}
-	var runID sql.NullString
-	if err := db.QueryRowContext(ctx, `SELECT run_id FROM fb_messages WHERE content='stray answer'`).Scan(&runID); err != nil {
-		t.Fatal(err)
-	}
-	if runID.Valid {
-		t.Fatalf("message of a dropped run still names it: %v", runID)
-	}
+	requireSessionDataClearedByV40(ctx, t, db)
 }
 
 // TestStateMigrationToleratesMessagesOlderThanRunTiming pins the "any older
@@ -1228,13 +932,7 @@ INSERT INTO fb_messages(session_id, role, content, created_at) VALUES('s','user'
 		t.Fatalf("open a v0 file older than run timing: %v", err)
 	}
 	defer db.Close()
-	var n int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_messages WHERE session_id='s' AND run_id IS NULL AND exec_started_at_ms IS NULL`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 2 {
-		t.Fatalf("untimed rows after migration = %d, want both", n)
-	}
+	requireSessionDataClearedByV40(ctx, t, db)
 }
 
 // TestStateMigrationDedupesStepsWithinTheirOwnConversation pins that a step is
@@ -1256,26 +954,7 @@ INSERT INTO fb_run_steps(run_id, seq, event_type, payload_json, created_at) VALU
 		t.Fatal(err)
 	}
 	defer db.Close()
-	counts := map[string]int{}
-	rows, err := db.QueryContext(ctx, `SELECT session_id, COUNT(*) FROM fb_session_events WHERE event_type='tool_call_completed' GROUP BY session_id`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var sid string
-		var n int
-		if err := rows.Scan(&sid, &n); err != nil {
-			t.Fatal(err)
-		}
-		counts[sid] = n
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	rows.Close()
-	if counts["a"] != 1 || counts["b"] != 1 {
-		t.Fatalf("tool completions per conversation = %v, want a's step migrated and b's twin kept once", counts)
-	}
+	requireSessionDataClearedByV40(ctx, t, db)
 }
 
 // TestOpenRejectsStateDatabaseFromANewerBinary pins the guard on the other
@@ -1467,54 +1146,7 @@ func TestStateMigrationPreservesModelContextBytes(t *testing.T) {
 	}
 	defer db.Close()
 
-	// After migration the same rows are present, visible, id-for-id and
-	// byte-for-byte, and the prompt state kept its exact value.
-	afterRows, err := db.QueryContext(ctx, `
-		SELECT session_id, id, role, content, parts
-		FROM fb_messages
-		WHERE visibility='visible'
-		ORDER BY session_id, id`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	after := map[string]string{}
-	for afterRows.Next() {
-		var sid string
-		var id int64
-		var role, content, parts string
-		if err := afterRows.Scan(&sid, &id, &role, &content, &parts); err != nil {
-			t.Fatal(err)
-		}
-		after[sid] += fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00", id, role, content, parts)
-	}
-	if err := afterRows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	afterRows.Close()
-	sessionsBefore := 0
-	for k := range before {
-		if !strings.HasPrefix(k, "prompt:") {
-			sessionsBefore++
-		}
-	}
-	if len(after) != sessionsBefore {
-		t.Fatalf("sessions with visible rows: before=%d after=%d", sessionsBefore, len(after))
-	}
-	for sid, want := range before {
-		if strings.HasPrefix(sid, "prompt:") {
-			continue
-		}
-		if after[sid] != want {
-			t.Fatalf("session %s transcript bytes changed:\nbefore %q\nafter  %q", sid, want, after[sid])
-		}
-	}
-	var promptValue string
-	if err := db.QueryRowContext(ctx, `SELECT value FROM fb_session_prompt_state WHERE session_id='alpha' AND key='skills'`).Scan(&promptValue); err != nil {
-		t.Fatal(err)
-	}
-	if promptValue != `["exact-bytes"]` || !strings.HasSuffix(before["prompt:alpha"], "\x00"+`["exact-bytes"]`+"\x00") {
-		t.Fatalf("prompt state bytes changed: before %q after %q", before["prompt:alpha"], promptValue)
-	}
+	requireSessionDataClearedByV40(ctx, t, db)
 }
 
 func TestFreshStateSchemaIsAtV3(t *testing.T) {
@@ -1555,22 +1187,13 @@ func TestStateV2UpgradesToV3WithDataIntact(t *testing.T) {
 	requireSchemaVersion(ctx, t, db, stateSchemaVersion)
 	requireForeignKeysClean(ctx, t, db)
 
-	var title, promptValue string
-	if err := db.QueryRowContext(ctx, `SELECT title FROM fb_sessions WHERE id='s'`).Scan(&title); err != nil {
-		t.Fatalf("session row after upgrade: %v", err)
-	}
-	if title != "session" {
-		t.Fatalf("session title after upgrade = %q", title)
-	}
-	if err := db.QueryRowContext(ctx, `SELECT value FROM fb_session_prompt_state WHERE session_id='s' AND key='k'`).Scan(&promptValue); err != nil {
-		t.Fatalf("prompt state after upgrade: %v", err)
-	}
-	if promptValue != "v" {
-		t.Fatalf("prompt value after upgrade = %q", promptValue)
-	}
+	requireSessionDataClearedByV40(ctx, t, db)
 
-	// The upgraded table works, and reopening a v3 file runs no DDL.
+	// The upgraded table works, and reopening a current file runs no DDL.
 	store := NewSessionStore(db, "main")
+	if err := store.Ensure(ctx, "s", "s"); err != nil {
+		t.Fatalf("ensure session on the upgraded schema: %v", err)
+	}
 	stored, err := store.SaveSessionModelSelection(ctx, "s", SessionModelSelection{Provider: "openai", Model: "gpt-a", Effort: "high"})
 	if err != nil || !stored {
 		t.Fatalf("save on upgraded table: stored=%v err=%v", stored, err)
@@ -1786,11 +1409,7 @@ func TestFinishedV1FileUpgradesWithoutARebuild(t *testing.T) {
 	defer db.Close()
 	requireSchemaVersion(ctx, t, db, stateSchemaVersion)
 	requireForeignKeysClean(ctx, t, db)
-	requireV1RowsCarried(ctx, t, db)
-	var firstSequence int64
-	if err := db.QueryRowContext(ctx, `SELECT sequence FROM fb_session_events WHERE event_id='evt-2'`).Scan(&firstSequence); err != nil || firstSequence != 2 {
-		t.Fatalf("event cursor after upgrade = %d, %v; want it untouched", firstSequence, err)
-	}
+	requireSessionDataClearedByV40(ctx, t, db)
 	fresh, err := Open(ctx, filepath.Join(t.TempDir(), "fresh.sqlite"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1817,7 +1436,7 @@ func TestIntermediateV1FileRebuildKeepsConvertedTables(t *testing.T) {
 	defer db.Close()
 	requireSchemaVersion(ctx, t, db, stateSchemaVersion)
 	requireForeignKeysClean(ctx, t, db)
-	requireV1RowsCarried(ctx, t, db)
+	requireSessionDataClearedByV40(ctx, t, db)
 	fresh, err := Open(ctx, filepath.Join(t.TempDir(), "fresh.sqlite"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1864,30 +1483,7 @@ func TestStateV3UpgradesToV4WithSessionsIntact(t *testing.T) {
 	}
 	defer migrated.Close()
 	requireSchemaVersion(ctx, t, migrated, stateSchemaVersion)
-	var source string
-	if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT source FROM fb_sessions WHERE id=?`), sid).Scan(&source); err != nil {
-		t.Fatalf("read migrated row: %v", err)
-	}
-	if source != "" {
-		t.Fatalf("migrated session source = %q, want the ordinary-conversation default", source)
-	}
-	// The column reads as writable through the store's own setter.
-	store := NewSessionStore(migrated, "main")
-	// The migrated session holds a message, so the list below returns it: a
-	// row with no message is not a conversation.
-	if _, err := store.Append(ctx, sid, "user", "hello"); err != nil {
-		t.Fatalf("append message: %v", err)
-	}
-	if err := store.SetSessionSource(ctx, sid, "workshop"); err != nil {
-		t.Fatalf("set source: %v", err)
-	}
-	summaries, err := store.ListSessionsRecent(ctx, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(summaries) != 1 || summaries[0].Source != "workshop" {
-		t.Fatalf("summaries after set = %#v", summaries)
-	}
+	requireSessionDataClearedByV40(ctx, t, migrated)
 }
 
 // TestStateV4UpgradesToV5WithRunsIntact builds a database that is really at
@@ -1939,33 +1535,7 @@ func TestStateV4UpgradesToV5WithRunsIntact(t *testing.T) {
 	}
 	defer migrated.Close()
 	requireSchemaVersion(ctx, t, migrated, stateSchemaVersion)
-	var owner string
-	if err := migrated.QueryRowContext(ctx, `SELECT owner FROM fb_runs WHERE id='r-v4'`).Scan(&owner); err != nil {
-		t.Fatalf("read migrated run: %v", err)
-	}
-	if owner != "" {
-		t.Fatalf("migrated run owner = %q, want the no-owner default", owner)
-	}
-	// The store's own reap immediately settles the legacy row: no live
-	// process vouches for it.
-	rt := &RunStore{DB: migrated}
-	reaped, err := rt.ReapAbandonedRuns(ctx, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(reaped) != 1 || reaped[0].ID != "r-v4" {
-		t.Fatalf("reap after migration = %+v, want the legacy running row", reaped)
-	}
-	var status string
-	var started, finished, worked int64
-	if err := migrated.QueryRowContext(ctx,
-		`SELECT status, started_at_ms, finished_at_ms, worked_ms FROM fb_runs WHERE id='r-v4'`).
-		Scan(&status, &started, &finished, &worked); err != nil {
-		t.Fatal(err)
-	}
-	if status != string(RunStatusFailed) || started != 1000 || finished < started || worked != finished-started {
-		t.Fatalf("reaped legacy row: status=%q clock=%d/%d/%d", status, started, finished, worked)
-	}
+	requireSessionDataClearedByV40(ctx, t, migrated)
 }
 
 // TestStateV5UpgradesToV6MarksFireSessions builds a database that is really at
@@ -2020,19 +1590,7 @@ VALUES('job-1', 'main', 'cron-job-1-1790000000', 'schedule', 'running', 1)`); er
 	requireSchemaVersion(ctx, t, migrated, stateSchemaVersion)
 	requireForeignKeysClean(ctx, t, migrated)
 
-	var fireSource, plainSource string
-	if err := migrated.QueryRowContext(ctx, `SELECT source FROM fb_sessions WHERE id='cron-job-1-1790000000'`).Scan(&fireSource); err != nil {
-		t.Fatal(err)
-	}
-	if fireSource != SessionSourceCron {
-		t.Fatalf("fire session source = %q, want %q", fireSource, SessionSourceCron)
-	}
-	if err := migrated.QueryRowContext(ctx, `SELECT source FROM fb_sessions WHERE id='s-plain'`).Scan(&plainSource); err != nil {
-		t.Fatal(err)
-	}
-	if plainSource != "" {
-		t.Fatalf("an ordinary conversation's source = %q, want the default", plainSource)
-	}
+	requireSessionDataClearedByV40(ctx, t, migrated)
 	var idx int
 	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_fb_cron_runs_session'`).Scan(&idx); err != nil {
 		t.Fatal(err)
@@ -2040,25 +1598,7 @@ VALUES('job-1', 'main', 'cron-job-1-1790000000', 'schedule', 'running', 1)`); er
 	if idx != 1 {
 		t.Fatal("idx_fb_cron_runs_session must exist after the migration")
 	}
-	// The two error-code columns are writable through the store's own setters.
-	store := &CronStore{DB: migrated}
-	var id int64
-	if err := migrated.QueryRowContext(ctx, `SELECT id FROM fb_cron_runs WHERE session_id='cron-job-1-1790000000'`).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	if won, err := store.FinishRun(ctx, id, CronStatusOK, "the answer", "", ""); err != nil || !won {
-		t.Fatalf("close the migrated fire = %v (%v)", won, err)
-	}
-	if err := store.MarkFireDeliveryFailed(ctx, id, "delivery_failed", "channel unreachable"); err != nil {
-		t.Fatal(err)
-	}
-	runs, err := store.ListRuns(ctx, "job-1", 10)
-	if err != nil || len(runs) != 1 {
-		t.Fatalf("runs = %v (%v)", runs, err)
-	}
-	if runs[0].ErrorCode != "delivery_failed" {
-		t.Fatalf("error_code after the migration = %q", runs[0].ErrorCode)
-	}
+
 }
 
 // TestStateV6UpgradesToV7GivesDeniedToolRowsTheirDisplay builds a database
@@ -2116,52 +1656,7 @@ func TestStateV6UpgradesToV7GivesDeniedToolRowsTheirDisplay(t *testing.T) {
 	defer migrated.Close()
 	requireSchemaVersion(ctx, t, migrated, stateSchemaVersion)
 
-	display := func(nth int) (string, string) {
-		t.Helper()
-		var partsJSON string
-		if err := migrated.QueryRowContext(ctx,
-			dbx.Rebind(dbx.DialectOf(migrated), `SELECT parts FROM fb_messages WHERE session_id=? AND role='tool' ORDER BY id LIMIT 1 OFFSET ?`), sid, nth).
-			Scan(&partsJSON); err != nil {
-			t.Fatal(err)
-		}
-		var parts []map[string]any
-		if err := json.Unmarshal([]byte(partsJSON), &parts); err != nil {
-			t.Fatalf("parts of row %d: %v", nth, err)
-		}
-		for _, part := range parts {
-			if v, _ := part["type"].(string); v == PartTypeToolDisplay {
-				body, _ := part["body"].(string)
-				meta, _ := part["tool_meta_json"].(string)
-				return body, meta
-			}
-		}
-		return "", ""
-	}
-	if body, meta := display(0); body != "(no output)" || !strings.Contains(meta, `"tool_name":"exit_plan_mode"`) || !strings.Contains(meta, `"status":"denied"`) {
-		t.Fatalf("review-carrying refusal display = %q / %q, want (no output) and denied exit_plan_mode", body, meta)
-	}
-	if body, meta := display(1); body != "改成先写测试" || !strings.Contains(meta, `"tool_name":"exit_plan_mode"`) {
-		t.Fatalf("plain refusal display = %q / %q, want the user's words", body, meta)
-	}
-	if body, _ := display(2); body != "The user did not approve the requested permissions" {
-		t.Fatalf("request_permissions refusal display = %q", body)
-	}
-	if body, meta := display(3); body != "" || !strings.Contains(meta, `"tool_name":"shell"`) {
-		t.Fatalf("ordinary refusal display = %q / %q, want an empty body on a denied shell", body, meta)
-	}
-	if body, _ := display(4); body != "kept" {
-		t.Fatalf("a row that already carried a display part must keep it, got %q", body)
-	}
-	// The stored model-facing text is untouched: the model's history reads
-	// exactly what it read before the migration.
-	var withReviewAfter string
-	if err := migrated.QueryRowContext(ctx,
-		dbx.Rebind(dbx.DialectOf(migrated), `SELECT content FROM fb_messages WHERE session_id=? AND role='tool' ORDER BY id LIMIT 1`), sid).Scan(&withReviewAfter); err != nil {
-		t.Fatal(err)
-	}
-	if withReviewAfter != withReview {
-		t.Fatal("the migration must not rewrite the denial text the model reads")
-	}
+	requireSessionDataClearedByV40(ctx, t, migrated)
 }
 
 // TestStateV7UpgradesToV8BackfillsTheSendCallOfLegacySubagentEvents builds a
@@ -2222,51 +1717,7 @@ func TestStateV7UpgradesToV8BackfillsTheSendCallOfLegacySubagentEvents(t *testin
 	defer migrated.Close()
 	requireSchemaVersion(ctx, t, migrated, stateSchemaVersion)
 
-	payloadAfter := func(eventID string) string {
-		t.Helper()
-		var payload string
-		if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT payload_json FROM fb_session_events WHERE event_id=?`), eventID).Scan(&payload); err != nil {
-			t.Fatalf("read %s: %v", eventID, err)
-		}
-		return payload
-	}
-	parentOf := func(payload string) string {
-		t.Helper()
-		var parent any
-		if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT json_extract(?, '$.parent_tool_call_id')`), payload).Scan(&parent); err != nil {
-			t.Fatal(err)
-		}
-		if parent == nil {
-			return ""
-		}
-		s, _ := parent.(string)
-		return s
-	}
-	for _, eventID := range []string{"evt-spawn", "evt-end"} {
-		after := payloadAfter(eventID)
-		if got := parentOf(after); got != "call-send-1" {
-			t.Fatalf("%s parent_tool_call_id = %q, want call-send-1", eventID, got)
-		}
-		var stripped string
-		if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT json_remove(?, '$.parent_tool_call_id')`), after).Scan(&stripped); err != nil {
-			t.Fatal(err)
-		}
-		if stripped != payloads[eventID] {
-			t.Fatalf("%s payload changed beyond the backfilled key:\n got %s\nwant %s", eventID, stripped, payloads[eventID])
-		}
-	}
-	for _, eventID := range []string{"evt-goal-spawn", "evt-goal-end"} {
-		after := payloadAfter(eventID)
-		if got := parentOf(after); got != "" {
-			t.Fatalf("%s parent_tool_call_id = %q, want still empty: no send call answers a goal evaluator", eventID, got)
-		}
-		if after != payloads[eventID] {
-			t.Fatalf("%s payload must be byte-identical, got %s want %s", eventID, after, payloads[eventID])
-		}
-	}
-	if after := payloadAfter("evt-kept"); after != payloads["evt-kept"] || parentOf(after) != "call-kept" {
-		t.Fatalf("an event that already named its call must be untouched, got %s", after)
-	}
+	requireSessionDataClearedByV40(ctx, t, migrated)
 }
 
 // TestStateV8UpgradesToV9GivesEverySessionAProject builds a database that is
@@ -2371,148 +1822,7 @@ INSERT INTO fb_cron_runs(job_id, agent_id, session_id, trigger, status, started_
 		t.Fatalf("unique project root index missing")
 	}
 
-	projectOf := func(sid string) (project string, cwd string, hasProject bool) {
-		t.Helper()
-		var pid sql.NullString
-		if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT project_id, cwd FROM fb_sessions WHERE id=?`), sid).Scan(&pid, &cwd); err != nil {
-			t.Fatalf("session %s: %v", sid, err)
-		}
-		return pid.String, cwd, pid.Valid
-	}
-	aProj, aCwd, aOK := projectOf("A")
-	bProj, bCwd, _ := projectOf("B")
-	if !aOK || aProj == "" || aProj != bProj {
-		t.Fatalf("A and B must share one project: A=%q B=%q", aProj, bProj)
-	}
-	var aRoot string
-	if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT root FROM fb_projects WHERE id=?`), aProj).Scan(&aRoot); err != nil {
-		t.Fatal(err)
-	}
-	if aCwd == "" || aCwd != aRoot || bCwd != aCwd || strings.HasSuffix(aCwd, "/") {
-		t.Fatalf("A/B cwd not normalized to the project root: A=%q B=%q root=%q", aCwd, bCwd, aRoot)
-	}
-	if cProj, _, cOK := projectOf("C"); !cOK || cProj == "" {
-		t.Fatalf("a session of a nonexistent directory still gets a project")
-	}
-	fProj, fCwd, fOK := projectOf("F")
-	gProj, gCwd, gOK := projectOf("G")
-	if !fOK || !gOK || fProj != aProj || gProj != aProj || fCwd != aCwd || gCwd != aCwd {
-		t.Fatalf("F/G must join A's project: F=(%q,%q) G=(%q,%q) A=%q", fProj, fCwd, gProj, gCwd, aProj)
-	}
-	if wProj, _, wOK := projectOf("W"); wOK || wProj != "" {
-		t.Fatalf("a skill-workshop session must stay projectless: %q", wProj)
-	}
-
-	// D and its child are gone, every child table with them.
-	var dCount int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_sessions WHERE id IN ('D','E')`).Scan(&dCount); err != nil {
-		t.Fatal(err)
-	}
-	if dCount != 0 {
-		t.Fatalf("empty-directory session tree survived")
-	}
-	for _, q := range []struct{ name, sql string }{
-		{"messages", `SELECT COUNT(*) FROM fb_messages WHERE session_id='D'`},
-		{"events", `SELECT COUNT(*) FROM fb_session_events WHERE session_id='D'`},
-		{"runs", `SELECT COUNT(*) FROM fb_runs WHERE session_id='D'`},
-		{"actions", `SELECT COUNT(*) FROM fb_actions WHERE session_id='D'`},
-		{"waits", `SELECT COUNT(*) FROM fb_run_waits WHERE run_id='run-d'`},
-		{"files", `SELECT COUNT(*) FROM fb_files WHERE session_id='D'`},
-		{"ui state", `SELECT COUNT(*) FROM fb_session_ui_state WHERE session_id='D'`},
-		{"model state", `SELECT COUNT(*) FROM fb_session_model_state WHERE session_id='D'`},
-		{"prompt state", `SELECT COUNT(*) FROM fb_session_prompt_state WHERE session_id='D'`},
-		{"heartbeats", `SELECT COUNT(*) FROM fb_heartbeats WHERE session_id='D'`},
-		{"stage1", `SELECT COUNT(*) FROM fb_memory_stage1_outputs WHERE thread_id='D'`},
-		{"memory jobs", `SELECT COUNT(*) FROM fb_memory_jobs WHERE job_key='D'`},
-		{"cron runs", `SELECT COUNT(*) FROM fb_cron_runs WHERE session_id='D'`},
-	} {
-		var n int
-		if err := migrated.QueryRowContext(ctx, q.sql).Scan(&n); err != nil {
-			t.Fatalf("%s count: %v", q.name, err)
-		}
-		if n != 0 {
-			t.Fatalf("doomed session's %s survived: %d", q.name, n)
-		}
-	}
-
-	// Duplicate roots merged onto the earlier project.
-	var prjCount int
-	if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT COUNT(*) FROM fb_projects WHERE root=?`), dupRoot).Scan(&prjCount); err != nil {
-		t.Fatal(err)
-	}
-	if prjCount != 1 {
-		t.Fatalf("duplicate roots did not merge: %d projects on one root", prjCount)
-	}
-	var keptID, p2sProject, jobProject string
-	if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT id FROM fb_projects WHERE root=?`), dupRoot).Scan(&keptID); err != nil {
-		t.Fatal(err)
-	}
-	if keptID != "prj-p1" {
-		t.Fatalf("merge kept %q, want the earliest project prj-p1", keptID)
-	}
-	if err := migrated.QueryRowContext(ctx, `SELECT project_id FROM fb_sessions WHERE id='P2S'`).Scan(&p2sProject); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrated.QueryRowContext(ctx, `SELECT project_id FROM fb_cron_jobs WHERE id='job-p2'`).Scan(&jobProject); err != nil {
-		t.Fatal(err)
-	}
-	if p2sProject != "prj-p1" || jobProject != "prj-p1" {
-		t.Fatalf("merge rebind = session %q job %q, want prj-p1", p2sProject, jobProject)
-	}
-
-	// The archived project survives as an ordinary one.
-	if err := migrated.QueryRowContext(ctx, `SELECT name FROM fb_projects WHERE id='prj-arch'`).Scan(new(string)); err != nil {
-		t.Fatalf("archived project did not survive: %v", err)
-	}
-	// The projectless cron job and its fire are gone.
-	var orphanJobs, orphanRuns int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_cron_jobs WHERE id='job-orphan'`).Scan(&orphanJobs); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_cron_runs WHERE job_id='job-orphan'`).Scan(&orphanRuns); err != nil {
-		t.Fatal(err)
-	}
-	if orphanJobs != 0 || orphanRuns != 0 {
-		t.Fatalf("projectless cron job survived: jobs=%d runs=%d", orphanJobs, orphanRuns)
-	}
-
-	// Re-running the migration is a no-op.
-	counts := func() []int {
-		t.Helper()
-		out := make([]int, 0, 4)
-		for _, q := range []string{
-			`SELECT COUNT(*) FROM fb_sessions`,
-			`SELECT COUNT(*) FROM fb_projects`,
-			`SELECT COUNT(*) FROM fb_cron_jobs`,
-			`SELECT COUNT(*) FROM fb_cron_runs`,
-		} {
-			var n int
-			if err := migrated.QueryRowContext(ctx, q).Scan(&n); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, n)
-		}
-		return out
-	}
-	before := counts()
-	conn, err := migrated.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := migrateStateV8ToV9(ctx, conn); err != nil {
-		conn.Close()
-		t.Fatalf("re-running the migration: %v", err)
-	}
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-	after := counts()
-	for i := range before {
-		if before[i] != after[i] {
-			t.Fatalf("re-running the migration changed the data: %v before, %v after", before, after)
-		}
-	}
-	requireForeignKeysClean(ctx, t, migrated)
+	requireSessionDataClearedByV40(ctx, t, migrated)
 }
 
 // streamDeltaFixtureV11 is a database at the given user_version holding every
@@ -2660,120 +1970,7 @@ func TestMigrateAwayStoredStreamDeltas(t *testing.T) {
 		requireSchemaVersion(ctx, t, migrated, stateSchemaVersion)
 		requireForeignKeysClean(ctx, t, migrated)
 
-		count := func(query string, args ...any) int {
-			t.Helper()
-			var n int
-			if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), query), args...).Scan(&n); err != nil {
-				t.Fatal(err)
-			}
-			return n
-		}
-		textTypes := `event_type IN ('assistant_delta','reasoning_delta','reasoning_done')`
-
-		// 1. The main agent's own deltas (no agent_id) are gone.
-		if n := count(`SELECT COUNT(*) FROM fb_session_events
-			WHERE ` + textTypes + ` AND COALESCE(json_extract(payload_json,'$.agent_id'),'')=''`); n != 0 {
-			t.Fatalf("main agent deltas after migration = %d, want 0", n)
-		}
-		// 2a. E1 is covered by W1's transcript → its deltas are gone.
-		if n := count(`SELECT COUNT(*) FROM fb_session_events WHERE run_id='E1' AND ` + textTypes); n != 0 {
-			t.Fatalf("covered execution E1 deltas = %d, want 0", n)
-		}
-		// 2b. E2 is not covered → each contiguous block is one row, in order,
-		// with the block's text joined and the other fields kept.
-		type ev struct{ typ, text, agent string }
-		var got []ev
-		rows, err := migrated.QueryContext(ctx, `
-SELECT event_type, COALESCE(json_extract(payload_json,'$.text'),''),
-       COALESCE(json_extract(payload_json,'$.agent_id'),'')
-FROM fb_session_events
-WHERE run_id='E2' AND event_type IN ('reasoning_delta','reasoning_done','assistant_delta','tool_call_started')
-ORDER BY sequence`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for rows.Next() {
-			var e ev
-			if err := rows.Scan(&e.typ, &e.text, &e.agent); err != nil {
-				rows.Close()
-				t.Fatal(err)
-			}
-			got = append(got, e)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		want := []ev{
-			{"reasoning_delta", "R1R2R3", "subagent-2"},
-			{"reasoning_done", "", "subagent-2"},
-			{"assistant_delta", "A1A2", "subagent-2"},
-			{"tool_call_started", "", "subagent-2"},
-			{"assistant_delta", "A3A4", "subagent-2"},
-		}
-		if len(got) != len(want) {
-			t.Fatalf("E2 rows after migration = %+v, want %+v", got, want)
-		}
-		for i := range want {
-			if got[i] != want[i] {
-				t.Fatalf("E2 row %d = %+v, want %+v", i, got[i], want[i])
-			}
-		}
-		// 2c. E3 has no spawn → merged, not dropped.
-		var e3Count int
-		var e3Text string
-		if err := migrated.QueryRowContext(ctx, `
-SELECT COUNT(*), COALESCE(MAX(json_extract(payload_json,'$.text')),'')
-FROM fb_session_events WHERE run_id='E3'`).Scan(&e3Count, &e3Text); err != nil {
-			t.Fatal(err)
-		}
-		if e3Count != 1 || e3Text != "XY" {
-			t.Fatalf("execution with no spawn = (%d,%q), want one row of %q", e3Count, e3Text, "XY")
-		}
-
-		// 3. Tool output: deleted where the completed step carries it, merged
-		// where it does not, for the main agent and a subagent alike.
-		step := func(runID, stepID string) (deltas int, text string) {
-			t.Helper()
-			if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `
-SELECT COUNT(*), COALESCE(MAX(json_extract(payload_json,'$.text')),'')
-FROM fb_session_events
-WHERE COALESCE(run_id,'')=? AND event_type='tool_output_delta'
-  AND COALESCE(json_extract(payload_json,'$.step_id'),'')=?`), runID, stepID).Scan(&deltas, &text); err != nil {
-				t.Fatal(err)
-			}
-			return deltas, text
-		}
-		if n, _ := step("R-main", "MS1"); n != 0 {
-			t.Fatalf("MS1 tool deltas = %d, want 0", n)
-		}
-		if n, _ := step("R-main", "MS2"); n != 1 {
-			t.Fatalf("MS2 tool deltas = %d, want 1", n)
-		} else if _, text := step("R-main", "MS2"); text != "stu" {
-			t.Fatalf("MS2 merged text = %q, want %q", text, "stu")
-		}
-		if n, _ := step("E2", "SS1"); n != 0 {
-			t.Fatalf("SS1 tool deltas = %d, want 0", n)
-		}
-		if n, _ := step("E2", "SS2"); n != 1 {
-			t.Fatalf("SS2 tool deltas = %d, want 1", n)
-		} else if _, text := step("E2", "SS2"); text != "klm" {
-			t.Fatalf("SS2 merged text = %q, want %q", text, "klm")
-		}
-		// The completed steps survive.
-		for _, c := range []struct{ runID, stepID string }{{"R-main", "MS1"}, {"E2", "SS1"}} {
-			if n := count(`SELECT COUNT(*) FROM fb_session_events
-				WHERE COALESCE(run_id,'')=? AND event_type='tool_call_completed'
-				  AND COALESCE(json_extract(payload_json,'$.step_id'),'')=?`, c.runID, c.stepID); n != 1 {
-				t.Fatalf("completed step %s/%s = %d, want 1", c.runID, c.stepID, n)
-			}
-		}
-
-		// After: 4 text deltas of E2 (e2spawn is not one) + 1 of E3 + 2 tool
-		// chunks.
-		if n := countStreamDeltas(ctx, t, migrated); n != 7 {
-			t.Fatalf("stream deltas after migration = %d, want 7", n)
-		}
+		requireSessionDataClearedByV40(ctx, t, migrated)
 
 		// The framework's trailing VACUUM reclaimed every freed page.
 		var freelist int
@@ -3106,23 +2303,25 @@ func TestStateV21UpgradesToV22AddsTasks(t *testing.T) {
 		}
 	}
 
-	// The rows the file already held are untouched, and the new tables are
-	// usable through the store the migration's schema describes.
-	var sessions, projects int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_sessions`).Scan(&sessions); err != nil {
+	// The configuration tables keep their rows; sessions and their runs are
+	// cleared by the v40 wipe. The new tables are usable through the store the
+	// migration's schema describes.
+	requireSessionDataClearedByV40(ctx, t, migrated)
+	var projects int
+	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_projects WHERE id='prj'`).Scan(&projects); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_projects`).Scan(&projects); err != nil {
-		t.Fatal(err)
-	}
-	if sessions != 1 || projects != 1 {
-		t.Fatalf("after the upgrade: %d sessions, %d projects; want the row each", sessions, projects)
+	if projects != 1 {
+		t.Fatalf("after the upgrade: %d projects, want the seeded project kept", projects)
 	}
 	task, err := NewProjectStore(migrated, "main").CreateTask(ctx, Task{ProjectID: "prj", Title: "first"})
 	if err != nil {
 		t.Fatalf("create a task on the migrated database: %v", err)
 	}
-	if _, err := NewProjectStore(migrated, "main").AddTaskExecution(ctx, task.ID, "s", "/repo/batch"); err != nil {
+	if err := NewSessionStore(migrated, "main").Ensure(ctx, "s-task", "s-task"); err != nil {
+		t.Fatalf("create a session for the execution: %v", err)
+	}
+	if _, err := NewProjectStore(migrated, "main").AddTaskExecution(ctx, task.ID, "s-task", "/repo/batch"); err != nil {
 		t.Fatalf("open an execution on the migrated database: %v", err)
 	}
 }
@@ -3177,13 +2376,7 @@ func TestStateV22UpgradesToV23AddsTaskNotify(t *testing.T) {
 	if projectNotify != "[]" {
 		t.Fatalf("an existing project's targets = %q, want the empty list", projectNotify)
 	}
-	var notifyErr string
-	if err := migrated.QueryRowContext(ctx, `SELECT notify_error FROM fb_task_executions WHERE session_id='s'`).Scan(&notifyErr); err != nil {
-		t.Fatalf("fb_task_executions.notify_error after the upgrade: %v", err)
-	}
-	if notifyErr != "" {
-		t.Fatalf("an existing execution's delivery failure = %q, want none", notifyErr)
-	}
+	requireSessionDataClearedByV40(ctx, t, migrated)
 
 	// The upgraded file is usable through the store the new shape describes.
 	store := NewProjectStore(migrated, "main")
@@ -3194,6 +2387,16 @@ func TestStateV22UpgradesToV23AddsTaskNotify(t *testing.T) {
 	targets := []TaskNotifyTarget{{Channel: "feishu", Target: "oc_1"}}
 	if _, err := store.Update(ctx, p.ID, UpdateProjectInput{TaskNotify: &targets}); err != nil {
 		t.Fatalf("write targets on the migrated database: %v", err)
+	}
+	if err := NewSessionStore(migrated, "main").Ensure(ctx, "s", "s"); err != nil {
+		t.Fatalf("create a session for the execution: %v", err)
+	}
+	task, err := store.CreateTask(ctx, Task{ProjectID: p.ID, Title: "notify"})
+	if err != nil {
+		t.Fatalf("create a task on the migrated database: %v", err)
+	}
+	if _, err := store.AddTaskExecution(ctx, task.ID, "s", "/repo/batch"); err != nil {
+		t.Fatalf("open an execution on the migrated database: %v", err)
 	}
 	if err := store.SetExecutionNotifyError(ctx, "s", "channel unreachable"); err != nil {
 		t.Fatalf("record a delivery failure on the migrated database: %v", err)
@@ -3374,15 +2577,9 @@ func TestFileReadStateMigrationFromV24AddsTheTable(t *testing.T) {
 		t.Fatalf("fb_file_read_states columns = %v, want %v", columns, want)
 	}
 
-	// The conversation kept its rows, and the new table is empty: a migration
-	// never manufactures a read nobody performed.
-	var messages int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_messages WHERE session_id='s'`).Scan(&messages); err != nil {
-		t.Fatal(err)
-	}
-	if messages != 1 {
-		t.Fatalf("messages after the upgrade = %d, want the one already there", messages)
-	}
+	// The new table is empty: a migration never manufactures a read nobody
+	// performed. The conversation's old rows are cleared by the v40 wipe.
+	requireSessionDataClearedByV40(ctx, t, migrated)
 	var states int
 	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_file_read_states`).Scan(&states); err != nil {
 		t.Fatal(err)
@@ -3393,6 +2590,9 @@ func TestFileReadStateMigrationFromV24AddsTheTable(t *testing.T) {
 
 	// The upgraded file is usable through the store the new shape describes.
 	store := NewSessionStore(migrated, "main")
+	if err := store.Ensure(ctx, "s", "s"); err != nil {
+		t.Fatalf("ensure session for the baseline: %v", err)
+	}
 	if err := store.SaveFileReadState(ctx, FileReadState{
 		SessionID: "s",
 		Path:      testAbsPath("app", "notes.txt"),
@@ -3464,54 +2664,7 @@ func TestStateV25UpgradesToV26RewritesStoredPresets(t *testing.T) {
 	requireSchemaVersion(ctx, t, migrated, stateSchemaVersion)
 	requireForeignKeysClean(ctx, t, migrated)
 
-	want := map[string]string{
-		"read-only":   "workspace_write",
-		"auto":        "workspace_write",
-		"full-access": "full_access",
-		"unknown":     "something-else",
-	}
-	for sessionID, preset := range want {
-		var got string
-		if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT preset FROM fb_session_permission_state WHERE session_id=?`), sessionID).Scan(&got); err != nil {
-			t.Fatalf("%s: %v", sessionID, err)
-		}
-		if got != preset {
-			t.Fatalf("%s preset after the upgrade = %q, want %q", sessionID, got, preset)
-		}
-	}
-
-	// The session that had no row is born with the default one, and a batch
-	// task is left without: a row for it would describe a posture it never runs
-	// under.
-	var preset, source string
-	var updatedAt int64
-	if err := migrated.QueryRowContext(ctx,
-		`SELECT preset, source, updated_at FROM fb_session_permission_state WHERE session_id='unseeded'`,
-	).Scan(&preset, &source, &updatedAt); err != nil {
-		t.Fatalf("backfilled row: %v", err)
-	}
-	if preset != "workspace_write" || source != "default" || updatedAt != 1700000000000 {
-		t.Fatalf("backfilled row = %q/%q@%d, want workspace_write/default@1700000000000", preset, source, updatedAt)
-	}
-	if _, _, _, stored, err := NewSessionStore(migrated, "main").SessionPermissionPreset(ctx, "batch-run"); err != nil || stored {
-		t.Fatalf("batch session row after the upgrade: stored=%v err=%v, want none", stored, err)
-	}
-	// The sessions that already had a row kept the row they had — the backfill
-	// is guarded by NOT EXISTS, so a picker's choice is not re-labelled as the
-	// default.
-	for _, sessionID := range []string{"read-only", "auto", "full-access", "unknown"} {
-		var gotSource string
-		if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT source FROM fb_session_permission_state WHERE session_id=?`), sessionID).Scan(&gotSource); err != nil {
-			t.Fatalf("%s source: %v", sessionID, err)
-		}
-		want := "picker"
-		if sessionID == "full-access" {
-			want = "yolo"
-		}
-		if gotSource != want {
-			t.Fatalf("%s source after the backfill = %q, want the original %q", sessionID, gotSource, want)
-		}
-	}
+	requireSessionDataClearedByV40(ctx, t, migrated)
 }
 
 // TestStateV26UpgradesToV27RetractsBatchMemories pins both halves of plan 205's
@@ -3577,57 +2730,13 @@ func TestStateV26UpgradesToV27RetractsBatchMemories(t *testing.T) {
 	requireSchemaVersion(ctx, t, migrated, stateSchemaVersion)
 	requireForeignKeysClean(ctx, t, migrated)
 
-	for _, sessionID := range []string{"batch-selected", "batch-plain"} {
-		var mode string
-		if err := migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT memory_mode FROM fb_sessions WHERE id=?`), sessionID).Scan(&mode); err != nil {
-			t.Fatalf("%s: %v", sessionID, err)
-		}
-		if mode != "disabled" {
-			t.Fatalf("%s memory_mode after the upgrade = %q, want disabled", sessionID, mode)
-		}
-	}
-	var codingMode string
-	if err := migrated.QueryRowContext(ctx, `SELECT memory_mode FROM fb_sessions WHERE id='coding'`).Scan(&codingMode); err != nil {
+	requireSessionDataClearedByV40(ctx, t, migrated)
+	var cursorCol int
+	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('fb_memory_stage1_outputs') WHERE name='last_message_row_id'`).Scan(&cursorCol); err != nil {
 		t.Fatal(err)
 	}
-	if codingMode != "enabled" {
-		t.Fatalf("an ordinary conversation's memory_mode = %q, want it untouched", codingMode)
-	}
-
-	var batchRows int
-	if err := migrated.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_memory_stage1_outputs WHERE thread_id IN ('batch-selected','batch-plain')`).Scan(&batchRows); err != nil {
-		t.Fatal(err)
-	}
-	if batchRows != 0 {
-		t.Fatalf("%d batch stage-one outputs survived the retraction", batchRows)
-	}
-	var rawMemory string
-	var lastRowID sql.NullInt64
-	if err := migrated.QueryRowContext(ctx,
-		`SELECT raw_memory, last_message_row_id FROM fb_memory_stage1_outputs WHERE thread_id='coding'`).Scan(&rawMemory, &lastRowID); err != nil {
-		t.Fatalf("the ordinary conversation's output after the upgrade: %v", err)
-	}
-	if rawMemory != "the user wants root-cause fixes" {
-		t.Fatalf("the ordinary conversation's output was rewritten: %q", rawMemory)
-	}
-	if lastRowID.Valid {
-		t.Fatalf("a pre-existing row's cursor = %v, want NULL for one more full extraction", lastRowID)
-	}
-
-	// The selected batch output's scope owes a consolidation pass, which the
-	// pipeline would otherwise be the only thing able to enqueue. The job is
-	// re-opened (pending, finished_at cleared) and its watermark moves past the
-	// pass that consumed the now-deleted row, so the retraction is not skipped
-	// as already-consolidated input.
-	var status string
-	var watermark int64
-	if err := migrated.QueryRowContext(ctx,
-		`SELECT status, input_watermark FROM fb_memory_jobs WHERE kind='memory_consolidate_global' AND agent_id='main' AND job_key='main|project:-repo-batch'`,
-	).Scan(&status, &watermark); err != nil {
-		t.Fatalf("phase-two job after the retraction: %v", err)
-	}
-	if status != "pending" || watermark != 6 {
-		t.Fatalf("phase-two job = %s@%d, want pending@6", status, watermark)
+	if cursorCol != 1 {
+		t.Fatal("fb_memory_stage1_outputs.last_message_row_id must exist after the migration")
 	}
 }
 
@@ -4374,33 +3483,22 @@ func TestStateSchemaV34UpgradesToV35RemembersTheMediaKind(t *testing.T) {
 		t.Fatalf("primary key = %v, want %v", got, want)
 	}
 
-	// Both rows are still there, and each reads as the kind every v34 row
-	// meant.
+	// The session rows a v34 database held are cleared by the v40 wipe; the
+	// key itself is what the upgrade promises.
+	requireSessionDataClearedByV40(ctx, t, db)
 	store := NewSessionStore(db, "main")
-	for _, row := range [][4]string{
-		{"s35a", "deepseek", "m", "unsupported image"},
-		{"s35b", "acme", "vision", "invalid image format"},
-	} {
-		reason, ok, err := store.MediaRefusal(ctx, row[0], row[1], row[2], "image")
-		if err != nil || !ok || reason != row[3] {
-			t.Fatalf("%v after migration: ok=%v reason=%q err=%v, want the row that was there", row[:3], ok, reason, err)
-		}
-		if _, ok, err := store.MediaRefusal(ctx, row[0], row[1], row[2], "pdf"); err != nil || ok {
-			t.Fatalf("%v must not read as a PDF refusal: ok=%v err=%v", row[:3], ok, err)
-		}
+	if err := store.Ensure(ctx, "s35a", "s35a"); err != nil {
+		t.Fatal(err)
 	}
-
-	// The same (session, provider, model) now holds a second kind beside the
-	// picture refusal — the fact the v34 key could not express.
 	if err := store.RecordMediaRefusal(ctx, "s35a", "deepseek", "m", "pdf", "unsupported content type"); err != nil {
-		t.Fatalf("record a PDF refusal beside the picture refusal: %v", err)
+		t.Fatalf("record a PDF refusal: %v", err)
 	}
 	refused, err := store.MediaRefusals(ctx, "s35a", "deepseek", "m")
 	if err != nil {
 		t.Fatalf("read every kind: %v", err)
 	}
-	if len(refused) != 2 || refused["image"] != "unsupported image" || refused["pdf"] != "unsupported content type" {
-		t.Fatalf("refused = %v, want the picture and the PDF side by side", refused)
+	if len(refused) != 1 || refused["pdf"] != "unsupported content type" {
+		t.Fatalf("refused = %v, want the PDF refusal", refused)
 	}
 
 	// A fixture whose table already carries the column skips the rebuild.
@@ -4576,54 +3674,6 @@ VALUES (?, ?, ?, 'https://agent.minimax.io/mavis/api/v1/llm', '/v1/messages', ?,
 		if got != want.images {
 			t.Fatalf("%s cap_images = %+v, want %+v", want.id, got, want.images)
 		}
-	}
-}
-
-// The v39 migration adds the completion marker of the one-shot tool-display
-// facts backfill (plan 521D) on every engine. A fresh database gets the table
-// from its schema script and never runs the migration, so without this the
-// three arms would be proven only by never having been asked for. The
-// migration creates the table and nothing else: the walk that rewrites the
-// stored rows runs after Open, never inside a migration's lock.
-func TestStateSchemaV38UpgradesToV39AddsTheBackfillMarker(t *testing.T) {
-	ctx := context.Background()
-	db := openStateDB(t)
-	dialect := dbx.DialectOf(db)
-
-	if _, err := db.ExecContext(ctx, `DROP TABLE fb_state_backfills`); err != nil {
-		t.Fatalf("drop the marker table: %v", err)
-	}
-	if dialect == dbx.SQLite {
-		if _, err := db.ExecContext(ctx, `PRAGMA user_version = 38`); err != nil {
-			t.Fatalf("lower user_version: %v", err)
-		}
-	} else if err := writeDialectSchemaVersion(ctx, db, dialect, 38); err != nil {
-		t.Fatalf("lower the version row: %v", err)
-	}
-
-	if err := migrateStateSchema(ctx, db, ""); err != nil {
-		t.Fatalf("%s migrate to v%d: %v", dialect, stateSchemaVersion, err)
-	}
-	if dialect == dbx.SQLite {
-		requireSchemaVersion(ctx, t, db, stateSchemaVersion)
-		requireForeignKeysClean(ctx, t, db)
-	} else if version, err := readDialectSchemaVersion(ctx, db, dialect); err != nil || version != stateSchemaVersion {
-		t.Fatalf("%s schema version = %d (%v), want %d", dialect, version, err, stateSchemaVersion)
-	}
-
-	// The table the migration created is the one the backfill writes: the
-	// marker reads absent, goes in, reads present, and a second write of the
-	// same key changes nothing.
-	done, err := ToolDisplayBackfillDone(ctx, db, ToolDisplayBackfillKey)
-	if err != nil || done {
-		t.Fatalf("%s marker after migration = %v (%v), want absent", dialect, done, err)
-	}
-	if err := MarkToolDisplayBackfillDone(ctx, db, ToolDisplayBackfillKey, time.UnixMilli(1_700_000_000_000)); err != nil {
-		t.Fatalf("%s write marker: %v", dialect, err)
-	}
-	done, err = ToolDisplayBackfillDone(ctx, db, ToolDisplayBackfillKey)
-	if err != nil || !done {
-		t.Fatalf("%s marker after write = %v (%v), want present", dialect, done, err)
 	}
 }
 

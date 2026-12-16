@@ -20,7 +20,7 @@ import (
 // stateSchemaVersion is the shape schema.sql declares. A database at a lower
 // version is carried forward by the migrations below; one at a higher version
 // was written by a newer binary.
-const stateSchemaVersion = 39
+const stateSchemaVersion = 40
 
 var (
 	// ErrStateSchemaNewer is returned when the file was written by a newer
@@ -137,6 +137,12 @@ var stateSchemaMigrations = []schemaMigration{
 		apply:         migrateStateV38ToV39,
 		applyMySQL:    migrateStateV38ToV39MySQL,
 		applyPostgres: migrateStateV38ToV39Postgres,
+	},
+	{
+		version:       40,
+		apply:         migrateStateV39ToV40,
+		applyMySQL:    migrateStateV39ToV40MySQL,
+		applyPostgres: migrateStateV39ToV40Postgres,
 	},
 }
 
@@ -2178,6 +2184,76 @@ CREATE TABLE IF NOT EXISTS fb_state_backfills (
   completed_at_ms BIGINT NOT NULL
 )`); err != nil {
 		return fmt.Errorf("create fb_state_backfills: %w", err)
+	}
+	return nil
+}
+
+// stateTablesEmptiedV40 are the session, run, history and derived tables the
+// v39→v40 migration empties (owner ruling 2026-12-16, plan 521E): history is
+// not migrated, and the rows that predate the structured card facts are
+// dropped whole. The order is children before parents so a MySQL or
+// PostgreSQL server with foreign keys enforced deletes cleanly. The
+// configuration tables — fb_projects, fb_project_channels, fb_config,
+// fb_llm_models, fb_env_vars, fb_mcp_oauth, fb_cron_jobs — are untouched.
+var stateTablesEmptiedV40 = []string{
+	`DELETE FROM fb_run_waits`,
+	`DELETE FROM fb_session_events`,
+	`DELETE FROM fb_llm_attempts`,
+	`DELETE FROM fb_task_executions`,
+	`DELETE FROM fb_tasks`,
+	`DELETE FROM fb_artifacts`,
+	`DELETE FROM fb_memory_stage1_outputs`,
+	`DELETE FROM fb_file_read_states`,
+	`DELETE FROM fb_files`,
+	`DELETE FROM fb_file_changes`,
+	`DELETE FROM fb_rewinds`,
+	`DELETE FROM fb_session_ui_state`,
+	`DELETE FROM fb_session_model_state`,
+	`DELETE FROM fb_session_permission_state`,
+	`DELETE FROM fb_session_image_refusals`,
+	`DELETE FROM fb_session_prompt_state`,
+	`DELETE FROM fb_actions`,
+	`DELETE FROM fb_messages`,
+	`DELETE FROM fb_runs`,
+	`DELETE FROM fb_sessions`,
+	`DELETE FROM fb_run_owners`,
+	`DELETE FROM fb_leases`,
+	`DELETE FROM fb_memory_jobs`,
+	`DELETE FROM fb_memory_index_files`,
+	`DELETE FROM fb_memory_fts`,
+	`DELETE FROM fb_cron_runs`,
+	`DELETE FROM fb_heartbeats`,
+	`DELETE FROM fb_migration_units`,
+	`DELETE FROM output_records`,
+	`DROP TABLE IF EXISTS fb_state_backfills`,
+}
+
+// migrateStateV39ToV40 empties the session, run, history and derived tables and
+// drops the one-shot backfill marker table (plan 521D's fb_state_backfills,
+// withdrawn by the owner ruling). The fresh schema no longer declares that
+// table. Every statement tolerates a database already in its final shape, so
+// a fixture built from the current schema.sql with a lowered user_version
+// passes through.
+func migrateStateV39ToV40(ctx context.Context, conn *sql.Conn) error {
+	return execStateCleanupV40(ctx, conn)
+}
+
+// migrateStateV39ToV40MySQL is the same cleanup in MySQL's dialect; the
+// statements are plain DELETE and DROP TABLE IF EXISTS, valid there unchanged.
+func migrateStateV39ToV40MySQL(ctx context.Context, conn *sql.Conn) error {
+	return execStateCleanupV40(ctx, conn)
+}
+
+// migrateStateV39ToV40Postgres is the same cleanup in PostgreSQL's dialect.
+func migrateStateV39ToV40Postgres(ctx context.Context, conn *sql.Conn) error {
+	return execStateCleanupV40(ctx, conn)
+}
+
+func execStateCleanupV40(ctx context.Context, conn *sql.Conn) error {
+	for _, stmt := range stateTablesEmptiedV40 {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("v40 cleanup: %w", err)
+		}
 	}
 	return nil
 }

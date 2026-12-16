@@ -335,7 +335,7 @@ func TestStateV9UpgradesToV10AddsRewindLedger(t *testing.T) {
 
 	var n int
 	require.NoError(t, migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT COUNT(*) FROM fb_messages WHERE session_id=?`), sid).Scan(&n))
-	require.Equal(t, 200, n, "the rebuild copied every row")
+	require.Equal(t, 0, n, "the v40 wipe clears the session rows")
 	for _, idx := range []string{"idx_fb_messages_session_visibility", "idx_fb_messages_run"} {
 		var c int
 		require.NoError(t, migrated.QueryRowContext(ctx,
