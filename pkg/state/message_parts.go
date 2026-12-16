@@ -65,14 +65,10 @@ type storedFunctionCall struct {
 
 type toolDisplayPart struct {
 	Type         string `json:"type"`
-	Body         string `json:"body,omitempty"`
-	Summary      string `json:"summary,omitempty"`
 	ToolMetaJSON string `json:"tool_meta_json,omitempty"`
 	// FactsJSON is the versioned structured card facts (tool.CardFacts), the
 	// same text llm.ToolDisplayState.FactsJSON held when the row was written.
-	// Provider-invisible: this part never becomes model content. Absent on
-	// rows written before facts existed; a reader that finds it missing,
-	// malformed or of an unknown version renders from the legacy body.
+	// Provider-invisible: this part never becomes model content.
 	FactsJSON string `json:"facts_json,omitempty"`
 }
 
@@ -365,8 +361,6 @@ func MessagePartsJSON(msg llm.Message, fallbackText string) string {
 		if display := msg.ToolDisplay; display != nil {
 			part := map[string]any{
 				"type":           PartTypeToolDisplay,
-				"body":           display.Body,
-				"summary":        strings.TrimSpace(display.Summary),
 				"tool_meta_json": strings.TrimSpace(display.ToolMetaJSON),
 			}
 			if facts := strings.TrimSpace(display.FactsJSON); facts != "" {
@@ -505,8 +499,6 @@ func ParseToolDisplayPart(partsJSON string) (llm.ToolDisplayState, bool) {
 			return llm.ToolDisplayState{}, false
 		}
 		return llm.ToolDisplayState{
-			Body:         stored.Body,
-			Summary:      strings.TrimSpace(stored.Summary),
 			ToolMetaJSON: strings.TrimSpace(stored.ToolMetaJSON),
 			FactsJSON:    strings.TrimSpace(stored.FactsJSON),
 		}, true

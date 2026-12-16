@@ -503,7 +503,7 @@ func gatewayToolStartedStepData(stepID, description, toolName string, input map[
 	return data
 }
 
-func gatewayToolCompletedStepData(stepID, description, toolName string, output map[string]any, errText string, displayBody string, actionID string, actionKind string, meta tool.ToolMeta) map[string]any {
+func gatewayToolCompletedStepData(stepID, description, toolName string, output map[string]any, errText string, actionID string, actionKind string, meta tool.ToolMeta) map[string]any {
 	data := map[string]any{
 		"kind":             event.RunEventToolCompleted,
 		"step_id":          strings.TrimSpace(stepID),
@@ -518,9 +518,6 @@ func gatewayToolCompletedStepData(stepID, description, toolName string, output m
 	if errType := event.ClassifyToolError(errText); errType != "" {
 		data["error_type"] = errType
 	}
-	if body := strings.TrimSpace(displayBody); body != "" {
-		data["display_body"] = body
-	}
 	if v := strings.TrimSpace(actionID); v != "" {
 		data["action_id"] = v
 	}
@@ -529,34 +526,6 @@ func gatewayToolCompletedStepData(stepID, description, toolName string, output m
 	}
 	if toolMeta := gatewayToolMetaPayload(meta); len(toolMeta) > 0 {
 		data["tool_meta"] = toolMeta
-	}
-	// A shell card's facts ride its own body, read back by the engine, so the
-	// page draws them without parsing Markdown (plan 135); an edit's turn
-	// diff rides the same way.
-	if card := shellCardFor(toolName, displayBody); card != nil {
-		data["shell_card"] = card
-	}
-	if diff := fileDiffFor(toolName, displayBody); diff != nil {
-		data["file_diff"] = diff
-	}
-	// A body that is the tool's answer itself rides as its fields or its text,
-	// so the page never prints the JSON it arrived in.
-	if answer := readableAnswerFor(toolName, displayBody, meta.Input); answer != nil {
-		data["readable_answer"] = answer
-	}
-	return data
-}
-
-// withStepSummary attaches the runtime's one-line label for a tool call to the
-// step payload. The terminal shows that line on every tool card; sending it
-// means the web surface labels the same call with the same words instead of
-// inventing its own.
-func withStepSummary(data map[string]any, summary string) map[string]any {
-	if data == nil {
-		return nil
-	}
-	if s := strings.TrimSpace(summary); s != "" {
-		data["summary"] = s
 	}
 	return data
 }
@@ -1436,6 +1405,12 @@ func (s *Server) toolStepHookInput(sessionID, runID string, evt tool.StepEvent) 
 	if cards := s.Env.StepCards(); cards != nil {
 		if rendered, ok := cards.ToolStepNotification(sessionID, runID, "webchat", evt); ok {
 			return rendered.Input, true
+		}
+	}
+	if s != nil && s.Env != nil {
+		if cards := s.Env.StepCards(); cards != nil {
+			rendered, ok := cards.ToolStepNotification(sessionID, runID, "webchat", evt)
+			return rendered.Input, ok
 		}
 	}
 	return tool.BuildToolStepHookInput(sessionID, runID, "webchat", evt)
@@ -2888,11 +2863,7 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 								RequestID: m.RequestID,
 								RunID:     rid,
 								SessionID: sid,
-								Data: withStepHeader(withStepSummary(
-									withCardFacts(gatewayToolStartedStepData(stepID, fmt.Sprintf("tool %s", evt.ToolName), evt.ToolName, evt.Input, meta), tool.CardFactsJSON(evt)),
-									tool.SummarizeToolStep(evt),
-								), toolHeaderFor(s.sessionDisplayRoot(stepCtx, sid), evt.ToolName, tool.SummarizeToolStep(evt), "", meta, false, 0),
-									toolHeaderPartsFor(s.sessionDisplayRoot(stepCtx, sid), evt.ToolName, tool.SummarizeToolStep(evt), "", meta, false, 0)),
+								Data:      withCardFacts(gatewayToolStartedStepData(stepID, fmt.Sprintf("tool %s", evt.ToolName), evt.ToolName, evt.Input, meta), tool.CardFactsJSON(evt)),
 							})
 							return
 						}
@@ -2905,28 +2876,22 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 									_ = s.NotificationHook.Notify(stepCtx, in)
 								}
 							}
-							rendered, _ := tool.BuildRenderedToolStepNotification(sid, rid, "webchat", evt)
-							rendered.ToolMeta = tool.EnrichToolMeta(stepCtx, tool.BuildToolMeta(evt))
+							meta := tool.EnrichToolMeta(stepCtx, tool.BuildToolMeta(evt))
 							writeMsg(wsServerMsg{
 								Op:        "step",
 								RequestID: m.RequestID,
 								RunID:     rid,
 								SessionID: sid,
-								Data: withStepHeader(withStepSummary(
-									withCardFacts(gatewayToolCompletedStepData(
-										stepID,
-										fmt.Sprintf("tool %s", evt.ToolName),
-										evt.ToolName,
-										evt.Output,
-										evt.Error,
-										rendered.DisplayBody,
-										evt.ActionID,
-										evt.ActionKind,
-										rendered.ToolMeta,
-									), tool.CardFactsJSON(evt)),
-									tool.SummarizeToolStep(evt),
-								), toolHeaderFor(s.sessionDisplayRoot(stepCtx, sid), evt.ToolName, tool.SummarizeToolStep(evt), rendered.DisplayBody, rendered.ToolMeta, true, evt.Duration),
-									toolHeaderPartsFor(s.sessionDisplayRoot(stepCtx, sid), evt.ToolName, tool.SummarizeToolStep(evt), rendered.DisplayBody, rendered.ToolMeta, true, evt.Duration)),
+								Data: withCardFacts(gatewayToolCompletedStepData(
+									stepID,
+									fmt.Sprintf("tool %s", evt.ToolName),
+									evt.ToolName,
+									evt.Output,
+									evt.Error,
+									evt.ActionID,
+									evt.ActionKind,
+									meta,
+								), tool.CardFactsJSON(evt)),
 							})
 							return
 						}
@@ -3022,7 +2987,6 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 							},
 						},
 						rae.Error(),
-						"",
 						rae.ActionID,
 						rae.ActionKind,
 						meta,
@@ -3209,7 +3173,6 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 							"status": "pending_verification",
 							"hint":   "run lint or build checks after code-edit tools",
 						},
-						"",
 						"",
 						"",
 						"",

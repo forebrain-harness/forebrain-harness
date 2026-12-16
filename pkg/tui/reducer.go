@@ -593,14 +593,15 @@ func (r *Reducer) collectTurnDiffs(msg Message) {
 	if msg.ToolOutputDelta || strings.TrimSpace(msg.AgentID) != "" {
 		return
 	}
-	body := strings.TrimSpace(msg.Content)
-	if body == "" {
+	facts, ok := tool.ParseCardFacts(msg.Facts)
+	if !ok || facts.Result == nil {
 		return
 	}
 	var rows []event.TurnDiffFile
-	if diff, ok := tool.ParseFileDiff(body); ok {
-		rows = []event.TurnDiffFile{{Path: diff.Path, Added: diff.Added, Deleted: diff.Deleted}}
-	} else if card, ok := tool.ParseShellCard(body); ok {
+	if file := facts.Result.File; file != nil && file.Diff != nil {
+		rows = append(rows, event.TurnDiffFile{Path: file.Diff.Path, Added: file.Diff.Added, Deleted: file.Diff.Deleted})
+	}
+	if card := facts.Result.Shell; card != nil {
 		for _, f := range card.Files {
 			rows = append(rows, event.TurnDiffFile{Path: f.Path, Added: f.Added, Deleted: f.Deleted})
 		}
@@ -2473,14 +2474,10 @@ func (r *Reducer) reduceMessage(msg Message) []Frame {
 		// whose card is the task row built below from the facts on its meta,
 		// and an approval, which moves the roster row and draws nothing.
 		if msg.ToolMeta.SubagentCall == nil &&
-			!strings.EqualFold(strings.TrimSpace(msg.ToolMeta.Category), "approval") &&
-			tool.StoppedCardSaysNothing(tool.DisplayFrame{
-				Title:   firstNonEmpty(msg.ToolName, msg.ToolMeta.ToolName),
-				Summary: msg.Summary,
-				Meta:    msg.ToolMeta,
-				Content: msg.Content,
-			}) {
-			return r.flushBufferedText(r.agentBuf(strings.TrimSpace(msg.AgentID)), msg.Timestamp)
+			!strings.EqualFold(strings.TrimSpace(msg.ToolMeta.Category), "approval") {
+			if facts, ok := tool.ParseCardFacts(msg.Facts); ok && tool.StoppedCardSaysNothingFacts(facts) {
+				return r.flushBufferedText(r.agentBuf(strings.TrimSpace(msg.AgentID)), msg.Timestamp)
+			}
 		}
 		stepID := strings.TrimSpace(msg.StepID)
 		outputKey := liveToolOutputKey(msg)

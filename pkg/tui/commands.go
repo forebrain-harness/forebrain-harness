@@ -163,7 +163,7 @@ func (c *commandController) replaySession(sessionID string, note func(messages i
 	// of it. The tracker is this throwaway reducer's own: the cards built
 	// here are adopted by the live reducer below, the tracker is not.
 	reducer := (&Reducer{}).WithTracker(NewTracker())
-	replayTimelineWithWorkers(c.renderer, turns, events, reducer, planUpdates, workerTranscripts)
+	replayTimelineWithWorkers(c.renderer, turns, events, reducer, planUpdates, workerTranscripts, cardsOfSession(c.session))
 	flushReplayReducer(c.renderer, reducer)
 	// The cards the replay built are the ones on screen now; the live reducer
 	// takes them over so the events that still arrive for them settle them in
@@ -255,7 +255,7 @@ func (c *commandController) loadSubagentWorkerTranscripts(events []event.RunEven
 	return out
 }
 
-func replayTurnWithReducer(renderer *Renderer, reducer *Reducer, turn state.Message, callIndex map[string]replayToolCall, subagentCalls map[string]event.SubagentCall, planUpdates *[]event.PlanUpdatedPayload) {
+func replayTurnWithReducer(renderer *Renderer, reducer *Reducer, turn state.Message, callIndex map[string]replayToolCall, subagentCalls map[string]event.SubagentCall, planUpdates *[]event.PlanUpdatedPayload, cards tool.StepCardViews) {
 	if renderer == nil || reducer == nil || strings.EqualFold(strings.TrimSpace(turn.Role), "system") {
 		return
 	}
@@ -289,7 +289,7 @@ func replayTurnWithReducer(renderer *Renderer, reducer *Reducer, turn state.Mess
 		content = strings.TrimSpace(llm.CleanReasoningText(content))
 	}
 	if kind == MsgKindTool {
-		msg, toolName, ok := replayToolMessage(turn, meta, callIndex, subagentCalls)
+		msg, toolName, ok := replayToolMessage(turn, meta, callIndex, subagentCalls, cards)
 		if !ok {
 			return
 		}
@@ -460,8 +460,8 @@ func peerDeliveryBody(content string) string {
 // sealed before them by the same running step live fed the reducer
 // (heldGateCallsByRow), so the response that follows the gate is a block of
 // its own rather than an extension of the one before it.
-func replayTimelineWithReducer(renderer *Renderer, turns []state.Message, events []event.RunEvent, reducer *Reducer, planUpdates []event.PlanUpdatedPayload) int {
-	return replayTimelineWithWorkers(renderer, turns, events, reducer, planUpdates, nil)
+func replayTimelineWithReducer(renderer *Renderer, turns []state.Message, events []event.RunEvent, reducer *Reducer, planUpdates []event.PlanUpdatedPayload, cards tool.StepCardViews) int {
+	return replayTimelineWithWorkers(renderer, turns, events, reducer, planUpdates, nil, cards)
 }
 
 // replayTimelineWithWorkers merges the compact-independent primary transcript
@@ -495,11 +495,11 @@ func replayTimelineWithReducer(renderer *Renderer, turns []state.Message, events
 // sealed before them by the same running step live fed the reducer
 // (heldGateCallsByRow), so the response that follows the gate is a block of
 // its own rather than an extension of the one before it.
-func replayTimelineWithWorkers(renderer *Renderer, turns []state.Message, events []event.RunEvent, reducer *Reducer, planUpdates []event.PlanUpdatedPayload, workerTranscripts map[string][]state.Message) int {
+func replayTimelineWithWorkers(renderer *Renderer, turns []state.Message, events []event.RunEvent, reducer *Reducer, planUpdates []event.PlanUpdatedPayload, workerTranscripts map[string][]state.Message, cards tool.StepCardViews) int {
 	if renderer == nil || reducer == nil {
 		return 0
 	}
-	workerBodies := buildReplayWorkerBodies(events, workerTranscripts)
+	workerBodies := buildReplayWorkerBodies(events, workerTranscripts, cards)
 	lastEventByRun := lastEventIndexes(events)
 	anchors := subagentEventAnchors(turns, events)
 	// The card facts of every subagent_* call the transcript answered, derived
@@ -549,7 +549,7 @@ func replayTimelineWithWorkers(renderer *Renderer, turns []state.Message, events
 				continue
 			}
 		}
-		msg, ok := replaySubagentRunEventMessage(evt)
+		msg, ok := replaySubagentRunEventMessage(evt, cards)
 		if compacted, isCompaction := replayCompactionMessage(evt); isCompaction {
 			msg, ok = compacted, true
 		}
@@ -739,7 +739,7 @@ func replayTimelineWithWorkers(renderer *Renderer, turns []state.Message, events
 	heldCalls := heldGateCallsByRow(callIndex, callRow)
 	for i := range turns {
 		flush(i)
-		replayTurnWithReducer(renderer, reducer, turns[i], callIndex, subagentCalls, &planUpdates)
+		replayTurnWithReducer(renderer, reducer, turns[i], callIndex, subagentCalls, &planUpdates, cards)
 		// A held gate's records are parked right after this row; the response
 		// they follow has to be sealed first, as live sealed it.
 		if calls := heldCalls[i]; len(calls) > 0 {
@@ -1202,24 +1202,6 @@ func planReviewEventActionID(evt event.RunEvent) (string, bool) {
 	}
 }
 
-// isPlanReviewDeliveredDisplay reports whether a stored denial display body is
-// the review-delivery drop key: a gate a delivered review closed — never the
-// user — carries exactly that sentence, which is internal handoff plumbing,
-// so every replay projection drops the row whole.
-func isPlanReviewDeliveredDisplay(body string) bool {
-	return strings.TrimSpace(body) == tool.PlanReviewDeliveredDisplayKey
-}
-
-// isHiddenToolDisplay reports whether a stored tool display is one no surface
-// draws: a delivered review's handoff, or a call the run never started — a
-// queued message took the turn from it, a refusal stopped the turn before it,
-// or the turn was cancelled first.
-func isHiddenToolDisplay(body string) bool {
-	body = strings.TrimSpace(body)
-	return body == tool.PlanReviewDeliveredDisplayKey || body == tool.SteerPreemptedDisplayKey ||
-		body == tool.RejectionStoppedDisplayKey || body == tool.CancelledBeforeStartDisplayKey
-}
-
 // replayApprovalEventFrames rebuilds the frames an approval record carries that
 // have no message form. Only the confirmation line does: the gate's own card is
 // the tool call the record names, and replay rebuilds it as a canceled card
@@ -1238,11 +1220,6 @@ func replayApprovalEventFrames(evt event.RunEvent) []Frame {
 	// replayed frame carries the same fields PrintApprovalConfirmation set.
 	line := strings.TrimSpace(sgrPattern.ReplaceAllString(p.Confirmation, ""))
 	if line == "" {
-		return nil
-	}
-	// A delivered review's record carries the drop key as its line: the
-	// handoff was never user-facing, so the replayed frame is dropped whole.
-	if isPlanReviewDeliveredDisplay(line) {
 		return nil
 	}
 	return []Frame{{
@@ -1559,7 +1536,7 @@ func renderReplayFrames(renderer *Renderer, reducer *Reducer, msg Message, toolN
 	}
 }
 
-func replaySubagentRunEventMessage(evt event.RunEvent) (any, bool) {
+func replaySubagentRunEventMessage(evt event.RunEvent, cards tool.StepCardViews) (any, bool) {
 	switch evt.Type {
 	case event.RunEventSubagentSpawned:
 		var p event.SubagentSpawnedPayload
@@ -1602,7 +1579,8 @@ func replaySubagentRunEventMessage(evt event.RunEvent) (any, bool) {
 		if json.Unmarshal(evt.Payload, &p) != nil || replayToolEventSkipped(p.ToolMeta) {
 			return nil, false
 		}
-		msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, firstNonEmpty(p.Summary, p.Description), p.ToolMeta, evt.Type)
+		summary := firstNonEmpty(factsSummaryFromJSON(p.DisplayFacts), p.Description)
+		msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, summary, p.ToolMeta, evt.Type)
 		msg.Msg.Facts = p.DisplayFacts
 		return msg, true
 	case event.RunEventToolCompleted:
@@ -1610,24 +1588,24 @@ func replaySubagentRunEventMessage(evt event.RunEvent) (any, bool) {
 		if json.Unmarshal(evt.Payload, &p) != nil || replayToolEventSkipped(p.ToolMeta) {
 			return nil, false
 		}
-		msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, firstNonEmpty(p.Summary, p.Description), p.ToolMeta, evt.Type)
-		msg.Msg.Content = p.DisplayBody
+		summary := firstNonEmpty(factsSummaryFromJSON(p.DisplayFacts), p.Description)
+		msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, summary, p.ToolMeta, evt.Type)
 		msg.Msg.Facts = p.DisplayFacts
+		msg.Msg.Content = renderStepBodyWithCards(cards, p.DisplayFacts, tool.StepEvent{
+			Kind:     tool.StepKindToolCompleted,
+			ToolName: p.ToolName,
+			Input:    p.ToolMeta.Input,
+			Error:    p.Error,
+		})
 		msg.Msg.Duration = time.Duration(p.DurationSeconds * float64(time.Second))
 		msg.Msg.RetainAsHistory = p.RetainAsHistory
-		// A replayed step whose payload carried facts but stored no body draws
-		// its card from the facts machinery, never its raw model-facing output
-		// (plan 521C).
-		if strings.TrimSpace(msg.Msg.Content) == "" && len(p.DisplayFacts) > 0 {
-			msg.Msg.Content = factsStepBodyFromPayload(p.ToolName, p.ToolMeta.Input, p.Output)
-		}
 		return msg, true
 	case event.RunEventToolOutputDelta:
 		var p event.ToolCallOutputDeltaPayload
 		if json.Unmarshal(evt.Payload, &p) != nil || strings.TrimSpace(p.AgentID) == "" || p.Text == "" {
 			return nil, false
 		}
-		msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, p.Summary, p.ToolMeta, evt.Type)
+		msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, factsSummaryFromJSON(p.DisplayFacts), p.ToolMeta, evt.Type)
 		msg.Msg.Content = p.Text
 		msg.Msg.Facts = p.DisplayFacts
 		msg.Msg.ToolOutputDelta = true
@@ -1886,7 +1864,7 @@ func lastEventIndexes(events []event.RunEvent) map[string]int {
 // A spawn with no worker session id, a worker session whose rows are absent,
 // and an execution with no rows of its own all leave that execution on the
 // event path.
-func buildReplayWorkerBodies(events []event.RunEvent, workerTranscripts map[string][]state.Message) map[int]*replayWorkerBody {
+func buildReplayWorkerBodies(events []event.RunEvent, workerTranscripts map[string][]state.Message, cards tool.StepCardViews) map[int]*replayWorkerBody {
 	if len(workerTranscripts) == 0 {
 		return nil
 	}
@@ -1940,7 +1918,7 @@ func buildReplayWorkerBodies(events []event.RunEvent, workerTranscripts map[stri
 			segments[current] = append(segments[current], row)
 		}
 		for j, rows := range segments {
-			if messages := replayWorkerMessages(rows, run.agentID); len(messages) > 0 {
+			if messages := replayWorkerMessages(rows, run.agentID, cards); len(messages) > 0 {
 				bodies[runID+"\x00"+run.executions[j].key] = &replayWorkerBody{messages: messages}
 			}
 		}
@@ -1981,7 +1959,7 @@ func buildReplayWorkerBodies(events []event.RunEvent, workerTranscripts map[stri
 // row recorded), its answer, and its tool cards, each tagged with the subagent's
 // roster key. The dispatching prompt, a delivered steer's user row and the run's
 // worked line stay with the events that own them, so they are skipped here.
-func replayWorkerMessages(turns []state.Message, agentID string) []any {
+func replayWorkerMessages(turns []state.Message, agentID string, cards tool.StepCardViews) []any {
 	callIndex, _ := buildToolCallIndex(turns)
 	subagentCalls := turn.SubagentCallsInTranscript(turns)
 	out := make([]any, 0, len(turns))
@@ -2010,7 +1988,7 @@ func replayWorkerMessages(turns []state.Message, agentID string) []any {
 			}
 			out = append(out, NewMessageMsg{Msg: msg})
 		case MsgKindTool:
-			msg, _, ok := replayToolMessage(turn, meta, callIndex, subagentCalls)
+			msg, _, ok := replayToolMessage(turn, meta, callIndex, subagentCalls, cards)
 			if !ok {
 				continue
 			}
@@ -2096,83 +2074,71 @@ func buildToolCallIndex(turns []state.Message) (map[string]replayToolCall, map[s
 	return index, rowByCallID
 }
 
-// replayToolMessage reconstructs the Message for one stored tool-role
-// row. The tool name and arguments come from the correlated tool_calls entry
-// (via tool_call_id); the invocation label and summary are produced by the same
-// agentnotify helpers the live tool-step path uses, so a replayed tool card
-// reads identically to how it first appeared. ok is false when the row carries
-// no output to show.
-func replayToolMessage(turn state.Message, meta tool.ToolMeta, callIndex map[string]replayToolCall, subagentCalls map[string]event.SubagentCall) (Message, string, bool) {
+// replayToolMessage reconstructs the Message for one stored tool-role row from
+// its persisted card facts (plan 521E): the row's display part carries the
+// facts and the tool meta, and the injected card renderer draws the body from
+// them. A row with no usable facts draws no card: history is not decoded
+// through a legacy body. The tool name and arguments still come from the
+// correlated tool_calls entry when the row stored no meta of its own.
+func replayToolMessage(turn state.Message, meta tool.ToolMeta, callIndex map[string]replayToolCall, subagentCalls map[string]event.SubagentCall, cards tool.StepCardViews) (Message, string, bool) {
 	_, _, toolCallID, _ := state.ParseMessageParts(turn.PartsJSON, "")
 	toolCallID = strings.TrimSpace(toolCallID)
 	call := callIndex[toolCallID]
-	toolName := strings.TrimSpace(call.name)
-	if toolName == "" {
-		toolName = transcriptToolName(turn, meta)
+	storedDisplay, hasStoredDisplay := state.ParseToolDisplayPart(turn.PartsJSON)
+	factsJSON := ""
+	if hasStoredDisplay {
+		factsJSON = strings.TrimSpace(storedDisplay.FactsJSON)
 	}
+	if factsJSON == "" {
+		return Message{}, "", false
+	}
+	facts, ok := tool.ParseCardFacts([]byte(factsJSON))
+	if !ok || factsHidden(facts) {
+		return Message{}, "", false
+	}
+	if storedMeta := toolMetaFromJSON(storedDisplay.ToolMetaJSON); strings.TrimSpace(storedMeta.ToolName) != "" {
+		meta = storedMeta
+	}
+	toolName := strings.TrimSpace(call.name)
 	if toolName == "" {
 		toolName = strings.TrimSpace(meta.ToolName)
 	}
+	if toolName == "" {
+		toolName = strings.TrimSpace(facts.Tool)
+	}
 	toolName = displayToolName(toolName)
 	meta.ToolName = displayToolName(meta.ToolName)
-	body := strings.TrimSpace(turn.Content)
-	storedDisplay, hasStoredDisplay := state.ParseToolDisplayPart(turn.PartsJSON)
-	if body == "" && !hasStoredDisplay {
-		return Message{}, "", false
+	if meta.ToolName == "" {
+		meta.ToolName = toolName
 	}
-	displayBody := ""
-	if hasStoredDisplay {
-		displayBody = strings.TrimSpace(storedDisplay.Body)
-		if storedMeta := toolMetaFromJSON(storedDisplay.ToolMetaJSON); strings.TrimSpace(storedMeta.ToolName) != "" {
-			meta = storedMeta
-		}
-		// A row whose display part carries facts but stored no body — a row
-		// the facts reached before a body did — still draws its card from the
-		// facts machinery: the model-facing output the row keeps is rebuilt
-		// into a step event and formatted, never shown raw (plan 521C). A
-		// legacy row without a display part keeps the legacy rendering below,
-		// raw JSON included.
-		if displayBody == "" && len(storedDisplay.FactsJSON) > 0 {
-			displayBody = rebuiltRowDisplayBody(toolName, call.args, body)
-		}
-	} else {
-		displayBody = replayToolDisplayBody(toolName, call.args, body)
+	if strings.TrimSpace(meta.Status) == "" {
+		meta.Status = facts.Status
 	}
-	// A delivered review closed this gate, not the user: the stored display
-	// body is the delivery drop key, so the row draws nothing — the handoff
-	// it recorded was never user-facing. A call a queued message took the
-	// turn from never ran either: its row carries the same kind of drop key
-	// and draws nothing.
-	if hasStoredDisplay && isHiddenToolDisplay(storedDisplay.Body) {
-		return Message{}, "", false
-	}
-	// The gate's wait holds no card on any surface, live included, and a
-	// canceled gate was abandoned to that same wait: replay records the
-	// abandonment only in the approval confirmation line, never in a card.
-	// A present_files record is not dropped here: its card is drawn as its
-	// head alone (tool.ToolStepHeadOnly), and its rows still reach the
-	// reducer, which hands them to the turn's deliverables group.
 	if tool.ToolStepHoldsNoCard(toolName, meta.Status, meta.DenyFeedback) {
 		return Message{}, "", false
 	}
-	summary := strings.TrimSpace(transcriptToolSummaryWithMeta(body, meta))
-	if hasStoredDisplay && strings.TrimSpace(storedDisplay.Summary) != "" {
-		summary = strings.TrimSpace(storedDisplay.Summary)
+	if transcript, found := subagentCalls[toolCallID]; found {
+		meta.SubagentCall = &transcript
+	}
+	evt := tool.StepEvent{
+		Kind:     tool.StepKindToolCompleted,
+		ToolName: toolName,
+		Input:    meta.Input,
+		Error:    facts.ErrorText,
+		Duration: time.Duration(turn.ExecDurationMs) * time.Millisecond,
+	}
+	displayBody := renderStepBodyWithCards(cards, json.RawMessage(factsJSON), evt)
+	summary := factsSummary(facts)
+	if summary == "" {
+		summary = strings.TrimSpace(meta.Invocation)
 	}
 	if summary == "" {
-		summary = replayToolSummary(toolName, call.args)
+		summary = toolName
 	}
-	if !hasStoredDisplay || strings.TrimSpace(meta.ToolName) == "" {
-		meta = replayToolMeta(toolName, call.args, meta)
-	}
-	// A subagent_* call's card is its facts. The stored display body is what
-	// the row's own day drew — JSON for rows older than the card — and a
-	// replay that showed it would put the raw record back on screen. The call's
-	// error is the one thing the body still carries for a failed call.
-	if facts, ok := subagentCalls[toolCallID]; ok {
-		meta.SubagentCall = &facts
-		if !strings.EqualFold(strings.TrimSpace(meta.Status), "failed") {
-			displayBody = ""
+	filePath := extractFilePathFromInput(meta.Input)
+	if facts.Result != nil && facts.Result.File != nil && strings.EqualFold(strings.TrimSpace(toolName), "read_file") {
+		if p := strings.TrimSpace(facts.Result.File.Path); p != "" {
+			filePath = p
 		}
 	}
 	return Message{
@@ -2182,79 +2148,12 @@ func replayToolMessage(turn state.Message, meta tool.ToolMeta, callIndex map[str
 		ToolName:  toolName,
 		ToolMeta:  meta,
 		Summary:   summary,
-		Facts:     factsForReplayToolRow(hasStoredDisplay, storedDisplay.FactsJSON),
+		Facts:     json.RawMessage(factsJSON),
 		AgentID:   strings.TrimSpace(meta.AgentID),
 		ToolPhase: tool.StepKindToolCompleted,
-		// The row's own execution clock, the same source the shell replay
-		// path reads: a settled card names how long its call took.
-		Duration: time.Duration(turn.ExecDurationMs) * time.Millisecond,
-		FilePath: replayToolFilePath(meta.Input, body),
+		Duration:  time.Duration(turn.ExecDurationMs) * time.Millisecond,
+		FilePath:  filePath,
 	}, toolName, true
-}
-
-// factsForReplayToolRow is the facts document a replayed row carries onto its
-// card: the display part's own copy when the row has one, and nothing for a
-// legacy row — whose head falls back to the derivation it always used.
-func factsForReplayToolRow(hasStoredDisplay bool, factsJSON string) json.RawMessage {
-	if !hasStoredDisplay {
-		return nil
-	}
-	return json.RawMessage(factsJSON)
-}
-
-// rebuiltRowDisplayBody formats one replayed row's model-facing output the way
-// the live card formatted it, for a row that carries facts but stored no
-// display body. The raw output stays off the screen: it is rebuilt into the
-// step event the card's facts describe and rendered by the same formatter the
-// live path used (plan 521C, "不把 raw JSON 误当 display body"). An empty
-// string means the row's content was not a payload this rebuild could read,
-// and the caller keeps the body it had.
-func rebuiltRowDisplayBody(toolName, argsJSON, body string) string {
-	toolName = strings.ToLower(strings.TrimSpace(toolName))
-	raw := strings.TrimSpace(body)
-	if toolName == "" || raw == "" || !strings.HasPrefix(raw, "{") {
-		return ""
-	}
-	var output map[string]any
-	if err := json.Unmarshal([]byte(raw), &output); err != nil || output == nil {
-		return ""
-	}
-	var input map[string]any
-	if args := strings.TrimSpace(argsJSON); args != "" {
-		_ = json.Unmarshal([]byte(args), &input)
-	}
-	formatted, _ := tool.FormatToolStepResult(tool.StepEvent{
-		Kind:     tool.StepKindToolCompleted,
-		ToolName: toolName,
-		Input:    input,
-		Output:   output,
-	}, tool.DefaultMaxFormattedBody)
-	return strings.TrimSpace(formatted)
-}
-
-// replayToolFilePath reproduces the live notification's file-path derivation
-// (extractFilePathFromEvent) from the same facts the stored row holds: the
-// call's path argument, or a read the engine repaired into another file — the
-// card has to name the file that was actually read.
-func replayToolFilePath(input map[string]any, body string) string {
-	var output map[string]any
-	if raw := strings.TrimSpace(body); raw != "" && strings.HasPrefix(raw, "{") {
-		_ = json.Unmarshal([]byte(raw), &output)
-	}
-	// A read_file whose path was repaired into the skill catalog read a
-	// different file than the arguments name; the card has to name the file
-	// that was actually read.
-	if output != nil {
-		if from, _ := output["repaired_from"].(string); strings.TrimSpace(from) != "" {
-			if abs, _ := output["abs_path"].(string); strings.TrimSpace(abs) != "" {
-				return strings.TrimSpace(abs)
-			}
-		}
-	}
-	if fp := extractFilePathFromInput(input); fp != "" {
-		return fp
-	}
-	return ""
 }
 
 // takeReplayPlanUpdate pairs one primary session_todo transcript row with the
@@ -2289,106 +2188,6 @@ func toolMetaFromJSON(raw string) tool.ToolMeta {
 		return tool.ToolMeta{}
 	}
 	return meta
-}
-
-// replayToolDisplayBody rebuilds model-facing JSON tool results through the
-// same formatter used by live tool-completion notifications. Feeding the raw
-// transport JSON directly to the renderer exposes implementation details (for
-// example escaped shell stdout or the request_permissions response envelope)
-// that were never shown in the live conversation. Keep malformed and legacy
-// payloads unchanged so replay remains lossless when reconstruction is not
-// possible.
-func replayToolDisplayBody(toolName string, argsJSON string, body string) string {
-	body = strings.TrimSpace(body)
-	toolName = strings.ToLower(strings.TrimSpace(toolName))
-	if body == "" {
-		return body
-	}
-	switch toolName {
-	case "shell", "request_permissions", "memories_add_ad_hoc_note",
-		"memories_list", "memories_read", "memories_search", "web_fetch":
-	default:
-		return body
-	}
-	var output map[string]any
-	if err := json.Unmarshal([]byte(body), &output); err != nil {
-		return body
-	}
-	var input map[string]any
-	if raw := strings.TrimSpace(argsJSON); raw != "" {
-		_ = json.Unmarshal([]byte(raw), &input)
-	}
-	if toolName == "memories_add_ad_hoc_note" {
-		// The model-facing success result carries the stored path; sessions
-		// recorded before that was returned carry an empty object. Rebuild the
-		// notification envelope expected by the live formatter for the legacy
-		// shape, which can then recover the Markdown body from the correlated
-		// call arguments; a path-carrying body already formats as-is.
-		if len(output) == 0 {
-			output = map[string]any{"output": map[string]any{}}
-		}
-	} else if len(output) == 0 {
-		return body
-	}
-	if toolName == "request_permissions" {
-		prepareReplayRequestPermissionsOutput(input, output)
-	}
-	formatted, _ := tool.FormatToolStepResult(tool.StepEvent{
-		Kind:     tool.StepKindToolCompleted,
-		ToolName: toolName,
-		Input:    input,
-		Output:   output,
-	}, tool.DefaultMaxFormattedBody)
-	if formatted = strings.TrimSpace(formatted); formatted != "" {
-		return formatted
-	}
-	return body
-}
-
-// prepareReplayRequestPermissionsOutput fills the lifecycle fields that live
-// completion events carry separately from the model-facing response. A stored
-// non-empty permission grant is a successfully approved request. Denied legacy
-// responses contain no grants, so show the originally requested profile and a
-// denied outcome instead of an empty JSON object.
-func prepareReplayRequestPermissionsOutput(input map[string]any, output map[string]any) {
-	if len(output) == 0 {
-		return
-	}
-	if _, exists := output["permissions"]; !exists && input != nil {
-		output["permissions"] = input["permissions"]
-	}
-	if scope, exists := output["scope"]; (!exists || scope == nil || strings.TrimSpace(fmt.Sprint(scope)) == "") && input != nil {
-		output["scope"] = input["scope"]
-	}
-	if status, exists := output["approval_status"]; exists && status != nil && strings.TrimSpace(fmt.Sprint(status)) != "" {
-		return
-	}
-	if replayPermissionGrantCount(output["permissions"]) > 0 {
-		output["approval_status"] = "approved"
-		return
-	}
-	if input != nil {
-		output["permissions"] = input["permissions"]
-	}
-	output["approval_status"] = "denied"
-}
-
-func replayPermissionGrantCount(raw any) int {
-	b, err := json.Marshal(raw)
-	if err != nil {
-		return 0
-	}
-	var profile struct {
-		FileSystem *struct {
-			Read    []string `json:"read"`
-			Write   []string `json:"write"`
-			Entries []any    `json:"entries"`
-		} `json:"file_system"`
-	}
-	if err := json.Unmarshal(b, &profile); err != nil || profile.FileSystem == nil {
-		return 0
-	}
-	return len(profile.FileSystem.Read) + len(profile.FileSystem.Write) + len(profile.FileSystem.Entries)
 }
 
 func replayToolMeta(toolName string, argsJSON string, meta tool.ToolMeta) tool.ToolMeta {
@@ -2441,18 +2240,10 @@ func replayToolStepMeta(toolName string, argsJSON string, meta tool.ToolMeta, ki
 	return base
 }
 
-// replayToolSummary builds a completed-step summary ("ran <invocation>") for a
-// replayed tool call by reconstructing a StepEvent from the stored tool name and
-// argument JSON and running it through the live agentnotify summarizer. Falls
-// back to the bare tool name when arguments are absent or unparseable.
-func replayToolSummary(toolName string, argsJSON string) string {
-	return replayToolStepSummary(toolName, argsJSON, tool.StepKindToolCompleted)
-}
-
-// replayToolStepSummary is the one line the live step hook put on a card at the
-// given phase ("running ls" when it was dispatched, "ran ls 3 files" once it
-// answered).
-func replayToolStepSummary(toolName string, argsJSON string, kind string) string {
+// replayToolStepSummary is the one line the live step hook put on a card at
+// the given phase ("running ls" when it was dispatched, "ran ls 3 files" once
+// it answered).
+func replayToolStepSummary(toolName, argsJSON, kind string) string {
 	toolName = displayToolName(toolName)
 	if toolName == "" {
 		return ""
@@ -2461,11 +2252,7 @@ func replayToolStepSummary(toolName string, argsJSON string, kind string) string
 	if raw := strings.TrimSpace(argsJSON); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &input)
 	}
-	evt := tool.StepEvent{
-		Kind:     kind,
-		ToolName: toolName,
-		Input:    input,
-	}
+	evt := tool.StepEvent{Kind: kind, ToolName: toolName, Input: input}
 	if summary := strings.TrimSpace(tool.SummarizeToolStep(evt)); summary != "" {
 		return summary
 	}

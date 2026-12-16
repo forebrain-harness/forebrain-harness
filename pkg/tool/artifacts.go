@@ -502,33 +502,6 @@ func PrimaryOnlyToolName(name string) bool {
 // presented file. Output the tool did not shape that way still gets a line
 // of prose — never the raw JSON. No surface draws it (ToolStepHeadOnly: the
 // card is its head alone); it is what the step records as its display body.
-func formatPresentFilesStep(evt StepEvent, maxBytes int) (string, bool) {
-	items, _ := evt.Output["presented"].([]any)
-	lines := make([]string, 0, len(items))
-	for _, item := range items {
-		row, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		name, _ := row["name"].(string)
-		title, _ := row["title"].(string)
-		kind, _ := row["kind"].(string)
-		rel, _ := row["rel_path"].(string)
-		size := int64(intFromAny(row["size"]))
-		label := title
-		if label == "" || label == name {
-			label = name
-		}
-		if label == "" || rel == "" {
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("- **%s** %s %s `%s`", label, kind, HumanSize(size), rel))
-	}
-	if len(lines) == 0 {
-		return "Presented files.", false
-	}
-	return strings.Join(lines, "\n"), false
-}
 
 // HumanSize renders a byte count the way a card reads it: one decimal, the
 // unit a person expects. It is exported because a surface that lists

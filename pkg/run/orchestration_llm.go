@@ -477,9 +477,8 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 						"status":    "denied",
 					})
 					denial.display = &llm.ToolDisplayState{
-						Body:         tool.PlanReviewDeliveredDisplayKey,
 						ToolMetaJSON: string(denialMeta),
-						// Same fact, as facts: the gate closed by review delivery.
+						// The gate closed by review delivery: a hidden not-run fact.
 						FactsJSON: string(tool.NotRunCardFactsJSON(missing[0].Function.Name, "denied", tool.CardReasonPlanReviewDelivered)),
 					}
 				} else {
@@ -2655,7 +2654,7 @@ func steerPreemptedResult(index int, call llm.ToolCall) orchestratedToolResult {
 		index:   index,
 		call:    call,
 		parts:   []llm.ContentPart{llm.Text(steerPreemptedResultText)},
-		display: notRunDisplay(call.Function.Name, tool.SteerPreemptedDisplayKey, tool.CardReasonSteerPreempted, metaJSON),
+		display: notRunDisplay(call.Function.Name, tool.CardReasonSteerPreempted, metaJSON),
 		notRun:  true,
 	}
 }
@@ -2676,7 +2675,7 @@ func notStartedResult(index int, call llm.ToolCall) orchestratedToolResult {
 		index:   index,
 		call:    call,
 		parts:   []llm.ContentPart{llm.Text(cancelledBeforeStartResultText)},
-		display: notRunDisplay(call.Function.Name, tool.CancelledBeforeStartDisplayKey, tool.CardReasonCancelledBeforeStart, metaJSON),
+		display: notRunDisplay(call.Function.Name, tool.CardReasonCancelledBeforeStart, metaJSON),
 		notRun:  true,
 	}
 }
@@ -2692,18 +2691,16 @@ func rejectionStoppedResult(index int, call llm.ToolCall) orchestratedToolResult
 		index:   index,
 		call:    call,
 		parts:   []llm.ContentPart{llm.Text(tool.RejectedStopText)},
-		display: notRunDisplay(call.Function.Name, tool.RejectionStoppedDisplayKey, tool.CardReasonRejectionStopped, metaJSON),
+		display: notRunDisplay(call.Function.Name, tool.CardReasonRejectionStopped, metaJSON),
 		notRun:  true,
 	}
 }
 
-// notRunDisplay is the display state of a call that never ran: the hidden
-// drop key as the body, the bare tool identity as the meta, and the facts that
-// say the same thing — a status of not_run and the reason key, no header facts
-// (no surface draws these rows).
-func notRunDisplay(toolName, body, reason string, metaJSON []byte) *llm.ToolDisplayState {
+// notRunDisplay is the display state of a call that never ran: the bare tool
+// identity as the meta, and the facts that say the same thing — a status of
+// not_run and the reason key, no header facts (no surface draws these rows).
+func notRunDisplay(toolName, reason string, metaJSON []byte) *llm.ToolDisplayState {
 	return &llm.ToolDisplayState{
-		Body:         body,
 		ToolMetaJSON: string(metaJSON),
 		FactsJSON:    string(tool.NotRunCardFactsJSON(toolName, "not_run", reason)),
 	}
@@ -2733,17 +2730,14 @@ func toolResultMessage(result orchestratedToolResult) llm.Message {
 }
 
 func toolDisplayState(evt tool.StepEvent) *llm.ToolDisplayState {
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
 	metaJSON := ""
 	if encoded, err := json.Marshal(tool.BuildToolMeta(evt)); err == nil {
 		metaJSON = string(encoded)
 	}
 	return &llm.ToolDisplayState{
-		Body:         strings.TrimSpace(body),
-		Summary:      strings.TrimSpace(tool.SummarizeToolStep(evt)),
 		ToolMetaJSON: metaJSON,
-		// The same facts marshaled once for the display part: a card drawn from
-		// the facts and one drawn from the body are the same card.
+		// The card facts are the row's display data (plan 521E): no display
+		// body is stored.
 		FactsJSON: string(tool.CardFactsJSON(evt)),
 	}
 }

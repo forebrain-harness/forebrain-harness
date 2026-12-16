@@ -88,8 +88,12 @@ type ChatSession struct {
 	// accessors below instead. A config reload swaps run.Deps.Config() for a new
 	// pointer and re-points every holder, so a duplicate field here would keep
 	// serving the pre-reload value -- which is exactly what P2-8 removes.
-	Env  *process.Environment
-	Core *turn.Service
+	Env *process.Environment
+	// cards is the facts-first card renderer this session renders tool bodies
+	// with; Open fills it beside Env.StepCards(), and a bare test session sets
+	// it directly.
+	cards tool.StepCardViews
+	Core  *turn.Service
 	// WorkingDir is the TUI launch cwd, captured once at start. Under the
 	// project model it IS the session's project root: the directory the TUI
 	// was started in is the project, never a walk up to a .git ancestor

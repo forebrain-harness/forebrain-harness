@@ -184,18 +184,18 @@ func subagentStepsOf(rows []state.Message, cwd string) (steps int, current strin
 	return steps, current, recent
 }
 
-// subagentStepSummaryOf names one settled step from its own card facts.
+// subagentStepSummaryOf names one settled step from its own card facts: the
+// header is the facts' three parts (plan 521E), never a stored display body or
+// summary. A row whose facts are missing or unreadable has no step summary and
+// is dropped from the progress list (the model-facing progress JSON shape and
+// the wording of a rendered header stay byte-identical to what the
+// body-carrying rows produced).
 func subagentStepSummaryOf(row state.Message, cwd string) (subagentStepSummary, bool) {
-	meta, summary, ok := subagentStepMeta(row)
+	meta, factsJSON, ok := subagentStepMeta(row)
 	if !ok {
 		return subagentStepSummary{}, false
 	}
-	header := tool.DisplayHeader(tool.DisplayFrame{
-		Title:   strings.TrimSpace(meta.ToolName),
-		Summary: summary,
-		Meta:    meta,
-		Final:   true,
-	}, cwd)
+	header := subagentFactsHeader(factsJSON, meta, cwd)
 	if header == "" {
 		return subagentStepSummary{}, false
 	}
@@ -206,13 +206,39 @@ func subagentStepSummaryOf(row state.Message, cwd string) (subagentStepSummary, 
 	}, true
 }
 
+// subagentFactsHeader joins a settled step's header from its card facts: the
+// action, target and suffix the engine derived when the row was written. A row
+// whose facts document is missing or unreadable falls back to the meta-only
+// derivation, the same words a card with no summary has always carried.
+func subagentFactsHeader(factsJSON string, meta tool.ToolMeta, cwd string) string {
+	if facts, ok := tool.ParseCardFacts([]byte(strings.TrimSpace(factsJSON))); ok {
+		parts := make([]string, 0, 3)
+		for _, part := range []string{facts.Action, facts.Target, facts.Suffix} {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				parts = append(parts, trimmed)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, " ")
+		}
+	}
+	return tool.DisplayHeader(tool.DisplayFrame{
+		Title: strings.TrimSpace(meta.ToolName),
+		Meta:  meta,
+		Final: true,
+	}, cwd)
+}
+
 // subagentStepMeta reads the card facts a tool row was recorded with: the
 // display part carries them for every row the turn wrote, and the row's own
-// tool_meta_json column carries them for the rows written outside a turn.
+// tool_meta_json column carries the meta for the rows written outside a turn.
 func subagentStepMeta(row state.Message) (tool.ToolMeta, string, bool) {
 	if display, ok := state.ParseToolDisplayPart(row.PartsJSON); ok {
 		if meta, ok := toolMetaFromJSON(display.ToolMetaJSON); ok {
-			return meta, display.Summary, true
+			return meta, display.FactsJSON, true
+		}
+		if facts, ok := tool.ParseCardFacts([]byte(strings.TrimSpace(display.FactsJSON))); ok {
+			_ = facts
 		}
 	}
 	if meta, ok := toolMetaFromJSON(row.ToolMetaJSON); ok {

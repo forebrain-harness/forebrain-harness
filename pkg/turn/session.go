@@ -551,11 +551,10 @@ func cancelledToolAnswer(call llm.ToolCall) llm.Message {
 	}
 	msg := llm.ToolResultMessage(strings.TrimSpace(call.ID), llm.Text(CancelledToolCallNote))
 	msg.ToolDisplay = &llm.ToolDisplayState{
-		Summary:      strings.TrimSpace(tool.SummarizeToolStep(step)),
 		ToolMetaJSON: string(metaJSON),
 		// The canceled call's facts, built from the same meta: the status says
-		// canceled, and — like the display half — they carry no body, because
-		// the card the user watched never had one either.
+		// canceled, and they carry no body, because the card the user watched
+		// never had one either.
 		FactsJSON: string(tool.CardFactsJSONFromMeta(meta, true)),
 	}
 	return msg

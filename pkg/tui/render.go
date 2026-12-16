@@ -1094,7 +1094,7 @@ func (r *Renderer) finalizePendingToolsVM(vm *viewModel) bool {
 			b.cache.valid = false
 			changed = true
 		}
-		if b.frame.Kind == FrameTool && tool.StoppedCardSaysNothing(displayFrameOf(b.frame, b.frame.Summary)) {
+		if b.frame.Kind == FrameTool && b.frame.Facts != nil && tool.StoppedCardSaysNothingFacts(*b.frame.Facts) {
 			changed = true
 			continue
 		}

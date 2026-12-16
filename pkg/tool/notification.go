@@ -112,7 +112,7 @@ func RunEventFromStep(ctx context.Context, sessionID, runID, channel string, evt
 		payload = event.ToolCallStartedPayload{
 			Kind: evt.Kind, StepID: stepID, Description: "tool " + evt.ToolName,
 			ToolName: evt.ToolName, Input: evt.Input,
-			Summary: strings.TrimSpace(SummarizeToolStep(evt)), DisplayFacts: facts, ToolMeta: eventMeta,
+			DisplayFacts: facts, ToolMeta: eventMeta,
 		}
 	case event.RunEventToolOutputDelta:
 		chunk, _ := evt.Output["chunk"].(string)
@@ -121,16 +121,9 @@ func RunEventFromStep(ctx context.Context, sessionID, runID, channel string, evt
 		}
 		payload = event.ToolCallOutputDeltaPayload{
 			StepID: stepID, ToolName: evt.ToolName, Text: chunk, AgentID: meta.AgentID,
-			Summary: strings.TrimSpace(SummarizeToolStep(evt)), DisplayFacts: facts, ToolMeta: eventMeta,
+			DisplayFacts: facts, ToolMeta: eventMeta,
 		}
 	case event.RunEventToolCompleted:
-		rendered, _ := BuildRenderedToolStepNotification(sessionID, runID, channel, evt)
-		rendered.ToolMeta = meta
-		body := strings.TrimSpace(rendered.DisplayBody)
-		if body == "" {
-			body, _ = FormatToolStepResult(evt, DefaultMaxFormattedBody)
-			body = strings.TrimSpace(body)
-		}
 		data := ""
 		if raw, err := json.Marshal(evt.Output); err == nil {
 			data = string(raw)
@@ -139,9 +132,9 @@ func RunEventFromStep(ctx context.Context, sessionID, runID, channel string, evt
 			Kind: evt.Kind, StepID: stepID, Description: "tool " + evt.ToolName,
 			DurationSeconds: evt.Duration.Seconds(), Data: data, ToolName: evt.ToolName,
 			Output: evt.Output, Error: evt.Error, ErrorType: event.ClassifyToolError(evt.Error),
-			DisplayBody: body, ActionID: evt.ActionID, ActionKind: evt.ActionKind,
+			ActionID: evt.ActionID, ActionKind: evt.ActionKind,
 			RetainAsHistory: evt.RetainAsHistory,
-			Summary:         strings.TrimSpace(SummarizeToolStep(evt)), DisplayFacts: facts, ToolMeta: eventMeta,
+			DisplayFacts:    facts, ToolMeta: eventMeta,
 		}
 	default:
 		return event.RunEvent{}, false
@@ -185,15 +178,24 @@ func toolStepBoundary(ctx context.Context, evt StepEvent) string {
 	return boundary
 }
 
+// BuildToolStepHookInput returns the hook input of one tool step without its
+// prose body: the body is the card renderer's (cardview's StepCardViews), and
+// a caller that has a renderer fills Input.Message from
+// StepCards.ToolStepNotification. The policy gates are the same ones every
+// notification path has always applied.
 func BuildToolStepHookInput(sessionID, runID, channel string, evt StepEvent) (NotificationHookInput, bool) {
-	rendered, ok := BuildRenderedToolStepNotification(sessionID, runID, channel, evt)
+	rendered, ok := BuildToolStepNotification(sessionID, runID, channel, evt)
 	if !ok {
 		return NotificationHookInput{}, false
 	}
 	return rendered.Input, true
 }
 
-func BuildRenderedToolStepNotification(sessionID, runID, channel string, evt StepEvent) (RenderedNotification, bool) {
+// BuildToolStepNotification applies the user-visible notification policy to
+// one tool step: the visibility gates, the title, the notification type, the
+// transcript role and the facts document, with the prose body left empty for
+// the injected card renderer (plan 521E) to fill from the facts.
+func BuildToolStepNotification(sessionID, runID, channel string, evt StepEvent) (RenderedNotification, bool) {
 	evt = NormalizeToolStepForDisplay(evt)
 	if strings.TrimSpace(evt.ToolName) == "" {
 		return RenderedNotification{}, false
@@ -207,14 +209,6 @@ func BuildRenderedToolStepNotification(sessionID, runID, channel string, evt Ste
 	if stepRequiresApproval(evt) {
 		return RenderedNotification{}, false
 	}
-	displayBody, _ := FormatToolStepResult(evt, DefaultMaxFormattedBody)
-	displayBody = strings.TrimSpace(displayBody)
-	if displayBody == "" {
-		if strings.EqualFold(strings.TrimSpace(evt.ToolName), "skill") && strings.TrimSpace(evt.Error) == "" {
-			return RenderedNotification{}, false
-		}
-		displayBody = strings.TrimSpace(evt.Error)
-	}
 	typ := "tool_result"
 	if strings.TrimSpace(evt.Error) != "" {
 		typ = "tool_error"
@@ -226,21 +220,19 @@ func BuildRenderedToolStepNotification(sessionID, runID, channel string, evt Ste
 		SessionID:        strings.TrimSpace(sessionID),
 		RunID:            strings.TrimSpace(runID),
 		Channel:          strings.TrimSpace(channel),
-		Message:          displayBody,
 		Title:            "Tool " + strings.TrimSpace(evt.ToolName),
 		NotificationType: typ,
 		ToolName:         strings.TrimSpace(evt.ToolName),
 		ToolUseID:        strings.TrimSpace(evt.StepID),
-		// The step's own facts ride every tool-step notification from 521A's
-		// double write on: a hook reads the card as data beside the prose, and
-		// a facts-first renderer (StepCardViews) rebuilds the body from them.
+		// The step's own facts ride every tool-step notification: a hook reads
+		// the card as data beside the prose, and StepCardViews renders the
+		// prose from them.
 		Facts: CardFactsJSON(evt),
 	}
 	// typ only ever carries tool_result/tool_error/tool_started, so this
 	// notification is always transcript-role "tool".
 	return RenderedNotification{
 		Input:          input,
-		DisplayBody:    displayBody,
 		ToolMeta:       EnrichToolMeta(nil, BuildToolMeta(evt)),
 		TranscriptRole: "tool",
 		Facts:          input.Facts,
@@ -454,11 +446,7 @@ type StepCardViews interface {
 	// on the result and its input.
 	ToolStepNotification(sessionID, runID, channel string, evt StepEvent) (RenderedNotification, bool)
 	// StepBody renders a settled step's display body from the facts document
-	// it names. It is the facts-first form of FormatToolStepResult: what the
-	// facts vouch for renders from the facts, and what their bounded contract
-	// cannot carry renders from the step event's own formatter, so a step
-	// whose display part was never stored still draws its card instead of its
-	// raw model-facing output.
+	// it names. A step without usable facts draws no body (plan 521E).
 	StepBody(factsJSON json.RawMessage, evt StepEvent, maxBytes int) string
 }
 

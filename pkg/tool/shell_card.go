@@ -21,6 +21,16 @@ type ShellCard struct {
 	SpoolOmittedBytes  int             `json:"spool_omitted_bytes,omitempty"` // past the spool's 64 MB cap: not kept
 	Files              []ShellCardFile `json:"files,omitempty"`
 	Notes              []string        `json:"notes,omitempty"`
+	// ApplyPatch marks a shell result produced by the apply_patch path: its
+	// card hides the command input and the files list, showing only the diff
+	// blocks beside the streams.
+	ApplyPatch bool `json:"apply_patch,omitempty"`
+	// FullPath is where a truncated output was spooled in full, when the tool
+	// reported one; it rides the truncation note.
+	FullPath string `json:"full_path,omitempty"`
+	// OutputMeta is the shell result's remaining metadata (exit code, byte
+	// counts, compression facts, …) as the card's output block prints it.
+	OutputMeta map[string]any `json:"output_meta,omitempty"`
 }
 
 // ShellCardFile is one changed file (plan 130's DiffBlock) with JSON names.

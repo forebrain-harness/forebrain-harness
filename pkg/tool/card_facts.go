@@ -84,6 +84,10 @@ type CardFacts struct {
 	// vocabulary), so a surface words the failure without the raw error text,
 	// which stays on the event for the audit.
 	ErrorReason string `json:"error_reason,omitempty"`
+	// ErrorText is the raw failure text bounded to the content budget: the
+	// fact the failure card's fence prints and a failed skill load appends to
+	// its source line. The model still receives the same error on its result.
+	ErrorText string `json:"error_text,omitempty"`
 	// DenyFeedback is the user's own words from refusing the call, verbatim.
 	DenyFeedback string `json:"deny_feedback,omitempty"`
 	// Truncated marks facts a budget cut — a field capped, a list capped, a
@@ -151,6 +155,88 @@ type CardFactsResult struct {
 	// answer, carried verbatim; whether it renders as Markdown is the
 	// surface's call.
 	Generic *ReadableAnswer `json:"generic,omitempty"`
+	// Diagnostics is the lsp_diagnostics summary an edit, shell or generic
+	// result reported; the card prints it below its own section.
+	Diagnostics *CardFactsDiagnostics `json:"diagnostics,omitempty"`
+	// GenericCard is the generic card layout's structured input: the
+	// previews, omissions and remaining output fields an unknown or
+	// not-specially-formatted tool's card prints.
+	GenericCard *CardFactsGeneric `json:"generic_card,omitempty"`
+	// MemoryDetail is a memories_* call's structured result: the fields the
+	// memory card prints, and the validity flags its unreadable sentences
+	// come from.
+	MemoryDetail *CardFactsMemory `json:"memory_detail,omitempty"`
+}
+
+// CardFactsMemory is a memories_* call's structured result for the memory card
+// layout. Unreadable marks a payload the tool's own validators refused;
+// MissingNote marks a note write whose input carried no note.
+type CardFactsMemory struct {
+	Unreadable  bool                   `json:"unreadable,omitempty"`
+	MissingNote bool                   `json:"missing_note,omitempty"`
+	Path        string                 `json:"path,omitempty"`
+	NextCursor  string                 `json:"next_cursor,omitempty"`
+	Truncated   bool                   `json:"truncated,omitempty"`
+	Entries     []CardFactsMemoryEntry `json:"entries,omitempty"`
+	StartLine   int                    `json:"start_line,omitempty"`
+	Content     string                 `json:"content,omitempty"`
+	Queries     []string               `json:"queries,omitempty"`
+	Matches     []CardFactsMemoryMatch `json:"matches,omitempty"`
+}
+
+// CardFactsMemoryEntry is one memories_list entry.
+type CardFactsMemoryEntry struct {
+	Path      string `json:"path,omitempty"`
+	EntryType string `json:"entry_type,omitempty"`
+}
+
+// CardFactsMemoryMatch is one memories_search match.
+type CardFactsMemoryMatch struct {
+	Path           string   `json:"path,omitempty"`
+	Line           int      `json:"line,omitempty"`
+	Content        string   `json:"content,omitempty"`
+	MatchedQueries []string `json:"matched_queries,omitempty"`
+	MatchedTerms   []string `json:"matched_terms,omitempty"`
+}
+
+// CardFactsDiagnostics is one lsp_diagnostics summary, structured.
+type CardFactsDiagnostics struct {
+	New          int                   `json:"new,omitempty"`
+	Files        int                   `json:"files,omitempty"`
+	Items        []CardFactsDiagnostic `json:"items,omitempty"`
+	PendingFiles []string              `json:"pending_files,omitempty"`
+}
+
+// CardFactsDiagnostic is one problem the diagnostics summary lists.
+type CardFactsDiagnostic struct {
+	Path     string `json:"path,omitempty"`
+	Severity string `json:"severity,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	Column   int    `json:"column,omitempty"`
+	Message  string `json:"message,omitempty"`
+	Source   string `json:"source,omitempty"`
+	Code     string `json:"code,omitempty"`
+}
+
+// CardFactsGeneric is the generic card's layout input: what an unknown, MCP
+// or not-specially-formatted tool's card prints from its result.
+type CardFactsGeneric struct {
+	StdoutPreview      string             `json:"stdout_preview,omitempty"`
+	PreviewText        string             `json:"preview_text,omitempty"`
+	OmittedBytes       int                `json:"omitted_bytes,omitempty"`
+	StdoutOmittedBytes int                `json:"stdout_omitted_bytes,omitempty"`
+	StderrOmittedBytes int                `json:"stderr_omitted_bytes,omitempty"`
+	FullPath           string             `json:"full_path,omitempty"`
+	TurnDiff           *CardFactsTurnDiff `json:"turn_diff,omitempty"`
+	Output             map[string]any     `json:"output,omitempty"`
+}
+
+// CardFactsTurnDiff is a generic result's turn-diff summary.
+type CardFactsTurnDiff struct {
+	Path        string `json:"path,omitempty"`
+	Added       int    `json:"added,omitempty"`
+	Deleted     int    `json:"deleted,omitempty"`
+	UnifiedDiff string `json:"unified_diff,omitempty"`
 }
 
 // CardFactsFile is a read/write/edit call's file facts.
@@ -174,6 +260,11 @@ type CardFactsFile struct {
 	OmittedBytes int `json:"omitted_bytes,omitempty"`
 	// RetrieveID is the full output's retrieval id, when one was spooled.
 	RetrieveID int64 `json:"retrieve_id,omitempty"`
+	// NoOp marks an edit that changed nothing: the card body is empty.
+	NoOp bool `json:"no_op,omitempty"`
+	// Rest is the fallback reading of a write or edit whose result carried
+	// neither a turn diff nor diagnostics.
+	Rest *ReadableAnswer `json:"rest,omitempty"`
 }
 
 // CardFactsWeb is a web call's facts: a fetch's page or a search's results.
@@ -195,6 +286,9 @@ type CardFactsWeb struct {
 	// Text is a fetch's page text, or a search's raw answer when its results
 	// could not be parsed into rows.
 	Text string `json:"text,omitempty"`
+	// Parsed marks a fetch or search whose payload this build recognized;
+	// an unrecognized one renders the family's fixed failure sentence.
+	Parsed bool `json:"parsed,omitempty"`
 	// Truncated marks a Text cut by MaxCardFactsContentBytes, or results the
 	// provider itself truncated.
 	Truncated bool `json:"truncated,omitempty"`
@@ -257,6 +351,9 @@ type CardFactsPlan struct {
 
 // CardFactsAsk is a user_interaction call's questions and answers.
 type CardFactsAsk struct {
+	// Received marks an output whose answers object this build recognized;
+	// an unrecognized one still has the questions but no answer entries.
+	Received  bool                   `json:"received,omitempty"`
 	Questions []CardFactsAskQuestion `json:"questions,omitempty"`
 	// Answers are in the questions' order; an answer may name a header the
 	// questions did not, when the reply carried one.
@@ -337,6 +434,8 @@ func BuildCardFacts(evt StepEvent) CardFacts {
 	}
 	if errText := strings.TrimSpace(evt.Error); errText != "" {
 		facts.ErrorReason = event.ClassifyToolError(errText)
+		kept, _ := truncateCardContent(errText, MaxCardFactsContentBytes)
+		facts.ErrorText = kept
 	}
 	facts.RetrieveID = int64(intFromAny(evt.Output["retrieve_id"]))
 	facts.Action, facts.Target, facts.Suffix = cardFactsHeader(evt, meta)
@@ -507,7 +606,162 @@ func buildCardFactsResult(evt StepEvent, meta ToolMeta) *CardFactsResult {
 		// the raw answer is the fact a surface can render.
 		res.Generic = buildGenericFacts(evt, name)
 	}
+	if isMemoryCardTool(name) {
+		res.MemoryDetail = buildMemoryDetail(evt, name)
+	}
+	res.Diagnostics = buildDiagnosticsFacts(evt.Output)
+	if genericCardNeeded(name, res, evt) {
+		res.GenericCard = buildGenericCardFacts(evt.Output)
+	}
 	return res
+}
+
+// genericCardNeeded reports whether the old generic body layout is the one a
+// step's card renders: tools without a formatter of their own, plus the
+// malformed-payload fallbacks the specialized formatters hand to the generic
+// layout.
+func genericCardNeeded(name string, res *CardFactsResult, evt StepEvent) bool {
+	switch name {
+	case "read_file", "write_file", "edit_file", "shell", "web_fetch", "web_search",
+		"subagent_run", "subagent_fanout", "subagent_send", "subagent_status",
+		"subagent_wait", "subagent_continue", "subagent_close", "subagent_list",
+		"present_files", "request_permissions", "retrieve_output", "lsp",
+		"memories_list", "memories_read", "memories_search", "memories_add_ad_hoc_note",
+		"skill_publish":
+		return false
+	case "intermediate_tool":
+		action := strings.ToLower(strings.TrimSpace(firstString(evt.Input, "action")))
+		if action == "" {
+			action = strings.ToLower(strings.TrimSpace(stringFromAny(evt.Output["action"])))
+		}
+		return action != "" && action != "append" && action != "read" && action != "clear"
+	case "user_interaction":
+		if res.Ask != nil && (len(res.Ask.Questions) > 0 || len(res.Ask.Answers) > 0) {
+			return false
+		}
+		return len(evt.Output) > 0
+	case "exit_plan_mode":
+		if _, ok := exitPlanModeResult(evt); ok {
+			return false
+		}
+		return strings.TrimSpace(firstString(evt.Output, "output")) != ""
+	case "skill":
+		if res.Skill != nil && res.Meta != nil && strings.EqualFold(strings.TrimSpace(res.Meta.Category), "skill") {
+			return false
+		}
+		return true
+	}
+	return true
+}
+
+// buildDiagnosticsFacts structures the lsp_diagnostics summary an output
+// carries, or nil when there is none.
+func buildDiagnosticsFacts(output map[string]any) *CardFactsDiagnostics {
+	if len(output) == 0 {
+		return nil
+	}
+	summary, ok := extractLSPDiagnosticsSummary(output["lsp_diagnostics"])
+	if !ok || (summary.New == 0 && len(summary.PendingFiles) == 0) {
+		return nil
+	}
+	d := &CardFactsDiagnostics{New: summary.New, Files: summary.Files, PendingFiles: summary.PendingFiles}
+	if len(d.Items) > MaxCardFactsItems {
+		d.Items = d.Items[:MaxCardFactsItems]
+	}
+	for _, item := range summary.Items {
+		if len(d.Items) >= MaxCardFactsItems {
+			break
+		}
+		d.Items = append(d.Items, CardFactsDiagnostic{
+			Path: truncateCardField(item.Path), Severity: truncateCardField(item.Severity),
+			Line: item.Line, Column: item.Column,
+			Message: truncateCardField(item.Message), Source: truncateCardField(item.Source), Code: truncateCardField(item.Code),
+		})
+	}
+	if len(d.PendingFiles) > MaxCardFactsItems {
+		d.PendingFiles = d.PendingFiles[:MaxCardFactsItems]
+	}
+	return d
+}
+
+// buildGenericCardFacts structures a generic result for the generic card
+// layout: previews, omissions, a turn-diff section and the remaining output
+// fields the layout's JSON block prints.
+func buildGenericCardFacts(output map[string]any) *CardFactsGeneric {
+	if len(output) == 0 {
+		return nil
+	}
+	g := &CardFactsGeneric{
+		StdoutPreview:      truncateCardFieldString(trimBlankEdgeLines(stringFromAny(output["stdout_preview"]))),
+		PreviewText:        truncateCardFieldString(trimBlankEdgeLines(stringFromAny(output["preview_text"]))),
+		OmittedBytes:       intFromAny(output["omitted_bytes"]),
+		StdoutOmittedBytes: intFromAny(output["stdout_omitted_bytes"]),
+		StderrOmittedBytes: intFromAny(output["stderr_omitted_bytes"]),
+		FullPath:           truncateCardField(stringFromAny(output["full_path"])),
+	}
+	if summary, ok := extractTurnDiff(output["turn_diff"]); ok {
+		diff := &CardFactsTurnDiff{Path: truncateCardField(summary.Path), Added: summary.Added, Deleted: summary.Deleted}
+		if summary.UnifiedDiff != "" {
+			diff.UnifiedDiff, _ = truncateCardContent(summary.UnifiedDiff, MaxCardFactsContentBytes)
+		}
+		g.TurnDiff = diff
+	}
+	rest := compactExplainableOutput(outputWithout(output, "lsp_diagnostics"))
+	if len(rest) > 0 {
+		g.Output = boundGenericOutput(rest)
+	}
+	return g
+}
+
+func truncateCardFieldString(s string) string {
+	if len(s) <= MaxCardFactsFieldBytes {
+		return s
+	}
+	kept, _ := truncateCardText(s, MaxCardFactsFieldBytes)
+	return kept
+}
+
+// boundGenericOutput bounds one generic output map for the facts document:
+// string values are capped at the content budget and nested maps/slices are
+// walked so a hostile payload cannot outgrow the field limits before the JSON
+// budget sheds it.
+func boundGenericOutput(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[truncateCardField(k)] = boundGenericValue(v, 0)
+	}
+	return out
+}
+
+func boundGenericValue(v any, depth int) any {
+	if depth > 6 {
+		return nil
+	}
+	switch x := v.(type) {
+	case string:
+		kept, _ := truncateCardText(x, MaxCardFactsContentBytes)
+		return kept
+	case []any:
+		if len(x) > MaxCardFactsItems {
+			x = x[:MaxCardFactsItems]
+		}
+		out := make([]any, len(x))
+		for i := range x {
+			out[i] = boundGenericValue(x[i], depth+1)
+		}
+		return out
+	case map[string]any:
+		return boundGenericOutputDepth(x, depth+1)
+	}
+	return v
+}
+
+func boundGenericOutputDepth(m map[string]any, depth int) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = boundGenericValue(v, depth)
+	}
+	return out
 }
 
 func isFileTool(name string) bool {
@@ -532,10 +786,17 @@ func isWebSearchTool(name string) bool {
 }
 
 func buildFileFacts(evt StepEvent, name string) *CardFactsFile {
-	f := &CardFactsFile{Path: firstString(evt.Input, "file_path", "path")}
+	f := &CardFactsFile{}
+	if name == "read_file" || name == "read" {
+		f.Path = readFilePathHint(evt)
+	}
+	if f.Path == "" {
+		f.Path = firstString(evt.Input, "file_path", "path")
+	}
 	if f.Path == "" {
 		f.Path = firstString(evt.Output, "file_path", "abs_path")
 	}
+	f.NoOp = isNoOpEditFileStep(evt, name)
 	if text, ok := evt.Output["preview_text"].(string); ok && strings.TrimSpace(text) != "" {
 		kept, omitted := truncateCardContent(text, MaxCardFactsContentBytes)
 		f.Content, f.Truncated, f.OmittedBytes = kept, omitted > 0, omitted
@@ -554,12 +815,27 @@ func buildFileFacts(evt StepEvent, name string) *CardFactsFile {
 	if len(f.PDFPages) > MaxCardFactsItems {
 		f.PDFPages = f.PDFPages[:MaxCardFactsItems]
 	}
+	if f.Diff == nil && buildDiagnosticsFacts(evt.Output) == nil {
+		rest := compactExplainableOutput(outputWithout(evt.Output, "turn_diff", "lsp_diagnostics"))
+		if len(rest) > 0 {
+			if b, err := json.Marshal(rest); err == nil {
+				if answer, ok := ReadToolAnswer(string(b)); ok {
+					f.Rest = &answer
+				}
+			}
+		}
+	}
 	return f
 }
 
 func buildShellFacts(evt StepEvent) *ShellCard {
 	out := evt.Output
 	card := &ShellCard{}
+	card.ApplyPatch = boolFromAny(out["apply_patch"])
+	card.FullPath = truncateCardField(stringFromAny(out["full_path"]))
+	if meta := shellOutputMetadataOnly(out); len(meta) > 0 {
+		card.OutputMeta = boundGenericOutput(meta)
+	}
 	if text := stringFromAny(out["stdout"]); strings.TrimSpace(text) != "" {
 		kept, _ := truncateCardText(trimBlankEdgeLines(text), MaxCardFactsContentBytes)
 		card.Stdout = kept
@@ -615,8 +891,11 @@ func buildWebFetchFacts(evt StepEvent) *CardFactsWeb {
 		w.ContentType = stringFromAny(payload["content_type"])
 		w.Error = stringFromAny(payload["error"])
 		w.Truncated = boolFromAny(payload["truncated"])
-		if text := stringFromAny(payload["body"]); text != "" {
-			kept, omitted := truncateCardContent(text, MaxCardFactsContentBytes)
+	}
+	if raw, err := json.Marshal(evt.Output); err == nil {
+		if body, ok := FormatWebFetchResult(string(raw)); ok {
+			w.Parsed = true
+			kept, omitted := truncateCardContent(body, MaxCardFactsContentBytes)
 			w.Text, w.OmittedBytes = kept, omitted
 			if omitted > 0 {
 				w.Truncated = true
@@ -628,6 +907,11 @@ func buildWebFetchFacts(evt StepEvent) *CardFactsWeb {
 
 func buildWebSearchFacts(evt StepEvent) *CardFactsWeb {
 	w := &CardFactsWeb{Query: firstString(evt.Input, "query", "q")}
+	if content, err := json.Marshal(evt.Output); err == nil {
+		if body, recognized := FormatWebSearchResult(string(content)); recognized && strings.TrimSpace(body) != "" {
+			w.Parsed = true
+		}
+	}
 	raw := rawAnswerText(evt.Output)
 	payload, ok := decodeWebSearchPayload(raw)
 	if !ok {
@@ -701,6 +985,94 @@ func buildMemoryFacts(evt StepEvent, name string) *ReadableAnswer {
 		return nil
 	}
 	return &answer
+}
+
+func isMemoryCardTool(name string) bool {
+	switch name {
+	case "memories_list", "memories_read", "memories_search", "memories_add_ad_hoc_note":
+		return true
+	}
+	return false
+}
+
+// buildMemoryDetail structures a memories_* result the way the memory card
+// layout reads it, with the same validators the tool's card has always used.
+func buildMemoryDetail(evt StepEvent, name string) *CardFactsMemory {
+	d := &CardFactsMemory{}
+	if name == "memories_add_ad_hoc_note" {
+		if len(evt.Output) == 0 {
+			d.Unreadable = true
+			return d
+		}
+		result, ok := memoryResultPayload(evt.Output)
+		if !ok || !validMemoryAddNoteResult(mapFromAny(result)) {
+			d.Unreadable = true
+			return d
+		}
+		if strings.TrimSpace(stringFromAny(evt.Input["note"])) == "" {
+			d.MissingNote = true
+		}
+		return d
+	}
+	result, ok := memoryResultPayload(evt.Output)
+	if !ok {
+		d.Unreadable = true
+		return d
+	}
+	data := mapFromAny(result)
+	switch name {
+	case "memories_list":
+		if !validMemoryListResult(data) {
+			d.Unreadable = true
+			return d
+		}
+		d.Path = stringFromAny(data["path"])
+		d.NextCursor = stringFromAny(data["next_cursor"])
+		d.Truncated = boolFromAny(data["truncated"])
+		entries := sliceFromAny(data["entries"])
+		if len(entries) > MaxCardFactsItems {
+			entries = entries[:MaxCardFactsItems]
+		}
+		for _, entry := range entries {
+			item := mapFromAny(entry)
+			d.Entries = append(d.Entries, CardFactsMemoryEntry{
+				Path:      stringFromAny(item["path"]),
+				EntryType: stringFromAny(item["entry_type"]),
+			})
+		}
+	case "memories_read":
+		if !validMemoryReadResult(data) {
+			d.Unreadable = true
+			return d
+		}
+		d.Path = stringFromAny(data["path"])
+		d.StartLine = intFromAny(data["start_line_number"])
+		d.Content = stringFromAny(data["content"])
+		d.Truncated = boolFromAny(data["truncated"])
+	case "memories_search":
+		if !validMemorySearchResult(data) {
+			d.Unreadable = true
+			return d
+		}
+		d.Queries = stringSliceFromAny(data["queries"])
+		matches := sliceFromAny(data["matches"])
+		if len(matches) > MaxCardFactsItems {
+			matches = matches[:MaxCardFactsItems]
+		}
+		for _, match := range matches {
+			item := mapFromAny(match)
+			d.Matches = append(d.Matches, CardFactsMemoryMatch{
+				Path:           stringFromAny(item["path"]),
+				Line:           intFromAny(item["match_line_number"]),
+				Content:        stringFromAny(item["content"]),
+				MatchedQueries: stringSliceFromAny(item["matched_queries"]),
+				MatchedTerms:   stringSliceFromAny(item["matched_terms"]),
+			})
+		}
+	default:
+		d.Unreadable = true
+	}
+	return d
 }
 
 func buildTodoFacts(evt StepEvent) *CardFactsTodo {
@@ -784,6 +1156,7 @@ func buildAskFacts(evt StepEvent) *CardFactsAsk {
 	}
 	if payload, err := json.Marshal(evt.Output); err == nil {
 		if answers, ok := parseUserInteractionAnswers(string(payload), 0); ok {
+			ask.Received = true
 			// The reply's keys are the headers as written; the lookup is the
 			// header, case-folded — the same normalization the card body uses.
 			byHeader := make(map[string]userInteractionAnswer, len(answers))
@@ -803,6 +1176,38 @@ func buildAskFacts(evt StepEvent) *CardFactsAsk {
 				}
 				ask.Answers = append(ask.Answers, CardFactsAskAnswer{
 					Header:     truncateCardField(q.Header),
+					Selections: selections,
+					Other:      truncateCardField(answer.Other),
+				})
+			}
+		}
+	}
+	if payload, err := json.Marshal(evt.Output); err == nil {
+		if answers, ok := parseUserInteractionAnswers(string(payload), 0); ok {
+			ask.Received = true
+			asked := make(map[string]bool, len(questions))
+			for _, q := range questions {
+				asked[strings.ToLower(strings.TrimSpace(q.Header))] = true
+			}
+			extra := make([]string, 0, len(answers))
+			for header := range answers {
+				if !asked[strings.ToLower(strings.TrimSpace(header))] {
+					extra = append(extra, header)
+				}
+			}
+			sort.Slice(extra, func(i, j int) bool {
+				return strings.ToLower(strings.TrimSpace(extra[i])) < strings.ToLower(strings.TrimSpace(extra[j]))
+			})
+			for _, header := range extra {
+				answer := answers[header]
+				selections := make([]string, 0, len(answer.Selections))
+				for _, s := range answer.Selections {
+					if v := truncateCardField(s); v != "" {
+						selections = append(selections, v)
+					}
+				}
+				ask.Answers = append(ask.Answers, CardFactsAskAnswer{
+					Header:     truncateCardField(header),
 					Selections: selections,
 					Other:      truncateCardField(answer.Other),
 				})
@@ -994,6 +1399,10 @@ func boundCardFacts(facts CardFacts) CardFacts {
 	facts.Target = truncateCardField(facts.Target)
 	facts.Suffix = truncateCardField(facts.Suffix)
 	facts.ErrorReason = truncateCardField(facts.ErrorReason)
+	keptErr, cutErr := truncateCardText(facts.ErrorText, MaxCardFactsContentBytes)
+	if cutErr > 0 {
+		facts.ErrorText, facts.Truncated = keptErr, true
+	}
 	facts.DenyFeedback = truncateCardField(facts.DenyFeedback)
 	if facts.Result == nil {
 		return facts
@@ -1080,11 +1489,84 @@ func boundCardFacts(facts CardFacts) CardFacts {
 	if res.Generic != nil {
 		*res.Generic = boundReadableAnswer(*res.Generic, &facts)
 	}
+	if res.MemoryDetail != nil {
+		boundCardMemoryDetail(res.MemoryDetail, &facts)
+	}
+	if res.Diagnostics != nil {
+		boundCardDiagnostics(res.Diagnostics, &facts)
+	}
+	if res.GenericCard != nil {
+		boundCardGeneric(res.GenericCard, &facts)
+	}
 	return facts
+}
+
+func boundCardMemoryDetail(d *CardFactsMemory, facts *CardFacts) {
+	d.Path = truncateCardField(d.Path)
+	d.NextCursor = truncateCardField(d.NextCursor)
+	kept, cut := truncateCardText(d.Content, MaxCardFactsContentBytes)
+	if cut > 0 {
+		d.Content, facts.Truncated = kept, true
+	}
+	if len(d.Queries) > MaxCardFactsItems {
+		d.Queries, facts.Truncated = d.Queries[:MaxCardFactsItems], true
+	}
+	if len(d.Entries) > MaxCardFactsItems {
+		d.Entries, facts.Truncated = d.Entries[:MaxCardFactsItems], true
+	}
+	for i := range d.Entries {
+		d.Entries[i].Path = truncateCardField(d.Entries[i].Path)
+		d.Entries[i].EntryType = truncateCardField(d.Entries[i].EntryType)
+	}
+	if len(d.Matches) > MaxCardFactsItems {
+		d.Matches, facts.Truncated = d.Matches[:MaxCardFactsItems], true
+	}
+	for i := range d.Matches {
+		d.Matches[i].Path = truncateCardField(d.Matches[i].Path)
+		kept, cut := truncateCardText(d.Matches[i].Content, MaxCardFactsContentBytes)
+		if cut > 0 {
+			d.Matches[i].Content, facts.Truncated = kept, true
+		}
+	}
+}
+
+func boundCardDiagnostics(d *CardFactsDiagnostics, facts *CardFacts) {
+	if len(d.Items) > MaxCardFactsItems {
+		d.Items, facts.Truncated = d.Items[:MaxCardFactsItems], true
+	}
+	for i := range d.Items {
+		d.Items[i].Path = truncateCardField(d.Items[i].Path)
+		d.Items[i].Severity = truncateCardField(d.Items[i].Severity)
+		d.Items[i].Message = truncateCardField(d.Items[i].Message)
+		d.Items[i].Source = truncateCardField(d.Items[i].Source)
+		d.Items[i].Code = truncateCardField(d.Items[i].Code)
+	}
+	if len(d.PendingFiles) > MaxCardFactsItems {
+		d.PendingFiles, facts.Truncated = d.PendingFiles[:MaxCardFactsItems], true
+	}
+}
+
+func boundCardGeneric(g *CardFactsGeneric, facts *CardFacts) {
+	g.StdoutPreview = truncateCardFieldString(g.StdoutPreview)
+	g.PreviewText = truncateCardFieldString(g.PreviewText)
+	g.FullPath = truncateCardField(g.FullPath)
+	if g.TurnDiff != nil {
+		g.TurnDiff.Path = truncateCardField(g.TurnDiff.Path)
+		kept, cut := truncateCardText(g.TurnDiff.UnifiedDiff, MaxCardFactsContentBytes)
+		if cut > 0 {
+			g.TurnDiff.UnifiedDiff, facts.Truncated = kept, true
+		}
+	}
+	if g.Output != nil {
+		g.Output = boundGenericOutput(g.Output)
+	}
 }
 
 func boundCardFile(f *CardFactsFile, facts *CardFacts) {
 	f.Path = truncateCardField(f.Path)
+	if f.Rest != nil {
+		*f.Rest = boundReadableAnswer(*f.Rest, facts)
+	}
 	if f.Diff != nil {
 		kept, cut := truncateCardText(f.Diff.UnifiedDiff, MaxCardFactsContentBytes)
 		if cut > 0 {

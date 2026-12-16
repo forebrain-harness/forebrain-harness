@@ -104,24 +104,14 @@ func toolStatesOwnDeniedLabel(lower string) bool {
 	}
 }
 
-// StoppedCardSaysNothing reports whether a call a stop settled as canceled
-// would draw a card with nothing in it: a head that names no subject and a body
-// with no output. The surface already says the run was stopped — the
-// conversation's "You stopped this run" / "Run stopped" line, a subagent's
-// "Cancelled" line — so such a card only repeats it (owner 2026-11-23). A card
-// that names its call ("Canceled sleep 30") or carries real output stays.
-func StoppedCardSaysNothing(f DisplayFrame) bool {
-	if !strings.EqualFold(strings.TrimSpace(f.Meta.Status), "canceled") {
+// StoppedCardSaysNothingFacts reports whether a stopped call's card would
+// carry nothing of its own: a head that names no subject. The surface already
+// says the run was stopped, so such a card only repeats it.
+func StoppedCardSaysNothingFacts(f CardFacts) bool {
+	if !strings.EqualFold(strings.TrimSpace(f.Status), "canceled") {
 		return false
 	}
-	// Every stopped call carries the same generic sentence (P4). That sentence
-	// is about the stop, not about this call, so it is not content: a card that
-	// names no subject and holds only it still says nothing (owner rule ①).
-	if body := strings.TrimSpace(f.Content); body != "" && body != StoppedCallDisplayBody {
-		return false
-	}
-	_, target, suffix := DisplayParts(f, "")
-	return strings.TrimSpace(target) == "" && strings.TrimSpace(suffix) == ""
+	return strings.TrimSpace(f.Target) == "" && strings.TrimSpace(f.Suffix) == ""
 }
 
 // ToolStepHeadOnly reports whether a tool step's card is its head alone: the

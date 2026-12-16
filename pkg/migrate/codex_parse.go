@@ -505,8 +505,8 @@ func (p *codexParser) toolOutputRow(item codexToolOutputItem, ts int64) {
 	meta, _ := buildToolMeta(ident.Name, ident.Arguments, "")
 	msg := llm.ToolResultMessage(stepID, llm.Text(body))
 	msg.ToolDisplay = &llm.ToolDisplayState{
-		Body: body, Summary: firstLine(body), ToolMetaJSON: marshalToolMeta(meta),
-		FactsJSON: string(tool.CardFactsJSONFromMeta(meta, true)),
+		ToolMetaJSON: marshalToolMeta(meta),
+		FactsJSON:    string(tool.CardFactsJSONFromMeta(meta, true)),
 	}
 	p.append(parsedRow{
 		Role: llm.RoleTool, Content: body, MessageID: item.ID, SourceUUID: item.ID,

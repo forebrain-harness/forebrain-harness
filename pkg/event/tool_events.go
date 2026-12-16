@@ -37,10 +37,6 @@ type ToolCallStartedPayload struct {
 	ToolName     string         `json:"tool_name,omitempty"`
 	CurrentQuery string         `json:"current_query,omitempty"`
 	Input        map[string]any `json:"input,omitempty"`
-	// Summary is the single line a surface labels the call with ("running git
-	// diff"). The runtime computes it so every surface says the same thing
-	// about the same call.
-	Summary string `json:"summary,omitempty"`
 	// DisplayFacts is the versioned structured card facts (pkg/tool's
 	// CardFacts), marshaled once by the engine and carried verbatim. A reader
 	// that does not know the version — or finds the field missing or
@@ -54,7 +50,7 @@ type ToolCallStartedPayload struct {
 // ToolCallOutputDeltaPayload carries an incremental tool result.
 //
 // A delta is a boundary of a call that is still executing, so it carries the
-// same summary and meta its start did: a surface that joins the call mid-stream
+// same facts and meta its start did: a surface that joins the call mid-stream
 // — or repaints its card from this event — must be able to say what is running
 // and that it is still running, without inferring either.
 type ToolCallOutputDeltaPayload struct {
@@ -62,7 +58,6 @@ type ToolCallOutputDeltaPayload struct {
 	ToolName string `json:"tool_name,omitempty"`
 	Text     string `json:"text,omitempty"`
 	AgentID  string `json:"agent_id,omitempty"`
-	Summary  string `json:"summary,omitempty"`
 	// DisplayFacts is the running call's facts: its identity and header, never
 	// a result — the chunk itself rides Text.
 	DisplayFacts json.RawMessage `json:"display_facts,omitempty"`
@@ -195,7 +190,6 @@ type ToolCallCompletedPayload struct {
 	Output          map[string]any `json:"output,omitempty"`
 	Error           string         `json:"error,omitempty"`
 	ErrorType       string         `json:"error_type,omitempty"`
-	DisplayBody     string         `json:"display_body,omitempty"`
 	ActionID        string         `json:"action_id,omitempty"`
 	ActionKind      string         `json:"action_kind,omitempty"`
 	RetainAsHistory bool           `json:"retain_as_history,omitempty"`

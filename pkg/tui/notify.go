@@ -700,21 +700,28 @@ func (s *ChatSession) notifyToolStepHooks(ctx context.Context, sessionID, runID,
 // apply the same visibility gates and wording — the renderer's contract pins
 // its output to the legacy one — and both carry the step's facts.
 func (s *ChatSession) renderToolStepNotification(sessionID, runID, channel string, evt tool.StepEvent) (tool.RenderedNotification, bool) {
-	if s.Env != nil {
-		if cards := s.Env.StepCards(); cards != nil {
-			return cards.ToolStepNotification(sessionID, runID, channel, evt)
-		}
+	if cards := s.stepCards(); cards != nil {
+		return cards.ToolStepNotification(sessionID, runID, channel, evt)
 	}
-	return tool.BuildRenderedToolStepNotification(sessionID, runID, channel, evt)
+	rendered, ok := tool.BuildToolStepNotification(sessionID, runID, channel, evt)
+	if !ok {
+		return tool.RenderedNotification{}, false
+	}
+	body := s.renderToolStepBody(rendered.Facts, evt)
+	if strings.TrimSpace(body) == "" {
+		if strings.EqualFold(strings.TrimSpace(evt.ToolName), "skill") && strings.TrimSpace(evt.Error) == "" {
+			return tool.RenderedNotification{}, false
+		}
+		body = strings.TrimSpace(evt.Error)
+	}
+	rendered.DisplayBody = body
+	rendered.Input.Message = body
+	return rendered, true
 }
 
-// factsStepBody renders the display body a completed step's facts describe,
-// for a payload that carried facts but stored no body (plan 521C): the card
-// draws what the facts vouch for, and what the facts' bounded contract cannot
-// carry renders from the step event rebuilt out of the payload's own pieces —
-// never the raw model-facing output. The renderer comes from the
-// environment's injection; a session assembled without one keeps the engine
-// formatter, whose output the renderer's parity contract pins.
+// factsStepBody renders a settled step's display body from its facts through
+// the session's injected card renderer (plan 521E): what the facts vouch for,
+// and nothing for a session with no renderer.
 func (s *ChatSession) factsStepBody(factsJSON json.RawMessage, toolName string, input, output map[string]any) string {
 	evt := tool.StepEvent{
 		Kind:     event.RunEventToolCompleted,
@@ -722,25 +729,7 @@ func (s *ChatSession) factsStepBody(factsJSON json.RawMessage, toolName string, 
 		Input:    input,
 		Output:   output,
 	}
-	if s.Env != nil {
-		if cards := s.Env.StepCards(); cards != nil {
-			return cards.StepBody(factsJSON, evt, tool.DefaultMaxFormattedBody)
-		}
-	}
-	return factsStepBodyFromPayload(toolName, input, output)
-}
-
-// factsStepBodyFromPayload is the env-free half of factsStepBody: the step
-// event rebuilt out of a payload's own pieces, rendered by the engine
-// formatter — the writer of the bytes a facts-first body must match.
-func factsStepBodyFromPayload(toolName string, input, output map[string]any) string {
-	body, _ := tool.FormatToolStepResult(tool.StepEvent{
-		Kind:     event.RunEventToolCompleted,
-		ToolName: strings.TrimSpace(toolName),
-		Input:    input,
-		Output:   output,
-	}, tool.DefaultMaxFormattedBody)
-	return strings.TrimSpace(body)
+	return s.renderToolStepBody(factsJSON, evt)
 }
 
 func stepRequiresApprovalStepEvent(evt tool.StepEvent) bool {
@@ -1062,30 +1051,26 @@ func (s *ChatSession) publishRunEvent(ctx context.Context, evt event.RunEvent) e
 	case event.RunEventToolStarted:
 		var p event.ToolCallStartedPayload
 		if json.Unmarshal(evt.Payload, &p) == nil {
-			msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, firstNonEmpty(p.Summary, p.Description), p.ToolMeta, evt.Type)
+			summary := firstNonEmpty(factsSummaryFromJSON(p.DisplayFacts), p.Description)
+			msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, summary, p.ToolMeta, evt.Type)
 			msg.Msg.Facts = p.DisplayFacts
 			s.notifyUIForSession(evt.SessionID, msg)
 		}
 	case event.RunEventToolCompleted:
 		var p event.ToolCallCompletedPayload
 		if json.Unmarshal(evt.Payload, &p) == nil {
-			msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, firstNonEmpty(p.Summary, p.Description), p.ToolMeta, evt.Type)
-			msg.Msg.Content = p.DisplayBody
+			summary := firstNonEmpty(factsSummaryFromJSON(p.DisplayFacts), p.Description)
+			msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, summary, p.ToolMeta, evt.Type)
 			msg.Msg.Facts = p.DisplayFacts
+			msg.Msg.Content = s.factsStepBody(p.DisplayFacts, p.ToolName, p.ToolMeta.Input, p.Output)
 			msg.Msg.Duration = time.Duration(p.DurationSeconds * float64(time.Second))
 			msg.Msg.RetainAsHistory = p.RetainAsHistory
-			// A completed step whose payload carried facts but no stored body
-			// still draws its card from the facts — never its raw model-facing
-			// output (plan 521C).
-			if strings.TrimSpace(msg.Msg.Content) == "" && len(p.DisplayFacts) > 0 {
-				msg.Msg.Content = s.factsStepBody(p.DisplayFacts, p.ToolName, p.ToolMeta.Input, p.Output)
-			}
 			s.notifyUIForSession(evt.SessionID, msg)
 		}
 	case event.RunEventToolOutputDelta:
 		var p event.ToolCallOutputDeltaPayload
 		if json.Unmarshal(evt.Payload, &p) == nil && p.Text != "" {
-			msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, p.Summary, p.ToolMeta, evt.Type)
+			msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, factsSummaryFromJSON(p.DisplayFacts), p.ToolMeta, evt.Type)
 			msg.Msg.Content = p.Text
 			msg.Msg.Facts = p.DisplayFacts
 			msg.Msg.ToolOutputDelta = true

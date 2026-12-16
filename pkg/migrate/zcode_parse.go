@@ -437,8 +437,8 @@ func (p *zcodeSessionParser) toolRows(part zcodePart, model, usage string, ts in
 	}
 	result := llm.ToolResultMessage(stepID, llm.Text(body))
 	result.ToolDisplay = &llm.ToolDisplayState{
-		Body: preview, Summary: firstLine(preview), ToolMetaJSON: marshalToolMeta(meta),
-		FactsJSON: string(tool.CardFactsJSONFromMeta(meta, true)),
+		ToolMetaJSON: marshalToolMeta(meta),
+		FactsJSON:    string(tool.CardFactsJSONFromMeta(meta, true)),
 	}
 	p.appendRow(parsedRow{
 		Role: llm.RoleTool, Content: body, MessageID: part.ID + "-result", SourceUUID: part.ID + "-result",

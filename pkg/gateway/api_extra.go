@@ -2291,38 +2291,13 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 		RunID        string             `json:"run_id,omitempty"`
 		Origin       string             `json:"origin,omitempty"`
 		Attachments  []chatAttachment   `json:"attachments,omitempty"`
-		// Header is a tool row's card header, worded by the engine exactly as the
-		// terminal words it (tool.DisplayHeader).
-		Header string `json:"header,omitempty"`
-		// HeaderParts is the same header in its four parts, for a surface that
-		// lays the header out itself; CallHeaderList is, on an assistant row, the
-		// header each call it issued would carry if it never ran, as a list —
-		// the web camel-cases response keys deeply, which rewrites a call id
-		// used as a map key, so new fields carry ids as list entries.
-		HeaderParts    *tool.HeaderParts `json:"header_parts,omitempty"`
-		CallHeaderList []callHeaderEntry `json:"call_header_list,omitempty"`
-		// ShellCard is a shell row's facts (streams, exit code, truncation
-		// counts, changed files), read back by the engine from the same body
-		// the live card rendered; FileDiff is a file tool row's turn diff,
-		// read the same way.
-		ShellCard *tool.ShellCard `json:"shell_card,omitempty"`
-		FileDiff  *tool.FileDiff  `json:"file_diff,omitempty"`
-		// ReadableAnswer is a row whose stored body is the tool's answer
-		// itself — the generic formatter's envelope, or what a migrated
-		// session recorded — read as its fields or its text.
-		ReadableAnswer *tool.ReadableAnswer `json:"readable_answer,omitempty"`
-		// CardFacts is a tool row's versioned card facts (plan 521A's
-		// CardFacts), read back from the row's own display part and carried as
-		// the JSON object the engine built (plan 521B) — the same document
-		// the live step carries under card_facts. A row written before facts
-		// existed carries none, and the page reads the legacy fields above.
+		// CardFacts is a tool row's versioned card facts (tool.CardFacts),
+		// read back from the row's own display part and carried as the JSON
+		// object the engine built — the same document the live step carries
+		// under card_facts, and the only card data the page reads (plan 521E).
 		CardFacts json.RawMessage `json:"card_facts,omitempty"`
-		// Error is a failed tool row's reason, read back out of the body the
-		// engine stored (the failure envelope) exactly as the live card's
-		// error line read it, with the "tool <name>: " prefix the model's
-		// copy carries stripped. Absent on every other row: a page that
-		// reloads a failure must show the same sentence it showed live,
-		// without re-rendering the envelope as Markdown.
+		// Error is a failed tool row's raw reason, carried in the facts as
+		// error_text. Absent on every other row.
 		Error string `json:"error,omitempty"`
 		// SubagentCall is a tool row's card facts: what the subagent_* call
 		// it answered was about, derived once by the engine so the reloaded
@@ -2452,10 +2427,6 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 	// carrying the run's clock and its checklist facts, read from that run's
 	// plan events so replay and live agree by construction.
 	workedLines := turn.RunWorkedLines(turns)
-	// Paths in a card's header are shown relative to the conversation's own
-	// directory — the project root — and absolute only outside it.
-	// It is looked up once, and only if a row has a card to head.
-	displayRoot := sync.OnceValue(func() string { return s.sessionDisplayRoot(r.Context(), sid) })
 	for i, t := range turns {
 		for _, row := range compactionsBefore[t.RowID] {
 			out = append(out, msg{Role: "compaction", Compaction: &row})
@@ -2495,31 +2466,13 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 			}
 			switch strings.ToLower(strings.TrimSpace(t.Role)) {
 			case "tool":
-				header, parts, body, toolName := storedToolRowHeaderParts(displayRoot(), t.PartsJSON, t.ToolMetaJSON, time.Duration(t.ExecDurationMs)*time.Millisecond)
-				m.Header = header
-				if parts.Action != "" {
-					m.HeaderParts = &parts
-				}
 				m.CardFacts = storedToolCardFacts(t.PartsJSON)
-				if card := shellCardFor(toolName, body); card != nil {
-					m.ShellCard = card
-				}
-				if diff := fileDiffFor(toolName, body); diff != nil {
-					m.FileDiff = diff
-				}
 				toolMeta := storedToolRowMeta(t.PartsJSON, t.ToolMetaJSON)
-				m.ReadableAnswer = readableAnswerFor(toolName, body, toolMeta.Input)
-				// A failed call's reason, read back the way the live card read
-				// it: the body's envelope inverted, then the model's own "tool
-				// <name>: " prefix removed so a row persisted before the
-				// executor stopped writing one reloads clean too.
 				if strings.EqualFold(strings.TrimSpace(toolMeta.Status), "failed") {
-					if reason, ok := tool.FailedToolDisplayReason(body); ok {
-						m.Error = strings.TrimSpace(strings.TrimPrefix(reason, "tool "+toolName+": "))
+					if facts, ok := tool.ParseCardFacts(m.CardFacts); ok {
+						m.Error = strings.TrimSpace(facts.ErrorText)
 					}
 				}
-			case "assistant":
-				m.CallHeaderList = canceledCallHeaderList(displayRoot, t.PartsJSON)
 			}
 			// A tool row's Content is the model-facing result — for a shell,
 			// the JSON map with its stdout — and the page draws that row from

@@ -489,21 +489,25 @@ func (s *ChatSession) runAuditStepHook(sessionID string, prev func() tool.StepHo
 				// Populate Content on the completed phase so the subagent's per-agent
 				// view shows the tool's actual output. The started phase stays empty:
 				// the renderer shows no body for a running/pending tool.
+				factsJSON := tool.CardFactsJSON(evt)
 				body := ""
 				if evt.Kind == event.RunEventToolOutputDelta {
 					body, _ = evt.Output["chunk"].(string)
 				} else if evt.Kind == event.RunEventToolCompleted {
-					formatted, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
-					body = strings.TrimSpace(formatted)
+					body = s.renderToolStepBody(factsJSON, evt)
 				}
 				meta := tool.BuildToolMeta(evt)
+				summary := factsSummaryFromJSON(factsJSON)
+				if summary == "" {
+					summary = strings.TrimSpace(tool.SummarizeToolStep(evt))
+				}
 				s.notifyUIForSession(sid, NewMessageMsg{Msg: Message{
 					Kind:            MsgKindTool,
 					StepID:          evt.StepID,
 					ToolName:        evt.ToolName,
 					Content:         body,
-					Summary:         strings.TrimSpace(tool.SummarizeToolStep(evt)),
-					Facts:           tool.CardFactsJSON(evt),
+					Summary:         summary,
+					Facts:           factsJSON,
 					ToolMeta:        meta,
 					ToolPhase:       evt.Kind,
 					ToolOutputDelta: evt.Kind == event.RunEventToolOutputDelta,
@@ -1417,24 +1421,34 @@ func (s *ChatSession) notifyToolApprovalDenied(p *chatApprovalResume, actionID s
 	if status == "denied" && deliveredReview {
 		return
 	}
-	content := ""
-	if status == "denied" {
-		content = tool.DeniedToolDisplayBody(toolName, input, feedback)
-		// The refused call's card comes from the same constructor the runtime's
-		// own denied step and the in-place answer's card use, so the live card,
-		// a reload and the web all carry the user's words on the meta (plan 154).
-		meta = tool.BuildToolMeta(tool.DeniedToolStep(stepID, toolName, input, feedback))
-	} else {
-		// A cancelled call never ran and says nothing of its own: the stop
-		// line is the surface's account of it.
+	// The refused call's card comes from the same constructor the runtime's
+	// own denied step and the in-place answer's card use, so the live card,
+	// a reload and the web all carry the user's words on the meta (plan 154).
+	refused := tool.DeniedToolStep(stepID, toolName, input, feedback)
+	if status == "canceled" {
+		// A cancelled call never ran; its card carries the canceled status and
+		// no words.
+		refused = tool.StepEvent{
+			Kind:     tool.StepKindToolCompleted,
+			StepID:   stepID,
+			ToolName: toolName,
+			Input:    input,
+			Canceled: true,
+		}
+	}
+	meta = tool.BuildToolMeta(refused)
+	if strings.TrimSpace(meta.Status) == "" {
 		meta.Status = status
 	}
+	factsJSON := tool.CardFactsJSON(refused)
+	content := s.renderToolStepBody(factsJSON, refused)
 	s.notifyUI(NewMessageMsg{Msg: Message{
 		Kind:      MsgKindTool,
 		StepID:    stepID,
 		ToolName:  toolName,
 		FilePath:  extractFilePathFromInput(input),
 		Content:   content,
+		Facts:     factsJSON,
 		ToolMeta:  meta,
 		ToolPhase: event.RunEventToolCompleted,
 		RunID:     p.RunID,

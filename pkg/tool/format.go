@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
@@ -22,33 +21,6 @@ import (
 )
 
 const DefaultMaxFormattedBody = 120_000
-
-// PlanReviewDeliveredDisplayKey is the delivery drop key carried as the body
-// of a plan-review gate's persisted denial display: a gate closed by review
-// delivery — never by the user — writes exactly this sentence, and no surface
-// renders it. The TUI's and the web's replay projections recognize the key
-// and drop the whole row, which is the value's only surviving role: only the
-// delivery's persistence path writes it.
-const PlanReviewDeliveredDisplayKey = "Plan review delivered — the planner is revising the plan."
-
-// SteerPreemptedDisplayKey is the display body persisted for a tool call the
-// run never started because a queued user message took the turn first. No
-// surface renders it: the TUI's and the web's replay projections drop the row
-// whole, the same way they drop PlanReviewDeliveredDisplayKey.
-const SteerPreemptedDisplayKey = "Not run — a queued user message took the turn first."
-
-// RejectionStoppedDisplayKey is the display body persisted for a tool call the
-// run never started because a refusal without words stopped the turn. No
-// surface renders it, like SteerPreemptedDisplayKey: the call never ran, and
-// the refusal's own card already says what happened.
-const RejectionStoppedDisplayKey = "Not run — the user refused a call in this response and stopped the turn."
-
-// CancelledBeforeStartDisplayKey is the display body persisted for a tool call
-// the run never started because the turn was cancelled first — Esc while an
-// earlier call of the same response was running. No surface renders it, like
-// SteerPreemptedDisplayKey: the call never ran, and the user never saw it
-// start, so a replay must not draw it as a call that ran.
-const CancelledBeforeStartDisplayKey = "Not run — the turn was cancelled before this call started."
 
 const (
 	// RejectedStopText is what a primary agent's call refused without words
@@ -88,22 +60,6 @@ func RejectionText(subagent bool, feedback string) string {
 // question can play back what it asked; feedback is the user's own words from
 // the refusal. It is display only: the model still receives the instruction
 // text the denial result's content carries.
-func DeniedToolDisplayBody(toolName string, input map[string]any, feedback string) string {
-	switch {
-	case strings.EqualFold(strings.TrimSpace(toolName), "exit_plan_mode"):
-		if feedback = strings.TrimSpace(feedback); feedback != "" {
-			return feedback
-		}
-		return "(no output)"
-	case strings.EqualFold(strings.TrimSpace(toolName), "request_permissions"):
-		return "The user did not approve the requested permissions"
-	case strings.EqualFold(strings.TrimSpace(toolName), "user_interaction"):
-		return userInteractionDeclinedBody(input)
-	default:
-		return ""
-	}
-}
-
 // DeniedToolStep is the completed step of a call the user refused (see
 // StepEvent.Denied). The runtime emits it where it injects the denial result
 // and derives that result's persisted display from it, so the card a live
@@ -130,198 +86,28 @@ func NormalizeToolStepForDisplay(evt StepEvent) StepEvent {
 	return evt
 }
 
-func FormatToolStepResult(evt StepEvent, maxBytes int) (formatted string, truncated bool) {
-	evt = NormalizeToolStepForDisplay(evt)
-	if maxBytes <= 0 {
-		maxBytes = DefaultMaxFormattedBody
-	}
-	toolName := strings.TrimSpace(evt.ToolName)
-	if toolName == "" {
-		return "", false
-	}
-	kind := strings.TrimSpace(evt.Kind)
-	if kind == StepKindToolStarted || kind == StepKindToolParallelStarted {
-		return "", false
-	}
-	// A refused call never ran; its body is the refusal's own sentence.
-	if evt.Denied {
-		return DeniedToolDisplayBody(toolName, evt.Input, evt.DenyFeedback), false
-	}
-	// A stopped call ended early: it says that, not the executor's error,
-	// which rides on the event for the audit alone. This branch sits ahead of
-	// the skill and error bodies below for that reason — a cancelled skill
-	// load and a cancelled shell call are the same stop to the reader.
-	if evt.Canceled {
-		return StoppedCallDisplayBody, false
-	}
-	if stepRequiresApproval(evt) {
-		return "", false
-	}
-	// A skill step (an explicit invocation or a loaded skill's root SKILL.md
-	// read) carries one semantic body naming its source; on failure the raw
-	// error rides below it verbatim. Only failed and completed steps say so —
-	// any other status falls through to the ordinary tool rendering. The
-	// skill's activation body, JSON envelope or file preview never appears
-	// here.
-	if _, path, ok := skillStepMetadata(evt); ok {
-		if strings.TrimSpace(evt.Error) != "" {
-			return skillLoadDisplayBody(evt, path), false
-		}
-		switch strings.TrimSpace(evt.Kind) {
-		case StepKindToolCompleted, StepKindToolParallelCompleted:
-			return skillLoadDisplayBody(evt, path), false
-		}
-	}
-	if strings.TrimSpace(evt.Error) != "" {
-		sb := strings.Builder{}
-		sb.WriteString("**error** (")
-		sb.WriteString(toolName)
-		sb.WriteString(")\n\n")
-		sb.WriteString("```\n")
-		sb.WriteString(evt.Error)
-		sb.WriteString("\n```")
-		return clampBody(sb.String(), maxBytes)
-	}
-	// A successful edit_file replacement can produce the same bytes as the
-	// original file. Keep the completed tool card, but do not expose its empty
-	// turn-diff envelope (or the remaining transport metadata) as UI output.
-	if isNoOpEditFileStep(evt, toolName) {
-		return "", false
-	}
-	var body string
-	switch toolName {
-	case "read_file":
-		body, truncated = formatReadFileStep(evt, maxBytes)
-	case "write_file", "edit_file":
-		body, truncated = formatFileChangeStep(evt, maxBytes)
-	case "shell":
-		body, truncated = formatShellStep(evt, maxBytes)
-	case "web_fetch":
-		body, truncated = formatWebFetchStep(evt, maxBytes)
-	case "web_search":
-		body, truncated = formatWebSearchStep(evt, maxBytes)
-	case "subagent_run", "subagent_fanout", "subagent_send", "subagent_status",
-		"subagent_wait", "subagent_continue", "subagent_close", "subagent_list":
-		body, truncated = formatSubagentCallStep(evt, maxBytes)
-	case "intermediate_tool":
-		body, truncated = formatIntermediateToolStep(evt, maxBytes)
-	case "present_files":
-		body, truncated = formatPresentFilesStep(evt, maxBytes)
-	case "exit_plan_mode":
-		body, truncated = formatExitPlanModeStep(evt, maxBytes)
-	case "user_interaction":
-		body, truncated = formatUserInteractionStep(evt, maxBytes)
-	case "request_permissions":
-		body, truncated = formatRequestPermissionsStep(evt, maxBytes)
-	case "retrieve_output":
-		body, truncated = formatRetrieveOutputStep(evt, maxBytes)
-	case "lsp":
-		body, truncated = formatLSPStep(evt, maxBytes)
-	case "memories_list", "memories_read", "memories_search", "memories_add_ad_hoc_note":
-		body, truncated = formatMemoryToolStep(evt, toolName, maxBytes)
-	case "skill_publish":
-		body, truncated = formatSkillPublishStep(evt, maxBytes)
-	default:
-		body, truncated = formatGenericToolStep(evt, toolName, maxBytes)
-	}
-	return body, truncated
-}
-
-// failedToolEnvelopeHeading is what a failed tool's shared body opens with.
-const failedToolEnvelopeHeading = "**error**"
-
 // FailedToolDisplayReason reads the reason back out of a failed tool's shared
 // body — the inverse of the envelope FormatToolStepResult writes — so a surface
 // that kept only the body (a replayed row) shows the reader the same sentence
 // the live card showed, tool name and all absent. ok is false when the content
 // is not that envelope, which is every body that was not written by the failure
 // path.
-func FailedToolDisplayReason(body string) (string, bool) {
-	trimmed := strings.TrimSpace(body)
-	if !strings.HasPrefix(strings.ToLower(trimmed), failedToolEnvelopeHeading) {
-		return "", false
-	}
-	heading := trimmed
-	remainder := ""
-	if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
-		heading = strings.TrimSpace(trimmed[:idx])
-		remainder = strings.TrimSpace(trimmed[idx+1:])
-	}
-	// The envelope's own shape: a heading, then the reason in a fence.
-	if fenced := firstFencedBody(remainder); fenced != "" {
-		return fenced, true
-	}
-	if remainder != "" {
-		return remainder, true
-	}
-	// The one-line shape a migrated row can carry: `**error** (tool) reason`.
-	inline := strings.TrimSpace(heading[len(failedToolEnvelopeHeading):])
-	if strings.HasPrefix(inline, "(") {
-		if idx := strings.IndexByte(inline, ')'); idx >= 0 {
-			inline = strings.TrimSpace(inline[idx+1:])
-		}
-	}
-	if inline != "" {
-		return inline, true
-	}
-	return "", false
-}
-
 // skillLoadDisplayBody is the semantic text a completed or failed skill step
 // carries as its user-visible body. It names where the skill was loaded from
 // and, on failure, the raw error as-is: error text is what diagnosis needs, and
 // any rewriting risks hiding exactly the detail that mattered. The absolute
 // path is intentional — this layer has no cwd — and each surface shortens it
 // for display.
-func skillLoadDisplayBody(evt StepEvent, path string) string {
-	if strings.TrimSpace(evt.Error) != "" {
-		return "Failed to load from " + path + "\n" + evt.Error
-	}
-	return "Loaded from " + path
-}
-
 // formatSkillPublishStep is a completed publish's body: the one sentence a
 // person needs — what version was written and when it takes effect — instead of
 // the output map behind it. The version is the fact the head also names; a
 // publish that reported none still says what happened.
-func formatSkillPublishStep(evt StepEvent, maxBytes int) (string, bool) {
-	version, _ := firstInt(evt.Output, "skill_version")
-	if version <= 0 {
-		return clampBody("Published. It takes effect in the next session.", maxBytes)
-	}
-	return clampBody(fmt.Sprintf("v%d published. It takes effect in the next session.", version), maxBytes)
-}
-
 // formatFileChangeStep renders write_file/edit_file's body: its turn diff and
 // any diagnostics. The metadata fields status/abs_path/replaced stay out of
 // the card — the head names the file and the diff shows the change — so the
 // Web and VS Code cards draw the diff block alone, with no trailing output:
 // JSON block. A payload with neither a diff nor diagnostics (for example a
 // malformed turn_diff) still reads as field rows.
-func formatFileChangeStep(evt StepEvent, maxBytes int) (string, bool) {
-	var sb strings.Builder
-	if section := turnDiffSection(evt.Output); section != "" {
-		sb.WriteString(section)
-		sb.WriteString("\n\n")
-	}
-	if section := lspDiagnosticsSection(evt.Output); section != "" {
-		sb.WriteString(section)
-		sb.WriteString("\n\n")
-	}
-	if sb.Len() == 0 {
-		rest := compactExplainableOutput(outputWithout(evt.Output, "turn_diff", "lsp_diagnostics"))
-		if len(rest) > 0 {
-			if b, err := json.Marshal(rest); err == nil {
-				if answer, ok := ReadToolAnswer(string(b)); ok {
-					sb.WriteString(answer.String())
-					sb.WriteString("\n\n")
-				}
-			}
-		}
-	}
-	return clampBody(strings.TrimRight(sb.String(), "\n"), maxBytes)
-}
-
 func BuildToolMeta(evt StepEvent) ToolMeta {
 	evt = NormalizeToolStepForDisplay(evt)
 	meta := ToolMeta{
@@ -595,6 +381,41 @@ func SummarizeToolStep(evt StepEvent) string {
 	return invocation
 }
 
+// readImageStepSummary names a read image the way a one-line tool summary
+// does: the file it read and its encoded size.
+func readImageStepSummary(evt StepEvent) string {
+	label := strings.TrimSpace(pathBaseOrPath(readFilePathHint(evt)))
+	if label == "" {
+		label = "image"
+	}
+	return "Read " + label + " image " + formatBytes(intFromAny(evt.Output["image_bytes"]))
+}
+
+// isImageReadStep reports whether a read_file step handed back an image.
+func isImageReadStep(evt StepEvent) bool {
+	return evt.Output != nil && strings.TrimSpace(stringFromAny(evt.Output["preview_kind"])) == "image"
+}
+
+// isPdfReadStep reports whether a read_file step is a PDF read.
+func isPdfReadStep(evt StepEvent) bool {
+	return evt.Output != nil && intFromAny(evt.Output["pdf_page_count"]) > 0
+}
+
+// readPdfStepSummary names a read PDF the way a one-line tool summary does.
+func readPdfStepSummary(evt StepEvent) string {
+	label := strings.TrimSpace(pathBaseOrPath(readFilePathHint(evt)))
+	if label == "" {
+		label = "pdf"
+	}
+	pageCount := intFromAny(evt.Output["pdf_page_count"])
+	summary := "Read " + label + " PDF " + strconv.Itoa(pageCount) + " pages"
+	if rendered := intFromAny(evt.Output["pdf_rendered"]); rendered > 0 && rendered < pageCount {
+		pages := intsFromAny(evt.Output["pdf_pages"])
+		summary += " rendered pages " + strconv.Itoa(pages[0]) + "-" + strconv.Itoa(pages[len(pages)-1])
+	}
+	return summary
+}
+
 // subagentTaskCountLabel is the "<N> [<type>] task(s)" every subagent card
 // header is built from: the type appears when every task runs as the same
 // known type. The summary and the terminal's card header say the same words.
@@ -717,105 +538,22 @@ func requestPermissionsCompletionSummary(evt StepEvent, invocation string) strin
 	}
 }
 
-func formatReadFileStep(evt StepEvent, maxBytes int) (string, bool) {
-	// An image read has no body to show: one line naming the file, its pixel
-	// size and its encoded size. It must never fall through to the JSON dump
-	// below, whose only content would be the same metadata in a worse shape.
-	if isImageReadStep(evt) {
-		return clampBody(readImageStepLine(evt), maxBytes)
-	}
-	pathHint := readFilePathHint(evt)
-	lang := "text"
-	if pathHint != "" {
-		lang = chromaLangFromPath(pathHint)
-	}
-	var body string
-	if evt.Output != nil {
-		if rt, ok := evt.Output["preview_text"].(string); ok {
-			body = rt
-		}
-	}
-	if strings.TrimSpace(body) == "" {
-		sb := strings.Builder{}
-		sb.WriteString("_(no file body in step payload)_\n\n")
-		if pathHint != "" {
-			sb.WriteString("path: `")
-			sb.WriteString(pathHint)
-			sb.WriteString("`\n\n")
-		}
-		if evt.Output != nil {
-			if b, err := json.MarshalIndent(evt.Output, "", "  "); err == nil {
-				sb.WriteString("```json\n")
-				sb.WriteString(string(b))
-				sb.WriteString("\n```")
-			}
-		}
-		return clampBody(sb.String(), maxBytes)
-	}
-	out := fmt.Sprintf("path: `%s`\n\n```%s\n%s\n```", pathHint, lang, body)
-	return clampBody(out, maxBytes)
-}
-
 // readImageStepSummary names a read image the way a one-line tool summary
 // does: the file it read and its encoded size.
-func readImageStepSummary(evt StepEvent) string {
-	label := strings.TrimSpace(pathBaseOrPath(readFilePathHint(evt)))
-	if label == "" {
-		label = "image"
-	}
-	return "Read " + label + " image " + formatBytes(intFromAny(evt.Output["image_bytes"]))
-}
-
 // isImageReadStep reports whether a read_file step handed back an image. Its
 // surface output is marked preview_kind=image and carries no text body.
-func isImageReadStep(evt StepEvent) bool {
-	return evt.Output != nil && strings.TrimSpace(stringFromAny(evt.Output["preview_kind"])) == "image"
-}
-
 // readImageStepLine is the one-line body for an image read: the absolute path,
 // the pixel dimensions, and the encoded size (with a note when it was
 // downscaled to fit). It never carries base64.
-func readImageStepLine(evt StepEvent) string {
-	path := strings.TrimSpace(stringFromAny(evt.Output["abs_path"]))
-	if path == "" {
-		path = readFilePathHint(evt)
-	}
-	width := intFromAny(evt.Output["image_width"])
-	height := intFromAny(evt.Output["image_height"])
-	line := fmt.Sprintf("path: `%s` image %dx%d %s", path, width, height, formatBytes(intFromAny(evt.Output["image_bytes"])))
-	if boolFromAny(evt.Output["image_scaled"]) {
-		line += " scaled"
-	}
-	return line
-}
-
 // isPdfReadStep reports whether a read_file step is a PDF read: a step that
 // carries the document's page facts. The page facts are what distinguish it
 // from a plain image read while both share one card, and they are the only
 // marker an empty PDF read (no image keys, nothing rendered) has.
-func isPdfReadStep(evt StepEvent) bool {
-	return evt.Output != nil && intFromAny(evt.Output["pdf_page_count"]) > 0
-}
-
 // readPdfStepSummary names a read PDF the way a one-line tool summary does: the
 // document and its page count, and, when only some pages were rendered, the
 // page range shown — the real page numbers from pdf_pages, not a window that
 // assumes page 1. pdf_pages and pdf_page_count are written by the same
 // pdfReadOutput call, so a step that passes the gate always has both.
-func readPdfStepSummary(evt StepEvent) string {
-	label := strings.TrimSpace(pathBaseOrPath(readFilePathHint(evt)))
-	if label == "" {
-		label = "pdf"
-	}
-	pageCount := intFromAny(evt.Output["pdf_page_count"])
-	summary := "Read " + label + " PDF " + strconv.Itoa(pageCount) + " pages"
-	if rendered := intFromAny(evt.Output["pdf_rendered"]); rendered > 0 && rendered < pageCount {
-		pages := intsFromAny(evt.Output["pdf_pages"])
-		summary += " rendered pages " + strconv.Itoa(pages[0]) + "-" + strconv.Itoa(pages[len(pages)-1])
-	}
-	return summary
-}
-
 func readFilePathHint(evt StepEvent) string {
 	// A read whose path was repaired into the skill catalog read a different
 	// file than the one in the arguments; show the file that was read.
@@ -894,126 +632,6 @@ func fenceFor(text string) string {
 		}
 	}
 	return strings.Repeat("`", longest)
-}
-
-func formatShellStep(evt StepEvent, maxBytes int) (string, bool) {
-	sb := strings.Builder{}
-	sb.WriteString("**shell**\n\n")
-	applyPatch := boolFromAny(evt.Output["apply_patch"])
-	// An apply_patch card never shows the command: the patch itself is the
-	// change, and it is shown below as diff blocks. The full command still
-	// rides the card header.
-	if len(evt.Input) > 0 && !applyPatch {
-		if b, err := json.MarshalIndent(evt.Input, "", "  "); err == nil {
-			sb.WriteString("input:\n\n```json\n")
-			sb.WriteString(string(b))
-			sb.WriteString("\n```\n\n")
-		}
-	}
-	if len(evt.Output) > 0 {
-		stdout := trimBlankEdgeLines(stringFromAny(evt.Output["stdout"]))
-		stderr := trimBlankEdgeLines(stringFromAny(evt.Output["stderr"]))
-		if stdout != "" {
-			fence := fenceFor(stdout)
-			sb.WriteString("stdout:\n\n")
-			sb.WriteString(fence)
-			sb.WriteString(shellOutputLang(evt, stdout))
-			sb.WriteString("\n")
-			sb.WriteString(stdout)
-			sb.WriteString("\n")
-			sb.WriteString(fence)
-			sb.WriteString("\n\n")
-		}
-		if stderr != "" {
-			fence := fenceFor(stderr)
-			sb.WriteString("stderr:\n\n")
-			sb.WriteString(fence)
-			sb.WriteString("text\n")
-			sb.WriteString(stderr)
-			sb.WriteString("\n")
-			sb.WriteString(fence)
-			sb.WriteString("\n\n")
-		}
-		if note := omittedBytesNote(evt.Output); note != "" {
-			sb.WriteString(note)
-			sb.WriteString("\n\n")
-		}
-		if blocks, ok := shellDiffBlocks(evt.Output); ok {
-			budget := maxBytes - sb.Len() - 4096 // leave room for the metadata block and the diagnostics
-			if budget <= 0 {
-				budget = 1 // headers only
-			}
-			if section := diffBlocksMarkdown(blocks, budget); section != "" {
-				sb.WriteString(section)
-				sb.WriteString("\n\n")
-			}
-		}
-		renderOutput := shellOutputMetadataOnly(evt.Output)
-		if len(renderOutput) > 0 {
-			if b, err := json.MarshalIndent(renderOutput, "", "  "); err == nil {
-				sb.WriteString("output:\n\n```json\n")
-				sb.WriteString(string(b))
-				sb.WriteString("\n```")
-			}
-		}
-	}
-	if diagSection := lspDiagnosticsSection(evt.Output); diagSection != "" {
-		sb.WriteString("\n\n")
-		sb.WriteString(diagSection)
-	}
-	return clampBody(sb.String(), maxBytes)
-}
-
-func shellOutputLang(evt StepEvent, stdout string) string {
-	command := strings.ToLower(strings.TrimSpace(stringFromAny(evt.Input["command"])))
-	text := strings.TrimSpace(stdout)
-	if strings.HasPrefix(text, "diff --git ") ||
-		strings.HasPrefix(text, "--- ") ||
-		strings.HasPrefix(command, "git diff") {
-		return "diff"
-	}
-	return "text"
-}
-
-func formatMemoryToolStep(evt StepEvent, tool string, maxBytes int) (string, bool) {
-	if tool == "memories_add_ad_hoc_note" {
-		if len(evt.Output) == 0 {
-			return "Memory tool returned an unreadable note result.", false
-		}
-		result, ok := memoryResultPayload(evt.Output)
-		if !ok || !validMemoryAddNoteResult(mapFromAny(result)) {
-			return "Memory tool returned an unreadable note result.", false
-		}
-		note := stringFromAny(evt.Input["note"])
-		if strings.TrimSpace(note) == "" {
-			return "Memory tool returned a note result without displayable content.", false
-		}
-		return clampBody(note, maxBytes)
-	}
-	result, ok := memoryResultPayload(evt.Output)
-	if !ok {
-		return "Memory tool returned an unreadable result.", false
-	}
-	data := mapFromAny(result)
-	switch tool {
-	case "memories_list":
-		if !validMemoryListResult(data) {
-			return "Memory tool returned an unreadable list result.", false
-		}
-		return formatMemoryListResult(data, maxBytes)
-	case "memories_read":
-		if !validMemoryReadResult(data) {
-			return "Memory tool returned an unreadable file result.", false
-		}
-		return formatMemoryReadResult(data, maxBytes)
-	case "memories_search":
-		if !validMemorySearchResult(data) {
-			return "Memory tool returned an unreadable search result.", false
-		}
-		return formatMemorySearchResult(data, maxBytes)
-	default:
-		return "Memory tool returned an unreadable result.", false
-	}
 }
 
 func memoryResultPayload(output map[string]any) (any, bool) {
@@ -1163,48 +781,6 @@ func integerValue(value any) (int, bool) {
 	}
 }
 
-func formatMemoryListResult(result any, maxBytes int) (string, bool) {
-	data := mapFromAny(result)
-	path := memoryDisplayPath(stringFromAny(data["path"]))
-	entries := sliceFromAny(data["entries"])
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "**Memories in %s**", markdownCode(path))
-	if len(entries) == 0 {
-		sb.WriteString("\n\nNo files or folders found.")
-	} else {
-		for _, entry := range entries {
-			item := mapFromAny(entry)
-			entryPath := strings.TrimSpace(stringFromAny(item["path"]))
-			label := "file"
-			if strings.EqualFold(strings.TrimSpace(stringFromAny(item["entry_type"])), "directory") {
-				label = "folder"
-			}
-			fmt.Fprintf(&sb, "\n\n- %s %s", markdownCode(entryPath), label)
-		}
-	}
-	appendMemoryPagination(&sb, data)
-	return clampBody(sb.String(), maxBytes)
-}
-
-func formatMemoryReadResult(result any, maxBytes int) (string, bool) {
-	data := mapFromAny(result)
-	path := memoryDisplayPath(stringFromAny(data["path"]))
-	start := intFromAny(data["start_line_number"])
-	content := strings.TrimRight(stringFromAny(data["content"]), "\n")
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "%s starting at line %d", markdownCode(path), start)
-	if content == "" {
-		sb.WriteString("\n\nThis file is empty.")
-	} else {
-		sb.WriteString("\n\n")
-		sb.WriteString(content)
-	}
-	if boolFromAny(data["truncated"]) {
-		sb.WriteString("\n\n_Only part of this file is shown. Read again with a narrower line range._")
-	}
-	return clampBody(sb.String(), maxBytes)
-}
-
 // formatMemorySearchResult renders what the search found, and nothing else.
 //
 // The queries and the file they were searched in are already on the header, so
@@ -1218,58 +794,6 @@ func formatMemoryReadResult(result any, maxBytes int) (string, bool) {
 // matched text emphasizes the queries where they occur in it, and the reader
 // sees what recalled the memory in the memory itself. input carries the call's
 // case and normalization settings, which decide what counts as an occurrence.
-func formatMemorySearchResult(result any, maxBytes int) (string, bool) {
-	data := mapFromAny(result)
-	matches := sliceFromAny(data["matches"])
-	if len(matches) == 0 {
-		return "", false
-	}
-	allQueries := stringSliceFromAny(data["queries"])
-	var sb strings.Builder
-	for index, match := range matches {
-		item := mapFromAny(match)
-		path := memoryDisplayPath(stringFromAny(item["path"]))
-		line := intFromAny(item["match_line_number"])
-		// matched_terms are the terms this window shares with the queries, and
-		// so the text that actually occurs in it. matched_queries is the
-		// fallback for a payload that predates them, and the whole query list
-		// for one that carries neither.
-		hits := stringSliceFromAny(item["matched_terms"])
-		if len(hits) == 0 {
-			hits = stringSliceFromAny(item["matched_queries"])
-		}
-		if len(hits) == 0 {
-			hits = allQueries
-		}
-		if index > 0 {
-			sb.WriteString("\n\n")
-		}
-		sb.WriteString(markdownCode(path))
-		if line > 0 {
-			fmt.Fprintf(&sb, " line %d", line)
-		}
-		if content := strings.TrimRight(stringFromAny(item["content"]), "\n"); content != "" {
-			sb.WriteString("\n\n")
-			lines := strings.Split(content, "\n")
-			for index, line := range lines {
-				if index > 0 {
-					sb.WriteByte('\n')
-				}
-				sb.WriteString("> ")
-				sb.WriteString(emphasizeMatches(line, hits))
-				// One line of the file is one line of the quote. Without an
-				// explicit break the renderer folds the whole window into a
-				// single paragraph, and a window of several lines comes back
-				// run together with spaces where the file had newlines.
-				if index < len(lines)-1 {
-					sb.WriteString(markdownHardBreak)
-				}
-			}
-		}
-	}
-	return clampBody(sb.String(), maxBytes)
-}
-
 // emphasizeMatches marks every occurrence of terms in line. Locating them is
 // memory.MatchRanges' job, so a surface can never mark by a different rule than
 // the search matched by.
@@ -1277,35 +801,15 @@ func formatMemorySearchResult(result any, maxBytes int) (string, bool) {
 // The line is quoted evidence, so every part of it — marked and unmarked alike
 // — is escaped to render as the bytes the file holds, and the mark this adds is
 // the only markup in it.
-func emphasizeMatches(line string, terms []string) string {
-	ranges := memory.MatchRanges(line, terms)
-	var out strings.Builder
-	out.Grow(len(line) + 8)
-	cursor := 0
-	for _, span := range ranges {
-		if span[0] < cursor || span[1] > len(line) {
-			continue
-		}
-		out.WriteString(markdownLiteral(line[cursor:span[0]], cursor == 0))
-		out.WriteString(markdownMark(markdownLiteral(line[span[0]:span[1]], span[0] == 0)))
-		cursor = span[1]
-	}
-	out.WriteString(markdownLiteral(line[cursor:], cursor == 0))
-	return out.String()
-}
-
 // markdownHardBreak ends a line of quoted evidence. A trailing backslash is the
 // one spelling of a Markdown hard break that survives trailing-whitespace
 // trimming anywhere on the way to a renderer.
-const markdownHardBreak = "\\"
 
 // markdownInlineSyntax are the characters that begin an inline Markdown
 // construct wherever they appear.
-const markdownInlineSyntax = "\\`*_[]<&~|"
 
 // markdownBlockSyntax are the characters that begin a block construct, and only
 // at the start of a line.
-const markdownBlockSyntax = "#>-+="
 
 // markdownLiteral escapes text so that a renderer prints the text itself.
 //
@@ -1321,46 +825,10 @@ const markdownBlockSyntax = "#>-+="
 // atLineStart adds the characters that begin a construct only there: the same
 // hyphen that is inert mid-sentence starts a list at the head of a line, and a
 // leading number followed by "." or ")" starts a numbered one.
-func markdownLiteral(text string, atLineStart bool) string {
-	if text == "" {
-		return ""
-	}
-	var out strings.Builder
-	out.Grow(len(text) + 8)
-	escapeAt := -1
-	if atLineStart {
-		escapeAt = markdownBlockMarker(text)
-	}
-	for index, char := range text {
-		if index == escapeAt || strings.ContainsRune(markdownInlineSyntax, char) {
-			out.WriteByte('\\')
-		}
-		out.WriteRune(char)
-	}
-	return out.String()
-}
-
 // markdownBlockMarker returns the byte offset of the character that would make
 // the head of text a block marker, or -1 when it would not. A backslash only
 // escapes ASCII punctuation, so for "12." it is the dot that has to carry the
 // escape rather than the digit that starts it.
-func markdownBlockMarker(text string) int {
-	if text == "" {
-		return -1
-	}
-	if strings.IndexByte(markdownBlockSyntax, text[0]) >= 0 {
-		return 0
-	}
-	digits := 0
-	for digits < len(text) && text[digits] >= '0' && text[digits] <= '9' {
-		digits++
-	}
-	if digits > 0 && digits < len(text) && (text[digits] == '.' || text[digits] == ')') {
-		return digits
-	}
-	return -1
-}
-
 // markdownMark marks a span of quoted evidence with strong emphasis, which a
 // surface draws in its own mark colour.
 //
@@ -1369,30 +837,6 @@ func markdownBlockMarker(text string) int {
 // span: it is an exact slice of the line, and trimming would show the reader
 // different text than the file holds. The value it wraps is already escaped,
 // so the only markup in a quoted line is the pair of asterisks added here.
-func markdownMark(value string) string {
-	return "**" + value + "**"
-}
-
-func markdownCode(value string) string {
-	value = strings.TrimSpace(value)
-	fence := "`"
-	for strings.Contains(value, fence) {
-		fence += "`"
-	}
-	return fence + value + fence
-}
-
-func appendMemoryPagination(sb *strings.Builder, data map[string]any) {
-	if sb == nil {
-		return
-	}
-	if cursor := strings.TrimSpace(stringFromAny(data["next_cursor"])); cursor != "" {
-		fmt.Fprintf(sb, "\n\n_More results are available. Continue with cursor %s._", markdownCode(cursor))
-	} else if boolFromAny(data["truncated"]) {
-		sb.WriteString("\n\n_More results are available. Continue with the next cursor._")
-	}
-}
-
 // MemorySearchQueryLabel renders the queries of a memories_search call as a
 // quoted list for tool headers, so a header never has to fall back to the raw
 // argument JSON.
@@ -1561,69 +1005,13 @@ func stringSliceFromAny(value any) []string {
 	return out
 }
 
-func formatGenericToolStep(evt StepEvent, tool string, maxBytes int) (string, bool) {
-	sb := strings.Builder{}
-	if len(evt.Output) > 0 {
-		if diffSection := turnDiffSection(evt.Output); diffSection != "" {
-			sb.WriteString(diffSection)
-			sb.WriteString("\n\n")
-		}
-		if diagSection := lspDiagnosticsSection(evt.Output); diagSection != "" {
-			sb.WriteString(diagSection)
-			sb.WriteString("\n\n")
-		}
-		if preview := trimBlankEdgeLines(stringFromAny(evt.Output["stdout_preview"])); preview != "" {
-			sb.WriteString("stdout preview:\n\n```text\n")
-			sb.WriteString(preview)
-			if !strings.HasSuffix(preview, "\n") {
-				sb.WriteString("\n")
-			}
-			sb.WriteString("```\n\n")
-		}
-		if body := trimBlankEdgeLines(stringFromAny(evt.Output["preview_text"])); body != "" {
-			sb.WriteString("result preview:\n\n```text\n")
-			sb.WriteString(body)
-			if !strings.HasSuffix(body, "\n") {
-				sb.WriteString("\n")
-			}
-			sb.WriteString("```\n\n")
-		}
-		if note := omittedBytesNote(evt.Output); note != "" {
-			sb.WriteString(note)
-			sb.WriteString("\n\n")
-		}
-		renderOutput := compactExplainableOutput(outputWithout(evt.Output, "lsp_diagnostics"))
-		if len(renderOutput) > 0 {
-			if b, err := json.MarshalIndent(renderOutput, "", "  "); err == nil {
-				sb.WriteString("output:\n\n```json\n")
-				sb.WriteString(string(b))
-				sb.WriteString("\n```")
-			}
-		}
-	}
-	return clampBody(sb.String(), maxBytes)
-}
-
 // formatRetrieveOutputStep unwraps the recovered result from the generic tool
 // transport envelope. The recovered value can itself be Markdown (for example
 // the heading and matched line groups returned by a query), so callers must
 // receive it verbatim rather than an `output: {"output": ...}` JSON block.
-func formatRetrieveOutputStep(evt StepEvent, maxBytes int) (string, bool) {
-	body := trimBlankEdgeLines(stringFromAny(evt.Output["output"]))
-	return clampBody(body, maxBytes)
-}
-
 // formatLSPStep wraps the text the lsp tool returned — the same text the
 // model received — in a plain code block. The structured Display fields ride
 // on the step for the title and the summary, not the body.
-func formatLSPStep(evt StepEvent, maxBytes int) (string, bool) {
-	body := trimBlankEdgeLines(stringFromAny(evt.Output["output"]))
-	if body == "" {
-		return "", false
-	}
-	return clampBody("```text\n"+body+"\n```", maxBytes)
-}
-
 // lspStepSummary is the completed lsp summary line: the operation that ran
 // and how many results it found. The operation is read from the captured
 // output (already normalized) and falls back to the call's argument, so a
@@ -1654,18 +1042,6 @@ type webSearchDisplay struct {
 	Truncated bool
 	Error     string
 	Results   []webSearchDisplayResult
-}
-
-func formatWebFetchStep(evt StepEvent, maxBytes int) (string, bool) {
-	raw, err := json.Marshal(evt.Output)
-	if err != nil {
-		return "Web fetch completed, but its content could not be displayed.", false
-	}
-	body, recognized := FormatWebFetchResult(string(raw))
-	if !recognized {
-		body = "Web fetch completed, but its content could not be displayed."
-	}
-	return clampBody(body, maxBytes)
 }
 
 // FormatWebFetchResult extracts the human-facing Markdown body from the nested
@@ -1710,18 +1086,6 @@ func webFetchBodyFromValue(value any, depth int) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-func formatWebSearchStep(evt StepEvent, maxBytes int) (string, bool) {
-	raw, err := json.Marshal(evt.Output)
-	if err != nil {
-		return "Web search completed, but its results could not be displayed.", false
-	}
-	body, recognized := FormatWebSearchResult(string(raw))
-	if !recognized || strings.TrimSpace(body) == "" {
-		body = "Web search completed, but its results could not be displayed."
-	}
-	return clampBody(body, maxBytes)
 }
 
 // FormatWebSearchResult converts the nested web_search transport and provider
@@ -2128,41 +1492,6 @@ func stripWebSearchHTML(value string) string {
 	return out.String()
 }
 
-func formatIntermediateToolStep(evt StepEvent, maxBytes int) (string, bool) {
-	action := strings.ToLower(strings.TrimSpace(firstString(evt.Input, "action")))
-	if action == "" {
-		action = strings.ToLower(strings.TrimSpace(stringFromAny(evt.Output["action"])))
-	}
-	switch action {
-	case "", "append":
-		// The notes are Markdown authored by the model. Return them verbatim so
-		// the TUI viewport renders them as Markdown instead of a labeled blob.
-		// Prefer the input payload; fall back to the echoed output content.
-		// intermediate_tool notes are the model's own saved findings, read back
-		// before finishing - never byte-clamp them, show the full body.
-		// firstString would TrimSpace the value itself, dropping the first
-		// line's indent again; read the raw payload and let trimBlankEdgeLines
-		// do the only boundary trim.
-		if txt := trimBlankEdgeLines(stringFromAny(evt.Input["content"])); txt != "" {
-			return txt, false
-		}
-		if txt := trimBlankEdgeLines(stringFromAny(evt.Output["content"])); txt != "" {
-			return txt, false
-		}
-		return "", false
-	case "read":
-		content := trimBlankEdgeLines(stringFromAny(evt.Output["content"]))
-		if content == "" {
-			return "No saved notes available.", false
-		}
-		return clampBody(content, maxBytes)
-	case "clear":
-		return clampBody("Cleared intermediate notes.", maxBytes)
-	default:
-		return formatGenericToolStep(evt, "intermediate_tool", maxBytes)
-	}
-}
-
 // exitPlanModeArtifact is the artifact ledger entry a plan-only exit reports
 // back (a subset of the row the session store returned).
 type exitPlanModeArtifact struct {
@@ -2210,45 +1539,6 @@ func exitPlanModeResult(evt StepEvent) (exitPlanModeEnvelope, bool) {
 // carrying a human-readable "message" plus the restored "mode" and "plan_file".
 // Extract just the message so the TUI shows a clean confirmation line instead
 // of an escaped JSON blob with an "output:" label.
-func formatExitPlanModeStep(evt StepEvent, maxBytes int) (string, bool) {
-	parsed, ok := exitPlanModeResult(evt)
-	if !ok {
-		if strings.TrimSpace(stringFromAny(evt.Output["output"])) == "" {
-			return "", false
-		}
-		// Unexpected payload shape - fall back to the generic renderer rather
-		// than hiding the result entirely.
-		return formatGenericToolStep(evt, "exit_plan_mode", maxBytes)
-	}
-	if parsed.PlanOnly {
-		// The message asked the model not to act; the card states the fact
-		// the user cares about instead.
-		return clampBody("Kept the plan as the deliverable: "+parsed.PlanFile, maxBytes)
-	}
-	if parsed.HandOffModel != nil && strings.TrimSpace(parsed.HandOffModel.Model) != "" {
-		// The card states where the plan went; how the tech lead runs the
-		// executor is the model-facing contract's business, not the card's.
-		return clampBody("Handed off to "+llm.FormatProviderModelDisplay(parsed.HandOffModel.Provider, parsed.HandOffModel.Model), maxBytes)
-	}
-	body := strings.TrimSpace(parsed.Message)
-	if body == "" {
-		return "", false
-	}
-	return clampBody(body, maxBytes)
-}
-
-func formatUserInteractionStep(evt StepEvent, maxBytes int) (string, bool) {
-	payload, err := json.Marshal(evt.Output)
-	if err == nil {
-		if body, ok := FormatUserInteractionResult(string(payload), evt.Input); ok {
-			return clampBody(body, maxBytes)
-		}
-	}
-	// Preserve unexpected and historical payloads for diagnostics instead of
-	// silently turning a completed interaction into an empty card.
-	return formatGenericToolStep(evt, "user_interaction", maxBytes)
-}
-
 // FormatUserInteractionResult converts a user_interaction result into a compact
 // question-and-answer list. Content may be the direct result JSON, a textual
 // "output" envelope, or a generic notification body containing fenced JSON.
@@ -2475,30 +1765,6 @@ func (q userInteractionQuestion) Text() string {
 // it offered — the way Claude Code's declined ask reads. Empty when the call
 // carries no question this build can read (a migrated row), which leaves the
 // card on the ordinary empty-body path rather than inventing text.
-func userInteractionDeclinedBody(input map[string]any) string {
-	questions := userInteractionQuestions(input)
-	if len(questions) == 0 {
-		return ""
-	}
-	lines := make([]string, 0, len(questions))
-	for _, q := range questions {
-		line := "" + q.Text()
-		labels := make([]string, 0, len(q.Options))
-		for _, opt := range q.Options {
-			if opt.Label == "" {
-				continue
-			}
-			labels = append(labels, opt.Label)
-		}
-		if len(labels) > 0 {
-			line += " (" + strings.Join(labels, " / ") + ")"
-		}
-		lines = append(lines, line)
-	}
-	body, _ := clampBody(strings.Join(lines, "\n"), DefaultMaxFormattedBody)
-	return body
-}
-
 func appendUserInteractionAnswer(sb *strings.Builder, answer string) {
 	lines := strings.Split(strings.ReplaceAll(answer, "\r", ""), "\n")
 	if len(lines) == 0 {
@@ -2536,62 +1802,27 @@ func firstFencedBody(content string) string {
 // prompting by a concrete policy condition — the exemption reason is rendered
 // so transcripts explain why no approval surface appeared. Denied requests
 // show the denial reason.
-func formatRequestPermissionsStep(evt StepEvent, maxBytes int) (string, bool) {
-	var sb strings.Builder
-	sb.WriteString("**request_permissions**\n\n")
-
-	status := strings.TrimSpace(stringFromAny(evt.Output["approval_status"]))
-	reason := strings.TrimSpace(stringFromAny(evt.Output["approval_reason"]))
-
-	if agentReason := strings.TrimSpace(stringFromAny(evt.Input["reason"])); agentReason != "" {
-		sb.WriteString("reason: ")
-		sb.WriteString(agentReason)
-		sb.WriteString("\n\n")
-	}
-
-	if lines := requestPermissionEntryLines(evt.Output["permissions"]); lines != "" {
-		sb.WriteString("requested:\n\n")
-		sb.WriteString(lines)
-		sb.WriteString("\n\n")
-	}
-
-	scope := strings.TrimSpace(stringFromAny(evt.Output["scope"]))
-
-	switch strings.ToLower(status) {
-	case "auto_approved":
-		sb.WriteString("✔ auto-approved without an approval prompt")
-		if reason != "" {
-			sb.WriteString("\n\n")
-			sb.WriteString("why: ")
-			sb.WriteString(reason)
-		}
-	case "denied":
-		sb.WriteString("✗ denied — no permissions were granted")
-		if reason != "" {
-			sb.WriteString("\n\n")
-			sb.WriteString("why: ")
-			sb.WriteString(reason)
-		}
-	case "approved":
-		sb.WriteString("✔ approved")
-		if reason != "" {
-			sb.WriteString("\n\n")
-			sb.WriteString("why: ")
-			sb.WriteString(reason)
-		}
-	default:
-		sb.WriteString("awaiting approval")
-	}
-	if scope != "" && strings.ToLower(status) != "denied" {
-		sb.WriteString("\n\nscope: ")
-		sb.WriteString(scope)
-	}
-	return clampBody(strings.TrimRight(sb.String(), "\n"), maxBytes)
-}
-
 // requestPermissionEntryLines renders a RequestPermissionProfile (carried in a
 // step output map) as a bullet list of filesystem entries. Returns "" when the
 // profile is missing or empty.
+// PermissionEntryLines renders a requested permission profile as the bullet
+// lines the permissions card lists (plan 521E: the layout lives in cardview,
+// the safety vocabulary stays here).
+func PermissionEntryLines(raw any) string {
+	return requestPermissionEntryLines(raw)
+}
+
+// MemoryMatchRanges locates the terms a memory search matched inside one line
+// of quoted evidence, through the memory package's own rule.
+func MemoryMatchRanges(line string, terms []string) [][2]int {
+	return memory.MatchRanges(line, terms)
+}
+
+// ProviderModelDisplay renders a provider/model pair the way cards name it.
+func ProviderModelDisplay(provider, model string) string {
+	return llm.FormatProviderModelDisplay(provider, model)
+}
+
 func requestPermissionEntryLines(raw any) string {
 	profile, ok := requestPermissionProfileFromAny(raw)
 	if !ok {
@@ -2690,101 +1921,12 @@ func requestPermissionProfileFromAny(raw any) (safety.RequestPermissionProfile, 
 // indented on its own line below. No prompt, no subagent answer and no JSON
 // ever appears. A call about no tasks (an empty list) renders nothing; every
 // surface shows its own "(No output)" placeholder for that.
-func formatSubagentCallStep(evt StepEvent, maxBytes int) (string, bool) {
-	call, ok := SubagentCallFromStep(evt)
-	if !ok || len(call.Tasks) == 0 {
-		return "", false
-	}
-	sb := strings.Builder{}
-	for _, task := range call.Tasks {
-		var line strings.Builder
-		if icon := subagentTaskIcon(task.Status); icon != "" {
-			line.WriteString(icon)
-			line.WriteString(" ")
-		}
-		name := strings.TrimSpace(task.Title)
-		if name == "" {
-			// A query call names its task by the id it was given until the
-			// record it reads back supplies the title.
-			name = strings.TrimSpace(task.Key)
-		}
-		line.WriteString(name)
-		if t := strings.TrimSpace(task.AgentType); t != "" {
-			line.WriteString(" ")
-			line.WriteString(t)
-		}
-		if phrase := subagentTaskStatusPhrase(task); phrase != "" {
-			line.WriteString(" ")
-			line.WriteString(phrase)
-		}
-		if elapsed := subagentElapsedLabel(task.StartedAt, task.FinishedAt); elapsed != "" {
-			line.WriteString(" ")
-			line.WriteString(elapsed)
-		}
-		sb.WriteString(strings.TrimSpace(line.String()))
-		sb.WriteString("\n")
-		if task.Error != "" && (task.Status == "failed" || task.Status == "skipped") {
-			sb.WriteString("  ")
-			sb.WriteString(task.Error)
-			sb.WriteString("\n")
-		}
-	}
-	return clampBody(sb.String(), maxBytes)
-}
-
 // subagentTaskIcon is the glyph a task's status shows on its line.
-func subagentTaskIcon(status string) string {
-	switch status {
-	case "done":
-		return "✓"
-	case "failed":
-		return "✗"
-	case "cancelled":
-		return "×"
-	case "skipped":
-		return "!"
-	default:
-		return ""
-	}
-}
-
 // subagentTaskStatusPhrase is the one phrase a task's status becomes on its
 // line. A status the call has not said yet has no phrase.
-func subagentTaskStatusPhrase(task event.SubagentCallTask) string {
-	if task.StopRequested {
-		return "stop requested"
-	}
-	if task.TimedOut {
-		return "still running when the wait ended"
-	}
-	switch task.Status {
-	case "waiting":
-		return "waiting"
-	case "running":
-		return "running"
-	case "done":
-		return "done"
-	case "failed":
-		return "failed"
-	case "cancelled":
-		return "cancelled"
-	case "skipped":
-		return "skipped"
-	default:
-		return ""
-	}
-}
-
 // subagentElapsedLabel formats an ended execution's elapsed time the way the
 // settled tool cards do (FormatCardDuration); anything without both clocks, or
 // a non-positive span, has none.
-func subagentElapsedLabel(startedAt, finishedAt int64) string {
-	if startedAt <= 0 || finishedAt <= 0 {
-		return ""
-	}
-	return FormatCardDuration(time.Duration(finishedAt-startedAt) * time.Second)
-}
-
 // ToolStepHoldsNoCard reports whether a tool step's transcript card is
 // withheld. One call holds none: the exit-plan gate's wait, which lives
 // entirely in its approval prompt, so no surface paints a card while the call
@@ -2817,12 +1959,6 @@ func ToolStepHoldsNoCard(toolName, status, denyFeedback string) bool {
 		return false
 	}
 }
-
-// StoppedCallDisplayBody is what a call the user stopped says as its card body.
-// The executor's own error for an interrupted call is Go plumbing
-// ("tool shell: context canceled"); the reader needs to know the call ended
-// early because the run was stopped, which is what this says.
-const StoppedCallDisplayBody = "You stopped this call before it finished."
 
 func stepStatusLabel(evt StepEvent) string {
 	// A stop outranks the executor's error: a cancelled call reports its error
@@ -3725,33 +2861,6 @@ func mcpInputValueSummary(value any) string {
 	}
 }
 
-func omittedBytesNote(output map[string]any) string {
-	if len(output) == 0 {
-		return ""
-	}
-	var parts []string
-	hasStreamOmitted := false
-	if n := intFromAny(output["stdout_omitted_bytes"]); n > 0 {
-		hasStreamOmitted = true
-		parts = append(parts, fmt.Sprintf("stdout omitted %d bytes", n))
-	}
-	if n := intFromAny(output["stderr_omitted_bytes"]); n > 0 {
-		hasStreamOmitted = true
-		parts = append(parts, fmt.Sprintf("stderr omitted %d bytes", n))
-	}
-	if n := intFromAny(output["omitted_bytes"]); n > 0 && !hasStreamOmitted {
-		parts = append(parts, fmt.Sprintf("output omitted %d bytes", n))
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	note := "preview truncated: " + strings.Join(parts, "; ")
-	if fullPath, ok := output["full_path"].(string); ok && strings.TrimSpace(fullPath) != "" {
-		note += fmt.Sprintf(" (full output: `%s`)", strings.TrimSpace(fullPath))
-	}
-	return note
-}
-
 func isNoOpEditFileStep(evt StepEvent, toolName string) bool {
 	switch strings.ToLower(strings.TrimSpace(toolName)) {
 	case "edit_file", "edit":
@@ -3836,57 +2945,7 @@ func turnDiffSection(output map[string]any) string {
 // lines follow appendix B.3's shape. The summary arrives as
 // event.LSPDiagnosticsSummary from a live capture and as the equivalent map
 // after a replay; both normalize here so live and replayed cards agree.
-func lspDiagnosticsSection(output map[string]any) string {
-	if len(output) == 0 {
-		return ""
-	}
-	summary, ok := extractLSPDiagnosticsSummary(output["lsp_diagnostics"])
-	if !ok || (summary.New == 0 && len(summary.PendingFiles) == 0) {
-		return ""
-	}
-	sb := strings.Builder{}
-	if summary.New == 0 {
-		sb.WriteString("lsp diagnostics: pending")
-	} else {
-		fileWord := "files"
-		if summary.Files == 1 {
-			fileWord = "file"
-		}
-		fmt.Fprintf(&sb, "lsp diagnostics: %d new in %d %s", summary.New, summary.Files, fileWord)
-	}
-	sb.WriteString("\n\n```text\n")
-	lastPath := ""
-	for _, item := range summary.Items {
-		if item.Path != lastPath {
-			sb.WriteString(item.Path)
-			sb.WriteString("\n")
-			lastPath = item.Path
-		}
-		sb.WriteString(lspDiagnosticItemLine(item))
-		sb.WriteString("\n")
-	}
-	for _, path := range summary.PendingFiles {
-		fmt.Fprintf(&sb, "diagnostics for %s are still being computed and will follow\n", path)
-	}
-	sb.WriteString("```")
-	return sb.String()
-}
-
 // lspDiagnosticItemLine renders one problem the way appendix B.3 prints it.
-func lspDiagnosticItemLine(item event.LSPDiagnostic) string {
-	message := strings.ReplaceAll(strings.ReplaceAll(item.Message, "\r\n", " / "), "\n", " / ")
-	text := fmt.Sprintf("  %s %d:%d %s", strings.TrimSpace(item.Severity), item.Line, item.Column, message)
-	switch {
-	case item.Source != "" && item.Code != "":
-		text += fmt.Sprintf(" [%s %s]", item.Source, item.Code)
-	case item.Source != "":
-		text += fmt.Sprintf(" [%s]", item.Source)
-	case item.Code != "":
-		text += fmt.Sprintf(" [%s]", item.Code)
-	}
-	return text
-}
-
 // extractLSPDiagnosticsSummary normalizes the "lsp_diagnostics" output value:
 // a live capture carries event.LSPDiagnosticsSummary, a replayed step carries
 // its JSON equivalent as a map.
@@ -4031,42 +3090,6 @@ func clampBody(s string, maxBytes int) (string, bool) {
 		head = 0
 	}
 	return s[:head] + "\n\n_(formatted body truncated for display)_\n", true
-}
-
-func chromaLangFromPath(p string) string {
-	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(p), "."))
-	switch ext {
-	case "go":
-		return "go"
-	case "mod":
-		return "go"
-	case "rs":
-		return "rust"
-	case "py":
-		return "python"
-	case "js", "jsx", "mjs", "cjs":
-		return "javascript"
-	case "ts", "tsx":
-		return "typescript"
-	case "json":
-		return "json"
-	case "yaml", "yml":
-		return "yaml"
-	case "md":
-		return "markdown"
-	case "html", "htm":
-		return "html"
-	case "css":
-		return "css"
-	case "sh", "bash":
-		return "bash"
-	case "sql":
-		return "sql"
-	case "xml":
-		return "xml"
-	default:
-		return "text"
-	}
 }
 
 // ToolStepRendersAsPlan reports whether this step is already represented to the

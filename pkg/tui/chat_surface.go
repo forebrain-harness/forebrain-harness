@@ -1671,7 +1671,6 @@ func (s *ChatSession) notifyInPlaceRefusedCard(gate turn.SubagentApprovalGate, r
 	// the one account of the cancelled ask.
 	cancelled := decision.Cancelled && !isAskTool(toolName)
 	var refused tool.StepEvent
-	body := ""
 	if cancelled {
 		// Cancelling and refusing are different decisions: the call never ran
 		// either way, but a cancel is the run being stopped, not the user
@@ -1682,10 +1681,10 @@ func (s *ChatSession) notifyInPlaceRefusedCard(gate turn.SubagentApprovalGate, r
 			StepID:   stepID,
 			ToolName: toolName,
 			Input:    input,
+			Canceled: true,
 		}
 	} else {
-		refused = tool.DeniedToolStep(stepID, toolName, input, decision.DenyReason)
-		body = tool.DeniedToolDisplayBody(toolName, input, strings.TrimSpace(decision.DenyReason))
+		refused = tool.DeniedToolStep(stepID, toolName, input, strings.TrimSpace(decision.DenyReason))
 	}
 	meta := tool.BuildToolMeta(refused)
 	// BuildToolMeta reads Denied/DenyFeedback off the event, so the card and
@@ -1697,12 +1696,15 @@ func (s *ChatSession) notifyInPlaceRefusedCard(gate turn.SubagentApprovalGate, r
 	if cancelled {
 		meta.Status = "canceled"
 	}
+	factsJSON := tool.CardFactsJSON(refused)
+	body := s.renderToolStepBody(factsJSON, refused)
 	s.notifyUI(NewMessageMsg{Msg: Message{
 		Kind:      MsgKindTool,
 		StepID:    stepID,
 		ToolName:  toolName,
 		FilePath:  extractFilePathFromInput(input),
 		Content:   body,
+		Facts:     factsJSON,
 		ToolMeta:  meta,
 		ToolPhase: event.RunEventToolCompleted,
 		RunID:     gate.RunID,

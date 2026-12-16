@@ -14,7 +14,6 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
-	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
@@ -425,7 +424,6 @@ func stepRunEventPayload(v any) (string, any, bool) {
 			ToolName:     strings.TrimSpace(stringOr(asMap["tool_name"])),
 			CurrentQuery: stringOr(asMap["current_query"]),
 			Input:        mapFieldWS(asMap, "input"),
-			Summary:      strings.TrimSpace(stringOr(asMap["summary"])),
 			DisplayFacts: cardFactsFromStepPayload(asMap, nested),
 			ToolMeta:     toolCallMetaFromWS(asMap, nested),
 		}, true
@@ -441,7 +439,6 @@ func stepRunEventPayload(v any) (string, any, bool) {
 			ToolName:     strings.TrimSpace(stringOr(asMap["tool_name"])),
 			Text:         text,
 			AgentID:      meta.AgentID,
-			Summary:      strings.TrimSpace(stringOr(asMap["summary"])),
 			DisplayFacts: cardFactsFromStepPayload(asMap, nested),
 			ToolMeta:     meta,
 		}, true
@@ -458,10 +455,6 @@ func stepRunEventPayload(v any) (string, any, bool) {
 		errorType := strings.TrimSpace(stringOr(asMap["error_type"]))
 		if errorType == "" {
 			errorType = strings.TrimSpace(stringOr(nested["error_type"]))
-		}
-		displayBody := stringOr(asMap["display_body"])
-		if strings.TrimSpace(displayBody) == "" {
-			displayBody = stringOr(nested["display_body"])
 		}
 		actionID := strings.TrimSpace(stringOr(asMap["action_id"]))
 		if actionID == "" {
@@ -481,10 +474,8 @@ func stepRunEventPayload(v any) (string, any, bool) {
 			Output:          output,
 			Error:           errorText,
 			ErrorType:       errorType,
-			DisplayBody:     displayBody,
 			ActionID:        actionID,
 			ActionKind:      actionKind,
-			Summary:         strings.TrimSpace(stringOr(asMap["summary"])),
 			DisplayFacts:    cardFactsFromStepPayload(asMap, nested),
 			ToolMeta:        toolCallMetaFromWS(asMap, nested),
 		}, true
@@ -932,76 +923,16 @@ func (s *Server) sessionDisplayRoot(ctx context.Context, sessionID string) strin
 
 // toolHeaderFor is one card's header: the tool, what it is doing or did, and
 // how long it took when that is known.
-func toolHeaderFor(root, toolName, summary, body string, meta tool.ToolMeta, final bool, took time.Duration) string {
-	if strings.TrimSpace(meta.ToolName) == "" {
-		meta.ToolName = toolName
-	}
-	title := strings.TrimSpace(toolName)
-	if title == "" {
-		title = strings.TrimSpace(meta.ToolName)
-	}
-	return tool.DisplayHeader(tool.DisplayFrame{
-		Title:    title,
-		Summary:  summary,
-		Meta:     meta,
-		Final:    final,
-		Content:  body,
-		Duration: took,
-	}, root)
-}
-
 // toolHeaderPartsFor is the same header in its four parts, for a surface that
 // lays the header out itself (the web draws the duration in its own column and
 // words the action in the reader's language).
-func toolHeaderPartsFor(root, toolName, summary, body string, meta tool.ToolMeta, final bool, took time.Duration) tool.HeaderParts {
-	if strings.TrimSpace(meta.ToolName) == "" {
-		meta.ToolName = toolName
-	}
-	title := strings.TrimSpace(toolName)
-	if title == "" {
-		title = strings.TrimSpace(meta.ToolName)
-	}
-	return tool.DisplayHeaderParts(tool.DisplayFrame{
-		Title:    title,
-		Summary:  summary,
-		Meta:     meta,
-		Final:    final,
-		Content:  body,
-		Duration: took,
-	}, root)
-}
-
 // withStepHeader adds the card's header to a live step's data, in one piece
 // and in the four parts a surface that lays the header out itself reads.
-func withStepHeader(data map[string]any, header string, parts tool.HeaderParts) map[string]any {
-	if data == nil {
-		return nil
-	}
-	if h := strings.TrimSpace(header); h != "" {
-		data["header"] = h
-	}
-	if parts.Action != "" {
-		data["header_parts"] = parts
-	}
-	return data
-}
-
 // storedToolRowHeaderParts is the header of one stored tool row, rebuilt from
 // what the row kept — its display part and tool meta — so a reloaded card
 // reads exactly as the live one did, however old the row is: the joined
 // header, its four parts, and the facts the row kept that a card's structured
 // data is read back from (the display body and the tool name).
-func storedToolRowHeaderParts(root, partsJSON, toolMetaJSON string, took time.Duration) (string, tool.HeaderParts, string, string) {
-	display, _ := state.ParseToolDisplayPart(partsJSON)
-	meta := storedToolRowMeta(partsJSON, toolMetaJSON)
-	if strings.TrimSpace(meta.ToolName) == "" {
-		return "", tool.HeaderParts{}, "", ""
-	}
-	return toolHeaderFor(root, meta.ToolName, display.Summary, display.Body, meta, true, took),
-		toolHeaderPartsFor(root, meta.ToolName, display.Summary, display.Body, meta, true, took),
-		display.Body, meta.ToolName
-}
-
 // storedToolRowMeta is a stored tool row's own meta: the display part's copy
 // when it carries one, the row's tool_meta_json otherwise. Its input is what a
 // card needs besides its body — the message a peer_send call carried, say.
@@ -1020,130 +951,28 @@ func storedToolRowMeta(partsJSON, toolMetaJSON string) tool.ToolMeta {
 }
 
 // storedToolRowHeader is storedToolRowHeaderParts' joined header alone.
-func storedToolRowHeader(root, partsJSON, toolMetaJSON string, took time.Duration) string {
-	header, _, _, _ := storedToolRowHeaderParts(root, partsJSON, toolMetaJSON, took)
-	return header
-}
-
-// callHeaderEntry is one call's header on an assistant row, as a list entry
-// rather than a map key: the web camel-cases response keys deeply, which
-// rewrites a call id used as a key ("call_abc" → "callAbc").
-type callHeaderEntry struct {
-	CallID string           `json:"call_id"`
-	Header string           `json:"header"`
-	Parts  tool.HeaderParts `json:"parts"`
-}
 
 // canceledCallHeaderList is, for an assistant row that issued tool calls, the
 // header each call would carry if it never ran ("Canceled go test ./...") —
 // what the card of a call with no result of its own reads — as that list,
 // keeping the calls in the order the parts name them. The page uses one only
 // for a call the transcript never answered.
-func canceledCallHeaderList(root func() string, partsJSON string) []callHeaderEntry {
-	raw := strings.TrimSpace(partsJSON)
-	if raw == "" || !strings.Contains(raw, state.PartTypeToolCalls) {
-		return nil
-	}
-	var parts []struct {
-		Type      string `json:"type"`
-		ToolCalls []struct {
-			ID       string `json:"id"`
-			Function struct {
-				Name      string `json:"name"`
-				Arguments string `json:"arguments"`
-			} `json:"function"`
-		} `json:"tool_calls"`
-	}
-	if json.Unmarshal([]byte(raw), &parts) != nil {
-		return nil
-	}
-	var out []callHeaderEntry
-	for _, part := range parts {
-		if part.Type != state.PartTypeToolCalls {
-			continue
-		}
-		for _, call := range part.ToolCalls {
-			name := strings.TrimSpace(call.Function.Name)
-			if call.ID == "" || name == "" {
-				continue
-			}
-			var input map[string]any
-			if args := strings.TrimSpace(call.Function.Arguments); args != "" {
-				_ = json.Unmarshal([]byte(args), &input)
-			}
-			meta := tool.ToolMeta{ToolName: name, Status: "canceled", Input: input}
-			out = append(out, callHeaderEntry{
-				CallID: call.ID,
-				Header: toolHeaderFor(root(), name, "", "", meta, true, 0),
-				Parts:  toolHeaderPartsFor(root(), name, "", "", meta, true, 0),
-			})
-		}
-	}
-	return out
-}
-
 // shellCardFor is a shell card's facts, read back from the very body the card
 // shows (the rendered display body, never a re-derivation from the step's
 // output — live and reloaded must come from the same text). nil for anything
 // that is not a shell card.
-func shellCardFor(toolName, body string) *tool.ShellCard {
-	if !strings.EqualFold(strings.TrimSpace(toolName), "shell") {
-		return nil
-	}
-	card, ok := tool.ParseShellCard(body)
-	if !ok {
-		return nil
-	}
-	return &card
-}
-
 // readableAnswerFor is a card's answer for a reader, read back from the body
 // the card shows when that body is the tool's answer rather than text a
 // renderer shaped (tool.ReadableToolAnswer) — so the page lists the answer's
 // fields, or its text, where it would otherwise print the JSON or the
 // generic formatter's envelope it arrived in. nil when there is nothing to
 // read.
-func readableAnswerFor(toolName, body string, input map[string]any) *tool.ReadableAnswer {
-	answer, ok := tool.ReadableToolAnswer(toolName, body, input)
-	// A roster with nobody in it is still the card: its note is the answer.
-	if !ok || (len(answer.Rows) == 0 && len(answer.Peers) == 0 && len(answer.Models) == 0 && answer.Send == nil &&
-		strings.TrimSpace(answer.Text) == "" && strings.TrimSpace(answer.Note) == "") {
-		return nil
-	}
-	// The identity block's two characters and tone are this process's own
-	// derivation (process.PeerMark), the same one the drawer and the letters
-	// use, so one agent wears one block everywhere. A surface never derives
-	// them; a roster row and a send's recipient get theirs here.
-	for i := range answer.Peers {
-		answer.Peers[i].Mark, answer.Peers[i].Tone = process.PeerMark(answer.Peers[i].Name, "")
-	}
-	if send := answer.Send; send != nil && send.To != "" {
-		send.Mark, send.Tone = process.PeerMark(send.To, "")
-	}
-	return &answer
-}
-
 // fileDiffFor is a file tool card's turn diff, read back from the body the
 // card shows — nil for anything that is not an edit_file or write_file card.
-func fileDiffFor(toolName, body string) *tool.FileDiff {
-	name := strings.ToLower(strings.TrimSpace(toolName))
-	if name != "edit_file" && name != "write_file" {
-		return nil
-	}
-	diff, ok := tool.ParseFileDiff(body)
-	if !ok {
-		return nil
-	}
-	return &diff
-}
-
-// toolEventPayloadWithHeader adds the card header to a tool call's event
-// payload, so a subagent's cards — read from the event log, live or replayed —
-// say what the terminal says, and hands the payload's card facts on as the
-// JSON object the surfaces read under card_facts (plan 521B). An event whose
-// payload carries no facts — one written before 521A — keeps its legacy
-// fields alone. Anything that is not a tool event, or whose payload does not
-// parse, is returned as it came.
+// toolEventPayloadWithHeader hands a tool event's card facts to the payload
+// under the gateway's card_facts name (the surfaces read one JSON object),
+// leaving every other field as the engine wrote it. Events without facts are
+// returned unchanged; history is not decoded (plan 521E).
 func toolEventPayloadWithHeader(root, eventType string, payload json.RawMessage) json.RawMessage {
 	final := eventType == event.RunEventToolCompleted
 	delta := eventType == event.RunEventToolOutputDelta
@@ -1154,58 +983,12 @@ func toolEventPayloadWithHeader(root, eventType string, payload json.RawMessage)
 	if json.Unmarshal(payload, &fields) != nil {
 		return payload
 	}
-	// The facts ride the event as display_facts; the gateway's payloads name
-	// the same document card_facts, as the one JSON object the engine built.
-	// Moved rather than copied: a card's facts can be as large as its whole
-	// budget, and two copies on one payload would pay for it twice.
-	movedFacts := false
-	if facts := cardFactsField(fields["display_facts"]); facts != nil {
-		delete(fields, "display_facts")
-		fields["card_facts"] = facts
-		movedFacts = true
-	}
-	if delta {
-		// A delta draws no header of its own: its text still rides Text and
-		// its facts are the running call's identity alone.
-		if !movedFacts {
-			return payload
-		}
-		out, err := json.Marshal(fields)
-		if err != nil {
-			return payload
-		}
-		return out
-	}
-	var meta tool.ToolMeta
-	if raw, err := json.Marshal(fields["tool_meta"]); err == nil {
-		_ = json.Unmarshal(raw, &meta)
-	}
-	name, _ := fields["tool_name"].(string)
-	summary, _ := fields["summary"].(string)
-	body, _ := fields["display_body"].(string)
-	var took time.Duration
-	if seconds, ok := fields["duration_seconds"].(float64); ok && seconds > 0 {
-		took = time.Duration(seconds * float64(time.Second))
-	}
-	header := toolHeaderFor(root, name, summary, body, meta, final, took)
-	if strings.TrimSpace(header) == "" && !movedFacts {
+	facts := cardFactsField(fields["display_facts"])
+	if facts == nil {
 		return payload
 	}
-	if strings.TrimSpace(header) != "" {
-		fields["header"] = header
-		fields["header_parts"] = toolHeaderPartsFor(root, name, summary, body, meta, final, took)
-	}
-	if final {
-		if card := shellCardFor(name, body); card != nil {
-			fields["shell_card"] = card
-		}
-		if diff := fileDiffFor(name, body); diff != nil {
-			fields["file_diff"] = diff
-		}
-		if answer := readableAnswerFor(name, body, meta.Input); answer != nil {
-			fields["readable_answer"] = answer
-		}
-	}
+	delete(fields, "display_facts")
+	fields["card_facts"] = facts
 	out, err := json.Marshal(fields)
 	if err != nil {
 		return payload
