@@ -210,7 +210,7 @@ func TestSkillUpdateMarkerNeverWaitsOnTheNetwork(t *testing.T) {
 	t.Cleanup(skill.ForgetRemoteHeadCache)
 
 	start := time.Now()
-	got := (&ChatSession{}).skillUpdateMarker("demo", skillStateWithSource("https://example.invalid/x.git", "deadbeef"))
+	got := (&ChatSession{cards: testStepCards}).skillUpdateMarker("demo", skillStateWithSource("https://example.invalid/x.git", "deadbeef"))
 	elapsed := time.Since(start)
 	if got != nil {
 		t.Fatalf("marker without a cached answer = %+v, want nil", got)
@@ -236,11 +236,11 @@ func TestSkillUpdateMarkerReadsTheCachedAnswer(t *testing.T) {
 		t.Fatalf("RemoteHead(%q) = %q, %v", repo, rev, ok)
 	}
 
-	got := (&ChatSession{}).skillUpdateMarker("demo", skillStateWithSource(repo, "deadbeef"))
+	got := (&ChatSession{cards: testStepCards}).skillUpdateMarker("demo", skillStateWithSource(repo, "deadbeef"))
 	require.NotNil(t, got, "a cached newer revision must draw the marker")
 	require.Equal(t, rev, got.Rev)
 
-	if got := (&ChatSession{}).skillUpdateMarker("demo", skillStateWithSource(repo, rev)); got != nil {
+	if got := (&ChatSession{cards: testStepCards}).skillUpdateMarker("demo", skillStateWithSource(repo, rev)); got != nil {
 		t.Fatalf("marker at the current revision = %+v, want nil", got)
 	}
 }
@@ -275,7 +275,7 @@ func TestPullSkillUpdateUsesItsDeadline(t *testing.T) {
 	skillPullTimeout = 500 * time.Millisecond
 	t.Cleanup(func() { skillPullTimeout = previous })
 
-	s := &ChatSession{Env: &process.Environment{Deps: &run.Deps{Home: home}}}
+	s := &ChatSession{cards: testStepCards, Env: &process.Environment{Deps: &run.Deps{Home: home}}}
 	start := time.Now()
 	err := s.PullSkillUpdate(skill.Entry{Name: "demo", Path: skillDir}, true)
 	elapsed := time.Since(start)
@@ -310,7 +310,7 @@ func skillDraftNoteMessages(msgs []any) []string {
 func TestSkillDraftNotesFollowTheDraftOnDisk(t *testing.T) {
 	newSession := func(t *testing.T) (*ChatSession, *notifiedRecorder) {
 		t.Helper()
-		s := &ChatSession{}
+		s := &ChatSession{cards: testStepCards}
 		rec := &notifiedRecorder{}
 		s.PrependUINotify(rec.record)
 		t.Cleanup(s.stopUINotificationDispatcher)

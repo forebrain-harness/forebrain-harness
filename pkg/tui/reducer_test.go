@@ -2578,8 +2578,11 @@ func TestNestedDispatchMirroredThroughRunEventsKeepsItsCard(t *testing.T) {
 	evt := event.NewRunEvent("r-1", "run-n", "s1", event.RunEventToolCompleted,
 		event.ToolCallCompletedPayload{
 			StepID: "nested-2", ToolName: "subagent_run", DurationSeconds: 0.03,
-			Data:        "tool subagent_run: persist subagent run: FOREIGN KEY constraint failed",
-			DisplayBody: "tool subagent_run: persist subagent run: FOREIGN KEY constraint failed",
+			Data: "tool subagent_run: persist subagent run: FOREIGN KEY constraint failed",
+			DisplayFacts: tool.CardFactsJSON(tool.StepEvent{
+				Kind: tool.StepKindToolCompleted, ToolName: "subagent_run",
+				Error: "tool subagent_run: persist subagent run: FOREIGN KEY constraint failed",
+			}),
 			ToolMeta: event.ToolCallMeta{
 				ToolName: "subagent_run", Status: "failed", AgentID: "task-a",
 				SubagentCall: &event.SubagentCall{
@@ -2594,8 +2597,11 @@ func TestNestedDispatchMirroredThroughRunEventsKeepsItsCard(t *testing.T) {
 	if err := json.Unmarshal(evt.Payload, &p); err != nil {
 		t.Fatalf("unmarshal payload: %v", err)
 	}
-	msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, p.Summary, p.ToolMeta, evt.Type)
-	msg.Msg.Content = p.DisplayBody
+	msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, "", p.ToolMeta, evt.Type)
+	msg.Msg.Facts = p.DisplayFacts
+	msg.Msg.Content = renderStepBodyWithCards(testStepCards, p.DisplayFacts, tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, ToolName: p.ToolName, Error: "tool subagent_run: persist subagent run: FOREIGN KEY constraint failed",
+	})
 	msg.Msg.Duration = time.Duration(p.DurationSeconds * float64(time.Second))
 
 	var r Reducer
@@ -2974,21 +2980,29 @@ func TestReducerHoldsAStoppedCardThatSaysNothing(t *testing.T) {
 		wantCard bool
 	}{
 		{name: "a canceled ask has nothing to say", tool: "user_interaction", status: "canceled"},
-		{name: "a canceled ask carrying only the stop sentence says nothing", tool: "user_interaction", status: "canceled", content: tool.StoppedCallDisplayBody},
 		{name: "a canceled todo has nothing to say", tool: "session_todo", status: "canceled"},
 		{name: "a canceled shell names its command", tool: "shell", status: "canceled", input: map[string]any{"command": "sleep 30"}, wantCard: true},
-		{name: "a canceled ask still carrying its questions keeps them", tool: "user_interaction", status: "canceled", content: "Which database?", wantCard: true},
 		{name: "a completed ask is the record of what was asked", tool: "user_interaction", status: "completed", wantCard: true},
 		{name: "a failed ask is the record of what went wrong", tool: "user_interaction", status: "failed", wantCard: true},
 		{name: "an ask that is still waiting keeps its card", tool: "user_interaction", status: "awaiting approval", wantCard: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var r Reducer
+			evt := tool.StepEvent{Kind: tool.StepKindToolCompleted, StepID: "call-1", ToolName: tc.tool, Input: tc.input}
+			switch tc.status {
+			case "canceled":
+				evt.Canceled = true
+			case "failed":
+				evt.Error = "boom"
+			case "awaiting approval":
+				evt.ActionID = "act-1"
+			}
 			got := r.Reduce(NewMessageMsg{Msg: Message{
 				Kind:      MsgKindTool,
 				StepID:    "call-1",
 				ToolName:  tc.tool,
 				Content:   tc.content,
+				Facts:     tool.CardFactsJSON(evt),
 				ToolMeta:  tool.ToolMeta{ToolName: tc.tool, Status: tc.status, Input: tc.input},
 				ToolPhase: tool.StepKindToolCompleted,
 			}}).Frames
@@ -3015,6 +3029,9 @@ func TestReducerHoldsAStoppedCardThatSaysNothing(t *testing.T) {
 		Kind:     MsgKindTool,
 		StepID:   "ask-1",
 		ToolName: "user_interaction",
+		Facts: tool.CardFactsJSON(tool.StepEvent{
+			Kind: tool.StepKindToolCompleted, StepID: "ask-1", ToolName: "user_interaction", Canceled: true,
+		}),
 		ToolMeta: tool.ToolMeta{ToolName: "user_interaction", Status: "canceled"},
 	}}).Frames
 	if len(got) != 1 || got[0].Kind != FrameAssistant || got[0].Content != "asking before continuing" || !got[0].Final {
@@ -3095,12 +3112,14 @@ func TestStoppedAskLeavesNeitherStaleNorEmptyCard(t *testing.T) {
 		}
 	}
 	// The call starts: its pending card is drawn, the way live draws it.
+	startedEvt := tool.StepEvent{Kind: tool.StepKindToolStarted, StepID: "ask-1", ToolName: "user_interaction"}
 	startedMsg := Message{
 		Kind:      MsgKindTool,
 		StepID:    "ask-1",
 		ToolName:  "user_interaction",
 		AgentID:   agentID,
-		ToolMeta:  tool.BuildToolMeta(tool.StepEvent{Kind: tool.StepKindToolStarted, StepID: "ask-1", ToolName: "user_interaction"}),
+		Facts:     tool.CardFactsJSON(startedEvt),
+		ToolMeta:  tool.BuildToolMeta(startedEvt),
 		ToolPhase: tool.StepKindToolStarted,
 	}
 	live(startedMsg)
@@ -3110,12 +3129,14 @@ func TestStoppedAskLeavesNeitherStaleNorEmptyCard(t *testing.T) {
 
 	// The stop settles the same call as canceled with nothing to say: the
 	// reducer draws no card for that completion.
+	completedEvt := tool.StepEvent{Kind: tool.StepKindToolCompleted, StepID: "ask-1", ToolName: "user_interaction", Canceled: true}
 	live(Message{
 		Kind:      MsgKindTool,
 		StepID:    "ask-1",
 		ToolName:  "user_interaction",
 		AgentID:   agentID,
-		ToolMeta:  tool.ToolMeta{ToolName: "user_interaction", Status: "canceled"},
+		Facts:     tool.CardFactsJSON(completedEvt),
+		ToolMeta:  tool.BuildToolMeta(completedEvt),
 		ToolPhase: tool.StepKindToolCompleted,
 	})
 	if vm := r.perAgentVM[agentID]; len(vm.blocks) != 1 {
@@ -7380,20 +7401,24 @@ func TestDeliverableGroupScopeFollowsProjectType(t *testing.T) {
 }
 
 // replayedDeliverableTurns builds the stored transcript of one turn: the
-// person's message and a completed present_files row carrying the rows on its
-// tool meta (which is what BuildToolMeta stored live).
+// person's message and a completed present_files row carrying the rows in its
+// facts and tool meta (which is what BuildToolMeta stored live).
 func replayedDeliverableTurns(worked bool, rows []tool.Deliverable) []state.Message {
-	raw, _ := json.Marshal(tool.ToolMeta{ToolName: "present_files", Status: "completed", Deliverables: rows})
-	parts, _ := json.Marshal([]map[string]any{{
-		"type":           "tool_display",
-		"body":           "- **q3.md** markdown 2.0 KB `out/q3.md`",
-		"summary":        "ran present_files",
-		"tool_meta_json": string(raw),
-	}})
-	call := state.Message{
-		RowID: 2, RunID: "run-1", Role: "tool", ToolStepID: "call_1",
-		PartsJSON: string(parts), CreatedAt: 1700000100,
+	presented := make([]any, 0, len(rows))
+	for _, row := range rows {
+		presented = append(presented, map[string]any{
+			"id": row.ID, "title": row.Title, "name": row.Name, "kind": row.Kind,
+			"rel_path": row.RelPath, "size": row.Size,
+		})
 	}
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call_1", ToolName: "present_files",
+		Input:  map[string]any{"files": presented},
+		Output: map[string]any{"presented": presented},
+	}
+	call := factsToolRow(2, "call_1", evt, "")
+	call.RunID = "run-1"
+	call.CreatedAt = 1700000100
 	if worked {
 		call.RunStartedAtMs = 1700000000000
 		call.RunFinishedAtMs = 1700000120000
@@ -7541,29 +7566,51 @@ func TestReplayFrameDeliverablesOneRowPerFile(t *testing.T) {
 	}
 }
 
-// fileToolDiffMessage is a main-agent file tool's completed card body as the
-// engine formats it: the turn diff section the deliverables' counts read back.
+// fileToolDiffMessage is a main-agent file tool's completed card, its facts
+// carrying the turn diff the deliverables' counts read.
 func fileToolDiffMessage(stepID, path string, added, deleted int) NewMessageMsg {
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: stepID, ToolName: "write_file",
+		Input: map[string]any{"file_path": path},
+		Output: map[string]any{"turn_diff": map[string]any{
+			"path": path, "added": added, "deleted": deleted, "unified_diff": "+line",
+		}},
+	}
+	body, _ := cardBodyForTest(evt)
 	return NewMessageMsg{Msg: Message{
 		Kind: MsgKindTool, StepID: stepID, ToolName: "write_file",
-		Content:   fmt.Sprintf("turn diff: `%s` (+%d/-%d)\n\n```diff\n+%s\n```", path, added, deleted, "line"),
-		ToolMeta:  tool.ToolMeta{ToolName: "write_file", Status: "completed"},
+		Content:   body,
+		Facts:     tool.CardFactsJSON(evt),
+		ToolMeta:  tool.BuildToolMeta(evt),
 		Timestamp: time.Unix(1700000000, 0),
 	}}
 }
 
-// shellToolDiffMessage is a main-agent shell call's completed body with two
-// changed-file blocks (ParseDiffBlocks' own format).
+// shellToolDiffMessage is a main-agent shell call's completed card whose facts
+// carry the changed-file blocks.
 func shellToolDiffMessage(stepID string, files ...[3]any) NewMessageMsg {
-	var sb strings.Builder
-	sb.WriteString("**shell**\n\noutput:\n```json\n{\"exit_code\": 0}\n```\n\n")
+	entries := make([]any, 0, len(files))
 	for _, f := range files {
-		fmt.Fprintf(&sb, "Updated `%s` (+%d -%d)\n", f[0], f[1], f[2])
+		path := fmt.Sprintf("%v", f[0])
+		entries = append(entries, map[string]any{
+			"path": path, "display_path": path, "status": "updated",
+			"added": f[1], "deleted": f[2],
+		})
 	}
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: stepID, ToolName: "shell",
+		Input: map[string]any{"command": "go test"},
+		Output: map[string]any{
+			"exit_code":       0,
+			"shell_edit_diff": map[string]any{"files": entries},
+		},
+	}
+	body, _ := cardBodyForTest(evt)
 	return NewMessageMsg{Msg: Message{
 		Kind: MsgKindTool, StepID: stepID, ToolName: "shell",
-		Content:   sb.String(),
-		ToolMeta:  tool.ToolMeta{ToolName: "shell", Status: "completed"},
+		Content:   body,
+		Facts:     tool.CardFactsJSON(evt),
+		ToolMeta:  tool.BuildToolMeta(evt),
 		Timestamp: time.Unix(1700000000, 0),
 	}}
 }
@@ -7667,32 +7714,20 @@ func TestWithdrawnTurnDropsItsTurnDiffs(t *testing.T) {
 	}
 }
 
-// replayedDeliverableTurnsWithBody builds a stored transcript of one turn whose
-// tool rows carry the given display bodies, so replayed diff collection can be
-// pinned against the same bodies the live path parsed.
-func replayedDeliverableTurnsWithBody(t *testing.T, worked bool, rows []tool.Deliverable, bodies map[string]string) []state.Message {
+// replayedDeliverableTurnsWithEvents builds a stored transcript of one turn
+// whose tool rows carry the given step events as facts, so replayed diff
+// collection can be pinned against the same facts the live path wrote.
+func replayedDeliverableTurnsWithEvents(t *testing.T, worked bool, rows []tool.Deliverable, events map[string]tool.StepEvent) []state.Message {
 	t.Helper()
 	turns := replayedDeliverableTurns(worked, rows)
-	raw, _ := json.Marshal(tool.ToolMeta{ToolName: "present_files", Status: "completed", Deliverables: rows})
-	out := make([]state.Message, 0, len(turns)+len(bodies))
+	out := make([]state.Message, 0, len(turns)+len(events))
 	out = append(out, turns[0])
 	row := 2
-	for stepID, body := range bodies {
-		p, err := json.Marshal([]map[string]any{{
-			"type": "tool_result_meta", "tool_call_id": stepID,
-		}, {
-			"type":           "tool_display",
-			"body":           body,
-			"summary":        "ran a tool",
-			"tool_meta_json": string(raw),
-		}})
-		if err != nil {
-			t.Fatalf("marshal display parts: %v", err)
-		}
-		call := state.Message{
-			RowID: int64(row), RunID: "run-1", Role: "tool", ToolStepID: stepID,
-			PartsJSON: string(p), CreatedAt: 1700000101,
-		}
+	for stepID, evt := range events {
+		evt.StepID = stepID
+		call := factsToolRow(int64(row), stepID, evt, "")
+		call.RunID = "run-1"
+		call.CreatedAt = 1700000101
 		if worked {
 			call.RunStartedAtMs = 1700000000000
 			call.RunFinishedAtMs = 1700000120000
@@ -7705,16 +7740,40 @@ func replayedDeliverableTurnsWithBody(t *testing.T, worked bool, rows []tool.Del
 	return out
 }
 
-// TestReplayAttachesTurnDiffsToTheGroup pins the replay seam: the counts are
-// read back from the same stored display bodies, attached to the group at the
-// turn's last worked line, kept across an approval resume's two runs, and not
-// leaked into the next turn.
-func TestReplayAttachesTurnDiffsToTheGroup(t *testing.T) {
-	bodies := map[string]string{
-		"call_w": fmt.Sprintf("turn diff: `%s` (+2/-0)\n\n```diff\n+line\n```", "docs/result.md"),
-		"call_s": "**shell**\n\nUpdated `docs/result.md` (+3 -1)\n",
+// replayedTurnDiffEvents is one file write and one shell edit as facts.
+func replayedTurnDiffEvents(includeShell bool) map[string]tool.StepEvent {
+	events := map[string]tool.StepEvent{
+		"call_w": {
+			Kind: tool.StepKindToolCompleted, ToolName: "write_file",
+			Input: map[string]any{"file_path": "docs/result.md"},
+			Output: map[string]any{"turn_diff": map[string]any{
+				"path": "docs/result.md", "added": 2, "deleted": 0, "unified_diff": "+line",
+			}},
+		},
 	}
-	turns := replayedDeliverableTurnsWithBody(t, true, []tool.Deliverable{{Name: "result.md", Kind: "markdown", RelPath: "docs/result.md"}}, bodies)
+	if includeShell {
+		events["call_s"] = tool.StepEvent{
+			Kind: tool.StepKindToolCompleted, ToolName: "shell",
+			Input: map[string]any{"command": "go test"},
+			Output: map[string]any{
+				"exit_code": 0,
+				"shell_edit_diff": map[string]any{"files": []any{map[string]any{
+					"path": "docs/result.md", "display_path": "docs/result.md",
+					"status": "updated", "added": 3, "deleted": 1,
+				}}},
+			},
+		}
+	}
+	return events
+}
+
+// TestReplayAttachesTurnDiffsToTheGroup pins the replay seam: the counts are
+// read back from the same stored facts, attached to the group at the turn's
+// last worked line, kept across an approval resume's two runs, and not leaked
+// into the next turn.
+func TestReplayAttachesTurnDiffsToTheGroup(t *testing.T) {
+	events := replayedTurnDiffEvents(true)
+	turns := replayedDeliverableTurnsWithEvents(t, true, []tool.Deliverable{{Name: "result.md", Kind: "markdown", RelPath: "docs/result.md"}}, events)
 	frames := replayDeliverableBlocks(t, turns)
 	var group *Frame
 	for i := range frames {
@@ -7736,7 +7795,7 @@ func TestReplayAttachesTurnDiffsToTheGroup(t *testing.T) {
 		}
 	}
 	if added != 5 || deleted != 1 {
-		t.Fatalf("replayed counts = +%d/-%d, want +5/-1 from both bodies", added, deleted)
+		t.Fatalf("replayed counts = +%d/-%d, want +5/-1 from both facts", added, deleted)
 	}
 }
 
@@ -7744,10 +7803,8 @@ func TestReplayAttachesTurnDiffsToTheGroup(t *testing.T) {
 // that recorded no run-end line still ends where the next person's message
 // begins, and the counts it earned are not lost.
 func TestReplayAttachesTurnDiffsWithoutARunEnd(t *testing.T) {
-	bodies := map[string]string{
-		"call_w": fmt.Sprintf("turn diff: `%s` (+2/-0)\n\n```diff\n+line\n```", "docs/result.md"),
-	}
-	turns := replayedDeliverableTurnsWithBody(t, false, []tool.Deliverable{{Name: "result.md", Kind: "markdown", RelPath: "docs/result.md"}}, bodies)
+	events := replayedTurnDiffEvents(false)
+	turns := replayedDeliverableTurnsWithEvents(t, false, []tool.Deliverable{{Name: "result.md", Kind: "markdown", RelPath: "docs/result.md"}}, events)
 	frames := replayDeliverableBlocks(t, turns)
 	var group *Frame
 	for i := range frames {
@@ -7759,7 +7816,7 @@ func TestReplayAttachesTurnDiffsWithoutARunEnd(t *testing.T) {
 		t.Fatalf("a turn with no run-end lost its group (frames %#v)", frames)
 	}
 	if len(group.TurnDiffs) != 1 || group.TurnDiffs[0].Added != 2 {
-		t.Fatalf("replayed diffs = %#v, want the stored body's +2", group.TurnDiffs)
+		t.Fatalf("replayed diffs = %#v, want the stored facts' +2", group.TurnDiffs)
 	}
 }
 
@@ -7767,10 +7824,8 @@ func TestReplayAttachesTurnDiffsWithoutARunEnd(t *testing.T) {
 // replay: the next person's message closes the turn, and its counts do not
 // leak into that next turn's group.
 func TestReplayKeepsTheNextTurnsTurnDiffsSeparate(t *testing.T) {
-	bodies := map[string]string{
-		"call_w": fmt.Sprintf("turn diff: `%s` (+2/-0)\n\n```diff\n+line\n```", "docs/result.md"),
-	}
-	turns := replayedDeliverableTurnsWithBody(t, true, []tool.Deliverable{{Name: "result.md", Kind: "markdown", RelPath: "docs/result.md"}}, bodies)
+	events := replayedTurnDiffEvents(false)
+	turns := replayedDeliverableTurnsWithEvents(t, true, []tool.Deliverable{{Name: "result.md", Kind: "markdown", RelPath: "docs/result.md"}}, events)
 	next := append([]state.Message{}, turns...)
 	next = append(next,
 		state.Message{RowID: 9, RunID: "run-2", Role: "user", Content: "next turn", CreatedAt: 1700000300},

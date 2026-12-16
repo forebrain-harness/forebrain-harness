@@ -1697,9 +1697,9 @@ func TestInlineApprovalRefusedCardCarriesTheUsersWords(t *testing.T) {
 }
 
 // Cancelling an in-place gate is not refusing it: the call never ran, so its
-// card reads as canceled with no words on it — the same card the finalize and
-// the orphan rebuild draw, and the one the gate rule then leaves undrawn when it
-// has nothing to say.
+// card reads as canceled with only the shared stopped sentence — the same card
+// the finalize and the orphan rebuild draw, and the one the gate rule then
+// leaves undrawn when it has nothing to say.
 func TestInlineApprovalCancelledCardIsACancel(t *testing.T) {
 	cs, _, _, runID, rae := inlineGateSession(t, "shell")
 	cards := make(chan NewMessageMsg, 4)
@@ -1719,7 +1719,7 @@ func TestInlineApprovalCancelledCardIsACancel(t *testing.T) {
 	card := requireUIMessage(t, cards)
 	require.Equal(t, "canceled", card.Msg.ToolMeta.Status)
 	require.Empty(t, card.Msg.ToolMeta.DenyFeedback)
-	require.Empty(t, card.Msg.Content)
+	require.Equal(t, testStoppedCallBody, card.Msg.Content)
 }
 
 // A question cancelled in place is the exception: its card is the refusal the

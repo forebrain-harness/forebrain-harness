@@ -2,9 +2,11 @@ package tui
 
 import (
 	"encoding/json"
+	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/cardview"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
@@ -45,4 +47,65 @@ func testReasonFacts(toolName, status, reason string) string {
 func jsonRaw(v any) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+// The hidden-row drop keys the legacy display body once carried; tests use the
+// same sentences on rows whose facts name the matching reason.
+const (
+	testPlanReviewDeliveredKey  = "Plan review delivered — the planner is revising the plan."
+	testSteerPreemptedKey       = "Not run — a queued user message took the turn first."
+	testRejectionStoppedKey     = "Not run — the user refused a call in this response and stopped the turn."
+	testCancelledBeforeStartKey = "Not run — the turn was cancelled before this call started."
+)
+
+// factsToolParts builds a stored tool row's parts with a facts-only display
+// part from a step event, the shape every new writer persists.
+func factsToolParts(callID, content, metaJSON string, evt tool.StepEvent) string {
+	msg := llm.ToolResultMessage(callID, llm.Text(content))
+	msg.ToolDisplay = &llm.ToolDisplayState{ToolMetaJSON: metaJSON, FactsJSON: string(tool.CardFactsJSON(evt))}
+	return state.MessagePartsJSON(msg, content)
+}
+
+// factsToolRow builds a stored tool row in the shape every new writer
+// persists: the display part carries the facts and the tool meta derived from
+// the same step event.
+func factsToolRow(rowID int64, callID string, evt tool.StepEvent, content string) state.Message {
+	metaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
+	if err != nil {
+		panic(err)
+	}
+	return state.Message{
+		RowID: rowID, Role: "tool", ToolStepID: callID, Content: content,
+		PartsJSON: factsToolParts(callID, content, string(metaJSON), evt),
+		CreatedAt: 101,
+	}
+}
+
+// jsonMap decodes a JSON object fixture into the output map a step event
+// carries.
+func jsonMap(t *testing.T, raw string) map[string]any {
+	t.Helper()
+	var out map[string]any
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("decode fixture %q: %v", raw, err)
+	}
+	return out
+}
+
+// parseJSONMap is jsonMap for fixture helpers that have no *testing.T.
+func parseJSONMap(raw string) map[string]any {
+	var out map[string]any
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		panic(err)
+	}
+	return out
+}
+
+// factsPtr parses a facts document into the Frame's pointer shape.
+func factsPtr(raw json.RawMessage) *tool.CardFacts {
+	facts, ok := tool.ParseCardFacts(raw)
+	if !ok {
+		return nil
+	}
+	return &facts
 }

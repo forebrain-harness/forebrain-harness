@@ -324,7 +324,7 @@ func TestSurfaceComposerTokenStatsMatchesLabel(t *testing.T) {
 	runner := &run.Runner{Deps: env.Deps}
 	env.Runner = runner
 	require.NoError(t, runner.Load())
-	s := &ChatSession{Env: env, tuiControl: run.NewController()}
+	s := &ChatSession{cards: testStepCards, Env: env, tuiControl: run.NewController()}
 
 	// The agent's most recently used model: one other conversation's row.
 	require.NoError(t, store.Ensure(ctx, "used", "used"))
@@ -664,6 +664,7 @@ func TestAppendAssistantOutcomeGatesOnViewingSession(t *testing.T) {
 // finds it again (plan 469).
 func TestPendingApprovalIsKeptPerConversation(t *testing.T) {
 	s := &ChatSession{
+		cards:      testStepCards,
 		Env:        &process.Environment{Root: t.TempDir(), Deps: &run.Deps{}},
 		tuiControl: run.NewController(),
 	}

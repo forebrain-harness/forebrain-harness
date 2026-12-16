@@ -485,14 +485,17 @@ func TestRunAuditStepHookRecordsARefusalWithoutDrawingIt(t *testing.T) {
 	var deniedPayload event.ToolCallCompletedPayload
 	require.NoError(t, json.Unmarshal(denied.Payload, &deniedPayload))
 	require.Equal(t, "denied", deniedPayload.ToolMeta.Status)
-	require.Equal(t, "split milestones", deniedPayload.DisplayBody)
+	deniedFacts, ok := tool.ParseCardFacts(deniedPayload.DisplayFacts)
+	require.True(t, ok, "the denied event carries its facts")
+	require.Equal(t, "denied", deniedFacts.Status)
+	require.Equal(t, "split milestones", deniedFacts.DenyFeedback)
 }
 
 // TestPublishRunEventDrawsTheCompactionLifecycle pins the terminal's reading
 // of a compaction's events: each becomes the message that moves its card, and
 // the canonical payload reaches the reducer whole.
 func TestPublishRunEventDrawsTheCompactionLifecycle(t *testing.T) {
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	defer s.Close()
 	got := make(chan any, 8)
 	s.PrependUINotify(func(msg any) { got <- msg })
@@ -537,7 +540,7 @@ func TestPublishRunEventDrawsTheCompactionLifecycle(t *testing.T) {
 }
 
 func TestRunEventProjectorMapsSubagentSpawn(t *testing.T) {
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	defer s.Close()
 	got := make(chan any, 1)
 	s.PrependUINotify(func(msg any) { got <- msg })
@@ -564,7 +567,7 @@ func TestRunEventProjectorMapsSubagentSpawn(t *testing.T) {
 // routes on: without the tag the search card would be drawn in the primary
 // conversation, and without the message it would not be shown at all.
 func TestRunEventProjectorMapsSubagentProviderWebSearch(t *testing.T) {
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	defer s.Close()
 	got := make(chan any, 2)
 	s.PrependUINotify(func(msg any) { got <- msg })
@@ -7688,7 +7691,7 @@ func TestAutoContinueNoticeInASubagentViewSaysEscOnly(t *testing.T) {
 // nothing repaints the subagent's composer and the preview keeps claiming the
 // message waits for the next tool call.
 func TestSubagentSurfaceReportsQueueChangesToTheEventLoop(t *testing.T) {
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	got := make(chan any, 1)
 	s.PrependUINotify(func(m any) {
 		select {

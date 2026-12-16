@@ -2431,7 +2431,7 @@ func TestChatSessionProjectContextAddendumUsesLaunchRootNotGitAncestor(t *testin
 	runInDir(t, rawProjectRoot, "git", "init")
 	t.Chdir(nested)
 
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	s.WorkingDir = nested
 
 	out, err := s.projectContextPreHook(context.Background(), "pre", hook.HookContext{SessionID: "s1", Channel: "tui"}, "go test")
@@ -2453,7 +2453,7 @@ func TestChatSessionProjectContextAddendumOmitsProjectRootCDHintWhenTerminalCWDI
 	require.NoError(t, os.MkdirAll(nested, 0o755))
 	t.Chdir(nested)
 
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	// The launch directory is the project root (R2); the terminal, meanwhile,
 	// sits in a subdirectory, so the "already there" cd hint must not appear.
 	s.WorkingDir = projectRoot
@@ -2471,7 +2471,7 @@ func TestChatSessionProjectContextAddendumAddsProjectRootCDHintWhenTerminalCWDIs
 	require.NoError(t, os.MkdirAll(projectRoot, 0o755))
 	t.Chdir(projectRoot)
 
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	s.WorkingDir = projectRoot
 
 	out, err := s.projectContextPreHook(context.Background(), "pre", hook.HookContext{SessionID: "s1", Channel: "tui"}, "go test")
@@ -2493,7 +2493,7 @@ func TestChatSessionProjectContextAddendumDoesNotFallbackCurrentWorkingDirectory
 		projectContextGetwd = origGetwd
 	})
 
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	s.WorkingDir = projectRoot
 
 	out, err := s.projectContextPreHook(context.Background(), "pre", hook.HookContext{SessionID: "s1", Channel: "tui"}, "go test")
@@ -2806,7 +2806,7 @@ func runInDir(t *testing.T, dir string, name string, args ...string) {
 // reporting unavailable at exactly the moment a caller most wants a status
 // reply.
 func TestHandleStatusSlashReportsUnavailableInsteadOfPanicking(t *testing.T) {
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 
 	reply, handled := s.HandleStatusSlash("s1", "tui", false)
 	require.True(t, handled)
@@ -3117,13 +3117,13 @@ func TestPreferredSessionIDNilSession(t *testing.T) {
 }
 
 func TestPreferredSessionIDEmptySession(t *testing.T) {
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	sid := s.preferredSessionID()
 	require.Equal(t, "default", sid)
 }
 
 func TestNotifyUIDispatcherIsNonblockingAndFIFO(t *testing.T) {
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	delivered := make(chan string, 2)
@@ -3168,7 +3168,7 @@ func TestNotifyUIDispatcherIsNonblockingAndFIFO(t *testing.T) {
 }
 
 func TestNotifyUIKeepsQueuedEventsWhenSinkChanges(t *testing.T) {
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	firstDelivered := make(chan string, 1)
@@ -3213,7 +3213,7 @@ func TestNotifyUIKeepsQueuedEventsWhenSinkChanges(t *testing.T) {
 }
 
 func TestSlashExecutionSurfaceRejectsUnsupportedChannel(t *testing.T) {
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 
 	res, ok := s.slashCommandResult(context.Background(), "s1", "cli", "/plan")
 	require.True(t, ok)
@@ -3223,7 +3223,7 @@ func TestSlashExecutionSurfaceRejectsUnsupportedChannel(t *testing.T) {
 }
 
 func TestSlashExecutionSurfaceRejectsUnsupportedChannelTrimmed(t *testing.T) {
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 
 	res, ok := s.slashCommandResult(context.Background(), "s1", " cli ", "/plan")
 	require.True(t, ok)
@@ -6308,7 +6308,7 @@ func newCharacterizationSession(t *testing.T, client llm.LLM) *ChatSession {
 		Hooks:      pipe,
 	}).WithDepsConfig(cfg)
 	runner.Deps = env.Deps
-	s := &ChatSession{Env: env, tuiControl: control}
+	s := &ChatSession{cards: testStepCards, Env: env, tuiControl: control}
 	// Mirrors openProcessChatSession: Submit executes through the environment's
 	// run executor, and the per-turn hook closes over the session.
 	s.Core = turn.New(
@@ -7227,11 +7227,8 @@ func TestCharacterizationApprovalCancel(t *testing.T) {
 	if !ok {
 		t.Fatalf("the refused result carries no display half: %+v", answer)
 	}
-	if strings.TrimSpace(display.Body) != "" {
-		t.Fatalf("a refused card claims output it never produced: %q", display.Body)
-	}
-	if strings.HasPrefix(display.Summary, "ran ") {
-		t.Fatalf("a refused card claims the call ran: %q", display.Summary)
+	if facts := displayFactsOf(&display); facts.Status != "denied" {
+		t.Fatalf("the refused card's facts = %+v, want a denied call", facts)
 	}
 	if !strings.Contains(display.ToolMetaJSON, `"status":"denied"`) {
 		t.Fatalf("the refused result does not carry the denied status: %q", display.ToolMetaJSON)
@@ -7357,7 +7354,7 @@ func TestCharacterizationApprovalSurvivesProcessRestart(t *testing.T) {
 		Hooks:      restartedPipe,
 	}).WithDepsConfig(original.runner().Config())
 	restartedRunner.Deps = restartedEnv.Deps
-	restarted := &ChatSession{Env: restartedEnv, tuiControl: restartedEnv.Control}
+	restarted := &ChatSession{cards: testStepCards, Env: restartedEnv, tuiControl: restartedEnv.Control}
 	restarted.Core = turn.New(
 		turn.WithSessionStore(original.sessStore()),
 		turn.WithSessionSource("characterization"),
@@ -14222,7 +14219,7 @@ func TestPlanReviewOptionsAreOnlyOfferedForExitPlanApprovals(t *testing.T) {
 	if len(planReviewOptionsFor(cs)) == 0 {
 		t.Fatal("a configured session must offer at least one reviewer")
 	}
-	if len(planReviewOptionsFor(&ChatSession{})) != 0 {
+	if len(planReviewOptionsFor(&ChatSession{cards: testStepCards})) != 0 {
 		t.Fatal("a session with no configured model must offer no reviewer")
 	}
 }
@@ -20024,7 +20021,7 @@ func TestFailedToolCardBodyIsTheBareReason(t *testing.T) {
 		Error:    why,
 		Duration: 120 * time.Millisecond,
 	}
-	rendered, ok := tool.BuildRenderedToolStepNotification("s", "r", "terminal", evt)
+	rendered, ok := renderedNotificationForTest("s", "r", "terminal", evt)
 	if !ok {
 		t.Fatal("a failed call must render a notification")
 	}
@@ -30676,7 +30673,7 @@ func (e sessionEnv) session() *ChatSession {
 	if env.Control == nil {
 		env.Control = run.NewController()
 	}
-	return &ChatSession{Env: env, tuiControl: env.Control}
+	return &ChatSession{cards: testStepCards, Env: env, tuiControl: env.Control}
 }
 
 // seedConfigFromFile makes the fixture session run on its home's
@@ -32476,7 +32473,7 @@ func (f *crossProcessFixture) loadRuntime(t *testing.T, sessionID string) *ChatS
 	runner := &run.Runner{Deps: env.Deps}
 	env.Runner = runner
 	require.NoError(t, runner.Load())
-	return &ChatSession{Env: env, tuiControl: run.NewController()}
+	return &ChatSession{cards: testStepCards, Env: env, tuiControl: run.NewController()}
 }
 
 // applyFileIn is the user's edit of the shared document: the file is
@@ -33598,7 +33595,7 @@ func TestDeleteConfiguredModelRefusesTheDefaultAndRemovesTheRest(t *testing.T) {
 	t.Cleanup(func() { state.SetSectionValidator(nil) })
 	env := &process.Environment{Root: home, SQL: db}
 	env.ConfigPath = cfgPath
-	session := &ChatSession{Env: env}
+	session := &ChatSession{cards: testStepCards, Env: env}
 
 	defaultSeed := json.RawMessage(`{"definitions":{"main":{"primary":true,"default_model":"` + kept.ID + `"}}}`)
 	if err := session.UpdateConfigSection(ctx, "agents", defaultSeed); err != nil {
@@ -33717,8 +33714,8 @@ func TestCancelledApprovalCardIsACancelWithNoWords(t *testing.T) {
 		if got.ToolMeta.DenyFeedback != "" {
 			t.Fatalf("the cancel's fallback word leaked into the card as the user's words: %q", got.ToolMeta.DenyFeedback)
 		}
-		if got.Content != "" {
-			t.Fatalf("a cancelled card carries no body, got %q", got.Content)
+		if got.Content != testStoppedCallBody {
+			t.Fatalf("a cancelled card carries the shared stopped sentence, got %q", got.Content)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for the cancelled card")
@@ -33793,7 +33790,7 @@ func TestCancelledAskKeepsTheRefusalCardTheRuntimeRecords(t *testing.T) {
 		if got.ToolMeta.DenyFeedback != "" {
 			t.Fatalf("the cancel's fallback word leaked into the card as the user's words: %q", got.ToolMeta.DenyFeedback)
 		}
-		if want := tool.DeniedToolDisplayBody("user_interaction", input, ""); got.Content != want || !strings.Contains(got.Content, "Which database?") {
+		if want, _ := cardBodyForTest(tool.DeniedToolStep("call-1", "user_interaction", input, "")); got.Content != want || !strings.Contains(got.Content, "Which database?") {
 			t.Fatalf("cancelled ask card body = %q, want what it asked: %q", got.Content, want)
 		}
 		// The reducer draws it, and it says what happened.

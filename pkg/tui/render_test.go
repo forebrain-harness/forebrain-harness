@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -1016,25 +1017,24 @@ func TestRunningSubagentCardRepaintsWithThePhase(t *testing.T) {
 // every later row. This walks the real engine formatter and the real card
 // renderer and requires every body row to align on the same column.
 func TestToolOutputCardAlignsFirstRowWithRest(t *testing.T) {
-	stdout := "  GET     /api/chat/sessions\n" +
+	output := "  GET     /api/chat/sessions\n" +
 		"  POST    /api/chat/sessions\n" +
 		"  GET     /api/chat/sessions/:id\n"
-	body, _ := cardBodyForTest(tool.StepEvent{
+	evt := tool.StepEvent{
 		ToolName: "shell",
-		Kind:     "tool_completed",
+		Kind:     tool.StepKindToolCompleted,
 		Input:    map[string]any{"command": `grep -E '/api/chat' "$TMPDIR/forebrain-run/gw.log"`},
-		Output:   map[string]any{"stdout": stdout, "exit_code": 0},
-	}, 0)
+		Output:   map[string]any{"stdout": output, "exit_code": 0},
+	}
+	body, _ := cardBodyForTest(evt, 0)
 	f := Frame{
-		Kind:    FrameTool,
-		Title:   "shell",
-		Final:   true,
-		Content: body,
-		Summary: "shell",
-		ToolMeta: tool.ToolMeta{
-			Status: "completed",
-			Input:  map[string]any{"command": `grep -E '/api/chat' "$TMPDIR/forebrain-run/gw.log"`},
-		},
+		Kind:     FrameTool,
+		Title:    "shell",
+		Final:    true,
+		Content:  body,
+		Summary:  "shell",
+		Facts:    factsPtr(tool.CardFactsJSON(evt)),
+		ToolMeta: tool.BuildToolMeta(evt),
 	}
 	lines := renderFrameLines(f, 120, DiffThemeDark, 0)
 	plain := make([]string, len(lines))
@@ -1426,10 +1426,19 @@ func TestFastToolCardHeadersCarryNoTime(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.EnableViewportMode()
 	t.Cleanup(renderer.DisableViewportMode)
+	readEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "read-1", ToolName: "read_file",
+		Input:  map[string]any{"file_path": "/work/a.go"},
+		Output: map[string]any{"preview_text": "1|package main"},
+	}
+	readMeta, err := json.Marshal(tool.BuildToolMeta(readEvt))
+	if err != nil {
+		t.Fatal(err)
+	}
 	replayTurnsToRenderer(renderer, []state.Message{
 		assistantToolCallRow("", "read-1", "read_file", `{"file_path":"/work/a.go"}`),
 		{Role: "tool", ToolStepID: "read-1", Content: "1|package main", ExecDurationMs: 40,
-			PartsJSON: `[{"type":"tool_result_meta","tool_call_id":"read-1"}]`},
+			PartsJSON: factsToolParts("read-1", "1|package main", string(readMeta), readEvt)},
 	})
 	var replayed string
 	for _, b := range renderer.vm.blocks {

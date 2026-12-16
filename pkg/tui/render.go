@@ -1089,8 +1089,19 @@ func (r *Renderer) finalizePendingToolsVM(vm *viewModel) bool {
 	kept := vm.blocks[:0]
 	for _, b := range vm.blocks {
 		if b.frame.Kind == FrameTool && toolStatusPending(b.frame) {
-			b.frame.ToolMeta.Status = "canceled"
+			meta := b.frame.ToolMeta
+			meta.Status = "canceled"
+			if strings.TrimSpace(meta.ToolName) == "" {
+				meta.ToolName = strings.TrimSpace(b.frame.Title)
+			}
+			b.frame.ToolMeta = meta
 			b.frame.Final = true
+			// The head is rendered from the card's facts (plan 521E), so the
+			// settlement rewrites them to the canceled call's facts: the old
+			// renderer derived the canceled head from the meta at paint time,
+			// and the frozen started-phase facts still say "Running".
+			settled := tool.CardFactsFromMeta(meta, true)
+			b.frame.Facts = &settled
 			b.cache.valid = false
 			changed = true
 		}

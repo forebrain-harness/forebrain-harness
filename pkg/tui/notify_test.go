@@ -1032,7 +1032,7 @@ func TestAutoContinueClock(t *testing.T) {
 }
 
 func TestContinueAfterUsageLimitNeedsAnAttachedSurface(t *testing.T) {
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	plan := turn.AutoContinuePlan{SessionID: "s1"}
 	if err := s.continueAfterUsageLimit(context.Background(), plan, turn.AutoContinuePrompt); err != turn.ErrAutoContinueUnavailable {
 		t.Fatalf("detached surface: err = %v, want ErrAutoContinueUnavailable", err)
@@ -1885,7 +1885,7 @@ func TestCompletedTurnStillShowsDeliverables(t *testing.T) {
 // message word for word. ---
 
 func TestNotifyToolStepHooksCarriesFacts(t *testing.T) {
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	got := make(chan NewMessageMsg, 8)
 	s.PrependUINotify(func(m any) {
 		if nm, ok := m.(NewMessageMsg); ok {
@@ -1904,11 +1904,11 @@ func TestNotifyToolStepHooksCarriesFacts(t *testing.T) {
 	case nm := <-got:
 		require.Equal(t, MsgKindTool, nm.Msg.Kind)
 		require.Equal(t, strings.TrimSpace(nm.Msg.Content), nm.Msg.Content)
-		// The legacy message the facts ride beside: a session without the
-		// injected renderer renders exactly what it always rendered.
-		legacy, ok := tool.BuildRenderedToolStepNotification("s1", "r1", "tui", evt)
+		// The notification body renders from the facts through the injected
+		// facts-first renderer.
+		rendered, ok := renderedNotificationForTest("s1", "r1", "tui", evt)
 		require.True(t, ok)
-		require.Equal(t, strings.TrimSpace(legacy.DisplayBody), nm.Msg.Content)
+		require.Equal(t, strings.TrimSpace(rendered.DisplayBody), nm.Msg.Content)
 		// The facts: present, and the same document the engine built.
 		facts, ok := tool.ParseCardFacts(nm.Msg.Facts)
 		require.True(t, ok, "the message carries its facts")
@@ -1953,7 +1953,7 @@ func TestNotifyToolStepHooksCarriesFacts(t *testing.T) {
 // The event funnel — the path a subagent's steps and a replayed run take —
 // carries the payload's facts onto the message.
 func TestSubagentEventFunnelCarriesFacts(t *testing.T) {
-	s := &ChatSession{}
+	s := &ChatSession{cards: testStepCards}
 	got := make(chan NewMessageMsg, 8)
 	s.PrependUINotify(func(m any) {
 		if nm, ok := m.(NewMessageMsg); ok {
@@ -1970,7 +1970,7 @@ func TestSubagentEventFunnelCarriesFacts(t *testing.T) {
 	factsJSON := tool.CardFactsJSON(evt)
 	payload, err := json.Marshal(event.ToolCallCompletedPayload{
 		Kind: event.RunEventToolCompleted, StepID: "step-9", ToolName: "read_file",
-		DisplayBody: "", Output: evt.Output,
+		Output:       evt.Output,
 		ToolMeta:     event.ToolCallMeta{ToolName: "read_file", Status: "completed", Input: evt.Input},
 		DisplayFacts: factsJSON,
 	})
@@ -1981,7 +1981,8 @@ func TestSubagentEventFunnelCarriesFacts(t *testing.T) {
 	case nm := <-got:
 		// No stored body and facts present: the card is drawn from the facts
 		// machinery, never from the raw model-facing output.
-		require.Equal(t, factsStepBodyFromPayload("read_file", evt.Input, evt.Output), nm.Msg.Content)
+		wantBody, _ := cardBodyForTest(evt)
+		require.Equal(t, wantBody, nm.Msg.Content)
 		parsed, ok := tool.ParseCardFacts(nm.Msg.Facts)
 		require.True(t, ok, "the funneled message carries its facts")
 		require.Equal(t, "read_file", parsed.Tool)

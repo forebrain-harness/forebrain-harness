@@ -436,7 +436,7 @@ func TestConfigPanelAllowedToolsRefusalIsTheStoreValidators(t *testing.T) {
 	t.Cleanup(func() { state.SetSectionValidator(nil) })
 	env := &process.Environment{Root: home, SQL: db}
 	env.ConfigPath = cfgPath
-	session := &ChatSession{Env: env}
+	session := &ChatSession{cards: testStepCards, Env: env}
 	if err := session.UpdateConfigSection(ctx, "agents", json.RawMessage(`{"definitions":{"main":{"primary":true,"subagents":[
 		{"name":"db-migrator","description":"d","system_prompt":"p","tools":"pick","allowed_tools":["read_file"]}
 	]}}}`)); err != nil {
@@ -1119,7 +1119,7 @@ func TestConfigPanelKeepsTheHookTheStoreRefusesToChange(t *testing.T) {
 	t.Cleanup(func() { state.SetSectionValidator(nil) })
 	env := &process.Environment{Root: home, SQL: db}
 	env.ConfigPath = cfgPath
-	session := &ChatSession{Env: env}
+	session := &ChatSession{cards: testStepCards, Env: env}
 
 	seed := `{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"project-check"}]}]}`
 	if err := session.UpdateConfigSection(ctx, "hooks", json.RawMessage(seed)); err != nil {
@@ -1816,7 +1816,7 @@ func TestConfigPanelWritesTheSectionAndLeavesTheFileAlone(t *testing.T) {
 
 	env := &process.Environment{Root: home, SQL: db}
 	env.ConfigPath = cfgPath
-	session := &ChatSession{Env: env}
+	session := &ChatSession{cards: testStepCards, Env: env}
 
 	if err := session.UpdateConfigSection(ctx, "memories", json.RawMessage(`{"max_unused_days":30}`)); err != nil {
 		t.Fatalf("a loadable section must be storeable: %v", err)
@@ -5338,7 +5338,7 @@ func TestConfigPanelModelPickerWritesPassTheStoreValidator(t *testing.T) {
 	t.Cleanup(func() { state.SetSectionValidator(nil) })
 	env := &process.Environment{Root: home, SQL: db}
 	env.ConfigPath = cfgPath
-	session := &ChatSession{Env: env}
+	session := &ChatSession{cards: testStepCards, Env: env}
 
 	storedAgents := func(t *testing.T) map[string]any {
 		t.Helper()
@@ -6281,7 +6281,7 @@ func TestConfigPanelSubagentInsideAgentCreateStaysStaged(t *testing.T) {
 	t.Cleanup(func() { state.SetSectionValidator(nil) })
 	env := &process.Environment{Root: home, SQL: db}
 	env.ConfigPath = cfgPath
-	session := &ChatSession{Env: env}
+	session := &ChatSession{cards: testStepCards, Env: env}
 	if err := session.UpdateConfigSection(ctx, "agents", json.RawMessage(`{"definitions":{"main":{"primary":true}}}`)); err != nil {
 		t.Fatalf("the seed must be a section the loader accepts: %v", err)
 	}

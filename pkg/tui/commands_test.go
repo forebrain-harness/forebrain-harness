@@ -1116,14 +1116,12 @@ func TestPrintSessionResumeContextUsesActiveContextForFooterWhileReplayingFullHi
 }
 
 func TestReplayTurnsToRendererUsesPersistedToolTimingAndStructuredMetadata(t *testing.T) {
-	toolMetaJSON, err := json.Marshal(tool.ToolMeta{
-		ToolName:   "shell",
-		Status:     "completed",
-		Invocation: `printf TODO`,
-		Input: map[string]any{
-			"command": "printf TODO",
-		},
-	})
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-shell-1", ToolName: "shell",
+		Input:  map[string]any{"command": "printf TODO"},
+		Output: map[string]any{"stdout": "TODO", "exit_code": float64(0)},
+	}
+	toolMetaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
 	if err != nil {
 		t.Fatalf("marshal tool meta: %v", err)
 	}
@@ -1136,7 +1134,7 @@ func TestReplayTurnsToRendererUsesPersistedToolTimingAndStructuredMetadata(t *te
 		},
 	}), "")
 	toolBody := `{"stdout":"TODO","exit_code":0}`
-	toolParts := state.MessagePartsJSON(llm.ToolResultMessage("call-shell-1", llm.Text(toolBody)), toolBody)
+	toolParts := factsToolParts("call-shell-1", toolBody, string(toolMetaJSON), evt)
 
 	renderer := NewRenderer(nil, nil)
 	renderer.EnableViewportMode()
@@ -1178,12 +1176,7 @@ func TestReplayTurnsToRendererUsesPersistedToolTimingAndStructuredMetadata(t *te
 	if frame.Content == toolBody || strings.Contains(frame.Content, `{"stdout"`) {
 		t.Fatalf("replay exposed raw shell result JSON: %q", frame.Content)
 	}
-	wantBody, _ := cardBodyForTest(tool.StepEvent{
-		Kind:     tool.StepKindToolCompleted,
-		ToolName: "shell",
-		Input:    map[string]any{"command": "printf TODO"},
-		Output:   map[string]any{"stdout": "TODO", "exit_code": float64(0)},
-	}, tool.DefaultMaxFormattedBody)
+	wantBody, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	if frame.Content != strings.TrimSpace(wantBody) {
 		t.Fatalf("replay body differs from live formatter\ngot:  %q\nwant: %q", frame.Content, strings.TrimSpace(wantBody))
 	}
@@ -1209,8 +1202,8 @@ func TestReplayDeniedToolRowShowsItsDisplayHalf(t *testing.T) {
 	denialText := "Tool approval denied by user: the user rejected this exit_plan_mode tool call. Try a different approach or ask the user for guidance.\n\nUser feedback: 改成先写测试"
 	denial := llm.ToolResultMessage("call-exit-1", llm.Text(denialText))
 	denial.ToolDisplay = &llm.ToolDisplayState{
-		Body:         "改成先写测试",
 		ToolMetaJSON: `{"tool_name":"exit_plan_mode","status":"denied","deny_feedback":"改成先写测试"}`,
+		FactsJSON:    string(tool.CardFactsJSON(tool.DeniedToolStep("call-exit-1", "exit_plan_mode", nil, "改成先写测试"))),
 	}
 	toolParts := state.MessagePartsJSON(denial, denialText)
 
@@ -1470,7 +1463,12 @@ func TestReplaySubagentReadFileHeaderKeepsEnginePagingFacts(t *testing.T) {
 	agentID := "task-replay-read"
 	events := []event.RunEvent{
 		event.NewRunEvent("read-done", "child-1", "session-1", event.RunEventToolCompleted, event.ToolCallCompletedPayload{
-			Kind: event.RunEventToolCompleted, StepID: "read-1", ToolName: "read_file", DisplayBody: "source body",
+			Kind: event.RunEventToolCompleted, StepID: "read-1", ToolName: "read_file",
+			DisplayFacts: tool.CardFactsJSON(tool.StepEvent{
+				Kind: tool.StepKindToolCompleted, ToolName: "read_file",
+				Input:  map[string]any{"file_path": "pkg/tui/render.go"},
+				Output: map[string]any{"preview_text": "source body", "result_lines": 200, "offset": 0},
+			}),
 			ToolMeta: event.ToolCallMeta{
 				ToolName: "read_file", Status: "completed", AgentID: agentID,
 				Input:        map[string]any{"file_path": "pkg/tui/render.go"},
@@ -1514,8 +1512,9 @@ func TestReplaySubagentEventsRestoreClickableCompleteAgentView(t *testing.T) {
 		event.NewRunEvent("reason", "child-1", "session-1", event.RunEventReasoningDelta, event.ReasoningDeltaPayload{AgentID: agentID, Text: "checking the runtime"}, now.Add(time.Second)),
 		event.NewRunEvent("reason-done", "child-1", "session-1", event.RunEventReasoningDone, event.ReasoningDonePayload{AgentID: agentID}, now.Add(2*time.Second)),
 		event.NewRunEvent("tool-done", "child-1", "session-1", event.RunEventToolCompleted, event.ToolCallCompletedPayload{
-			Kind: event.RunEventToolCompleted, StepID: "read-1", ToolName: "read_file", DisplayBody: "source body",
-			ToolMeta: event.ToolCallMeta{ToolName: "read_file", Status: "completed", AgentID: agentID},
+			Kind: event.RunEventToolCompleted, StepID: "read-1", ToolName: "read_file",
+			DisplayFacts: tool.CardFactsJSON(tool.StepEvent{Kind: tool.StepKindToolCompleted, ToolName: "read_file", Output: map[string]any{"preview_text": "source body"}}),
+			ToolMeta:     event.ToolCallMeta{ToolName: "read_file", Status: "completed", AgentID: agentID},
 		}, now.Add(3*time.Second)),
 		event.NewRunEvent("approval-request", "child-1", "session-1", event.RunEventApprovalReq, event.ApprovalRequestedPayload{
 			ActionID: "action-1", ActionKind: "shell", AgentID: agentID, Message: "run tests",
@@ -1601,8 +1600,9 @@ func TestReplaySubagentFromWorkerTranscriptMatchesEventReplay(t *testing.T) {
 		event.NewRunEvent("reason", runID, "session-1", event.RunEventReasoningDelta, event.ReasoningDeltaPayload{AgentID: agentID, Text: "checking"}, now.Add(time.Second)),
 		event.NewRunEvent("reason-done", runID, "session-1", event.RunEventReasoningDone, event.ReasoningDonePayload{AgentID: agentID}, now.Add(2*time.Second)),
 		event.NewRunEvent("tool-done", runID, "session-1", event.RunEventToolCompleted, event.ToolCallCompletedPayload{
-			Kind: event.RunEventToolCompleted, StepID: "read-1", ToolName: "read_file", Summary: "read file", DisplayBody: "source body",
-			ToolMeta: event.ToolCallMeta{ToolName: "read_file", Status: "completed", AgentID: agentID},
+			Kind: event.RunEventToolCompleted, StepID: "read-1", ToolName: "read_file",
+			DisplayFacts: tool.CardFactsJSON(tool.StepEvent{Kind: tool.StepKindToolCompleted, ToolName: "read_file", Output: map[string]any{"preview_text": "source body"}}),
+			ToolMeta:     event.ToolCallMeta{ToolName: "read_file", Status: "completed", AgentID: agentID},
 		}, now.Add(3*time.Second)),
 		event.NewRunEvent("answer", runID, "session-1", event.RunEventAssistantDelta, event.AssistantDeltaPayload{AgentID: agentID, Text: "all checks passed"}, now.Add(4*time.Second)),
 		event.NewRunEvent("ended", runID, "session-1", event.RunEventSubagentEnded, event.SubagentEndedPayload{
@@ -1620,7 +1620,7 @@ func TestReplaySubagentFromWorkerTranscriptMatchesEventReplay(t *testing.T) {
 		{RunID: runID, Role: "assistant", PartsJSON: state.MessagePartsJSON(llm.AssistantMessage(nil, llm.ToolCall{
 			ID: "read-1", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "read_file", Arguments: "{}"},
 		}), "")},
-		{RunID: runID, Role: "tool", ToolStepID: "read-1", Content: "source body", PartsJSON: `[{"type":"tool_result_meta","tool_call_id":"read-1"},{"type":"tool_display","body":"source body","summary":"read file","tool_meta_json":"{\"tool_name\":\"read_file\",\"status\":\"completed\"}"}]`},
+		{RunID: runID, Role: "tool", ToolStepID: "read-1", Content: "source body", PartsJSON: factsToolParts("read-1", "source body", `{"tool_name":"read_file","status":"completed"}`, tool.StepEvent{Kind: tool.StepKindToolCompleted, ToolName: "read_file", Output: map[string]any{"preview_text": "source body"}})},
 		{RunID: runID, Role: "assistant", Content: "all checks passed"},
 	}
 	workerTranscripts := map[string][]state.Message{"worker-1": workerRows}
@@ -1679,12 +1679,14 @@ func TestReplaySettlesAStoppedSubagentsWaitingCardAway(t *testing.T) {
 		ParentRunID: "run-1", ParentToolCallID: "call-spawn", TaskIndex: 0, ExecutionID: "exec-1",
 	}, at)
 	started := event.NewRunEvent("ask-start", "exec-1", "s1", event.RunEventToolStarted, event.ToolCallStartedPayload{
-		Kind: event.RunEventToolStarted, StepID: "call-ask", ToolName: "user_interaction", Summary: "asking user",
-		ToolMeta: event.ToolCallMeta{ToolName: "user_interaction", AgentID: agentID, Status: "running"},
+		Kind: event.RunEventToolStarted, StepID: "call-ask", ToolName: "user_interaction",
+		DisplayFacts: tool.CardFactsJSON(tool.StepEvent{Kind: tool.StepKindToolStarted, StepID: "call-ask", ToolName: "user_interaction"}),
+		ToolMeta:     event.ToolCallMeta{ToolName: "user_interaction", AgentID: agentID, Status: "running"},
 	}, at.Add(time.Second))
 	completed := event.NewRunEvent("ask-done", "exec-1", "s1", event.RunEventToolCompleted, event.ToolCallCompletedPayload{
-		Kind: event.RunEventToolCompleted, StepID: "call-ask", ToolName: "user_interaction", Summary: "asking user",
-		ToolMeta: event.ToolCallMeta{ToolName: "user_interaction", AgentID: agentID, Status: "awaiting approval"},
+		Kind: event.RunEventToolCompleted, StepID: "call-ask", ToolName: "user_interaction",
+		DisplayFacts: tool.CardFactsJSON(tool.StepEvent{Kind: tool.StepKindToolCompleted, StepID: "call-ask", ToolName: "user_interaction", ActionID: "act-ask"}),
+		ToolMeta:     event.ToolCallMeta{ToolName: "user_interaction", AgentID: agentID, Status: "awaiting approval"},
 	}, at.Add(2*time.Second))
 	ended := event.NewRunEvent("ended", "exec-1", "s1", event.RunEventSubagentEnded, event.SubagentEndedPayload{
 		AgentID: agentID, AgentType: "general-purpose", TaskID: agentID, Status: "cancelled", Error: "cancelled",
@@ -1750,14 +1752,16 @@ func TestReplaySubagentWorkerBodyDrawsEveryBlock(t *testing.T) {
 	}
 	started := func(id, step, path string, at time.Time) event.RunEvent {
 		return event.NewRunEvent(id, runID, "session-1", event.RunEventToolStarted, event.ToolCallStartedPayload{
-			Kind: event.RunEventToolStarted, StepID: step, ToolName: "read_file", Summary: "running read " + path,
+			Kind: event.RunEventToolStarted, StepID: step, ToolName: "read_file",
 			ToolMeta: event.ToolCallMeta{ToolName: "read_file", AgentID: agentID, Status: "running",
 				Input: map[string]any{"file_path": path}},
 		}, at)
 	}
 	completed := func(id, step, path, body string, at time.Time) event.RunEvent {
 		return event.NewRunEvent(id, runID, "session-1", event.RunEventToolCompleted, event.ToolCallCompletedPayload{
-			Kind: event.RunEventToolCompleted, StepID: step, ToolName: "read_file", DisplayBody: body,
+			Kind: event.RunEventToolCompleted, StepID: step, ToolName: "read_file",
+			DisplayFacts: tool.CardFactsJSON(tool.StepEvent{Kind: tool.StepKindToolCompleted, ToolName: "read_file",
+				Input: map[string]any{"file_path": path}, Output: map[string]any{"preview_text": body}}),
 			ToolMeta: event.ToolCallMeta{ToolName: "read_file", AgentID: agentID, Status: "completed",
 				Input: map[string]any{"file_path": path}},
 		}, at)
@@ -1780,8 +1784,12 @@ func TestReplaySubagentWorkerBodyDrawsEveryBlock(t *testing.T) {
 			}), content)}
 	}
 	toolRow := func(callID, path, body string) state.Message {
+		metaJSON := `{"tool_name":"read_file","status":"completed","agent_id":"` + agentID + `","input":{"file_path":"` + path + `"}}`
 		return state.Message{RunID: runID, Role: "tool", ToolStepID: callID, Content: body,
-			PartsJSON: fmt.Sprintf(`[{"text":%q,"type":"text"},{"type":"tool_result_meta","tool_call_id":%q}]`, body, callID)}
+			PartsJSON: factsToolParts(callID, body, metaJSON, tool.StepEvent{
+				Kind: tool.StepKindToolCompleted, ToolName: "read_file",
+				Input: map[string]any{"file_path": path}, Output: map[string]any{"preview_text": body},
+			})}
 	}
 	reasoningRow := func(text string, spent time.Duration) state.Message {
 		return state.Message{RunID: runID, Role: "reasoning", Content: text,
@@ -1966,12 +1974,14 @@ func TestReplaySubagentWorkerBodyWorkedLineClosesTheView(t *testing.T) {
 			event.TokenBudgetUpdatedPayload{AgentID: agentID, TokenUsage: 128, PercentLeft: 99}, at)
 	}
 	toolStarted := event.NewRunEvent("tool-start", runID, "session-1", event.RunEventToolStarted, event.ToolCallStartedPayload{
-		Kind: event.RunEventToolStarted, StepID: "call-readme", ToolName: "read_file", Summary: "running read",
+		Kind: event.RunEventToolStarted, StepID: "call-readme", ToolName: "read_file",
 		ToolMeta: event.ToolCallMeta{ToolName: "read_file", AgentID: agentID, Status: "running",
 			Input: map[string]any{"file_path": "README.md"}},
 	}, startedAt.Add(2*time.Second))
 	toolDone := event.NewRunEvent("tool-done", runID, "session-1", event.RunEventToolCompleted, event.ToolCallCompletedPayload{
-		Kind: event.RunEventToolCompleted, StepID: "call-readme", ToolName: "read_file", DisplayBody: "1|scratch project",
+		Kind: event.RunEventToolCompleted, StepID: "call-readme", ToolName: "read_file",
+		DisplayFacts: tool.CardFactsJSON(tool.StepEvent{Kind: tool.StepKindToolCompleted, ToolName: "read_file",
+			Input: map[string]any{"file_path": "README.md"}, Output: map[string]any{"preview_text": "1|scratch project"}}),
 		ToolMeta: event.ToolCallMeta{ToolName: "read_file", AgentID: agentID, Status: "completed",
 			Input: map[string]any{"file_path": "README.md"}},
 	}, startedAt.Add(2*time.Second))
@@ -1997,7 +2007,10 @@ func TestReplaySubagentWorkerBodyWorkedLineClosesTheView(t *testing.T) {
 		{RunID: runID, Role: "reasoning", Content: "thinking one",
 			PartsJSON: fmt.Sprintf(`[{"text":%q,"type":"text"},{"duration_ms":10000,"type":"reasoning_timing"}]`, "thinking one")},
 		{RunID: runID, Role: "tool", ToolStepID: "call-readme", Content: "1|scratch project",
-			PartsJSON: fmt.Sprintf(`[{"text":%q,"type":"text"},{"type":"tool_result_meta","tool_call_id":%q}]`, "1|scratch project", "call-readme")},
+			PartsJSON: factsToolParts("call-readme", "1|scratch project",
+				`{"tool_name":"read_file","status":"completed","agent_id":"`+agentID+`","input":{"file_path":"README.md"}}`,
+				tool.StepEvent{Kind: tool.StepKindToolCompleted, ToolName: "read_file",
+					Input: map[string]any{"file_path": "README.md"}, Output: map[string]any{"preview_text": "1|scratch project"}})},
 		{RunID: runID, Role: "reasoning", Content: "thinking tail",
 			PartsJSON: fmt.Sprintf(`[{"text":%q,"type":"text"},{"duration_ms":281,"type":"reasoning_timing"}]`, "thinking tail")},
 		{RunID: runID, Role: "assistant", Content: "final answer"},
@@ -2051,7 +2064,15 @@ func replayMemoryNoteCase(t *testing.T, body string) {
 			Arguments: args,
 		},
 	}), "")
-	toolParts := state.MessagePartsJSON(llm.ToolResultMessage("call-memory-note-1", llm.Text(body)), body)
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-memory-note-1", ToolName: "memories_add_ad_hoc_note",
+		Input: jsonMap(t, args), Output: map[string]any{"output": body},
+	}
+	metaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolParts := factsToolParts("call-memory-note-1", body, string(metaJSON), evt)
 
 	renderer := NewRenderer(nil, nil)
 	renderer.EnableViewportMode()
@@ -2098,7 +2119,15 @@ func TestReplayMemorySearchUsesLiveFormatter(t *testing.T) {
 			Arguments: args,
 		},
 	}), "")
-	toolParts := state.MessagePartsJSON(llm.ToolResultMessage("call-memory-search-1", llm.Text(body)), body)
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-memory-search-1", ToolName: "memories_search",
+		Input: jsonMap(t, args), Output: map[string]any{"output": body},
+	}
+	metaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolParts := factsToolParts("call-memory-search-1", body, string(metaJSON), evt)
 
 	renderer := NewRenderer(nil, nil)
 	renderer.EnableViewportMode()
@@ -2124,61 +2153,6 @@ func TestReplayMemorySearchUsesLiveFormatter(t *testing.T) {
 	}
 }
 
-func TestReplayToolDisplayBodyKeepsMalformedLegacyShellOutput(t *testing.T) {
-	const body = "legacy shell output that is not JSON"
-	if got := replayToolDisplayBody("shell", `{"command":"legacy"}`, body); got != body {
-		t.Fatalf("legacy body=%q want %q", got, body)
-	}
-}
-
-func TestReplayWebFetchUsesLiveFormatterInsteadOfRawTransportJSON(t *testing.T) {
-	const body = `{"body":"# API reference\n\n- Query","status":200,"content_type":"text/html","final_url":"https://example.com/api"}`
-	got := replayToolDisplayBody("web_fetch", `{"url":"https://example.com/api","prompt":"extract API docs"}`, body)
-	if got != "# API reference\n\n- Query" {
-		t.Fatalf("replayed web_fetch body = %q", got)
-	}
-	for _, forbidden := range []string{"output:", "```json", `"status"`, `"content_type"`, `"final_url"`} {
-		if strings.Contains(got, forbidden) {
-			t.Fatalf("replayed web_fetch exposed transport field %q: %q", forbidden, got)
-		}
-	}
-}
-
-func TestReplayToolFilePathDerivesReadPaths(t *testing.T) {
-	cases := []struct {
-		name  string
-		input map[string]any
-		body  string
-		want  string
-	}{
-		{
-			name:  "input path",
-			input: map[string]any{"file_path": "a.go"},
-			body:  "{}",
-			want:  "a.go",
-		},
-		{
-			name:  "repaired read names the file actually read",
-			input: map[string]any{"file_path": "SKILL.md"},
-			body:  `{"repaired_from":"SKILL.md","abs_path":"/skills/x/SKILL.md"}`,
-			want:  "/skills/x/SKILL.md",
-		},
-		{
-			name:  "no path yields empty",
-			input: map[string]any{"command": "ls"},
-			body:  `{"summary":"ok"}`,
-			want:  "",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := replayToolFilePath(tc.input, tc.body); got != tc.want {
-				t.Fatalf("replayToolFilePath(%v, %q) = %q want %q", tc.input, tc.body, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestReplayRequestPermissionsUsesLiveFormatterInsteadOfRawJSON(t *testing.T) {
 	args := `{"reason":"run Go tests","scope":"session","permissions":{"file_system":{"read":["/Users/demo/go"],"write":["/Users/demo/Library/Caches/go-build"]}}}`
 	body := `{"permissions":{"file_system":{"read":["/Users/demo/go"],"write":["/Users/demo/Library/Caches/go-build"]}},"scope":"session"}`
@@ -2190,7 +2164,17 @@ func TestReplayRequestPermissionsUsesLiveFormatterInsteadOfRawJSON(t *testing.T)
 			Arguments: args,
 		},
 	}), "")
-	toolParts := state.MessagePartsJSON(llm.ToolResultMessage("call-permissions-1", llm.Text(body)), body)
+	output := jsonMap(t, body)
+	output["approval_status"] = "approved"
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-permissions-1", ToolName: "request_permissions",
+		Input: jsonMap(t, args), Output: output,
+	}
+	metaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolParts := factsToolParts("call-permissions-1", body, string(metaJSON), evt)
 
 	renderer := NewRenderer(nil, nil)
 	renderer.EnableViewportMode()
@@ -2265,11 +2249,23 @@ func TestReplayWriteAndEditUsePersistedLiveDiffBody(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			diff := tool.FileDiff{Path: "internal/demo.go", Added: 1, Deleted: 0,
+				UnifiedDiff: "--- internal/demo.go:before\n+++ internal/demo.go:after\n@@ -0,0 +1 @@\n+new"}
+			if tc.toolName == "edit_file" {
+				diff = tool.FileDiff{Path: "internal/demo.go", Added: 1, Deleted: 1,
+					UnifiedDiff: "--- internal/demo.go:before\n+++ internal/demo.go:after\n@@ -1 +1 @@\n-old\n+new"}
+			}
+			writeEvt := tool.StepEvent{
+				Kind: tool.StepKindToolCompleted, ToolName: tc.toolName,
+				Input: map[string]any{"file_path": "internal/demo.go"},
+				Output: map[string]any{"turn_diff": map[string]any{
+					"path": diff.Path, "added": diff.Added, "deleted": diff.Deleted, "unified_diff": diff.UnifiedDiff,
+				}},
+			}
 			toolResult := llm.ToolResultMessage("call-write", llm.Text("ok"))
 			toolResult.ToolDisplay = &llm.ToolDisplayState{
-				Body:         tc.diffBody,
-				Summary:      strings.ToLower(tc.verb) + " internal/demo.go",
 				ToolMetaJSON: string(metaJSON),
+				FactsJSON:    string(tool.CardFactsJSON(writeEvt)),
 			}
 			toolParts := state.MessagePartsJSON(toolResult, "ok")
 
@@ -2310,11 +2306,12 @@ func TestTranscriptLooksLikeUserShellRecordDoesNotCaptureAgentShellToolResult(t 
 }
 
 func TestReplayTurnsToRendererUnknownToolUsesInvocationWithoutSummarySuffix(t *testing.T) {
-	toolMetaJSON, err := json.Marshal(tool.ToolMeta{
-		ToolName:   "legacy_tool",
-		Status:     "completed",
-		Invocation: `legacy_tool {"path":"/repo/demo"}`,
-	})
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-legacy-1", ToolName: "legacy_tool",
+		Input:  map[string]any{"path": "/repo/demo"},
+		Output: map[string]any{"output": "legacy result line 1\nlegacy result line 2\nlegacy result line 3\nlegacy result line 4"},
+	}
+	toolMetaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
 	if err != nil {
 		t.Fatalf("marshal tool meta: %v", err)
 	}
@@ -2327,7 +2324,7 @@ func TestReplayTurnsToRendererUnknownToolUsesInvocationWithoutSummarySuffix(t *t
 		},
 	}), "")
 	toolBody := "legacy result line 1\nlegacy result line 2\nlegacy result line 3\nlegacy result line 4"
-	toolParts := state.MessagePartsJSON(llm.ToolResultMessage("call-legacy-1", llm.Text(toolBody)), toolBody)
+	toolParts := factsToolParts("call-legacy-1", toolBody, string(toolMetaJSON), evt)
 
 	renderer := NewRenderer(nil, nil)
 	renderer.EnableViewportMode()
@@ -2364,16 +2361,16 @@ func TestReplayTurnsToRendererUnknownToolUsesInvocationWithoutSummarySuffix(t *t
 }
 
 func TestResumeReplayUsesSameDeduplicatedToolHeader(t *testing.T) {
-	toolMetaJSON, err := json.Marshal(tool.ToolMeta{
-		ToolName:   "read_file",
-		Status:     "completed",
-		Invocation: "read /repo/hello.go",
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-read-1", ToolName: "read_file",
 		Input: map[string]any{
 			"file_path": "/repo/hello.go",
 			"offset":    float64(20),
 			"limit":     float64(50),
 		},
-	})
+		Output: map[string]any{"preview_text": "1|package main\n2|func main() {}"},
+	}
+	toolMetaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
 	if err != nil {
 		t.Fatalf("marshal tool meta: %v", err)
 	}
@@ -2386,7 +2383,7 @@ func TestResumeReplayUsesSameDeduplicatedToolHeader(t *testing.T) {
 		},
 	}), "")
 	toolBody := "1|package main\n2|func main() {}"
-	toolParts := state.MessagePartsJSON(llm.ToolResultMessage("call-read-1", llm.Text(toolBody)), toolBody)
+	toolParts := factsToolParts("call-read-1", toolBody, string(toolMetaJSON), evt)
 
 	session := &fakeSession{transcriptTurns: []state.Message{
 		{Role: "assistant", PartsJSON: assistantParts},
@@ -2460,9 +2457,17 @@ func TestReplayTimelineRendersPlanCardForSessionTodoRow(t *testing.T) {
 		},
 	}), "")
 	body := `{"output":"{\"items\":[{\"id\":\"T1\",\"content\":\"step one\",\"status\":\"completed\"}]}"}` + "\n"
-	toolParts := state.MessagePartsJSON(llm.ToolResultMessage("call-todo-1", llm.Text(body)), body)
-	metaJSON, err := json.Marshal(tool.ToolMeta{ToolName: "session_todo", Status: "completed"})
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-todo-1", ToolName: "session_todo",
+		Input: jsonMap(t, `{"action":"set","items":[{"id":"T1","content":"step one","status":"completed"}]}`),
+		Output: map[string]any{
+			"title": "Updated Plan",
+			"items": []any{map[string]any{"id": "T1", "content": "step one", "status": "completed"}},
+		},
+	}
+	metaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
 	require.NoError(err)
+	toolParts := factsToolParts("call-todo-1", body, string(metaJSON), evt)
 	planUpdates := []event.PlanUpdatedPayload{{
 		Title: "Updated Plan",
 		Items: []event.PlanUpdateItem{{ID: "T1", Content: "step one", Status: "completed"}},
@@ -2506,9 +2511,14 @@ func TestReplayTimelineKeepsFailedSessionTodoCard(t *testing.T) {
 		},
 	}), "")
 	body := "disk full"
-	toolParts := state.MessagePartsJSON(llm.ToolResultMessage("call-todo-1", llm.Text(body)), body)
-	metaJSON, err := json.Marshal(tool.ToolMeta{ToolName: "session_todo", Status: "failed"})
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-todo-1", ToolName: "session_todo",
+		Input: jsonMap(t, `{"action":"set","items":[{"id":"T1","content":"step one","status":"pending"}]}`),
+		Error: "disk full",
+	}
+	metaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
 	require.NoError(err)
+	toolParts := factsToolParts("call-todo-1", body, string(metaJSON), evt)
 
 	renderer := NewRenderer(nil, nil)
 	renderer.EnableViewportMode()
@@ -2547,9 +2557,14 @@ func TestReplayTimelineKeepsSessionTodoCardWithoutPlanEvent(t *testing.T) {
 		},
 	}), "")
 	body := `{"output":"{\"items\":[]}"}`
-	toolParts := state.MessagePartsJSON(llm.ToolResultMessage("call-todo-1", llm.Text(body)), body)
-	metaJSON, err := json.Marshal(tool.ToolMeta{ToolName: "session_todo", Status: "completed"})
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-todo-1", ToolName: "session_todo",
+		Input:  jsonMap(t, `{"action":"set","items":[{"id":"T1","content":"step one","status":"completed"}]}`),
+		Output: map[string]any{"items": []any{}},
+	}
+	metaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
 	require.NoError(err)
+	toolParts := factsToolParts("call-todo-1", body, string(metaJSON), evt)
 
 	renderer := NewRenderer(nil, nil)
 	renderer.EnableViewportMode()
@@ -2788,11 +2803,17 @@ func TestReplayTimelineAnchorsSubagentCardsToTheCallThatSpawnedThem(t *testing.T
 		Function: llm.FunctionCall{Name: "spawn_subagent", Arguments: `{"agent_type":"explore"}`},
 	}), "")
 	body := `{"agent_id":"child"}`
+	fanoutEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "fanout-1", ToolName: "spawn_subagent",
+		Input: jsonMap(t, `{"agent_type":"explore"}`), Output: jsonMap(t, body),
+	}
+	fanoutMeta, err := json.Marshal(tool.BuildToolMeta(fanoutEvt))
+	require.NoError(t, err)
 	turns := []state.Message{
 		{RowID: 1, Role: "user", Content: "run the fanout", CreatedAt: 100},
 		{RowID: 2, Role: "assistant", PartsJSON: callParts, CreatedAt: 300},
 		{RowID: 3, Role: "tool", Content: body, ToolStepID: "fanout-1", CreatedAt: 300,
-			PartsJSON: state.MessagePartsJSON(llm.ToolResultMessage("fanout-1", llm.Text(body)), body)},
+			PartsJSON: factsToolParts("fanout-1", body, string(fanoutMeta), fanoutEvt), ToolMetaJSON: string(fanoutMeta)},
 		{RowID: 4, Role: "assistant", Content: "all done", CreatedAt: 300},
 	}
 	spawnedAt := time.Unix(200, 0)
@@ -2811,7 +2832,7 @@ func TestReplayTimelineAnchorsSubagentCardsToTheCallThatSpawnedThem(t *testing.T
 	got := replayedTimelineOrder(t, turns, events)
 	want := []string{
 		"you run the fanout",
-		`spawn_subagent ran spawn_subagent {"agent_type":"explore"} {"agent_id":"child"}`,
+		"spawn_subagent Called spawn_subagent output:\n\n```json\n{\n  \"agent_id\": \"child\"\n}\n```",
 		// One card for the one execution: opened by the spawn, closed by the
 		// end, both anchored after the call that dispatched it.
 		"Ran 1 explore task ✓ look around",
@@ -2835,6 +2856,13 @@ func TestReplayTimelineAnchorsSubagentCardsToTheCallThatSpawnedThem(t *testing.T
 func TestReplayTimelinePutsThePlanReviewCardBetweenTheApprovalLines(t *testing.T) {
 	callArgs := `{"plan":"do the thing"}`
 	body := `{"plan":"do the thing"}`
+	exitEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-exit", ToolName: "exit_plan_mode",
+		Input:  jsonMap(t, callArgs),
+		Output: map[string]any{"output": `{"mode":"agent","message":"Exited plan mode."}`},
+	}
+	exitMeta, err := json.Marshal(tool.BuildToolMeta(exitEvt))
+	require.NoError(t, err)
 	turns := []state.Message{
 		{RowID: 1, Role: "user", Content: "plan the work", CreatedAt: 100},
 		{RowID: 2, Role: "assistant", CreatedAt: 300,
@@ -2843,7 +2871,7 @@ func TestReplayTimelinePutsThePlanReviewCardBetweenTheApprovalLines(t *testing.T
 				Function: llm.FunctionCall{Name: "exit_plan_mode", Arguments: callArgs},
 			}), "")},
 		{RowID: 3, Role: "tool", Content: body, ToolStepID: "call-exit", CreatedAt: 300,
-			PartsJSON: state.MessagePartsJSON(llm.ToolResultMessage("call-exit", llm.Text(body)), body)},
+			PartsJSON: factsToolParts("call-exit", body, string(exitMeta), exitEvt), ToolMetaJSON: string(exitMeta)},
 		{RowID: 4, Role: "assistant", Content: "all done", CreatedAt: 300},
 	}
 	at := time.Unix(400, 0).UTC()
@@ -2975,9 +3003,41 @@ func TestReplayDrawsNoCardForCanceledExitGate(t *testing.T) {
 	}
 }
 
-// toolRowWithDisplay appends the stored tool_display part a settled gate row
-// carries onto an otherwise plain tool row.
+// toolRowWithDisplay appends the facts-only tool_display part a settled gate
+// row carries onto an otherwise plain tool row. A legacy drop-key content maps
+// to the same hidden reason facts the live writers now store.
 func toolRowWithDisplay(rowID int64, callID, content, metaJSON string) state.Message {
+	var meta tool.ToolMeta
+	_ = json.Unmarshal([]byte(metaJSON), &meta)
+	toolName := strings.TrimSpace(meta.ToolName)
+	var facts string
+	switch strings.TrimSpace(content) {
+	case testPlanReviewDeliveredKey:
+		facts = testReasonFacts(toolName, "denied", tool.CardReasonPlanReviewDelivered)
+	case testSteerPreemptedKey:
+		facts = testReasonFacts(toolName, "not_run", tool.CardReasonSteerPreempted)
+	case testRejectionStoppedKey:
+		facts = testReasonFacts(toolName, "not_run", tool.CardReasonRejectionStopped)
+	case testCancelledBeforeStartKey:
+		facts = testReasonFacts(toolName, "not_run", tool.CardReasonCancelledBeforeStart)
+	default:
+		evt := tool.StepEvent{Kind: tool.StepKindToolCompleted, StepID: callID, ToolName: toolName, Input: meta.Input}
+		switch strings.ToLower(strings.TrimSpace(meta.Status)) {
+		case "canceled":
+			evt.Canceled = true
+		case "denied":
+			evt = tool.DeniedToolStep(callID, toolName, meta.Input, meta.DenyFeedback)
+		case "failed":
+			evt.Error = content
+		default:
+			if raw := strings.TrimSpace(content); strings.HasPrefix(raw, "{") {
+				evt.Output = map[string]any{"output": raw}
+			} else if raw != "" {
+				evt.Output = map[string]any{"stdout": raw}
+			}
+		}
+		facts = string(tool.CardFactsJSON(evt))
+	}
 	row := state.Message{
 		RowID: rowID, Role: "tool", Content: content,
 		PartsJSON: state.MessagePartsJSON(llm.ToolResultMessage(callID, llm.Text(content)), ""),
@@ -2985,9 +3045,8 @@ func toolRowWithDisplay(rowID int64, callID, content, metaJSON string) state.Mes
 	}
 	display, err := json.Marshal([]map[string]any{{
 		"type":           "tool_display",
-		"body":           content,
-		"summary":        "",
 		"tool_meta_json": metaJSON,
+		"facts_json":     facts,
 	}})
 	if err != nil {
 		panic(err)
@@ -3207,7 +3266,7 @@ func TestReplayDeliveredReviewKeepsTheRevisedTurnBelowIt(t *testing.T) {
 	turns := []state.Message{
 		{RowID: 1, Role: "user", Content: "plan the work", CreatedAt: 99},
 		assistantToolCallRow("here is the plan", "call-exit-a", "exit_plan_mode", "{}"),
-		toolRowWithDisplay(3, "call-exit-a", tool.PlanReviewDeliveredDisplayKey, `{"tool_name":"exit_plan_mode","status":"denied"}`),
+		toolRowWithDisplay(3, "call-exit-a", testPlanReviewDeliveredKey, `{"tool_name":"exit_plan_mode","status":"denied"}`),
 		assistantToolCallRow("revised plan", "call-exit-b", "exit_plan_mode", "{}"),
 		toolRowWithDisplay(5, "call-exit-b", `{"mode":"agent","message":"Exited plan mode."}`, `{"tool_name":"exit_plan_mode","status":"completed"}`),
 	}
@@ -3229,7 +3288,7 @@ func TestReplayDeliveredReviewKeepsTheRevisedTurnBelowIt(t *testing.T) {
 		event.NewRunEvent("approval-resolved:act-1:denied", "run-1", "s1", event.RunEventApprovalResolved,
 			event.ApprovalResolvedPayload{
 				ActionID: "act-1", ActionKind: "exit_plan_mode", Decision: "denied", ToolStepID: "call-exit-a",
-				Confirmation: tool.PlanReviewDeliveredDisplayKey,
+				Confirmation: testPlanReviewDeliveredKey,
 			}, time.Unix(104, 0).UTC()),
 		event.NewRunEvent("approval-resolved:act-2:approved", "run-1", "s1", event.RunEventApprovalResolved,
 			event.ApprovalResolvedPayload{
@@ -3302,7 +3361,7 @@ func TestReplaySealsTheResponseThatIssuedACardlessGate(t *testing.T) {
 	turns := []state.Message{
 		{RowID: 1, Role: "user", Content: "plan the work", CreatedAt: 99},
 		assistantToolCallRow("first answer", "call-exit-a", "exit_plan_mode", "{}"),
-		toolRowWithDisplay(3, "call-exit-a", tool.PlanReviewDeliveredDisplayKey, `{"tool_name":"exit_plan_mode","status":"denied"}`),
+		toolRowWithDisplay(3, "call-exit-a", testPlanReviewDeliveredKey, `{"tool_name":"exit_plan_mode","status":"denied"}`),
 		{RowID: 4, Role: "assistant", Content: "second answer", CreatedAt: 100},
 	}
 	renderer := NewRenderer(nil, nil)
@@ -3350,7 +3409,7 @@ func TestReplayDropsTheCallAQueuedMessageTookTheTurnFrom(t *testing.T) {
 			llm.ToolCall{ID: "call-2", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "read_file", Arguments: `{"file_path":"server.go"}`}},
 		),
 		toolRowWithDisplay(3, "call-1", "one", `{"tool_name":"shell","status":"completed"}`),
-		toolRowWithDisplay(4, "call-2", tool.SteerPreemptedDisplayKey, `{"tool_name":"read_file","status":"not_run"}`),
+		toolRowWithDisplay(4, "call-2", testSteerPreemptedKey, `{"tool_name":"read_file","status":"not_run"}`),
 	}
 
 	renderer := NewRenderer(nil, nil)
@@ -3385,7 +3444,7 @@ func TestReplayDropsTheCallACancelledTurnNeverStarted(t *testing.T) {
 			llm.ToolCall{ID: "call-2", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "shell", Arguments: `{"command":"echo two"}`}},
 		),
 		toolRowWithDisplay(3, "call-1", "tool shell: context canceled", `{"tool_name":"shell","status":"failed"}`),
-		toolRowWithDisplay(4, "call-2", tool.CancelledBeforeStartDisplayKey, `{"tool_name":"shell","status":"not_run"}`),
+		toolRowWithDisplay(4, "call-2", testCancelledBeforeStartKey, `{"tool_name":"shell","status":"not_run"}`),
 	}
 
 	renderer := NewRenderer(nil, nil)
@@ -3396,7 +3455,7 @@ func TestReplayDropsTheCallACancelledTurnNeverStarted(t *testing.T) {
 	var cards []string
 	for i := range renderer.vm.blocks {
 		f := renderer.vm.blocks[i].frame
-		if strings.Contains(f.Content, tool.CancelledBeforeStartDisplayKey) {
+		if strings.Contains(f.Content, testCancelledBeforeStartKey) {
 			t.Fatalf("the never-started call's drop key reached the screen: %#v", f)
 		}
 		if f.Kind == FrameTool {
@@ -3417,8 +3476,8 @@ func TestReplayDropsTheSkippedExitPlanGateCall(t *testing.T) {
 			llm.ToolCall{ID: "call-exit", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "exit_plan_mode", Arguments: `{"plan":"do the thing"}`}},
 			llm.ToolCall{ID: "call-shell", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "shell", Arguments: `{"command":"ls"}`}},
 		),
-		toolRowWithDisplay(3, "call-exit", tool.SteerPreemptedDisplayKey, `{"tool_name":"exit_plan_mode","status":"not_run"}`),
-		toolRowWithDisplay(4, "call-shell", tool.SteerPreemptedDisplayKey, `{"tool_name":"shell","status":"not_run"}`),
+		toolRowWithDisplay(3, "call-exit", testSteerPreemptedKey, `{"tool_name":"exit_plan_mode","status":"not_run"}`),
+		toolRowWithDisplay(4, "call-shell", testSteerPreemptedKey, `{"tool_name":"shell","status":"not_run"}`),
 	}
 
 	renderer := NewRenderer(nil, nil)
@@ -3432,7 +3491,7 @@ func TestReplayDropsTheSkippedExitPlanGateCall(t *testing.T) {
 		if f.Kind == FrameTool {
 			cards++
 		}
-		if strings.Contains(f.Content, tool.SteerPreemptedDisplayKey) {
+		if strings.Contains(f.Content, testSteerPreemptedKey) {
 			t.Fatalf("the skipped call's drop key reached the screen: %#v", f)
 		}
 	}
@@ -3565,20 +3624,24 @@ func TestResumeReplaysAConfirmationWithNoResolvableToolStep(t *testing.T) {
 // row that answered it, and the confirmation the user read has to land on that
 // card and not on whichever call happened to be drawn before it.
 func TestResumePlacesAnApprovedConfirmationOnTheCallItAuthorised(t *testing.T) {
+	aEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-a", ToolName: "shell",
+		Input: jsonMap(t, `{"command":"ls"}`), Output: map[string]any{"stdout": "a.go", "exit_code": 0},
+	}
+	aRow := factsToolRow(3, "call-a", aEvt, `{"stdout":"a.go"}`)
+	aRow.CreatedAt = 100
+	bEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-b", ToolName: "shell",
+		Input: jsonMap(t, `{"command":"rm x"}`), Output: map[string]any{"stdout": "", "exit_code": 0},
+	}
+	bRow := factsToolRow(5, "call-b", bEvt, `{"stdout":""}`)
+	bRow.CreatedAt = 101
 	turns := []state.Message{
 		{RowID: 1, Role: "user", Content: "do it", CreatedAt: 99},
 		assistantToolCallRow("listing", "call-a", "shell", `{"command":"ls"}`),
-		{
-			RowID: 3, Role: "tool", Content: `{"stdout":"a.go"}`,
-			PartsJSON: state.MessagePartsJSON(llm.ToolResultMessage("call-a", llm.Text(`{"stdout":"a.go"}`)), ""),
-			CreatedAt: 100,
-		},
+		aRow,
 		assistantToolCallRow("removing", "call-b", "shell", `{"command":"rm x"}`),
-		{
-			RowID: 5, Role: "tool", Content: `{"stdout":""}`,
-			PartsJSON: state.MessagePartsJSON(llm.ToolResultMessage("call-b", llm.Text(`{"stdout":""}`)), ""),
-			CreatedAt: 101,
-		},
+		bRow,
 	}
 	events := []event.RunEvent{
 		event.NewRunEvent("approval-resolved:act-b:approved", "run-1", "s1", event.RunEventApprovalResolved,
@@ -4040,9 +4103,20 @@ func TestResumedWorkedLineCarriesItsChecklistAndIsTheDrawerEntry(t *testing.T) {
 		},
 	}), "")
 	body := `{"output":"ok"}` + "\n"
-	toolParts := state.MessagePartsJSON(llm.ToolResultMessage("call-todo-1", llm.Text(body)), body)
-	metaJSON, err := json.Marshal(tool.ToolMeta{ToolName: "session_todo", Status: "completed"})
+	todoEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-todo-1", ToolName: "session_todo",
+		Input: jsonMap(t, todoArgs),
+		Output: map[string]any{
+			"title": "Updated Plan",
+			"items": []any{
+				map[string]any{"id": "T1", "content": "归档计划", "status": "completed"},
+				map[string]any{"id": "T2", "content": "Writing tests", "status": "in_progress"},
+			},
+		},
+	}
+	metaJSON, err := json.Marshal(tool.BuildToolMeta(todoEvt))
 	require.NoError(err)
+	toolParts := factsToolParts("call-todo-1", body, string(metaJSON), todoEvt)
 	plan := event.PlanUpdatedPayload{
 		Title:     "Updated Plan",
 		Completed: 2,
@@ -4156,9 +4230,14 @@ func TestReplayRendersTheSessionFactSpread(t *testing.T) {
 		Function: llm.FunctionCall{Name: "read_file", Arguments: `{"file_path":"/repo/a.go"}`},
 	}), "")
 	body := "file body"
-	toolParts := state.MessagePartsJSON(llm.ToolResultMessage("call-1", llm.Text(body)), body)
-	metaJSON, err := json.Marshal(tool.ToolMeta{ToolName: "read_file", Status: "completed"})
+	readEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-1", ToolName: "read_file",
+		Input:  jsonMap(t, `{"file_path":"/repo/a.go"}`),
+		Output: map[string]any{"preview_text": "file body"},
+	}
+	metaJSON, err := json.Marshal(tool.BuildToolMeta(readEvt))
 	require.NoError(t, err)
+	toolParts := factsToolParts("call-1", body, string(metaJSON), readEvt)
 	turns := []state.Message{
 		{RowID: 1, Role: "user", Content: "review the diff"},
 		{RowID: 2, RunID: "run-1", Role: "assistant", PartsJSON: callParts},
@@ -4204,7 +4283,7 @@ func TestReplayRendersTheSessionFactSpread(t *testing.T) {
 	// stored, never what they draw.
 	want := strings.Join([]string{
 		"user|you|review the diff",
-		"tool|read_file|file body",
+		"tool|read_file|path: `/repo/a.go`\n\n```go\nfile body\n```",
 		"assistant||done",
 		// One card for the one execution, opened by the spawn and closed by
 		// the end — the two lifecycle text lines it used to paint.
@@ -4215,30 +4294,17 @@ func TestReplayRendersTheSessionFactSpread(t *testing.T) {
 }
 
 // A stored subagent_send row replays as the card its facts describe, not as
-// the JSON body the row recorded: rows written before the card existed carry
-// the old "output:\n```json" display, and replaying that verbatim would put the
-// raw record back on screen.
+// the JSON body the row recorded.
 func TestReplayedSubagentSendCardIsBuiltFromFacts(t *testing.T) {
 	sendArgs := `{"title":"读 README","task":"阅读 README.md 并用三句话总结","subagent_type":"general-purpose"}`
 	resultJSON := `{"task_id":"subagent-6e5c","run_id":"exec-1","parent_run_id":"run-9",` +
 		`"status":"ok","started_at":1790000000,"agent_type":"general-purpose","agent_kind":"typed"}`
-	toolRow := state.Message{
-		RowID: 3, Role: "tool", Content: resultJSON,
-		PartsJSON: state.MessagePartsJSON(llm.ToolResultMessage("call-send", llm.Text(resultJSON)), ""),
-		CreatedAt: 101,
+	sendEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-send", ToolName: "subagent_send",
+		Input: jsonMap(t, sendArgs), Output: map[string]any{"output": resultJSON},
 	}
-	// The display part is the pre-card shape: the JSON envelope verbatim.
-	parts := []map[string]any{
-		{
-			"type":           "tool_display",
-			"body":           "output:\n\n```json\n{" + `\"output\":` + "\"\\\"" + strings.ReplaceAll(resultJSON, `"`, `\"`) + "\\\"}" + "}\n```",
-			"summary":        "ran subagent_send",
-			"tool_meta_json": `{"tool_name":"subagent_send","status":"completed"}`,
-		},
-	}
-	raw, err := json.Marshal(parts)
-	require.NoError(t, err)
-	toolRow.PartsJSON = strings.TrimSuffix(toolRow.PartsJSON, "]") + "," + strings.TrimPrefix(string(raw), "[")
+	toolRow := factsToolRow(3, "call-send", sendEvt, resultJSON)
+	toolRow.CreatedAt = 101
 
 	turns := []state.Message{
 		{RowID: 1, Role: "user", Content: "summarize the readme", CreatedAt: 99},
@@ -4298,19 +4364,12 @@ func TestReapedExecutionSettlesItsOwnCardOnLiveResume(t *testing.T) {
 	sendArgs := `{"title":"慢读文件","task":"慢读多个文件逐步总结","subagent_type":"general-purpose"}`
 	resultJSON := `{"task_id":"subagent-d09e","run_id":"child-1","parent_run_id":"run-1",` +
 		`"status":"running","started_at":1791330674,"agent_type":"general-purpose"}`
-	toolRow := state.Message{
-		RowID: 3, Role: "tool", Content: resultJSON,
-		PartsJSON: state.MessagePartsJSON(llm.ToolResultMessage("call-send", llm.Text(resultJSON)), ""),
-		CreatedAt: 101,
+	sendEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-send", ToolName: "subagent_send",
+		Input: jsonMap(t, sendArgs), Output: map[string]any{"output": resultJSON},
 	}
-	display, err := json.Marshal([]map[string]any{{
-		"type":           "tool_display",
-		"body":           "已派发慢读文件",
-		"summary":        "ran subagent_send",
-		"tool_meta_json": `{"tool_name":"subagent_send","status":"completed"}`,
-	}})
-	require.NoError(t, err)
-	toolRow.PartsJSON = strings.TrimSuffix(toolRow.PartsJSON, "]") + "," + strings.TrimPrefix(string(display), "[")
+	toolRow := factsToolRow(3, "call-send", sendEvt, resultJSON)
+	toolRow.CreatedAt = 101
 	turns := []state.Message{
 		{RowID: 1, Role: "user", Content: "派发一个慢读任务，不用等它", CreatedAt: 99},
 		assistantToolCallRow("派发这个慢速任务", "call-send", "subagent_send", sendArgs),
@@ -4445,9 +4504,15 @@ func TestReplayedQueryRowSettlesWhenItsEndCameFirst(t *testing.T) {
 		`"status":"running","execution_id":"exec-1","started_at":1790000000}`
 	statusRow := state.Message{
 		RowID: 3, Role: "tool", Content: record, ExecDurationMs: 1600,
-		PartsJSON: state.MessagePartsJSON(llm.ToolResultMessage("call-status", llm.Text(record)), ""),
 		CreatedAt: 101,
 	}
+	statusEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-status", ToolName: "subagent_status",
+		Input: jsonMap(t, statusArgs), Output: map[string]any{"output": record},
+	}
+	statusRow = factsToolRow(3, "call-status", statusEvt, record)
+	statusRow.ExecDurationMs = 1600
+	statusRow.CreatedAt = 101
 	turns := []state.Message{
 		{RowID: 1, Role: "user", Content: "check on it", CreatedAt: 99},
 		assistantToolCallRow("checking", "call-status", "subagent_status", statusArgs),
@@ -4833,17 +4898,28 @@ func subagentContinueReplay() ([]state.Message, []event.RunEvent, map[string][]s
 			ID: id, Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: name, Arguments: args},
 		}), "")
 	}
-	result := func(id, body string) string {
-		return state.MessagePartsJSON(llm.ToolResultMessage(id, llm.Text(body)), body)
-	}
 	sendBody := `{"task_id":"` + agentID + `","agent_type":"explore","run_id":"` + runID + `","status":"running","started_at":100}`
 	contBody := `{"record":{"task_id":"` + agentID + `","agent_type":"explore","title":"look around","status":"ok","execution_id":"exec-2","started_at":100,"finished_at":130}}`
+	sendEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "send-1", ToolName: "subagent_send",
+		Input:  parseJSONMap(`{"title":"look around","task":"first task","subagent_type":"explore"}`),
+		Output: map[string]any{"output": sendBody},
+	}
+	contEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "cont-1", ToolName: "subagent_continue",
+		Input:  parseJSONMap(`{"task_id":"` + agentID + `","message":"keep going"}`),
+		Output: map[string]any{"output": contBody},
+	}
+	sendRow := factsToolRow(3, "send-1", sendEvt, sendBody)
+	sendRow.CreatedAt = 140
+	contRow := factsToolRow(5, "cont-1", contEvt, contBody)
+	contRow.CreatedAt = 140
 	turns := []state.Message{
 		{RowID: 1, Role: "user", Content: "look around, then keep going", CreatedAt: 99},
 		{RowID: 2, Role: "assistant", PartsJSON: call("send-1", "subagent_send", `{"title":"look around","task":"first task","subagent_type":"explore"}`), CreatedAt: 140},
-		{RowID: 3, Role: "tool", Content: sendBody, ToolStepID: "send-1", PartsJSON: result("send-1", sendBody), CreatedAt: 140},
+		sendRow,
 		{RowID: 4, Role: "assistant", PartsJSON: call("cont-1", "subagent_continue", `{"task_id":"`+agentID+`","message":"keep going"}`), CreatedAt: 140},
-		{RowID: 5, Role: "tool", Content: contBody, ToolStepID: "cont-1", PartsJSON: result("cont-1", contBody), CreatedAt: 140},
+		contRow,
 		{RowID: 6, Role: "assistant", Content: "all done", CreatedAt: 140},
 	}
 	at := func(sec int64) time.Time { return time.Unix(sec, 0) }
@@ -4953,11 +5029,17 @@ func TestReplayContinueCardNamesTheSubagentsLastCall(t *testing.T) {
 	call := state.MessagePartsJSON(llm.AssistantMessage(nil, llm.ToolCall{
 		ID: stepID, Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "shell", Arguments: `{"command":"sleep 600"}`},
 	}), "")
-	result := `[{"type":"tool_result_meta","tool_call_id":"shell-2"},{"type":"tool_display","body":"tool shell: context canceled","summary":"failed","tool_meta_json":"{\"tool_name\":\"shell\",\"status\":\"failed\",\"invocation\":\"sleep 600\"}"}]`
+	shellEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: stepID, ToolName: "shell",
+		Input: jsonMap(t, `{"command":"sleep 600"}`), Error: "tool shell: context canceled",
+	}
+	shellRow := factsToolRow(0, stepID, shellEvt, "Error executing tool 'shell': tool shell: context canceled")
+	shellRow.RunID = "run-cont"
+	shellRow.CreatedAt = 0
 	rows := workers["worker-cont"]
 	workers["worker-cont"] = append(append(append([]state.Message(nil), rows[:3]...),
 		state.Message{RunID: "run-cont", Role: "assistant", PartsJSON: call},
-		state.Message{RunID: "run-cont", Role: "tool", ToolStepID: stepID, Content: "Error executing tool 'shell': tool shell: context canceled", PartsJSON: result},
+		shellRow,
 	), rows[3:]...)
 
 	renderer := NewRenderer(nil, nil)
@@ -4984,22 +5066,20 @@ func TestReplayContinueCardNamesTheSubagentsLastCall(t *testing.T) {
 // already names the call.
 func TestReplayFailedToolRowReadsTheBareReason(t *testing.T) {
 	const why = `No agent named "forebrain-harness-70". Run peer_list to see who is reachable.`
-	parts, err := json.Marshal([]any{
-		map[string]any{"type": "tool_result_meta", "tool_call_id": "call-1"},
-		map[string]any{
-			"type":           "tool_display",
-			"body":           "**error** (peer_send)\n\n```\ntool peer_send: " + why + "\n```",
-			"summary":        "failed: tool peer_send: " + why,
-			"tool_meta_json": `{"tool_name":"peer_send","status":"failed","invocation":"forebrain-harness-70","input":{"to":"forebrain-harness-70","message":"hi"}}`,
-		},
-	})
-	if err != nil {
-		t.Fatalf("marshal the row's parts: %v", err)
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-1", ToolName: "peer_send",
+		Input: jsonMap(t, `{"to":"forebrain-harness-70","message":"hi"}`),
+		Error: "tool peer_send: " + why,
 	}
+	metaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
+	if err != nil {
+		t.Fatalf("marshal tool meta: %v", err)
+	}
+	content := "Error executing tool 'peer_send': tool peer_send: " + why
 	turn := state.Message{
 		RunID: "run-1", Role: "tool", ToolStepID: "call-1", ExecDurationMs: 120,
-		Content:   "Error executing tool 'peer_send': tool peer_send: " + why,
-		PartsJSON: string(parts),
+		Content:   content,
+		PartsJSON: factsToolParts("call-1", content, string(metaJSON), evt),
 	}
 	callIndex := map[string]replayToolCall{
 		"call-1": {name: "peer_send", args: `{"to":"forebrain-harness-70","message":"hi"}`},
@@ -5010,7 +5090,7 @@ func TestReplayFailedToolRowReadsTheBareReason(t *testing.T) {
 	}
 	plain := stripANSI(renderToolCardFrame(Frame{
 		Kind: FrameTool, Title: name, StepID: "call-1",
-		Content: msg.Content, Summary: msg.Summary, ToolMeta: msg.ToolMeta, Duration: msg.Duration,
+		Content: msg.Content, Summary: msg.Summary, Facts: factsPtr(msg.Facts), ToolMeta: msg.ToolMeta, Duration: msg.Duration,
 	}))
 	if !strings.Contains(plain, `✗ Could not send a message to forebrain-harness-70`) {
 		t.Fatalf("replayed header does not name the call:\n%s", plain)
@@ -6077,9 +6157,8 @@ func TestHandleProcessesPanelAndTextFallback(t *testing.T) {
 	}
 }
 
-// --- plan 521C: a replayed row that carries facts but stored no display body
-// draws its card from the facts machinery, never its raw model-facing output;
-// a legacy row without a display part keeps the raw body it always showed. ---
+// --- plan 521E: a replayed row draws its card from its facts alone; a row
+// without usable facts draws nothing. ---
 
 func replayFactsRowTestRow(t *testing.T, rowID int64, callID, content, metaJSON string, factsJSON string) state.Message {
 	t.Helper()
@@ -6133,9 +6212,10 @@ func TestReplayFactsRowWithoutBodyDrawsItsCardFromFacts(t *testing.T) {
 	}
 }
 
-func TestReplayLegacyRowWithoutDisplayKeepsItsRawBody(t *testing.T) {
-	// A row written before display parts existed: no display part at all, so
-	// the replay keeps the body it has always shown.
+func TestReplayRowWithoutFactsDrawsNoCard(t *testing.T) {
+	// A row carrying no card facts draws nothing: the v40 upgrade cleared the
+	// historical rows that predate facts, and no legacy body is decoded into
+	// a card (plan 521E).
 	row := state.Message{
 		RowID: 2, Role: "tool", Content: `{"model_facing":"raw output"}`,
 		PartsJSON: state.MessagePartsJSON(llm.ToolResultMessage("call-2", llm.Text(`{"model_facing":"raw output"}`)), ""),
@@ -6144,14 +6224,7 @@ func TestReplayLegacyRowWithoutDisplayKeepsItsRawBody(t *testing.T) {
 	callIndex := map[string]replayToolCall{
 		"call-2": {name: "read_file", args: `{"file_path":"/tmp/facts-row/b.go"}`},
 	}
-	msg, _, ok := replayToolMessage(row, tool.ToolMeta{}, callIndex, nil, testStepCards)
-	if !ok {
-		t.Fatal("a legacy row must replay its card")
-	}
-	if msg.Content != `{"model_facing":"raw output"}` {
-		t.Fatalf("a legacy row keeps the body it always showed, got %q", msg.Content)
-	}
-	if msg.Facts != nil {
-		t.Fatalf("a legacy row carries no facts, got %s", msg.Facts)
+	if _, _, ok := replayToolMessage(row, tool.ToolMeta{}, callIndex, nil, testStepCards); ok {
+		t.Fatal("a row with no card facts must draw no card")
 	}
 }
