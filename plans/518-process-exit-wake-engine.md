@@ -182,3 +182,20 @@ note 是 `<system-reminder>` 模型输入，包含 id、命令、退出码/信�
 - process exit 是可靠工作信号，不再按 courtesy peer note 处理。
 - 新增工具后台能力必须复用此 dispatcher/状态机，不得另起 watcher→deliverPrimary 一次性调用。
 - 519 只消费本计划定义的事件/字段；520 复用退出 claim/suppress；522 复用 `RunningProcessSessions`，不得改变可靠投递语义。
+
+## Implementation Status
+
+- **Verdict**：**APPROVE**（2026-12-16；1 轮 REVISE 修复后通过；评审方在 worktree 复跑全部 Commands 并读完整 diff）。
+- **Worktree**：`.worktrees/exec-518-process-exit-wake`，分支 `exec-518-process-exit-wake`，基线 `97fa043e`（`git diff 669681ee -- <scope>` 仅 `pkg/tool/format.go` 的已提交工具卡 WIP +32，current-state 符号无漂移），提交 `d4ee4597`（主实现）与 `1ec92caa`（REVISE 修复），**未 push**。
+- **范围**：27 文件 +3068/−33，全部在计划 Scope 内（`pkg/tool` 4 文件、`pkg/run` 6、`pkg/process` 8 含新 `process_exit.go`/`process_exit_test.go`、`pkg/state` 2、`pkg/event` 2、`pkg/gateway` 4、`pkg/tui` 2）；`git status --porcelain` 空（worktree 的 third_party 软链与 `pkg/gateway/dist` 产物是 gitignored 接线）。
+- **REVISE 轮（1 次）**：评审发现 `processStart` 先启动退出 watcher、后 `beginWait`，fast-exit 进程可在 start-with-wait 自己的 wait 报告 `exited:true` 前被 watcher 观察并入队（违反 Binding rule 4）。修复：新增 `processRegistry.addStarted(rec, withWait)`，在安装 record 的同一锁内设置 `waitClaimed`，watcher 启动前已完成；补 `TestProcessStartWithWaitClaimsTheExitAtomicallyWithTheRecord` 与 20× `TestProcessStartWithWaitReportingExitNeverWakes`。
+- **评审方复跑的 done 判据（worktree 内，HEAD `1ec92caa`）**：
+  - `go test -tags fts5 ./pkg/tool -run 'TestProcess' -count=1` → ok（8.9s，含新 12 条）；`-race ./pkg/tool -run 'TestProcess'` → ok（10.9s）。
+  - `go test -tags fts5 ./pkg/process -run 'TestProcessExit|TestSubagent' -count=1` → ok（4.0s，17 条 dispatcher/repro 测试）。
+  - `go test -tags fts5 ./pkg/run ./pkg/state ./pkg/event ./pkg/gateway ./pkg/tui ./pkg/turn ./pkg/architecture -count=1` → 七包全 ok（tui 232s、run 46s）。
+  - `go test -tags fts5 -race ./pkg/tool ./pkg/process ./pkg/run -run 'TestProcessExit|TestProcess|TestSteer' -count=1` → 三包全 ok。
+  - `gofmt -l cmd pkg third_party plugins` 空；`CGO_ENABLED=1 go vet -tags fts5 ./...` exit 0。
+- **实现要点**：`ProcessExitInfo`/`AgentToolRuntime.ProcessExitNote`/`run.Deps.ProcessExitNote`→`loadLocked`→`runner_pool.buildEntryLocked` 全链；`open.go` 在 `runner.Load()`（:796）前安装读 dispatcher 的闭包（:755）；watcher 顺序 `Done→Result→release/ledger→close(settled)→observeExit→port`；状态机 `exitObserved/waitClaimed/exitSuppressed/exitQueued/exitInFlight/exitDelivered` + `ClaimProcessExitDelivery`/`FinishProcessExitDelivery` 线性化点；`ReadProcessLogTail` seek 64 KiB/40 行；`process_exit.go` per-session FIFO dispatcher（claim、backoff 100ms→5s、attempt timeout 15s、Close 5s 有界、`StartPeers` 在 `reloadMu` 下写表并 Kick）；`InputQueue.SteerIfAttached` + `TrySteerLiveSubagent`（原 `SteerLiveSubagent` 不动）；`MessageOriginProcess` 扩 `IsPeerOrigin`；`RunningProcessSessions()`；`noteHandedFor` 只计 peer/peer_status；`PeerDisplay.DescribeProcessExit`；`InputDeliveredPayload`/`SubagentInputDeliveredPayload`/history DTO/`ProcessExitFiredPayload` 四字段；`wakePeerTurn` Announce `process_exit_fired`；TUI `peerOriginCard` 专属卡；`ProcessExitNoteDisplay` 唯一人读解析点。
+- **验证偏差/记录**：① executor NOTES 记录 `ProcessExitNoteDisplay(content)` 返回 `(ProcessExitNote, bool)` 且 `ProcessExitNoteText(info)` 同包导出（writer/reader 同处），判合理；② `waitFinishing` 分类只用于 process dispatcher，peer 路径保持既有字符串契约，判合理；③ 既有邻接问题（范围外未改，一行记录）：`pkg/process/one_shot.go` 仍不经 `reloadMu` 读 `env.peerDelivery`，而 `StartPeers` 现在在 `reloadMu` 下写它。
+- **真机（run-forebrain fake-provider，不连真实模型）**：证据在 `$TMPDIR/forebrain-518-evidence/`——s1 自然退出画 `● Background process exited` 卡（含 `done-tail-marker`）并起新 turn（dump4 request-0004 携带 bounded note + instruction）；s2 起始 turn 被 Esc 取消后自然退出仍唤醒；s3 显式 kill 只显示 kill 卡、无退出卡无新 turn；s4 pooled project session 同样唤醒。评审方已核对 s1–s4 screen/messages 与项目绑定记录。
+- **合并**：`git merge --ff-only exec-518-process-exit-wake` 落 dev `1ec92caa`（`97fa043e..1ec92caa`，27 文件 +3068/−33）；worktree 与同名分支删除，未 push。
