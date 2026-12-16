@@ -1425,6 +1425,22 @@ func (s *Server) ServeStdioChatSocket(ctx context.Context, c WSDuplex) {
 	s.serveChatSocket(ctx, c, wsConnOptions{stdio: true})
 }
 
+// toolStepHookInput renders one tool step's user notification, facts first
+// (plan 521C): when this process composes the card renderer, the step's facts
+// are what the notification carries and what its message was rendered from;
+// a process assembled without one — a test, or a wiring that predates the
+// injection — keeps the legacy producer, whose message the renderer's parity
+// contract pins. Either way the input carries the step's facts from 521A's
+// double write on.
+func (s *Server) toolStepHookInput(sessionID, runID string, evt tool.StepEvent) (tool.NotificationHookInput, bool) {
+	if cards := s.Env.StepCards(); cards != nil {
+		if rendered, ok := cards.ToolStepNotification(sessionID, runID, "webchat", evt); ok {
+			return rendered.Input, true
+		}
+	}
+	return tool.BuildToolStepHookInput(sessionID, runID, "webchat", evt)
+}
+
 func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOptions) {
 	r := wsContextHolder{ctx: ctx}
 	defer c.Close()
@@ -2885,7 +2901,7 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 								return
 							}
 							if s.NotificationHook != nil {
-								if in, ok := tool.BuildToolStepHookInput(sid, rid, "webchat", evt); ok {
+								if in, ok := s.toolStepHookInput(sid, rid, evt); ok {
 									_ = s.NotificationHook.Notify(stepCtx, in)
 								}
 							}

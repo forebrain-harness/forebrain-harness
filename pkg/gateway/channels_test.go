@@ -19,11 +19,13 @@ import (
 	"unsafe"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
+	"github.com/forebrain-harness/forebrain-harness/pkg/cardview"
 	"github.com/forebrain-harness/forebrain-harness/pkg/channel"
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/hook"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/mcp"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
@@ -1621,4 +1623,67 @@ func TestBatchStoppedAndFailedWording(t *testing.T) {
 	require.Eventually(t, func() bool { return len(rec.delivered()) == 2 }, 5*time.Second, 10*time.Millisecond)
 	require.Contains(t, rec.texts()[1], "【任务失败】汇总上个月数据")
 	require.Contains(t, rec.texts()[1], "原因：provider_timeout：upstream model did not answer within the request timeout")
+}
+
+// The tool-step notification keeps the legacy producer's message when this
+// process composes no card renderer — a nil environment and one without an
+// injection alike — and both paths carry the step's facts (plan 521C).
+func TestToolStepHookInputKeepsLegacyProducerWithoutInjection(t *testing.T) {
+	evt := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, StepID: "step-1", ToolName: "read_file",
+		Input:  map[string]any{"file_path": "/tmp/gw/a.go"},
+		Output: map[string]any{"preview_text": "1|package main", "preview_kind": "file"},
+	}
+	legacy, ok := tool.BuildToolStepHookInput("s1", "r1", "webchat", evt)
+	require.True(t, ok)
+
+	for name, s := range map[string]*Server{
+		"nil env":       {},
+		"env, no cards": {Env: &process.Environment{}},
+	} {
+		in, ok := s.toolStepHookInput("s1", "r1", evt)
+		require.True(t, ok, name)
+		require.Equal(t, legacy, in, name)
+		require.NotEmpty(t, in.Facts, "the notification still carries the step's facts")
+		facts, ok := tool.ParseCardFacts(in.Facts)
+		require.True(t, ok, name)
+		require.Equal(t, "read_file", facts.Tool)
+	}
+}
+
+// The injected renderer answers through the same method with the same
+// message: the composition edge, not the call site, decides how the card is
+// rendered.
+func TestToolStepHookInputReadsTheEnvironment(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	env, err := process.Open(ctx, process.OpenOptions{
+		Home: home, NoLaunchProject: true, SessionSource: "webchat",
+		StepCards: cardview.StepCards{},
+	})
+	require.NoError(t, err)
+	defer env.Close()
+	// Open installs three process-wide handles over this home — the section
+	// validator, the model catalog overrides and the OAuth overlay store — and
+	// they outlive the environment. Clearing them keeps a later test in this
+	// binary from resolving anything out of a home that is already gone.
+	t.Cleanup(func() {
+		state.SetSectionValidator(nil)
+		llm.SetModelOverrides(nil, nil)
+		mcp.SetOAuthOverlayStore(nil)
+	})
+	s := &Server{Env: env}
+	evt := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, StepID: "step-1", ToolName: "read_file",
+		Input:  map[string]any{"file_path": "/tmp/gw/a.go"},
+		Output: map[string]any{"preview_text": "1|package main", "preview_kind": "file"},
+	}
+	in, ok := s.toolStepHookInput("s1", "r1", evt)
+	require.True(t, ok)
+	legacy, ok := tool.BuildToolStepHookInput("s1", "r1", "webchat", evt)
+	require.True(t, ok)
+	require.Equal(t, legacy.Message, in.Message, "facts-first renderer keeps the legacy message")
+	require.Equal(t, legacy.Title, in.Title)
+	require.Equal(t, legacy.NotificationType, in.NotificationType)
+	require.Equal(t, legacy.Facts, in.Facts)
 }

@@ -6076,3 +6076,82 @@ func TestHandleProcessesPanelAndTextFallback(t *testing.T) {
 		t.Fatalf("the text fallback drew no processes frame: %#v", renderer.vm.blocks)
 	}
 }
+
+// --- plan 521C: a replayed row that carries facts but stored no display body
+// draws its card from the facts machinery, never its raw model-facing output;
+// a legacy row without a display part keeps the raw body it always showed. ---
+
+func replayFactsRowTestRow(t *testing.T, rowID int64, callID, content, metaJSON string, factsJSON string) state.Message {
+	t.Helper()
+	row := state.Message{
+		RowID: rowID, Role: "tool", Content: content,
+		PartsJSON: state.MessagePartsJSON(llm.ToolResultMessage(callID, llm.Text(content)), ""),
+		CreatedAt: 101,
+	}
+	part := map[string]any{"type": "tool_display", "tool_meta_json": metaJSON}
+	if factsJSON != "" {
+		part["facts_json"] = factsJSON
+	}
+	display, err := json.Marshal([]map[string]any{part})
+	if err != nil {
+		t.Fatalf("marshal the row's display part: %v", err)
+	}
+	row.PartsJSON = strings.TrimSuffix(row.PartsJSON, "]") + "," + strings.TrimPrefix(string(display), "[")
+	return row
+}
+
+func TestReplayFactsRowWithoutBodyDrawsItsCardFromFacts(t *testing.T) {
+	evt := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, ToolName: "read_file",
+		Input:  map[string]any{"file_path": "/tmp/facts-row/a.go"},
+		Output: map[string]any{"preview_text": "1|package main", "preview_kind": "file"},
+	}
+	factsJSON := string(tool.CardFactsJSON(evt))
+	// The row's own content is the model-facing output the call produced —
+	// the thing a replay must never put on the screen raw.
+	row := replayFactsRowTestRow(t, 1, "call-1", `{"preview_text":"1|package main","preview_kind":"file"}`,
+		`{"tool_name":"read_file","status":"completed"}`, factsJSON)
+	callIndex := map[string]replayToolCall{
+		"call-1": {name: "read_file", args: `{"file_path":"/tmp/facts-row/a.go"}`},
+	}
+	msg, _, ok := replayToolMessage(row, tool.ToolMeta{}, callIndex, nil)
+	if !ok {
+		t.Fatal("a facts row without a stored body must still replay a card")
+	}
+	if msg.Content == "" || !strings.Contains(msg.Content, "path: `/tmp/facts-row/a.go`") {
+		t.Fatalf("facts row body must be the formatted read card: %q", msg.Content)
+	}
+	if !strings.Contains(msg.Content, "package main") {
+		t.Fatalf("facts row body must show the read's content: %q", msg.Content)
+	}
+	if strings.Contains(msg.Content, "preview_kind") {
+		t.Fatalf("facts row body must not be the raw model output: %q", msg.Content)
+	}
+	parsed, ok := tool.ParseCardFacts(msg.Facts)
+	if !ok || parsed.Tool != "read_file" {
+		t.Fatalf("facts row must carry its facts onto the card, got %s", msg.Facts)
+	}
+}
+
+func TestReplayLegacyRowWithoutDisplayKeepsItsRawBody(t *testing.T) {
+	// A row written before display parts existed: no display part at all, so
+	// the replay keeps the body it has always shown.
+	row := state.Message{
+		RowID: 2, Role: "tool", Content: `{"model_facing":"raw output"}`,
+		PartsJSON: state.MessagePartsJSON(llm.ToolResultMessage("call-2", llm.Text(`{"model_facing":"raw output"}`)), ""),
+		CreatedAt: 101,
+	}
+	callIndex := map[string]replayToolCall{
+		"call-2": {name: "read_file", args: `{"file_path":"/tmp/facts-row/b.go"}`},
+	}
+	msg, _, ok := replayToolMessage(row, tool.ToolMeta{}, callIndex, nil)
+	if !ok {
+		t.Fatal("a legacy row must replay its card")
+	}
+	if msg.Content != `{"model_facing":"raw output"}` {
+		t.Fatalf("a legacy row keeps the body it always showed, got %q", msg.Content)
+	}
+	if msg.Facts != nil {
+		t.Fatalf("a legacy row carries no facts, got %s", msg.Facts)
+	}
+}

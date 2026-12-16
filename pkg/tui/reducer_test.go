@@ -27,6 +27,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
+	"github.com/stretchr/testify/require"
 )
 
 // Every LLM request is streamed, and the answer must appear as it arrives
@@ -8768,4 +8769,42 @@ func TestReducerRosterRowCarriesTheExecutionRun(t *testing.T) {
 	if rows[0].RunID != "exec-1" {
 		t.Fatalf("the roster row must carry the execution's run, got %#v", rows[0])
 	}
+}
+
+// TestReduceToolMessageCarriesFactsIntoItsFrame pins the reducer's half of the
+// facts carriage (plan 521C): a tool message's facts document is parsed once
+// onto the frame, a message written without one parses as no facts, and a
+// malformed document never becomes a card that renders from nothing.
+func TestReduceToolMessageCarriesFactsIntoItsFrame(t *testing.T) {
+	r := &Reducer{}
+	evt := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, StepID: "step-1", ToolName: "read_file",
+		Input:  map[string]any{"file_path": "/tmp/reduce/a.go"},
+		Output: map[string]any{"preview_text": "1|package main", "preview_kind": "file"},
+	}
+	msg := Message{
+		Kind: MsgKindTool, StepID: "step-1", ToolName: "read_file",
+		Content: "path: `/tmp/reduce/a.go`", Summary: "done",
+		Facts:    tool.CardFactsJSON(evt),
+		ToolMeta: tool.BuildToolMeta(evt),
+	}
+	frames := r.Reduce(NewMessageMsg{Msg: msg}).Frames
+	require.NotEmpty(t, frames)
+	frame := frames[len(frames)-1]
+	require.Equal(t, FrameTool, frame.Kind)
+	require.NotNil(t, frame.Facts, "a facts-carrying message parses its facts onto the frame")
+	require.Equal(t, "read_file", frame.Facts.Tool)
+	require.Equal(t, "completed", frame.Facts.Status)
+
+	legacy := msg
+	legacy.Facts = nil
+	frames = r.Reduce(NewMessageMsg{Msg: legacy}).Frames
+	frame = frames[len(frames)-1]
+	require.Nil(t, frame.Facts, "a legacy message parses as no facts")
+
+	broken := msg
+	broken.Facts = json.RawMessage(`{"v":99,"tool":"read_file"}`)
+	frames = r.Reduce(NewMessageMsg{Msg: broken}).Frames
+	frame = frames[len(frames)-1]
+	require.Nil(t, frame.Facts, "an unknown facts version parses as no facts")
 }

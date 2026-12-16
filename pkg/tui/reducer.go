@@ -141,6 +141,13 @@ type Frame struct {
 	FanoutCallStatus string
 	Summary          string // Phase 1 redesign: pre-rendered one-line summary.
 	ToolMeta         tool.ToolMeta
+	// Facts is the call's versioned structured card facts (plan 521C), parsed
+	// once when the frame was built from the raw document the step carried.
+	// The head renders from the facts first and falls back to the legacy
+	// derivation only for a card written without them; the body keeps reading
+	// the stored display body the engine still writes. Nil for a card whose
+	// facts were absent, malformed or of an unknown version.
+	Facts *tool.CardFacts
 	// FilePath is the file path extracted from tool input (e.g. read_file file_path).
 	// Carried separately from ToolMeta.Input so the renderer always has a reliable
 	// path for syntax highlighting even when ToolMeta.Input is nil or malformed.
@@ -2695,6 +2702,15 @@ func (r *Reducer) buildFrame(kind FrameKind, title string, msg Message) Frame {
 		MarkdownBody:    msg.MarkdownBody,
 		Marker:          strings.TrimSpace(msg.Marker),
 		EventID:         strings.TrimSpace(msg.EventID),
+	}
+	// The card facts are parsed once, at frame build, never per repaint: the
+	// document a frame carries is the one its head renders from (plan 521C),
+	// and a missing, malformed or unknown-version document parses as no facts
+	// — the card falls back to the legacy derivation it always had.
+	if kind == FrameTool && len(msg.Facts) > 0 {
+		if facts, ok := tool.ParseCardFacts(msg.Facts); ok {
+			f.Facts = &facts
+		}
 	}
 	return f
 }

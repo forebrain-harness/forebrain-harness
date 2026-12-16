@@ -1879,3 +1879,113 @@ func TestCompletedTurnStillShowsDeliverables(t *testing.T) {
 		t.Fatalf("a completed turn drew %#v, want its one deliverables group", groups)
 	}
 }
+
+// --- plan 521C: the TUI's own notification path carries the step's facts,
+// and a session whose process composes no card renderer keeps the legacy
+// message word for word. ---
+
+func TestNotifyToolStepHooksCarriesFacts(t *testing.T) {
+	s := &ChatSession{}
+	got := make(chan NewMessageMsg, 8)
+	s.PrependUINotify(func(m any) {
+		if nm, ok := m.(NewMessageMsg); ok {
+			got <- nm
+		}
+	})
+	defer s.stopUINotificationDispatcher()
+
+	evt := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, StepID: "step-1", ToolName: "read_file",
+		Input:  map[string]any{"file_path": "/tmp/notify/a.go"},
+		Output: map[string]any{"preview_text": "1|package main", "preview_kind": "file"},
+	}
+	s.notifyToolStepHooks(context.Background(), "s1", "r1", "tui", evt)
+	select {
+	case nm := <-got:
+		require.Equal(t, MsgKindTool, nm.Msg.Kind)
+		require.Equal(t, strings.TrimSpace(nm.Msg.Content), nm.Msg.Content)
+		// The legacy message the facts ride beside: a session without the
+		// injected renderer renders exactly what it always rendered.
+		legacy, ok := tool.BuildRenderedToolStepNotification("s1", "r1", "tui", evt)
+		require.True(t, ok)
+		require.Equal(t, strings.TrimSpace(legacy.DisplayBody), nm.Msg.Content)
+		// The facts: present, and the same document the engine built.
+		facts, ok := tool.ParseCardFacts(nm.Msg.Facts)
+		require.True(t, ok, "the message carries its facts")
+		require.Equal(t, "read_file", facts.Tool)
+		require.Equal(t, "completed", facts.Status)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the tool message never reached the surface")
+	}
+
+	delta := tool.StepEvent{
+		Kind: event.RunEventToolOutputDelta, StepID: "step-2", ToolName: "shell",
+		Output: map[string]any{"chunk": "half a line\n"},
+	}
+	s.notifyToolStepHooks(context.Background(), "s1", "r1", "tui", delta)
+	select {
+	case nm := <-got:
+		require.True(t, nm.Msg.ToolOutputDelta)
+		facts, ok := tool.ParseCardFacts(nm.Msg.Facts)
+		require.True(t, ok, "a delta message carries the running call's facts")
+		require.Equal(t, "running", facts.Status)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the delta message never reached the surface")
+	}
+
+	// A started call carries its facts and no body.
+	started := tool.StepEvent{
+		Kind: event.RunEventToolStarted, StepID: "step-3", ToolName: "shell",
+		Input: map[string]any{"command": "make"},
+	}
+	s.notifyToolStepHooks(context.Background(), "s1", "r1", "tui", started)
+	select {
+	case nm := <-got:
+		facts, ok := tool.ParseCardFacts(nm.Msg.Facts)
+		require.True(t, ok, "a started message carries the call's facts")
+		require.Equal(t, "running", facts.Status)
+		require.Empty(t, nm.Msg.Content, "a started card draws no body")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the started message never reached the surface")
+	}
+}
+
+// The event funnel — the path a subagent's steps and a replayed run take —
+// carries the payload's facts onto the message.
+func TestSubagentEventFunnelCarriesFacts(t *testing.T) {
+	s := &ChatSession{}
+	got := make(chan NewMessageMsg, 8)
+	s.PrependUINotify(func(m any) {
+		if nm, ok := m.(NewMessageMsg); ok {
+			got <- nm
+		}
+	})
+	defer s.stopUINotificationDispatcher()
+
+	evt := tool.StepEvent{
+		Kind: event.RunEventToolCompleted, StepID: "step-9", ToolName: "read_file",
+		Input:  map[string]any{"file_path": "/tmp/funnel/a.go"},
+		Output: map[string]any{"preview_text": "1|package main", "preview_kind": "file"},
+	}
+	factsJSON := tool.CardFactsJSON(evt)
+	payload, err := json.Marshal(event.ToolCallCompletedPayload{
+		Kind: event.RunEventToolCompleted, StepID: "step-9", ToolName: "read_file",
+		DisplayBody: "", Output: evt.Output,
+		ToolMeta:     event.ToolCallMeta{ToolName: "read_file", Status: "completed", Input: evt.Input},
+		DisplayFacts: factsJSON,
+	})
+	require.NoError(t, err)
+	runEvent := event.NewRunEvent("evt-1", "run-1", "s1", event.RunEventToolCompleted, payload, time.Now().UTC())
+	require.NoError(t, s.publishRunEvent(context.Background(), runEvent))
+	select {
+	case nm := <-got:
+		// No stored body and facts present: the card is drawn from the facts
+		// machinery, never from the raw model-facing output.
+		require.Equal(t, factsStepBodyFromPayload("read_file", evt.Input, evt.Output), nm.Msg.Content)
+		parsed, ok := tool.ParseCardFacts(nm.Msg.Facts)
+		require.True(t, ok, "the funneled message carries its facts")
+		require.Equal(t, "read_file", parsed.Tool)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the funneled message never reached the surface")
+	}
+}

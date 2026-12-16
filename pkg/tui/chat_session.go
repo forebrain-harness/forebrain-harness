@@ -291,7 +291,7 @@ func (s *ChatSession) approvalResumeOwner() string {
 // OpenChatSessionWithConfigForProject opens a session using a fixed launch cwd,
 // deriving trust-based sandbox defaults before startup checks and Runner.Load.
 func OpenChatSessionWithConfigForProject(ctx context.Context, cfg appcfg.Root, cwd string) (*ChatSession, error) {
-	return openProcessChatSession(ctx, &cfg, cwd)
+	return openProcessChatSession(ctx, &cfg, cwd, nil)
 }
 
 // OpenChatSessionForProject opens a session whose configuration the runtime
@@ -301,7 +301,7 @@ func OpenChatSessionWithConfigForProject(ctx context.Context, cfg appcfg.Root, c
 // holds only the startup sections, so the session (and its per-turn
 // configuration sync) runs on the composed source instead.
 func OpenChatSessionForProject(ctx context.Context, cwd string) (*ChatSession, error) {
-	return openProcessChatSession(ctx, nil, cwd)
+	return openProcessChatSession(ctx, nil, cwd, nil)
 }
 
 // ErrResumeForeignProject reports a resume for a conversation bound to a

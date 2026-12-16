@@ -18,6 +18,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 )
 
@@ -54,6 +55,11 @@ type Options struct {
 	// WriteStallTimeout bounds one outgoing chunk. Zero keeps
 	// DefaultWriteStallTimeout (ten minutes, see its comment).
 	WriteStallTimeout time.Duration
+	// StepCards is the facts-first card renderer (tool.StepCardViews) the
+	// composition edge injects (plan 521C); the tool-step notifications the
+	// window's process renders read it through the environment. Nil keeps
+	// every notification on its legacy renderer.
+	StepCards tool.StepCardViews
 }
 
 func (o Options) sessionSource() string {
@@ -110,6 +116,7 @@ func Build(ctx context.Context, opts Options) (*gateway.CoreServer, http.Handler
 			NoLaunchProject:   true,
 			SessionSource:     source,
 			ReplicaKind:       state.RunOwnerKindTerminal,
+			StepCards:         opts.StepCards,
 		},
 		TurnSessionSource:  source,
 		RunSurface:         turn.SurfaceVSCode,

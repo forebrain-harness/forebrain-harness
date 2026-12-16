@@ -503,6 +503,7 @@ func (s *ChatSession) runAuditStepHook(sessionID string, prev func() tool.StepHo
 					ToolName:        evt.ToolName,
 					Content:         body,
 					Summary:         strings.TrimSpace(tool.SummarizeToolStep(evt)),
+					Facts:           tool.CardFactsJSON(evt),
 					ToolMeta:        meta,
 					ToolPhase:       evt.Kind,
 					ToolOutputDelta: evt.Kind == event.RunEventToolOutputDelta,

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/forebrain-harness/forebrain-harness/pkg/cardview"
 	"github.com/forebrain-harness/forebrain-harness/pkg/home"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
@@ -54,8 +55,11 @@ var interactiveMigrateLegacyHome = func(ctx context.Context) error {
 var interactiveOpenChatSession = func(ctx context.Context, cwd string) (*tui.ChatSession, error) {
 	// The session composes its own configuration from the file's startup
 	// sections and the database's runtime sections (plan 187); handing
-	// Resolve()'s file copy in would bypass exactly that.
-	return tui.OpenChatSessionForProject(ctx, cwd)
+	// Resolve()'s file copy in would bypass exactly that. The card renderer
+	// (plan 521C) is this command's injection: the composition edge is where
+	// pkg/cardview enters the process, so the terminal and the gateway both
+	// serve facts-first cards from one wiring.
+	return tui.OpenChatSessionForProjectCards(ctx, cwd, cardview.StepCards{})
 }
 var interactiveTUIRun = tui.Run
 

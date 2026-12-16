@@ -48,6 +48,11 @@ type Message struct {
 	ToolName string
 	FilePath string // Phase 2 redesign: file path from tool Input; used by Tracker for unique-file dedup (2A).
 	Summary  string // Phase 1 redesign: pre-rendered one-line summary for terse block rendering.
+	// Facts is the call's versioned structured card facts (tool.CardFacts JSON,
+	// plan 521C), when the step carried them. A frame built from this message
+	// renders its head from the facts first and falls back to the legacy
+	// derivation only for a message written without them.
+	Facts json.RawMessage
 	// Title overrides the frame heading a kind would otherwise use. A failure
 	// that belongs to a named subsystem says which one here, so the reader knows
 	// where it came from before reading the error itself.
@@ -612,6 +617,7 @@ func (s *ChatSession) notifyToolStepHooks(ctx context.Context, sessionID, runID,
 			ToolName:        strings.TrimSpace(evt.ToolName),
 			Content:         chunk,
 			Summary:         toolStepSummary(evt),
+			Facts:           tool.CardFactsJSON(evt),
 			ToolMeta:        meta,
 			AgentID:         strings.TrimSpace(meta.AgentID),
 			RunID:           strings.TrimSpace(runID),
@@ -626,7 +632,7 @@ func (s *ChatSession) notifyToolStepHooks(ctx context.Context, sessionID, runID,
 		s.notifyToolBatchSummary(ctx, sessionID, evt)
 		return
 	}
-	rendered, ok := tool.BuildRenderedToolStepNotification(sessionID, runID, channel, evt)
+	rendered, ok := s.renderToolStepNotification(sessionID, runID, channel, evt)
 	meta := tool.EnrichToolMeta(ctx, tool.BuildToolMeta(evt))
 	summary := toolStepSummary(evt)
 	mode := toolDisplayModeOnRequest
@@ -651,6 +657,7 @@ func (s *ChatSession) notifyToolStepHooks(ctx context.Context, sessionID, runID,
 			FilePath:        extractFilePathFromEvent(evt),
 			Content:         body,
 			Summary:         summary,
+			Facts:           tool.CardFactsJSON(evt),
 			ToolMeta:        meta,
 			AgentID:         strings.TrimSpace(meta.AgentID),
 			ToolPhase:       evt.Kind,
@@ -677,6 +684,7 @@ func (s *ChatSession) notifyToolStepHooks(ctx context.Context, sessionID, runID,
 		FilePath:        extractFilePathFromEvent(evt),
 		Content:         body,
 		Summary:         summary,
+		Facts:           rendered.Facts,
 		ToolMeta:        meta,
 		AgentID:         strings.TrimSpace(meta.AgentID),
 		ToolPhase:       evt.Kind,
@@ -684,6 +692,55 @@ func (s *ChatSession) notifyToolStepHooks(ctx context.Context, sessionID, runID,
 		RetainAsHistory: evt.RetainAsHistory,
 		Timestamp:       time.Now(),
 	}})
+}
+
+// renderToolStepNotification renders one tool step's notification, facts first
+// (plan 521C): a session whose process composes the card renderer reads it
+// here, and a session assembled without one keeps the legacy producer. Both
+// apply the same visibility gates and wording — the renderer's contract pins
+// its output to the legacy one — and both carry the step's facts.
+func (s *ChatSession) renderToolStepNotification(sessionID, runID, channel string, evt tool.StepEvent) (tool.RenderedNotification, bool) {
+	if s.Env != nil {
+		if cards := s.Env.StepCards(); cards != nil {
+			return cards.ToolStepNotification(sessionID, runID, channel, evt)
+		}
+	}
+	return tool.BuildRenderedToolStepNotification(sessionID, runID, channel, evt)
+}
+
+// factsStepBody renders the display body a completed step's facts describe,
+// for a payload that carried facts but stored no body (plan 521C): the card
+// draws what the facts vouch for, and what the facts' bounded contract cannot
+// carry renders from the step event rebuilt out of the payload's own pieces —
+// never the raw model-facing output. The renderer comes from the
+// environment's injection; a session assembled without one keeps the engine
+// formatter, whose output the renderer's parity contract pins.
+func (s *ChatSession) factsStepBody(factsJSON json.RawMessage, toolName string, input, output map[string]any) string {
+	evt := tool.StepEvent{
+		Kind:     event.RunEventToolCompleted,
+		ToolName: strings.TrimSpace(toolName),
+		Input:    input,
+		Output:   output,
+	}
+	if s.Env != nil {
+		if cards := s.Env.StepCards(); cards != nil {
+			return cards.StepBody(factsJSON, evt, tool.DefaultMaxFormattedBody)
+		}
+	}
+	return factsStepBodyFromPayload(toolName, input, output)
+}
+
+// factsStepBodyFromPayload is the env-free half of factsStepBody: the step
+// event rebuilt out of a payload's own pieces, rendered by the engine
+// formatter — the writer of the bytes a facts-first body must match.
+func factsStepBodyFromPayload(toolName string, input, output map[string]any) string {
+	body, _ := tool.FormatToolStepResult(tool.StepEvent{
+		Kind:     event.RunEventToolCompleted,
+		ToolName: strings.TrimSpace(toolName),
+		Input:    input,
+		Output:   output,
+	}, tool.DefaultMaxFormattedBody)
+	return strings.TrimSpace(body)
 }
 
 func stepRequiresApprovalStepEvent(evt tool.StepEvent) bool {
@@ -1005,15 +1062,24 @@ func (s *ChatSession) publishRunEvent(ctx context.Context, evt event.RunEvent) e
 	case event.RunEventToolStarted:
 		var p event.ToolCallStartedPayload
 		if json.Unmarshal(evt.Payload, &p) == nil {
-			s.notifyUIForSession(evt.SessionID, subagentToolStepMsg(evt, p.StepID, p.ToolName, firstNonEmpty(p.Summary, p.Description), p.ToolMeta, evt.Type))
+			msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, firstNonEmpty(p.Summary, p.Description), p.ToolMeta, evt.Type)
+			msg.Msg.Facts = p.DisplayFacts
+			s.notifyUIForSession(evt.SessionID, msg)
 		}
 	case event.RunEventToolCompleted:
 		var p event.ToolCallCompletedPayload
 		if json.Unmarshal(evt.Payload, &p) == nil {
 			msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, firstNonEmpty(p.Summary, p.Description), p.ToolMeta, evt.Type)
 			msg.Msg.Content = p.DisplayBody
+			msg.Msg.Facts = p.DisplayFacts
 			msg.Msg.Duration = time.Duration(p.DurationSeconds * float64(time.Second))
 			msg.Msg.RetainAsHistory = p.RetainAsHistory
+			// A completed step whose payload carried facts but no stored body
+			// still draws its card from the facts — never its raw model-facing
+			// output (plan 521C).
+			if strings.TrimSpace(msg.Msg.Content) == "" && len(p.DisplayFacts) > 0 {
+				msg.Msg.Content = s.factsStepBody(p.DisplayFacts, p.ToolName, p.ToolMeta.Input, p.Output)
+			}
 			s.notifyUIForSession(evt.SessionID, msg)
 		}
 	case event.RunEventToolOutputDelta:
@@ -1021,6 +1087,7 @@ func (s *ChatSession) publishRunEvent(ctx context.Context, evt event.RunEvent) e
 		if json.Unmarshal(evt.Payload, &p) == nil && p.Text != "" {
 			msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, p.Summary, p.ToolMeta, evt.Type)
 			msg.Msg.Content = p.Text
+			msg.Msg.Facts = p.DisplayFacts
 			msg.Msg.ToolOutputDelta = true
 			s.notifyUIForSession(evt.SessionID, msg)
 		}
@@ -1674,6 +1741,14 @@ func subagentToolStepMsg(evt event.RunEvent, stepID, toolName, summary string, m
 	}}
 }
 
+// OpenChatSessionForProjectCards opens the session a terminal serves, with
+// the facts-first card renderer (plan 521C) the composition edge injects. The
+// renderer travels as the tool.StepCardViews interface this package consumes,
+// so the terminal itself never imports its implementation.
+func OpenChatSessionForProjectCards(ctx context.Context, cwd string, cards tool.StepCardViews) (*ChatSession, error) {
+	return openProcessChatSession(ctx, nil, cwd, cards)
+}
+
 // tuiFirstTokenStore records each run's one first-token wait through the state
 // store and shows it live. The engine calls it once per run, at the model's
 // first output, with the wait measured from the turn's start; forwarding that
@@ -1692,7 +1767,7 @@ func (s tuiFirstTokenStore) StampRunFirstToken(ctx context.Context, runID string
 	return err
 }
 
-func openProcessChatSession(ctx context.Context, cfg *config.Root, cwd string) (*ChatSession, error) {
+func openProcessChatSession(ctx context.Context, cfg *config.Root, cwd string, cards tool.StepCardViews) (*ChatSession, error) {
 	env, err := process.Open(ctx, process.OpenOptions{
 		Config: cfg,
 		// The TUI's launch directory IS its project root (R2): resolve it as
@@ -1705,6 +1780,9 @@ func openProcessChatSession(ctx context.Context, cfg *config.Root, cwd string) (
 		// forwards to it; the kind says so and its address stays empty
 		// (plan 213 §3.1).
 		ReplicaKind: state.RunOwnerKindTerminal,
+		// The facts-first card renderer (plan 521C) the composition edge
+		// injects; nil keeps every card on its legacy renderer.
+		StepCards: cards,
 	})
 	if err != nil {
 		return nil, err

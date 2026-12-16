@@ -1602,7 +1602,9 @@ func replaySubagentRunEventMessage(evt event.RunEvent) (any, bool) {
 		if json.Unmarshal(evt.Payload, &p) != nil || replayToolEventSkipped(p.ToolMeta) {
 			return nil, false
 		}
-		return subagentToolStepMsg(evt, p.StepID, p.ToolName, firstNonEmpty(p.Summary, p.Description), p.ToolMeta, evt.Type), true
+		msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, firstNonEmpty(p.Summary, p.Description), p.ToolMeta, evt.Type)
+		msg.Msg.Facts = p.DisplayFacts
+		return msg, true
 	case event.RunEventToolCompleted:
 		var p event.ToolCallCompletedPayload
 		if json.Unmarshal(evt.Payload, &p) != nil || replayToolEventSkipped(p.ToolMeta) {
@@ -1610,8 +1612,15 @@ func replaySubagentRunEventMessage(evt event.RunEvent) (any, bool) {
 		}
 		msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, firstNonEmpty(p.Summary, p.Description), p.ToolMeta, evt.Type)
 		msg.Msg.Content = p.DisplayBody
+		msg.Msg.Facts = p.DisplayFacts
 		msg.Msg.Duration = time.Duration(p.DurationSeconds * float64(time.Second))
 		msg.Msg.RetainAsHistory = p.RetainAsHistory
+		// A replayed step whose payload carried facts but stored no body draws
+		// its card from the facts machinery, never its raw model-facing output
+		// (plan 521C).
+		if strings.TrimSpace(msg.Msg.Content) == "" && len(p.DisplayFacts) > 0 {
+			msg.Msg.Content = factsStepBodyFromPayload(p.ToolName, p.ToolMeta.Input, p.Output)
+		}
 		return msg, true
 	case event.RunEventToolOutputDelta:
 		var p event.ToolCallOutputDeltaPayload
@@ -1620,6 +1629,7 @@ func replaySubagentRunEventMessage(evt event.RunEvent) (any, bool) {
 		}
 		msg := subagentToolStepMsg(evt, p.StepID, p.ToolName, p.Summary, p.ToolMeta, evt.Type)
 		msg.Msg.Content = p.Text
+		msg.Msg.Facts = p.DisplayFacts
 		msg.Msg.ToolOutputDelta = true
 		return msg, true
 	case event.RunEventPlanUpdated:
@@ -2116,6 +2126,15 @@ func replayToolMessage(turn state.Message, meta tool.ToolMeta, callIndex map[str
 		if storedMeta := toolMetaFromJSON(storedDisplay.ToolMetaJSON); strings.TrimSpace(storedMeta.ToolName) != "" {
 			meta = storedMeta
 		}
+		// A row whose display part carries facts but stored no body — a row
+		// the facts reached before a body did — still draws its card from the
+		// facts machinery: the model-facing output the row keeps is rebuilt
+		// into a step event and formatted, never shown raw (plan 521C). A
+		// legacy row without a display part keeps the legacy rendering below,
+		// raw JSON included.
+		if displayBody == "" && len(storedDisplay.FactsJSON) > 0 {
+			displayBody = rebuiltRowDisplayBody(toolName, call.args, body)
+		}
 	} else {
 		displayBody = replayToolDisplayBody(toolName, call.args, body)
 	}
@@ -2163,6 +2182,7 @@ func replayToolMessage(turn state.Message, meta tool.ToolMeta, callIndex map[str
 		ToolName:  toolName,
 		ToolMeta:  meta,
 		Summary:   summary,
+		Facts:     factsForReplayToolRow(hasStoredDisplay, storedDisplay.FactsJSON),
 		AgentID:   strings.TrimSpace(meta.AgentID),
 		ToolPhase: tool.StepKindToolCompleted,
 		// The row's own execution clock, the same source the shell replay
@@ -2170,6 +2190,46 @@ func replayToolMessage(turn state.Message, meta tool.ToolMeta, callIndex map[str
 		Duration: time.Duration(turn.ExecDurationMs) * time.Millisecond,
 		FilePath: replayToolFilePath(meta.Input, body),
 	}, toolName, true
+}
+
+// factsForReplayToolRow is the facts document a replayed row carries onto its
+// card: the display part's own copy when the row has one, and nothing for a
+// legacy row — whose head falls back to the derivation it always used.
+func factsForReplayToolRow(hasStoredDisplay bool, factsJSON string) json.RawMessage {
+	if !hasStoredDisplay {
+		return nil
+	}
+	return json.RawMessage(factsJSON)
+}
+
+// rebuiltRowDisplayBody formats one replayed row's model-facing output the way
+// the live card formatted it, for a row that carries facts but stored no
+// display body. The raw output stays off the screen: it is rebuilt into the
+// step event the card's facts describe and rendered by the same formatter the
+// live path used (plan 521C, "不把 raw JSON 误当 display body"). An empty
+// string means the row's content was not a payload this rebuild could read,
+// and the caller keeps the body it had.
+func rebuiltRowDisplayBody(toolName, argsJSON, body string) string {
+	toolName = strings.ToLower(strings.TrimSpace(toolName))
+	raw := strings.TrimSpace(body)
+	if toolName == "" || raw == "" || !strings.HasPrefix(raw, "{") {
+		return ""
+	}
+	var output map[string]any
+	if err := json.Unmarshal([]byte(raw), &output); err != nil || output == nil {
+		return ""
+	}
+	var input map[string]any
+	if args := strings.TrimSpace(argsJSON); args != "" {
+		_ = json.Unmarshal([]byte(args), &input)
+	}
+	formatted, _ := tool.FormatToolStepResult(tool.StepEvent{
+		Kind:     tool.StepKindToolCompleted,
+		ToolName: toolName,
+		Input:    input,
+		Output:   output,
+	}, tool.DefaultMaxFormattedBody)
+	return strings.TrimSpace(formatted)
 }
 
 // replayToolFilePath reproduces the live notification's file-path derivation

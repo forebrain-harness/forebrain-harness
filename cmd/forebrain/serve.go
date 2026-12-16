@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/forebrain-harness/forebrain-harness/pkg/cardview"
 	"github.com/forebrain-harness/forebrain-harness/pkg/gateway"
 	"github.com/forebrain-harness/forebrain-harness/pkg/home"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
@@ -86,6 +87,10 @@ func runGatewayE(cmd *cobra.Command, _ []string) error {
 		Version:    home.Version,
 		PrintToken: generated != "",
 		Notes:      notes,
+		// The card renderer (plan 521C) is this command's injection: the
+		// composition edge is where pkg/cardview enters the process, so the
+		// gateway and the terminal serve facts-first cards from one wiring.
+		StepCards: cardview.StepCards{},
 	})
 }
 

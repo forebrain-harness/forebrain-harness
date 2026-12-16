@@ -16,6 +16,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 )
 
@@ -33,6 +34,11 @@ type ServeOptions struct {
 	// Notes are startup notices of the command's own, printed under the banner
 	// with the ones the runtime reports.
 	Notes []string
+	// StepCards is the facts-first card renderer (tool.StepCardViews) the
+	// composition edge injects (plan 521C); the tool-step notifications the
+	// server renders read it through the environment. Nil keeps every
+	// notification on its legacy renderer.
+	StepCards tool.StepCardViews
 }
 
 // CoreOptions configures one core server: the process environment plus the
@@ -319,6 +325,7 @@ func RunServeBlocking(ctx context.Context, opts ServeOptions) error {
 			// nor its default cwd applies to any session here (R4). Every session
 			// runs on its own project's runner instead.
 			NoLaunchProject: true,
+			StepCards:       opts.StepCards,
 		},
 		TurnSessionSource:  "web",
 		RunSurface:         turn.SurfaceWebChat,
