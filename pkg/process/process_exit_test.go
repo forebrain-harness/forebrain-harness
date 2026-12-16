@@ -21,6 +21,7 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/peer"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
@@ -133,6 +134,38 @@ func TestProcessExitFromPooledRunnerWakesTheConversation(t *testing.T) {
 	if bound.Tools() == nil || bound.Tools() == env.Runner.Tools() {
 		t.Fatal("the pooled runner shares the base runner's tool state; the exit port was not copied into its own state")
 	}
+	// The display port is a property of this process too: a pooled runner that
+	// drops it leaves its subagents' peer letters and process-exit notes
+	// without the structured fields their views draw (plans 518/519).
+	if bound.Deps == nil || bound.Deps.PeerDisplay == nil {
+		t.Fatal("the pooled runner carries no display port: its subagents' peer and process-exit deliveries drop their structured fields")
+	}
+	logPath := filepath.Join(t.TempDir(), "pooled-exit.log")
+	if err := os.WriteFile(logPath, []byte("pooled-exit-repro\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	note := ProcessExitNoteText(tool.ProcessExitInfo{
+		ID: 7, PID: 1, Command: "job", SessionID: "sess-exit-pooled",
+		LogPath: logPath, ExitCode: 3,
+	})
+	display, ok := bound.Deps.PeerDisplay.DescribeProcessExit(note)
+	if !ok {
+		t.Fatal("the pooled runner's display port refused its own process exit note")
+	}
+	if !display.Failed || display.ExitCode != 3 || display.ExitSignal != 0 ||
+		!strings.Contains(display.Body, "`job`\n3") || !strings.Contains(display.Body, "pooled-exit-repro") {
+		t.Fatalf("pooled display process exit = %+v, want the note's exit facts and output", display)
+	}
+	if _, ok := bound.Deps.PeerDisplay.DescribeProcessExit("hello"); ok {
+		t.Fatal("the pooled display port read plain text as a process exit note")
+	}
+	envelope := peer.Build(peer.Envelope{From: "uds:/tmp/a.sock", FromName: "builder", Body: "please review a.go"})
+	fromName, body, mark, tone, ok := bound.Deps.PeerDisplay.Describe(envelope)
+	wantMark, wantTone := PeerMark(fromName, "")
+	if !ok || fromName != "builder" || body != "please review a.go" || mark != wantMark || tone != wantTone {
+		t.Fatalf("pooled display peer letter = (%q, %q, %q, %d, %v), want the sender identity read through the port",
+			fromName, body, mark, tone, ok)
+	}
 
 	waitFor(t, "the pooled process exit wake", func() bool { return view.wakeCount() == 1 })
 	view.mu.Lock()
@@ -145,6 +178,153 @@ func TestProcessExitFromPooledRunnerWakesTheConversation(t *testing.T) {
 		t.Fatalf("wake text carries no bounded tail: %q", prompt.Text)
 	}
 	var _ *run.Runner = bound
+}
+
+// pooledDeliveryProbe captures the run events a pooled runner publishes, so a
+// test can read the subagent_input_delivered payload its view draws from.
+type pooledDeliveryProbe struct {
+	mu     sync.Mutex
+	events []event.RunEvent
+}
+
+func (p *pooledDeliveryProbe) Publish(_ context.Context, evt event.RunEvent) error {
+	p.mu.Lock()
+	p.events = append(p.events, evt)
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *pooledDeliveryProbe) deliveredCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, evt := range p.events {
+		if evt.Type == event.RunEventSubagentInputDelivered {
+			n++
+		}
+	}
+	return n
+}
+
+func (p *pooledDeliveryProbe) inputDelivered() []event.SubagentInputDeliveredPayload {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []event.SubagentInputDeliveredPayload
+	for _, evt := range p.events {
+		if evt.Type != event.RunEventSubagentInputDelivered {
+			continue
+		}
+		var payload event.SubagentInputDeliveredPayload
+		if json.Unmarshal(evt.Payload, &payload) == nil {
+			out = append(out, payload)
+		}
+	}
+	return out
+}
+
+// A process exit note steered into a subagent of a pooled project runner
+// reaches that subagent's view with the exit facts the view draws (plans
+// 518/519): the pooled runner's subagent factory reads the note through the
+// display port copied from the base Deps. Without the copy the payload carried
+// the origin and text alone, with none of ProcessExitBody/Failed/Code/Signal.
+func TestSubagentProcessExitDeliveryThroughThePooledRunnerCarriesTheDisplayFields(t *testing.T) {
+	t.Setenv(safety.EnvYOLO, "1")
+	env, _ := envWithScriptedLLM(t, []scriptedReply{{text: "ok"}})
+	ctx := context.Background()
+	projects := state.NewProjectStore(env.SQL, env.deps().AgentName)
+	proj, err := projects.Create(ctx, state.CreateProjectInput{Name: "pooled-display", Root: t.TempDir()})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	const (
+		conv   = "sess-pooled-display"
+		taskID = "task-pooled-display"
+	)
+	worker := "main:" + conv + ":worker:00000000-0000-0000-0000-0000000006b1"
+	ensureExecutorSession(t, env, conv)
+	if err := projects.BindSession(ctx, conv, proj.ID); err != nil {
+		t.Fatalf("bind session: %v", err)
+	}
+	pooled := env.RunnerForSession(ctx, conv)
+	if pooled == nil || pooled == env.Runner {
+		t.Fatalf("session did not resolve to a pooled project runner (runner=%p base=%p)", pooled, env.Runner)
+	}
+	if pooled.Deps == nil || pooled.Deps.PeerDisplay == nil {
+		t.Fatal("the pooled runner carries no display port: a subagent's process-exit delivery drops its structured fields")
+	}
+	exec := &blockingSubagentExecutor{entered: make(chan struct{}), release: make(chan struct{})}
+	pooled.SubagentExecutor = exec
+	probe := &pooledDeliveryProbe{}
+	pooled.Events = probe
+
+	if err := env.deps().SessionStore.EnsureAt(ctx, worker, worker, state.SessionBirth{
+		Source: state.SessionSourceSubagent, ParentSessionID: conv,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.AppendHistory(env.deps().WorkspaceRoot, agent.HistoryEntry{
+		TaskID: taskID, RunID: "seed-pooled-display-run", ParentRunID: "parent-1", SessionID: conv,
+		WorkerSessionID: worker, Task: "work", Status: agent.StatusOK, AgentType: "general-purpose",
+		AgentKind: "typed", RuntimeKind: "typed_subagent", Continuable: true, StartedAt: 10, UpdatedAt: 20,
+	}); err != nil {
+		t.Fatalf("seed channel record: %v", err)
+	}
+	if err := run.StartSubagentAutoContinue(ctx, pooled, run.SubagentSurface{}, conv, taskID, run.Input{
+		Text: "continue the task", Parts: []llm.ContentPart{llm.Text("continue the task")},
+	}); err != nil {
+		t.Fatalf("StartSubagentAutoContinue: %v", err)
+	}
+	select {
+	case <-exec.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the subagent execution never entered its executor")
+	}
+	t.Cleanup(func() {
+		select {
+		case <-exec.release:
+		default:
+			close(exec.release)
+		}
+	})
+	if !run.PauseSubagent(pooled, conv, taskID) {
+		t.Fatal("PauseSubagent = false on a running subagent")
+	}
+	// The first attempt is already paused, so the resumed one answers at once.
+	close(exec.release)
+
+	logPath := filepath.Join(t.TempDir(), "pooled-display.log")
+	if err := os.WriteFile(logPath, []byte("boom\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	note := ProcessExitNoteText(tool.ProcessExitInfo{
+		ID: 7, PID: 1, Command: "job", SessionID: conv,
+		LogPath: logPath, ExitCode: 3,
+	})
+	if _, err := run.SteerLiveSubagent(pooled, conv, taskID, run.Input{
+		Parts:  []llm.ContentPart{llm.Text(note)},
+		Origin: state.MessageOriginProcess,
+	}); err != nil {
+		t.Fatalf("steer the exit note into the subagent: %v", err)
+	}
+	waitFor(t, "the subagent's delivered payload", func() bool { return probe.deliveredCount() == 1 })
+	waitFor(t, "the subagent execution to end", func() bool { return !run.SubagentRunning(pooled, conv, taskID) })
+
+	delivered := probe.inputDelivered()
+	if len(delivered) != 1 {
+		t.Fatalf("subagent_input_delivered published %d times, want 1: %#v", len(delivered), delivered)
+	}
+	if delivered[0].Origin != state.MessageOriginProcess {
+		t.Fatalf("delivered payload origin = %q, want %q", delivered[0].Origin, state.MessageOriginProcess)
+	}
+	if !delivered[0].ProcessExitFailed || delivered[0].ProcessExitCode != 3 || delivered[0].ProcessExitSignal != 0 ||
+		!strings.Contains(delivered[0].ProcessExitBody, "`job`\n3") ||
+		!strings.Contains(delivered[0].ProcessExitBody, "boom") {
+		t.Fatalf("delivered payload process fields = (%q, %v, %d, %d), want what the pooled runner's display port derived",
+			delivered[0].ProcessExitBody, delivered[0].ProcessExitFailed, delivered[0].ProcessExitCode, delivered[0].ProcessExitSignal)
+	}
+	if delivered[0].FromName != "" || delivered[0].PeerBody != "" || delivered[0].PeerMark != "" || delivered[0].PeerTone != 0 {
+		t.Fatalf("a process note travelled as a peer letter: %#v", delivered[0])
+	}
 }
 
 // --- the dispatcher's own contract (plan 518 step 5) -------------------------
