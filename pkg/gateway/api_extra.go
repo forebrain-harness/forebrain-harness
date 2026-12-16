@@ -380,6 +380,13 @@ func (s *Server) AttachExtraRoutes(routes Routes) {
 	lsp.Post("/recommendations/reset", s.handleLSPRecommendationsReset)
 	lsp.Post("/recommendations/:id/decision", s.handleLSPRecommendationDecision)
 
+	// The processes panel (plan 520): what is running in this harness process,
+	// the stop, and the bounded log. The route parameter is the process id.
+	processes := api.Group("/v1/processes")
+	processes.Get("/", s.handleProcessesList)
+	processes.Post("/:id/stop", s.handleProcessesStop)
+	processes.Get("/:id/log", s.handleProcessesLog)
+
 	files := api.Group("/files")
 	files.Post("/", s.handleFiles)
 	files.Get("/:id", s.handleFileOne)

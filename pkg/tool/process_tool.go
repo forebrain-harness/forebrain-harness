@@ -51,8 +51,12 @@ const (
 	defaultProcessWaitTimeout = 120 * time.Second
 	defaultProcessTail        = 200
 	processProbeTimeout       = 2 * time.Second
-	processKillSettleTimeout  = 5 * time.Second
 )
+
+// processKillSettleTimeout bounds how long a stop waits for the process to
+// exit and its watcher to settle (plan 520). A var rather than a const only so
+// a test can shrink it and prove the bound — nothing in the product changes it.
+var processKillSettleTimeout = 5 * time.Second
 
 // processStateDir is where a process's log and the PID ledger live, mirroring
 // the shell tool's state/tool-output convention.
@@ -124,6 +128,11 @@ type processRecord struct {
 	// exitResult and exitedAt are the exit the watcher recorded.
 	exitResult safety.CommandResult
 	exitedAt   time.Time
+	// killReason is why a stop ended this process (the model's kill, the
+	// processes panel or a teardown). Guarded by processRegistry.mu, like the
+	// exit state: a snapshot reads it in the same locked step it reads whether
+	// the process is still running (plan 520).
+	killReason string
 }
 
 // processRegistry is the per-State list of processes, so the tool can name them
@@ -263,18 +272,6 @@ func (r *processRegistry) running() []*processRecord {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].id > out[j].id })
-	return out
-}
-
-// all is every record, oldest first, for `list`.
-func (r *processRegistry) all() []*processRecord {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]*processRecord, 0, len(r.records))
-	for _, rec := range r.records {
-		out = append(out, rec)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
 	return out
 }
 
@@ -485,6 +482,10 @@ func (s *State) ProcessPID(toolName string, input map[string]any) int {
 // newest first: a runner's teardown owns the background processes its sessions
 // started, because nothing else in the product does (owner 2026-11-23,
 // plans/358). Killing what has already exited is a no-op.
+//
+// Every stop entry point runs the same helper (plan 520): the model's kill, the
+// processes panel's stop, and this teardown — suppress the exit wake first,
+// kill the process group, wait a bounded time.
 func (s *State) KillProcesses() {
 	if s == nil || s.processes == nil {
 		return
@@ -492,16 +493,16 @@ func (s *State) KillProcesses() {
 	registry := s.processRegistryFor()
 	for _, rec := range registry.running() {
 		// Teardown ends these processes itself: the exit is the teardown's
-		// doing and wakes nobody (plan 518).
-		registry.suppressExit(rec)
-		if err := rec.handle.Kill(); err != nil {
-			slog.Warn("background process kill failed", "id", rec.id, "pid", rec.handle.PID(), "err", err)
+		// doing and wakes nobody (plan 518). No reason: a teardown is not a
+		// user's stop.
+		info, err := killProcessRecord(registry, rec, "")
+		if err != nil && !errors.Is(err, ErrProcessStillRunning) {
+			slog.Warn("background process kill failed", "id", rec.id, "pid", info.PID, "err", err)
 			continue
 		}
-		slog.Info("killed background process on teardown", "id", rec.id, "pid", rec.handle.PID(), "command", redactForLog(rec.command))
+		slog.Info("killed background process on teardown", "id", rec.id, "pid", info.PID, "command", redactForLog(rec.command))
 		removeProcessLedgerRecord(processStateDir(s.stateRootForProcess()), rec.id)
 		registry.release(rec.id)
-		awaitProcessSettled(rec, processKillSettleTimeout)
 	}
 }
 
@@ -801,28 +802,23 @@ func processKill(st *State, in *ProcessInput) (string, error) {
 		return "", fmt.Errorf("reason is required for kill: one line saying why the process is being stopped")
 	}
 	// Idempotent by design: killing a process that has already exited is the
-	// state the caller asked for, not an error.
-	alreadyExited := rec.handle.Exited()
-	// An explicit kill is the model's own decision and its card reports the
-	// outcome: the exit must not also wake the conversation (plan 518). The
-	// suppression lands before the kill so the watcher's note — if one is
-	// still unclaimed — is cancelled at the dispatcher's claim, never after.
-	st.processRegistryFor().suppressExit(rec)
-	if err := rec.handle.Kill(); err != nil {
-		return "", err
+	// state the caller asked for, not an error. The stop is the one helper the
+	// processes panel and a runner's teardown share (plan 520): the exit wake
+	// is suppressed before the signal — the card itself reports the outcome
+	// (plan 518) — and the settle is bounded.
+	alreadyExited := rec.handle == nil || rec.handle.Exited()
+	info, killErr := killProcessRecord(st.processRegistryFor(), rec, in.Reason)
+	if killErr != nil && !errors.Is(killErr, ErrProcessStillRunning) {
+		return "", killErr
 	}
-	deadline := time.Now().Add(processKillSettleTimeout)
-	for !rec.handle.Exited() && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	awaitProcessSettled(rec, processKillSettleTimeout)
-	res, _ := rec.handle.Result()
+	// A process that ignores its kill is still reported honestly as running,
+	// the same answer the model always got.
 	payload := map[string]any{
-		"id": rec.id, "command": rec.command, "pid": rec.handle.PID(),
-		"killed": !alreadyExited, "running": !rec.handle.Exited(), "exit_code": res.ExitCode,
+		"id": rec.id, "command": rec.command, "pid": info.PID,
+		"killed": !alreadyExited, "running": info.Running, "exit_code": info.ExitCode,
 	}
-	if res.ExitSignal > 0 {
-		payload["exit_signal"] = res.ExitSignal
+	if info.ExitSignal > 0 {
+		payload["exit_signal"] = info.ExitSignal
 	}
 	return marshalProcessResult(payload)
 }
@@ -840,19 +836,24 @@ func awaitProcessSettled(rec *processRecord, timeout time.Duration) {
 
 func processList(st *State) (string, error) {
 	registry := st.processRegistryFor()
-	entries := make([]map[string]any, 0, len(registry.all()))
-	for _, rec := range registry.all() {
-		res, _ := rec.handle.Result()
+	// The same locked snapshot the processes panel reads, so the kill reason a
+	// stop writes is never read half-updated alongside the running state.
+	snapshots := registry.snapshotAll()
+	entries := make([]map[string]any, 0, len(snapshots))
+	for _, info := range snapshots {
 		entry := map[string]any{
-			"id": rec.id, "pid": rec.handle.PID(), "command": rec.command,
-			"work_dir": rec.workDir, "session": rec.sessionID, "log": rec.logPath,
-			"running": !rec.handle.Exited(), "started_ms": rec.startedAt.UnixMilli(),
+			"id": info.ID, "pid": info.PID, "command": info.Command,
+			"work_dir": info.WorkDir, "session": info.SessionID, "log": info.LogPath,
+			"running": info.Running, "started_ms": info.StartedAtMS,
 		}
-		if rec.handle.Exited() {
-			entry["exit_code"] = res.ExitCode
+		if !info.Running {
+			entry["exit_code"] = info.ExitCode
 		}
-		if info, err := os.Stat(rec.logPath); err == nil {
-			entry["log_bytes"] = info.Size()
+		if info.KillReason != "" {
+			entry["kill_reason"] = info.KillReason
+		}
+		if stat, err := os.Stat(info.LogPath); err == nil {
+			entry["log_bytes"] = stat.Size()
 		}
 		entries = append(entries, entry)
 	}
@@ -1204,27 +1205,50 @@ func ReadProcessLogTail(path string, maxBytes, maxLines int) string {
 	if strings.TrimSpace(path) == "" || maxBytes <= 0 || maxLines <= 0 {
 		return ""
 	}
+	window, _, err := readProcessLogTailWindow(path, maxBytes)
+	if err != nil || len(window) == 0 {
+		return ""
+	}
+	tail, _ := tailLines(string(window), maxLines)
+	return tail
+}
+
+// readProcessLogTailWindow is the one bounded read of a log's end: it seeks to
+// the last maxBytes of the file (dropping the partial leading line when the
+// window opens mid-file) and returns that window with the file's whole size.
+// The exit note (ReadProcessLogTail) and the processes panel's log view
+// (processLogView, plan 520) share it, so both are read the same way. A missing
+// or unreadable file is the error the caller decides on; an empty file is a nil
+// window of size 0.
+func readProcessLogTailWindow(path string, maxBytes int) ([]byte, int64, error) {
+	if strings.TrimSpace(path) == "" || maxBytes <= 0 {
+		return nil, 0, fs.ErrNotExist
+	}
 	file, err := os.Open(path)
 	if err != nil {
-		return ""
+		return nil, 0, err
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || info.Size() <= 0 {
-		return ""
+	if err != nil {
+		return nil, 0, err
 	}
-	start := info.Size() - int64(maxBytes)
+	size := info.Size()
+	if size <= 0 {
+		return nil, 0, nil
+	}
+	start := size - int64(maxBytes)
 	if start < 0 {
 		start = 0
 	}
 	if _, err := file.Seek(start, io.SeekStart); err != nil {
-		return ""
+		return nil, size, err
 	}
 	data, err := io.ReadAll(io.LimitReader(file, int64(maxBytes)))
-	if err != nil || len(data) == 0 {
-		return ""
+	if err != nil {
+		return nil, size, err
 	}
-	if start > 0 {
+	if start > 0 && len(data) > 0 {
 		// The window opens mid-file: drop the first (partial) line so the
 		// tail starts on a line boundary. A single line longer than the window
 		// has no boundary to find and keeps what was read.
@@ -1232,8 +1256,7 @@ func ReadProcessLogTail(path string, maxBytes, maxLines int) string {
 			data = data[idx+1:]
 		}
 	}
-	tail, _ := tailLines(string(data), maxLines)
-	return tail
+	return data, size, nil
 }
 
 // tailLines returns the last n lines of text and how many lines that was.

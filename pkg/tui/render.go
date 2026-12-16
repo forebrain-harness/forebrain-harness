@@ -8515,6 +8515,8 @@ func buildUIPanel(panel *uiPanel, spinner string, width int) slashPanel {
 		buildLSPPanel(b, panel, spinner)
 	case "peers":
 		buildPeersPanel(b, panel, width)
+	case "processes":
+		buildProcessesPanel(b, panel)
 	}
 	return b.panel()
 }
@@ -9356,4 +9358,179 @@ func firstLine(text string) string {
 		return line
 	}
 	return text
+}
+
+// buildProcessesPanel is the /processes panel (plan 520): what is running in
+// this harness process, one process's detail and its bounded log, and the
+// confirm page a stop goes through. Its rows are the engine's snapshot — the
+// panel removes nothing it was not told ended.
+func buildProcessesPanel(b *panelBuilder, panel *uiPanel) {
+	switch panel.page {
+	case "detail":
+		buildProcessDetail(b, panel)
+	case "log":
+		buildProcessLog(b, panel)
+	case "confirm":
+		buildProcessConfirm(b, panel)
+	default:
+		buildProcessList(b, panel)
+	}
+}
+
+// processPanelStarted is when the process started, in the terminal's own
+// clock: the engine hands the start as Unix milliseconds.
+func processPanelStarted(info tool.ProcessInfo) string {
+	if info.StartedAtMS <= 0 {
+		return "—"
+	}
+	return time.UnixMilli(info.StartedAtMS).Format("2006-01-02 15:04:05")
+}
+
+// processPanelByID is the process the detail and log pages describe, when the
+// engine's last snapshot still holds it. A process that ended is gone from the
+// snapshot: the pages say so instead of drawing stale numbers.
+func processPanelByID(panel *uiPanel) (tool.ProcessInfo, bool) {
+	for _, info := range panel.processes {
+		if info.ID == panel.processID {
+			return info, true
+		}
+	}
+	return tool.ProcessInfo{}, false
+}
+
+// processPanelScopeNote is the one line every processes page carries: the
+// panel's scope is this harness process only, never another harness process or
+// gateway replica.
+const processPanelScopeNote = "Only processes of this harness process (main and project runners). Another harness process or gateway replica is not listed."
+
+func buildProcessList(b *panelBuilder, panel *uiPanel) {
+	b.title("Background processes")
+	if len(panel.processes) == 0 {
+		b.text(panelIndent, "No background processes running", nil)
+	}
+	row := 0
+	for _, info := range panel.processes {
+		label := fmt.Sprintf("#%d %s  pid %d · %s · %s", info.ID, info.Command, info.PID, processPanelSessionLabel(info), processPanelStarted(info))
+		b.selectable(row == panel.cursor, "", label)
+		row++
+	}
+	// The refresh row is always there — even an empty list has one row.
+	b.selectable(row == panel.cursor, "", "Refresh the list")
+	if notice := panel.notice[""]; notice != "" {
+		b.blank()
+		b.text(panelIndent, notice, nil)
+	}
+	b.blank()
+	b.text(panelIndent, processPanelScopeNote, nil)
+	b.hint("↑/↓ to navigate Enter to open Esc to close")
+}
+
+// processPanelSessionLabel is the conversation a process was started from, or
+// a dash for one with none stamped.
+func processPanelSessionLabel(info tool.ProcessInfo) string {
+	if session := strings.TrimSpace(info.SessionID); session != "" {
+		return session
+	}
+	return "—"
+}
+
+func buildProcessDetail(b *panelBuilder, panel *uiPanel) {
+	info, ok := processPanelByID(panel)
+	if !ok {
+		b.title(fmt.Sprintf("Process #%d", panel.processID))
+		b.text(panelIndent, "This process is no longer running.", nil)
+		if notice := panel.notice[""]; notice != "" {
+			b.blank()
+			b.text(panelIndent, notice, nil)
+		}
+		b.hint("Esc to go back")
+		return
+	}
+	b.title(fmt.Sprintf("Process #%d", info.ID))
+	var facts []turn.StatusFact
+	add := func(label, value string) {
+		if strings.TrimSpace(value) != "" {
+			facts = append(facts, turn.StatusFact{Label: label, Value: value})
+		}
+	}
+	add("Command", info.Command)
+	add("PID", strconv.Itoa(info.PID))
+	add("Session", info.SessionID)
+	add("Work dir", info.WorkDir)
+	add("Started", processPanelStarted(info))
+	add("Log", info.LogPath)
+	add("Log size", humanBytesLabel(int(info.LogBytes)))
+	add("Stop reason", info.KillReason)
+	b.facts(facts, nil)
+	if notice := panel.notice[""]; notice != "" {
+		b.blank()
+		b.text(panelIndent, notice, nil)
+	}
+	rows := processPanelRows(panel)
+	if len(rows) > 0 {
+		b.blank()
+		for i, row := range rows {
+			b.selectable(i == panel.cursor, "", row.label)
+		}
+		b.hint("↑/↓ to navigate Enter to run Esc to go back")
+		return
+	}
+	b.hint("Esc to go back")
+}
+
+func buildProcessConfirm(b *panelBuilder, panel *uiPanel) {
+	info, ok := processPanelByID(panel)
+	command := "the process"
+	if ok {
+		command = fmt.Sprintf("#%d (%s)", info.ID, info.Command)
+	}
+	b.title(fmt.Sprintf("Stop process #%d", panel.processID))
+	b.text(panelIndent, fmt.Sprintf("Stop %s and its whole process group?", command), nil)
+	b.blank()
+	b.text(panelIndent, "A stop ends it now and wakes no conversation; it leaves the list once the engine says it ended.", nil)
+	b.blank()
+	for i, row := range processPanelRows(panel) {
+		b.selectable(i == panel.cursor, "", row.label)
+	}
+	b.hint("↑/↓ to navigate Enter to run Esc to go back")
+}
+
+func buildProcessLog(b *panelBuilder, panel *uiPanel) {
+	b.title(fmt.Sprintf("Log of process #%d", panel.processID))
+	view := panel.processLog
+	if view == nil {
+		b.text(panelIndent, "No log has been read yet.", nil)
+		if notice := panel.notice[""]; notice != "" {
+			b.blank()
+			b.text(panelIndent, notice, nil)
+		}
+		b.hint("↑/↓ to navigate Enter to refresh Esc to go back")
+		return
+	}
+	state := "exited"
+	if view.Running {
+		state = "running"
+	}
+	b.subtitle(fmt.Sprintf("%s · %s · %s · %d lines", strings.TrimSpace(view.Command), state, humanBytesLabel(int(view.Bytes)), view.Lines))
+	if view.Truncated {
+		b.text(panelIndent, fmt.Sprintf("Showing the last %d lines of the bounded tail; the whole log is at %s", view.Lines, view.LogPath), nil)
+	}
+	if view.Tail == "" {
+		b.text(panelIndent, "(no output yet)", nil)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(view.Tail, "\n"), "\n") {
+		if view.Tail == "" {
+			break
+		}
+		b.text(panelIndent, line, nil)
+	}
+	if notice := panel.notice[""]; notice != "" {
+		b.blank()
+		b.text(panelIndent, notice, nil)
+	}
+	b.blank()
+	for i, row := range processPanelRows(panel) {
+		b.selectable(i == panel.cursor, "", row.label)
+	}
+	b.hint("↑/↓ to navigate Enter to refresh Esc to go back")
 }

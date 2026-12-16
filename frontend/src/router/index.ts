@@ -60,6 +60,12 @@ const router = createRouter({
       meta: { title: () => t('routes.toolsTitle') },
     },
     {
+      path: '/processes',
+      name: 'processes',
+      component: () => import('@/views/ProcessesView.vue'),
+      meta: { title: () => t('routes.processesTitle') },
+    },
+    {
       path: '/projects',
       name: 'projects',
       component: () => import('@/views/ProjectsView.vue'),

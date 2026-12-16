@@ -3027,6 +3027,39 @@ function mcpScopedPath(scope: McpLayer, id: string, tail: string): string {
   return `/v1/mcp/${tail}`
 }
 
+/** One running background process as the processes panel lists it (plan 520).
+ *  Only running processes are listed; a stop's reason, when one was given,
+ *  arrives as `killReason`. */
+export interface ProcessRecord {
+  id: number
+  pid: number
+  command: string
+  workDir: string
+  session: string
+  log: string
+  running: boolean
+  startedMs: number
+  exitCode: number
+  exitSignal: number
+  logBytes: number
+  killReason?: string
+}
+
+/** The bounded log tail of one process (GET /api/v1/processes/:id/log): at
+ *  most 2000 lines and 64 KiB read from the end of the file. */
+export interface ProcessLogRecord {
+  id: number
+  command: string
+  session: string
+  log: string
+  running: boolean
+  bytes: number
+  tail: string
+  lines: number
+  truncated: boolean
+  note?: string
+}
+
 export const forebrainApi = {
   primaryAgents() {
     return api.get<PrimaryAgentsResponse>('/agents/primary').then((res) => res.data)
@@ -5464,6 +5497,37 @@ export const forebrainApi = {
       if (!r.ok) throw new Error(await r.text())
       return toCamelCase(await r.json()) as FileUploadResult
     })
+  },
+
+  /**
+   * The processes panel (plan 520): every background process running in this
+   * harness process right now — the base runner and the pooled project runners,
+   * across conversations. Another harness process or gateway replica is not
+   * reached; the panel says so on screen.
+   */
+  processesList() {
+    return api.get<Record<string, unknown>>('/v1/processes').then((res) => {
+      const data = res.data as { processes?: unknown }
+      return Array.isArray(data.processes) ? (data.processes as ProcessRecord[]) : []
+    })
+  },
+
+  /**
+   * Stop one background process. The answer is the engine's final snapshot:
+   * `running: false` means it ended and the row may leave the list. A 409
+   * (process still running after the bounded stop) rejects — the row stays.
+   */
+  processStop(id: number, reason?: string) {
+    const body = reason ? { reason } : {}
+    return postJson<ProcessRecord, typeof body>(`/v1/processes/${encodeURIComponent(String(id))}/stop`, body)
+  },
+
+  /** The bounded tail of one process's log; the process may be running or
+   *  already exited. */
+  processLog(id: number, tail = 200) {
+    return api
+      .get<ProcessLogRecord>(`/v1/processes/${encodeURIComponent(String(id))}/log`, { params: { tail } })
+      .then((res) => res.data)
   },
 }
 

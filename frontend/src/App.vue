@@ -366,6 +366,7 @@ import {
   Plus,
   Settings,
   ShieldCheck,
+  SquareTerminal,
   Sun,
   Trash2,
   Wrench,
@@ -650,6 +651,7 @@ const navItems = computed(() => {
     { to: '/mcp', label: L.mcp, icon: Plug, scope: 'agent' as const },
     { to: '/subagents', label: L.subagents, icon: Users, scope: 'agent' as const },
     { to: '/tools', label: L.tools, icon: Wrench, scope: 'agent' as const },
+    { to: '/processes', label: L.processes, icon: SquareTerminal, scope: 'agent' as const },
     { to: '/permissions', label: L.permissions, icon: ShieldCheck, scope: 'agent' as const },
     { to: '/memories', label: L.memories, icon: Brain, scope: 'agent' as const },
   ]

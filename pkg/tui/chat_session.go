@@ -3805,6 +3805,40 @@ func (s *ChatSession) SubscribeLSPStatus() (func(), bool) {
 	return ctl.Subscribe(func(event.LSPSnapshot) { s.notifyUI(LSPStatusTickMsg{}) }), true
 }
 
+// PanelProcesses lists the background processes running in this harness
+// process right now (plan 520): the base runner and the pooled project runners
+// of the environment, across conversations — a subagent's process rides its
+// conversation's runner, so the same snapshot covers it. Another harness
+// process or gateway replica is not reached.
+func (s *ChatSession) PanelProcesses() ([]tool.ProcessInfo, error) {
+	if s == nil || s.Env == nil {
+		return nil, errPanelUnavailable
+	}
+	return s.Env.ListBackgroundProcesses(), nil
+}
+
+// PanelStopProcess stops one background process by id through the engine's one
+// stop helper: the exit wake is suppressed, the process group killed, and the
+// wait bounded. The answer is the engine's snapshot — running:false is the only
+// answer the panel removes a row for; ErrProcessStillRunning keeps it listed
+// and marked stopping.
+func (s *ChatSession) PanelStopProcess(id int, reason string) (tool.ProcessInfo, error) {
+	if s == nil || s.Env == nil {
+		return tool.ProcessInfo{}, errPanelUnavailable
+	}
+	return s.Env.KillBackgroundProcess(id, reason)
+}
+
+// PanelProcessLog reads one process's bounded log tail through the engine (the
+// same tail the REST endpoint serves: at most 2000 lines and 64 KiB). The
+// process may be running or already exited.
+func (s *ChatSession) PanelProcessLog(id, tail int) (tool.ProcessLogView, error) {
+	if s == nil || s.Env == nil {
+		return tool.ProcessLogView{}, errPanelUnavailable
+	}
+	return s.Env.BackgroundProcessLog(id, tail)
+}
+
 // DecideLSPRecommendation applies the user's answer and returns the line
 // the transcript shows for it ("" when there is nothing to say).
 func (s *ChatSession) DecideLSPRecommendation(rec event.LSPRecommendation, choice event.LSPRecommendationChoice) (string, error) {

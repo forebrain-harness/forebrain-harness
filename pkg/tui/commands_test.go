@@ -6029,3 +6029,50 @@ func TestDeliveredProcessExitInputDrawsItsCard(t *testing.T) {
 		t.Fatalf("live process card kept the model-facing wrapper: %q", card.Content)
 	}
 }
+
+// The /processes command (plan 520): the panel when the surface has one, a text
+// listing of the engine's snapshot everywhere else.
+// /processes is handled through the panel when the surface has one, and falls
+// back to a text listing of the engine's snapshot everywhere else.
+func TestHandleProcessesPanelAndTextFallback(t *testing.T) {
+	session := newFakeProcessPanelSession()
+	renderer := NewRenderer(nil, nil)
+	cmds := newCommandController(session, renderer, &stubSelector{}, nil, "")
+
+	opened := ""
+	cmds.openPanel = func(kind string) bool {
+		opened = kind
+		return true
+	}
+	if !cmds.handleProcesses("s1") {
+		t.Fatal("handleProcesses must be handled on the TUI")
+	}
+	if opened != "processes" {
+		t.Fatalf("openPanel kind = %q, want processes", opened)
+	}
+	if session.reads != 0 {
+		t.Fatalf("the panel path must leave the reading to openProcessesPanel, reads=%d", session.reads)
+	}
+
+	cmds.openPanel = nil
+	if !cmds.handleProcesses("s1") {
+		t.Fatal("the text fallback must still handle /processes")
+	}
+	if session.reads != 1 {
+		t.Fatalf("text fallback reads = %d, want 1", session.reads)
+	}
+	var found bool
+	for _, block := range renderer.vm.blocks {
+		if block.frame.Kind == FrameSystem && block.frame.Title == "processes" {
+			found = true
+			for _, want := range []string{"#1 pid 4242 npm run dev", "session sess-a", "#2 pid 4243 go run ./cmd/api"} {
+				if !strings.Contains(block.frame.Content, want) {
+					t.Fatalf("fallback frame missing %q:\n%s", want, block.frame.Content)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the text fallback drew no processes frame: %#v", renderer.vm.blocks)
+	}
+}

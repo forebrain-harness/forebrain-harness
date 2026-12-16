@@ -9332,3 +9332,372 @@ func TestHandleMouseAppliesThePanelAction(t *testing.T) {
 		t.Fatalf("the click did not open the list: %+v", state.panel.expanded)
 	}
 }
+
+// --- the /processes panel (plan 520) ----------------------------------------
+
+// The /processes panel (plan 520): the engine's running snapshot as rows, one
+// process's detail and bounded log, and a confirmed stop whose row leaves only
+// when the engine's next snapshot no longer reports it.
+
+type processLogCall struct {
+	id   int
+	tail int
+}
+
+// fakeProcessPanelSession answers the processes panel's three engine calls
+// from a mutable snapshot: a stop removes the row and answers running:false
+// unless stubborn, which keeps it and answers running:true.
+type fakeProcessPanelSession struct {
+	*fakeSession
+	mu          sync.Mutex
+	processes   []tool.ProcessInfo
+	readErr     error
+	stopErr     error
+	stubborn    bool
+	stopCalls   []int
+	stopReasons []string
+	logViews    map[int]tool.ProcessLogView
+	logErr      error
+	logCalls    []processLogCall
+	reads       int
+}
+
+func newFakeProcessPanelSession() *fakeProcessPanelSession {
+	return &fakeProcessPanelSession{
+		fakeSession: &fakeSession{},
+		processes: []tool.ProcessInfo{
+			{
+				ID: 1, PID: 4242, Command: "npm run dev", WorkDir: "/work/app", SessionID: "sess-a",
+				LogPath: "/state/process/1.log", Running: true, StartedAtMS: 1_700_000_000_000, LogBytes: 2048,
+			},
+			{
+				ID: 2, PID: 4243, Command: "go run ./cmd/api", WorkDir: "/work/api", SessionID: "sess-b",
+				LogPath: "/state/process/2.log", Running: true, StartedAtMS: 1_700_000_001_000, LogBytes: 4096,
+			},
+		},
+		logViews: map[int]tool.ProcessLogView{
+			1: {
+				ID: 1, Command: "npm run dev", SessionID: "sess-a", LogPath: "/state/process/1.log",
+				Running: true, Bytes: 9000, Tail: "line-1\nline-2\nready on http://localhost:3000", Lines: 3,
+				Truncated: true, Note: "tail only",
+			},
+		},
+	}
+}
+
+func (f *fakeProcessPanelSession) PanelProcesses() ([]tool.ProcessInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	if f.readErr != nil {
+		return nil, f.readErr
+	}
+	return append([]tool.ProcessInfo(nil), f.processes...), nil
+}
+
+func (f *fakeProcessPanelSession) PanelStopProcess(id int, reason string) (tool.ProcessInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopCalls = append(f.stopCalls, id)
+	f.stopReasons = append(f.stopReasons, reason)
+	if f.stopErr != nil {
+		return tool.ProcessInfo{}, f.stopErr
+	}
+	for i, info := range f.processes {
+		if info.ID != id {
+			continue
+		}
+		if f.stubborn {
+			// Still running after the bounded stop: the snapshot keeps it.
+			info.Running = true
+			return info, tool.ErrProcessStillRunning
+		}
+		f.processes = append(f.processes[:i], f.processes[i+1:]...)
+		info.Running = false
+		return info, nil
+	}
+	return tool.ProcessInfo{ID: id, Running: false}, nil
+}
+
+func (f *fakeProcessPanelSession) PanelProcessLog(id, tail int) (tool.ProcessLogView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.logCalls = append(f.logCalls, processLogCall{id: id, tail: tail})
+	if f.logErr != nil {
+		return tool.ProcessLogView{}, f.logErr
+	}
+	view, ok := f.logViews[id]
+	if !ok {
+		return tool.ProcessLogView{}, fmt.Errorf("no process with id %d", id)
+	}
+	return view, nil
+}
+
+func (f *fakeProcessPanelSession) snapshot() []tool.ProcessInfo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]tool.ProcessInfo(nil), f.processes...)
+}
+
+func newProcessesPanelForTest(session *fakeProcessPanelSession) *uiPanel {
+	return &uiPanel{
+		kind: "processes", page: "list", processes: session.snapshot(),
+		processSession: session, notice: map[string]string{},
+	}
+}
+
+// The list draws the engine's running rows, the refresh row and the scope
+// note at three widths; an empty snapshot says so and still offers refresh.
+func TestProcessesPanelListLayout(t *testing.T) {
+	session := newFakeProcessPanelSession()
+	panel := newProcessesPanelForTest(session)
+	panel.cursor = 1
+	for _, width := range []int{120, 80, 50} {
+		lines, focus := panelTestLines(panel, width, "⠋")
+		assertRowsFit(t, lines, width)
+		joined := stripANSI(strings.Join(lines, "\n"))
+		folded := strings.Join(strings.Fields(joined), " ")
+		for _, want := range []string{
+			"Background processes",
+			"#1 npm run dev pid 4242 · sess-a",
+			"#2 go run ./cmd/api pid 4243 · sess-b",
+			"Refresh the list",
+			processPanelScopeNote,
+		} {
+			if !strings.Contains(folded, want) {
+				t.Fatalf("width %d: processes list missing %q:\n%s", width, want, joined)
+			}
+		}
+		if focus < 0 || !strings.Contains(stripANSI(lines[focus]), "❯ #2 go run ./cmd/api") {
+			t.Fatalf("width %d: focus row %d is not the selected process:\n%s", width, focus, joined)
+		}
+	}
+
+	empty := &uiPanel{kind: "processes", page: "list", processSession: session, notice: map[string]string{}}
+	lines, _ := panelTestLines(empty, 80, "⠋")
+	joined := stripANSI(strings.Join(lines, "\n"))
+	for _, want := range []string{"Background processes", "No background processes running", "Refresh the list"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("empty processes panel missing %q:\n%s", want, joined)
+		}
+	}
+	if rows := panelSelectableRows(empty); len(rows) != 1 || rows[0].action != panelProcessRefresh {
+		t.Fatalf("an empty list offers only the refresh row: %+v", rows)
+	}
+}
+
+// Enter on a row opens the detail with the process's facts and two actions;
+// the log action reads the bounded tail from the engine; Esc walks back. The
+// stop is never one key away from the list: it takes the confirm page.
+func TestProcessesPanelDetailLogAndConfirmedStop(t *testing.T) {
+	session := newFakeProcessPanelSession()
+	panel := newProcessesPanelForTest(session)
+
+	panelAccept(panel) // #1 npm run dev
+	if panel.page != "detail" || panel.processID != 1 {
+		t.Fatalf("accept on a list row = page %q id %d, want detail of #1", panel.page, panel.processID)
+	}
+	lines, _ := panelTestLines(panel, 100, "⠋")
+	detail := strings.Join(strings.Fields(stripANSI(strings.Join(lines, "\n"))), " ")
+	for _, want := range []string{
+		"Process #1",
+		"Command: npm run dev",
+		"PID: 4242",
+		"Session: sess-a",
+		"Work dir: /work/app",
+		"Started: " + time.UnixMilli(1_700_000_000_000).Format("2006-01-02 15:04:05"),
+		"Log: /state/process/1.log",
+		"Log size: 2.0 KB",
+		"Read the log",
+		"Stop the process",
+	} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("detail missing %q:\n%s", want, detail)
+		}
+	}
+	rows := panelSelectableRows(panel)
+	if len(rows) != 2 || rows[0].action != panelProcessLog || rows[1].action != panelProcessStop {
+		t.Fatalf("detail rows = %+v", rows)
+	}
+
+	panelAccept(panel) // Read the log
+	if panel.page != "log" {
+		t.Fatalf("log action landed on page %q, want log", panel.page)
+	}
+	if len(session.logCalls) != 1 || session.logCalls[0] != (processLogCall{id: 1, tail: processPanelLogLines}) {
+		t.Fatalf("log calls = %+v, want one read of #1 with the default tail", session.logCalls)
+	}
+	lines, _ = panelTestLines(panel, 100, "⠋")
+	logPage := stripANSI(strings.Join(lines, "\n"))
+	for _, want := range []string{
+		"Log of process #1",
+		"npm run dev · running",
+		"ready on http://localhost:3000",
+		"the whole log is at /state/process/1.log",
+		"Refresh the log",
+	} {
+		if !strings.Contains(strings.Join(strings.Fields(logPage), " "), want) {
+			t.Fatalf("log page missing %q:\n%s", want, logPage)
+		}
+	}
+	if !panel.back() || panel.page != "detail" {
+		t.Fatalf("back from log = page %q, want detail", panel.page)
+	}
+
+	// Stop asks first: Enter on "Stop the process" only opens the confirm page.
+	panel.cursor = 1
+	panelAccept(panel)
+	if panel.page != "confirm" || len(session.stopCalls) != 0 {
+		t.Fatalf("stop without confirm: page %q calls %v", panel.page, session.stopCalls)
+	}
+	lines, _ = panelTestLines(panel, 100, "⠋")
+	confirm := strings.Join(strings.Fields(stripANSI(strings.Join(lines, "\n"))), " ")
+	for _, want := range []string{"Stop process #1", "Stop #1 (npm run dev) and its whole process group?", "Stop it", "Cancel"} {
+		if !strings.Contains(confirm, want) {
+			t.Fatalf("confirm page missing %q:\n%s", want, confirm)
+		}
+	}
+	rows = panelSelectableRows(panel)
+	if len(rows) != 2 || rows[0].action != panelProcessConfirm || rows[1].action != panelProcessCancel {
+		t.Fatalf("confirm rows = %+v", rows)
+	}
+
+	// Cancel returns to the list without stopping.
+	panel.cursor = 1
+	panelAccept(panel)
+	if panel.page != "list" || len(session.stopCalls) != 0 {
+		t.Fatalf("cancel = page %q calls %v, want the list and no stop", panel.page, session.stopCalls)
+	}
+
+	// Confirming runs the one stop with the panel's reason; the row leaves
+	// because the engine's next snapshot no longer has it.
+	panel.cursor = 0
+	panelAccept(panel) // detail #1
+	panel.cursor = 1
+	panelAccept(panel) // confirm
+	panelAccept(panel) // Stop it
+	if len(session.stopCalls) != 1 || session.stopCalls[0] != 1 {
+		t.Fatalf("stop calls = %v, want one stop of #1", session.stopCalls)
+	}
+	if len(session.stopReasons) != 1 || session.stopReasons[0] != process.DefaultStopReason {
+		t.Fatalf("stop reasons = %q, want the panel's default reason", session.stopReasons)
+	}
+	if panel.page != "list" {
+		t.Fatalf("after the stop the panel is on page %q, want list", panel.page)
+	}
+	rows = panelSelectableRows(panel)
+	if len(rows) != 2 || !strings.Contains(rows[0].label, "#2 go run ./cmd/api") || rows[1].action != panelProcessRefresh {
+		t.Fatalf("rows after the stop = %+v, want #2 and the refresh row only", rows)
+	}
+	lines, _ = panelTestLines(panel, 100, "⠋")
+	if !strings.Contains(stripANSI(strings.Join(lines, "\n")), "Stopped process #1.") {
+		t.Fatalf("list must show the stop reply:\n%s", stripANSI(strings.Join(lines, "\n")))
+	}
+}
+
+// A stop the engine does not confirm — still running, or any other error —
+// keeps the row listed and says so: the panel never removes a row on its own
+// and never reports a failed stop as a success.
+func TestProcessesPanelStopThatFailsKeepsTheRow(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		stubborn bool
+		stopErr  error
+		want     string
+	}{
+		{name: "still running after the bounded stop", stubborn: true, want: "still stopping"},
+		{name: "engine answers ErrProcessStillRunning", stopErr: tool.ErrProcessStillRunning, want: "still stopping"},
+		{name: "stop failed", stopErr: errors.New("kill refused"), want: "kill refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := newFakeProcessPanelSession()
+			session.stubborn = tc.stubborn
+			session.stopErr = tc.stopErr
+			panel := newProcessesPanelForTest(session)
+			panelAccept(panel) // detail #1
+			panel.cursor = 1
+			panelAccept(panel) // confirm
+			panelAccept(panel) // Stop it
+
+			if len(session.stopCalls) != 1 || session.stopCalls[0] != 1 {
+				t.Fatalf("stop calls = %v, want one attempt on #1", session.stopCalls)
+			}
+			if panel.page != "list" {
+				t.Fatalf("after a failed stop the panel is on page %q, want list", panel.page)
+			}
+			rows := panelSelectableRows(panel)
+			if len(rows) != 3 || !strings.Contains(rows[0].label, "#1 npm run dev") {
+				t.Fatalf("rows after a failed stop = %+v, want #1 kept", rows)
+			}
+			lines, _ := panelTestLines(panel, 100, "⠋")
+			if !strings.Contains(stripANSI(strings.Join(lines, "\n")), tc.want) {
+				t.Fatalf("list notice missing %q:\n%s", tc.want, stripANSI(strings.Join(lines, "\n")))
+			}
+		})
+	}
+}
+
+// The refresh row re-reads the engine's snapshot: a process started elsewhere
+// appears, and a failed read keeps the rows already on screen.
+func TestProcessesPanelRefreshReadsTheEngineSnapshot(t *testing.T) {
+	session := newFakeProcessPanelSession()
+	panel := newProcessesPanelForTest(session)
+	session.mu.Lock()
+	session.processes = append(session.processes, tool.ProcessInfo{
+		ID: 3, PID: 4244, Command: "sleep 30", WorkDir: "/work/c", SessionID: "sess-c",
+		LogPath: "/state/process/3.log", Running: true, StartedAtMS: 1_700_000_002_000,
+	})
+	session.mu.Unlock()
+
+	rows := panelSelectableRows(panel)
+	panel.cursor = len(rows) - 1 // Refresh the list
+	panelAccept(panel)
+	if session.reads != 1 {
+		t.Fatalf("refresh read the engine %d times, want 1", session.reads)
+	}
+	rows = panelSelectableRows(panel)
+	if len(rows) != 4 || !strings.Contains(rows[2].label, "#3 sleep 30") || rows[3].action != panelProcessRefresh {
+		t.Fatalf("rows after the refresh = %+v, want the new process listed", rows)
+	}
+
+	session.mu.Lock()
+	session.readErr = errors.New("registry unavailable")
+	session.mu.Unlock()
+	panel.cursor = len(panelSelectableRows(panel)) - 1
+	panelAccept(panel)
+	if len(panelSelectableRows(panel)) != 4 {
+		t.Fatalf("a failed refresh dropped the rows: %+v", panelSelectableRows(panel))
+	}
+	lines, _ := panelTestLines(panel, 100, "⠋")
+	if !strings.Contains(stripANSI(strings.Join(lines, "\n")), "registry unavailable") {
+		t.Fatalf("a failed refresh must say why:\n%s", stripANSI(strings.Join(lines, "\n")))
+	}
+}
+
+// The panel's keys route through the loop's own handler: arrows move the
+// cursor, Enter runs the highlighted row, Esc walks back a page and closes the
+// panel only at the list.
+func TestProcessesPanelKeyRouting(t *testing.T) {
+	session := newFakeProcessPanelSession()
+	panel := newProcessesPanelForTest(session)
+	state := &streamState{panel: panel}
+	send := func(key inputHotkey) bool {
+		return handleUIPanelKey(nil, state, inputEvent{kind: inputEventHotkey, hotkey: key})
+	}
+
+	if !send(hotkeyOverlayDown) || panel.cursor != 1 {
+		t.Fatalf("down = cursor %d, want 1", panel.cursor)
+	}
+	if !send(hotkeyOverlayUp) || panel.cursor != 0 {
+		t.Fatalf("up = cursor %d, want 0", panel.cursor)
+	}
+	if !send(hotkeyPanelAccept) || panel.page != "detail" || panel.processID != 1 {
+		t.Fatalf("enter = page %q id %d, want detail of #1", panel.page, panel.processID)
+	}
+	if !send(hotkeyEscapeInterrupt) || panel.page != "list" {
+		t.Fatalf("esc from detail = page %q, want list", panel.page)
+	}
+	if send(hotkeyEscapeInterrupt) {
+		t.Fatal("esc at the list must close the panel")
+	}
+}

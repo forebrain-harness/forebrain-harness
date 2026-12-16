@@ -2990,6 +2990,45 @@ func (c *commandController) handleLSP(sessionID string) bool {
 	return true
 }
 
+// processPanelLister is the session call /processes falls back to when the
+// interactive panel cannot open (a non-TTY surface): the engine's running
+// snapshot, the same read the panel and the REST endpoint use.
+type processPanelLister interface {
+	PanelProcesses() ([]tool.ProcessInfo, error)
+}
+
+// handleProcesses opens the /processes panel in viewport mode and falls back to
+// the plain text list everywhere else, the same two-step shape /mcp and /lsp
+// use (plan 520). The rows are the engine's running snapshot; the log, the
+// refresh and the confirmed stop live in the panel.
+func (c *commandController) handleProcesses(sessionID string) bool {
+	if c == nil || c.session == nil || c.renderer == nil {
+		return false
+	}
+	if c.openPanel != nil && c.openPanel("processes") {
+		return true
+	}
+	lister, ok := c.session.(processPanelLister)
+	if !ok {
+		return false
+	}
+	infos, err := lister.PanelProcesses()
+	if err != nil {
+		c.renderer.PrintError(err)
+		return true
+	}
+	var b strings.Builder
+	if len(infos) == 0 {
+		b.WriteString("No background processes running")
+	}
+	for _, info := range infos {
+		fmt.Fprintf(&b, "#%d pid %d %s\n  session %s · started %s\n",
+			info.ID, info.PID, info.Command, processPanelSessionLabel(info), processPanelStarted(info))
+	}
+	c.renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "processes", Content: strings.TrimRight(b.String(), "\n"), Final: true})
+	return true
+}
+
 // peerPanelItem is one row of /peers: the row the picker shows, and what
 // stands behind it — a held message to answer, or a background conversation
 // to stop.

@@ -225,6 +225,8 @@ func Run(ctx context.Context, opts Options) error {
 			opened = openMCPPanel(&state)
 		case "lsp":
 			opened = openLSPPanel(&state)
+		case "processes":
+			opened = openProcessesPanel(&state)
 		}
 		// Painted at once: a panel opened during a run has no idle-loop
 		// iteration coming to draw it.
@@ -791,6 +793,7 @@ func Run(ctx context.Context, opts Options) error {
 		state.announceAutoContinue(renderer)
 		if state.panel != nil {
 			state.panel.refreshInventory()
+			state.panel.refreshProcesses()
 			drawUIPanel(renderer, &state)
 		} else {
 			renderComposerWithState(renderer, &state)
@@ -1508,6 +1511,9 @@ func dispatchStreamSlashCommand(ctx context.Context, cmds *commandController, re
 		return true, false, ComposerSubmission{}, false
 	case "lsp":
 		_ = cmds.handleLSP(state.sessionID)
+		return true, false, ComposerSubmission{}, false
+	case "processes":
+		_ = cmds.handleProcesses(state.sessionID)
 		return true, false, ComposerSubmission{}, false
 	case "peers":
 		_ = cmds.handlePeers(ctx, state.sessionID)
@@ -6570,7 +6576,7 @@ const uiPanelPageRows = 10
 // notifications keep flowing (so the transcript above keeps streaming), and
 // the panel yields the moment an approval or question needs the composer area.
 type uiPanel struct {
-	kind string // "status" | "mcp" | "lsp" | "peers"
+	kind string // "status" | "mcp" | "lsp" | "peers" | "processes"
 	tab  int    // status: 0 = Status, 1 = Usage
 	// peers are the "peers" panel's rows: the roster the last change delivered,
 	// updated in place when another one arrives, so the panel and the footer's
@@ -6604,8 +6610,17 @@ type uiPanel struct {
 	lsp        *event.LSPSnapshot
 	lspSession lspPanelSession
 	cancelLSP  func()
-	session    panelSession
-	sessionID  string
+	// processes is the /processes panel's rows: the running snapshot the
+	// engine answered on the last refresh — the panel removes nothing itself,
+	// it re-reads (plan 520). processID is the open process; processLog is the
+	// bounded log view the log page shows; processSession runs the engine's
+	// stop and log calls.
+	processes      []tool.ProcessInfo
+	processSession processPanelSession
+	processID      int
+	processLog     *tool.ProcessLogView
+	session        panelSession
+	sessionID      string
 }
 
 // panelAuthFlow is one OAuth flow started from the panel.
@@ -6644,6 +6659,17 @@ type lspPanelSession interface {
 	PanelInstallLSP(serverID string) (string, error)
 	PanelResetLSPRecommendations() (string, error)
 	SubscribeLSPStatus() (cancel func(), ok bool)
+}
+
+// processPanelSession is what a session must expose for the /processes panel
+// (plan 520): the engine's running snapshot, its one stop helper and its
+// bounded log view — the same three calls the REST endpoints and the go code
+// use, so the terminal and the web can never disagree about what is running.
+// Every call returns at once: the stop's wait is bounded by the engine.
+type processPanelSession interface {
+	PanelProcesses() ([]tool.ProcessInfo, error)
+	PanelStopProcess(id int, reason string) (tool.ProcessInfo, error)
+	PanelProcessLog(id, tail int) (tool.ProcessLogView, error)
 }
 
 // openStatusPanel builds the /status panel. Called from the slash dispatch on
@@ -6708,6 +6734,27 @@ func openLSPPanel(state *streamState) bool {
 	return true
 }
 
+// openProcessesPanel builds the /processes panel (plan 520) from the engine's
+// running snapshot: what this harness process's runners have running right now.
+// The panel holds the snapshot as its rows — nothing is filtered or removed on
+// this side, so the panel can only show what the engine answered.
+func openProcessesPanel(state *streamState) bool {
+	ps, ok := state.session.(processPanelSession)
+	if !ok || interactiveInputPauseDepth.Load() > 0 {
+		return false
+	}
+	infos, err := ps.PanelProcesses()
+	if err != nil {
+		return false
+	}
+	setUIPanelActive(true)
+	state.panel = &uiPanel{
+		kind: "processes", page: "list", processes: infos, processSession: ps,
+		sessionID: state.sessionID, top: true, notice: map[string]string{},
+	}
+	return true
+}
+
 // closeUIPanel tears the panel down and hands the composer block back:
 // EndOverlay is what erases the panel's taller block before the composer
 // repaints underneath it.
@@ -6765,6 +6812,34 @@ func (panel *uiPanel) refreshLSP() {
 	if snap, err := panel.lspSession.PanelLSPSnapshot(); err == nil {
 		panel.lsp = &snap
 	}
+}
+
+// refreshProcesses re-reads the /processes panel's rows from the engine. The
+// engine's snapshot is the only source of rows: a process leaves the list when
+// it is no longer in the snapshot, never because the panel guessed (plan 520).
+// A failed read keeps the rows already on screen and says why.
+func (panel *uiPanel) refreshProcesses() {
+	if panel == nil || panel.kind != "processes" || panel.processSession == nil {
+		return
+	}
+	infos, err := panel.processSession.PanelProcesses()
+	if err != nil {
+		panel.setProcessNotice(err.Error())
+		return
+	}
+	panel.processes = infos
+}
+
+// setProcessNotice records the one line the processes pages show under their
+// content: a stop's reply, a still-stopping warning, or a read's error.
+func (panel *uiPanel) setProcessNotice(text string) {
+	if panel == nil {
+		return
+	}
+	if panel.notice == nil {
+		panel.notice = map[string]string{}
+	}
+	panel.notice[""] = text
 }
 
 // handleUIPanelKey routes one event into the panel. Returns true while the
@@ -6825,6 +6900,20 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 // back returns to the previous mcp or lsp page; at the top it reports false,
 // which closes the panel.
 func (panel *uiPanel) back() bool {
+	if panel.kind == "processes" {
+		switch panel.page {
+		case "log":
+			// The log goes back to the process it belongs to.
+			panel.page = "detail"
+		case "detail", "confirm":
+			panel.page = "list"
+		default:
+			return false
+		}
+		panel.cursor = 0
+		panel.top = true
+		return true
+	}
 	if panel.kind == "lsp" {
 		if panel.page != "detail" {
 			return false
@@ -6892,10 +6981,15 @@ func clampInt(v, lo, hi int) int {
 	return v
 }
 
-// panelAccept runs the highlighted row's action on the mcp or lsp panel.
+// panelAccept runs the highlighted row's action on the mcp, lsp or processes
+// panel.
 func panelAccept(panel *uiPanel) {
 	if panel.kind == "lsp" {
 		panelAcceptLSP(panel)
+		return
+	}
+	if panel.kind == "processes" {
+		panelAcceptProcesses(panel)
 		return
 	}
 	if panel.kind != "mcp" {
@@ -6979,7 +7073,132 @@ const (
 	panelLSPRestart   panelRowAction = "lsp-restart"
 	panelLSPInstall   panelRowAction = "lsp-install"
 	panelLSPResetRecs panelRowAction = "lsp-reset-recommendations"
+
+	// The /processes panel's rows (plan 520): open one process's detail, read
+	// its log, ask to stop it, confirm the stop, cancel it or refresh the list.
+	panelProcessOpen    panelRowAction = "process-open"
+	panelProcessRefresh panelRowAction = "process-refresh"
+	panelProcessLog     panelRowAction = "process-log"
+	panelProcessStop    panelRowAction = "process-stop"
+	panelProcessConfirm panelRowAction = "process-confirm"
+	panelProcessCancel  panelRowAction = "process-cancel"
 )
+
+// processPanelLogLines is the /processes panel's log tail request: the engine's
+// default line count, bounded to 2000 lines and 64 KiB by the engine itself.
+const processPanelLogLines = 200
+
+// processPanelRows is the /processes panel's cursor-addressable rows per page:
+// one row per running process and a refresh row on the list; the log and stop
+// actions of one process on its detail page; the confirm/cancel pair on the
+// confirm page; a refresh row on the log page.
+func processPanelRows(panel *uiPanel) []panelRow {
+	if panel == nil {
+		return nil
+	}
+	switch panel.page {
+	case "detail":
+		return []panelRow{
+			{label: "Read the log", action: panelProcessLog, value: strconv.Itoa(panel.processID)},
+			{label: "Stop the process", action: panelProcessStop, value: strconv.Itoa(panel.processID)},
+		}
+	case "confirm":
+		return []panelRow{
+			{label: "Stop it", action: panelProcessConfirm, value: strconv.Itoa(panel.processID)},
+			{label: "Cancel", action: panelProcessCancel, value: ""},
+		}
+	case "log":
+		return []panelRow{
+			{label: "Refresh the log", action: panelProcessLog, value: strconv.Itoa(panel.processID)},
+		}
+	default: // list
+		rows := make([]panelRow, 0, len(panel.processes)+1)
+		for _, info := range panel.processes {
+			rows = append(rows, panelRow{
+				label:  fmt.Sprintf("#%d %s", info.ID, info.Command),
+				action: panelProcessOpen, value: strconv.Itoa(info.ID),
+			})
+		}
+		// The refresh row is always there — even an empty list has one row.
+		rows = append(rows, panelRow{label: "Refresh the list", action: panelProcessRefresh})
+		return rows
+	}
+}
+
+// panelAcceptProcesses runs the highlighted /processes row. Reading a log and
+// refreshing read the engine; stopping cannot happen on one Enter: the stop
+// first moves to the confirm page, and only Enter on "Stop it" runs it.
+func panelAcceptProcesses(panel *uiPanel) {
+	rows := panelSelectableRows(panel)
+	if panel.cursor < 0 || panel.cursor >= len(rows) {
+		return
+	}
+	row := rows[panel.cursor]
+	switch row.action {
+	case panelProcessOpen:
+		id, err := strconv.Atoi(row.value)
+		if err != nil {
+			return
+		}
+		panel.processID = id
+		panel.page = "detail"
+		panel.cursor = 0
+		panel.top = true
+	case panelProcessRefresh:
+		panel.refreshProcesses()
+	case panelProcessLog:
+		if panel.processSession == nil {
+			return
+		}
+		view, err := panel.processSession.PanelProcessLog(panel.processID, processPanelLogLines)
+		if err != nil {
+			panel.setProcessNotice(err.Error())
+			return
+		}
+		panel.processLog = &view
+		panel.page = "log"
+		panel.cursor = 0
+		panel.top = true
+	case panelProcessStop:
+		panel.page = "confirm"
+		panel.cursor = 0
+		panel.top = true
+	case panelProcessConfirm:
+		panel.confirmStopProcess()
+	case panelProcessCancel:
+		panel.page = "list"
+		panel.cursor = 0
+		panel.top = true
+	}
+}
+
+// confirmStopProcess stops the process the confirm page names through the
+// engine's one stop helper, with the panel's reason. Nothing is deleted here:
+// the rows are re-read from the engine's snapshot afterwards, so a process
+// that is still running stays listed — marked stopping — and a process that
+// ended leaves only because the engine no longer reports it (plan 520).
+func (panel *uiPanel) confirmStopProcess() {
+	if panel.processSession == nil {
+		panel.page = "list"
+		return
+	}
+	id := panel.processID
+	info, err := panel.processSession.PanelStopProcess(id, process.DefaultStopReason)
+	switch {
+	case errors.Is(err, tool.ErrProcessStillRunning):
+		panel.setProcessNotice(fmt.Sprintf("#%d is still stopping and stays listed until it ends.", id))
+	case err != nil:
+		panel.setProcessNotice(err.Error())
+	case info.Running:
+		panel.setProcessNotice(fmt.Sprintf("#%d is still stopping and stays listed until it ends.", id))
+	default:
+		panel.setProcessNotice(fmt.Sprintf("Stopped process #%d.", id))
+	}
+	panel.refreshProcesses()
+	panel.page = "list"
+	panel.cursor = 0
+	panel.top = true
+}
 
 // panelAcceptLSP runs the highlighted /lsp row: navigation moves pages, every
 // action goes through the session and lands its reply (or its error text) in
@@ -7034,6 +7253,9 @@ func panelSelectableRows(panel *uiPanel) []panelRow {
 	}
 	if panel.kind == "lsp" {
 		return lspPanelRows(panel)
+	}
+	if panel.kind == "processes" {
+		return processPanelRows(panel)
 	}
 	if panel.inv == nil {
 		return nil

@@ -12,6 +12,29 @@
     <div v-else-if="settingsPage" class="wv-page" data-testid="settings-page-host">
       <SettingsPages :on-open-tab="openSettingsTab" @back="settingsPage = false" />
     </div>
+    <!-- The processes panel (plan 520): what is running in this harness process,
+         drawn by the shared ProcessesPanel the web page mounts too. Its entry
+         is the header's terminal button and its close hands the window back to
+         the conversation; a failed read shows the panel's own error state. -->
+    <div v-else-if="processesOpen" class="wv-page wv-processes-page" data-testid="processes-page-host">
+      <div class="wv-processes-head">
+        <b>{{ t('nav.processes') }}</b>
+        <span class="grow" />
+        <button
+          type="button"
+          class="wv-icon-btn"
+          :aria-label="t('common.close')"
+          :title="t('common.close')"
+          data-testid="processes-close"
+          @click="processesOpen = false"
+        >
+          <X class="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
+      <div class="wv-processes-body">
+        <ProcessesPanel />
+      </div>
+    </div>
     <div v-else class="wv-chat">
     <header class="wv-h" data-testid="webview-header">
       <span class="wv-h-title">{{ headerTitle }}</span>
@@ -53,6 +76,16 @@
           @click="workbench.toggle()"
         >
           <PanelRight class="size-3.5" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="wv-icon-btn"
+          :aria-label="t('nav.processes')"
+          :title="t('nav.processes')"
+          data-testid="header-processes"
+          @click="processesOpen = true"
+        >
+          <SquareTerminal class="size-3.5" aria-hidden="true" />
         </button>
       </template>
     </header>
@@ -338,7 +371,7 @@
 // drawn here. What its steps own is not wired yet: the todo chip, the
 // approval gate, the plan dock, the deliverable group.
 import { computed, inject, onMounted, ref, watch } from 'vue'
-import { Bot, PanelRight, Plus, Sparkles } from 'lucide-vue-next'
+import { Bot, PanelRight, Plus, Sparkles, SquareTerminal, X } from 'lucide-vue-next'
 import ComposerBar from './components/ComposerBar.vue'
 import ThreadView from './components/ThreadView.vue'
 import TodoPanel from './components/TodoPanel.vue'
@@ -358,6 +391,7 @@ import ToolDocOutput from '@/components/chat/ToolDocOutput.vue'
 import ToolDocTitle from '@/components/chat/ToolDocTitle.vue'
 import SubagentDrawer from '@/components/chat/SubagentDrawer.vue'
 import SubagentTab from '@/components/chat/SubagentTab.vue'
+import ProcessesPanel from '@/components/processes/ProcessesPanel.vue'
 import AppTooltip from '@/components/common/AppTooltip.vue'
 import { TRANSPORT_KEY } from './transport'
 import { useChatStream, emptyPendingInputPreview, type ChatMessage, type PlanUpdateData } from '@/composables/useChatStream'
@@ -390,6 +424,11 @@ const transport: NonNullable<typeof injectedTransport> = injectedTransport
  * before any request is answered.
  */
 const settingsPage = ref(false)
+
+/** The processes page (plan 520): the shared ProcessesPanel over this harness
+ *  process's running background processes. The header's terminal button opens
+ *  it and its close hands the window back to the conversation. */
+const processesOpen = ref(false)
 
 /** The page a settings tab was opened on, or null when this webview is the
  *  sidebar. The host posts it; the tab draws its own rail around the pages. */
@@ -1443,6 +1482,35 @@ function openDeliverable(artifact: ArtifactView) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+/* The processes page (plan 520): a header with the close button over the
+   shared panel's scrolling body. */
+.wv-processes-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.wv-processes-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--forebrain-divider);
+}
+.wv-processes-head b {
+  font-size: 13px;
+  font-weight: 600;
+}
+.wv-processes-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  max-width: 1080px;
+  width: 100%;
+  margin: 0 auto;
 }
 .wv-thread-scroll {
   flex: 1;

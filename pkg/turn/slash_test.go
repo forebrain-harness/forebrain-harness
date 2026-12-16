@@ -500,6 +500,9 @@ func TestEveryBuiltinCommandHasASubagentViewScope(t *testing.T) {
 		// view of it, and a held message waits on the conversation rather than
 		// on the subagent whose view happens to be open.
 		"peers": SubagentViewGlobal,
+		// The harness process's background processes (plan 520) are the same
+		// from any view: a subagent's process rides the same runners.
+		"processes": SubagentViewGlobal,
 		// Hidden, and answered with one sentence pointing back to the conversation.
 		"new":    SubagentViewHidden,
 		"resume": SubagentViewHidden,
@@ -547,5 +550,24 @@ func TestSubagentViewHidesConversationCommands(t *testing.T) {
 		if !listed[shown] {
 			t.Fatalf("the subagent view must keep /%s", shown)
 		}
+	}
+}
+
+// /processes is the terminal's processes panel (plan 520): offered on the TUI,
+// never on the web chat, where the processes page is the panel itself.
+func TestProcessesCommandIsTerminalOnly(t *testing.T) {
+	listed := func(surface Surface) bool {
+		for _, cmd := range VisibleWithOptions(surface, DiscoveryOptions{}) {
+			if cmd.Name == "processes" {
+				return true
+			}
+		}
+		return false
+	}
+	if !listed(SurfaceTUI) {
+		t.Fatal("the TUI does not offer /processes")
+	}
+	if listed(SurfaceWebChat) {
+		t.Fatal("the web chat offers /processes; the processes page is its panel there")
 	}
 }

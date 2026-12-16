@@ -842,3 +842,86 @@ describe('the panel manages models in its own page', () => {
     expect(frame?.params).toMatchObject({ page: 'models' })
   })
 })
+
+describe('the webview processes page (plan 520)', () => {
+  const runningRow = {
+    id: 7, pid: 4711, command: 'npm run dev', work_dir: '/ws/repo', session: 's-9',
+    log: '/state/process/7.log', running: true, started_ms: 1700000000000,
+    exit_code: 0, exit_signal: 0, log_bytes: 2048,
+  }
+
+  it('opens the shared processes panel from the header, reads through the host transport, and closes again', async () => {
+    routes.push({ prefix: '/api/v1/processes', body: { processes: [runningRow], count: 1 } })
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+
+    expect(wrapper.find('[data-testid="header-processes"]').exists(), 'the header carries the processes entry').toBe(true)
+    await wrapper.get('[data-testid="header-processes"]').trigger('click')
+    await settle()
+
+    const host = wrapper.get('[data-testid="processes-page-host"]')
+    expect(host.find('[data-testid="process-row-7"]').text()).toContain('npm run dev')
+    expect(host.find('[data-testid="processes-scope-note"]').text()).toContain('gateway 副本')
+    expect(
+      lastFrame<HttpFrame>((frame) => frame.method === 'http' && String(frame.params?.path ?? '') === '/api/v1/processes'),
+      'the list is read through the host transport',
+    ).toBeTruthy()
+
+    await wrapper.get('[data-testid="processes-close"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="processes-page-host"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="webview-header"]').exists()).toBe(true)
+  })
+
+  it('stops a process from the shared panel through the host transport', async () => {
+    routes.push({ prefix: '/api/v1/processes', body: { processes: [runningRow], count: 1 } })
+    routes.push({
+      prefix: '/api/v1/processes/7/stop',
+      method: 'POST',
+      body: { ...runningRow, running: false, kill_reason: 'stopped by the user from the processes panel' },
+    })
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+    await wrapper.get('[data-testid="header-processes"]').trigger('click')
+    await settle()
+
+    await wrapper.get('[data-testid="process-stop-7"]').trigger('click')
+    await settle()
+    const confirm = document.body.querySelector('[data-testid="confirm-ok"]') as HTMLElement | null
+    expect(confirm, 'the stop asks for confirmation first').toBeTruthy()
+    confirm!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await settle()
+
+    const post = lastFrame<HttpFrame>(
+      (frame) =>
+        frame.method === 'http' &&
+        String(frame.params?.path ?? '') === '/api/v1/processes/7/stop' &&
+        String(frame.params?.method ?? '').toUpperCase() === 'POST',
+    )
+    expect(post, 'the stop is posted through the host transport').toBeTruthy()
+    expect(wrapper.find('[data-testid="process-row-7"]').exists(), 'the row leaves only after running:false').toBe(false)
+  })
+
+  it('shows the error state inside the processes page when the list read fails', async () => {
+    routes.push({
+      prefix: '/api/v1/processes',
+      status: 500,
+      body: { error: 'processes unavailable', message: 'processes unavailable' },
+    })
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+    await wrapper.get('[data-testid="header-processes"]').trigger('click')
+    await settle()
+
+    const host = wrapper.get('[data-testid="processes-page-host"]')
+    expect(host.find('[data-testid="processes-error"]').text()).toContain('processes unavailable')
+    // The page stays open with its close control while the read is failing.
+    expect(host.find('[data-testid="processes-close"]').exists()).toBe(true)
+  })
+})
