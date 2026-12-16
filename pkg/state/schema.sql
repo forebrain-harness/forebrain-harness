@@ -830,3 +830,16 @@ CREATE TABLE output_records (
   spool_omitted_bytes INTEGER NOT NULL DEFAULT 0,
   created_at_ms INTEGER NOT NULL
 ) STRICT;
+
+-- The one-shot state backfills a build has finished (plan 521D): one row per
+-- completed backfill, keyed by its versioned name (tool_display_facts_v1).
+-- The row is the completion marker and nothing else — a present row says the
+-- whole scan finished without a store error and wrote what it could; a
+-- missing row says a start still has to walk the state. It is deliberately
+-- not the schema version: the backfill runs after the database opens, one
+-- short keyset batch at a time, and a crash part way through leaves no row so
+-- the next start retries it idempotently.
+CREATE TABLE fb_state_backfills (
+  key TEXT PRIMARY KEY CHECK (TRIM(key) <> ''),
+  completed_at_ms INTEGER NOT NULL
+) STRICT;

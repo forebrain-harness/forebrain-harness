@@ -4579,6 +4579,54 @@ VALUES (?, ?, ?, 'https://agent.minimax.io/mavis/api/v1/llm', '/v1/messages', ?,
 	}
 }
 
+// The v39 migration adds the completion marker of the one-shot tool-display
+// facts backfill (plan 521D) on every engine. A fresh database gets the table
+// from its schema script and never runs the migration, so without this the
+// three arms would be proven only by never having been asked for. The
+// migration creates the table and nothing else: the walk that rewrites the
+// stored rows runs after Open, never inside a migration's lock.
+func TestStateSchemaV38UpgradesToV39AddsTheBackfillMarker(t *testing.T) {
+	ctx := context.Background()
+	db := openStateDB(t)
+	dialect := dbx.DialectOf(db)
+
+	if _, err := db.ExecContext(ctx, `DROP TABLE fb_state_backfills`); err != nil {
+		t.Fatalf("drop the marker table: %v", err)
+	}
+	if dialect == dbx.SQLite {
+		if _, err := db.ExecContext(ctx, `PRAGMA user_version = 38`); err != nil {
+			t.Fatalf("lower user_version: %v", err)
+		}
+	} else if err := writeDialectSchemaVersion(ctx, db, dialect, 38); err != nil {
+		t.Fatalf("lower the version row: %v", err)
+	}
+
+	if err := migrateStateSchema(ctx, db, ""); err != nil {
+		t.Fatalf("%s migrate to v%d: %v", dialect, stateSchemaVersion, err)
+	}
+	if dialect == dbx.SQLite {
+		requireSchemaVersion(ctx, t, db, stateSchemaVersion)
+		requireForeignKeysClean(ctx, t, db)
+	} else if version, err := readDialectSchemaVersion(ctx, db, dialect); err != nil || version != stateSchemaVersion {
+		t.Fatalf("%s schema version = %d (%v), want %d", dialect, version, err, stateSchemaVersion)
+	}
+
+	// The table the migration created is the one the backfill writes: the
+	// marker reads absent, goes in, reads present, and a second write of the
+	// same key changes nothing.
+	done, err := ToolDisplayBackfillDone(ctx, db, ToolDisplayBackfillKey)
+	if err != nil || done {
+		t.Fatalf("%s marker after migration = %v (%v), want absent", dialect, done, err)
+	}
+	if err := MarkToolDisplayBackfillDone(ctx, db, ToolDisplayBackfillKey, time.UnixMilli(1_700_000_000_000)); err != nil {
+		t.Fatalf("%s write marker: %v", dialect, err)
+	}
+	done, err = ToolDisplayBackfillDone(ctx, db, ToolDisplayBackfillKey)
+	if err != nil || !done {
+		t.Fatalf("%s marker after write = %v (%v), want present", dialect, done, err)
+	}
+}
+
 // stringSlicesEqual compares two ordered name lists.
 func stringSlicesEqual(got, want []string) bool {
 	if len(got) != len(want) {

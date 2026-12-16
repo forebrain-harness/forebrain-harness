@@ -20,7 +20,7 @@ import (
 // stateSchemaVersion is the shape schema.sql declares. A database at a lower
 // version is carried forward by the migrations below; one at a higher version
 // was written by a newer binary.
-const stateSchemaVersion = 38
+const stateSchemaVersion = 39
 
 var (
 	// ErrStateSchemaNewer is returned when the file was written by a newer
@@ -131,6 +131,12 @@ var stateSchemaMigrations = []schemaMigration{
 		apply:         migrateStateV37ToV38,
 		applyMySQL:    migrateStateV37ToV38MySQL,
 		applyPostgres: migrateStateV37ToV38Postgres,
+	},
+	{
+		version:       39,
+		apply:         migrateStateV38ToV39,
+		applyMySQL:    migrateStateV38ToV39MySQL,
+		applyPostgres: migrateStateV38ToV39Postgres,
 	},
 }
 
@@ -2132,6 +2138,46 @@ UPDATE fb_llm_models SET cap_images = NULL
    AND cap_efforts_json = '' AND cap_context_window IS NULL AND cap_max_output IS NULL
    AND params_json = ''`); err != nil {
 		return fmt.Errorf("clear fabricated minimax image caps: %w", err)
+	}
+	return nil
+}
+
+// migrateStateV38ToV39 adds the completion marker of the one-shot tool-display
+// facts backfill (plan 521D). The migration itself only creates the table: the
+// walk that rewrites the stored tool rows runs after Open, one short keyset
+// batch at a time, because a full scan inside a migration would hold the
+// migration lock that MySQL and PostgreSQL block every other Open on. A fresh
+// database gets the table from schema.sql and stamps 39 without running this.
+// IF NOT EXISTS keeps a database whose table already exists (a fixture built
+// from the current schema.sql with a lowered user_version) from failing.
+func migrateStateV38ToV39(ctx context.Context, conn *sql.Conn) error {
+	if _, err := conn.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS fb_state_backfills (
+  key TEXT PRIMARY KEY CHECK (TRIM(key) <> ''),
+  completed_at_ms INTEGER NOT NULL
+) STRICT`); err != nil {
+		return fmt.Errorf("create fb_state_backfills: %w", err)
+	}
+	return nil
+}
+
+// migrateStateV38ToV39MySQL is the same table in MySQL's types. `key` is a
+// reserved word there, so the column is backticked.
+func migrateStateV38ToV39MySQL(ctx context.Context, conn *sql.Conn) error {
+	if _, err := conn.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS fb_state_backfills (\n  `key` VARCHAR(191) NOT NULL PRIMARY KEY,\n  completed_at_ms BIGINT NOT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"); err != nil {
+		return fmt.Errorf("create fb_state_backfills: %w", err)
+	}
+	return nil
+}
+
+// migrateStateV38ToV39Postgres is the same table in PostgreSQL's types.
+func migrateStateV38ToV39Postgres(ctx context.Context, conn *sql.Conn) error {
+	if _, err := conn.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS fb_state_backfills (
+  key TEXT NOT NULL PRIMARY KEY,
+  completed_at_ms BIGINT NOT NULL
+)`); err != nil {
+		return fmt.Errorf("create fb_state_backfills: %w", err)
 	}
 	return nil
 }

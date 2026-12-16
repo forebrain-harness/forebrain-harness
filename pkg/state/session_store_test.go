@@ -3561,3 +3561,191 @@ func TestProjectionAfterHealingIsBackToCheckpointPlusNewRows(t *testing.T) {
 		t.Fatalf("healed projection = %d tokens, want at most a third of the leaked %d", healedTokens, leakedTokens)
 	}
 }
+
+// The marker is the backfill's only record of completion: absent until the
+// whole walk finished, present after, and writing it twice changes nothing.
+func TestToolDisplayBackfillMarkerRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	db := openStateDB(t)
+
+	done, err := ToolDisplayBackfillDone(ctx, db, ToolDisplayBackfillKey)
+	if err != nil {
+		t.Fatalf("read marker: %v", err)
+	}
+	if done {
+		t.Fatal("a fresh database must not carry the completion marker")
+	}
+	at := time.UnixMilli(1_700_000_000_000)
+	if err := MarkToolDisplayBackfillDone(ctx, db, ToolDisplayBackfillKey, at); err != nil {
+		t.Fatalf("write marker: %v", err)
+	}
+	done, err = ToolDisplayBackfillDone(ctx, db, ToolDisplayBackfillKey)
+	if err != nil || !done {
+		t.Fatalf("marker after write = %v (%v), want true", done, err)
+	}
+	// A second writer (another process finishing the same walk) writes nothing
+	// new and does not fail.
+	if err := MarkToolDisplayBackfillDone(ctx, db, ToolDisplayBackfillKey, at.Add(time.Second)); err != nil {
+		t.Fatalf("rewrite marker: %v", err)
+	}
+	if err := MarkToolDisplayBackfillDone(ctx, db, "", at); err == nil {
+		t.Fatal("an empty marker key was accepted")
+	}
+	// Another versioned key is a different backfill, not this one.
+	if done, err := ToolDisplayBackfillDone(ctx, db, "tool_display_facts_v2"); err != nil || done {
+		t.Fatalf("another key read as this marker: %v (%v)", done, err)
+	}
+}
+
+// One keyset batch is at most limit rows, oldest first, and every role='tool'
+// row is a candidate: the walk visits the stored tool rows exactly once and
+// holds one batch at a time.
+func TestToolDisplayBackfillKeysetBatches(t *testing.T) {
+	ctx := context.Background()
+	db := openStateDB(t)
+	store := NewSessionStore(db, "acme")
+
+	seedBackfillRow(t, store, "s-batch", "user", "hello", `[]`, "", "", 0)
+	seedBackfillRow(t, store, "s-batch", "assistant", "", `[]`, "", "", 0)
+	var ids []int64
+	for i := 0; i < 5; i++ {
+		ids = append(ids, seedBackfillRow(t, store, "s-batch", "tool",
+			`{"stdout":"ok"}`,
+			`[{"type":"tool_result_meta","tool_call_id":"call-`+string(rune('a'+i))+`"},{"type":"tool_display","body":"old body","summary":"ran make","tool_meta_json":"{}"}]`,
+			"call-"+string(rune('a'+i)), "", 1500))
+	}
+
+	first, err := ListToolDisplayBackfillRows(ctx, db, 0, 2)
+	if err != nil {
+		t.Fatalf("first batch: %v", err)
+	}
+	if len(first) != 2 || first[0].ID != ids[0] || first[1].ID != ids[1] {
+		t.Fatalf("first batch = %+v, want ids %d,%d", first, ids[0], ids[1])
+	}
+	if first[0].SessionID != "s-batch" || first[0].ExecDurationMs != 1500 || first[0].Content != `{"stdout":"ok"}` {
+		t.Fatalf("row columns not carried: %+v", first[0])
+	}
+	if !strings.Contains(first[0].PartsJSON, `"tool_display"`) {
+		t.Fatalf("PartsJSON must be the stored parts text verbatim: %q", first[0].PartsJSON)
+	}
+	if first[0].ToolStepID != "call-a" {
+		t.Fatalf("ToolStepID = %q", first[0].ToolStepID)
+	}
+
+	rest, err := ListToolDisplayBackfillRows(ctx, db, first[len(first)-1].ID, 2)
+	if err != nil {
+		t.Fatalf("second batch: %v", err)
+	}
+	if len(rest) != 2 || rest[0].ID != ids[2] || rest[1].ID != ids[3] {
+		t.Fatalf("second batch = %+v, want ids %d,%d", rest, ids[2], ids[3])
+	}
+	last, err := ListToolDisplayBackfillRows(ctx, db, rest[len(rest)-1].ID, 2)
+	if err != nil {
+		t.Fatalf("third batch: %v", err)
+	}
+	if len(last) != 1 || last[0].ID != ids[4] {
+		t.Fatalf("third batch = %+v, want the last row %d", last, ids[4])
+	}
+	none, err := ListToolDisplayBackfillRows(ctx, db, last[0].ID, 2)
+	if err != nil || len(none) != 0 {
+		t.Fatalf("walk past the end = %+v (%v), want none", none, err)
+	}
+
+	// A row read by id carries the same columns, and a missing id is not an
+	// error.
+	row, ok, err := ToolDisplayBackfillRowByID(ctx, db, ids[2])
+	if err != nil || !ok || row.ID != ids[2] || !strings.Contains(row.PartsJSON, `"call-c"`) {
+		t.Fatalf("row by id = %+v ok=%v err=%v", row, ok, err)
+	}
+	if _, ok, err := ToolDisplayBackfillRowByID(ctx, db, 999999); err != nil || ok {
+		t.Fatalf("missing row by id = ok %v err %v, want not found", ok, err)
+	}
+}
+
+// The swap is a compare-and-swap: it lands only while the row still holds the
+// bytes the facts were derived from, and a concurrent write is reported as
+// not updated instead of being overwritten.
+func TestCompareAndSwapToolDisplayParts(t *testing.T) {
+	ctx := context.Background()
+	db := openStateDB(t)
+	store := NewSessionStore(db, "acme")
+	oldParts := `[{"type":"tool_display","body":"old","summary":"ran make","tool_meta_json":"{}"}]`
+	id := seedBackfillRow(t, store, "s-cas", "tool", `{}`, oldParts, "call-cas", "", 0)
+
+	// A writer that changed the row under the backfill wins the race: the
+	// backfill's stale swap matches no row.
+	concurrent := oldParts[:len(oldParts)-1] + `,"content":"a concurrent writer"}]`
+	swapped, err := CompareAndSwapToolDisplayParts(ctx, db, id, oldParts, concurrent)
+	if err != nil || !swapped {
+		t.Fatalf("the first writer's swap = %v (%v), want true", swapped, err)
+	}
+	factsParts := `[{"type":"tool_display","body":"old","summary":"ran make","tool_meta_json":"{}","facts_json":"{\"v\":1}"}]`
+	swapped, err = CompareAndSwapToolDisplayParts(ctx, db, id, oldParts, factsParts)
+	if err != nil {
+		t.Fatalf("stale swap: %v", err)
+	}
+	if swapped {
+		t.Fatal("a swap against stale parts reported an update")
+	}
+	if got := readStoredParts(t, store, id); got != concurrent {
+		t.Fatalf("a stale swap overwrote the concurrent write: %q", got)
+	}
+	// Re-read and reclassified: the swap against the bytes actually stored
+	// lands, and the row reads back with both facts and the concurrent field.
+	if swapped, err := CompareAndSwapToolDisplayParts(ctx, db, id, concurrent, factsParts); err != nil || !swapped {
+		t.Fatalf("reclassified swap = %v (%v), want true", swapped, err)
+	}
+	if got := readStoredParts(t, store, id); got != factsParts {
+		t.Fatalf("stored parts = %q, want %q", got, factsParts)
+	}
+	// A row that no longer exists is not updated.
+	if swapped, err := CompareAndSwapToolDisplayParts(ctx, db, 999999, oldParts, factsParts); err != nil || swapped {
+		t.Fatalf("swap on a missing row = %v (%v), want false with no error", swapped, err)
+	}
+}
+
+// The assistant call lookup associates a tool row with the one call its id
+// names; a missing call, an ambiguous one, or a call in another session is not
+// an association the backfill will use.
+func TestAssistantToolCallForAssociatesExactlyOneCall(t *testing.T) {
+	ctx := context.Background()
+	db := openStateDB(t)
+	store := NewSessionStore(db, "acme")
+
+	assistantParts := `[{"type":"tool_calls","tool_calls":[{"id":"call-1","type":"function","function":{"name":"shell","arguments":"{\"command\":\"make\"}"}},{"id":"call-2","type":"function","function":{"name":"read_file","arguments":"{\"file_path\":\"/repo/a.go\"}"}}]}]`
+	seedBackfillRow(t, store, "s-assoc", "assistant", "", assistantParts, "", "", 0)
+	seedBackfillRow(t, store, "s-other", "assistant", "",
+		`[{"type":"tool_calls","tool_calls":[{"id":"call-other","type":"function","function":{"name":"shell","arguments":"{}"}}]}]`,
+		"", "", 0)
+
+	call, ok, err := AssistantToolCallFor(ctx, db, "s-assoc", "call-1")
+	if err != nil || !ok {
+		t.Fatalf("associate call-1: ok=%v err=%v", ok, err)
+	}
+	if call.Name != "shell" || call.Arguments != `{"command":"make"}` {
+		t.Fatalf("associated call = %+v", call)
+	}
+	if _, ok, err := AssistantToolCallFor(ctx, db, "s-assoc", "call-missing"); err != nil || ok {
+		t.Fatalf("missing call associated: ok=%v err=%v", ok, err)
+	}
+	// A call id that exists only in another session is not this session's.
+	if _, ok, err := AssistantToolCallFor(ctx, db, "s-assoc", "call-other"); err != nil || ok {
+		t.Fatalf("another session's call associated: ok=%v err=%v", ok, err)
+	}
+	// Two assistant rows that disagree about the same call id leave the
+	// association uncertain.
+	seedBackfillRow(t, store, "s-assoc", "assistant", "",
+		`[{"type":"tool_calls","tool_calls":[{"id":"call-1","type":"function","function":{"name":"shell","arguments":"{\"command\":\"other\"}"}}]}]`,
+		"", "", 0)
+	if _, ok, err := AssistantToolCallFor(ctx, db, "s-assoc", "call-1"); err != nil || ok {
+		t.Fatalf("an ambiguous call was associated: ok=%v err=%v", ok, err)
+	}
+	// A duplicated row that says the same thing is still one association.
+	seedBackfillRow(t, store, "s-assoc", "assistant", "", assistantParts, "", "", 0)
+	if call, ok, err := AssistantToolCallFor(ctx, db, "s-assoc", "call-2"); err != nil || !ok || call.Name != "read_file" {
+		t.Fatalf("duplicate identical rows broke call-2: %+v ok=%v err=%v", call, ok, err)
+	}
+	if _, ok, err := AssistantToolCallFor(ctx, db, "s-assoc", ""); err != nil || ok {
+		t.Fatalf("empty call id associated: ok=%v err=%v", ok, err)
+	}
+}

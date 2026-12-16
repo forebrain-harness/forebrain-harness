@@ -495,3 +495,177 @@ func TestToolDisplayPartCarriesFactsJSON(t *testing.T) {
 		t.Fatalf("legacy row must read with no facts, got %s", stored.FactsJSON)
 	}
 }
+
+// seedBackfillRow appends one stored message row through the store so the
+// tests run on every engine the matrix names.
+func seedBackfillRow(t *testing.T, store *SessionStore, sessionID, role, content, partsJSON, toolStepID, toolMetaJSON string, durationMs int64) int64 {
+	t.Helper()
+	var exec MessageExecTiming
+	if durationMs > 0 {
+		exec = MessageExecTiming{StartedAtMs: 1_000, FinishedAtMs: 1_000 + durationMs, DurationMs: durationMs}
+	}
+	id, err := store.AppendStructuredMessageForRun(context.Background(), sessionID, "",
+		role, content, "", partsJSON, "", "", toolStepID, toolMetaJSON, exec)
+	if err != nil {
+		t.Fatalf("seed %s row: %v", role, err)
+	}
+	return id
+}
+
+// readStoredParts reads one row's parts verbatim.
+func readStoredParts(t *testing.T, store *SessionStore, id int64) string {
+	t.Helper()
+	var parts string
+	q := dbx.Rebind(dbx.DialectOf(store.DB()), `SELECT parts FROM fb_messages WHERE id=?`)
+	if err := store.DB().QueryRowContext(context.Background(), q, id).Scan(&parts); err != nil {
+		t.Fatalf("read stored parts %d: %v", id, err)
+	}
+	return parts
+}
+
+// The display part reader returns the legacy fields and the facts document
+// verbatim; a readable message with no display part is Found=false, a
+// malformed display part is flagged rather than read as absent, and a parts
+// text that is not a JSON array is unreadable.
+func TestReadToolDisplayBackfillPart(t *testing.T) {
+	legacy := `[{"type":"tool_result_meta","tool_call_id":"call-1"},{"type":"tool_display","body":"**shell**\n\nok","summary":"ran make","tool_meta_json":"{\"tool_name\":\"shell\"}"}]`
+	part, ok := ReadToolDisplayBackfillPart(legacy)
+	if !ok || !part.Found || part.Malformed {
+		t.Fatalf("legacy part = %+v ok=%v", part, ok)
+	}
+	if part.Body != "**shell**\n\nok" || part.Summary != "ran make" || part.ToolMetaJSON != `{"tool_name":"shell"}` {
+		t.Fatalf("legacy part fields = %+v", part)
+	}
+	if part.FactsJSON != "" {
+		t.Fatalf("legacy part carries facts: %q", part.FactsJSON)
+	}
+
+	withFacts := `[{"type":"tool_display","body":"b","facts_json":"{\"v\":1,\"tool\":\"shell\"}"}]`
+	part, ok = ReadToolDisplayBackfillPart(withFacts)
+	if !ok || !part.Found || part.FactsJSON != `{"v":1,"tool":"shell"}` {
+		t.Fatalf("facts part = %+v ok=%v", part, ok)
+	}
+
+	for _, noPart := range []string{"", "[]", `[{"type":"tool_result_meta","tool_call_id":"c-1"},{"type":"text","text":"hi"}]`} {
+		part, ok := ReadToolDisplayBackfillPart(noPart)
+		if !ok || part.Found {
+			t.Fatalf("%q = %+v ok=%v, want a readable message with no display part", noPart, part, ok)
+		}
+	}
+
+	malformed := `[{"type":"tool_display","body":42}]`
+	part, ok = ReadToolDisplayBackfillPart(malformed)
+	if !ok || !part.Found || !part.Malformed {
+		t.Fatalf("malformed part = %+v ok=%v", part, ok)
+	}
+
+	for _, unreadable := range []string{"{not json", `{"type":"tool_display"}`, "not a parts document"} {
+		if _, ok := ReadToolDisplayBackfillPart(unreadable); ok {
+			t.Fatalf("%q was read as a parts document", unreadable)
+		}
+	}
+}
+
+// Writing facts rewrites only the tool_display part: every other part keeps
+// its exact bytes, the display part keeps its body, summary and meta, and the
+// model-facing read of the row is unchanged — the display part never becomes
+// model content.
+func TestWriteToolDisplayFactsKeepsEveryOtherPartAndTheModelFace(t *testing.T) {
+	modelFace := `[{"type":"text", "text": "model-facing result"},{"type":"tool_result_meta","tool_call_id":"call-1"}]`
+	partsJSON := `[{"type":"text", "text": "model-facing result"},` +
+		`{"type":"tool_result_meta","tool_call_id":"call-1"},` +
+		`{"type":"tool_display","body":"**shell**\n\nstdout:\n\n&#96;&#96;&#96;text\nok\n&#96;&#96;&#96;","summary":"ran make","tool_meta_json":"{\"tool_name\":\"shell\",\"status\":\"completed\"}"}]`
+	before, ok := ParseMessage(llm.RoleTool, "model-facing result", modelFace)
+	if !ok {
+		t.Fatal("the model-facing fixture must parse")
+	}
+
+	updated, err := WriteToolDisplayFacts(partsJSON, ToolDisplayBackfillFacts{
+		FactsJSON: `{"v":1,"tool":"shell","status":"completed"}`, Summary: "ignored", ToolMetaJSON: "ignored",
+	})
+	if err != nil {
+		t.Fatalf("write facts: %v", err)
+	}
+	// The other parts keep their own bytes, whitespace included.
+	if !strings.Contains(updated, `{"type":"text", "text": "model-facing result"}`) {
+		t.Fatalf("untouched part bytes changed: %s", updated)
+	}
+	if strings.Count(updated, PartTypeToolDisplay) != 1 {
+		t.Fatalf("the display part was duplicated: %s", updated)
+	}
+	stored, ok := ReadToolDisplayBackfillPart(updated)
+	if !ok || !stored.Found || stored.Malformed {
+		t.Fatalf("updated part unreadable: %+v ok=%v", stored, ok)
+	}
+	if stored.FactsJSON != `{"v":1,"tool":"shell","status":"completed"}` {
+		t.Fatalf("facts_json = %q", stored.FactsJSON)
+	}
+	if stored.Summary != "ran make" || stored.ToolMetaJSON != `{"tool_name":"shell","status":"completed"}` {
+		t.Fatalf("an existing part's summary/meta were rewritten: %+v", stored)
+	}
+	if !strings.Contains(stored.Body, "**shell**") {
+		t.Fatalf("an existing part's body was lost: %q", stored.Body)
+	}
+
+	// The model-facing read of the row is unchanged by the write: the same
+	// content parts, the same call id and the same tool calls the row sent
+	// the model before the facts existed.
+	gotMsg, ok := ParseMessage(llm.RoleTool, "model-facing result", updated)
+	if !ok {
+		t.Fatal("updated row no longer parses")
+	}
+	if gotMsg.ToolCallID != before.ToolCallID ||
+		llm.TextContent(gotMsg.Parts...) != llm.TextContent(before.Parts...) ||
+		len(gotMsg.ToolCalls) != len(before.ToolCalls) {
+		t.Fatalf("model-facing row changed: call id %q parts %+v", gotMsg.ToolCallID, gotMsg.Parts)
+	}
+	if gotMsg.ToolDisplay == nil || gotMsg.ToolDisplay.FactsJSON != stored.FactsJSON {
+		t.Fatalf("display state did not read the written facts: %+v", gotMsg.ToolDisplay)
+	}
+
+	// A row with no display part gets a facts-only part appended, carrying the
+	// rebuilt summary and meta beside the facts.
+	noDisplay := `[{"type":"tool_result_meta","tool_call_id":"call-2"}]`
+	appended, err := WriteToolDisplayFacts(noDisplay, ToolDisplayBackfillFacts{
+		FactsJSON: `{"v":1,"tool":"read_file","status":"completed"}`,
+		Summary:   "read /repo/a.go", ToolMetaJSON: `{"tool_name":"read_file","status":"completed"}`,
+	})
+	if err != nil {
+		t.Fatalf("append facts: %v", err)
+	}
+	part, ok := ReadToolDisplayBackfillPart(appended)
+	if !ok || !part.Found || part.Malformed {
+		t.Fatalf("appended part unreadable: %+v ok=%v", part, ok)
+	}
+	if part.Body != "" || part.Summary != "read /repo/a.go" || part.ToolMetaJSON != `{"tool_name":"read_file","status":"completed"}` {
+		t.Fatalf("facts-only part = %+v", part)
+	}
+	if !strings.Contains(appended, `{"type":"tool_result_meta","tool_call_id":"call-2"}`) {
+		t.Fatalf("a part was lost when appending: %s", appended)
+	}
+	if _, err := WriteToolDisplayFacts(noDisplay, ToolDisplayBackfillFacts{}); err == nil {
+		t.Fatal("empty facts were written")
+	}
+	if _, err := WriteToolDisplayFacts("{not json", ToolDisplayBackfillFacts{FactsJSON: `{"v":1}`}); err == nil {
+		t.Fatal("a malformed parts document was rewritten")
+	}
+	// A display part this build cannot decode is never rewritten either.
+	if _, err := WriteToolDisplayFacts(`[{"type":"tool_display","body":42}]`, ToolDisplayBackfillFacts{FactsJSON: `{"v":1}`}); err == nil {
+		t.Fatal("a malformed display part was rewritten")
+	}
+}
+
+// A tool row names the call it answers in its tool_result_meta part, and the
+// row's tool_step_id column is the fallback.
+func TestToolCallIDOf(t *testing.T) {
+	parts := `[{"type":"tool_result_meta","tool_call_id":"call-1"},{"type":"tool_display","body":"x"}]`
+	if got := ToolCallIDOf(parts, "column-id"); got != "call-1" {
+		t.Fatalf("ToolCallIDOf = %q, want the part's call-1", got)
+	}
+	if got := ToolCallIDOf(`[{"type":"tool_display","body":"x"}]`, " column-id "); got != "column-id" {
+		t.Fatalf("ToolCallIDOf fallback = %q", got)
+	}
+	if got := ToolCallIDOf("", ""); got != "" {
+		t.Fatalf("ToolCallIDOf empty = %q", got)
+	}
+}

@@ -421,8 +421,8 @@ func TestCaptureToolAddsNoToolPackageFile(t *testing.T) {
 			count++
 		}
 	}
-	if count != 37 {
-		t.Fatalf("pkg/tool has %d production files, want 37 (the cap, with plan 521A's two card-facts files taking the last slots)", count)
+	if count != 38 {
+		t.Fatalf("pkg/tool has %d production files, want 38 (the cap, with plan 521A's two card-facts files and plan 521D's legacy-facts file taking the last slots)", count)
 	}
 }
 
