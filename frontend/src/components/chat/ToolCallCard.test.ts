@@ -997,10 +997,9 @@ describe('ToolCallCard images on a surface with its own portal', () => {
 })
 
 /**
- * The card reads the versioned card facts first (plan 521B): every branch
- * draws from `cardFacts` when the payload carries them, and a payload written
- * before facts — or one whose document is unusable — keeps reading the legacy
- * fields exactly as it did.
+ * The card renders from the versioned card facts alone (plan 521E): every
+ * branch draws from `cardFacts`, and a payload without a usable document
+ * draws its head and no body.
  */
 describe('ToolCallCard card facts', () => {
   beforeAll(() => setLocale('en'))
@@ -1290,5 +1289,111 @@ describe('ToolCallCard card facts', () => {
     expect(plan.find('[data-testid="tool-kept-plan"]').exists()).toBe(true)
     expect(plan.get('[data-slot="collapsible-trigger"]').attributes('aria-expanded')).toBe('true')
     plan.unmount()
+  })
+
+  it('draws a web search’s results from its facts, and its failure sentences', async () => {
+    const found = mount(ToolCallCard, {
+      props: {
+        open: true,
+        step: stepOf({
+          toolName: 'web_search',
+          cardFacts: facts('web_search', {
+            action: 'Searched', target: 'go test flags',
+            result: {
+              web: {
+                query: 'go test flags',
+                parsed: true,
+                truncated: true,
+                results: [
+                  { title: 'A *x*', url: 'https://a.example/q', snippet: 'first hit' },
+                  { title: 'B', url: 'https://b.example', snippet: 'second', published: '2026-01-02' },
+                ],
+              },
+            },
+          }),
+        }),
+      },
+    })
+    await vi.waitFor(() => expect(found.find('[data-testid="tool-answer"]').findAll('a')).toHaveLength(2), { timeout: 2000 })
+    const answer = found.get('[data-testid="tool-answer"]')
+    expect(answer.find('strong').text()).toBe('2 search results')
+    const links = answer.findAll('a')
+    expect(links[0].attributes('href')).toBe('https://a.example/q')
+    expect(links[0].text()).toBe('A *x*')
+    expect(links[0].find('em').exists()).toBe(false)
+    expect(answer.text()).toContain('first hit')
+    expect(answer.text()).toContain('Published: 2026-01-02')
+    expect(answer.text()).toContain('Some provider response data was omitted because it was too large.')
+    found.unmount()
+
+    const caseOf = async (web: Record<string, unknown>, want: string) => {
+      const card = mount(ToolCallCard, {
+        props: {
+          open: true,
+          step: stepOf({
+            toolName: 'web_search',
+            cardFacts: facts('web_search', { action: 'Searched', target: 'q', result: { web: web as never } }),
+          }),
+        },
+      })
+      await vi.waitFor(() => expect(card.text()).toContain(want), { timeout: 2000 })
+      card.unmount()
+    }
+    await caseOf({ query: 'q' }, 'Web search completed, but its results could not be displayed.')
+    await caseOf({ query: 'q', parsed: true, status: 429, error: 'slow down' }, 'Web search failed (HTTP 429). slow down')
+    await caseOf({ query: 'q', parsed: true, error: 'upstream timeout' }, 'Web search could not be completed: upstream timeout')
+    await caseOf({ query: 'q', parsed: true }, 'No search results found.')
+
+    // A running search carries its query alone: no settled sentence under a live card.
+    const running = mount(ToolCallCard, {
+      props: {
+        open: true,
+        step: stepOf({
+          toolName: 'web_search',
+          status: 'running',
+          cardFacts: facts('web_search', { status: 'running', action: 'Searching', result: { web: { query: 'q' } } }),
+        }),
+      },
+    })
+    expect(running.find('[data-testid="tool-answer"]').exists()).toBe(false)
+    expect(running.text()).not.toContain('could not be displayed')
+
+    // Without facts the card draws no body, whatever the payload still carries.
+    const bare = mount(ToolCallCard, {
+      props: { open: true, step: stepOf({ toolName: 'web_search', output: 'legacy body' }) },
+    })
+    expect(bare.find('[data-testid="tool-answer"]').exists()).toBe(false)
+    expect(bare.find('.tool-body').exists()).toBe(false)
+    expect(bare.text()).not.toContain('legacy body')
+  })
+
+  it('draws a web fetch’s page from its facts, and says when its content could not be displayed', () => {
+    const page = mount(ToolCallCard, {
+      props: {
+        open: true,
+        step: stepOf({
+          toolName: 'web_fetch',
+          cardFacts: facts('web_fetch', {
+            action: 'Fetched', target: 'https://example.com/a',
+            result: { web: { url: 'https://example.com/a', finalUrl: 'https://example.com/a', status: 200, parsed: true, text: 'hello page' } },
+          }),
+        }),
+      },
+    })
+    expect(page.get('.tool-card-body').text()).toContain('hello page')
+    expect(page.text()).not.toContain('could not be displayed')
+    page.unmount()
+
+    const unread = mount(ToolCallCard, {
+      props: {
+        open: true,
+        step: stepOf({
+          toolName: 'web_fetch',
+          cardFacts: facts('web_fetch', { action: 'Fetched', target: 'https://example.com/a', result: { web: { url: 'https://example.com/a' } } }),
+        }),
+      },
+    })
+    expect(unread.get('.tool-card-body').text()).toContain('Web fetch completed, but its content could not be displayed.')
+    unread.unmount()
   })
 })

@@ -268,10 +268,9 @@ export interface FileDiffFacts {
 /**
  * A tool call's versioned card facts (pkg/tool CardFacts, plan 521A): the
  * structured record of what the call is about — its tool, state and header
- * parts, and one branch of per-family result facts. The page reads them first
- * in every card branch (plan 521B); a payload written before facts, or one
- * whose document is missing, malformed or of an unknown version, leaves them
- * out and the card reads the legacy fields exactly as it did.
+ * parts, and one branch of per-family result facts. It is the only card data
+ * the page renders (plan 521E): a payload or row without a facts document
+ * whose version this build reads draws no card body.
  *
  * Every key is the wire's camel-cased spelling: the gateway sends the
  * engine's document as one JSON object (never a string) and the page
@@ -413,6 +412,7 @@ export interface CardFactsWeb {
   error?: string
   results?: CardFactsWebResult[]
   text?: string
+  parsed?: boolean
   truncated?: boolean
   omittedBytes?: number
 }
@@ -1127,8 +1127,8 @@ export interface ReadableRow {
 }
 
 /**
- * readableAnswerFrom shapes the readable_answer a live completion or a stored
- * row carries (camel-cased on both paths). An object that is not the engine's
+ * readableAnswerFrom shapes a facts branch (process, memory, peers or
+ * generic) as the page's answer record. An object that is not the engine's
  * shape, or one with nothing in it, is no answer.
  */
 export function readableAnswerFrom(raw: unknown): ReadableAnswer | undefined {

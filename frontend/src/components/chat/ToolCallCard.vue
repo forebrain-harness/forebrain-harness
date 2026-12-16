@@ -241,6 +241,7 @@ import {
   stepShowsHeadOnly,
   type AnsweredAskEntry,
   type CardFacts,
+  type CardFactsWeb,
   type FileDiffFacts,
   type HeaderParts,
   type ReadableAnswer,
@@ -315,10 +316,8 @@ const lang = computed(() => (locale.value === 'zh' ? 'zh' : 'en') as 'zh' | 'en'
 
 /**
  * The call's versioned card facts (plan 521B), when the payload carried a
- * document this build reads. Every branch below prefers them; a payload
- * written before facts — or one whose facts are missing, malformed or of an
- * unknown version — leaves this undefined and each branch reads the legacy
- * fields exactly as it always has.
+ * document this build reads. Every branch below renders from them alone
+ * (plan 521E); without usable facts the card draws its head and no body.
  */
 const facts = computed<CardFacts | undefined>(() => cardFactsFrom(props.step.cardFacts))
 
@@ -655,12 +654,72 @@ const fileDiffOutput = computed(() => (
 
 /**
  * The call's answer for a reader: the facts' answer branch (process, memory,
- * peers or generic).
+ * peers or generic), or a settled web search's results worded the way the
+ * terminal words them (pkg/cardview formatWebSearch).
  */
+function isWebSearchTool(name: string): boolean {
+  const lower = name.toLowerCase()
+  return lower === 'web_search' || lower === 'websearch'
+}
+
+function isWebFetchTool(name: string): boolean {
+  const lower = name.toLowerCase()
+  return lower === 'web_fetch' || lower === 'webfetch'
+}
+
+function webSearchMarkdownText(value: string): string {
+  return value.replace(/[\\`*_[\]]/g, (ch) => `\\${ch}`)
+}
+
+function webSearchMarkdownURL(value: string): string {
+  return value.replace(/[\\() ]/g, (ch) => (ch === ' ' ? '%20' : `\\${ch}`))
+}
+
+function webSearchBodyOf(w: CardFactsWeb): string {
+  if (!w.parsed) return 'Web search completed, but its results could not be displayed.'
+  const status = Number(w.status ?? 0) || 0
+  if (status >= 400) {
+    let message = `Web search failed (HTTP ${status}).`
+    const error = String(w.error ?? '').trim()
+    if (error) message += ` ${error}`
+    return message
+  }
+  const results = w.results ?? []
+  if (!results.length) {
+    const error = String(w.error ?? '').trim()
+    return error ? `Web search could not be completed: ${error}` : 'No search results found.'
+  }
+  let out = `**${results.length} search result${results.length === 1 ? '' : 's'}**`
+  results.forEach((result, index) => {
+    const title = String(result?.title ?? '').trim() || String(result?.url ?? '').trim() || `Result ${index + 1}`
+    const url = String(result?.url ?? '').trim()
+    out += `\n\n${index + 1}. `
+    if (url) out += `[${webSearchMarkdownText(title)}](${webSearchMarkdownURL(url)})`
+    else out += `**${webSearchMarkdownText(title)}**`
+    const published = String(result?.published ?? '').trim()
+    if (published) out += `\n   _Published: ${webSearchMarkdownText(published)}_`
+    const snippet = String(result?.snippet ?? '').trim()
+    if (snippet) out += `\n   ${webSearchMarkdownText(snippet)}`
+  })
+  if (w.truncated) out += '\n\nSome provider response data was omitted because it was too large.'
+  return out
+}
+
+/** A fetched page's body from its facts; an unread one says so (pkg/cardview formatWebFetch). */
+function webFetchBodyOf(w: CardFactsWeb): string {
+  if (!w.parsed) return 'Web fetch completed, but its content could not be displayed.'
+  return String(w.text ?? '')
+}
+
 const readableAnswer = computed<ReadableAnswer | undefined>(() => {
   const r = factsResult.value
   if (!r) return undefined
-  return readableAnswerFrom(r.process) ?? readableAnswerFrom(r.memory) ?? readableAnswerFrom(r.peers) ?? readableAnswerFrom(r.generic)
+  const answer = readableAnswerFrom(r.process) ?? readableAnswerFrom(r.memory) ?? readableAnswerFrom(r.peers) ?? readableAnswerFrom(r.generic)
+  if (answer) return answer
+  if (r.web && isWebSearchTool(toolName.value) && toolStatus.value === 'done') {
+    return { rows: [], text: webSearchBodyOf(r.web) }
+  }
+  return undefined
 })
 
 /**
@@ -682,7 +741,11 @@ const factsBodyText = computed(() => {
     }
   }
   if (r.generic?.text) return r.generic.text
-  if (r.web?.text) return r.web.text
+  if (r.web) {
+    if (isWebFetchTool(toolName.value)) return webFetchBodyOf(r.web)
+    if (isWebSearchTool(toolName.value)) return ''
+    return String(r.web.text ?? '').trim()
+  }
   if (r.lsp?.text) return r.lsp.text
   if (r.retrieve?.text) return r.retrieve.text
   if (r.notes?.text) return r.notes.text
@@ -700,7 +763,7 @@ const factsBodyText = computed(() => {
 /**
  * A shell call draws the shell body when it carries card facts or is still
  * running (its tail streams in place of them). A settled call with no facts
- * is pre-135 data: the ordinary Markdown body stands in.
+ * draws no body (plan 521E).
  */
 const isShellBody = computed(() => (
   toolName.value.toLowerCase() === 'shell'
