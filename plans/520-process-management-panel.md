@@ -133,3 +133,19 @@ cd frontend && corepack pnpm --filter @forebrain/vscode-webview typecheck && cor
 - 需要复制第三份 runner 聚合或让 process 访问 tool 私有 record → STOP，回到本设计。
 - owner 若要求跨 replica，另行立计划做认证转发/聚合，不在本计划扩张。
 - registry O(n) 历史记录扫描保留为已知限制；只有 owner 改裁才可做剪枝。
+
+## Implementation Status
+
+- **Verdict**：**APPROVE**（2026-12-16；零修订轮；评审方在 worktree 复跑全部 Commands 并读 diff）。
+- **Worktree**：`.worktrees/exec-520-process-panel`，分支 `exec-520-process-panel`，基线 `681873d4`（rebase 到 `48135a0f` 后提交 `f0185737`），**未 push**。
+- **范围**：26 文件 +3661/−64（pkg/tool/process_access.go 新 + process_tool.go、pkg/process/process_access.go 新、pkg/gateway/processes_api.go 新 + api_extra.go 路由、pkg/turn/slash.go、pkg/tui chat_session/commands/run/render 及测试、frontend ProcessesPanel/ProcessesView/router/App/api/locales、VS Code webview App.vue 及测试）；`git status --porcelain` 空（worktree 的 third_party 软链与 dist 产物是 gitignored）。
+- **评审方复跑的 done 判据（worktree 内，HEAD `f0185737`）**：
+  - `gofmt -l cmd pkg third_party plugins` 空；`CGO_ENABLED=1 go vet -tags fts5 ./...` exit 0。
+  - `go test -tags fts5 ./pkg/tool ./pkg/process ./pkg/gateway ./pkg/tui ./pkg/turn ./pkg/architecture -count=1` → 六包全 ok（tool 24.6s、process 249s、gateway 14.3s、tui 232s、turn 5.9s、architecture 2.8s）。
+  - `go test -tags fts5 -race ./pkg/tool ./pkg/process -run 'TestBackgroundProcess|TestProcess' -count=1` → 两包 ok。
+  - frontend `pnpm typecheck` 0 错、`pnpm test` 212 files / 1836 tests passed；`corepack pnpm --filter @forebrain/vscode-webview` typecheck 0 错、test 13 files / 189 passed。
+- **测试审计**：tool 7 条（running-only 排序、stop suppress 不唤醒 + reason + list kill_reason、幂等/未知 id、bounded settle → ErrProcessStillRunning、list/stop race `-race`、log 64 KiB/行数/超大单行/文件消失/已退出可读）；process 2 条（main+pooled 聚合、面板 stop 不唤醒）；gateway 5 条（main+pooled 列表、stop+reason+log、400/404/409/500 一致 JSON、409 携带 running snapshot、401 认证）；TUI 6 条；web ProcessesPanel 12 条（搜索/排序、空态、scope 文案、确认后仅 running:false 移除、409/running:true 保留 stopping、其它错误保留行、刷新失败保留行、隐藏停轮询+恢复立即刷新+无重叠请求、卸载清理、日志抽屉/错误）；VS Code App 3 条（入口、列表/日志/stop POST、错误与关闭）。
+- **实现要点**：`ProcessInfo`/`ProcessLogView`/`BackgroundProcesses`（锁内快照 running-only，log size 锁外）/`KillBackgroundProcess`/`BackgroundProcessLog`；`killProcessRecord` 统一 `processKill`、面板 stop、`KillProcesses`（suppress→reason→进程组 Kill→bounded settle→快照）；`readProcessLogTailWindow` 与 518 共用 64 KiB seek 窗口；`Environment.List/Kill/BackgroundProcessLog` 复用 `env.Runner` + `RunnerPool().Runners()` 并按 id 路由；REST `/api/v1/processes` 三路由走既有 control-plane 认证；web/VS Code 共享 `ProcessesPanel.vue`（3s 轮询 + visibilitychange + unmount 清理 + inFlight 防重叠）；TUI `/processes` 面板列表/详情/确认/日志与刷新。
+- **已接受的偏差**：① `pkg/tui/chat_session.go` 不在显式文件清单内，但需要三个 `ChatSession` Panel* 方法作为真实 session 的引擎调用面（否则 `run.go` 的 `processPanelSession` 落不到真实 session），属必要接线，判合理；② `processKillSettleTimeout` 由 const 改 var（仅测试缩短以证明 bounded settle，注释写明生产不改）；③ web log/stop 用 RowAction 图标按钮（与其它表格一致）；④ VS Code 宿主真机截图未做（本环境无 extension host），由 App.test.ts 覆盖；TUI 证据为 tmux 文本抓取。
+- **真机（fake provider，不连真实模型；证据 `$TMPDIR/fb-520`）**：TUI 起两个进程，`/processes` 列出两者+scope note、详情、日志页显示 `panel-log-line`、确认页、stop #2 → 列表只剩 #1 且消息数 7→7、0 条 process-exit 行（不唤醒）；Web 真 gateway + 构建 UI + headless Chrome：GET 两行、隐藏 7s 0 次轮询、可见立即 1 次、日志抽屉 `web-panel-log-line`、stop 后行移除且 0 条 process-exit；截图在 `$TMPDIR/fb-520/shots/*.png`。pooled/subagent 覆盖由 `TestListBackgroundProcessesAggregatesMainAndPooledRunners`（真实 pooled project runner）证明。
+- **合并**：`git merge --ff-only exec-520-process-panel` 落 dev `f0185737`（rebase 至 `48135a0f` 后 ff，26 文件 +3661/−64）；worktree 与同名分支删除，未 push。
