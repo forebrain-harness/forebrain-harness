@@ -1148,7 +1148,7 @@ func TestInPlaceRejectionWithoutWordsStopsTheStream(t *testing.T) {
 			continue
 		}
 		switch {
-		case msg.TextContent() == toolpkg.RejectedStopText && msg.ToolDisplay != nil && msg.ToolDisplay.Body == toolpkg.RejectionStoppedDisplayKey:
+		case msg.TextContent() == toolpkg.RejectedStopText && displayFactsOf(msg.ToolDisplay).Reason == toolpkg.CardReasonRejectionStopped:
 			notRun++
 		case msg.TextContent() == toolpkg.RejectedStopText:
 			refused++
@@ -1253,7 +1253,7 @@ func TestRejectionAfterTheStreamEndsStillStopsTheTurn(t *testing.T) {
 			continue
 		}
 		switch {
-		case msg.TextContent() == toolpkg.RejectedStopText && msg.ToolDisplay != nil && msg.ToolDisplay.Body == toolpkg.RejectionStoppedDisplayKey:
+		case msg.TextContent() == toolpkg.RejectedStopText && displayFactsOf(msg.ToolDisplay).Reason == toolpkg.CardReasonRejectionStopped:
 			notRun++
 		case msg.TextContent() == toolpkg.RejectedStopText:
 			refused++

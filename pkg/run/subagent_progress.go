@@ -4,6 +4,7 @@ package run
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -213,7 +214,11 @@ func subagentStepSummaryOf(row state.Message, cwd string) (subagentStepSummary, 
 func subagentFactsHeader(factsJSON string, meta tool.ToolMeta, cwd string) string {
 	if facts, ok := tool.ParseCardFacts([]byte(strings.TrimSpace(factsJSON))); ok {
 		parts := make([]string, 0, 3)
-		for _, part := range []string{facts.Action, facts.Target, facts.Suffix} {
+		target := strings.TrimSpace(facts.Target)
+		if cwd := strings.TrimSpace(cwd); cwd != "" && filepath.IsAbs(target) {
+			target = tool.DisplayPath(target, cwd)
+		}
+		for _, part := range []string{facts.Action, target, facts.Suffix} {
 			if trimmed := strings.TrimSpace(part); trimmed != "" {
 				parts = append(parts, trimmed)
 			}

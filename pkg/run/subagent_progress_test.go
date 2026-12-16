@@ -60,9 +60,8 @@ func appendToolRow(t *testing.T, store *state.SessionStore, sessionID, callID st
 	}
 	msg := llm.ToolResultMessage(callID, llm.Text("result"))
 	msg.ToolDisplay = &llm.ToolDisplayState{
-		Body:         "result",
-		Summary:      strings.TrimSpace(toolpkg.SummarizeToolStep(evt)),
 		ToolMetaJSON: string(metaJSON),
+		FactsJSON:    string(toolpkg.CardFactsJSON(evt)),
 	}
 	parts := state.MessagePartsJSON(msg, "result")
 	if _, err := store.AppendStructuredMessage(context.Background(), sessionID, llm.RoleTool, "result", "",

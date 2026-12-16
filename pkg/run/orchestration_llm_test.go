@@ -5047,8 +5047,8 @@ func TestDeniedToolResultCarriesItsDisplay(t *testing.T) {
 	if denial.ToolDisplay == nil {
 		t.Fatal("the denial tool result must carry the display the replay draws from")
 	}
-	if got := denial.ToolDisplay.Body; got != toolpkg.DeniedToolDisplayBody("exit_plan_mode", nil, "改成先写测试") {
-		t.Fatalf("denial display body = %q, want the sentence the live card shows", got)
+	if facts := displayFactsOf(denial.ToolDisplay); facts.Status != "denied" || facts.Tool != "exit_plan_mode" || facts.DenyFeedback != "改成先写测试" {
+		t.Fatalf("denial display facts = %+v, want a denied exit_plan_mode carrying the user's words", facts)
 	}
 	var meta struct {
 		ToolName string `json:"tool_name"`
@@ -5130,11 +5130,8 @@ func TestDeliveredReviewDenialCarriesTheHandoffLine(t *testing.T) {
 	if denial.ToolDisplay == nil {
 		t.Fatal("the denial tool result must carry the display the replay draws from")
 	}
-	if got := denial.ToolDisplay.Body; got != toolpkg.PlanReviewDeliveredDisplayKey {
-		t.Fatalf("denial display body = %q, want the delivery drop key", got)
-	}
-	if body := denial.ToolDisplay.Body; strings.Contains(body, "(no output)") || strings.Contains(body, "The plan review you asked for has returned") {
-		t.Fatalf("the display half must not show the empty-refusal or model-facing text: %q", body)
+	if facts := displayFactsOf(denial.ToolDisplay); facts.Status != "denied" || facts.Reason != toolpkg.CardReasonPlanReviewDelivered {
+		t.Fatalf("denial display facts = %+v, want the plan-review-delivered reason", facts)
 	}
 }
 
@@ -5239,17 +5236,14 @@ func TestDeniedToolCallAnnouncesItsSettledStep(t *testing.T) {
 		t.Fatal("the denial tool result must carry the display derived from the denied step")
 	}
 	wantDisplay := toolDisplayState(deniedStep)
-	if denial.ToolDisplay.Body != wantDisplay.Body {
-		t.Fatalf("denial display body = %q, want %q (derived from the denied step)", denial.ToolDisplay.Body, wantDisplay.Body)
-	}
-	if denial.ToolDisplay.Summary != wantDisplay.Summary {
-		t.Fatalf("denial display summary = %q, want %q (derived from the denied step)", denial.ToolDisplay.Summary, wantDisplay.Summary)
+	if denial.ToolDisplay.FactsJSON != wantDisplay.FactsJSON {
+		t.Fatalf("denial display facts = %q, want %q (derived from the denied step)", denial.ToolDisplay.FactsJSON, wantDisplay.FactsJSON)
 	}
 	if denial.ToolDisplay.ToolMetaJSON != wantDisplay.ToolMetaJSON {
 		t.Fatalf("denial display meta = %q, want %q (derived from the denied step)", denial.ToolDisplay.ToolMetaJSON, wantDisplay.ToolMetaJSON)
 	}
-	if got := denial.ToolDisplay.Body; got != toolpkg.DeniedToolDisplayBody("exit_plan_mode", nil, "改成先写测试") {
-		t.Fatalf("denial display body = %q, want the sentence the live card shows", got)
+	if facts := displayFactsOf(denial.ToolDisplay); facts.Status != "denied" || facts.Tool != "exit_plan_mode" || facts.DenyFeedback != "改成先写测试" {
+		t.Fatalf("denial display facts = %+v, want a denied exit_plan_mode carrying the user's words", facts)
 	}
 }
 
@@ -5338,11 +5332,8 @@ func TestDeliveredReviewDenialAnnouncesNoStep(t *testing.T) {
 	if denial.ToolDisplay == nil {
 		t.Fatal("the denial tool result must carry the display the replay draws from")
 	}
-	if got := denial.ToolDisplay.Body; got != toolpkg.PlanReviewDeliveredDisplayKey {
-		t.Fatalf("denial display body = %q, want the delivery drop key", got)
-	}
-	if denial.ToolDisplay.Summary != "" {
-		t.Fatalf("denial display summary = %q, want empty", denial.ToolDisplay.Summary)
+	if facts := displayFactsOf(denial.ToolDisplay); facts.Status != "denied" || facts.Reason != toolpkg.CardReasonPlanReviewDelivered {
+		t.Fatalf("denial display facts = %+v, want the plan-review-delivered reason", facts)
 	}
 	var meta map[string]string
 	if err := json.Unmarshal([]byte(denial.ToolDisplay.ToolMetaJSON), &meta); err != nil {
@@ -7236,12 +7227,15 @@ func TestToolOrchestrationCarriesLiveDiffDisplayIntoToolResult(t *testing.T) {
 	if display == nil {
 		t.Fatal("tool result missing persisted live display")
 	}
-	for _, want := range []string{"turn diff:", "internal/demo.go", "-old", "+new"} {
-		if !strings.Contains(display.Body, want) {
-			t.Fatalf("display body missing %q:\n%s", want, display.Body)
-		}
+	facts := displayFactsOf(display)
+	if facts.Result == nil || facts.Result.File == nil || facts.Result.File.Diff == nil {
+		t.Fatalf("display facts lost the turn diff: %s", display.FactsJSON)
 	}
-	if strings.TrimSpace(display.ToolMetaJSON) == "" || strings.TrimSpace(display.Summary) == "" {
+	diff := facts.Result.File.Diff
+	if !strings.Contains(diff.Path, "internal/demo.go") || !strings.Contains(diff.UnifiedDiff, "-old") || !strings.Contains(diff.UnifiedDiff, "+new") {
+		t.Fatalf("display facts diff = %+v", diff)
+	}
+	if strings.TrimSpace(display.ToolMetaJSON) == "" || strings.TrimSpace(display.FactsJSON) == "" {
 		t.Fatalf("incomplete display metadata: %+v", display)
 	}
 }
@@ -11038,8 +11032,8 @@ func TestCancelledRunDoesNotPreempt(t *testing.T) {
 		if got := result.TextContent(); got != cancelledBeforeStartResultText {
 			t.Fatalf("tool result %d = %q, want the not-started answer", i+2, got)
 		}
-		if result.ToolDisplay == nil || result.ToolDisplay.Body != toolpkg.CancelledBeforeStartDisplayKey {
-			t.Fatalf("tool result %d display = %#v, want the drop key no surface draws", i+2, result.ToolDisplay)
+		if facts := displayFactsOf(result.ToolDisplay); result.ToolDisplay == nil || facts.Status != "not_run" || facts.Reason != toolpkg.CardReasonCancelledBeforeStart {
+			t.Fatalf("tool result %d display = %#v, want the cancelled-before-start not-run facts no surface draws", i+2, result.ToolDisplay)
 		}
 	}
 }
@@ -11130,8 +11124,8 @@ func TestNotRunResultPersistsTheDropKey(t *testing.T) {
 		if !ok {
 			t.Fatalf("the skipped call's row carries no display: %q", row.PartsJSON)
 		}
-		if display.Body != toolpkg.SteerPreemptedDisplayKey {
-			t.Fatalf("display body = %q, want %q", display.Body, toolpkg.SteerPreemptedDisplayKey)
+		if facts, ok := toolpkg.ParseCardFacts([]byte(display.FactsJSON)); !ok || facts.Status != "not_run" || facts.Reason != toolpkg.CardReasonSteerPreempted {
+			t.Fatalf("display facts = %q, want the steer-preempted not-run facts", display.FactsJSON)
 		}
 	}
 	if dropped != 2 {
@@ -11676,14 +11670,14 @@ func TestResumeStoppedAnswersEveryCallAndEndsTheTurn(t *testing.T) {
 	if stopped[0].ToolCallID != "call-1" || stopped[0].TextContent() != toolpkg.RejectedStopText {
 		t.Fatalf("first stopped result = id %q text %q, want call-1 with the stop sentence", stopped[0].ToolCallID, stopped[0].TextContent())
 	}
-	if stopped[0].ToolDisplay == nil || stopped[0].ToolDisplay.Body == toolpkg.RejectionStoppedDisplayKey {
+	if facts := displayFactsOf(stopped[0].ToolDisplay); stopped[0].ToolDisplay == nil || facts.Reason == toolpkg.CardReasonRejectionStopped {
 		t.Fatalf("first stopped result display = %#v, want the refused call's own card", stopped[0].ToolDisplay)
 	}
 	if stopped[1].ToolCallID != "call-2" || stopped[1].TextContent() != toolpkg.RejectedStopText {
 		t.Fatalf("second stopped result = id %q text %q, want call-2 with the stop sentence", stopped[1].ToolCallID, stopped[1].TextContent())
 	}
-	if stopped[1].ToolDisplay == nil || stopped[1].ToolDisplay.Body != toolpkg.RejectionStoppedDisplayKey {
-		t.Fatalf("second stopped result display = %#v, want the hidden key", stopped[1].ToolDisplay)
+	if facts := displayFactsOf(stopped[1].ToolDisplay); stopped[1].ToolDisplay == nil || facts.Status != "not_run" || facts.Reason != toolpkg.CardReasonRejectionStopped {
+		t.Fatalf("second stopped result display = %#v, want the rejection-stopped not-run facts", stopped[1].ToolDisplay)
 	}
 }
 
@@ -11964,8 +11958,8 @@ func TestInPlaceRejectionWithoutWordsStopsTheTurn(t *testing.T) {
 	if stopped[1].ToolCallID != "call-b" || stopped[1].TextContent() != toolpkg.RejectedStopText {
 		t.Fatalf("not-run call result = id %q text %q, want call-b with the same stop sentence", stopped[1].ToolCallID, stopped[1].TextContent())
 	}
-	if stopped[1].ToolDisplay == nil || stopped[1].ToolDisplay.Body != toolpkg.RejectionStoppedDisplayKey {
-		t.Fatalf("not-run display = %#v, want the hidden key", stopped[1].ToolDisplay)
+	if facts := displayFactsOf(stopped[1].ToolDisplay); stopped[1].ToolDisplay == nil || facts.Status != "not_run" || facts.Reason != toolpkg.CardReasonRejectionStopped {
+		t.Fatalf("second stopped result display = %#v, want the rejection-stopped not-run facts", stopped[1].ToolDisplay)
 	}
 }
 
@@ -14221,8 +14215,8 @@ func TestToolDisplayStateCarriesFactsJSON(t *testing.T) {
 		Output:   map[string]any{"stdout": "hello\n", "exit_code": 0},
 	}
 	display := toolDisplayState(evt)
-	if display.Body == "" || display.Summary == "" || display.ToolMetaJSON == "" {
-		t.Fatalf("legacy display fields = %+v, want them all still written", display)
+	if display.FactsJSON == "" || display.ToolMetaJSON == "" {
+		t.Fatalf("display metadata = %+v, want facts and meta written", display)
 	}
 	facts, ok := toolpkg.ParseCardFacts([]byte(display.FactsJSON))
 	if !ok {
@@ -14243,17 +14237,16 @@ func TestNotRunResultsCarryNotRunFacts(t *testing.T) {
 	call := llm.ToolCall{ID: "call-1", Function: llm.FunctionCall{Name: "shell", Arguments: `{}`}}
 	for _, tc := range []struct {
 		name   string
-		body   string
 		reason string
 		result orchestratedToolResult
 	}{
-		{"steer_preempted", toolpkg.SteerPreemptedDisplayKey, toolpkg.CardReasonSteerPreempted, steerPreemptedResult(0, call)},
-		{"cancelled_before_start", toolpkg.CancelledBeforeStartDisplayKey, toolpkg.CardReasonCancelledBeforeStart, notStartedResult(0, call)},
-		{"rejection_stopped", toolpkg.RejectionStoppedDisplayKey, toolpkg.CardReasonRejectionStopped, rejectionStoppedResult(0, call)},
+		{"steer_preempted", toolpkg.CardReasonSteerPreempted, steerPreemptedResult(0, call)},
+		{"cancelled_before_start", toolpkg.CardReasonCancelledBeforeStart, notStartedResult(0, call)},
+		{"rejection_stopped", toolpkg.CardReasonRejectionStopped, rejectionStoppedResult(0, call)},
 	} {
 		display := tc.result.display
-		if display == nil || display.Body != tc.body {
-			t.Fatalf("%s: display = %+v, want the drop key body", tc.name, display)
+		if display == nil {
+			t.Fatalf("%s: display = nil, want facts", tc.name)
 		}
 		facts, ok := toolpkg.ParseCardFacts([]byte(display.FactsJSON))
 		if !ok {
@@ -14266,4 +14259,14 @@ func TestNotRunResultsCarryNotRunFacts(t *testing.T) {
 			t.Fatalf("%s: a never-ran row carries no header or result facts: %+v", tc.name, facts)
 		}
 	}
+}
+
+// displayFactsOf parses the card facts a persisted display state carries, for
+// assertions on facts-only rows.
+func displayFactsOf(display *llm.ToolDisplayState) toolpkg.CardFacts {
+	if display == nil {
+		return toolpkg.CardFacts{}
+	}
+	facts, _ := toolpkg.ParseCardFacts([]byte(display.FactsJSON))
+	return facts
 }

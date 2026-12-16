@@ -203,7 +203,7 @@ func TestStoredMCPFailureReplaysWithItsHeadingAndText(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	reducer := &Reducer{}
-	if count := replayTimelineWithReducer(renderer, nil, toRunEvents(stored.Events), reducer, nil); count != 1 {
+	if count := replayTimelineWithReducer(renderer, nil, toRunEvents(stored.Events), reducer, nil, testStepCards); count != 1 {
 		t.Fatalf("replayed records = %d, want the failure alone", count)
 	}
 	if len(renderer.vm.blocks) != 1 {
@@ -354,7 +354,7 @@ func TestCancelledServerStartupIsNotAFailure(t *testing.T) {
 	if frames := replayTurnErrorEventFrames(evt); len(frames) != 0 {
 		t.Fatalf("a payload with no text produced frames: %+v", frames)
 	}
-	if count := replayTimelineWithReducer(renderer, nil, []event.RunEvent{evt}, reducer, nil); count != 0 {
+	if count := replayTimelineWithReducer(renderer, nil, []event.RunEvent{evt}, reducer, nil, testStepCards); count != 0 {
 		t.Fatalf("a payload with no text replayed %d records", count)
 	}
 	if len(renderer.vm.blocks) != 0 {
@@ -441,14 +441,14 @@ func TestOneErrorCardPerScreenWhenLiveAndReplayBothDrawIt(t *testing.T) {
 	require.Len(t, renderer.vm.blocks, 1)
 
 	// The replay of the same event draws nothing more.
-	require.Equal(t, 1, replayTimelineWithWorkers(renderer, nil, []event.RunEvent{evt}, &Reducer{}, nil, nil))
+	require.Equal(t, 1, replayTimelineWithWorkers(renderer, nil, []event.RunEvent{evt}, &Reducer{}, nil, nil, testStepCards))
 	require.Len(t, renderer.vm.blocks, 1, "the same card was painted twice on one screen")
 	require.Equal(t, "connection refused", renderer.vm.blocks[0].frame.Content)
 
 	// A fresh screen must be able to show it again, or a resumed conversation
 	// would lose the failures in its history.
 	renderer.ViewportResetSession()
-	require.Equal(t, 1, replayTimelineWithWorkers(renderer, nil, []event.RunEvent{evt}, &Reducer{}, nil, nil))
+	require.Equal(t, 1, replayTimelineWithWorkers(renderer, nil, []event.RunEvent{evt}, &Reducer{}, nil, nil, testStepCards))
 	require.Len(t, renderer.vm.blocks, 1)
 	require.Equal(t, evt.ID, renderer.vm.blocks[0].frame.EventID)
 }
@@ -465,7 +465,7 @@ func TestReplayStampsItsCardsWithTheEventIdentity(t *testing.T) {
 		Type:     event.RunEventTurnError,
 		Payload:  json.RawMessage(`{"error":"spawn npx: executable file not found in $PATH","title":"mcp docs","source":"mcp"}`),
 	}
-	require.Equal(t, 1, replayTimelineWithWorkers(renderer, nil, []event.RunEvent{evt}, &Reducer{}, nil, nil))
+	require.Equal(t, 1, replayTimelineWithWorkers(renderer, nil, []event.RunEvent{evt}, &Reducer{}, nil, nil, testStepCards))
 	require.Len(t, renderer.vm.blocks, 1)
 	require.Equal(t, evt.ID, renderer.vm.blocks[0].frame.EventID)
 }

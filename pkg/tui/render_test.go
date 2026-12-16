@@ -649,7 +649,7 @@ func TestRenderTurnDiffCard_RendersAnEscalatedFence(t *testing.T) {
 			UnifiedDiff: "@@ -2,7 +2,7 @@\n # Plan\n \n ```bash\n-make build\n+make build test\n ```\n tail",
 		}},
 	}
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	if !strings.Contains(body, "````diff") {
 		t.Fatalf("the formatter did not escalate the fence:\n%s", body)
 	}
@@ -691,7 +691,7 @@ func TestRenderTurnDiffCardIgnoresDiagnosticsTextInsideTheDiff(t *testing.T) {
 			"+new note\n" +
 			" ```\n",
 	}
-	body, _ := tool.FormatToolStepResult(tool.StepEvent{
+	body, _ := cardBodyForTest(tool.StepEvent{
 		Kind:     event.RunEventToolCompleted,
 		ToolName: "edit_file",
 		Input:    map[string]any{"file_path": "/w/notes.md"},
@@ -712,7 +712,7 @@ func TestRenderTurnDiffCardIgnoresDiagnosticsTextInsideTheDiff(t *testing.T) {
 
 	// A real diagnostics section still renders, and the quoted text cannot
 	// outrank it: the reader stops at the turn diff's own end.
-	body, _ = tool.FormatToolStepResult(tool.StepEvent{
+	body, _ = cardBodyForTest(tool.StepEvent{
 		Kind:     event.RunEventToolCompleted,
 		ToolName: "edit_file",
 		Input:    map[string]any{"file_path": "/w/notes.md"},
@@ -834,7 +834,7 @@ func TestExtractFencedSectionKeepsStdoutWhenFenceEscalates(t *testing.T) {
 		ToolName: "shell",
 		Output:   map[string]any{"stdout": stdout, "stderr": stderr, "exit_code": 1},
 	}
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	if !strings.Contains(body, "````text") {
 		t.Fatalf("the formatter did not escalate the stdout fence:\n%s", body)
 	}
@@ -1019,7 +1019,7 @@ func TestToolOutputCardAlignsFirstRowWithRest(t *testing.T) {
 	stdout := "  GET     /api/chat/sessions\n" +
 		"  POST    /api/chat/sessions\n" +
 		"  GET     /api/chat/sessions/:id\n"
-	body, _ := tool.FormatToolStepResult(tool.StepEvent{
+	body, _ := cardBodyForTest(tool.StepEvent{
 		ToolName: "shell",
 		Kind:     "tool_completed",
 		Input:    map[string]any{"command": `grep -E '/api/chat' "$TMPDIR/forebrain-run/gw.log"`},
@@ -1093,7 +1093,7 @@ func TestSummaryToolBodyPeerSend(t *testing.T) {
 			Input:    map[string]any{"to": "proj-ff", "message": message},
 			Output:   map[string]any{"output": answer},
 		}
-		body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+		body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 		return Frame{Kind: FrameTool, Title: "peer_send", Final: true, Content: body, ToolMeta: tool.BuildToolMeta(evt)}
 	}
 	const message = "first line\nsecond line\nthird line\nfourth line"
@@ -1147,7 +1147,7 @@ func TestPeerSendCardBodyRendersMessageAndResult(t *testing.T) {
 		Input:    map[string]any{"to": "proj-ff", "message": "first line\nsecond line\nthird line\nfourth line"},
 		Output:   map[string]any{"output": `{"status":"delivered","to":"proj-ff","peer_status":"idle"}`},
 	}
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	f := Frame{Kind: FrameTool, Title: "peer_send", Final: true, Content: body, ToolMeta: tool.BuildToolMeta(evt)}
 	painted := make([]string, 0)
 	for _, line := range renderFrameLines(f, 120, DiffThemeDark, 0) {
@@ -1183,7 +1183,7 @@ const peerListRosterAnswer = `{"self":"parent","agents":[` +
 func peerListCardLines(t *testing.T, output string, width int) (live, replayed []string) {
 	t.Helper()
 	evt := tool.StepEvent{Kind: tool.StepKindToolCompleted, ToolName: "peer_list", Output: map[string]any{"output": output}}
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	meta := tool.BuildToolMeta(evt)
 	for _, content := range []string{body, output} {
 		f := Frame{Kind: FrameTool, Title: "peer_list", Final: true, Content: content, ToolMeta: meta}
@@ -1300,7 +1300,7 @@ func TestPeerListCardSaysWhenNobodyIsReachable(t *testing.T) {
 // tool body previews behind a click.
 func TestPeerListCardShowsTheRosterUnfolded(t *testing.T) {
 	evt := tool.StepEvent{Kind: tool.StepKindToolCompleted, ToolName: "peer_list", Output: map[string]any{"output": peerListRosterAnswer}}
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	vm := viewModel{}
 	b := vm.append(Frame{Kind: FrameTool, Title: "peer_list", Final: true, Content: body, ToolMeta: tool.BuildToolMeta(evt)})
 	full := renderBlockFull(b, 120, DiffThemeDark, 0)
@@ -1339,7 +1339,7 @@ func toolCardBody(t *testing.T, title, content string, width int) []string {
 // — and never shows the JSON or the envelope around it.
 func TestGenericToolCardReadsItsAnswer(t *testing.T) {
 	live := func(output map[string]any) string {
-		body, _ := tool.FormatToolStepResult(tool.StepEvent{Kind: tool.StepKindToolCompleted, ToolName: "SendMessage", Output: output}, tool.DefaultMaxFormattedBody)
+		body, _ := cardBodyForTest(tool.StepEvent{Kind: tool.StepKindToolCompleted, ToolName: "SendMessage", Output: output}, tool.DefaultMaxFormattedBody)
 		return body
 	}
 	sendAnswer := `{"success":true,"message":"Resuming agent aacb0c9","resumedAgentId":"aacb0c98b12b26520","pin":{"id":"aacb0c98b12b26520","ref":"13d70d"}}`
@@ -1606,7 +1606,7 @@ func TestShellDiffCardShowsOutputThenFiles(t *testing.T) {
 			},
 		},
 	}
-	body, trunc := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, trunc := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	if trunc {
 		t.Fatal("unexpected truncation")
 	}
@@ -1663,7 +1663,7 @@ func TestShellDiffCardWithoutStdoutStartsWithTheFirstFile(t *testing.T) {
 			},
 		},
 	}
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	block, ok := renderShellDiffCard(body, DiffThemeDark, termWidthOrDefault())
 	if !ok {
 		t.Fatalf("renderShellDiffCard rejected an apply_patch body:\n%s", body)
@@ -1680,7 +1680,7 @@ func TestShellCardWithoutDiffBlocksIsUnchanged(t *testing.T) {
 		ToolName: "shell",
 		Output:   map[string]any{"stdout": "plain output\n", "exit_code": 0},
 	}
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	if _, ok := renderShellDiffCard(body, DiffThemeDark, termWidthOrDefault()); ok {
 		t.Fatalf("renderShellDiffCard accepted an ordinary shell body:\n%s", body)
 	}
@@ -1701,13 +1701,13 @@ func TestShellDiffFrameFoldsLikeAnEditCard(t *testing.T) {
 			},
 		},
 	}
-	withBlocks, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	withBlocks, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	plainEvt := tool.StepEvent{
 		Kind:     event.RunEventToolCompleted,
 		ToolName: "shell",
 		Output:   map[string]any{"stdout": "plain\n", "exit_code": 0},
 	}
-	withoutBlocks, _ := tool.FormatToolStepResult(plainEvt, tool.DefaultMaxFormattedBody)
+	withoutBlocks, _ := cardBodyForTest(plainEvt, tool.DefaultMaxFormattedBody)
 
 	diffFrame := Frame{Kind: FrameTool, Title: "shell", Content: withBlocks}
 	if got := toolFrameMaxLines(diffFrame); got != 30 {
@@ -1903,12 +1903,12 @@ func TestBlockLayoutWidthIsTheRenderersOwn(t *testing.T) {
 	t.Cleanup(func() { setForcedTermSize(0, 0) })
 
 	long := strings.Repeat("宽度来自参数而不是终端 the width comes from the argument ", 6)
-	shellBody, _ := tool.FormatToolStepResult(tool.StepEvent{
+	shellBody, _ := cardBodyForTest(tool.StepEvent{
 		Kind: event.RunEventToolCompleted, ToolName: "shell",
 		Input:  map[string]any{"command": "echo long"},
 		Output: map[string]any{"stdout": long + "\n" + long, "exit_code": 0},
 	}, tool.DefaultMaxFormattedBody)
-	shellDiffBody, _ := tool.FormatToolStepResult(tool.StepEvent{
+	shellDiffBody, _ := cardBodyForTest(tool.StepEvent{
 		Kind: event.RunEventToolCompleted, ToolName: "shell",
 		Output: map[string]any{
 			"stdout": long, "exit_code": 0,
@@ -2126,7 +2126,7 @@ func TestMemorySearchCardBodyPathDoesNotWearTheHeaderAccent(t *testing.T) {
 		"queries": queries,
 		"path":    "/Users/doudou/.forebrain/workspace/memories/projects/-Users-doudou-workspace-unionj-cloud-forebrain-harness",
 	}
-	body, _ := tool.FormatToolStepResult(tool.StepEvent{
+	body, _ := cardBodyForTest(tool.StepEvent{
 		Kind:     tool.StepKindToolCompleted,
 		ToolName: "memories_search",
 		Input:    input,
@@ -2784,7 +2784,7 @@ func TestPeerSendCardRendersMessageMarkdownAndFolds(t *testing.T) {
 		Input:    map[string]any{"to": "proj-ff", "message": "# head\n\n- one\n- two\n- three\n- four"},
 		Output:   map[string]any{"output": `{"status":"delivered","to":"proj-ff","peer_status":"idle"}`},
 	}
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	f := Frame{Kind: FrameTool, Title: "peer_send", Final: true, Content: body, ToolMeta: tool.BuildToolMeta(evt)}
 
 	full, _ := renderFrameLinesWithAgents(f, 80, DiffThemeDark, 0)

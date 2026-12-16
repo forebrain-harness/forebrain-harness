@@ -1802,7 +1802,7 @@ func TestReducerMapsSubagentLifecycleSystemMessage(t *testing.T) {
 func subagentStepMessage(stepID string, evt tool.StepEvent) Message {
 	evt.StepID = strings.TrimSpace(stepID)
 	meta := tool.BuildToolMeta(evt)
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	return Message{
 		Kind:      MsgKindTool,
 		StepID:    stepID,
@@ -7412,7 +7412,7 @@ func replayDeliverableBlocks(t *testing.T, turns []state.Message) []Frame {
 	renderer := NewRenderer(nil, nil)
 	renderer.EnableViewportMode()
 	t.Cleanup(renderer.DisableViewportMode)
-	replayTimelineWithWorkers(renderer, turns, nil, &Reducer{}, nil, nil)
+	replayTimelineWithWorkers(renderer, turns, nil, &Reducer{}, nil, nil, testStepCards)
 	var frames []Frame
 	for _, block := range renderer.vm.blocks {
 		frames = append(frames, block.frame)

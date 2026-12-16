@@ -16175,7 +16175,7 @@ func TestDeclinedAskCardDrawsTheQuestionsNotTheClarifyText(t *testing.T) {
 		},
 	}}, "The user wants to clarify these questions.")
 	meta := tool.BuildToolMeta(evt)
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	frame := Frame{
 		Kind: FrameTool, Title: meta.ToolName, Content: body, Final: true, ToolMeta: meta,
 	}
@@ -18541,7 +18541,7 @@ func TestRendererSkillReadCardUsesDedicatedHeaderAndProjectRelativeSource(t *tes
 		Category: "skill", SkillName: "review", SkillPath: skillPath, Origin: "llm-read",
 		Duration: 50 * time.Millisecond,
 	}
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	var out bytes.Buffer
 	r := NewRenderer(&out, &out).WithWorkingDir(nested)
 	r.renderCompactFrame(Frame{
@@ -18577,7 +18577,7 @@ func TestRendererSkillReadCardKeepsExternalSourceAbsolute(t *testing.T) {
 		Kind: event.RunEventToolCompleted, StepID: "read-skill-2", ToolName: "read_file",
 		Category: "skill", SkillName: "review", SkillPath: external, Origin: "llm-read",
 	}
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	var out bytes.Buffer
 	r := NewRenderer(&out, &out).WithWorkingDir(project)
 	r.renderCompactFrame(Frame{
@@ -18600,7 +18600,7 @@ func TestRendererFailedSkillReadUsesErrorMarkerColorAndBody(t *testing.T) {
 		Category: "skill", SkillName: "review", SkillPath: "/skills/review/SKILL.md",
 		Origin: "llm-read", Error: rawErr,
 	}
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	var out bytes.Buffer
 	r := NewRenderer(&out, &out).WithWorkingDir(t.TempDir())
 	r.renderCompactFrame(Frame{
@@ -18638,7 +18638,7 @@ func TestRendererFailedSkillReadUsesErrorMarkerColorAndBody(t *testing.T) {
 func renderExplicitSkillStepCard(t *testing.T, evt tool.StepEvent) (string, string) {
 	t.Helper()
 	meta := tool.BuildToolMeta(evt)
-	body, _ := tool.FormatToolStepResult(evt, tool.DefaultMaxFormattedBody)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
 	var out bytes.Buffer
 	NewRenderer(&out, &out).renderCompactFrame(Frame{
 		Kind:     FrameTool,
@@ -20680,7 +20680,7 @@ func TestToolDisplayHeaderRefusedMemoryToolsDoNotClaimSuccess(t *testing.T) {
 // "chatibs_claw_client" came out as "chatibsclawclient" — a quote of a line the
 // file does not contain.
 func TestRendererMemoryToolOutputRendersMarkdown(t *testing.T) {
-	body, _ := tool.FormatToolStepResult(tool.StepEvent{
+	body, _ := cardBodyForTest(tool.StepEvent{
 		Kind:     tool.StepKindToolCompleted,
 		ToolName: "memories_search",
 		Input:    map[string]any{"queries": []any{"commit all changes"}},
@@ -20739,7 +20739,7 @@ func TestRendererMemoryToolOutputRendersMarkdown(t *testing.T) {
 // wrapped row told the reader the file held a line it does not — here, a second
 // line reading "nt".
 func TestRendererQuotedMemoryLineKeepsOneMarkerWhenItWraps(t *testing.T) {
-	body, _ := tool.FormatToolStepResult(tool.StepEvent{
+	body, _ := cardBodyForTest(tool.StepEvent{
 		Kind:     tool.StepKindToolCompleted,
 		ToolName: "memories_search",
 		Input:    map[string]any{"queries": []any{"chatibs_claw_client"}},
@@ -20797,7 +20797,7 @@ func TestRendererMemorySearchHeaderShowsEveryQueryAndEmptyBodySaysNoOutput(t *te
 		anyQueries = append(anyQueries, query)
 	}
 	input := map[string]any{"queries": anyQueries, "path": "MEMORY.md", "match_mode": map[string]any{"type": "any"}}
-	body, _ := tool.FormatToolStepResult(tool.StepEvent{
+	body, _ := cardBodyForTest(tool.StepEvent{
 		Kind:     tool.StepKindToolCompleted,
 		ToolName: "memories_search",
 		Input:    input,
@@ -20849,7 +20849,7 @@ func TestRendererMemorySearchHeaderShowsEveryQueryAndEmptyBodySaysNoOutput(t *te
 func TestRendererMemorySearchMarkStaysVisibleInsideAHeading(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	input := map[string]any{"queries": []any{"审批覆盖层"}}
-	body, _ := tool.FormatToolStepResult(tool.StepEvent{
+	body, _ := cardBodyForTest(tool.StepEvent{
 		Kind: tool.StepKindToolCompleted, ToolName: "memories_search", Input: input,
 		Output: map[string]any{"output": map[string]any{
 			"queries": []any{"审批覆盖层"}, "truncated": false,
@@ -21215,7 +21215,7 @@ func TestWebFetchToolBodyRendersOnlyFetchedMarkdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	liveBody, truncated := tool.FormatToolStepResult(tool.StepEvent{
+	liveBody, truncated := cardBodyForTest(tool.StepEvent{
 		Kind:     tool.StepKindToolCompleted,
 		ToolName: "web_fetch",
 		Input:    map[string]any{"url": "https://example.com/api"},
@@ -28387,7 +28387,7 @@ func TestViewportCollapsedMemoryNotePreservesMarkdownRendering(t *testing.T) {
 func TestViewportCollapsedMemorySearchPreservesMarkdownRendering(t *testing.T) {
 	vm := viewModel{}
 	input := map[string]any{"queries": []any{"deploy"}, "context_lines": float64(3), "cursor": "0"}
-	content, _ := tool.FormatToolStepResult(tool.StepEvent{
+	content, _ := cardBodyForTest(tool.StepEvent{
 		Kind:     tool.StepKindToolCompleted,
 		ToolName: "memories_search",
 		Input:    input,

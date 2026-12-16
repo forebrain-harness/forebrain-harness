@@ -1178,7 +1178,7 @@ func TestReplayTurnsToRendererUsesPersistedToolTimingAndStructuredMetadata(t *te
 	if frame.Content == toolBody || strings.Contains(frame.Content, `{"stdout"`) {
 		t.Fatalf("replay exposed raw shell result JSON: %q", frame.Content)
 	}
-	wantBody, _ := tool.FormatToolStepResult(tool.StepEvent{
+	wantBody, _ := cardBodyForTest(tool.StepEvent{
 		Kind:     tool.StepKindToolCompleted,
 		ToolName: "shell",
 		Input:    map[string]any{"command": "printf TODO"},
@@ -1629,7 +1629,7 @@ func TestReplaySubagentFromWorkerTranscriptMatchesEventReplay(t *testing.T) {
 		renderer := NewRenderer(nil, nil)
 		renderer.viewportMode = true
 		renderer.composerSuppressed = true
-		replayTimelineWithWorkers(renderer, nil, events, &Reducer{}, nil, transcripts)
+		replayTimelineWithWorkers(renderer, nil, events, &Reducer{}, nil, transcripts, testStepCards)
 		vm := renderer.perAgentVM[agentID]
 		if vm == nil {
 			t.Fatal("replayed subagent view is empty")
@@ -1695,7 +1695,7 @@ func TestReplaySettlesAStoppedSubagentsWaitingCardAway(t *testing.T) {
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
 	replayTimelineWithReducer(renderer, []state.Message{parent, issued},
-		[]event.RunEvent{spawn, started, completed, ended}, &Reducer{}, nil)
+		[]event.RunEvent{spawn, started, completed, ended}, &Reducer{}, nil, testStepCards)
 
 	vm := renderer.perAgentVM[agentID]
 	if vm == nil {
@@ -1910,7 +1910,7 @@ func TestReplaySubagentWorkerBodyDrawsEveryBlock(t *testing.T) {
 			renderer.viewportMode = true
 			renderer.composerSuppressed = true
 			replayTimelineWithWorkers(renderer, nil, tc.events, &Reducer{}, nil,
-				map[string][]state.Message{workerID: tc.rows})
+				map[string][]state.Message{workerID: tc.rows}, testStepCards)
 			vm := renderer.perAgentVM[agentID]
 			if vm == nil {
 				t.Fatal("replayed subagent view is empty")
@@ -2007,7 +2007,7 @@ func TestReplaySubagentWorkerBodyWorkedLineClosesTheView(t *testing.T) {
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
 	replayTimelineWithWorkers(renderer, nil, events, (&Reducer{}).WithTracker(NewTracker()), nil,
-		map[string][]state.Message{workerID: rows})
+		map[string][]state.Message{workerID: rows}, testStepCards)
 
 	vm := renderer.perAgentVM[agentID]
 	if vm == nil {
@@ -2475,7 +2475,7 @@ func TestReplayTimelineRendersPlanCardForSessionTodoRow(t *testing.T) {
 	replayTimelineWithReducer(renderer, []state.Message{
 		{Role: "assistant", PartsJSON: assistantParts},
 		{Role: "tool", Content: body, PartsJSON: toolParts, ToolMetaJSON: string(metaJSON)},
-	}, nil, reducer, planUpdates)
+	}, nil, reducer, planUpdates, testStepCards)
 	flushReplayReducer(renderer, reducer)
 
 	var plan *Frame
@@ -2517,7 +2517,7 @@ func TestReplayTimelineKeepsFailedSessionTodoCard(t *testing.T) {
 	replayTimelineWithReducer(renderer, []state.Message{
 		{Role: "assistant", PartsJSON: assistantParts},
 		{Role: "tool", Content: body, PartsJSON: toolParts, ToolMetaJSON: string(metaJSON)},
-	}, nil, reducer, nil)
+	}, nil, reducer, nil, testStepCards)
 	flushReplayReducer(renderer, reducer)
 
 	var toolCard *Frame
@@ -2558,7 +2558,7 @@ func TestReplayTimelineKeepsSessionTodoCardWithoutPlanEvent(t *testing.T) {
 	replayTimelineWithReducer(renderer, []state.Message{
 		{Role: "assistant", PartsJSON: assistantParts},
 		{Role: "tool", Content: body, PartsJSON: toolParts, ToolMetaJSON: string(metaJSON)},
-	}, nil, reducer, nil)
+	}, nil, reducer, nil, testStepCards)
 	flushReplayReducer(renderer, reducer)
 
 	var toolCard *Frame
@@ -2589,7 +2589,7 @@ func TestReplayTimelineRoutesSubagentPlanEventIntoItsView(t *testing.T) {
 	renderer.EnableViewportMode()
 	t.Cleanup(renderer.DisableViewportMode)
 	reducer := &Reducer{}
-	replayTimelineWithReducer(renderer, nil, events, reducer, nil)
+	replayTimelineWithReducer(renderer, nil, events, reducer, nil, testStepCards)
 	flushReplayReducer(renderer, reducer)
 
 	// A subagent's plan frame is retained in that subagent's own view, never
@@ -2653,7 +2653,7 @@ func replayTurnsWithReducer(renderer *Renderer, turns []state.Message, reducer *
 	callIndex, _ := buildToolCallIndex(turns)
 	subagentCalls := turn.SubagentCallsInTranscript(turns)
 	for _, turn := range turns {
-		replayTurnWithReducer(renderer, reducer, turn, callIndex, subagentCalls, nil)
+		replayTurnWithReducer(renderer, reducer, turn, callIndex, subagentCalls, nil, testStepCards)
 	}
 }
 
@@ -2678,7 +2678,7 @@ func replaySubagentRunEventsWithReducer(renderer *Renderer, events []event.RunEv
 	}
 	count := 0
 	for _, evt := range events {
-		msg, ok := replaySubagentRunEventMessage(evt)
+		msg, ok := replaySubagentRunEventMessage(evt, testStepCards)
 		if !ok {
 			continue
 		}
@@ -2737,7 +2737,7 @@ func replayedTimelineOrder(t *testing.T, turns []state.Message, events []event.R
 	renderer.EnableViewportMode()
 	t.Cleanup(renderer.DisableViewportMode)
 	reducer := &Reducer{}
-	replayTimelineWithReducer(renderer, turns, events, reducer, nil)
+	replayTimelineWithReducer(renderer, turns, events, reducer, nil, testStepCards)
 	flushReplayReducer(renderer, reducer)
 	out := make([]string, 0, len(renderer.vm.blocks))
 	for _, block := range renderer.vm.blocks {
@@ -2877,7 +2877,7 @@ func TestReplayTimelinePutsThePlanReviewCardBetweenTheApprovalLines(t *testing.T
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, turns, events, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, turns, events, &Reducer{}, nil, testStepCards)
 
 	asked, card, approved, tool := -1, -1, -1, -1
 	seq := make([]string, 0, len(renderer.vm.blocks))
@@ -2951,7 +2951,7 @@ func TestReplayDrawsNoCardForCanceledExitGate(t *testing.T) {
 	renderer.composerSuppressed = true
 	// The gate record paints nothing of its own, and the call draws no card:
 	// only the decision counts as a replayed record here.
-	if got := replayTimelineWithReducer(renderer, turns, events, &Reducer{}, nil); got != 1 {
+	if got := replayTimelineWithReducer(renderer, turns, events, &Reducer{}, nil, testStepCards); got != 1 {
 		t.Fatalf("replayed records = %d, want the decision alone", got)
 	}
 
@@ -3030,7 +3030,7 @@ func TestReplayDropsCanceledExitGateSettledRow(t *testing.T) {
 			renderer := NewRenderer(nil, nil)
 			renderer.viewportMode = true
 			renderer.composerSuppressed = true
-			replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil)
+			replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil, testStepCards)
 
 			var card *Frame
 			for i := range renderer.vm.blocks {
@@ -3094,7 +3094,7 @@ func TestReplayPlacesCardlessGateConfirmationAfterItsCall(t *testing.T) {
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
 	reducer := &Reducer{}
-	replayTimelineWithReducer(renderer, turns, events, reducer, nil)
+	replayTimelineWithReducer(renderer, turns, events, reducer, nil, testStepCards)
 	flushReplayReducer(renderer, reducer)
 
 	enterCard, exitCall, canceled := -1, -1, -1
@@ -3167,7 +3167,7 @@ func TestReplayCardlessGateDecisionPrecedesItsSettledCard(t *testing.T) {
 			renderer.viewportMode = true
 			renderer.composerSuppressed = true
 			reducer := &Reducer{}
-			replayTimelineWithReducer(renderer, turns, events, reducer, nil)
+			replayTimelineWithReducer(renderer, turns, events, reducer, nil, testStepCards)
 			flushReplayReducer(renderer, reducer)
 
 			exitCall, line, card := -1, -1, -1
@@ -3245,7 +3245,7 @@ func TestReplayDeliveredReviewKeepsTheRevisedTurnBelowIt(t *testing.T) {
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
 	reducer := &Reducer{}
-	replayTimelineWithReducer(renderer, turns, events, reducer, nil)
+	replayTimelineWithReducer(renderer, turns, events, reducer, nil, testStepCards)
 	flushReplayReducer(renderer, reducer)
 
 	planText, asked, reviewCard, revised, approved, exitCard := -1, -1, -1, -1, -1, -1
@@ -3309,7 +3309,7 @@ func TestReplaySealsTheResponseThatIssuedACardlessGate(t *testing.T) {
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
 	reducer := &Reducer{}
-	replayTimelineWithReducer(renderer, turns, nil, reducer, nil)
+	replayTimelineWithReducer(renderer, turns, nil, reducer, nil, testStepCards)
 	flushReplayReducer(renderer, reducer)
 
 	var got []string
@@ -3356,7 +3356,7 @@ func TestReplayDropsTheCallAQueuedMessageTookTheTurnFrom(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil, testStepCards)
 
 	var cards []string
 	for i := range renderer.vm.blocks {
@@ -3391,7 +3391,7 @@ func TestReplayDropsTheCallACancelledTurnNeverStarted(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil, testStepCards)
 
 	var cards []string
 	for i := range renderer.vm.blocks {
@@ -3424,7 +3424,7 @@ func TestReplayDropsTheSkippedExitPlanGateCall(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil, testStepCards)
 
 	cards := 0
 	for i := range renderer.vm.blocks {
@@ -3453,7 +3453,7 @@ func TestResumeRebuildsCanceledCardForNonGateOrphan(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil, testStepCards)
 
 	cards := 0
 	for _, block := range renderer.vm.blocks {
@@ -3493,7 +3493,7 @@ func TestResumeDoesNotRebuildACardForAToolCallThatRan(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil, testStepCards)
 
 	for _, block := range renderer.vm.blocks {
 		if block.frame.Kind == FrameTool && block.frame.ToolMeta.Status == "canceled" {
@@ -3516,7 +3516,7 @@ func TestResumeRebuildsOneCanceledCardForADuplicatedOrphanCall(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil, testStepCards)
 
 	cards := 0
 	for _, block := range renderer.vm.blocks {
@@ -3545,7 +3545,7 @@ func TestResumeReplaysAConfirmationWithNoResolvableToolStep(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, turns, events, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, turns, events, &Reducer{}, nil, testStepCards)
 
 	lines := 0
 	for _, block := range renderer.vm.blocks {
@@ -3591,7 +3591,7 @@ func TestResumePlacesAnApprovedConfirmationOnTheCallItAuthorised(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, turns, events, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, turns, events, &Reducer{}, nil, testStepCards)
 
 	line, card := -1, -1
 	for i, block := range renderer.vm.blocks {
@@ -3631,7 +3631,7 @@ func TestResumeKeepsACanceledBatchInTheOrderItWasIssued(t *testing.T) {
 		renderer := NewRenderer(nil, nil)
 		renderer.viewportMode = true
 		renderer.composerSuppressed = true
-		replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil)
+		replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil, testStepCards)
 		got := []string(nil)
 		for _, block := range renderer.vm.blocks {
 			if block.frame.Kind == FrameTool {
@@ -3660,7 +3660,7 @@ func TestCanceledCardSaysTheCallWasRunningNotThatItRan(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil, testStepCards)
 
 	for _, block := range renderer.vm.blocks {
 		if block.frame.Kind != FrameTool {
@@ -3688,7 +3688,7 @@ func TestResumeDoesNotRebuildACardForAnInterruptedDispatch(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil, testStepCards)
 
 	for _, block := range renderer.vm.blocks {
 		if block.frame.Kind == FrameTool || block.frame.Kind == FrameFanout {
@@ -3791,7 +3791,7 @@ func TestResumeKeepsASubagentConfirmationInItsOwnView(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, []state.Message{{RowID: 1, Role: "user", Content: "run the tests", CreatedAt: 99}}, events, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, []state.Message{{RowID: 1, Role: "user", Content: "run the tests", CreatedAt: 99}}, events, &Reducer{}, nil, testStepCards)
 
 	vm := renderer.perAgentVM[agentID]
 	if vm == nil {
@@ -3846,7 +3846,7 @@ func TestReplayTimelineRebuildsCompactionCards(t *testing.T) {
 	renderer.EnableViewportMode()
 	t.Cleanup(renderer.DisableViewportMode)
 	reducer := &Reducer{}
-	replayTimelineWithReducer(renderer, turns, events, reducer, nil)
+	replayTimelineWithReducer(renderer, turns, events, reducer, nil, testStepCards)
 	flushReplayReducer(renderer, reducer)
 
 	var order []string
@@ -3898,7 +3898,7 @@ func TestReplayTimelineDrawsAGoalWhereItHappened(t *testing.T) {
 	renderer.EnableViewportMode()
 	t.Cleanup(renderer.DisableViewportMode)
 	reducer := &Reducer{}
-	replayTimelineWithReducer(renderer, turns, events, reducer, nil)
+	replayTimelineWithReducer(renderer, turns, events, reducer, nil, testStepCards)
 	flushReplayReducer(renderer, reducer)
 
 	var order []string
@@ -3945,7 +3945,7 @@ func TestResumeClosesEveryRunWithItsWorkedLine(t *testing.T) {
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
 	reducer := &Reducer{}
-	replayTimelineWithReducer(renderer, turns, nil, reducer, nil)
+	replayTimelineWithReducer(renderer, turns, nil, reducer, nil, testStepCards)
 	flushReplayReducer(renderer, reducer)
 
 	var got []string
@@ -4079,7 +4079,7 @@ func TestResumedWorkedLineCarriesItsChecklistAndIsTheDrawerEntry(t *testing.T) {
 
 	r := newPlanDrawerScreen(t, 120, 40)
 	reducer := &Reducer{}
-	replayTimelineWithReducer(r, turns, events, reducer, []event.PlanUpdatedPayload{plan})
+	replayTimelineWithReducer(r, turns, events, reducer, []event.PlanUpdatedPayload{plan}, testStepCards)
 	flushReplayReducer(r, reducer)
 
 	var titles []string
@@ -4124,7 +4124,7 @@ func TestReplayClosesASilentFailedRunAfterItsError(t *testing.T) {
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
 	reducer := &Reducer{}
-	replayTimelineWithReducer(renderer, turns, events, reducer, nil)
+	replayTimelineWithReducer(renderer, turns, events, reducer, nil, testStepCards)
 	flushReplayReducer(renderer, reducer)
 
 	var got []string
@@ -4181,7 +4181,7 @@ func TestReplayRendersTheSessionFactSpread(t *testing.T) {
 	renderer.EnableViewportMode()
 	t.Cleanup(renderer.DisableViewportMode)
 	reducer := &Reducer{}
-	replayTimelineWithReducer(renderer, turns, events, reducer, nil)
+	replayTimelineWithReducer(renderer, turns, events, reducer, nil, testStepCards)
 	flushReplayReducer(renderer, reducer)
 
 	var kinds []string
@@ -4263,7 +4263,7 @@ func TestReplayedSubagentSendCardIsBuiltFromFacts(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, turns, events, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, turns, events, &Reducer{}, nil, testStepCards)
 
 	var card *Frame
 	for i := range renderer.vm.blocks {
@@ -4395,7 +4395,7 @@ func TestReapedExecutionSettlesItsOwnCardOnLiveResume(t *testing.T) {
 	replayRenderer := NewRenderer(nil, nil)
 	replayRenderer.viewportMode = true
 	replayRenderer.composerSuppressed = true
-	replayTimelineWithReducer(replayRenderer, turns, fullEvents, &Reducer{}, nil)
+	replayTimelineWithReducer(replayRenderer, turns, fullEvents, &Reducer{}, nil, testStepCards)
 	var replayCard Frame
 	replayCards := 0
 	for i := range replayRenderer.vm.blocks {
@@ -4464,7 +4464,7 @@ func TestReplayedQueryRowSettlesWhenItsEndCameFirst(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithReducer(renderer, turns, events, &Reducer{}, nil)
+	replayTimelineWithReducer(renderer, turns, events, &Reducer{}, nil, testStepCards)
 
 	var card *Frame
 	for i := range renderer.vm.blocks {
@@ -4893,7 +4893,7 @@ func TestReplayBindsAContinuationToItsContinueCard(t *testing.T) {
 	renderer.EnableViewportMode()
 	t.Cleanup(renderer.DisableViewportMode)
 	reducer := &Reducer{}
-	replayTimelineWithReducer(renderer, turns, events, reducer, nil)
+	replayTimelineWithReducer(renderer, turns, events, reducer, nil, testStepCards)
 	flushReplayReducer(renderer, reducer)
 	var cards []string
 	for _, block := range renderer.vm.blocks {
@@ -4915,7 +4915,7 @@ func TestReplaySubagentViewKeepsEachExecutionsRowsInItsOwnPlace(t *testing.T) {
 	renderer := NewRenderer(nil, nil)
 	renderer.viewportMode = true
 	renderer.composerSuppressed = true
-	replayTimelineWithWorkers(renderer, turns, events, &Reducer{}, nil, workers)
+	replayTimelineWithWorkers(renderer, turns, events, &Reducer{}, nil, workers, testStepCards)
 	vm := renderer.perAgentVM[agentID]
 	if vm == nil {
 		t.Fatal("replayed subagent view is empty")
@@ -4964,7 +4964,7 @@ func TestReplayContinueCardNamesTheSubagentsLastCall(t *testing.T) {
 	renderer.EnableViewportMode()
 	t.Cleanup(renderer.DisableViewportMode)
 	reducer := &Reducer{}
-	replayTimelineWithWorkers(renderer, turns, events, reducer, nil, workers)
+	replayTimelineWithWorkers(renderer, turns, events, reducer, nil, workers, testStepCards)
 	flushReplayReducer(renderer, reducer)
 	for _, block := range renderer.vm.blocks {
 		f := block.frame
@@ -5004,7 +5004,7 @@ func TestReplayFailedToolRowReadsTheBareReason(t *testing.T) {
 	callIndex := map[string]replayToolCall{
 		"call-1": {name: "peer_send", args: `{"to":"forebrain-harness-70","message":"hi"}`},
 	}
-	msg, name, ok := replayToolMessage(turn, tool.ToolMeta{ToolName: "peer_send"}, callIndex, nil)
+	msg, name, ok := replayToolMessage(turn, tool.ToolMeta{ToolName: "peer_send"}, callIndex, nil, testStepCards)
 	if !ok {
 		t.Fatal("a failed tool row must replay a card")
 	}
@@ -5925,7 +5925,7 @@ func TestReplayWithholdsTheGroupOfAFailedOrCancelledTurn(t *testing.T) {
 		events := []event.RunEvent{{Type: tc.typ, RunID: "run-1", Payload: payload}}
 		renderer := NewRenderer(nil, nil)
 		renderer.EnableViewportMode()
-		replayTimelineWithWorkers(renderer, turns, events, &Reducer{}, nil, nil)
+		replayTimelineWithWorkers(renderer, turns, events, &Reducer{}, nil, nil, testStepCards)
 		groups := 0
 		rows := 0
 		for _, block := range renderer.vm.blocks {
@@ -6114,7 +6114,7 @@ func TestReplayFactsRowWithoutBodyDrawsItsCardFromFacts(t *testing.T) {
 	callIndex := map[string]replayToolCall{
 		"call-1": {name: "read_file", args: `{"file_path":"/tmp/facts-row/a.go"}`},
 	}
-	msg, _, ok := replayToolMessage(row, tool.ToolMeta{}, callIndex, nil)
+	msg, _, ok := replayToolMessage(row, tool.ToolMeta{}, callIndex, nil, testStepCards)
 	if !ok {
 		t.Fatal("a facts row without a stored body must still replay a card")
 	}
@@ -6144,7 +6144,7 @@ func TestReplayLegacyRowWithoutDisplayKeepsItsRawBody(t *testing.T) {
 	callIndex := map[string]replayToolCall{
 		"call-2": {name: "read_file", args: `{"file_path":"/tmp/facts-row/b.go"}`},
 	}
-	msg, _, ok := replayToolMessage(row, tool.ToolMeta{}, callIndex, nil)
+	msg, _, ok := replayToolMessage(row, tool.ToolMeta{}, callIndex, nil, testStepCards)
 	if !ok {
 		t.Fatal("a legacy row must replay its card")
 	}
