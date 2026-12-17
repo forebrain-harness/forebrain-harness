@@ -870,6 +870,7 @@ func TestSurfaceApprovalSinkAllowPrefixBuildsUpdateAndAppliesIt(t *testing.T) {
 		RunSvc:    runs,
 		Runner:    runner,
 	}.session()
+	settleAsyncResumesOnCleanup(t, cs)
 	req, err := cs.buildSurfaceToolApprovalRequest(ctx, "s1")
 	if err != nil {
 		t.Fatalf("buildSurfaceToolApprovalRequest error: %v", err)
@@ -945,6 +946,7 @@ func TestCompleteSurfaceToolApprovalDecisionDeniedContinuesRun(t *testing.T) {
 	}
 
 	cs := sessionEnv{Home: home, ActionSvc: actions, RunSvc: runs}.session()
+	settleAsyncResumesOnCleanup(t, cs)
 	if err := cs.completeSurfaceToolApprovalDecision(ctx, act.ID, turn.ToolApprovalDecision{Denied: true}); err != nil {
 		t.Fatalf("completeSurfaceToolApprovalDecision deny error: %v", err)
 	}
@@ -6358,6 +6360,25 @@ func awaitResumeClaimed(t *testing.T, cs *ChatSession, sessionID string) {
 	}
 }
 
+// settleAsyncResumesOnCleanup registers teardown that drains the session's
+// background approval resumes before the test's TempDir is removed (plan 522
+// A2 runs an approval resume outside the foreground dispatch on a
+// lifecycle-bound goroutine). Claiming the resume is not the end of that
+// goroutine: it still clears the pending approval and re-reads the approval
+// gate through the state database, so without this wait t.TempDir's RemoveAll
+// can run while the goroutine still holds a SQLite connection in the home and
+// the WAL sidecar files it writes make cleanup fail with "directory not empty".
+// Cancel first so a resume still waiting for its conversation's Foreground slot
+// unwinds instead of blocking the wait; register this after the home exists so
+// LIFO runs it before the home's own cleanup.
+func settleAsyncResumesOnCleanup(t *testing.T, cs *ChatSession) {
+	t.Helper()
+	t.Cleanup(func() {
+		cs.cancelSessionLifecycle()
+		cs.tuiAsyncResumeWG.Wait()
+	})
+}
+
 type notifiedRecorder struct {
 	mu    sync.Mutex
 	items []any
@@ -8878,6 +8899,7 @@ func TestResumeAfterDenialNotifiesExitPlanCardWithFeedback(t *testing.T) {
 	}
 
 	cs := sessionEnv{Home: home, ActionSvc: actions, RunSvc: runs}.session()
+	settleAsyncResumesOnCleanup(t, cs)
 	notified := make(chan NewMessageMsg, 1)
 	cs.PrependUINotify(func(msg any) {
 		if event, ok := msg.(NewMessageMsg); ok {
@@ -8961,6 +8983,7 @@ func TestResumeAfterDenialCancelsOriginatingReadFileCard(t *testing.T) {
 		llm.ToolResultMessage("completed-call", llm.Text("/workspace")),
 	}
 	cs := sessionEnv{Home: home, ActionSvc: actions, RunSvc: runs}.session()
+	settleAsyncResumesOnCleanup(t, cs)
 	notified := make(chan NewMessageMsg, 1)
 	cs.PrependUINotify(func(msg any) {
 		if event, ok := msg.(NewMessageMsg); ok {
@@ -9033,6 +9056,7 @@ func TestResumeAfterDenialMarksDirectRequestPermissionsCardDenied(t *testing.T) 
 		),
 	}
 	cs := sessionEnv{Home: home, ActionSvc: actions, RunSvc: runs}.session()
+	settleAsyncResumesOnCleanup(t, cs)
 	notified := make(chan NewMessageMsg, 1)
 	cs.PrependUINotify(func(msg any) {
 		if event, ok := msg.(NewMessageMsg); ok {
@@ -13580,6 +13604,7 @@ func newPlanReviewSession(t *testing.T, reviewer turn.Reviewer) (*ChatSession, *
 		RunSvc:    runs,
 		Runner:    &run.Runner{Deps: &run.Deps{Home: home}},
 	}.session()
+	settleAsyncResumesOnCleanup(t, cs)
 	// The production wiring (notify.go) routes the runner's events back into
 	// the session's own notification path; the review's card travels on it.
 	cs.runner().Events = event.SinkFunc(cs.publishRunEvent)
@@ -31059,6 +31084,7 @@ func TestResumeAfterDenialMarksMemoryNoteCardDenied(t *testing.T) {
 		),
 	}
 	cs := sessionEnv{Home: home, ActionSvc: actions, RunSvc: runs}.session()
+	settleAsyncResumesOnCleanup(t, cs)
 	notified := make(chan NewMessageMsg, 1)
 	cs.PrependUINotify(func(msg any) {
 		if event, ok := msg.(NewMessageMsg); ok {
