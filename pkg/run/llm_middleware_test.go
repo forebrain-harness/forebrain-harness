@@ -396,6 +396,52 @@ func TestNetworkRetryRetriesAProviderFailureWithoutAJSONBody(t *testing.T) {
 	}
 }
 
+// A 502 whose body is JSON but not the OpenAI error envelope — the QoQo
+// gateway's {"error":"响应体读取失败"} — must spend the whole retry budget too.
+// go-openai wraps such a body in a RequestError whose Unwrap exposes a
+// zero-value inner *APIError; normalizeError must read the RequestError's real
+// status, not the inner zero one, or the stream table reads a bad request and
+// gives up after a single silent fallback instead of retrying.
+func TestNetworkRetryRetriesAProviderFailureWithANonEnvelopeJSONBody(t *testing.T) {
+	transport := rawStatusTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusBadGateway,
+			Status:     "502 Bad Gateway",
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":"响应体读取失败"}`)),
+		}, nil
+	})
+	client := openai.NewCompatLLMWithTransport("", "http://example.invalid/v1", "gpt-test", 0, 16, "", []byte(`{"stream":true}`), transport)
+	wrapped := wrapNetworkRetryLLM(client, 2, 0)
+
+	var notes []llm.TransportRetry
+	ctx := llm.WithStreamSink(context.Background(), &llm.StreamSink{
+		OnTransportRetry: func(tr llm.TransportRetry) { notes = append(notes, tr) },
+	})
+
+	_, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "network error, gave up after 2 retries: ") {
+		t.Fatalf("error = %v, want the gave-up sentence after 2 announced retries", err)
+	}
+	if got := llm.HTTPStatusOf(err); got != http.StatusBadGateway {
+		t.Fatalf("HTTPStatusOf(err) = %d, want 502", got)
+	}
+	var live []llm.TransportRetry
+	for _, note := range notes {
+		if !note.Cleared {
+			live = append(live, note)
+		}
+	}
+	if len(live) != 2 || live[0].Retry != 1 || live[1].Retry != 2 || live[0].Total != 2 {
+		t.Fatalf("retry lines = %+v, want 1/2 then 2/2", live)
+	}
+	for _, note := range live {
+		if note.Status != http.StatusBadGateway {
+			t.Fatalf("retry line status = %d, want 502 on every line", note.Status)
+		}
+	}
+}
+
 // rawStatusTransport is a transport a client cannot chain itself through (no
 // SetBase), the shape QoQo installs: the SDK reads the provider's response as
 // it arrived.

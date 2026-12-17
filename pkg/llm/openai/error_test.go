@@ -139,6 +139,55 @@ func TestNormalizeErrorMapsCompatRequestError(t *testing.T) {
 	}
 }
 
+// A failure body that is JSON but not the OpenAI error envelope — the QoQo
+// gateway's {"error":"响应体读取失败"} — still carries its HTTP status. go-openai
+// builds a RequestError for it and, because the envelope decode allocated a
+// zero-value inner *APIError before failing, attaches that inner error as the
+// RequestError's Unwrap. normalizeError must read the RequestError's status, not
+// the inner zero one: losing it turns a 502 into a status-less bad request the
+// network retry gives up on without spending its budget. This drives the real
+// SDK against a live 502 so the guard tracks go-openai's actual error shape.
+func TestNormalizeErrorKeepsStatusOfNonEnvelopeJSONBody(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":"响应体读取失败"}`))
+	}))
+	defer srv.Close()
+
+	cfg := openaiclient.DefaultConfig("test-token")
+	cfg.BaseURL = srv.URL
+	_, err := openaiclient.NewClientWithConfig(cfg).CreateChatCompletion(context.Background(),
+		openaiclient.ChatCompletionRequest{
+			Model:    "auto",
+			Messages: []openaiclient.ChatCompletionMessage{{Role: "user", Content: "hi"}},
+		})
+	if err == nil {
+		t.Fatal("the 502 must surface as an error")
+	}
+	var reqErr *openaiclient.RequestError
+	if !errors.As(err, &reqErr) || reqErr.HTTPStatusCode != http.StatusBadGateway {
+		t.Fatalf("SDK error = %T (%v), want a 502 RequestError", err, err)
+	}
+
+	got := normalizeError(err)
+	var apiErr *llm.APIError
+	if !errors.As(got, &apiErr) || apiErr == nil {
+		t.Fatalf("normalizeError must produce *llm.APIError, got %T", got)
+	}
+	if apiErr.StatusCode != http.StatusBadGateway {
+		t.Fatalf("StatusCode = %d, want 502: the RequestError's status must outrank the inner zero APIError", apiErr.StatusCode)
+	}
+	if !llm.IsRetryableNetworkError(got) {
+		t.Fatal("a 502 with a non-envelope JSON body must still be retried as server trouble")
+	}
+	if cause := llm.ClassifyStreamFailure(got, llm.StreamProgressSnapshot{}); cause != llm.CauseServerError {
+		t.Fatalf("ClassifyStreamFailure = %q, want %q", cause, llm.CauseServerError)
+	}
+}
+
 func TestNormalizeErrorLeavesForeignErrorsAlone(t *testing.T) {
 	t.Parallel()
 

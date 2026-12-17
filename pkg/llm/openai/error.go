@@ -26,6 +26,26 @@ func normalizeError(err error) error {
 		return nil
 	}
 	receivedAt := time.Now()
+	// A RequestError is checked before the APIError it may wrap. When a failure
+	// body is JSON but not the OpenAI error envelope (e.g. {"error":"…"} with a
+	// string where the envelope object belongs), go-openai attaches a zero-value
+	// inner *APIError to the RequestError, and errors.As reaches that inner error
+	// through RequestError.Unwrap. Reading it first would drop the RequestError's
+	// real status — a 502 then normalizes to 0 and the retry table reads a bad
+	// request instead of server trouble, giving up without spending the budget.
+	// The outer RequestError carries the authoritative HTTP status.
+	var reqErr *openaiclient.RequestError
+	if errors.As(err, &reqErr) && reqErr != nil {
+		// The provider wrote no sentence when the body is empty; leaving
+		// Message empty lets the explainer say what happened and the status,
+		// rather than repeating the status line as if it were prose.
+		return &llm.APIError{
+			StatusCode: reqErr.HTTPStatusCode,
+			Message:    strings.TrimSpace(string(reqErr.Body)),
+			Err:        err,
+			RateLimit:  llm.ParseRateLimit(reqErr.HTTPStatusCode, string(reqErr.Body), "", receivedAt),
+		}
+	}
 	var compatErr *openaiclient.APIError
 	if errors.As(err, &compatErr) && compatErr != nil {
 		// go-openai keeps no copy of the response, so the body this package
@@ -54,26 +74,6 @@ func normalizeError(err error) error {
 				receivedAt,
 			),
 			RetryAfter: llm.ParseRetryAfter(retryAfterHeader(respErr.Response), receivedAt),
-		}
-	}
-	// go-openai builds this type when a failure response body is not its JSON
-	// error envelope — an empty body, a plain-text or HTML gateway page, a
-	// non-error JSON document. It still carries the HTTP status, and dropping
-	// it here loses the one fact every classifier above works from: a 502 then
-	// reads as a malformed body (the JSON decoder's "unexpected end of JSON
-	// input" rides the wrapped Err) instead of server trouble, so the network
-	// retry never re-sends it. That is what makes an empty 502 card appear
-	// with no retry line at all.
-	var reqErr *openaiclient.RequestError
-	if errors.As(err, &reqErr) && reqErr != nil {
-		// The provider wrote no sentence when the body is empty; leaving
-		// Message empty lets the explainer say what happened and the status,
-		// rather than repeating the status line as if it were prose.
-		return &llm.APIError{
-			StatusCode: reqErr.HTTPStatusCode,
-			Message:    strings.TrimSpace(string(reqErr.Body)),
-			Err:        err,
-			RateLimit:  llm.ParseRateLimit(reqErr.HTTPStatusCode, string(reqErr.Body), "", receivedAt),
 		}
 	}
 	return err
