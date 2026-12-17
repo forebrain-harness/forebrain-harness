@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -8,6 +9,21 @@ export async function shot(page: Page, name: string): Promise<void> {
   const dir = process.env.E2E_SHOTS
   if (!dir) throw new Error('E2E_SHOTS must point at the screenshots directory')
   await page.screenshot({ path: `${dir}/${name}.png`, fullPage: true })
+}
+
+/** The gateway's state database, by name under E2E_HOME. */
+function stateDb(): string {
+  const home = process.env.E2E_HOME
+  if (!home) throw new Error('E2E_HOME must point at the gateway FOREBRAIN_HOME')
+  const found = execFileSync('find', [home, '-name', 'forebrain.state.sqlite'], { encoding: 'utf8' })
+    .split('\n').map((line) => line.trim()).filter(Boolean)
+  if (!found[0]) throw new Error('no state database found under E2E_HOME')
+  return found[0]
+}
+
+/** One sqlite3 statement batch against the gateway's own state database. */
+function sqlite(sql: string): void {
+  execFileSync('sqlite3', ['-cmd', '.timeout 5000', stateDb(), sql], { stdio: ['ignore', 'pipe', 'pipe'] })
 }
 
 let seedSeq = 0
@@ -59,6 +75,14 @@ export async function seedProjectSession(page: Page, name = 'e2e-seed'): Promise
  * hide — and the composer turn is the one public way to add one, so this
  * walks n quick turns against the fake provider (n real turns under
  * E2E_REAL_LLM=1; keep n small there).
+ *
+ * After the turns every seeded row is stamped its own second, strictly
+ * increasing by seed order (listed 0 oldest … listed n-1 newest) and above
+ * every other session in the home. `updated_at` is seconds, so back-to-back
+ * turns share a second and the drawer's `ORDER BY updated_at DESC, id`
+ * tie-break (a random uuid) would decide which row falls off the first page;
+ * with the stamp the ordering alone is the seed order and the page boundary
+ * is deterministic.
  */
 export async function seedListedConversations(page: Page, n: number, name = 'e2e-seed-list'): Promise<void> {
   const parent = process.env.E2E_PROJECT_PARENT
@@ -68,18 +92,29 @@ export async function seedListedConversations(page: Page, n: number, name = 'e2e
   const res = await page.request.post('/api/v1/projects', { data: { name, root, trust: true } })
   if (!res.ok()) throw new Error(`seed project at ${root} failed: ${res.status()} ${await res.text()}`)
   const projectId = String(((await res.json()) as { id: string }).id)
+  const seeded: string[] = []
   for (let i = 0; i < n; i++) {
     const session = await page.request.post('/api/chat/sessions', {
       data: { project_id: projectId, title: `listed ${i}` },
     })
     if (!session.ok()) throw new Error(`seed session ${i} failed: ${session.status()} ${await session.text()}`)
     const id = String(((await session.json()) as { id: string }).id)
+    seeded.push(id)
     await page.goto(`/?session=${id}`, { waitUntil: 'networkidle' })
     await page.waitForSelector('textarea')
     await page.fill('textarea', `listed-e2e ${i}`)
     await page.press('textarea', 'Enter')
     await expectAssistantReply(page)
   }
+  if (!seeded.length) return
+  const quoted = (id: string) => `'${id.replace(/'/g, "''")}'`
+  const ours = seeded.map(quoted).join(', ')
+  // The anchor is one past the newest row the home already holds that is not
+  // ours, so every seeded row — listed 0 first — sits above every other
+  // conversation and the first page is listed n-1 … listed 1, exactly.
+  const stamps = seeded.map((id, i) =>
+    `UPDATE fb_sessions SET updated_at = (SELECT COALESCE(MAX(updated_at), 0) FROM fb_sessions WHERE id NOT IN (${ours})) + ${i + 1} WHERE id = ${quoted(id)};`)
+  sqlite(stamps.join('\n'))
 }
 
 /**
