@@ -423,7 +423,7 @@ func (s *ChatSession) runAuditStepHook(sessionID string, prev func() tool.StepHo
 			case event.RunEventToolStarted, event.RunEventToolOutputDelta, event.RunEventToolCompleted:
 				if evt.Kind == event.RunEventToolCompleted {
 					if note, ok := skillDraftSavedFromStep(evt.Output); ok {
-						s.noteSkillDraftSaved(note)
+						s.noteSkillDraftSaved(strings.TrimSpace(sessionID), note)
 					}
 				}
 				if strings.TrimSpace(evt.ToolName) == "" || !shouldNotifyToolStep(evt) || tool.ToolStepRendersAsPlan(evt) {
@@ -595,11 +595,11 @@ func (s *ChatSession) prepareTUIAgentBase(sessionID string, agBase context.Conte
 	streamed := false
 	streamFlag = &streamed
 	// Accumulate streamed assistant text + reasoning so a cancelled turn can
-	// persist what was already displayed to the user. Reset per turn.
+	// persist what was already displayed to the user. Reset per turn; the
+	// scope is this conversation's own (plan 522 A3).
 	accum := &turn.StreamPartial{}
-	s.tuiStreamAccum = accum
 	capture := run.NewPartialSessionCapture()
-	s.tuiPartialCapture = capture
+	s.setTUITurnStreamScope(sessionID, capture, accum)
 	foreground := foregroundTurnFrom(agBase)
 	agBase = run.WithPartialSessionCapture(agBase, capture)
 	if rt := s.ensureTUITurnInputRuntime(sessionID); rt != nil {
@@ -683,7 +683,7 @@ func (s *ChatSession) prepareTUIAgentBase(sessionID string, agBase context.Conte
 				return
 			}
 			s.notifyUIForSession(sessionID, ResponseNoticeMsg{turn: foreground, Kind: string(n.Kind), Text: n.Text})
-			s.persistRunEvent(context.Background(), event.NewRunEvent("", s.currentTUIRunID(), strings.TrimSpace(sessionID),
+			s.persistRunEvent(context.Background(), event.NewRunEvent("", s.currentTUIRunID(sessionID), strings.TrimSpace(sessionID),
 				event.RunEventResponseNotice, event.ResponseNoticePayload{Kind: string(n.Kind), Text: n.Text}, time.Now()))
 		},
 		OnWebSearch: func(id, detail string, completed bool) {
@@ -856,7 +856,111 @@ func (s *ChatSession) emitPartialAssistantFromRAE(rae *tool.RequiresActionError,
 	}})
 }
 
-func (s *ChatSession) resumeAfterApproval(actionID string) bool {
+// resumeKind names the three continuation paths a decided approval takes:
+// approve, deny (a refusal with words), and the refusal without words (plan
+// 129). They share one resume order (plan 522 A2).
+type resumeKind int
+
+const (
+	resumeKindApproved resumeKind = iota
+	resumeKindDenied
+	resumeKindRejectedStop
+)
+
+func (k resumeKind) skipLabel() string {
+	switch k {
+	case resumeKindDenied:
+		return "resume after denial skipped"
+	case resumeKindRejectedStop:
+		return "resume after rejected stop skipped"
+	default:
+		return "resume after approval skipped"
+	}
+}
+
+// resumeTarget is what a read-only lookup names about an approval action's
+// continuation: the conversation whose Foreground slot it must hold and the
+// run it continues. Nothing is taken or claimed to build it (plan 522 A2).
+type resumeTarget struct {
+	sessionID   string
+	runID       string
+	hasSnapshot bool
+}
+
+// lookupResumeTarget reads which conversation and run an approval action's
+// continuation belongs to without taking the pending record or claiming the
+// durable wait (plan 522 A2 step 1).
+func (s *ChatSession) lookupResumeTarget(actionID string) (resumeTarget, bool) {
+	actionID = strings.TrimSpace(actionID)
+	if s == nil || actionID == "" {
+		return resumeTarget{}, false
+	}
+	if p := s.pendingApprovalForAction(actionID); p != nil {
+		sid := strings.TrimSpace(p.SessionID)
+		if sid == "" {
+			sid = s.pendingApprovalKey("")
+		}
+		return resumeTarget{
+			sessionID:   sid,
+			runID:       strings.TrimSpace(p.RunID),
+			hasSnapshot: len(p.SessionSnapshot) > 0,
+		}, true
+	}
+	if s.runSvc() == nil {
+		return resumeTarget{}, false
+	}
+	bg := context.Background()
+	runID, wait, err := s.runSvc().FindRunByAction(bg, actionID)
+	if err != nil || strings.TrimSpace(runID) == "" || wait == nil {
+		return resumeTarget{}, false
+	}
+	sid := ""
+	if rn, rerr := s.runSvc().GetRun(bg, runID); rerr == nil && rn != nil {
+		sid = strings.TrimSpace(rn.SessionID)
+	}
+	if sid == "" && s.actionSvc() != nil {
+		if act, aerr := s.actionSvc().Get(bg, actionID); aerr == nil && act != nil {
+			sid = strings.TrimSpace(act.SessionID)
+		}
+	}
+	return resumeTarget{
+		sessionID:   sid,
+		runID:       strings.TrimSpace(runID),
+		hasSnapshot: len(wait.SessionSnapshot) > 0,
+	}, true
+}
+
+func (s *ChatSession) resumeAfterApproval(ctx context.Context, actionID string) bool {
+	return s.resumeApprovalContinuation(ctx, actionID, resumeKindApproved)
+}
+
+func (s *ChatSession) resumeAfterDenial(ctx context.Context, actionID string) bool {
+	return s.resumeApprovalContinuation(ctx, actionID, resumeKindDenied)
+}
+
+// resumeAfterRejectedStop runs the refusal-without-words continuation a
+// cancelled primary-agent gate now takes: the refusal is recorded on the
+// parked call and the turn ends there — one resume, written like a denial,
+// finished like a cancel (plan 129). Structured after resumeAfterDenial.
+func (s *ChatSession) resumeAfterRejectedStop(ctx context.Context, actionID string) bool {
+	return s.resumeApprovalContinuation(ctx, actionID, resumeKindRejectedStop)
+}
+
+// resumeApprovalContinuation drives one approval's continuation in the order
+// plan 522 A2 fixes:
+//
+//  1. a read-only lookup names the target conversation and run; nothing is
+//     taken;
+//  2. when the call is already inside the surface's synchronous execution
+//     context for that conversation the held-lock path runs the locked body;
+//     otherwise a lifecycle-bound goroutine first acquires the conversation's
+//     Foreground slot;
+//  3. after the lock the pending record is re-read (it may have settled while
+//     waiting), then take -> ClaimResume -> SetStatusRunning -> clearPending ->
+//     locked resume body run;
+//  4. any failure restores/releases per the existing fence rules; a cancelled
+//     lock wait produces no side effects at all.
+func (s *ChatSession) resumeApprovalContinuation(ctx context.Context, actionID string, kind resumeKind) bool {
 	if s == nil {
 		return false
 	}
@@ -864,9 +968,85 @@ func (s *ChatSession) resumeAfterApproval(actionID string) bool {
 	if actionID == "" {
 		return false
 	}
+	target, ok := s.lookupResumeTarget(actionID)
+	if !ok {
+		telemetry.Emit(context.Background(), slog.LevelDebug, "log", kind.skipLabel(),
+			slog.String("action_id", actionID))
+		return false
+	}
+	if sid, marked := foregroundExecutionSession(ctx); marked && sid == target.sessionID {
+		// The dispatch that produced this decision already holds the
+		// conversation's Foreground slot; the locker is not reentrant, so the
+		// locked body runs directly on it.
+		return s.resumeUnderHeldLock(ctx, actionID, kind)
+	}
+	if kind == resumeKindRejectedStop && !target.hasSnapshot {
+		// Nothing to record the refusal on: report false so the caller falls
+		// back to the direct cancel, as it always did.
+		telemetry.Emit(context.Background(), slog.LevelDebug, "log", kind.skipLabel(),
+			slog.String("action_id", actionID))
+		return false
+	}
+	s.startAsyncResume(actionID, kind)
+	return true
+}
+
+// startAsyncResume launches one resume on a goroutine bound to the session's
+// lifecycle context. The goroutine waits for the target conversation's
+// Foreground slot before any side effect: a cancelled wait leaves no take,
+// claim or status change behind (plan 522 A1/A2).
+func (s *ChatSession) startAsyncResume(actionID string, kind resumeKind) {
+	lifecycle := s.sessionLifecycleContext()
+	s.tuiAsyncResumeWG.Add(1)
+	go func() {
+		defer s.tuiAsyncResumeWG.Done()
+		target, ok := s.lookupResumeTarget(actionID)
+		if !ok {
+			return
+		}
+		unlock, err := s.lockForeground(lifecycle, target.sessionID)
+		if err != nil {
+			// The session closed while this waited: nothing has been taken,
+			// claimed or marked running.
+			return
+		}
+		defer unlock()
+		// Re-read the gate under the lock: another path may have settled it
+		// while this waited for the slot.
+		if _, still := s.lookupResumeTarget(actionID); !still {
+			return
+		}
+		ctx := context.WithValue(lifecycle, foregroundExecutionKey{}, &foregroundExecution{sessionID: target.sessionID})
+		s.resumeUnderHeldLock(ctx, actionID, kind)
+		// The final resume of an offscreen turn parked at a gate retires the
+		// dispatch-scoped state it kept alive; a resume that parked on a new
+		// gate keeps it for the next resume or cancel (plan 522 A3).
+		if !s.sessionAwaitingApproval(target.sessionID) {
+			s.discardTUITurnInput(target.sessionID, nil)
+		}
+	}()
+}
+
+// resumeUnderHeldLock performs the continuation's side effects with the target
+// conversation's Foreground slot already held: take the pending record, claim
+// the resume, mark the run running, clear the pending approval, then run the
+// locked resume body. Every failure follows the existing fence rules.
+func (s *ChatSession) resumeUnderHeldLock(ctx context.Context, actionID string, kind resumeKind) bool {
+	actionID = strings.TrimSpace(actionID)
+	if s == nil || actionID == "" {
+		return false
+	}
 	p := s.takePendingApprovalForAction(actionID)
 	if p == nil {
-		telemetry.Emit(context.Background(), slog.LevelDebug, "log", "resume after approval skipped",
+		telemetry.Emit(context.Background(), slog.LevelDebug, "log", kind.skipLabel(),
+			slog.String("action_id", actionID))
+		return false
+	}
+	// No pending state, or a wait row old enough to carry no snapshot, has
+	// nothing to record the refusal on: report false so the dispatch falls
+	// back to the direct cancel those rows always had.
+	if kind == resumeKindRejectedStop && len(p.SessionSnapshot) == 0 {
+		telemetry.Emit(context.Background(), slog.LevelDebug, "log", kind.skipLabel(),
 			slog.String("action_id", actionID))
 		return false
 	}
@@ -876,6 +1056,9 @@ func (s *ChatSession) resumeAfterApproval(actionID string) bool {
 		}
 		return false
 	}
+	if kind != resumeKindApproved {
+		s.notifyToolApprovalDenied(p, actionID)
+	}
 	if s.runSvc() != nil && strings.TrimSpace(p.RunID) != "" {
 		bg := context.Background()
 		_ = s.runSvc().SetStatus(bg, p.RunID, state.RunStatusRunning)
@@ -884,11 +1067,14 @@ func (s *ChatSession) resumeAfterApproval(actionID string) bool {
 	if s.runner() == nil || s.pipe() == nil {
 		return true
 	}
-	if s.surfaceSyncResume.Load() {
-		s.runResumeApprovedTurn(p, actionID)
-		return true
+	switch kind {
+	case resumeKindDenied:
+		s.runResumeDeniedTurn(ctx, p, actionID)
+	case resumeKindRejectedStop:
+		s.runResumeRejectedStopTurn(ctx, p, actionID)
+	default:
+		s.runResumeApprovedTurn(ctx, p, actionID)
 	}
-	go s.runResumeApprovedTurn(p, actionID)
 	return true
 }
 
@@ -912,16 +1098,16 @@ type resumeVariant struct {
 	stopped bool
 }
 
-func (s *ChatSession) runResumeApprovedTurn(p *chatApprovalResume, actionID string) {
-	s.runResumeTurn(p, actionID, resumeVariant{logLabel: "resume"})
+func (s *ChatSession) runResumeApprovedTurn(ctx context.Context, p *chatApprovalResume, actionID string) {
+	s.runResumeTurn(ctx, p, actionID, resumeVariant{logLabel: "resume"})
 }
 
-func (s *ChatSession) runResumeDeniedTurn(p *chatApprovalResume, actionID string) {
-	s.runResumeTurn(p, actionID, resumeVariant{logLabel: "resume-denied", denied: true})
+func (s *ChatSession) runResumeDeniedTurn(ctx context.Context, p *chatApprovalResume, actionID string) {
+	s.runResumeTurn(ctx, p, actionID, resumeVariant{logLabel: "resume-denied", denied: true})
 }
 
-func (s *ChatSession) runResumeRejectedStopTurn(p *chatApprovalResume, actionID string) {
-	s.runResumeTurn(p, actionID, resumeVariant{logLabel: "resume-rejected-stop", stopped: true})
+func (s *ChatSession) runResumeRejectedStopTurn(ctx context.Context, p *chatApprovalResume, actionID string) {
+	s.runResumeTurn(ctx, p, actionID, resumeVariant{logLabel: "resume-rejected-stop", stopped: true})
 }
 
 // resumeSessionID returns the AgentSessionID the resumed tool call should run
@@ -965,11 +1151,16 @@ func (s *ChatSession) resumeSessionID(p *chatApprovalResume) string {
 // resumeAgentContext assembles the agent context one resume runs under and, for
 // an approval, the capture that collects the results of the replayed tool call.
 // It is where the two flows differ, so it is also where they are tested from.
+//
+// parent is the execution context the resume runs under: only its
+// foreground-execution marker travels (the resume deliberately keeps its own
+// cancellation-free base context), so an in-place approval raised inside the
+// resumed run knows it is already inside this session's Foreground execution.
 func (s *ChatSession) resumeAgentContext(
-	p *chatApprovalResume, actionID string, v resumeVariant, t0 time.Time,
+	parent context.Context, p *chatApprovalResume, actionID string, v resumeVariant, t0 time.Time,
 ) (context.Context, *tool.ReplayResultCapture) {
 	resumeSession := s.resumeSessionID(p)
-	agBase := process.AgentContextForProject(context.Background(), s.stateRoot(), resumeSession, runnerProjectKey(s.conversationRunner(resumeSession)), s.planProjectRoot(resumeSession))
+	agBase := process.AgentContextForProject(withForegroundMark(context.Background(), parent), s.stateRoot(), resumeSession, runnerProjectKey(s.conversationRunner(resumeSession)), s.planProjectRoot(resumeSession))
 	agBase = tool.WithConversationSessionID(agBase, p.SessionID)
 	if subtype := strings.TrimSpace(p.SubagentType); subtype != "" {
 		agBase = tool.WithSubagentType(agBase, subtype)
@@ -1063,9 +1254,15 @@ func (s *ChatSession) resumeAgentContext(
 	return agBase, replayCapture
 }
 
-func (s *ChatSession) runResumeTurn(p *chatApprovalResume, actionID string, v resumeVariant) {
-	s.dispatchTurnMu.Lock()
-	defer s.dispatchTurnMu.Unlock()
+// runResumeTurn continues a parked run past its approval gate. It is a locked
+// body: the caller must already hold the conversation's Foreground slot (the
+// synchronous dispatch holds it across the approval loop; an asynchronous
+// resume acquired it first). Turns of one conversation are therefore serial
+// without a second process-wide lock (plan 522 A1).
+func (s *ChatSession) runResumeTurn(ctx context.Context, p *chatApprovalResume, actionID string, v resumeVariant) {
+	// Turn-scoped state of this conversation is retired at the end of the
+	// locked body, before the foreground lock is released (plan 522 A3).
+	defer s.clearTUITurnScope(p.SessionID)
 	t0 := time.Now()
 	if !p.TurnStartedAt.IsZero() {
 		t0 = p.TurnStartedAt
@@ -1090,7 +1287,7 @@ func (s *ChatSession) runResumeTurn(p *chatApprovalResume, actionID string, v re
 			runID = strings.TrimSpace(p.RunID)
 		}
 		_ = s.sessStore().StampRunTiming(context.Background(), runID, state.RunTiming{StartedAt: end.StartedAt, FinishedAt: end.FinishedAt, Worked: end.Duration})
-		s.emitSkillDraftNotes()
+		s.emitSkillDraftNotes(p.SessionID)
 		s.notifyUI(RunEndedMsg{
 			RunID:          runUsage.runID,
 			WorkedDuration: completion.Duration,
@@ -1131,7 +1328,7 @@ func (s *ChatSession) runResumeTurn(p *chatApprovalResume, actionID string, v re
 			s.refreshSandboxRuntime()
 		}
 	}
-	agBase, replayCapture := s.resumeAgentContext(p, actionID, v, t0)
+	agBase, replayCapture := s.resumeAgentContext(ctx, p, actionID, v, t0)
 	agWrapped, streamFlag, cleanup := s.prepareTUIAgentBase(p.SessionID, agBase)
 	defer cleanup()
 	var runIDOut string
@@ -1139,22 +1336,21 @@ func (s *ChatSession) runResumeTurn(p *chatApprovalResume, actionID string, v re
 	// through Submit as well: reusing the gated run's ID as ExistingRunID is
 	// what keeps it one run rather than a second one, and Trigger tells hooks
 	// this is a resume rather than a fresh user turn.
-	s.turnBeforeAgent = func(agentCtx context.Context, runID string) error {
+	s.setTUITurnBeforeAgent(p.SessionID, func(agentCtx context.Context, runID string) error {
 		// See the identical call in dispatchUserTurnContent: this must run
 		// before any tool/usage event for the run reaches the reducer, so
 		// per-run counters key off the real run ID instead of "".
 		//
 		// A continuation past an approval reuses the gated run's id, so the
 		// surface's own records for this turn keep naming that one run.
-		s.noteTUIRunID(runID)
+		s.noteTUIRunID(p.SessionID, runID)
 		// The run's start, in the log both surfaces read: the gateway records
 		// its own turns the same way. The fixed id keeps a continuation past an
 		// approval — the same run — from recording a second start.
 		s.persistRunEvent(agentCtx, event.NewRunEvent("turn-started:"+runID, runID, p.SessionID, event.RunEventTurnStarted, event.TurnStartedPayload{}, time.Now()))
 		s.notifyUI(RunStartedMsg{RunID: runID})
 		return nil
-	}
-	defer func() { s.turnBeforeAgent = nil }()
+	})
 	outcome, err := s.Core.Submit(agWrapped, turn.TurnRequest{
 		SessionID:     p.SessionID,
 		Origin:        turn.Origin{Surface: turn.SurfaceTUI, ChannelID: p.Channel},
@@ -1246,87 +1442,6 @@ func (s *ChatSession) runResumeTurn(p *chatApprovalResume, actionID string, v re
 	}
 	s.persistReplayResults(p.SessionID, runUsage.runID, replayCapture)
 	s.appendAssistantOutcome(p.SessionID, p.RunID, p.Channel, p.Input, completion, res, streamAssistantViaTUI, io.Discard)
-}
-
-func (s *ChatSession) resumeAfterDenial(actionID string) bool {
-	if s == nil {
-		return false
-	}
-	actionID = strings.TrimSpace(actionID)
-	if actionID == "" {
-		return false
-	}
-	p := s.takePendingApprovalForAction(actionID)
-	if p == nil {
-		telemetry.Emit(context.Background(), slog.LevelDebug, "log", "resume after denial skipped",
-			slog.String("action_id", actionID))
-		return false
-	}
-	if !s.tuiController().ClaimResume(p.RunID, p.SessionID) {
-		if p.OwnsDurableFence && s.runSvc() != nil {
-			_ = s.runSvc().ReleaseWaitResumeOwner(context.Background(), p.RunID, p.ActionID, s.approvalResumeOwner())
-		}
-		return false
-	}
-	s.notifyToolApprovalDenied(p, actionID)
-	if s.runSvc() != nil && strings.TrimSpace(p.RunID) != "" {
-		bg := context.Background()
-		_ = s.runSvc().SetStatus(bg, p.RunID, state.RunStatusRunning)
-	}
-	s.clearPendingApproval(p.SessionID)
-	if s.runner() == nil || s.pipe() == nil {
-		return true
-	}
-	if s.surfaceSyncResume.Load() {
-		s.runResumeDeniedTurn(p, actionID)
-		return true
-	}
-	go s.runResumeDeniedTurn(p, actionID)
-	return true
-}
-
-// resumeAfterRejectedStop runs the refusal-without-words continuation a
-// cancelled primary-agent gate now takes: the refusal is recorded on the
-// parked call and the turn ends there — one resume, written like a denial,
-// finished like a cancel (plan 129). Structured after resumeAfterDenial.
-func (s *ChatSession) resumeAfterRejectedStop(actionID string) bool {
-	if s == nil {
-		return false
-	}
-	actionID = strings.TrimSpace(actionID)
-	if actionID == "" {
-		return false
-	}
-	p := s.takePendingApprovalForAction(actionID)
-	// No pending state, or a wait row old enough to carry no snapshot, has
-	// nothing to record the refusal on: report false so the dispatch falls
-	// back to the direct cancel those rows always had.
-	if p == nil || len(p.SessionSnapshot) == 0 {
-		telemetry.Emit(context.Background(), slog.LevelDebug, "log", "resume after rejected stop skipped",
-			slog.String("action_id", actionID))
-		return false
-	}
-	if !s.tuiController().ClaimResume(p.RunID, p.SessionID) {
-		if p.OwnsDurableFence && s.runSvc() != nil {
-			_ = s.runSvc().ReleaseWaitResumeOwner(context.Background(), p.RunID, p.ActionID, s.approvalResumeOwner())
-		}
-		return false
-	}
-	s.notifyToolApprovalDenied(p, actionID)
-	if s.runSvc() != nil && strings.TrimSpace(p.RunID) != "" {
-		bg := context.Background()
-		_ = s.runSvc().SetStatus(bg, p.RunID, state.RunStatusRunning)
-	}
-	s.clearPendingApproval(p.SessionID)
-	if s.runner() == nil || s.pipe() == nil {
-		return true
-	}
-	if s.surfaceSyncResume.Load() {
-		s.runResumeRejectedStopTurn(p, actionID)
-		return true
-	}
-	go s.runResumeRejectedStopTurn(p, actionID)
-	return true
 }
 
 // isAskTool names the user_interaction call: the one gate whose cancelled
@@ -1533,6 +1648,11 @@ func (s *ChatSession) abortPendingApproval(sessionID, actionID string) bool {
 	}
 	s.clearPendingApproval(sessionID)
 	if !scopedToSubagent {
+		// Cancelling the gate ends the turn the parked dispatch was waiting to
+		// resume: the dispatch-scoped input runtime that the RAE kept alive is
+		// retired now (plan 522 A3). A subagent's gate leaves the parent turn's
+		// runtime untouched.
+		s.discardTUITurnInput(sessionID, nil)
 		s.notifyUI(StreamResetMsg{})
 		// The dispatch that parked this run suppressed its own RunEnded so the
 		// resume could close the turn instead. Cancelling the gate means that
@@ -1604,6 +1724,9 @@ func (s *ChatSession) abandonParkedConversation(sessionID, runID string, p *chat
 	}
 	_ = s.publishTUIRunEvent(ctx, sessionID, runID, event.RunEventTurnCancelled, event.TurnCancelledPayload{Message: "cancelled"})
 	s.clearPendingApproval(sessionID)
+	// An offscreen parked turn kept its dispatch-scoped input runtime until
+	// this cancel retired it (plan 522 A3).
+	s.discardTUITurnInput(sessionID, nil)
 	if viewed {
 		// Nothing else ends this turn: the parked dispatch suppressed its own
 		// run-end so the resume could close it, and the resume never comes.
@@ -1644,28 +1767,135 @@ func (s *ChatSession) maybeAutoCompactBeforeAppend(ctx context.Context, sessionI
 	return nil
 }
 
-// noteTUIRunID records the run id the engine assigned to the turn in flight.
-// It is called from turnBeforeAgent, before any tool or usage event for that
-// run can reach the surface, so every canonical record this surface files for
-// the turn can name it.
-func (s *ChatSession) noteTUIRunID(runID string) {
+// noteTUIRunID records the run id the engine assigned to the turn in flight of
+// one conversation. It is called from turnBeforeAgent, before any tool or
+// usage event for that run can reach the surface, so every canonical record
+// this surface files for the turn can name it.
+func (s *ChatSession) noteTUIRunID(sessionID, runID string) {
 	if s == nil {
 		return
 	}
-	s.tuiTurnRunMu.Lock()
-	s.tuiTurnRunID = strings.TrimSpace(runID)
-	s.tuiTurnRunMu.Unlock()
+	st := s.tuiTurnStateFor(sessionID)
+	st.mu.Lock()
+	st.turnRunID = strings.TrimSpace(runID)
+	st.mu.Unlock()
 }
 
-// currentTUIRunID is the run the surface is currently filing events under: the
-// latest turn's run id, or "" before any turn ran.
-func (s *ChatSession) currentTUIRunID() string {
+// currentTUIRunID is the run one conversation is currently filing events
+// under: its latest turn's run id, or "" before any turn ran.
+func (s *ChatSession) currentTUIRunID(sessionID string) string {
 	if s == nil {
 		return ""
 	}
-	s.tuiTurnRunMu.Lock()
-	defer s.tuiTurnRunMu.Unlock()
-	return s.tuiTurnRunID
+	st := s.peekTUISessionState(sessionID)
+	if st == nil {
+		return ""
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.turnRunID
+}
+
+// releaseTUIRunID compare-and-deletes a conversation's run id once the turn's
+// final delivered-steer drain has finished reading it (plan 522 A3). Only the
+// exact (session, run) pair is cleared: a stale value from an earlier turn
+// never wipes a newer turn's id.
+func (s *ChatSession) releaseTUIRunID(sessionID, runID string) {
+	if s == nil {
+		return
+	}
+	st := s.peekTUISessionState(sessionID)
+	if st == nil {
+		return
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return
+	}
+	st.mu.Lock()
+	if strings.TrimSpace(st.turnRunID) == runID {
+		st.turnRunID = ""
+	}
+	st.mu.Unlock()
+}
+
+// setTUITurnBeforeAgent installs one turn's before-agent hook on this
+// conversation's state and returns the handle that clears it.
+func (s *ChatSession) setTUITurnBeforeAgent(sessionID string, fn func(ctx context.Context, runID string) error) *tuiTurnHook {
+	if s == nil {
+		return nil
+	}
+	h := &tuiTurnHook{fn: fn}
+	st := s.tuiTurnStateFor(sessionID)
+	st.mu.Lock()
+	st.turnBeforeAgent = h
+	st.mu.Unlock()
+	return h
+}
+
+// tuiTurnBeforeAgent returns the before-agent hook installed for one
+// conversation, nil when it has none.
+func (s *ChatSession) tuiTurnBeforeAgent(sessionID string) func(ctx context.Context, runID string) error {
+	if s == nil {
+		return nil
+	}
+	st := s.peekTUISessionState(sessionID)
+	if st == nil {
+		return nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.turnBeforeAgent == nil {
+		return nil
+	}
+	return st.turnBeforeAgent.fn
+}
+
+// setTUITurnStreamScope installs one turn's partial-session capture and
+// streamed partial accumulator on this conversation's state.
+func (s *ChatSession) setTUITurnStreamScope(sessionID string, capture *run.PartialSessionCapture, accum *turn.StreamPartial) {
+	if s == nil {
+		return
+	}
+	st := s.tuiTurnStateFor(sessionID)
+	st.mu.Lock()
+	st.tuiPartialCapture = capture
+	st.tuiStreamAccum = accum
+	st.mu.Unlock()
+}
+
+// tuiTurnScope is the partial-session capture and streamed partial accumulator
+// installed for one conversation's in-flight turn.
+func (s *ChatSession) tuiTurnScope(sessionID string) (*run.PartialSessionCapture, *turn.StreamPartial) {
+	if s == nil {
+		return nil, nil
+	}
+	st := s.peekTUISessionState(sessionID)
+	if st == nil {
+		return nil, nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.tuiPartialCapture, st.tuiStreamAccum
+}
+
+// clearTUITurnScope retires one conversation's turn-scoped state at the end of
+// that turn's locked body, before its foreground lock is released (plan 522
+// A3). Only this conversation's state is touched.
+func (s *ChatSession) clearTUITurnScope(sessionID string) {
+	if s == nil {
+		return
+	}
+	st := s.peekTUISessionState(sessionID)
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	st.turnBeforeAgent = nil
+	st.tuiPartialCapture = nil
+	st.tuiStreamAccum = nil
+	st.skillDraftNotes = nil
+	st.mu.Unlock()
 }
 
 // persistPendingInput files the conversation queue's current preview in the
@@ -1677,7 +1907,7 @@ func (s *ChatSession) persistPendingInput(sessionID string, q *run.InputQueue) {
 		return
 	}
 	preview := q.Preview()
-	s.persistRunEvent(context.Background(), event.NewRunEvent("", s.currentTUIRunID(), strings.TrimSpace(sessionID),
+	s.persistRunEvent(context.Background(), event.NewRunEvent("", s.currentTUIRunID(sessionID), strings.TrimSpace(sessionID),
 		event.RunEventPendingInputUpdated, event.PendingInputUpdatedPayload{
 			PendingSteers:  preview.Steers,
 			RejectedSteers: preview.Rejected,
@@ -1693,7 +1923,7 @@ func (s *ChatSession) recordDeliveredSteers(sessionID string, delivered []Compos
 	if s == nil || len(delivered) == 0 {
 		return
 	}
-	runID := s.currentTUIRunID()
+	runID := s.currentTUIRunID(sessionID)
 	for _, submission := range delivered {
 		s.persistRunEvent(context.Background(), event.NewRunEvent("", runID, strings.TrimSpace(sessionID),
 			event.RunEventInputDelivered, deliveredSteerPayload(submission), time.Now()))

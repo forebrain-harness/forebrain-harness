@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
@@ -179,13 +178,12 @@ type ChatSession struct {
 	shownEventsMu sync.Mutex
 	shownEvents   map[string]struct{}
 
-	// skillDraftMu guards skillDraftNotes: the drafts the workshop wrote during
-	// the current turn (plan 037). The tool-step hook records each skill write's
-	// structured output — the name and the draft directory — and the turn's end
-	// drains the list and leaves one "Draft <name> saved (/skills to publish)"
-	// line per draft that is still there and still publishable (plan 425).
-	skillDraftMu    sync.Mutex
-	skillDraftNotes []skillDraftNote
+	// skillDraftNotes live on the per-session tuiTurnState (plan 522 A3): the
+	// drafts the workshop wrote during the current turn of one conversation
+	// (plan 037). The tool-step hook records each skill write's structured
+	// output — the name and the draft directory — and the turn's end drains the
+	// list and leaves one "Draft <name> saved (/skills to publish)" line per
+	// draft that is still there and still publishable (plan 425).
 
 	approvalMu sync.Mutex
 	// approvalPending is the approvals this process is holding, one slot per
@@ -225,43 +223,27 @@ type ChatSession struct {
 	// turn.PlanReviewsForAction, so a restart or another surface serves them.
 	planReviewerFactory func(turn.Model) (turn.Reviewer, error)
 
-	tuiRunMu   sync.Mutex
-	tuiControl *run.Controller
-	// planReviewCancel stops an in-flight plan review. The review runs between
-	// two approval prompts, when the run that asked for the approval has already
-	// returned, so it is the only thing a user interrupt has left to cancel.
-	// Guarded by tuiRunMu together with the run cancel it sits beside.
-	planReviewCancel context.CancelFunc
-	tuiTurnInputRT   *run.TurnInputRuntime
-	// tuiTurnInputQueue is the conversation queue the current turn's runtime
-	// is attached to, so the turn's end can detach it without knowing the
-	// conversation it ran in. Guarded by tuiRunMu.
-	tuiTurnInputQueue *run.InputQueue
-	tuiUserShells     map[string][]*userShellExecution
-	dispatchTurnMu    sync.Mutex
+	tuiRunMu      sync.Mutex
+	tuiControl    *run.Controller
+	tuiUserShells map[string][]*userShellExecution
 
-	// tuiPartialCapture mirrors the orchestration session for the active TUI
-	// run so a cancelled turn can persist already-completed messages. Set in
-	// prepareTUIAgentBase, read in the cancel path. Guarded by dispatchTurnMu
-	// (turns are serialized), no separate lock needed.
-	// turnBeforeAgent is the hook the executor calls once the run row exists.
-	// It is per-turn state rather than a constructor option because it closes
-	// over this turn's compaction preflight and event mirror; dispatchTurnMu
-	// already serialises turns, so one slot is enough.
-	turnBeforeAgent   func(ctx context.Context, runID string) error
-	tuiPartialCapture *run.PartialSessionCapture
-	tuiStreamAccum    *turn.StreamPartial
+	// tuiTurnStates holds one conversation's slice of the surface's turn state
+	// (plan 522 A3). The slots it replaces used to be single fields shared by
+	// every conversation, so two conversations running at once overwrote each
+	// other's runtime, hooks and run id. Guarded by tuiTurnStatesMu; each entry
+	// carries its own mutex for its fields.
+	tuiTurnStatesMu sync.Mutex
+	tuiTurnStates   map[string]*tuiTurnState
 
-	// tuiTurnRunID is the run id the engine assigned to the latest TUI turn.
-	// turnBeforeAgent records it before any tool or usage event for that run
-	// reaches the surface, and it is kept until the next turn replaces it. The
-	// canonical records this surface files itself — a per-response context
-	// budget, a delivered steer, a mode switch observed mid-turn — read it to
-	// name the run that produced them. It is not cleared at the turn boundary
-	// because the final delivered-steer drain runs after DispatchSurfaceTurn
-	// has returned and still belongs to the run that just ended.
-	tuiTurnRunMu sync.Mutex
-	tuiTurnRunID string
+	// lifecycleCtx is the session's lifetime context: a background approval
+	// resume waits on it for the session's Foreground slot, and Close cancels
+	// it so a queued wait cannot outlive the session (plan 522 A1/A2).
+	lifecycleMu     sync.Mutex
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
+	// tuiAsyncResumeWG tracks the lifecycle-bound resume goroutines so a test
+	// can wait for a cancelled or finished resume to unwind.
+	tuiAsyncResumeWG sync.WaitGroup
 
 	toolApprovalMu   sync.Mutex
 	toolApprovalSink turn.ToolApprovalDecisionSink
@@ -271,7 +253,6 @@ type ChatSession struct {
 	// answer them one after another rather than have one overlay replace the
 	// other mid-question.
 	subagentApprovalMu sync.Mutex
-	surfaceSyncResume  atomic.Bool
 	userHooks          *hook.Runtime
 
 	// There is no config reload seam here (plan 189): a changed configuration
@@ -290,6 +271,122 @@ func (s *ChatSession) approvalResumeOwner() string {
 		return ""
 	}
 	return s.runSvc().Owner
+}
+
+// tuiTurnState is one conversation's slice of the surface's turn state (plan
+// 522 A3). The fields it replaces were single slots shared by every
+// conversation: with two conversations running at once an old turn's cleanup
+// detached the new turn's runtime, one turn's hook overwrote another's, and
+// every conversation filed its records under whichever run id was noted last.
+// One entry per conversation keeps them apart.
+type tuiTurnState struct {
+	// mu guards every field below. It is also the per-session field lock the
+	// run id lives under.
+	mu sync.Mutex
+
+	// Turn-scoped state, installed by a turn and cleared at that turn's
+	// locked-body end before its foreground lock is released.
+	turnBeforeAgent   *tuiTurnHook
+	tuiPartialCapture *run.PartialSessionCapture
+	tuiStreamAccum    *turn.StreamPartial
+	skillDraftNotes   []skillDraftNote
+
+	// Dispatch-scoped state, kept across an approval gate and cleared at the
+	// end of the whole dispatch+approval while the foreground lock is still
+	// held. An offscreen turn that parked on an approval gate keeps it until
+	// the final resume or the cancel retires it.
+	inputRT          *run.TurnInputRuntime
+	inputQueue       *run.InputQueue
+	planReviewCancel *planReviewCancelState
+
+	// turnRunID is the run id the engine assigned to this conversation's
+	// latest turn. noteTUIRunID records it before any tool or usage event for
+	// that run reaches the surface; the canonical records this surface files
+	// itself read it to name the run that produced them. It is NOT cleared at
+	// the turn boundary: the final delivered-steer drain runs after the
+	// dispatch returned and still belongs to that run. releaseTUIRunID
+	// compare-and-deletes it once that drain has finished.
+	turnRunID string
+}
+
+// tuiTurnHook wraps one turn's before-agent hook so its owner can clear it
+// without a function comparison (Go funcs are not comparable).
+type tuiTurnHook struct {
+	fn func(ctx context.Context, runID string) error
+}
+
+// planReviewCancelState wraps a plan review's cancel func the same way.
+type planReviewCancelState struct {
+	actionID string
+	cancel   context.CancelFunc
+}
+
+// tuiTurnStateFor returns the state for one conversation, creating it lazily.
+func (s *ChatSession) tuiTurnStateFor(sessionID string) *tuiTurnState {
+	sid := strings.TrimSpace(sessionID)
+	s.tuiTurnStatesMu.Lock()
+	defer s.tuiTurnStatesMu.Unlock()
+	if s.tuiTurnStates == nil {
+		s.tuiTurnStates = map[string]*tuiTurnState{}
+	}
+	st := s.tuiTurnStates[sid]
+	if st == nil {
+		st = &tuiTurnState{}
+		s.tuiTurnStates[sid] = st
+	}
+	return st
+}
+
+// peekTUISessionState returns the state for one conversation without creating
+// one.
+func (s *ChatSession) peekTUISessionState(sessionID string) *tuiTurnState {
+	if s == nil {
+		return nil
+	}
+	s.tuiTurnStatesMu.Lock()
+	defer s.tuiTurnStatesMu.Unlock()
+	return s.tuiTurnStates[strings.TrimSpace(sessionID)]
+}
+
+// tuiTurnStatesSnapshot returns the per-conversation states currently tracked,
+// for the few operations that answer for every conversation at once (an
+// unscoped cancel, and finding the conversation a plan review answers).
+func (s *ChatSession) tuiTurnStatesSnapshot() []*tuiTurnState {
+	s.tuiTurnStatesMu.Lock()
+	defer s.tuiTurnStatesMu.Unlock()
+	out := make([]*tuiTurnState, 0, len(s.tuiTurnStates))
+	for _, st := range s.tuiTurnStates {
+		if st != nil {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// sessionLifecycleContext is the context background resumes wait on, created
+// on first use and cancelled by Close.
+func (s *ChatSession) sessionLifecycleContext() context.Context {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.lifecycleCtx == nil {
+		s.lifecycleCtx, s.lifecycleCancel = context.WithCancel(context.Background())
+	}
+	return s.lifecycleCtx
+}
+
+// cancelSessionLifecycle ends every wait this session still has outstanding.
+// Close calls it before tearing the environment down; a test that drives an
+// async resume calls it to cancel the wait the way closing the TUI does.
+func (s *ChatSession) cancelSessionLifecycle() {
+	if s == nil {
+		return
+	}
+	s.lifecycleMu.Lock()
+	cancel := s.lifecycleCancel
+	s.lifecycleMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // OpenChatSessionWithConfigForProject opens a session using a fixed launch cwd,
@@ -1132,6 +1229,9 @@ func (s *ChatSession) Close() error {
 	if s.Core != nil {
 		s.Core.StopAutoContinue()
 	}
+	// A background resume still waiting for a session's foreground slot dies
+	// with the session: nothing would be left to resume into (plan 522 A1).
+	s.cancelSessionLifecycle()
 	s.ClearUINotify()
 	s.stopUINotificationDispatcher()
 	// The reaper speaks through this session's publishers; stop it before the
@@ -1264,9 +1364,9 @@ func (s *ChatSession) recoverResolvedApprovalWaitsOnce(sessionID string) {
 		}
 		switch action.Status {
 		case state.ActionApproved, state.ActionAnswered:
-			s.resumeAfterApproval(actionID)
+			s.resumeAfterApproval(context.Background(), actionID)
 		case state.ActionDenied:
-			s.resumeAfterDenial(actionID)
+			s.resumeAfterDenial(context.Background(), actionID)
 		case state.ActionCancelled:
 			s.abortPendingApproval(sessionID, actionID)
 		case state.ActionExpired:
@@ -1625,17 +1725,24 @@ func (s *ChatSession) tuiFinish(runID string) {
 		return
 	}
 	s.tuiRunMu.Lock()
-	finished := s.tuiControlLocked().Finish(runID)
-	if finished {
-		s.tuiTurnInputRT = nil
-		// The run is over, so its runtime must stop accepting steers even
-		// before the surface turn's own boundary retires the queue: whatever
-		// the run never delivered stays queued for the boundary to decide.
-		if s.tuiTurnInputQueue != nil {
-			s.tuiTurnInputQueue.Detach()
-		}
+	ctl := s.tuiControlLocked()
+	sessionID := ""
+	if st, ok := ctl.Get(runID); ok && st != nil {
+		sessionID = strings.TrimSpace(st.SessionID)
 	}
+	var runRT *run.TurnInputRuntime
+	if q, _, ok := ctl.Queue(runID); ok && q != nil {
+		runRT = q.Runtime()
+	}
+	finished := ctl.Finish(runID)
 	s.tuiRunMu.Unlock()
+	if finished {
+		// Only the finished run's own conversation is retired, and only the
+		// runtime that run was attached to: a newer turn's runtime for the
+		// same conversation is never detached by an old run's finish (plan
+		// 522 A3).
+		s.discardTUITurnInput(sessionID, runRT)
+	}
 }
 
 // tuiWait ends the executing run without discarding the queued turn
@@ -1692,24 +1799,20 @@ func (s *ChatSession) cancelConversation(sessionID string, scoped bool) bool {
 	}
 	// The plan review's conversation is read before tuiRunMu is taken: the
 	// approval slot has its own lock, and this keeps the two from ever
-	// nesting. The slot is per conversation, but the review it answers is
-	// process-wide, so its owner is the gate parked last (plan 469).
-	reviewOwner := ""
-	if p := s.newestPendingApproval(); p != nil {
-		reviewOwner = strings.TrimSpace(p.SessionID)
+	// nesting. Both the review's cancel and the input runtime are per
+	// conversation state now (plan 522 A3), so the review slot is read for the
+	// conversation this cancel names.
+	var reviewCancels []context.CancelFunc
+	if scoped {
+		if cancel := s.planReviewCancelFor(sessionID); cancel != nil {
+			reviewCancels = append(reviewCancels, cancel)
+		}
+	} else {
+		reviewCancels = s.allPlanReviewCancels()
 	}
 	s.tuiRunMu.Lock()
 	ctl := s.tuiControlLocked()
 	runID := s.tuiRunIDLocked(sessionID)
-	reviewCancel := s.planReviewCancel
-	// The review slot is process-wide, so it is cancelled only when it can be
-	// named: a review answering another conversation's approval gate is that
-	// conversation's business. With no gate parked the slot is already being
-	// torn down by the answer that cleared it, and cancelling it is what the
-	// interrupt has left to do.
-	if reviewCancel != nil && scoped && reviewOwner != "" && reviewOwner != sessionID {
-		reviewCancel = nil
-	}
 	var shellCancels []context.CancelFunc
 	if scoped {
 		shellCancels = userShellCancels(s.tuiUserShells[sessionID])
@@ -1772,8 +1875,10 @@ func (s *ChatSession) cancelConversation(sessionID string, scoped bool) bool {
 			}
 		}
 	}
-	if reviewCancel != nil {
-		reviewCancel()
+	if len(reviewCancels) > 0 {
+		for _, cancel := range reviewCancels {
+			cancel()
+		}
 		cancelled = true
 	}
 	for _, cancel := range shellCancels {
@@ -2160,18 +2265,22 @@ func (s *ChatSession) ensureTUITurnInputRuntime(sessionID string) *run.TurnInput
 	if s == nil {
 		return nil
 	}
+	sid := strings.TrimSpace(sessionID)
 	s.tuiRunMu.Lock()
-	defer s.tuiRunMu.Unlock()
-	if s.tuiTurnInputRT == nil {
-		s.tuiTurnInputRT = run.NewTurnInputRuntime()
+	q := s.tuiControlLocked().SessionQueue(sid)
+	s.tuiRunMu.Unlock()
+	st := s.tuiTurnStateFor(sid)
+	st.mu.Lock()
+	if st.inputRT == nil {
+		st.inputRT = run.NewTurnInputRuntime()
 	}
-	rt := s.tuiTurnInputRT
+	rt := st.inputRT
+	st.inputQueue = q
+	st.mu.Unlock()
 	// The queue belongs to the conversation; the runtime belongs to this
 	// turn. Connecting them here is what makes a steer enqueued from the
 	// surface reach this turn's tool boundaries, including the window after
 	// the turn began but before the engine registered its run.
-	q := s.tuiControlLocked().SessionQueue(strings.TrimSpace(sessionID))
-	s.tuiTurnInputQueue = q
 	q.Attach(rt)
 	// Delivery moves a steer from the queue onto its delivered list; the
 	// change hook is what tells the surface to render that message into the
@@ -2180,37 +2289,64 @@ func (s *ChatSession) ensureTUITurnInputRuntime(sessionID string) *run.TurnInput
 	channel := "tui"
 	q.SetChangeHook(func() {
 		s.notifyUI(InputQueueChangedMsg{
-			SessionID: strings.TrimSpace(sessionID),
+			SessionID: sid,
 			Channel:   channel,
 		})
 		// The preview the surface shows is what a reload must show too, so the
 		// queue files it here. The hook is a read of the queue's current
 		// pending/refused/follow-up lanes; the delivered list is left for the
 		// UI loop, which owns rendering those into the transcript.
-		s.persistPendingInput(sessionID, q)
+		s.persistPendingInput(sid, q)
 	})
 	return rt
 }
 
-// discardTUITurnInput drops the queued turn input at the end of a surface
-// turn. Runs no longer own the queue outright (tuiWait keeps it alive
-// across an approval gate), so this is the boundary that guarantees input
-// queued for one turn cannot be delivered into the next one - which would
-// duplicate the copy the surface restores into its composer.
-func (s *ChatSession) discardTUITurnInput() {
+// tuiTurnInputRuntimeFor is the turn input runtime currently installed for one
+// conversation, nil when it has none.
+func (s *ChatSession) tuiTurnInputRuntimeFor(sessionID string) *run.TurnInputRuntime {
+	st := s.peekTUISessionState(sessionID)
+	if st == nil {
+		return nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.inputRT
+}
+
+// discardTUITurnInput drops the queued turn input for one conversation at the
+// boundary that retires its dispatch-scoped runtime (plan 522 A3). Runs no
+// longer own the queue outright (tuiWait keeps it alive across an approval
+// gate), so this is the boundary that guarantees input queued for one turn
+// cannot be delivered into the next one - which would duplicate the copy the
+// surface restores into its composer.
+//
+// When rt is non-nil only the runtime installed by the turn that owns it is
+// retired: an old turn's deferred boundary must never detach the runtime a
+// newer turn already installed for the same conversation. It operates on the
+// named conversation alone.
+func (s *ChatSession) discardTUITurnInput(sessionID string, rt *run.TurnInputRuntime) {
 	if s == nil {
 		return
 	}
-	s.tuiRunMu.Lock()
-	s.tuiTurnInputRT = nil
-	q := s.tuiTurnInputQueue
-	s.tuiTurnInputQueue = nil
-	s.tuiRunMu.Unlock()
-	// Detach the queue this turn attached: undelivered steers stay in it —
-	// the turn's boundary decides what follows them — but without a runtime
-	// they can no longer reach any model, so the next turn's fresh runtime
-	// can never deliver them.
-	if q != nil {
+	st := s.peekTUISessionState(sessionID)
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	if rt != nil && st.inputRT != rt {
+		st.mu.Unlock()
+		return
+	}
+	cur := st.inputRT
+	q := st.inputQueue
+	st.inputRT = nil
+	st.inputQueue = nil
+	st.mu.Unlock()
+	// Undelivered steers stay in the queue — the turn's boundary decides what
+	// follows them — but without a runtime they can no longer reach any model,
+	// so the next turn's fresh runtime can never deliver them. The queue is
+	// only detached while it still carries the runtime this boundary retired.
+	if q != nil && q.Runtime() == cur {
 		q.Detach()
 	}
 }
@@ -2447,7 +2583,7 @@ func (s *ChatSession) submitAskUserQuestionApproval(ctx context.Context, sub App
 		s.abortPendingApproval(result.Action.SessionID, actionID)
 		return
 	}
-	s.resumeAfterApproval(actionID)
+	s.resumeAfterApproval(ctx, actionID)
 }
 
 // RecordApprovalGate persists the approval question as display history. The
@@ -2865,12 +3001,13 @@ func (s *ChatSession) persistCancelledTurnOutcome(sessionID, runID string, compl
 	if s == nil || s.sessStore() == nil {
 		return
 	}
+	capture, accum := s.tuiTurnScope(sessionID)
 	var captured []llm.Message
-	if cap := s.tuiPartialCapture; cap != nil {
+	if cap := capture; cap != nil {
 		captured = cap.Snapshot()
 	}
 	var partialText, partialReasoning, partialCarry, partialCarryModel string
-	if acc := s.tuiStreamAccum; acc != nil {
+	if acc := accum; acc != nil {
 		partialText = acc.Content()
 		partialReasoning = acc.Reasoning()
 		partialCarry, partialCarryModel = acc.ReasoningCarry()
@@ -2892,9 +3029,15 @@ func (s *ChatSession) persistCancelledTurnOutcome(sessionID, runID string, compl
 	})
 }
 
+// dispatchUserTurnContent runs one user/peer turn of a conversation. It is a
+// locked body: the caller must already hold the conversation's Foreground slot
+// (withForegroundExecution, plan 522 A1). Two conversations therefore run
+// side by side, while one conversation's turns and resumes stay serial without
+// a second process-wide lock.
 func (s *ChatSession) dispatchUserTurnContent(ctx context.Context, sessionID, channel, modelText string, content string, rawInput string, inputParts []llm.ContentPart, userPartsJSON string, imageRefusal error, goalObjective string, skillName string, skillPath string, skills []turn.SkillSelection, batchInput *turn.BatchTurnInput, callerRendersReturnedError bool, trigger string, out io.Writer) (retErr error) {
-	s.dispatchTurnMu.Lock()
-	defer s.dispatchTurnMu.Unlock()
+	// Turn-scoped state of this conversation is retired at the end of the
+	// locked body, before the foreground lock is released (plan 522 A3).
+	defer s.clearTUITurnScope(sessionID)
 	foreground := foregroundTurnFrom(ctx)
 	// Durable transcript work — the dangling-tool-call repair, the user row
 	// itself and the withdrawal cleanup — must never be interrupted
@@ -2925,7 +3068,7 @@ func (s *ChatSession) dispatchUserTurnContent(ctx context.Context, sessionID, ch
 		if !emitRunEnded || !runStarted {
 			return
 		}
-		s.emitSkillDraftNotes()
+		s.emitSkillDraftNotes(sessionID)
 		s.notifyUI(RunEndedMsg{
 			turn:           foreground,
 			RunID:          runUsage.runID,
@@ -3082,7 +3225,7 @@ func (s *ChatSession) dispatchUserTurnContent(ctx context.Context, sessionID, ch
 	agWrapped, streamFlag, cleanup := s.prepareTUIAgentBase(sessionID, agBase)
 	defer cleanup()
 	var runIDOut string
-	s.turnBeforeAgent = func(agentCtx context.Context, runID string) error {
+	s.setTUITurnBeforeAgent(sessionID, func(agentCtx context.Context, runID string) error {
 		// The run exists from here on: this dispatch owes it a run-end
 		// notification, and the line that closes it is the turn's own.
 		runStarted = true
@@ -3094,7 +3237,7 @@ func (s *ChatSession) dispatchUserTurnContent(ctx context.Context, sessionID, ch
 		}
 		// The surface files its own canonical records for this run — a
 		// per-response budget, a delivered steer — under this id.
-		s.noteTUIRunID(runID)
+		s.noteTUIRunID(sessionID, runID)
 		// The message was stored before the engine created the run it starts.
 		// It is that run's first row all the same: a run that ends before
 		// writing anything of its own closes after it on replay.
@@ -3109,8 +3252,7 @@ func (s *ChatSession) dispatchUserTurnContent(ctx context.Context, sessionID, ch
 		s.persistRunEvent(agentCtx, event.NewRunEvent("turn-started:"+runID, runID, sessionID, event.RunEventTurnStarted, event.TurnStartedPayload{}, time.Now()))
 		s.notifyUI(RunStartedMsg{RunID: runID, turn: foreground})
 		return nil
-	}
-	defer func() { s.turnBeforeAgent = nil }()
+	})
 	outcome, err := s.Core.Submit(agWrapped, turn.TurnRequest{
 		SessionID:     sessionID,
 		Origin:        turn.Origin{Surface: turn.SurfaceTUI, ChannelID: channel},

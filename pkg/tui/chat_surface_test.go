@@ -2092,3 +2092,397 @@ func TestInPlaceApprovalPromptFailureRoutesFailedCardToChild(t *testing.T) {
 	require.NotNil(t, found, "no failed completion filed for the child's call")
 	require.Equal(t, "worker-1", strings.TrimSpace(found.ToolMeta.AgentID), "filed completion must carry the child agent id")
 }
+
+// sessionGatingLLM holds the model call of one conversation until release is
+// closed, so a test can keep that session's turn in flight while another
+// session's turn runs (or waits) (plan 522 Stage A).
+type sessionGatingLLM struct {
+	hold    string
+	entered chan string
+	release chan struct{}
+}
+
+func (m *sessionGatingLLM) Execute(ctx context.Context, messages []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	sid := strings.TrimSpace(llm.AgentSessionIDFromContext(ctx))
+	if sid == "" {
+		for _, msg := range messages {
+			if strings.Contains(msg.TextContent(), "hold-"+m.hold) {
+				sid = m.hold
+				break
+			}
+		}
+	}
+	if sid == m.hold {
+		select {
+		case m.entered <- sid:
+		default:
+		}
+		select {
+		case <-m.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("reply from " + sid)})
+	return &llm.Result{Message: &msg}, nil
+}
+
+// Two conversations must run their turns in parallel: keeping one session's
+// model call in flight must not hold the other session's turn behind it (plan
+// 522 A1: the per-session Foreground lock replaces the process-wide
+// dispatchTurnMu).
+func TestTurnLockDifferentSessionsRunConcurrently(t *testing.T) {
+	s := newCharacterizationSession(t, nil)
+	s.runner().ProjectRoot = s.home()
+	gate := &sessionGatingLLM{hold: "sess-a", entered: make(chan string, 1), release: make(chan struct{})}
+	restore := run.SetLLMOverrideForTest(gate)
+	t.Cleanup(restore)
+	if err := s.runner().Load(); err != nil {
+		t.Fatalf("Runner.Load: %v", err)
+	}
+
+	doneA := make(chan error, 1)
+	go func() {
+		doneA <- s.DispatchSurfaceTurn(context.Background(), turn.TurnSubmission{
+			SessionID: "sess-a",
+			UserText:  "hold-sess-a",
+		})
+	}()
+	select {
+	case <-gate.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("session A never reached the provider")
+	}
+
+	doneB := make(chan error, 1)
+	go func() {
+		doneB <- s.DispatchSurfaceTurn(context.Background(), turn.TurnSubmission{
+			SessionID: "sess-b",
+			UserText:  "run in sess-b",
+		})
+	}()
+	select {
+	case err := <-doneB:
+		if err != nil {
+			t.Fatalf("session B dispatch: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		// The pre-522 tree serialized every session on dispatchTurnMu: release
+		// session A so the blocked goroutine unwinds before failing.
+		close(gate.release)
+		select {
+		case <-doneA:
+		case <-time.After(5 * time.Second):
+		}
+		select {
+		case <-doneB:
+		case <-time.After(5 * time.Second):
+		}
+		t.Fatal("session B's turn was head-of-line blocked behind session A")
+	}
+
+	close(gate.release)
+	select {
+	case err := <-doneA:
+		if err != nil {
+			t.Fatalf("session A dispatch: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("session A did not finish after release")
+	}
+}
+
+// The same conversation stays serial: a second turn for a session whose first
+// turn is still running waits for it, never running both at once.
+func TestTurnLockSameSessionStaysSerial(t *testing.T) {
+	s := newCharacterizationSession(t, nil)
+	s.runner().ProjectRoot = s.home()
+	gate := &sessionGatingLLM{hold: "sess-a", entered: make(chan string, 2), release: make(chan struct{})}
+	restore := run.SetLLMOverrideForTest(gate)
+	t.Cleanup(restore)
+	if err := s.runner().Load(); err != nil {
+		t.Fatalf("Runner.Load: %v", err)
+	}
+
+	done1 := make(chan error, 1)
+	go func() {
+		done1 <- s.DispatchSurfaceTurn(context.Background(), turn.TurnSubmission{
+			SessionID: "sess-a",
+			UserText:  "hold-sess-a first",
+		})
+	}()
+	select {
+	case <-gate.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first turn never reached the provider")
+	}
+
+	done2 := make(chan error, 1)
+	go func() {
+		done2 <- s.DispatchSurfaceTurn(context.Background(), turn.TurnSubmission{
+			SessionID: "sess-a",
+			UserText:  "second turn",
+		})
+	}()
+	select {
+	case <-gate.entered:
+		t.Fatal("a second turn for the same session reached the provider while the first was in flight")
+	case err := <-done2:
+		t.Fatalf("a second turn for the same session finished while the first was in flight: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	close(gate.release)
+	select {
+	case err := <-done1:
+		if err != nil {
+			t.Fatalf("first dispatch: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("first turn did not finish")
+	}
+	select {
+	case err := <-done2:
+		if err != nil {
+			t.Fatalf("second dispatch: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("second turn did not finish after the first")
+	}
+}
+
+// A synchronous resume happens inside the dispatch that already holds the
+// session's Foreground slot. The resume must run the locked body directly: a
+// second Lock on the non-reentrant locker would deadlock the whole dispatch.
+func TestTurnLockSynchronousResumeDoesNotDeadlock(t *testing.T) {
+	s := newCharacterizationSession(t, nil)
+	s.runner().ProjectRoot = s.home()
+	s.SetToolApprovalSink(&scriptedApprovalSink{decisions: []turn.ToolApprovalDecision{{Approved: true}}})
+
+	toolArgs, err := json.Marshal(map[string]string{
+		"command": "echo hi", "description": "probe",
+		"sandbox_permissions": "require_escalated", "justification": "test",
+	})
+	if err != nil {
+		t.Fatalf("marshal tool args: %v", err)
+	}
+	toolCallMsg := llm.AssistantMessage(nil, llm.ToolCall{
+		ID: "call-1", Type: llm.ToolTypeFunction,
+		Function: llm.FunctionCall{Name: "shell", Arguments: string(toolArgs)},
+	})
+	finalMsg := llm.AssistantMessage([]llm.ContentPart{llm.Text("ran it")})
+	restore := run.SetLLMOverrideForTest(&sequencedLLM{results: []*llm.Result{
+		{Message: &toolCallMsg}, {Message: &finalMsg},
+	}})
+	t.Cleanup(restore)
+	if err := s.runner().Load(); err != nil {
+		t.Fatalf("Runner.Load: %v", err)
+	}
+
+	sessionID := "sync-resume-no-deadlock"
+	done := make(chan error, 1)
+	go func() {
+		done <- s.DispatchSurfaceTurn(context.Background(), turn.TurnSubmission{
+			SessionID: sessionID,
+			UserText:  "run echo hi with escalated permissions",
+		})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("DispatchSurfaceTurn = %v, want nil", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("synchronous approval resume deadlocked inside DispatchSurfaceTurn")
+	}
+	got := awaitResumedRun(t, s, sessionID)
+	if len(got.Runs) != 1 || got.Runs[0].Status != state.RunStatusDone {
+		t.Fatalf("Runs = %+v, want exactly 1 done run", got.Runs)
+	}
+	if len(got.Waits) != 0 {
+		t.Fatalf("Waits = %+v, want none after the synchronous resume", got.Waits)
+	}
+}
+
+// An offscreen turn that parks on an approval gate must keep its session's
+// input runtime and queue alive: the queued steer reaches the model on the
+// final resume and only then is the dispatch-scoped state retired (plan 522
+// A1/A3).
+func TestTurnLockOffscreenRAEKeepsQueuedInputUntilResume(t *testing.T) {
+	s := newCharacterizationSession(t, nil)
+	s.runner().ProjectRoot = s.home()
+	// sess-b is not the conversation on screen: the surface looks at sess-a.
+	s.SetViewingSession("sess-a")
+
+	toolArgs, err := json.Marshal(map[string]string{
+		"command": "echo hi", "description": "probe",
+		"sandbox_permissions": "require_escalated", "justification": "test",
+	})
+	if err != nil {
+		t.Fatalf("marshal tool args: %v", err)
+	}
+	toolCallMsg := llm.AssistantMessage(nil, llm.ToolCall{
+		ID: "call-1", Type: llm.ToolTypeFunction,
+		Function: llm.FunctionCall{Name: "shell", Arguments: string(toolArgs)},
+	})
+	finalMsg := llm.AssistantMessage([]llm.ContentPart{llm.Text("done after resume")})
+	restore := run.SetLLMOverrideForTest(&sequencedLLM{results: []*llm.Result{
+		{Message: &toolCallMsg}, {Message: &finalMsg},
+	}})
+	t.Cleanup(restore)
+	if err := s.runner().Load(); err != nil {
+		t.Fatalf("Runner.Load: %v", err)
+	}
+
+	const sessionID = "offscreen-b"
+	if err := s.DispatchPeerTurn(context.Background(), sessionID, "<peer>please run echo hi</peer>", state.MessageOriginPeer); err != nil {
+		t.Fatalf("DispatchPeerTurn: %v", err)
+	}
+	pending := s.pendingApprovalFor(sessionID)
+	if pending == nil {
+		t.Fatal("the parked approval for the offscreen session was not recorded")
+	}
+
+	q := s.SurfaceInputQueue(sessionID)
+	if q == nil || q.Runtime() == nil {
+		t.Fatal("the offscreen RAE dropped the session's input runtime: queued steers would never reach the final resume")
+	}
+	if !q.Steer(run.Input{Parts: []llm.ContentPart{llm.Text("queued while parked")}}) {
+		t.Fatal("could not queue a steer for the parked offscreen session")
+	}
+
+	decideApproval(t, s, sessionID, pending.ActionID, turn.ToolApprovalDecision{Approved: true})
+	got := awaitResumedRun(t, s, sessionID)
+	if len(got.Runs) != 1 || got.Runs[0].Status != state.RunStatusDone {
+		t.Fatalf("Runs = %+v, want exactly 1 done run after the resume", got.Runs)
+	}
+	var sawSteer bool
+	for _, msg := range got.Messages {
+		if msg.Role == "user" && msg.Content == "queued while parked" {
+			sawSteer = true
+		}
+	}
+	if !sawSteer {
+		t.Fatalf("the steer queued while the offscreen turn was parked never reached the resumed run: %+v", got.Messages)
+	}
+	if q.Runtime() != nil {
+		t.Fatal("the dispatch-scoped input runtime was not retired after the final resume completed")
+	}
+}
+
+// Cancelling an offscreen parked gate retires the dispatch-scoped input state
+// that the RAE kept alive.
+func TestTurnLockOffscreenRAECancelRetiresInputState(t *testing.T) {
+	s := newCharacterizationSession(t, nil)
+	s.runner().ProjectRoot = s.home()
+	s.SetViewingSession("sess-a")
+
+	toolArgs, err := json.Marshal(map[string]string{
+		"command": "echo hi", "description": "probe",
+		"sandbox_permissions": "require_escalated", "justification": "test",
+	})
+	if err != nil {
+		t.Fatalf("marshal tool args: %v", err)
+	}
+	toolCallMsg := llm.AssistantMessage(nil, llm.ToolCall{
+		ID: "call-1", Type: llm.ToolTypeFunction,
+		Function: llm.FunctionCall{Name: "shell", Arguments: string(toolArgs)},
+	})
+	restore := run.SetLLMOverrideForTest(&sequencedLLM{results: []*llm.Result{{Message: &toolCallMsg}}})
+	t.Cleanup(restore)
+	if err := s.runner().Load(); err != nil {
+		t.Fatalf("Runner.Load: %v", err)
+	}
+
+	const sessionID = "offscreen-cancel-b"
+	if err := s.DispatchPeerTurn(context.Background(), sessionID, "<peer>please run echo hi</peer>", state.MessageOriginPeer); err != nil {
+		t.Fatalf("DispatchPeerTurn: %v", err)
+	}
+	pending := s.pendingApprovalFor(sessionID)
+	if pending == nil {
+		t.Fatal("the parked approval for the offscreen session was not recorded")
+	}
+	q := s.SurfaceInputQueue(sessionID)
+	if q == nil || q.Runtime() == nil {
+		t.Fatal("the offscreen RAE dropped the session's input runtime before the cancel")
+	}
+	if !s.abortPendingApproval(sessionID, pending.ActionID) {
+		t.Fatal("abortPendingApproval reported nothing to cancel")
+	}
+	if q.Runtime() != nil {
+		t.Fatal("cancelling the parked gate left the session's input runtime attached")
+	}
+}
+
+// An asynchronous resume (a decision made outside the dispatch's synchronous
+// execution context) must acquire the target conversation's Foreground slot
+// before any side effect: while another execution holds that slot, nothing is
+// taken, claimed or marked running, and a cancelled wait leaves no side effect
+// behind even after the slot is freed (plan 522 A1/A2).
+func TestPerSessionResumeLockCancelHasNoSideEffects(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	defer db.Close()
+
+	actions := newTestActions(t, db)
+	runs := &state.RunStore{DB: db, Owner: "tui-test"}
+	act, err := actions.CreatePending(ctx, "s1", "shell", map[string]any{"command": "go test ./..."})
+	require.NoError(t, err)
+	rn, err := runs.CreateRun(ctx, "s1", "pending tool approval")
+	require.NoError(t, err)
+	require.NoError(t, runs.SetWaitingAction(ctx, rn.ID, state.Wait{
+		RunID: rn.ID, ActionID: act.ID, ToolName: "shell", ToolInputJSON: `{"command":"go test ./..."}`,
+		SessionSnapshot: []llm.Message{llm.AssistantMessage(nil, llm.ToolCall{
+			ID: "call-1", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "shell"},
+		})},
+	}))
+
+	cs := sessionEnv{Home: home, ActionSvc: actions, RunSvc: runs}.session()
+	cs.Env.Foreground = session.NewLocker()
+	cs.setPendingApproval(&chatApprovalResume{
+		ActionID: act.ID, RunID: rn.ID, SessionID: "s1", ToolName: "shell",
+		SessionSnapshot: []llm.Message{llm.AssistantMessage(nil, llm.ToolCall{
+			ID: "call-1", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "shell"},
+		})},
+	})
+
+	// Another execution holds s1's foreground slot: the async resume spawned by
+	// the decision must wait for it.
+	unlock, err := cs.Env.Foreground.Lock(ctx, "s1")
+	require.NoError(t, err)
+
+	require.NoError(t, cs.completeSurfaceToolApprovalDecision(ctx, act.ID, turn.ToolApprovalDecision{Approved: true}))
+	// Give the lifecycle-bound goroutine time to reach the lock wait.
+	time.Sleep(100 * time.Millisecond)
+	if p := cs.pendingApprovalForAction(act.ID); p == nil {
+		t.Fatal("the waiting resume took the pending approval before it held the session's lock")
+	}
+	if _, ok := cs.tuiController().Get(rn.ID); ok {
+		t.Fatal("the waiting resume claimed the run into the controller before the lock")
+	}
+	got, err := runs.GetRun(ctx, rn.ID)
+	require.NoError(t, err)
+	if got.Status != state.RunStatusWaitingAction {
+		t.Fatalf("run status = %q while the resume waits for the lock, want %q", got.Status, state.RunStatusWaitingAction)
+	}
+
+	// Closing the session cancels the wait; the cancelled wait leaves nothing
+	// behind even once the lock is released.
+	cs.cancelSessionLifecycle()
+	unlock()
+	cs.tuiAsyncResumeWG.Wait()
+
+	if p := cs.pendingApprovalForAction(act.ID); p == nil {
+		t.Fatal("a cancelled lock wait consumed the pending approval")
+	}
+	if _, ok := cs.tuiController().Get(rn.ID); ok {
+		t.Fatal("a cancelled lock wait claimed the run")
+	}
+	got, err = runs.GetRun(ctx, rn.ID)
+	require.NoError(t, err)
+	if got.Status != state.RunStatusWaitingAction {
+		t.Fatalf("run status = %q after the cancelled wait, want %q", got.Status, state.RunStatusWaitingAction)
+	}
+}

@@ -1835,8 +1835,8 @@ func openProcessChatSession(ctx context.Context, cfg *config.Root, cwd string, c
 		turn.WithRunExecutor(env.NewRunExecutor(memory.SessionSourceTUI, process.RunExecutorOptions{
 			PreviewMax: 4096,
 			Finish:     s.tuiFinish,
-			BeforeAgent: func(agentCtx context.Context, runID, _, _ string) error {
-				if hook := s.turnBeforeAgent; hook != nil {
+			BeforeAgent: func(agentCtx context.Context, runID, sessionID, _ string) error {
+				if hook := s.tuiTurnBeforeAgent(sessionID); hook != nil {
 					return hook(agentCtx, runID)
 				}
 				return nil

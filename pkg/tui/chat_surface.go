@@ -23,6 +23,85 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 )
 
+// foregroundExecution marks a context as running inside this surface's
+// foreground-locked execution for one conversation. The conversation's
+// Foreground slot is held by the call that put the marker there, so an
+// approval resume reached through that context must run the locked resume body
+// directly instead of acquiring the (non-reentrant) lock again (plan 522
+// A1/A2). It replaces the old process-wide surfaceSyncResume flag: synchrony
+// is a property of the current dispatch context, not of the process.
+type foregroundExecution struct {
+	sessionID string
+}
+
+type foregroundExecutionKey struct{}
+
+// foregroundExecutionSession reports the conversation whose foreground-locked
+// execution ctx belongs to, when ctx carries the marker.
+func foregroundExecutionSession(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	exec, ok := ctx.Value(foregroundExecutionKey{}).(*foregroundExecution)
+	if !ok || exec == nil {
+		return "", false
+	}
+	return exec.sessionID, true
+}
+
+// withForegroundMark returns base carrying the foreground-execution marker of
+// src when src has one. Cancellation is deliberately not inherited.
+func withForegroundMark(base, src context.Context) context.Context {
+	if base == nil {
+		base = context.Background()
+	}
+	if sid, ok := foregroundExecutionSession(src); ok {
+		return context.WithValue(base, foregroundExecutionKey{}, &foregroundExecution{sessionID: sid})
+	}
+	return base
+}
+
+// lockForeground waits for one conversation's single Foreground slot. A
+// surface with no locker configured runs without one. A cancelled wait
+// returns the context's cause before anything has run (plan 522 A1).
+func (s *ChatSession) lockForeground(ctx context.Context, sessionID string) (func(), error) {
+	if s == nil || s.Env == nil || s.Env.Foreground == nil {
+		return func() {}, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	unlock, err := s.Env.Foreground.Lock(ctx, strings.TrimSpace(sessionID))
+	if err != nil {
+		return nil, err
+	}
+	return unlock, nil
+}
+
+// withForegroundExecution is the one outer execution boundary a turn runs
+// under (plan 522 A1): the normal surface dispatch and a detached wake both
+// enter here, acquiring the conversation's single Foreground slot before the
+// body runs. Every lock wait uses the caller's lifecycle context, so a
+// cancelled wait leaves nothing behind — no user row, no approval take, no
+// resume claim, no status change. The context handed to fn carries the
+// session-id marker the approval paths read to know they are already inside
+// the execution that holds the lock.
+func (s *ChatSession) withForegroundExecution(ctx context.Context, sessionID string, fn func(ctx context.Context) error) error {
+	if s == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sid := strings.TrimSpace(sessionID)
+	unlock, err := s.lockForeground(ctx, sid)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return fn(context.WithValue(ctx, foregroundExecutionKey{}, &foregroundExecution{sessionID: sid}))
+}
+
 func (s *ChatSession) DispatchSurfaceTurn(ctx context.Context, submission turn.TurnSubmission) error {
 	if s == nil {
 		return nil
@@ -32,30 +111,33 @@ func (s *ChatSession) DispatchSurfaceTurn(ctx context.Context, submission turn.T
 		return ctx.Err()
 	default:
 	}
-	s.surfaceSyncResume.Store(true)
-	defer s.surfaceSyncResume.Store(false)
 	// Runner.Load and an applied configuration can replace the tool registry
 	// after the UI installed its approval sink. Rebind at the turn boundary so
 	// inline network and subagent approvals cannot silently degrade into hard
 	// denials.
 	s.syncToolApprovalHooks()
-	// This call owns the whole turn, including the approval loop below and the
-	// resume runs it drives. Queued turn input survives those intermediate run
-	// boundaries (see tuiWait), so the turn returning here is what
-	// retires the queue.
-	defer s.discardTUITurnInput()
 	sessionID := strings.TrimSpace(submission.SessionID)
 	ch := strings.TrimSpace(submission.Channel)
 	if ch == "" {
 		ch = "tui"
 	}
-	// A batch project's terminal is a viewer (plan 152): nothing typed here
-	// starts or joins a conversation, so only the whitelisted commands reach
-	// the ordinary path below.
-	if s.batchSession(sessionID) || (sessionID == "" && s.BatchProject(ctx)) {
-		return s.dispatchBatchViewerLine(ctx, sessionID, ch, submission)
-	}
-	return s.dispatchSurfaceContent(ctx, sessionID, ch, submission, nil)
+	// This call owns the whole turn, including the approval loop inside
+	// dispatchSurfaceContent and the synchronous resume runs it drives, and
+	// the conversation's single Foreground slot covers all of it.
+	return s.withForegroundExecution(ctx, sessionID, func(ctx context.Context) error {
+		// The dispatch-scoped turn input is retired at the end of the whole
+		// dispatch+approval, still inside Foreground; an offscreen turn that
+		// parked on an approval gate keeps it until its final resume or cancel
+		// (plan 522 A1/A3).
+		defer s.finishSurfaceExecution(sessionID)
+		// A batch project's terminal is a viewer (plan 152): nothing typed here
+		// starts or joins a conversation, so only the whitelisted commands reach
+		// the ordinary path below.
+		if s.batchSession(sessionID) || (sessionID == "" && s.BatchProject(ctx)) {
+			return s.dispatchBatchViewerLine(ctx, sessionID, ch, submission)
+		}
+		return s.dispatchSurfaceContent(ctx, sessionID, ch, submission, nil)
+	})
 }
 
 // DispatchPeerTurn runs a peer message as a turn of its conversation (plan 196
@@ -70,24 +152,78 @@ func (s *ChatSession) DispatchSurfaceTurn(ctx context.Context, submission turn.T
 // wrote, so a replay draws each as the card it was delivered as. The origin is
 // the caller's, not a constant, because both prompts reach this one dispatch and
 // a note stored as a letter replays as one, wrapper and all (plan 420).
+//
+// It is a detached-wake entry as well as the on-screen peer turn, so it is the
+// same outer execution boundary the normal surface uses (plan 522 A1).
 func (s *ChatSession) DispatchPeerTurn(ctx context.Context, sessionID, envelope, origin string) error {
 	if s == nil {
 		return nil
 	}
-	s.surfaceSyncResume.Store(true)
-	defer s.surfaceSyncResume.Store(false)
 	s.syncToolApprovalHooks()
-	defer s.discardTUITurnInput()
-	text := strings.TrimSpace(envelope)
-	if text == "" {
-		return nil
+	sid := strings.TrimSpace(sessionID)
+	return s.withForegroundExecution(ctx, sid, func(ctx context.Context) error {
+		defer s.finishSurfaceExecution(sid)
+		text := strings.TrimSpace(envelope)
+		if text == "" {
+			return nil
+		}
+		parts := []llm.ContentPart{llm.Text(text)}
+		row := llm.UserMessage(parts...)
+		row.IsMeta = true
+		row.Origin = origin
+		return s.dispatchUserTurnContent(ctx, sid, "peer", text, text, text, parts,
+			state.MessagePartsJSON(row, text), nil, "", "", "", nil, nil, false, "peer", io.Discard)
+	})
+}
+
+// finishSurfaceExecution retires the dispatch-scoped state at the end of a
+// surface dispatch, while the conversation's Foreground slot is still held. A
+// turn that parked on an approval gate while its conversation was offscreen
+// keeps its input runtime and queue alive: its final resume or cancel retires
+// them (plan 522 A1/A3).
+func (s *ChatSession) finishSurfaceExecution(sessionID string) {
+	if s == nil {
+		return
 	}
-	parts := []llm.ContentPart{llm.Text(text)}
-	row := llm.UserMessage(parts...)
-	row.IsMeta = true
-	row.Origin = origin
-	return s.dispatchUserTurnContent(ctx, strings.TrimSpace(sessionID), "peer", text, text, text, parts,
-		state.MessagePartsJSON(row, text), nil, "", "", "", nil, nil, false, "peer", io.Discard)
+	sid := strings.TrimSpace(sessionID)
+	if s.offscreenAwaitingApproval(sid) {
+		return
+	}
+	s.discardTUITurnInput(sid, nil)
+}
+
+// offscreenAwaitingApproval reports whether sessionID is not the conversation
+// on screen and its own turn is still parked on an approval gate.
+func (s *ChatSession) offscreenAwaitingApproval(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || sid == "" {
+		return false
+	}
+	viewing := s.currentSessionID()
+	if viewing == "" || viewing == sid {
+		return false
+	}
+	return s.sessionAwaitingApproval(sid)
+}
+
+// sessionAwaitingApproval reports whether one conversation still holds a
+// pending approval gate: the surface's in-memory record or the durable wait
+// row the engine wrote.
+func (s *ChatSession) sessionAwaitingApproval(sessionID string) bool {
+	if s == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	if s.pendingApprovalFor(sid) != nil {
+		return true
+	}
+	if gate := s.approvalGate(); gate != nil {
+		return gate.Waiting(context.Background(), sid)
+	}
+	return false
 }
 
 // dispatchSurfaceContent is everything a submission does once it is allowed to
@@ -216,15 +352,9 @@ func (s *ChatSession) dispatchSurfaceContent(ctx context.Context, sessionID, ch 
 	if len(submission.Attachments) > 0 {
 		userPartsJSON = turn.BuildSurfaceUserPartsJSON(modelText, submission.Attachments)
 	}
-	unlock := func() {}
-	if s.Env != nil && s.Env.Foreground != nil {
-		var err error
-		unlock, err = s.Env.Foreground.Lock(ctx, sessionID)
-		if err != nil {
-			return err
-		}
-	}
-	defer unlock()
+	// The conversation's Foreground slot is held by the outer
+	// withForegroundExecution boundary in DispatchSurfaceTurn, across this
+	// dispatch AND the interactive approval loop below (plan 522 A1).
 	// The same gate read_file applies: a text-only session model refuses a
 	// turn whose request would carry an image — attached now or already in
 	// the conversation — with one actionable sentence, instead of sending a
@@ -689,7 +819,7 @@ func (s *ChatSession) completeSurfaceApproval(ctx context.Context, actionID stri
 	}
 	// The surface knows the conversation this gate belongs to, so the cancel
 	// dispatch names it rather than looking it up from the run.
-	abort := func(id string) bool { return s.abortPendingApproval(act.SessionID, id) }
+	abort := func(_ context.Context, id string) bool { return s.abortPendingApproval(act.SessionID, id) }
 	// A cancelled gate of the primary agent's own turn does not tear the run
 	// down: the refusal without words is recorded on the parked call and the
 	// turn ends there, finished like a cancel (plan 129). Everything else a
@@ -698,14 +828,14 @@ func (s *ChatSession) completeSurfaceApproval(ctx context.Context, actionID stri
 	// call waiting on it ends the turn itself.
 	cancelDispatch := abort
 	if agentID, _ := turn.ActionSubagent(act); agentID == "" && !actionNetworkInline(act) && !sub.InPlace {
-		cancelDispatch = func(id string) bool {
-			if s.resumeAfterRejectedStop(id) {
+		cancelDispatch = func(dctx context.Context, id string) bool {
+			if s.resumeAfterRejectedStop(dctx, id) {
 				return true
 			}
 			// No pending state, or a wait row too old to carry a snapshot:
 			// nothing to record the refusal on, so the direct cancel those
 			// rows always had is what ends the run.
-			return abort(id)
+			return abort(dctx, id)
 		}
 	}
 	if act != nil && act.Kind == "user_interaction" {
@@ -735,7 +865,7 @@ func (s *ChatSession) completeSurfaceApproval(ctx context.Context, actionID stri
 		// An approved answer's retry is still an approval: it ends any review
 		// still running against the plan, exactly as the first response did.
 		if result.Approved && strings.EqualFold(strings.TrimSpace(act.Kind), "exit_plan_mode") {
-			s.cancelInFlightPlanReview()
+			s.cancelInFlightPlanReview(actionID)
 		}
 		if sub.InPlace {
 			// The waiting call carries this outcome itself; an in-place
@@ -743,11 +873,11 @@ func (s *ChatSession) completeSurfaceApproval(ctx context.Context, actionID stri
 			return nil
 		}
 		if result.Cancelled {
-			s.retryResumeDispatch(actionID, "cancel", cancelDispatch)
+			s.retryResumeDispatch(ctx, actionID, "cancel", cancelDispatch)
 		} else if result.Denied {
-			s.retryResumeDispatch(actionID, "deny", s.resumeAfterDenial)
+			s.retryResumeDispatch(ctx, actionID, "deny", s.resumeAfterDenial)
 		} else {
-			s.retryResumeDispatch(actionID, "approve", s.resumeAfterApproval)
+			s.retryResumeDispatch(ctx, actionID, "approve", s.resumeAfterApproval)
 		}
 		return nil
 	}
@@ -778,7 +908,7 @@ func (s *ChatSession) completeSurfaceApproval(ctx context.Context, actionID stri
 		// result has no decision left to inform, so stop it rather than let it
 		// deliver against a gate that is already closed.
 		if strings.EqualFold(strings.TrimSpace(act.Kind), "exit_plan_mode") {
-			s.cancelInFlightPlanReview()
+			s.cancelInFlightPlanReview(actionID)
 		}
 		if s.runner() != nil {
 			s.refreshSandboxRuntime()
@@ -800,11 +930,11 @@ func (s *ChatSession) completeSurfaceApproval(ctx context.Context, actionID stri
 		return nil
 	}
 	if result.Cancelled {
-		s.retryResumeDispatch(actionID, "cancel", cancelDispatch)
+		s.retryResumeDispatch(ctx, actionID, "cancel", cancelDispatch)
 	} else if result.Denied {
-		s.retryResumeDispatch(actionID, "deny", s.resumeAfterDenial)
+		s.retryResumeDispatch(ctx, actionID, "deny", s.resumeAfterDenial)
 	} else {
-		s.retryResumeDispatch(actionID, "approve", s.resumeAfterApproval)
+		s.retryResumeDispatch(ctx, actionID, "approve", s.resumeAfterApproval)
 	}
 	return nil
 }
@@ -824,14 +954,19 @@ func (s *ChatSession) completeSurfaceApproval(ctx context.Context, actionID stri
 // is left waiting on an action that will never be decided again, which is a
 // real defect a live user could hit, not just a test-timing artifact
 // (found while stress-testing pkg/tui's characterization suite under -race).
-func (s *ChatSession) retryResumeDispatch(actionID, label string, dispatch func(string) bool) {
-	if dispatch(actionID) {
+//
+// The dispatch context rides along: the resume paths read its
+// foreground-execution marker to tell a synchronous resume inside the
+// dispatch (which already holds the conversation's lock) from an asynchronous
+// one (which must acquire it first) — plan 522 A2.
+func (s *ChatSession) retryResumeDispatch(ctx context.Context, actionID, label string, dispatch func(context.Context, string) bool) {
+	if dispatch(ctx, actionID) {
 		return
 	}
 	const attempts = 5
 	for i := 1; i < attempts; i++ {
 		time.Sleep(20 * time.Millisecond)
-		if dispatch(actionID) {
+		if dispatch(ctx, actionID) {
 			return
 		}
 	}
@@ -1211,8 +1346,8 @@ func (s *ChatSession) runPlanReview(ctx context.Context, actionID string, select
 	// else to cancel: the review's own context is what Esc reaches.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s.trackPlanReviewCancel(cancel)
-	defer s.forgetPlanReviewCancel()
+	reviewCancel := s.trackPlanReviewCancel(sessionID, actionID, cancel)
+	defer s.forgetPlanReviewCancel(sessionID, reviewCancel)
 	reviewErr := turn.RunPlanReview(ctx, turn.PlanReviewRun{
 		ActionID:    actionID,
 		Model:       model,
@@ -1279,21 +1414,32 @@ func (s *ChatSession) deliverCompletedPlanReview(ctx context.Context, actionID s
 			Reason: act.Error,
 		}, time.Now(),
 	))
-	s.retryResumeDispatch(act.ID, "deny", s.resumeAfterDenial)
+	s.retryResumeDispatch(ctx, act.ID, "deny", s.resumeAfterDenial)
 }
 
-// cancelInFlightPlanReview stops a review this process is still running: the
-// user approved the plan the review was second-guessing, so its result has no
-// decision left to inform. Best-effort by design — if the review finishes
-// first, its delivery finds nothing pending and the review stays a card.
-func (s *ChatSession) cancelInFlightPlanReview() {
+// cancelInFlightPlanReview stops a review this process is still running for
+// one approval action: the user approved the plan the review was
+// second-guessing, so its result has no decision left to inform. The cancel
+// lives on the conversation the review answers (plan 522 A3), found by the
+// action it reviews. Best-effort by design — if the review finishes first, its
+// delivery finds nothing pending and the review stays a card.
+func (s *ChatSession) cancelInFlightPlanReview(actionID string) {
 	if s == nil {
 		return
 	}
-	s.tuiRunMu.Lock()
-	cancel := s.planReviewCancel
-	s.tuiRunMu.Unlock()
-	if cancel != nil {
+	actionID = strings.TrimSpace(actionID)
+	if actionID == "" {
+		return
+	}
+	var cancels []context.CancelFunc
+	for _, st := range s.tuiTurnStatesSnapshot() {
+		st.mu.Lock()
+		if st.planReviewCancel != nil && st.planReviewCancel.actionID == actionID && st.planReviewCancel.cancel != nil {
+			cancels = append(cancels, st.planReviewCancel.cancel)
+		}
+		st.mu.Unlock()
+	}
+	for _, cancel := range cancels {
 		cancel()
 	}
 }
@@ -1323,24 +1469,70 @@ func (s *ChatSession) planReviewEventTarget(actionID string) (sessionID, runID s
 	return "", ""
 }
 
-// trackPlanReviewCancel publishes the review's cancel func so a user interrupt
-// reaches it through the same key the rest of the turn answers to.
-func (s *ChatSession) trackPlanReviewCancel(cancel context.CancelFunc) {
+// trackPlanReviewCancel publishes the review's cancel func on the conversation
+// the review answers, so a user interrupt reaches it through the same key the
+// rest of that conversation's turn answers to (plan 522 A3). The returned
+// handle lets the owner clear only its own slot.
+func (s *ChatSession) trackPlanReviewCancel(sessionID, actionID string, cancel context.CancelFunc) *planReviewCancelState {
 	if s == nil {
-		return
+		return nil
 	}
-	s.tuiRunMu.Lock()
-	s.planReviewCancel = cancel
-	s.tuiRunMu.Unlock()
+	h := &planReviewCancelState{actionID: strings.TrimSpace(actionID), cancel: cancel}
+	st := s.tuiTurnStateFor(sessionID)
+	st.mu.Lock()
+	st.planReviewCancel = h
+	st.mu.Unlock()
+	return h
 }
 
-func (s *ChatSession) forgetPlanReviewCancel() {
-	if s == nil {
+func (s *ChatSession) forgetPlanReviewCancel(sessionID string, h *planReviewCancelState) {
+	if s == nil || h == nil {
 		return
 	}
-	s.tuiRunMu.Lock()
-	s.planReviewCancel = nil
-	s.tuiRunMu.Unlock()
+	st := s.peekTUISessionState(sessionID)
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.planReviewCancel == h {
+		st.planReviewCancel = nil
+	}
+	st.mu.Unlock()
+}
+
+// planReviewCancelFor is the in-flight plan review cancel installed for one
+// conversation, nil when it has none.
+func (s *ChatSession) planReviewCancelFor(sessionID string) context.CancelFunc {
+	if s == nil {
+		return nil
+	}
+	st := s.peekTUISessionState(sessionID)
+	if st == nil {
+		return nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.planReviewCancel == nil {
+		return nil
+	}
+	return st.planReviewCancel.cancel
+}
+
+// allPlanReviewCancels is every conversation's in-flight plan review cancel,
+// for an unscoped cancel of a surface that runs a single conversation.
+func (s *ChatSession) allPlanReviewCancels() []context.CancelFunc {
+	if s == nil {
+		return nil
+	}
+	var out []context.CancelFunc
+	for _, st := range s.tuiTurnStatesSnapshot() {
+		st.mu.Lock()
+		if st.planReviewCancel != nil && st.planReviewCancel.cancel != nil {
+			out = append(out, st.planReviewCancel.cancel)
+		}
+		st.mu.Unlock()
+	}
+	return out
 }
 
 // planReviewerFor builds the reviewer for one model. The factory field is the

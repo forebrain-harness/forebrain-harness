@@ -1055,9 +1055,10 @@ type skillDraftNote struct {
 	DraftDir string
 }
 
-// noteSkillDraftSaved records one saved draft for the turn's end. One skill
+// noteSkillDraftSaved records one saved draft for the turn's end of one
+// conversation (plan 522 A3: the notes are per-conversation state). One skill
 // written twice in a turn is still one hint.
-func (s *ChatSession) noteSkillDraftSaved(note skillDraftNote) {
+func (s *ChatSession) noteSkillDraftSaved(sessionID string, note skillDraftNote) {
 	if s == nil {
 		return
 	}
@@ -1065,36 +1066,43 @@ func (s *ChatSession) noteSkillDraftSaved(note skillDraftNote) {
 	if name == "" {
 		return
 	}
-	s.skillDraftMu.Lock()
-	defer s.skillDraftMu.Unlock()
-	for _, existing := range s.skillDraftNotes {
+	st := s.tuiTurnStateFor(sessionID)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, existing := range st.skillDraftNotes {
 		if existing.Name == name {
 			return
 		}
 	}
-	s.skillDraftNotes = append(s.skillDraftNotes, skillDraftNote{Name: name, DraftDir: strings.TrimSpace(note.DraftDir)})
+	st.skillDraftNotes = append(st.skillDraftNotes, skillDraftNote{Name: name, DraftDir: strings.TrimSpace(note.DraftDir)})
 }
 
-// flushSkillDraftNotes takes the drafts recorded this turn and clears them.
-func (s *ChatSession) flushSkillDraftNotes() []skillDraftNote {
+// flushSkillDraftNotes takes the drafts one conversation recorded this turn
+// and clears them.
+func (s *ChatSession) flushSkillDraftNotes(sessionID string) []skillDraftNote {
 	if s == nil {
 		return nil
 	}
-	s.skillDraftMu.Lock()
-	defer s.skillDraftMu.Unlock()
-	notes := s.skillDraftNotes
-	s.skillDraftNotes = nil
+	st := s.peekTUISessionState(sessionID)
+	if st == nil {
+		return nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	notes := st.skillDraftNotes
+	st.skillDraftNotes = nil
 	return notes
 }
 
 // emitSkillDraftNotes leaves one "Draft <name> saved (/skills to publish)" line
-// per draft the workshop wrote this turn and that /skills can still publish. It
-// is the only hint the design allows — no panel opens on its own — and it is a
-// promise, so it is only made about a draft that exists at turn end and passes
-// the publish gate: a draft this turn published or discarded, one with no
-// SKILL.md, and one the gate refuses all say nothing.
-func (s *ChatSession) emitSkillDraftNotes() {
-	for _, note := range s.flushSkillDraftNotes() {
+// per draft the workshop wrote this turn of one conversation and that /skills
+// can still publish. It is the only hint the design allows — no panel opens on
+// its own — and it is a promise, so it is only made about a draft that exists
+// at turn end and passes the publish gate: a draft this turn published or
+// discarded, one with no SKILL.md, and one the gate refuses all say nothing.
+// One conversation's turn end never flushes another conversation's drafts.
+func (s *ChatSession) emitSkillDraftNotes(sessionID string) {
+	for _, note := range s.flushSkillDraftNotes(sessionID) {
 		if skill.DraftPublishable(note.DraftDir) != nil {
 			continue
 		}

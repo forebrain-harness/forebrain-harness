@@ -328,32 +328,32 @@ func TestSkillDraftNotesFollowTheDraftOnDisk(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(draft, "SKILL.md"), []byte(validBody), 0o600))
 	require.NoError(t, os.RemoveAll(draft))
-	s.noteSkillDraftSaved(skillDraftNote{Name: name, DraftDir: draft})
-	s.emitSkillDraftNotes()
+	s.noteSkillDraftSaved("sid", skillDraftNote{Name: name, DraftDir: draft})
+	s.emitSkillDraftNotes("sid")
 	require.Empty(t, skillDraftNoteMessages(rec.awaitStable(t)), "a draft that is gone must not be announced")
 
 	// (b) A draft with no SKILL.md cannot be published, so nothing is promised.
 	s, rec = newSession(t)
 	draft, err = store.EnsureDraft(name)
 	require.NoError(t, err)
-	s.noteSkillDraftSaved(skillDraftNote{Name: name, DraftDir: draft})
-	s.emitSkillDraftNotes()
+	s.noteSkillDraftSaved("sid", skillDraftNote{Name: name, DraftDir: draft})
+	s.emitSkillDraftNotes("sid")
 	require.Empty(t, skillDraftNoteMessages(rec.awaitStable(t)), "a draft with no SKILL.md must not be announced")
 
 	// (c) A SKILL.md the publish gate refuses (no description) is the same
 	// promise broken: the panel would answer "cannot publish".
 	s, rec = newSession(t)
 	require.NoError(t, os.WriteFile(filepath.Join(draft, "SKILL.md"), []byte("---\nname: "+name+"\n---\n\nbody\n"), 0o600))
-	s.noteSkillDraftSaved(skillDraftNote{Name: name, DraftDir: draft})
-	s.emitSkillDraftNotes()
+	s.noteSkillDraftSaved("sid", skillDraftNote{Name: name, DraftDir: draft})
+	s.emitSkillDraftNotes("sid")
 	require.Empty(t, skillDraftNoteMessages(rec.awaitStable(t)), "a draft the gate refuses must not be announced")
 
 	// (d) A draft /skills can publish gets exactly one hint, in the words the
 	// design settled on.
 	s, rec = newSession(t)
 	require.NoError(t, os.WriteFile(filepath.Join(draft, "SKILL.md"), []byte(validBody), 0o600))
-	s.noteSkillDraftSaved(skillDraftNote{Name: name, DraftDir: draft})
-	s.emitSkillDraftNotes()
+	s.noteSkillDraftSaved("sid", skillDraftNote{Name: name, DraftDir: draft})
+	s.emitSkillDraftNotes("sid")
 	require.Equal(t, []string{"Draft " + name + " saved (/skills to publish)"}, skillDraftNoteMessages(rec.awaitStable(t)))
 
 	// (e) A write into one of the draft's own sub-files names that file, not
@@ -365,14 +365,40 @@ func TestSkillDraftNotesFollowTheDraftOnDisk(t *testing.T) {
 		"draft_dir":  draft,
 	}})
 	require.True(t, ok, "a sub-file write still records the draft")
-	s.noteSkillDraftSaved(note)
-	s.emitSkillDraftNotes()
+	s.noteSkillDraftSaved("sid", note)
+	s.emitSkillDraftNotes("sid")
 	require.Equal(t, []string{"Draft " + name + " saved (/skills to publish)"}, skillDraftNoteMessages(rec.awaitStable(t)))
 
 	// One skill written twice in a turn is one hint.
 	s, rec = newSession(t)
-	s.noteSkillDraftSaved(skillDraftNote{Name: name, DraftDir: draft})
-	s.noteSkillDraftSaved(skillDraftNote{Name: name, DraftDir: draft})
-	s.emitSkillDraftNotes()
+	s.noteSkillDraftSaved("sid", skillDraftNote{Name: name, DraftDir: draft})
+	s.noteSkillDraftSaved("sid", skillDraftNote{Name: name, DraftDir: draft})
+	s.emitSkillDraftNotes("sid")
+	require.Equal(t, []string{"Draft " + name + " saved (/skills to publish)"}, skillDraftNoteMessages(rec.awaitStable(t)))
+}
+
+// Skill draft notes are per conversation: one conversation's turn end never
+// flushes another conversation's drafts early (plan 522 A3).
+func TestPerSessionSkillDraftNotesDoNotFlushEarly(t *testing.T) {
+	s := &ChatSession{cards: testStepCards}
+	rec := &notifiedRecorder{}
+	s.PrependUINotify(rec.record)
+	t.Cleanup(s.stopUINotificationDispatcher)
+
+	const name = "per-session-draft"
+	store := skill.VersionStore{Root: filepath.Join(t.TempDir(), "workspace", "skills")}
+	draft, err := store.EnsureDraft(name)
+	require.NoError(t, err)
+	validBody := "---\nname: " + name + "\ndescription: a drafted skill\n---\n\nbody\n"
+	require.NoError(t, os.WriteFile(filepath.Join(draft, "SKILL.md"), []byte(validBody), 0o600))
+
+	s.noteSkillDraftSaved("sess-a", skillDraftNote{Name: name, DraftDir: draft})
+	// sess-b's turn ends first: it must not flush sess-a's draft.
+	s.emitSkillDraftNotes("sess-b")
+	if got := skillDraftNoteMessages(rec.awaitStable(t)); len(got) != 0 {
+		t.Fatalf("another conversation's turn end flushed sess-a's draft: %v", got)
+	}
+	// sess-a's own turn end flushes its draft.
+	s.emitSkillDraftNotes("sess-a")
 	require.Equal(t, []string{"Draft " + name + " saved (/skills to publish)"}, skillDraftNoteMessages(rec.awaitStable(t)))
 }

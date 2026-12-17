@@ -958,13 +958,7 @@ func TestCompleteSurfaceToolApprovalDecisionDeniedContinuesRun(t *testing.T) {
 	if got.Error != "" {
 		t.Fatalf("deny should not record cancel reason: %+v", got)
 	}
-	rn, err := runs.GetRun(ctx, run.ID)
-	if err != nil {
-		t.Fatalf("GetRun error: %v", err)
-	}
-	if rn.Status != state.RunStatusRunning {
-		t.Fatalf("deny should resume the run, got status %s", rn.Status)
-	}
+	requireRunStatus(t, runs, run.ID, state.RunStatusRunning)
 	w, err := runs.GetWaitForRun(ctx, run.ID)
 	if err != nil {
 		t.Fatalf("GetWaitForRun error: %v", err)
@@ -1018,7 +1012,7 @@ func TestCompleteSurfaceToolApprovalDecisionCancelAbortsRun(t *testing.T) {
 	if _, ok := cs.tuiController().Get(run.ID); ok {
 		t.Fatal("primary approval cancellation must remove the controller entry")
 	}
-	if cs.tuiTurnInputRT != nil {
+	if cs.tuiTurnInputRuntimeFor("s1") != nil {
 		t.Fatal("primary approval cancellation must retire the turn input runtime")
 	}
 	got, err := actions.Get(ctx, act.ID)
@@ -1189,9 +1183,8 @@ func TestSubagentApprovalCancelDoesNotCancelForegroundParent(t *testing.T) {
 	cs := sessionEnv{Home: home, ActionSvc: actions, RunSvc: runs}.session()
 	var parentCancelled, childCancelled atomic.Bool
 	ctl := cs.tuiController()
-	parentRT := run.NewTurnInputRuntime()
+	parentRT := cs.ensureTUITurnInputRuntime("s1")
 	parentRT.Enqueue(run.TurnInputModeFollowUp, []llm.ContentPart{llm.Text("keep parent input")})
-	cs.tuiTurnInputRT = parentRT
 	ctl.TrackRuntime(parent.ID, "s1", func() { parentCancelled.Store(true) }, parentRT)
 	ctl.Track(child.ID, "s1", func() { childCancelled.Store(true) })
 	if !ctl.WaitApproval(child.ID) {
@@ -1216,7 +1209,7 @@ func TestSubagentApprovalCancelDoesNotCancelForegroundParent(t *testing.T) {
 	if _, ok := ctl.Get(child.ID); ok {
 		t.Fatal("subagent approval cancellation must remove the child controller entry")
 	}
-	if cs.tuiTurnInputRT != parentRT {
+	if cs.tuiTurnInputRuntimeFor("s1") != parentRT {
 		t.Fatal("subagent approval cancellation must preserve the parent turn input runtime")
 	}
 	queued := parentRT.Snapshot()
@@ -1526,13 +1519,7 @@ func TestApproveCallbackDeniedContinuesRun(t *testing.T) {
 	if got.Status != state.ActionDenied {
 		t.Fatalf("expected denied after deny, got %s", got.Status)
 	}
-	rn, err := runs.GetRun(ctx, run.ID)
-	if err != nil {
-		t.Fatalf("GetRun error: %v", err)
-	}
-	if rn.Status != state.RunStatusRunning {
-		t.Fatalf("deny should resume the run, got status %s", rn.Status)
-	}
+	requireRunStatus(t, runs, run.ID, state.RunStatusRunning)
 }
 
 func TestApproveCallbackCancelAbortsRun(t *testing.T) {
@@ -6325,8 +6312,8 @@ func newCharacterizationSession(t *testing.T, client llm.LLM) *ChatSession {
 		turn.WithRunExecutor(env.NewRunExecutor("characterization", process.RunExecutorOptions{
 			PreviewMax: 4096,
 			Finish:     s.tuiFinish,
-			BeforeAgent: func(agentCtx context.Context, runID, _, _ string) error {
-				if hook := s.turnBeforeAgent; hook != nil {
+			BeforeAgent: func(agentCtx context.Context, runID, sessionID, _ string) error {
+				if hook := s.tuiTurnBeforeAgent(sessionID); hook != nil {
 					return hook(agentCtx, runID)
 				}
 				return nil
@@ -6351,6 +6338,26 @@ func newCharacterizationSession(t *testing.T, client llm.LLM) *ChatSession {
 // first version of TestCharacterizationStreamingAssistantAndReasoning
 // reading a plain unsynchronized slice the dispatcher goroutine was still
 // writing to after DispatchSurfaceTurn had already returned.
+// awaitResumeClaimed waits until no run of sessionID is parked on an approval
+// any more: an approval resume that runs outside the surface's synchronous
+// execution context acquires the conversation's Foreground slot on a
+// lifecycle-bound goroutine first (plan 522 A2), so its ClaimResume and
+// SetStatusRunning land asynchronously.
+func awaitResumeClaimed(t *testing.T, cs *ChatSession, sessionID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		waiting, err := cs.runSvc().FirstWaitingRunIDForSession(context.Background(), sessionID)
+		if err == nil && strings.TrimSpace(waiting) == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run of %s never left waiting_action after the resume decision: %q", sessionID, waiting)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 type notifiedRecorder struct {
 	mu    sync.Mutex
 	items []any
@@ -6617,9 +6624,10 @@ func captureCharacterization(t *testing.T, s *ChatSession, sessionID string) tes
 // DispatchSurfaceTurn call — as completeSurfaceToolApprovalDecision is here,
 // matching how a real approval UI calls it after the turn already returned
 // its awaiting-approval error — runs on its own goroutine
-// (ChatSession.surfaceSyncResume gates the synchronous path, and it is only
-// true while DispatchSurfaceTurn itself is on the stack), so the caller has
-// no synchronous signal for when it finishes.
+// (the synchronous path is chosen by the dispatch context's foreground
+// marker, which is only present while DispatchSurfaceTurn itself is on the
+// stack — plan 522 A2), so the caller has no synchronous signal for when it
+// finishes.
 //
 // The message-count stability check matters and is not defensive padding:
 // the run's status can flip to done/failed slightly before its last message
@@ -7361,8 +7369,8 @@ func TestCharacterizationApprovalSurvivesProcessRestart(t *testing.T) {
 		turn.WithRunExecutor(restartedEnv.NewRunExecutor("characterization", process.RunExecutorOptions{
 			PreviewMax: 4096,
 			Finish:     restarted.tuiFinish,
-			BeforeAgent: func(agentCtx context.Context, runID, _, _ string) error {
-				if hook := restarted.turnBeforeAgent; hook != nil {
+			BeforeAgent: func(agentCtx context.Context, runID, sessionID, _ string) error {
+				if hook := restarted.tuiTurnBeforeAgent(sessionID); hook != nil {
 					return hook(agentCtx, runID)
 				}
 				return nil
@@ -8140,15 +8148,16 @@ func TestCharacterizationRetractSteerBeforeDelivery(t *testing.T) {
 // TestCharacterizationSteerSurvivesApprovalGate covers P0-9's "跨审批门的
 // 队列存续" requirement: a steer enqueued before a tool call trips the
 // approval gate must not be lost while the run sits waiting — tuiWait
-// (chat_session.go) deliberately keeps tuiTurnInputRT alive across that
-// suspension instead of discarding it the way a normal turn boundary does.
+// (chat_session.go) deliberately keeps the session's turn input runtime alive
+// across that suspension instead of discarding it the way a normal turn
+// boundary does.
 //
 // Getting this scenario right took a wrong first attempt worth recording:
 // driving approval the same way the other approval scenarios in this file
 // do — call DispatchSurfaceTurn once, read the pending action off the
 // capture, then decide it via a second, separate call — reliably lost the
 // steer, because with no sink registered DispatchSurfaceTurn returns the
-// instant RequiresAction fires, its deferred discardTUITurnInput() runs
+// instant RequiresAction fires, its deferred finishSurfaceExecution() runs
 // immediately, and the later out-of-band decision resumes a run whose
 // input queue is already gone. That is a faithful characterization of that
 // calling pattern, just not of how the real TUI drives approval: run.go
@@ -8175,9 +8184,10 @@ func TestCharacterizationSteerSurvivesApprovalGate(t *testing.T) {
 	// TUI usage rather than the other approval tests' out-of-band decision
 	// call: with a sink set, DispatchSurfaceTurn's own approval loop
 	// (chat_surface.go) drives the resume synchronously in the same call
-	// frame (surfaceSyncResume, checked in resumeAfterApproval) instead of
-	// dispatching it on a goroutine, so the deferred discardTUITurnInput()
-	// at the top of DispatchSurfaceTurn only fires after the resume —
+	// frame (the dispatch context's foreground marker, checked in
+	// resumeAfterApproval) instead of dispatching it on a goroutine, so the
+	// deferred finishSurfaceExecution() at the top of DispatchSurfaceTurn only
+	// fires after the resume —
 	// including any steer delivery — has actually completed.
 	sessionID := "char-steer-approval"
 	var steerErr error
@@ -8423,8 +8433,9 @@ func TestCharacterizationAttachmentRawDisplayModelInput(t *testing.T) {
 // separate decideApproval call after DispatchSurfaceTurn had already
 // returned) — the same pattern TestCharacterizationSteerSurvivesApprovalGate
 // later found loses queued input specifically because it dispatches the
-// resume asynchronously (resumeAfterApproval checks surfaceSyncResume,
-// false in that pattern, and goes `go`). Driven instead through a
+// resume asynchronously (resumeAfterApproval sees no foreground marker on the
+// context, true only inside DispatchSurfaceTurn, and spawns a lifecycle-bound
+// goroutine). Driven instead through a
 // registered ToolApprovalDecisionSink — the real production path — both
 // approval gates resolve synchronously inside one DispatchSurfaceTurn call,
 // so there is no second, concurrent resume dispatch to race against the
@@ -8887,7 +8898,7 @@ func TestResumeAfterDenialNotifiesExitPlanCardWithFeedback(t *testing.T) {
 	})
 	t.Cleanup(cs.stopUINotificationDispatcher)
 
-	if !cs.resumeAfterDenial(act.ID) {
+	if !cs.resumeAfterDenial(context.Background(), act.ID) {
 		t.Fatal("resumeAfterDenial returned false")
 	}
 	select {
@@ -8966,7 +8977,7 @@ func TestResumeAfterDenialCancelsOriginatingReadFileCard(t *testing.T) {
 	})
 	t.Cleanup(cs.stopUINotificationDispatcher)
 
-	if !cs.resumeAfterDenial(act.ID) {
+	if !cs.resumeAfterDenial(context.Background(), act.ID) {
 		t.Fatal("resumeAfterDenial returned false")
 	}
 	select {
@@ -9038,7 +9049,7 @@ func TestResumeAfterDenialMarksDirectRequestPermissionsCardDenied(t *testing.T) 
 	})
 	t.Cleanup(cs.stopUINotificationDispatcher)
 
-	if !cs.resumeAfterDenial(act.ID) {
+	if !cs.resumeAfterDenial(context.Background(), act.ID) {
 		t.Fatal("resumeAfterDenial returned false")
 	}
 	select {
@@ -13650,6 +13661,7 @@ func TestPlanReviewAutoDeliversAndALateUserDenyConverges(t *testing.T) {
 	if act.Status != state.ActionDenied || act.Error != turn.PlanReviewDeliveredReason {
 		t.Fatalf("a completed review delivers itself; status=%s error=%q", act.Status, act.Error)
 	}
+	awaitResumeClaimed(t, cs, "session-1")
 
 	// The gate the delivery closed does not come back: the next approval the
 	// user sees is the revised plan's own.
@@ -13691,7 +13703,7 @@ func TestDeniedExitPlanResumeRanksTheUsersWordsAboveTheReview(t *testing.T) {
 		ActionID: actionID, RunID: "run-1", SessionID: "session-1",
 		ToolName: "exit_plan_mode", SessionSnapshot: resumeSnapshotFixture(),
 	}
-	agBase, _ := cs.resumeAgentContext(p, actionID, resumeVariant{logLabel: "resume-denied", denied: true}, time.Now())
+	agBase, _ := cs.resumeAgentContext(context.Background(), p, actionID, resumeVariant{logLabel: "resume-denied", denied: true}, time.Now())
 	resumeState := tool.ToolApprovalResumeFromContext(agBase)
 	if !strings.Contains(resumeState.DenyReason, "No verification step") ||
 		!strings.Contains(resumeState.DenyReason, "I disagree about the verification step.") {
@@ -13729,7 +13741,7 @@ func TestPlanReviewReachesThePlannerWhenTheUserTypesNothing(t *testing.T) {
 		ActionID: actionID, RunID: "run-1", SessionID: "session-1",
 		ToolName: "exit_plan_mode", SessionSnapshot: resumeSnapshotFixture(),
 	}
-	agBase, _ := cs.resumeAgentContext(p, actionID, resumeVariant{logLabel: "resume-denied", denied: true}, time.Now())
+	agBase, _ := cs.resumeAgentContext(context.Background(), p, actionID, resumeVariant{logLabel: "resume-denied", denied: true}, time.Now())
 	if got := tool.ToolApprovalResumeFromContext(agBase).DenyReason; !strings.Contains(got, "Verdict: rework.") {
 		t.Fatalf("a plain denial must still carry the review: %q", got)
 	}
@@ -13768,6 +13780,7 @@ func TestPlanReviewAutoDeliversToPlannerAfterDone(t *testing.T) {
 	if resolved[0].Decision != string(state.ActionDenied) || resolved[0].Reason != turn.PlanReviewDeliveredReason {
 		t.Fatalf("delivery event = %#v, want the marker denial", resolved[0])
 	}
+	awaitResumeClaimed(t, cs, "session-1")
 
 	// The gate no longer re-prompts: the planner is revising, and the approval
 	// the user will see next is the revised plan's own.
@@ -13781,7 +13794,7 @@ func TestPlanReviewAutoDeliversToPlannerAfterDone(t *testing.T) {
 		ActionID: actionID, RunID: "run-1", SessionID: "session-1",
 		ToolName: "exit_plan_mode", SessionSnapshot: resumeSnapshotFixture(),
 	}
-	agBase, _ := cs.resumeAgentContext(p, actionID, resumeVariant{logLabel: "resume-denied", denied: true}, time.Now())
+	agBase, _ := cs.resumeAgentContext(context.Background(), p, actionID, resumeVariant{logLabel: "resume-denied", denied: true}, time.Now())
 	resumeState := tool.ToolApprovalResumeFromContext(agBase)
 	if !strings.Contains(resumeState.DenyReason, "The plan review you asked for has returned.") ||
 		!strings.Contains(resumeState.DenyReason, "Verdict: rework the cache story.") ||
@@ -14073,7 +14086,7 @@ func TestDeniedExitPlanCardShowsOnlyTheUsersWords(t *testing.T) {
 	// the conversation's events, exactly as the denial reason did before the
 	// split.
 	reviewed := turn.Model{Provider: "openai", Model: "gpt-5.1"}
-	agBase, _ := cs.resumeAgentContext(p, actionID, resumeVariant{logLabel: "resume-denied", denied: true}, time.Now())
+	agBase, _ := cs.resumeAgentContext(context.Background(), p, actionID, resumeVariant{logLabel: "resume-denied", denied: true}, time.Now())
 	resumeState := tool.ToolApprovalResumeFromContext(agBase)
 	if resumeState == nil || !resumeState.Denied {
 		t.Fatalf("resume state = %#v, want a denial", resumeState)
@@ -14163,8 +14176,8 @@ func TestIdempotentApproveStillCancelsInFlightReview(t *testing.T) {
 		t.Fatalf("approve: %v", err)
 	}
 	cancelled := make(chan struct{})
-	cs.trackPlanReviewCancel(func() { close(cancelled) })
-	t.Cleanup(cs.forgetPlanReviewCancel)
+	reviewCancel := cs.trackPlanReviewCancel("session-1", actionID, func() { close(cancelled) })
+	t.Cleanup(func() { cs.forgetPlanReviewCancel("session-1", reviewCancel) })
 	// Retire the parked run's wait row so the retry's resume dispatch exits on
 	// its first lookup instead of spawning a background resume that would
 	// race this test's temp dir cleanup.
@@ -14708,8 +14721,16 @@ func TestFailedApprovalResumeReleasesTheDurableFenceItTook(t *testing.T) {
 	// A tracked run is Running rather than Waiting, so ClaimResume declines it.
 	cs.tuiController().Track(rn.ID, "session-1", func() {})
 
-	if cs.resumeAfterApproval(act.ID) {
-		t.Fatalf("resumeAfterApproval must report failure while the controller refuses the claim")
+	// The approval decision reaches the resume inside the foreground-locked
+	// dispatch context, which is the held-lock path that reports the failed
+	// claim synchronously (plan 522 A2).
+	if err := cs.withForegroundExecution(context.Background(), "session-1", func(ctx context.Context) error {
+		if cs.resumeAfterApproval(ctx, act.ID) {
+			t.Fatalf("resumeAfterApproval must report failure while the controller refuses the claim")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("withForegroundExecution: %v", err)
 	}
 	_, wait, ferr := runs.FindRunByAction(ctx, act.ID)
 	if ferr != nil || wait == nil {
@@ -22461,7 +22482,7 @@ func TestResumeContextForApprovalReplaysTheCall(t *testing.T) {
 		ToolName: "exit_plan_mode", SessionSnapshot: resumeSnapshotFixture(),
 	}
 
-	agBase, capture := cs.resumeAgentContext(p, act.ID, resumeVariant{logLabel: "resume"}, time.Now())
+	agBase, capture := cs.resumeAgentContext(context.Background(), p, act.ID, resumeVariant{logLabel: "resume"}, time.Now())
 
 	if got := tool.ApprovedActionIDFromContext(agBase); got != act.ID {
 		t.Fatalf("approved action id = %q, want %q", got, act.ID)
@@ -22502,7 +22523,7 @@ func TestResumeContextForSubagentApprovalUsesTheSubagentsWorkerSession(t *testin
 		SessionID: "session-1", ToolName: "write_file", SessionSnapshot: resumeSnapshotFixture(),
 	}
 
-	agBase, _ := cs.resumeAgentContext(p, act.ID, resumeVariant{logLabel: "resume"}, time.Now())
+	agBase, _ := cs.resumeAgentContext(context.Background(), p, act.ID, resumeVariant{logLabel: "resume"}, time.Now())
 
 	if got := llm.AgentSessionIDFromContext(agBase); got != "main:session-1:agent-1:worker-1" {
 		t.Fatalf("agent session id = %q, want the paused subagent's own worker session, not the top-level chat session", got)
@@ -22525,7 +22546,7 @@ func TestResumeContextForApprovalWithoutALiveSubagentKeepsTheTopLevelSession(t *
 		SessionID: "session-1", ToolName: "exit_plan_mode", SessionSnapshot: resumeSnapshotFixture(),
 	}
 
-	agBase, _ := cs.resumeAgentContext(p, act.ID, resumeVariant{logLabel: "resume"}, time.Now())
+	agBase, _ := cs.resumeAgentContext(context.Background(), p, act.ID, resumeVariant{logLabel: "resume"}, time.Now())
 
 	if got := llm.AgentSessionIDFromContext(agBase); got != "session-1" {
 		t.Fatalf("agent session id = %q, want the top-level chat session as a fallback", got)
@@ -22547,7 +22568,7 @@ func TestResumeContextForDenialCarriesTheUsersFeedback(t *testing.T) {
 		ToolName: "exit_plan_mode", SessionSnapshot: resumeSnapshotFixture(),
 	}
 
-	agBase, capture := cs.resumeAgentContext(p, act.ID, resumeVariant{logLabel: "resume-denied", denied: true}, time.Now())
+	agBase, capture := cs.resumeAgentContext(context.Background(), p, act.ID, resumeVariant{logLabel: "resume-denied", denied: true}, time.Now())
 
 	if got := tool.ApprovedActionIDFromContext(agBase); got != "" {
 		t.Fatalf("a denial must not mark the action approved, got %q", got)
@@ -22582,7 +22603,7 @@ func TestResumeContextForClearedApprovalTrimsTheSnapshot(t *testing.T) {
 		ToolName: "exit_plan_mode", SessionSnapshot: snapshot, ClearedContext: true,
 	}
 
-	agBase, _ := cs.resumeAgentContext(p, act.ID, resumeVariant{logLabel: "resume"}, time.Now())
+	agBase, _ := cs.resumeAgentContext(context.Background(), p, act.ID, resumeVariant{logLabel: "resume"}, time.Now())
 
 	state := tool.ToolApprovalResumeFromContext(agBase)
 	if state == nil {
@@ -22614,7 +22635,7 @@ func TestResumeContextForDenialIgnoresClearedContext(t *testing.T) {
 		ToolName: "exit_plan_mode", SessionSnapshot: snapshot, ClearedContext: true,
 	}
 
-	agBase, _ := cs.resumeAgentContext(p, act.ID, resumeVariant{logLabel: "resume-denied", denied: true}, time.Now())
+	agBase, _ := cs.resumeAgentContext(context.Background(), p, act.ID, resumeVariant{logLabel: "resume-denied", denied: true}, time.Now())
 
 	state := tool.ToolApprovalResumeFromContext(agBase)
 	if state == nil || len(state.Session) != len(snapshot) {
@@ -26860,10 +26881,8 @@ func TestSurfaceTurnBoundaryDiscardsSuspendedTurnInput(t *testing.T) {
 
 	require.NoError(t, dispatchSurfaceText(context.Background(), s, "sid", "/exit"))
 
-	s.tuiRunMu.Lock()
-	rt := s.tuiTurnInputRT
-	s.tuiRunMu.Unlock()
-	require.Nil(t, rt, "a completed surface turn must not leave queued input behind for the next turn")
+	require.Nil(t, s.tuiTurnInputRuntimeFor("sid"),
+		"a completed surface turn must not leave queued input behind for the next turn")
 }
 
 func TestRenderTurnDiffCard_Structure(t *testing.T) {
@@ -30900,17 +30919,10 @@ func (s *ChatSession) tuiTrack(runID, sessionID string, cancel context.CancelFun
 	if s == nil {
 		return
 	}
-	s.tuiRunMu.Lock()
-	if s.tuiTurnInputRT == nil {
-		s.tuiTurnInputRT = run.NewTurnInputRuntime()
-	}
-	ctl, rt := s.tuiControlLocked(), s.tuiTurnInputRT
 	// The turn's runtime connects to the conversation's queue the way
 	// ensureTUITurnInputRuntime does, so a steer the test enqueues reaches it.
-	q := ctl.SessionQueue(strings.TrimSpace(sessionID))
-	s.tuiTurnInputQueue = q
-	s.tuiRunMu.Unlock()
-	q.Attach(rt)
+	rt := s.ensureTUITurnInputRuntime(sessionID)
+	ctl := s.tuiController()
 	ctl.TrackRuntime(runID, sessionID, cancel, rt)
 	s.notifyUI(RunStartedMsg{RunID: runID})
 }
@@ -31063,7 +31075,7 @@ func TestResumeAfterDenialMarksMemoryNoteCardDenied(t *testing.T) {
 	})
 	t.Cleanup(cs.stopUINotificationDispatcher)
 
-	if !cs.resumeAfterDenial(act.ID) {
+	if !cs.resumeAfterDenial(context.Background(), act.ID) {
 		t.Fatal("resumeAfterDenial returned false")
 	}
 	select {
@@ -34334,7 +34346,7 @@ func TestCancelActiveRunLeavesOtherConversationsAlone(t *testing.T) {
 	cs.beginUserShellExecution("other", func() { shellOther++ }, false)
 	// The in-flight review answers the background conversation's gate.
 	cs.setPendingApproval(&chatApprovalResume{ActionID: "a-1", SessionID: "other"})
-	cs.trackPlanReviewCancel(func() { reviewOther++ })
+	reviewOtherCancel := cs.trackPlanReviewCancel("other", "a-1", func() { reviewOther++ })
 	if !cs.CancelActiveRun() {
 		t.Fatal("the conversation on screen had work to stop")
 	}
@@ -34349,14 +34361,14 @@ func TestCancelActiveRunLeavesOtherConversationsAlone(t *testing.T) {
 	}
 
 	// The same interrupt does reach a review of its own conversation.
-	cs.forgetPlanReviewCancel()
+	cs.forgetPlanReviewCancel("other", reviewOtherCancel)
 	cs.setPendingApproval(&chatApprovalResume{ActionID: "a-2", SessionID: "s1"})
 	reviewHere := 0
-	cs.trackPlanReviewCancel(func() { reviewHere++ })
+	reviewHereCancel := cs.trackPlanReviewCancel("s1", "a-2", func() { reviewHere++ })
 	if !cs.CancelActiveRun() || reviewHere != 1 {
 		t.Fatalf("a review of this conversation: cancel=%v calls=%d", reviewHere == 1, reviewHere)
 	}
-	cs.forgetPlanReviewCancel()
+	cs.forgetPlanReviewCancel("s1", reviewHereCancel)
 }
 
 // A background conversation that was stopped leaves the list at once. The
@@ -34858,5 +34870,195 @@ func TestCancelSessionRunFinalizesAParkedChildRun(t *testing.T) {
 	}
 	if got.Status != state.RunStatusCancelled {
 		t.Fatalf("run status = %q, want %q", got.Status, state.RunStatusCancelled)
+	}
+}
+
+// requireRunStatus polls until the run reaches want. An approval resume that
+// runs outside the surface's synchronous execution context acquires the
+// conversation's Foreground slot on a lifecycle-bound goroutine (plan 522 A2),
+// so its ClaimResume and SetStatusRunning land asynchronously.
+func requireRunStatus(t *testing.T, runs *state.RunStore, runID string, want state.RunStatus) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	var last state.RunStatus
+	for {
+		rn, err := runs.GetRun(context.Background(), runID)
+		if err == nil && rn != nil {
+			last = rn.Status
+			if rn.Status == want {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run %s status = %q, want %q", runID, last, want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Per-session input runtimes: two conversations each own their runtime and
+// their queue attachment; one conversation's runtime is never installed on
+// another conversation's queue (plan 522 A3).
+func TestPerSessionInputRuntimesDoNotCross(t *testing.T) {
+	s, cleanup := newSurfaceTestSession(t)
+	defer cleanup()
+
+	rtA := s.ensureTUITurnInputRuntime("sess-a")
+	rtB := s.ensureTUITurnInputRuntime("sess-b")
+	if rtA == nil || rtB == nil {
+		t.Fatal("ensureTUITurnInputRuntime returned nil")
+	}
+	if rtA == rtB {
+		t.Fatal("sessions A and B share one turn input runtime: a steer for one reaches the other")
+	}
+	qA := s.SurfaceInputQueue("sess-a")
+	qB := s.SurfaceInputQueue("sess-b")
+	if qA == nil || qB == nil {
+		t.Fatal("SurfaceInputQueue returned nil")
+	}
+	if qA.Runtime() != rtA {
+		t.Fatalf("session A's queue runtime = %p, want rtA %p", qA.Runtime(), rtA)
+	}
+	if qB.Runtime() != rtB {
+		t.Fatalf("session B's queue runtime = %p, want rtB %p", qB.Runtime(), rtB)
+	}
+}
+
+// An old turn's outer defer landing after a newer turn installed its runtime
+// for the same conversation must not detach that newer runtime; and discarding
+// one conversation never touches another's (plan 522 A3).
+func TestPerSessionOldTurnDeferDoesNotDetachNewRuntime(t *testing.T) {
+	s, cleanup := newSurfaceTestSession(t)
+	defer cleanup()
+
+	oldRT := s.ensureTUITurnInputRuntime("sid")
+	if oldRT == nil {
+		t.Fatal("ensureTUITurnInputRuntime returned nil")
+	}
+	s.discardTUITurnInput("sid", oldRT)
+
+	newRT := s.ensureTUITurnInputRuntime("sid")
+	if newRT == oldRT {
+		t.Fatal("a fresh turn must install a fresh runtime after the old one was retired")
+	}
+	otherRT := s.ensureTUITurnInputRuntime("other")
+
+	// The old turn's outer defer lands late.
+	s.discardTUITurnInput("sid", oldRT)
+	if got := s.SurfaceInputQueue("sid").Runtime(); got != newRT {
+		t.Fatalf("queue runtime = %p, want the newer turn's %p", got, newRT)
+	}
+	if got := s.tuiTurnInputRuntimeFor("sid"); got != newRT {
+		t.Fatalf("session runtime = %p, want %p", got, newRT)
+	}
+	if got := s.SurfaceInputQueue("other").Runtime(); got != otherRT {
+		t.Fatal("discarding one conversation detached another conversation's runtime")
+	}
+
+	// Retiring the new runtime leaves the other conversation alone as well.
+	s.discardTUITurnInput("sid", newRT)
+	if got := s.SurfaceInputQueue("other").Runtime(); got != otherRT {
+		t.Fatal("discarding one conversation detached another conversation's runtime")
+	}
+	if got := s.SurfaceInputQueue("sid").Runtime(); got != nil {
+		t.Fatal("the retired conversation kept its runtime attached")
+	}
+}
+
+// The per-session run id: A and B do not overwrite each other, the final
+// delivered-steer drain still reads the original run id, and the release is a
+// compare-and-delete by (session, run) (plan 522 A3).
+func TestPerSessionRunStateIsolation(t *testing.T) {
+	ctx, s, runSvc, runID := turnLifecycleRig(t)
+	// turnLifecycleRig created session "sid" and its run; sess-b is a second
+	// conversation whose run id must stay separate.
+	s.noteTUIRunID("sid", runID)
+	s.noteTUIRunID("sess-b", "run-b")
+	require.Equal(t, runID, s.currentTUIRunID("sid"))
+	require.Equal(t, "run-b", s.currentTUIRunID("sess-b"))
+
+	// The final drain files the delivered steer under the run that produced
+	// it, after the dispatch body has already returned.
+	s.recordDeliveredSteers("sid", []ComposerSubmission{{DisplayText: "also run lint"}})
+	events := turnLifecycleEvents(t, runSvc, "sid")
+	delivered := turnLifecycleEventsOfType(events, event.RunEventInputDelivered)
+	require.Len(t, delivered, 1)
+	require.Equal(t, runID, delivered[0].RunID)
+
+	// After the drain the id is released; a stale release from an earlier run
+	// cannot clear a newer turn's id, and one conversation's release does not
+	// touch another's.
+	s.releaseTUIRunID("sid", runID)
+	require.Equal(t, "", s.currentTUIRunID("sid"))
+	require.Equal(t, "run-b", s.currentTUIRunID("sess-b"))
+	s.noteTUIRunID("sid", "run-next")
+	s.releaseTUIRunID("sid", runID)
+	require.Equal(t, "run-next", s.currentTUIRunID("sid"))
+	_ = ctx
+}
+
+// blockingPlanReviewer parks a plan review until its context is cancelled or
+// the test lets it finish.
+type blockingPlanReviewer struct {
+	started   chan struct{}
+	proceed   chan struct{}
+	cancelled chan struct{}
+	once      sync.Once
+}
+
+func (r *blockingPlanReviewer) Review(ctx context.Context, _ turn.Request) (turn.PlanReviewResult, error) {
+	r.once.Do(func() { close(r.started) })
+	select {
+	case <-ctx.Done():
+		close(r.cancelled)
+		return turn.PlanReviewResult{}, ctx.Err()
+	case <-r.proceed:
+		return turn.PlanReviewResult{Text: "Verdict: approve."}, nil
+	}
+}
+
+// A plan review's cancel lives on the conversation it answers: a cancel of
+// another conversation never reaches it, and the review's own conversation can
+// still stop it (plan 522 A3).
+func TestPerSessionPlanReviewStillCancellable(t *testing.T) {
+	reviewer := &blockingPlanReviewer{started: make(chan struct{}), proceed: make(chan struct{}), cancelled: make(chan struct{})}
+	cs, _ := newReviewRunSession(t, &fakeSubagentExecutor{})
+	cs.SetViewingSession("session-1")
+	cs.planReviewerFactory = func(turn.Model) (turn.Reviewer, error) { return reviewer, nil }
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cs.runPlanReview(context.Background(), "plan-action", turn.PlanReviewModelOption{Provider: "openai", Model: "gpt-4o"}, nil, "")
+	}()
+	select {
+	case <-reviewer.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("plan review never started")
+	}
+
+	// Another conversation's cancel must not reach this conversation's review.
+	if cs.cancelConversation("other-session", true) {
+		t.Fatal("cancelling another conversation reported this review's conversation as cancelled")
+	}
+	select {
+	case <-reviewer.cancelled:
+		t.Fatal("cancelling another conversation cancelled this conversation's plan review")
+	default:
+	}
+
+	// The reviewing conversation's own cancel still stops it.
+	if !cs.cancelConversation("session-1", true) {
+		t.Fatal("cancelling the reviewing conversation did not report the review cancelled")
+	}
+	select {
+	case <-reviewer.cancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the plan review was not cancelled by its own conversation")
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runPlanReview did not return after its cancel")
 	}
 }

@@ -3546,6 +3546,25 @@ func (s *streamState) takeDeliveredSteersForDisplay() ([]ComposerSubmission, []r
 	return submissions, peer
 }
 
+// releaseTUIRunID compare-and-deletes a conversation's run id once the turn's
+// final delivered-steer drain has finished reading it (plan 522 A3). It is
+// called exactly there — never at the dispatch boundary and never on an idle
+// tick — so the drain still names the run that delivered the steers while a
+// newer turn's id can never be cleared by an older turn's release. A session
+// implementation that tracks no run ids is left alone.
+func releaseTUIRunID(session Session, sessionID string) {
+	holder, ok := session.(interface {
+		currentTUIRunID(string) string
+		releaseTUIRunID(string, string)
+	})
+	if !ok {
+		return
+	}
+	if runID := holder.currentTUIRunID(sessionID); runID != "" {
+		holder.releaseTUIRunID(sessionID, runID)
+	}
+}
+
 // renderDeliveredInputCards draws the messages the model just received that
 // nobody typed at this terminal: a peer message as its `↘ Received a message
 // from <sender>` letter and a delivery note as its `Delivery` card — the same
@@ -4672,6 +4691,12 @@ func runTurnWithDispatch(ctx context.Context, sigCh <-chan os.Signal, events <-c
 			deliveries, peers := state.takeDeliveredSteersForDisplay()
 			renderDeliveredInputCards(renderer, peers)
 			renderDeliveredSteerMessages(renderer, deliveries)
+			// The drain above has finished naming the run that delivered the
+			// steers, so the conversation's run id is released now by
+			// (session, run) compare-and-delete (plan 522 A3). It is never
+			// cleared at the dispatch boundary or on an idle tick: the drain
+			// runs after the dispatch returned and still belongs to that run.
+			releaseTUIRunID(session, state.sessionID)
 			if state != nil {
 				renderComposerWithState(renderer, state)
 			}

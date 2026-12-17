@@ -108,8 +108,8 @@ func TestTurnLifecycleIsRecordedLikeTheGateway(t *testing.T) {
 // engine's own record now; pkg/process files it once per turn.)
 func TestTUIStateEventsAreRecordedLikeTheGateway(t *testing.T) {
 	_, s, runSvc, runID := turnLifecycleRig(t)
-	s.noteTUIRunID(runID)
-	require.Equal(t, runID, s.currentTUIRunID())
+	s.noteTUIRunID("sid", runID)
+	require.Equal(t, runID, s.currentTUIRunID("sid"))
 
 	// A steer the model has received, filed where the model got it.
 	s.recordDeliveredSteers("sid", []ComposerSubmission{{DisplayText: "also run lint"}})
@@ -132,7 +132,7 @@ func TestTUIStateEventsAreRecordedLikeTheGateway(t *testing.T) {
 // footer from persisted usage rows.
 func TestTUIPrimaryBudgetIsNotFiledPerResponse(t *testing.T) {
 	ctx, s, runSvc, runID := turnLifecycleRig(t)
-	s.noteTUIRunID(runID)
+	s.noteTUIRunID("sid", runID)
 
 	budgetCh := make(chan TokenBudgetUpdatedMsg, 4)
 	s.PrependUINotify(func(msg any) {
@@ -177,7 +177,7 @@ func TestTUIPrimaryBudgetIsNotFiledPerResponse(t *testing.T) {
 // shows the same waiting message the footer already does.
 func TestTUIQueuePreviewIsRecordedLikeTheGateway(t *testing.T) {
 	_, s, runSvc, runID := turnLifecycleRig(t)
-	s.noteTUIRunID(runID)
+	s.noteTUIRunID("sid", runID)
 	// Installing the turn's input runtime is what arms the queue's change hook.
 	require.NotNil(t, s.ensureTUITurnInputRuntime("sid"))
 	q := s.SurfaceInputQueue("sid")
