@@ -197,14 +197,37 @@ func (m *alwaysNetFailLLM) Execute(context.Context, []llm.Message, []*llm.Tool) 
 	return nil, &net.OpError{Op: "read", Net: "tcp", Err: errors.New("i/o timeout")}
 }
 
-func TestNetworkRetryCapsAtFifteen(t *testing.T) {
-	wrapped := wrapNetworkRetryLLM(&netRetryTestLLM{}, 99, 0)
+func TestNetworkRetryUsesConfiguredCapWithoutClamp(t *testing.T) {
+	wrapped := wrapNetworkRetryLLM(&netRetryTestLLM{}, 150, 0)
 	outer, ok := wrapped.(networkRetryLLM)
 	if !ok {
 		t.Fatalf("wrapNetworkRetryLLM returned %T, want networkRetryLLM", wrapped)
 	}
-	if outer.maxRetries != appcfg.MaxNetworkRetryMax {
-		t.Fatalf("maxRetries = %d, want the cap %d", outer.maxRetries, appcfg.MaxNetworkRetryMax)
+	if outer.maxRetries != 150 {
+		t.Fatalf("maxRetries = %d, want the configured 150", outer.maxRetries)
+	}
+}
+
+// A server's Retry-After has no duration ceiling: a wait longer than the old
+// five-minute cutoff parks the attempt until the context ends instead of
+// giving up early on the provider error.
+func TestNetworkRetryHonoursALongRetryAfterWithoutADurationCap(t *testing.T) {
+	inner := &scriptedErrLLM{errs: []error{&llm.APIError{
+		StatusCode: http.StatusServiceUnavailable,
+		Message:    "unavailable",
+		RetryAfter: 10 * time.Minute,
+	}}}
+	wrapped := wrapNetworkRetryLLM(inner, 3, 0)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := wrapped.Execute(ctx, nil, nil)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want the context deadline to end the wait", err)
+	}
+	if elapsed := time.Since(start); elapsed < 40*time.Millisecond {
+		t.Fatalf("returned after %v, want the request to wait out the Retry-After", elapsed)
 	}
 }
 
@@ -857,7 +880,7 @@ func (f *failedUsageLLM) Execute(context.Context, []llm.Message, []*llm.Tool) (*
 func TestFailedAttemptUsageReachesTheAccumulator(t *testing.T) {
 	acc := &internalLLMUsageAccumulator{}
 	ctx := WithInternalLLMUsageAccumulator(context.Background(), acc)
-	retryMW, err := llm.NewRetry(2, llm.WithMaxBackoff(0))
+	retryMW, err := llm.NewRetry(2)
 	if err != nil {
 		t.Fatalf("NewRetry: %v", err)
 	}
@@ -891,7 +914,7 @@ func TestFailedAttemptUsageReachesTheAccumulator(t *testing.T) {
 // provider actually refused — not from the merged total a retried request's
 // error carries, which sums dead attempts and would inflate the bound.
 func TestObserveOverflowLearnsTheRejectedAttemptNotTheMergedTotal(t *testing.T) {
-	retryMW, err := llm.NewRetry(2, llm.WithMaxBackoff(0))
+	retryMW, err := llm.NewRetry(2)
 	if err != nil {
 		t.Fatalf("NewRetry: %v", err)
 	}

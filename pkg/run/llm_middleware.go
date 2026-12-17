@@ -376,8 +376,9 @@ func streamProgressIsNothing(ctx context.Context) bool {
 // wrapNetworkRetryLLM attaches the stream-failure retry loop. Each failure is
 // decided from what the request had already produced, the way Claude Code
 // decides it: a stream cut before any answer text or tool call finished is
-// re-sent as a stream (exponential back-off capped at 32s plus 0–25% upward
-// jitter), a request the stream cannot serve is re-sent without streaming, a
+// re-sent as a stream (exponential back-off starting at 500ms and growing
+// 9.4% per retry with no cap, plus 0–25% upward jitter), a request the stream cannot serve is re-sent
+// without streaming, a
 // stream cut after output finished is finished from what completed, and a
 // request-level rejection is returned to the layers above. Every retry is
 // announced through the stream sink so each surface can drop the dead
@@ -388,7 +389,7 @@ func streamProgressIsNothing(ctx context.Context) bool {
 // retries, inheriting this protection.
 //
 // maxRetries is the retry cap (agents.defaults.network_retry_max, default
-// 10, at most config.MaxNetworkRetryMax). streamIdle is the stream-stall
+// 100; no upper bound). streamIdle is the stream-stall
 // watchdog window (agents.defaults.stream_idle_timeout_seconds): when it is
 // positive every Execute arms it, so a request that goes silent is aborted
 // and reported as a dropped connection. 0 disables the watchdog. maxRetries
@@ -405,19 +406,15 @@ func wrapNetworkRetryLLM(inner llm.LLM, maxRetries int, streamIdle time.Duration
 	if maxRetries < 0 {
 		maxRetries = 0
 	}
-	if maxRetries > appcfg.MaxNetworkRetryMax {
-		maxRetries = appcfg.MaxNetworkRetryMax
-	}
 	retryCore := inner
 	if maxRetries > 0 {
 		retryMW := llm.NewStreamRetry(
 			maxRetries,
-			llm.WithMaxBackoff(32*time.Second),
 			llm.WithUpwardJitter(),
-			// A server that answered with Retry-After sets the wait itself; a
-			// request for more than five minutes is not a wait this turn should
-			// park on, and the error surfaces instead.
-			llm.WithRetryAfter(llm.RetryAfterOf, 5*time.Minute),
+			// A server that answered with Retry-After sets the wait itself;
+			// no duration caps the wait or ends the retries — only the
+			// retry-count budget does.
+			llm.WithRetryAfter(llm.RetryAfterOf, 0),
 			llm.WithRetryNotify(func(ctx context.Context, tr llm.TransportRetry) {
 				// The attempt ledger reads the failure before anything else:
 				// a muted stream suppresses the cards, not the record.

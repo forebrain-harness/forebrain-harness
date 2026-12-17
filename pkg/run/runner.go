@@ -1018,9 +1018,6 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	// (WithMutedForegroundStream), so its retries surface no cards and clear
 	// no foreground buffers; each retry re-sends the whole summary request.
 	networkRetryMax := r.Config().Agents.Defaults.NetworkRetryMaxOrDefault()
-	if v := r.Config().Agents.Defaults.NetworkRetryMax; v != nil && *v > appcfg.MaxNetworkRetryMax {
-		slog.Warn("agents.defaults.network_retry_max above the limit; running with the limit", "configured", *v, "limit", appcfg.MaxNetworkRetryMax)
-	}
 	// One attempt ledger for both chains a Runner builds, so the conversation's
 	// requests and the compaction summary's number together under the run that
 	// made them (plan 165's vertical slice). Nil without a RunStore, leaving

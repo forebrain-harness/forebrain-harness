@@ -95,7 +95,7 @@ type StreamSink struct {
 type TransportRetry struct {
 	// Retry is the retry's 1-based sequence number (the numerator of n/total).
 	Retry int
-	// Total is the retry cap from configuration (default 10).
+	// Total is the retry cap from configuration (default 100).
 	Total int
 	// Wait is the back-off before the next attempt (0 when Cleared).
 	Wait time.Duration

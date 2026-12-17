@@ -572,7 +572,7 @@ const FORMS = {
       F('compact.prompt','交接提示词','area',{def:BUILTIN_HANDOFF,rows:11,restore:true}),
     ]),
     G('net2','重试与超时','',[
-      F('agents.defaults.network_retry_max','网络重试上限','num',{min:0,max:15,clamp:true,unit:'次',def:10,hint:'0 关闭重试'}),
+      F('agents.defaults.network_retry_max','网络重试上限','num',{min:0,unit:'次',def:100,hint:'0 关闭重试'}),
       F('agents.defaults.stream_idle_timeout_seconds','流空闲超时','num',{min:0,max:1800,clamp:true,unit:'秒',def:300,hint:'0 关闭看门狗'}),
     ]),
     G('ci','上下文余量','',[

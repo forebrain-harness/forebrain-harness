@@ -90,7 +90,7 @@ func runStreamRetry(t *testing.T, maxRetries int, attempts ...func(ctx context.C
 	}
 	ctx, _ := WithStreamProgress(WithStreamSink(context.Background(), sink))
 	inner := &scriptedStreamLLM{attempts: attempts}
-	mw := NewStreamRetry(maxRetries, WithRetryNotify(func(ctx context.Context, tr TransportRetry) {
+	mw := NewStreamRetry(maxRetries, WithInitialBackoff(0), WithRetryNotify(func(ctx context.Context, tr TransportRetry) {
 		if s := StreamSinkFrom(ctx); s != nil && s.OnTransportRetry != nil {
 			s.OnTransportRetry(tr)
 		}
@@ -203,7 +203,7 @@ func TestStreamRetryResendThatAnswersWithACallClearsAtTheCall(t *testing.T) {
 			return &Result{Message: &msg}, nil
 		},
 	}}
-	mw := NewStreamRetry(10, WithRetryNotify(func(ctx context.Context, tr TransportRetry) {
+	mw := NewStreamRetry(10, WithInitialBackoff(0), WithRetryNotify(func(ctx context.Context, tr TransportRetry) {
 		if s := StreamSinkFrom(ctx); s != nil && s.OnTransportRetry != nil {
 			s.OnTransportRetry(tr)
 		}
@@ -458,7 +458,7 @@ func TestStreamRetryCancellationIsReturnedAsIs(t *testing.T) {
 	}
 }
 
-// runFastStreamRetry is runStreamRetry with a 1ms back-off, for scripts long
+// runFastStreamRetry is runStreamRetry with no back-off, for scripts long
 // enough that the real back-off would dominate the test.
 func runFastStreamRetry(t *testing.T, maxRetries int, attempts ...func(ctx context.Context) (*Result, error)) (error, *scriptedStreamLLM, *streamRetryRecorder) {
 	t.Helper()
@@ -475,7 +475,7 @@ func runFastStreamRetry(t *testing.T, maxRetries int, attempts ...func(ctx conte
 	}
 	ctx, _ := WithStreamProgress(WithStreamSink(context.Background(), sink))
 	inner := &scriptedStreamLLM{attempts: attempts}
-	mw := NewStreamRetry(maxRetries, WithInitialBackoff(time.Millisecond), WithMaxBackoff(time.Millisecond),
+	mw := NewStreamRetry(maxRetries, WithInitialBackoff(0),
 		WithRetryNotify(func(ctx context.Context, tr TransportRetry) {
 			if s := StreamSinkFrom(ctx); s != nil && s.OnTransportRetry != nil {
 				s.OnTransportRetry(tr)
@@ -836,11 +836,42 @@ func TestExhaustedRetryCarriesEveryAttempt(t *testing.T) {
 	}
 }
 
+// The streamed retry loop grows its wait by 9.4% on every retry with upward
+// jitter and no cap: the wait the formula yields is the wait it takes.
+func TestStreamRetryBackoffGrowsWithUpwardJitter(t *testing.T) {
+	var notes []TransportRetry
+	inner := &scriptedStreamLLM{}
+	for range 5 {
+		inner.attempts = append(inner.attempts, func(context.Context) (*Result, error) { return nil, connDropped() })
+	}
+	mw := NewStreamRetry(3, WithInitialBackoff(time.Millisecond), WithUpwardJitter(),
+		WithRetryNotify(func(_ context.Context, tr TransportRetry) { notes = append(notes, tr) }))
+	if _, err := Use(inner, mw).Execute(context.Background(), []Message{UserMessage(Text("hi"))}, nil); err == nil {
+		t.Fatal("every attempt failed: an error is expected")
+	}
+	var live []TransportRetry
+	for _, tr := range notes {
+		if !tr.Cleared {
+			live = append(live, tr)
+		}
+	}
+	if len(live) != 3 {
+		t.Fatalf("announced retries = %+v, want 3", live)
+	}
+	steps := []time.Duration{time.Millisecond, 1094 * time.Microsecond, 1196836 * time.Nanosecond}
+	for i, tr := range live {
+		lo, hi := steps[i], steps[i]+steps[i]/4
+		if tr.Wait < lo || tr.Wait > hi {
+			t.Fatalf("wait %d = %v, want it within [%v, %v]", i, tr.Wait, lo, hi)
+		}
+	}
+}
+
 // The waitFor computation is shared with the plain retry loop.
 func TestWaitForComputesJitterAndRetryAfter(t *testing.T) {
 	t.Parallel()
 
-	cfg := &retryConfig{maxBackoff: 30 * time.Second}
+	cfg := &retryConfig{}
 	sleep, giveUp := cfg.waitFor(500*time.Millisecond, connDropped())
 	if giveUp || sleep < 375*time.Millisecond {
 		t.Fatalf("waitFor = %v/%v, want a jittered 500ms step", sleep, giveUp)

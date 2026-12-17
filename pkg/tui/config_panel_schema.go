@@ -349,8 +349,8 @@ var configSectionSchemas = []configSectionSchema{
 			},
 			{Path: "prompt_suggestion.reasoning_effort", Label: "Suggestion thinking level", Kind: configFieldEffort, Group: "Next-step suggestion", Requires: "model"},
 			{
-				Path: "defaults.network_retry_max", Label: "Network retries", Kind: configFieldNumber, DefaultValue: "10", Group: "Defaults",
-				Min: 0, Max: 15, Clamp: true, Unit: "attempts", Hint: "Zero disables network retries.",
+				Path: "defaults.network_retry_max", Label: "Network retries", Kind: configFieldNumber, DefaultValue: "100", Group: "Defaults",
+				Min: 0, Unit: "attempts", Hint: "Zero disables network retries.",
 			},
 			{
 				Path: "defaults.stream_idle_timeout_seconds", Label: "Stream idle timeout", Kind: configFieldNumber, DefaultValue: "300", Group: "Defaults",

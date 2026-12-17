@@ -9533,7 +9533,7 @@ var settingsFieldList = []settingsField{
 		def: config.DefaultAutoCompactPercent, rule: "50–90 %"},
 	{path: "compact.prompt", section: "compact", kind: settingsText, def: assembly.DefaultPrompt},
 	{path: "agents.defaults.network_retry_max", section: "agents", kind: settingsNumber,
-		def: config.DefaultNetworkRetryMax, rule: "0–15 次"},
+		def: config.DefaultNetworkRetryMax, rule: "0 或更多次"},
 	{path: "agents.defaults.stream_idle_timeout_seconds", section: "agents", kind: settingsNumber,
 		def: config.DefaultStreamIdleTimeoutSeconds, rule: "0–1800 秒"},
 	{path: "agents.defaults.context_inject.model_context_tokens", section: "agents", kind: settingsNumber,

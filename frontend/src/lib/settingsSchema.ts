@@ -258,7 +258,7 @@ export const SETTINGS_FORMS: Record<string, SettingsGroup[]> = {
       id: 'net2',
       titleKey: 'settings.groupRetry',
       fields: [
-        field('agents.defaults.network_retry_max', 'num', { min: 0, max: 15, clamp: true, unit: '次', def: 10 }),
+        field('agents.defaults.network_retry_max', 'num', { min: 0, unit: '次', def: 100 }),
         field('agents.defaults.stream_idle_timeout_seconds', 'num', { min: 0, max: 1800, clamp: true, unit: '秒', def: 300 }),
       ],
     },

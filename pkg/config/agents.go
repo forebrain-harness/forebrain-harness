@@ -280,9 +280,9 @@ type AgentDefaults struct {
 	WebSearch      WebSearchConfig     `yaml:"web_search,omitempty" json:"web_search"`
 	WebFetch       WebFetchConfig      `yaml:"web_fetch,omitempty" json:"web_fetch"`
 	EnableSubagent *bool               `yaml:"enable_subagent,omitempty" json:"enable_subagent,omitempty"`
-	// NetworkRetryMax caps LLM transport-failure retries (default 10). Nil
+	// NetworkRetryMax caps LLM transport-failure retries (default 100). Nil
 	// means the default; 0 disables network retries; load rejects negative
-	// values; values above MaxNetworkRetryMax run at MaxNetworkRetryMax.
+	// values. There is no upper bound: the user may customise it freely.
 	NetworkRetryMax *int `yaml:"network_retry_max,omitempty" json:"network_retry_max,omitempty"`
 	// StreamIdleTimeoutSeconds bounds how long a streaming LLM request may
 	// stay silent — no response headers, or no new data — before it is
@@ -295,22 +295,16 @@ type AgentDefaults struct {
 // DefaultNetworkRetryMax is the network-retry cap when the configuration
 // leaves network_retry_max unset. It lives here, next to the field it
 // defaults, so no other package restates it.
-const DefaultNetworkRetryMax = 10
-
-// MaxNetworkRetryMax is the ceiling a configured network_retry_max runs at:
-// values above it run at it. The retry waits double up to 32s, so a larger
-// cap would only stretch the same ceiling across more half-minute waits.
-const MaxNetworkRetryMax = 15
+const DefaultNetworkRetryMax = 100
 
 // NetworkRetryMaxOrDefault resolves the network-retry cap: nil → the default;
-// 0 disables; set values pass through as-is unless they exceed
-// MaxNetworkRetryMax, which they run at instead (the loader already rejected
+// 0 disables; set values pass through as-is (the loader already rejected
 // negative ones, so there is nothing else to clamp here).
 func (d AgentDefaults) NetworkRetryMaxOrDefault() int {
 	if d.NetworkRetryMax == nil {
 		return DefaultNetworkRetryMax
 	}
-	return min(*d.NetworkRetryMax, MaxNetworkRetryMax)
+	return *d.NetworkRetryMax
 }
 
 // DefaultStreamIdleTimeoutSeconds is the streaming silence window when the

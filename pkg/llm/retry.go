@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"strings"
 	"sync"
@@ -15,10 +16,49 @@ import (
 	"time"
 )
 
-const (
-	defaultInitialBackoff = 500 * time.Millisecond
-	defaultMaxBackoff     = 30 * time.Second
-)
+const defaultInitialBackoff = 500 * time.Millisecond
+
+// maxWaitDuration is the largest duration time.Duration can hold. Uncapped
+// back-off growth stops here instead of overflowing into a negative wait.
+const maxWaitDuration = time.Duration(math.MaxInt64)
+
+// backoffGrowthPermille is the per-retry growth of the uncapped back-off:
+// 9.4% each retry (×1.094), so a 100-retry budget from 500ms sums to about
+// 12 hours of waits before the 0–25% upward jitter (the 100th wait is about
+// an hour).
+const backoffGrowthPermille = 94
+
+const backoffScale = 1000
+
+// nextBackoff grows one back-off step by backoffGrowthPermille, saturating at
+// the largest representable duration instead of overflowing.
+func nextBackoff(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	whole, rem := d/backoffScale, d%backoffScale
+	const factor = backoffScale + backoffGrowthPermille
+	if whole > maxWaitDuration/factor {
+		return maxWaitDuration
+	}
+	grown := whole * factor
+	extra := rem * factor / backoffScale
+	if grown > maxWaitDuration-extra {
+		return maxWaitDuration
+	}
+	return grown + extra
+}
+
+// saturatingAdd adds b to a without overflowing time.Duration.
+func saturatingAdd(a, b time.Duration) time.Duration {
+	if b > 0 && a > maxWaitDuration-b {
+		return maxWaitDuration
+	}
+	if b < 0 && a < -maxWaitDuration-1-b {
+		return -maxWaitDuration - 1
+	}
+	return a + b
+}
 
 // RetryOption configures a Retry middleware.
 type RetryOption func(*retryConfig)
@@ -27,7 +67,6 @@ type RetryOption func(*retryConfig)
 type retryConfig struct {
 	maxAttempts    int
 	initialBackoff time.Duration
-	maxBackoff     time.Duration
 	// upwardJitter replaces the default ±25% jitter with an upward-only one:
 	// each wait is the back-off step plus 0–25% of it, so a wait never
 	// undershoots the step it was computed from.
@@ -59,11 +98,6 @@ func WithShouldRetry(fn func(error) bool) RetryOption {
 	return func(c *retryConfig) { c.shouldRetry = fn }
 }
 
-// WithMaxBackoff caps each back-off step before jitter is added.
-func WithMaxBackoff(d time.Duration) RetryOption {
-	return func(c *retryConfig) { c.maxBackoff = d }
-}
-
 // WithUpwardJitter replaces the default ±25% jitter with an upward-only one:
 // each wait is the back-off step plus 0–25% of it.
 func WithUpwardJitter() RetryOption {
@@ -71,7 +105,8 @@ func WithUpwardJitter() RetryOption {
 }
 
 // WithRetryAfter makes each wait at least the server-requested one; a request
-// for longer than limit ends the retries and returns the error.
+// for longer than limit ends the retries and returns the error. A non-positive
+// limit honours the server's wait with no upper bound.
 func WithRetryAfter(of func(error) time.Duration, limit time.Duration) RetryOption {
 	return func(c *retryConfig) { c.retryAfter = of; c.maxRetryAfter = limit }
 }
@@ -95,26 +130,24 @@ func WithResendGuard() RetryOption {
 
 // waitFor computes the wait before the next attempt from the back-off step
 // and the error that caused the retry: jitter on the step, and the server's
-// own Retry-After when it asked for more — never an unbounded one, which
-// ends the retries instead of parking the turn.
+// own Retry-After when it asked for more — unless a configured limit refuses
+// that wait, which ends the retries instead of parking the turn.
 func (c *retryConfig) waitFor(backoff time.Duration, err error) (sleep time.Duration, giveUp bool) {
 	sleep = backoff
 	if c.upwardJitter {
 		// 0–25% on top of the step: a wait never undershoots it.
 		if quarter := int64(backoff) / 4; quarter > 0 {
-			sleep += time.Duration(rand.Int63n(quarter + 1)) //nolint:gosec
+			sleep = saturatingAdd(backoff, time.Duration(rand.Int63n(quarter+1))) //nolint:gosec
 		}
 	} else if half := int64(backoff) / 2; half > 0 {
 		jitter := time.Duration(rand.Int63n(half)) - backoff/4 //nolint:gosec
-		sleep += jitter
+		sleep = saturatingAdd(backoff, jitter)
 		if sleep < 0 {
 			sleep = 0
 		}
 	}
 	// The server's own wait wins whenever it asked for more than the
-	// back-off computed — but never an unbounded one: past the limit the
-	// provider is not asking for patience, it is saying not now, and the
-	// caller gets the error instead of a parked turn.
+	// back-off computed; a non-positive maxRetryAfter accepts any wait.
 	if c.retryAfter != nil {
 		if ra := c.retryAfter(err); ra > 0 {
 			if c.maxRetryAfter > 0 && ra > c.maxRetryAfter {
@@ -135,16 +168,16 @@ func (c *retryConfig) waitFor(backoff time.Duration, err error) (sleep time.Dura
 // sleeping before a retry, the middleware returns immediately.
 //
 //	base := someLLM()                       // the LLM being wrapped
-//	mw, err := NewRetry(3, WithMaxBackoff(8*time.Second))
+//	mw, err := NewRetry(3)
 //	if err != nil {
 //		return err
 //	}
 //	client := Use(base, mw)                 // every Execute now retries
 //
-// The first wait is fixed at 500ms and doubles per attempt (capped by
-// WithMaxBackoff); it is deliberately not configurable — an option nothing
-// sets is an option nobody tests. WithRetryNotify reports each wait to the
-// caller, which is how the surfaces draw the retry line.
+// The first wait is fixed at 500ms and grows by 9.4% per attempt with no cap;
+// it is deliberately not configurable — an option nothing sets is an option
+// nobody tests. WithRetryNotify reports each wait to the caller, which is how
+// the surfaces draw the retry line.
 func NewRetry(maxAttempts int, opts ...RetryOption) (LLMMiddleware, error) {
 	if maxAttempts < 1 {
 		return nil, ErrInvalidMaxAttempts
@@ -153,7 +186,6 @@ func NewRetry(maxAttempts int, opts ...RetryOption) (LLMMiddleware, error) {
 	cfg := &retryConfig{
 		maxAttempts:    maxAttempts,
 		initialBackoff: defaultInitialBackoff,
-		maxBackoff:     defaultMaxBackoff,
 		shouldRetry:    func(error) bool { return true },
 	}
 	for _, o := range opts {
@@ -293,10 +325,7 @@ func (r *retryLLM) Execute(ctx context.Context, messages []Message, tools []*Too
 			ResetStreamProgress(ctx)
 		}
 
-		backoff *= 2
-		if backoff > r.cfg.maxBackoff {
-			backoff = r.cfg.maxBackoff
-		}
+		backoff = nextBackoff(backoff)
 	}
 
 	// The exhaustion return is the final dead attempt's withdraw point. Its

@@ -87,7 +87,7 @@ test('a subagent view talks to its own subagent', async ({ page }) => {
   await tabInput.fill('continue')
   await tabInput.press('Enter')
   // The probe's subagent is still resending its dropped first request (the
-  // run's own network retry: ten attempts, backoff up to 32s), and a queued
+  // run's own network retry: default 100 attempts, growing backoff), and a queued
   // steer only rides the NEXT model call — waiting the retry out takes
   // minutes. The queue's printed way out is the interrupt: it abandons the
   // in-flight resend and delivers the queue at once.
