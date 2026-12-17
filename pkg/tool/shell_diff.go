@@ -972,17 +972,23 @@ func shellDiffLooksBinary(b []byte) bool {
 // two runs would then share one inflight-map key.
 type shellDiffToken struct{ _ byte }
 
-// shellEditDiffRun is one shell call's watch over the repository it runs in.
+// shellDiffWatch is one repository a shell call's snapshot pair covers, with
+// the directory the command entered it from: card paths are relative to it.
+type shellDiffWatch struct {
+	repo   *shellDiffRepo
+	before string
+	cwd    string
+}
+
+// shellEditDiffRun is one shell call's watch over every repository it may
+// change.
 type shellEditDiffRun struct {
-	repo        *shellDiffRepo
-	token       *shellDiffToken
-	before      string
-	unavailable bool
-	skipped     bool
-	cwd         string
-	left        bool
-	shared      bool
-	startedAt   time.Time
+	watches   []shellDiffWatch
+	token     *shellDiffToken
+	skipped   bool
+	left      bool
+	shared    bool
+	startedAt time.Time
 	// externalWrites is the seam a test injects to name the tool writes inside
 	// its window; nil means the shared tool-write ledger.
 	externalWrites func(from, to time.Time) map[string]struct{}
@@ -1006,20 +1012,67 @@ func (r *shellDiffRepo) enter(t *shellDiffToken) {
 
 // release is idempotent and safe on nil receivers and skipped runs.
 func (r *shellEditDiffRun) release() {
-	if r == nil || r.repo == nil || r.left {
+	if r == nil || len(r.watches) == 0 || r.left {
 		return
 	}
 	r.left = true
+	shared := false
 	shellDiffRepos.Lock()
-	shared := r.repo.inflight[r.token]
-	delete(r.repo.inflight, r.token)
+	for _, w := range r.watches {
+		if w.repo.inflight[r.token] {
+			shared = true
+		}
+		delete(w.repo.inflight, r.token)
+	}
 	shellDiffRepos.Unlock()
 	if shared {
 		r.shared = true
 	}
 }
 
-// beginShellEditDiff starts watching the repository a mutating command is
+// shellDiffWatchDirs returns the directories whose repositories a command may
+// change: the directory it starts in, plus every literal directory a top-level
+// `cd` clause moves into. A command that crosses repositories
+// (`cd repoB && ...`) edits a tree the starting directory's snapshot cannot see.
+func shellDiffWatchDirs(command, cwd string) []string {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return nil
+	}
+	current := filepath.Clean(cwd)
+	dirs := []string{current}
+	seen := map[string]struct{}{current: {}}
+	for _, seg := range safety.SplitTopLevelWithSeparators(command) {
+		fields := safety.SplitShellWords(seg.Text)
+		if len(fields) == 0 || fields[0] != "cd" {
+			continue
+		}
+		target := ""
+		for _, arg := range fields[1:] {
+			if strings.HasPrefix(arg, "-") {
+				continue
+			}
+			target = arg
+			break
+		}
+		if target == "" || strings.HasPrefix(target, "~") || strings.ContainsAny(target, "$`*?[{") {
+			continue
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(current, target)
+		}
+		target = filepath.Clean(target)
+		current = target
+		if _, ok := seen[target]; ok {
+			continue
+		}
+		seen[target] = struct{}{}
+		dirs = append(dirs, target)
+	}
+	return dirs
+}
+
+// beginShellEditDiff starts watching the repositories a mutating command is
 // about to run in: one snapshot before, one after, the pair compared for the
 // card. Read-only commands and whole-command git tree moves never snapshot.
 func beginShellEditDiff(ctx context.Context, command, cwd string, readOnly bool) *shellEditDiffRun {
@@ -1029,19 +1082,28 @@ func beginShellEditDiff(ctx context.Context, command, cwd string, readOnly bool)
 	if shellCommandMovesGitTreeAlone(command) {
 		return &shellEditDiffRun{skipped: true}
 	}
-	repo := shellDiffRepoFor(ctx, cwd)
-	if repo == nil {
-		return nil
+	run := &shellEditDiffRun{token: &shellDiffToken{}, startedAt: time.Now()}
+	seen := map[*shellDiffRepo]struct{}{}
+	for _, dir := range shellDiffWatchDirs(command, cwd) {
+		repo := shellDiffRepoFor(ctx, dir)
+		if repo == nil {
+			continue
+		}
+		if _, dup := seen[repo]; dup {
+			continue
+		}
+		seen[repo] = struct{}{}
+		repo.enter(run.token)
+		repo.mu.Lock()
+		before, err := repo.snapshot(ctx)
+		repo.mu.Unlock()
+		if err != nil {
+			before = ""
+		}
+		run.watches = append(run.watches, shellDiffWatch{repo: repo, before: before, cwd: dir})
 	}
-	run := &shellEditDiffRun{repo: repo, token: &shellDiffToken{}, cwd: cwd, startedAt: time.Now()}
-	repo.enter(run.token)
-	repo.mu.Lock()
-	before, err := repo.snapshot(ctx)
-	repo.mu.Unlock()
-	if err != nil {
-		run.unavailable = true
-	} else {
-		run.before = before
+	if len(run.watches) == 0 {
+		return nil
 	}
 	return run
 }
@@ -1055,21 +1117,54 @@ func (r *shellEditDiffRun) computeDiff(ctx context.Context, command string) *She
 	if r.skipped {
 		return &ShellEditDiff{Files: []ShellEditDiffFile{}, Skipped: true}
 	}
-	if r.unavailable {
+	var (
+		files       []ShellEditDiffFile
+		changed     []string
+		more        int
+		unavailable bool
+		any         bool
+	)
+	for _, w := range r.watches {
+		if w.before == "" {
+			unavailable = true
+			continue
+		}
+		w.repo.mu.Lock()
+		part, err := w.repo.diffSince(ctx, w.before, w.cwd)
+		w.repo.mu.Unlock()
+		if err != nil {
+			unavailable = true
+			continue
+		}
+		if part == nil {
+			continue
+		}
+		any = true
+		unavailable = unavailable || part.Unavailable
+		more += part.MoreFiles
+		for _, f := range part.Files {
+			if len(files) >= shellDiffMaxFiles {
+				more++
+				continue
+			}
+			files = append(files, f)
+		}
+		changed = append(changed, part.ChangedFiles...)
+	}
+	if !any && unavailable {
 		return &ShellEditDiff{Files: []ShellEditDiffFile{}, Unavailable: true, Shared: r.shared}
 	}
-	r.repo.mu.Lock()
-	diff, err := r.repo.diffSince(ctx, r.before, r.cwd)
-	r.repo.mu.Unlock()
-	if err != nil {
-		return &ShellEditDiff{Files: []ShellEditDiffFile{}, Unavailable: true, Shared: r.shared}
-	}
-	if diff != nil {
+	var diff *ShellEditDiff
+	if any {
+		if len(changed) > shellDiffMaxChangedFiles {
+			changed = changed[:shellDiffMaxChangedFiles]
+		}
+		diff = &ShellEditDiff{Files: files, MoreFiles: more, ChangedFiles: changed, Unavailable: unavailable}
 		external := r.externalWrites
 		if external == nil {
 			external = toolWritesBetween
 		}
-		// The snapshot pair answers "what changed on disk during the window",
+		// The snapshot pairs answer "what changed on disk during the window",
 		// not "what did this command change": subtract the paths any
 		// forebrain tool of this user announced inside it, whichever process
 		// it ran in (plan 180, plan 186).
@@ -1086,7 +1181,7 @@ func (r *shellEditDiffRun) computeDiff(ctx context.Context, command string) *She
 	return diff
 }
 
-// finish compares against the before snapshot once the command completed. A
+// finish compares against the before snapshots once the command completed. A
 // command that failed or was cancelled still had its writes land, so they are
 // reported too (owner 2026-11-18 「纳入本期根治」): the card tells the truth
 // about what the command did to the tree, and the turn-end deliverable top-up
@@ -1103,7 +1198,17 @@ func (r *shellEditDiffRun) finish(ctx context.Context, command string, exitCode 
 	if !failed {
 		return r.computeDiff(ctx, command)
 	}
-	if r.skipped || r.unavailable || r.repo == nil {
+	if r.skipped || len(r.watches) == 0 {
+		return nil
+	}
+	usable := false
+	for _, w := range r.watches {
+		if w.before != "" {
+			usable = true
+			break
+		}
+	}
+	if !usable {
 		return nil
 	}
 	// The internal git calls each carry their own sub-second timeout; the

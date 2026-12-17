@@ -625,6 +625,64 @@ func TestShellCommandMovesGitTree(t *testing.T) {
 	}
 }
 
+// A single command can cross repositories with `cd`: the snapshot pair has to
+// watch every repository it enters, or the card reports only the changes in
+// the directory the command started in.
+func TestShellEditDiffWatchesEveryRepositoryTheCommandEnters(t *testing.T) {
+	ctx := context.Background()
+	rootA := newShellDiffRepo(t)
+	rootB := newShellDiffRepo(t)
+	cmd := "cd " + rootB + " && printf 'hi\\n' > b.txt"
+	run := beginShellEditDiff(ctx, cmd, rootA, false)
+	if run == nil {
+		t.Fatal("beginShellEditDiff returned nil in a git work tree")
+	}
+	if err := os.WriteFile(filepath.Join(rootA, "a.txt"), []byte("a\nZ\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootB, "b.txt"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diff := run.finish(ctx, cmd, 0, nil)
+	if diff == nil {
+		t.Fatal("finish returned nil")
+	}
+	if len(diff.Files) != 2 {
+		t.Fatalf("files = %+v, want the changed file in both repositories", diff.Files)
+	}
+	if a := shellDiffFileByBase(diff, "a.txt"); a == nil || a.DisplayPath != "a.txt" {
+		t.Fatalf("file in the starting repository = %+v", a)
+	}
+	b := shellDiffFileByBase(diff, "b.txt")
+	if b == nil || b.Path != filepath.Join(rootB, "b.txt") {
+		t.Fatalf("file in the cd target repository = %+v", b)
+	}
+	if b.DisplayPath != "b.txt" {
+		t.Fatalf("display path in the cd target = %q, want b.txt", b.DisplayPath)
+	}
+	if len(diff.ChangedFiles) != 2 {
+		t.Fatalf("changed files = %#v, want 2", diff.ChangedFiles)
+	}
+}
+
+func TestShellDiffWatchDirsFollowsCDClauses(t *testing.T) {
+	rootA := t.TempDir()
+	rootB := t.TempDir()
+	cmd := "cd " + rootA + " && python3 - <<'PY'\np='skills/x/SKILL.md'\nold = \"a `chat_id` b\"\nassert s.count(old)==1\nPY\n" +
+		"cd " + rootB + " && python3 - <<'PY'\np='plans/052.md'\nold = \"\"\"- 平台(`chat_id`)\n  说明\"\"\"\nPY\n" +
+		"sed -n '148,158p' " + filepath.Join(rootA, "skills/x/SKILL.md")
+	want := []string{filepath.Clean(rootA), filepath.Clean(rootB)}
+	if got := shellDiffWatchDirs(cmd, rootA); !reflect.DeepEqual(got, want) {
+		t.Fatalf("watch dirs = %#v, want %#v", got, want)
+	}
+	// A relative cd resolves against the directory the previous cd reached.
+	rel := shellDiffWatchDirs("cd "+rootB+" && cd sub && true", rootA)
+	wantRel := []string{filepath.Clean(rootA), filepath.Clean(rootB), filepath.Join(filepath.Clean(rootB), "sub")}
+	if !reflect.DeepEqual(rel, wantRel) {
+		t.Fatalf("relative watch dirs = %#v, want %#v", rel, wantRel)
+	}
+}
+
 func TestHookToolResponse(t *testing.T) {
 	// A non-shell result passes through unchanged: the same map pointer, the
 	// same string.
