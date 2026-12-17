@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -439,6 +440,123 @@ func TestNetworkRetryRetriesAProviderFailureWithANonEnvelopeJSONBody(t *testing.
 		if note.Status != http.StatusBadGateway {
 			t.Fatalf("retry line status = %d, want 502 on every line", note.Status)
 		}
+	}
+}
+
+// A non-5xx HTTP >= 400 (here 422) must spend the network budget too, not
+// hard-fail on the first hit: every >= 400 without a dedicated recovery above
+// retries up to the cap before the turn gives up.
+func TestNetworkRetryRetriesANon5xxProviderFailure(t *testing.T) {
+	transport := rawStatusTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusUnprocessableEntity,
+			Status:     "422 Unprocessable Entity",
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	})
+	client := openai.NewCompatLLMWithTransport("", "http://example.invalid/v1", "gpt-test", 0, 16, "", []byte(`{"stream":true}`), transport)
+	wrapped := wrapNetworkRetryLLM(client, 2, 0)
+
+	var notes []llm.TransportRetry
+	ctx := llm.WithStreamSink(context.Background(), &llm.StreamSink{
+		OnTransportRetry: func(tr llm.TransportRetry) { notes = append(notes, tr) },
+	})
+
+	_, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "network error, gave up after 2 retries: ") {
+		t.Fatalf("error = %v, want the gave-up sentence after 2 announced retries", err)
+	}
+	if got := llm.HTTPStatusOf(err); got != http.StatusUnprocessableEntity {
+		t.Fatalf("HTTPStatusOf(err) = %d, want 422", got)
+	}
+	var live []llm.TransportRetry
+	for _, note := range notes {
+		if !note.Cleared {
+			live = append(live, note)
+		}
+	}
+	if len(live) != 2 || live[0].Retry != 1 || live[1].Retry != 2 {
+		t.Fatalf("retry lines = %+v, want 1/2 then 2/2", live)
+	}
+}
+
+// closingErrorBody simulates qoqo unwrapQoderSSEStream's pw.CloseWithError before
+// any chunk: the SSE answer is HTTP 200, then the body read fails with the
+// envelope's real status.
+type closingErrorBody struct{ err error }
+
+func (e closingErrorBody) Read([]byte) (int, error) { return 0, e.err }
+func (e closingErrorBody) Close() error             { return nil }
+
+// A 504 whose body is JSON but not the OpenAI envelope — the QoQo gateway's
+// {"error":"First Token Timeout or Upstream Timeout"} — must spend the budget
+// like the 502, not hard-fail with its status dropped to a bad request.
+func TestNetworkRetryRetriesA504WithANonEnvelopeJSONBody(t *testing.T) {
+	transport := rawStatusTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusGatewayTimeout,
+			Status:     "504 Gateway Timeout",
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":"First Token Timeout or Upstream Timeout"}`)),
+		}, nil
+	})
+	client := openai.NewCompatLLMWithTransport("", "http://example.invalid/v1", "gpt-test", 0, 16, "", []byte(`{"stream":true}`), transport)
+	wrapped := wrapNetworkRetryLLM(client, 2, 0)
+
+	var notes []llm.TransportRetry
+	ctx := llm.WithStreamSink(context.Background(), &llm.StreamSink{
+		OnTransportRetry: func(tr llm.TransportRetry) { notes = append(notes, tr) },
+	})
+
+	_, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "network error, gave up after 2 retries: ") {
+		t.Fatalf("error = %v, want the gave-up sentence after 2 announced retries", err)
+	}
+	if got := llm.HTTPStatusOf(err); got != http.StatusGatewayTimeout {
+		t.Fatalf("HTTPStatusOf(err) = %d, want 504", got)
+	}
+	var live []llm.TransportRetry
+	for _, note := range notes {
+		if !note.Cleared {
+			live = append(live, note)
+		}
+	}
+	if len(live) != 2 || live[0].Retry != 1 || live[1].Retry != 2 {
+		t.Fatalf("retry lines = %+v, want 1/2 then 2/2", live)
+	}
+}
+
+// A 504 the QoQo gateway delivers inside an SSE envelope (HTTP 200, then the
+// stream closes with the envelope failure before any chunk) spends the budget
+// too: the failure carries its real status, so it is server trouble, not a
+// stream that ended cleanly.
+func TestNetworkRetryRetriesA504SSEEnvelopeFailure(t *testing.T) {
+	transport := rawStatusTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body: closingErrorBody{err: fmt.Errorf("qoqo: %w", &llm.APIError{
+				StatusCode: http.StatusGatewayTimeout,
+				Message:    "First Token Timeout or Upstream Timeout",
+			})},
+		}, nil
+	})
+	client := openai.NewCompatLLMWithTransport("", "http://example.invalid/v1", "gpt-test", 0, 16, "", []byte(`{"stream":true}`), transport)
+	wrapped := wrapNetworkRetryLLM(client, 2, 0)
+
+	var notes []llm.TransportRetry
+	ctx := llm.WithStreamSink(context.Background(), &llm.StreamSink{
+		OnTransportRetry: func(tr llm.TransportRetry) { notes = append(notes, tr) },
+	})
+
+	_, err := wrapped.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "network error, gave up after 2 retries: ") {
+		t.Fatalf("error = %v, want the gave-up sentence after 2 announced retries", err)
+	}
+	if got := llm.HTTPStatusOf(err); got != http.StatusGatewayTimeout {
+		t.Fatalf("HTTPStatusOf(err) = %d, want 504", got)
 	}
 }
 

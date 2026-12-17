@@ -272,7 +272,11 @@ func completeDespiteError(cause StreamFailureCause, snap StreamProgressSnapshot)
 
 // requestLevelDecision handles a request that failed before it produced
 // anything, from its HTTP status. ok is false when the error is not one;
-// pass means "return the error untouched": the layers above own it.
+// pass means "return the error untouched": the layers above own it. Every
+// HTTP >= 400 spends the shared network budget before the turn gives up,
+// except the statuses a dedicated recovery above owns (529 overload, 429
+// rate/usage limit, context-length compaction, the structural 400 resend),
+// which keep that recovery, and 404's one non-streaming fallback first.
 func requestLevelDecision(err error, snap StreamProgressSnapshot, c streamRetryCounts, p streamRetryPolicy) (dec streamDecision, pass, ok bool) {
 	if snap.Kind != ProgressNothing {
 		return streamDecision{}, false, false
@@ -300,15 +304,32 @@ func requestLevelDecision(err error, snap StreamProgressSnapshot, c streamRetryC
 	case status == 529:
 		// Overload keeps its own recovery layer.
 		return streamDecision{}, true, true
-	// 405 is a gateway/WAF refusal in front of a provider that has nothing to
-	// do with the request (Aliyun WAF answered a POST to the QoQo chat path
-	// with its block page; the identical body succeeded seconds later), so it
-	// retries on the shared network budget like 408/409/5xx rather than
-	// failing the turn on the first hit.
-	case status == 405 || status == 408 || status == 409 || status >= 500:
-		return retryOr(c, p, failWith(c)), false, true
+	case status == 429:
+		// Rate limits and usage caps keep their own recovery (the turn's
+		// auto-continue and Retry-After backoff), not the network budget.
+		return streamDecision{}, true, true
+	case !nxdomain && !certFailed && IsExceeded(err):
+		// Context-length overflow is recovered by compaction above this layer,
+		// whatever status carries it (400 or 413). DNS/cert failures are excluded
+		// first: IsExceeded reads err.Error(), and a bare x509.HostnameError's
+		// Error() dereferences a nil certificate.
+		return streamDecision{}, true, true
+	case status == 400:
+		// A 400 is the provider rejecting the request's shape; its recovery is
+		// the structural resend, not re-sending the same bytes on the network
+		// budget.
+		return streamDecision{}, true, true
 	case status == 404 && !c.triedWithoutStreaming:
 		return withoutStreaming(c, p), false, true
+	case status >= 400:
+		// Every other HTTP >= 400 spends the shared network budget before the
+		// turn gives up — never on the first hit. This covers the gateway/WAF
+		// refusals (405: Aliyun WAF answered a POST to the QoQo chat path with
+		// its block page and the identical body succeeded seconds later), the
+		// server's own "send it again" statuses (408/409), 5xx server trouble,
+		// and any other >= 400 a gateway may answer with. The statuses with a
+		// dedicated recovery above are matched first and keep it.
+		return retryOr(c, p, failWith(c)), false, true
 	default:
 		return streamDecision{}, true, true
 	}
