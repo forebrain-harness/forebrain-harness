@@ -6993,6 +6993,76 @@ func TestDeliverablesGroupLiveReplayParity(t *testing.T) {
 	}
 }
 
+// TestDeliverablesLongPathGlyphLeadsFirstRow pins the layout a long path takes:
+// the class glyph stays on the path's first row (the word wrap used to push it
+// onto a row of its own whenever the path did not fit beside it), the path
+// breaks after its slashes so a file name never parts mid-word, and every
+// continuation hangs under the path's left edge — the indent the fold reads
+// back to count files.
+func TestDeliverablesLongPathGlyphLeadsFirstRow(t *testing.T) {
+	long := "/Users/doudou/workspace/hundsun/guangfa/chatibsagent/chatibs_audit_agent/src/main/java/com/hundsun/ai/chatibs/agent/openclaw/OpenclawSkillRouting.java"
+	rows := []tool.Deliverable{
+		{Title: "OpenclawSkillRouting.java", Name: "OpenclawSkillRouting.java", Kind: "text", RelPath: long, Size: 1024},
+		{Title: "q3.md", Name: "q3.md", Kind: "markdown", RelPath: "out/q3.md", Size: 2048},
+	}
+	diffs := []event.TurnDiffFile{{Path: long, Added: 59, Deleted: 0}, {Path: "out/q3.md", Added: 7, Deleted: 5}}
+	glyph := tool.ArtifactKindGlyph("text")
+	for _, width := range []int{150, 40} {
+		lines := renderFrameLines(Frame{Kind: FrameDeliverables, Deliverables: rows, TurnDiffs: diffs, Final: true}, width, DiffThemeDark, 0)
+		plain := stripANSIAll(lines)
+		if !strings.HasPrefix(plain[0], "  "+glyph+" /") {
+			t.Fatalf("width %d: first row = %q, want the glyph leading the path", width, plain[0])
+		}
+		for i, row := range plain {
+			if row == "  "+glyph {
+				t.Fatalf("width %d: row %d is the glyph alone:\n%s", width, i, strings.Join(plain, "\n"))
+			}
+		}
+		// The file name stays whole on one row; at a width that can hold them,
+		// its counts ride beside it.
+		nameRow := -1
+		for i, row := range plain {
+			if strings.Contains(row, "OpenclawSkillRouting.java") {
+				nameRow = i
+			}
+		}
+		if nameRow < 0 {
+			t.Fatalf("width %d: the file name is split across rows:\n%s", width, strings.Join(plain, "\n"))
+		}
+		if width == 150 && !strings.Contains(plain[nameRow], "+59") {
+			t.Fatalf("width %d: counts not beside the file name: %q", width, plain[nameRow])
+		}
+		if width == 150 {
+			want := []string{
+				"  " + glyph + " " + strings.TrimSuffix(long, "OpenclawSkillRouting.java"),
+				"    OpenclawSkillRouting.java +59 -0",
+				"  ¶ out/q3.md +7 -5",
+			}
+			if len(plain) != len(want) {
+				t.Fatalf("width %d rows = %q, want %q", width, plain, want)
+			}
+			for i := range want {
+				if plain[i] != want[i] {
+					t.Fatalf("width %d row %d = %q, want %q", width, i, plain[i], want[i])
+				}
+			}
+		}
+		for i := 1; i < nameRow; i++ {
+			if !strings.HasPrefix(plain[i], "    ") || startsDeliverableRow(plain[i]) {
+				t.Fatalf("width %d: continuation %d = %q, want the four-cell hang", width, i, plain[i])
+			}
+		}
+		if got := deliverableGroupsIn(lines); got != len(rows) {
+			t.Fatalf("width %d: fold counts %d files, want %d:\n%s", width, got, len(rows), strings.Join(plain, "\n"))
+		}
+	}
+	// A row that fits keeps one line, its counts at the end.
+	short := renderFrameLines(Frame{Kind: FrameDeliverables, Deliverables: rows[1:], TurnDiffs: diffs[1:], Final: true}, 80, DiffThemeDark, 0)
+	if len(short) != 1 || stripANSI(short[0]) != "  ¶ out/q3.md +7 -5" {
+		t.Fatalf("short row = %q, want one line with its counts", short)
+	}
+}
+
 // TestWithdrawnTurnDropsItsDeliverables pins that a withdrawn turn is a turn
 // that never happened: its files do not leak into the next turn's group.
 func TestWithdrawnTurnDropsItsDeliverables(t *testing.T) {
@@ -7236,16 +7306,20 @@ func TestDeliverableClickOpensTheClickedFile(t *testing.T) {
 
 	t.Run("a wrapped continuation opens the same file", func(t *testing.T) {
 		r, opened := deliverableClickRenderer(t, manyDeliverables(2), cwd, 0)
-		// A label longer than the row wraps: its glyph line starts the file
-		// and the label rows continue it. Clicking any of them opens that
-		// file.
-		labelRow := deliverableRowOf(r.vpLastRender.lines, "out/f00-")
-		if labelRow < 1 || startsDeliverableRow(stripANSI(r.vpLastRender.lines[labelRow])) {
+		// The glyph leads the path's first row; a label longer than the row
+		// hangs its rest under the path's left edge. Clicking either row opens
+		// that file.
+		firstRow := deliverableRowOf(r.vpLastRender.lines, "out/f00-")
+		if firstRow < 0 || !startsDeliverableRow(stripANSI(r.vpLastRender.lines[firstRow])) {
+			t.Fatalf("the wrapping fixture painted no glyph-led first row for f00:\n%s", stripANSI(strings.Join(r.vpLastRender.lines, "\n")))
+		}
+		labelRow := firstRow + 1
+		if labelRow >= len(r.vpLastRender.lines) || startsDeliverableRow(stripANSI(r.vpLastRender.lines[labelRow])) {
 			t.Fatalf("the wrapping fixture painted no continuation row for f00:\n%s", stripANSI(strings.Join(r.vpLastRender.lines, "\n")))
 		}
 		want := filepath.Join(cwd, "out", "f00-很长的文件名很长的文件名很长的文件名很长的文件名很长的文件名很长的文件名.txt")
+		clickRow(t, r, firstRow)
 		clickRow(t, r, labelRow)
-		clickRow(t, r, labelRow+1)
 		if len(*opened) != 2 || (*opened)[0] != want || (*opened)[1] != want {
 			t.Fatalf("opened = %v, want the first file twice", *opened)
 		}

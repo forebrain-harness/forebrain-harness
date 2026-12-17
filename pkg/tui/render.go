@@ -6533,9 +6533,12 @@ func migrationMarker(f Frame, spinnerPhase int) (string, string) {
 // the diff body marks additions and removals; a file the turn did not count
 // says nothing rather than a guessed pair of zeros.
 //
-// The first row's indent is drawn here rather than through wrapToolDisplayRows,
-// whose word splitter would eat a leading run of spaces; the fold reads the
-// same indent back (startsDeliverableRow) to count rows by deliverable.
+// The glyph leads the row outside the wrap: a path is one long word, and
+// wrapping it together with the glyph left the glyph on a row of its own
+// whenever the path did not fit beside it. The first row's two-cell indent and
+// the continuations' hang under the path's left edge are drawn here; the fold
+// reads the same indent back (startsDeliverableRow) to count rows by
+// deliverable.
 func (r *Renderer) renderDeliverables(f Frame) {
 	for _, d := range f.Deliverables {
 		label := strings.TrimSpace(d.RelPath)
@@ -6560,15 +6563,102 @@ func (r *Renderer) renderDeliverables(f Frame) {
 		// diffs by (a Windows join would otherwise part "out/x" from
 		// "out\x").
 		label = filepath.ToSlash(label)
-		row := tool.ArtifactKindGlyph(d.Kind) + " " + label
+		lead := tool.ArtifactKindGlyph(d.Kind) + " "
+		counts := ""
 		if added, deleted, ok := r.deliverableDiffCounts(label, f.TurnDiffs); ok {
 			p := diffPaletteFor(r.diffTheme)
-			row += " " + p.count(p.addMarker, fmt.Sprintf("+%d", added)) +
+			counts = p.count(p.addMarker, fmt.Sprintf("+%d", added)) +
 				" " + p.count(p.delMarker, fmt.Sprintf("-%d", deleted))
 		}
-		body := wrapToolDisplayLineWidth(row, "    ", r.layoutTermWidth())
-		_, _ = fmt.Fprintln(r.out, "  "+body)
+		leadW := displayLineWidth(lead)
+		chunks := wrapDeliverableRow(label, counts, r.layoutTermWidth()-2, leadW)
+		hang := strings.Repeat(" ", 2+leadW)
+		for i, chunk := range chunks {
+			prefix := hang
+			if i == 0 {
+				prefix = "  " + lead
+			}
+			_, _ = fmt.Fprintln(r.out, prefix+chunk)
+		}
 	}
+}
+
+// wrapDeliverableRow lays one deliverable's path and diff counts out at width
+// — the row's cells after the group's two-cell indent — under a lead
+// leadWidth cells wide. The path breaks after its slashes so a directory or
+// file name never parts mid-word; a segment wider than the row fills the
+// columns it is given and hangs the rest (wrapCardLineIndex). The counts ride
+// the last rows as whole words, the way the row's end states them. The margins
+// match wrapToolDisplayRows so a deliverable row keeps the content right
+// margin.
+func wrapDeliverableRow(label, counts string, width, leadWidth int) []string {
+	firstWidth := maxInt(20, width-contentRightMargin)
+	contWidth := maxInt(20, width-contentRightMargin-leadWidth)
+	var out []string
+	var cur strings.Builder
+	curW, target := 0, firstWidth
+	flush := func() {
+		if cur.Len() == 0 {
+			return
+		}
+		out = append(out, cur.String())
+		cur.Reset()
+		curW = 0
+		target = contWidth
+	}
+	add := func(item string, gap bool) {
+		w := displayLineWidth(item)
+		if gap && curW > 0 {
+			if curW+1+w <= target {
+				cur.WriteByte(' ')
+				curW++
+			} else {
+				flush()
+			}
+		}
+		if w <= target {
+			if curW+w > target {
+				flush()
+			}
+			cur.WriteString(item)
+			curW += w
+			return
+		}
+		for {
+			room := target - curW
+			if room <= 0 {
+				flush()
+				continue
+			}
+			cut := wrapCardLineIndex(item, room)
+			if cut <= 0 || cut >= len(item) {
+				cur.WriteString(item)
+				curW += displayLineWidth(item)
+				return
+			}
+			cur.WriteString(item[:cut])
+			out = append(out, cur.String())
+			cur.Reset()
+			curW = 0
+			target = contWidth
+			item = item[cut:]
+		}
+	}
+	rest := label
+	for rest != "" {
+		seg := rest
+		if i := strings.IndexByte(rest, '/'); i >= 0 {
+			seg, rest = rest[:i+1], rest[i+1:]
+		} else {
+			rest = ""
+		}
+		add(seg, false)
+	}
+	for _, word := range strings.Fields(counts) {
+		add(word, true)
+	}
+	flush()
+	return out
 }
 
 // deliverableDiffCounts sums the turn's own counts for one delivered path:
