@@ -175,13 +175,17 @@ func ProcessExitNoteDisplay(content string) (ProcessExitNote, bool) {
 }
 
 // processExitPrompt is the PeerPrompt one exit note travels as: the note's
-// text, the process origin, and the fixed delivery id.
+// text, the process origin, and the fixed delivery id. The note is work the
+// conversation is owed — it started the process and is waiting for the result —
+// so it carries BackgroundWork: a surface showing another conversation runs the
+// turn off screen instead of dropping the note (plan 522 B1).
 func processExitPrompt(info tool.ProcessExitInfo, sessionID string) PeerPrompt {
 	return PeerPrompt{
-		SessionID: sessionID,
-		Text:      ProcessExitNoteText(info),
-		Origin:    state.MessageOriginProcess,
-		MsgID:     processExitDeliveryID(info.ID),
+		SessionID:      sessionID,
+		Text:           ProcessExitNoteText(info),
+		Origin:         state.MessageOriginProcess,
+		MsgID:          processExitDeliveryID(info.ID),
+		BackgroundWork: true,
 	}
 }
 

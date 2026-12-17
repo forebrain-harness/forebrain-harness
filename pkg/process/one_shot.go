@@ -124,6 +124,10 @@ func (env *Environment) deliverSubagentReport(end run.SubagentExecutionEnd) {
 		Origin:    state.MessageOriginPeer,
 		MsgID:     uuid.NewString(),
 		FromName:  agentKey,
+		// A finished child's report is work the conversation is owed, not a
+		// letter somebody wrote it: a surface that is showing another
+		// conversation runs it there rather than dropping it (plan 522 B1).
+		BackgroundWork: true,
 	}
 	// A detached context: the report outlives the execution's own, which is
 	// already cancelled when the execution failed.

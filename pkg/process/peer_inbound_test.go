@@ -1416,6 +1416,23 @@ func TestSubagentEndLeavesAwaitedCancelledAndUsageLimitAlone(t *testing.T) {
 	}
 }
 
+// A finished child's report is work the conversation is owed, not a letter
+// somebody wrote it (plan 522 B1): the prompt says so, which is what lets a
+// terminal showing another conversation run it instead of dropping it.
+func TestSubagentReportPromptCarriesBackgroundWork(t *testing.T) {
+	view := &peerTestView{}
+	svc := startPeerTestService(t, "tui", "cli-subagent-bg", view, nil)
+	svc.env.SubagentExecutionEnded(context.Background(),
+		subagentEndOf("cli-subagent-bg", "log-522", "the report", nil))
+	prompt := oneWake(t, view)
+	if !prompt.BackgroundWork {
+		t.Fatalf("the subagent report prompt carries BackgroundWork=false: %+v", prompt)
+	}
+	if prompt.Origin != state.MessageOriginPeer {
+		t.Fatalf("the report's origin = %q, want the peer origin it always had", prompt.Origin)
+	}
+}
+
 // A delivered report is latched against its execution, so a later wait omits
 // it; a refused delivery, an awaited end and a wait-live end are never latched
 // (plan 338).

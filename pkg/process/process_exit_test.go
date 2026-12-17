@@ -90,6 +90,27 @@ func TestProcessExitStartsANewTurnAfterOriginTurnEnds(t *testing.T) {
 	}
 }
 
+// An exit note is work the conversation is owed — it started the process and is
+// waiting for the result — so the prompt carries BackgroundWork (plan 522 B1):
+// a terminal showing another conversation runs it off screen instead of
+// dropping the note.
+func TestProcessExitPromptCarriesBackgroundWork(t *testing.T) {
+	prompt := processExitPrompt(tool.ProcessExitInfo{
+		ID: 7, Command: "sleep 1", SessionID: "sess-bg", ExitCode: 0,
+	}, "sess-bg")
+	if !prompt.BackgroundWork {
+		t.Fatalf("the exit note prompt carries BackgroundWork=false: %+v", prompt)
+	}
+	if prompt.Origin != state.MessageOriginProcess || prompt.SessionID != "sess-bg" {
+		t.Fatalf("exit note prompt = %+v, want the process origin on its own conversation", prompt)
+	}
+	// A plain peer note is not background work: only the prompt's producer says
+	// so, which is why the field is carried rather than inferred from an origin.
+	if (PeerPrompt{}).BackgroundWork {
+		t.Fatal("an unset prompt must not claim background work")
+	}
+}
+
 // TestProcessExitFromPooledRunnerWakesTheConversation is the same repro on a
 // project runner: a conversation bound to a registered project runs on the
 // pool's runner, whose construction builds its own run.Deps. Only that runner's

@@ -95,6 +95,15 @@ type PeerPrompt struct {
 	Origin   string
 	MsgID    string
 	FromName string
+	// BackgroundWork marks the prompt as work this process owes a conversation
+	// rather than somebody's letter: a finished subagent's report, or a
+	// background process's exit note (plan 522 B1). A surface that is not
+	// showing the conversation runs it anyway — the person asked for that work
+	// and it has a result waiting — where a plain peer message for a
+	// conversation off screen is still dropped and logged. It is carried, not
+	// inferred: the process that produced the prompt is the only one that knows
+	// what the turn is for.
+	BackgroundWork bool
 }
 
 // ParsePeerEnvelope reads one peer message the way a card needs it: the
