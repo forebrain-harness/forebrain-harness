@@ -2774,3 +2774,109 @@ func TestPerSessionResumeLockCancelHasNoSideEffects(t *testing.T) {
 		t.Fatalf("run status = %q after the cancelled wait, want %q", got.Status, state.RunStatusWaitingAction)
 	}
 }
+
+// countingApprovalSink answers one approval and records every question it is
+// asked, so a test can see a gate being re-asked while its decision is still
+// in flight.
+type countingApprovalSink struct {
+	mu       sync.Mutex
+	requests []turn.ToolApprovalRequest
+}
+
+func (s *countingApprovalSink) PromptToolApproval(_ context.Context, req turn.ToolApprovalRequest) (turn.ToolApprovalDecision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = append(s.requests, req)
+	if len(s.requests) > 1 {
+		return turn.ToolApprovalDecision{}, errors.New("the answered gate was asked a second time")
+	}
+	return turn.ToolApprovalDecision{Approved: true}, nil
+}
+
+func (s *countingApprovalSink) asked() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.requests)
+}
+
+// A switch-back re-ask runs outside any Foreground execution, so its answer
+// resumes on a lifecycle-bound goroutine (plan 522 A2). The approval loop must
+// let that resume consume the gate before it reads the gate again: re-reading
+// while the resume still waits for the conversation's Foreground slot finds
+// the gate just answered still pending and asks the same question a second
+// time, leaving a stale overlay over the composer (plan 522 B3).
+func TestSwitchBackParkedApprovalAsksOnceWhileItsResumeWaitsForForeground(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	actions := newTestActions(t, db)
+	runs := &state.RunStore{DB: db, Owner: "tui-test"}
+	require.NoError(t, state.NewSessionStore(db, "main").Ensure(ctx, "s1", "s1"))
+	rn, err := runs.CreateRun(ctx, "s1", "run a gated command")
+	require.NoError(t, err)
+	act, err := actions.CreatePending(ctx, "s1", "shell", map[string]any{"command": "echo gated"})
+	require.NoError(t, err)
+	require.NoError(t, runs.SetWaitingAction(ctx, rn.ID, state.Wait{
+		RunID: rn.ID, ActionID: act.ID, ToolName: "shell",
+		ToolInputJSON: `{"command":"echo gated"}`,
+	}))
+
+	cs := sessionEnv{
+		Home: home, ActionSvc: actions, RunSvc: runs,
+		Runner: &run.Runner{Deps: &run.Deps{Home: home}},
+	}.session()
+	settleAsyncResumesOnCleanup(t, cs)
+	cs.Env.Foreground = session.NewLocker()
+	cs.SetViewingSession("s1")
+	cs.setPendingApproval(&chatApprovalResume{
+		ActionID: act.ID, RunID: rn.ID, SessionID: "s1", ToolName: "shell",
+		SessionSnapshot: []llm.Message{llm.AssistantMessage(nil, llm.ToolCall{
+			ID: "call-1", Type: llm.ToolTypeFunction,
+			Function: llm.FunctionCall{Name: "shell", Arguments: `{"command":"echo gated"}`},
+		})},
+	})
+	sink := &countingApprovalSink{}
+	cs.SetToolApprovalSink(sink)
+
+	// Another execution holds s1's Foreground slot: the resume the answer
+	// dispatches waits there, which is what leaves the answered gate
+	// momentarily still pending while the loop decides whether to ask again.
+	unlock, err := cs.Env.Foreground.Lock(ctx, "s1")
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cs.resumeParkedApproval(ctx, "s1")
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for sink.asked() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the conversation's parked gate was never re-asked on the screen")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The decision is taken and its resume is waiting on the Foreground slot.
+	// The loop must wait with it instead of re-reading the still-pending gate.
+	time.Sleep(150 * time.Millisecond)
+	require.Equal(t, 1, sink.asked(), "the answered gate was asked again while its resume waited for Foreground")
+	select {
+	case <-done:
+		t.Fatal("the switch-back approval loop returned while its resume was still waiting for Foreground")
+	default:
+	}
+
+	unlock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the switch-back approval loop never finished after its resume could run")
+	}
+	require.Equal(t, 1, sink.asked(), "the resume must consume the gate so the loop ends without a second question")
+	got, err := actions.Get(ctx, act.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.ActionApproved, got.Status)
+}

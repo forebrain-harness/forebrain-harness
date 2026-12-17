@@ -987,7 +987,7 @@ func (s *ChatSession) resumeApprovalContinuation(ctx context.Context, actionID s
 			slog.String("action_id", actionID))
 		return false
 	}
-	s.startAsyncResume(actionID, kind)
+	s.startAsyncResume(actionID, kind, target.sessionID)
 	return true
 }
 
@@ -995,11 +995,13 @@ func (s *ChatSession) resumeApprovalContinuation(ctx context.Context, actionID s
 // lifecycle context. The goroutine waits for the target conversation's
 // Foreground slot before any side effect: a cancelled wait leaves no take,
 // claim or status change behind (plan 522 A1/A2).
-func (s *ChatSession) startAsyncResume(actionID string, kind resumeKind) {
+func (s *ChatSession) startAsyncResume(actionID string, kind resumeKind, sessionID string) {
 	lifecycle := s.sessionLifecycleContext()
 	s.tuiAsyncResumeWG.Add(1)
+	s.beginAsyncResume(sessionID)
 	go func() {
 		defer s.tuiAsyncResumeWG.Done()
+		defer s.endAsyncResume(sessionID)
 		target, ok := s.lookupResumeTarget(actionID)
 		if !ok {
 			return
@@ -1025,6 +1027,70 @@ func (s *ChatSession) startAsyncResume(actionID string, kind resumeKind) {
 			s.discardTUITurnInput(target.sessionID, nil)
 		}
 	}()
+}
+
+// beginAsyncResume records one lifecycle-bound resume working for sessionID
+// and opens the settle channel waiters block on when it is the first one.
+func (s *ChatSession) beginAsyncResume(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	s.asyncResumeMu.Lock()
+	defer s.asyncResumeMu.Unlock()
+	if s.asyncResumeInFlight == nil {
+		s.asyncResumeInFlight = map[string]int{}
+		s.asyncResumeSettled = map[string]chan struct{}{}
+	}
+	if s.asyncResumeInFlight[sid] == 0 {
+		s.asyncResumeSettled[sid] = make(chan struct{})
+	}
+	s.asyncResumeInFlight[sid]++
+}
+
+// endAsyncResume records one lifecycle-bound resume finished and closes the
+// conversation's settle channel once it has none left.
+func (s *ChatSession) endAsyncResume(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	s.asyncResumeMu.Lock()
+	defer s.asyncResumeMu.Unlock()
+	if s.asyncResumeInFlight[sid] <= 1 {
+		delete(s.asyncResumeInFlight, sid)
+		if ch := s.asyncResumeSettled[sid]; ch != nil {
+			close(ch)
+			delete(s.asyncResumeSettled, sid)
+		}
+		return
+	}
+	s.asyncResumeInFlight[sid]--
+}
+
+// awaitAsyncResumes blocks until sessionID has no lifecycle-bound approval
+// resume in flight, or ctx ends. An approval loop calls it after submitting a
+// decision that ran asynchronously: reading the gate straight away would find
+// the gate the decision just settled still pending (the claim, status change
+// and pending clear happen on the resume goroutine, plan 522 A2) and ask the
+// same question a second time — a stale overlay that blocks the composer once
+// the resumed turn has already finished.
+func (s *ChatSession) awaitAsyncResumes(ctx context.Context, sessionID string) {
+	if s == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sid := strings.TrimSpace(sessionID)
+	for {
+		s.asyncResumeMu.Lock()
+		live := s.asyncResumeInFlight[sid]
+		ch := s.asyncResumeSettled[sid]
+		s.asyncResumeMu.Unlock()
+		if live == 0 || ch == nil {
+			return
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // resumeUnderHeldLock performs the continuation's side effects with the target

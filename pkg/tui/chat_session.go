@@ -274,6 +274,14 @@ type ChatSession struct {
 	// tuiAsyncResumeWG tracks the lifecycle-bound resume goroutines so a test
 	// can wait for a cancelled or finished resume to unwind.
 	tuiAsyncResumeWG sync.WaitGroup
+	// asyncResumeMu guards the per-conversation in-flight lifecycle-bound
+	// resumes and the channel a waiter blocks on until they settle. An
+	// approval loop must let the resume a decision started consume its gate
+	// before reading the gate again, or it asks the same question twice
+	// (plan 522 A2/B3).
+	asyncResumeMu       sync.Mutex
+	asyncResumeInFlight map[string]int
+	asyncResumeSettled  map[string]chan struct{}
 
 	toolApprovalMu   sync.Mutex
 	toolApprovalSink turn.ToolApprovalDecisionSink

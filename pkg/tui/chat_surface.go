@@ -406,6 +406,13 @@ func (s *ChatSession) runSurfaceApprovalLoop(ctx context.Context, sessionID stri
 		if err := s.completeSurfaceToolApprovalDecision(ctx, req.ActionID, decision); err != nil {
 			return err
 		}
+		// The decision may have dispatched its continuation on a
+		// lifecycle-bound resume goroutine (plan 522 A2) when this loop runs
+		// outside the conversation's Foreground execution — the switch-back
+		// re-ask path does. Let that resume consume the gate before reading it
+		// again: re-reading an in-flight decision finds the gate still pending
+		// and asks the same question a second time (plan 522 B3).
+		s.awaitAsyncResumes(ctx, sessionID)
 	}
 	return nil
 }
