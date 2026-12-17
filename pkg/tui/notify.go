@@ -172,6 +172,22 @@ type FirstTokenMsg struct {
 	RunID   string
 	AgentID string
 	Wait    time.Duration
+	// SessionID is the conversation the run belongs to, resolved from the run
+	// id — never from the screen. A run whose first token arrives while another
+	// conversation is on display belongs to its own conversation's turn, and
+	// the main loop checks this stamp at consume time (plan 522 B2).
+	SessionID string
+}
+
+// sessionScopedUIMsg carries a UI message together with the conversation it was
+// produced for. The main loop compares the stamp against the conversation on
+// screen when it consumes the message, so a message queued while its own
+// conversation was being looked at cannot land in another one the reader moved
+// to in between (plan 522 B2). Producers cannot make that call: the queue they
+// hand the message to is drained later, by a screen that may have changed.
+type sessionScopedUIMsg struct {
+	SessionID string
+	Msg       any
 }
 
 // CopyOnSelectMsg tells the surface where features.copy_on_select stands after
@@ -1815,8 +1831,11 @@ func openProcessChatSession(ctx context.Context, cfg *config.Root, cwd string, c
 		// this session submits — a fresh one and a continuation past an
 		// approval alike — goes through Submit and so reports here.
 		turn.WithFirstTokenStore(tuiFirstTokenStore{
-			store:  env.Deps.SessionStore,
-			notify: func(runID string, wait time.Duration) { s.notifyUI(FirstTokenMsg{RunID: runID, Wait: wait}) },
+			store: env.Deps.SessionStore,
+			notify: func(runID string, wait time.Duration) {
+				sid := s.runSessionIDForRun(runID)
+				s.notifyUIScoped(sid, FirstTokenMsg{RunID: runID, SessionID: sid, Wait: wait})
+			},
 		}),
 		// A turn stopped by a spent usage allowance continues by itself once
 		// the allowance returns. The engine keeps the wait and the terminal
@@ -2657,6 +2676,43 @@ func autoContinueUIMessage(evt event.RunEvent) (any, bool) {
 	return nil, false
 }
 
+// backgroundPeerTurnStarter is the optional half of Session that runs a
+// detached wake in a conversation this terminal is not showing (plan 522 B1). A
+// surface with no attached UI, or one that cannot run a turn at all (tests,
+// replay), answers false and the wake is dropped and logged as before.
+type backgroundPeerTurnStarter interface {
+	StartBackgroundPeerTurn(prompt process.PeerPrompt) bool
+}
+
+// backgroundConversationChecker is the optional half of Session that says
+// whether a conversation is still work this process is doing — its own run, a
+// subagent it dispatched, or a background process it started (plan 522 B1).
+type backgroundConversationChecker interface {
+	IsBackgroundConversation(sessionID string) bool
+}
+
+// backgroundPeerWakeWanted reports whether an off-screen wake is work this
+// process owes the conversation rather than a letter for a conversation nobody
+// is looking at: the prompt says so (a finished subagent's report, a process
+// exit note), or the conversation is one this process is still working on.
+func backgroundPeerWakeWanted(state *streamState, msg PeerWakeMsg) bool {
+	if msg.Prompt.BackgroundWork {
+		return true
+	}
+	if state == nil || state.session == nil {
+		return false
+	}
+	checker, ok := state.session.(backgroundConversationChecker)
+	if !ok {
+		return false
+	}
+	sid := firstNonEmpty(msg.SessionID, msg.Prompt.SessionID)
+	if sid == "" {
+		return false
+	}
+	return checker.IsBackgroundConversation(sid)
+}
+
 // handlePeerWakeNotification hands one peer wake to the event loop's state,
 // reporting false for any other message. The turn itself runs from the idle
 // loop, which is the only place a turn may start.
@@ -2669,14 +2725,24 @@ func handlePeerWakeNotification(state *streamState, m any) bool {
 		return true
 	}
 	// A message for a conversation this terminal is not showing has nowhere to
-	// land here: the engine asked the surface that owns the conversation, and
-	// this is not it any more (the person switched conversations in between).
-	// The engine has no way to take the message back — Wake returning nil
-	// already counted it as delivered — so the drop is recorded here instead of
-	// being kept, carried to another conversation, or answered.
+	// land on its screen — but it may still be work this process owes that
+	// conversation (plan 522 B1): a finished child's report, an exited
+	// process's note, or a wake for a conversation whose run, subagent or
+	// background process is still going. That one runs off screen, in its own
+	// conversation, through the same dispatch the on-screen peer turn uses; its
+	// UI messages carry the conversation and the main loop filters them at
+	// consume time. Everything else is dropped here: the engine has no way to
+	// take the message back — Wake returning nil already counted it as delivered
+	// — so the log line is the only account of it.
 	if !sameSessionID(msg.SessionID, state.sessionID) {
+		if backgroundPeerWakeWanted(state, msg) {
+			if starter, ok := state.session.(backgroundPeerTurnStarter); ok && starter.StartBackgroundPeerTurn(msg.Prompt) {
+				return true
+			}
+		}
 		slog.Warn("peer message dropped: it belongs to another conversation",
-			"msg_id", msg.Prompt.MsgID, "session_id", msg.SessionID, "showing_session_id", state.sessionID)
+			"msg_id", msg.Prompt.MsgID, "session_id", msg.SessionID, "showing_session_id", state.sessionID,
+			"background_work", msg.Prompt.BackgroundWork)
 		return true
 	}
 	state.setPeerDue(msg.Prompt)
@@ -2962,23 +3028,50 @@ func (s *streamState) takePeerDue() (process.PeerPrompt, bool) {
 	return prompt, true
 }
 
-// discardPeerDue drops every peer message parked for this conversation, returning
+// discardPeerDue drops the peer messages parked for this conversation, returning
 // how many went, each logged with the id its sender was answered under. It is
 // what a conversation switch does to the queue: the messages are turns for the
 // conversation being left, so carrying them along would run them in a
 // conversation their senders never wrote to, and leaving them for the next idle
 // pass would run them there anyway.
+//
+// A wake that is work the conversation is owed — a finished child's report, an
+// exited process's note (BackgroundWork) — is not dropped: it is handed to that
+// conversation's background queue, so leaving the conversation does not abandon
+// work already in flight for it (plan 522 B1). Everything else is dropped, and
+// the log line is the only account of it.
 func (s *streamState) discardPeerDue() int {
 	if s == nil || len(s.peerDue) == 0 {
 		return 0
 	}
 	dropped := s.peerDue
 	s.peerDue = nil
+	droppedCount := 0
 	for _, prompt := range dropped {
+		if prompt.BackgroundWork && s.handOffBackgroundPeerTurn(prompt) {
+			continue
+		}
+		droppedCount++
 		slog.Warn("peer message dropped: the conversation changed",
 			"msg_id", prompt.MsgID, "session_id", prompt.SessionID)
 	}
-	return len(dropped)
+	return droppedCount
+}
+
+// handOffBackgroundPeerTurn moves one parked wake to its own conversation's
+// background queue, reporting false when this surface cannot run it off screen.
+func (s *streamState) handOffBackgroundPeerTurn(prompt process.PeerPrompt) bool {
+	if s == nil || s.session == nil {
+		return false
+	}
+	starter, ok := s.session.(backgroundPeerTurnStarter)
+	if !ok {
+		return false
+	}
+	if strings.TrimSpace(prompt.SessionID) == "" {
+		prompt.SessionID = s.sessionID
+	}
+	return starter.StartBackgroundPeerTurn(prompt)
 }
 
 // autoContinueWake tells the idle loop's wait to return so it can run a due

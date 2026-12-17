@@ -120,8 +120,19 @@ type ChatSession struct {
 	// Producers only enqueue, so a slow or blocked surface callback can never
 	// stall an agent/tool StepHook. The worker reads uiNotify under tuiMu at
 	// delivery time, which lets Set/Prepend/Clear update the sink safely.
-	uiDispatchMu      sync.Mutex
-	uiDispatchQueue   []any
+	uiDispatchMu    sync.Mutex
+	uiDispatchQueue []any
+	// uiDispatchScopeOf holds one entry per queued message: the conversation
+	// its producer named for it, "" when it named none (plan 522 B2). It is the
+	// queue's own metadata, so the surface callback still receives the message
+	// itself and nothing that reads notifications sees an envelope it never saw
+	// before. Kept in lockstep with uiDispatchQueue.
+	uiDispatchScopeOf []string
+	// uiDispatchScope is the conversation the message the worker is delivering
+	// right now belongs to (plan 522 B2). It is set under uiDispatchMu for the
+	// length of one callback, which is how the surface callback can stamp the
+	// message for the loop that consumes it later.
+	uiDispatchScope   string
 	uiDispatchWake    chan struct{}
 	uiDispatchStop    chan struct{}
 	uiDispatchStarted bool
@@ -235,6 +246,25 @@ type ChatSession struct {
 	tuiTurnStatesMu sync.Mutex
 	tuiTurnStates   map[string]*tuiTurnState
 
+	// approvalAsking names the conversations whose parked approval a switch-back
+	// is putting on screen right now (plan 522 B3). One conversation owes one
+	// answer, so a second switch before the first question is answered must not
+	// ask it twice — nor may a worker Finish and an adoption both restore it.
+	approvalAskingMu sync.Mutex
+	approvalAsking   map[string]bool
+
+	// backgroundTurns is the work this surface owes the conversations it is not
+	// showing: detached peer wakes that belong to a background conversation, and
+	// the parked wakes a switch handed over instead of dropping (plan 522 B1).
+	// One FIFO per conversation, drained by one worker, so a conversation's
+	// wakes run in the order they were accepted; different conversations drain
+	// in parallel, because they hold different Foreground slots. Guarded by
+	// backgroundTurnMu; an entry exists exactly while it holds work or a worker
+	// is draining it.
+	backgroundTurnMu     sync.Mutex
+	backgroundTurnQueues map[string]*backgroundTurnQueue
+	backgroundTurnWG     sync.WaitGroup
+
 	// lifecycleCtx is the session's lifetime context: a background approval
 	// resume waits on it for the session's Foreground slot, and Close cancels
 	// it so a queued wait cannot outlive the session (plan 522 A1/A2).
@@ -346,6 +376,252 @@ func (s *ChatSession) peekTUISessionState(sessionID string) *tuiTurnState {
 	s.tuiTurnStatesMu.Lock()
 	defer s.tuiTurnStatesMu.Unlock()
 	return s.tuiTurnStates[strings.TrimSpace(sessionID)]
+}
+
+// LiveRunFor reports the run this process is still executing for one
+// conversation, when it is running: the run a switch back attaches to (plan 522
+// B3). A run parked on an approval is not one of these — it has no executor to
+// attach to, and the approval re-ask is what reaches it.
+func (s *ChatSession) LiveRunFor(sessionID string) (string, bool) {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || sid == "" {
+		return "", false
+	}
+	ctl := s.tuiController()
+	if ctl == nil {
+		return "", false
+	}
+	runID, phase, ok := ctl.Find(sid)
+	if !ok || phase != run.Running || strings.TrimSpace(runID) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(runID), true
+}
+
+// WaitForLiveRun blocks until the run this conversation adopted is no longer
+// running, or the wait is cancelled. It starts nothing: the run it waits for
+// already has its executor, outside this loop (plan 522 B3).
+func (s *ChatSession) WaitForLiveRun(ctx context.Context, sessionID, runID string) error {
+	runID = strings.TrimSpace(runID)
+	if s == nil || runID == "" {
+		return nil
+	}
+	ticker := time.NewTicker(attachedRunPollInterval)
+	defer ticker.Stop()
+	for {
+		if current, ok := s.LiveRunFor(sessionID); !ok || current != runID {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+// beginParkedApprovalAsk claims the right to put one conversation's parked
+// approval on screen, reporting false when another restore already holds it.
+func (s *ChatSession) beginParkedApprovalAsk(sessionID string) bool {
+	if s == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	s.approvalAskingMu.Lock()
+	defer s.approvalAskingMu.Unlock()
+	if s.approvalAsking == nil {
+		s.approvalAsking = map[string]bool{}
+	}
+	if s.approvalAsking[sid] {
+		return false
+	}
+	s.approvalAsking[sid] = true
+	return true
+}
+
+// endParkedApprovalAsk releases the claim a finished restore held, so a later
+// switch back can ask about a gate that arrived since.
+func (s *ChatSession) endParkedApprovalAsk(sessionID string) {
+	if s == nil {
+		return
+	}
+	s.approvalAskingMu.Lock()
+	defer s.approvalAskingMu.Unlock()
+	delete(s.approvalAsking, strings.TrimSpace(sessionID))
+}
+
+// backgroundTurnQueue is one conversation's FIFO of detached wakes and the
+// worker draining it (plan 522 B1). pending is empty and worker false exactly
+// when the conversation has no entry in backgroundTurnQueues.
+type backgroundTurnQueue struct {
+	pending []process.PeerPrompt
+	// worker is true while a goroutine is draining this queue. A wake that
+	// arrives meanwhile is appended behind what is already running, so one
+	// conversation's wakes never run side by side.
+	worker bool
+}
+
+// StartBackgroundPeerTurn queues one detached wake for a conversation this
+// terminal is not showing and starts that conversation's worker when none is
+// draining it (plan 522 B1). It reports false when this surface cannot run one
+// — no attached UI, or a closed lifetime — which leaves the caller's
+// drop-and-log as the answer.
+//
+// The wake runs through DispatchPeerTurn, the same entry the on-screen peer turn
+// uses, so it takes the conversation's Foreground slot, writes the prompt row
+// with the sender's origin, and files its records under the conversation. No
+// second executor exists: a conversation's turns are serialized by its own
+// Foreground slot, and this queue is only the order they enter it.
+func (s *ChatSession) StartBackgroundPeerTurn(prompt process.PeerPrompt) bool {
+	if s == nil {
+		return false
+	}
+	sid := strings.TrimSpace(prompt.SessionID)
+	if sid == "" {
+		return false
+	}
+	s.tuiMu.Lock()
+	attached := s.uiNotify != nil
+	s.tuiMu.Unlock()
+	if !attached {
+		// Nothing could paint it and nothing would reach the loop that owns the
+		// transcript: a surface with no UI runs no background turn.
+		return false
+	}
+	prompt.SessionID = sid
+	s.backgroundTurnMu.Lock()
+	if s.backgroundTurnQueues == nil {
+		s.backgroundTurnQueues = map[string]*backgroundTurnQueue{}
+	}
+	q := s.backgroundTurnQueues[sid]
+	if q == nil {
+		q = &backgroundTurnQueue{}
+		s.backgroundTurnQueues[sid] = q
+	}
+	q.pending = append(q.pending, prompt)
+	if q.worker {
+		s.backgroundTurnMu.Unlock()
+		return true
+	}
+	q.worker = true
+	s.backgroundTurnMu.Unlock()
+	ctx := s.sessionLifecycleContext()
+	s.backgroundTurnWG.Add(1)
+	go s.drainBackgroundPeerTurns(ctx, sid)
+	return true
+}
+
+// drainBackgroundPeerTurns runs one conversation's queued wakes in arrival
+// order until the queue is empty, then removes the conversation's entry and
+// leaves. The exit is decided under the same mutex an enqueue takes, so a wake
+// that arrives while the worker is deciding is either queued behind a worker
+// that stays, or starts a fresh one — never left waiting for a worker that has
+// already gone.
+func (s *ChatSession) drainBackgroundPeerTurns(ctx context.Context, sessionID string) {
+	defer s.backgroundTurnWG.Done()
+	for {
+		s.backgroundTurnMu.Lock()
+		q := s.backgroundTurnQueues[sessionID]
+		if q == nil || len(q.pending) == 0 {
+			if q != nil {
+				q.worker = false
+			}
+			delete(s.backgroundTurnQueues, sessionID)
+			s.backgroundTurnMu.Unlock()
+			return
+		}
+		prompt := q.pending[0]
+		q.pending = q.pending[1:]
+		if len(q.pending) == 0 {
+			q.pending = nil
+		}
+		s.backgroundTurnMu.Unlock()
+		if err := s.DispatchPeerTurn(ctx, sessionID, prompt.Text, prompt.Origin); err != nil {
+			// The sender was answered as delivered when the wake was accepted,
+			// so the log line is the only account of a turn that did not run.
+			slog.Warn("background peer turn failed",
+				"msg_id", prompt.MsgID, "session_id", sessionID, "err", err)
+		}
+	}
+}
+
+// pendingBackgroundPeerTurns reports how many wakes one conversation still has
+// queued or running. Tests read it; production only ever queues.
+func (s *ChatSession) pendingBackgroundPeerTurns(sessionID string) int {
+	if s == nil {
+		return 0
+	}
+	s.backgroundTurnMu.Lock()
+	defer s.backgroundTurnMu.Unlock()
+	q := s.backgroundTurnQueues[strings.TrimSpace(sessionID)]
+	if q == nil {
+		return 0
+	}
+	return len(q.pending)
+}
+
+// waitBackgroundPeerTurns blocks until every background worker has left. It is
+// the test's way to settle the queue; Close does not wait, because a worker
+// waiting on a Foreground slot is released by the lifetime context it holds.
+func (s *ChatSession) waitBackgroundPeerTurns() {
+	if s == nil {
+		return
+	}
+	s.backgroundTurnWG.Wait()
+}
+
+// IsBackgroundConversation reports whether one conversation is work this
+// process is still doing: its own turn is live, a subagent it dispatched is
+// live, or a background process it started is still running (plan 522 B1).
+// It is the second half of the off-screen wake predicate — the first being the
+// prompt's own BackgroundWork — so a wake for a conversation nobody is looking
+// at runs when it is work this process owes, and is dropped otherwise.
+func (s *ChatSession) IsBackgroundConversation(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || sid == "" {
+		return false
+	}
+	if ctl := s.tuiController(); ctl != nil {
+		for _, live := range ctl.LiveRuns() {
+			if !run.IsLivePhase(live.Phase) {
+				continue
+			}
+			// A conversation's own turn, or the child runs it dispatched: a
+			// subagent's run is tagged with the conversation it serves, never
+			// with the worker session it runs in.
+			if strings.TrimSpace(live.SessionID) == sid || strings.TrimSpace(live.ParentSessionID) == sid {
+				return true
+			}
+		}
+	}
+	return s.runningProcessIn(sid)
+}
+
+// runningProcessIn reports whether a background process this harness process
+// started for sessionID is still running (plan 518). An exited process is not
+// running, so a completion note cannot ride this: it rides the prompt's own
+// BackgroundWork instead.
+//
+// ListBackgroundProcesses is the read-only 518 view of every running process
+// across the base runner and the pooled project runners — the conversations of
+// this process that no single tool state holds.
+func (s *ChatSession) runningProcessIn(sessionID string) bool {
+	if s == nil || s.Env == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	for _, info := range s.Env.ListBackgroundProcesses() {
+		if info.Running && strings.TrimSpace(info.SessionID) == sid {
+			return true
+		}
+	}
+	return false
 }
 
 // tuiTurnStatesSnapshot returns the per-conversation states currently tracked,
@@ -1516,22 +1792,59 @@ func (s *ChatSession) notifyUI(msg any) {
 	s.enqueueUINotification(msg)
 }
 
+// notifyUIScoped emits one UI message as belonging to the conversation that
+// produced it (plan 522 B2). The conversation rides the surface's notification
+// queue beside the message — it is readable through the dispatch scope while
+// the message is being delivered — and the main loop stamps it and checks the
+// stamp again when it consumes the message: a message queued while its own
+// conversation was being looked at cannot land in another one the reader
+// switched to in between, which is the case a producer-side check cannot see.
+func (s *ChatSession) notifyUIScoped(sessionID string, msg any) {
+	if s == nil {
+		return
+	}
+	// Preserve the no-sink behavior of the direct path: do not retain
+	// notifications emitted before a surface installs a callback.
+	s.tuiMu.Lock()
+	hasSink := s.uiNotify != nil
+	s.tuiMu.Unlock()
+	if !hasSink {
+		return
+	}
+	s.enqueueUINotificationScope(strings.TrimSpace(sessionID), msg)
+}
+
 // notifyUIForSession paints one event-funnel message when it belongs to the
 // conversation this surface is looking at. Empty sessionID (an event from
 // before any conversation started) and an unattached surface paint as they
 // always did; anything else for another session stays in that session's log
 // alone.
+//
+// The drop here is the fast path of the consumer-time filter, not the only
+// defense (plan 522 B2): the message that does pass is stamped with its
+// conversation, and the main loop checks the stamp again when it consumes the
+// message — by then the person may have switched to another conversation.
 func (s *ChatSession) notifyUIForSession(sessionID string, msg any) {
 	s.tuiMu.Lock()
 	viewing := s.uiSessionID
 	s.tuiMu.Unlock()
-	if viewing != "" && strings.TrimSpace(sessionID) != "" && strings.TrimSpace(sessionID) != viewing {
+	sid := strings.TrimSpace(sessionID)
+	if viewing != "" && sid != "" && sid != viewing {
 		return
 	}
-	s.notifyUI(msg)
+	s.notifyUIScoped(sid, msg)
 }
 
 func (s *ChatSession) enqueueUINotification(msg any) {
+	s.enqueueUINotificationScope("", msg)
+}
+
+// enqueueUINotificationScope queues one message together with the conversation
+// it was produced for ("" when the producer named none). The scope is the queue
+// entry's own field: the surface callback still receives the message itself, so
+// nothing that reads notifications sees an envelope it never saw before
+// (plan 522 B2).
+func (s *ChatSession) enqueueUINotificationScope(sessionID string, msg any) {
 	if s == nil {
 		return
 	}
@@ -1547,16 +1860,34 @@ func (s *ChatSession) enqueueUINotification(msg any) {
 		go s.runUINotificationDispatcher(s.uiDispatchWake, s.uiDispatchStop)
 	}
 	if coalesceQueuedToolOutput(s.uiDispatchQueue, msg) {
+		// A coalesced delta is the same step, run and agent as the entry it
+		// merged into, so that entry's conversation is already its own.
 		s.uiDispatchMu.Unlock()
 		return
 	}
 	s.uiDispatchQueue = append(s.uiDispatchQueue, msg)
+	s.uiDispatchScopeOf = append(s.uiDispatchScopeOf, strings.TrimSpace(sessionID))
 	wake := s.uiDispatchWake
 	s.uiDispatchMu.Unlock()
 	select {
 	case wake <- struct{}{}:
 	default:
 	}
+}
+
+// CurrentUINotificationSession names the conversation the notification being
+// delivered right now belongs to, or "" when its producer named none. The
+// surface callback reads it while it holds the message, which is what lets a
+// queue in front of the loop carry the stamp the loop checks at consume time
+// (plan 522 B2). It is exact for the synchronous callback the dispatcher runs
+// one message at a time.
+func (s *ChatSession) CurrentUINotificationSession() string {
+	if s == nil {
+		return ""
+	}
+	s.uiDispatchMu.Lock()
+	defer s.uiDispatchMu.Unlock()
+	return s.uiDispatchScope
 }
 
 const (
@@ -1612,11 +1943,19 @@ func (s *ChatSession) runUINotificationDispatcher(wake <-chan struct{}, stop <-c
 			msg := s.uiDispatchQueue[0]
 			s.uiDispatchQueue[0] = nil
 			s.uiDispatchQueue = s.uiDispatchQueue[1:]
+			scope := ""
+			if len(s.uiDispatchScopeOf) > 0 {
+				scope = s.uiDispatchScopeOf[0]
+				s.uiDispatchScopeOf[0] = ""
+				s.uiDispatchScopeOf = s.uiDispatchScopeOf[1:]
+			}
 			s.uiDispatchDelivering++
+			s.uiDispatchScope = scope
 			s.uiDispatchMu.Unlock()
 			s.dispatchUINotification(msg)
 			s.uiDispatchMu.Lock()
 			s.uiDispatchDelivering--
+			s.uiDispatchScope = ""
 			s.uiDispatchMu.Unlock()
 		}
 	}
@@ -1680,6 +2019,7 @@ func (s *ChatSession) stopUINotificationDispatcher() {
 	}
 	s.uiDispatchStopped = true
 	s.uiDispatchQueue = nil
+	s.uiDispatchScopeOf = nil
 	stop := s.uiDispatchStop
 	started := s.uiDispatchStarted
 	s.uiDispatchMu.Unlock()
@@ -3069,7 +3409,7 @@ func (s *ChatSession) dispatchUserTurnContent(ctx context.Context, sessionID, ch
 			return
 		}
 		s.emitSkillDraftNotes(sessionID)
-		s.notifyUI(RunEndedMsg{
+		s.notifyUIScoped(sessionID, RunEndedMsg{
 			turn:           foreground,
 			RunID:          runUsage.runID,
 			WorkedDuration: completion.Duration,
@@ -3250,7 +3590,7 @@ func (s *ChatSession) dispatchUserTurnContent(ctx context.Context, sessionID, ch
 		// its own turns the same way. The fixed id keeps a continuation past an
 		// approval — the same run — from recording a second start.
 		s.persistRunEvent(agentCtx, event.NewRunEvent("turn-started:"+runID, runID, sessionID, event.RunEventTurnStarted, event.TurnStartedPayload{}, time.Now()))
-		s.notifyUI(RunStartedMsg{RunID: runID, turn: foreground})
+		s.notifyUIScoped(sessionID, RunStartedMsg{RunID: runID, turn: foreground})
 		return nil
 	})
 	outcome, err := s.Core.Submit(agWrapped, turn.TurnRequest{
@@ -3352,7 +3692,7 @@ func (s *ChatSession) dispatchUserTurnContent(ctx context.Context, sessionID, ch
 			// message it produced - the next round and /resume only see the
 			// pre-run user message.
 			s.persistCancelledTurnOutcome(sessionID, runUsage.runID, completion)
-			s.notifyUI(StreamResetMsg{turn: foreground})
+			s.notifyUIScoped(sessionID, StreamResetMsg{turn: foreground})
 			return nil
 		}
 		// Persist the partial session capture (completed tool calls/results
@@ -3379,7 +3719,7 @@ func (s *ChatSession) dispatchUserTurnContent(ctx context.Context, sessionID, ch
 		}
 		explained := llm.ExplainError(err)
 		if !callerRendersReturnedError {
-			s.notifyUI(NewMessageMsg{Msg: Message{
+			s.notifyUIScoped(sessionID, NewMessageMsg{Msg: Message{
 				Kind:      MsgKindError,
 				Content:   explained,
 				Timestamp: time.Now(),

@@ -2419,6 +2419,294 @@ func TestTurnLockOffscreenRAECancelRetiresInputState(t *testing.T) {
 // before any side effect: while another execution holds that slot, nothing is
 // taken, claimed or marked running, and a cancelled wait leaves no side effect
 // behind even after the slot is freed (plan 522 A1/A2).
+// ---- plan 522 B1/B2: background wake, consumer-time UI, approval ownership ----
+
+// wakeBarrierLLM holds every model call until the test releases it and reports
+// which prompt reached the provider, so a test can see which conversations are
+// talking at the same time and in what order.
+type wakeBarrierLLM struct {
+	mu      sync.Mutex
+	entered chan string
+	release chan struct{}
+}
+
+func (m *wakeBarrierLLM) Execute(ctx context.Context, messages []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	label := ""
+	for _, msg := range messages {
+		text := msg.TextContent()
+		for _, name := range []string{"wake-a1", "wake-a2", "wake-b1"} {
+			if strings.Contains(text, name) {
+				label = name
+			}
+		}
+	}
+	if m.entered != nil {
+		select {
+		case m.entered <- label:
+		default:
+		}
+	}
+	if m.release != nil {
+		select {
+		case <-m.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("reply to " + label)})
+	return &llm.Result{Message: &msg}, nil
+}
+
+// attachedBackgroundWakeSession builds a session whose surface is attached (it has a UI
+// sink, as the real loop always gives it) and runs one gated model call per
+// turn. The gate is the test's own, so nothing here depends on a provider.
+func attachedBackgroundWakeSession(t *testing.T, gate *wakeBarrierLLM) *ChatSession {
+	t.Helper()
+	s := newCharacterizationSession(t, nil)
+	s.runner().ProjectRoot = s.home()
+	s.PrependUINotify(func(any) {})
+	t.Cleanup(s.stopUINotificationDispatcher)
+	restore := run.SetLLMOverrideForTest(gate)
+	t.Cleanup(restore)
+	if err := s.runner().Load(); err != nil {
+		t.Fatalf("Runner.Load: %v", err)
+	}
+	return s
+}
+
+// Two wakes owed to one conversation run one after the other, in the order they
+// were accepted: the conversation has one queue and one worker (plan 522 B1).
+func TestBackgroundWakeSameSessionRunsWakesInArrivalOrder(t *testing.T) {
+	gate := &wakeBarrierLLM{entered: make(chan string, 4), release: make(chan struct{})}
+	s := attachedBackgroundWakeSession(t, gate)
+	const sessionID = "bg-fifo"
+	if !s.StartBackgroundPeerTurn(process.PeerPrompt{SessionID: sessionID, Text: "wake-a1 first", Origin: state.MessageOriginProcess, MsgID: "m1", BackgroundWork: true}) {
+		t.Fatal("the first background wake was refused")
+	}
+	if !s.StartBackgroundPeerTurn(process.PeerPrompt{SessionID: sessionID, Text: "wake-a2 second", Origin: state.MessageOriginProcess, MsgID: "m2", BackgroundWork: true}) {
+		t.Fatal("the second background wake was refused")
+	}
+	// The first turn is running and blocked at the model; the second must not
+	// have reached it.
+	first := awaitEnteredLabel(t, gate.entered)
+	if first != "wake-a1" {
+		t.Fatalf("first model call = %q, want the first wake", first)
+	}
+	select {
+	case got := <-gate.entered:
+		t.Fatalf("model call %q ran beside the first wake of the same conversation", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	// Nothing holds the turns now: the queue drains in arrival order.
+	close(gate.release)
+	second := awaitEnteredLabel(t, gate.entered)
+	if second != "wake-a2" {
+		t.Fatalf("second model call = %q, want the wake that arrived second", second)
+	}
+	s.waitBackgroundPeerTurns()
+}
+
+// Two conversations' background wakes run side by side: each holds its own
+// Foreground slot, and one waiting on the model must not hold the other
+// (plan 522 B1).
+func TestBackgroundWakeTwoConversationsRunAtOnce(t *testing.T) {
+	gate := &wakeBarrierLLM{entered: make(chan string, 4), release: make(chan struct{})}
+	s := attachedBackgroundWakeSession(t, gate)
+	for _, prompt := range []process.PeerPrompt{
+		{SessionID: "bg-a", Text: "wake-a1", Origin: state.MessageOriginProcess, MsgID: "a1", BackgroundWork: true},
+		{SessionID: "bg-b", Text: "wake-b1", Origin: state.MessageOriginProcess, MsgID: "b1", BackgroundWork: true},
+	} {
+		if !s.StartBackgroundPeerTurn(prompt) {
+			t.Fatalf("background wake %q was refused", prompt.MsgID)
+		}
+	}
+	seen := map[string]bool{}
+	for len(seen) < 2 {
+		select {
+		case label := <-gate.entered:
+			seen[label] = true
+		case <-time.After(3 * time.Second):
+			t.Fatalf("both conversations' wakes did not reach the model together: saw %v", seen)
+		}
+	}
+	if !seen["wake-a1"] || !seen["wake-b1"] {
+		t.Fatalf("wakes in flight = %v, want one per conversation", seen)
+	}
+	close(gate.release)
+	s.waitBackgroundPeerTurns()
+}
+
+func awaitEnteredLabel(t *testing.T, entered <-chan string) string {
+	t.Helper()
+	select {
+	case label := <-entered:
+		return label
+	case <-time.After(5 * time.Second):
+		t.Fatal("no background turn reached the model")
+		return ""
+	}
+}
+
+// An approval raised by an off-screen conversation is not put on this screen:
+// the gate unwinds, its run parks with the durable wait row, and the surface's
+// single-file approval lock and the approval sink are never touched (plan 522
+// B2). The on-screen case still asks, so the guard is the conversation's and
+// not a blanket refusal.
+func TestApprovalOffscreenInlineGateDoesNotAskTheScreen(t *testing.T) {
+	cs, _, _, runID, rae := inlineGateSession(t, "shell")
+	sink := &scriptedApprovalSink{decisions: []turn.ToolApprovalDecision{{Approved: true}}}
+	cs.SetToolApprovalSink(sink)
+	// The reader is looking at another conversation.
+	cs.SetViewingSession("some-other-conversation")
+
+	got, err := cs.resolveInlineApproval(inlineGateCtx(runID), rae)
+	if got != nil {
+		t.Fatalf("resume context = %v, want none: an off-screen gate unwinds", got)
+	}
+	if err != rae {
+		t.Fatalf("err = %v, want the gate itself handed back", err)
+	}
+	if len(sink.requests) != 0 {
+		t.Fatalf("the approval sink was asked %d times for another conversation's gate", len(sink.requests))
+	}
+
+	// Back on the conversation that raised it, the same gate is asked.
+	cs.SetViewingSession("s1")
+	if _, err := cs.resolveInlineApproval(inlineGateCtx(runID), rae); err != nil {
+		t.Fatalf("resolveInlineApproval on screen: %v", err)
+	}
+	if len(sink.requests) != 1 {
+		t.Fatalf("the approval sink was asked %d times on screen, want 1", len(sink.requests))
+	}
+}
+
+// A subagent's gate belongs to the conversation the child serves: off screen it
+// unwinds instead of drawing over another conversation (plan 522 B2).
+func TestApprovalOffscreenSubagentGateDoesNotAskTheScreen(t *testing.T) {
+	cs, _, act, childRunID, rae := inlineGateSession(t, "shell")
+	sink := &scriptedApprovalSink{decisions: []turn.ToolApprovalDecision{{Approved: true}}}
+	cs.SetToolApprovalSink(sink)
+	// The child's execution belongs to the conversation that dispatched it
+	// (the durable dispatch ledger startSubagent writes at spawn).
+	if err := agent.AppendHistory(cs.stateRoot(), agent.HistoryEntry{
+		RunID: childRunID, SessionID: "s1", Status: agent.StatusRunning,
+	}); err != nil {
+		t.Fatalf("AppendHistory: %v", err)
+	}
+	cs.SetViewingSession("some-other-conversation")
+
+	if got, err := cs.resolveSubagentApproval(inlineGateCtx(childRunID), rae); got != nil || err != rae {
+		t.Fatalf("resolveSubagentApproval off screen = (%v, %v), want the gate handed back", got, err)
+	}
+	if len(sink.requests) != 0 {
+		t.Fatalf("the approval sink was asked %d times for another conversation's subagent gate (action %s)", len(sink.requests), act.ID)
+	}
+}
+
+// The plan reviewer's gate is answered on the conversation whose action it is:
+// off screen the surface takes no answer and asks nothing (plan 522 B2).
+func TestPlanReviewApprovalOffscreenDoesNotAskTheScreen(t *testing.T) {
+	cs, _, act, _, rae := inlineGateSession(t, "shell")
+	sink := &scriptedApprovalSink{decisions: []turn.ToolApprovalDecision{{Approved: true}}}
+	cs.SetToolApprovalSink(sink)
+	cs.SetViewingSession("some-other-conversation")
+
+	if got, err := cs.resolvePlanReviewApproval(inlineGateCtx(rae.RunID), "s1", rae); got != nil || err != rae {
+		t.Fatalf("resolvePlanReviewApproval off screen = (%v, %v), want the gate handed back", got, err)
+	}
+	if len(sink.requests) != 0 {
+		t.Fatalf("the approval sink was asked %d times for another conversation's plan review (action %s)", len(sink.requests), act.ID)
+	}
+}
+
+// A plan review lands on the conversation its action belongs to, even when
+// another conversation's gate was parked later (plan 522 B2): the action names
+// the owner, the newest pending record does not.
+func TestPlanReviewEventTargetFollowsTheActionNotTheLatestGate(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	store := state.NewSessionStore(db, "main")
+	require.NoError(t, store.Ensure(ctx, "s1", "s1"))
+	require.NoError(t, store.Ensure(ctx, "s2", "s2"))
+	actions := &state.ActionService{DB: db}
+	runs := &state.RunStore{DB: db}
+	cs := sessionEnv{Home: home, SessStore: store, ActionSvc: actions, RunSvc: runs}.session()
+
+	// s1's gate is parked first, s2's second: the newest pending record is s2's.
+	act1, err := actions.CreatePending(ctx, "s1", "exit_plan_mode", map[string]any{"plan": "y"})
+	require.NoError(t, err)
+	cs.setPendingApproval(&chatApprovalResume{ActionID: act1.ID, RunID: "run-1", SessionID: "s1"})
+	act2, err := actions.CreatePending(ctx, "s2", "exit_plan_mode", map[string]any{"plan": "x"})
+	require.NoError(t, err)
+	run2, err := runs.CreateRun(ctx, "s2", "other plan")
+	require.NoError(t, err)
+	require.NoError(t, runs.SetWaitingAction(ctx, run2.ID, state.Wait{RunID: run2.ID, ActionID: act2.ID, ToolName: "exit_plan_mode"}))
+	cs.setPendingApproval(&chatApprovalResume{ActionID: act2.ID, RunID: run2.ID, SessionID: "s2"})
+
+	gotSession, gotRun := cs.planReviewEventTarget(act1.ID)
+	if gotSession != "s1" || gotRun != "run-1" {
+		t.Fatalf("planReviewEventTarget(%q) = (%q, %q), want the action's own conversation (s1, run-1)", act1.ID, gotSession, gotRun)
+	}
+	gotSession, gotRun = cs.planReviewEventTarget(act2.ID)
+	if gotSession != "s2" || gotRun != run2.ID {
+		t.Fatalf("planReviewEventTarget(%q) = (%q, %q), want (s2, %s)", act2.ID, gotSession, gotRun, run2.ID)
+	}
+}
+
+// The conversation a notification belongs to travels with it from the producer
+// to the loop: the surface reports it while the message is being delivered, the
+// loop's sink stamps the message with it, and the consume-time filter compares
+// the stamp against the conversation on screen (plan 522 B2). The sink itself
+// still receives the message, not an envelope.
+func TestPerSessionScopedUINotificationCarriesTheProducingConversation(t *testing.T) {
+	s := &ChatSession{cards: testStepCards}
+	type delivered struct {
+		message any
+		stamped any
+		scope   string
+	}
+	got := make(chan delivered, 4)
+	s.PrependUINotify(func(m any) {
+		got <- delivered{message: m, stamped: scopedUINotification(s, m), scope: s.CurrentUINotificationSession()}
+	})
+	t.Cleanup(s.stopUINotificationDispatcher)
+
+	s.notifyUIScoped("conv-b", RunStartedMsg{RunID: "run-b"})
+	select {
+	case d := <-got:
+		if d.scope != "conv-b" {
+			t.Fatalf("delivery scope = %q, want the producing conversation conv-b", d.scope)
+		}
+		if _, ok := d.message.(RunStartedMsg); !ok {
+			t.Fatalf("the sink received %#v, want the message itself", d.message)
+		}
+		stamped, ok := d.stamped.(sessionScopedUIMsg)
+		if !ok {
+			t.Fatalf("the loop's sink did not stamp the message: %#v", d.stamped)
+		}
+		if stamped.SessionID != "conv-b" {
+			t.Fatalf("stamp = %q, want conv-b", stamped.SessionID)
+		}
+		if _, dropped := consumeSessionScopedUIMsg(stamped, "conv-a"); dropped {
+			t.Fatal("a message stamped for conv-b was consumed while conv-a was on screen")
+		}
+		inner, ok := consumeSessionScopedUIMsg(stamped, "conv-b")
+		if !ok {
+			t.Fatal("a message for the conversation on screen was dropped")
+		}
+		if started, isStart := inner.(RunStartedMsg); !isStart || started.RunID != "run-b" {
+			t.Fatalf("consumed %#v, want the stamped message", inner)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the scoped notification never reached the sink")
+	}
+}
+
+// ---- end plan 522 B1/B2 ----
+
 func TestPerSessionResumeLockCancelHasNoSideEffects(t *testing.T) {
 	ctx := context.Background()
 	home := t.TempDir()

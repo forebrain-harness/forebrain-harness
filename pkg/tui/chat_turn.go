@@ -1288,7 +1288,7 @@ func (s *ChatSession) runResumeTurn(ctx context.Context, p *chatApprovalResume, 
 		}
 		_ = s.sessStore().StampRunTiming(context.Background(), runID, state.RunTiming{StartedAt: end.StartedAt, FinishedAt: end.FinishedAt, Worked: end.Duration})
 		s.emitSkillDraftNotes(p.SessionID)
-		s.notifyUI(RunEndedMsg{
+		s.notifyUIScoped(p.SessionID, RunEndedMsg{
 			RunID:          runUsage.runID,
 			WorkedDuration: completion.Duration,
 			InputTokens:    runUsage.in,
@@ -1320,7 +1320,7 @@ func (s *ChatSession) runResumeTurn(ctx context.Context, p *chatApprovalResume, 
 					// replay, in the words the error block always uses.
 					_ = s.publishTUIRunEvent(bg, p.SessionID, p.RunID, "turn_error", event.TurnErrorPayload{Error: explained, Message: explained})
 				} else {
-					s.notifyUI(NewMessageMsg{Msg: Message{Kind: MsgKindError, Content: explained, RunID: p.RunID, Timestamp: time.Now()}})
+					s.notifyUIScoped(p.SessionID, NewMessageMsg{Msg: Message{Kind: MsgKindError, Content: explained, RunID: p.RunID, Timestamp: time.Now()}})
 				}
 				s.tuiFinish(p.RunID)
 				return
@@ -1348,7 +1348,7 @@ func (s *ChatSession) runResumeTurn(ctx context.Context, p *chatApprovalResume, 
 		// its own turns the same way. The fixed id keeps a continuation past an
 		// approval — the same run — from recording a second start.
 		s.persistRunEvent(agentCtx, event.NewRunEvent("turn-started:"+runID, runID, p.SessionID, event.RunEventTurnStarted, event.TurnStartedPayload{}, time.Now()))
-		s.notifyUI(RunStartedMsg{RunID: runID})
+		s.notifyUIScoped(p.SessionID, RunStartedMsg{RunID: runID})
 		return nil
 	})
 	outcome, err := s.Core.Submit(agWrapped, turn.TurnRequest{
@@ -1422,7 +1422,7 @@ func (s *ChatSession) runResumeTurn(ctx context.Context, p *chatApprovalResume, 
 			// Also persist any additional partial content produced after the
 			// replay (completed tool calls/results + streamed partial text).
 			s.persistCancelledTurnOutcome(p.SessionID, runUsage.runID, completion)
-			s.notifyUI(StreamResetMsg{})
+			s.notifyUIScoped(p.SessionID, StreamResetMsg{})
 			return
 		}
 		// Persist replay results and partial session before returning the
@@ -1432,7 +1432,7 @@ func (s *ChatSession) runResumeTurn(ctx context.Context, p *chatApprovalResume, 
 		s.persistReplayResults(p.SessionID, runUsage.runID, replayCapture)
 		s.persistCancelledTurnOutcome(p.SessionID, runUsage.runID, completion)
 		explained := llm.ExplainError(err)
-		s.notifyUI(NewMessageMsg{Msg: Message{
+		s.notifyUIScoped(p.SessionID, NewMessageMsg{Msg: Message{
 			Kind:      MsgKindError,
 			Content:   explained,
 			Timestamp: time.Now(),
@@ -1653,7 +1653,7 @@ func (s *ChatSession) abortPendingApproval(sessionID, actionID string) bool {
 		// retired now (plan 522 A3). A subagent's gate leaves the parent turn's
 		// runtime untouched.
 		s.discardTUITurnInput(sessionID, nil)
-		s.notifyUI(StreamResetMsg{})
+		s.notifyUIScoped(sessionID, StreamResetMsg{})
 		// The dispatch that parked this run suppressed its own RunEnded so the
 		// resume could close the turn instead. Cancelling the gate means that
 		// resume never happens, so this is where the run ends and where its
@@ -1682,7 +1682,7 @@ func (s *ChatSession) abortPendingApproval(sessionID, actionID string) bool {
 				// The run ends here; replay closes it with this same line.
 				_ = s.sessStore().StampRunTiming(context.Background(), runID, state.RunTiming{StartedAt: end.StartedAt, FinishedAt: end.FinishedAt, Worked: end.Duration})
 			}
-			s.notifyUI(RunEndedMsg{
+			s.notifyUIScoped(sessionID, RunEndedMsg{
 				RunID:          runID,
 				WorkedDuration: worked,
 				InputTokens:    runUsage.in,
@@ -1730,8 +1730,8 @@ func (s *ChatSession) abandonParkedConversation(sessionID, runID string, p *chat
 	if viewed {
 		// Nothing else ends this turn: the parked dispatch suppressed its own
 		// run-end so the resume could close it, and the resume never comes.
-		s.notifyUI(StreamResetMsg{})
-		s.notifyUI(RunEndedMsg{RunID: runID, ClosesTurn: true})
+		s.notifyUIScoped(sessionID, StreamResetMsg{})
+		s.notifyUIScoped(sessionID, RunEndedMsg{RunID: runID, ClosesTurn: true})
 	}
 	return true
 }

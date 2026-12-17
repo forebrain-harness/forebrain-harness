@@ -1446,6 +1446,146 @@ func TestSwitchingConversationDropsTheOldConversationsPeerTurn(t *testing.T) {
 	require.Contains(t, logs.String(), "msg_id=msg-parked", "the dropped peer turn must be named in the record")
 }
 
+// backgroundWakeSession is a fakeSession whose surface runs a detached wake for
+// a conversation it is not showing and knows which conversations it is still
+// working on (plan 522 B1).
+type backgroundWakeSession struct {
+	*fakeSession
+	mu         sync.Mutex
+	started    []process.PeerPrompt
+	background map[string]bool
+	refuse     bool
+}
+
+func (s *backgroundWakeSession) StartBackgroundPeerTurn(prompt process.PeerPrompt) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refuse {
+		return false
+	}
+	s.started = append(s.started, prompt)
+	return true
+}
+
+func (s *backgroundWakeSession) IsBackgroundConversation(sessionID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.background[strings.TrimSpace(sessionID)]
+}
+
+func (s *backgroundWakeSession) startedPrompts() []process.PeerPrompt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]process.PeerPrompt(nil), s.started...)
+}
+
+// A finished child's report or an exited background process's note is work the
+// conversation is owed, not a letter for a conversation nobody is looking at:
+// an off-screen wake carrying BackgroundWork runs off screen instead of being
+// dropped (plan 522 B1).
+func TestBackgroundWakeOffscreenRunsTheWorkTheConversationIsOwed(t *testing.T) {
+	surface := &backgroundWakeSession{fakeSession: &fakeSession{}}
+	st := &streamState{sessionID: "conv-1", session: surface}
+	prompt := process.PeerPrompt{SessionID: "conv-2", Text: "child finished", Origin: state.MessageOriginPeer, MsgID: "msg-report", BackgroundWork: true}
+	if !handlePeerWakeNotification(st, PeerWakeMsg{SessionID: "conv-2", Prompt: prompt}) {
+		t.Fatal("a background wake must be handled by the peer wake notification")
+	}
+	started := surface.startedPrompts()
+	if len(started) != 1 || started[0].MsgID != "msg-report" || !started[0].BackgroundWork {
+		t.Fatalf("started=%+v want the off-screen background wake handed to its own conversation", started)
+	}
+	if len(st.peerDue) != 0 {
+		t.Fatalf("peerDue=%+v: another conversation's wake must not be parked on this screen", st.peerDue)
+	}
+}
+
+// The second half of the predicate: a plain peer wake for a conversation this
+// process is still working on (a live run, a live subagent, a running process)
+// runs off screen as well — that conversation has work in flight.
+func TestBackgroundWakeOffscreenRunsForAConversationStillBeingWorkedOn(t *testing.T) {
+	surface := &backgroundWakeSession{fakeSession: &fakeSession{}, background: map[string]bool{"conv-2": true}}
+	st := &streamState{sessionID: "conv-1", session: surface}
+	prompt := process.PeerPrompt{SessionID: "conv-2", Text: "and rebase onto dev first", MsgID: "msg-follow-up"}
+	handlePeerWakeNotification(st, PeerWakeMsg{SessionID: "conv-2", Prompt: prompt})
+	started := surface.startedPrompts()
+	if len(started) != 1 || started[0].MsgID != "msg-follow-up" {
+		t.Fatalf("started=%+v want the wake of a background conversation run off screen", started)
+	}
+}
+
+// A plain peer message for a conversation off screen is still dropped: the
+// engine answered the sender as delivered, and this terminal is not the place
+// it could run.
+func TestPeerWakeOffscreenNonBackgroundStillDrops(t *testing.T) {
+	surface := &backgroundWakeSession{fakeSession: &fakeSession{}}
+	st := &streamState{sessionID: "conv-1", session: surface}
+	prompt := process.PeerPrompt{SessionID: "conv-2", Text: "not for this terminal", MsgID: "msg-plain"}
+	handlePeerWakeNotification(st, PeerWakeMsg{SessionID: "conv-2", Prompt: prompt})
+	if started := surface.startedPrompts(); len(started) != 0 {
+		t.Fatalf("started=%+v: a plain peer message for another conversation must not run here", started)
+	}
+	if len(st.peerDue) != 0 || st.idleWake() {
+		t.Fatal("a plain peer message for another conversation must not wake this loop")
+	}
+}
+
+// A surface that cannot run an off-screen turn answers false, and the wake is
+// dropped and logged exactly as it was before.
+func TestBackgroundWakeOffscreenWithoutARunnerStillDrops(t *testing.T) {
+	surface := &backgroundWakeSession{fakeSession: &fakeSession{}, refuse: true}
+	st := &streamState{sessionID: "conv-1", session: surface}
+	prompt := process.PeerPrompt{SessionID: "conv-2", Text: "child finished", MsgID: "msg-refused", BackgroundWork: true}
+	handlePeerWakeNotification(st, PeerWakeMsg{SessionID: "conv-2", Prompt: prompt})
+	if len(st.peerDue) != 0 {
+		t.Fatal("a refused background wake must not be parked on this screen")
+	}
+	// No surface at all (the pre-522 fixture shape): the same drop, no panic.
+	bare := &streamState{sessionID: "conv-1"}
+	handlePeerWakeNotification(bare, PeerWakeMsg{SessionID: "conv-2", Prompt: prompt})
+}
+
+// Switching away keeps the parked wakes that are work the conversation is owed
+// and drops the plain ones: a report that arrived while the reader was about to
+// leave must not be lost with the screen (plan 522 B1).
+func TestPeerWakeSwitchAwayKeepsBackgroundWorkAndDropsTheRest(t *testing.T) {
+	surface := &backgroundWakeSession{fakeSession: &fakeSession{}}
+	st := &streamState{sessionID: "conv-1", session: surface}
+	st.setPeerDue(process.PeerPrompt{SessionID: "conv-1", Text: "plain", MsgID: "msg-plain"})
+	st.setPeerDue(process.PeerPrompt{SessionID: "conv-1", Text: "exit note", MsgID: "msg-process", Origin: state.MessageOriginProcess, BackgroundWork: true})
+	dropped := st.discardPeerDue()
+	if dropped != 1 {
+		t.Fatalf("dropped=%d want only the plain wake dropped", dropped)
+	}
+	started := surface.startedPrompts()
+	if len(started) != 1 || started[0].MsgID != "msg-process" {
+		t.Fatalf("started=%+v want the owed work handed to its conversation's background queue", started)
+	}
+	if len(st.peerDue) != 0 {
+		t.Fatalf("peerDue=%+v: the outgoing conversation's queue must be empty after the switch", st.peerDue)
+	}
+}
+
+// The session stamp decides at consume time: a message produced for the
+// conversation that was on screen when it was emitted must not be applied to
+// the one the reader moved to in between (plan 522 B2).
+func TestScopedUIMsgIsFilteredAtConsumeTime(t *testing.T) {
+	produced := sessionScopedUIMsg{SessionID: "conv-a", Msg: RunStartedMsg{RunID: "run-a"}}
+	if _, ok := consumeSessionScopedUIMsg(produced, "conv-b"); ok {
+		t.Fatal("a message stamped for another conversation must be dropped at consume time")
+	}
+	msg, ok := consumeSessionScopedUIMsg(produced, "conv-a")
+	if !ok {
+		t.Fatal("a message for the conversation on screen must be consumed")
+	}
+	if started, isStart := msg.(RunStartedMsg); !isStart || started.RunID != "run-a" {
+		t.Fatalf("consumed=%#v want the message the stamp carried", msg)
+	}
+	// An unstamped message keeps the behaviour it always had.
+	if msg, ok := consumeSessionScopedUIMsg(NewMessageMsg{}, "conv-b"); !ok || msg == nil {
+		t.Fatal("an unscoped message must be consumed as it always was")
+	}
+}
+
 // A message the person answered, or left on screen, ends with a line saying how
 // it ended; one they were never asked about ends silently.
 func TestPeerSettledNotificationSaysHowAnAskedMessageEnded(t *testing.T) {

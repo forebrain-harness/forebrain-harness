@@ -9704,3 +9704,97 @@ func TestProcessesPanelKeyRouting(t *testing.T) {
 		t.Fatal("esc at the list must close the panel")
 	}
 }
+
+// adoptableSession is a fakeSession whose surface still has a run executing for
+// the conversation on screen after a switch (plan 522 B3): its own LiveRunFor /
+// WaitForLiveRun are the surface half the idle loop attaches to.
+type adoptableSession struct {
+	*fakeSession
+	liveMu    sync.Mutex
+	liveRunID string
+}
+
+func (s *adoptableSession) LiveRunFor(sessionID string) (string, bool) {
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	if s.liveRunID == "" {
+		return "", false
+	}
+	return s.liveRunID, true
+}
+
+func (s *adoptableSession) WaitForLiveRun(ctx context.Context, sessionID, runID string) error {
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if current, ok := s.LiveRunFor(sessionID); !ok || current != runID {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+// endRun settles the adopted run: it has finished, so the attachment is over.
+func (s *adoptableSession) endRun() {
+	s.liveMu.Lock()
+	s.liveRunID = ""
+	s.liveMu.Unlock()
+}
+
+// Switching back to a conversation whose run is still going attaches the loop to
+// it (plan 522 B3): the Working line comes back and Esc cancels that
+// conversation's run. Nothing is started — the run already has its executor.
+func TestPerSessionSwitchBackAdoptsTheRunningTurn(t *testing.T) {
+	prevPoll := attachedRunPollInterval
+	attachedRunPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { attachedRunPollInterval = prevPoll })
+
+	session := &adoptableSession{fakeSession: &fakeSession{cancelActive: true}, liveRunID: "run-live"}
+	renderer := NewRenderer(io.Discard, io.Discard)
+	state := &streamState{sessionID: "conv-1", session: session}
+	events := make(chan inputEvent, 4)
+	notifyCh := make(chan any, 4)
+	cmds := &commandController{session: session, renderer: renderer}
+	var worked string
+
+	done := make(chan error, 1)
+	go func() {
+		done <- adoptLiveConversationRun(context.Background(), nil, events, notifyCh, func(any) {}, session, renderer, NewTracker(), state, nil, cmds, &worked)
+	}()
+
+	// The Working line is up while the adopted run is still going.
+	require.Eventually(t, func() bool {
+		renderer.mu.Lock()
+		defer renderer.mu.Unlock()
+		return renderer.transientSources[transientSourceWorking] != nil
+	}, 3*time.Second, 5*time.Millisecond, "an adopted run must show the Working line")
+
+	// Esc reaches the conversation's run instead of withdrawing anything.
+	events <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyEscapeInterrupt}
+	require.Eventually(t, func() bool {
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		return session.cancelCalls > 0
+	}, 3*time.Second, 5*time.Millisecond, "Esc on an adopted turn must cancel the running run")
+
+	// The run ends; the attachment returns and starts nothing further.
+	session.endRun()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("adoption returned %v, want nil", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the attachment did not return after the run ended")
+	}
+	session.mu.Lock()
+	dispatched := append([]string(nil), session.dispatched...)
+	session.mu.Unlock()
+	if len(dispatched) != 0 {
+		t.Fatalf("adoption started %d dispatches (%v), want none: the run already has its executor", len(dispatched), dispatched)
+	}
+}

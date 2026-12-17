@@ -1106,7 +1106,7 @@ func (s *ChatSession) emitSkillDraftNotes(sessionID string) {
 		if skill.DraftPublishable(note.DraftDir) != nil {
 			continue
 		}
-		s.notifyUI(NewMessageMsg{Msg: Message{
+		s.notifyUIScoped(sessionID, NewMessageMsg{Msg: Message{
 			Kind:      MsgKindSystem,
 			Title:     "skills",
 			Content:   "Draft " + note.Name + " saved (/skills to publish)",

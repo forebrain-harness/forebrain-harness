@@ -365,8 +365,25 @@ func (s *ChatSession) dispatchSurfaceContent(ctx context.Context, sessionID, ch 
 	if err := s.dispatchUserTurnContent(ctx, sessionID, ch, modelText, rowContent, rawInput, parts, userPartsJSON, imageRefusal, goalObjective, skillName, skillPath, skills, batchInput, submission.CallerRendersReturnedError, "", io.Discard); err != nil {
 		return err
 	}
+	return s.runSurfaceApprovalLoop(ctx, sessionID)
+}
+
+// runSurfaceApprovalLoop puts this conversation's parked approval questions to
+// the person, one at a time, until it owes no answer. It is the one approval
+// loop of this surface: the dispatch calls it at the end of a turn that parked
+// on a gate, and a switch back to a conversation that parked while off screen
+// calls it again to re-ask what its turn could not (plan 522 B2/B3).
+//
+// A conversation this terminal is not showing is never asked here: the
+// question stays parked, with the durable wait row its park already wrote, for
+// the screen that shows that conversation. That is what keeps a background
+// turn's gate from drawing over the conversation the reader is looking at.
+func (s *ChatSession) runSurfaceApprovalLoop(ctx context.Context, sessionID string) error {
 	sink := s.toolApprovalSinkGet()
 	for s.surfaceNeedsToolApproval(ctx, sessionID) {
+		if !s.approvalOnScreen(sessionID) {
+			return nil
+		}
 		req, err := s.buildSurfaceToolApprovalRequest(ctx, sessionID)
 		if err != nil {
 			return err
@@ -391,6 +408,38 @@ func (s *ChatSession) dispatchSurfaceContent(ctx context.Context, sessionID, ch 
 		}
 	}
 	return nil
+}
+
+// resumeParkedApproval re-asks, on the screen that now shows sessionID, the
+// approval its turn parked while the reader was looking elsewhere (plan 522
+// B2/B3). It runs the same surface approval loop a turn runs, so the question,
+// the answer and the continuation are the ones the person already knows: an
+// approval resumes through the shared resume path, taking the conversation's
+// Foreground slot before it does anything.
+//
+// Nothing is asked when the conversation owes no answer, so switching to a
+// conversation that is simply idle costs nothing.
+func (s *ChatSession) resumeParkedApproval(ctx context.Context, sessionID string) {
+	if s == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || !s.approvalOnScreen(sid) {
+		return
+	}
+	if !s.surfaceNeedsToolApproval(ctx, sid) {
+		return
+	}
+	// One conversation owes one answer: a second switch back before this
+	// question is answered must not put the same gate on screen twice.
+	if !s.beginParkedApprovalAsk(sid) {
+		return
+	}
+	defer s.endParkedApprovalAsk(sid)
+	if err := s.runSurfaceApprovalLoop(ctx, sid); err != nil {
+		telemetry.Emit(ctx, slog.LevelDebug, "log", "parked approval re-ask ended",
+			slog.String("session", sid), slog.Any("err", err))
+	}
 }
 
 // The batch viewer's vocabulary (plan 152). The terminal is English like the
@@ -1453,17 +1502,28 @@ func (e planReviewConstructionError) Review(context.Context, turn.Request) (turn
 }
 
 // planReviewEventTarget names the conversation and run a review belongs to:
-// the one the approval gate it answers is holding. The events land there so
-// a reload replays them beside the approval that asked for them.
+// the conversation whose approval action the review answers. The action names
+// it — an action id belongs to one gate, and the gate names the conversation
+// that raised it — so a review of a background conversation's plan lands on
+// that conversation whatever this screen is showing (plan 522 B2). The parked
+// record is only the fallback for an action this surface never stored (a test
+// double with no action service).
 func (s *ChatSession) planReviewEventTarget(actionID string) (sessionID, runID string) {
-	if p := s.peekPendingApproval(); p != nil {
-		if sid := strings.TrimSpace(p.SessionID); sid != "" {
-			return sid, strings.TrimSpace(p.RunID)
+	actionID = strings.TrimSpace(actionID)
+	if s.actionSvc() != nil && actionID != "" {
+		if act, err := s.actionSvc().Get(context.Background(), actionID); err == nil && act != nil {
+			sid := strings.TrimSpace(act.SessionID)
+			if sid != "" {
+				if p := s.pendingApprovalForAction(actionID); p != nil && strings.TrimSpace(p.SessionID) == sid {
+					return sid, strings.TrimSpace(p.RunID)
+				}
+				return sid, ""
+			}
 		}
 	}
-	if s.actionSvc() != nil {
-		if act, err := s.actionSvc().Get(context.Background(), actionID); err == nil && act != nil {
-			return strings.TrimSpace(act.SessionID), ""
+	if p := s.pendingApprovalForAction(actionID); p != nil {
+		if sid := strings.TrimSpace(p.SessionID); sid != "" {
+			return sid, strings.TrimSpace(p.RunID)
 		}
 	}
 	return "", ""
@@ -1563,9 +1623,33 @@ func (s *ChatSession) planReviewerFor(model turn.Model) (turn.Reviewer, error) {
 // user and returns the context the run resumes under. The plan approval that
 // started the review is off screen at this point, so the reviewer's request
 // takes that place rather than being refused.
+//
+// A review answering a conversation this terminal is not showing takes no
+// answer here (plan 522 B2): the gate unwinds, the run parks with its durable
+// wait row, and the question is asked on the screen that shows that
+// conversation — before anything is drawn, and before the surface's
+// single-file approval lock is taken.
 func (s *ChatSession) resolvePlanReviewApproval(
 	ctx context.Context, sessionID string, rae *tool.RequiresActionError,
 ) (context.Context, error) {
+	if s == nil || rae == nil {
+		return nil, fmt.Errorf("nil plan review approval")
+	}
+	// The action names the conversation the reviewer is answering, so the
+	// off-screen decision is made on that conversation and not on whichever
+	// gate happens to be parked last. The reviewer's own conversation is the
+	// fallback for a surface that never stored the action.
+	target := strings.TrimSpace(sessionID)
+	if s.actionSvc() != nil && strings.TrimSpace(rae.ActionID) != "" {
+		if act, err := s.actionSvc().Get(context.Background(), rae.ActionID); err == nil && act != nil {
+			if sid := strings.TrimSpace(act.SessionID); sid != "" {
+				target = sid
+			}
+		}
+	}
+	if !s.approvalOnScreen(target) {
+		return nil, rae
+	}
 	s.subagentApprovalMu.Lock()
 	defer s.subagentApprovalMu.Unlock()
 	sink := s.toolApprovalSinkGet()
@@ -1593,6 +1677,18 @@ func (s *ChatSession) resolveSubagentApproval(
 	if s == nil || rae == nil {
 		return nil, fmt.Errorf("nil subagent approval")
 	}
+	gate, ok := turn.SubagentApprovalGateFromError(rae)
+	if !ok {
+		return nil, fmt.Errorf("nil subagent approval")
+	}
+	// The conversation the child serves is the one a question would be asked
+	// in. When it is not the one on screen the gate unwinds and the run parks
+	// with its durable wait row, so the question is asked where the reader
+	// sees it — and the surface's single-file approval lock is never held for
+	// a screen nobody is looking at (plan 522 B2).
+	if !s.approvalOnScreen(s.dispatchingSessionIDForRun(gate.RunID)) {
+		return nil, rae
+	}
 	s.subagentApprovalMu.Lock()
 	defer s.subagentApprovalMu.Unlock()
 	sink := s.toolApprovalSinkGet()
@@ -1601,10 +1697,6 @@ func (s *ChatSession) resolveSubagentApproval(
 		// the unwind-and-resume path. Refusing the tool here instead would
 		// deny a subagent something the primary agent is allowed to ask for.
 		return nil, rae
-	}
-	gate, ok := turn.SubagentApprovalGateFromError(rae)
-	if !ok {
-		return nil, fmt.Errorf("nil subagent approval")
 	}
 	req := turn.SubagentApprovalRequest(gate, s.dispatchingSessionIDForRun(gate.RunID), s.approvalEvaluator())
 	return s.answerInPlaceApproval(ctx, sink, gate, req, "the subagent", turn.SubagentApprovalDescription(gate))
@@ -1623,13 +1715,22 @@ func (s *ChatSession) resolveInlineApproval(
 	if s == nil || rae == nil {
 		return nil, rae
 	}
+	// The gate belongs to the conversation whose run raised it, resolved from
+	// the run — never from the screen. A gate of a conversation this terminal
+	// is not showing unwinds instead of drawing: the run parks with its
+	// durable wait row, and the question is put on the screen that shows that
+	// conversation when the reader goes back to it (plan 522 B2). Nothing is
+	// drawn and the surface's single-file approval lock is not taken.
+	if strings.EqualFold(strings.TrimSpace(rae.ActionKind), "exit_plan_mode") || rae.AgentID != "" {
+		return nil, rae
+	}
+	if !s.approvalOnScreen(s.runSessionIDForRun(rae.RunID)) {
+		return nil, rae
+	}
 	s.subagentApprovalMu.Lock()
 	defer s.subagentApprovalMu.Unlock()
 	sink := s.toolApprovalSinkGet()
 	if sink == nil {
-		return nil, rae
-	}
-	if strings.EqualFold(strings.TrimSpace(rae.ActionKind), "exit_plan_mode") || rae.AgentID != "" {
 		return nil, rae
 	}
 	// The wait row the action hook wrote carries the gate; the snapshot it
@@ -1902,6 +2003,49 @@ func (s *ChatSession) notifyInPlaceRefusedCard(gate turn.SubagentApprovalGate, r
 		RunID:     gate.RunID,
 		Timestamp: time.Now(),
 	}})
+}
+
+// approvalOnScreen reports whether an approval raised for sessionID may be put
+// to the user here and now: the conversation it belongs to is the one on
+// screen. A request that names no conversation at all stays where it is — it
+// has nowhere else to go — while one that names another conversation is that
+// conversation's to ask when its reader is looking (plan 522 B2).
+func (s *ChatSession) approvalOnScreen(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return true
+	}
+	viewing := s.currentSessionID()
+	if viewing == "" {
+		return true
+	}
+	return viewing == sid
+}
+
+// runSessionIDForRun resolves a run back to the conversation it belongs to, for
+// the UI messages whose producer knows only the run. The controller holds every
+// run this process started; the run store answers for one it no longer holds
+// (a run that ended while its message was in flight). Never the screen: the
+// conversation a run belongs to cannot change, and the screen can (plan 522
+// B2).
+func (s *ChatSession) runSessionIDForRun(runID string) string {
+	runID = strings.TrimSpace(runID)
+	if s == nil || runID == "" {
+		return ""
+	}
+	if ctl := s.tuiController(); ctl != nil {
+		for _, live := range ctl.LiveRuns() {
+			if strings.TrimSpace(live.RunID) == runID {
+				return strings.TrimSpace(live.SessionID)
+			}
+		}
+	}
+	if svc := s.runSvc(); svc != nil {
+		if record, err := svc.GetRun(context.Background(), runID); err == nil && record != nil {
+			return strings.TrimSpace(record.SessionID)
+		}
+	}
+	return ""
 }
 
 // dispatchingSessionIDForRun resolves a subagent run back to the conversation

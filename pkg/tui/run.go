@@ -316,6 +316,16 @@ func Run(ctx context.Context, opts Options) error {
 	// in place instead of opening a second one.
 	migrationRunLive := false
 	processUINotification := func(m any) {
+		// Consume-time session filter (plan 522 B2). A message was queued for
+		// the conversation that was on screen when its producer emitted it; by
+		// the time the loop reads it the person may be looking at another one,
+		// and a background turn's messages travel this same queue. The stamp
+		// decides here, where the answer is current — the producer's own check
+		// is only the fast path.
+		var keep bool
+		if m, keep = consumeSessionScopedUIMsg(m, state.sessionID); !keep {
+			return
+		}
 		switch msg := m.(type) {
 		case PanelCloseMsg:
 			if state.panel != nil {
@@ -709,7 +719,12 @@ func Run(ctx context.Context, opts Options) error {
 		// per threshold crossing, so a dropped ContextCompactedMsg leaves
 		// the footer stuck on the pre-compact budget forever. Push never
 		// blocks on the consumer, so the agent run is not stalled.
-		notifyQ.Push(m)
+		//
+		// The message is stamped with the conversation its producer named
+		// (plan 522 B2) on the way into the loop's queue: the loop checks the
+		// stamp again when it consumes the message, because by then the person
+		// may be looking at another conversation.
+		notifyQ.Push(scopedUINotification(opts.Session, m))
 	})
 
 	// Enter the alt-screen virtual viewport for interactive terminals BEFORE
@@ -788,6 +803,16 @@ func Run(ctx context.Context, opts Options) error {
 		// the previous iteration (e.g. while rendering or executing a slash
 		// command). This prevents notification buildup between idle iterations.
 		drainNotifications(notifyCh, processUINotification)
+		// A conversation the reader came back to may still be working: its run
+		// never stopped while it was off screen (plan 522 B3). The loop attaches
+		// to what is already running instead of starting anything — the run has
+		// its executor — so the Working line, the run's events and Esc / Ctrl+C
+		// all reach it from here.
+		if state.panel == nil {
+			if err := adoptLiveConversationRun(ctx, sigCh, events, notifyCh, processUINotification, opts.Session, renderer, tracker, &state, opts.Clipboard, cmds, &turnWorkedStatus); err != nil {
+				return err
+			}
+		}
 		// A usage limit that ended the last turn is announced now, below that
 		// turn's own error, rather than above it while the turn was ending.
 		state.announceAutoContinue(renderer)
@@ -1775,6 +1800,11 @@ type foregroundTurn struct {
 	withdrawn bool
 	finished  bool
 	cancel    context.CancelFunc
+	// adopted marks a turn that is not a submission of this loop: the loop
+	// attached itself to a run already going for the conversation it just
+	// switched back to (plan 522 B3). There is no message to withdraw, so Esc
+	// does not withdraw one — it cancels the run the way Ctrl+C does.
+	adopted bool
 
 	// The remaining fields are owned exclusively by the UI loop.
 	submission ComposerSubmission
@@ -1808,6 +1838,11 @@ func (t *foregroundTurn) withdraw() bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.adopted {
+		// An adopted turn withdrew nothing: the message it watches was sent
+		// before the reader switched back, and Esc here means stop the run.
+		return false
+	}
 	if t.withdrawn {
 		return true
 	}
@@ -2322,6 +2357,11 @@ func switchStreamSession(ctx context.Context, state *streamState, renderer *Rend
 			renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "model", Content: warning, Final: true})
 		}
 	}
+	// The conversation just brought on screen may owe the person an approval its
+	// turn could not ask while it was off screen (plan 522 B2/B3): the same
+	// surface approval loop a turn runs re-asks it here. Nothing is asked when
+	// the conversation owes no answer.
+	adoptSwitchedApprovals(ctx, state)
 	return true, warning, nil
 }
 
@@ -3485,7 +3525,15 @@ func (s *streamState) parkQueuedPeerTurns(inputs []run.Input) {
 			continue
 		}
 		if statepkg.IsPeerOrigin(in.Origin) {
-			s.setPeerDue(process.PeerPrompt{SessionID: s.sessionID, Text: in.Text, Origin: in.Origin})
+			s.setPeerDue(process.PeerPrompt{
+				SessionID: s.sessionID,
+				Text:      in.Text,
+				Origin:    in.Origin,
+				// A process exit note is work the conversation is owed, not a
+				// letter somebody wrote it (plan 518/522 B1): rebuilt from the
+				// queue alone, its origin is the only thing that still says so.
+				BackgroundWork: strings.TrimSpace(in.Origin) == statepkg.MessageOriginProcess,
+			})
 		}
 	}
 }
@@ -4959,6 +5007,129 @@ func queueIdle(idle <-chan struct{}) bool {
 // settleRunNotifications waits for the finished turn's session worker to hand
 // its notifications to the surface queue, when the surface has one to wait
 // for. A loop driven without that queue (tests) has nothing to settle.
+// attachedRunPollInterval is how often an adopted turn asks whether the run it
+// attached to is still going. The run has its own executor and its end arrives
+// as notifications; this is only the loop's way to notice the executor is gone.
+var attachedRunPollInterval = 100 * time.Millisecond
+
+// attachedRunWaiter is the optional half of Session that adopts a run already
+// going for the conversation on screen (plan 522 B3). A surface with no
+// controller behind it (tests, replay) simply does not have it.
+type attachedRunWaiter interface {
+	// LiveRunFor reports the run still executing for the conversation, when it
+	// is running rather than parked on an approval.
+	LiveRunFor(sessionID string) (runID string, ok bool)
+	// WaitForLiveRun blocks until that run is no longer running, starting
+	// nothing of its own.
+	WaitForLiveRun(ctx context.Context, sessionID, runID string) error
+}
+
+// parkedApprovalReasker is the optional half of Session that puts a
+// conversation's parked approval back on screen when the reader returns to it.
+type parkedApprovalReasker interface {
+	resumeParkedApproval(ctx context.Context, sessionID string)
+}
+
+// adoptLiveConversationRun attaches the idle loop to a run this process is
+// still executing for the conversation on screen (plan 522 B3). A conversation
+// switched back to may have kept working while it was off screen; the run has
+// its executor already, so nothing is started here — the loop brings back what
+// the reader needs to see and do: the Working line, the run's event drain, and
+// Esc / Ctrl+C reaching this conversation's run through the same cancel the
+// on-screen turns use. It returns when the run ends.
+//
+// The adoption and the worker that started the run are idempotent together: the
+// only thing this emits is the loop's own Working/run-end handling for a run
+// whose run-end has not been rendered in this conversation, and the worker's
+// close-out owns the transcript row either way.
+func adoptLiveConversationRun(ctx context.Context, sigCh <-chan os.Signal, events <-chan inputEvent, notifyCh <-chan any, processNotify func(any), session Session, renderer *Renderer, tracker *Tracker, state *streamState, clipboard ClipboardImageReader, cmds *commandController, turnWorkedStatus *string) error {
+	if state == nil || session == nil || strings.TrimSpace(state.sessionID) == "" {
+		return nil
+	}
+	waiter, ok := session.(attachedRunWaiter)
+	if !ok {
+		return nil
+	}
+	runID, live := waiter.LiveRunFor(state.sessionID)
+	if !live || runID == "" {
+		return nil
+	}
+	sessionID := state.sessionID
+	adoptCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	foreground := &foregroundTurn{cancel: cancel, adopted: true}
+	adoptCtx = context.WithValue(adoptCtx, foregroundTurnKey{}, foreground)
+	state.activeForeground = foreground
+	defer func() { state.activeForeground = nil }()
+	dispatch := func(ctx context.Context, _ Session) error {
+		return waiter.WaitForLiveRun(ctx, sessionID, runID)
+	}
+	_, err := runTurnWithDispatch(adoptCtx, sigCh, events, notifyCh, processNotify, session, renderer, tracker, state,
+		"", "", "", nil, "", "", "", dispatch, clipboard, cmds, turnWorkedStatus, false)
+	return err
+}
+
+// adoptSwitchedApprovals re-asks, on the conversation a switch just brought on
+// screen, the approval its turn parked while it ran off screen (plan 522
+// B2/B3). The question, the answer and the continuation are the ones a turn
+// runs — the same surface approval loop — so an answer resumes through the
+// shared resume path inside the conversation's Foreground slot.
+func adoptSwitchedApprovals(ctx context.Context, state *streamState) {
+	if state == nil || state.session == nil {
+		return
+	}
+	reask, ok := state.session.(parkedApprovalReasker)
+	if !ok {
+		return
+	}
+	sid := strings.TrimSpace(state.sessionID)
+	if sid == "" {
+		return
+	}
+	go reask.resumeParkedApproval(ctx, sid)
+}
+
+// uiNotificationScopeProvider is the optional half of Session that names the
+// conversation the notification being delivered belongs to (plan 522 B2).
+type uiNotificationScopeProvider interface {
+	CurrentUINotificationSession() string
+}
+
+// scopedUINotification stamps one UI message with the conversation the surface
+// is delivering it for, when it can name one. A surface without the half (a
+// test double) passes the message through untouched.
+func scopedUINotification(session Session, m any) any {
+	if _, stamped := m.(sessionScopedUIMsg); stamped {
+		return m
+	}
+	provider, ok := session.(uiNotificationScopeProvider)
+	if !ok {
+		return m
+	}
+	sid := strings.TrimSpace(provider.CurrentUINotificationSession())
+	if sid == "" {
+		return m
+	}
+	return sessionScopedUIMsg{SessionID: sid, Msg: m}
+}
+
+// consumeSessionScopedUIMsg unwraps one queued UI message for the conversation
+// on screen, reporting false when the message belongs to another one (plan 522
+// B2). It is the consumer-time half of the session filter: the stamp was
+// written when the message was produced and is checked here, where the answer
+// to "which conversation is on screen" is the current one. A message with no
+// stamp is consumed as it always was.
+func consumeSessionScopedUIMsg(m any, showingSessionID string) (any, bool) {
+	scoped, ok := m.(sessionScopedUIMsg)
+	if !ok {
+		return m, true
+	}
+	if sid := strings.TrimSpace(scoped.SessionID); sid != "" && !sameSessionID(sid, showingSessionID) {
+		return nil, false
+	}
+	return scoped.Msg, true
+}
+
 func settleRunNotifications(ctx context.Context, state *streamState) {
 	if state == nil || state.flushNotifications == nil {
 		return
