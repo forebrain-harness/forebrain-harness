@@ -51,9 +51,11 @@ var dialectAllowlist = []DialectAllowance{
 	},
 	{
 		File: "pkg/state/schema_migrations.go",
-		Reason: "the historical SQLite migrations: PRAGMA, sqlite_master and per-version " +
-			"bodies that only the SQLite executor runs, because a MySQL or PostgreSQL " +
-			"database is built from its dialect schema at the current version",
+		Reason: "the SQLite migration dispatcher: PRAGMA user_version reads and writes, the " +
+			"sqlite_master table count and the post-migration foreign_key_check and VACUUM are " +
+			"SQLite's spelling of the version and integrity checks MySQL and PostgreSQL make " +
+			"through their own catalogs and fb_schema_version; a migration itself is an entry " +
+			"in stateSchemaMigrations carrying an arm for all three engines",
 	},
 	{
 		File: "pkg/state/output_history.go",

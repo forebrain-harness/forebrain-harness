@@ -5,40 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state/dbx"
 	"github.com/stretchr/testify/require"
 )
-
-// fbMessagesDDLV9 is fb_messages as v9 declared it, before 'rewound' was added
-// to the visibility CHECK. The rebuild test uses it to build a genuinely old
-// table rather than a fixture from the current schema.sql.
-const fbMessagesDDLV9 = `
-CREATE TABLE fb_messages (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id TEXT NOT NULL REFERENCES fb_sessions(id) ON DELETE CASCADE,
-  run_id TEXT REFERENCES fb_runs(id) ON DELETE SET NULL,
-  role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'tool', 'reasoning', 'system')),
-  visibility TEXT NOT NULL DEFAULT 'visible' CHECK (visibility IN ('visible', 'repaired', 'withdrawn')),
-  content TEXT NOT NULL,
-  parts TEXT NOT NULL DEFAULT '[]',
-  message_id TEXT NOT NULL DEFAULT '',
-  model TEXT NOT NULL DEFAULT '',
-  usage_json TEXT NOT NULL DEFAULT '',
-  tool_step_id TEXT NOT NULL DEFAULT '',
-  tool_meta_json TEXT NOT NULL DEFAULT '',
-  exec_started_at_ms INTEGER,
-  exec_finished_at_ms INTEGER,
-  exec_duration_ms INTEGER,
-  created_at INTEGER NOT NULL,
-  CHECK (exec_started_at_ms IS NULL OR role IN ('tool', 'user')),
-  CHECK ((exec_started_at_ms IS NULL) = (exec_finished_at_ms IS NULL)
-     AND (exec_finished_at_ms IS NULL) = (exec_duration_ms IS NULL))
-) STRICT`
 
 func insertRun(t *testing.T, db *sql.DB, id, sessionID string) {
 	t.Helper()
@@ -282,94 +254,6 @@ func TestRecordFileChangeLedger(t *testing.T) {
 	all, err = store.AllFileChanges(ctx, "s")
 	require.NoError(t, err)
 	require.Len(t, all, 1)
-}
-
-// TestStateV9UpgradesToV10AddsRewindLedger builds a database that is really at
-// v9 — fb_messages rejects 'rewound', the two new tables are absent — with
-// live rows, and pins that opening it adds both tables, rebuilds fb_messages
-// with every row and both indexes intact, and leaves foreign keys clean.
-func TestStateV9UpgradesToV10AddsRewindLedger(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "state.sqlite")
-	db, err := sql.Open(sqliteDriverName(), path)
-	require.NoError(t, err)
-	_, err = db.Exec(schemaSQL)
-	require.NoError(t, err)
-	// Drop back to the v9 shape: fb_messages rejects 'rewound', the two new
-	// tables and their indexes are gone, version 9.
-	for _, stmt := range []string{
-		`DROP TABLE fb_file_changes`,
-		`DROP TABLE fb_rewinds`,
-		`PRAGMA legacy_alter_table = ON`,
-		`ALTER TABLE fb_messages RENAME TO fb_messages_new`,
-		fbMessagesDDLV9,
-		`INSERT INTO fb_messages SELECT * FROM fb_messages_new`,
-		`DROP TABLE fb_messages_new`,
-		`CREATE INDEX idx_fb_messages_session_visibility ON fb_messages(session_id, visibility)`,
-		`CREATE INDEX idx_fb_messages_run ON fb_messages(run_id) WHERE run_id IS NOT NULL`,
-		`PRAGMA legacy_alter_table = OFF`,
-		`PRAGMA user_version = 9`,
-	} {
-		if _, err := db.Exec(stmt); err != nil {
-			t.Fatalf("%s: %v", stmt, err)
-		}
-	}
-	const sid = "s-v9"
-	if _, err := db.Exec(dbx.Rebind(dbx.DialectOf(db), `INSERT INTO fb_sessions(id, agent_id, title, created_at, updated_at, cwd) VALUES(?,?,?,?,?,?)`),
-		sid, "main", sid, 1, 1, "/repo/"+sid); err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 200; i++ {
-		if _, err := db.Exec(dbx.Rebind(dbx.DialectOf(db), `INSERT INTO fb_messages(session_id, role, content, created_at) VALUES(?,?,?,?)`),
-			sid, "user", fmt.Sprintf("m-%d", i), 1); err != nil {
-			t.Fatal(err)
-		}
-	}
-	require.NoError(t, db.Close())
-
-	migrated, err := Open(ctx, path, nil)
-	require.NoError(t, err)
-	defer migrated.Close()
-	requireSchemaVersion(ctx, t, migrated, stateSchemaVersion)
-	requireForeignKeysClean(ctx, t, migrated)
-
-	var n int
-	require.NoError(t, migrated.QueryRowContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `SELECT COUNT(*) FROM fb_messages WHERE session_id=?`), sid).Scan(&n))
-	require.Equal(t, 0, n, "the v40 wipe clears the session rows")
-	for _, idx := range []string{"idx_fb_messages_session_visibility", "idx_fb_messages_run"} {
-		var c int
-		require.NoError(t, migrated.QueryRowContext(ctx,
-			dbx.Rebind(dbx.DialectOf(migrated), `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`), idx).Scan(&c))
-		require.Equal(t, 1, c, "index %s recreated", idx)
-	}
-	var ddl string
-	require.NoError(t, migrated.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='table' AND name='fb_messages'`).Scan(&ddl))
-	require.Contains(t, ddl, "'rewound'")
-	// The new table accepts 'rewound'.
-	_, err = migrated.ExecContext(ctx, dbx.Rebind(dbx.DialectOf(migrated), `UPDATE fb_messages SET visibility='rewound' WHERE session_id=? AND id=(SELECT MIN(id) FROM fb_messages WHERE session_id=?)`), sid, sid)
-	require.NoError(t, err)
-	for _, table := range []string{"fb_file_changes", "fb_rewinds"} {
-		var c int
-		require.NoError(t, migrated.QueryRowContext(ctx,
-			dbx.Rebind(dbx.DialectOf(migrated), `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`), table).Scan(&c))
-		require.Equal(t, 1, c, "table %s created", table)
-	}
-	require.NoError(t, migrated.Close())
-
-	// A second open is a no-op: the migration tolerates the objects already
-	// being final.
-	again, err := Open(ctx, path, nil)
-	require.NoError(t, err)
-	defer again.Close()
-	requireSchemaVersion(ctx, t, again, stateSchemaVersion)
-	requireForeignKeysClean(ctx, t, again)
-	if !strings.Contains(stripWhitespace(fbMessagesDDLV9), "withdrawn')") {
-		t.Fatal("fixture drifted")
-	}
-}
-
-func stripWhitespace(s string) string {
-	return strings.Join(strings.Fields(s), " ")
 }
 
 // A rewind hides its own conversation's events, and only its own. Sequences

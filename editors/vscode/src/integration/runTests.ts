@@ -39,11 +39,12 @@ const STATE_DATABASE = join('state', 'forebrain.state.sqlite')
  * The state schema this source's core writes — kept in step with
  * `pkg/state/schema_migrations.go`'s `stateSchemaVersion`. The launcher seeds
  * exactly this version and checks it again after the run, so the binary under
- * test is pinned: an older one refuses the home and fails the whole run (the
- * failure readers hit when a stale binary was configured), a newer one would
- * migrate it past this version and fail the same way (plan 513).
+ * test is pinned: an older one (stamped above the baseline) refuses the home
+ * and fails the whole run (the failure readers hit when a stale binary was
+ * configured), a binary carrying a later schema would migrate it off this
+ * version and fail the same way (plan 513).
  */
-const STATE_SCHEMA_VERSION = 40
+const STATE_SCHEMA_VERSION = 0
 
 /**
  * Opens node:sqlite, or fails naming the node it needs instead of a bare
@@ -110,8 +111,8 @@ async function main(): Promise<void> {
   // settings deliberately carry. Sources, first that exists wins: this
   // checkout's own build, else the release platform package under npm/dist —
   // the same vendor directory a VSIX ships. Whichever is staged faces the
-  // seeded schema-40 home, so a stale binary fails the run loudly instead of
-  // passing quietly on an empty home (plan 513).
+  // seeded v0 home, so a stale binary fails the run loudly instead of passing
+  // quietly on an empty home (plan 513).
   const built = resolve(root, '..', '..', 'build', 'bin')
   const platformPackage = resolve(root, '..', '..', 'npm', 'dist', '@forebrain-harness', `forebrain-${process.platform}-${process.arch}`)
   const triple = hostTriple()

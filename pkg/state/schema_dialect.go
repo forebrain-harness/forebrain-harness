@@ -1,8 +1,8 @@
 // The MySQL and PostgreSQL half of the state schema: the two dialect scripts
 // and the executor that creates or carries them forward (plan 209, design
-// §2.3–§2.5). SQLite keeps its own path — schema.sql plus the historical
-// migrations — in schema_migrations.go, which dispatches here for the other
-// two engines.
+// §2.3–§2.5). SQLite keeps its own path — schema.sql plus the migrations
+// stateSchemaMigrations lists — in schema_migrations.go, which dispatches here
+// for the other two engines.
 package state
 
 import (

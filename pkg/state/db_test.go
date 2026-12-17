@@ -2,7 +2,6 @@ package state
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"net/url"
 	"os"
@@ -87,51 +86,16 @@ func TestCronSchemaIsScopedToAPrimaryAgent(t *testing.T) {
 	}
 }
 
-func TestOpenMigratesMessageRunIdentityAndPersistsExactAssociation(t *testing.T) {
+// TestAppendMessageSequencePersistsExactRunAssociation pins that the assistant
+// row a sequence appends names the run it belongs to while the user row it
+// answers stays unbound.
+func TestAppendMessageSequencePersistsExactRunAssociation(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "legacy.db")
-	legacy, err := sql.Open(sqliteDriverName(), sqliteDataSourceForStateFile(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = legacy.ExecContext(ctx, `
-CREATE TABLE fb_sessions (
-  id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, title TEXT, updated_at INTEGER NOT NULL,
-  created_at INTEGER NOT NULL DEFAULT 0, cwd TEXT NOT NULL DEFAULT ''
-);
-INSERT INTO fb_sessions(id, agent_id, title, updated_at, created_at, cwd) VALUES('legacy','main','legacy',2,1,'/repo/legacy');
-CREATE TABLE fb_messages (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
-  role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL,
-  message_id TEXT NOT NULL DEFAULT '', parts TEXT NOT NULL DEFAULT '[]', model TEXT,
-  updated_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER, usage_json TEXT NOT NULL DEFAULT '',
-  run_started_at TEXT NOT NULL DEFAULT '', run_finished_at TEXT NOT NULL DEFAULT '',
-  worked_duration_ms INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'transcript',
-  tool_step_id TEXT NOT NULL DEFAULT '', tool_meta_json TEXT NOT NULL DEFAULT ''
-);
-INSERT INTO fb_messages(session_id,role,content,created_at) VALUES('legacy','assistant','old',1);
-`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := legacy.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	db, err := Open(ctx, path, nil)
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	// The v40 upgrade empties the session and message tables (owner ruling
-	// 2026-12-16): the legacy row is gone, not carried forward.
-	var legacyRows int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_messages WHERE session_id='legacy'`).Scan(&legacyRows); err != nil {
-		t.Fatal(err)
-	}
-	if legacyRows != 0 {
-		t.Fatalf("legacy rows after the v40 wipe = %d, want 0", legacyRows)
-	}
 
 	store := NewSessionStore(db, "main")
 	if _, err := store.Append(ctx, "new-session", "user", "question"); err != nil {

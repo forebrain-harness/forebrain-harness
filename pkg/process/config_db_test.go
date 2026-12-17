@@ -605,9 +605,9 @@ func TestComposedStartupConfigReportsAnUnreadableSQLiteFile(t *testing.T) {
 }
 
 // TestComposedStartupConfigFallsBackOnAnOutdatedSchema pins the transition rule
-// plan 236 keeps: a read-only open of a database this binary has not migrated is
-// nothing to report — the file is still the answer until the binary is upgraded
-// or migration runs.
+// plan 236 keeps: a read-only open of a database stamped at another schema
+// version is nothing to report — the file is still the answer until the
+// one-time baseline reset (scripts/reset-state-baseline.go) brings it back to 0.
 func TestComposedStartupConfigFallsBackOnAnOutdatedSchema(t *testing.T) {
 	home := startupHomeForTest(t, "")
 	ctx := context.Background()
@@ -615,7 +615,7 @@ func TestComposedStartupConfigFallsBackOnAnOutdatedSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `PRAGMA user_version = 0`); err != nil {
+	if _, err := db.ExecContext(ctx, `PRAGMA user_version = 40`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

@@ -55,7 +55,7 @@ func Open(ctx context.Context, absSQLitePath string, opts *OpenOptions) (*sql.DB
 		}
 		return db, nil
 	}
-	if err := migrateStateSchema(ctx, db, abs); err != nil {
+	if err := migrateStateSchema(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate state schema: %w", err)
 	}
@@ -141,7 +141,7 @@ func finishOpen(ctx context.Context, db *sql.DB, dialect dbx.Dialect, opts *Open
 		}
 		return db, nil
 	}
-	if err := migrateStateSchema(ctx, db, ""); err != nil {
+	if err := migrateStateSchema(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate state schema: %w", err)
 	}
