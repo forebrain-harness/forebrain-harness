@@ -4042,6 +4042,94 @@ func TestSubagentToolListHidesManagementTools(t *testing.T) {
 	}
 }
 
+// The one-level rule, continuation gate: a child rebuilt from its record is
+// the same child, not the primary agent, so the request filter has to keep
+// recognising it and leave the whole subagent_* family out of its tool list.
+// Every kind is rebuilt by the same record-context function, so a built-in
+// typed child, a custom typed child and a fork child are each pinned here
+// against the real continuation path rather than against a hand-built context.
+func TestContinuedSubagentDoesNotSeeSubagentTools(t *testing.T) {
+	mkTools := func() []*llm.Tool {
+		names := subagentManagementToolNamesForTest()
+		out := make([]*llm.Tool, 0, len(names)+1)
+		out = append(out, mustSubagentStubTool(t, "read_file"))
+		for _, name := range names {
+			out = append(out, mustSubagentStubTool(t, name))
+		}
+		return out
+	}
+	cases := []struct {
+		name   string
+		record agent.HistoryEntry
+	}{
+		{
+			name: "built-in typed",
+			record: agent.HistoryEntry{
+				AgentKind:   "typed",
+				AgentType:   "general-purpose",
+				RuntimeKind: "typed_subagent",
+				DefSource:   "built-in",
+			},
+		},
+		{
+			name: "custom typed",
+			record: agent.HistoryEntry{
+				AgentKind:   "typed",
+				AgentType:   "repo-scout",
+				RuntimeKind: "typed_subagent",
+				DefSource:   "custom",
+			},
+		},
+		{
+			name: "fork",
+			record: agent.HistoryEntry{
+				AgentKind:   "fork",
+				AgentType:   "fork",
+				RuntimeKind: "fork_subagent",
+				DefSource:   "parent",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			executor := &ctxCaptureSubagentExecutor{}
+			fac := Factory{
+				Home: home,
+				Owner: &Runner{
+					Deps:             (&Deps{Home: home}).WithConfig(subagentsEnabledConfig()),
+					SubagentExecutor: executor,
+				},
+			}
+			record := tc.record
+			record.TaskID = "task-continued"
+			record.RunID = "child-continued"
+			record.ParentRunID = "parent-1"
+			record.SessionID = "session-1"
+			record.Task = "probe the tree"
+			record.Output = "probed"
+			record.Status = agent.StatusOK
+			record.StartedAt = 10
+			record.UpdatedAt = 20
+			record.FinishedAt = 20
+
+			ctx := toolpkg.WithRunID(llm.WithAgentSessionID(context.Background(), "session-1"), "parent-1")
+			if _, _, err := continueSubagentRecord(ctx, fac, record, "carry on", nil, nil); err != nil {
+				t.Fatalf("continueSubagentRecord: %v", err)
+			}
+			captured := executor.await(t)
+			got := dropSubagentManagementTools(captured, mkTools())
+			names := make([]string, 0, len(got))
+			for _, tl := range got {
+				names = append(names, tl.Name())
+			}
+			if len(got) != 1 || strings.TrimSpace(got[0].Name()) != "read_file" {
+				t.Fatalf("continued child tool list = %s, want only read_file", strings.Join(names, ","))
+			}
+		})
+	}
+}
+
 func mustSubagentStubTool(t *testing.T, name string) *llm.Tool {
 	t.Helper()
 	tl, err := llm.NewTool(name, "stub", func(ctx context.Context, in map[string]any) (string, error) {

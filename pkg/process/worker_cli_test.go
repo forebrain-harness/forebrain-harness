@@ -589,52 +589,60 @@ func TestTypedSubagentFirstRequestIsUnchangedByPersistence(t *testing.T) {
 	}
 }
 
-// TestNestedTypedDispatchPersistsCleanly is the regression for the defect
-// the plan-013 real-device run handed over: a typed subagent dispatching
-// another typed subagent used to die in prepare with `persist subagent run:
-// FOREIGN KEY constraint failed`, because the nested run row named the outer
-// subagent's worker session — which no dispatch had ever birthed. Births
-// happen at dispatch now, so the nested run persists and both conversations
-// land in their own worker sessions.
-func TestNestedTypedDispatchPersistsCleanly(t *testing.T) {
-	env, _ := envWithScriptedLLM(t, []scriptedReply{
-		{toolName: "subagent_run", toolArgs: `{"task": "nested lookup", "subagent_type": "explore"}`},
-		{text: "nested answer"},
+// TestTypedSubagentFirstRequestHidesSubagentTools pins the wire contract of
+// the one-level rule at the supervised entry point: a child's first request
+// never offers the subagent_* family, so a child has no way to dispatch
+// another child. The low-level supervisor is driven here the way its real
+// caller drives it — carrying the child's own identity — because the request
+// filter keys on exactly that marker. read_file stays, so a child that hides
+// the management tools is still a working agent rather than a tool-less one.
+func TestTypedSubagentFirstRequestHidesSubagentTools(t *testing.T) {
+	env, srv := envWithScriptedLLM(t, []scriptedReply{
 		{text: "outer answer"},
 	})
 	const (
-		conversationID = "conv-nested"
-		workerID       = "main:conv-nested:worker:outer-22222222-2222-2222-2222-222222222222"
+		conversationID = "conv-first-request"
+		workerID       = "main:conv-first-request:worker:outer-33333333-2222-2222-2222-222222222222"
 	)
 	childRunID := birthWorkerSession(t, env, conversationID, workerID)
-	res, _, err := RunSubagentSupervised(tool.WithSubagentType(context.Background(), "general-purpose"), env, run.SubagentExecRequest{Task: "coordinate the lookup", SuperviseRunID: childRunID, SessionID: conversationID, WorkerSessionID: workerID, SubagentType: "general-purpose"})
+	ctx := tool.WithSubagentRun(tool.WithSubagentType(context.Background(), "general-purpose"), true)
+	res, _, err := RunSubagentSupervised(ctx, env, run.SubagentExecRequest{Task: "coordinate the lookup", SuperviseRunID: childRunID, SessionID: conversationID, WorkerSessionID: workerID, SubagentType: "general-purpose"})
 	if err != nil {
-		t.Fatalf("nested dispatch: %v", err)
+		t.Fatalf("subagent run: %v", err)
 	}
 	if res == nil || res.TextContent() != "outer answer" {
 		t.Fatalf("result = %v, want the outer answer", res)
 	}
-	// Both conversations exist as their own sessions, born subagents of the
-	// conversation chain, and the nested one holds its own exchange.
-	born, err := env.deps().SessionStore.ListSessionsOfSource(context.Background(), state.SessionSourceSubagent, 10)
-	if err != nil {
-		t.Fatal(err)
+	// One request means one successful completion: a nested dispatch or a
+	// refused tool call would have come back to the provider for another turn.
+	bodies := srv.requestBodies()
+	if len(bodies) != 1 {
+		t.Fatalf("provider requests = %d, want the single first request", len(bodies))
 	}
-	if len(born) != 2 {
-		t.Fatalf("subagent sessions = %+v, want the outer and the nested worker session", born)
+	var sent struct {
+		Tools []struct {
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		} `json:"tools"`
 	}
-	nested := born[0]
-	if nested.ID == workerID {
-		nested = born[1]
+	if err := json.Unmarshal([]byte(bodies[0]), &sent); err != nil {
+		t.Fatalf("decode request: %v", err)
 	}
-	if nested.ID == workerID {
-		t.Fatalf("both sessions are the outer worker: %+v", born)
+	var names []string
+	sawReadFile := false
+	for _, tl := range sent.Tools {
+		name := strings.TrimSpace(tl.Function.Name)
+		names = append(names, name)
+		if strings.HasPrefix(name, "subagent_") {
+			t.Fatalf("child request offers %q: a subagent must not be able to dispatch another subagent\nall tools: %v", name, names)
+		}
+		if name == "read_file" {
+			sawReadFile = true
+		}
 	}
-	nestedRows := workerRows(t, env, nested.ID)
-	if len(nestedRows) != 2 ||
-		nestedRows[0].Role != llm.RoleUser || nestedRows[0].TextContent() != "nested lookup" ||
-		nestedRows[1].Role != llm.RoleAssistant || nestedRows[1].TextContent() != "nested answer" {
-		t.Fatalf("nested worker session rows = %+v, want the nested exchange", nestedRows)
+	if !sawReadFile {
+		t.Fatalf("child request lost read_file — the tool list was emptied rather than filtered: %v", names)
 	}
 }
 

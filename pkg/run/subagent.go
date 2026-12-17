@@ -2899,7 +2899,12 @@ func subagentRecordContext(ctx context.Context, fac Factory, record agent.Histor
 	// Like every other parent-turn-only value here: the skill the dispatching
 	// turn selected is not part of this subagent's record, so a continuation
 	// built from the record must not carry it.
-	hostCtx := withoutExplicitSkills(ctx)
+	//
+	// Rebuilding a child's context must not turn it back into the primary
+	// agent: the request tool filter keys on this marker before the model sees
+	// any tools, so a continuation that lost it would offer the whole
+	// subagent_* family again.
+	hostCtx := tool.WithSubagentRun(withoutExplicitSkills(ctx), true)
 	if strings.TrimSpace(record.AgentKind) == "fork" {
 		hostCtx = tool.WithForkChild(hostCtx, true)
 	} else if strings.TrimSpace(record.AgentKind) == "typed" {
