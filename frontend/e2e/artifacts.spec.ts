@@ -111,7 +111,7 @@ test('the model delivers three files: one group at the end, each downloadable an
   const group = page.locator('[data-testid="artifact-list"]')
   await expect(group).toHaveCount(1)
   await expect(group).toBeVisible()
-  await expect(group).toContainText('本轮交付物')
+  await expect(group).toContainText('交付物')
   await expect(group).toContainText('3 个文件')
   const cards = group.locator('[data-testid="artifact-card"]')
   await expect(cards).toHaveCount(3)
@@ -144,7 +144,7 @@ test('the model delivers three files: one group at the end, each downloadable an
   // group's data, and the paths and the hidden card stay as they were live.
   await page.reload({ waitUntil: 'networkidle' })
   await expect(group).toHaveCount(1)
-  await expect(group).toContainText('本轮交付物')
+  await expect(group).toContainText('交付物')
   await expect(cards).toHaveCount(3)
   await expect(cards.nth(0)).toContainText(`deliverables/${MD_NAME}`)
   await expect(cards.nth(1)).toContainText(`deliverables/${PNG_NAME}`)

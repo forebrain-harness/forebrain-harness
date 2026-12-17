@@ -291,20 +291,25 @@ test('handing the plan to another model approves with the row on the wire and th
   // The level screen, then the decision: the hand-off carries the level the
   // user picked, and the question names the executor it is about (plan 310).
   const effort = page.locator('[data-testid="exit-plan-effort-option"]')
-  // This row configures no level of its own, so the screen offers the
-  // catalog's low/high/max in the chip's order and no 「默认」 row (owner
-  // 2026-12-03): three levels, and it opens on 高 — the one nearest medium.
-  await expect(effort).toHaveCount(3)
-  await expect(effort.first().locator('.elabel')).toHaveText('低')
-  await expect(effort.nth(1).locator('.elabel')).toHaveText('高')
-  await expect(effort.nth(1)).toHaveClass(/is-on/)
-  await expect(page.locator('[data-testid="exit-plan-effort-question"]')).toContainText('用哪档思考强度？')
+  // The second row is deepseek/deepseek-v4-pro, whose catalog entry pairs a
+  // toggle with low/high/max: a toggle beside levels is the off switch and
+  // puts 关闭 first (owner 2026-12-06), so the screen offers four rows and no
+  // 「默认」 row (owner 2026-12-03), and it opens on 高 — the one nearest
+  // medium.
+  await expect(effort).toHaveCount(4)
+  await expect(effort.nth(0).locator('.elabel')).toHaveText('关闭')
+  await expect(effort.nth(1).locator('.elabel')).toHaveText('低')
+  await expect(effort.nth(2).locator('.elabel')).toHaveText('高')
+  await expect(effort.nth(3).locator('.elabel')).toHaveText('极致')
+  await expect(effort.nth(2)).toHaveClass(/is-on/)
+  // The question names the executor the level is chosen for.
+  await expect(page.locator('[data-testid="exit-plan-effort-question"]')).toContainText('deepseek/deepseek-v4-pro 用哪档思考强度？')
   const approve = page.waitForRequest((req) => req.url().includes('/approve') && req.method() === 'POST')
-  await effort.nth(1).click()
+  await effort.nth(2).click()
   const body = await (await approve).postDataJSON()
   // The engine hands off by configured row id — two rows of one provider/model
   // are two executors — never without one, and names the level with it: the
-  // second row is 高, which the engine knows as 'high'.
+  // third row is 高, which the engine knows as 'high'.
   expect(body?.hand_off_model).toMatchObject({
     id: expect.any(String), provider: expect.any(String), model: expect.any(String),
     effort: 'high',
@@ -406,9 +411,10 @@ test('a review handed back is asked again in its own conversation: the continuat
   await expect(reviewer).toBeVisible()
   await reviewer.click()
   // A row that offers levels asks which one before anything is sent (plan
-  // 310). The screen has no 「默认」 row (owner 2026-12-03): its rows are the
-  // catalog's 低/高/极致, so the second row is 高 and the reviewer runs at 'high'.
-  await page.locator('[data-testid="exit-plan-effort-option"]').nth(1).click()
+  // 310). The screen has no 「默认」 row (owner 2026-12-03), and the first
+  // row's catalog entry pairs a toggle with low/high/max, so its rows are
+  // 关闭/低/高/极致: the third row is 高 and the reviewer runs at 'high'.
+  await page.locator('[data-testid="exit-plan-effort-option"]').nth(2).click()
   // The review runs as its own subagent and finishes into the planner; the
   // dock leaves until the planner asks again.
   await expect(dock).toHaveCount(0, { timeout: 180_000 })
