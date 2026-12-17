@@ -218,7 +218,7 @@ func (s configSectionSchema) storeSection() string {
 // The picker's tabs. A terminal is wide enough for three short headings, and
 // three is what keeps the 11 stored sections reachable without a filter.
 const (
-	configTabApproval = "Approval & sandbox"
+	configTabApproval = "Approval"
 	configTabSession  = "Session & memory"
 	configTabAgents   = "Agents & tools"
 )
@@ -250,12 +250,12 @@ var configSectionSchemas = []configSectionSchema{
 		}},
 	},
 	{
-		Name: "sandbox_workspace_write", Title: "Workspace sandbox", Tab: configTabApproval,
+		Name: "sandbox_workspace_write", Title: "Workspace write", Tab: configTabApproval,
 		Summary: "Control writable paths and network access.",
 		Fields: []configField{
 			{Path: "writable_roots", Label: "Extra writable roots", Kind: configFieldRows, List: true, Hint: "Add absolute paths outside the current workspace."},
-			{Path: "network_access", Label: "Network access", Kind: configFieldBool3, DefaultValue: "true", Group: "Network", Hint: "Allow sandboxed commands to access the network."},
-			{Path: "network_loopback", Label: "Loopback access", Kind: configFieldBool3, DefaultValue: "true", Group: "Network", Hint: "Let sandboxed commands reach 127.0.0.1 - a server they started - even with network access off."},
+			{Path: "network_access", Label: "Network access", Kind: configFieldBool3, DefaultValue: "true", Group: "Network", Hint: "Allow commands to access the network."},
+			{Path: "network_loopback", Label: "Loopback access", Kind: configFieldBool3, DefaultValue: "true", Group: "Network", Hint: "Let commands reach 127.0.0.1 - a server they started - even with network access off."},
 		},
 	},
 	{
@@ -274,8 +274,8 @@ var configSectionSchemas = []configSectionSchema{
 		Name: "batch", Title: "Batch projects", Tab: configTabApproval,
 		Summary: "Set the starting policy for new batch projects.",
 		Fields: []configField{{
-			Path: "sandbox_default", Label: "Enable sandbox", Kind: configFieldBool3, DefaultValue: "true",
-			Hint: "Existing batch projects keep their own sandbox policy.",
+			Path: "sandbox_default", Label: "Tasks limited to their own workspace", Kind: configFieldBool3, DefaultValue: "true",
+			Hint: "Existing batch projects keep their own setting.",
 		}},
 	},
 	{

@@ -60,7 +60,7 @@ describe('SettingsView', () => {
     expect(order).toEqual([
       'Appearance',
       'Session',
-      'Approval & sandbox',
+      'Approval',
       'Subagents',
       'Web tools',
       'Models',

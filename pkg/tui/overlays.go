@@ -755,28 +755,22 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 		if cmd := approvalShellCommand(o.req); cmd != "" {
 			writeLine("Command: %s", cmd)
 		}
-		// A command the sandbox refused carries the sandbox's own words for
-		// the refusal: the title has already asked the question the engine
-		// wraps them in, so the reason is given without that wrapping.
+		// A command that was refused carries the concrete reason it was
+		// blocked: the title has already asked the question, so the reason is
+		// given without the engine's wrapping sentence.
 		if denial := approvalSandboxDenial(o.req); denial != "" {
-			writeLine("The sandbox blocked it: %s", denial)
+			writeLine("This command was blocked: %s", denial)
 		} else if reason := strings.TrimSpace(o.req.Reason); reason != "" {
 			writeLine("Reason: %s", reason)
 		}
 		if desc := strings.TrimSpace(o.req.Description); desc != "" {
 			writeLine("Description: %s", desc)
 		}
-		if profile := strings.TrimSpace(o.req.SandboxProfile); profile != "" {
-			switch {
-			case o.req.ProfileElevation:
-				writeLine("Sandbox profile: %s → %s (this command only)", profile, strings.TrimSpace(o.req.RequestedProfile))
-			case sandboxAsk == sandboxModelAskedOutside:
-				// A yes takes the command out of every profile, so the line
-				// says where it goes rather than naming the one it leaves.
-				writeLine("Sandbox profile: %s → none (this command only)", profile)
-			default:
-				writeLine("Sandbox profile: %s", profile)
-			}
+		// A read-only worker's command: a yes widens this one call to write in
+		// the workspace. The same fact the web card states, in plain words —
+		// the reader is told what a yes grants, not the engine's profile names.
+		if o.req.ProfileElevation {
+			writeLine("A yes lets this one command write files in the workspace.")
 		}
 	} else {
 		for _, line := range approvalArgLines(o.req) {
@@ -981,19 +975,6 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 		}
 		if o.req.Description != "" {
 			writeLine("Description: %s", o.req.Description)
-		}
-		modeStr := string(o.req.PermissionMode)
-		if modeStr == "" {
-			modeStr = "n/a"
-		}
-		reason := strings.TrimSpace(o.req.PermissionReason)
-		if reason == "" {
-			reason = "n/a"
-		}
-		// A publish touches no shell, no file and no sandbox: the line would
-		// print "n/a (n/a)" under a question that has nothing to do with it.
-		if !isSkillPublishApproval(o.req) {
-			writeLine("Sandbox: %s (%s)", modeStr, reason)
 		}
 	}
 
@@ -2248,15 +2229,16 @@ func approvalSandboxAskOf(req turn.ToolApprovalRequest) (approvalSandboxAsk, str
 func approvalSandboxTitle(ask approvalSandboxAsk, path string) string {
 	switch ask {
 	case sandboxRetryWritesOnePath:
-		return "Let this command write " + path + " and retry inside the sandbox?"
+		return "Let this command write " + path + " and try again?"
 	case sandboxRetryReachesNetwork:
-		return "Let this command reach the network and retry inside the sandbox?"
+		return "Let this command reach the network and try again?"
 	case sandboxNotInvolved:
 		return "Run this command?"
 	default:
-		// The sandbox refused it, or the model asked: either way an approved
-		// retry runs on the host, outside every sandbox.
-		return "Run this command outside the sandbox?"
+		// The command was refused, or the model asked for more reach: either
+		// way an approved retry runs with the user's own access, which is the
+		// full-access posture the picker names.
+		return "Run this command with full access?"
 	}
 }
 

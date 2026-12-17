@@ -519,7 +519,7 @@ func TestBuildSurfaceToolApprovalRequestIncludesSandboxDenialReason(t *testing.T
 		t.Fatalf("CreateRun error: %v", err)
 	}
 	act, err := actions.CreatePending(ctx, "s1", "shell", map[string]any{
-		"command": "go test ./...", "justification": "The sandbox blocked this command: listen tcp 127.0.0.1:0: bind: operation not permitted. Allow it to run outside the sandbox?",
+		"command": "go test ./...", "justification": "This command was blocked: listen tcp 127.0.0.1:0: bind: operation not permitted. Allow it to run with full access?",
 		"sandbox_denial_reason": "listen tcp 127.0.0.1:0: bind: operation not permitted",
 	})
 	if err != nil {
@@ -527,7 +527,7 @@ func TestBuildSurfaceToolApprovalRequestIncludesSandboxDenialReason(t *testing.T
 	}
 	if err := runs.SetWaitingAction(ctx, run.ID, state.Wait{
 		RunID: run.ID, ActionID: act.ID, ToolName: "shell",
-		ToolInputJSON: `{"command":"go test ./...","justification":"The sandbox blocked this command: listen tcp 127.0.0.1:0: bind: operation not permitted. Allow it to run outside the sandbox?","sandbox_denial_reason":"listen tcp 127.0.0.1:0: bind: operation not permitted"}`,
+		ToolInputJSON: `{"command":"go test ./...","justification":"This command was blocked: listen tcp 127.0.0.1:0: bind: operation not permitted. Allow it to run with full access?","sandbox_denial_reason":"listen tcp 127.0.0.1:0: bind: operation not permitted"}`,
 	}); err != nil {
 		t.Fatalf("SetWaitingAction error: %v", err)
 	}
@@ -536,7 +536,7 @@ func TestBuildSurfaceToolApprovalRequestIncludesSandboxDenialReason(t *testing.T
 	if err != nil {
 		t.Fatalf("buildSurfaceToolApprovalRequest error: %v", err)
 	}
-	want := "The sandbox blocked this command: listen tcp 127.0.0.1:0: bind: operation not permitted. Allow it to run outside the sandbox?"
+	want := "This command was blocked: listen tcp 127.0.0.1:0: bind: operation not permitted. Allow it to run with full access?"
 	if req == nil || req.Reason != want {
 		t.Fatalf("approval reason = %#v, want %q", req, want)
 	}
@@ -4322,9 +4322,9 @@ func TestApprovalOverlayNetworkOnlyPermissionRequestNamesTheNetwork(t *testing.T
 
 // TestApprovalOverlaySkillPublishAsksAboutTheSkill pins the publish panel (plan
 // 425 D6): a title for the skill, the question and the note in the body, and an
-// Explain pane that adds the one fact the answer turns on. The tool's name, its
-// JSON rows and the "Sandbox: n/a (n/a)" line every other tool's pane carries
-// are all absent — a publish touches none of that.
+// Explain pane that adds the one fact the answer turns on. The tool's name and
+// its JSON rows are all absent — a publish touches none of that. (The raw
+// "Sandbox:" mode line the explain pane once carried is gone for every tool.)
 func TestApprovalOverlaySkillPublishAsksAboutTheSkill(t *testing.T) {
 	req := withServiceDecisions(turn.ToolApprovalRequest{
 		ToolName:      "skill_publish",
@@ -4502,7 +4502,7 @@ func TestApprovalOverlay_DescriptionRenderedWhenSet(t *testing.T) {
 }
 
 func TestApprovalOverlay_ShellApprovalReasonExplainsSandboxEscalation(t *testing.T) {
-	reason := "The sandbox blocked this command: listen tcp 127.0.0.1:0: bind: operation not permitted. Allow it to run outside the sandbox?"
+	reason := "This command was blocked: listen tcp 127.0.0.1:0: bind: operation not permitted. Allow it to run with full access?"
 	req := turn.ToolApprovalRequest{
 		ToolName:      "Bash",
 		ToolInputJSON: `{"command":"go test ./... -count=1","sandbox_permissions":"require_escalated"}`,
@@ -4513,10 +4513,71 @@ func TestApprovalOverlay_ShellApprovalReasonExplainsSandboxEscalation(t *testing
 	// The reason is folded at word boundaries, so it is read back with its
 	// folds as the spaces they replaced.
 	plain := strings.Join(strings.Fields(stripANSI(strings.Join(lines, "\n"))), " ")
-	for _, want := range []string{"Reason: The sandbox blocked this command", "127.0.0.1:0", "outside the sandbox?"} {
+	for _, want := range []string{"Reason: This command was blocked", "127.0.0.1:0", "full access?"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("sandbox escalation reason missing %q from overlay:\n%s", want, plain)
 		}
+	}
+}
+
+// TestApprovalOverlay_SandboxAsksSpeakPlainly pins the shell escalation panel
+// (owner 2026-12-16): the question names what a yes grants in the picker's own
+// words — full access, one write path, the network — and neither the sandbox
+// concept nor the engine's profile names appear anywhere on the panel.
+func TestApprovalOverlay_SandboxAsksSpeakPlainly(t *testing.T) {
+	cases := []struct {
+		name      string
+		inputJSON string
+		reason    string
+		wantTitle string
+	}{
+		{
+			name:      "the model asked for more reach",
+			inputJSON: `{"command":"echo gate-approve","sandbox_permissions":"require_escalated"}`,
+			reason:    "explore approval overlay",
+			wantTitle: "Run this command with full access?",
+		},
+		{
+			name:      "a refused command retries on the host",
+			inputJSON: `{"command":"go test ./...","sandbox_permissions":"require_escalated","approval_reason":"sandbox_denied","sandbox_denial_reason":"listen tcp 127.0.0.1:0: bind: operation not permitted"}`,
+			wantTitle: "Run this command with full access?",
+		},
+		{
+			name:      "a scoped retry gains one write path",
+			inputJSON: `{"command":"cp x /tmp/out","scoped_sandbox_retry":true,"additional_permissions":{"file_system":{"entries":[{"access":"write","path":{"path":"/tmp/out"}}]}}}`,
+			wantTitle: "Let this command write /tmp/out and try again?",
+		},
+		{
+			name:      "a scoped retry gains the network",
+			inputJSON: `{"command":"curl example.com","scoped_sandbox_retry":true,"additional_permissions":{"network":{"enabled":true}}}`,
+			wantTitle: "Let this command reach the network and try again?",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := turn.ToolApprovalRequest{ToolName: "Bash", ToolInputJSON: tc.inputJSON, Reason: tc.reason}
+			overlay := newApprovalOverlay(context.Background(), io.Discard, nil, withServiceDecisions(req), nil)
+			lines, _ := overlay.buildApprovalContent(120)
+			plain := strings.Join(strings.Fields(stripANSI(strings.Join(lines, "\n"))), " ")
+			if !strings.Contains(plain, tc.wantTitle) {
+				t.Fatalf("title %q missing from panel:\n%s", tc.wantTitle, plain)
+			}
+			if strings.Contains(strings.ToLower(plain), "sandbox") {
+				t.Fatalf("panel exposed the sandbox concept:\n%s", plain)
+			}
+		})
+	}
+	// A read-only worker's command: the panel states what a yes grants without
+	// naming the engine's profiles.
+	req := turn.ToolApprovalRequest{ToolName: "Bash", ToolInputJSON: `{"command":"touch out.txt"}`, ProfileElevation: true}
+	overlay := newApprovalOverlay(context.Background(), io.Discard, nil, withServiceDecisions(req), nil)
+	lines, _ := overlay.buildApprovalContent(120)
+	plain := strings.Join(strings.Fields(stripANSI(strings.Join(lines, "\n"))), " ")
+	if !strings.Contains(plain, "A yes lets this one command write files in the workspace.") {
+		t.Fatalf("elevation fact missing from panel:\n%s", plain)
+	}
+	if strings.Contains(strings.ToLower(plain), "sandbox") {
+		t.Fatalf("elevation panel exposed the sandbox concept:\n%s", plain)
 	}
 }
 

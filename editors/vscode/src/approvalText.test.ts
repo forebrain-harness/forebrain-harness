@@ -35,10 +35,10 @@ test('the headline says whether an approved command leaves the sandbox, read fro
   const scopedWrite: ApprovalPayload = { command: 'cp bin/forebrain /tmp/out', sandbox_permissions: 'with_additional_permissions', scoped_sandbox_retry: true, additional_permissions: { file_system: { entries: [{ path: { type: 'path', path: '/tmp/out' }, access: 'write' }] } } };
   const scopedNetwork: ApprovalPayload = { command: 'curl example.com', sandbox_permissions: 'with_additional_permissions', scoped_sandbox_retry: true, additional_permissions: { network: { enabled: true } } };
 
-  assert.match(approvalHeadline(command, blocked, l10n), /^Forebrain wants to run this command outside the sandbox/);
-  assert.match(approvalHeadline(command, requested, l10n), /^Forebrain wants to run this command outside the sandbox/);
-  assert.equal(approvalHeadline(command, scopedWrite, l10n), 'Forebrain wants to let this command write /tmp/out and retry inside the sandbox');
-  assert.match(approvalHeadline(command, scopedNetwork, l10n), /retry inside the sandbox$/);
+  assert.match(approvalHeadline(command, blocked, l10n), /^Forebrain wants to run this command with full access/);
+  assert.match(approvalHeadline(command, requested, l10n), /^Forebrain wants to run this command with full access/);
+  assert.equal(approvalHeadline(command, scopedWrite, l10n), 'Forebrain wants to let this command write /tmp/out and try again');
+  assert.match(approvalHeadline(command, scopedNetwork, l10n), /try again$/);
   // Without the row, nothing on the frame says where the command would run.
   assert.equal(approvalHeadline(command, {}, l10n), 'Forebrain wants to run this command');
 });

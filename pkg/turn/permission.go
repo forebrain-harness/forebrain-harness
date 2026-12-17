@@ -58,11 +58,11 @@ func sandboxInWords(mode string) string {
 	case appcfg.SandboxModeWorkspaceWrite:
 		return "commands can read and edit files in the workspace"
 	case appcfg.SandboxModeDangerFullAccess:
-		return "commands run without a sandbox"
+		return "commands run with full access"
 	case "":
-		return "no sandbox is configured"
+		return "no file limit is configured"
 	}
-	return fmt.Sprintf("the %s permission profile decides what commands can reach", strings.TrimSpace(mode))
+	return fmt.Sprintf("the %s file limit decides what commands can reach", strings.TrimSpace(mode))
 }
 
 func approvalInWords(mode string) string {
@@ -162,8 +162,8 @@ func PermissionsUsage(presetPicker bool) string {
 		return head + rules
 	}
 	return head +
-		"  Bare /permissions opens the preset picker, which selects the sandbox and\n" +
-		"  when Forebrain Harness asks for approval together. /sandbox reports the result.\n" +
+		"  Bare /permissions opens the preset picker, which selects what Forebrain Harness\n" +
+		"  may do and when it asks for approval together.\n" +
 		rules
 }
 

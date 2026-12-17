@@ -47,13 +47,13 @@ describe('usePendingActions approvalDecisionLabel', () => {
       ['apply_patch', 'accept', '应用'],
       ['apply_patch', 'accept_for_session', '本会话不再问'],
       ['apply_patch', 'cancel', '不要应用'],
-      // Commands: run, remember by scope, outside the sandbox.
+      // Commands: run, remember by scope, with full access.
       ['shell', 'accept', '运行'],
       ['shell', 'accept_for_session', '这类命令不再问'],
       ['shell', 'accept_and_remember', '以后都不再问'],
       ['shell', 'accept_with_execpolicy_amendment', '这类命令不再问'],
       ['shell', 'cancel', '不要运行'],
-      ['shell_outside_sandbox', 'accept', '在沙箱外运行'],
+      ['shell_outside_sandbox', 'accept', '以完全访问运行'],
       ['shell_outside_sandbox', 'cancel', '不要运行'],
       // A permission request.
       ['request_permissions', 'grant_for_turn', '本轮允许'],
@@ -134,7 +134,7 @@ describe('usePendingActions approvalDecisionLabel', () => {
     setLocale('en')
     expect(label('accept', 'file_write')).toBe('Write')
     expect(label('accept', 'file_write', { removed: 3 })).toBe('Overwrite')
-    expect(label('accept', 'shell_outside_sandbox')).toBe('Run outside the sandbox')
+    expect(label('accept', 'shell_outside_sandbox')).toBe('Run with full access')
     expect(label('cancel', 'protected_read')).toBe("Don't read")
     expect(label('decline', 'memory_note')).toBe("Don't keep it")
     expect(label('accept', 'skill_publish')).toBe('Publish')

@@ -523,22 +523,22 @@ Include:
 Be concise, structured, and focused on helping the next LLM seamlessly continue the work.`;
 const MODELS = ['deepseek-v4-flash','deepseek-v4-pro','glm-5.3','glm-5.3-air','qwen3:32b'];
 const PRESETS = [
-  ['workspace_write','工作区写入','可以读写当前工作区的文件并运行命令；修改工作区外的文件需要审批。'],
+  ['workspace_write','工作区可写','可以读写当前工作区的文件并运行命令；修改工作区外的文件需要审批。'],
   ['full_access','完全访问','可以修改工作区外的文件并访问互联网，无需审批。谨慎使用。'],
 ];
 
 const FORMS = {
   approval: [
     G('preset','审批预设','',[F('@preset','预设','preset')],{preset:true,note:'只对办公创作、创意编程项目生效'}),
-    G('sww','沙箱可写工作区','',[
+    G('sww','工作区可写','',[
       F('sandbox_workspace_write.writable_roots','额外可写目录','list',{ph:'/绝对/路径',add:'添加目录'}),
       F('sandbox_workspace_write.network_access','允许联网','bool',{def:true}),
-      F('sandbox_workspace_write.network_loopback','允许回环访问','bool',{def:true,hint:'断网时仍允许沙箱命令访问 127.0.0.1（沙箱自己启动的服务）'}),
+      F('sandbox_workspace_write.network_loopback','允许回环访问','bool',{def:true,hint:'断网时仍允许命令访问 127.0.0.1（命令自己启动的服务）'}),
     ],{when:d => d['@preset'] === 'workspace_write'}),
-    G('batch','跑批项目','',[F('batch.sandbox_default','启用沙箱','bool',{def:true})],{keepLabel:true}),
+    G('batch','跑批项目','',[F('batch.sandbox_default','任务仅限自己的工作区','bool',{def:true})],{keepLabel:true}),
   ],
   projbatch: [
-    G('pbatch','启用沙箱','',[F('project.batch_sandbox','启用沙箱','bool',{def:true})]),
+    G('pbatch','任务仅限自己的工作区','',[F('project.batch_sandbox','任务仅限自己的工作区','bool',{def:true})]),
   ],
   subagents: [
     G('sa','子代理','',[

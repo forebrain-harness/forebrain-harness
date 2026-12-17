@@ -1894,7 +1894,7 @@ func handleLSPRecommendation(renderer *Renderer, selector Selector, state *strea
 		{Label: "Server", Value: rec.DisplayName + " (" + strings.Join(rec.Languages, ", ") + ")"},
 		{Label: "Found", Value: found},
 		{Label: "Triggered by", Value: rec.TriggerExtension + " files"},
-		{Label: "Runs", Value: "in this trusted project, outside the sandbox"},
+		{Label: "Runs", Value: "in this trusted project, on this machine"},
 	}
 	primaryAction, primaryChoice := "Yes, enable", event.LSPChoiceEnable
 	defaultIdx := 0

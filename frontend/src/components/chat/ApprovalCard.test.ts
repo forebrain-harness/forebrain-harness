@@ -217,10 +217,10 @@ describe('ApprovalCard', () => {
       payload: {
         command: 'cp bin/forebrain ~/.local/bin/', sandbox_permissions: 'require_escalated', approval_reason: 'sandbox_denied',
         sandbox_denial_reason: 'write outside project roots', force_tool_approval: true,
-        justification: 'The sandbox blocked this command: write outside project roots. Allow it to run outside the sandbox?',
+        justification: 'This command was blocked: write outside project roots. Allow it to run with full access?',
       },
       decisions: ['accept', 'accept_for_session', 'cancel'],
-      question: '沙箱拦下了这条命令，要在沙箱外运行吗？', facts: ['沙箱拦下了这条命令', 'write outside project roots'], buttons: ['在沙箱外运行', '这类命令不再问', '不要运行'],
+      question: '这条命令被拦下了，要以完全访问运行吗？', facts: ['这条命令被拦下了', 'write outside project roots'], buttons: ['以完全访问运行', '这类命令不再问', '不要运行'],
     },
     {
       id: 'act-sandbox-scoped', kind: 'shell',
@@ -228,10 +228,10 @@ describe('ApprovalCard', () => {
         command: 'cp bin/forebrain /tmp/out', approval_reason: 'sandbox_denied', scoped_sandbox_retry: true,
         sandbox_denial_reason: 'write outside project roots',
         additional_permissions: { file_system: { entries: [{ path: { type: 'path', path: '/tmp/out' }, access: 'write' }] } },
-        justification: 'The sandbox blocked writing to /tmp/out. Allow this command to write only there?',
+        justification: 'This command was blocked from writing to /tmp/out. Allow it to write only there?',
       },
       decisions: ['accept', 'accept_for_session', 'cancel'],
-      question: '沙箱拦下了这条命令，允许它写 /tmp/out、在沙箱里重试吗？', facts: ['可写 /tmp/out'], buttons: ['允许写入', '这类命令不再问', '不要运行'],
+      question: '这条命令被拦下了，允许它写 /tmp/out 并重试吗？', facts: ['可写 /tmp/out'], buttons: ['允许写入', '这类命令不再问', '不要运行'],
     },
     {
       id: 'act-permissions', kind: 'request_permissions',

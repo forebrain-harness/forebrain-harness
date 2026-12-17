@@ -9303,7 +9303,7 @@ func buildLSPList(b *panelBuilder, panel *uiPanel, spinner string) {
 	if len(b.body) > 0 {
 		b.blank()
 	}
-	b.text(panelIndent, "Servers run on this machine outside the sandbox, only in trusted projects.", nil)
+	b.text(panelIndent, "Servers run on this machine, only in trusted projects.", nil)
 	for _, note := range snap.ProjectNotes {
 		b.text(panelIndent, "Project file: "+note, nil)
 	}

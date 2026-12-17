@@ -50,7 +50,7 @@ func TestSandboxDenialReasonUsesConcreteDeniedOutputLine(t *testing.T) {
 		t.Fatalf("sandboxDenialReason() = %q, want %q", got, want)
 	}
 	reason := sandboxRetryApprovalReason(want)
-	for _, part := range []string{"sandbox blocked", "127.0.0.1:0", "outside the sandbox"} {
+	for _, part := range []string{"was blocked", "127.0.0.1:0", "full access"} {
 		if !strings.Contains(reason, part) {
 			t.Fatalf("approval reason %q does not contain %q", reason, part)
 		}
@@ -98,7 +98,7 @@ func TestSandboxRetryApprovalPreservesAttemptAndConcreteReason(t *testing.T) {
 		t.Fatalf("sandbox denial reason = %q, want %q", got, denial)
 	}
 	justification, _ := waitPayload["justification"].(string)
-	for _, want := range []string{"sandbox blocked", "127.0.0.1:0", "outside the sandbox"} {
+	for _, want := range []string{"was blocked", "127.0.0.1:0", "full access"} {
 		if !strings.Contains(justification, want) {
 			t.Fatalf("justification %q missing %q", justification, want)
 		}

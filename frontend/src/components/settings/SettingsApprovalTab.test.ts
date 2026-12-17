@@ -6,8 +6,8 @@ import { setLocale } from '@/locales'
 import { mountSettingsTab } from './form/settingsTestHost'
 import SettingsApprovalTab from './SettingsApprovalTab.vue'
 
-/** The approval-and-sandbox tab (plan 191 §0.12, §4.3): the preset with its two
- * described choices, the sandbox group that unfolds only while 默认 is chosen,
+/** The approval tab (plan 191 §0.12, §4.3): the preset with its two
+ * described choices, the workspace-write group that unfolds only while 默认 is chosen,
  * and the batch project group whose lone switch keeps its name. */
 describe('SettingsApprovalTab', () => {
   beforeEach(() => {
@@ -42,7 +42,7 @@ describe('SettingsApprovalTab', () => {
     const wrapper = await mountTab()
     expect(wrapper.find('h2').exists()).toBe(false)
     expect(wrapper.find('.forebrain-card').exists()).toBe(false)
-    // The prototype's three groups: 审批预设, 沙箱可写工作区, 跑批项目.
+    // The prototype's three groups: 审批预设, 工作区可写, 跑批项目.
     expect(wrapper.findAll('.settings-group').map((group) => group.attributes('data-group'))).toEqual([
       'preset',
       'sww',
@@ -56,7 +56,7 @@ describe('SettingsApprovalTab', () => {
     expect(radios).toHaveLength(2)
     expect(radios.map((radio) => radio.attributes('aria-checked'))).toEqual(['true', 'false'])
     expect(wrapper.findAll('.settings-radio').map((row) => row.text())).toEqual([
-      '工作区写入可以读写当前工作区的文件并运行命令；修改工作区外的文件需要审批。',
+      '工作区可写可以读写当前工作区的文件并运行命令；修改工作区外的文件需要审批。',
       '完全访问可以修改工作区外的文件并访问互联网，无需审批。谨慎使用。',
     ])
     const preset = wrapper.find('[data-group="preset"]')
@@ -67,7 +67,7 @@ describe('SettingsApprovalTab', () => {
   it('unfolds the sandbox group under 默认 and folds it the moment 完全访问 is chosen', async () => {
     const wrapper = await mountTab()
     expect(wrapper.find('[data-group="sww"]').exists()).toBe(true)
-    expect(wrapper.find('[data-group="sww"]').find('h3').text()).toBe('沙箱可写工作区')
+    expect(wrapper.find('[data-group="sww"]').find('h3').text()).toBe('工作区可写')
     expect(wrapper.find('[data-field="sandbox_workspace_write.network_access"]').exists()).toBe(true)
     expect(wrapper.find('[data-field="sandbox_workspace_write.network_loopback"]').exists()).toBe(true)
 
@@ -111,6 +111,6 @@ describe('SettingsApprovalTab', () => {
     expect(batch.exists()).toBe(true)
     expect(batch.find('h3').text()).toBe('跑批项目')
     // The one single-field group the prototype draws with a row name (§0.5).
-    expect(batch.find('[data-field="batch.sandbox_default"]').find('b').text()).toBe('启用沙箱')
+    expect(batch.find('[data-field="batch.sandbox_default"]').find('b').text()).toBe('任务仅限自己的工作区')
   })
 })

@@ -163,15 +163,15 @@ describe('ProjectOverview', () => {
   })
 
   it('offers the sandbox switch to a batch project, and only where a sandbox exists', async () => {
-    // 启用沙箱 belongs to a batch project's settings (plans/216 §3.6): it starts
+    // 任务仅限自己的工作区 belongs to a batch project's settings (plans/216 §3.6): it starts
     // at the install's default and is the project's own from then on.
     const batch = await mountTab({ projectType: 'batch', batchSandbox: true })
     const batchSwitches = batch.findAll('[role="switch"]')
-    expect(batchSwitches.map((row) => row.attributes('aria-label'))).toContain('启用沙箱')
+    expect(batchSwitches.map((row) => row.attributes('aria-label'))).toContain('任务仅限自己的工作区')
     expect(batch.text()).toContain('任务只能读写自己的工作区')
 
     // Turning it off is a change the form saves with the rest of the settings.
-    const index = batchSwitches.findIndex((row) => row.attributes('aria-label') === '启用沙箱')
+    const index = batchSwitches.findIndex((row) => row.attributes('aria-label') === '任务仅限自己的工作区')
     await batchSwitches[index].trigger('click')
     await batch.find('form').trigger('submit')
     await flushPromises()
@@ -181,11 +181,11 @@ describe('ProjectOverview', () => {
     // decide, because every batch task runs with full access there.
     vi.mocked(forebrainApi.approvalPresetsVisible).mockResolvedValue(false)
     const sandboxless = await mountTab({ projectType: 'batch', batchSandbox: true })
-    expect(sandboxless.findAll('[role="switch"]').map((row) => row.attributes('aria-label'))).not.toContain('启用沙箱')
+    expect(sandboxless.findAll('[role="switch"]').map((row) => row.attributes('aria-label'))).not.toContain('任务仅限自己的工作区')
 
     // And a project of another kind never shows it, whatever the machine has.
     const coding = await mountTab({ projectType: 'coding' })
-    expect(coding.findAll('[role="switch"]').map((row) => row.attributes('aria-label'))).not.toContain('启用沙箱')
+    expect(coding.findAll('[role="switch"]').map((row) => row.attributes('aria-label'))).not.toContain('任务仅限自己的工作区')
   })
 
   it('offers no trust control at all for a batch project', async () => {

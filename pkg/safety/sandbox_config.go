@@ -235,7 +235,7 @@ type DeniedError struct {
 	Result CommandResult
 }
 
-func (e *DeniedError) Error() string { return "sandbox denied command" }
+func (e *DeniedError) Error() string { return "command blocked" }
 
 func (e *UnavailableError) Error() string {
 	if e == nil || e.Reason == "" {

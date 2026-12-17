@@ -206,12 +206,12 @@ describe('approvalGates', () => {
     expect(approvalFacts('shell_outside_sandbox', {
       approval_reason: 'sandbox_denied',
       sandbox_denial_reason: 'listen tcp 127.0.0.1:0: bind: operation not permitted',
-      justification: 'The sandbox blocked this command: listen tcp 127.0.0.1:0: bind: operation not permitted. Allow it to run outside the sandbox?',
+      justification: 'This command was blocked: listen tcp 127.0.0.1:0: bind: operation not permitted. Allow it to run with full access?',
     }).facts).toEqual([
-      '沙箱拦下了这条命令',
+      '这条命令被拦下了',
       'listen tcp 127.0.0.1:0: bind: operation not permitted',
     ])
-    expect(approvalFacts('shell_outside_sandbox', { approval_reason: 'sandbox_denied' }).facts).toEqual(['沙箱拦下了这条命令'])
+    expect(approvalFacts('shell_outside_sandbox', { approval_reason: 'sandbox_denied' }).facts).toEqual(['这条命令被拦下了'])
     // The scoped retry the engine writes: the scope it would gain, and — since
     // the engine also names the denial it is retrying — no second sentence.
     const scoped = {
@@ -221,7 +221,7 @@ describe('approvalGates', () => {
       additional_permissions: {
         file_system: { entries: [{ path: { type: 'path', path: '/tmp/out' }, access: 'write' }] },
       },
-      justification: 'The sandbox blocked writing to /tmp/out. Allow this command to write only there?',
+      justification: 'This command was blocked from writing to /tmp/out. Allow it to write only there?',
     }
     expect(approvalFacts('shell_outside_sandbox', scoped).facts).toEqual(['可写 /tmp/out'])
     // …and the network the sandbox removed is asked for alone, the same way.
@@ -230,10 +230,10 @@ describe('approvalGates', () => {
       scoped_sandbox_retry: true,
       sandbox_denial_reason: 'dial tcp 93.184.216.34:443: connect: operation not permitted',
       additional_permissions: { network: { enabled: true } },
-      justification: 'The sandbox blocked the network for this command. Allow it to reach the network only?',
+      justification: 'This command was blocked from reaching the network. Allow it to reach the network only?',
     }
     expect(approvalFacts('shell_outside_sandbox', networkScoped).facts).toEqual(['可访问网络'])
-    expect(approvalQuestion('shell_outside_sandbox', 'shell', { approval_reason: 'sandbox_denied' })).toBe('沙箱拦下了这条命令，要在沙箱外运行吗？')
+    expect(approvalQuestion('shell_outside_sandbox', 'shell', { approval_reason: 'sandbox_denied' })).toBe('这条命令被拦下了，要以完全访问运行吗？')
   })
 
   it('reads a permission entry\'s location out of the object the engine marshals', () => {
@@ -412,7 +412,7 @@ describe('approvalGates', () => {
     // slot stays empty rather than restating it in a second sentence.
     expect(approvalFacts('shell_outside_sandbox', {
       sandbox_denial_reason: 'write outside roots',
-      justification: 'The sandbox blocked this command: write outside roots. Allow it to run outside the sandbox?',
+      justification: 'This command was blocked: write outside roots. Allow it to run with full access?',
     }).rationale).toBeUndefined()
     // An escalation the engine never refused has no denial reason to render, so
     // the sentence the model wrote for it is all the card has to go on — and

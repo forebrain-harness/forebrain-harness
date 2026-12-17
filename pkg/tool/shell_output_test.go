@@ -543,7 +543,7 @@ func TestSandboxRetryOffersTheNetworkAlone(t *testing.T) {
 
 // End to end through the real platform sandbox: a write the sandbox refuses,
 // with policy that already authorizes the command, must complete rather than
-// come back as `sandbox denied command`.
+// come back as `command blocked`.
 func TestSandboxDeniedCommandRunsAfterPolicyAuthorizesTheRetry(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {

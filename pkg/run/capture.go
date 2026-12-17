@@ -575,7 +575,7 @@ func capturePermissionError(mode string) error {
 }
 
 func captureSandboxDeniedError(mode string) error {
-	return fmt.Errorf("the sandbox refused to read the display for the %s capture and this session cannot ask for an exception", mode)
+	return fmt.Errorf("the display read for the %s capture was refused and this session cannot ask for an exception", mode)
 }
 
 func captureNoBinaryError(mode string, shape captureShape, lookErr error) error {

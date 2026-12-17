@@ -82,13 +82,13 @@ export function approvalHeadline(pending: PendingApproval, payload: ApprovalPayl
   }
   switch (sandboxAskOf(payload)) {
     case 'outside':
-      return l10n.t('Forebrain wants to run this command outside the sandbox: the sandbox blocked it');
+      return l10n.t('Forebrain wants to run this command with full access: it was blocked');
     case 'outside_requested':
-      return l10n.t('Forebrain wants to run this command outside the sandbox');
+      return l10n.t('Forebrain wants to run this command with full access');
     case 'write_once':
-      return l10n.t('Forebrain wants to let this command write {0} and retry inside the sandbox', writePath(payload));
+      return l10n.t('Forebrain wants to let this command write {0} and try again', writePath(payload));
     case 'network_once':
-      return l10n.t('Forebrain wants to let this command reach the network and retry inside the sandbox');
+      return l10n.t('Forebrain wants to let this command reach the network and try again');
     default:
   }
   const tool = pending.toolName.trim().toLowerCase();

@@ -126,7 +126,7 @@ test('a new pending approval warns with Approve, Deny and Open panel while the p
   h.approvals.dispose();
 });
 
-test('a command the sandbox blocked is announced as leaving the sandbox, read from the pending row', async () => {
+test('a command that was blocked is announced as running with full access, read from the pending row', async () => {
   // The socket frame carries no payload; whether an approved command runs on
   // the host is in the stored row, and the headline must not leave it out.
   const h = makeHarness({
@@ -142,7 +142,7 @@ test('a command the sandbox blocked is announced as leaving the sandbox, read fr
   await flush();
 
   assert.equal(h.calls.length, 1);
-  assert.match(h.calls[0].message, /outside the sandbox/);
+  assert.match(h.calls[0].message, /with full access/);
   assert.ok(h.getPaths.includes('/api/actions?status=pending&session_id=session-1&limit=50'), h.getPaths.join('\n'));
   h.approvals.dispose();
 });

@@ -939,7 +939,7 @@ func mergeGlobDepth(current, incoming *int) *int {
 }
 
 func sandboxDeniedCommandError(res safety.CommandResult, reason string) error {
-	parts := []string{"sandbox denied command: " + strings.TrimSpace(reason)}
+	parts := []string{"command blocked: " + strings.TrimSpace(reason)}
 	if stdout := strings.TrimSpace(res.Stdout); stdout != "" {
 		parts = append(parts, "stdout:\n"+stdout)
 	}
@@ -976,7 +976,7 @@ func requestSandboxRetryApproval(ctx context.Context, st *State, rt *AgentToolRu
 		}}
 		payload["sandbox_permissions"] = string(safety.SandboxPermissionsWithAdditionalPermissions)
 		payload["additional_permissions"] = additional
-		payload["justification"] = "The sandbox blocked writing to " + path + ". Allow this command to write only there?"
+		payload["justification"] = "This command was blocked from writing to " + path + ". Allow it to write only there?"
 		payload["scoped_sandbox_retry"] = true
 	} else if safety.IsNetworkDenial(decision, res) {
 		// The network the sandbox removed is one permission too (owner
@@ -985,7 +985,7 @@ func requestSandboxRetryApproval(ctx context.Context, st *State, rt *AgentToolRu
 		// grant more than the command needs.
 		payload["sandbox_permissions"] = string(safety.SandboxPermissionsWithAdditionalPermissions)
 		payload["additional_permissions"] = &safety.RequestPermissionProfile{Network: safety.NewNetworkPermissionProfile(true)}
-		payload["justification"] = "The sandbox blocked the network for this command. Allow it to reach the network only?"
+		payload["justification"] = "This command was blocked from reaching the network. Allow it to reach the network only?"
 		payload["scoped_sandbox_retry"] = true
 	}
 	if len(req.prefixRule) > 0 {
@@ -1082,11 +1082,11 @@ func sandboxAttemptCompletionOutput(res safety.CommandResult, decision safety.Sa
 
 func sandboxRetryApprovalReason(denialReason string) string {
 	detail := strings.TrimSpace(strings.Join(strings.Fields(denialReason), " "))
-	if detail == "" || detail == "sandbox rejected the command" {
-		return "The sandbox blocked this command. Allow it to run outside the sandbox?"
+	if detail == "" || detail == "no further detail is available" {
+		return "This command was blocked. Allow it to run with full access?"
 	}
 	detail = strings.TrimRight(detail, ".?!")
-	return "The sandbox blocked this command: " + detail + ". Allow it to run outside the sandbox?"
+	return "This command was blocked: " + detail + ". Allow it to run with full access?"
 }
 
 // sandboxRetryApprovalAllowed reports whether a command the sandbox denied may
@@ -1127,7 +1127,7 @@ func sandboxDenialReason(decision safety.SandboxDecision, res safety.CommandResu
 	}
 	reason := strings.Join(parts, "; ")
 	if reason == "" {
-		reason = "sandbox rejected the command"
+		reason = "no further detail is available"
 	}
 	if len(reason) > maxReasonLen {
 		reason = reason[:maxReasonLen-3] + "..."

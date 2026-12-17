@@ -760,7 +760,7 @@ func TestConfigPanelListsEverySection(t *testing.T) {
 }
 
 // With no sandbox the panel lists nothing about approvals: the whole
-// "Approval & sandbox" tab is gone with its two sections, and naming one of them directly
+// "Approval" tab is gone with its two sections, and naming one of them directly
 // is answered like any other unknown section (owner 2026-10-31, plan 215 §3.4).
 func TestConfigPanelHidesTheApprovalSectionsWithoutASandbox(t *testing.T) {
 	restore := safety.SetSandboxAvailableForTest(false)
@@ -935,7 +935,7 @@ func TestConfigPanelWritesOnEnterForEveryRowKind(t *testing.T) {
 			name: "rows", section: "sandbox_workspace_write",
 			stored: map[string]string{"sandbox_workspace_write": `{"writable_roots":["/a"]}`},
 			steps: []richStep{
-				{label: "Workspace sandbox", ok: true},
+				{label: "Workspace write", ok: true},
 				{label: "Extra writable roots", ok: true},
 				{label: configAddRowLabel, ok: true},
 				{label: configNewTextRow, ok: true},
@@ -1251,7 +1251,7 @@ func TestConfigPanelDeleteConfirmsKeepPreselected(t *testing.T) {
 	session := newConfigPanelSession(map[string]string{"sandbox_workspace_write": `{"writable_roots":["/a"]}`})
 	selector := &actionPanelSelector{scriptedSelector: &scriptedSelector{}}
 	runActionConfigPanel(t, session, selector, []richStep{
-		{label: "Workspace sandbox", ok: true},
+		{label: "Workspace write", ok: true},
 		{label: configKeepConfirmLabel, ok: true},
 		{label: configRemoveConfirmLabel, ok: true},
 		{ok: false},
@@ -1703,7 +1703,7 @@ func TestConfigPanelAddsAndDeletesARow(t *testing.T) {
 	session := newConfigPanelSession(map[string]string{"sandbox_workspace_write": `{"writable_roots":["/a"]}`})
 	selector := &scriptedSelector{}
 	runConfigPanel(t, session, selector, []richStep{
-		{label: "Workspace sandbox", ok: true},
+		{label: "Workspace write", ok: true},
 		{label: "Extra writable roots", ok: true},
 		{label: configAddRowLabel, ok: true},
 		{ok: false},
@@ -1745,7 +1745,7 @@ func TestConfigPanelAddsToAnUnsetList(t *testing.T) {
 	session := newConfigPanelSession(nil)
 	selector := &scriptedSelector{}
 	runConfigPanel(t, session, selector, []richStep{
-		{label: "Workspace sandbox", ok: true},
+		{label: "Workspace write", ok: true},
 		{label: "Extra writable roots", ok: true},
 		{label: configAddRowLabel, ok: true},
 		{label: configNewTextRow, ok: true},
@@ -2290,7 +2290,7 @@ func TestConfigPanelRendersEveryTab(t *testing.T) {
 		tab    string
 		titles []string
 	}{
-		{tab: configTabApproval, titles: []string{"Approval preset", "Workspace sandbox", "Batch projects"}},
+		{tab: configTabApproval, titles: []string{"Approval preset", "Workspace write", "Batch projects"}},
 		{tab: configTabSession, titles: []string{"Context compaction", "Memory", "Scheduled tasks", "Feature switches"}},
 		{tab: configTabAgents, titles: []string{"Agents", "Hooks", "Language servers", "Peer messaging"}},
 	} {
@@ -3889,7 +3889,7 @@ func TestConfigPanelEmptyStateCopy(t *testing.T) {
 	session := newConfigPanelSession(map[string]string{"sandbox_workspace_write": `{"writable_roots":[]}`})
 	selector := &scriptedSelector{}
 	runConfigPanel(t, session, selector, []richStep{
-		{label: "Workspace sandbox", ok: true},
+		{label: "Workspace write", ok: true},
 		{label: "Extra writable roots", ok: true},
 		{ok: false},
 		{ok: false},
@@ -3951,8 +3951,8 @@ func TestConfigPanelPrototypeCopy(t *testing.T) {
 	type fieldCopy struct{ section, path, label, hint string }
 	for _, want := range []fieldCopy{
 		{"approval_preset", "", "Default approval mode", "This setting affects new sessions, not the current conversation."},
-		{"sandbox_workspace_write", "network_access", "Network access", "Allow sandboxed commands to access the network."},
-		{"batch", "sandbox_default", "Enable sandbox", "Existing batch projects keep their own sandbox policy."},
+		{"sandbox_workspace_write", "network_access", "Network access", "Allow commands to access the network."},
+		{"batch", "sandbox_default", "Tasks limited to their own workspace", "Existing batch projects keep their own setting."},
 		{"compact", "auto_compact_percent", "Auto-compact at", "Compact when context usage reaches this percentage."},
 		{"compact", "prompt", "Hand-off prompt", "Leave empty to use the built-in compaction prompt."},
 		{"memories", "max_raw_memories_for_consolidation", "Memories per consolidation", ""},
@@ -5781,7 +5781,7 @@ func TestConfigPanelFieldPageShowsGroups(t *testing.T) {
 	// A plain rich picker keeps its own heading: the category as written,
 	// accented, unruled — every other panel's page is unchanged.
 	plainPicker := &richPickerState{items: []SelectItem{
-		{Label: "Workspace write", Category: "Approval & sandbox"},
+		{Label: "Workspace write", Category: "Approval"},
 	}}
 	for i := range plainPicker.items {
 		plainPicker.selectable = append(plainPicker.selectable, i)

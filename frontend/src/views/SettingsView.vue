@@ -54,7 +54,7 @@
  * Settings is the global scope: everything that is not bound to a primary agent
  * or a project lives behind these tabs. The tabs and their groups are the
  * prototype's (plan 191 §0, §4.2; the models table and the variables joined the
- * global group in plan 266) — 常规〔外观 / 会话 / 审批与沙箱 / 子代理 /
+ * global group in plan 266) — 常规〔外观 / 会话 / 审批 / 子代理 /
  * 联网工具〕· 全局服务〔模型 / MCP / 语言服务器 / 钩子 / 定时任务 / 记忆 / 共享技能 /
  * 变量〕· 高级〔配置文件 / 运行状态〕 — and the ones built from the schema share
  * one form, so a value read once serves every tab.

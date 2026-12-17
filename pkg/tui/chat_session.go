@@ -3822,7 +3822,7 @@ func (s *ChatSession) ApplyPermissionPreset(sessionID, presetID string) (string,
 	// project type decides (plans/150): the picker cannot change it, and a row
 	// written here would describe a session that never runs that way.
 	if r := s.runner(); r != nil && r.ProjectType() == state.ProjectTypeBatch {
-		return "", fmt.Errorf("permissions: batch_preset_fixed — a batch project's tasks always run in the task sandbox with no approvals")
+		return "", fmt.Errorf("permissions: batch_preset_fixed — a batch project's tasks always run limited to their own workspace with no approvals")
 	}
 	// --yolo outranks every session's row for the life of the process, so a
 	// row written here would be reported as switched while nothing changed.

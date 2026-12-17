@@ -1,7 +1,7 @@
 <template>
-  <!-- 审批与沙箱 (plan 191 §0.12, §4.3): the preset with its two described
-       choices and the note saying who it applies to, the sandbox's writable
-       workspace that unfolds only while 默认 is chosen, and the batch project
+  <!-- 审批 (plan 191 §0.12, §4.3): the preset with its two described
+       choices and the note saying who it applies to, the workspace-write
+       options that unfold only while 默认 is chosen, and the batch project
        group whose lone switch keeps its name. -->
   <SettingsTabForm :tab="tab" :form="form" />
 </template>

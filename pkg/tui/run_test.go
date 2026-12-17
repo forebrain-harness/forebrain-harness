@@ -5916,7 +5916,7 @@ func TestLSPPanelListLayout(t *testing.T) {
 			"gopls ✓ ready 2 errors",
 			"Available",
 			"pyright – not installed",
-			"Servers run on this machine outside the sandbox, only in trusted projects.",
+			"Servers run on this machine, only in trusted projects.",
 			"Recommendations are off (dismissed 5 times).",
 			"Turn recommendations back on",
 		} {
@@ -6287,7 +6287,7 @@ func TestLSPRecommendationModalChoices(t *testing.T) {
 			{Label: "Server", Value: "gopls (Go)"},
 			{Label: "Found", Value: "/usr/local/bin/gopls (v0.23.0)"},
 			{Label: "Triggered by", Value: ".go files"},
-			{Label: "Runs", Value: "in this trusted project, outside the sandbox"},
+			{Label: "Runs", Value: "in this trusted project, on this machine"},
 		}
 		if !reflect.DeepEqual(sel.facts, wantFacts) {
 			t.Fatalf("facts = %+v", sel.facts)
