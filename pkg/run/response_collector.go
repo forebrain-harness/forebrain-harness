@@ -19,6 +19,12 @@ type responseIncompleteError struct {
 func (e *responseIncompleteError) Error() string { return e.sentence }
 func (e *responseIncompleteError) Unwrap() error { return e.err }
 
+// UserFacingMessage marks the sentence as the text a surface shows verbatim:
+// the error card reads the incomplete-response notice (the same sentence Claude
+// Code shows), not the provider failure underneath. That failure stays
+// reachable through Unwrap so Explain can still classify it.
+func (e *responseIncompleteError) UserFacingMessage() string { return e.sentence }
+
 // responseCollector keeps what one model request has completed so far: the
 // finished answer-text blocks, the tool calls whose arguments are complete, and
 // the reasoning the response had completed as it stood. It is what a request

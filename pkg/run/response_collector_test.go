@@ -2,10 +2,31 @@ package run
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 )
+
+// A cut response's error card reads the incomplete-response notice — the same
+// sentence Claude Code shows — not the raw provider failure underneath it. The
+// failure stays reachable through Unwrap so Explain can still classify it.
+func TestResponseIncompleteErrorCardShowsTheNotice(t *testing.T) {
+	t.Parallel()
+
+	provider := &llm.APIError{StatusCode: http.StatusGatewayTimeout, Message: "First Token Timeout or Upstream Timeout"}
+	cut := &responseIncompleteError{
+		sentence: llm.IncompleteSentence(llm.CauseServerError, true),
+		err:      provider,
+	}
+	want := "Server error mid-response. The response above may be incomplete."
+	if got := llm.ExplainError(cut); got != want {
+		t.Fatalf("ExplainError = %q, want the Claude Code notice %q", got, want)
+	}
+	if ex, ok := llm.Explain(cut); !ok || ex.Code != llm.ExplainTimeout {
+		t.Fatalf("Explain = %+v (ok=%v), want the 504 timeout classification still reachable", ex, ok)
+	}
+}
 
 func TestResponseCollectorCollectsBlocksAndCalls(t *testing.T) {
 	t.Parallel()

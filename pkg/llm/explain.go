@@ -172,6 +172,16 @@ func ExplainError(err error) string {
 	if err == nil {
 		return ""
 	}
+	// An error may already carry the exact text a surface should show — a cut
+	// response's incomplete-response notice, for one. Explaining through to the
+	// provider failure underneath would swap that sentence for raw provider
+	// prose, so the error's own user-facing message wins. Explain itself still
+	// traverses to the provider failure, so classification (rate limits, usage
+	// resets) is unchanged.
+	var verbatim interface{ UserFacingMessage() string }
+	if errors.As(err, &verbatim) {
+		return strings.TrimSpace(verbatim.UserFacingMessage())
+	}
 	explanation, ok := Explain(err)
 	if !ok {
 		return strings.TrimSpace(err.Error())
