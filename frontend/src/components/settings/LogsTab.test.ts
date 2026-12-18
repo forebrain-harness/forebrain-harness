@@ -302,8 +302,8 @@ describe('LogsTab', () => {
 
     const query = lastQuery()
     expect(query.session).toBe('s1')
-    expect(query.from).toBe('2026-11-11T03:00:00Z')
-    expect(query.to).toBe('2026-11-11T04:00:00Z')
+    expect(query.from).toBe('2026-11-11T03:00:00.000Z')
+    expect(query.to).toBe('2026-11-11T04:00:00.000Z')
     expect(wrapper.find('[data-testid="logs-session"]').text()).toContain('修复页脚 token 统计')
     wrapper.unmount()
   })

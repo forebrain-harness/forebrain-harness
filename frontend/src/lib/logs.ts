@@ -140,9 +140,12 @@ export function rangeOf(preset: LogPreset, now: number, custom: LogRange): LogRa
   }
 }
 
-/** RFC3339 to the second: what the gateway's `time.Parse(time.RFC3339, …)` takes. */
+/** RFC3339 to the millisecond: what the gateway's `time.Parse(time.RFC3339, …)`
+ * takes. The fraction is load-bearing on the range's own end: a `to` cut down
+ * to the whole second ends before records written later in that second, so a
+ * page opened right after a turn would filter its records out. */
 export function rfc3339(ms: number): string {
-  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
+  return new Date(ms).toISOString()
 }
 
 /**

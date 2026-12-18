@@ -1,19 +1,23 @@
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 
 import { seedProjectSession, signIn } from './support'
 
 let fixtureParent = ''
-let ruleSeedSeq = 0
 
 async function seedProject(_page: Page, name: string): Promise<string> {
   if (!fixtureParent) {
     fixtureParent = process.env.E2E_PROJECT_PARENT ?? ''
     if (!fixtureParent) throw new Error('E2E_PROJECT_PARENT must point at a directory outside the forebrain home')
   }
-  // A unique root per test: one project per (agent, root) is enforced.
-  const root = join(fixtureParent, 'e2e-rules', `${name}-${++ruleSeedSeq}`)
+  // A unique root per test: one project per (agent, root) is enforced. The
+  // root is made unique by the filesystem rather than by a counter, so a
+  // worker restarted after a failed test cannot hand out the root an earlier
+  // test already registered — the gateway refuses that create, correctly.
+  const parent = join(fixtureParent, 'e2e-rules')
+  mkdirSync(parent, { recursive: true })
+  const root = mkdtempSync(join(parent, `${name}-`))
   mkdirSync(join(root, 'docs'), { recursive: true })
   // A repository: the engine takes project permission rules only from a
   // trusted, version-controlled project.
@@ -135,7 +139,7 @@ test('permissions page adds a rule through a modal and removes it', async ({ pag
 test('settings approval tab persists the preset', async ({ page }) => {
   await signIn(page)
   await page.goto('/settings', { waitUntil: 'networkidle' })
-  await page.locator('[data-testid="settings-tabs"] button', { hasText: /审批与沙箱|Approval & sandbox/ }).click()
+  await page.locator('[data-testid="settings-tabs"] button', { hasText: /审批|Approval/ }).click()
   // The presets are one standard radio group and the write is the group's own
   // save bar (plan 191), not a click on the choice itself.
   await page.locator('[data-group="preset"] [role="radio"][value="full_access"]').click()
@@ -143,7 +147,7 @@ test('settings approval tab persists the preset', async ({ page }) => {
   await expect(page.getByText(/已保存，下一轮生效|Saved, applies/).first()).toBeVisible({ timeout: 10_000 })
   // Reopening keeps the selection.
   await page.reload({ waitUntil: 'networkidle' })
-  await page.locator('[data-testid="settings-tabs"] button', { hasText: /审批与沙箱|Approval & sandbox/ }).click()
+  await page.locator('[data-testid="settings-tabs"] button', { hasText: /审批|Approval/ }).click()
   await expect(page.locator('[data-group="preset"] [role="radio"][value="full_access"]')).toHaveAttribute(
     'aria-checked',
     'true',

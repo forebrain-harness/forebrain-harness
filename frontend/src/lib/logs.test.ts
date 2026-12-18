@@ -73,6 +73,11 @@ describe('toQuery', () => {
     expect(query?.q).toBeUndefined()
   })
 
+  it('keeps the milliseconds of its end, so a record written in that same second stays inside the window', () => {
+    const query = toQuery(filters(), 1, 50, NOW + 999)
+    expect(query?.to).toBe('2026-11-11T03:52:00.999Z')
+  })
+
   it('joins the levels loudly first, whatever order they were switched on', () => {
     const query = toQuery(filters({ levels: ['ERROR', 'DEBUG', 'WARN'] }), 1, 20, NOW)
     expect(query?.level).toBe('DEBUG,WARN,ERROR')
@@ -219,7 +224,10 @@ describe('attrText and attrNumber', () => {
 })
 
 describe('rfc3339', () => {
-  it('writes the second the gateway parses', () => {
-    expect(rfc3339(Date.UTC(2026, 10, 11, 3, 52, 0, 999))).toBe('2026-11-11T03:52:00Z')
+  it('writes the instant to the millisecond the gateway parses', () => {
+    // The fraction is what keeps a `to` from ending before records written
+    // later in the same second.
+    expect(rfc3339(Date.UTC(2026, 10, 11, 3, 52, 0, 999))).toBe('2026-11-11T03:52:00.999Z')
+    expect(rfc3339(Date.UTC(2026, 10, 11, 3, 52, 0, 0))).toBe('2026-11-11T03:52:00.000Z')
   })
 })

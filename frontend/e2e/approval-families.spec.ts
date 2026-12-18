@@ -137,12 +137,13 @@ test('every approval family asks its own question, with its own facts and decisi
   await expect(card('act-e2e-shell-unknown')).toContainText('要运行这条命令吗？')
   await expect(facts('act-e2e-shell-unknown')).toHaveCount(0)
 
-  // ③ The sandbox: what it did, and the reason it gave in its own words — the
-  // denial can be about the network as readily as about files. A scoped retry
-  // never leaves the sandbox, so its question says what it would gain instead.
-  await expect(card('act-e2e-sandbox')).toContainText('沙箱拦下了这条命令，要在沙箱外运行吗？')
-  await expect(facts('act-e2e-sandbox')).toHaveText(['沙箱拦下了这条命令', 'write outside project roots'])
-  await expect(card('act-e2e-sandbox-scoped')).toContainText('沙箱拦下了这条命令，允许它写 /tmp/out、在沙箱里重试吗？')
+  // ③ A sandbox refusal: that the command was blocked, and the reason the
+  // engine gave in its own words — the denial can be about the network as
+  // readily as about files. A scoped retry never leaves the sandbox, so its
+  // question says what it would gain instead.
+  await expect(card('act-e2e-sandbox')).toContainText('这条命令被拦下了，要以完全访问运行吗？')
+  await expect(facts('act-e2e-sandbox')).toHaveText(['这条命令被拦下了', 'write outside project roots'])
+  await expect(card('act-e2e-sandbox-scoped')).toContainText('这条命令被拦下了，允许它写 /tmp/out 并重试吗？')
   await expect(facts('act-e2e-sandbox-scoped')).toHaveText(['可写 /tmp/out'])
 
   // ④ A permission request lists what it asks for, one line each, read out of
