@@ -1666,7 +1666,7 @@ func TestRunPlanReviewCarriesAClassifiedFailuresCode(t *testing.T) {
 			require.NoError(t, json.Unmarshal(evt.Payload, &reviewed))
 		}
 	}
-	require.Equal(t, planReviewOutcomeFailed, reviewed.Outcome)
+	require.Equal(t, event.PlanReviewOutcomeFailed, reviewed.Outcome)
 	require.Equal(t, "model_not_configured", reviewed.Code)
 	require.Equal(t, "coded failure", reviewed.Error)
 }
@@ -1733,7 +1733,7 @@ func TestRunPlanReviewRecordsTheRowItRanOn(t *testing.T) {
 	require.Equal(t, "row-2", started.ModelID, "the opening event names the row the review runs on")
 	require.Equal(t, "row-2", reviewed.ModelID)
 	require.Equal(t, started.ReviewID, reviewed.ReviewID)
-	require.Equal(t, planReviewOutcomeDone, reviewed.Outcome)
+	require.Equal(t, event.PlanReviewOutcomeDone, reviewed.Outcome)
 
 	results, err := PlanReviewsForAction(ctx, runs, sessionID, "act-row")
 	require.NoError(t, err)
@@ -2131,7 +2131,7 @@ func TestRunPlanReviewStopStillRecordsTheOutcome(t *testing.T) {
 		}
 	}
 	require.True(t, seen, "the stopped review must still close itself with plan_reviewed")
-	require.Equal(t, planReviewOutcomeStopped, reviewed.Outcome)
+	require.Equal(t, event.PlanReviewOutcomeStopped, reviewed.Outcome)
 }
 
 // stoppingReviewerFunc adapts a review function to the Reviewer interface the

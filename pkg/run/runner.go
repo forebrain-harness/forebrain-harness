@@ -658,6 +658,12 @@ func (r *Runner) actionHook(ctx context.Context, kind string, payload any) (stri
 	if sessionID == "" {
 		return "", false, fmt.Errorf("approval for %q has no conversation to belong to", kind)
 	}
+	// Leaving plan mode is where the plan is delivered: stamp the delivery
+	// record into the plan files before the pending approval exists, so the
+	// approval card and the reviewer read the same file the user approves.
+	if exitPlanMode {
+		r.stampPlanProvenance(ctx, sessionID)
+	}
 	enriched := false
 	if agentID := strings.TrimSpace(tool.HookAgentIDFromContext(ctx)); agentID != "" {
 		pay["agent_id"] = agentID
@@ -1302,6 +1308,9 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	if r.Actions != nil {
 		r.tools.SetActionHook(r.actionHook)
 	}
+	// Plans written outside plan mode (the audit skill) are stamped by the
+	// file tools through this hook, with the same facts exit_plan_mode stamps.
+	r.tools.SetPlanProvenanceHook(r.stampPlanProvenanceFile)
 	rt := &tool.AgentToolRuntime{
 		Home: r.Home, WorkspaceRoot: r.workspaceRoot(), ProjectKey: r.ProjectKey, ProjectType: r.ProjectType(), BatchSandbox: r.Deps.BatchSandbox, Cfg: r.Config(), YOLO: safety.RuntimeYOLOEnabled(), Sess: r.SessionStore, Actions: r.Actions, RunRT: r.RunRT,
 		PolicyRunID:                  r.policyRunIDForTool,

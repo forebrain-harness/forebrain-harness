@@ -4309,3 +4309,138 @@ func TestDraftWritesCarryTheDraftDirectory(t *testing.T) {
 		t.Fatalf("edit_file skill_draft.draft_dir = %#v, want %q", facts["draft_dir"], draftDir)
 	}
 }
+
+func planProvenanceToolCtx(sid, planDir, mode string) context.Context {
+	ctx := llm.WithAgentSessionID(context.Background(), sid)
+	ctx = WithConversationSessionID(ctx, sid)
+	ctx = WithAllowedPlanPath(ctx, planDir)
+	if mode != "" {
+		ctx = WithMode(ctx, mode)
+	}
+	return ctx
+}
+
+// The audit skill writes plans directly with the file tools in agent mode,
+// with no exit_plan_mode delivery: the write hooks the harness's provenance
+// record straight into the plan file, and the conversation's read baseline is
+// refreshed so the next edit is not refused as an external change.
+func TestAgentModePlanWriteIsStampedAndStaysEditable(t *testing.T) {
+	workspace := t.TempDir()
+	planDir := state.PlanDir("", workspace)
+	st := NewState(workspace)
+	var stamped []string
+	st.SetPlanProvenanceHook(func(ctx context.Context, absPath string) {
+		stamped = append(stamped, absPath)
+		if err := state.WritePlanProvenance(absPath, state.PlanProvenance{
+			Model:             "openai/gpt-5.1@high",
+			ReviewRounds:      2,
+			LastReviewVerdict: "Verdict: approve — sound.",
+		}); err != nil {
+			t.Fatalf("WritePlanProvenance: %v", err)
+		}
+	})
+	writeTool, err := NewFileWriteTool(st, nil)
+	if err != nil {
+		t.Fatalf("NewFileWriteTool: %v", err)
+	}
+	editTool, err := NewFileEditTool(st)
+	if err != nil {
+		t.Fatalf("NewFileEditTool: %v", err)
+	}
+	ctx := planProvenanceToolCtx("session-1", planDir, "agent")
+	planFile := filepath.Join(planDir, "527-plan.md")
+
+	writeArgs, _ := json.Marshal(FileWriteInput{FilePath: planFile, Content: "# Plan 527\n\n## Steps\n\n1. Do it.\n"})
+	if _, err := writeTool.Handle(ctx, string(writeArgs)); err != nil {
+		t.Fatalf("write_file: %v", err)
+	}
+	if len(stamped) != 1 || stamped[0] != planFile {
+		t.Fatalf("plan provenance hook calls = %v, want [%s]", stamped, planFile)
+	}
+	got, err := os.ReadFile(planFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"# Plan 527\n\n- **Generated and delivered by**: openai/gpt-5.1@high\n",
+		"- **Review rounds**: 2\n",
+		"- **Last review conclusion**: Verdict: approve — sound.\n\n## Steps\n",
+	} {
+		if !strings.Contains(string(got), want) {
+			t.Fatalf("stamped plan file lacks %q:\n%s", want, got)
+		}
+	}
+
+	editArgs, _ := json.Marshal(FileEditInput{FilePath: planFile, OldString: "1. Do it.", NewString: "1. Do it well."})
+	if _, err := editTool.Handle(ctx, string(editArgs)); err != nil {
+		t.Fatalf("edit_file after the stamp: %v", err)
+	}
+	got, err = os.ReadFile(planFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "1. Do it well.") {
+		t.Fatalf("edit did not land:\n%s", got)
+	}
+	if strings.Count(string(got), "- **Generated and delivered by**: ") != 1 {
+		t.Fatalf("provenance block duplicated or lost:\n%s", got)
+	}
+	if len(stamped) != 2 {
+		t.Fatalf("hook calls after edit = %d, want 2", len(stamped))
+	}
+}
+
+// Plan mode's own writes wait for exit_plan_mode's delivery stamp, so the
+// file the model is still writing carries no provenance block yet.
+func TestPlanModePlanWriteWaitsForTheDeliveryStamp(t *testing.T) {
+	workspace := t.TempDir()
+	planDir := state.PlanDir("", workspace)
+	st := NewState(workspace)
+	calls := 0
+	st.SetPlanProvenanceHook(func(ctx context.Context, absPath string) { calls++ })
+	writeTool, err := NewFileWriteTool(st, nil)
+	if err != nil {
+		t.Fatalf("NewFileWriteTool: %v", err)
+	}
+	ctx := planProvenanceToolCtx("session-1", planDir, "plan")
+	planFile := filepath.Join(planDir, "001-plan.md")
+	writeArgs, _ := json.Marshal(FileWriteInput{FilePath: planFile, Content: "# Plan 001\n\nBody.\n"})
+	if _, err := writeTool.Handle(ctx, string(writeArgs)); err != nil {
+		t.Fatalf("write_file: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("plan-mode write stamped %d times, want 0", calls)
+	}
+	got, err := os.ReadFile(planFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "Generated and delivered by") {
+		t.Fatalf("plan-mode write was stamped early:\n%s", got)
+	}
+}
+
+// Only plan documents in the plan directory are stamped: the shared README
+// index, non-markdown files and hidden files stay untouched.
+func TestPlanProvenanceSkipsIndexAndNonPlanFiles(t *testing.T) {
+	workspace := t.TempDir()
+	planDir := state.PlanDir("", workspace)
+	st := NewState(workspace)
+	var stamped []string
+	st.SetPlanProvenanceHook(func(ctx context.Context, absPath string) { stamped = append(stamped, absPath) })
+	writeTool, err := NewFileWriteTool(st, nil)
+	if err != nil {
+		t.Fatalf("NewFileWriteTool: %v", err)
+	}
+	ctx := planProvenanceToolCtx("session-1", planDir, "agent")
+	for _, name := range []string{"README.md", "notes.txt", ".hidden.md"} {
+		path := filepath.Join(planDir, name)
+		args, _ := json.Marshal(FileWriteInput{FilePath: path, Content: "# x\n"})
+		if _, err := writeTool.Handle(ctx, string(args)); err != nil {
+			t.Fatalf("write_file %s: %v", name, err)
+		}
+	}
+	if len(stamped) != 0 {
+		t.Fatalf("stamped non-plan files: %v", stamped)
+	}
+}

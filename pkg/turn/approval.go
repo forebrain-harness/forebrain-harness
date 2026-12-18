@@ -1475,7 +1475,7 @@ func PlanReviewsForAction(ctx context.Context, log PlanReviewLog, sessionID, act
 			continue
 		}
 		if !strings.EqualFold(strings.TrimSpace(payload.ActionID), actionID) ||
-			strings.TrimSpace(payload.Outcome) != planReviewOutcomeDone {
+			strings.TrimSpace(payload.Outcome) != event.PlanReviewOutcomeDone {
 			continue
 		}
 		if strings.TrimSpace(payload.Text) == "" {
@@ -1663,13 +1663,6 @@ func LastPlanReview(ctx context.Context, log PlanReviewLog, sessionID string) (P
 	}, model, true
 }
 
-const (
-	planReviewOutcomeDone     = "done"
-	planReviewOutcomeStopped  = "stopped"
-	planReviewOutcomeTimedOut = "timed_out"
-	planReviewOutcomeFailed   = "failed"
-)
-
 // LatestPlanReviewVerdict returns the conclusion line of the conversation's
 // newest completed review — the verdict the planner last absorbed, which a
 // later approval shows because the review itself stayed keyed to the action
@@ -1695,10 +1688,10 @@ func LatestPlanReviewVerdict(ctx context.Context, log PlanReviewLog, sessionID s
 		if json.Unmarshal(records[i].Payload, &payload) != nil {
 			continue
 		}
-		if strings.TrimSpace(payload.Outcome) != planReviewOutcomeDone {
+		if strings.TrimSpace(payload.Outcome) != event.PlanReviewOutcomeDone {
 			continue
 		}
-		line := planReviewVerdictLine(payload.Text)
+		line := event.PlanReviewVerdictLine(payload.Text)
 		if line == "" {
 			continue
 		}
@@ -1715,55 +1708,16 @@ func LatestPlanReviewVerdict(ctx context.Context, log PlanReviewLog, sessionID s
 	return PlanReviewVerdict{}, false
 }
 
-// planReviewVerdictLine is the review's conclusion as written: the first line
-// that opens with a verdict marker — "Verdict:" or "结论:", ASCII or full-width
-// colon, the English word case-insensitive — returned verbatim with its
-// markdown intact. The reviewer prompt asks for that line first, but real
-// reviewers sometimes write a preamble before it, so every line is checked,
-// not just the first. When no line carries a marker, the first non-empty line
-// answers instead, so a free-form review still shows its opening line.
-func planReviewVerdictLine(text string) string {
-	first := ""
-	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		if first == "" {
-			first = trimmed
-		}
-		if planReviewLineOpensWithVerdict(trimmed) {
-			return trimmed
-		}
-	}
-	return first
-}
-
-// planReviewLineOpensWithVerdict reports whether a line opens with the verdict
-// marker, looking past the markdown decoration a reviewer may wrap it in:
-// bold/italic markers anywhere, heading hashes, blockquote arrows and list
-// bullets at the front. The decoration is stripped for the test only — the
-// caller returns the line as written.
-func planReviewLineOpensWithVerdict(line string) bool {
-	bare := strings.TrimLeft(line, "#>- \t")
-	bare = strings.ReplaceAll(bare, "*", "")
-	bare = strings.ReplaceAll(bare, "_", "")
-	bare = strings.TrimSpace(bare)
-	lower := strings.ToLower(bare)
-	return strings.HasPrefix(lower, "verdict:") || strings.HasPrefix(lower, "verdict：") ||
-		strings.HasPrefix(bare, "结论:") || strings.HasPrefix(bare, "结论：")
-}
-
 // planReviewOutcomeOf names how a review ended in the one vocabulary
 // plan_reviewed carries: "stopped", "timed_out" and "failed".
 func planReviewOutcomeOf(err error) string {
 	switch {
 	case errors.Is(err, context.Canceled):
-		return planReviewOutcomeStopped
+		return event.PlanReviewOutcomeStopped
 	case errors.Is(err, context.DeadlineExceeded):
-		return planReviewOutcomeTimedOut
+		return event.PlanReviewOutcomeTimedOut
 	default:
-		return planReviewOutcomeFailed
+		return event.PlanReviewOutcomeFailed
 	}
 }
 
@@ -1863,7 +1817,7 @@ func RunPlanReview(ctx context.Context, in PlanReviewRun) error {
 			CatalogProvider: model.CatalogProvider,
 			Text:            text, DurationMs: duration.Milliseconds(), Outcome: outcome,
 		}
-		if err != nil && outcome == planReviewOutcomeFailed {
+		if err != nil && outcome == event.PlanReviewOutcomeFailed {
 			reviewed.Error = strings.TrimSpace(err.Error())
 			var coded interface{ Code() string }
 			if errors.As(err, &coded) {
@@ -1911,7 +1865,7 @@ func RunPlanReview(ctx context.Context, in PlanReviewRun) error {
 		finish(planReviewOutcomeOf(err), err, "", 0)
 		return err
 	}
-	finish(planReviewOutcomeDone, nil, result.Text, result.Duration)
+	finish(event.PlanReviewOutcomeDone, nil, result.Text, result.Duration)
 	return nil
 }
 

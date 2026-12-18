@@ -139,6 +139,7 @@ type State struct {
 	processes            *processRegistry
 	processStateRoot     string
 	actionHook           func(ctx context.Context, kind string, payload any) (actionID string, ok bool, err error)
+	planProvenanceHook   func(ctx context.Context, absPath string)
 	subagentApprovalHook SubagentApprovalHook
 	inlineApprovalHook   InlineApprovalHook
 	stepHook             func(ctx context.Context, evt StepEvent)
@@ -1937,6 +1938,70 @@ func (s *State) RecordPlanWrite(ctx context.Context, absPath string) {
 		return
 	}
 	_ = state.RecordPlanOwnership(stateRoot, sid, absPath)
+}
+
+// SetPlanProvenanceHook installs the callback the file tools call after a
+// sanctioned plan file is written outside plan mode: the audit skill writes
+// plans directly with the file tools, with no exit_plan_mode delivery to
+// stamp them, so this is where their delivery record gets written.
+func (s *State) SetPlanProvenanceHook(fn func(ctx context.Context, absPath string)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.planProvenanceHook = fn
+	s.mu.Unlock()
+}
+
+// StampPlanProvenance gives one plan file the harness's provenance record
+// after a sanctioned plan write outside plan mode. Plan mode's own writes are
+// left for exit_plan_mode's delivery stamp. README.md stays the shared index,
+// and the conversation's read baseline is refreshed to the stamped bytes so
+// the next edit is not refused as an external change.
+func (s *State) StampPlanProvenance(ctx context.Context, absPath string) {
+	if s == nil || strings.TrimSpace(absPath) == "" {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(ModeFromContext(ctx)), "plan") {
+		return
+	}
+	if !isSanctionedPlanWrite(ctx, absPath) || !isPlanProvenanceTarget(absPath) {
+		return
+	}
+	s.mu.Lock()
+	hook := s.planProvenanceHook
+	s.mu.Unlock()
+	if hook == nil {
+		return
+	}
+	hook(ctx, absPath)
+	s.refreshWriteBaseline(absPath)
+}
+
+// isPlanProvenanceTarget reports whether absPath names a plan document rather
+// than some other file inside the plan directory: a .md file, not hidden, and
+// never the shared README.md index.
+func isPlanProvenanceTarget(absPath string) bool {
+	name := filepath.Base(filepath.Clean(absPath))
+	if name == "" || strings.HasPrefix(name, ".") || strings.EqualFold(name, "README.md") {
+		return false
+	}
+	return strings.HasSuffix(strings.ToLower(name), ".md")
+}
+
+// refreshWriteBaseline records the file as this process's own write so the
+// conversation's next write_file/edit_file on it is checked against the bytes
+// now on disk, not the pre-stamp ones.
+func (s *State) refreshWriteBaseline(absPath string) {
+	fi, err := os.Stat(absPath)
+	if err != nil || !fi.Mode().IsRegular() {
+		return
+	}
+	raw, err := os.ReadFile(absPath)
+	if err != nil {
+		return
+	}
+	s.RememberWrite(absPath, fi.ModTime(), fi.Size(), raw)
 }
 
 // recordFileChange reports one file-tool write to the recorder, stamped with

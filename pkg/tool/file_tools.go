@@ -1198,6 +1198,7 @@ func NewFileWriteTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 			if err == nil && fi != nil {
 				st.RememberWrite(abs, fi.ModTime(), fi.Size(), []byte(in.Content))
 			}
+			st.StampPlanProvenance(ctx, abs)
 			output := map[string]any{
 				"status":   "ok",
 				"abs_path": abs,
@@ -1451,6 +1452,7 @@ func NewFileEditToolWithOptions(st *State, opts FileEditOptions) (*llm.Tool, err
 			if err == nil && fi2 != nil {
 				st.RememberWrite(abs, fi2.ModTime(), fi2.Size(), []byte(out))
 			}
+			st.StampPlanProvenance(ctx, abs)
 			output := map[string]any{
 				"status":   "ok",
 				"abs_path": abs,
@@ -2074,6 +2076,7 @@ func applyPatchOperations(ctx context.Context, st *State, rt *AgentToolRuntime, 
 			// The destination of a move is what this conversation authored; a
 			// deletion (above) authors nothing.
 			st.RecordPlanWrite(ctx, writePath)
+			st.StampPlanProvenance(ctx, writePath)
 			if plan.MoveAbs != "" {
 				if err := os.Remove(abs); err != nil {
 					return "", err
