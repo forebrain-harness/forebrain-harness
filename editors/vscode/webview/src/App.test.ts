@@ -600,6 +600,54 @@ describe('the webview chat workbench — the faces it owed', () => {
     })
   })
 
+  // A new chat opened from a conversation inherits that conversation's live
+  // model (owner 2026-12-18) — the same semantics the terminal's /new and the
+  // web page follow, through the same shared reading. The page names the
+  // conversation it left, and the first message pins the inherited choice,
+  // effort included, as the new conversation's own row.
+  it('a new chat opened from a conversation inherits its model and pins it before the first turn', async () => {
+    const inherited = { id: 'm-high', provider: 'openai', model: 'gpt-high', label: 'GPT High', efforts: ['low', 'high'], defaultEffort: 'low' }
+    routes.length = 0
+    routes.push(
+      { prefix: '/api/v1/projects', body: { projects: [{ id: 'p-1', name: 'Repo One', root: '/ws/repo', trustLevel: 'trusted' }] } },
+      { prefix: '/api/chat/sessions/s-9/messages', body: [] },
+      { prefix: '/api/chat/sessions/s-9/model', body: { modelId: 'm-high', provider: 'openai', model: 'gpt-high', effort: 'high', options: [inherited] } },
+      { prefix: '/api/chat/sessions', body: { records: [], total: 0 } },
+      { prefix: '/api/chat/sessions', method: 'POST', body: { id: 's-new' } },
+      { prefix: '/api/chat/sessions/s-new/messages', body: [] },
+      { prefix: '/api/chat/sessions/s-new/model', body: { modelId: 'm-high', provider: 'openai', model: 'gpt-high', effort: 'high', options: [inherited] } },
+      { prefix: '/api/chat/sessions/s-new/model', method: 'PUT', body: { modelId: 'm-high', provider: 'openai', model: 'gpt-high', effort: 'high' } },
+      { prefix: '/api/chat/model', body: { modelId: 'm-high', provider: 'openai', model: 'gpt-high', effort: 'high', inheritedFrom: 's-9', options: [inherited] } },
+    )
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'workspace', folders: ['/ws/repo'], root: '/ws/repo' })
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+
+    // Back to a new chat: the conversation just left is the source.
+    transport.onHostMessage({ type: 'newChat' })
+    await settle()
+    const asked = fakeHost.posted.find(
+      (frame) => frame.method === 'http'
+        && String(frame.params?.path ?? '').startsWith('/api/chat/model?from=s-9'),
+    )
+    expect(asked, 'the default read names the conversation the new chat was opened from').toBeDefined()
+    const composer = wrapper.findComponent(ComposerBar)
+    expect(composer.props('sessionModelData')).toMatchObject({ modelId: 'm-high', effort: 'high' })
+
+    await composer.vm.$emit('send', { text: 'hi' })
+    await settle()
+    const saved = fakeHost.posted.find(
+      (frame) => String(frame.params?.method ?? '') === 'PUT'
+        && String(frame.params?.path ?? '') === '/api/chat/sessions/s-new/model',
+    )
+    expect(JSON.parse(String(saved?.params?.body ?? '{}'))).toEqual({
+      model_id: 'm-high', provider: 'openai', model: 'gpt-high', effort: 'high',
+    })
+  })
+
   it('still has a target to send into when creating the multi-root project fails', async () => {
     routes.length = 0
     routes.push(

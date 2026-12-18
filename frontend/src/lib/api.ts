@@ -2007,6 +2007,10 @@ export interface SessionModelSelection {
 
 export interface SessionModelResponse extends SessionModelSelection {
   options: SessionModelOption[]
+  /** Present when the answer was inherited from the conversation a new chat
+   *  was opened from (`from`): the page holds it as the new conversation's
+   *  draft, so its first message pins it as that conversation's own row. */
+  inheritedFrom?: string
 }
 
 export interface SlashCommandsResponse {
@@ -3419,9 +3423,12 @@ export const forebrainApi = {
 
   /** The model a conversation that does not exist yet would start on, with
    *  the same options a session's own read lists — the new-chat page's model
-   *  and effort chips read it. Nothing is written. */
-  chatModelDefault() {
-    return api.get<SessionModelResponse>('/chat/model').then((res) => res.data)
+   *  and effort chips read it. Nothing is written. Naming the conversation
+   *  the new chat was opened from (`from`) answers that conversation's live
+   *  model instead, marked `inheritedFrom` — the web and VS Code surfaces
+   *  share this one reading, as /new does in the terminal. */
+  chatModelDefault(from?: string) {
+    return api.get<SessionModelResponse>('/chat/model', from ? { params: { from } } : undefined).then((res) => res.data)
   },
 
   /** The conversation's own model choice, and the models it may be switched

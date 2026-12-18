@@ -330,12 +330,17 @@ func execNew(ctx Context) Result {
 		return Result{Handled: true, Reply: "Could not start a new conversation: " + err.Error()}
 	}
 	title := "New Session"
-	// /new inherits no model on purpose (owner 2026-10-23, D4's sibling for
-	// models): a preset is a grant and must not sneak into a new session, and
-	// a model is a choice of the conversation that made it, not of the next
-	// one. The new conversation starts on the agent's most recently used
-	// model — the same rule every fresh conversation follows — which the run
-	// entry adopts as its own row when its first message goes out.
+	// /new inherits no permission preset on purpose (owner 2026-10-23, D4):
+	// a preset is a grant and must not sneak into a new session.
+	//
+	// The model is the one thing /new does inherit (owner 2026-12-18): the new
+	// conversation opens on the model the conversation it was typed in was
+	// running — pinned as the new session's own row right here, not left to
+	// whatever the agent's most recently used row says by the time its first
+	// message goes out.
+	if err := inheritNewSessionModel(ctx, sessionID); err != nil {
+		return Result{Handled: true, Reply: "Could not start a new conversation: " + err.Error()}
+	}
 	return Result{
 		Handled:         true,
 		Reply:           "Started a new conversation.",
@@ -344,6 +349,40 @@ func execNew(ctx Context) Result {
 		SessionID:       sessionID,
 		SessionTitle:    title,
 	}
+}
+
+// inheritNewSessionModel pins the live model of the session /new was typed in
+// onto targetSessionID, through the same SelectModel a /model pick uses — row
+// id, provider, model and effort included. A source with nothing live (an
+// unloaded runner, a fresh install) has no model to inherit and writes
+// nothing: the target stays row-less and the row-less rule answers at its
+// first message.
+func inheritNewSessionModel(ctx Context, targetSessionID string) error {
+	if ctx.Model == nil || ctx.Sessions == nil {
+		return nil
+	}
+	sourceSessionID := strings.TrimSpace(ctx.SessionID)
+	if sourceSessionID == "" {
+		return nil
+	}
+	settings, err := ctx.Model.ModelSettings(sourceSessionID)
+	if err != nil {
+		return err
+	}
+	live := settings.LiveSelection
+	if !live.Set {
+		return nil
+	}
+	choice := ModelChoice{
+		ID:       live.ModelID,
+		Provider: live.Provider,
+		Model:    live.Model,
+	}
+	effort := live.Effort
+	if err := ctx.Model.SelectModel(ctx.commandContext(), targetSessionID, choice, &effort); err != nil {
+		return fmt.Errorf("inherit the conversation's model: %w", err)
+	}
+	return nil
 }
 
 func execResume(ctx Context) Result {

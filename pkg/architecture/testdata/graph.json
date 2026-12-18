@@ -50,7 +50,7 @@
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/gateway",
-      "loc": 34306,
+      "loc": 34331,
       "fan_in": 1,
       "fan_out": 21
     },

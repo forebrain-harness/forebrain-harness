@@ -874,23 +874,36 @@ watch(stream.returnedDraft, () => {
 })
 
 // ---- model / effort chips ----
+// A new chat opened from a conversation inherits that conversation's live
+// model (owner 2026-12-18): the server marks the inheritance, and the
+// inherited choice — effort included — is held as the draft, so the first
+// message pins it as the new conversation's own row, as /new does.
 const draftModel = ref<{ modelId?: string; provider: string; model: string; effort?: string } | null>(null)
 const sessionModelData = ref<SessionModelResponse | null>(null)
 let sessionModelGeneration = 0
 
-async function loadSessionModel(sid: string | null) {
+async function loadSessionModel(sid: string | null, from?: string | null) {
   const generation = ++sessionModelGeneration
   if (!sid) draftModel.value = null
   try {
-    const res = sid ? await forebrainApi.sessionModel(sid) : await forebrainApi.chatModelDefault()
-    if (generation === sessionModelGeneration) sessionModelData.value = res
+    // No session yet: the model a new conversation would start on. Leaving a
+    // conversation for a new chat names it as the source the server inherits
+    // from; without one the agent's derived default answers.
+    const res = sid ? await forebrainApi.sessionModel(sid) : await forebrainApi.chatModelDefault(from ?? undefined)
+    if (generation === sessionModelGeneration) {
+      sessionModelData.value = res
+      if (!sid && res.inheritedFrom) {
+        draftModel.value = { modelId: res.modelId, provider: res.provider, model: res.model, effort: res.effort }
+      }
+    }
   } catch {
     if (generation === sessionModelGeneration) sessionModelData.value = null
   }
 }
 
-watch(sessionId, (sid) => {
-  void loadSessionModel(sid)
+watch(sessionId, (sid, previousSid) => {
+  // The conversation being left is the one a new chat inherits its model from.
+  void loadSessionModel(sid, previousSid)
 }, { immediate: true })
 
 function pickDraftModel(option: SessionModelOption, effort?: string) {

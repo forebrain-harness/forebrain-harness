@@ -841,14 +841,15 @@ func TestChooseReasoningEffortDoesNotWriteTheConfigFile(t *testing.T) {
 	require.True(t, bytes.Equal(before, after), "the shared config file changed:\nbefore:\n%s\nafter:\n%s", before, after)
 }
 
-// TestNewConversationInheritsNoModel pins owner's ruling (2026-10-23) that
-// /new inherits nothing: a model is a choice of the conversation that made
-// it, not of the next one. The new conversation follows the same rule every
-// fresh conversation does — the agent's most recently used model, adopted as
-// its own row when its first message goes out — and nothing is copied here,
+// TestNewConversationInheritsTheLiveModel pins owner's ruling (2026-12-18):
+// /new opens on the model the conversation it was typed in runs on. The live
+// selection is pinned as the new session's own row right at /new — through
+// the same SelectModel a /model pick uses, row id and effort included — so
+// the default is the model at /new time, not whatever row happens to be
+// newest when the first message goes out. The source keeps its own choice,
 // and the shared configuration file never moves.
-func TestNewConversationInheritsNoModel(t *testing.T) {
-	f := newModelSelectionFixture(t, ModelSelectionState{Provider: "deepseek", Model: "deepseek-chat", Effort: "high", Set: true})
+func TestNewConversationInheritsTheLiveModel(t *testing.T) {
+	f := newModelSelectionFixture(t, ModelSelectionState{ModelID: "llm-2", Provider: "deepseek", Model: "deepseek-chat", Effort: "high", Set: true})
 	before, err := os.ReadFile(f.cfgPath)
 	require.NoError(t, err)
 	res := Execute(f.ctx, "/new")
@@ -856,12 +857,36 @@ func TestNewConversationInheritsNoModel(t *testing.T) {
 	require.True(t, res.SessionSwitched, "the surface must switch to the new conversation")
 	require.True(t, res.SessionChanged)
 	require.NotEmpty(t, res.SessionID)
-	require.Empty(t, f.store.copiedModelFrom, "/new must not copy the left conversation's model row")
-	require.Empty(t, f.store.copiedModelTo)
 	require.Equal(t, "Started a new conversation.", res.Reply)
+	require.NotEqual(t, -1, slices.Index(f.calls(), "select("+res.SessionID+",deepseek/deepseek-chat)"),
+		"the source's live model was not pinned on the new session: %v", f.calls())
+	require.NotEqual(t, -1, slices.Index(f.calls(), "select-effort("+res.SessionID+",high)"),
+		"the inherited effort was not pinned: %v", f.calls())
+	require.Equal(t, "llm-2", f.handler.chosen[len(f.handler.chosen)-1].ID, "the configured row id rides the inheritance")
+	require.Equal(t, -1, slices.Index(f.calls(), "select(s1,deepseek/deepseek-chat)"),
+		"the source session's own choice must not be rewritten: %v", f.calls())
+	require.Empty(t, f.store.copiedModelFrom, "inheritance writes the new row via SelectModel, not a raw row copy")
+	require.Empty(t, f.store.copiedModelTo)
 	after, err := os.ReadFile(f.cfgPath)
 	require.NoError(t, err)
 	require.True(t, bytes.Equal(before, after), "the shared config file changed")
+}
+
+// TestNewConversationWithoutALiveModelKeepsTheRowLessRule: a source with
+// nothing live (an unloaded runner, a fresh install) has no model to inherit;
+// the new session stays row-less and the agent's most recently used model
+// answers at its first message, as before.
+func TestNewConversationWithoutALiveModelKeepsTheRowLessRule(t *testing.T) {
+	f := newModelSelectionFixture(t, ModelSelectionState{})
+	res := Execute(f.ctx, "/new")
+	require.True(t, res.Handled)
+	require.True(t, res.SessionSwitched)
+	require.NotEmpty(t, res.SessionID)
+	for _, call := range f.calls() {
+		require.False(t, strings.HasPrefix(call, "select("+res.SessionID+","),
+			"nothing to inherit must not write a row: %v", f.calls())
+	}
+	require.Empty(t, f.store.copiedModelFrom)
 }
 
 func TestForkCopiesMaterializedModelSelection(t *testing.T) {

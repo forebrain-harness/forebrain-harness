@@ -1992,17 +1992,28 @@ const approvalPickerRef = ref<InstanceType<typeof ApprovalPresetPicker> | null>(
  * What a new chat's model and effort chips have been set to, until its first
  * message opens the conversation and the page writes it as that conversation's
  * own choice. The chips themselves work before there is a session: they read
- * the agent's default (`chatModelDefault`) and the pick is held here.
+ * the agent's default (`chatModelDefault`) and the pick is held here. A new
+ * chat opened from a conversation inherits that conversation's live model
+ * (owner 2026-12-18): the server marks the inheritance, and the inherited
+ * choice — effort included — is held here the same way a pick is, so the
+ * first message pins it as the new conversation's own row, as /new does.
  */
 const draftModel = ref<{ modelId?: string; provider: string; model: string; effort?: string } | null>(null)
 
-async function loadSessionModel(sid: string | null) {
+async function loadSessionModel(sid: string | null, from?: string | null) {
   const generation = ++sessionModelGeneration
   if (!sid) draftModel.value = null
   try {
-    // No session yet: the model a new conversation would start on.
-    const res = sid ? await forebrainApi.sessionModel(sid) : await forebrainApi.chatModelDefault()
-    if (generation === sessionModelGeneration) sessionModelData.value = res
+    // No session yet: the model a new conversation would start on. Leaving a
+    // conversation for a new chat names it as the source the server inherits
+    // from; without one the agent's derived default answers.
+    const res = sid ? await forebrainApi.sessionModel(sid) : await forebrainApi.chatModelDefault(from ?? undefined)
+    if (generation === sessionModelGeneration) {
+      sessionModelData.value = res
+      if (!sid && res.inheritedFrom) {
+        draftModel.value = { modelId: res.modelId, provider: res.provider, model: res.model, effort: res.effort }
+      }
+    }
   } catch {
     // Without the facts the chips stay hidden: nothing is invented for a
     // conversation whose model could not be read.
@@ -2020,8 +2031,9 @@ function pickDraftModel(option: SessionModelOption) {
   sessionModelData.value = { ...data, modelId: option.id, provider: option.provider, model: option.model, effort: option.defaultEffort ?? '' }
 }
 
-watch(sessionId, (sid) => {
-  void loadSessionModel(sid)
+watch(sessionId, (sid, previousSid) => {
+  // The conversation being left is the one a new chat inherits its model from.
+  void loadSessionModel(sid, previousSid)
 }, { immediate: true })
 
 /** The option the conversation's selection names, per the shared catalog. */

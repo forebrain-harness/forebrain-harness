@@ -1268,6 +1268,79 @@ describe('ChatView new conversation picks a project first', () => {
     expect(save.mock.calls[0][1]).not.toHaveProperty('effort')
     wrapper.unmount()
   })
+
+  // A new chat opened from a conversation starts on the model that
+  // conversation runs on (owner 2026-12-18): the page names the conversation
+  // it left, the server answers its live model marked as inherited, and the
+  // first message pins it — effort included — as the new conversation's own
+  // row, the same write a picked chip rides.
+  it('a new chat opened from a conversation inherits its model and pins it on the first message', async () => {
+    const alpha = project({ id: 'a', name: 'alpha', root: '/work/alpha', trustLevel: 'trusted' })
+    const options = [
+      { id: 'm-a', provider: 'p', model: 'a', label: 'a', efforts: [] },
+      { id: 'm-b', provider: 'p', model: 'b', label: 'b', efforts: ['low', 'high'], defaultEffort: 'low' },
+    ]
+    vi.spyOn(forebrainApi, 'projectsList').mockResolvedValue([alpha])
+    vi.spyOn(forebrainApi, 'slashCommands').mockResolvedValue({ surface: 'webchat', query: '', options: { duringRun: false, sideConversation: false }, records: [] })
+    vi.spyOn(forebrainApi, 'chatSessionCreate').mockResolvedValue({ id: 'new-1', title: '' })
+    vi.spyOn(forebrainApi, 'sessionModel').mockResolvedValue({
+      modelId: 'm-b', provider: 'p', model: 'b', effort: 'high', options,
+    })
+    const defaultModel = vi.spyOn(forebrainApi, 'chatModelDefault').mockResolvedValue({
+      modelId: 'm-b', provider: 'p', model: 'b', effort: 'high', inheritedFrom: 's1', options,
+    })
+    const save = vi.spyOn(forebrainApi, 'saveSessionModel').mockResolvedValue({
+      modelId: 'm-b', provider: 'p', model: 'b', effort: 'high',
+    })
+    const wrapper = await mountView()
+    await flushPromises()
+
+    // Leaving the open conversation for a new chat names it as the source.
+    sessionIdRef().value = null
+    await flushPromises()
+    expect(defaultModel).toHaveBeenCalledWith('s1')
+    expect(wrapper.find('[data-testid="model-chip"]').text()).toContain('b')
+    // The inherited effort is what the chip shows — the source pinned high,
+    // not the level the model page configures (low).
+    expect(wrapper.find('[data-testid="effort-chip"]').text()).toContain('high')
+
+    await pickProject(wrapper, 'alpha')
+    await submit(wrapper, 'hello')
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save.mock.calls[0][0]).toBe('new-1')
+    expect(save.mock.calls[0][1]).toEqual({ modelId: 'm-b', provider: 'p', model: 'b', effort: 'high' })
+    wrapper.unmount()
+  })
+
+  // When the server could not inherit (the source has nothing live), the
+  // answer carries no mark and the page holds no draft: the conversation its
+  // first message opens stays row-less, and the row-less rule answers — the
+  // fallback /new keeps, not a pinned copy of the derived default.
+  it('a new chat whose source has nothing live pins no model row', async () => {
+    const alpha = project({ id: 'a', name: 'alpha', root: '/work/alpha', trustLevel: 'trusted' })
+    const options = [{ id: 'm-a', provider: 'p', model: 'a', label: 'a', efforts: [] }]
+    vi.spyOn(forebrainApi, 'projectsList').mockResolvedValue([alpha])
+    vi.spyOn(forebrainApi, 'slashCommands').mockResolvedValue({ surface: 'webchat', query: '', options: { duringRun: false, sideConversation: false }, records: [] })
+    vi.spyOn(forebrainApi, 'chatSessionCreate').mockResolvedValue({ id: 'new-1', title: '' })
+    vi.spyOn(forebrainApi, 'sessionModel').mockResolvedValue({
+      modelId: 'm-a', provider: 'p', model: 'a', effort: '', options,
+    })
+    const defaultModel = vi.spyOn(forebrainApi, 'chatModelDefault').mockResolvedValue({
+      modelId: 'm-a', provider: 'p', model: 'a', effort: '', options,
+    })
+    const save = vi.spyOn(forebrainApi, 'saveSessionModel')
+    const wrapper = await mountView()
+    await flushPromises()
+
+    sessionIdRef().value = null
+    await flushPromises()
+    expect(defaultModel).toHaveBeenCalledWith('s1')
+
+    await pickProject(wrapper, 'alpha')
+    await submit(wrapper, 'hello')
+    expect(save).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
 })
 
 /**

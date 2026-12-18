@@ -6937,6 +6937,80 @@ func TestChatModelDefaultFollowsMostRecentlyUsed(t *testing.T) {
 	require.Equal(t, "glm-5.3-flash", run.PrimaryModelSelection(runner).Model)
 }
 
+// A new chat opened from an existing conversation starts on the model that
+// conversation runs on — the same LiveSelection /new inherits (owner
+// 2026-12-18) — not the agent's most recently used row. The answer marks the
+// source only when it really inherited, so the page can pin it as the new
+// conversation's own draft; a source that is not this agent's conversation
+// leaves the derived default in charge, unmarked.
+func TestChatModelDefaultInheritsTheConversationItWasOpenedFrom(t *testing.T) {
+	llm.SetModelOverrides(
+		map[string]llm.ModelOverride{"llm-1": {Efforts: []string{"low", "high"}}},
+		map[string]string{"llm-1": "zhipuai/glm-5.3-flash"},
+	)
+	t.Cleanup(func() { llm.SetModelOverrides(nil, nil) })
+
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "forebrain.yaml")
+	t.Setenv("FOREBRAIN_WEB_MODEL_TEST_KEY", "test-key")
+	cfg := appcfg.Root{LLMModels: modelRowsForTest(appcfg.AgentLLMProviderConfig{Provider: "zhipuai", Model: "glm-5.3-flash", APIKey: "${FOREBRAIN_WEB_MODEL_TEST_KEY}", BaseURL: "http://a.test/v1"}, appcfg.AgentLLMProviderConfig{Provider: "deepseek", Model: "deepseek-chat", APIKey: "${FOREBRAIN_WEB_MODEL_TEST_KEY}", BaseURL: "http://b.test/v1"}), Agents: appcfg.AgentsSection{Definitions: map[string]appcfg.AgentDefinition{
+		"main": {DefaultModel: "llm-1"},
+	}}}
+	require.NoError(t, appcfg.Save(cfgPath, cfg))
+	db, err := state.OpenStateForTest(context.Background(), filepath.Join(home, "state.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	sess := state.NewSessionStore(db, "main")
+	require.NoError(t, sess.Ensure(context.Background(), "source", "source"))
+	_, err = sess.SaveSessionModelSelection(context.Background(), "source", state.SessionModelSelection{
+		Provider: "zhipuai", Model: "glm-5.3-flash", Effort: "high",
+	})
+	require.NoError(t, err)
+	// The newest row is another conversation's — the no-from read follows it,
+	// the from read must not.
+	require.NoError(t, sess.Ensure(context.Background(), "used", "used"))
+	_, err = sess.SaveSessionModelSelection(context.Background(), "used", state.SessionModelSelection{
+		Provider: "deepseek", Model: "deepseek-chat", Effort: "",
+	})
+	require.NoError(t, err)
+
+	env := (&process.Environment{Root: home, ConfigPath: cfgPath, Deps: &run.Deps{Home: home, AgentName: "main", SessionStore: sess}}).WithDepsConfig(&cfg)
+	runner := &run.Runner{Deps: env.Deps}
+	env.Runner = runner
+	s := &Server{Home: home, Runner: runner, Sessions: sess, Env: env}
+	s.Env.AdoptConfig(&cfg)
+
+	read := func(query string) map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.handleChatModelDefault(rec, httptest.NewRequest(http.MethodGet, "/api/chat/model"+query, nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		return body
+	}
+
+	// The source conversation's own row answers, its pinned effort included.
+	body := read("?from=source")
+	require.Equal(t, "zhipuai", body["provider"])
+	require.Equal(t, "glm-5.3-flash", body["model"])
+	require.Equal(t, "high", body["effort"])
+	require.Equal(t, "source", body["inherited_from"])
+
+	// Without a source the derived default is unchanged: the newest row.
+	body = read("")
+	require.Equal(t, "deepseek", body["provider"])
+	require.NotContains(t, body, "inherited_from")
+
+	// A conversation that does not exist is nothing to inherit from.
+	body = read("?from=never-existed")
+	require.Equal(t, "deepseek", body["provider"])
+	require.NotContains(t, body, "inherited_from")
+
+	// The read moved nothing on the runner.
+	require.Equal(t, "glm-5.3-flash", run.PrimaryModelSelection(runner).Model)
+}
+
 func TestSessionModelOptionsCarryOpenCodeEfforts(t *testing.T) {
 	cfg := &appcfg.Root{LLMModels: modelRowsForTest(appcfg.AgentLLMProviderConfig{
 		Provider: "opencode-go",

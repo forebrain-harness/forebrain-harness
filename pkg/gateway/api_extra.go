@@ -2010,6 +2010,13 @@ func (s *Server) handleChatSessionModelGet(w http.ResponseWriter, r *http.Reques
 // be switched to, in the shape handleChatSessionModelGet answers. Nothing is
 // written — the page holds the choice until its first message opens the
 // session, and then writes it as that session's own.
+//
+// Naming the conversation the new chat was opened from (`from`) answers that
+// conversation's live model instead — the same LiveSelection /new inherits
+// through ModelSlashHandler (owner 2026-12-18), so both surfaces pin the same
+// choice. The answer marks the source (`inherited_from`) only when it really
+// inherited: a conversation that is not this agent's, or has nothing live,
+// leaves the derived default below in charge.
 func (s *Server) handleChatModelDefault(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method", http.StatusMethodNotAllowed)
@@ -2037,13 +2044,31 @@ func (s *Server) handleChatModelDefault(w http.ResponseWriter, r *http.Request) 
 	if !sel.Set {
 		sel = run.PrimaryModelSelection(runner)
 	}
-	writeJSON(w, map[string]any{
+	inheritedFrom := ""
+	if from := strings.TrimSpace(r.URL.Query().Get("from")); from != "" {
+		// HasSession is the agent boundary as well as the existence check:
+		// only this agent's conversations exist as far as the store is
+		// concerned, so another agent's model can never be inherited into
+		// a chat this agent will run.
+		if has, err := s.Sessions.HasSession(r.Context(), from); err == nil && has {
+			if settings, err := s.ModelSettings(from); err == nil && settings.LiveSelection.Set {
+				live := settings.LiveSelection
+				sel = run.PrimaryModelState{ModelID: live.ModelID, Provider: live.Provider, Model: live.Model, Effort: live.Effort, Set: true}
+				inheritedFrom = from
+			}
+		}
+	}
+	payload := map[string]any{
 		"model_id": sel.ModelID,
 		"provider": sel.Provider,
 		"model":    sel.Model,
 		"effort":   sel.Effort,
 		"options":  s.sessionModelOptions(r, cfg, agentName),
-	})
+	}
+	if inheritedFrom != "" {
+		payload["inherited_from"] = inheritedFrom
+	}
+	writeJSON(w, payload)
 }
 
 // runnerSessionStore is the runner's session store, nil when this server was

@@ -32133,45 +32133,60 @@ func TestInteractiveResumeRestoresSessionModelSelection(t *testing.T) {
 	requireRunnerModel(t, s, "openai", "gpt-other", "high")
 }
 
-// TestNewSessionOpensOnTheMostRecentlyUsedModel pins owner's ruling
-// (2026-10-23): /new inherits nothing from the conversation it was typed in.
-// The new conversation follows the same rule every fresh one does — the
-// agent's most recently used model — and its own row materializes only when
-// its first message goes out, never as a copy at /new time.
-func TestNewSessionOpensOnTheMostRecentlyUsedModel(t *testing.T) {
+// TestNewSessionOpensOnTheLeftConversationsModel pins owner's ruling
+// (2026-12-18): /new opens on the model the conversation it was typed in
+// runs on, pinned as the new session's own row at /new time. A newer row of
+// another conversation — the agent's most recently used one, the reading
+// /new used to follow — must not steal the default.
+func TestNewSessionOpensOnTheLeftConversationsModel(t *testing.T) {
 	s := newModelSelectionTestSession(t)
 	ctx := context.Background()
 	require.NoError(t, s.SelectModel(ctx, "sess-a", turn.ModelChoice{Provider: "openai", Model: "gpt-other"}, nil))
 	requireRunnerModel(t, s, "openai", "gpt-other", "high")
 
+	// Another conversation chooses a different model later: its row is now
+	// the agent's most recently used one.
+	require.NoError(t, s.SelectModel(ctx, "sess-b", turn.ModelChoice{Provider: "openai", Model: "gpt-main"}, nil))
+
 	var out bytes.Buffer
 	renderer := NewRenderer(&out, &out)
-	state := newSwitchState(s, "sess-a")
+	state := newSwitchState(s, "sess-b")
+	// Back on sess-a: its own stored choice is restored.
+	switched, _, err := switchStreamSession(ctx, state, renderer, nil, "sess-a")
+	require.NoError(t, err)
+	require.True(t, switched)
+	requireRunnerModel(t, s, "openai", "gpt-other", "high")
+
 	res, ok := s.ExecuteSurfaceSlash(ctx, "sess-a", "/new")
 	require.True(t, ok)
 	require.True(t, res.SessionSwitched)
 
-	// Nothing was copied at /new: the new conversation holds no row yet.
-	_, hasRow, err := s.sessStore().SessionModelSelection(ctx, res.SessionID)
-	require.NoError(t, err)
-	require.False(t, hasRow, "/new must not copy the left conversation's model row")
+	// The new conversation's row is pinned at /new with sess-a's model and
+	// effort — not left to the newest row of the agent.
+	row := s.storedSelection(t, res.SessionID)
+	require.Equal(t, "gpt-other", row.Model)
+	require.Equal(t, "high", row.Effort)
+	// The conversations it came from keep their own choices untouched.
+	require.Equal(t, "gpt-other", s.storedSelection(t, "sess-a").Model)
+	require.Equal(t, "gpt-main", s.storedSelection(t, "sess-b").Model)
 
-	// Entering it opens on the most recently used model, effort included.
-	switched, _, err := switchStreamSession(ctx, state, renderer, nil, res.SessionID)
+	// Entering it opens on the inherited model, effort included.
+	switched, _, err = switchStreamSession(ctx, state, renderer, nil, res.SessionID)
 	require.NoError(t, err)
 	require.True(t, switched)
 	requireRunnerModel(t, s, "openai", "gpt-other", "high")
 }
 
-// TestNewConversationOpensOnTheMostRecentlyUsedModelAndFooterNamesIt pins both
-// halves of owner's ruling (2026-10-23): /new does not inherit the left
-// conversation's model; every fresh conversation opens on the agent's most
-// recently used model, and the composer footer names exactly that model.
+// TestNewConversationOpensOnTheLeftConversationsModelAndFooterNamesIt pins
+// both halves of owner's ruling (2026-12-18): /new opens on the model the
+// conversation it was typed in runs on — pinned as the new session's own row
+// at /new time — and the composer footer names exactly that model.
 //
-// The reading is the session-row recency, so it keeps working after the user
-// edits the configured default: the third conversation still opens on the most
-// recently used model, not whatever the configured default says now.
-func TestNewConversationOpensOnTheMostRecentlyUsedModelAndFooterNamesIt(t *testing.T) {
+// The reading is the left conversation's own model, so it keeps working after
+// the user edits the configured default: the third conversation still opens
+// on the model the second one runs on, not whatever the configured default
+// says now.
+func TestNewConversationOpensOnTheLeftConversationsModelAndFooterNamesIt(t *testing.T) {
 	s := newModelSelectionTestSession(t)
 	ctx := context.Background()
 
@@ -32207,16 +32222,16 @@ func TestNewConversationOpensOnTheMostRecentlyUsedModelAndFooterNamesIt(t *testi
 	renderer := NewRenderer(&out, &out)
 	state := newSwitchState(s, "sess-a")
 
-	// The second conversation opens on the most recently used model, and the
-	// footer says so. No row was copied: the adoption lives in the activation,
-	// and its own row materializes only at its first message.
+	// The second conversation opens on the model sess-a runs on, and the
+	// footer says so. The row is pinned at /new itself — the inheritance is
+	// the new session's own choice from the start, not an adoption deferred
+	// to its first message.
 	res, ok := s.ExecuteSurfaceSlash(ctx, "sess-a", "/new")
 	require.True(t, ok)
 	require.True(t, res.SessionSwitched)
 	second := res.SessionID
-	_, hasRow, err := s.sessStore().SessionModelSelection(ctx, second)
-	require.NoError(t, err)
-	require.False(t, hasRow, "/new must not copy the left conversation's model row")
+	require.Equal(t, "gpt-other", s.storedSelection(t, second).Model)
+	require.Equal(t, "high", s.storedSelection(t, second).Effort)
 	switched, _, err := switchStreamSession(ctx, state, renderer, nil, second)
 	require.NoError(t, err)
 	require.True(t, switched)
@@ -32227,13 +32242,13 @@ func TestNewConversationOpensOnTheMostRecentlyUsedModelAndFooterNamesIt(t *testi
 	setConfiguredDefault("gpt-main")
 	require.Equal(t, "gpt-main", s.cfg().LLMModels[0].Model)
 
-	// A third conversation, opened from the second, still opens on the most
-	// recently used model — the row nothing has dethroned — and sess-a keeps
-	// its own stored choice.
+	// A third conversation, opened from the second, still opens on the model
+	// the second one runs on — and sess-a keeps its own stored choice.
 	res, ok = s.ExecuteSurfaceSlash(ctx, second, "/new")
 	require.True(t, ok)
 	require.True(t, res.SessionSwitched)
 	third := res.SessionID
+	require.Equal(t, "gpt-other", s.storedSelection(t, third).Model)
 	switched, _, err = switchStreamSession(ctx, state, renderer, nil, third)
 	require.NoError(t, err)
 	require.True(t, switched)
