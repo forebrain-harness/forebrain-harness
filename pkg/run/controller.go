@@ -677,8 +677,14 @@ func (c *Controller) Cancel(runID string, cause error) bool {
 // InterruptSubagentToSend — same meaning, same one-run contract: the run does
 // not end, so the surface keeps one clock and shows no "Worked for".
 //
-// It reports false when the run is unknown, finished, or has nothing waiting,
-// which is what leaves the surface its other meaning for Esc: stop the run.
+// It reports false when the run is unknown, finished, parked on an approval,
+// or has nothing waiting, which is what leaves the surface its other meaning
+// for Esc: stop the run. A parked run's Submit has returned — no executor is
+// left to carry the steer and no call or tool is in flight to abandon — so
+// reporting true there would swallow Esc with nothing to interrupt and no
+// boundary to deliver at (the plan review answering the gate keeps running,
+// the queue keeps waiting). The stop meaning settles the gate and resubmits
+// the queue at the interrupted boundary.
 func (c *Controller) InterruptToSend(runID string) bool {
 	if c == nil {
 		return false
@@ -691,7 +697,7 @@ func (c *Controller) InterruptToSend(runID string) bool {
 	q := state.input
 	phase := state.phase
 	state.mu.Unlock()
-	if q == nil || phase == Finished {
+	if q == nil || phase == Finished || phase == Waiting {
 		return false
 	}
 	rt := q.Runtime()

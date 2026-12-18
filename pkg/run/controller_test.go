@@ -190,6 +190,40 @@ func TestControllerInterruptToSendReachesTheRunRuntime(t *testing.T) {
 	}
 }
 
+// TestControllerInterruptToSendReportsFalseWhileParked pins Esc's meaning
+// while the run is parked on an approval — the window a plan review answering
+// the gate runs in: the run's Submit has returned, so no executor is left to
+// carry a queued steer and no call or tool is in flight to abandon.
+// Interrupt-to-send must report false there, leaving the surface Esc's stop
+// meaning (which settles the gate, stops the review and resubmits the queue at
+// the interrupted boundary). Reporting true swallows Esc with nothing to
+// abort and no boundary to deliver at: no visible effect at all.
+func TestControllerInterruptToSendReportsFalseWhileParked(t *testing.T) {
+	c := NewController()
+	rt := NewTurnInputRuntime()
+	if !c.TrackRuntime("r-1", "s1", func() {}, rt) {
+		t.Fatal("track")
+	}
+	q := c.SessionQueue("s1")
+	if !q.Steer(Input{Text: "stop and send", Parts: []llm.ContentPart{llm.Text("stop and send")}}) {
+		t.Fatal("steer")
+	}
+	if !c.WaitApproval("r-1") {
+		t.Fatal("park")
+	}
+	if c.InterruptToSend("r-1") {
+		t.Fatal("a parked run with a queued steer reported something to send; Esc is swallowed with nothing in flight")
+	}
+	// Resumed, the same steer is interrupt-to-send's again: the run has an
+	// executor and its next boundary carries the message.
+	if !c.Resume("r-1") {
+		t.Fatal("resume")
+	}
+	if !c.InterruptToSend("r-1") {
+		t.Fatal("a resumed run did not report the waiting steer")
+	}
+}
+
 func TestControllerTracksProvidedInputRuntime(t *testing.T) {
 	c := NewController()
 	rt := NewTurnInputRuntime()
