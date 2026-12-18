@@ -103,7 +103,6 @@ func SubagentDefinitionFor(defs map[string]AgentDefinition, name string) (Subage
 		ReasoningEffort: def.ReasoningEffort,
 		Tools:           def.Tools,
 		AllowedTools:    def.AllowedTools,
-		Continuable:     def.Continuable,
 	}, true
 }
 
@@ -170,8 +169,6 @@ type AgentDefinition struct {
 	// read_only), and AllowedTools is the chosen set when Tools is pick.
 	Tools        string   `yaml:"tools,omitempty" json:"tools,omitempty"`
 	AllowedTools []string `yaml:"allowed_tools,omitempty" json:"allowed_tools,omitempty"`
-	// Continuable false makes the subagent one-shot; nil means continuable.
-	Continuable *bool `yaml:"continuable,omitempty" json:"continuable,omitempty"`
 	// Order is the position the definition held in the configuration it came
 	// from: the shared-subagent registry's order, which the merge into these
 	// definitions has to keep (P3 ruling #5: an order field, never a
@@ -203,8 +200,6 @@ type SubagentConfig struct {
 	Tools string `yaml:"tools,omitempty" json:"tools,omitempty"`
 	// AllowedTools is the chosen tool set for Tools: pick.
 	AllowedTools []string `yaml:"allowed_tools,omitempty" json:"allowed_tools,omitempty"`
-	// Continuable false makes a custom subagent one-shot; nil means continuable.
-	Continuable *bool `yaml:"continuable,omitempty" json:"continuable,omitempty"`
 	// Enabled false keeps the model from dispatching it; nil means enabled.
 	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 }
@@ -447,7 +442,7 @@ func ValidateAgentSubagents(agentID string, def AgentDefinition, publicBuiltins,
 			// system starts it on its own prompt and tools, so the model it
 			// runs on and the level it thinks at are all an agent can choose.
 			if strings.TrimSpace(entry.Description) != "" || strings.TrimSpace(entry.SystemPrompt) != "" ||
-				strings.TrimSpace(entry.Tools) != "" || len(entry.AllowedTools) > 0 || entry.Continuable != nil || entry.Enabled != nil {
+				strings.TrimSpace(entry.Tools) != "" || len(entry.AllowedTools) > 0 || entry.Enabled != nil {
 				return fmt.Errorf("%s: %q is a built-in: it takes a model and a reasoning effort, nothing else.", where, name)
 			}
 		case sharedReference:
@@ -467,8 +462,8 @@ func ValidateAgentSubagents(agentID string, def AgentDefinition, publicBuiltins,
 
 // SubagentEntryCarriesBody reports whether an agent's subagent entry carries a
 // body of its own, as opposed to being the bare reference that enables an
-// install-wide definition: a description, a prompt, a model, a level, a tool
-// policy or a lifecycle. The two shapes never mean the same thing twice — a name
+// install-wide definition: a description, a prompt, a model, a level or a tool
+// policy. The two shapes never mean the same thing twice — a name
 // that is also a definition is a reference while it carries nothing else, and a
 // custom subagent of this agent the moment it does (P3).
 func SubagentEntryCarriesBody(entry SubagentConfig) bool {
@@ -477,8 +472,7 @@ func SubagentEntryCarriesBody(entry SubagentConfig) bool {
 		strings.TrimSpace(entry.Model) != "" ||
 		strings.TrimSpace(entry.ReasoningEffort) != "" ||
 		strings.TrimSpace(entry.Tools) != "" ||
-		len(entry.AllowedTools) > 0 ||
-		entry.Continuable != nil
+		len(entry.AllowedTools) > 0
 }
 
 // validateSubagentModel enforces the "provider/model" shape and the rule that

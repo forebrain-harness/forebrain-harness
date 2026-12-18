@@ -559,7 +559,6 @@ type primaryAgentWriteRequest struct {
 	ReasoningEffort string   `json:"reasoning_effort"`
 	Tools           string   `json:"tools"`
 	AllowedTools    []string `json:"allowed_tools"`
-	Continuable     *bool    `json:"continuable"`
 }
 
 // carriesSubagentBody reports whether the request carries any field of the
@@ -569,8 +568,7 @@ func (req *primaryAgentWriteRequest) carriesSubagentBody() bool {
 		strings.TrimSpace(req.Model) != "" ||
 		strings.TrimSpace(req.ReasoningEffort) != "" ||
 		strings.TrimSpace(req.Tools) != "" ||
-		len(req.AllowedTools) > 0 ||
-		req.Continuable != nil
+		len(req.AllowedTools) > 0
 }
 
 func decodePrimaryAgentBody(w http.ResponseWriter, r *http.Request, req *primaryAgentWriteRequest) bool {
@@ -659,9 +657,6 @@ func (s *Server) handlePrimaryAgentCreate(w http.ResponseWriter, r *http.Request
 			definition.Tools = strings.TrimSpace(req.Tools)
 			if definition.Tools == config.SubagentToolsPick {
 				definition.AllowedTools = req.AllowedTools
-			}
-			if req.Continuable != nil {
-				definition.Continuable = req.Continuable
 			}
 			if ref := strings.TrimSpace(req.Model); ref != "" {
 				if persisted, err := s.persistedConfig(r.Context()); err == nil {
@@ -828,7 +823,6 @@ func (s *Server) handlePrimaryAgentUpdate(w http.ResponseWriter, r *http.Request
 			} else {
 				def.AllowedTools = nil
 			}
-			def.Continuable = req.Continuable
 			if ref := strings.TrimSpace(req.Model); ref != "" {
 				if persisted, err := s.persistedConfig(r.Context()); err == nil {
 					if row, ok := config.ResolveModelRef(&persisted, "main", ref); ok {

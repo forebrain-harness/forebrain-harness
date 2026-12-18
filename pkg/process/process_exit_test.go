@@ -286,7 +286,7 @@ func TestSubagentProcessExitDeliveryThroughThePooledRunnerCarriesTheDisplayField
 	if err := agent.AppendHistory(env.deps().WorkspaceRoot, agent.HistoryEntry{
 		TaskID: taskID, RunID: "seed-pooled-display-run", ParentRunID: "parent-1", SessionID: conv,
 		WorkerSessionID: worker, Task: "work", Status: agent.StatusOK, AgentType: "general-purpose",
-		AgentKind: "typed", RuntimeKind: "typed_subagent", Continuable: true, StartedAt: 10, UpdatedAt: 20,
+		AgentKind: "typed", RuntimeKind: "typed_subagent", StartedAt: 10, UpdatedAt: 20,
 	}); err != nil {
 		t.Fatalf("seed channel record: %v", err)
 	}
@@ -970,7 +970,7 @@ func TestProcessExitDispatcherSteersALiveSubagentAndFallsBackToTheConversation(t
 	if err := agent.AppendHistory(workspace, agent.HistoryEntry{
 		TaskID: taskID, RunID: "seed-subagent-run", ParentRunID: "parent-1", SessionID: conv,
 		WorkerSessionID: worker, Task: "work", Status: agent.StatusOK, AgentType: "general-purpose",
-		AgentKind: "typed", RuntimeKind: "typed_subagent", Continuable: true, StartedAt: 10, UpdatedAt: 20,
+		AgentKind: "typed", RuntimeKind: "typed_subagent", StartedAt: 10, UpdatedAt: 20,
 	}); err != nil {
 		t.Fatalf("seed channel record: %v", err)
 	}

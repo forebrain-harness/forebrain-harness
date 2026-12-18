@@ -1461,7 +1461,7 @@ func tokenEstimateOptions(home string, root *appcfg.Root) llm.TokenEstimateOptio
 // config reload loads them again, and one warning per key is enough.
 var deprecatedTokenEstimateWarned sync.Map
 
-const agentCollaborationPromptSuffix = "\n\nPrefer subagent-based execution when the task benefits from parallel research, bounded implementation ownership, or independent verification. Use direct main-thread execution for small tightly coupled work. Prefer subagent_fanout for independent read-only investigation, subagent_run for bounded one-shot execution, and subagent_continue when an existing worker already owns the relevant context."
+const agentCollaborationPromptSuffix = "\n\nPrefer subagent-based execution when the task benefits from parallel research, bounded implementation ownership, or independent verification. Use direct main-thread execution for small tightly coupled work. Prefer subagent_fanout for independent read-only investigation, subagent_run for bounded independent execution, and subagent_continue when an existing worker already owns the relevant context."
 
 func pickUserTracer(t agent.Tracer) agent.Tracer {
 	if t == nil {

@@ -12,7 +12,7 @@ import (
 func subagentCatalogTestBool(v bool) *bool { return &v }
 
 // catalogTestConfig is one primary agent with a built-in pin and two custom
-// subagents (one pick, one one-shot). The built-ins are always on (P5): their
+// subagents (one pick, one note-taking). The built-ins are always on (P5): their
 // entries carry a model and a level, never the retired switch or rewrite.
 func catalogTestConfig() *appcfg.Root {
 	return &appcfg.Root{Agents: appcfg.AgentsSection{Definitions: map[string]appcfg.AgentDefinition{
@@ -38,7 +38,6 @@ func catalogTestConfig() *appcfg.Root {
 					Name:         "note-taker",
 					Description:  "Writes one note, then stops",
 					SystemPrompt: "You are note-taker.",
-					Continuable:  subagentCatalogTestBool(false),
 				},
 			},
 		},
@@ -128,15 +127,9 @@ func TestSubagentCatalogCustomDefinitionFields(t *testing.T) {
 	if def.Source != SubagentSourceCustom {
 		t.Fatalf("Source = %q, want %q", def.Source, SubagentSourceCustom)
 	}
-	if !def.Continuable || def.OneShot {
-		t.Fatalf("a custom subagent without continuable must be continuable: %+v", def)
-	}
 	def, err = catalog.ResolvePublic("note-taker")
 	if err != nil {
 		t.Fatalf("resolve note-taker: %v", err)
-	}
-	if def.Continuable || !def.OneShot {
-		t.Fatalf("continuable: false must make the subagent one-shot: %+v", def)
 	}
 	policy, ok := catalog.ToolPolicy("repo-scout")
 	if !ok || policy.Mode != appcfg.SubagentToolsPick {
@@ -445,7 +438,7 @@ func TestBatchEnumDescriptionUsesBatchSentences(t *testing.T) {
 }
 
 // sharedCatalogTestConfig is one install-wide shared subagent (a pick-tier
-// subagent-role definition with its own model row and a one-shot lifecycle) plus
+// subagent-role definition with its own model row) plus
 // one primary agent that may or may not have enabled it (plan 314, P3).
 func sharedCatalogTestConfig(reference *appcfg.SubagentConfig) *appcfg.Root {
 	cfg := &appcfg.Root{
@@ -465,7 +458,6 @@ func sharedCatalogTestConfig(reference *appcfg.SubagentConfig) *appcfg.Root {
 					ReasoningEffort: "high",
 					Tools:           appcfg.SubagentToolsPick,
 					AllowedTools:    []string{"read_file", "code_search"},
-					Continuable:     subagentCatalogTestBool(false),
 				},
 			},
 		},
@@ -533,11 +525,8 @@ func TestSharedSubagentCatalogIsDefaultDisabled(t *testing.T) {
 	if def.Name != "repo-auditor" || def.Description != "audits one repository area" || def.SystemPrompt != "You audit repositories." {
 		t.Fatalf("ResolvePublic(repo-auditor) = %+v, want the definition's body", def)
 	}
-	// The definition's own lifecycle and tool policy travel with it: one
-	// reference entry is the whole difference between off and on.
-	if def.Continuable || !def.OneShot {
-		t.Fatalf("ResolvePublic(repo-auditor) = %+v, want the definition's one-shot lifecycle", def)
-	}
+	// The definition's own tool policy travels with it: one reference entry is
+	// the whole difference between off and on.
 	policy, ok := catalog.ToolPolicy("repo-auditor")
 	if !ok || policy.Mode != appcfg.SubagentToolsPick || len(policy.Allowed) != 2 {
 		t.Fatalf("ToolPolicy(repo-auditor) = %+v %v, want the definition's pick tier", policy, ok)
@@ -647,5 +636,76 @@ func TestSharedSubagentCatalogKeepsTheAgentsOwnEntries(t *testing.T) {
 	}
 	if _, err := office.ResolvePublic("repo-auditor"); err != nil {
 		t.Fatalf("an office conversation must still dispatch an enabled shared subagent: %v", err)
+	}
+}
+
+// The lifecycle key a subagent entry used to carry is not part of the
+// configuration contract: a document written with it loads through the real
+// loader, and the entry it names still resolves for dispatch. Custom, shared
+// and built-in entries each carry the retired key in their own document.
+func TestSubagentCatalogIgnoresRetiredLifecycleKey(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "custom",
+			raw: `agents:
+  definitions:
+    main:
+      primary: true
+      subagents:
+        - name: repo-scout
+          description: Finds the files a task touches
+          system_prompt: You are repo-scout.
+          continuable: false
+`,
+			want: "repo-scout",
+		},
+		{
+			name: "shared",
+			raw: `agents:
+  definitions:
+    main:
+      primary: true
+      subagents:
+        - name: repo-auditor
+          enabled: true
+    repo-auditor:
+      primary: false
+      description: audits one repository area
+      system_prompt: You audit repositories.
+      continuable: false
+`,
+			want: "repo-auditor",
+		},
+		{
+			name: "builtin",
+			raw: `agents:
+  definitions:
+    main:
+      primary: true
+      subagents:
+        - name: explore
+          continuable: false
+`,
+			want: "explore",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := appcfg.ParseRootYAML([]byte(tc.raw))
+			if err != nil {
+				t.Fatalf("ParseRootYAML: %v", err)
+			}
+			def, err := SubagentCatalogFor(&root, "main").ResolvePublic(tc.want)
+			if err != nil {
+				t.Fatalf("ResolvePublic(%q): %v", tc.want, err)
+			}
+			if def.Name != tc.want {
+				t.Fatalf("ResolvePublic(%q) = %+v", tc.want, def)
+			}
+		})
 	}
 }

@@ -355,6 +355,23 @@ func TestPrimaryAgentCreateSubagentDefinition(t *testing.T) {
 	require.True(t, os.IsNotExist(err))
 }
 
+// The lifecycle key a subagent definition used to carry is not part of the
+// write contract: a create carrying it is refused by the strict decode before
+// the definition is judged, on a body that would otherwise create one.
+func TestPrimaryAgentWriteRefusesRetiredLifecycleKey(t *testing.T) {
+	s, _ := crudServer(t)
+	rr := postJSON(t, s, http.MethodPost, "/api/agents/primary", map[string]any{
+		"id":            "repo-auditor",
+		"primary":       false,
+		"system_prompt": "You audit repositories.",
+		"continuable":   false,
+	})
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "unknown field")
+	require.NotContains(t, configSectionRow(t, s.Env.SQL, "agents"), `"repo-auditor":`,
+		"a refused create writes no definition")
+}
+
 // The subagent role's create refusals: a body nobody wrote (the write-path
 // requirement the shared routes carry too), a workspace it cannot own, and a
 // subagent body beside primary true.

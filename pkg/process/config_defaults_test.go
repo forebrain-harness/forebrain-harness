@@ -53,7 +53,6 @@ var zeroIsTheDefault = map[string]string{
 	"agents.goal_evaluator.description":      "the check is not a dispatchable type",
 	"agents.goal_evaluator.system_prompt":    "the built-in prompt is the check's",
 	"agents.goal_evaluator.tools":            "the check's tool set is read-only and fixed",
-	"agents.goal_evaluator.continuable":      "the check runs once per round",
 	"agents.goal_evaluator.enabled":          "the check is not a dispatchable type",
 	// The exit-plan reviewer's global row is the same shape one setting down
 	// (plan 313): it starts unconfigured and its empty value is the setting —
@@ -67,7 +66,6 @@ var zeroIsTheDefault = map[string]string{
 	"agents.plan_reviewer.description":      "the reviewer is not a dispatchable type",
 	"agents.plan_reviewer.system_prompt":    "the built-in prompt is the reviewer's",
 	"agents.plan_reviewer.tools":            "the reviewer's tool set is read-only and fixed",
-	"agents.plan_reviewer.continuable":      "the model never dispatches it; a review is continued only from the approval",
 	"agents.plan_reviewer.enabled":          "the reviewer is not a dispatchable type",
 	// The idle composer's next-step suggestion row is that shape once more
 	// (plan 453): it starts unconfigured, and its empty value is the setting —
@@ -81,7 +79,6 @@ var zeroIsTheDefault = map[string]string{
 	"agents.prompt_suggestion.description":      "the suggestion is not a dispatchable type",
 	"agents.prompt_suggestion.system_prompt":    "the built-in prompt is the suggestion's",
 	"agents.prompt_suggestion.tools":            "the suggestion's tool set is read-only and fixed",
-	"agents.prompt_suggestion.continuable":      "the model never dispatches it; a suggestion is one prediction",
 	"agents.prompt_suggestion.enabled":          "the suggestion is not a dispatchable type",
 }
 

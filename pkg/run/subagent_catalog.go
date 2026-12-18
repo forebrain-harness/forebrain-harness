@@ -369,13 +369,10 @@ func (c SubagentCatalog) builtinEnabled(name string) bool {
 // prompt is the configured one: a custom subagent has no built-in text to fall
 // back to.
 func (c SubagentCatalog) customDefinition(entry appcfg.SubagentConfig) agent.Definition {
-	continuable := entry.Continuable == nil || *entry.Continuable
 	return agent.Definition{
 		Name:         entry.Name,
 		Description:  strings.TrimSpace(entry.Description),
 		Source:       SubagentSourceCustom,
-		OneShot:      !continuable,
-		Continuable:  continuable,
 		SystemPrompt: strings.TrimSpace(entry.SystemPrompt),
 	}
 }

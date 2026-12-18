@@ -1006,8 +1006,8 @@ const (
 	// skill roots it names, and the turn environment (pkg/process) asks for it
 	// through this one method rather than re-deriving the expression.
 	// ContinuePlanReviewSubagent joins with 283: the "review it again" entry
-	// that continues the previous plan-reviewer's own conversation, the one
-	// bypass of its one-shot definition.
+	// that continues the previous plan-reviewer's own conversation — the
+	// approval overlay's round, carrying its write scope and approval hook.
 	runnerMethods = 48
 )
 

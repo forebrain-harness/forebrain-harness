@@ -324,7 +324,7 @@ func buildProposedOverlayChoices(req turn.ToolApprovalRequest) []overlayChoice {
 // 2026-11-10). The number keys follow the visible rows, so they move with
 // what the request offers — the hand-off row only when another model makes
 // it real (plan 439 dropped the git-repository half), the again row only
-// when a continuable previous review exists — while y, n and m keep their
+// when a previous review exists — while y, n and m keep their
 // semantic jumps wherever the rows land.
 func buildExitPlanChoices(req turn.ToolApprovalRequest, percentUsed int) []overlayChoice {
 	handOff := overlayChoice{label: "Yes, hand off to another model", isHandOff: true}

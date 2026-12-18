@@ -807,11 +807,11 @@ func TestSubagentModeMatrixToolVisibility(t *testing.T) {
 	}
 }
 
-func TestSubagentModeMatrixContinuationBoundary(t *testing.T) {
+func TestSubagentModeMatrixContinuationAccepted(t *testing.T) {
 	home := t.TempDir()
 	// Seed and read through the same resolver production uses; Factory
 	// delegates to the owner, so the owner carries the home too.
-	fac := Factory{Home: home, Owner: &Runner{Deps: &Deps{Home: home}, SubagentExecutor: &fixedSubagentExecutor{output: "unused"}}}
+	fac := Factory{Home: home, Owner: &Runner{Deps: &Deps{Home: home}, SubagentExecutor: &fixedSubagentExecutor{output: "second round"}}}
 	if err := agent.AppendHistory(fac.subagentScopeRoot(), agent.HistoryEntry{
 		TaskID:      "task-plan",
 		RunID:       "child-plan",
@@ -826,19 +826,20 @@ func TestSubagentModeMatrixContinuationBoundary(t *testing.T) {
 		AgentKind:   "typed",
 		AgentType:   "plan",
 		RuntimeKind: "typed_subagent",
-		OneShot:     true,
-		Continuable: false,
 		DefSource:   "built-in",
 	}); err != nil {
 		t.Fatalf("append history: %v", err)
 	}
-	_, err := continueSubagentExecution(
+	final, err := continueSubagentExecution(
 		toolpkg.WithRunID(llm.WithAgentSessionID(context.Background(), "session-1"), "parent-1"),
 		fac,
 		&SubagentContinueInput{TaskID: "task-plan", Message: "continue"},
 	)
-	if err == nil || !strings.Contains(err.Error(), "one-shot") {
-		t.Fatalf("expected one-shot boundary error, got %v", err)
+	if err != nil {
+		t.Fatalf("a plan record must continue: %v", err)
+	}
+	if final.Status != agent.StatusOK {
+		t.Fatalf("continued record status = %q, want %q", final.Status, agent.StatusOK)
 	}
 }
 
@@ -1795,7 +1796,6 @@ func TestContinueSubagentExecutionAppendsUpdatedHistory(t *testing.T) {
 		FinishedAt:      20,
 		AgentType:       "fork",
 		RuntimeKind:     "fork_subagent",
-		Continuable:     true,
 		DefSource:       "parent",
 	})
 	if err != nil {
@@ -1844,7 +1844,6 @@ func TestSubagentContinueLifecycleIndexIsItsOwnCall(t *testing.T) {
 		FinishedAt:      20,
 		AgentType:       "fork",
 		RuntimeKind:     "fork_subagent",
-		Continuable:     true,
 		// The record was dispatched as a fanout's third task; the continue
 		// call that reads it is a dispatch of its own with a single task.
 		TaskIndex: 2,
@@ -1919,7 +1918,6 @@ func TestSubagentToolResultsKeepTheirShape(t *testing.T) {
 		FinishedAt:      20,
 		AgentType:       "fork",
 		RuntimeKind:     "fork_subagent",
-		Continuable:     true,
 	}); err != nil {
 		t.Fatalf("append history: %v", err)
 	}
@@ -2278,6 +2276,39 @@ func TestSubagentRunTellsTheDispatcherHowItsSubagentFailed(t *testing.T) {
 	}
 	if !strings.Contains(out.(string), "probe answered") {
 		t.Fatalf("continuation result = %s, want the subagent's answer", out)
+	}
+}
+
+// A subagent that ran and then failed is handed to the agent that awaited it
+// as an account it can act on whatever type it was: a plan subagent that
+// failed mid-task is continued with subagent_continue and keeps its work, the
+// same as any other.
+func TestSubagentRunPlanFailureOffersContinuation(t *testing.T) {
+	a, exec, callCtx := newFailingSubagentTools(t)
+	resetAt := time.Date(2026, 10, 31, 22, 9, 5, 0, time.UTC)
+	limit := usageLimitError(resetAt)
+	exec.failNext(limit)
+
+	runTool, ok := aToolByName(a, "subagent_run")
+	if !ok {
+		t.Fatal("subagent_run not registered")
+	}
+	_, err := runTool.Handle(callCtx, `{"title":"Planner","task":"critique the plan","subagent_type":"plan"}`)
+	if err == nil {
+		t.Fatal("subagent_run succeeded, want the failure reported")
+	}
+	text := err.Error()
+	for _, want := range []string{
+		subagentFailedLead,
+		"\nsubagent_type: plan\n",
+		"\ntitle: Planner\n",
+		"\nresets_at: 2026-10-31T22:09:05Z\n",
+		subagentWorkKept,
+		subagentContinueAdvice + " " + subagentResetAdvice,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the dispatcher's account lacks %q:\n%s", want, text)
+		}
 	}
 }
 
@@ -2746,7 +2777,6 @@ func TestSubagentContinueDoesNotInheritTheDispatchTurnsSkill(t *testing.T) {
 		AgentType:       "general-purpose",
 		AgentKind:       "typed",
 		RuntimeKind:     "typed_subagent",
-		Continuable:     true,
 		StartedAt:       10,
 		UpdatedAt:       20,
 		FinishedAt:      20,
@@ -3114,7 +3144,6 @@ func TestContinueSubagentExecutionReusesChildRunAndPreviousOutput(t *testing.T) 
 		FinishedAt:      20,
 		AgentType:       "fork",
 		RuntimeKind:     "fork_subagent",
-		Continuable:     true,
 		DefSource:       "parent",
 	})
 	if err != nil {
@@ -3803,7 +3832,7 @@ func TestForkContinuationStreamsIntoItsOwnViewNotTheDispatchingTurn(t *testing.T
 		SessionID: "session-1", WorkerSessionID: workerSessionID,
 		Task: "inspect auth flow", Status: agent.StatusOK, Output: "earlier report",
 		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
-		Continuable: true, DefSource: "parent",
+		DefSource: "parent",
 	}
 	if err := agent.AppendHistory(fac.subagentScopeRoot(), record); err != nil {
 		t.Fatalf("append history: %v", err)
@@ -3908,44 +3937,131 @@ func TestPrepareSubagentExecutionCoordinatorDoesNotDefaultToGeneralPurposeTyped(
 	}
 }
 
-func TestContinueSubagentExecutionRejectsOneShotSubtype(t *testing.T) {
-	home := t.TempDir()
-	// Factory.workspaceRoot delegates to the owner, so the owner has to resolve
-	// to the same root or the seeded ledger is written where nothing reads it.
-	fac := Factory{Home: home, Owner: &Runner{Deps: &Deps{Home: home}}}
-	err := agent.AppendHistory(fac.subagentScopeRoot(), agent.HistoryEntry{
-		TaskID:      "task-oneshot",
-		RunID:       "child-oneshot",
-		ParentRunID: "parent-1",
-		SessionID:   "session-1",
-		Task:        "plan work",
-		Status:      agent.StatusOK,
-		Output:      "done",
-		StartedAt:   10,
-		UpdatedAt:   20,
-		FinishedAt:  20,
-		AgentType:   "plan",
-		RuntimeKind: "typed_subagent",
-		OneShot:     true,
-		Continuable: false,
-		DefSource:   "built-in",
+// Every subagent type can be continued: the type a dispatch ran as is a label
+// on the record, never a reason to refuse the next round. A real dispatch of
+// each public built-in, of the two types the system dispatches, of a custom
+// subagent and of a fork is followed by subagent_continue on the same task id,
+// and the follow-up reaches the executor.
+func TestContinueSubagentExecutionAcceptsEverySubagentType(t *testing.T) {
+	newFactory := func(t *testing.T, withCustom bool) (Factory, *fixedSubagentExecutor) {
+		t.Helper()
+		home := t.TempDir()
+		cfg := subagentsEnabledConfig()
+		if withCustom {
+			cfg.Agents.Definitions = map[string]appcfg.AgentDefinition{
+				"main": {Primary: true, Subagents: []appcfg.SubagentConfig{{
+					Name:         "repo-scout",
+					Description:  "Finds the files a task touches",
+					SystemPrompt: "You are repo-scout.",
+					Tools:        appcfg.SubagentToolsReadOnly,
+				}}},
+			}
+		}
+		exec := &fixedSubagentExecutor{output: "round one"}
+		owner := &Runner{Deps: (&Deps{Home: home}).WithConfig(cfg), SubagentExecutor: exec}
+		return Factory{AgentName: "main", Home: home, Owner: owner}, exec
+	}
+	dispatchCtx := func() context.Context {
+		return toolpkg.WithRunID(llm.WithAgentSessionID(context.Background(), "session-1"), "parent-1")
+	}
+	executorTask := func(exec *fixedSubagentExecutor) string {
+		exec.mu.Lock()
+		defer exec.mu.Unlock()
+		return exec.task
+	}
+	dispatch := func(t *testing.T, fac Factory, taskID, subagentType string) {
+		t.Helper()
+		// The public built-ins and the agent's own custom subagents resolve
+		// through the model's catalog, the way subagent_run dispatches them.
+		// A system type is reserved: it resolves against every built-in, the
+		// way the plan reviewer dispatches its own type. A fork is the
+		// dispatch with no subtype at all.
+		if subagentType == "" || isSystemSubagentName(subagentType) {
+			resolve := agent.ResolveSubtype
+			if _, _, err := dispatchSubagent(dispatchCtx(), fac, subagentDispatch{
+				taskID:  taskID,
+				title:   "Probe",
+				task:    "probe the type",
+				subtype: subagentType,
+				resolve: resolve,
+				run: func(context.Context, Factory, preparedSubagent) (string, error) {
+					return "round one", nil
+				},
+			}); err != nil {
+				t.Fatalf("dispatch %q: %v", subagentType, err)
+			}
+			return
+		}
+		if _, err := execGeneralSubagent(dispatchCtx(), fac, taskID, "Probe", "probe the type", subagentType, ""); err != nil {
+			t.Fatalf("dispatch %q: %v", subagentType, err)
+		}
+	}
+	cases := []struct {
+		name         string
+		subagentType string
+		custom       bool
+	}{
+		{"general-purpose", "general-purpose", false},
+		{"explore", "explore", false},
+		{"plan", "plan", false},
+		{"verification", "verification", false},
+		{"plan-reviewer", "plan-reviewer", false},
+		{"goal-evaluator", "goal-evaluator", false},
+		{"fork", "", false},
+		{"custom", "repo-scout", true},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fac, exec := newFactory(t, tc.custom)
+			taskID := fmt.Sprintf("task-continue-%d", i)
+			dispatch(t, fac, taskID, tc.subagentType)
+			exec.mu.Lock()
+			exec.task = ""
+			exec.mu.Unlock()
+
+			final, err := continueSubagentExecution(dispatchCtx(), fac, &SubagentContinueInput{
+				TaskID:  taskID,
+				Message: "follow up on the report",
+			})
+			if err != nil {
+				t.Fatalf("continueSubagentExecution on a %s record: %v", tc.name, err)
+			}
+			if final.Status != agent.StatusOK {
+				t.Fatalf("continued record status = %q, want %q", final.Status, agent.StatusOK)
+			}
+			if got := executorTask(exec); !strings.Contains(got, "follow up on the report") {
+				t.Fatalf("the executor did not receive the follow-up: %q", got)
+			}
+		})
+	}
+
+	// A record a dispatch wrote before the lifecycle key was retired still
+	// carries the two keys in the ledger. Decoding ignores them, and the
+	// continuation it used to refuse is accepted.
+	t.Run("legacy ledger record with retired keys", func(t *testing.T) {
+		fac, exec := newFactory(t, false)
+		ledger := filepath.Join(fac.subagentScopeRoot(), "state", "subagent-history.jsonl")
+		if err := os.MkdirAll(filepath.Dir(ledger), 0o755); err != nil {
+			t.Fatalf("mkdir ledger dir: %v", err)
+		}
+		line := `{"task_id":"task-legacy-plan","run_id":"child-legacy-plan","parent_run_id":"parent-1","session_id":"session-1","task":"plan work","status":"ok","output":"done","started_at":10,"updated_at":20,"finished_at":20,"agent_type":"plan","agent_kind":"typed","runtime_kind":"typed_subagent","one_shot":true,"continuable":false,"definition_source":"built-in"}` + "\n"
+		if err := os.WriteFile(ledger, []byte(line), 0o644); err != nil {
+			t.Fatalf("write ledger: %v", err)
+		}
+		final, err := continueSubagentExecution(dispatchCtx(), fac, &SubagentContinueInput{
+			TaskID:  "task-legacy-plan",
+			Message: "address the review",
+		})
+		if err != nil {
+			t.Fatalf("continueSubagentExecution on a pre-retirement ledger record: %v", err)
+		}
+		if final.Status != agent.StatusOK {
+			t.Fatalf("continued record status = %q, want %q", final.Status, agent.StatusOK)
+		}
+		if got := executorTask(exec); !strings.Contains(got, "address the review") {
+			t.Fatalf("the executor did not receive the follow-up: %q", got)
+		}
 	})
-	if err != nil {
-		t.Fatalf("append history: %v", err)
-	}
-	executor := &fixedSubagentExecutor{output: "unused"}
-	fac.Owner.SubagentExecutor = executor
-	ctx := toolpkg.WithRunID(llm.WithAgentSessionID(context.Background(), "session-1"), "parent-1")
-	_, err = continueSubagentExecution(ctx, fac, &SubagentContinueInput{
-		TaskID:  "task-oneshot",
-		Message: "continue anyway",
-	})
-	if err == nil {
-		t.Fatalf("expected one-shot rejection")
-	}
-	if !strings.Contains(err.Error(), "one-shot") {
-		t.Fatalf("unexpected error: %v", err)
-	}
 }
 
 // The one-level rule, call gate: every subagent management tool refuses to
@@ -5138,7 +5254,6 @@ func TestTypedContinuationReplaysTheWorkerConversation(t *testing.T) {
 		AgentType:       "explore",
 		AgentKind:       "typed",
 		RuntimeKind:     "typed_subagent",
-		Continuable:     true,
 		StartedAt:       10,
 		UpdatedAt:       20,
 		FinishedAt:      20,
@@ -5201,7 +5316,6 @@ func TestContinuationFindsADispatchFromAnEarlierTurn(t *testing.T) {
 		AgentType:       "explore",
 		AgentKind:       "typed",
 		RuntimeKind:     "typed_subagent",
-		Continuable:     true,
 		StartedAt:       10,
 		UpdatedAt:       20,
 		FinishedAt:      20,
@@ -5236,7 +5350,6 @@ func TestContinuationOfALegacySubagentSeedsItsWorkerSession(t *testing.T) {
 		AgentType:       "explore",
 		AgentKind:       "typed",
 		RuntimeKind:     "typed_subagent",
-		Continuable:     true,
 		StartedAt:       10,
 		UpdatedAt:       20,
 		FinishedAt:      20,
@@ -5312,7 +5425,6 @@ func TestForkContinuationReplaysItsOwnPrefixByteForByte(t *testing.T) {
 		AgentType:       "fork",
 		AgentKind:       "fork",
 		RuntimeKind:     "fork_subagent",
-		Continuable:     true,
 		StartedAt:       10,
 		UpdatedAt:       20,
 		FinishedAt:      20,
@@ -5398,7 +5510,6 @@ func TestForkContinuationLoadsTheSkillItsMessageSelected(t *testing.T) {
 		AgentType:       "fork",
 		AgentKind:       "fork",
 		RuntimeKind:     "fork_subagent",
-		Continuable:     true,
 		StartedAt:       10,
 		UpdatedAt:       20,
 		FinishedAt:      20,
@@ -5468,7 +5579,6 @@ func TestForkSubagentContinuationCompactsFirstWhenItNoLongerFits(t *testing.T) {
 		AgentType:       "fork",
 		AgentKind:       "fork",
 		RuntimeKind:     "fork_subagent",
-		Continuable:     true,
 		StartedAt:       10,
 		UpdatedAt:       20,
 		FinishedAt:      20,
@@ -5574,7 +5684,6 @@ func TestSubagentManualCompactionReusesTheSubagentsPrefix(t *testing.T) {
 		AgentType:       "explore",
 		AgentKind:       "typed",
 		RuntimeKind:     "typed_subagent",
-		Continuable:     true,
 		StartedAt:       10,
 		UpdatedAt:       20,
 		FinishedAt:      20,
@@ -5654,7 +5763,6 @@ func TestForkSubagentManualCompactionReusesItsFrozenPrefix(t *testing.T) {
 		AgentType:       "fork",
 		AgentKind:       "fork",
 		RuntimeKind:     "fork_subagent",
-		Continuable:     true,
 		StartedAt:       10,
 		UpdatedAt:       20,
 		FinishedAt:      20,
@@ -6280,7 +6388,7 @@ func TestModelContinuationWaitsForTheRunningExecutionOfTheSameSubagent(t *testin
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-serial", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "serialize", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed",
-		RuntimeKind: "typed_subagent", Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		RuntimeKind: "typed_subagent", StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	release := make(chan struct{})
 	ex := &channelTestExecutor{store: fix.store, hold: true, release: release, answer: "user answer"}
@@ -6310,7 +6418,7 @@ func TestModelContinuationWaitsForTheRunningExecutionOfTheSameSubagent(t *testin
 	}
 }
 
-// seedStoppableSubagent seeds a finished, continuable subagent of conv for the
+// seedStoppableSubagent seeds a finished subagent of conv for the
 // roster-stop tests and returns its roster key.
 func seedStoppableSubagent(t *testing.T, fix *persistenceFixture, conv, worker string) string {
 	t.Helper()
@@ -6319,7 +6427,7 @@ func seedStoppableSubagent(t *testing.T, fix *persistenceFixture, conv, worker s
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: key, RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "first pass", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed",
-		RuntimeKind: "typed_subagent", Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		RuntimeKind: "typed_subagent", StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	return key
 }
@@ -6912,7 +7020,7 @@ func TestSubagentExecutionEndCarriesTheBudgetedReport(t *testing.T) {
 // idle subagent takes no messages. A subagent is the dispatching agent's; the
 // user's words only steer it while it works, and once it has handed its result
 // back the dispatching agent decides what happens next. So the engine refuses
-// the message for every kind of subagent — one-shot, reserved internal, or
+// the message for every kind of subagent — typed, reserved internal, or
 // fork — and starts nothing.
 func TestUserCannotStartAnIdleSubagent(t *testing.T) {
 	cases := []struct {
@@ -6920,7 +7028,7 @@ func TestUserCannotStartAnIdleSubagent(t *testing.T) {
 		agentType string
 		agentKind string
 	}{
-		{"one-shot explore", "explore", "typed"},
+		{"explore", "explore", "typed"},
 		{"plan reviewer", "plan-reviewer", "typed"},
 		{"general purpose", "general-purpose", "typed"},
 		{"fork", "fork", "fork"},
@@ -6939,8 +7047,8 @@ func TestUserCannotStartAnIdleSubagent(t *testing.T) {
 			seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 				TaskID: "task-idle", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 				Task: "work", Status: agent.StatusOK, Output: "old", AgentType: tc.agentType, AgentKind: tc.agentKind,
-				RuntimeKind: "typed_subagent", OneShot: tc.agentKind == "typed" && tc.agentType != "general-purpose",
-				Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+				RuntimeKind: "typed_subagent",
+				StartedAt:   10, UpdatedAt: 20, FinishedAt: 20,
 			})
 			delivery, err := SendToSubagent(context.Background(), owner, SubagentSurface{}, conv, "task-idle", Input{Text: "keep going"})
 			if delivery != "" {
@@ -6975,7 +7083,7 @@ func TestSubagentContinuationNeverTouchesThePrimaryConversation(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-d3", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	before := countConversationMessages(t, fix.store, conv)
 	if err := StartSubagentAutoContinue(context.Background(), owner, SubagentSurface{}, conv, "task-d3", Input{Text: "resume"}); err != nil {
@@ -7017,7 +7125,7 @@ func TestInterruptToSendContinuesInTheSameExecution(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-int", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	if err := StartSubagentAutoContinue(context.Background(), owner, surface, conv, "task-int", Input{Text: "start"}); err != nil {
 		t.Fatalf("StartSubagentAutoContinue: %v", err)
@@ -7090,7 +7198,7 @@ func TestPauseWaitsForTheUserAndContinuesTheSameExecution(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-pause", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	if PauseSubagent(owner, conv, "task-pause") {
 		t.Fatal("PauseSubagent = true with nothing running")
@@ -7161,7 +7269,7 @@ func TestStopWhilePausedEndsTheExecutionAsStopped(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-pause-stop", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	if err := StartSubagentAutoContinue(context.Background(), owner, SubagentSurface{}, conv, "task-pause-stop", Input{Text: "start"}); err != nil {
 		t.Fatalf("StartSubagentAutoContinue: %v", err)
@@ -7219,7 +7327,7 @@ func TestExecutionEndHandsUnsentMessagesBack(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-unsent", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	if err := StartSubagentAutoContinue(context.Background(), owner, surface, conv, "task-unsent", Input{Text: "start"}); err != nil {
 		t.Fatalf("StartSubagentAutoContinue: %v", err)
@@ -7269,7 +7377,7 @@ func TestSubagentViewOnlySteers(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-only", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	if err := StartSubagentAutoContinue(context.Background(), owner, surface, conv, "task-only", Input{Text: "start"}); err != nil {
 		t.Fatalf("StartSubagentAutoContinue: %v", err)
@@ -7307,7 +7415,7 @@ func TestSubagentViewQueueQuestionsAnswerFromTheLiveChannel(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-live", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	if err := StartSubagentAutoContinue(context.Background(), owner, surface, conv, "task-live", Input{Text: "start"}); err != nil {
 		t.Fatalf("StartSubagentAutoContinue: %v", err)
@@ -7404,7 +7512,7 @@ func TestSubagentQueueChangesReachTheSurface(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-hook", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	send := func(text string, want SubagentDelivery) {
 		t.Helper()
@@ -7476,7 +7584,7 @@ func TestSubagentQueueKeepsNoDeliveredSteers(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-delivered", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	send := func(text string, want SubagentDelivery) {
 		t.Helper()
@@ -7524,7 +7632,7 @@ func TestSubagentContinuationReusesTheSubagentsPrefix(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-prefix", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "q1", Status: agent.StatusOK, Output: "a1", AgentType: "explore", AgentKind: "typed",
-		RuntimeKind: "typed_subagent", Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		RuntimeKind: "typed_subagent", StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	if err := StartSubagentAutoContinue(context.Background(), owner, SubagentSurface{}, conv, "task-prefix", Input{Text: "follow up"}); err != nil {
 		t.Fatalf("StartSubagentAutoContinue: %v", err)
@@ -7585,7 +7693,7 @@ func TestSubagentContinuationActivatesTheSkillItSelected(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-skill", RunID: "seed-run", SessionID: conv, WorkerSessionID: worker,
 		Task: "activate", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed",
-		RuntimeKind: "typed_subagent", Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		RuntimeKind: "typed_subagent", StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	ex := &channelTestExecutor{store: fix.store, answer: "done", started: make(chan struct{}, 1)}
 	owner.SubagentExecutor = ex
@@ -7629,7 +7737,7 @@ func TestUserDrivenExecutionEndsWithTheSpawnIdentity(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-id", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "original", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed",
-		RuntimeKind: "typed_subagent", Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		RuntimeKind: "typed_subagent", StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 		ParentToolCallID: "call_original", TaskIndex: 0,
 	})
 	ex := &channelTestExecutor{store: fix.store, answer: "done"}
@@ -7691,7 +7799,6 @@ func TestForkContinuationSpeaksUnderItsOwnRun(t *testing.T) {
 		AgentType:       "fork",
 		AgentKind:       "fork",
 		RuntimeKind:     "fork_subagent",
-		Continuable:     true,
 		StartedAt:       10,
 		UpdatedAt:       20,
 		FinishedAt:      20,
@@ -8265,16 +8372,15 @@ func TestContinueAfterCustomSubagentDeletedSaysSo(t *testing.T) {
 		t.Fatal("the test factory has no ledger root")
 	}
 	if err := agent.AppendHistory(root, agent.HistoryEntry{
-		TaskID:      "custom-gone",
-		SessionID:   "session-1",
-		AgentKind:   "typed",
-		AgentType:   "repo-scout",
-		DefSource:   SubagentSourceCustom,
-		Continuable: true,
-		Task:        "scout the repo",
-		Status:      agent.StatusOK,
-		Output:      "scouted",
-		UpdatedAt:   1,
+		TaskID:    "custom-gone",
+		SessionID: "session-1",
+		AgentKind: "typed",
+		AgentType: "repo-scout",
+		DefSource: SubagentSourceCustom,
+		Task:      "scout the repo",
+		Status:    agent.StatusOK,
+		Output:    "scouted",
+		UpdatedAt: 1,
 	}); err != nil {
 		t.Fatalf("AppendHistory: %v", err)
 	}
@@ -8319,16 +8425,15 @@ func TestContinueAfterCustomSubagentDisabledSaysDisabled(t *testing.T) {
 		t.Fatal("the test factory has no ledger root")
 	}
 	if err := agent.AppendHistory(root, agent.HistoryEntry{
-		TaskID:      "custom-off",
-		SessionID:   "session-1",
-		AgentKind:   "typed",
-		AgentType:   "repo-scout",
-		DefSource:   SubagentSourceCustom,
-		Continuable: true,
-		Task:        "scout the repo",
-		Status:      agent.StatusOK,
-		Output:      "scouted",
-		UpdatedAt:   1,
+		TaskID:    "custom-off",
+		SessionID: "session-1",
+		AgentKind: "typed",
+		AgentType: "repo-scout",
+		DefSource: SubagentSourceCustom,
+		Task:      "scout the repo",
+		Status:    agent.StatusOK,
+		Output:    "scouted",
+		UpdatedAt: 1,
 	}); err != nil {
 		t.Fatalf("AppendHistory: %v", err)
 	}
@@ -8375,7 +8480,7 @@ func newCustomSubagentSend(t *testing.T, subagents []appcfg.SubagentConfig) cust
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-x", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "scout", Status: agent.StatusOK, AgentType: "repo-scout", AgentKind: "typed", DefSource: SubagentSourceCustom,
-		RuntimeKind: "typed_subagent", Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		RuntimeKind: "typed_subagent", StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	ex := &channelTestExecutor{store: fix.store, answer: "ok", started: make(chan struct{}, 1)}
 	owner.SubagentExecutor = ex
@@ -9073,8 +9178,6 @@ func TestContinuePlanReviewSubagentContinuesTheSameConversation(t *testing.T) {
 		AgentKind:       "typed",
 		AgentType:       PlanReviewSubagentType,
 		RuntimeKind:     "typed_subagent",
-		OneShot:         true,
-		Continuable:     false,
 		DefSource:       "built-in",
 	}); err != nil {
 		t.Fatalf("append history: %v", err)
@@ -9130,8 +9233,7 @@ func TestContinuePlanReviewSubagentContinuesTheSameConversation(t *testing.T) {
 }
 
 // TestContinuePlanReviewSubagentGuardsItsRecords pins the entry point's
-// boundaries: only a plan-reviewer record — the one type whose one-shot rule
-// the model's own subagent_continue still enforces — may be continued, and
+// boundaries: only a plan-reviewer record may be continued through it, and
 // only when it exists and is not running.
 func TestContinuePlanReviewSubagentGuardsItsRecords(t *testing.T) {
 	home := t.TempDir()
@@ -9142,7 +9244,7 @@ func TestContinuePlanReviewSubagentGuardsItsRecords(t *testing.T) {
 			TaskID: taskID, AgentID: "agent-" + taskID, RunID: "child", ParentRunID: "parent-1",
 			SessionID: "session-1", WorkerSessionID: "worker-1", Task: "t", Status: status,
 			AgentKind: "typed", AgentType: agentType, RuntimeKind: "typed_subagent",
-			OneShot: true, Continuable: false, DefSource: "built-in",
+			DefSource: "built-in",
 		}); err != nil {
 			t.Fatalf("append history: %v", err)
 		}
@@ -9166,12 +9268,16 @@ func TestContinuePlanReviewSubagentGuardsItsRecords(t *testing.T) {
 		t.Fatalf("running record error = %v", err)
 	}
 
-	// The model's own continuation tool keeps refusing the one-shot reviewer:
-	// the bypass is the engine entry alone.
+	// The model's own continuation tool accepts a reviewer record too: it
+	// reuses the record's own worktree and scratch brief without opening a
+	// new review round.
 	seed("task-reviewer-done", PlanReviewSubagentType, agent.StatusOK)
-	_, err := continueSubagentExecution(ctx, fac, &SubagentContinueInput{TaskID: "task-reviewer-done", Message: "again"})
-	if err == nil || !strings.Contains(err.Error(), "one-shot and cannot continue") {
-		t.Fatalf("subagent_continue on a plan-reviewer = %v, want the one-shot refusal", err)
+	final, err := continueSubagentExecution(ctx, fac, &SubagentContinueInput{TaskID: "task-reviewer-done", Message: "again"})
+	if err != nil {
+		t.Fatalf("subagent_continue on a plan-reviewer = %v, want it accepted", err)
+	}
+	if final.Status != agent.StatusOK {
+		t.Fatalf("continued reviewer status = %q, want %q", final.Status, agent.StatusOK)
 	}
 }
 
@@ -9893,7 +9999,7 @@ func TestModelLiveContinuationRereadsTheRow(t *testing.T) {
 		Task: "first", Status: agent.StatusOK, Output: "first round",
 		ModelID: rowID, ModelProvider: "zhipuai", Model: "glm-5.3",
 		AgentKind: "typed", AgentType: "general-purpose", RuntimeKind: "typed_subagent",
-		Continuable: true, DefSource: "built-in", ModelLive: true,
+		DefSource: "built-in", ModelLive: true,
 	}); err != nil {
 		t.Fatalf("append history: %v", err)
 	}
@@ -10439,7 +10545,6 @@ func TestSubagentContinuePersistsThePinnedLevel(t *testing.T) {
 		FinishedAt:      20,
 		AgentType:       "fork",
 		RuntimeKind:     "fork_subagent",
-		Continuable:     true,
 		DefSource:       "parent",
 		ModelProvider:   row.Provider,
 		Model:           row.Model,
@@ -10651,7 +10756,7 @@ func TestSubagentContinuationFailsLoudlyOnAMissingRow(t *testing.T) {
 			Task: "first", Status: agent.StatusOK,
 			ModelID: rowID, ModelLive: true,
 			ModelProvider: "zhipuai", Model: "glm-5.3",
-			AgentKind: "typed", AgentType: "explore", Continuable: true,
+			AgentKind: "typed", AgentType: "explore",
 		}
 	}
 
@@ -11084,7 +11189,7 @@ func TestSubagentDeliveredPayloadKeepsPeerOriginAndNewlines(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-peer-origin", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	if err := StartSubagentAutoContinue(context.Background(), owner, SubagentSurface{}, conv, "task-peer-origin", Input{Text: "start"}); err != nil {
 		t.Fatalf("StartSubagentAutoContinue: %v", err)
@@ -11148,7 +11253,7 @@ func TestSubagentDeliveredPayloadLeavesTheUsersOwnMessageUnmarked(t *testing.T) 
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-origin-user", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	if err := StartSubagentAutoContinue(context.Background(), owner, SubagentSurface{}, conv, "task-origin-user", Input{Text: "start"}); err != nil {
 		t.Fatalf("StartSubagentAutoContinue: %v", err)
@@ -11211,7 +11316,7 @@ func TestSubagentDeliveredPayloadDerivesPeerFieldsThroughThePort(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-peer-display", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	if err := StartSubagentAutoContinue(context.Background(), owner, SubagentSurface{}, conv, "task-peer-display", Input{Text: "start"}); err != nil {
 		t.Fatalf("StartSubagentAutoContinue: %v", err)
@@ -11268,7 +11373,7 @@ func TestSubagentDeliveredPayloadKeepsNonEnvelopePeerTextPlain(t *testing.T) {
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-peer-plain", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	if err := StartSubagentAutoContinue(context.Background(), owner, SubagentSurface{}, conv, "task-peer-plain", Input{Text: "start"}); err != nil {
 		t.Fatalf("StartSubagentAutoContinue: %v", err)
@@ -11636,7 +11741,7 @@ func TestSubagentContinueRebuildsAnEvictedChannel(t *testing.T) {
 		ParentRunID: "parent-1", SessionID: "session-1", WorkerSessionID: "ws-continue",
 		Task: "research auth", Status: agent.StatusOK, Output: "found auth.go:12",
 		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
-		AgentType: "fork", RuntimeKind: "fork_subagent", Continuable: true, DefSource: "parent",
+		AgentType: "fork", RuntimeKind: "fork_subagent", DefSource: "parent",
 	}
 	if err := agent.AppendHistory(fac.subagentScopeRoot(), entry); err != nil {
 		t.Fatalf("append history: %v", err)
@@ -11876,7 +11981,7 @@ func TestSubagentDeliveredPayloadDerivesProcessExitFieldsThroughThePort(t *testi
 	seedChannelRecord(t, fix.fac, agent.HistoryEntry{
 		TaskID: "task-process-exit", RunID: "seed-run", ParentRunID: "parent-1", SessionID: conv, WorkerSessionID: worker,
 		Task: "work", Status: agent.StatusOK, AgentType: "explore", AgentKind: "typed", RuntimeKind: "typed_subagent",
-		Continuable: true, StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
+		StartedAt: 10, UpdatedAt: 20, FinishedAt: 20,
 	})
 	if err := StartSubagentAutoContinue(context.Background(), owner, SubagentSurface{}, conv, "task-process-exit", Input{Text: "start"}); err != nil {
 		t.Fatalf("StartSubagentAutoContinue: %v", err)

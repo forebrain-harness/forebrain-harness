@@ -1033,7 +1033,7 @@ func TestPlanReviewerAgainContinuesThePreviousReview(t *testing.T) {
 		SessionID: "session-1", WorkerSessionID: "worker-r1",
 		Task: "first round", Status: agent.StatusOK, Output: "R1-MARK",
 		AgentKind: "typed", AgentType: "plan-reviewer", RuntimeKind: "typed_subagent",
-		OneShot: true, Continuable: false, DefSource: "built-in",
+		DefSource: "built-in",
 	}); err != nil {
 		t.Fatalf("append history: %v", err)
 	}

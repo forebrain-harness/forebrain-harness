@@ -126,7 +126,6 @@ type subagentRow struct {
 	// is the only place it is described.
 	Tools        string   `json:"tools"`
 	AllowedTools []string `json:"allowed_tools"`
-	Continuable  bool     `json:"continuable"`
 	// Enabled is this row's own switch. It is null for a system subagent,
 	// which nothing here configures.
 	Enabled *bool `json:"enabled"`
@@ -251,7 +250,6 @@ func builtinSubagentRow(cfg *config.Root, agentID, name string, entry config.Sub
 		Description:  strings.TrimSpace(def.Description),
 		Tools:        tool.BuiltinSubagentToolsTier(name),
 		AllowedTools: []string{},
-		Continuable:  def.Continuable,
 		Enabled:      nil,
 	}
 	subagentRowModel(cfg, agentID, name, &row, entry)
@@ -270,7 +268,6 @@ func customSubagentRow(cfg *config.Root, agentID, name string, entry config.Suba
 		Description:  strings.TrimSpace(entry.Description),
 		Tools:        customSubagentTools(entry),
 		AllowedTools: allowed,
-		Continuable:  entry.Continuable == nil || *entry.Continuable,
 		Enabled:      config.BoolPtr(subagentEnabled(entry)),
 	}
 	subagentRowModel(cfg, agentID, name, &row, entry)
@@ -301,7 +298,6 @@ func systemSubagentRow(cfg *config.Root, name string) subagentRow {
 		Description:  strings.TrimSpace(def.Description),
 		Tools:        tool.BuiltinSubagentToolsTier(name),
 		AllowedTools: []string{},
-		Continuable:  def.Continuable,
 	}
 	if name == run.PlanReviewSubagentType && cfg != nil {
 		entry := cfg.Agents.PlanReviewer
@@ -337,7 +333,6 @@ func sharedSubagentRow(cfg *config.Root, name string, entry config.SubagentConfi
 		Description:  strings.TrimSpace(shared.Description),
 		Tools:        customSubagentTools(shared),
 		AllowedTools: allowed,
-		Continuable:  shared.Continuable == nil || *shared.Continuable,
 		Enabled:      config.BoolPtr(entry.Enabled != nil && *entry.Enabled),
 		// A shared subagent's model is the install-wide row it stores, so the
 		// page says the model came from there rather than from this agent.
@@ -949,7 +944,6 @@ func subagentEntryFrom(write *subagentWrite, r *http.Request, name string, in co
 		Model:           subagentModelRef(write, in.Model),
 		ReasoningEffort: strings.TrimSpace(in.ReasoningEffort),
 		Tools:           strings.TrimSpace(in.Tools),
-		Continuable:     in.Continuable,
 		Enabled:         subagentEnabledAfterUpdate(stored, in.Enabled),
 	}
 	if entry.Tools == config.SubagentToolsPick {
@@ -1319,7 +1313,6 @@ func sharedSubagentEntry(models *config.Root, r *http.Request, name string, in c
 		SystemPrompt:    strings.TrimSpace(in.SystemPrompt),
 		ReasoningEffort: strings.TrimSpace(in.ReasoningEffort),
 		Tools:           strings.TrimSpace(in.Tools),
-		Continuable:     in.Continuable,
 	}
 	if ref := strings.TrimSpace(in.Model); ref != "" {
 		if row, ok := config.ResolveModelRef(models, "main", ref); ok {

@@ -10931,7 +10931,7 @@ func handOffExitPlanServer(t *testing.T, cfg *appcfg.Root) (*Server, *state.RunS
 	return s, runs, actions, actionID, sid
 }
 
-// seedPreviousReview writes the events a continuable previous review leaves:
+// seedPreviousReview writes the events a previous review leaves:
 // one started and the spawned event of the subagent it dispatched.
 func seedPreviousReview(t *testing.T, runs *state.RunStore, reviewID string) {
 	t.Helper()
@@ -11254,7 +11254,7 @@ func TestSessionApprovalRequestMarksTheConfiguredReviewer(t *testing.T) {
 // "Review it again" continues the previous review's own subagent
 // conversation: the request ignores its model fields, the gate names the
 // review to continue, and the round announces itself with the review id it
-// continues. No continuable previous review is a plain 400.
+// continues. No previous review is a plain 400.
 func TestActionPlanReviewAgainContinuesThePreviousReview(t *testing.T) {
 	ctx := context.Background()
 	s, runs, _, actionID, _ := handOffExitPlanServer(t, twinRowPlanReviewConfig())

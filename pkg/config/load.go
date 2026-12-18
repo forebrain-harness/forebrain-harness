@@ -1002,8 +1002,7 @@ func definitionCarriesSubagentBody(def AgentDefinition) bool {
 		strings.TrimSpace(def.ReasoningEffort) != "" ||
 		strings.TrimSpace(def.SystemPrompt) != "" ||
 		strings.TrimSpace(def.Tools) != "" ||
-		len(def.AllowedTools) > 0 ||
-		def.Continuable != nil
+		len(def.AllowedTools) > 0
 }
 
 // validateDefinitionRoles judges the definitions validatePrimaryAgents does not
@@ -1035,7 +1034,7 @@ func validateDefinitionRoles(r *Root) error {
 		where := fmt.Sprintf("agents.definitions.%s", id)
 		// The body the two rules below judge. The description is not part of it
 		// (both roles carry one, and neither has to), and neither Name nor
-		// Continuable is judged here.
+		// Enabled is judged here.
 		entry := SubagentConfig{
 			SystemPrompt:    def.SystemPrompt,
 			Model:           def.Model,

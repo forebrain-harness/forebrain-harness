@@ -2578,7 +2578,6 @@ export interface SubagentConfigRow {
   modelSource: 'agent' | 'global' | ''
   tools: SubagentTools
   allowedTools: string[]
-  continuable: boolean
   /** This row's own switch; null for a system subagent, which has none. */
   enabled: boolean | null
   /** A built-in whose system prompt this primary agent rewrote. */
@@ -2626,7 +2625,6 @@ export interface SubagentConfigBody {
   systemPrompt?: string
   tools?: SubagentTools
   allowedTools?: string[]
-  continuable?: boolean
   enabled?: boolean
   resetPrompt?: boolean
 }

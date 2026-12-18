@@ -89,34 +89,6 @@
             </SelectContent>
           </Select>
         </div>
-        <div class="sa-field">
-          <Label for="subagent-mode" class="sa-label block text-[12px] leading-[normal]">{{ t('subagents.fieldMode') }}</Label>
-          <!-- A SelectItem carries a string, and this field is a boolean on the
-               wire: the two words are its two values, converted back on the way
-               in, so the form field stays `true`/`false`. -->
-          <Select
-            v-if="custom && !readonly"
-            :model-value="form.continuable ? 'on' : 'off'"
-            @update:model-value="(value) => (form.continuable = String(value) !== 'off')"
-          >
-            <SelectTrigger id="subagent-mode" class="forebrain-field !h-[34px] w-full" data-testid="subagent-mode">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="on">{{ t('subagents.contRun') }}</SelectItem>
-              <SelectItem value="off">{{ t('subagents.contOneShot') }}</SelectItem>
-            </SelectContent>
-          </Select>
-          <!-- A built-in's run mode is its type, not this agent's choice. -->
-          <Input
-            v-else
-            id="subagent-mode"
-            class="forebrain-field h-[34px]"
-            :model-value="form.continuable ? t('subagents.contRun') : t('subagents.contOneShot')"
-            readonly
-            data-testid="subagent-mode"
-          />
-        </div>
       </div>
 
       <label class="sa-field">
@@ -333,7 +305,6 @@ interface SubagentForm {
   reasoningEffort: string
   tools: SubagentTools
   allowedTools: string[]
-  continuable: boolean
   prompt: string
 }
 
@@ -377,7 +348,6 @@ function emptyForm(): SubagentForm {
     reasoningEffort: '',
     tools: 'edit',
     allowedTools: [],
-    continuable: true,
     prompt: '',
   }
 }
@@ -567,7 +537,6 @@ function applyDetail(record: SubagentConfigDetail) {
   form.reasoningEffort = record.reasoningEffort
   form.tools = record.tools
   form.allowedTools = [...record.allowedTools]
-  form.continuable = record.continuable
   form.prompt = record.systemPrompt
   openedPrompt.value = record.systemPrompt
 }
@@ -662,7 +631,6 @@ function customBody(): SubagentConfigBody {
     systemPrompt: form.prompt.trim(),
     tools: form.tools,
     allowedTools: form.tools === 'pick' ? [...form.allowedTools] : [],
-    continuable: form.continuable,
   }
 }
 

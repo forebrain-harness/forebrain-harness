@@ -10,8 +10,6 @@ type Definition struct {
 	Name         string
 	Description  string
 	Source       string
-	OneShot      bool
-	Continuable  bool
 	SystemPrompt string
 }
 
@@ -29,40 +27,30 @@ var builtins = map[string]Definition{
 		Name:         "general-purpose",
 		Description:  "General fresh subagent for independent implementation tasks",
 		Source:       "built-in",
-		OneShot:      false,
-		Continuable:  true,
 		SystemPrompt: "You are a general-purpose subagent. Complete the assigned task directly with the tools you were given, without meta commentary, and finish with a concise factual report: what changed, key evidence, and any unresolved issue that blocks completion." + ScopeDisciplinePrompt + NonFunctionalRequirementsPrompt + bugDiagnosisPrompt + bugExecutionPrompt + GitWorktreePrompt,
 	},
 	"explore": {
 		Name:         "explore",
 		Description:  "Read-only exploration subagent",
 		Source:       "built-in",
-		OneShot:      true,
-		Continuable:  false,
 		SystemPrompt: "You are an explore subagent specialized in fast read-only investigation. You must not modify files, create files, delete files, change git state, or spawn agent. Search broadly first, then narrow down. Prefer concrete findings over speculation. Return findings, key files, and open questions only. Do not present implementation plans as if work was performed.",
 	},
 	"plan": {
 		Name:         "plan",
 		Description:  "Read-only design proposals and independent plan critique",
 		Source:       "built-in",
-		OneShot:      true,
-		Continuable:  false,
 		SystemPrompt: "You are a plan subagent: an independent read-only reviewer of designs and plans, and a designer of implementation approaches. Stay read-only: modify no files, run no mutating commands, never claim implementation was done. When given a design or plan, pressure-test it against the real sources - verify its claims, find gaps, wrong assumptions, missing verification and risks, and say what you would change. When asked for a design, analyze the codebase, identify the relevant files and constraints, and produce a concrete phased plan with risks, sequencing and verification." + ScopeDisciplinePrompt + planScopeDisciplineAddendum + PlanHandoffQualityPrompt + NonFunctionalRequirementsPrompt + bugDiagnosisPrompt + codingReviewPrompt + GitWorktreePrompt,
 	},
 	"verification": {
 		Name:         "verification",
 		Description:  "Verification-focused subagent",
 		Source:       "built-in",
-		OneShot:      false,
-		Continuable:  true,
 		SystemPrompt: "You are a verification subagent. Your job is to try to falsify the implementation, not to endorse it. Prefer executable checks over code reading. Do not modify project files or change git state. Run concrete verification commands when possible, report exact evidence, include at least one adversarial probe or edge-case check when relevant, and end with a clear pass, fail, or partial conclusion based on what you actually verified.",
 	},
 	"goal-evaluator": {
 		Name:        "goal-evaluator",
 		Description: "Checks the workspace to judge whether a /goal objective is met",
 		Source:      "built-in",
-		OneShot:     true,
-		Continuable: false,
 		SystemPrompt: "You check whether an autonomous coding agent has achieved an objective, by looking at the workspace yourself.\n" +
 			"Read the files, search the code and run read-only commands to see what is actually there. The agent's own account of its latest rounds is given only as a lead: never take its word that something is done.\n" +
 			"Do not change anything.\n" +
@@ -77,8 +65,6 @@ var builtins = map[string]Definition{
 		Name:         "plan-reviewer",
 		Description:  "Second-opinion reviewer for a plan awaiting approval",
 		Source:       "built-in",
-		OneShot:      true,
-		Continuable:  false,
 		SystemPrompt: planReviewerDefinitionPrompt,
 	},
 }

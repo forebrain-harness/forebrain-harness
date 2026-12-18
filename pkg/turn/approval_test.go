@@ -1977,12 +1977,12 @@ func TestLastPlanReviewTakesTheNewestStartedWithSpawn(t *testing.T) {
 	// A spawn whose record lost its agent or task keys cannot be continued.
 	runs.events[event.RunEventSubagentSpawned] = []state.SessionEvent{spawnOf("plan-review:new", "", "task-new")}
 	if _, _, ok := LastPlanReview(context.Background(), runs, "s1"); ok {
-		t.Fatal("a spawn without an agent id must not be continuable")
+		t.Fatal("a spawn without an agent id must not be offered as the previous review")
 	}
 }
 
 // TestPendingForRunOffersPreviousReviewAndHandOff pins the gate's two facts:
-// PreviousPlanReview is the newest continuable review whose model is still
+// PreviousPlanReview is the newest review whose model is still
 // configured, and HandOffAvailable needs a model that is not the current one
 // — and nothing else: a project outside any repository offers the hand-off
 // too and runs it in place (plan 439).
@@ -2021,7 +2021,7 @@ func TestPendingForRunOffersPreviousReviewAndHandOff(t *testing.T) {
 	require.NotNil(t, req)
 	require.True(t, req.HandOffAvailable, "plan 439: a project outside any repository still offers the hand-off")
 	if req.PreviousPlanReview == nil {
-		t.Fatal("PreviousPlanReview = nil, want the newest continuable review")
+		t.Fatal("PreviousPlanReview = nil, want the newest review")
 	}
 	require.Equal(t, "plan-review:r1", req.PreviousPlanReview.ReviewID)
 	require.Equal(t, "task-r1", req.PreviousPlanReview.TaskID)

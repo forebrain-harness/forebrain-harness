@@ -28,7 +28,6 @@ function detail(overrides: Partial<SubagentConfigDetail> = {}): SubagentConfigDe
     modelSource: '',
     tools: 'read_only',
     allowedTools: [],
-    continuable: false,
     enabled: true,
     promptOverridden: false,
     systemPrompt: 'You are the explore subagent.',
@@ -227,7 +226,6 @@ describe('SubagentConfigDrawer', () => {
       systemPrompt: 'THE HARNESS ONE',
       tools: 'read_only',
       allowedTools: [],
-      continuable: false,
     })
     expect(wrapper.emitted('saved')).toEqual([['explore']])
   })
@@ -342,23 +340,6 @@ describe('SubagentConfigDrawer', () => {
       model: 'm-deepseek',
       reasoningEffort: 'medium',
     })
-  })
-
-  it('keeps the run mode a boolean although the select speaks in words', async () => {
-    const wrapper = await openDrawer({ mode: 'create', name: undefined })
-
-    await wrapper.find('[data-testid="subagent-name"]').setValue('db-migrator')
-    await pickOption(wrapper.find('[data-testid="subagent-mode"]').element as HTMLElement, '完成即结束')
-
-    await wrapper.find('[data-testid="subagent-save"]').trigger('click')
-    await flushPromises()
-
-    // The option's own value is the word `off`; the form field — and the body
-    // the server reads — stay boolean.
-    expect(forebrainApi.createSubagentConfig).toHaveBeenCalledWith(
-      'main',
-      expect.objectContaining({ name: 'db-migrator', continuable: false }),
-    )
   })
 
   // The install-wide scope (plan 314): the same form, a different registry. It

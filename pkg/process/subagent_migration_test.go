@@ -64,8 +64,6 @@ func TestSubagentMigrationMergesTheRegistryInOrder(t *testing.T) {
 	require.Equal(t, "high", auditor.ReasoningEffort)
 	require.Equal(t, appcfg.SubagentToolsPick, auditor.Tools)
 	require.Equal(t, []string{"read_file", "code_search"}, auditor.AllowedTools)
-	require.NotNil(t, auditor.Continuable)
-	require.False(t, *auditor.Continuable)
 
 	// The order the registry had is the order the definitions list in.
 	require.Equal(t, []string{"note-taker", "repo-auditor"}, appcfg.SubagentDefinitionNames(section.Definitions))

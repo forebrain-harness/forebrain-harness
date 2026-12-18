@@ -96,7 +96,7 @@ assert(!html.includes('\u00b7'), 'Middle-dot separators are forbidden');
         return { failures, checked };
       });
       assert.deepEqual(result.failures, []);
-      assert(result.checked > 130, `Only ${result.checked} nested fields visited`);
+      assert.equal(result.checked, 160);
       results.push(`${result.checked} nested field transitions`);
     });
     await check('Tab navigation, selection and Escape work with a keyboard', async () => {

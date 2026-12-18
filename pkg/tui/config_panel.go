@@ -2158,8 +2158,7 @@ func configSubagentDefinition(value any, name string) bool {
 		strings.TrimSpace(configStringField(entry, "model")) != "" ||
 		strings.TrimSpace(configStringField(entry, "reasoning_effort")) != "" ||
 		strings.TrimSpace(configStringField(entry, "tools")) != "" ||
-		configListLen(entry["allowed_tools"]) > 0 ||
-		entry["continuable"] != nil
+		configListLen(entry["allowed_tools"]) > 0
 }
 
 // configDefinitionOrder reads a definition's order field: the position the
@@ -3262,7 +3261,7 @@ var configCreateFormKeys = &configPageKeys{Enter: "open", Esc: "cancel"}
 // applies symmetrically).
 var (
 	configPrimaryOnlyKeys  = []string{"mcp_servers", "enable_subagent", "subagents"}
-	configSubagentOnlyKeys = []string{"model", "reasoning_effort", "tools", "allowed_tools", "continuable"}
+	configSubagentOnlyKeys = []string{"model", "reasoning_effort", "tools", "allowed_tools"}
 )
 
 // addAgentDefinition is the unified create (P3, the prototype's agent create

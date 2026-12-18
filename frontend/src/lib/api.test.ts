@@ -278,7 +278,6 @@ describe('subagent configuration writes', () => {
       systemPrompt: 'You write migrations.',
       tools: 'pick',
       allowedTools: ['read_file', 'edit_file'],
-      continuable: true,
       resetPrompt: true,
     })
 
@@ -289,7 +288,6 @@ describe('subagent configuration writes', () => {
       system_prompt: 'You write migrations.',
       tools: 'pick',
       allowed_tools: ['read_file', 'edit_file'],
-      continuable: true,
       reset_prompt: true,
     })
   })

@@ -29,7 +29,6 @@ function sharedRow(overrides: Partial<SharedSubagentDetail> = {}): SharedSubagen
     modelSource: 'global',
     tools: 'read_only',
     allowedTools: [],
-    continuable: true,
     // A registry row carries no switch: enablement is per agent.
     enabled: null,
     promptOverridden: false,

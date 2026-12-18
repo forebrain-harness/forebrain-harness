@@ -152,7 +152,6 @@ func TestSubagentListOrderKindsAndPaging(t *testing.T) {
 	require.Equal(t, subagentKindCustom, custom.Kind)
 	require.Equal(t, appcfg.SubagentToolsPick, custom.Tools)
 	require.Equal(t, []string{"read_file", "bash"}, custom.AllowedTools)
-	require.True(t, custom.Continuable)
 	require.NotNil(t, custom.Enabled)
 	require.True(t, *custom.Enabled)
 	require.False(t, custom.ModelProvider != "" || custom.Model != "", "no model means the conversation's")
@@ -160,7 +159,6 @@ func TestSubagentListOrderKindsAndPaging(t *testing.T) {
 	builtin := subagentRowByName(t, page.Rows, "explore")
 	require.Equal(t, subagentKindBuiltin, builtin.Kind)
 	require.Equal(t, appcfg.SubagentToolsReadOnly, builtin.Tools)
-	require.False(t, builtin.Continuable)
 
 	system := subagentRowByName(t, page.Rows, "goal-evaluator")
 	require.Equal(t, subagentKindSystem, system.Kind)
@@ -977,7 +975,6 @@ func TestSubagentSharedRowIsDefaultDisabledAndEnableable(t *testing.T) {
 	require.False(t, *shared.Enabled, "a shared subagent runs nowhere until this agent enables it")
 	require.Equal(t, "audits one repository area", shared.Description)
 	require.Equal(t, appcfg.SubagentToolsReadOnly, shared.Tools)
-	require.True(t, shared.Continuable)
 	require.Equal(t, subagentModelFromGlobal, shared.ModelSource)
 	require.Equal(t, "high", shared.ReasoningEffort)
 

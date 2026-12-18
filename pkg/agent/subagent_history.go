@@ -48,8 +48,6 @@ type HistoryEntry struct {
 	FinishedAt  int64  `json:"finished_at,omitempty"`
 	AgentType   string `json:"agent_type,omitempty"`
 	RuntimeKind string `json:"runtime_kind,omitempty"`
-	OneShot     bool   `json:"one_shot,omitempty"`
-	Continuable bool   `json:"continuable,omitempty"`
 	// ModelLive marks a run pinned to a row read live from the model table
 	// (the model argument named it): a continuation rereads that row rather
 	// than trusting the pin's recorded copy, so the round runs on the row's

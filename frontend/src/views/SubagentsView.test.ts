@@ -57,7 +57,6 @@ function custom(overrides: Partial<SubagentConfigRow> = {}): SubagentConfigRow {
     modelSource: '',
     tools: 'pick',
     allowedTools: ['read_file', 'write_file'],
-    continuable: true,
     enabled: true,
     promptOverridden: false,
     ...overrides,
@@ -75,7 +74,6 @@ function builtin(overrides: Partial<SubagentConfigRow> = {}): SubagentConfigRow 
     modelSource: 'global',
     tools: 'read_only',
     allowedTools: [],
-    continuable: true,
     enabled: true,
     promptOverridden: true,
     ...overrides,
@@ -95,7 +93,6 @@ function shared(overrides: Partial<SubagentConfigRow> = {}): SubagentConfigRow {
     modelSource: 'global',
     tools: 'read_only',
     allowedTools: [],
-    continuable: true,
     // Default-disabled: the registry's definition is nobody's until this agent
     // enables it.
     enabled: false,
@@ -115,7 +112,6 @@ function system(overrides: Partial<SubagentConfigRow> = {}): SubagentConfigRow {
     modelSource: '',
     tools: 'read_only',
     allowedTools: [],
-    continuable: false,
     enabled: null,
     promptOverridden: false,
     ...overrides,

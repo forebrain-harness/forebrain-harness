@@ -465,9 +465,8 @@ agents:
 	if custom.Tools != SubagentToolsPick || !reflect.DeepEqual(custom.AllowedTools, []string{"read_file", "code_search"}) {
 		t.Fatalf("custom tool policy read back wrong: %+v", custom)
 	}
-	if custom.Continuable == nil || *custom.Continuable {
-		t.Fatalf("continuable = %v, want false", custom.Continuable)
-	}
+	// The document's retired lifecycle key is ignored: the section loads
+	// unchanged with the rest of the entry's body intact.
 }
 
 // The switch is two-level: an agent that never set its own follows the global
@@ -646,7 +645,6 @@ func TestValidateAgentSubagentsSystemEntriesTakeAModelAndALevel(t *testing.T) {
 		{Name: "plan-reviewer", Enabled: BoolPtr(false)},
 		{Name: "goal-evaluator", Tools: SubagentToolsReadOnly},
 		{Name: "goal-evaluator", AllowedTools: []string{"read_file"}},
-		{Name: "goal-evaluator", Continuable: BoolPtr(true)},
 	}
 	for _, entry := range refused {
 		err := validate(entry)
@@ -893,7 +891,6 @@ func TestValidateAgentSubagentsSharedReferenceEntries(t *testing.T) {
 		{"description", SubagentConfig{Name: "repo-auditor", Description: "mine"}},
 		{"tools", SubagentConfig{Name: "repo-auditor", Tools: SubagentToolsReadOnly}},
 		{"model", SubagentConfig{Name: "repo-auditor", Model: "llm-shared-row"}},
-		{"continuable", SubagentConfig{Name: "repo-auditor", Continuable: BoolPtr(false)}},
 	} {
 		t.Run(tc.name+" makes it a custom entry", func(t *testing.T) {
 			def := AgentDefinition{Subagents: []SubagentConfig{tc.entry}}

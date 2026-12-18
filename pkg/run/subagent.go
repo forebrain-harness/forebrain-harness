@@ -369,8 +369,6 @@ type preparedSubagent struct {
 	subagentType    string
 	agentKind       string
 	runtimeKind     string
-	oneShot         bool
-	continuable     bool
 	defSource       string
 }
 
@@ -459,8 +457,6 @@ func RegisterSubagentTool(a *agent.Agent, fac Factory) error {
 			agentType := "fork"
 			runtimeKind := "fork_subagent"
 			defSource := "parent"
-			oneShot := false
-			continuable := true
 			if subType != "" {
 				def, derr := cat.ResolvePublic(subType)
 				if derr != nil {
@@ -470,8 +466,6 @@ func RegisterSubagentTool(a *agent.Agent, fac Factory) error {
 				agentKind = "typed"
 				runtimeKind = "typed_subagent"
 				defSource = def.Source
-				oneShot = def.OneShot
-				continuable = def.Continuable
 			}
 			resp := map[string]any{
 				"agent_id":          execRes.AgentID,
@@ -487,8 +481,6 @@ func RegisterSubagentTool(a *agent.Agent, fac Factory) error {
 				"agent_kind":        agentKind,
 				"runtime_kind":      runtimeKind,
 				"definition_source": defSource,
-				"one_shot":          oneShot,
-				"continuable":       continuable,
 			}
 			// Only an isolated run names a tree: the parent reviews the files
 			// that were actually edited, and its receipt is where it reads the
@@ -2225,8 +2217,6 @@ func prepareSubagentExecutionResolved(baseCtx context.Context, fac Factory, d su
 	agentType := "fork"
 	agentKind := "fork"
 	runtimeKind := "fork_subagent"
-	oneShot := false
-	continuable := true
 	defSource := "parent"
 	workerSessionID := fac.AgentName + ":" + sid + ":" + agentID + ":" + uuid.NewString()
 	if t := resolvedSubagentType; t != "" {
@@ -2238,8 +2228,6 @@ func prepareSubagentExecutionResolved(baseCtx context.Context, fac Factory, d su
 		agentType = def.Name
 		agentKind = "typed"
 		runtimeKind = "typed_subagent"
-		oneShot = def.OneShot
-		continuable = def.Continuable
 		defSource = def.Source
 		// A custom subagent's tool policy belongs to the run, not to a table
 		// keyed by type name, so it travels on the execution's context: every
@@ -2331,8 +2319,6 @@ func prepareSubagentExecutionResolved(baseCtx context.Context, fac Factory, d su
 		UpdatedAt:        now,
 		AgentType:        agentType,
 		RuntimeKind:      runtimeKind,
-		OneShot:          oneShot,
-		Continuable:      continuable,
 		DefSource:        defSource,
 		Worktree:         worktreeDir,
 	}
@@ -2437,8 +2423,6 @@ func prepareSubagentExecutionResolved(baseCtx context.Context, fac Factory, d su
 		subagentType:    resolvedSubagentType,
 		agentKind:       agentKind,
 		runtimeKind:     runtimeKind,
-		oneShot:         oneShot,
-		continuable:     continuable,
 		defSource:       defSource,
 	}, nil
 }
@@ -3660,9 +3644,6 @@ func continueSubagentExecution(ctx context.Context, fac Factory, in *SubagentCon
 	if !ok {
 		return agent.HistoryEntry{}, fmt.Errorf("subagent not found")
 	}
-	if record.OneShot && !record.Continuable {
-		return agent.HistoryEntry{}, fmt.Errorf("subagent_type %q is one-shot and cannot continue", strings.TrimSpace(record.AgentType))
-	}
 	if strings.TrimSpace(record.DefSource) == SubagentSourceCustom {
 		if err := refuseGoneCustomSubagent(fac, record); err != nil {
 			return agent.HistoryEntry{}, err
@@ -4707,10 +4688,8 @@ func (f *subagentFailure) Unwrap() error { return f.err }
 const (
 	subagentFailedLead     = "The subagent started and then failed before it finished its task."
 	subagentWorkKept       = "Its conversation and every change it already made (file edits, commands it ran) are kept."
-	subagentChangesKept    = "The changes it already made (file edits, commands it ran) are kept."
 	subagentContinueAdvice = "To finish the task, call subagent_continue with this task_id and a message saying what is left to do. Do not dispatch a new subagent for it: a new one starts from nothing and would redo or overwrite this one's work."
 	subagentResetAdvice    = "Continuing before resets_at fails the same way."
-	subagentOneShotAdvice  = "Its subagent_type is one-shot and cannot be continued. Check the workspace for the changes it already made before dispatching the task again."
 )
 
 // reason is the failure as every surface describes it, on one line.
@@ -4726,16 +4705,8 @@ func (f *subagentFailure) resetsAt() string {
 	return ""
 }
 
-// continuable mirrors the refusal in continueSubagentExecution.
-func (f *subagentFailure) continuable() bool {
-	return !(f.record.OneShot && !f.record.Continuable)
-}
-
 // advice is what the dispatching agent should do next.
 func (f *subagentFailure) advice() string {
-	if !f.continuable() {
-		return subagentOneShotAdvice
-	}
 	if f.resetsAt() != "" {
 		return subagentContinueAdvice + " " + subagentResetAdvice
 	}
@@ -4761,11 +4732,7 @@ func subagentFailureForModel(f *subagentFailure) string {
 	line("ran_for", tool.FormatDuration(f.elapsed))
 	line("error", f.reason())
 	line("resets_at", f.resetsAt())
-	if f.continuable() {
-		b.WriteString("\n" + subagentWorkKept)
-	} else {
-		b.WriteString("\n" + subagentChangesKept)
-	}
+	b.WriteString("\n" + subagentWorkKept)
 	b.WriteString("\n" + f.advice())
 	return b.String()
 }
@@ -5806,9 +5773,12 @@ func (r *Runner) RunPlanReviewSubagent(
 // the same reviewer subagent's conversation (语义 6): the model, roster key
 // and worker session come from the record, so the reviewer investigates the
 // revision with its earlier review already in context instead of starting
-// over. The plan-reviewer definition is OneShot and Continuable: false, so
-// the model's own subagent_continue still refuses it — this entry point is
-// the only bypass, and it accepts nothing but a plan-reviewer record.
+// over. This entry point is the approval overlay's review-again round: it
+// carries the round's write scope and approval hook and announces the review
+// as it runs, and it accepts nothing but a plan-reviewer record. The model's
+// own subagent_continue accepts a reviewer record too — it continues on the
+// record's own worktree and scratch brief without opening a new review round
+// (no PlanReviewStarted), so the overlay's LastPlanReview reads undisturbed.
 //
 // The write scope and the workspace brief follow the fresh review's rules
 // (RunPlanReviewSubagent): a coding conversation's reviewer gets a new

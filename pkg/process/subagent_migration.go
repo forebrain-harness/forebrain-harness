@@ -189,7 +189,6 @@ func mergeSharedSubagents(agents *preMergeAgentsSection) subagentMergeReport {
 			ReasoningEffort: entry.ReasoningEffort,
 			Tools:           entry.Tools,
 			AllowedTools:    entry.AllowedTools,
-			Continuable:     entry.Continuable,
 		}
 		report.merged = append(report.merged, name)
 	}
@@ -272,6 +271,5 @@ func agentDefinitionIsEmpty(def appcfg.AgentDefinition) bool {
 		strings.TrimSpace(def.SystemPrompt) == "" &&
 		strings.TrimSpace(def.Tools) == "" &&
 		len(def.AllowedTools) == 0 &&
-		def.Continuable == nil &&
 		def.Order == 0
 }

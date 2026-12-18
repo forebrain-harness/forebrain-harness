@@ -2980,7 +2980,7 @@ func TestConfigPanelBuiltinSubagentRowOpensModelAndLevelOnly(t *testing.T) {
 			t.Errorf("%s carries the status %q; a pin is this agent's and says nothing else", row.Label, row.Status)
 		}
 	}
-	for _, gone := range []string{"Name", "Type name", "System prompt", "Enabled", "Description", "Tool access", "Allowed tools", "Allow continuation"} {
+	for _, gone := range []string{"Name", "Type name", "System prompt", "Enabled", "Description", "Tool access", "Allowed tools"} {
 		if slices.Contains(rowLabels(page), gone) {
 			t.Errorf("the built-in's page still lists %q", gone)
 		}
@@ -3160,13 +3160,13 @@ func TestConfigPanelCreatesASubagentEntry(t *testing.T) {
 	openForm := func(stored string) []richStep {
 		return agentSubagentsSteps([]richStep{addRow})
 	}
-	// The create form is the only page carrying the subagent template's own
-	// "Allow continuation" row: an agent's saved page draws neither it nor the
-	// tool policy.
+	// The create form draws the subagent template's whole field set, the
+	// "Allowed tools" row included; the reverse scan over the pages this run
+	// opened finds the form page that drew it.
 	formPage := func(t *testing.T, selector *scriptedSelector) []SelectItem {
 		t.Helper()
 		for i := len(selector.richItems) - 1; i >= 0; i-- {
-			if slices.Contains(rowLabels(selector.richItems[i]), "Allow continuation") {
+			if slices.Contains(rowLabels(selector.richItems[i]), "Allowed tools") {
 				return pageFields(selector.richItems[i])
 			}
 		}
@@ -3180,7 +3180,7 @@ func TestConfigPanelCreatesASubagentEntry(t *testing.T) {
 		runConfigPanel(t, session, selector, append(openForm(storedMain), richStep{ok: false}), nil, "agents")
 
 		page := formPage(t, selector)
-		for _, want := range []string{"Name", "Model", "Thinking level", "System prompt", "Description", "Tool access", "Allowed tools", "Allow continuation"} {
+		for _, want := range []string{"Name", "Model", "Thinking level", "System prompt", "Description", "Tool access", "Allowed tools"} {
 			if !slices.Contains(rowLabels(page), want) {
 				t.Errorf("the form is missing %q: %v", want, rowLabels(page))
 			}
@@ -5664,7 +5664,7 @@ func TestConfigPanelCustomOnlyHidden(t *testing.T) {
 	if got, want := rowLabels(builtin), []string{"Model", "Thinking level"}; !slices.Equal(got, want) {
 		t.Fatalf("the built-in's page = %v, want %v", got, want)
 	}
-	for _, gone := range []string{"Description", "Tool access", "Allowed tools", "Allow continuation"} {
+	for _, gone := range []string{"Description", "Tool access", "Allowed tools"} {
 		if !slices.Contains(rowLabels(custom), gone) {
 			t.Errorf("the custom entry's page is missing %q: %v", gone, rowLabels(custom))
 		}

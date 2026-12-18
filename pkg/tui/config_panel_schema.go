@@ -489,7 +489,6 @@ var configTemplates = map[string][]configField{
 			DefaultValue: "edit", Hint: "Empty means Edit.",
 		},
 		{Path: "allowed_tools", Label: "Allowed tools", Kind: configFieldRows, List: true, SubagentOnly: true, Hint: "Used when tool access is Pick."},
-		{Path: "continuable", Label: "Allow continuation", Kind: configFieldBool3, SubagentOnly: true, DefaultValue: "true", Hint: "A subagent that cannot continue is one-shot."},
 	},
 	configTemplateTypeDef: {
 		{
@@ -534,7 +533,6 @@ var configTemplates = map[string][]configField{
 			DefaultValue: "read_only", Hint: "Custom subagents only.",
 		},
 		{Path: "allowed_tools", Label: "Allowed tools", Kind: configFieldRows, List: true, CustomOnly: true, Hint: "Used when tool access is Pick."},
-		{Path: "continuable", Label: "Allow continuation", Kind: configFieldBool3, CustomOnly: true, Hint: "Custom subagents only."},
 		{Path: "enabled", Label: "Enabled", Kind: configFieldBool3, DefaultValue: "true", HideOnBuiltin: true, Hint: "Choose an explicit value or inherit the default."},
 	},
 	configTemplateMCP: {
