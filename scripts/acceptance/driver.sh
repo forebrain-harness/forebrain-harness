@@ -41,7 +41,7 @@ cmd_build() {
   echo "built $BIN"
 }
 
-cmd_start() { # start [hang|stream|reply|drip] [answer-text] [drip-delay]
+cmd_start() { # start [hang|stream|reply|drip|subagent-continue] [answer-text] [drip-delay]
   local mode="${1:-hang}" text="${2:-FAKE_ANSWER}" delay="${3:-0.6}"
   cmd_stop >/dev/null 2>&1 || true
   [ -x "$BIN" ] || cmd_build
@@ -51,6 +51,12 @@ cmd_start() { # start [hang|stream|reply|drip] [answer-text] [drip-delay]
     git -C "$PROJ" -c user.email=accept@example.com -c user.name=acceptance commit -q --allow-empty -m init || true
   fi
   echo "scratch project for driving the forebrain TUI" > "$PROJ/README.md"
+
+  # The subagent-continue mode dispatches a subagent and continues it: its
+  # tool exists only with the subagent switch on for this agent. Every other
+  # mode keeps the lean default it always had.
+  local subagent=false
+  [ "$mode" = "subagent-continue" ] && subagent=true
 
   # Models live in the state database's model table, not the yaml (plans
   # 262/315): a llm_providers list here configures nothing, and the startup
@@ -62,7 +68,7 @@ agents:
   definitions:
     main:
       primary: true
-      enable_subagent: false
+      enable_subagent: $subagent
 YAML
 
   printf '%s' "sk-local-fake" | "$REPO/.forebrain/skills/run-forebrain/model_seed.sh" "$BIN" "$HOME_DIR" deepseek deepseek-v4-flash "http://127.0.0.1:$PORT"

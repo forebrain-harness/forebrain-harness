@@ -161,6 +161,58 @@ func (c *retryConfig) waitFor(backoff time.Duration, err error) (sleep time.Dura
 	return sleep, false
 }
 
+// RetryWaitObserver is told when a retry loop starts and ends a back-off wait
+// for the request in flight. A caller that may hold something new to send —
+// the turn's input runtime, with a message the user typed while the request
+// was sleeping — installs one on the request's context and ends the wait: a
+// wait is not work, so the caller abandons the request the way an interrupt to
+// send does and asks again carrying the new input, instead of sleeping out a
+// back-off that may grow to hours.
+type RetryWaitObserver interface {
+	// RetryWaitBegun reports that the request is now sleeping between
+	// attempts. RetryWaitEnded retires the wait when it is over.
+	RetryWaitBegun()
+	RetryWaitEnded()
+}
+
+type retryWaitObserverKey struct{}
+
+// WithRetryWaitObserver installs on ctx the observer a retry loop reports its
+// back-off waits to. A request nobody can steer installs none and sleeps its
+// waits unchanged.
+func WithRetryWaitObserver(ctx context.Context, o RetryWaitObserver) context.Context {
+	if o == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, retryWaitObserverKey{}, o)
+}
+
+// RetryWaitObserverFromContext returns the observer installed on ctx, nil
+// when there is none.
+func RetryWaitObserverFromContext(ctx context.Context) RetryWaitObserver {
+	o, _ := ctx.Value(retryWaitObserverKey{}).(RetryWaitObserver)
+	return o
+}
+
+// waitRetryWait sleeps the back-off d, reporting the wait to ctx's observer so
+// a caller with something new to send ends it at once. It returns ctx.Err()
+// when the wait is cut short, the way a cancelled sleep always did.
+func waitRetryWait(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	if o := RetryWaitObserverFromContext(ctx); o != nil {
+		o.RetryWaitBegun()
+		defer o.RetryWaitEnded()
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
 // NewRetry returns an LLMMiddleware that automatically retries failed
 // Execute calls up to maxAttempts times using exponential back-off with jitter.
 //
@@ -313,10 +365,8 @@ func (r *retryLLM) Execute(ctx context.Context, messages []Message, tools []*Too
 			pendingRetry.Store(int64(attempt + 1))
 		}
 
-		select {
-		case <-ctx.Done():
-			return nil, acct.fail(ctx.Err())
-		case <-time.After(sleep):
+		if werr := waitRetryWait(ctx, sleep); werr != nil {
+			return nil, acct.fail(werr)
 		}
 
 		if r.cfg.resendGuard {

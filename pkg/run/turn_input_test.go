@@ -1036,3 +1036,68 @@ func TestInputQueueSteerIfAttachedLeavesNothingWhenDetached(t *testing.T) {
 		t.Fatalf("a closed queue kept SteerIfAttached input: %#v", got)
 	}
 }
+
+// A retry back-off wait is not work: a steer that arrives while the model
+// call in flight sleeps between attempts ends that wait at once — the same
+// interrupt to send Esc presses — so the message reaches the next request
+// instead of waiting out a back-off that grows without a cap.
+func TestASteerEndsTheRetryWaitInFlight(t *testing.T) {
+	rt := NewTurnInputRuntime()
+	aborted := 0
+	rt.bindCallAbort(func() { aborted++ })
+	rt.RetryWaitBegun()
+	rt.Enqueue(TurnInputModeSteer, []llm.ContentPart{llm.Text("continue")})
+	if aborted != 1 {
+		t.Fatalf("abort called %d times for a steer queued during the retry wait; want 1", aborted)
+	}
+	if !rt.sendNow {
+		t.Fatal("the steer that ended the wait must be sent now, not at the next output boundary")
+	}
+	rt.endCall()
+}
+
+// A steer already queued when the wait begins ends it at once.
+func TestARetryWaitEndsForASteerAlreadyQueued(t *testing.T) {
+	rt := NewTurnInputRuntime()
+	aborted := 0
+	rt.bindCallAbort(func() { aborted++ })
+	rt.Enqueue(TurnInputModeSteer, []llm.ContentPart{llm.Text("continue")})
+	rt.RetryWaitBegun()
+	if aborted != 1 {
+		t.Fatalf("abort called %d times for a steer queued before the retry wait; want 1", aborted)
+	}
+	rt.endCall()
+}
+
+// A steer the retrying call already carries does not end its wait: it belongs
+// to that call, and ending the wait for it would turn the back-off into a
+// tight loop.
+func TestASteerInFlightDoesNotEndTheRetryWait(t *testing.T) {
+	rt := NewTurnInputRuntime()
+	aborted := 0
+	rt.bindCallAbort(func() { aborted++ })
+	rt.Enqueue(TurnInputModeSteer, []llm.ContentPart{llm.Text("continue")})
+	if rt.BeginSteerDelivery(context.Background()) == nil {
+		t.Fatal("the queued steer was not taken for the call")
+	}
+	rt.RetryWaitBegun()
+	if aborted != 0 {
+		t.Fatalf("abort called %d times for a steer the retrying call already carries; want 0", aborted)
+	}
+	rt.endCall()
+}
+
+// Once the wait is over a steer is an ordinary one again: it waits for the
+// next tool boundary and does not stop the call in flight.
+func TestASteerAfterTheRetryWaitDoesNotInterrupt(t *testing.T) {
+	rt := NewTurnInputRuntime()
+	aborted := 0
+	rt.bindCallAbort(func() { aborted++ })
+	rt.RetryWaitBegun()
+	rt.RetryWaitEnded()
+	rt.Enqueue(TurnInputModeSteer, []llm.ContentPart{llm.Text("continue")})
+	if aborted != 0 {
+		t.Fatalf("abort called %d times after the wait ended; want 0", aborted)
+	}
+	rt.endCall()
+}

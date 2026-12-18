@@ -173,11 +173,23 @@ test('a dispatched subagent opens beside the conversation, not in place of it', 
   await expect(row).toHaveAttribute('aria-current', 'true')
   await shot(page, '078-drawer-live')
 
+  // The probe's first request was dropped and the subagent is sleeping in its
+  // network retry back-off. A message typed into its own view ends that wait
+  // (the back-off is not work) and the next request carries it, so the probe
+  // answers and the turn that dispatched it ends — the user's way out of a
+  // network-interrupted subagent, with no other gesture.
+  const tabInput = drawer.locator('textarea')
+  await expect(tabInput).toBeVisible({ timeout: 30_000 })
+  await tabInput.fill('continue')
+  await tabInput.press('Enter')
+  const mainSend = page.locator('.chat-shell main button[aria-label="Send"]')
+  await expect(mainSend).toBeVisible({ timeout: 90_000 })
+
   // The main composer still fits with the drawer open at 1280: nothing in it
   // overflows, its send button is on screen, and the approval chip names its
   // preset alone.
   expect(await mainInput.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
-  const send = await page.locator('.chat-shell main button[aria-label="Send"]').boundingBox()
+  const send = await mainSend.boundingBox()
   expect(send).not.toBeNull()
   expect(Math.round((send?.x ?? 0) + (send?.width ?? 0))).toBeLessThanOrEqual(1280)
   // The approval chip names its preset alone: the preset is picked first so

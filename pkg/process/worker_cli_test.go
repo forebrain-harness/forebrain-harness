@@ -294,6 +294,21 @@ func envWithScriptedLLM(t *testing.T, script []scriptedReply, extraCfg ...string
 // provider and model, and every request another test recorded under the id
 // would cap this test's window at that size.
 func envWithScriptedLLMOnModel(t *testing.T, model string, script []scriptedReply, extraCfg ...string) (*Environment, *scriptedLLMServer) {
+	return envWithScriptedLLMConfig(t, model, script, extraCfg, nil)
+}
+
+// envWithScriptedLLMWithDefaults is envWithScriptedLLM whose configuration also
+// carries the given agents.defaults entries ("network_retry_max: 1"): each is
+// written inside the defaults block the helper's own agents section already
+// holds, so the document stays one agents mapping.
+func envWithScriptedLLMWithDefaults(t *testing.T, script []scriptedReply, defaults ...string) (*Environment, *scriptedLLMServer) {
+	return envWithScriptedLLMConfig(t, "gpt-test", script, nil, defaults)
+}
+
+// envWithScriptedLLMConfig builds the config: extraCfg holds whole top-level
+// sections written after features, and defaults holds entries for the
+// agents.defaults block.
+func envWithScriptedLLMConfig(t *testing.T, model string, script []scriptedReply, extraCfg, defaults []string) (*Environment, *scriptedLLMServer) {
 	t.Helper()
 	t.Setenv("FOREBRAIN_SCRIPTED_LLM_KEY", "test-key")
 	srv := newScriptedLLMServer(t, script)
@@ -305,8 +320,11 @@ func envWithScriptedLLMOnModel(t *testing.T, model string, script []scriptedRepl
 	}
 	cfg += "agents:\n" +
 		"  defaults:\n" +
-		"    enable_subagent: true\n" +
-		"  definitions:\n" +
+		"    enable_subagent: true\n"
+	for _, entry := range defaults {
+		cfg += "    " + strings.TrimSpace(entry) + "\n"
+	}
+	cfg += "  definitions:\n" +
 		"    main:\n" +
 		"      primary: true\n"
 	cfgPath := filepath.Join(home, "forebrain.yaml")
@@ -428,10 +446,14 @@ func TestTypedSubagentWritesItsConversationToTheWorkerSession(t *testing.T) {
 // its worker session — user, assistant tool calls, and the tool result, with
 // nothing left dangling for the next request to trip over.
 func TestFailedTypedSubagentKeepsWhatItDid(t *testing.T) {
-	env, _ := envWithScriptedLLM(t, []scriptedReply{
+	// The scripted failure is a permanent HTTP 500, and the network retry
+	// budget defaults to 100 attempts with uncapped back-off (about twelve
+	// hours): the test drives the failure path, not the retry policy, so its
+	// environment pins the one retry down to a single retry.
+	env, _ := envWithScriptedLLMWithDefaults(t, []scriptedReply{
 		{toolName: "read_file", toolArgs: `{"file_path": "notes.txt"}`},
 		{fail: true},
-	})
+	}, "network_retry_max: 1")
 	taskFile := filepath.Join(env.LaunchDir, "notes.txt")
 	if err := os.WriteFile(taskFile, []byte("the finding"), 0o600); err != nil {
 		t.Fatal(err)

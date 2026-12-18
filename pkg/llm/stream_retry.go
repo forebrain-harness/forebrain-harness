@@ -199,15 +199,7 @@ func (r *streamRetryLLM) Execute(ctx context.Context, messages []Message, tools 
 		return StreamProgressSnapshot{}
 	}
 	wait := func(d time.Duration) error {
-		if d <= 0 {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(d):
-			return nil
-		}
+		return waitRetryWait(ctx, d)
 	}
 
 	for {

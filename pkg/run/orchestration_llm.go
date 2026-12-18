@@ -647,6 +647,10 @@ func (w *toolOrchestrationLLM) Execute(ctx context.Context, messages []llm.Messa
 		// nobody asked to continue.
 		if rt := TurnInputRuntimeFromContext(ctx); rt != nil {
 			rt.bindCallAbort(func() { abandonCall(errInterruptToSend) })
+			// The call reports its retry back-off waits to the runtime: a
+			// steer typed while the request sleeps between attempts ends the
+			// wait at once, so the message reaches the next request.
+			callCtx = llm.WithRetryWaitObserver(callCtx, rt)
 		}
 		// The failure decisions ride on what this one request had produced
 		// when it died, and a finish is built from what it completed: both

@@ -2,7 +2,7 @@
 """An OpenAI-compatible provider that lets you park a turn wherever you want it.
 
 Copy of the repo's run-forebrain fake provider; see that skill for the full
-rationale. Modes: hang, stream, reply, drip, toolcall.
+rationale. Modes: hang, stream, reply, drip, toolcall, subagent-continue.
 """
 
 import http.server
@@ -99,6 +99,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if MODE == "toolcall":
             self.serve_tool_script(next(REQUESTS), streamed is True and SCRIPT_MULTI_SHOT)
+            return
+
+        if MODE == "subagent-continue" and self.serve_subagent_continue(request):
             return
 
         # In `reply` mode one process also serves the subagent-net cases: it
@@ -233,6 +236,80 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 continue
             out.append(text)
         return out
+
+    def serve_subagent_continue(self, request):
+        """Answers the subagent-continue mode; False to fall through.
+
+        The subagent is recognised by its system prompt (plan or explore) and
+        answered by the round its last user message asks for: the first round
+        answers with the round-one report, a follow-up carrying
+        CONTINUE-THE-TASK with the round-two report. The conversation's first
+        request dispatches subagent_run on FAKE_SUBAGENT_TYPE (default plan);
+        the request carrying its result continues it with subagent_continue on
+        the same task_id; the request carrying that result ends the turn,
+        saying whether the continuation round actually returned ROUND2.
+        """
+        messages = request.get("messages") if isinstance(request, dict) else None
+        if not isinstance(messages, list) or not messages:
+            return False
+        system = " ".join(
+            self.text_of(message.get("content"))
+            for message in messages
+            if message.get("role") == "system"
+        )
+        human = self.human_user_texts(messages)
+        kind = None
+        if "You are a plan subagent" in system:
+            kind = "plan"
+        elif "You are an explore subagent" in system:
+            kind = "explore"
+        if kind is not None:
+            last = human[-1] if human else ""
+            if "CONTINUE-THE-TASK" in last:
+                sys.stderr.write("SUBAGENT-CONTINUE %s round 2 answered\n" % kind)
+                sys.stderr.flush()
+                self.stream_text("ROUND2-%s: addressed the follow-up" % kind.upper())
+            else:
+                sys.stderr.write("SUBAGENT-CONTINUE %s round 1 answered\n" % kind)
+                sys.stderr.flush()
+                self.stream_text("ROUND1-%s: first round report" % kind.upper())
+            return True
+        results = [
+            self.text_of(message.get("content"))
+            for message in messages
+            if message.get("role") == "tool"
+        ]
+        if not results:
+            kind = os.environ.get("FAKE_SUBAGENT_TYPE", "plan")
+            sys.stderr.write("SUBAGENT-CONTINUE main dispatched subagent_type=%s\n" % kind)
+            sys.stderr.flush()
+            self.stream_tool_call(
+                "subagent_run",
+                {"title": "probe", "task": "do the task", "subagent_type": kind},
+                call_id="call_continue_0",
+            )
+            return True
+        last = results[-1]
+        if '"task_id"' in last and '"agent_type"' in last and '"record"' not in last:
+            task_id = None
+            try:
+                task_id = json.loads(last).get("task_id")
+            except Exception:
+                task_id = None
+            sys.stderr.write("SUBAGENT-CONTINUE main continues task_id=%s\n" % task_id)
+            sys.stderr.flush()
+            self.stream_tool_call(
+                "subagent_continue",
+                {"task_id": task_id, "message": "CONTINUE-THE-TASK: finish what is left"},
+                call_id="call_continue_1",
+            )
+            return True
+        flat = " ".join(last.split())
+        sys.stderr.write("SUBAGENT-CONTINUE main saw continue result: %s\n" % flat[:500])
+        sys.stderr.flush()
+        text = "primary done: continuation returned round two" if "ROUND2-" in last else "primary done: continuation was refused"
+        self.stream_text(text)
+        return True
 
     def serve_subagent_net(self, request):
         """Answers the subagent-net cases in `reply` mode; False to fall through.

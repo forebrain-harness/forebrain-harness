@@ -6090,6 +6090,92 @@ func TestInterruptToSendStopsTheCallAndContinuesTheTurn(t *testing.T) {
 	}
 }
 
+// A retry back-off wait is not work: a message typed while the model call in
+// flight sleeps between attempts ends that wait at once and the next request
+// carries it, instead of the message waiting out a back-off that may last
+// hours (the default budget's 100 retries sum to about twelve hours). The
+// wait here is an hour long; the steer must reach the next request well
+// before it.
+func TestASteerEndsARetryWaitAndReachesTheNextRequest(t *testing.T) {
+	st := toolpkg.NewState(t.TempDir())
+	st.RegisterToolMeta(event.ToolMeta{Name: "read_file", ReadOnly: true, ConcurrencySafe: true})
+	q := NewInputQueue()
+	rt := NewTurnInputRuntime()
+	q.Attach(rt)
+
+	waitBegun := make(chan struct{})
+	var once sync.Once
+	inner := &serverErrorThenAnswerLLM{}
+	networkRetry := llm.NewStreamRetry(
+		100,
+		llm.WithUpwardJitter(),
+		llm.WithRetryAfter(func(error) time.Duration { return time.Hour }, 0),
+		llm.WithRetryNotify(func(_ context.Context, tr llm.TransportRetry) {
+			if tr.Wait > 0 && !tr.Cleared {
+				once.Do(func() { close(waitBegun) })
+			}
+		}),
+	)
+	go func() {
+		<-waitBegun
+		q.Steer(Input{Text: "continue", Parts: []llm.ContentPart{llm.Text("continue")}})
+	}()
+
+	ctx, cancel := context.WithTimeout(WithTurnInputRuntime(context.Background(), rt), 20*time.Second)
+	defer cancel()
+	started := time.Now()
+	res, err := wrapToolOrchestrationLLM(networkRetry(inner), st).Execute(
+		llm.WithStreamSink(ctx, streamTestSink()),
+		[]llm.Message{llm.UserMessage(llm.Text("go"))},
+		[]*llm.Tool{readFileTestTool(t)},
+	)
+	if err != nil {
+		t.Fatalf("the retry wait never ended for the steer: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Fatalf("the steer waited %s: the retry wait was not ended by it", elapsed)
+	}
+	if res == nil || res.Message == nil || res.Message.TextContent() != "done" {
+		t.Fatalf("unexpected result: %#v", res)
+	}
+	calls := inner.recordedCalls()
+	if len(calls) < 2 {
+		t.Fatalf("model calls = %d, want the failed attempt and the call carrying the steer", len(calls))
+	}
+	next := calls[1]
+	if last := next[len(next)-1]; last.Role != llm.RoleUser || last.TextContent() != "continue" {
+		t.Fatalf("the request after the wait must end with the steer, got %v", roles(next))
+	}
+	if delivered := q.TakeDelivered(); len(delivered) != 1 || delivered[0].Text != "continue" {
+		t.Fatalf("delivered = %#v, want the steer the next request carried", delivered)
+	}
+}
+
+// serverErrorThenAnswerLLM fails its first call with a server error the
+// network retry classifies as retryable, and answers every later call "done".
+type serverErrorThenAnswerLLM struct {
+	mu    sync.Mutex
+	calls [][]llm.Message
+}
+
+func (m *serverErrorThenAnswerLLM) Execute(_ context.Context, messages []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.mu.Lock()
+	m.calls = append(m.calls, append([]llm.Message(nil), messages...))
+	n := len(m.calls)
+	m.mu.Unlock()
+	if n == 1 {
+		return nil, &llm.APIError{StatusCode: 500, Message: "upstream"}
+	}
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("done")})
+	return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
+}
+
+func (m *serverErrorThenAnswerLLM) recordedCalls() [][]llm.Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([][]llm.Message(nil), m.calls...)
+}
+
 // steerAtInterruptParkedLLM presses Esc in the middle of a streaming call and
 // then parks the call that carries the steer before it writes a byte: the test
 // can then ask what the surface was told while the model was still silent.

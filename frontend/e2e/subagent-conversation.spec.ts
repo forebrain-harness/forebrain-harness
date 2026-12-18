@@ -86,12 +86,11 @@ test('a subagent view talks to its own subagent', async ({ page }) => {
   const reply = process.env.E2E_REPLY_OK ?? 'E2E_REPLY_OK'
   await tabInput.fill('continue')
   await tabInput.press('Enter')
-  // The probe's subagent is still resending its dropped first request (the
-  // run's own network retry: default 100 attempts, growing backoff), and a queued
-  // steer only rides the NEXT model call — waiting the retry out takes
-  // minutes. The queue's printed way out is the interrupt: it abandons the
-  // in-flight resend and delivers the queue at once.
-  await drawer.locator('[data-testid="queue-interrupt"]').click()
+  // The probe's subagent is sleeping in the retry back-off of its dropped
+  // first request (the run's own network retry: default 100 attempts, growing
+  // backoff). The wait is not work: a message typed here ends it — the same
+  // interrupt to send, without the extra gesture — and the next request
+  // carries the message, so the reply arrives on the typed message alone.
   await expect(drawer).toContainText(reply, { timeout: 90_000 })
   await expect(drawer.locator('[data-testid="subagent-user-message"]').last()).toContainText('continue')
   // Nothing that happened in the drawer leaked into the conversation.

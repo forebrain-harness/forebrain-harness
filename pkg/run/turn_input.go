@@ -67,6 +67,11 @@ type TurnInputRuntime struct {
 	// of at the next call's first output: Esc is the user sending, so that is
 	// the event the surface must show, not the model's answer to it.
 	sendNow bool
+	// retryWait records that the model call in flight is sleeping between retry
+	// attempts (llm.RetryWaitObserver). The wait is not work: a steer arriving
+	// while it runs ends it at once, so the message reaches the next request
+	// instead of waiting out a back-off that grows without a cap.
+	retryWait bool
 }
 
 func NewTurnInputRuntime() *TurnInputRuntime {
@@ -86,7 +91,14 @@ func (r *TurnInputRuntime) enqueueEntry(entry TurnInputEntry) {
 	cloned := append([]llm.ContentPart(nil), entry.Parts...)
 	r.mu.Lock()
 	r.pending = append(r.pending, TurnInputEntry{Mode: entry.Mode, Parts: cloned, Seq: entry.Seq, Display: entry.Display, SkillName: entry.SkillName, SkillPath: entry.SkillPath, Origin: entry.Origin})
+	// A steer typed while the call in flight sleeps between retry attempts
+	// ends that wait at once, the way Esc's interrupt-to-send does: the
+	// back-off is not work, and the message is what the next attempt is for.
+	endWait := entry.Mode == TurnInputModeSteer && r.retryWait && r.callAbort != nil
 	r.mu.Unlock()
+	if endWait {
+		r.InterruptToSend()
+	}
 }
 
 func (r *TurnInputRuntime) DrainSteers() []TurnInputEntry {
@@ -446,6 +458,47 @@ func (r *TurnInputRuntime) endCall() {
 	r.mu.Lock()
 	r.callAbort = nil
 	r.mu.Unlock()
+}
+
+// RetryWaitBegun reports that the model call in flight has entered a retry
+// back-off sleep (llm.RetryWaitObserver). The wait is not work: a steer that
+// is already queued when the wait begins ends it at once — the same interrupt
+// to send Esc presses — so the message reaches the next request instead of
+// waiting out a back-off that grows without a cap.
+func (r *TurnInputRuntime) RetryWaitBegun() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.retryWait = true
+	waiting := r.pendingSteerLocked()
+	r.mu.Unlock()
+	if waiting {
+		r.InterruptToSend()
+	}
+}
+
+// RetryWaitEnded retires the wait RetryWaitBegun reported.
+func (r *TurnInputRuntime) RetryWaitEnded() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.retryWait = false
+	r.mu.Unlock()
+}
+
+// pendingSteerLocked reports whether a steer is waiting in the runtime's own
+// list, not yet taken for any call. A delivery in flight belongs to the call
+// being retried and must not end its wait: ending it there would turn the
+// back-off into a tight loop.
+func (r *TurnInputRuntime) pendingSteerLocked() bool {
+	for _, entry := range r.pending {
+		if entry.Mode == TurnInputModeSteer {
+			return true
+		}
+	}
+	return false
 }
 
 // InterruptToSend is Esc's "interrupt and send immediately" for the
