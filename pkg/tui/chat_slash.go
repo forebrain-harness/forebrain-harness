@@ -1875,6 +1875,7 @@ func skillRowDescription(entry skill.Entry, origins map[string]skill.Origin, wit
 func (c *commandController) handleSkillEntry(ctx context.Context, entry skill.Entry, origins map[string]skill.Origin) skillsOutcome {
 	_ = ctx
 	banner := ""
+	selected := 0
 	for {
 		status := c.skillEntryStatus(entry)
 		menu := c.skillEntryMenu(entry, status)
@@ -1883,7 +1884,11 @@ func (c *commandController) handleSkillEntry(ctx context.Context, entry skill.En
 			items = append(items, SelectItem{Label: item.label, Description: item.desc})
 		}
 		title := skillEntryTitle(entry, origins, status, banner)
-		idx, ok, err := c.selector.SelectRich(title, items, 0)
+		start := selected
+		if start >= len(items) {
+			start = len(items) - 1
+		}
+		idx, ok, err := c.selector.SelectRich(title, items, start)
 		if err != nil {
 			c.renderer.PrintError(err)
 			return skillsDone()
@@ -1894,6 +1899,9 @@ func (c *commandController) handleSkillEntry(ctx context.Context, entry skill.En
 		if idx < 0 || idx >= len(menu) {
 			return skillsBack()
 		}
+		// The sheet stays on the row the user chose when it asks again, so a
+		// toggle or a look at the details never sends the cursor back to top.
+		selected = idx
 		switch menu[idx].action {
 		case skillActRun:
 			return c.runSkillNow(entry)

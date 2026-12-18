@@ -1,8 +1,8 @@
 // The /config panel's section table (plan 190 §3.1): which configuration
 // sections the panel lists, how each one reads in Chinese, and which widget
-// each field gets. Pure data — no rendering, no session, no imports — so the
-// coverage test can hold it against config.Root and against the store's
-// section list without a terminal or a database.
+// each field gets. Pure data — no rendering, no session — so the coverage
+// test can hold it against config.Root and against the store's section list
+// without a terminal or a database.
 //
 // This table is the TUI side's one "add a new section, remember to change
 // here" list: TestConfigPanelSchemaCoversEveryRootSection fails the moment a
@@ -10,7 +10,11 @@
 // reaching the panel's users as nothing at all.
 package tui
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/assembly"
+)
 
 // configFieldKind is the widget a field is edited with.
 type configFieldKind int
@@ -89,8 +93,10 @@ type configField struct {
 	// so a reader of this panel chooses a behavior rather than an english
 	// configuration key (plan 203 §0.8).
 	OptionLabels map[string]string
-	// DefaultValue is the option to preselect when the field has no value yet,
-	// for a setting whose empty value means one of its own options.
+	// DefaultValue is the setting's own default when it holds nothing: the
+	// value the row shows for a switch, a number or an enum, the option to
+	// preselect on an enum whose empty value means one of its own options,
+	// and what Ctrl+U echoes into an editor.
 	DefaultValue string
 	Min          int // configFieldNumber: the smallest accepted value
 	Max          int // configFieldNumber: the largest accepted value, 0 = none
@@ -267,7 +273,7 @@ var configSectionSchemas = []configSectionSchema{
 				Min: 50, Max: 90, Clamp: true, Unit: "%", DefaultValue: "90", Group: "Threshold",
 				Hint: "Compact when context usage reaches this percentage.",
 			},
-			{Path: "prompt", Label: "Hand-off prompt", Kind: configFieldText, Multiline: true, DefaultValue: "Built-in prompt", Group: "Instructions", Hint: "Leave empty to use the built-in compaction prompt."},
+			{Path: "prompt", Label: "Hand-off prompt", Kind: configFieldText, Multiline: true, DefaultValue: assembly.DefaultPrompt, Group: "Instructions", Hint: "Leave empty to use the built-in compaction prompt."},
 		},
 	},
 	{
@@ -530,7 +536,7 @@ var configTemplates = map[string][]configField{
 			Path: "tools", Label: "Tool access", Kind: configFieldEnum, CustomOnly: true,
 			Options:      []string{"read_only", "edit", "pick"},
 			OptionLabels: map[string]string{"read_only": "Read only", "edit": "Edit", "pick": "Pick"},
-			DefaultValue: "read_only", Hint: "Custom subagents only.",
+			DefaultValue: "edit", Hint: "Empty means Edit.",
 		},
 		{Path: "allowed_tools", Label: "Allowed tools", Kind: configFieldRows, List: true, CustomOnly: true, Hint: "Used when tool access is Pick."},
 		{Path: "enabled", Label: "Enabled", Kind: configFieldBool3, DefaultValue: "true", HideOnBuiltin: true, Hint: "Choose an explicit value or inherit the default."},
@@ -550,7 +556,7 @@ var configTemplates = map[string][]configField{
 		{Path: "headers", Label: "Headers", Kind: configFieldRows, Group: "Connection", Hint: "Header values remain masked."},
 		{Path: "oauth", Label: "OAuth", Kind: configFieldRows, Group: "Authentication", Hint: "Configure OAuth fields. No login is performed by this editor."},
 		{Path: "env", Label: "Environment", Kind: configFieldRows, Group: "Process", Hint: "Explicit environment variables for the server."},
-		{Path: "inherit_parent_env", Label: "Inherit environment", Kind: configFieldBool3, DefaultValue: "true", Group: "Process", Hint: "Include parent-process environment variables."},
+		{Path: "inherit_parent_env", Label: "Inherit environment", Kind: configFieldBool3, DefaultValue: "false", Group: "Process", Hint: "Include parent-process environment variables."},
 		{Path: "disable_standalone_sse", Label: "Disable standalone SSE", Kind: configFieldBool3, DefaultValue: "false", Group: "Process", Hint: "Disable the standalone SSE transport."},
 		{Path: "expected_command_sha256", Label: "Expected command SHA-256", Kind: configFieldText, Group: "Process", Hint: "Verify the executable digest."},
 		{Path: "startup_timeout", Label: "Startup timeout", Kind: configFieldNumber, Min: 0, Max: 1000000000, DefaultValue: "0", Unit: "seconds", Group: "Timeouts"},

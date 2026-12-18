@@ -1918,6 +1918,7 @@ func (s *llmSetup) pickAccount() (bool, error) {
 	}
 	label, _ := sub.Label()
 	_, canLogout := sub.(subscription.LogoutRemover)
+	selected := 0
 	for {
 		check := s.probeSubscription(sub)
 		acct, hasAccount := s.accountFor(sub)
@@ -1967,9 +1968,16 @@ func (s *llmSetup) pickAccount() (bool, error) {
 		if canSignOut {
 			items = append(items, SelectItem{Label: accountSignOut, Danger: true})
 		}
-		idx, ok, err := selectRichTabbed(s.cfg.Selector, title, items, TabbedSelectOptions{DefaultIdx: 0})
+		start := selected
+		if start >= len(items) {
+			start = len(items) - 1
+		}
+		idx, ok, err := selectRichTabbed(s.cfg.Selector, title, items, TabbedSelectOptions{DefaultIdx: start})
 		if err != nil || !ok {
 			return false, err
+		}
+		if idx >= 0 && idx < len(items) {
+			selected = idx
 		}
 		switch items[idx].Label {
 		case accountContinue:

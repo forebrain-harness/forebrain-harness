@@ -4793,6 +4793,44 @@ func TestSkillsToggleStaysInSheet(t *testing.T) {
 	}
 }
 
+// Toggling a skill from its sheet keeps the cursor on the row it was invoked
+// from when the sheet asks again, instead of sending it back to the first row.
+func TestSkillsToggleKeepsSheetCursor(t *testing.T) {
+	session := &fakeSession{
+		skillToggleOpts: []skill.Entry{
+			{Name: "repo", Origin: skill.OriginProject, Path: "/skills/repo", Enabled: true},
+			{Name: "skill-workshop", Origin: skill.OriginBuiltin, Path: "/skills/.system/skill-workshop", Enabled: true},
+		},
+		skillVersionStates: map[string]skill.SkillVersionState{
+			"/skills/repo": {Name: "repo", Current: 3, Versions: versionRecordsFor(3)},
+		},
+	}
+	selector := &actionPanelSelector{scriptedSelector: &scriptedSelector{
+		richSteps: []richStep{{label: "repo", ok: true}, {label: "Disable this skill", ok: true}},
+	}}
+	ctrl := newSkillsTestController(session, selector)
+	ctrl.handleSkills(context.Background())
+
+	sheet := ctrl.skillEntryMenu(skill.Entry{Name: "repo", Origin: skill.OriginProject, Path: "/skills/repo", Enabled: true},
+		skillStatus{known: true, label: skill.SkillStatePublished, version: 3, versions: 3})
+	toggleRow := -1
+	for i, item := range sheet {
+		if item.action == skillActToggle {
+			toggleRow = i
+			break
+		}
+	}
+	if toggleRow < 0 {
+		t.Fatalf("the sheet offers no toggle row: %v", skillMenuLabels(sheet))
+	}
+	if len(selector.defaults) < 3 {
+		t.Fatalf("the sheet opened %d times, want the page shown again after the toggle (defaults: %v)", len(selector.defaults), selector.defaults)
+	}
+	if got := selector.defaults[2]; got != toggleRow {
+		t.Fatalf("the sheet reopened on row %d, want the toggle row %d", got, toggleRow)
+	}
+}
+
 // A restored version becomes the draft through the confirm page.
 func TestSkillRestoreConfirmed(t *testing.T) {
 	session := &fakeSession{}
@@ -5252,6 +5290,37 @@ func TestPeersFooterNamesOnlyTheKeysItHas(t *testing.T) {
 	}
 }
 
+// Stopping a background conversation reopens the list on the row the stop
+// happened at, not back on the first row.
+func TestPeersStopKeepsCursor(t *testing.T) {
+	session := &peersTestSession{
+		bg: []BackgroundConversation{
+			{SessionID: "conv-bg-1", Title: "batch run 41", Phase: "running"},
+			{SessionID: "conv-bg-2", Title: "batch run 42", Phase: "running"},
+		},
+	}
+	selector := &actionPanelSelector{
+		scriptedSelector: &scriptedSelector{},
+		actionSteps: []actionStep{
+			{action: FooterActionRemove, row: 1, ok: true},
+			{ok: false},
+		},
+	}
+	renderer := NewRenderer(nil, nil)
+	renderer.EnableViewportMode()
+	t.Cleanup(renderer.DisableViewportMode)
+	cmds := newCommandController(session, renderer, selector, nil, "")
+	if !cmds.handlePeers(context.Background(), "conv-1") {
+		t.Fatal("/peers must be handled by the TUI")
+	}
+	if len(selector.actionDefaults) < 2 {
+		t.Fatalf("/peers opened %d times, want the list shown again after the stop (defaults: %v)", len(selector.actionDefaults), selector.actionDefaults)
+	}
+	if got := selector.actionDefaults[1]; got != 1 {
+		t.Fatalf("/peers reopened on row %d, want the stopped row 1", got)
+	}
+}
+
 // Every row of /peers says how long ago the agent it names last said
 // anything: the background conversation's own registration, and the held
 // message's sender, in the same words the agent roster uses
@@ -5485,6 +5554,27 @@ func TestModelPickerRemoveKeepChangesNothing(t *testing.T) {
 	// The list re-opened on the same rows, and the exhausted script closed it.
 	require.Len(t, selector.labels, 2)
 	require.Len(t, selector.items[1], 2)
+}
+
+// Keeping a row in the removal confirmation reopens the list on the row the
+// user was on, not back on the model in force.
+func TestModelPickerRemoveKeepKeepsCursor(t *testing.T) {
+	session := &modelRemoveTestSession{fakeSession: &fakeSession{}}
+	renderer := NewRenderer(nil, nil)
+	selector := &actionPanelSelector{
+		scriptedSelector: &scriptedSelector{richSteps: []richStep{{label: "Keep item", ok: true}}},
+		actionSteps: []actionStep{
+			{action: FooterActionRemove, row: 1, ok: true},
+			{ok: false},
+		},
+	}
+	ctrl := newCommandController(session, renderer, selector, nil, "")
+	runSlashPicker(context.Background(), ctrl, renderer, nil, &streamState{sessionID: "s1"}, modelPickerForRemove())
+
+	require.Empty(t, session.removes)
+	require.GreaterOrEqual(t, len(selector.actionDefaults), 2)
+	require.Equal(t, 0, selector.actionDefaults[0])
+	require.Equal(t, 1, selector.actionDefaults[1])
 }
 
 // Remove deletes the row under the cursor, says the reply, and re-opens the

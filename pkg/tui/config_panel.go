@@ -582,9 +582,10 @@ func (p *configPanel) editSection(ctx context.Context, name string) bool {
 	doc := p.sectionDoc(name)
 	notice := ""
 	tailRows := p.configActionSelector() == nil
+	selected := -1
 	for {
 		items, owners := p.fieldItems(schema, doc, tailRows)
-		res, err := p.actionPage(p.sectionNotice(schema, notice), configFieldKeys, items, -1)
+		res, err := p.actionPage(p.sectionNotice(schema, notice), configFieldKeys, items, selected)
 		idx, ok := res.Row, res.OK
 		if err != nil {
 			p.printError(err)
@@ -599,6 +600,10 @@ func (p *configPanel) editSection(ctx context.Context, name string) bool {
 		if !ok || idx < 0 || idx >= len(owners) {
 			return true
 		}
+		// The page reopens on the row Enter chose, so a setting's refusal or
+		// edit leaves the cursor where the user left it rather than on the
+		// section's first row.
+		selected = idx
 		switch owners[idx] {
 		case configRowBack:
 			return true
@@ -694,6 +699,7 @@ func refOfRow(doc any, path ...string) string {
 func (p *configPanel) editBuiltinSubagents(doc any, field configField) (any, string) {
 	names := subagentTypeNames()
 	tailRows := p.configActionSelector() == nil
+	selected := -1
 	for {
 		items := p.builtinSubagentItems(doc)
 		rows := make([]struct {
@@ -721,7 +727,7 @@ func (p *configPanel) editBuiltinSubagents(doc any, field configField) (any, str
 				template string
 			}{})
 		}
-		idx, ok, err := p.page("", configFieldKeys, items, -1)
+		idx, ok, err := p.page("", configFieldKeys, items, selected)
 		if err != nil {
 			p.printError(err)
 			return doc, ""
@@ -729,6 +735,7 @@ func (p *configPanel) editBuiltinSubagents(doc any, field configField) (any, str
 		if !ok || idx < 0 || idx >= len(rows) {
 			return doc, ""
 		}
+		selected = idx
 		row := rows[idx]
 		if row.name == "" {
 			return doc, ""
@@ -1027,7 +1034,12 @@ func (p *configPanel) editBool3(doc any, path []string, field configField, cur a
 		{Label: configBoolOnLabel},
 		{Label: configBoolOffLabel},
 	}
+	// An unset switch opens on the value its default gives it; a field with
+	// no default of its own opens on the first row without a check.
 	defaultIdx := 0
+	if strings.TrimSpace(field.DefaultValue) == "false" {
+		defaultIdx = 1
+	}
 	if value, ok := cur.(bool); ok {
 		defaultIdx = 1
 		if value {
@@ -1101,8 +1113,8 @@ func (p *configPanel) editEnum(doc any, path []string, field configField, cur an
 // out-of-range value is refused in the field's own words, and a bound the
 // loader simply honours (a clamp) lands on the bound with the panel saying
 // which value it stored. The editor's footer carries Default (plan 326 D4):
-// Ctrl+U unsets the key; on a selector without footer actions an empty input
-// is the unset, as it always was.
+// Ctrl+U fills the field with the field's own default; on a selector without
+// footer actions an empty input is the unset, as it always was.
 func (p *configPanel) editNumber(doc any, path []string, field configField, cur any) (any, string) {
 	text, ok, unset, err := p.editScalar(field, configScalarInput(cur))
 	if err != nil {
@@ -1143,11 +1155,12 @@ func (p *configPanel) editNumber(doc any, path []string, field configField, cur 
 }
 
 // editText takes free text. The editor's footer carries Default (plan 326
-// D4): Ctrl+U unsets the key rather than storing an empty string the loader
-// would read as an empty setting; on a selector without footer actions an
-// empty input is the unset, as it always was. A multiline field keeps its own
-// whitespace and an empty save is its unset (plan 328 D2): an empty prompt
-// means no prompt, not a prompt that says nothing.
+// D4): Ctrl+U fills the field with the field's own default rather than
+// storing an empty string the loader would read as an empty setting; on a
+// selector without footer actions an empty input is the unset, as it always
+// was. A multiline field keeps its own whitespace and an empty save is its
+// unset (plan 328 D2): an empty prompt means no prompt, not a prompt that
+// says nothing.
 func (p *configPanel) editText(doc any, path []string, field configField, cur any) (any, string) {
 	text, ok, unset, err := p.editScalar(field, configScalarInput(cur))
 	if err != nil {
@@ -1224,17 +1237,17 @@ func configAbsolutePath(path string) bool {
 }
 
 // editScalar opens a text or number setting's editor and reports what it
-// ended with: the text Enter saved, or the Default action having been fired
-// (plan 326 D4). On a selector without footer actions the Default action has
-// no key to fire, and an empty input stands for it — the line mode's ladder.
-// A multiline field opens the textarea instead (plan 328 D2): plain Enter
-// starts a new line, Ctrl+Enter saves.
+// ended with: the text Enter saved, and whether that text is empty. On a
+// selector without footer actions an empty input is the unset — the line
+// mode's ladder. A multiline field opens the textarea instead (plan 328 D2):
+// plain Enter starts a new line, Ctrl+Enter saves.
 //
 // The editor is one of the panel's own pages (plan 350): the tab bar above it,
 // the setting's help under its input where the prototype's editor-help sits,
 // and the footer's Default on Ctrl+U only where the setting has a default to
-// restore. An empty answer unsets the key, the way an empty field reads in the
-// prototype.
+// restore. Ctrl+U echoes that default into the input so the reader can save it
+// or keep editing; Enter on an empty input unsets the key, the way an empty
+// field reads in the prototype.
 func (p *configPanel) editScalar(field configField, value string) (text string, ok, unset bool, err error) {
 	actions := p.configActionSelector()
 	if actions == nil {
@@ -1245,15 +1258,13 @@ func (p *configPanel) editScalar(field configField, value string) (text string, 
 	if err != nil || !res.OK {
 		return "", false, false, err
 	}
-	if res.Action == FooterActionDefault {
-		return "", true, true, nil
-	}
 	return res.Text, true, strings.TrimSpace(res.Text) == "", nil
 }
 
 // editorOptions shapes one of the panel's editor pages: its header, the help
 // under the input, and the footer's Default where the setting has one (plan
-// 350). secret opens the masked editor.
+// 350) — the default Ctrl+U echoes into the field. secret opens the masked
+// editor.
 func (p *configPanel) editorOptions(field configField, secret bool) ActionOptions {
 	opts := ActionOptions{
 		Page: true, Chrome: p.chrome(), Keys: configChoiceKeys,
@@ -1264,6 +1275,7 @@ func (p *configPanel) editorOptions(field configField, secret bool) ActionOption
 		opts.Label = configSecretReplacementLabel
 	}
 	if configFieldHasDefault(field) && !secret {
+		opts.DefaultValue = field.DefaultValue
 		opts.FooterActions = []FooterAction{{Label: configDefaultActionLabel, Key: configDefaultActionKey, Kind: FooterActionDefault}}
 	}
 	return opts
@@ -1271,8 +1283,9 @@ func (p *configPanel) editorOptions(field configField, secret bool) ActionOption
 
 // configFieldHasDefault reports whether a setting has a default of its own to
 // restore — the condition the prototype's editor shows its Ctrl+U hint under
-// (html:196, hasDefault). The descriptor's DefaultValue is that default: the
-// value the panel preselects when the setting holds none.
+// (html:196, hasDefault). The descriptor's DefaultValue is that default:
+// Ctrl+U echoes it into the editor and the panel preselects it when the
+// setting holds none.
 func configFieldHasDefault(field configField) bool {
 	return strings.TrimSpace(field.DefaultValue) != ""
 }
@@ -1638,6 +1651,7 @@ func (p *configPanel) editRows(doc any, path []string, field configField, initia
 		return p.editAllowedTools(doc, path, toolsField)
 	}
 	actions := p.configActionSelector()
+	selected := -1
 	for {
 		container, _ := configLookupValue(doc, path)
 		keys := configContainerKeys(container)
@@ -1655,7 +1669,11 @@ func (p *configPanel) editRows(doc any, path []string, field configField, initia
 		notice = ""
 		if actions == nil {
 			items, owners := p.rowItems(doc, path, container, keys, list, true)
-			idx, ok, err := p.page(label, configFieldKeys, items, -1)
+			start := selected
+			if start >= len(items) {
+				start = len(items) - 1
+			}
+			idx, ok, err := p.page(label, configFieldKeys, items, start)
 			if err != nil {
 				p.printError(err)
 				return doc, ""
@@ -1663,6 +1681,7 @@ func (p *configPanel) editRows(doc any, path []string, field configField, initia
 			if !ok || idx < 0 || idx >= len(owners) {
 				return doc, ""
 			}
+			selected = idx
 			switch owners[idx] {
 			case configRowAdd:
 				doc, notice = p.addRow(doc, path, field)
@@ -1687,10 +1706,17 @@ func (p *configPanel) editRows(doc any, path []string, field configField, initia
 				},
 			},
 		}
-		res, err := p.actionPage(label, configFieldKeys, items, -1, pageActions...)
+		start := selected
+		if start >= len(items) {
+			start = len(items) - 1
+		}
+		res, err := p.actionPage(label, configFieldKeys, items, start, pageActions...)
 		if err != nil {
 			p.printError(err)
 			return doc, ""
+		}
+		if res.Row >= 0 && res.Row < len(items) {
+			selected = res.Row
 		}
 		switch {
 		case res.Action == FooterActionAdd:
@@ -1757,8 +1783,9 @@ func (p *configPanel) editAllowedTools(doc any, path []string, field configField
 		}
 	}
 	notice := ""
+	cursor := 0
 	for {
-		res, err := p.multiPage(notice, items, checked)
+		res, err := p.multiPage(notice, items, checked, cursor)
 		if err != nil {
 			p.printError(err)
 			return doc, ""
@@ -1769,6 +1796,9 @@ func (p *configPanel) editAllowedTools(doc any, path []string, field configField
 		}
 		if !res.OK {
 			return doc, ""
+		}
+		if res.Row >= 0 && res.Row < len(items) {
+			cursor = res.Row
 		}
 		next := make([]string, 0, len(res.Checked))
 		for i, name := range names {
@@ -1825,11 +1855,12 @@ func (p *configPanel) toolPickItems(stored []string) ([]SelectItem, []string) {
 // multiPage opens Allowed tools' page: the panel's own multi-select chooser
 // when the selector draws one, and the check-box list every multi-select
 // already had when it does not. label is the outcome line under the tab bar —
-// the validator's refusal, or nothing at all.
-func (p *configPanel) multiPage(label string, items []SelectItem, checked []int) (ActionResult, error) {
+// the validator's refusal, or nothing at all — and cursor is the row it opens
+// on, so a page asked again after a refusal keeps the row the user left.
+func (p *configPanel) multiPage(label string, items []SelectItem, checked []int, cursor int) (ActionResult, error) {
 	if pages, ok := p.sel.(configMultiPageSelector); ok {
 		res, err := pages.SelectConfigMultiPage(label, items, ActionOptions{
-			Page: true, Chrome: p.chrome(), Keys: configChoiceKeys, Filter: true, Checked: checked,
+			Page: true, Chrome: p.chrome(), Keys: configChoiceKeys, Filter: true, Checked: checked, DefaultIdx: cursor,
 		})
 		if err != nil {
 			return ActionResult{Row: -1}, err
@@ -1840,7 +1871,7 @@ func (p *configPanel) multiPage(label string, items []SelectItem, checked []int)
 		}
 		return res, nil
 	}
-	picked, ok, err := multiSelectRichTabbed(p.sel, label, items, TabbedSelectOptions{Checked: checked})
+	picked, ok, err := multiSelectRichTabbed(p.sel, label, items, TabbedSelectOptions{Checked: checked, DefaultIdx: cursor})
 	if err != nil || !ok {
 		return ActionResult{Row: -1}, err
 	}
@@ -2588,6 +2619,7 @@ func (p *configPanel) editTemplatePage(doc any, rowPath []string, template, titl
 		notice = initialNotice[0]
 	}
 	tailRows := p.configActionSelector() == nil
+	selected := -1
 	for {
 		value, _ := configLookupValue(doc, rowPath)
 		settings, _ := value.(map[string]any)
@@ -2595,7 +2627,7 @@ func (p *configPanel) editTemplatePage(doc any, rowPath []string, template, titl
 			settings = map[string]any{}
 		}
 		items, rows := p.templateItems(template, configRowKey(rowPath), settings, tailRows, false)
-		idx, ok, err := p.page(notice, configFieldKeys, items, -1)
+		idx, ok, err := p.page(notice, configFieldKeys, items, selected)
 		if err != nil {
 			p.printError(err)
 			return doc, ""
@@ -2604,6 +2636,9 @@ func (p *configPanel) editTemplatePage(doc any, rowPath []string, template, titl
 		if !ok || idx < 0 || idx >= len(rows) {
 			return doc, ""
 		}
+		// The page reopens on the row Enter chose, so a field's refusal or
+		// edit leaves the cursor where the user left it.
+		selected = idx
 		row := rows[idx]
 		if row.up {
 			return doc, ""
@@ -2899,6 +2934,8 @@ func (p *configPanel) editBuiltinSubagentRow(doc any, path []string, name string
 		return doc, ""
 	}
 	tailRows := p.configActionSelector() == nil
+	notice := ""
+	selected := -1
 	for {
 		settings, _ := configLookupValue(draft, rowPath)
 		entry, _ := settings.(map[string]any)
@@ -2906,15 +2943,21 @@ func (p *configPanel) editBuiltinSubagentRow(doc any, path []string, name string
 			entry = map[string]any{"name": name}
 		}
 		items, rows := p.templateItems(configTemplateSubagent, "", entry, tailRows, false)
-		idx, opened, err := p.page("", configFieldKeys, items, -1)
+		start := selected
+		if start >= len(items) {
+			start = len(items) - 1
+		}
+		idx, opened, err := p.page(notice, configFieldKeys, items, start)
 		if err != nil {
 			p.printError(err)
 			return p.settledBuiltinRow(doc, before), ""
 		}
+		notice = ""
 		if !opened || idx < 0 || idx >= len(rows) || rows[idx].up {
 			return p.settledBuiltinRow(doc, before), ""
 		}
-		draft, _ = p.openTemplateField(draft, rowPath, rows[idx].field, configTemplateSubagent)
+		selected = idx
+		draft, notice = p.openTemplateField(draft, rowPath, rows[idx].field, configTemplateSubagent)
 	}
 }
 
@@ -3026,7 +3069,9 @@ func (p *configPanel) configSharedModelSummary(doc any, name string) string {
 func configSharedToolsText(doc any, name string) string {
 	entry, _ := configSharedSubagent(doc, name)
 	switch tier := strings.TrimSpace(configStringField(entry, "tools")); tier {
-	case appcfg.SubagentToolsEdit:
+	case "", appcfg.SubagentToolsEdit:
+		// Empty is Edit (owner 2026-11-18): a custom subagent may change
+		// the workspace unless it is told otherwise.
 		return "edit: it may change the workspace"
 	case appcfg.SubagentToolsPick:
 		allowed, _ := entry["allowed_tools"].([]any)
@@ -3284,6 +3329,7 @@ func (p *configPanel) addAgentDefinition(doc any, path []string, field configFie
 	defer p.stage()()
 	actions := p.configActionSelector()
 	key, notice := "", ""
+	selected := -1
 	for {
 		items, rows := p.templateItems(configTemplateAgent, key, draft, false, true)
 		saveRow := -1
@@ -3299,15 +3345,19 @@ func (p *configPanel) addAgentDefinition(doc any, path []string, field configFie
 		// may leave its own tab step behind, and that must not read as the
 		// user leaving the form.
 		p.tabStep = 0
+		start := selected
+		if start >= len(items) {
+			start = len(items) - 1
+		}
 		var res ActionResult
 		var err error
 		if actions == nil {
 			var idx int
 			var ok bool
-			idx, ok, err = p.page(notice, configCreateFormKeys, items, -1)
+			idx, ok, err = p.page(notice, configCreateFormKeys, items, start)
 			res = ActionResult{Row: idx, OK: ok}
 		} else {
-			res, err = p.actionPage(notice, configCreateFormKeys, items, -1,
+			res, err = p.actionPage(notice, configCreateFormKeys, items, start,
 				FooterAction{Label: configCreateSaveLabel, Key: configCreateSaveKey, Kind: FooterActionSave})
 		}
 		if err != nil {
@@ -3322,6 +3372,9 @@ func (p *configPanel) addAgentDefinition(doc any, path []string, field configFie
 			}
 			p.tabStep = 0 // Keep editing: stay on the form
 			continue
+		}
+		if res.OK && res.Row >= 0 && res.Row < len(items) {
+			selected = res.Row
 		}
 		switch {
 		case res.Action == FooterActionSave || (saveRow >= 0 && res.OK && res.Row == saveRow):
@@ -3540,6 +3593,7 @@ func (p *configPanel) addSubagentEntry(doc any, path []string, field configField
 	defer p.stage()()
 	actions := p.configActionSelector()
 	name, notice := "", ""
+	selected := -1
 	for {
 		entry := subagentDraftEntry(draft, rowPath)
 		items, templateRows := p.templateItems(configTemplateSubagent, "", entry, false, true)
@@ -3563,14 +3617,18 @@ func (p *configPanel) addSubagentEntry(doc any, path []string, field configField
 		// may leave its own tab step behind, and that must not read as the
 		// user leaving the form.
 		p.tabStep = 0
+		start := selected
+		if start >= len(items) {
+			start = len(items) - 1
+		}
 		var res ActionResult
 		if actions == nil {
 			var idx int
 			var ok bool
-			idx, ok, err = p.page(notice, configCreateFormKeys, items, -1)
+			idx, ok, err = p.page(notice, configCreateFormKeys, items, start)
 			res = ActionResult{Row: idx, OK: ok}
 		} else {
-			res, err = p.actionPage(notice, configCreateFormKeys, items, -1,
+			res, err = p.actionPage(notice, configCreateFormKeys, items, start,
 				FooterAction{Label: configCreateSaveLabel, Key: configCreateSaveKey, Kind: FooterActionSave})
 		}
 		if err != nil {
@@ -3585,6 +3643,9 @@ func (p *configPanel) addSubagentEntry(doc any, path []string, field configField
 			}
 			p.tabStep = 0 // Keep editing: stay on the form
 			continue
+		}
+		if res.OK && res.Row >= 0 && res.Row < len(items) {
+			selected = res.Row
 		}
 		switch {
 		case res.Action == FooterActionSave || (saveRow >= 0 && res.OK && res.Row == saveRow):
@@ -4181,9 +4242,9 @@ func configStoredEffort(value any) string {
 // configFieldValueText is a field's value as a page shows it in the row's value
 // column: what the setting holds, and nothing at all when it holds nothing
 // (plan 350, prototype display() html:124 — an unset value is empty, never the
-// word "Default"). A boolean is the one exception: a switch with a default
-// reads as the value that default gives it. A stored number carries the unit it
-// is counted in (html:125).
+// word "Default"). A switch, a number and an enum are the exceptions: an unset
+// one reads as the value its default gives it. A stored number carries the
+// unit it is counted in (html:125), and an enum reads by its option label.
 func configFieldValueText(field configField, value any, exists bool) string {
 	// A secret is never the value the column shows (plan 328 D3): the field's
 	// own flag, or its place in the document naming one, answers first —
@@ -4210,18 +4271,26 @@ func configFieldValueText(field configField, value any, exists bool) string {
 	// A thinking level reads through the panel's own effort wording (plan 327
 	// D1, prototype html:117-118), never as the raw id: the wire value every
 	// surface shows, and a stored "" reads as the word for a row that configures
-	// none, while a key nobody stored leaves the choice to the provider.
+	// none. A key nobody stored reads as nothing at all, never the word
+	// "default" (owner 2026-12-18; prototype display() html:147).
 	if configEffortField(field) {
-		level, _ := value.(string)
-		if !exists {
-			return turn.EffortEnglishLabel("")
+		if !exists || value == nil {
+			return ""
 		}
+		level, _ := value.(string)
 		return configEffortSummary(level)
+	}
+	// A stored enum reads by its own option label, never as the raw id
+	// (prototype rawDisplay for an enum).
+	if field.Kind == configFieldEnum {
+		if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+			return configEnumValueText(field, strings.TrimSpace(text))
+		}
 	}
 	// A stored number carries its unit ("10 attempts", plan 327 D6).
 	if field.Kind == configFieldNumber && field.Unit != "" {
-		if number, ok := value.(float64); ok {
-			return configNumberUnitText(number, field.Unit)
+		if text := configNumberUnitText(value, field.Unit); text != "" {
+			return text
 		}
 	}
 	// A stored section always carries its settings (plan 207 §3.2), so this is
@@ -4235,26 +4304,63 @@ func configFieldValueText(field configField, value any, exists bool) string {
 
 // configFieldDefaultText is an unset field's value column (plan 350,
 // prototype display() html:124): a switch with a default of its own reads as the
-// value that default gives it, and every other unset setting reads as nothing
+// value that default gives it, a number with a default reads as that number
+// with its unit ("100 attempts"), and an enum with a default reads as its
+// option label ("Workspace write"); every other unset setting reads as nothing
 // at all — the word "Default" belongs to a section the store holds no row for
 // (the overview's status), never to a setting's value.
 func configFieldDefaultText(field configField) string {
-	if field.Kind != configFieldBool3 {
-		return ""
-	}
-	switch strings.TrimSpace(field.DefaultValue) {
-	case "true":
-		return configBoolOnLabel
-	case "false":
-		return configBoolOffLabel
+	switch field.Kind {
+	case configFieldBool3:
+		switch strings.TrimSpace(field.DefaultValue) {
+		case "true":
+			return configBoolOnLabel
+		case "false":
+			return configBoolOffLabel
+		}
+	case configFieldNumber:
+		if text := strings.TrimSpace(field.DefaultValue); text != "" {
+			if field.Unit != "" {
+				return text + " " + field.Unit
+			}
+			return text
+		}
+	case configFieldEnum:
+		if text := strings.TrimSpace(field.DefaultValue); text != "" {
+			return configEnumValueText(field, text)
+		}
 	}
 	return ""
 }
 
+// configEnumValueText names an enum value the way its choice page does: the
+// descriptor's own option label when it carries one, else the value in title
+// case (prototype rawDisplay for an enum).
+func configEnumValueText(field configField, value string) string {
+	if label := field.OptionLabels[value]; label != "" {
+		return label
+	}
+	return configTitleCase(value)
+}
+
 // configNumberUnitText is a stored number with the unit its descriptor counts
-// it in (plan 327 D6, prototype html:118).
-func configNumberUnitText(value float64, unit string) string {
-	text := strconv.FormatFloat(value, 'f', -1, 64)
+// it in (plan 327 D6, prototype html:118). A decoded section carries float64
+// (or json.Number) while an edit this panel staged carries Go int; all of them
+// read with the same unit.
+func configNumberUnitText(value any, unit string) string {
+	var text string
+	switch number := value.(type) {
+	case float64:
+		text = strconv.FormatFloat(number, 'f', -1, 64)
+	case int:
+		text = strconv.Itoa(number)
+	case int64:
+		text = strconv.FormatInt(number, 10)
+	case json.Number:
+		text = number.String()
+	default:
+		return ""
+	}
 	if unit == "" {
 		return text
 	}

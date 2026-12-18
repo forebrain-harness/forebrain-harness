@@ -6109,8 +6109,10 @@ func handleActiveRunSlash(ctx context.Context, session Session, renderer *Render
 // model list also carries Ctrl+D Remove, which deletes the row under the
 // cursor after a confirmation (plan 345).
 func runSlashPicker(ctx context.Context, cmds *commandController, renderer *Renderer, tracker *Tracker, state *streamState, picker *turn.Picker) (handled bool, continueRun bool, submission ComposerSubmission, exitRequested bool) {
+	selected := -1
 	for {
-		// The picker opens on the item in force.
+		// The picker opens on the item in force; a list reopened after an
+		// action stays on the row the user was on instead.
 		items := make([]SelectItem, len(picker.Items))
 		// -1 is "no row is in force": a conversation pinned to a level the
 		// model row no longer sends is Current on nothing, and the cursor lands
@@ -6141,13 +6143,20 @@ func runSlashPicker(ctx context.Context, cmds *commandController, renderer *Rend
 		if hint := strings.TrimSpace(picker.Hint); hint != "" {
 			label += "\n" + hint
 		}
+		start := current
+		if selected >= 0 {
+			start = selected
+			if start >= len(items) {
+				start = len(items) - 1
+			}
+		}
 		idx, ok := -1, false
 		picked := false
 		if picker.Command == "model" {
 			remover, canRemove := cmds.session.(modelRemoveSession)
 			actions, hasActions := cmds.selector.(ActionRichSelector)
 			if canRemove && hasActions {
-				res, err := actions.SelectRichActions(label, items, current, ActionOptions{
+				res, err := actions.SelectRichActions(label, items, start, ActionOptions{
 					FooterActions: []FooterAction{{
 						Label: configRemoveActionLabel,
 						// The list shows a filter from 8 rows on, where a bare
@@ -6164,6 +6173,9 @@ func runSlashPicker(ctx context.Context, cmds *commandController, renderer *Rend
 				if err != nil {
 					renderer.PrintError(err)
 					return true, false, ComposerSubmission{}, false
+				}
+				if res.Row >= 0 && res.Row < len(items) {
+					selected = res.Row
 				}
 				if res.Action == FooterActionRemove {
 					if res.Row < 0 || res.Row >= len(picker.Items) {
@@ -6207,7 +6219,7 @@ func runSlashPicker(ctx context.Context, cmds *commandController, renderer *Rend
 		}
 		if !picked {
 			var err error
-			idx, ok, err = cmds.selector.SelectRich(label, items, current)
+			idx, ok, err = cmds.selector.SelectRich(label, items, start)
 			if err != nil {
 				renderer.PrintError(err)
 				return true, false, ComposerSubmission{}, false

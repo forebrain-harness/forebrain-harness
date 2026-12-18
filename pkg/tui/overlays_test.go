@@ -2496,6 +2496,30 @@ func TestSelectRichKeyboardMovesBetweenTheFilterAndTheRows(t *testing.T) {
 	}
 }
 
+// Ctrl+U in an editor fills the field with the setting's default and keeps
+// the editor open: the default is echoed into the input, and Enter after it
+// saves the default rather than the editor having already closed. A
+// multiline editor echoes a multiline default the same way.
+func TestEditorDefaultActionEchoesDefaultIntoField(t *testing.T) {
+	actions := []FooterAction{{Label: configDefaultActionLabel, Key: configDefaultActionKey, Kind: FooterActionDefault}}
+	res, err := pickerKeys(t, "5\x15\r").InputActions("", "12", ActionOptions{
+		FooterActions: actions,
+		DefaultValue:  "100",
+	})
+	if err != nil || !res.OK || res.Action != footerActionNone || res.Text != "100" {
+		t.Fatalf("Ctrl+U then Enter = %+v, %v; want the default 100 filled and saved, not an action", res, err)
+	}
+
+	res, err = pickerKeys(t, "x\x15\n").InputActions("", "old", ActionOptions{
+		Multiline:     true,
+		FooterActions: actions,
+		DefaultValue:  "one\ntwo",
+	})
+	if err != nil || !res.OK || res.Text != "one\ntwo" {
+		t.Fatalf("multiline Ctrl+U then Ctrl+Enter = %+v, %v; want the default filled and saved", res, err)
+	}
+}
+
 // A collection's footer actions fire while a filter is active (owner
 // 2026-11-18, plan 326 D1): Ctrl+A adds and Ctrl+D removes, the keys the
 // filter cannot take, so a narrowed list still grows and shrinks. The plain

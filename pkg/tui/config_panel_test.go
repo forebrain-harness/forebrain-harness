@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/forebrain-harness/forebrain-harness/pkg/assembly"
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
@@ -121,9 +122,11 @@ type actionPanelSelector struct {
 }
 
 // multiSelectStep is one answer of a multi-select page: confirmed with the
-// checked rows given, or cancelled when ok is false.
+// checked rows given, or cancelled when ok is false. row is the row the cursor
+// stood on when the page answered.
 type multiSelectStep struct {
 	ok      bool
+	row     int
 	checked []int
 }
 
@@ -201,7 +204,7 @@ func (s *actionPanelSelector) SelectConfigMultiPage(label string, items []Select
 	}
 	step := s.multiSteps[s.multiIdx]
 	s.multiIdx++
-	return ActionResult{Row: -1, OK: step.ok, Checked: step.checked}, nil
+	return ActionResult{Row: step.row, OK: step.ok, Checked: step.checked}, nil
 }
 
 func (s *actionPanelSelector) InputActions(label string, defaultValue string, opts ActionOptions) (InputResult, error) {
@@ -1155,11 +1158,11 @@ func TestConfigPanelKeepsTheHookTheStoreRefusesToChange(t *testing.T) {
 	}
 }
 
-// Clearing a switch deletes the key rather than storing false, because nil is
-// The edit view's footer carries Default (plan 326 D4): the action unsets
-// the key — Ctrl+U on a selector with footer actions — and it is the only
-// place Default appears. An empty Enter saves nothing.
-func TestConfigPanelEditFooterDefaultUnsets(t *testing.T) {
+// The edit view's footer carries Default (plan 326 D4): Ctrl+U echoes the
+// field's own default into the input and leaves the editor open, so the next
+// Enter saves that default — it is the only place Default appears, and an
+// empty Enter still unsets the key.
+func TestConfigPanelEditFooterDefaultEchoesDefault(t *testing.T) {
 	session := newConfigPanelSession(map[string]string{"scheduled_tasks": `{"retention_days":45}`})
 	selector := &actionPanelSelector{scriptedSelector: &scriptedSelector{}}
 	runActionConfigPanel(t, session, selector, []richStep{
@@ -1167,9 +1170,10 @@ func TestConfigPanelEditFooterDefaultUnsets(t *testing.T) {
 		{ok: false},
 	},
 		[]actionStep{{label: "Keep task records for", ok: true}, {ok: false}},
-		[]inputActionStep{{action: FooterActionDefault, ok: true}})
+		[]inputActionStep{{value: "30", ok: true}})
 
-	// The editor's footer offered exactly the Default action.
+	// The editor's footer offered exactly the Default action, and the editor
+	// was handed the field's own default for Ctrl+U to echo into the field.
 	if len(selector.inputOpts) != 1 || len(selector.inputOpts[0].FooterActions) != 1 {
 		t.Fatalf("the editor's footer actions = %+v, want Default alone", selector.inputOpts)
 	}
@@ -1183,14 +1187,53 @@ func TestConfigPanelEditFooterDefaultUnsets(t *testing.T) {
 	if action.Key != configDefaultActionKey {
 		t.Fatalf("the edit footer's Default key = %q, want %q", action.Key, configDefaultActionKey)
 	}
+	if got := selector.inputOpts[0].DefaultValue; got != "30" {
+		t.Fatalf("the editor's DefaultValue = %q, want the field's default 30", got)
+	}
 
 	if len(session.writes) != 1 {
 		t.Fatalf("expected one write, got %d", len(session.writes))
 	}
-	// The section's last key is gone, so the whole section has nothing left:
-	// an absent row is how "this install uses the default" reads.
-	if raw := session.writes[0].raw; len(raw) != 0 {
-		t.Fatalf("raw = %s, want the row removed", raw)
+	if raw := string(session.writes[0].raw); raw != `{"retention_days":30}` {
+		t.Fatalf("raw = %s, want the default saved", raw)
+	}
+}
+
+// An unset switch's choice page opens on the value its default gives it:
+// Enable subagents defaults off, so the cursor starts on False, while Memory
+// defaults on.
+func TestConfigPanelUnsetBoolChoiceOpensOnItsDefault(t *testing.T) {
+	for _, tc := range []struct {
+		section, path string
+		want          int
+	}{
+		{"agents", "defaults.enable_subagent", 1},
+		{"features", "memories", 0},
+	} {
+		t.Run(tc.section, func(t *testing.T) {
+			schema, ok := configSectionSchemaFor(tc.section)
+			if !ok {
+				t.Fatalf("no %s section", tc.section)
+			}
+			var field configField
+			for _, f := range schema.Fields {
+				if f.Path == tc.path {
+					field = f
+				}
+			}
+			if field.Path == "" {
+				t.Fatalf("%s has no %s field", tc.section, tc.path)
+			}
+			panel := sectionPanel(nil)
+			selector := &actionPanelSelector{scriptedSelector: &scriptedSelector{richSteps: []richStep{{ok: false}}}}
+			panel.sel = selector
+			if _, _ = panel.editBool3(nil, strings.Split(tc.path, "."), field, nil); len(selector.defaults) != 1 {
+				t.Fatalf("%s choice page opened %d times, want 1", tc.path, len(selector.defaults))
+			}
+			if got := selector.defaults[0]; got != tc.want {
+				t.Fatalf("%s's unset choice opened on %d, want %d", tc.path, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1630,6 +1673,9 @@ func TestConfigPanelMultilineSavesOnCtrlEnter(t *testing.T) {
 
 		if len(selector.inputOpts) != 1 || !selector.inputOpts[0].Multiline {
 			t.Fatalf("the multiline field must open the textarea, opts = %+v", selector.inputOpts)
+		}
+		if selector.inputOpts[0].DefaultValue != assembly.DefaultPrompt {
+			t.Fatalf("the multiline editor's default = %q, want the built-in prompt Ctrl+U echoes", selector.inputOpts[0].DefaultValue)
 		}
 		if len(session.writes) != 1 {
 			t.Fatalf("expected one write, got %d", len(session.writes))
@@ -4015,22 +4061,25 @@ func TestConfigPanelPrototypeCopy(t *testing.T) {
 	}
 }
 
-// An unset setting reads as nothing at all, bar a switch, which reads as the
-// value its default gives it; a stored number carries its unit; and no setting
-// carries a status of its own (plan 350, the prototype's display()).
+// An unset setting reads as nothing at all, bar a switch (the value its
+// default gives it), a number (its default with its unit) and an enum (its
+// option label), which do; a stored number carries its unit, a stored enum
+// reads by its label, and no setting carries a status of its own (plan 350,
+// the prototype's display()).
 func TestConfigPanelDefaultArrowUnitsAndStatus(t *testing.T) {
 	// A whole section nobody stored: every row is unset.
 	panel := sectionPanel(nil)
 	cases := []struct {
 		section, label, value string
 	}{
-		{"cron", "Keep task records for", ""},
-		{"approval_preset", "Default approval mode", ""},
+		{"cron", "Keep task records for", "30 days"},
+		{"agents", "Network retries", "100 attempts"},
+		{"approval_preset", "Default approval mode", "Workspace write"},
 		{"features", "Memory", configBoolOnLabel},
 		{"features", "Copy on select", configBoolOnLabel},
 		{"agents", "Enable subagents", configBoolOffLabel},
 		{"compact", "Hand-off prompt", ""},
-		{"lsp", "Minimum severity", ""},
+		{"lsp", "Minimum severity", "Warning"},
 	}
 	for _, tc := range cases {
 		schema, ok := configSectionSchemaFor(tc.section)
@@ -4047,8 +4096,13 @@ func TestConfigPanelDefaultArrowUnitsAndStatus(t *testing.T) {
 		}
 	}
 
-	// A stored number carries the unit it is counted in and marks nothing.
-	panel = sectionPanel(map[string]string{"cron": `{"retention_days":45}`, "agents": `{"defaults":{"network_retry_max":10}}`})
+	// A stored number carries the unit it is counted in and marks nothing;
+	// a stored enum reads through its option label, not its raw id.
+	panel = sectionPanel(map[string]string{
+		"cron":   `{"retention_days":45}`,
+		"agents": `{"defaults":{"network_retry_max":10}}`,
+		"lsp":    `{"diagnostics":{"min_severity":"error"}}`,
+	})
 	cron, _ := configSectionSchemaFor("cron")
 	items, _ := panel.fieldItems(cron, panel.sectionDoc("cron"), false)
 	if row := findRow(t, items, "Keep task records for"); row.Value != "45 days" || row.Status != "" {
@@ -4058,6 +4112,49 @@ func TestConfigPanelDefaultArrowUnitsAndStatus(t *testing.T) {
 	items, _ = panel.fieldItems(agents, panel.sectionDoc("agents"), false)
 	if row := findRow(t, items, "Network retries"); row.Value != "10 attempts" || row.Status != "" {
 		t.Fatalf("the stored retries = %q %q, want 10 attempts and no status", row.Value, row.Status)
+	}
+	lsp, _ := configSectionSchemaFor("lsp")
+	items, _ = panel.fieldItems(lsp, panel.sectionDoc("lsp"), false)
+	if row := findRow(t, items, "Minimum severity"); row.Value != "Error" || row.Status != "" {
+		t.Fatalf("the stored severity = %q %q, want Error and no status", row.Value, row.Status)
+	}
+	// A number edited in this panel is staged as a Go int, not a decoded
+	// float64; the row must still carry its unit.
+	if got := configFieldValueText(configField{Kind: configFieldNumber, Unit: "attempts", DefaultValue: "100"}, 10, true); got != "10 attempts" {
+		t.Fatalf("a staged int number = %q, want 10 attempts", got)
+	}
+
+	// Template defaults match the runtime: a custom subagent's empty Tool
+	// access is Edit, and an MCP server does not inherit the parent
+	// environment unless asked.
+	findField := func(template, path string) configField {
+		for _, field := range configTemplateFields(template) {
+			if field.Path == path {
+				return field
+			}
+		}
+		t.Fatalf("template %s has no %s field", template, path)
+		return configField{}
+	}
+	toolAccess := findField(configTemplateSubagent, "tools")
+	if toolAccess.DefaultValue != appcfg.SubagentToolsEdit {
+		t.Fatalf("subagent tools default = %q, want %q", toolAccess.DefaultValue, appcfg.SubagentToolsEdit)
+	}
+	if got := configFieldValueText(toolAccess, nil, false); got != "Edit" {
+		t.Fatalf("unset subagent Tool access row = %q, want Edit", got)
+	}
+	inheritEnv := findField(configTemplateMCP, "inherit_parent_env")
+	if inheritEnv.DefaultValue != "false" {
+		t.Fatalf("MCP inherit_parent_env default = %q, want false", inheritEnv.DefaultValue)
+	}
+	if got := configFieldValueText(inheritEnv, nil, false); got != configBoolOffLabel {
+		t.Fatalf("unset MCP Inherit environment row = %q, want False", got)
+	}
+	sharedTools := map[string]any{"definitions": map[string]any{
+		"note-taker": map[string]any{"description": "writes one note"},
+	}}
+	if got := configSharedToolsText(sharedTools, "note-taker"); got != "edit: it may change the workspace" {
+		t.Fatalf("an unset shared subagent's Tools fact = %q, want the runtime default edit", got)
 	}
 }
 
@@ -4806,9 +4903,10 @@ func TestConfigPanelEffortPickerOnAStoredModelRow(t *testing.T) {
 // The effort value wording is the prototype's frozen two-word split (plan 327
 // D1, prototype html:117-118/127): a stored level — the empty string a Row
 // default pick stores included — is a choice and reads as the row's own
-// default, while an effort key nobody stored leaves the choice to the
-// provider; the projection's overview status reads the stored level alone and
-// carries nothing when no model is pinned.
+// default, while an effort key nobody stored reads as nothing at all (owner
+// 2026-12-18: an unconfigured level never shows "default"); the projection's
+// overview status reads the stored level alone and carries nothing when no
+// model is pinned.
 func TestConfigPanelEffortValueLabels(t *testing.T) {
 	useSetupCatalogWith(t, configEffortCatalog)
 	agents := `{
@@ -4844,8 +4942,8 @@ func TestConfigPanelEffortValueLabels(t *testing.T) {
 		t.Fatalf("the goal evaluator's page never opened: %v", selector.richLabels)
 	}
 	sectionLevel := findRow(t, goalPage, "Thinking level")
-	if sectionLevel.Value != "default" {
-		t.Fatalf("the unset frame level = %q, want %q", sectionLevel.Value, "default")
+	if sectionLevel.Value != "" {
+		t.Fatalf("the unset frame level = %q, want an empty value", sectionLevel.Value)
 	}
 
 	// Path (b) and the type frames, over the projection's own page.
@@ -4868,7 +4966,7 @@ func TestConfigPanelEffortValueLabels(t *testing.T) {
 		t.Fatalf("verification's row = %q %q, want the follow sentence and no status", verification.Value, verification.Status)
 	}
 	// The stored empty level on a type frame is the row's own default; the
-	// absent one beside it leaves the choice to the provider.
+	// absent one beside it reads as nothing at all.
 	var planPage, explorePage []SelectItem
 	for _, items := range selector.richItems[1:] {
 		labels := rowLabels(items)
@@ -4890,8 +4988,8 @@ func TestConfigPanelEffortValueLabels(t *testing.T) {
 	if got := findRow(t, planPage, "Thinking level").Value; got != "default" {
 		t.Fatalf("the stored empty level = %q, want %q", got, "default")
 	}
-	if got := findRow(t, explorePage, "Thinking level").Value; got != "default" {
-		t.Fatalf("the unset frame level = %q, want %q", got, "default")
+	if got := findRow(t, explorePage, "Thinking level").Value; got != "" {
+		t.Fatalf("the unset frame level = %q, want an empty value", got)
 	}
 }
 
@@ -5540,8 +5638,8 @@ func TestConfigPanelNestedTemplateExploreTypePage(t *testing.T) {
 	if model.Value != "openai/gpt-main" {
 		t.Fatalf("the Model row's value = %q, want the named row's label", model.Value)
 	}
-	if findRow(t, page, "Thinking level").Value != "default" {
-		t.Fatalf("the unset level must read %q, the model row's own default", "default")
+	if got := findRow(t, page, "Thinking level").Value; got != "" {
+		t.Fatalf("the unset level = %q, want an empty value", got)
 	}
 }
 
@@ -6418,5 +6516,238 @@ func TestConfigPanelPromptSuggestionPair(t *testing.T) {
 	}
 	if effort.Group != model.Group {
 		t.Fatalf("the pair sits in two groups: %q and %q", model.Group, effort.Group)
+	}
+}
+
+// An unconfigured Suggestion thinking level reads empty on its row — never the
+// word "default" (owner 2026-12-18) — and pressing Enter on it with no
+// Suggestion model chosen explains the prerequisite on the same page with the
+// cursor still on that row, instead of bouncing to the section's first row.
+func TestConfigPanelPromptSuggestionUnsetReadsEmptyAndKeepsCursor(t *testing.T) {
+	session := newConfigPanelSession(map[string]string{"agents": `{}`})
+	selector := &actionPanelSelector{scriptedSelector: &scriptedSelector{}}
+	runActionConfigPanel(t, session, selector,
+		nil,
+		[]actionStep{
+			{label: "Suggestion thinking level", ok: true},
+			{ok: false},
+		},
+		nil, "agents")
+
+	if len(selector.items) < 2 {
+		t.Fatalf("the agents page opened %d times, want the section page twice", len(selector.items))
+	}
+	if got := findRow(t, selector.items[0], "Suggestion thinking level").Value; got != "" {
+		t.Fatalf("an unconfigured Suggestion thinking level reads %q, want an empty value", got)
+	}
+	if len(selector.labels) < 2 || !strings.Contains(selector.labels[1], configEffortNeedsModelNotice) {
+		t.Fatalf("the second agents page carries %q, want the needs-model notice (labels: %q)", selector.labels, selector.labels)
+	}
+	row := -1
+	for i, item := range selector.items[1] {
+		if item.Label == "Suggestion thinking level" {
+			row = i
+			break
+		}
+	}
+	if row < 0 {
+		t.Fatalf("the agents page lost the Suggestion thinking level row: %v", rowLabels(selector.items[1]))
+	}
+	if got := selector.actionDefaults[1]; got != row {
+		t.Fatalf("the section page reopened on row %d, want the Suggestion thinking level row %d", got, row)
+	}
+}
+
+// The same refusal on a model row's template page: opening Thinking level with
+// no model chosen shows the notice and keeps the cursor on the Thinking level
+// row instead of jumping back to Model.
+func TestConfigPanelTemplateEffortNeedsModelKeepsCursor(t *testing.T) {
+	session := newConfigPanelSession(map[string]string{"agents": `{"goal_evaluator":{}}`})
+	selector := &actionPanelSelector{scriptedSelector: &scriptedSelector{}}
+	runActionConfigPanel(t, session, selector,
+		[]richStep{
+			{label: "goal-evaluator", ok: true},
+			{label: "Thinking level", ok: true},
+			{ok: false},
+			{ok: false},
+		},
+		[]actionStep{
+			{label: "Built-in subagents", ok: true},
+			{ok: false},
+		},
+		nil, "agents")
+
+	if len(selector.defaults) < 3 {
+		t.Fatalf("the template page opened %d times, want the page shown again after the refusal (defaults: %v)", len(selector.defaults), selector.defaults)
+	}
+	if !strings.Contains(selector.richLabels[2], configEffortNeedsModelNotice) {
+		t.Fatalf("the reopened template page carries %q, want the needs-model notice", selector.richLabels[2])
+	}
+	if got := selector.defaults[2]; got != 1 {
+		t.Fatalf("the template page reopened on row %d, want the Thinking level row 1", got)
+	}
+	// Back on the built-in list, the cursor stays on the type whose page just
+	// closed instead of returning to the first type.
+	if len(selector.defaults) < 4 || len(selector.richItems) < 4 {
+		t.Fatalf("the built-in list did not reopen after the type page closed: defaults=%v pages=%d", selector.defaults, len(selector.richItems))
+	}
+	goalRow := -1
+	for i, item := range selector.richItems[3] {
+		if item.Label == "goal-evaluator" {
+			goalRow = i
+			break
+		}
+	}
+	if goalRow < 0 {
+		t.Fatalf("the built-in list lost its goal-evaluator row: %v", rowLabels(selector.richItems[3]))
+	}
+	if got := selector.defaults[3]; got != goalRow {
+		t.Fatalf("the built-in list reopened on row %d, want the goal-evaluator row %d", got, goalRow)
+	}
+}
+
+// On an agent's own Subagents page a built-in type's row page shows the
+// needs-model refusal when Thinking level is opened with no model, and keeps
+// the cursor on the Thinking level row instead of jumping back to Model.
+func TestConfigPanelBuiltinSubagentRowRefusalShowsNoticeAndKeepsCursor(t *testing.T) {
+	session := newConfigPanelSession(map[string]string{"agents": `{"definitions":{"main":{"primary":true}}}`})
+	selector := &actionPanelSelector{scriptedSelector: &scriptedSelector{}}
+	runActionConfigPanel(t, session, selector,
+		[]richStep{
+			{label: "Subagents", ok: true},
+			{label: "Thinking level", ok: true},
+			{ok: false},
+			{ok: false},
+		},
+		[]actionStep{
+			{label: "Agent definitions", ok: true},
+			{label: "main", ok: true},
+			{label: "goal-evaluator", ok: true},
+			{ok: false},
+			{ok: false},
+			{ok: false},
+		},
+		nil, "agents")
+
+	if len(selector.richLabels) < 3 || len(selector.defaults) < 3 {
+		t.Fatalf("the built-in type page did not reopen: labels=%q defaults=%v", selector.richLabels, selector.defaults)
+	}
+	if !strings.Contains(selector.richLabels[2], configEffortNeedsModelNotice) {
+		t.Fatalf("the reopened type page carries %q, want the needs-model notice", selector.richLabels[2])
+	}
+	row := -1
+	for i, item := range selector.richItems[2] {
+		if item.Label == "Thinking level" {
+			row = i
+			break
+		}
+	}
+	if row < 0 {
+		t.Fatalf("the type page lost its Thinking level row: %v", rowLabels(selector.richItems[2]))
+	}
+	if got := selector.defaults[2]; got != row {
+		t.Fatalf("the type page reopened on row %d, want the Thinking level row %d", got, row)
+	}
+}
+
+// A rows page reopens on the row its subpage was opened from instead of
+// jumping back to the first row.
+func TestConfigPanelRowsPageKeepsCursor(t *testing.T) {
+	session := newConfigPanelSession(map[string]string{"agents": `{"definitions":{"main":{"primary":true},"spare":{"primary":false}}}`})
+	selector := &actionPanelSelector{scriptedSelector: &scriptedSelector{}}
+	runActionConfigPanel(t, session, selector,
+		[]richStep{{ok: false}},
+		[]actionStep{
+			{label: "Agent definitions", ok: true},
+			{label: "spare", ok: true},
+			{ok: false},
+			{ok: false},
+		},
+		nil, "agents")
+
+	if len(selector.actionDefaults) < 3 || len(selector.items) < 3 {
+		t.Fatalf("the rows page did not reopen: defaults=%v pages=%d", selector.actionDefaults, len(selector.items))
+	}
+	row := -1
+	for i, item := range selector.items[1] {
+		if item.Label == "spare" {
+			row = i
+			break
+		}
+	}
+	if row < 0 {
+		t.Fatalf("the definitions page lost its spare row: %v", rowLabels(selector.items[1]))
+	}
+	if got := selector.actionDefaults[2]; got != row {
+		t.Fatalf("the rows page reopened on row %d, want the spare row %d", got, row)
+	}
+}
+
+// The agent create form reopens on the row its editor was opened from after
+// the editor is dismissed.
+func TestConfigPanelCreateFormKeepsCursor(t *testing.T) {
+	session := newConfigPanelSession(map[string]string{"agents": `{"definitions":{"main":{"primary":true}}}`})
+	selector := &actionPanelSelector{scriptedSelector: &scriptedSelector{}}
+	runActionConfigPanel(t, session, selector,
+		nil,
+		[]actionStep{
+			{label: "Agent definitions", ok: true},
+			{action: FooterActionAdd, ok: true},
+			{label: "Description", ok: true},
+			{ok: false},
+			{ok: false},
+			{ok: false},
+		},
+		[]inputActionStep{{ok: false}},
+		"agents")
+
+	if len(selector.actionDefaults) < 4 || len(selector.items) < 3 {
+		t.Fatalf("the create form did not reopen: defaults=%v pages=%d", selector.actionDefaults, len(selector.items))
+	}
+	row := -1
+	for i, item := range selector.items[2] {
+		if item.Label == "Description" {
+			row = i
+			break
+		}
+	}
+	if row < 0 {
+		t.Fatalf("the create form lost its Description row: %v", rowLabels(selector.items[2]))
+	}
+	if got := selector.actionDefaults[3]; got != row {
+		t.Fatalf("the create form reopened on row %d, want the Description row %d", got, row)
+	}
+}
+
+// A refused Allowed tools save reopens the chooser rows checked as the user
+// left them and on the row the cursor was on.
+func TestConfigPanelAllowedToolsRefusalKeepsCursor(t *testing.T) {
+	const refusal = "agents.definitions.main.subagents.0: allowed_tools requires at least one tool with tools: pick"
+	session := allowedToolsSession(`{"name":"db-migrator","description":"d","system_prompt":"p","tools":"pick","allowed_tools":["read_file"]}`)
+	session.writeErr = errors.New(refusal)
+	selector := &actionPanelSelector{scriptedSelector: &scriptedSelector{}}
+	selector.multiSteps = []multiSelectStep{{ok: true, row: 2}, {ok: false}}
+	steps, actions := allowedToolsWalk()
+	runActionConfigPanel(t, session, selector, steps, actions, nil, "agents")
+
+	if len(selector.multiAsks) != 2 {
+		t.Fatalf("the refused page opened %d times, want the refusal's page after it", len(selector.multiAsks))
+	}
+	if got := selector.multiAsks[1].opts.DefaultIdx; got != 2 {
+		t.Fatalf("the refused page reopened on row %d, want the row the cursor was on (2)", got)
+	}
+}
+
+// The multi-select page itself opens on DefaultIdx and answers the row the
+// cursor was on.
+func TestSelectConfigMultiPageKeepsDefaultRow(t *testing.T) {
+	items := []SelectItem{{Label: "a"}, {Label: "b"}, {Label: "c"}}
+	opts := ActionOptions{Page: true, Keys: configChoiceKeys, Filter: true, DefaultIdx: 2}
+	res, err := pickerKeys(t, keyEnter).SelectConfigMultiPage("", items, opts)
+	if err != nil || !res.OK {
+		t.Fatalf("Enter on the multi-select page = %+v, %v; want the checked set", res, err)
+	}
+	if res.Row != 2 {
+		t.Fatalf("the multi-select page answered row %d, want the DefaultIdx row 2", res.Row)
 	}
 }

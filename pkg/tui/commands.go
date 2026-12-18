@@ -2948,6 +2948,7 @@ func (c *commandController) handlePeers(ctx context.Context, sessionID string) b
 	if c == nil || c.session == nil || c.renderer == nil {
 		return false
 	}
+	selected := -1
 	for {
 		rows := c.peerPanelItems(sessionID)
 		if len(rows) == 0 {
@@ -2961,6 +2962,10 @@ func (c *commandController) handlePeers(ctx context.Context, sessionID string) b
 		items := make([]SelectItem, 0, len(rows))
 		for _, row := range rows {
 			items = append(items, row.item)
+		}
+		start := selected
+		if start >= len(rows) {
+			start = len(rows) - 1
 		}
 		label := "Peers\nBackground conversations, then the messages waiting for you"
 		// The footer names the key that answers: Enter puts the waiting
@@ -2984,10 +2989,13 @@ func (c *commandController) handlePeers(ctx context.Context, sessionID string) b
 					},
 				}}
 			}
-			res, err := rich.SelectRichActions(label, items, -1, opts)
+			res, err := rich.SelectRichActions(label, items, start, opts)
 			if err != nil {
 				c.renderer.PrintError(err)
 				return true
+			}
+			if res.Row >= 0 && res.Row < len(rows) {
+				selected = res.Row
 			}
 			if res.Action == FooterActionRemove {
 				if res.Row < 0 || res.Row >= len(rows) || rows[res.Row].background == nil {
@@ -2996,7 +3004,8 @@ func (c *commandController) handlePeers(ctx context.Context, sessionID string) b
 				c.stopBackgroundConversation(*rows[res.Row].background)
 				// The panel shows a snapshot: the conversation that was
 				// just stopped is gone, so the list is taken again and
-				// opened on what is left.
+				// opened on the row the stop happened at (clamped when the
+				// list shrank under it).
 				continue
 			}
 			if !res.OK || res.Row < 0 || res.Row >= len(rows) {
@@ -3005,7 +3014,7 @@ func (c *commandController) handlePeers(ctx context.Context, sessionID string) b
 			c.answerHeldPeerRow(rows[res.Row])
 			return true
 		}
-		idx, ok, err := c.selector.SelectRich(label, items, -1)
+		idx, ok, err := c.selector.SelectRich(label, items, start)
 		if err != nil {
 			c.renderer.PrintError(err)
 			return true

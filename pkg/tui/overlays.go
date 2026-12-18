@@ -6306,8 +6306,9 @@ func (s *rawSelector) Secret(label string, defaultValue string) (string, bool, e
 
 // InputActions is Input with footer actions (plan 326 D1): the actions ride
 // the footer beside the confirm keys and fire on their own keys — the edit
-// view's Default on Ctrl+U — instead of interrupting the field. With
-// Multiline set it is the textarea instead (plan 328 D2).
+// view's Default on Ctrl+U fills the field with the setting's default — instead
+// of interrupting the field. With Multiline set it is the textarea instead
+// (plan 328 D2).
 func (s *rawSelector) InputActions(label string, defaultValue string, opts ActionOptions) (InputResult, error) {
 	if opts.Multiline {
 		return s.inputMultiline(label, defaultValue, opts)
@@ -6340,6 +6341,12 @@ func (s *rawSelector) inputMultiline(label string, defaultValue string, opts Act
 			return InputResult{}, err
 		}
 		if action, fired := inputActionKey(opts.FooterActions, key.kind); fired {
+			if action == FooterActionDefault {
+				value = []rune(opts.DefaultValue)
+				cursor = len(value)
+				s.showPanel(panel())
+				continue
+			}
 			return InputResult{Action: action, OK: true}, nil
 		}
 		switch key.kind {
@@ -6503,6 +6510,12 @@ func (s *rawSelector) input(label string, defaultValue string, secret bool, opts
 			return InputResult{}, err
 		}
 		if action, fired := inputActionKey(opts.FooterActions, key.kind); fired {
+			if action == FooterActionDefault {
+				field.value = []rune(opts.DefaultValue)
+				field.cursor = len(field.value)
+				s.showPanel(panel())
+				continue
+			}
 			return InputResult{Action: action, OK: true}, nil
 		}
 		switch key.kind {
@@ -6525,7 +6538,8 @@ func (s *rawSelector) input(label string, defaultValue string, secret bool, opts
 
 // inputActionKey reports the footer action a key fires in an editor, if any:
 // the same reserved keys the pickers honor (plan 326 D1), with Default on
-// Ctrl+U the one an editor carries.
+// Ctrl+U the one an editor carries — the editor fills its field with the
+// setting's default rather than leaving it.
 func inputActionKey(actions []FooterAction, kind rawKey) (FooterActionKind, bool) {
 	for _, a := range actions {
 		switch {
@@ -7176,6 +7190,15 @@ type ActionOptions struct {
 	// (plan 377). No other page reads it: a page that picks one row has no
 	// set to open with.
 	Checked []int
+	// DefaultValue is what an editor's Default action writes into its field
+	// when it fires (Ctrl+U): the setting's own default, echoed into the input
+	// so the reader can save it or keep editing. "" when no Default action is
+	// armed.
+	DefaultValue string
+	// DefaultIdx is the row a multi-select page opens on, an index into items;
+	// one that names no row opens the first selectable row. Single-row pages
+	// take their opening row as their own parameter instead.
+	DefaultIdx int
 }
 
 // configPageKeys names what Enter and Esc do on one /config page, in the
@@ -7326,6 +7349,12 @@ func (s *rawSelector) SelectConfigMultiPage(label string, items []SelectItem, op
 		p.checked[idx] = true
 	}
 	p.rebuildSelectable()
+	for ci, idx := range p.selectable {
+		if idx == opts.DefaultIdx {
+			p.cursor = ci
+			break
+		}
+	}
 	// The list is longer than a page — the tool table is — so the filter
 	// narrows it below the picker's own row threshold, the way the model
 	// picker's does (owner 2026-11-22).
@@ -7465,8 +7494,10 @@ func (s *rawSelector) richKeyLoopResult(p *richPickerState, label string, fetchM
 			if p.multi {
 				// A multi-select page confirms the set, not the row: the
 				// rows checked are the answer even when a filter has
-				// narrowed the page to none (plan 377).
-				return ActionResult{Row: -1, OK: true, Checked: p.checkedIndices()}, nil
+				// narrowed the page to none (plan 377). The row under the
+				// cursor travels back so a caller that asks the page again
+				// can leave the cursor where the person left it.
+				return ActionResult{Row: p.absoluteRow(), OK: true, Checked: p.checkedIndices()}, nil
 			}
 			if len(p.selectable) == 0 {
 				return ActionResult{Row: -1}, nil
