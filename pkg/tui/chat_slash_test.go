@@ -1,9 +1,15 @@
 package tui
 
 import (
+	"context"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 )
 
 // TestCancelAllAgentsStopsEveryLiveConversation pins that cancel-all is
@@ -68,5 +74,60 @@ func TestAgentRosterPrimaryRowReadsItsOwnConversation(t *testing.T) {
 	// The background conversation keeps its own answer.
 	if bg := cs.AgentRosterSnapshot("background").Rows[0]; bg.Status != "running" || bg.RunID != "run-background" {
 		t.Fatalf("background row = %+v, want its own running turn", bg)
+	}
+}
+
+// TestAgentRosterExcludesChildConversations pins that the roster lists only the
+// primary agent and live subagents, not the conversation's child sessions. A
+// migrated subagent transcript (or a fork) is a child conversation with source
+// ” under a parent link; listing it as an "available" subagent row painted a
+// ghost whose id is a session id, not an agent view key — Enter opened a phantom
+// "viewing cli-" view. Those conversations stay reachable through /subagents.
+func TestAgentRosterExcludesChildConversations(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := state.NewSessionStore(db, "main")
+	cs := sessionEnv{Home: home, SQL: db, SessStore: store}.session()
+
+	if err := store.Ensure(ctx, "conv", "the conversation"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Ensure(ctx, "cli-conv-agent-a1", "Cold-read plans 484 and 485"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetParentSessionID(ctx, "cli-conv-agent-a1", "conv"); err != nil {
+		t.Fatal(err)
+	}
+
+	h := agent.RegistryFor(cs.stateRoot()).Start(agent.HistoryEntry{
+		AgentID: "agent-live", TaskID: "task-live", RunID: "run-live", SessionID: "conv",
+		Task: "write plans", Status: agent.StatusRunning,
+		StartedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix(),
+		AgentType: "general-purpose", RuntimeKind: "typed_subagent",
+	}, func() {})
+	t.Cleanup(func() {
+		h.Finish(agent.HistoryEntry{AgentID: "agent-live", TaskID: "task-live", RunID: "run-live", SessionID: "conv", Status: agent.StatusCancelled, UpdatedAt: time.Now().Unix()})
+	})
+
+	snap := cs.AgentRosterSnapshot("conv")
+	live := false
+	for _, row := range snap.Rows {
+		if row.ID == "cli-conv-agent-a1" {
+			t.Fatalf("roster lists a child conversation as a row: %+v", row)
+		}
+		if strings.EqualFold(strings.TrimSpace(row.Status), "available") {
+			t.Fatalf("roster carries an available conversation row: %+v", row)
+		}
+		if row.ID == "agent-live" {
+			live = true
+		}
+	}
+	if !live {
+		t.Fatalf("roster lost the live subagent: %+v", snap.Rows)
 	}
 }

@@ -819,26 +819,11 @@ func (s *ChatSession) AgentRosterSnapshot(sessionID string) AgentRosterSnapshot 
 	}
 
 	seen := map[string]int{streamAgentRosterKey(rows[0]): 0}
-	if s.sessStore() != nil && sessionID != "" {
-		children, err := s.sessStore().ListChildSessionsRecent(context.Background(), sessionID, 50)
-		if err == nil {
-			for _, child := range children {
-				row := AgentRosterRow{
-					ID:        child.ID,
-					Kind:      "subagent",
-					ParentID:  sessionID,
-					Label:     child.Title,
-					Status:    "available",
-					SessionID: child.ID,
-				}
-				if strings.TrimSpace(row.Label) == "" {
-					row.Label = child.ID
-				}
-				rows = appendOrReplaceStreamRosterRow(rows, seen, row, false)
-			}
-		}
-	}
-
+	// The roster lists the conversation's live agents: the primary and the
+	// subagents this process is running. Child conversations (a migrated
+	// subagent transcript, a fork) are sessions, not agents — their id is a
+	// session id, not a view key, so listing them here painted a ghost row
+	// Enter could not open. They stay reachable through /subagents.
 	for _, entry := range agent.RegistryFor(s.stateRoot()).List(agent.Query{SessionID: sessionID, Limit: 200}) {
 		row := streamSubagentRosterRow(entry)
 		if strings.TrimSpace(row.ID) == "" {

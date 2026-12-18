@@ -320,27 +320,11 @@ func (s *Server) activeAgentRoster(ctx context.Context, sessionID string) (confi
 	}
 
 	seen := map[string]int{rosterKey(rows[0]): 0}
-	if s != nil && s.Sessions != nil && sessionID != "" {
-		children, err := s.Sessions.ListChildSessionsRecent(ctx, sessionID, 50)
-		if err != nil {
-			return config.Roster{}, err
-		}
-		for _, child := range children {
-			row := config.RosterRow{
-				ID:        child.ID,
-				Kind:      "subagent",
-				ParentID:  sessionID,
-				Label:     child.Title,
-				Status:    "available",
-				SessionID: child.ID,
-			}
-			if strings.TrimSpace(row.Label) == "" {
-				row.Label = child.ID
-			}
-			rows = appendOrReplaceRosterRow(rows, seen, row, false)
-		}
-	}
-
+	// The roster lists the conversation's live agents: the primary and the
+	// subagents this process is running. Child conversations (a migrated
+	// subagent transcript, a fork) are sessions, not agents — their id is a
+	// session id, not a view key, so listing them here painted a ghost row
+	// the reader could not open. They stay reachable through /subagents.
 	for _, entry := range agent.RegistryFor(s.stateRoot()).List(agent.Query{SessionID: sessionID, Limit: 200}) {
 		row := subagentRosterRow(entry)
 		if row.ID == "" {

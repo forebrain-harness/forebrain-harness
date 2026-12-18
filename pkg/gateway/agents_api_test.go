@@ -120,6 +120,53 @@ func TestAgentRosterIncludesPrimaryAndLiveSubagent(t *testing.T) {
 	require.Contains(t, rr.Body.String(), `"run_id":"run-1"`)
 }
 
+// TestAgentRosterExcludesChildConversations pins that the agent roster lists
+// only the primary agent and live subagents, not the conversation's child
+// sessions. A migrated subagent transcript (or a fork) is a child conversation
+// with source ” and a parent link; listing it as an "available" subagent row
+// painted a ghost the reader could not open — its id is a session id, not an
+// agent view key. Those conversations stay reachable through /subagents.
+func TestAgentRosterExcludesChildConversations(t *testing.T) {
+	home := t.TempDir()
+	cfg := &appcfg.Root{}
+	cfg.Agents.Definitions = map[string]appcfg.AgentDefinition{"main": {}}
+	db, err := state.OpenStateForTest(context.Background(), filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	seedConfigRoot(t, db, *cfg)
+	env := (&process.Environment{Deps: &run.Deps{Home: home}, Root: home, SQL: db}).WithDepsConfig(cfg)
+	env.ConfigPath = filepath.Join(home, "forebrain.yaml")
+	_ = os.WriteFile(env.ConfigPath, []byte("agents:\n  definitions:\n    main:\n      primary: true\n"), 0o600)
+	s := &Server{Home: home, Env: env, Sessions: state.NewSessionStore(db, "main")}
+
+	// A child conversation of the roster session, as a migrated subagent
+	// transcript lands: source '' (a plain conversation) under a parent link.
+	require.NoError(t, s.Sessions.Ensure(context.Background(), "roster-session", "the conversation"))
+	require.NoError(t, s.Sessions.Ensure(context.Background(), "cli-roster-session-agent-a1", "Cold-read plans 484 and 485"))
+	require.NoError(t, s.Sessions.SetParentSessionID(context.Background(), "cli-roster-session-agent-a1", "roster-session"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_ = ctx
+	h := agent.RegistryFor(s.stateRoot()).Start(agent.HistoryEntry{
+		AgentID: "agent-live", TaskID: "task-live", RunID: "run-live",
+		SessionID: "roster-session", Task: "write plans", Status: agent.StatusRunning,
+		StartedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix(),
+		AgentType: "general-purpose", RuntimeKind: "typed_subagent",
+	}, cancel)
+	t.Cleanup(func() {
+		h.Finish(agent.HistoryEntry{AgentID: "agent-live", TaskID: "task-live", RunID: "run-live", SessionID: "roster-session", Status: agent.StatusCancelled, UpdatedAt: time.Now().Unix()})
+	})
+
+	rr := httptest.NewRecorder()
+	s.handleAgentRoster(rr, httptest.NewRequest(http.MethodGet, "/api/agents/roster?session_id=roster-session", nil))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	body := rr.Body.String()
+	require.Contains(t, body, `"id":"agent-live"`)
+	require.NotContains(t, body, "cli-roster-session-agent-a1")
+	require.NotContains(t, body, `"status":"available"`)
+}
+
 // TestAgentRosterPagesRunningRowsWithSessionTitles pins the subagent page's
 // answer: the running-only filter and the search run on the server, the
 // longest-running subagent leads, each row names the conversation it ran in —
