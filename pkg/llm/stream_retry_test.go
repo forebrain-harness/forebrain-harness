@@ -836,15 +836,15 @@ func TestExhaustedRetryCarriesEveryAttempt(t *testing.T) {
 	}
 }
 
-// The streamed retry loop grows its wait by 9.4% on every retry with upward
-// jitter and no cap: the wait the formula yields is the wait it takes.
-func TestStreamRetryBackoffGrowsWithUpwardJitter(t *testing.T) {
+// The streamed retry loop doubles its wait on every retry with upward jitter
+// and caps it at the configured step ceiling.
+func TestStreamRetryBackoffCapsWithUpwardJitter(t *testing.T) {
 	var notes []TransportRetry
 	inner := &scriptedStreamLLM{}
 	for range 5 {
 		inner.attempts = append(inner.attempts, func(context.Context) (*Result, error) { return nil, connDropped() })
 	}
-	mw := NewStreamRetry(3, WithInitialBackoff(time.Millisecond), WithUpwardJitter(),
+	mw := NewStreamRetry(3, WithInitialBackoff(time.Millisecond), WithMaxBackoff(2*time.Millisecond), WithUpwardJitter(),
 		WithRetryNotify(func(_ context.Context, tr TransportRetry) { notes = append(notes, tr) }))
 	if _, err := Use(inner, mw).Execute(context.Background(), []Message{UserMessage(Text("hi"))}, nil); err == nil {
 		t.Fatal("every attempt failed: an error is expected")
@@ -858,7 +858,7 @@ func TestStreamRetryBackoffGrowsWithUpwardJitter(t *testing.T) {
 	if len(live) != 3 {
 		t.Fatalf("announced retries = %+v, want 3", live)
 	}
-	steps := []time.Duration{time.Millisecond, 1094 * time.Microsecond, 1196836 * time.Nanosecond}
+	steps := []time.Duration{time.Millisecond, 2 * time.Millisecond, 2 * time.Millisecond}
 	for i, tr := range live {
 		lo, hi := steps[i], steps[i]+steps[i]/4
 		if tr.Wait < lo || tr.Wait > hi {
@@ -871,7 +871,7 @@ func TestStreamRetryBackoffGrowsWithUpwardJitter(t *testing.T) {
 func TestWaitForComputesJitterAndRetryAfter(t *testing.T) {
 	t.Parallel()
 
-	cfg := &retryConfig{}
+	cfg := &retryConfig{maxBackoff: 30 * time.Second}
 	sleep, giveUp := cfg.waitFor(500*time.Millisecond, connDropped())
 	if giveUp || sleep < 375*time.Millisecond {
 		t.Fatalf("waitFor = %v/%v, want a jittered 500ms step", sleep, giveUp)

@@ -880,7 +880,7 @@ func (f *failedUsageLLM) Execute(context.Context, []llm.Message, []*llm.Tool) (*
 func TestFailedAttemptUsageReachesTheAccumulator(t *testing.T) {
 	acc := &internalLLMUsageAccumulator{}
 	ctx := WithInternalLLMUsageAccumulator(context.Background(), acc)
-	retryMW, err := llm.NewRetry(2)
+	retryMW, err := llm.NewRetry(2, llm.WithMaxBackoff(0))
 	if err != nil {
 		t.Fatalf("NewRetry: %v", err)
 	}
@@ -914,7 +914,7 @@ func TestFailedAttemptUsageReachesTheAccumulator(t *testing.T) {
 // provider actually refused — not from the merged total a retried request's
 // error carries, which sums dead attempts and would inflate the bound.
 func TestObserveOverflowLearnsTheRejectedAttemptNotTheMergedTotal(t *testing.T) {
-	retryMW, err := llm.NewRetry(2)
+	retryMW, err := llm.NewRetry(2, llm.WithMaxBackoff(0))
 	if err != nil {
 		t.Fatalf("NewRetry: %v", err)
 	}

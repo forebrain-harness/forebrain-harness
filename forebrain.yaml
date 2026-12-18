@@ -88,8 +88,8 @@ agents:
     #   max_parallel_subagents: 7
     # Default: 100. Retry cap for LLM transport failures (a dropped stream
     # mid-answer). 0 disables network retries; there is no upper bound.
-    # Waits start at 0.5s and grow 9.4% per retry with no cap; only the retry
-    # count ends the retries.
+    # Waits start at 0.5s and double up to 30m; only the retry count ends
+    # the retries.
     # network_retry_max: 100
     # Default: 300. Seconds a streaming LLM request may stay silent (no response
     # headers, or no new data) before it is treated as a dropped connection and

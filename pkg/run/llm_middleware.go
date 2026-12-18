@@ -376,9 +376,8 @@ func streamProgressIsNothing(ctx context.Context) bool {
 // wrapNetworkRetryLLM attaches the stream-failure retry loop. Each failure is
 // decided from what the request had already produced, the way Claude Code
 // decides it: a stream cut before any answer text or tool call finished is
-// re-sent as a stream (exponential back-off starting at 500ms and growing
-// 9.4% per retry with no cap, plus 0–25% upward jitter), a request the stream cannot serve is re-sent
-// without streaming, a
+// re-sent as a stream (exponential back-off capped at 30m plus 0–25% upward
+// jitter), a request the stream cannot serve is re-sent without streaming, a
 // stream cut after output finished is finished from what completed, and a
 // request-level rejection is returned to the layers above. Every retry is
 // announced through the stream sink so each surface can drop the dead
@@ -410,6 +409,7 @@ func wrapNetworkRetryLLM(inner llm.LLM, maxRetries int, streamIdle time.Duration
 	if maxRetries > 0 {
 		retryMW := llm.NewStreamRetry(
 			maxRetries,
+			llm.WithMaxBackoff(30*time.Minute),
 			llm.WithUpwardJitter(),
 			// A server that answered with Retry-After sets the wait itself;
 			// no duration caps the wait or ends the retries — only the

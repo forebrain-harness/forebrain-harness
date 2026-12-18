@@ -6092,10 +6092,9 @@ func TestInterruptToSendStopsTheCallAndContinuesTheTurn(t *testing.T) {
 
 // A retry back-off wait is not work: a message typed while the model call in
 // flight sleeps between attempts ends that wait at once and the next request
-// carries it, instead of the message waiting out a back-off that may last
-// hours (the default budget's 100 retries sum to about twelve hours). The
-// wait here is an hour long; the steer must reach the next request well
-// before it.
+// carries it, instead of the message waiting out a wait (the default budget's
+// 100 retries sum to about two days). The wait here is an hour long; the
+// steer must reach the next request well before it.
 func TestASteerEndsARetryWaitAndReachesTheNextRequest(t *testing.T) {
 	st := toolpkg.NewState(t.TempDir())
 	st.RegisterToolMeta(event.ToolMeta{Name: "read_file", ReadOnly: true, ConcurrencySafe: true})

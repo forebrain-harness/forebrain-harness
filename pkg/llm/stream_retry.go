@@ -20,6 +20,7 @@ func NewStreamRetry(maxRetries int, opts ...RetryOption) LLMMiddleware {
 	cfg := &retryConfig{
 		maxAttempts:    1 + maxRetries,
 		initialBackoff: defaultInitialBackoff,
+		maxBackoff:     defaultMaxBackoff,
 		shouldRetry:    func(error) bool { return true },
 	}
 	for _, o := range opts {
@@ -312,7 +313,10 @@ func (r *streamRetryLLM) Execute(ctx context.Context, messages []Message, tools 
 					if werr := wait(sleep); werr != nil {
 						return nil, acct.fail(werr)
 					}
-					backoff = nextBackoff(backoff)
+					backoff *= 2
+					if backoff > r.cfg.maxBackoff {
+						backoff = r.cfg.maxBackoff
+					}
 				default:
 					// Connection-class: a short fixed wait per thinking-only
 					// retry, the way Claude Code waits between them.
@@ -353,7 +357,10 @@ func (r *streamRetryLLM) Execute(ctx context.Context, messages []Message, tools 
 					return nil, acct.fail(werr)
 				}
 				ResetStreamProgress(ctx)
-				backoff = nextBackoff(backoff)
+				backoff *= 2
+				if backoff > r.cfg.maxBackoff {
+					backoff = r.cfg.maxBackoff
+				}
 				continue
 			}
 		}

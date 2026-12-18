@@ -171,7 +171,7 @@ func TestNewRetry_ContextCancellation(t *testing.T) {
 // unused code while the tests keep exercising the live code underneath.
 
 // WithInitialBackoff sets the initial back-off duration before the first retry.
-// It doubles on each subsequent attempt with no cap. Default: 500ms.
+// It doubles on each subsequent attempt (capped by WithMaxBackoff). Default: 500ms.
 func WithInitialBackoff(d time.Duration) RetryOption {
 	return func(c *retryConfig) { c.initialBackoff = d }
 }
@@ -325,7 +325,7 @@ func TestRetryStopsOnLongRetryAfter(t *testing.T) {
 	}
 }
 
-func TestRetryBackoffGrowsWithUpwardJitter(t *testing.T) {
+func TestRetryBackoffCapsWithUpwardJitter(t *testing.T) {
 	inner := &stubLLM{fn: func(_ context.Context, _ []Message, _ []*Tool) (*Result, error) {
 		return nil, errors.New("transient")
 	}}
@@ -333,6 +333,7 @@ func TestRetryBackoffGrowsWithUpwardJitter(t *testing.T) {
 	cfg := &retryConfig{
 		maxAttempts:    4,
 		initialBackoff: time.Millisecond,
+		maxBackoff:     2 * time.Millisecond,
 		upwardJitter:   true,
 		shouldRetry:    func(error) bool { return true },
 		notify:         func(_ context.Context, tr TransportRetry) { notes = append(notes, tr) },
@@ -342,12 +343,12 @@ func TestRetryBackoffGrowsWithUpwardJitter(t *testing.T) {
 	}
 
 	// Upward jitter keeps each wait within [step, step+25%] of its back-off
-	// step, and the step grows 9.4% on every retry with no cap. The list ends
-	// with the loop's cleared notice.
+	// step, and the cap pins the third step at 2ms instead of letting it
+	// double to 4ms. The list ends with the loop's cleared notice.
 	if len(notes) != 4 || !notes[3].Cleared {
 		t.Fatalf("notifications = %+v, want 3 waits plus the cleared one", notes)
 	}
-	steps := []time.Duration{time.Millisecond, 1094 * time.Microsecond, 1196836 * time.Nanosecond}
+	steps := []time.Duration{time.Millisecond, 2 * time.Millisecond, 2 * time.Millisecond}
 	for i, tr := range notes[:3] {
 		if tr.Cleared {
 			t.Fatalf("notification %d must not be Cleared", i)
@@ -356,43 +357,6 @@ func TestRetryBackoffGrowsWithUpwardJitter(t *testing.T) {
 		if tr.Wait < lo || tr.Wait > hi {
 			t.Fatalf("wait %d = %v, want it within [%v, %v]", i, tr.Wait, lo, hi)
 		}
-	}
-}
-
-// Each step grows by 9.4% and saturates at the largest representable duration
-// instead of overflowing.
-func TestNextBackoffGrowsAndSaturates(t *testing.T) {
-	if got := nextBackoff(500 * time.Millisecond); got != 547*time.Millisecond {
-		t.Fatalf("nextBackoff(500ms) = %v, want 547ms", got)
-	}
-	if got := nextBackoff(time.Second); got != 1094*time.Millisecond {
-		t.Fatalf("nextBackoff(1s) = %v, want 1.094s", got)
-	}
-	if got := nextBackoff(maxWaitDuration); got != maxWaitDuration {
-		t.Fatalf("nextBackoff(max) = %v, want the saturated max", got)
-	}
-	cfg := &retryConfig{upwardJitter: true}
-	if got, _ := cfg.waitFor(maxWaitDuration, connDropped()); got <= 0 || got > maxWaitDuration {
-		t.Fatalf("waitFor(max) = %v, want a positive saturated duration", got)
-	}
-}
-
-// The waits to the 100th retry sum to about 12 hours: 0.5s × 1.094^n, with
-// the 100th wait around an hour before the 0–25% upward jitter.
-func TestHundredthRetryWaitTotalsAboutTwelveHours(t *testing.T) {
-	wait := 500 * time.Millisecond
-	var total time.Duration
-	for retry := 1; retry <= 100; retry++ {
-		total += wait
-		if retry < 100 {
-			wait = nextBackoff(wait)
-		}
-	}
-	if total < 10*time.Hour || total > 14*time.Hour {
-		t.Fatalf("total wait to retry 100 = %v, want about 12 hours", total)
-	}
-	if wait < 50*time.Minute || wait > 80*time.Minute {
-		t.Fatalf("wait before retry 100 = %v, want about an hour", wait)
 	}
 }
 

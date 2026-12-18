@@ -87,8 +87,8 @@ test('a subagent view talks to its own subagent', async ({ page }) => {
   await tabInput.fill('continue')
   await tabInput.press('Enter')
   // The probe's subagent is sleeping in the retry back-off of its dropped
-  // first request (the run's own network retry: default 100 attempts, growing
-  // backoff). The wait is not work: a message typed here ends it — the same
+  // first request (the run's own network retry: default 100 attempts, doubling
+  // backoff capped at 30 minutes). The wait is not work: a message typed here ends it — the same
   // interrupt to send, without the extra gesture — and the next request
   // carries the message, so the reply arrives on the typed message alone.
   await expect(drawer).toContainText(reply, { timeout: 90_000 })
