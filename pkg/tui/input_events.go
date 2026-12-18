@@ -2828,6 +2828,26 @@ func stripComposerAttachmentPlaceholders(text string, attachments []InputAttachm
 	return out
 }
 
+// draftLeadsWithImageChip reports whether the composer draft began with an
+// image chip. displayText keeps the chips inline (buildComposerText), so its
+// first token is the chip when the user pasted an image before any text. Such a
+// draft is a plain message: stripping the chip must not turn the words after it
+// into a leading slash or shell command. A folded paste chip stands for text,
+// not an attachment, so it does not count — expanding it may legitimately yield
+// a command the surface still runs.
+func draftLeadsWithImageChip(displayText string, attachments []InputAttachment) bool {
+	trimmed := strings.TrimSpace(displayText)
+	if trimmed == "" || len(attachments) == 0 {
+		return false
+	}
+	for i := range attachments {
+		if strings.HasPrefix(trimmed, imageAttachmentPlaceholder(i)) {
+			return true
+		}
+	}
+	return false
+}
+
 func expandComposerText(text string, pastes []PendingPaste) string {
 	out := text
 	// Expand longer placeholders first: "[Pasted Content N chars]" is a string

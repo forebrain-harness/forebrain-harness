@@ -4540,8 +4540,10 @@ func runTurnWithDispatch(ctx context.Context, sigCh <-chan os.Signal, events <-c
 		state.userInterrupted = false
 		state.submitPendingSteersAfterInterrupt = false
 		// Record whether this turn is a user shell command so input arriving
-		// during it is queued rather than steered.
-		state.activeRunIsUserShell = strings.HasPrefix(strings.TrimSpace(line), "!")
+		// during it is queued rather than steered. A line carrying an image is a
+		// plain message even when its chip-stripped text begins "!" (the composer
+		// classified it as text), so it is not a shell turn.
+		state.activeRunIsUserShell = strings.HasPrefix(strings.TrimSpace(line), "!") && len(attachments) == 0
 	}
 	if state != nil {
 		renderComposerWithState(renderer, state)
@@ -4595,7 +4597,11 @@ func runTurnWithDispatch(ctx context.Context, sigCh <-chan os.Signal, events <-c
 		foreground.stopStatus = stopStatusOnce
 	}
 	go func() {
-		if strings.HasPrefix(strings.TrimSpace(line), "!") {
+		// A line carrying an image is a plain message, not a shell command, even
+		// when its chip-stripped text begins "!": the composer classified it as
+		// text. Let it dispatch as an ordinary turn (the surface's own "!" gate
+		// applies the same attachment guard) instead of dropping the image.
+		if strings.HasPrefix(strings.TrimSpace(line), "!") && len(attachments) == 0 {
 			errCh <- session.RunSurfaceShellCommand(ctx, sessionID, "tui", line)
 			return
 		}
@@ -4615,6 +4621,10 @@ func runTurnWithDispatch(ctx context.Context, sigCh <-chan os.Signal, events <-c
 			GoalObjective: goalObjective,
 			SkillName:     skillName,
 			SkillPath:     skillPath,
+			// The draft led with an image chip: the composer classified it as a
+			// plain message, so the surface must not re-read the chip-stripped
+			// text as a command even when it now begins "/" or "!".
+			LeadingImageChip: draftLeadsWithImageChip(displayText, attachments),
 			// ChatSession returns runtime failures to this loop and leaves display
 			// ownership here, avoiding a duplicate asynchronous MsgKindError.
 			CallerRendersReturnedError: true,
@@ -4802,7 +4812,11 @@ func executeComposerSubmission(ctx context.Context, sigCh <-chan os.Signal, even
 	displayText := submission.DisplayText
 	attachments := append([]InputAttachment(nil), submission.Attachments...)
 	var foreground *foregroundTurn
-	if !strings.HasPrefix(strings.TrimSpace(actualText), "!") {
+	// A user shell command is not a model turn and gets no foreground. An
+	// image-bearing line whose chip-stripped text begins "!" is a plain message
+	// (the composer classified it as text), so it gets one like any other turn.
+	isUserShell := strings.HasPrefix(strings.TrimSpace(actualText), "!") && len(attachments) == 0
+	if !isUserShell {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()

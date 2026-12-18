@@ -251,7 +251,17 @@ func (s *ChatSession) dispatchSurfaceContent(ctx context.Context, sessionID, ch 
 	skillName := strings.TrimSpace(submission.SkillName)
 	skillPath := strings.TrimSpace(submission.SkillPath)
 	var skills []turn.SkillSelection
-	res, ok := s.slashCommandResult(ctx, sessionID, ch, userText)
+	// An image pasted at the start of the composer makes the line a plain
+	// message: the composer's first token is the chip, so it classifies the draft
+	// as text. Stripping the chip can leave UserText beginning "/" (or "!")
+	// without the user having typed a leading command, so the surface must not
+	// re-read it as one. LeadingImageChip carries that composer classification;
+	// a command actually typed in front of an image is expanded upstream and does
+	// not set it. A mid-sentence "/name" still names a skill below.
+	res, ok := turn.Result{}, false
+	if !submission.LeadingImageChip {
+		res, ok = s.slashCommandResult(ctx, sessionID, ch, userText)
+	}
 	if ok {
 		if res.ShouldContinueRun {
 			skills = res.Skills

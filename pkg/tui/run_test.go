@@ -644,6 +644,7 @@ type fakeSession struct {
 	shellCommands            []string
 	dispatchedDisplay        []string
 	dispatchedAttachments    []InputAttachment
+	dispatchedLeadingImage   []bool
 	sessionIDs               []string
 	approvalRecoverySessions []string
 	approvalSet              bool
@@ -849,6 +850,7 @@ func (f *fakeSession) DispatchSurfaceTurn(_ context.Context, submission turn.Tur
 	f.dispatched = append(f.dispatched, text)
 	f.dispatchedDisplay = append(f.dispatchedDisplay, submission.DisplayText)
 	f.dispatchedAttachments = append([]InputAttachment(nil), submission.Attachments...)
+	f.dispatchedLeadingImage = append(f.dispatchedLeadingImage, submission.LeadingImageChip)
 	f.sessionIDs = append(f.sessionIDs, sessionID)
 	notify := f.notify
 	wait := f.dispatchWait
@@ -3806,6 +3808,61 @@ func TestExecuteComposerSubmissionPreservesCtrlCEscalationAcrossAutoContinuation
 	session.mu.Unlock()
 	if cancelCalls == 0 {
 		t.Fatal("expected the chained turn, which nothing had cancelled, to be cancelled")
+	}
+}
+
+// An image pasted at the start of the composer makes the line a plain message:
+// the chip is the first token, so the composer sends it as text even when the
+// words after it begin "/" or "!". runTurnWithDispatch must mark the submission
+// LeadingImageChip so the surface does not re-read the chip-stripped text as a
+// command, and the shell door must not claim it and drop the image. A command
+// actually typed in front of an image, a plain message, and a folded paste chip
+// (text, not an attachment) are not image-first and keep the flag false.
+func TestImageFirstDraftDispatchesAsPlainTextNotCommand(t *testing.T) {
+	imgPath := newTestPNG(t)
+	img := []InputAttachment{{Path: imgPath, Label: "probe.png", MIMEType: "image/png"}}
+	cases := []struct {
+		name             string
+		actualText       string
+		displayText      string
+		attachments      []InputAttachment
+		wantShell        bool
+		wantDispatched   string
+		wantLeadingImage bool
+	}{
+		{"image-first slash text", "/permissions", "[Image #1] /permissions", img, false, "/permissions", true},
+		{"image-first shell text", "!ls", "[Image #1] !ls", img, false, "!ls", true},
+		{"image-first before a paste that expands to a command", "/probe-skill x", "[Image #1] [Pasted Content 20 chars]", img, false, "/probe-skill x", true},
+		{"slash command before image", "/permissions", "/permissions [Image #1]", img, false, "/permissions", false},
+		{"plain text no attachment", "hello there", "hello there", nil, false, "hello there", false},
+		{"folded paste chip first", "/probe-skill x", "[Pasted Content 20 chars]", nil, false, "/probe-skill x", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			session := &fakeSession{}
+			state := &streamState{sessionID: "s1"}
+			var out bytes.Buffer
+			renderer := NewRenderer(&out, &out)
+			events := make(chan inputEvent, 1)
+			sigCh := make(chan os.Signal, 1)
+			submission, ok := buildComposerSubmission(tc.actualText, tc.displayText, tc.attachments)
+			require.True(t, ok)
+
+			_, err := executeComposerSubmission(context.Background(), sigCh, events, nil, nil, session, renderer, nil, state, submission, nil, nil, false, nil)
+			require.NoError(t, err)
+
+			session.mu.Lock()
+			defer session.mu.Unlock()
+			if tc.wantShell {
+				require.Equal(t, []string{tc.actualText}, session.shellCommands)
+				require.Empty(t, session.dispatched)
+				return
+			}
+			require.Empty(t, session.shellCommands, "an image-first message must not run as a shell command")
+			require.Equal(t, []string{tc.wantDispatched}, session.dispatched)
+			require.Equal(t, []bool{tc.wantLeadingImage}, session.dispatchedLeadingImage)
+			require.Len(t, session.dispatchedAttachments, len(tc.attachments), "the screenshot must ride along with the turn")
+		})
 	}
 }
 

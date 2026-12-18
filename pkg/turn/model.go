@@ -539,6 +539,12 @@ type TurnSubmission struct {
 	// SkillPath behavior.
 	Skills                     []SkillSelection
 	CallerRendersReturnedError bool
+	// LeadingImageChip marks a plain message whose composer draft began with an
+	// image chip. Stripping that chip can leave UserText beginning "/" or "!"
+	// even though the user typed no leading command, so the surface must not
+	// re-parse it as a slash or shell command. A command actually typed in front
+	// of an image is expanded upstream and leaves this false.
+	LeadingImageChip bool
 }
 
 type InputAttachment struct {

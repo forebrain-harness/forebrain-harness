@@ -2880,3 +2880,65 @@ func TestSwitchBackParkedApprovalAsksOnceWhileItsResumeWaitsForForeground(t *tes
 	require.NoError(t, err)
 	require.Equal(t, state.ActionApproved, got.Status)
 }
+
+// An image pasted at the start of the composer makes the line a plain message,
+// not a slash command. The composer's first token is the image chip, so the
+// idle loop classifies the line as text and sends it as a turn. Building the
+// submission strips the chip and trims, leaving text that begins with "/" even
+// though the user never typed a leading command; the surface must not re-read
+// that trimmed text as a command. The attachment is what marks the line as the
+// plain message it was: a real command typed in front of an image is expanded
+// upstream before dispatch, so a "/"-leading UserText that still carries an
+// attachment can only be this image-first message.
+func TestImageFirstLineWithSlashTextIsPlainTextNotCommand(t *testing.T) {
+	model := &capturingLLM{text: "I see the screenshot."}
+	s := newCharacterizationSession(t, model)
+	sessionID := "img-first-slash"
+	imgPath := newTestPNG(t)
+
+	err := s.DispatchSurfaceTurn(context.Background(), turn.TurnSubmission{
+		SessionID: sessionID,
+		Channel:   "tui",
+		// The chip-stripped, trimmed text of a draft that began "[Image #1] /permissions".
+		UserText: "/permissions",
+		Attachments: []turn.InputAttachment{
+			{Path: imgPath, Label: "probe.png", MIMEType: "image/png"},
+		},
+		// What runTurnWithDispatch computes from the image-first draft: the
+		// composer classified the line as a plain message, so the surface must
+		// not re-read its chip-stripped text as a command.
+		LeadingImageChip: true,
+	})
+	require.NoError(t, err)
+
+	// The plain turn reached the model: the words the user typed plus the image.
+	received := model.lastReceived()
+	var userMsg *llm.Message
+	for i := range received {
+		if received[i].Role == llm.RoleUser {
+			userMsg = &received[i]
+			break
+		}
+	}
+	require.NotNil(t, userMsg, "the image-first message must run as a turn, not a slash command")
+	var sawText, sawImage bool
+	for _, part := range userMsg.Parts {
+		switch part.Type {
+		case llm.ContentTypeText:
+			if part.Text == "/permissions" {
+				sawText = true
+			}
+		case llm.ContentTypeImageBase64:
+			sawImage = true
+		}
+	}
+	require.True(t, sawText, "model must receive the user's words verbatim, got %+v", userMsg.Parts)
+	require.True(t, sawImage, "model must receive the screenshot, got %+v", userMsg.Parts)
+
+	// The transcript stores the plain message, display marker appended.
+	rows := captureCharacterization(t, s, sessionID).Messages
+	require.NotEmpty(t, rows)
+	require.Equal(t, "user", rows[0].Role)
+	require.Equal(t, "/permissions\n[Image #1]", rows[0].Content)
+	require.Contains(t, rows[0].PartsJSON, "file_reference")
+}
