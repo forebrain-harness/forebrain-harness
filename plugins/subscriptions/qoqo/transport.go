@@ -515,7 +515,10 @@ func unwrapQoderSSEStream(upstream io.ReadCloser) io.ReadCloser {
 	go func() {
 		defer upstream.Close()
 		_, err := scanQoderFrames(upstream, func(chunk string) error {
-			_, writeErr := pw.Write([]byte("data: " + chunk + "\n"))
+			// Each event is one data line plus the blank line that
+			// dispatches it: the official stream parser ignores a data
+			// line no blank line ever closes.
+			_, writeErr := pw.Write([]byte("data: " + chunk + "\n\n"))
 			return writeErr
 		})
 		if err == nil {
@@ -523,7 +526,7 @@ func unwrapQoderSSEStream(upstream io.ReadCloser) io.ReadCloser {
 			// of handing it to onChunk, so write it out here: the stream the
 			// client above reads always ends with it, whether or not the
 			// gateway sent its own.
-			_, err = pw.Write([]byte("data: [DONE]\n"))
+			_, err = pw.Write([]byte("data: [DONE]\n\n"))
 		}
 		if err != nil {
 			// A provider failure closes the stream with the reason; a

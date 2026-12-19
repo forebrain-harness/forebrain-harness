@@ -5,6 +5,7 @@
 package qoqo
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,7 +16,26 @@ import (
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 )
+
+// sseEvents reads an SSE body the way the official stream parser does: an
+// event is dispatched on the blank line that closes it. A stream that appends
+// only "\n" after each data line holds no events at all.
+func sseEvents(t *testing.T, raw []byte) []string {
+	t.Helper()
+	if !strings.HasSuffix(string(raw), "\n\n") {
+		t.Fatalf("stream does not end with the blank line that closes its last event:\n%q", raw)
+	}
+	var events []string
+	for _, event := range strings.Split(strings.TrimSuffix(string(raw), "\n\n"), "\n\n") {
+		if !strings.HasPrefix(event, "data: ") {
+			t.Fatalf("event %q is not a data event:\n%q", event, raw)
+		}
+		events = append(events, strings.TrimPrefix(event, "data: "))
+	}
+	return events
+}
 
 // sseFrame wraps one OpenAI chunk the way the gateway does.
 func sseFrame(t *testing.T, chunk string) string {
@@ -100,28 +120,24 @@ func TestTransportRewritesToRemoteChatAskAndUnwrapsSSE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 6 {
-		t.Fatalf("stream carried %d lines, want 6:\n%s", len(lines), raw)
+	events := sseEvents(t, raw)
+	if len(events) != 6 {
+		t.Fatalf("stream carried %d events, want 6:\n%s", len(events), raw)
 	}
-	for i, line := range lines[:len(lines)-1] {
-		if !strings.HasPrefix(line, "data: ") {
-			t.Fatalf("line %d = %q, want an SSE data line", i, line)
-		}
-		chunk := strings.TrimPrefix(line, "data: ")
+	for i, chunk := range events[:len(events)-1] {
 		if strings.Contains(chunk, "statusCodeValue") {
-			t.Fatalf("line %d still carries the gateway envelope: %s", i, chunk)
+			t.Fatalf("event %d still carries the gateway envelope: %s", i, chunk)
 		}
 		var parsed map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(chunk), &parsed); err != nil {
-			t.Fatalf("line %d is not an OpenAI chunk: %v (%s)", i, err, chunk)
+			t.Fatalf("event %d is not an OpenAI chunk: %v (%s)", i, err, chunk)
 		}
 		if _, ok := parsed["choices"]; !ok {
-			t.Fatalf("line %d carries no choices: %s", i, chunk)
+			t.Fatalf("event %d carries no choices: %s", i, chunk)
 		}
 	}
-	if lines[len(lines)-1] != "data: [DONE]" {
-		t.Fatalf("stream did not end with [DONE]: %q", lines[len(lines)-1])
+	if events[len(events)-1] != "[DONE]" {
+		t.Fatalf("stream did not end with [DONE]: %q", events[len(events)-1])
 	}
 
 	if auth := gotHeaders.Get("Authorization"); !strings.HasPrefix(auth, "Bearer COSY.") {
@@ -333,5 +349,76 @@ func TestTransportWithoutASignInAsksToConnect(t *testing.T) {
 	_, err := transport.RoundTrip(qoqoChatRequest(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
 	if err == nil || !strings.Contains(err.Error(), "no QoQo sign-in is stored") {
 		t.Fatalf("error = %v, want the no-sign-in message", err)
+	}
+}
+
+// TestExecuteStreamsTheUnwrappedAnswerViaTheOfficialSDK drives one turn from
+// the configured client down through the transport: the configured factory
+// builds the compat LLM, whose stream parser (the official openai-go
+// ssestream) only dispatches an event once its blank line arrives. A transport
+// that closes each data line with a single newline therefore ends with
+// "stream closed before any event" even though the chunks were written.
+func TestExecuteStreamsTheUnwrappedAnswerViaTheOfficialSDK(t *testing.T) {
+	t.Cleanup(func() { llm.SetBuiltinModels("qoqo", nil) })
+	installBuiltinModels(staticQoQoModels())
+	home := t.TempDir()
+	t.Setenv("FOREBRAIN_HOME", home)
+	storedSignIn(t, nil, home)
+
+	withGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/algo/api/v2/service/pro/sse/agent_chat_generation" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		write := func(s string) { _, _ = w.Write([]byte(s)); flusher.Flush() }
+		// A keep-alive the client must drop…
+		write("data: [NOT_EXCEED_QUOTA]\n\n")
+		// …reasoning…
+		write(sseFrame(t, `{"id":"c1","created":1700000000,"model":"qmodel_38max","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"checking the forecast"}}]}`))
+		// …content in two parts…
+		write(sseFrame(t, `{"id":"c1","model":"qmodel_38max","choices":[{"index":0,"delta":{"content":"It is sunny"}}]}`))
+		write(sseFrame(t, `{"id":"c1","model":"qmodel_38max","choices":[{"index":0,"delta":{"content":" in Paris."}}]}`))
+		// …a tool call…
+		write(sseFrame(t, `{"id":"c1","model":"qmodel_38max","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]}}]}`))
+		write(sseFrame(t, `{"id":"c1","model":"qmodel_38max","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":12,"completion_tokens":7,"total_tokens":19}}`))
+		write("data: [DONE]\n\n")
+	}))
+
+	client, err := run.NewLLMFromYAML(&run.LLMProviderYAML{Provider: "qoqo", Model: "qmodel_38max"})
+	if err != nil {
+		t.Fatalf("build the client: %v", err)
+	}
+	tool, err := llm.NewTool("get_weather", "Get the weather of a city",
+		func(context.Context, struct {
+			City string `json:"city"`
+		}) (string, error) {
+			return "", nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := client.Execute(context.Background(), []llm.Message{
+		llm.SystemMessage("You are precise."),
+		llm.UserMessage(llm.Text("What is the weather in Paris?")),
+	}, []*llm.Tool{tool})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if result.Message == nil || len(result.Message.Parts) == 0 {
+		t.Fatalf("result message = %+v", result.Message)
+	}
+	if text := result.Message.Parts[0].Text; text != "It is sunny in Paris." {
+		t.Fatalf("content = %q", text)
+	}
+	if len(result.Message.ToolCalls) != 1 || result.Message.ToolCalls[0].Function.Name != "get_weather" ||
+		!strings.Contains(result.Message.ToolCalls[0].Function.Arguments, "Paris") {
+		t.Fatalf("tool calls = %+v", result.Message.ToolCalls)
+	}
+	if result.Usage == nil || result.Usage.InputTokens != 12 || result.Usage.OutputTokens != 7 {
+		t.Fatalf("usage = %+v", result.Usage)
 	}
 }
