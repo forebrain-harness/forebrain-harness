@@ -119,7 +119,7 @@ const exitLabel = computed(() => {
     <Badge
       v-if="exitLabel"
       variant="outline"
-      class="exit !rounded-full !border-transparent !bg-[#fef3f2] !px-2 !py-px !text-[11.5px] !font-medium !leading-[1.5] !text-[var(--forebrain-danger)] tabular-nums"
+      class="exit rounded-full! border-transparent! bg-[#fef3f2]! px-2! py-px! text-[11.5px]! font-medium! leading-[1.5]! text-[var(--forebrain-danger)]! tabular-nums"
     >{{ exitLabel }}</Badge>
     <span v-if="duration" class="dur">{{ duration }}</span>
     <StatusBadge v-if="!props.statusOnNode" :status="props.status" :label="props.statusLabel" />

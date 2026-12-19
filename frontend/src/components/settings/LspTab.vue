@@ -182,7 +182,7 @@
     <ForebrainModal :open="!!confirming" size="sm" :title="t('lsp.install')" @close="confirming = null">
       <div data-testid="lsp-install-confirm">
         <p class="text-[12px] text-[var(--forebrain-text-2)]">{{ t('lsp.installConfirm') }}</p>
-        <p class="mt-1 break-all rounded bg-[var(--forebrain-surface)] px-2 py-1 font-mono text-[12px] text-[var(--forebrain-text)]">{{ confirming?.installCommand }}</p>
+        <p class="mt-1 break-all rounded-sm bg-[var(--forebrain-surface)] px-2 py-1 font-mono text-[12px] text-[var(--forebrain-text)]">{{ confirming?.installCommand }}</p>
         <p class="mt-1 text-[11px] text-[var(--forebrain-muted-text)]">{{ t('lsp.installHostNote') }}</p>
       </div>
       <template #footer>

@@ -32,7 +32,7 @@
           @update:model-value="(value) => (sourceFilter = fromChoice(value))"
         >
           <SelectTrigger
-            class="forebrain-field !h-[34px]"
+            class="forebrain-field h-[34px]!"
             style="width: 110px"
             :aria-label="t('mcp.colSource')"
             data-testid="mcp-source-filter"

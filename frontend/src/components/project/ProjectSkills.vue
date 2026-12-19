@@ -28,7 +28,7 @@
                  both sides. -->
             <Select :model-value="toChoice(origin)" @update:model-value="(value) => (origin = fromChoice(value))">
               <SelectTrigger
-                class="forebrain-field !h-[34px]"
+                class="forebrain-field h-[34px]!"
                 style="width: 110px"
                 :aria-label="t('skills.colSource')"
                 data-testid="project-skills-source-filter"

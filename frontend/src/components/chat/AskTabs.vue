@@ -10,7 +10,7 @@
        (the terminal overlay's Esc), ←/→ move between questions. The handler sits
        on the card's own root, so it fires only while the card holds focus — the
        composer's Esc keeps meaning what it means there (interrupt the run). -->
-  <div ref="rootEl" class="space-y-2 outline-none" tabindex="-1" data-testid="ask-card" @keydown="onKeydown">
+  <div ref="rootEl" class="space-y-2 outline-hidden" tabindex="-1" data-testid="ask-card" @keydown="onKeydown">
     <div class="flex flex-wrap items-center gap-1 text-xs" role="tablist" data-testid="ask-tabs-nav">
       <span
         v-if="showSubmit"

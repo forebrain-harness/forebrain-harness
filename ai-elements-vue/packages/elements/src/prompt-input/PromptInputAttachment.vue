@@ -59,7 +59,7 @@ function handleRemove(e: Event) {
 
         <button
           type="button"
-          class="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground hover:text-[var(--forebrain-text)]"
+          class="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent p-0 text-muted-foreground hover:text-[var(--forebrain-text)]"
           :aria-label="props.removeLabel ? `${props.removeLabel} ${label}` : `Remove ${label}`"
           @click="handleRemove"
         >

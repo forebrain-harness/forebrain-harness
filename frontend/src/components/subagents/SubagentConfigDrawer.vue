@@ -32,7 +32,7 @@
           <Select :model-value="toChoice(form.model)" @update:model-value="onModelChange">
             <SelectTrigger
               id="subagent-model"
-              class="forebrain-field !h-auto w-full min-h-[34px] py-1"
+              class="forebrain-field h-auto! w-full min-h-[34px] py-1"
               :disabled="readonly"
               data-testid="subagent-model"
               :title="selectedModel ? endpointOf(selectedModel) : ''"
@@ -77,7 +77,7 @@
           >
             <SelectTrigger
               id="subagent-effort"
-              class="forebrain-field !h-[34px] w-full"
+              class="forebrain-field h-[34px]! w-full"
               :disabled="readonly"
               :aria-label="t('subagents.fieldEffort')"
               data-testid="subagent-effort"

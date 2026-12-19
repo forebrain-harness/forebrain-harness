@@ -12,7 +12,7 @@
         />
         <Select :model-value="origin" @update:model-value="pickOrigin">
           <SelectTrigger
-            class="forebrain-field !h-[34px]"
+            class="forebrain-field h-[34px]!"
             style="width: 110px"
             :aria-label="t('skills.colSource')"
             data-testid="shared-skills-source-filter"

@@ -35,7 +35,7 @@
       <Select :model-value="locale" @update:model-value="chooseLanguage">
         <SelectTrigger
           id="appearance-language"
-          class="forebrain-field !h-[34px] w-full"
+          class="forebrain-field h-[34px]! w-full"
           data-testid="appearance-language"
         >
           <SelectValue />

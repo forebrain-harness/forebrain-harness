@@ -65,7 +65,7 @@
         >
           <SelectTrigger
             id="mcp-transport"
-            class="forebrain-field !h-[34px] w-full"
+            class="forebrain-field h-[34px]! w-full"
             :disabled="readonly"
             data-testid="mcp-transport"
           >
@@ -200,7 +200,7 @@
             >
               <SelectTrigger
                 id="mcp-oauth-mode"
-                class="forebrain-field !h-[34px] w-full"
+                class="forebrain-field h-[34px]! w-full"
                 :disabled="readonly"
                 data-testid="mcp-oauth-mode"
               >
@@ -325,7 +325,7 @@
           >
             <SelectTrigger
               id="mcp-default-approval"
-              class="forebrain-field !h-[34px] w-full"
+              class="forebrain-field h-[34px]! w-full"
               :disabled="readonly"
               data-testid="mcp-default-approval"
             >

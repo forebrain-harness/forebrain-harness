@@ -842,7 +842,7 @@ function onRootRowClick(e: MouseEvent) {
         <Paperclip v-else class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span class="min-w-0 truncate" v-tip:top.trunc="uploadedAttachmentLabel(attachment)">{{ uploadedAttachmentLabel(attachment) }}</span>
         <button type="button"
-          class="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+          class="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
           :aria-label="t('prompt.removeAttached', { name: uploadedAttachmentLabel(attachment) })"
           @click="removeUploadedAttachment(attachment.fileId)">
           <X class="size-3.5" aria-hidden="true" />
@@ -853,7 +853,7 @@ function onRootRowClick(e: MouseEvent) {
         <ImageIcon class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span class="min-w-0 truncate" v-tip:top.trunc="path">{{ mentionImageLabel(path) }}</span>
         <button type="button"
-          class="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+          class="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
           :aria-label="t('prompt.removeAttached', { name: mentionImageLabel(path) })"
           @click="removeMentionImage(path)">
           <X class="size-3.5" aria-hidden="true" />
@@ -863,7 +863,7 @@ function onRootRowClick(e: MouseEvent) {
     <div class="relative">
     <textarea ref="textareaRef" v-model="modelValue" data-slot="input-group-control" name="message"
       :placeholder="effectivePlaceholder" :disabled="disabled" :class="cn(
-        'max-h-48 min-h-11 w-full min-w-0 flex-1 resize-none overflow-y-auto rounded-none border-0 bg-transparent px-3 py-3 align-top text-base leading-normal shadow-none !outline-none focus:!outline-none focus-visible:!outline-none focus:!ring-0 focus-visible:!ring-0 dark:bg-transparent md:text-sm placeholder:text-muted-foreground [field-sizing:fixed]',
+        'max-h-48 min-h-11 w-full min-w-0 flex-1 resize-none overflow-y-auto rounded-none border-0 bg-transparent px-3 py-3 align-top text-base leading-normal shadow-none outline-hidden! focus:outline-hidden! focus-visible:outline-hidden! focus:ring-0! focus-visible:ring-0! dark:bg-transparent md:text-sm placeholder:text-muted-foreground [field-sizing:fixed]',
         props.class,
       )
         " @keydown="handleKeyDown" @input="onInput" @keyup="syncMentionState" @click="syncMentionState"

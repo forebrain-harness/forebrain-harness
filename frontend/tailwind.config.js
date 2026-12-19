@@ -1,13 +1,5 @@
 /** @type {import('tailwindcss').Config} */
 export default {
-  content: [
-    './index.html',
-    './src/**/*.{vue,js,ts,jsx,tsx}',
-    '../ai-elements-vue/packages/elements/src/**/*.{vue,ts}',
-    '../ai-elements-vue/packages/shadcn-vue/components/**/*.{vue,ts}',
-    '../ai-elements-vue/packages/shadcn-vue/lib/**/*.ts',
-  ],
-  darkMode: 'class',
   theme: {
     extend: {
       fontFamily: {

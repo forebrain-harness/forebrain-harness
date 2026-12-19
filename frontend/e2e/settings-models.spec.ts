@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { seedProjectSession, shot, signIn } from './support'
 
@@ -51,6 +51,56 @@ async function seedModel(page: Page, body: Record<string, unknown>): Promise<str
   return id
 }
 
+/**
+ * Plan 539: the provider popover is a shared Tailwind v4 component. The
+ * upgrade must leave its generated CSS real in the sheet — the Reka custom
+ * property behind transform-origin, the enter/exit keyframes and the open
+ * animation — and keep the v3 defaults the base layer restores: gray-200 bare
+ * borders and the pointer cursor on the trigger button.
+ */
+async function expectProviderPopoverStyles(page: Page, popover: Locator): Promise<void> {
+  const sheet = await page.evaluate(() => {
+    const transformOrigins: string[] = []
+    let keyframesEnter = false
+    let keyframesExit = false
+    const visit = (rules: CSSRuleList): void => {
+      for (const rule of Array.from(rules)) {
+        if (rule instanceof CSSStyleRule) {
+          if (rule.style.transformOrigin.includes('--reka-popover-content-transform-origin')) {
+            transformOrigins.push(rule.style.transformOrigin)
+          }
+        } else if (rule instanceof CSSKeyframesRule) {
+          if (rule.name === 'enter') keyframesEnter = true
+          if (rule.name === 'exit') keyframesExit = true
+        } else if ('cssRules' in rule) {
+          visit((rule as CSSGroupingRule).cssRules)
+        }
+      }
+    }
+    for (const styleSheet of Array.from(document.styleSheets)) visit(styleSheet.cssRules)
+    return { transformOrigins, keyframesEnter, keyframesExit }
+  })
+  expect(sheet.transformOrigins.length, 'a stylesheet rule maps transform-origin to the Reka property').toBeGreaterThan(0)
+  expect(sheet.keyframesEnter, '@keyframes enter is in the stylesheets').toBe(true)
+  expect(sheet.keyframesExit, '@keyframes exit is in the stylesheets').toBe(true)
+
+  const computed = await popover.evaluate((el) => {
+    const style = getComputedStyle(el)
+    // Tailwind v4 states gray-200 as oklch; paint the computed border colour
+    // on a one-pixel canvas and read its sRGB bytes — v3 gray-200's own space.
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = style.borderTopColor
+    ctx.fillRect(0, 0, 1, 1)
+    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
+    return { animationName: style.animationName, borderTopColor: `rgb(${r}, ${g}, ${b})` }
+  })
+  expect(computed.animationName, 'the open popover plays the enter animation').toBe('enter')
+  expect(computed.borderTopColor, 'bare borders keep v3 gray-200').toBe('rgb(229, 231, 235)')
+  await expect(page.locator('[data-testid="models-provider-trigger"]')).toHaveCSS('cursor', 'pointer')
+}
+
 test('adds a built-in model through the drawer, then refuses the same four fields again', async ({ page }) => {
   await openModels(page)
 
@@ -58,6 +108,11 @@ test('adds a built-in model through the drawer, then refuses the same four field
   // The drawer, and its title says which action opened it.
   await expect(page.locator('.forebrain-drawer-head b')).toHaveText('添加模型')
   await page.click('[data-testid="models-provider-trigger"]')
+  // Plan 539: the open popover's generated CSS and computed defaults, checked
+  // once the popover is actually visible.
+  const providerPopover = page.locator('[data-slot="popover-content"]')
+  await expect(providerPopover).toBeVisible()
+  await expectProviderPopoverStyles(page, providerPopover)
   await page.click('[data-provider="volcengine"]')
   // The registry's first endpoint fills the address and the protocol.
   await expect(page.locator('[data-testid="models-base-url"]')).toHaveValue(

@@ -1,4 +1,5 @@
 import { configDefaults, defineConfig } from 'vitest/config'
+import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
@@ -11,7 +12,7 @@ const elementsRoot = resolve(root, 'ai-elements-vue/packages/elements')
 const shadcnRoot = resolve(root, 'ai-elements-vue/packages/shadcn-vue')
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), tailwindcss()],
   // Component tests mount real components, so they need a DOM. Everything else
   // — the aliases, the version define — is shared with the app build, which is
   // what keeps a test rendering the same component tree the browser does.

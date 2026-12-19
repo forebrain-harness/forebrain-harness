@@ -79,7 +79,7 @@
             下拉 34px（工具栏筛选的形状）
           </Label>
           <Select :model-value="sampleChoice" @update:model-value="(value) => (sampleChoice = String(value ?? ''))">
-            <SelectTrigger id="gallery-select-sm" class="forebrain-field !h-[34px] w-[220px]">
+            <SelectTrigger id="gallery-select-sm" class="forebrain-field h-[34px]! w-[220px]">
               <SelectValue placeholder="请选择" />
             </SelectTrigger>
             <SelectContent>

@@ -48,7 +48,7 @@ const isSelected = computed(() => selectedPath.value === props.path)
           <button
             :class="
               cn(
-                'flex w-full items-center gap-1 rounded px-2 py-1 text-left transition-colors hover:bg-muted/50',
+                'flex w-full items-center gap-1 rounded-sm px-2 py-1 text-left transition-colors hover:bg-muted/50',
                 isSelected && 'bg-muted',
                 props.buttonClass,
               )

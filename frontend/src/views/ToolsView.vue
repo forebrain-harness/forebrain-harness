@@ -17,7 +17,7 @@
                may not hold: the sentinel stands in for it on both sides. -->
           <Select :model-value="toChoice(category)" @update:model-value="(value) => (category = fromChoice(value))">
             <SelectTrigger
-              class="forebrain-field !h-[34px]"
+              class="forebrain-field h-[34px]!"
               style="width: 110px"
               :aria-label="t('tools.colCategory')"
               data-testid="tools-category-filter"
@@ -31,7 +31,7 @@
           </Select>
           <Select :model-value="toChoice(typeFilter)" @update:model-value="(value) => (typeFilter = fromChoice(value))">
             <SelectTrigger
-              class="forebrain-field !h-[34px]"
+              class="forebrain-field h-[34px]!"
               style="width: 110px"
               :aria-label="t('tools.colType')"
               data-testid="tools-type-filter"

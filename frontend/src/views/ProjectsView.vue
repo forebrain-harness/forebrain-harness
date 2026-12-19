@@ -131,7 +131,7 @@
           >
             <span
               v-if="defaultType?.projectType === option.value"
-              class="absolute right-2 top-2 rounded border border-[var(--forebrain-brand-1)] px-1 text-[10px] font-semibold leading-[1.5] text-[var(--forebrain-brand-1)]"
+              class="absolute right-2 top-2 rounded-sm border border-[var(--forebrain-brand-1)] px-1 text-[10px] font-semibold leading-[1.5] text-[var(--forebrain-brand-1)]"
             >{{ t('projects.typeSuggest') }}</span>
             <component
               :is="option.icon"

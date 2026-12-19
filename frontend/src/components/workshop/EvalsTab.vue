@@ -7,7 +7,7 @@
              the native select had: 28px, which the library's own
              `data-[size=default]:h-9` would otherwise win at 0,2,0. -->
         <Select v-if="iterations.length" :model-value="selected" @update:model-value="(value) => (selected = String(value ?? ''))">
-          <SelectTrigger class="forebrain-field !h-7 w-[130px] text-[12px]" data-testid="workshop-eval-round">
+          <SelectTrigger class="forebrain-field h-7! w-[130px] text-[12px]" data-testid="workshop-eval-round">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

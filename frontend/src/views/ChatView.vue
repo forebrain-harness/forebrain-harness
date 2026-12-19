@@ -599,7 +599,7 @@
                     @typed="onComposerTyped"
                     @escape="cancelAutoContinue('')" />
                 </PromptInputBody>
-                <PromptInputFooter class="!px-2 !pb-2 flex-wrap">
+                <PromptInputFooter class="px-2! pb-2! flex-wrap">
                   <!-- The composer's own bar, in the prototype's order (:503,
                        gap 8px): on the left the "+", the mode and the approval
                        preset; on the right the context ring, the model, the

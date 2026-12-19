@@ -12,7 +12,7 @@ const props = defineProps<{
   <span
     :class="
       cn(
-        'flex items-center gap-1 rounded border bg-muted px-2 py-1 text-xs',
+        'flex items-center gap-1 rounded-sm border bg-muted px-2 py-1 text-xs',
         props.class,
       )
     "

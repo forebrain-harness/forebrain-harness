@@ -68,7 +68,7 @@
               @files-picked="(files: PickedFile[]) => emit('files-picked', files)"
             />
           </PromptInputBody>
-          <PromptInputFooter class="wv-composer-footer !px-2 !pb-2 flex-wrap">
+          <PromptInputFooter class="wv-composer-footer px-2! pb-2! flex-wrap">
             <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
               <ComposerPlusMenu :disabled="composerLocked" @insert="(text: string) => emit('insert-plus', text)" />
               <ModeChip :mode="mode" :disabled="isStreaming || composerLocked" @select="(next: string) => emit('select-mode', next)" />

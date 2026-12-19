@@ -1,6 +1,11 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@import "tw-animate-css";
+@custom-variant dark (&:where(.dark, .dark *));
+@config "../../tailwind.config.js";
+@source "../";
+@source "../../../ai-elements-vue/packages/elements/src";
+@source "../../../ai-elements-vue/packages/shadcn-vue/components";
+@source "../../../ai-elements-vue/packages/shadcn-vue/lib";
 
 :root {
   color-scheme: light;
@@ -330,6 +335,25 @@ html.dark[data-brand="graphite"] {
     font-size: 1rem;
     line-height: 1.6;
     -webkit-font-smoothing: antialiased;
+  }
+  /* Tailwind v4's preflight changes three defaults this app was written against
+     (v3 preflight semantics): bare borders take currentColor instead of
+     gray-200, placeholders take the current color at 50%, and buttons stop
+     getting a pointer cursor. Keep the v3 look without touching components. */
+  *,
+  ::before,
+  ::after,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentColor);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
   }
 }
 
@@ -1713,7 +1737,7 @@ textarea.forebrain-field {
 }
 /* The page-size control is the library's Select now, so its 26px look lands on
    the trigger's design class instead of the retired native select. The height
-   itself is `!h-[26px]` in the template: the library's `data-[size=default]:h-9`
+   itself is `h-[26px]!` in the template: the library's `data-[size=default]:h-9`
    is the same specificity and comes later in the sheet. */
 .forebrain-pager-size .forebrain-field {
   padding: 0 24px 0 9px;

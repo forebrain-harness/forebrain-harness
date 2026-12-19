@@ -5,7 +5,7 @@
     <span class="forebrain-pager-size">
       <Select :model-value="String(pageSize)" @update:model-value="onPageSizeChange">
         <SelectTrigger
-          class="forebrain-field !h-[26px]"
+          class="forebrain-field h-[26px]!"
           :aria-label="t('list.pageSizeAria')"
           data-testid="pager-size"
         >

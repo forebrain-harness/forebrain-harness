@@ -3,6 +3,7 @@
 // Vue on both sides of the workspace boundary, and the version define reads
 // the same VERSION file — one number everywhere.
 import { defineConfig } from 'vitest/config'
+import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
 import { readFileSync } from 'fs'
 import { dirname, resolve } from 'path'
@@ -16,7 +17,7 @@ export default defineConfig({
   // VS Code loads the bundle from a resource subdirectory, not a site root.
   // Relative URLs keep lazy chunks and their CSS beside the entry bundle.
   base: './',
-  plugins: [vue()],
+  plugins: [vue(), tailwindcss()],
   // Component tests mount real components, so they need a DOM. The markdown
   // renderer's stylesheet needs the same inlining the web app's tests use:
   // externalized deps never pass through the PostCSS pipeline. The panel's

@@ -73,7 +73,7 @@
         :disabled="disabled"
         @update:model-value="(next) => emit('update:value', fromChoice(next))"
       >
-        <SelectTrigger class="settings-input !h-auto min-h-[32px] py-1" :aria-label="t(labelKey)">
+        <SelectTrigger class="settings-input h-auto! min-h-[32px] py-1" :aria-label="t(labelKey)">
           <ModelSignature
             v-if="selectedChoice"
             :model="selectedChoice.modelName || selectedChoice.model"

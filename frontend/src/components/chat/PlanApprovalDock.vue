@@ -65,7 +65,7 @@
       <div
         v-else-if="picking"
         ref="pickBox"
-        class="xp-pick outline-none"
+        class="xp-pick outline-hidden"
         tabindex="-1"
         @keydown.enter.self.prevent="enterTakesTheOpeningChoice"
       >

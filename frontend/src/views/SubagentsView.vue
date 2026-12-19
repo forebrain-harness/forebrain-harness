@@ -19,7 +19,7 @@
                may not carry: the sentinel stands in for it on both sides. -->
           <Select :model-value="toChoice(kindFilter)" @update:model-value="(value) => (kindFilter = fromChoice(value))">
             <SelectTrigger
-              class="forebrain-field !h-[34px]"
+              class="forebrain-field h-[34px]!"
               style="width: 120px"
               :aria-label="t('subagents.colKind')"
               data-testid="subagents-kind-filter"
