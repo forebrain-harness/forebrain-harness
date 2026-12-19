@@ -4071,3 +4071,69 @@ func TestCompatSDKGoldenSingleHTTPAttempt(t *testing.T) {
 }
 
 // END SDK GOLDEN
+
+// A compatibility endpoint may answer an assistant turn with content as a JSON
+// array of typed parts. Old go-openai decoded that array into MultiContent and
+// the message carried its text and image parts; the official SDK types content
+// as a string and would hand the array back as its raw JSON text. The compat
+// boundary keeps the old reading, and a content string that merely looks like
+// an array stays text.
+func TestCompatUnaryContentArrayBecomesMessageParts(t *testing.T) {
+	t.Parallel()
+
+	completion := func(content string) string {
+		return `{"id":"chatcmpl-array","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":` + content + `},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}`
+	}
+	cases := []struct {
+		name    string
+		content string
+		want    []llm.ContentPart
+	}{
+		{
+			name:    "text and image parts",
+			content: `[{"type":"text","text":"Hello "},{"type":"image_url","image_url":{"url":"https://example.test/cat.png"}},{"type":"text","text":"world"}]`,
+			want: []llm.ContentPart{
+				llm.Text("Hello "),
+				llm.ImageURL("https://example.test/cat.png"),
+				llm.Text("world"),
+			},
+		},
+		{
+			name:    "unknown part type is skipped",
+			content: `[{"type":"text","text":"caption"},{"type":"refusal","refusal":"no"}]`,
+			want:    []llm.ContentPart{llm.Text("caption")},
+		},
+		{
+			name:    "empty array carries no parts and no raw JSON text",
+			content: `[]`,
+			want:    nil,
+		},
+		{
+			name:    "a string that looks like an array stays text",
+			content: `"[{\"type\":\"text\",\"text\":\"not parts\"}]"`,
+			want:    []llm.ContentPart{llm.Text(`[{"type":"text","text":"not parts"}]`)},
+		},
+		{
+			name:    "plain string content is unchanged",
+			content: `"plain answer"`,
+			want:    []llm.ContentPart{llm.Text("plain answer")},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := completion(tc.content)
+			srv, _ := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				sdkGoldenWriteJSON(w, body)
+			})
+			client := NewCompatLLMWithPromptCaching("sk-test", srv.URL, "gpt-4o-mini", 0, 16, "", []byte(`{"stream":false}`), false)
+			result, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+			if err != nil {
+				t.Fatalf("Execute returned error: %v", err)
+			}
+			if !reflect.DeepEqual(result.Message.Parts, tc.want) {
+				t.Fatalf("message parts = %#v, want %#v", result.Message.Parts, tc.want)
+			}
+		})
+	}
+}

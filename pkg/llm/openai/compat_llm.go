@@ -917,12 +917,16 @@ func (m compatChatMessage) MarshalJSON() ([]byte, error) {
 // compatChatResponseMessage is the provider's answer as the compat boundary
 // reads it: the typed fields of the official response plus the reasoning and
 // name the provider sent in fields the official type does not model.
+// MultiContent is the array-shaped content old go-openai decoded into
+// ChatCompletionMessage.MultiContent; the official SDK reads that array as the
+// raw JSON text of Content, so it is split out onto this field instead.
 type compatChatResponseMessage struct {
 	Role             string
 	Content          string
 	Name             string
 	ReasoningContent string
 	ToolCalls        []llm.ToolCall
+	MultiContent     []compatChatContentPart
 }
 
 // compatChatRequest is the merged request for one compat call. The official
@@ -1503,6 +1507,18 @@ func compatResponseMessageFromSDK(m openaigo.ChatCompletionMessage) (compatChatR
 		Content:          m.Content,
 		Name:             name,
 		ReasoningContent: reasoning,
+	}
+	// The wire allows an assistant message's content to be a JSON array of
+	// typed parts; old go-openai decoded it into MultiContent. The official
+	// SDK types Content as a string and keeps the array's raw JSON as the
+	// text, so read the array off the raw field and keep it out of Content.
+	if raw := strings.TrimSpace(m.JSON.Content.Raw()); strings.HasPrefix(raw, "[") {
+		var parts []compatChatContentPart
+		if err := json.Unmarshal([]byte(raw), &parts); err != nil {
+			return compatChatResponseMessage{}, err
+		}
+		out.Content = ""
+		out.MultiContent = parts
 	}
 	if len(m.ToolCalls) > 0 {
 		out.ToolCalls = make([]llm.ToolCall, len(m.ToolCalls))
@@ -2131,6 +2147,7 @@ func (c *openAICompatLLM) executeChatCompletionUnaryParts(ctx context.Context, r
 	roundMsgs := baseMsgs
 	var reasoningAcc, contentAcc strings.Builder
 	var toolBuf []llm.ToolCall
+	var multiBuf []compatChatContentPart
 	var role string
 	var lastFinish string
 	var tokIn, tokOut, tokCached int
@@ -2186,6 +2203,9 @@ func (c *openAICompatLLM) executeChatCompletionUnaryParts(ctx context.Context, r
 		if len(m.ToolCalls) > 0 {
 			toolBuf = append([]llm.ToolCall(nil), m.ToolCalls...)
 		}
+		if len(m.MultiContent) > 0 {
+			multiBuf = append([]compatChatContentPart(nil), m.MultiContent...)
+		}
 		settledIn = int(resp.Usage.PromptTokens)
 		settledOut = int(resp.Usage.CompletionTokens)
 		settledCached = int(resp.Usage.PromptTokensDetails.CachedTokens)
@@ -2212,6 +2232,9 @@ func (c *openAICompatLLM) executeChatCompletionUnaryParts(ctx context.Context, r
 	}
 	if len(toolBuf) > 0 {
 		openMsg.ToolCalls = toolBuf
+	}
+	if len(multiBuf) > 0 {
+		openMsg.MultiContent = multiBuf
 	}
 	settled := openAIUsage(int64(settledIn), int64(tokOut), int64(settledCached))
 	var billed *llm.Usage
@@ -2408,7 +2431,20 @@ func compatMessageFromOpenAI(m compatChatResponseMessage, model, field string) l
 	} else if synthesized := synthesizeToolCallsFromReasoning(reasoning); len(synthesized) > 0 {
 		msg.ToolCalls = synthesized
 	}
-	if strings.TrimSpace(m.Content) != "" {
+	if len(m.MultiContent) > 0 {
+		parts := make([]llm.ContentPart, 0, len(m.MultiContent))
+		for _, p := range m.MultiContent {
+			switch p.Type {
+			case "text":
+				parts = append(parts, llm.Text(p.Text))
+			case "image_url":
+				if p.ImageURL != nil {
+					parts = append(parts, llm.ImageURL(p.ImageURL.URL))
+				}
+			}
+		}
+		msg.Parts = parts
+	} else if strings.TrimSpace(m.Content) != "" {
 		msg.Parts = []llm.ContentPart{llm.Text(m.Content)}
 	}
 	// If the model returned only reasoning content — no real content, no native
