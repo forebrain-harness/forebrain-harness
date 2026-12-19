@@ -1851,6 +1851,10 @@ func openProcessChatSession(ctx context.Context, cfg *config.Root, cwd string, c
 		// draft is empty (plan 344). Tab/Right take it into the draft; Enter on
 		// the empty composer sends it.
 		turn.WithPromptSuggestions(s.promptSuggestionConfig(cfg.EffectiveFeatures().PromptSuggestions)),
+		// /btw asks a quick side question beside the conversation (plan 540).
+		// The engine keeps the exchanges and the composition root builds the
+		// request on the conversation's own runner.
+		turn.WithSideQuestions(turn.SideQuestionConfig{Ask: env.SideQuestionAsker()}),
 		turn.WithRunExecutor(env.NewRunExecutor(memory.SessionSourceTUI, process.RunExecutorOptions{
 			PreviewMax: 4096,
 			Finish:     s.tuiFinish,

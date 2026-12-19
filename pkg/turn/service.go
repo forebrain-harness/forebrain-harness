@@ -63,6 +63,10 @@ type Service struct {
 	// suggestions offers the idle composer's next-step ghost text after a turn
 	// ends (suggestion.go). Nil leaves every turn without an offer.
 	suggestions *suggester
+	// sideQuestions keeps each conversation's side questions (/btw) and runs
+	// the request one is answered by (side_question.go). Nil answers /btw with
+	// the sentence that says it cannot run here.
+	sideQuestions *sideQuestionBoard
 	// paidTier is the choice a spent free tier offers (paid_tier.go): the
 	// sibling of auto-continue, holding the offers waiting for the reader's
 	// answer per conversation.

@@ -1141,7 +1141,7 @@ func Run(ctx context.Context, opts Options) error {
 			cmd := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(toks[0]), "/"))
 			var handled, continueRun, exitRequested bool
 			var slashSubmission ComposerSubmission
-			if cmd == "compact" {
+			if cmd == "compact" || cmd == "btw" {
 				handled, continueRun, slashSubmission, exitRequested = dispatchCancelableStreamSlashCommand(
 					ctx, sigCh, events, notifyCh, processUINotification,
 					cmds, renderer, tracker, &state, line, submission,
@@ -1620,10 +1620,11 @@ func slashCommandLine(line string, pastes []PendingPaste) string {
 // a large transcript and waiting on the provider; executing it inline makes the
 // viewport, input, and Ctrl+C handling appear frozen for that entire lifetime.
 //
-// Only /compact currently uses this path. Other slash commands are either
-// immediate or own a modal selector and therefore must remain on the main UI
-// goroutine. The slash handler receives opCtx, so Ctrl+C/Esc cancels the actual
-// provider/database operation instead of merely queuing input for later.
+// Only the blocking slash (/compact, or /btw before plan 541) uses this path.
+// Other slash commands are either immediate or own a modal selector and
+// therefore must remain on the main UI goroutine. The slash handler receives
+// opCtx, so Ctrl+C/Esc cancels the actual provider/database operation instead
+// of merely queuing input for later.
 func dispatchCancelableStreamSlashCommand(
 	ctx context.Context,
 	sigCh <-chan os.Signal,
@@ -1647,11 +1648,12 @@ func dispatchCancelableStreamSlashCommand(
 		return false, false, ComposerSubmission{}, false
 	}
 	cmd := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
-	if cmd != "compact" {
+	if cmd != "compact" && cmd != "btw" {
 		return false, false, ComposerSubmission{}, false
 	}
-	// /compact is the one command that runs on its own dispatcher, so the
-	// viewer's gate is asked here too rather than only in the shared one.
+	// /compact and the plan-540 text fallback for /btw run on this dispatcher,
+	// so the viewer's gate is asked here too rather than only in the shared one.
+	// Plan 541 makes this path panel-first before using the same fallback.
 	if handled, fallsThrough := batchViewerSlashGate(renderer, state, cmd); handled || fallsThrough {
 		return handled, false, ComposerSubmission{}, false
 	}
@@ -1722,9 +1724,10 @@ func dispatchCancelableStreamSlashCommand(
 }
 
 // handleBlockingSlashInput processes the input that must stay responsive while
-// /compact is in flight. It deliberately does not dispatch another command or
-// turn concurrently with compaction; submitted text is retained in the
-// composer and handled by the normal loop immediately after compact finishes.
+// the blocking slash (/compact, or /btw before plan 541) is in flight. It
+// deliberately does not dispatch another command or turn concurrently with it;
+// submitted text is retained in the composer and handled by the normal loop
+// immediately after the blocking slash finishes.
 // The return value requests cancellation of the blocking operation.
 func handleBlockingSlashInput(session Session, renderer *Renderer, state *streamState, ev inputEvent) bool {
 	if state == nil {
@@ -3164,6 +3167,23 @@ func dispatchActiveRunInput(ctx context.Context, sigCh <-chan os.Signal, events 
 		if view := strings.TrimSpace(renderer.ActiveView()); view != "" {
 			subagentViewLine(ctx, sigCh, events, notifyCh, processNotify, session, renderer, tracker, state, cmds, view, ev.line)
 			return
+		}
+	}
+	if ev.kind == inputEventLine && state != nil && cmds != nil {
+		fields := strings.Fields(strings.TrimSpace(ev.line))
+		if len(fields) > 0 && strings.EqualFold(strings.TrimSpace(fields[0]), "/btw") {
+			// Plan 540's text fallback also runs during a turn. Build the draft
+			// before clearing it, then use the same cancellable dispatcher as
+			// the idle path; plan 541 makes this branch panel-first.
+			state.composer.Text = ev.line
+			draft, _ := state.submissionFromCurrentDraft()
+			state.resetComposerForActiveRunDraft()
+			renderComposerWithState(renderer, state)
+			handled, _, _, _ := dispatchCancelableStreamSlashCommand(ctx, sigCh, events, notifyCh, processNotify, cmds, renderer, tracker, state, ev.line, draft)
+			if handled {
+				return
+			}
+			state.restoreDraftSubmission(draft)
 		}
 	}
 	handleActiveRunInput(ctx, session, renderer, tracker, state, clipboard, ev, cmds)

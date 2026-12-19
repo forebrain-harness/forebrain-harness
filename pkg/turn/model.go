@@ -420,6 +420,13 @@ type MemoriesSlashHandler interface {
 	HandleMemoriesSlash(ctx context.Context, sessionID, channel string, args []string) (reply string, handled bool)
 }
 
+// SideQuestionHandler answers /btw: one question asked beside the
+// conversation, answered from its context without entering it. It blocks until
+// the answer lands; cancelling ctx withdraws the question.
+type SideQuestionHandler interface {
+	AskSideQuestion(ctx context.Context, sessionID, question string) SideQuestionOutcome
+}
+
 type SessionStore interface {
 	Ensure(ctx context.Context, id string, title string) error
 	ListSessionsRecent(ctx context.Context, limit int) ([]state.SessionSummary, error)
@@ -479,6 +486,7 @@ type Context struct {
 	Model            ModelSlashHandler
 	Agent            AgentSlashHandler
 	Memories         MemoriesSlashHandler
+	SideQuestion     SideQuestionHandler
 }
 
 type Result struct {

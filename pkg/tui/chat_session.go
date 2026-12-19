@@ -3125,6 +3125,7 @@ func (s *ChatSession) slashContext(ctx context.Context, sessionID, channel strin
 		Model:          s,
 		Agent:          s,
 		Memories:       s,
+		SideQuestion:   s,
 	}, nil
 }
 

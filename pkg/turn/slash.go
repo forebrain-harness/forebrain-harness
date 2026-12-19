@@ -108,6 +108,13 @@ var commands = []Command{
 	{Name: "subagents", Description: "open one of this chat's subagent sessions", AllowedSurfaces: []Surface{SurfaceTUI}, SupportsInlineArgs: false, Visibility: VisibilityPublic, SubagentView: SubagentViewGlobal},
 	{Name: "goal", Description: "run continuously toward an objective until done", AllowedSurfaces: []Surface{SurfaceWebChat, SurfaceTUI}, SupportsInlineArgs: true, ArgumentHint: "<objective>", Visibility: VisibilityPublic, SubagentView: SubagentViewHidden},
 	{Name: "connect", Description: "configure or switch LLM provider", AllowedSurfaces: []Surface{SurfaceTUI}, SupportsInlineArgs: false, Visibility: VisibilityPublic, SubagentView: SubagentViewGlobal},
+	// /btw asks a quick side question without interrupting the main
+	// conversation. It is offered wherever a conversation can be typed into —
+	// the terminal, the web chat and the VS Code panel (whose socket runs as
+	// the web chat) — and nowhere else: a channel has no surface to show a
+	// side answer on. In a subagent's own view it is hidden: its context is
+	// the conversation's, not the subagent's transcript.
+	{Name: "btw", Description: "ask a quick side question without interrupting the main conversation", AllowedSurfaces: []Surface{SurfaceWebChat, SurfaceTUI}, SupportsInlineArgs: true, ArgumentHint: "[question]", Visibility: VisibilityPublic, SubagentView: SubagentViewHidden},
 	{Name: "migrate", Description: "migrate sessions, memories, skills, and MCP servers from another agent", AllowedSurfaces: []Surface{SurfaceTUI}, SupportsInlineArgs: false, Visibility: VisibilityPublic, SubagentView: SubagentViewGlobal},
 }
 

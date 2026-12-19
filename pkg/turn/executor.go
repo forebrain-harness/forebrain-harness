@@ -140,9 +140,40 @@ func executeSlash(ctx Context, content string) Result {
 		return execConnect(ctx, toks)
 	case "exit":
 		return execExit()
+	case "btw":
+		return execBtw(ctx, line, toks)
 	default:
 		return Result{Handled: true, Reply: UnknownCommandReply(ctx.Surface, cmdName, discoveryOptionsOf(ctx))}
 	}
+}
+
+// execBtw answers /btw <question> with the side-question port the surface
+// installed. It is the baseline every surface has: one that draws its own
+// panel calls the port itself and never reaches here. The question is the
+// line after the command, its inner spacing kept. A surface with no port, or
+// no conversation, says so instead of sending the line to the model.
+func execBtw(ctx Context, line string, toks []string) Result {
+	question := strings.TrimSpace(line[len(toks[0]):])
+	if ctx.SessionSource == state.SessionSourceWorkshop {
+		// Workshop's composer belongs to a skill request, not to a chat panel.
+		// Leave the line unhandled so it keeps that original turn semantics.
+		return Result{}
+	}
+	if question == "" {
+		return Result{Handled: true, Reply: SideQuestionUsage}
+	}
+	if ctx.SideQuestion == nil || strings.TrimSpace(ctx.SessionID) == "" {
+		return Result{Handled: true, Reply: SideQuestionNoService}
+	}
+	askCtx := ctx.CommandContext
+	if askCtx == nil {
+		askCtx = context.Background()
+	}
+	out := ctx.SideQuestion.AskSideQuestion(askCtx, ctx.SessionID, question)
+	if out.Status == SideQuestionCancelled {
+		return Result{Handled: true, Reply: "The side question was cancelled."}
+	}
+	return Result{Handled: true, Reply: out.Response}
 }
 
 func execConnect(ctx Context, toks []string) Result {

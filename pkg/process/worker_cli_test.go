@@ -210,10 +210,11 @@ func TestSubagentFailsWhenTheProjectsRequiredServerDidNotStart(t *testing.T) {
 // scriptedReply is one scripted model turn: a plain assistant text, a single
 // tool call, or a hard failure that never resolves.
 type scriptedReply struct {
-	text     string
-	toolName string
-	toolArgs string
-	fail     bool
+	text         string
+	toolName     string
+	toolArgs     string
+	fail         bool
+	finishReason string
 }
 
 // scriptedLLMServer answers OpenAI chat/completions from a script, one entry
@@ -259,10 +260,14 @@ func newScriptedLLMServer(t *testing.T, script []scriptedReply) *scriptedLLMServ
 				},
 			}}
 		}
+		finishReason := reply.finishReason
+		if finishReason == "" {
+			finishReason = "stop"
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id": "chatcmpl-scripted", "object": "chat.completion", "created": 1, "model": "gpt-test",
-			"choices": []map[string]any{{"index": 0, "message": msg, "finish_reason": "stop"}},
+			"choices": []map[string]any{{"index": 0, "message": msg, "finish_reason": finishReason}},
 			// The usage a provider reports is the ground truth the observed-window
 			// tracker and the token budget read; a fake "3 tokens" answer to a
 			// many-thousand-token request caps the learned window at 3 and every

@@ -188,6 +188,12 @@ func (s *Server) AttachExtraRoutes(routes Routes) {
 	chatSessions.Put("/:id/model", s.batchReadOnly(s.handleChatSessionModelPut))
 	chatSessions.Get("/:id", s.handleChatSession)
 	chatSessions.Post("/:id/compact", s.batchReadOnly(s.handleSessionCompact))
+	// Side questions (/btw, plan 540): asked over REST because the chat
+	// socket's inbox is busy for the whole run a question is asked beside.
+	// The page and the VS Code panel both read and clear the kept ones here.
+	chatSessions.Post("/:id/side-questions", s.batchReadOnly(s.handleSideQuestionAsk))
+	chatSessions.Get("/:id/side-questions", s.handleSideQuestionsList)
+	chatSessions.Delete("/:id/side-questions", s.batchReadOnly(s.handleSideQuestionsClear))
 	// "Rewind to before a message" (plan 033): preview, run, undo, and the
 	// workbench's changed-files list. All three modes and both surfaces run the
 	// same pkg/turn engine.

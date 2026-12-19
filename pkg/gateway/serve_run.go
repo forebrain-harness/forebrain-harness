@@ -257,6 +257,11 @@ func BuildCoreServer(ctx context.Context, opts CoreOptions) (*CoreServer, error)
 	// the terminal's; the offer and its backoff notice reach every page through
 	// the run-event bus (push-only, never replayed).
 	core.SetPromptSuggestions(gw.promptSuggestionConfig())
+	// /btw (plan 540): the engine keeps each conversation's side questions,
+	// and the request one is answered by rides the conversation's own runner.
+	// Installed here, the same wiring serves the web page and the VS Code
+	// panel.
+	core.SetSideQuestions(turn.SideQuestionConfig{Ask: h.SideQuestionAsker()})
 	h.OnConfigReload = func(next *config.Root) {
 		if next == nil {
 			return

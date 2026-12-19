@@ -334,6 +334,7 @@ func TestHintedCommandsAcceptTheirOwnHint(t *testing.T) {
 		"plan":        "/plan ship the parser rewrite",
 		"goal":        "/goal finish the parser rewrite",
 		"config":      "/config memories",
+		"btw":         "/btw why this approach",
 	}
 	for _, cmd := range commands {
 		if !cmd.SupportsInlineArgs {
@@ -515,6 +516,9 @@ func TestEveryBuiltinCommandHasASubagentViewScope(t *testing.T) {
 		"agent":  SubagentViewHidden,
 		"model":  SubagentViewHidden,
 		"goal":   SubagentViewHidden,
+		// A side question's context is the conversation's, not the subagent's
+		// transcript (plan 540).
+		"btw": SubagentViewHidden,
 	}
 	for _, cmd := range commands {
 		got, ok := want[cmd.Name]
@@ -541,7 +545,7 @@ func TestSubagentViewHidesConversationCommands(t *testing.T) {
 	for _, cmd := range VisibleWithOptions(SurfaceTUI, DiscoveryOptions{SubagentView: true}) {
 		listed[cmd.Name] = true
 	}
-	for _, hidden := range []string{"new", "resume", "fork", "rename", "init", "clear", "plan", "agent", "model", "goal", "compact"} {
+	for _, hidden := range []string{"new", "resume", "fork", "rename", "init", "clear", "plan", "agent", "model", "goal", "compact", "btw"} {
 		if listed[hidden] {
 			t.Fatalf("the subagent view must hide /%s", hidden)
 		}

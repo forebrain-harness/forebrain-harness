@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -3267,6 +3268,26 @@ func parseSlashCommandWithOptions(s *Server, sessionID, channel, content string,
 		Model:            s,
 		Agent:            s,
 		Memories:         s,
+		SideQuestion:     s,
+	}
+	if opts.SessionSource != "" {
+		execCtx.SessionSource = opts.SessionSource
+	}
+	if opts.SessionSource == "" {
+		fields := strings.Fields(content)
+		if len(fields) > 0 && strings.EqualFold(fields[0], "/btw") {
+			sourceCtx := opts.CommandContext
+			if sourceCtx == nil {
+				sourceCtx = context.Background()
+			}
+			source, sourceErr := s.sessionSource(sourceCtx, sessionID)
+			if sourceErr != nil && !errors.Is(sourceErr, sql.ErrNoRows) {
+				return slashCommandResult{Handled: true, Reply: "Could not read the conversation type: " + sourceErr.Error()}
+			}
+			if sourceErr == nil && strings.TrimSpace(source) != "" {
+				execCtx.SessionSource = source
+			}
+		}
 	}
 	surface, err := slashExecutionSurfaceForChannel(channel)
 	if err != nil {
