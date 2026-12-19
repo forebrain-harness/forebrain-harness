@@ -687,6 +687,33 @@ func TestExchangeModelFromBodyOrPath(t *testing.T) {
 	}
 }
 
+// The official OpenAI SDK serializes ChatCompletionNewParams with Messages
+// before Model, so a long conversation puts "model" tens of KiB into the body;
+// reading only the first 4 KiB found no model at all (plans/537 regression).
+func TestExchangeModelAfterLongMessages(t *testing.T) {
+	root := exchangeLog(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+
+	body := `{"messages":[` + strings.Repeat(`{"role":"user","content":"`+strings.Repeat("x", 300)+`"},`, 200)
+	body = strings.TrimSuffix(body, ",") + `],"model":"gpt-5-codex"}`
+	if at := strings.Index(body, `"model"`); at < 60*1024 {
+		t.Fatalf(`"model" sits at byte %d, want past 60 KiB`, at)
+	}
+
+	postBody(t, newExchangeRoundTripper(nil), context.Background(), srv.URL+"/v1/chat/completions", body)
+
+	requests := recordsWithMsg(t, root, "llm request")
+	if len(requests) != 1 {
+		t.Fatalf("request records = %d, want 1", len(requests))
+	}
+	if got := requests[0].Attrs["model"]; got != "gpt-5-codex" {
+		t.Fatalf("model after long messages = %v, want gpt-5-codex", got)
+	}
+}
+
 // Turning payloads off keeps the metadata: who called, which model, the status
 // and the outcome are the half that still explains a call.
 func TestExchangeWithoutPayloadCaptureKeepsMetadata(t *testing.T) {

@@ -658,11 +658,7 @@ func requestModel(req *http.Request, body []byte) string {
 			return m[1]
 		}
 	}
-	head := body
-	if len(head) > 4*1024 {
-		head = head[:4*1024]
-	}
-	if m := modelInBodyRe.FindSubmatch(head); m != nil {
+	if m := modelInBodyRe.FindSubmatch(body); m != nil {
 		return string(m[1])
 	}
 	return ""
