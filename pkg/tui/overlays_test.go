@@ -6726,6 +6726,13 @@ func TestApprovalOverlayQueuesBehindBusyInput(t *testing.T) {
 		return approvalQueueDepth.Load() == 0
 	})
 	cancel()
+	// The queued overlay now owns the input; wait for its Run to return, and
+	// run its deferred release, before the next holder tries to take it.
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("approval overlay did not return once its context was cancelled")
+	}
 
 	// A cancelled context must not queue: while another holder owns stdin it
 	// declines immediately, exactly like a cancelled approval always has.
