@@ -365,8 +365,9 @@ func TestAccessLogMiddlewarePanicAfterWriteKeepsTheRealStatus(t *testing.T) {
 }
 
 // ClientIP precedence, pinned now that the rule serves the access log and any
-// limiter that keys on the caller: the first X-Forwarded-For entry wins, then
-// RemoteAddr's host, and a RemoteAddr that does not parse is kept as-is.
+// limiter that keys on the caller: with no trusted proxy configured the host
+// of RemoteAddr wins and X-Forwarded-For is ignored, and a RemoteAddr that
+// does not parse is kept as-is.
 func TestClientIPPrecedence(t *testing.T) {
 	withXFF := httptest.NewRequest(http.MethodGet, "/api/runs", nil)
 	withXFF.RemoteAddr = "10.0.0.1:51234"
@@ -378,20 +379,157 @@ func TestClientIPPrecedence(t *testing.T) {
 	unparseable := httptest.NewRequest(http.MethodGet, "/api/runs", nil)
 	unparseable.RemoteAddr = "203.0.113.7"
 
+	bareWithXFF := httptest.NewRequest(http.MethodGet, "/api/runs", nil)
+	bareWithXFF.RemoteAddr = "192.0.2.44"
+	bareWithXFF.Header.Set("X-Forwarded-For", "203.0.113.7")
+
 	tests := []struct {
 		name string
 		req  *http.Request
 		want string
 	}{
-		{name: "forwarded for wins", req: withXFF, want: "203.0.113.7"},
+		// No trusted proxy is configured by default, so a forwarded header
+		// supplied by the caller never names the caller: the TCP peer does.
+		{name: "forwarded for ignored by default", req: withXFF, want: "10.0.0.1"},
 		{name: "remote host without port", req: noXFF, want: "198.51.100.9"},
-		{name: "unparseable remote addr kept as-is", req: unparseable, want: "203.0.113.7"},
+		{name: "bare remote addr kept as-is", req: unparseable, want: "203.0.113.7"},
+		{name: "bare remote addr with forwarded for", req: bareWithXFF, want: "192.0.2.44"},
 		{name: "nil request", req: nil, want: ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := ClientIP(tc.req); got != tc.want {
 				t.Fatalf("ClientIP = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestClientIPResolverTrustsOnlyConfiguredPeers pins the resolver's rule: the
+// direct TCP peer is the caller unless it is one of the configured proxies,
+// and only then does the first X-Forwarded-For entry name the client.
+func TestClientIPResolverTrustsOnlyConfiguredPeers(t *testing.T) {
+	none, err := NewClientIPResolver(nil)
+	if err != nil {
+		t.Fatalf("NewClientIPResolver(nil): %v", err)
+	}
+	exact, err := NewClientIPResolver([]string{"10.0.0.1", "::1"})
+	if err != nil {
+		t.Fatalf("NewClientIPResolver(exact): %v", err)
+	}
+	cidr, err := NewClientIPResolver([]string{"10.0.0.0/8", "2001:db8::/32"})
+	if err != nil {
+		t.Fatalf("NewClientIPResolver(cidr): %v", err)
+	}
+	request := func(remote, xff string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/api/runs", nil)
+		req.RemoteAddr = remote
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		return req
+	}
+
+	tests := []struct {
+		name     string
+		resolver ClientIPResolver
+		req      *http.Request
+		want     string
+	}{
+		{name: "untrusted peer ignores forwarded for", resolver: none, req: request("203.0.113.7:5555", "198.51.100.1"), want: "203.0.113.7"},
+		{name: "loopback is not trusted implicitly", resolver: none, req: request("127.0.0.1:5555", "198.51.100.1"), want: "127.0.0.1"},
+		{name: "exact ip match reads first forwarded entry", resolver: exact, req: request("10.0.0.1:5555", "198.51.100.7, 10.0.0.1"), want: "198.51.100.7"},
+		{name: "exact ipv6 match reads first forwarded entry", resolver: exact, req: request("[::1]:5555", "2001:db8::7"), want: "2001:db8::7"},
+		{name: "trusted peer without forwarded entry is the peer", resolver: exact, req: request("10.0.0.1:5555", ""), want: "10.0.0.1"},
+		{name: "exact match misses another address", resolver: exact, req: request("10.0.0.2:5555", "198.51.100.8"), want: "10.0.0.2"},
+		{name: "cidr hit reads first forwarded entry", resolver: cidr, req: request("10.23.45.6:5555", "198.51.100.9"), want: "198.51.100.9"},
+		{name: "cidr miss ignores forwarded for", resolver: cidr, req: request("11.0.0.1:5555", "198.51.100.9"), want: "11.0.0.1"},
+		{name: "ipv6 cidr hit", resolver: cidr, req: request("[2001:db8::1]:5555", "198.51.100.10"), want: "198.51.100.10"},
+		{name: "ipv6 cidr miss", resolver: cidr, req: request("[2001:db9::1]:5555", "198.51.100.10"), want: "2001:db9::1"},
+		{name: "ipv4 mapped peer matches the ipv4 prefix", resolver: cidr, req: request("[::ffff:10.1.2.3]:5555", "198.51.100.14"), want: "198.51.100.14"},
+		{name: "bare trusted ip without port", resolver: exact, req: request("10.0.0.1", "198.51.100.11"), want: "198.51.100.11"},
+		{name: "bare untrusted ip without port", resolver: none, req: request("203.0.113.7", "198.51.100.11"), want: "203.0.113.7"},
+		{name: "unparseable remote addr is never trusted", resolver: exact, req: request("proxy.internal:5555", "198.51.100.12"), want: "proxy.internal"},
+		{name: "unparseable remote addr kept as-is", resolver: none, req: request("not-an-address", "198.51.100.12"), want: "not-an-address"},
+		{name: "nil request", resolver: exact, req: nil, want: ""},
+		{name: "zero value resolver trusts nobody", resolver: ClientIPResolver{}, req: request("10.0.0.1:5555", "198.51.100.13"), want: "10.0.0.1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.resolver.ClientIP(tc.req); got != tc.want {
+				t.Fatalf("ClientIP = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// An invalid trusted-proxy entry is refused where it is configured, naming its
+// slot in gateway.trusted_proxies: a hostname is not resolved and a typo is
+// never silently skipped.
+func TestClientIPResolverRejectsInvalidConfiguration(t *testing.T) {
+	tests := []struct {
+		name    string
+		entries []string
+		index   int
+	}{
+		{name: "hostname is not resolved", entries: []string{"proxy.internal"}, index: 0},
+		{name: "invalid ipv4 literal", entries: []string{"127.0.0.1", "999.1.1.1"}, index: 1},
+		{name: "prefix length out of range", entries: []string{"127.0.0.1", "::1", "10.0.0.0/33"}, index: 2},
+		{name: "invalid ipv6 literal", entries: []string{"::1", "2001:db8::zzzz"}, index: 1},
+		{name: "empty entry", entries: []string{"127.0.0.1", "   "}, index: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver, err := NewClientIPResolver(tc.entries)
+			if err == nil {
+				t.Fatalf("NewClientIPResolver(%q) = %+v, nil; want an error", tc.entries, resolver)
+			}
+			if want := fmt.Sprintf("gateway.trusted_proxies[%d]", tc.index); !strings.Contains(err.Error(), want) {
+				t.Fatalf("error %q does not name %s", err, want)
+			}
+		})
+	}
+}
+
+// The access log attributes a request through the same resolver the gateway
+// builds for its chain: the default middleware reports the TCP peer even when
+// the caller writes an X-Forwarded-For, and the resolver's middleware reports
+// the forwarded address only for a trusted proxy's request.
+func TestAccessLogTrustsForwardedForOnlyFromTrustedProxy(t *testing.T) {
+	trusted, err := NewClientIPResolver([]string{"10.0.0.1"})
+	if err != nil {
+		t.Fatalf("NewClientIPResolver: %v", err)
+	}
+	withResolver := func(next http.Handler) http.Handler {
+		return AccessLogMiddlewareWithClientIP(next, trusted.ClientIP)
+	}
+	tests := []struct {
+		name   string
+		mw     func(http.Handler) http.Handler
+		remote string
+		want   string
+	}{
+		{name: "default middleware ignores forwarded for", mw: AccessLogMiddleware, remote: "203.0.113.7:41234", want: "203.0.113.7"},
+		{name: "resolver middleware reports forwarded for from its trusted peer", mw: withResolver, remote: "10.0.0.1:41234", want: "198.51.100.7"},
+		{name: "resolver middleware ignores forwarded for from anyone else", mw: withResolver, remote: "203.0.113.7:41234", want: "203.0.113.7"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := captureAccessLog(t)
+			req := httptest.NewRequest(http.MethodGet, "/api/runs", nil)
+			req.RemoteAddr = tc.remote
+			req.Header.Set("X-Forwarded-For", "198.51.100.7, 10.0.0.1")
+			rec := httptest.NewRecorder()
+			tc.mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})).ServeHTTP(rec, req)
+
+			recs := requestRecords(h)
+			if len(recs) != 1 {
+				t.Fatalf("records = %d, want exactly one", len(recs))
+			}
+			if got := recordAttrs(recs[0])["remote"]; got != tc.want {
+				t.Fatalf("remote = %q, want %q", got, tc.want)
 			}
 		})
 	}

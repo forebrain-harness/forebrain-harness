@@ -3,6 +3,11 @@ package config
 type Gateway struct {
 	HTTPAddr string      `yaml:"http_addr,omitempty" json:"http_addr,omitempty"`
 	Auth     GatewayAuth `yaml:"auth,omitempty" json:"auth,omitempty"`
+	// TrustedProxies names the direct peers whose X-Forwarded-For is allowed
+	// to name the caller — an IP literal or a CIDR prefix each. Empty means no
+	// proxy is trusted, loopback included: every request is attributed to its
+	// TCP peer (plan 530).
+	TrustedProxies []string `yaml:"trusted_proxies,omitempty" json:"trusted_proxies,omitempty"`
 }
 
 // GatewayAuth holds the token every control-plane request has to carry. Token

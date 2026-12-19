@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -384,6 +385,48 @@ agents:
 	}
 	if loaded.Agents.Defaults.NetworkRetryMax != nil || loaded.Agents.Defaults.WebSearch.Provider != "" {
 		t.Fatalf("agents.defaults came from the file: %+v", loaded.Agents.Defaults)
+	}
+}
+
+// gateway.trusted_proxies is a file-resident gateway startup setting (plan
+// 530): the loader reads the IPv4/IPv6 literals and CIDR prefixes as written,
+// and an absent key is the empty default — no proxy is trusted.
+func TestLoadReadsTrustedProxies(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FOREBRAIN_HOME", dir)
+	write := func(name, body string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		return path
+	}
+
+	path := write("forebrain.yaml", `gateway:
+  http_addr: 127.0.0.1:6099
+  trusted_proxies:
+    - 127.0.0.1
+    - ::1
+    - 10.0.0.0/8
+    - 2001:db8::/32
+`)
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := []string{"127.0.0.1", "::1", "10.0.0.0/8", "2001:db8::/32"}
+	if !reflect.DeepEqual(loaded.Gateway.TrustedProxies, want) {
+		t.Fatalf("gateway.trusted_proxies = %v, want %v", loaded.Gateway.TrustedProxies, want)
+	}
+
+	plain := write("plain.yaml", "gateway:\n  http_addr: 127.0.0.1:6099\n")
+	loaded, err = Load(plain)
+	if err != nil {
+		t.Fatalf("Load without trusted_proxies: %v", err)
+	}
+	if len(loaded.Gateway.TrustedProxies) != 0 {
+		t.Fatalf("gateway.trusted_proxies = %v, want the empty default", loaded.Gateway.TrustedProxies)
 	}
 }
 

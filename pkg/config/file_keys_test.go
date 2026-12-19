@@ -68,16 +68,38 @@ func TestFileRootIsTheWholeFile(t *testing.T) {
 	}
 
 	body, err = yaml.Marshal(FileRoot{
-		Gateway:     Gateway{HTTPAddr: "127.0.0.1:6060", Auth: GatewayAuth{Token: "${TOKEN}"}},
+		Gateway: Gateway{
+			HTTPAddr:       "127.0.0.1:6060",
+			Auth:           GatewayAuth{Token: "${TOKEN}"},
+			TrustedProxies: []string{"127.0.0.1", "10.0.0.0/8"},
+		},
 		Credentials: CredentialsSection{ChatGPT: "auth.json"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"http_addr: 127.0.0.1:6060", "token: ${TOKEN}", "chatgpt: auth.json"} {
+	for _, want := range []string{"http_addr: 127.0.0.1:6060", "token: ${TOKEN}", "chatgpt: auth.json", "trusted_proxies:", "- 127.0.0.1", "- 10.0.0.0/8"} {
 		if !strings.Contains(string(body), want) {
 			t.Fatalf("FileRoot lost %q:\n%s", want, body)
 		}
+	}
+}
+
+// gateway.trusted_proxies survives a marshal-and-parse round trip through
+// FileRoot: the entries the operator writes are the entries the loader hands
+// to the gateway.
+func TestFileRootCarriesTrustedProxies(t *testing.T) {
+	in := FileRoot{Gateway: Gateway{TrustedProxies: []string{"127.0.0.1", "::1", "10.0.0.0/8", "2001:db8::/32"}}}
+	body, err := yaml.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out FileRoot
+	if err := yaml.Unmarshal(body, &out); err != nil {
+		t.Fatalf("parse %s: %v", body, err)
+	}
+	if !reflect.DeepEqual(out.Gateway.TrustedProxies, in.Gateway.TrustedProxies) {
+		t.Fatalf("trusted_proxies = %v, want %v", out.Gateway.TrustedProxies, in.Gateway.TrustedProxies)
 	}
 }
 

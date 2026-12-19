@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 )
@@ -24,7 +25,19 @@ import (
 // text from the caller and routinely carries credentials. The target is the
 // path, or the authority for the forms a forward proxy sees (CONNECT and
 // absolute-URI requests), which have no path.
+//
+// The remote address is ClientIP's: the direct TCP peer, so a caller cannot
+// name itself through X-Forwarded-For. A server that sits behind a proxy it
+// trusts uses AccessLogMiddlewareWithClientIP with its own resolver.
 func AccessLogMiddleware(next http.Handler) http.Handler {
+	return AccessLogMiddlewareWithClientIP(next, ClientIP)
+}
+
+// AccessLogMiddlewareWithClientIP is AccessLogMiddleware with the client-IP
+// rule supplied by the caller: the gateway passes the resolver it builds once
+// per chain from the configured trusted proxies, so the access log, the rate
+// limiter and the sign-in rejection log all attribute a request the same way.
+func AccessLogMiddlewareWithClientIP(next http.Handler, clientIP func(*http.Request) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w}
@@ -59,7 +72,7 @@ func AccessLogMiddleware(next http.Handler) http.Handler {
 				// above.
 				"dur_ms", time.Since(start).Milliseconds(),
 				"bytes", rec.written,
-				"remote", ClientIP(r),
+				"remote", clientIP(r),
 			}
 			if recovered != nil {
 				slog.Error("request panicked", append(attrs, "panic", recovered)...)
@@ -180,27 +193,113 @@ func formatAccessDuration(d time.Duration) string {
 	return fmt.Sprintf("%.2fs", d.Seconds())
 }
 
+// ClientIPResolver names the client of an HTTP request from a fixed set of
+// trusted proxies. The zero value trusts nobody, which is the default: the
+// client is the direct TCP peer and X-Forwarded-For is ignored, because the
+// caller writes that header. Only when the direct peer matches a configured
+// proxy is the first X-Forwarded-For entry — the address that made the hop the
+// proxy saw — taken as the client.
+type ClientIPResolver struct {
+	trusted []netip.Prefix
+}
+
+// NewClientIPResolver parses the configured trusted proxies once, for the whole
+// life of an HTTP chain: each entry is an IP literal or a CIDR prefix, matched
+// against the direct peer. Host names are refused rather than resolved: a DNS
+// answer can change under a running process, so a name is not a trust boundary
+// it can hold still for. An invalid entry fails the call and names its slot in
+// gateway.trusted_proxies, so a typo stops the gateway before it listens
+// instead of silently leaving it trusting something other than what the
+// operator wrote.
+func NewClientIPResolver(trustedProxies []string) (ClientIPResolver, error) {
+	var r ClientIPResolver
+	for i, raw := range trustedProxies {
+		entry := strings.TrimSpace(raw)
+		if strings.Contains(entry, "/") {
+			prefix, err := netip.ParsePrefix(entry)
+			if err != nil {
+				return ClientIPResolver{}, fmt.Errorf("gateway.trusted_proxies[%d]: %q is not an IP address or CIDR prefix", i, raw)
+			}
+			r.trusted = append(r.trusted, canonicalPrefix(prefix))
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			return ClientIPResolver{}, fmt.Errorf("gateway.trusted_proxies[%d]: %q is not an IP address or CIDR prefix", i, raw)
+		}
+		addr = addr.Unmap()
+		r.trusted = append(r.trusted, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return r, nil
+}
+
+// canonicalPrefix reduces a prefix to its network address, and an IPv4-mapped
+// IPv6 prefix covering only IPv4 addresses to the IPv4 prefix it stands for.
+func canonicalPrefix(p netip.Prefix) netip.Prefix {
+	p = p.Masked()
+	if p.Addr().Is4In6() && p.Bits() >= 96 {
+		return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).Masked()
+	}
+	return p
+}
+
 // ClientIP is who a request came from, for the access log's "remote" field and
-// any limiter that keys on the caller: the first X-Forwarded-For entry when
-// one is present (the address that made the hop the proxy saw), otherwise the
-// host of RemoteAddr without its port. A RemoteAddr that does not parse as
-// host:port is returned as-is rather than dropped.
-func ClientIP(r *http.Request) string {
-	if r == nil {
+// any limiter that keys on the caller.
+//
+// The direct peer is the caller unless it is one of the configured trusted
+// proxies. Only then is the first X-Forwarded-For entry believed, and a trusted
+// proxy that appends rather than replaces the header must sanitize the entries
+// the client sent: a caller-written first entry would otherwise be taken at
+// face value. A RemoteAddr that names no IP is never trusted for the header and
+// is returned as-is rather than dropped.
+func (r ClientIPResolver) ClientIP(req *http.Request) string {
+	if req == nil {
 		return ""
 	}
-	xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
-	if xff != "" {
-		parts := strings.Split(xff, ",")
-		if len(parts) > 0 {
-			return strings.TrimSpace(parts[0])
-		}
+	remote := strings.TrimSpace(req.RemoteAddr)
+	host, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		// A bare address — a test's request, or a server that set RemoteAddr
+		// without a port — is still the direct peer.
+		host = remote
 	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil {
+	addr, parseErr := netip.ParseAddr(strings.Trim(host, "[]"))
+	if parseErr != nil {
 		return host
 	}
-	return strings.TrimSpace(r.RemoteAddr)
+	addr = addr.Unmap().WithZone("")
+	if r.trusts(addr) {
+		if forwarded := firstForwardedFor(req); forwarded != "" {
+			return forwarded
+		}
+	}
+	return host
+}
+
+// trusts reports whether addr is one of the configured proxies.
+func (r ClientIPResolver) trusts(addr netip.Addr) bool {
+	for _, prefix := range r.trusted {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// firstForwardedFor is the first X-Forwarded-For entry, trimmed: the address
+// that made the hop the proxy saw.
+func firstForwardedFor(r *http.Request) string {
+	xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+	if xff == "" {
+		return ""
+	}
+	return strings.TrimSpace(strings.Split(xff, ",")[0])
+}
+
+// ClientIP is the zero-trust resolver's answer: the host of RemoteAddr without
+// its port, never an X-Forwarded-For the caller supplied.
+func ClientIP(r *http.Request) string {
+	return ClientIPResolver{}.ClientIP(r)
 }
 
 // SlogErrorLog routes an HTTP server's own error reports — a panicking

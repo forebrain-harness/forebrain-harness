@@ -2834,7 +2834,9 @@ func TestRunBoundRoutesForwardToTheOwningReplica(t *testing.T) {
 	// The owning replica serves the internal endpoint over the same chain the
 	// gateway installs, so the peer authentication is exercised too.
 	owner := newReplicaTestServer(t, db, home, "gateway-owner", "gw-secret", "http://127.0.0.1:1")
-	ownerServer := httptest.NewServer(ServeHTTPChain(owner.Env, owner, http.HandlerFunc(http.NotFound)))
+	ownerChain, err := ServeHTTPChain(owner.Env, owner, http.HandlerFunc(http.NotFound))
+	require.NoError(t, err)
+	ownerServer := httptest.NewServer(ownerChain)
 	defer ownerServer.Close()
 	require.NoError(t, owner.RunRT.RegisterReplica(ctx, state.RunOwnerKindGateway, ownerServer.URL, "host-owner"))
 	rn, err := owner.RunRT.CreateRun(ctx, "sid", "hello")

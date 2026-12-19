@@ -97,6 +97,17 @@ func tokenAuthEnv(token string) *process.Environment {
 	})
 }
 
+// tokenAuthEnvWithTrustedProxies is tokenAuthEnv with gateway.trusted_proxies
+// set to the entries the test wants the chain to build its resolver from.
+func tokenAuthEnvWithTrustedProxies(token string, trustedProxies []string) *process.Environment {
+	return (&process.Environment{Deps: &run.Deps{}}).WithDepsConfig(&appcfg.Root{
+		Gateway: appcfg.Gateway{
+			Auth:           appcfg.GatewayAuth{Token: token},
+			TrustedProxies: trustedProxies,
+		},
+	})
+}
+
 func TestControlPlaneHTTPMiddlewareUsesGatewayAuthToken(t *testing.T) {
 	env := tokenAuthEnv("gw-secret")
 	called := false
@@ -404,7 +415,7 @@ func TestWebSessionCreateRejectsOversizedBody(t *testing.T) {
 // still require them, and a session cookie must satisfy them.
 func TestWebSessionRoutesThroughFullChain(t *testing.T) {
 	s := &Server{Env: tokenAuthEnv("gw-secret")}
-	chain := ServeHTTPChain(s.Env, s, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	chain, err := ServeHTTPChain(s.Env, s, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/auth/session":
 			s.handleWebSessionCreate(w, r)
@@ -414,6 +425,7 @@ func TestWebSessionRoutesThroughFullChain(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
+	require.NoError(t, err)
 
 	// Sign-in without credentials reaches the handler.
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/session", strings.NewReader(`{"token":"gw-secret"}`))
@@ -449,9 +461,10 @@ func TestWebSessionRoutesThroughFullChain(t *testing.T) {
 // owner a 429. Requests without the credentials are still held to the limit.
 func TestRateLimitHoldsStrangersNotTheSignedInOwner(t *testing.T) {
 	s := &Server{Env: tokenAuthEnv("gw-secret")}
-	chain := ServeHTTPChain(s.Env, s, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	chain, err := ServeHTTPChain(s.Env, s, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
+	require.NoError(t, err)
 	send := func(withCookie bool) int {
 		req := httptest.NewRequest(http.MethodGet, "/api/agents", nil)
 		req.RemoteAddr = "203.0.113.7:5555"
@@ -476,6 +489,212 @@ func TestRateLimitHoldsStrangersNotTheSignedInOwner(t *testing.T) {
 	}
 }
 
+// A direct caller cannot buy itself a fresh rate-limit bucket by inventing a
+// new X-Forwarded-For on every request: with no trusted proxies configured the
+// limiter keys on the TCP peer, so a stranger rotating the header is still
+// held to one bucket and starts seeing 429 within its burst.
+func TestRateLimitCannotBeAvoidedByForgingForwardedFor(t *testing.T) {
+	s := &Server{Env: tokenAuthEnv("gw-secret")}
+	chain, err := ServeHTTPChain(s.Env, s, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	require.NoError(t, err)
+	limited := false
+	for i := 0; i < 400; i++ {
+		// A non-API GET passes the control plane anonymously, so an allowed
+		// request reaches the inner handler and answers 200; only the limiter
+		// can turn one away.
+		req := httptest.NewRequest(http.MethodGet, "/login", nil)
+		req.RemoteAddr = "203.0.113.7:5555"
+		// A distinct first entry every time: the old ClientIP keyed the
+		// limiter on it, giving each request a bucket of its own.
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("198.51.%d.%d", i/256, i%256))
+		rr := httptest.NewRecorder()
+		chain.ServeHTTP(rr, req)
+		if rr.Code == http.StatusTooManyRequests {
+			limited = true
+			break
+		}
+		if rr.Code != http.StatusOK {
+			t.Fatalf("request %d answered %d, want 200 or 429", i, rr.Code)
+		}
+	}
+	if !limited {
+		t.Fatal("400 requests from one peer, each with a fresh X-Forwarded-For, were never limited")
+	}
+}
+
+// TestRateLimitUsesForwardedForOnlyFromTrustedProxy pins what a configured
+// trusted proxy buys and what it does not: a caller that is not the proxy
+// shares its TCP peer's bucket however it writes X-Forwarded-For, while a
+// trusted proxy's clients each get the bucket their forwarded address names —
+// and a trusted proxy's own request without the header stays on its peer's
+// bucket.
+func TestRateLimitUsesForwardedForOnlyFromTrustedProxy(t *testing.T) {
+	newChain := func(t *testing.T, trustedProxies []string, reached *int) http.Handler {
+		t.Helper()
+		s := &Server{Env: tokenAuthEnvWithTrustedProxies("gw-secret", trustedProxies)}
+		chain, err := ServeHTTPChain(s.Env, s, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			(*reached)++
+			w.WriteHeader(http.StatusOK)
+		}))
+		require.NoError(t, err)
+		return chain
+	}
+	send := func(chain http.Handler, remote, forwardedFor string) int {
+		req := httptest.NewRequest(http.MethodGet, "/login", nil)
+		req.RemoteAddr = remote
+		if forwardedFor != "" {
+			req.Header.Set("X-Forwarded-For", forwardedFor)
+		}
+		rec := httptest.NewRecorder()
+		chain.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	// untilLimited sends up to 400 requests with the header header(i) names
+	// and returns as soon as one is answered 429.
+	untilLimited := func(t *testing.T, chain http.Handler, remote string, header func(i int) string) {
+		t.Helper()
+		for i := 0; i < 400; i++ {
+			if send(chain, remote, header(i)) == http.StatusTooManyRequests {
+				return
+			}
+		}
+		t.Fatalf("requests from %s were never limited in 400 tries", remote)
+	}
+
+	// A caller that is not a trusted proxy gains nothing from the header: the
+	// bucket is the TCP peer's however the first entry changes.
+	t.Run("forwarded for from an untrusted peer shares the peer bucket", func(t *testing.T) {
+		reached := 0
+		chain := newChain(t, []string{"10.0.0.1"}, &reached)
+		untilLimited(t, chain, "203.0.113.7:5555", func(i int) string {
+			return fmt.Sprintf("198.51.%d.%d", i/256, i%256)
+		})
+	})
+
+	// A trusted proxy's clients are bucketed by the address it names: after
+	// one client has spent its bucket, a second client's very first request is
+	// admitted and reaches the handler.
+	t.Run("trusted proxy clients have their own buckets", func(t *testing.T) {
+		reached := 0
+		chain := newChain(t, []string{"10.0.0.1"}, &reached)
+		untilLimited(t, chain, "10.0.0.1:5555", func(int) string { return "198.51.100.10" })
+		before := reached
+		if code := send(chain, "10.0.0.1:5555", "198.51.100.11"); code != http.StatusOK {
+			t.Fatalf("the next client's first request answered %d, want 200 from its own bucket", code)
+		}
+		if reached != before+1 {
+			t.Fatalf("the next client's request did not reach the handler (reached %d, want %d)", reached, before+1)
+		}
+	})
+
+	// Without a forwarded entry a trusted proxy's own request is bucketed as
+	// the peer, not as the empty string: a client the proxy names afterwards
+	// still gets a fresh bucket.
+	t.Run("trusted proxy without forwarded for uses the peer bucket", func(t *testing.T) {
+		reached := 0
+		chain := newChain(t, []string{"10.0.0.1"}, &reached)
+		untilLimited(t, chain, "10.0.0.1:5555", func(int) string { return "" })
+		before := reached
+		if code := send(chain, "10.0.0.1:5555", "198.51.100.20"); code != http.StatusOK {
+			t.Fatalf("first request naming a client answered %d, want 200 from a bucket of its own", code)
+		}
+		if reached != before+1 {
+			t.Fatalf("the named client's request did not reach the handler (reached %d, want %d)", reached, before+1)
+		}
+	})
+}
+
+// The access log the chain installs attributes a request through the same
+// resolver the limiter uses: a trusted proxy's forwarded entry is logged, and
+// a header a direct caller wrote is not.
+func TestServeHTTPChainAccessLogTrustsForwardedForOnlyFromTrustedProxy(t *testing.T) {
+	logs := captureDefaultSlogAt(t, slog.LevelDebug)
+	s := &Server{Env: tokenAuthEnvWithTrustedProxies("gw-secret", []string{"10.0.0.1"})}
+	chain, err := ServeHTTPChain(s.Env, s, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	require.NoError(t, err)
+
+	serve := func(target, remote, forwardedFor string) {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.RemoteAddr = remote
+		req.Header.Set("X-Forwarded-For", forwardedFor)
+		rec := httptest.NewRecorder()
+		chain.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+	}
+	// The trusted proxy's request is attributed to the forwarded address; the
+	// direct caller's to its own peer, the header ignored.
+	serve("/login", "10.0.0.1:5555", "198.51.100.7, 10.0.0.1")
+	serve("/index.html", "203.0.113.9:5555", "198.51.100.7")
+
+	want := map[string]string{"/login": "198.51.100.7", "/index.html": "203.0.113.9"}
+	got := map[string]string{}
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if !strings.Contains(line, "msg=request") {
+			continue
+		}
+		var path, remote string
+		for _, field := range strings.Fields(line) {
+			if v, ok := strings.CutPrefix(field, "path="); ok {
+				path = v
+			}
+			if v, ok := strings.CutPrefix(field, "remote="); ok {
+				remote = v
+			}
+		}
+		got[path] = remote
+	}
+	for path, remote := range want {
+		if got[path] != remote {
+			t.Errorf("logged remote for %s = %q, want %q\n%s", path, got[path], remote, logs.String())
+		}
+	}
+}
+
+// The sign-in rejection log attributes the attempt through the same resolver
+// the chain stored on the server: the refused request's remote is the trusted
+// proxy's forwarded entry, and for a direct caller it is the peer.
+func TestGatewaySignInRejectionLogsTrustedProxyRemote(t *testing.T) {
+	tests := []struct {
+		name   string
+		remote string
+		want   string
+	}{
+		{name: "trusted proxy names the client", remote: "10.0.0.1:5555", want: "198.51.100.7"},
+		{name: "direct caller cannot name itself", remote: "203.0.113.9:5555", want: "203.0.113.9"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureDefaultSlogAt(t, slog.LevelWarn)
+			s := &Server{Env: tokenAuthEnvWithTrustedProxies("gw-secret", []string{"10.0.0.1"})}
+			chain, err := ServeHTTPChain(s.Env, s, http.HandlerFunc(s.handleWebSessionCreate))
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodPost, "/api/auth/session", strings.NewReader(`{"token":"wrong-token"}`))
+			req.RemoteAddr = tc.remote
+			req.Header.Set("X-Forwarded-For", "198.51.100.7, 10.0.0.1")
+			rec := httptest.NewRecorder()
+			chain.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusUnauthorized, rec.Code)
+
+			// The resolver the chain stored is the one the rejection log used.
+			require.Equal(t, tc.want, s.clientIP.ClientIP(req))
+			var logged string
+			for _, line := range strings.Split(logs.String(), "\n") {
+				if strings.Contains(line, "gateway web sign-in rejected") {
+					logged = line
+					break
+				}
+			}
+			require.NotEmpty(t, logged, "no sign-in rejection was logged:\n%s", logs.String())
+			require.Contains(t, logged, "remote="+tc.want)
+		})
+	}
+}
+
 // The middleware is the outermost layer of the chain the gateway serves, so
 // the websocket branch and the rate limiter's own rejections are reported
 // like any other request. What is under test here is the shared
@@ -484,13 +703,20 @@ func TestServeHTTPChainLogsEveryRequest(t *testing.T) {
 	// DEBUG keeps the successful reads, which the access log reports there so
 	// a page full of GETs cannot bury the records that matter.
 	logs := captureDefaultSlogAt(t, slog.LevelDebug)
-	chain := ServeHTTPChain(nil, nil, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	chain, err := ServeHTTPChain(nil, nil, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 	}))
+	require.NoError(t, err)
 
+	forged := 0
 	serve := func(target string) *httptest.ResponseRecorder {
+		forged++
 		req := httptest.NewRequest(http.MethodGet, target, nil)
 		req.RemoteAddr = "203.0.113.7:41234"
+		// A fresh caller-written header on every request: with no trusted
+		// proxy configured (nil env, nil server) it must neither name the
+		// caller in the log nor buy a rate-limit bucket of its own.
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("198.51.%d.%d", forged/256, forged%256))
 		rec := httptest.NewRecorder()
 		chain.ServeHTTP(rec, req)
 		return rec
@@ -516,11 +742,12 @@ func TestServeHTTPChainLogsEveryRequest(t *testing.T) {
 	}
 
 	byPath := map[string]string{}
+	remotes := map[string]string{}
 	for _, line := range strings.Split(logs.String(), "\n") {
 		if !strings.Contains(line, "msg=request") {
 			continue
 		}
-		var path, status string
+		var path, status, remote string
 		for _, field := range strings.Fields(line) {
 			if v, ok := strings.CutPrefix(field, "path="); ok {
 				path = v
@@ -528,14 +755,32 @@ func TestServeHTTPChainLogsEveryRequest(t *testing.T) {
 			if v, ok := strings.CutPrefix(field, "status="); ok {
 				status = v
 			}
+			if v, ok := strings.CutPrefix(field, "remote="); ok {
+				remote = v
+			}
 		}
 		byPath[path] = status
+		remotes[path] = remote
 	}
 	for path, want := range map[string]string{"/api/runs": "200", "/ws/chat": "404", "/login": "429"} {
 		if got := byPath[path]; got != want {
 			t.Errorf("logged status for %s = %q, want %q", path, got, want)
 		}
+		if got := remotes[path]; got != "203.0.113.7" {
+			t.Errorf("logged remote for %s = %q, want the TCP peer with the forged X-Forwarded-For ignored", path, got)
+		}
 	}
+}
+
+// An invalid gateway.trusted_proxies entry stops the chain from being built:
+// the handler is nil and the error names the entry's slot, so the gateway fails
+// before it listens instead of serving with a trust set it could not parse.
+func TestServeHTTPChainRejectsInvalidTrustedProxy(t *testing.T) {
+	s := &Server{Env: tokenAuthEnvWithTrustedProxies("gw-secret", []string{"127.0.0.1", "not-an-ip"})}
+	chain, err := ServeHTTPChain(s.Env, s, http.HandlerFunc(http.NotFound))
+	require.Error(t, err)
+	require.Nil(t, chain)
+	require.Contains(t, err.Error(), "gateway.trusted_proxies[1]")
 }
 
 // newReplicaTestServer builds one gateway replica over a state database: its own
@@ -577,7 +822,8 @@ func TestInternalEndpointsRequireTheTokenAndARegisteredReplica(t *testing.T) {
 	defer db.Close()
 
 	s := newReplicaTestServer(t, db, home, "gateway-self", "gw-secret", "http://10.9.9.9:8787")
-	chain := ServeHTTPChain(s.Env, s, http.HandlerFunc(http.NotFound))
+	chain, err := ServeHTTPChain(s.Env, s, http.HandlerFunc(http.NotFound))
+	require.NoError(t, err)
 
 	send := func(auth, remote, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, internalRunOpPath, strings.NewReader(body))

@@ -425,21 +425,44 @@ func controlPlaneChannelSections(env *process.Environment) []appcfg.ChannelsSect
 	return out
 }
 
-func ServeHTTPChain(env *process.Environment, gw *Server, inner http.Handler) http.Handler {
+// ServeHTTPChain builds the gateway's outermost HTTP chain: access log,
+// stranger rate limiter, chat websocket and control plane, in that order.
+//
+// The trusted proxies are parsed once here from the live configuration, and
+// the one resolver they produce serves the access log, the limiter and the
+// sign-in rejection log, so a request is attributed the same way everywhere.
+// An invalid entry fails the call — the handler is nil and the error names the
+// entry's slot — so the gateway never listens on a chain its configuration
+// could not build. A nil env or a nil configuration means no trusted proxy at
+// all: the chain still builds and attributes every request to its TCP peer.
+func ServeHTTPChain(env *process.Environment, gw *Server, inner http.Handler) (http.Handler, error) {
+	var trustedProxies []string
+	if env != nil {
+		if cfg := env.Deps.Config(); cfg != nil {
+			trustedProxies = cfg.Gateway.TrustedProxies
+		}
+	}
+	resolver, err := telemetry.NewClientIPResolver(trustedProxies)
+	if err != nil {
+		return nil, err
+	}
+	if gw != nil {
+		gw.clientIP = resolver
+	}
 	rl := newIPRateLimiter(40, 120)
 	// The channel dispatcher is built once and consults the registry per
 	// request, so it always reflects the currently bound agent.
 	withChannels := ControlPlaneHTTPMiddleware(env, gw, gw.channelHandler(inner))
 	// The access log wraps the whole chain, limiter and websocket included, so
 	// every request an operator could wonder about is reported.
-	return telemetry.AccessLogMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return telemetry.AccessLogMiddlewareWithClientIP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The limiter bounds what can be sent without the gateway's
 		// credentials: guesses at the token, the sign-in exchange, the login
 		// page. A request that carries them is the owner's own page at work —
 		// one load of it fans out into more asset and API requests than any
 		// burst sized for strangers, and throttling the holder of the token
 		// protects nothing the token does not already grant.
-		if !requestAuthorized(env, r) && !rl.allow(telemetry.ClientIP(r)) {
+		if !requestAuthorized(env, r) && !rl.allow(resolver.ClientIP(r)) {
 			http.Error(w, "too many requests", http.StatusTooManyRequests)
 			return
 		}
@@ -472,7 +495,7 @@ func ServeHTTPChain(env *process.Environment, gw *Server, inner http.Handler) ht
 			return
 		}
 		withChannels.ServeHTTP(w, r)
-	}))
+	}), resolver.ClientIP), nil
 }
 
 // requestAuthorized reports whether r carries the gateway's credentials under
@@ -578,7 +601,7 @@ func (s *Server) handleWebSessionCreate(w http.ResponseWriter, r *http.Request) 
 	}
 	got := strings.TrimSpace(req.Token)
 	if len(got) != len(expected) || subtle.ConstantTimeCompare([]byte(got), []byte(expected)) != 1 {
-		slog.Warn("gateway web sign-in rejected", "remote", telemetry.ClientIP(r))
+		slog.Warn("gateway web sign-in rejected", "remote", s.clientIP.ClientIP(r))
 		writeControlPlaneUnauthorized(w, `{"error":"invalid gateway token"}`)
 		return
 	}

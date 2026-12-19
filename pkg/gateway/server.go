@@ -29,6 +29,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/session"
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/telemetry"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/gorilla/websocket"
@@ -65,6 +66,13 @@ type Server struct {
 	// startup (AttachREST) and on a primary-agent switch. The per-window app
 	// server runs none; only the network gateway schedules standing work.
 	enableStandingWork bool
+
+	// clientIP attributes a request to its caller for the access log, the
+	// stranger rate limiter and the sign-in rejection log. ServeHTTPChain
+	// builds it once from the configured trusted proxies and stores it before
+	// the listener starts; its zero value trusts nobody and names the TCP peer,
+	// so a server driven without the chain keeps the safe default.
+	clientIP telemetry.ClientIPResolver
 
 	StaticDist string
 	StaticFS   fs.FS

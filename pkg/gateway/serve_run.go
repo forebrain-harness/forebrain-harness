@@ -347,7 +347,11 @@ func RunServeBlocking(ctx context.Context, opts ServeOptions) error {
 	httpSrv := NewRestServer(addr)
 	gw.AttachREST(httpSrv)
 	gddHandler := httpSrv.Handler
-	httpSrv.Handler = ServeHTTPChain(h, gw, gddHandler)
+	chain, err := ServeHTTPChain(h, gw, gddHandler)
+	if err != nil {
+		return err
+	}
+	httpSrv.Handler = chain
 
 	signInToken := ""
 	if opts.PrintToken {
