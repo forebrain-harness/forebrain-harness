@@ -27,6 +27,13 @@
         <Target class="size-3.5 shrink-0" aria-hidden="true" />
         <b>{{ t('chat.plusGoal') }}</b>
       </button>
+      <!-- A side question (/btw, plan 542): asked beside the conversation
+           without interrupting it. The composer's "/" lists skills only
+           (owner, 2026-11-26), so this is where the command is offered. -->
+      <button v-if="sideQuestions && !subagentView" type="button" class="forebrain-plus-opt" role="menuitem" data-testid="plus-btw" @click="insert('/btw ')">
+        <Lightbulb class="size-3.5 shrink-0" aria-hidden="true" />
+        <b>{{ t('chat.plusBtw') }}</b>
+      </button>
       <div class="forebrain-plus-cap">{{ t('chat.plusSkills') }}</div>
       <div class="forebrain-plus-skills">
         <button
@@ -60,7 +67,7 @@
  * upload exactly as a dragged-in file would.
  */
 import { onMounted, onUnmounted, ref } from 'vue'
-import { AtSign, Info, Paperclip, Plus, Slash, Sparkles, Target } from 'lucide-vue-next'
+import { AtSign, Info, Lightbulb, Paperclip, Plus, Slash, Sparkles, Target } from 'lucide-vue-next'
 import { usePromptInput } from '@repo/elements/prompt-input'
 import { forebrainApi } from '@/lib/api'
 import { useI18n } from '@/locales'
@@ -72,6 +79,9 @@ const props = defineProps<{
    * so it is not offered here, and the skills are the ones that view may run.
    */
   subagentView?: boolean
+  /** Only surfaces with a mounted /btw panel offer its command (ChatView and
+   * the VS Code composer); Workshop and other consumers keep the default off. */
+  sideQuestions?: boolean
 }>()
 
 const emit = defineEmits<{ (e: 'insert', text: string): void }>()

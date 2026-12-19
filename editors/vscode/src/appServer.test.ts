@@ -152,6 +152,32 @@ test('dispose ends the child and rejects anything still pending', async () => {
   await assert.rejects(server.request('http', { method: 'GET', path: '/api/v1/projects' }), /closed/);
 });
 
+async function assertChildCancellation(kind: 'abort' | 'timeout') {
+  const { server, logs } = link('hang');
+  await server.start();
+  let pending: Promise<unknown>;
+  if (kind === 'abort') {
+    const controller = new AbortController();
+    pending = server.request('http', { method: 'POST', path: '/api/chat/sessions/s1/side-questions' }, 15_000, controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    controller.abort();
+  } else {
+    pending = server.request('http', { method: 'POST', path: '/api/chat/sessions/s1/side-questions' }, 20);
+  }
+  const outcome = await pending.catch((err) => err);
+  assert.ok(outcome instanceof Error, `${kind} must reject locally`);
+  await waitFor(() => logs.some((line) => line.includes('cancel-request:')));
+  await server.dispose();
+}
+
+test('abort sends $/cancelRequest to the actual app-server child', async () => {
+  await assertChildCancellation('abort');
+});
+
+test('timeout sends $/cancelRequest instead of only rejecting locally', async () => {
+  await assertChildCancellation('timeout');
+});
+
 test('findForebrainBinary takes the first candidate that is a plain file', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'forebrain-bin-'));
   try {

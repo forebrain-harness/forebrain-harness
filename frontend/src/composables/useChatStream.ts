@@ -2367,6 +2367,7 @@ export interface PeerDirectoryView {
   otherTotal: number
 }
 import { persistLastSessionId } from '@/composables/useLastSession'
+import { parseSideQuestionLine, useSideQuestions } from '@/composables/useSideQuestions'
 import { mergeSubmissions, type ComposerSubmission, type SubmittedAttachment } from '@/lib/composerSubmission'
 import { currentLocale, t as translate, type I18nKey } from '@/locales'
 import { headerLine } from '@/locales/toolHeader'
@@ -3187,8 +3188,11 @@ export function formatRetryCountdown(ms: number, tr: TranslateFn = translate): s
   return tr('chat.transportRetry.minutes', { n: Math.floor(secs / 60) })
 }
 
-export function useChatStream() {
+export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
   const sessionId = ref<string | null>(null)
+  // Created for every consumer, but only ChatView and the VS Code panel opt
+  // into interception. Workshop keeps its skill-send semantics by default.
+  const sideQuestions = useSideQuestions({ sessionId, enabled: capabilities.sideQuestions === true })
   const mode = ref<SessionMode>('agent')
   const modePhase = ref('')
   const plan = ref<ExecutionPlan | null>(null)
@@ -6633,12 +6637,20 @@ export function useChatStream() {
 
   async function send(userMessage: string, options?: SendOptions): Promise<void> {
     setError(null)
-    // Sending moves the conversation on without the continuation. The runtime
-    // supersedes it when the turn starts anyway; cancelling here also covers a
-    // send that never becomes a turn, such as a slash command.
+    const sendSession = String(options?.sessionId ?? sessionId.value ?? '').trim()
+    if (capabilities.sideQuestions) {
+      // The explicit send target is authoritative: ChatView's route can be one
+      // tick ahead of sessionId. A side question returns here even with no
+      // session (the store shows why); it must never fall through to a turn.
+      const sideQuestion = parseSideQuestionLine(userMessage)
+      if (sideQuestion) {
+        await sideQuestions.ask(sideQuestion.question, sendSession)
+        return
+      }
+    }
+    // Ordinary sends keep the existing continuation/epoch order.
     cancelAutoContinue()
     sendEpoch++
-    const sendSession = String(options?.sessionId ?? sessionId.value ?? '').trim()
     if (sendSession) lastSendEpochBySession.set(sendSession, sendEpoch)
     if (isStreaming.value && activeRunId) {
       const disposition = options?.activeInputDisposition === 'queue' ? 'queue' : 'steer'
@@ -7599,6 +7611,7 @@ export function useChatStream() {
     modePhase,
     plan,
     answer,
+    sideQuestions,
     isStreaming,
     error,
     messages,

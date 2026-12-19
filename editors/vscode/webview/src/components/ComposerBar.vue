@@ -70,7 +70,7 @@
           </PromptInputBody>
           <PromptInputFooter class="wv-composer-footer px-2! pb-2! flex-wrap">
             <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              <ComposerPlusMenu :disabled="composerLocked" @insert="(text: string) => emit('insert-plus', text)" />
+              <ComposerPlusMenu :disabled="composerLocked" :side-questions="sideQuestions" @insert="(text: string) => emit('insert-plus', text)" />
               <ModeChip :mode="mode" :disabled="isStreaming || composerLocked" @select="(next: string) => emit('select-mode', next)" />
               <ApprovalPresetPicker ref="approvalPickerRef" :session-id="sessionId" />
               <!-- The session's todos, toggled in place: the panel's own
@@ -213,6 +213,8 @@ const props = withDefaults(defineProps<{
   todosOpen?: boolean
   /** A drawer is open beside the thread: the chips read compact. */
   compact?: boolean
+  /** This composer has the shared /btw panel mounted beside it. */
+  sideQuestions?: boolean
 }>(), {
   autoContinue: null,
   heldPeer: null,

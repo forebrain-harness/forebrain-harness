@@ -208,6 +208,42 @@ describe('the webview chat workbench', () => {
     expect(wrapper.findComponent(ComposerBar).props('submitLabel')).toBe('发送')
   })
 
+  it('asks a /btw line beside the conversation: no run starts, and the panel above the composer shows the answer', async () => {
+    // What the side-questions routes answer (plan 540's shape, snake_case on
+    // the wire): the ask settles at once, the record holds what was kept.
+    routes.push(
+      { prefix: '/api/chat/sessions/s-9/side-questions', method: 'POST', body: { id: 'o-1', status: 'answered', question: '为什么这样做？', response: 'a side answer', kept: true } },
+      { prefix: '/api/chat/sessions/s-9/side-questions', body: { exchanges: [{ question: '为什么这样做？', answer: 'a side answer' }] } },
+    )
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+
+    await wrapper.findComponent(ComposerBar).vm.$emit('send', { text: '/btw 为什么这样做？' })
+    await settle()
+
+    const ask = lastFrame<HttpFrame>((frame) => frame.method === 'http'
+      && String(frame.params?.method ?? '').toUpperCase() === 'POST'
+      && String(frame.params?.path ?? '').endsWith('/side-questions'))
+    expect(ask, 'the question goes to the side-questions route').toBeTruthy()
+    expect(ask!.params.method.toUpperCase()).toBe('POST')
+    const startRuns = fakeHost.posted.filter(
+      (frame) => frame.method === 'ws.send' && String((frame as WsSendFrame).params.data).includes('start_run'),
+    )
+    expect(startRuns, 'a side question starts no run').toHaveLength(0)
+    const panel = wrapper.get('[data-testid="btw-panel"]')
+    expect(panel.text()).toContain('/btw 为什么这样做？')
+    expect(panel.text()).toContain('a side answer')
+
+    // Closing is only closing: a bare /btw reads the kept answer back.
+    await wrapper.get('[data-testid="btw-close"]').trigger('click')
+    expect(wrapper.find('[data-testid="btw-panel"]').exists()).toBe(false)
+    await wrapper.findComponent(ComposerBar).vm.$emit('send', { text: '/btw' })
+    await settle()
+    expect(wrapper.get('[data-testid="btw-panel"]').text()).toContain('a side answer')
+  })
+
   it('parks the plan approval where the input is, and gives the input back after', async () => {
     routes.push({
       prefix: '/api/actions',

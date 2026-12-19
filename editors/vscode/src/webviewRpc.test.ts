@@ -4,15 +4,15 @@ import { trustBranchOf, WebviewRpc, type WebviewRpcDeps } from './webviewRpc';
 
 /** The app-server link the dispatcher talks to, driven by hand. */
 class FakeServer {
-  readonly requests: { method: string; params: any }[] = [];
+  readonly requests: { method: string; params: any; timeoutMs?: number; signal?: AbortSignal }[] = [];
   readonly notes: { method: string; params: any }[] = [];
   private readonly listeners = new Set<(note: { method: string; params: any }) => void>();
   private readonly sockets = new Map<number, boolean>();
   private nextSocket = 1;
   httpBody = '{"ok":true}';
 
-  async request(method: string, params?: unknown): Promise<any> {
-    this.requests.push({ method, params });
+  async request(method: string, params?: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<any> {
+    this.requests.push({ method, params, timeoutMs, signal });
     switch (method) {
       case 'http':
         return { status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' }, body: this.httpBody };
@@ -46,7 +46,7 @@ class FakeServer {
     this.notify('ws.frame', { socket, data });
   }
 
-  lastRequest(method: string): { method: string; params: any } | undefined {
+  lastRequest(method: string): { method: string; params: any; timeoutMs?: number; signal?: AbortSignal } | undefined {
     return [...this.requests].reverse().find((entry) => entry.method === method);
   }
 }
@@ -103,6 +103,73 @@ function makeHarness(overrides: Partial<WebviewRpcDeps> = {}, server = new FakeS
 function replies(posted: unknown[]): { rpc: number; ok: boolean; result?: any; error?: string }[] {
   return posted.filter((m) => (m as { type?: string }).type === 'rpc') as any[];
 }
+
+function pendingHttp(server: FakeServer) {
+  const signals: AbortSignal[] = [];
+  const timeouts: (number | undefined)[] = [];
+  const releases: ((value: unknown) => void)[] = [];
+  server.request = (method, _params, timeout, signal) => {
+    if (method !== 'http') throw new Error(`unexpected method ${method}`);
+    timeouts.push(timeout);
+    signals.push(signal as AbortSignal);
+    return new Promise((resolve, reject) => {
+      releases.push(resolve);
+      signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+    });
+  };
+  return { signals, timeouts, releases };
+}
+
+const httpAnswer = (body: string) => ({ status: 200, statusText: 'OK', headers: {}, body });
+
+test('rpcCancel is scoped to its generation, not the reused numeric id', async () => {
+  const server = new FakeServer();
+  const { signals, releases } = pendingHttp(server);
+  const { rpc } = makeHarness({}, server);
+  const oldCall = rpc.handleRpc(1, 'http', { method: 'POST', path: '/api/old' }, '1');
+  const newCall = rpc.handleRpc(1, 'http', { method: 'POST', path: '/api/new' }, '2');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  rpc.onMessage({ type: 'rpcCancel', rpc: 1, generation: '2' });
+  assert.equal(signals[0].aborted, false);
+  assert.equal(signals[1].aborted, true);
+  releases[0](httpAnswer('old'));
+  releases[1](httpAnswer('new'));
+  await Promise.all([oldCall, newCall]);
+});
+
+test('an old request finally cannot unregister the newer controller with the same key', async () => {
+  const server = new FakeServer();
+  const { signals, releases } = pendingHttp(server);
+  const { rpc } = makeHarness({}, server);
+  const oldCall = rpc.handleRpc(1, 'http', { method: 'POST', path: '/api/old' }, '2');
+  const newCall = rpc.handleRpc(1, 'http', { method: 'POST', path: '/api/new' }, '2');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  releases[0](httpAnswer('old'));
+  await oldCall;
+  rpc.onMessage({ type: 'rpcCancel', rpc: 1, generation: '2' });
+  assert.equal(signals[0].aborted, false);
+  assert.equal(signals[1].aborted, true);
+  releases[1](httpAnswer('new'));
+  await newCall;
+});
+
+test('rpcCancel aborts HTTP work and only side questions use the 660s timeout', async () => {
+  const server = new FakeServer();
+  const { signals, timeouts, releases } = pendingHttp(server);
+  const { rpc } = makeHarness({}, server);
+  const side = rpc.handleRpc(1, 'http', { method: 'POST', path: '/api/chat/sessions/s1/side-questions' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  rpc.onMessage({ type: 'rpcCancel', rpc: 1 });
+  assert.equal(signals[0].aborted, true);
+  assert.equal(timeouts[0], 660_000);
+  releases[0](httpAnswer('cancelled'));
+  await side;
+  const ordinary = rpc.handleRpc(2, 'http', { method: 'GET', path: '/api/v1/projects' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(timeouts[1], undefined);
+  releases[1](httpAnswer('ok'));
+  await ordinary;
+});
 
 test('an http call crosses as the app-server RPC and keeps the same reply shape', async () => {
   const { rpc, posted, server } = makeHarness();

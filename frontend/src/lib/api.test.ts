@@ -751,6 +751,27 @@ describe('the tool table (plan 073)', () => {
   })
 })
 
+describe('side questions', () => {
+  const original = axios.defaults.adapter
+  afterEach(() => { axios.defaults.adapter = original })
+
+  it('leaves the engine time to return its own 660s deadline', async () => {
+    let timeout: number | undefined
+    axios.defaults.adapter = async (config) => {
+      timeout = config.timeout
+      return {
+        data: { id: 'o-1', status: 'answered', question: 'why?', response: 'ok', kept: true },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }
+    }
+    await forebrainApi.sideQuestionAsk('s 1', 'why?')
+    expect(timeout).toBe(665_000)
+  })
+})
+
 /**
  * Reads made at the same moment are one read. Several pages mount together on
  * this surface and each of them asks the same GET; without this, the gateway

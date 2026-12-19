@@ -7,7 +7,7 @@ import { openForebrainChatSocket, setForebrainChatSocketTransport, setForebrainF
 import { forebrainApi } from '@/lib/api'
 import { onGatewayUnauthorized } from '@/lib/gatewaySession'
 import { sendFileRangeToHost } from '@/lib/fileLineLinks'
-import { bindHostChannel, HostSocket, installWebviewTransport, type WebviewTransport } from './transport'
+import { bindHostChannel, HostSocket, installWebviewTransport, WebviewTransport } from './transport'
 
 /**
  * The transport's contract, proven against the shared seams it installs: an
@@ -168,6 +168,32 @@ describe('the attachment upload', () => {
     expect(bytes).toContain('s-1')
     deliver({ type: 'rpc', rpc: frame.rpc, ok: true, result: { status: 200, statusText: 'OK', headers: {}, body: new TextEncoder().encode('{"file_id":"f1"}').buffer } })
     await expect(pending).resolves.toEqual({ fileId: 'f1' })
+  })
+})
+
+describe('RPC generations', () => {
+  it('stays unique across a real module reset and keeps old responses out of the new page', async () => {
+    const oldTransport = installWebviewTransport()
+    vi.resetModules()
+    const { installWebviewTransport: installAgain } = await import('./transport')
+    const newTransport = installAgain()
+    const oldRequest = oldTransport.fetchShim('/api/old')
+    const newRequest = newTransport.fetchShim('/api/new')
+    const oldDeliver = bindHostChannel(oldTransport)
+    const newDeliver = bindHostChannel(newTransport)
+    const frames = fakeHost.posted.filter((m) => (m as { type?: string }).type === 'rpc') as { rpc: number; generation: string }[]
+    expect(frames.map((frame) => frame.rpc)).toEqual([1, 1])
+    expect(frames[0].generation).not.toBe(frames[1].generation)
+
+    let newSettled = false
+    void newRequest.finally(() => { newSettled = true })
+    newDeliver({ type: 'rpc', rpc: 1, generation: frames[0].generation, ok: true, result: { status: 200, statusText: 'OK', headers: {}, body: 'old' } })
+    await tick()
+    expect(newSettled).toBe(false)
+    oldDeliver({ type: 'rpc', rpc: 1, generation: frames[0].generation, ok: true, result: { status: 200, statusText: 'OK', headers: {}, body: 'old' } })
+    await expect((await oldRequest).text()).resolves.toBe('old')
+    newDeliver({ type: 'rpc', rpc: 1, generation: frames[1].generation, ok: true, result: { status: 200, statusText: 'OK', headers: {}, body: 'new' } })
+    await expect((await newRequest).text()).resolves.toBe('new')
   })
 })
 

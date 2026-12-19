@@ -2020,6 +2020,36 @@ export interface SlashCommandsResponse {
   records: SlashCommandRecord[]
 }
 
+/** One side question a conversation kept (/btw, plan 540), and its answer as
+ *  the person read it — a kept answer that wrote tool calls as text carries the
+ *  notice that nothing in it ran. `omitted` says the engine reads that answer
+ *  back to the next side question as omitted. */
+export interface SideExchangeRecord {
+  question: string
+  answer: string
+  omitted?: boolean
+}
+
+/** How the engine settled one side question. `answered` with `kept` carries the
+ *  text in `response` and joins the conversation's record; every other status
+ *  shows `response` as a sentence standing in for an answer (or nothing, for a
+ *  withdrawn question) and keeps nothing. */
+export interface SideQuestionOutcome {
+  id: string
+  status: 'answered' | 'synthetic' | 'failed' | 'cancelled' | 'busy'
+  question: string
+  response: string
+  kept: boolean
+  toolText?: boolean
+}
+
+/** The conversation's side questions as the engine holds them: the kept
+ *  exchanges oldest first, and the question still being answered, if any. */
+export interface SideQuestionSnapshot {
+  exchanges: SideExchangeRecord[]
+  inFlight?: { id: string; question: string }
+}
+
 /** One peer message waiting for the person's decision (plan 200 §3). The mark
  *  and tone are the identity block's, derived by the gateway. The keys are the
  *  camelCase ones every API response arrives in. */
@@ -5519,6 +5549,38 @@ export const forebrainApi = {
   processLog(id: number, tail = 200) {
     return api
       .get<ProcessLogRecord>(`/v1/processes/${encodeURIComponent(String(id))}/log`, { params: { tail } })
+      .then((res) => res.data)
+  },
+
+  /**
+   * Ask one side question beside the conversation (/btw, plans 540 and 542).
+   * The answer is the engine's outcome — the text, a refusal while another
+   * question of the conversation is being answered, or a sentence standing in
+   * for an answer. It rides REST rather than the chat socket: a question is
+   * asked while a turn may still be running, when that socket's inbox is busy.
+   * Aborting `signal` withdraws the question. The 665s client cap leaves the
+   * engine time to return its own 660s deadline instead of cancelling early.
+   */
+  sideQuestionAsk(sessionId: string, question: string, signal?: AbortSignal) {
+    return api
+      .post<SideQuestionOutcome>(`/chat/sessions/${encodeURIComponent(sessionId)}/side-questions`, { question }, { signal, timeout: 665_000 })
+      .then((res) => res.data)
+  },
+
+  /** The conversation's side questions: the kept exchanges, oldest first, and
+   *  the one still being answered — what a page that opens, or reopens, starts
+   *  its panel from. */
+  sideQuestions(sessionId: string) {
+    return api
+      .get<SideQuestionSnapshot>(`/chat/sessions/${encodeURIComponent(sessionId)}/side-questions`)
+      .then((res) => res.data)
+  },
+
+  /** Drop the conversation's kept side questions. A question still being
+   *  answered is the engine's to finish and is left alone. */
+  sideQuestionsClear(sessionId: string) {
+    return api
+      .delete<{ ok: boolean }>(`/chat/sessions/${encodeURIComponent(sessionId)}/side-questions`)
       .then((res) => res.data)
   },
 }

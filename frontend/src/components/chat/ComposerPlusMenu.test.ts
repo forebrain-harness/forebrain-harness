@@ -48,9 +48,16 @@ describe('ComposerPlusMenu', () => {
     const { menu, list } = mountMenu()
     await menu.get('[data-testid="composer-plus"]').trigger('click')
     expect(menu.find('[data-testid="plus-goal"]').exists()).toBe(true)
+    expect(menu.find('[data-testid="plus-btw"]').exists()).toBe(false)
     expect(menu.find('[data-testid="plus-attach"]').exists()).toBe(true)
     expect(menu.find('[data-testid="plus-skill-plan-writing"]').exists()).toBe(true)
     expect(list).toHaveBeenCalledWith('webchat', '', {})
+  })
+
+  it('offers /btw only when the surface has a side-question panel', async () => {
+    const { menu } = mountMenu({ sideQuestions: true })
+    await menu.get('[data-testid="composer-plus"]').trigger('click')
+    expect(menu.find('[data-testid="plus-btw"]').exists()).toBe(true)
   })
 
   it('leaves the goal out of a subagent tab and asks for its own skills', async () => {

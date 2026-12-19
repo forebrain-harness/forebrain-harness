@@ -56,6 +56,7 @@ type Pending = {
   readonly resolve: (value: unknown) => void;
   readonly reject: (err: Error) => void;
   readonly timer: NodeJS.Timeout;
+  readonly abort?: { signal: AbortSignal; onAbort: () => void };
 };
 
 type Queued = {
@@ -65,6 +66,8 @@ type Queued = {
   readonly resolve: (value: unknown) => void;
   readonly reject: (err: Error) => void;
   timer?: NodeJS.Timeout;
+  readonly signal?: AbortSignal;
+  onAbort?: () => void;
 };
 
 /**
@@ -164,26 +167,33 @@ export class AppServerLink {
    * One JSON-RPC request. While the core is still coming up it queues; if the
    * child dies first it rejects, and the caller surfaces the link state.
    */
-  request<T = unknown>(method: string, params: unknown, timeoutMs = RPC_TIMEOUT_MS): Promise<T> {
+  request<T = unknown>(method: string, params: unknown, timeoutMs = RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<T> {
     if (this.disposed) return Promise.reject(new AppServerError('the app server is closed'));
+    if (signal?.aborted) return Promise.reject(new AppServerError('the request was cancelled'));
     if (!this.ready) {
       return new Promise<T>((resolve, reject) => {
-        const entry: Queued = {
-          method,
-          params,
-          timeoutMs,
-          resolve: resolve as (value: unknown) => void,
-          reject,
+        const entry: Queued = { method, params, timeoutMs, resolve: resolve as (value: unknown) => void, reject, signal };
+        const detach = () => { if (entry.onAbort && signal) signal.removeEventListener('abort', entry.onAbort); };
+        entry.onAbort = () => {
+          const index = this.queue.indexOf(entry);
+          if (index < 0) return;
+          this.queue.splice(index, 1);
+          if (entry.timer) clearTimeout(entry.timer);
+          detach();
+          reject(new AppServerError('the request was cancelled'));
         };
         entry.timer = setTimeout(() => {
           const index = this.queue.indexOf(entry);
-          if (index >= 0) this.queue.splice(index, 1);
+          if (index < 0) return;
+          this.queue.splice(index, 1);
+          detach();
           reject(new AppServerError('the app server did not answer in time'));
         }, timeoutMs);
+        if (signal) signal.addEventListener('abort', entry.onAbort, { once: true });
         this.queue.push(entry);
       });
     }
-    return this.send<T>(method, params, timeoutMs);
+    return this.send<T>(method, params, timeoutMs, signal);
   }
 
   /** Ends the process for good: SIGTERM, then stdin EOF, then SIGKILL if needed. */
@@ -252,23 +262,37 @@ export class AppServerLink {
     });
   }
 
-  private send<T>(method: string, params: unknown, timeoutMs: number): Promise<T> {
+  private send<T>(method: string, params: unknown, timeoutMs: number, signal?: AbortSignal): Promise<T> {
     const child = this.child;
     if (!child || child.stdin.destroyed) return Promise.reject(new AppServerError('the app server is not running'));
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      let timer: NodeJS.Timeout;
+      const onAbort = () => finish('the request was cancelled');
+      const finish = (message: string) => {
+        const pending = this.pending.get(id);
+        if (!pending) return;
         this.pending.delete(id);
-        reject(new AppServerError(`the app server did not answer ${method} in time`));
-      }, timeoutMs);
-      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        const body = JSON.stringify({ jsonrpc: '2.0', method: '$/cancelRequest', params: { id } });
+        try {
+          child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+        } catch {
+          // The child's exit path rejects pending work; never raise a second error here.
+        }
+        reject(new AppServerError(message));
+      };
+      timer = setTimeout(() => finish(`the app server did not answer ${method} in time`), timeoutMs);
+      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer, abort: signal ? { signal, onAbort } : undefined });
+      signal?.addEventListener('abort', onAbort, { once: true });
       const body = JSON.stringify({ jsonrpc: '2.0', id, method, params });
       try {
         child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
       } catch (err) {
-        // Synchronous throw (the async EPIPE path is the stdin 'error' listener).
         this.pending.delete(id);
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
         reject(err instanceof Error ? err : new AppServerError(String(err)));
       }
     });
@@ -278,7 +302,12 @@ export class AppServerLink {
     const queued = this.queue.splice(0);
     for (const entry of queued) {
       if (entry.timer) clearTimeout(entry.timer);
-      this.send(entry.method, entry.params, entry.timeoutMs)
+      if (entry.onAbort && entry.signal) entry.signal.removeEventListener('abort', entry.onAbort);
+      if (entry.signal?.aborted) {
+        entry.reject(new AppServerError('the request was cancelled'));
+        continue;
+      }
+      this.send(entry.method, entry.params, entry.timeoutMs, entry.signal)
         .then(entry.resolve)
         .catch(entry.reject);
     }
@@ -287,11 +316,13 @@ export class AppServerLink {
   private failAll(err: Error): void {
     for (const pending of [...this.pending.values()]) {
       clearTimeout(pending.timer);
+      if (pending.abort) pending.abort.signal.removeEventListener('abort', pending.abort.onAbort);
       pending.reject(err);
     }
     this.pending.clear();
     for (const entry of this.queue.splice(0)) {
       if (entry.timer) clearTimeout(entry.timer);
+      if (entry.onAbort && entry.signal) entry.signal.removeEventListener('abort', entry.onAbort);
       entry.reject(err);
     }
   }
@@ -328,6 +359,7 @@ export class AppServerLink {
       if (!pending) return;
       this.pending.delete(message.id);
       clearTimeout(pending.timer);
+      if (pending.abort) pending.abort.signal.removeEventListener('abort', pending.abort.onAbort);
       if (message.error) pending.reject(new AppServerError(String(message.error.message ?? message.error)));
       else pending.resolve(message.result);
       return;

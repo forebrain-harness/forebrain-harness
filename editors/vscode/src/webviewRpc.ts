@@ -17,7 +17,7 @@ import { openableDeliverables, fileRangeRequestOf } from './deliverableGate';
 
 /** The slice of the app-server link this dispatcher uses. */
 export interface AppServerClient {
-  request<T = unknown>(method: string, params?: unknown): Promise<T>;
+  request<T = unknown>(method: string, params?: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<T>;
   subscribe(listener: (note: { method: string; params: any }) => void): () => void;
 }
 
@@ -151,8 +151,13 @@ function clientHeaders(headers: unknown): Record<string, string> {
   return result;
 }
 
+function webviewRpcKey(generation: string, rpc: number): string {
+  return `${generation}:${rpc}`
+}
+
 export class WebviewRpc {
   private readonly sockets = new Map<number, BufferedSocket>();
+  private readonly cancels = new Map<string, AbortController>();
   private socketCounter = 0;
   private unsubscribe: (() => void) | undefined;
   /** Notes that raced the ws.open answer: the server ids the socket before the
@@ -169,26 +174,40 @@ export class WebviewRpc {
   /** One message from the webview. Never throws: a bad frame is logged, not fatal. */
   onMessage(raw: unknown): void {
     if (typeof raw !== 'object' || raw === null) return;
-    const frame = raw as { type?: unknown; rpc?: unknown; method?: unknown; params?: unknown };
-    if (frame.type === 'rpcCancel' || frame.type !== 'rpc') return;
+    const frame = raw as { type?: unknown; rpc?: unknown; method?: unknown; params?: unknown; generation?: unknown };
+    const generation = typeof frame.generation === 'string' ? frame.generation : '0';
+    if (frame.type === 'rpcCancel') {
+      if (typeof frame.rpc === 'number') {
+        const key = webviewRpcKey(generation, frame.rpc);
+        this.cancels.get(key)?.abort();
+        this.cancels.delete(key);
+      }
+      return;
+    }
+    if (frame.type !== 'rpc') return;
     if (typeof frame.rpc !== 'number' || typeof frame.method !== 'string') return;
-    void this.handleRpc(frame.rpc, frame.method, frame.params);
+    void this.handleRpc(frame.rpc, frame.method, frame.params, generation);
   }
 
   /** Dispatches one whitelisted call; anything else answers with an error. */
-  async handleRpc(rpc: number, method: string, params: unknown): Promise<void> {
+  async handleRpc(rpc: number, method: string, params: unknown, generation = '0'): Promise<void> {
+    const key = webviewRpcKey(generation, rpc);
+    const controller = new AbortController();
+    this.cancels.set(key, controller);
     try {
-      const result = await this.call(method, params);
-      this.deps.post({ type: 'rpc', rpc, ok: true, result });
+      const result = await this.call(method, params, controller.signal);
+      this.deps.post({ type: 'rpc', rpc, generation, ok: true, result });
     } catch (err) {
-      this.deps.post({ type: 'rpc', rpc, ok: false, error: err instanceof Error ? err.message : String(err) });
+      this.deps.post({ type: 'rpc', rpc, generation, ok: false, error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      if (this.cancels.get(key) === controller) this.cancels.delete(key);
     }
   }
 
-  private async call(method: string, params: unknown): Promise<unknown> {
+  private async call(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
     switch (method) {
       case 'http':
-        return this.httpRequest(params);
+        return this.httpRequest(params, signal);
       case 'ws.open':
         return this.openSocket();
       case 'ws.send':
@@ -298,7 +317,7 @@ export class WebviewRpc {
    * check bounds what crosses the boundary; a binary body travels base64 because
    * JSON-RPC has no bytes of its own.
    */
-  private async httpRequest(params: unknown): Promise<unknown> {
+  private async httpRequest(params: unknown, signal?: AbortSignal): Promise<unknown> {
     if (typeof params !== 'object' || params === null) throw new Error('http: params required');
     const request = params as {
       method?: unknown;
@@ -320,6 +339,7 @@ export class WebviewRpc {
     } else if (typeof request.body === 'string') {
       body = request.body;
     }
+    const timeoutMs = verb === 'POST' && /^\/api\/chat\/sessions\/[^/]+\/side-questions$/.test(path.split('?')[0]) ? 660_000 : undefined;
     const reply = await this.deps.server().request<{
       status: number;
       statusText: string;
@@ -332,7 +352,7 @@ export class WebviewRpc {
       body,
       binary: request.binary === true,
       bodyBase64,
-    });
+    }, timeoutMs, signal);
     const headers: Record<string, string> = {};
     for (const name of RESPONSE_HEADER_ALLOWLIST) {
       const value = reply.headers[name];

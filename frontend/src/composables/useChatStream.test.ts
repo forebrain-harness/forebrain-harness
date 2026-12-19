@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeAll, afterAll, vi } from 'vitest'
-import { effectScope } from 'vue'
+import { effectScope, nextTick } from 'vue'
 
 import { setLocale, t } from '@/locales'
 import { headerLine } from '@/locales/toolHeader'
@@ -619,6 +619,130 @@ describe('useChatStream helpers', () => {
         value: originalWebSocket,
       })
     }
+  })
+
+  // A /btw line (plan 542) is a side question: asked beside the conversation
+  // over REST, with no run, no user bubble and no change to the conversation.
+  it('asks a /btw line beside the conversation instead of sending it as a turn', async () => {
+    FakeChatWebSocket.instances = []
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    const listSpy = vi.spyOn(forebrainApi, 'sideQuestions').mockResolvedValue({ exchanges: [{ question: 'why this approach?', answer: 'a side answer' }] })
+    const askSpy = vi.spyOn(forebrainApi, 'sideQuestionAsk')
+    try {
+      const stream = useChatStream({ sideQuestions: true })
+      stream.sessionId.value = 's-btw'
+      // The panel follows the conversation on screen on the next tick.
+      await nextTick()
+      let release!: (out: Awaited<ReturnType<typeof forebrainApi.sideQuestionAsk>>) => void
+      askSpy.mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+      const asking = stream.send('/btw why this approach?')
+      expect(FakeChatWebSocket.instances, 'no socket opens for a side question').toHaveLength(0)
+      expect(stream.messages.value, 'nothing enters the thread').toHaveLength(0)
+      expect(stream.isStreaming.value).toBe(false)
+      expect(stream.sideQuestions.state.open).toBe(true)
+      expect(stream.sideQuestions.current.value).toMatchObject({ question: 'why this approach?', pending: true })
+
+      release({ id: 'o-1', status: 'answered', question: 'why this approach?', response: 'a side answer', kept: true })
+      await asking
+      expect(askSpy).toHaveBeenCalledWith('s-btw', 'why this approach?', expect.any(AbortSignal))
+      expect(stream.sideQuestions.current.value).toMatchObject({ question: 'why this approach?', answer: 'a side answer', pending: false })
+      expect(FakeChatWebSocket.instances).toHaveLength(0)
+      expect(stream.messages.value).toHaveLength(0)
+    } finally {
+      listSpy.mockRestore()
+      askSpy.mockRestore()
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+  })
+
+  // The case the command exists for: the conversation's turn is still running,
+  // where a sent line would have been steered into the model's conversation.
+  it('asks a /btw line mid-turn without steering the running turn', async () => {
+    FakeChatWebSocket.instances = []
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    const chatMessagesSpy = vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue([])
+    const sessionModeSpy = vi.spyOn(forebrainApi, 'sessionMode').mockResolvedValue({ mode: 'agent', phase: '' })
+    const listSpy = vi.spyOn(forebrainApi, 'sideQuestions').mockResolvedValue({ exchanges: [{ question: 'why that file first?', answer: 'it is the entry point' }] })
+    const askSpy = vi.spyOn(forebrainApi, 'sideQuestionAsk').mockResolvedValue(
+      { id: 'o-2', status: 'answered', question: 'why that file first?', response: 'it is the entry point', kept: true },
+    )
+    const steerSpy = vi.spyOn(forebrainApi, 'runInput')
+    const queueSpy = vi.spyOn(forebrainApi, 'runQueuedInput')
+    try {
+      const stream = useChatStream({ sideQuestions: true })
+      stream.sessionId.value = 's-btw-run'
+      await nextTick()
+      const pendingSend = stream.send('fix the login bug')
+      const socket = FakeChatWebSocket.instances[0]
+      socket.open()
+      const sent = JSON.parse(socket.sent[0] ?? '{}') as Record<string, unknown>
+      socket.message({ op: 'session_bound', request_id: sent.request_id, session_id: 's-btw-run' })
+      socket.message({ op: 'run_started', request_id: sent.request_id, run_id: 'run-btw', session_id: 's-btw-run' })
+      expect(stream.isStreaming.value).toBe(true)
+      // The turn's own socket and the observer that follows the conversation.
+      const sockets = FakeChatWebSocket.instances.length
+
+      await stream.send('/btw why that file first?')
+      expect(steerSpy, 'the side question is not steered into the turn').not.toHaveBeenCalled()
+      expect(queueSpy, 'nor queued behind it').not.toHaveBeenCalled()
+      expect(askSpy).toHaveBeenCalledWith('s-btw-run', 'why that file first?', expect.any(AbortSignal))
+      expect(FakeChatWebSocket.instances, 'a side question opens no socket of its own').toHaveLength(sockets)
+      expect(stream.sideQuestions.current.value).toMatchObject({ question: 'why that file first?', answer: 'it is the entry point' })
+
+      socket.message({
+        op: 'run_completed',
+        request_id: sent.request_id,
+        run_id: 'run-btw',
+        session_id: 's-btw-run',
+        text: 'done',
+        finished_at: '2026-06-11T00:00:01.000Z',
+      })
+      await pendingSend
+      // The thread holds the turn's two rows and none of the side question.
+      expect(stream.messages.value).toHaveLength(2)
+      expect(stream.messages.value.map((message) => message.content)).not.toContain('it is the entry point')
+    } finally {
+      chatMessagesSpy.mockRestore()
+      sessionModeSpy.mockRestore()
+      listSpy.mockRestore()
+      askSpy.mockRestore()
+      steerSpy.mockRestore()
+      queueSpy.mockRestore()
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+  })
+
+  it('uses the submission\'s explicit session when the route is ahead of the ref', async () => {
+    FakeChatWebSocket.instances = []
+    const originalWebSocket = globalThis.WebSocket
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: FakeChatWebSocket })
+    const listSpy = vi.spyOn(forebrainApi, 'sideQuestions').mockResolvedValue({ exchanges: [{ question: 'why?', answer: 'new session answer' }] })
+    const askSpy = vi.spyOn(forebrainApi, 'sideQuestionAsk').mockResolvedValue(
+      { id: 'o-3', status: 'answered', question: 'why?', response: 'new session answer', kept: true },
+    )
+    try {
+      const stream = useChatStream({ sideQuestions: true })
+      stream.sessionId.value = 's-old'
+      await nextTick()
+      await stream.send('/btw why?', { sessionId: 's-new' })
+      expect(askSpy).toHaveBeenCalledWith('s-new', 'why?', expect.any(AbortSignal))
+      expect(stream.sideQuestions.current.value).toMatchObject({ question: 'why?', answer: 'new session answer' })
+      expect(FakeChatWebSocket.instances).toHaveLength(0)
+    } finally {
+      listSpy.mockRestore()
+      askSpy.mockRestore()
+      Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: originalWebSocket })
+    }
+  })
+
+  it('does not read side-question state for consumers without the capability', async () => {
+    const listSpy = vi.spyOn(forebrainApi, 'sideQuestions')
+    const stream = useChatStream()
+    stream.sessionId.value = 's-workshop'
+    await nextTick()
+    expect(listSpy).not.toHaveBeenCalled()
   })
 
   // The guard against a stale snapshot is about sends that came after the

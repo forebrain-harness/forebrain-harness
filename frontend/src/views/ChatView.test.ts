@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { config, flushPromises, mount } from '@vue/test-utils'
 import tip from '@/directives/tip'
 import { createRouter, createMemoryHistory } from 'vue-router'
-import { nextTick } from 'vue'
+import { nextTick, type Ref } from 'vue'
 
 import { setLocale } from '@/locales'
 import { InlineTeleport } from '@/test-utils/portal'
@@ -12,6 +12,7 @@ import { useTopbarContent } from '@/composables/useTopbar'
 import { persistLastSessionId } from '@/composables/useLastSession'
 import { useWorkbench } from '@/composables/useWorkbench'
 import type { TimelineBlock } from '@/composables/useChatStream'
+import type { SideQuestions } from '@/composables/useSideQuestions'
 
 // The stream the component talks to, filled in by the module mock below and
 // driven by the test. useChatStream is the only module replaced: the
@@ -23,6 +24,7 @@ vi.mock('@/composables/useChatStream', async (importOriginal) => {
   const { ref } = await import('vue')
   const f = fake as {
     sessionId: unknown
+    sideQuestions: unknown
     messages: unknown
     sessionArtifacts: unknown
     subagents: unknown
@@ -71,6 +73,10 @@ vi.mock('@/composables/useChatStream', async (importOriginal) => {
   f.loadOlderMessages = vi.fn(async () => 0)
   f.olderLoading = ref(false)
   f.olderExhausted = ref(false)
+  // The conversation's side questions (/btw, plan 542) are the real store, on
+  // the same session ref: a case drives them through f.sideQuestions.
+  const { useSideQuestions } = await import('@/composables/useSideQuestions')
+  f.sideQuestions = useSideQuestions({ sessionId: f.sessionId as Ref<string | null> })
   return {
     ...actual,
     useChatStream: () => ({
@@ -79,6 +85,7 @@ vi.mock('@/composables/useChatStream', async (importOriginal) => {
       modePhase: ref(''),
       plan: ref(null),
       answer: ref(''),
+      sideQuestions: f.sideQuestions,
       isStreaming: f.isStreaming,
       error: ref(null),
       messages: f.messages,
@@ -215,6 +222,35 @@ async function mountView(extraStubs: Record<string, unknown> = {}, router = make
     },
   })
 }
+
+// The /btw panel (plan 542): above the composer, never in the thread, drawn
+// from the conversation's own side-question store.
+describe('ChatView side question panel', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('draws a side question and its answer above the composer, and closes on request', async () => {
+    vi.spyOn(forebrainApi, 'sideQuestions').mockResolvedValue({ exchanges: [{ question: 'why this approach?', answer: 'a side answer' }] })
+    vi.spyOn(forebrainApi, 'sideQuestionAsk').mockResolvedValue(
+      { id: 'o-1', status: 'answered', question: 'why this approach?', response: 'a side answer', kept: true },
+    )
+    const wrapper = await mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="btw-panel"]').exists()).toBe(false)
+
+    const store = fake.sideQuestions as SideQuestions
+    await store.ask('why this approach?')
+    await nextTick()
+    const panel = wrapper.get('[data-testid="btw-panel"]')
+    expect(panel.text()).toContain('/btw why this approach?')
+    expect(store.current.value).toMatchObject({ question: 'why this approach?', answer: 'a side answer' })
+    // Nothing of it entered the thread.
+    expect((fake as { messages: { value: unknown[] } }).messages.value).toHaveLength(0)
+
+    await wrapper.get('[data-testid="btw-close"]').trigger('click')
+    expect(wrapper.find('[data-testid="btw-panel"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
 
 describe('ChatView subagent drawer', () => {
   afterEach(() => {

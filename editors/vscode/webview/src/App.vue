@@ -153,9 +153,13 @@
       :session-type="sessionInfo?.project?.projectType ?? ''"
       :on-open-plan="openPlanDoc"
     />
+    <!-- A side question (/btw, plan 542) and its answer: above the composer,
+         never in the thread — the panel the web page mounts too. -->
+    <BtwPanel :store="sideQuestions" />
     <ComposerBar
       v-show="!exitPlanPending && !batchGate"
       ref="composerRef"
+      :side-questions="true"
       :session-id="sessionId"
       :mode="mode"
       :is-streaming="isStreaming"
@@ -380,6 +384,7 @@ import SettingsWorkbench from './components/settings/SettingsWorkbench.vue'
 import McpNotice from '@/components/chat/McpNotice.vue'
 import LspRecommendationCard from '@/components/chat/LspRecommendationCard.vue'
 import PlanApprovalDock from '@/components/chat/PlanApprovalDock.vue'
+import BtwPanel from '@/components/chat/BtwPanel.vue'
 import ProjectServersConsentDialog from '@/components/chat/ProjectServersConsentDialog.vue'
 import RewindDialog from '@/components/chat/RewindDialog.vue'
 import SessionHeartbeat from '@/components/chat/SessionHeartbeat.vue'
@@ -447,7 +452,7 @@ function openSettingsTab(): void {
   void transport.openSettingsTab('models')
 }
 
-const stream = useChatStream()
+const stream = useChatStream({ sideQuestions: true })
 const {
   sessionId, mode, isStreaming, error, messages, historyLoading, historyError,
   mcpStatus,
@@ -455,6 +460,7 @@ const {
   cancelAutoContinue, autoContinueForView,
   pendingInputPreview, editLastQueuedMessage, sendPendingSteersAfterInterrupt, lspRecommendation,
   runtimeStatus, send, cancel, switchMode, switchToSession, resetForNewChat,
+  sideQuestions,
   subagents, subagentCallTasks, subagentNow, subagentPendingInput,
   sendToSubagent, recallSubagentInput, pauseSubagent, interruptSubagentToSend,
   loadSubagentBudget, heldPeers, answerPeerHeld, peerDirectory,

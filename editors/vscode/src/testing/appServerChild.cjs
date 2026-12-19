@@ -28,10 +28,17 @@ function notify(method, params) {
 }
 
 function handle(message) {
+  if (message.method === '$/cancelRequest') {
+    const id = Number(message.params?.id);
+    process.stderr.write(`cancel-request:${id}\n`);
+    frame({ jsonrpc: '2.0', id, error: { code: -32800, message: 'cancelled' } });
+    return;
+  }
   if (typeof message.id !== 'number') return;
   switch (message.method) {
     case 'http':
       if (mode === 'hangup' && answered) process.exit(4);
+      if (mode === 'hang' && answered) return;
       respond(message.id, {
         status: 200,
         statusText: 'OK',

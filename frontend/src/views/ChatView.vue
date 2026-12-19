@@ -539,6 +539,9 @@
               <AlertDescription class="whitespace-pre-line">{{ composerNoticeDetail }}</AlertDescription>
             </Alert>
             <AutoContinueBanner :state="autoContinueForView('')" @cancel="cancelAutoContinue('')" />
+            <!-- A side question (/btw, plan 542) and its answer: above the
+                 composer, never in the thread, the way the terminal draws it. -->
+            <BtwPanel :store="sideQuestions" />
             <!-- A spent free tier whose row the product also sells at a paid
                  rate: the same two answers the terminal offers. -->
             <PaidTierBanner :offer="paidTierOffer" @use="usePaidTier" @dismiss="dismissPaidTierOffer" />
@@ -612,7 +615,7 @@
                        side by side: they used to overlap, and the model chip
                        took the clicks meant for the approval preset. -->
                   <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                    <ComposerPlusMenu :disabled="composerLocked" @insert="insertPlusCommand" />
+                    <ComposerPlusMenu :disabled="composerLocked" :side-questions="true" @insert="insertPlusCommand" />
                     <ModeChip :mode="mode" :disabled="isStreaming || composerLocked" @select="selectMode" />
                     <ApprovalPresetPicker ref="approvalPickerRef" :session-id="sessionId" />
                   </div>
@@ -942,6 +945,7 @@ import ArtifactPreview from '@/components/chat/ArtifactPreview.vue'
 import RunErrorBlock from '@/components/chat/RunErrorBlock.vue'
 import PendingInputQueuePopover from '@/components/PendingInputQueuePopover.vue'
 import AutoContinueBanner from '@/components/chat/AutoContinueBanner.vue'
+import BtwPanel from '@/components/chat/BtwPanel.vue'
 import PaidTierBanner from '@/components/chat/PaidTierBanner.vue'
 import LspRecommendationCard from '@/components/chat/LspRecommendationCard.vue'
 import DiffView from '@/components/DiffView.vue'
@@ -1753,7 +1757,8 @@ const {
   switchToSession,
   resetForNewChat,
   rebindSessionObserver,
-} = useChatStream()
+  sideQuestions,
+} = useChatStream({ sideQuestions: true })
 
 // The peer directory, shared down the tree: a subagent's letter cards ask the
 // same two lookups of it the conversation's own letters do.

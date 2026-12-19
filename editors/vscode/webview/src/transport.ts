@@ -67,8 +67,12 @@ type SocketNote =
   | { type: 'wsState'; up: boolean; error?: string }
   | { type: 'wsFrame'; frames: string[] }
 
+function rpcGenerationKey(generation: string, rpc: number): string {
+  return `${generation}:${rpc}`
+}
+
 export class WebviewTransport {
-  private readonly pending = new Map<number, Pending>()
+  private readonly pending = new Map<string, Pending>()
   private readonly sockets = new Map<number, HostSocket>()
   /** Notes that raced the ws.open answer: the host id reaches the page before the
    *  socket registers, so its first link state and frames wait here and are
@@ -85,7 +89,7 @@ export class WebviewTransport {
   private newChatHandler: (() => void) | null = null
   private openSettingsHandler: ((page: 'models' | 'accounts') => void) | null = null
 
-  constructor(private readonly host: VsCodeApi) {}
+  constructor(private readonly host: VsCodeApi, private readonly generation = '0') {}
 
   /** Registers what the chat app does when the host hands it a session to
    *  open — the Sessions view's pick arriving. */
@@ -196,10 +200,11 @@ export class WebviewTransport {
       return
     }
     if (frame.type !== 'rpc') return
-    const { rpc, ok, result, error } = raw as { rpc?: unknown; ok?: unknown; result?: unknown; error?: unknown };
-    const pending = this.pending.get(typeof rpc === 'number' ? rpc : -1);
+    const { rpc, ok, result, error, generation } = raw as { rpc?: unknown; ok?: unknown; result?: unknown; error?: unknown; generation?: unknown };
+    const key = rpcGenerationKey(typeof generation === 'string' ? generation : this.generation, typeof rpc === 'number' ? rpc : -1)
+    const pending = this.pending.get(key);
     if (!pending) return
-    this.pending.delete(rpc as number)
+    this.pending.delete(key)
     if (ok === true) pending.resolve(result)
     else pending.reject(new Error(typeof error === 'string' ? error : 'the host refused the request'))
   }
@@ -207,16 +212,17 @@ export class WebviewTransport {
   /** One correlated call. */
   private request<T = unknown>(method: string, params?: unknown, signal?: AbortSignalLike): Promise<T> {
     const id = ++this.nextId
+    const key = rpcGenerationKey(this.generation, id)
     const call = new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject })
-      this.host.postMessage({ type: 'rpc', rpc: id, method, params })
+      this.pending.set(key, { resolve: resolve as (value: unknown) => void, reject })
+      this.host.postMessage({ type: 'rpc', rpc: id, generation: this.generation, method, params })
     })
     if (!signal) return call
     return new Promise<T>((resolve, reject) => {
       const onAbort = () => {
         // The host unwinds its fetch; the answer still arrives and is ignored.
-        this.host.postMessage({ type: 'rpcCancel', rpc: id })
-        this.pending.delete(id)
+        this.host.postMessage({ type: 'rpcCancel', rpc: id, generation: this.generation })
+        this.pending.delete(key)
         // The cancellation axios itself throws when a request is aborted.
         reject(new CanceledError())
       }
@@ -527,7 +533,9 @@ export class HostSocket {
  *  pick made while this app loaded can steer it the moment it listens. */
 export function installWebviewTransport(): WebviewTransport {
   const host = acquireVsCodeApi()
-  const transport = new WebviewTransport(host)
+  // A webview reload resets this module's counters. A random installation id
+  // remains unique across those realms and across the host's longer lifetime.
+  const transport = new WebviewTransport(host, crypto.randomUUID())
   setForebrainHttpAdapter((config) => transport.httpRequest(config))
   setForebrainFetchTransport((input, init) => transport.fetchShim(input, init))
   // The composables type the opener as WebSocket; HostSocket carries the
