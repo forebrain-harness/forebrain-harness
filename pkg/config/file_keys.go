@@ -93,7 +93,8 @@ func FileDatabaseURL(path string) (string, error) {
 	return strings.TrimSpace(file.Database.URL), nil
 }
 
-// LoadLegacyFileSections reads the runtime sections a file-era forebrain.yaml// still carries, for the one-time import (plan 207 §3.5, §3.6). It is the one
+// LoadLegacyFileSections reads the runtime sections a file-era forebrain.yaml
+// still carries, for the one-time import (plan 207 §3.5, §3.6). It is the one
 // reader that looks past the supported keys, because moving an old file's
 // sections into the state database is what the import is for; every other
 // reader — Load, LoadPersisted — sees FileRoot.
