@@ -345,6 +345,15 @@ type tuiTurnState struct {
 	// dispatch returned and still belongs to that run. releaseTUIRunID
 	// compare-and-deletes it once that drain has finished.
 	turnRunID string
+
+	// sideQuestionNotices are unkept /btw outcomes not yet displayed in this
+	// conversation. Unlike turn-scoped fields they survive the turn and an
+	// offscreen session switch until applySideQuestionOutcomeForRequest acks
+	// them or openBtwPanel drains them (plan 541).
+	sideQuestionNotices []turn.SideQuestionOutcome
+	// sideQuestionNoticeDrained is the bounded tombstone list for outcomes
+	// drained through /btw before their queued SideQuestionMsg arrives.
+	sideQuestionNoticeDrained []string
 }
 
 // tuiTurnHook wraps one turn's before-agent hook so its owner can clear it

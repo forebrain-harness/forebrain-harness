@@ -2364,6 +2364,22 @@ type MCPStatusTickMsg struct{}
 // while the /lsp panel is open, so the panel repaints in place.
 type LSPStatusTickMsg struct{}
 
+// SideQuestionMsg tells the main loop a side question (/btw) landed: how the
+// engine settled it (plan 541). The panel showing that question takes the
+// answer; a closed panel reopens on it when the composer is free.
+type SideQuestionMsg struct {
+	// RequestID is this ChatSession's identity for the request. It is not the
+	// question text: two successive questions may be identical.
+	RequestID string
+	Outcome   turn.SideQuestionOutcome
+}
+
+// SideQuestionTickMsg tells the main loop a side question is still being
+// answered, so an open /btw panel repaints its spinner.
+type SideQuestionTickMsg struct {
+	RequestID string
+}
+
 // MCPAuthMsg reports a panel-started OAuth flow to the main loop: first the
 // URL to open, then the outcome sentence once the flow ends.
 type MCPAuthMsg struct {

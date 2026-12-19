@@ -348,6 +348,17 @@ func Run(ctx context.Context, opts Options) error {
 				drawUIPanel(renderer, &state)
 			}
 			return
+		case SideQuestionMsg:
+			applySideQuestionOutcomeForRequest(renderer, &state, msg.RequestID, msg.Outcome)
+			return
+		case SideQuestionTickMsg:
+			// A tick only repaints a spinner; it cannot settle or reopen anything.
+			// An adopted request has no local requestID, so ticks are deliberately
+			// not an ownership check (the outcome is).
+			if panel := state.panel; panel != nil && panel.kind == "btw" && panel.btw != nil && panel.btw.live != nil && panel.btw.live.pending {
+				drawUIPanel(renderer, &state)
+			}
+			return
 		case MCPAuthMsg:
 			if state.panel != nil {
 				state.panel.applyAuth(msg)
@@ -1510,6 +1521,19 @@ func dispatchStreamSlashCommand(ctx context.Context, cmds *commandController, re
 			return true, true, sub, false
 		}
 		return true, false, ComposerSubmission{}, false
+	case "btw":
+		// /btw is the terminal's side-question panel (plan 541): asked beside
+		// the conversation and answered in the composer area, never sent to
+		// the model — while a turn runs too, since an active run's slash line
+		// goes through this dispatcher. With no panel to open (no viewport, a
+		// session without the panel, or a modal owning the input) the line
+		// falls through to the engine's text answer (plan 540).
+		if opened, reply := openBtwPanelFromSlash(ctx, renderer, state, line, toks); opened || reply != "" {
+			if reply != "" {
+				renderer.RenderFrame(Frame{Kind: FrameSystem, Title: cmd, Content: reply, Final: true})
+			}
+			return true, false, ComposerSubmission{}, false
+		}
 	case "connect":
 		_ = cmds.handleConnect(ctx, state.sessionID)
 		return true, false, ComposerSubmission{}, false
@@ -1653,11 +1677,22 @@ func dispatchCancelableStreamSlashCommand(
 	}
 	// /compact and the plan-540 text fallback for /btw run on this dispatcher,
 	// so the viewer's gate is asked here too rather than only in the shared one.
-	// Plan 541 makes this path panel-first before using the same fallback.
 	if handled, fallsThrough := batchViewerSlashGate(renderer, state, cmd); handled || fallsThrough {
 		return handled, false, ComposerSubmission{}, false
 	}
+	if cmd == "btw" {
+		// Plan 541 is panel-first on both the idle and active-run entries. If
+		// no panel can open, keep plan 540's responsive text fallback below.
+		if opened, reply := openBtwPanelFromSlash(ctx, renderer, state, line, fields); opened || reply != "" {
+			if reply != "" {
+				renderer.RenderFrame(Frame{Kind: FrameSystem, Title: cmd, Content: reply, Final: true})
+			}
+			return true, false, ComposerSubmission{}, false
+		}
+	}
 
+	state.blockingSlashDepth++
+	defer func() { state.blockingSlashDepth-- }()
 	opCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type slashResult struct {
@@ -1999,6 +2034,10 @@ type streamState struct {
 	// event stream, notifications keep flowing, and the transcript keeps
 	// streaming above it.
 	panel *uiPanel
+	// blockingSlashDepth is non-zero while /compact or a /btw text fallback
+	// owns the alternate input loop. An outcome arriving there must not open a
+	// panel whose keys that loop does not route (plan 541).
+	blockingSlashDepth int
 	// heldPeers are the peer messages the engine is holding for this
 	// conversation's person, oldest first. The idle loop asks about them one
 	// at a time (askHeldPeerMessage) — never while a turn, and so never while
@@ -6861,8 +6900,10 @@ type uiPanel struct {
 	processSession processPanelSession
 	processID      int
 	processLog     *tool.ProcessLogView
-	session        panelSession
-	sessionID      string
+	// btw is the /btw panel's own state (plan 541); nil on every other panel.
+	btw       *btwPanelState
+	session   panelSession
+	sessionID string
 }
 
 // panelAuthFlow is one OAuth flow started from the panel.
@@ -7101,9 +7142,18 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 		// Esc returns to the previous level and closes only at the top.
 		return panel.back()
 	case hotkeyInterrupt:
-		// Ctrl+C closes outright from any depth.
+		// Ctrl+C closes outright from any depth. On the /btw panel that takes
+		// back a question still being answered (plan 541), as Esc does.
+		if panel.kind == "btw" && panel.btw != nil {
+			panel.btw.cancelPending()
+		}
 		return false
 	case hotkeyPanelLeft:
+		if panel.kind == "btw" {
+			// ← is the earlier question (plan 541).
+			panel.btw.step(panel, 1)
+			return true
+		}
 		if panel.kind == "status" {
 			panel.switchTab()
 			return true
@@ -7111,6 +7161,15 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 		panel.back()
 		return true
 	case hotkeyPanelRight, hotkeyPanelTab:
+		if panel.kind == "btw" {
+			if ev.hotkey == hotkeyPanelTab {
+				panel.btw.toggleActions(panel)
+			} else {
+				// → is the later question.
+				panel.btw.step(panel, -1)
+			}
+			return true
+		}
 		if panel.kind == "status" {
 			panel.switchTab()
 		}
@@ -7133,6 +7192,10 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 		}
 		return true
 	case hotkeyPanelAccept:
+		if panel.kind == "btw" {
+			panelAcceptBtw(renderer, panel)
+			return true
+		}
 		panelAccept(panel)
 		return true
 	}
@@ -7142,6 +7205,9 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 // back returns to the previous mcp or lsp page; at the top it reports false,
 // which closes the panel.
 func (panel *uiPanel) back() bool {
+	if panel.kind == "btw" {
+		return panel.btwBack()
+	}
 	if panel.kind == "processes" {
 		switch panel.page {
 		case "log":
@@ -7498,6 +7564,9 @@ func panelSelectableRows(panel *uiPanel) []panelRow {
 	}
 	if panel.kind == "processes" {
 		return processPanelRows(panel)
+	}
+	if panel.kind == "btw" {
+		return btwPanelRows(panel)
 	}
 	if panel.inv == nil {
 		return nil

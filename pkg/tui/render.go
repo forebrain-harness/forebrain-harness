@@ -8650,6 +8650,8 @@ func buildUIPanel(panel *uiPanel, spinner string, width int) slashPanel {
 		buildPeersPanel(b, panel, width)
 	case "processes":
 		buildProcessesPanel(b, panel)
+	case "btw":
+		buildBtwPanel(b, panel, spinner, width)
 	}
 	return b.panel()
 }
