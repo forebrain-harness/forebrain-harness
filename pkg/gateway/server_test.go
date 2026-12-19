@@ -332,6 +332,9 @@ func TestParseSlashCommandNewSwitchesTuiSession(t *testing.T) {
 	s := &Server{
 		Home:     home,
 		Sessions: state.NewSessionStore(db, "main"),
+		// /new inherits the conversation's model through ModelSettings, so
+		// the fixture binds a configuration the way the gateway has one.
+		Env: bindGatewayEnv(t, home),
 	}
 	res := parseSlashCommand(s, "s1", "tui", "/new")
 	require.True(t, res.Handled)
@@ -357,6 +360,9 @@ func TestParseSlashCommandNewDoesNotCopyPriorTranscriptIntoNewSession(t *testing
 	s := &Server{
 		Home:     home,
 		Sessions: sessions,
+		// /new inherits the conversation's model through ModelSettings, so
+		// the fixture binds a configuration the way the gateway has one.
+		Env: bindGatewayEnv(t, home),
 	}
 	res := parseSlashCommand(s, "s1", "tui", "/new")
 	require.True(t, res.Handled)
@@ -560,6 +566,9 @@ func TestParseSlashCommandPassesThroughUnsupportedSlashDuringRun(t *testing.T) {
 	s := &Server{
 		Home:     home,
 		Sessions: state.NewSessionStore(db, "main"),
+		// /new inherits the conversation's model through ModelSettings, so
+		// the fixture binds a configuration the way the gateway has one.
+		Env: bindGatewayEnv(t, home),
 	}
 	res := parseSlashCommandWithOptions(s, "s1", "webchat", "/new", turn.Context{DuringRun: true}, nil)
 	require.False(t, res.Handled)
