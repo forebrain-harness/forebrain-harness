@@ -81,15 +81,18 @@ func MayPermit(src PermissionSource) bool {
 // MayWidenSandbox reports whether rules from src are allowed to widen what the
 // sandbox permits — lifting it for a command, or opening network egress.
 //
-// This is a whitelist on purpose. Only sources the operator controls directly
+// This is a whitelist on purpose. Only the operator's own session rules
 // qualify: a project's rules are committed to a repository, so honouring a
 // widening from them would let any repository the operator trusted escalate
-// itself the moment it is checked out. Narrowing is unrestricted — a deny from
-// any source is always honoured — and a new source added later cannot widen
-// anything until it is listed here deliberately.
+// itself the moment it is checked out, and local settings live in a file
+// inside the agent's own workspace that the agent can write — honouring a
+// bypass bit there would let the agent grant itself the sandbox's removal.
+// Narrowing is unrestricted — a deny from any source is always honoured — and
+// a new source added later cannot widen anything until it is listed here
+// deliberately.
 func MayWidenSandbox(src PermissionSource) bool {
 	switch src {
-	case SourceSession, SourceLocalSettings:
+	case SourceSession:
 		return true
 	default:
 		return false

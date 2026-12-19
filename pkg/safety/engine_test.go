@@ -16,6 +16,13 @@ func sandboxedStore() *Store {
 	return s
 }
 
+// addSessionAllow grants an allow rule under the operator's own session —
+// the only source allowed to widen the sandbox — to the shared test session.
+func addSessionAllow(s *Store, rule PermissionRuleValue) {
+	rule.SessionID = permissionTestSessionID
+	s.AddRule(SourceSession, BehaviorAllow, rule)
+}
+
 func TestEngineDenyWinsOverAllow(t *testing.T) {
 	s := NewStore()
 	ApplyUpdate(s, PermissionUpdate{
@@ -51,14 +58,11 @@ func TestStoreRejectsCommandPrefixForNonShellTool(t *testing.T) {
 
 func TestEngineNativeCommandPrefixMatchesTokensWithoutWidening(t *testing.T) {
 	s := NewStore()
-	ApplyUpdate(s, PermissionUpdate{
-		Type: UpdateAddRules, Destination: DestinationLocalSettings, Behavior: BehaviorAllow,
-		Rules: []PermissionRuleValue{{
-			ToolName: "Bash", CommandPrefix: []string{"npm", "run", "build"}, BypassSandbox: true,
-		}},
+	addSessionAllow(s, PermissionRuleValue{
+		ToolName: "Bash", CommandPrefix: []string{"npm", "run", "build"}, BypassSandbox: true,
 	})
 	for _, command := range []string{"npm run build", "npm run build -- --watch"} {
-		decision := NewEngine().Evaluate(s, "Bash", command)
+		decision := NewEngine().EvaluateForSession(s, permissionTestSessionID, "Bash", command)
 		if decision.Matched == nil || !decision.BypassSandbox {
 			t.Fatalf("expected %q to match native prefix: %+v", command, decision)
 		}
@@ -70,7 +74,7 @@ func TestEngineNativeCommandPrefixMatchesTokensWithoutWidening(t *testing.T) {
 		`npm run build "$(touch /tmp/not-authorized)"`,
 		"npm run build \"`touch /tmp/not-authorized`\"",
 	} {
-		decision := NewEngine().Evaluate(s, "Bash", command)
+		decision := NewEngine().EvaluateForSession(s, permissionTestSessionID, "Bash", command)
 		if decision.Matched != nil || decision.BypassSandbox {
 			t.Fatalf("native prefix widened to %q: %+v", command, decision)
 		}
@@ -436,18 +440,14 @@ func TestEngineCompoundShellAllowEachClauseMustMatch(t *testing.T) {
 
 func TestEngineCompoundShellAllowAllClausesCovered(t *testing.T) {
 	s := NewStore()
-	ApplyUpdate(s, PermissionUpdate{
-		Type:        UpdateAddRules,
-		Destination: DestinationLocalSettings,
-		Behavior:    BehaviorAllow,
-		Rules: []PermissionRuleValue{
-			{ToolName: "Bash", RuleContent: "go test:*", BypassSandbox: true},
-		},
+	addSessionAllow(s, PermissionRuleValue{
+		ToolName: "Bash", RuleContent: "go test:*", BypassSandbox: true,
 	})
+	e := NewEngine()
 	// Single clause - should still ask (no allow rule matches "go test ./..." exactly
 	// unless the prefix rule is checked through ShellRuleMatches which splits internally).
 	// Actually ShellRuleMatches splits internally, so "go test ./..." should match "go test:*".
-	d := NewEngine().Evaluate(s, "Bash", "go test ./...")
+	d := e.EvaluateForSession(s, permissionTestSessionID, "Bash", "go test ./...")
 	if d.Behavior != BehaviorAllow {
 		t.Fatalf("expected allow for single clause matching prefix rule, got %s (%s)", d.Behavior, d.Reason)
 	}
@@ -456,7 +456,7 @@ func TestEngineCompoundShellAllowAllClausesCovered(t *testing.T) {
 	}
 
 	// Compound with both clauses matching the same prefix rule.
-	d2 := NewEngine().Evaluate(s, "Bash", "go test ./... && go test ./pkg/...")
+	d2 := e.EvaluateForSession(s, permissionTestSessionID, "Bash", "go test ./... && go test ./pkg/...")
 	if d2.Behavior != BehaviorAllow {
 		t.Fatalf("expected allow when all clauses match same rule, got %s (%s)", d2.Behavior, d2.Reason)
 	}
@@ -675,7 +675,9 @@ func TestEngineDenyWinsAcrossSourcesInBothDirections(t *testing.T) {
 
 // A repository can allow a command but must never lift the sandbox for it:
 // otherwise any repo the operator trusted could escalate itself out of the
-// sandbox simply by committing a rule.
+// sandbox simply by committing a rule. The local settings file sits in the
+// agent's own workspace, which the agent can write, so its bypass bit is
+// inert for the same reason. Only the operator's own session rules widen.
 func TestEngineProjectRuleCannotGrantSandboxBypass(t *testing.T) {
 	s := NewStore()
 	s.AddRule(SourceProjectSettings, BehaviorAllow, PermissionRuleValue{
@@ -694,12 +696,21 @@ func TestEngineProjectRuleCannotGrantSandboxBypass(t *testing.T) {
 		t.Errorf("a project rule granted sandbox bypass: %#v", d.Matched)
 	}
 
-	// The same grant from the operator's own agent settings is honoured.
+	// The same grant from the agent-writable local settings file is inert: the
+	// command is still allowed, but the sandbox is not lifted for it.
 	s.AddRule(SourceLocalSettings, BehaviorAllow, PermissionRuleValue{
 		ToolName: "Bash", RuleContent: "npm run build", BypassSandbox: true,
 	})
-	if d := NewEngine().Evaluate(s, "Bash", "npm run build"); !d.BypassSandbox {
-		t.Errorf("the agent's own bypass grant was dropped: %#v", d.Matched)
+	if d := NewEngine().Evaluate(s, "Bash", "npm run build"); d.Behavior != BehaviorAllow || d.BypassSandbox {
+		t.Errorf("an agent-writable local rule widened the sandbox: %+v", d)
+	}
+
+	// The operator's own session grant is honoured.
+	addSessionAllow(s, PermissionRuleValue{
+		ToolName: "Bash", RuleContent: "npm run build", BypassSandbox: true,
+	})
+	if d := NewEngine().EvaluateForSession(s, permissionTestSessionID, "Bash", "npm run build"); d.Behavior != BehaviorAllow || !d.BypassSandbox {
+		t.Errorf("the operator's session bypass grant was dropped: %#v", d.Matched)
 	}
 }
 
@@ -740,18 +751,22 @@ func TestEngineProjectRulesNarrowButNeverPermit(t *testing.T) {
 }
 
 // The widening whitelist is what every sandbox-facing consumer consults, so it
-// is pinned directly: sources the operator controls may widen, anything else
-// may only narrow. A source added later must be listed deliberately.
+// is pinned directly: only the operator's session rules may widen, anything
+// else may only narrow. A source added later must be listed deliberately.
 func TestMayWidenSandboxIsAWhitelist(t *testing.T) {
-	for _, src := range []PermissionSource{SourceSession, SourceLocalSettings} {
+	for _, src := range []PermissionSource{SourceSession} {
 		if !MayWidenSandbox(src) {
 			t.Errorf("%s should be allowed to widen the sandbox", src)
 		}
 	}
-	for _, src := range []PermissionSource{SourceProjectSettings, PermissionSource("somethingNew"), ""} {
+	for _, src := range []PermissionSource{SourceLocalSettings, SourceProjectSettings, PermissionSource("somethingNew"), ""} {
 		if MayWidenSandbox(src) {
 			t.Errorf("%s must not be allowed to widen the sandbox", src)
 		}
+	}
+	// Local settings still permit: only the widening is withdrawn from them.
+	if !MayPermit(SourceLocalSettings) || !MayPermit(SourceSession) {
+		t.Error("local settings and session rules must still be able to permit")
 	}
 }
 

@@ -541,9 +541,11 @@ func ValidateApprovalUpdateForAction(kind, payloadJSON, sessionID string, update
 		return safety.PermissionUpdate{}, fmt.Errorf("persistent approvals use local settings")
 	}
 	// A command persists the server-proposed prefix amendment, or — when no
-	// prefix could be derived from it — the exact command. Both carry sandbox
-	// bypass: a remembered command may start outside the sandbox on a later
-	// call, which is the reason it was remembered.
+	// prefix could be derived from it — the exact command. Both record the
+	// requested sandbox bypass alongside the rule, but local settings live in
+	// a file the agent can write: that bit never widens the sandbox by itself
+	// (safety.MayWidenSandbox lets only the operator's session rules do so).
+	// The remembered command still answers ordinary approvals.
 	if strings.EqualFold(safety.CanonicalToolName(suggestion.PermissionToolName), "Bash") {
 		if len(safety.ProposedCommandPrefixAmendment(suggestion)) > 0 {
 			return validateCommandPrefixRule(suggestion, update)

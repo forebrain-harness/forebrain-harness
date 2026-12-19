@@ -76,8 +76,10 @@ func TestProposedCommandApprovalRulesRememberACommandCarryingAGlob(t *testing.T)
 	store := NewStore()
 	store.ReplaceRules(SourceLocalSettings, BehaviorAllow, rules)
 	engine := &Engine{}
-	if d := engine.EvaluateForSession(store, "", "Bash", command); d.Behavior != BehaviorAllow || !d.BypassSandbox {
+	if d := engine.EvaluateForSession(store, "", "Bash", command); d.Behavior != BehaviorAllow || d.Matched == nil {
 		t.Fatalf("the remembered command does not authorize itself: %+v", d)
+	} else if d.BypassSandbox {
+		t.Fatalf("an agent-writable local rule widened the sandbox: %+v", d)
 	}
 	// Everything the glob would have matched had it been read as a pattern.
 	for _, other := range []string{
@@ -180,24 +182,32 @@ func TestProposedCommandApprovalRulesRefuseNonClauseText(t *testing.T) {
 }
 
 // The rule that gets persisted must authorize the command the user saw and
-// nothing else.
+// nothing else. It persists to local settings, so the engine allows that one
+// command — without widening the sandbox, since local settings are
+// agent-writable — and no other command matches.
 func TestExactCommandRuleAuthorizesOnlyThatCommand(t *testing.T) {
 	command := "gofmt -w internal/a.go && rm -rf /tmp/x"
 	rules, ok := ProposedCommandApprovalRules(BuildToolApprovalSuggestion("Bash", map[string]any{"command": command}))
 	if !ok || len(rules) != 1 || rules[0].Command != command {
 		t.Fatalf("proposed rules = %+v, %v", rules, ok)
 	}
-	snap := snapshotWithRules(SourceLocalSettings, BehaviorAllow, rules[0])
-	if !SnapshotGrantsShellSandboxBypass(snap, command) {
-		t.Fatal("the remembered command did not authorize itself on the next call")
+	store := NewStore()
+	store.AddRule(SourceLocalSettings, BehaviorAllow, rules[0])
+	engine := NewEngine()
+	decision := engine.Evaluate(store, "Bash", command)
+	if decision.Behavior != BehaviorAllow || decision.Matched == nil {
+		t.Fatalf("the remembered command did not authorize itself on the next call: %+v", decision)
+	}
+	if decision.BypassSandbox {
+		t.Fatalf("a local settings rule widened the sandbox: %+v", decision)
 	}
 	for _, other := range []string{
 		"gofmt -w internal/a.go && rm -rf /tmp/x && rm -rf /tmp/y",
 		"gofmt -w internal/a.go",
 		"rm -rf /tmp/x",
 	} {
-		if SnapshotGrantsShellSandboxBypass(snap, other) {
-			t.Fatalf("exact rule leaked to %q", other)
+		if decision := engine.Evaluate(store, "Bash", other); decision.Matched != nil {
+			t.Fatalf("exact rule leaked to %q: %+v", other, decision)
 		}
 	}
 }
@@ -2034,8 +2044,19 @@ func snapshotWithRules(src PermissionSource, behavior PermissionBehavior, rules 
 	}
 }
 
+// sessionSnapshotWithRules builds a session-1 snapshot from a real Store: the
+// session source is the only one whose rules may widen the sandbox.
+func sessionSnapshotWithRules(rules ...PermissionRuleValue) Snapshot {
+	store := NewStore()
+	for _, rule := range rules {
+		rule.SessionID = permissionTestSessionID
+		store.AddRule(SourceSession, BehaviorAllow, rule)
+	}
+	return store.SnapshotForSession(permissionTestSessionID)
+}
+
 func TestSnapshotGrantsShellSandboxBypassHonoursRememberedPrefix(t *testing.T) {
-	snap := snapshotWithRules(SourceLocalSettings, BehaviorAllow, PermissionRuleValue{
+	snap := sessionSnapshotWithRules(PermissionRuleValue{
 		ToolName: "Bash", CommandPrefix: []string{"go", "test"}, BypassSandbox: true,
 	})
 	for _, cmd := range []string{
@@ -2053,7 +2074,7 @@ func TestSnapshotGrantsShellSandboxBypassHonoursRememberedPrefix(t *testing.T) {
 }
 
 func TestSnapshotGrantsShellSandboxBypassRequiresBypassCapability(t *testing.T) {
-	snap := snapshotWithRules(SourceLocalSettings, BehaviorAllow, PermissionRuleValue{
+	snap := sessionSnapshotWithRules(PermissionRuleValue{
 		ToolName: "Bash", CommandPrefix: []string{"go", "test"},
 	})
 	if SnapshotGrantsShellSandboxBypass(snap, "go test ./...") {
@@ -2062,25 +2083,37 @@ func TestSnapshotGrantsShellSandboxBypassRequiresBypassCapability(t *testing.T) 
 }
 
 func TestSnapshotGrantsShellSandboxBypassRefusesNonWideningSource(t *testing.T) {
-	snap := snapshotWithRules(SourceProjectSettings, BehaviorAllow, PermissionRuleValue{
-		ToolName: "Bash", CommandPrefix: []string{"go", "test"}, BypassSandbox: true,
-	})
-	if SnapshotGrantsShellSandboxBypass(snap, "go test ./...") {
-		t.Fatal("a repository-committed rule must not widen the sandbox")
+	for _, tc := range []struct {
+		name string
+		src  PermissionSource
+	}{
+		{"project", SourceProjectSettings},
+		{"local", SourceLocalSettings},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := snapshotWithRules(tc.src, BehaviorAllow, PermissionRuleValue{
+				ToolName: "Bash", CommandPrefix: []string{"go", "test"}, BypassSandbox: true,
+			})
+			if SnapshotGrantsShellSandboxBypass(snap, "go test ./...") {
+				t.Fatalf("a %s rule must not widen the sandbox", tc.name)
+			}
+		})
 	}
 }
 
 func TestSnapshotGrantsShellSandboxBypassRestrictionsWin(t *testing.T) {
 	for _, behavior := range []PermissionBehavior{BehaviorDeny, BehaviorAsk} {
-		snap := Snapshot{
-			Rules: map[PermissionSource]map[PermissionBehavior][]PermissionRuleValue{
-				SourceLocalSettings: {
-					BehaviorAllow: {{ToolName: "Bash", CommandPrefix: []string{"go", "test"}, BypassSandbox: true}},
-				},
-				SourceProjectSettings: {
-					behavior: {{ToolName: "Bash", RuleContent: "go test:*"}},
-				},
-			},
+		store := NewStore()
+		store.AddRule(SourceSession, BehaviorAllow, PermissionRuleValue{
+			ToolName: "Bash", CommandPrefix: []string{"go", "test"}, BypassSandbox: true,
+			SessionID: permissionTestSessionID,
+		})
+		store.AddRule(SourceProjectSettings, behavior, PermissionRuleValue{
+			ToolName: "Bash", RuleContent: "go test:*",
+		})
+		snap := store.SnapshotForSession(permissionTestSessionID)
+		if !snapshotRestrictsShellCommand(snap, "go test ./...") {
+			t.Fatalf("a %s restriction did not apply to the session widening", behavior)
 		}
 		if SnapshotGrantsShellSandboxBypass(snap, "go test ./...") {
 			t.Fatalf("a %s rule must refuse the bypass", behavior)
@@ -2092,7 +2125,7 @@ func TestSnapshotGrantsShellSandboxBypassRestrictionsWin(t *testing.T) {
 // status --short` is one shell call, and the snapshot must answer it the way
 // the engine does — clause by clause, with a known-safe clause carrying itself.
 func TestSnapshotGrantsShellSandboxBypassCoversCompoundCommands(t *testing.T) {
-	snap := snapshotWithRules(SourceLocalSettings, BehaviorAllow, PermissionRuleValue{
+	snap := sessionSnapshotWithRules(PermissionRuleValue{
 		ToolName: "Bash", CommandPrefix: []string{"git", "--no-pager", "add"}, BypassSandbox: true,
 	})
 	if !SnapshotGrantsShellSandboxBypass(snap, "git --no-pager add -A && git --no-pager status --short") {
@@ -2108,14 +2141,44 @@ func TestSnapshotGrantsShellSandboxBypassCoversCompoundCommands(t *testing.T) {
 
 // A restriction on any clause refuses the whole command, not just that clause.
 func TestSnapshotGrantsShellSandboxBypassRestrictedClauseRefusesCompound(t *testing.T) {
-	snap := Snapshot{Rules: map[PermissionSource]map[PermissionBehavior][]PermissionRuleValue{
-		SourceLocalSettings: {
-			BehaviorAllow: {{ToolName: "Bash", CommandPrefix: []string{"git", "--no-pager", "add"}, BypassSandbox: true}},
-			BehaviorDeny:  {{ToolName: "Bash", RuleContent: "git --no-pager push:*"}},
-		},
-	}}
+	store := NewStore()
+	store.AddRule(SourceSession, BehaviorAllow, PermissionRuleValue{
+		ToolName: "Bash", CommandPrefix: []string{"git", "--no-pager", "add"}, BypassSandbox: true,
+		SessionID: permissionTestSessionID,
+	})
+	store.AddRule(SourceLocalSettings, BehaviorDeny, PermissionRuleValue{
+		ToolName: "Bash", RuleContent: "git --no-pager push:*",
+	})
+	snap := store.SnapshotForSession(permissionTestSessionID)
 	if SnapshotGrantsShellSandboxBypass(snap, "git --no-pager add -A && git --no-pager push") {
 		t.Fatal("a denied clause must refuse the bypass for the whole command")
+	}
+}
+
+// The engine and the shell tool's own snapshot check agree on the compound
+// shape: covering every non-known-safe clause with session rules widens the
+// sandbox in both. This is the same command and the same clause coverage the
+// local-settings negative exercises, with the operator's session as the
+// source that is allowed to widen.
+func TestSessionCompoundRulesCanGrantSandboxBypass(t *testing.T) {
+	const command = "npm run build && go test ./..."
+	store := NewStore()
+	store.AddRule(SourceSession, BehaviorAllow, PermissionRuleValue{
+		ToolName: "Bash", CommandPrefix: []string{"npm", "run", "build"}, BypassSandbox: true,
+		SessionID: permissionTestSessionID,
+	})
+	store.AddRule(SourceSession, BehaviorAllow, PermissionRuleValue{
+		ToolName: "Bash", CommandPrefix: []string{"go", "test"}, BypassSandbox: true,
+		SessionID: permissionTestSessionID,
+	})
+
+	decision := NewEngine().EvaluateForSession(store, permissionTestSessionID, "Bash", command)
+	if decision.Behavior != BehaviorAllow || decision.Reason != "compound_shell_all_clauses_allowed" ||
+		decision.Matched == nil || !decision.BypassSandbox {
+		t.Fatalf("session compound decision = %+v", decision)
+	}
+	if !SnapshotGrantsShellSandboxBypass(store.SnapshotForSession(permissionTestSessionID), command) {
+		t.Fatal("the session snapshot did not grant the compound sandbox bypass")
 	}
 }
 

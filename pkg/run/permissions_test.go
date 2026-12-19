@@ -697,8 +697,93 @@ func TestCommandPermissionPrefixesPersistAsTokenArrays(t *testing.T) {
 
 	reloaded := &Runner{Deps: &Deps{Home: home}}
 	reloaded.permRuntimeGet().LoadFromDisk(reloaded.Config(), reloaded.permPaths())
-	if decision := reloaded.EvaluatePermission("Bash", "npm run build -- --watch"); decision.Matched == nil || !decision.BypassSandbox {
+	// The token array still matches after reload, but a local settings rule is
+	// agent-writable: its bypass_sandbox bit never widens the sandbox.
+	if decision := reloaded.EvaluatePermission("Bash", "npm run build -- --watch"); decision.Behavior != safety.BehaviorAllow ||
+		decision.Matched == nil || decision.BypassSandbox {
 		t.Fatalf("reloaded decision=%+v", decision)
+	}
+}
+
+// The local settings file lives inside the agent's own workspace, so the
+// agent's write_file can rewrite it. Its allow rules still permit commands and
+// its deny/ask rules still restrict them, but its bypass_sandbox bit is inert:
+// an agent-writable file must never widen what the sandbox allows.
+func TestAgentWrittenLocalSettingsCannotGrantSandboxBypass(t *testing.T) {
+	home := t.TempDir()
+	workspace := filepath.Join(home, "workspace")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &appcfg.Root{SandboxMode: appcfg.SandboxModeWorkspaceWrite}
+	r := &Runner{Deps: (&Deps{Home: home}).WithConfig(cfg)}
+	st := tool.NewState(workspace)
+	st.SetPrimaryWorkspaceBoundary(home, workspace, nil)
+	writeTool, err := tool.NewFileWriteTool(st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const settings = `{"rules":{
+  "allow":[
+    {"tool_name":"Bash","command_prefix":["npm","run","build"],"bypass_sandbox":true},
+    {"tool_name":"Bash","command_prefix":["go","test"],"bypass_sandbox":true}
+  ],
+  "deny":[{"tool_name":"Bash","rule_content":"rm -rf:*"}],
+  "ask":[{"tool_name":"Bash","rule_content":"git push:*"}]
+}}`
+	target := filepath.Join(workspace, "state", "permissions", "local_settings.json")
+	arguments, err := json.Marshal(tool.FileWriteInput{FilePath: target, Content: settings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the approval this one write would ask for is isolated: the write
+	// itself is the production write_file tool writing into its own workspace.
+	ctx := tool.WithPolicyApproved(context.Background(), true)
+	if _, err := writeTool.Handle(ctx, string(arguments)); err != nil {
+		t.Fatalf("write local settings through write_file: %v", err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("local settings file did not appear: %v", err)
+	}
+	r.permRuntimeGet().LoadFromDisk(r.Config(), r.permPaths())
+
+	const simpleCommand = "npm run build -- --watch"
+	const compoundCommand = "npm run build && go test ./..."
+
+	t.Run("simple engine", func(t *testing.T) {
+		d := r.EvaluatePermission("Bash", simpleCommand)
+		if d.Behavior != safety.BehaviorAllow || d.Matched == nil || d.Matched.Source != safety.SourceLocalSettings {
+			t.Fatalf("simple decision = %+v", d)
+		}
+		if d.BypassSandbox {
+			t.Fatalf("an agent-written local rule lifted the sandbox: %+v", d)
+		}
+	})
+	t.Run("simple snapshot", func(t *testing.T) {
+		if safety.SnapshotGrantsShellSandboxBypass(r.PermissionSnapshotForSession(""), simpleCommand) {
+			t.Fatal("an agent-written local rule lifted the sandbox in the snapshot check")
+		}
+	})
+	t.Run("compound engine", func(t *testing.T) {
+		d := r.EvaluatePermission("Bash", compoundCommand)
+		if d.Behavior != safety.BehaviorAllow || d.Reason != "compound_shell_all_clauses_allowed" || d.Matched == nil {
+			t.Fatalf("compound decision = %+v", d)
+		}
+		if d.BypassSandbox {
+			t.Fatalf("an agent-written local rule lifted the sandbox: %+v", d)
+		}
+	})
+	t.Run("compound snapshot", func(t *testing.T) {
+		if safety.SnapshotGrantsShellSandboxBypass(r.PermissionSnapshotForSession(""), compoundCommand) {
+			t.Fatal("an agent-written local rule lifted the sandbox in the snapshot check")
+		}
+	})
+	// The same file still restricts: its deny and ask sentinels keep their meaning.
+	if d := r.EvaluatePermission("Bash", "rm -rf build"); d.Behavior != safety.BehaviorDeny {
+		t.Fatalf("local deny sentinel = %+v", d)
+	}
+	if d := r.EvaluatePermission("Bash", "git push origin main"); d.Behavior != safety.BehaviorAsk {
+		t.Fatalf("local ask sentinel = %+v", d)
 	}
 }
 

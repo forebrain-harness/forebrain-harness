@@ -121,8 +121,8 @@ func TestCompleteSurfaceToolApprovalDecisionAppliesPermissionUpdate(t *testing.T
 	if got.Status != state.ActionApproved {
 		t.Fatalf("expected approved action, got %s", got.Status)
 	}
-	if d := runner.EvaluatePermission("Bash", "go test ./..."); d.Behavior != safety.BehaviorAllow || !d.BypassSandbox {
-		t.Fatalf("expected current runner to trust the approved command, got %+v", d)
+	if d := runner.EvaluatePermission("Bash", "go test ./..."); d.Behavior != safety.BehaviorAllow || d.Matched == nil || d.BypassSandbox {
+		t.Fatalf("expected current runner to trust the approved command without widening it, got %+v", d)
 	}
 	if d := runner.EvaluatePermission("Bash", "npm run test"); d.Matched != nil || d.BypassSandbox {
 		t.Fatalf("approval widened to a different command: %+v", d)
@@ -909,8 +909,8 @@ func TestSurfaceApprovalSinkAllowPrefixBuildsUpdateAndAppliesIt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("completeSurfaceToolApprovalDecision error: %v", err)
 	}
-	if d := runner.EvaluatePermission("Bash", "go test ./..."); d.Behavior != safety.BehaviorAllow || !d.BypassSandbox {
-		t.Fatalf("expected approved command to be trusted, got %+v", d)
+	if d := runner.EvaluatePermission("Bash", "go test ./..."); d.Behavior != safety.BehaviorAllow || d.Matched == nil || d.BypassSandbox {
+		t.Fatalf("expected approved command to be trusted without widening, got %+v", d)
 	}
 	if d := runner.EvaluatePermission("Bash", "npm run test"); d.Matched != nil || d.BypassSandbox {
 		t.Fatalf("approval widened to a different command: %+v", d)
@@ -7357,16 +7357,17 @@ func TestCharacterizationApprovalRememberToLocalSettings(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(s.home(), "workspace", "state", "permissions", "local_settings.json")); err != nil {
 		t.Fatalf("expected persisted local settings file: %v", err)
 	}
-	if d := s.runner().EvaluatePermission("Bash", "echo hi"); d.Behavior != safety.BehaviorAllow || !d.BypassSandbox {
+	if d := s.runner().EvaluatePermission("Bash", "echo hi"); d.Behavior != safety.BehaviorAllow || d.Matched == nil || d.BypassSandbox {
 		t.Fatalf("runner does not trust the just-granted command: %+v", d)
 	}
 
-	// Second, independent turn: same escalated shell call, new sequencedLLM
-	// (the first is exhausted), same session. If the grant from the first
-	// turn works, this must run straight through — no second approval wait.
+	// Second, independent turn: same shell call, new sequencedLLM (the first is
+	// exhausted), same session. The persisted local rule covers the ordinary
+	// call, so it must run straight through — no second approval wait. An
+	// explicit escalation still has to ask, which the run tests cover.
 	toolArgs, err := json.Marshal(map[string]string{
 		"command": "echo hi", "description": "probe again",
-		"sandbox_permissions": "require_escalated", "justification": "characterization test",
+		"sandbox_permissions": "use_default", "justification": "characterization test",
 	})
 	if err != nil {
 		t.Fatalf("marshal tool args: %v", err)

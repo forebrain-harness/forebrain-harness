@@ -186,12 +186,18 @@ func TestPowerShellSafetyAllowsReadOnlyCommandsAndCommonParameters(t *testing.T)
 }
 
 // shellRuntimeWithRules builds a shell runtime whose permission snapshot holds
-// local-settings rules, the way one lands there after the user answers "don't
-// ask again for commands that start with ...".
-func shellRuntimeWithRules(t *testing.T, rules ...safety.PermissionRuleValue) (*State, *AgentToolRuntime) {
+// rules of the given source, the way one lands there after the user answers
+// "don't ask again for commands that start with ...". Session rules belong to
+// session-1, the session the shell is invoked in below.
+func shellRuntimeWithRules(t *testing.T, src safety.PermissionSource, rules ...safety.PermissionRuleValue) (*State, *AgentToolRuntime) {
 	t.Helper()
 	store := safety.NewStore()
-	store.ReplaceRules(safety.SourceLocalSettings, safety.BehaviorAllow, rules)
+	for i := range rules {
+		if src == safety.SourceSession {
+			rules[i].SessionID = "session-1"
+		}
+		store.AddRule(src, safety.BehaviorAllow, rules[i])
+	}
 	return NewState(t.TempDir()), &AgentToolRuntime{
 		Cfg:                          &appcfg.Root{SandboxMode: appcfg.SandboxModeWorkspaceWrite},
 		PermissionSnapshot:           store.Snapshot,
@@ -205,7 +211,7 @@ func runShellForSandboxReason(t *testing.T, st *State, rt *AgentToolRuntime, com
 	if err != nil {
 		t.Fatalf("NewShellTool: %v", err)
 	}
-	ctx := WithToolCompletionCapture(context.Background())
+	ctx := llm.WithAgentSessionID(WithToolCompletionCapture(context.Background()), "session-1")
 	if _, err := tool.Handle(ctx, `{"command":`+mustJSON(t, command)+`,"timeout_ms":20000}`); err != nil {
 		t.Fatalf("shell handle: %v", err)
 	}
@@ -217,23 +223,33 @@ func runShellForSandboxReason(t *testing.T, st *State, rt *AgentToolRuntime, com
 	return strings.TrimSpace(reason)
 }
 
-// A persisted "don't ask again for commands that start with `go test`" carries
-// bypass_sandbox. When that grant is not applied the command is sandboxed, the
-// sandbox denies it, and the escalation prompt asks the user to grant the rule
-// they already granted — on every call.
-func TestRememberedPrefixApprovalRunsTheCommandUnsandboxed(t *testing.T) {
-	st, rt := shellRuntimeWithRules(t, safety.PermissionRuleValue{
+// The local settings file lives in the agent's own workspace, which the agent
+// can write, so its bypass_sandbox bit is inert: the remembered `go env` rule
+// allows the command but leaves it inside the sandbox.
+func TestLocalRememberedPrefixApprovalStaysSandboxed(t *testing.T) {
+	st, rt := shellRuntimeWithRules(t, safety.SourceLocalSettings, safety.PermissionRuleValue{
+		ToolName: "Bash", CommandPrefix: []string{"go", "env"}, BypassSandbox: true,
+	})
+	if got := runShellForSandboxReason(t, st, rt, "go env GOCACHE"); got == "require_escalated" {
+		t.Fatalf("an agent-writable local rule lifted the sandbox: sandbox_reason=%q", got)
+	}
+}
+
+// The operator's own session rule is the source that may lift the sandbox: a
+// persisted session prefix approval still starts the command outside it.
+func TestSessionRememberedPrefixApprovalRunsTheCommandUnsandboxed(t *testing.T) {
+	st, rt := shellRuntimeWithRules(t, safety.SourceSession, safety.PermissionRuleValue{
 		ToolName: "Bash", CommandPrefix: []string{"go", "env"}, BypassSandbox: true,
 	})
 	if got := runShellForSandboxReason(t, st, rt, "go env GOCACHE"); got != "require_escalated" {
-		t.Fatalf("remembered approval did not lift the sandbox: sandbox_reason=%q", got)
+		t.Fatalf("remembered session approval did not lift the sandbox: sandbox_reason=%q", got)
 	}
 }
 
 // The grant is per-rule: a command the remembered prefix does not cover stays
 // contained.
 func TestUnrelatedCommandStaysSandboxed(t *testing.T) {
-	st, rt := shellRuntimeWithRules(t, safety.PermissionRuleValue{
+	st, rt := shellRuntimeWithRules(t, safety.SourceSession, safety.PermissionRuleValue{
 		ToolName: "Bash", CommandPrefix: []string{"go", "env"}, BypassSandbox: true,
 	})
 	if got := runShellForSandboxReason(t, st, rt, "echo hello"); got == "require_escalated" {

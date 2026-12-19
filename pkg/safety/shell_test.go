@@ -17,12 +17,12 @@ import (
 // for approval again on every call.
 func TestEngineAllowRuleSandboxBypassSurvivesEarlierMatchingRule(t *testing.T) {
 	s := NewStore()
-	s.AddRule(SourceLocalSettings, BehaviorAllow, PermissionRuleValue{ToolName: "Bash", RuleContent: "go build:*"})
-	s.AddRule(SourceLocalSettings, BehaviorAllow, PermissionRuleValue{
+	addSessionAllow(s, PermissionRuleValue{ToolName: "Bash", RuleContent: "go build:*"})
+	addSessionAllow(s, PermissionRuleValue{
 		ToolName: "Bash", CommandPrefix: []string{"go", "build"}, BypassSandbox: true,
 	})
 
-	d := NewEngine().Evaluate(s, "Bash", "go build ./...")
+	d := NewEngine().EvaluateForSession(s, permissionTestSessionID, "Bash", "go build ./...")
 	if d.Behavior != BehaviorAllow {
 		t.Fatalf("behavior = %q, want allow", d.Behavior)
 	}
@@ -50,7 +50,7 @@ func TestEngineAllowRuleWithoutBypassStaysSandboxed(t *testing.T) {
 // the real work no longer defeats a remembered approval for that work.
 func TestEngineKnownSafeClauseDoesNotDefeatAllowRule(t *testing.T) {
 	s := NewStore()
-	s.AddRule(SourceLocalSettings, BehaviorAllow, PermissionRuleValue{
+	addSessionAllow(s, PermissionRuleValue{
 		ToolName: "Bash", CommandPrefix: []string{"go", "test"}, BypassSandbox: true,
 	})
 	e := NewEngine()
@@ -60,7 +60,7 @@ func TestEngineKnownSafeClauseDoesNotDefeatAllowRule(t *testing.T) {
 		"pwd && go test ./...",
 		"cd /repo && git status && go test ./...",
 	} {
-		d := e.Evaluate(s, "Bash", command)
+		d := e.EvaluateForSession(s, permissionTestSessionID, "Bash", command)
 		if d.Behavior != BehaviorAllow || !d.BypassSandbox {
 			t.Errorf("%s: decision = %+v (reason %q), want allow with bypass", command, d, d.Reason)
 		}

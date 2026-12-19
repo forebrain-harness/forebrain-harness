@@ -852,8 +852,8 @@ func TestGatewayExecPolicyDecisionOnlyAppliesProposedAmendment(t *testing.T) {
 		t.Fatal(err)
 	}
 	decision := runner.EvaluatePermission("Bash", "go test ./pkg/tui -run TestX")
-	if decision.Behavior != safety.BehaviorAllow || !decision.BypassSandbox || decision.Matched == nil {
-		t.Fatalf("expected persisted proposed amendment, got %+v", decision)
+	if decision.Behavior != safety.BehaviorAllow || decision.BypassSandbox || decision.Matched == nil {
+		t.Fatalf("expected the persisted proposed amendment to allow without widening, got %+v", decision)
 	}
 }
 
@@ -937,7 +937,7 @@ func TestGatewayRememberDecisionPersistsTheExactCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	decision := runner.EvaluatePermission("Bash", command)
-	if decision.Behavior != safety.BehaviorAllow || !decision.BypassSandbox || decision.Matched == nil {
+	if decision.Behavior != safety.BehaviorAllow || decision.BypassSandbox || decision.Matched == nil {
 		t.Fatalf("remembered command was not applied: %+v", decision)
 	}
 	if other := runner.EvaluatePermission("Bash", command+" && rm -rf /tmp/x"); other.Matched != nil {
@@ -974,7 +974,9 @@ func TestGatewayRememberDecisionRejectsToolsWithNothingProposed(t *testing.T) {
 }
 
 // An allow rule that carries no sandbox bypass still produces an escalation
-// prompt. Upgrading it is the point of that prompt, so the choice stays.
+// prompt. Upgrading it is the point of that prompt, so the choice stays — the
+// persisted local rule allows the command without widening the sandbox, since
+// local settings are agent-writable.
 func TestGatewayExecPolicyDecisionAllowsUpgradingAMatchedAllowRule(t *testing.T) {
 	runner := &run.Runner{Deps: &run.Deps{Home: t.TempDir()}}
 	runner.ApplyPermissionUpdate(safety.PermissionUpdate{
@@ -990,8 +992,9 @@ func TestGatewayExecPolicyDecisionAllowsUpgradingAMatchedAllowRule(t *testing.T)
 	); err != nil {
 		t.Fatal(err)
 	}
-	if decision := runner.EvaluatePermission("Bash", "go test ./..."); !decision.BypassSandbox {
-		t.Fatalf("the escalation the user approved was not persisted: %+v", decision)
+	if decision := runner.EvaluatePermission("Bash", "go test ./..."); decision.Behavior != safety.BehaviorAllow ||
+		decision.Matched == nil || decision.BypassSandbox {
+		t.Fatalf("local rule did not allow the command without widening it: %+v", decision)
 	}
 }
 

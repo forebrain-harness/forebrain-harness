@@ -148,13 +148,14 @@ func NewShellTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
 			// pre-rewrite form. Fail-open: on any doubt cmd is unchanged.
 			rewriteResult := rewriteShellCommand(ctx, cmd)
 			cmd = rewriteResult.Command
-			// A persisted approval that carries bypass_sandbox is applied here as
-			// well as in the tool-permission middleware, and against the rewritten
-			// command the rule was derived from. The middleware's answer travels in
-			// a context flag; when it does not arrive the command runs sandboxed,
-			// the sandbox denies it, and the escalation prompt asks for the rule
-			// the user already persisted. Asking the snapshot directly makes the
-			// remembered grant the thing that ends that loop.
+			// A session-scoped approval that carries bypass_sandbox is applied here
+			// as well as in the tool-permission middleware, and against the
+			// rewritten command the rule was derived from. The middleware's answer
+			// travels in a context flag; when it does not arrive the command runs
+			// sandboxed, the sandbox denies it, and the escalation prompt asks for
+			// the rule the user already persisted. Asking the snapshot directly
+			// makes the operator's remembered grant the thing that ends that loop;
+			// a local settings rule, in a file the agent can write, never widens.
 			if !sandboxBypassApproved && in.SandboxPermissions == safety.SandboxPermissionsUseDefault &&
 				safety.SnapshotGrantsShellSandboxBypass(permissionSnapshotForContext(ctx, st, rt), cmd) {
 				sandboxBypassApproved = true

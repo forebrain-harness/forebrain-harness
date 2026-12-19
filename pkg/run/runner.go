@@ -544,6 +544,13 @@ func (r *Runner) actionHook(ctx context.Context, kind string, payload any) (stri
 	// and by the scope they pick: a turn grant binds to the child's own run ID,
 	// which is why nothing here has to narrow it after the fact.
 	forceToolApproval := exitPlanMode || payloadForcesToolApproval(pay)
+	// A call that explicitly asks to widen the sandbox can only be answered by
+	// an allow rule from a source that is allowed to widen it (see
+	// safety.MayWidenSandbox): a persisted local settings rule still permits
+	// the command, but must not stand in for the operator's widening decision.
+	requestedSandboxPermissions := safety.SandboxPermissions(payloadString(pay, "sandbox_permissions"))
+	sandboxWideningRequested := requestedSandboxPermissions == safety.SandboxPermissionsRequireEscalated ||
+		requestedSandboxPermissions == safety.SandboxPermissionsWithAdditionalPermissions
 	snapshot := r.PermissionSnapshotForSession(tool.ConversationSessionIDFromContext(ctx))
 	approvalPolicy := snapshot.ApprovalPolicy
 	sessionCfg := safety.ConfigForSnapshot(r.Config(), snapshot)
@@ -579,7 +586,9 @@ func (r *Runner) actionHook(ctx context.Context, kind string, payload any) (stri
 		case safety.BehaviorDeny:
 			return "", false, formatPermissionDenyError(decision, kind, pay)
 		case safety.BehaviorAllow:
-			if !exitPlanMode && (!forceToolApproval || decision.Matched != nil) {
+			matchedSourceMayWiden := decision.Matched != nil && safety.MayWidenSandbox(decision.Matched.Source)
+			if !exitPlanMode && (!forceToolApproval || decision.Matched != nil) &&
+				(!sandboxWideningRequested || matchedSourceMayWiden) {
 				if isRequestPermissions {
 					tool.CapturePolicyApprovalReason(ctx, requestPermissionsApprovalExemptionReason(decision))
 				}

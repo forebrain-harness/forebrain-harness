@@ -557,8 +557,12 @@ func BuildToolApprovalSuggestion(toolName string, toolInput any) ToolApprovalSug
 			PermissionToolName: "Bash",
 			PermissionInput:    cmd,
 			ExactRuleContent:   cmd,
-			// Persisted command amendments are explicit trust decisions. A
-			// matching command may start outside the sandbox on later calls.
+			// Persisted command amendments are explicit trust decisions: the
+			// approval records that the user agreed to the command. Whether a
+			// rule may lift the sandbox on later calls is decided by its
+			// source at evaluation time (MayWidenSandbox) — a local settings
+			// rule, in a file the agent can write, carries the bit but never
+			// widens the sandbox.
 			BypassSandbox: true,
 		}
 		if content := effectivePrefixRuleContent(toolInputPrefixRule(toolInput), cmd); content != "" {

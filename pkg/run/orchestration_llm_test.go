@@ -4079,51 +4079,103 @@ const goTestPrefixSettings = `{"rules":{"allow":[
 ],"ask":[],"deny":[]}}`
 
 // The sandbox-denied escalation prompt is forced (force_tool_approval), so the
-// only thing that can stop it repeating is the remembered rule being matched.
-func TestSandboxEscalationDoesNotRepromptForARememberedPrefix(t *testing.T) {
-	r, _ := runnerWithLocalSettings(t, goTestPrefixSettings)
-	payload := map[string]any{
-		"command":               "go test ./internal/agentrun ./internal/tui ./internal/clifacade",
-		"sandbox_permissions":   "require_escalated",
-		"justification":         "command failed; retry without sandbox?",
-		"force_tool_approval":   true,
-		"approval_reason":       "sandbox_denied",
-		"sandbox_denial_reason": "command failed; retry without sandbox?",
-	}
-	id, pending, err := r.actionHook(context.Background(), "shell", payload)
-	if err != nil || pending || id != "" {
-		t.Fatalf("remembered `go test` approval still prompted: id=%q pending=%v err=%v", id, pending, err)
+// only thing that can stop it repeating is a rule from a source allowed to
+// widen the sandbox. The local settings file sits in the agent's own
+// workspace, so its rules — prefix or exact — may not answer a forced
+// sandbox widening: every cell has to reach a pending approval.
+func TestLocalSettingsCannotAnswerForcedSandboxWidening(t *testing.T) {
+	const prefixCommand = "go test ./internal/agentrun ./internal/tui ./internal/clifacade"
+	const exactCommand = "gofmt -w internal/a.go && go mod tidy"
+	const exactCommandSettings = `{"rules":{"allow":[
+      {"tool_name":"Bash","rule_content":"gofmt -w internal/a.go && go mod tidy","bypass_sandbox":true}
+    ],"ask":[],"deny":[]}}`
+	for _, tc := range []struct {
+		name               string
+		command            string
+		otherCommand       string
+		settings           string
+		sandboxPermissions safety.SandboxPermissions
+	}{
+		{"prefix/require_escalated", prefixCommand, "", goTestPrefixSettings, safety.SandboxPermissionsRequireEscalated},
+		{"prefix/with_additional_permissions", prefixCommand, "", goTestPrefixSettings, safety.SandboxPermissionsWithAdditionalPermissions},
+		{"exact/require_escalated", exactCommand, "gofmt -w internal/b.go", exactCommandSettings, safety.SandboxPermissionsRequireEscalated},
+		{"exact/with_additional_permissions", exactCommand, "gofmt -w internal/b.go", exactCommandSettings, safety.SandboxPermissionsWithAdditionalPermissions},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := runnerWithLocalSettings(t, tc.settings)
+			ctx := llm.WithAgentSessionID(context.Background(), "session-1")
+			db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Close() })
+			ensureRunSessions(t, db, "session-1")
+			r.Deps.Actions = &state.ActionService{DB: db}
+			payload := map[string]any{
+				"command":               tc.command,
+				"sandbox_permissions":   string(tc.sandboxPermissions),
+				"justification":         "command failed; retry without sandbox?",
+				"force_tool_approval":   true,
+				"approval_reason":       "sandbox_denied",
+				"sandbox_denial_reason": "command failed; retry without sandbox?",
+			}
+			if tc.sandboxPermissions == safety.SandboxPermissionsWithAdditionalPermissions {
+				// The shape the shell tool's network-scoped retry uses.
+				payload["additional_permissions"] = &safety.RequestPermissionProfile{
+					Network: safety.NewNetworkPermissionProfile(true),
+				}
+				payload["scoped_sandbox_retry"] = true
+			}
+			id, pending, err := r.actionHook(ctx, "shell", payload)
+			if err != nil || !pending || id == "" {
+				t.Fatalf("local settings answered a forced sandbox widening: id=%q pending=%v err=%v", id, pending, err)
+			}
+			if _, err := r.Actions.Get(ctx, id); err != nil {
+				t.Fatalf("pending action was not created: %v", err)
+			}
+			// An exact rule still names one command; anything else is a fresh decision.
+			if tc.otherCommand != "" {
+				if d := r.evaluateToolPermission("", "shell", map[string]any{"command": tc.otherCommand}); d.Matched != nil {
+					t.Fatalf("exact rule leaked to another command: %+v", d)
+				}
+			}
+		})
 	}
 }
 
-// A compound command derives no prefix, so it is remembered as itself. That
-// rule has to end the same escalation prompt a prefix rule does — otherwise
-// remembering it changed nothing the user can see.
-func TestSandboxEscalationDoesNotRepromptForARememberedExactCommand(t *testing.T) {
-	command := "gofmt -w internal/a.go && go mod tidy"
-	r, _ := runnerWithLocalSettings(t, `{"rules":{"allow":[
-      {"tool_name":"Bash","rule_content":"gofmt -w internal/a.go && go mod tidy","bypass_sandbox":true}
-    ],"ask":[],"deny":[]}}`)
-	id, pending, err := r.actionHook(context.Background(), "shell", map[string]any{
-		"command":               command,
-		"sandbox_permissions":   "require_escalated",
-		"justification":         "command failed; retry without sandbox?",
-		"force_tool_approval":   true,
-		"approval_reason":       "sandbox_denied",
-		"sandbox_denial_reason": "command failed; retry without sandbox?",
-	})
-	if err != nil || pending || id != "" {
-		t.Fatalf("remembered exact command still prompted: id=%q pending=%v err=%v", id, pending, err)
-	}
-	// The rule names one command; anything else is still a fresh decision.
-	if d := r.evaluateToolPermission("", "shell", map[string]any{"command": "gofmt -w internal/b.go"}); d.Matched != nil {
-		t.Fatalf("exact rule leaked to another command: %+v", d)
+// A forced approval that is not asking to widen the sandbox — a dangerous
+// shell, say — is still answered by a matched local settings rule: the rule
+// permits the command, and only its widening bit is inert.
+func TestLocalSettingsAllowStillAnswersNonSandboxForcedApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		sandboxPermissions string
+	}{
+		{"omitted", ""},
+		{"use_default", string(safety.SandboxPermissionsUseDefault)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := runnerWithLocalSettings(t, goTestPrefixSettings)
+			payload := map[string]any{
+				"command":             "go test ./...",
+				"force_tool_approval": true,
+				"approval_reason":     "dangerous_shell_syntax",
+			}
+			if tc.sandboxPermissions != "" {
+				payload["sandbox_permissions"] = tc.sandboxPermissions
+			}
+			id, pending, err := r.actionHook(context.Background(), "shell", payload)
+			if err != nil || pending || id != "" {
+				t.Fatalf("local matched allow must still answer a non-widening forced approval: id=%q pending=%v err=%v", id, pending, err)
+			}
+		})
 	}
 }
 
 // The rule a "don't ask again" approval persists is derived from the command
 // the shell tool actually runs, which for git is the rewritten form. Evaluating
-// only what the model typed can never match it.
+// only what the model typed can never match it. The rule lands in local
+// settings, so it allows the command without widening the sandbox.
 func TestRewrittenShellCommandMatchesTheRememberedRule(t *testing.T) {
 	r, _ := runnerWithLocalSettings(t, `{"rules":{"allow":[
       {"tool_name":"Bash","command_prefix":["git","--no-pager","add"],"bypass_sandbox":true}
@@ -4132,8 +4184,8 @@ func TestRewrittenShellCommandMatchesTheRememberedRule(t *testing.T) {
 	if decision.Behavior != safety.BehaviorAllow || decision.Matched == nil {
 		t.Fatalf("`git add -A` did not match the remembered `git --no-pager add` rule: %+v", decision)
 	}
-	if !decision.BypassSandbox {
-		t.Fatal("matched rule did not carry its sandbox bypass")
+	if decision.BypassSandbox {
+		t.Fatal("an agent-writable local rule widened the sandbox")
 	}
 }
 
@@ -4200,8 +4252,8 @@ func TestRememberedRuleAppliesOnTheFirstAttemptWithASandbox(t *testing.T) {
 		if decision.Behavior != safety.BehaviorAllow || decision.Matched == nil {
 			t.Fatalf("%q did not match the remembered rule: %+v", command, decision)
 		}
-		if !decision.BypassSandbox {
-			t.Fatalf("%q was allowed without the sandbox bypass its rule carries: %+v", command, decision)
+		if decision.BypassSandbox {
+			t.Fatalf("%q was allowed with a sandbox bypass a local rule cannot grant: %+v", command, decision)
 		}
 	}
 }

@@ -764,15 +764,18 @@ func normalizeMode(m PermissionMode) PermissionMode {
 // The engine answers the same question during evaluation, but that answer
 // reaches the shell tool as a context flag set by the tool-permission
 // middleware. The tool asks again, from the snapshot it already holds, so that
-// a persisted "don't ask again for commands that start with ..." keeps lifting
-// the sandbox even when the flag did not survive the call path. Without it the
-// command is sandboxed, the sandbox denies it, and the escalation prompt asks
-// the user to grant the very rule they already granted — on every call.
+// an operator's session-scoped "don't ask again for commands that start with
+// ..." keeps lifting the sandbox even when the flag did not survive the call
+// path. Without it the command is sandboxed, the sandbox denies it, and the
+// escalation prompt asks the user to grant the very rule they already granted
+// — on every call.
 //
 // Restrictions win: a deny or ask rule from any source, matched the way the
-// engine matches restrictions, refuses the bypass outright. Only a source the
-// operator controls may widen (MayWidenSandbox), which is what keeps a rule
-// committed to a repository from escalating itself on checkout.
+// engine matches restrictions, refuses the bypass outright. Only the
+// operator's own session rules may widen (MayWidenSandbox): a rule committed
+// to a repository must not escalate itself on checkout, and local settings
+// live in a file inside the agent's workspace that the agent can write, so
+// their bypass bit stays inert.
 // A compound command is answered clause by clause, the way the engine answers
 // it: every clause must be covered, and a known-safe clause covers itself.
 // Without that, one `&& git status` behind the remembered command means no
