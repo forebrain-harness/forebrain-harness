@@ -1,5 +1,9 @@
 # Plan 540: 引擎支持 `/btw` 旁路提问，并提供 REST 接口
 
+- **Generated and delivered by**: zcode-start-plan-global/GLM-5.4@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -7,7 +11,7 @@
 > in `plans/README.md` — unless a reviewer dispatched you and told you they
 > maintain the index.
 >
-> **Drift check (run first)**: `git diff --stat 69b3e3d5..HEAD -- <in-scope
+> **Drift check (run first)**: `git diff --stat d2164956..HEAD -- <in-scope
 > paths>` 加 `git status --porcelain -- <in-scope paths>`，再逐条确认下面的
 > 内容锚；**行号漂移不算，内容不一致才算 STOP**：
 >
@@ -21,7 +25,7 @@
 > grep -c 'chatSessions.Post("/:id/compact", s.batchReadOnly(s.handleSessionCompact))' pkg/gateway/api_routes.go  # 实测 1
 > grep -c 'core.SetPromptSuggestions(gw.promptSuggestionConfig())' pkg/gateway/serve_run.go           # 实测 1
 > grep -c 'turn.WithPromptSuggestions(s.promptSuggestionConfig(cfg.EffectiveFeatures().PromptSuggestions)),' pkg/tui/notify.go  # 实测 1
-> ls pkg/run/side_question.go pkg/turn/side_question.go pkg/process/side_question.go pkg/gateway/btw_api.go pkg/tui/btw_fallback.go pkg/tui/btw_fallback_test.go 2>&1 | grep -c 'No such file'  # 实测 6（六个新文件都还不存在）
+> ls pkg/run/side_question.go pkg/run/side_question_test.go pkg/turn/side_question.go pkg/turn/side_question_test.go pkg/process/side_question.go pkg/process/side_question_test.go pkg/gateway/btw_api.go pkg/gateway/btw_api_test.go pkg/tui/btw_fallback.go pkg/tui/btw_fallback_test.go 2>&1 | grep -c 'No such file'  # 实测 10（五个生产文件、五个测试文件都还不存在）
 > ```
 
 ## Status
@@ -33,8 +37,20 @@
 - **Depends on**: none（`plans/541-btw-tui-panel.md` 与 `plans/542-btw-web-vscode-panel.md`
   依赖本计划）
 - **Category**: direction
-- **Planned at**: commit `69b3e3d5`（dev），2026-12-19
-- **Dry run（2026-12-19，`git archive 69b3e3d5` 的干净导出树，零工作区写入；三份计划按文档
+- **Planned at**: commit `d2164956`（dev），2026-12-19（review 1 后重钉基线）
+- **Review 1（2026-12-19）修订**：把 Step 2 的 `Context` 字段前移，关掉输出上限续写，给请求加
+  660 秒期限；修正文本＋工具调用分类、board 的 map 生命周期、历史中部／孤立工具消息投影、
+  transcript 未修改断言；终端文本回退改走现成的可取消 dispatcher；删掉三条已经修复的 gateway
+  豁免与两条 `\|` 假绿命令。**这些修订没有在工作区实施，下面的原稿 dry-run 不是修订稿的绿灯。**
+- **Review 2（2026-12-19）修订**：`RunnerForSession` 改为普通 turn 共用的 `RunnerForTurn`，杜绝
+  项目解析失败时回退 base runner；gateway 在精确 `/btw` 路径读取持久化 `fb_sessions.source`，
+  Workshop 不再只靠前构造 Context 就声称安全；成功夹具改绑真实项目，并增加无项目、目录丢失、
+  runner 构建失败三类 provider 零请求负例。
+- **Review 3（2026-12-19，定点实跑 PASS）**：干净 `git archive d2164956` 上 30/30 编辑块全部应用；
+  `gofmt`、`go build ./...`、`go vet ./...` 通过；process SideQuestion 6/6、gateway 2/2、四包
+  `SideQuestion|Btw`、gateway 全包，以及 architecture/run/turn/process/appserver/tui 全量均通过。
+  最后一轮只补了 `pkg/state` import、持久化项目绑定和 `SetConfig(nil)` 的确定性故障注入（随后恢复）。
+- **原稿 dry run（2026-12-19，`git archive 69b3e3d5` 的干净导出树，零工作区写入；三份计划按文档
   顺序 540 → 541 → 542 回放后一起跑）**：`gofmt -l cmd pkg` 空；`go build -tags fts5 ./...`、
   `go vet -tags fts5 ./...` exit 0；`go test -tags fts5 -count=1 ./pkg/architecture ./pkg/run
   ./pkg/turn ./pkg/process ./pkg/appserver ./pkg/tui ./cmd/...` 全 ok（`./pkg/tui` 约 235 秒）；
@@ -117,6 +133,9 @@ JS，可以直接读）。下面是我对它的归纳，用于对齐行为；**�
   一条；三端的面板都是独占的，堆叠没有可见的收益。
 - **渠道适配器不提供 `/btw`。** 没有面板可以展示旁路回答；渠道里未提供的内建命令本来就
   作为纯文本透传给模型（`passesUnsupportedCommandsThrough`，owner 2026-12-09）。
+- **Skill Workshop 不把 `/btw` 当旁路命令。** `turn.Context.SessionSource` 已经是
+  `workshop`，`execBtw` 在这里返回 unhandled，让这行继续走 Workshop 原有的 skill turn；
+  ChatView 与 VS Code 的 `webchat` 不受影响。
 - **不在本批计划里**：`f` fork（需要三端共用的"把一段问答提升为会话分支"的引擎原语）、
   在子 agent 的视图里提问、VS Code 端把历史落盘、`btwUseCount` 与忙碌 30 秒的提示。都记在
   Maintenance notes。
@@ -225,8 +244,15 @@ chat socket 是串行的：一轮 turn 在读循环里同步跑完（`server.go`
 | Build     | `go build -tags fts5 ./...` | exit 0（`ld: warning ... built for newer 'macOS' version` 是既有噪音） |
 | Vet       | `go vet -tags fts5 ./...` | exit 0，无输出 |
 | Format    | `gofmt -l cmd pkg` | 不打印任何文件 |
-| Tests     | `go test -tags fts5 -count=1 ./pkg/run ./pkg/turn ./pkg/process ./pkg/gateway ./pkg/tui ./pkg/architecture ./pkg/appserver` | 除 Done criteria 点名的三条 gateway 既有失败外全 ok |
-| One test  | `go test -tags fts5 -count=1 ./pkg/turn -run 'SideQuestion\|Btw' -v` | 新增用例逐条 `--- PASS` |
+| Tests     | `go test -tags fts5 -count=1 ./pkg/run ./pkg/turn ./pkg/process ./pkg/gateway ./pkg/tui ./pkg/architecture ./pkg/appserver` | 全 ok |
+
+含 alternation 的单测命令不放在 Markdown 表格里（避免 `\|` 被抄成字面竖线）：
+
+```bash
+go test -tags fts5 -count=1 ./pkg/turn -run 'SideQuestion|Btw' -v
+```
+
+预期新增用例逐条 `--- PASS`，没有 `[no tests to run]`。
 
 ## Scope
 
@@ -237,9 +263,10 @@ chat socket 是串行的：一轮 turn 在读循环里同步跑完（`server.go`
 - `pkg/turn/service.go`、`pkg/turn/model.go`、`pkg/turn/slash.go`、`pkg/turn/executor.go`、
   `pkg/turn/slash_test.go`
 - `pkg/process/side_question.go`（新建）、`pkg/process/side_question_test.go`（新建）
+- `pkg/process/worker_cli_test.go`（只给现有 scripted provider 增加可脚本化的 `finish_reason`）
 - `pkg/gateway/btw_api.go`（新建）、`pkg/gateway/btw_api_test.go`（新建）、
   `pkg/gateway/api_routes.go`、`pkg/gateway/server.go`、`pkg/gateway/serve_run.go`
-- `pkg/tui/notify.go`、`pkg/tui/chat_session.go`
+- `pkg/tui/notify.go`、`pkg/tui/chat_session.go`、`pkg/tui/run.go`
 - `pkg/tui/btw_fallback.go`（新建）、`pkg/tui/btw_fallback_test.go`（新建）
 - `plans/README.md`（状态行）
 
@@ -255,7 +282,7 @@ chat socket 是串行的：一轮 turn 在读循环里同步跑完（`server.go`
 - `pkg/tui` 里任何面板、通知、键位相关的东西——计划 541。
 - `frontend/`、`editors/vscode/`——计划 542。
 - `pkg/turn/slash.go` 里别的命令，以及 `removedSlashCommandNames`。
-- 新的 `pkg/...` import：四个新文件只能用各自包已经 import 的包。
+- 新的 `pkg/...` import：五个新生产文件只能用各自包已经 import 的包。
 
 ## Git workflow
 
@@ -269,7 +296,52 @@ chat socket 是串行的：一轮 turn 在读循环里同步跑完（`server.go`
 
 ### Step 1: `pkg/turn`——引擎的旁路问答记录
 
-给 `turn.Service` 加一个字段，再新建 `pkg/turn/side_question.go` 和它的测试。
+给 `turn.Service` 加一个字段，先加入 `turn.Context` 的端口和接口（Step 1 的测试字面量已经
+使用它），再新建 `pkg/turn/side_question.go` 和它的测试。
+
+<!-- BEGIN EDIT context-field pkg/turn/model.go -->
+**Find**（在 `pkg/turn/model.go` 中恰好出现一次）：
+
+```golang
+	Agent            AgentSlashHandler
+	Memories         MemoriesSlashHandler
+}
+```
+
+**Replace with**：
+
+```golang
+	Agent            AgentSlashHandler
+	Memories         MemoriesSlashHandler
+	SideQuestion     SideQuestionHandler
+}
+```
+<!-- END EDIT context-field -->
+
+<!-- BEGIN EDIT handler-interface pkg/turn/model.go -->
+**Find**（在 `pkg/turn/model.go` 中恰好出现一次）：
+
+```golang
+type MemoriesSlashHandler interface {
+	HandleMemoriesSlash(ctx context.Context, sessionID, channel string, args []string) (reply string, handled bool)
+}
+```
+
+**Replace with**：
+
+```golang
+type MemoriesSlashHandler interface {
+	HandleMemoriesSlash(ctx context.Context, sessionID, channel string, args []string) (reply string, handled bool)
+}
+
+// SideQuestionHandler answers /btw: one question asked beside the
+// conversation, answered from its context without entering it. It blocks until
+// the answer lands; cancelling ctx withdraws the question.
+type SideQuestionHandler interface {
+	AskSideQuestion(ctx context.Context, sessionID, question string) SideQuestionOutcome
+}
+```
+<!-- END EDIT handler-interface -->
 
 <!-- BEGIN EDIT service-field pkg/turn/service.go -->
 **Find**（在 `pkg/turn/service.go` 中恰好出现一次）：
@@ -315,6 +387,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/google/uuid"
@@ -324,6 +397,10 @@ import (
 // oldest leave first; an exchange that leaves is no longer read by a later
 // side question.
 const sideQuestionHistoryLimit = 20
+
+// sideQuestionTimeout bounds one question even when its caller stays open.
+// It is the same 660-second ceiling Claude Code gives its host-side request.
+const sideQuestionTimeout = 660 * time.Second
 
 // The sentences every surface shows, decided once here.
 const (
@@ -455,7 +532,7 @@ func (s *Service) SetSideQuestions(cfg SideQuestionConfig) {
 		s.sideQuestions = nil
 		return
 	}
-	s.sideQuestions = &sideQuestionBoard{ask: cfg.Ask, sessions: map[string]*sideQuestionState{}}
+	s.sideQuestions = &sideQuestionBoard{ask: cfg.Ask, sessions: map[string]*sideQuestionState{}, timeout: sideQuestionTimeout}
 }
 
 // SideQuestions reports a conversation's side questions. Nil exchanges means
@@ -512,6 +589,7 @@ func (s *Service) AskSideQuestion(ctx context.Context, sessionID, question strin
 // conversation's exchanges while a question is being answered.
 type sideQuestionBoard struct {
 	ask      SideQuestionAskFunc
+	timeout  time.Duration
 	mu       sync.Mutex
 	sessions map[string]*sideQuestionState
 }
@@ -562,11 +640,13 @@ func replayableSideExchanges(exchanges []SideExchange) []SideExchange {
 // settle runs the request and records how it ended: the question leaves the
 // in-flight slot whatever happens, and only an answer joins the history.
 func (b *sideQuestionBoard) settle(id, question string, ctx context.Context, sessionID string, prior []SideExchange) SideQuestionOutcome {
+	askCtx, cancel := context.WithTimeout(ctx, b.timeout)
+	defer cancel()
 	out := settleSideQuestion(id, question, func() (SideQuestionReply, error) {
-		return b.ask(ctx, sessionID, question, prior)
+		return b.ask(askCtx, sessionID, question, prior)
 	})
 	b.mu.Lock()
-	st := b.stateLocked(sessionID)
+	st := b.sessions[sessionID]
 	if st.inFlight != nil && st.inFlight.ID == id {
 		st.inFlight = nil
 	}
@@ -576,6 +656,9 @@ func (b *sideQuestionBoard) settle(id, question string, ctx context.Context, ses
 			st.exchanges = append([]SideExchange(nil), st.exchanges[len(st.exchanges)-sideQuestionHistoryLimit:]...)
 		}
 	}
+	if st.inFlight == nil && len(st.exchanges) == 0 {
+		delete(b.sessions, sessionID)
+	}
 	b.mu.Unlock()
 	return out
 }
@@ -583,8 +666,11 @@ func (b *sideQuestionBoard) settle(id, question string, ctx context.Context, ses
 func (b *sideQuestionBoard) snapshot(sessionID string) SideQuestionSnapshot {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	st := b.stateLocked(sessionID)
+	st := b.sessions[sessionID]
 	out := SideQuestionSnapshot{}
+	if st == nil {
+		return out
+	}
 	if len(st.exchanges) > 0 {
 		out.Exchanges = append([]SideExchange(nil), st.exchanges...)
 	}
@@ -598,7 +684,14 @@ func (b *sideQuestionBoard) snapshot(sessionID string) SideQuestionSnapshot {
 func (b *sideQuestionBoard) clear(sessionID string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.stateLocked(sessionID).exchanges = nil
+	st := b.sessions[sessionID]
+	if st == nil {
+		return
+	}
+	st.exchanges = nil
+	if st.inFlight == nil {
+		delete(b.sessions, sessionID)
+	}
 }
 
 // settleSideQuestion turns one request's result into the outcome a surface
@@ -615,12 +708,14 @@ func settleSideQuestion(id, question string, ask func() (SideQuestionReply, erro
 		out.Status = SideQuestionFailed
 		out.Response = "(API error: " + llm.ExplainError(err) + ")"
 		return out
+	case reply.ToolCalled:
+		// A provider may return prose and a real tool call in the same message.
+		// The call makes the whole response synthetic; the prose is not an answer
+		// and must not enter later side-question context.
+		out.Status = SideQuestionSynthetic
+		out.Response = SideQuestionToolCallNotice
+		return out
 	case strings.TrimSpace(reply.Answer) == "":
-		if reply.ToolCalled {
-			out.Status = SideQuestionSynthetic
-			out.Response = SideQuestionToolCallNotice
-			return out
-		}
 		out.Status = SideQuestionFailed
 		out.Response = SideQuestionNoResponse
 		return out
@@ -655,6 +750,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 )
 
 // sideQuestionPortFunc adapts a function to the engine's side-question port.
@@ -799,6 +896,7 @@ func TestAskSideQuestionKeepsOnlyAnswers(t *testing.T) {
 	}{
 		{name: "failed", spy: &askSpy{err: errors.New("provider down")}, status: SideQuestionFailed, reply: "(API error: provider down)"},
 		{name: "tool call", spy: &askSpy{reply: SideQuestionReply{ToolCalled: true}}, status: SideQuestionSynthetic, reply: SideQuestionToolCallNotice},
+		{name: "text and tool call", spy: &askSpy{reply: SideQuestionReply{Answer: "I will read it", ToolCalled: true}}, status: SideQuestionSynthetic, reply: SideQuestionToolCallNotice},
 		{name: "silent", spy: &askSpy{}, status: SideQuestionFailed, reply: SideQuestionNoResponse},
 		{name: "cancelled", spy: &askSpy{err: context.Canceled}, status: SideQuestionCancelled, reply: ""},
 	}
@@ -962,6 +1060,56 @@ func TestAskSideQuestionIntoACancelledContextIsWithdrawn(t *testing.T) {
 	}
 }
 
+// TestSideQuestionStateIsAllocatedOnlyWhileItHasSomethingToKeep: reads and
+// clear do not allocate arbitrary session ids, and an empty settled state is
+// removed instead of living for the rest of the process.
+func TestSideQuestionStateIsAllocatedOnlyWhileItHasSomethingToKeep(t *testing.T) {
+	spy := &askSpy{reply: SideQuestionReply{Answer: "answer"}}
+	svc := newSideQuestionService(spy)
+	svc.SideQuestions("random")
+	svc.ClearSideQuestions("random")
+	if len(svc.sideQuestions.sessions) != 0 {
+		t.Fatalf("reads allocated sessions: %+v", svc.sideQuestions.sessions)
+	}
+	spy.err = errors.New("provider down")
+	if out := svc.AskSideQuestion(context.Background(), "failed", "why?"); out.Status != SideQuestionFailed {
+		t.Fatalf("failed outcome = %+v", out)
+	}
+	if len(svc.sideQuestions.sessions) != 0 {
+		t.Fatalf("an empty failed session was retained: %+v", svc.sideQuestions.sessions)
+	}
+	spy.err = nil
+	if out := svc.AskSideQuestion(context.Background(), "kept", "why?"); !out.Kept {
+		t.Fatalf("kept outcome = %+v", out)
+	}
+	svc.ClearSideQuestions("kept")
+	if len(svc.sideQuestions.sessions) != 0 {
+		t.Fatalf("clear retained an empty session: %+v", svc.sideQuestions.sessions)
+	}
+}
+
+// TestAskSideQuestionHasAFiniteDeadline: a caller that never closes cannot
+// leave one question in flight forever. The request observes the deadline and
+// the board becomes empty and ready for another question.
+func TestAskSideQuestionHasAFiniteDeadline(t *testing.T) {
+	spy := &askSpy{unblock: make(chan struct{})}
+	svc := newSideQuestionService(spy)
+	svc.sideQuestions.timeout = 10 * time.Millisecond
+	done := make(chan SideQuestionOutcome, 1)
+	go func() { done <- svc.AskSideQuestion(context.Background(), "s", "slow?") }()
+	select {
+	case out := <-done:
+		if out.Status != SideQuestionFailed || out.Kept || !strings.Contains(out.Response, "context deadline exceeded") {
+			t.Fatalf("deadline outcome = %+v", out)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the side question did not end at its deadline")
+	}
+	if snap := svc.SideQuestions("s"); snap.InFlight != nil || len(snap.Exchanges) != 0 || len(svc.sideQuestions.sessions) != 0 {
+		t.Fatalf("deadline left state behind: %+v", snap)
+	}
+}
+
 // TestExecBtwAnswersThroughThePort is the baseline every surface has: a /btw
 // line answered through the port the surface installed, with the question's
 // inner spacing kept and nothing sent to the model.
@@ -1044,6 +1192,9 @@ func TestBtwCommandIsOfferedWhereAConversationIsTyped(t *testing.T) {
 	if listed(SurfaceTUI, DiscoveryOptions{SubagentView: true}) {
 		t.Fatal("/btw must be hidden in a subagent's own view")
 	}
+	if res := Execute(Context{Surface: SurfaceWebChat, SessionSource: state.SessionSourceWorkshop, SessionID: "s"}, "/btw why?"); res.Handled {
+		t.Fatalf("Workshop handled /btw as a side question: %+v", res)
+	}
 	// On a channel it is not a command: the line is the user's own text.
 	if res := Execute(Context{Surface: SurfaceChannel, SessionID: "s"}, "/btw why?"); res.Handled || res.Reply != "" {
 		t.Fatalf("a channel result = %+v, want pass-through", res)
@@ -1070,56 +1221,11 @@ go test -tags fts5 -count=1 ./pkg/turn -run 'SideQuestion|ServiceWithoutSideQues
 预期：`TestAskSideQuestionKeepsAnAnswerAndReplaysIt`、`…RefusesASecondQuestionInFlight`、
 `…KeepsOnlyAnswers`、`…MarksToolTextAndCutOffAnswers`、`TestSideQuestionHistoryKeepsTheLatestTwenty`、
 `TestClearSideQuestionsDropsTheKeptOnes`、`TestServiceWithoutSideQuestionsSaysSo`、
-`TestAskSideQuestionIntoACancelledContextIsWithdrawn` 八个顶层用例各自 `--- PASS`
-（`KeepsOnlyAnswers` 下有四个子用例），最后一行 `ok`。
+`TestAskSideQuestionIntoACancelledContextIsWithdrawn`、`TestSideQuestionStateIsAllocatedOnlyWhileItHasSomethingToKeep`、
+`TestAskSideQuestionHasAFiniteDeadline` 十个顶层用例各自 `--- PASS`
+（`KeepsOnlyAnswers` 下有五个子用例），最后一行 `ok`。
 
-### Step 2: `pkg/turn`——注册命令、加端口、接上分发
-
-先加 `turn.Context` 的端口和它的接口：
-
-<!-- BEGIN EDIT context-field pkg/turn/model.go -->
-**Find**（在 `pkg/turn/model.go` 中恰好出现一次）：
-
-```golang
-	Agent            AgentSlashHandler
-	Memories         MemoriesSlashHandler
-}
-```
-
-**Replace with**：
-
-```golang
-	Agent            AgentSlashHandler
-	Memories         MemoriesSlashHandler
-	SideQuestion     SideQuestionHandler
-}
-```
-<!-- END EDIT context-field -->
-
-<!-- BEGIN EDIT handler-interface pkg/turn/model.go -->
-**Find**（在 `pkg/turn/model.go` 中恰好出现一次）：
-
-```golang
-type MemoriesSlashHandler interface {
-	HandleMemoriesSlash(ctx context.Context, sessionID, channel string, args []string) (reply string, handled bool)
-}
-```
-
-**Replace with**：
-
-```golang
-type MemoriesSlashHandler interface {
-	HandleMemoriesSlash(ctx context.Context, sessionID, channel string, args []string) (reply string, handled bool)
-}
-
-// SideQuestionHandler answers /btw: one question asked beside the
-// conversation, answered from its context without entering it. It blocks until
-// the answer lands; cancelling ctx withdraws the question.
-type SideQuestionHandler interface {
-	AskSideQuestion(ctx context.Context, sessionID, question string) SideQuestionOutcome
-}
-```
-<!-- END EDIT handler-interface -->
+### Step 2: `pkg/turn`——注册命令、接上分发
 
 再注册命令。放在 `connect` 之后：
 
@@ -1181,6 +1287,11 @@ type SideQuestionHandler interface {
 // no conversation, says so instead of sending the line to the model.
 func execBtw(ctx Context, line string, toks []string) Result {
 	question := strings.TrimSpace(line[len(toks[0]):])
+	if ctx.SessionSource == state.SessionSourceWorkshop {
+		// Workshop's composer belongs to a skill request, not to a chat panel.
+		// Leave the line unhandled so it keeps that original turn semantics.
+		return Result{}
+	}
 	if question == "" {
 		return Result{Handled: true, Reply: SideQuestionUsage}
 	}
@@ -1390,6 +1501,7 @@ func AskSideQuestion(ctx context.Context, r *Runner, sessionID, question string,
 	ctx = r.conversationModelSelection(ctx, sessionID)
 	ctx = WithQuerySource(ctx, SideQuestionSource)
 	ctx = llm.WithMutedForegroundStream(ctx)
+	ctx = llm.WithoutOutputLimitContinuation(ctx)
 	prefix, tools, err := r.sideQuestionPrefix(ctx, transcript, main.Tools(), sessionID)
 	if err != nil {
 		return SideQuestionResult{}, err
@@ -1451,43 +1563,54 @@ func (t transcriptSession) sideQuestionHistory(ctx context.Context, sessionID st
 	return transcript, nil
 }
 
-// withSideQuestionPendingResults appends a placeholder result for every call
-// of the last tool-calling assistant message that has no result after it. It
-// is the one way a message list can be incomplete: a response mid-stream is
-// never in the list, but a call may still be executing, or waiting at a gate.
-// A complete list is returned as it is.
+// withSideQuestionPendingResults makes a provider-valid copy without repairing
+// the stored transcript. For every assistant tool-call batch, answered results
+// keep their place and each missing result is inserted before the next user or
+// assistant message (or at the tail). This covers both a live call at the tail
+// and a dangling call buried in an interrupted older turn. Orphan and duplicate
+// tool results are omitted only from this copy: RepairDanglingToolResults would
+// exclude them from a normal turn too, but this function never writes that
+// repair back. A complete list reaches the model byte for byte unchanged.
 func withSideQuestionPendingResults(messages []llm.Message) []llm.Message {
-	last := -1
-	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Role == llm.RoleAssistant && len(messages[i].ToolCalls) > 0 {
-			last = i
-			break
-		}
-	}
-	if last < 0 {
+	if len(messages) == 0 {
 		return messages
 	}
-	answered := make(map[string]bool, len(messages)-last-1)
-	for _, msg := range messages[last+1:] {
-		if msg.Role == llm.RoleTool {
-			answered[msg.ToolCallID] = true
+	out := make([]llm.Message, 0, len(messages))
+	for i := 0; i < len(messages); {
+		msg := messages[i]
+		if msg.Role != llm.RoleAssistant || len(msg.ToolCalls) == 0 {
+			// A tool result is valid only inside the batch handled below. One
+			// outside it is an orphan and stays out of the side request.
+			if msg.Role != llm.RoleTool {
+				out = append(out, msg)
+			}
+			i++
+			continue
 		}
-	}
-	missing := 0
-	for _, call := range messages[last].ToolCalls {
-		if !answered[call.ID] {
-			missing++
+		out = append(out, msg)
+		answered := make(map[string]bool, len(msg.ToolCalls))
+		j := i + 1
+		for ; j < len(messages) && messages[j].Role == llm.RoleTool; j++ {
+			result := messages[j]
+			known := false
+			for _, call := range msg.ToolCalls {
+				if call.ID == result.ToolCallID {
+					known = true
+					break
+				}
+			}
+			if !known || answered[result.ToolCallID] {
+				continue
+			}
+			answered[result.ToolCallID] = true
+			out = append(out, result)
 		}
-	}
-	if missing == 0 {
-		return messages
-	}
-	out := make([]llm.Message, 0, len(messages)+missing)
-	out = append(out, messages...)
-	for _, call := range messages[last].ToolCalls {
-		if !answered[call.ID] {
-			out = append(out, llm.ToolResultMessage(call.ID, llm.Text(sideQuestionPendingResult)))
+		for _, call := range msg.ToolCalls {
+			if !answered[call.ID] {
+				out = append(out, llm.ToolResultMessage(call.ID, llm.Text(sideQuestionPendingResult)))
+			}
 		}
+		i = j
 	}
 	return out
 }
@@ -1761,11 +1884,16 @@ func TestSideQuestionAnswersAnUnansweredCallWithAPlaceholder(t *testing.T) {
 	if len(after) != len(before) {
 		t.Fatalf("the side question changed the stored conversation: %d rows before, %d after", len(before), len(after))
 	}
+	for i := range before {
+		if after[i].RowID != before[i].RowID || after[i].Content != before[i].Content || after[i].PartsJSON != before[i].PartsJSON {
+			t.Fatalf("stored message %d changed:\nbefore: %+v\nafter:  %+v", i, before[i], after[i])
+		}
+	}
 }
 
-// TestWithSideQuestionPendingResults is the pure half: only a last assistant
-// message with unanswered calls changes the list, and a complete list is
-// returned as it is.
+// TestWithSideQuestionPendingResults is the pure half: missing results are
+// inserted at their own batch's boundary, including mid-history, while orphan
+// and duplicate results stay out of this request alone.
 func TestWithSideQuestionPendingResults(t *testing.T) {
 	calls := llm.AssistantMessage(nil, llm.ToolCall{ID: "a", Function: llm.FunctionCall{Name: "read_file"}}, llm.ToolCall{ID: "b", Function: llm.FunctionCall{Name: "shell"}})
 	complete := []llm.Message{calls, llm.ToolResultMessage("a", llm.Text("1")), llm.ToolResultMessage("b", llm.Text("2"))}
@@ -1788,6 +1916,20 @@ func TestWithSideQuestionPendingResults(t *testing.T) {
 		if msg.Role != llm.RoleTool || msg.TextContent() != sideQuestionPendingResult {
 			t.Fatalf("placeholder = (%s, %q)", msg.Role, msg.TextContent())
 		}
+	}
+	buried := []llm.Message{
+		calls,
+		llm.ToolResultMessage("a", llm.Text("1")),
+		llm.ToolResultMessage("orphan", llm.Text("not in this batch")),
+		llm.ToolResultMessage("a", llm.Text("duplicate")),
+		llm.UserMessage(llm.Text("next turn")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("later answer")}),
+	}
+	got = withSideQuestionPendingResults(buried)
+	if len(got) != 5 || got[0].Role != llm.RoleAssistant || got[1].ToolCallID != "a" ||
+		got[2].ToolCallID != "b" || got[2].TextContent() != sideQuestionPendingResult ||
+		got[3].Role != llm.RoleUser || got[4].Role != llm.RoleAssistant {
+		t.Fatalf("mid-history projection = %+v", got)
 	}
 }
 
@@ -1854,6 +1996,58 @@ func TestAskSideQuestionRefusesWhatItCannotAsk(t *testing.T) {
 夹具；`modelRowsForTest`、`SetLLMOverrideForTest`、`toolNames`、`PathResolver` 都是
 `pkg/run` 测试里现成的。
 
+`pkg/process/worker_cli_test.go` 的现有 `scriptedReply` 增加一个可选字段，供真实 OpenAI
+兼容客户端的截断测试使用（不改默认行为）：
+
+<!-- BEGIN EDIT scripted-finish-reason pkg/process/worker_cli_test.go -->
+**Find**（在 `pkg/process/worker_cli_test.go` 中恰好出现一次）：
+
+```golang
+type scriptedReply struct {
+	text     string
+	toolName string
+	toolArgs string
+	fail     bool
+}
+```
+
+**Replace with**：
+
+```golang
+type scriptedReply struct {
+	text         string
+	toolName     string
+	toolArgs     string
+	fail         bool
+	finishReason string
+}
+```
+<!-- END EDIT scripted-finish-reason -->
+
+<!-- BEGIN EDIT scripted-finish-wire pkg/process/worker_cli_test.go -->
+**Find**（在 `pkg/process/worker_cli_test.go` 中恰好出现一次）：
+
+```golang
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "chatcmpl-scripted", "object": "chat.completion", "created": 1, "model": "gpt-test",
+			"choices": []map[string]any{{"index": 0, "message": msg, "finish_reason": "stop"}},
+```
+
+**Replace with**：
+
+```golang
+		finishReason := reply.finishReason
+		if finishReason == "" {
+			finishReason = "stop"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "chatcmpl-scripted", "object": "chat.completion", "created": 1, "model": "gpt-test",
+			"choices": []map[string]any{{"index": 0, "message": msg, "finish_reason": finishReason}},
+```
+<!-- END EDIT scripted-finish-wire -->
+
 **Verify**:
 
 ```bash
@@ -1907,7 +2101,12 @@ func (env *Environment) SideQuestionAsker() turn.SideQuestionAskFunc {
 		if sessionID == "" {
 			return turn.SideQuestionReply{}, run.ErrSideQuestionNotLoaded
 		}
-		r := env.RunnerForSession(ctx, sessionID)
+		r, err := env.RunnerForTurn(ctx, sessionID)
+		if err != nil {
+			// A project runner that cannot be resolved is the same refusal a
+			// normal turn gets. Never paper over it with the base runner.
+			return turn.SideQuestionReply{}, err
+		}
 		res, err := run.AskSideQuestion(ctx, r, sessionID, question, sideExchangesForRun(prior))
 		if errors.Is(err, run.ErrSideQuestionNotLoaded) && r != nil {
 			if loadErr := r.Load(); loadErr != nil {
@@ -1941,10 +2140,12 @@ package process
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 )
 
@@ -1982,6 +2183,26 @@ func TestSideQuestionAskerRunsTheQuestionOnTheConversationRunner(t *testing.T) {
 	}
 }
 
+// TestSideQuestionAskerDoesNotContinueAfterAnOutputLimit goes through the
+// real OpenAI-compatible client: finish_reason=length is the one response this
+// side question wants, not the first of up to 100 continuation requests.
+func TestSideQuestionAskerDoesNotContinueAfterAnOutputLimit(t *testing.T) {
+	env, srv := envWithScriptedLLM(t, []scriptedReply{
+		{text: "cut short", finishReason: "length"},
+		{text: "this continuation must not be requested"},
+	})
+	reply, err := env.SideQuestionAsker()(context.Background(), "s-btw-length", "long answer please", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reply.CutOff || reply.Answer != "cut short" || reply.ToolCalled {
+		t.Fatalf("reply = %+v", reply)
+	}
+	if bodies := srv.requestBodies(); len(bodies) != 1 {
+		t.Fatalf("the provider received %d requests, want exactly 1: %q", len(bodies), bodies)
+	}
+}
+
 // TestSideQuestionAskerRefusesWhatItCannotAsk: no environment, no runner and
 // no conversation are reported, never answered from another runner.
 func TestSideQuestionAskerRefusesWhatItCannotAsk(t *testing.T) {
@@ -2001,6 +2222,75 @@ func TestSideQuestionAskerRefusesWhatItCannotAsk(t *testing.T) {
 		t.Fatalf("no exchanges became %#v, want an empty list", got)
 	}
 }
+
+func bindSideQuestionProject(t *testing.T, env *Environment, sessionID, root string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := env.deps().SessionStore.Ensure(ctx, sessionID, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	projects := state.NewProjectStore(env.SQL, env.deps().AgentName)
+	proj, err := projects.Create(ctx, state.CreateProjectInput{Name: "proj-" + sessionID, Root: root, ProjectKey: state.ProjectKeyForRoot(root)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bind at the store only: a bad root must reach RunnerForTurn, not be
+	// rejected early by the pool's eager pre-build in this fixture.
+	if err := projects.BindSession(ctx, sessionID, proj.ID); err != nil {
+		t.Fatal(err)
+	}
+	env.EnsureRunnerPool()
+}
+
+func TestSideQuestionAskerRefusesAProjectlessGatewaySession(t *testing.T) {
+	env, srv := envWithScriptedLLM(t, []scriptedReply{{text: "must not run"}})
+	env.noLaunchProject = true
+	if err := env.deps().SessionStore.Ensure(context.Background(), "s-no-project", "s-no-project"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := env.SideQuestionAsker()(context.Background(), "s-no-project", "why?", nil)
+	if !errors.Is(err, ErrSessionHasNoProject) {
+		t.Fatalf("error = %v, want ErrSessionHasNoProject", err)
+	}
+	if bodies := srv.requestBodies(); len(bodies) != 0 {
+		t.Fatalf("provider was asked %d times: %q", len(bodies), bodies)
+	}
+}
+
+func TestSideQuestionAskerRefusesAMissingProjectDirectory(t *testing.T) {
+	env, srv := envWithScriptedLLM(t, []scriptedReply{{text: "must not run"}})
+	root := t.TempDir()
+	bindSideQuestionProject(t, env, "s-missing-dir", root)
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	_, err := env.SideQuestionAsker()(context.Background(), "s-missing-dir", "why?", nil)
+	var missing ErrSessionDirectoryMissing
+	if !errors.As(err, &missing) {
+		t.Fatalf("error = %v, want ErrSessionDirectoryMissing", err)
+	}
+	if bodies := srv.requestBodies(); len(bodies) != 0 {
+		t.Fatalf("provider was asked %d times: %q", len(bodies), bodies)
+	}
+}
+
+func TestSideQuestionAskerRefusesABrokenProjectRunner(t *testing.T) {
+	env, srv := envWithScriptedLLM(t, []scriptedReply{{text: "must not run"}})
+	root := t.TempDir()
+	bindSideQuestionProject(t, env, "s-broken-runner", root)
+	// Force the real buildEntryLocked error branch instead of assuming a
+	// regular-file root must fail (os.Stat accepts it).
+	cfg := env.Deps.Config()
+	env.Deps.SetConfig(nil)
+	_, err := env.SideQuestionAsker()(context.Background(), "s-broken-runner", "why?", nil)
+	env.Deps.SetConfig(cfg)
+	if err == nil {
+		t.Fatal("a project runner with no environment config answered the question")
+	}
+	if bodies := srv.requestBodies(); len(bodies) != 0 {
+		t.Fatalf("provider was asked %d times: %q", len(bodies), bodies)
+	}
+}
 ```
 <!-- END FILE pkg/process/side_question_test.go -->
 
@@ -2015,7 +2305,7 @@ go vet -tags fts5 ./pkg/process/                    # exit 0，无输出
 go test -tags fts5 -count=1 ./pkg/process -run 'SideQuestion' -v | grep -E '^(--- |ok|FAIL)'
 ```
 
-预期：两个用例 `--- PASS`，`ok`。
+预期：六个用例 `--- PASS`，`ok`。
 
 ### Step 5: `pkg/gateway`——REST 接口、slash 端口、装配
 
@@ -2222,6 +2512,61 @@ func (s *Server) AskSideQuestion(ctx context.Context, sessionID, question string
 ```
 <!-- END EDIT gateway-slash-context-port -->
 
+让精确的 `/btw` 读取真实会话来源（其他 slash 不增加查询）。空来源仍是 webchat；
+无会话行也按 webchat，读取失败则明确失败而不是猜：
+
+<!-- BEGIN EDIT gateway-sql-import pkg/gateway/server.go -->
+**Find**（在 `pkg/gateway/server.go` 中恰好出现一次）：
+
+```golang
+import (
+	"context"
+	"encoding/json"
+```
+
+**Replace with**：
+
+```golang
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+```
+<!-- END EDIT gateway-sql-import -->
+
+<!-- BEGIN EDIT gateway-session-source pkg/gateway/server.go -->
+**Find**（在 `pkg/gateway/server.go` 中恰好出现一次）：
+
+```golang
+	surface, err := slashExecutionSurfaceForChannel(channel)
+```
+
+**Replace with**：
+
+```golang
+	if opts.SessionSource != "" {
+		execCtx.SessionSource = opts.SessionSource
+	}
+	if opts.SessionSource == "" {
+		fields := strings.Fields(content)
+		if len(fields) > 0 && strings.EqualFold(fields[0], "/btw") {
+			sourceCtx := opts.CommandContext
+			if sourceCtx == nil {
+				sourceCtx = context.Background()
+			}
+			source, sourceErr := s.sessionSource(sourceCtx, sessionID)
+			if sourceErr != nil && !errors.Is(sourceErr, sql.ErrNoRows) {
+				return slashCommandResult{Handled: true, Reply: "Could not read the conversation type: " + sourceErr.Error()}
+			}
+			if sourceErr == nil && strings.TrimSpace(source) != "" {
+				execCtx.SessionSource = source
+			}
+		}
+	}
+	surface, err := slashExecutionSurfaceForChannel(channel)
+```
+<!-- END EDIT gateway-session-source -->
+
 在 `BuildCoreServer` 里装配。装在这里，web 页面和 VS Code 面板同时得到：
 
 <!-- BEGIN EDIT gateway-wiring pkg/gateway/serve_run.go -->
@@ -2343,6 +2688,21 @@ func TestBuildCoreServerServesSideQuestions(t *testing.T) {
 		llm.SetModelOverrides(nil, nil)
 		mcp.SetOAuthOverlayStore(nil)
 	})
+	// A served ordinary conversation needs a real project, just as it needs
+	// one for a normal turn. The process still starts with no project of its own.
+	projectRoot := t.TempDir()
+	if err := core.Server.Sessions.Ensure(ctx, "s1", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	projects := state.NewProjectStore(core.Env.SQL, "main")
+	proj, err := projects.Create(ctx, state.CreateProjectInput{Name: "btw-project", Root: projectRoot, ProjectKey: state.ProjectKeyForRoot(projectRoot)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.Env.EnsureRunnerPool()
+	if err := projects.BindSession(ctx, "s1", proj.ID); err != nil {
+		t.Fatal(err)
+	}
 	srv := NewRestServer("")
 	core.Server.AttachREST(srv)
 
@@ -2352,9 +2712,15 @@ func TestBuildCoreServerServesSideQuestions(t *testing.T) {
 		srv.Handler.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
 		return rec
 	}
+	askOn := func(sessionID string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		path := "/api/chat/sessions/" + sessionID + "/side-questions"
+		srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"question":"why?"}`)))
+		return rec
+	}
 
-	// The first question of a conversation nobody has run: the question
-	// loads the runner, as the conversation's first turn would.
+	// The first question of a conversation nobody has run uses the same
+	// bound project runner that its first turn would use.
 	rec := call(http.MethodPost, `{"question":"why this approach?"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST = %d %q, want 200", rec.Code, rec.Body.String())
@@ -2407,6 +2773,59 @@ func TestBuildCoreServerServesSideQuestions(t *testing.T) {
 		t.Fatalf("GET after the clear = %d %q", rec.Code, rec.Body.String())
 	}
 
+	// A persisted Workshop session reaches the production slash context with
+	// its real source, so /btw stays an ordinary skill-turn input and never
+	// reaches the side-question port.
+	if err := core.Server.Sessions.EnsureAt(ctx, "s-workshop", "s-workshop", state.SessionBirth{Source: state.SessionSourceWorkshop}); err != nil {
+		t.Fatal(err)
+	}
+	workshopLine := parseSlashCommandWithOptions(core.Server, "s-workshop", "webchat", "/btw why?", turn.Context{CommandContext: ctx}, nil)
+	if workshopLine.Handled || len(model.requests) != 2 {
+		t.Fatalf("Workshop line = %+v, provider requests = %d", workshopLine, len(model.requests))
+	}
+
+	// RunnerForTurn's refusal chain is shared, never bypassed with the base
+	// runner: no project, a missing directory and a broken project runner all
+	// fail before the provider.
+	if err := core.Server.Sessions.Ensure(ctx, "s-no-project", "s-no-project"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := askOn("s-no-project"); !strings.Contains(rec.Body.String(), "project") || len(model.requests) != 2 {
+		t.Fatalf("project-less POST = %d %q, requests = %d", rec.Code, rec.Body.String(), len(model.requests))
+	}
+	bind := func(sessionID, root string) {
+		t.Helper()
+		if err := core.Server.Sessions.Ensure(ctx, sessionID, sessionID); err != nil {
+			t.Fatal(err)
+		}
+		project, createErr := projects.Create(ctx, state.CreateProjectInput{Name: "proj-" + sessionID, Root: root, ProjectKey: state.ProjectKeyForRoot(root)})
+		if createErr != nil {
+			t.Fatal(createErr)
+		}
+		if bindErr := projects.BindSession(ctx, sessionID, project.ID); bindErr != nil {
+			t.Fatal(bindErr)
+		}
+	}
+	missingRoot := t.TempDir()
+	bind("s-missing-dir", missingRoot)
+	if err := os.RemoveAll(missingRoot); err != nil {
+		t.Fatal(err)
+	}
+	if rec := askOn("s-missing-dir"); !strings.Contains(rec.Body.String(), "session directory missing") || len(model.requests) != 2 {
+		t.Fatalf("missing-directory POST = %d %q, requests = %d", rec.Code, rec.Body.String(), len(model.requests))
+	}
+	brokenRoot := t.TempDir()
+	bind("s-broken-runner", brokenRoot)
+	// Force buildEntryLocked's real no-config error, then restore before any
+	// assertion or later use of the core.
+	cfg := core.Env.Deps.Config()
+	core.Env.Deps.SetConfig(nil)
+	brokenRec := askOn("s-broken-runner")
+	core.Env.Deps.SetConfig(cfg)
+	if !strings.Contains(brokenRec.Body.String(), "API error") || len(model.requests) != 2 {
+		t.Fatalf("broken-runner POST = %d %q, requests = %d", brokenRec.Code, brokenRec.Body.String(), len(model.requests))
+	}
+
 	// The refusals: a missing or blank question, a method the route lacks.
 	for _, body := range []string{`{}`, `{"question":"   "}`, ``} {
 		if rec := call(http.MethodPost, body); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"invalid_question"`) {
@@ -2445,9 +2864,9 @@ func TestSideQuestionsAPIWithoutAnEngine(t *testing.T) {
 <!-- END FILE pkg/gateway/btw_api_test.go -->
 
 `TestBuildCoreServerServesSideQuestions` 的夹具形状抄 `pkg/gateway/processes_api_test.go`：
-状态表里一行模型、`default_model` 指向它、`NoLaunchProject` 进程。它证明了四件事——路由在
-生产路由表上；第一句提问会把还没加载的 base runner 加载起来（会话的第一轮也会这样做）；
-`/btw` 作为一条 socket 消息走同一个端口；第二个请求读到第一条问答。
+状态表里一行模型、`default_model` 指向它、`NoLaunchProject` 进程，另加真实项目绑定。它证明：
+路由在生产路由表上；提问走会话自己的项目 runner；Workshop 的生产 `SessionSource` 不会误入
+旁路；无项目／目录丢失／runner 构建失败都在 provider 之前拒绝；第二个请求读到第一条问答。
 
 **Verify**:
 
@@ -2460,6 +2879,95 @@ go test -tags fts5 -count=1 ./pkg/gateway -run 'SideQuestion' -v | grep -E '^(--
 预期：两个用例 `--- PASS`，`ok`。
 
 ### Step 6: `pkg/tui`——只让回退路径成立
+
+先让文本回退复用 `/compact` 已有的可取消 dispatcher。原稿在
+`dispatchStreamSlashCommand` 里同步等模型，agent 工作时会冻住绘制、输入和 Ctrl+C；
+这些编辑让 `/btw` 与 `/compact` 一样在后台等，Esc/Ctrl+C 只撤回旁路问题：
+
+<!-- BEGIN EDIT tui-cancelable-call pkg/tui/run.go -->
+**Find**（在 `pkg/tui/run.go` 中恰好出现一次）：
+
+```golang
+			if cmd == "compact" {
+				handled, continueRun, slashSubmission, exitRequested = dispatchCancelableStreamSlashCommand(
+```
+
+**Replace with**：
+
+```golang
+			if cmd == "compact" || cmd == "btw" {
+				handled, continueRun, slashSubmission, exitRequested = dispatchCancelableStreamSlashCommand(
+```
+<!-- END EDIT tui-cancelable-call -->
+
+<!-- BEGIN EDIT tui-cancelable-guard pkg/tui/run.go -->
+**Find**（在 `pkg/tui/run.go` 中恰好出现一次）：
+
+```golang
+	if cmd != "compact" {
+		return false, false, ComposerSubmission{}, false
+	}
+	// /compact is the one command that runs on its own dispatcher, so the
+	// viewer's gate is asked here too rather than only in the shared one.
+```
+
+**Replace with**：
+
+```golang
+	if cmd != "compact" && cmd != "btw" {
+		return false, false, ComposerSubmission{}, false
+	}
+	// /compact and the plan-540 text fallback for /btw run on this dispatcher,
+	// so the viewer's gate is asked here too rather than only in the shared one.
+	// Plan 541 makes this path panel-first before using the same fallback.
+```
+<!-- END EDIT tui-cancelable-guard -->
+
+active-run 的 slash 不经过上面的 idle 调用点，而是在 `dispatchActiveRunInput` 直接调用
+`handleActiveRunInput`。在同一个分发入口补上 `/btw`（这个函数已经持有 sig/events/notify
+全部通道，不需要改 66 个现有测试调用的签名）：
+
+<!-- BEGIN EDIT tui-active-cancelable pkg/tui/run.go -->
+**Find**（在 `pkg/tui/run.go` 中恰好出现一次）：
+
+```golang
+	handleActiveRunInput(ctx, session, renderer, tracker, state, clipboard, ev, cmds)
+}
+
+// handleSubagentViewEsc is Esc's behavior in a subagent's view (D1): interrupt
+```
+
+**Replace with**：
+
+```golang
+	if ev.kind == inputEventLine && state != nil && cmds != nil {
+		fields := strings.Fields(strings.TrimSpace(ev.line))
+		if len(fields) > 0 && strings.EqualFold(strings.TrimSpace(fields[0]), "/btw") {
+			// Plan 540's text fallback also runs during a turn. Build the draft
+			// before clearing it, then use the same cancellable dispatcher as
+			// the idle path; plan 541 makes this branch panel-first.
+			state.composer.Text = ev.line
+			draft, _ := state.submissionFromCurrentDraft()
+			state.resetComposerForActiveRunDraft()
+			renderComposerWithState(renderer, state)
+			handled, _, _, _ := dispatchCancelableStreamSlashCommand(ctx, sigCh, events, notifyCh, processNotify, cmds, renderer, tracker, state, ev.line, draft)
+			if handled {
+				return
+			}
+			state.restoreDraftSubmission(draft)
+		}
+	}
+	handleActiveRunInput(ctx, session, renderer, tracker, state, clipboard, ev, cmds)
+}
+
+// handleSubagentViewEsc is Esc's behavior in a subagent's view (D1): interrupt
+```
+<!-- END EDIT tui-active-cancelable -->
+
+同时把 `dispatchCancelableStreamSlashCommand` 与 `handleBlockingSlashInput` 上方
+“Only /compact / /compact is in flight”的注释改成“the blocking slash (/compact, or /btw
+before plan 541)”。行为不变：通知继续处理，新的文字留在 composer，Esc/Ctrl+C 取消
+`opCtx`，主 turn 不收到这个取消。
 
 <!-- BEGIN EDIT tui-wiring pkg/tui/notify.go -->
 **Find**（在 `pkg/tui/notify.go` 中恰好出现一次）：
@@ -2536,7 +3044,9 @@ package tui
 
 import (
 	"context"
+	"io"
 	"testing"
+	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 )
@@ -2578,6 +3088,60 @@ func TestBtwFallsBackToTheEngineSideQuestionPort(t *testing.T) {
 		t.Fatalf("a nil session answered %+v", out)
 	}
 }
+
+// The plan-540 text fallback uses the same cancellable dispatcher as /compact:
+// a notification is consumed while the request is blocked, and Ctrl+C cancels
+// the request rather than the conversation's main turn.
+func TestBtwFallbackKeepsNotificationsResponsiveAndCancelsHandler(t *testing.T) {
+	notifyCh := make(chan any, 1)
+	events := make(chan inputEvent, 1)
+	processed := make(chan struct{})
+	cancelObserved := make(chan struct{})
+	session := &fakeSession{}
+	session.streamSlashFn = func(ctx context.Context, sessionID, line string) (SlashOutcome, bool) {
+		if sessionID != "s1" || line != "/btw why?" {
+			t.Errorf("unexpected slash call session=%q line=%q", sessionID, line)
+		}
+		notifyCh <- "btw-tick"
+		<-ctx.Done()
+		close(cancelObserved)
+		return SlashOutcome{Handled: true}, true
+	}
+	renderer := NewRenderer(io.Discard, io.Discard)
+	state := &streamState{sessionID: "s1", session: session}
+	cmds := &commandController{session: session, renderer: renderer}
+	done := make(chan bool, 1)
+	go func() {
+		dispatchActiveRunInput(context.Background(), nil, events, notifyCh,
+			func(msg any) {
+				if msg == "btw-tick" {
+					close(processed)
+				}
+			}, session, renderer, nil, state, nil,
+			inputEvent{kind: inputEventLine, line: "/btw why?"}, cmds,
+		)
+		done <- true
+	}()
+	select {
+	case <-processed:
+	case <-time.After(time.Second):
+		t.Fatal("the /btw notification was not processed while its handler was blocked")
+	}
+	events <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyInterrupt}
+	select {
+	case <-cancelObserved:
+	case <-time.After(time.Second):
+		t.Fatal("Ctrl+C did not cancel the /btw handler")
+	}
+	select {
+	case handled := <-done:
+		if !handled {
+			t.Fatal("a cancelled /btw must remain handled")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the cancelled /btw dispatcher did not return")
+	}
+}
 ```
 <!-- END FILE pkg/tui/btw_fallback_test.go -->
 
@@ -2585,10 +3149,10 @@ func TestBtwFallsBackToTheEngineSideQuestionPort(t *testing.T) {
 
 ```bash
 gofmt -l pkg/tui                                    # 不打印任何文件
-go test -tags fts5 -count=1 ./pkg/tui -run 'TestBtwFallsBackToTheEngineSideQuestionPort' -v | grep -E '^(--- |ok|FAIL)'
+go test -tags fts5 -count=1 ./pkg/tui -run 'TestBtwFallsBackToTheEngineSideQuestionPort|TestBtwFallbackKeepsNotificationsResponsiveAndCancelsHandler' -v | grep -E '^(--- |ok|FAIL)'
 ```
 
-预期：`--- PASS: TestBtwFallsBackToTheEngineSideQuestionPort`，`ok`。
+预期：两个测试各自 `--- PASS`，`ok`。
 
 ### Step 7: 整体门禁
 
@@ -2597,28 +3161,32 @@ go build -tags fts5 ./... && go vet -tags fts5 ./... && gofmt -l cmd pkg   # 无
 go test -tags fts5 -count=1 ./pkg/architecture ./pkg/run ./pkg/turn ./pkg/process ./pkg/gateway ./pkg/tui ./pkg/appserver
 ```
 
-`./pkg/tui` 全量约 4 分钟。跑它的时候别同时编译别的东西：`TestApprovalOverlayQueuesBehindBusyInput`
-在机器有负载时会 flake（基线就有，没查过）；它单独重跑通过即可，并在报告里写明。
+`./pkg/tui` 全量约 4 分钟。不要并行跑第二个大型 Go 编译任务；任何失败都先按 STOP
+conditions 处理，不设“允许失败”的白名单。
 
 ## Test plan
 
 - 新增测试在上面六个文件里，覆盖：
   - **引擎记录**（`pkg/turn/side_question_test.go`）：答案留下并被下一次读到；在途时第二条
     被拒为 busy、另一个会话不受影响；失败 / 工具调用 / 空回答 / 取消四种都不留；写了
-    工具调用文本的答案带声明、回放时换成省略说明；截断的答案不留；只留最近 20 条；清空；
+    工具调用文本的答案带声明、回放时换成省略说明；**文本和真实工具调用同时出现也归类为
+    synthetic**；截断的答案不留；只留最近 20 条；清空；随机 GET/DELETE 不分配 map 条目、
+    空状态删除；660 秒期限（测试把它缩到 10ms）；
     没装服务、空问题、空会话都给各自的句子；ctx 已取消时提问直接判为撤回、不碰请求、
     不留在途；`/btw` 经端口回答、保留问题里的空格、用法行、取消；注册表的三端可见性、
     turn 进行中可用、渠道透传。
   - **请求**（`pkg/run/side_question_test.go`）：和对话自己的请求逐条字节相同、工具相同、
     问题在最后；不写 transcript、不碰前台 sink、query source 是 `side_question`；追问回放；
-    未返回的调用补占位且**不做修复**（行数前后相同）；纯函数的四种情形；工具调用与截断
+    未返回的调用补占位且**不做修复**（逐行比较 RowID/Content/PartsJSON）；历史中部的占位、
+    孤立／重复 tool result 只在请求副本中省略；工具调用与截断
     的旗标；空问题 / 空会话 / 未加载的 runner / 请求失败。
   - **组合根**（`pkg/process/side_question_test.go`）：经真实 provider 链的请求体带着早先
-    的问答和问题；没有环境 / runner / 会话时的拒绝。
+    的问答和问题；`finish_reason=length` 只发一个 HTTP 请求并返回 CutOff；没有环境 /
+    runner / 会话时的拒绝。
   - **REST**（`pkg/gateway/btw_api_test.go`）：`BuildCoreServer` 端到端（POST / GET / DELETE、
     slash 路径、第二个请求读到第一条、400 / 405）；没有引擎时 503。
   - **终端回退**（`pkg/tui/btw_fallback_test.go`）：slash context 带着会话作为端口、经端口回答、
-    没有引擎时说不行。
+    没有引擎时说不行；阻塞时通知仍被处理，Ctrl+C 取消 handler。
 - 结构上照抄的既有测试：`pkg/run/compaction_test.go` 的
   `TestConversationSummaryRequestStartsLikeTheConversation`、`pkg/turn/suggestion_test.go` 的
   状态机测试、`pkg/gateway/processes_api_test.go` 的夹具、`pkg/gateway/serve_run_test.go` 的
@@ -2626,12 +3194,14 @@ go test -tags fts5 -count=1 ./pkg/architecture ./pkg/run ./pkg/turn ./pkg/proces
 - 红Case（dry run 时各自验过，执行时不必重做）：把 `settleSideQuestion` 里的
   `out.Kept = true` 删掉 → `TestAskSideQuestionKeepsAnAnswerAndReplaysIt` 在第二次提问的
   prior 上失败；把 `sideQuestionHistory` 换成 `transcript.history`（会做修复的读）→
-  `TestSideQuestionAnswersAnUnansweredCallWithAPlaceholder` 在"行数前后相同"上失败；去掉
+  `TestSideQuestionAnswersAnUnansweredCallWithAPlaceholder` 在 PartsJSON 变化上失败；去掉
+  `llm.WithoutOutputLimitContinuation(ctx)` → `TestSideQuestionAskerDoesNotContinueAfterAnOutputLimit`
+  收到第二个请求；去掉
   `AllowedSurfaces` 里的 `SurfaceWebChat` → `TestBtwCommandIsOfferedWhereAConversationIsTyped`
   失败；去掉 `core.SetSideQuestions(...)` → `TestBuildCoreServerServesSideQuestions` 得到
   `(API error: …)` 以外的 `Side questions cannot be answered here…`。
 - 验证：`go test -tags fts5 -count=1 ./pkg/run ./pkg/turn ./pkg/process ./pkg/gateway ./pkg/tui
-  ./pkg/architecture ./pkg/appserver`，除 Done criteria 点名的三条外全 ok。
+  ./pkg/architecture ./pkg/appserver` 全 ok。
 - **手工验证（需要真实模型，dry run 没做）**：在终端起一个会跑一会儿的任务，agent 干活时
   输入 `/btw 你为什么先改这个文件`。预期：不打断那一轮；回答出现在一条系统消息里（计划
   541 之前是文本回退）；那一轮结束后 transcript 里没有这段问答；紧接着再问一句带指代的
@@ -2644,13 +3214,12 @@ ALL must hold:
 - [ ] `go build -tags fts5 ./...`、`go vet -tags fts5 ./...` exit 0；`gofmt -l cmd pkg` 不打印任何文件
 - [ ] `go test -tags fts5 -count=1 ./pkg/architecture ./pkg/run ./pkg/turn ./pkg/process ./pkg/appserver ./pkg/tui`
       全 ok
-- [ ] `go test -tags fts5 -count=1 ./pkg/gateway` 只失败这三条，且它们在基线 `69b3e3d5` 上
-      同样失败：`TestParseSlashCommandNewSwitchesTuiSession`、
-      `TestParseSlashCommandNewDoesNotCopyPriorTranscriptIntoNewSession`、
-      `TestParseSlashCommandPassesThroughUnsupportedSlashDuringRun`
+- [ ] `go test -tags fts5 -count=1 ./pkg/gateway` 全 ok（review 1 已在 `d2164956` 实跑原豁免的三项，
+      三者均已修复并 PASS）
 - [ ] `go test -tags fts5 -count=1 ./pkg/run ./pkg/turn ./pkg/process ./pkg/gateway -run 'SideQuestion|Btw'`
       全 ok（新增用例都在里面）
 - [ ] `grep -c 'case "btw":' pkg/turn/executor.go` 输出 `1`
+- [ ] `grep -c 'if cmd == "compact" || cmd == "btw" {' pkg/tui/run.go` 输出 `1`
 - [ ] `grep -c 'side-questions' pkg/gateway/api_routes.go` 输出 `3`
 - [ ] `grep -rn 'SideQuestionSource' pkg/run/side_question.go | grep -c '"side_question"'` 输出 `1`
 - [ ] `git status --porcelain` 列出的文件都在 Scope 的 In scope 列表里
@@ -2660,14 +3229,14 @@ ALL must hold:
 
 遇到下面任何一种，停下来报告，不要自己想办法：
 
-- Drift check 里任何一条内容锚对不上，或四个新文件里任何一个已经存在。
+- Drift check 里任何一条内容锚对不上，或五个新生产文件、五个新测试文件里任何一个已经存在。
 - 需要给 `Runner` 加导出方法或字段（`TestRunnerOnlyShrinks` 会失败），或者需要 `turn` 与
   `run` 互相 import。
 - 需要改 `pkg/run/compaction.go`、`pkg/run/transcript.go`、`pkg/process/run_executor.go`、
   `pkg/process/open.go`、`pkg/run/memory_llm.go` 中的任何一个才能让测试通过——那说明对
   "已落盘的对话足够新"或"chain 不做二次注入"的判断错了，属于设计问题，不是执行问题。
-- `go test ./pkg/gateway` 失败的用例**不止** Done criteria 点名的三条。
-- `./pkg/tui` 全量里有 `TestApprovalOverlayQueuesBehindBusyInput` 之外的用例失败。
+- `go test ./pkg/gateway` 有用例失败。
+- `./pkg/tui` 全量有任何用例失败。
 - 任何一步的 Verify 失败两次（第一次可以按计划原文重做一遍；第二次还失败就停）。
 - 环境里有一个不是你刚才 `mktemp -d` 出来的 `FOREBRAIN_HOME`：**不要**跑任何 go test，先
   报告。`pkg/tui` 和 `cmd/forebrain` 的 `TestMain` 会钉住自己的 home，但别的包不钉，一个
@@ -2709,3 +3278,48 @@ ALL must hold:
   - **渠道里的 `/btw`**：需要在渠道适配器里有一条回答的展示位。
   - **使用计数与忙碌提示**（Claude Code 的 `btwUseCount` 和 30 秒 spinner 提示）：等三端
     面板落地后再定。
+
+## Implementation Status
+
+- **Verdict**：**APPROVE**（2026-12-19；评审方在 worktree 复跑全部 done 判据、机械比对全部
+  20 个计划块与 worktree 逐字节一致、读完整个 diff 与 26 条新测试、`-race` 复跑新用例；零修订轮）。
+- **Worktree**：`.worktrees/exec-540-btw-engine`，分支 `exec-540-btw-engine`，基线 `d2164956`
+  （= planned-at，in-scope 零漂移：10 条内容锚 1/1/1/1/1/1/1/1/1、10 个新文件不存在），提交
+  `ea410e95`（22 文件 +2310/−17，DCO `Signed-off-by`，`Refs: plans/540-btw-side-question-engine.md`），
+  **未 push**。执行器：会话默认模型（GLM-5.4）。
+- **合并（2026-12-19，按 owner 2026-12-19 常设规则主动收口）**：主检出
+  `git merge --ff-only exec-540-btw-engine` 进 `dev`（`d2164956..ea410e95`）；删 worktree 后
+  `go clean -cache` 并复跑主检出门禁：`go build/vet -tags fts5 ./...` exit 0、`gofmt -l cmd pkg` 空、
+  `./pkg/architecture ./pkg/turn` ok、`./pkg/run ./pkg/process ./pkg/gateway ./pkg/tui -run 'SideQuestion|Btw'`
+  全 ok；worktree 与分支已删，**未 push**。
+- **范围**：Scope In-scope 列表中的 22 个文件（10 新建 + 12 修改），无其他；worktree
+  `git status --porcelain` 空。
+- **偏差（已判合理）**：
+  - fresh worktree 的 gitignored `pkg/gateway/dist` 只有 `.gitkeep`，`./pkg/architecture` 的
+    `TestWebBuildLoadsNoExternalAsset` 报 "no documents were read"；执行器把主检出已构建的 dist
+    拷进 worktree（gitignored、git 不可见；frontend 源码与 HEAD 逐字节相同）后重跑
+    architecture/gateway/appserver ok。
+  - Step 6 正文要求的两处注释改写（`dispatchCancelableStreamSlashCommand`、`handleBlockingSlashInput`
+    上方）不在 EDIT 块里，措辞由执行器按计划给出的短语完成——`pkg/tui/run.go` 除 3 个 EDIT 块外
+    的唯一残差，0 行非注释差异。
+  - 环境事件：数据卷一度 100% 满（`ld: write() failed, errno=28`），`go clean -cache` 后按计划
+    允许的一次重试通过；合并后 ~93%（余 16 GiB），owner 可能需要 `macos-disk-reclaim`。
+- **没跑的**：需要真实模型的手工验证（Test plan 末尾）；四个红 Case 未重复（计划注明执行时不必重做）。
+
+### 评审方复跑的 done 判据（worktree 内，HEAD `ea410e95`）
+
+- 机械比对：10 个 `BEGIN FILE` 块与 worktree 逐字节一致；12 个只含 EDIT 的文件在基线 blob 上按
+  计划顺序应用 Find/Replace 后与 worktree 整文件相等（`run.go` 仅余上述两处注释改写）。
+- `go build -tags fts5 ./...`、`go vet -tags fts5 ./...` exit 0；`gofmt -l cmd pkg` 空。
+- `go test -tags fts5 -count=1 ./pkg/architecture ./pkg/run ./pkg/turn ./pkg/process ./pkg/appserver ./pkg/gateway`
+  全 ok（gateway 整包 ok——原豁免的三条基线失败在 `d2164956` 已修复）；`./pkg/tui` ok（231s）。
+- `go test -tags fts5 -count=1 ./pkg/run ./pkg/turn ./pkg/process ./pkg/gateway -run 'SideQuestion|Btw' -v`
+  → 26 个顶层 `--- PASS`（run 6、turn 12、process 6、gateway 2），无 `[no tests to run]`。
+- `go test -race -tags fts5 -count=1 ./pkg/turn ./pkg/process ./pkg/tui -run 'SideQuestion|Btw'` → 全 ok，
+  无 DATA RACE。
+- grep：`case "btw":` executor.go=1；`if cmd == "compact" || cmd == "btw" {` run.go=1；
+  `side-questions` api_routes.go=3；`SideQuestionSource … "side_question"`=1。
+- 评审重点核对：`sideQuestionHistory` 不做修复读（未换成 `history`）；`withSideQuestionPendingResults`
+  只在拷贝上补占位；`RunnerForTurn` 失败不回退 base runner；gateway handler 把 `r.Context()` 交给
+  端口；`batchReadOnly` 包 POST/DELETE、不包 GET；状态码 400/405/503；注册表
+  `AllowedSurfaces`=[WebChat, TUI]、`SubagentViewHidden`。

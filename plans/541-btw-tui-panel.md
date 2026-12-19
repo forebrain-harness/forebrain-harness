@@ -1,5 +1,9 @@
 # Plan 541: 终端 `/btw` 面板——在 composer 区域回答旁路提问
 
+- **Generated and delivered by**: zcode-start-plan-global/GLM-5.4@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -10,7 +14,7 @@
 > **Drift check (run first)**: 本计划叠在 `plans/540-btw-side-question-engine.md`
 > 之上——先确认 540 已落地（`grep -c 'func (s \*ChatSession) AskSideQuestion'
 > pkg/tui/btw_fallback.go` 输出 `1`），再跑
-> `git diff --stat 69b3e3d5..HEAD -- pkg/tui` 与 `git status --porcelain -- pkg/tui`，
+> `git diff --stat d2164956..HEAD -- pkg/tui` 与 `git status --porcelain -- pkg/tui`，
 > 并逐条确认下面的内容锚；**行号漂移不算，内容不一致才算 STOP**：
 >
 > ```bash
@@ -31,8 +35,21 @@
   任何阻塞主循环的写法都会让 `/btw` 失去意义。
 - **Depends on**: plans/540-btw-side-question-engine.md（引擎的记录、端口与 `ChatSession.AskSideQuestion`）
 - **Category**: direction
-- **Planned at**: commit `69b3e3d5`（dev），2026-12-19
-- **Dry run（2026-12-19，`git archive 69b3e3d5` 的干净导出树，零工作区写入；三份计划按文档
+- **Planned at**: commit `d2164956`（dev），2026-12-19（review 1 后重钉基线）
+- **Review 1（2026-12-19）修订**：本屏请求增加独立 ID，收养的在途问题使用引擎 ID；旧 outcome
+  不再按问题文本归属；kept outcome 到达时重读引擎记录，不按文本去重；自动重开增加 composer
+  与主循环待办门；未保留 outcome 按会话暂存；cut-off 仍走 Markdown；切换问答重置滚动与
+  cursor；端口测试关闭 dispatcher、跳过 tick 且不在后台 goroutine `Fatalf`。计划 540 的
+  可取消文本回退保留，541 在 idle 与 active-run 同一 dispatcher 上先尝试面板。
+  **终审结果见 Review 3。**
+- **Review 2（2026-12-19）修订**：不删除 540 的可取消回退，而是在 idle/active-run 同一 dispatcher
+  先尝试面板；增加 blocking-slash 活跃门、drain tombstone、空 engine ID 的 request ID 归一化、
+  新在途优先规则；离屏测试在同步回调内捕获会话戳。新增 drain 重播、迟 outcome、busy 三条回归，
+  总数改为 17。
+- **Review 3（2026-12-19，定点实跑 APPROVE）**：最终 540→541 回放下 `-run 'Btw|SideQuestion'`
+  **17/17 PASS**，三个 race 用例通过；`./pkg/tui ./pkg/architecture` 全量通过。额外验证无 viewport
+  回退仍可取消、通知保持响应、`blockingSlashDepth` 正确复位。
+- **原稿 dry run（2026-12-19，`git archive 69b3e3d5` 的干净导出树，零工作区写入；三份计划按文档
   顺序 540 → 541 → 542 回放后一起跑）**：dry run 自己先踩了 Step 5 说的那个坑——加上撤回用例后
   `pkg/tui` 全量先是 `TestReproPasteCJKCursorOffsetVariants` 失败、接着整个包 10 分钟超时，
   根因是面板测试把 `uiPanelActive` 漏给了后面的用例；夹具补上 cleanup 之后通过。`gofmt -l cmd pkg` 空；`go build -tags fts5 ./...`、
@@ -206,23 +223,29 @@ goroutine 上调用它都是安全的。`PanelAskSideQuestion` 在一个 gorouti
 | Env       | `export FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 PKG_CONFIG_PATH="$PWD/third_party/pdfium/$(go env GOOS)_$(go env GOARCH)"` | 无输出；**永远先做这一步** |
 | Format    | `gofmt -l pkg/tui` | 不打印任何文件 |
 | Vet       | `go vet -tags fts5 ./pkg/tui/` | exit 0，无输出 |
-| New tests | `go test -tags fts5 -count=1 ./pkg/tui -run 'Btw\|SideQuestion' -v` | 点名用例各自 `--- PASS`，最后 `ok` |
 | Full TUI  | `go test -tags fts5 -count=1 ./pkg/tui` | `ok`（约 4 分钟） |
 | Guards    | `go test -tags fts5 -count=1 ./pkg/architecture` | `ok` |
+
+```bash
+bash -o pipefail -c "go test -tags fts5 -count=1 ./pkg/tui -run 'Btw|SideQuestion' -v | tee /tmp/forebrain-541-tests.log"
+```
+
+预期点名用例逐条 `--- PASS`、最后 `ok`，没有 `[no tests to run]`；日志在 `/tmp`，不进仓库。
 
 ## Scope
 
 **In scope**（只改这些文件）：
 
 - `pkg/tui/btw_panel.go`（新建）、`pkg/tui/btw_panel_test.go`（新建）
-- `pkg/tui/run.go`、`pkg/tui/render.go`、`pkg/tui/notify.go`
+- `pkg/tui/run.go`、`pkg/tui/render.go`、`pkg/tui/notify.go`、`pkg/tui/chat_session.go`
 - `plans/README.md`（状态行）
 
 **Out of scope**（不要碰，哪怕看起来相关）：
 
 - `pkg/tui/overlays.go`、`pkg/tui/input_events.go`——不新增 hotkey、不新增模态。面板需要的键
   （方向、Tab、Enter、Esc、Ctrl+C、PageUp/PageDown）读取器已经译好了。
-- `pkg/tui/chat_session.go`、`pkg/tui/commands.go`——通知的排队与会话过滤是现成的。
+- `pkg/tui/commands.go`——通知的排队与会话过滤是现成的；只有 `tuiTurnState` 的旁路结果
+  暂存字段放在 `chat_session.go`。
 - `pkg/turn/`、`pkg/run/`、`pkg/process/`、`pkg/gateway/`——面板只调用计划 540 给好的端口。
   面板需要而引擎没有的东西（例如多条在途）出现时，那是 STOP condition。
 - 终端忙碌 30 秒的提示、`/btw` 的使用计数——Claude Code 有，这里不做（见 Maintenance notes）。
@@ -254,6 +277,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
@@ -266,6 +290,14 @@ const btwPanelTick = 120 * time.Millisecond
 // btwPanelEarlier is how many earlier questions the panel lists above the one
 // on screen; the rest are counted.
 const btwPanelEarlier = 5
+
+// btwNoticeTombstones bounds the already-drained ids awaiting a late queued
+// outcome, matching the engine's 20-exchange in-memory history bound.
+const btwNoticeTombstones = 20
+
+// btwRequestSeq gives each question asked by this process a distinct local id;
+// it is correlation state, not a session or engine identifier.
+var btwRequestSeq atomic.Uint64
 
 // The panel's two pages: the answer, and the rows that act on it.
 const (
@@ -289,16 +321,21 @@ const (
 type btwPanelSession interface {
 	PanelSideQuestions(sessionID string) turn.SideQuestionSnapshot
 	PanelClearSideQuestions(sessionID string)
-	// PanelAskSideQuestion asks one side question off the main loop and
-	// returns what withdraws it. A question this screen asked is the user's
-	// to take back: closing the panel while it is still being answered
-	// cancels it, the way Claude Code's panel does.
-	PanelAskSideQuestion(ctx context.Context, sessionID, question string) (cancel func())
+	PanelAckSideQuestionNotice(sessionID, outcomeID string) (alreadyDisplayed bool)
+	PanelTakeSideQuestionNotices(sessionID string) []turn.SideQuestionOutcome
+	// PanelAskSideQuestion asks one side question off the main loop. Its local
+	// request id correlates ticks and the outcome even when two successive
+	// questions have the same text; cancel withdraws only this request.
+	PanelAskSideQuestion(ctx context.Context, sessionID, question string) (requestID string, cancel func())
 }
 
 // btwEntry is one question the panel can show.
 type btwEntry struct {
 	question string
+	// id is the engine's in-flight/outcome id when it is known (an adopted
+	// question); requestID is this ChatSession's local correlation id.
+	id        string
+	requestID string
 	// answer is the kept answer, or — when notice is set — a sentence about the
 	// answer: why the request failed, or that the model asked for a tool.
 	answer string
@@ -367,8 +404,8 @@ func (st *btwPanelState) current() (btwEntry, bool) {
 
 // step moves the view by delta entries — positive is an earlier question,
 // negative a later one — and stays in range. A moved view drops the notice.
-func (st *btwPanelState) step(delta int) {
-	if st == nil {
+func (st *btwPanelState) step(panel *uiPanel, delta int) {
+	if st == nil || panel == nil {
 		return
 	}
 	n := len(st.entries())
@@ -376,7 +413,12 @@ func (st *btwPanelState) step(delta int) {
 		st.view = 0
 		return
 	}
-	st.view = clampInt(st.view+delta, 0, n-1)
+	next := clampInt(st.view+delta, 0, n-1)
+	if next != st.view {
+		panel.top = true
+		panel.cursor = 0
+	}
+	st.view = next
 	st.notice = ""
 }
 
@@ -395,29 +437,41 @@ func (st *btwPanelState) toggleActions(panel *uiPanel) {
 	panel.top = true
 }
 
-// settle records how the engine settled the live question. A kept answer
-// joins the exchanges and stops being live; anything else stays on screen as
-// the sentence that stands in for an answer.
-func (st *btwPanelState) settle(out turn.SideQuestionOutcome) {
-	if st == nil || st.live == nil || st.live.question != out.Question {
-		return
+// accepts reports whether an outcome belongs to the pending entry. Engine ids
+// cover adopted questions; the surface's request id covers one asked here.
+// Question text is deliberately not an identity.
+func (st *btwPanelState) accepts(requestID string, out turn.SideQuestionOutcome) bool {
+	if st == nil || st.live == nil || !st.live.pending {
+		return false
 	}
+	if st.live.id != "" && out.ID != "" && st.live.id == out.ID {
+		return true
+	}
+	return requestID != "" && st.live.requestID == requestID
+}
+
+// settle records how the engine settled the live question. The engine records
+// a kept answer before reporting it, so the snapshot is the one source of the
+// exchange list: identical question/answer pairs are separate exchanges, not
+// duplicates to be reconciled by text.
+func (st *btwPanelState) settle(requestID string, out turn.SideQuestionOutcome) bool {
+	if !st.accepts(requestID, out) {
+		return false
+	}
+	st.cancel = nil
 	if out.Kept {
-		// The engine records a kept answer before it reports the outcome, so
-		// a snapshot read in between may already end with it: the entry on
-		// screen is what the engine settled, and it is in the list once.
-		if n := len(st.exchanges); n > 0 && st.exchanges[n-1].Question == out.Question && st.exchanges[n-1].Answer == out.Response {
-			st.exchanges = st.exchanges[:n-1]
-		}
-		st.exchanges = append(st.exchanges, turn.SideExchange{Question: out.Question, Answer: out.Response})
+		st.exchanges = append([]turn.SideExchange(nil), st.session.PanelSideQuestions(st.sessionID).Exchanges...)
 		st.live = nil
-		return
+		st.view = 0
+		return true
 	}
 	answer := out.Response
 	if answer == "" {
 		answer = "The side question was cancelled."
 	}
-	st.live = &btwEntry{question: out.Question, answer: answer, notice: true}
+	st.live = &btwEntry{id: out.ID, requestID: requestID, question: out.Question, answer: answer, notice: out.Status != turn.SideQuestionAnswered}
+	st.view = 0
+	return true
 }
 
 // openBtwPanel opens the /btw panel. With a question it starts asking it;
@@ -429,7 +483,16 @@ func (st *btwPanelState) settle(out turn.SideQuestionOutcome) {
 // It does not open while a modal owns the input, and does nothing at all
 // when no viewport is on screen: the caller lets the engine answer in text.
 func openBtwPanel(ctx context.Context, renderer *Renderer, state *streamState, ps btwPanelSession, question string) (opened bool, reply string) {
-	if state == nil || renderer == nil || !renderer.viewportMode || interactiveInputPauseDepth.Load() > 0 {
+	if state == nil || renderer == nil {
+		return false, ""
+	}
+	// An unkept outcome delivered while another conversation was on screen is
+	// retained by ChatSession. Reading /btw is the acknowledgement that prints
+	// and drains it; a kept answer needs no slot because it is in the snapshot.
+	for _, out := range ps.PanelTakeSideQuestionNotices(state.sessionID) {
+		renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "btw", Content: sideQuestionLandedLine(out), Final: true})
+	}
+	if !renderer.viewportMode || interactiveInputPauseDepth.Load() > 0 {
 		return false, ""
 	}
 	snap := ps.PanelSideQuestions(state.sessionID)
@@ -442,7 +505,7 @@ func openBtwPanel(ctx context.Context, renderer *Renderer, state *streamState, p
 		st.live = &btwEntry{question: question, pending: true}
 	case snap.InFlight != nil:
 		// The question that was left to finish on its own.
-		st.live = &btwEntry{question: snap.InFlight.Question, pending: true}
+		st.live = &btwEntry{id: snap.InFlight.ID, question: snap.InFlight.Question, pending: true}
 	case len(snap.Exchanges) > 0:
 	default:
 		return false, turn.SideQuestionUsage
@@ -451,7 +514,7 @@ func openBtwPanel(ctx context.Context, renderer *Renderer, state *streamState, p
 	state.panel = &uiPanel{kind: "btw", btw: st, sessionID: state.sessionID, page: btwPageAnswer, top: true}
 	drawUIPanel(renderer, state)
 	if question != "" {
-		st.cancel = ps.PanelAskSideQuestion(ctx, state.sessionID, question)
+		st.live.requestID, st.cancel = ps.PanelAskSideQuestion(ctx, state.sessionID, question)
 	}
 	return true, ""
 }
@@ -475,39 +538,80 @@ func openBtwPanelFromSlash(ctx context.Context, renderer *Renderer, state *strea
 	return openBtwPanel(ctx, renderer, state, ps, question)
 }
 
-// applySideQuestionOutcome is what the main loop does when a side question
-// lands. The panel showing that question takes the answer; otherwise the
-// panel reopens on it when the composer is free — the question was left to
-// finish on its own — and, with no room for a panel, one system line says
-// what became of it.
-func applySideQuestionOutcome(renderer *Renderer, state *streamState, out turn.SideQuestionOutcome) {
+// btwComposerIdle reports whether reopening a panel would steal work rather
+// than present an answer. A panel owns the keyboard and the idle loop defers
+// run adoption, continuations and peer turns while one is open, so an empty
+// draft alone is not enough: those pending tasks must be clear too. An already
+// attached foreground run is safe — the panel is designed to sit above it.
+func btwComposerIdle(state *streamState) bool {
+	if state == nil || state.panel != nil || state.blockingSlashDepth > 0 || interactiveInputPauseDepth.Load() > 0 ||
+		state.agentRosterFocused || state.restoredQueuedSubmissionActive ||
+		strings.TrimSpace(state.composer.Text) != "" || strings.TrimSpace(state.composer.DraftText) != "" ||
+		len(state.composer.Attachments) > 0 || len(state.composer.PendingPastes) > 0 ||
+		state.autoContinueDue != nil || state.autoContinueFor("") != nil || len(state.peerDue) > 0 {
+		return false
+	}
+	if _, waiting := state.nextHeldPeer(); waiting {
+		return false
+	}
+	if state.activeForeground == nil {
+		if waiter, ok := state.session.(attachedRunWaiter); ok {
+			if _, live := waiter.LiveRunFor(state.sessionID); live {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// applySideQuestionOutcomeForRequest is what the main loop does when a side
+// question lands. Only the matching pending entry settles. An older kept
+// outcome may refresh the snapshot behind a newer pending entry, but it never
+// closes that entry or gets mistaken for it by question text.
+func applySideQuestionOutcomeForRequest(renderer *Renderer, state *streamState, requestID string, out turn.SideQuestionOutcome) {
 	if state == nil || renderer == nil {
 		return
 	}
-	// A withdrawn question with no panel showing it was withdrawn by its own
-	// panel closing: there is nothing to reopen on and nothing to say.
-	if out.Status == turn.SideQuestionCancelled && state.panel == nil {
+	ps, _ := state.session.(btwPanelSession)
+	if ps != nil && ps.PanelAckSideQuestionNotice(state.sessionID, out.ID) {
+		// The person already drained this outcome through /btw before its
+		// queued SideQuestionMsg arrived: do not display it a second time.
 		return
 	}
-	if panel := state.panel; panel != nil && panel.kind == "btw" && panel.btw != nil && panel.btw.live != nil && panel.btw.live.pending {
-		panel.btw.settle(out)
-		drawUIPanel(renderer, state)
-		return
-	}
-	if state.panel == nil && renderer.viewportMode && interactiveInputPauseDepth.Load() == 0 {
-		if ps, ok := state.session.(btwPanelSession); ok {
-			// The earlier questions come from the engine's record; the one
-			// that landed comes from the outcome, so it is on screen however
-			// the record stood when it was read.
-			snap := ps.PanelSideQuestions(state.sessionID)
-			st := &btwPanelState{session: ps, sessionID: state.sessionID, exchanges: append([]turn.SideExchange(nil), snap.Exchanges...)}
-			st.live = &btwEntry{question: out.Question, pending: true}
-			st.settle(out)
-			setUIPanelActive(true)
-			state.panel = &uiPanel{kind: "btw", btw: st, sessionID: state.sessionID, page: btwPageAnswer, top: true}
+	if panel := state.panel; panel != nil && panel.kind == "btw" && panel.btw != nil {
+		if panel.btw.settle(requestID, out) {
+			panel.top = true
+			panel.cursor = 0
 			drawUIPanel(renderer, state)
 			return
 		}
+		if out.Kept && ps != nil {
+			panel.btw.exchanges = append([]turn.SideExchange(nil), ps.PanelSideQuestions(state.sessionID).Exchanges...)
+			drawUIPanel(renderer, state)
+		}
+	}
+	// A withdrawn question was taken back by its own panel. It neither reopens
+	// nor interrupts whatever question or panel followed it.
+	if out.Status == turn.SideQuestionCancelled {
+		return
+	}
+	if state.panel == nil && renderer.viewportMode && btwComposerIdle(state) && ps != nil {
+		snap := ps.PanelSideQuestions(state.sessionID)
+		if snap.InFlight != nil {
+			// A newer question is already running. The late outcome gets its
+			// system line, never a live entry that would hide the new question.
+			renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "btw", Content: sideQuestionLandedLine(out), Final: true})
+			return
+		}
+		st := &btwPanelState{session: ps, sessionID: state.sessionID, exchanges: append([]turn.SideExchange(nil), snap.Exchanges...)}
+		if !out.Kept {
+			st.live = &btwEntry{id: out.ID, requestID: requestID, question: out.Question,
+				answer: out.Response, notice: out.Status != turn.SideQuestionAnswered}
+		}
+		setUIPanelActive(true)
+		state.panel = &uiPanel{kind: "btw", btw: st, sessionID: state.sessionID, page: btwPageAnswer, top: true}
+		drawUIPanel(renderer, state)
+		return
 	}
 	renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "btw", Content: sideQuestionLandedLine(out), Final: true})
 }
@@ -714,19 +818,70 @@ func (s *ChatSession) PanelClearSideQuestions(sessionID string) {
 	s.Core.ClearSideQuestions(sessionID)
 }
 
+// PanelAckSideQuestionNotice removes an unkept outcome after the current
+// conversation has displayed it. A scoped notification filtered out because
+// the reader switched sessions never reaches this acknowledgement.
+func (s *ChatSession) PanelAckSideQuestionNotice(sessionID, outcomeID string) bool {
+	st := s.peekTUISessionState(sessionID)
+	if st == nil || outcomeID == "" {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for i, id := range st.sideQuestionNoticeDrained {
+		if id == outcomeID {
+			st.sideQuestionNoticeDrained = append(st.sideQuestionNoticeDrained[:i], st.sideQuestionNoticeDrained[i+1:]...)
+			return true
+		}
+	}
+	for i := range st.sideQuestionNotices {
+		if st.sideQuestionNotices[i].ID == outcomeID {
+			st.sideQuestionNotices = append(st.sideQuestionNotices[:i], st.sideQuestionNotices[i+1:]...)
+			return false
+		}
+	}
+	return false
+}
+
+// PanelTakeSideQuestionNotices returns and clears the unkept outcomes whose
+// session is being read again. They are printed in full; failures, synthetic
+// notices and cut-off text otherwise have no engine history to be recovered.
+func (s *ChatSession) PanelTakeSideQuestionNotices(sessionID string) []turn.SideQuestionOutcome {
+	st := s.peekTUISessionState(sessionID)
+	if st == nil {
+		return nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	out := append([]turn.SideQuestionOutcome(nil), st.sideQuestionNotices...)
+	for _, outcome := range st.sideQuestionNotices {
+		if outcome.ID != "" {
+			st.sideQuestionNoticeDrained = append(st.sideQuestionNoticeDrained, outcome.ID)
+		}
+	}
+	if len(st.sideQuestionNoticeDrained) > btwNoticeTombstones {
+		st.sideQuestionNoticeDrained = append([]string(nil), st.sideQuestionNoticeDrained[len(st.sideQuestionNoticeDrained)-btwNoticeTombstones:]...)
+	}
+	st.sideQuestionNotices = nil
+	return out
+}
+
 // PanelAskSideQuestion asks one side question off the main loop and returns
-// what withdraws it. The question runs on a context of its own under ctx:
-// cancelling the returned function withdraws the question, and the surface's
-// loop ending withdraws it too. While the engine answers, a tick every
-// btwPanelTick asks an open panel to repaint; how the engine settled the
-// question arrives as SideQuestionMsg, scoped to the conversation it was
-// asked in.
-func (s *ChatSession) PanelAskSideQuestion(ctx context.Context, sessionID, question string) func() {
+// this surface's request id and what withdraws it. Unkept outcomes are first
+// retained on their own tuiTurnState, then announced; if the session filter
+// drops that announcement, a later /btw still prints the retained outcome.
+func (s *ChatSession) PanelAskSideQuestion(ctx context.Context, sessionID, question string) (string, func()) {
+	requestID := fmt.Sprintf("btw-%d", btwRequestSeq.Add(1))
+	sid := strings.TrimSpace(sessionID)
 	if s == nil || s.Core == nil {
-		return func() {}
+		if s != nil {
+			s.notifyUIScoped(sid, SideQuestionMsg{RequestID: requestID, Outcome: turn.SideQuestionOutcome{
+				ID: requestID, Status: turn.SideQuestionFailed, Question: question, Response: turn.SideQuestionNoService,
+			}})
+		}
+		return requestID, func() {}
 	}
 	core := s.Core
-	sid := strings.TrimSpace(sessionID)
 	askCtx, cancel := context.WithCancel(ctx)
 	go func() {
 		defer cancel()
@@ -737,14 +892,25 @@ func (s *ChatSession) PanelAskSideQuestion(ctx context.Context, sessionID, quest
 		for {
 			select {
 			case out := <-done:
-				s.notifyUIScoped(sid, SideQuestionMsg{Outcome: out})
+				if out.ID == "" {
+					// Busy and pre-board failures have no engine id. The local
+					// request id still gives ack/drain exactly one identity.
+					out.ID = requestID
+				}
+				if !out.Kept && out.Status != turn.SideQuestionCancelled {
+					st := s.tuiTurnStateFor(sid)
+					st.mu.Lock()
+					st.sideQuestionNotices = append(st.sideQuestionNotices, out)
+					st.mu.Unlock()
+				}
+				s.notifyUIScoped(sid, SideQuestionMsg{RequestID: requestID, Outcome: out})
 				return
 			case <-ticker.C:
-				s.notifyUIScoped(sid, SideQuestionTickMsg{})
+				s.notifyUIScoped(sid, SideQuestionTickMsg{RequestID: requestID})
 			}
 		}
 	}()
-	return cancel
+	return requestID, cancel
 }
 ```
 <!-- END FILE pkg/tui/btw_panel.go -->
@@ -756,17 +922,16 @@ func (s *ChatSession) PanelAskSideQuestion(ctx context.Context, sessionID, quest
 - `openBtwPanel` 在三种情况下**不开**：没有 viewport、有模态占着输入、session 没有面板端口。
   前两种由调用方让这一行落到引擎的文本回退（计划 540）；第三种由
   `openBtwPanelFromSlash` 返回 false。带问题时如果引擎已有一条在途，返回 busy 句。
-- `settle` 里去重的那几行：引擎在报告 outcome **之前**就把保留的答案记进记录，所以中间读到
-  的快照可能已经带着这条——屏幕上的那条以 outcome 为准，且只出现一次。
-- `applySideQuestionOutcome` 三个分支：面板正开着等这条 → 原地更新；面板关着且 composer 空闲
-  → 重开；其余 → 一条系统消息。`sideQuestionLandedLine` 决定那条消息写什么。一条被撤回的
-  提问在没有面板显示它时直接返回：撤回它的是它自己的面板关闭，没有可重开的东西，也无话可说。
+- `accepts` 只认引擎 ID 或本屏 request ID；`settle` 在 kept outcome 到达时重读快照，**不按
+  question/answer 文本去重**（同文问答是合法的两条）。cut-off 的 `answered && !kept` 仍走答案渲染。
+- `applySideQuestionOutcomeForRequest` 三个分支：匹配的面板 → 原地更新；面板关着且
+  `btwComposerIdle` → 重开；其余 → 一条系统消息。旧 outcome 不会结掉新提问；撤回不重开、不留行。
 - `btwPanelState.cancel` 是本屏问出的那条提问的 cancel；`cancelPending` 只在提问仍在回答中
   且 cancel 还没花掉时调用它一次。`btwBack` 在答案页关闭面板前调用它，`Ctrl+C` 那条键也是。
 - 答案用 `renderAssistantMarkdownWithWidth` 在面板行的宽度上渲染，每行 `prelaid`；页脚提示
   经 `b.hint` 转小写。
-- 文件末尾是 `ChatSession` 的三个面板端口（`PanelSideQuestions`、`PanelClearSideQuestions`、
-  `PanelAskSideQuestion`）。它们放在面板自己的文件里，不往 `chat_slash.go` 里加：那个文件和
+- 文件末尾是 `ChatSession` 的五个面板端口（读、清、ack、take、ask）。它们放在面板自己的
+  文件里，不往 `chat_slash.go` 里加：那个文件和
   它的测试正被别的计划重排（计划 535 刚拆过）。`PanelAskSideQuestion` 开一个 goroutine 等引擎
   回答，等待期间每 `btwPanelTick` 发一条 `SideQuestionTickMsg`（让开着的面板重画转圈），结果
   作为 `SideQuestionMsg` 送回；提问跑在 `ctx` 之下的一个自己的 context 上——返回的 cancel 撤回
@@ -805,18 +970,106 @@ type LSPStatusTickMsg struct{}
 // engine settled it (plan 541). The panel showing that question takes the
 // answer; a closed panel reopens on it when the composer is free.
 type SideQuestionMsg struct {
-	Outcome turn.SideQuestionOutcome
+	// RequestID is this ChatSession's identity for the request. It is not the
+	// question text: two successive questions may be identical.
+	RequestID string
+	Outcome   turn.SideQuestionOutcome
 }
 
 // SideQuestionTickMsg tells the main loop a side question is still being
 // answered, so an open /btw panel repaints its spinner.
-type SideQuestionTickMsg struct{}
+type SideQuestionTickMsg struct {
+	RequestID string
+}
 ```
 <!-- END EDIT messages -->
 
-**Verify**: `gofmt -l pkg/tui/notify.go` → 不打印任何文件。
+未保留结果按会话暂存在现有的 `tuiTurnState`（不是单槽、不是全局 map）：
+
+<!-- BEGIN EDIT notice-state pkg/tui/chat_session.go -->
+**Find**（在 `pkg/tui/chat_session.go` 中恰好出现一次）：
+
+```golang
+	// turnRunID is the run id the engine assigned to this conversation's
+	// latest turn. noteTUIRunID records it before any tool or usage event for
+	// that run reaches the surface; the canonical records this surface files
+	// itself read it to name the run that produced them. It is NOT cleared at
+	// the turn boundary: the final delivered-steer drain runs after the
+	// dispatch returned and still belongs to that run. releaseTUIRunID
+	// compare-and-deletes it once that drain has finished.
+	turnRunID string
+}
+```
+
+**Replace with**：
+
+```golang
+	// turnRunID is the run id the engine assigned to this conversation's
+	// latest turn. noteTUIRunID records it before any tool or usage event for
+	// that run reaches the surface; the canonical records this surface files
+	// itself read it to name the run that produced them. It is NOT cleared at
+	// the turn boundary: the final delivered-steer drain runs after the
+	// dispatch returned and still belongs to that run. releaseTUIRunID
+	// compare-and-deletes it once that drain has finished.
+	turnRunID string
+
+	// sideQuestionNotices are unkept /btw outcomes not yet displayed in this
+	// conversation. Unlike turn-scoped fields they survive the turn and an
+	// offscreen session switch until applySideQuestionOutcomeForRequest acks
+	// them or openBtwPanel drains them (plan 541).
+	sideQuestionNotices []turn.SideQuestionOutcome
+	// sideQuestionNoticeDrained is the bounded tombstone list for outcomes
+	// drained through /btw before their queued SideQuestionMsg arrives.
+	sideQuestionNoticeDrained []string
+}
+```
+<!-- END EDIT notice-state -->
+
+**Verify**: `gofmt -l pkg/tui/notify.go pkg/tui/chat_session.go` → 不打印任何文件。
 
 ### Step 3: 接进主循环（`pkg/tui/run.go`）
+
+保留计划 540 的 idle 与 active-run 可取消入口，但让面板先尝试；只有面板打不开
+（`opened=false` 且 `reply=""`）才启动后台文本回退。批量只读闸门仍在面板之前：
+
+<!-- BEGIN EDIT panel-first-cancelable pkg/tui/run.go -->
+**Find**（在 `pkg/tui/run.go` 中恰好出现一次）：
+
+```golang
+	// /compact and the plan-540 text fallback for /btw run on this dispatcher,
+	// so the viewer's gate is asked here too rather than only in the shared one.
+	// Plan 541 makes this path panel-first before using the same fallback.
+	if handled, fallsThrough := batchViewerSlashGate(renderer, state, cmd); handled || fallsThrough {
+		return handled, false, ComposerSubmission{}, false
+	}
+
+	opCtx, cancel := context.WithCancel(ctx)
+```
+
+**Replace with**：
+
+```golang
+	// /compact and the plan-540 text fallback for /btw run on this dispatcher,
+	// so the viewer's gate is asked here too rather than only in the shared one.
+	if handled, fallsThrough := batchViewerSlashGate(renderer, state, cmd); handled || fallsThrough {
+		return handled, false, ComposerSubmission{}, false
+	}
+	if cmd == "btw" {
+		// Plan 541 is panel-first on both the idle and active-run entries. If
+		// no panel can open, keep plan 540's responsive text fallback below.
+		if opened, reply := openBtwPanelFromSlash(ctx, renderer, state, line, fields); opened || reply != "" {
+			if reply != "" {
+				renderer.RenderFrame(Frame{Kind: FrameSystem, Title: cmd, Content: reply, Final: true})
+			}
+			return true, false, ComposerSubmission{}, false
+		}
+	}
+
+	state.blockingSlashDepth++
+	defer func() { state.blockingSlashDepth-- }()
+	opCtx, cancel := context.WithCancel(ctx)
+```
+<!-- END EDIT panel-first-cancelable -->
 
 面板字段：
 
@@ -841,6 +1094,32 @@ type SideQuestionTickMsg struct{}
 }
 ```
 <!-- END EDIT panel-field -->
+
+<!-- BEGIN EDIT blocking-slash-state pkg/tui/run.go -->
+**Find**（在 `pkg/tui/run.go` 中恰好出现一次）：
+
+```golang
+	// panel is the interactive slash panel (/status, /mcp) owned by this
+	// loop. It is composer state, not a modal: keys arrive through the same
+	// event stream, notifications keep flowing, and the transcript keeps
+	// streaming above it.
+	panel *uiPanel
+```
+
+**Replace with**：
+
+```golang
+	// panel is the interactive slash panel (/status, /mcp) owned by this
+	// loop. It is composer state, not a modal: keys arrive through the same
+	// event stream, notifications keep flowing, and the transcript keeps
+	// streaming above it.
+	panel *uiPanel
+	// blockingSlashDepth is non-zero while /compact or a /btw text fallback
+	// owns the alternate input loop. An outcome arriving there must not open a
+	// panel whose keys that loop does not route (plan 541).
+	blockingSlashDepth int
+```
+<!-- END EDIT blocking-slash-state -->
 
 slash 分发——放在 `case "connect":` 之前：
 
@@ -899,7 +1178,7 @@ slash 分发——放在 `case "connect":` 之前：
 	case hotkeyPanelLeft:
 		if panel.kind == "btw" {
 			// ← is the earlier question (plan 541).
-			panel.btw.step(1)
+			panel.btw.step(panel, 1)
 			return true
 		}
 		if panel.kind == "status" {
@@ -914,7 +1193,7 @@ slash 分发——放在 `case "connect":` 之前：
 				panel.btw.toggleActions(panel)
 			} else {
 				// → is the later question.
-				panel.btw.step(-1)
+				panel.btw.step(panel, -1)
 			}
 			return true
 		}
@@ -1022,9 +1301,12 @@ func (panel *uiPanel) back() bool {
 			}
 			return
 		case SideQuestionMsg:
-			applySideQuestionOutcome(renderer, &state, msg.Outcome)
+			applySideQuestionOutcomeForRequest(renderer, &state, msg.RequestID, msg.Outcome)
 			return
 		case SideQuestionTickMsg:
+			// A tick only repaints a spinner; it cannot settle or reopen anything.
+			// An adopted request has no local requestID, so ticks are deliberately
+			// not an ownership check (the outcome is).
 			if panel := state.panel; panel != nil && panel.kind == "btw" && panel.btw != nil && panel.btw.live != nil && panel.btw.live.pending {
 				drawUIPanel(renderer, &state)
 			}
@@ -1103,6 +1385,8 @@ package tui
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -1122,6 +1406,9 @@ type fakeBtwPanelSession struct {
 	asks    []string
 	cancels int
 	clears  int
+	notices []turn.SideQuestionOutcome
+	drained []string
+	liveRun bool
 }
 
 func newFakeBtwPanelSession(exchanges ...turn.SideExchange) *fakeBtwPanelSession {
@@ -1141,18 +1428,56 @@ func (f *fakeBtwPanelSession) PanelClearSideQuestions(string) {
 	f.snap.Exchanges = nil
 }
 
-func (f *fakeBtwPanelSession) PanelAskSideQuestion(_ context.Context, _ string, question string) func() {
+func (f *fakeBtwPanelSession) PanelAckSideQuestionNotice(_ string, outcomeID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, id := range f.drained {
+		if id == outcomeID {
+			f.drained = append(f.drained[:i], f.drained[i+1:]...)
+			return true
+		}
+	}
+	for i := range f.notices {
+		if f.notices[i].ID == outcomeID {
+			f.notices = append(f.notices[:i], f.notices[i+1:]...)
+			return false
+		}
+	}
+	return false
+}
+
+func (f *fakeBtwPanelSession) PanelTakeSideQuestionNotices(string) []turn.SideQuestionOutcome {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := append([]turn.SideQuestionOutcome(nil), f.notices...)
+	for _, outcome := range f.notices {
+		f.drained = append(f.drained, outcome.ID)
+	}
+	f.notices = nil
+	return out
+}
+
+func (f *fakeBtwPanelSession) PanelAskSideQuestion(_ context.Context, _ string, question string) (string, func()) {
 	f.mu.Lock()
 	f.asks = append(f.asks, question)
 	f.snap.InFlight = &turn.SideQuestionInFlight{ID: "in-flight", Question: question}
+	requestID := fmt.Sprintf("request-%d", len(f.asks))
 	f.mu.Unlock()
-	return func() {
+	return requestID, func() {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.cancels++
 		f.snap.InFlight = nil
 	}
 }
+
+func (f *fakeBtwPanelSession) LiveRunFor(string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return "run-live", f.liveRun
+}
+
+func (f *fakeBtwPanelSession) WaitForLiveRun(context.Context, string, string) error { return nil }
 
 func (f *fakeBtwPanelSession) asked() []string {
 	f.mu.Lock()
@@ -1204,6 +1529,17 @@ func kept(n int) []turn.SideExchange {
 	return out
 }
 
+// applyBtwOutcome drives the normal delivery path for the pending entry. The
+// stale-outcome tests call applySideQuestionOutcomeForRequest directly with a
+// deliberately older request id.
+func applyBtwOutcome(renderer *Renderer, state *streamState, out turn.SideQuestionOutcome) {
+	requestID := ""
+	if state != nil && state.panel != nil && state.panel.kind == "btw" && state.panel.btw != nil && state.panel.btw.live != nil {
+		requestID = state.panel.btw.live.requestID
+	}
+	applySideQuestionOutcomeForRequest(renderer, state, requestID, out)
+}
+
 // The panel shows the question with the spinner while it is being answered,
 // then the answer; earlier questions sit above, five at most and the rest
 // counted; every row fits the width.
@@ -1246,9 +1582,13 @@ func TestBtwPanelShowsTheQuestionItsAnswerAndEarlierOnes(t *testing.T) {
 		t.Fatalf("the answer page offered rows: %+v", rows)
 	}
 
-	// The answer lands: the markdown answer replaces the spinner, and the
-	// actions and the scroll keys join the hint.
-	applySideQuestionOutcome(renderer, state, turn.SideQuestionOutcome{
+	// The answer lands: the engine records it before reporting the outcome;
+	// markdown replaces the spinner, and actions/scroll keys join the hint.
+	session.mu.Lock()
+	session.snap.InFlight = nil
+	session.snap.Exchanges = append(session.snap.Exchanges, turn.SideExchange{Question: "why this approach?", Answer: "It reuses the **cache**.\n\n- one\n- two"})
+	session.mu.Unlock()
+	applyBtwOutcome(renderer, state, turn.SideQuestionOutcome{
 		ID: "o1", Status: turn.SideQuestionAnswered, Question: "why this approach?", Response: "It reuses the **cache**.\n\n- one\n- two", Kept: true,
 	})
 	if state.panel != panel {
@@ -1334,8 +1674,13 @@ func TestBtwPanelKeysBrowseActAndClose(t *testing.T) {
 	if text := btwPanelText(panel); !strings.Contains(text, "/btw question c") {
 		t.Fatalf("the newest question is not on screen first:\n%s", text)
 	}
+	panel.top = false
+	panel.cursor = 2
 	if !key(hotkeyPanelLeft) || panel.btw.view != 1 {
 		t.Fatal("← did not move to the earlier question")
+	}
+	if !panel.top || panel.cursor != 0 {
+		t.Fatalf("← kept the previous entry's scroll/cursor: top=%v cursor=%d", panel.top, panel.cursor)
 	}
 	if text := btwPanelText(panel); !strings.Contains(text, "/btw question b") || !strings.Contains(text, "(1 newer)") {
 		t.Fatalf("the second question is not on screen:\n%s", text)
@@ -1403,8 +1748,7 @@ func TestSideQuestionOutcomeReopensAClosedPanelOrLeavesALine(t *testing.T) {
 
 	// Closed while the answer was on its way: it reopens on the answer. The
 	// engine records a kept answer before the outcome is reported, the way
-	// the snapshot does here; it reopens the same way when the record read
-	// in between does not hold the answer yet.
+	// the snapshot does here; every kept outcome is recorded before delivery.
 	if opened, _ := openBtwPanel(context.Background(), renderer, state, session, "why?"); !opened {
 		t.Fatal("the panel did not open")
 	}
@@ -1413,7 +1757,7 @@ func TestSideQuestionOutcomeReopensAClosedPanelOrLeavesALine(t *testing.T) {
 	session.snap.InFlight = nil
 	session.snap.Exchanges = []turn.SideExchange{{Question: "why?", Answer: "because"}}
 	session.mu.Unlock()
-	applySideQuestionOutcome(renderer, state, answered)
+	applyBtwOutcome(renderer, state, answered)
 	if state.panel == nil || state.panel.kind != "btw" {
 		t.Fatal("the panel did not reopen on the landed answer")
 	}
@@ -1424,12 +1768,15 @@ func TestSideQuestionOutcomeReopensAClosedPanelOrLeavesALine(t *testing.T) {
 		t.Fatalf("the kept answer did not join the exchanges: %+v", state.panel.btw.exchanges)
 	}
 
-	// A record that does not hold the answer yet reopens on it all the same:
-	// the entry on screen is the outcome's.
+	// A second kept answer is also already in the record when its outcome
+	// arrives. The panel reloads that record rather than de-duplicating text.
 	closeUIPanel(renderer, state)
-	applySideQuestionOutcome(renderer, state, turn.SideQuestionOutcome{ID: "o2", Status: turn.SideQuestionAnswered, Question: "and later?", Response: "this too", Kept: true})
+	session.mu.Lock()
+	session.snap.Exchanges = append(session.snap.Exchanges, turn.SideExchange{Question: "and later?", Answer: "this too"})
+	session.mu.Unlock()
+	applyBtwOutcome(renderer, state, turn.SideQuestionOutcome{ID: "o2", Status: turn.SideQuestionAnswered, Question: "and later?", Response: "this too", Kept: true})
 	if text := btwPanelText(state.panel); !strings.Contains(text, "/btw and later?") || !strings.Contains(text, "this too") {
-		t.Fatalf("reopened on a stale record:\n%s", text)
+		t.Fatalf("reopened on the second kept answer:\n%s", text)
 	}
 	if ex := state.panel.btw.exchanges; len(ex) != 2 || ex[0].Answer != "because" || ex[1].Answer != "this too" {
 		t.Fatalf("exchanges = %+v, want the earlier one then the one that landed, once each", ex)
@@ -1437,7 +1784,7 @@ func TestSideQuestionOutcomeReopensAClosedPanelOrLeavesALine(t *testing.T) {
 
 	// Another panel is up: one line, and the answer stays readable with /btw.
 	// A question that failed is not kept, so its sentence is printed in full
-	// — there is nowhere to read it again. A withdrawn one says so.
+	// — there is nowhere else to read it now. A withdrawn one stays silent.
 	closeUIPanel(renderer, state)
 	setUIPanelActive(true)
 	state.panel = &uiPanel{kind: "status"}
@@ -1448,16 +1795,19 @@ func TestSideQuestionOutcomeReopensAClosedPanelOrLeavesALine(t *testing.T) {
 	for _, landed := range []turn.SideQuestionOutcome{
 		{ID: "o3", Status: turn.SideQuestionAnswered, Question: "later?", Response: "this", Kept: true},
 		{ID: "o4", Status: turn.SideQuestionFailed, Question: "oops?", Response: "(API error: provider down)"},
-		{ID: "o5", Status: turn.SideQuestionCancelled, Question: "gone?"},
 	} {
-		applySideQuestionOutcome(lineRenderer, state, landed)
+		applyBtwOutcome(lineRenderer, state, landed)
 		if state.panel == nil || state.panel.kind != "status" {
 			t.Fatalf("a landed answer replaced the panel that was open: %+v", state.panel)
 		}
 	}
 	frames := systemFrames(lineRenderer)
-	if len(frames) != 3 {
-		t.Fatalf("system frames = %+v, want one per landed question", frames)
+	if len(frames) != 2 {
+		t.Fatalf("system frames = %+v, want one per visible outcome", frames)
+	}
+	applyBtwOutcome(lineRenderer, state, turn.SideQuestionOutcome{ID: "o5", Status: turn.SideQuestionCancelled, Question: "gone?"})
+	if len(systemFrames(lineRenderer)) != 2 {
+		t.Fatal("a withdrawn question left a line behind")
 	}
 	for _, frame := range frames {
 		if frame.Title != "btw" || !frame.Final {
@@ -1469,9 +1819,6 @@ func TestSideQuestionOutcomeReopensAClosedPanelOrLeavesALine(t *testing.T) {
 	}
 	if frames[1].Content != "/btw oops?\n\n(API error: provider down)" {
 		t.Fatalf("the failed question's line = %q", frames[1].Content)
-	}
-	if frames[2].Content != "The side question was cancelled." {
-		t.Fatalf("the withdrawn question's line = %q", frames[2].Content)
 	}
 }
 
@@ -1485,9 +1832,12 @@ func TestDispatchBtwOpensThePanelOrFallsThroughToTheEngine(t *testing.T) {
 
 	session := newFakeBtwPanelSession()
 	cmds, renderer, state := newSetup(session)
-	handled, continueRun, _, _ := dispatchStreamSlashCommand(context.Background(), cmds, renderer, NewTracker(), state, "/btw why  this?", ComposerSubmission{})
-	if !handled || continueRun || state.panel == nil || state.panel.kind != "btw" {
-		t.Fatalf("handled = %v continue = %v panel = %+v", handled, continueRun, state.panel)
+	// Drive the production active-run entry point: plan 540's temporary
+	// cancellable-text branch must be gone, so the panel gets the line.
+	dispatchActiveRunInput(context.Background(), nil, nil, nil, nil, session, renderer, NewTracker(), state, nil,
+		inputEvent{kind: inputEventLine, line: "/btw why  this?"}, cmds)
+	if state.panel == nil || state.panel.kind != "btw" {
+		t.Fatalf("active-run panel = %+v", state.panel)
 	}
 	if asks := session.asked(); len(asks) != 1 || asks[0] != "why  this?" {
 		t.Fatalf("asks = %q, want the question with its spacing", asks)
@@ -1498,7 +1848,7 @@ func TestDispatchBtwOpensThePanelOrFallsThroughToTheEngine(t *testing.T) {
 	refusalRenderer := NewRenderer(&out, &out)
 	refusalRenderer.viewportMode = true
 	cmds.renderer = refusalRenderer
-	handled, _, _, _ = dispatchStreamSlashCommand(context.Background(), cmds, refusalRenderer, NewTracker(), state, "/btw another?", ComposerSubmission{})
+	handled, _, _, _ := dispatchStreamSlashCommand(context.Background(), cmds, refusalRenderer, NewTracker(), state, "/btw another?", ComposerSubmission{})
 	// The viewport folds a long line across its rows, so the sentence is
 	// checked by the half of it that stays on one row.
 	if !handled || !strings.Contains(stripANSI(out.String()), "A side question is already being answered.") {
@@ -1583,7 +1933,7 @@ func TestBtwPanelClosingWithdrawsAQuestionStillBeingAnswered(t *testing.T) {
 	lineRenderer := NewRenderer(&out, &out)
 	lineRenderer.EnableViewportMode()
 	t.Cleanup(lineRenderer.DisableViewportMode)
-	applySideQuestionOutcome(lineRenderer, state, turn.SideQuestionOutcome{ID: "o1", Status: turn.SideQuestionCancelled, Question: "the first?"})
+	applyBtwOutcome(lineRenderer, state, turn.SideQuestionOutcome{ID: "o1", Status: turn.SideQuestionCancelled, Question: "the first?"})
 	if state.panel != nil || len(systemFrames(lineRenderer)) != 0 {
 		t.Fatalf("a withdrawn question reopened a panel (%+v) or left a line (%+v)", state.panel, systemFrames(lineRenderer))
 	}
@@ -1602,7 +1952,11 @@ func TestBtwPanelClosingWithdrawsAQuestionStillBeingAnswered(t *testing.T) {
 	if key(hotkeyEscapeInterrupt) || session.cancels != 1 || state.panel != nil {
 		t.Fatalf("an adopted question: cancels = %d, panel = %+v", session.cancels, state.panel)
 	}
-	applySideQuestionOutcome(renderer, state, turn.SideQuestionOutcome{ID: "o2", Status: turn.SideQuestionAnswered, Question: "asked elsewhere?", Response: "kept", Kept: true})
+	session.mu.Lock()
+	session.snap.InFlight = nil
+	session.snap.Exchanges = append(session.snap.Exchanges, turn.SideExchange{Question: "asked elsewhere?", Answer: "kept"})
+	session.mu.Unlock()
+	applyBtwOutcome(renderer, state, turn.SideQuestionOutcome{ID: "foreign", Status: turn.SideQuestionAnswered, Question: "asked elsewhere?", Response: "kept", Kept: true})
 	if state.panel == nil || state.panel.kind != "btw" {
 		t.Fatal("the landed answer did not reopen the panel")
 	}
@@ -1635,16 +1989,243 @@ func TestBtwPanelClosingWithdrawsAQuestionStillBeingAnswered(t *testing.T) {
 	}
 }
 
+// A stale outcome cannot settle a newer request with the same text, and two
+// identical exchanges both survive because the kept list comes from the
+// engine's snapshot rather than question/answer de-duplication.
+func TestBtwPanelRejectsAStaleOutcomeAndKeepsIdenticalExchanges(t *testing.T) {
+	same := turn.SideExchange{Question: "why?", Answer: "because"}
+	session := newFakeBtwPanelSession(same)
+	renderer, state := btwTestScreen(t, session)
+	if opened, _ := openBtwPanel(context.Background(), renderer, state, session, "why?"); !opened {
+		t.Fatal("the first question did not open")
+	}
+	firstRequest := state.panel.btw.live.requestID
+	closeUIPanel(renderer, state) // displacement does not withdraw the request
+	session.mu.Lock()
+	session.snap.InFlight = nil
+	session.mu.Unlock()
+	if opened, _ := openBtwPanel(context.Background(), renderer, state, session, "why?"); !opened {
+		t.Fatal("the same question asked again did not open")
+	}
+	secondRequest := state.panel.btw.live.requestID
+	if firstRequest == secondRequest {
+		t.Fatal("successive questions share a request id")
+	}
+	applySideQuestionOutcomeForRequest(renderer, state, firstRequest, turn.SideQuestionOutcome{
+		ID: "old", Status: turn.SideQuestionFailed, Question: "why?", Response: "old failure",
+	})
+	if live := state.panel.btw.live; live == nil || !live.pending || live.requestID != secondRequest {
+		t.Fatalf("the old outcome settled the new question: %+v", live)
+	}
+	session.mu.Lock()
+	session.snap.Exchanges = []turn.SideExchange{same, same}
+	session.snap.InFlight = nil
+	session.mu.Unlock()
+	applySideQuestionOutcomeForRequest(renderer, state, secondRequest, turn.SideQuestionOutcome{
+		ID: "new", Status: turn.SideQuestionAnswered, Question: "why?", Response: "because", Kept: true,
+	})
+	if state.panel.btw.live != nil || len(state.panel.btw.exchanges) != 2 {
+		t.Fatalf("identical exchanges were collapsed: live=%+v exchanges=%+v", state.panel.btw.live, state.panel.btw.exchanges)
+	}
+}
+
+// An outcome must not steal a draft or postpone the idle loop's own work. A
+// run already attached to this loop is the one case where reopening above it
+// is safe and intended.
+func TestBtwPanelOutcomeDoesNotStealComposerOrDeferWork(t *testing.T) {
+	session := newFakeBtwPanelSession()
+	renderer, state := btwTestScreen(t, session)
+	if opened, _ := openBtwPanel(context.Background(), renderer, state, session, "why?"); !opened {
+		t.Fatal("the question did not open")
+	}
+	requestID := state.panel.btw.live.requestID
+	closeUIPanel(renderer, state)
+	out := turn.SideQuestionOutcome{ID: "done", Status: turn.SideQuestionAnswered, Question: "why?", Response: "because", Kept: true}
+	session.mu.Lock()
+	session.snap.InFlight = nil
+	session.snap.Exchanges = []turn.SideExchange{{Question: "why?", Answer: "because"}}
+	session.mu.Unlock()
+
+	state.composer.DraftText = "unfinished draft"
+	applySideQuestionOutcomeForRequest(renderer, state, requestID, out)
+	if state.panel != nil {
+		t.Fatal("the answer stole a non-empty composer")
+	}
+	state.composer.DraftText = ""
+	state.autoContinueDue = &ComposerSubmission{}
+	applySideQuestionOutcomeForRequest(renderer, state, requestID, out)
+	if state.panel != nil {
+		t.Fatal("the answer deferred a due auto-continuation")
+	}
+	state.autoContinueDue = nil
+	session.liveRun = true
+	applySideQuestionOutcomeForRequest(renderer, state, requestID, out)
+	if state.panel != nil {
+		t.Fatal("the answer prevented adoption of a live conversation run")
+	}
+	state.blockingSlashDepth = 1
+	applySideQuestionOutcomeForRequest(renderer, state, requestID, out)
+	if state.panel != nil {
+		t.Fatal("the answer opened a panel the blocking-slash input loop cannot drive")
+	}
+	state.blockingSlashDepth = 0
+	state.activeForeground = &foregroundTurn{}
+	applySideQuestionOutcomeForRequest(renderer, state, requestID, out)
+	if state.panel == nil || state.panel.kind != "btw" {
+		t.Fatal("the answer did not reopen above an already attached run")
+	}
+}
+
+// A cut-off answer is still model answer text, not a one-line synthetic
+// notice: markdown and the copy action remain available even though it is not
+// kept for the next question.
+func TestBtwPanelCutOffAnswerStaysMarkdown(t *testing.T) {
+	session := newFakeBtwPanelSession()
+	renderer, state := btwTestScreen(t, session)
+	if opened, _ := openBtwPanel(context.Background(), renderer, state, session, "long answer?"); !opened {
+		t.Fatal("the question did not open")
+	}
+	applyBtwOutcome(renderer, state, turn.SideQuestionOutcome{
+		ID: "cut", Status: turn.SideQuestionAnswered, Question: "long answer?", Response: "cut **short**\n\n- item", Kept: false,
+	})
+	live := state.panel.btw.live
+	if live == nil || live.notice || live.pending {
+		t.Fatalf("cut-off entry = %+v", live)
+	}
+	state.panel.page = btwPageActions
+	rows := btwPanelRows(state.panel)
+	if len(rows) != 2 || rows[0].action != panelBtwCopy {
+		t.Fatalf("cut-off answer lost its copy action: %+v", rows)
+	}
+}
+
+// An unkept failure delivered while another session is on screen is filtered
+// out of that screen but retained on its own conversation until read.
+func TestChatSessionBtwPanelRetainsAnOffscreenFailure(t *testing.T) {
+	cs := sessionEnv{Home: t.TempDir()}.session()
+	t.Cleanup(cs.stopUINotificationDispatcher)
+	cs.Core = turn.New(turn.WithSideQuestions(turn.SideQuestionConfig{Ask: func(context.Context, string, string, []turn.SideExchange) (turn.SideQuestionReply, error) {
+		return turn.SideQuestionReply{}, fmt.Errorf("provider down")
+	}}))
+	got := make(chan any, 16)
+	cs.PrependUINotify(func(m any) { got <- scopedUINotification(cs, m) })
+	cs.SetViewingSession("s2")
+	cs.PanelAskSideQuestion(context.Background(), "s1", "why?")
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case m := <-got:
+			if _, tick := m.(SideQuestionTickMsg); tick {
+				continue
+			}
+			if _, ok := consumeSessionScopedUIMsg(m, "s2"); ok {
+				t.Fatal("s1's outcome was allowed to paint on s2")
+			}
+			notices := cs.PanelTakeSideQuestionNotices("s1")
+			if len(notices) != 1 || notices[0].Status != turn.SideQuestionFailed || !strings.Contains(notices[0].Response, "provider down") {
+				t.Fatalf("retained notices = %+v", notices)
+			}
+			if again := cs.PanelTakeSideQuestionNotices("s1"); len(again) != 0 {
+				t.Fatalf("notices were not drained: %+v", again)
+			}
+			return
+		case <-deadline:
+			t.Fatal("the failed outcome never arrived")
+		}
+	}
+}
+
+// Draining an outcome through /btw acknowledges it before the queued copy
+// arrives: the late copy neither reopens a panel nor prints a second line.
+func TestBtwPanelDrainedOutcomeIsNotDisplayedTwice(t *testing.T) {
+	out := turn.SideQuestionOutcome{ID: "failed-1", Status: turn.SideQuestionFailed, Question: "why?", Response: "provider down"}
+	session := newFakeBtwPanelSession()
+	session.notices = []turn.SideQuestionOutcome{out}
+	renderer, state := btwTestScreen(t, session)
+	if opened, reply := openBtwPanel(context.Background(), renderer, state, session, ""); opened || reply != turn.SideQuestionUsage {
+		t.Fatalf("opened = %v, reply = %q", opened, reply)
+	}
+	before := len(systemFrames(renderer))
+	applySideQuestionOutcomeForRequest(renderer, state, "request-old", out)
+	if state.panel != nil || len(systemFrames(renderer)) != before {
+		t.Fatalf("drained outcome displayed twice: panel=%+v frames=%d", state.panel, len(systemFrames(renderer)))
+	}
+}
+
+// With no panel open, a late outcome must not replace a newer in-flight
+// question found in the engine snapshot.
+func TestBtwPanelLateOutcomeDoesNotHideNewInflight(t *testing.T) {
+	session := newFakeBtwPanelSession()
+	session.snap.InFlight = &turn.SideQuestionInFlight{ID: "new", Question: "new?"}
+	renderer, state := btwTestScreen(t, session)
+	applySideQuestionOutcomeForRequest(renderer, state, "old", turn.SideQuestionOutcome{ID: "old", Status: turn.SideQuestionFailed, Question: "old?", Response: "old failure"})
+	if state.panel != nil {
+		t.Fatalf("the late outcome opened a panel over the new question: %+v", state.panel)
+	}
+	frames := systemFrames(renderer)
+	if len(frames) != 1 || !strings.Contains(frames[0].Content, "old failure") {
+		t.Fatalf("late outcome did not leave its own system line: %+v", frames)
+	}
+}
+
+// Busy has no engine id. The panel port assigns its local request id, so ack
+// removes it once and a later /btw does not replay the refusal.
+func TestChatSessionBtwPanelBusyOutcomeIsNotReplayed(t *testing.T) {
+	cs := sessionEnv{Home: t.TempDir()}.session()
+	t.Cleanup(cs.stopUINotificationDispatcher)
+	started := make(chan struct{})
+	var once sync.Once
+	cs.Core = turn.New(turn.WithSideQuestions(turn.SideQuestionConfig{Ask: func(ctx context.Context, _, _ string, _ []turn.SideExchange) (turn.SideQuestionReply, error) {
+		once.Do(func() { close(started) })
+		<-ctx.Done()
+		return turn.SideQuestionReply{}, ctx.Err()
+	}}))
+	got := make(chan any, 32)
+	cs.PrependUINotify(func(m any) { got <- m })
+	_, cancelFirst := cs.PanelAskSideQuestion(context.Background(), "s1", "first?")
+	defer cancelFirst()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("the first question never started")
+	}
+	secondID, _ := cs.PanelAskSideQuestion(context.Background(), "s1", "second?")
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case m := <-got:
+			msg, ok := m.(SideQuestionMsg)
+			if !ok || msg.RequestID != secondID {
+				continue
+			}
+			if msg.Outcome.Status != turn.SideQuestionBusy || msg.Outcome.ID != secondID {
+				t.Fatalf("busy outcome = %+v, want id %q", msg.Outcome, secondID)
+			}
+			renderer := NewRenderer(io.Discard, io.Discard)
+			state := &streamState{sessionID: "s1", session: cs}
+			applySideQuestionOutcomeForRequest(renderer, state, secondID, msg.Outcome)
+			if notices := cs.PanelTakeSideQuestionNotices("s1"); len(notices) != 0 {
+				t.Fatalf("busy was replayed: %+v", notices)
+			}
+			return
+		case <-deadline:
+			t.Fatal("the busy outcome never arrived")
+		}
+	}
+}
+
 // The session's port is the engine's board: the read and the clear go
 // straight to it, and a question asked off the main loop comes back as a
 // SideQuestionMsg carrying how the engine settled it.
 func TestChatSessionBtwPanelPortTalksToTheEngine(t *testing.T) {
 	cs := sessionEnv{Home: t.TempDir()}.session()
+	t.Cleanup(cs.stopUINotificationDispatcher)
 	// The request honours its context the way the real one does: a withdrawn
-	// question reports the cancellation.
+	// question reports the cancellation. Errors cross the channel rather than
+	// calling Fatal from a background goroutine.
 	cs.Core = turn.New(turn.WithSideQuestions(turn.SideQuestionConfig{Ask: func(ctx context.Context, sessionID, question string, _ []turn.SideExchange) (turn.SideQuestionReply, error) {
 		if sessionID != "s1" {
-			t.Fatalf("the engine was asked for %q", sessionID)
+			return turn.SideQuestionReply{}, fmt.Errorf("the engine was asked for %q", sessionID)
 		}
 		if err := ctx.Err(); err != nil {
 			return turn.SideQuestionReply{}, err
@@ -1658,20 +2239,26 @@ func TestChatSessionBtwPanelPortTalksToTheEngine(t *testing.T) {
 	cs.PrependUINotify(func(m any) { got <- m })
 	cs.PanelAskSideQuestion(context.Background(), "s1", "why?")
 
-	// settled waits for the next SideQuestionMsg. A withdrawn question's
-	// outcome carries no id — it never entered the engine's record — so the
-	// wait is on the message, not on a field of it.
+	// settled skips repaint ticks until the outcome arrives, under one
+	// deadline shared by every iteration.
 	settled := func(what string) turn.SideQuestionOutcome {
-		select {
-		case m := <-got:
-			msg, ok := m.(SideQuestionMsg)
-			if !ok {
-				t.Fatalf("%s: the UI got %T instead of a side question", what, m)
+		deadline := time.NewTimer(5 * time.Second)
+		defer deadline.Stop()
+		for {
+			select {
+			case m := <-got:
+				switch msg := m.(type) {
+				case SideQuestionTickMsg:
+					continue
+				case SideQuestionMsg:
+					return msg.Outcome
+				default:
+					t.Fatalf("%s: the UI got %T instead of a side question", what, m)
+				}
+			case <-deadline.C:
+				t.Fatalf("%s never reached the UI", what)
+				return turn.SideQuestionOutcome{}
 			}
-			return msg.Outcome
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s never reached the UI", what)
-			return turn.SideQuestionOutcome{}
 		}
 	}
 	out := settled("the answered question")
@@ -1684,7 +2271,7 @@ func TestChatSessionBtwPanelPortTalksToTheEngine(t *testing.T) {
 	}
 	// The cancel the port returns withdraws the question: the engine settles
 	// it as cancelled, keeps nothing, and the UI is told.
-	cancel := cs.PanelAskSideQuestion(context.Background(), "s1", "take it back?")
+	_, cancel := cs.PanelAskSideQuestion(context.Background(), "s1", "take it back?")
 	cancel()
 	out = settled("the withdrawn question")
 	if out.Status != turn.SideQuestionCancelled || out.Kept || out.Question != "take it back?" {
@@ -1696,7 +2283,8 @@ func TestChatSessionBtwPanelPortTalksToTheEngine(t *testing.T) {
 	// A session with no engine answers nothing and asks nothing; its cancel
 	// is a no-op rather than a nil func.
 	bare := &ChatSession{}
-	bare.PanelAskSideQuestion(context.Background(), "s1", "why?")()
+	_, cancelBare := bare.PanelAskSideQuestion(context.Background(), "s1", "why?")
+	cancelBare()
 	if snap := bare.PanelSideQuestions("s1"); snap.Exchanges != nil || snap.InFlight != nil {
 		t.Fatalf("a session with no engine answered %+v", snap)
 	}
@@ -1704,8 +2292,8 @@ func TestChatSessionBtwPanelPortTalksToTheEngine(t *testing.T) {
 ```
 <!-- END FILE pkg/tui/btw_panel_test.go -->
 
-夹具 `fakeBtwPanelSession` 实现三个端口，`ask` 记录问题、把快照标成在途并返回一个计数的
-cancel；测试通过快照或 `applySideQuestionOutcome` 让它落地。
+夹具 `fakeBtwPanelSession` 实现五个端口，`ask` 记录问题、把快照标成在途并返回 request ID
+与计数的 cancel；测试先写引擎记录，再用 `applyBtwOutcome` 投递 outcome。
 
 `btwTestScreen` 里的那行 `t.Cleanup(func() { closeUIPanel(renderer, state) })` **不是可选的**：
 `uiPanelActive` 是进程级的原子量，下一个用例的真终端读入器也听它的。面板测试开着面板结束，
@@ -1716,16 +2304,22 @@ cancel；测试通过快照或 `applySideQuestionOutcome` 让它落地。
 
 ```bash
 gofmt -l pkg/tui                                                         # 不打印任何文件
-go test -tags fts5 -count=1 ./pkg/tui -run 'Btw|SideQuestion' -v | grep -E '^(--- |ok|FAIL)'
+bash -o pipefail -c "go test -tags fts5 -count=1 ./pkg/tui -run 'Btw|SideQuestion' -v | tee /tmp/forebrain-541-tests.log"
+go test -race -tags fts5 -count=1 ./pkg/tui -run 'TestChatSessionBtwPanel(RetainsAnOffscreenFailure|PortTalksToTheEngine|BusyOutcomeIsNotReplayed)$'
 ```
 
-预期八个 `--- PASS`：`TestBtwPanelShowsTheQuestionItsAnswerAndEarlierOnes`、
+预期 17 个顶层 `--- PASS`（`grep -c '^--- PASS: ' /tmp/forebrain-541-tests.log` 输出 `17`）：
+`TestBtwPanelShowsTheQuestionItsAnswerAndEarlierOnes`、
 `TestOpenBtwPanelReopensAdoptsAndRefuses`、`TestBtwPanelKeysBrowseActAndClose`、
 `TestSideQuestionOutcomeReopensAClosedPanelOrLeavesALine`、
 `TestDispatchBtwOpensThePanelOrFallsThroughToTheEngine`、`TestDispatchBtwInABatchViewerIsRefused`、
-`TestBtwPanelClosingWithdrawsAQuestionStillBeingAnswered`、
+`TestBtwPanelClosingWithdrawsAQuestionStillBeingAnswered`、`TestBtwPanelRejectsAStaleOutcomeAndKeepsIdenticalExchanges`、
+`TestBtwPanelOutcomeDoesNotStealComposerOrDeferWork`、`TestBtwPanelCutOffAnswerStaysMarkdown`、
+`TestChatSessionBtwPanelRetainsAnOffscreenFailure`、`TestBtwPanelDrainedOutcomeIsNotDisplayedTwice`、
+`TestBtwPanelLateOutcomeDoesNotHideNewInflight`、`TestChatSessionBtwPanelBusyOutcomeIsNotReplayed`、
 `TestChatSessionBtwPanelPortTalksToTheEngine`，加上计划 540 的
-`TestBtwFallsBackToTheEngineSideQuestionPort`（它的正则也匹配），最后 `ok`。
+`TestBtwFallsBackToTheEngineSideQuestionPort` 与 `TestBtwFallbackKeepsNotificationsResponsiveAndCancelsHandler`，
+最后 `ok`；三个 race 用例也通过。
 
 ### Step 6: 整体门禁
 
@@ -1734,8 +2328,7 @@ go build -tags fts5 ./... && go vet -tags fts5 ./... && gofmt -l cmd pkg   # 无
 go test -tags fts5 -count=1 ./pkg/tui ./pkg/architecture
 ```
 
-`./pkg/tui` 约 4 分钟。跑它的时候别同时编译别的东西：`TestApprovalOverlayQueuesBehindBusyInput`
-在机器有负载时会 flake（基线就有，没查过）；它单独重跑通过即可，并在报告里写明。若整个包
+`./pkg/tui` 约 4 分钟。不要同时编译别的大型 Go 目标，任何失败都按 STOP conditions 报告。若整个包
 **超时**（`panic: test timed out after 10m0s`），先跑
 `go test -tags fts5 -count=1 ./pkg/tui -run 'TestBtw.*|TestReproPasteCJKCursorOffsetVariants'`：
 它失败说明有面板测试把 `uiPanelActive` 漏给了后面（见 Step 5）。
@@ -1751,8 +2344,8 @@ go test -tags fts5 -count=1 ./pkg/tui ./pkg/architecture
     busy 句且不再问；在途时不带参数 → 收养在途那条、不再问；面板关着时落地 → 不带参数显示保留
     的答案。
   - **键**（`TestBtwPanelKeysBrowseActAndClose`）：`←/→` 翻看及边界；Enter 开操作页，三行
-    （复制、清空、返回）；操作页上 `←` 仍可翻看；Esc 回答案页；Tab 开操作页；清空通知引擎并
-    清本地；Esc 关面板；Ctrl+C 从任何页关闭。
+    （复制、清空、返回）；实际切换条目会把滚动和 cursor 归零；Esc 回答案页；Tab 开操作页；
+    清空通知引擎并清本地；Esc 关面板；Ctrl+C 从任何页关闭。
   - **不把面板状态漏给后面的用例**：`btwTestScreen` 的 cleanup 关面板。红 Case——去掉那行
     cleanup，任一面板测试后面跟 `TestReproPasteCJKCursorOffsetVariants`（它驱动真终端）即失败：
     "could not reach cursor 2 after 11 left presses"、打字后草稿仍为空。
@@ -1760,8 +2353,18 @@ go test -tags fts5 -count=1 ./pkg/tui ./pkg/architecture
     调用 cancel 一次并关面板；被撤回的 outcome 到达时既不重开也不留消息；收养的提问没有
     cancel，Esc 只关闭，它的答案落地后面板重开；Ctrl+C 从操作页也撤回；cancel 只花一次。
   - **落地**（`TestSideQuestionOutcomeReopensAClosedPanelOrLeavesALine`）：面板关着 → 重开在
-    刚落地的答案上，且只记一次；快照还没记这条时也一样；另一个面板开着 → 面板不被替换，
-    三种落地各留一条系统消息（保留的 / 失败的整句 / 取消的）。
+    刚落地的答案上；另一个面板开着 → 面板不被替换，保留的与失败的各留一条系统消息，取消不留。
+  - **竞态与重复历史**（`TestBtwPanelRejectsAStaleOutcomeAndKeepsIdenticalExchanges`）：同文
+    Q1 outcome 不会结掉 Q2；两条完全相同的问答都保留。
+  - **不抢主循环**（`TestBtwPanelOutcomeDoesNotStealComposerOrDeferWork`）：有草稿、有待续跑、
+    有待接管 run 时不自动重开；已 attach 的 foreground run 上方可以重开。
+  - **截断答案**（`TestBtwPanelCutOffAnswerStaysMarkdown`）：`answered && !kept` 不当 notice，
+    Markdown 与 copy 保留。
+  - **离屏未保留结果**（`TestChatSessionBtwPanelRetainsAnOffscreenFailure`）：s1 的失败在 s2
+    被过滤后仍按 s1 暂存，take 一次读完并清空。
+  - **迟到与重复 outcome**：`TestBtwPanelDrainedOutcomeIsNotDisplayedTwice` 证明 drain 后原通知
+    不二次展示；`TestBtwPanelLateOutcomeDoesNotHideNewInflight` 证明旧结果不遮住新在途；
+    `TestChatSessionBtwPanelBusyOutcomeIsNotReplayed` 证明空 engine ID 归一化后 busy 只显示一次。
   - **分发**（`TestDispatchBtwOpensThePanelOrFallsThroughToTheEngine`）：`/btw why  this?`
     开面板并保留双空格；在途时被拒是一条系统消息；session 没有面板端口时这一行原样到引擎。
   - **批量查看器**（`TestDispatchBtwInABatchViewerIsRefused`）：只读提示，没有提问，没有面板。
@@ -1772,9 +2375,12 @@ go test -tags fts5 -count=1 ./pkg/tui ./pkg/architecture
 - 结构上照抄的既有测试：`pkg/tui/run_test.go` 的 `/processes` 面板一组
   （`TestProcessesPanelListLayout`、`TestProcessesPanelDetailLogAndConfirmedStop`）、
   `TestBatchSlashLineOnlyObeysTheWhitelist`、`TestChatSession…` 一类用 `sessionEnv` 夹具的测试。
-- 红 Case（dry run 时各自验过，执行时不必重做）：把 `applySideQuestionOutcome` 里重开的条件
-  改成恒假 → `TestSideQuestionOutcomeReopensAClosedPanelOrLeavesALine` 失败；删掉 `settle` 里
-  去重的三行 → 同一个用例在"只记一次"上失败；把分发里的 `openBtwPanelFromSlash` 换成恒不开 →
+- 红 Case（原稿已验过的不再重复；**review 1 新增的三项执行时必须实际做一次变异**）：
+  把 `accepts` 退回只比较 question → `TestBtwPanelRejectsAStaleOutcomeAndKeepsIdenticalExchanges`
+  在旧 outcome 上失败；把 `btwComposerIdle` 改成恒 true →
+  `TestBtwPanelOutcomeDoesNotStealComposerOrDeferWork` 在草稿分支失败；把离屏 notice 暂存删掉 →
+  `TestChatSessionBtwPanelRetainsAnOffscreenFailure` 取不到结果。既有回归：把重开条件改成恒假 →
+  `TestSideQuestionOutcomeReopensAClosedPanelOrLeavesALine` 失败；把分发里的 `openBtwPanelFromSlash` 换成恒不开 →
   `TestDispatchBtwOpensThePanelOrFallsThroughToTheEngine` 失败；让 `btwBack` 在操作页也返回
   false → `TestBtwPanelKeysBrowseActAndClose` 失败；让 Esc 在答案页关闭时不再调用
   `cancelPending` → `TestBtwPanelClosingWithdrawsAQuestionStillBeingAnswered` 失败。
@@ -1793,8 +2399,10 @@ ALL must hold:
 
 - [ ] `go build -tags fts5 ./...`、`go vet -tags fts5 ./...` exit 0；`gofmt -l cmd pkg` 不打印任何文件
 - [ ] `go test -tags fts5 -count=1 ./pkg/tui ./pkg/architecture` 全 ok
-- [ ] `go test -tags fts5 -count=1 ./pkg/tui -run 'Btw|SideQuestion'` ok，且 `-v` 输出里
-      `--- PASS` 不少于 9 条（本计划 8 条 + 计划 540 的 1 条）
+- [ ] 上述 pipefail 命令 exit 0，`grep -c '^--- PASS: ' /tmp/forebrain-541-tests.log` **恰好 17**
+      （本计划 15 条 + 计划 540 的 2 条），无 `[no tests to run]`；三个 race 用例通过
+- [ ] `grep -c 'if cmd == "compact" || cmd == "btw" {' pkg/tui/run.go` 输出 `1`（可取消回退保留）
+- [ ] `grep -c 'if cmd == "btw" {' pkg/tui/run.go` 输出 `1`（idle/active 共用面板优先分支）
 - [ ] `grep -c 'case "btw":' pkg/tui/run.go` 输出 `1`
 - [ ] `grep -c 'case SideQuestionMsg:' pkg/tui/run.go` 输出 `1`
 - [ ] `grep -c 'panel.btw.cancelPending()' pkg/tui/run.go` 输出 `1`
@@ -1814,7 +2422,7 @@ ALL must hold:
   （例如一次多条在途、把问答带进分支）属于新的决定。
 - 面板开着的时候主循环有任何一处等待（`select` 里等 `SideQuestionMsg`、在主 goroutine 上调用
   `s.Core.AskSideQuestion`）。
-- `./pkg/tui` 全量里有 `TestApprovalOverlayQueuesBehindBusyInput` 之外的用例失败。
+- `./pkg/tui` 全量有任何用例失败。
 - 任何一步的 Verify 失败两次（第一次可以按计划原文重做一遍；第二次还失败就停）。
 - 环境里有一个不是你刚才 `mktemp -d` 出来的 `FOREBRAIN_HOME`：**不要**跑任何 go test，先报告
   （`pkg/tui` 的 `TestMain` 会钉住自己的 home，但别的包不钉）。
@@ -1823,10 +2431,10 @@ ALL must hold:
 
 - **面板是主循环拥有的，不是模态。** 以后给 `/btw` 加任何交互，都不要引入在主 goroutine 上等待
   的东西；一个 `rawSelector` 调用就会让流式输出停在面板后面。
-- **"引擎先记录、后报告"这个顺序**是 `settle` 里去重的依据（`pkg/turn/side_question.go` 的
-  `settle`：先在锁下把保留的答案追加进记录，再返回 outcome）。如果引擎改成先报告后记录，面板
-  仍然正确——两种顺序它都处理；但去重的那几行不要删，否则重开的面板会把同一条显示两遍。
-- **落地后的三种去处**（原地更新 / 重开 / 一条消息）由 `applySideQuestionOutcome` 一个函数
+- **"引擎先记录、后报告"这个顺序**是 `settle` 重读快照的依据（`pkg/turn/side_question.go` 的
+  `settle`：先在锁下追加，再返回 outcome）。如果引擎改成先报告后记录，必须先恢复这个顺序；
+  不允许回到 question/answer 文本去重。
+- **落地后的三种去处**（原地更新 / 重开 / 一条消息）由 `applySideQuestionOutcomeForRequest` 一个函数
   决定；`state.panel` 的 kind 列表（`status`、`mcp`、`lsp`、`peers`、`processes`、`btw`）每加
   一种都要想一遍"它开着时答案落地该怎么办"——现在的答案是统一留给一条系统消息。
 - **关闭 = 撤回，只对本屏问出的提问。** `btwPanelState.cancel` 在面板被替换（审批卡片挤掉、
@@ -1840,7 +2448,11 @@ ALL must hold:
   的用例里——方向键与打字被吞，甚至整个包挂到超时。以后给别的面板写测试也是同一条。
 - **页脚提示会转小写**（`panelBuilder.hint`）；新加的提示写小写或不写大小写都行，测试里按小写
   断言。
-- **评审时盯这几处**：`openBtwPanel` 的三个不开的条件和它们各自的去处；`settle` 的去重；
+- **未保留结果按会话暂存、显示后 ack。** `PanelAskSideQuestion` 先写 `sideQuestionNotices` 再
+  通知；当前会话的 `applySideQuestionOutcomeForRequest` 负责 ack，离屏被过滤的消息没有 ack，
+  下一次 `/btw` 用 `PanelTakeSideQuestionNotices` 打印并清空。不要改成“通知丢了就连错误一起丢”。
+- **评审时盯这几处**：`openBtwPanel` 的三个不开的条件和它们各自的去处；`accepts` 的双 ID；
+  `btwComposerIdle` 的草稿与主循环待办；`settle` 的快照重读；
   `sideQuestionLandedLine` 对"保留的 / 没保留的 / 取消的"三种写法；`PanelAskSideQuestion` 的
   goroutine 只通过 `notifyUIScoped` 说话；`btwAnswerLines` 的宽度算法和 `buildPeersPanel` 一致。
 - **明确推迟的**：
@@ -1848,3 +2460,51 @@ ALL must hold:
     与会话切换耦合。
   - **忙碌 30 秒且从未用过时提示 `/btw`**（Claude Code 的 spinner tip）：等三端面板都落地后再定。
   - **答案落地时若另一个面板开着，排一条"本轮结束后再打开"的通知**：现在只留一条系统消息。
+
+## Implementation Status
+
+- **Verdict**：**APPROVE**（2026-12-19；评审方在 worktree 复跑全部 done 判据、机械比对全部 6 个
+  计划块与 worktree 逐字节一致（0 残差）、读完整个 diff、核对 Maintenance notes 点名的评审点；
+  零修订轮）。
+- **Worktree**：`.worktrees/exec-541-btw-tui-panel`，分支 `exec-541-btw-tui-panel`，基线 `ea410e95`
+  （= 540 落地后的 dev；相对 planned-at `d2164956` 的 `pkg/tui` 差异恰是 540 的 5 个文件，内容锚
+  1/1/1/1/1/1、两个新文件不存在、13 个 EDIT Find 按计划顺序各恰好一次），提交 `910898de`
+  （6 文件 +1654/−4，DCO `Signed-off-by`），**未 push**。执行器：会话默认模型（GLM-5.4）；
+  与 542 并行派发。
+- **合并（2026-12-19，按 owner 常设规则主动收口）**：主检出 `git merge --ff-only exec-541-btw-tui-panel`
+  进 `dev`（`ea410e95..910898de`）；542 rebase 到其上后 ff 进 dev `feac88c3`；删两个 worktree 后
+  `go clean -cache` 并复跑主检出门禁：`go build/vet -tags fts5 ./...` exit 0、`gofmt -l cmd pkg` 空、
+  `./pkg/architecture ./pkg/turn` ok、`./pkg/tui ./pkg/run ./pkg/process ./pkg/gateway -run 'Btw|SideQuestion'`
+  ok；worktree 与分支已删，**未 push**。
+- **范围**：Scope In-scope 列表中的 6 个文件（2 新建 + 4 修改），无其他；worktree
+  `git status --porcelain` 空。
+- **偏差**：内容零偏差。环境接线按派发（`third_party/*` 软链、`pkg/gateway/dist` 从主检出拷入，均
+  gitignored）。执行器报告的一次流程噪音（首次 build/vet 把输出接了 `grep -v`，`PIPESTATUS` 取到
+  grep 的退出码）已以落日志重跑澄清，两者 exit 0。
+- **计划文本小瑕疵（未改，留作 follow-up）**：`pkg/tui/btw_panel_test.go:453-454` 的注释写
+  "plan 540's temporary cancellable-text branch must be gone"，但 540 在 `dispatchActiveRunInput`
+  里的那条分支并未删除——它经可取消分发器的 panel-first 新分支把 `/btw` 行交给面板；测试断言
+  （开面板、`why  this?` 双空格保留、拒绝成为系统帧、无面板端口的 session 把行原样交给引擎）
+  按计划意图通过，只是注释措辞与实际结构不符。
+- **没跑的**：Test plan 末尾需要真实终端与真实模型的手工验证（转圈→答案、`←` 翻看、答案到来前
+  Esc 撤回、审批卡片挤掉后重开、`ctrl+c` 关面板）。
+
+### 评审方复跑的 done 判据（worktree 内，HEAD `910898de`）
+
+- 机械比对：2 个 `BEGIN FILE` 块（`btw_panel.go` 645 行、`btw_panel_test.go` 909 行）与 worktree
+  逐字节一致；4 个只含 EDIT 的文件（`run.go` 10 处、`notify.go`、`chat_session.go`、`render.go`）
+  在基线 blob 上按计划顺序应用后与 worktree 整文件相等。
+- `go build -tags fts5 ./...`、`go vet -tags fts5 ./...` exit 0；`gofmt -l cmd pkg` 空。
+- `bash -o pipefail -c "go test -tags fts5 -count=1 ./pkg/tui -run 'Btw|SideQuestion' -v | tee …"`
+  exit 0；`--- PASS` 恰好 17（本计划 15 + 540 的 2），FAIL 0，无 `[no tests to run]`。
+- `go test -race … -run 'TestChatSessionBtwPanel(RetainsAnOffscreenFailure|PortTalksToTheEngine|BusyOutcomeIsNotReplayed)$'`
+  → 3 PASS，无 DATA RACE。
+- `go test -tags fts5 -count=1 ./pkg/tui ./pkg/architecture` → `ok pkg/tui 231.807s`、`ok pkg/architecture 2.097s`。
+- grep：`if cmd == "compact" || cmd == "btw" {`=1、`if cmd == "btw" {`=1、`case "btw":`=1、
+  `case SideQuestionMsg:`=1、`panel.btw.cancelPending()`=1、`buildBtwPanel(b, panel, spinner, width)`=1。
+- 评审重点核对：`openBtwPanel` 的三个不开条件（无端口／无 viewport 或模态占输入→交回引擎回退）；
+  `accepts` 双 ID（引擎 ID 或本屏 request ID）；`settle` 在 kept 时重读快照、不按文本去重；
+  `btwComposerIdle` 的草稿／主循环待办／`blockingSlashDepth` 门；`PanelAskSideQuestion` 在 goroutine
+  里等、只经 `notifyUIScoped` 说话、返回 cancel；主循环无任何对 `SideQuestionMsg` 的等待、不在主
+  goroutine 调 `Core.AskSideQuestion`。执行器实做了 review 1 要求的三项红 Case 变异（`accepts` 按
+  question 比较／`btwComposerIdle` 恒 true／删离屏 notice 暂存），各自让点名用例失败后还原。
