@@ -20,6 +20,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/assembly"
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
+	homepkg "github.com/forebrain-harness/forebrain-harness/pkg/home"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	mcppkg "github.com/forebrain-harness/forebrain-harness/pkg/mcp"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
@@ -5614,6 +5615,54 @@ func goldenStatusPanel(t *testing.T, width, tab int) []string {
 		t.Fatalf("status panel focus = %d, want none", focus)
 	}
 	return lines
+}
+
+// TestMCPInventorySourceKeepsTerminalConfigAndLogsDir pins the two facts the
+// terminal's /mcp and /status inventory owns rather than shares: the config
+// the session is running on names the global MCP source, and the logs
+// directory is the terminal home's logs folder.
+func TestMCPInventorySourceKeepsTerminalConfigAndLogsDir(t *testing.T) {
+	home := t.TempDir()
+	servers := []appcfg.MCPServerConfig{{
+		Name:      "docs",
+		Transport: "stdio",
+		Command:   "uvx",
+		Args:      []string{"mcp-docs"},
+	}}
+	cfg := appcfg.Root{
+		SourceFiles: []string{filepath.Join(home, "forebrain.yaml")},
+		Agents: appcfg.AgentsSection{
+			Defaults: appcfg.AgentDefaults{
+				MCPServers: []appcfg.MCPServerConfig{{
+					Name:      "github",
+					Transport: "streamable_http",
+					URL:       "https://example.com/mcp",
+				}},
+			},
+		},
+	}
+	s := sessionEnv{
+		Home:   home,
+		Config: cfg,
+		Runner: &runpkg.Runner{Deps: (&runpkg.Deps{Home: home, MCPServers: servers}).WithConfig(&cfg)},
+	}.session()
+
+	src := s.mcpInventorySource()
+	require.Equal(t, cfg.SourceFiles[0], src.GlobalSource)
+	require.Equal(t, servers, src.Servers)
+	require.Equal(t, filepath.Join(s.home(), homepkg.LogsDir), src.LogsDir)
+
+	// A session whose runner carries no config of its own still falls back to
+	// the environment's live configuration.
+	fallbackCfg := appcfg.Root{SourceFiles: []string{filepath.Join(home, "fallback.yaml")}}
+	fallback := &ChatSession{Env: &process.Environment{
+		Root:   home,
+		Runner: &runpkg.Runner{Deps: &runpkg.Deps{Home: home, MCPServers: servers}},
+		Deps:   (&runpkg.Deps{Home: home}).WithConfig(&fallbackCfg),
+	}}
+	fallbackSrc := fallback.mcpInventorySource()
+	require.Equal(t, fallbackCfg.SourceFiles[0], fallbackSrc.GlobalSource)
+	require.Equal(t, filepath.Join(fallback.home(), homepkg.LogsDir), fallbackSrc.LogsDir)
 }
 
 // panelTestLines lays the panel out whole at width and returns its rows and

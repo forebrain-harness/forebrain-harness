@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -595,6 +596,187 @@ func TestRunnerMCPProjectStatusReadsInstalledHook(t *testing.T) {
 	st := r.MCPProjectStatus()
 	if st.ProjectRoot != "/proj" || !st.PendingReload {
 		t.Fatalf("status=%+v", st)
+	}
+}
+
+// TestMCPStartupInventorySourceAssemblesRunnerFacts pins every field the
+// shared inventory owns when the runner has no live startup and no registry
+// yet: the frozen lists, the disable store's next-session marks, the scope,
+// the two source paths the caller supplies and the empty runtime view.
+func TestMCPStartupInventorySourceAssemblesRunnerFacts(t *testing.T) {
+	workspaceRoot := t.TempDir()
+	projectRoot := t.TempDir()
+	running := appcfg.MCPServerConfig{Name: "docs", Transport: "stdio", Command: "uvx"}
+	untouched := appcfg.MCPServerConfig{Name: "search", Transport: "stdio", Command: "uvx"}
+	paused := appcfg.MCPServerConfig{Name: "paused", Transport: "stdio", Command: "uvx"}
+	if err := mcp.SetServerDisabled(workspaceRoot, running, true); err != nil {
+		t.Fatalf("SetServerDisabled: %v", err)
+	}
+	r := &Runner{Deps: &Deps{
+		Home:          t.TempDir(),
+		WorkspaceRoot: workspaceRoot,
+		MCPServers:    []appcfg.MCPServerConfig{running, untouched},
+		MCPDisabled:   []appcfg.MCPServerConfig{paused},
+		MCPDiagnostics: func(frozen []appcfg.MCPServerConfig) mcp.ProjectMCPScopeSummary {
+			return mcp.ProjectMCPScopeSummary{ProjectRoot: projectRoot, PendingReload: true}
+		},
+	}}
+	cfg := &appcfg.Root{SourceFiles: []string{"/config/forebrain.yaml"}}
+	logsDir := filepath.Join(t.TempDir(), "custom-logs")
+
+	src := r.MCPStartup().InventorySource(cfg, logsDir)
+	if !reflect.DeepEqual(src.Servers, r.MCPServers) {
+		t.Fatalf("Servers = %+v, want %+v", src.Servers, r.MCPServers)
+	}
+	if !reflect.DeepEqual(src.Disabled, r.MCPDisabled) {
+		t.Fatalf("Disabled = %+v, want %+v", src.Disabled, r.MCPDisabled)
+	}
+	if src.DisabledNext == nil {
+		t.Fatal("DisabledNext = nil, want the disable store's reader")
+	}
+	if !src.DisabledNext(running) {
+		t.Fatalf("DisabledNext(docs) = false, want true after SetServerDisabled")
+	}
+	if src.DisabledNext(untouched) {
+		t.Fatalf("DisabledNext(search) = true, want false for an unmarked server")
+	}
+	if src.DisableStoreError != "" {
+		t.Fatalf("DisableStoreError = %q, want empty", src.DisableStoreError)
+	}
+	if src.Scope.ProjectRoot != projectRoot || !src.Scope.PendingReload {
+		t.Fatalf("Scope = %+v, want the diagnostics hook's view", src.Scope)
+	}
+	if want := filepath.Join(projectRoot, ".forebrain", "mcp_servers.yaml"); src.ProjectSource != want {
+		t.Fatalf("ProjectSource = %q, want %q", src.ProjectSource, want)
+	}
+	if src.GlobalSource != cfg.SourceFiles[0] {
+		t.Fatalf("GlobalSource = %q, want %q", src.GlobalSource, cfg.SourceFiles[0])
+	}
+	if src.LogsDir != logsDir {
+		t.Fatalf("LogsDir = %q, want %q", src.LogsDir, logsDir)
+	}
+	if src.Runtime != nil {
+		t.Fatalf("Runtime = %+v, want nil before any startup registered records", src.Runtime)
+	}
+	if len(src.Tools) != 0 {
+		t.Fatalf("Tools = %d, want none", len(src.Tools))
+	}
+	if src.ResourceServers != nil {
+		t.Fatalf("ResourceServers = %#v, want nil without a registry", src.ResourceServers)
+	}
+}
+
+// TestMCPStartupInventorySourceUsesLiveSnapshotWithoutWaiting pins that the
+// shared inventory reads the seeded live snapshot and published tools without
+// starting a server or waiting on anything.
+func TestMCPStartupInventorySourceUsesLiveSnapshotWithoutWaiting(t *testing.T) {
+	r := mcpLoadTestRunner(t, appcfg.MCPServerConfig{Name: "docs", Transport: "stdio", Command: "uvx"})
+	r.WorkspaceRoot = t.TempDir()
+	a := fakeAgentForMCPReplay(t)
+	search, err := llm.NewTool("mcp__docs__search", "search docs", func(ctx context.Context, in *struct{}) (string, error) {
+		return "ok", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AddTool(search); err != nil {
+		t.Fatalf("AddTool: %v", err)
+	}
+	r.main = a
+	const generation = "gen-live"
+	r.mcpSeg = &mcpSegment{
+		generation: generation,
+		servers: []mcpSegmentServer{{
+			name:      "docs",
+			transport: "stdio",
+			connected: true,
+			toolCount: 1,
+		}},
+	}
+	r.mcpReg.Apply(mcp.StatusUpdate{
+		Name:       "docs",
+		Transport:  "stdio",
+		Status:     mcp.ConnStatusConnected,
+		ToolCount:  1,
+		Generation: generation,
+	})
+	cfg := &appcfg.Root{SourceFiles: []string{"/config/forebrain.yaml"}}
+
+	src := r.MCPStartup().InventorySource(cfg, "/logs")
+	if src.Runtime == nil {
+		t.Fatal("Runtime = nil, want the seeded live snapshot")
+	}
+	if len(src.Runtime.Servers) != 1 || src.Runtime.Servers[0].Name != "docs" {
+		t.Fatalf("Runtime.Servers = %+v, want the seeded docs record", src.Runtime.Servers)
+	}
+	if src.Runtime.Servers[0].ConnStatus != mcp.ConnStatusConnected {
+		t.Fatalf("Runtime.Servers[0].ConnStatus = %q, want connected", src.Runtime.Servers[0].ConnStatus)
+	}
+	if src.Runtime.Generation != generation {
+		t.Fatalf("Runtime.Generation = %q, want %q", src.Runtime.Generation, generation)
+	}
+	if src.Runtime.Pending {
+		t.Fatal("Runtime.Pending = true, want false for a settled connected generation")
+	}
+	if len(src.Tools) != 1 || src.Tools[0].Name() != "mcp__docs__search" {
+		t.Fatalf("Tools = %v, want the published mcp__docs__search tool", src.Tools)
+	}
+	if src.ResourceServers == nil {
+		t.Fatal("ResourceServers = nil, want the registry's live view")
+	}
+	if want := r.MCPRegistry().LiveResourceServers(); !reflect.DeepEqual(src.ResourceServers, want) {
+		t.Fatalf("ResourceServers = %#v, want %#v", src.ResourceServers, want)
+	}
+}
+
+// TestMCPStartupInventorySourceReportsDisableStoreError pins that a malformed
+// disable store is shown verbatim rather than read as an empty store, while
+// every other runner fact still comes through.
+func TestMCPStartupInventorySourceReportsDisableStoreError(t *testing.T) {
+	workspaceRoot := t.TempDir()
+	storePath := filepath.Join(workspaceRoot, "state", "mcp", "disabled.json")
+	if err := os.MkdirAll(filepath.Dir(storePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storePath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := appcfg.MCPServerConfig{Name: "docs", Transport: "stdio", Command: "uvx"}
+	r := &Runner{Deps: &Deps{
+		Home:          t.TempDir(),
+		WorkspaceRoot: workspaceRoot,
+		MCPServers:    []appcfg.MCPServerConfig{server},
+	}}
+	cfg := &appcfg.Root{SourceFiles: []string{"/config/forebrain.yaml"}}
+	logsDir := filepath.Join(t.TempDir(), "logs")
+
+	src := r.MCPStartup().InventorySource(cfg, logsDir)
+	if src.DisableStoreError == "" {
+		t.Fatal("DisableStoreError = empty, want the malformed store reported")
+	}
+	if !strings.Contains(src.DisableStoreError, storePath) {
+		t.Fatalf("DisableStoreError = %q, want it to name %s", src.DisableStoreError, storePath)
+	}
+	if src.DisabledNext == nil {
+		t.Fatal("DisabledNext = nil, want the store's false reader")
+	}
+	if src.DisabledNext(server) {
+		t.Fatal("DisabledNext(docs) = true, want false from an unreadable store")
+	}
+	if !reflect.DeepEqual(src.Servers, r.MCPServers) {
+		t.Fatalf("Servers = %+v, want %+v", src.Servers, r.MCPServers)
+	}
+	if src.GlobalSource != cfg.SourceFiles[0] {
+		t.Fatalf("GlobalSource = %q, want %q", src.GlobalSource, cfg.SourceFiles[0])
+	}
+	if src.LogsDir != logsDir {
+		t.Fatalf("LogsDir = %q, want %q", src.LogsDir, logsDir)
+	}
+	if src.Runtime != nil {
+		t.Fatalf("Runtime = %+v, want nil without a live startup", src.Runtime)
+	}
+	if src.ResourceServers != nil {
+		t.Fatalf("ResourceServers = %#v, want nil without a registry", src.ResourceServers)
 	}
 }
 

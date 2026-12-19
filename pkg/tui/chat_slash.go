@@ -151,27 +151,7 @@ func (s *ChatSession) statusSource(cfg *appcfg.Root, sessionID string, side bool
 // entries the disable store kept out of it, and the live state. It never
 // waits for an MCP startup still in flight — the panel shows it connecting.
 func (s *ChatSession) mcpInventorySource() turn.MCPInventorySource {
-	r := s.sessionRunner()
-	scope := r.MCPProjectStatus()
-	src := turn.MCPInventorySource{
-		Servers:       r.MCPServers,
-		Disabled:      r.MCPDisabled,
-		Runtime:       runnerMCPRuntime(r),
-		Scope:         scope,
-		Tools:         r.MCPStartup().PublishedTools(),
-		ProjectSource: turn.ProjectMCPSource(scope.ProjectRoot),
-		GlobalSource:  turn.GlobalMCPSource(mcpConfigFromChatSession(s)),
-		LogsDir:       filepath.Join(s.home(), home.LogsDir),
-	}
-	next, err := mcp.DisabledForNextSession(r.WorkspaceRoot)
-	src.DisabledNext = next
-	if err != nil {
-		src.DisableStoreError = err.Error()
-	}
-	if reg := r.MCPRegistry(); reg != nil {
-		src.ResourceServers = reg.LiveResourceServers()
-	}
-	return src
+	return s.sessionRunner().MCPStartup().InventorySource(mcpConfigFromChatSession(s), filepath.Join(s.home(), home.LogsDir))
 }
 
 func (s *ChatSession) HandlePermissionsSlash(sessionID, channel string, args []string) (string, bool) {
@@ -1435,31 +1415,6 @@ func (s *ChatSession) handlePermissionExplainSlash(sessionID string, args []stri
 func permissionsUsage() string {
 	// The terminal has the preset picker.
 	return turn.PermissionsUsage(true)
-}
-
-// runnerMCPServers returns the session's frozen effective MCP list: global
-// entries plus gated, consented project entries, resolved once at startup.
-// Reading the config file's list instead would report servers this session
-// never started.
-// runnerMCPRuntime is the session's own view of the servers it started, in
-// configuration order, or nil when there is no runner to ask.
-//
-// It is passed to the MCP formatting so /mcp and /status report this
-// conversation's startup state rather than the process-wide mirror, which only
-// knows what the last Runner to publish happened to see.
-func runnerMCPRuntime(r *run.Runner) *turn.MCPRuntimeView {
-	if r == nil {
-		return nil
-	}
-	snapshot := r.MCPStartup().Snapshot()
-	if len(snapshot.Servers) == 0 {
-		return nil
-	}
-	return &turn.MCPRuntimeView{
-		Servers:    snapshot.Servers,
-		Generation: snapshot.Generation,
-		Pending:    snapshot.Pending,
-	}
 }
 
 func mcpConfigFromChatSession(s *ChatSession) *appcfg.Root {

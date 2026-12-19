@@ -3433,6 +3433,39 @@ func (v *MCPStartup) Snapshot() MCPSnapshot {
 	return summariseMCPSnapshot(generation, startedAt, serverList, records)
 }
 
+// InventorySource assembles the one MCP inventory a surface shows: the
+// runner's frozen list and disabled entries, the disable store's next-session
+// marks, the live snapshot and the published tools. The caller supplies the
+// two facts only it knows — the config that names the global MCP source and
+// its own logs directory. Unlike LoadedTools it never waits on a startup in
+// flight: the snapshot shows it connecting.
+func (v *MCPStartup) InventorySource(cfg *appcfg.Root, logsDir string) mcp.InventorySource {
+	r := v.runner
+	scope := r.MCPProjectStatus()
+	snapshot := v.Snapshot()
+	src := mcp.InventorySource{
+		Servers:       r.MCPServers,
+		Disabled:      r.MCPDisabled,
+		Scope:         scope,
+		Tools:         v.PublishedTools(),
+		ProjectSource: mcp.ProjectMCPSource(scope.ProjectRoot),
+		GlobalSource:  mcp.GlobalMCPSource(cfg),
+		LogsDir:       logsDir,
+	}
+	if len(snapshot.Servers) > 0 {
+		src.Runtime = &mcp.RuntimeView{Servers: snapshot.Servers, Generation: snapshot.Generation, Pending: snapshot.Pending}
+	}
+	next, err := mcp.DisabledForNextSession(r.WorkspaceRoot)
+	src.DisabledNext = next
+	if err != nil {
+		src.DisableStoreError = err.Error()
+	}
+	if reg := r.MCPRegistry(); reg != nil {
+		src.ResourceServers = reg.LiveResourceServers()
+	}
+	return src
+}
+
 // startedAtValue reports when the attached generation began starting.
 func (h *mcpStatusHub) startedAtValue() time.Time {
 	if h == nil {

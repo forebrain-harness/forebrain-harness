@@ -140,6 +140,39 @@ func TestHandleMCPSlashSummary(t *testing.T) {
 	require.Contains(t, reply, "No MCP servers configured")
 }
 
+// TestMCPInventorySourceKeepsGatewayConfigAndLogsDir pins the two facts the
+// gateway's /mcp and /status inventory owns rather than shares: the cfg its
+// caller passed names the global MCP source, and the logs directory is the
+// gateway home's logs folder.
+func TestMCPInventorySourceKeepsGatewayConfigAndLogsDir(t *testing.T) {
+	servers := []appcfg.MCPServerConfig{{
+		Name:      "github",
+		Transport: "streamable_http",
+		URL:       "https://example.com/mcp",
+	}}
+	cfg := &appcfg.Root{
+		SourceFiles: []string{"/gateway/config/forebrain.yaml"},
+		Agents: appcfg.AgentsSection{
+			Defaults: appcfg.AgentDefaults{
+				MCPServers: []appcfg.MCPServerConfig{{
+					Name:      "config-only-entry",
+					Transport: "stdio",
+					Command:   "noop",
+				}},
+			},
+		},
+	}
+	s := &Server{
+		Home:   t.TempDir(),
+		Runner: &run.Runner{Deps: &run.Deps{MCPServers: servers}},
+	}
+
+	src := s.mcpInventorySource(s.Runner, cfg)
+	require.Equal(t, cfg.SourceFiles[0], src.GlobalSource)
+	require.Equal(t, servers, src.Servers)
+	require.Equal(t, process.LogsDirPath(s.Home), src.LogsDir)
+}
+
 func TestHandleMCPServersV1MarksOfficialRegistryURLs(t *testing.T) {
 	t.Setenv("FOREBRAIN_MCP_OFFICIAL_REGISTRY_JSON", `{
 		"servers": [

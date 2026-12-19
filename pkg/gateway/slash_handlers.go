@@ -7,7 +7,6 @@ import (
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
-	"github.com/forebrain-harness/forebrain-harness/pkg/mcp"
 	"github.com/forebrain-harness/forebrain-harness/pkg/process"
 	"github.com/forebrain-harness/forebrain-harness/pkg/run"
 	"github.com/forebrain-harness/forebrain-harness/pkg/safety"
@@ -177,26 +176,7 @@ func (s *Server) HandleLSPSlash(sessionID, channel string) (string, bool) {
 // the live state and the published tool table — read without waiting on a
 // startup still in flight.
 func (s *Server) mcpInventorySource(r *run.Runner, cfg *appcfg.Root) turn.MCPInventorySource {
-	scope := r.MCPProjectStatus()
-	src := turn.MCPInventorySource{
-		Servers:       r.MCPServers,
-		Disabled:      r.MCPDisabled,
-		Runtime:       mcpRuntimeView(r),
-		Scope:         scope,
-		Tools:         r.MCPStartup().PublishedTools(),
-		ProjectSource: turn.ProjectMCPSource(scope.ProjectRoot),
-		GlobalSource:  turn.GlobalMCPSource(cfg),
-		LogsDir:       process.LogsDirPath(s.Home),
-	}
-	next, err := mcp.DisabledForNextSession(r.WorkspaceRoot)
-	src.DisabledNext = next
-	if err != nil {
-		src.DisableStoreError = err.Error()
-	}
-	if reg := r.MCPRegistry(); reg != nil {
-		src.ResourceServers = reg.LiveResourceServers()
-	}
-	return src
+	return r.MCPStartup().InventorySource(cfg, process.LogsDirPath(s.Home))
 }
 
 // HandleSandboxSlash reports what the sandbox is doing. Like the terminal's, it
@@ -355,21 +335,4 @@ func (s *Server) handlePermissionExplainSlash(sessionID string, args []string) s
 		return turn.ExecutePermissionExplain(nil, sessionID, args, turn.PermissionExplainUsage)
 	}
 	return turn.ExecutePermissionExplain(s.runnerFor(context.Background(), sessionID), sessionID, args, turn.PermissionExplainUsage)
-}
-
-// mcpRuntimeView is the runner's own view of the servers it started, in
-// configuration order; nil before the first startup has registered any.
-func mcpRuntimeView(r *run.Runner) *turn.MCPRuntimeView {
-	if r == nil {
-		return nil
-	}
-	snapshot := r.MCPStartup().Snapshot()
-	if len(snapshot.Servers) == 0 {
-		return nil
-	}
-	return &turn.MCPRuntimeView{
-		Servers:    snapshot.Servers,
-		Generation: snapshot.Generation,
-		Pending:    snapshot.Pending,
-	}
 }
