@@ -6,17 +6,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 type DingTalkConfig struct {
-	Enabled      bool
-	ClientID     string
-	ClientSecret string
+	Enabled        bool
+	ClientID       string
+	ClientSecret   string
+	DmPolicy       string
+	GroupPolicy    string
+	AllowFrom      []string
+	GroupAllowFrom []string
 }
 
 type Dingtalk struct {
@@ -40,6 +46,12 @@ var (
 )
 
 func NewDingTalk(cfg DingTalkConfig) *Dingtalk {
+	if strings.TrimSpace(cfg.DmPolicy) == "" {
+		cfg.DmPolicy = "open"
+	}
+	if strings.TrimSpace(cfg.GroupPolicy) == "" {
+		cfg.GroupPolicy = "open"
+	}
 	return &Dingtalk{
 		cfg:        cfg,
 		httpClient: &http.Client{Timeout: 15 * time.Second},
@@ -50,13 +62,71 @@ func (d *Dingtalk) ID() string { return "dingtalk" }
 
 func (d *Dingtalk) Start(ctx context.Context, add RouteAdder, bus Bus) error {
 	_ = add
-	d.bridge = NewWSBridge(WSConfig{
+	d.bridge = NewWSBridge(d.bridgeConfig())
+	return d.bridge.Start(ctx, bus)
+}
+
+// bridgeConfig is the websocket bridge this adapter runs, including the
+// sender policy that every frame passes before it can be published.
+func (d *Dingtalk) bridgeConfig() WSConfig {
+	return WSConfig{
 		ChannelID:     "dingtalk",
 		Enabled:       d.cfg.Enabled,
 		Resolver:      d.resolveHandshake,
 		SessionPrefix: "dingtalk",
-	})
-	return d.bridge.Start(ctx, bus)
+		Authorize:     d.authorizeInbound,
+	}
+}
+
+// authorizeInbound reads one DingTalk Stream event. The sender and the
+// conversation kind live inside the JSON string `data`: senderStaffId (or the
+// older senderId) is the sender and conversationType 1 is a direct message
+// while 2 is a group. Missing identity, an unknown kind or a frame that does
+// not parse is refused.
+func (d *Dingtalk) authorizeInbound(payload []byte) bool {
+	var frame struct {
+		Data string `json:"data"`
+	}
+	if json.Unmarshal(payload, &frame) != nil || strings.TrimSpace(frame.Data) == "" {
+		return false
+	}
+	var data struct {
+		SenderStaffID    string          `json:"senderStaffId"`
+		SenderID         string          `json:"senderId"`
+		ConversationType json.RawMessage `json:"conversationType"`
+	}
+	if json.Unmarshal([]byte(frame.Data), &data) != nil {
+		return false
+	}
+	sender := strings.TrimSpace(data.SenderStaffID)
+	if sender == "" {
+		sender = strings.TrimSpace(data.SenderID)
+	}
+	switch dingtalkConversationType(data.ConversationType) {
+	case "1":
+		return senderAllowed(d.cfg.DmPolicy, sender, d.cfg.AllowFrom)
+	case "2":
+		return senderAllowed(d.cfg.GroupPolicy, sender, d.cfg.GroupAllowFrom)
+	default:
+		return false
+	}
+}
+
+// dingtalkConversationType normalizes the conversationType field, which the
+// platform encodes as a string ("1"/"2") and some gateways as a number.
+func dingtalkConversationType(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var n float64
+	if json.Unmarshal(raw, &n) == nil && n == math.Trunc(n) {
+		return strconv.FormatInt(int64(n), 10)
+	}
+	return ""
 }
 
 func (d *Dingtalk) Stop(ctx context.Context) error {

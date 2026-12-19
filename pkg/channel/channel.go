@@ -352,9 +352,17 @@ var ChannelKinds = []string{
 func BuildProjectChannel(kind string, ch appcfg.ChannelsSection, stateRoot string) Handler {
 	switch strings.TrimSpace(kind) {
 	case "telegram":
-		return NewTelegram(TelegramConfig{Enabled: ch.Telegram.Enabled, BotToken: ch.Telegram.BotToken})
+		return NewTelegram(TelegramConfig{
+			Enabled: ch.Telegram.Enabled, BotToken: ch.Telegram.BotToken,
+			DmPolicy: ch.Telegram.DmPolicy, GroupPolicy: ch.Telegram.GroupPolicy,
+			AllowFrom: ch.Telegram.AllowFrom, GroupAllowFrom: ch.Telegram.GroupAllowFrom,
+		})
 	case "discord":
-		return NewDiscord(DiscordConfig{Enabled: ch.Discord.Enabled, BotToken: ch.Discord.BotToken})
+		return NewDiscord(DiscordConfig{
+			Enabled: ch.Discord.Enabled, BotToken: ch.Discord.BotToken,
+			DmPolicy: ch.Discord.DmPolicy, GroupPolicy: ch.Discord.GroupPolicy,
+			AllowFrom: ch.Discord.AllowFrom, GroupAllowFrom: ch.Discord.GroupAllowFrom,
+		})
 	case "slack":
 		return NewSlack(SlackConfig{
 			Enabled: ch.Slack.Enabled, InboundPath: ch.Slack.InboundPath,
@@ -377,11 +385,13 @@ func BuildProjectChannel(kind string, ch appcfg.ChannelsSection, stateRoot strin
 		return NewEmail(EmailConfig{
 			Enabled: ch.Email.Enabled, InboundPath: ch.Email.InboundPath,
 			OutboundURL: ch.Email.OutboundURL, Token: ch.Email.Token, Secret: ch.Email.Secret,
+			WebhookSecret: ch.Email.WebhookSecret,
 		})
 	case "sms":
 		return NewSMS(SMSConfig{
 			Enabled: ch.SMS.Enabled, InboundPath: ch.SMS.InboundPath,
 			OutboundURL: ch.SMS.OutboundURL, Token: ch.SMS.Token, Secret: ch.SMS.Secret,
+			WebhookURL: ch.SMS.WebhookURL,
 		})
 	case "webhook":
 		return NewWebhook(WebhookConfig{
@@ -411,16 +421,25 @@ func BuildProjectChannel(kind string, ch appcfg.ChannelsSection, stateRoot strin
 			Token: ch.Weixin.Token, AccountID: ch.Weixin.AccountID, BotType: ch.Weixin.BotType,
 			ChannelVersion: ch.Weixin.ChannelVersion, RouteTag: ch.Weixin.RouteTag,
 			SilkVoiceDecode: ch.Weixin.SilkVoiceDecode, StateRoot: strings.TrimSpace(stateRoot),
+			DmPolicy: ch.Weixin.DmPolicy, AllowFrom: ch.Weixin.AllowFrom,
 		})
 	case "feishu":
 		return NewFeishu(FeishuConfig{
 			Enabled: ch.Feishu.Enabled, AppID: ch.Feishu.AppID, AppSecret: ch.Feishu.AppSecret,
 			Domain: ch.Feishu.Domain, ConnectionMode: ch.Feishu.ConnectionMode,
+			GroupPolicy: ch.Feishu.GroupPolicy, GroupAllowFrom: ch.Feishu.GroupAllowFrom,
 		})
 	case "dingtalk":
-		return NewDingTalk(DingTalkConfig{Enabled: ch.Dingtalk.Enabled, ClientID: ch.Dingtalk.ClientID, ClientSecret: ch.Dingtalk.ClientSecret})
+		return NewDingTalk(DingTalkConfig{
+			Enabled: ch.Dingtalk.Enabled, ClientID: ch.Dingtalk.ClientID, ClientSecret: ch.Dingtalk.ClientSecret,
+			DmPolicy: ch.Dingtalk.DmPolicy, GroupPolicy: ch.Dingtalk.GroupPolicy,
+			AllowFrom: ch.Dingtalk.AllowFrom, GroupAllowFrom: ch.Dingtalk.GroupAllowFrom,
+		})
 	case "qq":
-		return NewQQ(QQConfig{Enabled: ch.QQ.Enabled, AppID: ch.QQ.AppID, ClientSecret: ch.QQ.ClientSecret})
+		return NewQQ(QQConfig{
+			Enabled: ch.QQ.Enabled, AppID: ch.QQ.AppID, ClientSecret: ch.QQ.ClientSecret,
+			AllowFrom: ch.QQ.AllowFrom,
+		})
 	default:
 		return nil
 	}

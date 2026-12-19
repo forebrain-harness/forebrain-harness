@@ -18,6 +18,8 @@ type FeishuConfig struct {
 	AppSecret      string
 	Domain         string
 	ConnectionMode string
+	GroupPolicy    string
+	GroupAllowFrom []string
 }
 
 type Feishu struct {
@@ -40,6 +42,9 @@ var (
 )
 
 func NewFeishu(cfg FeishuConfig) *Feishu {
+	if strings.TrimSpace(cfg.GroupPolicy) == "" {
+		cfg.GroupPolicy = "allowlist"
+	}
 	return &Feishu{
 		cfg:        cfg,
 		httpClient: &http.Client{Timeout: 15 * time.Second},
@@ -56,18 +61,58 @@ func (f *Feishu) Start(ctx context.Context, add RouteAdder, bus Bus) error {
 	if !strings.EqualFold(strings.TrimSpace(f.cfg.ConnectionMode), "websocket") {
 		return nil
 	}
+	f.bridge = NewWSBridge(f.bridgeConfig())
+	return f.bridge.Start(ctx, bus)
+}
+
+// bridgeConfig is the websocket bridge this adapter runs, including the
+// sender policy that every frame passes before it can be published.
+func (f *Feishu) bridgeConfig() WSConfig {
 	wsURL := feishuWSURL
 	if strings.EqualFold(strings.TrimSpace(f.cfg.Domain), "lark") {
 		wsURL = feishuLarkWSURL
 	}
-	f.bridge = NewWSBridge(WSConfig{
+	return WSConfig{
 		ChannelID:     "feishu",
 		Enabled:       f.cfg.Enabled,
 		WSURL:         wsURL,
 		Resolver:      f.resolveHandshake,
 		SessionPrefix: "feishu",
-	})
-	return f.bridge.Start(ctx, bus)
+		Authorize:     f.authorizeInbound,
+	}
+}
+
+// authorizeInbound reads one Feishu im.message.receive_v1 event: the sender
+// is event.sender.sender_id.open_id and event.message.chat_type tells a p2p
+// conversation from a group one. A p2p chat has no DM policy and is admitted
+// only when the sender is identified; a group chat runs
+// group_policy/group_allow_from. Unparseable payloads, unknown chat types and
+// missing senders are refused.
+func (f *Feishu) authorizeInbound(payload []byte) bool {
+	var frame struct {
+		Event *struct {
+			Sender struct {
+				SenderID struct {
+					OpenID string `json:"open_id"`
+				} `json:"sender_id"`
+			} `json:"sender"`
+			Message struct {
+				ChatType string `json:"chat_type"`
+			} `json:"message"`
+		} `json:"event"`
+	}
+	if json.Unmarshal(payload, &frame) != nil || frame.Event == nil {
+		return false
+	}
+	sender := strings.TrimSpace(frame.Event.Sender.SenderID.OpenID)
+	switch strings.TrimSpace(frame.Event.Message.ChatType) {
+	case "p2p":
+		return sender != ""
+	case "group":
+		return senderAllowed(f.cfg.GroupPolicy, sender, f.cfg.GroupAllowFrom)
+	default:
+		return false
+	}
 }
 
 func (f *Feishu) Stop(ctx context.Context) error {

@@ -122,27 +122,37 @@ func TestWhatsAppDeliverOutbound(t *testing.T) {
 }
 
 func TestWhatsAppHandleInbound(t *testing.T) {
+	const secret = "fixture-webhook-secret"
+	badJSON := "{"
+	missingBody := `{"id":"m1"}`
+	validBody := `{"chatId":" chat1 ","body":" hi ","messageId":"m1"}`
+	altBody := `{"session_id":"chat2","content":"hello","id":"m2"}`
 	tests := []struct {
 		name       string
 		method     string
 		body       string
+		sig        string
 		wantCode   int
 		wantEvents int
 		wantSID    string
 		wantText   string
 	}{
 		{name: "method", method: http.MethodGet, body: `{}`, wantCode: http.StatusMethodNotAllowed},
-		{name: "bad json", method: http.MethodPost, body: `{`, wantCode: http.StatusBadRequest},
-		{name: "missing", method: http.MethodPost, body: `{"id":"m1"}`, wantCode: http.StatusNoContent},
-		{name: "message", method: http.MethodPost, body: `{"chatId":" chat1 ","body":" hi ","messageId":"m1"}`, wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "chat1", wantText: "hi"},
-		{name: "alt fields", method: http.MethodPost, body: `{"session_id":"chat2","content":"hello","id":"m2"}`, wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "chat2", wantText: "hello"},
+		{name: "missing signature", method: http.MethodPost, body: missingBody, wantCode: http.StatusForbidden},
+		{name: "bad json", method: http.MethodPost, body: badJSON, sig: signWhatsAppBody(badJSON, secret), wantCode: http.StatusBadRequest},
+		{name: "missing", method: http.MethodPost, body: missingBody, sig: signWhatsAppBody(missingBody, secret), wantCode: http.StatusNoContent},
+		{name: "message", method: http.MethodPost, body: validBody, sig: signWhatsAppBody(validBody, secret), wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "chat1", wantText: "hi"},
+		{name: "alt fields", method: http.MethodPost, body: altBody, sig: signWhatsAppBody(altBody, secret), wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "chat2", wantText: "hello"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			bus := &whatsAppBus{}
-			w := NewWhatsApp(WhatsAppConfig{})
+			w := NewWhatsApp(WhatsAppConfig{Secret: secret})
 			w.bus = bus
 			req := httptest.NewRequest(tt.method, "/wa", strings.NewReader(tt.body))
+			if tt.sig != "" {
+				req.Header.Set("X-Hub-Signature-256", tt.sig)
+			}
 			rr := httptest.NewRecorder()
 			w.handleInbound(rr, req)
 			if rr.Code != tt.wantCode {
@@ -159,11 +169,26 @@ func TestWhatsAppHandleInbound(t *testing.T) {
 		})
 	}
 
-	bus := &whatsAppBus{err: io.ErrClosedPipe}
-	w := NewWhatsApp(WhatsAppConfig{})
+	// No configured secret: the handler must refuse on its own and publish
+	// nothing, even when the caller signs with an empty key.
+	bus := &whatsAppBus{}
+	noSecret := NewWhatsApp(WhatsAppConfig{})
+	noSecret.bus = bus
+	req := httptest.NewRequest(http.MethodPost, "/wa", strings.NewReader(validBody))
+	req.Header.Set("X-Hub-Signature-256", signWhatsAppBody(validBody, ""))
+	rr := httptest.NewRecorder()
+	noSecret.handleInbound(rr, req)
+	if rr.Code != http.StatusForbidden || len(bus.events) != 0 {
+		t.Fatalf("empty secret code=%d events=%+v", rr.Code, bus.events)
+	}
+
+	bus = &whatsAppBus{err: io.ErrClosedPipe}
+	w := NewWhatsApp(WhatsAppConfig{Secret: secret})
 	w.bus = bus
 	for i := 0; i < 2; i++ {
-		req := httptest.NewRequest(http.MethodPost, "/wa", strings.NewReader(`{"chatId":"chat","text":"hi","id":"dup"}`))
+		body := `{"chatId":"chat","text":"hi","id":"dup"}`
+		req := httptest.NewRequest(http.MethodPost, "/wa", strings.NewReader(body))
+		req.Header.Set("X-Hub-Signature-256", signWhatsAppBody(body, secret))
 		rr := httptest.NewRecorder()
 		w.handleInbound(rr, req)
 		if rr.Code != http.StatusNoContent {

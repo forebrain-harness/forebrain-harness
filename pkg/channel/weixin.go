@@ -31,6 +31,8 @@ type WeixinConfig struct {
 	ChannelVersion  string
 	RouteTag        string
 	SilkVoiceDecode bool
+	DmPolicy        string
+	AllowFrom       []string
 	// StateRoot is the workspace root of the primary agent that owns this
 	// channel. The iLink login credentials and per-user context tokens are
 	// that agent's data, so they are written under its workspace rather than
@@ -59,6 +61,9 @@ type Weixin struct {
 
 func NewWeixin(cfg WeixinConfig) *Weixin {
 	cfg.BaseURL = weixinBaseURL(cfg.BaseURL)
+	if strings.TrimSpace(cfg.DmPolicy) == "" {
+		cfg.DmPolicy = "open"
+	}
 	return &Weixin{
 		cfg:           cfg,
 		done:          make(chan struct{}),
@@ -249,6 +254,11 @@ func (w *Weixin) dispatchInbound(msg ilink.WeixinMessage) {
 	defer cancel()
 	from := strings.TrimSpace(msg.FromUserID)
 	if from == "" {
+		return
+	}
+	// The DM policy is decided before the context token is stored: a refused
+	// sender must not be partially accepted through its token.
+	if !senderAllowed(w.cfg.DmPolicy, from, w.cfg.AllowFrom) {
 		return
 	}
 	if token := strings.TrimSpace(msg.ContextToken); token != "" {

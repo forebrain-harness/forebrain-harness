@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -45,9 +46,16 @@ func (b *BlueBubbles) Start(ctx context.Context, add RouteAdder, bus Bus) error 
 		return nil
 	}
 	path := strings.TrimSpace(b.cfg.InboundPath)
-	if path != "" {
-		add(http.MethodPost, path, b.handleInbound)
+	if path == "" {
+		return nil
 	}
+	// The route is exempt from control-plane auth and authenticates its caller
+	// with the bridge token, so without one it is not mounted at all.
+	if b.authToken() == "" {
+		slog.Warn("bluebubbles inbound webhook not mounted: no token configured", "path", path)
+		return nil
+	}
+	add(http.MethodPost, path, b.handleInbound)
 	return nil
 }
 func (b *BlueBubbles) Stop(ctx context.Context) error { return nil }
@@ -127,22 +135,22 @@ func (b *BlueBubbles) authToken() string {
 	return strings.TrimSpace(b.cfg.Secret)
 }
 
+// authorized checks the bridge credential. It is only ever read from the
+// existing headers; a query-string password is never accepted, and an unset
+// expected token authorizes nobody.
 func (b *BlueBubbles) authorized(r *http.Request) bool {
 	expect := b.authToken()
-	if expect == "" {
-		return true
-	}
-	got := strings.TrimSpace(r.URL.Query().Get("password"))
-	if got == "" {
-		got = strings.TrimSpace(r.Header.Get("x-password"))
-	}
+	got := strings.TrimSpace(r.Header.Get("x-password"))
 	if got == "" {
 		got = strings.TrimSpace(r.Header.Get("x-guid"))
 	}
 	if got == "" {
 		got = strings.TrimSpace(r.Header.Get("x-bluebubbles-guid"))
 	}
-	return got == expect
+	if got == "" {
+		return false
+	}
+	return constantTimeEqual(got, expect)
 }
 
 func unwrapBlueBubblesData(payload map[string]any) map[string]any {

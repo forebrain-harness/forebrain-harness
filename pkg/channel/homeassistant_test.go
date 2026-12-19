@@ -3,6 +3,8 @@ package channel
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha1"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -12,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/smtp"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -571,8 +574,8 @@ func bindProjectChannels(t *testing.T, reg *Registry, bus Bus, stateRoot string,
 // The handlers built for one project carry that project's settings only.
 // Mounting them therefore exposes that project's endpoints and no other's.
 func TestBuildProjectChannelsUsesTheProjectsConfiguration(t *testing.T) {
-	mainSection := appcfg.ChannelsSection{Slack: appcfg.Slack{Enabled: true, InboundPath: "/main/slack", BotToken: "main-token"}}
-	acmeSection := appcfg.ChannelsSection{Slack: appcfg.Slack{Enabled: true, InboundPath: "/acme/slack", BotToken: "acme-token"}}
+	mainSection := appcfg.ChannelsSection{Slack: appcfg.Slack{Enabled: true, InboundPath: "/main/slack", BotToken: "main-token", Secret: "main-slack-signing-secret"}}
+	acmeSection := appcfg.ChannelsSection{Slack: appcfg.Slack{Enabled: true, InboundPath: "/acme/slack", BotToken: "acme-token", Secret: "acme-slack-signing-secret"}}
 	reg := NewRegistry()
 
 	bindProjectChannels(t, reg, nil, t.TempDir(), ProjectChannelConfig{ProjectID: "p-main", Kind: "slack", Section: mainSection})
@@ -760,7 +763,7 @@ func TestEmailNewIDStartStopAndRegister(t *testing.T) {
 		t.Fatalf("disabled routes=%v", routes)
 	}
 
-	enabled := NewEmail(EmailConfig{Enabled: true, InboundPath: " /email "})
+	enabled := NewEmail(EmailConfig{Enabled: true, InboundPath: " /email ", WebhookSecret: "email-webhook-secret"})
 	if err := enabled.Start(context.Background(), add, bus); err != nil {
 		t.Fatalf("enabled Start error: %v", err)
 	}
@@ -776,6 +779,40 @@ func TestEmailNewIDStartStopAndRegister(t *testing.T) {
 		t.Fatalf("empty path routes=%v", routes)
 	}
 
+}
+
+// Email's SMTP password is a different trust domain from its inbound webhook,
+// so an enabled channel with no webhook_secret mounts nothing and a direct
+// handler call refuses without publishing.
+func TestEmailWithoutWebhookSecretOmitsInboundRoute(t *testing.T) {
+	routes := map[string]http.HandlerFunc{}
+	add := func(method, path string, hf http.HandlerFunc) {
+		routes[method+" "+path] = hf
+	}
+	smtpOnly := NewEmail(EmailConfig{Enabled: true, InboundPath: "/email", Token: "from@example.com", Secret: "smtp-password"})
+	if err := smtpOnly.Start(context.Background(), add, &emailBus{}); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	if len(routes) != 0 {
+		t.Fatalf("email inbound mounted without webhook_secret: %v", routes)
+	}
+	bus := &emailBus{}
+	smtpOnly.bus = bus
+	req := httptest.NewRequest(http.MethodPost, "/email", strings.NewReader(`{"from":"a@example.com","text":"body"}`))
+	req.Header.Set("X-Forebrain-Secret", "smtp-password")
+	rr := httptest.NewRecorder()
+	smtpOnly.handleInbound(rr, req)
+	if rr.Code != http.StatusUnauthorized || len(bus.events) != 0 {
+		t.Fatalf("direct handler code=%d events=%+v, want 401 and no events", rr.Code, bus.events)
+	}
+
+	full := NewEmail(EmailConfig{Enabled: true, InboundPath: "/email", WebhookSecret: "email-webhook-secret"})
+	if err := full.Start(context.Background(), add, &emailBus{}); err != nil {
+		t.Fatalf("full Start error: %v", err)
+	}
+	if routes["POST /email"] == nil {
+		t.Fatalf("email inbound route missing with a webhook secret: %v", routes)
+	}
 }
 
 func TestEmailDeliverOutbound(t *testing.T) {
@@ -834,9 +871,13 @@ func TestEmailDeliverOutbound(t *testing.T) {
 }
 
 func TestEmailHandleInbound(t *testing.T) {
+	const webhookSecret = "fixture-email-webhook-secret"
+	authed := EmailConfig{WebhookSecret: webhookSecret}
 	tests := []struct {
 		name       string
+		cfg        EmailConfig
 		method     string
+		header     string
 		body       string
 		wantCode   int
 		wantEvents int
@@ -844,19 +885,26 @@ func TestEmailHandleInbound(t *testing.T) {
 		wantText   string
 	}{
 		{name: "method", method: http.MethodGet, wantCode: http.StatusMethodNotAllowed},
-		{name: "bad json", method: http.MethodPost, body: "{", wantCode: http.StatusBadRequest},
-		{name: "missing from", method: http.MethodPost, body: `{"subject":"s","text":"t"}`, wantCode: http.StatusNoContent},
-		{name: "missing text", method: http.MethodPost, body: `{"from":"a@example.com","subject":" ","text":" "}`, wantCode: http.StatusNoContent},
-		{name: "from and content", method: http.MethodPost, body: `{"from":" a@example.com ","subject":" subject ","text":" body "}`, wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "a@example.com", wantText: "subject\nbody"},
-		{name: "fallback keys", method: http.MethodPost, body: `{"sender":"b@example.com","body":"body"}`, wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "b@example.com", wantText: "body"},
-		{name: "session key and content", method: http.MethodPost, body: `{"session_id":"c@example.com","content":"content"}`, wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "c@example.com", wantText: "content"},
+		{name: "missing header", cfg: authed, method: http.MethodPost, body: `{"from":"a@example.com","text":"body"}`, wantCode: http.StatusUnauthorized},
+		{name: "wrong header", cfg: authed, method: http.MethodPost, header: "wrong", body: `{"from":"a@example.com","text":"body"}`, wantCode: http.StatusUnauthorized},
+		{name: "empty expected secret rejects", cfg: EmailConfig{}, method: http.MethodPost, header: webhookSecret, body: `{"from":"a@example.com","text":"body"}`, wantCode: http.StatusUnauthorized},
+		{name: "smtp secret is not the webhook secret", cfg: EmailConfig{Token: "from@example.com", Secret: webhookSecret}, method: http.MethodPost, header: webhookSecret, body: `{"from":"a@example.com","text":"body"}`, wantCode: http.StatusUnauthorized},
+		{name: "bad json", cfg: authed, method: http.MethodPost, header: webhookSecret, body: "{", wantCode: http.StatusBadRequest},
+		{name: "missing from", cfg: authed, method: http.MethodPost, header: webhookSecret, body: `{"subject":"s","text":"t"}`, wantCode: http.StatusNoContent},
+		{name: "missing text", cfg: authed, method: http.MethodPost, header: webhookSecret, body: `{"from":"a@example.com","subject":" ","text":" "}`, wantCode: http.StatusNoContent},
+		{name: "from and content", cfg: authed, method: http.MethodPost, header: webhookSecret, body: `{"from":" a@example.com ","subject":" subject ","text":" body "}`, wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "a@example.com", wantText: "subject\nbody"},
+		{name: "fallback keys", cfg: authed, method: http.MethodPost, header: webhookSecret, body: `{"sender":"b@example.com","body":"body"}`, wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "b@example.com", wantText: "body"},
+		{name: "session key and content", cfg: authed, method: http.MethodPost, header: webhookSecret, body: `{"session_id":"c@example.com","content":"content"}`, wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "c@example.com", wantText: "content"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			bus := &emailBus{err: errors.New("ignored")}
-			e := NewEmail(EmailConfig{})
+			e := NewEmail(tt.cfg)
 			e.bus = bus
 			req := httptest.NewRequest(tt.method, "/email", strings.NewReader(tt.body))
+			if tt.header != "" {
+				req.Header.Set("X-Forebrain-Secret", tt.header)
+			}
 			rr := httptest.NewRecorder()
 			e.handleInbound(rr, req)
 			if rr.Code != tt.wantCode {
@@ -1202,7 +1250,7 @@ func TestSMSNewIDStartStopAndRegister(t *testing.T) {
 		t.Fatalf("disabled routes=%v", routes)
 	}
 
-	enabled := NewSMS(SMSConfig{Enabled: true, InboundPath: " /sms "})
+	enabled := NewSMS(SMSConfig{Enabled: true, InboundPath: " /sms ", Token: "fixture-twilio-token", WebhookURL: "https://example.test/sms"})
 	if err := enabled.Start(context.Background(), add, bus); err != nil {
 		t.Fatalf("enabled Start error: %v", err)
 	}
@@ -1218,6 +1266,82 @@ func TestSMSNewIDStartStopAndRegister(t *testing.T) {
 		t.Fatalf("empty path routes=%v", routes)
 	}
 
+}
+
+// Twilio's signature needs both the auth token and the operator's full
+// external webhook URL; with either missing the inbound route is not mounted,
+// and a direct handler call refuses without publishing.
+func TestSMSWithoutCredentialsOmitsInboundRoute(t *testing.T) {
+	routes := map[string]http.HandlerFunc{}
+	add := func(method, path string, hf http.HandlerFunc) {
+		routes[method+" "+path] = hf
+	}
+	full := SMSConfig{
+		Enabled: true, InboundPath: "/sms",
+		Token: "fixture-twilio-auth-token", Secret: "+1444",
+		WebhookURL: "https://example.test/channels/sms/inbound",
+	}
+	missing := []struct {
+		name string
+		cfg  SMSConfig
+	}{
+		{name: "missing token", cfg: SMSConfig{Enabled: true, InboundPath: "/sms", Secret: full.Secret, WebhookURL: full.WebhookURL}},
+		{name: "missing webhook url", cfg: SMSConfig{Enabled: true, InboundPath: "/sms", Secret: full.Secret, Token: full.Token}},
+		{name: "missing both", cfg: SMSConfig{Enabled: true, InboundPath: "/sms", Secret: full.Secret}},
+	}
+	for _, tt := range missing {
+		t.Run(tt.name, func(t *testing.T) {
+			routes = map[string]http.HandlerFunc{}
+			if err := NewSMS(tt.cfg).Start(context.Background(), add, &smsBus{}); err != nil {
+				t.Fatalf("Start error: %v", err)
+			}
+			if len(routes) != 0 {
+				t.Fatalf("sms inbound mounted with incomplete credentials: %v", routes)
+			}
+		})
+	}
+
+	routes = map[string]http.HandlerFunc{}
+	if err := NewSMS(full).Start(context.Background(), add, &smsBus{}); err != nil {
+		t.Fatalf("full Start error: %v", err)
+	}
+	if routes["POST /sms"] == nil {
+		t.Fatalf("sms inbound route missing with credentials: %v", routes)
+	}
+
+	bus := &smsBus{}
+	noToken := NewSMS(SMSConfig{Enabled: true, WebhookURL: full.WebhookURL})
+	noToken.bus = bus
+	req := httptest.NewRequest(http.MethodPost, "/sms", strings.NewReader("From=%2B1555&Body=hello"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("X-Twilio-Signature", signTwilio(t, "anything", full.WebhookURL, url.Values{"From": {"+1555"}, "Body": {"hello"}}))
+	rr := httptest.NewRecorder()
+	noToken.handleInbound(rr, req)
+	if rr.Code != http.StatusForbidden || len(bus.events) != 0 {
+		t.Fatalf("direct handler code=%d events=%+v, want 403 and no events", rr.Code, bus.events)
+	}
+}
+
+// signTwilio is Twilio's request signature: HMAC-SHA1 over the full callback
+// URL followed by every POST parameter name and value in sorted key order.
+func signTwilio(t *testing.T, authToken, webhookURL string, form url.Values) string {
+	t.Helper()
+	keys := make([]string, 0, len(form))
+	for k := range form {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString(webhookURL)
+	for _, k := range keys {
+		for _, v := range form[k] {
+			b.WriteString(k)
+			b.WriteString(v)
+		}
+	}
+	mac := hmac.New(sha1.New, []byte(authToken))
+	_, _ = mac.Write([]byte(b.String()))
+	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
 func TestSMSDeliverOutboundValidationAndErrors(t *testing.T) {
@@ -1293,27 +1417,53 @@ func TestSMSDeliverOutboundSuccessAndBadStatus(t *testing.T) {
 }
 
 func TestSMSHandleInbound(t *testing.T) {
+	const (
+		authToken  = "fixture-twilio-auth-token"
+		webhookURL = "https://example.test/channels/sms/inbound"
+	)
+	cfg := SMSConfig{Enabled: true, Token: authToken, WebhookURL: webhookURL}
+	helloForm := url.Values{"From": {"+1555"}, "Body": {"hello"}}
+	helloSig := signTwilio(t, authToken, webhookURL, helloForm)
+	missingForm := url.Values{"From": {""}, "Body": {"hello"}}
 	tests := []struct {
 		name       string
 		method     string
+		target     string
 		body       string
 		contentTyp string
+		sig        string
 		wantCode   int
 		wantEvents int
 	}{
 		{name: "method", method: http.MethodGet, wantCode: http.StatusMethodNotAllowed},
 		{name: "bad form", method: http.MethodPost, body: "%zz", contentTyp: "application/x-www-form-urlencoded", wantCode: http.StatusBadRequest},
-		{name: "missing fields", method: http.MethodPost, body: "From=&Body=hello", contentTyp: "application/x-www-form-urlencoded", wantCode: http.StatusNoContent},
-		{name: "ok", method: http.MethodPost, body: "From=%2B1555&Body=hello", contentTyp: "application/x-www-form-urlencoded", wantCode: http.StatusOK, wantEvents: 1},
+		{name: "missing signature", method: http.MethodPost, body: "From=%2B1555&Body=hello", contentTyp: "application/x-www-form-urlencoded", wantCode: http.StatusForbidden},
+		{name: "wrong token signature", method: http.MethodPost, body: "From=%2B1555&Body=hello", contentTyp: "application/x-www-form-urlencoded", sig: signTwilio(t, "other-fixture-token", webhookURL, helloForm), wantCode: http.StatusForbidden},
+		{name: "tampered body", method: http.MethodPost, body: "From=%2B1555&Body=evil", contentTyp: "application/x-www-form-urlencoded", sig: helloSig, wantCode: http.StatusForbidden},
+		{name: "changed webhook url", method: http.MethodPost, body: "From=%2B1555&Body=hello", contentTyp: "application/x-www-form-urlencoded", sig: signTwilio(t, authToken, "https://other.example.test/channels/sms/inbound", helloForm), wantCode: http.StatusForbidden},
+		{name: "missing fields", method: http.MethodPost, body: "From=&Body=hello", contentTyp: "application/x-www-form-urlencoded", sig: signTwilio(t, authToken, webhookURL, missingForm), wantCode: http.StatusNoContent},
+		{name: "ok", method: http.MethodPost, body: "From=%2B1555&Body=hello", contentTyp: "application/x-www-form-urlencoded", sig: helloSig, wantCode: http.StatusOK, wantEvents: 1},
+		// The signature is computed over sorted keys, so the wire order of the
+		// form parameters does not change it.
+		{name: "reversed form order still verifies", method: http.MethodPost, body: "Body=hello&From=%2B1555", contentTyp: "application/x-www-form-urlencoded", sig: helloSig, wantCode: http.StatusOK, wantEvents: 1},
+		// Query parameters are never part of Twilio's POST signature.
+		{name: "query parameters do not affect the signature", method: http.MethodPost, target: "/sms?extra=1", body: "From=%2B1555&Body=hello", contentTyp: "application/x-www-form-urlencoded", sig: helloSig, wantCode: http.StatusOK, wantEvents: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			bus := &smsBus{err: errors.New("ignored")}
-			s := NewSMS(SMSConfig{})
+			s := NewSMS(cfg)
 			s.bus = bus
-			req := httptest.NewRequest(tt.method, "/sms", strings.NewReader(tt.body))
+			target := tt.target
+			if target == "" {
+				target = "/sms"
+			}
+			req := httptest.NewRequest(tt.method, target, strings.NewReader(tt.body))
 			if tt.contentTyp != "" {
 				req.Header.Set("Content-Type", tt.contentTyp)
+			}
+			if tt.sig != "" {
+				req.Header.Set("X-Twilio-Signature", tt.sig)
 			}
 			rr := httptest.NewRecorder()
 			s.handleInbound(rr, req)
@@ -1431,6 +1581,7 @@ func TestStandaloneWebhookRoundTrip(t *testing.T) {
 		InboundPath: "/hook",
 		OutboundURL: upstream.URL,
 		Token:       "tok",
+		Secret:      "fixture-webhook-secret",
 	}}})
 	t.Cleanup(func() { _ = r.Stop(context.Background()) })
 
@@ -1438,8 +1589,13 @@ func TestStandaloneWebhookRoundTrip(t *testing.T) {
 	defer srv.Close()
 
 	// Inbound leg.
-	resp, err := http.Post(srv.URL+"/hook", "application/json",
-		strings.NewReader(`{"session_id":"user-7","text":"ping"}`))
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/hook", strings.NewReader(`{"session_id":"user-7","text":"ping"}`))
+	if err != nil {
+		t.Fatalf("build inbound POST: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forebrain-Secret", "fixture-webhook-secret")
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("inbound POST: %v", err)
 	}
@@ -1490,7 +1646,7 @@ func TestStandaloneBotTokenRoundTrip(t *testing.T) {
 			first := len(sent) == 0
 			mu.Unlock()
 			if first {
-				_, _ = w.Write([]byte(`{"ok":true,"result":[{"update_id":1,"message":{"message_id":9,"text":"ping","chat":{"id":4242}}}]}`))
+				_, _ = w.Write([]byte(`{"ok":true,"result":[{"update_id":1,"message":{"message_id":9,"text":"ping","chat":{"id":4242,"type":"private"},"from":{"id":7}}}]}`))
 				return
 			}
 			_, _ = w.Write([]byte(`{"ok":true,"result":[]}`))
@@ -1512,7 +1668,7 @@ func TestStandaloneBotTokenRoundTrip(t *testing.T) {
 	r := NewRegistry()
 	bus := &collectingBus{}
 	bindProjectChannels(t, r, bus, t.TempDir(), ProjectChannelConfig{ProjectID: "p1", Kind: "telegram", Section: appcfg.ChannelsSection{Telegram: appcfg.Telegram{
-		Enabled: true, BotToken: "bot-token",
+		Enabled: true, BotToken: "bot-token", DmPolicy: "open",
 	}}})
 	t.Cleanup(func() { _ = r.Stop(context.Background()) })
 
@@ -1560,7 +1716,7 @@ func TestWebhookIsServedWithNoGatewayRouter(t *testing.T) {
 	r := NewRegistry()
 	bus := &recordingBus{}
 	bindProjectChannels(t, r, bus, t.TempDir(), ProjectChannelConfig{ProjectID: "p1", Kind: "webhook", Section: appcfg.ChannelsSection{
-		Webhook: appcfg.Webhook{Enabled: true, InboundPath: "/main/hook"},
+		Webhook: appcfg.Webhook{Enabled: true, InboundPath: "/main/hook", Secret: "fixture-webhook-secret"},
 	}})
 	t.Cleanup(func() { _ = r.Stop(context.Background()) })
 
@@ -1568,8 +1724,13 @@ func TestWebhookIsServedWithNoGatewayRouter(t *testing.T) {
 	srv := httptest.NewServer(r.HTTPHandler(nil))
 	defer srv.Close()
 
-	resp, err := http.Post(srv.URL+"/main/hook", "application/json",
-		strings.NewReader(`{"session_id":"user-1","text":"hello"}`))
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/main/hook", strings.NewReader(`{"session_id":"user-1","text":"hello"}`))
+	if err != nil {
+		t.Fatalf("build POST: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forebrain-Secret", "fixture-webhook-secret")
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("POST: %v", err)
 	}

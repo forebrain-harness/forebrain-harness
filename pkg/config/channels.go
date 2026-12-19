@@ -55,8 +55,13 @@ func NormalizeChannels(c *ChannelsSection) {
 	c.HomeAssistant.OutboundURL = strings.TrimSpace(c.HomeAssistant.OutboundURL)
 	c.Email.InboundPath = strings.TrimSpace(c.Email.InboundPath)
 	c.SMS.InboundPath = strings.TrimSpace(c.SMS.InboundPath)
+	c.SMS.WebhookURL = strings.TrimSpace(c.SMS.WebhookURL)
 	c.Webhook.InboundPath = strings.TrimSpace(c.Webhook.InboundPath)
 	c.BlueBubbles.InboundPath = strings.TrimSpace(c.BlueBubbles.InboundPath)
+	c.Telegram.DmPolicy = strings.TrimSpace(c.Telegram.DmPolicy)
+	c.Telegram.GroupPolicy = strings.TrimSpace(c.Telegram.GroupPolicy)
+	c.Discord.DmPolicy = strings.TrimSpace(c.Discord.DmPolicy)
+	c.Discord.GroupPolicy = strings.TrimSpace(c.Discord.GroupPolicy)
 	c.Weixin.BaseURL = strings.TrimSpace(c.Weixin.BaseURL)
 	c.Weixin.DmPolicy = strings.TrimSpace(c.Weixin.DmPolicy)
 	c.Feishu.Domain = strings.TrimSpace(c.Feishu.Domain)
@@ -81,6 +86,10 @@ func NormalizeChannels(c *ChannelsSection) {
 	setDefault(&c.Dingtalk.DmPolicy, "open")
 	setDefault(&c.Dingtalk.GroupPolicy, "open")
 	setDefault(&c.Weixin.DmPolicy, "open")
+	setDefault(&c.Telegram.DmPolicy, "allowlist")
+	setDefault(&c.Telegram.GroupPolicy, "allowlist")
+	setDefault(&c.Discord.DmPolicy, "allowlist")
+	setDefault(&c.Discord.GroupPolicy, "allowlist")
 	setDefault(&c.Weixin.BaseURL, "https://ilinkai.weixin.qq.com")
 }
 
@@ -270,13 +279,21 @@ type WeComCallback struct {
 }
 
 type Telegram struct {
-	Enabled  bool   `yaml:"enabled" json:"enabled"`
-	BotToken string `yaml:"bot_token,omitempty" json:"bot_token,omitempty"`
+	Enabled        bool     `yaml:"enabled" json:"enabled"`
+	BotToken       string   `yaml:"bot_token,omitempty" json:"bot_token,omitempty"`
+	DmPolicy       string   `yaml:"dm_policy,omitempty" json:"dm_policy,omitempty"`
+	GroupPolicy    string   `yaml:"group_policy,omitempty" json:"group_policy,omitempty"`
+	AllowFrom      []string `yaml:"allow_from,omitempty" json:"allow_from,omitempty"`
+	GroupAllowFrom []string `yaml:"group_allow_from,omitempty" json:"group_allow_from,omitempty"`
 }
 
 type Discord struct {
-	Enabled  bool   `yaml:"enabled" json:"enabled"`
-	BotToken string `yaml:"bot_token,omitempty" json:"bot_token,omitempty"`
+	Enabled        bool     `yaml:"enabled" json:"enabled"`
+	BotToken       string   `yaml:"bot_token,omitempty" json:"bot_token,omitempty"`
+	DmPolicy       string   `yaml:"dm_policy,omitempty" json:"dm_policy,omitempty"`
+	GroupPolicy    string   `yaml:"group_policy,omitempty" json:"group_policy,omitempty"`
+	AllowFrom      []string `yaml:"allow_from,omitempty" json:"allow_from,omitempty"`
+	GroupAllowFrom []string `yaml:"group_allow_from,omitempty" json:"group_allow_from,omitempty"`
 }
 
 type Slack struct {
@@ -320,11 +337,12 @@ type HomeAssistant struct {
 }
 
 type Email struct {
-	Enabled     bool   `yaml:"enabled" json:"enabled"`
-	InboundPath string `yaml:"inbound_path,omitempty" json:"inbound_path,omitempty"`
-	OutboundURL string `yaml:"outbound_url,omitempty" json:"outbound_url,omitempty"`
-	Token       string `yaml:"token,omitempty" json:"token,omitempty"`
-	Secret      string `yaml:"secret,omitempty" json:"secret,omitempty"`
+	Enabled       bool   `yaml:"enabled" json:"enabled"`
+	InboundPath   string `yaml:"inbound_path,omitempty" json:"inbound_path,omitempty"`
+	OutboundURL   string `yaml:"outbound_url,omitempty" json:"outbound_url,omitempty"`
+	Token         string `yaml:"token,omitempty" json:"token,omitempty"`
+	Secret        string `yaml:"secret,omitempty" json:"secret,omitempty"`
+	WebhookSecret string `yaml:"webhook_secret,omitempty" json:"webhook_secret,omitempty"`
 }
 
 type SMS struct {
@@ -333,6 +351,7 @@ type SMS struct {
 	OutboundURL string `yaml:"outbound_url,omitempty" json:"outbound_url,omitempty"`
 	Token       string `yaml:"token,omitempty" json:"token,omitempty"`
 	Secret      string `yaml:"secret,omitempty" json:"secret,omitempty"`
+	WebhookURL  string `yaml:"webhook_url,omitempty" json:"webhook_url,omitempty"`
 }
 
 type Webhook struct {

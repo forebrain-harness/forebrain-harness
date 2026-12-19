@@ -241,6 +241,53 @@ func TestParseQQSession(t *testing.T) {
 	}
 }
 
+// QQ has only an allowlist: every message must come from a listed sender and
+// an empty list rejects everything. The sender is author.id, or, for vendor
+// events that carry no id, the author's openid; group or channel ids never
+// stand in for a sender.
+func TestQQUnauthorizedSenderIsNotPublished(t *testing.T) {
+	frame := func(t *testing.T, d map[string]any) string {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"op": 0, "s": 1, "t": "MESSAGE_CREATE", "d": d})
+		if err != nil {
+			t.Fatalf("marshal frame: %v", err)
+		}
+		return string(raw)
+	}
+	tests := []struct {
+		name       string
+		cfg        QQConfig
+		frames     []string
+		wantEvents int
+	}{
+		{name: "empty allowlist rejects identified author", cfg: QQConfig{}, frames: []string{frame(t, map[string]any{"id": "m1", "channel_id": "C1", "content": "hi", "author": map[string]any{"id": "user-1"}})}, wantEvents: 0},
+		{name: "allowlist admits listed author", cfg: QQConfig{AllowFrom: []string{"user-1"}}, frames: []string{frame(t, map[string]any{"id": "m1", "channel_id": "C1", "content": "hi", "author": map[string]any{"id": "user-1"}})}, wantEvents: 1},
+		{name: "allowlist rejects unlisted author", cfg: QQConfig{AllowFrom: []string{"user-1"}}, frames: []string{frame(t, map[string]any{"id": "m1", "channel_id": "C1", "content": "hi", "author": map[string]any{"id": "user-2"}})}, wantEvents: 0},
+		{name: "channel id never stands in for sender", cfg: QQConfig{AllowFrom: []string{"C1"}}, frames: []string{frame(t, map[string]any{"id": "m1", "channel_id": "C1", "group_openid": "C1", "content": "hi", "author": map[string]any{"id": "user-2"}})}, wantEvents: 0},
+		{name: "user_openid is read when author id is missing", cfg: QQConfig{AllowFrom: []string{"openid-1"}}, frames: []string{frame(t, map[string]any{"id": "m1", "content": "hi", "author": map[string]any{"user_openid": "openid-1"}})}, wantEvents: 1},
+		{name: "union_openid is read when author id is missing", cfg: QQConfig{AllowFrom: []string{"union-1"}}, frames: []string{frame(t, map[string]any{"id": "m1", "content": "hi", "author": map[string]any{"union_openid": "union-1"}})}, wantEvents: 1},
+		{name: "missing author rejected", cfg: QQConfig{AllowFrom: []string{"user-1"}}, frames: []string{frame(t, map[string]any{"id": "m1", "channel_id": "C1", "content": "hi"})}, wantEvents: 0},
+		{name: "malformed frame rejected", cfg: QQConfig{AllowFrom: []string{"user-1"}}, frames: []string{`{"d":`}, wantEvents: 0},
+		{name: "missing d rejected", cfg: QQConfig{AllowFrom: []string{"user-1"}}, frames: []string{`{"op":0,"t":"READY"}`}, wantEvents: 0},
+		{name: "denied frame keeps reading", cfg: QQConfig{AllowFrom: []string{"user-1"}}, frames: []string{
+			frame(t, map[string]any{"id": "m1", "content": "hi", "author": map[string]any{"id": "intruder"}}),
+			frame(t, map[string]any{"id": "m2", "content": "hi", "author": map[string]any{"id": "user-1"}}),
+		}, wantEvents: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := NewQQ(tt.cfg)
+			events := consumeWSFrames(t, q.bridgeConfig(), tt.frames...)
+			if len(events) != tt.wantEvents {
+				t.Fatalf("events=%+v, want %d", events, tt.wantEvents)
+			}
+			if tt.wantEvents == 1 && events[0].ChannelID != "qq" {
+				t.Fatalf("event=%+v", events[0])
+			}
+		})
+	}
+}
+
 func resetQQGlobals(t *testing.T) {
 	t.Helper()
 	qqAPIBase = "https://api.sgroup.qq.com"
@@ -272,8 +319,12 @@ type qqSendRequest struct {
 	body        map[string]any
 }
 
-type qqBus struct{}
+type qqBus struct {
+	events []Inbound
+	err    error
+}
 
-func (q *qqBus) PublishInbound(context.Context, Inbound) error {
-	return nil
+func (q *qqBus) PublishInbound(_ context.Context, m Inbound) error {
+	q.events = append(q.events, m)
+	return q.err
 }

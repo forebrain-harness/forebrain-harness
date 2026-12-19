@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -48,7 +49,13 @@ func (b *HTTPBridge) Start(ctx context.Context, add RouteAdder, bus Bus) error {
 	if path == "" {
 		path = "/channels/" + b.cfg.ChannelID + "/inbound"
 	}
-	add(http.MethodPost, path, b.handleInbound)
+	// The route is exempt from control-plane auth and authenticates its caller
+	// with the shared secret, so without one it is not mounted at all.
+	if strings.TrimSpace(b.cfg.Secret) == "" {
+		slog.Warn("http bridge inbound webhook not mounted: no secret configured", "channel", b.cfg.ChannelID, "path", path)
+	} else {
+		add(http.MethodPost, path, b.handleInbound)
+	}
 	add(http.MethodGet, "/channels/"+b.cfg.ChannelID+"/health", func(rw http.ResponseWriter, r *http.Request) {
 		rw.WriteHeader(http.StatusOK)
 		_, _ = rw.Write([]byte("ok"))
@@ -99,15 +106,9 @@ func (b *HTTPBridge) handleInbound(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "disabled", http.StatusNotFound)
 		return
 	}
-	if strings.TrimSpace(b.cfg.Secret) != "" {
-		secret := strings.TrimSpace(r.Header.Get("X-Forebrain-Secret"))
-		if secret == "" {
-			secret = strings.TrimSpace(r.URL.Query().Get("secret"))
-		}
-		if secret != strings.TrimSpace(b.cfg.Secret) {
-			http.Error(rw, "forbidden", http.StatusForbidden)
-			return
-		}
+	if !constantTimeEqual(strings.TrimSpace(r.Header.Get("X-Forebrain-Secret")), strings.TrimSpace(b.cfg.Secret)) {
+		http.Error(rw, "forbidden", http.StatusForbidden)
+		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {

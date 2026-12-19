@@ -94,15 +94,15 @@ func TestPollOnce(t *testing.T) {
 		}
 		_, _ = rw.Write([]byte(`{"ok":true,"result":[
 			{"update_id":10},
-			{"update_id":11,"message":{"message_id":7,"text":" hello ","chat":{"id":123},"from":{"id":9}}},
-			{"update_id":12,"message":{"message_id":8,"text":"   ","chat":{"id":124},"from":{"id":9}}}
+			{"update_id":11,"message":{"message_id":7,"text":" hello ","chat":{"id":123,"type":"private"},"from":{"id":9}}},
+			{"update_id":12,"message":{"message_id":8,"text":"   ","chat":{"id":124,"type":"private"},"from":{"id":9}}}
 		]}`))
 	}))
 	defer srv.Close()
 	telegramAPIBase = srv.URL + "/bot"
 
 	bus := &telegramBus{err: errors.New("ignored")}
-	tg := NewTelegram(TelegramConfig{BotToken: "token"})
+	tg := NewTelegram(TelegramConfig{BotToken: "token", AllowFrom: []string{"9"}})
 	tg.bus = bus
 	tg.offset = 5
 	if err := tg.pollOnce(context.Background()); err != nil {
@@ -283,6 +283,75 @@ func TestPollLoopBackoffAndCancel(t *testing.T) {
 	case <-tg.done:
 	case <-time.After(time.Second):
 		t.Fatal("pollLoop did not exit after cancel during backoff")
+	}
+}
+
+// The poller decides who may speak before it opens a session: sender identity
+// comes from the message's from.id, and the policy is chosen by chat.type.
+func TestTelegramInboundAuthorizationRejectsUnauthorizedSender(t *testing.T) {
+	orig := telegramAPIBase
+	t.Cleanup(func() { telegramAPIBase = orig })
+	tests := []struct {
+		name       string
+		cfg        TelegramConfig
+		chatType   string
+		fromID     int64
+		wantEvents int
+	}{
+		{name: "default rejects unlisted sender", cfg: TelegramConfig{BotToken: "token"}, chatType: "private", fromID: 9, wantEvents: 0},
+		{name: "dm allowlist admits listed sender", cfg: TelegramConfig{BotToken: "token", AllowFrom: []string{"9"}}, chatType: "private", fromID: 9, wantEvents: 1},
+		{name: "dm allowlist rejects unlisted sender", cfg: TelegramConfig{BotToken: "token", AllowFrom: []string{"9"}}, chatType: "private", fromID: 10, wantEvents: 0},
+		{name: "dm open admits any sender", cfg: TelegramConfig{BotToken: "token", DmPolicy: "open"}, chatType: "private", fromID: 10, wantEvents: 1},
+		{name: "group allowlist admits listed sender", cfg: TelegramConfig{BotToken: "token", GroupAllowFrom: []string{"9"}}, chatType: "group", fromID: 9, wantEvents: 1},
+		{name: "supergroup allowlist rejects unlisted sender", cfg: TelegramConfig{BotToken: "token", GroupAllowFrom: []string{"9"}}, chatType: "supergroup", fromID: 10, wantEvents: 0},
+		{name: "group open admits any sender", cfg: TelegramConfig{BotToken: "token", GroupPolicy: "open"}, chatType: "supergroup", fromID: 11, wantEvents: 1},
+		{name: "dm list does not admit group message", cfg: TelegramConfig{BotToken: "token", AllowFrom: []string{"9"}}, chatType: "group", fromID: 9, wantEvents: 0},
+		{name: "group list does not admit private message", cfg: TelegramConfig{BotToken: "token", GroupAllowFrom: []string{"9"}}, chatType: "private", fromID: 9, wantEvents: 0},
+		{name: "empty sender rejected even when open", cfg: TelegramConfig{BotToken: "token", DmPolicy: "open", GroupPolicy: "open"}, chatType: "private", fromID: 0, wantEvents: 0},
+		{name: "unknown chat type rejected even when open", cfg: TelegramConfig{BotToken: "token", DmPolicy: "open", GroupPolicy: "open"}, chatType: "channel", fromID: 9, wantEvents: 0},
+		{name: "missing chat type rejected even when open", cfg: TelegramConfig{BotToken: "token", DmPolicy: "open", GroupPolicy: "open"}, chatType: "", fromID: 9, wantEvents: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := testutil.NewLocalServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				payload, err := json.Marshal(map[string]any{
+					"ok": true,
+					"result": []any{map[string]any{
+						"update_id": 1,
+						"message": map[string]any{
+							"message_id": 7,
+							"text":       "hello",
+							"chat":       map[string]any{"id": 123, "type": tt.chatType},
+							"from":       map[string]any{"id": tt.fromID},
+						},
+					}},
+				})
+				if err != nil {
+					t.Fatalf("marshal fixture: %v", err)
+				}
+				_, _ = rw.Write(payload)
+			}))
+			defer srv.Close()
+			telegramAPIBase = srv.URL + "/bot"
+
+			bus := &telegramBus{}
+			tg := NewTelegram(tt.cfg)
+			tg.bus = bus
+			if err := tg.pollOnce(context.Background()); err != nil {
+				t.Fatalf("pollOnce error: %v", err)
+			}
+			if len(bus.events) != tt.wantEvents {
+				t.Fatalf("events=%+v, want %d", bus.events, tt.wantEvents)
+			}
+			if tt.wantEvents == 1 {
+				if bus.events[0].ChannelID != "telegram" || bus.events[0].SessionID != "123:7" || bus.events[0].Text != "hello" {
+					t.Fatalf("event=%+v", bus.events[0])
+				}
+			}
+			if tg.offset != 2 {
+				t.Fatalf("offset=%d, want 2", tg.offset)
+			}
+		})
 	}
 }
 

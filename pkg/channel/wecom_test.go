@@ -29,7 +29,7 @@ func TestWeComNewIDStartStopAndRegister(t *testing.T) {
 	if w == nil || w.ID() != "wecom" || w.cfg.ChannelID != "wecom" || w.cfg.CallbackPath != "/wecom/callback" || w.httpClient == nil || w.seenMsg == nil {
 		t.Fatalf("wecom=%#v", w)
 	}
-	custom := NewWeCom(WeComConfig{ChannelID: " corp ", CallbackPath: " /cb "})
+	custom := NewWeCom(WeComConfig{ChannelID: " corp ", CallbackPath: " /cb ", Token: "tok", EncodingAESKey: testAESKey, CorpID: "corp"})
 	if custom.ID() != "corp" || custom.cfg.CallbackPath != "/cb" {
 		t.Fatalf("custom id/path=%q %q", custom.ID(), custom.cfg.CallbackPath)
 	}
@@ -60,6 +60,73 @@ func TestWeComNewIDStartStopAndRegister(t *testing.T) {
 	}
 	if err := enabled.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop error: %v", err)
+	}
+}
+
+// Both channel kinds sit behind the same callback verifier, which needs the
+// token, the encoding key and the corp id. Without any one of them neither the
+// GET verification nor the POST message callback is registered; health stays.
+func TestWeComWithoutRequiredCredentialsOmitsCallbacks(t *testing.T) {
+	full := WeComConfig{Enabled: true, Token: "tok", EncodingAESKey: testAESKey, CorpID: "corp"}
+	for _, channelID := range []string{"wecom", "wecom_callback"} {
+		t.Run(channelID, func(t *testing.T) {
+			base := full
+			base.ChannelID = channelID
+			without := func(mutate func(*WeComConfig)) WeComConfig {
+				c := base
+				mutate(&c)
+				return c
+			}
+			missing := []struct {
+				name string
+				cfg  WeComConfig
+			}{
+				{name: "missing token", cfg: without(func(c *WeComConfig) { c.Token = "" })},
+				{name: "missing encoding aes key", cfg: without(func(c *WeComConfig) { c.EncodingAESKey = "" })},
+				{name: "missing corp id", cfg: without(func(c *WeComConfig) { c.CorpID = "" })},
+				{name: "blank token", cfg: without(func(c *WeComConfig) { c.Token = "   " })},
+			}
+			for _, tt := range missing {
+				t.Run(tt.name, func(t *testing.T) {
+					routes := map[string]http.HandlerFunc{}
+					add := func(method, path string, hf http.HandlerFunc) {
+						routes[method+" "+path] = hf
+					}
+					w := NewWeCom(tt.cfg)
+					if err := w.Start(context.Background(), add, &wecomBus{}); err != nil {
+						t.Fatalf("Start error: %v", err)
+					}
+					if routes["GET "+w.cfg.CallbackPath] != nil || routes["POST "+w.cfg.CallbackPath] != nil {
+						t.Fatalf("callback routes mounted without required credentials: %v", routes)
+					}
+					health := routes["GET /channels/"+channelID+"/health"]
+					if health == nil {
+						t.Fatalf("health route missing: %v", routes)
+					}
+					rr := httptest.NewRecorder()
+					health(rr, httptest.NewRequest(http.MethodGet, "/health", nil))
+					if rr.Code != http.StatusOK || rr.Body.String() != "ok" {
+						t.Fatalf("health code=%d body=%q", rr.Code, rr.Body.String())
+					}
+				})
+			}
+			t.Run("all credentials present", func(t *testing.T) {
+				routes := map[string]http.HandlerFunc{}
+				add := func(method, path string, hf http.HandlerFunc) {
+					routes[method+" "+path] = hf
+				}
+				w := NewWeCom(base)
+				if err := w.Start(context.Background(), add, &wecomBus{}); err != nil {
+					t.Fatalf("Start error: %v", err)
+				}
+				if routes["GET "+w.cfg.CallbackPath] == nil || routes["POST "+w.cfg.CallbackPath] == nil {
+					t.Fatalf("callback routes missing with full credentials: %v", routes)
+				}
+				if routes["GET /channels/"+channelID+"/health"] == nil {
+					t.Fatalf("health route missing with full credentials: %v", routes)
+				}
+			})
+		})
 	}
 }
 
@@ -114,6 +181,18 @@ func TestWeComHandleMsg(t *testing.T) {
 	}
 	if len(bus.events) != 1 || bus.events[0].ChannelID != "wecom" || bus.events[0].SessionID != "corp:user1" || bus.events[0].Text != "hi" || bus.events[0].Raw == nil {
 		t.Fatalf("events=%+v", bus.events)
+	}
+	// A signature of the same length that differs by a single character must
+	// be refused and must publish nothing.
+	badSig := flipLastChar(sig)
+	if len(badSig) != len(sig) || badSig == sig {
+		t.Fatalf("bad signature fixture is not a one-character mutation: %q vs %q", badSig, sig)
+	}
+	rr = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/cb?msg_signature="+url.QueryEscape(badSig)+"&timestamp=1&nonce=nonce", strings.NewReader(body))
+	w.handleMsg(rr, req)
+	if rr.Code != http.StatusBadRequest || len(bus.events) != 1 {
+		t.Fatalf("same-length bad signature code=%d events=%+v", rr.Code, bus.events)
 	}
 	rr = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/cb?msg_signature="+url.QueryEscape(sig)+"&timestamp=1&nonce=nonce", strings.NewReader(body))
@@ -427,6 +506,19 @@ func TestWeComCryptoAndHelpers(t *testing.T) {
 	if _, ok := w.seenMsg["old"]; ok {
 		t.Fatal("old seen message was not pruned")
 	}
+}
+
+func flipLastChar(s string) string {
+	if s == "" {
+		return "x"
+	}
+	b := []byte(s)
+	if b[len(b)-1] == '0' {
+		b[len(b)-1] = '1'
+	} else {
+		b[len(b)-1] = '0'
+	}
+	return string(b)
 }
 
 func resetWeComGlobals(t *testing.T) {

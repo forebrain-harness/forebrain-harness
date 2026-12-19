@@ -19,6 +19,12 @@ type WSConfig struct {
 	Header        http.Header
 	Resolver      func(ctx context.Context) (WSHandshake, error)
 	SessionPrefix string
+	// Authorize decides whether a raw frame may enter the agent. It runs on
+	// the payload before decodeInbound and PublishInbound, so an adapter's
+	// sender policy is enforced before anything reads the text or opens a
+	// session. A nil Authorize belongs to the generic bridge alone; every real
+	// adapter installs one.
+	Authorize func(payload []byte) bool
 }
 
 type WSHandshake struct {
@@ -147,6 +153,11 @@ func (b *WSBridge) connectAndConsume(ctx context.Context) error {
 		_, payload, err := conn.ReadMessage()
 		if err != nil {
 			return err
+		}
+		// A refused frame is dropped and the connection keeps reading the
+		// next one; it is never decoded or published.
+		if b.cfg.Authorize != nil && !b.cfg.Authorize(payload) {
+			continue
 		}
 		text, sid := decodeInbound(payload)
 		if strings.TrimSpace(text) == "" {

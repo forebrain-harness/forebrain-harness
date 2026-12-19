@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -209,5 +210,92 @@ func TestChannelKindFieldsCarryEveryDeclaredKey(t *testing.T) {
 	}
 	if len(ChannelKindFields("not-a-kind")) != 0 {
 		t.Fatal("an unknown kind has no fields")
+	}
+}
+
+// The sender policies of every gated channel carry a security default: the
+// channels that only ever ran open, and the two newly gated ones, answer with
+// the contract the inbound adapters rely on.
+func TestNormalizeChannelsSenderPolicyDefaults(t *testing.T) {
+	var sec ChannelsSection
+	NormalizeChannels(&sec)
+	if sec.Telegram.DmPolicy != "allowlist" || sec.Telegram.GroupPolicy != "allowlist" {
+		t.Fatalf("telegram policies=%q/%q, want allowlist/allowlist", sec.Telegram.DmPolicy, sec.Telegram.GroupPolicy)
+	}
+	if sec.Discord.DmPolicy != "allowlist" || sec.Discord.GroupPolicy != "allowlist" {
+		t.Fatalf("discord policies=%q/%q, want allowlist/allowlist", sec.Discord.DmPolicy, sec.Discord.GroupPolicy)
+	}
+	if sec.Feishu.GroupPolicy != "allowlist" {
+		t.Fatalf("feishu group_policy=%q, want allowlist", sec.Feishu.GroupPolicy)
+	}
+	if sec.Dingtalk.DmPolicy != "open" || sec.Dingtalk.GroupPolicy != "open" {
+		t.Fatalf("dingtalk policies=%q/%q, want open/open", sec.Dingtalk.DmPolicy, sec.Dingtalk.GroupPolicy)
+	}
+	if sec.Weixin.DmPolicy != "open" {
+		t.Fatalf("weixin dm_policy=%q, want open", sec.Weixin.DmPolicy)
+	}
+
+	explicit := ChannelsSection{
+		Telegram: Telegram{DmPolicy: " open ", GroupPolicy: " allowlist "},
+		Discord:  Discord{DmPolicy: "open", GroupPolicy: "open"},
+	}
+	NormalizeChannels(&explicit)
+	if explicit.Telegram.DmPolicy != "open" || explicit.Telegram.GroupPolicy != "allowlist" {
+		t.Fatalf("explicit telegram policies=%q/%q", explicit.Telegram.DmPolicy, explicit.Telegram.GroupPolicy)
+	}
+	if explicit.Discord.DmPolicy != "open" || explicit.Discord.GroupPolicy != "open" {
+		t.Fatalf("explicit discord policies were reset: %q/%q", explicit.Discord.DmPolicy, explicit.Discord.GroupPolicy)
+	}
+}
+
+func TestChannelsSectionInboundAuthFieldsRoundTrip(t *testing.T) {
+	in := ChannelsSection{
+		Telegram: Telegram{Enabled: true, DmPolicy: "allowlist", GroupPolicy: "open", AllowFrom: []string{"tg-1"}, GroupAllowFrom: []string{"tg-2"}},
+		Discord:  Discord{Enabled: true, DmPolicy: "allowlist", GroupPolicy: "open", AllowFrom: []string{"dc-1"}, GroupAllowFrom: []string{"dc-2"}},
+		Feishu:   Feishu{GroupPolicy: "allowlist", GroupAllowFrom: []string{"fs-1"}},
+		Dingtalk: Dingtalk{DmPolicy: "allowlist", GroupPolicy: "open", AllowFrom: []string{"dt-1"}, GroupAllowFrom: []string{"dt-2"}},
+		QQ:       QQ{AllowFrom: []string{"qq-1"}},
+		Weixin:   Weixin{DmPolicy: "allowlist", AllowFrom: []string{"wx-1"}},
+		Email:    Email{WebhookSecret: "email-webhook-secret"},
+		SMS:      SMS{WebhookURL: "https://example.test/sms/inbound"},
+	}
+	NormalizeChannels(&in)
+	raw, err := MarshalChannelsSection(in)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	out, err := ParseChannelsSectionJSON(raw)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if !reflect.DeepEqual(out, in) {
+		t.Fatalf("round trip changed the section:\nout=%+v\nin =%+v", out, in)
+	}
+}
+
+func TestChannelKindFieldsCarryInboundAuthFields(t *testing.T) {
+	telegram := ChannelKindFields("telegram")
+	for _, key := range []string{"dm_policy", "group_policy", "allow_from", "group_allow_from"} {
+		if _, ok := telegram[key]; !ok {
+			t.Fatalf("telegram fields are missing %q: %#v", key, telegram)
+		}
+	}
+	if telegram["dm_policy"] != "allowlist" || telegram["group_policy"] != "allowlist" {
+		t.Fatalf("telegram fields lost the policy defaults: %#v", telegram)
+	}
+	discord := ChannelKindFields("discord")
+	for _, key := range []string{"dm_policy", "group_policy", "allow_from", "group_allow_from"} {
+		if _, ok := discord[key]; !ok {
+			t.Fatalf("discord fields are missing %q: %#v", key, discord)
+		}
+	}
+	if discord["dm_policy"] != "allowlist" || discord["group_policy"] != "allowlist" {
+		t.Fatalf("discord fields lost the policy defaults: %#v", discord)
+	}
+	if _, ok := ChannelKindFields("email")["webhook_secret"]; !ok {
+		t.Fatalf("email fields are missing webhook_secret: %#v", ChannelKindFields("email"))
+	}
+	if _, ok := ChannelKindFields("sms")["webhook_url"]; !ok {
+		t.Fatalf("sms fields are missing webhook_url: %#v", ChannelKindFields("sms"))
 	}
 }

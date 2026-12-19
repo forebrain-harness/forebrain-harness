@@ -33,7 +33,7 @@ func TestNewStartAndStop(t *testing.T) {
 		t.Fatalf("disabled routes=%v", routes)
 	}
 
-	bridge := NewHTTPBridge(HTTPConfig{ChannelID: "httpx", Enabled: true})
+	bridge := NewHTTPBridge(HTTPConfig{ChannelID: "httpx", Enabled: true, Secret: "fixture-secret"})
 	bus := &captureBus{}
 	if err := bridge.Start(context.Background(), add, bus); err != nil {
 		t.Fatalf("Start error: %v", err)
@@ -52,11 +52,45 @@ func TestNewStartAndStop(t *testing.T) {
 	}
 
 	routes = map[string]http.HandlerFunc{}
-	if err := NewHTTPBridge(HTTPConfig{ChannelID: "custom", Enabled: true, InboundPath: " /custom "}).Start(context.Background(), add, nil); err != nil {
+	if err := NewHTTPBridge(HTTPConfig{ChannelID: "custom", Enabled: true, InboundPath: " /custom ", Secret: "fixture-secret"}).Start(context.Background(), add, nil); err != nil {
 		t.Fatalf("custom Start error: %v", err)
 	}
 	if routes["POST /custom"] == nil {
 		t.Fatalf("custom routes=%v", routes)
+	}
+}
+
+// Without a secret the bridge cannot authenticate its caller, so no inbound
+// route is mounted; health stays reachable and a direct handler call refuses.
+func TestHTTPBridgeWithoutSecretOmitsInboundRoute(t *testing.T) {
+	routes := map[string]http.HandlerFunc{}
+	add := func(method, path string, hf http.HandlerFunc) {
+		routes[method+" "+path] = hf
+	}
+	bridge := NewHTTPBridge(HTTPConfig{ChannelID: "httpx", Enabled: true})
+	bus := &captureBus{}
+	if err := bridge.Start(context.Background(), add, bus); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	if routes["POST /channels/httpx/inbound"] != nil {
+		t.Fatalf("inbound route mounted without a secret: %v", routes)
+	}
+	health := routes["GET /channels/httpx/health"]
+	if health == nil {
+		t.Fatalf("health route missing: %v", routes)
+	}
+	rr := httptest.NewRecorder()
+	health(rr, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if rr.Code != http.StatusOK || rr.Body.String() != "ok" {
+		t.Fatalf("health code=%d body=%q", rr.Code, rr.Body.String())
+	}
+
+	bridge.bus = bus
+	req := httptest.NewRequest(http.MethodPost, "/channels/httpx/inbound", strings.NewReader("hello"))
+	rr = httptest.NewRecorder()
+	bridge.handleInbound(rr, req)
+	if rr.Code != http.StatusForbidden || len(bus.events) != 0 {
+		t.Fatalf("direct handler code=%d events=%+v, want 403 and no events", rr.Code, bus.events)
 	}
 }
 
@@ -136,14 +170,29 @@ func TestHandleInbound(t *testing.T) {
 			wantCode: http.StatusForbidden,
 		},
 		{
-			name:       "plain text query secret",
+			name:     "query secret refused",
+			cfg:      HTTPConfig{ChannelID: "h", Enabled: true, Secret: "secret"},
+			target:   "/in?secret=secret",
+			body:     " hello ",
+			wantCode: http.StatusForbidden,
+		},
+		{
+			name:       "header secret",
 			cfg:        HTTPConfig{ChannelID: "h", Enabled: true, Secret: "secret"},
-			target:     "/in?secret=secret",
+			header:     "secret",
 			body:       " hello ",
 			wantCode:   http.StatusOK,
 			wantEvents: 1,
 			wantText:   "hello",
 			wantSID:    "h-default",
+		},
+		{
+			name:       "empty expected secret rejects",
+			cfg:        HTTPConfig{ChannelID: "h", Enabled: true},
+			header:     "anything",
+			body:       "hello",
+			wantCode:   http.StatusForbidden,
+			wantEvents: 0,
 		},
 		{
 			name: "json configured keys",
@@ -165,7 +214,8 @@ func TestHandleInbound(t *testing.T) {
 		},
 		{
 			name:       "empty text no publish",
-			cfg:        HTTPConfig{ChannelID: "h", Enabled: true},
+			cfg:        HTTPConfig{ChannelID: "h", Enabled: true, Secret: "secret"},
+			header:     "secret",
 			body:       "   ",
 			wantCode:   http.StatusOK,
 			wantEvents: 0,
@@ -207,16 +257,20 @@ func TestHandleInbound(t *testing.T) {
 }
 
 func TestHandleInboundBodyReadErrorAndBusError(t *testing.T) {
-	b := NewHTTPBridge(HTTPConfig{ChannelID: "h", Enabled: true})
+	b := NewHTTPBridge(HTTPConfig{ChannelID: "h", Enabled: true, Secret: "secret"})
 	b.bus = &captureBus{err: errors.New("publish failed")}
+	req := httptest.NewRequest(http.MethodPost, "/in", errReader{})
+	req.Header.Set("X-Forebrain-Secret", "secret")
 	rr := httptest.NewRecorder()
-	b.handleInbound(rr, httptest.NewRequest(http.MethodPost, "/in", errReader{}))
+	b.handleInbound(rr, req)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("read error code=%d", rr.Code)
 	}
 
 	rr = httptest.NewRecorder()
-	b.handleInbound(rr, httptest.NewRequest(http.MethodPost, "/in", strings.NewReader("hello")))
+	req = httptest.NewRequest(http.MethodPost, "/in", strings.NewReader("hello"))
+	req.Header.Set("X-Forebrain-Secret", "secret")
+	b.handleInbound(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("publish error should still return ok, code=%d", rr.Code)
 	}

@@ -35,7 +35,7 @@ func TestBlueBubblesNewIDStartStopAndRegister(t *testing.T) {
 	if len(routes) != 0 {
 		t.Fatalf("empty path routes=%v", routes)
 	}
-	if err := NewBlueBubbles(BlueBubblesConfig{Enabled: true, InboundPath: " /bb "}).Start(context.Background(), add, nil); err != nil {
+	if err := NewBlueBubbles(BlueBubblesConfig{Enabled: true, InboundPath: " /bb ", Token: "tok"}).Start(context.Background(), add, nil); err != nil {
 		t.Fatalf("enabled Start error: %v", err)
 	}
 	if routes["POST /bb"] == nil {
@@ -43,6 +43,31 @@ func TestBlueBubblesNewIDStartStopAndRegister(t *testing.T) {
 	}
 	if err := b.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop error: %v", err)
+	}
+}
+
+// Without a token (or legacy secret) the adapter cannot authenticate its
+// caller, so the inbound route is not mounted and a direct handler call still
+// refuses without publishing.
+func TestBlueBubblesWithoutTokenOmitsInboundRoute(t *testing.T) {
+	routes := map[string]http.HandlerFunc{}
+	add := func(method, path string, hf http.HandlerFunc) {
+		routes[method+" "+path] = hf
+	}
+	b := NewBlueBubbles(BlueBubblesConfig{Enabled: true, InboundPath: "/bb"})
+	if err := b.Start(context.Background(), add, &blueBubblesBus{}); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	if routes["POST /bb"] != nil {
+		t.Fatalf("inbound route mounted without a token: %v", routes)
+	}
+	bus := &blueBubblesBus{}
+	b.bus = bus
+	req := httptest.NewRequest(http.MethodPost, "/bb", strings.NewReader(`{"chatGuid":"chat1","text":"hi"}`))
+	rr := httptest.NewRecorder()
+	b.handleInbound(rr, req)
+	if rr.Code != http.StatusUnauthorized || len(bus.events) != 0 {
+		t.Fatalf("direct handler code=%d events=%+v, want 401 and no events", rr.Code, bus.events)
 	}
 }
 
@@ -112,9 +137,11 @@ func TestBlueBubblesHandleInbound(t *testing.T) {
 	}{
 		{name: "method not allowed", cfg: BlueBubblesConfig{}, method: http.MethodGet, body: `{}`, wantCode: http.StatusMethodNotAllowed},
 		{name: "unauthorized", cfg: BlueBubblesConfig{Token: "tok"}, method: http.MethodPost, body: `{}`, wantCode: http.StatusUnauthorized},
-		{name: "bad json", cfg: BlueBubblesConfig{}, method: http.MethodPost, body: `{`, wantCode: http.StatusBadRequest},
-		{name: "missing fields", cfg: BlueBubblesConfig{}, method: http.MethodPost, body: `{"guid":"m1"}`, wantCode: http.StatusNoContent},
-		{name: "message query auth", cfg: BlueBubblesConfig{Token: "tok"}, method: http.MethodPost, target: "/bb?password=tok", body: `{"chatGuid":" chat1 ","text":" hi ","guid":"m1"}`, wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "chat1", wantText: "hi"},
+		{name: "empty expected token rejects", cfg: BlueBubblesConfig{}, method: http.MethodPost, headers: map[string]string{"x-password": "anything"}, body: `{"chatGuid":"chat","text":"hi"}`, wantCode: http.StatusUnauthorized},
+		{name: "bad json", cfg: BlueBubblesConfig{Token: "tok"}, method: http.MethodPost, headers: map[string]string{"x-password": "tok"}, body: `{`, wantCode: http.StatusBadRequest},
+		{name: "missing fields", cfg: BlueBubblesConfig{Token: "tok"}, method: http.MethodPost, headers: map[string]string{"x-password": "tok"}, body: `{"guid":"m1"}`, wantCode: http.StatusNoContent},
+		{name: "query password refused", cfg: BlueBubblesConfig{Token: "tok"}, method: http.MethodPost, target: "/bb?password=tok", body: `{"chatGuid":" chat1 ","text":" hi ","guid":"m1"}`, wantCode: http.StatusUnauthorized},
+		{name: "header password auth", cfg: BlueBubblesConfig{Token: "tok"}, method: http.MethodPost, headers: map[string]string{"x-password": "tok"}, body: `{"chatGuid":" chat1 ","text":" hi ","guid":"m1"}`, wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "chat1", wantText: "hi"},
 		{name: "message header auth nested", cfg: BlueBubblesConfig{Secret: "sec"}, method: http.MethodPost, headers: map[string]string{"x-password": "sec"}, body: `{"data":{"chat_guid":"chat2","message":"hello","message_guid":"m2"}}`, wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "chat2", wantText: "hello"},
 		{name: "message x-guid", cfg: BlueBubblesConfig{Token: "tok"}, method: http.MethodPost, headers: map[string]string{"x-guid": "tok"}, body: `{"chatIdentifier":"chat3","body":"hello","id":"m3"}`, wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "chat3", wantText: "hello"},
 		{name: "message bluebubbles guid", cfg: BlueBubblesConfig{Token: "tok"}, method: http.MethodPost, headers: map[string]string{"x-bluebubbles-guid": "tok"}, body: `{"handle":"chat4","text":"hello"}`, wantCode: http.StatusNoContent, wantEvents: 1, wantSID: "chat4", wantText: "hello"},
@@ -149,10 +176,11 @@ func TestBlueBubblesHandleInbound(t *testing.T) {
 	}
 
 	bus := &blueBubblesBus{err: io.ErrClosedPipe}
-	b := NewBlueBubbles(BlueBubblesConfig{})
+	b := NewBlueBubbles(BlueBubblesConfig{Token: "tok"})
 	b.bus = bus
 	for i := 0; i < 2; i++ {
 		req := httptest.NewRequest(http.MethodPost, "/bb", strings.NewReader(`{"chatGuid":"chat","text":"hi","guid":"dup"}`))
+		req.Header.Set("x-password", "tok")
 		rr := httptest.NewRecorder()
 		b.handleInbound(rr, req)
 		if rr.Code != http.StatusNoContent {
@@ -176,8 +204,16 @@ func TestBlueBubblesHelpers(t *testing.T) {
 	if b.authorized(req) {
 		t.Fatal("bad password should not authorize")
 	}
-	if !NewBlueBubbles(BlueBubblesConfig{}).authorized(req) {
-		t.Fatal("empty expected auth should authorize")
+	if NewBlueBubbles(BlueBubblesConfig{}).authorized(req) {
+		t.Fatal("empty expected token must not authorize")
+	}
+	if b.authorized(httptest.NewRequest(http.MethodPost, "/bb?password=tok", nil)) {
+		t.Fatal("a query password must not authorize")
+	}
+	headerReq := httptest.NewRequest(http.MethodPost, "/bb", nil)
+	headerReq.Header.Set("x-password", "tok")
+	if !b.authorized(headerReq) {
+		t.Fatal("a header credential should authorize")
 	}
 	if parseBlueBubblesSession(" chat:guid ") != "guid" || parseBlueBubblesSession("guid") != "guid" {
 		t.Fatal("parseBlueBubblesSession mismatch")
@@ -212,8 +248,8 @@ func TestBlueBubblesHelpers(t *testing.T) {
 	u := url.Values{}
 	u.Set("password", "tok")
 	req = httptest.NewRequest(http.MethodPost, "/bb?"+u.Encode(), nil)
-	if !b.authorized(req) {
-		t.Fatal("query password should authorize")
+	if b.authorized(req) {
+		t.Fatal("a query password must not authorize")
 	}
 }
 

@@ -342,6 +342,44 @@ func TestWeixinDispatchInboundAndHelpers(t *testing.T) {
 	}
 }
 
+// The DM policy runs before the context token is stored and before the
+// message is published, so a refused sender is not partially accepted.
+func TestWeixinUnauthorizedSenderIsNotPublished(t *testing.T) {
+	textItem := []ilink.MessageItem{{Type: ilink.ItemText, TextItem: &ilink.TextItem{Text: " hi "}}}
+	root := t.TempDir()
+	bus := &weixinBus{}
+	w := NewWeixin(WeixinConfig{DmPolicy: "allowlist", AllowFrom: []string{"allowed"}})
+	w.bus = bus
+	w.disk = &contextDisk{root: root}
+	w.dispatchInbound(ilink.WeixinMessage{FromUserID: "stranger", ContextToken: "ctx-stranger", ItemList: textItem})
+	if len(bus.events) != 0 {
+		t.Fatalf("events=%+v, want none for an unlisted sender", bus.events)
+	}
+	if got := w.getContextToken("stranger"); got != "" {
+		t.Fatalf("rejected sender stored a context token: %q", got)
+	}
+	if users, _ := loadWeixinSyncState(root); len(users) != 0 {
+		t.Fatalf("rejected sender was persisted: %v", users)
+	}
+	w.dispatchInbound(ilink.WeixinMessage{FromUserID: "allowed", ContextToken: "ctx-allowed", ItemList: textItem})
+	if len(bus.events) != 1 || bus.events[0].SessionID != "user:allowed" || bus.events[0].Text != "hi" {
+		t.Fatalf("events=%+v", bus.events)
+	}
+	if got := w.getContextToken("allowed"); got != "ctx-allowed" {
+		t.Fatalf("admitted sender context token=%q", got)
+	}
+
+	// The constructor default is open, so an unconfigured adapter keeps the
+	// behaviour the existing deployments rely on.
+	openBus := &weixinBus{}
+	open := NewWeixin(WeixinConfig{})
+	open.bus = openBus
+	open.dispatchInbound(ilink.WeixinMessage{FromUserID: "anyone", ItemList: textItem})
+	if len(openBus.events) != 1 || openBus.events[0].SessionID != "user:anyone" {
+		t.Fatalf("default open events=%+v", openBus.events)
+	}
+}
+
 func TestWeixinClientGuards(t *testing.T) {
 	w := NewWeixin(WeixinConfig{})
 	if w.ILClient() != nil {

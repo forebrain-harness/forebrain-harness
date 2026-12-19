@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ type QQConfig struct {
 	Enabled      bool
 	AppID        string
 	ClientSecret string
+	AllowFrom    []string
 }
 
 type QQ struct {
@@ -46,13 +48,53 @@ func (q *QQ) ID() string { return "qq" }
 
 func (q *QQ) Start(ctx context.Context, add RouteAdder, bus Bus) error {
 	_ = add
-	q.bridge = NewWSBridge(WSConfig{
+	q.bridge = NewWSBridge(q.bridgeConfig())
+	return q.bridge.Start(ctx, bus)
+}
+
+// bridgeConfig is the websocket bridge this adapter runs, including the
+// sender allowlist that every frame passes before it can be published.
+func (q *QQ) bridgeConfig() WSConfig {
+	return WSConfig{
 		ChannelID:     "qq",
 		Enabled:       q.cfg.Enabled,
 		Resolver:      q.resolveHandshake,
 		SessionPrefix: "qq",
-	})
-	return q.bridge.Start(ctx, bus)
+		Authorize:     q.authorizeInbound,
+	}
+}
+
+// authorizeInbound reads the gateway event's sender from d.author: the author
+// id first, and only for vendor events whose author carries no id, its
+// user_openid or union_openid. Group, channel and message ids never stand in
+// for a sender. QQ has only an allowlist, so an empty list refuses everything.
+func (q *QQ) authorizeInbound(payload []byte) bool {
+	var frame struct {
+		D map[string]any `json:"d"`
+	}
+	if json.Unmarshal(payload, &frame) != nil || frame.D == nil {
+		return false
+	}
+	author, _ := frame.D["author"].(map[string]any)
+	sender := qqSenderString(author["id"])
+	if sender == "" {
+		sender = qqSenderString(author["user_openid"])
+	}
+	if sender == "" {
+		sender = qqSenderString(author["union_openid"])
+	}
+	return senderAllowed("allowlist", sender, q.cfg.AllowFrom)
+}
+
+func qqSenderString(v any) string {
+	switch vv := v.(type) {
+	case string:
+		return strings.TrimSpace(vv)
+	case float64:
+		return strconv.FormatInt(int64(vv), 10)
+	default:
+		return ""
+	}
 }
 
 func (q *QQ) Stop(ctx context.Context) error {

@@ -14,6 +14,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -71,8 +72,16 @@ func (w *WeCom) ID() string { return w.cfg.ChannelID }
 
 func (w *WeCom) Start(ctx context.Context, add RouteAdder, bus Bus) error {
 	w.bus = bus
-	add(http.MethodGet, w.cfg.CallbackPath, w.handleVerify)
-	add(http.MethodPost, w.cfg.CallbackPath, w.handleMsg)
+	// The callback paths are exempt from control-plane auth and verify their
+	// caller through the crypto parameters, which need all three fields. With
+	// any one missing neither the GET verification nor the POST callback is
+	// registered; the health route stays.
+	if strings.TrimSpace(w.cfg.Token) == "" || strings.TrimSpace(w.cfg.EncodingAESKey) == "" || strings.TrimSpace(w.cfg.CorpID) == "" {
+		slog.Warn("wecom callback routes not mounted: token, encoding_aes_key and corp_id are required", "channel", w.cfg.ChannelID, "path", w.cfg.CallbackPath)
+	} else {
+		add(http.MethodGet, w.cfg.CallbackPath, w.handleVerify)
+		add(http.MethodPost, w.cfg.CallbackPath, w.handleMsg)
+	}
 	add(http.MethodGet, "/channels/"+w.cfg.ChannelID+"/health", func(rw http.ResponseWriter, r *http.Request) {
 		if !w.cfg.Enabled {
 			http.Error(rw, "disabled", http.StatusNotFound)
@@ -396,7 +405,7 @@ func (c *WXBizMsgCrypt) VerifyURL(msgSignature string, timestamp string, nonce s
 }
 
 func (c *WXBizMsgCrypt) Decrypt(msgSignature string, timestamp string, nonce string, encryptedBase64 string) ([]byte, error) {
-	if wecomSignature(c.token, timestamp, nonce, encryptedBase64) != strings.TrimSpace(msgSignature) {
+	if !constantTimeEqual(strings.TrimSpace(msgSignature), wecomSignature(c.token, timestamp, nonce, encryptedBase64)) {
 		return nil, fmt.Errorf("signature mismatch")
 	}
 	cipherText, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encryptedBase64))

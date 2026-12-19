@@ -303,6 +303,61 @@ func TestFeishuParseFeishuSession(t *testing.T) {
 	}
 }
 
+// A Feishu frame carries the sender inside event.sender.sender_id.open_id and
+// the conversation kind in event.message.chat_type. p2p needs a sender and has
+// no DM policy; group messages run the group policy, defaulting to allowlist.
+func TestFeishuUnauthorizedSenderIsNotPublished(t *testing.T) {
+	payload := func(senderOpenID, chatType string) string {
+		raw, err := json.Marshal(map[string]any{
+			"schema": "2.0",
+			"header": map[string]any{"event_type": "im.message.receive_v1"},
+			"event": map[string]any{
+				"sender": map[string]any{"sender_id": map[string]any{"open_id": senderOpenID}},
+				"message": map[string]any{
+					"chat_id":      "oc_chat",
+					"chat_type":    chatType,
+					"message_type": "text",
+					"content":      `{"text":"hi"}`,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal fixture: %v", err)
+		}
+		return string(raw)
+	}
+	tests := []struct {
+		name       string
+		cfg        FeishuConfig
+		frames     []string
+		wantEvents int
+	}{
+		{name: "p2p admits identified sender", cfg: FeishuConfig{}, frames: []string{payload("ou_1", "p2p")}, wantEvents: 1},
+		{name: "p2p rejects missing sender", cfg: FeishuConfig{}, frames: []string{payload("", "p2p")}, wantEvents: 0},
+		{name: "group default rejects sender", cfg: FeishuConfig{}, frames: []string{payload("ou_1", "group")}, wantEvents: 0},
+		{name: "group allowlist admits listed sender", cfg: FeishuConfig{GroupAllowFrom: []string{"ou_1"}}, frames: []string{payload("ou_1", "group")}, wantEvents: 1},
+		{name: "group allowlist rejects unlisted sender", cfg: FeishuConfig{GroupAllowFrom: []string{"ou_1"}}, frames: []string{payload("ou_2", "group")}, wantEvents: 0},
+		{name: "group open admits any sender", cfg: FeishuConfig{GroupPolicy: "open"}, frames: []string{payload("ou_9", "group")}, wantEvents: 1},
+		{name: "unknown chat type rejected", cfg: FeishuConfig{GroupPolicy: "open"}, frames: []string{payload("ou_1", "topic")}, wantEvents: 0},
+		{name: "missing chat type rejected", cfg: FeishuConfig{GroupPolicy: "open"}, frames: []string{payload("ou_1", "")}, wantEvents: 0},
+		{name: "malformed json rejected", cfg: FeishuConfig{GroupPolicy: "open"}, frames: []string{`{"event":`}, wantEvents: 0},
+		{name: "missing event rejected", cfg: FeishuConfig{GroupPolicy: "open"}, frames: []string{`{"header":{}}`}, wantEvents: 0},
+		{name: "denied frame keeps reading", cfg: FeishuConfig{GroupAllowFrom: []string{"ou_ok"}}, frames: []string{payload("ou_bad", "group"), payload("ou_ok", "group")}, wantEvents: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := NewFeishu(tt.cfg)
+			events := consumeWSFrames(t, f.bridgeConfig(), tt.frames...)
+			if len(events) != tt.wantEvents {
+				t.Fatalf("events=%+v, want %d", events, tt.wantEvents)
+			}
+			if tt.wantEvents == 1 && events[0].ChannelID != "feishu" {
+				t.Fatalf("event=%+v", events[0])
+			}
+		})
+	}
+}
+
 func resetFeishuGlobals(t *testing.T) {
 	t.Helper()
 	feishuOpenAPIBase = "https://open.feishu.cn/open-apis"
@@ -327,8 +382,12 @@ func resetFeishuGlobals(t *testing.T) {
 	})
 }
 
-type feishuBus struct{}
+type feishuBus struct {
+	events []Inbound
+	err    error
+}
 
-func (b *feishuBus) PublishInbound(context.Context, Inbound) error {
-	return nil
+func (b *feishuBus) PublishInbound(_ context.Context, m Inbound) error {
+	b.events = append(b.events, m)
+	return b.err
 }

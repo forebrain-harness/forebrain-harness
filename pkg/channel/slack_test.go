@@ -39,7 +39,7 @@ func TestSlackNewIDStartStopAndRegister(t *testing.T) {
 		t.Fatalf("disabled routes=%v", routes)
 	}
 
-	enabled := NewSlack(SlackConfig{Enabled: true})
+	enabled := NewSlack(SlackConfig{Enabled: true, Secret: "fixture-slack-secret"})
 	if err := enabled.Start(context.Background(), add, bus); err != nil {
 		t.Fatalf("Start error: %v", err)
 	}
@@ -53,13 +53,55 @@ func TestSlackNewIDStartStopAndRegister(t *testing.T) {
 	}
 
 	routes = map[string]http.HandlerFunc{}
-	if err := NewSlack(SlackConfig{Enabled: true, InboundPath: " /slack "}).Start(context.Background(), add, bus); err != nil {
+	if err := NewSlack(SlackConfig{Enabled: true, InboundPath: " /slack ", Secret: "fixture-slack-secret"}).Start(context.Background(), add, bus); err != nil {
 		t.Fatalf("custom Start error: %v", err)
 	}
 	if routes["POST /slack"] == nil {
 		t.Fatalf("custom routes=%v", routes)
 	}
 
+}
+
+// Without a signing secret the adapter cannot authenticate its caller, so the
+// inbound route is not mounted at all. Health stays reachable, and calling the
+// handler directly still refuses and publishes nothing.
+func TestSlackWithoutSecretOmitsInboundRoute(t *testing.T) {
+	routes := map[string]http.HandlerFunc{}
+	add := func(method, path string, hf http.HandlerFunc) {
+		routes[method+" "+path] = hf
+	}
+	bus := &slackBus{}
+	s := NewSlack(SlackConfig{Enabled: true, InboundPath: "/slack"})
+	if err := s.Start(context.Background(), add, bus); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	if routes["POST /slack"] != nil {
+		t.Fatalf("inbound route mounted without a secret: %v", routes)
+	}
+	health := routes["GET /channels/slack/health"]
+	if health == nil {
+		t.Fatalf("health route missing: %v", routes)
+	}
+	rr := httptest.NewRecorder()
+	health(rr, httptest.NewRequest(http.MethodGet, "/channels/slack/health", nil))
+	if rr.Code != http.StatusOK || rr.Body.String() != "ok" {
+		t.Fatalf("health code=%d body=%q", rr.Code, rr.Body.String())
+	}
+
+	body := `{"event":{"type":"message","channel":"C1","text":"hi","ts":"111.1"}}`
+	headers := signSlackBody(t, body, "", time.Unix(1000, 0))
+	s.bus = bus
+	req := httptest.NewRequest(http.MethodPost, "/slack", strings.NewReader(body))
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rr = httptest.NewRecorder()
+	withSlackNow(t, time.Unix(1000, 0), func() {
+		s.handleEvents(rr, req)
+	})
+	if rr.Code != http.StatusForbidden || len(bus.events) != 0 {
+		t.Fatalf("direct handler code=%d events=%+v, want 403 and no events", rr.Code, bus.events)
+	}
 }
 
 func TestSlackDeliverOutbound(t *testing.T) {
@@ -125,8 +167,18 @@ func TestSlackDeliverOutbound(t *testing.T) {
 
 func TestSlackHandleEvents(t *testing.T) {
 	secret := "secret"
+	at := time.Unix(1000, 0)
 	body := `{"event":{"type":"message","channel":"C1","text":" hi ","ts":"111.1"}}`
-	signed := signSlackBody(t, body, secret, time.Unix(1000, 0))
+	signed := signSlackBody(t, body, secret, at)
+	badJSON := "{"
+	badJSONSigned := signSlackBody(t, badJSON, secret, at)
+	challenge := `{"type":"url_verification","challenge":"abc"}`
+	challengeSigned := signSlackBody(t, challenge, secret, at)
+	threadBody := `{"event":{"type":"message","channel":"C1","text":"hi","thread_ts":"222.2"}}`
+	threadSigned := signSlackBody(t, threadBody, secret, at)
+	botBody := `{"event":{"type":"message","channel":"C1","text":"hi","bot_id":"B1"}}`
+	botSigned := signSlackBody(t, botBody, secret, at)
+	valid := SlackConfig{Enabled: true, Secret: secret}
 	tests := []struct {
 		name       string
 		cfg        SlackConfig
@@ -139,14 +191,15 @@ func TestSlackHandleEvents(t *testing.T) {
 		wantText   string
 	}{
 		{name: "disabled", cfg: SlackConfig{}, body: body, wantCode: http.StatusNotFound},
-		{name: "read error", cfg: SlackConfig{Enabled: true}, reader: slackErrReader{}, wantCode: http.StatusBadRequest},
-		{name: "bad signature", cfg: SlackConfig{Enabled: true, Secret: secret}, body: body, wantCode: http.StatusForbidden},
-		{name: "bad json", cfg: SlackConfig{Enabled: true}, body: "{", wantCode: http.StatusBadRequest},
-		{name: "url verification", cfg: SlackConfig{Enabled: true}, body: `{"type":"url_verification","challenge":"abc"}`, wantCode: http.StatusOK},
-		{name: "message", cfg: SlackConfig{Enabled: true, Secret: secret}, body: body, headers: signed, wantCode: http.StatusOK, wantEvents: 1, wantSID: "C1:111.1", wantText: "hi"},
-		{name: "thread message", cfg: SlackConfig{Enabled: true}, body: `{"event":{"type":"message","channel":"C1","text":"hi","thread_ts":"222.2"}}`, wantCode: http.StatusOK, wantEvents: 1, wantSID: "C1:222.2", wantText: "hi"},
-		{name: "bot ignored", cfg: SlackConfig{Enabled: true}, body: `{"event":{"type":"message","channel":"C1","text":"hi","bot_id":"B1"}}`, wantCode: http.StatusOK},
-		{name: "missing bus ignored", cfg: SlackConfig{Enabled: true}, body: body, wantCode: http.StatusOK},
+		{name: "read error", cfg: valid, reader: slackErrReader{}, wantCode: http.StatusBadRequest},
+		{name: "empty secret rejected", cfg: SlackConfig{Enabled: true}, body: body, headers: signed, wantCode: http.StatusForbidden},
+		{name: "bad signature", cfg: valid, body: body, wantCode: http.StatusForbidden},
+		{name: "bad json", cfg: valid, body: badJSON, headers: badJSONSigned, wantCode: http.StatusBadRequest},
+		{name: "url verification", cfg: valid, body: challenge, headers: challengeSigned, wantCode: http.StatusOK},
+		{name: "message", cfg: valid, body: body, headers: signed, wantCode: http.StatusOK, wantEvents: 1, wantSID: "C1:111.1", wantText: "hi"},
+		{name: "thread message", cfg: valid, body: threadBody, headers: threadSigned, wantCode: http.StatusOK, wantEvents: 1, wantSID: "C1:222.2", wantText: "hi"},
+		{name: "bot ignored", cfg: valid, body: botBody, headers: botSigned, wantCode: http.StatusOK},
+		{name: "missing bus ignored", cfg: valid, body: body, headers: signed, wantCode: http.StatusOK},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

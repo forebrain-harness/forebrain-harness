@@ -313,6 +313,62 @@ func TestCloneHeaderDecodeInboundAndStringValue(t *testing.T) {
 	}
 }
 
+// Authorize runs before a frame is decoded or published: a refused frame is
+// dropped, the connection keeps reading, and the next allowed frame still
+// arrives.
+func TestWSBridgeAuthorizesBeforePublishing(t *testing.T) {
+	srv := wsServer(t, func(conn *websocket.Conn) {
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"session_id":"s1","text":"blocked"}`))
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"session_id":"s2","text":"allowed"}`))
+		_ = conn.Close()
+	})
+	defer srv.Close()
+
+	var calls int
+	bus := &wsBus{err: errors.New("ignored")}
+	b := NewWSBridge(WSConfig{
+		ChannelID: "ws",
+		WSURL:     httpToWS(srv.URL),
+		Authorize: func(payload []byte) bool {
+			calls++
+			return strings.Contains(string(payload), "allowed")
+		},
+	})
+	b.bus = bus
+	if err := b.connectAndConsume(context.Background()); err == nil {
+		t.Fatal("expected close read error")
+	}
+	if calls != 2 {
+		t.Fatalf("authorize calls=%d, want 2", calls)
+	}
+	if len(bus.events) != 1 || bus.events[0].SessionID != "s2" || bus.events[0].Text != "allowed" {
+		t.Fatalf("events=%+v", bus.events)
+	}
+}
+
+// consumeWSFrames drives one WSConfig through a single local connection that
+// writes the given frames and closes, returning what the bridge published.
+func consumeWSFrames(t *testing.T, cfg WSConfig, frames ...string) []Inbound {
+	t.Helper()
+	srv := wsServer(t, func(conn *websocket.Conn) {
+		for _, frame := range frames {
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(frame))
+		}
+		_ = conn.Close()
+	})
+	defer srv.Close()
+	cfg.Enabled = true
+	cfg.Resolver = nil
+	cfg.WSURL = httpToWS(srv.URL)
+	b := NewWSBridge(cfg)
+	bus := &wsBus{err: errors.New("ignored")}
+	b.bus = bus
+	if err := b.connectAndConsume(context.Background()); err == nil {
+		t.Fatal("expected close read error after fixture frames")
+	}
+	return bus.events
+}
+
 func wsServer(t *testing.T, fn func(*websocket.Conn)) *httptest.Server {
 	t.Helper()
 	upgrader := websocket.Upgrader{}

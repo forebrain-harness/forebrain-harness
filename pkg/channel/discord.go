@@ -16,11 +16,15 @@ import (
 )
 
 type DiscordConfig struct {
-	Enabled     bool
-	InboundPath string
-	OutboundURL string
-	BotToken    string
-	Secret      string
+	Enabled        bool
+	InboundPath    string
+	OutboundURL    string
+	BotToken       string
+	Secret         string
+	DmPolicy       string
+	GroupPolicy    string
+	AllowFrom      []string
+	GroupAllowFrom []string
 }
 
 type Discord struct {
@@ -46,6 +50,12 @@ var (
 )
 
 func NewDiscord(cfg DiscordConfig) *Discord {
+	if strings.TrimSpace(cfg.DmPolicy) == "" {
+		cfg.DmPolicy = "allowlist"
+	}
+	if strings.TrimSpace(cfg.GroupPolicy) == "" {
+		cfg.GroupPolicy = "allowlist"
+	}
 	return &Discord{
 		cfg:        cfg,
 		httpClient: &http.Client{Timeout: 15 * time.Second},
@@ -242,6 +252,20 @@ func (d *Discord) handleMessageCreate(ctx context.Context, raw any) {
 	}
 	author, _ := m["author"].(map[string]any)
 	if discordBool(author["bot"]) {
+		return
+	}
+	// The author id is the sender; channel_id is the conversation target and
+	// must never stand in for it. A non-empty guild_id marks a guild message,
+	// its absence a direct message.
+	sender := strings.TrimSpace(discordString(author["id"]))
+	guildID := strings.TrimSpace(discordString(m["guild_id"]))
+	allowed := false
+	if guildID == "" {
+		allowed = senderAllowed(d.cfg.DmPolicy, sender, d.cfg.AllowFrom)
+	} else {
+		allowed = senderAllowed(d.cfg.GroupPolicy, sender, d.cfg.GroupAllowFrom)
+	}
+	if !allowed {
 		return
 	}
 	channelID := strings.TrimSpace(discordString(m["channel_id"]))

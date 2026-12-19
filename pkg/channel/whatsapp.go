@@ -197,14 +197,18 @@ func (w *WhatsApp) pollLoop(ctx context.Context) {
 // is Meta's own (`sha256=<hex>` over the body as sent), so a bridge that relays
 // a Meta callback can pass the header through unchanged.
 func verifyWhatsAppSignature(r *http.Request, body []byte, secret string) bool {
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return false
+	}
 	sig := strings.TrimSpace(r.Header.Get("X-Hub-Signature-256"))
 	if sig == "" || !strings.HasPrefix(sig, "sha256=") {
 		return false
 	}
-	mac := hmac.New(sha256.New, []byte(strings.TrimSpace(secret)))
+	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write(body)
 	expect := "sha256=" + hex.EncodeToString(mac.Sum(nil))
-	return hmac.Equal([]byte(expect), []byte(sig))
+	return constantTimeEqual(sig, expect)
 }
 
 func (w *WhatsApp) handleInbound(rw http.ResponseWriter, r *http.Request) {
@@ -220,7 +224,7 @@ func (w *WhatsApp) handleInbound(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "bad body", http.StatusBadRequest)
 		return
 	}
-	if secret := strings.TrimSpace(w.cfg.Secret); secret != "" && !verifyWhatsAppSignature(r, body, secret) {
+	if !verifyWhatsAppSignature(r, body, w.cfg.Secret) {
 		slog.Debug("whatsapp inbound refused: signature", "remote", r.RemoteAddr)
 		http.Error(rw, "forbidden", http.StatusForbidden)
 		return

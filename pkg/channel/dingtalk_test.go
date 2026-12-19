@@ -288,6 +288,70 @@ func TestDingTalkEscapeJSONString(t *testing.T) {
 	}
 }
 
+// DingTalk Stream events carry the sender and the conversation kind inside the
+// JSON string `data`: senderStaffId (or the older senderId) is the sender and
+// conversationType 1 is a direct message while 2 is a group.
+func TestDingTalkUnauthorizedSenderIsNotPublished(t *testing.T) {
+	stream := func(t *testing.T, data map[string]any) string {
+		t.Helper()
+		raw, err := json.Marshal(data)
+		if err != nil {
+			t.Fatalf("marshal data: %v", err)
+		}
+		frame, err := json.Marshal(map[string]any{
+			"specVersion": "1.0",
+			"type":        "CALLBACK",
+			"headers":     map[string]any{"topic": "/v1.0/im/bot/messages/get"},
+			"data":        string(raw),
+		})
+		if err != nil {
+			t.Fatalf("marshal frame: %v", err)
+		}
+		return string(frame)
+	}
+	const (
+		dm    = "1"
+		group = "2"
+	)
+	tests := []struct {
+		name       string
+		cfg        DingTalkConfig
+		frames     []string
+		wantEvents int
+	}{
+		{name: "default open admits direct message", cfg: DingTalkConfig{}, frames: []string{stream(t, map[string]any{"senderStaffId": "staff1", "conversationType": dm})}, wantEvents: 1},
+		{name: "default open admits group message", cfg: DingTalkConfig{}, frames: []string{stream(t, map[string]any{"senderStaffId": "staff1", "conversationType": group})}, wantEvents: 1},
+		{name: "dm allowlist admits listed sender", cfg: DingTalkConfig{DmPolicy: "allowlist", AllowFrom: []string{"staff1"}}, frames: []string{stream(t, map[string]any{"senderStaffId": "staff1", "conversationType": dm})}, wantEvents: 1},
+		{name: "dm allowlist rejects unlisted sender", cfg: DingTalkConfig{DmPolicy: "allowlist", AllowFrom: []string{"staff1"}}, frames: []string{stream(t, map[string]any{"senderStaffId": "staff2", "conversationType": dm})}, wantEvents: 0},
+		{name: "group allowlist admits listed sender", cfg: DingTalkConfig{GroupPolicy: "allowlist", GroupAllowFrom: []string{"staff1"}}, frames: []string{stream(t, map[string]any{"senderStaffId": "staff1", "conversationType": group})}, wantEvents: 1},
+		{name: "group allowlist rejects unlisted sender", cfg: DingTalkConfig{GroupPolicy: "allowlist", GroupAllowFrom: []string{"staff1"}}, frames: []string{stream(t, map[string]any{"senderStaffId": "staff2", "conversationType": group})}, wantEvents: 0},
+		{name: "senderId is accepted when senderStaffId is empty", cfg: DingTalkConfig{}, frames: []string{stream(t, map[string]any{"senderId": "staff9", "conversationType": dm})}, wantEvents: 1},
+		{name: "empty sender rejected even when open", cfg: DingTalkConfig{}, frames: []string{stream(t, map[string]any{"conversationType": dm})}, wantEvents: 0},
+		{name: "unknown conversation type rejected", cfg: DingTalkConfig{}, frames: []string{stream(t, map[string]any{"senderStaffId": "staff1", "conversationType": "3"})}, wantEvents: 0},
+		{name: "missing conversation type rejected", cfg: DingTalkConfig{}, frames: []string{stream(t, map[string]any{"senderStaffId": "staff1"})}, wantEvents: 0},
+		{name: "numeric conversation type accepted", cfg: DingTalkConfig{}, frames: []string{stream(t, map[string]any{"senderStaffId": "staff1", "conversationType": 1})}, wantEvents: 1},
+		{name: "malformed frame rejected", cfg: DingTalkConfig{}, frames: []string{`{"data":`}, wantEvents: 0},
+		{name: "object data rejected", cfg: DingTalkConfig{}, frames: []string{`{"data":{"senderStaffId":"staff1","conversationType":"1"}}`}, wantEvents: 0},
+		{name: "malformed inner data rejected", cfg: DingTalkConfig{}, frames: []string{`{"data":"{"}`}, wantEvents: 0},
+		{name: "denied frame keeps reading", cfg: DingTalkConfig{DmPolicy: "allowlist", AllowFrom: []string{"staff_ok"}}, frames: []string{
+			stream(t, map[string]any{"senderStaffId": "staff_bad", "conversationType": dm}),
+			stream(t, map[string]any{"senderStaffId": "staff_ok", "conversationType": dm}),
+		}, wantEvents: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := NewDingTalk(tt.cfg)
+			events := consumeWSFrames(t, d.bridgeConfig(), tt.frames...)
+			if len(events) != tt.wantEvents {
+				t.Fatalf("events=%+v, want %d", events, tt.wantEvents)
+			}
+			if tt.wantEvents == 1 && events[0].ChannelID != "dingtalk" {
+				t.Fatalf("event=%+v", events[0])
+			}
+		})
+	}
+}
+
 func resetDingtalkGlobals(t *testing.T) {
 	t.Helper()
 	dingtalkAccessTokenURL = "https://api.dingtalk.com/v1.0/oauth2/accessToken"
@@ -325,8 +389,12 @@ type dingtalkSendRequest struct {
 	body        map[string]any
 }
 
-type dingtalkBus struct{}
+type dingtalkBus struct {
+	events []Inbound
+	err    error
+}
 
-func (d *dingtalkBus) PublishInbound(context.Context, Inbound) error {
-	return nil
+func (d *dingtalkBus) PublishInbound(_ context.Context, m Inbound) error {
+	d.events = append(d.events, m)
+	return d.err
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -54,7 +55,14 @@ func (s *Slack) Start(ctx context.Context, add RouteAdder, bus Bus) error {
 	if path == "" {
 		path = "/channels/slack/events"
 	}
-	add(http.MethodPost, path, s.handleEvents)
+	// The route is exempt from control-plane auth, so it must authenticate its
+	// caller itself. Without a signing secret it is not mounted at all; health
+	// stays reachable.
+	if strings.TrimSpace(s.cfg.Secret) == "" {
+		slog.Warn("slack inbound webhook not mounted: no secret configured", "path", path)
+	} else {
+		add(http.MethodPost, path, s.handleEvents)
+	}
 	add(http.MethodGet, "/channels/slack/health", func(rw http.ResponseWriter, r *http.Request) {
 		rw.WriteHeader(http.StatusOK)
 		_, _ = rw.Write([]byte("ok"))
@@ -112,7 +120,7 @@ func (s *Slack) handleEvents(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "bad body", http.StatusBadRequest)
 		return
 	}
-	if strings.TrimSpace(s.cfg.Secret) != "" && !verifySlackSignature(r, body, s.cfg.Secret) {
+	if !verifySlackSignature(r, body, s.cfg.Secret) {
 		http.Error(rw, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -152,6 +160,10 @@ func (s *Slack) handleEvents(rw http.ResponseWriter, r *http.Request) {
 }
 
 func verifySlackSignature(r *http.Request, body []byte, secret string) bool {
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return false
+	}
 	ts := strings.TrimSpace(r.Header.Get("X-Slack-Request-Timestamp"))
 	sig := strings.TrimSpace(r.Header.Get("X-Slack-Signature"))
 	if ts == "" || sig == "" {
@@ -165,10 +177,10 @@ func verifySlackSignature(r *http.Request, body []byte, secret string) bool {
 		return false
 	}
 	base := "v0:" + ts + ":" + string(body)
-	mac := hmac.New(sha256.New, []byte(strings.TrimSpace(secret)))
+	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(base))
 	expect := "v0=" + hex.EncodeToString(mac.Sum(nil))
-	return hmac.Equal([]byte(expect), []byte(sig))
+	return constantTimeEqual(sig, expect)
 }
 
 func parseSlackSession(sessionID string) (string, string) {

@@ -98,15 +98,15 @@ func TestConnectAndRead(t *testing.T) {
 			return
 		}
 		_ = conn.WriteJSON(map[string]any{"op": 0, "t": "READY", "s": 1, "d": map[string]any{"session_id": "sess", "resume_gateway_url": "wss://resume"}})
-		_ = conn.WriteJSON(map[string]any{"op": 0, "t": "MESSAGE_CREATE", "s": 2, "d": map[string]any{"channel_id": "C1", "id": "M1", "content": " hi ", "author": map[string]any{"bot": false}}})
-		_ = conn.WriteJSON(map[string]any{"op": 0, "t": "MESSAGE_CREATE", "s": 3, "d": map[string]any{"channel_id": "C1", "id": "M2", "content": "bot", "author": map[string]any{"bot": true}}})
+		_ = conn.WriteJSON(map[string]any{"op": 0, "t": "MESSAGE_CREATE", "s": 2, "d": map[string]any{"channel_id": "C1", "id": "M1", "content": " hi ", "author": map[string]any{"bot": false, "id": "U1"}}})
+		_ = conn.WriteJSON(map[string]any{"op": 0, "t": "MESSAGE_CREATE", "s": 3, "d": map[string]any{"channel_id": "C1", "id": "M2", "content": "bot", "author": map[string]any{"bot": true, "id": "U1"}}})
 		_ = conn.Close()
 	})
 	defer srv.Close()
 	discordGatewayURL = discordHTTPToWS(srv.URL)
 
 	bus := &discordBus{err: errors.New("ignored")}
-	d := NewDiscord(DiscordConfig{BotToken: " token "})
+	d := NewDiscord(DiscordConfig{BotToken: " token ", AllowFrom: []string{"U1"}})
 	d.bus = bus
 	err := d.connectAndRead(context.Background())
 	if err == nil {
@@ -173,14 +173,14 @@ func TestConnectAndReadErrorsAndCancel(t *testing.T) {
 		_ = conn.WriteJSON(map[string]any{"op": 10, "d": map[string]any{"heartbeat_interval": 0}})
 		var identify map[string]any
 		_ = conn.ReadJSON(&identify)
-		_ = conn.WriteJSON(map[string]any{"op": 0, "t": "MESSAGE_CREATE", "d": map[string]any{"channel_id": "C", "content": "x"}})
+		_ = conn.WriteJSON(map[string]any{"op": 0, "t": "MESSAGE_CREATE", "d": map[string]any{"channel_id": "C", "content": "x", "author": map[string]any{"id": "U1"}}})
 		<-time.After(50 * time.Millisecond)
 		_ = conn.Close()
 	})
 	defer cancelSrv.Close()
 	discordGatewayURL = discordHTTPToWS(cancelSrv.URL)
 	ctx, cancel := context.WithCancel(context.Background())
-	d := NewDiscord(DiscordConfig{BotToken: "token"})
+	d := NewDiscord(DiscordConfig{BotToken: "token", AllowFrom: []string{"U1"}})
 	d.bus = &discordBus{onPublish: func() {
 		close(connected)
 		cancel()
@@ -256,7 +256,7 @@ func TestGatewayLoopBackoffAndStop(t *testing.T) {
 		_ = conn.WriteJSON(map[string]any{"op": 10, "d": map[string]any{"heartbeat_interval": 1000}})
 		var identify map[string]any
 		_ = conn.ReadJSON(&identify)
-		_ = conn.WriteJSON(map[string]any{"op": 0, "t": "MESSAGE_CREATE", "d": map[string]any{"channel_id": "C", "content": "x"}})
+		_ = conn.WriteJSON(map[string]any{"op": 0, "t": "MESSAGE_CREATE", "d": map[string]any{"channel_id": "C", "content": "x", "author": map[string]any{"id": "U1"}}})
 	})
 	defer successSrv.Close()
 	discordGatewayURL = discordHTTPToWS(successSrv.URL)
@@ -266,7 +266,7 @@ func TestGatewayLoopBackoffAndStop(t *testing.T) {
 		return ch
 	}
 	ctx, cancel = context.WithCancel(context.Background())
-	d = NewDiscord(DiscordConfig{BotToken: "token"})
+	d = NewDiscord(DiscordConfig{BotToken: "token", AllowFrom: []string{"U1"}})
 	d.bus = &discordBus{onPublish: cancel}
 	d.done = make(chan struct{})
 	go d.gatewayLoop(ctx)
@@ -317,14 +317,15 @@ func TestHeartbeatLoop(t *testing.T) {
 }
 
 func TestHandleMessageCreateTrackReadyAndHelpers(t *testing.T) {
-	d := NewDiscord(DiscordConfig{})
+	d := NewDiscord(DiscordConfig{AllowFrom: []string{"U1"}})
 	d.handleMessageCreate(context.Background(), map[string]any{"content": "x"})
 	d.bus = &discordBus{}
 	d.handleMessageCreate(context.Background(), "bad")
 	d.handleMessageCreate(context.Background(), map[string]any{"content": " "})
 	d.handleMessageCreate(context.Background(), map[string]any{"content": "x", "author": map[string]any{"bot": true}, "channel_id": "C"})
 	d.handleMessageCreate(context.Background(), map[string]any{"content": "x"})
-	d.handleMessageCreate(context.Background(), map[string]any{"content": "x", "channel_id": float64(123)})
+	d.handleMessageCreate(context.Background(), map[string]any{"content": "x", "channel_id": "C9"})
+	d.handleMessageCreate(context.Background(), map[string]any{"content": "x", "channel_id": float64(123), "author": map[string]any{"id": "U1"}})
 	if len(d.bus.(*discordBus).events) != 1 || d.bus.(*discordBus).events[0].SessionID != "123" {
 		t.Fatalf("events=%+v", d.bus.(*discordBus).events)
 	}
@@ -380,6 +381,62 @@ func TestStartStopRunning(t *testing.T) {
 	}
 	if err := d.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop error: %v", err)
+	}
+}
+
+// Authorization reads the message's author id, never the channel id, and the
+// guild id decides which policy applies: present is a guild message, absent
+// is a direct message.
+func TestDiscordInboundAuthorizationRejectsUnauthorizedAuthor(t *testing.T) {
+	message := func(authorID, guildID string, bot bool) map[string]any {
+		author := map[string]any{"bot": bot}
+		if authorID != "" {
+			author["id"] = authorID
+		}
+		m := map[string]any{
+			"channel_id": "C1",
+			"id":         "M1",
+			"content":    " hi ",
+			"author":     author,
+		}
+		if guildID != "" {
+			m["guild_id"] = guildID
+		}
+		return m
+	}
+	tests := []struct {
+		name       string
+		cfg        DiscordConfig
+		payload    map[string]any
+		wantEvents int
+	}{
+		{name: "default rejects unlisted dm author", cfg: DiscordConfig{}, payload: message("U1", "", false), wantEvents: 0},
+		{name: "dm allowlist admits listed author", cfg: DiscordConfig{AllowFrom: []string{"U1"}}, payload: message("U1", "", false), wantEvents: 1},
+		{name: "dm allowlist rejects unlisted author", cfg: DiscordConfig{AllowFrom: []string{"U1"}}, payload: message("U2", "", false), wantEvents: 0},
+		{name: "dm open admits any author", cfg: DiscordConfig{DmPolicy: "open"}, payload: message("U9", "", false), wantEvents: 1},
+		{name: "guild allowlist admits listed author", cfg: DiscordConfig{GroupAllowFrom: []string{"U1"}}, payload: message("U1", "G1", false), wantEvents: 1},
+		{name: "guild allowlist rejects unlisted author", cfg: DiscordConfig{GroupAllowFrom: []string{"U1"}}, payload: message("U2", "G1", false), wantEvents: 0},
+		{name: "guild open admits any author", cfg: DiscordConfig{GroupPolicy: "open"}, payload: message("U9", "G1", false), wantEvents: 1},
+		{name: "dm list does not admit guild message", cfg: DiscordConfig{AllowFrom: []string{"U1"}}, payload: message("U1", "G1", false), wantEvents: 0},
+		{name: "guild list does not admit dm", cfg: DiscordConfig{GroupAllowFrom: []string{"U1"}}, payload: message("U1", "", false), wantEvents: 0},
+		{name: "missing author id rejected even when open", cfg: DiscordConfig{DmPolicy: "open", GroupPolicy: "open"}, payload: message("", "", false), wantEvents: 0},
+		{name: "bot author ignored", cfg: DiscordConfig{DmPolicy: "open"}, payload: message("U1", "", true), wantEvents: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bus := &discordBus{}
+			d := NewDiscord(tt.cfg)
+			d.bus = bus
+			d.handleMessageCreate(context.Background(), tt.payload)
+			if len(bus.events) != tt.wantEvents {
+				t.Fatalf("events=%+v, want %d", bus.events, tt.wantEvents)
+			}
+			if tt.wantEvents == 1 {
+				if bus.events[0].ChannelID != "discord" || bus.events[0].SessionID != "C1:M1" || bus.events[0].Text != "hi" {
+					t.Fatalf("event=%+v", bus.events[0])
+				}
+			}
+		})
 	}
 }
 

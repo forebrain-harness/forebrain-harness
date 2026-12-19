@@ -14,11 +14,15 @@ import (
 )
 
 type TelegramConfig struct {
-	Enabled     bool
-	InboundPath string
-	OutboundURL string
-	BotToken    string
-	Secret      string
+	Enabled        bool
+	InboundPath    string
+	OutboundURL    string
+	BotToken       string
+	Secret         string
+	DmPolicy       string
+	GroupPolicy    string
+	AllowFrom      []string
+	GroupAllowFrom []string
 }
 
 type Telegram struct {
@@ -37,6 +41,12 @@ var (
 )
 
 func NewTelegram(cfg TelegramConfig) *Telegram {
+	if strings.TrimSpace(cfg.DmPolicy) == "" {
+		cfg.DmPolicy = "allowlist"
+	}
+	if strings.TrimSpace(cfg.GroupPolicy) == "" {
+		cfg.GroupPolicy = "allowlist"
+	}
 	return &Telegram{
 		cfg:        cfg,
 		httpClient: &http.Client{Timeout: 35 * time.Second},
@@ -127,7 +137,8 @@ func (t *Telegram) pollOnce(ctx context.Context) error {
 				MessageID int64  `json:"message_id"`
 				Text      string `json:"text"`
 				Chat      struct {
-					ID int64 `json:"id"`
+					ID   int64  `json:"id"`
+					Type string `json:"type"`
 				} `json:"chat"`
 				From struct {
 					ID int64 `json:"id"`
@@ -150,6 +161,9 @@ func (t *Telegram) pollOnce(ctx context.Context) error {
 		if text == "" || t.bus == nil {
 			continue
 		}
+		if !t.inboundAllowed(upd.Message.Chat.Type, upd.Message.From.ID) {
+			continue
+		}
 		sessionID := strconv.FormatInt(upd.Message.Chat.ID, 10) + ":" + strconv.FormatInt(upd.Message.MessageID, 10)
 		_ = t.bus.PublishInbound(ctx, Inbound{
 			ChannelID: "telegram",
@@ -163,6 +177,26 @@ func (t *Telegram) pollOnce(ctx context.Context) error {
 		t.mu.Unlock()
 	}
 	return nil
+}
+
+// inboundAllowed decides whether a Telegram update may enter the agent. The
+// sender is the message's from.id rendered in decimal; chat.type picks the
+// policy — private is a direct message (dm_policy/allow_from), group and
+// supergroup are group chats (group_policy/group_allow_from). Any other chat
+// type is refused rather than treated as a direct message.
+func (t *Telegram) inboundAllowed(chatType string, fromID int64) bool {
+	sender := ""
+	if fromID != 0 {
+		sender = strconv.FormatInt(fromID, 10)
+	}
+	switch strings.TrimSpace(chatType) {
+	case "private":
+		return senderAllowed(t.cfg.DmPolicy, sender, t.cfg.AllowFrom)
+	case "group", "supergroup":
+		return senderAllowed(t.cfg.GroupPolicy, sender, t.cfg.GroupAllowFrom)
+	default:
+		return false
+	}
 }
 
 func (t *Telegram) callTelegramAPI(ctx context.Context, method string, payload any, out any) error {

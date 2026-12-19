@@ -5,25 +5,30 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/mail"
 	"net/smtp"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
 type EmailConfig struct {
-	Enabled     bool
-	InboundPath string
-	OutboundURL string
-	Token       string
-	Secret      string
+	Enabled       bool
+	InboundPath   string
+	OutboundURL   string
+	Token         string
+	Secret        string
+	WebhookSecret string
 }
 
 type Email struct {
@@ -38,6 +43,10 @@ func NewEmail(cfg EmailConfig) *Email {
 }
 
 func (e *Email) ID() string { return "email" }
+
+// Start mounts the inbound webhook only when the channel has its own webhook
+// secret. The SMTP token/secret are the outbound mail credentials and a
+// different trust domain, so they never stand in for it.
 func (e *Email) Start(ctx context.Context, add RouteAdder, bus Bus) error {
 	_ = ctx
 	e.bus = bus
@@ -45,9 +54,14 @@ func (e *Email) Start(ctx context.Context, add RouteAdder, bus Bus) error {
 		return nil
 	}
 	path := strings.TrimSpace(e.cfg.InboundPath)
-	if path != "" {
-		add(http.MethodPost, path, e.handleInbound)
+	if path == "" {
+		return nil
 	}
+	if strings.TrimSpace(e.cfg.WebhookSecret) == "" {
+		slog.Warn("email inbound webhook not mounted: no webhook_secret configured", "path", path)
+		return nil
+	}
+	add(http.MethodPost, path, e.handleInbound)
 	return nil
 }
 func (e *Email) Stop(ctx context.Context) error { return nil }
@@ -78,6 +92,10 @@ func (e *Email) DeliverOutbound(ctx context.Context, o Outbound) error {
 func (e *Email) handleInbound(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !constantTimeEqual(strings.TrimSpace(r.Header.Get("X-Forebrain-Secret")), strings.TrimSpace(e.cfg.WebhookSecret)) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	defer r.Body.Close()
@@ -181,6 +199,7 @@ type SMSConfig struct {
 	OutboundURL string
 	Token       string
 	Secret      string
+	WebhookURL  string
 }
 
 type SMS struct {
@@ -197,6 +216,10 @@ func NewSMS(cfg SMSConfig) *SMS {
 }
 
 func (s *SMS) ID() string { return "sms" }
+
+// Start mounts the inbound webhook only when Twilio's signature can be
+// verified: that takes the account auth token and the operator's full
+// external callback URL. Either one missing leaves the route unmounted.
 func (s *SMS) Start(ctx context.Context, add RouteAdder, bus Bus) error {
 	_ = ctx
 	s.bus = bus
@@ -204,9 +227,14 @@ func (s *SMS) Start(ctx context.Context, add RouteAdder, bus Bus) error {
 		return nil
 	}
 	path := strings.TrimSpace(s.cfg.InboundPath)
-	if path != "" {
-		add(http.MethodPost, path, s.handleInbound)
+	if path == "" {
+		return nil
 	}
+	if strings.TrimSpace(s.cfg.Token) == "" || strings.TrimSpace(s.cfg.WebhookURL) == "" {
+		slog.Warn("sms inbound webhook not mounted: token and webhook_url are required", "path", path)
+		return nil
+	}
+	add(http.MethodPost, path, s.handleInbound)
 	return nil
 }
 func (s *SMS) Stop(ctx context.Context) error { return nil }
@@ -258,6 +286,10 @@ func (s *SMS) handleInbound(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "invalid form", http.StatusBadRequest)
 		return
 	}
+	if !verifyTwilioSignature(r, s.cfg.Token, s.cfg.WebhookURL) {
+		http.Error(rw, "forbidden", http.StatusForbidden)
+		return
+	}
 	from := strings.TrimSpace(r.FormValue("From"))
 	body := strings.TrimSpace(r.FormValue("Body"))
 	if from == "" || body == "" {
@@ -272,6 +304,43 @@ func (s *SMS) handleInbound(rw http.ResponseWriter, r *http.Request) {
 	})
 	rw.Header().Set("Content-Type", "text/xml; charset=utf-8")
 	_, _ = rw.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Response></Response>`))
+}
+
+// verifyTwilioSignature checks Twilio's X-Twilio-Signature: HMAC-SHA1 over the
+// operator-configured external callback URL followed by every POST parameter
+// name and value in sorted key order, base64 encoded. Query parameters never
+// take part, and the URL is never derived from request headers such as Host or
+// X-Forwarded-*.
+func verifyTwilioSignature(r *http.Request, authToken, webhookURL string) bool {
+	token := strings.TrimSpace(authToken)
+	target := strings.TrimSpace(webhookURL)
+	if token == "" || target == "" {
+		return false
+	}
+	provided := strings.TrimSpace(r.Header.Get("X-Twilio-Signature"))
+	if provided == "" {
+		return false
+	}
+	got, err := base64.StdEncoding.DecodeString(provided)
+	if err != nil {
+		return false
+	}
+	keys := make([]string, 0, len(r.PostForm))
+	for k := range r.PostForm {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var signed strings.Builder
+	signed.WriteString(target)
+	for _, k := range keys {
+		for _, v := range r.PostForm[k] {
+			signed.WriteString(k)
+			signed.WriteString(v)
+		}
+	}
+	mac := hmac.New(sha1.New, []byte(token))
+	_, _ = mac.Write([]byte(signed.String()))
+	return constantTimeEqual(string(got), string(mac.Sum(nil)))
 }
 
 func resolveTwilioBase(v string) (string, string) {
