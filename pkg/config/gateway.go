@@ -31,6 +31,24 @@ func WebhookInboundPaths(ch ChannelsSection) []string {
 	return out
 }
 
+// controlPlaneReservedPath reports whether path names a control-plane endpoint
+// or lives in a namespace the control plane owns. Such a path can never be a
+// channel's inbound endpoint: the middleware exempts inbound paths from its
+// auth, so a channel claiming one would open the control plane instead.
+//
+// It matches on segment boundaries only — /apiary is not /api — and is
+// case-sensitive, the way the HTTP router is.
+func controlPlaneReservedPath(path string) bool {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return false
+	}
+	return p == "/api" || strings.HasPrefix(p, "/api/") ||
+		p == "/v1" || strings.HasPrefix(p, "/v1/") ||
+		p == "/ws/chat" ||
+		p == "/internal" || strings.HasPrefix(p, "/internal/")
+}
+
 // GatewayControlPlaneAuthExemptPath reports whether a request may skip
 // control-plane auth. Beyond the health probes, the exempt set is the inbound
 // webhook paths of the active agent's project channels — those endpoints
@@ -39,6 +57,12 @@ func WebhookInboundPaths(ch ChannelsSection) []string {
 // routing table describing the same set of paths.
 func GatewayControlPlaneAuthExemptPath(path string, channels []ChannelsSection) bool {
 	p := strings.TrimSpace(path)
+	// A control-plane path is never exempt, whatever the channel sections say.
+	// The load-time validator refuses such a channel already; this keeps the
+	// security boundary itself from trusting that every section was parsed.
+	if controlPlaneReservedPath(p) {
+		return false
+	}
 	if p == "/health" || p == "/healthz" || p == "/readyz" {
 		return true
 	}

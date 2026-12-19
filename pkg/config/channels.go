@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -112,7 +113,41 @@ func ParseChannelsSectionJSON(s string) (ChannelsSection, error) {
 	}
 	NormalizeChannels(&sec)
 	ExpandChannelEnvReferences(&sec)
+	if err := validateChannelInboundPaths(&sec); err != nil {
+		return ChannelsSection{}, err
+	}
 	return sec, nil
+}
+
+// validateChannelInboundPaths refuses a channel inbound path that names a
+// control-plane endpoint. The middleware exempts channel inbound paths from its
+// auth because they authenticate their caller themselves, so one claiming a
+// control-plane path would open the control plane. Every configured value is
+// checked, disabled kinds included: a value stored while a kind is off must not
+// become an exemption the moment someone switches it on.
+func validateChannelInboundPaths(c *ChannelsSection) error {
+	if c == nil {
+		return nil
+	}
+	paths := []struct {
+		field string
+		path  string
+	}{
+		{"webhook.inbound_path", c.Webhook.InboundPath},
+		{"bluebubbles.inbound_path", c.BlueBubbles.InboundPath},
+		{"sms.inbound_path", c.SMS.InboundPath},
+		{"slack.inbound_path", c.Slack.InboundPath},
+		{"email.inbound_path", c.Email.InboundPath},
+		{"whatsapp.inbound_path", c.WhatsApp.InboundPath},
+		{"wecom.callback_path", c.WeCom.CallbackPath},
+		{"wecom_callback.callback_path", c.WeComCallback.CallbackPath},
+	}
+	for _, p := range paths {
+		if controlPlaneReservedPath(p.path) {
+			return fmt.Errorf("channel %s %q is reserved for control plane endpoints", p.field, strings.TrimSpace(p.path))
+		}
+	}
+	return nil
 }
 
 // ParseChannelKindJSON reads one kind's stored config — the JSON of that kind's

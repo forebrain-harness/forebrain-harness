@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -177,6 +178,101 @@ func TestMigrateLegacyAgentChannelsMissingFile(t *testing.T) {
 	}
 	if mig.Removed {
 		t.Fatal("a missing file reported a removal")
+	}
+}
+
+// A channel inbound path that names a control-plane endpoint is refused when
+// the section is read, for every kind that carries one and whether the kind is
+// enabled or not: a value stored while off must not turn into an exemption
+// when someone switches it on.
+func TestParseChannelsSectionJSONRejectsControlPlaneInboundPaths(t *testing.T) {
+	fields := []struct {
+		kind  string
+		field string
+		name  string
+	}{
+		{"webhook", "inbound_path", "webhook.inbound_path"},
+		{"bluebubbles", "inbound_path", "bluebubbles.inbound_path"},
+		{"sms", "inbound_path", "sms.inbound_path"},
+		{"slack", "inbound_path", "slack.inbound_path"},
+		{"email", "inbound_path", "email.inbound_path"},
+		{"whatsapp", "inbound_path", "whatsapp.inbound_path"},
+		{"wecom", "callback_path", "wecom.callback_path"},
+		{"wecom_callback", "callback_path", "wecom_callback.callback_path"},
+	}
+	reserved := []string{
+		"/api", "/api/config",
+		"/v1", "/v1/chat/completions",
+		"/ws/chat",
+		"/internal", "/internal/v1/ws",
+	}
+	for _, f := range fields {
+		for _, path := range reserved {
+			for _, enabled := range []bool{true, false} {
+				raw := fmt.Sprintf(`{"%s":{"enabled":%t,"%s":%q}}`, f.kind, enabled, f.field, path)
+				_, err := ParseChannelsSectionJSON(raw)
+				if err == nil {
+					t.Fatalf("%s = %q (enabled=%t) was accepted", f.name, path, enabled)
+				}
+				if !strings.Contains(err.Error(), f.name) {
+					t.Fatalf("error for %s does not name the field: %v", f.name, err)
+				}
+				if !strings.Contains(err.Error(), "reserved for control plane") {
+					t.Fatalf("error for %s does not say why: %v", f.name, err)
+				}
+			}
+		}
+	}
+}
+
+// The reserved check matches on segment boundaries: a path merely starting
+// with the same letters, or differing in case, is an ordinary channel path.
+func TestInboundPathValidationChecksSegmentBoundaries(t *testing.T) {
+	legal := []string{
+		"/apiary", "/v1beta", "/ws/chatty", "/internal-tools", "/API/config",
+		"/channels/webhook/inbound", "/channels/slack/inbound", "/hooks/acme",
+	}
+	for _, path := range legal {
+		raw := fmt.Sprintf(`{"webhook":{"enabled":true,"inbound_path":%q}}`, path)
+		if _, err := ParseChannelsSectionJSON(raw); err != nil {
+			t.Fatalf("%q must stay a valid channel inbound path: %v", path, err)
+		}
+	}
+}
+
+// The check runs on the path the ${VAR} reference resolves to, so a stored
+// reference cannot smuggle a control-plane path past the gate.
+func TestInboundPathValidationRunsAfterEnvExpansion(t *testing.T) {
+	t.Setenv("FOREBRAIN_CH_529_INBOUND_PATH", "/api/config")
+	_, err := ParseChannelsSectionJSON(`{"webhook":{"enabled":true,"inbound_path":"${FOREBRAIN_CH_529_INBOUND_PATH}"}}`)
+	if err == nil || !strings.Contains(err.Error(), "webhook.inbound_path") {
+		t.Fatalf("an expanded control-plane path was not refused: %v", err)
+	}
+	t.Setenv("FOREBRAIN_CH_529_CUSTOM_PATH", "/hooks/acme")
+	sec, err := ParseChannelsSectionJSON(`{"webhook":{"enabled":true,"inbound_path":"${FOREBRAIN_CH_529_CUSTOM_PATH}"}}`)
+	if err != nil {
+		t.Fatalf("an expanded custom path was refused: %v", err)
+	}
+	if sec.Webhook.InboundPath != "/hooks/acme" {
+		t.Fatalf("expanded inbound path = %q", sec.Webhook.InboundPath)
+	}
+}
+
+// ParseChannelKindJSON is the read path a bound channel takes, so it inherits
+// the same refusal.
+func TestParseChannelKindJSONInheritsInboundPathValidation(t *testing.T) {
+	if _, err := ParseChannelKindJSON("webhook", `{"enabled":true,"inbound_path":"/api/config"}`); err == nil || !strings.Contains(err.Error(), "webhook.inbound_path") {
+		t.Fatalf("a kind config naming a control-plane path was accepted: %v", err)
+	}
+	if _, err := ParseChannelKindJSON("slack", `{"enabled":false,"inbound_path":"/v1/hook"}`); err == nil || !strings.Contains(err.Error(), "slack.inbound_path") {
+		t.Fatalf("a disabled kind config naming a control-plane path was accepted: %v", err)
+	}
+	sec, err := ParseChannelKindJSON("slack", `{"enabled":true,"inbound_path":"/hooks/slack"}`)
+	if err != nil {
+		t.Fatalf("a custom kind path was refused: %v", err)
+	}
+	if sec.Slack.InboundPath != "/hooks/slack" {
+		t.Fatalf("slack inbound path = %q", sec.Slack.InboundPath)
 	}
 }
 

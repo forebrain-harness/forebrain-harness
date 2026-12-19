@@ -649,3 +649,46 @@ func TestGatewayHelpers(t *testing.T) {
 		t.Fatalf("gateway auth helpers returned unexpected config: %+v", root.Gateway.Auth)
 	}
 }
+
+// The exemption predicate itself refuses a control-plane path, even for a
+// section built without the parser: a stale database row or a direct
+// construction cannot open the control plane.
+func TestGatewayExemptionNeverIncludesControlPlane(t *testing.T) {
+	reserved := []string{
+		"/api", "/api/config",
+		"/v1", "/v1/chat/completions",
+		"/ws/chat",
+		"/internal", "/internal/v1/ws",
+	}
+	for _, path := range reserved {
+		conflicting := []ChannelsSection{{
+			Webhook:       Webhook{Enabled: true, InboundPath: path},
+			BlueBubbles:   BlueBubbles{Enabled: true, InboundPath: path},
+			SMS:           SMS{Enabled: true, InboundPath: path},
+			Slack:         Slack{Enabled: true, InboundPath: path},
+			Email:         Email{Enabled: true, InboundPath: path},
+			WhatsApp:      WhatsApp{Enabled: true, InboundPath: path},
+			WeCom:         WeCom{Enabled: true, CallbackPath: path},
+			WeComCallback: WeComCallback{Enabled: true, CallbackPath: path},
+		}}
+		if GatewayControlPlaneAuthExemptPath(path, conflicting) {
+			t.Fatalf("%q was exempted by a conflicting channel section", path)
+		}
+	}
+}
+
+// A legitimate channel path stays exempt, and the exemption is the exact path:
+// no prefix, suffix or neighbour of it is let through.
+func TestGatewayChannelExemptionRemainsExact(t *testing.T) {
+	sections := []ChannelsSection{{
+		Webhook: Webhook{Enabled: true, InboundPath: "/hooks/custom"},
+	}}
+	if !GatewayControlPlaneAuthExemptPath("/hooks/custom", sections) {
+		t.Fatal("a channel's own inbound path must remain exempt")
+	}
+	for _, path := range []string{"/hooks", "/hooks/custom/more", "/hooks/customx", "/hooks/cust", "/x/hooks/custom", ""} {
+		if GatewayControlPlaneAuthExemptPath(path, sections) {
+			t.Fatalf("%q must not be exempt: the exemption is an exact path match", path)
+		}
+	}
+}

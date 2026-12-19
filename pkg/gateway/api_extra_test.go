@@ -8917,6 +8917,78 @@ func TestChannelsPagedRowsCarrySecretHints(t *testing.T) {
 	require.Equal(t, true, feishuFields["enabled"])
 }
 
+// A channel submission naming a control-plane path is refused before anything
+// is written: the request answers 400, a row already stored stays byte for byte
+// as it was, and a legal kind submitted beside the conflict is not written
+// either. The check ignores "enabled": a disabled kind holding a reserved path
+// is refused the same way, so the value can never be stored first and switched
+// on later.
+func TestChannelsRejectControlPlanePathBeforeWriting(t *testing.T) {
+	setup := func(t *testing.T) (*Server, string, state.ProjectChannel) {
+		t.Helper()
+		s, p, _ := projectPagesServer(t)
+		channelSeed(t, s, p.ID, "slack", `{"inbound_path":"/channels/slack/inbound","bot_token":"keep-me"}`, true)
+		before, ok, err := state.NewProjectChannelStore(s.Env.SQL, "main").Get(context.Background(), p.ID, "slack")
+		require.NoError(t, err)
+		require.True(t, ok)
+		return s, p.ID, before
+	}
+
+	t.Run("enabled conflict", func(t *testing.T) {
+		s, projectID, before := setup(t)
+		rec := cronRequest(t, s, http.MethodPut, "/api/projects/"+projectID+"/channels", map[string]any{
+			"telegram": map[string]any{"enabled": true, "bot_token": "tg-token"},
+			"webhook":  map[string]any{"enabled": true, "inbound_path": "/api/config", "secret": "webhook-secret"},
+		}, s.handleChannels, "id", projectID)
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		store := state.NewProjectChannelStore(s.Env.SQL, "main")
+		after, ok, err := store.Get(context.Background(), projectID, "slack")
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, before, after, "a rejected submission must not touch a stored row")
+		_, ok, err = store.Get(context.Background(), projectID, "telegram")
+		require.NoError(t, err)
+		require.False(t, ok, "a legal kind in the rejected submission must not be written")
+		_, ok, err = store.Get(context.Background(), projectID, "webhook")
+		require.NoError(t, err)
+		require.False(t, ok, "the conflicting kind must not be written")
+	})
+
+	t.Run("disabled conflict", func(t *testing.T) {
+		s, projectID, before := setup(t)
+		rec := cronRequest(t, s, http.MethodPut, "/api/projects/"+projectID+"/channels", map[string]any{
+			"webhook": map[string]any{"enabled": false, "inbound_path": "/api/config"},
+		}, s.handleChannels, "id", projectID)
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		store := state.NewProjectChannelStore(s.Env.SQL, "main")
+		after, ok, err := store.Get(context.Background(), projectID, "slack")
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, before, after, "a rejected submission must not touch a stored row")
+		_, ok, err = store.Get(context.Background(), projectID, "webhook")
+		require.NoError(t, err)
+		require.False(t, ok, "a disabled kind holding a reserved path must not be stored")
+	})
+}
+
+// A legal custom inbound path is saved and the running set rebound exactly as
+// before: the pre-check only refuses control-plane paths.
+func TestChannelsAllowCustomInboundPath(t *testing.T) {
+	s, p, _ := projectPagesServer(t)
+	s.Channels = channel.NewRegistry()
+	rec := cronRequest(t, s, http.MethodPut, "/api/projects/"+p.ID+"/channels", map[string]any{
+		"webhook": map[string]any{"enabled": true, "inbound_path": "/hooks/acme", "secret": "hook-secret"},
+	}, s.handleChannels, "id", p.ID)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	row, ok, err := state.NewProjectChannelStore(s.Env.SQL, "main").Get(context.Background(), p.ID, "webhook")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.True(t, row.Enabled)
+	require.Contains(t, row.ConfigJSON, `"inbound_path":"/hooks/acme"`)
+	// The save rebound the running set to the active agent, as it did before.
+	require.Equal(t, "main", s.Channels.AgentID())
+}
+
 // TestProjectRuleFilesPagedAndWhole pins the rule-file table: searched by file
 // path, paged on the server, with the layers that hold no file still offered to
 // the create dialog.

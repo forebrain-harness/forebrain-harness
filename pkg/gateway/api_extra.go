@@ -6392,6 +6392,20 @@ func (s *Server) handleChannels(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		// Read the whole submission the way the engine will read it back
+		// before any row is written: a reserved control-plane inbound path is
+		// refused here, so a rejected submission leaves the stored channels
+		// exactly as they were — no half-written set, and no conflicting value
+		// saved first for a switch to enable later.
+		raw, merr := json.Marshal(section)
+		if merr != nil {
+			http.Error(w, merr.Error(), http.StatusBadRequest)
+			return
+		}
+		if _, perr := config.ParseChannelsSectionJSON(string(raw)); perr != nil {
+			http.Error(w, perr.Error(), http.StatusBadRequest)
+			return
+		}
 		if err := s.saveProjectChannels(r.Context(), store, project.ID, section); err != nil {
 			var taken state.ErrChannelAccountTaken
 			if errors.As(err, &taken) {

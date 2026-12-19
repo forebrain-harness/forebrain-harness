@@ -136,6 +136,48 @@ func TestControlPlaneExemptionFollowsTheActiveAgentsChannels(t *testing.T) {
 	require.False(t, appcfg.GatewayControlPlaneAuthExemptPath("/main/hook", nil))
 }
 
+// A channel whose stored inbound path names a control-plane endpoint must not
+// become an anonymous door to it. The chain is the real one — control-plane
+// middleware outside the channel dispatcher — and the conflicting path is not
+// mounted at all, so a request that is not authenticated must be refused by the
+// middleware instead of falling through the registry to the static handler.
+func TestInboundPathCannotExposeControlPlaneOnFallthrough(t *testing.T) {
+	home := t.TempDir()
+	s := twoAgentChannelServer(t, home)
+	// The middleware reads the active agent's channels, which the runner names.
+	s.Env.Runner = &run.Runner{Deps: &run.Deps{AgentName: "main"}}
+	// Another enabled webhook under main, stored with a control-plane path.
+	seedProjectChannel(t, s.Env.SQL, "main", filepath.Join(home, "workspace-controlplane"), "/api/config")
+	// Nothing is bound, so the conflicting path has no channel route to serve
+	// it: the request would reach the static router.
+	_, mounted := s.Channels.Route(http.MethodPost, "/api/config")
+	require.False(t, mounted, "the conflicting inbound path must have no channel route")
+
+	const token = "gw-control-plane-token"
+	s.Env.Deps.Config().Gateway.Auth.Token = token
+	reached := false
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handler := ControlPlaneHTTPMiddleware(s.Env, s, s.channelHandler(inner))
+
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/config", nil))
+	require.Equal(t, http.StatusUnauthorized, rr.Code, "an anonymous request fell through to the control plane")
+	require.False(t, reached, "the static handler ran without control-plane credentials")
+
+	// The control: the same chain and path with the gateway's token still
+	// reaches the static handler, so the refusal above is auth, not a missing
+	// route or a broken chain.
+	req := httptest.NewRequest(http.MethodPost, "/api/config", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
+	require.True(t, reached)
+}
+
 func TestBuildToolStepNotificationForGatewayHook(t *testing.T) {
 	var got tool.NotificationHookInput
 	hook := tool.FuncNotificationHook(func(ctx context.Context, in tool.NotificationHookInput) error {
