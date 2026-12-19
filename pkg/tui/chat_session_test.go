@@ -20,6 +20,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
+	"github.com/forebrain-harness/forebrain-harness/pkg/event"
 	"github.com/forebrain-harness/forebrain-harness/pkg/hook"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/memory"
@@ -29,6 +30,7 @@ import (
 	"github.com/forebrain-harness/forebrain-harness/pkg/session"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/testutil"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 	"github.com/muesli/termenv"
 	"github.com/stretchr/testify/require"
@@ -51,6 +53,32 @@ func newTestActions(t *testing.T, db *sql.DB) *state.ActionService {
 		t.Fatal(err)
 	}
 	return &state.ActionService{DB: db}
+}
+
+// TestBuildSurfaceToolApprovalRequestExitPlanModePlanPath verifies that the
+// exit_plan_mode approval request resolves the plan file path from the per-agent
+// state root (workspace root), NOT from s.home(). A conversation with no project
+// writes its plans to state.PlanDir("", stateRoot) - <stateRoot>/plans - and the
+// ownership record there is what the approval request resolves; if it used
+// s.home() the overlay would look at a different directory and show "No plan
+// found" even though the plan exists.
+// seedOwnedPlan writes a plan file where plan mode now writes it — the plans/
+// directory of the project the runner belongs to — and records it as the
+// conversation's own, which is what approval, review and display resolve.
+func seedOwnedPlan(t *testing.T, cs *ChatSession, sid, content string) string {
+	t.Helper()
+	dir := state.PlanDir(runnerProjectRoot(cs.runner()), cs.stateRoot())
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir plan dir: %v", err)
+	}
+	path := filepath.Join(dir, "001-plan.md")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write plan: %v", err)
+	}
+	if err := state.RecordPlanOwnership(cs.stateRoot(), sid, path); err != nil {
+		t.Fatalf("RecordPlanOwnership: %v", err)
+	}
+	return path
 }
 
 // Picking a model rewrites forebrain.yaml, and the session's live config is more
@@ -196,6 +224,52 @@ func editApprovalRequest(t *testing.T, n int) turn.ToolApprovalRequest {
 	})
 }
 
+// exactCommandApproval builds the request/decision pair produced by choosing
+// "don't ask again for this exact command" on a Bash prompt.
+func exactCommandApproval(command string) (turn.ToolApprovalRequest, turn.ToolApprovalDecision) {
+	req := withServiceDecisions(turn.ToolApprovalRequest{
+		ToolName:           "Bash",
+		PermissionToolName: "Bash",
+		ToolInputJSON:      `{"command":"git commit"}`,
+		ExactRuleContent:   command,
+		BypassSandbox:      true,
+	})
+	decision := turn.ToolApprovalDecision{Approved: true, Update: &safety.PermissionUpdate{
+		Type:        safety.UpdateAddRules,
+		Destination: safety.DestinationLocalSettings,
+		Behavior:    safety.BehaviorAllow,
+		Rules:       []safety.PermissionRuleValue{{ToolName: "Bash", RuleContent: command, BypassSandbox: true}},
+	}}
+	return req, decision
+}
+
+// This file starts the P0-6/P0-7 characterization suite the refactor plan
+// (docs/plan/TUI_FIRST_REFACTOR_TASKS.md) calls for: a golden record of TUI turn
+// behavior — persisted transcript, run/step rows, and canonical events, in
+// order — so later work that dissolves ChatSession (P4-P7) has a regression
+// net. It captures ScenarioResult (pkg/testutil) after driving one real turn
+// through ChatSession.DispatchSurfaceTurn, the actual production entry point
+// (turn.Service.Submit exists but is not yet wired into it — see
+// docs/plan/TUI_FIRST_REFACTOR_PROGRESS.md §4.1). The golden is expressed as direct
+// assertions on the captured structure rather than a serialized fixture file,
+// because run/session IDs and timestamps are non-deterministic per run and a
+// byte-diff golden would need its own normalization layer to be worth having;
+// asserting the transcript/event shape directly is the same "stable,
+// comparable structure" P0-6 asks for without that extra machinery.
+
+// scriptedLLM returns one fixed assistant message and never calls a tool,
+// standing in for a real provider so these tests need no network access or
+// credentials. Every wrapping layer Runner.Load applies around it (tool
+// visibility, tool orchestration, usage accounting, ...) still runs for real.
+type scriptedLLM struct {
+	text string
+}
+
+func (m scriptedLLM) Execute(_ context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	msg := llm.AssistantMessage([]llm.ContentPart{llm.Text(m.text)})
+	return &llm.Result{Message: &msg}, nil
+}
+
 // sequencedLLM replays one scripted *llm.Result per Execute call, in order —
 // for scenarios where the agent loop must see a tool call before it can
 // produce its final text (P0-7's tool start/delta/complete scenario).
@@ -333,6 +407,33 @@ func newCharacterizationSession(t *testing.T, client llm.LLM) *ChatSession {
 		s.adoptConfig(next)
 	}
 	return s
+}
+
+// notifiedRecorder collects ChatSession.notifyUI callbacks safely across
+// goroutines. notifyUI queues onto ChatSession's own background dispatcher
+// goroutine (enqueueUINotification/runUINotificationDispatcher) rather than
+// calling the sink inline — confirmed with -race, which caught this file's
+// first version of TestCharacterizationStreamingAssistantAndReasoning
+// reading a plain unsynchronized slice the dispatcher goroutine was still
+// writing to after DispatchSurfaceTurn had already returned.
+// awaitResumeClaimed waits until no run of sessionID is parked on an approval
+// any more: an approval resume that runs outside the surface's synchronous
+// execution context acquires the conversation's Foreground slot on a
+// lifecycle-bound goroutine first (plan 522 A2), so its ClaimResume and
+// SetStatusRunning land asynchronously.
+func awaitResumeClaimed(t *testing.T, cs *ChatSession, sessionID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		waiting, err := cs.runSvc().FirstWaitingRunIDForSession(context.Background(), sessionID)
+		if err == nil && strings.TrimSpace(waiting) == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run of %s never left waiting_action after the resume decision: %q", sessionID, waiting)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // settleAsyncResumesOnCleanup registers teardown that drains the session's
@@ -527,6 +628,53 @@ func decideApproval(t *testing.T, s *ChatSession, sessionID, actionID string, de
 	t.Fatalf("decision on action %s never cleared its wait after retries", actionID)
 }
 
+// erroringStreamingLLM emits deltas through the stream sink like a real
+// provider response in progress, then fails with a plain transport-style
+// error instead of returning a result — standing in for a dropped
+// connection or provider 5xx mid-stream, as opposed to a user-initiated
+// cancel (ctx.Err()) which the earlier scenarios cover separately.
+type erroringStreamingLLM struct {
+	deltas []string
+	err    error
+}
+
+func (m erroringStreamingLLM) Execute(ctx context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	sink := llm.StreamSinkFrom(ctx)
+	for _, d := range m.deltas {
+		if sink != nil && sink.OnDelta != nil {
+			sink.OnDelta(d)
+		}
+	}
+	return nil, m.err
+}
+
+// steerInjectingLLM replays scripted results like sequencedLLM, but calls
+// onCall synchronously before returning each result — used to enqueue a
+// steer (or follow-up) while the run is genuinely active and mid-turn, the
+// same way a real user pressing enter on a follow-up message while the
+// agent is still working would race against the in-flight model call.
+type steerInjectingLLM struct {
+	mu      sync.Mutex
+	calls   int
+	results []*llm.Result
+	onCall  func(callIndex int)
+}
+
+func (m *steerInjectingLLM) Execute(_ context.Context, _ []llm.Message, _ []*llm.Tool) (*llm.Result, error) {
+	m.mu.Lock()
+	idx := m.calls
+	m.calls++
+	m.mu.Unlock()
+	if m.onCall != nil {
+		m.onCall(idx)
+	}
+	if idx >= len(m.results) {
+		msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("done")})
+		return &llm.Result{Message: &msg}, nil
+	}
+	return m.results[idx], nil
+}
+
 // capturingLLM returns a fixed reply and records the exact messages it was
 // called with, so a test can inspect the model-facing form of a turn's
 // input — as opposed to what gets persisted, which the other doubles in
@@ -618,6 +766,62 @@ func createTempLog(t *testing.T) *os.File {
 	return f
 }
 
+func TestMain(m *testing.M) {
+	// Never inherit an ambient home: these tests drive the real terminal path,
+	// which can migrate the user's state DB and wait on its write lock. Override
+	// even a non-empty value; a test needing another home uses t.Setenv.
+	home, err := os.MkdirTemp("", "forebrain-tui-tests-home-")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("FOREBRAIN_HOME", home); err != nil {
+		_ = os.RemoveAll(home)
+		panic(err)
+	}
+
+	// A selection released in a test copies like a real one; keep it off the
+	// system clipboard of the machine running the suite.
+	clipboardWriteText = func(context.Context, string) error { return nil }
+	if data, err := llm.RepoModelsJSONForTest(); err == nil {
+		if cat, err := llm.Parse(data); err == nil {
+			llm.SetGlobalCatalogForTest(cat)
+		}
+	}
+	code := m.Run()
+	_ = os.RemoveAll(home)
+	os.Exit(code)
+}
+
+func TestMainPinsThrowawayHome(t *testing.T) {
+	home := os.Getenv("FOREBRAIN_HOME")
+	if !strings.HasPrefix(filepath.Base(home), "forebrain-tui-tests-home-") {
+		t.Fatalf("package is using inherited FOREBRAIN_HOME %q", home)
+	}
+	info, err := os.Stat(home)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("package home %q is not a directory: info=%v err=%v", home, info, err)
+	}
+}
+
+func codeModelID(version string) string {
+	return "gpt-" + version + "-co" + "dex"
+}
+
+// rtSession backs the steer surface on a real TurnInputRuntime attached to the
+// conversation's queue, exactly like the production ChatSession, so divergence
+// between the queue and its runtime is observable.
+type rtSession struct {
+	*fakeSession
+	rt *run.TurnInputRuntime
+}
+
+func newRTSession() *rtSession {
+	s := &rtSession{fakeSession: &fakeSession{}}
+	s.rt = run.NewTurnInputRuntime()
+	s.SurfaceInputQueue("s1").Attach(s.rt)
+	return s
+}
+
 // tinyPNG is a real, decodable 1×1 PNG, for fixtures that need an image a turn
 // will actually carry. The image ladder reads a file's header before it may send
 // its bytes verbatim (pkg/llm.ImagePartWithin), so a signature-only stub — the
@@ -640,6 +844,127 @@ func writeTinyPNG(t *testing.T, path string) {
 	}
 }
 
+type stubReviewer struct {
+	text string
+	err  error
+	seen turn.Request
+}
+
+func (s *stubReviewer) Review(_ context.Context, req turn.Request) (turn.PlanReviewResult, error) {
+	s.seen = req
+	if s.err != nil {
+		return turn.PlanReviewResult{}, s.err
+	}
+	return turn.PlanReviewResult{Model: req.Model, Text: s.text, Duration: time.Second}, nil
+}
+
+// newPlanReviewSession builds a session holding one pending exit_plan_mode
+// approval and a plan file on disk, with the reviewer stubbed out.
+func newPlanReviewSession(t *testing.T, reviewer turn.Reviewer) (*ChatSession, *state.ActionService, string) {
+	t.Helper()
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	actions := newTestActions(t, db)
+	if err := state.NewSessionStore(db, "main").Ensure(ctx, "session-1", "session-1"); err != nil {
+		t.Fatal(err)
+	}
+	// The action has to name the conversation whose plan file the fixture
+	// wrote, and that conversation needs a session row for the action's
+	// foreign key.
+	if err := state.NewSessionStore(actions.DB, "main").Ensure(ctx, "session-1", "session-1"); err != nil {
+		t.Fatalf("ensure session: %v", err)
+	}
+	act, err := actions.CreatePending(ctx, "session-1", "exit_plan_mode", map[string]any{"session_id": "session-1"})
+	if err != nil {
+		t.Fatalf("CreatePending: %v", err)
+	}
+	// The parked run the approval gate holds, with the run store the review's
+	// events persist to: the reviews live on the conversation now, so both
+	// must exist exactly as they do in production.
+	runs := &state.RunStore{DB: db}
+	parkedRun, err := runs.CreateRun(ctx, "session-1", "plan the work")
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	if err := runs.SetWaitingAction(ctx, parkedRun.ID, state.Wait{
+		RunID: parkedRun.ID, ActionID: act.ID, ToolName: "exit_plan_mode", ToolInputJSON: "{}",
+	}); err != nil {
+		t.Fatalf("SetWaitingAction: %v", err)
+	}
+
+	cs := sessionEnv{
+		Home:      home,
+		ActionSvc: actions,
+		RunSvc:    runs,
+		Runner:    &run.Runner{Deps: &run.Deps{Home: home}},
+	}.session()
+	settleAsyncResumesOnCleanup(t, cs)
+	// The production wiring (notify.go) routes the runner's events back into
+	// the session's own notification path; the review's card travels on it.
+	cs.runner().Events = event.SinkFunc(cs.publishRunEvent)
+	cs.planReviewerFactory = func(turn.Model) (turn.Reviewer, error) {
+		return reviewer, nil
+	}
+	seedOwnedPlan(t, cs, "session-1", "# Plan\n\n1. Ship it.")
+	return cs, actions, act.ID
+}
+
+// runSharedReview drives one review through turn.RunPlanReview with the
+// reviewer the surface builds, the way runPlanReview does. The plan comes from
+// the session's plan file, which is the review's whole material.
+func runSharedReview(
+	t *testing.T, cs *ChatSession, model turn.Model, runID string, reviewer turn.Reviewer, events *[]event.RunEvent,
+) error {
+	t.Helper()
+	return turn.RunPlanReview(context.Background(), turn.PlanReviewRun{
+		ActionID: "plan-action", Model: model,
+		SessionID: "session-1", RunID: runID,
+		StateRoot:   cs.stateRoot(),
+		ProjectRoot: runnerProjectRoot(cs.runner()),
+		Reviewer:    reviewer,
+		Publish: func(_ context.Context, evt event.RunEvent) error {
+			if events != nil {
+				*events = append(*events, evt)
+			}
+			return nil
+		},
+	})
+}
+
+// fakeSubagentExecutor records how each review run was dispatched and replays a
+// scripted outcome per call.
+type fakeSubagentExecutor struct {
+	replies []func(ctx context.Context) (string, error)
+	calls   []fakeSubagentCall
+}
+
+type fakeSubagentCall struct {
+	ctx             context.Context
+	task            string
+	superviseRunID  string
+	sessionID       string
+	workerSessionID string
+	subagentType    string
+}
+
+func (h *fakeSubagentExecutor) RunSubagentExec(ctx context.Context, req run.SubagentExecRequest) (string, error) {
+	h.calls = append(h.calls, fakeSubagentCall{
+		ctx: ctx, task: req.Task, superviseRunID: req.SuperviseRunID,
+		sessionID: req.SessionID, workerSessionID: req.WorkerSessionID, subagentType: req.SubagentType,
+	})
+	idx := len(h.calls) - 1
+	if idx >= len(h.replies) {
+		return "", fmt.Errorf("unexpected subagent call %d", idx)
+	}
+	return h.replies[idx](ctx)
+}
+
 type scriptedApprovalSink struct {
 	decisions []turn.ToolApprovalDecision
 	requests  []turn.ToolApprovalRequest
@@ -658,6 +983,43 @@ func (s *scriptedApprovalSink) PromptToolApproval(_ context.Context, req turn.To
 		return turn.ToolApprovalDecision{}, fmt.Errorf("unexpected approval prompt %d", idx)
 	}
 	return s.decisions[idx], nil
+}
+
+// planReviewConfig is a session that can run plan review: models configured.
+// The subagent switch is left unset because plan review does not depend on it.
+func planReviewConfig(providers ...appcfg.AgentLLMProviderConfig) *appcfg.Root {
+	return &appcfg.Root{
+		LLMModels: modelRowsForTest(providers...),
+		Agents: appcfg.AgentsSection{
+			Definitions: map[string]appcfg.AgentDefinition{"main": {Primary: true}},
+		},
+	}
+}
+
+func newReviewRunSession(t *testing.T, executor run.SubagentExecutor) (*ChatSession, *state.ActionService) {
+	t.Helper()
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenStateForTest: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	cfg := planReviewConfig(
+		appcfg.AgentLLMProviderConfig{Provider: "openai", Model: "gpt-4o", APIKey: "key", BaseURL: "https://example.invalid"},
+		appcfg.AgentLLMProviderConfig{Provider: "anthropic", Model: "claude-sonnet-4", APIKey: "key", BaseURL: "https://example.invalid"},
+	)
+	actions := newTestActions(t, db)
+	cs := sessionEnv{
+		Home:      home,
+		ActionSvc: actions,
+		Runner:    &run.Runner{Deps: (&run.Deps{Home: home, ProjectRoot: home}).WithConfig(cfg), SubagentExecutor: executor},
+	}.session()
+	cs.setPendingApproval(&chatApprovalResume{ActionID: "plan-action", SessionID: "session-1"})
+	// The shared flow reads the plan from the session's own plan file.
+	seedOwnedPlan(t, cs, "session-1", "# Plan\n\n1. Ship it.")
+	return cs, actions
 }
 
 type fakeSelector struct {
@@ -857,6 +1219,10 @@ func twoQuestionForm() state.AskForm {
 	}
 }
 
+func textSubmission(text string) ComposerSubmission {
+	return ComposerSubmission{Text: text, Parts: []llm.ContentPart{llm.Text(text)}, DisplayText: text}
+}
+
 var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 func stripANSI(s string) string {
@@ -880,10 +1246,78 @@ func useANSI256ColorProfile(t *testing.T) {
 	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
 }
 
+func assertHeaderTextANSIStyle(t *testing.T, line, text, color string, wantFaint bool) {
+	t.Helper()
+	textIndex := strings.Index(line, text)
+	if textIndex < 0 {
+		t.Fatalf("header missing text %q: %q", text, line)
+	}
+	styleStart := strings.LastIndex(line[:textIndex], "\x1b[")
+	if styleStart < 0 {
+		t.Fatalf("header text %q has no active ANSI style: %q", text, line)
+	}
+	styleEnd := strings.Index(line[styleStart:textIndex], "m")
+	if styleEnd < 0 {
+		t.Fatalf("header text %q has malformed ANSI style: %q", text, line)
+	}
+	sequence := line[styleStart : styleStart+styleEnd+1]
+	codes := strings.TrimSuffix(strings.TrimPrefix(sequence, "\x1b["), "m")
+	paddedCodes := ";" + codes + ";"
+	if !strings.Contains(paddedCodes, ";38;5;"+color+";") {
+		t.Fatalf("header text %q style = %q, want foreground color %s in header %q", text, sequence, color, line)
+	}
+	hasFaint := false
+	for _, code := range strings.Split(codes, ";") {
+		if code == "2" {
+			hasFaint = true
+			break
+		}
+	}
+	if hasFaint != wantFaint {
+		t.Fatalf("header text %q faint = %v, want %v (style %q, header %q)", text, hasFaint, wantFaint, sequence, line)
+	}
+}
+
 func renderToolCardFrame(f Frame) string {
 	var out bytes.Buffer
 	NewRenderer(&out, &out).renderCompactFrame(f, "tool", "214")
 	return out.String()
+}
+
+// renderExplicitSkillStepCard drives the exact projection seam the live TUI and
+// the resume replay share: a tool StepEvent goes through tool.BuildToolMeta and
+// its card facts before a Frame is ever drawn. Building the frame here keeps
+// the explicit-path assertions honest about what the producer sent.
+func renderExplicitSkillStepCard(t *testing.T, evt tool.StepEvent) (string, string) {
+	t.Helper()
+	meta := tool.BuildToolMeta(evt)
+	body, _ := cardBodyForTest(evt, tool.DefaultMaxFormattedBody)
+	var out bytes.Buffer
+	NewRenderer(&out, &out).renderCompactFrame(Frame{
+		Kind:     FrameTool,
+		Title:    meta.ToolName,
+		Content:  body,
+		Final:    evt.Kind != tool.StepKindToolStarted,
+		Duration: evt.Duration,
+		ToolMeta: meta,
+	}, "tool", "214")
+	return out.String(), meta.Category
+}
+
+// explicitSkillStep builds the StepEvent the runner preload emits for one
+// explicit skill lifecycle boundary.
+func explicitSkillStep(kind string, errorText string, duration time.Duration) tool.StepEvent {
+	return tool.StepEvent{
+		Kind:      kind,
+		StepID:    "skill-explicit-1",
+		ToolName:  "skill",
+		Category:  "skill",
+		SkillName: "review-agent",
+		SkillPath: "/Users/doudou/.codex/skills/.system/review-agent/SKILL.md",
+		Origin:    "explicit",
+		Error:     errorText,
+		Duration:  duration,
+	}
 }
 
 // paintedScreen is the text the painter has on the physical screen: its shadow
@@ -894,6 +1328,39 @@ func paintedScreen(r *Renderer) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return stripANSI(strings.Join(r.vpPainted, "\n"))
+}
+
+// opensSGRBeforeVisibleText reports whether row carries an SGR sequence before
+// its first visible rune, so the row opens the style it is drawn in.
+func opensSGRBeforeVisibleText(row string) bool {
+	opened := false
+	for i := 0; i < len(row); {
+		if row[i] == 0x1b {
+			seq, n := paintEscapeSequence(row[i:])
+			if n == 0 {
+				i++
+				continue
+			}
+			if seq[len(seq)-1] == 'm' && seq != "\x1b[0m" && seq != "\x1b[m" {
+				opened = true
+			}
+			i += n
+			continue
+		}
+		if row[i] == ' ' {
+			i++
+			continue
+		}
+		return opened
+	}
+	return false
+}
+
+func resumeSnapshotFixture() []llm.Message {
+	return []llm.Message{llm.AssistantMessage(nil, llm.ToolCall{
+		ID: "call-1", Type: llm.ToolTypeFunction,
+		Function: llm.FunctionCall{Name: "exit_plan_mode", Arguments: `{}`},
+	})}
 }
 
 func testConfig() appcfg.Root {
@@ -1191,9 +1658,95 @@ func (e sessionEnv) session() *ChatSession {
 	return &ChatSession{cards: testStepCards, Env: env, tuiControl: env.Control}
 }
 
+// seedConfigFromFile makes the fixture session run on its home's
+// forebrain.yaml: the file is read, YOLO and the launch project's trust are
+// applied, the sandbox startup check runs, the runner adopts the result, and
+// the environment takes it as the live configuration.
+//
+// Production has no such path any more (plan 189): a running process adopts a
+// changed configuration at the turn boundary, from the state database, and a
+// hand-edited file waits for a restart. A fixture has no turn to run and no
+// database to compose, so a test that wants a session running on the file it
+// just wrote seeds it here — once at construction, or again after rewriting
+// the file when the test is about what an application does to a session's own
+// state (a preset, a pinned model, a rollback).
+func seedConfigFromFile(s *ChatSession) error {
+	if s == nil || s.Env == nil {
+		return fmt.Errorf("chat session has no environment")
+	}
+	path := strings.TrimSpace(s.Env.ConfigPath)
+	if path == "" {
+		return fmt.Errorf("chat session has no config path")
+	}
+	loaded, err := loadDocumentForTest(path)
+	if err != nil {
+		return fmt.Errorf("load %s: %w", path, err)
+	}
+	// The model table is state, not a file section (plan 315): the file
+	// contributes everything else, and the rows a fixture gave the environment
+	// survive the reload.
+	if cfg := s.cfg(); cfg != nil && len(cfg.LLMModels) > 0 {
+		loaded.LLMModels = cfg.LLMModels
+	}
+	safety.ApplyYOLO(&loaded)
+	effective := safety.EffectiveConfig(loaded, s.LaunchProject)
+	if r := s.runner(); r != nil {
+		if err := r.LoadConfig(&effective); err != nil {
+			return fmt.Errorf("load runner: %w", err)
+		}
+	}
+	s.Env.AdoptConfig(&effective)
+	// AdoptConfig re-reads the file for the raw configuration the project pool
+	// derives from, and forebrain.yaml carries only its supported keys (plan
+	// 207 §3.6) — the fixture keeps the whole document it just read, which is
+	// what this session is meant to run on.
+	s.Env.SetRawConfig(loaded)
+	s.adoptConfig(&effective)
+	if st := s.sessStore(); st != nil {
+		st.SetMemoryMode(memory.SessionModeFor(s.cfg()))
+	}
+	return nil
+}
+
 // ptrTo publishes a config value into the environment, which owns it by
 // pointer.
 func ptrTo(v appcfg.Root) *appcfg.Root { return &v }
+
+// The helpers below were production functions that only the tests ever
+// called: each is a thin composition of live code. They live here so the
+// production files carry no unused code while the tests keep exercising
+// the live functions underneath.
+
+// OpenChatSessionWithConfig is a variant of OpenChatSession that accepts a
+// pre-loaded config, skipping the redundant loadDocumentForTest() call inside
+// openChatSession. Use this when the caller (e.g. the TUI startup flow) has
+// already loaded the config via process.Resolve().
+func OpenChatSessionWithConfig(ctx context.Context, cfg appcfg.Root) (*ChatSession, error) {
+	return openProcessChatSession(ctx, &cfg, "", nil)
+}
+
+func SupportedProviders() []string {
+	seen := make(map[string]struct{}, len(providerGroups))
+	out := make([]string, 0, len(providerGroups))
+	for _, group := range providerGroups {
+		for _, choice := range group.Options {
+			provider := strings.TrimSpace(choice.Provider)
+			if provider == "" {
+				continue
+			}
+			if _, ok := seen[provider]; ok {
+				continue
+			}
+			seen[provider] = struct{}{}
+			out = append(out, provider)
+		}
+	}
+	return out
+}
+
+func (h *fakeSubagentExecutor) PersistSubagentTurn(context.Context, run.SubagentTurn)            {}
+func (h *fakeSubagentExecutor) SubagentExecutionStarting(context.Context, string)                {}
+func (h *fakeSubagentExecutor) SubagentExecutionEnded(context.Context, run.SubagentExecutionEnd) {}
 
 // test-only readers for a whole configuration document.
 
@@ -1222,4 +1775,27 @@ func loadPersistedDocumentForTest(path string) (appcfg.Root, error) {
 		return appcfg.Root{}, err
 	}
 	return appcfg.ParseRootYAML(body)
+}
+
+// requireRunStatus polls until the run reaches want. An approval resume that
+// runs outside the surface's synchronous execution context acquires the
+// conversation's Foreground slot on a lifecycle-bound goroutine (plan 522 A2),
+// so its ClaimResume and SetStatusRunning land asynchronously.
+func requireRunStatus(t *testing.T, runs *state.RunStore, runID string, want state.RunStatus) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	var last state.RunStatus
+	for {
+		rn, err := runs.GetRun(context.Background(), runID)
+		if err == nil && rn != nil {
+			last = rn.Status
+			if rn.Status == want {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run %s status = %q, want %q", runID, last, want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
