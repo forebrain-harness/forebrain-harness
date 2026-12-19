@@ -414,6 +414,323 @@ func postApprovalDecision(t *testing.T, s *Server, actionID string, body any) *h
 	return rr
 }
 
+// postActionAnswer posts one serialized ask answer straight at the answer
+// handler with the action id in the route params, the way the router would
+// have delivered it. It takes the body already encoded and never touches
+// testing.T, so a goroutine may call it.
+func postActionAnswer(s *Server, actionID, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/actions/"+actionID+"/answer", bytes.NewBufferString(body))
+	req = req.WithContext(context.WithValue(req.Context(), ParamsKey, Params{{Key: "id", Value: actionID}}))
+	rr := httptest.NewRecorder()
+	s.handleActionsAnswer(rr, req)
+	return rr
+}
+
+// postActionDeny is postActionAnswer for the deny endpoint.
+func postActionDeny(s *Server, actionID, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/actions/"+actionID+"/deny", bytes.NewBufferString(body))
+	req = req.WithContext(context.WithValue(req.Context(), ParamsKey, Params{{Key: "id", Value: actionID}}))
+	rr := httptest.NewRecorder()
+	s.handleActionsDeny(rr, req)
+	return rr
+}
+
+// doRoutedAction sends a POST through the router AttachExtraRoutes built, so
+// the request passes the real registration and route params instead of a
+// hand-injected ParamsKey.
+func doRoutedAction(routes *RestServer, path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(body))
+	rr := httptest.NewRecorder()
+	routes.Server.Handler.ServeHTTP(rr, req)
+	return rr
+}
+
+func TestHTTPActionsAnswerSubmitsAskAnswer(t *testing.T) {
+	s, actions := newApprovalHTTPServer(t)
+	ctx := context.Background()
+	action, err := actions.CreateAsk(ctx, state.AskForm{
+		SessionID: "session-1",
+		Questions: []state.AskQuestion{{
+			ID: "q1", Prompt: "Ship it?",
+			Options: []state.AskOption{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}},
+		}},
+	})
+	require.NoError(t, err)
+
+	rr := postActionAnswer(s, action.ID, `{"answers":[{"question_id":"q1","option_ids":["no"]}]}`)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Header().Get("Content-Type"), "application/json")
+
+	var returned state.Action
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &returned), rr.Body.String())
+	require.Equal(t, state.ActionAnswered, returned.Status)
+	stored, err := actions.Get(ctx, action.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.ActionAnswered, stored.Status)
+
+	var fromResponse, fromStore state.AskAnswer
+	require.NoError(t, json.Unmarshal([]byte(returned.AnswerJSON), &fromResponse))
+	require.NoError(t, json.Unmarshal([]byte(stored.AnswerJSON), &fromStore))
+	require.Equal(t, fromStore, fromResponse)
+	require.Len(t, fromStore.Answers, 1)
+	require.Equal(t, "q1", fromStore.Answers[0].QuestionID)
+	require.Equal(t, []string{"no"}, fromStore.Answers[0].OptionIDs)
+}
+
+func TestHTTPActionsDenyRecordsReason(t *testing.T) {
+	s, actions := newApprovalHTTPServer(t)
+	ctx := context.Background()
+	action, err := actions.CreatePending(ctx, "session-1", "shell", map[string]any{
+		"command": "rm -rf build", "session_id": "session-1",
+	})
+	require.NoError(t, err)
+
+	rr := postActionDeny(s, action.ID, `{"reason":"not safe"}`)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var returned state.Action
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &returned), rr.Body.String())
+	require.Equal(t, state.ActionDenied, returned.Status)
+	require.Equal(t, "not safe", returned.Error)
+	stored, err := actions.Get(ctx, action.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.ActionDenied, stored.Status)
+	require.Equal(t, "not safe", stored.Error)
+
+	again := postActionDeny(s, action.ID, `{"reason":"second guess"}`)
+	require.Contains(t, []int{http.StatusOK, http.StatusConflict}, again.Code, again.Body.String())
+	stored, err = actions.Get(ctx, action.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.ActionDenied, stored.Status)
+	require.Equal(t, "not safe", stored.Error, "a later denial must not overwrite the first reason")
+}
+
+func TestHTTPActionsAnswerAndDenyThroughRegisteredRoutes(t *testing.T) {
+	ctx := context.Background()
+	s, actions := newApprovalHTTPServer(t)
+	routes := NewRestServer("")
+	s.AttachExtraRoutes(routes)
+
+	ask, err := actions.CreateAsk(ctx, state.AskForm{
+		SessionID: "session-1",
+		Questions: []state.AskQuestion{{
+			ID: "q1", Prompt: "Proceed?",
+			Options: []state.AskOption{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}},
+		}},
+	})
+	require.NoError(t, err)
+	answerRec := doRoutedAction(routes, "/api/actions/"+ask.ID+"/answer",
+		`{"answers":[{"question_id":"q1","option_ids":["yes"]}]}`)
+	require.Equal(t, http.StatusOK, answerRec.Code, answerRec.Body.String())
+	var answered state.Action
+	require.NoError(t, json.Unmarshal(answerRec.Body.Bytes(), &answered), answerRec.Body.String())
+	require.Equal(t, state.ActionAnswered, answered.Status)
+	storedAsk, err := actions.Get(ctx, ask.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.ActionAnswered, storedAsk.Status)
+	var answer state.AskAnswer
+	require.NoError(t, json.Unmarshal([]byte(storedAsk.AnswerJSON), &answer))
+	require.Len(t, answer.Answers, 1)
+	require.Equal(t, "q1", answer.Answers[0].QuestionID)
+	require.Equal(t, []string{"yes"}, answer.Answers[0].OptionIDs)
+
+	pending, err := actions.CreatePending(ctx, "session-1", "shell", map[string]any{
+		"command": "make deploy", "session_id": "session-1",
+	})
+	require.NoError(t, err)
+	denyRec := doRoutedAction(routes, "/api/actions/"+pending.ID+"/deny", `{"reason":"off limits"}`)
+	require.Equal(t, http.StatusOK, denyRec.Code, denyRec.Body.String())
+	var denied state.Action
+	require.NoError(t, json.Unmarshal(denyRec.Body.Bytes(), &denied), denyRec.Body.String())
+	require.Equal(t, state.ActionDenied, denied.Status)
+	storedPending, err := actions.Get(ctx, pending.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.ActionDenied, storedPending.Status)
+	require.Equal(t, "off limits", storedPending.Error)
+}
+
+func TestHTTPActionsAnswerAndDenyForwardToOwningReplica(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	require.NoError(t, state.NewSessionStore(db, "main").Ensure(ctx, "sid", "sid"))
+
+	// The owning replica serves the internal endpoint over the same chain the
+	// gateway installs; the wrapper records each forwarded operation before
+	// the chain handles it, so forwarding is observed rather than inferred
+	// from the shared database's final state.
+	owner := newReplicaTestServer(t, db, home, "gateway-owner", "gw-secret", "http://127.0.0.1:1")
+	forwarded := make(chan struct{}, 4)
+	chain := ServeHTTPChain(owner.Env, owner, http.HandlerFunc(http.NotFound))
+	ownerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == internalRunOpPath {
+			forwarded <- struct{}{}
+		}
+		chain.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ownerServer.Close)
+	require.NoError(t, owner.RunRT.RegisterReplica(ctx, state.RunOwnerKindGateway, ownerServer.URL, "host-owner"))
+	_, err = owner.RunRT.CreateRun(ctx, "sid", "hello")
+	require.NoError(t, err)
+
+	entry := newReplicaTestServer(t, db, home, "gateway-entry", "gw-secret", "http://127.0.0.1:2")
+	routes := NewRestServer("")
+	entry.AttachExtraRoutes(routes)
+
+	actions := &state.ActionService{DB: db}
+	ask, err := actions.CreateAsk(ctx, state.AskForm{
+		SessionID: "sid",
+		Questions: []state.AskQuestion{{
+			ID: "q1", Prompt: "Continue?",
+			Options: []state.AskOption{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}},
+		}},
+	})
+	require.NoError(t, err)
+	answerRec := doRoutedAction(routes, "/api/actions/"+ask.ID+"/answer",
+		`{"answers":[{"question_id":"q1","option_ids":["no"]}]}`)
+	require.Equal(t, http.StatusOK, answerRec.Code, answerRec.Body.String())
+	var answered state.Action
+	require.NoError(t, json.Unmarshal(answerRec.Body.Bytes(), &answered), answerRec.Body.String())
+	require.Equal(t, ask.ID, answered.ID)
+	require.Equal(t, state.ActionAnswered, answered.Status)
+	storedAsk, err := actions.Get(ctx, ask.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.ActionAnswered, storedAsk.Status)
+	var answer state.AskAnswer
+	require.NoError(t, json.Unmarshal([]byte(storedAsk.AnswerJSON), &answer))
+	require.Len(t, answer.Answers, 1)
+	require.Equal(t, "q1", answer.Answers[0].QuestionID)
+	require.Equal(t, []string{"no"}, answer.Answers[0].OptionIDs)
+	require.Len(t, forwarded, 1, "the answer reached the owning replica's internal endpoint")
+
+	pending, err := actions.CreatePending(ctx, "sid", "shell", map[string]any{
+		"command": "make deploy", "session_id": "sid",
+	})
+	require.NoError(t, err)
+	denyRec := doRoutedAction(routes, "/api/actions/"+pending.ID+"/deny", `{"reason":"not today"}`)
+	require.Equal(t, http.StatusOK, denyRec.Code, denyRec.Body.String())
+	var denied state.Action
+	require.NoError(t, json.Unmarshal(denyRec.Body.Bytes(), &denied), denyRec.Body.String())
+	require.Equal(t, pending.ID, denied.ID)
+	require.Equal(t, state.ActionDenied, denied.Status)
+	storedPending, err := actions.Get(ctx, pending.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.ActionDenied, storedPending.Status)
+	require.Equal(t, "not today", storedPending.Error)
+	require.Len(t, forwarded, 2, "the denial reached the owning replica's internal endpoint")
+}
+
+func TestHTTPActionsAnswerAndDenyRejectAnotherPrimaryAgentsAction(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.Open(ctx, filepath.Join(t.TempDir(), "state.db"), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	otherSessions := state.NewSessionStore(db, "other-agent")
+	require.NoError(t, otherSessions.Ensure(ctx, "other-session", "private"))
+	currentSessions := state.NewSessionStore(db, "current-agent")
+	require.NoError(t, currentSessions.Ensure(ctx, "current-session", "mine"))
+	actions := &state.ActionService{DB: db}
+	action, err := actions.CreatePending(ctx, "other-session", "shell", map[string]any{
+		"command": "cat private.txt", "session_id": "other-session",
+	})
+	require.NoError(t, err)
+	s := &Server{
+		Actions: actions, Sessions: currentSessions,
+		Runner: &run.Runner{Deps: &run.Deps{Home: t.TempDir()}},
+	}
+
+	// Ownership is checked before the answer is applied: an empty answer must
+	// still be refused as not found, not parsed into a bad request.
+	answerRec := postActionAnswer(s, action.ID, `{"answers":[]}`)
+	require.Equal(t, http.StatusNotFound, answerRec.Code, answerRec.Body.String())
+	denyRec := postActionDeny(s, action.ID, `{"reason":"mine now"}`)
+	require.Equal(t, http.StatusNotFound, denyRec.Code, denyRec.Body.String())
+
+	stored, err := actions.Get(ctx, action.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.ActionPending, stored.Status)
+	require.Empty(t, stored.AnswerJSON)
+	require.Empty(t, stored.Error)
+}
+
+func TestHTTPActionsAnswerAndDenyRejectUnknownID(t *testing.T) {
+	s, _ := newApprovalHTTPServer(t)
+
+	answerMissing := postActionAnswer(s, "missing-action-id", `{"answers":[]}`)
+	require.Equal(t, http.StatusNotFound, answerMissing.Code, answerMissing.Body.String())
+	denyMissing := postActionDeny(s, "missing-action-id", `{"reason":"gone"}`)
+	require.Equal(t, http.StatusNotFound, denyMissing.Code, denyMissing.Body.String())
+
+	answerEmpty := postActionAnswer(s, "", `{"answers":[]}`)
+	require.Equal(t, http.StatusNotFound, answerEmpty.Code, answerEmpty.Body.String())
+	denyEmpty := postActionDeny(s, "", `{"reason":"gone"}`)
+	require.Equal(t, http.StatusNotFound, denyEmpty.Code, denyEmpty.Body.String())
+}
+
+func TestConcurrentHTTPActionsAnswerAndDenyHaveOneWinner(t *testing.T) {
+	ctx := context.Background()
+	s, actions := newApprovalHTTPServer(t)
+	action, err := actions.CreateAsk(ctx, state.AskForm{
+		SessionID: "session-1",
+		Questions: []state.AskQuestion{{
+			ID: "q1", Prompt: "Ship it?",
+			Options: []state.AskOption{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}},
+		}},
+	})
+	require.NoError(t, err)
+
+	type outcome struct {
+		kind string
+		rec  *httptest.ResponseRecorder
+	}
+	start := make(chan struct{})
+	outcomes := make(chan outcome, 2)
+	go func() {
+		<-start
+		outcomes <- outcome{kind: "answer", rec: postActionAnswer(s, action.ID, `{"answers":[{"question_id":"q1","option_ids":["yes"]}]}`)}
+	}()
+	go func() {
+		<-start
+		outcomes <- outcome{kind: "deny", rec: postActionDeny(s, action.ID, `{"reason":"refused"}`)}
+	}()
+	close(start)
+
+	var winners []string
+	losers := 0
+	for i := 0; i < 2; i++ {
+		got := <-outcomes
+		switch got.rec.Code {
+		case http.StatusOK:
+			winners = append(winners, got.kind)
+		case http.StatusBadRequest, http.StatusConflict:
+			losers++
+		default:
+			t.Fatalf("%s returned unexpected status %d: %s", got.kind, got.rec.Code, got.rec.Body.String())
+		}
+	}
+	require.Len(t, winners, 1, "exactly one of the two different decisions must win")
+	require.Equal(t, 1, losers)
+
+	stored, err := actions.Get(ctx, action.ID)
+	require.NoError(t, err)
+	switch winners[0] {
+	case "answer":
+		require.Equal(t, state.ActionAnswered, stored.Status)
+		require.Empty(t, stored.Error)
+		var answer state.AskAnswer
+		require.NoError(t, json.Unmarshal([]byte(stored.AnswerJSON), &answer))
+		require.Len(t, answer.Answers, 1)
+		require.Equal(t, "q1", answer.Answers[0].QuestionID)
+		require.Equal(t, []string{"yes"}, answer.Answers[0].OptionIDs)
+	case "deny":
+		require.Equal(t, state.ActionDenied, stored.Status)
+		require.Equal(t, "refused", stored.Error)
+	default:
+		t.Fatalf("unexpected winner %q", winners[0])
+	}
+}
+
 func (s *Server) applyGatewayApprovalDecision(action *state.Action, choice string, exec safety.ExecPolicyAmendment) error {
 	effect, err := s.approvalService().Prepare(action, turn.ApprovalReply{Choice: choice, Exec: exec})
 	if err == nil {
