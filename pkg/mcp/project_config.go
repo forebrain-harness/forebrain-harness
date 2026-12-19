@@ -29,7 +29,7 @@ import (
 	"strings"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
-	"go.yaml.in/yaml/v2"
+	"go.yaml.in/yaml/v3"
 )
 
 // SameServerName reports whether two names identify the same MCP server:

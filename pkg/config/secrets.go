@@ -7,15 +7,20 @@ import (
 	"regexp"
 	"strings"
 
-	"go.yaml.in/yaml/v2"
+	"go.yaml.in/yaml/v3"
 )
 
 func rejectPlaintextConfigSecrets(path string, b []byte) error {
-	var doc interface{}
+	var doc yaml.Node
 	if err := yaml.Unmarshal(b, &doc); err != nil {
 		return nil
 	}
-	return scanPlaintextConfigSecrets(path, nil, doc)
+	normalizeYAMLScalars(&doc)
+	var value interface{}
+	if err := doc.Decode(&value); err != nil {
+		return nil
+	}
+	return scanPlaintextConfigSecrets(path, nil, value)
 }
 
 // RejectPlaintextConfigSecrets applies the plaintext-secret scan Load runs on
@@ -51,9 +56,15 @@ func RejectPlaintextMCPSecrets(path string, servers []MCPServerConfig) error {
 
 func scanPlaintextConfigSecrets(path string, keyPath []string, v interface{}) error {
 	switch x := v.(type) {
-	case map[interface{}]interface{}:
-		for rawKey, rawValue := range x {
-			key := fmt.Sprint(rawKey)
+	// A mapping reaches the scan with either key type: the YAML decoder picks
+	// map[string]interface{} when every key is a string and
+	// map[interface{}]interface{} otherwise. Both are normalized to string keys
+	// by the same converter the free-form JSON params use, so one walk reaches
+	// the secret-like keys wherever the mapping sits — including a mapping
+	// nested in a sequence nested in another mapping.
+	case map[interface{}]interface{}, map[string]interface{}:
+		entries := toJSONCompatibleValue(x).(map[string]interface{})
+		for key, rawValue := range entries {
 			nextPath := appendKeyPath(keyPath, key)
 			if isSecretLikeConfigKey(key) {
 				if !isAllowedConfigSecretValue(nextPath, rawValue) {

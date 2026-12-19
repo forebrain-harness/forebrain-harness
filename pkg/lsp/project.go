@@ -27,7 +27,7 @@ import (
 	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
-	"go.yaml.in/yaml/v2"
+	"go.yaml.in/yaml/v3"
 )
 
 // ProjectLSPPath is <projectRoot>/.forebrain/lsp_servers.yaml.

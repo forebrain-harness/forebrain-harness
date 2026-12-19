@@ -7,9 +7,57 @@ import (
 	"reflect"
 	"strings"
 
-	"go.yaml.in/yaml/v2"
-	yamlv3 "gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
+
+// yamlLegacyBoolWords names the plain scalar spellings the YAML v2 package
+// read as a boolean and the v3 package the code uses now reads as a string:
+// the YAML 1.1 words.
+// A free-form value (`params`, a language server's settings, a scanned
+// configuration) has no type to decode against, so the word is what decides
+// the value, and the answer v2 gave is the one users' files were written for.
+var yamlLegacyBoolWords = map[string]bool{
+	"y": true, "Y": true, "yes": true, "Yes": true, "YES": true,
+	"on": true, "On": true, "ON": true,
+	"n": false, "N": false, "no": false, "No": false, "NO": false,
+	"off": false, "Off": false, "OFF": false,
+}
+
+// normalizeYAMLScalars rewrites the plain scalars v2 resolved as YAML 1.1
+// booleans into the boolean v3 resolves, in place, so the value a v2 decode
+// produced for free-form configuration survives the migration. It walks the
+// whole node tree — mapping keys as well as values, and aliases — because the
+// key spellings reach the same JSON object and the same secret-scan key path.
+//
+// Only a plain, untagged `!!str` scalar is a candidate: a quoted scalar, a
+// scalar carrying an explicit tag, and one v3 already resolved as an integer,
+// float, timestamp or real boolean are left exactly as they are. The rest of
+// the tree needs no help: `0o777` and timestamps decode to the same values
+// under both, so there is no second compatibility rule here.
+func normalizeYAMLScalars(n *yaml.Node) {
+	normalizeYAMLScalarsInto(n, make(map[*yaml.Node]bool))
+}
+
+func normalizeYAMLScalarsInto(n *yaml.Node, visited map[*yaml.Node]bool) {
+	if n == nil || visited[n] {
+		return
+	}
+	visited[n] = true
+	if n.Kind == yaml.ScalarNode && n.Style == 0 && n.Tag == "!!str" {
+		if word, ok := yamlLegacyBoolWords[n.Value]; ok {
+			n.Tag = "!!bool"
+			if word {
+				n.Value = "true"
+			} else {
+				n.Value = "false"
+			}
+		}
+	}
+	for _, child := range n.Content {
+		normalizeYAMLScalarsInto(child, visited)
+	}
+	normalizeYAMLScalarsInto(n.Alias, visited)
+}
 
 // MarshalYAML renders the configuration in struct-declaration order. It walks
 // Root's fields via reflection so newly added fields are always emitted. It
@@ -23,7 +71,7 @@ import (
 func (r Root) MarshalYAML() (any, error) {
 	v := reflect.ValueOf(r)
 	t := v.Type()
-	out := make(yaml.MapSlice, 0, t.NumField())
+	out := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	for i := 0; i < t.NumField(); i++ {
 		field := t.Field(i)
 		name, omitempty := yamlFieldName(field)
@@ -34,7 +82,14 @@ func (r Root) MarshalYAML() (any, error) {
 		if omitempty && rendersEmpty(fv.Interface()) {
 			continue
 		}
-		out = append(out, yaml.MapItem{Key: name, Value: fv.Interface()})
+		value := &yaml.Node{}
+		if err := value.Encode(fv.Interface()); err != nil {
+			return nil, err
+		}
+		out.Content = append(out.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name},
+			value,
+		)
 	}
 	return out, nil
 }
@@ -57,7 +112,7 @@ func rendersEmpty(value any) bool {
 
 // yamlFieldName returns the yaml key for a struct field and whether it carries
 // the omitempty option. A missing tag falls back to the lowercased field name,
-// matching go.yaml.in/yaml/v2's default.
+// matching the YAML v2 package's default.
 func yamlFieldName(field reflect.StructField) (string, bool) {
 	tag := field.Tag.Get("yaml")
 	if tag == "" {
@@ -107,20 +162,20 @@ func (s *StringList) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (s *StringList) UnmarshalYAMLNode(n *yamlv3.Node) error {
+func (s *StringList) UnmarshalYAMLNode(n *yaml.Node) error {
 	if n == nil {
 		*s = nil
 		return nil
 	}
 	switch n.Kind {
-	case yamlv3.ScalarNode:
+	case yaml.ScalarNode:
 		var single string
 		if err := n.Decode(&single); err != nil {
 			return err
 		}
 		*s = normalizeModelStringList([]string{single})
 		return nil
-	case yamlv3.SequenceNode:
+	case yaml.SequenceNode:
 		many := make([]string, 0, len(n.Content))
 		for _, child := range n.Content {
 			var item string

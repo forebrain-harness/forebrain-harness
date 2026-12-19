@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"go.yaml.in/yaml/v3"
 )
 
 type LLMSummary struct {
@@ -174,9 +176,10 @@ func (p LLMRequestParams) MarshalYAML() (interface{}, error) {
 	return toYAMLCompatibleMap(m), nil
 }
 
-func (p *LLMRequestParams) UnmarshalYAML(unmarshal func(interface{}) error) error {
+func (p *LLMRequestParams) UnmarshalYAML(n *yaml.Node) error {
+	normalizeYAMLScalars(n)
 	var raw interface{}
-	if err := unmarshal(&raw); err != nil {
+	if err := n.Decode(&raw); err != nil {
 		return err
 	}
 	if raw == nil {

@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/skill"
-	"go.yaml.in/yaml/v2"
+	"go.yaml.in/yaml/v3"
 )
 
 // AuthoredSkillsDir is the memories-root-relative directory the consolidation

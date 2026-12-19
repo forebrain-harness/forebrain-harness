@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"bytes"
 	"embed"
 	"fmt"
 	"io/fs"
@@ -10,7 +11,7 @@ import (
 	"sync"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
-	"go.yaml.in/yaml/v2"
+	"go.yaml.in/yaml/v3"
 )
 
 //go:embed catalog/*.yaml
@@ -121,8 +122,8 @@ func loadCatalog() {
 			catalogErr = fmt.Errorf("lsp catalog %s: %w", name, err)
 			return
 		}
-		var e CatalogEntry
-		if err := yaml.UnmarshalStrict(data, &e); err != nil {
+		e, err := decodeCatalogEntry(data)
+		if err != nil {
 			catalogErr = fmt.Errorf("lsp catalog %s: %w", name, err)
 			return
 		}
@@ -134,6 +135,20 @@ func loadCatalog() {
 		catalogCache = append(catalogCache, e)
 	}
 	sort.Slice(catalogCache, func(i, j int) bool { return catalogCache[i].ID < catalogCache[j].ID })
+}
+
+// decodeCatalogEntry reads one catalog file strictly: a field the entry type
+// does not know, and a mapping key written twice, are both refused rather than
+// silently dropped. The catalog is shipped data, so a typo in it is a build
+// defect and must fail the load — no other configuration reader is strict.
+func decodeCatalogEntry(data []byte) (CatalogEntry, error) {
+	var e CatalogEntry
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&e); err != nil {
+		return CatalogEntry{}, err
+	}
+	return e, nil
 }
 
 // applyCatalogDefaults fills the fields the catalog may leave out.

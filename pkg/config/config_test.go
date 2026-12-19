@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	yamlv2 "go.yaml.in/yaml/v2"
+	"go.yaml.in/yaml/v3"
 )
 
 func TestLoadAndSaveJSONYAML(t *testing.T) {
@@ -119,7 +119,7 @@ func TestSaveRejectsInvalidPrimaryAgentConfig(t *testing.T) {
 func TestAgentLLMHelpersAndYAMLUnmarshal(t *testing.T) {
 	var cfg AgentLLMProviderConfig
 	raw := []byte("provider: openai\nmodel: gpt\nparams:\n  temperature: 0.1\n")
-	if err := yamlv2.Unmarshal(raw, &cfg); err != nil {
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("yaml unmarshal provider: %v", err)
 	}
 	if cfg.Provider != "openai" || !strings.Contains(string(cfg.Params), "temperature") {
@@ -146,7 +146,7 @@ func TestAgentLLMHelpersAndYAMLUnmarshal(t *testing.T) {
 
 func TestLLMRequestParamsYAMLAndErrors(t *testing.T) {
 	var params LLMRequestParams
-	if err := yamlv2.Unmarshal([]byte("temperature: 0.2\nnested:\n  key: value\nitems:\n  - name: a\n"), &params); err != nil {
+	if err := yaml.Unmarshal([]byte("temperature: 0.2\nnested:\n  key: value\nitems:\n  - name: a\n"), &params); err != nil {
 		t.Fatalf("yaml map unmarshal: %v", err)
 	}
 	if !json.Valid(params) || !strings.Contains(string(params), "nested") {
@@ -154,7 +154,7 @@ func TestLLMRequestParamsYAMLAndErrors(t *testing.T) {
 	}
 
 	var fromString LLMRequestParams
-	if err := yamlv2.Unmarshal([]byte("' {\"temperature\":0.3}'\n"), &fromString); err != nil {
+	if err := yaml.Unmarshal([]byte("' {\"temperature\":0.3}'\n"), &fromString); err != nil {
 		t.Fatalf("yaml string unmarshal: %v", err)
 	}
 	if string(fromString) != `{"temperature":0.3}` {
@@ -172,14 +172,14 @@ func TestLLMRequestParamsYAMLAndErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var p LLMRequestParams
-			if err := yamlv2.Unmarshal([]byte(tt.raw), &p); err == nil {
+			if err := yaml.Unmarshal([]byte(tt.raw), &p); err == nil {
 				t.Fatal("yaml unmarshal error = nil")
 			}
 		})
 	}
 
 	var nilParams LLMRequestParams
-	if err := yamlv2.Unmarshal([]byte("null\n"), &nilParams); err != nil {
+	if err := yaml.Unmarshal([]byte("null\n"), &nilParams); err != nil {
 		t.Fatalf("yaml null unmarshal: %v", err)
 	}
 	if nilParams != nil {
@@ -201,6 +201,24 @@ func TestLLMRequestParamsYAMLAndErrors(t *testing.T) {
 	}
 	if _, err := ParseLLMRequestParamsJSON(`bad`); err == nil {
 		t.Fatal("ParseLLMRequestParamsJSON bad error = nil")
+	}
+}
+
+// TestLLMRequestParamsYAMLScalarGoldens runs the shared free-form cases through
+// the type a model's params are read into and requires the JSON each one
+// recorded, so the answer is pinned at the entry point users' configuration
+// reaches rather than only at the decoder.
+func TestLLMRequestParamsYAMLScalarGoldens(t *testing.T) {
+	for _, tt := range yamlScalarCases {
+		t.Run(tt.name, func(t *testing.T) {
+			var params LLMRequestParams
+			if err := yaml.Unmarshal([]byte(tt.doc), &params); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if string(params) != tt.want {
+				t.Fatalf("params = %s, want %s", params, tt.want)
+			}
+		})
 	}
 }
 
@@ -617,12 +635,12 @@ func TestWebSearchConfig_AllowsProviderAndNestedConfig(t *testing.T) {
 // tags — that is how forebrain.yaml and saved configs reach them.
 func TestWebSearchWebFetchDeepSeekConfigYAMLRoundTrip(t *testing.T) {
 	search := WebSearchConfig{Provider: "deepseek", DeepSeek: &WebSearchDeepSeek{APIKey: "sk"}}
-	raw, err := yamlv2.Marshal(search)
+	raw, err := yaml.Marshal(search)
 	if err != nil {
 		t.Fatalf("marshal web search: %v", err)
 	}
 	var loadedSearch WebSearchConfig
-	if err := yamlv2.Unmarshal(raw, &loadedSearch); err != nil {
+	if err := yaml.Unmarshal(raw, &loadedSearch); err != nil {
 		t.Fatalf("unmarshal web search: %v", err)
 	}
 	if loadedSearch.Provider != "deepseek" || loadedSearch.DeepSeek == nil || loadedSearch.DeepSeek.APIKey != "sk" {
@@ -630,12 +648,12 @@ func TestWebSearchWebFetchDeepSeekConfigYAMLRoundTrip(t *testing.T) {
 	}
 
 	fetch := WebFetchConfig{Provider: "deepseek", DeepSeek: &WebFetchDeepSeek{APIKey: "sk"}, AllowPrivateIP: true}
-	rawFetch, err := yamlv2.Marshal(fetch)
+	rawFetch, err := yaml.Marshal(fetch)
 	if err != nil {
 		t.Fatalf("marshal web fetch: %v", err)
 	}
 	var loadedFetch WebFetchConfig
-	if err := yamlv2.Unmarshal(rawFetch, &loadedFetch); err != nil {
+	if err := yaml.Unmarshal(rawFetch, &loadedFetch); err != nil {
 		t.Fatalf("unmarshal web fetch: %v", err)
 	}
 	if loadedFetch.Provider != "deepseek" || loadedFetch.DeepSeek == nil || loadedFetch.DeepSeek.APIKey != "sk" {

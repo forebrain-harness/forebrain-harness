@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 type LSPSection struct {
@@ -163,9 +165,10 @@ func (p LSPJSONObject) MarshalYAML() (interface{}, error) {
 	return toYAMLCompatibleMap(m), nil
 }
 
-func (p *LSPJSONObject) UnmarshalYAML(unmarshal func(interface{}) error) error {
+func (p *LSPJSONObject) UnmarshalYAML(n *yaml.Node) error {
+	normalizeYAMLScalars(n)
 	var raw interface{}
-	if err := unmarshal(&raw); err != nil {
+	if err := n.Decode(&raw); err != nil {
 		return err
 	}
 	if raw == nil {

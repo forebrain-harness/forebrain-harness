@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/agent"
-	"go.yaml.in/yaml/v2"
+	"go.yaml.in/yaml/v3"
 )
 
 // TestMCPServerStartupPolicyRoundTrips pins the two startup-policy fields as

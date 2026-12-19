@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
-	yamlv3 "gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // TestNormalizeLLMModelIdentity pins the one identity form the table's unique
@@ -611,7 +611,7 @@ func TestConfiguredLLMsCarriesNoQuota(t *testing.T) {
 	// yaml and json round trips: the mark is runtime-only, so a file the
 	// operator wrote never grows a no_quota key from it.
 	entry := AgentLLMProviderConfig{Provider: "zcode-start-plan", Model: "GLM-5.4", NoQuota: true}
-	body, err := yamlv3.Marshal(entry)
+	body, err := yaml.Marshal(entry)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -619,7 +619,7 @@ func TestConfiguredLLMsCarriesNoQuota(t *testing.T) {
 		t.Fatalf("the mark leaked into yaml:\n%s", body)
 	}
 	var back AgentLLMProviderConfig
-	if err := yamlv3.Unmarshal(body, &back); err != nil {
+	if err := yaml.Unmarshal(body, &back); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	if back.NoQuota {

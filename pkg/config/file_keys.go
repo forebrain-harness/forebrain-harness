@@ -10,8 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go.yaml.in/yaml/v2"
-	yamlv3 "gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // FileRoot is the whole of forebrain.yaml: the three startup sections. The
@@ -110,10 +109,17 @@ func LoadLegacyFileSections(path string) (Root, error) {
 	if err != nil {
 		return Root{}, err
 	}
+	// A duplicated mapping key is refused before the tolerant decode below can
+	// mistake it for a mistyped field: the YAML package reports it as the same
+	// *TypeError a wrong-typed section produces, and this reader skips those.
+	// The check is the document's own structure, not the error text.
+	if key, line, ok := duplicateMappingKey(b); ok {
+		return Root{}, fmt.Errorf("%s: line %d: mapping key %q is defined twice", path, line, key)
+	}
 	var r Root
-	// yaml.v2 reports a mistyped field as a *TypeError and keeps decoding the
-	// others, which is the per-section tolerance this reader wants; a syntax
-	// error is the file being unreadable and is reported.
+	// The YAML package reports a mistyped field as a *TypeError and keeps
+	// decoding the others, which is the per-section tolerance this reader
+	// wants; a syntax error is the file being unreadable and is reported.
 	if err := yaml.Unmarshal(b, &r); err != nil {
 		var typeErr *yaml.TypeError
 		if !errors.As(err, &typeErr) {
@@ -122,6 +128,46 @@ func LoadLegacyFileSections(path string) (Root, error) {
 	}
 	normalize(&r)
 	return r, nil
+}
+
+// duplicateMappingKey reports the first mapping key a document writes twice
+// under the same mapping, and the line it was written on. It walks the parsed
+// document rather than the decoded value so a key the configuration's own type
+// does not name is still seen, and follows aliases so a merged document is
+// covered too. A document that does not parse has no answer here: the decode
+// below reports it.
+func duplicateMappingKey(b []byte) (string, int, bool) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return "", 0, false
+	}
+	return duplicateMappingKeyIn(&doc, make(map[*yaml.Node]bool))
+}
+
+func duplicateMappingKeyIn(n *yaml.Node, visited map[*yaml.Node]bool) (string, int, bool) {
+	if n == nil || visited[n] {
+		return "", 0, false
+	}
+	visited[n] = true
+	if n.Kind == yaml.MappingNode {
+		seen := make(map[string]bool, len(n.Content)/2)
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key := n.Content[i]
+			if key.Kind != yaml.ScalarNode {
+				continue
+			}
+			if seen[key.Value] {
+				return key.Value, key.Line, true
+			}
+			seen[key.Value] = true
+		}
+	}
+	for _, child := range n.Content {
+		if key, line, ok := duplicateMappingKeyIn(child, visited); ok {
+			return key, line, ok
+		}
+	}
+	return duplicateMappingKeyIn(n.Alias, visited)
 }
 
 // SetGatewayToken rewrites gateway.auth.token in the configuration file and
@@ -152,8 +198,8 @@ func SetGatewayToken(path, token string) error {
 		}
 		return writeFileAtomic(path, append(out, '\n'), 0o600)
 	}
-	var doc yamlv3.Node
-	if err := yamlv3.Unmarshal(b, &doc); err != nil {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
 		return err
 	}
 	// A file with no document in it — empty, or nothing but comments — has no
@@ -164,7 +210,7 @@ func SetGatewayToken(path, token string) error {
 		if lead = bytes.TrimRight(b, "\n"); len(lead) > 0 {
 			lead = append(lead, '\n')
 		}
-		doc = yamlv3.Node{Kind: yamlv3.DocumentNode}
+		doc = yaml.Node{Kind: yaml.DocumentNode}
 	}
 	if !setMappingScalar(&doc, []string{"gateway", "auth", "token"}, token) {
 		return fmt.Errorf("%s: gateway.auth.token cannot be written: gateway or gateway.auth holds something other than keys", path)
@@ -172,7 +218,7 @@ func SetGatewayToken(path, token string) error {
 	// Two-space indentation, the shape every file this code writes has: the
 	// edit must not reindent the rest of a hand-edited file.
 	var out bytes.Buffer
-	enc := yamlv3.NewEncoder(&out)
+	enc := yaml.NewEncoder(&out)
 	enc.SetIndent(2)
 	if err := enc.Encode(&doc); err != nil {
 		return err
@@ -190,26 +236,26 @@ func SetGatewayToken(path, token string) error {
 // key that holds a list or a scalar where a mapping has to be. The value is
 // written double-quoted so a token that happens to read as a number, a bool
 // or an empty string stays the string it is.
-func setMappingScalar(n *yamlv3.Node, path []string, value string) bool {
+func setMappingScalar(n *yaml.Node, path []string, value string) bool {
 	if n == nil || len(path) == 0 {
 		return false
 	}
-	if n.Kind == yamlv3.DocumentNode {
+	if n.Kind == yaml.DocumentNode {
 		if len(n.Content) == 0 {
 			// An empty file, or one holding only comments: the document gets
 			// the mapping the path is written into.
-			n.Content = []*yamlv3.Node{{Kind: yamlv3.MappingNode, Tag: "!!map"}}
+			n.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
 		}
 		return setMappingScalar(n.Content[0], path, value)
 	}
-	if n.Kind != yamlv3.MappingNode {
+	if n.Kind != yaml.MappingNode {
 		return false
 	}
-	scalar := func(target *yamlv3.Node) {
-		target.Kind = yamlv3.ScalarNode
+	scalar := func(target *yaml.Node) {
+		target.Kind = yaml.ScalarNode
 		target.Value = value
 		target.Tag = "!!str"
-		target.Style = yamlv3.DoubleQuotedStyle
+		target.Style = yaml.DoubleQuotedStyle
 		target.Content = nil
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
@@ -219,21 +265,21 @@ func setMappingScalar(n *yamlv3.Node, path []string, value string) bool {
 		target := n.Content[i+1]
 		// `key:` with nothing after it parses as a null scalar; it is an
 		// empty slot, not something in the way.
-		empty := target.Kind == yamlv3.ScalarNode && target.Tag == "!!null"
+		empty := target.Kind == yaml.ScalarNode && target.Tag == "!!null"
 		if len(path) > 1 {
 			if empty {
-				*target = yamlv3.Node{Kind: yamlv3.MappingNode, Tag: "!!map"}
+				*target = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 			}
 			return setMappingScalar(target, path[1:], value)
 		}
-		if target.Kind != yamlv3.ScalarNode {
+		if target.Kind != yaml.ScalarNode {
 			return false
 		}
 		scalar(target)
 		return true
 	}
-	key := &yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: "!!str", Value: path[0]}
-	child := &yamlv3.Node{Kind: yamlv3.MappingNode, Tag: "!!map"}
+	key := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: path[0]}
+	child := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	if len(path) == 1 {
 		scalar(child)
 	} else if !setMappingScalar(child, path[1:], value) {

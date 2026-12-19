@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	yamlv2 "go.yaml.in/yaml/v2"
+	"go.yaml.in/yaml/v3"
 )
 
 // LSP is on unless the user turns it off: the code intelligence tools freeze
@@ -66,7 +66,7 @@ func TestEffectiveLSPWaitZeroMeansNoWait(t *testing.T) {
 
 func TestLSPJSONObjectYAML(t *testing.T) {
 	var obj LSPJSONObject
-	if err := yamlv2.Unmarshal([]byte("gopls:\n  staticcheck: true\nnested:\n  key: value\n"), &obj); err != nil {
+	if err := yaml.Unmarshal([]byte("gopls:\n  staticcheck: true\nnested:\n  key: value\n"), &obj); err != nil {
 		t.Fatalf("yaml map unmarshal: %v", err)
 	}
 	if !json.Valid(obj) || !strings.Contains(string(obj), "staticcheck") {
@@ -74,7 +74,7 @@ func TestLSPJSONObjectYAML(t *testing.T) {
 	}
 
 	var fromString LSPJSONObject
-	if err := yamlv2.Unmarshal([]byte("' {\"gopls\":{\"staticcheck\":true}}'\n"), &fromString); err != nil {
+	if err := yaml.Unmarshal([]byte("' {\"gopls\":{\"staticcheck\":true}}'\n"), &fromString); err != nil {
 		t.Fatalf("yaml string unmarshal: %v", err)
 	}
 	if string(fromString) != `{"gopls":{"staticcheck":true}}` {
@@ -83,13 +83,13 @@ func TestLSPJSONObjectYAML(t *testing.T) {
 
 	for _, raw := range []string{"'not-json'\n", "'[1]'\n", "- 1\n"} {
 		var p LSPJSONObject
-		if err := yamlv2.Unmarshal([]byte(raw), &p); err == nil {
+		if err := yaml.Unmarshal([]byte(raw), &p); err == nil {
 			t.Fatalf("yaml unmarshal error = nil for %q", raw)
 		}
 	}
 
 	var nilObj LSPJSONObject
-	if err := yamlv2.Unmarshal([]byte("null\n"), &nilObj); err != nil {
+	if err := yaml.Unmarshal([]byte("null\n"), &nilObj); err != nil {
 		t.Fatalf("yaml null unmarshal: %v", err)
 	}
 	if nilObj != nil {
@@ -125,6 +125,22 @@ func TestLSPJSONObjectYAML(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"settings":[1]}`), &holder); err == nil {
 		t.Fatal("json array settings error = nil")
+	}
+}
+
+// TestLSPJSONObjectYAMLScalarGoldens runs the shared free-form cases through a
+// language server's settings object and requires the JSON each one recorded.
+func TestLSPJSONObjectYAMLScalarGoldens(t *testing.T) {
+	for _, tt := range yamlScalarCases {
+		t.Run(tt.name, func(t *testing.T) {
+			var obj LSPJSONObject
+			if err := yaml.Unmarshal([]byte(tt.doc), &obj); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if string(obj) != tt.want {
+				t.Fatalf("object = %s, want %s", obj, tt.want)
+			}
+		})
 	}
 }
 

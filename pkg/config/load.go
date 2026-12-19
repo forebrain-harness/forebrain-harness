@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.yaml.in/yaml/v2"
+	"go.yaml.in/yaml/v3"
 )
 
 var envReferencePattern = regexp.MustCompile(`\$\{([^}]+)\}`)
@@ -369,11 +370,29 @@ func Save(path string, r Root) error {
 		return writeFileAtomic(path, b, 0o600)
 	}
 
-	b, err := yaml.Marshal(r)
+	b, err := marshalConfigYAML(r)
 	if err != nil {
 		return err
 	}
 	return writeFileAtomic(path, b, 0o600)
+}
+
+// marshalConfigYAML writes the configuration document Save persists, with the
+// two-space indentation forebrain.yaml has always had. It is a property of this
+// file, not of the encoder default: the file is hand-edited, and a write that
+// reindented every section would be a layout change its owner did not ask for.
+// SetGatewayToken keeps its own encoder for the same reason.
+func marshalConfigYAML(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(value); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // restorePersistedSecrets keeps the persisted form of every secret in a

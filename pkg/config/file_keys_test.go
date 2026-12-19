@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"go.yaml.in/yaml/v2"
+	"go.yaml.in/yaml/v3"
 )
 
 // TestFileSupportedKeysCoverFileRoot is the whitelist's guard (plan 207 §3.6):
@@ -206,5 +206,66 @@ func TestSetGatewayTokenRefusesAGatewayThatIsNotAMapping(t *testing.T) {
 	raw, _ := os.ReadFile(path)
 	if string(raw) != body {
 		t.Fatalf("the file was rewritten:\n%s", raw)
+	}
+}
+
+// The one-time import reads a file-era forebrain.yaml past its supported keys,
+// and tolerates a section whose value its own type cannot hold: a mistyped old
+// section must not cost the install its startup. A duplicated mapping key is
+// not that — it is a file no reader can answer for, and the YAML package
+// reports it as the same error a wrong-typed section produces, so the tolerant
+// decode would otherwise swallow it.
+func TestLoadLegacyFileSectionsKeepsTypeToleranceAndRefusesDuplicateKeys(t *testing.T) {
+	write := func(body string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "forebrain.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		return path
+	}
+
+	// A number where a section's own type expects a mapping: skipped, and the
+	// rest of the file still imports.
+	mistyped := write("compact:\n  prompt: keep me\nagents: 7\ngateway:\n  http_addr: 127.0.0.1:6061\n")
+	root, err := LoadLegacyFileSections(mistyped)
+	if err != nil {
+		t.Fatalf("a mistyped section was not tolerated: %v", err)
+	}
+	if root.Compact.Prompt != "keep me" || root.Gateway.HTTPAddr != "127.0.0.1:6061" {
+		t.Fatalf("the import lost the sections it could read: %#v", root)
+	}
+
+	// A key written twice is refused, at the top level and inside a section.
+	for name, body := range map[string]string{
+		"top level":                 "gateway:\n  http_addr: 127.0.0.1:1\ngateway:\n  http_addr: 127.0.0.1:2\n",
+		"inside a section":          "compact:\n  prompt: a\n  prompt: b\n",
+		"inside an unknown section": "old_section:\n  keep: 1\n  keep: 2\n",
+	} {
+		t.Run("duplicate key "+name, func(t *testing.T) {
+			if _, err := LoadLegacyFileSections(write(body)); err == nil {
+				t.Fatalf("a duplicated key inside the %s was accepted", name)
+			}
+		})
+	}
+
+	// A merge key is not a duplicate, and an explicit key still wins over what
+	// the merge brought in.
+	merged := write("gateway:\n  <<: {http_addr: 127.0.0.1:1111}\n  http_addr: 127.0.0.1:2222\n")
+	root, err = LoadLegacyFileSections(merged)
+	if err != nil {
+		t.Fatalf("a merged key was refused: %v", err)
+	}
+	if root.Gateway.HTTPAddr != "127.0.0.1:2222" {
+		t.Fatalf("http_addr = %q, want the explicit key to win", root.Gateway.HTTPAddr)
+	}
+
+	// A file with no text at all is an empty configuration, not an error.
+	root, err = LoadLegacyFileSections(write("# only a comment\n"))
+	if err != nil {
+		t.Fatalf("an empty file was refused: %v", err)
+	}
+	if root.Gateway.Auth.Token != "" || root.Credentials.ChatGPT != "" {
+		t.Fatalf("an empty file produced a value: %#v", root)
 	}
 }

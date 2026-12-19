@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
-	"go.yaml.in/yaml/v2"
 )
 
 // requiredCatalogIDs is the first-release catalog; task 17 may add entries,
@@ -179,8 +178,8 @@ func TestCatalogFilenameMatchesID(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
-		var e CatalogEntry
-		if err := yaml.UnmarshalStrict(data, &e); err != nil {
+		e, err := decodeCatalogEntry(data)
+		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
@@ -271,5 +270,31 @@ func TestCatalogInstallArgv(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The embedded catalog is read strictly: a field the entry type does not know,
+// and a mapping key written twice, are both refuse-the-file errors rather than
+// something silently dropped. This pins the two answers the strict reader must
+// keep once the parser behind it changes.
+func TestCatalogStrictDecodeRefusesUnknownFieldAndDuplicateKey(t *testing.T) {
+	entry, err := decodeCatalogEntry([]byte("id: gopls\ncommand: gopls\n"))
+	if err != nil {
+		t.Fatalf("a valid entry was refused: %v", err)
+	}
+	if entry.ID != "gopls" {
+		t.Fatalf("decoded id = %q", entry.ID)
+	}
+
+	if _, err := decodeCatalogEntry([]byte("id: gopls\ncommand: gopls\nnot_a_catalog_field: 1\n")); err == nil {
+		t.Fatal("an unknown field was accepted")
+	} else if !strings.Contains(err.Error(), "not_a_catalog_field") {
+		t.Fatalf("unknown field error = %v, want it to name the field", err)
+	}
+
+	if _, err := decodeCatalogEntry([]byte("id: gopls\ncommand: gopls\nid: pyright\n")); err == nil {
+		t.Fatal("a duplicated key was accepted")
+	} else if !strings.Contains(err.Error(), "id") {
+		t.Fatalf("duplicate key error = %v, want it to name the key", err)
 	}
 }
