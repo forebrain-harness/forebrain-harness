@@ -1517,9 +1517,13 @@ textarea.forebrain-field {
 }
 /* The default alignment must not outrank a utility class on the cell: the
    actions header is centred with `text-center`, and a table rule of higher
-   specificity would silently win over it. */
-:where(.forebrain-table) th {
-  text-align: left;
+   specificity would silently win over it. Tailwind v4 emits utilities in
+   `@layer utilities`, where an unlayered rule beats every utility regardless
+   of specificity — so this default lives in `@layer base`. */
+@layer base {
+  :where(.forebrain-table) th {
+    text-align: left;
+  }
 }
 .forebrain-table th {
   font-weight: 600;

@@ -51,6 +51,23 @@ async function openMemory(page: Page, name: string) {
   return editor
 }
 
+/**
+ * The shared Dialog opens with tw-animate-css's `enter` keyframes (the
+ * `data-[state=open]:animate-in …` classes on DialogContent), which scale the
+ * panel while they run. That moves the editor's box, so a fixed-offset click
+ * must not race the animation: ask the Web Animations API for the dialog's
+ * animations and wait until they have all finished.
+ */
+async function waitForOpenAnimation(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const modal = document.querySelector('.forebrain-modal')
+    if (!modal) return
+    await Promise.all(
+      modal.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => undefined)),
+    )
+  })
+}
+
 test('markdown opens in Crepe with its toolbar, a code block, and no plugin errors', async ({ page }) => {
   test.skip(!globalRoot, 'E2E_HOME missing')
   const errors: string[] = []
@@ -198,7 +215,9 @@ for (const { name, content } of ROUND_TRIP) {
 
     // One marker character typed at the start of the document, so the save is
     // allowed and the diff's first hunk is the probe; everything else the save
-    // changes is Crepe's own re-serialisation of the untouched document.
+    // changes is Crepe's own re-serialisation of the untouched document. The
+    // dialog's open animation has to be over before the fixed-offset click.
+    await waitForOpenAnimation(page)
     await prose.click({ position: { x: 70, y: 22 } })
     await page.keyboard.type('RTZ')
     await expect(save).toBeEnabled({ timeout: 5_000 })
