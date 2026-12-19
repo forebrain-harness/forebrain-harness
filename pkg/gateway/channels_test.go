@@ -178,6 +178,34 @@ func TestInboundPathCannotExposeControlPlaneOnFallthrough(t *testing.T) {
 	require.True(t, reached)
 }
 
+// A channel saved the way the page saves it keeps "enabled" in the row's own
+// column and out of the config JSON. Both read paths — the bound channel set
+// and the control-plane exemption — have to read that column, or an enabled
+// channel never mounts its route and its inbound path loses its exemption.
+func TestUIEnabledProjectChannelMountsAndIsExemptFromControlPlaneAuth(t *testing.T) {
+	s, p, _ := projectPagesServer(t)
+	s.Channels = channel.NewRegistry()
+	rec := cronRequest(t, s, http.MethodPut, "/api/projects/"+p.ID+"/channels", map[string]any{
+		"webhook": map[string]any{"enabled": true, "inbound_path": "/hooks/ui-enabled", "secret": "hook-secret"},
+	}, s.handleChannels, "id", p.ID)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	row, ok, err := state.NewProjectChannelStore(s.Env.SQL, "main").Get(context.Background(), p.ID, "webhook")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.True(t, row.Enabled)
+	require.NotContains(t, row.ConfigJSON, `"enabled"`, "the page's save keeps enabled in the row column")
+
+	t.Run("route mounted", func(t *testing.T) {
+		_, mounted := s.Channels.Route(http.MethodPost, "/hooks/ui-enabled")
+		require.True(t, mounted, "an enabled channel saved by the page must mount its inbound route")
+	})
+	t.Run("control-plane exemption", func(t *testing.T) {
+		require.True(t, appcfg.GatewayControlPlaneAuthExemptPath("/hooks/ui-enabled", controlPlaneChannelSections(s.Env)),
+			"the saved channel's inbound path must be exempt from control-plane auth")
+	})
+}
+
 func TestBuildToolStepNotificationForGatewayHook(t *testing.T) {
 	var got tool.NotificationHookInput
 	hook := tool.FuncNotificationHook(func(ctx context.Context, in tool.NotificationHookInput) error {

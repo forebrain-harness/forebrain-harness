@@ -161,6 +161,60 @@ func ParseChannelKindJSON(kind, s string) (ChannelsSection, error) {
 	return ParseChannelsSectionJSON(`{"` + strings.TrimSpace(kind) + `":` + raw + `}`)
 }
 
+// ParseChannelKindRowJSON reads one stored (project, kind) row as a section
+// with that kind filled in. The store keeps "enabled" in the row's own column
+// rather than in the config JSON, so the column is what turns the kind on.
+func ParseChannelKindRowJSON(kind, s string, enabled bool) (ChannelsSection, error) {
+	sec, err := ParseChannelKindJSON(kind, s)
+	if err != nil {
+		return ChannelsSection{}, err
+	}
+	setChannelKindEnabled(&sec, kind, enabled)
+	return sec, nil
+}
+
+// setChannelKindEnabled writes the row's enabled flag into the kind it names.
+func setChannelKindEnabled(sec *ChannelsSection, kind string, enabled bool) {
+	switch strings.TrimSpace(kind) {
+	case "wecom":
+		sec.WeCom.Enabled = enabled
+	case "wecom_callback":
+		sec.WeComCallback.Enabled = enabled
+	case "telegram":
+		sec.Telegram.Enabled = enabled
+	case "discord":
+		sec.Discord.Enabled = enabled
+	case "slack":
+		sec.Slack.Enabled = enabled
+	case "whatsapp":
+		sec.WhatsApp.Enabled = enabled
+	case "signal":
+		sec.Signal.Enabled = enabled
+	case "mattermost":
+		sec.Mattermost.Enabled = enabled
+	case "matrix":
+		sec.Matrix.Enabled = enabled
+	case "homeassistant":
+		sec.HomeAssistant.Enabled = enabled
+	case "email":
+		sec.Email.Enabled = enabled
+	case "sms":
+		sec.SMS.Enabled = enabled
+	case "webhook":
+		sec.Webhook.Enabled = enabled
+	case "bluebubbles":
+		sec.BlueBubbles.Enabled = enabled
+	case "weixin":
+		sec.Weixin.Enabled = enabled
+	case "feishu":
+		sec.Feishu.Enabled = enabled
+	case "dingtalk":
+		sec.Dingtalk.Enabled = enabled
+	case "qq":
+		sec.QQ.Enabled = enabled
+	}
+}
+
 // MarshalChannelsSection renders a section as the JSON the state database
 // stores. Secret fields keep their ${VAR} references, never the value.
 func MarshalChannelsSection(sec ChannelsSection) (string, error) {

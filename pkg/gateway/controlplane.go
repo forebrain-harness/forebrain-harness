@@ -417,7 +417,7 @@ func controlPlaneChannelSections(env *process.Environment) []appcfg.ChannelsSect
 	}
 	out := make([]appcfg.ChannelsSection, 0, len(rows))
 	for _, row := range rows {
-		section, perr := appcfg.ParseChannelKindJSON(row.Kind, row.ConfigJSON)
+		section, perr := appcfg.ParseChannelKindRowJSON(row.Kind, row.ConfigJSON, row.Enabled)
 		if perr == nil {
 			out = append(out, section)
 		}

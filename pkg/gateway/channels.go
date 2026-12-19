@@ -56,7 +56,7 @@ func (s *Server) projectChannelBindings(ctx context.Context, active config.Summa
 	}
 	configs := make([]channel.ProjectChannelConfig, 0, len(rows))
 	for _, row := range rows {
-		section, perr := config.ParseChannelKindJSON(row.Kind, row.ConfigJSON)
+		section, perr := config.ParseChannelKindRowJSON(row.Kind, row.ConfigJSON, row.Enabled)
 		if perr != nil {
 			slog.Warn("channel bind: parse channel config", "agent", active.ID, "project", row.ProjectID, "kind", row.Kind, "err", perr)
 			continue
