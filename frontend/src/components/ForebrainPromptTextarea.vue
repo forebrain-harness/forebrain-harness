@@ -861,16 +861,20 @@ function onRootRowClick(e: MouseEvent) {
       </li>
     </ul>
     <div class="relative">
+    <!-- No `leading-normal` beside `text-base … md:text-sm`: in Tailwind v4 a
+         leading-* utility sets `--tw-leading`, which every text-* utility reads,
+         so it would beat `md:text-sm`'s 20px line-height (v3's late-emitted
+         `md:text-sm` won); text-base's own 24px is the same as leading-normal. -->
     <textarea ref="textareaRef" v-model="modelValue" data-slot="input-group-control" name="message"
       :placeholder="effectivePlaceholder" :disabled="disabled" :class="cn(
-        'max-h-48 min-h-11 w-full min-w-0 flex-1 resize-none overflow-y-auto rounded-none border-0 bg-transparent px-3 py-3 align-top text-base leading-normal shadow-none outline-hidden! focus:outline-hidden! focus-visible:outline-hidden! focus:ring-0! focus-visible:ring-0! dark:bg-transparent md:text-sm placeholder:text-muted-foreground [field-sizing:fixed]',
+        'max-h-48 min-h-11 w-full min-w-0 flex-1 resize-none overflow-y-auto rounded-none border-0 bg-transparent px-3 py-3 align-top text-base shadow-none outline-hidden! focus:outline-hidden! focus-visible:outline-hidden! focus:ring-0! focus-visible:ring-0! dark:bg-transparent md:text-sm placeholder:text-muted-foreground [field-sizing:fixed]',
         props.class,
       )
         " @keydown="handleKeyDown" @input="onInput" @keyup="syncMentionState" @click="syncMentionState"
       @select="syncMentionState" @paste="handlePaste" @compositionstart="setComposing(true)"
       @compositionend="onCompositionEnd" />
     <div v-if="argumentHint" ref="hintOverlayRef" aria-hidden="true" data-testid="composer-argument-hint"
-      class="pointer-events-none absolute inset-x-0 top-0 overflow-hidden whitespace-pre-wrap break-words px-3 py-3 text-base leading-normal md:text-sm">
+      class="pointer-events-none absolute inset-x-0 top-0 overflow-hidden whitespace-pre-wrap break-words px-3 py-3 text-base md:text-sm">
       <span class="invisible">{{ textInput.trimEnd() }}</span><span class="text-muted-foreground"> {{ argumentHint }}</span>
     </div>
     </div>

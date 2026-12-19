@@ -7,6 +7,31 @@
 @source "../../../ai-elements-vue/packages/shadcn-vue/components";
 @source "../../../ai-elements-vue/packages/shadcn-vue/lib";
 
+/* Tailwind v3 stated every named text size's line-height as a fixed rem length
+   (`.text-sm { font-size: .875rem; line-height: 1.25rem }`), so descendants
+   with their own font-size kept that line-height. v4 states the same scale as
+   unitless ratios (`calc(1.25 / .875)`) inherited as numbers, which rescales
+   every descendant whose font-size comes from a design class or `text-[Npx]`.
+   Restate the v3 lengths so computed line-heights stay what v3 shipped. */
+@theme {
+  --text-xs--line-height: 1rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg--line-height: 1.75rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl--line-height: 2rem;
+  --text-3xl--line-height: 2.25rem;
+  --text-4xl--line-height: 2.5rem;
+  --text-5xl--line-height: 1;
+  --text-6xl--line-height: 1;
+  --text-7xl--line-height: 1;
+  --text-8xl--line-height: 1;
+  --text-9xl--line-height: 1;
+  /* v4's gray-400 (#99a1af) is a shade off the v3 palette the placeholder
+     compatibility rule below restates (#9ca3af). */
+  --color-gray-400: #9ca3af;
+}
+
 :root {
   color-scheme: light;
   /* Content area: always white, always flat. One surface, one alt, hairlines. */
@@ -355,6 +380,28 @@ html.dark[data-brand="graphite"] {
   [role="button"]:not(:disabled) {
     cursor: pointer;
   }
+}
+
+/* Tailwind v3 emitted its responsive and variant utilities after the app's own
+   stylesheet, so a handful of shared-component utilities won over the design
+   classes at equal specificity. Tailwind v4 wraps every utility in
+   `@layer utilities`, which unlayered app rules beat — these three restate the
+   v3 wins the deterministic before/after computed-style comparison found. */
+@media (min-width: 768px) {
+  /* The shared Input's `md:text-sm` wins its 14px over .forebrain-field's 13px. */
+  input.forebrain-field[data-slot='input'] {
+    font-size: 0.875rem;
+  }
+}
+/* The shared TableCell/TableHead `[&:has([role=checkbox])]:pr-0`. */
+.forebrain-table td:has([role=checkbox]),
+.forebrain-table th:has([role=checkbox]) {
+  padding-right: 0;
+}
+/* The shared pagination links' `has-[>svg]:px-3`. */
+.forebrain-pg-step:has(> svg) {
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
 }
 
 /* The shell is a fixed left rail plus a work area. The rail carries identity —
