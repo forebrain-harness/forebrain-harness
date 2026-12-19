@@ -562,7 +562,8 @@ func TestHTTPActionsAnswerAndDenyForwardToOwningReplica(t *testing.T) {
 	// from the shared database's final state.
 	owner := newReplicaTestServer(t, db, home, "gateway-owner", "gw-secret", "http://127.0.0.1:1")
 	forwarded := make(chan struct{}, 4)
-	chain := ServeHTTPChain(owner.Env, owner, http.HandlerFunc(http.NotFound))
+	chain, err := ServeHTTPChain(owner.Env, owner, http.HandlerFunc(http.NotFound))
+	require.NoError(t, err)
 	ownerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == internalRunOpPath {
 			forwarded <- struct{}{}
