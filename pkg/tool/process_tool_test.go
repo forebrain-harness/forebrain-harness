@@ -280,7 +280,10 @@ func TestProcessStartedCommandResolvesTheID(t *testing.T) {
 // delta carrying only the id left the head saying "Calling process #1".
 func TestProcessWaitDeltasCarryTheActionAndCommand(t *testing.T) {
 	_, tl, _, projectDir := newProcessToolForTest(t)
-	command := "while true; do echo tick; sleep 0.2; done"
+	// The live tail reads the log every 250ms and seeds its offset on the first
+	// tick, so the wait needs several ticks and the loop must emit continuously:
+	// a 600ms wait over a 0.2s echo missed every delta under full-suite load.
+	command := "while true; do echo tick; sleep 0.05; done"
 	plainCtx := processTestContext(projectDir)
 	started, err := callProcess(t, tl, plainCtx, ProcessInput{Action: "start", Command: command, WorkDir: projectDir})
 	if err != nil {
@@ -300,7 +303,7 @@ func TestProcessWaitDeltasCarryTheActionAndCommand(t *testing.T) {
 		deltas = append(deltas, evt)
 		mu.Unlock()
 	})
-	if _, err := callProcess(t, tl, waitCtx, ProcessInput{Action: "wait", ID: id, Wait: "log", Pattern: "never-matches", TimeoutMs: 600}); err != nil {
+	if _, err := callProcess(t, tl, waitCtx, ProcessInput{Action: "wait", ID: id, Wait: "log", Pattern: "never-matches", TimeoutMs: 2000}); err != nil {
 		t.Fatalf("wait: %v", err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -330,7 +333,10 @@ func TestProcessWaitDeltasCarryTheActionAndCommand(t *testing.T) {
 // carried the command but never the action, so the head fell to "Calling".
 func TestProcessStartDeltasCarryTheAction(t *testing.T) {
 	_, tl, _, projectDir := newProcessToolForTest(t)
-	command := "while true; do echo tick; sleep 0.2; done"
+	// Same tight-window race as the wait test: the shell has to produce output
+	// inside the readiness wait, so it emits continuously and the wait is long
+	// enough to absorb a slow shell start under load.
+	command := "while true; do echo tick; sleep 0.05; done"
 	var mu sync.Mutex
 	var deltas []StepEvent
 	ctx := WithStepHook(processTestContext(projectDir), func(_ context.Context, evt StepEvent) {
@@ -343,7 +349,7 @@ func TestProcessStartDeltasCarryTheAction(t *testing.T) {
 	})
 	started, err := callProcess(t, tl, ctx, ProcessInput{
 		Action: "start", Command: command, WorkDir: projectDir,
-		Wait: "log", Pattern: "never-matches", TimeoutMs: 700,
+		Wait: "log", Pattern: "never-matches", TimeoutMs: 2000,
 	})
 	if err != nil {
 		t.Fatalf("start: %v", err)
