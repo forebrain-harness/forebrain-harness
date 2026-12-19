@@ -1,6 +1,7 @@
 package home
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -82,6 +83,81 @@ func TestEnsure_CreatesDirectories(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(tmpDir, "cr"+"on")); !os.IsNotExist(err) {
 		t.Fatalf("removed directory should not be created, err=%v", err)
 	}
+}
+
+// requirePrivateDirMode pins the POSIX permission bits of a home directory: a
+// home holds credentials, channel configuration and transcripts, so only its
+// owner may traverse it. Windows os.Chmod only toggles the read-only
+// attribute, so the numeric mode is not a permission there and the check is
+// skipped; the directory is still required to exist.
+func requirePrivateDirMode(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("%s is not a directory", path)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Errorf("%s mode = %o, want 700", path, got)
+	}
+}
+
+// TestEnsureCreatesAndMigratesPrivateDirectories pins that a fresh home is
+// born owner-only and that an existing 0755 install is tightened in place by
+// the next Ensure, without touching what the user stored inside.
+func TestEnsureCreatesAndMigratesPrivateDirectories(t *testing.T) {
+	t.Run("fresh home", func(t *testing.T) {
+		home := filepath.Join(t.TempDir(), "fresh-home")
+		if _, err := os.Stat(home); !os.IsNotExist(err) {
+			t.Fatalf("precondition: %s should not exist yet, stat err = %v", home, err)
+		}
+		if err := Ensure(home); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		requirePrivateDirMode(t, home)
+		for _, rel := range layoutDirs {
+			requirePrivateDirMode(t, filepath.Join(home, rel))
+		}
+	})
+
+	t.Run("legacy 0755 home", func(t *testing.T) {
+		home := filepath.Join(t.TempDir(), "legacy-home")
+		for _, rel := range append([]string{"."}, layoutDirs...) {
+			dir := filepath.Join(home, rel)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatalf("prepare %s: %v", dir, err)
+			}
+			if err := os.Chmod(dir, 0o755); err != nil {
+				t.Fatalf("chmod %s: %v", dir, err)
+			}
+		}
+		sentinel := []byte("existing user content kept across Ensure\n")
+		existing := filepath.Join(home, "state", "kept.txt")
+		if err := os.WriteFile(existing, sentinel, 0o600); err != nil {
+			t.Fatalf("write existing file: %v", err)
+		}
+		for i := 1; i <= 2; i++ {
+			if err := Ensure(home); err != nil {
+				t.Fatalf("Ensure #%d: %v", i, err)
+			}
+			requirePrivateDirMode(t, home)
+			for _, rel := range layoutDirs {
+				requirePrivateDirMode(t, filepath.Join(home, rel))
+			}
+			got, err := os.ReadFile(existing)
+			if err != nil {
+				t.Fatalf("read existing file after Ensure #%d: %v", i, err)
+			}
+			if !bytes.Equal(got, sentinel) {
+				t.Fatalf("existing file content changed after Ensure #%d: %q", i, got)
+			}
+		}
+	})
 }
 
 func TestEnsure_DoesNotSeedWorkspaceTemplates(t *testing.T) {

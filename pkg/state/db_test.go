@@ -1,11 +1,13 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -483,6 +485,277 @@ func TestOpenFromConfigDefaultsToTheStateFile(t *testing.T) {
 	}
 	if tables != 1 {
 		t.Fatalf("the state file at %s holds no fb_sessions table", StateDBPath(home))
+	}
+}
+
+// sqliteStateFiles is the state database together with the sidecars a
+// WAL-mode write creates next to it. All three can carry transcripts or
+// credentials, so all three are held to the same owner-only mode.
+func sqliteStateFiles(path string) []string {
+	return []string{path, path + "-wal", path + "-shm"}
+}
+
+// requireStateFileExists requires path to be a regular file. It is the half
+// of the permission contract that holds on every platform.
+func requireStateFileExists(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("state file %s must exist: %v", filepath.Base(path), err)
+	}
+	if info.IsDir() {
+		t.Fatalf("state file %s is a directory", filepath.Base(path))
+	}
+}
+
+// requirePrivateStateFile requires the file to exist and — on POSIX, where
+// the mode bits are the permission — to be 0600. Windows os.Chmod only
+// toggles the read-only attribute, so the numeric mode is not a permission
+// there and only existence is asserted.
+func requirePrivateStateFile(t *testing.T, path string) {
+	t.Helper()
+	requireStateFileExists(t, path)
+	if runtime.GOOS == "windows" {
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", filepath.Base(path), err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("%s mode = %o, want 600", filepath.Base(path), got)
+	}
+}
+
+// TestOpenCreatesPrivateSQLiteFiles pins that a fresh state database and the
+// WAL/SHM files real writes create are owner-only from birth, both on the
+// first open and after a close and reopen.
+func TestOpenCreatesPrivateSQLiteFiles(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	db, err := Open(ctx, path, nil)
+	if err != nil {
+		t.Fatalf("open state database: %v", err)
+	}
+	if err := NewSessionStore(db, "main").Ensure(ctx, "s-first", "first"); err != nil {
+		_ = db.Close()
+		t.Fatalf("ensure session: %v", err)
+	}
+	for _, f := range sqliteStateFiles(path) {
+		requirePrivateStateFile(t, f)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close state database: %v", err)
+	}
+
+	reopened, err := Open(ctx, path, nil)
+	if err != nil {
+		t.Fatalf("reopen state database: %v", err)
+	}
+	defer reopened.Close()
+	if err := NewSessionStore(reopened, "main").Ensure(ctx, "s-second", "second"); err != nil {
+		t.Fatalf("ensure session after reopen: %v", err)
+	}
+	for _, f := range sqliteStateFiles(path) {
+		requirePrivateStateFile(t, f)
+	}
+	var rows int
+	if err := reopened.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM fb_sessions WHERE id IN ('s-first','s-second')`).Scan(&rows); err != nil {
+		t.Fatalf("query sessions: %v", err)
+	}
+	if rows != 2 {
+		t.Fatalf("sessions after reopen = %d, want 2", rows)
+	}
+}
+
+// TestOpenMigratesExistingSQLiteFileModes pins that an install created before
+// the permissions were tightened has its main database and its live WAL/SHM
+// sidecars migrated in place by a writable open, with the stored rows intact.
+func TestOpenMigratesExistingSQLiteFileModes(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	first, err := Open(ctx, path, nil)
+	if err != nil {
+		t.Fatalf("open state database: %v", err)
+	}
+	defer first.Close()
+	if err := NewSessionStore(first, "main").Ensure(ctx, "legacy-session", "legacy"); err != nil {
+		t.Fatalf("ensure session: %v", err)
+	}
+	files := sqliteStateFiles(path)
+	for _, f := range files {
+		requireStateFileExists(t, f)
+	}
+	for _, f := range files {
+		if err := os.Chmod(f, 0o644); err != nil {
+			t.Fatalf("chmod %s: %v", filepath.Base(f), err)
+		}
+	}
+
+	second, err := Open(ctx, path, nil)
+	if err != nil {
+		t.Fatalf("reopen state database: %v", err)
+	}
+	defer second.Close()
+	for _, f := range files {
+		requirePrivateStateFile(t, f)
+	}
+	var rows int
+	if err := second.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM fb_sessions WHERE id = 'legacy-session'`).Scan(&rows); err != nil {
+		t.Fatalf("query legacy session: %v", err)
+	}
+	if rows != 1 {
+		t.Fatalf("legacy session rows after writable reopen = %d, want 1", rows)
+	}
+}
+
+// TestReadOnlyOpenDoesNotChangeSQLiteFileMode pins the read-only contract: a
+// missing database is an error and stays missing, and a live database's
+// main/WAL/SHM modes are left exactly as found until a writable open migrates
+// them.
+func TestReadOnlyOpenDoesNotChangeSQLiteFileMode(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("missing", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "missing.sqlite")
+		if _, err := Open(ctx, path, &OpenOptions{ReadOnly: true}); err == nil {
+			t.Fatal("a read-only open of a missing state database must fail")
+		}
+		for _, f := range append(sqliteStateFiles(path), path+"-journal") {
+			if _, err := os.Stat(f); !os.IsNotExist(err) {
+				t.Fatalf("read-only open created %s (stat err = %v)", filepath.Base(f), err)
+			}
+		}
+	})
+
+	t.Run("live sidecars", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "state.sqlite")
+		first, err := Open(ctx, path, nil)
+		if err != nil {
+			t.Fatalf("open state database: %v", err)
+		}
+		defer first.Close()
+		if err := NewSessionStore(first, "main").Ensure(ctx, "ro-session", "ro"); err != nil {
+			t.Fatalf("ensure session: %v", err)
+		}
+		files := sqliteStateFiles(path)
+		for _, f := range files {
+			requireStateFileExists(t, f)
+		}
+		modes := make(map[string]os.FileMode, len(files))
+		if runtime.GOOS != "windows" {
+			for _, f := range files {
+				if err := os.Chmod(f, 0o644); err != nil {
+					t.Fatalf("chmod %s: %v", filepath.Base(f), err)
+				}
+				modes[f] = fileModeOf(t, f)
+			}
+		}
+		checkUnchanged := func(when string) {
+			t.Helper()
+			for _, f := range files {
+				requireStateFileExists(t, f)
+				if runtime.GOOS == "windows" {
+					continue
+				}
+				if got := fileModeOf(t, f); got != modes[f] {
+					t.Errorf("%s mode %s read-only open = %o, want %o", filepath.Base(f), when, got, modes[f])
+				}
+			}
+		}
+
+		ro, err := Open(ctx, path, &OpenOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatalf("read-only open: %v", err)
+		}
+		checkUnchanged("while")
+		if err := ro.Close(); err != nil {
+			t.Fatalf("close read-only handle: %v", err)
+		}
+		checkUnchanged("after")
+
+		second, err := Open(ctx, path, nil)
+		if err != nil {
+			t.Fatalf("writable reopen: %v", err)
+		}
+		defer second.Close()
+		for _, f := range files {
+			requirePrivateStateFile(t, f)
+		}
+		var rows int
+		if err := second.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM fb_sessions WHERE id = 'ro-session'`).Scan(&rows); err != nil {
+			t.Fatalf("query session: %v", err)
+		}
+		if rows != 1 {
+			t.Fatalf("session rows after writable reopen = %d, want 1", rows)
+		}
+	})
+}
+
+func fileModeOf(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", filepath.Base(path), err)
+	}
+	return info.Mode().Perm()
+}
+
+// TestPrepareSQLiteStateFilesMigratesExistingJournal pins the helper's own
+// boundary: an existing main file and journal are tightened without their
+// bytes changing, while missing WAL/SHM sidecars are not an error. The files
+// hold fixed sentinel bytes and are never handed to SQLite — this tests the
+// permission preparation only, not database behaviour.
+func TestPrepareSQLiteStateFilesMigratesExistingJournal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	mainSentinel := []byte("sentinel main database bytes\n")
+	journalSentinel := []byte("sentinel journal bytes\n")
+	if err := os.WriteFile(path, mainSentinel, 0o600); err != nil {
+		t.Fatalf("write main sentinel: %v", err)
+	}
+	if err := os.WriteFile(path+"-journal", journalSentinel, 0o600); err != nil {
+		t.Fatalf("write journal sentinel: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		for _, f := range []string{path, path + "-journal"} {
+			if err := os.Chmod(f, 0o644); err != nil {
+				t.Fatalf("chmod %s: %v", filepath.Base(f), err)
+			}
+		}
+	}
+	for _, missing := range []string{path + "-wal", path + "-shm"} {
+		if _, err := os.Stat(missing); !os.IsNotExist(err) {
+			t.Fatalf("precondition: %s should be missing, stat err = %v", filepath.Base(missing), err)
+		}
+	}
+
+	if err := prepareSQLiteStateFiles(path); err != nil {
+		t.Fatalf("prepareSQLiteStateFiles with missing WAL/SHM: %v", err)
+	}
+
+	for _, tc := range []struct {
+		file string
+		want []byte
+	}{
+		{file: path, want: mainSentinel},
+		{file: path + "-journal", want: journalSentinel},
+	} {
+		got, err := os.ReadFile(tc.file)
+		if err != nil {
+			t.Fatalf("read %s: %v", filepath.Base(tc.file), err)
+		}
+		if !bytes.Equal(got, tc.want) {
+			t.Fatalf("%s content changed: %q, want %q", filepath.Base(tc.file), got, tc.want)
+		}
+		requirePrivateStateFile(t, tc.file)
+	}
+	for _, missing := range []string{path + "-wal", path + "-shm"} {
+		if _, err := os.Stat(missing); !os.IsNotExist(err) {
+			t.Fatalf("prepare created %s (stat err = %v)", filepath.Base(missing), err)
+		}
 	}
 }
 

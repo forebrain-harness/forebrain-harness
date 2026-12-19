@@ -20,7 +20,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -36,9 +35,9 @@ import (
 
 // openStateForWrite opens the state database a configuration write goes to.
 // The flow that calls it may run before anything else has laid the home out,
-// so the state directory is created here; the database lives where the
-// configuration file's database section says (plan 209), and an empty URL is
-// the home's own SQLite file.
+// so the home is laid out here through the one home.Ensure entry; the
+// database lives where the configuration file's database section says (plan
+// 209), and an empty URL is the home's own SQLite file.
 func openStateForWrite(rt Context) (*sql.DB, error) {
 	if rt.ConfigPath == "" {
 		return nil, fmt.Errorf("empty config path")
@@ -49,7 +48,7 @@ func openStateForWrite(rt Context) (*sql.DB, error) {
 	if err := ensureStartupConfigFile(rt.ConfigPath); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Join(rt.Home, "state"), 0o755); err != nil {
+	if err := homepkg.Ensure(rt.Home); err != nil {
 		return nil, err
 	}
 	databaseURL, err := appcfg.FileDatabaseURL(rt.ConfigPath)

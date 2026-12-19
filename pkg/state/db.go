@@ -26,6 +26,37 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
+// prepareSQLiteStateFiles makes the SQLite state database and any sidecar
+// already on disk owner-only before the driver opens them. The main file is
+// created if missing — never truncated — and chmod'ed to 0600; SQLite gives
+// the WAL, SHM and journal files it creates the mode of the main database, so
+// preparing the main file first is what keeps new sidecars at 0600 too. An
+// existing sidecar is tightened in place; a missing one is the normal case.
+// Only the writable open calls this: the read-only open must not create or
+// modify any file.
+func prepareSQLiteStateFiles(abs string) error {
+	f, err := os.OpenFile(abs, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := os.Chmod(abs+suffix, 0o600); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+	}
+	return nil
+}
+
 func Open(ctx context.Context, absSQLitePath string, opts *OpenOptions) (*sql.DB, error) {
 	if err := requireSQLiteBuild(ctx); err != nil {
 		return nil, err
@@ -38,6 +69,8 @@ func Open(ctx context.Context, absSQLitePath string, opts *OpenOptions) (*sql.DB
 	dsn := sqliteDataSourceForStateFile(abs)
 	if readOnly {
 		dsn = sqliteDataSourceForStateFileReadOnly(abs)
+	} else if err := prepareSQLiteStateFiles(abs); err != nil {
+		return nil, err
 	}
 	db, err := sql.Open(sqliteDriverName(), dsn)
 	if err != nil {

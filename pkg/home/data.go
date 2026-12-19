@@ -40,15 +40,28 @@ func Root() (string, error) {
 	return filepath.Join(home, ".forebrain"), nil
 }
 
+// Ensure lays out the home and makes its checked directories owner-only: a
+// home carries credentials, channel configuration, transcripts and the state
+// database, so nobody else on the machine may traverse it. Every known
+// directory is chmod'ed on every call so an install created before this was
+// tightened is migrated in place on the next start; nothing is walked
+// recursively — the 0700 parent is the Unix boundary for what lives inside.
 func Ensure(root string) error {
 	if root == "" {
 		return errors.New("empty root")
 	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(root, 0o700); err != nil {
 		return err
 	}
 	for _, rel := range layoutDirs {
-		if err := os.MkdirAll(filepath.Join(root, rel), 0o755); err != nil {
+		dir := filepath.Join(root, rel)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
 			return err
 		}
 	}
