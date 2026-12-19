@@ -302,6 +302,11 @@ test("a tab's + is the composer's own, and its sheet is a menu off the button", 
   const drawer = page.locator('[data-testid="subagent-drawer"]')
   await expect(drawer).toBeVisible()
 
+  // The drawer slides in (forebrain-drawer-in, 160ms) and moves every box
+  // inside it: a sheet measured mid-slide disagrees with the "+" measured at
+  // rest by up to the 32px travel. Measure them where the drawer lands.
+  await expect(drawer).toHaveCSS('transform', 'none')
+
   // The tab's "+" offers attachments and the skills — and no goal, which
   // belongs to the whole conversation rather than to one subagent.
   await drawer.locator('[data-testid="composer-plus"]').click()
