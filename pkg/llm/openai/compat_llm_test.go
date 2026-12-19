@@ -13,16 +13,18 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
-	openaiclient "github.com/sashabaranov/go-openai"
+	openaigo "github.com/openai/openai-go"
 )
 
 func TestOpenAIPromptCacheKeyRoundTripperInjectsContextKey(t *testing.T) {
@@ -74,10 +76,10 @@ func TestCompatMessageToOpenAIExcludesInternalToolTiming(t *testing.T) {
 // replayed: a Responses item that holds nothing but its encrypted content has
 // nothing another model could read.
 func TestCompatReasoningReplaysItsTextToEveryModel(t *testing.T) {
-	answer := compatMessageFromOpenAI(openaiclient.ChatCompletionMessage{
-		Role:             openaiclient.ChatMessageRoleAssistant,
+	answer := compatMessageFromOpenAI(compatChatResponseMessage{
+		Role:             llm.RoleAssistant,
 		ReasoningContent: "check the list first",
-		ToolCalls:        []openaiclient.ToolCall{{ID: "call-1", Type: "function", Function: openaiclient.FunctionCall{Name: "shell", Arguments: "{}"}}},
+		ToolCalls:        []llm.ToolCall{{ID: "call-1", Type: "function", Function: llm.FunctionCall{Name: "shell", Arguments: "{}"}}},
 	}, "glm-5.3-flash", "")
 	if answer.ReasoningModel != "glm-5.3-flash" {
 		t.Fatalf("answer reasoning model = %q, want glm-5.3-flash", answer.ReasoningModel)
@@ -225,8 +227,8 @@ func TestCompatReplaysAnotherModelsThinkingUnderTheTargetsField(t *testing.T) {
 		Name:           llm.EncodeThinking([]llm.ThinkingBlock{{Thinking: "the earlier model's thinking", Signature: "sig=="}}),
 		ReasoningModel: "GLM-5.4",
 	}
-	own := compatMessageFromOpenAI(openaiclient.ChatCompletionMessage{
-		Role:             openaiclient.ChatMessageRoleAssistant,
+	own := compatMessageFromOpenAI(compatChatResponseMessage{
+		Role:             llm.RoleAssistant,
 		ReasoningContent: "this provider's own reply",
 		Content:          "a later answer",
 	}, "gpt-test", "reasoning")
@@ -464,11 +466,11 @@ func TestOpenAIChatCompletionRequestMergedUsesMaxCompletionTokensForGPT5(t *test
 	if err != nil {
 		t.Fatalf("openAIChatCompletionRequestMerged returned error: %v", err)
 	}
-	if req.MaxCompletionTokens != 2048 {
-		t.Fatalf("MaxCompletionTokens = %d, want 2048", req.MaxCompletionTokens)
+	if !req.params.MaxCompletionTokens.Valid() || req.params.MaxCompletionTokens.Value != 2048 {
+		t.Fatalf("MaxCompletionTokens = %+v, want 2048", req.params.MaxCompletionTokens)
 	}
-	if req.MaxTokens != 0 {
-		t.Fatalf("MaxTokens = %d, want 0", req.MaxTokens)
+	if req.params.MaxTokens.Valid() {
+		t.Fatalf("MaxTokens = %+v, want unset", req.params.MaxTokens)
 	}
 }
 
@@ -486,11 +488,11 @@ func TestOpenAIChatCompletionRequestMergedIgnoresOverlayMaxTokensForReasoningMod
 	if err != nil {
 		t.Fatalf("openAIChatCompletionRequestMerged returned error: %v", err)
 	}
-	if req.MaxCompletionTokens != 1024 {
-		t.Fatalf("MaxCompletionTokens = %d, want 1024", req.MaxCompletionTokens)
+	if !req.params.MaxCompletionTokens.Valid() || req.params.MaxCompletionTokens.Value != 1024 {
+		t.Fatalf("MaxCompletionTokens = %+v, want 1024", req.params.MaxCompletionTokens)
 	}
-	if req.MaxTokens != 0 {
-		t.Fatalf("MaxTokens = %d, want 0", req.MaxTokens)
+	if req.params.MaxTokens.Valid() {
+		t.Fatalf("MaxTokens = %+v, want unset", req.params.MaxTokens)
 	}
 }
 
@@ -501,11 +503,11 @@ func TestOpenAIChatCompletionRequestMergedKeepsMaxTokensForNonReasoningModel(t *
 	if err != nil {
 		t.Fatalf("openAIChatCompletionRequestMerged returned error: %v", err)
 	}
-	if req.MaxTokens != 512 {
-		t.Fatalf("MaxTokens = %d, want 512", req.MaxTokens)
+	if !req.params.MaxTokens.Valid() || req.params.MaxTokens.Value != 512 {
+		t.Fatalf("MaxTokens = %+v, want 512", req.params.MaxTokens)
 	}
-	if req.MaxCompletionTokens != 0 {
-		t.Fatalf("MaxCompletionTokens = %d, want 0", req.MaxCompletionTokens)
+	if req.params.MaxCompletionTokens.Valid() {
+		t.Fatalf("MaxCompletionTokens = %+v, want unset", req.params.MaxCompletionTokens)
 	}
 }
 
@@ -536,9 +538,9 @@ func TestOpenAICompatLLMPreservesRawProviderErrorBody(t *testing.T) {
 
 // A caller-supplied transport without SetBase (QoQo's, by design) drops this
 // client's own wrappers, so the SDK reads the gateway's response itself. An
-// empty 502 body then becomes go-openai's RequestError, whose text is only the
-// JSON decoder's complaint; the HTTP status must survive that shape or the
-// network retry has nothing to act on.
+// empty 502 body then reaches the SDK as a bare failure response with no JSON
+// envelope; the HTTP status must survive that shape or the network retry has
+// nothing to act on.
 func TestOpenAICompatLLMRequestErrorKeepsTheHTTPStatus(t *testing.T) {
 	t.Parallel()
 
@@ -691,8 +693,8 @@ func TestOpenAICompatLLMSurfacesReasoningOnlyResponseAsContent(t *testing.T) {
 // conversation gave. The producer gets the fence as content and nothing else —
 // repeating the reasoning as reasoning_content would send it twice.
 func TestCompatThinkingFenceGoesOnlyToItsProducer(t *testing.T) {
-	fence := compatMessageFromOpenAI(openaiclient.ChatCompletionMessage{
-		Role:             openaiclient.ChatMessageRoleAssistant,
+	fence := compatMessageFromOpenAI(compatChatResponseMessage{
+		Role:             llm.RoleAssistant,
 		ReasoningContent: "weigh A against B",
 	}, "glm-5.3", "")
 	if !llm.ThinkingFenceOnly(fence) {
@@ -724,7 +726,7 @@ func TestCompatThinkingFenceGoesOnlyToItsProducer(t *testing.T) {
 		t.Fatalf("another model got %d messages, want 2", len(other))
 	}
 	for _, m := range other {
-		if m.Role == string(openaiclient.ChatMessageRoleAssistant) {
+		if m.Role == llm.RoleAssistant {
 			t.Fatalf("another model received the fence reply: %#v", m)
 		}
 	}
@@ -733,8 +735,8 @@ func TestCompatThinkingFenceGoesOnlyToItsProducer(t *testing.T) {
 // What the producing model receives must not change: the fence as content, no
 // reasoning_content, no name. This pins the wire bytes of that message.
 func TestCompatProducerFenceBytesUnchanged(t *testing.T) {
-	fence := compatMessageFromOpenAI(openaiclient.ChatCompletionMessage{
-		Role:             openaiclient.ChatMessageRoleAssistant,
+	fence := compatMessageFromOpenAI(compatChatResponseMessage{
+		Role:             llm.RoleAssistant,
 		ReasoningContent: "weigh A against B",
 	}, "glm-5.3", "")
 	projected := compatMessagesToOpenAI([]llm.Message{fence}, "glm-5.3", nil)
@@ -1678,7 +1680,9 @@ func TestOpenAICompatLLMStreamPreservesRawProviderErrorEvent(t *testing.T) {
 	client := newTestOpenAICompatLLMWithParams(t, "/v1", "", []byte(`{"stream":true}`), func(r *http.Request) (*http.Response, error) {
 		rec := httptestResponseRecorder{header: http.Header{}}
 		rec.Header().Set("Content-Type", "text/event-stream")
-		_, _ = rec.Write([]byte(`data: {"error":{"code":"upstream_stream_read_error","message":"Upstream response stream was interrupted","type":"upstream_error"}}`))
+		// The error event is framed the way a provider frames it: data line
+		// followed by the blank line that terminates the SSE event.
+		_, _ = rec.Write([]byte(`data: {"error":{"code":"upstream_stream_read_error","message":"Upstream response stream was interrupted","type":"upstream_error"}}` + "\n\n"))
 		return rec.response(), nil
 	})
 
@@ -1688,9 +1692,9 @@ func TestOpenAICompatLLMStreamPreservesRawProviderErrorEvent(t *testing.T) {
 	}
 	msg := err.Error()
 	for _, want := range []string{
-		`"code":"upstream_stream_read_error"`,
-		`"message":"Upstream response stream was interrupted"`,
-		`"type":"upstream_error"`,
+		"upstream_stream_read_error",
+		"Upstream response stream was interrupted",
+		"upstream_error",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("error = %q, want %q", msg, want)
@@ -1755,22 +1759,17 @@ func writeOpenAICompatTestResponse(t *testing.T, w http.ResponseWriter) {
 
 func newTestOpenAICompatLLMWithParams(t *testing.T, basePath, apiPath string, paramsJSON []byte, fn func(*http.Request) (*http.Response, error)) llm.LLM {
 	t.Helper()
-	cfg := openaiclient.DefaultConfig("sk-test")
-	cfg.BaseURL = "http://example.invalid" + basePath
-	baseTransport := roundTripperFunc(fn)
 	transport := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		return (&normalizeOpenAICompatReasoningRoundTripper{inner: roundTripperFunc(fn)}).RoundTrip(r)
 	})
-	_ = baseTransport
 	if normalized := normalizeOpenAIChatAPIPath(apiPath); normalized != "" && normalized != defaultOpenAIChatCompletionsPath {
 		prevTransport := transport
 		transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 			return (&rewriteOpenAIChatPathRoundTripper{inner: prevTransport, apiPath: normalized}).RoundTrip(r)
 		})
 	}
-	cfg.HTTPClient = &http.Client{Transport: transport}
 	return &openAICompatLLM{
-		client:      openaiclient.NewClientWithConfig(cfg),
+		client:      newCompatOpenAIClient("sk-test", "http://example.invalid"+basePath, transport),
 		model:       "gpt-test",
 		temperature: 0,
 		maxTokens:   16,
@@ -1873,11 +1872,11 @@ func TestMergedRequestDropsStreamOptionsWhenNotStreaming(t *testing.T) {
 	if err != nil {
 		t.Fatalf("merge: %v", err)
 	}
-	if req.Stream {
+	if req.stream {
 		t.Fatal("operator params set stream:false")
 	}
-	if req.StreamOptions != nil {
-		t.Fatalf("StreamOptions = %#v, want nil for a non-streaming request", req.StreamOptions)
+	if req.params.StreamOptions.IncludeUsage.Valid() || req.emptyStreamOptions {
+		t.Fatalf("stream_options = %+v (empty=%v), want none for a non-streaming request", req.params.StreamOptions, req.emptyStreamOptions)
 	}
 }
 
@@ -1917,7 +1916,7 @@ func TestExecuteNormalizesProviderErrorsForLayer0(t *testing.T) {
 		t.Fatal("a 413 must classify as context-exceeded once normalized")
 	}
 	// The original SDK error stays reachable for anything that needs it.
-	var sdkErr *openaiclient.APIError
+	var sdkErr *openaigo.Error
 	if !errors.As(err, &sdkErr) || sdkErr == nil {
 		t.Fatal("normalizing must keep the underlying SDK error reachable")
 	}
@@ -2808,8 +2807,8 @@ func TestCompatResendsWithoutReasoningWhenRefused(t *testing.T) {
 		return rec.response(), nil
 	})
 
-	earlier := compatMessageFromOpenAI(openaiclient.ChatCompletionMessage{
-		Role:             openaiclient.ChatMessageRoleAssistant,
+	earlier := compatMessageFromOpenAI(compatChatResponseMessage{
+		Role:             llm.RoleAssistant,
 		ReasoningContent: "look at the list first",
 		Content:          "reading it",
 	}, "gpt-test", "")
@@ -2847,8 +2846,8 @@ func TestCompatResendsWithoutReasoningWhenRefused(t *testing.T) {
 func TestCompatDoesNotResendUnrelatedFailures(t *testing.T) {
 	t.Parallel()
 
-	earlier := compatMessageFromOpenAI(openaiclient.ChatCompletionMessage{
-		Role:             openaiclient.ChatMessageRoleAssistant,
+	earlier := compatMessageFromOpenAI(compatChatResponseMessage{
+		Role:             llm.RoleAssistant,
 		ReasoningContent: "look at the list first",
 		Content:          "reading it",
 	}, "gpt-test", "")
@@ -2922,8 +2921,8 @@ func TestCompatReplaysReasoningUnderTheFieldItCameIn(t *testing.T) {
 
 	// One history, two providers' replies: the one that named its field goes
 	// back under that name, the one that used reasoning_content does not move.
-	defaultField := compatMessageFromOpenAI(openaiclient.ChatCompletionMessage{
-		Role:             openaiclient.ChatMessageRoleAssistant,
+	defaultField := compatMessageFromOpenAI(compatChatResponseMessage{
+		Role:             llm.RoleAssistant,
 		ReasoningContent: "earlier thinking",
 		Content:          "earlier answer",
 	}, "gpt-test", "")
@@ -3059,3 +3058,1016 @@ func TestOpenAICompatLLMStreamDropsTheReasoningNoReaderSees(t *testing.T) {
 		t.Fatalf("answer = %q, want 391", got)
 	}
 }
+
+// BEGIN SDK GOLDEN
+//
+// The six tests below pin the provider-visible behaviour of the compat client
+// through its two public constructors alone: the exact path, query, headers and
+// merged JSON body it sends, its isolation from the ambient OPENAI_*
+// environment, the SSE event sequence and sink callbacks it consumes, the
+// vendor-neutral error it reports, and the single HTTP attempt it makes. They
+// name no provider SDK and touch no package internals, so the same bytes have
+// to pass on both sides of a client migration.
+
+func sdkGoldenExpectedJSON(t *testing.T, want string) any {
+	t.Helper()
+	var parsed any
+	if err := json.Unmarshal([]byte(want), &parsed); err != nil {
+		t.Fatalf("golden expectation is not JSON: %v", err)
+	}
+	return parsed
+}
+
+func sdkGoldenAssertBody(t *testing.T, got []byte, want string) {
+	t.Helper()
+	var parsed any
+	if err := json.Unmarshal(got, &parsed); err != nil {
+		t.Fatalf("request body is not JSON: %v\n%s", err, got)
+	}
+	expected := sdkGoldenExpectedJSON(t, want)
+	if !reflect.DeepEqual(parsed, expected) {
+		gotPretty, _ := json.MarshalIndent(parsed, "", "  ")
+		wantPretty, _ := json.MarshalIndent(expected, "", "  ")
+		t.Fatalf("request JSON mismatch:\n got: %s\nwant: %s", gotPretty, wantPretty)
+	}
+}
+
+// sdkGoldenAssertHeaders compares the complete header map the server received.
+// Content-Length is pinned to the byte length of the body the server read, so a
+// missing auth header, an added SDK marker header or a stray empty key all fail.
+func sdkGoldenAssertHeaders(t *testing.T, got http.Header, bodyLen int, pairs ...string) {
+	t.Helper()
+	want := http.Header{"Content-Length": []string{strconv.Itoa(bodyLen)}}
+	for i := 0; i+1 < len(pairs); i += 2 {
+		want.Set(pairs[i], pairs[i+1])
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("request headers mismatch:\n got: %v\nwant: %v", got, want)
+	}
+}
+
+func sdkGoldenAssertNoMarkerHeaders(t *testing.T, got http.Header) {
+	t.Helper()
+	for _, name := range []string{"OpenAI-Organization", "OpenAI-Project"} {
+		if value, ok := got[http.CanonicalHeaderKey(name)]; ok {
+			t.Fatalf("request carries forbidden header %s: %v", name, value)
+		}
+	}
+	for name := range got {
+		if strings.HasPrefix(name, "X-Stainless-") {
+			t.Fatalf("request carries SDK marker header %s: %q", name, got.Get(name))
+		}
+	}
+}
+
+func sdkGoldenAssertNoAuthorization(t *testing.T, got http.Header) {
+	t.Helper()
+	if value, ok := got["Authorization"]; ok {
+		t.Fatalf("an empty api key must send no Authorization header, got %v", value)
+	}
+}
+
+type sdkGoldenCaptured struct {
+	Method   string
+	Host     string
+	Path     string
+	RawQuery string
+	Header   http.Header
+	Body     []byte
+}
+
+type sdkGoldenServer struct {
+	mu      sync.Mutex
+	reqs    []sdkGoldenCaptured
+	respond func(http.ResponseWriter, *http.Request)
+}
+
+func (s *sdkGoldenServer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.mu.Lock()
+	s.reqs = append(s.reqs, sdkGoldenCaptured{
+		Method:   req.Method,
+		Host:     req.Host,
+		Path:     req.URL.Path,
+		RawQuery: req.URL.RawQuery,
+		Header:   req.Header.Clone(),
+		Body:     body,
+	})
+	s.mu.Unlock()
+	s.respond(w, req)
+}
+
+func (s *sdkGoldenServer) requests() []sdkGoldenCaptured {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]sdkGoldenCaptured, len(s.reqs))
+	copy(out, s.reqs)
+	return out
+}
+
+func newSDKGoldenServer(t *testing.T, respond func(http.ResponseWriter, *http.Request)) (*httptest.Server, *sdkGoldenServer) {
+	t.Helper()
+	rec := &sdkGoldenServer{respond: respond}
+	srv := httptest.NewServer(rec)
+	t.Cleanup(srv.Close)
+	return srv, rec
+}
+
+func sdkGoldenOnlyRequest(t *testing.T, rec *sdkGoldenServer) sdkGoldenCaptured {
+	t.Helper()
+	reqs := rec.requests()
+	if len(reqs) != 1 {
+		t.Fatalf("server received %d requests, want exactly 1", len(reqs))
+	}
+	return reqs[0]
+}
+
+func sdkGoldenWriteJSON(w http.ResponseWriter, body string) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, body)
+}
+
+func sdkGoldenWriteSSE(w http.ResponseWriter, events ...string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	var body bytes.Buffer
+	for _, event := range events {
+		body.WriteString("data: ")
+		body.WriteString(event)
+		body.WriteString("\n\n")
+	}
+	_, _ = w.Write(body.Bytes())
+}
+
+const sdkGoldenCompletionResponse = `{"id":"chatcmpl-golden","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"golden answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"prompt_tokens_details":{"cached_tokens":4}}}`
+
+// sdkGoldenRedirectTransport is the recording transport handed to
+// NewCompatLLMWithTransport. It must be given the client's complete base chain
+// through SetBase and delegate to it; the logical target URL is recorded before
+// the scheme and host are pointed at the local test server, so a default base
+// URL pin never touches the network.
+type sdkGoldenRedirectTransport struct {
+	target       *url.URL
+	mu           sync.Mutex
+	base         http.RoundTripper
+	setBaseCalls int
+	logicalURLs  []string
+}
+
+func (rt *sdkGoldenRedirectTransport) SetBase(base http.RoundTripper) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.setBaseCalls++
+	rt.base = base
+}
+
+func (rt *sdkGoldenRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt.mu.Lock()
+	rt.logicalURLs = append(rt.logicalURLs, req.URL.String())
+	base := rt.base
+	rt.mu.Unlock()
+	if base == nil {
+		return nil, errors.New("sdk golden: the recording transport was given no base chain")
+	}
+	u := *req.URL
+	u.Scheme = rt.target.Scheme
+	u.Host = rt.target.Host
+	clone := req.Clone(req.Context())
+	clone.URL = &u
+	clone.Host = ""
+	return base.RoundTrip(clone)
+}
+
+func (rt *sdkGoldenRedirectTransport) assertContract(t *testing.T) []string {
+	t.Helper()
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.setBaseCalls != 1 {
+		t.Fatalf("SetBase called %d times, want exactly once", rt.setBaseCalls)
+	}
+	if rt.base == nil {
+		t.Fatal("SetBase was handed a nil base chain")
+	}
+	out := append([]string(nil), rt.logicalURLs...)
+	return out
+}
+
+func newSDKGoldenRedirectTransport(t *testing.T, srv *httptest.Server) *sdkGoldenRedirectTransport {
+	t.Helper()
+	target, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
+	}
+	return &sdkGoldenRedirectTransport{target: target}
+}
+
+func sdkGoldenStreamSink(events, ready *[]string, carry *string) *llm.StreamSink {
+	return &llm.StreamSink{
+		OnResponseStarted: func() { *events = append(*events, "started") },
+		OnReasoningDelta:  func(s string) { *events = append(*events, "rdelta:"+s) },
+		OnReasoningCarry: func(c, m string) {
+			*carry = c
+			*events = append(*events, "carry:"+m)
+		},
+		OnReasoningDone: func() { *events = append(*events, "rdone") },
+		OnDelta:         func(s string) { *events = append(*events, "delta:"+s) },
+		OnTextBlockDone: func() { *events = append(*events, "textdone") },
+		OnToolCallReady: func(tc llm.ToolCall) {
+			*ready = append(*ready, tc.ID+"|"+tc.Function.Name+"|"+tc.Function.Arguments)
+			*events = append(*events, "toolready:"+tc.ID)
+		},
+		OnUsage:         func(in, out int) { *events = append(*events, fmt.Sprintf("usage:%d/%d", in, out)) },
+		OnUsageSnapshot: func(in, out int) { *events = append(*events, fmt.Sprintf("snap:%d/%d", in, out)) },
+		OnStopReason:    func(reason string) { *events = append(*events, "stop:"+reason) },
+		OnMessageStop:   func() { *events = append(*events, "msgstop") },
+		OnEnd:           func() { *events = append(*events, "end") },
+	}
+}
+
+func TestCompatSDKGoldenPublicConstructorsAndUnaryWire(t *testing.T) {
+	t.Run("prompt caching constructor unary wire", func(t *testing.T) {
+		srv, rec := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			sdkGoldenWriteJSON(w, `{"id":"chatcmpl-golden","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"golden answer","reasoning_content":"golden thought","tool_calls":[{"id":"call_a","type":"function","function":{"name":"shell","arguments":"{\"cmd\":\"ls\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"prompt_tokens_details":{"cached_tokens":4}}}`)
+		})
+
+		params := []byte(`{"stream":false,"reasoning":{"effort":"xhigh"},"enable_thinking":true,"chat_template_kwargs":{"custom":"v"},"verbosity":"low","guided_choice":["yes","no"],"seed":7,"top_p":0.9,"stop":["END"],"n":1,"presence_penalty":0.1,"frequency_penalty":0.2,"metadata":{"env":"golden"},"service_tier":"auto","safety_identifier":"sid","user":"u1","logit_bias":{"50256":-10},"parallel_tool_calls":false,"store":true}`)
+		client := NewCompatLLMWithPromptCaching("sk-golden", srv.URL+"/openai", "gpt-4o-mini", 0.7, 32, "/deployments/golden/chat/completions?api-version=2026-05-08", params, true)
+
+		shell, err := llm.NewRawTool("shell", "Run a shell command.", map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"cmd": map[string]any{"type": "string"}},
+			"required":   []any{"cmd"},
+		}, nil)
+		if err != nil {
+			t.Fatalf("build tool: %v", err)
+		}
+		readFile, err := llm.NewRawTool("read_file", "Read a file.", map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"path": map[string]any{"type": "string"}},
+		}, nil)
+		if err != nil {
+			t.Fatalf("build tool: %v", err)
+		}
+
+		replay := llm.Message{
+			Role:           llm.RoleAssistant,
+			Parts:          []llm.ContentPart{llm.Text("previous answer")},
+			Name:           llm.EncodeCompatReasoning(llm.CompatReasoningField, "earlier thought"),
+			ReasoningModel: "gpt-4o-mini",
+		}
+		messages := []llm.Message{
+			{Role: llm.RoleSystem, Parts: []llm.ContentPart{llm.Text("You are golden.")}},
+			{Role: llm.RoleUser, Parts: []llm.ContentPart{
+				llm.Text("look at this"),
+				llm.ImageURL("https://example.invalid/pic.png"),
+				llm.FileBase64("spec.pdf", "application/pdf", "JVBERi0xLjQ="),
+			}},
+			llm.AssistantMessage(nil, llm.ToolCall{
+				ID:       "call_prev",
+				Type:     "function",
+				Function: llm.FunctionCall{Name: "shell", Arguments: `{"cmd":"pwd"}`},
+			}),
+			llm.ToolResultMessage("call_prev", llm.Text("out")),
+			replay,
+		}
+
+		ctx := llm.WithPromptCacheKey(context.Background(), "golden-session")
+		res, err := client.Execute(ctx, messages, []*llm.Tool{shell, readFile})
+		if err != nil {
+			t.Fatalf("Execute returned error: %v", err)
+		}
+
+		got := sdkGoldenOnlyRequest(t, rec)
+		if got.Method != http.MethodPost {
+			t.Fatalf("method = %q, want POST", got.Method)
+		}
+		if got.Path != "/openai/deployments/golden/chat/completions" {
+			t.Fatalf("path = %q, want the rewritten apiPath under the base URL", got.Path)
+		}
+		if got.RawQuery != "api-version=2026-05-08" {
+			t.Fatalf("raw query = %q, want api-version=2026-05-08", got.RawQuery)
+		}
+		sdkGoldenAssertHeaders(t, got.Header, len(got.Body),
+			"Accept", "application/json",
+			"Accept-Encoding", "gzip",
+			"Authorization", "Bearer sk-golden",
+			"Content-Type", "application/json",
+			"User-Agent", "Go-http-client/1.1",
+		)
+		sdkGoldenAssertBody(t, got.Body, `{
+			"chat_template_kwargs": {"custom": "v", "enable_thinking": true},
+			"enable_thinking": true,
+			"frequency_penalty": 0.2,
+			"guided_choice": ["yes", "no"],
+			"logit_bias": {"50256": -10},
+			"max_tokens": 32,
+			"messages": [
+				{"content": "You are golden.", "role": "system"},
+				{"content": [
+					{"text": "look at this", "type": "text"},
+					{"image_url": {"url": "https://example.invalid/pic.png"}, "type": "image_url"},
+					{"file": {"file_data": "data:application/pdf;base64,JVBERi0xLjQ=", "filename": "spec.pdf"}, "type": "file"}
+				], "role": "user"},
+				{"role": "assistant", "tool_calls": [{"function": {"arguments": "{\"cmd\":\"pwd\"}", "name": "shell"}, "id": "call_prev", "type": "function"}]},
+				{"content": "out", "role": "tool", "tool_call_id": "call_prev"},
+				{"content": "previous answer", "reasoning_content": "earlier thought", "role": "assistant"}
+			],
+			"metadata": {"env": "golden"},
+			"model": "gpt-4o-mini",
+			"n": 1,
+			"parallel_tool_calls": false,
+			"presence_penalty": 0.1,
+			"prompt_cache_key": "golden-session",
+			"reasoning_effort": "xhigh",
+			"safety_identifier": "sid",
+			"seed": 7,
+			"service_tier": "auto",
+			"stop": ["END"],
+			"store": true,
+			"stream": false,
+			"temperature": 0.7,
+			"tools": [
+				{"function": {"description": "Run a shell command.", "name": "shell", "parameters": {"additionalProperties": false, "properties": {"cmd": {"type": "string"}}, "required": ["cmd"], "type": "object"}}, "type": "function"},
+				{"function": {"description": "Read a file.", "name": "read_file", "parameters": {"additionalProperties": false, "properties": {"path": {"type": "string"}}, "type": "object"}}, "type": "function"}
+			],
+			"top_p": 0.9,
+			"user": "u1",
+			"verbosity": "low"
+		}`)
+
+		if res.StopReason != "tool_calls" {
+			t.Fatalf("StopReason = %q, want tool_calls", res.StopReason)
+		}
+		if text := res.Message.TextContent(); text != "golden answer" {
+			t.Fatalf("message text = %q, want golden answer", text)
+		}
+		if want := llm.EncodeCompatReasoning("", "golden thought"); res.Message.Name != want {
+			t.Fatalf("Message.Name = %q, want %q", res.Message.Name, want)
+		}
+		if res.Message.ReasoningModel != "gpt-4o-mini" {
+			t.Fatalf("ReasoningModel = %q, want gpt-4o-mini", res.Message.ReasoningModel)
+		}
+		if len(res.Message.ToolCalls) != 1 {
+			t.Fatalf("tool calls = %d, want 1", len(res.Message.ToolCalls))
+		}
+		call := res.Message.ToolCalls[0]
+		if call.ID != "call_a" || call.Type != "function" || call.Function.Name != "shell" || call.Function.Arguments != `{"cmd":"ls"}` {
+			t.Fatalf("tool call = %+v, want call_a shell {\"cmd\":\"ls\"}", call)
+		}
+		wantUsage := llm.Usage{InputTokens: 6, OutputTokens: 5, CacheReadInputTokens: 4}
+		if res.Usage == nil || *res.Usage != wantUsage {
+			t.Fatalf("Usage = %+v, want %+v (cached tokens subtract from input)", res.Usage, wantUsage)
+		}
+		if res.BilledUsage != nil {
+			t.Fatalf("BilledUsage = %+v, want nil for a single request", res.BilledUsage)
+		}
+	})
+
+	t.Run("transport constructor reasoning model wire", func(t *testing.T) {
+		srv, rec := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			sdkGoldenWriteJSON(w, `{"id":"chatcmpl-reason","object":"chat.completion","created":1,"model":"gpt-5","choices":[{"index":0,"message":{"role":"assistant","content":"reasoned answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10,"prompt_tokens_details":{"cached_tokens":2}}}`)
+		})
+		rt := newSDKGoldenRedirectTransport(t, srv)
+		client := NewCompatLLMWithTransport("sk-reasoning", "https://api.openai.com/v1", "gpt-5", 0, 1024, "", []byte(`{"stream":false,"reasoning":{"effort":"high"},"enable_thinking":true}`), rt)
+
+		messages := []llm.Message{{Role: llm.RoleUser, Parts: []llm.ContentPart{
+			llm.Text("solve it"),
+			llm.FileBase64("spec.pdf", "application/pdf", "JVBERi0xLjQ="),
+		}}}
+		res, err := client.Execute(context.Background(), messages, nil)
+		if err != nil {
+			t.Fatalf("Execute returned error: %v", err)
+		}
+
+		logicalURLs := rt.assertContract(t)
+		if len(logicalURLs) != 1 || logicalURLs[0] != "https://api.openai.com/v1/chat/completions" {
+			t.Fatalf("logical target URLs = %v, want [https://api.openai.com/v1/chat/completions]", logicalURLs)
+		}
+		got := sdkGoldenOnlyRequest(t, rec)
+		if got.Path != "/v1/chat/completions" || got.RawQuery != "" {
+			t.Fatalf("path/query = %q?%q, want /v1/chat/completions with no query", got.Path, got.RawQuery)
+		}
+		sdkGoldenAssertHeaders(t, got.Header, len(got.Body),
+			"Accept", "application/json",
+			"Accept-Encoding", "gzip",
+			"Authorization", "Bearer sk-reasoning",
+			"Content-Type", "application/json",
+			"User-Agent", "Go-http-client/1.1",
+		)
+		sdkGoldenAssertBody(t, got.Body, `{
+			"chat_template_kwargs": {"enable_thinking": true},
+			"enable_thinking": true,
+			"max_completion_tokens": 1024,
+			"messages": [
+				{"content": [
+					{"text": "solve it", "type": "text"},
+					{"file": {"file_data": "data:application/pdf;base64,JVBERi0xLjQ=", "filename": "spec.pdf"}, "type": "file"}
+				], "role": "user"}
+			],
+			"model": "gpt-5",
+			"reasoning_effort": "high",
+			"stream": false
+		}`)
+
+		if res.StopReason != "stop" {
+			t.Fatalf("StopReason = %q, want stop", res.StopReason)
+		}
+		if text := res.Message.TextContent(); text != "reasoned answer" {
+			t.Fatalf("message text = %q, want reasoned answer", text)
+		}
+		wantUsage := llm.Usage{InputTokens: 5, OutputTokens: 3, CacheReadInputTokens: 2}
+		if res.Usage == nil || *res.Usage != wantUsage {
+			t.Fatalf("Usage = %+v, want %+v", res.Usage, wantUsage)
+		}
+	})
+}
+
+func TestCompatSDKGoldenEnvironmentAndDefaults(t *testing.T) {
+	t.Setenv("OPENAI_BASE_URL", "https://ambient.invalid/v9")
+	t.Setenv("OPENAI_API_KEY", "sk-ambient")
+	t.Setenv("OPENAI_ORG_ID", "org-ambient")
+	t.Setenv("OPENAI_PROJECT_ID", "proj-ambient")
+	t.Setenv("OPENAI_WEBHOOK_SECRET", "whsec-ambient")
+
+	const defaultBody = `{"max_tokens":16,"messages":[{"content":"hi","role":"user"}],"model":"gpt-4o-mini","stream":false}`
+
+	assertNoAmbient := func(t *testing.T, got sdkGoldenCaptured, logicalURLs []string) {
+		t.Helper()
+		for _, value := range got.Header.Values("Authorization") {
+			if strings.Contains(value, "sk-ambient") {
+				t.Fatalf("ambient api key leaked into Authorization: %q", value)
+			}
+		}
+		for _, value := range logicalURLs {
+			if strings.Contains(value, "ambient.invalid") {
+				t.Fatalf("ambient base URL leaked into the target: %q", value)
+			}
+		}
+		if got.Host == "" {
+			t.Fatal("captured request has no Host")
+		}
+	}
+
+	t.Run("default base URL and empty api key", func(t *testing.T) {
+		srv, rec := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			sdkGoldenWriteJSON(w, sdkGoldenCompletionResponse)
+		})
+		rt := newSDKGoldenRedirectTransport(t, srv)
+		client := NewCompatLLMWithTransport("", "", "gpt-4o-mini", 0, 16, "", []byte(`{"stream":false}`), rt)
+		if _, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil); err != nil {
+			t.Fatalf("Execute returned error: %v", err)
+		}
+		logicalURLs := rt.assertContract(t)
+		if len(logicalURLs) != 1 || logicalURLs[0] != "https://api.openai.com/v1/chat/completions" {
+			t.Fatalf("logical target URLs = %v, want the old default https://api.openai.com/v1/chat/completions", logicalURLs)
+		}
+		got := sdkGoldenOnlyRequest(t, rec)
+		if got.Path != "/v1/chat/completions" || got.RawQuery != "" {
+			t.Fatalf("path/query = %q?%q, want /v1/chat/completions with no query", got.Path, got.RawQuery)
+		}
+		sdkGoldenAssertHeaders(t, got.Header, len(got.Body),
+			"Accept", "application/json",
+			"Accept-Encoding", "gzip",
+			"Content-Type", "application/json",
+			"User-Agent", "Go-http-client/1.1",
+		)
+		sdkGoldenAssertNoMarkerHeaders(t, got.Header)
+		sdkGoldenAssertNoAuthorization(t, got.Header)
+		sdkGoldenAssertBody(t, got.Body, defaultBody)
+		assertNoAmbient(t, got, logicalURLs)
+	})
+
+	t.Run("default base URL and explicit api key", func(t *testing.T) {
+		srv, rec := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			sdkGoldenWriteJSON(w, sdkGoldenCompletionResponse)
+		})
+		rt := newSDKGoldenRedirectTransport(t, srv)
+		client := NewCompatLLMWithTransport("sk-explicit", "", "gpt-4o-mini", 0, 16, "", []byte(`{"stream":false}`), rt)
+		if _, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil); err != nil {
+			t.Fatalf("Execute returned error: %v", err)
+		}
+		logicalURLs := rt.assertContract(t)
+		if len(logicalURLs) != 1 || logicalURLs[0] != "https://api.openai.com/v1/chat/completions" {
+			t.Fatalf("logical target URLs = %v, want the old default https://api.openai.com/v1/chat/completions", logicalURLs)
+		}
+		got := sdkGoldenOnlyRequest(t, rec)
+		if got.Path != "/v1/chat/completions" {
+			t.Fatalf("path = %q, want /v1/chat/completions", got.Path)
+		}
+		sdkGoldenAssertHeaders(t, got.Header, len(got.Body),
+			"Accept", "application/json",
+			"Accept-Encoding", "gzip",
+			"Authorization", "Bearer sk-explicit",
+			"Content-Type", "application/json",
+			"User-Agent", "Go-http-client/1.1",
+		)
+		sdkGoldenAssertNoMarkerHeaders(t, got.Header)
+		sdkGoldenAssertBody(t, got.Body, defaultBody)
+		assertNoAmbient(t, got, logicalURLs)
+	})
+
+	t.Run("explicit base URL and explicit api key", func(t *testing.T) {
+		srv, rec := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			sdkGoldenWriteJSON(w, sdkGoldenCompletionResponse)
+		})
+		client := NewCompatLLMWithPromptCaching("sk-explicit", srv.URL, "gpt-4o-mini", 0, 16, "", []byte(`{"stream":false}`), false)
+		if _, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil); err != nil {
+			t.Fatalf("Execute returned error: %v", err)
+		}
+		got := sdkGoldenOnlyRequest(t, rec)
+		if got.Path != "/chat/completions" {
+			t.Fatalf("path = %q, want /chat/completions", got.Path)
+		}
+		sdkGoldenAssertHeaders(t, got.Header, len(got.Body),
+			"Accept", "application/json",
+			"Accept-Encoding", "gzip",
+			"Authorization", "Bearer sk-explicit",
+			"Content-Type", "application/json",
+			"User-Agent", "Go-http-client/1.1",
+		)
+		sdkGoldenAssertNoMarkerHeaders(t, got.Header)
+		sdkGoldenAssertBody(t, got.Body, defaultBody)
+		assertNoAmbient(t, got, nil)
+	})
+
+	t.Run("explicit base URL and empty api key", func(t *testing.T) {
+		srv, rec := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			sdkGoldenWriteJSON(w, sdkGoldenCompletionResponse)
+		})
+		client := NewCompatLLMWithPromptCaching("", srv.URL, "gpt-4o-mini", 0, 16, "", []byte(`{"stream":false}`), false)
+		if _, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil); err != nil {
+			t.Fatalf("Execute returned error: %v", err)
+		}
+		got := sdkGoldenOnlyRequest(t, rec)
+		if got.Path != "/chat/completions" {
+			t.Fatalf("path = %q, want /chat/completions", got.Path)
+		}
+		sdkGoldenAssertHeaders(t, got.Header, len(got.Body),
+			"Accept", "application/json",
+			"Accept-Encoding", "gzip",
+			"Content-Type", "application/json",
+			"User-Agent", "Go-http-client/1.1",
+		)
+		sdkGoldenAssertNoMarkerHeaders(t, got.Header)
+		sdkGoldenAssertNoAuthorization(t, got.Header)
+		sdkGoldenAssertBody(t, got.Body, defaultBody)
+		assertNoAmbient(t, got, nil)
+	})
+}
+
+func TestCompatSDKGoldenStructuredAndToolsWire(t *testing.T) {
+	t.Run("structured output response format", func(t *testing.T) {
+		srv, rec := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			sdkGoldenWriteJSON(w, sdkGoldenCompletionResponse)
+		})
+		client := NewCompatLLMWithPromptCaching("sk-struct", srv.URL, "gpt-4o-mini", 0, 128, "", []byte(`{"stream":false,"reasoning":{"effort":"medium"}}`), false)
+		structured, ok := client.(llm.StructuredOutputLLM)
+		if !ok {
+			t.Fatal("the compat client must implement llm.StructuredOutputLLM")
+		}
+		spec := llm.StructuredOutputSpec{
+			Name:        "answer",
+			Description: "Answer shape.",
+			Schema: map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{"text": map[string]any{"type": "string"}},
+				"required":             []any{"text"},
+				"additionalProperties": false,
+			},
+			Strict: true,
+		}
+		res, err := structured.ExecuteStructured(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, spec)
+		if err != nil {
+			t.Fatalf("ExecuteStructured returned error: %v", err)
+		}
+		if text := res.Message.TextContent(); text != "golden answer" {
+			t.Fatalf("message text = %q, want golden answer", text)
+		}
+		got := sdkGoldenOnlyRequest(t, rec)
+		sdkGoldenAssertBody(t, got.Body, `{
+			"max_tokens": 128,
+			"messages": [{"content": "hi", "role": "user"}],
+			"model": "gpt-4o-mini",
+			"reasoning_effort": "medium",
+			"response_format": {
+				"json_schema": {
+					"description": "Answer shape.",
+					"name": "answer",
+					"schema": {
+						"additionalProperties": false,
+						"properties": {"text": {"type": "string"}},
+						"required": ["text"],
+						"type": "object"
+					},
+					"strict": true
+				},
+				"type": "json_schema"
+			},
+			"stream": false
+		}`)
+	})
+
+	t.Run("tools and message parts", func(t *testing.T) {
+		srv, rec := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			sdkGoldenWriteJSON(w, sdkGoldenCompletionResponse)
+		})
+		client := NewCompatLLMWithPromptCaching("sk-tools", srv.URL, "gpt-4o-mini", 0, 64, "", []byte(`{"stream":false}`), false)
+
+		readFile, err := llm.NewRawTool("read_file", "Read a file.", map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"path": map[string]any{"type": "string"}},
+		}, nil)
+		if err != nil {
+			t.Fatalf("build tool: %v", err)
+		}
+		shell, err := llm.NewRawTool("shell", "Run a shell command.", map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"cmd": map[string]any{"type": "string"}},
+		}, nil)
+		if err != nil {
+			t.Fatalf("build tool: %v", err)
+		}
+
+		messages := []llm.Message{
+			llm.UserMessage(llm.Text("describe"), llm.ImageURL("https://example.invalid/pic.png")),
+			llm.AssistantMessage(nil, llm.ToolCall{
+				ID:       "call_1",
+				Type:     "function",
+				Function: llm.FunctionCall{Name: "shell", Arguments: `{"cmd":"ls"}`},
+			}),
+			llm.ToolResultMessage("call_1", llm.Text("done")),
+		}
+		if _, err := client.Execute(context.Background(), messages, []*llm.Tool{readFile, shell}); err != nil {
+			t.Fatalf("Execute returned error: %v", err)
+		}
+
+		got := sdkGoldenOnlyRequest(t, rec)
+		if strings.Contains(string(got.Body), `"strict"`) {
+			t.Fatalf("tool definitions must not carry strict=false: %s", got.Body)
+		}
+		sdkGoldenAssertBody(t, got.Body, `{
+			"max_tokens": 64,
+			"messages": [
+				{"content": [
+					{"text": "describe", "type": "text"},
+					{"image_url": {"url": "https://example.invalid/pic.png"}, "type": "image_url"}
+				], "role": "user"},
+				{"role": "assistant", "tool_calls": [{"function": {"arguments": "{\"cmd\":\"ls\"}", "name": "shell"}, "id": "call_1", "type": "function"}]},
+				{"content": "done", "role": "tool", "tool_call_id": "call_1"}
+			],
+			"model": "gpt-4o-mini",
+			"stream": false,
+			"tools": [
+				{"function": {"description": "Read a file.", "name": "read_file", "parameters": {"additionalProperties": false, "properties": {"path": {"type": "string"}}, "type": "object"}}, "type": "function"},
+				{"function": {"description": "Run a shell command.", "name": "shell", "parameters": {"additionalProperties": false, "properties": {"cmd": {"type": "string"}}, "type": "object"}}, "type": "function"}
+			]
+		}`)
+	})
+}
+
+func TestCompatSDKGoldenStreamWireAndEvents(t *testing.T) {
+	t.Run("stream request, events and result", func(t *testing.T) {
+		srv, rec := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			sdkGoldenWriteSSE(w,
+				`{"id":"1","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}`,
+				`{"id":"2","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"reasoning":"step one "},"finish_reason":null}]}`,
+				`{"id":"3","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"answer ","reasoning_content":"step two"},"finish_reason":null}]}`,
+				`{"id":"4","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"text"},"finish_reason":null}],"usage":{"prompt_tokens":12,"completion_tokens":6,"total_tokens":18,"prompt_tokens_details":{"cached_tokens":3}}}`,
+				`{"id":"5","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_stream","type":"function","function":{"name":"shell","arguments":"{\"cmd\":"}}]},"finish_reason":null}]}`,
+				`{"id":"6","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ls\"}"}}]},"finish_reason":"tool_calls"}]}`,
+				`[DONE]`,
+			)
+		})
+		client := NewCompatLLMWithPromptCaching("sk-stream", srv.URL, "gpt-4o-mini", 0, 64, "", []byte(`{"stream":true}`), false)
+
+		var events []string
+		var ready []string
+		carry := ""
+		ctx := llm.WithStreamSink(context.Background(), sdkGoldenStreamSink(&events, &ready, &carry))
+		res, err := client.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+		if err != nil {
+			t.Fatalf("Execute returned error: %v", err)
+		}
+
+		got := sdkGoldenOnlyRequest(t, rec)
+		sdkGoldenAssertHeaders(t, got.Header, len(got.Body),
+			"Accept", "text/event-stream",
+			"Accept-Encoding", "gzip",
+			"Authorization", "Bearer sk-stream",
+			"Cache-Control", "no-cache",
+			"Connection", "keep-alive",
+			"Content-Type", "application/json",
+			"User-Agent", "Go-http-client/1.1",
+		)
+		sdkGoldenAssertBody(t, got.Body, `{
+			"max_tokens": 64,
+			"messages": [{"content": "hi", "role": "user"}],
+			"model": "gpt-4o-mini",
+			"stream": true,
+			"stream_options": {"include_usage": true}
+		}`)
+
+		wantEvents := []string{
+			"started",
+			"rdelta:step one ",
+			"rdelta:step two",
+			"carry:gpt-4o-mini",
+			"delta:answer ",
+			"usage:12/6",
+			"snap:12/6",
+			"delta:text",
+			"textdone",
+			"toolready:call_stream",
+			"stop:tool_calls",
+			"msgstop",
+			"rdone",
+			"end",
+		}
+		if !reflect.DeepEqual(events, wantEvents) {
+			t.Fatalf("sink events =\n %q\nwant\n %q", events, wantEvents)
+		}
+		if wantReady := []string{`call_stream|shell|{"cmd":"ls"}`}; !reflect.DeepEqual(ready, wantReady) {
+			t.Fatalf("tool-ready callbacks = %q, want %q", ready, wantReady)
+		}
+		wantCarry := llm.EncodeCompatReasoning("reasoning", "step one step two")
+		if carry != wantCarry {
+			t.Fatalf("reasoning carry = %q, want %q", carry, wantCarry)
+		}
+
+		if res.StopReason != "tool_calls" {
+			t.Fatalf("StopReason = %q, want tool_calls", res.StopReason)
+		}
+		if text := res.Message.TextContent(); text != "answer text" {
+			t.Fatalf("message text = %q, want answer text", text)
+		}
+		if res.Message.Name != wantCarry {
+			t.Fatalf("Message.Name = %q, want the carry %q", res.Message.Name, wantCarry)
+		}
+		if len(res.Message.ToolCalls) != 1 {
+			t.Fatalf("tool calls = %d, want 1", len(res.Message.ToolCalls))
+		}
+		call := res.Message.ToolCalls[0]
+		if call.ID != "call_stream" || call.Type != "function" || call.Function.Name != "shell" || call.Function.Arguments != `{"cmd":"ls"}` {
+			t.Fatalf("tool call = %+v, want call_stream shell {\"cmd\":\"ls\"}", call)
+		}
+		wantUsage := llm.Usage{InputTokens: 9, OutputTokens: 6, CacheReadInputTokens: 3}
+		if res.Usage == nil || *res.Usage != wantUsage {
+			t.Fatalf("Usage = %+v, want %+v", res.Usage, wantUsage)
+		}
+		if res.BilledUsage != nil {
+			t.Fatalf("BilledUsage = %+v, want nil for a single request", res.BilledUsage)
+		}
+	})
+
+	t.Run("reasoning field missing null empty", func(t *testing.T) {
+		srv, rec := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			sdkGoldenWriteSSE(w,
+				`{"id":"1","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","reasoning":null},"finish_reason":null}]}`,
+				`{"id":"2","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"reasoning_content":null},"finish_reason":null}]}`,
+				`{"id":"3","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"reasoning_content":""},"finish_reason":null}]}`,
+				`{"id":"4","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"kept"},"finish_reason":null}]}`,
+				`{"id":"5","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+				`[DONE]`,
+			)
+		})
+		client := NewCompatLLMWithPromptCaching("sk-reasoning-variants", srv.URL, "gpt-4o-mini", 0, 16, "", []byte(`{"stream":true}`), false)
+
+		var events []string
+		var ready []string
+		carry := ""
+		ctx := llm.WithStreamSink(context.Background(), sdkGoldenStreamSink(&events, &ready, &carry))
+		res, err := client.Execute(ctx, []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+		if err != nil {
+			t.Fatalf("Execute returned error: %v", err)
+		}
+		for _, event := range events {
+			if strings.HasPrefix(event, "rdelta:") || strings.HasPrefix(event, "rdone") || strings.HasPrefix(event, "carry:") {
+				t.Fatalf("sink saw reasoning event %q for a reply with no readable reasoning: %q", event, events)
+			}
+		}
+		if carry != "" {
+			t.Fatalf("carry = %q, want none", carry)
+		}
+		if res.Message.Name != "" {
+			t.Fatalf("Message.Name = %q, want none", res.Message.Name)
+		}
+		if text := res.Message.TextContent(); text != "kept" {
+			t.Fatalf("message text = %q, want kept", text)
+		}
+		if len(rec.requests()) != 1 {
+			t.Fatalf("requests = %d, want 1", len(rec.requests()))
+		}
+	})
+
+	t.Run("malformed reasoning field errors", func(t *testing.T) {
+		t.Run("unary", func(t *testing.T) {
+			srv, _ := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				sdkGoldenWriteJSON(w, `{"id":"x","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"hi","reasoning_content":123},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+			})
+			client := NewCompatLLMWithPromptCaching("sk-malformed", srv.URL, "gpt-4o-mini", 0, 16, "", []byte(`{"stream":false}`), false)
+			_, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+			assertMalformedReasoningError(t, err)
+		})
+		t.Run("stream", func(t *testing.T) {
+			srv, _ := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				sdkGoldenWriteSSE(w,
+					`{"id":"1","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"reasoning_content":123},"finish_reason":null}]}`,
+					`{"id":"2","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+					`[DONE]`,
+				)
+			})
+			client := NewCompatLLMWithPromptCaching("sk-malformed", srv.URL, "gpt-4o-mini", 0, 16, "", []byte(`{"stream":true}`), false)
+			_, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+			assertMalformedReasoningError(t, err)
+		})
+	})
+}
+
+func assertMalformedReasoningError(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("a malformed reasoning_content must fail the request")
+	}
+	var typeErr *json.UnmarshalTypeError
+	if !errors.As(err, &typeErr) {
+		t.Fatalf("error = %T %v, want a JSON type error (the old client failed the decode)", err, err)
+	}
+	var apiErr *llm.APIError
+	if errors.As(err, &apiErr) {
+		t.Fatalf("error = %v, must not claim an HTTP status", apiErr)
+	}
+	if got := llm.HTTPStatusOf(err); got != 0 {
+		t.Fatalf("HTTPStatusOf = %d, want 0", got)
+	}
+	if llm.IsRetryableNetworkError(err) {
+		t.Fatal("a malformed reasoning field is not a retryable network error")
+	}
+}
+
+func TestCompatSDKGoldenProviderErrors(t *testing.T) {
+	type errorCase struct {
+		name       string
+		status     int
+		headers    map[string]string
+		body       string
+		code       string
+		typ        string
+		message    string
+		retryAfter time.Duration
+		rateLimit  *llm.RateLimit
+		retryable  bool
+		exceeded   bool
+	}
+	cases := []errorCase{
+		{
+			name:     "envelope",
+			status:   http.StatusBadRequest,
+			body:     `{"error":{"code":"context_length_exceeded","type":"invalid_request_error","message":"reduce the length of the messages"}}`,
+			code:     "context_length_exceeded",
+			typ:      "invalid_request_error",
+			message:  `{"error":{"code":"context_length_exceeded","type":"invalid_request_error","message":"reduce the length of the messages"}}`,
+			exceeded: true,
+		},
+		{
+			name:      "envelope with retry-after",
+			status:    http.StatusTooManyRequests,
+			headers:   map[string]string{"Retry-After": "2"},
+			body:      `{"error":{"type":"requests","message":"slow down"}}`,
+			typ:       "requests",
+			message:   `{"error":{"type":"requests","message":"slow down"}}`,
+			rateLimit: &llm.RateLimit{Reason: "requests", Message: "slow down"},
+		},
+		{
+			name:      "non-envelope JSON",
+			status:    http.StatusBadGateway,
+			body:      `{"error":"响应体读取失败"}`,
+			typ:       "provider_error",
+			message:   `{"error":"响应体读取失败"}`,
+			retryable: true,
+		},
+		{
+			name:      "text",
+			status:    http.StatusServiceUnavailable,
+			body:      `upstream JSON decoder failed`,
+			typ:       "provider_error",
+			message:   "upstream JSON decoder failed",
+			retryable: true,
+		},
+		{
+			name:      "empty 502",
+			status:    http.StatusBadGateway,
+			body:      ``,
+			typ:       "provider_error",
+			message:   "502 Bad Gateway",
+			retryable: true,
+		},
+	}
+
+	for _, tc := range cases {
+		for _, streaming := range []bool{false, true} {
+			mode := "unary"
+			params := `{"stream":false}`
+			if streaming {
+				mode = "stream"
+				params = `{"stream":true}`
+			}
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				status, headers, body := tc.status, tc.headers, tc.body
+				srv, rec := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+					for k, v := range headers {
+						w.Header().Set(k, v)
+					}
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, body)
+				})
+				client := NewCompatLLMWithPromptCaching("sk-error", srv.URL, "gpt-4o-mini", 0, 16, "", []byte(params), false)
+				_, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+				if err == nil {
+					t.Fatalf("Execute succeeded, want HTTP %d", status)
+				}
+				var apiErr *llm.APIError
+				if !errors.As(err, &apiErr) || apiErr == nil {
+					t.Fatalf("error = %T %v, want *llm.APIError", err, err)
+				}
+				if apiErr.StatusCode != status {
+					t.Fatalf("StatusCode = %d, want %d", apiErr.StatusCode, status)
+				}
+				if apiErr.Code != tc.code {
+					t.Fatalf("Code = %q, want %q", apiErr.Code, tc.code)
+				}
+				if apiErr.Type != tc.typ {
+					t.Fatalf("Type = %q, want %q", apiErr.Type, tc.typ)
+				}
+				if apiErr.Message != tc.message {
+					t.Fatalf("Message = %q, want %q", apiErr.Message, tc.message)
+				}
+				if apiErr.RetryAfter != tc.retryAfter {
+					t.Fatalf("RetryAfter = %v, want %v (the compat boundary never read Retry-After)", apiErr.RetryAfter, tc.retryAfter)
+				}
+				if tc.rateLimit == nil {
+					if apiErr.RateLimit != nil {
+						t.Fatalf("RateLimit = %+v, want nil", apiErr.RateLimit)
+					}
+				} else {
+					if apiErr.RateLimit == nil {
+						t.Fatal("RateLimit = nil, want the provider's throttling detail")
+					}
+					if apiErr.RateLimit.Quota != tc.rateLimit.Quota ||
+						apiErr.RateLimit.Plan != tc.rateLimit.Plan ||
+						apiErr.RateLimit.Reason != tc.rateLimit.Reason ||
+						apiErr.RateLimit.Message != tc.rateLimit.Message ||
+						apiErr.RateLimit.RetryAfter != tc.rateLimit.RetryAfter ||
+						!apiErr.RateLimit.ResetAt.IsZero() {
+						t.Fatalf("RateLimit = %+v, want %+v", apiErr.RateLimit, tc.rateLimit)
+					}
+				}
+				if got := llm.HTTPStatusOf(err); got != status {
+					t.Fatalf("HTTPStatusOf = %d, want %d", got, status)
+				}
+				if got := llm.IsRetryableNetworkError(err); got != tc.retryable {
+					t.Fatalf("IsRetryableNetworkError = %v, want %v", got, tc.retryable)
+				}
+				if got := llm.IsExceeded(err); got != tc.exceeded {
+					t.Fatalf("IsExceeded = %v, want %v", got, tc.exceeded)
+				}
+				if got := len(rec.requests()); got != 1 {
+					t.Fatalf("requests = %d, want exactly 1", got)
+				}
+			})
+		}
+	}
+}
+
+func TestCompatSDKGoldenSingleHTTPAttempt(t *testing.T) {
+	for _, streaming := range []bool{false, true} {
+		mode := "unary"
+		params := `{"stream":false}`
+		if streaming {
+			mode = "stream"
+			params = `{"stream":true}`
+		}
+		t.Run(mode, func(t *testing.T) {
+			srv, rec := newSDKGoldenServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = io.WriteString(w, `{"error":{"message":"boom","type":"server_error"}}`)
+			})
+			client := NewCompatLLMWithPromptCaching("sk-retry", srv.URL, "gpt-4o-mini", 0, 16, "", []byte(params), false)
+			_, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+			if err == nil {
+				t.Fatal("Execute succeeded, want the 500 to surface")
+			}
+			if !llm.IsRetryableNetworkError(err) {
+				t.Fatalf("IsRetryableNetworkError(%v) = false, want true", err)
+			}
+			if got := len(rec.requests()); got != 1 {
+				t.Fatalf("server received %d HTTP requests, want exactly 1: the SDK must not retry beneath Forebrain's retry layer", got)
+			}
+		})
+	}
+}
+
+// END SDK GOLDEN

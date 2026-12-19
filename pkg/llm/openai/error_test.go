@@ -2,7 +2,6 @@ package openai
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,29 +12,62 @@ import (
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	openaigo "github.com/openai/openai-go"
-	openaiclient "github.com/sashabaranov/go-openai"
+	"github.com/openai/openai-go/option"
 )
 
-// wrappedErr unwraps to a typed-nil error, reproducing what go-openai's stream
-// reader can surface when an endpoint returns a non-SSE body: errors.As matches
-// the concrete pointer type but leaves the target nil.
+// wrappedErr unwraps to a typed-nil error, reproducing what an SDK error
+// wrapper can surface when errors.As matches the concrete pointer type but
+// leaves the target nil.
 type wrappedErr struct{ inner error }
 
 func (w wrappedErr) Error() string { return "wrapped" }
 func (w wrappedErr) Unwrap() error { return w.inner }
 
+// officialChatCompletionError drives one real official-SDK request against a
+// local server answering status and body, returning the SDK error. It is the
+// HTTP-level way the old go-openai RequestError cases are reproduced now that
+// the compat path speaks the official SDK.
+func officialChatCompletionError(t *testing.T, status int, body string) error {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(server.Close)
+
+	client := openaigo.NewClient(
+		option.WithBaseURL(server.URL+"/v1/"),
+		option.WithAPIKey("test-token"),
+		option.WithMaxRetries(0),
+	)
+	_, err := client.Chat.Completions.New(context.Background(), openaigo.ChatCompletionNewParams{
+		Model:    "gpt-test",
+		Messages: []openaigo.ChatCompletionMessageParamUnion{openaigo.UserMessage("hi")},
+	})
+	if err == nil {
+		t.Fatalf("the %d response must surface as an error", status)
+	}
+	return err
+}
+
 func TestNormalizeErrorMapsCompatAPIError(t *testing.T) {
 	t.Parallel()
 
-	in := &openaiclient.APIError{
-		HTTPStatusCode: http.StatusRequestEntityTooLarge,
-		Code:           "context_length_exceeded",
-		Type:           "invalid_request_error",
-		Message:        "This model's maximum context length is 8192 tokens",
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = io.WriteString(w, `{"error":{"code":"context_length_exceeded","type":"invalid_request_error","message":"This model's maximum context length is 8192 tokens"}}`)
+	}))
+	defer server.Close()
+
+	client := NewCompatLLMWithPromptCaching("sk-test", server.URL, "gpt-4o-mini", 0, 16, "", []byte(`{"stream":false}`), false)
+	_, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err == nil {
+		t.Fatal("a 413 response must fail the call")
 	}
 	var got *llm.APIError
-	if !errors.As(normalizeError(in), &got) || got == nil {
-		t.Fatal("a go-openai APIError must normalize to *llm.APIError")
+	if !errors.As(err, &got) || got == nil {
+		t.Fatalf("a compat HTTP error must normalize to *llm.APIError, got %T: %v", err, err)
 	}
 	if got.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("StatusCode = %d, want 413", got.StatusCode)
@@ -46,12 +78,15 @@ func TestNormalizeErrorMapsCompatAPIError(t *testing.T) {
 	if got.Type != "invalid_request_error" {
 		t.Fatalf("Type = %q", got.Type)
 	}
-	if got.Message != in.Message {
-		t.Fatalf("Message = %q", got.Message)
+	// The compat transport folds the whole provider body into the message, so
+	// the raw body is what a reader sees.
+	wantMessage := `{"error":{"code":"context_length_exceeded","type":"invalid_request_error","message":"This model's maximum context length is 8192 tokens"}}`
+	if got.Message != wantMessage {
+		t.Fatalf("Message = %q, want the raw provider body %q", got.Message, wantMessage)
 	}
 	// The classifier this feeds must reach the same verdict it did when it
 	// type-asserted the SDK error directly.
-	if !llm.IsExceeded(normalizeError(in)) {
+	if !llm.IsExceeded(err) {
 		t.Fatal("a normalized context-length error must still classify as exceeded")
 	}
 }
@@ -80,105 +115,100 @@ func TestNormalizeErrorMapsResponsesError(t *testing.T) {
 	}
 }
 
+// A failure body the provider did not write as the JSON error envelope — an
+// empty 502 body, a raw text body, a non-envelope JSON body — still carries
+// its HTTP status on the official SDK error, and the compat boundary must keep
+// it: the network retry and the stream-failure classifier both act on it.
 func TestNormalizeErrorMapsCompatRequestError(t *testing.T) {
 	t.Parallel()
 
-	// go-openai builds a RequestError when a failure body is not its JSON
-	// error envelope. An empty 502 body is the shape a gateway proxy sends;
-	// the decoder's complaint is all the SDK keeps of it, and the HTTP status
-	// is the one fact the classifiers above need.
-	var decoded any
-	emptyBodyErr := json.Unmarshal(nil, &decoded)
-	if emptyBodyErr == nil {
-		t.Fatal("decoding an empty body must fail, to mirror go-openai's RequestError")
+	t.Run("empty 502 body", func(t *testing.T) {
+		t.Parallel()
+		err := officialChatCompletionError(t, http.StatusBadGateway, "")
+		var respErr *openaigo.Error
+		if !errors.As(err, &respErr) || respErr.StatusCode != http.StatusBadGateway {
+			t.Fatalf("SDK error = %T (%v), want a 502 *openaigo.Error", err, err)
+		}
+		got := normalizeCompatError(err)
+		var apiErr *llm.APIError
+		if !errors.As(got, &apiErr) || apiErr == nil {
+			t.Fatalf("a 502 must normalize to *llm.APIError, got %T", got)
+		}
+		if apiErr.StatusCode != http.StatusBadGateway {
+			t.Fatalf("StatusCode = %d, want 502", apiErr.StatusCode)
+		}
+		if apiErr.Message != "" {
+			t.Fatalf("Message = %q, want empty: the provider wrote no sentence", apiErr.Message)
+		}
+		if !llm.IsRetryableNetworkError(got) {
+			t.Fatal("a 502 that arrived without its JSON envelope must still be retried as server trouble")
+		}
+		if cause := llm.ClassifyStreamFailure(got, llm.StreamProgressSnapshot{}); cause != llm.CauseServerError {
+			t.Fatalf("ClassifyStreamFailure = %q, want %q: the status must outrank the decoder error", cause, llm.CauseServerError)
+		}
+		if explained := llm.ExplainError(got); !strings.Contains(explained, "having trouble on its side (HTTP 502 Bad Gateway)") {
+			t.Fatalf("ExplainError = %q, want the provider-down sentence", explained)
+		}
+	})
+
+	t.Run("raw text body", func(t *testing.T) {
+		t.Parallel()
+		err := officialChatCompletionError(t, http.StatusBadGateway, "upstream JSON decoder failed")
+		got := normalizeCompatError(err)
+		var apiErr *llm.APIError
+		if !errors.As(got, &apiErr) || apiErr == nil {
+			t.Fatalf("a text failure body must normalize to *llm.APIError, got %T", got)
+		}
+		if apiErr.StatusCode != http.StatusBadGateway {
+			t.Fatalf("StatusCode = %d, want 502", apiErr.StatusCode)
+		}
+		if !llm.IsRetryableNetworkError(got) {
+			t.Fatal("a 502 with a text body must still be retried as server trouble")
+		}
+	})
+
+	t.Run("provider envelope message", func(t *testing.T) {
+		t.Parallel()
+		err := officialChatCompletionError(t, http.StatusBadGateway, `{"error":{"message":"upstream JSON decoder failed","type":"provider_error"}}`)
+		got := normalizeCompatError(err)
+		var apiErr *llm.APIError
+		if !errors.As(got, &apiErr) || apiErr == nil {
+			t.Fatalf("an envelope must normalize to *llm.APIError, got %T", got)
+		}
+		if apiErr.Message != "upstream JSON decoder failed" {
+			t.Fatalf("Message = %q, want the provider's sentence", apiErr.Message)
+		}
+		if apiErr.Type != "provider_error" {
+			t.Fatalf("Type = %q, want provider_error", apiErr.Type)
+		}
+	})
+}
+
+// A failure body that is JSON but not the OpenAI error envelope — the QoQo
+// gateway's {"error":"响应体读取失败"} — still carries its HTTP status. The
+// official SDK reads the error field off the body and keeps the status even
+// when that field is a string rather than the envelope object; normalizeCompatError
+// must keep both, because losing the status turns a 502 into a status-less bad
+// request the network retry gives up on without spending its budget.
+func TestNormalizeErrorKeepsStatusOfNonEnvelopeJSONBody(t *testing.T) {
+	t.Parallel()
+
+	err := officialChatCompletionError(t, http.StatusBadGateway, `{"error":"响应体读取失败"}`)
+	var respErr *openaigo.Error
+	if !errors.As(err, &respErr) || respErr.StatusCode != http.StatusBadGateway {
+		t.Fatalf("SDK error = %T (%v), want a 502 *openaigo.Error", err, err)
 	}
-	in := &openaiclient.RequestError{
-		HTTPStatusCode: http.StatusBadGateway,
-		HTTPStatus:     "502 Bad Gateway",
-		Err:            emptyBodyErr,
-	}
-	got := normalizeError(in)
+
+	got := normalizeCompatError(err)
 	var apiErr *llm.APIError
 	if !errors.As(got, &apiErr) || apiErr == nil {
-		t.Fatalf("a go-openai RequestError must normalize to *llm.APIError, got %T", got)
+		t.Fatalf("normalizeCompatError must produce *llm.APIError, got %T", got)
 	}
 	if apiErr.StatusCode != http.StatusBadGateway {
 		t.Fatalf("StatusCode = %d, want 502", apiErr.StatusCode)
 	}
-	if apiErr.Message != "" {
-		t.Fatalf("Message = %q, want empty: the provider wrote no sentence", apiErr.Message)
-	}
-	if !llm.IsRetryableNetworkError(got) {
-		t.Fatal("a 502 that arrived without its JSON envelope must still be retried as server trouble")
-	}
-	if cause := llm.ClassifyStreamFailure(got, llm.StreamProgressSnapshot{}); cause != llm.CauseServerError {
-		t.Fatalf("ClassifyStreamFailure = %q, want %q: the status must outrank the decoder error", cause, llm.CauseServerError)
-	}
-	if explained := llm.ExplainError(got); !strings.Contains(explained, "having trouble on its side (HTTP 502 Bad Gateway)") {
-		t.Fatalf("ExplainError = %q, want the provider-down sentence", explained)
-	}
-
-	// A body the SDK could not decode is the provider's own text, not the
-	// decoder's message.
-	htmlErr := json.Unmarshal([]byte("<html>bad gateway</html>"), &decoded)
-	if htmlErr == nil {
-		t.Fatal("decoding a markup body must fail, to mirror go-openai's RequestError")
-	}
-	withBody := &openaiclient.RequestError{
-		HTTPStatusCode: http.StatusBadGateway,
-		HTTPStatus:     "502 Bad Gateway",
-		Err:            htmlErr,
-		Body:           []byte("upstream JSON decoder failed"),
-	}
-	var bodyErr *llm.APIError
-	if !errors.As(normalizeError(withBody), &bodyErr) || bodyErr == nil {
-		t.Fatal("a RequestError carrying a body must normalize too")
-	}
-	if bodyErr.Message != "upstream JSON decoder failed" {
-		t.Fatalf("Message = %q, want the raw provider body", bodyErr.Message)
-	}
-}
-
-// A failure body that is JSON but not the OpenAI error envelope — the QoQo
-// gateway's {"error":"响应体读取失败"} — still carries its HTTP status. go-openai
-// builds a RequestError for it and, because the envelope decode allocated a
-// zero-value inner *APIError before failing, attaches that inner error as the
-// RequestError's Unwrap. normalizeError must read the RequestError's status, not
-// the inner zero one: losing it turns a 502 into a status-less bad request the
-// network retry gives up on without spending its budget. This drives the real
-// SDK against a live 502 so the guard tracks go-openai's actual error shape.
-func TestNormalizeErrorKeepsStatusOfNonEnvelopeJSONBody(t *testing.T) {
-	t.Parallel()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadGateway)
-		_, _ = w.Write([]byte(`{"error":"响应体读取失败"}`))
-	}))
-	defer srv.Close()
-
-	cfg := openaiclient.DefaultConfig("test-token")
-	cfg.BaseURL = srv.URL
-	_, err := openaiclient.NewClientWithConfig(cfg).CreateChatCompletion(context.Background(),
-		openaiclient.ChatCompletionRequest{
-			Model:    "auto",
-			Messages: []openaiclient.ChatCompletionMessage{{Role: "user", Content: "hi"}},
-		})
-	if err == nil {
-		t.Fatal("the 502 must surface as an error")
-	}
-	var reqErr *openaiclient.RequestError
-	if !errors.As(err, &reqErr) || reqErr.HTTPStatusCode != http.StatusBadGateway {
-		t.Fatalf("SDK error = %T (%v), want a 502 RequestError", err, err)
-	}
-
-	got := normalizeError(err)
-	var apiErr *llm.APIError
-	if !errors.As(got, &apiErr) || apiErr == nil {
-		t.Fatalf("normalizeError must produce *llm.APIError, got %T", got)
-	}
-	if apiErr.StatusCode != http.StatusBadGateway {
-		t.Fatalf("StatusCode = %d, want 502: the RequestError's status must outrank the inner zero APIError", apiErr.StatusCode)
+	if apiErr.Code != "" {
+		t.Fatalf("Code = %q, want empty: the body carried no provider code", apiErr.Code)
 	}
 	if !llm.IsRetryableNetworkError(got) {
 		t.Fatal("a 502 with a non-envelope JSON body must still be retried as server trouble")
@@ -191,35 +221,52 @@ func TestNormalizeErrorKeepsStatusOfNonEnvelopeJSONBody(t *testing.T) {
 func TestNormalizeErrorLeavesForeignErrorsAlone(t *testing.T) {
 	t.Parallel()
 
-	if normalizeError(nil) != nil {
-		t.Fatal("nil must stay nil")
-	}
-	plain := errors.New("connection refused")
-	if got := normalizeError(plain); got != plain {
-		t.Fatalf("a non-SDK error must pass through untouched, got %#v", got)
-	}
-	// errors.As matches the SDK pointer type but leaves it nil; normalizing
-	// must not dereference it or claim a status it never saw.
-	var typedNil *openaiclient.APIError
-	in := wrappedErr{inner: typedNil}
-	if got := normalizeError(in); got != error(in) {
-		t.Fatalf("a typed-nil SDK error must pass through untouched, got %#v", got)
+	for name, normalize := range map[string]func(error) error{
+		"responses": normalizeError,
+		"compat":    normalizeCompatError,
+	} {
+		if normalize(nil) != nil {
+			t.Fatalf("%s: nil must stay nil", name)
+		}
+		plain := errors.New("connection refused")
+		if got := normalize(plain); got != plain {
+			t.Fatalf("%s: a non-SDK error must pass through untouched, got %#v", name, got)
+		}
+		// errors.As matches the SDK pointer type but leaves it nil; normalizing
+		// must not dereference it or claim a status it never saw.
+		var typedNil *openaigo.Error
+		in := wrappedErr{inner: typedNil}
+		if got := normalize(in); got != error(in) {
+			t.Fatalf("%s: a typed-nil SDK error must pass through untouched, got %#v", name, got)
+		}
 	}
 }
 
-func TestCodeStringOnlyKeepsRealCodes(t *testing.T) {
+func TestCompatProviderErrorCodeOnlyKeepsStringCodes(t *testing.T) {
 	t.Parallel()
 
-	if got := codeString("context_length_exceeded"); got != "context_length_exceeded" {
-		t.Fatalf("codeString(string) = %q", got)
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"string code", `{"message":"m","code":"context_length_exceeded"}`, "context_length_exceeded"},
+		{"numeric code", `{"message":"m","code":502}`, ""},
+		{"null code", `{"message":"m","code":null}`, ""},
+		{"bool code", `{"message":"m","code":true}`, ""},
+		{"object code", `{"message":"m","code":{"x":1}}`, ""},
+		{"missing code", `{"message":"m"}`, ""},
+		{"empty raw", ``, ""},
+		{"non-object raw", `"响应体读取失败"`, ""},
 	}
-	// go-openai types Code as any, so a numeric code is possible; it carries no
-	// code semantics to preserve.
-	if got := codeString(429); got != "" {
-		t.Fatalf("codeString(int) = %q, want empty", got)
-	}
-	if got := codeString(nil); got != "" {
-		t.Fatalf("codeString(nil) = %q, want empty", got)
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := compatProviderErrorCode(tc.raw); got != tc.want {
+				t.Fatalf("compatProviderErrorCode(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -302,15 +349,27 @@ func TestResponsesRateLimitUsesRetryAfterHeader(t *testing.T) {
 	}
 }
 
+// The compat boundary reads the throttling detail out of the provider's
+// message and deliberately never from the Retry-After header: its
+// llm.APIError.RetryAfter stays zero even when the provider sent one. The
+// Responses boundary keeps filling it (see the two responses tests above).
 func TestNormalizeErrorAttachesRateLimitFromCompatError(t *testing.T) {
 	t.Parallel()
 
-	in := &openaiclient.APIError{
-		HTTPStatusCode: http.StatusTooManyRequests,
-		Type:           "insufficient_quota",
-		Message:        `{"error":{"type":"insufficient_quota","message":"You exceeded your current quota"}}`,
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "3")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":{"type":"insufficient_quota","message":"You exceeded your current quota"}}`)
+	}))
+	defer server.Close()
+
+	client := NewCompatLLMWithPromptCaching("sk-test", server.URL, "gpt-4o-mini", 0, 16, "", []byte(`{"stream":false}`), false)
+	_, err := client.Execute(context.Background(), []llm.Message{llm.UserMessage(llm.Text("hi"))}, nil)
+	if err == nil {
+		t.Fatal("a 429 response must fail the call")
 	}
-	limit := llm.RateLimitFromError(normalizeError(in))
+	limit := llm.RateLimitFromError(err)
 	if limit == nil {
 		t.Fatal("a compat 429 must carry rate limit detail")
 	}
@@ -319,5 +378,15 @@ func TestNormalizeErrorAttachesRateLimitFromCompatError(t *testing.T) {
 	}
 	if limit.Message != "You exceeded your current quota" {
 		t.Errorf("message = %q, want the provider's sentence", limit.Message)
+	}
+	if limit.Reason != "insufficient_quota" {
+		t.Errorf("reason = %q, want insufficient_quota", limit.Reason)
+	}
+	var apiErr *llm.APIError
+	if !errors.As(err, &apiErr) || apiErr == nil {
+		t.Fatalf("error = %T %v, want *llm.APIError", err, err)
+	}
+	if apiErr.RetryAfter != 0 {
+		t.Errorf("RetryAfter = %v, want zero: the compat boundary never read the header", apiErr.RetryAfter)
 	}
 }

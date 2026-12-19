@@ -18,15 +18,23 @@ import (
 	"sync"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
-	openaiclient "github.com/sashabaranov/go-openai"
+	openaigo "github.com/openai/openai-go"
+	"github.com/openai/openai-go/option"
+	"github.com/openai/openai-go/packages/param"
+	"github.com/openai/openai-go/packages/respjson"
+	"github.com/openai/openai-go/shared"
 )
 
 const (
 	defaultOpenAIChatModel           = "gpt-4o-mini"
 	DefaultMaxCompletionTokens       = 8192
 	defaultOpenAIChatCompletionsPath = "/chat/completions"
-	openAIReasoningCarryPrefix       = "!!FOREBRAIN_RCv1!!"
-	providerErrorBodyLimit           = 1 << 20
+	// defaultOpenAICompatBaseURL is the base URL an empty baseURL argument has
+	// always meant: the old client pinned it, so the ambient OPENAI_BASE_URL
+	// never reached this boundary.
+	defaultOpenAICompatBaseURL = "https://api.openai.com/v1"
+	openAIReasoningCarryPrefix = "!!FOREBRAIN_RCv1!!"
+	providerErrorBodyLimit     = 1 << 20
 )
 
 var errOpenAINoChoices = errors.New("openai: response contained no choices")
@@ -44,7 +52,7 @@ func publishReasoningCarry(sink *llm.StreamSink, carry, model string) {
 }
 
 type openAICompatLLM struct {
-	client      *openaiclient.Client
+	client      openaigo.Client
 	model       string
 	temperature float32
 	maxTokens   int
@@ -77,31 +85,23 @@ func newCompatLLM(apiKey, baseURL, model string, temperature float32, maxTokens 
 		model = defaultOpenAIChatModel
 	}
 	topVal, topOK := topLevelEnableThinkingFromParamsJSON(paramsJSON)
-	cfg := openaiclient.DefaultConfig(apiKey)
-	if baseURL != "" {
-		cfg.BaseURL = baseURL
+	var transport http.RoundTripper = http.DefaultTransport
+	transport = llm.WrapHTTPTransport(transport)
+	transport = &normalizeOpenAICompatReasoningRoundTripper{inner: transport}
+	transport = &compatNativeMediaRoundTripper{inner: transport}
+	if normalized := normalizeOpenAIChatAPIPath(apiPath); normalized != "" && normalized != defaultOpenAIChatCompletionsPath {
+		transport = &rewriteOpenAIChatPathRoundTripper{inner: transport, apiPath: normalized}
 	}
-	if hc, ok := cfg.HTTPClient.(*http.Client); ok {
-		if hc.Transport == nil {
-			hc.Transport = http.DefaultTransport
-		}
-		hc.Transport = llm.WrapHTTPTransport(hc.Transport)
-		hc.Transport = &normalizeOpenAICompatReasoningRoundTripper{inner: hc.Transport}
-		hc.Transport = &compatNativeMediaRoundTripper{inner: hc.Transport}
-		if normalized := normalizeOpenAIChatAPIPath(apiPath); normalized != "" && normalized != defaultOpenAIChatCompletionsPath {
-			hc.Transport = &rewriteOpenAIChatPathRoundTripper{inner: hc.Transport, apiPath: normalized}
-		}
-		hc.Transport = &enableThinkingChatRoundTripper{inner: hc.Transport, staticVal: topVal, staticOK: topOK}
-		if promptCaching {
-			hc.Transport = &openAIPromptCacheKeyRoundTripper{inner: hc.Transport}
-		}
-		hc.Transport = &llm.CacheUsageTransport{Next: hc.Transport}
-		if extra != nil {
-			hc.Transport = roundTripperWithBase(extra, hc.Transport)
-		}
+	transport = &enableThinkingChatRoundTripper{inner: transport, staticVal: topVal, staticOK: topOK}
+	if promptCaching {
+		transport = &openAIPromptCacheKeyRoundTripper{inner: transport}
+	}
+	transport = &llm.CacheUsageTransport{Next: transport}
+	if extra != nil {
+		transport = roundTripperWithBase(extra, transport)
 	}
 	return &openAICompatLLM{
-		client:      openaiclient.NewClientWithConfig(cfg),
+		client:      newCompatOpenAIClient(apiKey, baseURL, transport),
 		model:       model,
 		temperature: temperature,
 		maxTokens:   maxTokens,
@@ -109,9 +109,55 @@ func newCompatLLM(apiKey, baseURL, model string, temperature float32, maxTokens 
 	}
 }
 
-// openAIPromptCacheKeyRoundTripper fills a field missing from the legacy
-// go-openai Chat Completions request type. It is enabled only for the OpenAI
-// provider so compatible third-party endpoints never receive an unknown field.
+// newCompatOpenAIClient builds the official client the compat path sends
+// through, pinning what the compatibility boundary has always promised:
+//
+//   - a deterministic base URL: an empty baseURL argument keeps the old
+//     default (https://api.openai.com/v1) and the ambient OPENAI_BASE_URL can
+//     never move the request;
+//   - the explicit api key overrides the ambient one, and an empty key sends
+//     no Authorization header at all;
+//   - the ambient organization, project and webhook state is cleared and the
+//     organization/project headers are deleted, so the wire carries none;
+//   - the official SDK's identity headers (User-Agent, X-Stainless-*) are
+//     deleted: the old client sent none, and Go's transport supplies the same
+//     default User-Agent it always did;
+//   - no retries inside the SDK: Forebrain's own retry middleware owns the
+//     budget, so one attempt means one HTTP request.
+func newCompatOpenAIClient(apiKey, baseURL string, transport http.RoundTripper) openaigo.Client {
+	if baseURL == "" {
+		baseURL = defaultOpenAICompatBaseURL
+	}
+	opts := []option.RequestOption{
+		option.WithBaseURL(baseURL),
+		option.WithAPIKey(apiKey),
+		option.WithHTTPClient(&http.Client{Transport: transport}),
+		option.WithMaxRetries(0),
+		option.WithOrganization(""),
+		option.WithProject(""),
+		option.WithWebhookSecret(""),
+		option.WithHeaderDel("User-Agent"),
+		option.WithHeaderDel("X-Stainless-Lang"),
+		option.WithHeaderDel("X-Stainless-Package-Version"),
+		option.WithHeaderDel("X-Stainless-OS"),
+		option.WithHeaderDel("X-Stainless-Arch"),
+		option.WithHeaderDel("X-Stainless-Runtime"),
+		option.WithHeaderDel("X-Stainless-Runtime-Version"),
+		option.WithHeaderDel("X-Stainless-Retry-Count"),
+		option.WithHeaderDel("X-Stainless-Timeout"),
+		option.WithHeaderDel("OpenAI-Organization"),
+		option.WithHeaderDel("OpenAI-Project"),
+	}
+	if apiKey == "" {
+		opts = append(opts, option.WithHeaderDel("Authorization"))
+	}
+	return openaigo.NewClient(opts...)
+}
+
+// openAIPromptCacheKeyRoundTripper fills prompt_cache_key from the request
+// context, which the typed request params do not carry. It is enabled only for
+// the OpenAI provider so compatible third-party endpoints never receive an
+// unknown field.
 type openAIPromptCacheKeyRoundTripper struct {
 	inner http.RoundTripper
 }
@@ -226,7 +272,7 @@ type normalizeOpenAICompatReasoningRoundTripper struct {
 // It lives in the request context so both halves reach the one place that can
 // act on them: the round tripper below renames the inbound field of every
 // response, and is the only layer that can rewrite the serialized request,
-// which go-openai builds from a struct spelled reasoning_content.
+// which the compat client builds with messages spelled reasoning_content.
 type compatReasoningExchange struct {
 	mu      sync.Mutex
 	field   string
@@ -269,7 +315,7 @@ func (e *compatReasoningExchange) rename(index int, field string) {
 }
 
 // outboundRenames returns the renames recorded so far, nil when there are none
-// — the common case, where the request is sent exactly as go-openai wrote it.
+// — the common case, where the request is sent exactly as the client wrote it.
 func (e *compatReasoningExchange) outboundRenames() map[int]string {
 	if e == nil {
 		return nil
@@ -304,7 +350,7 @@ func compatReasoningExchangeFrom(ctx context.Context) *compatReasoningExchange {
 // the projection marked, and leaves every other request untouched: the rename
 // exists only for a provider that reads reasoning under a field of its own, so
 // the body of every request to every other provider stays exactly the bytes
-// go-openai wrote.
+// the client wrote.
 func compatReasoningRequestWithFields(req *http.Request, ex *compatReasoningExchange) (*http.Request, bool) {
 	renames := ex.outboundRenames()
 	if len(renames) == 0 || req == nil || req.Method != http.MethodPost || req.Body == nil || req.URL == nil ||
@@ -787,10 +833,10 @@ func hoistEnableThinkingIntoChatTemplateKwargs(m map[string]interface{}) {
 }
 
 // hoistReasoningEffort translates the nested params format {"reasoning":{"effort":"xhigh"}}
-// to the flat OpenAI API key {"reasoning_effort":"xhigh"}. The go-openai SDK struct
-// has ReasoningEffort with JSON tag "reasoning_effort" but no "reasoning" field, so
-// the nested form would be silently dropped during the marshal→unmarshal roundtrip
-// in openAIChatCompletionRequestMerged.
+// to the flat OpenAI API key {"reasoning_effort":"xhigh"}. The Chat Completions
+// request carries reasoning_effort flat and has no "reasoning" field, so the
+// nested form would be silently dropped when the merged request is bound onto
+// the typed params in compatChatRequestFromMergedMap.
 func hoistReasoningEffort(m map[string]interface{}) {
 	reasoning, ok := m["reasoning"].(map[string]interface{})
 	if !ok || reasoning == nil {
@@ -809,7 +855,152 @@ func hoistReasoningEffort(m map[string]interface{}) {
 	}
 }
 
-func openAIChatCompletionRequestMerged(model string, temperature float32, maxTokens int, paramsJSON []byte, messages []openaiclient.ChatCompletionMessage, tools []openaiclient.Tool) (openaiclient.ChatCompletionRequest, error) {
+// compatChatContentPart is one part of a compat message's multipart content
+// in the shape the Chat Completions wire carries it.
+type compatChatContentPart struct {
+	Type     string              `json:"type,omitempty"`
+	Text     string              `json:"text,omitempty"`
+	ImageURL *compatChatImageURL `json:"image_url,omitempty"`
+}
+
+type compatChatImageURL struct {
+	URL string `json:"url,omitempty"`
+}
+
+// compatChatToolCall is one outbound tool call in the shape the Chat
+// Completions wire carries it.
+type compatChatToolCall struct {
+	ID       string               `json:"id,omitempty"`
+	Type     string               `json:"type"`
+	Function compatChatToolCallFn `json:"function"`
+}
+
+type compatChatToolCallFn struct {
+	Name      string `json:"name,omitempty"`
+	Arguments string `json:"arguments,omitempty"`
+}
+
+// compatChatMessage is one outbound Chat Completions message. Its JSON form is
+// the wire shape this client has always produced: string content, or an array
+// of typed parts, with reasoning_content carrying replayed reasoning.
+type compatChatMessage struct {
+	Role             string
+	Content          string
+	Name             string
+	ReasoningContent string
+	ToolCallID       string
+	ToolCalls        []compatChatToolCall
+	MultiContent     []compatChatContentPart
+}
+
+func (m compatChatMessage) MarshalJSON() ([]byte, error) {
+	if len(m.MultiContent) > 0 {
+		return json.Marshal(struct {
+			Role             string                  `json:"role"`
+			Content          []compatChatContentPart `json:"content,omitempty"`
+			Name             string                  `json:"name,omitempty"`
+			ReasoningContent string                  `json:"reasoning_content,omitempty"`
+			ToolCalls        []compatChatToolCall    `json:"tool_calls,omitempty"`
+			ToolCallID       string                  `json:"tool_call_id,omitempty"`
+		}{m.Role, m.MultiContent, m.Name, m.ReasoningContent, m.ToolCalls, m.ToolCallID})
+	}
+	return json.Marshal(struct {
+		Role             string               `json:"role"`
+		Content          string               `json:"content,omitempty"`
+		Name             string               `json:"name,omitempty"`
+		ReasoningContent string               `json:"reasoning_content,omitempty"`
+		ToolCalls        []compatChatToolCall `json:"tool_calls,omitempty"`
+		ToolCallID       string               `json:"tool_call_id,omitempty"`
+	}{m.Role, m.Content, m.Name, m.ReasoningContent, m.ToolCalls, m.ToolCallID})
+}
+
+// compatChatResponseMessage is the provider's answer as the compat boundary
+// reads it: the typed fields of the official response plus the reasoning and
+// name the provider sent in fields the official type does not model.
+type compatChatResponseMessage struct {
+	Role             string
+	Content          string
+	Name             string
+	ReasoningContent string
+	ToolCalls        []llm.ToolCall
+}
+
+// compatChatRequest is the merged request for one compat call. The official
+// typed params carry every field the official SDK models; per-request options
+// carry the fields it does not (stream, the old provider extensions) and the
+// header policy of the compat boundary. Messages are projected into the
+// official param types when a request is built, never cached into a body that
+// a later round would then mutate stale.
+type compatChatRequest struct {
+	params             openaigo.ChatCompletionNewParams
+	messages           []compatChatMessage
+	options            []option.RequestOption
+	stream             bool
+	emptyStreamOptions bool
+}
+
+// optionsForRequest returns the per-request options: the merged extension
+// fields, the stream flag the old wire always carried, and an empty
+// stream_options object when the operator sent include_usage:false (the old
+// struct omitted the false field and left the empty object).
+func (r *compatChatRequest) optionsForRequest() []option.RequestOption {
+	opts := make([]option.RequestOption, 0, len(r.options)+2)
+	opts = append(opts, r.options...)
+	opts = append(opts, option.WithJSONSet("stream", r.stream))
+	if r.emptyStreamOptions {
+		opts = append(opts, option.WithJSONSet("stream_options", json.RawMessage(`{}`)))
+	}
+	return opts
+}
+
+// compatStreamHeaderOptions restores the headers the old stream request set:
+// the SSE Accept and the no-cache keep-alive pair.
+func compatStreamHeaderOptions() []option.RequestOption {
+	return []option.RequestOption{
+		option.WithHeader("Accept", "text/event-stream"),
+		option.WithHeader("Cache-Control", "no-cache"),
+		option.WithHeader("Connection", "keep-alive"),
+	}
+}
+
+// sdkParams returns the official request params for the current round's
+// messages.
+func (r *compatChatRequest) sdkParams() (openaigo.ChatCompletionNewParams, error) {
+	params := r.params
+	messages, err := compatChatMessageParams(r.messages)
+	if err != nil {
+		return openaigo.ChatCompletionNewParams{}, err
+	}
+	params.Messages = messages
+	return params, nil
+}
+
+// disableStream turns this request into one non-streaming attempt: the flag
+// and every trace of stream_options go together, as the old struct did.
+func (r *compatChatRequest) disableStream() {
+	r.stream = false
+	r.params.StreamOptions = openaigo.ChatCompletionStreamOptionsParam{}
+	r.emptyStreamOptions = false
+}
+
+// compatChatMessageParams encodes each projected message in its pinned wire
+// shape and carries it through the official message union. The official typed
+// message params have no reasoning_content field and structure their content
+// differently, so the union is fed the exact JSON object with the SDK's
+// param.Override escape hatch.
+func compatChatMessageParams(messages []compatChatMessage) ([]openaigo.ChatCompletionMessageParamUnion, error) {
+	out := make([]openaigo.ChatCompletionMessageParamUnion, 0, len(messages))
+	for _, message := range messages {
+		raw, err := json.Marshal(message)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, param.Override[openaigo.ChatCompletionMessageParamUnion](json.RawMessage(raw)))
+	}
+	return out, nil
+}
+
+func openAIChatCompletionRequestMerged(model string, temperature float32, maxTokens int, paramsJSON []byte, messages []compatChatMessage, tools []*llm.Tool) (compatChatRequest, error) {
 	base := map[string]interface{}{
 		"model":       model,
 		"temperature": float64(temperature),
@@ -823,7 +1014,7 @@ func openAIChatCompletionRequestMerged(model string, temperature float32, maxTok
 	if len(paramsJSON) > 0 {
 		var overlay map[string]interface{}
 		if err := json.Unmarshal(paramsJSON, &overlay); err != nil {
-			return openaiclient.ChatCompletionRequest{}, err
+			return compatChatRequest{}, err
 		}
 		for k, v := range overlay {
 			if openAILLMInjectedRequestKey(k) {
@@ -836,21 +1027,353 @@ func openAIChatCompletionRequestMerged(model string, temperature float32, maxTok
 	normalizeOpenAIStreamUsage(base)
 	hoistEnableThinkingIntoChatTemplateKwargs(base)
 	hoistReasoningEffort(base)
-	blob, err := json.Marshal(base)
-	if err != nil {
-		return openaiclient.ChatCompletionRequest{}, err
-	}
-	var req openaiclient.ChatCompletionRequest
-	if err := json.Unmarshal(blob, &req); err != nil {
-		return openaiclient.ChatCompletionRequest{}, err
-	}
-	req.Messages = messages
+	return compatChatRequestFromMergedMap(base, messages, tools)
+}
+
+// compatChatRequestFromMergedMap binds the merged request map onto the
+// official typed params and per-request options. Every key the old wire type
+// did not carry is dropped, as its marshal/unmarshal roundtrip dropped it, and
+// each field keeps the old struct's omit-zero and type-validation behaviour.
+func compatChatRequestFromMergedMap(base map[string]interface{}, messages []compatChatMessage, tools []*llm.Tool) (compatChatRequest, error) {
+	req := compatChatRequest{messages: messages}
 	if len(tools) > 0 {
-		req.Tools = tools
-	} else {
-		req.Tools = nil
+		req.params.Tools = compatOpenAITools(tools)
+	}
+	for key, value := range base {
+		switch key {
+		case "model":
+			var model string
+			if err := compatDecodeJSONField(value, &model); err != nil {
+				return compatChatRequest{}, err
+			}
+			req.params.Model = shared.ChatModel(model)
+		case "temperature":
+			opt, ok, err := compatFloat32Param(value)
+			if err != nil {
+				return compatChatRequest{}, err
+			}
+			if ok {
+				req.params.Temperature = opt
+			}
+		case "top_p":
+			opt, ok, err := compatFloat32Param(value)
+			if err != nil {
+				return compatChatRequest{}, err
+			}
+			if ok {
+				req.params.TopP = opt
+			}
+		case "presence_penalty":
+			opt, ok, err := compatFloat32Param(value)
+			if err != nil {
+				return compatChatRequest{}, err
+			}
+			if ok {
+				req.params.PresencePenalty = opt
+			}
+		case "frequency_penalty":
+			opt, ok, err := compatFloat32Param(value)
+			if err != nil {
+				return compatChatRequest{}, err
+			}
+			if ok {
+				req.params.FrequencyPenalty = opt
+			}
+		case "max_tokens":
+			opt, ok, err := compatIntParam(value)
+			if err != nil {
+				return compatChatRequest{}, err
+			}
+			if ok {
+				req.params.MaxTokens = opt
+			}
+		case "max_completion_tokens":
+			opt, ok, err := compatIntParam(value)
+			if err != nil {
+				return compatChatRequest{}, err
+			}
+			if ok {
+				req.params.MaxCompletionTokens = opt
+			}
+		case "n":
+			opt, ok, err := compatIntParam(value)
+			if err != nil {
+				return compatChatRequest{}, err
+			}
+			if ok {
+				req.params.N = opt
+			}
+		case "top_logprobs":
+			opt, ok, err := compatIntParam(value)
+			if err != nil {
+				return compatChatRequest{}, err
+			}
+			if ok {
+				req.params.TopLogprobs = opt
+			}
+		case "seed":
+			var seed *int
+			if err := compatDecodeJSONField(value, &seed); err != nil {
+				return compatChatRequest{}, err
+			}
+			if seed != nil {
+				req.params.Seed = param.NewOpt(int64(*seed))
+			}
+		case "logprobs":
+			var logprobs bool
+			if err := compatDecodeJSONField(value, &logprobs); err != nil {
+				return compatChatRequest{}, err
+			}
+			if logprobs {
+				req.params.Logprobs = param.NewOpt(true)
+			}
+		case "store":
+			var store bool
+			if err := compatDecodeJSONField(value, &store); err != nil {
+				return compatChatRequest{}, err
+			}
+			if store {
+				req.params.Store = param.NewOpt(true)
+			}
+		case "parallel_tool_calls":
+			if value == nil {
+				continue
+			}
+			var parallel bool
+			if err := compatDecodeJSONField(value, &parallel); err == nil {
+				req.params.ParallelToolCalls = param.NewOpt(parallel)
+				continue
+			}
+			raw, err := json.Marshal(value)
+			if err != nil {
+				return compatChatRequest{}, err
+			}
+			req.options = append(req.options, option.WithJSONSet("parallel_tool_calls", json.RawMessage(raw)))
+		case "stop":
+			var stop []string
+			if err := compatDecodeJSONField(value, &stop); err != nil {
+				return compatChatRequest{}, err
+			}
+			if len(stop) > 0 {
+				req.params.Stop = openaigo.ChatCompletionNewParamsStopUnion{OfStringArray: stop}
+			}
+		case "logit_bias":
+			var bias map[string]int
+			if err := compatDecodeJSONField(value, &bias); err != nil {
+				return compatChatRequest{}, err
+			}
+			if len(bias) > 0 {
+				converted := make(map[string]int64, len(bias))
+				for token, weight := range bias {
+					converted[token] = int64(weight)
+				}
+				req.params.LogitBias = converted
+			}
+		case "user":
+			var user string
+			if err := compatDecodeJSONField(value, &user); err != nil {
+				return compatChatRequest{}, err
+			}
+			if user != "" {
+				req.params.User = param.NewOpt(user)
+			}
+		case "safety_identifier":
+			var id string
+			if err := compatDecodeJSONField(value, &id); err != nil {
+				return compatChatRequest{}, err
+			}
+			if id != "" {
+				req.params.SafetyIdentifier = param.NewOpt(id)
+			}
+		case "reasoning_effort":
+			var effort string
+			if err := compatDecodeJSONField(value, &effort); err != nil {
+				return compatChatRequest{}, err
+			}
+			if effort != "" {
+				req.params.ReasoningEffort = shared.ReasoningEffort(effort)
+			}
+		case "metadata":
+			var metadata map[string]string
+			if err := compatDecodeJSONField(value, &metadata); err != nil {
+				return compatChatRequest{}, err
+			}
+			if len(metadata) > 0 {
+				req.params.Metadata = shared.Metadata(metadata)
+			}
+		case "service_tier":
+			var tier string
+			if err := compatDecodeJSONField(value, &tier); err != nil {
+				return compatChatRequest{}, err
+			}
+			if tier != "" {
+				req.params.ServiceTier = openaigo.ChatCompletionNewParamsServiceTier(tier)
+			}
+		case "response_format":
+			format, err := compatResponseFormatParam(value)
+			if err != nil {
+				return compatChatRequest{}, err
+			}
+			req.params.ResponseFormat = format
+		case "stream_options":
+			var streamOptions struct {
+				IncludeUsage bool `json:"include_usage"`
+			}
+			if err := compatDecodeJSONField(value, &streamOptions); err != nil {
+				return compatChatRequest{}, err
+			}
+			if streamOptions.IncludeUsage {
+				req.params.StreamOptions = openaigo.ChatCompletionStreamOptionsParam{IncludeUsage: param.NewOpt(true)}
+			} else {
+				req.emptyStreamOptions = true
+			}
+		case "stream":
+			var stream bool
+			if err := compatDecodeJSONField(value, &stream); err != nil {
+				return compatChatRequest{}, err
+			}
+			req.stream = stream
+		case "chat_template_kwargs":
+			var kwargs map[string]interface{}
+			if err := compatDecodeJSONField(value, &kwargs); err != nil {
+				return compatChatRequest{}, err
+			}
+			if len(kwargs) > 0 {
+				raw, err := json.Marshal(kwargs)
+				if err != nil {
+					return compatChatRequest{}, err
+				}
+				req.options = append(req.options, option.WithJSONSet("chat_template_kwargs", json.RawMessage(raw)))
+			}
+		case "verbosity":
+			var verbosity string
+			if err := compatDecodeJSONField(value, &verbosity); err != nil {
+				return compatChatRequest{}, err
+			}
+			if verbosity != "" {
+				req.options = append(req.options, option.WithJSONSet("verbosity", verbosity))
+			}
+		case "guided_choice":
+			var choices []string
+			if err := compatDecodeJSONField(value, &choices); err != nil {
+				return compatChatRequest{}, err
+			}
+			if len(choices) > 0 {
+				raw, err := json.Marshal(choices)
+				if err != nil {
+					return compatChatRequest{}, err
+				}
+				req.options = append(req.options, option.WithJSONSet("guided_choice", json.RawMessage(raw)))
+			}
+		case "prediction":
+			if value == nil {
+				continue
+			}
+			var prediction struct {
+				Content string `json:"content"`
+				Type    string `json:"type"`
+			}
+			if err := compatDecodeJSONField(value, &prediction); err != nil {
+				return compatChatRequest{}, err
+			}
+			raw, err := json.Marshal(prediction)
+			if err != nil {
+				return compatChatRequest{}, err
+			}
+			req.options = append(req.options, option.WithJSONSet("prediction", json.RawMessage(raw)))
+		}
 	}
 	return req, nil
+}
+
+// compatChatResponseFormat mirrors the old wire type so an operator-supplied
+// response_format keeps its exact shape, including a strict flag that is always
+// written and an absent description that is not.
+type compatChatResponseFormat struct {
+	Type       string                              `json:"type,omitempty"`
+	JSONSchema *compatChatResponseFormatJSONSchema `json:"json_schema,omitempty"`
+}
+
+type compatChatResponseFormatJSONSchema struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Schema      json.RawMessage `json:"schema"`
+	Strict      bool            `json:"strict"`
+}
+
+func compatResponseFormatParam(value interface{}) (openaigo.ChatCompletionNewParamsResponseFormatUnion, error) {
+	if value == nil {
+		return openaigo.ChatCompletionNewParamsResponseFormatUnion{}, nil
+	}
+	var format compatChatResponseFormat
+	if err := compatDecodeJSONField(value, &format); err != nil {
+		return openaigo.ChatCompletionNewParamsResponseFormatUnion{}, err
+	}
+	if format.JSONSchema == nil {
+		switch format.Type {
+		case "text":
+			return openaigo.ChatCompletionNewParamsResponseFormatUnion{OfText: &shared.ResponseFormatTextParam{Type: "text"}}, nil
+		case "json_object":
+			return openaigo.ChatCompletionNewParamsResponseFormatUnion{OfJSONObject: &shared.ResponseFormatJSONObjectParam{Type: "json_object"}}, nil
+		}
+	}
+	if format.Type == "json_schema" && format.JSONSchema != nil {
+		schema := shared.ResponseFormatJSONSchemaJSONSchemaParam{
+			Name:   format.JSONSchema.Name,
+			Schema: format.JSONSchema.Schema,
+			Strict: param.NewOpt(format.JSONSchema.Strict),
+		}
+		if format.JSONSchema.Description != "" {
+			schema.Description = param.NewOpt(format.JSONSchema.Description)
+		}
+		return openaigo.ChatCompletionNewParamsResponseFormatUnion{
+			OfJSONSchema: &shared.ResponseFormatJSONSchemaParam{Type: "json_schema", JSONSchema: schema},
+		}, nil
+	}
+	raw, err := json.Marshal(format)
+	if err != nil {
+		return openaigo.ChatCompletionNewParamsResponseFormatUnion{}, err
+	}
+	return param.Override[openaigo.ChatCompletionNewParamsResponseFormatUnion](json.RawMessage(raw)), nil
+}
+
+func compatDecodeJSONField(value interface{}, out interface{}) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+
+// compatFloat32Param converts a field the old wire type held as float32: a
+// zero value was omitted, and the decimal is the shortest one that round-trips
+// a float32 (which is what encoding/json printed for the old struct field).
+func compatFloat32Param(value interface{}) (param.Opt[float64], bool, error) {
+	var f float32
+	if err := compatDecodeJSONField(value, &f); err != nil {
+		return param.Opt[float64]{}, false, err
+	}
+	if f == 0 {
+		return param.Opt[float64]{}, false, nil
+	}
+	shortest, err := strconv.ParseFloat(strconv.FormatFloat(float64(f), 'g', -1, 32), 64)
+	if err != nil {
+		return param.Opt[float64]{}, false, err
+	}
+	return param.NewOpt(shortest), true, nil
+}
+
+// compatIntParam converts a field the old wire type held as int: a zero value
+// was omitted.
+func compatIntParam(value interface{}) (param.Opt[int64], bool, error) {
+	var n int
+	if err := compatDecodeJSONField(value, &n); err != nil {
+		return param.Opt[int64]{}, false, err
+	}
+	if n == 0 {
+		return param.Opt[int64]{}, false, nil
+	}
+	return param.NewOpt(int64(n)), true, nil
 }
 
 // normalizeOpenAIStreamUsage keeps stream_options consistent with stream.
@@ -908,14 +1431,11 @@ func normalizeOpenAITokenLimitFields(body map[string]interface{}) {
 	}
 }
 
-func mergeStreamToolCalls(acc *[]openaiclient.ToolCall, delta []openaiclient.ToolCall) {
+func mergeStreamToolCalls(acc *[]llm.ToolCall, delta []openaigo.ChatCompletionChunkChoiceDeltaToolCall) {
 	for _, d := range delta {
-		idx := 0
-		if d.Index != nil {
-			idx = *d.Index
-		}
+		idx := int(d.Index)
 		for len(*acc) <= idx {
-			*acc = append(*acc, openaiclient.ToolCall{Type: openaiclient.ToolTypeFunction})
+			*acc = append(*acc, llm.ToolCall{Type: llm.ToolTypeFunction})
 		}
 		t := &(*acc)[idx]
 		if d.ID != "" {
@@ -933,11 +1453,9 @@ func mergeStreamToolCalls(acc *[]openaiclient.ToolCall, delta []openaiclient.Too
 	}
 }
 
-// compatToolCallFromOpenAI converts one streamed or accumulated SDK tool call
-// into the engine's representation. The mid-stream OnToolCallReady callbacks
-// and the final message both go through it, so a call reported ready is
-// byte-identical to the one the Result carries.
-func compatToolCallFromOpenAI(tc openaiclient.ToolCall) llm.ToolCall {
+// compatToolCallFromOpenAI converts one SDK tool call into the engine's
+// representation.
+func compatToolCallFromOpenAI(tc openaigo.ChatCompletionMessageToolCall) llm.ToolCall {
 	return llm.ToolCall{
 		ID:   tc.ID,
 		Type: string(tc.Type),
@@ -948,11 +1466,58 @@ func compatToolCallFromOpenAI(tc openaiclient.ToolCall) llm.ToolCall {
 	}
 }
 
+// compatExtraString reads a string field the official response type does not
+// model but leaves in JSON.ExtraFields. A missing field and JSON null are both
+// absent; any other JSON type is the decode error the old typed wire field
+// produced for it.
+func compatExtraString(fields map[string]respjson.Field, name string) (string, error) {
+	field, ok := fields[name]
+	if !ok {
+		return "", nil
+	}
+	raw := field.Raw()
+	if raw == "" || raw == "null" {
+		return "", nil
+	}
+	var value string
+	if err := json.Unmarshal([]byte(raw), &value); err != nil {
+		return "", err
+	}
+	return value, nil
+}
+
+// compatResponseMessageFromSDK reads the provider's answer off the official
+// response type, including the reasoning_content and name fields the type
+// carries only in ExtraFields.
+func compatResponseMessageFromSDK(m openaigo.ChatCompletionMessage) (compatChatResponseMessage, error) {
+	reasoning, err := compatExtraString(m.JSON.ExtraFields, "reasoning_content")
+	if err != nil {
+		return compatChatResponseMessage{}, err
+	}
+	name, err := compatExtraString(m.JSON.ExtraFields, "name")
+	if err != nil {
+		return compatChatResponseMessage{}, err
+	}
+	out := compatChatResponseMessage{
+		Role:             string(m.Role),
+		Content:          m.Content,
+		Name:             name,
+		ReasoningContent: reasoning,
+	}
+	if len(m.ToolCalls) > 0 {
+		out.ToolCalls = make([]llm.ToolCall, len(m.ToolCalls))
+		for i, tc := range m.ToolCalls {
+			out.ToolCalls[i] = compatToolCallFromOpenAI(tc)
+		}
+	}
+	return out, nil
+}
+
 // emitCompatToolReady fires OnToolCallReady for every accumulated call with
 // index < upTo that has not been reported yet. A call the provider left
 // without an ID gets one assigned in place, so the final message carries the
 // same ID the ready callback reported.
-func emitCompatToolReady(sink *llm.StreamSink, toolBuf *[]openaiclient.ToolCall, readyCount *int, upTo int) {
+func emitCompatToolReady(sink *llm.StreamSink, toolBuf *[]llm.ToolCall, readyCount *int, upTo int) {
 	if sink == nil || sink.OnToolCallReady == nil {
 		return
 	}
@@ -965,7 +1530,7 @@ func emitCompatToolReady(sink *llm.StreamSink, toolBuf *[]openaiclient.ToolCall,
 		if tc.ID == "" {
 			tc.ID = fmt.Sprintf("call_%d_%s", i, compatStreamIDSuffix())
 		}
-		sink.OnToolCallReady(compatToolCallFromOpenAI(*tc))
+		sink.OnToolCallReady(*tc)
 	}
 	if limit > *readyCount {
 		*readyCount = limit
@@ -982,12 +1547,12 @@ func compatStreamIDSuffix() string {
 	return hex.EncodeToString(b[:])
 }
 
-func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req openaiclient.ChatCompletionRequest) (*llm.Result, error) {
+func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req compatChatRequest) (*llm.Result, error) {
 	sink := llm.StreamSinkFrom(ctx)
 	// ex is this request's reasoning exchange, installed by execute: the field
 	// the provider names its reasoning with, and the messages to rename.
 	ex := compatReasoningExchangeFrom(ctx)
-	baseMsgs := append([]openaiclient.ChatCompletionMessage(nil), req.Messages...)
+	baseMsgs := append([]compatChatMessage(nil), req.messages...)
 	// roundMsgs is what one round sends: the caller's messages, plus — from
 	// the second round on — the recovery's resume pair (the accumulated
 	// answer as an assistant turn, the resume instruction as a user turn).
@@ -1035,9 +1600,9 @@ func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req o
 		reasoningEnded = true
 		carryReasoning()
 	}
-	var toolBuf []openaiclient.ToolCall
+	var toolBuf []llm.ToolCall
 	var role string
-	var lastFinish openaiclient.FinishReason
+	var lastFinish string
 	// readyCount is the number of leading toolBuf entries whose OnToolCallReady
 	// already fired; textDone guards the single OnTextBlockDone that seals the
 	// answer text before the first tool fragment. Both survive length-continue
@@ -1086,61 +1651,67 @@ func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req o
 		// opencode-go sends it on every one). Snapshot inside the round and sum
 		// across rounds — adding each chunk up reported N x prompt.
 		roundIn, roundOut, roundCached := 0, 0, 0
-		req.Messages = roundMsgs
+		req.messages = roundMsgs
 		ctx = llm.WithStreamingRequest(ctx)
-		stream, err := c.client.CreateChatCompletionStream(ctx, req)
+		params, err := req.sdkParams()
 		if err != nil {
+			return nil, llm.NewExecuteErrorWithLastAttempt(err, openAIUsage(int64(tokIn), int64(tokOut), int64(tokCached)), refusedRoundUsage(roundIn, roundOut, roundCached))
+		}
+		stream := c.client.Chat.Completions.NewStreaming(ctx, params, append(req.optionsForRequest(), compatStreamHeaderOptions()...)...)
+		if err := stream.Err(); err != nil {
 			// Earlier length-continue rounds were already billed; that
 			// billing rides the error into the retry loop's accounting.
+			_ = stream.Close()
 			return nil, llm.NewExecuteErrorWithLastAttempt(err, openAIUsage(int64(tokIn), int64(tokOut), int64(tokCached)), refusedRoundUsage(roundIn, roundOut, roundCached))
 		}
 		if sink != nil && sink.Streamed != nil && round == 0 {
 			*sink.Streamed = true
 		}
 		lastFinish = ""
-		for {
-			resp, err := stream.Recv()
-			if errors.Is(err, io.EOF) {
-				break
+		failStream := func(err error) (*llm.Result, error) {
+			// The stream died mid-read (a reset, an unexpected EOF, a
+			// malformed chunk field): the thinking that streamed and never
+			// turned into answer text is a finished block at this death —
+			// the compat stream has no boundary of its own, so this is it.
+			// Calls stay as the in-flight boundaries left them: a later index
+			// confirmed what completed, and nothing else is ready.
+			_ = stream.Close()
+			// The death of the stream is the boundary the compat stream
+			// lacks in flight: the thinking that streamed and never turned
+			// into answer text is complete at this death, so the carry goes
+			// out beside the thinking-done notice.
+			carryReasoning()
+			if reasoningAcc.Len() > 0 && sink != nil && sink.OnReasoningDone != nil {
+				sink.OnReasoningDone()
 			}
-			if err != nil {
-				// The stream died mid-read (a reset, an unexpected EOF): the
-				// thinking that streamed and never turned into answer text
-				// is a finished block at this death — the compat stream has
-				// no boundary of its own, so this is it. Calls stay as the
-				// in-flight boundaries left them: a later index confirmed
-				// what completed, and nothing else is ready.
-				_ = stream.Close()
-				// The death of the stream is the boundary the compat stream
-				// lacks in flight: the thinking that streamed and never turned
-				// into answer text is complete at this death, so the carry goes
-				// out beside the thinking-done notice.
-				carryReasoning()
-				if reasoningAcc.Len() > 0 && sink != nil && sink.OnReasoningDone != nil {
-					sink.OnReasoningDone()
-				}
-				// The usage chunks that arrived before the cut were billed;
-				// that billing rides the error into the retry loop's
-				// accounting.
-				return nil, llm.NewExecuteErrorWithLastAttempt(err, openAIUsage(int64(tokIn+roundIn), int64(tokOut+roundOut), int64(tokCached+roundCached)), refusedRoundUsage(roundIn, roundOut, roundCached))
-			}
+			// The usage chunks that arrived before the cut were billed;
+			// that billing rides the error into the retry loop's
+			// accounting.
+			return nil, llm.NewExecuteErrorWithLastAttempt(err, openAIUsage(int64(tokIn+roundIn), int64(tokOut+roundOut), int64(tokCached+roundCached)), refusedRoundUsage(roundIn, roundOut, roundCached))
+		}
+		for stream.Next() {
+			resp := stream.Current()
+			var deltaReasoning string
 			if len(resp.Choices) > 0 {
 				// A tool-call fragment is model output like a word is: a
 				// response that answers with calls alone has started the
 				// moment its first fragment arrives.
 				delta := resp.Choices[0].Delta
-				if delta.ReasoningContent != "" || delta.Content != "" || len(delta.ToolCalls) > 0 {
+				reasoning, err := compatExtraString(delta.JSON.ExtraFields, "reasoning_content")
+				if err != nil {
+					return failStream(err)
+				}
+				deltaReasoning = reasoning
+				if deltaReasoning != "" || delta.Content != "" || len(delta.ToolCalls) > 0 {
 					llm.NotifyResponseStarted(sink, &responseStarted)
 				}
 			}
-			if resp.Usage != nil {
+			if resp.JSON.Usage.Valid() {
 				// Usage is the request's total, not this chunk's increment, so
 				// it replaces the round's snapshot instead of adding to it.
-				roundIn = resp.Usage.PromptTokens
-				roundOut = resp.Usage.CompletionTokens
-				if resp.Usage.PromptTokensDetails != nil {
-					roundCached = resp.Usage.PromptTokensDetails.CachedTokens
-				}
+				roundIn = int(resp.Usage.PromptTokens)
+				roundOut = int(resp.Usage.CompletionTokens)
+				roundCached = int(resp.Usage.PromptTokensDetails.CachedTokens)
 				totalIn, totalOut := tokIn+roundIn, tokOut+roundOut
 				// OnUsage stays incremental (its consumers add the deltas up):
 				// the difference against the cross-round total keeps that sum
@@ -1163,7 +1734,7 @@ func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req o
 			}
 			ch := resp.Choices[0]
 			finishBefore := lastFinish
-			if ch.FinishReason != "" && ch.FinishReason != openaiclient.FinishReasonNull {
+			if ch.FinishReason != "" && ch.FinishReason != "null" {
 				lastFinish = ch.FinishReason
 			}
 			d := ch.Delta
@@ -1173,7 +1744,7 @@ func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req o
 			// The characters a reader never sees are not part of the
 			// thinking: a block of nothing but them is a thought with
 			// nothing to show, and it would draw an empty card.
-			if reasoning := llm.CleanReasoningText(d.ReasoningContent); reasoning != "" {
+			if reasoning := llm.CleanReasoningText(deltaReasoning); reasoning != "" {
 				reasoningAcc.WriteString(reasoning)
 				if sink != nil && sink.OnReasoningDelta != nil {
 					sink.OnReasoningDelta(reasoning)
@@ -1202,10 +1773,7 @@ func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req o
 					}
 				}
 				for _, tc := range d.ToolCalls {
-					j := 0
-					if tc.Index != nil {
-						j = *tc.Index
-					}
+					j := int(tc.Index)
 					// Index j appearing for the first time means every
 					// smaller index already streamed all of its fragments.
 					if j >= len(toolBuf) {
@@ -1221,12 +1789,15 @@ func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req o
 			if lastFinish != "" && finishBefore == "" {
 				emitCompatToolReady(sink, &toolBuf, &readyCount, len(toolBuf))
 				if sink != nil && sink.OnStopReason != nil {
-					sink.OnStopReason(string(lastFinish))
+					sink.OnStopReason(lastFinish)
 				}
 				if sink != nil && sink.OnMessageStop != nil {
 					sink.OnMessageStop()
 				}
 			}
+		}
+		if err := stream.Err(); err != nil {
+			return failStream(err)
 		}
 		_ = stream.Close()
 
@@ -1271,10 +1842,10 @@ func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req o
 		// cover (a provider that ends [DONE] with zero output) is ready now.
 		emitCompatToolReady(sink, &toolBuf, &readyCount, len(toolBuf))
 
-		if !recovery.ShouldContinue(ctx, llm.NormalizeStopReason(string(lastFinish)), contentAcc.String(), len(toolBuf)) {
+		if !recovery.ShouldContinue(ctx, llm.NormalizeStopReason(lastFinish), contentAcc.String(), len(toolBuf)) {
 			break
 		}
-		roundMsgs = append(append([]openaiclient.ChatCompletionMessage(nil), baseMsgs...), compatMessagesToOpenAI(recovery.Resume(contentAcc.String()), c.model, ex)...)
+		roundMsgs = append(append([]compatChatMessage(nil), baseMsgs...), compatMessagesToOpenAI(recovery.Resume(contentAcc.String()), c.model, ex)...)
 		round++
 	}
 
@@ -1291,9 +1862,9 @@ func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req o
 		sink.OnReasoningDone()
 	}
 	if role == "" {
-		role = openaiclient.ChatMessageRoleAssistant
+		role = llm.RoleAssistant
 	}
-	openMsg := openaiclient.ChatCompletionMessage{
+	openMsg := compatChatResponseMessage{
 		Role:             role,
 		ReasoningContent: reasoningAcc.String(),
 		Content:          contentAcc.String(),
@@ -1302,7 +1873,7 @@ func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req o
 		openMsg.ToolCalls = toolBuf
 	}
 	msg := compatMessageFromOpenAI(openMsg, c.model, ex.requestField())
-	out := &llm.Result{Message: &msg, StopReason: llm.NormalizeStopReason(string(lastFinish))}
+	out := &llm.Result{Message: &msg, StopReason: llm.NormalizeStopReason(lastFinish)}
 	// Occupancy is the settled round's prompt; the output is every round's,
 	// because the model really did produce it and this Result's answer carries
 	// it.
@@ -1316,7 +1887,7 @@ func (c *openAICompatLLM) executeChatCompletionStream(ctx context.Context, req o
 func (c *openAICompatLLM) Execute(ctx context.Context, messages []llm.Message, tools []*llm.Tool) (outResult *llm.Result, outErr error) {
 	// Every error leaving this package is normalized here rather than at each
 	// return, so a path added later cannot leak a raw SDK error to Layer 0.
-	defer func() { outErr = normalizeError(outErr) }()
+	defer func() { outErr = normalizeCompatError(outErr) }()
 	// The sink's end fires once per Execute, not once per request: a
 	// length-continue round, and the resend a refused request gets, are the
 	// same answer still being produced.
@@ -1325,7 +1896,7 @@ func (c *openAICompatLLM) Execute(ctx context.Context, messages []llm.Message, t
 		defer endSink.OnEnd()
 	}
 	res, replayed, err := c.execute(ctx, messages, tools)
-	if err != nil && replayed && llm.ReasoningReplayRefused(normalizeError(err), []int{http.StatusBadRequest}, "reasoning") {
+	if err != nil && replayed && llm.ReasoningReplayRefused(normalizeCompatError(err), []int{http.StatusBadRequest}, "reasoning") {
 		// A provider that refuses the replayed reasoning refuses it on every
 		// request of this conversation — the same reasoning goes back each
 		// time — so one resend without it is what keeps the turn alive. A
@@ -1359,11 +1930,7 @@ func (c *openAICompatLLM) execute(ctx context.Context, messages []llm.Message, t
 			break
 		}
 	}
-	var otools []openaiclient.Tool
-	if len(tools) > 0 {
-		otools = compatOpenAITools(tools)
-	}
-	req, err := openAIChatCompletionRequestMerged(c.model, c.temperature, c.maxTokens, c.paramsJSON, msgs, otools)
+	req, err := openAIChatCompletionRequestMerged(c.model, c.temperature, c.maxTokens, c.paramsJSON, msgs, tools)
 	if err != nil {
 		return nil, replayed, err
 	}
@@ -1371,8 +1938,7 @@ func (c *openAICompatLLM) execute(ctx context.Context, messages []llm.Message, t
 		// The request context switched this call to one non-streaming
 		// attempt: run it under the non-streaming deadline and replay the
 		// whole answer to the sink in stream order.
-		req.Stream = false
-		req.StreamOptions = nil
+		req.disableStream()
 		ctx, cancel := llm.WithNonStreamingDeadline(ctx)
 		defer cancel()
 		sink := llm.StreamSinkFrom(ctx)
@@ -1384,7 +1950,7 @@ func (c *openAICompatLLM) execute(ctx context.Context, messages []llm.Message, t
 			return result, replayed, err
 		}
 		msg := compatMessageFromOpenAI(openMsg, c.model, ex.requestField())
-		result := &llm.Result{Message: &msg, StopReason: llm.NormalizeStopReason(string(finishReason)), Usage: usage, BilledUsage: billed}
+		result := &llm.Result{Message: &msg, StopReason: llm.NormalizeStopReason(finishReason), Usage: usage, BilledUsage: billed}
 		result = finishUsage(result, finish)
 		prefix.Finish(resultBilledUsage(result))
 		if sink != nil && result.Usage != nil && (result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0) {
@@ -1412,11 +1978,11 @@ func (c *openAICompatLLM) execute(ctx context.Context, messages []llm.Message, t
 			Reasoning:  openMsg.ReasoningContent,
 			Text:       []string{openMsg.Content},
 			ToolCalls:  result.Message.ToolCalls,
-			StopReason: string(finishReason),
+			StopReason: finishReason,
 		})
 		return result, replayed, nil
 	}
-	if req.Stream {
+	if req.stream {
 		result, err := c.executeChatCompletionStream(ctx, req)
 		result = finishUsage(result, finish)
 		prefix.Finish(resultBilledUsage(result))
@@ -1468,7 +2034,7 @@ func resultBilledUsage(result *llm.Result) *llm.Usage {
 }
 
 func (c *openAICompatLLM) ExecuteStructured(ctx context.Context, messages []llm.Message, spec llm.StructuredOutputSpec) (outResult *llm.Result, outErr error) {
-	defer func() { outErr = normalizeError(outErr) }()
+	defer func() { outErr = normalizeCompatError(outErr) }()
 	if c == nil {
 		return nil, fmt.Errorf("nil OpenAI-compatible client")
 	}
@@ -1479,7 +2045,7 @@ func (c *openAICompatLLM) ExecuteStructured(ctx context.Context, messages []llm.
 		return nil, fmt.Errorf("structured output name and schema are required")
 	}
 	res, replayed, err := c.executeStructured(ctx, messages, spec)
-	if err != nil && replayed && llm.ReasoningReplayRefused(normalizeError(err), []int{http.StatusBadRequest}, "reasoning") {
+	if err != nil && replayed && llm.ReasoningReplayRefused(normalizeCompatError(err), []int{http.StatusBadRequest}, "reasoning") {
 		// Same one resend Execute makes: see there.
 		slog.Warn("openai compat: provider refused the replayed reasoning; resending without it", "model", c.model, "err", err)
 		res, _, err = c.executeStructured(ctx, llm.WithoutReasoningCarries(messages), spec)
@@ -1511,16 +2077,17 @@ func (c *openAICompatLLM) executeStructured(ctx context.Context, messages []llm.
 	// merge, which means normalizeOpenAIStreamUsage already ran while stream was
 	// still true and left stream_options populated; clear it here too or the
 	// server rejects stream_options on a non-streaming request.
-	req.Stream = false
-	req.StreamOptions = nil
-	req.ResponseFormat = &openaiclient.ChatCompletionResponseFormat{
-		Type: openaiclient.ChatCompletionResponseFormatTypeJSONSchema,
-		JSONSchema: &openaiclient.ChatCompletionResponseFormatJSONSchema{
-			Name:        strings.TrimSpace(spec.Name),
-			Description: strings.TrimSpace(spec.Description),
-			Schema:      rawJSONSchema(spec.Schema),
-			Strict:      true,
-		},
+	req.disableStream()
+	schema := shared.ResponseFormatJSONSchemaJSONSchemaParam{
+		Name:   strings.TrimSpace(spec.Name),
+		Schema: rawJSONSchema(spec.Schema),
+		Strict: param.NewOpt(true),
+	}
+	if description := strings.TrimSpace(spec.Description); description != "" {
+		schema.Description = param.NewOpt(description)
+	}
+	req.params.ResponseFormat = openaigo.ChatCompletionNewParamsResponseFormatUnion{
+		OfJSONSchema: &shared.ResponseFormatJSONSchemaParam{Type: "json_schema", JSONSchema: schema},
 	}
 	// Structured output runs exactly one round even when the finish reason
 	// says the budget ran out: a JSON document can only be continued by
@@ -1538,14 +2105,14 @@ func (s rawJSONSchema) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]any(s))
 }
 
-func (c *openAICompatLLM) executeChatCompletionUnary(ctx context.Context, req openaiclient.ChatCompletionRequest, continueOnLimit bool) (*llm.Result, error) {
+func (c *openAICompatLLM) executeChatCompletionUnary(ctx context.Context, req compatChatRequest, continueOnLimit bool) (*llm.Result, error) {
 	ex := compatReasoningExchangeFrom(ctx)
 	openMsg, finishReason, usage, billed, err := c.executeChatCompletionUnaryParts(ctx, req, continueOnLimit)
 	if err != nil {
 		return nil, err
 	}
 	msg := compatMessageFromOpenAI(openMsg, c.model, ex.requestField())
-	return &llm.Result{Message: &msg, StopReason: llm.NormalizeStopReason(string(finishReason)), Usage: usage, BilledUsage: billed}, nil
+	return &llm.Result{Message: &msg, StopReason: llm.NormalizeStopReason(finishReason), Usage: usage, BilledUsage: billed}, nil
 }
 
 // executeChatCompletionUnaryParts runs the length-continue loop of one
@@ -1556,16 +2123,16 @@ func (c *openAICompatLLM) executeChatCompletionUnary(ctx context.Context, req op
 // when there was only one round. continueOnLimit is false on the structured
 // output path, which must not continue: JSON can only be continued by
 // re-sending the same document, not by a resume instruction that restarts it.
-func (c *openAICompatLLM) executeChatCompletionUnaryParts(ctx context.Context, req openaiclient.ChatCompletionRequest, continueOnLimit bool) (openaiclient.ChatCompletionMessage, openaiclient.FinishReason, *llm.Usage, *llm.Usage, error) {
+func (c *openAICompatLLM) executeChatCompletionUnaryParts(ctx context.Context, req compatChatRequest, continueOnLimit bool) (compatChatResponseMessage, string, *llm.Usage, *llm.Usage, error) {
 	// See executeChatCompletionStream.
 	ex := compatReasoningExchangeFrom(ctx)
-	baseMsgs := append([]openaiclient.ChatCompletionMessage(nil), req.Messages...)
+	baseMsgs := append([]compatChatMessage(nil), req.messages...)
 	// See executeChatCompletionStream: each round replaces the carried answer.
 	roundMsgs := baseMsgs
 	var reasoningAcc, contentAcc strings.Builder
-	var toolBuf []openaiclient.ToolCall
+	var toolBuf []llm.ToolCall
 	var role string
-	var lastFinish openaiclient.FinishReason
+	var lastFinish string
 	var tokIn, tokOut, tokCached int
 	// settledIn/Out/Cached are the last round's own usage; tokIn/tokOut/
 	// tokCached are every round summed (each round is its own billed request).
@@ -1583,57 +2150,62 @@ func (c *openAICompatLLM) executeChatCompletionUnaryParts(ctx context.Context, r
 
 	var recovery llm.OutputLimitRecovery
 	for {
-		req.Messages = roundMsgs
-		resp, err := c.client.CreateChatCompletion(ctx, req)
+		req.messages = roundMsgs
+		params, err := req.sdkParams()
+		if err != nil {
+			return compatChatResponseMessage{}, "", nil, nil, llm.NewExecuteErrorWithLastAttempt(err, openAIUsage(int64(tokIn), int64(tokOut), int64(tokCached)), refusedRoundUsage())
+		}
+		resp, err := c.client.Chat.Completions.New(ctx, params, req.optionsForRequest()...)
 		if err != nil {
 			// Earlier length-continue rounds were already billed; that
 			// billing rides the error into the retry loop's accounting.
-			return openaiclient.ChatCompletionMessage{}, "", nil, nil, llm.NewExecuteErrorWithLastAttempt(err, openAIUsage(int64(tokIn), int64(tokOut), int64(tokCached)), refusedRoundUsage())
+			return compatChatResponseMessage{}, "", nil, nil, llm.NewExecuteErrorWithLastAttempt(err, openAIUsage(int64(tokIn), int64(tokOut), int64(tokCached)), refusedRoundUsage())
 		}
 		if len(resp.Choices) == 0 {
 			// A 200 with usage but no choice was still billed for its
 			// prompt, on this round and any earlier one.
-			cached := 0
-			if resp.Usage.PromptTokensDetails != nil {
-				cached = resp.Usage.PromptTokensDetails.CachedTokens
-			}
-			settledIn, settledOut, settledCached = resp.Usage.PromptTokens, resp.Usage.CompletionTokens, cached
-			return openaiclient.ChatCompletionMessage{}, "", nil, nil, llm.NewExecuteErrorWithLastAttempt(errOpenAINoChoices,
-				openAIUsage(int64(tokIn+resp.Usage.PromptTokens), int64(tokOut+resp.Usage.CompletionTokens), int64(tokCached+cached)),
+			promptTokens := int(resp.Usage.PromptTokens)
+			completionTokens := int(resp.Usage.CompletionTokens)
+			cached := int(resp.Usage.PromptTokensDetails.CachedTokens)
+			settledIn, settledOut, settledCached = promptTokens, completionTokens, cached
+			return compatChatResponseMessage{}, "", nil, nil, llm.NewExecuteErrorWithLastAttempt(errOpenAINoChoices,
+				openAIUsage(int64(tokIn+promptTokens), int64(tokOut+completionTokens), int64(tokCached+cached)),
 				lastAttemptUsage())
 		}
 		ch := resp.Choices[0]
 		lastFinish = ch.FinishReason
-		m := ch.Message
+		m, err := compatResponseMessageFromSDK(ch.Message)
+		if err != nil {
+			return compatChatResponseMessage{}, "", nil, nil, llm.NewExecuteErrorWithLastAttempt(err, openAIUsage(int64(tokIn), int64(tokOut), int64(tokCached)), refusedRoundUsage())
+		}
 		if strings.TrimSpace(m.Role) != "" {
 			role = m.Role
 		}
 		reasoningAcc.WriteString(llm.CleanReasoningText(m.ReasoningContent))
 		contentAcc.WriteString(m.Content)
 		if len(m.ToolCalls) > 0 {
-			toolBuf = append([]openaiclient.ToolCall(nil), m.ToolCalls...)
+			toolBuf = append([]llm.ToolCall(nil), m.ToolCalls...)
 		}
-		settledIn, settledOut, settledCached = resp.Usage.PromptTokens, resp.Usage.CompletionTokens, 0
-		if resp.Usage.PromptTokensDetails != nil {
-			settledCached = resp.Usage.PromptTokensDetails.CachedTokens
-		}
-		tokIn += resp.Usage.PromptTokens
-		tokOut += resp.Usage.CompletionTokens
+		settledIn = int(resp.Usage.PromptTokens)
+		settledOut = int(resp.Usage.CompletionTokens)
+		settledCached = int(resp.Usage.PromptTokensDetails.CachedTokens)
+		tokIn += settledIn
+		tokOut += settledOut
 		tokCached += settledCached
 
-		if !continueOnLimit || !recovery.ShouldContinue(ctx, llm.NormalizeStopReason(string(lastFinish)), contentAcc.String(), len(toolBuf)) {
+		if !continueOnLimit || !recovery.ShouldContinue(ctx, llm.NormalizeStopReason(lastFinish), contentAcc.String(), len(toolBuf)) {
 			break
 		}
 		// The same resume pair the streaming loop sends: the accumulated
 		// answer as an assistant turn, the resume instruction as a user turn.
 		// Reasoning is never sent back.
-		roundMsgs = append(append([]openaiclient.ChatCompletionMessage(nil), baseMsgs...), compatMessagesToOpenAI(recovery.Resume(contentAcc.String()), c.model, ex)...)
+		roundMsgs = append(append([]compatChatMessage(nil), baseMsgs...), compatMessagesToOpenAI(recovery.Resume(contentAcc.String()), c.model, ex)...)
 	}
 
 	if role == "" {
-		role = openaiclient.ChatMessageRoleAssistant
+		role = llm.RoleAssistant
 	}
-	openMsg := openaiclient.ChatCompletionMessage{
+	openMsg := compatChatResponseMessage{
 		Role:             role,
 		ReasoningContent: reasoningAcc.String(),
 		Content:          contentAcc.String(),
@@ -1661,9 +2233,9 @@ func (c *openAICompatLLM) executeChatCompletionUnaryParts(ctx context.Context, r
 // message that has any" is exactly such a rule: each new reasoning block
 // silently rewrites the previous holder. The request's model is the one other
 // input, and it is the same for every message of a request.
-func compatMessagesToOpenAI(messages []llm.Message, model string, ex *compatReasoningExchange) []openaiclient.ChatCompletionMessage {
+func compatMessagesToOpenAI(messages []llm.Message, model string, ex *compatReasoningExchange) []compatChatMessage {
 	ownField := compatOwnReasoningField(messages, model)
-	out := make([]openaiclient.ChatCompletionMessage, 0, len(messages))
+	out := make([]compatChatMessage, 0, len(messages))
 	for _, m := range messages {
 		// A reply that was only reasoning goes back to the model that produced
 		// it, and to no other: the fence would hand that model's reasoning to
@@ -1708,8 +2280,8 @@ func compatOwnReasoningField(messages []llm.Message, model string) string {
 // compatMessageToOpenAI projects one message. Its second result is the request
 // field name the reasoning must go back under when the provider named its own,
 // "" when reasoning_content carries it.
-func compatMessageToOpenAI(m llm.Message, model string) (openaiclient.ChatCompletionMessage, string) {
-	msg := openaiclient.ChatCompletionMessage{
+func compatMessageToOpenAI(m llm.Message, model string) (compatChatMessage, string) {
+	msg := compatChatMessage{
 		Role:       compatRoleToOpenAI(m.Role),
 		ToolCallID: m.ToolCallID,
 	}
@@ -1748,12 +2320,12 @@ func compatMessageToOpenAI(m llm.Message, model string) (openaiclient.ChatComple
 		msg.Name = m.Name
 	}
 	if len(m.ToolCalls) > 0 {
-		msg.ToolCalls = make([]openaiclient.ToolCall, len(m.ToolCalls))
+		msg.ToolCalls = make([]compatChatToolCall, len(m.ToolCalls))
 		for i, tc := range m.ToolCalls {
-			msg.ToolCalls[i] = openaiclient.ToolCall{
+			msg.ToolCalls[i] = compatChatToolCall{
 				ID:   tc.ID,
-				Type: openaiclient.ToolType(tc.Type),
-				Function: openaiclient.FunctionCall{
+				Type: tc.Type,
+				Function: compatChatToolCallFn{
 					Name:      tc.Function.Name,
 					Arguments: llm.SanitizeToolCallArguments(tc.Function.Arguments),
 				},
@@ -1767,36 +2339,32 @@ func compatMessageToOpenAI(m llm.Message, model string) (openaiclient.ChatComple
 		msg.Content = m.Parts[0].Text
 		return msg, field
 	}
-	multi := make([]openaiclient.ChatMessagePart, 0, len(m.Parts))
+	multi := make([]compatChatContentPart, 0, len(m.Parts))
 	for _, p := range m.Parts {
 		switch p.Type {
 		case llm.ContentTypeText:
 			if strings.TrimSpace(p.Text) != "" {
-				multi = append(multi, openaiclient.ChatMessagePart{
-					Type: openaiclient.ChatMessagePartTypeText,
+				multi = append(multi, compatChatContentPart{
+					Type: "text",
 					Text: p.Text,
 				})
 			}
 		case llm.ContentTypeImageURL:
-			multi = append(multi, openaiclient.ChatMessagePart{
-				Type: openaiclient.ChatMessagePartTypeImageURL,
-				ImageURL: &openaiclient.ChatMessageImageURL{
-					URL: p.ImageURL,
-				},
+			multi = append(multi, compatChatContentPart{
+				Type:     "image_url",
+				ImageURL: &compatChatImageURL{URL: p.ImageURL},
 			})
 		case llm.ContentTypeImageBase64:
 			dataURI := "data:" + p.MIMEType + ";base64," + p.ImageBase64
-			multi = append(multi, openaiclient.ChatMessagePart{
-				Type: openaiclient.ChatMessagePartTypeImageURL,
-				ImageURL: &openaiclient.ChatMessageImageURL{
-					URL: dataURI,
-				},
+			multi = append(multi, compatChatContentPart{
+				Type:     "image_url",
+				ImageURL: &compatChatImageURL{URL: dataURI},
 			})
 		case llm.ContentTypeFileBase64:
 			if data := strings.TrimSpace(p.FileBase64); data != "" && llm.NativeMediaKindOfMIME(p.MIMEType) != "" {
-				multi = append(multi, openaiclient.ChatMessagePart{
-					Type:     openaiclient.ChatMessagePartTypeImageURL,
-					ImageURL: &openaiclient.ChatMessageImageURL{URL: compatNativeMediaDataURL(p)},
+				multi = append(multi, compatChatContentPart{
+					Type:     "image_url",
+					ImageURL: &compatChatImageURL{URL: compatNativeMediaDataURL(p)},
 				})
 			}
 		}
@@ -1819,10 +2387,9 @@ func compatRoleToOpenAI(role string) string {
 // the request field the provider returned it under, so the replay can use that
 // name — "" and reasoning_content both mean the plain carry every provider but
 // a few reads.
-func compatMessageFromOpenAI(m openaiclient.ChatCompletionMessage, model, field string) llm.Message {
+func compatMessageFromOpenAI(m compatChatResponseMessage, model, field string) llm.Message {
 	msg := llm.Message{
-		Role:       m.Role,
-		ToolCallID: m.ToolCallID,
+		Role: m.Role,
 	}
 	// Preserve the raw reasoning content verbatim — do not trim. Trimming the
 	// accumulated text drops a leading or trailing space that was emitted as
@@ -1837,27 +2404,11 @@ func compatMessageFromOpenAI(m openaiclient.ChatCompletionMessage, model, field 
 		msg.Name = m.Name
 	}
 	if len(m.ToolCalls) > 0 {
-		msg.ToolCalls = make([]llm.ToolCall, len(m.ToolCalls))
-		for i, tc := range m.ToolCalls {
-			msg.ToolCalls[i] = compatToolCallFromOpenAI(tc)
-		}
+		msg.ToolCalls = append([]llm.ToolCall(nil), m.ToolCalls...)
 	} else if synthesized := synthesizeToolCallsFromReasoning(reasoning); len(synthesized) > 0 {
 		msg.ToolCalls = synthesized
 	}
-	if len(m.MultiContent) > 0 {
-		parts := make([]llm.ContentPart, 0, len(m.MultiContent))
-		for _, p := range m.MultiContent {
-			switch p.Type {
-			case openaiclient.ChatMessagePartTypeText:
-				parts = append(parts, llm.Text(p.Text))
-			case openaiclient.ChatMessagePartTypeImageURL:
-				if p.ImageURL != nil {
-					parts = append(parts, llm.ImageURL(p.ImageURL.URL))
-				}
-			}
-		}
-		msg.Parts = parts
-	} else if strings.TrimSpace(m.Content) != "" {
+	if strings.TrimSpace(m.Content) != "" {
 		msg.Parts = []llm.ContentPart{llm.Text(m.Content)}
 	}
 	// If the model returned only reasoning content — no real content, no native
@@ -1966,21 +2517,24 @@ func extractTaggedBlock(s, openPrefix, closeTag string) (name string, body strin
 	return name, content[:closeIdx], true
 }
 
-func compatOpenAITools(tools []*llm.Tool) []openaiclient.Tool {
-	out := make([]openaiclient.Tool, len(tools))
+func compatOpenAITools(tools []*llm.Tool) []openaigo.ChatCompletionToolParam {
+	out := make([]openaigo.ChatCompletionToolParam, len(tools))
 	for i, tool := range tools {
-		out[i] = openaiclient.Tool{
-			Type: openaiclient.ToolTypeFunction,
-			Function: &openaiclient.FunctionDefinition{
-				Name:        tool.Name(),
-				Parameters:  tool.InputSchema(),
-				Description: tool.Description(),
-				// Tool arguments stay non-strict: strict structured outputs
-				// force every property to be required and reject optional
-				// fields, which weaker models mis-handle (e.g. emitting a
-				// string-encoded array for an optional array field).
-				Strict: false,
-			},
+		function := shared.FunctionDefinitionParam{
+			Name:       tool.Name(),
+			Parameters: shared.FunctionParameters(tool.InputSchema()),
+		}
+		if description := tool.Description(); description != "" {
+			function.Description = param.NewOpt(description)
+		}
+		// Tool arguments stay non-strict: strict structured outputs force
+		// every property to be required and reject optional fields, which
+		// weaker models mis-handle (e.g. emitting a string-encoded array for
+		// an optional array field). An unset Strict is omitted from the wire,
+		// exactly as the old strict:false was.
+		out[i] = openaigo.ChatCompletionToolParam{
+			Type:     "function",
+			Function: function,
 		}
 	}
 	return out

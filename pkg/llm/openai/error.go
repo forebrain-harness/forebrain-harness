@@ -1,64 +1,28 @@
 package openai
 
 import (
+	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	openaigo "github.com/openai/openai-go"
-	openaiclient "github.com/sashabaranov/go-openai"
 )
 
-// normalizeError converts an OpenAI SDK error into the vendor-neutral shape
-// pkg/llm classifies, so that Layer 0 never has to import either SDK.
+// normalizeError converts an official OpenAI SDK error leaving the Responses
+// boundary into the vendor-neutral shape pkg/llm classifies, so that Layer 0
+// never has to import the SDK. The compat (Chat Completions) boundary calls
+// normalizeCompatError instead: the two boundaries report Retry-After
+// differently on purpose.
 //
-// Two SDKs are in play: go-openai for chat-completions-compatible endpoints
-// and openai-go for the Responses API. Both are handled here because both are
-// this package's business and neither is anyone else's.
-//
-// Errors that are not from either SDK pass through untouched; wrapping them
-// would claim an HTTP status this layer never saw.
+// Errors that are not from the SDK pass through untouched; wrapping them would
+// claim an HTTP status this layer never saw.
 func normalizeError(err error) error {
 	if err == nil {
 		return nil
 	}
 	receivedAt := time.Now()
-	// A RequestError is checked before the APIError it may wrap. When a failure
-	// body is JSON but not the OpenAI error envelope (e.g. {"error":"…"} with a
-	// string where the envelope object belongs), go-openai attaches a zero-value
-	// inner *APIError to the RequestError, and errors.As reaches that inner error
-	// through RequestError.Unwrap. Reading it first would drop the RequestError's
-	// real status — a 502 then normalizes to 0 and the retry table reads a bad
-	// request instead of server trouble, giving up without spending the budget.
-	// The outer RequestError carries the authoritative HTTP status.
-	var reqErr *openaiclient.RequestError
-	if errors.As(err, &reqErr) && reqErr != nil {
-		// The provider wrote no sentence when the body is empty; leaving
-		// Message empty lets the explainer say what happened and the status,
-		// rather than repeating the status line as if it were prose.
-		return &llm.APIError{
-			StatusCode: reqErr.HTTPStatusCode,
-			Message:    strings.TrimSpace(string(reqErr.Body)),
-			Err:        err,
-			RateLimit:  llm.ParseRateLimit(reqErr.HTTPStatusCode, string(reqErr.Body), "", receivedAt),
-		}
-	}
-	var compatErr *openaiclient.APIError
-	if errors.As(err, &compatErr) && compatErr != nil {
-		// go-openai keeps no copy of the response, so the body this package
-		// folded into Message is the only payload left to read.
-		return &llm.APIError{
-			StatusCode: compatErr.HTTPStatusCode,
-			Code:       codeString(compatErr.Code),
-			Type:       compatErr.Type,
-			Message:    compatErr.Message,
-			Err:        err,
-			RateLimit:  llm.ParseRateLimit(compatErr.HTTPStatusCode, compatErr.Message, "", receivedAt),
-		}
-	}
 	var respErr *openaigo.Error
 	if errors.As(err, &respErr) && respErr != nil {
 		return &llm.APIError{
@@ -89,16 +53,51 @@ func retryAfterHeader(resp *http.Response) string {
 	return resp.Header.Get("Retry-After")
 }
 
-// codeString renders go-openai's untyped Code field. Only a string or a
-// Stringer can carry a provider error code; anything else (a number, say) has
-// no code semantics to preserve and normalizes to empty.
-func codeString(code any) string {
-	switch v := code.(type) {
-	case string:
-		return v
-	case fmt.Stringer:
-		return v.String()
-	default:
+// normalizeCompatError normalizes an error leaving the Chat Completions compat
+// boundary. Its observable differences from the Responses boundary are
+// deliberate and pinned by the SDK golden tests: the compat path reads the
+// rate-limit detail from the provider message, never from a Retry-After header,
+// and leaves llm.APIError.RetryAfter zero; and its Code is only a provider
+// string code — a numeric code (including the status code the transport writes
+// into its normalized envelope) carries no code semantics, exactly as the old
+// untyped code field never did.
+func normalizeCompatError(err error) error {
+	if err == nil {
+		return nil
+	}
+	receivedAt := time.Now()
+	var respErr *openaigo.Error
+	if errors.As(err, &respErr) && respErr != nil {
+		return &llm.APIError{
+			StatusCode: respErr.StatusCode,
+			Code:       compatProviderErrorCode(respErr.RawJSON()),
+			Type:       respErr.Type,
+			Message:    respErr.Message,
+			Err:        err,
+			RateLimit:  llm.ParseRateLimit(respErr.StatusCode, respErr.Message, "", receivedAt),
+		}
+	}
+	return err
+}
+
+// compatProviderErrorCode extracts the provider error code only when the JSON
+// carried a string; a number, boolean, object or null code carries no code
+// semantics.
+func compatProviderErrorCode(rawJSON string) string {
+	if rawJSON == "" {
 		return ""
 	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(rawJSON), &payload); err != nil {
+		return ""
+	}
+	raw, ok := payload["code"]
+	if !ok {
+		return ""
+	}
+	var code string
+	if err := json.Unmarshal(raw, &code); err != nil {
+		return ""
+	}
+	return code
 }

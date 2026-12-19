@@ -1256,6 +1256,53 @@ func TestLLMRootDoesNotImportProviderSDKs(t *testing.T) {
 	}
 }
 
+// TestOpenAIAdapterTreeDoesNotImportLegacySDK forbids the retired
+// sashabaranov/go-openai module anywhere in the OpenAI adapter tree —
+// production and test files alike. pkg/llm/openai is the one adapter allowed
+// to talk to an OpenAI SDK, and it now speaks only the official openai-go
+// (Responses and Chat Completions together); a second SDK creeping back into
+// a compat file or its tests would split request/stream/error behaviour again.
+// The root-only TestLLMRootDoesNotImportProviderSDKs above guards the other
+// direction (pkg/llm itself importing no SDK), so the two checks answer
+// different questions and neither replaces the other.
+func TestOpenAIAdapterTreeDoesNotImportLegacySDK(t *testing.T) {
+	root := findRepoRoot(t)
+	dir := filepath.Join(root, "pkg", "llm", "openai")
+	const legacy = "github.com/sashabaranov/go-openai"
+	var checked int
+	var violations []string
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		checked++
+		for _, imp := range file.Imports {
+			got := strings.Trim(imp.Path.Value, `"`)
+			if got == legacy || strings.HasPrefix(got, legacy+"/") {
+				violations = append(violations, path+" imports "+got)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked == 0 {
+		t.Fatalf("no Go files found under %s; the guard would pass vacuously", dir)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("pkg/llm/openai must import only the official OpenAI SDK; the legacy SDK may not return:\n%s",
+			strings.Join(violations, "\n"))
+	}
+}
+
 // TestNoDuplicateImportsWithinAFile forbids importing the same package twice in
 // one file, once bare and once aliased.
 //
