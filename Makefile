@@ -53,7 +53,17 @@ else
 export PKG_CONFIG_PATH := $(PDFIUM_DIR)
 endif
 export CGO_CFLAGS := -I$(PDFIUM_DIR)/include $(CGO_CFLAGS)
-export CGO_LDFLAGS := -L$(PDFIUM_DIR)/lib -lpdfium $(CGO_LDFLAGS)
+# fetch-pdfium.sh writes -Wl,-rpath,${libdir} into pdfium.pc so a binary that
+# links libpdfium finds the dylib/shared library at run time. The exported
+# flags are what any cgo link takes — including one no pkg-config directive
+# runs for (cmd/installdict through pkg/memory) — so they must carry the same
+# rpath; on Windows the DLL rides PATH beside the binary instead.
+ifeq ($(OS),Windows_NT)
+PDFIUM_RPATH :=
+else
+PDFIUM_RPATH := -Wl,-rpath,$(PDFIUM_DIR)/lib
+endif
+export CGO_LDFLAGS := -L$(PDFIUM_DIR)/lib -lpdfium $(PDFIUM_RPATH) $(CGO_LDFLAGS)
 
 .PHONY: all ui libtokenizers pdfium pdfium-fonts build test hooks docker release clean
 
