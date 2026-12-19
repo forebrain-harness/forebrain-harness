@@ -12521,6 +12521,18 @@ func createTempLog(t *testing.T) *os.File {
 }
 
 func TestMain(m *testing.M) {
+	// Never inherit an ambient home: these tests drive the real terminal path,
+	// which can migrate the user's state DB and wait on its write lock. Override
+	// even a non-empty value; a test needing another home uses t.Setenv.
+	home, err := os.MkdirTemp("", "forebrain-tui-tests-home-")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("FOREBRAIN_HOME", home); err != nil {
+		_ = os.RemoveAll(home)
+		panic(err)
+	}
+
 	// A selection released in a test copies like a real one; keep it off the
 	// system clipboard of the machine running the suite.
 	clipboardWriteText = func(context.Context, string) error { return nil }
@@ -12529,7 +12541,20 @@ func TestMain(m *testing.M) {
 			llm.SetGlobalCatalogForTest(cat)
 		}
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	_ = os.RemoveAll(home)
+	os.Exit(code)
+}
+
+func TestMainPinsThrowawayHome(t *testing.T) {
+	home := os.Getenv("FOREBRAIN_HOME")
+	if !strings.HasPrefix(filepath.Base(home), "forebrain-tui-tests-home-") {
+		t.Fatalf("package is using inherited FOREBRAIN_HOME %q", home)
+	}
+	info, err := os.Stat(home)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("package home %q is not a directory: info=%v err=%v", home, info, err)
+	}
 }
 
 // TestMCPRealisticCodegraphOutput mirrors the real codegraph_explore payload
