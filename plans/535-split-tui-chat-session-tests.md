@@ -1,5 +1,9 @@
 # Plan 535: 把 35,151 行 TUI 测试拆成共享夹具与 16 个域文件，测试集合逐项不变
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -164,6 +168,8 @@ func TestMain(m *testing.M) {
 6. **不改测试语义。** 不改测试名、subtest 名、`t.Parallel`、cleanup、fixture 内容、超时、benchmark 或任何断言；不新增平台分支和定时器。import 并集不变，因此不重跑 `scripts/package-graph.sh`。
 
 ## Files to change
+
+> **修订 2026-12-19（architecture 命名守卫）**：原表 16 个 `chat_session_*_test.go` 与 `main_test.go` 违反 `pkg/architecture` 两条守卫（文件名最多 2 个下划线；`X_test.go` 必须与同名生产文件 `X.go` 同行且一对一）。因此**不新建独立域文件、不改 `pkg/architecture/cache_test.go`、不新增无配对生产文件**：`chat_session_test.go` 保留为共享夹具（36 helper 函数、8 共享类型及必要声明）＋唯一 `TestMain`（526 的 `FOREBRAIN_HOME` 隔离逻辑原样）＋`TestMainPinsThrowawayHome`；其余 16 个域的顶层测试按语义追加到 `pkg/tui` 已有的、与生产文件配对的测试文件（如 `chat_slash_test.go`、`overlays_test.go`、`render_test.go`、`run_test.go`、`plan_drawer_test.go`、`input_events_test.go`、`setup_test.go`、`tool_header_test.go`、`notify_test.go`、`chat_turn_test.go`、`chat_surface_test.go` 等）。所有声明总数、1181/952 计数、测试名与 `go test -json` 结果多重集、Benchmark/TestMain 唯一性、gofmt/vet/architecture 无新增 FAIL 判据均不变；原表的 16 个新文件名与每文件计数表作废，由实际语义映射替代。
 
 | 文件 | 改动 |
 |---|---|
@@ -441,3 +447,12 @@ git status --porcelain -- pkg/tui pkg/architecture
 - `main_test.go` 永远只能有一个 `TestMain`。后续 home、catalog、clipboard 等进程级设置都在该入口维护，不能在域文件新增第二个入口。
 - 测试拆分后仍应保持 `go test -json` 可比较：测试名与 subtest 名是回归契约的一部分。重命名应作为独立、明确的行为变更评审，不混入文件移动。
 - 本计划不合并重复测试、不调整 fixture 语义、不优化测试耗时；这些都需要独立计划和新的行为证据。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-19；2 轮：首轮拆分文件名触发 architecture 命名守卫 STOP 后按修订布局重做）。**已 rebase 后 ff-only 合入 dev `17020936`（含 `1e383e32`），worktree 与同名分支已删除，未 push**。
+
+- **Worktree/分支**: `.worktrees/exec-535-split-tui-tests`，分支 `exec-535-split-tui-tests`；已删除。
+- **Commits**: `1e383e32`+`17020936`（最终树 11 个 `pkg/tui/*_test.go` 变更，+34825/−34764）。
+- **最终布局（修订）**: `chat_session_test.go` 保留共享 helper/类型 + 唯一 `TestMain`（526 隔离原样）+ `TestMainPinsThrowawayHome`；16 个域测试并入现有配对文件 `chat_slash_test.go`/`chat_surface_test.go`/`input_events_test.go`/`notify_test.go`/`overlays_test.go`/`plan_drawer_test.go`/`render_test.go`/`run_test.go`/`setup_test.go`/`step_cards_test.go`；无新增无配对测试文件、未改 `pkg/architecture/cache_test.go` 或生产代码。
+- **评审亲跑**: gofmt 空、vet 静默；全包 `pkg/tui` ok（232.0s）；`go test -json` 前后 3109 条测试结果多重集一致（0 fail/skip），声明计数 1181/952、TestMain=1、Benchmark=1；architecture FAIL 与 before 相同（仅环境性缺 dist，命名守卫 PASS）；8 个目标文件仅追加声明并合并 import（`run_test.go` 追加区 `run.`→`runpkg` 等 alias 改写避免双 import 守卫，原正文 0 改动），其余 23 个引用文件未动。

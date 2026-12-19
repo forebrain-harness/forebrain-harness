@@ -1,5 +1,9 @@
 # Plan 536: MCP 清单只在 run 的既有表面视图中拼装一次，TUI 与 gateway 保留各自路径来源
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -488,3 +492,11 @@ git status --porcelain -- pkg/
   `Snapshot → RuntimeView` 投影。任何等待、重试或轮询都必须单独评审，本计划刻意没有。
 - reviewer 重点检查锁是否在调用 registry 前释放、nil/empty runtime 是否保持旧语义、以及
   两个 characterization tests 是否真的在重构前后各跑一次。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-19）。**已 rebase 后 ff-only 合入 dev `c6391092`，worktree 与同名分支已删除，未 push**。
+
+- **Worktree/分支**: `.worktrees/exec-536-mcp-inventory`，分支 `exec-536-mcp-inventory`，基线 `23e77e20`；已删除。
+- **Commit**: `c6391092` refactor(mcp): assemble the MCP inventory once in run.MCPStartup（8 文件，+373/−136；新 `pkg/mcp/inventory.go`）。
+- **评审亲跑**: gofmt 空、vet 静默；`pkg/mcp`/`pkg/turn`/`pkg/run`/`pkg/tui` 全 ok（tui 232.2s），`pkg/gateway` 仅 3 条基线既有 `TestParseSlashCommand*` 失败；DTO/source helper 归 `pkg/mcp`，`MCPStartup.InventorySource` 唯一拼装，TUI/gateway 仅保留各自 config 与 logs dir；无新增包间依赖。

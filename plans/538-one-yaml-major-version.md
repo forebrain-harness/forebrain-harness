@@ -1,5 +1,9 @@
 # Plan 538: YAML 直接依赖收敛到 `go.yaml.in/yaml/v3`，用差分测试守住配置语义
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -533,3 +537,11 @@ rg -n '^(=== RUN|--- PASS)' /tmp/forebrain-538-after/focused.log
 - `Root.MarshalYAML` 的 Node 顺序就是配置文件顺序；新增字段要继续依赖声明顺序和
   `rendersEmpty`，不要改成普通 map。
 - 间接 v4 的收敛只能随上游升级另行立项；review 不应要求本计划顺手清除它。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-19）。**已 rebase 后 ff-only 合入 dev `a62e59cd`，worktree 与同名分支已删除，未 push**。
+
+- **Worktree/分支**: `.worktrees/exec-538-one-yaml-major`，分支 `exec-538-one-yaml-major`；已删除。
+- **Commit**: `a62e59cd` refactor(yaml): one YAML major for every first-party reader（29 文件，+653/−97）。
+- **评审亲跑**: gofmt 空、vet 静默；10 包测试：config/lsp/process/mcp/migrate/memory/skill/run/safety ok，gateway 仅 3 条基线既有 `TestParseSlashCommand*` 失败；`go mod tidy -diff` 空；`rg '(go.yaml.in/yaml/v2|gopkg.in/yaml.v3)' pkg cmd plugins` 无输出；go.mod 仅 `go.yaml.in/yaml/v3 v3.0.5` 直接依赖。迁移含 v2 标量兼容、Root 有序 Node、KnownFields 严格 catalog、嵌套 secret map 扫描修复；计划 534 拆分后旧 `pkg/gateway/api_extra.go` 的 yaml 语法检查在 `api_extra_settings.go` 迁移并验证。架构 FAIL 名单无新增（仅环境性缺 dist）。

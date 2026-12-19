@@ -1,5 +1,9 @@
 # Plan 528: 禁止 agent 可写的 local settings 自授 sandbox bypass
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -567,3 +571,11 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tui -run 'T
   source 语义必须在同一个 review 中核对；只改其中一处会留下另一条执行路径。
 - 评审应特别检查通用 session 正例仍覆盖 source priority、restriction 和 compound，而不是
   全部变成 local 负例后失去对正常 operator widening 的保护。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-19）。**已 rebase 后 ff-only 合入 dev `50150184`，worktree 与同名分支已删除，未 push**。
+
+- **Worktree/分支**: `.worktrees/exec-528-local-settings-sandbox`，分支 `exec-528-local-settings-sandbox`，基线 `c6391092`；已删除。
+- **Commit**: `50150184` fix(safety): keep local settings from widening the sandbox（14 文件，+411/−154）。
+- **评审亲跑**: gofmt 空、vet 静默；`pkg/safety`/`pkg/run`/`pkg/tool`/`pkg/tui` 全 ok（tui 234.7s），`pkg/gateway` 仅 3 条基线既有 `TestParseSlashCommand*` 失败。红→绿：真实 write_file→LoadFromDisk 的 engine/snapshot simple+compound 与 forced widening 四格均先红；修复后 `MayWidenSandbox` 仅 SourceSession，`actionHook` 对 `require_escalated`/`with_additional_permissions` 要求 matched source 可 widen；local allow/deny/ask 与 session 扩权保持。

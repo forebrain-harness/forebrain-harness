@@ -1,5 +1,9 @@
 # Plan 534: 按 API 面拆开 gateway 的 10,338 行巨文件，函数体一字不改
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -13,8 +17,8 @@
 > 另一 agent 的 WIP，先停下并确认其已合入 dev，不得 stash、覆盖或把旧基线重新写回：
 >
 > ```bash
-> git status --porcelain -- pkg/gateway/api_extra.go pkg/gateway/api_extra_test.go pkg/gateway/approval_test.go pkg/gateway/api_extra_{routes,approvals,workspace,sessions,subagents,skills,settings,projects,helpers,lsp,tasks}.go
-> for path in pkg/gateway/api_extra_{routes,approvals,workspace,sessions,subagents,skills,settings,projects,helpers,lsp,tasks}.go; do
+> git status --porcelain -- pkg/gateway/api_extra.go pkg/gateway/api_extra_test.go pkg/gateway/approval_test.go pkg/gateway/{api_routes,api_extra_approvals,api_extra_workspace,api_extra_sessions,api_extra_subagents,api_extra_skills,api_extra_settings,api_extra_projects,api_extra_helpers,api_extra_lsp,api_extra_tasks}.go
+> for path in pkg/gateway/{api_routes,api_extra_approvals,api_extra_workspace,api_extra_sessions,api_extra_subagents,api_extra_skills,api_extra_settings,api_extra_projects,api_extra_helpers,api_extra_lsp,api_extra_tasks}.go; do
 >   test ! -e "$path" || { echo "target already exists: $path"; exit 1; }
 > done
 > ```
@@ -99,7 +103,7 @@ deny 开头（`:5086-5099`）使用同样的 POST、`Actions` 和 route id 检�
 
 | 目标文件 | 基线来源区间 | 函数数 | 顶层 type 数 | 内容边界与职责 |
 |---|---:|---:|---:|---|
-| `api_extra_routes.go` | 42–479 | 1 | 0 | `AttachExtraRoutes`；路由注册保持原顺序 |
+| `api_routes.go` | 42–479 | 1 | 0 | `AttachExtraRoutes`；路由注册保持原顺序 |
 | `api_extra_approvals.go` | 480–551；4372–5456；8434–8840 | 32 | 10 | `recoverResolvedApprovalWaits` 至 `propagateProjectPermissionUpdate`；审批恢复、actions、plan review、approval defaults、preset 与项目权限 |
 | `api_extra_workspace.go` | 552–1439 | 26 | 3 | `handleWorkspaceTree` 至 `handleFileText`；workspace、模型发现、slash/tools、权限查询与文件 |
 | `api_extra_sessions.go` | 1440–3405 | 43 | 11 | `createSessionWithBirth` 至 `compactResultBody`；会话、模型选择、消息、peers、事件、plan/todo 与 compact |
@@ -137,10 +141,13 @@ deny 开头（`:5086-5099`）使用同样的 POST、`Actions` 和 route id 检�
 
 ## Files to change
 
+> **修订 2026-12-19（architecture 命名守卫）**：删除 `api_extra.go` 后 `api_extra_test.go` 会失去同名生产文件配对（`TestTestFilesCorrespondToProductionFiles`），且新生产文件名必须 ≤2 个下划线（含 `.go` 前 stem）。因此首面文件命名为 `pkg/gateway/api_routes.go`（1 函数），同时把 `pkg/gateway/api_extra_test.go` 仅做 `git mv` 为 `pkg/gateway/api_routes_test.go`（内容逐字节不变，不修改任何测试）；其余 `api_extra_*.go` stem 均为 2 个下划线，合规。不改 `pkg/architecture/cache_test.go`。
+
 | 文件 | 改动 |
 |---|---|
 | `pkg/gateway/api_extra.go` | 所有声明移出后删除；不得保留转发包装或第二份实现 |
-| `pkg/gateway/api_extra_routes.go` | 新建；路由注册，1 个函数 |
+| `pkg/gateway/api_routes.go` | 新建；路由注册，1 个函数（原拟名 `api_routes.go` 作废） |
+| `pkg/gateway/api_routes_test.go` | 由 `pkg/gateway/api_extra_test.go` 纯 `git mv`，内容逐字节不变（配对 `api_routes.go`，满足 architecture 守卫） |
 | `pkg/gateway/api_extra_approvals.go` | 新建；审批面，32 个函数及关联声明 |
 | `pkg/gateway/api_extra_workspace.go` | 新建；workspace/discovery/files 面，26 个函数及关联声明 |
 | `pkg/gateway/api_extra_sessions.go` | 新建；会话面，43 个函数及关联声明 |
@@ -152,7 +159,7 @@ deny 开头（`:5086-5099`）使用同样的 POST、`Actions` 和 route id 检�
 | `pkg/gateway/api_extra_lsp.go` | 新建；LSP 面，13 个函数及关联声明 |
 | `pkg/gateway/api_extra_tasks.go` | 新建；task 面，5 个函数 |
 
-**不改**：`pkg/gateway/approval_test.go`（532 的 handler、真实路由和 owner-forwarding 测试网，本计划只运行）、`pkg/gateway/api_extra_test.go`（既有测试）、其他 gateway 文件、前端、`pkg/architecture/cache_test.go`、任何函数体或签名、`go.mod`/`go.sum`。若编译要求修改其中任何一个，STOP。
+**不改（内容）**：`pkg/gateway/approval_test.go`（532 的 handler、真实路由和 owner-forwarding 测试网，本计划只运行）、`pkg/gateway/api_extra_test.go` 的测试内容（仅 `git mv` 为 `api_routes_test.go`）、其他 gateway 文件、前端、`pkg/architecture/cache_test.go`、任何函数体或签名、`go.mod`/`go.sum`。若编译要求修改其中任何测试内容，STOP。
 
 ## Verification
 
@@ -194,8 +201,8 @@ comm -13 "$PLAN_TMP/arch.before" "$PLAN_TMP/arch.after"   # 必须无输出：�
 
 ```bash
 # 必须空；任何一个目标已存在都 STOP，不能覆盖他人文件。
-git status --porcelain -- pkg/gateway/api_extra.go pkg/gateway/api_extra_test.go pkg/gateway/approval_test.go pkg/gateway/api_extra_{routes,approvals,workspace,sessions,subagents,skills,settings,projects,helpers,lsp,tasks}.go
-for path in pkg/gateway/api_extra_{routes,approvals,workspace,sessions,subagents,skills,settings,projects,helpers,lsp,tasks}.go; do
+git status --porcelain -- pkg/gateway/api_extra.go pkg/gateway/api_extra_test.go pkg/gateway/approval_test.go pkg/gateway/{api_routes,api_extra_approvals,api_extra_workspace,api_extra_sessions,api_extra_subagents,api_extra_skills,api_extra_settings,api_extra_projects,api_extra_helpers,api_extra_lsp,api_extra_tasks}.go
+for path in pkg/gateway/{api_routes,api_extra_approvals,api_extra_workspace,api_extra_sessions,api_extra_subagents,api_extra_skills,api_extra_settings,api_extra_projects,api_extra_helpers,api_extra_lsp,api_extra_tasks}.go; do
   test ! -e "$path" || { echo "target already exists: $path"; exit 1; }
 done
 for test_name in TestHTTPActionsAnswerSubmitsAskAnswer TestHTTPActionsDenyRecordsReason TestHTTPActionsAnswerAndDenyThroughRegisteredRoutes TestHTTPActionsAnswerAndDenyForwardToOwningReplica TestHTTPActionsAnswerAndDenyRejectAnotherPrimaryAgentsAction TestHTTPActionsAnswerAndDenyRejectUnknownID TestConcurrentHTTPActionsAnswerAndDenyHaveOneWinner; do
@@ -209,7 +216,7 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway -co
 
 ### Step 2 — 移动包内 helper 与路由注册
 
-把 `pathParam`、`writeJSON`、`writeJSONStatus`、`copyTaskInputs` 移入 `api_extra_helpers.go`；把 `AttachExtraRoutes` 整体移入 `api_extra_routes.go`。路由语句顺序和 `approvalRecovery.Do` 的位置逐字保留。
+把 `pathParam`、`writeJSON`、`writeJSONStatus`、`copyTaskInputs` 移入 `api_extra_helpers.go`；把 `AttachExtraRoutes` 整体移入 `api_routes.go`；把 `api_extra_test.go` 用 `git mv` 改名为 `api_routes_test.go`（内容零改动）。路由语句顺序和 `approvalRecovery.Do` 的位置逐字保留。
 
 **Verify**：
 
@@ -375,7 +382,7 @@ comm -13 "$PLAN_TMP/arch.before" "$PLAN_TMP/arch.after"
 ```bash
 # 1. 原文件消失，11 个目标文件存在。
 test ! -e pkg/gateway/api_extra.go
-ls pkg/gateway/api_extra_{routes,approvals,workspace,sessions,subagents,skills,settings,projects,helpers,lsp,tasks}.go
+ls pkg/gateway/{api_routes,api_extra_approvals,api_extra_workspace,api_extra_sessions,api_extra_subagents,api_extra_skills,api_extra_settings,api_extra_projects,api_extra_helpers,api_extra_lsp,api_extra_tasks}.go
 
 # 2. 声明数量守恒，answer/deny 与路由入口各只有一份。
 find pkg/gateway -maxdepth 1 -name 'api_extra_*.go' ! -name '*_test.go' -exec grep -h '^func ' {} + | wc -l   # 287
@@ -415,7 +422,16 @@ git status --porcelain -- pkg/gateway pkg/architecture
 ## Maintenance
 
 - 新 gateway handler 应进入对应 API 面文件，不再新建 `api_extra.go` 或把无关声明塞进 `api_extra_helpers.go`。helpers 文件只保留真正跨面的既有小 helper；新增 helper 优先归属使用它的面。
-- 路由注册仍集中在 `api_extra_routes.go`。新增/调整路由时，reviewer 应检查注册顺序和所属面文件，避免同名 handler 两份实现。
+- 路由注册仍集中在 `api_routes.go`。新增/调整路由时，reviewer 应检查注册顺序和所属面文件，避免同名 handler 两份实现。
 - settings 的 `init()` 与 `settingsFieldList` 是同一面初始化语义；后续修改 settings schema 时二者必须继续同文件、同初始化顺序。
 - 审批 answer/deny 的测试网是长期护栏，不是拆分时的一次性工具。修改审批 handler、resume 或权限判断前必须先运行完整 `pkg/gateway` 测试。
 - 本计划刻意不合并近似 helper、不重排路由、不改错误文案，也不降低 gateway fan-out 预算；那些都是需要另行论证的后续工作。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-19；2 轮：首轮因 architecture 命名守卫 STOP 后修订）。**已 rebase 后 ff-only 合入 dev `9c91bc8e`，worktree 与同名分支已删除，未 push**。
+
+- **Worktree/分支**: `.worktrees/exec-534-split-gateway-api-extra`，分支 `exec-534-split-gateway-api-extra`；已删除。
+- **Commit**: `9c91bc8e` refactor(gateway): split api_extra.go into one file per API face（13 文件：删除 `api_extra.go`，新增 `api_routes.go` + 10 个 `api_extra_*.go`，`api_extra_test.go` 纯 R100 改名为 `api_routes_test.go`）。
+- **修订（2026-12-19）**: `api_routes.go` 替代原拟 `api_extra_routes.go`；`api_extra_test.go` 内容逐字节不变地 `git mv` 为 `api_routes_test.go`，满足 `TestFileNamesHaveAtMostTwoUnderscores` 与 `TestTestFilesCorrespondToProductionFiles`。
+- **评审亲跑**: 287 函数/42 type/349 顶层声明与基线逐字节比对 0 mismatch；gofmt 空、vet 静默；architecture 守卫测试 PASS、FAIL 名单与 before 相同（仅环境性缺 dist）；聚焦 `TestHTTPActions|TestConcurrentHTTPActions` ok；全包 `pkg/gateway` 仅 3 条基线既有 `TestParseSlashCommand*` 失败；529 `handleChannels`、b4a24e26 改动与 `approval_test.go` 保持原样。

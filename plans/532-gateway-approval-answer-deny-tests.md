@@ -1,5 +1,9 @@
 # Plan 532: 为 gateway 审批 answer/deny 端点补上真实路由、owner-forwarding 与持久化测试
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -462,3 +466,11 @@ git diff --name-only "$BASE" -- pkg/
   只测路由是否注册。
 - reviewer 重点检查 goroutine 内是否误用 `require`/`t.Fatal`、是否真的并发，以及最终
   DB 断言是否与唯一成功响应绑定；仅数 HTTP code 不足以证明“只有一边生效”。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-19；1 轮 REVISE 适配 530 接口）。**已 rebase 后 ff-only 合入 dev `23e77e20`，worktree 与同名分支已删除，未 push**。
+
+- **Worktree/分支**: `.worktrees/exec-532-approval-answer-deny-tests`，分支 `exec-532-approval-answer-deny-tests`，基线 `4d7e1813`；已删除。
+- **Commits**: `dee638d5` test(gateway): cover the action answer and deny endpoints end to end + `23e77e20` test(gateway): adapt the forwarding test to ServeHTTPChain's error return（仅 `pkg/gateway/approval_test.go`，+318）。
+- **评审亲跑**: gofmt 空、vet 静默；聚焦 `-race` 三测试 ok（1.846s）；全包 `pkg/gateway` 仅 3 条基线既有 `TestParseSlashCommand*` 失败。偏差：plan 530 合入后 `ServeHTTPChain` 返回 `(http.Handler, error)`，转发测试调用点按新签名断言 error 为 nil（唯一改动，已由 executor 完成）。

@@ -1,5 +1,9 @@
 # Plan 529: inbound_path 永远不能变成控制面鉴权豁免
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -312,3 +316,11 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway -ru
 - `GatewayControlPlaneAuthExemptPath` 的精确匹配与保留 path 拒绝是安全契约。review 不接受为「兼容旧配置」而添加例外。
 - 旧冲突配置不自动迁移是有意行为：外部厂商登记的 URL 不能由程序猜一个替代值。owner 改 path 后需在厂商侧同步并做真实 callback smoke。
 - 后续若把渠道配置存储/读取搬出 `ParseChannelKindJSON`，新读取层必须复用同一 validator；本计划的直接构造 predicate 测试仍保留，作为最后的安全边界证明。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-19）。**已 ff-only 合入 dev `37a7092d`，worktree 与同名分支已删除，未 push**。
+
+- **Worktree/分支**: `.worktrees/exec-529-inbound-path-control-plane`，分支 `exec-529-inbound-path-control-plane`，基线 `c6391092`；已删除。
+- **Commit**: `37a7092d` fix(channels): an inbound path can never exempt the control plane（7 文件，+326）。
+- **评审亲跑**: gofmt 空、vet 静默、`pkg/config`/`pkg/channel` ok、`pkg/gateway` 仅 3 条基线既有 `TestParseSlashCommand*` 失败。红→绿：匿名 POST `/api/config` 原 204/新 401；PUT 冲突 enabled/disabled 原 200 写库/新 400 零写入；反证移除 validator+predicate 后 fallthrough 回 204。偏差/遗留（不在范围）：`saveProjectChannels` 把 enabled 存列而 `projectChannelBindings` 仅解析 ConfigJSON，UI 保存的 webhook 绑定会 `Enabled=false`（既有问题，未动）。**2026-12-19 已修复（`f22000e7`）**：新增 `config.ParseChannelKindRowJSON` 把行上的 `Enabled` 写回对应 kind，`projectChannelBindings` 与 `controlPlaneChannelSections` 共用，并补 UI 保存→路由挂载+控制面豁免红→绿测试 `TestUIEnabledProjectChannelMountsAndIsExemptFromControlPlaneAuth`。

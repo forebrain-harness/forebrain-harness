@@ -1,5 +1,9 @@
 # Plan 526: 让 pkg/tui 的 TestMain 永远使用一次性 FOREBRAIN_HOME
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -245,3 +249,13 @@ gofmt -l pkg/tui/chat_session_test.go    # 必须空
 - 不要使用 `t.TempDir` 替代 `os.MkdirTemp`，也不要把无条件 `os.Setenv` 改成「空才设置」。
 - 单个测试确实需要专用 home 时继续用 `t.Setenv`；不要为了绕过包级保护而读取父进程原始
   `FOREBRAIN_HOME`。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-18；executor general-purpose）。**已按 owner 指令于 2026-12-19 ff-only 合入 dev `1836a85a`（`bbff3f23..1836a85a`），worktree 与同名分支已删除，未 push**。
+
+- **Worktree/分支**: `.worktrees/exec-526-tui-test-home`，分支 `exec-526-tui-test-home`，基线 `bbff3f23`（dev）；已删除。
+- **Commits**: `1836a85a` test(tui): TestMain pins a throwaway FOREBRAIN_HOME（仅 `pkg/tui/chat_session_test.go`，+26/−1）。
+- **评审亲跑**：`gofmt -l cmd pkg third_party plugins` 空；`CGO_ENABLED=1 go vet -tags fts5 ./...` 退出 0 静默；`FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/tui -count=1` → ok（231.855s）；继承哨兵 `FOREBRAIN_HOME=$ambient ... -run '^TestMainPinsThrowawayHome$'` → ok 且 `test ! -e "$ambient"` 成功；旧 `TestMain`＋新测试通过 `go test -overlay` 复跑 → 退出 1、`FAIL: TestMainPinsThrowawayHome ... package is using inherited FOREBRAIN_HOME ".../ambient-home"`（红因符合预期）；scratch home 无残留；scope diff 仅 `pkg/tui/chat_session_test.go`。
+- **偏差**: 新 worktree 缺 gitignored `third_party/pdfium`/`libtokenizers`，executor 以只读软链接接入主树（被 .gitignore 忽略，未进 diff）；链接器 macOS 版本/重复 `-lm` 警告为既存环境告警。无其它偏差，零修订轮。
+- **合入后主检出复跑**: `gofmt -l pkg/tui/chat_session_test.go` 空；继承哨兵测试 ok（0.638s）且 `ambient-home` 未创建。

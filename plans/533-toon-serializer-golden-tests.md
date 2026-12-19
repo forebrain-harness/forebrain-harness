@@ -1,5 +1,9 @@
 # Plan 533: 为 TOON 与 TOML 的导出解析入口建立直接黄金测试
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -404,3 +408,11 @@ git status --porcelain -- pkg/
   `pkg/mcp` 让外层集成测试替代单元契约。
 - reviewer 应特别核对大整数、逗号与 unicode 的期望字符串是否逐字完整，以及失败分支
   是否同时检查 `ok` 和原始输入，而不只检查 `ok=false`。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-19）。**已 ff-only 合入 dev `e63af6fe`，worktree 与同名分支已删除，未 push**。
+
+- **Worktree/分支**: `.worktrees/exec-533-toon-golden-tests`，分支 `exec-533-toon-golden-tests`，基线 `23e77e20`；已删除。
+- **Commit**: `e63af6fe` test(tool): pin the TOON and TOML export entry points with golden tests（新文件 `pkg/tool/serialize_test.go`，+496）。
+- **评审亲跑**: gofmt 空；七条新黄金测试全部 PASS（0.392s）；期望字符串为手工完整字面量，不使用被测函数生成；未改生产代码（`serialize.go`/`toon_filter.go` 零 diff）。

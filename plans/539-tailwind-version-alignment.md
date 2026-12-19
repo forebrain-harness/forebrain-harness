@@ -1,5 +1,9 @@
 # Plan 539: 两个应用与共享组件统一到 Tailwind v4，用构建产物和视觉验收证明类名真正生效
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -256,11 +260,12 @@ done criteria 明确选择**全量浏览器 suite**，不是只跑四个视觉 s
 | `frontend/package.json`、`editors/vscode/webview/package.json` | Tailwind 改 `catalog:`；devDependencies 新增 `@tailwindcss/vite ^4.3.3` 与 `tw-animate-css ^1.4.0`；移除直接 `autoprefixer`/`postcss` |
 | `frontend/pnpm-lock.yaml` | 只在 frontend workspace 执行 install，收敛三个 importer 的 Tailwind/Vite plugin 版本 |
 | `frontend/vite.config.ts`、`editors/vscode/webview/vite.config.ts` | 注册 `@tailwindcss/vite`，保留现有 Vue aliases 与 build outputs |
-| `frontend/src/assets/main.css` | Tailwind import 后立即引入 `tw-animate-css`；改 v4 config/source 与 dark custom variant；加入三条 v3 preflight 兼容规则；同步更新 :1716 附近旧 important 示例注释；tokens 不动 |
+| `frontend/src/assets/main.css` | Tailwind import 后立即引入 `tw-animate-css`；改 v4 config/source 与 dark custom variant；加入三条 v3 preflight 兼容规则；把 `:where(.forebrain-table) th { text-align: left }` 等被 v4 layered utility 覆盖的默认规则移入 `@layer base`（否则 unlayered 规则压过 `.text-center`）；同步更新 :1716 附近旧 important 示例注释；tokens 不动 |
 | `frontend/tailwind.config.js` | 删除 `content` 与已迁往 CSS 的 `darkMode`，保留 theme/plugins |
 | `frontend/postcss.config.js`、`editors/vscode/webview/postcss.config.js` | 删除，避免旧 PostCSS Tailwind 路径继续生效 |
 | `editors/vscode/webview/tailwind.config.js` | 删除；自动 root + main.css 的显式 `@source` 取代继承/覆盖 content |
 | `frontend/e2e/settings-models.spec.ts` | 在已有 provider combobox case 增加 CSSOM `transform-origin`、gray-200 边框、按钮 cursor 断言与既有截图复核 |
+| `frontend/e2e/file-editor.spec.ts` | tw-animate-css 使 `DialogContent` 打开动画首次真正生效；点击 ProseMirror 前确定性等待 open 动画 finish（Web Animations API），不弱化断言、不关闭动画（修订于 2026-12-19，原计划遗漏该测试面） |
 | `editors/vscode/webview/src/components/ComposerBar.vue`；`frontend/src/views/{ChatView,SkillsView,SubagentsView,ToolsView}.vue`；`frontend/src/components/{chat/ComposerPlusMenu,common/TablePager,ForebrainPromptTextarea,mcp/McpServerDrawer,mcp/McpServersTable,project/ProjectSkills,settings/AppearanceTab,settings/form/SettingsField,settings/SettingsSharedSkillsTab,subagents/SubagentConfigDrawer,workshop/EvalsTab}.vue`；`frontend/src/gallery/ComponentGallery.vue` | 只改证据命中的前置 important；不动模板逻辑 |
 | `frontend/src/components/{ForebrainPromptTextarea,chat/AskTabs,chat/PlanApprovalDock}.vue` | 应用旧 `outline-none` 改 `outline-hidden`，variant/important 同步；ForebrainPromptTextarea 另改 bare `rounded` |
 | `frontend/src/views/ProjectsView.vue`、`frontend/src/components/settings/LspTab.vue` | bare `rounded` 改 `rounded-sm` |
@@ -588,3 +593,12 @@ Code 可执行文件后重跑；不要复用个人 user-data/extensions。确认
 - 独立 `ai-elements-vue/pnpm-lock.yaml` 的预存 manifest/specifier 漂移应另开上游维护任务；
   本计划有意不重建它，后续 reviewer 不应把该锁文件误当生产 frontend 构建证据。
 - 任何后续视觉调整仍需遵守 owner 的设计稿先行与截图确认规则，Tailwind 版本对齐不是豁免。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-19；多轮：补 e2e 动画等待、table 默认进 `@layer base`、恢复 v3 行高/变体 cascade 等）。**已 rebase 后 ff-only 合入 dev `b96f0fee`，worktree 与同名分支已删除，未 push**。
+
+- **Worktree/分支**: `.worktrees/exec-539-tailwind-v4`，分支 `exec-539-tailwind-v4`；已删除。
+- **Commits**: `a07daa5a` feat(ui): compile both apps with Tailwind v4 + `4efde552` fix(e2e): settle dialog animation before editor click; layer table default + `b96f0fee` fix(ui): keep Tailwind v3 computed typography and variant-utility wins under v4（最终 47 文件，+233/−660）。
+- **评审证据**: frontend install/typecheck/test（213 文件 1910 通过）/build rc=0；webview typecheck/test（13 文件 192 通过）/build rc=0（index.html+sessions.html）；全量 `web_e2e.sh` PASS：**225 passed / 1 skipped（既有 real-LLM）/ 0 failed**（13.4m，`/tmp/forebrain-539-full-e2e/shots`），含 logs.spec（537 回归已由 `69b3e3d5` 修复）。版本/语法 grep 全符合：三 importer 均 tailwindcss 4.3.3 / @tailwindcss/vite 4.3.3 / tw-animate-css 1.4.0，lock 无 v3，`@tailwind` 指令/leading-important/@apply/app outline-none 空。确定性 A/B computed-style：12 状态/3562 元素 box/layout diff 0；剩余仅序列化等价或已确认项（颜色空间、shadow 零槽、outline transparent↔none、rounded-full 表记、SelectValue display 修正）。截图 17 对中 3 对完全相同，13 对仅 4–116 像素亚像素抗锯齿（通道差 ≤14），1 对为 v3 泄漏的 focus ring 在 v4 按 `outline-hidden` 正确消除。
+- **偏差（已修订计划）**: `frontend/e2e/file-editor.spec.ts` 等待 modal open 动画结束再点击（tw-animate-css 首次生效）；`main.css` 将 `:where(.forebrain-table) th` 移入 `@layer base` 并新增 v3 行高 `@theme` 长度与三条 v3 晚期 utility 兼容规则；`ForebrainPromptTextarea.vue` 去掉与 `text-base/md:text-sm` 冲突的 `leading-normal`。未做：5 个交互式 VS Code 截图（隔离窗口首屏截图与 integration PASS 有证据；人工视觉确认按 owner 要求不再停）。`make build` 的 install-dictionary rpath 失败为既有问题，按 web_e2e 方式（CGO_LDFLAGS unset）完成构建。**2026-12-19 既有问题清理**：Makefile rpath 已由 `e3e8d299` 修复并跑通 `make build`；`subagent-drawer.spec.ts` 动画等待由 `f80d6101` 修复（scoped spec 5 passed）；`ai-elements-vue/pnpm-lock.yaml` 漂移由 `5fa4bb7e` 重新生成同步。

@@ -1,5 +1,9 @@
 # Plan 530: 只有可信代理的直接请求才可用 X-Forwarded-For 命名客户端
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -363,3 +367,11 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/gateway -ru
 - 新配置字段必须继续留在 `FileSupportedKeys`、FileRoot 反射测试和 file-schema 期望中；不要另建环境变量开关或第二来源。
 - 无效代理配置阻止启动是有意行为。修改错误文本时保留配置 key 与索引，不能输出任何 gateway token 或请求 header 内容。
 - 默认可信集合为空会导致反代后的 stranger 共享桶，这是安全默认的可用性代价。owner 配置反代 IP/CIDR 并重启后，应做一次真实代理 smoke：伪造首跳直连请求、合法代理请求、访问日志与 429 分桶各检查一次。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-19）。**已 ff-only 合入 dev `29bd1e35`，worktree 与同名分支已删除，未 push**。
+
+- **Worktree/分支**: `.worktrees/exec-530-trusted-proxies`，分支 `exec-530-trusted-proxies`，基线 `4d7e1813`；已删除。
+- **Commit**: `29bd1e35` fix(gateway): take forwarded-for only from configured trusted proxies（12 文件，+626/−35）。
+- **评审亲跑**: gofmt 空、vet 静默、`pkg/config`/`pkg/telemetry`/`pkg/mcp` ok；`pkg/gateway` 仅 3 条基线既有 `TestParseSlashCommand*` 失败；architecture worktree 仅既有 `TestWebBuildLoadsNoExternalAsset`；新测试与 resolver/limiter/sign-in 同源断言齐备。行为变更：反代部署须显式配置 `gateway.trusted_proxies`（默认空、环回不隐式信任），配置固定于构链时；真实反代 smoke 未做。

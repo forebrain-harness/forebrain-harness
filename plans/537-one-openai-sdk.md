@@ -1,5 +1,9 @@
 # Plan 537: 收敛到官方 openai-go，让 Chat Completions 与 Responses 共用一个 SDK
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -127,7 +131,7 @@ Forebrain 自己的重试中间件在 `pkg/llm/retry.go`，不属于任何一个
 
 可复用 `openAICompatTestHTTPResponse` 和 response writers，但不另造绕过公开构造的 LLM harness。`:381-458` 已展示 path/query 范式，`:512-565` 已覆盖 raw provider error 与空 502 status；stream usage/tool/reasoning/cancel 也有大量既有测试。
 
-缺口是**跨 SDK 不变的生产路径 golden**：公开构造与完整 transport、完整请求 JSON/header、ambient 环境隔离、固定 SSE 输入事件序列，以及 SDK 内只发一次 HTTP。先在旧 SDK 上新增这些测试并全绿，迁移时这些测试文件字节不变。
+缺口是**跨 SDK 不变的生产路径 golden**：公开构造与完整 transport、完整请求 JSON/header、ambient 环境隔离、固定 SSE 输入事件序列，以及 SDK 内只发一次 HTTP。先在旧 SDK 上把这些测试追加到既有 `compat_llm_test.go` 并全绿，迁移时该 golden 测试块（`// BEGIN SDK GOLDEN` … `// END SDK GOLDEN` 标记内）字节不变。注：`pkg/architecture` 守卫禁止新建三下划线且无配对生产文件的 `compat_sdk_golden_test.go`，故 golden 不建独立文件。
 
 ## Approach
 
@@ -135,7 +139,7 @@ Forebrain 自己的重试中间件在 `pkg/llm/retry.go`，不属于任何一个
 
 - 只保留官方 `github.com/openai/openai-go v1.12.0`；不升级版本、不引入新依赖。`NewCompatLLMWithPromptCaching`、`NewCompatLLMWithTransport` 等公开构造函数签名、返回的 `llm.LLM` 语义保持不变。
 - `responses_llm.go` 不重写；它已经是官方 SDK。本计划只让 compat 与它汇合，并保留 Responses 当前行为（包括其现有 client 配置）。
-- 新 golden 必须经 `NewCompatLLMWithPromptCaching`/`NewCompatLLMWithTransport` 公开构造，SetBase recording transport 委托完整 base chain；不得调用 `newTestOpenAICompatLLMWithParams` 或手工实例化 `openAICompatLLM`。它先在旧 SDK 上通过，迁移中一个字节都不改。请求 JSON 用解析后的结构比较（对象 key 顺序不是协议语义），path/raw query/**完整 header map** 精确比较；响应使用固定 provider bytes，比较 `llm.Result`、usage、reasoning、tool calls 和 sink 事件序列。若要求改 golden 才能绿，STOP。
+- 新 golden 必须经 `NewCompatLLMWithPromptCaching`/`NewCompatLLMWithTransport` 公开构造，SetBase recording transport 委托完整 base chain；不得调用 `newTestOpenAICompatLLMWithParams` 或手工实例化 `openAICompatLLM`。它先在旧 SDK 上通过，迁移中 `// BEGIN SDK GOLDEN` 到 `// END SDK GOLDEN` 之间的 golden 测试块一个字节都不改。请求 JSON 用解析后的结构比较（对象 key 顺序不是协议语义），path/raw query/**完整 header map** 精确比较；响应使用固定 provider bytes，比较 `llm.Result`、usage、reasoning、tool calls 和 sink 事件序列。若要求改 golden 才能绿，STOP。
 - compat 官方 client 的 effective baseURL 必须确定：构造参数非空用它，为空显式用旧 SDK 的 `https://api.openai.com/v1`，因此 ambient `OPENAI_BASE_URL` 永远不能改变请求。显式 `WithAPIKey(apiKey)` 覆盖 ambient key；若 apiKey 为空，再 `WithHeaderDel("Authorization")`，匹配旧 SDK 不发空 Bearer 的行为。清空 organization/project/webhook client 值，并在显式 opts 末尾 `WithHeaderDel("OpenAI-Organization")`、`WithHeaderDel("OpenAI-Project")`，保证 header map 中键也不存在。新增 `t.Setenv` golden 覆盖空/显式 baseURL、空/非空 apiKey 与完整 header 集。
 - 保留 `openAIChatCompletionRequestMerged` 所代表的合并规则和 transport 包装顺序。可以用官方 `WithRequestBody` 发送**最终**合并字节，或以 `WithJSONSet` 应用 overlay；不得提前缓存 body 后又在 length-continue/structured 路径修改 `Messages`、`StreamOptions`、`ResponseFormat`，造成 stale request。
 - compat 请求使用官方 typed params/response 作为主干，但现有 provider 扩展字段、reasoning alias 和 media 必须经最终 body/response golden 证明不丢。不要新增另一套公开 wire API。
@@ -162,9 +166,8 @@ Forebrain 自己的重试中间件在 `pkg/llm/retry.go`，不属于任何一个
 
 | 文件 | 改动 |
 |---|---|
-| `pkg/llm/openai/compat_sdk_golden_test.go` | **先新建**；SDK-agnostic 生产构造/全 transport/ambient/协议 golden，迁移前后字节不变；不得使用绕过公开构造的共享 helper |
 | `pkg/llm/openai/compat_llm.go` | compat client/request/unary/stream/response 类型迁到官方 SDK；固定默认 URL、清除 ambient org/project，保留现有 merge/transport/replay 行为 |
-| `pkg/llm/openai/compat_llm_test.go` | 仅把旧 SDK 类型耦合的单测改为官方类型或 HTTP 行为测试；不改新 golden |
+| `pkg/llm/openai/compat_llm_test.go` | **先在文件末尾追加**被 `// BEGIN SDK GOLDEN` / `// END SDK GOLDEN` 标记包住的 SDK-agnostic 生产构造/全 transport/ambient/协议 golden（`TestCompatSDKGolden*`，迁移前后标记块字节不变，不得使用绕过公开构造的共享 helper）；迁移中只把该标记块之外旧 SDK 类型耦合的单测改为官方类型或 HTTP 行为测试 |
 | `pkg/llm/openai/error.go` | 删除旧 SDK error 分支与只为旧类型服务的 dead helper；保留官方归一和可观察错误语义 |
 | `pkg/llm/openai/error_test.go` | 旧 SDK error 构造改为官方/HTTP-level 等价用例；保持 status/raw body/rate-limit 覆盖 |
 | `pkg/architecture/cache_test.go` | 保留 root-only `TestLLMRootDoesNotImportProviderSDKs`；新增递归遍历 `pkg/llm/openai`（含测试）的旧 SDK import 禁止检查 |
@@ -185,12 +188,14 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architectur
 grep -E '^\s*--- FAIL' "$PLAN_TMP/arch.before.out" | sort > "$PLAN_TMP/arch.before"
 wc -l < "$PLAN_TMP/arch.before"    # 期望 4；否则 STOP
 
-# Step 1 golden 在旧 SDK 上必须全绿，然后冻结字节。
+# Step 1 golden 在旧 SDK 上必须全绿，然后冻结标记块字节。
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/llm/openai -count=1 -run 'TestCompatSDKGolden' -v
-cp pkg/llm/openai/compat_sdk_golden_test.go "$PLAN_TMP/compat_sdk_golden_test.go"
+awk '/^\/\/ BEGIN SDK GOLDEN/,/^\/\/ END SDK GOLDEN/' pkg/llm/openai/compat_llm_test.go > "$PLAN_TMP/sdk_golden.before"
+test -s "$PLAN_TMP/sdk_golden.before"
 
-# 迁移中与最终都跑同一 golden；不得修改冻结文件。
-cmp "$PLAN_TMP/compat_sdk_golden_test.go" pkg/llm/openai/compat_sdk_golden_test.go   # 必须静默
+# 迁移中与最终都跑同一 golden；不得修改冻结标记块。
+awk '/^\/\/ BEGIN SDK GOLDEN/,/^\/\/ END SDK GOLDEN/' pkg/llm/openai/compat_llm_test.go > "$PLAN_TMP/sdk_golden.after"
+cmp "$PLAN_TMP/sdk_golden.before" "$PLAN_TMP/sdk_golden.after"   # 必须静默
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/llm/openai -count=1 -run 'TestCompatSDKGolden' -v
 
 # 最终强制门：
@@ -211,7 +216,7 @@ comm -13 "$PLAN_TMP/arch.before" "$PLAN_TMP/arch.after"   # 必须无输出：�
 
 ### Step 1 — 在旧 SDK 上落 SDK-agnostic golden 并冻结
 
-新建 `compat_sdk_golden_test.go`，**不得调用 `newTestOpenAICompatLLMWithParams`**；本步也不改它及其 34 个调用方（Step 2 只允许为 SDK 类型迁移做保持语义的编译适配）。用本地 `httptest.Server` 分别经 `NewCompatLLMWithPromptCaching` 与 `NewCompatLLMWithTransport` 构造。后者使用实现 `SetBase` 的 recording transport：保存并委托构造器给予的完整 base chain，断言 SetBase 一次且非 nil，server 在 wrapper 之后捕获最终请求。默认 baseURL 用例在 recording transport 中先记录逻辑目标 URL，再把 clone 的 scheme/host 指向本地 server 后委托 base，从而不断言前发真实外网请求；显式 baseURL 用例直接指向 server。加入下表六组测试；请求 body 在比较前 `json.Unmarshal` 为结构并做 deep equal，完整 header map（含键缺失）直接比较，SSE 使用固定字节。测试只通过公开 compat 构造函数和 `llm.LLM` 观察行为，不 import 任一 SDK。
+在 `compat_llm_test.go` 末尾追加 golden 测试块（以 `// BEGIN SDK GOLDEN` 开始、`// END SDK GOLDEN` 结束），**不得调用 `newTestOpenAICompatLLMWithParams`**；本步也不改它及其 34 个调用方（Step 2 只允许为 SDK 类型迁移做保持语义的编译适配）。用本地 `httptest.Server` 分别经 `NewCompatLLMWithPromptCaching` 与 `NewCompatLLMWithTransport` 构造。后者使用实现 `SetBase` 的 recording transport：保存并委托构造器给予的完整 base chain，断言 SetBase 一次且非 nil，server 在 wrapper 之后捕获最终请求。默认 baseURL 用例在 recording transport 中先记录逻辑目标 URL，再把 clone 的 scheme/host 指向本地 server 后委托 base，从而不断言前发真实外网请求；显式 baseURL 用例直接指向 server。加入下表六组测试；请求 body 在比较前 `json.Unmarshal` 为结构并做 deep equal，完整 header map（含键缺失）直接比较，SSE 使用固定字节。测试只通过公开 compat 构造函数和 `llm.LLM` 观察行为，不 import 任一 SDK。
 
 | 新测试 | 必须覆盖 |
 |---|---|
@@ -226,7 +231,8 @@ comm -13 "$PLAN_TMP/arch.before" "$PLAN_TMP/arch.after"   # 必须无输出：�
 
 ```bash
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/llm/openai -count=1 -run 'TestCompatSDKGolden' -v
-cp pkg/llm/openai/compat_sdk_golden_test.go "$PLAN_TMP/compat_sdk_golden_test.go"
+awk '/^\/\/ BEGIN SDK GOLDEN/,/^\/\/ END SDK GOLDEN/' pkg/llm/openai/compat_llm_test.go > "$PLAN_TMP/sdk_golden.before"
+test -s "$PLAN_TMP/sdk_golden.before"
 ```
 
 期望六组及 subtests 全 PASS。此时是 characterization，不要求红→绿；任何 golden 若只能靠修改生产行为才成立，说明现状理解错误，STOP。
@@ -235,12 +241,13 @@ cp pkg/llm/openai/compat_sdk_golden_test.go "$PLAN_TMP/compat_sdk_golden_test.go
 
 在同一个可编译步骤内完成：官方 client 构造、`WithMaxRetries(0)`、确定的 effective baseURL（空参数显式使用旧默认 URL）、显式 apiKey（空 key 额外删除 Authorization）、清空 ambient org/project/webhook 并删除 org/project headers、request/message/tools/response-format 映射、unary/stream 调用、reasoning ExtraFields accessor、stream Close、其余 header options，以及 compat error 来源在既有归一边界的保留。保留两个公开构造函数与 transport 顺序；旧 SDK 暂时仍在 `error.go`/go.mod 中，等下一步清理。compat/Responses 对 `Retry-After` 的旧有差异必须在这一步就通过 golden，不能留到 Step 3 才暂时红。
 
-适配 `compat_llm_test.go` 中直接引用旧 request/message 类型的测试，但 `compat_sdk_golden_test.go` 不得改。不要改 `responses_llm.go`。
+适配 `compat_llm_test.go` 中直接引用旧 request/message 类型的测试，但 `// BEGIN SDK GOLDEN` 到 `// END SDK GOLDEN` 的标记块不得改。不要改 `responses_llm.go`。
 
 **Verify**：
 
 ```bash
-cmp "$PLAN_TMP/compat_sdk_golden_test.go" pkg/llm/openai/compat_sdk_golden_test.go
+awk '/^\/\/ BEGIN SDK GOLDEN/,/^\/\/ END SDK GOLDEN/' pkg/llm/openai/compat_llm_test.go > "$PLAN_TMP/sdk_golden.after"
+cmp "$PLAN_TMP/sdk_golden.before" "$PLAN_TMP/sdk_golden.after"
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/llm/openai -count=1 -run 'TestCompatSDKGolden' -v
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/llm/openai -count=1
 ```
@@ -256,7 +263,8 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/llm/openai 
 **Verify**：
 
 ```bash
-cmp "$PLAN_TMP/compat_sdk_golden_test.go" pkg/llm/openai/compat_sdk_golden_test.go
+awk '/^\/\/ BEGIN SDK GOLDEN/,/^\/\/ END SDK GOLDEN/' pkg/llm/openai/compat_llm_test.go > "$PLAN_TMP/sdk_golden.after"
+cmp "$PLAN_TMP/sdk_golden.before" "$PLAN_TMP/sdk_golden.after"
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/llm/openai -count=1 -run 'TestNormalizeError|TestCompatSDKGoldenProviderErrors|TestOpenAICompatLLM'
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/llm -count=1 -run 'TestNetworkRetry|TestRequestLevelDecision|TestStreamRetry|TestRetry'
 ```
@@ -296,7 +304,8 @@ gofmt -l cmd pkg third_party plugins
 CGO_ENABLED=1 go vet -tags fts5 ./...
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/llm/openai ./pkg/llm ./plugins/subscriptions/qoqo -count=1
 CGO_ENABLED=1 go build -tags fts5 ./...
-cmp "$PLAN_TMP/compat_sdk_golden_test.go" pkg/llm/openai/compat_sdk_golden_test.go
+awk '/^\/\/ BEGIN SDK GOLDEN/,/^\/\/ END SDK GOLDEN/' pkg/llm/openai/compat_llm_test.go > "$PLAN_TMP/sdk_golden.after"
+cmp "$PLAN_TMP/sdk_golden.before" "$PLAN_TMP/sdk_golden.after"
 comm -13 "$PLAN_TMP/arch.before" "$PLAN_TMP/arch.after"
 ```
 
@@ -306,7 +315,7 @@ comm -13 "$PLAN_TMP/arch.before" "$PLAN_TMP/arch.after"
 
 | 测试 | 文件 | 钉住什么 | 红→绿/性质 |
 |---|---|---|---|
-| 六组 `TestCompatSDKGolden*` | `compat_sdk_golden_test.go` | 公开构造/SetBase/完整 transport、ambient 默认与 headers、请求结构、SSE 事件、错误归一、单 HTTP attempt | 旧 SDK 上先全绿；迁移前后文件 cmp 相同，持续全绿 |
+| 六组 `TestCompatSDKGolden*` | `compat_llm_test.go`（`// BEGIN SDK GOLDEN` 标记块） | 公开构造/SetBase/完整 transport、ambient 默认与 headers、请求结构、SSE 事件、错误归一、单 HTTP attempt | 旧 SDK 上先全绿；迁移前后标记块 cmp 相同，持续全绿 |
 | `TestOpenAICompatLLMUsesDefaultChatCompletionsPath`、`...RewritesChatCompletionsPath` | `compat_llm_test.go` | base URL、自定义 apiPath、raw query | 既有回归，迁移后继续 PASS |
 | `TestOpenAICompatLLMStreamEnablesIncludeUsage`、usage/tool/reasoning/cancel 系列 | 同上 | stream usage 不重复、tool boundary、reasoning replay、取消/EOF | 既有回归，继续 PASS |
 | `TestOpenAICompatLLMPreservesRawProviderErrorBody`、`...RequestErrorKeepsTheHTTPStatus` | 同上 | 非 envelope/空 502 不丢 body/status；测试名可随实现调整但覆盖不可删 | 迁移为官方/HTTP-level 等价测试 |
@@ -335,7 +344,8 @@ grep -c '^func TestOpenAIAdapterTreeDoesNotImportLegacySDK' pkg/architecture/cac
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/architecture -count=1 -run 'TestLLMRootDoesNotImportProviderSDKs|TestOpenAIAdapterTreeDoesNotImportLegacySDK'
 
 # 3. golden 字节未变，完整相关测试通过。
-cmp "$PLAN_TMP/compat_sdk_golden_test.go" pkg/llm/openai/compat_sdk_golden_test.go
+awk '/^\/\/ BEGIN SDK GOLDEN/,/^\/\/ END SDK GOLDEN/' pkg/llm/openai/compat_llm_test.go > "$PLAN_TMP/sdk_golden.after"
+cmp "$PLAN_TMP/sdk_golden.before" "$PLAN_TMP/sdk_golden.after"
 FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/llm/openai ./pkg/llm ./plugins/subscriptions/qoqo -count=1
 
 # 4. 全仓编译与格式/vet。
@@ -373,3 +383,13 @@ git status --porcelain -- go.mod go.sum pkg/llm/openai pkg/architecture/cache_te
 - reasoning 的 typed 字段仍不是官方 Chat Completions 的完整契约；response ExtraFields accessor 与 outbound alias replay 是一对。修改其中一侧时必须同时跑 unary、stream 和跨 provider replay 测试。
 - 所有 stream 分支都要关闭官方 stream 并保留 context cancellation；错误响应继续经过现有限长 transport。网络重试只能由 Forebrain 共享中间件拥有，避免双层预算。
 - 本计划刻意不统一 Responses 与 Chat Completions 的高层语义、不改 QoQo 协议、不重排共享 retry；这些超出“一个 OpenAI SDK”目标。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-19；首轮因 `compat_sdk_golden_test.go` 违反 architecture 命名守卫 STOP，修订为 `compat_llm_test.go` 内标记块后完成）。**已 ff-only 合入 dev `ba01c1b0`，worktree 与同名分支已删除，未 push**。
+
+- **Worktree/分支**: `.worktrees/exec-537-one-openai-sdk`，分支 `exec-537-one-openai-sdk`，基线 `50150184`；已删除。
+- **Commit**: `ba01c1b0` refactor(llm): one official OpenAI SDK for chat and responses（7 文件，+2131/−453：`compat_llm.go`、`compat_llm_test.go` 含 `// BEGIN SDK GOLDEN` 标记块、`error.go`、`error_test.go`、`pkg/architecture/cache_test.go` 递归守卫、`go.mod`/`go.sum`）。
+- **评审亲跑**: gofmt 空、vet 静默；`pkg/llm/openai`/`pkg/llm`/`plugins/subscriptions/qoqo` ok；architecture 两项 SDK 守卫 PASS；`go mod tidy -diff` 空；`go.mod` 旧 SDK 0 命中、官方 v1.12.0 保留。DoD：只剩官方 openai-go；递归守卫禁止旧 SDK 回流。
+- **Follow-up（537 回归，539 full e2e 暴露）**: 官方 SDK 把 `"model"` 序列化在 messages 之后，`pkg/telemetry/exchange.go` `requestModel` 只扫前 4KiB 导致 logs 页 `model=` 为空。已由 `69b3e3d5` fix(telemetry) 改为扫完整 body 并加 `TestExchangeModelAfterLongMessages` 回归（红→绿），合入 dev。
+- **Follow-up（2026-12-19 既有问题清理）**: 官方 SDK 要求 SSE 空行分帧，qodercn/qoqo `unwrapQoderSSEStream` 单 `\n` 导致 `stream closed before any event`，由 `0d340e9d` 改为 `\n\n` 并补 qoqo Execute 回归；数组形态 assistant `content` 行为由 `fbe6db69` 恢复为 `MultiContent`→`llm.Message.Parts`（text/image_url）并加回归（golden 块未改）。

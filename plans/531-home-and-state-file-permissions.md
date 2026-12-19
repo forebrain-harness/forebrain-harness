@@ -1,5 +1,9 @@
 # Plan 531: 新建与打开时都收紧 FOREBRAIN_HOME 和 SQLite 状态文件权限
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -388,3 +392,11 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/process -co
   `O_TRUNC`。
 - Windows ACL 隔离与渠道/模型 secret 的加密、轮换和既有明文迁移均是独立后续；不要在
   review 中把这两个大主题塞回本计划。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-19）。**已 rebase 后 ff-only 合入 dev `480d91a9`，worktree 与同名分支已删除，未 push**。
+
+- **Worktree/分支**: `.worktrees/exec-531-home-state-permissions`，分支 `exec-531-home-state-permissions`，基线 `4d7e1813`；已删除。
+- **Commit**: `480d91a9` fix(home): keep the home and state files owner-only（5 文件，+401/−7）。
+- **评审亲跑**: gofmt 空、vet 静默、`pkg/home`/`pkg/state`/`pkg/process` 全部 ok（process 59.7s）。实现：`home.Ensure` 新建/迁移 root 与 layoutDirs 为 0700；可写 SQLite 打开前预创建/迁移主库与 -wal/-shm/-journal 为 0600，只读打开不创建不修改；`pkg/process` 复用 `home.Ensure`。偏差：`pkg/process/llm_models.go` 中因替换 MkdirAll 而不再使用的 `path/filepath` import 已删除。Windows 仅跳过 POSIX mode 数值断言。

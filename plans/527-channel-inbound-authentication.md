@@ -1,5 +1,9 @@
 # Plan 527: 渠道入站先验明调用方，再按发件人策略授权
 
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Review rounds**: 0
+- **Last review conclusion**: none
+
 > **Executor instructions**: Follow this plan step by step. Run every
 > verification command and confirm the expected result before moving to the
 > next step. If anything in the "STOP conditions" section occurs, stop and
@@ -413,3 +417,13 @@ FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/channel -ru
 - `group_allow_from` 在本计划里是**群消息发件人**名单，不是群 ID 名单；`channel_id`/`chat_id`/`group_openid` 永远不能代替 sender。需要「按群授权」是后续独立功能，不要复用字段偷换语义。
 - Email `webhook_secret` 与 SMTP `secret`、SMS auth token 与发件号码必须保持不同语义。未来改 redaction 时保留 `webhook_secret` 的秘密分类。
 - 本计划不联调真实厂商，也不处理 inbound path 与控制面冲突；后者由 plan 529 在 527 之后落地。部署前 owner 需按行为变更清单配置名单与 webhook 凭据，并分别做一次真实厂商 callback smoke。
+
+## Implementation Status
+
+**VERDICT: APPROVE**（advisor 只派发与复核，2026-12-19；executor general-purpose）。**已按 owner 指令于 2026-12-19 ff-only 合入 dev `4d7e1813`（`1836a85a..4d7e1813`），worktree 与同名分支已删除，未 push**。Owner 已审阅并通过行为变更清单（2026-12-19）。
+
+- **Worktree/分支**: `.worktrees/exec-527-channel-inbound-auth`，分支 `exec-527-channel-inbound-auth`，基线 `1836a85a`（dev）；已删除。
+- **Commits**: `4d7e1813` fix(channel): authenticate channel callers before sender authorization（33 文件，+1613/−156）。
+- **评审亲跑**: `gofmt -l cmd pkg third_party plugins` 空；`CGO_ENABLED=1 go vet -tags fts5 ./...` 退出 0 静默；`go test -tags fts5 ./pkg/config ./pkg/channel` ok（config 2.667s / channel 1.516s）；`./pkg/gateway` 仅 3 条基线既有失败（`TestParseSlashCommandNewSwitchesTuiSession`、`...NewDoesNotCopyPriorTranscriptIntoNewSession`、`...PassesThroughUnsupportedSlashDuringRun`，在主树基线 `1836a85a` 亲跑同样失败）；`./pkg/architecture` 在 worktree 仅 `TestWebBuildLoadsNoExternalAsset`（fresh worktree dist 只有 .gitkeep，before/after 相同，主树基线 0 FAIL）；Done criteria 全部 grep 命中/归零符合；新测试 `-v` PASS。独立反证：`go test -overlay` 去掉 Telegram 授权守卫 → 4 个未授权子用例 FAIL；HTTP bridge 改回恒放行 → `TestHTTPBridgeWithoutSecretOmitsInboundRoute` FAIL（code=200、事件发布），恢复后绿。合入后主树复跑 gofmt 空、`pkg/config`+`pkg/channel` ok。
+- **偏差**: 计划 Files-to-change 外仅改 `pkg/gateway/channels_test.go` 1 行 seed fixture（给 webhook 配置补 `secret`，因 fail-closed 后原 fixture 不再挂载路由）；未改任何 gateway 生产代码，判定合理。
+- **未做**: 未联调真实厂商 callback（本地 fixture/httptest 覆盖）；真实部署需按行为变更清单补齐名单与凭据。
