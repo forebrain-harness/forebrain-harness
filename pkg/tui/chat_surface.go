@@ -1793,10 +1793,12 @@ func (s *ChatSession) answerInPlaceApproval(
 	}
 	promptCtx, cancelPrompt := context.WithCancel(ctx)
 	defer cancelPrompt()
-	stopLease := make(chan struct{})
 	leaseLost := make(chan error, 1)
 	if s.runSvc() != nil {
+		stopLease := make(chan struct{})
+		leaseDone := make(chan struct{})
 		go func() {
+			defer close(leaseDone)
 			ticker := time.NewTicker(state.WaitResumeLease / 3)
 			defer ticker.Stop()
 			for {
@@ -1817,8 +1819,14 @@ func (s *ChatSession) answerInPlaceApproval(
 				}
 			}
 		}()
+		// The renewal goroutine's lifetime ends here: a renewal already in
+		// flight must finish before the caller moves on, or its write lands
+		// after the caller (or a closing session) has torn the store down.
+		defer func() {
+			close(stopLease)
+			<-leaseDone
+		}()
 	}
-	defer close(stopLease)
 	_ = s.publishRunEvent(ctx, event.NewRunEvent(
 		"approval-requested:"+gate.ActionID, gate.RunID, req.SessionID, event.RunEventApprovalReq,
 		event.ApprovalRequestedPayload{

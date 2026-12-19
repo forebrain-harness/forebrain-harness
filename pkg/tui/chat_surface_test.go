@@ -1591,6 +1591,7 @@ func inlineGateSession(t *testing.T, kind string) (*ChatSession, *state.RunStore
 		t.Fatalf("SetWaitingAction error: %v", err)
 	}
 	cs := sessionEnv{Home: home, ActionSvc: actions, RunSvc: runs}.session()
+	settleAsyncResumesOnCleanup(t, cs)
 	rae := &tool.RequiresActionError{
 		RunID: runRow.ID, ActionID: act.ID, ActionKind: kind, ToolName: kind,
 		ToolInput: map[string]any{"command": "echo hi"}, SessionSnapshot: snapshot,

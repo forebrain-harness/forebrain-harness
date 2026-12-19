@@ -601,6 +601,25 @@ func TestBoundFenceOpensOnTheReplayAndClearsTheWaitAfterIt(t *testing.T) {
 	require.Empty(t, uncertain)
 }
 
+// Closing the fence is a one-time act even when its callback is invoked
+// directly more than once: the renewal goroutine is already gone by the time
+// the first call returns, and a second close must neither panic nor touch the
+// store again.
+func TestBoundFenceEndIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	_, runs, runID, actionID := fencedWait(t, ctx)
+
+	resume := &tool.ToolApprovalResumeState{}
+	BindApprovalContinuationFence(resume, runs, runID, actionID, "process-A")
+	require.NoError(t, resume.BeginContinuation(ctx))
+	resume.EndContinuation(ctx)
+	resume.EndContinuation(ctx)
+
+	stored, err := runs.GetWaitForRun(ctx, runID)
+	require.NoError(t, err)
+	require.Nil(t, stored, "the continuation is over, so nothing is left to recover")
+}
+
 // An approved command can run for far longer than one lease. While it does,
 // this process keeps saying so, or a second forebrain sharing the state database
 // reports the running tool as an interrupted one.

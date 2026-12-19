@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
@@ -2266,13 +2267,24 @@ func BindApprovalContinuationFence(resume *tool.ToolApprovalResumeState, runs *s
 		return
 	}
 	released := make(chan struct{})
-	go holdWaitResumeLease(runs, runID, actionID, owner, released)
+	renewalDone := make(chan struct{})
+	go func() {
+		defer close(renewalDone)
+		holdWaitResumeLease(runs, runID, actionID, owner, released)
+	}()
 	resume.BeginContinuation = func(context.Context) error {
 		return runs.BeginWaitResumeExecution(context.Background(), runID, actionID, owner)
 	}
+	var endOnce sync.Once
 	resume.EndContinuation = func(context.Context) {
-		close(released)
-		_ = runs.ClearWait(context.Background(), runID)
+		endOnce.Do(func() {
+			close(released)
+			// A renewal already in flight must finish before the fence reports
+			// itself closed: otherwise it could write the lease back after the
+			// wait row was cleared, or after the caller closed its store.
+			<-renewalDone
+			_ = runs.ClearWait(context.Background(), runID)
+		})
 	}
 }
 

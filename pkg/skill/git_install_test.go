@@ -88,18 +88,61 @@ func TestCachedRemoteHeadNeverProbes(t *testing.T) {
 // reports.
 func TestPrimeRemoteHeadFillsTheCache(t *testing.T) {
 	const want = "0123456789abcdef0123456789abcdef01234567"
-	fakeGit(t, "echo "+want)
+	dir := t.TempDir()
+	started := filepath.Join(dir, "probe-started")
+	release := filepath.Join(dir, "probe-release")
+	// The probe writes a marker and then blocks until it is released, so a
+	// PrimeRemoteHead that returned while the release file is still absent
+	// cannot have waited for the probe's answer — no wall-clock bound needed.
+	fakeGit(t, fmt.Sprintf(
+		"printf started > %q\nwhile [ ! -f %q ]; do sleep 0.01; done\necho %s",
+		started, release, want))
+	previous := remoteHeadPrimeTimeout
+	remoteHeadPrimeTimeout = 30 * time.Second
+	t.Cleanup(func() {
+		// Release a probe still blocked when the test fails, then restore the
+		// production timeout. A failed run leaves the timeout alone so the
+		// restore cannot race a probe goroutine still reading it.
+		_ = os.WriteFile(release, nil, 0o644)
+		if !t.Failed() {
+			remoteHeadPrimeTimeout = previous
+		}
+	})
 	ForgetRemoteHeadCache()
 	t.Cleanup(ForgetRemoteHeadCache)
 
-	start := time.Now()
-	PrimeRemoteHead("https://example.invalid/x.git")
-	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
-		t.Fatalf("PrimeRemoteHead blocked %v; it must return without waiting for the probe", elapsed)
+	repo := "https://example.invalid/x.git"
+	returned := make(chan struct{})
+	go func() {
+		PrimeRemoteHead(repo)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("PrimeRemoteHead blocked; it must return without waiting for the probe")
 	}
+	// Wait for the probe to be blocked on its release file before asserting:
+	// the wanted revision cannot be cached while the probe is still blocked.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		rev, ok, cached := CachedRemoteHead("https://example.invalid/x.git")
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the background probe never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, _, cached := CachedRemoteHead(repo); cached {
+		t.Fatal("CachedRemoteHead answered while the probe was still blocked")
+	}
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatalf("release probe: %v", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		rev, ok, cached := CachedRemoteHead(repo)
 		if cached {
 			if !ok || rev != want {
 				t.Fatalf("cached probe = (%q, %v), want (%q, true)", rev, ok, want)
