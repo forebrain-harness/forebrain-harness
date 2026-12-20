@@ -1235,41 +1235,6 @@ func (s *ChatSession) SurfaceSessionEvents(ctx context.Context, sessionID string
 	}
 }
 
-// SurfaceSessionPlanUpdates returns the plan cards the conversation's own
-// session_todo calls emitted, in the order they were emitted.
-//
-// The canonical session event log carries every plan update; the ones the
-// conversation's own agent raised have no agent id, while a subagent's belong
-// to that subagent's view and replay from its own stream. Reading the plan from
-// the same log every other fact is read from is what keeps a replay from
-// rebuilding the raw tool result the live run never showed.
-func (s *ChatSession) SurfaceSessionPlanUpdates(ctx context.Context, sessionID string) ([]event.PlanUpdatedPayload, error) {
-	if s == nil || s.runSvc() == nil || strings.TrimSpace(sessionID) == "" {
-		return nil, nil
-	}
-	records, err := s.runSvc().ListSessionEventsOfType(ctx, sessionID, event.RunEventPlanUpdated, 5000)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]event.PlanUpdatedPayload, 0)
-	for _, record := range records {
-		var p event.PlanUpdatedPayload
-		if err := json.Unmarshal(record.Payload, &p); err != nil {
-			continue
-		}
-		// A subagent's plan update is published to the canonical session
-		// event log and replays from there into that subagent's own view.
-		if strings.TrimSpace(p.AgentID) != "" {
-			continue
-		}
-		if len(p.Items) == 0 && strings.TrimSpace(p.Title) == "" && p.Total == 0 {
-			continue
-		}
-		out = append(out, p)
-	}
-	return out, nil
-}
-
 func (s *ChatSession) SurfaceTranscript(ctx context.Context, sessionID string, limit int) (string, error) {
 	if s == nil || s.sessStore() == nil {
 		return "", nil

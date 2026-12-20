@@ -2468,18 +2468,18 @@ func TestReplayTimelineRendersPlanCardForSessionTodoRow(t *testing.T) {
 	metaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
 	require.NoError(err)
 	toolParts := factsToolParts("call-todo-1", body, string(metaJSON), evt)
-	planUpdates := []event.PlanUpdatedPayload{{
+	planUpdates := []replayPlanUpdate{{RunID: "run-1", Payload: event.PlanUpdatedPayload{
 		Title: "Updated Plan",
 		Items: []event.PlanUpdateItem{{ID: "T1", Content: "step one", Status: "completed"}},
-	}}
+	}}}
 
 	renderer := NewRenderer(nil, nil)
 	renderer.EnableViewportMode()
 	t.Cleanup(renderer.DisableViewportMode)
 	reducer := &Reducer{}
 	replayTimelineWithReducer(renderer, []state.Message{
-		{Role: "assistant", PartsJSON: assistantParts},
-		{Role: "tool", Content: body, PartsJSON: toolParts, ToolMetaJSON: string(metaJSON)},
+		{RowID: 1, RunID: "run-1", Role: "assistant", PartsJSON: assistantParts},
+		{RowID: 2, RunID: "run-1", Role: "tool", Content: body, PartsJSON: toolParts, ToolMetaJSON: string(metaJSON)},
 	}, nil, reducer, planUpdates, testStepCards)
 	flushReplayReducer(renderer, reducer)
 
@@ -2584,6 +2584,155 @@ func TestReplayTimelineKeepsSessionTodoCardWithoutPlanEvent(t *testing.T) {
 		}
 	}
 	require.NotNil(toolCard, "session_todo card missing from replay without its plan event")
+}
+
+// A subagent's worker transcript carries the raw session_todo row its call
+// wrote; live showed only the plan card (the hook suppressed the tool card,
+// event.ToolStepRendersAsPlan). Replay must draw that plan card from the
+// subagent's plan_updated event and leave the raw todo row out, so the view
+// rebuilt from the worker transcript matches the one rebuilt from events.
+func TestReplaySubagentWorkerTranscriptYieldsSessionTodoToPlanEvent(t *testing.T) {
+	require := require.New(t)
+	now := time.Unix(100, 0)
+	agentID := "task-worker-plan"
+	runID := "exec-worker-plan"
+	todoArgs := `{"action":"set","items":[{"id":"T1","content":"child step","status":"in_progress"}]}`
+	todoEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-todo-1", ToolName: "session_todo",
+		Input:  jsonMap(t, todoArgs),
+		Output: map[string]any{"output": `{"items":[{"id":"T1","content":"child step","status":"in_progress"}]}`},
+	}
+	metaJSON, err := json.Marshal(tool.BuildToolMeta(todoEvt))
+	require.NoError(err)
+	body := `{"output":"{\"items\":[{\"id\":\"T1\",\"content\":\"child step\",\"status\":\"in_progress\"}]}"}`
+	events := []event.RunEvent{
+		event.NewRunEvent("spawn", runID, "session-1", event.RunEventSubagentSpawned, event.SubagentSpawnedPayload{
+			AgentID: agentID, AgentType: "explore", TaskID: agentID, Task: "plan it",
+			ParentRunID: "parent-1", ParentToolCallID: "fanout-1", TaskIndex: 0, ExecutionID: runID,
+			WorkerSessionID: "worker-plan",
+		}, now),
+		event.NewRunEvent("plan", runID, "session-1", event.RunEventPlanUpdated, event.PlanUpdatedPayload{
+			Title: "Updated Plan", AgentID: agentID,
+			Items: []event.PlanUpdateItem{{ID: "T1", Content: "child step", Status: "in_progress"}},
+		}, now.Add(time.Second)),
+		event.NewRunEvent("answer", runID, "session-1", event.RunEventAssistantDelta, event.AssistantDeltaPayload{
+			AgentID: agentID, Text: "all checks passed",
+		}, now.Add(2*time.Second)),
+		event.NewRunEvent("ended", runID, "session-1", event.RunEventSubagentEnded, event.SubagentEndedPayload{
+			AgentID: agentID, AgentType: "explore", TaskID: agentID, Status: "ok",
+			ParentRunID: "parent-1", ParentToolCallID: "fanout-1", TaskIndex: 0, ExecutionID: runID,
+		}, now.Add(3*time.Second)),
+	}
+	workerRows := []state.Message{
+		{RunID: runID, Role: "user", Content: "plan it"},
+		{RunID: runID, Role: "assistant", PartsJSON: state.MessagePartsJSON(llm.AssistantMessage(nil, llm.ToolCall{
+			ID: "call-todo-1", Type: llm.ToolTypeFunction,
+			Function: llm.FunctionCall{Name: "session_todo", Arguments: todoArgs},
+		}), "")},
+		{RunID: runID, Role: "tool", ToolStepID: "call-todo-1", Content: body,
+			PartsJSON: factsToolParts("call-todo-1", body, string(metaJSON), todoEvt)},
+		{RunID: runID, Role: "assistant", Content: "all checks passed"},
+	}
+	replay := func(workerTranscripts map[string][]state.Message) []string {
+		renderer := NewRenderer(nil, nil)
+		renderer.viewportMode = true
+		renderer.composerSuppressed = true
+		replayTimelineWithWorkers(renderer, nil, events, &Reducer{}, nil, workerTranscripts, testStepCards)
+		vm := renderer.perAgentVM[agentID]
+		if vm == nil {
+			t.Fatal("replayed subagent view is empty")
+		}
+		out := make([]string, 0, len(vm.blocks))
+		for _, block := range vm.blocks {
+			out = append(out, strings.Join([]string{
+				string(block.frame.Kind), block.frame.Title, block.frame.Summary, block.frame.Content,
+			}, "|"))
+		}
+		return out
+	}
+	fromWorker := replay(map[string][]state.Message{"worker-plan": workerRows})
+	fromEvents := replay(nil)
+	joined := strings.Join(fromWorker, "\n")
+	require.Contains(joined, "plan|Updated Plan|", "subagent plan card missing from worker replay")
+	require.NotContains(joined, "tool|session_todo|", "raw session_todo card live suppressed survived in worker replay")
+	require.Equal(fromEvents, fromWorker, "worker-transcript replay must match the event replay")
+}
+
+// A session that carries migrated (or other no-run) session_todo rows before
+// the conversation's own runs must not let those rows consume the plan
+// updates of a later run. Each run's plan card pairs only with that run's
+// session_todo row; the migrated row keeps its own card.
+func TestReplayTimelinePairsPlanCardsWithTheirOwnRun(t *testing.T) {
+	require := require.New(t)
+	oldArgs := `{"action":"set","items":[{"id":"M1","content":"old work","status":"completed"}]}`
+	oldBody := `{"output":"{\"items\":[{\"id\":\"M1\",\"content\":\"old work\",\"status\":\"completed\"}]}"}`
+	oldEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-old", ToolName: "session_todo",
+		Input:  jsonMap(t, oldArgs),
+		Output: map[string]any{"output": `{"items":[{"id":"M1","content":"old work","status":"completed"}]}`},
+	}
+	oldMeta, err := json.Marshal(tool.BuildToolMeta(oldEvt))
+	require.NoError(err)
+	oldParts := factsToolParts("call-old", oldBody, string(oldMeta), oldEvt)
+
+	newArgs := `{"action":"set","items":[{"id":"T1","content":"new work","status":"completed"}]}`
+	newBody := `{"output":"{\"items\":[{\"id\":\"T1\",\"content\":\"new work\",\"status\":\"completed\"}]}"}`
+	newEvt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call-new", ToolName: "session_todo",
+		Input:  jsonMap(t, newArgs),
+		Output: map[string]any{"output": `{"items":[{"id":"T1","content":"new work","status":"completed"}]}`},
+	}
+	newMeta, err := json.Marshal(tool.BuildToolMeta(newEvt))
+	require.NoError(err)
+	newParts := factsToolParts("call-new", newBody, string(newMeta), newEvt)
+
+	assistantParts := func(callID, args string) string {
+		return state.MessagePartsJSON(llm.AssistantMessage(nil, llm.ToolCall{
+			ID: callID, Type: llm.ToolTypeFunction,
+			Function: llm.FunctionCall{Name: "session_todo", Arguments: args},
+		}), "")
+	}
+	events := []event.RunEvent{
+		event.NewRunEvent("e-plan", "run-1", "s1", event.RunEventPlanUpdated, event.PlanUpdatedPayload{
+			Title:     "Updated Plan",
+			Items:     []event.PlanUpdateItem{{ID: "T1", Content: "new work", Status: "completed"}},
+			Completed: 1, Total: 1,
+		}, time.Unix(102, 0).UTC()),
+	}
+	turns := []state.Message{
+		{RowID: 1, Role: "user", Content: "old migrated history", CreatedAt: 99},
+		{RowID: 2, Role: "assistant", PartsJSON: assistantParts("call-old", oldArgs), CreatedAt: 99},
+		{RowID: 3, Role: "tool", ToolStepID: "call-old", Content: oldBody, PartsJSON: oldParts, ToolMetaJSON: string(oldMeta), CreatedAt: 99},
+		{RowID: 4, Role: "user", Content: "new work", CreatedAt: 100},
+		{RowID: 5, RunID: "run-1", Role: "assistant", PartsJSON: assistantParts("call-new", newArgs), CreatedAt: 101},
+		{RowID: 6, RunID: "run-1", Role: "tool", ToolStepID: "call-new", Content: newBody, PartsJSON: newParts, ToolMetaJSON: string(newMeta), CreatedAt: 102},
+	}
+
+	renderer := NewRenderer(nil, nil)
+	renderer.EnableViewportMode()
+	t.Cleanup(renderer.DisableViewportMode)
+	reducer := &Reducer{}
+	replayTimelineWithReducer(renderer, turns, events, reducer, replayPlanUpdatesFromEvents(events), testStepCards)
+	flushReplayReducer(renderer, reducer)
+
+	var plan, oldTool *Frame
+	var oldToolIdx, planIdx int
+	for i := range renderer.vm.blocks {
+		frame := renderer.vm.blocks[i].frame
+		switch {
+		case frame.Kind == FramePlan:
+			plan = &frame
+			planIdx = i
+		case frame.Kind == FrameTool && strings.EqualFold(frame.Title, "session_todo"):
+			oldTool = &frame
+			oldToolIdx = i
+		}
+	}
+	require.NotNil(plan, "the run's session_todo row did not replay as its plan card")
+	require.Contains(plan.Content, "new work")
+	require.NotNil(oldTool, "the migrated session_todo row lost its own card")
+	require.NotContains(oldTool.Content, "new work", "the migrated row consumed another run's plan update")
+	require.Less(oldToolIdx, planIdx, "the plan card must replay at its own run's row, after the migrated row")
 }
 
 // A subagent's plan update replays from its persisted event into that
@@ -4153,7 +4302,7 @@ func TestResumedWorkedLineCarriesItsChecklistAndIsTheDrawerEntry(t *testing.T) {
 
 	r := newPlanDrawerScreen(t, 120, 40)
 	reducer := &Reducer{}
-	replayTimelineWithReducer(r, turns, events, reducer, []event.PlanUpdatedPayload{plan}, testStepCards)
+	replayTimelineWithReducer(r, turns, events, reducer, []replayPlanUpdate{{RunID: "run-1", Payload: plan}}, testStepCards)
 	flushReplayReducer(r, reducer)
 
 	var titles []string

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -50,6 +51,22 @@ func newTurnErrorDetail(err error) *event.TurnErrorDetail {
 func turnErrorDetail(data any) *event.TurnErrorDetail {
 	detail, _ := data.(*event.TurnErrorDetail)
 	return detail
+}
+
+// publishGatewayPlanStep records one plan update step as the canonical session
+// event every surface replays and delivers it to the conversation's live
+// subscribers. The web request socket is bound to the conversation's event bus,
+// so the page that ran the turn sees it live the same way every other card
+// arrives, and a reload, another tab or the terminal replays the same row.
+func (s *Server) publishGatewayPlanStep(ctx context.Context, sessionID, runID string, evt tool.StepEvent) {
+	if s == nil || evt.Kind != event.RunEventPlanUpdated || evt.PlanUpdate == nil {
+		return
+	}
+	for _, canonical := range turn.CanonicalEventsFromStep(ctx, sessionID, runID, "webchat", evt) {
+		if err := s.RunEvents().Publish(ctx, canonical); err != nil {
+			slog.Error("publish gateway plan update", "run_id", canonical.RunID, "session_id", canonical.SessionID, "event", canonical.Type, "err", err)
+		}
+	}
 }
 
 func canonicalRunEventsFromWS(m wsServerMsg) []event.RunEvent {

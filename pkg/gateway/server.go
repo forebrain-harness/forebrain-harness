@@ -2845,18 +2845,7 @@ func (s *Server) serveChatSocket(ctx context.Context, c WSDuplex, opts wsConnOpt
 							stepID = fmt.Sprintf("%s:%d", evt.ToolName, time.Now().UnixNano())
 						}
 						if evt.Kind == event.RunEventPlanUpdated && evt.PlanUpdate != nil {
-							writeMsg(runEventToWSMessage(
-								m.RequestID,
-								loadCurrentTraceID(),
-								event.NewRunEvent(
-									"evt-"+strconv.FormatInt(time.Now().UnixNano(), 10),
-									rid,
-									sid,
-									event.RunEventPlanUpdated,
-									evt.PlanUpdate,
-									time.Now().UTC(),
-								),
-							))
+							s.publishGatewayPlanStep(stepCtx, sid, rid, evt)
 							return
 						}
 						if !tool.ToolStepUserVisible(evt) {

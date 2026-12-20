@@ -1346,6 +1346,16 @@ export function stepHoldsNoCard(step: { toolName: string; status: string; denyFe
 }
 
 /**
+ * planEmittingTool reports whether a tool is rendered by the plan card its call
+ * emitted rather than by an ordinary tool card, bound to the runtime's
+ * event.PlanEmittingTool. Its raw result is the same list the plan card shows
+ * readably, so drawing both puts the same information on screen twice.
+ */
+export function planEmittingTool(toolName: string): boolean {
+  return String(toolName ?? '').trim().toLowerCase() === 'session_todo'
+}
+
+/**
  * stepShowsHeadOnly reports whether a tool step's card is its head alone: the
  * verb and its subject, and no output area under them, in every state and
  * whatever body the step recorded. Bound to the runtime's
@@ -1428,8 +1438,26 @@ export function toolStepFromRow(row: { toolStepId?: string | null; toolMetaJson?
 export function conversationFromTranscript(
   rows: ChatMessageRecord[],
   renderPlan: (plan: ExecutionPlan) => boolean = () => true,
+  planCardsByRun?: ReadonlyMap<string, number>,
 ): ChatMessage[] {
   const roleOf = (row: ChatMessageRecord) => String(row.role ?? '').trim().toLowerCase()
+  // A successful session_todo row is represented by the plan card its run's
+  // plan_updated event draws, never by a tool card: that is the one answer
+  // event.ToolStepRendersAsPlan gives the live hook. Each run's rows consume
+  // only its own cards, so a migrated row with no run of its own keeps its
+  // card instead of stealing another run's update.
+  const remainingPlanCards = planCardsByRun ? new Map(planCardsByRun) : undefined
+  const planToolRowYieldsCard = (row: ChatMessageRecord | undefined, step: SubagentToolStep): boolean => {
+    if (!remainingPlanCards || !row || !planEmittingTool(step.toolName)) return false
+    const status = String(step.status ?? '').trim().toLowerCase()
+    if (status && status !== 'completed') return false
+    const runId = String(row.runId ?? '').trim()
+    if (!runId) return false
+    const left = remainingPlanCards.get(runId) ?? 0
+    if (left <= 0) return false
+    remainingPlanCards.set(runId, left - 1)
+    return true
+  }
   const calls = new Map<string, StoredToolCall>()
   const toolRowByCall = new Map<string, ChatMessageRecord>()
   for (const row of rows) {
@@ -1552,7 +1580,9 @@ export function conversationFromTranscript(
       if (isHiddenRunRow(row)) return
       const current = openTurn(row, index)
       drawn.add(stepId)
-      current.blocks = [...(current.blocks ?? []), { kind: 'tool', step: toolStepFromRow(row, calls.get(stepId)) }]
+      const step = toolStepFromRow(row, calls.get(stepId))
+      if (planToolRowYieldsCard(row, step)) return
+      current.blocks = [...(current.blocks ?? []), { kind: 'tool', step }]
       return
     }
     const current = openTurn(row, index)
@@ -1620,10 +1650,9 @@ export function conversationFromTranscript(
       // A call with no tool row never ran: the gate the user canceled, or a
       // call an interruption stopped. It is a card all the same, and a
       // canceled one - the same thing the terminal shows for it.
-      current.blocks = [...(current.blocks ?? []), {
-        kind: 'tool',
-        step: answer ? toolStepFromRow(answer, call) : canceledToolStep(call),
-      }]
+      const step = answer ? toolStepFromRow(answer, call) : canceledToolStep(call)
+      if (answer && planToolRowYieldsCard(answer, step)) continue
+      current.blocks = [...(current.blocks ?? []), { kind: 'tool', step }]
     }
     applyTranscriptRowMetadata(current, row, renderPlan)
   })
@@ -1644,9 +1673,12 @@ export function conversationFromTranscript(
  * One worker session holds every execution of that subagent, so the caller
  * filters to the rows of the execution it is replaying.
  */
-export function subagentBlocksFromTranscript(rows: ChatMessageRecord[]): TimelineBlock[] {
+export function subagentBlocksFromTranscript(
+  rows: ChatMessageRecord[],
+  planCardsByRun?: ReadonlyMap<string, number>,
+): TimelineBlock[] {
   const out: TimelineBlock[] = []
-  for (const message of conversationFromTranscript(rows)) {
+  for (const message of conversationFromTranscript(rows, undefined, planCardsByRun)) {
     for (const block of message.blocks ?? []) {
       if (block.kind === 'assistant' || block.kind === 'thinking' || block.kind === 'tool') out.push(block)
     }
@@ -2646,6 +2678,53 @@ function parsePlanUpdatePayload(raw: unknown): PlanUpdateData | null {
   }
 }
 
+/**
+ * planCardCountsByRun counts the plan cards a replayed event log holds for each
+ * run. A transcript's successful session_todo rows yield to these cards only
+ * within their own run; a migrated row without a run keeps its own card.
+ */
+function planCardCountsByRun(events: ForebrainRunEvent[]): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const evt of events) {
+    if (String(evt.type ?? '').trim() !== 'plan_updated') continue
+    const runId = String(evt.runId ?? '').trim()
+    if (!runId) continue
+    const payload = parsePlanUpdatePayload(normalizeRunEventPayload(evt.payload) ?? evt.payload)
+    if (!payload) continue
+    out.set(runId, (out.get(runId) ?? 0) + 1)
+  }
+  return out
+}
+
+/**
+ * attachPlanUpdatesToHistoryPage folds a session's plan updates onto the
+ * messages of an older transcript page, in event order. Those messages were not
+ * on screen during the first event replay, so their plan cards were not
+ * attached then; attaching them here is what lets the older page draw the same
+ * checklist card live did, and keeps its session_todo rows yielding to it.
+ */
+function attachPlanUpdatesToHistoryPage(page: ChatMessage[], events: ForebrainRunEvent[]): void {
+  if (!page.length || !events.length) return
+  const byRun = new Map<string, ChatMessage>()
+  for (const message of page) {
+    const runId = String(message.runId ?? '').trim()
+    if (message.role !== 'assistant' || !runId) continue
+    // The last assistant message of a run is the one the live projection
+    // folds the run's updates onto.
+    byRun.set(runId, message)
+  }
+  if (!byRun.size) return
+  for (const evt of events) {
+    if (String(evt.type ?? '').trim() !== 'plan_updated') continue
+    const message = byRun.get(String(evt.runId ?? '').trim())
+    if (!message) continue
+    const payload = parsePlanUpdatePayload(normalizeRunEventPayload(evt.payload) ?? evt.payload)
+    if (!payload) continue
+    const updated = applyPlanUpdateToMessage(message, payload)
+    message.planUpdates = updated.planUpdates
+  }
+}
+
 function compactionBlockId(compactionId: string): string {
   return `compaction:${compactionId}`
 }
@@ -3328,6 +3407,12 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
   // returns — and an empty page means the transcript's start is reached.
   const HISTORY_PAGE_SIZE = 200
   let oldestLoadedRowId = 0
+  // The loaded session's plan updates, kept for the backwards-paging path:
+  // each older page is converted to blocks on its own, so its plan cards are
+  // attached and its session_todo rows yield to them here rather than being
+  // lost or drawn twice.
+  let historyPlanEvents: ForebrainRunEvent[] = []
+  let historyPlanCardsByRun: ReadonlyMap<string, number> = new Map()
   const olderLoading = ref(false)
   const olderExhausted = ref(false)
   const bufferedSessionEvents: ForebrainRunEvent[] = []
@@ -4524,6 +4609,8 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
 	  historyGeneration += 1
 	  sessionEventCursor = 0
 	  appliedEventIDs.clear()
+	  historyPlanEvents = []
+	  historyPlanCardsByRun = new Map()
 	  legacyMirroredRunIDs.clear()
 	  sendOwnedRunIds.clear()
 	  eventProjectionByRun.clear()
@@ -4710,6 +4797,7 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
       run.executions.push({ key: executionKey(evt, payload.executionId), task: String(payload.task ?? '').trim() })
     }
     if (!runs.size) return
+    const planCardsByRun = planCardCountsByRun(events)
     const rowsBySession = new Map<string, ChatMessageRecord[]>()
     await Promise.all([...new Set([...runs.values()].map((run) => run.workerSessionId))].map(async (workerSessionId) => {
       try {
@@ -4730,7 +4818,7 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
         segments[current].push(row)
       }
       segments.forEach((rows, i) => {
-        const blocks = rows.length ? subagentBlocksFromTranscript(rows) : []
+        const blocks = rows.length ? subagentBlocksFromTranscript(rows, planCardsByRun) : []
         if (blocks.length) {
           bodies.set(`${runId}\u0000${run.executions[i].key}`, { agentId: run.agentId, blocks, cursor: 0, group: '', drawn: new Set() })
         }
@@ -7411,7 +7499,8 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
       // Infinity and never win the minimum.
       const oldestRowId = Math.min(...(Array.isArray(list) ? list : []).map((row) => Number(row.rowId) || Infinity))
       if (Number.isFinite(oldestRowId)) oldestLoadedRowId = oldestRowId
-      const transcript = conversationFromTranscript(Array.isArray(list) ? list : [], shouldRenderPlan)
+      const planCardsByRun = planCardCountsByRun(events)
+      const transcript = conversationFromTranscript(Array.isArray(list) ? list : [], shouldRenderPlan, planCardsByRun)
       const streamedIntoTarget = (lastSendEpochBySession.get(target) ?? 0) > snapshotEpoch
       if (streamedIntoTarget) {
         // A send into this same session started after the snapshot was
@@ -7453,6 +7542,8 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
 	  // (plan 017), so the workers are read before their events replay. An
 	  // execution whose worker session is gone keeps the event path below.
 	  const ordered = events.sort((a, b) => Number(a.sequence ?? 0) - Number(b.sequence ?? 0))
+	  historyPlanEvents = ordered
+	  historyPlanCardsByRun = planCardsByRun
 	  await loadReplayWorkerBodies(ordered)
 	  for (const evt of ordered) {
 		applyObservedEvent(evt, true)
@@ -7573,7 +7664,8 @@ export function useChatStream(capabilities: { sideQuestions?: boolean } = {}) {
       }
       const oldestRowId = Math.min(...list.map((row) => Number(row.rowId) || Infinity))
       if (Number.isFinite(oldestRowId)) oldestLoadedRowId = Math.min(oldestLoadedRowId, oldestRowId)
-      const page = conversationFromTranscript(list, shouldRenderPlan)
+      const page = conversationFromTranscript(list, shouldRenderPlan, historyPlanCardsByRun)
+      attachPlanUpdatesToHistoryPage(page, historyPlanEvents)
       messages.value = [...page, ...messages.value]
       return page.length
     } catch {

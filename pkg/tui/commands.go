@@ -120,22 +120,12 @@ func (c *commandController) replaySession(sessionID string, note func(messages i
 			events = loaded
 		}
 	}
-	// The conversation's own plan cards live in the run-step ledger, not in
-	// the session event log, and reach the live conversation through the
-	// run-step mirror. Read them through the same engine projection the web
-	// history reads; replayTurnWithReducer pairs each one with the
-	// session_todo row that emitted it and draws the plan card in its place.
-	planUpdates := []event.PlanUpdatedPayload(nil)
-	if source, ok := c.session.(interface {
-		SurfaceSessionPlanUpdates(context.Context, string) ([]event.PlanUpdatedPayload, error)
-	}); ok {
-		loaded, planErr := source.SurfaceSessionPlanUpdates(context.Background(), sid)
-		if planErr != nil {
-			c.renderer.PrintError(fmt.Errorf("failed to load session plan updates: %w", planErr))
-		} else {
-			planUpdates = loaded
-		}
-	}
+	// The conversation's own plan cards replay from the canonical session
+	// event log, the same log the other cards replay from. Each event names
+	// the run that emitted it, so a card pairs only with that run's
+	// session_todo row (takeReplayPlanUpdate); a migrated or pre-event row
+	// with no run of its own keeps its own card.
+	planUpdates := replayPlanUpdatesFromEvents(events)
 	if len(events) > 0 {
 		turns = primaryTranscriptTurns(turns)
 	}
@@ -255,7 +245,7 @@ func (c *commandController) loadSubagentWorkerTranscripts(events []event.RunEven
 	return out
 }
 
-func replayTurnWithReducer(renderer *Renderer, reducer *Reducer, turn state.Message, callIndex map[string]replayToolCall, subagentCalls map[string]event.SubagentCall, planUpdates *[]event.PlanUpdatedPayload, cards tool.StepCardViews) {
+func replayTurnWithReducer(renderer *Renderer, reducer *Reducer, turn state.Message, callIndex map[string]replayToolCall, subagentCalls map[string]event.SubagentCall, planUpdates map[string][]event.PlanUpdatedPayload, cards tool.StepCardViews) {
 	if renderer == nil || reducer == nil || strings.EqualFold(strings.TrimSpace(turn.Role), "system") {
 		return
 	}
@@ -301,7 +291,7 @@ func replayTurnWithReducer(renderer *Renderer, reducer *Reducer, turn state.Mess
 		// comes from the projected plan event the run recorded; a session with
 		// no such event (recorded before its event log, or a migrated one)
 		// keeps this row as its only record of the call.
-		if plan, took := takeReplayPlanUpdate(toolName, meta, planUpdates); took {
+		if plan, took := takeReplayPlanUpdate(toolName, meta, turn.RunID, planUpdates); took {
 			result := reducer.Reduce(PlanUpdatedMsg{Payload: plan})
 			for _, frame := range result.Frames {
 				renderer.RenderFrame(frame)
@@ -460,7 +450,7 @@ func peerDeliveryBody(content string) string {
 // sealed before them by the same running step live fed the reducer
 // (heldGateCallsByRow), so the response that follows the gate is a block of
 // its own rather than an extension of the one before it.
-func replayTimelineWithReducer(renderer *Renderer, turns []state.Message, events []event.RunEvent, reducer *Reducer, planUpdates []event.PlanUpdatedPayload, cards tool.StepCardViews) int {
+func replayTimelineWithReducer(renderer *Renderer, turns []state.Message, events []event.RunEvent, reducer *Reducer, planUpdates []replayPlanUpdate, cards tool.StepCardViews) int {
 	return replayTimelineWithWorkers(renderer, turns, events, reducer, planUpdates, nil, cards)
 }
 
@@ -495,11 +485,12 @@ func replayTimelineWithReducer(renderer *Renderer, turns []state.Message, events
 // sealed before them by the same running step live fed the reducer
 // (heldGateCallsByRow), so the response that follows the gate is a block of
 // its own rather than an extension of the one before it.
-func replayTimelineWithWorkers(renderer *Renderer, turns []state.Message, events []event.RunEvent, reducer *Reducer, planUpdates []event.PlanUpdatedPayload, workerTranscripts map[string][]state.Message, cards tool.StepCardViews) int {
+func replayTimelineWithWorkers(renderer *Renderer, turns []state.Message, events []event.RunEvent, reducer *Reducer, planUpdates []replayPlanUpdate, workerTranscripts map[string][]state.Message, cards tool.StepCardViews) int {
 	if renderer == nil || reducer == nil {
 		return 0
 	}
-	workerBodies := buildReplayWorkerBodies(events, workerTranscripts, cards)
+	planQueues := planUpdatesByRun(planUpdates)
+	workerBodies := buildReplayWorkerBodies(events, workerTranscripts, cards, subagentPlanUpdatesByRun(events))
 	lastEventByRun := lastEventIndexes(events)
 	anchors := subagentEventAnchors(turns, events)
 	// The card facts of every subagent_* call the transcript answered, derived
@@ -739,7 +730,7 @@ func replayTimelineWithWorkers(renderer *Renderer, turns []state.Message, events
 	heldCalls := heldGateCallsByRow(callIndex, callRow)
 	for i := range turns {
 		flush(i)
-		replayTurnWithReducer(renderer, reducer, turns[i], callIndex, subagentCalls, &planUpdates, cards)
+		replayTurnWithReducer(renderer, reducer, turns[i], callIndex, subagentCalls, planQueues, cards)
 		// A held gate's records are parked right after this row; the response
 		// they follow has to be sealed first, as live sealed it.
 		if calls := heldCalls[i]; len(calls) > 0 {
@@ -1862,7 +1853,7 @@ func lastEventIndexes(events []event.RunEvent) map[string]int {
 // A spawn with no worker session id, a worker session whose rows are absent,
 // and an execution with no rows of its own all leave that execution on the
 // event path.
-func buildReplayWorkerBodies(events []event.RunEvent, workerTranscripts map[string][]state.Message, cards tool.StepCardViews) map[int]*replayWorkerBody {
+func buildReplayWorkerBodies(events []event.RunEvent, workerTranscripts map[string][]state.Message, cards tool.StepCardViews, subagentPlans map[string][]event.PlanUpdatedPayload) map[int]*replayWorkerBody {
 	if len(workerTranscripts) == 0 {
 		return nil
 	}
@@ -1916,7 +1907,7 @@ func buildReplayWorkerBodies(events []event.RunEvent, workerTranscripts map[stri
 			segments[current] = append(segments[current], row)
 		}
 		for j, rows := range segments {
-			if messages := replayWorkerMessages(rows, run.agentID, cards); len(messages) > 0 {
+			if messages := replayWorkerMessages(rows, run.agentID, cards, subagentPlans); len(messages) > 0 {
 				bodies[runID+"\x00"+run.executions[j].key] = &replayWorkerBody{messages: messages}
 			}
 		}
@@ -1957,7 +1948,7 @@ func buildReplayWorkerBodies(events []event.RunEvent, workerTranscripts map[stri
 // row recorded), its answer, and its tool cards, each tagged with the subagent's
 // roster key. The dispatching prompt, a delivered steer's user row and the run's
 // worked line stay with the events that own them, so they are skipped here.
-func replayWorkerMessages(turns []state.Message, agentID string, cards tool.StepCardViews) []any {
+func replayWorkerMessages(turns []state.Message, agentID string, cards tool.StepCardViews, planUpdates map[string][]event.PlanUpdatedPayload) []any {
 	callIndex, _ := buildToolCallIndex(turns)
 	subagentCalls := turn.SubagentCallsInTranscript(turns)
 	out := make([]any, 0, len(turns))
@@ -1986,8 +1977,14 @@ func replayWorkerMessages(turns []state.Message, agentID string, cards tool.Step
 			}
 			out = append(out, NewMessageMsg{Msg: msg})
 		case MsgKindTool:
-			msg, _, ok := replayToolMessage(turn, meta, callIndex, subagentCalls, cards)
+			msg, toolName, ok := replayToolMessage(turn, meta, callIndex, subagentCalls, cards)
 			if !ok {
+				continue
+			}
+			// A successful session_todo row yields to the plan card the
+			// subagent's own plan_updated event replays, as the live hook
+			// suppressed its tool card (event.ToolStepRendersAsPlan).
+			if _, replaced := takeReplayPlanUpdate(toolName, msg.ToolMeta, turn.RunID, planUpdates); replaced {
 				continue
 			}
 			msg.AgentID = strings.TrimSpace(agentID)
@@ -2154,25 +2151,124 @@ func replayToolMessage(turn state.Message, meta tool.ToolMeta, callIndex map[str
 	}, toolName, true
 }
 
-// takeReplayPlanUpdate pairs one primary session_todo transcript row with the
-// plan card the live run drew in its place, consuming the card from the queue.
-// The pairing is positional: each completed call emitted exactly one plan
-// event while it ran, and its transcript row was written when the run
-// flushed, so the events and the rows of successful calls appear in the same
-// order on both sides. The row keeps its own card when it is not a
-// plan-emitting tool, when the call failed (a failure has no plan card to be
-// represented by — the live hook keeps the card then, and so does the event
-// projection), or when the queue is empty and this row is the only record the
-// session has of the call.
-func takeReplayPlanUpdate(toolName string, meta tool.ToolMeta, queue *[]event.PlanUpdatedPayload) (event.PlanUpdatedPayload, bool) {
-	if queue == nil || len(*queue) == 0 || !event.PlanEmittingTool(toolName) {
+// replayPlanUpdate is one conversation plan card read from the canonical
+// session event log, with the run that emitted it. Replay pairs it only with
+// that run's session_todo transcript row: a session can hold migrated or
+// pre-event rows with no run of their own, and those must keep their own card
+// instead of consuming a plan update another run's call emitted.
+type replayPlanUpdate struct {
+	RunID   string
+	Payload event.PlanUpdatedPayload
+}
+
+// replayPlanUpdatesFromEvents collects the conversation's own plan updates in
+// emission order. A subagent's plan update belongs to that subagent's view and
+// replays from its own event stream, and a record naming no run cannot be
+// paired with any transcript row.
+func replayPlanUpdatesFromEvents(events []event.RunEvent) []replayPlanUpdate {
+	var out []replayPlanUpdate
+	for _, evt := range events {
+		if evt.Type != event.RunEventPlanUpdated {
+			continue
+		}
+		var p event.PlanUpdatedPayload
+		if json.Unmarshal(evt.Payload, &p) != nil {
+			continue
+		}
+		if strings.TrimSpace(p.AgentID) != "" {
+			continue
+		}
+		if len(p.Items) == 0 && strings.TrimSpace(p.Title) == "" && p.Total == 0 {
+			continue
+		}
+		runID := strings.TrimSpace(evt.RunID)
+		if runID == "" {
+			continue
+		}
+		out = append(out, replayPlanUpdate{RunID: runID, Payload: p})
+	}
+	return out
+}
+
+// subagentPlanUpdatesByRun groups the subagent plan cards the event log
+// recorded by the run that emitted them, so a worker transcript's own
+// session_todo rows yield to the plan card the same run's event already draws.
+func subagentPlanUpdatesByRun(events []event.RunEvent) map[string][]event.PlanUpdatedPayload {
+	var out map[string][]event.PlanUpdatedPayload
+	for _, evt := range events {
+		if evt.Type != event.RunEventPlanUpdated {
+			continue
+		}
+		var p event.PlanUpdatedPayload
+		if json.Unmarshal(evt.Payload, &p) != nil {
+			continue
+		}
+		if strings.TrimSpace(p.AgentID) == "" {
+			continue
+		}
+		runID := strings.TrimSpace(evt.RunID)
+		if runID == "" {
+			continue
+		}
+		if out == nil {
+			out = make(map[string][]event.PlanUpdatedPayload)
+		}
+		out[runID] = append(out[runID], p)
+	}
+	return out
+}
+
+// planUpdatesByRun groups a session's plan updates into one queue per run, in
+// emission order, so each run's session_todo rows consume only its own cards.
+func planUpdatesByRun(updates []replayPlanUpdate) map[string][]event.PlanUpdatedPayload {
+	if len(updates) == 0 {
+		return nil
+	}
+	out := make(map[string][]event.PlanUpdatedPayload)
+	for _, update := range updates {
+		runID := strings.TrimSpace(update.RunID)
+		if runID == "" {
+			continue
+		}
+		out[runID] = append(out[runID], update.Payload)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// takeReplayPlanUpdate pairs one session_todo transcript row with the plan
+// card the live run drew in its place, consuming the card from the queue of
+// the run the row belongs to.
+//
+// The pairing is per run, never per session: a run emitted one plan event for
+// each successful call it completed, and its transcript rows carry the same
+// run id. A migrated or pre-event row has no run and no plan event behind it,
+// so it keeps its own card instead of consuming an update another run emitted.
+// The row keeps its own card too when it is not a plan-emitting tool, when the
+// call did not complete (a failure has no plan card to be represented by — the
+// live hook keeps the card then, and so does the event projection), or when
+// the run has no queued update left.
+func takeReplayPlanUpdate(toolName string, meta tool.ToolMeta, runID string, queues map[string][]event.PlanUpdatedPayload) (event.PlanUpdatedPayload, bool) {
+	if len(queues) == 0 || !event.PlanEmittingTool(toolName) {
 		return event.PlanUpdatedPayload{}, false
 	}
-	if strings.EqualFold(strings.TrimSpace(meta.Status), "failed") {
+	switch strings.ToLower(strings.TrimSpace(meta.Status)) {
+	case "", "completed":
+	default:
 		return event.PlanUpdatedPayload{}, false
 	}
-	payload := (*queue)[0]
-	*queue = (*queue)[1:]
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return event.PlanUpdatedPayload{}, false
+	}
+	queue := queues[runID]
+	if len(queue) == 0 {
+		return event.PlanUpdatedPayload{}, false
+	}
+	payload := queue[0]
+	queues[runID] = queue[1:]
 	return payload, true
 }
 

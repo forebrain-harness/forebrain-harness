@@ -291,6 +291,55 @@ func TestPlanUpdatedUsesRunEventWSMessage(t *testing.T) {
 // conversation's turn-end budget now that the engine files it: not a
 // dedicated socket op, but the same run_event frame every canonical event
 // rides, so the page's existing projection is the only consumer.
+// A primary agent's plan update step is recorded as the canonical session
+// event every surface replays and delivered to the live subscribers, exactly
+// as the terminal's hook does: without it a web reload, another tab or the
+// terminal showed the raw session_todo transcript row instead of the plan card.
+func TestPrimaryPlanUpdateStepPersistsAndDeliversCanonicalEvent(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, state.NewSessionStore(db, "main").Ensure(ctx, "sid", "sid"))
+	runs := &state.RunStore{DB: db}
+	rn, err := runs.CreateRun(ctx, "sid", "coordinate work")
+	require.NoError(t, err)
+	s := &Server{RunRT: runs}
+	got := make(chan event.RunEvent, 1)
+	sub := s.RunEvents().Subscribe(func(evt event.RunEvent) { got <- evt })
+	sub.Bind("sid")
+	defer sub.Close()
+
+	plan := event.PlanUpdatedPayload{
+		Title: "Updated Plan", Total: 1,
+		Items: []event.PlanUpdateItem{{ID: "1", Content: "Inspect code", Status: "in_progress"}},
+	}
+	evt := tool.StepEvent{
+		Kind: event.RunEventPlanUpdated, StepID: "plan-update-1",
+		ToolName: "session_todo", PlanUpdate: &plan,
+	}
+	s.publishGatewayPlanStep(tool.WithRunID(llm.WithAgentSessionID(ctx, "sid"), rn.ID), "sid", rn.ID, evt)
+
+	records, err := runs.ListRunEvents(ctx, rn.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	require.Equal(t, event.RunEventPlanUpdated, records[0].Type)
+	require.Equal(t, "tool:"+rn.ID+":plan-update-1:plan_updated", records[0].ID)
+	var stored event.PlanUpdatedPayload
+	require.NoError(t, json.Unmarshal(records[0].Payload, &stored))
+	require.Equal(t, plan.Title, stored.Title)
+	require.Len(t, stored.Items, 1)
+	require.Equal(t, "Inspect code", stored.Items[0].Content)
+
+	select {
+	case delivered := <-got:
+		require.Equal(t, event.RunEventPlanUpdated, delivered.Type)
+		require.Equal(t, records[0].ID, delivered.ID)
+	case <-time.After(time.Second):
+		t.Fatal("plan update was not delivered to live subscribers")
+	}
+}
+
 func TestBudgetEventRidesTheRunEventFrame(t *testing.T) {
 	src := wsServerMsg{RequestID: "req", RunID: "run", SessionID: "s", TraceID: "trace"}
 	payload := event.TokenBudgetUpdatedPayload{

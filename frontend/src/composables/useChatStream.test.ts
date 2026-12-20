@@ -3042,6 +3042,186 @@ describe('useChatStream helpers', () => {
     }
   })
 
+  // A session_todo call is drawn by the plan card its run's plan_updated event
+  // carries; its transcript row never becomes a raw Todo tool card. A migrated
+  // row with no run of its own keeps its card instead of consuming another
+  // run's plan update, and only that run's rows yield to its plan card.
+  it('replays session_todo rows as their run plan cards and keeps migrated rows', async () => {
+    const assistantTodoCall = (rowId: number, callId: string, runId?: string) => ({
+      rowId, id: `assistant-${rowId}`, role: 'assistant', content: '',
+      ...(runId ? { runId } : {}),
+      partsJson: JSON.stringify([{
+        type: 'tool_calls',
+        tool_calls: [{ id: callId, type: 'function', function: { name: 'session_todo', arguments: '{}' } }],
+      }]),
+    })
+    const sessionTodoRow = (rowId: number, callId: string, runId?: string) => ({
+      rowId, id: `tool-${rowId}`, role: 'tool', toolStepId: callId,
+      ...(runId ? { runId } : {}),
+      partsJson: JSON.stringify([
+        { type: 'tool_result_meta', tool_call_id: callId },
+        { type: 'tool_display', tool_meta_json: JSON.stringify({ tool_name: 'session_todo', status: 'completed' }) },
+      ]),
+    })
+    const rows = [
+      { rowId: 1, id: 'user-old', role: 'user', content: 'old migrated history' },
+      assistantTodoCall(2, 'call-old'),
+      sessionTodoRow(3, 'call-old'),
+      { rowId: 4, id: 'user-new', role: 'user', content: 'new work' },
+      assistantTodoCall(5, 'call-new', 'run-1'),
+      sessionTodoRow(6, 'call-new', 'run-1'),
+    ]
+    const chatMessagesSpy = vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue(rows as never)
+    const sessionEventsSpy = vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({
+      sessionId: 's1', nextCursor: 1, highWater: 1, hasMore: false, schemaVersion: 1,
+      events: [{
+        id: 'plan-1', sequence: 1, schemaVersion: 1, sessionId: 's1', runId: 'run-1',
+        type: 'plan_updated', createdAt: '2026-12-19T12:00:00Z',
+        payload: {
+          title: 'Updated Plan', completed: 0, total: 1,
+          items: [{ id: '1', content: 'new work', status: 'in_progress' }],
+        },
+      }],
+    } as never)
+    const legacySpy = vi.spyOn(forebrainApi, 'sessionSubagentHistory').mockResolvedValue({ sessionId: 's1', records: [] })
+    try {
+      const stream = useChatStream()
+      stream.sessionId.value = 's1'
+      await stream.loadMessages('s1')
+
+      const oldTurn = stream.messages.value.find((message) => message.id === 'assistant-2')
+      const oldTool = (oldTurn?.blocks ?? []).find((block) => block.kind === 'tool')
+      expect(oldTool?.kind === 'tool' ? oldTool.step.stepId : '').toBe('call-old')
+
+      const newTurn = stream.messages.value.find((message) => message.id === 'assistant-5')
+      expect(newTurn?.planUpdates?.[0]?.items[0]?.content).toBe('new work')
+      expect((newTurn?.blocks ?? []).some((block) => block.kind === 'tool')).toBe(false)
+    } finally {
+      chatMessagesSpy.mockRestore()
+      sessionEventsSpy.mockRestore()
+      legacySpy.mockRestore()
+    }
+  })
+
+  // A subagent's worker transcript carries the raw session_todo row its call
+  // wrote; live suppressed that card (ToolStepRendersAsPlan) and drew the plan
+  // card from its event. Replay keeps that one card and drops the raw one.
+  it('drops a subagent worker session_todo row in favour of its plan event', async () => {
+    const assistantTodoCall = (rowId: number, callId: string) => ({
+      rowId, id: `assistant-${rowId}`, role: 'assistant', content: '', runId: 'child-1',
+      partsJson: JSON.stringify([{
+        type: 'tool_calls',
+        tool_calls: [{ id: callId, type: 'function', function: { name: 'session_todo', arguments: '{}' } }],
+      }]),
+    })
+    const sessionTodoRow = (rowId: number, callId: string) => ({
+      rowId, id: `tool-${rowId}`, role: 'tool', toolStepId: callId, runId: 'child-1',
+      partsJson: JSON.stringify([
+        { type: 'tool_result_meta', tool_call_id: callId },
+        { type: 'tool_display', tool_meta_json: JSON.stringify({ tool_name: 'session_todo', status: 'completed' }) },
+      ]),
+    })
+    const workerRows = [
+      { rowId: 1, id: 'worker-user', role: 'user', content: 'inspect' },
+      assistantTodoCall(2, 'call-worker'),
+      sessionTodoRow(3, 'call-worker'),
+      { rowId: 4, id: 'worker-answer', role: 'assistant', content: 'answer', runId: 'child-1' },
+    ]
+    const chatMessagesSpy = vi.spyOn(forebrainApi, 'chatMessages').mockImplementation(async (sessionId: string) => (
+      sessionId === 'worker-1' ? workerRows : []
+    ) as never)
+    const sessionEventsSpy = vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({
+      sessionId: 's1', nextCursor: 3, highWater: 3, hasMore: false, schemaVersion: 1,
+      events: [
+        {
+          id: 'spawn-1', sequence: 1, schemaVersion: 1, sessionId: 's1', runId: 'child-1',
+          type: 'subagent_spawned', createdAt: '2026-09-06T00:00:01Z',
+          payload: {
+            agentId: 'agent-1', agentType: 'explore', taskId: 'task-1', task: 'inspect',
+            parentRunId: 'parent-1', executionId: 'exec-1', workerSessionId: 'worker-1',
+          },
+        },
+        {
+          id: 'plan-sub', sequence: 2, schemaVersion: 1, sessionId: 's1', runId: 'child-1',
+          type: 'plan_updated', createdAt: '2026-09-06T00:00:02Z',
+          payload: {
+            agentId: 'agent-1', title: 'Updated Plan', total: 1, completed: 0,
+            items: [{ id: 'T1', content: 'child step', status: 'in_progress' }],
+          },
+        },
+        {
+          id: 'end-1', sequence: 3, schemaVersion: 1, sessionId: 's1', runId: 'child-1',
+          type: 'subagent_ended', createdAt: '2026-09-06T00:00:03Z',
+          payload: {
+            agentId: 'agent-1', agentType: 'explore', taskId: 'task-1',
+            parentRunId: 'parent-1', executionId: 'exec-1', status: 'ok',
+          },
+        },
+      ],
+    } as never)
+    const legacySpy = vi.spyOn(forebrainApi, 'sessionSubagentHistory').mockResolvedValue({ sessionId: 's1', records: [] })
+    try {
+      const stream = useChatStream()
+      stream.sessionId.value = 's1'
+      await stream.loadMessages('s1')
+
+      const entry = stream.subagents.value.find((row) => row.agentId === 'agent-1')
+      expect(entry?.blocks.some((block) => block.kind === 'plan' && block.plan.items[0]?.content === 'child step')).toBe(true)
+      expect(entry?.blocks.some((block) => block.kind === 'tool' && block.step.toolName === 'session_todo')).toBe(false)
+    } finally {
+      chatMessagesSpy.mockRestore()
+      sessionEventsSpy.mockRestore()
+      legacySpy.mockRestore()
+    }
+  })
+
+  // An older transcript page arrives after the event replay already ran; its
+  // plan cards are attached then, and its session_todo rows yield to them just
+  // as the first page's do.
+  it('attaches plan cards to a paged older history turn and drops its raw todo row', async () => {
+    const chatMessagesSpy = vi.spyOn(forebrainApi, 'chatMessages').mockImplementation(async (_sessionId: string, _limit?: number, before?: number) => {
+      if (before === 10) {
+        return [
+          { rowId: 2, id: 'older-assistant', role: 'assistant', content: 'older answer', runId: 'old-run' },
+          {
+            rowId: 3, id: 'older-tool', role: 'tool', toolStepId: 'call-old', runId: 'old-run',
+            partsJson: JSON.stringify([{
+              type: 'tool_display',
+              tool_meta_json: JSON.stringify({ tool_name: 'session_todo', status: 'completed' }),
+            }]),
+          },
+        ] as never
+      }
+      return [{ rowId: 10, id: 'newer-assistant', role: 'assistant', content: 'newer answer', runId: 'new-run' }] as never
+    })
+    const sessionEventsSpy = vi.spyOn(forebrainApi, 'sessionEvents').mockResolvedValue({
+      sessionId: 's1', nextCursor: 1, highWater: 1, hasMore: false, schemaVersion: 1,
+      events: [{
+        id: 'plan-old', sequence: 1, schemaVersion: 1, sessionId: 's1', runId: 'old-run',
+        type: 'plan_updated', createdAt: '2026-09-06T00:00:02Z',
+        payload: {
+          title: 'Updated Plan', total: 1, completed: 0,
+          items: [{ id: '1', content: 'old work', status: 'in_progress' }],
+        },
+      }],
+    } as never)
+    const legacySpy = vi.spyOn(forebrainApi, 'sessionSubagentHistory').mockResolvedValue({ sessionId: 's1', records: [] })
+    try {
+      const stream = useChatStream()
+      stream.sessionId.value = 's1'
+      await stream.loadMessages('s1')
+      await stream.loadOlderMessages()
+
+      const older = stream.messages.value.find((message) => message.id === 'older-assistant')
+      expect(older?.planUpdates?.[0]?.items[0]?.content).toBe('old work')
+      expect((older?.blocks ?? []).some((block) => block.kind === 'tool')).toBe(false)
+    } finally {
+      chatMessagesSpy.mockRestore()
+      sessionEventsSpy.mockRestore()
+      legacySpy.mockRestore()
+    }
+  })
+
   it('keeps subagent cards on a distinct turn when the parent produced no answer', async () => {
     const chatMessagesSpy = vi.spyOn(forebrainApi, 'chatMessages').mockResolvedValue([
       { id: 'user-old', role: 'user', content: 'old question' },
