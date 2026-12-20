@@ -11,7 +11,7 @@ import { artifactView } from '@/lib/artifacts'
 import { useTopbarContent } from '@/composables/useTopbar'
 import { persistLastSessionId } from '@/composables/useLastSession'
 import { useWorkbench } from '@/composables/useWorkbench'
-import type { TimelineBlock } from '@/composables/useChatStream'
+import type { ChatMessage, TimelineBlock } from '@/composables/useChatStream'
 import type { SideQuestions } from '@/composables/useSideQuestions'
 
 // The stream the component talks to, filled in by the module mock below and
@@ -198,6 +198,7 @@ async function mountView(extraStubs: Record<string, unknown> = {}, router = make
         ConversationContent: { template: '<div><slot /></div>' },
         ConversationScrollButton: true,
         ConversationEmptyState: true,
+        SessionAnchors: true,
         SubagentTab: true,
         ChatWorkbench: true,
         ContextDebugPanel: true,
@@ -1436,6 +1437,86 @@ describe('ChatView fills the shell top bar', () => {
     expect(topbarNodes()).toEqual([])
     wrapper.unmount()
     sessionIdRef().value = 's1'
+  })
+})
+
+/**
+ * The conversation's anchors (plan 548): the top bar's way into the prompt
+ * list appears with the first prompt the person sent, and every prompt they
+ * sent carries the marker the anchor rail jumps by — never a message the
+ * runtime sent on their behalf.
+ */
+describe('ChatView session anchors', () => {
+  const sessionIdRef = () => (fake as { sessionId: { value: string | null } }).sessionId
+  const messagesRef = () => (fake as { messages: { value: ChatMessage[] } }).messages
+  const trailing = () => useTopbarContent().value?.trailing?.() ?? []
+  const toggle = () => trailing().find((node) => node.props?.['data-testid'] === 'session-anchors-toggle')
+
+  afterEach(() => {
+    sessionIdRef().value = 's1'
+    messagesRef().value = []
+    vi.clearAllMocks()
+  })
+
+  it('shows the anchors toggle when the conversation has prompts, and toggles it on click', async () => {
+    messagesRef().value = [
+      { id: 'u1', role: 'user', content: '第一条提问' },
+      { id: 'a1', role: 'assistant', content: '' },
+      { id: 'u2', role: 'user', content: '第二条提问' },
+    ]
+    const wrapper = await mountView()
+    await nextTick()
+
+    const first = toggle()
+    expect(first, 'a conversation with prompts offers the anchor list').toBeTruthy()
+    expect(first?.props?.['aria-haspopup']).toBe('listbox')
+    expect(first?.props?.['aria-expanded']).toBe('false')
+    const kids = Array.isArray(first?.children) ? (first?.children as Array<{ props?: Record<string, unknown>; children?: unknown }>) : []
+    expect(kids.some((child) => child.props?.class === 'forebrain-chip-count' && child.children === '2')).toBe(true)
+
+    ;(first?.props as { onClick?: () => void }).onClick?.()
+    await nextTick()
+    expect(toggle()?.props?.['aria-expanded']).toBe('true')
+    ;(toggle()?.props as { onClick?: () => void }).onClick?.()
+    await nextTick()
+    expect(toggle()?.props?.['aria-expanded']).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('shows no anchors toggle without prompts, and none on the new-chat page', async () => {
+    messagesRef().value = [{ id: 'a1', role: 'assistant', content: '' }]
+    let wrapper = await mountView()
+    await nextTick()
+    expect(toggle()).toBeUndefined()
+    wrapper.unmount()
+
+    sessionIdRef().value = null
+    messagesRef().value = []
+    wrapper = await mountView()
+    await nextTick()
+    expect(toggle()).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('marks only the prompts the person sent with data-session-anchor', async () => {
+    messagesRef().value = [
+      { id: 'u1', role: 'user', content: '我自己的提问' },
+      { id: 'h1', role: 'user', content: '心跳发来的话', origin: 'heartbeat' },
+      { id: 'p1', role: 'user', content: '另一个代理的信', origin: 'peer' },
+      { id: 'a1', role: 'assistant', content: '' },
+    ]
+    const wrapper = await mountView()
+    await nextTick()
+
+    const wraps = wrapper.findAll('.u-wrap')
+    // The heartbeat's words are drawn in the thread too, but they are not a
+    // prompt the person sent: only the one marker exists.
+    expect(wraps.length).toBeGreaterThanOrEqual(2)
+    expect(wraps[0].attributes('data-session-anchor')).toBeDefined()
+    const heartbeatWrap = wraps.find((wrap) => wrap.text().includes('心跳发来的话'))
+    expect(heartbeatWrap?.attributes('data-session-anchor')).toBeUndefined()
+    expect(wrapper.findAll('.u-wrap[data-session-anchor]')).toHaveLength(1)
+    wrapper.unmount()
   })
 })
 

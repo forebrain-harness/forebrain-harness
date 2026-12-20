@@ -48,6 +48,17 @@
            window until there is one (owner 2026-11-30). -->
       <template v-if="!isFreshChat">
         <button
+          v-if="anchorCount > 0"
+          type="button"
+          class="wv-icon-btn"
+          :aria-label="t('chat.anchors')"
+          :title="t('chat.anchors')"
+          :aria-expanded="anchorsOpen ? 'true' : 'false'"
+          aria-haspopup="listbox"
+          data-testid="header-anchors"
+          @click="anchorsOpen = !anchorsOpen"
+        ><ListTree class="size-3.5" aria-hidden="true" /></button>
+        <button
           type="button"
           class="wv-icon-btn"
           :aria-label="t('chatDrawer.newChat')"
@@ -123,6 +134,11 @@
         :subagent-call-tasks="subagentCallTasks"
         :now="subagentNow"
         :active-agent-id="drawerVisible ? shownActive : ''"
+        :list-open="anchorsOpen"
+        :can-load-older="!!sessionId && !olderExhausted"
+        :loading-older="olderLoading"
+        @update:list-open="anchorsOpen = $event"
+        @load-older="loadOlderMessages"
         @choose="pickFromNotice"
         @copy-message="copyMessage"
         @rewind="openRewind"
@@ -375,7 +391,7 @@
 // drawn here. What its steps own is not wired yet: the todo chip, the
 // approval gate, the plan dock, the deliverable group.
 import { computed, inject, onMounted, ref, watch } from 'vue'
-import { Bot, PanelRight, Plus, Sparkles, SquareTerminal, X } from 'lucide-vue-next'
+import { Bot, ListTree, PanelRight, Plus, Sparkles, SquareTerminal, X } from 'lucide-vue-next'
 import ComposerBar from './components/ComposerBar.vue'
 import ThreadView from './components/ThreadView.vue'
 import TodoPanel from './components/TodoPanel.vue'
@@ -400,6 +416,7 @@ import ProcessesPanel from '@/components/processes/ProcessesPanel.vue'
 import AppTooltip from '@/components/common/AppTooltip.vue'
 import { TRANSPORT_KEY } from './transport'
 import { useChatStream, emptyPendingInputPreview, type ChatMessage, type PlanUpdateData } from '@/composables/useChatStream'
+import { sessionAnchorsOf } from '@/components/chat/sessionAnchors'
 import { useChatSessions } from '@/composables/useChatSessions'
 import { usePendingActions } from '@/composables/usePendingActions'
 import { providePendingActions } from '@/composables/providePendingActions'
@@ -460,6 +477,7 @@ const {
   cancelAutoContinue, autoContinueForView,
   pendingInputPreview, editLastQueuedMessage, sendPendingSteersAfterInterrupt, lspRecommendation,
   runtimeStatus, send, cancel, switchMode, switchToSession, resetForNewChat,
+  loadOlderMessages, olderLoading, olderExhausted,
   sideQuestions,
   subagents, subagentCallTasks, subagentNow, subagentPendingInput,
   sendToSubagent, recallSubagentInput, pauseSubagent, interruptSubagentToSend,
@@ -471,6 +489,11 @@ const {
 // — once per bind and again on the server's change event (plan 466). The web
 // leaves the switch off: its conversations draw no count.
 stream.setPeerTreeLive(true)
+
+// The conversation's prompts (plan 548): the header's way into the anchor list
+// appears with the first one the person sent.
+const anchorsOpen = ref(false)
+const anchorCount = computed(() => sessionAnchorsOf(messages.value).length)
 
 // The cards' "open the page that owns this" has no router here: another
 // conversation is this panel's own switch, and the one settings page this

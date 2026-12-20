@@ -417,4 +417,53 @@ describe('the webview thread', () => {
     expect(requests.some((line) => line.includes('/api/actions'))).toBe(true)
     setForebrainFetchTransport(null)
   })
+
+  // The session anchors (plan 548): the thread marks the prompts the person
+  // sent for the rail, and hands the shared anchor component its props.
+  it('marks only the prompts the person sent with data-session-anchor', () => {
+    const wrapper = threadOf(
+      { id: 'u1', role: 'user', content: '我自己的提问' },
+      { id: 'h1', role: 'user', content: '心跳发来的话', origin: 'heartbeat' },
+      { id: 'p1', role: 'user', content: '另一个代理的信', origin: 'peer' },
+      { id: 'p2', role: 'user', content: '', origin: 'peer_status', peerReceipts: [] },
+    )
+    const users = wrapper.findAll('.wv-user')
+    expect(users).toHaveLength(2)
+    const mine = users.find((node) => node.text().includes('我自己的提问'))
+    expect(mine?.attributes('data-session-anchor')).toBeDefined()
+    const heartbeat = users.find((node) => node.text().includes('心跳发来的话'))
+    expect(heartbeat?.attributes('data-session-anchor')).toBeUndefined()
+    expect(wrapper.findAll('[data-session-anchor]')).toHaveLength(1)
+  })
+
+  it('hands the anchors component its messages and forwards the list events', async () => {
+    const messages: ChatMessage[] = [
+      { id: 'u1', role: 'user', content: '第一条提问' },
+      { id: 'u2', role: 'user', content: '第二条提问' },
+    ]
+    const wrapper = mount(ThreadView, {
+      props: { ...base, messages, listOpen: true, canLoadOlder: true, loadingOlder: false },
+      global: {
+        stubs: {
+          SessionAnchors: {
+            name: 'SessionAnchors',
+            props: ['messages', 'listOpen', 'canLoadOlder', 'loadingOlder'],
+            emits: ['update:listOpen', 'load-older'],
+            template: '<div data-testid="sa-stub" />',
+          },
+        },
+      },
+    })
+    const stub = wrapper.findComponent({ name: 'SessionAnchors' })
+    expect(stub.exists()).toBe(true)
+    expect(stub.props('messages')).toHaveLength(2)
+    expect(stub.props('listOpen')).toBe(true)
+    expect(stub.props('canLoadOlder')).toBe(true)
+    expect(stub.props('loadingOlder')).toBe(false)
+
+    stub.vm.$emit('update:listOpen', false)
+    stub.vm.$emit('load-older')
+    expect(wrapper.emitted('update:listOpen')?.[0]).toEqual([false])
+    expect(wrapper.emitted('load-older')).toHaveLength(1)
+  })
 })

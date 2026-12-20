@@ -157,7 +157,7 @@
             </div>
             <!-- What the user sent reads exactly as they wrote it, never as
                  Markdown. A message the runtime sent on their behalf says who. -->
-            <div v-if="msg.role === 'user'" class="wv-user">
+            <div v-if="msg.role === 'user'" class="wv-user" :data-session-anchor="isAnchorMessage(msg) ? '' : undefined">
               <p v-if="originLabel(msg.origin)" data-testid="message-origin" class="wv-user-origin">
                 {{ originLabel(msg.origin) }}
               </p>
@@ -248,6 +248,16 @@
     </Alert>
     </ConversationContent>
     <ConversationScrollButton :label="t('chat.scrollToLatest')" />
+    <template #overlay>
+      <SessionAnchors
+        :messages="messages"
+        :list-open="listOpen"
+        :can-load-older="canLoadOlder"
+        :loading-older="loadingOlder"
+        @update:list-open="(value: boolean) => emit('update:listOpen', value)"
+        @load-older="emit('load-older')"
+      />
+    </template>
   </Conversation>
 </template>
 
@@ -262,6 +272,8 @@ import { CircleAlert, Copy, History, ImageOff } from 'lucide-vue-next'
 import { Alert, AlertDescription, AlertTitle } from '@repo/shadcn-vue/components/ui/alert'
 import { Message, MessageContent, MessageResponse } from '@repo/elements/message'
 import { Conversation, ConversationContent, ConversationScrollButton } from '@repo/elements/conversation'
+import SessionAnchors from '@/components/chat/SessionAnchors.vue'
+import { isAnchorMessage } from '@/components/chat/sessionAnchors'
 import ActivityLine from '@/components/chat/ActivityLine.vue'
 import ActivityFold, { type FoldState } from '@/components/chat/ActivityFold.vue'
 import RunWorkedLine from '@/components/chat/RunWorkedLine.vue'
@@ -324,6 +336,12 @@ const props = defineProps<{
   now: number
   /** The subagent the drawer has in front, so its row reads as here. */
   activeAgentId?: string
+  /** Whether the prompt list is open (plan 548); the header's button toggles it. */
+  listOpen?: boolean
+  /** Whether a page of earlier prompts can be asked for. */
+  canLoadOlder?: boolean
+  /** Whether that earlier page is in flight. */
+  loadingOlder?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -335,6 +353,8 @@ const emit = defineEmits<{
   (e: 'open-deliverable', artifact: ArtifactView): void
   (e: 'open-doc', tab: DocTab): void
   (e: 'open-agent', agentId: string): void
+  (e: 'update:listOpen', value: boolean): void
+  (e: 'load-older'): void
 }>()
 
 // The sender labels a letter carries come from the conversation's directory.
@@ -528,6 +548,13 @@ const busyNoticeText = computed(() =>
   flex-direction: column;
   gap: 16px;
   padding: 12px 14px 8px;
+}
+/* A wide panel keeps room for the anchor rail on the thread's left edge
+   (plan 548); a narrow side bar hides the rail and keeps the original inset. */
+@media (min-width: 900px) {
+  .wv-thread-col {
+    padding-left: 34px;
+  }
 }
 .wv-thread-list {
   display: flex;

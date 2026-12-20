@@ -361,7 +361,7 @@
                            the terminal shows it: never reinterpreted as Markdown.
                            A message the runtime sent on their behalf says who
                            sent it, above the words. -->
-                      <div v-else-if="msg.role === 'user' && (String(msg.content ?? '').trim() || msg.attachments?.length)" class="u-wrap">
+                      <div v-else-if="msg.role === 'user' && (String(msg.content ?? '').trim() || msg.attachments?.length)" class="u-wrap" :data-session-anchor="isAnchorMessage(msg) ? '' : undefined">
                         <!-- Who sent it, when it was not the reader: the engine's
                              heartbeat or a schedule. It sits beside the bubble,
                              not inside it — the bubble holds the words alone
@@ -478,6 +478,16 @@
             </div>
             </ConversationContent>
             <ConversationScrollButton :label="t('chat.scrollToLatest')" />
+            <template #overlay>
+              <SessionAnchors
+                ref="sessionAnchorsRef"
+                v-model:list-open="anchorsOpen"
+                :messages="messages"
+                :can-load-older="!!sessionId && !olderExhausted"
+                :loading-older="olderLoading"
+                @load-older="loadOlderMessages"
+              />
+            </template>
           </Conversation>
         </div>
 
@@ -865,7 +875,7 @@
 <script setup lang="ts">
 import { h, ref, computed, nextTick, onMounted, onUnmounted, watch, withDirectives, provide } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { CheckCircle, CircleAlert, Bot, ImageOff, PanelRight, FolderGit2, FolderPlus, FileText, Map, Hammer, Clock, History, Copy, ListChecks, Lock, ChevronRight } from 'lucide-vue-next'
+import { CheckCircle, CircleAlert, Bot, ImageOff, PanelRight, FolderGit2, FolderPlus, FileText, Map, Hammer, Clock, History, Copy, ListChecks, ListTree, Lock, ChevronRight } from 'lucide-vue-next'
 import { Alert, AlertDescription, AlertTitle } from '@repo/shadcn-vue/components/ui/alert'
 import { Button } from '@repo/shadcn-vue/components/ui/button'
 import ProjectPill from '@/components/chat/ProjectPill.vue'
@@ -884,6 +894,8 @@ import ActivityLine from '@/components/chat/ActivityLine.vue'
 import ActivityFold, { type FoldState } from '@/components/chat/ActivityFold.vue'
 import ActivityStep from '@/components/chat/ActivityStep.vue'
 import PeerMessageCard from '@/components/chat/PeerMessageCard.vue'
+import SessionAnchors from '@/components/chat/SessionAnchors.vue'
+import { isAnchorMessage, sessionAnchorsOf } from '@/components/chat/sessionAnchors'
 import PeerDeliveryCard from '@/components/chat/PeerDeliveryCard.vue'
 import ProcessExitCard from '@/components/chat/ProcessExitCard.vue'
 import PeerHeldBanner from '@/components/chat/PeerHeldBanner.vue'
@@ -1157,6 +1169,21 @@ setTopbar({
         kind: agent.name.includes('.') ? 'sub' : 'agent',
       }))),
       h('span', { class: 'peer-crowd-count' }, String(peerCrowd.value.length)),
+    ])] : []),
+    // The conversation's own prompts (plan 548): the way into the anchor list
+    // when the rail is hidden (a narrow pane) or the reader would rather pick
+    // from the list than hover the ticks.
+    ...(sessionId.value && !isFreshChat.value && !batchReadonly.value && anchorCount.value > 0 ? [h('button', {
+      type: 'button',
+      class: 'forebrain-chip-btn',
+      'aria-haspopup': 'listbox',
+      'aria-expanded': String(anchorsOpen.value),
+      'data-testid': 'session-anchors-toggle',
+      onClick: () => { anchorsOpen.value = !anchorsOpen.value },
+    }, [
+      h(ListTree, { class: 'size-3.5', 'aria-hidden': 'true' }),
+      h('span', {}, t('chat.anchors')),
+      h('span', { class: 'forebrain-chip-count' }, String(anchorCount.value)),
     ])] : []),
     // The heartbeat is this conversation's, so its control sits in the
     // conversation's row; without a conversation there is nothing for it to
@@ -1763,6 +1790,14 @@ const {
 // The peer directory, shared down the tree: a subagent's letter cards ask the
 // same two lookups of it the conversation's own letters do.
 providePeerDirectory(peerDirectory)
+
+// ---- The conversation's anchors (plan 548) ----
+/** Whether the anchor list is open; the top bar's button toggles it and the
+ *  component closes it (`v-model:list-open`). */
+const anchorsOpen = ref(false)
+const sessionAnchorsRef = ref<InstanceType<typeof SessionAnchors> | null>(null)
+/** How many prompts the loaded transcript holds — the top bar's way in. */
+const anchorCount = computed(() => sessionAnchorsOf(messages.value).length)
 
 /**
  * The file view this page's composer and workbench address: the open

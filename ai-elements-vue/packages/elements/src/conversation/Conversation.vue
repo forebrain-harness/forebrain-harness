@@ -1,3 +1,11 @@
+<script lang="ts">
+// The scroll context this component provides (plan 548): `vue-stick-to-bottom`
+// is a dependency of this package, not of the apps that reuse the thread, so
+// the overlay's own components (the session anchors) reach the same context
+// through this re-export instead of a second one.
+export { useStickToBottomContext } from 'vue-stick-to-bottom'
+</script>
+
 <script setup lang="ts">
 import type { HTMLAttributes } from 'vue'
 import { cn } from '@repo/shadcn-vue/lib/utils'
@@ -35,5 +43,8 @@ const delegatedProps = reactiveOmit(props, 'class')
     role="log"
   >
     <slot />
+    <template #overlay>
+      <slot name="overlay" />
+    </template>
   </StickToBottom>
 </template>

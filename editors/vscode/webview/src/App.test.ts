@@ -821,6 +821,66 @@ describe('the webview chat workbench — the faces it owed', () => {
 })
 
 /**
+ * The session anchors in the panel (plan 548): the header's way in appears
+ * with the first prompt, the list opens on the conversation's prompts, and
+ * asking for an earlier page goes through the existing paging read without
+ * closing the list.
+ */
+describe('the webview session anchors (plan 548)', () => {
+  it('opens the anchor list from the header and loads an earlier page from it', async () => {
+    routes.length = 0
+    routes.push(
+      // 长前缀吃下「更早一页」的请求：joinPath 按对象键序拼出 ?limit=200&before=5。
+      { prefix: '/api/chat/sessions/s-9/messages?limit=200&before=',
+        body: [{ row_id: 1, role: 'user', content: '更早的提问' }] },
+      // 初始页：wire 形是 row_id，axios 拦截器 camelCases 成 rowId。
+      { prefix: '/api/chat/sessions/s-9/messages',
+        body: [{ row_id: 5, role: 'user', content: '第一条提问' },
+               { row_id: 6, role: 'assistant', content: '第一条答复' }] },
+      // loadMessages 先读会话事件流与旧版子代理历史；缺 events 路由会被前缀
+      // '/api/chat/sessions/s-9' 误答成会话对象，page.schemaVersion 为 undefined，
+      // isSupportedForebrainRunEventSchema(NaN) 抛错 → messages 为空、入口不出现。
+      { prefix: '/api/chat/sessions/s-9/events',
+        body: { schema_version: 1, events: [], high_water: 0, next_cursor: 0, has_more: false } },
+      { prefix: '/api/chat/sessions/s-9/subagent-history',
+        body: { session_id: 's-9', records: [] } },
+      { prefix: '/api/chat/sessions/s-9',
+        body: { id: 's-9', title: '面板', project: { id: 'p-1', name: 'repo', root: '/ws/repo' } } },
+      { prefix: '/api/chat/sessions', body: { records: [], total: 0 } },
+      { prefix: '/api/v1/projects', body: { records: [] } },
+      { prefix: '/api/chat/model', body: { records: [], status: [] } },
+    )
+    const wrapper = mountApp()
+    await settle()
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+    expect(wrapper.find('[data-testid="header-anchors"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="header-anchors"]').trigger('click')
+    await settle()
+    expect(wrapper.findAll('[data-testid="sa-row"]')).toHaveLength(1)
+    await wrapper.get('[data-testid="anchors-load-older"]').trigger('click')
+    await settle()
+    const older = fakeHost.posted.filter((f) =>
+      String(f.params?.method ?? '') === 'GET'
+      && String(f.params?.path ?? '') === '/api/chat/sessions/s-9/messages?limit=200&before=5')
+    expect(older, 'load-older asks for the page above row 5').toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="sa-row"]')).toHaveLength(2)
+    expect(wrapper.find('[data-testid="sa-list"]').exists(), 'load-older 不关列表').toBe(true)
+  })
+
+  it('shows no anchors entry without prompts, and none on the fresh chat', async () => {
+    const wrapper = mountApp()
+    await settle()
+    // A new chat has no conversation for the list to answer for.
+    expect(wrapper.find('[data-testid="header-anchors"]').exists()).toBe(false)
+    transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
+    await settle()
+    expect(wrapper.find('[data-testid="header-new-chat"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="header-anchors"]').exists()).toBe(false)
+  })
+})
+
+/**
  * The panel's own model management (plans 417 → 422): the model menu's foot
  * sends the reader here, so what it opens has to be the panel's own page —
  * never the VS Code settings editor, which has no models page.
