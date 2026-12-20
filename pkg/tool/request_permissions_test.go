@@ -4182,14 +4182,14 @@ func TestSessionTodoInputAcceptsTodoWriteShape(t *testing.T) {
 	in := sessionTodoInput{
 		Action: "set",
 		Items: []sessionTodoItem{
-			{ID: "1", Content: "Write tests", Status: "in_progress"},
+			{Content: "Write tests", Status: "in_progress"},
 		},
 	}
 	got := normalizeSessionTodoItems(in)
 	if len(got) != 1 {
 		t.Fatalf("items len=%d want 1", len(got))
 	}
-	if got[0].ID != "1" || got[0].Content != "Write tests" || got[0].Status != "in_progress" {
+	if got[0].Content != "Write tests" || got[0].Status != "in_progress" {
 		t.Fatalf("todo item mismatch: %+v", got[0])
 	}
 }
@@ -4205,7 +4205,7 @@ func TestSessionTodoListWithItemsWrites(t *testing.T) {
 		t.Fatalf("newSessionTodoTool: %v", err)
 	}
 	raw := `{"action":"list",` +
-		`"items":[{"id":"1","content":"Search codebase","status":"in_progress","title":"Searching"}]}`
+		`"items":[{"content":"Search codebase","status":"in_progress"}]}`
 	outAny, err := tool.Handle(llm.WithAgentSessionID(context.Background(), "s1"), raw)
 	if err != nil {
 		t.Fatalf("Handle: %v", err)
@@ -4213,7 +4213,6 @@ func TestSessionTodoListWithItemsWrites(t *testing.T) {
 	outStr, _ := outAny.(string)
 	var got struct {
 		Items []struct {
-			ID      string `json:"id"`
 			Content string `json:"content"`
 			Status  string `json:"status"`
 		} `json:"items"`
@@ -4221,7 +4220,7 @@ func TestSessionTodoListWithItemsWrites(t *testing.T) {
 	if err := json.Unmarshal([]byte(outStr), &got); err != nil {
 		t.Fatalf("unmarshal result: %v (raw=%s)", err, outStr)
 	}
-	if len(got.Items) != 1 || got.Items[0].ID != "1" || got.Items[0].Content != "Search codebase" {
+	if len(got.Items) != 1 || got.Items[0].Content != "Search codebase" || got.Items[0].Status != "in_progress" {
 		t.Fatalf("checklist dropped, result=%s", outStr)
 	}
 }
@@ -4250,11 +4249,10 @@ func TestSessionTodoSchemaMatchesHandlerContract(t *testing.T) {
 }
 
 // A second write is the whole checklist, not an addition to it. The model
-// rewrites its plan with fresh ids as work turns out differently; when the
-// store merged, the superseded rows stayed in the progress panel — the
-// screenshot that opened this bug showed two plans and two in_progress items at
-// once — and the tool result echoed them back, so the model never saw its own
-// list either.
+// rewrites its plan as work turns out differently; when the store merged, the
+// superseded rows stayed in the progress panel — the screenshot that opened
+// this bug showed two plans and two in_progress items at once — and the tool
+// result echoed them back, so the model never saw its own list either.
 func TestSessionTodoSetReplacesPreviousChecklist(t *testing.T) {
 	st := NewState()
 	var got StepEvent
@@ -4266,25 +4264,25 @@ func TestSessionTodoSetReplacesPreviousChecklist(t *testing.T) {
 		t.Fatalf("newSessionTodoTool: %v", err)
 	}
 	ctx := llm.WithAgentSessionID(context.Background(), "s1")
-	first := `{"action":"set","items":[{"id":"trace","content":"Trace the model list","status":"in_progress"},{"id":"design","content":"Design the integration","status":"pending"}]}`
+	first := `{"action":"set","items":[{"content":"Trace the model list","status":"in_progress"},{"content":"Design the integration","status":"pending"}]}`
 	if _, err := tool.Handle(ctx, first); err != nil {
 		t.Fatalf("first Handle: %v", err)
 	}
-	second := `{"action":"set","items":[{"id":"scan","content":"Locate the code","status":"completed"},{"id":"report","content":"Write it up","status":"in_progress"}]}`
+	second := `{"action":"set","items":[{"content":"Locate the code","status":"completed"},{"content":"Write it up","status":"in_progress"}]}`
 	outAny, err := tool.Handle(ctx, second)
 	if err != nil {
 		t.Fatalf("second Handle: %v", err)
 	}
 	var result struct {
 		Items []struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
+			Content string `json:"content"`
+			Status  string `json:"status"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal([]byte(outAny.(string)), &result); err != nil {
 		t.Fatalf("unmarshal result: %v (raw=%v)", err, outAny)
 	}
-	if len(result.Items) != 2 || result.Items[0].ID != "scan" || result.Items[1].ID != "report" {
+	if len(result.Items) != 2 || result.Items[0].Content != "Locate the code" || result.Items[1].Content != "Write it up" {
 		t.Fatalf("stale rows echoed back to the model: %v", outAny)
 	}
 	if got.PlanUpdate == nil {
@@ -4308,7 +4306,7 @@ func TestSessionTodoPlanUpdateNamesTheEmittingSubagent(t *testing.T) {
 		t.Fatalf("newSessionTodoTool: %v", err)
 	}
 	ctx := WithHookAgentID(llm.WithAgentSessionID(context.Background(), "s1"), "task-1")
-	if _, err := todo.Handle(ctx, `{"action":"set","items":[{"id":"1","content":"Read source","status":"in_progress"}]}`); err != nil {
+	if _, err := todo.Handle(ctx, `{"action":"set","items":[{"content":"Read source","status":"in_progress"}]}`); err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
 	if got.PlanUpdate == nil || got.PlanUpdate.AgentID != "task-1" {
@@ -4317,7 +4315,7 @@ func TestSessionTodoPlanUpdateNamesTheEmittingSubagent(t *testing.T) {
 
 	// The same call from the primary agent stays unattributed.
 	if _, err := todo.Handle(llm.WithAgentSessionID(context.Background(), "s2"),
-		`{"action":"set","items":[{"id":"1","content":"Ship","status":"pending"}]}`); err != nil {
+		`{"action":"set","items":[{"content":"Ship","status":"pending"}]}`); err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
 	if got.PlanUpdate == nil || got.PlanUpdate.AgentID != "" {
@@ -4377,7 +4375,7 @@ func TestSessionTodoSetEmitsPlanUpdatedStep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newSessionTodoTool: %v", err)
 	}
-	_, err = tool.Handle(llm.WithAgentSessionID(context.Background(), "s1"), `{"action":"set","items":[{"id":"1","content":"Write tests","status":"in_progress"},{"id":"2","content":"Ship","status":"pending"}]}`)
+	_, err = tool.Handle(llm.WithAgentSessionID(context.Background(), "s1"), `{"action":"set","items":[{"content":"Write tests","status":"in_progress"},{"content":"Ship","status":"pending"}]}`)
 	if err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
@@ -5018,7 +5016,7 @@ func TestSessionTodoPlanUpdateLabelsFoldToSingleLine(t *testing.T) {
 		t.Fatalf("newSessionTodoTool: %v", err)
 	}
 	_, err = tool.Handle(llm.WithAgentSessionID(context.Background(), "s1"),
-		`{"action":"set","items":[{"id":"1","content":"write\nthe\ttests","status":"in_progress"},{"id":"2","content":"  spaced   out  ","status":"pending"}]}`)
+		`{"action":"set","items":[{"content":"write\nthe\ttests","status":"in_progress"},{"content":"  spaced   out  ","status":"pending"}]}`)
 	if err != nil {
 		t.Fatalf("Handle: %v", err)
 	}

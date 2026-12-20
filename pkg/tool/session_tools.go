@@ -122,7 +122,6 @@ func sessionKey(ctx context.Context) (string, error) {
 }
 
 type sessionTodoItem struct {
-	ID      string `json:"id"`
 	Content string `json:"content"`
 	Status  string `json:"status" jsonschema:"enum=pending,enum=in_progress,enum=completed,enum=cancelled"`
 }
@@ -133,28 +132,46 @@ type sessionTodoItem struct {
 // the model into sending a placeholder array on a read.
 type sessionTodoInput struct {
 	Action string            `json:"action,omitempty" jsonschema:"enum=set,enum=clear,enum=list" jsonschema_description:"set writes the list (implied when rows are sent), clear empties it, list reads it back."`
-	Items  []sessionTodoItem `json:"items,omitempty" jsonschema_description:"The whole checklist after this update: rows with id, content and status (pending|in_progress|completed|cancelled). A row left out is deleted."`
+	Items  []sessionTodoItem `json:"items,omitempty" jsonschema_description:"The whole checklist after this update: rows with content and status (pending|in_progress|completed|cancelled). A row left out is deleted."`
 }
 
-func normalizeSessionTodoItems(in sessionTodoInput) []sessionTodoItem {
+// normalizeSessionTodoItems turns model input into the rows the checklist
+// store keeps. Row ids are internal storage keys: the model sends content and
+// status only, and the write replaces the whole list, so each row gets a fresh
+// id from its position.
+func normalizeSessionTodoItems(in sessionTodoInput) []state.Item {
 	items := in.Items
-	out := make([]sessionTodoItem, 0, len(items))
-	for _, it := range items {
-		id := strings.TrimSpace(it.ID)
-		if id == "" {
-			continue
-		}
-		status := strings.TrimSpace(it.Status)
+	out := make([]state.Item, 0, len(items))
+	for i, it := range items {
+		status := state.TodoStatus(strings.TrimSpace(it.Status))
 		if status == "" {
-			status = string(state.StatusPending)
+			status = state.StatusPending
 		}
-		out = append(out, sessionTodoItem{
-			ID:      id,
+		out = append(out, state.Item{
+			ID:      strconv.Itoa(i + 1),
 			Content: it.Content,
 			Status:  status,
 		})
 	}
 	return out
+}
+
+// sessionTodoResultJSON renders the checklist the model sees: rows carry
+// content and status only, matching the input contract. Row ids stay internal
+// to the store and the plan payload.
+func sessionTodoResultJSON(l state.List) string {
+	type row struct {
+		Content string `json:"content"`
+		Status  string `json:"status"`
+	}
+	out := struct {
+		Items []row `json:"items"`
+	}{Items: make([]row, 0, len(l.Items))}
+	for _, it := range l.Items {
+		out.Items = append(out.Items, row{Content: it.Content, Status: string(it.Status)})
+	}
+	b, _ := json.MarshalIndent(out, "", "  ")
+	return string(b)
 }
 
 // newSessionTodoTool: stateRoot is the per-agent state root (a workspace root)
@@ -190,8 +207,7 @@ func newSessionTodoTool(st *State, stateRoot string) (*llm.Tool, error) {
 					return "", err
 				}
 				emitPlanUpdateStep(ctx, st, l)
-				b, _ := json.MarshalIndent(l, "", "  ")
-				return string(b), nil
+				return sessionTodoResultJSON(l), nil
 			case "clear":
 				l := state.List{Items: []state.Item{}}
 				if err := state.Save(stateRoot, sid, l); err != nil {
@@ -200,26 +216,12 @@ func newSessionTodoTool(st *State, stateRoot string) (*llm.Tool, error) {
 				emitPlanUpdateStep(ctx, st, l)
 				return `{"ok":true,"cleared":true}`, nil
 			case "set":
-				normalized := normalizeSessionTodoItems(*in)
-				items := make([]state.Item, 0, len(normalized))
-				for _, it := range normalized {
-					st := state.TodoStatus(it.Status)
-					if st == "" {
-						st = state.StatusPending
-					}
-					items = append(items, state.Item{
-						ID:      it.ID,
-						Content: it.Content,
-						Status:  st,
-					})
-				}
-				l, err := state.Replace(stateRoot, sid, items)
+				l, err := state.Replace(stateRoot, sid, normalizeSessionTodoItems(*in))
 				if err != nil {
 					return "", err
 				}
 				emitPlanUpdateStep(ctx, st, l)
-				b, _ := json.MarshalIndent(l, "", "  ")
-				return string(b), nil
+				return sessionTodoResultJSON(l), nil
 			default:
 				return "", fmt.Errorf("unknown action %q", in.Action)
 			}

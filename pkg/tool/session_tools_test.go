@@ -530,6 +530,68 @@ func TestSessionTodoDescriptionCoversCrossRoundLifecycle(t *testing.T) {
 	}
 }
 
+// Every write carries the whole checklist as content and status rows; the
+// stored list and the plan card must reflect all of them, never an empty plan.
+func TestSessionTodoSetPersistsRowsAndEmitsPlanUpdate(t *testing.T) {
+	stateRoot := t.TempDir()
+	st := NewState()
+	var got StepEvent
+	st.SetStepHook(func(ctx context.Context, evt StepEvent) { got = evt })
+	tool, err := newSessionTodoTool(st, stateRoot)
+	if err != nil {
+		t.Fatalf("newSessionTodoTool: %v", err)
+	}
+	ctx := llm.WithAgentSessionID(context.Background(), "s1")
+	raw := `{"items":[` +
+		`{"content":"Read the code","status":"completed"},` +
+		`{"content":"Write the fix","status":"in_progress"},` +
+		`{"content":"Run tests","status":"pending"}]}`
+	outAny, err := tool.Handle(ctx, raw)
+	if err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	stored, err := state.Load(stateRoot, "s1")
+	if err != nil {
+		t.Fatalf("state.Load: %v", err)
+	}
+	if len(stored.Items) != 3 {
+		t.Fatalf("stored %d rows, want 3 (%+v)", len(stored.Items), stored.Items)
+	}
+	for i, want := range []struct {
+		content string
+		status  state.TodoStatus
+	}{
+		{"Read the code", state.StatusCompleted},
+		{"Write the fix", state.StatusInProgress},
+		{"Run tests", state.StatusPending},
+	} {
+		if stored.Items[i].Content != want.content || stored.Items[i].Status != want.status {
+			t.Fatalf("item[%d] = %+v, want content %q status %q", i, stored.Items[i], want.content, want.status)
+		}
+	}
+	if got.PlanUpdate == nil {
+		t.Fatal("expected a plan update step")
+	}
+	if got.PlanUpdate.Total != 3 || got.PlanUpdate.Completed != 1 || len(got.PlanUpdate.Items) != 3 {
+		t.Fatalf("plan update lost rows: %+v", got.PlanUpdate)
+	}
+	if got.PlanUpdate.Items[1].Content != "Write the fix" || got.PlanUpdate.Items[1].Status != "in_progress" {
+		t.Fatalf("unexpected plan rows: %+v", got.PlanUpdate.Items)
+	}
+	var echoed struct {
+		Items []struct {
+			Content string `json:"content"`
+			Status  string `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(outAny.(string)), &echoed); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	if len(echoed.Items) != 3 || echoed.Items[0].Content != "Read the code" || echoed.Items[1].Status != "in_progress" {
+		t.Fatalf("tool result lost rows: %s", outAny)
+	}
+}
+
 type sessionToolCallLLM struct {
 	calls int
 }
@@ -543,7 +605,7 @@ func (m *sessionToolCallLLM) Execute(context.Context, []llm.Message, []*llm.Tool
 			Type: llm.ToolTypeFunction,
 			Function: llm.FunctionCall{
 				Name:      "session_todo",
-				Arguments: `{"action":"set","items":[{"id":"review","content":"Review commit","status":"in_progress"}]}`,
+				Arguments: `{"action":"set","items":[{"content":"Review commit","status":"in_progress"}]}`,
 			},
 		})
 		return &llm.Result{Message: &msg, Usage: &llm.Usage{}}, nil
@@ -579,7 +641,7 @@ func TestRegisterDefaultToolsRegistersSessionToolsWithWorkspaceRootOnlyRuntime(t
 	if err != nil {
 		t.Fatalf("load todos: %v", err)
 	}
-	if len(todos.Items) != 1 || todos.Items[0].ID != "review" {
+	if len(todos.Items) != 1 || todos.Items[0].Content != "Review commit" || todos.Items[0].Status != state.StatusInProgress {
 		t.Fatalf("session_todo did not persist under workspace root: %+v", todos.Items)
 	}
 }
