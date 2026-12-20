@@ -4920,10 +4920,11 @@ func TestHotkeyCyclesOnlyFullAccessAndPlanWithoutASandbox(t *testing.T) {
 	}
 }
 
-// --yolo fixes full access for the whole process, so shift+tab does nothing at
-// all — not the preset, and not plan mode either — and the footer stops
-// offering it (owner 2026-11-04).
-func TestHotkeyCycleDoesNothingUnderYOLOAndFooterDropsTheHint(t *testing.T) {
+// --yolo pins the approval preset to full access for the whole process; the
+// plan/agent mode it does not pin. Shift+tab therefore still switches between
+// the two modes under --yolo, writes no preset, and the footer keeps offering
+// the key (owner report 2026-12-20).
+func TestHotkeyCycleUnderYOLOSwitchesBetweenPlanAndAgentWithoutTouchingThePreset(t *testing.T) {
 	t.Setenv(safety.EnvYOLO, "1")
 	home := t.TempDir()
 	session := &fakeSession{activePreset: safety.PresetFullAccess}
@@ -4935,12 +4936,8 @@ func TestHotkeyCycleDoesNothingUnderYOLOAndFooterDropsTheHint(t *testing.T) {
 		defer renderer.mu.Unlock()
 		return renderer.composerFooterText(120)
 	}
-
-	syncPlanModeIndicator(renderer, state)
-	if got := footer(); !strings.HasPrefix(got, fullAccessFixedFooterLabel+" ") || strings.Contains(got, "shift+tab") {
-		t.Fatalf("full access footer under --yolo = %q, want the segment without the hint", got)
-	}
-	for i := 0; i < 3; i++ {
+	step := func(want statepkg.Mode) {
+		t.Helper()
 		if !handleIdleHotkey(context.Background(), session, renderer, state, nil, nil, hotkeyCycleMode) {
 			t.Fatal("expected the cycle hotkey to be handled")
 		}
@@ -4948,28 +4945,43 @@ func TestHotkeyCycleDoesNothingUnderYOLOAndFooterDropsTheHint(t *testing.T) {
 		if err != nil {
 			t.Fatalf("state.Get: %v", err)
 		}
-		if st.Mode == statepkg.ModePlan {
-			t.Fatalf("press %d entered plan mode under --yolo", i+1)
+		if st.Mode != want {
+			t.Fatalf("mode = %q, want %q", st.Mode, want)
+		}
+		if len(session.appliedPresets) != 0 {
+			t.Fatalf("presets applied under --yolo: %v", session.appliedPresets)
 		}
 	}
-	if len(session.appliedPresets) != 0 {
-		t.Fatalf("presets applied under --yolo: %v", session.appliedPresets)
+
+	syncPlanModeIndicator(renderer, state)
+	if got := footer(); !strings.HasPrefix(got, fullAccessFooterLabel+" ") {
+		t.Fatalf("full access footer under --yolo = %q, want %q with the key hint", got, fullAccessFooterLabel)
 	}
 
-	// Plan mode reached another way (/plan) is named without the hint too.
+	// Default → plan → default, and the footer follows the mode each time.
+	step(statepkg.ModePlan)
+	if st, _ := statepkg.Get(home, "s1"); st.PrePlanMode != statepkg.ModeAgent {
+		t.Fatalf("pre_plan_mode = %q, want %q — entering plan mode by hotkey must keep the bookkeeping", st.PrePlanMode, statepkg.ModeAgent)
+	}
+	if got := footer(); !strings.HasPrefix(got, planModeFooterLabel+" ") {
+		t.Fatalf("plan mode footer under --yolo = %q, want %q with the key hint", got, planModeFooterLabel)
+	}
+	step(statepkg.ModeAgent)
+	if got := footer(); !strings.HasPrefix(got, fullAccessFooterLabel+" ") {
+		t.Fatalf("full access footer after leaving plan mode = %q, want %q", got, fullAccessFooterLabel)
+	}
+	step(statepkg.ModePlan)
+	step(statepkg.ModeAgent)
+
+	// Plan mode reached another way (/plan) is left by the same key.
 	if _, err := statepkg.Switch(home, "s1", statepkg.ModePlan); err != nil {
 		t.Fatal(err)
 	}
 	syncPlanModeIndicator(renderer, state)
-	if got := footer(); !strings.HasPrefix(got, planModeFixedFooterLabel+" ") || strings.Contains(got, "shift+tab") {
-		t.Fatalf("plan mode footer under --yolo = %q, want the segment without the hint", got)
+	if got := footer(); !strings.HasPrefix(got, planModeFooterLabel+" ") {
+		t.Fatalf("plan mode footer reached by /plan = %q, want %q", got, planModeFooterLabel)
 	}
-	if !handleIdleHotkey(context.Background(), session, renderer, state, nil, nil, hotkeyCycleMode) {
-		t.Fatal("expected the cycle hotkey to be handled")
-	}
-	if st, _ := statepkg.Get(home, "s1"); st.Mode != statepkg.ModePlan {
-		t.Fatalf("shift+tab left plan mode under --yolo: mode = %q", st.Mode)
-	}
+	step(statepkg.ModeAgent)
 }
 
 // The footer names full access wherever it is in force, and plan mode outranks

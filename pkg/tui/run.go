@@ -2194,7 +2194,6 @@ func syncPlanModeIndicator(renderer *Renderer, state *streamState) {
 		fullAccess = current == safety.PresetFullAccess
 	}
 	renderer.SetFullAccess(fullAccess)
-	renderer.SetModeCycleFixed(safety.RuntimeYOLOEnabled())
 	state.recordModeChange(st)
 }
 
@@ -6616,12 +6615,13 @@ func handleIdleHotkey(ctx context.Context, session Session, renderer *Renderer, 
 			renderer.RenderFrame(Frame{Kind: FrameStatus, Title: "mode", Content: "The mode is fixed in batch projects."})
 			return true
 		}
-		// --yolo fixes full access for every conversation of this process, so
-		// the key has nothing to cycle: it does nothing at all, and the footer
-		// does not offer it (owner 2026-11-04). Plan mode is still /plan's.
-		if safety.RuntimeYOLOEnabled() {
-			return true
-		}
+		// --yolo pins the approval preset to full access for the life of the
+		// process (safety.ApplyYOLO); it does not pin plan/agent mode, which
+		// /plan can still enter. The key therefore keeps the two mode stops
+		// under --yolo and only skips the preset stops — freezing the whole
+		// key here stranded plan mode with no manual way out (owner
+		// 2026-12-20).
+		yolo := safety.RuntimeYOLOEnabled()
 		st, _ := statepkg.Get(state.stateRoot(), state.sessionID)
 		currentPreset := ""
 		if session != nil {
@@ -6663,10 +6663,10 @@ func handleIdleHotkey(ctx context.Context, session Session, renderer *Renderer, 
 			if !switchMode(target) {
 				return true
 			}
-			if safety.SandboxAvailable() && !fullAccess {
+			if !yolo && safety.SandboxAvailable() && !fullAccess {
 				setPreset(safety.PresetFullAccess)
 			}
-		case fullAccess && safety.SandboxAvailable():
+		case !yolo && fullAccess && safety.SandboxAvailable():
 			// Full access is the third stop: the way out of it is the default
 			// preset, which asks again outside the workspace.
 			if !setPreset(safety.PresetWorkspaceWrite) {

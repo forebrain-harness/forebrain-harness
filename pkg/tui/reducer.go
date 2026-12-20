@@ -4639,14 +4639,8 @@ func (r *Renderer) composerFooterSidesLocked() (string, string) {
 		// being prepared in plan mode, and the posture it would run under is
 		// the second thing to know, not the first (plan 215 §3.6).
 		lead = planModeFooterLabel
-		if r.modeCycleFixed {
-			lead = planModeFixedFooterLabel
-		}
 	} else if r.fullAccess {
 		lead = fullAccessFooterLabel
-		if r.modeCycleFixed {
-			lead = fullAccessFixedFooterLabel
-		}
 	}
 	return joinFooterSegments(lead, r.footer.Model, effortFooterLabel(r.footer.ReasoningEffort), peerTreeFooterSegment(r.peerCount)),
 		formatComposerTokenStats(r.composerTokens.get(""))
