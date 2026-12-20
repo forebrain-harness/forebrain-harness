@@ -62,7 +62,7 @@ const (
 // the first DefaultMaxPages pages, and parsePDFPages rejects anything the model
 // could not correct in one step.
 type FileReadInput struct {
-	FilePath string `json:"file_path" jsonschema:"description=Absolute or workspace-relative file path."`
+	FilePath string `json:"file_path,omitempty" jsonschema_description:"Absolute or workspace-relative file path. Required unless paths is given."`
 	Offset   int    `json:"offset,omitempty" jsonschema:"minimum=0" jsonschema_description:"Text: 0-based start line; omit for the first line. Past the end returns no content and names the file's line count."`
 	Limit    int    `json:"limit,omitempty" jsonschema:"minimum=1" jsonschema_description:"Text: max lines, at most 200; a window past the end returns through the last line; a window over the read budget is shortened to what fits. Ignored for PDFs - use pages."`
 	Pages    string `json:"pages,omitempty" jsonschema_description:"PDF only: 1-based page or range (\"7\", \"9-11\"), at most 5 pages per call; an end past the last page returns through the last page, a start past it returns no pages and names the document's page count. Omit for the first 5 pages."`
@@ -70,7 +70,7 @@ type FileReadInput struct {
 	// needs. Images only — a text path here is refused with a line pointing at
 	// file_path, because a text read owns the read-baseline ledger and this
 	// branch must not touch it. Order is the model's order; duplicates collapse.
-	Paths []string `json:"paths,omitempty" jsonschema_description:"Several images in one call (images only, at most 5). For text use file_path."`
+	Paths []string `json:"paths,omitempty" jsonschema_description:"Several images in one call (images only, at most 5). Omit file_path when using paths; for text use file_path."`
 }
 
 func NewFileReadTool(st *State) (*llm.Tool, error) {

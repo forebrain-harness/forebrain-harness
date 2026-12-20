@@ -38,7 +38,7 @@ import (
 // modes, not three tools: the tool array renders ahead of the system prompt and
 // sits in the cached prefix, so every entry costs every request.
 type CaptureInput struct {
-	Mode   string `json:"mode" jsonschema_description:"screen captures the whole display, region a rectangle of it, browser loads a URL in a headless browser and captures the page."`
+	Mode   string `json:"mode" jsonschema:"enum=screen,enum=region,enum=browser" jsonschema_description:"screen captures the whole display, region a rectangle of it, browser loads a URL in a headless browser and captures the page."`
 	Path   string `json:"path,omitempty" jsonschema:"description=Where to write the PNG. Default <state root>/state/capture/<id>.png."`
 	Rect   string `json:"rect,omitempty" jsonschema_description:"region: x,y,w,h in pixels."`
 	URL    string `json:"url,omitempty" jsonschema:"description=browser: the page to load."`

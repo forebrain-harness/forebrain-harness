@@ -18,25 +18,8 @@ import (
 const requestPermissionsActionKind = "request_permissions"
 
 type RequestPermissionsInput struct {
-	EnvironmentID string                          `json:"environment_id,omitempty" jsonschema:"description=Optional primary environment id. Omit for the current environment."`
-	Reason        string                          `json:"reason,omitempty" jsonschema:"description=Short reason the additional permissions are needed."`
-	Permissions   safety.RequestPermissionProfile `json:"permissions"`
-}
-
-func (in *RequestPermissionsInput) UnmarshalJSON(data []byte) error {
-	type wire RequestPermissionsInput
-	var raw struct {
-		wire
-		EnvironmentIDAlias string `json:"environmentId"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	*in = RequestPermissionsInput(raw.wire)
-	if strings.TrimSpace(in.EnvironmentID) == "" {
-		in.EnvironmentID = raw.EnvironmentIDAlias
-	}
-	return nil
+	Reason      string                          `json:"reason,omitempty" jsonschema:"description=Short reason the additional permissions are needed."`
+	Permissions safety.RequestPermissionProfile `json:"permissions"`
 }
 
 func NewRequestPermissionsTool(st *State, rt *AgentToolRuntime) (*llm.Tool, error) {
@@ -52,9 +35,6 @@ func NewRequestPermissionsTool(st *State, rt *AgentToolRuntime) (*llm.Tool, erro
 			}
 			if err := st.GuardTool(ctx, requestPermissionsActionKind); err != nil {
 				return "", err
-			}
-			if strings.TrimSpace(in.EnvironmentID) != "" && !strings.EqualFold(strings.TrimSpace(in.EnvironmentID), "primary") {
-				return "", fmt.Errorf("unsupported environment_id %q: only the primary environment is available", in.EnvironmentID)
 			}
 			normalized, err := normalizeRequestPermissionsInput(ctx, st, in)
 			if err != nil {
@@ -124,7 +104,6 @@ func normalizeRequestPermissionsInput(ctx context.Context, st *State, in *Reques
 		return nil, fmt.Errorf("permissions required")
 	}
 	out := *in
-	out.EnvironmentID = strings.TrimSpace(out.EnvironmentID)
 	out.Reason = strings.TrimSpace(out.Reason)
 	if out.Permissions.Network.IsEmpty() {
 		out.Permissions.Network = nil
@@ -317,7 +296,6 @@ func requestReadsWhatItAlreadyReads(ctx context.Context, st *State, requested sa
 func requestPermissionsPayload(ctx context.Context, in *RequestPermissionsInput, requestedBy string) map[string]any {
 	payload := map[string]any{
 		"request_permissions": true,
-		"environment_id":      strings.TrimSpace(in.EnvironmentID),
 		"reason":              strings.TrimSpace(in.Reason),
 		"permissions":         in.Permissions,
 		"cwd":                 requestPermissionsCWD(ctx),

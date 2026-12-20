@@ -137,9 +137,17 @@ type SubagentContinueInput struct {
 }
 
 type SubagentLookupInput struct {
+	TaskID string `json:"task_id,omitempty" jsonschema:"description=Async subagent task id returned by subagent_send or subagent_run."`
+	RunID  string `json:"run_id,omitempty" jsonschema:"description=Child run id when available."`
+}
+
+// SubagentWaitInput is the wait tool's input: the same lookup target plus the
+// wait budget. status and close take SubagentLookupInput so they do not
+// advertise a timeout they ignore.
+type SubagentWaitInput struct {
 	TaskID    string `json:"task_id,omitempty" jsonschema:"description=Async subagent task id returned by subagent_send or subagent_run."`
 	RunID     string `json:"run_id,omitempty" jsonschema:"description=Child run id when available."`
-	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"description=Optional wait timeout in milliseconds for subagent_wait."`
+	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"description=Optional wait timeout in milliseconds for subagent_wait (default 60000)."`
 }
 
 type SubagentListInput struct {
@@ -4353,15 +4361,20 @@ func registerSubagentLifecycleTools(a *agent.Agent, fac Factory, cat SubagentCat
 	}
 	if err := addSubagentLifecycleTool(a, fac, cat, "subagent_wait",
 		"Use when blocking until a previously-sent subagent finishes: waits by task_id or run_id. Returns the latest status and progress even when the wait times out, and returns early when one of your subagents sends you a message. This call blocks up to the timeout. Avoid long waits when you must stay responsive to peer messages - a subagent's completion report arrives on its own.",
-		func(ctx context.Context, in *SubagentLookupInput) (string, error) {
+		func(ctx context.Context, in *SubagentWaitInput) (string, error) {
 			if err := guardSubagentTool(ctx, fac, "subagent_wait"); err != nil {
 				return "", err
 			}
 			timeout := 60 * time.Second
-			if in != nil && in.TimeoutMS > 0 {
-				timeout = time.Duration(in.TimeoutMS) * time.Millisecond
+			target := &SubagentLookupInput{}
+			if in != nil {
+				target.TaskID = strings.TrimSpace(in.TaskID)
+				target.RunID = strings.TrimSpace(in.RunID)
+				if in.TimeoutMS > 0 {
+					timeout = time.Duration(in.TimeoutMS) * time.Millisecond
+				}
 			}
-			query := lookupQueryFromContext(ctx, in)
+			query := lookupQueryFromContext(ctx, target)
 			if handle, ok := agent.RegistryFor(fac.subagentScopeRoot()).Get(query); ok && handle != nil {
 				// The wait is registered for its whole blocking life: the
 				// execution-end report reads the count and emits no peer message
@@ -4396,7 +4409,7 @@ func registerSubagentLifecycleTools(a *agent.Agent, fac Factory, cat SubagentCat
 				b, _ := json.Marshal(resp)
 				return string(b), nil
 			}
-			record, ok, err := lookupSubagentRecord(fac.subagentScopeRoot(), ctx, in)
+			record, ok, err := lookupSubagentRecord(fac.subagentScopeRoot(), ctx, target)
 			if err != nil {
 				return "", err
 			}

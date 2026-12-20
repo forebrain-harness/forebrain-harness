@@ -73,8 +73,9 @@ const readPathToolGuidance = `Reading memory with the memories_* tools: ` + "`me
 // tools the model has to place the file itself, and the notes directory is the
 // only location Phase 2 consolidates from.
 const noteWriteGuidanceWithTools = "Write the note with `memories_add_ad_hoc_note`: `filename` is\n" +
-	"`<YYYY-MM-DDTHH-MM-SS>-<slug>.md` — a UTC timestamp followed by a\n" +
-	"lowercase-hyphen slug naming the lesson — and `note` is the Markdown body.\n"
+	"`<slug>.md` — a lowercase-hyphen slug naming the lesson (for example\n" +
+	"`prefer-concise-updates.md`) — and `note` is the Markdown body. The tool\n" +
+	"adds the current UTC timestamp when it stores the note.\n"
 
 const noteWriteGuidanceWithFiles = "Write the note as a new file under\n" +
 	"`{{ base_path }}/" + AdHocNotesDir + "/<YYYY-MM-DDTHH-MM-SS>-<slug>.md`\n" +
@@ -88,8 +89,9 @@ const noteWriteGuidanceWithFiles = "Write the note as a new file under\n" +
 // scope the backend refuses, so every capture it attempted would fail.
 const noteWriteGuidanceWithToolsGlobalOnly = "Write the note with `memories_add_ad_hoc_note`, passing `scope` \"global\"\n" +
 	"(this session has no project scope, so the default project scope is refused):\n" +
-	"`filename` is `<YYYY-MM-DDTHH-MM-SS>-<slug>.md` — a UTC timestamp followed by a\n" +
-	"lowercase-hyphen slug naming the lesson — and `note` is the Markdown body.\n"
+	"`filename` is `<slug>.md` — a lowercase-hyphen slug naming the lesson — and\n" +
+	"`note` is the Markdown body. The tool adds the current UTC timestamp when it\n" +
+	"stores the note.\n"
 
 const noteWriteGuidanceWithFilesGlobalOnly = "Write the note as a new file under\n" +
 	"`{{ global_base_path }}/" + AdHocNotesDir + "/<YYYY-MM-DDTHH-MM-SS>-<slug>.md`,\n" +

@@ -1087,7 +1087,7 @@ func memoryToolHandlers(t *testing.T, home string) map[string]func(context.Conte
 func TestAdHocNoteIsReadableAfterWrite(t *testing.T) {
 	home := t.TempDir()
 	handlers := memoryToolHandlers(t, home)
-	filename := "2026-08-16T19-12-00-sandbox-go-build-method.md"
+	filename := "sandbox-go-build-method.md"
 	result, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":`+quoteJSON(filename)+`,"note":"sandbox go build"}`)
 	if err != nil {
 		t.Fatal(err)
@@ -1136,7 +1136,7 @@ func TestAdHocNoteIsReadableAfterWrite(t *testing.T) {
 func TestAdHocNoteFallbackOnlyRetriesMissingPaths(t *testing.T) {
 	home := t.TempDir()
 	root := testMemoryScopeRoot(t, home)
-	filename := "2026-08-16T19-12-00-shadowed.md"
+	filename := "shadowed.md"
 	handlers := memoryToolHandlers(t, home)
 	if _, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":`+quoteJSON(filename)+`,"note":"note body"}`); err != nil {
 		t.Fatal(err)
@@ -1153,15 +1153,15 @@ func TestAdHocNoteFallbackOnlyRetriesMissingPaths(t *testing.T) {
 	}
 }
 
-// A model can report any timestamp it likes in the filename; the tool stamps
-// the actual write time so note provenance stays honest. The fabricated note
-// incident (2026-11-13) landed as 00-00-00 written midday: only the slug may
-// survive from the model-supplied name.
+// The model supplies only the slug filename; the tool stamps the actual write
+// time so note provenance stays honest. The fabricated note incident
+// (2026-11-13) landed as 00-00-00 written midday: the timestamp is the
+// server's, never the model's.
 func TestMemoriesAddAdHocNoteStampsServerSideTimestamp(t *testing.T) {
 	home := t.TempDir()
 	root := testMemoryScopeRoot(t, home)
 	handlers := memoryToolHandlers(t, home)
-	supplied := "1999-01-01T00-00-00-fabricated-timestamp.md"
+	supplied := "fabricated-timestamp.md"
 	result, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":`+quoteJSON(supplied)+`,"note":"note body"}`)
 	if err != nil {
 		t.Fatal(err)
@@ -1174,9 +1174,6 @@ func TestMemoriesAddAdHocNoteStampsServerSideTimestamp(t *testing.T) {
 	if !strings.HasPrefix(base, time.Now().UTC().Format("2006-01-02")) {
 		t.Fatalf("stamped filename %q does not start with today's UTC date", base)
 	}
-	if strings.Contains(added.Path, "1999-01-01") {
-		t.Fatalf("model-supplied timestamp survived: %q", added.Path)
-	}
 	if !strings.HasSuffix(base, "-fabricated-timestamp.md") {
 		t.Fatalf("slug not preserved verbatim: %q", base)
 	}
@@ -1188,7 +1185,7 @@ func TestMemoriesAddAdHocNoteStampsServerSideTimestamp(t *testing.T) {
 		t.Fatalf("note landed under the model-supplied name (stat err = %v)", err)
 	}
 	// An invalid filename still fails before anything is written.
-	if _, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":"short.md","note":"note body"}`); err == nil {
+	if _, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":"Bad Name.md","note":"note body"}`); err == nil {
 		t.Fatal("invalid filename accepted")
 	}
 }
@@ -1208,7 +1205,7 @@ func TestAdHocNoteResolvesForListAndSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	handlers := memoryToolHandlers(t, home)
-	filename := "2026-08-16T19-12-00-sibling-tools.md"
+	filename := "sibling-tools.md"
 	result, err := handlers["memories_add_ad_hoc_note"](context.Background(), `{"filename":`+quoteJSON(filename)+`,"note":"sandbox go build"}`)
 	if err != nil {
 		t.Fatal(err)
@@ -4470,16 +4467,6 @@ func TestRequestPermissionsRejectsEmptyRequest(t *testing.T) {
 	}
 	if _, err := tool.Handle(context.Background(), `{"reason":"needed","permissions":{}}`); err == nil {
 		t.Fatal("empty permission request must fail")
-	}
-}
-
-func TestRequestPermissionsInputAcceptsEnvironmentIDAlias(t *testing.T) {
-	var input RequestPermissionsInput
-	if err := json.Unmarshal([]byte(`{"environmentId":"primary","permissions":{"network":{"enabled":true}}}`), &input); err != nil {
-		t.Fatal(err)
-	}
-	if input.EnvironmentID != "primary" || !input.Permissions.Network.AllowsNetwork() {
-		t.Fatalf("input=%+v", input)
 	}
 }
 

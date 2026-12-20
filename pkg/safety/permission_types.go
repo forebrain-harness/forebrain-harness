@@ -190,7 +190,9 @@ const (
 type FileSystemSpecialPath struct {
 	Kind    FileSystemSpecialPathKind `json:"kind" jsonschema:"enum=root,enum=project_roots,enum=tmpdir,enum=slash_tmp" jsonschema_description:"Named location: root (filesystem root), project_roots (the workspace), tmpdir ($TMPDIR), or slash_tmp (/tmp; unavailable on Windows)."`
 	Subpath string                    `json:"subpath,omitempty" jsonschema_description:"Path relative to the named location. Only valid with project_roots."`
-	Path    string                    `json:"path,omitempty" jsonschema_description:"Reserved for round-tripping foreign permission payloads. Use a path-type entry instead of setting this."`
+	// Path round-trips foreign payloads (kind unknown) and is not something
+	// the model should set; path-type entries are how it names a location.
+	Path string `json:"path,omitempty" jsonschema:"-"`
 }
 
 type FileSystemPermissionPath struct {
@@ -428,8 +430,9 @@ type FileSystemPermissionProfile struct {
 	Read    []string                    `json:"read,omitempty" jsonschema:"description=Paths to allow reading."`
 	Write   []string                    `json:"write,omitempty" jsonschema:"description=Paths to allow writing."`
 	Entries []FileSystemPermissionEntry `json:"entries,omitempty"`
-	// A nil depth scans without a bound when deny globs are present.
-	GlobScanMaxDepth *int `json:"glob_scan_max_depth,omitempty"`
+	// A nil depth scans without a bound when deny globs are present. It is
+	// operator/runtime tuning, not something the model chooses.
+	GlobScanMaxDepth *int `json:"glob_scan_max_depth,omitempty" jsonschema:"-"`
 }
 
 func (p FileSystemPermissionProfile) MarshalJSON() ([]byte, error) {

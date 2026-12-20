@@ -30,7 +30,7 @@ import (
 // not five tools: the tool array renders ahead of the system prompt and sits in
 // the cached prefix, so every entry costs every request.
 type ProcessInput struct {
-	Action       string `json:"action" jsonschema_description:"start a command in the background, read its log, wait for it to be ready, kill it, or list what is running."`
+	Action       string `json:"action" jsonschema:"enum=start,enum=log,enum=wait,enum=kill,enum=list" jsonschema_description:"start a command in the background, read its log, wait for it to be ready, kill it, or list what is running."`
 	ID           int    `json:"id,omitempty" jsonschema_description:"The id start returned; required by log, wait and kill."`
 	Reason       string `json:"reason,omitempty" jsonschema:"description=kill: one line saying why the process is being stopped."`
 	Command      string `json:"command,omitempty" jsonschema:"description=start: the command to run."`

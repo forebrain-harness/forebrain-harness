@@ -1179,7 +1179,7 @@ func newExitPlanModeToolFor(st *State, stateRoot, projectKey string, rt *AgentTo
 }
 
 type memoriesAddAdHocNoteInput struct {
-	Filename string  `json:"filename" jsonschema:"minLength=24,maxLength=128,pattern=^\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-[a-z0-9][a-z0-9-]{0\\,79}\\.md$,description=Name of the note file to create in YYYY-MM-DDTHH-MM-SS-<slug>.md format. The tool replaces the timestamp prefix with the actual write time; only the <slug> part is kept."`
+	Filename string  `json:"filename" jsonschema:"minLength=4,maxLength=83,pattern=^[a-z0-9][a-z0-9-]*\\.md$" jsonschema_description:"Note filename: a lowercase-hyphen slug ending in .md (for example prefer-concise-updates.md). The tool adds the actual UTC timestamp and stores it under extensions/ad_hoc/notes/."`
 	Note     string  `json:"note" jsonschema:"minLength=1,description=Verbatim Markdown note to append to the ad-hoc memory notes."`
 	Scope    *string `json:"scope,omitempty" jsonschema:"enum=project,enum=global" jsonschema_description:"project (default) for this project; global only for the user's own preferences that apply in every project."`
 }

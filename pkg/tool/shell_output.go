@@ -280,7 +280,7 @@ type RetrieveOutputInput struct {
 	Query  string `json:"query,omitempty" jsonschema:"description=Optional BM25 search inside the cached original instead of printing all of it."`
 	Lines  string `json:"lines,omitempty" jsonschema_description:"Optional 1-indexed inclusive line range, e.g. 10-40 or 25."`
 	Reason string `json:"reason,omitempty" jsonschema:"description=Short note on why the original was needed."`
-	Top    int    `json:"top,omitempty" jsonschema_description:"Max --query results (0 = all, default 20)."`
+	Top    int    `json:"top,omitempty" jsonschema_description:"Max query results when query is set (0 = all, default 20)."`
 }
 
 const retrieveOutputToolDescription = "Recover the full original behind a compressed shell or MCP result: pass the id from its [forebrain compressed ... retrieve_output tool (id N)] marker, with query to search it (BM25) or lines to fetch a range, instead of rerunning the command."

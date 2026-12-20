@@ -734,31 +734,63 @@ func validateNoteFilename(filename string) error {
 		return invalid("must use YYYY-MM-DDTHH-MM-SS-<slug>.md")
 	}
 	slug := stem[20:]
-	if len(slug) < 1 || len(slug) > 80 {
-		return invalid("slug must be 1 to 80 bytes")
-	}
-	for _, value := range []byte(slug) {
-		if !(value >= 'a' && value <= 'z') && !(value >= '0' && value <= '9') && value != '-' {
-			return invalid("slug must contain only lowercase ASCII letters, digits, or hyphens")
-		}
+	if problem := noteSlugProblem(slug); problem != "" {
+		return invalid(problem)
 	}
 	return nil
 }
 
-// StampNoteFilename replaces the timestamp prefix of a model-supplied note
-// filename with at, keeping the slug. When a note was written is provenance
-// the tool reports honestly, not a value the model chooses; /migrate imports
-// keep their original filenames because they do not go through this helper.
-// The stamp is UTC, the convention every other note filename in the store
-// keeps: the store's own stems and /migrate's imports are stamped from
-// time.UTC, and the pruner parses this prefix as UTC — so the name a note is
-// listed under and the instant it was written mean the same on every machine
-// and in every timezone.
+// noteSlugFromModelFilename validates the filename the model supplies and
+// returns its slug. The model names the note (<slug>.md); the write time is
+// the server's to stamp, so a timestamp prefix is never part of the contract.
+// A timestamped name is tolerated by keeping its slug, which keeps a resumed
+// session whose model saw the older shape working.
+func noteSlugFromModelFilename(filename string) (string, error) {
+	filename = strings.TrimSpace(filename)
+	invalid := func(reason string) error { return fmt.Errorf("filename '%s' %s", filename, reason) }
+	if len(filename) > 128 {
+		return "", invalid("must be at most 128 bytes")
+	}
+	if !strings.HasSuffix(filename, ".md") {
+		return "", invalid("must end with .md")
+	}
+	stem := strings.TrimSuffix(filename, ".md")
+	if len(stem) > 20 && validTimestampPrefix(stem) {
+		stem = stem[20:]
+	}
+	if problem := noteSlugProblem(stem); problem != "" {
+		return "", invalid(problem)
+	}
+	return stem, nil
+}
+
+func noteSlugProblem(slug string) string {
+	if len(slug) < 1 || len(slug) > 80 {
+		return "slug must be 1 to 80 bytes"
+	}
+	for _, value := range []byte(slug) {
+		if !(value >= 'a' && value <= 'z') && !(value >= '0' && value <= '9') && value != '-' {
+			return "slug must contain only lowercase ASCII letters, digits, or hyphens"
+		}
+	}
+	return ""
+}
+
+// StampNoteFilename turns a model-supplied note filename into the stored name,
+// stamping the server's UTC write time ahead of the slug. When a note was
+// written is provenance the tool reports honestly, not a value the model
+// chooses; /migrate imports keep their original filenames because they do not
+// go through this helper. The stamp is UTC, the convention every other note
+// filename in the store keeps: the store's own stems and /migrate's imports
+// are stamped from time.UTC, and the pruner parses this prefix as UTC — so the
+// name a note is listed under and the instant it was written mean the same on
+// every machine and in every timezone.
 func StampNoteFilename(filename string, at time.Time) (string, error) {
-	if err := validateNoteFilename(filename); err != nil {
+	slug, err := noteSlugFromModelFilename(filename)
+	if err != nil {
 		return "", err
 	}
-	return at.UTC().Format("2006-01-02T15-04-05") + filename[19:], nil
+	return at.UTC().Format("2006-01-02T15-04-05") + "-" + slug + ".md", nil
 }
 
 func validTimestampPrefix(stem string) bool {

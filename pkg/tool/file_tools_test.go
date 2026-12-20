@@ -420,17 +420,18 @@ func TestFileReadLargeFileAutoPagesWhenLimitMissing(t *testing.T) {
 	}
 }
 
-// TestFileReadSchemaOnlyRequiresFilePath keeps the schema aligned with
-// resolveReadFileRange, which treats a zero offset/limit as "not given". Marking
-// them required makes the model guess a page window for a file it has not seen.
-func TestFileReadSchemaOnlyRequiresFilePath(t *testing.T) {
+// TestFileReadSchemaLeavesPathSelectionOptional keeps the schema aligned with
+// the handler, which accepts either file_path for one file or paths for a
+// list of images. Requiring file_path forced a placeholder path on `paths`
+// calls; offset and limit stay optional because resolveReadFileRange treats a
+// zero value as "not given".
+func TestFileReadSchemaLeavesPathSelectionOptional(t *testing.T) {
 	tool, err := NewFileReadTool(NewState(t.TempDir()))
 	if err != nil {
 		t.Fatalf("NewFileReadTool: %v", err)
 	}
-	required, _ := tool.InputSchema()["required"].([]any)
-	if len(required) != 1 || required[0] != "file_path" {
-		t.Fatalf("read_file required = %v, want [file_path]", required)
+	if required, ok := tool.InputSchema()["required"].([]any); ok && len(required) > 0 {
+		t.Fatalf("read_file required = %v, want no required fields", required)
 	}
 }
 
