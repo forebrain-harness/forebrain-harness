@@ -104,6 +104,20 @@ func waitForProcessSettled(t *testing.T, rec *processRecord) {
 	}
 }
 
+// TestProcessToolDescriptionIsTheStableText pins the model-facing description
+// (plan 545): it teaches that background processes report their exit to the
+// model proactively, which is what lets the main loop stay free for peer
+// messages. The full text is pinned so the cached prompt prefix is stable.
+func TestProcessToolDescriptionIsTheStableText(t *testing.T) {
+	want := "Run a command that outlives this call, so a server or watcher can be started and driven: `start` returns immediately with an id and pid, `wait` blocks until a port, an HTTP status or a log line says it is ready, `log` reads what it printed, `kill` ends it and takes a one-line `reason` saying why (the card shows it), `list` shows what is still running. A process lives until it is killed, the runner that started it is closed, or the harness exits - NOT until the session ends, and several conversations share one runner, so a process you started is visible to (and killable from) another one. Its output goes to <state root>/state/process/<id>.log. Prefer this over `shell` for anything that does not finish: `shell` kills a command at its timeout (default 120s), which is a build or a test but never a dev server. Readiness takes the probe mode in `wait` (tcp/http/log) and the target in `address`: {\"action\":\"wait\",\"id\":1,\"wait\":\"http\",\"address\":\"http://localhost:8081/health\"}; `wait log` takes a `pattern` instead. A failed `wait` returns the log tail - read it first, it is the only evidence of why the server did not come up; a taken port shows up there as `address already in use`. Background processes report their exit to you proactively on completion and start returns immediately, so using process instead of a blocking shell call for long commands keeps you responsive to peer messages."
+	if processToolDescription != want {
+		t.Fatalf("processToolDescription =\n%q\nwant\n%q", processToolDescription, want)
+	}
+	if !strings.Contains(processToolDescription, "Background processes report their exit to you proactively") {
+		t.Fatalf("processToolDescription must say the exit is reported to the model proactively: %q", processToolDescription)
+	}
+}
+
 // 1. A trivial command runs to completion and its output is the log.
 func TestProcessStartWaitsForExitAndLogs(t *testing.T) {
 	st, tl, _, projectDir := newProcessToolForTest(t)

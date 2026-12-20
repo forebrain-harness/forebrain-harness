@@ -1603,6 +1603,61 @@ func TestModelResolverWrappersKeepTheirOwnFallbacks(t *testing.T) {
 	}
 }
 
+// The descriptions the model and the catalog are handed for the subagent
+// dispatch tools are the stable text the prompt prefix is built from.
+// subagent_run and subagent_fanout carry two each — the provider-facing tool
+// description and the catalog's — and subagent_send one both share.
+func TestSubagentToolDescriptionsAreTheStableText(t *testing.T) {
+	st := toolpkg.NewState(t.TempDir())
+	a, err := agent.New(noopLLM{}, "main", "main")
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	if err := RegisterSubagentTool(a, Factory{
+		Home:  t.TempDir(),
+		Owner: &Runner{Deps: (&Deps{}).WithConfig(subagentsEnabledConfig()), SubagentExecutor: &fixedSubagentExecutor{output: "ok"}},
+		Tools: st,
+	}); err != nil {
+		t.Fatalf("RegisterSubagentTool: %v", err)
+	}
+	for _, tt := range []struct {
+		tool  string
+		descA string
+		descB string
+	}{
+		{
+			tool:  "subagent_run",
+			descA: "Run a bounded isolated agent for a subtask and return its final text output. This call blocks; for long tasks or to stay responsive to peer messages, prefer subagent_send.",
+			descB: "Use when delegating one self-contained subtask and you want to block until it finishes: runs a bounded isolated agent and returns its final text output. This call blocks. For a long task, or to stay responsive to incoming peer messages, prefer subagent_send (returns immediately; the subagent reports its result on completion).",
+		},
+		{
+			tool:  "subagent_send",
+			descA: "Use when starting a subagent fire-and-forget so you can keep working: launches an asynchronous isolated subagent and returns immediately with task and run identifiers for later wait/status/close. The subagent reports its final result to you proactively on completion, so you never need to block waiting for it and stay responsive to peer messages.",
+			descB: "Use when starting a subagent fire-and-forget so you can keep working: launches an asynchronous isolated subagent and returns immediately with task and run identifiers for later wait/status/close. The subagent reports its final result to you proactively on completion, so you never need to block waiting for it and stay responsive to peer messages.",
+		},
+		{
+			tool:  "subagent_fanout",
+			descA: "Run multiple subtasks concurrently in isolated agents and aggregate results. Returns a JSON array of results. This call blocks until all subtasks finish; to stay responsive to peer messages, prefer multiple subagent_send dispatches.",
+			descB: "Use when running several independent subtasks at once: dispatches them concurrently in isolated agents and aggregates results. This call blocks until all subtasks finish. To stay responsive to peer messages, prefer multiple subagent_send dispatches (each reports back on completion).",
+		},
+	} {
+		registered, ok := aToolByName(a, tt.tool)
+		if !ok {
+			t.Fatalf("%s is not registered", tt.tool)
+		}
+		if got := registered.Description(); got != tt.descA {
+			t.Fatalf("%s provider description =\n%q\nwant\n%q", tt.tool, got, tt.descA)
+		}
+		meta, ok := st.ToolMetaByName(tt.tool)
+		if !ok {
+			t.Fatalf("%s has no catalog entry", tt.tool)
+		}
+		if meta.Description != tt.descB {
+			t.Fatalf("%s catalog description =\n%q\nwant\n%q", tt.tool, meta.Description, tt.descB)
+		}
+	}
+}
+
 func TestSubagentToolSchemasExposeSubtypeGuideToLLMAndToolMeta(t *testing.T) {
 	state := toolpkg.NewState(t.TempDir())
 	a, err := agent.New(noopLLM{}, "main", "main")

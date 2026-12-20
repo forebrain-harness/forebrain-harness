@@ -406,7 +406,7 @@ func RegisterSubagentTool(a *agent.Agent, fac Factory) error {
 	}
 	t, err := llm.NewTool(
 		"subagent_run",
-		"Run a bounded isolated agent for a subtask and return its final text output.",
+		"Run a bounded isolated agent for a subtask and return its final text output. This call blocks; for long tasks or to stay responsive to peer messages, prefer subagent_send.",
 		func(ctx context.Context, in *SubagentInput) (string, error) {
 			if err := guardSubagentTool(ctx, fac, "subagent_run"); err != nil {
 				return "", err
@@ -504,7 +504,7 @@ func RegisterSubagentTool(a *agent.Agent, fac Factory) error {
 	if fac.Tools != nil {
 		fac.Tools.RegisterToolMeta(event.ToolMeta{
 			Name:        "subagent_run",
-			Description: "Use when delegating one self-contained subtask and you want to block until it finishes: runs a bounded isolated agent and returns its final text output.",
+			Description: "Use when delegating one self-contained subtask and you want to block until it finishes: runs a bounded isolated agent and returns its final text output. This call blocks. For a long task, or to stay responsive to incoming peer messages, prefer subagent_send (returns immediately; the subagent reports its result on completion).",
 			Category:    "subagent",
 			ReadOnly:    true,
 			// Each call runs its own isolated agent, so several calls of one
@@ -4036,7 +4036,7 @@ func mergeContinuationOutput(previous, next string) string {
 func registerFanoutTool(a *agent.Agent, fac Factory, cat SubagentCatalog) error {
 	t, err := llm.NewTool(
 		"subagent_fanout",
-		"Run multiple subtasks concurrently in isolated agents and aggregate results. Returns a JSON array of results.",
+		"Run multiple subtasks concurrently in isolated agents and aggregate results. Returns a JSON array of results. This call blocks until all subtasks finish; to stay responsive to peer messages, prefer multiple subagent_send dispatches.",
 		func(ctx context.Context, in *FanoutInput) (string, error) {
 			if err := guardSubagentTool(ctx, fac, "subagent_fanout"); err != nil {
 				return "", err
@@ -4224,7 +4224,7 @@ func registerFanoutTool(a *agent.Agent, fac Factory, cat SubagentCatalog) error 
 	if fac.Tools != nil {
 		fac.Tools.RegisterToolMeta(event.ToolMeta{
 			Name:            "subagent_fanout",
-			Description:     "Use when running several independent subtasks at once: dispatches them concurrently in isolated agents and aggregates results.",
+			Description:     "Use when running several independent subtasks at once: dispatches them concurrently in isolated agents and aggregates results. This call blocks until all subtasks finish. To stay responsive to peer messages, prefer multiple subagent_send dispatches (each reports back on completion).",
 			Category:        "subagent",
 			ReadOnly:        true,
 			ConcurrencySafe: true,
@@ -4243,7 +4243,7 @@ func maxParallelSubagentsFromFactory(fac Factory) int {
 
 func registerSubagentLifecycleTools(a *agent.Agent, fac Factory, cat SubagentCatalog) error {
 	if err := addSubagentLifecycleTool(a, fac, cat, "subagent_send",
-		"Use when starting a subagent fire-and-forget so you can keep working: launches an asynchronous isolated subagent and returns immediately with task and run identifiers for later wait/status/close.",
+		"Use when starting a subagent fire-and-forget so you can keep working: launches an asynchronous isolated subagent and returns immediately with task and run identifiers for later wait/status/close. The subagent reports its final result to you proactively on completion, so you never need to block waiting for it and stay responsive to peer messages.",
 		func(ctx context.Context, in *SubagentSendInput) (string, error) {
 			if err := guardSubagentTool(ctx, fac, "subagent_send"); err != nil {
 				return "", err
@@ -4352,7 +4352,7 @@ func registerSubagentLifecycleTools(a *agent.Agent, fac Factory, cat SubagentCat
 		return err
 	}
 	if err := addSubagentLifecycleTool(a, fac, cat, "subagent_wait",
-		"Use when blocking until a previously-sent subagent finishes: waits by task_id or run_id. Returns the latest status and progress even when the wait times out, and returns early when one of your subagents sends you a message.",
+		"Use when blocking until a previously-sent subagent finishes: waits by task_id or run_id. Returns the latest status and progress even when the wait times out, and returns early when one of your subagents sends you a message. This call blocks up to the timeout. Avoid long waits when you must stay responsive to peer messages - a subagent's completion report arrives on its own.",
 		func(ctx context.Context, in *SubagentLookupInput) (string, error) {
 			if err := guardSubagentTool(ctx, fac, "subagent_wait"); err != nil {
 				return "", err

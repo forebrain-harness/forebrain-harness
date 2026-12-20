@@ -33,7 +33,7 @@ const (
 	peerListLimit = 20
 
 	peerListDescription = "List the agents you can message with peer_send, with each one's status and task. The name is the address: pass it to peer_send exactly as printed."
-	peerSendDescription = "Send a message to an agent listed by peer_list. A running agent receives it at its next tool boundary. Your idle subagent takes no messages: use subagent_continue to give it new work. A reply arrives as a message from that agent."
+	peerSendDescription = "Send a message to an agent listed by peer_list. A running agent receives it at its next tool boundary. Your idle subagent takes no messages: use subagent_continue to give it new work. A reply arrives as a message from that agent. To exchange peer messages promptly, keep your main loop non-blocking: dispatch long subtasks with subagent_send and long commands with the process tool (background) instead of blocking calls - background tasks report back on completion."
 )
 
 // PeerDirectory is the tools' port onto the agents in other processes on this

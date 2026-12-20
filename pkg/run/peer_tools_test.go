@@ -540,9 +540,9 @@ func TestPeerToolDescriptionsAreTheStableText(t *testing.T) {
 	f := newPeerFixture(t, state.ProjectTypeCoding)
 	want := map[string]string{
 		"peer_list":       "List the agents you can message with peer_send, with each one's status and task. The name is the address: pass it to peer_send exactly as printed.",
-		"peer_send":       "Send a message to an agent listed by peer_list. A running agent receives it at its next tool boundary. Your idle subagent takes no messages: use subagent_continue to give it new work. A reply arrives as a message from that agent.",
+		"peer_send":       "Send a message to an agent listed by peer_list. A running agent receives it at its next tool boundary. Your idle subagent takes no messages: use subagent_continue to give it new work. A reply arrives as a message from that agent. To exchange peer messages promptly, keep your main loop non-blocking: dispatch long subtasks with subagent_send and long commands with the process tool (background) instead of blocking calls - background tasks report back on completion.",
 		"subagent_status": "Use when checking on a subagent without interrupting it: returns its status and live progress (current step, recent steps, todos, latest message, token usage) by task_id or run_id. If both are empty, returns the latest scoped subagent.",
-		"subagent_wait":   "Use when blocking until a previously-sent subagent finishes: waits by task_id or run_id. Returns the latest status and progress even when the wait times out, and returns early when one of your subagents sends you a message.",
+		"subagent_wait":   "Use when blocking until a previously-sent subagent finishes: waits by task_id or run_id. Returns the latest status and progress even when the wait times out, and returns early when one of your subagents sends you a message. This call blocks up to the timeout. Avoid long waits when you must stay responsive to peer messages - a subagent's completion report arrives on its own.",
 		"subagent_list":   "List recent subagents scoped to the current session and parent run when available, each with a short progress summary.",
 	}
 	for name, description := range want {
@@ -578,6 +578,36 @@ func TestPeerToolDescriptionsAreTheStableText(t *testing.T) {
 	if schema := string(peerMeta.InputSchema); !strings.Contains(schema, `"properties":{}`) ||
 		strings.Contains(schema, `"required"`) {
 		t.Fatalf("peer_list schema = %s, want no arguments", schema)
+	}
+}
+
+// TestToolDescriptionsSteerTowardBackground guards the guidance (plan 545)
+// that keeps the main loop responsive to peer messages: the peer_send
+// principle sentence, and the non-blocking alternatives named on the blocking
+// tools. The exact text of each description is pinned by the stable-text
+// goldens in this package and pkg/tool; only this package's own constants and
+// tools are read here.
+func TestToolDescriptionsSteerTowardBackground(t *testing.T) {
+	f := newPeerFixture(t, state.ProjectTypeCoding)
+	if !strings.Contains(peerSendDescription, "non-blocking") {
+		t.Fatalf("peerSendDescription = %q, want the non-blocking guidance", peerSendDescription)
+	}
+	for _, tt := range []struct {
+		tool string
+		want string
+	}{
+		{tool: "subagent_send", want: "proactively"},
+		{tool: "subagent_wait", want: "blocks up to the timeout"},
+		{tool: "subagent_run", want: "subagent_send"},
+		{tool: "subagent_fanout", want: "subagent_send"},
+	} {
+		registered, ok := aToolByName(f.agent, tt.tool)
+		if !ok {
+			t.Fatalf("%s is not registered", tt.tool)
+		}
+		if got := registered.Description(); !strings.Contains(got, tt.want) {
+			t.Fatalf("%s description = %q, want it to contain %q", tt.tool, got, tt.want)
+		}
 	}
 }
 
