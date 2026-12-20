@@ -66,6 +66,12 @@ type subscriptionRow struct {
 	// remove its stored login, one is stored (any state but missing), and the
 	// environment is not the one holding it.
 	CanLogout bool `json:"can_logout"`
+	// OffersNote is why this sign-in's offers list is empty when it is one of
+	// the subscription's own answers (the account holds no plan it serves, or
+	// every model's quota is spent): the sentence the page shows in place of
+	// the empty picker. Absent when there is nothing to explain or no sign-in
+	// to explain it for. Read locally, never a vendor call.
+	OffersNote string `json:"offers_note,omitempty"`
 }
 
 // subscriptionAccount is who a stored sign-in belongs to, as the page shows
@@ -307,16 +313,44 @@ func (s *Server) handleSubscriptions(w http.ResponseWriter, r *http.Request) {
 	for _, sub := range registry {
 		label, labelZH := sub.Label()
 		state := states.of(sub.ID())
+		acct := states.accountOf(sub.ID())
 		out = append(out, subscriptionRow{
-			ID:        sub.ID(),
-			Name:      llmText(r, labelZH, label),
-			Flows:     sub.Flows(),
-			State:     state,
-			Account:   states.accountOf(sub.ID()),
-			CanLogout: subscriptionCanLogout(sub, state, states.accountOf(sub.ID())),
+			ID:         sub.ID(),
+			Name:       llmText(r, labelZH, label),
+			Flows:      sub.Flows(),
+			State:      state,
+			Account:    acct,
+			CanLogout:  subscriptionCanLogout(sub, state, acct),
+			OffersNote: subscriptionOffersNote(r, ctx, sub, state, s.subscriptionEnv()),
 		})
 	}
 	writeJSON(w, out)
+}
+
+// subscriptionOffersNote is the sentence the page shows in place of an empty
+// offers list: the subscription's own explanation when it has one for a
+// signed-in account, and "" when it cannot say or there is no sign-in to
+// explain. It is read locally — no vendor call.
+func subscriptionOffersNote(r *http.Request, ctx context.Context, sub subscription.Subscription, state string, env subscription.Env) string {
+	if state != signInStateUsable && state != signInStateUnreachable {
+		return ""
+	}
+	namer, ok := sub.(subscription.OffersNote)
+	if !ok {
+		return ""
+	}
+	en, zh := namer.OffersNote(ctx, env)
+	en, zh = strings.TrimSpace(en), strings.TrimSpace(zh)
+	if en == "" && zh == "" {
+		return ""
+	}
+	if en == "" {
+		en = zh
+	}
+	if zh == "" {
+		zh = en
+	}
+	return llmText(r, zh, en)
 }
 
 // handleSubscriptionOffers serves what a finished sign-in unlocked: one entry

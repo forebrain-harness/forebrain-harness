@@ -2715,6 +2715,7 @@ const zh = {
   'models.keyPasteHint': '在方舟控制台复制 API Key 后粘到这里；只保存在本机。',
   'models.keyCreate': '创建并添加',
   'models.offersFailed': '读取订阅的模型列表失败，请重新登录',
+  'models.offersEmpty': '这个账号当前没有可添加的模型',
   'models.provisionFailed': '添加失败，请重试',
   'models.subscribeEmpty': '今天没有可登录的订阅',
   // ---- 面板（plan 422）：按原生设置版式画的模型页 ----
@@ -5460,6 +5461,7 @@ const en: Record<keyof typeof zh, string> = {
   'models.keyPasteHint': 'Copy the API key from the Ark console and paste it here; it is saved on this machine only.',
   'models.keyCreate': 'Create and add',
   'models.offersFailed': 'Could not read the subscription’s models; sign in again',
+  'models.offersEmpty': 'This account has no models to add right now',
   'models.provisionFailed': 'The add failed; try again',
   'models.subscribeEmpty': 'No subscription can sign in today',
   // ---- the panel (plan 422): the models page drawn like the settings editor ----

@@ -32,31 +32,31 @@
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/channel",
-      "loc": 5456,
+      "loc": 5858,
       "fan_in": 2,
       "fan_out": 1
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/config",
-      "loc": 6378,
+      "loc": 6654,
       "fan_in": 16,
       "fan_out": 1
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/event",
-      "loc": 2313,
+      "loc": 2365,
       "fan_in": 9,
       "fan_out": 1
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/gateway",
-      "loc": 34331,
+      "loc": 34712,
       "fan_in": 1,
       "fan_out": 21
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/home",
-      "loc": 1526,
+      "loc": 1539,
       "fan_in": 11,
       "fan_out": 0
     },
@@ -68,7 +68,7 @@
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/llm",
-      "loc": 24656,
+      "loc": 25348,
       "fan_in": 24,
       "fan_out": 1
     },
@@ -92,7 +92,7 @@
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/llm/minimax",
-      "loc": 2005,
+      "loc": 2108,
       "fan_in": 3,
       "fan_out": 1
     },
@@ -104,7 +104,7 @@
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/llm/openai",
-      "loc": 5687,
+      "loc": 6276,
       "fan_in": 6,
       "fan_out": 1
     },
@@ -116,13 +116,13 @@
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/lsp",
-      "loc": 10549,
+      "loc": 10564,
       "fan_in": 2,
       "fan_out": 4
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/mcp",
-      "loc": 5019,
+      "loc": 5086,
       "fan_in": 6,
       "fan_out": 5
     },
@@ -152,19 +152,19 @@
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/process",
-      "loc": 15867,
+      "loc": 15927,
       "fan_in": 4,
       "fan_out": 26
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/run",
-      "loc": 30096,
+      "loc": 30549,
       "fan_in": 3,
       "fan_out": 19
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/safety",
-      "loc": 14118,
+      "loc": 14128,
       "fan_in": 11,
       "fan_out": 3
     },
@@ -182,7 +182,7 @@
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/state",
-      "loc": 20151,
+      "loc": 20333,
       "fan_in": 14,
       "fan_out": 3
     },
@@ -194,13 +194,13 @@
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/subscription",
-      "loc": 2978,
+      "loc": 2992,
       "fan_in": 2,
       "fan_out": 8
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/telemetry",
-      "loc": 5018,
+      "loc": 5113,
       "fan_in": 7,
       "fan_out": 2
     },
@@ -218,19 +218,19 @@
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/tool",
-      "loc": 32637,
+      "loc": 32708,
       "fan_in": 11,
       "fan_out": 9
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/tui",
-      "loc": 73259,
+      "loc": 74041,
       "fan_in": 0,
       "fan_out": 20
     },
     {
       "path": "github.com/forebrain-harness/forebrain-harness/pkg/turn",
-      "loc": 15212,
+      "loc": 15548,
       "fan_in": 5,
       "fan_out": 14
     }

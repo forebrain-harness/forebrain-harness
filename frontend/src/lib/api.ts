@@ -1586,6 +1586,11 @@ export interface SubscriptionRow {
   /** The page may offer a sign-out: the subscription can remove its login, one
    *  is stored, and the environment is not the one holding it. */
   canLogout?: boolean
+  /** Why this sign-in's offers list is empty when it is an answer of its own
+   *  (no plan on the account, every model's quota spent): the sentence the
+   *  flow shows in place of the empty picker. Absent when there is nothing to
+   *  explain. */
+  offersNote?: string
 }
 
 /** One allowance a plan meters: the share left, whether the window is unlimited

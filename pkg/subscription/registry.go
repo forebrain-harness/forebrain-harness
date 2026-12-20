@@ -82,6 +82,18 @@ type DeviceCodeLogin interface {
 	DeviceCodeInfo() DeviceCodeInfo
 }
 
+// OffersNote is the optional capability of explaining an empty Offers
+// answer. Most sign-ins always list something; one whose Offers can
+// legitimately come back empty as an answer — every model its plan meters
+// has no quota left, or the account holds no plan it serves — implements
+// this to say why, in a sentence a surface shows in place of the empty list.
+// The pair is (en, zh), like Label; an empty pair leaves the surface's own
+// wording. The answer is read locally from the stored sign-in and the
+// snapshot a probe left behind: it makes no vendor call.
+type OffersNote interface {
+	OffersNote(ctx context.Context, env Env) (en, zh string)
+}
+
 // Offer is one model a finished sign-in can write: the model, the endpoint its
 // requests go to, and the plan inside the subscription it belongs to.
 type Offer struct {

@@ -403,6 +403,10 @@ type fakeSubscription struct {
 	offers      []subscription.Offer
 	offersFn    func(call int) ([]subscription.Offer, error)
 	provisionFn func(call int) error
+	// offersNoteEn and offersNoteZh are what OffersNote answers for an empty
+	// listing; empty leaves the surface's own wording.
+	offersNoteEn string
+	offersNoteZh string
 	// account is who the stored sign-in names, hasAccount whether one is
 	// stored, and accountErr what a failing read answers; logoutErr is what
 	// the sign-out answers (nil removes the login). Neither capability is
@@ -481,6 +485,12 @@ func (s *fakeSubscription) Offers(context.Context, subscription.Env) ([]subscrip
 		return s.offersFn(s.offerCalls)
 	}
 	return s.offers, nil
+}
+
+// OffersNote explains an empty listing the way a real subscription with the
+// capability does: the stub's own pair, empty by default.
+func (s *fakeSubscription) OffersNote(context.Context, subscription.Env) (string, string) {
+	return s.offersNoteEn, s.offersNoteZh
 }
 
 func (s *fakeSubscription) Provision(_ context.Context, env subscription.Env, offers []subscription.Offer, opts subscription.ProvisionOptions) ([]string, error) {
@@ -2114,8 +2124,7 @@ func TestSignInEnvCarriesTheStateDatabase(t *testing.T) {
 	}
 }
 
-// A sign-in that unlocks no model this build can run says so instead of saving
-// nothing silently.
+// A sign-in that unlocks no model says so instead of saving nothing silently.
 func TestConfigureSubscriptionWithoutModelsSaysSo(t *testing.T) {
 	sub := chatGPTLike()
 	sub.offers = nil
@@ -2124,8 +2133,28 @@ func TestConfigureSubscriptionWithoutModelsSaysSo(t *testing.T) {
 	if err == nil || ok {
 		t.Fatalf("err=%v ok=%t, want the empty listing refused", err, ok)
 	}
-	if !strings.Contains(err.Error(), "no models this build can run") {
+	if !strings.Contains(err.Error(), "offers no models to add right now") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A sign-in that can explain an empty listing — the account holds no plan it
+// serves, every model's quota is spent — says why in its own sentence, not in
+// the surface's generic wording.
+func TestConfigureSubscriptionWithoutModelsShowsTheSubscriptionsReason(t *testing.T) {
+	sub := chatGPTLike()
+	sub.offers = nil
+	sub.offersNoteEn = "This account holds no active Start Plan; sign in with another account"
+	browserMachine(t)
+	_, ok, err := runSubscriptionSetup(t, setupTestConfig(t, &fakeSelector{confirms: []bool{true}}), sub)
+	if err == nil || ok {
+		t.Fatalf("err=%v ok=%t, want the empty listing refused", err, ok)
+	}
+	if !strings.Contains(err.Error(), sub.offersNoteEn) {
+		t.Fatalf("err = %v, want the subscription's own reason", err)
+	}
+	if strings.Contains(err.Error(), "offers no models to add right now") {
+		t.Fatalf("err = %v, want the reason instead of the generic wording", err)
 	}
 }
 

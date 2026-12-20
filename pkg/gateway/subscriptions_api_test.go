@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -586,4 +587,55 @@ func TestSubscriptionsAPIAccountCarriesThePlanEnd(t *testing.T) {
 	require.Len(t, plain, 1)
 	require.NotNil(t, plain[0].Account)
 	require.Empty(t, plain[0].Account.PlanExpiresAt)
+}
+
+// An empty offers list can be the account's own answer (no plan on it, every
+// model's quota spent): the subscriptions row carries the subscription's
+// sentence for the page to show in place of the empty picker, picked by the
+// request's language, and a sign-in that cannot explain — or has no login to
+// explain — leaves the field out.
+func TestSubscriptionsAPIOffersNote(t *testing.T) {
+	s, do := modelsPageServer(t)
+	chatGPT, openCode := loginStubs(t)
+	chatGPT.state = turn.SignInCheck{State: turn.SignInUsable}
+	chatGPT.offersNoteEn = "This account holds no active Start Plan; sign in with another account"
+	chatGPT.offersNoteZh = "此账号没有可用的 Start Plan，请换一个账号登录"
+	openCode.state = turn.SignInCheck{State: turn.SignInUsable}
+	previous := gatewaySubscriptions
+	gatewaySubscriptions = func() []subscription.Subscription { return []subscription.Subscription{chatGPT, openCode} }
+	t.Cleanup(func() { gatewaySubscriptions = previous })
+
+	rec := do(http.MethodGet, "/api/subscriptions")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var list []struct {
+		ID         string `json:"id"`
+		OffersNote string `json:"offers_note"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
+	require.Len(t, list, 2)
+	require.Equal(t, chatGPT.offersNoteZh, list[0].OffersNote)
+	require.Empty(t, list[1].OffersNote)
+
+	// The browser asking for English gets the English sentence.
+	req := httptest.NewRequest(http.MethodGet, "/api/subscriptions", nil)
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	en := httptest.NewRecorder()
+	s.handleSubscriptions(en, req)
+	require.Equal(t, http.StatusOK, en.Code, en.Body.String())
+	var english []struct {
+		ID         string `json:"id"`
+		OffersNote string `json:"offers_note"`
+	}
+	require.NoError(t, json.Unmarshal(en.Body.Bytes(), &english))
+	require.Equal(t, chatGPT.offersNoteEn, english[0].OffersNote)
+
+	// A sign-in that is not signed in has no empty state to explain.
+	chatGPT.state = turn.SignInCheck{State: turn.SignInMissing}
+	rec = do(http.MethodGet, "/api/subscriptions")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var missing []struct {
+		OffersNote string `json:"offers_note"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &missing))
+	require.Empty(t, missing[0].OffersNote)
 }

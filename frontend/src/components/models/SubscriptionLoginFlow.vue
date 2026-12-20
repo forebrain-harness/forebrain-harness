@@ -191,6 +191,13 @@
       >
         {{ t('models.retry') }}
       </Button>
+      <!-- An empty listing is the account's answer (no quota, no plan), not a
+           failed read: the row's note says which, and an empty list draws no
+           picker at all. Nothing is claimed while the listing is still on
+           its way. -->
+      <p v-else-if="!offersLoading && offers.length === 0" class="listnote" data-testid="models-offers-empty">
+        {{ offersNote || t('models.offersEmpty') }}
+      </p>
       <OfferPicker
         v-else
         :offers="offers"
@@ -369,6 +376,8 @@ const pasteUrl = ref('')
 const pasteError = ref('')
 const offers = ref<SubscriptionOffer[]>([])
 const offersError = ref('')
+/** The listing is being read: an empty list is not an answer until it is. */
+const offersLoading = ref(false)
 /** The plan's remaining allowance, when this sign-in meters one: the account
  *  bar carries it as a second line. A subscription that meters nothing, and a
  *  vendor that refuses the read, leave it null — the account stays true. */
@@ -423,8 +432,12 @@ const keyPasteNeeded = computed(
 )
 
 /** The plan meter as one line of figures — "5h 58% · 周 12%" — or '' when the
- * sign-in meters nothing, the read failed, or no window published a share. */
+ *  sign-in meters nothing, the read failed, or no window published a share. */
 const usageLine = computed(() => formatSubscriptionUsage(usage.value, locale.value))
+
+/** Why an empty offers list is empty, when the subscription can say: the row
+ *  the gateway listed carries the sentence. */
+const offersNote = computed(() => current.value?.offersNote ?? '')
 
 /** The add button stays closed until the key a plan asks for is there. */
 const keyPasteMissing = computed(() => keyPasteNeeded.value && !pastedKey.value.trim())
@@ -764,9 +777,15 @@ async function loadOffers(): Promise<void> {
   step.value = 3
   offersError.value = ''
   provisionError.value = ''
+  offersLoading.value = true
   void loadUsage()
   try {
     offers.value = await forebrainApi.subscriptionOffers(subscription.id)
+    // An empty listing is an account state (no quota, no plan), and the row
+    // carries the subscription's own sentence for it; the row read before a
+    // sign-in may predate that state, so it is read again when nothing came
+    // back.
+    if (offers.value.length === 0) await refreshOffersNote(subscription.id)
     // What this install already holds is ticked, the way the terminal's
     // /connect opens on it; a first sign-in has nothing held and preselects the
     // vendor's own default.
@@ -775,6 +794,22 @@ async function loadOffers(): Promise<void> {
     chosen.value = held.length > 0 ? held : preset >= 0 ? [preset] : []
   } catch (cause) {
     offersError.value = getErrorMessage(cause) || t('models.offersFailed')
+  } finally {
+    offersLoading.value = false
+  }
+}
+
+/** An empty offers list is the account's answer, and the listed row holds the
+ *  subscription's sentence for it. A failed reread leaves the empty state as
+ *  it is: the note explains the list, and the list stays empty without it. */
+async function refreshOffersNote(id: string): Promise<void> {
+  try {
+    const rows = await forebrainApi.subscriptions()
+    if (current.value?.id !== id) return
+    const row = rows.find((entry) => entry.id === id)
+    if (row) current.value = row
+  } catch {
+    // The note is a decoration on the empty state.
   }
 }
 

@@ -129,6 +129,52 @@ describe('SubscriptionLoginModal', () => {
     expect(wrapper.find('[data-offer="0"]').exists()).toBe(true)
   })
 
+  it('explains an empty offers list with the subscription’s own sentence', async () => {
+    const rows = (note?: string): SubscriptionRow[] => [
+      {
+        id: 'zcode-start-plan',
+        name: '智谱 Start Plan',
+        flows: ['device_code'],
+        state: 'usable',
+        account: { name: 'dev@example.test' },
+        canLogout: true,
+        ...(note ? { offersNote: note } : {}),
+      },
+    ]
+    // The row read before the listing may predate the empty state; the flow
+    // rereads it when nothing came back and shows the sentence it carries.
+    const read = vi.spyOn(forebrainApi, 'subscriptions')
+    read.mockResolvedValueOnce(rows())
+    read.mockResolvedValue(rows('此账号没有可用的 Start Plan，请换一个账号登录'))
+    vi.spyOn(forebrainApi, 'subscriptionOffers').mockResolvedValue([])
+
+    const wrapper = mountModal()
+    await flushPromises()
+    await wrapper.find('[data-subscription="zcode-start-plan"]').trigger('click')
+
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="models-offers-empty"]').text()).toBe('此账号没有可用的 Start Plan，请换一个账号登录'),
+    )
+    // An empty listing is the account's answer, not a failed read: no error
+    // tint and no retry button in its place.
+    expect(wrapper.find('[data-testid="models-offers-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="models-offers-retry"]').exists()).toBe(false)
+  })
+
+  it('says an empty offers list plainly when the subscription has no explanation', async () => {
+    vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue([
+      { id: 'opencode-go', name: 'OpenCode Go', flows: ['device_code'], state: 'usable', canLogout: true },
+    ])
+    vi.spyOn(forebrainApi, 'subscriptionOffers').mockResolvedValue([])
+
+    const wrapper = mountModal()
+    await flushPromises()
+    await wrapper.find('[data-subscription="opencode-go"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="models-offers-empty"]').text()).toBe('这个账号当前没有可添加的模型')
+  })
+
   it('renders a device code and advances to the models when the poll completes', async () => {
     vi.spyOn(forebrainApi, 'subscriptions').mockResolvedValue(subscriptions())
     vi.spyOn(forebrainApi, 'startProviderLogin').mockResolvedValue({ provider: 'opencode-go', loginId: 'login-1' })

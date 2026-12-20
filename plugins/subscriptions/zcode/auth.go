@@ -518,7 +518,11 @@ func (l *zcodeLogin) wait(ctx context.Context, env subscription.Env) error {
 			if err != nil {
 				return err
 			}
-			if _, err := l.account.store.store(ctx, env.DB, env.Home, creds); err != nil {
+			// A finished sign-in is the newest sign-in there is, whoever it
+			// belongs to: it replaces the stored record outright, even when
+			// the stored one names another account (switching accounts runs
+			// this flow), and the old account's plan snapshot goes with it.
+			if err := l.account.store.save(ctx, env.DB, env.Home, creds); err != nil {
 				return err
 			}
 			return nil

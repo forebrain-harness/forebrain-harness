@@ -129,6 +129,10 @@ type loginSubscription struct {
 	offers       []subscription.Offer
 	provisionErr error
 	refreshErr   error
+	// offersNoteEn and offersNoteZh are the explanation OffersNote answers for
+	// an empty listing; empty leaves the row without one.
+	offersNoteEn string
+	offersNoteZh string
 	// account is who the stored sign-in names, hasAccount whether one is
 	// stored at all, and accountErr what a failing read answers. logoutErr is
 	// what the sign-out answers; nil removes the login.
@@ -211,6 +215,14 @@ func (sub *loginSubscription) startCount() int {
 
 func (sub *loginSubscription) Offers(context.Context, subscription.Env) ([]subscription.Offer, error) {
 	return sub.offers, nil
+}
+
+// OffersNote explains an empty listing the way a subscription with the
+// capability does: the stub's own pair, empty by default.
+func (sub *loginSubscription) OffersNote(context.Context, subscription.Env) (string, string) {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	return sub.offersNoteEn, sub.offersNoteZh
 }
 
 // Provision writes the chosen offers through the registry's own writer — one row

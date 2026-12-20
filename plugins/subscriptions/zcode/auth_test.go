@@ -345,6 +345,46 @@ func TestOAuthLoginPollsUntilTheSignInIsReady(t *testing.T) {
 	}
 }
 
+// TestOAuthLoginReplacesADifferentAccountsRecord proves a finished sign-in
+// takes the record over even when it belongs to another account: signing in as
+// someone else is how a person switches accounts, and the old account's
+// record — including the plan snapshot Offers filters by — must not survive it.
+func TestOAuthLoginReplacesADifferentAccountsRecord(t *testing.T) {
+	now := time.Now()
+	mock := &oauthMock{
+		initBody: initAnswer(now, 5*time.Minute),
+		pollBodies: []string{
+			`{"code":0,"data":{"status":"ready","token":"zcode-jwt-2","user":{"user_id":"user-2","name":"Other"},"bigmodel":{"access_token":"business-token-2","refresh_token":"business-refresh-2"}}}`,
+		},
+	}
+	withServer(t, mock.handler(t))
+	db := testState(t)
+	home := t.TempDir()
+	old := signedIn(home)
+	old.StartPlan = &zcodeStartPlanSnapshot{NoPlan: true, SeenAt: now}
+	storeCredential(t, db, home, old)
+	env := subscription.Env{DB: db, Home: home}
+
+	login, err := NewLogin(context.Background(), env)
+	if err != nil {
+		t.Fatalf("start login: %v", err)
+	}
+	defer login.Cancel()
+	if err := login.Wait(context.Background(), env); err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+	creds, ok, err := loadCredentials(context.Background(), db, home)
+	if err != nil || !ok {
+		t.Fatalf("load credentials: %v (found %v)", err, ok)
+	}
+	if creds.User.UserID != "user-2" || creds.JWT != "zcode-jwt-2" || creds.BusinessToken != "business-token-2" {
+		t.Fatalf("the stored record = %+v, want the new account's sign-in", creds)
+	}
+	if creds.StartPlan != nil {
+		t.Errorf("the old account's plan snapshot survived the switch: %+v", creds.StartPlan)
+	}
+}
+
 func TestOAuthLoginFailsOnABusinessRefusal(t *testing.T) {
 	now := time.Now()
 	mock := &oauthMock{

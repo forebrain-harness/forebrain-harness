@@ -326,6 +326,9 @@ type startPlanMock struct {
 	mu sync.Mutex
 	// balanceBody is the answer the balance endpoint gives.
 	balanceBody string
+	// balanceByAuth answers the balance endpoint per Authorization header
+	// when it names the caller, falling back to balanceBody.
+	balanceByAuth map[string]string
 	// balanceStatus is the status the balance endpoint answers with.
 	balanceStatus int
 	// authorization is the Authorization header the last balance call carried.
@@ -334,18 +337,52 @@ type startPlanMock struct {
 	deviceMid string
 	// calls counts the balance calls.
 	calls int
+	// oauthInitBody is the answer the OAuth init endpoint gives.
+	oauthInitBody string
+	// oauthPollBodies are the answers the OAuth poll endpoint gives, in
+	// order; the last one repeats.
+	oauthPollBodies []string
+	// oauthPollCalls and oauthInitCalls count the OAuth calls.
+	oauthPollCalls int
+	oauthInitCalls int
 }
 
-// handler answers the balance endpoint and the inference endpoint.
+// handler answers the balance endpoint, the OAuth endpoints and the
+// inference endpoint.
 func (m *startPlanMock) handler(t *testing.T) http.Handler {
 	t.Helper()
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/oauth/cli/init", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		m.oauthInitCalls++
+		body := m.oauthInitBody
+		m.mu.Unlock()
+		writeJSON(w, body)
+	})
+	mux.HandleFunc("/api/v1/oauth/cli/poll/", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		index := m.oauthPollCalls
+		m.oauthPollCalls++
+		body := ""
+		if len(m.oauthPollBodies) > 0 {
+			if index < len(m.oauthPollBodies) {
+				body = m.oauthPollBodies[index]
+			} else {
+				body = m.oauthPollBodies[len(m.oauthPollBodies)-1]
+			}
+		}
+		m.mu.Unlock()
+		writeJSON(w, body)
+	})
 	mux.HandleFunc(startPlanBalancePath, func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		m.calls++
 		m.authorization = r.Header.Get(headerAuthorization)
 		m.deviceMid = r.Header.Get(headerDeviceMid)
 		body := m.balanceBody
+		if named, ok := m.balanceByAuth[m.authorization]; ok {
+			body = named
+		}
 		status := m.balanceStatus
 		m.mu.Unlock()
 		if status != 0 && status != http.StatusOK {
@@ -359,6 +396,13 @@ func (m *startPlanMock) handler(t *testing.T) http.Handler {
 		writeJSON(w, `{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}]}`)
 	})
 	return mux
+}
+
+// seenInitCalls counts the OAuth init calls.
+func (m *startPlanMock) seenInitCalls() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.oauthInitCalls
 }
 
 // seenDeviceMid is the device id header the last balance call carried.
@@ -954,61 +998,36 @@ func TestStartPlanAnOldSnapshotReadsAsTheFullList(t *testing.T) {
 	}
 }
 
-// TestStartPlanTheProbeAndTheSignInCacheTheModels proves both flows that
-// read the balance with a stored credential — the probe and the sign-in's
-// reuse branch — leave the snapshot behind them, so the offers that follow
-// are already filtered.
-func TestStartPlanTheProbeAndTheSignInCacheTheModels(t *testing.T) {
-	for _, flow := range []struct {
-		name  string
-		match func(t *testing.T, env subscription.Env)
-	}{
-		{
-			name: "the probe",
-			match: func(t *testing.T, env subscription.Env) {
-				check := (startPlanSubscription{}).Probe(context.Background(), env)
-				if check.State != turn.SignInUsable {
-					t.Fatalf("the probe = %v, want usable", check.State)
-				}
-			},
-		},
-		{
-			name: "the stored credential's sign-in",
-			match: func(t *testing.T, env subscription.Env) {
-				login, err := (startPlanSubscription{}).Start(context.Background(), env, subscription.FlowDeviceCode)
-				if err != nil {
-					t.Fatalf("Start = %v, want no error", err)
-				}
-				defer login.Cancel()
-			},
-		},
-	} {
-		t.Run(flow.name, func(t *testing.T) {
-			mock := &startPlanMock{balanceBody: startPlanQuotaBalance(8261526)}
-			withServer(t, mock.handler(t))
-			db := testState(t)
-			home := t.TempDir()
-			storeCredential(t, db, home, signedIn(home))
-			env := subscription.Env{DB: db, Home: home}
+// TestStartPlanTheProbeCachesTheModels proves the probe — the read the
+// sign-in wizard makes before offering models — leaves the snapshot behind it,
+// so the offers that follow are already filtered.
+func TestStartPlanTheProbeCachesTheModels(t *testing.T) {
+	mock := &startPlanMock{balanceBody: startPlanQuotaBalance(8261526)}
+	withServer(t, mock.handler(t))
+	db := testState(t)
+	home := t.TempDir()
+	storeCredential(t, db, home, signedIn(home))
+	env := subscription.Env{DB: db, Home: home}
 
-			flow.match(t, env)
+	check := (startPlanSubscription{}).Probe(context.Background(), env)
+	if check.State != turn.SignInUsable {
+		t.Fatalf("the probe = %v, want usable", check.State)
+	}
 
-			creds, _, err := loadCredentials(context.Background(), db, home)
-			if err != nil {
-				t.Fatalf("loadCredentials: %v", err)
-			}
-			if creds.StartPlan == nil || len(creds.StartPlan.Models) != 3 {
-				t.Fatalf("the snapshot after %s holds %v, want 3 buckets", flow.name, creds.StartPlan)
-			}
+	creds, _, err := loadCredentials(context.Background(), db, home)
+	if err != nil {
+		t.Fatalf("loadCredentials: %v", err)
+	}
+	if creds.StartPlan == nil || len(creds.StartPlan.Models) != 3 {
+		t.Fatalf("the snapshot after the probe holds %v, want 3 buckets", creds.StartPlan)
+	}
 
-			offers, err := (startPlanSubscription{}).Offers(context.Background(), env)
-			if err != nil {
-				t.Fatalf("Offers: %v", err)
-			}
-			if len(offers) != 1 || offers[0].Model != "GLM-5.4" {
-				t.Errorf("the offers after %s = %v, want GLM-5.4 alone", flow.name, offers)
-			}
-		})
+	offers, err := (startPlanSubscription{}).Offers(context.Background(), env)
+	if err != nil {
+		t.Fatalf("Offers: %v", err)
+	}
+	if len(offers) != 1 || offers[0].Model != "GLM-5.4" {
+		t.Errorf("the offers after the probe = %v, want GLM-5.4 alone", offers)
 	}
 }
 
@@ -1970,11 +1989,17 @@ func TestStartPlanRegistersItsOwnProviderAndSignIn(t *testing.T) {
 	}
 }
 
-// TestStartPlanTheSignInReusesTheStoredCredential proves one browser
-// authorization serves both plans: a stored credential the vendor still
-// accepts is reused, and no second sign-in is started.
-func TestStartPlanTheSignInReusesTheStoredCredential(t *testing.T) {
-	mock := &startPlanMock{balanceBody: balanceAnswer(1790000000, "", "")}
+// TestStartPlanTheSignInAlwaysStartsTheFlow proves Start begins a new browser
+// sign-in even when this machine already holds a usable credential: reusing a
+// stored login is the surfaces' probe gate ("Continue with this account"),
+// while Start is what "Sign in with another account" and "Sign in again" call
+// — handing the stored credential back there would silently keep the account
+// the person asked to leave.
+func TestStartPlanTheSignInAlwaysStartsTheFlow(t *testing.T) {
+	mock := &startPlanMock{
+		balanceBody:   balanceAnswer(1790000000, "", ""),
+		oauthInitBody: initAnswer(time.Now(), 5*time.Minute),
+	}
 	withServer(t, mock.handler(t))
 	db := testState(t)
 	home := t.TempDir()
@@ -1983,35 +2008,83 @@ func TestStartPlanTheSignInReusesTheStoredCredential(t *testing.T) {
 
 	login, err := (startPlanSubscription{}).Start(context.Background(), env, subscription.FlowDeviceCode)
 	if err != nil {
-		t.Fatalf("Start = %v, want no error", err)
+		t.Fatalf("Start = %v, want a new sign-in flow", err)
 	}
 	defer login.Cancel()
-	if got := login.AuthorizeURL(); got != "" {
-		t.Errorf("the authorize URL = %q, want none: the credential is already stored", got)
+	if got := login.AuthorizeURL(); got == "" {
+		t.Fatal("Start handed back no authorize URL: the stored credential was reused instead of signing in")
 	}
-	if err := login.Wait(context.Background()); err != nil {
-		t.Errorf("Wait = %v, want no error", err)
+	if got := mock.seenInitCalls(); got != 1 {
+		t.Errorf("oauth init calls = %d, want 1", got)
 	}
-	if mock.calls != 1 {
-		t.Errorf("the vendor was asked %d times, want the one balance read", mock.calls)
+	if mock.calls != 0 {
+		t.Errorf("the balance was read %d times, want 0: Start does not decide reuse", mock.calls)
 	}
 }
 
-// TestStartPlanARefusedCredentialIsNotReused proves a sign-in the vendor
-// refuses is not handed back as a finished one: the flow runs again, or a
-// sign-in that ended could never be made once more.
-func TestStartPlanARefusedCredentialIsNotReused(t *testing.T) {
-	mock := &startPlanMock{balanceStatus: http.StatusUnauthorized}
+// TestStartPlanSwitchingAccountsStartsTheSignInAndOffersTheNewAccountsModels
+// reproduces the /connect "Sign in with another account" path end to end:
+// the stored account's quota is spent, so its offers are empty; Start must
+// open the sign-in flow again, the finished sign-in must replace the stored
+// record with the other account's, and the probe that follows must leave the
+// new account's quota behind for the offers list.
+func TestStartPlanSwitchingAccountsStartsTheSignInAndOffersTheNewAccountsModels(t *testing.T) {
+	now := time.Now()
+	mock := &startPlanMock{
+		oauthInitBody: initAnswer(now, 5*time.Minute),
+		oauthPollBodies: []string{
+			`{"code":0,"data":{"status":"ready","token":"zcode-jwt-2","user":{"user_id":"user-2","name":"Other"},"bigmodel":{"access_token":"business-token-2","refresh_token":"business-refresh-2"}}}`,
+		},
+		balanceByAuth: map[string]string{
+			"Bearer zcode-jwt":   startPlanQuotaBalance(0),
+			"Bearer zcode-jwt-2": startPlanQuotaBalance(8261526),
+		},
+	}
 	withServer(t, mock.handler(t))
 	db := testState(t)
 	home := t.TempDir()
 	storeCredential(t, db, home, signedIn(home))
 	env := subscription.Env{DB: db, Home: home}
+	sub := startPlanSubscription{}
 
-	login, err := (startPlanSubscription{}).Start(context.Background(), env, subscription.FlowDeviceCode)
-	if err == nil {
-		login.Cancel()
-		t.Fatal("the refused credential was handed back as a finished sign-in")
+	// The stored account's quota is spent: the offers list is empty.
+	if check := sub.Probe(context.Background(), env); check.State != turn.SignInUsable {
+		t.Fatalf("the old account's probe = %v, want usable", check.State)
+	}
+	offers, err := sub.Offers(context.Background(), env)
+	if err != nil {
+		t.Fatalf("the old account's Offers: %v", err)
+	}
+	if len(offers) != 0 {
+		t.Fatalf("the old account's offers = %v, want none: its quota is spent", offers)
+	}
+
+	// "Sign in with another account": Start opens a fresh flow.
+	login, err := sub.Start(context.Background(), env, subscription.FlowDeviceCode)
+	if err != nil {
+		t.Fatalf("Start = %v, want a new sign-in flow", err)
+	}
+	defer login.Cancel()
+	if got := login.AuthorizeURL(); got == "" {
+		t.Fatal("Start handed back no authorize URL: the stored credential was reused instead of signing in again")
+	}
+	if err := login.Wait(context.Background()); err != nil {
+		t.Fatalf("Wait = %v, want the new account signed in", err)
+	}
+
+	// The wizard probes the new login before listing the offers.
+	if check := sub.Probe(context.Background(), env); check.State != turn.SignInUsable {
+		t.Fatalf("the probe after the switch = %v (err %v), want usable", check.State, check.Err)
+	}
+	offers, err = sub.Offers(context.Background(), env)
+	if err != nil {
+		t.Fatalf("Offers after the switch: %v", err)
+	}
+	if len(offers) != 1 || offers[0].Model != "GLM-5.4" {
+		t.Fatalf("the offers after the switch = %v, want GLM-5.4 alone", offers)
+	}
+	if got := mock.seenAuthorization(); got != "Bearer zcode-jwt-2" {
+		t.Errorf("the probe's balance read carried %q, want the new account's credential", got)
 	}
 }
 
@@ -2062,6 +2135,69 @@ func TestStartPlanTheOffersCarryThePlansOwnFacts(t *testing.T) {
 		if len(offer.Efforts) == 0 {
 			t.Errorf("%s carries no thinking levels", offer.Model)
 		}
+	}
+}
+
+// TestStartPlanTheOffersNoteSaysWhyTheListIsEmpty proves the sentence a
+// surface shows in place of an empty offers list names the state the last
+// balance read recorded — no active plan on the account, or every model's
+// quota spent — and stays silent when a model has quota or nothing is known.
+func TestStartPlanTheOffersNoteSaysWhyTheListIsEmpty(t *testing.T) {
+	cases := []struct {
+		name     string
+		snapshot *zcodeStartPlanSnapshot
+		wantEn   string
+		wantZh   string
+	}{
+		{
+			name: "no snapshot leaves the surface's own wording",
+		},
+		{
+			name:     "no active plan on the account",
+			snapshot: &zcodeStartPlanSnapshot{NoPlan: true, SeenAt: time.Now().UTC()},
+			wantEn:   "This account holds no active Start Plan; sign in with another account",
+			wantZh:   "此账号没有可用的 Start Plan，请换一个账号登录",
+		},
+		{
+			name: "every bucket spent",
+			snapshot: &zcodeStartPlanSnapshot{
+				Name:   "ZCODE WEEKEND BUILD",
+				SeenAt: time.Now().UTC(),
+				Models: []zcodeStartPlanModel{
+					{Model: "GLM-5.4", Capability: "model:glm-5.4", Available: 0},
+					{Model: "GLM-5.3-Flash", Capability: "model:glm-5.3-flash", Available: 0},
+				},
+			},
+			wantEn: "No Start Plan model has quota available right now; sign in with another account or try again later",
+			wantZh: "Start Plan 当前没有可用额度的模型，请换一个账号登录或稍后再试",
+		},
+		{
+			name: "a model with quota is not an empty list",
+			snapshot: &zcodeStartPlanSnapshot{
+				Name:   "ZCODE WEEKEND BUILD",
+				SeenAt: time.Now().UTC(),
+				Models: []zcodeStartPlanModel{
+					{Model: "GLM-5.4", Capability: "model:glm-5.4", Available: 42},
+				},
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			db := testState(t)
+			home := t.TempDir()
+			creds := signedIn(home)
+			creds.StartPlan = c.snapshot
+			storeCredential(t, db, home, creds)
+			en, zh := (startPlanSubscription{}).OffersNote(context.Background(), subscription.Env{DB: db, Home: home})
+			if en != c.wantEn || zh != c.wantZh {
+				t.Fatalf("OffersNote = (%q, %q), want (%q, %q)", en, zh, c.wantEn, c.wantZh)
+			}
+		})
+	}
+	// A machine with no sign-in has nothing to explain.
+	if en, zh := (startPlanSubscription{}).OffersNote(context.Background(), subscription.Env{Home: t.TempDir()}); en != "" || zh != "" {
+		t.Errorf("OffersNote without a sign-in = (%q, %q), want empty", en, zh)
 	}
 }
 

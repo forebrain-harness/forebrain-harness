@@ -440,10 +440,12 @@ func TestStartPlanGlobalTheStoresDoNotAnswerForEachOther(t *testing.T) {
 	}
 }
 
-// TestStartPlanGlobalTheSignInReusesItsOwnStoredCredential proves the Global
-// sign-in reuses the record it stores under its own name while the vendor
-// still accepts it, and starts again once it is refused.
-func TestStartPlanGlobalTheSignInReusesItsOwnStoredCredential(t *testing.T) {
+// TestStartPlanGlobalTheSignInAlwaysStartsItsOwnFlow proves the Global
+// sign-in begins a fresh flow even when the store already holds a Global
+// credential: the surfaces reuse a stored login through Probe ("Continue with
+// this account"), while Start is what switching accounts and signing in again
+// call — reusing the stored record there would silently keep the old account.
+func TestStartPlanGlobalTheSignInAlwaysStartsItsOwnFlow(t *testing.T) {
 	ctx := context.Background()
 	mock := &globalOAuthMock{balanceBody: balanceAnswer(1790000000, "", "")}
 	withServer(t, mock.handler(t))
@@ -454,35 +456,45 @@ func TestStartPlanGlobalTheSignInReusesItsOwnStoredCredential(t *testing.T) {
 
 	login, err := (startPlanSubscription{family: startPlanGlobal}).Start(ctx, env, subscription.FlowDeviceCode)
 	if err != nil {
-		t.Fatalf("Start = %v, want no error", err)
+		t.Fatalf("Start = %v, want a new sign-in flow", err)
 	}
 	defer login.Cancel()
-	if got := login.AuthorizeURL(); got != "" {
-		t.Errorf("the authorize URL = %q, want none: the credential is already stored", got)
+	if got := login.AuthorizeURL(); got != globalAuthorizeURL {
+		t.Fatalf("the authorize URL = %q, want chat.z.ai's %q: the stored credential was reused", got, globalAuthorizeURL)
 	}
-	if err := login.Wait(ctx); err != nil {
-		t.Errorf("Wait = %v, want no error", err)
-	}
-	if calls := mock.seenBalanceCalls(); calls != 1 {
-		t.Errorf("the vendor was asked %d times, want the one balance read", calls)
-	}
-	if calls := mock.seenInitCalls(); calls != 0 {
-		t.Errorf("the vendor was asked for %d flows, want 0: the stored credential answered", calls)
-	}
-
-	// The vendor refusing the stored credential starts the flow again.
-	mock2 := &globalOAuthMock{balanceStatus: http.StatusUnauthorized}
-	withServer(t, mock2.handler(t))
-	login2, err := (startPlanSubscription{family: startPlanGlobal}).Start(ctx, env, subscription.FlowDeviceCode)
-	if err != nil {
-		t.Fatalf("Start after a refusal = %v, want the flow started again", err)
-	}
-	defer login2.Cancel()
-	if got := login2.AuthorizeURL(); got != globalAuthorizeURL {
-		t.Errorf("the authorize URL = %q, want chat.z.ai's: a refused credential must not be reused", got)
-	}
-	if calls := mock2.seenInitCalls(); calls != 1 {
+	if calls := mock.seenInitCalls(); calls != 1 {
 		t.Errorf("the vendor was asked for %d flows, want 1", calls)
+	}
+	if calls := mock.seenBalanceCalls(); calls != 0 {
+		t.Errorf("the balance was read %d times, want 0: Start does not decide reuse", calls)
+	}
+}
+
+// TestStartPlanGlobalTheOffersNoteReadsItsOwnStore proves each Start Plan
+// family explains an empty offers list from its own record, never the other
+// family's.
+func TestStartPlanGlobalTheOffersNoteReadsItsOwnStore(t *testing.T) {
+	db := testState(t)
+	home := t.TempDir()
+	bigModel := signedIn(home)
+	bigModel.StartPlan = &zcodeStartPlanSnapshot{NoPlan: true, SeenAt: time.Now().UTC()}
+	storeCredential(t, db, home, bigModel)
+	global := globalSignedIn()
+	global.StartPlan = &zcodeStartPlanSnapshot{
+		Name:   "ZCODE WEEKEND BUILD",
+		SeenAt: time.Now().UTC(),
+		Models: []zcodeStartPlanModel{{Model: "GLM-5.4", Capability: "model:glm-5.4", Available: 0}},
+	}
+	storeGlobalCredential(t, db, home, global)
+	env := subscription.Env{DB: db, Home: home}
+
+	en, zh := (startPlanSubscription{family: startPlanGlobal}).OffersNote(context.Background(), env)
+	if !strings.Contains(en, "No Start Plan model has quota") || !strings.Contains(zh, "可用额度") {
+		t.Fatalf("the Global note = (%q, %q), want the Global record's quota answer", en, zh)
+	}
+	en, zh = (startPlanSubscription{}).OffersNote(context.Background(), env)
+	if !strings.Contains(en, "no active Start Plan") || !strings.Contains(zh, "没有可用的 Start Plan") {
+		t.Fatalf("the BigModel note = (%q, %q), want the BigModel record's no-plan answer", en, zh)
 	}
 }
 

@@ -218,58 +218,20 @@ func (s startPlanSubscription) Probe(ctx context.Context, env subscription.Env) 
 
 // Start begins the CLI sign-in.
 //
-// The BigModel family's Start Plan shares one browser authorization with the
-// Coding Plan: a credential this machine already holds is reused instead of
-// a second sign-in being started, and a machine with none runs the same flow
-// the coding plan runs. The Global family reuses the record it stores under
-// its own name — the vendor still accepting it is what makes it reusable.
-//
-// A credential the vendor refuses is not reused — the flow runs again, or a
-// sign-in that ended could never be made once more.
+// It always starts a new sign-in, whichever account family this subscription
+// serves: the BigModel family's Start Plan shares one browser authorization
+// with the Coding Plan, so a fresh sign-in replaces the record both read, and
+// the Global family replaces its own. Reusing a credential this machine
+// already holds is the surfaces' probe gate (Continue with this account) —
+// Start is what "Sign in with another account" and "Sign in again" call, so
+// handing a stored login back here would silently keep the old account.
 func (s startPlanSubscription) Start(ctx context.Context, env subscription.Env, flow string) (subscription.Login, error) {
-	plan := s.plan()
-	if creds, ok, err := plan.account.store.load(ctx, env.DB, env.Home); err == nil && ok && strings.TrimSpace(creds.JWT) != "" {
-		if balance, err := fetchStartPlanBalance(ctx, env.Home, creds.JWT); err == nil || !errors.Is(err, ErrLoginRejected) {
-			if err == nil {
-				// The stored credential answers: the balance read it took
-				// is the model snapshot the offers after this sign-in
-				// filter by.
-				cacheStartPlanSnapshot(ctx, env, plan.account.store, creds, balance)
-			}
-			// The stored credential is the one this family's plan spends:
-			// there is nothing to ask the browser for.
-			return &startPlanStoredLogin{}, nil
-		}
-	}
-	login, err := newLogin(ctx, env, plan.account)
+	login, err := newLogin(ctx, env, s.plan().account)
 	if err != nil {
 		return nil, err
 	}
 	return &zcodeSubscriptionLogin{login: login, env: env}, nil
 }
-
-// startPlanStoredLogin is the login handle a stored credential answers.
-//
-// The sign-in is already done: the handle names no address, takes nothing to
-// paste and ends at once.
-type startPlanStoredLogin struct{}
-
-// AuthorizeURL is empty: there is no address to open.
-func (startPlanStoredLogin) AuthorizeURL() string { return "" }
-
-// UserCode is empty: this flow confirms in the vendor's own page.
-func (startPlanStoredLogin) UserCode() string { return "" }
-
-// Submit answers that this sign-in takes nothing to paste.
-func (startPlanStoredLogin) Submit(context.Context, string) error {
-	return errors.New("this sign-in is confirmed in ZCode's own page; there is no address to paste")
-}
-
-// Wait ends at once: the credential is already stored.
-func (startPlanStoredLogin) Wait(context.Context) error { return nil }
-
-// Cancel does nothing: there is no flow to stop.
-func (startPlanStoredLogin) Cancel() {}
 
 // Account names the account the sign-in belongs to.
 //
@@ -374,6 +336,35 @@ func startPlanSnapshotCovers(snapshot *zcodeStartPlanSnapshot, modelID string) b
 		}
 	}
 	return false
+}
+
+// OffersNote explains why the Start Plan's offers came back empty.
+//
+// The last balance read recorded one of the two states that leave nothing to
+// offer: the account holds no active Start Plan (NoPlan), or none of the
+// models the plan meters has any quota left. It is read from the stored
+// record alone — no vendor call — and answers an empty pair when nothing is
+// known or a model still has quota, leaving the surface's own wording.
+func (s startPlanSubscription) OffersNote(ctx context.Context, env subscription.Env) (en, zh string) {
+	creds, ok, err := s.plan().account.store.load(ctx, env.DB, env.Home)
+	if err != nil || !ok || creds.StartPlan == nil {
+		return "", ""
+	}
+	snapshot := creds.StartPlan
+	if snapshot.NoPlan {
+		return "This account holds no active Start Plan; sign in with another account",
+			"此账号没有可用的 Start Plan，请换一个账号登录"
+	}
+	if len(snapshot.Models) == 0 {
+		return "", ""
+	}
+	for _, model := range snapshot.Models {
+		if model.Available > 0 {
+			return "", ""
+		}
+	}
+	return "No Start Plan model has quota available right now; sign in with another account or try again later",
+		"Start Plan 当前没有可用额度的模型，请换一个账号登录或稍后再试"
 }
 
 // RowsBacked vouches for the model rows this subscription wrote (plan 500):
@@ -482,6 +473,9 @@ var _ subscription.UsageReader = startPlanSubscription{}
 // The shell vouches for the rows it wrote, so the pickers' quota rule reads
 // the snapshot this subscription already keeps.
 var _ subscription.RowBacker = startPlanSubscription{}
+
+// The shell explains an empty offers list from the same snapshot.
+var _ subscription.OffersNote = startPlanSubscription{}
 
 // --- the balance ------------------------------------------------------------
 

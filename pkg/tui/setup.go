@@ -2379,7 +2379,7 @@ func (s *llmSetup) pickOffers() (bool, error) {
 		s.offers = offers
 	}
 	if len(s.offers) == 0 {
-		return false, fmt.Errorf("%s offers no models this build can run", label)
+		return false, s.emptyOffersError(sub, label)
 	}
 	items := make([]SelectItem, len(s.offers))
 	for i, offer := range s.offers {
@@ -2408,6 +2408,20 @@ func (s *llmSetup) pickOffers() (bool, error) {
 		"model": s.offers[idx].Model, "plan": s.offers[idx].Plan,
 	})
 	return true, nil
+}
+
+// emptyOffersError is what a sign-in with nothing to add says: the
+// subscription's own explanation when it can give one (the account holds no
+// plan it serves, or every model's quota is spent), and a plain statement of
+// the empty list when it cannot. The list is empty because of the account's
+// state, never because this build cannot run the models.
+func (s *llmSetup) emptyOffersError(sub subscription.Subscription, label string) error {
+	if note, ok := sub.(subscription.OffersNote); ok {
+		if en, _ := note.OffersNote(s.ctx(), s.signInEnv()); strings.TrimSpace(en) != "" {
+			return fmt.Errorf("%s: %s", label, strings.TrimSpace(en))
+		}
+	}
+	return fmt.Errorf("%s offers no models to add right now", label)
 }
 
 // offersDefaultIdx is the row the model list opens on: the one this flow
