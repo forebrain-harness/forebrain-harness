@@ -682,6 +682,9 @@ func TestStartPlanGlobalTheOffersCarryTheGlobalFacts(t *testing.T) {
 	if !offers[0].Default || offers[0].Model != startPlanDefaultModelID {
 		t.Errorf("the default = %q, want %q", offers[0].Model, startPlanDefaultModelID)
 	}
+	if got := offers[0].ContextWindow; got != 1000000 {
+		t.Errorf("GLM-5.4 context window = %d, want 1000000", got)
+	}
 	ids, err := (startPlanSubscription{family: startPlanGlobal}).Provision(context.Background(), env, offers, subscription.ProvisionOptions{})
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
@@ -695,6 +698,9 @@ func TestStartPlanGlobalTheOffersCarryTheGlobalFacts(t *testing.T) {
 	}
 	if row.Source != startPlanGlobalProviderID {
 		t.Errorf("the row's source = %q, want the Global id", row.Source)
+	}
+	if row.CapContextWindow == nil || *row.CapContextWindow != 1000000 {
+		t.Errorf("the row's context window cap = %v, want 1000000", row.CapContextWindow)
 	}
 }
 

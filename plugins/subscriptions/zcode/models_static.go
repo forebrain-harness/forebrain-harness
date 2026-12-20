@@ -9,7 +9,9 @@
 //
 // The rows are the document's effective rows, model ids included: a model
 // the fallback names and a model the live listing names are the same model,
-// and a surface must not show two of them.
+// and a surface must not show two of them. The local window corrections
+// (modelWindowCorrections in models.go) are layered over these rows by
+// EffectiveModels and EffectiveStartPlanModels.
 package zcode
 
 import (

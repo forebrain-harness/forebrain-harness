@@ -593,6 +593,26 @@ func TestRuleTheBuiltInProviderRuleNamesItsModelExactly(t *testing.T) {
 	}
 }
 
+// A vendor rule that understates a model's context window is overlaid by the
+// local correction without lowering a larger stated value (owner 2026-12-20:
+// GLM-5.4 is 1M even though the document's rule says 500K).
+func TestModelWindowCorrectionsRaiseGLM54WithoutLoweringAnything(t *testing.T) {
+	models := applyModelWindowCorrections([]zcodeModel{
+		{ID: "GLM-5.4", ContextWindow: 500000},
+		{ID: "glm-5.4", ContextWindow: 2000000},
+		{ID: "GLM-5.3", ContextWindow: 500000},
+	})
+	if models[0].ContextWindow != 1000000 {
+		t.Fatalf("GLM-5.4 window = %d, want 1000000", models[0].ContextWindow)
+	}
+	if models[1].ContextWindow != 2000000 {
+		t.Fatalf("a larger window was lowered to %d", models[1].ContextWindow)
+	}
+	if models[2].ContextWindow != 500000 {
+		t.Fatalf("GLM-5.3 window = %d, want 500000", models[2].ContextWindow)
+	}
+}
+
 func TestRuleTheOverlayKeepsWhatARuleDoesNotState(t *testing.T) {
 	document := `{
       "schemaVersion": 1,
@@ -1022,5 +1042,8 @@ func TestModelWithoutASignInTheShippedTableAnswers(t *testing.T) {
 		if !model.FromStaticList {
 			t.Fatalf("the row %q does not say it came from the shipped table", model.ID)
 		}
+	}
+	if got := findModel(t, models, "GLM-5.4").ContextWindow; got != 1000000 {
+		t.Fatalf("GLM-5.4 context window = %d, want 1000000", got)
 	}
 }

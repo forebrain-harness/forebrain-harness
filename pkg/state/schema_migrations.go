@@ -18,10 +18,13 @@ import (
 //
 // The baseline is 0: the facts-only schema is the first shape a database is
 // ever created at (owner ruling 2026-12-16, plan 521E). The historical upgrade
-// path from the pre-facts schema is gone — a database stamped above 0 was
-// written by an older binary and is reset to the baseline by the one-time ops
-// script scripts/reset-state-baseline.go, not carried forward here.
-const stateSchemaVersion = 0
+// path from the pre-facts schema is gone — a database stamped above the
+// current version is refused (written by a newer binary, or by an older one
+// with the retired numbering), and a pre-facts database is reset by the
+// one-time ops script scripts/reset-state-baseline.go, not carried forward
+// here. v1 keeps the shape unchanged and repairs stored data (ZCode GLM-5.4
+// rows written with the vendor listing's 500K window; owner 2026-12-20).
+const stateSchemaVersion = 1
 
 var (
 	// ErrStateSchemaNewer is returned when the file was written by a newer
@@ -50,12 +53,27 @@ type schemaMigration struct {
 }
 
 // stateSchemaMigrations is every migration that carries a database from an
-// older shape to stateSchemaVersion, in order. It is empty because the schema
-// baseline is v0: schema.sql is the first shape a database is created at, so
-// there is nothing to carry forward. The next schema change adds the first
-// entry here — v0 to v1 — with an implementation for each of SQLite, MySQL and
-// PostgreSQL.
-var stateSchemaMigrations = []schemaMigration{}
+// older shape to stateSchemaVersion, in order. v1 is a data correction with no
+// shape change, so a fresh database created from schema.sql is stamped at the
+// current version and runs nothing.
+var stateSchemaMigrations = []schemaMigration{
+	{
+		version:       1,
+		apply:         applyZCodeGLM54WindowCorrection,
+		applyMySQL:    applyZCodeGLM54WindowCorrection,
+		applyPostgres: applyZCodeGLM54WindowCorrection,
+	},
+}
+
+// applyZCodeGLM54WindowCorrection raises the stored context window cap the
+// ZCode subscription wrote for GLM-5.4 before the plugin corrected the vendor
+// listing's 500K rule (owner 2026-12-20: the model's window is 1M). Only rows
+// the subscription wrote that still carry the old 500K cap move; a row the
+// person edited to another value stays theirs.
+func applyZCodeGLM54WindowCorrection(ctx context.Context, conn *sql.Conn) error {
+	_, err := conn.ExecContext(ctx, `UPDATE fb_llm_models SET cap_context_window = 1000000 WHERE provider IN ('zcode', 'zcode-start-plan', 'zcode-start-plan-global') AND source IN ('zcode', 'zcode-start-plan', 'zcode-start-plan-global') AND LOWER(model) = 'glm-5.4' AND cap_context_window = 500000`)
+	return err
+}
 
 // migrateStateSchema brings the database behind db to stateSchemaVersion. The
 // whole decision runs inside one IMMEDIATE transaction: taking the write lock

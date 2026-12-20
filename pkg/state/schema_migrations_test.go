@@ -282,10 +282,11 @@ func TestConcurrentFirstMessagesNameTheSessionOnce(t *testing.T) {
 	}
 }
 
-// TestFreshStateSchemaIsAtV0 pins the baseline: a fresh state schema is at
-// stateSchemaVersion (0) whichever engine serves it — SQLite says so in its own
-// PRAGMA, MySQL and PostgreSQL in the version row they are created with.
-func TestFreshStateSchemaIsAtV0(t *testing.T) {
+// TestFreshStateSchemaIsAtCurrentVersion pins the baseline: a fresh state
+// schema is at stateSchemaVersion whichever engine serves it — SQLite says so
+// in its own PRAGMA, MySQL and PostgreSQL in the version row they are created
+// with.
+func TestFreshStateSchemaIsAtCurrentVersion(t *testing.T) {
 	ctx := context.Background()
 	db := openStateDB(t)
 	if dialect := dbx.DialectOf(db); dialect == dbx.SQLite {
@@ -302,6 +303,68 @@ func TestFreshStateSchemaIsAtV0(t *testing.T) {
 	var rows int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM fb_session_model_state`).Scan(&rows); err != nil {
 		t.Fatalf("fresh schema has no fb_session_model_state: %v", err)
+	}
+}
+
+// TestZCodeGLM54WindowCorrectionMigration repairs rows the ZCode subscription
+// wrote with the vendor listing's 500K window (owner 2026-12-20: GLM-5.4's
+// context window is 1M). Only subscription-written rows still carrying the old
+// cap move; a hand row or another value stays unchanged.
+func TestZCodeGLM54WindowCorrectionMigration(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	db, err := Open(ctx, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &LLMModelStore{DB: db}
+	mk := func(provider, model, baseURL, source string, window int64) string {
+		t.Helper()
+		created, err := store.Create(ctx, LLMModel{
+			Provider: provider, Model: model, BaseURL: baseURL, APIPath: "/v1/messages",
+			Source: source, CapContextWindow: &window,
+		})
+		if err != nil {
+			t.Fatalf("create %s/%s: %v", provider, model, err)
+		}
+		return created.ID
+	}
+	bigModel := mk("zcode-start-plan", "GLM-5.4", "https://zcode.test/plan", "zcode-start-plan", 500000)
+	global := mk("zcode-start-plan-global", "GLM-5.4", "https://zcode.test/global", "zcode-start-plan-global", 500000)
+	coding := mk("zcode", "GLM-5.4", "https://zcode.test/coding", "zcode", 500000)
+	otherModel := mk("zcode-start-plan", "GLM-5.3", "https://zcode.test/plan", "zcode-start-plan", 500000)
+	handRow := mk("zhipuai", "glm-5.4", "https://open.bigmodel.test", "", 500000)
+	customWindow := mk("zcode-start-plan", "GLM-5.4", "https://zcode.test/custom", "zcode-start-plan", 250000)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stampSchemaVersion(t, path, 0)
+
+	reopened, err := Open(ctx, path, nil)
+	if err != nil {
+		t.Fatalf("reopen at v0: %v", err)
+	}
+	defer reopened.Close()
+	requireSchemaVersion(ctx, t, reopened, stateSchemaVersion)
+	requireForeignKeysClean(ctx, t, reopened)
+	got := &LLMModelStore{DB: reopened}
+	for _, id := range []string{bigModel, global, coding} {
+		row, err := got.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.CapContextWindow == nil || *row.CapContextWindow != 1000000 {
+			t.Fatalf("%s/%s window = %v, want 1000000", row.Provider, row.Model, row.CapContextWindow)
+		}
+	}
+	for id, want := range map[string]int64{otherModel: 500000, handRow: 500000, customWindow: 250000} {
+		row, err := got.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.CapContextWindow == nil || *row.CapContextWindow != want {
+			t.Fatalf("%s/%s window = %v, want unchanged %d", row.Provider, row.Model, row.CapContextWindow, want)
+		}
 	}
 }
 
@@ -355,8 +418,8 @@ func TestCreateProjectCopiesTheGlobalBatchSandbox(t *testing.T) {
 // asks this before it applies anything — instead of being skipped and leaving
 // that database at the old shape while it claims the new version.
 //
-// stateSchemaMigrations is empty at the v0 baseline; the real-table check below
-// holds every future entry to the rule.
+// stateSchemaMigrations holds real migrations now; the synthetic-table check
+// below holds every future entry to the rule.
 func TestDialectMigrationsMustImplementEveryDialect(t *testing.T) {
 	noop := func(context.Context, *sql.Conn) error { return nil }
 	migrations := []schemaMigration{

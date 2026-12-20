@@ -232,6 +232,7 @@
   "SELECT value_json FROM fb_config WHERE section = ?",
   "SELECT value_json FROM fb_mcp_oauth WHERE project_key = ? AND server_name = ?",
   "UPDATE fb_leases SET expires_at_ms=? WHERE name=? AND holder=?",
+  "UPDATE fb_llm_models SET cap_context_window = 1000000 WHERE provider IN ('zcode', 'zcode-start-plan', 'zcode-start-plan-global') AND source IN ('zcode', 'zcode-start-plan', 'zcode-start-plan-global') AND LOWER(model) = 'glm-5.4' AND cap_context_window = 500000",
   "UPDATE fb_llm_models SET provider=?, model=?, base_url=?, api_path=?, api_key=?, params_json=?,\n\t\tcap_images=?, cap_pdf=?, cap_video=?, cap_audio=?, cap_reasoning=?, cap_reasoning_off=?,\n\t\tcap_efforts_json=?, cap_default_effort=?, cap_context_window=?, cap_max_output=?,\n\t\tsource=?, source_plan=?, url_verbatim=?, subagent_allowed=?, catalog_provider=?, updated_at=? WHERE id=?",
   "UPDATE fb_llm_models SET subagent_allowed=?, updated_at=? WHERE id=?",
   "UPDATE fb_memory_jobs SET lease_until=? WHERE kind=? AND job_key=? AND agent_id=? AND status=? AND ownership_token=?",

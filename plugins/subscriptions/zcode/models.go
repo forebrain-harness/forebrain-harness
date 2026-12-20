@@ -701,28 +701,53 @@ func fetchModelsFor(ctx context.Context, env subscription.Env, store credentialS
 	return resolveModelsFor(document, providerID)
 }
 
+// modelWindowCorrections raises the context windows the vendor provider
+// document understates. owner 2026-12-20: the document's `.*glm-5\.4.*` rule
+// caps GLM-5.4 at 500K while the model's context window is 1M (the shipped
+// catalog states 1M for zhipuai/glm-5.4). The correction never lowers a window
+// the document reports higher, and it is applied to the live resolution and
+// the shipped fallback alike so every surface offers the same effective row.
+var modelWindowCorrections = map[string]int64{
+	"GLM-5.4": 1000000,
+}
+
+// applyModelWindowCorrections lays the local window corrections over a model
+// list in place.
+func applyModelWindowCorrections(models []zcodeModel) []zcodeModel {
+	for i := range models {
+		for id, window := range modelWindowCorrections {
+			if strings.EqualFold(strings.TrimSpace(models[i].ID), id) && window > models[i].ContextWindow {
+				models[i].ContextWindow = window
+			}
+		}
+	}
+	return models
+}
+
 // EffectiveModels answers the effective model list.
 //
 // A machine without a sign-in has no client configuration to ask, so it gets
 // the shipped table. A live refresh that fails falls back to the same table,
-// whose rows say they came from it: the console stays the authority.
+// whose rows say they came from it: the console stays the authority. The local
+// window corrections apply to both paths.
 func EffectiveModels(ctx context.Context, env subscription.Env) []zcodeModel {
 	resolution, err := fetchModels(ctx, env)
 	if err != nil {
-		return staticZcodeModels()
+		return applyModelWindowCorrections(staticZcodeModels())
 	}
-	return resolution.Models
+	return applyModelWindowCorrections(resolution.Models)
 }
 
 // EffectiveStartPlanModels answers the Start Plan's effective model list.
 //
 // It is the same document read for the family's own provider rule, with
 // the same fallback: a machine that cannot reach the vendor still sees the
-// models the plan holds, marked as coming from the shipped table.
+// models the plan holds, marked as coming from the shipped table. The local
+// window corrections apply to both paths.
 func EffectiveStartPlanModels(ctx context.Context, env subscription.Env, family *startPlanFamily) []zcodeModel {
 	resolution, err := fetchModelsFor(ctx, env, family.account.store, family.ruleID)
 	if err != nil {
-		return staticStartPlanModels()
+		return applyModelWindowCorrections(staticStartPlanModels())
 	}
-	return resolution.Models
+	return applyModelWindowCorrections(resolution.Models)
 }

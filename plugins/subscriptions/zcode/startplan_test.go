@@ -42,8 +42,10 @@ import (
 // gives the family its image, video and PDF; the `.*GLM-5\.2.*` and
 // `.*GLM-5-Turbo.*` rules take them back; the `.*glm-5\.3.*` rule takes them
 // back for GLM-5.3-Flash and the `.*glm-5\.3-flash.*` rule gives them back
-// for that one model; the `.*glm-5\.4.*` rule sets the 500,000 window GLM-5.4
-// has. The provider site's rules then turn image and video on for every model
+// for that one model; the `.*glm-5\.4.*` rule sets the 500,000 window the raw
+// document resolves to (the effective list raises GLM-5.4 to 1M through
+// modelWindowCorrections, owner 2026-12-20). The provider site's rules then
+// turn image and video on for every model
 // on the Start Plan's endpoint, and turn the native web search and the
 // mid-conversation system on for every model there too.
 const startPlanDocument = `{
@@ -2124,6 +2126,9 @@ func TestStartPlanTheOffersCarryThePlansOwnFacts(t *testing.T) {
 	}
 	if !offers[0].Default {
 		t.Error("the first model is not the default")
+	}
+	if got := offers[0].ContextWindow; got != 1000000 {
+		t.Errorf("GLM-5.4 context window = %d, want 1000000", got)
 	}
 	for _, offer := range offers {
 		if offer.MaxOutputTokens == 0 {

@@ -216,6 +216,9 @@ func TestPluginOffersListThePlannedModels(t *testing.T) {
 			t.Errorf("%s: the offer does not say it came from the shipped table", id)
 		}
 	}
+	if got := byModel["GLM-5.4"].ContextWindow; got != 1000000 {
+		t.Errorf("GLM-5.4 context window = %d, want 1000000", got)
+	}
 	if !byModel[defaultModelID].Default {
 		t.Errorf("%s is not the default row", defaultModelID)
 	}
