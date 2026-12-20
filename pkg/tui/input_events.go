@@ -75,7 +75,13 @@ const (
 	hotkeyAgentStopAll       inputHotkey = "agent_stop_all"
 	hotkeyRosterStop         inputHotkey = "roster_stop"
 	hotkeyJumpToBottom       inputHotkey = "jump_to_bottom"
-	hotkeyRedraw             inputHotkey = "redraw"
+	// hotkeyAnchorPrev / hotkeyAnchorNext are Alt+↑ / Alt+↓: jump to the
+	// previous / next session anchor in the transcript on screen (plan 549).
+	hotkeyAnchorPrev inputHotkey = "anchor_prev"
+	hotkeyAnchorNext inputHotkey = "anchor_next"
+	// hotkeyOpenAnchors is Ctrl+O: toggle the session-anchor list panel.
+	hotkeyOpenAnchors inputHotkey = "open_anchors"
+	hotkeyRedraw      inputHotkey = "redraw"
 	// hotkeyCopySelection is Ctrl+C pressed while text is selected: it copies
 	// the selection instead of clearing the draft or interrupting.
 	hotkeyCopySelection inputHotkey = "copy_selection"
@@ -588,6 +594,7 @@ const (
 
 // CSI-u modifier bits, less the report's own +1.
 const (
+	keyReportAlt   = 1 << 1
 	keyReportCtrl  = 1 << 2
 	keyReportSuper = 1 << 3
 )
@@ -645,6 +652,30 @@ func isCtrlEndSequence(seq []byte) bool {
 	return bytes.Equal(seq, []byte{0x1b, '[', '1', ';', '5', 'F'}) ||
 		bytes.Equal(seq, []byte{0x1b, '[', '1', ';', '5', '~'}) ||
 		bytes.Equal(seq, []byte{0x1b, '[', '4', ';', '5', '~'})
+}
+
+// altArrowDirection reports Alt+Up (-1) or Alt+Down (+1), and 0 for every
+// other sequence. xterm-style terminals send ESC [ 1 ; 3 A/B (modifier 3 =
+// Alt+1); the kitty keyboard protocol's CSI-u report for the arrows names
+// them by functional code (57352 up, 57353 down) with the same Alt bit.
+func altArrowDirection(seq []byte) int {
+	switch {
+	case bytes.Equal(seq, []byte{0x1b, '[', '1', ';', '3', 'A'}):
+		return -1
+	case bytes.Equal(seq, []byte{0x1b, '[', '1', ';', '3', 'B'}):
+		return 1
+	}
+	code, mods, ok := parseKeyReport(seq)
+	if !ok || mods&keyReportAlt == 0 || mods&^keyReportAlt != 0 {
+		return 0
+	}
+	switch code {
+	case 57352:
+		return -1
+	case 57353:
+		return 1
+	}
+	return 0
 }
 
 func clearRawInputLine(out io.Writer) {
@@ -1543,6 +1574,15 @@ func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty raw
 							ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyJumpToBottom}
 							continue
 						}
+						if direction := altArrowDirection(pendingEscape); direction != 0 {
+							pendingEscape = pendingEscape[:0]
+							if direction < 0 {
+								ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyAnchorPrev}
+							} else {
+								ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyAnchorNext}
+							}
+							continue
+						}
 						if bytes.Equal(pendingEscape, []byte{0x1b, '[', '2', '0', '0', '~'}) {
 							pendingEscape = pendingEscape[:0]
 							collectingPaste = true
@@ -1780,14 +1820,14 @@ func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty raw
 					if len(pendingUTF8) > 0 && b < 0x80 {
 						pendingUTF8 = pendingUTF8[:0]
 					}
-					if composerReadOnly.Load() && b != 0x1b && b != 0x03 {
+					if composerReadOnly.Load() && b != 0x1b && b != 0x03 && b != 0x0f {
 						// Nothing typed reaches a read-only composer, and nothing
 						// typed shows up in it either: the bytes are dropped before
 						// they can join the line buffer or a pending escape.
 						pendingUTF8 = pendingUTF8[:0]
 						continue
 					}
-					if uiPanelActive.Load() && b != 0x1b && b != 0x03 && b != '\t' {
+					if uiPanelActive.Load() && b != 0x1b && b != 0x03 && b != '\t' && b != 0x0f {
 						// A slash panel is the key target: Enter confirms its
 						// row, and nothing typed enters the line buffer — text
 						// typed behind a panel would otherwise surface in the
@@ -1863,6 +1903,13 @@ func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty raw
 						// terminal that redrew itself) this re-aligns it.
 						flushBeforeHotkey()
 						ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyRedraw}
+					case 0x0f:
+						// Ctrl+O toggles the session-anchor list (plan 549). It is
+						// navigation, not typing, so the reader lets it past the
+						// read-only and panel-open gates above; the panel key handler
+						// closes an open anchors list on it.
+						flushBeforeHotkey()
+						ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyOpenAnchors}
 					case 0x09:
 						if pasted := pasteBurst.flushBeforeModifiedInput(); pasted != "" {
 							previous := cloneRunes(line)

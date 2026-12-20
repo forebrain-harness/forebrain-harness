@@ -1816,6 +1816,12 @@ func handleBlockingSlashInput(session Session, renderer *Renderer, state *stream
 			renderComposerWithState(renderer, state)
 		case hotkeyJumpToBottom:
 			renderer.ViewportJumpToBottom()
+		case hotkeyAnchorPrev:
+			renderer.ViewportStepAnchor(-1)
+		case hotkeyAnchorNext:
+			renderer.ViewportStepAnchor(1)
+		case hotkeyOpenAnchors:
+			openAnchorsPanel(renderer, state)
 		case hotkeyRedraw:
 			renderer.ForceRepaint()
 		}
@@ -2941,9 +2947,26 @@ func (s *streamState) handleMouse(renderer *Renderer, ev inputEvent) {
 
 // applyPanelAction acts on what a click on the panel's own clickable region
 // names: the peers panel opens or closes the recent-write list of the agent
-// the hit carried (owner 2026-12-12).
+// the hit carried (owner 2026-12-12); the session-anchor list jumps to the
+// clicked row's anchor and closes (plan 549).
 func (s *streamState) applyPanelAction(renderer *Renderer, action string) {
-	if s == nil || s.panel == nil || s.panel.kind != "peers" {
+	if s == nil || s.panel == nil {
+		return
+	}
+	if s.panel.kind == "anchors" {
+		// A click on an anchor row jumps there and closes the list, the same
+		// outcome Enter on the row has. A view switch while the list was open
+		// leaves the row's index naming another view's anchor, so it closes
+		// without jumping.
+		idx, ok := parseAnchorJumpAction(action)
+		if ok && renderer != nil && s.panel.anchorsView == renderer.ActiveView() {
+			renderer.ViewportJumpToAnchor(idx)
+		}
+		closeUIPanel(renderer, s)
+		renderComposerWithState(renderer, s)
+		return
+	}
+	if s.panel.kind != "peers" {
 		return
 	}
 	action = strings.TrimSpace(action)
@@ -3744,7 +3767,7 @@ func renderDeliveredSteerMessages(renderer *Renderer, delivered []ComposerSubmis
 	}
 	for _, submission := range delivered {
 		if text := submissionTranscriptText(submission); text != "" {
-			renderer.RenderFrame(Frame{Kind: FrameUser, Title: "you", Content: text, Final: true})
+			renderer.RenderFrame(Frame{Kind: FrameUser, Title: "you", Content: text, Final: true, Anchor: true})
 		}
 	}
 }
@@ -4886,7 +4909,7 @@ func executeComposerSubmission(ctx context.Context, sigCh <-chan os.Signal, even
 	if !preserveComposer {
 		state.resetComposerForActiveRunDraft()
 	}
-	renderer.RenderFrame(Frame{Kind: FrameUser, Title: "you", Content: displayText, Final: true, turn: foreground})
+	renderer.RenderFrame(Frame{Kind: FrameUser, Title: "you", Content: displayText, Final: true, turn: foreground, Anchor: true})
 	// preserveComposer marks an automatically chained continuation (a
 	// queued/pending submission nextAutomaticSubmission replays right after
 	// the previous turn ended) rather than a fresh user action, so it must
@@ -5833,7 +5856,7 @@ func handleActiveRunInput(ctx context.Context, session Session, renderer *Render
 			state.composer.Text = text
 			state.composer.DraftText = text
 			state.composer.SlashOverlay = nil
-			renderer.RenderFrame(Frame{Kind: FrameUser, Title: "you", Content: text, Final: true})
+			renderer.RenderFrame(Frame{Kind: FrameUser, Title: "you", Content: text, Final: true, Anchor: true})
 			go func(line string) {
 				if err := session.RunSurfaceShellCommand(ctx, state.sessionID, "tui", line); err != nil && !errors.Is(err, context.Canceled) {
 					renderer.PrintError(err)
@@ -6493,6 +6516,21 @@ func handleIdleHotkey(ctx context.Context, session Session, renderer *Renderer, 
 	case hotkeyJumpToBottom:
 		renderer.ViewportJumpToBottom()
 		return true
+	case hotkeyAnchorPrev:
+		// Alt+↑ / Alt+↓ step the view's session anchors (plan 549). While any
+		// panel is open its key handler owns the keys, so this runs only with
+		// the transcript as the target.
+		state.agentControlPrefixArmed = false
+		renderer.ViewportStepAnchor(-1)
+		return true
+	case hotkeyAnchorNext:
+		state.agentControlPrefixArmed = false
+		renderer.ViewportStepAnchor(1)
+		return true
+	case hotkeyOpenAnchors:
+		state.agentControlPrefixArmed = false
+		openAnchorsPanel(renderer, state)
+		return true
 	case hotkeyRedraw:
 		// Also reached mid-run: the active-run hotkey chain falls through to
 		// here for every hotkey it does not consume itself.
@@ -6857,7 +6895,7 @@ const uiPanelPageRows = 10
 // notifications keep flowing (so the transcript above keeps streaming), and
 // the panel yields the moment an approval or question needs the composer area.
 type uiPanel struct {
-	kind string // "status" | "mcp" | "lsp" | "peers" | "processes"
+	kind string // "status" | "mcp" | "lsp" | "peers" | "processes" | "anchors"
 	tab  int    // status: 0 = Status, 1 = Usage
 	// peers are the "peers" panel's rows: the roster the last change delivered,
 	// updated in place when another one arrives, so the panel and the footer's
@@ -6904,6 +6942,16 @@ type uiPanel struct {
 	btw       *btwPanelState
 	session   panelSession
 	sessionID string
+	// anchors is the session-anchor list's snapshot (kind "anchors"): the
+	// view's anchors as they were when the panel opened — excerpts derived
+	// then, never per paint — with cursor indexing them. Only the titles and
+	// the selection are read from it; a jump resolves against the renderer's
+	// current paint by the same index. anchorsView is the view that snapshot
+	// was taken from: a click on a subagent card while the list is open
+	// switches views, and an index of the old view means nothing in the new
+	// one, so a mismatched list closes without jumping.
+	anchors     []anchorEntry
+	anchorsView string
 }
 
 // panelAuthFlow is one OAuth flow started from the panel.
@@ -7075,6 +7123,35 @@ func openPeerTreePanel(renderer *Renderer, state *streamState) {
 	drawUIPanel(renderer, state)
 }
 
+// openAnchorsPanel opens the session-anchor list (Ctrl+O, plan 549): one
+// selectable row per anchor of the view on screen, the cursor on the
+// highlighted anchor (the navigation cursor when set, else the reading-line
+// one). Like the peers panel it is composer state, never a modal — the
+// transcript keeps streaming above it — and it is a no-op when another
+// panel is open, a modal owns the input, or the view has no anchors.
+func openAnchorsPanel(renderer *Renderer, state *streamState) {
+	if renderer == nil || state == nil || state.panel != nil || interactiveInputPauseDepth.Load() > 0 {
+		return
+	}
+	entries := renderer.AnchorEntries()
+	if len(entries) == 0 {
+		return
+	}
+	cursor := renderer.HighlightedAnchorIndex()
+	if cursor < 0 || cursor >= len(entries) {
+		cursor = 0
+	}
+	setUIPanelActive(true)
+	state.panel = &uiPanel{
+		kind:        "anchors",
+		anchors:     entries,
+		anchorsView: renderer.ActiveView(),
+		cursor:      cursor,
+		top:         true,
+	}
+	drawUIPanel(renderer, state)
+}
+
 // refreshInventory rebuilds the mcp panel's data from the session. Building it
 // never waits on the MCP startup, so the main loop calls it before every draw.
 func (panel *uiPanel) refreshInventory() {
@@ -7138,6 +7215,13 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 		return true
 	}
 	switch ev.hotkey {
+	case hotkeyOpenAnchors:
+		// Ctrl+O toggles the list: an open anchors list closes, any other
+		// panel keeps the key as an ignored no-op.
+		if panel.kind == "anchors" {
+			return false
+		}
+		return true
 	case hotkeyEscapeInterrupt:
 		// Esc returns to the previous level and closes only at the top.
 		return panel.back()
@@ -7192,6 +7276,16 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 		}
 		return true
 	case hotkeyPanelAccept:
+		if panel.kind == "anchors" {
+			// Jump only while the list still describes the view on screen:
+			// a view switch under an open list leaves its index naming
+			// another view's anchor, so the list just closes.
+			if renderer != nil && panel.anchorsView == renderer.ActiveView() &&
+				panel.cursor >= 0 && panel.cursor < len(panel.anchors) {
+				renderer.ViewportJumpToAnchor(panel.cursor)
+			}
+			return false // the list closes once the jump is made (or is stale)
+		}
 		if panel.kind == "btw" {
 			panelAcceptBtw(renderer, panel)
 			return true
@@ -7390,7 +7484,21 @@ const (
 	panelProcessStop    panelRowAction = "process-stop"
 	panelProcessConfirm panelRowAction = "process-confirm"
 	panelProcessCancel  panelRowAction = "process-cancel"
+
+	// panelAnchorJump is a row of the Ctrl+O session-anchor list (plan 549):
+	// its value is the anchor's index.
+	panelAnchorJump panelRowAction = "anchor-jump"
 )
+
+// anchorsPanelRows is the session-anchor list's rows: one per anchor in
+// transcript order; value is the anchor's index.
+func anchorsPanelRows(panel *uiPanel) []panelRow {
+	rows := make([]panelRow, 0, len(panel.anchors))
+	for i, a := range panel.anchors {
+		rows = append(rows, panelRow{label: a.title, action: panelAnchorJump, value: strconv.Itoa(i)})
+	}
+	return rows
+}
 
 // processPanelLogLines is the /processes panel's log tail request: the engine's
 // default line count, bounded to 2000 lines and 64 KiB by the engine itself.
@@ -7567,6 +7675,9 @@ func panelSelectableRows(panel *uiPanel) []panelRow {
 	}
 	if panel.kind == "btw" {
 		return btwPanelRows(panel)
+	}
+	if panel.kind == "anchors" {
+		return anchorsPanelRows(panel)
 	}
 	if panel.inv == nil {
 		return nil

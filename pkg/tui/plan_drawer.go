@@ -446,6 +446,9 @@ const (
 	hoverTargetProgress
 	hoverTargetClose
 	hoverTargetPeerCount
+	// hoverTargetAnchor is the session-anchor rail tick on the history
+	// region's right edge: the pointer highlights that tick (plan 549).
+	hoverTargetAnchor
 )
 
 // latestPlanFrameLocked returns the newest plan frame of the view that is on

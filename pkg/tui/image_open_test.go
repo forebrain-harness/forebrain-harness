@@ -624,12 +624,13 @@ func TestDoubleClickSelectsTheWordItsFirstPressPointedAt(t *testing.T) {
 	r.ViewportSelectEnd(col, row)
 }
 
-// TestCtrlOIsUnboundAndNeverEntersTheComposer pins the retirement of the
-// open-image hotkey. Ctrl+O (0x0f) is now an ordinary C0 byte the reader drops:
-// it must produce no hotkey and reach neither the composer draft nor a
-// submitted line. A bare 'o' still types an 'o' — that half of the old
-// regression guard is what keeps the key from being re-bound to a letter.
-func TestCtrlOIsUnboundAndNeverEntersTheComposer(t *testing.T) {
+// TestCtrlOEmitsOpenAnchorsHotkeyAndNeverEntersTheComposer pins that Ctrl+O
+// (0x0f) is the session-anchor toggle (plan 549), never the retired
+// open-image hotkey and never typing: the reader emits exactly one
+// hotkeyOpenAnchors and reaches neither the composer draft nor a submitted
+// line. A bare 'o' still types an 'o' — that half of the old regression
+// guard is what keeps the key from being re-bound to a letter.
+func TestCtrlOEmitsOpenAnchorsHotkeyAndNeverEntersTheComposer(t *testing.T) {
 	collect := func(write func(w io.Writer)) []inputEvent {
 		t.Helper()
 		drainInteractiveInputSeedQueue()
@@ -656,13 +657,17 @@ func TestCtrlOIsUnboundAndNeverEntersTheComposer(t *testing.T) {
 		return got
 	}
 
+	var hotkeys []inputEvent
 	for _, ev := range collect(func(w io.Writer) { _, _ = w.Write([]byte{0x0f}) }) {
 		switch ev.kind {
 		case inputEventHotkey:
-			t.Fatalf("Ctrl+O is unbound but produced hotkey %q", ev.hotkey)
+			hotkeys = append(hotkeys, ev)
 		case inputEventDraft, inputEventLine:
 			t.Fatalf("Ctrl+O must not reach the composer, got %+v", ev)
 		}
+	}
+	if len(hotkeys) != 1 || hotkeys[0].hotkey != hotkeyOpenAnchors {
+		t.Fatalf("Ctrl+O must emit exactly hotkeyOpenAnchors, got %+v", hotkeys)
 	}
 
 	drafted := false

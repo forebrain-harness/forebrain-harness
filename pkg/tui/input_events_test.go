@@ -175,6 +175,108 @@ func TestReadRawInputEventsEmitsShiftLeftEditLastQueuedHotkey(t *testing.T) {
 	_ = w.Close()
 }
 
+func TestAltArrowDirection(t *testing.T) {
+	cases := []struct {
+		name string
+		seq  []byte
+		want int
+	}{
+		{"xterm-alt-up", []byte{0x1b, '[', '1', ';', '3', 'A'}, -1},
+		{"xterm-alt-down", []byte{0x1b, '[', '1', ';', '3', 'B'}, 1},
+		{"kitty-alt-up", []byte("\x1b[57352;3u"), -1},
+		{"kitty-alt-down", []byte("\x1b[57353;3u"), 1},
+		{"plain-up", []byte{0x1b, '[', 'A'}, 0},
+		{"plain-down", []byte{0x1b, '[', 'B'}, 0},
+		{"shift-up", []byte{0x1b, '[', '1', ';', '2', 'A'}, 0},
+		{"empty", nil, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := altArrowDirection(tc.seq); got != tc.want {
+				t.Fatalf("altArrowDirection(%q) = %d, want %d", tc.seq, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadRawInputEventsAltArrowEmitsAnchorHotkeys(t *testing.T) {
+	cases := []struct {
+		name string
+		seq  []byte
+		want inputHotkey
+	}{
+		{"xterm-alt-up", []byte{0x1b, '[', '1', ';', '3', 'A'}, hotkeyAnchorPrev},
+		{"xterm-alt-down", []byte{0x1b, '[', '1', ';', '3', 'B'}, hotkeyAnchorNext},
+		{"kitty-alt-up", []byte("\x1b[57352;3u"), hotkeyAnchorPrev},
+		{"kitty-alt-down", []byte("\x1b[57353;3u"), hotkeyAnchorNext},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatalf("pipe error: %v", err)
+			}
+			defer r.Close()
+
+			events := readRawInputEvents(ctx, r, io.Discard, stubRawInputController{}, nil)
+			if _, err := w.Write(tc.seq); err != nil {
+				t.Fatalf("write sequence: %v", err)
+			}
+			ev := nextNonDraftEvent(t, events)
+			if ev.kind != inputEventHotkey || ev.hotkey != tc.want {
+				t.Fatalf("expected hotkey %q, got %#v", tc.want, ev)
+			}
+			_ = w.Close()
+		})
+	}
+}
+
+func TestReadRawInputEventsCtrlOEmitsOpenAnchorsHotkey(t *testing.T) {
+	readCtrlO := func(t *testing.T) inputEvent {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("pipe error: %v", err)
+		}
+		defer r.Close()
+
+		events := readRawInputEvents(ctx, r, io.Discard, stubRawInputController{}, nil)
+		if _, err := w.Write([]byte{0x0f}); err != nil {
+			t.Fatalf("write ctrl-o: %v", err)
+		}
+		ev := nextNonDraftEvent(t, events)
+		_ = w.Close()
+		return ev
+	}
+
+	t.Run("plain", func(t *testing.T) {
+		ev := readCtrlO(t)
+		if ev.kind != inputEventHotkey || ev.hotkey != hotkeyOpenAnchors {
+			t.Fatalf("Ctrl+O = %#v, want hotkeyOpenAnchors", ev)
+		}
+	})
+	t.Run("panel open", func(t *testing.T) {
+		setUIPanelActive(true)
+		t.Cleanup(func() { setUIPanelActive(false) })
+		ev := readCtrlO(t)
+		if ev.kind != inputEventHotkey || ev.hotkey != hotkeyOpenAnchors {
+			t.Fatalf("Ctrl+O with a panel open = %#v, want hotkeyOpenAnchors", ev)
+		}
+	})
+	t.Run("read-only composer", func(t *testing.T) {
+		composerReadOnly.Store(true)
+		t.Cleanup(func() { composerReadOnly.Store(false) })
+		ev := readCtrlO(t)
+		if ev.kind != inputEventHotkey || ev.hotkey != hotkeyOpenAnchors {
+			t.Fatalf("Ctrl+O with a read-only composer = %#v, want hotkeyOpenAnchors", ev)
+		}
+	})
+}
+
 func TestReadRawInputEventsAltEnterInsertsNewline(t *testing.T) {
 	for name, seq := range map[string][]byte{
 		"esc-cr": {0x1b, '\r'},

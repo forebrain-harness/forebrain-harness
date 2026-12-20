@@ -568,6 +568,19 @@ type Renderer struct {
 	// vpOverlayHits are the clickable regions the last paint drew in the
 	// overlay, in the overlay's own lines and columns (owner 2026-12-12).
 	vpOverlayHits []panelHit
+	// vpAnchors are the active view's session anchors as the last paint laid
+	// them out (plan 549); vpActiveAnchor is the reading-line anchor among
+	// them (-1 when none), vpAnchorCursor the navigation cursor a click, a
+	// list pick or an Alt+↑/↓ step set (-1 when none — the highlight then
+	// follows the reading line), and vpAnchorHits the rail cells that paint
+	// drew — click, press and hover resolve through shownScreen against
+	// these. vpHoverAnchor is the anchor index under the pointer while
+	// vpControlHover == hoverTargetAnchor, else -1.
+	vpAnchors      []anchorEntry
+	vpActiveAnchor int
+	vpAnchorCursor int
+	vpAnchorHits   []shownAnchor
+	vpHoverAnchor  int
 	// vpHoverProgress names the transcript token the pointer is on, as the
 	// paint that showed it named it. A repaint resolves the highlight against
 	// this name, not the screen index, so a streamed delta that scrolls the
@@ -777,7 +790,7 @@ func newRendererAt(out io.Writer, err io.Writer, cwd string) *Renderer {
 	if err == nil {
 		err = out
 	}
-	return &Renderer{out: out, err: err, cwd: cwd, projectType: state.ProjectTypeCoding, vpHoverRow: -1, selectStartRow: -1, selectEndRow: -1, selectStartCol: -1, selectEndCol: -1, publishedComposerSelection: [2]int{-1, -1}, overlayFocusRow: -1, copyOnSelect: true}
+	return &Renderer{out: out, err: err, cwd: cwd, projectType: state.ProjectTypeCoding, vpHoverRow: -1, selectStartRow: -1, selectEndRow: -1, selectStartCol: -1, selectEndCol: -1, publishedComposerSelection: [2]int{-1, -1}, overlayFocusRow: -1, copyOnSelect: true, vpHoverAnchor: -1, vpActiveAnchor: -1, vpAnchorCursor: -1}
 }
 
 // OutputWriter returns a writer that puts status text on screen through the
@@ -8628,6 +8641,8 @@ func buildUIPanel(panel *uiPanel, spinner string, width int) slashPanel {
 		buildPeersPanel(b, panel, width)
 	case "processes":
 		buildProcessesPanel(b, panel)
+	case "anchors":
+		buildAnchorsPanel(b, panel, width)
 	case "btw":
 		buildBtwPanel(b, panel, spinner, width)
 	}
@@ -8666,6 +8681,31 @@ func buildPeersPanel(b *panelBuilder, panel *uiPanel, width int) {
 		}
 	}
 	b.hint("Esc to close PgUp/PgDn to scroll")
+}
+
+// buildAnchorsPanel is the Ctrl+O session-anchor list: one selectable row per
+// anchor with a footer counting where the cursor is. Rows are clickable
+// through the overlay hit table, so a mouse click jumps the way Enter does.
+func buildAnchorsPanel(b *panelBuilder, panel *uiPanel, width int) {
+	b.title("Session anchors")
+	if len(panel.anchors) == 0 {
+		b.text(panelIndent, "No prompts in this view yet", nil)
+		b.hint("Esc to close")
+		return
+	}
+	cursor := panel.cursor
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor >= len(panel.anchors) {
+		cursor = len(panel.anchors) - 1
+	}
+	b.subtitle(fmt.Sprintf("Prompt %d of %d", cursor+1, len(panel.anchors)))
+	for i, a := range panel.anchors {
+		b.selectable(i == cursor, "", a.title)
+		b.hit(0, width, anchorJumpAction(i))
+	}
+	b.hint("Enter jump ↑/↓ select Esc close")
 }
 
 // peerListPanelRows turns the same-tree roster into the card's rows: the

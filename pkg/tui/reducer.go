@@ -182,6 +182,12 @@ type Frame struct {
 	// them; it rides the FrameDeliverables frame so a row can end in its net
 	// +N -N. Read-only facts for the group's rows, never drawn on their own.
 	TurnDiffs []event.TurnDiffFile
+	// Anchor marks a FrameUser frame as a session anchor — a message the
+	// person themselves sent (a submitted prompt, a steer, a queued follow-up
+	// or a "!" shell line). Peer messages, subagent prompts and every other
+	// frame leave it false. The rail, the list panel and Alt+↑/↓ read it
+	// (plan 549).
+	Anchor bool
 }
 
 // TransportRetryStatus is the network retry an agent is waiting on, read by
@@ -1933,6 +1939,7 @@ func (r *Reducer) Reduce(msg any) EventResult {
 			RunID:   strings.TrimSpace(m.RunID),
 			AgentID: agentID,
 			Final:   true,
+			Anchor:  strings.TrimSpace(m.Origin) == "",
 		}
 		if drawn, ok := peerOriginCard(m.Origin, text); ok {
 			frame = Frame{
@@ -2442,7 +2449,9 @@ func (r *Reducer) reduceMessage(msg Message) []Frame {
 		})
 	case MsgKindUser:
 		buf := r.agentBuf("")
-		return r.withFlushedBuffers(buf, r.buildFrame(FrameUser, "you", msg), msg.Timestamp)
+		frame := r.buildFrame(FrameUser, "you", msg)
+		frame.Anchor = true
+		return r.withFlushedBuffers(buf, frame, msg.Timestamp)
 	case MsgKindTool:
 		// The hidden calls' facts are collected first, before any card
 		// decision can drop them: a delivered call hands its rows to the
@@ -5717,6 +5726,20 @@ func (r *Renderer) paintViewportLocked() {
 	activeVM.spinnerPhase = r.spinnerPhase
 	vr := renderViewport(activeVM, historyWidth, bodyHeight, offset, r.diffTheme, r.cwd)
 	r.vpLastRender = vr
+	// The anchors are layout facts only (block id, start row, row count):
+	// the excerpts are derived when the Ctrl+O list opens (Step 2), never
+	// here — this paint runs on every streamed delta, working tick, caret
+	// blink and hover. The navigation cursor survives a paint only while
+	// it still names the same block at the same index (an appended anchor
+	// leaves it alone; a replay reset or a prepended page drops it).
+	anchors := anchorsFromView(activeVM, vr)
+	if r.vpAnchorCursor >= 0 && (r.vpAnchorCursor >= len(anchors) ||
+		r.vpAnchorCursor >= len(r.vpAnchors) ||
+		anchors[r.vpAnchorCursor].blockID != r.vpAnchors[r.vpAnchorCursor].blockID) {
+		r.vpAnchorCursor = -1
+	}
+	r.vpAnchors = anchors
+	r.vpActiveAnchor = activeAnchorIndex(anchorRowsOf(anchors), vr.firstRow+bodyHeight/2)
 	r.kickDrawerWarmerLocked()
 	r.vpScrollOffset = vr.firstRow
 	r.vpLastComposer = composer
@@ -5828,6 +5851,45 @@ func (r *Renderer) paintViewportLocked() {
 	// The paint's own slice, not the previous one scrubbed in place: a kept
 	// screen still answers events against the tokens it drew.
 	r.vpHistoryProgress = historyProgress
+	// The session-anchor rail (plan 549): one tick on the right-padding column
+	// of each on-screen prompt card, addressed with a CUP exactly like the
+	// floating jump control, so the transcript keeps its width and wrapping.
+	// Two anchors are the minimum for a rail to help; a short body or a very
+	// narrow history region leaves it off. The active tick is the highlighted
+	// anchor — the navigation cursor when one is set, else the reading line.
+	railCol := rowWidth - 1
+	railOn := len(anchors) >= 2 && bodyHeight >= 8 && rowWidth >= 30
+	highlighted := r.highlightedAnchorLocked()
+	hoverAnchor := -1
+	if r.vpControlHover == hoverTargetAnchor {
+		hoverAnchor = r.vpHoverAnchor
+	}
+	var anchorHits []shownAnchor
+	if railOn {
+		for i, a := range anchors {
+			screenRow := a.row - vr.firstRow
+			if screenRow < 0 || screenRow >= bodyHeight {
+				continue
+			}
+			glyph, color := "▏", "245"
+			switch {
+			case i == hoverAnchor && i == highlighted:
+				glyph, color = "█", "141"
+			case i == hoverAnchor:
+				glyph, color = "█", "255"
+			case i == highlighted:
+				glyph, color = "▌", "141"
+			}
+			rows[screenRow] += fmt.Sprintf("\x1b[%d;%dH\x1b[38;5;%sm%s\x1b[0m", screenRow+1, railCol+1, color, glyph)
+			hit := shownAnchor{index: i, span: screenSpan{row: screenRow, startCol: railCol - 1, endCol: railCol + 1}}
+			if n := len(anchorHits); n > 0 && anchorHits[n-1].span.row == screenRow {
+				anchorHits[n-1] = hit // two anchors on one row: the later keeps the tick
+				continue
+			}
+			anchorHits = append(anchorHits, hit)
+		}
+	}
+	r.vpAnchorHits = anchorHits
 	// When the user has scrolled away from the newest transcript rows, float a
 	// compact clickable control over the last body row. It intentionally does
 	// not consume layout height, so showing it cannot move the transcript or the
@@ -6327,6 +6389,11 @@ func (r *Renderer) setActiveViewLocked(agentID string) {
 		r.vpNewMessages = 0
 	}
 	r.vpHoverRow = -1
+	r.vpAnchorCursor = -1
+	if r.vpControlHover == hoverTargetAnchor {
+		r.vpControlHover = hoverTargetNone
+		r.vpHoverAnchor = -1
+	}
 	r.selectClearLocked()
 	r.paintViewportLocked()
 }
@@ -7110,6 +7177,7 @@ func (r *Renderer) scrollViewportLocked(delta int, scrollOverlay bool) {
 			next = maxOffset
 		}
 		r.vpScrollOffset = next
+		r.vpAnchorCursor = -1
 		r.vpFollow = next >= maxOffset
 		if r.vpFollow {
 			// Scrolling back down to the newest rows counts as reading them.
@@ -7232,6 +7300,18 @@ func (r *Renderer) viewportClickToggleAt(col, row int, at time.Time) (bool, bool
 		r.mu.Unlock()
 		return changed, false
 	}
+	if s.view == r.activeView {
+		if idx := s.anchorAt(col, row); idx >= 0 {
+			// A click on a rail tick is that anchor's: it jumps like the keyboard
+			// and acts on nothing beneath. It also ends any multi-click sequence.
+			r.lastClickTime = time.Time{}
+			r.lastClickCol, r.lastClickRow = -1, -1
+			r.clickCount = 0
+			r.jumpToAnchorLocked(idx)
+			r.mu.Unlock()
+			return true, false
+		}
+	}
 	if s.jumpButton.contains(col, row) {
 		r.jumpToBottomLocked()
 		r.mu.Unlock()
@@ -7320,6 +7400,13 @@ func (r *Renderer) viewportHoverAt(col, row int, at time.Time) {
 	}
 	s := r.screenAtLocked(at)
 	target := controlHoverTarget(s, col, row)
+	anchorIdx := -1
+	if s.view == r.activeView {
+		if idx := s.anchorAt(col, row); idx >= 0 {
+			target = hoverTargetAnchor
+			anchorIdx = idx
+		}
+	}
 	hoverRow := -1
 	if target == hoverTargetNone && !(s.drawerOpen && col >= s.drawerLeft && row < s.bodyHeight) {
 		if row >= 0 && row < r.vpHeight {
@@ -7337,12 +7424,13 @@ func (r *Renderer) viewportHoverAt(col, row int, at time.Time) {
 	if span, ok := s.historyProgressSpan(col, row); ok && s.view == r.activeView {
 		hoverToken = planDrawerHoverToken{found: true, view: s.view, row: s.render.firstRow + span.row}
 	}
-	if target == r.vpControlHover && hoverRow == r.vpHoverRow && hoverToken == r.vpHoverProgress {
+	if target == r.vpControlHover && hoverRow == r.vpHoverRow && hoverToken == r.vpHoverProgress && anchorIdx == r.vpHoverAnchor {
 		return
 	}
 	r.vpControlHover = target
 	r.vpHoverRow = hoverRow
 	r.vpHoverProgress = hoverToken
+	r.vpHoverAnchor = anchorIdx
 	r.paintViewportLocked()
 }
 
@@ -7359,6 +7447,11 @@ func (r *Renderer) ViewportResize() {
 		return
 	}
 	r.vpHoverRow = -1
+	r.vpAnchorCursor = -1
+	if r.vpControlHover == hoverTargetAnchor {
+		r.vpControlHover = hoverTargetNone
+		r.vpHoverAnchor = -1
+	}
 	r.selectClearLocked()
 	// A resize reflows the terminal's grid however it likes, so the shadow of
 	// the pre-resize screen describes nothing: repaint every row. A SIGWINCH
@@ -7729,6 +7822,9 @@ type shownScreen struct {
 	// the overlay's own lines and columns; a click resolves against them the
 	// way it resolves against the composer's token (owner 2026-12-12).
 	overlayHits []panelHit
+	// anchors are the anchor ticks the paint drew on the rail, in screen
+	// cells; a click or hover on the rail resolves against them.
+	anchors []shownAnchor
 }
 
 // shownScreensKept is how many past paints the renderer keeps for resolving
@@ -7912,6 +8008,7 @@ func (r *Renderer) liveScreenLocked() shownScreen {
 		historyProgress: r.vpHistoryProgress,
 		drawerOpen:      r.vpDrawerOpen,
 		overlayHits:     r.vpOverlayHits,
+		anchors:         r.vpAnchorHits,
 	}
 	if r.vpDrawerOpen {
 		s.termWidth = r.vpDrawerLayout.width + r.vpDrawerLayout.leftWidth
@@ -8018,8 +8115,13 @@ type viewportPress struct {
 	// it as that entry's click and nothing under it — the composer's caret, a
 	// card, a selection — sees it. Drags are swallowed for the same reason.
 	onPeerCount bool
-	col, row    int // 0-based screen cell of the press
-	screen      shownScreen
+	// onAnchorRail marks a press on a rail tick (anchorIndex names it): the
+	// release jumps there when it lands on the same tick, and drags are
+	// swallowed so they cannot select the transcript behind the rail.
+	onAnchorRail bool
+	anchorIndex  int
+	col, row     int // 0-based screen cell of the press
+	screen       shownScreen
 }
 
 // viewportClick is how a gesture ended: as a plain click or not, and, for a
@@ -8116,6 +8218,7 @@ func (r *Renderer) jumpToBottomLocked() {
 	r.vpScrollOffset = r.vpLastRender.maxScrollOffset()
 	r.vpFollow = true
 	r.vpHoverRow = -1
+	r.vpAnchorCursor = -1
 	r.vpNewMessages = 0
 	r.selectClearLocked()
 	r.paintViewportLocked()
@@ -8206,6 +8309,14 @@ func (r *Renderer) viewportPressLocked(col, row int, at time.Time) {
 		r.vpPress = viewportPress{armed: true, onPeerCount: true, col: col, row: row, screen: s}
 		return
 	}
+	if s.view == r.activeView {
+		if idx := s.anchorAt(col, row); idx >= 0 {
+			r.selectClearLocked()
+			r.selectDragging = false
+			r.vpPress = viewportPress{armed: true, onAnchorRail: true, anchorIndex: idx, col: col, row: row, screen: s}
+			return
+		}
+	}
 	r.selectDragging = true
 	// Every press starts a new selection (a word or a line for a double or
 	// triple click), which its release has not copied yet.
@@ -8289,6 +8400,11 @@ func (r *Renderer) viewportDragLocked(col, row int, at time.Time) {
 	if r.vpPress.onPeerCount {
 		// And for the footer's ⇄ N: its gesture is a click, never a selection
 		// of the footer's text.
+		return
+	}
+	if r.vpPress.onAnchorRail {
+		// A rail tick is a click target, never a selection drag over the
+		// transcript it sits beside.
 		return
 	}
 	// A drag extends only the END anchor; the START is fixed at the press
@@ -8491,6 +8607,21 @@ func (r *Renderer) viewportRelease(col, row int, at time.Time) viewportClick {
 		r.paintViewportLocked() // the press cleared the selection; show it gone
 		r.mu.Unlock()
 		return viewportClick{peerCount: hit}
+	}
+	if press.onAnchorRail {
+		// The gesture was a rail tick's: it consumes the click outright — no
+		// caret move, no card fold — and jumps when the release landed on the
+		// tick the press named.
+		r.lastClickTime = time.Time{}
+		r.lastClickCol, r.lastClickRow = -1, -1
+		r.clickCount = 0
+		if press.screen.view == r.activeView && press.screen.anchorAt(col, row) == press.anchorIndex {
+			r.jumpToAnchorLocked(press.anchorIndex)
+		} else {
+			r.paintViewportLocked() // the press cleared the selection; show it gone
+		}
+		r.mu.Unlock()
+		return viewportClick{}
 	}
 	if !r.selectDidDrag {
 		r.selectClearLocked()
