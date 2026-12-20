@@ -764,13 +764,11 @@ func TestAuditSkillCarriesTheRunSkillRecommendation(t *testing.T) {
 		}
 	}
 	// 5. audit reaches the runtime-verification skill by name and never by
-	// vocabulary: a verdict word here would imply the other three exist, and
-	// they belong to that skill's own asset.
+	// vocabulary. BLOCKED also belongs to the independent plan-review gate;
+	// its old backlog meaning and its new replanning semantics are pinned by
+	// TestAuditSkillCoversEveryWorkflow.
 	if got := strings.Count(content, "/verify"); got != 1 {
 		t.Fatalf("/verify named %d times, want 1", got)
-	}
-	if got := strings.Count(content, "BLOCKED"); got != 1 {
-		t.Fatalf("BLOCKED appears %d times, want 1 (the backlog status, untouched)", got)
 	}
 	// 6. The edits were surgical: the reference pointer, audit's own use of
 	// "review" as a verb, and its recorded-verdict sentence all survive.
@@ -1031,7 +1029,15 @@ func TestAuditSkillCoversEveryWorkflow(t *testing.T) {
 		"branch light budget":          "Light recon, all categories, usually no investigators.",
 		"out-of-scope rejection":       "reject any out-of-scope change, however plausible",
 		"issues on bare invocation":    "--issues may follow any planning variant to publish each plan written, and may also follow a bare or effort-only invocation.",
-		"effort on non-audit variants": "On plan and review-plan the effort word scales investigation depth; execute's review is never reduced.",
+		"effort on non-audit variants": "On plan and review-plan the effort word scales investigation depth; independent plan review and execute's review are never reduced.",
+		"independent plan review":      "## Independent plan review and convergence",
+		"cold reviewer dispatch":       "`subagent_run(subagent_type=\"plan\")`",
+		"original reviewer closure":    "Use `subagent_continue` on the original reviewer",
+		"final verification dispatch":  "`subagent_run(subagent_type=\"verification\")`",
+		"cross-plan closure":           "individual plan approvals do not close it implicitly",
+		"no fourth full round":         "Never start a fourth full round for that approach",
+		"replan instead of task end":   "BLOCKED ends only the old approach, never the task by itself.",
+		"every delivered plan passes":  "every plan intended for delivery, publication or `execute` must have explicit APPROVE",
 		"plan directory alignment":     "Otherwise write under plans/ at the project root, creating it if absent, with numbered plans plus a README index",
 	} {
 		if !strings.Contains(sk.Body, sentence) {
@@ -1089,9 +1095,10 @@ func TestAuditSkillVariantsAreSingleWords(t *testing.T) {
 }
 
 // TestAuditSkillIsSelfContainedAndSourceNeutral keeps the skill usable in every
-// project type: it names no other prompt file, provider, model or builtin tool,
-// and none of a coding session's vocabulary, since office and batch
-// conversations load it too.
+// project type: it names no other prompt file, provider, model or unrelated
+// builtin tool, and none of a coding session's vocabulary, since office and
+// batch conversations load it too. Native subagent dispatch is audit's own
+// required review mechanism, so subagent_run and subagent_continue are allowed.
 func TestAuditSkillIsSelfContainedAndSourceNeutral(t *testing.T) {
 	sk := auditSkill(t)
 	text := strings.ToLower(sk.Description + "\n" + sk.Body)
@@ -1100,12 +1107,16 @@ func TestAuditSkillIsSelfContainedAndSourceNeutral(t *testing.T) {
 		"deepseek", "anthropic", "openai", "chatgpt", "claude", "kimi", "zhipu", "gemini", "gpt",
 		"present_files", "web_search", "web_fetch", "user_interaction", "intermediate_tool",
 		"enter_plan_mode", "exit_plan_mode", "read_file", "write_file", "edit_file", "apply_patch",
-		"subagent_run", "memory_search",
-		"codebase", "code review", "refactor", "diff", "pull request", "git", "repository", "monorepo",
+		"memory_search",
+		"codebase", "code review", "refactor", "pull request", "git", "repository", "monorepo",
 	} {
 		if strings.Contains(text, word) {
 			t.Errorf("audit skill names %q", word)
 		}
+	}
+	// "different" is ordinary English; only the standalone coding term is out.
+	if regexp.MustCompile(`\bdiff\b`).MatchString(text) {
+		t.Errorf("audit skill names %q", "diff")
 	}
 }
 
