@@ -121,10 +121,11 @@ func TestArkSourceResolvesPlanModels(t *testing.T) {
 func TestChatGPTSourceResolvesTheAccountList(t *testing.T) {
 	source := ChatGPTSource{List: func(ctx context.Context) ([]openai.ModelInfo, error) {
 		window := int64(272000)
+		maxWindow := int64(872000)
 		return []openai.ModelInfo{
 			{Slug: "gpt-5.6-codex", DefaultReasoningEffort: "medium",
 				SupportedReasoningEfforts: []openai.ReasoningEffortPreset{{Effort: "low"}, {Effort: "medium"}, {Effort: "high"}},
-				ContextWindow:             &window, InputModalities: []string{"text", "image"}},
+				ContextWindow:             &window, MaxContextWindow: &maxWindow, InputModalities: []string{"text", "image"}},
 			{Slug: "plain-model"},
 		}, nil
 	}}
@@ -141,8 +142,8 @@ func TestChatGPTSourceResolvesTheAccountList(t *testing.T) {
 	if !reflect.DeepEqual(info.Efforts, []string{"low", "medium", "high"}) || info.DefaultEffort != "medium" {
 		t.Fatalf("info = %+v", info)
 	}
-	if info.ContextWindow != 272000 || info.Origin != "chatgpt-api" {
-		t.Fatalf("info = %+v", info)
+	if info.ContextWindow != 872000 || info.Origin != "chatgpt-api" {
+		t.Fatalf("info = %+v, want the range's maximum 872000", info)
 	}
 	if info.Images == nil || !*info.Images {
 		t.Fatalf("images = %v, want true", info.Images)

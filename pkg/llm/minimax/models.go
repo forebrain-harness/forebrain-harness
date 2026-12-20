@@ -10,11 +10,14 @@ import (
 	"strings"
 )
 
-// ModelInfo is one entry of the plan's model list: the request model id and
-// the display name when the server sends one.
+// ModelInfo is one entry of the plan's model list: the request model id, the
+// display name when the server sends one, and the model's context window from
+// a snapshot that states one (0 when the listing states none, leaving the
+// catalog to answer).
 type ModelInfo struct {
-	ID   string
-	Name string
+	ID            string
+	Name          string
+	ContextWindow int64
 }
 
 // FallbackModelIDs is what a sign-in offers when the live list cannot be read:
@@ -103,7 +106,11 @@ func parseModelSnapshot(body []byte) ([]ModelInfo, error) {
 			ProviderID string `json:"providerId"`
 			Config     struct {
 				Models map[string]struct {
-					Name string `json:"name"`
+					Name  string `json:"name"`
+					Limit struct {
+						Context int64 `json:"context"`
+					} `json:"limit"`
+					ContextWindowOptions []int64 `json:"context_window_options"`
 				} `json:"models"`
 				ModelOrder []string `json:"model_order"`
 			} `json:"config"`
@@ -116,22 +123,29 @@ func parseModelSnapshot(body []byte) ([]ModelInfo, error) {
 		if !strings.EqualFold(strings.TrimSpace(provider.ProviderID), "minimax") {
 			continue
 		}
-		entries := make(map[string]string, len(provider.Config.Models))
+		type snapshotModel struct {
+			name   string
+			window int64
+		}
+		entries := make(map[string]snapshotModel, len(provider.Config.Models))
 		for id, model := range provider.Config.Models {
 			if trimmed := strings.TrimSpace(id); trimmed != "" {
-				entries[trimmed] = strings.TrimSpace(model.Name)
+				entries[trimmed] = snapshotModel{
+					name:   strings.TrimSpace(model.Name),
+					window: maxContextWindow(model.Limit.Context, model.ContextWindowOptions),
+				}
 			}
 		}
 		seen := make(map[string]bool, len(entries))
 		models := make([]ModelInfo, 0, len(entries))
 		add := func(id string) {
 			id = strings.TrimSpace(id)
-			name, ok := entries[id]
+			entry, ok := entries[id]
 			if !ok || seen[id] {
 				return
 			}
 			seen[id] = true
-			models = append(models, ModelInfo{ID: id, Name: name})
+			models = append(models, ModelInfo{ID: id, Name: entry.name, ContextWindow: entry.window})
 		}
 		for _, id := range provider.Config.ModelOrder {
 			add(id)
@@ -149,6 +163,23 @@ func parseModelSnapshot(body []byte) ([]ModelInfo, error) {
 		return models, nil
 	}
 	return nil, fmt.Errorf("response has no minimax provider")
+}
+
+// maxContextWindow takes the largest window a snapshot states for one model:
+// limit.context and every context_window_options entry. A context window
+// stated as a range is read at its maximum (owner 2026-12-20); 0 when the
+// snapshot states none.
+func maxContextWindow(limit int64, options []int64) int64 {
+	largest := limit
+	if largest < 0 {
+		largest = 0
+	}
+	for _, option := range options {
+		if option > largest {
+			largest = option
+		}
+	}
+	return largest
 }
 
 // parseModelList reads the two shapes a model listing can arrive in: the

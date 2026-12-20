@@ -109,6 +109,9 @@ func TestFetchModelsDecodesModelsAndIgnoresUnknownFields(t *testing.T) {
 	if first.MaxContextWindow == nil || *first.MaxContextWindow != 872000 {
 		t.Fatalf("max context window = %v, want 872000", first.MaxContextWindow)
 	}
+	if got := first.ContextWindowLimit(); got != 872000 {
+		t.Fatalf("ContextWindowLimit = %d, want 872000 (the range's maximum)", got)
+	}
 	if !first.SupportsAttachments() {
 		t.Fatal("input_modalities with image should report attachments")
 	}
@@ -119,6 +122,29 @@ func TestFetchModelsDecodesModelsAndIgnoresUnknownFields(t *testing.T) {
 	// pickers do not filter on it.
 	if first.SupportedInAPI {
 		t.Fatal("supported_in_api should decode as false for a subscription-only model")
+	}
+}
+
+// A context_window range takes its maximum: base and ceiling are both read,
+// and whichever is larger answers (owner 2026-12-20).
+func TestContextWindowLimitTakesTheRangeMaximum(t *testing.T) {
+	window := func(v int64) *int64 { return &v }
+	for _, tc := range []struct {
+		name  string
+		info  ModelInfo
+		limit int64
+	}{
+		{"range", ModelInfo{ContextWindow: window(272000), MaxContextWindow: window(872000)}, 872000},
+		{"reversed", ModelInfo{ContextWindow: window(872000), MaxContextWindow: window(272000)}, 872000},
+		{"base-only", ModelInfo{ContextWindow: window(200000)}, 200000},
+		{"max-only", ModelInfo{MaxContextWindow: window(500000)}, 500000},
+		{"none", ModelInfo{}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.info.ContextWindowLimit(); got != tc.limit {
+				t.Fatalf("ContextWindowLimit = %d, want %d", got, tc.limit)
+			}
+		})
 	}
 }
 

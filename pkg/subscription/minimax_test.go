@@ -144,10 +144,10 @@ func TestMiniMaxOffersCarryTheLiveSnapshotOrderAndNames(t *testing.T) {
 	stubMiniMax(t, stubMiniMaxAPI{
 		creds: minimax.Credentials{AccessToken: "a"},
 		models: []minimax.ModelInfo{
-			{ID: "MiniMax-M4", Name: "M4"},
-			{ID: "DeepSeek-Flash", Name: "DeepSeek-Flash-1214"},
-			{ID: "MiniMax-M3.1-Flash", Name: "M3.1-Flash"},
-			{ID: "MiniMax-M3", Name: "M3"},
+			{ID: "MiniMax-M4", Name: "M4", ContextWindow: 1000000},
+			{ID: "DeepSeek-Flash", Name: "DeepSeek-Flash-1214", ContextWindow: 1000000},
+			{ID: "MiniMax-M3.1-Flash", Name: "M3.1-Flash", ContextWindow: 1000000},
+			{ID: "MiniMax-M3", Name: "M3", ContextWindow: 1000000},
 		},
 	})
 
@@ -157,8 +157,31 @@ func TestMiniMaxOffersCarryTheLiveSnapshotOrderAndNames(t *testing.T) {
 	require.Equal(t, "MiniMax-M4", offers[0].Model)
 	require.Equal(t, "DeepSeek-Flash", offers[1].Model)
 	require.Equal(t, "DeepSeek-Flash-1214", offers[1].Name)
+	require.Equal(t, int64(1000000), offers[1].ContextWindow,
+		"the snapshot's range maximum rides the offer")
 	require.True(t, offers[2].Default, "the first-run default stays preselected")
 	require.False(t, offers[0].FromStaticList)
+}
+
+func TestMiniMaxLiveOfferWritesItsContextWindowAsARowCap(t *testing.T) {
+	ctx := context.Background()
+	entry := minimaxEntry(t, "minimax-mcode-cn")
+	stubMiniMax(t, stubMiniMaxAPI{
+		creds:  minimax.Credentials{AccessToken: "a"},
+		models: []minimax.ModelInfo{{ID: "DeepSeek-Flash", Name: "DeepSeek-Flash-1214", ContextWindow: 1000000}},
+	})
+	offers, err := entry.Offers(ctx, Env{Home: "/home"})
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+
+	env := testEnv(t)
+	ids, err := entry.Provision(ctx, env, offers, ProvisionOptions{})
+	require.NoError(t, err)
+	require.Len(t, ids, 1)
+	row, err := (&state.LLMModelStore{DB: env.DB}).Get(ctx, ids[0])
+	require.NoError(t, err)
+	require.NotNil(t, row.CapContextWindow)
+	require.EqualValues(t, 1000000, *row.CapContextWindow)
 }
 
 func TestMiniMaxProvisionWritesKeylessRowsUnderThePlan(t *testing.T) {

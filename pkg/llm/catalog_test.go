@@ -721,9 +721,11 @@ func TestCatalogKeepsTextOnlyDeepseekModelsAsTextOnly(t *testing.T) {
 // TestCatalogDescribesMiniMaxDeepSeekFlash pins the locally stated catalog row
 // for the model the MiniMax Code official snapshot lists but models.dev does
 // not carry (OVERRIDES in scripts/update-models-asset.sh, owner 2026-12-20).
-// Its capability data is the snapshot's own: 400K context, 128K output, image
-// input, and the low..max effort levels. Without the row the model the sign-in
-// offers has no window, image gate or thinking levels.
+// Its capability data is the snapshot's own: 128K output, image input, the
+// low..max effort levels, and the 1M context window its context_window_options
+// offers (limit.context names only the 400K base tier; a range takes its
+// maximum, owner 2026-12-20). Without the row the model the sign-in offers has
+// no window, image gate or thinking levels.
 func TestCatalogDescribesMiniMaxDeepSeekFlash(t *testing.T) {
 	data, err := RepoModelsJSONForTest()
 	if err != nil {
@@ -758,8 +760,8 @@ func TestCatalogDescribesMiniMaxDeepSeekFlash(t *testing.T) {
 	if !entry.Attachment || !hasModality(entry.Modalities.Input, "image") {
 		t.Fatalf("attachment=%v modalities.input=%v; the official snapshot declares image input", entry.Attachment, entry.Modalities.Input)
 	}
-	if entry.Limit.Context != 400000 || entry.Limit.Output != 128000 {
-		t.Fatalf("limit = %+v; want the snapshot's 400000/128000", entry.Limit)
+	if entry.Limit.Context != 1000000 || entry.Limit.Output != 128000 {
+		t.Fatalf("limit = %+v; want 1000000/128000", entry.Limit)
 	}
 	if !entry.Reasoning {
 		t.Fatal("reasoning=false; the official snapshot forces thinking on")

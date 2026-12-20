@@ -56,6 +56,20 @@ func (m ModelInfo) SupportsAttachments() bool {
 	return false
 }
 
+// ContextWindowLimit is the model's context window: the largest value the
+// listing states across context_window and max_context_window. A listing that
+// states a range is read at its maximum (owner 2026-12-20); 0 means it stated
+// neither.
+func (m ModelInfo) ContextWindowLimit() int64 {
+	var limit int64
+	for _, window := range []*int64{m.ContextWindow, m.MaxContextWindow} {
+		if window != nil && *window > limit {
+			limit = *window
+		}
+	}
+	return limit
+}
+
 type modelsResponse struct {
 	Models []ModelInfo `json:"models"`
 }

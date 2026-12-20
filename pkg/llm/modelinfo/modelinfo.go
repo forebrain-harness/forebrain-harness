@@ -155,15 +155,13 @@ func (s ChatGPTSource) Fetch(ctx context.Context, row Row, apiKey string) (Info,
 		}
 		info := Info{
 			DefaultEffort: strings.TrimSpace(m.DefaultReasoningEffort),
+			ContextWindow: m.ContextWindowLimit(),
 			Origin:        "chatgpt-api",
 		}
 		for _, preset := range m.SupportedReasoningEfforts {
 			if effort := strings.TrimSpace(preset.Effort); effort != "" {
 				info.Efforts = append(info.Efforts, effort)
 			}
-		}
-		if m.ContextWindow != nil {
-			info.ContextWindow = *m.ContextWindow
 		}
 		images := m.SupportsAttachments()
 		info.Images = &images

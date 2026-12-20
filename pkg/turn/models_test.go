@@ -56,12 +56,13 @@ func (s *stubChatGPTSource) ChatGPTModels(ctx context.Context) ([]openai.ModelIn
 // reasoning levels and limits carried through, subscription-only models kept.
 func TestDiscoverChatGPTModelsProjectsAccountModels(t *testing.T) {
 	contextWindow := int64(272000)
+	maxContextWindow := int64(872000)
 	src := &stubChatGPTSource{models: []openai.ModelInfo{
 		{Slug: "gpt-hidden", Visibility: "hide", Priority: 0},
 		{Slug: "gpt-legacy", Visibility: "list", Priority: 30,
 			SupportedReasoningEfforts: []openai.ReasoningEffortPreset{{Effort: "low"}, {Effort: "medium"}}},
 		{Slug: "gpt-beta", Visibility: "list", Priority: 7,
-			InputModalities: []string{"text", "image"}, ContextWindow: &contextWindow,
+			InputModalities: []string{"text", "image"}, ContextWindow: &contextWindow, MaxContextWindow: &maxContextWindow,
 			DefaultReasoningEffort: "max", SupportedInAPI: false,
 			SupportedReasoningEfforts: []openai.ReasoningEffortPreset{
 				{Effort: "low"}, {Effort: "max", Description: "deepest"}, {Effort: ""}}},
@@ -76,7 +77,7 @@ func TestDiscoverChatGPTModelsProjectsAccountModels(t *testing.T) {
 	require.True(t, records[0].IsDefault, "first visible in priority order is the preselectable default")
 	require.Equal(t, "chatgpt/gpt-beta", records[0].ModelID)
 	require.Equal(t, "chatgpt", records[0].Provider)
-	require.Equal(t, int64(272000), records[0].ContextWindow)
+	require.Equal(t, int64(872000), records[0].ContextWindow, "a range takes its maximum")
 	require.True(t, records[0].Modalities.Supports(llm.ModalityImage))
 	require.True(t, records[0].CanReason)
 	require.Equal(t, []string{"low", "max"}, records[0].ReasoningEfforts, "empty effort labels are dropped")

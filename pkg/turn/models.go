@@ -410,13 +410,10 @@ func chatGPTModelRecord(info openai.ModelInfo, fetched time.Time) ModelRecord {
 			efforts = append(efforts, effort)
 		}
 	}
-	var contextWindow int64
-	if info.ContextWindow != nil {
-		// context_window is the window the backend runs the model with by
-		// default; max_context_window is a config-override ceiling, not the
-		// number a picker should display.
-		contextWindow = *info.ContextWindow
-	}
+	// A listing may state the window as a range (context_window and
+	// max_context_window); the window is the range's maximum (owner
+	// 2026-12-20).
+	contextWindow := info.ContextWindowLimit()
 	return ModelRecord{
 		ModelID:                chatgptProvider + "/" + apiModel,
 		Provider:               chatgptProvider,

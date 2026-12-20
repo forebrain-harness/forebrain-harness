@@ -46,10 +46,10 @@ func TestFetchModelsReadsTheMiniMaxCodeSnapshot(t *testing.T) {
 				seen = r.Clone(r.Context())
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"version":"1.0","ttlSeconds":300,"providers":[{"providerId":"minimax","config":{"models":{` +
-					`"MiniMax-M3":{"name":"M3"},` +
-					`"DeepSeek-Flash":{"name":"DeepSeek-Flash-1214"},` +
-					`"MiniMax-M4":{"name":"M4"},` +
-					`"MiniMax-M3.1-Flash":{"name":"M3.1-Flash"}},` +
+					`"MiniMax-M3":{"name":"M3","limit":{"context":512000},"context_window_options":[512000,1000000]},` +
+					`"DeepSeek-Flash":{"name":"DeepSeek-Flash-1214","limit":{"context":400000},"context_window_options":[1000000,400000]},` +
+					`"MiniMax-M4":{"name":"M4","limit":{"context":400000},"context_window_options":[400000,1000000]},` +
+					`"MiniMax-M3.1-Flash":{"name":"M3.1-Flash","limit":{"context":512000},"context_window_options":[512000,1000000]}},` +
 					`"model_order":["MiniMax-M4","DeepSeek-Flash","MiniMax-M3.1-Flash","MiniMax-M3"]}}]}`))
 			}))
 			defer srv.Close()
@@ -74,10 +74,10 @@ func TestFetchModelsReadsTheMiniMaxCodeSnapshot(t *testing.T) {
 				t.Fatalf("fetch: %v", err)
 			}
 			want := []ModelInfo{
-				{ID: "MiniMax-M4", Name: "M4"},
-				{ID: "DeepSeek-Flash", Name: "DeepSeek-Flash-1214"},
-				{ID: "MiniMax-M3.1-Flash", Name: "M3.1-Flash"},
-				{ID: "MiniMax-M3", Name: "M3"},
+				{ID: "MiniMax-M4", Name: "M4", ContextWindow: 1000000},
+				{ID: "DeepSeek-Flash", Name: "DeepSeek-Flash-1214", ContextWindow: 1000000},
+				{ID: "MiniMax-M3.1-Flash", Name: "M3.1-Flash", ContextWindow: 1000000},
+				{ID: "MiniMax-M3", Name: "M3", ContextWindow: 1000000},
 			}
 			if len(models) != len(want) {
 				t.Fatalf("models = %#v", models)
@@ -123,6 +123,30 @@ func TestParseModelSnapshotOrdersModelsAndRejectsAMissingProvider(t *testing.T) 
 	}
 	if _, err := parseModelSnapshot([]byte(`not json`)); err == nil {
 		t.Fatal("malformed JSON must be an error")
+	}
+}
+
+// A context window stated as a range takes its maximum: limit.context and every
+// context_window_options entry are all candidates (owner 2026-12-20).
+func TestMaxContextWindowTakesTheRangeMaximum(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		limit   int64
+		options []int64
+		want    int64
+	}{
+		{"range", 400000, []int64{400000, 1000000}, 1000000},
+		{"unsorted", 400000, []int64{1000000, 400000}, 1000000},
+		{"limit-is-max", 1000000, []int64{400000, 512000}, 1000000},
+		{"options-only", 0, []int64{400000, 1000000}, 1000000},
+		{"limit-only", 512000, nil, 512000},
+		{"none", 0, nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := maxContextWindow(tc.limit, tc.options); got != tc.want {
+				t.Fatalf("maxContextWindow(%d, %v) = %d, want %d", tc.limit, tc.options, got, tc.want)
+			}
+		})
 	}
 }
 

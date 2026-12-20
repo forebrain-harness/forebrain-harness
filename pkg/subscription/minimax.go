@@ -16,9 +16,10 @@
 // as a static list, so a listing that fails still shows the plan the account
 // paid for. A login the
 // vendor refuses — a refused credential, or a request it bounces to another host
-// — is reported instead: that plan could not be called. The windows,
-// input kinds and thinking levels of those models come from the shipped catalog
-// (their rows name it as their data provider), never from a second table here.
+// — is reported instead: that plan could not be called. The context window
+// rides the live snapshot's model entry (a range is read at its maximum);
+// input kinds and thinking levels come from the shipped catalog (their rows
+// name it as their data provider), never from a second table here.
 package subscription
 
 import (
@@ -200,14 +201,16 @@ func (m minimaxSignIn) Offers(ctx context.Context, env Env) ([]Offer, error) {
 	offers := make([]Offer, 0, len(models))
 	for i, model := range models {
 		offers = append(offers, Offer{
-			Subscription: m.provider,
-			Provider:     m.provider,
-			Model:        model.ID,
-			Name:         model.Name,
-			BaseURL:      base,
-			APIPath:      appcfg.APIPathAnthropicMessages,
-			// The listing carries ids and display names only, so it
-			// characterizes no input modality and every kind stays
+			Subscription:  m.provider,
+			Provider:      m.provider,
+			Model:         model.ID,
+			Name:          model.Name,
+			BaseURL:       base,
+			APIPath:       appcfg.APIPathAnthropicMessages,
+			ContextWindow: model.ContextWindow,
+			// The snapshot states the window's maximum on the offer; a
+			// static fallback states none (0) and the catalog answers. The
+			// listing characterizes no input modality, so every kind stays
 			// undeclared: the row answers for none of them, and the catalog
 			// entry the row names answers for the model.
 			//
@@ -250,9 +253,10 @@ func minimaxLoginRefused(err error) bool {
 
 // Provision writes the chosen models as rows. There is no key to store: the
 // login is the credential, and the row names it. Each row also names the catalog
-// provider its official data lives under, so the window, output limit, input
-// kinds and thinking levels are the ones the shipped catalog states for that
-// model instead of a second table restating them here.
+// provider its official data lives under, so the output limit, input kinds and
+// thinking levels are the ones the shipped catalog states for that model
+// instead of a second table restating them here; a live snapshot's context
+// window rides the offer and lands as the row's own cap.
 func (m minimaxSignIn) Provision(ctx context.Context, env Env, offers []Offer, opts ProvisionOptions) ([]string, error) {
 	if len(offers) == 0 {
 		return nil, fmt.Errorf("no models chosen")

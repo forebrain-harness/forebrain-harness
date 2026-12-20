@@ -73,10 +73,15 @@ OVERRIDES = {
     # owner 2026-12-20: the MiniMax Code official model catalog snapshot
     # (GET /mavis/api/v1/models) offers a MiniMax-hosted DeepSeek-Flash that
     # models.dev does not carry at all, so the entry is stated whole from that
-    # snapshot's own model data: 400K context / 128K output, image input, and
-    # the low..max effort levels it names (thinking forced on). Without it the
-    # model the sign-in offers has no window, image gate or thinking levels.
-    # Pinned by TestCatalogDescribesMiniMaxDeepSeekFlash (pkg/llm/catalog_test.go).
+    # snapshot's own model data: 128K output, image input, and the low..max
+    # effort levels it names (thinking forced on). Its limit.context is the
+    # snapshot's 400K base tier; the same entry's context_window_options lists
+    # [400000, 1000000], and a context window stated as a range takes its
+    # maximum (owner 2026-12-20): the 1M tier is the model's actual window,
+    # matching every sibling MiniMax row in the catalog. Without it
+    # the model the sign-in offers has no window, image gate or thinking
+    # levels. Pinned by TestCatalogDescribesMiniMaxDeepSeekFlash
+    # (pkg/llm/catalog_test.go).
     "minimax/DeepSeek-Flash": {
         "id": "minimax/DeepSeek-Flash",
         "name": "DeepSeek-Flash",
@@ -88,7 +93,7 @@ OVERRIDES = {
         "tool_call": True,
         "temperature": True,
         "modalities": {"input": ["text", "image"], "output": ["text"]},
-        "limit": {"context": 400000, "output": 128000},
+        "limit": {"context": 1000000, "output": 128000},
     },
 }
 
