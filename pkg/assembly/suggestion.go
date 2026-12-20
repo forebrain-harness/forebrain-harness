@@ -297,10 +297,17 @@ func suggestionWhitelisted(low string) bool {
 // returns "" (no error) when there is nothing acceptable to offer, so callers
 // treat silence as a normal outcome.
 func (s Service) SuggestNextStep(ctx context.Context, sessionID string) (string, error) {
-	if s.ConversationSummary == nil {
-		return "", nil
+	// The suggestion is asked beside the conversation: a turn's end launches it
+	// while the surface is still writing that turn, so it takes the reading
+	// that writes nothing (SideQuestionSummary) wherever one is wired, and the
+	// next-request reading wherever none is.
+	var summarize ConversationSummarizer
+	if s.SideQuestionSummary != nil {
+		summarize = s.SideQuestionSummary(sessionID)
 	}
-	summarize := s.ConversationSummary(sessionID)
+	if summarize == nil && s.ConversationSummary != nil {
+		summarize = s.ConversationSummary(sessionID)
+	}
 	if summarize == nil {
 		return "", nil
 	}

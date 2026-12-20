@@ -251,24 +251,100 @@ func TestSideQuestionAnswersAnUnansweredCallWithAPlaceholder(t *testing.T) {
 	}
 }
 
+// TestSideQuestionSummaryIsTheSuggestionsReading pins the wiring the prompt
+// suggestion relies on: CompactionService hands out a beside-the-conversation
+// summarizer, and it reads like a side question. Nothing is written — a turn's
+// end launches the suggestion while the surface is still persisting that turn —
+// and a call stored without its result gets a placeholder, so the request is one
+// every endpoint accepts. The next-request reading repaired the store first and,
+// when that write failed, sent the dangling row as it was (MiniMax: "tool call
+// result does not follow tool call (2013)"), which cost the suggestion alone.
+func TestSideQuestionSummaryIsTheSuggestionsReading(t *testing.T) {
+	ctx := context.Background()
+	const sid = "cli-btw-suggest"
+	model := &sideQuestionScriptLLM{}
+	r, sessions := newSideQuestionRunner(t, model, sid)
+	pending := llm.AssistantMessage(nil,
+		llm.ToolCall{ID: "call-gated", Function: llm.FunctionCall{Name: "shell", Arguments: "{}"}})
+	if err := sessions.AppendNewMessages(ctx, sid, "", []llm.Message{pending}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	before, err := sessions.ListRecentMessages(ctx, sid, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	summarize := CompactionService(r, sessions).SideQuestionSummary(sid)
+	if summarize == nil {
+		t.Fatal("a loaded runner has no beside-the-conversation summarizer")
+	}
+	if _, err := summarize(ctx, llm.UserMessage(llm.Text("suggest"))); err != nil {
+		t.Fatal(err)
+	}
+	req := model.recorded(t, 0)
+	tail := req.messages[len(req.messages)-3:]
+	if tail[0].Role != llm.RoleAssistant || len(tail[0].ToolCalls) != 1 || tail[0].ToolCalls[0].ID != "call-gated" {
+		t.Fatalf("the gated call must reach the model: (%s, %+v)", tail[0].Role, tail[0].ToolCalls)
+	}
+	if ph := tail[1]; ph.Role != llm.RoleTool || ph.ToolCallID != "call-gated" || ph.TextContent() != sideQuestionPendingResult {
+		t.Fatalf("placeholder = (%s, %s, %q)", ph.Role, ph.ToolCallID, ph.TextContent())
+	}
+	if last := tail[2]; last.TextContent() != "suggest" {
+		t.Fatalf("the instruction must end the request, got %q", last.TextContent())
+	}
+	if len(req.tools) == 0 {
+		t.Fatal("the suggestion request carries no tools: it would not share the conversation's cached prefix")
+	}
+
+	after, err := sessions.ListRecentMessages(ctx, sid, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("the suggestion's reading changed the stored conversation: %d rows before, %d after", len(before), len(after))
+	}
+	for i := range before {
+		if after[i].RowID != before[i].RowID || after[i].PartsJSON != before[i].PartsJSON {
+			t.Fatalf("stored message %d changed:\nbefore: %+v\nafter:  %+v", i, before[i], after[i])
+		}
+	}
+
+	// The contrast that matters: the next-request reading does write, and
+	// settles the dangling call the suggestion's reading left for the resume.
+	next := CompactionService(r, sessions).ConversationSummary(sid)
+	if next == nil {
+		t.Fatal("a loaded runner has no conversation summarizer")
+	}
+	if _, err := next(ctx, llm.UserMessage(llm.Text("summarize"))); err != nil {
+		t.Fatal(err)
+	}
+	settled, err := sessions.ListRecentMessages(ctx, sid, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(settled) != len(before)-1 {
+		t.Fatalf("the next-request reading repairs the store: %d rows before, %d after", len(before), len(settled))
+	}
+}
+
 // TestWithSideQuestionPendingResults is the pure half: missing results are
 // inserted at their own batch's boundary, including mid-history, while orphan
 // and duplicate results stay out of this request alone.
 func TestWithSideQuestionPendingResults(t *testing.T) {
 	calls := llm.AssistantMessage(nil, llm.ToolCall{ID: "a", Function: llm.FunctionCall{Name: "read_file"}}, llm.ToolCall{ID: "b", Function: llm.FunctionCall{Name: "shell"}})
 	complete := []llm.Message{calls, llm.ToolResultMessage("a", llm.Text("1")), llm.ToolResultMessage("b", llm.Text("2"))}
-	if got := withSideQuestionPendingResults(complete); len(got) != 3 {
+	if got := withPendingToolResults(complete, sideQuestionPendingResult); len(got) != 3 {
 		t.Fatalf("a complete list gained messages: %d", len(got))
 	}
-	if got := withSideQuestionPendingResults(nil); got != nil {
+	if got := withPendingToolResults(nil, sideQuestionPendingResult); got != nil {
 		t.Fatalf("nil became %+v", got)
 	}
 	plain := []llm.Message{llm.UserMessage(llm.Text("hi")), llm.AssistantMessage([]llm.ContentPart{llm.Text("hello")})}
-	if got := withSideQuestionPendingResults(plain); len(got) != 2 {
+	if got := withPendingToolResults(plain, sideQuestionPendingResult); len(got) != 2 {
 		t.Fatalf("a list with no tool call gained messages: %d", len(got))
 	}
 	// Both calls unanswered: two placeholders, in the assistant's order.
-	got := withSideQuestionPendingResults([]llm.Message{llm.UserMessage(llm.Text("hi")), calls})
+	got := withPendingToolResults([]llm.Message{llm.UserMessage(llm.Text("hi")), calls}, sideQuestionPendingResult)
 	if len(got) != 4 || got[2].ToolCallID != "a" || got[3].ToolCallID != "b" {
 		t.Fatalf("unanswered calls: %+v", got)
 	}
@@ -285,7 +361,7 @@ func TestWithSideQuestionPendingResults(t *testing.T) {
 		llm.UserMessage(llm.Text("next turn")),
 		llm.AssistantMessage([]llm.ContentPart{llm.Text("later answer")}),
 	}
-	got = withSideQuestionPendingResults(buried)
+	got = withPendingToolResults(buried, sideQuestionPendingResult)
 	if len(got) != 5 || got[0].Role != llm.RoleAssistant || got[1].ToolCallID != "a" ||
 		got[2].ToolCallID != "b" || got[2].TextContent() != sideQuestionPendingResult ||
 		got[3].Role != llm.RoleUser || got[4].Role != llm.RoleAssistant {

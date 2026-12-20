@@ -424,6 +424,7 @@ func CompactionService(r *Runner, sessions *state.SessionStore) assembly.Service
 	}
 	out.Events = event.SinkFunc(r.publishSurfaceEvent)
 	out.ConversationSummary = r.conversationSummarizer
+	out.SideQuestionSummary = r.sideQuestionSummarizer
 	return out
 }
 
@@ -492,5 +493,34 @@ func (r *Runner) conversationSummarizer(sessionID string) assembly.ConversationS
 			return nil, err
 		}
 		return chain.Execute(ctx, append(append(head, history...), instruction), headTools)
+	}
+}
+
+// sideQuestionSummarizer is conversationSummarizer for a request asked beside
+// the conversation rather than as its next request — the prompt suggestion,
+// which a turn's end launches while the surface is still persisting that turn.
+// The head and the tools are the same; the history is read the way a side
+// question reads it (sideQuestionPrefix), so nothing is written from the
+// background request and a call no result answers yet gets a placeholder in
+// this request alone. The next-request reading repaired the store first, and
+// when that write failed — busy with the surface's own writes — the dangling
+// row went out unrepaired and every strict endpoint refused it (MiniMax: "tool
+// call result does not follow tool call (2013)"), which cost nothing but the
+// suggestion, silently.
+func (r *Runner) sideQuestionSummarizer(sessionID string) assembly.ConversationSummarizer {
+	r.mu.load.RLock()
+	main, transcript, chain := r.main, r.transcript, r.summaryLLM
+	r.mu.load.RUnlock()
+	if main == nil || chain == nil || transcript.store == nil {
+		return nil
+	}
+	return func(ctx context.Context, instruction llm.Message) (*llm.Result, error) {
+		ctx = llm.WithAgentSessionID(ctx, sessionID)
+		ctx = r.conversationModelSelection(ctx, sessionID)
+		prefix, tools, err := r.sideQuestionPrefix(ctx, transcript, main.Tools(), sessionID)
+		if err != nil {
+			return nil, err
+		}
+		return chain.Execute(ctx, append(prefix, instruction), tools)
 	}
 }

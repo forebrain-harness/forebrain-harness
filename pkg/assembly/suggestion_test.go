@@ -143,3 +143,37 @@ func TestSuggestionSuggestNextStep(t *testing.T) {
 		t.Fatalf("provider error should propagate got=%v", err)
 	}
 }
+
+// The suggestion is asked beside the conversation: a turn's end launches it
+// while the surface is still writing that turn, so where a beside-the-
+// conversation summarizer is wired it is the one asked, and the next-request
+// reading — which repairs the store first — is left alone.
+func TestSuggestNextStepAsksTheSideQuestionSummary(t *testing.T) {
+	beside := llm.UserMessage(llm.Text("run the tests"))
+	next := llm.UserMessage(llm.Text("ship it"))
+	var asked []string
+	svc := Service{
+		SideQuestionSummary: func(string) ConversationSummarizer {
+			asked = append(asked, "beside")
+			return func(context.Context, llm.Message) (*llm.Result, error) { return &llm.Result{Message: &beside}, nil }
+		},
+		ConversationSummary: func(string) ConversationSummarizer {
+			asked = append(asked, "next")
+			return func(context.Context, llm.Message) (*llm.Result, error) { return &llm.Result{Message: &next}, nil }
+		},
+	}
+	got, err := svc.SuggestNextStep(context.Background(), "s1")
+	if err != nil || got != "run the tests" {
+		t.Fatalf("the beside-the-conversation reading must answer got=%q err=%v", got, err)
+	}
+	if len(asked) != 1 || asked[0] != "beside" {
+		t.Fatalf("summarizers asked = %v, want the beside-the-conversation one alone", asked)
+	}
+	// A nil beside-the-conversation summarizer falls back to the next-request
+	// one, so a composition without it suggests as it did.
+	svc.SideQuestionSummary = func(string) ConversationSummarizer { return nil }
+	got, err = svc.SuggestNextStep(context.Background(), "s1")
+	if err != nil || got != "ship it" {
+		t.Fatalf("the fallback must ask the next-request summarizer got=%q err=%v", got, err)
+	}
+}

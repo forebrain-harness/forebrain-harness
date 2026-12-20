@@ -69,6 +69,91 @@ func TestBuildTranscriptSessionAppendsPendingUserWhenNotYetPersisted(t *testing.
 	require.Equal(t, "pending", msgs[2].TextContent())
 }
 
+// A resume past an approval gate carries no input of its own: every surface
+// submits it with the gated run's input, which is already a row of the
+// history. Appending it again put a second copy behind the parked row, where
+// the orchestration had to find and drop it before the replayed result. The
+// resume's projection ends with the history; an ordinary turn with the same
+// input still gets it appended.
+func TestBuildTranscriptSessionResumeCarriesNoInput(t *testing.T) {
+	db, err := state.OpenStateForTest(context.Background(), filepath.Join(t.TempDir(), "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	sess := state.NewSessionStore(db, "main")
+	ctx := llm.WithAgentSessionID(context.Background(), "s1")
+	require.NoError(t, sess.Ensure(ctx, "s1", "s1"))
+	parked := llm.AssistantMessage(nil, llm.ToolCall{ID: "call-gate", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "gated", Arguments: "{}"}})
+	require.NoError(t, sess.AppendMessageSequence(ctx, "s1", []llm.Message{llm.UserMessage(llm.Text("implement the plan")), parked}, "gpt-main", ""))
+
+	builder := transcriptSession{store: sess, systemPrompt: "sys"}.build
+	input := []llm.ContentPart{llm.Text("implement the plan")}
+	resumeCtx := tool.WithToolApprovalResume(ctx, &tool.ToolApprovalResumeState{Session: []llm.Message{llm.SystemMessage("sys"), llm.UserMessage(llm.Text("implement the plan")), parked}})
+	msgs, idx, err := builder(resumeCtx, input)
+	require.NoError(t, err)
+	require.Len(t, msgs, 3, "system, the stored input, the parked row: %v", roles(msgs))
+	require.True(t, sameHistoryMessage(msgs[2], parked), "the resume's projection must end with the parked row: %v", roles(msgs))
+	require.Equal(t, 3, idx)
+
+	// The control, on a settled conversation: an ordinary turn with the same
+	// input still gets it appended.
+	require.NoError(t, sess.Ensure(ctx, "s2", "s2"))
+	require.NoError(t, sess.AppendMessageSequence(ctx, "s2", []llm.Message{
+		llm.UserMessage(llm.Text("implement the plan")),
+		llm.AssistantMessage([]llm.ContentPart{llm.Text("done")}),
+	}, "gpt-main", ""))
+	plain, _, err := builder(llm.WithAgentSessionID(context.Background(), "s2"), input)
+	require.NoError(t, err)
+	require.Len(t, plain, 4, "an ordinary turn still appends its input: %v", roles(plain))
+	require.Equal(t, "implement the plan", plain[3].TextContent())
+}
+
+// When the repair that heals a transcript cannot be written, the read must
+// neither fail the turn nor send the dangling row as it is: every strict
+// endpoint refuses a tool_use its next message does not answer (MiniMax: "tool
+// call result does not follow tool call (2013)"). The read falls back to a
+// placeholder for each unanswered call, in this request alone, and the store
+// keeps the row. A read-only connection is the cheapest way to make the repair
+// fail while the read still succeeds.
+func TestHistoryPlacesAPlaceholderWhenTheRepairCannotBeWritten(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	db, err := state.Open(ctx, path, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	writer := state.NewSessionStore(db, "main")
+	parked := llm.AssistantMessage(nil,
+		llm.ToolCall{ID: "call-gate", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "gated", Arguments: "{}"}})
+	rows := []llm.Message{llm.UserMessage(llm.Text("implement the plan")), parked, llm.UserMessage(llm.Text("and then some"))}
+	for _, sid := range []string{"s-readonly", "s-owned"} {
+		require.NoError(t, writer.Ensure(ctx, sid, sid))
+		require.NoError(t, writer.AppendMessageSequence(ctx, sid, rows, "gpt-main", ""))
+	}
+
+	ro, err := state.OpenReadOnly(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ro.Close() })
+	reader := transcriptSession{store: state.NewSessionStore(ro, "main"), systemPrompt: "sys"}
+	history, err := reader.history(ctx, "s-readonly")
+	require.NoError(t, err)
+	require.Len(t, history, 4, "user, parked, placeholder, user: %v", roles(history))
+	require.Equal(t, llm.RoleTool, history[2].Role)
+	require.Equal(t, "call-gate", history[2].ToolCallID)
+	require.Equal(t, historyPendingResult, history[2].TextContent())
+	// The store kept its row: the next repair still has the dangling call to settle.
+	stored, err := writer.ListTranscriptMessages(ctx, "s-readonly", 50)
+	require.NoError(t, err)
+	require.Len(t, stored, 3, "the fallback writes nothing: %v", roles(stored))
+
+	// The control: through a connection that can write, the repair settles the
+	// call no result answers, and it is not sent at all.
+	history, err = transcriptSession{store: writer, systemPrompt: "sys"}.history(ctx, "s-owned")
+	require.NoError(t, err)
+	require.Len(t, history, 2, "user, user: %v", roles(history))
+	for _, msg := range history {
+		require.Equal(t, llm.RoleUser, msg.Role, "the repaired read carries no tool row: %v", roles(history))
+	}
+}
+
 func TestBuildTranscriptSessionIncludesSystemAddendum(t *testing.T) {
 	builder := transcriptSession{store: nil, systemPrompt: "sys", resolver: nil, projectInstructions: nil}.build
 	ctx := tool.WithSystemAddendum(context.Background(), "<project_context>\nproject_root: /repo/demo\n</project_context>")

@@ -144,7 +144,7 @@ func (r *Runner) sideQuestionPrefix(ctx context.Context, transcript transcriptSe
 	prefix := make([]llm.Message, 0, len(head)+len(history)+1)
 	prefix = append(prefix, head...)
 	prefix = append(prefix, history...)
-	return withSideQuestionPendingResults(prefix), tools, nil
+	return withPendingToolResults(prefix, sideQuestionPendingResult), tools, nil
 }
 
 // sideQuestionHistory is the stored conversation as history reads it, minus
@@ -164,15 +164,18 @@ func (t transcriptSession) sideQuestionHistory(ctx context.Context, sessionID st
 	return transcript, nil
 }
 
-// withSideQuestionPendingResults makes a provider-valid copy without repairing
-// the stored transcript. For every assistant tool-call batch, answered results
+// withPendingToolResults makes a provider-valid copy without repairing the
+// stored transcript. For every assistant tool-call batch, answered results
 // keep their place and each missing result is inserted before the next user or
-// assistant message (or at the tail). This covers both a live call at the tail
-// and a dangling call buried in an interrupted older turn. Orphan and duplicate
-// tool results are omitted only from this copy: RepairDanglingToolResults would
-// exclude them from a normal turn too, but this function never writes that
-// repair back. A complete list reaches the model byte for byte unchanged.
-func withSideQuestionPendingResults(messages []llm.Message) []llm.Message {
+// assistant message (or at the tail), carrying pendingResult. This covers both
+// a live call at the tail and a dangling call buried in an interrupted older
+// turn. Orphan and duplicate tool results are omitted only from this copy:
+// RepairDanglingToolResults would exclude them from a normal turn too, but this
+// function never writes that repair back. A complete list reaches the model byte
+// for byte unchanged. It is how a side question reads a conversation waiting at
+// an approval gate, and how any read falls back when that repair cannot be
+// written (see transcriptSession.history).
+func withPendingToolResults(messages []llm.Message, pendingResult string) []llm.Message {
 	if len(messages) == 0 {
 		return messages
 	}
@@ -208,7 +211,7 @@ func withSideQuestionPendingResults(messages []llm.Message) []llm.Message {
 		}
 		for _, call := range msg.ToolCalls {
 			if !answered[call.ID] {
-				out = append(out, llm.ToolResultMessage(call.ID, llm.Text(sideQuestionPendingResult)))
+				out = append(out, llm.ToolResultMessage(call.ID, llm.Text(pendingResult)))
 			}
 		}
 		i = j

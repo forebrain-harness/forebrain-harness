@@ -1529,6 +1529,18 @@ func (w *toolOrchestrationLLM) consumeResumeSnapshot(ctx context.Context, curren
 	// has. Such a snapshot is rebuilt from the projection instead — the parked
 	// row and the results the gate already completed stay its own.
 	//
+	// The projection then carries the parked row itself whenever the surface
+	// persisted it for the gate, and behind it whatever the resume turn added:
+	// its own input — the gated run's input, sent again, since every surface
+	// submits a resume like a turn — and the environment message. The base
+	// stops at that row. Appending the snapshot's copy after what trails it put
+	// a user message between a tool_use and the result the replay appends
+	// next, and every Messages endpoint refuses that shape (MiniMax: "invalid
+	// params, tool call result does not follow tool call (2013)"), so a
+	// compacted session died at each of its approval gates. The results the
+	// gate completed are left to the replay as well, which appends them right
+	// after the row and then the replayed one.
+	//
 	// A clear-context resume is deliberately a different conversation on both
 	// sides: its snapshot is minimal by construction, and the projection is the
 	// fresh context. It is not a projection that moved past the snapshot, so it
@@ -1537,18 +1549,19 @@ func (w *toolOrchestrationLLM) consumeResumeSnapshot(ctx context.Context, curren
 	if !resumeSnapshotMatchesTheProjection(state.Session, currentSession, pendingIdx) &&
 		projectionCarriesACompactionCheckpoint(currentSession) {
 		session = append([]llm.Message(nil), currentSession...)
-		if n := len(session); n == 0 || !sameHistoryMessage(session[n-1], pending) {
+		if k := parkedRowIndex(session, pending); k >= 0 {
+			session = session[:k+1]
+		} else {
 			session = append(session, pending)
 		}
 	} else {
-		session = make([]llm.Message, 0, pendingIdx+2)
-		session = append(session, state.Session[:pendingIdx]...)
-		if environment, found := latestPromptCacheEnvironmentMessage(currentSession); found {
-			if previous, had := latestPromptCacheEnvironment(session); !had || previous != environment.TextContent() {
-				session = append(session, environment)
-			}
-		}
+		session = append(make([]llm.Message, 0, pendingIdx+2), state.Session[:pendingIdx]...)
 		session = append(session, pending)
+	}
+	if environment, found := latestPromptCacheEnvironmentMessage(currentSession); found {
+		if previous, had := latestPromptCacheEnvironment(session[:len(session)-1]); !had || previous != environment.TextContent() {
+			session = append(session[:len(session)-1], environment, pending)
+		}
 	}
 	completed := completedToolResultsAfterAssistant(state.Session[pendingIdx+1:], pending)
 	denied := state.Denied
@@ -1669,6 +1682,19 @@ func (w *toolOrchestrationLLM) replayPendingToolCalls(ctx context.Context, sessi
 func lastAssistantToolUseIndex(messages []llm.Message) int {
 	for i := len(messages) - 1; i >= 0; i-- {
 		if messages[i].Role == llm.RoleAssistant && len(messages[i].ToolCalls) > 0 {
+			return i
+		}
+	}
+	return -1
+}
+
+// parkedRowIndex is where the projection carries its own copy of the row an
+// approval gate parked on, or -1 when it does not. sameHistoryMessage knows an
+// assistant row by the id of the call it made, so the copy a surface persisted
+// for the gate is recognised however the store round-tripped it.
+func parkedRowIndex(projection []llm.Message, pending llm.Message) int {
+	for i := len(projection) - 1; i >= 0; i-- {
+		if sameHistoryMessage(projection[i], pending) {
 			return i
 		}
 	}

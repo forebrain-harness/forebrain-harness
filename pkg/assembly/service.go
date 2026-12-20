@@ -98,6 +98,16 @@ type Service struct {
 	// or nil when the conversation's own requests cannot be reproduced. See
 	// ConversationSummarizer.
 	ConversationSummary func(sessionID string) ConversationSummarizer
+	// SideQuestionSummary returns the summarizer for a request asked beside the
+	// conversation rather than as its next request — the prompt suggestion —
+	// or nil when the conversation's own requests cannot be reproduced. It
+	// reads the history without writing a repair to the store (a request a
+	// turn's end launches must not race the surface still persisting that
+	// turn), and a call no result answers yet gets a placeholder in the request
+	// alone, so the message list is one a provider accepts whatever state the
+	// store is in. The suggestion prefers it; nil falls back to
+	// ConversationSummary.
+	SideQuestionSummary func(sessionID string) ConversationSummarizer
 }
 
 // ConversationSummarizer sends a compaction's summary request as the

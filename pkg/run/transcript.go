@@ -150,8 +150,17 @@ func (t transcriptSession) head(ctx context.Context) []llm.Message {
 // flow) reaches this without going through dispatchUserTurnContent, so without
 // this the store's orphan/duplicate tool-result rows left by a divergent resume
 // snapshot would be sent verbatim and rejected with "Messages with role 'tool'
-// must be a response to a preceding message with 'tool_calls'". Best-effort: a
-// repair error must not abort the turn.
+// must be a response to a preceding message with 'tool_calls'".
+//
+// A repair that cannot be written — a store busy with the surface's own writes
+// at a turn's end, say — must not abort the turn, and must not be sent on
+// either: the next request was carrying the dangling row unrepaired, and every
+// strict endpoint refused it (MiniMax: "tool call result does not follow tool
+// call (2013)"), the prompt suggestion silently. So the read falls back to the
+// copy a side question reads: each call no result answers gets a placeholder in
+// this request alone, and the store keeps its row for the next repair. The
+// failure is logged, because a transcript that stays unrepaired is a store to
+// look at.
 //
 // During a tool-approval resume turn, the repair is skipped: the dangling
 // tool_calls row left by persistRequiresActionSnapshot must survive so the
@@ -160,24 +169,50 @@ func (t transcriptSession) head(ctx context.Context) []llm.Message {
 // snapshot inside the orchestration LLM, so any transient dangling rows never
 // reach the LLM during the resume itself.
 func (t transcriptSession) history(ctx context.Context, sessionID string) ([]llm.Message, error) {
+	unrepaired := false
 	if tool.ToolApprovalResumeFromContext(ctx) == nil {
-		_, _ = t.store.RepairDanglingToolResults(ctx, sessionID)
+		if _, err := t.store.RepairDanglingToolResults(ctx, sessionID); err != nil {
+			unrepaired = true
+			slog.WarnContext(ctx, "transcript repair failed; the request carries a placeholder for each unanswered call",
+				"session", sessionID, "err", err)
+		}
 	}
 	entries, err := t.store.ListTranscriptMessagesWithRefs(ctx, sessionID, 5000)
 	if err != nil {
 		return nil, err
 	}
 	transcript := rehydrateImageReferences(ctx, t.resolver, entries, t.mediaKindsFor(ctx, entries), t.pageCount)
+	if unrepaired {
+		transcript = withPendingToolResults(transcript, historyPendingResult)
+	}
 	if len(transcript) == 0 {
 		transcript = []llm.Message{}
 	}
 	return transcript, nil
 }
 
+// historyPendingResult stands in, for one request, for the result of a call the
+// transcript holds no result for, when the repair that would have settled the
+// row could not be written. It says what the record shows — nothing was
+// recorded — rather than guessing why.
+const historyPendingResult = "[No result was recorded for this call]"
+
 // build is the agent's session builder: the head, the history and the turn's
 // input.
+//
+// A resume past an approval gate has no input of its own: every surface submits
+// it with the gated run's input so it reads like a turn, and those words are
+// already a row of the history. Appending them again put a second copy behind
+// the parked row — where the orchestration had to find and drop it before the
+// replayed result, since nothing may sit between a tool_use and its result —
+// and a resume that failed before consuming its snapshot would have persisted
+// the copy to the transcript. The environment message is still read for
+// freshness, as it is for any turn.
 func (t transcriptSession) build(ctx context.Context, parts []llm.ContentPart) ([]llm.Message, int, error) {
 	messages := t.head(ctx)
+	if tool.ToolApprovalResumeFromContext(ctx) != nil {
+		parts = nil
+	}
 	// The turn's own attachments are sized here, once, for every branch
 	// below: a surface hands over the parts it built, and the first request
 	// of the turn then estimates a PDF by the same page count every later

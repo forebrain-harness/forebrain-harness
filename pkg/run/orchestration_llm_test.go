@@ -14284,6 +14284,162 @@ func TestResumeAfterACompactionRebuildsFromTheProjection(t *testing.T) {
 	}
 }
 
+// A resume rebuilt from the projection meets the row the surface persisted for
+// the gate already in it, and behind that row what the resume turn added: its
+// own input — the gated run's input, sent again as every surface submits a
+// resume — and the environment message. Appending the snapshot's copy of the
+// parked row after those put a user message between a tool_use and the result
+// that answers it. MiniMax's Messages endpoint refuses that shape outright
+// (HTTP 400 "invalid params, tool call result does not follow tool call
+// (2013)") and the official one refuses it as a tool_use without its
+// tool_result, so the turn died at every approval gate of a compacted session.
+// The base ends at the parked row — the replay appends the results right after
+// it — and a changed environment is delivered ahead of the parked call, where
+// the verbatim replay delivers it.
+func TestResumeAfterACompactionEndsTheBaseAtTheParkedRow(t *testing.T) {
+	ctx := context.Background()
+	fx := newCheckpointLeakFixture(t, "checkpoint-resume-parked-row")
+	if err := fx.store.AppendCompactCheckpoint(ctx, fx.sid, "Session compacted", state.CompactBoundaryPart{
+		Trigger: "auto", Strategy: "remote_v2", ReplacementHistory: fx.replacement,
+		WindowNumber: 1, FirstWindowID: "w1", PreviousWindowID: "w1", WindowID: "w2",
+	}, 0, 0); err != nil {
+		t.Fatalf("commit the compaction checkpoint: %v", err)
+	}
+	pending := llm.AssistantMessage([]llm.ContentPart{llm.Text("about to ask")},
+		llm.ToolCall{ID: "call-gate", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "note", Arguments: "{}"}})
+	// What the gate left in the store: the run's input, then the parked row.
+	gateRows := []llm.Message{llm.UserMessage(llm.Text("continue the plan")), pending}
+	if err := fx.store.AppendMessageSequence(ctx, fx.sid, gateRows, "gpt-main", ""); err != nil {
+		t.Fatalf("persist the gate's rows: %v", err)
+	}
+	projection, err := fx.store.ListTranscriptMessages(ctx, fx.sid, 200)
+	if err != nil {
+		t.Fatalf("read the projection: %v", err)
+	}
+	// What the resume turn adds behind them.
+	environment := promptCacheEnvironmentMessage("<project_root>/current/project</project_root>", false)
+	projection = append(projection, llm.UserMessage(llm.Text("continue the plan")), environment)
+
+	// The gate's snapshot predates the checkpoint: the projection is the base.
+	snapshot := append(append([]llm.Message(nil), fx.pre...), pending)
+	resumeCtx := toolpkg.WithToolApprovalResume(ctx, &toolpkg.ToolApprovalResumeState{Session: snapshot})
+
+	var w toolOrchestrationLLM
+	got, ok := w.consumeResumeSnapshot(resumeCtx, projection)
+	if !ok {
+		t.Fatal("the resume snapshot was not consumed")
+	}
+	session := got.session
+	parked, copies := -1, 0
+	inputs := 0
+	environmentIdx := -1
+	for i, msg := range session {
+		if sameHistoryMessage(msg, pending) {
+			parked, copies = i, copies+1
+		}
+		if strings.TrimSpace(msg.TextContent()) == "continue the plan" {
+			inputs++
+		}
+		if isPromptCacheEnvironmentMessage(msg) {
+			if environmentIdx >= 0 {
+				t.Fatalf("the resumed session carries the environment twice: %v", roles(session))
+			}
+			environmentIdx = i
+			if msg.TextContent() != environment.TextContent() {
+				t.Fatalf("environment = %q, want the current one", msg.TextContent())
+			}
+		}
+	}
+	if copies != 1 || parked != len(session)-1 {
+		t.Fatalf("the resumed session must end with exactly one copy of the parked row: copies=%d parked=%d len=%d: %v",
+			copies, parked, len(session), roles(session))
+	}
+	if inputs != 1 {
+		t.Fatalf("the gated run's input appears %d times, want the stored row alone: %v", inputs, roles(session))
+	}
+	if environmentIdx < 0 || environmentIdx > parked {
+		t.Fatalf("environment=%d parked=%d, want the environment ahead of the parked call: %v", environmentIdx, parked, roles(session))
+	}
+}
+
+// The same resume through the loop, approved and denied: the request the model
+// gets after the replay carries the parked row once, its result right after
+// it, and nothing between the two — the pairing every Messages endpoint
+// checks.
+func TestToolOrchestrationResumeAfterACompactionKeepsTheParkedRowNextToItsResult(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		denied bool
+		want   string
+	}{
+		{name: "approved", want: "tool-output"},
+		{name: "denied", denied: true, want: toolpkg.RejectionText(false, "not now")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := toolpkg.NewState(t.TempDir())
+			st.RegisterToolMeta(event.ToolMeta{Name: "gated", Destructive: true})
+			gated, err := llm.NewTool("gated", "approval-gated tool", func(ctx context.Context, _ *struct{}) (string, error) {
+				if toolpkg.ApprovedActionIDFromContext(ctx) == "" {
+					return "", &toolpkg.RequiresActionError{ActionID: "act-1", ActionKind: "gated", ToolName: "gated", ToolInput: map[string]any{}}
+				}
+				return "tool-output", nil
+			})
+			if err != nil {
+				t.Fatalf("tool: %v", err)
+			}
+			inner := &captureLLM{}
+			wrapped := wrapToolOrchestrationLLM(inner, st)
+
+			call := llm.ToolCall{ID: "call-1", Type: llm.ToolTypeFunction, Function: llm.FunctionCall{Name: "gated", Arguments: `{}`}}
+			pending := llm.AssistantMessage(nil, call)
+			input := llm.UserMessage(llm.Text("implement the plan"))
+			// The gate's snapshot: the live session carried a reminder the store
+			// never wrote, so it no longer describes the projection.
+			snapshot := []llm.Message{llm.SystemMessage("system"), input, llm.UserMessage(llm.Text("PLAN MODE ACTIVE")), pending}
+			// The projection the resume is handed: the checkpoint, the run's
+			// input, the parked row the surface persisted for the gate, then what
+			// the resume turn added behind it.
+			projection := []llm.Message{
+				llm.SystemMessage("system"),
+				input,
+				{Compaction: &llm.CompactionState{Type: "compaction", ID: "cmp_1", EncryptedContent: "opaque"}},
+				pending,
+				llm.UserMessage(llm.Text("implement the plan")),
+				promptCacheEnvironmentMessage("<project_root>/current/project</project_root>", false),
+			}
+
+			ctx := context.Background()
+			if tc.denied {
+				ctx = toolpkg.WithToolApprovalResume(ctx, &toolpkg.ToolApprovalResumeState{Session: snapshot, Denied: true, DenyReason: "not now"})
+			} else {
+				ctx = toolpkg.WithApprovedActionID(ctx, "act-1")
+				ctx = toolpkg.WithToolApprovalResume(ctx, &toolpkg.ToolApprovalResumeState{Session: snapshot})
+			}
+			if _, err := wrapped.Execute(ctx, projection, []*llm.Tool{gated}); err != nil {
+				t.Fatalf("resume Execute: %v", err)
+			}
+
+			resumed := inner.messages
+			parked, result, copies := -1, -1, 0
+			for i, message := range resumed {
+				if message.Role == llm.RoleAssistant && len(message.ToolCalls) > 0 && message.ToolCalls[0].ID == call.ID {
+					parked, copies = i, copies+1
+				}
+				if message.Role == llm.RoleTool && message.ToolCallID == call.ID {
+					result = i
+				}
+			}
+			if copies != 1 || parked < 0 || result != parked+1 {
+				t.Fatalf("the parked row must be followed at once by its result: copies=%d parked=%d result=%d: %v",
+					copies, parked, result, roles(resumed))
+			}
+			if got := strings.TrimSpace(resumed[result].TextContent()); got != tc.want {
+				t.Fatalf("result = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The take guard used to clear the sink and then throw the replacement away
 // when it was shorter than the steers the caller had just rolled back. The
 // boundary is already committed, so a dropped replacement leaves the session
