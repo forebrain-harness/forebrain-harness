@@ -26,7 +26,9 @@
 # run when N>0 — that is a data decision, never something to paper over.
 #
 # Local overrides live in OVERRIDES and are the ONLY fields that may differ from
-# upstream. Each one carries a dated reason.
+# upstream. Each one carries a dated reason. An override naming a key upstream
+# does not carry must state the entry whole (id included) and joins the catalog
+# as written.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -68,6 +70,26 @@ OVERRIDES = {
     # model refuse images. Pinned by TestCatalogMarksTheOwnerDefaultAsMultimodal
     # (pkg/llm/catalog_test.go).
     "deepseek/deepseek-v4-flash": {"attachment": True, "modalities": {"input": ["text", "image"], "output": ["text"]}},
+    # owner 2026-12-20: the MiniMax Code official model catalog snapshot
+    # (GET /mavis/api/v1/models) offers a MiniMax-hosted DeepSeek-Flash that
+    # models.dev does not carry at all, so the entry is stated whole from that
+    # snapshot's own model data: 400K context / 128K output, image input, and
+    # the low..max effort levels it names (thinking forced on). Without it the
+    # model the sign-in offers has no window, image gate or thinking levels.
+    # Pinned by TestCatalogDescribesMiniMaxDeepSeekFlash (pkg/llm/catalog_test.go).
+    "minimax/DeepSeek-Flash": {
+        "id": "minimax/DeepSeek-Flash",
+        "name": "DeepSeek-Flash",
+        "description": "MiniMax-hosted DeepSeek Flash model offered on the MiniMax Code plan",
+        "family": "deepseek-flash",
+        "attachment": True,
+        "reasoning": True,
+        "reasoning_options": [{"type": "effort", "values": ["low", "medium", "high", "xhigh", "max"]}],
+        "tool_call": True,
+        "temperature": True,
+        "modalities": {"input": ["text", "image"], "output": ["text"]},
+        "limit": {"context": 400000, "output": 128000},
+    },
 }
 
 
@@ -167,7 +189,10 @@ def main():
     for key, fields in OVERRIDES.items():
         entry = entries.get(key)
         if entry is None:
-            sys.exit("override %r names a model upstream no longer carries" % key)
+            if not isinstance(fields.get("id"), str) or not fields["id"].strip():
+                sys.exit("override %r names a model upstream no longer carries" % key)
+            entries[key] = dict(fields)
+            continue
         entry.update(fields)
 
     payload = json.dumps(entries, indent=4, sort_keys=True, ensure_ascii=False)

@@ -32,24 +32,119 @@ func TestParseModelListReadsBothShapes(t *testing.T) {
 	}
 }
 
+func TestFetchModelsReadsTheMiniMaxCodeSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		region Region
+		param  string
+	}{
+		{RegionGlobal, "en"},
+		{RegionCN, "cn"},
+	} {
+		t.Run(string(tc.region), func(t *testing.T) {
+			var seen *http.Request
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen = r.Clone(r.Context())
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"version":"1.0","ttlSeconds":300,"providers":[{"providerId":"minimax","config":{"models":{` +
+					`"MiniMax-M3":{"name":"M3"},` +
+					`"DeepSeek-Flash":{"name":"DeepSeek-Flash-1214"},` +
+					`"MiniMax-M4":{"name":"M4"},` +
+					`"MiniMax-M3.1-Flash":{"name":"M3.1-Flash"}},` +
+					`"model_order":["MiniMax-M4","DeepSeek-Flash","MiniMax-M3.1-Flash","MiniMax-M3"]}}]}`))
+			}))
+			defer srv.Close()
+			old := inferenceHosts[IdentityCode]
+			inferenceHosts[IdentityCode] = map[Region]string{RegionGlobal: srv.URL, RegionCN: srv.URL}
+			t.Cleanup(func() { inferenceHosts[IdentityCode] = old })
+
+			home := t.TempDir()
+			provider := ProviderID(IdentityCode, tc.region)
+			if err := SaveProcessCredentials(context.Background(), home, provider, Credentials{
+				AccessToken: "token-1", RefreshToken: "refresh-1",
+				ExpiresAt: time.Now().Add(time.Hour), Identity: IdentityCode, Region: tc.region,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			client, err := NewClient(provider, home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			models, err := client.FetchModels(context.Background())
+			if err != nil {
+				t.Fatalf("fetch: %v", err)
+			}
+			want := []ModelInfo{
+				{ID: "MiniMax-M4", Name: "M4"},
+				{ID: "DeepSeek-Flash", Name: "DeepSeek-Flash-1214"},
+				{ID: "MiniMax-M3.1-Flash", Name: "M3.1-Flash"},
+				{ID: "MiniMax-M3", Name: "M3"},
+			}
+			if len(models) != len(want) {
+				t.Fatalf("models = %#v", models)
+			}
+			for i := range want {
+				if models[i] != want[i] {
+					t.Fatalf("models[%d] = %#v, want %#v", i, models[i], want[i])
+				}
+			}
+			if seen == nil || seen.URL.Path != "/mavis/api/v1/models" {
+				t.Fatalf("path = %v", seen)
+			}
+			if got := seen.URL.Query().Get("region"); got != tc.param {
+				t.Fatalf("region = %q, want %q", got, tc.param)
+			}
+			if got := seen.URL.Query().Get("buildEnv"); got != "prod" {
+				t.Fatalf("buildEnv = %q", got)
+			}
+			if got := seen.Header.Get("Authorization"); got != "Bearer token-1" {
+				t.Fatalf("Authorization = %q", got)
+			}
+			if got := seen.Header.Get("User-Agent"); got != UserAgentCode {
+				t.Fatalf("User-Agent = %q", got)
+			}
+		})
+	}
+}
+
+func TestParseModelSnapshotOrdersModelsAndRejectsAMissingProvider(t *testing.T) {
+	models, err := parseModelSnapshot([]byte(`{"providers":[{"providerId":"minimax","config":{"models":{` +
+		`"Z-Model":{"name":"Z"},` +
+		`"A-Model":{"name":"A"},` +
+		`"Listed":{"name":"L"}},` +
+		`"model_order":["Listed","Unknown"]}}]}`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(models) != 3 || models[0].ID != "Listed" || models[1].ID != "A-Model" || models[2].ID != "Z-Model" {
+		t.Fatalf("models = %#v", models)
+	}
+	if _, err := parseModelSnapshot([]byte(`{"providers":[{"providerId":"other","config":{"models":{"X":{}}}}]}`)); err == nil {
+		t.Fatal("a snapshot without the minimax provider must be an error")
+	}
+	if _, err := parseModelSnapshot([]byte(`not json`)); err == nil {
+		t.Fatal("malformed JSON must be an error")
+	}
+}
+
 func TestFetchModelsAuthenticatesAndReadsTheListing(t *testing.T) {
-	inference := InferenceBase(IdentityCode, RegionGlobal)
+	var seenPath string
 	var seen http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPath = r.URL.Path
 		seen = r.Header.Clone()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":[{"id":"MiniMax-M3.1-Flash"},{"id":"MiniMax-M3"}]}`))
 	}))
 	defer srv.Close()
-	old := inferenceHosts[IdentityCode]
-	inferenceHosts[IdentityCode] = map[Region]string{RegionGlobal: srv.URL, RegionCN: srv.URL}
-	t.Cleanup(func() { inferenceHosts[IdentityCode] = old })
+	old := inferenceHosts[IdentityPlan]
+	inferenceHosts[IdentityPlan] = map[Region]string{RegionGlobal: srv.URL, RegionCN: srv.URL}
+	t.Cleanup(func() { inferenceHosts[IdentityPlan] = old })
 
 	home := t.TempDir()
-	provider := ProviderID(IdentityCode, RegionGlobal)
+	provider := ProviderID(IdentityPlan, RegionGlobal)
 	if err := SaveProcessCredentials(context.Background(), home, provider, Credentials{
 		AccessToken: "token-1", RefreshToken: "refresh-1",
-		ExpiresAt: time.Now().Add(time.Hour), Identity: IdentityCode, Region: RegionGlobal,
+		ExpiresAt: time.Now().Add(time.Hour), Identity: IdentityPlan, Region: RegionGlobal,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -64,14 +159,11 @@ func TestFetchModelsAuthenticatesAndReadsTheListing(t *testing.T) {
 	if len(models) != 2 || models[0].ID != "MiniMax-M3.1-Flash" {
 		t.Fatalf("models = %#v", models)
 	}
+	if seenPath != "/v1/models" {
+		t.Fatalf("path = %q", seenPath)
+	}
 	if got := seen.Get("Authorization"); got != "Bearer token-1" {
 		t.Fatalf("Authorization = %q", got)
-	}
-	if got := seen.Get("User-Agent"); got != UserAgentCode {
-		t.Fatalf("User-Agent = %q", got)
-	}
-	if inference == "" {
-		t.Fatal("no inference base for the Code grant")
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 )
 
@@ -17,24 +18,37 @@ type ModelInfo struct {
 }
 
 // FallbackModelIDs is what a sign-in offers when the live list cannot be read:
-// the two models the official agent client ships, in its order (MiniMax-M3.1
-// Flash is the first-run default there). Their windows, input kinds and
-// thinking levels come from the shipped catalog, so nothing about them is
-// restated here.
-var FallbackModelIDs = []string{"MiniMax-M3.1-Flash", "MiniMax-M3"}
+// the models the official agent client's first-run catalog ships, its default
+// (MiniMax-M3.1 Flash) first. Their windows, input kinds and thinking levels
+// come from the shipped catalog, so nothing about them is restated here.
+var FallbackModelIDs = []string{"MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M4"}
 
 // FetchModels lists the models this sign-in may call.
 //
-// The endpoint is the plan's own list under the Anthropic-compatible root
-// (GET <base>/v1/models). Its answer is read tolerantly — data[].id is what
-// both MiniMax surfaces send, and models[]/strings are accepted for an upstream
+// MiniMax Code reads the official model catalog snapshot the desktop client
+// syncs (GET <origin>/mavis/api/v1/models?region=&buildEnv=): its models and
+// model_order are what that client offers. The CLI grant reads the
+// Anthropic-compatible listing (GET <base>/v1/models) — data[].id is what both
+// MiniMax surfaces send, and models[]/strings are accepted for an upstream
 // that renames the member — and the ids are returned in listing order.
 func (c *Client) FetchModels(ctx context.Context) ([]ModelInfo, error) {
-	base := InferenceBase(c.Identity, c.Region)
-	if base == "" {
-		return nil, fmt.Errorf("MiniMax has no inference base for %s/%s", c.Identity, c.Region)
+	var endpoint string
+	parse := parseModelList
+	switch c.Identity {
+	case IdentityCode:
+		endpoint = modelConfigURL(c.Identity, c.Region)
+		if endpoint == "" {
+			return nil, fmt.Errorf("MiniMax has no model catalog host for %s/%s", c.Identity, c.Region)
+		}
+		parse = parseModelSnapshot
+	default:
+		base := InferenceBase(c.Identity, c.Region)
+		if base == "" {
+			return nil, fmt.Errorf("MiniMax has no inference base for %s/%s", c.Identity, c.Region)
+		}
+		endpoint = base + "/v1/models"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("fetch MiniMax models: %w", err)
 	}
@@ -54,7 +68,7 @@ func (c *Client) FetchModels(ctx context.Context) ([]ModelInfo, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, &ModelsError{StatusCode: resp.StatusCode, Message: authErrorMessage(body)}
 	}
-	models, err := parseModelList(body)
+	models, err := parse(body)
 	if err != nil {
 		return nil, fmt.Errorf("fetch MiniMax models: %w", err)
 	}
@@ -77,6 +91,64 @@ func (e *ModelsError) Error() string {
 		return fmt.Sprintf("fetch MiniMax models: http %d: %s", e.StatusCode, e.Message)
 	}
 	return fmt.Sprintf("fetch MiniMax models: http %d", e.StatusCode)
+}
+
+// parseModelSnapshot reads the official model catalog snapshot the MiniMax
+// Code client syncs: providers[providerId=minimax].config carries a models map
+// and the model_order list that decides the client's display order. Models the
+// order does not name follow in sorted order, so the listing is deterministic.
+func parseModelSnapshot(body []byte) ([]ModelInfo, error) {
+	var envelope struct {
+		Providers []struct {
+			ProviderID string `json:"providerId"`
+			Config     struct {
+				Models map[string]struct {
+					Name string `json:"name"`
+				} `json:"models"`
+				ModelOrder []string `json:"model_order"`
+			} `json:"config"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	for _, provider := range envelope.Providers {
+		if !strings.EqualFold(strings.TrimSpace(provider.ProviderID), "minimax") {
+			continue
+		}
+		entries := make(map[string]string, len(provider.Config.Models))
+		for id, model := range provider.Config.Models {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				entries[trimmed] = strings.TrimSpace(model.Name)
+			}
+		}
+		seen := make(map[string]bool, len(entries))
+		models := make([]ModelInfo, 0, len(entries))
+		add := func(id string) {
+			id = strings.TrimSpace(id)
+			name, ok := entries[id]
+			if !ok || seen[id] {
+				return
+			}
+			seen[id] = true
+			models = append(models, ModelInfo{ID: id, Name: name})
+		}
+		for _, id := range provider.Config.ModelOrder {
+			add(id)
+		}
+		rest := make([]string, 0, len(entries)-len(models))
+		for id := range entries {
+			if !seen[id] {
+				rest = append(rest, id)
+			}
+		}
+		sort.Strings(rest)
+		for _, id := range rest {
+			add(id)
+		}
+		return models, nil
+	}
+	return nil, fmt.Errorf("response has no minimax provider")
 }
 
 // parseModelList reads the two shapes a model listing can arrive in: the

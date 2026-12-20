@@ -718,6 +718,61 @@ func TestCatalogKeepsTextOnlyDeepseekModelsAsTextOnly(t *testing.T) {
 	}
 }
 
+// TestCatalogDescribesMiniMaxDeepSeekFlash pins the locally stated catalog row
+// for the model the MiniMax Code official snapshot lists but models.dev does
+// not carry (OVERRIDES in scripts/update-models-asset.sh, owner 2026-12-20).
+// Its capability data is the snapshot's own: 400K context, 128K output, image
+// input, and the low..max effort levels. Without the row the model the sign-in
+// offers has no window, image gate or thinking levels.
+func TestCatalogDescribesMiniMaxDeepSeekFlash(t *testing.T) {
+	data, err := RepoModelsJSONForTest()
+	if err != nil {
+		t.Fatalf("read repo models.json: %v", err)
+	}
+	var raw map[string]struct {
+		ID         string `json:"id"`
+		Attachment bool   `json:"attachment"`
+		Reasoning  bool   `json:"reasoning"`
+		Modalities struct {
+			Input []string `json:"input"`
+		} `json:"modalities"`
+		Limit struct {
+			Context int `json:"context"`
+			Output  int `json:"output"`
+		} `json:"limit"`
+		ReasoningOptions []struct {
+			Type   string   `json:"type"`
+			Values []string `json:"values"`
+		} `json:"reasoning_options"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("parse models.json: %v", err)
+	}
+	entry, ok := raw["minimax/DeepSeek-Flash"]
+	if !ok {
+		t.Fatal("models.json has no minimax/DeepSeek-Flash entry")
+	}
+	if entry.ID != "minimax/DeepSeek-Flash" {
+		t.Fatalf("id = %q", entry.ID)
+	}
+	if !entry.Attachment || !hasModality(entry.Modalities.Input, "image") {
+		t.Fatalf("attachment=%v modalities.input=%v; the official snapshot declares image input", entry.Attachment, entry.Modalities.Input)
+	}
+	if entry.Limit.Context != 400000 || entry.Limit.Output != 128000 {
+		t.Fatalf("limit = %+v; want the snapshot's 400000/128000", entry.Limit)
+	}
+	if !entry.Reasoning {
+		t.Fatal("reasoning=false; the official snapshot forces thinking on")
+	}
+	if len(entry.ReasoningOptions) != 1 || entry.ReasoningOptions[0].Type != "effort" {
+		t.Fatalf("reasoning_options = %+v", entry.ReasoningOptions)
+	}
+	want := []string{"low", "medium", "high", "xhigh", "max"}
+	if !reflect.DeepEqual(entry.ReasoningOptions[0].Values, want) {
+		t.Fatalf("effort levels = %v, want %v", entry.ReasoningOptions[0].Values, want)
+	}
+}
+
 // installCatalogForOverrideTest points the global lookup at a small catalog and
 // restores both the catalog and the override layer afterwards, so the override
 // tests cannot leak into any other test in this package.

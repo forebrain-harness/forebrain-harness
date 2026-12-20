@@ -10,9 +10,11 @@
 // and its own model rows. A login belongs to one of them; logging in to a
 // second one leaves the first alone.
 //
-// What a sign-in unlocks is answered live (GET <base>/v1/models) and falls back
-// to the two models the official agent client ships, marked as a static list, so
-// a listing that fails still shows the plan the account paid for. A login the
+// What a sign-in unlocks is answered live (the official model catalog snapshot
+// for the MiniMax Code grant, the Anthropic-compatible listing for the CLI
+// grant) and falls back to the models the official agent client ships, marked
+// as a static list, so a listing that fails still shows the plan the account
+// paid for. A login the
 // vendor refuses — a refused credential, or a request it bounces to another host
 // — is reported instead: that plan could not be called. The windows,
 // input kinds and thinking levels of those models come from the shipped catalog
@@ -164,7 +166,7 @@ func (m minimaxSignIn) Start(ctx context.Context, env Env, flow string) (Login, 
 }
 
 // Offers lists what the plan lets this account call: the live listing when it
-// answers, the client's own two models otherwise, marked as a static list so a
+// answers, the client's own models otherwise, marked as a static list so a
 // page can say the console is the authority. Every offer carries the endpoint
 // the grant implies — never one the caller supplied.
 func (m minimaxSignIn) Offers(ctx context.Context, env Env) ([]Offer, error) {

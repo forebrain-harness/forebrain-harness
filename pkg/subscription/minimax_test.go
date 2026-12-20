@@ -122,10 +122,13 @@ func TestMiniMaxOffersFallBackToTheStaticList(t *testing.T) {
 	offers, err := entry.Offers(context.Background(), Env{Home: "/home"})
 	require.NoError(t, err)
 	require.Len(t, offers, len(minimax.FallbackModelIDs))
+	models := make([]string, 0, len(offers))
 	for _, offer := range offers {
 		require.True(t, offer.FromStaticList)
 		require.Equal(t, minimax.InferenceBase(minimax.IdentityPlan, minimax.RegionGlobal), offer.BaseURL)
+		models = append(models, offer.Model)
 	}
+	require.Contains(t, models, "MiniMax-M4", "the client's first-run catalog ships M4 too")
 }
 
 func TestMiniMaxOffersRefuseWithoutALogin(t *testing.T) {
@@ -134,6 +137,28 @@ func TestMiniMaxOffersRefuseWithoutALogin(t *testing.T) {
 	if _, err := entry.Offers(context.Background(), Env{Home: "/home"}); err == nil {
 		t.Fatal("offers without a login must fail")
 	}
+}
+
+func TestMiniMaxOffersCarryTheLiveSnapshotOrderAndNames(t *testing.T) {
+	entry := minimaxEntry(t, "minimax-mcode-cn")
+	stubMiniMax(t, stubMiniMaxAPI{
+		creds: minimax.Credentials{AccessToken: "a"},
+		models: []minimax.ModelInfo{
+			{ID: "MiniMax-M4", Name: "M4"},
+			{ID: "DeepSeek-Flash", Name: "DeepSeek-Flash-1214"},
+			{ID: "MiniMax-M3.1-Flash", Name: "M3.1-Flash"},
+			{ID: "MiniMax-M3", Name: "M3"},
+		},
+	})
+
+	offers, err := entry.Offers(context.Background(), Env{Home: "/home"})
+	require.NoError(t, err)
+	require.Len(t, offers, 4)
+	require.Equal(t, "MiniMax-M4", offers[0].Model)
+	require.Equal(t, "DeepSeek-Flash", offers[1].Model)
+	require.Equal(t, "DeepSeek-Flash-1214", offers[1].Name)
+	require.True(t, offers[2].Default, "the first-run default stays preselected")
+	require.False(t, offers[0].FromStaticList)
 }
 
 func TestMiniMaxProvisionWritesKeylessRowsUnderThePlan(t *testing.T) {
@@ -248,7 +273,7 @@ func TestMiniMaxOffersRefusesALoginTheVendorRefuses(t *testing.T) {
 	_, err = entry.Offers(context.Background(), Env{Home: "/home"})
 	require.Error(t, err, "a request the vendor bounces to another host must not answer with a static list")
 
-	// A listing that could not be read still answers with the two models the
+	// A listing that could not be read still answers with the models the
 	// official client ships, marked as static.
 	stubMiniMax(t, stubMiniMaxAPI{creds: minimax.Credentials{AccessToken: "a"}, modelsErr: errors.New("dial tcp: i/o timeout")})
 	offers, err := entry.Offers(context.Background(), Env{Home: "/home"})

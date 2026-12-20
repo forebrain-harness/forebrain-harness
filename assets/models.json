@@ -16920,6 +16920,41 @@
             }
         ]
     },
+    "minimax/DeepSeek-Flash": {
+        "attachment": true,
+        "description": "MiniMax-hosted DeepSeek Flash model offered on the MiniMax Code plan",
+        "family": "deepseek-flash",
+        "id": "minimax/DeepSeek-Flash",
+        "limit": {
+            "context": 400000,
+            "output": 128000
+        },
+        "modalities": {
+            "input": [
+                "text",
+                "image"
+            ],
+            "output": [
+                "text"
+            ]
+        },
+        "name": "DeepSeek-Flash",
+        "reasoning": true,
+        "reasoning_options": [
+            {
+                "type": "effort",
+                "values": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                ]
+            }
+        ],
+        "temperature": true,
+        "tool_call": true
+    },
     "minimax/MiniMax-H3": {
         "attachment": true,
         "description": "MiniMax general-purpose video model with multimodal references and synchronized stereo audio. Open H3-Base checkpoints; Context-IR and 2K regeneration are not included in the initial weights release.",

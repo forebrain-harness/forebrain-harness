@@ -1,6 +1,7 @@
 package minimax
 
 import (
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -115,9 +116,39 @@ func AccountBase(ident Identity, region Region) string {
 }
 
 // InferenceBase is the base URL a model row points at: the Anthropic Messages
-// client appends "/v1/messages", and FetchModels appends "/v1/models".
+// client appends "/v1/messages", and the CLI grant's FetchModels appends
+// "/v1/models".
 func InferenceBase(ident Identity, region Region) string {
 	return lookupHost(inferenceHosts, ident, region)
+}
+
+// modelConfigURL is the official model catalog snapshot the MiniMax Code client
+// syncs (GET <agent origin>/mavis/api/v1/models?region=<cn|en>&buildEnv=prod).
+// It is the authority for which models that client offers and in what order;
+// empty for a grant that publishes no snapshot.
+func modelConfigURL(ident Identity, region Region) string {
+	if ident != IdentityCode {
+		return ""
+	}
+	base := InferenceBase(ident, region)
+	if base == "" {
+		return ""
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	regionValue := "en"
+	if region == RegionCN {
+		regionValue = "cn"
+	}
+	query := url.Values{}
+	query.Set("region", regionValue)
+	query.Set("buildEnv", "prod")
+	u.Path = "/mavis/api/v1/models"
+	u.RawQuery = query.Encode()
+	u.Fragment = ""
+	return u.String()
 }
 
 // QuotaURL is where the plan's remaining allowance is read.
