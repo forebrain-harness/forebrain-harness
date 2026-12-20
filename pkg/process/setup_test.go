@@ -391,3 +391,155 @@ func TestExecuteModelInputs(t *testing.T) {
 		}
 	})
 }
+
+// TestExecuteModelTokenLimits is the save contract the setup's context-window
+// and max-output pages rely on (plan 551): a stated limit writes the row's
+// override, a clear answers "the official value" and drops a stored override
+// back to the catalog default, a stated value outranks the matching clear, and
+// naming neither keeps the stored value — the contract every non-interactive
+// caller already depends on.
+func TestExecuteModelTokenLimits(t *testing.T) {
+	const (
+		provider = "openai"
+		model    = "gpt-5"
+		baseURL  = "https://api.openai.com/v1"
+		key      = "sk-test-token-limits"
+	)
+	options := func(window, maxOutput *int64, clearWindow, clearMaxOutput bool) Options {
+		return Options{
+			Provider: provider, Model: model, BaseURL: baseURL, APIKey: key,
+			CapContextWindow: window, CapMaxOutput: maxOutput,
+			ClearCapContextWindow: clearWindow, ClearCapMaxOutput: clearMaxOutput,
+		}
+	}
+	i64 := func(v int64) *int64 { return &v }
+
+	t.Run("a new row stores both chosen limits", func(t *testing.T) {
+		install := newDefaultEffortInstall(t)
+		rep, err := Execute(install.rt, options(i64(128_000), i64(32_768), false, false))
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		row := install.row(rep.ModelID)
+		if row.CapContextWindow == nil || *row.CapContextWindow != 128_000 ||
+			row.CapMaxOutput == nil || *row.CapMaxOutput != 32_768 {
+			t.Fatalf("row window = %v output = %v, want 128000 / 32768", row.CapContextWindow, row.CapMaxOutput)
+		}
+	})
+
+	t.Run("a new row with only clear flags has no limits", func(t *testing.T) {
+		install := newDefaultEffortInstall(t)
+		rep, err := Execute(install.rt, options(nil, nil, true, true))
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		row := install.row(rep.ModelID)
+		if row.CapContextWindow != nil || row.CapMaxOutput != nil {
+			t.Fatalf("row window = %v output = %v, want none", row.CapContextWindow, row.CapMaxOutput)
+		}
+	})
+
+	t.Run("an existing row's limits are replaced", func(t *testing.T) {
+		install := newDefaultEffortInstall(t)
+		id := install.seed(LLMModelInput{
+			Provider: provider, Model: model, BaseURL: baseURL, APIKey: strPtr(key),
+			CapContextWindow: i64(64_000), CapMaxOutput: i64(16_000),
+		})
+		rep, err := Execute(install.rt, options(i64(128_000), i64(32_768), false, false))
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if rep.ModelID != id {
+			t.Fatalf("ModelID = %q, want the seeded row %q", rep.ModelID, id)
+		}
+		row := install.row(id)
+		if row.CapContextWindow == nil || *row.CapContextWindow != 128_000 ||
+			row.CapMaxOutput == nil || *row.CapMaxOutput != 32_768 {
+			t.Fatalf("row window = %v output = %v, want the replacement values", row.CapContextWindow, row.CapMaxOutput)
+		}
+	})
+
+	t.Run("clearing the window leaves the output budget", func(t *testing.T) {
+		install := newDefaultEffortInstall(t)
+		id := install.seed(LLMModelInput{
+			Provider: provider, Model: model, BaseURL: baseURL, APIKey: strPtr(key),
+			CapContextWindow: i64(128_000), CapMaxOutput: i64(32_768),
+		})
+		rep, err := Execute(install.rt, options(nil, nil, true, false))
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if rep.ModelID != id {
+			t.Fatalf("ModelID = %q, want the seeded row %q", rep.ModelID, id)
+		}
+		row := install.row(id)
+		if row.CapContextWindow != nil {
+			t.Fatalf("row window = %v, want the stored override cleared", *row.CapContextWindow)
+		}
+		if row.CapMaxOutput == nil || *row.CapMaxOutput != 32_768 {
+			t.Fatalf("row output = %v, want the stored budget kept", row.CapMaxOutput)
+		}
+	})
+
+	t.Run("clearing the output budget drops it", func(t *testing.T) {
+		install := newDefaultEffortInstall(t)
+		id := install.seed(LLMModelInput{
+			Provider: provider, Model: model, BaseURL: baseURL, APIKey: strPtr(key),
+			CapContextWindow: i64(128_000), CapMaxOutput: i64(32_768),
+		})
+		rep, err := Execute(install.rt, options(nil, nil, false, true))
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if rep.ModelID != id {
+			t.Fatalf("ModelID = %q, want the seeded row %q", rep.ModelID, id)
+		}
+		row := install.row(id)
+		if row.CapMaxOutput != nil {
+			t.Fatalf("row output = %v, want the stored override cleared", *row.CapMaxOutput)
+		}
+		if row.CapContextWindow == nil || *row.CapContextWindow != 128_000 {
+			t.Fatalf("row window = %v, want the stored window kept", row.CapContextWindow)
+		}
+	})
+
+	t.Run("a stated value outranks the matching clear", func(t *testing.T) {
+		install := newDefaultEffortInstall(t)
+		id := install.seed(LLMModelInput{
+			Provider: provider, Model: model, BaseURL: baseURL, APIKey: strPtr(key),
+			CapContextWindow: i64(128_000), CapMaxOutput: i64(32_768),
+		})
+		rep, err := Execute(install.rt, options(i64(64_000), i64(16_000), true, true))
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if rep.ModelID != id {
+			t.Fatalf("ModelID = %q, want the seeded row %q", rep.ModelID, id)
+		}
+		row := install.row(id)
+		if row.CapContextWindow == nil || *row.CapContextWindow != 64_000 ||
+			row.CapMaxOutput == nil || *row.CapMaxOutput != 16_000 {
+			t.Fatalf("row window = %v output = %v, want the stated values", row.CapContextWindow, row.CapMaxOutput)
+		}
+	})
+
+	t.Run("naming neither keeps the stored limits", func(t *testing.T) {
+		install := newDefaultEffortInstall(t)
+		id := install.seed(LLMModelInput{
+			Provider: provider, Model: model, BaseURL: baseURL, APIKey: strPtr(key),
+			CapContextWindow: i64(128_000), CapMaxOutput: i64(32_768),
+		})
+		rep, err := Execute(install.rt, options(nil, nil, false, false))
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if rep.ModelID != id {
+			t.Fatalf("ModelID = %q, want the seeded row %q", rep.ModelID, id)
+		}
+		row := install.row(id)
+		if row.CapContextWindow == nil || *row.CapContextWindow != 128_000 ||
+			row.CapMaxOutput == nil || *row.CapMaxOutput != 32_768 {
+			t.Fatalf("row window = %v output = %v, want the stored limits kept", row.CapContextWindow, row.CapMaxOutput)
+		}
+	})
+}

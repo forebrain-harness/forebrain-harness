@@ -60,6 +60,17 @@ type Options struct {
 	// outranks the row's default and the new answer would otherwise never
 	// reach a request.
 	CapDefaultEffort *string
+	// CapContextWindow and CapMaxOutput are the token limits the flow chose
+	// for the row (plan 551). nil states nothing about the limit and leaves the
+	// stored row's own value alone; a non-nil value writes it as the row's
+	// override. ClearCapContextWindow and ClearCapMaxOutput are the flow's
+	// answer that it rested on the official value: they clear a stored
+	// override back to the catalog default. A non-nil value outranks the
+	// matching clear; nil + false keeps the stored value.
+	CapContextWindow      *int64
+	CapMaxOutput          *int64
+	ClearCapContextWindow bool
+	ClearCapMaxOutput     bool
 }
 
 type Report struct {
@@ -173,6 +184,18 @@ func Execute(rt Context, opts Options) (Report, error) {
 	if opts.CapAudio != nil {
 		audio := *opts.CapAudio
 		in.CapAudio = &audio
+	}
+	if opts.CapContextWindow != nil {
+		window := *opts.CapContextWindow
+		in.CapContextWindow = &window
+	} else if opts.ClearCapContextWindow {
+		in.ClearCapContextWindow = true
+	}
+	if opts.CapMaxOutput != nil {
+		maxOutput := *opts.CapMaxOutput
+		in.CapMaxOutput = &maxOutput
+	} else if opts.ClearCapMaxOutput {
+		in.ClearCapMaxOutput = true
 	}
 	// The catalog provider describes where a custom model's official data
 	// lives; a built-in provider's row is described by its own pair, so only a

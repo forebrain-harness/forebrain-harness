@@ -395,6 +395,8 @@ const (
 	setupPageCatalogProvider // custom: whose model data describes it (optional)
 	setupPageThinking        // custom: the levels a model no source knows supports
 	setupPageEffort          // every group: the model's default thinking level
+	setupPageContextWindow   // a model reached with a key: the context window it runs with
+	setupPageMaxOutput       // a model reached with a key: the output budget it runs with
 	setupPageInputs          // a model reached with a key: the inputs it accepts
 	setupPageConnection      // a model reached with a key: send one request before saving
 	setupPageOffers          // a subscription's model to add
@@ -517,6 +519,12 @@ type llmSetup struct {
 	inputs         []string
 	inputsAnswered bool
 	inputsIdentity string
+	// contextWindow and maxOutput are the two token-limit pages' answers (plan
+	// 551): each carries the visible stop chosen, the value the review and the
+	// save read, how it reaches the row (clear, override or keepStored) and the
+	// model, endpoint and catalog provider it belongs to.
+	contextWindow capPageAnswer
+	maxOutput     capPageAnswer
 	// db is the state database the rows are written to, opened on first use.
 	db *sql.DB
 }
@@ -559,6 +567,10 @@ func (s *llmSetup) run() (process.Options, bool, error) {
 			forward, err = s.customThinkingLevels()
 		case setupPageEffort:
 			forward, err = s.promptDefaultEffort()
+		case setupPageContextWindow:
+			forward, err = s.promptContextWindow()
+		case setupPageMaxOutput:
+			forward, err = s.promptMaxOutput()
 		case setupPageInputs:
 			forward, err = s.pickInputs()
 		case setupPageConnection:
@@ -680,13 +692,14 @@ func (s *llmSetup) withEffortPage(pages ...int) []int {
 
 // withKeyedModelPages ends a flow whose model is configured with a typed key —
 // a built-in provider's or a custom one — the way every such flow ends: the
-// model's default thinking level when it has one to pick, the inputs it
-// accepts, the connection test, the subagent authorization and the review.
+// model's default thinking level when it has one to pick, the token limits it
+// runs with (plan 551), the inputs it accepts, the connection test, the
+// subagent authorization and the review.
 func (s *llmSetup) withKeyedModelPages(pages ...int) []int {
 	if s.offersEffortPage() {
 		pages = append(pages, setupPageEffort)
 	}
-	return append(pages, setupPageInputs, setupPageConnection, setupPageSubagents, setupPageReview)
+	return append(pages, setupPageContextWindow, setupPageMaxOutput, setupPageInputs, setupPageConnection, setupPageSubagents, setupPageReview)
 }
 
 // offersEffortPage reports whether the model in force has a level to pick: the
@@ -709,12 +722,13 @@ func (s *llmSetup) offersEffortPage() bool {
 }
 
 // pageAfterEffort is the first page after the level page in the flow — the
-// inputs page for a model reached with a key, the subagent page for a sign-in —
-// for a model whose level page is skipped. All four flowPages branches carry
-// Subagents; the keyed ones carry Inputs and Connection too.
+// context window page for a model reached with a key (plan 551), then the rest
+// of the keyed pages, or the subagent page for a sign-in — for a model whose
+// level page is skipped. All four flowPages branches carry Subagents; the
+// keyed ones carry the token-limit pages, Inputs and Connection too.
 func pageAfterEffort(pages []int) int {
 	for _, page := range pages {
-		if page == setupPageInputs || page == setupPageConnection || page == setupPageSubagents {
+		if page == setupPageContextWindow || page == setupPageMaxOutput || page == setupPageInputs || page == setupPageConnection || page == setupPageSubagents {
 			return page
 		}
 	}
@@ -834,9 +848,9 @@ func (s *llmSetup) options() process.Options {
 		}
 		opts.CapEfforts = efforts
 		opts.CapReasoningOff = &off
-		return opts
+		return s.applyCapAnswers(opts, s.effortTargetFor())
 	}
-	return process.Options{
+	opts := process.Options{
 		Provider:         strings.TrimSpace(s.choice.Provider),
 		APIKey:           s.apiKey,
 		BaseURL:          s.baseURL,
@@ -851,6 +865,7 @@ func (s *llmSetup) options() process.Options {
 		CapVideo:  inputCap(s.inputs, inputKindVideo),
 		CapAudio:  inputCap(s.inputs, inputKindAudio),
 	}
+	return s.applyCapAnswers(opts, s.effortTargetFor())
 }
 
 // selectedOffer is the one model a subscription flow configures: the row its
@@ -3256,6 +3271,449 @@ func (s *llmSetup) promptDefaultEffort() (bool, error) {
 	return true, nil
 }
 
+// The two token-limit pages (plan 551) mirror the model form's context-window
+// and max-output sliders: the same fixed stops, the same K/M labels, the same
+// official resting value and the same "an override is written only when it
+// differs from the catalog" rule. A terminal has no horizontal range control
+// to line up against, so each limit is a page of fixed stops — one labelled
+// entry per stop, no raw number, no "default" entry — that opens on this
+// flow's answer, else on the row's stored override snapped to its nearest
+// stop, else on the official value.
+
+// capDefaultMax is the ceiling both rows use when the catalog states no
+// context for the model (ModelCapsFields.vue's DEFAULT_MAX).
+const capDefaultMax int64 = 1_000_000
+
+// capLadder is the fixed stops between a row's floor and its ceiling, four
+// times apart, so every label has room. capNice is the round values a floor
+// may land on.
+var (
+	capLadder = []int64{1000, 4000, 16000, 64000, 256000, 1000000, 4000000, 16000000}
+	capNice   = []int64{1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 512000, 1000000, 2000000, 4000000, 8000000, 16000000}
+)
+
+// capKind names one of the two token-limit rows.
+type capKind string
+
+const (
+	capContextWindow capKind = "contextWindow"
+	capMaxOutput     capKind = "maxOutput"
+)
+
+// tokenLimitCatalog is what the catalog states about a model's two token
+// limits. Zero is "not stated": the gateway never sends 0 either, and only a
+// declaration above zero counts as one.
+type tokenLimitCatalog struct {
+	ContextWindow int64
+	MaxOutput     int64
+}
+
+// capEffectiveOutput is the output limit the row answers with: the catalog's
+// own when it states one, else 1M and never past the context window.
+func capEffectiveOutput(catalog tokenLimitCatalog) int64 {
+	if catalog.MaxOutput > 0 {
+		return catalog.MaxOutput
+	}
+	context := capDefaultMax
+	if catalog.ContextWindow > 0 {
+		context = catalog.ContextWindow
+	}
+	if context > capDefaultMax {
+		return capDefaultMax
+	}
+	return context
+}
+
+// capOfficialValue is the value a row holds when it writes no override: the
+// declared context window (1M when the catalog states none) and the effective
+// output budget.
+func capOfficialValue(kind capKind, catalog tokenLimitCatalog) int64 {
+	if kind == capContextWindow {
+		if catalog.ContextWindow > 0 {
+			return catalog.ContextWindow
+		}
+		return capDefaultMax
+	}
+	return capEffectiveOutput(catalog)
+}
+
+// capTokenLabel is a token count in K or M: 1M and 128K, never a raw number —
+// ModelCapsFields.vue's tokenLabel, rounding positives the same way.
+func capTokenLabel(value int64) string {
+	if value >= 1_000_000 {
+		millions := math.Round(float64(value)/1_000_000*10) / 10
+		if millions == math.Trunc(millions) {
+			return fmt.Sprintf("%dM", int64(millions))
+		}
+		return fmt.Sprintf("%.1fM", millions)
+	}
+	return fmt.Sprintf("%dK", int64(math.Round(float64(value)/1000)))
+}
+
+// capNiceFloor is the largest round value not above the one asked for.
+func capNiceFloor(value int64) int64 {
+	best := capNice[0]
+	for _, step := range capNice {
+		if step <= value {
+			best = step
+		}
+	}
+	return best
+}
+
+// capBaseStopsFor is the slider's own stopsFor: the floor is a fraction of
+// the ceiling (an eighth for the window, a thirty-second for the output), the
+// ceiling is the window for a context row and the larger of the window and the
+// effective output for an output row, and a row's official value strictly
+// between floor and ceiling joins the stops.
+func capBaseStopsFor(kind capKind, catalog tokenLimitCatalog) []int64 {
+	ceiling := capDefaultMax
+	if catalog.ContextWindow > 0 {
+		ceiling = catalog.ContextWindow
+	}
+	divisor := int64(8)
+	if kind == capMaxOutput {
+		if effective := capEffectiveOutput(catalog); effective > ceiling {
+			ceiling = effective
+		}
+		divisor = 32
+	}
+	official := capOfficialValue(kind, catalog)
+	floor := capNiceFloor(ceiling / divisor)
+	if floor >= ceiling {
+		return []int64{ceiling}
+	}
+	stops := []int64{floor}
+	for _, step := range capLadder {
+		if step > floor && step < ceiling {
+			stops = append(stops, step)
+		}
+	}
+	stops = append(stops, ceiling)
+	if official > floor && official < ceiling && !slices.Contains(stops, official) {
+		stops = append(stops, official)
+		slices.Sort(stops)
+	}
+	return stops
+}
+
+// capStopsFor is the slider's stops with the one adaptation a select needs: an
+// official value below the floor (a catalog whose output is smaller than the
+// floor the row computes) is added as a stop of its own, so the page always
+// has a stop to rest on and accepting the default never raises the row's
+// budget to the floor.
+func capStopsFor(kind capKind, catalog tokenLimitCatalog) []int64 {
+	stops := capBaseStopsFor(kind, catalog)
+	official := capOfficialValue(kind, catalog)
+	if !slices.Contains(stops, official) {
+		stops = append(stops, official)
+		slices.Sort(stops)
+	}
+	return stops
+}
+
+// capStop is one visible stop: its label and the exact token count it saves.
+type capStop struct {
+	Label string
+	Value int64
+}
+
+// capVisibleStops is the list the page offers, ascending and with one entry
+// per label. A label shared by several stops (16K for 16000 and 16384) shows
+// once: the official value keeps it when the group holds it (the slider's
+// drawsLabel rule) and otherwise the group's highest stop does, so no stop is
+// lost — a slider can still be dragged to an unlabelled stop, a select cannot.
+func capVisibleStops(kind capKind, catalog tokenLimitCatalog) []capStop {
+	stops := capStopsFor(kind, catalog)
+	official := capOfficialValue(kind, catalog)
+	visible := make([]capStop, 0, len(stops))
+	for i := 0; i < len(stops); {
+		label := capTokenLabel(stops[i])
+		j := i + 1
+		for j < len(stops) && capTokenLabel(stops[j]) == label {
+			j++
+		}
+		keep := stops[j-1]
+		for _, stop := range stops[i:j] {
+			if stop == official {
+				keep = official
+				break
+			}
+		}
+		visible = append(visible, capStop{Label: label, Value: keep})
+		i = j
+	}
+	return visible
+}
+
+// capRestIndex is the official value's place in the visible stops: where a row
+// that writes no override rests. The visible list always carries it.
+func capRestIndex(kind capKind, catalog tokenLimitCatalog, visible []capStop) int {
+	return capStopIndex(visible, capOfficialValue(kind, catalog))
+}
+
+// capStopIndex is the stop a value snaps to: its exact stop, else the nearest
+// one, a tie going to the smaller stop (ModelCapsFields.vue's stopIndex).
+func capStopIndex(visible []capStop, value int64) int {
+	if idx := slices.IndexFunc(visible, func(stop capStop) bool { return stop.Value == value }); idx >= 0 {
+		return idx
+	}
+	best := 0
+	distance := capDistance(visible[0].Value, value)
+	for i := 1; i < len(visible); i++ {
+		next := capDistance(visible[i].Value, value)
+		if next < distance {
+			best, distance = i, next
+		}
+	}
+	return best
+}
+
+func capDistance(a, b int64) int64 {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}
+
+// capAnswerMode is how one token-limit answer reaches the save: resting on
+// the official value clears a stored override, another stop is written as an
+// explicit override, and a stored override that is not one of the stops is
+// kept untouched.
+type capAnswerMode string
+
+const (
+	capModeClear      capAnswerMode = "clear"
+	capModeOverride   capAnswerMode = "override"
+	capModeKeepStored capAnswerMode = "keepStored"
+)
+
+// capPageAnswer is one token-limit page's answer: the visible stop the cursor
+// was on, the value the review and the save read, the mode above, and the
+// identity the answer belongs to.
+type capPageAnswer struct {
+	stop     int64
+	value    int64
+	mode     capAnswerMode
+	answered bool
+	identity string
+}
+
+// capIdentity is the model, endpoint and catalog provider a token-limit
+// answer belongs to: a different one never inherits the answer.
+func capIdentity(target effortTarget) string {
+	return target.key() + "\x00" + target.CatalogProvider
+}
+
+// capPage is the answer slot of one token-limit page.
+func (s *llmSetup) capPage(kind capKind) *capPageAnswer {
+	if kind == capContextWindow {
+		return &s.contextWindow
+	}
+	return &s.maxOutput
+}
+
+// answeredCap is this flow's answer for the model and endpoint it now names,
+// false when the page was never answered or was answered for another one.
+func (s *llmSetup) answeredCap(kind capKind, target effortTarget) (capPageAnswer, bool) {
+	answer := *s.capPage(kind)
+	if !answer.answered || answer.identity != capIdentity(target) {
+		return capPageAnswer{}, false
+	}
+	return answer, true
+}
+
+// catalogTokenCaps is what the shipped catalog states about the model's two
+// token limits, asked exactly the way the gateway's model form asks it
+// (llm.LookupCatalogFor): a custom model's catalog provider names the entry
+// its data lives under, and only a value above zero is a declaration.
+func (s *llmSetup) catalogTokenCaps(target effortTarget) tokenLimitCatalog {
+	hit, ok := llm.LookupCatalogFor(target.Provider, target.Model, llm.JoinProviderModel(target.CatalogProvider, target.Model))
+	if !ok {
+		return tokenLimitCatalog{}
+	}
+	var catalog tokenLimitCatalog
+	if hit.ContextWindow > 0 {
+		catalog.ContextWindow = hit.ContextWindow
+	}
+	if hit.DefaultMaxTokens > 0 {
+		catalog.MaxOutput = hit.DefaultMaxTokens
+	}
+	return catalog
+}
+
+// capStoredValue is the row's stored override of one token limit, nil when
+// the row carries none.
+func capStoredValue(row state.LLMModel, kind capKind) *int64 {
+	if kind == capContextWindow {
+		return row.CapContextWindow
+	}
+	return row.CapMaxOutput
+}
+
+func capPageTitle(kind capKind, model string) string {
+	if kind == capContextWindow {
+		return "Context window\nChoose the context window for " + model + "."
+	}
+	return "Max output\nChoose the max output for " + model + "."
+}
+
+func capKindLabel(kind capKind) string {
+	if kind == capContextWindow {
+		return "context window"
+	}
+	return "max output"
+}
+
+func capSelectedEvent(kind capKind) string {
+	if kind == capContextWindow {
+		return "llmsetup.context_window.selected"
+	}
+	return "llmsetup.max_output.selected"
+}
+
+// promptContextWindow asks the context window this model runs with.
+func (s *llmSetup) promptContextWindow() (bool, error) {
+	return s.promptCapLimit(capContextWindow)
+}
+
+// promptMaxOutput asks the output budget this model runs with.
+func (s *llmSetup) promptMaxOutput() (bool, error) {
+	return s.promptCapLimit(capMaxOutput)
+}
+
+// promptCapLimit is one token-limit page. It is answered for one model,
+// endpoint and catalog provider, so stepping back to it shows this flow's
+// answer and a different model starts over. Esc leaves without answering or
+// touching the stored row.
+//
+// The chosen stop reaches the row three ways: resting on the official value
+// clears a stored override (the official value is what writing no override
+// means), another stop is an explicit override, and a stored override that is
+// not one of the stops is kept when the person accepts the stop it snapped to
+// without the labels agreeing — accepting a default must never silently
+// rewrite the row's own value. A stored override that snapped to the official
+// stop takes the larger of the two (owner 2026-12-20): a larger stored value
+// is kept, an official value at least as large clears it.
+func (s *llmSetup) promptCapLimit(kind capKind) (bool, error) {
+	target := s.effortTargetFor()
+	row, found, err := s.storedRow()
+	if err != nil {
+		return false, err
+	}
+	catalog := s.catalogTokenCaps(target)
+	visible := capVisibleStops(kind, catalog)
+	identity := capIdentity(target)
+	official := capOfficialValue(kind, catalog)
+
+	var storedValue, storedSnap int64
+	storedFound := false
+	if found {
+		if stored := capStoredValue(row, kind); stored != nil {
+			storedValue = *stored
+			storedSnap = visible[capStopIndex(visible, storedValue)].Value
+			storedFound = true
+		}
+	}
+
+	previous, answered := s.answeredCap(kind, target)
+	defaultIdx := capRestIndex(kind, catalog, visible)
+	switch {
+	case answered:
+		defaultIdx = capStopIndex(visible, previous.stop)
+	case storedFound:
+		defaultIdx = capStopIndex(visible, storedSnap)
+	}
+
+	labels := make([]string, len(visible))
+	values := make(map[string]int64, len(visible))
+	for i, stop := range visible {
+		labels[i] = stop.Label
+		values[stop.Label] = stop.Value
+	}
+	selected, ok, err := s.cfg.Selector.Select(capPageTitle(kind, s.modelDisplayLabel()), labels, visible[defaultIdx].Label)
+	if err != nil || !ok {
+		return false, err
+	}
+	chosen, known := values[selected]
+	if !known {
+		return false, fmt.Errorf("unknown %s %q", capKindLabel(kind), selected)
+	}
+
+	answer := capPageAnswer{stop: chosen, answered: true, identity: identity}
+	switch {
+	case answered && previous.stop == chosen:
+		answer = previous
+		answer.stop = chosen
+	case chosen == official:
+		if storedFound && storedSnap == official && storedValue > official {
+			answer.mode, answer.value = capModeKeepStored, storedValue
+		} else {
+			answer.mode, answer.value = capModeClear, official
+		}
+	case storedFound && storedValue != official && chosen == storedSnap && chosen != official &&
+		capTokenLabel(storedValue) != capTokenLabel(chosen):
+		answer.mode, answer.value = capModeKeepStored, storedValue
+	default:
+		answer.mode, answer.value = capModeOverride, chosen
+	}
+	*s.capPage(kind) = answer
+	logPromptChoice(s.cfg, capSelectedEvent(kind), s.choice, map[string]any{
+		"model": target.Model, "endpoint": target.APIPath, "value": answer.value, "mode": string(answer.mode),
+	})
+	return true, nil
+}
+
+// applyCapAnswers writes this flow's token-limit answers onto opts for the
+// model it now names: resting on the official value clears a stored override,
+// another stop writes its exact count as an override, and a kept stored
+// override — like a page never answered — leaves both fields unset so the row
+// keeps what it holds.
+func (s *llmSetup) applyCapAnswers(opts process.Options, target effortTarget) process.Options {
+	for _, kind := range []capKind{capContextWindow, capMaxOutput} {
+		answer, ok := s.answeredCap(kind, target)
+		if !ok {
+			continue
+		}
+		switch answer.mode {
+		case capModeClear:
+			if kind == capContextWindow {
+				opts.ClearCapContextWindow = true
+			} else {
+				opts.ClearCapMaxOutput = true
+			}
+		case capModeOverride:
+			value := answer.value
+			if kind == capContextWindow {
+				opts.CapContextWindow = &value
+			} else {
+				opts.CapMaxOutput = &value
+			}
+		}
+	}
+	return opts
+}
+
+// capFacts are the two token-limit lines the review lists: the value this
+// flow's answers save, else the official value for a page never answered.
+func (s *llmSetup) capFacts() []turn.StatusFact {
+	target := s.effortTargetFor()
+	catalog := s.catalogTokenCaps(target)
+	facts := make([]turn.StatusFact, 0, 2)
+	for _, kind := range []capKind{capContextWindow, capMaxOutput} {
+		value := capOfficialValue(kind, catalog)
+		if answer, ok := s.answeredCap(kind, target); ok {
+			value = answer.value
+		}
+		label := "Context window"
+		if kind == capMaxOutput {
+			label = "Max output"
+		}
+		facts = append(facts, turn.StatusFact{Label: label, Value: capTokenLabel(value)})
+	}
+	return facts
+}
+
 // The kinds of input a model may be handed. They are one answer with several
 // parts, so the supported-inputs page is a group of check boxes and never four
 // switches (owner 2026-11-07); the ids are the row's own cap columns and the
@@ -3605,15 +4063,16 @@ func (s *llmSetup) pickSubagents() (bool, error) {
 }
 
 // reviewFacts are the answers as the review lists them: the model, where its
-// requests go, the default thinking level it runs at, and who may pick it for a
-// subagent. The custom form lists its declared levels beside the default —
-// capabilities and the default are two different answers, so they get two lines
-// (plan 311). A model reached with a key also lists the inputs it accepts.
+// requests go, the default thinking level it runs at, the token limits it
+// runs with, and who may pick it for a subagent. The custom form lists its
+// declared levels beside the default — capabilities and the default are two
+// different answers, so they get two lines (plan 311). A model reached with a
+// key also lists the inputs it accepts.
 func (s *llmSetup) reviewFacts() []turn.StatusFact {
 	effort := turn.StatusFact{Label: "Default reasoning effort", Value: effortPageLabel(s.answeredEffort())}
 	inputs := turn.StatusFact{Label: "Supported inputs", Value: inputsLabel(s.inputs)}
 	if s.choice.Custom {
-		return []turn.StatusFact{
+		rows := []turn.StatusFact{
 			{Label: "Provider", Value: appcfg.CustomProvider},
 			{Label: "Model", Value: s.modelDisplayName()},
 			{Label: "Protocol", Value: s.protocolLabel()},
@@ -3621,9 +4080,9 @@ func (s *llmSetup) reviewFacts() []turn.StatusFact {
 			{Label: "Model data", Value: s.modelDataFact()},
 			{Label: "Supported thinking levels", Value: thinkingLabel(s.efforts, s.offDeclared)},
 			effort,
-			inputs,
-			{Label: "Subagents", Value: subagentAllowedLabel(s.subagentAllowed)},
 		}
+		rows = append(rows, s.capFacts()...)
+		return append(rows, inputs, turn.StatusFact{Label: "Subagents", Value: subagentAllowedLabel(s.subagentAllowed)})
 	}
 	if offer, ok := s.selectedOffer(); ok {
 		facts := offerFacts(offer)
@@ -3651,14 +4110,14 @@ func (s *llmSetup) reviewFacts() []turn.StatusFact {
 	if s.apiPath != "" {
 		endpoint += " " + s.apiPath
 	}
-	return []turn.StatusFact{
+	rows := []turn.StatusFact{
 		{Label: "Provider", Value: provider},
 		{Label: "Model", Value: s.modelDisplayName()},
 		{Label: "Endpoint", Value: endpoint},
 		effort,
-		inputs,
-		{Label: "Subagents", Value: subagentAllowedLabel(s.subagentAllowed)},
 	}
+	rows = append(rows, s.capFacts()...)
+	return append(rows, inputs, turn.StatusFact{Label: "Subagents", Value: subagentAllowedLabel(s.subagentAllowed)})
 }
 
 // protocolLabel names the request shape a custom model uses.

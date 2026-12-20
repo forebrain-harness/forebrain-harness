@@ -519,13 +519,22 @@ type LLMModelInput struct {
 	// without one on a create; a caller that does not know the window names nil
 	// rather than 0, because 0 is not a window.
 	CapContextWindow *int64
-	CapImages        *bool
+	// ClearCapContextWindow clears a stored window back to the catalog default
+	// on an update (plan 551): the setup's answer "this is the official value,
+	// write no override". A non-nil CapContextWindow outranks it; nil + false
+	// keeps the stored value, which is what every non-interactive caller relies
+	// on. A new row has no override to clear, so a create ignores it.
+	ClearCapContextWindow bool
+	CapImages             *bool
 	// CapMaxOutput is the output budget the subscription's own listing
 	// declared for this model: the row's value, which wins over the catalog's.
 	// nil keeps the stored value on an update and leaves the row without one
 	// on a create; a caller that does not know the budget names nil rather
 	// than 0, because 0 is not a budget.
 	CapMaxOutput *int64
+	// ClearCapMaxOutput is ClearCapContextWindow for the output budget: a
+	// non-nil CapMaxOutput outranks it, and nil + false keeps the stored value.
+	ClearCapMaxOutput bool
 	// CapPDF, CapVideo and CapAudio are CapImages for the three other kinds of
 	// input: the row's own values, which win over the catalog's. nil keeps the
 	// stored value on an update and leaves the row without one on a create.
@@ -639,10 +648,14 @@ func UpsertLLMModel(ctx context.Context, db *sql.DB, in LLMModelInput) (string, 
 		if in.CapContextWindow != nil {
 			window := *in.CapContextWindow
 			row.CapContextWindow = &window
+		} else if in.ClearCapContextWindow {
+			row.CapContextWindow = nil
 		}
 		if in.CapMaxOutput != nil {
 			maxOutput := *in.CapMaxOutput
 			row.CapMaxOutput = &maxOutput
+		} else if in.ClearCapMaxOutput {
+			row.CapMaxOutput = nil
 		}
 		if in.CapImages != nil {
 			images := *in.CapImages

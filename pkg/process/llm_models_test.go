@@ -367,6 +367,89 @@ func TestUpsertLLMModelWritesAndKeepsTheListingsCapabilities(t *testing.T) {
 	}
 }
 
+// A flow that rests on the official token limits clears the row's override
+// back to the catalog default (plan 551): the clear flag drops the stored
+// column on an update, a stated value outranks the flag, and a new row has no
+// override to clear.
+func TestUpsertLLMModelClearsStoredTokenLimits(t *testing.T) {
+	store, ctx := upsertEnvForTest(t)
+	key := "sk-1"
+	window := int64(128_000)
+	maxOutput := int64(32_768)
+	rowOf := func() state.LLMModel {
+		t.Helper()
+		rows, err := store.List(ctx)
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("rows = %d, want 1: %+v", len(rows), rows)
+		}
+		return rows[0]
+	}
+	if _, err := UpsertLLMModel(ctx, store.DB, LLMModelInput{
+		Provider: "openai", Model: "gpt-5.5", BaseURL: "https://api.openai.com/v1", APIKey: &key,
+		CapContextWindow: &window, CapMaxOutput: &maxOutput,
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	// Clearing only the window leaves the output budget alone.
+	if _, err := UpsertLLMModel(ctx, store.DB, LLMModelInput{
+		Provider: "openai", Model: "gpt-5.5", BaseURL: "https://api.openai.com/v1",
+		ClearCapContextWindow: true,
+	}); err != nil {
+		t.Fatalf("clear window: %v", err)
+	}
+	if row := rowOf(); row.CapContextWindow != nil || row.CapMaxOutput == nil || *row.CapMaxOutput != 32_768 {
+		t.Fatalf("row = %+v, want the window cleared and the output budget kept", row)
+	}
+
+	// Clearing the output budget too leaves both columns empty.
+	if _, err := UpsertLLMModel(ctx, store.DB, LLMModelInput{
+		Provider: "openai", Model: "gpt-5.5", BaseURL: "https://api.openai.com/v1",
+		ClearCapMaxOutput: true,
+	}); err != nil {
+		t.Fatalf("clear output: %v", err)
+	}
+	if row := rowOf(); row.CapContextWindow != nil || row.CapMaxOutput != nil {
+		t.Fatalf("row = %+v, want both token limits cleared", row)
+	}
+
+	// A stated value outranks the clear that names the same column.
+	window, maxOutput = 64_000, 16_000
+	if _, err := UpsertLLMModel(ctx, store.DB, LLMModelInput{
+		Provider: "openai", Model: "gpt-5.5", BaseURL: "https://api.openai.com/v1",
+		CapContextWindow: &window, CapMaxOutput: &maxOutput,
+		ClearCapContextWindow: true, ClearCapMaxOutput: true,
+	}); err != nil {
+		t.Fatalf("value with clear: %v", err)
+	}
+	row := rowOf()
+	if row.CapContextWindow == nil || *row.CapContextWindow != 64_000 ||
+		row.CapMaxOutput == nil || *row.CapMaxOutput != 16_000 {
+		t.Fatalf("row = %+v, want the stated values to outrank the clear flags", row)
+	}
+
+	// A new row has no override to clear: the flags state nothing and save
+	// nothing.
+	other := "sk-2"
+	created, err := UpsertLLMModel(ctx, store.DB, LLMModelInput{
+		Provider: "anthropic", Model: "claude-haiku-lite", BaseURL: "https://api.anthropic.com",
+		APIKey: &other, ClearCapContextWindow: true, ClearCapMaxOutput: true,
+	})
+	if err != nil {
+		t.Fatalf("create with clear: %v", err)
+	}
+	createdRow, err := store.Get(ctx, created)
+	if err != nil {
+		t.Fatalf("get created row: %v", err)
+	}
+	if createdRow.CapContextWindow != nil || createdRow.CapMaxOutput != nil {
+		t.Fatalf("created row = %+v, want no token limits", createdRow)
+	}
+}
+
 // A row nobody named an output budget for carries none: the budget is the
 // listing's own answer, and a caller that does not know it names nil rather
 // than 0, because 0 is not a budget.
