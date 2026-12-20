@@ -335,6 +335,10 @@ func TestInstall_AllSkillDirsExtracted(t *testing.T) {
 		"pptx",
 		"xlsx",
 		"verify",
+		"codebase-design",
+		"grilling",
+		"steve-jobs-design-review",
+		"architecture-optimization",
 	}
 	for _, dir := range topLevelDirs {
 		skillFile := filepath.Join(dest, dir, "SKILL.md")
