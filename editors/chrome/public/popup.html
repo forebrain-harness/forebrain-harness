@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Forebrain Browser</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --fg: #0f172a;
+        --muted: #64748b;
+        --bg: #ffffff;
+        --line: #e2e8f0;
+        --accent: #16a34a;
+        --off: #9ca3af;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --fg: #e2e8f0;
+          --muted: #94a3b8;
+          --bg: #0b1220;
+          --line: #1e293b;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        width: 340px;
+        margin: 0;
+        padding: 14px 16px 16px;
+        background: var(--bg);
+        color: var(--fg);
+        font: 13px/1.45 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Helvetica Neue', Arial,
+          sans-serif;
+      }
+      h1 {
+        margin: 0 0 10px;
+        font-size: 15px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      #dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--off);
+        display: inline-block;
+      }
+      #dot.on {
+        background: var(--accent);
+      }
+      #link {
+        color: var(--muted);
+        font-weight: 400;
+        font-size: 12px;
+      }
+      .rows {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 8px 10px;
+        margin-bottom: 12px;
+      }
+      .row {
+        display: flex;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 2px 0;
+      }
+      .row .k {
+        color: var(--muted);
+      }
+      .row .v {
+        text-align: right;
+        word-break: break-all;
+        font-variant-numeric: tabular-nums;
+      }
+      label {
+        display: block;
+        margin: 10px 0 4px;
+        font-weight: 500;
+      }
+      .hint {
+        color: var(--muted);
+        font-size: 11.5px;
+        margin: 2px 0 0;
+      }
+      textarea,
+      input[type='text'] {
+        width: 100%;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        padding: 6px 8px;
+        resize: vertical;
+      }
+      textarea {
+        min-height: 54px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+      .switch {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 10px 0 0;
+        font-weight: 500;
+      }
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 14px;
+      }
+      button {
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        padding: 5px 10px;
+        cursor: pointer;
+      }
+      button.primary {
+        border-color: var(--accent);
+        background: var(--accent);
+        color: #fff;
+      }
+      #saved {
+        color: var(--accent);
+        font-size: 12px;
+        margin-left: auto;
+      }
+      #howto {
+        margin-top: 12px;
+        width: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <h1><span id="dot"></span>Forebrain Browser <span id="link">…</span></h1>
+    <div class="rows">
+      <div class="row"><span class="k">Extension</span><span class="v" id="version">—</span></div>
+      <div class="row"><span class="k">Harness</span><span class="v" id="harness">—</span></div>
+      <div class="row"><span class="k">Surface</span><span class="v" id="surface">—</span></div>
+    </div>
+
+    <label class="switch"><input type="checkbox" id="enabled" /> 启用 · Enabled</label>
+    <p class="hint">Off: every tool refuses with EXT_DISABLED. · 关闭后所有工具都返回 EXT_DISABLED。</p>
+
+    <label for="blocked">禁止的站点 · Blocked hosts</label>
+    <textarea id="blocked" placeholder="*.bank.com&#10;mail.example.com"></textarea>
+    <p class="hint">One host per line, <code>*.host</code> matches its subdomains. · 每行一个主机名。</p>
+
+    <label for="profile">This Chrome profile's label · 本 Chrome 配置的名称</label>
+    <input type="text" id="profile" placeholder="default" />
+    <p class="hint">Several profiles connected at once are told apart by this. · 多个 profile 同时连接时用它区分。</p>
+
+    <div class="actions">
+      <button class="primary" id="save">保存 Save</button>
+      <span id="saved"></span>
+    </div>
+    <button id="howto">使用说明 · How it works</button>
+    <script src="popup.js"></script>
+  </body>
+</html>

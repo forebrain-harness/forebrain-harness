@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "Forebrain Browser",
+  "version": "0.1.0",
+  "description": "Read the page in your own Chrome and act in it for the forebrain harness, keeping your logins.",
+  "minimum_chrome_version": "120",
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "debugger",
+    "tabs",
+    "tabGroups",
+    "storage",
+    "alarms",
+    "downloads",
+    "notifications",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Forebrain Browser"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5AjAl/M5u57gyK3yF8ePZe4EKlhMkz/L+XCcip5T4Mw18J3I04gk6h6wbZC+ruIpM4eiXjtLn/rBkQBnK14aY141pHhk7hMMP6+NZuNKlm+nZmJ6yz2gvxOUGhkne6PY5FevJ6/vGfR/OyKEGg0DBJ2njZhsvURXKbNRExiXanh/YRub6axiQ0Mi5Hkc9gVFb4chBZI1RD4CmKhYAIpjeTrLgpu5A76fDl+jO8BhJHGtkwLo/0UeFlEB1ZTgl7xHSZLGz/M72uTilxg6+LmnYBU8fT7lbYYlrUlHDIBk/aO8xYv2D0HA4VSPDGYl/OD5Za5rcTd6DEIxFGHdWcZK7QIDAQAB",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

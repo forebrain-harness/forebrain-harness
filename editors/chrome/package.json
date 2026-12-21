@@ -1,0 +1,20 @@
+{
+  "name": "forebrain-browser",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Forebrain Browser: the Chrome extension that lets the forebrain harness read and act in the user's own browser.",
+  "scripts": {
+    "compile": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "pretest": "node build.mjs --test",
+    "test": "node --test 'dist-test/*.test.js'",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "devDependencies": {
+    "@types/chrome": "0.1.33",
+    "@types/node": "22.20.5",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  }
+}

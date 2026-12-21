@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Forebrain Browser — how it works</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --fg: #0f172a;
+        --muted: #64748b;
+        --bg: #ffffff;
+        --line: #e2e8f0;
+        --accent: #16a34a;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --fg: #e2e8f0;
+          --muted: #94a3b8;
+          --bg: #0b1220;
+          --line: #1e293b;
+        }
+      }
+      body {
+        margin: 0;
+        padding: 40px 24px 64px;
+        background: var(--bg);
+        color: var(--fg);
+        font: 15px/1.65 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Helvetica Neue', Arial,
+          sans-serif;
+      }
+      main {
+        max-width: 680px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 22px;
+        margin: 0 0 6px;
+      }
+      .lead {
+        color: var(--muted);
+        margin: 0 0 28px;
+      }
+      ol {
+        list-style: none;
+        counter-reset: step;
+        padding: 0;
+        margin: 0;
+      }
+      li {
+        counter-increment: step;
+        position: relative;
+        padding: 16px 18px 16px 56px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        margin-bottom: 12px;
+      }
+      li::before {
+        content: counter(step);
+        position: absolute;
+        left: 18px;
+        top: 16px;
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        background: var(--accent);
+        color: #fff;
+        font-size: 13px;
+        font-weight: 600;
+        display: grid;
+        place-items: center;
+      }
+      h2 {
+        font-size: 15px;
+        margin: 0 0 4px;
+      }
+      p {
+        margin: 0;
+        color: var(--muted);
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 13px;
+        background: color-mix(in srgb, var(--line) 60%, transparent);
+        padding: 1px 5px;
+        border-radius: 4px;
+        color: var(--fg);
+      }
+      footer {
+        margin-top: 28px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Forebrain Browser</h1>
+      <p class="lead">
+        This extension connects your own Chrome to a local forebrain process. Three steps and you are done. ·
+        这个扩展把你自己的 Chrome 连到本机的 forebrain 进程，三步即可。
+      </p>
+      <ol>
+        <li>
+          <h2>The extension is installed by forebrain</h2>
+          <p>
+            Run <code>forebrain browser install</code> once; it copies this extension into your forebrain home and
+            registers the native-messaging host Chrome starts. Then load the unpacked extension in
+            <code>chrome://extensions</code> (Developer mode → Load unpacked).
+            <br />在终端运行一次 <code>forebrain browser install</code>，它会把扩展复制到 forebrain home 并注册
+            native-messaging host；随后在 <code>chrome://extensions</code>（开发者模式 → 加载已解压的扩展程序）加载它。
+          </p>
+        </li>
+        <li>
+          <h2>Ask forebrain to use your browser</h2>
+          <p>
+            In any forebrain conversation say something like “open example.com in the browser and tell me what is on
+            the page”. The agent opens its tabs in a tab group of its own, in the background, and leaves your current
+            tab alone.
+            <br />在任意 forebrain 对话里说“用浏览器打开 example.com 并告诉我页面上有什么”。agent 会在自己的标签页组里后台
+            开标签页，不会打断你正在看的页面。
+          </p>
+        </li>
+        <li>
+          <h2>Logins and captchas come back to you</h2>
+          <p>
+            When the page needs you to sign in or solve a captcha, the agent stops, brings that tab to the front and
+            marks the toolbar badge “登录”. Finish it in Chrome, then tell the agent you are done.
+            <br />遇到登录或验证码时，agent 会停下来，把那个标签页切到前台并在工具栏角标上显示“登录”。你在 Chrome 里完成后告诉
+            agent 继续即可。
+          </p>
+        </li>
+      </ol>
+      <footer>
+        You can switch the extension off, block hosts and label this Chrome profile in the toolbar popup. Nothing
+        leaves this machine: the only link is a Unix socket under your forebrain home.
+        <br />在工具栏弹窗里可以关闭扩展、屏蔽站点、给这个 Chrome profile 起名字。数据不会离开本机：唯一的通道是
+        forebrain home 下的本地 socket。
+      </footer>
+    </main>
+  </body>
+</html>
