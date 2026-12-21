@@ -259,6 +259,33 @@ func TestRendererViewportRetainsCompletedSandboxAttemptAcrossRetryLifecycle(t *t
 	}
 }
 
+// A resumed conversation's new turn can reuse a StepID an earlier turn's call
+// already had: providers that number calls per response (and the fake
+// provider) restart at call_fake_0. A tool card belongs to the run that issued
+// it, so the new turn's frame must append a card of its own instead of
+// replacing the old turn's card with the new call's command and result.
+func TestSameStepIDToolCardsStaySeparateAcrossRunID(t *testing.T) {
+	vm := &viewModel{}
+	vm.replaceOrAppendBlock(Frame{
+		Kind: FrameTool, StepID: "call_x", RunID: "run-a",
+		Title: "shell", Content: "one", Final: true,
+	})
+	vm.replaceOrAppendBlock(Frame{
+		Kind: FrameTool, StepID: "call_x", RunID: "run-b",
+		Title: "shell", Content: "two", Final: true,
+	})
+
+	if len(vm.blocks) != 2 {
+		t.Fatalf("blocks = %d, want 2 (the new run's card replaced the old run's): %#v", len(vm.blocks), vm.blocks)
+	}
+	if got := vm.blocks[0].frame; got.RunID != "run-a" || got.Content != "one" {
+		t.Fatalf("earlier run's tool card was rewritten: %#v", got)
+	}
+	if got := vm.blocks[1].frame; got.RunID != "run-b" || got.Content != "two" {
+		t.Fatalf("new run's tool card missing or wrong: %#v", got)
+	}
+}
+
 func TestRendererViewportApprovalConfirmationLimitedToThreeLines(t *testing.T) {
 	var out bytes.Buffer
 	r := NewRenderer(&out, &out)

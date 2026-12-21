@@ -6467,3 +6467,117 @@ func TestReplayRowWithoutFactsDrawsNoCard(t *testing.T) {
 		t.Fatal("a row with no card facts must draw no card")
 	}
 }
+
+// resumedSameStepIDShellTurn builds the two rows one completed shell call of a
+// run leaves in the transcript — the assistant row issuing it and the tool row
+// answering it — under the given run id and call id. Two calls of two different
+// runs may share the call id: providers that number calls per response, and the
+// fake provider, restart their numbering on every turn.
+func resumedSameStepIDShellTurn(t *testing.T, firstRow int64, callID, runID, command, output string) []state.Message {
+	t.Helper()
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: callID, ToolName: "shell",
+		Input:  map[string]any{"command": command},
+		Output: map[string]any{"stdout": output, "exit_code": float64(0)},
+	}
+	metaJSON, err := json.Marshal(tool.BuildToolMeta(evt))
+	if err != nil {
+		t.Fatalf("marshal tool meta: %v", err)
+	}
+	toolBody := fmt.Sprintf(`{"stdout":%q,"exit_code":0}`, output)
+	assistantParts := state.MessagePartsJSON(llm.AssistantMessage(nil, llm.ToolCall{
+		ID:   callID,
+		Type: llm.ToolTypeFunction,
+		Function: llm.FunctionCall{
+			Name:      "shell",
+			Arguments: fmt.Sprintf(`{"command":%q}`, command),
+		},
+	}), "")
+	return []state.Message{
+		{RowID: firstRow, RunID: runID, Role: "assistant", PartsJSON: assistantParts, CreatedAt: 100},
+		{
+			RowID: firstRow + 1, RunID: runID, Role: "tool", ToolStepID: callID, Content: toolBody,
+			PartsJSON:    factsToolParts(callID, toolBody, string(metaJSON), evt),
+			ToolMetaJSON: string(metaJSON), CreatedAt: 101,
+		},
+	}
+}
+
+func replayedToolCards(renderer *Renderer) []Frame {
+	var cards []Frame
+	for _, block := range renderer.vm.blocks {
+		if block.frame.Kind == FrameTool {
+			cards = append(cards, block.frame)
+		}
+	}
+	return cards
+}
+
+// A resumed session whose two turns each called a tool under the same StepID
+// must replay both calls as their own cards: the second turn's card must not
+// replace the first turn's.
+func TestResumedReplaySameStepIDToolCallsOfDifferentRunIDKeepTheirOwnCards(t *testing.T) {
+	turns := append(
+		resumedSameStepIDShellTurn(t, 1, "call_fake_0", "run-a", "echo one", "one"),
+		resumedSameStepIDShellTurn(t, 3, "call_fake_0", "run-b", "echo two", "two")...,
+	)
+	renderer := NewRenderer(nil, nil)
+	renderer.EnableViewportMode()
+	t.Cleanup(renderer.DisableViewportMode)
+
+	replayTimelineWithReducer(renderer, turns, nil, &Reducer{}, nil, testStepCards)
+
+	cards := replayedToolCards(renderer)
+	if len(cards) != 2 {
+		t.Fatalf("tool cards = %d, want 2 (the later run replaced the earlier run's card): %#v", len(cards), cards)
+	}
+	if cards[0].RunID != "run-a" || !strings.Contains(cards[0].Content, "one") || strings.Contains(cards[0].Content, "two") {
+		t.Fatalf("earlier run's card = %#v, want run-a's own result", cards[0])
+	}
+	if cards[1].RunID != "run-b" || !strings.Contains(cards[1].Content, "two") || strings.Contains(cards[1].Content, "one") {
+		t.Fatalf("later run's card = %#v, want run-b's own result", cards[1])
+	}
+}
+
+// After a resume replays an earlier turn's tool card, the new live turn runs
+// under its own run id; a call that reuses the StepID of a replayed card must
+// append a card for its own run and leave the replayed card untouched.
+func TestResumedSessionLiveToolCardWithSameStepIDKeepsReplayedCard(t *testing.T) {
+	turns := resumedSameStepIDShellTurn(t, 1, "call_fake_0", "run-a", "echo one", "one")
+	renderer := NewRenderer(nil, nil)
+	renderer.EnableViewportMode()
+	t.Cleanup(renderer.DisableViewportMode)
+	reducer := &Reducer{}
+	replayTimelineWithReducer(renderer, turns, nil, reducer, nil, testStepCards)
+
+	evt := tool.StepEvent{
+		Kind: tool.StepKindToolCompleted, StepID: "call_fake_0", ToolName: "shell",
+		Input:  map[string]any{"command": "echo two"},
+		Output: map[string]any{"stdout": "two", "exit_code": float64(0)},
+	}
+	result := reducer.Reduce(NewMessageMsg{Msg: Message{
+		Kind:      MsgKindTool,
+		StepID:    "call_fake_0",
+		ToolName:  "shell",
+		Content:   "two",
+		Summary:   "two",
+		Facts:     tool.CardFactsJSON(evt),
+		ToolMeta:  tool.BuildToolMeta(evt),
+		ToolPhase: event.RunEventToolCompleted,
+		RunID:     "run-b",
+	}})
+	for _, frame := range result.Frames {
+		renderer.RenderFrame(frame)
+	}
+
+	cards := replayedToolCards(renderer)
+	if len(cards) != 2 {
+		t.Fatalf("tool cards = %d, want 2 (the live turn replaced the replayed card): %#v", len(cards), cards)
+	}
+	if cards[0].RunID != "run-a" || !strings.Contains(cards[0].Content, "one") || strings.Contains(cards[0].Content, "two") {
+		t.Fatalf("replayed card was rewritten by the live turn: %#v", cards[0])
+	}
+	if cards[1].RunID != "run-b" || !strings.Contains(cards[1].Content, "two") {
+		t.Fatalf("live turn's card = %#v, want run-b's own card", cards[1])
+	}
+}

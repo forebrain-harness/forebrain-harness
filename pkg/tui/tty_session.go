@@ -1327,7 +1327,12 @@ func (m *viewModel) replaceOrAppendBlock(f Frame) *viewBlock {
 		switch f.Kind {
 		case FrameFanout, FrameTool, FrameMemoryCompact, FrameSkillInstall, FrameMigration:
 			for _, b := range m.blocks {
-				if b.frame.Kind == f.Kind && b.frame.StepID == f.StepID && !b.frame.RetainAsHistory {
+				// A tool card belongs to the run that issued it: a resumed
+				// conversation's new turn may reuse a StepID an earlier turn
+				// used (providers numbering calls per response restart at 0),
+				// and its card must append rather than rewrite the old turn's.
+				sameRun := f.Kind != FrameTool || b.frame.RunID == f.RunID
+				if b.frame.Kind == f.Kind && b.frame.StepID == f.StepID && sameRun && !b.frame.RetainAsHistory {
 					b.frame = f
 					// Fold eligibility follows the frame: a read starts as an
 					// ordinary running tool card and only learns it holds an
