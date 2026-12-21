@@ -9551,15 +9551,13 @@ func processPanelByID(panel *uiPanel) (tool.ProcessInfo, bool) {
 	return tool.ProcessInfo{}, false
 }
 
-// processPanelScopeNote is the one line every processes page carries: the
-// panel's scope is this harness process only, never another harness process or
-// gateway replica.
-const processPanelScopeNote = "Only processes of this harness process (main and project runners). Another harness process or gateway replica is not listed."
-
 func buildProcessList(b *panelBuilder, panel *uiPanel) {
 	b.title("Background processes")
 	if len(panel.processes) == 0 {
-		b.text(panelIndent, "No background processes running", nil)
+		// The empty state is part of the pinned head, not a body row: only the
+		// refresh action sits in the option area, so nothing else can read as
+		// a second selectable option.
+		b.subtitle("No background processes running")
 	}
 	row := 0
 	for _, info := range panel.processes {
@@ -9573,8 +9571,10 @@ func buildProcessList(b *panelBuilder, panel *uiPanel) {
 		b.blank()
 		b.text(panelIndent, notice, nil)
 	}
-	b.blank()
-	b.text(panelIndent, processPanelScopeNote, nil)
+	if len(panel.processes) == 0 {
+		b.hint("Enter to refresh Esc to close")
+		return
+	}
 	b.hint("↑/↓ to navigate Enter to open Esc to close")
 }
 
