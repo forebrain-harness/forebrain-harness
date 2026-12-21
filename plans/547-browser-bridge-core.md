@@ -1,6 +1,6 @@
 # Plan 547: 浏览器桥接核心——native-messaging host、harness 端点、安装器与三个 `browser` 工具
 
-- **Generated and delivered by**: zhipuai/glm-5.4@max
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
 - **Review rounds**: 0
 - **Last review conclusion**: none
 
@@ -673,3 +673,33 @@ func hostMode(argv0 string) bool {
 - **二轮** → NEEDS-REWORK：N1 `RequiresActionError.ToolInput` 须为 payload map（VS Code/web/子代理路径建 suggestion 用它）；N2 host 向晚加入的 harness 重放缓存的 `hello`；N3 卡头守卫在 `header_parts.go`；N4 访问器命名；N5 `setApprovalDestinations`；N6 十处（about:blank、Profile 路由、sessionTitle 清理、Done grep、Scope sys_*、Close 兜底等）。全部折入。
 - **三轮** → NEEDS-REWORK：MAJOR-1 重放竞态改用 `r.Actions.Get`（先例 `approvedExitPlanAction`）而非 `sync.Map`；MINOR：stop 闭包保留端口、Close 幂等、`os.Args[0]`/`os.Executable` 平台规则、`headerStateAction` 三短语、引用行号、NOT_CONNECTED Message/Hint。全部折入。
 - **四轮** → **SOUND**；派发前小修三条已折入：基线重钉 `545076c0`、`Actions.Get` 仅在带 ApprovedActionID 时做、`TestRunBrowserHostExitsOnStdinEOF` 设临时 `FOREBRAIN_HOME`；`@types/chrome` 自带 `chrome.debugger` 类型。
+
+## Implementation Status
+
+- **Verdict**: APPROVE（tech lead 亲跑复核；0 修订轮）
+- **Worktree / branch**: `.worktrees/exec-547-browser-bridge-core` / `exec-547-browser-bridge-core`
+- **Base commit**: `8bde2304`（派发时 dev HEAD，含 plan 552）
+- **Executor commits**: 12 笔 `da1fe585`…`fc0c98fa`（每步一笔 + 全量门禁发现的两笔 fix `3dc635b9`、`fc0c98fa`），60 文件 +7516/−8，DCO；最新 `fc0c98fa`
+- **Merge**: 已按 owner 常设规则 ff-only 合入 dev `8bde2304..fc0c98fa`（未 push）；worktree 与分支 `exec-547-browser-bridge-core` 已删除
+- **Tasks**: Steps 1–12 全部完成（协议/帧/记录 → 端点 → Service → host 中继 → 安装器+ExtensionID → 配置+架构表 → 审批接线 → 三个 `pkg/run` 工具 → `pkg/process` 启动+三表面+pool+factory → CLI+host 分发 → 三端审批文案+卡头 → 全量门禁）
+- **Deviations**（均已 agent 说明并接受）:
+  - Scope 外两处必要文件：`frontend/src/locales/index.ts`（+6 行：`chat.browserQuestion`/`chat.browserActQuestion`/`chat.browserEvaluateQuestion` 中英，`approvalGates.ts` 的 `t()` 键必须有文案）；`pkg/process/config_defaults.go`（+7 行：`Browser.Enabled/AllowEvaluate/Approval` 显式默认值，既有守卫 `TestStoredConfigDefaultsCoverEveryField` 要求新字段有 stored default）
+  - `pkg/tui/chat_session.go` 加 `stopBrowser` 字段并在 `Close` 调用（Step 9 括注允许）；`pkg/run/permissions_test.go`、`pkg/safety/permission_rules_test.go` 等测试文件符合 Test plan 的「扩展」清单
+  - 命名：安装器 `Status(home)` 与 Service 状态类型冲突 → Service 的返回类型名 `browser.ServiceStatus`；`browser.NotConnectedMessage(home)` 抽成一处供 service 与工具层共用
+  - `ReadNative` 接受 0 长度载荷（计划测试要求空载荷 round-trip）
+  - `BuildToolApprovalSuggestion` 对空 URL 的 `browser_act` 仍返回 `PermissionToolName: "BrowserAct"`（无 exact/prefix），保留卡片的 accept/cancel 选项（计划摘录为返回空 suggestion）
+  - 安装器平台函数放在 `sys_*.go` 而非新增 `install_windows.go` 等超出 Scope 文件表的文件
+  - `forebrain browser … --home DIR` 复用 root 持久 `--home` flag（写 `FOREBRAIN_HOME`）；`hostMode` 同时识别 `/` 与 `\`
+  - 全量门禁首轮抓到两个真实失败并修：`pkg/process` 新字段缺 stored default、`pkg/run/browser.go` 的 `jsonschema:"description=…"` 逗号截断（改用 `jsonschema_description`）
+  - 前端环境：`pnpm typecheck` 在 worktree **基线即失败**（vue-tsc 于多处无关文件报 TS7006），故前端证据为 `vitest src/lib/approvalGates.test.ts` 20/20 + VS Code `npm run typecheck` 与 `npm test` 通过；web 端 `accept_and_remember` 按钮文案走既有 `usePendingActions.ts` 通用 `chat.approvalScopeAlways`（不在 Scope）
+  - 未做：真实 Chrome/扩展联调（550 范围）、Windows 真机注册表（仅交叉编译 vet）
+- **Verification run by tech lead (in worktree)**:
+  - Scope: `git diff --stat 8bde2304..HEAD` = 60 文件（全部在 Scope 或上列已记偏差），worktree `git status --porcelain` 空；diff 全文审阅，新测试断言有效。
+  - Done 判据 greps 全过：`"browser": 1`（:412）、`"run": {current: 15`（:225）、`"process": {current: 22`（:249）、`RegisterBrowserTools` 于 runner.go 恰 1 行（:1366）、`browser_act`/`browseract` 在各表各 ≥1、`"browser":` 于 engine.go:484、`"browser_act", "browser_evaluate"` 于 permissions.go:455、`StartBrowser` 三表面各恰 1 行（notify:1907 / serve_run:230 / appserver:154）、`ownerBrowser` factory.go ≥2 行、四端表项 ≥1、`git diff --stat 39d89faf -- pkg/tool/display_header.go` 空。
+  - `gofmt -l cmd pkg plugins` 空；`CGO_ENABLED=1 go vet -tags fts5 ./...` exit 0；`CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./pkg/browser` 与 `GOOS=linux` exit 0。
+  - `CGO_ENABLED=1 go test -tags fts5 ./pkg/browser -count=1` → ok（1.658s）。
+  - 聚焦包全 ok：run 57.9s / safety 10.2s / turn 5.3s / config 2.4s / process 62.9s / architecture 3.6s / cmd/forebrain 21.8s。
+  - `CGO_ENABLED=1 go test -tags fts5 ./pkg/tui -run 'Approval|ToolHeader|CardHead' -count=1` → ok（26.3s）。
+  - 前端 `pnpm exec vitest run src/lib/approvalGates.test.ts` → 20 passed；`editors/vscode` `npm run typecheck` ok、`npm test` → 179 pass / 1 skipped / 0 fail。
+  - 全量门禁：`FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./... -count=1` → exit 0，全部包 `ok`（pkg/tui 234.6s、pkg/run 57.6s、pkg/process 63.5s、pkg/browser 3.7s、pkg/architecture 4.0s，无 FAIL）。
+- **TUI 真机后续（owner 2026-12-21 要求）**: 真机 TUI 走查（run-forebrain driver + 真 Chrome 159）验证了 TUI 端 `browser`/`browser_act`/`browser_evaluate` 闭环（审批卡、记住站点规则、只读免问、截图 image chip、done 关组、HOST_CHANGED 重放保护），并发现 3 处审批卡呈现缺陷 → 立 [555](555-tui-browser-approval-card.md) 修复并真机复验通过（详见 [550](550-browser-chrome-extension.md) Implementation Status）。

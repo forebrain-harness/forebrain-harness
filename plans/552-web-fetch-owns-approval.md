@@ -1,6 +1,6 @@
 # Plan 552: 让 `web_fetch` 的工具内审批闸门真正生效——预批准文档站不再每次都问、审批卡重新显示路由与私网事实
 
-- **Generated and delivered by**: zhipuai/glm-5.4@max
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
 - **Review rounds**: 0
 - **Last review conclusion**: none
 
@@ -202,3 +202,28 @@ if hook := st.ActionHook(); hook != nil && gated {
 
 - **一轮**（基线 `372cb2b8`，`go test -overlay` 复现）→ NEEDS-REWORK：BLOCKER-1 只登记不修 `ToolInput`，披露事实到不了审批卡（各表面从 `rae.ToolInput` 投影请求并重新盖章等待行）→ 改为 `ToolInput: payload` + 返回值测试；MAJOR-1 登记后无 `Actions` 的 Runner 从 fail-closed 翻成 fail-open → 闸门加无 hook 拒绝 + 测试；MINOR-1/2/3 测试去重、离线可跑（`routingRuntime(true)` + IP 字面量 + stub transport）；MINOR-4 Step 1 的「被问」判定改用 `errors.As`；MINOR-5 引用行号与站点数（34+1）；MINOR-6 vet 带 `PKG_CONFIG_PATH`。全部折入。评审同时确认：根因链、规则语义矩阵（deny/allow/never-ask/never/YOLO/batch/重放在基线与修法上逐格相同）、Step 1 测试构造范本均属实。
 - **二轮**（overlay 打上修法实跑）→ NEEDS-REWORK：A fail-closed 让 16 个既有 `pkg/tool` 测试红（它们没设 hook）→ 加 Step 2d 五处夹具补放行 hook（评审实测补后 16 个全绿）；B 两个打桩测试按首稿写法不可构造——直连路径用自建 Transport，`swapWebFetchTransport` 只对 DeepSeek 路由客户端生效 → 改为 `routingRuntime(false)` + `routedFetchTransport` 桩（评审实测离线 0.00s 绿、桩恰见一条 POST）；C 显式 ask 规则命中预批准站不再强制提问（唯一有意语义变化，与 write_file 先例一致）→ 改 Current state 措辞并补进矩阵；D 规则预置必须带 `SessionID` → 写出精确 `store.AddRule` 调用；E 五处陈旧行。全部折入；评审确认 Step 2b 代码按原文可编译、gofmt/vet 干净、`./pkg/run` 全包与 `./pkg/safety ./pkg/turn ./pkg/tui -run 'Approval|WebFetch|Permission'` 在修法下全 ok。
+
+## Implementation Status
+
+- **Verdict**: APPROVE（tech lead 亲跑复核；0 修订轮）
+- **Worktree / branch**: `.worktrees/exec-552-web-fetch-owns-approval` / `exec-552-web-fetch-owns-approval`
+- **Base commit**: `b6765c4f`（派发时 dev HEAD）；合并前 rebase 到 `0722a344`（并行会话的 /processes 布局提交，与本计划零文件交集）
+- **Executor commit**: 原 `2f084f19`，rebase 后 `8bde2304` — `fix(run): let web_fetch own its approval question`（5 文件 +320/−8，DCO）
+- **Merge**: 已按 owner 常设规则 ff-only 合入 dev `0722a344..8bde2304`（未 push）；worktree 与分支 `exec-552-web-fetch-owns-approval` 已删除
+- **Tasks**:
+  - Step 1 先红回归测试 — done；基线红态（执行器输出留档）：`preapproved_host url=https://pkg.go.dev/testing asked=true reached=false err=requires action: 807e2ae2-… (web_fetch)`、`other_host url=https://example.com/ asked=true reached=false err=requires action: b5c70bbe-… (web_fetch)`，两个规则子测试 PASS
+  - Step 2 登记 + 闸门 + 注释 + 五处夹具补放行 hook — done
+  - Step 3 闸门返回值/捕获/fail-closed 四个新测试 — done
+  - Step 4 门禁 — done
+- **Deviations**:
+  - 新 worktree 为构建/测试复用了主检出的 gitignored 原生依赖：`third_party/libtokenizers`、`third_party/pdfium` 符号链接，`pkg/gateway/dist` 复制（均未提交）。
+  - `go test`/`go vet` 自动改写的 `go.work.sum` 已由执行器 `git checkout --` 还原，不在提交内。
+  - Step 1 夹具安装了计数 `st.SetActionHook` 但未断言计数（基线中间件走 `r.actionHook`、修法后中间件委托 `next`，两条路径都不经过 `st` 的 hook），判定只用 `errors.As(err, new(*toolpkg.RequiresActionError))` + `reached`，与计划 MINOR-4 一致。
+- **Verification run by tech lead (in worktree)**:
+  - Scope: `git diff --stat b6765c4f..HEAD` = 恰 5 个 in-scope 文件（`pkg/run/permissions.go`、`pkg/run/permissions_test.go`、`pkg/tool/web_tools.go`、`pkg/tool/web_tools_test.go`、`pkg/tui/overlays.go` +320/−8），worktree `git status --porcelain` 空；diff 全文审阅，新测试断言有效。
+  - Done 判据 greps：`grep -n 'case "web_fetch":' pkg/run/permissions.go` 恰 1 行（447，在 `toolOwnsApprovalProtocol` 内）；`grep -n 'CaptureToolRequiresAction\|ToolInput: payload\|no approval hook is wired' pkg/tool/web_tools.go` 命中 271/272/278；`git diff --stat 372cb2b8 -- pkg/tui/overlays.go` = 3 insertions / 4 deletions，仅注释行。
+  - `gofmt -l cmd pkg plugins` 空；`CGO_ENABLED=1 go vet -tags fts5 ./...` exit 0（带 `PKG_CONFIG_PATH`）。
+  - `CGO_ENABLED=1 go test -tags fts5 ./pkg/run -run 'TestWebFetchPreapprovedHostIsNotAQuestionThroughMiddleware' -count=1 -v` → 4/4 PASS（`preapproved_host asked=false reached=true err=<nil>`、`other_host asked=false reached=true err=<nil>`、deny 仍拒、allow 携 `PolicyApproved` 放行）。
+  - `CGO_ENABLED=1 go test -tags fts5 ./pkg/tool -run 'TestWebFetch' -count=1` → ok。
+  - `FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./pkg/run ./pkg/tool ./pkg/safety ./pkg/turn ./pkg/tui -count=1` → 五包全 ok（54.2s / 26.5s / 9.5s / 5.1s / 233.1s，无 FAIL）。
+  - rebase 到 `0722a344` 后复跑：focused run ok 0.548s、focused tool ok 0.496s、gofmt 空。
