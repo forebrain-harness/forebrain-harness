@@ -1,6 +1,6 @@
 # Plan 547: 浏览器桥接核心——native-messaging host、harness 端点、安装器与三个 `browser` 工具
 
-- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
+- **Generated and delivered by**: qoqo/Qwen4-Max@xhigh
 - **Review rounds**: 0
 - **Last review conclusion**: none
 
@@ -665,7 +665,7 @@ func hostMode(argv0 string) bool {
 - **子代理**：浏览器工具对子代理与普通工具同等；若将来要禁止 explore 子代理用 `browser_act`，改 `pkg/agent/subagent_defs.go` 的策略表，不改工具。
 - **评审重点**：① 审批边界的三处登记（`approvalFreeTools`/`toolOwnsApprovalProtocol`/`BuildApprovalDecisionOptions`）与工具闸门内的规则重评估（记忆的 `domain:<host>` 只在这条路上匹配）；② host 的 stdout 纪律（任何调试输出都不得进 stdout）与 home 标记文件；③ `Call` 的超时与连接关闭竞态（pending 全部有出口，含 `bye`）；④ 安装器只写存在的浏览器目录、幂等、卸载不误删用户文件。
 - **既有相邻问题（评审发现，不在本计划范围，留 owner 决定是否立项）**：`web_fetch` 的工具内闸门（`pkg/tool/web_tools.go:247-262`）在生产里**不可达**——通用中间件先于它用模型原始参数发问；因其 `domain:` 前缀由 `BuildToolApprovalSuggestion` 的 WebFetch 分支从 payload `url` 推出，记忆规则仍然可用，但 `gated`/`webFetchPreapprovedHosts`（`:130`）预批准列表实际不生效（公共文档站仍会被问）。
-- **刻意不做**：Chrome Web Store 上架与 CRX——**已由 owner 裁决「必须上架」并立项 [553](553-browser-web-store.md)**（本计划的安装器 `--from` 是开发路径，553 把它改名 `--unpacked`、默认模式改为商店分发：macOS 用户级/Windows 注册表外部扩展登记 + 打开商店页，native host manifest 不变；553 Step 0 还可能把本计划钉死的扩展公钥/ID 回填为商店分配的身份）；`chrome://`、Web Store 等受保护页由扩展侧硬拒（550）；TUI/web 的浏览器连接状态面板（550 之后）。
+- **刻意不做**：Chrome Web Store 上架与 CRX——**已由 owner 裁决「必须上架」并立项 [553](553-browser-web-store.md)**（本计划的安装器 `--from` 是开发路径，553 把它改名 `--unpacked`、默认模式改为商店分发：macOS 用户级/Windows 注册表外部扩展登记 + 打开商店页，native host manifest 不变；553 Step 0 还可能把本计划钉死的扩展公钥/ID 回填为商店分配的身份）；`chrome://`、Web Store 等受保护页由扩展侧硬拒（550）；TUI/web 的浏览器连接状态面板（550 之后）。**2026-12-21 更新**：owner 改裁决不上架商店，553 转 REJECTED；分发走 npm 平台包随带 `browser-extension/` ＋ `forebrain browser install`（见 README 顶部裁决条），扩展公钥/ID 保持钉死值，无回填。
 
 ## 评审记录（独立 plan 评审子代理零上下文冷读；文件头的 Review rounds 由写入钩子维护，只记官方 `/review-plan` 门的轮次，这里是实际记录）
 
@@ -703,3 +703,4 @@ func hostMode(argv0 string) bool {
   - 前端 `pnpm exec vitest run src/lib/approvalGates.test.ts` → 20 passed；`editors/vscode` `npm run typecheck` ok、`npm test` → 179 pass / 1 skipped / 0 fail。
   - 全量门禁：`FOREBRAIN_HOME="$(mktemp -d)" CGO_ENABLED=1 go test -tags fts5 ./... -count=1` → exit 0，全部包 `ok`（pkg/tui 234.6s、pkg/run 57.6s、pkg/process 63.5s、pkg/browser 3.7s、pkg/architecture 4.0s，无 FAIL）。
 - **TUI 真机后续（owner 2026-12-21 要求）**: 真机 TUI 走查（run-forebrain driver + 真 Chrome 159）验证了 TUI 端 `browser`/`browser_act`/`browser_evaluate` 闭环（审批卡、记住站点规则、只读免问、截图 image chip、done 关组、HOST_CHANGED 重放保护），并发现 3 处审批卡呈现缺陷 → 立 [555](555-tui-browser-approval-card.md) 修复并真机复验通过（详见 [550](550-browser-chrome-extension.md) Implementation Status）。
+- **2026-12-21 收尾复核（dev `e9a0b735`）**: Done 判据 greps 全过（architecture 三预算、`RegisterBrowserTools` 恰 1 行、`browser_act`/`BrowserAct` 各表、approvalFreeTools/toolOwnsApprovalProtocol、三表面 `StartBrowser` 各恰 1 行、`ownerBrowser` ≥2、四端文案表项、`display_header.go` 相对 39d89faf 无变更）；`gofmt -l cmd pkg plugins` 空、`go test -tags fts5 ./pkg/browser ./pkg/architecture` ok、`go test -tags fts5 ./cmd/forebrain -run 'Browser|HostMode|Visible'` ok、`go vet` darwin（fts5）/windows/amd64/linux/amd64 三平台 exit 0。**限制（非阻塞）**：Windows 真机注册表写入仍未实测（本机 macOS，无 Windows 机器）——Windows 路径目前仅交叉编译 vet ＋ 单测覆盖，留待有 Windows 机器时补验。
