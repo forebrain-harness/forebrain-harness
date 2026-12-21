@@ -113,9 +113,14 @@
               </PromptInputBody>
               <PromptInputFooter>
                 <div class="flex min-w-0 flex-1 items-center gap-1">
-                  <ComposerPlusMenu :disabled="composerLocked" @insert="insertPlusCommand" />
-                  <ModeChip :mode="stream.mode.value" :disabled="stream.isStreaming.value || composerLocked" @select="selectMode" />
-                  <ApprovalPresetPicker :session-id="activeSessionId || null" />
+                  <ComposerPlusMenu
+                    :disabled="composerLocked"
+                    :mode="stream.mode.value"
+                    :mode-disabled="stream.isStreaming.value || composerLocked"
+                    :session-id="activeSessionId || null"
+                    @insert="insertPlusCommand"
+                    @select-mode="selectMode"
+                  />
                 </div>
                 <div class="flex items-center gap-1">
                   <ContextRing v-if="contextUsedPercent != null" :percent="contextUsedPercent" @open="workbench.openOn('context')" />
@@ -252,11 +257,9 @@ import ActivityLine from '@/components/chat/ActivityLine.vue'
 import ActivityStep from '@/components/chat/ActivityStep.vue'
 import PlanApprovalDock from '@/components/chat/PlanApprovalDock.vue'
 import ApprovalCard from '@/components/chat/ApprovalCard.vue'
-import ApprovalPresetPicker from '@/components/chat/ApprovalPresetPicker.vue'
 import ComposerPlusMenu from '@/components/chat/ComposerPlusMenu.vue'
 import ContextRing from '@/components/chat/ContextRing.vue'
 import EffortChip from '@/components/chat/EffortChip.vue'
-import ModeChip from '@/components/chat/ModeChip.vue'
 import ModelChip from '@/components/chat/ModelChip.vue'
 import RunErrorBlock from '@/components/chat/RunErrorBlock.vue'
 import RunWorkedLine from '@/components/chat/RunWorkedLine.vue'

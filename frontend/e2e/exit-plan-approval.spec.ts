@@ -391,9 +391,11 @@ test('a review handed back is asked again in its own conversation: the continuat
 
   await page.goto(`/?session=${session}`, { waitUntil: 'networkidle' })
   // Plan mode is the person's own switch; the gate only exists while it is on.
-  await page.click('[data-testid="mode-chip"]')
-  await page.click('[data-testid="mode-option-plan"]')
-  await expect(page.locator('[data-testid="mode-chip"]')).toContainText('计划')
+  await page.click('[data-testid="composer-plus"]')
+  await page.click('[data-testid="plus-plan-switch"]')
+  await expect(page.locator('[data-testid="plus-plan-switch"]')).toHaveAttribute('aria-checked', 'true')
+  await expect(page.locator('[data-testid="composer-plus"]')).toHaveAttribute('aria-label', /计划模式/)
+  await page.keyboard.press('Escape')
   // Entering plan mode starts a fresh episode and forgets earlier ownership,
   // so the planner's plan is seeded once the switch has landed — the way its
   // own write inside plan mode leaves it.

@@ -614,20 +614,27 @@
                 </PromptInputBody>
                 <PromptInputFooter class="px-2! pb-2! flex-wrap">
                   <!-- The composer's own bar, in the prototype's order (:503,
-                       gap 8px): on the left the "+", the mode and the approval
-                       preset; on the right the context ring, the model, the
-                       reasoning effort, then send. Every chip is drawn whether
-                       or not its data has landed yet, so the bar keeps its
-                       shape from the first frame — the effort chip is the one
-                       exception: once the data says the model has no levels,
-                       it is not drawn. The row wraps because a narrow composer
-                       (the subagent drawer is open) cannot hold two groups
-                       side by side: they used to overlap, and the model chip
-                       took the clicks meant for the approval preset. -->
+                       gap 8px): on the left the "+", whose sheet holds the plan
+                       mode and approval switches; on the right the context
+                       ring, the model, the reasoning effort, then send. Every
+                       chip is drawn whether or not its data has landed yet, so
+                       the bar keeps its shape from the first frame — the effort
+                       chip is the one exception: once the data says the model
+                       has no levels, it is not drawn. The row wraps because a
+                       narrow composer (the subagent drawer is open) cannot hold
+                       two groups side by side: they used to overlap, and the
+                       model chip took the clicks meant for the "+" sheet. -->
                   <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                    <ComposerPlusMenu :disabled="composerLocked" :side-questions="true" @insert="insertPlusCommand" />
-                    <ModeChip :mode="mode" :disabled="isStreaming || composerLocked" @select="selectMode" />
-                    <ApprovalPresetPicker ref="approvalPickerRef" :session-id="sessionId" />
+                    <ComposerPlusMenu
+                      ref="composerPlusRef"
+                      :disabled="composerLocked"
+                      :side-questions="true"
+                      :mode="mode"
+                      :mode-disabled="isStreaming || composerLocked"
+                      :session-id="sessionId"
+                      @insert="insertPlusCommand"
+                      @select-mode="selectMode"
+                    />
                   </div>
                   <div class="flex items-center gap-2">
                     <ContextRing
@@ -912,7 +919,6 @@ import PlanApprovalDock from '@/components/chat/PlanApprovalDock.vue'
 import BatchRunActions from '@/components/chat/BatchRunActions.vue'
 import McpNotice from '@/components/chat/McpNotice.vue'
 import ComposerPlusMenu from '@/components/chat/ComposerPlusMenu.vue'
-import ModeChip from '@/components/chat/ModeChip.vue'
 import UserAttachments from '@/components/chat/UserAttachments.vue'
 import ModelChip from '@/components/chat/ModelChip.vue'
 import EffortChip from '@/components/chat/EffortChip.vue'
@@ -950,7 +956,6 @@ import {
 } from '@repo/elements/prompt-input'
 import ForebrainPromptTextarea, { type BotOption } from '@/components/ForebrainPromptTextarea.vue'
 import ChatWorkbench from '@/components/chat/ChatWorkbench.vue'
-import ApprovalPresetPicker from '@/components/chat/ApprovalPresetPicker.vue'
 import RunWorkedLine from '@/components/chat/RunWorkedLine.vue'
 import ArtifactList from '@/components/chat/ArtifactList.vue'
 import ArtifactPreview from '@/components/chat/ArtifactPreview.vue'
@@ -1452,7 +1457,7 @@ function insertPlusCommand(text: string) {
 function runStarter(action: string) {
   if (action === '@plan') {
     // The Plan starter switches the conversation into Plan mode through the
-    // gateway's switch_mode op, the same path the mode chip uses.
+    // gateway's switch_mode op, the same path the plan switch in the "+" sheet uses.
     void selectMode('plan')
     return
   }
@@ -1512,7 +1517,7 @@ function cancelTrust() {
  */
 async function applyDraftChoices(id: string) {
   const model = draftModel.value
-  const preset = approvalPickerRef.value?.takeDraft() ?? null
+  const preset = composerPlusRef.value?.takeDraft() ?? null
   draftModel.value = null
   const writes: Promise<unknown>[] = []
   if (model) writes.push(forebrainApi.saveSessionModel(id, model).catch(() => undefined))
@@ -2025,8 +2030,8 @@ function imageRefusalSentence(msg: { imageRefusal?: { kind?: 'unsupported' | 're
 
 let sessionModelGeneration = 0
 
-/** The composer's approval switch, so a new chat's pick can be carried into its session. */
-const approvalPickerRef = ref<InstanceType<typeof ApprovalPresetPicker> | null>(null)
+/** The "+" sheet, so a new chat's approval pick can be carried into its session. */
+const composerPlusRef = ref<InstanceType<typeof ComposerPlusMenu> | null>(null)
 
 /**
  * What a new chat's model and effort chips have been set to, until its first

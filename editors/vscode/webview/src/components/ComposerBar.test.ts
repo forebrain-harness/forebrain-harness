@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import ComposerBar from './ComposerBar.vue'
-import ModeChip from '@/components/chat/ModeChip.vue'
 import ModelChip from '@/components/chat/ModelChip.vue'
 import ProjectPill from '@/components/chat/ProjectPill.vue'
 import { PeerDirectoryKey } from '@/composables/providePeerDirectory'
@@ -52,17 +51,20 @@ function bar(
 describe('the webview composer', () => {
   afterEach(() => vi.restoreAllMocks())
 
-  it('draws the bar from the first frame: pill, plus, mode, preset, view mode, model, send', () => {
+  it('draws the bar from the first frame: pill, plus, view mode, model, send', () => {
     const wrapper = bar()
     expect(wrapper.findComponent(ProjectPill).exists()).toBe(true)
     // The send button is icon-only: its job is spoken by the aria-label.
     expect(wrapper.find('button[aria-label="发送"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Agent')
+    // Plan mode and Full Access moved into the "+" sheet; the bar's left
+    // cluster is the "+" alone.
+    expect(wrapper.find('[data-testid="composer-plus"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="mode-chip"]').exists()).toBe(false)
   })
 
   it('keeps only the two approval presets, no read-only sandbox tier', async () => {
     setForebrainHttpAdapter(async (config) => {
-      return { data: JSON.stringify({ preset: 'workspace_write' }), status: 200, statusText: '', headers: {}, config } as never
+      return { data: JSON.stringify({ current: 'workspace_write' }), status: 200, statusText: '', headers: {}, config } as never
     })
     try {
       const wrapper = bar({ sessionId: 's-1' })
@@ -70,13 +72,16 @@ describe('the webview composer', () => {
       // Owner ruling: the plugin mirrors TUI/web — exactly Workspace write and
       // Full Access; the three-mode sandbox select (read-only tier) is gone.
       expect(wrapper.find('[data-testid="sandbox-mode-select"]').exists()).toBe(false)
-      const picker = wrapper.findComponent({ name: 'ApprovalPresetPicker' })
-      expect(picker.exists()).toBe(true)
-      await picker.get('[data-testid="approval-picker"]').trigger('click')
-      expect(picker.findAll('[data-testid^="approval-option-"]').map((o) => o.attributes('data-testid'))).toEqual([
-        'approval-option-workspace_write',
-        'approval-option-full_access',
-      ])
+      await wrapper.get('[data-testid="composer-plus"]').trigger('click')
+      const switches = wrapper.findAll('.forebrain-plus-pop [role="switch"]')
+      switch (switches.length) {
+        case 2:
+          break
+        default:
+          throw new Error(`expected two switches, saw ${switches.length}`)
+      }
+      expect(switches.map((s) => s.attributes('data-testid'))).toEqual(['plus-plan-switch', 'plus-full-switch'])
+      expect(switches.map((s) => s.attributes('aria-label'))).toEqual(['计划模式', '完全访问'])
       expect(wrapper.text()).not.toContain('只读')
     } finally {
       setForebrainHttpAdapter(null)
@@ -96,10 +101,59 @@ describe('the webview composer', () => {
     expect(wrapper.emitted('stop')).toHaveLength(1)
   })
 
-  it('hands a mode pick to the parent', async () => {
+  it('hands a mode pick from the + sheet to the parent', async () => {
     const wrapper = bar()
-    await wrapper.findComponent(ModeChip).vm.$emit('select', 'plan')
+    await wrapper.get('[data-testid="composer-plus"]').trigger('click')
+    await wrapper.get('[data-testid="plus-plan-switch"]').trigger('click')
     expect(wrapper.emitted('select-mode')?.[0]).toEqual(['plan'])
+  })
+
+  it('switches the approval preset from the + sheet and holds a new chat pick as a draft', async () => {
+    const calls: Array<{ url: string; method: string }> = []
+    setForebrainHttpAdapter(async (config) => {
+      const url = String(config.url ?? '')
+      const method = String(config.method ?? 'get').toLowerCase()
+      calls.push({ url, method })
+      const body = url.includes('/permissions/session-preset') && method === 'post'
+        ? { ok: true }
+        : { current: 'workspace_write' }
+      return { data: JSON.stringify(body), status: 200, statusText: '', headers: {}, config } as never
+    })
+    try {
+      const session = bar({ sessionId: 's-1' })
+      for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+      await session.get('[data-testid="composer-plus"]').trigger('click')
+      await session.get('[data-testid="plus-full-switch"]').trigger('click')
+      for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(session.get('[data-testid="plus-full-switch"]').attributes('aria-checked')).toBe('true')
+      expect(calls.some((call) => call.method === 'post' && call.url.includes('/permissions/session-preset'))).toBe(true)
+      session.unmount()
+
+      const draft = bar({ sessionId: null })
+      for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+      await draft.get('[data-testid="composer-plus"]').trigger('click')
+      await draft.get('[data-testid="plus-full-switch"]').trigger('click')
+      expect((draft.vm as unknown as { takeDraftPreset: () => string | null }).takeDraftPreset()).toBe('full_access')
+      draft.unmount()
+    } finally {
+      setForebrainHttpAdapter(null)
+    }
+  })
+
+  it('shows plan tint and the Full Access dot on the + when both are on', async () => {
+    setForebrainHttpAdapter(async (config) => {
+      return { data: JSON.stringify({ current: 'full_access' }), status: 200, statusText: '', headers: {}, config } as never
+    })
+    try {
+      const wrapper = bar({ mode: 'plan', sessionId: 's-1' })
+      for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+      const plus = wrapper.get('[data-testid="composer-plus"]')
+      expect(plus.classes()).toContain('forebrain-plus-btn--plan')
+      expect(plus.attributes('aria-label')).toBe('添加，计划模式，完全访问')
+      expect(wrapper.find('[data-testid="plus-full-access-dot"]').exists()).toBe(true)
+    } finally {
+      setForebrainHttpAdapter(null)
+    }
   })
 
   it('shows the model chip once the session data lands', () => {

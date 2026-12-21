@@ -186,20 +186,23 @@ test('a dispatched subagent opens beside the conversation, not in place of it', 
   await expect(mainSend).toBeVisible({ timeout: 90_000 })
 
   // The main composer still fits with the drawer open at 1280: nothing in it
-  // overflows, its send button is on screen, and the approval chip names its
-  // preset alone.
+  // overflows, its send button is on screen, and the "+" sheet carries the two
+  // switches.
   expect(await mainInput.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
   const send = await mainSend.boundingBox()
   expect(send).not.toBeNull()
   expect(Math.round((send?.x ?? 0) + (send?.width ?? 0))).toBeLessThanOrEqual(1280)
-  // The approval chip names its preset alone: the preset is picked first so
-  // the label under test is a real one rather than whatever this conversation
-  // started on.
-  const picker = page.locator('[data-testid="approval-picker"]')
-  await page.click('[data-testid="approval-picker"]')
-  await page.click('[data-testid="approval-option-workspace_write"]')
-  await expect(picker).toHaveText('Workspace write')
-  await expect(picker).not.toContainText('Approvals:')
+  // The approval preset lives in the main composer's "+" sheet as the Full
+  // Access switch: off under Workspace write, and the sheet names only the two
+  // switches (no "Approvals:" prefix, no read-only tier).
+  await page.locator('.chat-shell main [data-testid="composer-plus"]').click()
+  const fullSwitch = page.locator('.chat-shell main [data-testid="plus-full-switch"]')
+  await expect(fullSwitch).toBeEnabled()
+  if (await fullSwitch.getAttribute('aria-checked') === 'true') await fullSwitch.click()
+  await expect(fullSwitch).toHaveAttribute('aria-checked', 'false')
+  await expect(page.locator('.chat-shell main .forebrain-plus-pop [role="switch"]')).toHaveCount(2)
+  await expect(fullSwitch).toHaveAttribute('aria-label', 'Full Access')
+  await page.keyboard.press('Escape')
 
   // The right-hand column holds one of the two at a time, and the open tab
   // survives the switch.
