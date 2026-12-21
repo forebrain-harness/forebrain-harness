@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	appcfg "github.com/forebrain-harness/forebrain-harness/pkg/config"
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
 	"github.com/forebrain-harness/forebrain-harness/pkg/state"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
 // sideQuestionScriptLLM answers each request from script and records what it
@@ -422,5 +425,414 @@ func TestAskSideQuestionRefusesWhatItCannotAsk(t *testing.T) {
 	loaded, _ := newSideQuestionRunner(t, failing, "cli-btw-fail")
 	if _, err := AskSideQuestion(ctx, loaded, "cli-btw-fail", "why?", nil); err == nil || err.Error() != "provider down" {
 		t.Fatalf("a failed request came back as %v", err)
+	}
+}
+
+// explicitSkillActivationPrefix opens the message a user-selected skill's
+// instructions travel in (explicitSkillActivationMessage). No stored row ever
+// carries it: the message is rebuilt from the slash context on every request.
+const explicitSkillActivationPrefix = "The user selected the `"
+
+// TestSideQuestionReadsTheInFlightTurnsExplicitSkill pins what a side question
+// asked while a /<skill> turn is running reads: the skill instructions the
+// turn's own request carries. They are an ephemeral message — never stored
+// (TestExplicitSkillActivationMessageIsEphemeral) — so the stored rows alone
+// do not have them, and a side request built from the rows alone answered that the
+// session never loaded the skill (owner 2026-12-21: /btw beside /audit). The
+// side request carries the same message where the turn's request put it: ahead
+// of the turn's user row, which every surface stores before the run begins.
+func TestSideQuestionReadsTheInFlightTurnsExplicitSkill(t *testing.T) {
+	ctx := context.Background()
+	const sid = "cli-btw-skill"
+	skillPath := filepath.Join(t.TempDir(), "skills", "review", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillPath, []byte("---\nname: review\ndescription: review changes\n---\nReview the change, then stop.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	model := &sideQuestionScriptLLM{}
+	r, sessions := newSideQuestionRunner(t, model, sid)
+	// The surface stored this turn's user row before the run began
+	// (turn.PersistUserTurn); nothing of the run itself is stored yet.
+	if _, err := sessions.Append(ctx, sid, "user", "review it"); err != nil {
+		t.Fatal(err)
+	}
+	model.reply = func(n int) *llm.Result {
+		if n == 0 {
+			// Beside the turn's first request, while it is in flight.
+			if _, err := AskSideQuestion(ctx, r, sid, "which skill did the user select?", nil); err != nil {
+				t.Fatalf("side question: %v", err)
+			}
+		}
+		msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("plain answer")})
+		return &llm.Result{Message: &msg}
+	}
+	runCtx := WithExplicitSkillSelection(llm.WithAgentSessionID(ctx, sid), "review", skillPath)
+	if _, err := RunText(r, runCtx, "review it"); err != nil {
+		t.Fatal(err)
+	}
+	turn := model.recorded(t, 0)
+	side := model.recorded(t, 1)
+	activation := -1
+	for i, msg := range turn.messages {
+		if strings.HasPrefix(msg.TextContent(), explicitSkillActivationPrefix) {
+			activation = i
+		}
+	}
+	if activation < 0 {
+		t.Fatal("the turn's request does not carry the skill activation")
+	}
+	want, _ := json.Marshal(turn.messages[activation])
+	for i := 1; i < len(side.messages); i++ {
+		if msg := side.messages[i]; msg.Role != llm.RoleUser || msg.IsMeta || msg.TextContent() != "review it" {
+			continue
+		}
+		// The turn's stored user row: the activation sits right ahead of it.
+		got, _ := json.Marshal(side.messages[i-1])
+		if string(got) != string(want) {
+			t.Fatalf("the side request must carry the turn's skill activation ahead of its user row; message %d is %s, want %s", i-1, got, want)
+		}
+		return
+	}
+	t.Fatal("the side request does not carry the turn's user row")
+}
+
+// TestSideQuestionSkillActivationsEndWithTheTurn pins the record's other two
+// sides. A run entered without a surface row (RunText, a hook) stores its user
+// row at its first flush, so a question asked beside its first request finds
+// no row to place the activations ahead of and gets them after everything
+// stored — present, ahead of the question. And the record is the turn's: once
+// the turn returns, a side question reads what the conversation's next turn
+// would, nothing — and no row of the transcript ever carries the activations.
+func TestSideQuestionSkillActivationsEndWithTheTurn(t *testing.T) {
+	ctx := context.Background()
+	const sid = "cli-btw-skill-end"
+	skillPath := filepath.Join(t.TempDir(), "skills", "review", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillPath, []byte("---\nname: review\ndescription: review changes\n---\nReview the change, then stop.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	model := &sideQuestionScriptLLM{}
+	r, sessions := newSideQuestionRunner(t, model, sid)
+	model.reply = func(n int) *llm.Result {
+		if n == 0 {
+			if _, err := AskSideQuestion(ctx, r, sid, "which skill did the user select?", nil); err != nil {
+				t.Fatalf("side question: %v", err)
+			}
+		}
+		msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("plain answer")})
+		return &llm.Result{Message: &msg}
+	}
+	runCtx := WithExplicitSkillSelection(llm.WithAgentSessionID(ctx, sid), "review", skillPath)
+	if _, err := RunText(r, runCtx, "review it"); err != nil {
+		t.Fatal(err)
+	}
+	// The chain's own context sits ahead of the conversation; what this pins
+	// is the tail: the stored answer the fixture began with, then the
+	// activation, then the question — nothing of the turn was stored when it
+	// was asked, so there was no row to place the activation ahead of.
+	beside := model.recorded(t, 1)
+	tail := beside.messages[len(beside.messages)-3:]
+	if stored := tail[0]; stored.Role != llm.RoleAssistant || stored.TextContent() != "it compacts conversations" {
+		t.Fatalf("ahead of the activation = (%s) %q, want the stored answer", stored.Role, stored.TextContent())
+	}
+	if act := tail[1]; act.Role != llm.RoleUser || !strings.HasPrefix(act.TextContent(), explicitSkillActivationPrefix) {
+		t.Fatalf("ahead of the question = (%s) %q, want the skill activation", act.Role, act.TextContent())
+	}
+	if last := tail[2]; last.Role != llm.RoleUser || !strings.HasSuffix(last.TextContent(), "\n\nwhich skill did the user select?") {
+		t.Fatalf("the activation must sit ahead of the question, got (%s) %q", last.Role, last.TextContent())
+	}
+	// The turn returned: the next side question is the next turn's reading.
+	if _, err := AskSideQuestion(ctx, r, sid, "and now?", nil); err != nil {
+		t.Fatal(err)
+	}
+	after := model.recorded(t, model.count()-1)
+	for i, msg := range after.messages {
+		if strings.Contains(msg.TextContent(), explicitSkillActivationPrefix) {
+			t.Fatalf("message %d carries a skill activation after the turn returned", i)
+		}
+	}
+	rows, err := sessions.ListRecentMessages(ctx, sid, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if strings.Contains(row.Content, explicitSkillActivationPrefix) || strings.Contains(row.PartsJSON, explicitSkillActivationPrefix) {
+			t.Fatalf("a transcript row carries the skill activation: %+v", row)
+		}
+	}
+}
+
+// TestSideQuestionReadsTheSkillsOfATurnParkedAtAGate pins the record's life
+// across an approval gate: a turn that stops at one is still the
+// conversation's turn — the question asked while it waits is a side
+// question's own moment (TestSideQuestionAnswersAnUnansweredCallWithAPlaceholder)
+// — so the activations outlive RunContent's return with RequiresActionError,
+// still ahead of the turn's user row — beside the resumed run's own first
+// request too. Resumed to its end, the turn is over and so is its record; the
+// next turn of the conversation is a new one, and reads nothing of the one
+// before it.
+func TestSideQuestionReadsTheSkillsOfATurnParkedAtAGate(t *testing.T) {
+	ctx := context.Background()
+	const sid = "cli-btw-skill-gate"
+	skillPath := filepath.Join(t.TempDir(), "skills", "review", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillPath, []byte("---\nname: review\ndescription: review changes\n---\nReview the change, then stop.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	model := &sideQuestionScriptLLM{}
+	r, sessions := newSideQuestionRunner(t, model, sid)
+	if _, err := sessions.Append(ctx, sid, "user", "review it"); err != nil {
+		t.Fatal(err)
+	}
+	// Every write is a question, and the question is the gate the turn parks
+	// at. The write names the workspace: one outside it is refused by the
+	// workspace guard before anyone is asked.
+	target := filepath.Join(r.workspaceRoot(), "btw-gate.txt")
+	r.tools.SetActionHook(func(context.Context, string, any) (string, bool, error) {
+		return "act-1", true, nil
+	})
+	turnRequests := 0
+	model.reply = func(n int) *llm.Result {
+		if QuerySourceFromContext(model.recorded(t, n).ctx) != SideQuestionSource {
+			turnRequests++
+			switch turnRequests {
+			case 1:
+				call := llm.AssistantMessage(nil, llm.ToolCall{ID: "call-write", Type: llm.ToolTypeFunction,
+					Function: llm.FunctionCall{Name: "write_file", Arguments: `{"file_path":` + strconv.Quote(target) + `,"content":"x"}`}})
+				return &llm.Result{Message: &call}
+			case 2:
+				// The resumed run's first request is in flight: asked beside
+				// it, the activation is still ahead of the turn's user row —
+				// a resumed run is the same turn, and must not read as a new
+				// one that cleared the record.
+				if _, err := AskSideQuestion(ctx, r, sid, "beside the resumed run?", nil); err != nil {
+					t.Fatalf("side question beside the resumed run: %v", err)
+				}
+				beside := model.recorded(t, model.count()-1).messages
+				act := -1
+				for i, msg := range beside {
+					if strings.HasPrefix(msg.TextContent(), explicitSkillActivationPrefix) {
+						act = i
+					}
+				}
+				if act < 0 || act+1 >= len(beside) || beside[act+1].Role != llm.RoleUser || beside[act+1].IsMeta || beside[act+1].TextContent() != "review it" {
+					t.Fatalf("beside the resumed run the activation must sit right ahead of the user row (activation at %d)", act)
+				}
+			}
+		}
+		msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("plain answer")})
+		return &llm.Result{Message: &msg}
+	}
+	runCtx := WithExplicitSkillSelection(llm.WithAgentSessionID(ctx, sid), "review", skillPath)
+	_, err := RunText(r, runCtx, "review it")
+	var rae *tool.RequiresActionError
+	if !errors.As(err, &rae) || rae == nil {
+		t.Fatalf("the turn did not park at the gate: %v", err)
+	}
+	// Beside the parked turn.
+	if _, err := AskSideQuestion(ctx, r, sid, "which skill did the user select?", nil); err != nil {
+		t.Fatal(err)
+	}
+	side := model.recorded(t, 1)
+	var activation string
+	for i, msg := range side.messages {
+		if strings.HasPrefix(msg.TextContent(), explicitSkillActivationPrefix) {
+			activation = msg.TextContent()
+			if next := side.messages[i+1]; next.Role != llm.RoleUser || next.IsMeta || next.TextContent() != "review it" {
+				t.Fatalf("the activation must sit right ahead of the parked turn's user row, got (%s) %q", next.Role, next.TextContent())
+			}
+		}
+	}
+	if !strings.Contains(activation, "Review the change, then stop.") {
+		t.Fatal("the side request beside the parked turn does not carry the turn's skill activation")
+	}
+	// Approved, the turn resumes to its end — the surface submits the resume
+	// without the skill selection; beside its first request the activation is
+	// still there (checked in the reply hook above). The turn is over: so is
+	// its record.
+	resumeCtx := tool.WithApprovedActionID(tool.WithToolApprovalResume(
+		llm.WithAgentSessionID(ctx, sid), &tool.ToolApprovalResumeState{Session: rae.SessionSnapshot}), "act-1")
+	if _, err := RunText(r, resumeCtx, "review it"); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if _, err := AskSideQuestion(ctx, r, sid, "and the resume?", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i, msg := range model.recorded(t, 4).messages {
+		if strings.HasPrefix(msg.TextContent(), explicitSkillActivationPrefix) {
+			t.Fatalf("message %d carries the finished turn's skill activation", i)
+		}
+	}
+	// The next turn is a new one, and reads nothing of the one before it.
+	if _, err := RunText(r, llm.WithAgentSessionID(ctx, sid), "thanks"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AskSideQuestion(ctx, r, sid, "and now?", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i, msg := range model.recorded(t, model.count()-1).messages {
+		if strings.HasPrefix(msg.TextContent(), explicitSkillActivationPrefix) {
+			t.Fatalf("message %d carries the previous turn's skill activation", i)
+		}
+	}
+}
+
+// TestSideQuestionEndsAParkedTurnsSkillsWithTheNextTurn pins the other way a
+// parked turn ends: withdrawn (Esc) or never resumed — nothing resumes it, so
+// no return clears its record; the conversation's next turn does, before it
+// reads anything. It is the one path endTurnActivations is load-bearing on.
+func TestSideQuestionEndsAParkedTurnsSkillsWithTheNextTurn(t *testing.T) {
+	ctx := context.Background()
+	const sid = "cli-btw-skill-withdrawn"
+	skillPath := filepath.Join(t.TempDir(), "skills", "review", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillPath, []byte("---\nname: review\ndescription: review changes\n---\nReview the change, then stop.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	model := &sideQuestionScriptLLM{}
+	r, sessions := newSideQuestionRunner(t, model, sid)
+	if _, err := sessions.Append(ctx, sid, "user", "review it"); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(r.workspaceRoot(), "btw-withdrawn.txt")
+	r.tools.SetActionHook(func(context.Context, string, any) (string, bool, error) {
+		return "act-1", true, nil
+	})
+	model.reply = func(n int) *llm.Result {
+		if n == 0 {
+			call := llm.AssistantMessage(nil, llm.ToolCall{ID: "call-write", Type: llm.ToolTypeFunction,
+				Function: llm.FunctionCall{Name: "write_file", Arguments: `{"file_path":` + strconv.Quote(target) + `,"content":"x"}`}})
+			return &llm.Result{Message: &call}
+		}
+		msg := llm.AssistantMessage([]llm.ContentPart{llm.Text("plain answer")})
+		return &llm.Result{Message: &msg}
+	}
+	if _, err := RunText(r, WithExplicitSkillSelection(llm.WithAgentSessionID(ctx, sid), "review", skillPath), "review it"); !IsRequiresAction(err) {
+		t.Fatalf("the turn did not park at the gate: %v", err)
+	}
+	// Withdrawn: nothing resumes it. The next turn is a new one, and reads
+	// nothing of the one it ends.
+	if _, err := RunText(r, llm.WithAgentSessionID(ctx, sid), "thanks"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AskSideQuestion(ctx, r, sid, "and the withdrawn turn?", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i, msg := range model.recorded(t, 2).messages {
+		if strings.HasPrefix(msg.TextContent(), explicitSkillActivationPrefix) {
+			t.Fatalf("message %d carries the withdrawn turn's skill activation", i)
+		}
+	}
+}
+
+// TestTurnActivationPosition pins, on the placement alone, where the in-flight
+// turn's skill activations go in the history a side question reads: ahead of
+// the turn's own user row; ahead of the row a run without a surface row
+// stores at its first flush, once it is there; after everything stored when
+// no row marks the turn yet. The row the run guessed by position is trusted
+// only while it reads as the turn's input (turnOwnsRow): a conversation whose
+// newest row is an older message the person typed must not take them.
+func TestTurnActivationPosition(t *testing.T) {
+	user := func(rowID int64, text string) sideHistoryRow {
+		return sideHistoryRow{rowID: rowID, msg: llm.UserMessage(llm.Text(text))}
+	}
+	answer := func(rowID int64) sideHistoryRow {
+		return sideHistoryRow{rowID: rowID, msg: llm.AssistantMessage([]llm.ContentPart{llm.Text("answer")})}
+	}
+	rec := func(input string, userRowID, startRowID int64) turnActivations {
+		return turnActivations{
+			activations: []explicitSkillActivation{{SkillName: "review", Content: "<skill>\n<name>review</name>\nReview carefully.\n</skill>"}},
+			inputText:   input,
+			userRowID:   userRowID,
+			startRowID:  startRowID,
+			startKnown:  true,
+		}
+	}
+	cases := []struct {
+		name     string
+		history  []sideHistoryRow
+		rec      turnActivations
+		recorded bool
+		want     []string
+	}{
+		{
+			name:     "the turn's own row, which the surface stored before the run",
+			history:  []sideHistoryRow{user(1, "first?"), answer(2), user(3, "review it")},
+			rec:      rec("review it", 3, 3),
+			recorded: true,
+			want:     []string{"first?", "answer", "ACT", "review it"},
+		},
+		{
+			name:     "the turn's input carries the stored row's text, as build compares them",
+			history:  []sideHistoryRow{user(1, "first?"), answer(2), user(3, "review it")},
+			rec:      rec("Context note.\nreview it", 3, 3),
+			recorded: true,
+			want:     []string{"first?", "answer", "ACT", "review it"},
+		},
+		{
+			name:     "the newest row is an older message the person typed: not the turn's",
+			history:  []sideHistoryRow{user(1, "first?"), answer(2), user(3, "again?")},
+			rec:      rec("review it", 3, 3),
+			recorded: true,
+			want:     []string{"first?", "answer", "again?", "ACT"},
+		},
+		{
+			name:     "the row a run without a surface row stored at its first flush",
+			history:  []sideHistoryRow{user(1, "first?"), answer(2), user(3, "again?"), user(4, "review it"), answer(5)},
+			rec:      rec("review it", 3, 3),
+			recorded: true,
+			want:     []string{"first?", "answer", "again?", "ACT", "review it", "answer"},
+		},
+		{
+			name:     "the row a compaction replaced",
+			history:  []sideHistoryRow{answer(-1), answer(4)},
+			rec:      rec("review it", 3, 3),
+			recorded: true,
+			want:     []string{"answer", "answer", "ACT"},
+		},
+		{
+			name:    "the rows could not be read when the run began: nothing is searched",
+			history: []sideHistoryRow{user(1, "first?"), answer(2)},
+			rec: func() turnActivations {
+				r := rec("review it", 0, 0)
+				r.startKnown = false
+				return r
+			}(),
+			recorded: true,
+			want:     []string{"first?", "answer", "ACT"},
+		},
+		{
+			name:     "a conversation with no turn in flight",
+			history:  []sideHistoryRow{user(1, "first?"), answer(2)},
+			recorded: false,
+			want:     []string{"first?", "answer"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Runner{}
+			if tc.recorded {
+				r.turnActivations.begin("cli-position", tc.rec)
+			}
+			var got []string
+			for _, msg := range r.withTurnActivations("cli-position", tc.history) {
+				text := msg.TextContent()
+				if strings.HasPrefix(text, explicitSkillActivationPrefix) {
+					text = "ACT"
+				}
+				got = append(got, text)
+			}
+			if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+				t.Fatalf("placement = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

@@ -10,8 +10,10 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 )
 
 // SideQuestionSource is the query source a side question's request runs under:
@@ -143,7 +145,7 @@ func (r *Runner) sideQuestionPrefix(ctx context.Context, transcript transcriptSe
 	}
 	prefix := make([]llm.Message, 0, len(head)+len(history)+1)
 	prefix = append(prefix, head...)
-	prefix = append(prefix, history...)
+	prefix = append(prefix, r.withTurnActivations(sessionID, history)...)
 	return withPendingToolResults(prefix, sideQuestionPendingResult), tools, nil
 }
 
@@ -152,16 +154,200 @@ func (r *Runner) sideQuestionPrefix(ctx context.Context, transcript transcriptSe
 // approval gate, and the dangling tool_calls row that wait persisted must
 // survive for the replay that resumes it; the placeholder results the side
 // request needs are appended to its own copy instead.
-func (t transcriptSession) sideQuestionHistory(ctx context.Context, sessionID string) ([]llm.Message, error) {
+func (t transcriptSession) sideQuestionHistory(ctx context.Context, sessionID string) ([]sideHistoryRow, error) {
 	entries, err := t.store.ListTranscriptMessagesWithRefs(ctx, sessionID, 5000)
 	if err != nil {
 		return nil, err
 	}
 	transcript := rehydrateImageReferences(ctx, t.resolver, entries, t.mediaKindsFor(ctx, entries), t.pageCount)
-	if len(transcript) == 0 {
-		transcript = []llm.Message{}
+	out := make([]sideHistoryRow, 0, len(transcript))
+	for i, msg := range transcript {
+		out = append(out, sideHistoryRow{rowID: entries[i].RowID, msg: msg})
 	}
-	return transcript, nil
+	return out, nil
+}
+
+// sideHistoryRow is one stored row of the history a side question reads: the
+// message the model is sent, and the row it came from.
+type sideHistoryRow struct {
+	rowID int64
+	msg   llm.Message
+}
+
+// turnActivationBoard is what a conversation's in-flight turn carries that no
+// stored row has: the explicit skill activations its requests are built with
+// (explicitSkillActivationMessage — ephemeral by design, see
+// TestExplicitSkillActivationMessageIsEphemeral). One slot per conversation, set
+// when a turn's skills are loaded (beginTurnActivations) and cleared when the
+// turn returns, so a side question asked beside the turn reads what the turn's
+// own request reads, and one asked after it reads what the conversation's next
+// turn would: nothing. Nothing here blocks a turn: the board has its own lock
+// and is read only while a side request is being built.
+type turnActivationBoard struct {
+	mu    sync.Mutex
+	slots map[string]turnActivations
+}
+
+// turnActivations is one in-flight turn's record. userRowID is the turn's own
+// user row when the run could tell it was: the newest row when the run began
+// was a user row (the surface stored it before the run — every surface does,
+// turn.PersistUserTurn) whose text the turn's input carries, the test
+// transcriptSession.build makes of the same row. startRowID is the newest row
+// there was when the run began, so a run that stores its own user row at its
+// first flush (RunText, a hook) finds it as the first user row the person
+// typed after that row; startKnown is false when that row could not be read,
+// and then nothing stored is searched at all.
+type turnActivations struct {
+	activations []explicitSkillActivation
+	inputText   string
+	userRowID   int64
+	startRowID  int64
+	startKnown  bool
+}
+
+func (b *turnActivationBoard) begin(sessionID string, rec turnActivations) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.slots == nil {
+		b.slots = map[string]turnActivations{}
+	}
+	b.slots[sessionID] = rec
+}
+
+func (b *turnActivationBoard) end(sessionID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.slots, sessionID)
+}
+
+func (b *turnActivationBoard) forSession(sessionID string) (turnActivations, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rec, ok := b.slots[sessionID]
+	return rec, ok
+}
+
+// endTurnActivations ends whatever record a conversation's previous turn
+// left: a new turn reads only its own skills. A resumed run is not a new turn
+// — the approval gate paused the same one, and the record still names its user
+// row — and neither is a child run of this Runner, which runs on a session of
+// its own.
+func (r *Runner) endTurnActivations(ctx context.Context) {
+	if r == nil || tool.ToolApprovalResumeFromContext(ctx) != nil || tool.IsSubagentRunFromContext(ctx) {
+		return
+	}
+	if sessionID := strings.TrimSpace(llm.AgentSessionIDFromContext(ctx)); sessionID != "" {
+		r.turnActivations.end(sessionID)
+	}
+}
+
+// beginTurnActivations records the turn's explicit skill activations for the
+// side questions asked beside it; the returned func clears the record when the
+// turn returns. Nil means the turn neither carries one nor owns one — a turn
+// without a /<skill> selection, or a child of this Runner
+// (withoutExplicitSkills) — so there is nothing to record and, crucially,
+// nothing for its return to clear: a child never ends its parent's record.
+//
+// A resumed run is the same turn, paused at an approval gate: it keeps the
+// record its first attempt made — that one still names the turn's user row,
+// which a fresh one could not find, the parked tool_calls row being the newest
+// row now — whether or not the resume carries the selection again, and it
+// owns that record's end like the attempt that made it.
+func (r *Runner) beginTurnActivations(ctx, preloaded context.Context, parts []llm.ContentPart) func() {
+	if r == nil {
+		return nil
+	}
+	// Keyed by the conversation whose transcript the turn's requests read —
+	// the same id AskSideQuestion is asked against.
+	sessionID := strings.TrimSpace(llm.AgentSessionIDFromContext(ctx))
+	if sessionID == "" || r.SessionStore == nil {
+		return nil
+	}
+	end := func() { r.turnActivations.end(sessionID) }
+	if _, kept := r.turnActivations.forSession(sessionID); kept && tool.ToolApprovalResumeFromContext(ctx) != nil {
+		return end
+	}
+	activations, ok := explicitSkillActivationsFromContext(preloaded)
+	if !ok {
+		return nil
+	}
+	rec := turnActivations{activations: activations, inputText: llm.TextContent(parts...)}
+	if last, err := r.SessionStore.LastTranscriptRowID(ctx, sessionID); err == nil {
+		rec.startRowID, rec.startKnown = last, true
+		if anchor, err := r.SessionStore.LatestUserMessageRowID(ctx, sessionID); err == nil && anchor > 0 && anchor == last {
+			rec.userRowID = anchor
+		}
+	}
+	r.turnActivations.begin(sessionID, rec)
+	return end
+}
+
+// withTurnActivations is the history a side question reads, with the in-flight
+// turn's explicit skill activations where its own request carries them: ahead
+// of the turn's user row (transcriptSession.build). The run's own user row is
+// found by id, and trusted only while it still reads as that row
+// (turnOwnsRow). Otherwise the activations go ahead of the first row the
+// person typed after the run began — the row a run without a surface row
+// stores at its first flush — and a history that has no such row, or whose
+// rows could not be read when the run began (asked before that flush; a
+// compaction has replaced it) gets them after everything stored: late is
+// better than absent, and the question still follows them.
+func (r *Runner) withTurnActivations(sessionID string, history []sideHistoryRow) []llm.Message {
+	rec, ok := r.turnActivations.forSession(sessionID)
+	out := make([]llm.Message, 0, len(history)+len(rec.activations))
+	if !ok || len(rec.activations) == 0 {
+		for _, row := range history {
+			out = append(out, row.msg)
+		}
+		return out
+	}
+	pos := activationPosition(rec, history)
+	for i := 0; i < pos; i++ {
+		out = append(out, history[i].msg)
+	}
+	// Built per request, as the turn's own request builds them: the chain
+	// this copy goes through may rewrite a message in place.
+	for _, activation := range rec.activations {
+		out = append(out, explicitSkillActivationMessage(activation))
+	}
+	for i := pos; i < len(history); i++ {
+		out = append(out, history[i].msg)
+	}
+	return out
+}
+
+// activationPosition is the history index the in-flight turn's activations go
+// ahead of; len(history) when nothing stored marks the turn's user row.
+func activationPosition(rec turnActivations, history []sideHistoryRow) int {
+	if rec.userRowID > 0 {
+		for i := range history {
+			if history[i].rowID == rec.userRowID {
+				if turnOwnsRow(rec, history[i].msg) {
+					return i
+				}
+				break
+			}
+		}
+	}
+	if !rec.startKnown {
+		return len(history)
+	}
+	for i := range history {
+		if history[i].rowID > rec.startRowID && history[i].msg.Role == llm.RoleUser && !history[i].msg.IsMeta {
+			return i
+		}
+	}
+	return len(history)
+}
+
+// turnOwnsRow is transcriptSession.build's own test of a stored user row —
+// "this is the plain message the surface wrote for my input": the turn's
+// input carries the row's text. A run entered without a surface row, over a
+// conversation whose newest row is an older message the person typed, fails
+// it and is placed by the row it stores itself.
+func turnOwnsRow(rec turnActivations, msg llm.Message) bool {
+	text := llm.TextContent(msg.Parts...)
+	return text != "" && strings.Contains(rec.inputText, text)
 }
 
 // withPendingToolResults makes a provider-valid copy without repairing the

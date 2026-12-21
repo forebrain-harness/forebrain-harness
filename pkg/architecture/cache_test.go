@@ -1013,8 +1013,16 @@ func TestEveryPackageHasDocGo(t *testing.T) {
 // and the image-refusal recorder, which is why it hangs off the Runner rather
 // than off any one chain — a per-chain ledger would restart the call numbers
 // every time a summary or a refusal ran between two chat calls.
+//
+// 29 fields (was 28): turnActivations is each conversation's in-flight turn's
+// explicit skill activations, kept for the side questions (/btw) asked beside
+// the turn (plan 556). It hangs off the Runner because the two parties are
+// different callers of one Runner — the turn records when its skills load,
+// the side request reads while the turn is still running — and no chain of
+// the turn owns both; a stored row cannot hold it (the message is ephemeral
+// by design, see TestExplicitSkillActivationMessageIsEphemeral).
 const (
-	runnerFields = 28
+	runnerFields = 29
 	// BatchBoundaryFor joins the surface with plans/216: the batch execution's
 	// filesystem boundary is resolved where the runtime already resolves the
 	// skill roots it names, and the turn environment (pkg/process) asks for it
