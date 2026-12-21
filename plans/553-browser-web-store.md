@@ -1,12 +1,12 @@
 # Plan 553: 浏览器扩展上架 Chrome Web Store——商店身份、分发安装流程、商店素材与隐私政策
 
-- **Generated and delivered by**: zhipuai/glm-5.4@max
+- **Generated and delivered by**: qoqo/DeepSeek-Flash@max
 - **Review rounds**: 0
 - **Last review conclusion**: none
 
 ## Status
 
-TODO（P1 / M / HIGH——公开发布路径、涉及外部账号与商店审核；基线 `dev` `d8692ccb`；**依赖 [547](547-browser-bridge-core.md)（安装器）与 [550](550-browser-chrome-extension.md)（扩展本体）**；`<550-merge>` 指 550 系列合入 dev 的最后一个提交（ff-only 合并没有合并提交）。来源：owner 2026-12-20 裁决「扩展必须上架 Chrome Web Store」）
+**REJECTED**（2026-12-21 owner 裁决：不上架 Chrome Web Store，改走「npm 包随带扩展 + 一条 `forebrain browser install`」本地安装路径——见文末 Implementation Status「Owner ruling」。以下是原计划内容：TODO（P1 / M / HIGH——公开发布路径、涉及外部账号与商店审核；基线 `dev` `d8692ccb`；**依赖 [547](547-browser-bridge-core.md)（安装器）与 [550](550-browser-chrome-extension.md)（扩展本体）**；`<550-merge>` 指 550 系列合入 dev 的最后一个提交（ff-only 合并没有合并提交）。来源：owner 2026-12-20 裁决「扩展必须上架 Chrome Web Store」））
 
 **漂移检查（任何一步之前）**：
 
@@ -240,3 +240,20 @@ owner（上架后）：
 - **一轮**（代理恢复后逐页核实官方文档与 Chromium 源码，并用 Chrome 159 实打 CRX）→ NEEDS-REWORK：B1 Chrome 拒绝 PKCS#1 私钥（owner 的 `.pem` 正是 PKCS#1）→ `pack.sh` 临时转 PKCS#8；M1 macOS 用户级 External Extensions 目录官方支持（首稿「仅系统级」错误）→ 删 `--system-install`，默认写用户级 JSON；M2 Windows 外装值必须是**名为 `update_url`** 的 REG_SZ；M3 「上传 CRX 保持 ID」无文档依据、旧页 404，官方流程是 ZIP + Package 页公钥贴进 manifest `key` → 架构改为「商店拥有密钥」（Step 0 决定性探针），CRX 降为可选；M4 嵌套仓库脏 → 漂移检查只看本计划路径；M5 截图须在提交前用开发副本截；M6 隐私政策 URL 必须提交前上线；M7 manifest 缺 `description`；M8 商店语言依赖 `_locales`；M9 NOT_CONNECTED golden 文案须模式中立；M10 MiniMax 先例不含 `<all_urls>`、审核时长与「远程代码」政策须预先说明、隐私页需 Remote code: No + Limited Use；MINOR：`docs:build`、侧栏两个数组、CRX3 varint/多证明取匹配、`CGO_ENABLED=1 go run`、`RunE` 测试、`.gitignore` 加 `*.crx`、x/sys 已在、`name` ≤75、Done 拆两列、547 注记措辞。全部折入。
 - **二轮**（代理可达，9 个官方页 + 3 处 Chromium 源码逐条核实）→ NEEDS-REWORK：R1 `extDesc` 134 字符超限 → 改 130 并加断言；R2 回填清单不完整、547 无默认公钥常量 → 新增 `StoreManifestKey` 唯一来源，回填五处含 `scripts/smoke.mjs`；R3 嵌套文档仓库不在 worktree（gitignored）→ 文档站步骤在主检出按绝对路径做、`git switch -c` 保留他人改动；R4 CRX 路线必须作为新 item 上传；R5 Step 4 伪代码编译不过/`Errors` 未声明/HOME 注入；R6 Step 3 拆 3a（0.1 前）/3b（0.2 后）；R7 Step 0 STOP 补齐；R8 Linux 编译守卫与 `install_other.go`；R9 NOT_CONNECTED 文案对未上架期也要成立；R10 `CRXExtensionIDs` 复数、`pack.sh` 预期 ID 断言、`.DS_Store`、`command -v zip`；R11 Step 6/7 细节（zh 侧栏标签、`SUBMIT.md` 归 Step 7、`messages.json` 形状、隐私联系渠道）；R12 `-tags fts5`、`.PHONY`、删 `--extension-id`；R13 Step 8.2 默认用户数据目录的新 profile、回填后重装开发副本并删旧 ID 副本；R14 陈旧措辞。全部折入；评审确认一轮各项已正确折入且官方页与 Chromium 源码与之相符（macOS 用户级目录 `DIR_USER_EXTERNAL_EXTENSIONS`、HKCU `update_url` 命名值、ZIP+`key` 官方流程、`name` ≤75、审核时长、远程代码政策条款、Remote code/Limited Use）。
 - **三轮（确认）→ SOUND**，13 条单行小修已折入：`Step 2b` 引用改 Step 2 的 `pack.sh --crx`；草稿上传前用 3a + `make chrome-zip`；闸门补 Step 1 并写明执行顺序 3a → 2 → 0 → 1 → 3b → 4 → 5 → 6 → 7 → 8；`-run` 加 `NotConnected`；3b 用 `--from`（Step 5 后才是 `--unpacked`）并删旧 ID 副本；STOP 的配对检查改 sha256；0.3 是另一个 item；Pages 只在 push `main` 时部署；Scope 加 547 回填行；8.1 先 `uninstall --purge`；owner 清单 8.1–8.5；547:77 旧括注删除。
+
+## Implementation Status
+
+### Phase 1（2026-12-21 execute → tech lead 评审 APPROVE；停在 owner Step 0.1 闸门）
+
+- **worktree**：`.worktrees/exec-553-browser-web-store`，分支 `exec-553-browser-web-store`（从 `148b056f` 建；`<550-merge>`=`a5512d55` 到 `148b056f` 的三笔提交不在 in-scope 路径上，漂移检查为空）；未 push、未合并。
+- **done**：Step 3a（commit `19dc2def` `feat(chrome): store manifest description and locales`：manifest `name`/`description` → `__MSG_extName__`/`__MSG_extDesc__`、加 `default_locale: en`（`key` 未动）、新增 `public/_locales/{en,zh_CN}/messages.json`、`smoke.mjs` 改为解析 `_locales/en/messages.json` 并断言 `default_locale`/占位符/摘要 ≤132）；Step 2（commit `f5af8f0a` `build(chrome): store zip and optional crx packaging`：新增 `editors/chrome/scripts/pack.sh`、Makefile `chrome-zip`/`chrome-crx` + `.PHONY`、`.gitignore` `editors/chrome/out/` + `*.crx`）。两笔均 DCO 签名。
+- **偏差**：① `build.mjs` 未改——现有 `cp('public','dist',{recursive:true})` 已把 `_locales` 复制进 `dist/`；② `smoke.mjs` 改动超出计划的「key 字面量回填」——Step 3a 把 `name` 改为 `__MSG_extName__` 后旧的字面量断言失败（`npm run smoke`），同文件内改为从 `_locales/en/messages.json` 解析（in-scope，必要）；③ `pack.sh --crx` 仅验证语法/参数解析/`make -n chrome-crx`——依赖 Step 1/5 的 `browser extension-id` 与 owner 私钥，未执行；④ 本阶段无 Go 改动，未跑 Go 测试。
+- **tech lead 亲跑（worktree 内）**：`make chrome-zip` exit 0 → `editors/chrome/out/forebrain-browser-0.1.0.zip`（119100 字节，`unzip -Z1` 顶层含 `manifest.json`、`_locales/en/messages.json`、`_locales/zh_CN/messages.json`，无 pem/crx）；Step 3a 的 `python3` 断言通过（`default_locale=en`、无 `update_url`、`__MSG_*__`、en 摘要 130 字符、key 392 字符）；`npm test` 19 pass / 0 fail；`npm run smoke` ok；`git status --porcelain` 空；diff 7 文件全在 scope 内。
+- **下一步**：owner Step 0.1（注册 Chrome Web Store 开发者，用 `editors/chrome/out/forebrain-browser-0.1.0.zip` 上传草稿，取 Item ID + Package 页公钥）→ 续跑 Step 0.2 → 1 → 3b → 4 → 5 → 6 → 7（Step 8 归 owner）。
+
+### Owner ruling（2026-12-21）：不上架，改走 npm 随带 + `forebrain browser install`
+
+- owner 询问了替代安装方式与「能否跟 npm 包一起发布、自动化安装」后，选定「npm 包里随带扩展 + 一条 `forebrain browser install` 自动写好本机一切」→ 本计划转 **REJECTED**：Step 0/0.2/1/3b/4/5/6/7/8 均不执行；Phase 1 的 worktree `.worktrees/exec-553-browser-web-store`（`19dc2def`、`f5af8f0a`）留在磁盘未合并，是否合并/删除由 owner 决定。
+- 选中路径靠 547/550 既有交付：平台 npm 包含 `vendor/<triple>/bin/browser-extension/`；`forebrain browser install`（无 `--from`）从二进制旁取扩展，写 `<home>/browser-extension` 副本 + host link + home marker + 已装浏览器的 native host manifest 并打开 chrome://extensions；剩下只有 Chrome 里 Developer mode → Load unpacked 一次（开发者模式需常开，Chrome 134+）。
+- 本次补上的缺口：发布流水线从未构建扩展——`.github/workflows/release.yml` 不跑 `make chrome`，全新 runner 上 `build-platform-packages.sh` 会报 `editors/chrome/dist has no manifest.json — run make chrome first` 退出 → `npm/scripts/build-platform-packages.sh` 现在像 web UI 一样默认先 `make chrome`（`FOREBRAIN_SKIP_CHROME_BUILD=1` 可复用现有 dist；`release.yml` 无需改）。实测本机三元组：包内含 `browser-extension/manifest.json`，包内二进制 `browser install --no-open` 端到端成功（写出 home 副本/host link/home marker/Chrome manifest，id `offdaengnilonmdlhojbjjcbnkgigaji`），`browser status` 正常。
+- 相邻未动：`npm/scripts/build-platform-packages.ps1`（Windows 本地脚本）仍未包含 `browser-extension`（release 走 bash 版）。
