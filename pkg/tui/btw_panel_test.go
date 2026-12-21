@@ -213,7 +213,7 @@ func TestBtwPanelShowsTheQuestionItsAnswerAndEarlierOnes(t *testing.T) {
 		t.Fatal("the panel showing the question was replaced")
 	}
 	text := btwPanelText(panel)
-	for _, want := range []string{"/btw why this approach?", "It reuses the cache.", "one", "two", "enter for actions pgup/pgdn to scroll", "(+2 earlier)"} {
+	for _, want := range []string{"/btw why this approach?", "It reuses the cache.", "one", "two", "enter for copy / clear pgup/pgdn to scroll", "(+2 earlier)"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("answered panel missing %q:\n%s", want, text)
 		}
@@ -353,6 +353,64 @@ func TestBtwPanelKeysBrowseActAndClose(t *testing.T) {
 	}
 	if key(hotkeyInterrupt) {
 		t.Fatal("Ctrl+C kept the panel open")
+	}
+}
+
+// Enter on a long answer keeps the whole action list in view: the rows are
+// one block that the follow paint brings on screen, not a single row hidden
+// under the folded answer.
+func TestBtwPanelActionsAreAllInViewBelowALongAnswer(t *testing.T) {
+	long := strings.Repeat("a long answer paragraph that fills the panel body\n\n", 20)
+	session := newFakeBtwPanelSession(turn.SideExchange{Question: "why?", Answer: long})
+	renderer, state := btwTestScreen(t, session)
+	if opened, _ := openBtwPanel(context.Background(), renderer, state, session, ""); !opened {
+		t.Fatal("the panel did not open on the kept answer")
+	}
+	panel := state.panel
+	if !handleUIPanelKey(renderer, state, inputEvent{kind: inputEventHotkey, hotkey: hotkeyPanelAccept}) || panel.page != btwPageActions {
+		t.Fatalf("Enter did not open the actions: page %q", panel.page)
+	}
+	const width, rows = 100, 16
+	laid := buildUIPanel(panel, "⠋", width+viewportRightPadding).layout(width, rows, 0, true)
+	joined := strings.Join(strings.Fields(stripANSI(strings.Join(laid.lines, "\n"))), " ")
+	for _, want := range []string{"Actions", "Copy the answer", "Clear the side questions", "Back to the answer"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("the actions page hid %q:\n%s", want, joined)
+		}
+	}
+}
+
+// A copy's confirmation is pinned under the panel title: however long the
+// answer and wherever the body is scrolled, the notice stays in view.
+func TestBtwPanelNoticeIsPinnedUnderTheTitle(t *testing.T) {
+	prev := clipboardWriteText
+	clipboardWriteText = func(context.Context, string) error { return nil }
+	t.Cleanup(func() { clipboardWriteText = prev })
+
+	long := strings.Repeat("a long answer paragraph that fills the panel body\n\n", 20)
+	session := newFakeBtwPanelSession(turn.SideExchange{Question: "why?", Answer: long})
+	renderer, state := btwTestScreen(t, session)
+	if opened, _ := openBtwPanel(context.Background(), renderer, state, session, ""); !opened {
+		t.Fatal("the panel did not open on the kept answer")
+	}
+	panel := state.panel
+	key := func(hotkey inputHotkey) bool {
+		return handleUIPanelKey(renderer, state, inputEvent{kind: inputEventHotkey, hotkey: hotkey})
+	}
+	if !key(hotkeyPanelAccept) || panel.page != btwPageActions {
+		t.Fatalf("Enter did not open the actions: page %q", panel.page)
+	}
+	if !key(hotkeyPanelAccept) || panel.page != btwPageAnswer {
+		t.Fatalf("Enter on the copy row did not return to the answer: page %q", panel.page)
+	}
+	if panel.btw.notice != "Copied to clipboard" {
+		t.Fatalf("notice = %q", panel.btw.notice)
+	}
+	const width, rows = 100, 12
+	laid := buildUIPanel(panel, "⠋", width+viewportRightPadding).layout(width, rows, 0, true)
+	joined := strings.Join(strings.Fields(stripANSI(strings.Join(laid.lines, "\n"))), " ")
+	if !strings.Contains(joined, "Side question Copied to clipboard") {
+		t.Fatalf("the notice is not pinned under the title:\n%s", joined)
 	}
 }
 

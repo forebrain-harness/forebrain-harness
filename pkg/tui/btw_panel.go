@@ -444,6 +444,11 @@ func buildBtwPanel(b *panelBuilder, panel *uiPanel, spinner string, width int) {
 		b.hint("Esc to close")
 		return
 	}
+	// A notice — a copy's confirmation, a clear's — is pinned under the
+	// title, where the body's scroll can never hide it.
+	if st.notice != "" {
+		b.subtitle(st.notice)
+	}
 	entries := st.entries()
 	if st.view >= len(entries) {
 		st.view = 0
@@ -479,14 +484,16 @@ func buildBtwPanel(b *panelBuilder, panel *uiPanel, spinner string, width int) {
 			}
 		}
 	}
-	if st.notice != "" {
-		b.blank()
-		b.text(panelIndent, st.notice, &panelHintStyle)
-	}
 	if panel.page == btwPageActions {
 		b.group("Actions")
 		for i, row := range btwPanelRows(panel) {
 			b.selectable(i == panel.cursor, "", row.label)
+		}
+		// The focus runs from the selected row to the list's end: the page
+		// keeps every action in view, not only the row the cursor starts on
+		// at the bottom edge of a long answer.
+		if b.focusEnd > b.focusStart {
+			b.focusEnd = len(b.body)
 		}
 		b.hint("↑/↓ to navigate Enter to run Esc to go back")
 		return
@@ -496,7 +503,11 @@ func buildBtwPanel(b *panelBuilder, panel *uiPanel, spinner string, width int) {
 		hint += " ←/→ earlier/later"
 	}
 	if ok && cur.answer != "" && !cur.pending && !cur.notice {
-		hint += " Enter for actions PgUp/PgDn to scroll"
+		if len(st.exchanges) > 0 {
+			hint += " Enter for copy / clear PgUp/PgDn to scroll"
+		} else {
+			hint += " Enter for copy PgUp/PgDn to scroll"
+		}
 	}
 	b.hint(hint)
 }
