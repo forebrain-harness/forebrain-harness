@@ -324,6 +324,58 @@ func TestHandleChatSessionContextIncludesSessionToolResultSpillsWithoutRunID(t *
 	require.Len(t, timeline, 1)
 }
 
+func TestHandleChatSessionContextOverlaysLiveContextUsage(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	sess := state.NewSessionStore(db, "main")
+	runs := &state.RunStore{DB: db}
+	seedRun(t, runs, "s1", "run-1")
+	_, err = sess.AppendStructuredMessageForRun(ctx, "s1", "run-1", "tool", `{"ok":true}`, "", "[]", "model-x",
+		`{"input_tokens":10000,"output_tokens":500}`, "", "", state.MessageExecTiming{})
+	require.NoError(t, err)
+	used, ok := run.ContextOccupancy(ctx, sess, "s1", llm.EstimatorFor("", ""))
+	require.True(t, ok)
+	require.Greater(t, used, 30)
+
+	tools := tool.NewState(home)
+	require.NoError(t, tools.SetContextSnapshot("s1", map[string]any{
+		"session_id":               "s1",
+		"mode":                     "agent",
+		"context_pressure":         "ok",
+		"conversation_tokens":      30,
+		"projected_context_tokens": 30,
+		"remaining_context_tokens": 199970,
+		"model_context_tokens":     200000,
+	}))
+	runner := &run.Runner{Deps: (&run.Deps{Home: home, SessionStore: sess}).WithConfig(&appcfg.Root{})}
+	setRunnerToolsForTest(runner, tools)
+	s := &Server{Home: home, Sessions: sess, Runner: runner, Env: &process.Environment{Root: home, Runner: runner}}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/chat/sessions/s1/context?scope=full", nil)
+	req = req.WithContext(context.WithValue(req.Context(), ParamsKey, Params{{Key: "id", Value: "s1"}}))
+	rr := httptest.NewRecorder()
+	s.handleChatSessionContext(rr, req)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+	var resp map[string]any
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+	// The report carries the live numbers the composer's ring reads: the
+	// stale turn-start snapshot's 30 tokens must not survive.
+	require.EqualValues(t, used, resp["conversation_tokens"])
+	require.GreaterOrEqual(t, intAny(resp["projected_context_tokens"]), used)
+	window := intAny(resp["model_context_tokens"])
+	projected := intAny(resp["projected_context_tokens"])
+	require.EqualValues(t, max(0, window-projected), intAny(resp["remaining_context_tokens"]))
+	require.Equal(t, "agent", resp["mode"])
+	expected, ok := run.ContextBudget(runner, "s1", nil, used)
+	require.True(t, ok)
+	require.EqualValues(t, expected.PercentLeft, resp["percent_left"])
+	require.EqualValues(t, expected.ContextWindow, resp["model_context_tokens"])
+}
+
 func TestHandleChatSessionContextReadsFullSnapshot(t *testing.T) {
 	home := t.TempDir()
 	runner := &run.Runner{Deps: &run.Deps{Home: home}}

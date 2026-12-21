@@ -38,9 +38,6 @@
     <div v-else class="wv-chat">
     <header class="wv-h" data-testid="webview-header">
       <span class="wv-h-title">{{ headerTitle }}</span>
-      <!-- This conversation's own heartbeat, where the web's conversation
-           header keeps it: the recurring instruction and when it next fires. -->
-      <SessionHeartbeat v-if="sessionId" :session-id="sessionId" />
       <span class="grow" />
       <!-- No conversation yet, nothing to act on: a new chat would reset the
            empty one, and the subagent drawer and the workbench both draw
@@ -300,8 +297,9 @@
         @dismiss-notice="subagentNotices[record.agentId] = null"
       />
     </SubagentDrawer>
-    <!-- The workbench: what is alive and what it spent, the context report,
-         the working directory's tree and the files this conversation changed.
+    <!-- The workbench: what is alive and what it spent, the context report and
+         the files this conversation changed. 工作目录 is left out: the VS Code
+         window already shows the project directory in its Explorer.
          The sidebar is narrow, so it overlays the thread rather than narrowing
          it — the same overlay the web uses below its lg breakpoint. -->
     <ChatWorkbench
@@ -314,6 +312,7 @@
       :root-path="sessionInfo?.project?.root ?? ''"
       :requested-tab="workbench.requested.value"
       :hide-changes="notACodeConversation"
+      :hide-tree="true"
       @requested-tab-shown="workbench.consumed()"
       @close="workbench.close()"
       @view="viewRoster"
@@ -403,7 +402,6 @@ import PlanApprovalDock from '@/components/chat/PlanApprovalDock.vue'
 import BtwPanel from '@/components/chat/BtwPanel.vue'
 import ProjectServersConsentDialog from '@/components/chat/ProjectServersConsentDialog.vue'
 import RewindDialog from '@/components/chat/RewindDialog.vue'
-import SessionHeartbeat from '@/components/chat/SessionHeartbeat.vue'
 import FolderDialog from '@/components/chat/FolderDialog.vue'
 import AttachSaveDialog from '@/components/chat/AttachSaveDialog.vue'
 import ChatWorkbench from '@/components/chat/ChatWorkbench.vue'

@@ -112,6 +112,7 @@ export function buildContextDebugModel(data: SessionContextDebug | null): Contex
   const spillCount = toolResultSpillCount
   const boundaryCount = compactEntries.filter((item) => stringPresent(item.boundaryId)).length
   const usageRatio = ratio(projected ?? estimate, window)
+  const percentLeft = firstFinite(data?.percentLeft)
 
   return {
     signal,
@@ -124,7 +125,11 @@ export function buildContextDebugModel(data: SessionContextDebug | null): Contex
     remaining,
     projected,
     usageRatio,
-    usagePercent: usageRatio == null ? undefined : Math.round(usageRatio * 100),
+    // The server's live gauge is the same measurement the composer ring reads;
+    // the projected/window ratio is the fallback for a report without one.
+    usagePercent: percentLeft != null
+      ? Math.max(0, Math.min(100, 100 - percentLeft))
+      : usageRatio == null ? undefined : Math.round(usageRatio * 100),
     warningRatio: ratio(data?.warningThresholdTokens, window),
     itemCount,
     evictionCount,

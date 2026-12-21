@@ -163,7 +163,10 @@ const props = withDefaults(defineProps<{
    *  (plan 153): an office deliverable and a batch execution are not code
    *  changes, so 变更文件 is not offered to them. */
   hideChanges?: boolean
-}>(), { scope: () => ({}), rootPath: '', extraTabs: () => [], requestedTab: null, hideChanges: false })
+  /** Whether this surface already shows the project directory (the VS Code
+   *  extension's Explorer), so 工作目录 is not offered. */
+  hideTree?: boolean
+}>(), { scope: () => ({}), rootPath: '', extraTabs: () => [], requestedTab: null, hideChanges: false, hideTree: false })
 
 const emit = defineEmits<{
   (e: 'close'): void
@@ -204,6 +207,7 @@ const baseTabs = [
 const allTabs = computed<WorkbenchExtraTab[]>(() => [
   ...baseTabs
     .filter((tab) => !(props.hideChanges && tab.key === 'changes'))
+    .filter((tab) => !(props.hideTree && tab.key === 'tree'))
     .map((tab) => ({ key: tab.key as string, label: tab.label as I18nKey })),
   ...props.extraTabs,
 ])

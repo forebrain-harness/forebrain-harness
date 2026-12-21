@@ -11,17 +11,14 @@
     <slot name="lead" />
     <span v-if="!$slots.lead" class="h-px w-3 flex-none bg-[var(--forebrain-divider-strong)]" />
     <span class="worked-label whitespace-nowrap font-mono">{{ line.label }}</span>
-    <template v-if="line.firstToken">
-      <span class="whitespace-nowrap font-mono">{{ line.firstToken }}</span>
-    </template>
     <template v-if="line.plan">
       <PlanProgressSegments class="font-mono" :plan="line.plan" />
     </template>
     <template v-if="line.time">
       <span class="whitespace-nowrap font-mono">{{ line.time }}</span>
     </template>
-    <!-- What the fold adds after the run's own segments: the step tally, the
-         failures, the disclosure mark. The rule still closes the row. -->
+    <!-- What the fold adds after the run's own segments: the disclosure mark.
+         The rule still closes the row. -->
     <slot name="tail" />
     <span class="h-px flex-1 bg-[var(--forebrain-divider-strong)]" />
   </component>

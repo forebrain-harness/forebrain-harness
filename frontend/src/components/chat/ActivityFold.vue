@@ -27,7 +27,6 @@
           <span class="fold-seal" aria-hidden="true"><BrandMark :size="16" /></span>
         </template>
         <template #tail>
-          <span v-if="steps > 0" class="fold-n whitespace-nowrap font-mono">{{ stepsText }}</span>
           <ChevronRight class="fold-chev" aria-hidden="true" />
         </template>
       </RunWorkedLine>
@@ -64,12 +63,10 @@ import { useI18n } from '@/locales'
 export type FoldState = 'done' | 'running' | 'awaiting' | 'canceled'
 
 const props = withDefaults(defineProps<{
-  /** The run's own worked line: duration, first token, checklist, finish time. */
+  /** The run's own worked line: duration, checklist, finish time. */
   line?: WorkedLine
-  /** How many steps of work the fold holds. */
-  steps?: number
   state?: FoldState
-}>(), { steps: 0, state: 'done' })
+}>(), { state: 'done' })
 
 const { t } = useI18n()
 
@@ -112,12 +109,7 @@ const headerLine = computed<WorkedLine>(() => {
   return { label: words[props.state] }
 })
 
-const stepsText = computed(() =>
-  props.steps === 1 ? t('chat.processStepOne') : t('chat.processSteps', { count: props.steps }))
-const ariaName = computed(() =>
-  [workedLineText(headerLine.value), props.steps > 0 ? stepsText.value : '']
-    .filter(Boolean)
-    .join(' '))
+const ariaName = computed(() => workedLineText(headerLine.value))
 </script>
 
 <style scoped>

@@ -10,7 +10,7 @@ const root = '[data-testid="activity-fold"]'
 
 function fold(props: Record<string, unknown> = {}) {
   return mount(ActivityFold, {
-    props: { line, steps: 3, ...props },
+    props: { line, ...props },
     slots: { default: '<div class="inner-card">card</div>' },
   })
 }
@@ -37,24 +37,15 @@ describe('ActivityFold', () => {
     wrapper.unmount()
   })
 
-  it('the handle is the run’s own worked line plus the tally', () => {
+  it('the handle is the run’s own worked line', () => {
     setLocale('en')
     const wrapper = fold()
     const text = wrapper.get(handle).text()
     expect(text).toContain('Worked for 12s')
-    expect(text).toContain('3 steps')
     // The failure is a node inside the fold, never copy on the handle
     // (owner 2026-11-28).
     expect(text).not.toContain('failed')
-    expect(wrapper.get(handle).attributes('aria-label')).toBe('Worked for 12s 3 steps')
-    wrapper.unmount()
-  })
-
-  it('counts one step in the singular', () => {
-    setLocale('en')
-    const wrapper = fold({ steps: 1 })
-    expect(wrapper.get(handle).text()).toContain('1 step')
-    expect(wrapper.get(handle).text()).not.toContain('1 steps')
+    expect(wrapper.get(handle).attributes('aria-label')).toBe('Worked for 12s')
     wrapper.unmount()
   })
 
@@ -68,7 +59,7 @@ describe('ActivityFold', () => {
   it('speaks the surface’s own language', () => {
     setLocale('zh')
     const wrapper = fold({ line: { label: '已工作 12s' } })
-    expect(wrapper.get(handle).text()).toContain('3 步')
+    expect(wrapper.get(handle).text()).toContain('已工作 12s')
     wrapper.unmount()
     setLocale('en')
   })

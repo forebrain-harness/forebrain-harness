@@ -438,6 +438,9 @@ describe('the webview chat workbench — the faces it owed', () => {
     const bench = wrapper.findComponent({ name: 'ChatWorkbench' })
     expect(bench.exists(), 'the header opens the workbench').toBe(true)
     expect(bench.props('overlay'), 'the narrow sidebar overlays rather than narrows').toBe(true)
+    // The VS Code window already has the project directory in its Explorer.
+    expect(bench.props('hideTree'), 'no 工作目录 tab').toBe(true)
+    expect(wrapper.find('[data-testid="bench-tab-tree"]').exists()).toBe(false)
 
     void wrapper
   })
@@ -457,21 +460,20 @@ describe('the webview chat workbench — the faces it owed', () => {
     expect(wrapper.get('[data-testid="bench-tab-context"]').attributes('aria-selected'), 'it lands on the context').toBe('true')
   })
 
-  it('carries this conversation’s heartbeat in the header, read from the app server', async () => {
+  it('leaves the heartbeat control out of the header', async () => {
     routes.push({
       prefix: '/api/heartbeats',
       body: { records: [{ sessionId: 's-9', intervalSeconds: 900, prompt: '看一眼进度', paused: false }] },
     })
     const wrapper = mountApp()
     await settle()
-    expect(wrapper.findComponent({ name: 'SessionHeartbeat' }).exists(), 'a fresh chat has no heartbeat of its own').toBe(false)
     transport.onHostMessage({ type: 'openSession', sessionId: 's-9' })
     await settle()
 
-    const beat = wrapper.findComponent({ name: 'SessionHeartbeat' })
-    expect(beat.exists(), 'the conversation’s own heartbeat sits in its header').toBe(true)
-    expect(beat.props('sessionId')).toBe('s-9')
-    expect(lastFrame<HttpFrame>((frame) => String(frame.params?.path ?? '').startsWith('/api/heartbeats')), 'the rows come over the transport').toBeTruthy()
+    // The VS Code header has no heartbeat button (owner 2026-12-21); the web
+    // conversation header keeps its own.
+    expect(wrapper.findComponent({ name: 'SessionHeartbeat' }).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="heartbeat-toggle"]').exists()).toBe(false)
   })
 
   it('browses the host’s folders from the pill and takes the pick as the target', async () => {

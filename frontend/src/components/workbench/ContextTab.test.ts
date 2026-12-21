@@ -33,6 +33,20 @@ describe('ContextTab', () => {
     expect(wrapper.text()).not.toContain('正常')
   })
 
+  it('shows the same used percent the composer ring reads', async () => {
+    vi.spyOn(forebrainApi, 'sessionContext').mockResolvedValue({
+      modelContextTokens: 1_000_000,
+      projectedContextTokens: 36000,
+      conversationTokens: 36000,
+      remainingContextTokens: 964000,
+      percentLeft: 96,
+    })
+    const wrapper = mount(ContextTab, { props: { scope: { sessionId: 's1' } } })
+    await flush()
+    expect(wrapper.text()).toContain('4%')
+    expect(wrapper.text()).not.toContain('0%')
+  })
+
   it('shows the normal badge well below the limit', async () => {
     vi.spyOn(forebrainApi, 'sessionContext').mockResolvedValue({
       modelContextTokens: 128000,

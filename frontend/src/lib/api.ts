@@ -477,6 +477,9 @@ export interface SessionContextDebug {
   remainingContextTokens?: number
   conversationTokens?: number
   projectedContextTokens?: number
+  /** The live gauge's percent left before auto-compaction, the same number
+   *  the composer ring (100 − percentLeft) draws from. */
+  percentLeft?: number
   tokenAttribution?: Record<string, unknown>
   windowNumber?: number
   activeBoundaryId?: string

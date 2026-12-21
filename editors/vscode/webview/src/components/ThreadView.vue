@@ -83,7 +83,6 @@
                 <ActivityFold
                   v-if="seg.kind === 'fold'"
                   :line="workedLineOf(msg, t)"
-                  :steps="seg.steps"
                   :state="foldStateOf(msg)"
                 >
                   <template v-for="(run, runIdx) in seg.runs" :key="`${msg.id ?? idx}-seg-${segIdx}-run-${runIdx}`">
@@ -157,7 +156,7 @@
             </div>
             <!-- What the user sent reads exactly as they wrote it, never as
                  Markdown. A message the runtime sent on their behalf says who. -->
-            <div v-if="msg.role === 'user'" class="wv-user" :data-session-anchor="isAnchorMessage(msg) ? '' : undefined">
+            <div v-else-if="msg.role === 'user'" class="wv-user" :data-session-anchor="isAnchorMessage(msg) ? '' : undefined">
               <p v-if="originLabel(msg.origin)" data-testid="message-origin" class="wv-user-origin">
                 {{ originLabel(msg.origin) }}
               </p>

@@ -239,7 +239,6 @@
                           <ActivityFold
                             v-if="seg.kind === 'fold'"
                             :line="workedLineOf(msg, t)"
-                            :steps="seg.steps"
                             :state="foldStateOf(msg)"
                           >
                             <template v-for="(run, runIdx) in seg.runs" :key="`${msg.id ?? idx}-seg-${segIdx}-run-${runIdx}`">
@@ -502,7 +501,6 @@
             :label="runLine.label"
             :reason="runLine.reason"
             :plan="runLine.plan"
-            :tail="runLine.tail"
           />
           <!-- A batch execution takes the composer's place with one read-only
                line (plan 153 A11): the input's own width and corner, the lock,
@@ -972,7 +970,7 @@ import { FOREBRAIN_GOAL_EVALUATOR_AGENT_TYPE } from '@/lib/forebrainGatewayRunti
 import { agentRosterConversationTarget, useAgentRoster } from '@/composables/useAgentRoster'
 import { artifactsOfPresentFiles, displayPathOf, planArtifactOf, turnDeliverables, turnDiffTotals, type ArtifactView } from '@/lib/artifacts'
 import { docTabFor } from '@/composables/useDocTabs'
-import { useChatStream, workedLineOf, emptyPendingInputPreview, hasVisibleBlocks, stepHoldsNoCard, stoppedCardSaysNothing, timelineBlockKey, formatFirstTokenDuration, formatRuntimeStatusLabel, formatTransportRetryLine, type ChatMessage, type PlanBlock, type SubagentTranscript, type TimelineBlock } from '@/composables/useChatStream'
+import { useChatStream, workedLineOf, emptyPendingInputPreview, hasVisibleBlocks, stepHoldsNoCard, stoppedCardSaysNothing, timelineBlockKey, formatRuntimeStatusLabel, formatTransportRetryLine, type ChatMessage, type PlanBlock, type SubagentTranscript, type TimelineBlock } from '@/composables/useChatStream'
 import { usePendingActions } from '@/composables/usePendingActions'
 import { providePendingActions } from '@/composables/providePendingActions'
 import { peerKindOf, peerSameTreeOf, providePeerDirectory } from '@/composables/providePeerDirectory'
@@ -2832,9 +2830,9 @@ const submitLabel = computed(() => (
 
 /**
  * The run's own line above the composer, in the terminal's order: the state,
- * then the checklist, then the wait for the model's first token. Nothing is
- * drawn while no run is under way. A network retry replaces the whole line:
- * the reason, then the countdown with the attempt.
+ * then the checklist. Nothing is drawn while no run is under way. A network
+ * retry replaces the whole line: the reason, then the countdown with the
+ * attempt.
  */
 const runLine = computed(() => {
   const status = runtimeStatus.value
@@ -2845,15 +2843,11 @@ const runLine = computed(() => {
     // keeps that refresh a tracked dependency even if the timer stops
     // replacing the object.
     void status.elapsedMs
-    return { ...formatTransportRetryLine(status.retry, t), plan: undefined, tail: '' }
+    return { ...formatTransportRetryLine(status.retry, t), plan: undefined }
   }
-  // formatRuntimeStatusLabel already appends the first-token wait; the
-  // terminal puts it last, after the checklist, so it is lifted out here and
-  // handed back as the line's trailing segment.
-  const { label, plan } = formatRuntimeStatusLabel({ ...status, firstTokenMs: undefined }, t)
+  const { label, plan } = formatRuntimeStatusLabel(status, t)
   if (!label) return null
-  const wait = formatFirstTokenDuration(status.firstTokenMs)
-  return { reason: undefined, label, plan, tail: wait ? t('chat.firstToken', { duration: wait }) : '' }
+  return { reason: undefined, label, plan }
 })
 
 /**

@@ -660,7 +660,7 @@ describe('ChatView run status line', () => {
     ;(fake as { messages: { value: unknown[] } }).messages.value = []
   })
 
-  it('reads the state, the checklist, then the first-token wait', async () => {
+  it('reads the state and the checklist, with no first-token wait', async () => {
     setLocale('en')
     ;(fake as { messages: { value: unknown[] } }).messages.value = [
       { id: 'u1', role: 'user', content: 'fix it' },
@@ -679,9 +679,7 @@ describe('ChatView run status line', () => {
     const text = line.text().replace(/\s+/g, ' ')
     expect(text).toContain('Working (1m 12s • esc to interrupt)')
     expect(text).toContain('3/5')
-    expect(text).toContain('first token 1.2s')
-    // The terminal puts the first-token wait last, after the checklist.
-    expect(text.indexOf('3/5')).toBeLessThan(text.indexOf('first token 1.2s'))
+    expect(text).not.toContain('first token')
     wrapper.unmount()
   })
 
@@ -1979,10 +1977,11 @@ describe('ChatView activity line', () => {
     const answer = wrapper.get('.turn-answer')
     expect(answer.text()).toContain('here is the answer')
     expect(wrapper.find('[data-testid="activity-fold"] .turn-answer').exists()).toBe(false)
-    // The handle carries the tally; the failure is a node inside, not copy on
-    // the handle (owner 2026-11-28).
+    // The handle says the fold's state alone: no step tally, and the failure
+    // is a node inside, not copy on the handle (owner 2026-11-28).
     const handle = wrapper.get('[data-testid="activity-fold-handle"]')
-    expect(handle.text()).toContain('3 steps')
+    expect(handle.text()).toContain('Done')
+    expect(handle.text()).not.toContain('steps')
     expect(handle.text()).not.toContain('failed')
     wrapper.unmount()
   })

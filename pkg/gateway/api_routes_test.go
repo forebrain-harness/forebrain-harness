@@ -6404,10 +6404,64 @@ func seedGatewayPlan(t *testing.T, s *Server, ctx context.Context, sid, name, co
 	return path
 }
 
+// A conversation's plan history is the files IT wrote or updated, never the
+// project's whole plans/ backlog (owner 2026-12-21): another conversation's
+// plan, the improve skill's numbered plans and the shared README.md index all
+// live in the same directory and must stay out of this list.
+func TestSessionPlansListsOnlyTheConversationsOwnedFiles(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	db, err := state.OpenStateForTest(ctx, filepath.Join(home, "state.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	projects := state.NewProjectStore(db, "main")
+	project, err := projects.Create(ctx, state.CreateProjectInput{Name: "owned", Root: t.TempDir()})
+	require.NoError(t, err)
+	require.NoError(t, state.NewSessionStore(db, "main").Ensure(ctx, "s1", "s1"))
+	require.NoError(t, projects.BindSession(ctx, "s1", project.ID))
+	s := &Server{Home: home, Projects: projects, Sessions: state.NewSessionStore(db, "main")}
+
+	dir := state.PlanDir(project.Root, s.stateRoot())
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	mine := filepath.Join(dir, "560-mine.md")
+	updated := filepath.Join(dir, "001-updated.md")
+	theirs := filepath.Join(dir, "559-theirs.md")
+	readme := filepath.Join(dir, "README.md")
+	for name, content := range map[string]string{
+		mine:    "# Mine\n",
+		updated: "# Updated\n",
+		theirs:  "# Theirs\n",
+		readme:  "# Index\n",
+	} {
+		require.NoError(t, os.WriteFile(name, []byte(content), 0o600))
+	}
+	require.NoError(t, state.RecordPlanOwnership(s.stateRoot(), "s1", mine))
+	require.NoError(t, state.RecordPlanOwnership(s.stateRoot(), "s1", updated))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/chat/sessions/s1/plans", nil)
+	req = req.WithContext(context.WithValue(req.Context(), ParamsKey, Params{{Key: "id", Value: "s1"}}))
+	rr := httptest.NewRecorder()
+	s.handleSessionPlans(rr, req)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+	var body struct {
+		Plans []struct {
+			Name string `json:"name"`
+		} `json:"plans"`
+	}
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+	names := make([]string, 0, len(body.Plans))
+	for _, p := range body.Plans {
+		names = append(names, p.Name)
+	}
+	require.ElementsMatch(t, []string{"560-mine.md", "001-updated.md"}, names)
+}
+
 // A conversation that replans writes a new plan file each time, so its plan
-// history is its directory. plans hands that history to the workbench newest
-// first, with each document's text, and with paths relative to the state root
-// so the user's home directory never reaches the browser.
+// history is the files it owns. plans hands that history to the workbench
+// newest first, with each document's text, and with paths relative to the
+// project the plans belong to so the user's home directory never reaches the
+// browser.
 func TestSessionPlansListsAConversationsHistory(t *testing.T) {
 	ctx := context.Background()
 	home := t.TempDir()
@@ -6429,12 +6483,14 @@ func TestSessionPlansListsAConversationsHistory(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	t0 := time.Now().Add(-time.Hour).Truncate(time.Second)
 	for name, content := range map[string]string{"older.md": "# Older", "newer.md": "# Newer"} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content+"\n"), 0o600))
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(content+"\n"), 0o600))
 		mt := t0
 		if name == "newer.md" {
 			mt = t0.Add(time.Minute)
 		}
-		require.NoError(t, os.Chtimes(filepath.Join(dir, name), mt, mt))
+		require.NoError(t, os.Chtimes(path, mt, mt))
+		require.NoError(t, state.RecordPlanOwnership(s.stateRoot(), "s1", path))
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/chat/sessions/s1/plans", nil)
@@ -11740,8 +11796,9 @@ func TestSubagentQueuedInputRecallHandsBackTheTypedLine(t *testing.T) {
 }
 
 // T36/T37: the two web plan surfaces carry THIS conversation's set — the phases
-// concatenated, never the shared README index — and the history browse lists the
-// shared directory under paths relative to the project the plans belong to.
+// concatenated, never the shared README index — and the history browse lists
+// the conversation's owned plan files under paths relative to the project the
+// plans belong to.
 func TestSessionPlanSurfacesCarryTheOwnedSet(t *testing.T) {
 	ctx := context.Background()
 	home := t.TempDir()
@@ -11779,8 +11836,10 @@ func TestSessionPlanSurfacesCarryTheOwnedSet(t *testing.T) {
 	require.Contains(t, md.Markdown, "**Plan file 2/2: 002-rollout.md**")
 	require.NotContains(t, md.Markdown, "# Index")
 
-	// /plans: every file in the shared directory, each path relative to the
-	// project root.
+	// /plans: only this conversation's owned plan files, never the shared
+	// index or another writer's file, each path relative to the project root.
+	foreign := filepath.Join(dir, "999-theirs.md")
+	require.NoError(t, os.WriteFile(foreign, []byte("# 999\n\nTheirs."), 0o600))
 	listReq := httptest.NewRequest(http.MethodGet, "/api/chat/sessions/s1/plans", nil)
 	listReq = listReq.WithContext(context.WithValue(listReq.Context(), ParamsKey, Params{{Key: "id", Value: "s1"}}))
 	listRec := httptest.NewRecorder()
@@ -11793,14 +11852,16 @@ func TestSessionPlanSurfacesCarryTheOwnedSet(t *testing.T) {
 		} `json:"plans"`
 	}
 	require.NoError(t, json.Unmarshal(listRec.Body.Bytes(), &list))
-	require.Len(t, list.Plans, 3)
+	require.Len(t, list.Plans, 2)
 	byName := map[string]string{}
 	for _, p := range list.Plans {
 		byName[p.Name] = p.Path
 		require.False(t, filepath.IsAbs(p.Path), "path must not be absolute: %q", p.Path)
 	}
 	require.Equal(t, "plans/001-foundation.md", byName["001-foundation.md"])
-	require.Equal(t, "plans/README.md", byName["README.md"])
+	require.Equal(t, "plans/002-rollout.md", byName["002-rollout.md"])
+	require.NotContains(t, byName, "README.md")
+	require.NotContains(t, byName, "999-theirs.md")
 }
 
 // TestToolRowFailureCarriesTheBareReason pins D2: a reloaded failed row carries

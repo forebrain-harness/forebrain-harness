@@ -2,7 +2,7 @@
   <div class="wv-composer" data-testid="webview-composer">
     <!-- The run's own state, where the terminal draws it: above the queue
          preview and the composer, gone the moment the run ends. -->
-    <RunStatusLine v-if="runLine" data-testid="run-status-line" class="wv-runline" :label="runLine.label" :reason="runLine.reason" :plan="runLine.plan" :tail="runLine.tail" />
+    <RunStatusLine v-if="runLine" data-testid="run-status-line" class="wv-runline" :label="runLine.label" :reason="runLine.reason" :plan="runLine.plan" />
     <div v-if="composerNotice" data-testid="composer-notice">
       <Alert variant="destructive">
         <CircleAlert class="size-4" />
@@ -153,7 +153,6 @@ import {
 } from '@repo/elements/prompt-input'
 import { formatProviderError } from '@/lib/providerError'
 import {
-  formatFirstTokenDuration,
   formatRuntimeStatusLabel,
   formatTransportRetryLine,
   type PendingInputPreview,
@@ -274,19 +273,18 @@ const composerNoticeDetail = computed(() => {
  */
 const projectPillVisible = computed(() => !props.targetLocked)
 
-/** The run line above the composer: state, checklist, first-token wait — or
- *  the transport retry's countdown when the link is down. */
+/** The run line above the composer: state and checklist — or the transport
+ *  retry's countdown when the link is down. */
 const runLine = computed(() => {
   const status = props.runtimeStatus
   if (!status || status.kind === 'idle') return null
   if (status.retry) {
     void status.elapsedMs
-    return { ...formatTransportRetryLine(status.retry, t), plan: undefined, tail: '' }
+    return { ...formatTransportRetryLine(status.retry, t), plan: undefined }
   }
-  const { label, plan } = formatRuntimeStatusLabel({ ...status, firstTokenMs: undefined }, t)
+  const { label, plan } = formatRuntimeStatusLabel(status, t)
   if (!label) return null
-  const wait = formatFirstTokenDuration(status.firstTokenMs)
-  return { reason: undefined, label, plan, tail: wait ? t('chat.firstToken', { duration: wait }) : '' }
+  return { reason: undefined, label, plan }
 })
 
 function onSubmit(message: { text: string; files?: unknown[] }) {

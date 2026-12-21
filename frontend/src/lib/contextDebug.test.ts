@@ -32,6 +32,16 @@ describe('context debug', () => {
     expect(buildTimelineEvidence(data)[0]).toMatchObject({ kind: 'compact', title: 'auto', tone: 'healthy' })
   })
 
+  it('uses the live gauge percent the composer ring reads when the report carries one', () => {
+    const data = {
+      modelContextTokens: 1_000_000,
+      projectedContextTokens: 30,
+      percentLeft: 96,
+    }
+    // The ring's 100 − percent_left, not the stale snapshot's 30/1m ratio.
+    expect(buildContextDebugModel(data).usagePercent).toBe(4)
+  })
+
   it('attributes checkpoint and freed tokens', () => {
     const got = buildTokenAttribution({
       contextTimeline: [{ kind: 'compact', summary: 'checkpoint text', tokensBefore: 9000, tokensAfter: 2000 }],

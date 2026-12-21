@@ -8,9 +8,6 @@
     <template v-if="plan">
       <PlanProgressSegments class="run-status-seg" :plan="plan" />
     </template>
-    <template v-if="tail">
-      <span class="run-status-seg run-status-tail">{{ tail }}</span>
-    </template>
   </div>
 </template>
 
@@ -18,11 +15,9 @@
 /**
  * The line above the composer while something runs, on both surfaces that have
  * one: the conversation and a subagent's tab. It reads in the terminal's order
- * — the state, then its checklist, then whatever else the run measured — and
- * every segment but the last one stays whole, so a long tail segment is the only
- * thing ever cut off. A network retry replaces the whole line with `reason`
- * first (why the run waits) and the label (the countdown and the attempt), and
- * the reason is then the one segment that yields its overflow.
+ * — the state, then its checklist. A network retry replaces the whole line
+ * with `reason` first (why the run waits) and the label (the countdown and the
+ * attempt), and the reason is then the one segment that yields its overflow.
  */
 import { Loader2 } from 'lucide-vue-next'
 import PlanProgressSegments from './PlanProgressSegments.vue'
@@ -39,8 +34,6 @@ defineProps<{
   reason?: string
   /** The checklist the run is working through, when it has one. */
   plan?: WorkedPlanProgress
-  /** One more segment after the checklist: the conversation's first-token wait. */
-  tail?: string
 }>()
 </script>
 
@@ -68,15 +61,8 @@ defineProps<{
   min-width: 0;
 }
 
-.run-status-label,
-.run-status-tail {
+.run-status-label {
   font-family: var(--forebrain-mono-font);
-}
-
-/* The last segment yields its overflow: everything before it stays whole. */
-.run-status-tail {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* A retry's reason is the one segment that may be cut, whatever sits after

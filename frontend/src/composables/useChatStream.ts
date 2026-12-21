@@ -2798,35 +2798,19 @@ export interface WorkedPlanProgress {
  */
 export interface WorkedLine {
   label: string
-  /** The turn's first-token wait, when the run measured one. */
-  firstToken?: string
   plan?: WorkedPlanProgress
   time?: string
 }
 
-/**
- * formatFirstTokenDuration renders how long a run waited for the model's first
- * output, in the bands every surface reads a time in — a tenth of a second
- * below ten ("1.2s"), whole seconds below a minute ("12s"), and the canonical
- * reading above it ("1m 05s"). Zero or negative reads as unknown.
- */
-export function formatFirstTokenDuration(durationMs?: number): string {
-  if (durationMs == null || !Number.isFinite(durationMs) || durationMs <= 0) return ''
-  if (durationMs < 60_000) return formatToolDurationMs(durationMs)
-  return formatElapsedSeconds(Math.floor(durationMs / 1000))
-}
-
-export function formatWorkedDurationLabel(durationMs?: number, tr: TranslateFn = translate, finishedAt?: string, plan?: WorkedPlanProgress, firstTokenMs?: number): WorkedLine {
+export function formatWorkedDurationLabel(durationMs?: number, tr: TranslateFn = translate, finishedAt?: string, plan?: WorkedPlanProgress): WorkedLine {
   if (durationMs == null || !Number.isFinite(durationMs) || durationMs < 0) return { label: '' }
   let totalSeconds = Math.floor(durationMs / 1000)
   if (totalSeconds === 0 && durationMs > 0) totalSeconds = 1
   const duration = formatElapsedSeconds(totalSeconds)
   const finished = finishedAt ? new Date(finishedAt) : null
   const time = finished && !Number.isNaN(finished.getTime()) ? workedStamp(finished) : undefined
-  const firstTokenDuration = formatFirstTokenDuration(firstTokenMs)
   return {
     label: tr('chat.workedFor', { duration }),
-    ...(firstTokenDuration ? { firstToken: tr('chat.firstToken', { duration: firstTokenDuration }) } : {}),
     plan: plan && plan.total > 0 ? plan : undefined,
     time,
   }
@@ -2872,21 +2856,20 @@ export function thinkingBlockLabel(
  * when the run had one, then the finish time. Every surface that shows a
  * conversation draws it from this, so a run reads the same wherever it ran.
  */
-export function workedLineOf(  msg: Pick<ChatMessage, 'role' | 'workedDurationMs' | 'firstTokenMs' | 'runFinishedAt' | 'workedPlanDone' | 'workedPlanTotal'>,
+export function workedLineOf(  msg: Pick<ChatMessage, 'role' | 'workedDurationMs' | 'runFinishedAt' | 'workedPlanDone' | 'workedPlanTotal'>,
   tr: TranslateFn = translate,
 ): WorkedLine {
   if (msg.role !== 'assistant') return { label: '' }
   const plan = msg.workedPlanTotal && msg.workedPlanTotal > 0
     ? { done: msg.workedPlanDone ?? 0, total: msg.workedPlanTotal }
     : undefined
-  return formatWorkedDurationLabel(msg.workedDurationMs, tr, msg.runFinishedAt, plan, msg.firstTokenMs)
+  return formatWorkedDurationLabel(msg.workedDurationMs, tr, msg.runFinishedAt, plan)
 }
 
 /** Join a WorkedLine's segments with the worked line's separator. */
 export function workedLineText(line: WorkedLine): string {
   return [
     line.label,
-    line.firstToken ?? '',
     line.plan ? `${line.plan.done}/${line.plan.total}` : '',
     line.time ?? '',
   ]
@@ -3194,24 +3177,20 @@ export function formatRuntimeStatusLabel(status: RuntimeStatus, tr: TranslateFn 
   const plan = (status.planTotal ?? 0) > 0
     ? { done: status.planCompleted ?? 0, total: status.planTotal ?? 0 }
     : undefined
-  // The wait the run already spent on the model's first token, in the same
-  // segment style the worked line uses, once it is known.
-  const firstTokenDuration = formatFirstTokenDuration(status.firstTokenMs)
-  const firstToken = firstTokenDuration ? ` ${tr('chat.firstToken', { duration: firstTokenDuration })}` : ''
   if (status.kind === 'working' && status.goalEvaluating) {
-    return { label: tr('chat.goal.runtimeChecking', { round: status.goalRound ?? 1, duration }) + firstToken, plan }
+    return { label: tr('chat.goal.runtimeChecking', { round: status.goalRound ?? 1, duration }), plan }
   }
   if (status.kind === 'working' && status.toolName === 'shell') {
-    return { label: tr('chat.runtimeShell', { duration }) + firstToken, plan }
+    return { label: tr('chat.runtimeShell', { duration }), plan }
   }
   if (status.kind === 'working' && (status.goalRound ?? 0) > 0) {
-    return { label: tr('chat.goal.runtimeWorking', { round: status.goalRound ?? 1, duration }) + firstToken, plan }
+    return { label: tr('chat.goal.runtimeWorking', { round: status.goalRound ?? 1, duration }), plan }
   }
-  if (status.kind === 'working') return { label: tr('chat.runtimeWorking', { duration }) + firstToken, plan }
+  if (status.kind === 'working') return { label: tr('chat.runtimeWorking', { duration }), plan }
   if (status.kind === 'reconnecting') {
     const attempt = status.attempt ?? 1
     const max = status.maxAttempts ?? 5
-    return { label: tr('chat.runtimeReconnecting', { attempt, max, duration }) + firstToken, plan }
+    return { label: tr('chat.runtimeReconnecting', { attempt, max, duration }), plan }
   }
   return { label: '', plan }
 }

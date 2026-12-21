@@ -386,4 +386,40 @@ describe('SubagentConversation', () => {
     await flushPromises()
     expect(wrapper.get('.turn-answer').text()).toContain('here is the answer')
   })
+
+  it('leaves the first-token wait and step tally out of the worked line', () => {
+    const wrapper = mount(SubagentConversation, {
+      props: {
+        record: record({
+          status: 'done',
+          blocks: [
+            { kind: 'prompt', text: 'answer briefly' },
+            { kind: 'thinking', text: 'weighing it', open: false, startedAt: 0, durationMs: 1000 },
+            { kind: 'tool', step: { stepId: 'c1', toolName: 'shell', status: 'completed' } },
+            { kind: 'assistant', text: 'here is the answer', open: false },
+            { kind: 'worked', id: 'worked:exec-1', durationMs: 60_000, finishedAt: new Date().toISOString(), firstTokenMs: 700 },
+          ],
+        }),
+      },
+    })
+    const handle = wrapper.get('[data-testid="activity-fold-handle"]')
+    expect(handle.text()).toContain('Worked for 1m 00s')
+    expect(handle.text()).not.toContain('first token')
+    expect(handle.text()).not.toContain('step')
+
+    const empty = mount(SubagentConversation, {
+      props: {
+        record: record({
+          status: 'done',
+          blocks: [
+            { kind: 'prompt', text: 'answer briefly' },
+            { kind: 'worked', id: 'worked:exec-1', durationMs: 60_000, finishedAt: new Date().toISOString(), firstTokenMs: 700 },
+          ],
+        }),
+      },
+    })
+    const line = empty.getComponent(RunWorkedLine)
+    expect(line.text()).toContain('Worked for 1m 00s')
+    expect(line.text()).not.toContain('first token')
+  })
 })

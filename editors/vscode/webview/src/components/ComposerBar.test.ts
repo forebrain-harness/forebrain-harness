@@ -258,4 +258,14 @@ describe('the webview composer', () => {
     expect(rows).toHaveLength(3)
     expect(wrapper.get('[data-testid="peer-tree-panel"]').get('.peer-tree-head').text()).toBe('已列出代理')
   })
+
+  it('leaves the first-token wait off the run line', () => {
+    const wrapper = bar({
+      runtimeStatus: { kind: 'working', elapsedMs: 5000, firstTokenMs: 700 } as RuntimeStatus,
+      isStreaming: true,
+    })
+    const line = wrapper.get('[data-testid="run-status-line"]')
+    expect(line.text()).toContain('工作中')
+    expect(line.text()).not.toContain('首 token')
+  })
 })

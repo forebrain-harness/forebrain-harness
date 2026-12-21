@@ -7,6 +7,9 @@ import (
 	"strings"
 
 	"github.com/forebrain-harness/forebrain-harness/pkg/event"
+	"github.com/forebrain-harness/forebrain-harness/pkg/llm"
+	"github.com/forebrain-harness/forebrain-harness/pkg/run"
+	"github.com/forebrain-harness/forebrain-harness/pkg/state"
 	"github.com/forebrain-harness/forebrain-harness/pkg/tool"
 	"github.com/forebrain-harness/forebrain-harness/pkg/turn"
 )
@@ -54,6 +57,20 @@ func (s *Server) handleChatSessionContext(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}
+	// The snapshot is written when a turn starts, so its tokens are the ones
+	// before the latest response. The composer ring reads the live measured
+	// budget instead; overlay the same occupancy here so the workbench's
+	// context tab and the ring cannot disagree (owner 2026-12-21).
+	if s.Sessions != nil {
+		r := s.runnerFor(ctx, sessionID)
+		if r == nil {
+			r = s.Runner
+		}
+		sel := run.PrimaryModelStateForSession(r, s.Sessions, sessionID)
+		if used, ok := run.ContextOccupancy(ctx, s.Sessions, sessionID, llm.EstimatorFor(sel.Provider, sel.Model)); ok {
+			s.applyLiveContextUsage(body, used, sel.ModelID, sel.Provider, sel.Model, s.compactBudgetOptions())
+		}
+	}
 	if s.Sessions != nil {
 		if boundaryID, part, err := s.Sessions.LatestCompactBoundary(ctx, sessionID); err == nil && boundaryID > 0 {
 			body["window_number"] = part.WindowNumber
@@ -84,6 +101,25 @@ func (s *Server) handleChatSessionContext(w http.ResponseWriter, r *http.Request
 	}
 	enc, _ := json.Marshal(body)
 	_, _ = w.Write(enc)
+}
+
+// applyLiveContextUsage overlays the conversation's live context gauge onto its
+// /context body: the measured occupancy the composer ring and the footer read,
+// the budget that divides it, and the projected next request (the occupancy
+// plus the injected context tokens the last turn's assembly carried).
+func (s *Server) applyLiveContextUsage(body map[string]any, used int, modelID, provider, model string, opts state.TokenBudgetOptions) {
+	gauge := turn.ContextGaugeOf(modelID, provider, model, used, opts)
+	injected := 0
+	if budget, ok := body["budget"].(map[string]any); ok {
+		injected = max(0, intValue(budget["used_tokens"]))
+	}
+	projected := used + injected
+	body["model_context_tokens"] = gauge.WindowTokens
+	body["available_window_tokens"] = gauge.WindowTokens
+	body["conversation_tokens"] = used
+	body["projected_context_tokens"] = projected
+	body["remaining_context_tokens"] = max(0, gauge.WindowTokens-projected)
+	body["percent_left"] = gauge.PercentLeft
 }
 
 func buildCompactDiff(timeline []any) []map[string]any {

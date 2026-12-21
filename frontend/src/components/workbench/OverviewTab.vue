@@ -313,6 +313,22 @@ watch([sessionId, () => props.loading], () => void load(), { immediate: true })
   gap: 12px;
   align-content: start;
 }
+/* Grid items default to min-width: auto, so a plan row's nowrap title or a
+   long word in a plan point would widen the whole card past the workbench
+   column instead of truncating/wrapping. Keep every link of the history
+   chain shrinkable and let plan points break long tokens. */
+.bench-card,
+.bench-hist,
+.bench-hist-item,
+.bench-hist-row,
+.bench-hist-body,
+.bench-plan,
+.bench-plan ol {
+  min-width: 0;
+}
+.bench-plan li {
+  overflow-wrap: anywhere;
+}
 .bench-card {
   display: grid;
   gap: 8px;

@@ -9,7 +9,6 @@
         <ActivityFold
           v-if="seg.kind === 'fold'"
           :line="seg.line"
-          :steps="seg.steps"
           :state="isRunning && segIdx === lastFoldIndex ? 'running' : 'done'"
         >
         <template v-for="(run, runIdx) in seg.runs" :key="`${segIdx}-${runIdx}`">
@@ -173,7 +172,7 @@
                worked line; one with work carries it on the fold's handle. -->
           <RunWorkedLine
             v-else-if="seg.run.item.kind === 'worked'"
-            :line="formatWorkedDurationLabel(seg.run.item.durationMs, t, seg.run.item.finishedAt, seg.run.item.plan, seg.run.item.firstTokenMs)"
+            :line="formatWorkedDurationLabel(seg.run.item.durationMs, t, seg.run.item.finishedAt, seg.run.item.plan)"
           />
 
           <RunPausedLine v-else-if="seg.run.item.kind === 'paused'" />
@@ -335,7 +334,7 @@ const segments = computed(() => {
     }
     const block = worked?.item as Extract<TimelineBlock, { kind: 'worked' }> | undefined
     const line = block
-      ? formatWorkedDurationLabel(block.durationMs, t, block.finishedAt, block.plan, block.firstTokenMs)
+      ? formatWorkedDurationLabel(block.durationMs, t, block.finishedAt, block.plan)
       : undefined
     for (const seg of foldTurnSegments(stretch)) {
       out.push(seg.kind === 'fold' ? { ...seg, line } : seg)

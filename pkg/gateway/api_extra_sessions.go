@@ -1799,10 +1799,12 @@ func (s *Server) handleSessionPlanMarkdown(w http.ResponseWriter, r *http.Reques
 	_ = json.NewEncoder(w).Encode(map[string]any{"markdown": p})
 }
 
-// handleSessionPlans serves a conversation's plan history: every plan file it
-// ever wrote, newest first, each with its text. plan-md names only the newest
-// file, which leaves the previous versions of a replanned conversation
-// unreachable from the web; the directory itself is that history.
+// handleSessionPlans serves a conversation's plan history: the plan files it
+// wrote or updated, newest first, each with its text. The project's plans/
+// directory is shared with other conversations and the improve skill, so the
+// list is resolved by this session's ownership record (State.PlanFiles) —
+// never by reading the directory — and README.md, the shared index, never
+// appears.
 func (s *Server) handleSessionPlans(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method", http.StatusMethodNotAllowed)
@@ -1827,11 +1829,18 @@ func (s *Server) handleSessionPlans(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	root := s.stateRoot()
-	plans, err := state.PlansForProject(s.sessionProjectRoot(r.Context(), sid), root)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+	projectRoot := s.sessionProjectRoot(r.Context(), sid)
+	planSet := state.PlanSetForSession(projectRoot, root, sid)
+	plans := planSet.Phases
+	if len(plans) == 0 && planSet.Entry.Name != "" {
+		plans = []state.PlanFile{planSet.Entry}
 	}
+	sort.SliceStable(plans, func(i, j int) bool {
+		if plans[i].UpdatedAt.Equal(plans[j].UpdatedAt) {
+			return plans[i].Name < plans[j].Name
+		}
+		return plans[i].UpdatedAt.After(plans[j].UpdatedAt)
+	})
 	type planListRow struct {
 		Name string `json:"name"`
 		// Path is relative to the session's project root — "plans/NNN-x.md",
@@ -1845,7 +1854,7 @@ func (s *Server) handleSessionPlans(w http.ResponseWriter, r *http.Request) {
 	// The browser sees a path relative to the project whose plans these are;
 	// a conversation with no project is relative to the state root, which is
 	// where its plans live.
-	base := strings.TrimSpace(s.sessionProjectRoot(r.Context(), sid))
+	base := strings.TrimSpace(projectRoot)
 	if base == "" {
 		base = root
 	}

@@ -352,28 +352,17 @@ describe('useChatStream helpers', () => {
     expect(formatWorkedDurationLabel(1000, undefined, undefined, { done: 0, total: 0 }).plan).toBeUndefined()
   })
 
-  it('names the first-token wait right after the worked duration', () => {
+  it('leaves the first-token wait out of the worked line', () => {
     const finished = todayAt(15, 4)
-    expect(workedLineText(formatWorkedDurationLabel(12_000, undefined, finished.toISOString(), undefined, 1200)))
-      .toBe('Worked for 12s first token 1.2s 15:04')
-    // The reloaded message carries the wait; the worked line derives it the
-    // same way the live one does.
-    expect(workedLineText(workedLineOf({
-      role: 'assistant',
-      workedDurationMs: 12_000,
-      firstTokenMs: 1200,
-      runFinishedAt: finished.toISOString(),
-    }))).toBe('Worked for 12s first token 1.2s 15:04')
-    // A run that never measured one draws no segment.
-    expect(workedLineText(formatWorkedDurationLabel(12_000, undefined, undefined, undefined, 0))).toBe('Worked for 12s')
-    expect(workedLineText(workedLineOf({ role: 'assistant', workedDurationMs: 12_000 }))).toBe('Worked for 12s')
+    expect(workedLineText(formatWorkedDurationLabel(12_000, undefined, finished.toISOString())))
+      .toBe('Worked for 12s 15:04')
+    // A message that carries the measured wait still draws the line without it.
+    const measured = { role: 'assistant', workedDurationMs: 12_000, firstTokenMs: 1200, runFinishedAt: finished.toISOString() } as const
+    expect(workedLineText(workedLineOf(measured))).toBe('Worked for 12s 15:04')
   })
 
-  it('appends the measured first-token wait to the running line', () => {
+  it('leaves the measured first-token wait off the running line', () => {
     expect(formatRuntimeStatusLabel({ kind: 'working', elapsedMs: 3000, firstTokenMs: 1200 }).label)
-      .toBe('Working (3s • esc to interrupt) first token 1.2s')
-    // Unknown stays off the line.
-    expect(formatRuntimeStatusLabel({ kind: 'working', elapsedMs: 3000 }).label)
       .toBe('Working (3s • esc to interrupt)')
   })
 
@@ -1674,7 +1663,7 @@ describe('useChatStream helpers', () => {
 
       const turn = stream.messages.value[1]
       expect(turn).toMatchObject({ role: 'assistant', workedDurationMs: 12000, firstTokenMs: 1200 })
-      expect(workedLineText(workedLineOf(turn)).startsWith('Worked for 12s first token 1.2s')).toBe(true)
+      expect(workedLineText(workedLineOf(turn)).startsWith('Worked for 12s')).toBe(true)
     } finally {
       chatMessagesSpy.mockRestore()
       sessionModeSpy.mockRestore()

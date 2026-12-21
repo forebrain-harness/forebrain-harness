@@ -126,6 +126,21 @@ describe('ChatWorkbench', () => {
     expect(wrapper.find('[data-testid="bench-tab-overview"]').attributes('aria-selected')).toBe('true')
   })
 
+  it('leaves out 工作目录 when the surface already shows the project tree', async () => {
+    // The VS Code extension's Explorer is the project directory: its workbench
+    // offers the rest, and a conversation remembered on 工作目录 falls back to
+    // 概览 rather than opening a tab that is not offered.
+    localStorage.setItem('forebrain.workbench.tab.s:1', 'tree')
+    const wrapper = mount(ChatWorkbench, {
+      props: { records: [], loading: false, error: '', overlay: false, scope: { sessionId: '1' }, hideTree: true },
+      global: { stubs: { teleport: true } },
+    })
+    await flush()
+    expect(tabTexts(wrapper)).toEqual(['概览', '上下文', '变更文件'])
+    expect(wrapper.find('[data-testid="bench-tab-tree"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="bench-tab-overview"]').attributes('aria-selected')).toBe('true')
+  })
+
   it('switches tabs and remembers the last one per conversation', async () => {
     const first = mountBench()
     await flush()

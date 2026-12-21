@@ -51,6 +51,16 @@ describe('the webview thread', () => {
     expect(bubble.find('strong').exists()).toBe(false)
   })
 
+  it('draws a turn’s answer once, not again as the row’s own content', async () => {
+    const wrapper = threadOf(messageWith([
+      { kind: 'assistant', id: 'as1', text: '最终回答', open: false },
+    ]))
+    await expectSoon(wrapper, '最终回答')
+    // The answer rendered from the blocks is the only copy: the row's own
+    // `content` is the same text and must not draw it a second time.
+    expect(wrapper.text().match(/最终回答/g)).toHaveLength(1)
+  })
+
   it('draws the turn as the activity line: thinking, the call, the answer', async () => {
     const wrapper = threadOf(messageWith([
       { kind: 'thinking', id: 't1', text: '想一想', open: false, startedAt: 1 },
@@ -72,7 +82,8 @@ describe('the webview thread', () => {
     expect(card.exists()).toBe(true)
     expect(card.props('step').status).toBe('success')
     await expectSoon(wrapper, '中间回答')
-    await expectSoon(wrapper, '最终回答')
+    // The row's own content is not drawn a second time beside the blocks.
+    expect(wrapper.text()).not.toContain('最终回答')
   })
 
   it('draws a failed call through the same card, whose danger colouring is the card\'s own', () => {
@@ -333,12 +344,15 @@ describe('the webview thread', () => {
           ...messageWith([]),
           role: 'assistant',
           workedDurationMs: 72_000,
+          firstTokenMs: 700,
           runFinishedAt: Date.now(),
         } as never],
       },
     })
     expect(wrapper.findComponent({ name: 'RunWorkedLine' }).exists()).toBe(true)
     expect(wrapper.text()).toContain('1m')
+    // The panel leaves out the first-token wait (owner 2026-12-21).
+    expect(wrapper.text()).not.toContain('首 token')
   })
 
   it('folds the turn\u2019s work behind one handle and ends on its answer', async () => {
@@ -352,14 +366,17 @@ describe('the webview thread', () => {
             cardFacts: { v: 1, tool: 'shell', status: 'completed', action: 'Ran', target: 'ls' },
           } },
           { kind: 'assistant', text: '\u5df2\u7ecf\u5220\u5b8c\u4e86', open: false },
-        ] as TimelineBlock[], { workedDurationMs: 12_000 })],
+        ] as TimelineBlock[], { workedDurationMs: 12_000, firstTokenMs: 700 })],
       },
     })
     const fold = wrapper.get('[data-testid="activity-fold"]')
     // A settled turn is folded; the handle carries the run's own worked line.
     expect(fold.classes()).not.toContain('is-open')
     const handle = wrapper.get('[data-testid="activity-fold-handle"]')
-    expect(handle.text()).toContain('2 \u6b65')
+    expect(handle.text()).toContain('12s')
+    // Nor its step tally or first-token wait (owner 2026-12-21).
+    expect(handle.text()).not.toContain('\u6b65')
+    expect(handle.text()).not.toContain('\u9996 token')
     // The answer is outside the fold, in the reader's own column.
     expect(wrapper.find('[data-testid="activity-fold"] .turn-answer').exists()).toBe(false)
     await expectSoon(wrapper.get('.turn-answer'), '\u5df2\u7ecf\u5220\u5b8c\u4e86')
