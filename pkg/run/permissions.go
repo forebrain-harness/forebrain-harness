@@ -452,6 +452,14 @@ func toolOwnsApprovalProtocol(name string) bool {
 		// through a third-party provider. Asking here with the raw arguments
 		// asked about every documentation site and showed neither fact.
 		return true
+	case "browser_act", "browser_evaluate":
+		// The browser tools ask their own question (plan 547): browser_act knows
+		// the URL the tab is really on only after asking the extension for it
+		// (tab_info), which is also what makes the remembered domain rule
+		// possible; browser_evaluate asks every time, and nothing above this
+		// line could know that. The operator's deny and allow rules are still
+		// judged here first.
+		return true
 	case "skill_publish":
 		// Publishing a draft asks its own question, and the question is the
 		// tool's substance: the skill name, the version note the user is
@@ -734,6 +742,14 @@ func permissionInput(kind string, payload map[string]any) string {
 	case strings.EqualFold(k, "web_search"):
 		if q, ok := payload["query"].(string); ok {
 			return strings.TrimSpace(q)
+		}
+	case strings.EqualFold(k, "browser_act"):
+		if u, ok := payload["url"].(string); ok {
+			return strings.TrimSpace(u)
+		}
+	case strings.EqualFold(k, "browser_evaluate"):
+		if expr, ok := payload["expression"].(string); ok {
+			return strings.TrimSpace(expr)
 		}
 	}
 	b, _ := json.Marshal(payload)

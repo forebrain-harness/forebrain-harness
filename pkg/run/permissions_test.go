@@ -1658,3 +1658,35 @@ func TestWebFetchPreapprovedHostIsNotAQuestionThroughMiddleware(t *testing.T) {
 		}
 	})
 }
+
+func TestPermissionInputForBrowserKinds(t *testing.T) {
+	cases := []struct {
+		kind    string
+		payload map[string]any
+		want    string
+	}{
+		{"browser_act", map[string]any{"action": "navigate", "url": "https://github.com/x"}, "https://github.com/x"},
+		{"browser_act", map[string]any{"action": "click", "url": ""}, ""},
+		{"browser_evaluate", map[string]any{"expression": ""}, ""},
+		{"browser_evaluate", map[string]any{"expression": "document.title", "url": "https://example.com/"}, "document.title"},
+		{"browser", map[string]any{"action": "snapshot"}, `{"action":"snapshot"}`},
+	}
+	for _, tc := range cases {
+		if got := permissionInput(tc.kind, tc.payload); got != tc.want {
+			t.Errorf("permissionInput(%s, %v) = %q, want %q", tc.kind, tc.payload, got, tc.want)
+		}
+	}
+}
+
+func TestBrowserKindsOwnApprovalProtocol(t *testing.T) {
+	for _, name := range []string{"browser_act", "browser_evaluate", "Browser_Act", " browser_evaluate "} {
+		if !toolOwnsApprovalProtocol(name) {
+			t.Errorf("toolOwnsApprovalProtocol(%q) = false, want true: the browser tools ask their own question", name)
+		}
+	}
+	// The read-only browser tool is approval-free in the engine, not a tool
+	// that owns a question.
+	if toolOwnsApprovalProtocol("browser") {
+		t.Error("toolOwnsApprovalProtocol(browser) = true, want false")
+	}
+}

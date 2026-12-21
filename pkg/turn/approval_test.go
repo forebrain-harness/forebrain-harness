@@ -2393,3 +2393,42 @@ func TestRunPlanReviewCarriesTheDataProvidersOfACustomReviewer(t *testing.T) {
 	require.Len(t, legacyResults, 1)
 	require.Equal(t, "custom/minimax-m4", legacyResults[0].Model.Display(), "an event recorded before the field names the row as it always did")
 }
+
+// The browser tools' approval requests (plan 547): browser_act's remember
+// choice is the site's domain rule, so the request has to carry the domain
+// prefix and offer accept_and_remember — the surfaces render only the options
+// the server proposes. browser_evaluate offers no rule at all and can never be
+// remembered.
+func TestBrowserActApprovalRequestOffersRemember(t *testing.T) {
+	payload := map[string]any{"action": "navigate", "url": "https://github.com/settings", "rule_content": "domain:github.com"}
+	req, suggestion, _ := BuildToolApprovalRequest(ApprovalSource{
+		SessionID: "sid", ToolName: "browser_act", ActionKind: "browser_act", ToolInput: payload,
+	}, approvalEval{})
+	require.Equal(t, "BrowserAct", suggestion.PermissionToolName)
+	require.Equal(t, "domain:github.com", suggestion.PrefixRuleContent)
+	require.Equal(t, "domain:github.com", req.PrefixRuleContent)
+	require.Equal(t, "https://github.com/settings", req.PermissionInput)
+	require.Len(t, req.AvailableDecisions, 3)
+	require.Equal(t, safety.DecisionAccept, req.AvailableDecisions[0].Decision)
+	require.Equal(t, safety.DecisionAcceptAndRemember, req.AvailableDecisions[1].Decision)
+	require.Equal(t, safety.DecisionCancel, req.AvailableDecisions[2].Decision)
+	require.Equal(t, []safety.PermissionDestination{safety.DestinationLocalSettings}, req.DestinationOptions)
+	require.Equal(t, safety.DestinationLocalSettings, req.SuggestedDestination)
+	require.True(t, rememberAvailable(&approvalPolicyStub{}, nil, payload, suggestion))
+}
+
+func TestBrowserEvaluateSuggestionHasNoRuleContent(t *testing.T) {
+	payload := map[string]any{"expression": "document.cookie", "url": "https://github.com/x"}
+	req, suggestion, _ := BuildToolApprovalRequest(ApprovalSource{
+		SessionID: "sid", ToolName: "browser_evaluate", ActionKind: "browser_evaluate", ToolInput: payload,
+	}, approvalEval{})
+	require.Equal(t, "BrowserEvaluate", suggestion.PermissionToolName)
+	require.Equal(t, "document.cookie", req.PermissionInput)
+	require.Empty(t, suggestion.ExactRuleContent)
+	require.Empty(t, suggestion.PrefixRuleContent)
+	require.Len(t, req.AvailableDecisions, 2)
+	require.Equal(t, safety.DecisionAccept, req.AvailableDecisions[0].Decision)
+	require.Equal(t, safety.DecisionCancel, req.AvailableDecisions[1].Decision)
+	require.Empty(t, req.DestinationOptions)
+	require.False(t, rememberAvailable(&approvalPolicyStub{}, nil, payload, suggestion))
+}

@@ -3176,3 +3176,103 @@ func loadPersistedDocumentForTest(path string) (appcfg.Root, error) {
 	}
 	return appcfg.ParseRootYAML(body)
 }
+
+// The browser tools' rules (plan 547): browser_act answers to the same domain
+// matcher WebFetch does, so a remembered "don't ask again for github.com"
+// ("domain:github.com") matches the browser_act calls for that site and nothing
+// else.
+func TestBrowserActRuleMatchesDomain(t *testing.T) {
+	s := NewStore()
+	s.AddRule(SourceLocalSettings, BehaviorAllow, PermissionRuleValue{ToolName: "BrowserAct", RuleContent: "domain:*.github.com"})
+	engine := NewEngine()
+	if d := engine.Evaluate(s, "browser_act", "https://api.github.com/repos/x"); d.Behavior != BehaviorAllow || d.Matched == nil {
+		t.Fatalf("browser_act under domain:*.github.com = %s (%s), want allow", d.Behavior, d.Reason)
+	}
+	if d := engine.Evaluate(s, "browser_act", "https://example.com/x"); d.Behavior == BehaviorAllow {
+		t.Fatalf("browser_act on another host = %s, want a rule that does not match", d.Behavior)
+	}
+	// A rule written with the internal spelling matches the same tool.
+	s2 := NewStore()
+	s2.AddRule(SourceLocalSettings, BehaviorDeny, PermissionRuleValue{ToolName: "browser_act", RuleContent: "domain:example.com"})
+	if d := engine.Evaluate(s2, "browser_act", "https://example.com/x"); d.Behavior != BehaviorDeny {
+		t.Fatalf("browser_act deny rule = %s (%s), want deny", d.Behavior, d.Reason)
+	}
+}
+
+func TestBrowserActSuggestionHasDomainPrefix(t *testing.T) {
+	got := BuildToolApprovalSuggestion("browser_act", map[string]any{"action": "navigate", "url": "https://github.com/settings"})
+	if got.PermissionToolName != "BrowserAct" {
+		t.Fatalf("permission tool name = %q, want BrowserAct", got.PermissionToolName)
+	}
+	if got.ExactRuleContent != "https://github.com/settings" {
+		t.Fatalf("exact rule content = %q", got.ExactRuleContent)
+	}
+	if got.PrefixRuleContent != "domain:github.com" {
+		t.Fatalf("prefix rule content = %q, want domain:github.com", got.PrefixRuleContent)
+	}
+	// A call whose page is not an http page proposes nothing to remember.
+	blank := BuildToolApprovalSuggestion("browser_act", map[string]any{"action": "click", "url": ""})
+	if blank.PermissionToolName != "BrowserAct" || blank.PrefixRuleContent != "" || blank.ExactRuleContent != "" {
+		t.Fatalf("a call with no URL proposed a rule: %+v", blank)
+	}
+}
+
+func TestBrowserEvaluateSuggestionHasNoRuleContent(t *testing.T) {
+	got := BuildToolApprovalSuggestion("browser_evaluate", map[string]any{"expression": "document.cookie", "url": "https://github.com/x"})
+	if got.PermissionToolName != "BrowserEvaluate" {
+		t.Fatalf("permission tool name = %q, want BrowserEvaluate", got.PermissionToolName)
+	}
+	if got.PermissionInput != "document.cookie" {
+		t.Fatalf("permission input = %q, want the expression", got.PermissionInput)
+	}
+	if got.ExactRuleContent != "" || got.PrefixRuleContent != "" {
+		t.Fatalf("browser_evaluate proposed a rule to remember: %+v", got)
+	}
+}
+
+func TestBrowserToolIsApprovalFree(t *testing.T) {
+	s := NewStore()
+	engine := NewEngine()
+	d := engine.Evaluate(s, "browser", "")
+	if d.Behavior != BehaviorAllow || d.Reason != "approval_free_default_allow" {
+		t.Fatalf("browser = %s (%s), want approval_free_default_allow", d.Behavior, d.Reason)
+	}
+	// Its page-changing sibling is not: an unregistered browser_act asks.
+	if d := engine.Evaluate(s, "browser_act", "https://example.com/x"); d.Behavior != BehaviorAsk || d.Reason != "default_ask" {
+		t.Fatalf("browser_act = %s (%s), want default_ask", d.Behavior, d.Reason)
+	}
+	// An operator's rule still governs the read-only tool.
+	asked := NewStore()
+	asked.AddRule(SourceLocalSettings, BehaviorAsk, PermissionRuleValue{ToolName: "browser"})
+	if d := engine.Evaluate(asked, "browser", ""); d.Behavior != BehaviorAsk {
+		t.Fatalf("an explicit ask rule on browser = %s, want ask", d.Behavior)
+	}
+}
+
+func TestBrowserActOffersRememberOption(t *testing.T) {
+	decisions := func(options []ApprovalDecisionOption) []ApprovalDecisionName {
+		out := make([]ApprovalDecisionName, 0, len(options))
+		for _, option := range options {
+			out = append(out, option.Decision)
+		}
+		return out
+	}
+	act := decisions(BuildApprovalDecisionOptions("browser_act", "browser_act", map[string]any{
+		"action": "navigate", "url": "https://github.com/x",
+	}))
+	if len(act) != 3 || act[0] != DecisionAccept || act[1] != DecisionAcceptAndRemember || act[2] != DecisionCancel {
+		t.Fatalf("browser_act decisions = %v, want [accept accept_and_remember cancel]", act)
+	}
+	// Without a URL there is no site to remember: two choices.
+	noURL := decisions(BuildApprovalDecisionOptions("browser_act", "browser_act", map[string]any{"action": "click"}))
+	if len(noURL) != 2 || noURL[0] != DecisionAccept || noURL[1] != DecisionCancel {
+		t.Fatalf("browser_act decisions without a URL = %v, want [accept cancel]", noURL)
+	}
+	// Evaluation always asks, once: no memory, no session grant.
+	eval := decisions(BuildApprovalDecisionOptions("browser_evaluate", "browser_evaluate", map[string]any{
+		"expression": "1+1", "url": "https://github.com/x",
+	}))
+	if len(eval) != 2 || eval[0] != DecisionAccept || eval[1] != DecisionCancel {
+		t.Fatalf("browser_evaluate decisions = %v, want [accept cancel]", eval)
+	}
+}
