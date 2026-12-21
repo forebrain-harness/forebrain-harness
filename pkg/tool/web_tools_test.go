@@ -171,6 +171,7 @@ func fetchLongArticle(t *testing.T) (map[string]any, string, *State) {
 
 	workspace := t.TempDir()
 	st := NewState(workspace)
+	st.SetActionHook(func(context.Context, string, any) (string, bool, error) { return "", false, nil })
 	st.SetToolResultDir(filepath.Join(workspace, "state", "tool-outputs"))
 
 	tool, err := NewWebFetchTool(st, privateAccessRuntime())
@@ -594,6 +595,7 @@ func TestWebFetchEnvelopeFitsBudgetWhenEscapingInflates(t *testing.T) {
 
 	workspace := t.TempDir()
 	st := NewState(workspace)
+	st.SetActionHook(func(context.Context, string, any) (string, bool, error) { return "", false, nil })
 	st.SetToolResultDir(filepath.Join(workspace, "state", "tool-outputs"))
 	tool, err := NewWebFetchTool(st, privateAccessRuntime())
 	if err != nil {
@@ -747,7 +749,9 @@ func privateAccessRuntime() *AgentToolRuntime {
 
 func fetchForTest(t *testing.T, rawURL string) string {
 	t.Helper()
-	tool, err := NewWebFetchTool(NewState(t.TempDir()), privateAccessRuntime())
+	st := NewState(t.TempDir())
+	st.SetActionHook(func(context.Context, string, any) (string, bool, error) { return "", false, nil })
+	tool, err := NewWebFetchTool(st, privateAccessRuntime())
 	if err != nil {
 		t.Fatalf("NewWebFetchTool: %v", err)
 	}
@@ -1467,7 +1471,9 @@ func TestWebFetchDeepSeekAllowsPublicTarget(t *testing.T) {
 	}}
 	swapWebFetchTransport(t, transport)
 
-	webFetch, err := NewWebFetchTool(NewState(t.TempDir()), routingRuntime(true))
+	st := NewState(t.TempDir())
+	st.SetActionHook(func(context.Context, string, any) (string, bool, error) { return "", false, nil })
+	webFetch, err := NewWebFetchTool(st, routingRuntime(true))
 	if err != nil {
 		t.Fatalf("NewWebFetchTool: %v", err)
 	}
@@ -1498,7 +1504,9 @@ func TestWebFetchDeepSeekOversizedResponse(t *testing.T) {
 	}}
 	swapWebFetchTransport(t, transport)
 
-	webFetch, err := NewWebFetchTool(NewState(t.TempDir()), routingRuntime(false))
+	st := NewState(t.TempDir())
+	st.SetActionHook(func(context.Context, string, any) (string, bool, error) { return "", false, nil })
+	webFetch, err := NewWebFetchTool(st, routingRuntime(false))
 	if err != nil {
 		t.Fatalf("NewWebFetchTool: %v", err)
 	}
@@ -1604,4 +1612,159 @@ func TestDeepSeekSearchFetchIntegration(t *testing.T) {
 			t.Fatalf("fetch status=%d body=%.400s", res.status, res.errBody)
 		}
 	})
+}
+
+// The fetch gate is the only place a fetch becomes a question on the
+// production path (plan 552), so the request it returns has to carry the two
+// facts the card discloses: the opened private space and the routed provider.
+// The surfaces project the approval from ToolInput, not from the hook payload.
+func TestWebFetchGateReturnCarriesDisclosureFacts(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	st := NewState(t.TempDir())
+	st.SetActionHook(func(context.Context, string, any) (string, bool, error) {
+		return "act-1", true, nil
+	})
+	webFetch, err := NewWebFetchTool(st, routingRuntime(true))
+	if err != nil {
+		t.Fatalf("NewWebFetchTool: %v", err)
+	}
+	args, _ := json.Marshal(WebFetchInput{URL: "http://198.51.100.7/page"})
+	_, err = webFetch.Handle(context.Background(), string(args))
+	var required *RequiresActionError
+	if !errors.As(err, &required) {
+		t.Fatalf("expected the gate to ask, got %v", err)
+	}
+	input, ok := required.ToolInput.(map[string]any)
+	if !ok {
+		t.Fatalf("ToolInput=%T, want the gate's payload map", required.ToolInput)
+	}
+	if input["url"] != "http://198.51.100.7/page" {
+		t.Fatalf("ToolInput=%v, want the fetched url", input)
+	}
+	if input["allow_private_ip"] != true {
+		t.Fatalf("ToolInput=%v, want allow_private_ip=true disclosed to the card", input)
+	}
+	if input["routed_provider"] != "deepseek" {
+		t.Fatalf("ToolInput=%v, want routed_provider=deepseek disclosed to the card", input)
+	}
+}
+
+// Raising the question inside the tool means the tool also has to record the
+// pending action on the context, as the file tools' gate does; the completion
+// capture is what the orchestration layer reads back.
+func TestWebFetchGateCapturesRequiresAction(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	st := NewState(t.TempDir())
+	st.SetActionHook(func(context.Context, string, any) (string, bool, error) {
+		return "act-1", true, nil
+	})
+	webFetch, err := NewWebFetchTool(st, routingRuntime(true))
+	if err != nil {
+		t.Fatalf("NewWebFetchTool: %v", err)
+	}
+	ctx := WithToolCompletionCapture(context.Background())
+	args, _ := json.Marshal(WebFetchInput{URL: "http://198.51.100.7/page"})
+	_, err = webFetch.Handle(ctx, string(args))
+	var required *RequiresActionError
+	if !errors.As(err, &required) {
+		t.Fatalf("expected the gate to ask, got %v", err)
+	}
+	completion, ok := ToolCompletionFromContext(ctx)
+	if !ok {
+		t.Fatal("expected tool completion capture")
+	}
+	if completion.ActionID != "act-1" || completion.ActionKind != "web_fetch" {
+		t.Fatalf("completion=%+v, want the pending web_fetch action", completion)
+	}
+	if completion.Output["requires_action"] != true {
+		t.Fatalf("completion output=%v, want requires_action=true", completion.Output)
+	}
+}
+
+// A preapproved documentation host on the direct route is not a question at
+// all, so the gate must not even reach the hook on its way to the page.
+func TestWebFetchPreapprovedHostNeverReachesTheHook(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	transport := &routedFetchTransport{respond: func(*http.Request) *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"title":"Testing","content":"# MARKER-552"}`)),
+		}
+	}}
+	swapWebFetchTransport(t, transport)
+
+	st := NewState(t.TempDir())
+	hookCalls := 0
+	st.SetActionHook(func(context.Context, string, any) (string, bool, error) {
+		hookCalls++
+		return "act-1", true, nil
+	})
+	webFetch, err := NewWebFetchTool(st, routingRuntime(false))
+	if err != nil {
+		t.Fatalf("NewWebFetchTool: %v", err)
+	}
+	out, err := webFetch.Handle(context.Background(), `{"url":"https://pkg.go.dev/testing"}`)
+	if err != nil {
+		t.Fatalf("a preapproved documentation host must not be a question: %v", err)
+	}
+	if hookCalls != 0 {
+		t.Fatalf("hookCalls=%d, want the preapproved host to skip the hook", hookCalls)
+	}
+	if seen := transport.seen(); len(seen) != 1 {
+		t.Fatalf("requests=%v, want exactly one routed fetch", seen)
+	}
+	text, ok := out.(string)
+	if !ok {
+		t.Fatalf("web_fetch returned %T want string", out)
+	}
+	if !strings.Contains(text, "MARKER-552") {
+		t.Fatalf("page content missing from the result: %.200s", text)
+	}
+}
+
+// Nobody wired an approval hook, so nobody can answer the question this fetch
+// raises: refuse it instead of fetching unattended. The same state with a hook
+// in place performs the fetch as usual.
+func TestWebFetchGateFailsClosedWithoutHook(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	st := NewState(t.TempDir())
+
+	unwired, err := NewWebFetchTool(st, &AgentToolRuntime{Cfg: &appcfg.Root{}})
+	if err != nil {
+		t.Fatalf("NewWebFetchTool: %v", err)
+	}
+	_, err = unwired.Handle(context.Background(), `{"url":"https://example.com/"}`)
+	if err == nil || !strings.Contains(err.Error(), "no approval hook is wired") {
+		t.Fatalf("err=%v, want a refusal naming the missing approval hook", err)
+	}
+	var required *RequiresActionError
+	if errors.As(err, &required) {
+		t.Fatalf("a fetch nobody can ask about must not look like a pending approval: %+v", required)
+	}
+
+	transport := &routedFetchTransport{respond: func(*http.Request) *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"title":"Page","content":"# WIRED"}`)),
+		}
+	}}
+	swapWebFetchTransport(t, transport)
+	st.SetActionHook(func(context.Context, string, any) (string, bool, error) { return "", false, nil })
+	wired, err := NewWebFetchTool(st, routingRuntime(false))
+	if err != nil {
+		t.Fatalf("NewWebFetchTool: %v", err)
+	}
+	args, _ := json.Marshal(WebFetchInput{URL: "http://198.51.100.7/page"})
+	out, err := wired.Handle(context.Background(), string(args))
+	if err != nil {
+		t.Fatalf("a wired hook that answers nobody-is-waiting must let the fetch run: %v", err)
+	}
+	if seen := transport.seen(); len(seen) != 1 {
+		t.Fatalf("requests=%v, want exactly one routed fetch", seen)
+	}
+	if text, _ := out.(string); !strings.Contains(text, "WIRED") {
+		t.Fatalf("page content missing from the result: %.200s", text)
+	}
 }

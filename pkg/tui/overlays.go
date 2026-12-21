@@ -2417,10 +2417,9 @@ func isApprovalWebFetch(req turn.ToolApprovalRequest) bool {
 }
 
 // approvalWebFetchURL decodes the page a fetch approval is about. The
-// arguments always parse: the approval serializes the tool's own input
-// (pkg/turn approvalInputJSON over *WebFetchInput), whose only field is the
-// URL. There is no second source to fall back to, so a decode that fails
-// leaves the page empty and no branch dresses that up.
+// arguments always parse: the approval serializes the gate's payload, which
+// carries the URL alongside the routing and private-address facts. A decode
+// that fails leaves the page empty and no branch dresses that up.
 func approvalWebFetchURL(req turn.ToolApprovalRequest) string {
 	var input struct {
 		URL string `json:"url"`
