@@ -10,6 +10,9 @@
 #                                     from beside the binary; see
 #                                     scripts/install-assets.sh and
 #                                     assets/tokenizers/README.md)
+#   vendor/{triple}/bin/browser-extension/ (the Chrome extension, copied into
+#                                     the forebrain home by `forebrain browser
+#                                     install`; built by `make chrome`)
 #   package.json (with os/cpu fields)
 #
 # The web UI is rebuilt here by default (`make ui`) so every platform binary
@@ -213,6 +216,16 @@ build_target() {
   # as the binary, so one install puts them all where forebrain reads them.
   "$ROOT_DIR/scripts/install-dictionary.sh" "$pkg_dir/vendor/$triple/bin"
   "$ROOT_DIR/scripts/install-assets.sh" "$pkg_dir/vendor/$triple/bin"
+  # The Chrome extension rides in the same package: `forebrain browser install`
+  # copies it into the forebrain home from beside the binary when --from is not
+  # given. It is platform independent and built once by `make chrome`.
+  local ext_dir="$ROOT_DIR/editors/chrome/dist"
+  if [ ! -f "$ext_dir/manifest.json" ]; then
+    echo "build-platform-packages: editors/chrome/dist has no manifest.json — run \`make chrome\` first" >&2
+    exit 1
+  fi
+  mkdir -p "$pkg_dir/vendor/$triple/bin/browser-extension"
+  cp -R "$ext_dir/." "$pkg_dir/vendor/$triple/bin/browser-extension/"
   # A package that cannot search memory is a package to reject here, not a
   # failure for the user to discover later. The dictionaries ship beside the
   # binary (above); the runtime seeds them into the forebrain home on first

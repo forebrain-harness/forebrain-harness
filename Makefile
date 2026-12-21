@@ -65,7 +65,7 @@ PDFIUM_RPATH := -Wl,-rpath,$(PDFIUM_DIR)/lib
 endif
 export CGO_LDFLAGS := -L$(PDFIUM_DIR)/lib -lpdfium $(PDFIUM_RPATH) $(CGO_LDFLAGS)
 
-.PHONY: all ui libtokenizers pdfium pdfium-fonts build test hooks docker release clean
+.PHONY: all ui chrome libtokenizers pdfium pdfium-fonts build test hooks docker release clean
 
 all: build
 
@@ -79,6 +79,13 @@ ui:
 	find $(WEBUI_DIST) -mindepth 1 ! -name .gitkeep -exec rm -rf {} +
 	cd frontend && CI=true corepack pnpm install --frozen-lockfile
 	cd frontend && corepack pnpm build
+
+## chrome: build the Chrome extension (editors/chrome/dist). It is platform
+## independent, so one build serves every release target, and `forebrain
+## browser install` copies it into the forebrain home from beside the binary.
+chrome:
+	cd editors/chrome && npm ci --no-audit --no-fund
+	cd editors/chrome && node build.mjs
 
 ## libtokenizers: fetch the tokenizers static library the binary links
 ## (scripts/fetch-libtokenizers.sh; a no-op when it is already at the go.mod
