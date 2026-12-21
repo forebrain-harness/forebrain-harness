@@ -3,6 +3,7 @@
 //
 //   src/background.ts → dist/background.js   (the MV3 service worker, ESM)
 //   src/popup.ts      → dist/popup.js        (the toolbar panel, IIFE)
+//   src/howto.ts      → dist/howto.js        (the how-to page: its language and status, IIFE)
 //   src/page.ts       → dist/page.js         (the injected page helper, IIFE, no imports)
 //   src/**\/*.test.ts  → dist-test/           (node:test, ESM)
 import { build } from 'esbuild';
@@ -32,6 +33,14 @@ if (!testsOnly) {
     format: 'iife',
     entryPoints: ['src/popup.ts'],
     outfile: 'dist/popup.js',
+  });
+  // Extension pages run under the default MV3 CSP, which forbids inline
+  // scripts: the how-to page's language switch is its own bundle.
+  await build({
+    ...extensionTarget,
+    format: 'iife',
+    entryPoints: ['src/howto.ts'],
+    outfile: 'dist/howto.js',
   });
   // The page helper is injected with chrome.scripting.executeScript({files: ['page.js']}),
   // which evaluates it as a classic script: it must carry no import, no export and no

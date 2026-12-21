@@ -98,6 +98,20 @@ const popup = await read(join(dist, 'popup.js'));
 check(!/\bprocess\./.test(popup), 'dist/popup.js mentions process.');
 check(await exists(join(dist, 'popup.html')), 'dist/popup.html is missing');
 check(await exists(join(dist, 'howto.html')), 'dist/howto.html is missing');
+check(await exists(join(dist, 'howto.js')), 'dist/howto.js is missing');
+
+// The how-to page picks one language and shows a live status: no inline
+// script (the MV3 CSP forbids it) and one bundle beside it.
+const howto = await read(join(dist, 'howto.html'));
+check(/<script src="howto\.js"><\/script>/.test(howto), 'dist/howto.html must load howto.js');
+check(!/<script(?![^>]*\bsrc=)[^>]*>/.test(howto), 'dist/howto.html must carry no inline script (MV3 CSP)');
+check(howto.includes('data-lang="zh"') && howto.includes('data-lang="en"'), 'dist/howto.html must carry both languages');
+const howtoJs = await read(join(dist, 'howto.js'));
+check(
+  howtoJs.includes('navigator.language') && howtoJs.includes('dataset.locale'),
+  'dist/howto.js does not pick the page language from navigator.language',
+);
+check(!/\bprocess\./.test(howtoJs), 'dist/howto.js mentions process.');
 
 if (failures.length) {
   console.error(`smoke: ${failures.length} problem(s)`);
