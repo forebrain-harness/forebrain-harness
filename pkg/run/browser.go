@@ -41,21 +41,21 @@ type BrowserBridge interface {
 type BrowserInput struct {
 	Action      string `json:"action" jsonschema:"enum=status,enum=tabs,enum=snapshot,enum=locate,enum=read_text,enum=screenshot,enum=wait_for,enum=console_logs,enum=network_log,enum=page_health" jsonschema_description:"What to read (see the tool description for each)."`
 	TabID       *int   `json:"tab_id,omitempty" jsonschema:"description=Tab to read; omit for this conversation's active tab."`
-	Query       string `json:"query,omitempty" jsonschema:"description=locate: element text, role, placeholder or name."`
+	Query       string `json:"query,omitempty" jsonschema_description:"locate: element text, role, placeholder or name."`
 	Find        string `json:"find,omitempty" jsonschema:"description=read_text: return snippets around this text instead of the whole page."`
 	Selector    string `json:"selector,omitempty" jsonschema:"description=wait_for: CSS selector to appear (or vanish with gone)."`
 	Text        string `json:"text,omitempty" jsonschema:"description=wait_for: text to appear."`
 	URLContains string `json:"url_contains,omitempty" jsonschema:"description=wait_for: substring the URL must contain."`
 	Gone        bool   `json:"gone,omitempty" jsonschema:"description=wait_for: wait for the selector/text to disappear."`
-	TimeoutMs   int    `json:"timeout_ms,omitempty" jsonschema:"description=wait_for: how long to wait, default 15000."`
-	MaxChars    int    `json:"max_chars,omitempty" jsonschema:"description=snapshot/read_text: cap on returned text, default 25000/30000."`
-	MaxWidth    int    `json:"max_width,omitempty" jsonschema:"description=screenshot: downscale to this CSS width, default 1280."`
+	TimeoutMs   int    `json:"timeout_ms,omitempty" jsonschema_description:"wait_for: how long to wait, default 15000."`
+	MaxChars    int    `json:"max_chars,omitempty" jsonschema_description:"snapshot/read_text: cap on returned text, default 25000/30000."`
+	MaxWidth    int    `json:"max_width,omitempty" jsonschema_description:"screenshot: downscale to this CSS width, default 1280."`
 	FullPage    bool   `json:"full_page,omitempty" jsonschema:"description=screenshot: the whole scrollable page instead of the viewport."`
 	Regex       string `json:"regex,omitempty" jsonschema:"description=console_logs: only messages matching this regular expression."`
 	ErrorsOnly  bool   `json:"errors_only,omitempty" jsonschema:"description=console_logs: errors and exceptions only."`
 	FailedOnly  bool   `json:"failed_only,omitempty" jsonschema:"description=network_log: failed and 4xx/5xx requests only."`
 	URLFilter   string `json:"url_filter,omitempty" jsonschema:"description=network_log: only requests whose URL contains this."`
-	Limit       int    `json:"limit,omitempty" jsonschema:"description=console_logs/network_log/locate: at most this many lines, default 50."`
+	Limit       int    `json:"limit,omitempty" jsonschema_description:"console_logs/network_log/locate: at most this many lines, default 50."`
 	Profile     string `json:"profile,omitempty" jsonschema:"description=Which connected Chrome profile to use when several run the extension."`
 }
 
@@ -69,9 +69,9 @@ type BrowserActField struct {
 type BrowserActInput struct {
 	Action     string            `json:"action" jsonschema:"enum=tab_open,enum=tab_activate,enum=tab_close,enum=tab_adopt,enum=navigate,enum=click,enum=hover,enum=type,enum=fill_form,enum=press_key,enum=scroll,enum=upload,enum=dialog,enum=handover,enum=done,enum=clear_site_data" jsonschema_description:"What to do (see the tool description for each)."`
 	TabID      *int              `json:"tab_id,omitempty" jsonschema:"description=Tab to act on; omit for this conversation's active tab."`
-	URL        string            `json:"url,omitempty" jsonschema:"description=tab_open/navigate: the URL; navigate also accepts back, forward, reload."`
+	URL        string            `json:"url,omitempty" jsonschema_description:"tab_open/navigate: the URL; navigate also accepts back, forward, reload."`
 	Title      string            `json:"title,omitempty" jsonschema:"description=tab_open: a short task title for the conversation's tab group."`
-	Ref        string            `json:"ref,omitempty" jsonschema:"description=Element ref from a snapshot, e.g. e12."`
+	Ref        string            `json:"ref,omitempty" jsonschema_description:"Element ref from a snapshot, e.g. e12."`
 	X          *int              `json:"x,omitempty" jsonschema:"description=CSS pixel x from a screenshot (click/hover without ref)."`
 	Y          *int              `json:"y,omitempty" jsonschema:"description=CSS pixel y from a screenshot (click/hover without ref)."`
 	Button     string            `json:"button,omitempty" jsonschema:"description=click: left | right | middle. Default left."`
@@ -81,17 +81,17 @@ type BrowserActInput struct {
 	Clear      bool              `json:"clear,omitempty" jsonschema:"description=type: select-all and delete first."`
 	Submit     bool              `json:"submit,omitempty" jsonschema:"description=type: press Enter after typing."`
 	Fields     []BrowserActField `json:"fields,omitempty" jsonschema:"description=fill_form: refs and values; each value is verified after typing."`
-	Keys       string            `json:"keys,omitempty" jsonschema:"description=press_key: space-separated keys or combos, e.g. cmd+a Backspace, Tab Tab Enter."`
+	Keys       string            `json:"keys,omitempty" jsonschema_description:"press_key: space-separated keys or combos, e.g. cmd+a Backspace, Tab Tab Enter."`
 	Direction  string            `json:"direction,omitempty" jsonschema:"description=scroll: up | down | left | right. Default down."`
-	Amount     int               `json:"amount,omitempty" jsonschema:"description=scroll: steps of 100px, default 5; or scroll centers the ref element."`
+	Amount     int               `json:"amount,omitempty" jsonschema_description:"scroll: steps of 100px, default 5; or scroll centers the ref element."`
 	Paths      []string          `json:"paths,omitempty" jsonschema:"description=upload: absolute file paths on this machine to attach to the ref file input."`
 	Accept     *bool             `json:"accept,omitempty" jsonschema:"description=dialog: accept (default true) or dismiss the open JS confirm/prompt."`
 	DialogText string            `json:"dialog_text,omitempty" jsonschema:"description=dialog: text for a prompt."`
 	Kind       string            `json:"kind,omitempty" jsonschema:"description=handover: login | register | captcha | verify | other."`
-	Reason     string            `json:"reason,omitempty" jsonschema:"description=handover: what the user has to do, e.g. which site to sign in to."`
+	Reason     string            `json:"reason,omitempty" jsonschema_description:"handover: what the user has to do, e.g. which site to sign in to."`
 	WaitSec    int               `json:"wait_sec,omitempty" jsonschema:"description=handover: wait up to this many seconds for the user (max 170); 0 = return at once."`
 	Keep       bool              `json:"keep,omitempty" jsonschema:"description=done: keep the tab group for the user instead of closing it."`
-	Domain     string            `json:"domain,omitempty" jsonschema:"description=clear_site_data: the site to log out, e.g. example.com."`
+	Domain     string            `json:"domain,omitempty" jsonschema_description:"clear_site_data: the site to log out, e.g. example.com."`
 	Profile    string            `json:"profile,omitempty" jsonschema:"description=Which connected Chrome profile to use when several run the extension."`
 }
 
@@ -101,7 +101,7 @@ type BrowserEvaluateInput struct {
 	TabID      *int   `json:"tab_id,omitempty" jsonschema:"description=Tab to evaluate in; omit for this conversation's active tab."`
 	Expression string `json:"expression" jsonschema:"description=A JavaScript expression evaluated in the page; keep it side-effect free when you plan to page through the result."`
 	Offset     int    `json:"offset,omitempty" jsonschema:"description=Character offset to continue a truncated result."`
-	MaxChars   int    `json:"max_chars,omitempty" jsonschema:"description=Cap on the returned text, default 20000 (max 60000)."`
+	MaxChars   int    `json:"max_chars,omitempty" jsonschema_description:"Cap on the returned text, default 20000 (max 60000)."`
 	Profile    string `json:"profile,omitempty" jsonschema:"description=Which connected Chrome profile to use when several run the extension."`
 }
 
