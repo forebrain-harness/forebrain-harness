@@ -149,6 +149,8 @@ func stepBody(f tool.CardFacts, evt tool.StepEvent, maxBytes int) string {
 		return formatMemory(f, maxBytes)
 	case "skill_publish":
 		return formatSkillPublish(f, maxBytes)
+	case "browser", "browser_act", "browser_evaluate":
+		return formatBrowser(f, maxBytes)
 	}
 	return genericBody(f, evt, maxBytes)
 }
@@ -950,6 +952,41 @@ func formatSkillPublish(f tool.CardFacts, maxBytes int) string {
 		return clampBody("Published. It takes effect in the next session.", maxBytes)
 	}
 	return clampBody(fmt.Sprintf("v%d published. It takes effect in the next session.", version), maxBytes)
+}
+
+// ---- Browser family ----
+
+// formatBrowser renders a browser, browser_act or browser_evaluate step: what
+// the agent did in the user's own browser, on which tab, which target and
+// which site (plans 547/550).
+func formatBrowser(f tool.CardFacts, maxBytes int) string {
+	var b *tool.CardFactsBrowser
+	if f.Result != nil {
+		b = f.Result.Browser
+	}
+	if b == nil {
+		return genericBody(f, tool.StepEvent{}, maxBytes)
+	}
+	lines := make([]string, 0, 5)
+	if action := strings.TrimSpace(b.Action); action != "" {
+		lines = append(lines, "Action: "+action)
+	}
+	if b.TabID > 0 {
+		lines = append(lines, fmt.Sprintf("Tab: %d", b.TabID))
+	}
+	if target := strings.TrimSpace(b.Target); target != "" {
+		lines = append(lines, "Target: "+target)
+	}
+	if site := strings.TrimSpace(b.Site); site != "" {
+		lines = append(lines, "Site: "+site)
+	}
+	if expression := strings.TrimSpace(b.Expression); expression != "" {
+		lines = append(lines, "Expression: "+expression)
+	}
+	if len(lines) == 0 {
+		return genericBody(f, tool.StepEvent{}, maxBytes)
+	}
+	return clampBody(strings.Join(lines, "\n"), maxBytes)
 }
 
 // ---- Memory family ----

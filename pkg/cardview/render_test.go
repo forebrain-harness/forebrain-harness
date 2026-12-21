@@ -139,6 +139,27 @@ func TestStepBodyRendersEveryFamilyFromFacts(t *testing.T) {
 			want: "- **Q3 report** document 1.2 MB `outputs/a.docx`",
 		},
 		{
+			name: "browser",
+			evt: completed("browser", map[string]any{"action": "snapshot", "tab_id": 42}, map[string]any{
+				"output": "URL: https://example.com/\nTitle: Example Domain\n[e1] link \"More information...\"",
+			}),
+			want: "Action: snapshot\nTab: 42\nSite: https://example.com/",
+		},
+		{
+			name: "browser_act",
+			evt: completed("browser_act", map[string]any{"action": "click", "ref": "e12", "tab_id": 7}, map[string]any{
+				"output": "Clicked <a#more> \"More information...\".\nURL: https://example.com/\nTitle: Example Domain",
+			}),
+			want: "Action: click\nTab: 7\nTarget: e12\nSite: https://example.com/",
+		},
+		{
+			name: "browser_evaluate",
+			evt: completed("browser_evaluate", map[string]any{"expression": "document.title"}, map[string]any{
+				"output": "\"Example Domain\"\n\nURL: https://example.com/\nTitle: Example Domain",
+			}),
+			want: "Site: https://example.com/\nExpression: document.title",
+		},
+		{
 			name: "generic",
 			evt:  completed("example_tool", map[string]any{"pattern": "TODO"}, map[string]any{"stdout_preview": "a.go:10: TODO\n", "omitted_bytes": 2281, "full_path": "/tmp/out.txt", "matches": 1}),
 			want: "stdout preview:\n\n```text\na.go:10: TODO\n```\n\npreview truncated: output omitted 2281 bytes (full output: `/tmp/out.txt`)\n\noutput:\n\n```json\n{\n  \"matches\": 1\n}\n```",

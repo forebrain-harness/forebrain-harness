@@ -269,6 +269,31 @@ func cardFactsCases() map[string]cardFactsCase {
 				map[string]any{"output": `{"percent_left_before_auto_compact":42,"auto_compact_at_tokens":200000}`},
 			),
 		},
+		// --- Browser (plans 547/550) ---
+		"browser_snapshot": {
+			evt: completed("step-browser-1", "browser",
+				map[string]any{"action": "snapshot", "tab_id": 42},
+				map[string]any{"output": "URL: https://example.com/\nTitle: Example Domain\nViewport 1280x720, scrollY 0 of 3000\n[e1] link \"More information...\" href=/more"},
+			),
+		},
+		"browser_act_click": {
+			evt: completed("step-browser-2", "browser_act",
+				map[string]any{"action": "click", "ref": "e12", "tab_id": 7},
+				map[string]any{"output": "Clicked <a#more> \"More information...\".\nURL: https://example.com/\nTitle: Example Domain"},
+			),
+		},
+		"browser_act_click_point": {
+			evt: completed("step-browser-3", "browser_act",
+				map[string]any{"action": "click", "x": 320, "y": 180},
+				map[string]any{"output": "Clicked (320, 180).\nURL: https://example.com/\nTitle: Example Domain"},
+			),
+		},
+		"browser_evaluate": {
+			evt: completed("step-browser-4", "browser_evaluate",
+				map[string]any{"expression": "document.title + ' ' + document.querySelectorAll('a').length"},
+				map[string]any{"output": "\"Example Domain 1\"\n\nURL: https://example.com/\nTitle: Example Domain"},
+			),
+		},
 		// --- Peers / models ---
 		"peer_list_done": {
 			evt: completed("step-peer-1", "peer_list", nil,
