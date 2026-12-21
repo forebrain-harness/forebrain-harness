@@ -6207,6 +6207,7 @@ func (n *nameAdder) AddTool(t *llm.Tool) error {
 // the one default tool that needs a language-server runtime to register.
 var runRegisteredTools = []string{
 	"lsp", "capture", "skill", "skill_publish",
+	"browser", "browser_act", "browser_evaluate",
 	"list_usable_models", "peer_list", "peer_send",
 	"subagent_run", "subagent_fanout", "subagent_send", "subagent_continue",
 	"subagent_close", "subagent_wait", "subagent_status", "subagent_list",
@@ -10020,5 +10021,43 @@ func TestQuestionOverlaySubmitViewRendering(t *testing.T) {
 	}
 	if !strings.Contains(out, "→") {
 		t.Fatalf("submit view missing answer arrows: %q", out)
+	}
+}
+
+// The three browser tools' approval questions (plan 547). The read-only one is
+// approval-free in the engine, so its card only appears when the operator wrote
+// an ask rule for it; the two page-changing ones ask in their own words, and
+// browser_act's explain block names the action and the site the remember choice
+// covers.
+func TestApprovalQuestionForBrowserKinds(t *testing.T) {
+	payload := `{"action":"navigate","url":"https://github.com/x"}`
+	for _, tc := range []struct{ tool, want string }{
+		{"browser", "Read the browser?"},
+		{"browser_act", "Let the agent do this in your browser?"},
+		{"browser_evaluate", "Run this JavaScript in the page?"},
+	} {
+		req := turn.ToolApprovalRequest{ToolName: tc.tool, PermissionToolName: tc.tool, ToolInputJSON: payload}
+		if got := approvalTitle(req); got != tc.want {
+			t.Errorf("approvalTitle(%s) = %q, want %q", tc.tool, got, tc.want)
+		}
+	}
+
+	req := turn.ToolApprovalRequest{ToolName: "browser_act", PermissionToolName: "browser_act", ToolInputJSON: payload}
+	if !isApprovalBrowserAct(req) {
+		t.Fatal("isApprovalBrowserAct = false for a browser_act approval")
+	}
+	if isApprovalWebFetch(req) {
+		t.Fatal("isApprovalWebFetch = true for a browser_act approval")
+	}
+	action, site := approvalBrowserActFacts(req)
+	if action != "navigate" || site != "https://github.com/x" {
+		t.Fatalf("browser_act facts = (%q, %q), want the action and the site", action, site)
+	}
+	// Remembering is per site: the domain prefix is what the remember choice
+	// stores, and the panel words it from that rule.
+	req.PrefixRuleContent = "domain:github.com"
+	rule, _, prefixMode := overlayRuleContent(req)
+	if rule != "domain:github.com" || !prefixMode {
+		t.Fatalf("overlayRuleContent = (%q, %v), want the domain prefix rule", rule, prefixMode)
 	}
 }

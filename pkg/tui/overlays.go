@@ -936,6 +936,14 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 			} else {
 				writeLine("Fails: authenticated and private URLs")
 			}
+		} else if isApprovalBrowserAct(o.req) {
+			action, site := approvalBrowserActFacts(o.req)
+			if action != "" {
+				writeLine("Action: %s", action)
+			}
+			if site != "" {
+				writeLine("Site: %s", site)
+			}
 		} else if isApprovalRetrieveOutput(o.req) {
 			for _, detail := range retrieveOutputApprovalDetails(o.req) {
 				writeLine("%s", detail)
@@ -2045,6 +2053,9 @@ const approvalFallbackTitle = "Allow this call?"
 // notification carry the same table in their own words.
 var builtinApprovalTitles = map[string]func(payload map[string]any) string{
 	"apply_patch":              fixed("Apply this patch?"),
+	"browser":                  fixed("Read the browser?"),
+	"browser_act":              fixed("Let the agent do this in your browser?"),
+	"browser_evaluate":         fixed("Run this JavaScript in the page?"),
 	"capture":                  captureApprovalTitle,
 	"context_budget":           fixed("Read how full the context is?"),
 	"intermediate_tool":        fixed("Take a working note?"),
@@ -2414,6 +2425,20 @@ func isApprovalWebSearch(req turn.ToolApprovalRequest) bool {
 
 func isApprovalWebFetch(req turn.ToolApprovalRequest) bool {
 	return strings.EqualFold(safety.CanonicalToolName(approvalToolName(req)), "WebFetch")
+}
+
+// isApprovalBrowserAct reports the page-changing browser tool's approval: the
+// question is about one action on one site, and the site is what the remember
+// choice covers (plan 547).
+func isApprovalBrowserAct(req turn.ToolApprovalRequest) bool {
+	return strings.EqualFold(safety.CanonicalToolName(approvalToolName(req)), "BrowserAct")
+}
+
+// approvalBrowserActFacts reads the action and the page from the gate's
+// payload (pkg/run/browser.go's browserAct payload).
+func approvalBrowserActFacts(req turn.ToolApprovalRequest) (action, site string) {
+	payload := approvalInput(req)
+	return approvalArg(payload, "action"), approvalArg(payload, "url")
 }
 
 // approvalWebFetchURL decodes the page a fetch approval is about. The

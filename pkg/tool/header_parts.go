@@ -639,6 +639,20 @@ func DisplayHeaderParts(f DisplayFrame, cwd string) HeaderParts {
 		action = headerStateAction(isFailed, isRunning || isPending,
 			"Applied patch", "Applying patch", "Failed to apply patch")
 
+	// --- Browser (plans 547/550) ---
+	// The three browser tools act on the user's own browser, so their heads say
+	// so: a row that only read "Called browser_act" would name the tool instead
+	// of the thing it did.
+	case lower == "browser":
+		action = headerStateAction(isFailed, isRunning || isPending,
+			"Read the browser", "Reading the browser", "Failed to read the browser")
+	case lower == "browser_act":
+		action = headerStateAction(isFailed, isRunning || isPending,
+			"Acted in the browser", "Acting in the browser", "Failed to act in the browser")
+	case lower == "browser_evaluate":
+		action = headerStateAction(isFailed, isRunning || isPending,
+			"Evaluated in the page", "Evaluating in the page", "Failed to evaluate in the page")
+
 	// --- MCP ---
 	case strings.HasPrefix(lower, "mcp__"):
 		action = "MCP"

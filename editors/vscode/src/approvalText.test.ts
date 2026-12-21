@@ -53,6 +53,7 @@ test('every built-in tool is announced by what it does; only a name that is neit
     'context_budget', 'edit_file', 'enter_plan_mode', 'exit_plan_mode', 'intermediate_tool',
     'memories_add_ad_hoc_note', 'memories_list', 'memories_read', 'memories_search', 'present_files',
     'process', 'read_file', 'request_permissions', 'retrieve_output', 'session_todo', 'shell',
+    'browser', 'browser_act', 'browser_evaluate',
     'web_fetch', 'web_search', 'write_file', 'lsp', 'capture', 'skill', 'skill_publish',
     'list_usable_models', 'peer_list', 'peer_send', 'subagent_run', 'subagent_fanout', 'subagent_send',
     'subagent_continue', 'subagent_close', 'subagent_wait', 'subagent_status', 'subagent_list', 'apply_patch',
