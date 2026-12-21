@@ -31,6 +31,13 @@ var rootCmd = &cobra.Command{
 }
 
 func Execute() {
+	// Chrome launches the native-messaging host by the link forebrain browser
+	// install created (plan 547): argv[0] is that link's name, argv[1] the
+	// calling extension's origin. Host mode speaks only protocol frames on
+	// stdout, so it must run before cobra touches anything.
+	if hostMode(os.Args[0]) {
+		os.Exit(runBrowserHost(os.Args[1:], os.Stdin, os.Stdout))
+	}
 	rootCmd.Version = home.Version
 	rootCmd.SetVersionTemplate("{{.Version}}\n")
 	err := rootCmd.Execute()
