@@ -1120,6 +1120,10 @@ func (p *RunnerPool) buildEntryLocked(ctx context.Context, project state.Project
 		// deliveries keep their structured fields (plan 519 follow-up).
 		ProcessExitNote: baseDeps.ProcessExitNote,
 		PeerDisplay:     baseDeps.PeerDisplay,
+		// The browser bridge is one port per process, like the peer one: a
+		// conversation served by a project runner drives the same browser
+		// extension the base runner does (plan 547).
+		Browser: baseDeps.Browser,
 		// The frozen lsp-tool decision; the manager itself is attached below
 		// only when one exists, so a nil *lsp.Manager never lands in the
 		// interface fields as a non-nil interface.

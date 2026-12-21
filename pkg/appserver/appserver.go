@@ -149,6 +149,10 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 	// lists nobody. Close stops the service again, idempotently.
 	stopPeers := core.Env.StartPeers(ctx, core.Server.PeerSurface(opts.peerKind(), turn.SurfaceVSCode))
 	defer stopPeers()
+	// The browser bridge (plan 547): this window's socket and record, which
+	// the native-messaging host Chrome starts dials.
+	stopBrowser := core.Env.StartBrowser(ctx, "app-server")
+	defer stopBrowser()
 	return serveChannel(ctx, in, out, handler, core.Server, opts)
 }
 
