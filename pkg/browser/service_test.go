@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -418,4 +421,161 @@ func TestServiceCleansStaleRecordsOnStart(t *testing.T) {
 	if len(live) != 1 || live[0].PID != int64(os.Getpid()) || live[0].Surface != "gateway" {
 		t.Fatalf("records after Start = %+v, want only this process's", live)
 	}
+}
+
+// TestLiveExtension drives a real Chrome with the Forebrain Browser extension
+// loaded: the whole loop a conversation takes — open a tab, snapshot it, type
+// into a field, click a link, read the page, screenshot it, close the group.
+//
+// It is skipped unless FOREBRAIN_BROWSER_LIVE is set, because it needs the
+// extension loaded in a running Chrome. It also uses the real forebrain home:
+// the native-messaging host Chrome starts resolves the home from the marker
+// `forebrain browser install` wrote, never from this process's environment, so
+// a temporary home could never reach it. The test writes nothing outside its
+// own socket and record under that home, and Close removes them.
+func TestLiveExtension(t *testing.T) {
+	if strings.TrimSpace(os.Getenv("FOREBRAIN_BROWSER_LIVE")) == "" {
+		t.Skip("set FOREBRAIN_BROWSER_LIVE=1 with the extension loaded in a running Chrome to run the live round trip")
+	}
+	home := liveHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/next" {
+			_, _ = w.Write([]byte(`<!doctype html><title>Forebrain live next</title><h1>Next</h1><p>The next page.</p>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<!doctype html><title>Forebrain live</title><h1>Forebrain live</h1>
+<a id="next" href="/next">Next page</a>
+<input id="name" placeholder="Your name">
+<button id="go">Go</button>`))
+	}))
+	defer srv.Close()
+
+	svc, err := Start(context.Background(), Options{Home: home, Surface: "test", Version: "test"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && len(svc.Status().Connections) == 0 {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if len(svc.Status().Connections) == 0 {
+		t.Fatalf("the extension did not connect to this process within 10s.\n"+
+			"Check: the toolbar popup says 已连接 (connected), `forebrain browser status` shows the install, "+
+			"and chrome://extensions → Forebrain Browser → service worker has no console error.\nEndpoint: %s",
+			svc.Status().Endpoint)
+	}
+
+	session := fmt.Sprintf("live-test-%d", time.Now().UnixNano())
+	type liveResult struct {
+		Text  string `json:"text"`
+		Image *struct {
+			Mime string `json:"mime"`
+			Data string `json:"data"`
+		} `json:"image"`
+	}
+	call := func(tool string, args map[string]any, timeoutMs int) liveResult {
+		t.Helper()
+		var rawArgs json.RawMessage
+		if args != nil {
+			data, err := json.Marshal(args)
+			if err != nil {
+				t.Fatalf("marshal args for %s: %v", tool, err)
+			}
+			rawArgs = data
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs+5000)*time.Millisecond)
+		defer cancel()
+		raw, err := svc.Call(ctx, Request{Type: "request", Session: session, SessionTitle: "live", Tool: tool, Args: rawArgs, TimeoutMs: timeoutMs})
+		if err != nil {
+			t.Fatalf("%s failed: %v", tool, err)
+		}
+		var out liveResult
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("%s answered something else than the expected JSON: %v (%s)", tool, err, string(raw))
+		}
+		return out
+	}
+
+	// status: the link is up.
+	status := call("status", nil, 15000)
+	if !strings.Contains(status.Text, "connected") {
+		t.Fatalf("status = %q, want a connected host link", status.Text)
+	}
+
+	// tab_open: a tab of this conversation's own group on the test page.
+	opened := call("tab_open", map[string]any{"url": srv.URL, "title": "live"}, 45000)
+	if !strings.Contains(opened.Text, "Opened tab") {
+		t.Fatalf("tab_open = %q", opened.Text)
+	}
+
+	// snapshot: the page's elements, with refs to address them by.
+	snap := call("snapshot", map[string]any{"maxChars": 25000}, 15000)
+	if !strings.Contains(snap.Text, "[e") || !strings.Contains(snap.Text, `link "Next page"`) {
+		t.Fatalf("snapshot = %q, want refs and the Next page link", snap.Text)
+	}
+	inputRef := liveRef(t, snap.Text, `textbox "Your name"`)
+	nextRef := liveRef(t, snap.Text, `link "Next page"`)
+
+	// type: the value is read back off the field.
+	typed := call("type", map[string]any{"ref": inputRef, "text": "forebrain"}, 15000)
+	if !strings.Contains(typed.Text, `value="forebrain"`) {
+		t.Fatalf("type = %q, want the value read back", typed.Text)
+	}
+
+	// click: following the link navigates the tab.
+	clicked := call("click", map[string]any{"ref": nextRef}, 20000)
+	if !strings.Contains(clicked.Text, "Navigated →") || !strings.Contains(clicked.Text, "/next") {
+		t.Fatalf("click = %q, want a navigation to /next", clicked.Text)
+	}
+
+	// read_text: the page after the click.
+	read := call("read_text", nil, 15000)
+	if !strings.Contains(read.Text, "Next") {
+		t.Fatalf("read_text = %q, want the next page's text", read.Text)
+	}
+
+	// screenshot: the pixels come back as a JPEG.
+	shot := call("screenshot", map[string]any{"maxWidth": 800}, 20000)
+	if shot.Image == nil || shot.Image.Mime != "image/jpeg" || len(shot.Image.Data) < 100 {
+		t.Fatalf("screenshot = %q (image %+v), want a JPEG", shot.Text, shot.Image)
+	}
+
+	// done: the group is closed again.
+	done := call("done", map[string]any{"keep": false}, 15000)
+	if !strings.Contains(done.Text, "Closed") {
+		t.Fatalf("done = %q, want the group closed", done.Text)
+	}
+	tabs := call("tabs", nil, 15000)
+	if strings.Contains(tabs.Text, srv.URL) {
+		t.Fatalf("the test tab is still open after done: %q", tabs.Text)
+	}
+}
+
+// liveHome is the real forebrain home the installer wrote: FOREBRAIN_HOME when
+// the caller set it, else ~/.forebrain.
+func liveHome(t *testing.T) string {
+	t.Helper()
+	if value := strings.TrimSpace(os.Getenv("FOREBRAIN_HOME")); value != "" {
+		return value
+	}
+	dir, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("home directory: %v", err)
+	}
+	return filepath.Join(dir, ".forebrain")
+}
+
+// liveRef reads the ref a snapshot line was given: the line that carries
+// marker reads "[e12] …marker…".
+func liveRef(t *testing.T, snapshot, marker string) string {
+	t.Helper()
+	pattern := regexp.MustCompile(`\[(e[0-9]+)\] [^\n]*` + regexp.QuoteMeta(marker))
+	match := pattern.FindStringSubmatch(snapshot)
+	if len(match) != 2 {
+		t.Fatalf("no snapshot line for %s in:\n%s", marker, snapshot)
+	}
+	return match[1]
 }
