@@ -222,10 +222,7 @@ var fanOutBudgets = map[string]fanOutBudget{
 
 	"session": {current: 6, target: 6},
 	"turn":    {current: 12, target: 12},
-	// 14 → 15 with plan 547: pkg/run imports pkg/browser for the three browser
-	// tools' bridge port (BrowserBridge), the same shape Peers already had.
-	// The owner raised this ceiling on 2026-12-20.
-	"run": {current: 15, target: 12}, // over by three
+	"run":     {current: 15, target: 12}, // over by three: plan 547 imports pkg/browser (owner 2026-12-20)
 	// The card layer (plan 521C) reaches exactly its one Layer-2 input: the
 	// facts and the display vocabulary pkg/tool owns (its payload types ride
 	// inside tool's own event types). Its consumers hold it behind

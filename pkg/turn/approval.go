@@ -658,8 +658,9 @@ func rememberAvailable(policy ApprovalPolicy, act *state.Action, payload map[str
 	case "WebFetch":
 		return strings.TrimSpace(suggestion.PrefixRuleContent) != ""
 	case "BrowserAct":
-		// The remembered form is the site's domain rule, exactly as WebFetch's
-		// is: without a domain prefix there is nothing to remember.
+		// browser_act's remembered form is the site's domain rule (plan 547),
+		// exactly as WebFetch's is: without a domain prefix there is nothing to
+		// remember, so the choice is never offered.
 		return strings.TrimSpace(suggestion.PrefixRuleContent) != ""
 	case "Bash":
 		return !safety.ToolApprovalHasAdditionalPermissions(payload) && !safety.MatchedRuleBlocksRemembering(policy.EvaluatePermissionForSession(act.SessionID, suggestion.PermissionToolName, suggestion.PermissionInput))
