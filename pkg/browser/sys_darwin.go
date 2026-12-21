@@ -4,6 +4,8 @@ package browser
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -47,3 +49,22 @@ func peerUID(conn *net.UnixConn) (int, bool) {
 	}
 	return int(cred.Uid), true
 }
+
+// browserUserRoot is where macOS keeps every browser's profile directory.
+func browserUserRoot() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, "Library", "Application Support"), nil
+}
+
+// registerNativeHost has nothing to do on macOS, where a manifest is a file in
+// the browser's own NativeMessagingHosts directory.
+func registerNativeHost(string, string) error { return nil }
+
+// unregisterNativeHost has nothing to remove on macOS.
+func unregisterNativeHost(string) error { return nil }
+
+// registeredNativeHost reports no registry path: macOS has no registry.
+func registeredNativeHost(string) (string, error) { return "", nil }

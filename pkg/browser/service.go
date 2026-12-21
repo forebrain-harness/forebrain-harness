@@ -55,9 +55,10 @@ type ConnInfo struct {
 	Since time.Time `json:"since"`
 }
 
-// Status is the service's own report: what the browser tool's `status` action
-// shows the model and what a status panel reads.
-type Status struct {
+// ServiceStatus is the service's own report: what the browser tool's `status`
+// action shows the model and what a status panel reads. (The installer's own
+// Status function reports the install, so the two names are kept apart.)
+type ServiceStatus struct {
 	Listening   bool       `json:"listening"`
 	Endpoint    string     `json:"endpoint"`
 	PID         int        `json:"pid"`
@@ -386,13 +387,13 @@ func (s *Service) keepAliveLoop() {
 
 // Status reports whether the service is listening and which extensions are
 // connected.
-func (s *Service) Status() Status {
+func (s *Service) Status() ServiceStatus {
 	if s == nil {
-		return Status{}
+		return ServiceStatus{}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := Status{
+	out := ServiceStatus{
 		Listening: !s.closed,
 		Endpoint:  s.rec.Endpoint,
 		PID:       s.pid,

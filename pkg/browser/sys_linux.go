@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -92,3 +93,26 @@ func peerUID(conn *net.UnixConn) (int, bool) {
 	}
 	return int(cred.Uid), true
 }
+
+// browserUserRoot is where Linux keeps browser profile directories:
+// $XDG_CONFIG_HOME, or ~/.config when it is unset.
+func browserUserRoot() (string, error) {
+	if config := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); config != "" {
+		return config, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config"), nil
+}
+
+// registerNativeHost has nothing to do on Linux, where a manifest is a file in
+// the browser's own NativeMessagingHosts directory.
+func registerNativeHost(string, string) error { return nil }
+
+// unregisterNativeHost has nothing to remove on Linux.
+func unregisterNativeHost(string) error { return nil }
+
+// registeredNativeHost reports no registry path: Linux has no registry.
+func registeredNativeHost(string) (string, error) { return "", nil }
