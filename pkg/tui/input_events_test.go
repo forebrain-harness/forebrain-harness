@@ -285,6 +285,79 @@ func TestReadRawInputEventsCtrlOEmitsOpenAnchorsHotkey(t *testing.T) {
 	})
 }
 
+// TestReadRawInputEventsCtrlUDEmitsAnchorHotkeys pins the default anchor-step
+// pair: Ctrl+U (0x15) and Ctrl+D (0x04) arrive as plain control bytes on every
+// terminal — including macOS Terminal.app, which drops the Option modifier
+// from arrows — and step to the previous / next session anchor. They are
+// navigation, so they pass the read-only composer gate; an open panel owns the
+// keys and drops them.
+func TestReadRawInputEventsCtrlUDEmitsAnchorHotkeys(t *testing.T) {
+	read := func(t *testing.T, b byte) inputEvent {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("pipe error: %v", err)
+		}
+		defer r.Close()
+
+		events := readRawInputEvents(ctx, r, io.Discard, stubRawInputController{}, nil)
+		if _, err := w.Write([]byte{b}); err != nil {
+			t.Fatalf("write %#x: %v", b, err)
+		}
+		ev := nextNonDraftEvent(t, events)
+		_ = w.Close()
+		return ev
+	}
+
+	cases := []struct {
+		name string
+		b    byte
+		want inputHotkey
+	}{
+		{"ctrl-u", 0x15, hotkeyAnchorPrev},
+		{"ctrl-d", 0x04, hotkeyAnchorNext},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := read(t, tc.b)
+			if ev.kind != inputEventHotkey || ev.hotkey != tc.want {
+				t.Fatalf("%s = %#v, want hotkey %q", tc.name, ev, tc.want)
+			}
+		})
+		t.Run(tc.name+" read-only composer", func(t *testing.T) {
+			composerReadOnly.Store(true)
+			t.Cleanup(func() { composerReadOnly.Store(false) })
+			ev := read(t, tc.b)
+			if ev.kind != inputEventHotkey || ev.hotkey != tc.want {
+				t.Fatalf("%s with a read-only composer = %#v, want hotkey %q", tc.name, ev, tc.want)
+			}
+		})
+	}
+	t.Run("panel open drops it", func(t *testing.T) {
+		setUIPanelActive(true)
+		t.Cleanup(func() { setUIPanelActive(false) })
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("pipe error: %v", err)
+		}
+		defer r.Close()
+		events := readRawInputEvents(ctx, r, io.Discard, stubRawInputController{}, nil)
+		if _, err := w.Write([]byte{0x15, 0x04}); err != nil {
+			t.Fatalf("write ctrl-u/d: %v", err)
+		}
+		for _, ev := range collectRawInputEvents(t, events, 120*time.Millisecond) {
+			if ev.kind == inputEventHotkey && (ev.hotkey == hotkeyAnchorPrev || ev.hotkey == hotkeyAnchorNext) {
+				t.Fatalf("panel open: Ctrl+U/D emitted %q; the panel owns the keys", ev.hotkey)
+			}
+		}
+		_ = w.Close()
+	})
+}
+
 func TestReadRawInputEventsAltEnterInsertsNewline(t *testing.T) {
 	for name, seq := range map[string][]byte{
 		"esc-cr": {0x1b, '\r'},

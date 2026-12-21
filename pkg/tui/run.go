@@ -6517,9 +6517,10 @@ func handleIdleHotkey(ctx context.Context, session Session, renderer *Renderer, 
 		renderer.ViewportJumpToBottom()
 		return true
 	case hotkeyAnchorPrev:
-		// Alt+↑ / Alt+↓ step the view's session anchors (plan 549). While any
-		// panel is open its key handler owns the keys, so this runs only with
-		// the transcript as the target.
+		// Ctrl+U / Ctrl+D (and Alt+↑ / Alt+↓ where the terminal encodes Alt)
+		// step the view's session anchors (plan 549). While any panel is open
+		// its key handler owns the keys, so this runs only with the transcript
+		// as the target.
 		state.agentControlPrefixArmed = false
 		renderer.ViewportStepAnchor(-1)
 		return true

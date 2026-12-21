@@ -75,8 +75,13 @@ const (
 	hotkeyAgentStopAll       inputHotkey = "agent_stop_all"
 	hotkeyRosterStop         inputHotkey = "roster_stop"
 	hotkeyJumpToBottom       inputHotkey = "jump_to_bottom"
-	// hotkeyAnchorPrev / hotkeyAnchorNext are Alt+↑ / Alt+↓: jump to the
-	// previous / next session anchor in the transcript on screen (plan 549).
+	// hotkeyAnchorPrev / hotkeyAnchorNext step to the previous / next session
+	// anchor in the transcript on screen (plan 549): Ctrl+U / Ctrl+D, which
+	// every terminal sends as a control byte, and Alt+↑ / Alt+↓ where the
+	// terminal encodes Alt (xterm's ESC [ 1 ; 3 A/B, kitty's CSI-u, or the
+	// ESC ESC [ A/B Meta prefix). macOS Terminal.app omits the Option
+	// modifier from arrows unless "Use Option as Meta Key" is enabled, so the
+	// Ctrl pair is the one that works out of the box.
 	hotkeyAnchorPrev inputHotkey = "anchor_prev"
 	hotkeyAnchorNext inputHotkey = "anchor_next"
 	// hotkeyOpenAnchors is Ctrl+O: toggle the session-anchor list panel.
@@ -1857,7 +1862,7 @@ func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty raw
 					if len(pendingUTF8) > 0 && b < 0x80 {
 						pendingUTF8 = pendingUTF8[:0]
 					}
-					if composerReadOnly.Load() && b != 0x1b && b != 0x03 && b != 0x0f {
+					if composerReadOnly.Load() && b != 0x1b && b != 0x03 && b != 0x0f && b != 0x15 && b != 0x04 {
 						// Nothing typed reaches a read-only composer, and nothing
 						// typed shows up in it either: the bytes are dropped before
 						// they can join the line buffer or a pending escape.
@@ -1947,6 +1952,20 @@ func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty raw
 						// closes an open anchors list on it.
 						flushBeforeHotkey()
 						ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyOpenAnchors}
+					case 0x15, 0x04:
+						// Ctrl+U / Ctrl+D step the view's session anchors. They are
+						// the default pair because every terminal sends them as plain
+						// control bytes — macOS Terminal.app drops the Option
+						// modifier from arrows unless "Use Option as Meta Key" is
+						// on, so Alt+↑/↓ alone never reached it. Like Ctrl+O they are
+						// navigation: they pass the read-only gate (a subagent view
+						// scrolls its own anchors) but not the panel gate.
+						flushBeforeHotkey()
+						if b == 0x15 {
+							ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyAnchorPrev}
+						} else {
+							ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyAnchorNext}
+						}
 					case 0x09:
 						if pasted := pasteBurst.flushBeforeModifiedInput(); pasted != "" {
 							previous := cloneRunes(line)
