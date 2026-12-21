@@ -657,12 +657,19 @@ func isCtrlEndSequence(seq []byte) bool {
 // altArrowDirection reports Alt+Up (-1) or Alt+Down (+1), and 0 for every
 // other sequence. xterm-style terminals send ESC [ 1 ; 3 A/B (modifier 3 =
 // Alt+1); the kitty keyboard protocol's CSI-u report for the arrows names
-// them by functional code (57352 up, 57353 down) with the same Alt bit.
+// them by functional code (57352 up, 57353 down) with the same Alt bit; and
+// terminals that send Alt as a Meta prefix — Terminal.app with "Use Option
+// as Meta key" — prefix the ordinary arrow with a second ESC: ESC ESC [ A/B,
+// or ESC ESC O A/B in application cursor-key mode.
 func altArrowDirection(seq []byte) int {
 	switch {
-	case bytes.Equal(seq, []byte{0x1b, '[', '1', ';', '3', 'A'}):
+	case bytes.Equal(seq, []byte{0x1b, '[', '1', ';', '3', 'A'}),
+		bytes.Equal(seq, []byte{0x1b, 0x1b, '[', 'A'}),
+		bytes.Equal(seq, []byte{0x1b, 0x1b, 'O', 'A'}):
 		return -1
-	case bytes.Equal(seq, []byte{0x1b, '[', '1', ';', '3', 'B'}):
+	case bytes.Equal(seq, []byte{0x1b, '[', '1', ';', '3', 'B'}),
+		bytes.Equal(seq, []byte{0x1b, 0x1b, '[', 'B'}),
+		bytes.Equal(seq, []byte{0x1b, 0x1b, 'O', 'B'}):
 		return 1
 	}
 	code, mods, ok := parseKeyReport(seq)
@@ -1545,6 +1552,36 @@ func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty raw
 							pendingEscape = pendingEscape[:0]
 							continue
 						}
+						// A Meta-prefixed arrow — Terminal.app's Option-as-Meta
+						// sends ESC ESC [ A/B (ESC ESC O A/B in cursor-key
+						// mode) — is the one sequence that starts with two
+						// ESCs. Wait after ESC ESC and ESC ESC [ / O for the
+						// byte that tells it from a bare Esc followed by
+						// another report; a completed arrow is emitted here,
+						// anything else means the first Esc stood alone, so
+						// deliver it and parse the rest as the next sequence.
+						if len(pendingEscape) >= 2 && pendingEscape[0] == 0x1b && pendingEscape[1] == 0x1b {
+							if direction := altArrowDirection(pendingEscape); direction != 0 {
+								pendingEscape = pendingEscape[:0]
+								if direction < 0 {
+									ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyAnchorPrev}
+								} else {
+									ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyAnchorNext}
+								}
+								continue
+							}
+							if len(pendingEscape) == 2 || (len(pendingEscape) == 3 && (pendingEscape[2] == '[' || pendingEscape[2] == 'O')) {
+								continue
+							}
+							ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyEscapeInterrupt}
+							if len(pendingEscape) == 3 {
+								pendingEscape = append(pendingEscape[:0], 0x1b)
+							} else {
+								pendingEscape = append(pendingEscape[:0], 0x1b, pendingEscape[2])
+							}
+							i--
+							continue
+						}
 						// SGR mouse reports (ESC [ < … M/m) must be handled before
 						// the generic sequence checks below: a press ends in 'M'
 						// (which escapeSequenceComplete treats as a normal CSI and
@@ -1618,9 +1655,9 @@ func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty raw
 						}
 						// A two-byte buffer that is not a sequence start means the
 						// pending Esc was a complete keypress and this byte is the
-						// next one: deliver the interrupt and replay the byte. A
-						// second Esc is exactly that case — no report the reader
-						// decodes begins with ESC ESC.
+						// next one: deliver the interrupt and replay the byte.
+						// (ESC ESC never reaches here; the Meta-prefix check above
+						// claims it.)
 						if len(pendingEscape) == 2 && !startsEscapeSequence(pendingEscape) {
 							pendingEscape = pendingEscape[:0]
 							ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyEscapeInterrupt}
@@ -2193,6 +2230,24 @@ func readRawInputEvents(ctx context.Context, in *os.File, out io.Writer, tty raw
 						// No follow-up bytes within 60ms - bare Esc press
 						pendingEscape = pendingEscape[:0]
 						ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyEscapeInterrupt}
+					}
+				}
+				// The same 60ms wait for a possible Meta prefix: when nothing
+				// follows ESC ESC both Escs were bare presses; a lone ESC ESC [
+				// or ESC ESC O keeps the second Esc's sequence pending for its
+				// arrow letter.
+				if len(pendingEscape) >= 2 && pendingEscape[0] == 0x1b && pendingEscape[1] == 0x1b {
+					fd := int(in.Fd())
+					readable, _ := pollReadableInputFD(fd, 60)
+					if !readable {
+						if len(pendingEscape) == 2 {
+							pendingEscape = pendingEscape[:0]
+							ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyEscapeInterrupt}
+							ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyEscapeInterrupt}
+						} else {
+							pendingEscape = append(pendingEscape[:0], pendingEscape[1:]...)
+							ch <- inputEvent{kind: inputEventHotkey, hotkey: hotkeyEscapeInterrupt}
+						}
 					}
 				}
 
