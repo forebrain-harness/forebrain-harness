@@ -21,6 +21,11 @@ describe('SettingsWebToolsTab', () => {
         'agents.defaults.web_search.tavily.search_depth': 'basic',
         'agents.defaults.web_fetch.provider': '',
         'agents.defaults.web_fetch.allow_private_ip': false,
+        'agents.defaults.browser.enabled': true,
+        'agents.defaults.browser.approval': 'ask',
+        'agents.defaults.browser.profile': '',
+        'agents.defaults.browser.blocked_hosts': ['*.bank.com'],
+        'agents.defaults.browser.allow_evaluate': true,
       },
       secrets: { [TAVILY_KEY]: { set: true, last4: 'Y1s8' } },
       // claudeCodeAvailable: false — a machine without Claude Code, so the
@@ -42,7 +47,7 @@ describe('SettingsWebToolsTab', () => {
 
   it('draws the two groups with the provider choices in the prototype\'s words', async () => {
     const wrapper = await mountTab()
-    expect(wrapper.findAll('.settings-group h3').map((title) => title.text())).toEqual(['联网搜索', '网页抓取'])
+    expect(wrapper.findAll('.settings-group h3').map((title) => title.text())).toEqual(['联网搜索', '网页抓取', '浏览器'])
 
     const search = wrapper.find('[data-group="ws"]')
     const provider = search.find('[data-field="agents.defaults.web_search.provider"]')
@@ -115,6 +120,27 @@ describe('SettingsWebToolsTab', () => {
     const calls = vi.mocked(forebrainApi.saveSettings).mock.calls
     expect(calls[calls.length - 1]?.[0]).toEqual({ 'agents.defaults.web_search.tavily.search_depth': 'basic' })
     expect(calls[calls.length - 1]?.[1]).toEqual({})
+  })
+
+  it('draws the browser group: the switches, the ask/never approval and the blocked hosts', async () => {
+    const wrapper = await mountTab()
+    const browser = wrapper.find('[data-group="br"]')
+    expect(browser.find('[data-field="agents.defaults.browser.enabled"] [data-switch]').attributes('aria-checked')).toBe('true')
+    expect(browser.find('[data-field="agents.defaults.browser.allow_evaluate"] [data-switch]').attributes('aria-checked')).toBe('true')
+    // The approval is a two-way choice, and the stored "ask" is the one selected.
+    const approval = browser.find('[data-field="agents.defaults.browser.approval"]')
+    expect(approval.findAll('.settings-radio').map((row) => row.text())).toEqual(['每次询问', '从不询问'])
+    expect(approval.findAll('[role="radio"]').map((option) => option.attributes('aria-checked'))).toEqual(['true', 'false'])
+    // The block list keeps its entries, one editable row each.
+    expect(
+      (browser.find('[data-list="agents.defaults.browser.blocked_hosts"]').element as HTMLInputElement).value,
+    ).toBe('*.bank.com')
+
+    // Choosing never and saving sends the path the gateway registered.
+    await approval.findAll('[role="radio"]')[1].trigger('click')
+    await browser.find('[data-save="br"]').trigger('click')
+    await flushPromises()
+    expect(forebrainApi.saveSettings).toHaveBeenCalledWith({ 'agents.defaults.browser.approval': 'never' }, {})
   })
 
   it('draws 允许内网地址 as the warning switch the prototype draws', async () => {

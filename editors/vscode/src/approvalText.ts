@@ -126,7 +126,16 @@ const builtinHeadlines: Record<string, Headline> = {
   read: (_payload, l10n) => l10n.t('Forebrain wants to read this file'),
   apply_patch: (_payload, l10n) => l10n.t('Forebrain wants to apply a patch'),
   browser: (_payload, l10n) => l10n.t('Forebrain wants to read the browser'),
-  browser_act: (_payload, l10n) => l10n.t('Forebrain wants to act in your browser'),
+  // The page-changing browser tool says what it would do and where: the action
+  // is the call's own word (click, type, navigate) and the site is what a
+  // remembered approval would cover (plans 547/550).
+  browser_act: (payload, l10n) => {
+    const action = argText(payload, 'action');
+    const site = argText(payload, 'url');
+    if (action && site) return l10n.t('Forebrain wants to {0} in your browser on {1}', action, site);
+    if (action) return l10n.t('Forebrain wants to {0} in your browser', action);
+    return l10n.t('Forebrain wants to act in your browser');
+  },
   browser_evaluate: (_payload, l10n) => l10n.t('Forebrain wants to run JavaScript in the page'),
   web_fetch: (_payload, l10n) => l10n.t('Forebrain wants to fetch this page from the public web'),
   webfetch: (_payload, l10n) => l10n.t('Forebrain wants to fetch this page from the public web'),

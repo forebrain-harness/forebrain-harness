@@ -67,6 +67,37 @@ test('every built-in tool is announced by what it does; only a name that is neit
   assert.equal(approvalHeadline(pending({ toolName: 'mcp__github__create_issue', kind: 'mcp__github__create_issue' }), {}, l10n), 'Forebrain wants to call create_issue on github');
 });
 
+test('a browser action is announced by what it does and where, and its detail is the page', () => {
+  // browser_act: the action and the site, because the site is what a remembered
+  // approval covers (plans 547/550).
+  const act = { action: 'click', url: 'https://github.com/login', summary: 'click e12', rule_content: 'domain:github.com' };
+  assert.equal(
+    approvalHeadline(pending({ toolName: 'browser_act', kind: 'browser_act' }), act, l10n),
+    'Forebrain wants to click in your browser on https://github.com/login',
+  );
+  assert.equal(
+    approvalHeadline(pending({ toolName: 'browser_act', kind: 'browser_act' }), { action: 'tab_close' }, l10n),
+    'Forebrain wants to tab_close in your browser',
+  );
+  assert.equal(
+    approvalHeadline(pending({ toolName: 'browser_act', kind: 'browser_act' }), {}, l10n),
+    'Forebrain wants to act in your browser',
+  );
+  // The page is the detail line the engine put in permission_input.
+  assert.equal(approvalDetail('https://github.com/login', act), 'https://github.com/login');
+  // browser_evaluate asks about the JavaScript, and its detail is the expression.
+  assert.equal(
+    approvalHeadline(pending({ toolName: 'browser_evaluate', kind: 'browser_evaluate' }), { expression: 'document.title' }, l10n),
+    'Forebrain wants to run JavaScript in the page',
+  );
+  assert.equal(approvalDetail('document.title', { expression: 'document.title' }), 'document.title');
+  // Reading the browser never changes the page, and says so.
+  assert.equal(
+    approvalHeadline(pending({ toolName: 'browser', kind: 'browser' }), { action: 'snapshot' }, l10n),
+    'Forebrain wants to read the browser',
+  );
+});
+
 test('the detail is the command, the path or the page — never the call\'s own JSON', () => {
   assert.equal(approvalDetail('ls -la'), 'ls -la');
   assert.equal(approvalDetail('x'.repeat(500)).length, 200, 'a long input is cut to one line of it');

@@ -13,6 +13,7 @@ import type { ShellCardFile } from '@/composables/useChatStream'
 export type ApprovalFamily =
   | 'exit_plan_mode'        // already has its own card; forwarded, not redrawn
   | 'web_fetch'             // already shipped; copy untouched
+  | 'browser_act'           // one page-changing action on one site (plans 547/550)
   | 'web_search'
   | 'memory_note'
   | 'file_write'
@@ -131,6 +132,10 @@ export function approvalFamily(kind: string, payload: Record<string, unknown>): 
   if (k === 'shell') return 'shell'
   if (k === 'enter_plan_mode') return 'enter_plan_mode'
   if (k === 'web_fetch') return 'web_fetch'
+  // The browser's page-changing action asks about one action on one site, and
+  // the site is what the remember choice covers (pkg/safety/runtime.go's
+  // BrowserAct suggestion).
+  if (k === 'browser_act') return 'browser_act'
   // A publish asks one question about one skill (plan 425): its own family, so
   // the card says "publish" instead of the generic two-choice fallback.
   if (k === 'skill_publish') return 'skill_publish'
@@ -677,6 +682,17 @@ function familyFacts(family: ApprovalFamily, payload: Record<string, unknown>, a
     case 'protected_read': {
       return { family, facts: [String(payload.resolved_file_path ?? payload.file_path ?? '')] }
     }
+    case 'browser_act': {
+      // The same two lines the terminal's block writes (pkg/tui/overlays.go
+      // approvalBrowserActFacts): what the agent is about to do, and on which
+      // site — the site is what "don't ask again for <host>" would cover.
+      const facts: string[] = []
+      const action = String(payload.action ?? '').trim()
+      const site = String(payload.url ?? '').trim()
+      if (action) facts.push(t('chat.browserActionFact', { action }))
+      if (site) facts.push(t('chat.browserSiteFact', { site }))
+      return { family, facts }
+    }
     case 'web_fetch': {
       // The card's own question is drawn by the fetch gate; these are the two
       // facts the engine's payload adds on top, and each appears only when the
@@ -743,6 +759,8 @@ export function approvalQuestion(family: ApprovalFamily, kind: string, payload: 
       return t('chat.approvalProtectedReadQuestion')
     case 'web_fetch':
       return t('chat.webFetchQuestion')
+    case 'browser_act':
+      return t('chat.browserActQuestion')
     case 'exit_plan_mode':
       // The plan approval asks the one question it always asked, wherever it
       // is drawn — the dock where the input is, a subagent's fallback frame.

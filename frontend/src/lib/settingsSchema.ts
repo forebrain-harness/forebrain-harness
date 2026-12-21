@@ -140,6 +140,7 @@ export const APPROVAL_PRESETS: { value: string; labelKey: string; descriptionKey
 
 const WS = 'agents.defaults.web_search'
 const WF = 'agents.defaults.web_fetch'
+const BR = 'agents.defaults.browser'
 const TE = 'agents.defaults.token_estimate'
 const CI = 'agents.defaults.context_inject'
 const GR = 'agents.defaults.guardrails'
@@ -242,6 +243,27 @@ export const SETTINGS_FORMS: Record<string, SettingsGroup[]> = {
         }),
         field(`${WF}.deepseek.api_key`, 'secret', { secret: true, when: (d) => d[`${WF}.provider`] === 'deepseek' }),
         field(`${WF}.allow_private_ip`, 'bool', { def: false, warn: true }),
+      ],
+    },
+    {
+      // The browser tools drive the user's own Chrome through the Forebrain
+      // Browser extension (plans 547/550): one switch for the three tools, how
+      // page changes are approved, which connected Chrome profile answers, the
+      // sites the extension refuses, and the page-JavaScript switch.
+      id: 'br',
+      titleKey: 'settings.groupBrowser',
+      fields: [
+        field(`${BR}.enabled`, 'bool', { def: true }),
+        field(`${BR}.approval`, 'enum', {
+          def: 'ask',
+          options: [
+            { value: 'ask', labelKey: 'settings.enum.browserApprovalAsk' },
+            { value: 'never', labelKey: 'settings.enum.browserApprovalNever' },
+          ],
+        }),
+        field(`${BR}.profile`, 'text'),
+        field(`${BR}.blocked_hosts`, 'list', { addLabelKey: 'settings.addHost' }),
+        field(`${BR}.allow_evaluate`, 'bool', { def: true }),
       ],
     },
   ],

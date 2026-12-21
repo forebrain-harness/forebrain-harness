@@ -423,6 +423,18 @@ describe('approvalGates', () => {
     }).facts).toEqual(['Installing dependencies writes outside the project, so ask before doing it.'])
   })
 
+  it('asks a page-changing browser action about one action on one site', () => {
+    const payload = { action: 'click', url: 'https://github.com/login', summary: 'click e12', rule_content: 'domain:github.com' }
+    expect(approvalFamily('browser_act', payload)).toBe('browser_act')
+    const facts = approvalFacts('browser_act', payload)
+    expect(facts.family).toBe('browser_act')
+    expect(facts.facts).toEqual(['动作：click', '站点：https://github.com/login'])
+    expect(approvalQuestion('browser_act', 'browser_act', payload)).toBe('要让它在你的浏览器里执行这一步吗？')
+    // The read tool and the evaluate tool keep their own questions.
+    expect(approvalFamily('browser', {})).toBe('builtin_tool')
+    expect(approvalQuestion('builtin_tool', 'browser_evaluate', {})).toBe('要在页面里运行这段 JavaScript 吗？')
+  })
+
   it('adds the fetch\'s routing facts only when the payload carries them', () => {
     // A plain fetch says nothing extra: the card's own lines cover it.
     expect(approvalFacts('web_fetch', { url: 'https://example.org/page' }).facts).toEqual([])

@@ -599,10 +599,16 @@ export function usePendingActions(options: {
   }
 
   // What remembering this approval covers: prefix_rule_content is "domain:<host>"
-  // for a fetch, which is why the button that remembers it can state its scope.
-  function webFetchHost(a: ActionRow): string {
+  // for a fetch (and for a page-changing browser action, pkg/safety's
+  // BrowserAct suggestion), which is why the button that remembers it can
+  // state its scope.
+  function domainRuleHost(a: ActionRow): string {
     const rule = String(permissionSuggestionFromAction(a)?.prefixRuleContent ?? '').trim()
     return rule.toLowerCase().startsWith('domain:') ? rule.slice('domain:'.length) : ''
+  }
+
+  function webFetchHost(a: ActionRow): string {
+    return domainRuleHost(a)
   }
 
   // A decision button says what it does in its own family's verb — write,
@@ -620,6 +626,12 @@ export function usePendingActions(options: {
         const host = action ? webFetchHost(action) : ''
         if (host) return t('chat.webFetchRemember', { host })
       }
+    }
+    // A page-changing browser action remembers its site the same way: the
+    // engine's suggestion carries domain:<host>, so the button says so.
+    if (family === 'browser_act' && option.decision === 'accept_and_remember') {
+      const host = action ? domainRuleHost(action) : ''
+      if (host) return t('chat.browserActRemember', { host })
     }
     switch (option.decision) {
       case 'accept':
