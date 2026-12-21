@@ -3,8 +3,6 @@
 package browser
 
 import (
-	"time"
-
 	"golang.org/x/sys/windows"
 )
 
