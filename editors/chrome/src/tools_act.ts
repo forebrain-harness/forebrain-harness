@@ -249,6 +249,7 @@ function clickWith(refs: RefTables): ToolFn {
     } else {
       label = `(${x}, ${y})`;
     }
+    const before = await chrome.tabs.get(tabId).catch(() => null);
     if (!domClicked) {
       await attachFor(tabId);
       await input.clickAt(tabId, x, y, {
@@ -259,7 +260,11 @@ function clickWith(refs: RefTables): ToolFn {
     const adopted = await watchNewTabs(tabId, ctx.session, { windowMs: 700 });
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     const downloads = tab?.url ? await describeDownloads(tab.url) : [];
+    const after = await chrome.tabs.get(tabId).catch(() => null);
     const lines = [`Clicked ${label}${domClicked ? ' (through the DOM: force)' : ''}.`];
+    // A link that took the tab somewhere says so: the model has to know the
+    // page it was reading is gone.
+    if (after?.url && before?.url && after.url !== before.url) lines.push(`Navigated → ${after.url}`);
     if (adopted.length) lines.push(`The click opened tab(s) ${adopted.join(', ')} — they are in this conversation's group.`);
     if (downloads.length) lines.push(`A download started: ${downloads.join(', ')}.`);
     lines.push(await tabStateLine(tabId));
