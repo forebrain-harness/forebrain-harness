@@ -6241,6 +6241,18 @@ func TestEveryBuiltInToolHasAnApprovalTitle(t *testing.T) {
 		if got := approvalTitle(req); got == approvalFallbackTitle {
 			t.Errorf("built-in tool %q has no approval title: its panel would read %q", name, got)
 		}
+		// The engine builds its request with the canonical permission name
+		// (BrowserAct, WebFetch, ...), not the registered snake name, so the
+		// title table has to be reachable from either one (plan 555). This
+		// request carries no permission grant, so it reaches the title table
+		// rather than the grant-these-permissions question above.
+		canonical := safety.CanonicalToolName(name)
+		canonicalReq := turn.ToolApprovalRequest{
+			ToolName: name, PermissionToolName: canonical, ToolInputJSON: `{}`,
+		}
+		if got := approvalTitle(canonicalReq); got == approvalFallbackTitle {
+			t.Errorf("built-in tool %q has no approval title under its permission name %q: its panel would read %q", name, canonical, got)
+		}
 	}
 
 	_, thisFile, _, _ := runtime.Caller(0)
@@ -7270,6 +7282,46 @@ func TestApprovalOverlayWebFetchShowsThePageAsTheSubject(t *testing.T) {
 	}
 }
 
+// browser_act's card states the one action and the one site it is about, in
+// the main body rather than only behind ctrl+e; the gate payload's own
+// summary and rule keys stay out of it (plan 555).
+func TestApprovalOverlayBrowserActShowsActionAndSite(t *testing.T) {
+	req, _, _ := turn.BuildToolApprovalRequest(turn.ApprovalSource{
+		SessionID:  "s",
+		ToolName:   "browser_act",
+		ActionKind: "browser_act",
+		ToolInput: map[string]any{
+			"action":       "tab_open",
+			"url":          "https://example.com",
+			"summary":      "tab_open https://example.com",
+			"rule_content": "domain:example.com",
+		},
+	}, nil)
+	overlay := newApprovalOverlay(context.Background(), io.Discard, nil, req, nil)
+	lines, _ := overlay.buildApprovalContent(100)
+	plain := stripANSI(strings.Join(lines, "\n"))
+
+	for _, want := range []string{"Action: tab_open", "Site: https://example.com"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("browser_act overlay missing %q:\n%s", want, plain)
+		}
+	}
+	for _, forbidden := range []string{"Rule content:", "Summary:"} {
+		if strings.Contains(plain, forbidden) {
+			t.Fatalf("browser_act overlay must not show %q:\n%s", forbidden, plain)
+		}
+	}
+
+	overlay.showExplain = true
+	lines, _ = overlay.buildApprovalContent(100)
+	plain = stripANSI(strings.Join(lines, "\n"))
+	for _, want := range []string{"Action: tab_open", "Site: https://example.com"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("browser_act explain pane missing %q:\n%s", want, plain)
+		}
+	}
+}
+
 func TestApprovalOverlayWebFetchShowsALongURLEntirelyWithoutEllipsis(t *testing.T) {
 	url := "https://example.com/docs/2026/very-long-path-segment-without-spaces-that-exceeds-the-overlay-width/and-more/segments?query=1"
 	req := turn.ToolApprovalRequest{
@@ -8217,6 +8269,36 @@ func TestApprovalOverlay_WebFetchRemembersTheHost(t *testing.T) {
 		t.Fatalf("webfetch decision = %#v", decision)
 	}
 	if msg, ok := approvalConfirmationText(req, decision); !ok || msg != "You approved forebrain to always fetch example.com" {
+		t.Fatalf("confirmation = %q (%v)", msg, ok)
+	}
+}
+
+// Remembering a browser_act is remembering a site the agent may act on, not a
+// page the terminal fetched: the confirmation says so (plan 555).
+func TestApprovalOverlay_BrowserActRemembersTheSite(t *testing.T) {
+	req, _, _ := turn.BuildToolApprovalRequest(turn.ApprovalSource{
+		SessionID:  "s",
+		ToolName:   "browser_act",
+		ActionKind: "browser_act",
+		ToolInput: map[string]any{
+			"action":       "tab_open",
+			"url":          "https://example.com",
+			"summary":      "tab_open https://example.com",
+			"rule_content": "domain:example.com",
+		},
+	}, nil)
+	choices := buildOverlayChoices(req, 0)
+	if len(choices) != 3 || choices[1].label != "Yes, and don't ask again for `example.com`" {
+		t.Fatalf("browser_act choices = %#v", choices)
+	}
+	overlay := &approvalOverlay{out: io.Discard, req: req, options: choices, cursor: 1}
+	decision := overlay.commit()
+	if decision.Update == nil || len(decision.Update.Rules) != 1 ||
+		decision.Update.Rules[0].RuleContent != "domain:example.com" ||
+		decision.Update.Destination != safety.DestinationLocalSettings {
+		t.Fatalf("browser_act decision = %#v", decision)
+	}
+	if msg, ok := approvalConfirmationText(req, decision); !ok || msg != "You approved forebrain to always act on example.com" {
 		t.Fatalf("confirmation = %q (%v)", msg, ok)
 	}
 }
@@ -10059,5 +10141,33 @@ func TestApprovalQuestionForBrowserKinds(t *testing.T) {
 	rule, _, prefixMode := overlayRuleContent(req)
 	if rule != "domain:github.com" || !prefixMode {
 		t.Fatalf("overlayRuleContent = (%q, %v), want the domain prefix rule", rule, prefixMode)
+	}
+}
+
+// The request the engine builds carries the tool's canonical permission name
+// (BrowserAct, BrowserEvaluate, WebFetch, WebSearch), while the title table is
+// keyed by the registered snake name: the card must still ask its own question
+// rather than the generic "Allow this call?" (plan 555).
+func TestApprovalTitleWithCanonicalPermissionToolName(t *testing.T) {
+	for _, tc := range []struct {
+		tool  string
+		input map[string]any
+		perm  string
+		title string
+	}{
+		{"browser_act", map[string]any{"action": "tab_open", "url": "https://example.com"}, "BrowserAct", "Let the agent do this in your browser?"},
+		{"browser_evaluate", map[string]any{"expression": "document.title"}, "BrowserEvaluate", "Run this JavaScript in the page?"},
+		{"web_fetch", map[string]any{"url": "https://example.com"}, "WebFetch", "Fetch this page from the public web?"},
+		{"web_search", map[string]any{"query": "forebrain"}, "WebSearch", "Search the public web?"},
+	} {
+		req, _, _ := turn.BuildToolApprovalRequest(turn.ApprovalSource{
+			SessionID: "s", ToolName: tc.tool, ActionKind: tc.tool, ToolInput: tc.input,
+		}, nil)
+		if req.PermissionToolName != tc.perm {
+			t.Fatalf("BuildToolApprovalRequest(%s) PermissionToolName = %q, want %q", tc.tool, req.PermissionToolName, tc.perm)
+		}
+		if got := approvalTitle(req); got != tc.title {
+			t.Errorf("approvalTitle(%s) = %q, want %q", tc.tool, got, tc.title)
+		}
 	}
 }

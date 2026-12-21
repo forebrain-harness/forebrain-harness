@@ -673,6 +673,17 @@ func (o *approvalOverlay) buildApprovalContent(width int) ([]string, int) {
 	} else if isApprovalWebFetch(o.req) {
 		writeLine("Would you like me to fetch this page from the public web?")
 		writeLine("  %s", approvalWebFetchURL(o.req))
+	} else if isApprovalBrowserAct(o.req) {
+		// The question the title asks is about one action on one site: those
+		// are the facts the reader answers with, not the gate payload's own
+		// rule and summary keys (plan 555).
+		action, site := approvalBrowserActFacts(o.req)
+		if action != "" {
+			writeLine("Action: %s", action)
+		}
+		if site != "" {
+			writeLine("Site: %s", site)
+		}
 	} else if isApprovalRetrieveOutput(o.req) {
 		for _, detail := range retrieveOutputApprovalDetails(o.req) {
 			writeLine("%s", detail)
@@ -2016,8 +2027,18 @@ func approvalTitle(req turn.ToolApprovalRequest) string {
 			return "Call " + strings.Join(parts[2:], "__") + " on " + parts[1] + "?"
 		}
 	}
-	if title, ok := builtinApprovalTitle(tool, approvalInput(req)); ok {
+	payload := approvalInput(req)
+	if title, ok := builtinApprovalTitle(tool, payload); ok {
 		return title
+	}
+	// The engine builds its request with the tool's canonical permission name
+	// ("BrowserAct", "WebFetch", "Agent"), while the table is keyed by the
+	// registered snake name the call carries: retry with that name before
+	// settling for the generic question (plan 555).
+	if registered := strings.ToLower(strings.TrimSpace(req.ToolName)); registered != tool {
+		if title, ok := builtinApprovalTitle(registered, payload); ok {
+			return title
+		}
 	}
 	// Not a built-in tool and not an MCP call: nothing is known of it but
 	// that it wants a yes. TestEveryBuiltInToolHasAnApprovalTitle keeps
