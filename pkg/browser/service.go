@@ -416,8 +416,7 @@ func (s *Service) Status() ServiceStatus {
 // the extension when nothing is connected, which profiles are connected when
 // the selection was ambiguous.
 func (s *Service) notConnected(profiles []string, want string) *Error {
-	extensionDir := filepath.Join(s.home(), "browser-extension")
-	message := fmt.Sprintf("browser extension not connected to this forebrain process: run `forebrain browser install`, load %s in chrome://extensions (Developer mode → Load unpacked), then retry", extensionDir)
+	message := NotConnectedMessage(s.home())
 	hint := ""
 	switch {
 	case len(profiles) == 0:
@@ -472,6 +471,19 @@ func (s *Service) pickConn(profile string) (*serviceConn, *Error) {
 		return conns[0], nil
 	}
 	return nil, s.notConnected(profiles, "")
+}
+
+// NotConnectedMessage is the sentence every "the extension is not connected"
+// answer carries, whichever end produced it (plan 547): the host relay, the
+// tool layer on a Runner with no bridge at all, and the service. home may be
+// empty when the caller does not know it, and the extension directory is then
+// named generically.
+func NotConnectedMessage(home string) string {
+	dir := "<home>/browser-extension"
+	if h := strings.TrimSpace(home); h != "" {
+		dir = filepath.Join(h, "browser-extension")
+	}
+	return fmt.Sprintf("browser extension not connected to this forebrain process: run `forebrain browser install`, load %s in chrome://extensions (Developer mode → Load unpacked), then retry", dir)
 }
 
 // Call sends one request to the extension and waits for its answer. The

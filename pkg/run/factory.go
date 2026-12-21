@@ -44,7 +44,7 @@ func (f Factory) NewIsolatedRunner(label string) *Runner {
 	var subagentExecutor = f.ownerSubagentExecutor()
 	var control = f.ownerControl()
 	codeIntel, codeIntelControl, codeIntelTool := f.ownerCodeIntel()
-	deps := &Deps{Home: f.Home, AgentName: f.AgentName, WorkspaceRoot: f.workspaceRoot(), StateDir: filepath.Join(root, dir), Actions: actions, MCPServers: f.ownerMCPServers(), MCPProject: f.ownerMCPProject(), MemoryStore: f.MemoryStore, SessionStore: sessionStore, RunRT: runRT, ProjectKey: f.projectKey(), ProjectRoot: f.projectRoot(), CodeIntel: codeIntel, CodeIntelControl: codeIntelControl, CodeIntelTool: codeIntelTool}
+	deps := &Deps{Home: f.Home, AgentName: f.AgentName, WorkspaceRoot: f.workspaceRoot(), StateDir: filepath.Join(root, dir), Actions: actions, MCPServers: f.ownerMCPServers(), MCPProject: f.ownerMCPProject(), MemoryStore: f.MemoryStore, SessionStore: sessionStore, RunRT: runRT, ProjectKey: f.projectKey(), ProjectRoot: f.projectRoot(), CodeIntel: codeIntel, CodeIntelControl: codeIntelControl, CodeIntelTool: codeIntelTool, Browser: f.ownerBrowser()}
 	deps.SetConfig(f.AppCfg)
 	return &Runner{Deps: deps, SubagentExecutor: subagentExecutor, Control: control, FileResolver: f.ownerFileResolver()}
 }
@@ -220,6 +220,17 @@ func (f Factory) peerDirectory() PeerDirectory {
 func (f Factory) peerDisplay() PeerDisplay {
 	if f.Owner != nil && f.Owner.Deps != nil && f.Owner.PeerDisplay != nil {
 		return f.Owner.PeerDisplay
+	}
+	return nil
+}
+
+// ownerBrowser hands a subagent the process's browser bridge: a subagent works
+// in the same browser the primary agent does (the tab group is the
+// conversation's), and a nil port (a Runner assembled without one) must stay
+// nil rather than become a nil-interface call in the child.
+func (f Factory) ownerBrowser() BrowserBridge {
+	if f.Owner != nil && f.Owner.Deps != nil && f.Owner.Browser != nil {
+		return f.Owner.Browser
 	}
 	return nil
 }

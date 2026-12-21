@@ -98,6 +98,11 @@ type Deps struct {
 	// (stampFilePartEstimate). Nil on a Runner assembled without one; its
 	// PDFs are then estimated by the conservative bound.
 	PageCount func(path string, data []byte) (int, error)
+	// Browser is this process's bridge to the Forebrain browser extension
+	// (plans 547/550): nil on a Runner assembled without one, and every
+	// browser tool then answers the not-connected error. Installed by the
+	// composition root's StartBrowser, like Peers.
+	Browser BrowserBridge
 	// MCPResolve re-resolves this Runner's effective MCP list from the
 	// configuration and the project files on disk. Composition supplies it:
 	// pkg/process is the one place that knows the three scope layers, the
@@ -1358,6 +1363,7 @@ func (r *Runner) loadLocked(candidate *appcfg.AgentLLMProviderConfig, sessionOpe
 	_ = tool.RegisterDefaultTools(a, r.tools, rt)
 	_ = RegisterSkillTool(a, r.tools)
 	_ = RegisterCaptureTool(a, r.tools, r)
+	_ = RegisterBrowserTools(a, r.tools, r)
 	_ = RegisterSubagentTool(a, r.subagentFactory())
 	// This agent's workspace skills and its trusted project skill root are
 	// listed in the catalog; the user, ~/.agents, ~/.claude, ~/.codex and system
