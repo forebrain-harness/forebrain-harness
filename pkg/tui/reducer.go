@@ -5851,12 +5851,15 @@ func (r *Renderer) paintViewportLocked() {
 	// The paint's own slice, not the previous one scrubbed in place: a kept
 	// screen still answers events against the tokens it drew.
 	r.vpHistoryProgress = historyProgress
-	// The session-anchor rail (plan 549): one tick on the right-padding column
-	// of each on-screen prompt card, addressed with a CUP exactly like the
-	// floating jump control, so the transcript keeps its width and wrapping.
-	// Two anchors are the minimum for a rail to help; a short body or a very
-	// narrow history region leaves it off. The active tick is the highlighted
-	// anchor — the navigation cursor when one is set, else the reading line.
+	// The session-anchor rail (plan 549): a window of ticks on the
+	// right-padding column, one per anchor near the reader, addressed with a
+	// CUP exactly like the floating jump control, so the transcript keeps its
+	// width and wrapping. The window is centred on the highlighted anchor —
+	// the navigation cursor when one is set, else the reading line — and is
+	// centred vertically in the body, so a long session keeps its rail even
+	// when no prompt card is on screen. Two anchors are the minimum for a
+	// rail to help; a short body or a very narrow history region leaves it
+	// off.
 	railCol := rowWidth - 1
 	railOn := len(anchors) >= 2 && bodyHeight >= 8 && rowWidth >= 30
 	highlighted := r.highlightedAnchorLocked()
@@ -5866,27 +5869,21 @@ func (r *Renderer) paintViewportLocked() {
 	}
 	var anchorHits []shownAnchor
 	if railOn {
-		for i, a := range anchors {
-			screenRow := a.row - vr.firstRow
-			if screenRow < 0 || screenRow >= bodyHeight {
-				continue
-			}
+		for _, slot := range anchorRailSlots(len(anchors), highlighted, bodyHeight) {
 			glyph, color := "▏", "245"
 			switch {
-			case i == hoverAnchor && i == highlighted:
+			case slot.index == hoverAnchor && slot.index == highlighted:
 				glyph, color = "█", "141"
-			case i == hoverAnchor:
+			case slot.index == hoverAnchor:
 				glyph, color = "█", "255"
-			case i == highlighted:
+			case slot.index == highlighted:
 				glyph, color = "▌", "141"
 			}
-			rows[screenRow] += fmt.Sprintf("\x1b[%d;%dH\x1b[38;5;%sm%s\x1b[0m", screenRow+1, railCol+1, color, glyph)
-			hit := shownAnchor{index: i, span: screenSpan{row: screenRow, startCol: railCol - 1, endCol: railCol + 1}}
-			if n := len(anchorHits); n > 0 && anchorHits[n-1].span.row == screenRow {
-				anchorHits[n-1] = hit // two anchors on one row: the later keeps the tick
-				continue
-			}
-			anchorHits = append(anchorHits, hit)
+			rows[slot.row] += fmt.Sprintf("\x1b[%d;%dH\x1b[38;5;%sm%s\x1b[0m", slot.row+1, railCol+1, color, glyph)
+			anchorHits = append(anchorHits, shownAnchor{
+				index: slot.index,
+				span:  screenSpan{row: slot.row, startCol: railCol - 1, endCol: railCol + 1},
+			})
 		}
 	}
 	r.vpAnchorHits = anchorHits

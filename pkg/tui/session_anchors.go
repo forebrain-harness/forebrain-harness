@@ -44,6 +44,58 @@ func (s shownScreen) anchorAt(col, row int) int {
 	return -1
 }
 
+// anchorRailPitch is the body rows between two rail ticks: one blank row
+// keeps the ticks readable as a rail rather than a solid edge.
+const anchorRailPitch = 2
+
+// anchorRailSlot is one anchor the paint puts on the rail and the body row
+// its tick sits on.
+type anchorRailSlot struct {
+	index int
+	row   int
+}
+
+// anchorRailSlots lays out the rail's window of ticks for a body of
+// bodyHeight rows: up to bodyHeight/anchorRailPitch ticks, a window over the
+// anchor list centred on the highlighted anchor and clamped to the list's
+// ends, with the window itself centred vertically in the body. The rail is a
+// fixed list of the anchors near the reader — not a tick at each card's
+// transcript row — so a long session keeps its rail even while every prompt
+// card is scrolled off screen. nil when there are no anchors or the body
+// cannot hold one tick.
+func anchorRailSlots(total, highlighted, bodyHeight int) []anchorRailSlot {
+	if total < 1 || bodyHeight < 1 {
+		return nil
+	}
+	most := bodyHeight / anchorRailPitch
+	if most < 1 {
+		most = 1
+	}
+	if most > total {
+		most = total
+	}
+	if highlighted < 0 || highlighted >= total {
+		highlighted = 0
+	}
+	first := highlighted - (most-1)/2
+	if first < 0 {
+		first = 0
+	}
+	if first > total-most {
+		first = total - most
+	}
+	span := (most-1)*anchorRailPitch + 1
+	top := (bodyHeight - span) / 2
+	if top < 0 {
+		top = 0
+	}
+	slots := make([]anchorRailSlot, most)
+	for i := range slots {
+		slots[i] = anchorRailSlot{index: first + i, row: top + i*anchorRailPitch}
+	}
+	return slots
+}
+
 // anchorsFromView lists the view's anchors in transcript order, carrying only
 // the layout facts (block id, start row, row count) — cheap enough for the
 // paint path: one pass over the blocks and one map over the render's spans,

@@ -245,9 +245,10 @@ func draftComposer(r *Renderer) {
 	r.RenderComposerState(ComposerRenderState{Text: "draft", Cursor: &cursor})
 }
 
-// TestSessionAnchorRailPaintsTicks pins the rail: one tick per on-screen
-// anchor on the history region's right edge, the hit span two cells wide, the
-// active one ▌ and the rest ▏, and no CUP on any row without a tick.
+// TestSessionAnchorRailPaintsTicks pins the rail: one tick per anchor in the
+// rail's window at a fixed pitch, vertically centred in the body, two cells
+// wide for the hit span at the history region's right edge, the active one ▌
+// and the rest ▏, and no CUP on any row without a tick.
 func TestSessionAnchorRailPaintsTicks(t *testing.T) {
 	r := newPlanDrawerScreen(t, 120, 40)
 	draftComposer(r)
@@ -260,12 +261,17 @@ func TestSessionAnchorRailPaintsTicks(t *testing.T) {
 	if len(r.vpAnchorHits) != 3 {
 		t.Fatalf("rail ticks on screen = %d, want 3: %+v", len(r.vpAnchorHits), r.vpAnchorHits)
 	}
-	for _, hit := range r.vpAnchorHits {
+	span := (3-1)*anchorRailPitch + 1
+	top := (r.vpBodyHeight - span) / 2
+	for i, hit := range r.vpAnchorHits {
+		if hit.index != i {
+			t.Fatalf("hit %d index = %d, want %d", i, hit.index, i)
+		}
+		if want := top + i*anchorRailPitch; hit.span.row != want {
+			t.Fatalf("hit %d row = %d, want the centred rail row %d", hit.index, hit.span.row, want)
+		}
 		if hit.span.startCol != 118 || hit.span.endCol != 120 {
 			t.Fatalf("hit %d span = %+v, want cols [118,120)", hit.index, hit.span)
-		}
-		if want := r.vpAnchors[hit.index].row - r.vpLastRender.firstRow; hit.span.row != want {
-			t.Fatalf("hit %d row = %d, want %d", hit.index, hit.span.row, want)
 		}
 		painted := r.vpPainted[hit.span.row]
 		if !strings.Contains(painted, fmt.Sprintf("\x1b[%d;120H", hit.span.row+1)) {
@@ -363,40 +369,161 @@ func TestSessionAnchorRailActiveFollowsReadingLine(t *testing.T) {
 	}
 }
 
-// TestSessionAnchorRailSkipsOffscreenAnchors pins that only the anchors whose
-// cards are on screen get a tick and a hit.
-func TestSessionAnchorRailSkipsOffscreenAnchors(t *testing.T) {
+// TestAnchorRailSlots pins the rail's layout: a window of at most
+// bodyHeight/anchorRailPitch anchors, centred on the highlighted one and
+// clamped to the list's ends, the ticks themselves centred vertically in the
+// body at a fixed pitch.
+func TestAnchorRailSlots(t *testing.T) {
+	indices := func(slots []anchorRailSlot) []int {
+		out := make([]int, len(slots))
+		for i, s := range slots {
+			out[i] = s.index
+		}
+		return out
+	}
+	rows := func(slots []anchorRailSlot) []int {
+		out := make([]int, len(slots))
+		for i, s := range slots {
+			out[i] = s.row
+		}
+		return out
+	}
+	equal := func(name string, got, want []int) {
+		t.Helper()
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("%s = %v, want %v", name, got, want)
+		}
+	}
+
+	// Fewer anchors than the body can hold: all of them, centred as a block.
+	few := anchorRailSlots(3, 1, 35)
+	equal("few indices", indices(few), []int{0, 1, 2})
+	equal("few rows", rows(few), []int{15, 17, 19})
+
+	// More anchors than fit: a centred window, clamped at both ends.
+	many := anchorRailSlots(40, 20, 20)
+	if len(many) != 10 {
+		t.Fatalf("many slots = %d, want 10 (body 20 / pitch %d)", len(many), anchorRailPitch)
+	}
+	equal("many indices", indices(many), []int{16, 17, 18, 19, 20, 21, 22, 23, 24, 25})
+	equal("many rows", rows(many), []int{0, 2, 4, 6, 8, 10, 12, 14, 16, 18})
+	equal("first indices", indices(anchorRailSlots(40, 0, 20)), []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9})
+	equal("last indices", indices(anchorRailSlots(40, 39, 20)), []int{30, 31, 32, 33, 34, 35, 36, 37, 38, 39})
+
+	// Degenerate bodies and lists.
+	if got := anchorRailSlots(0, 0, 40); len(got) != 0 {
+		t.Fatalf("no anchors gave slots %+v", got)
+	}
+	one := anchorRailSlots(5, 2, 1)
+	if len(one) != 1 || one[0].index != 2 || one[0].row != 0 {
+		t.Fatalf("body 1 slots = %+v, want one slot at row 0 for anchor 2", one)
+	}
+	if got := anchorRailSlots(5, 2, 0); len(got) != 0 {
+		t.Fatalf("body 0 gave slots %+v", got)
+	}
+}
+
+// TestSessionAnchorRailStaysVisibleInALongSession pins the long-session
+// contract: the rail still shows a window of ticks when every prompt card is
+// scrolled off screen, the newest anchor is lit while the reading line sits
+// below all of them, and clicking an older tick jumps to its off-screen
+// anchor. A tick drawn only beside an on-screen prompt card would leave a
+// long session with no rail at all, or one tick beside the message already in
+// view.
+func TestSessionAnchorRailStaysVisibleInALongSession(t *testing.T) {
 	r := newPlanDrawerScreen(t, 120, 40)
 	draftComposer(r)
-	for i := 0; i < 12; i++ {
-		appendAnchorTurn(r, fmt.Sprintf("第%d条 提问", i+1), 10)
+	for i := 0; i < 10; i++ {
+		appendAnchorTurn(r, fmt.Sprintf("第%d条 提问", i+1), 8)
 	}
-	r.ViewportScroll(-60)
-	if len(r.vpAnchors) != 12 {
-		t.Fatalf("anchors = %d, want 12", len(r.vpAnchors))
+	appendAnchorTurn(r, "最后一条 提问", 60)
+	r.ViewportScroll(1000)
+	if len(r.vpAnchors) != 11 {
+		t.Fatalf("anchors = %d, want 11", len(r.vpAnchors))
 	}
-	if len(r.vpAnchorHits) == 0 || len(r.vpAnchorHits) >= len(r.vpAnchors) {
-		t.Fatalf("hits = %+v, want only the on-screen anchors", r.vpAnchorHits)
+	for i, a := range r.vpAnchors {
+		if screen := a.row - r.vpLastRender.firstRow; screen >= 0 && screen < r.vpBodyHeight {
+			t.Fatalf("fixture: anchor %d card starts on screen at row %d; want all off screen", i, screen)
+		}
 	}
-	seen := map[int]bool{}
-	for _, hit := range r.vpAnchorHits {
-		if hit.index < 0 || hit.index >= len(r.vpAnchors) {
-			t.Fatalf("hit index %d out of range", hit.index)
-		}
-		if hit.span.row < 0 || hit.span.row >= r.vpBodyHeight {
-			t.Fatalf("hit %d row %d is off the body [0,%d)", hit.index, hit.span.row, r.vpBodyHeight)
-		}
-		if want := r.vpAnchors[hit.index].row - r.vpLastRender.firstRow; hit.span.row != want {
-			t.Fatalf("hit %d row = %d, want %d", hit.index, hit.span.row, want)
-		}
-		seen[hit.index] = true
+	if len(r.vpAnchorHits) != len(r.vpAnchors) {
+		t.Fatalf("rail ticks = %d, want all %d anchors (anchors %+v)", len(r.vpAnchorHits), len(r.vpAnchors), r.vpAnchors)
 	}
-	for i := range r.vpAnchors {
-		row := r.vpAnchors[i].row - r.vpLastRender.firstRow
-		onScreen := row >= 0 && row < r.vpBodyHeight
-		if onScreen != seen[i] {
-			t.Fatalf("anchor %d on screen=%v (row %d), hit=%v", i, onScreen, row, seen[i])
+	last := len(r.vpAnchors) - 1
+	if r.highlightedAnchorLocked() != last {
+		t.Fatalf("highlighted anchor = %d, want the newest %d", r.highlightedAnchorLocked(), last)
+	}
+	if row := anchorHitFor(t, r, last).span.row; !strings.Contains(r.vpPainted[row], "▌") {
+		t.Fatalf("newest anchor tick is not ▌: %q", r.vpPainted[row])
+	}
+	older := r.vpAnchorHits[0].index
+	if older >= last {
+		t.Fatalf("rail window = %+v, want earlier anchors before the newest", r.vpAnchorHits)
+	}
+	if !r.ViewportClickToggle(119, r.vpAnchorHits[0].span.row) {
+		t.Fatal("clicking a rail tick did not move the view")
+	}
+	if r.vpAnchorCursor != older {
+		t.Fatalf("cursor = %d, want the clicked anchor %d", r.vpAnchorCursor, older)
+	}
+	if screen := r.vpAnchors[older].row - r.vpLastRender.firstRow; screen < 0 || screen >= r.vpBodyHeight {
+		t.Fatalf("the clicked anchor card is not on screen after the jump: row %d", screen)
+	}
+}
+
+// TestSessionAnchorRailWindowFollowsTheHighlightedAnchor pins the window when
+// the anchors outnumber the ticks the body holds: it is a window of the list
+// centred on the highlighted anchor, clamped at both ends, and it follows the
+// navigation cursor as the anchors are stepped.
+func TestSessionAnchorRailWindowFollowsTheHighlightedAnchor(t *testing.T) {
+	r := newPlanDrawerScreen(t, 120, 40)
+	draftComposer(r)
+	for i := 0; i < 30; i++ {
+		appendAnchorTurn(r, fmt.Sprintf("第%d条 提问", i+1), 6)
+	}
+	most := r.vpBodyHeight / anchorRailPitch
+	if len(r.vpAnchors) <= most {
+		t.Fatalf("fixture: anchors %d <= window capacity %d", len(r.vpAnchors), most)
+	}
+	windowIndices := func() []int {
+		out := make([]int, len(r.vpAnchorHits))
+		for i, hit := range r.vpAnchorHits {
+			out[i] = hit.index
 		}
+		return out
+	}
+
+	r.ViewportJumpToAnchor(0)
+	if got, want := windowIndices(), func() []int {
+		out := make([]int, most)
+		for i := range out {
+			out[i] = i
+		}
+		return out
+	}(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("window at anchor 0 = %v, want %v", got, want)
+	}
+
+	r.ViewportJumpToAnchor(10)
+	want := make([]int, most)
+	for i := range want {
+		want[i] = 10 - (most-1)/2 + i
+	}
+	if got := windowIndices(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("window at anchor 10 = %v, want %v", got, want)
+	}
+	if row := anchorHitFor(t, r, 10).span.row; !strings.Contains(r.vpPainted[row], "▌") {
+		t.Fatalf("highlighted anchor 10 is not ▌: %q", r.vpPainted[row])
+	}
+
+	last := len(r.vpAnchors) - 1
+	r.ViewportJumpToAnchor(last)
+	want = make([]int, most)
+	for i := range want {
+		want[i] = last - most + 1 + i
+	}
+	if got := windowIndices(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("window at the last anchor = %v, want %v", got, want)
 	}
 }
 
