@@ -179,6 +179,11 @@ var fanOutBudgets = map[string]fanOutBudget{
 	// peer is the protocol library: the standard library plus x/sys, uuid and
 	// x/text (NFKC), and not one pkg/... import — see packageLayer.
 	"peer": {current: 0, target: 0},
+	// browser is the browser bridge's local half (plan 547): the protocol, the
+	// endpoint and records, the native-messaging host relay and the installer.
+	// Like peer it imports no pkg/... package — pkg/process starts it and
+	// pkg/run calls it.
+	"browser": {current: 0, target: 0},
 
 	// The tool layer gained pkg/pdf as a deliberate direct dependency: read_file
 	// hands the model the pixels of a PDF's pages, so the renderer is an
@@ -217,7 +222,10 @@ var fanOutBudgets = map[string]fanOutBudget{
 
 	"session": {current: 6, target: 6},
 	"turn":    {current: 12, target: 12},
-	"run":     {current: 14, target: 12}, // over by two
+	// 14 → 15 with plan 547: pkg/run imports pkg/browser for the three browser
+	// tools' bridge port (BrowserBridge), the same shape Peers already had.
+	// The owner raised this ceiling on 2026-12-20.
+	"run": {current: 15, target: 12}, // over by three
 	// The card layer (plan 521C) reaches exactly its one Layer-2 input: the
 	// facts and the display vocabulary pkg/tool owns (its payload types ride
 	// inside tool's own event types). Its consumers hold it behind
@@ -238,7 +246,10 @@ var fanOutBudgets = map[string]fanOutBudget{
 	// its pages — because pkg/run may not import pkg/pdf and every other
 	// host sits at its measured maximum. The owner raised this one ceiling
 	// from 20 to 21 on 2026-12-06; it may not grow again without the owner.
-	"process": {current: 21, target: -1}, // §3.7 sets no limit for the composition root
+	// 21 → 22 with plan 547: the composition root is the only place that can
+	// start the per-process browser bridge (pkg/browser), for the same reason
+	// it owns the peer protocol. The owner raised this ceiling on 2026-12-20.
+	"process": {current: 22, target: -1}, // §3.7 sets no limit for the composition root
 
 	// The P4–P7 gap. Both may import only process, turn, event, config, llm
 	// and channel; both currently reach twenty. TUI is at twenty: /migrate is
@@ -396,6 +407,12 @@ var packageLayer = map[string]int{
 	// reads and imports no pkg/... package at all: pkg/process is the only
 	// importer, and it reaches the protocol through this library.
 	"peer": 1,
+	// pkg/browser is the browser bridge's local IPC layer (plan 547): the
+	// protocol the Chrome extension speaks, the per-process endpoint and
+	// registration records, the native-messaging host relay and the installer.
+	// It imports no pkg/... package; pkg/process starts it and pkg/run imports
+	// it directly.
+	"browser": 1,
 	// pkg/pdf renders PDF pages to images for the tool layer to hand the model.
 	// It imports pkg/llm for the shared asset-location contract (llm.AssetsDir)
 	// that resolves the packaged fonts' fallback directory, and the tool layer

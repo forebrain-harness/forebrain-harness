@@ -1,5 +1,10 @@
-// Tool-facing settings: web search, web fetch, token estimation, context injection.
+// Tool-facing settings: web search, web fetch, browser, token estimation, context injection.
 package config
+
+import (
+	"fmt"
+	"strings"
+)
 
 type WebSearchTavily struct {
 	APIKey      string `yaml:"api_key,omitempty" json:"api_key"`
@@ -150,4 +155,94 @@ func (c ContextInjectConfig) MaxPreHookRulesCharsOr(defaultN int) int {
 		return c.MaxPreHookRulesChars
 	}
 	return defaultN
+}
+
+// BrowserConfig holds operator-controlled settings for the browser tools
+// (browser, browser_act, browser_evaluate), which drive the user's own Chrome
+// through the Forebrain browser extension (plans 547/550).
+type BrowserConfig struct {
+	// Enabled turns the three tools off as a unit (they then refuse with a
+	// message naming this key). Default true.
+	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	// Approval is "ask" (page-changing browser_act actions ask once per site,
+	// remembered as domain:<host>) or "never" (MiniMax-style: the user watches
+	// the tab group; browser_evaluate still asks). Default "ask".
+	Approval string `yaml:"approval,omitempty" json:"approval"`
+	// Profile picks one connected Chrome profile when several run the
+	// extension. Empty = the only connection.
+	Profile string `yaml:"profile,omitempty" json:"profile"`
+	// BlockedHosts refuses these hosts before anything reaches the browser
+	// (exact host or "*.example.com").
+	BlockedHosts []string `yaml:"blocked_hosts,omitempty" json:"blocked_hosts"`
+	// AllowEvaluate false disables browser_evaluate. Default true.
+	AllowEvaluate *bool `yaml:"allow_evaluate,omitempty" json:"allow_evaluate,omitempty"`
+}
+
+// Browser approval modes.
+const (
+	BrowserApprovalAsk   = "ask"
+	BrowserApprovalNever = "never"
+)
+
+// EnabledOrDefault resolves the browser tools' unit switch (nil → true).
+func (b BrowserConfig) EnabledOrDefault() bool {
+	if b.Enabled == nil {
+		return true
+	}
+	return *b.Enabled
+}
+
+// AllowEvaluateOrDefault resolves the browser_evaluate switch (nil → true).
+func (b BrowserConfig) AllowEvaluateOrDefault() bool {
+	if b.AllowEvaluate == nil {
+		return true
+	}
+	return *b.AllowEvaluate
+}
+
+// ApprovalOrDefault resolves the browser_act approval mode ("" → "ask").
+func (b BrowserConfig) ApprovalOrDefault() string {
+	if strings.EqualFold(strings.TrimSpace(b.Approval), BrowserApprovalNever) {
+		return BrowserApprovalNever
+	}
+	return BrowserApprovalAsk
+}
+
+// Validate rejects an approval mode other than ask or never and a blocked-host
+// entry that is not a host pattern (exact host or a leading "*." wildcard).
+func (b BrowserConfig) Validate() error {
+	switch strings.ToLower(strings.TrimSpace(b.Approval)) {
+	case "", BrowserApprovalAsk, BrowserApprovalNever:
+	default:
+		return fmt.Errorf("agents.defaults.browser.approval: must be ask or never")
+	}
+	for _, pattern := range b.BlockedHosts {
+		if err := validateBrowserHostPattern(pattern); err != nil {
+			return fmt.Errorf("agents.defaults.browser.blocked_hosts: %w", err)
+		}
+	}
+	return nil
+}
+
+// validateBrowserHostPattern accepts a bare host ("example.com") or one with a
+// leading "*." wildcard ("*.example.com"): no scheme, no path, no port, no
+// spaces, and no wildcard anywhere else.
+func validateBrowserHostPattern(pattern string) error {
+	host := strings.ToLower(strings.TrimSpace(pattern))
+	if host == "" {
+		return fmt.Errorf("host pattern is empty")
+	}
+	if strings.ContainsAny(host, "/: \t\r\n") {
+		return fmt.Errorf("%q is not a host: give a bare host or *.host, without a scheme, port or path", pattern)
+	}
+	if strings.HasPrefix(host, "*.") {
+		host = strings.TrimPrefix(host, "*.")
+	}
+	if strings.Contains(host, "*") {
+		return fmt.Errorf("%q may only use a leading *. wildcard", pattern)
+	}
+	if host == "" || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+		return fmt.Errorf("%q is not a host pattern", pattern)
+	}
+	return nil
 }
