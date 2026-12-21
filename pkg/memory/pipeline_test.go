@@ -107,6 +107,27 @@ func TestSerializeTranscriptForMemoriesLeavesOutPreservedSkills(t *testing.T) {
 	}
 }
 
+// A skill a steer carries is the runner's own meta message for a skill the
+// person selected by name — persisted, unlike the one a turn opens with, so
+// the memory extraction does read its row. Its instructions are not something
+// the person said either: the transcript leaves the message out by the lead
+// the runner builds it from, as it does the compactor's preserved message.
+func TestSerializeTranscriptForMemoriesLeavesOutASteersSkillActivation(t *testing.T) {
+	block := "<skill>\n<name>review</name>\n<path>/s/review/SKILL.md</path>\nReview carefully.\n</skill>"
+	activation := llm.UserMessage(llm.Text(llm.ExplicitSkillActivationLead + "review` skill for this request. Its full instructions are included below; follow them for this turn.\n\n" + block))
+	activation.IsMeta = true
+	out, err := serializeTranscriptForMemories([]llm.Message{activation, llm.UserMessage(llm.Text("remember this"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Review carefully.") || strings.Contains(out, "The user selected the") {
+		t.Fatalf("a steer's skill activation reached the memory transcript as something the user said: %q", out)
+	}
+	if !strings.Contains(out, "remember this") {
+		t.Fatalf("the real user turn was lost: %q", out)
+	}
+}
+
 func TestParseStage1IsStrict(t *testing.T) {
 	valid := `{"raw_memory":"raw","rollout_summary":"summary","rollout_slug":null}`
 	if _, err := parseStage1(valid); err != nil {

@@ -733,7 +733,7 @@ func explicitSkillActivationMessage(activation explicitSkillActivation) llm.Mess
 	// fixes the turn's mode contract: the instructions govern this turn and
 	// name where their deliverables go, which is what keeps a workflow that
 	// produces plans from being rewritten into a single-file plan-mode turn.
-	text := "The user selected the `" + activation.SkillName + "` skill for this request. " +
+	text := llm.ExplicitSkillActivationLead + activation.SkillName + "` skill for this request. " +
 		"Its full instructions are included below; follow them for this turn. " +
 		"You do not need to read its SKILL.md again. " +
 		"The workflow those instructions describe is this turn's contract: run it in the session's current mode, and produce the deliverables it names where it names them.\n\n" +
