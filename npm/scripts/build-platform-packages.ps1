@@ -17,6 +17,9 @@
                                       install-assets)
     vendor/{triple}/bin/fonts/       (CJK fallback fonts, as install-assets
                                       ships them)
+    vendor/{triple}/bin/browser-extension/ (the Chrome extension, copied into
+                                      the forebrain home by `forebrain browser
+                                      install`; built from editors/chrome here)
     package.json (with os/cpu fields)
 
   The web UI is rebuilt here by default (the `make ui` recipe, see Build-Ui)
@@ -24,6 +27,11 @@
   $env:FOREBRAIN_SKIP_UI_BUILD = 1 to embed the pkg/gateway/dist already in
   the tree instead (the release pipeline does this: its tag carries the UI
   committed by the release PR).
+  The Chrome extension is rebuilt here by default too (the `make chrome`
+  recipe, carried out natively: npm ci + node build.mjs in editors/chrome) so
+  every platform package ships browser-extension/ beside the binary. Set
+  $env:FOREBRAIN_SKIP_CHROME_BUILD = 1 to package the editors/chrome/dist
+  already in the tree instead.
   Every platform (including windows/amd64) is built with CGO_ENABLED=1 so the
   weixin silk voice decoder, sqlite, and other cgo features are always present.
   Cross-compiling therefore needs the matching C toolchain; this script honors
@@ -62,6 +70,8 @@
     FOREBRAIN_VERSION            — package version (default: the VERSION file's content)
     FOREBRAIN_BUILD_TARGETS      — space-separated targets (e.g. "darwin/arm64 linux/amd64 windows/amd64"); default = host
     FOREBRAIN_SKIP_UI_BUILD      — set to 1 to skip the web UI rebuild and embed pkg/gateway/dist as-is
+    FOREBRAIN_SKIP_CHROME_BUILD  — set to 1 to reuse editors/chrome/dist as-is instead of
+                                   rebuilding the Chrome extension (`make chrome`)
     FOREBRAIN_SKIP_VSCODE_EXT    — set to 1 to leave the VS Code extension alone (no VSIX, no install);
                                    required on a machine with no VS Code CLI to install into
     FOREBRAIN_CC_WINDOWS_AMD64   — C compiler for windows/amd64 cross-build (default: x86_64-w64-mingw32-gcc)
@@ -74,6 +84,10 @@
 
 .PARAMETER SkipUiBuild
   Same as $env:FOREBRAIN_SKIP_UI_BUILD = 1 (either one skips the UI rebuild).
+
+.PARAMETER SkipChromeBuild
+  Same as $env:FOREBRAIN_SKIP_CHROME_BUILD = 1 (either one skips the Chrome
+  extension rebuild).
 
 .PARAMETER SkipVscodeExt
   Same as $env:FOREBRAIN_SKIP_VSCODE_EXT = 1 (either one leaves VS Code alone).
@@ -106,6 +120,7 @@ odejs, nvm's installed versions,
 [CmdletBinding()]
 param(
   [switch]$SkipUiBuild,
+  [switch]$SkipChromeBuild,
   [switch]$SkipVscodeExt,
   [string]$Version = '',
   [string]$Targets = '',
@@ -420,6 +435,40 @@ if ($env:FOREBRAIN_SKIP_UI_BUILD -eq '1' -or $SkipUiBuild) {
   Write-Out "==> web UI rebuilt into pkg/gateway/dist (gitignored; nothing to commit)"
 }
 
+# The `make chrome` recipe, carried out here because make is not part of a
+# Windows install: install the extension's dev dependencies and bundle
+# editors/chrome/dist.
+function Build-Chrome {
+  Push-Location (Join-Path $script:ROOT_DIR 'editors/chrome')
+  try {
+    & npm ci --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw "npm ci --no-audit --no-fund exited $LASTEXITCODE" }
+    & node build.mjs
+    if ($LASTEXITCODE -ne 0) { throw "node build.mjs exited $LASTEXITCODE" }
+  } finally {
+    Pop-Location
+  }
+}
+
+# The Chrome extension rides in every platform package: `forebrain browser
+# install` copies it into the forebrain home from beside the binary.
+# editors/chrome/dist is gitignored, so build it here the same way the web UI
+# above is built, unless the caller says the tree already carries one.
+if ($env:FOREBRAIN_SKIP_CHROME_BUILD -eq '1' -or $SkipChromeBuild) {
+  if (-not (Test-Path -LiteralPath (Join-Path $script:ROOT_DIR 'editors/chrome/dist/manifest.json') -PathType Leaf)) {
+    Exit-With "editors/chrome/dist has no manifest.json; run make chrome first"
+  }
+} else {
+  Write-Out "==> building the Chrome extension (make chrome)"
+  try {
+    Build-Chrome
+  } catch [System.Management.Automation.RuntimeException] {
+    # A native command that fails makes PowerShell itself throw.
+    Exit-With "Chrome extension build failed; fix editors/chrome, or set FOREBRAIN_SKIP_CHROME_BUILD=1 to reuse the existing editors/chrome/dist"
+  }
+  Write-Out "==> Chrome extension rebuilt into editors/chrome/dist (gitignored; nothing to commit)"
+}
+
 # DIST_DIR="$NPM_DIR/dist"; rm -rf "$DIST_DIR"; mkdir -p "$DIST_DIR"
 $distDir = Join-Path $script:NPM_DIR 'dist'
 if (Test-Path -LiteralPath $distDir) {
@@ -538,6 +587,18 @@ function Build-Target([string]$Target) {
   Invoke-WithEnv $cgoEnv {
     Invoke-Script 'install-dictionary.sh' @($binDir)
     Invoke-Script 'install-assets.sh' @($binDir)
+  }
+  # The Chrome extension rides in the same package: `forebrain browser install`
+  # copies it into the forebrain home from beside the binary when --from is not
+  # given. It is platform independent and built once above.
+  $extDir = Join-Path $script:ROOT_DIR 'editors/chrome/dist'
+  if (-not (Test-Path -LiteralPath (Join-Path $extDir 'manifest.json') -PathType Leaf)) {
+    Exit-With 'build-platform-packages: editors/chrome/dist has no manifest.json — run `make chrome` first'
+  }
+  $extDest = Join-Path $binDir 'browser-extension'
+  New-Item -ItemType Directory -Path $extDest -Force | Out-Null
+  Get-ChildItem -LiteralPath $extDir -Force | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $extDest -Recurse -Force
   }
   # A package that cannot search memory is a package to reject here, not a
   # failure for the user to discover later. The dictionaries ship beside the

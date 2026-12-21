@@ -56,6 +56,8 @@
 #   FOREBRAIN_VERSION            — package version (default: the VERSION file's content)
 #   FOREBRAIN_BUILD_TARGETS      — space-separated targets (e.g. "darwin/arm64 linux/amd64 windows/amd64"); default = host
 #   FOREBRAIN_SKIP_UI_BUILD      — set to 1 to skip the web UI rebuild and embed pkg/gateway/dist as-is
+#   FOREBRAIN_SKIP_CHROME_BUILD  — set to 1 to reuse editors/chrome/dist as-is instead of
+#                                  rebuilding the Chrome extension (`make chrome`)
 #   FOREBRAIN_SKIP_VSCODE_EXT    — set to 1 to leave the VS Code extension alone (no VSIX, no install);
 #                                  required on a machine with no VS Code CLI to install into
 #   FOREBRAIN_CC_WINDOWS_AMD64   — C compiler for windows/amd64 cross-build (default: x86_64-w64-mingw32-gcc)
@@ -91,6 +93,21 @@ else
     exit 1
   }
   echo "==> web UI rebuilt into pkg/gateway/dist (gitignored; nothing to commit)"
+fi
+
+# The Chrome extension rides in every platform package: `forebrain browser
+# install` copies it into the forebrain home from beside the binary.
+# editors/chrome/dist is gitignored, so build it here the same way the web UI
+# above is built, unless the caller says the tree already carries one.
+if [ "${FOREBRAIN_SKIP_CHROME_BUILD:-}" = "1" ]; then
+  [ -f "$ROOT_DIR/editors/chrome/dist/manifest.json" ] || { echo "editors/chrome/dist has no manifest.json; run make chrome first" >&2; exit 1; }
+else
+  echo "==> building the Chrome extension (make chrome)"
+  make -C "$ROOT_DIR" chrome || {
+    echo "Chrome extension build failed; fix editors/chrome, or set FOREBRAIN_SKIP_CHROME_BUILD=1 to reuse the existing editors/chrome/dist" >&2
+    exit 1
+  }
+  echo "==> Chrome extension rebuilt into editors/chrome/dist (gitignored; nothing to commit)"
 fi
 
 DIST_DIR="$NPM_DIR/dist"
