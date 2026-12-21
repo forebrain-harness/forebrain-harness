@@ -42,7 +42,7 @@ grep -n '"browser":' pkg/safety/engine.go; grep -n '"browser_act", "browser_eval
 | 类型检查 | `cd editors/chrome && npm run typecheck` | exit 0 |
 | 单测 | `cd editors/chrome && npm test` | 全部 `# pass`，无 `# fail` |
 | 构建二进制 | `CGO_ENABLED=1 go build -tags fts5 -o ./build/bin/forebrain ./cmd/forebrain` | exit 0 |
-| 安装到本机 | `./build/bin/forebrain browser install --from editors/chrome/dist` | 打印 manifest 路径与 Load unpacked 步骤 |
+| 安装到本机（开发路径） | `./build/bin/forebrain browser install --from editors/chrome/dist`（553 合入后改为 `--unpacked editors/chrome/dist`；默认模式＝商店分发） | 打印 manifest 路径与 Load unpacked 步骤 |
 | 真机 Go 测试 | `FOREBRAIN_BROWSER_LIVE=1 CGO_ENABLED=1 go test -tags fts5 ./pkg/browser -run TestLiveExtension -count=1 -v`（**不设 `FOREBRAIN_HOME`**——评审修正 B1：Chrome 拉起的 host 按安装器写的 home 标记解析到真实 home，临时 home 的 harness 它永远找不到；测试只在真实 home 的 `run/browser/` 下写自己的临时记录并在 Close 时删除） | `--- PASS` |
 | Go 门禁 | `gofmt -l cmd pkg plugins` 空；`CGO_ENABLED=1 go test -tags fts5 ./pkg/tool ./pkg/cardview ./pkg/browser -count=1` | 全部 ok |
 | 前端 | `cd frontend && pnpm typecheck && pnpm exec vitest run src/components/settings/SettingsWebToolsTab.test.ts src/composables/usePendingActions.test.ts` | exit 0 |
@@ -193,7 +193,7 @@ Chrome（每个 profile）
 
 ### Step 11: 端到端验收（owner 真机，证据留档）
 
-1. `make chrome && CGO_ENABLED=1 go build -tags fts5 -o ./build/bin/forebrain ./cmd/forebrain && ./build/bin/forebrain browser install`；Chrome `chrome://extensions` Load unpacked `<home>/browser-extension`，ID 必须 `offdaengnilonmdlhojbjjcbnkgigaji`。
+1. `make chrome && CGO_ENABLED=1 go build -tags fts5 -o ./build/bin/forebrain ./cmd/forebrain && ./build/bin/forebrain browser install --from editors/chrome/dist`（开发路径；553 合入后同一命令为 `--unpacked editors/chrome/dist`，默认模式改为商店分发）；Chrome `chrome://extensions` Load unpacked `<home>/browser-extension`，ID 必须 `offdaengnilonmdlhojbjjcbnkgigaji`。
 2. TUI 场景 A（example.com 全闭环，含审批记忆）：对话「用浏览器打开 https://example.com，截图给我，点 More information…，读页面文字，最后 done」→ 期望：navigate 审批卡（Site: https://example.com）→ 批准并选「不再询问 example.com」（`accept_and_remember`，评审修正 B2：依赖 547 评审修正 B1/M5 已落地——click 的审批 payload 带 `url`、有记忆选项）→ 后续 click 不再问（审批卡不再出现） → 截图以图片出现在 TUI → `done` 关组。证据：`capture` 工具对 TUI/浏览器截图 ≥3 张 + 对话 transcript。
 3. 场景 B（登录墙 handover）：对话「打开 https://github.com/login 并登录」→ 期望 `NEEDS_HUMAN` 文本、`handover` 把标签页切到前台、badge「登录」、模型停下并在对话里说明；用户在浏览器完成/或直接回复「已完成」→ 模型 snapshot 确认后继续。
 4. 场景 C（两会话两组）：两个 TUI 同时开任务 → 两个标签页组、标题不同、互不串台；其中一个 `done` 不影响另一个。
@@ -232,7 +232,7 @@ Chrome（每个 profile）
 - **v2：跨源 OOPIF 内元素寻址**——`snapshot` 对每个 frame 的候选用 `allFrames:true` 收集（已能做），点击坐标由 `Page.getFrameOwner(frameId)`→`DOM.getBoxModel` 逐级累加 iframe 偏移；嵌套 OOPIF 的 owner 节点在父 OOPIF 里，主 session 不可达，需 `Target.setAutoAttach`（`chrome.debugger` 不支持子 session），所以 v2 顶部跨源帧可控、嵌套帧仍只列出。
 - **已知残余（评审四轮备注）**：`navigate{back|forward}` 的 approvedHost 比对的是导航**前**的 `host(tab.url)`，历史目标页可能是另一个 host；扩展执行前用 `Page.getNavigationHistory` 的目标项 URL 再比对一次即可封口，本期不做（登录站点间的来回是主要场景，审批卡显示的是当前页）。
 - **评审重点**：① 后台标签页不切走用户当前标签页（`snapBack`）；② `approvedHost` 校验在每个改动工具（含 `evaluate`）前执行；③ `settle` 不会无限等（在途 4s 过期 + 总超时）；④ 空闲 detach 让「开始调试此浏览器」信息条在任务结束后消失；⑤ `blockedHosts` 与受保护页两道闸都在 `dispatch` 入口；⑥ `page.js` 自包含（无 import）且只在隔离世界运行。
-- **刻意不做**：Chrome Web Store；常驻 content script；扩展内 agent 循环（永远在 harness）。
+- **刻意不做**：Chrome Web Store 上架——**owner 裁决「必须上架」，由 [553](553-browser-web-store.md) 承担**（CRX 打包、商店素材、隐私政策、安装器商店模式）；本计划的 Load unpacked 验收是**开发路径**，与商店副本共用同一 ID（manifest `key`；553 Step 0 若探明商店分配了别的 ID，则回填商店公钥），`public/manifest.json` 不得含 `update_url`（商店安装由 Chrome 注入）；商店要求的 `description`（≤132）、`_locales/{en,zh_CN}`、`default_locale` 由 553 补齐（550 的 manifest 只需可开发加载）；常驻 content script；扩展内 agent 循环（永远在 harness）。
 
 ## 评审记录（独立 plan 评审子代理零上下文冷读；文件头的 Review rounds 由写入钩子维护，只记官方 `/review-plan` 门的轮次，这里是实际记录）
 
