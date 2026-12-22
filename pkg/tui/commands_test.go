@@ -6389,6 +6389,9 @@ func TestHandleProcessesPanelAndTextFallback(t *testing.T) {
 					t.Fatalf("fallback frame missing %q:\n%s", want, block.frame.Content)
 				}
 			}
+			if strings.Contains(block.frame.Content, "·") {
+				t.Fatalf("processes fallback draws a middle-dot connector:\n%s", block.frame.Content)
+			}
 		}
 	}
 	if !found {

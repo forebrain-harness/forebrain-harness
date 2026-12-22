@@ -2967,7 +2967,7 @@ func (c *commandController) handleProcesses(sessionID string) bool {
 		b.WriteString("No background processes running")
 	}
 	for _, info := range infos {
-		fmt.Fprintf(&b, "#%d pid %d %s\n  session %s · started %s\n",
+		fmt.Fprintf(&b, "#%d pid %d %s\n  session %s  started %s\n",
 			info.ID, info.PID, info.Command, processPanelSessionLabel(info), processPanelStarted(info))
 	}
 	c.renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "processes", Content: strings.TrimRight(b.String(), "\n"), Final: true})

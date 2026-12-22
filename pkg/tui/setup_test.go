@@ -1118,7 +1118,7 @@ func TestAccountPageContinueReachesTheOffers(t *testing.T) {
 }
 
 // The account page carries the plan's remaining allowance when the sign-in
-// meters one: one line under the account, "5h 58% · wk ∞", figures only.
+// meters one: one line under the account, "5h 58%  wk ∞", figures only.
 func TestAccountPageShowsThePlanMeter(t *testing.T) {
 	sub := chatGPTLike()
 	sub.check = turn.SignInCheck{State: turn.SignInUsable}
@@ -1135,7 +1135,7 @@ func TestAccountPageShowsThePlanMeter(t *testing.T) {
 		t.Fatalf("configure: %v", err)
 	}
 	title := selector.selectLabels[0]
-	if !strings.Contains(title, "5h 58% · wk ∞") {
+	if !strings.Contains(title, "5h 58%  wk ∞") {
 		t.Fatalf("account page title = %q, want the plan meter", title)
 	}
 }
@@ -1210,7 +1210,7 @@ func TestUsageMeterLineShowsTheResets(t *testing.T) {
 		{Kind: subscription.UsageWeekly, RemainingPercent: &zero,
 			ResetsAt: time.Date(2026, 12, 20, 8, 0, 0, 0, time.Local)},
 	}}, now)
-	if line != "5h 100% 15:04 · wk 0% 2026-12-20" {
+	if line != "5h 100% 15:04  wk 0% 2026-12-20" {
 		t.Fatalf("the meter = %q, want the figures and both resets", line)
 	}
 }
@@ -1239,8 +1239,11 @@ func TestUsageMeterLineOmitsAMissingReset(t *testing.T) {
 		{Kind: subscription.UsageWeekly, RemainingPercent: &percent,
 			ResetsAt: time.Date(1970, 1, 1, 0, 0, 0, 0, time.Local)},
 	}}, now)
-	if line != "5h 58% · wk 58%" {
+	if line != "5h 58%  wk 58%" {
 		t.Fatalf("the meter = %q, want the figures alone", line)
+	}
+	if strings.Contains(line, "·") {
+		t.Fatalf("usage meter line draws a middle-dot connector: %q", line)
 	}
 }
 
@@ -1265,7 +1268,7 @@ func TestUsageMeterLineKeepsTheUnlimitedFigure(t *testing.T) {
 		{Kind: subscription.UsageInterval, Unlimited: true},
 		{Kind: subscription.UsageWeekly, Unlimited: true},
 	}}, now)
-	if line != "5h ∞ · wk ∞" {
+	if line != "5h ∞  wk ∞" {
 		t.Fatalf("the meter = %q, want the unlimited figures", line)
 	}
 }
@@ -1282,7 +1285,7 @@ func TestUsageMeterLineShowsOneSharePerModel(t *testing.T) {
 		{Model: "GLM-5.3-Flash", RemainingPercent: &half,
 			ResetsAt: time.Date(2026, 12, 14, 8, 0, 0, 0, time.Local)},
 	}}, now)
-	if line != "GLM-5.4 100% · GLM-5.3-Flash 50% · 2026-12-14" {
+	if line != "GLM-5.4 100%  GLM-5.3-Flash 50%  2026-12-14" {
 		t.Fatalf("the meter = %q, want one share per model and the reset date", line)
 	}
 }
@@ -1295,7 +1298,7 @@ func TestUsageMeterLineShowsTheTimeOfTodaysModelReset(t *testing.T) {
 		{Model: "GLM-5.4", RemainingPercent: &percent,
 			ResetsAt: time.Date(2026, 12, 12, 15, 4, 0, 0, time.Local)},
 	}}, now)
-	if line != "GLM-5.4 100% · 15:04" {
+	if line != "GLM-5.4 100%  15:04" {
 		t.Fatalf("the meter = %q, want today's time of day", line)
 	}
 }
@@ -1433,9 +1436,9 @@ func TestOfferFactsCarryTheListingsFacts(t *testing.T) {
 		{Provider: "legacy", Model: "old-model", BaseURL: "https://legacy.example.test", APIPath: "/chat"},
 	}
 	want := []string{
-		"https://api.z.ai/api/coding/paas/v4/messages · 500k window out 128k low/high/max Images, PDF, Video",
-		"https://api.z.ai/api/coding/paas/v4/messages · 500k window out 128k low/high/max Images",
-		"https://api.z.ai/api/coding/paas/v4/messages · 1M window out 128k low/high/max Images, PDF, Video",
+		"https://api.z.ai/api/coding/paas/v4/messages  500k window out 128k low/high/max Images, PDF, Video",
+		"https://api.z.ai/api/coding/paas/v4/messages  500k window out 128k low/high/max Images",
+		"https://api.z.ai/api/coding/paas/v4/messages  1M window out 128k low/high/max Images, PDF, Video",
 		"https://legacy.example.test/chat",
 	}
 	for i, offer := range offers {

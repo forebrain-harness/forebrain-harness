@@ -9586,7 +9586,7 @@ func buildProcessList(b *panelBuilder, panel *uiPanel) {
 	}
 	row := 0
 	for _, info := range panel.processes {
-		label := fmt.Sprintf("#%d %s  pid %d · %s · %s", info.ID, info.Command, info.PID, processPanelSessionLabel(info), processPanelStarted(info))
+		label := fmt.Sprintf("#%d %s  pid %d  %s  %s", info.ID, info.Command, info.PID, processPanelSessionLabel(info), processPanelStarted(info))
 		b.selectable(row == panel.cursor, "", label)
 		row++
 	}
@@ -9689,7 +9689,7 @@ func buildProcessLog(b *panelBuilder, panel *uiPanel) {
 	if view.Running {
 		state = "running"
 	}
-	b.subtitle(fmt.Sprintf("%s · %s · %s · %d lines", strings.TrimSpace(view.Command), state, humanBytesLabel(int(view.Bytes)), view.Lines))
+	b.subtitle(fmt.Sprintf("%s  %s  %s  %d lines", strings.TrimSpace(view.Command), state, humanBytesLabel(int(view.Bytes)), view.Lines))
 	if view.Truncated {
 		b.text(panelIndent, fmt.Sprintf("Showing the last %d lines of the bounded tail; the whole log is at %s", view.Lines, view.LogPath), nil)
 	}

@@ -1107,7 +1107,7 @@ func (s *llmSetup) accountFor(sub subscription.Subscription) (subscription.Accou
 const usageReadTimeout = 5 * time.Second
 
 // usageMeterLine is the plan's remaining allowance as one line of figures —
-// "5h 58% · wk 12%", "5h ∞" where the plan says unlimited — and no words
+// "5h 58%  wk 12%", "5h ∞" where the plan says unlimited — and no words
 // besides the two window labels: it sits under the account line as data, not as
 // a sentence. A plan that meters nothing prints nothing.
 func usageMeterLine(usage subscription.Usage) string {
@@ -1153,7 +1153,7 @@ func usageMeterLineAt(usage subscription.Usage, now time.Time) string {
 			parts[len(parts)-1] += " " + reset
 		}
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, "  ")
 }
 
 // usageResetSuffix is when a window refills, in the reader's own calendar: the
@@ -1208,7 +1208,7 @@ func usageModelLineAt(models []subscription.ModelUsage, now time.Time) string {
 	if reset := usageModelResetSuffix(earliest, now); reset != "" {
 		parts = append(parts, reset)
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, "  ")
 }
 
 // usageModelResetSuffix is when the per-model buckets refill, in the reader's
@@ -2682,7 +2682,7 @@ func offerDescription(offer subscription.Offer) string {
 	if facts == "" {
 		return endpoint
 	}
-	return endpoint + " · " + facts
+	return endpoint + "  " + facts
 }
 
 // fetchOffers lists what the sign-in unlocked, and is where a failed listing is

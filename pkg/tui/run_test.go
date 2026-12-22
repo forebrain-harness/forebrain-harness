@@ -9595,13 +9595,16 @@ func TestProcessesPanelListLayout(t *testing.T) {
 		folded := strings.Join(strings.Fields(joined), " ")
 		for _, want := range []string{
 			"Background processes",
-			"#1 npm run dev pid 4242 · sess-a",
-			"#2 go run ./cmd/api pid 4243 · sess-b",
+			"#1 npm run dev pid 4242 sess-a",
+			"#2 go run ./cmd/api pid 4243 sess-b",
 			"Refresh the list",
 		} {
 			if !strings.Contains(folded, want) {
 				t.Fatalf("width %d: processes list missing %q:\n%s", width, want, joined)
 			}
+		}
+		if strings.Contains(folded, "·") {
+			t.Fatalf("processes list draws a middle-dot connector:\n%s", joined)
 		}
 		if strings.Contains(folded, "Only processes of this harness process") {
 			t.Fatalf("width %d: the scope note must be gone:\n%s", width, joined)
@@ -9680,7 +9683,7 @@ func TestProcessesPanelDetailLogAndConfirmedStop(t *testing.T) {
 	logPage := stripANSI(strings.Join(lines, "\n"))
 	for _, want := range []string{
 		"Log of process #1",
-		"npm run dev · running",
+		"npm run dev running",
 		"ready on http://localhost:3000",
 		"the whole log is at /state/process/1.log",
 		"Refresh the log",
@@ -9688,6 +9691,9 @@ func TestProcessesPanelDetailLogAndConfirmedStop(t *testing.T) {
 		if !strings.Contains(strings.Join(strings.Fields(logPage), " "), want) {
 			t.Fatalf("log page missing %q:\n%s", want, logPage)
 		}
+	}
+	if strings.Contains(strings.Join(strings.Fields(logPage), " "), "·") {
+		t.Fatalf("process log page draws a middle-dot connector:\n%s", logPage)
 	}
 	if !panel.back() || panel.page != "detail" {
 		t.Fatalf("back from log = page %q, want detail", panel.page)
