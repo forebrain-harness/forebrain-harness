@@ -227,6 +227,8 @@ func Run(ctx context.Context, opts Options) error {
 			opened = openLSPPanel(&state)
 		case "processes":
 			opened = openProcessesPanel(&state)
+		case "shortcut":
+			opened = openShortcutPanel(&state)
 		}
 		// Painted at once: a panel opened during a run has no idle-loop
 		// iteration coming to draw it.
@@ -1539,6 +1541,9 @@ func dispatchStreamSlashCommand(ctx context.Context, cmds *commandController, re
 		return true, false, ComposerSubmission{}, false
 	case "sandbox":
 		_ = cmds.handleSandbox(state.sessionID)
+		return true, false, ComposerSubmission{}, false
+	case "shortcut":
+		_ = cmds.handleShortcut()
 		return true, false, ComposerSubmission{}, false
 	case "memories":
 		if refuseDuringRun(renderer, cmd, busy) {
@@ -6896,8 +6901,11 @@ const uiPanelPageRows = 10
 // notifications keep flowing (so the transcript above keeps streaming), and
 // the panel yields the moment an approval or question needs the composer area.
 type uiPanel struct {
-	kind string // "status" | "mcp" | "lsp" | "peers" | "processes" | "anchors"
-	tab  int    // status: 0 = Status, 1 = Usage
+	kind string // "status" | "mcp" | "lsp" | "peers" | "processes" | "anchors" | "shortcut"
+	tab  int    // status: 0 = Status, 1 = Usage; shortcut: the group shown
+	// tabCount is the number of tabs switchTab cycles; 0 means the status
+	// default of 2. The /shortcut panel sets it to len(shortcutGroups).
+	tabCount int
 	// peers are the "peers" panel's rows: the roster the last change delivered,
 	// updated in place when another one arrives, so the panel and the footer's
 	// count cannot disagree.
@@ -7017,6 +7025,18 @@ func openStatusPanel(state *streamState) bool {
 	}
 	setUIPanelActive(true)
 	state.panel = &uiPanel{kind: "status", status: &rep, session: ps, sessionID: state.sessionID, top: true}
+	return true
+}
+
+// openShortcutPanel builds the /shortcut panel. Like every panel it never
+// opens while a modal owns the input; unlike /status it needs no session
+// report — the list is the terminal's own static copy.
+func openShortcutPanel(state *streamState) bool {
+	if state == nil || interactiveInputPauseDepth.Load() > 0 {
+		return false
+	}
+	setUIPanelActive(true)
+	state.panel = &uiPanel{kind: "shortcut", tabCount: len(shortcutGroups), top: true}
 	return true
 }
 
@@ -7239,8 +7259,8 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 			panel.btw.step(panel, 1)
 			return true
 		}
-		if panel.kind == "status" {
-			panel.switchTab()
+		if panel.kind == "status" || panel.kind == "shortcut" {
+			panel.switchTab(-1)
 			return true
 		}
 		panel.back()
@@ -7255,8 +7275,8 @@ func handleUIPanelKey(renderer *Renderer, state *streamState, ev inputEvent) boo
 			}
 			return true
 		}
-		if panel.kind == "status" {
-			panel.switchTab()
+		if panel.kind == "status" || panel.kind == "shortcut" {
+			panel.switchTab(1)
 		}
 		return true
 	case hotkeyOverlayUp, hotkeyOverlayDown, hotkeyPanelPageUp, hotkeyPanelPageDown:
@@ -7358,8 +7378,12 @@ func (panel *uiPanel) back() bool {
 	return true
 }
 
-func (panel *uiPanel) switchTab() {
-	panel.tab = (panel.tab + 1) % 2
+func (panel *uiPanel) switchTab(step int) {
+	n := panel.tabCount
+	if n < 2 {
+		n = 2
+	}
+	panel.tab = ((panel.tab+step)%n + n) % n
 	panel.top = true
 }
 

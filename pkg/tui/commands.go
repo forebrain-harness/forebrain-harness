@@ -2872,6 +2872,21 @@ func (c *commandController) handleStatus(sessionID string) bool {
 	return true
 }
 
+// handleShortcut opens the keyboard-shortcut panel. The command takes no
+// arguments and changes nothing, so it answers during a run too, exactly
+// like /status.
+func (c *commandController) handleShortcut() bool {
+	if c.openPanel != nil && c.openPanel("shortcut") {
+		return true
+	}
+	if c.renderer == nil {
+		return false
+	}
+	// No viewport (non-TTY, tests): the list still has to arrive.
+	c.renderer.RenderFrame(Frame{Kind: FrameSystem, Title: "shortcut", Content: shortcutBody(), Final: true})
+	return true
+}
+
 // handleSandbox opens the sandbox report as an overlay. The command takes no
 // arguments: there is exactly one thing to show, and nothing to set — the
 // sandbox is chosen with /permissions, together with the approval policy.

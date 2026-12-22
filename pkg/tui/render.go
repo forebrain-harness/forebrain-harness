@@ -8645,6 +8645,8 @@ func buildUIPanel(panel *uiPanel, spinner string, width int) slashPanel {
 		buildAnchorsPanel(b, panel, width)
 	case "btw":
 		buildBtwPanel(b, panel, spinner, width)
+	case "shortcut":
+		buildShortcutPanel(b, panel)
 	}
 	return b.panel()
 }
@@ -9022,6 +9024,29 @@ func buildStatusPanel(b *panelBuilder, panel *uiPanel) {
 		b.facts(usage, nil)
 	} else {
 		b.text(panelIndent, "No usage recorded yet — it appears after the first turn", nil)
+	}
+	b.hint("Esc to close Tab to switch PgUp/PgDn to scroll")
+}
+
+// buildShortcutPanel is the /shortcut list: one tab per group, the chrome
+// bar the /config pages use, and the group's rows in two columns — the
+// padded key in lead (wrapPanelWords collapses spaces in text), the
+// description in text. No title: the bar is the head, as on /config.
+func buildShortcutPanel(b *panelBuilder, panel *uiPanel) {
+	tab := panel.tab
+	if tab < 0 || tab >= len(shortcutGroups) {
+		tab = 0
+	}
+	labels := make([]string, len(shortcutGroups))
+	short := make([]string, len(shortcutGroups))
+	counts := make([]int, len(shortcutGroups))
+	for i, g := range shortcutGroups {
+		labels[i], short[i], counts[i] = g.title, g.short, len(g.rows)
+	}
+	b.chrome(&panelChrome{Labels: labels, Short: short, Counts: counts, Active: tab})
+	for _, row := range shortcutGroups[tab].rows {
+		lead := panelIndent + row[0] + strings.Repeat(" ", shortcutKeyColumn-displayLineWidth(row[0])+2)
+		b.body = append(b.body, panelLine{lead: lead, text: row[1]})
 	}
 	b.hint("Esc to close Tab to switch PgUp/PgDn to scroll")
 }
